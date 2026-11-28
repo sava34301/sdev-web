@@ -5,6 +5,8 @@ import { useAuthContext } from '@/contexts/AuthContext';
 import { SdevMark } from './SdevMark';
 
 export const SITE_LINKS = [
+  { to: '/v2', label: 'Prism v2' },
+  { to: '/syntax-free', label: 'No-Syntax' },
   { to: '/docs', label: 'Docs' },
   { to: '/dialects', label: 'Dialects' },
   { to: '/libraries', label: 'Libraries' },

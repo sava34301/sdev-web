@@ -7,6 +7,8 @@ import { appRouterForProtocol } from "@/lib/app-router";
 import { AuthProvider } from "@/contexts/AuthContext";
 import { DialectsProvider } from "@/contexts/DialectsContext";
 const Index = lazy(() => import("./pages/Index"));
+const PrismV2 = lazy(() => import("./pages/PrismV2"));
+const SyntaxFree = lazy(() => import("./pages/SyntaxFree"));
 
 const Launch = lazy(() => import("./pages/Launch"));
 const IDEPage = lazy(() => import("./pages/IDE"));
@@ -58,6 +60,9 @@ const App = () => (
             <Route path="/unsubscribe" element={<Unsubscribe />} />
 
             <Route path="/ide" element={<IDEPage />} />
+            <Route path="/v2" element={<PrismV2 />} />
+            <Route path="/syntax-free" element={<SyntaxFree />} />
+            <Route path="/no-syntax" element={<SyntaxFree />} />
             <Route path="/dialects" element={<Dialects />} />
             <Route path="/libraries" element={<Libraries />} />
             <Route path="/extensions" element={<Extensions />} />

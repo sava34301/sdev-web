@@ -2,10 +2,67 @@
  * Pinned programs for the Community showcase (shown first, with a Featured badge).
  * Add a shared program's slug (the part after /g/ in its share link) or an example file name.
  */
-export const FEATURED: string[] = ['a8287cb905', 'web-page.sdev', 'geometric-bloom.sdev'];
+export const FEATURED: string[] = ['a8287cb905', 'prism-v2-kinds.sdev', 'no-syntax-sketch.sdev', 'web-page.sdev', 'geometric-bloom.sdev'];
 
 /** Extra official examples that are not IDE starter files. */
 export const EXTRA_EXAMPLES: { name: string; code: string }[] = [
+  {
+    name: 'prism-v2-kinds.sdev',
+    code: `#!sdev v2
+# Prism v2 — Kinds, inheritance, and self-hosted WASM execution
+kind Node
+  to role with self
+    return "cluster-node"
+  end
+  to summary with self
+    return "online (" + self.role() + ")"
+  end
+end
+
+kind Worker extends Node
+  to role with self
+    return "x86-64+wasm/" + super.role()
+  end
+end
+
+set w to new Worker()
+say "Status: " + w.summary()
+
+set jobs to [12, 18, 24, 30]
+say "Total throughput: " + str(sum(jobs)) + " req/ms"`,
+  },
+  {
+    name: 'no-syntax-sketch.sdev',
+    code: `// No-Syntax sdev — write in plain English & Python habits, run directly
+let scores = [72, 91, 85, 64, 98, 88]
+set passed to 0
+set best to 0
+
+for s in scores:
+  if s > 79:
+    passed = passed + 1
+  if s > best:
+    best = s
+
+show "Honors count: " + str(passed) + " of " + str(len(scores))
+show "Top score: " + str(best)`,
+  },
+  {
+    name: 'compact-sieve.ai.sdev',
+    code: `!#ai
+// sdev:ai (!#ai) — compact low-token syntax (ai-dialect.sdev)
+f sum_squares(limit) {
+  v acc = 0
+  v n = 1
+  w n <= limit {
+    acc += n * n
+    n += 1
+  }
+  r acc
+}
+
+p("Sum of squares 1..10 = " + sum_squares(10))`,
+  },
   {
     name: 'web-page.sdev',
     code: `// A small web page, written in sdev
@@ -40,7 +97,11 @@ cycle i < rings ::
   forge a be (i / rings) * 2 * PI
   forge cx be 190 + cos(a) * 68
   forge cy be 150 + sin(a) * 68
-  stroke(i % 2 equals 0 ? "#c8ff2e" : "#3ddc97", 1.3)
+  ponder i % 2 equals 0 ::
+    stroke("#c8ff2e", 1.3)
+  ;; otherwise ::
+    stroke("#3ddc97", 1.3)
+  ;;
   circle(cx, cy, 44)
   i be i + 1
 ;;

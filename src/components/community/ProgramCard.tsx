@@ -4,7 +4,7 @@ import { Play, ExternalLink, Loader2, Palette, TerminalSquare, Globe, Star } fro
 import { CanvasPanel } from '@/components/CanvasPanel';
 import { WebPreviewPanel } from '@/components/ide/WebPreviewPanel';
 import { SdevCode } from '@/components/home/SdevCode';
-import { openInIde, runSdev, type RunResult } from '@/components/home/engine';
+import { openInIde, runSdevAsync, editionLabel, type RunResult } from '@/components/home/engine';
 
 export interface ShowcaseProgram {
   id: string;
@@ -40,9 +40,13 @@ export function ProgramCard({ p, index }: { p: ShowcaseProgram; index: number })
   const web = isWeb(p.code);
   const kind = web ? 'web page' : gfx ? 'graphics' : 'console';
 
-  const run = () => {
+  const run = async () => {
     setBusy(true);
-    requestAnimationFrame(() => { setRes(runSdev(p.code)); setBusy(false); });
+    try {
+      setRes(await runSdevAsync(p.code));
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -73,7 +77,7 @@ export function ProgramCard({ p, index }: { p: ShowcaseProgram; index: number })
               {res.error && <p className="text-destructive">{res.error}</p>}
             </div>
           )}
-          <p className="border-t border-border px-3 py-1.5 font-mono text-[10px] text-muted-foreground">{res.ms.toFixed(1)} ms · real interpreter</p>
+          <p className="border-t border-border px-3 py-1.5 font-mono text-[10px] text-muted-foreground">{res.ms.toFixed(1)} ms · {editionLabel(res.edition)}</p>
         </div>
       )}
       <div className="mt-auto flex items-center gap-2 p-4">

@@ -1,12 +1,26 @@
 import { Fragment } from 'react';
 
-const KW = new Set(['forge', 'be', 'conjure', 'yield', 'ponder', 'otherwise', 'cycle', 'iterate', 'through', 'within', 'speak', 'yeet', 'skip', 'essence', 'extend', 'attempt', 'rescue', 'also', 'either', 'isnt', 'equals', 'differs', 'yep', 'nope', 'void', 'summon', 'new', 'self', 'async', 'await', 'ask', 'say', 'when', 'is', 'add', 'to', 'as']);
-const RE = /("(?:[^"\\]|\\.)*"|\/\/.*$|\|>|::|;;|->|\d+(?:\.\d+)?|[\p{L}_][\p{L}\p{N}_]*|[+\-*/<>=%^~]+)/u;
+const KW = new Set([
+  // Classic v1
+  'forge', 'be', 'conjure', 'yield', 'ponder', 'otherwise', 'cycle', 'iterate', 'through', 'within',
+  'speak', 'yeet', 'skip', 'essence', 'extend', 'attempt', 'rescue', 'also', 'either', 'isnt',
+  'equals', 'differs', 'yep', 'nope', 'void', 'summon', 'new', 'self', 'async', 'await', 'ask',
+  // Prism v2
+  'say', 'set', 'to', 'with', 'if', 'else', 'end', 'for', 'each', 'in', 'while', 'return',
+  'kind', 'extends', 'super', 'make', 'capture', 'ref', 'call', 'throw',
+  'use', 'true', 'false', 'and', 'or', 'not', 'break', 'continue',
+  'when', 'is', 'add', 'as',
+  // sdev:ai (!#ai) & hardware blocks
+  'v', 'k', 'f', 'r', 'p', 'w', 'c', 'brk', 'next', 'try', 'catch', 'finally',
+  'board', 'pin', 'wait', 'output', 'input', 'loop', 'setup',
+]);
+const RE = /("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|(?:\/\/|#!(?:sdev|dialect)|!#(?:ai|agent)).*$|#.*$|\|>|::|;;|->|\d+(?:\.\d+)?|[\p{L}_][\p{L}\p{N}_]*|[+\-*/<>=%^~]+)/u;
 const SPLIT = new RegExp(RE.source, 'gu');
 
 const cls = (t: string, next: string) => {
-  if (t.startsWith('"')) return 'text-[#e9c46a]';
-  if (t.startsWith('//')) return 'text-[#7d8783] italic';
+  if (t.startsWith('#!') || t.startsWith('!#')) return 'text-[#c8ff2e] font-semibold';
+  if (t.startsWith('"') || t.startsWith("'")) return 'text-[#e9c46a]';
+  if (t.startsWith('//') || t.startsWith('#')) return 'text-[#7d8783] italic';
   if (/^\d/.test(t)) return 'text-[#8fd3ff]';
   if (/^(\|>|::|;;|->|[+\-*/<>=%^~]+)$/.test(t)) return 'text-[#c8ff2e]';
   if (KW.has(t)) return 'text-[#3ddc97] font-medium';

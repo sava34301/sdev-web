@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { ArrowRight, ArrowUpRight, Copy, Download, BookOpen, Puzzle, Library, ExternalLink } from 'lucide-react';
+import { ArrowRight, ArrowUpRight, Copy, Download, BookOpen, Puzzle, Library, ExternalLink, Play, Loader2, Sparkles, Cpu } from 'lucide-react';
 import { toast } from 'sonner';
 import { SEO } from '@/components/SEO';
 import { SdevChatbot } from '@/components/SdevChatbot';
@@ -8,9 +8,11 @@ import { SiteNav } from '@/components/site/SiteNav';
 import { SiteFooter } from '@/components/site/SiteFooter';
 import { HeroFrame } from '@/components/home/HeroFrame';
 import { LivePlayground } from '@/components/home/LivePlayground';
+import { PrismV2Showcase } from '@/components/home/PrismV2Showcase';
+import { SyntaxFreeLab } from '@/components/home/SyntaxFreeLab';
 import { DialectMap } from '@/components/home/DialectMap';
 import { SdevCode } from '@/components/home/SdevCode';
-import { openInIde } from '@/components/home/engine';
+import { openInIde, runSdevAsync, type RunResult } from '@/components/home/engine';
 import { KEYWORD_TABLES } from '@/lang/tools/translator';
 import { useReveal } from '@/hooks/useReveal';
 import releaseInfo from '../../release.json';
@@ -29,35 +31,58 @@ const FORGES = Object.entries(KEYWORD_TABLES).map(([lang, t]) => [lang, Object.k
 const MODES = [
   {
     id: 'v2',
-    label: 'Prism v2',
+    label: 'Prism v2 (#!sdev v2)',
     tag: 'Recommended Default',
-    summary: 'Start here. Clean, indentation-friendly plain English compiled by the self-hosted compiler to WebAssembly and native binaries.',
+    summary: 'Start here. Clean, indentation-friendly plain English compiled by the self-hosted sdev compiler to WebAssembly and zero-libc native binaries.',
     code: `#!sdev v2\nto factorial with n\n  if n <= 1\n    return 1\n  end\n  return n * factorial(n - 1)\nend\n\nsay "10! = " + str(factorial(10))`,
     note: 'Default standard for new projects — compiles directly through lexer.sdev → parser.sdev → codegen.sdev.',
+    href: '/v2',
+    cta: 'Explore Prism v2 →',
+    runnable: true,
+  },
+  {
+    id: 'no-syntax',
+    label: 'No-Syntax (Understander)',
+    tag: 'Syntax-Free Edition',
+    summary: 'No header, no fixed grammar. Write in everyday English, Python/JS muscle memory, or sketchy unclosed blocks — understander.sdev turns intent into canonical sdev.',
+    code: `// No header needed — write the way you think\nlet temps = [19, 25, 31, 28, 17]\nset warm_days to 0\n\nfor t in temps:\n  if t > 23:\n    warm_days = warm_days + 1\n\nshow "Warm days: " + str(warm_days) + " of " + str(len(temps))`,
+    note: 'Runs lang/agent/understander.sdev + u8 local memory first, with optional private WebGPU / Ollama brain (0 cloud credits).',
+    href: '/syntax-free',
+    cta: 'Explore No-Syntax →',
+    runnable: true,
+  },
+  {
+    id: 'ai-dialect',
+    label: 'sdev:ai (!#ai)',
+    tag: 'Compact · Low-Token',
+    summary: 'Single-character statement prefixes and explicit { } blocks designed for LLMs, code generation, and rapid terse typing (~45% fewer tokens).',
+    code: `!#ai\nk LIMIT = 6\nf square(n) {\n  r n * n\n}\n\nv out = []\nv i = 1\nw i <= LIMIT {\n  out = out + [square(i)]\n  i += 1\n}\np("Squares: " + str(out))`,
+    note: 'Translated deterministically by lang/agent/ai-dialect.sdev inside begin() — reversible anytime in the IDE.',
+    href: '/syntax-free#sdev-ai',
+    cta: 'sdev:ai reference →',
+    runnable: true,
+  },
+  {
+    id: 'dialect',
+    label: 'Personal Dialect (#!dialect)',
+    tag: 'Custom · Deterministic',
+    summary: 'Define your own keywords, block style, and operators in a pure .dialect.sdev file. Translates deterministically straight to Prism v2.',
+    code: `#!dialect @team/minimal\nfn clamp(x, lo, hi) {\n  when x < lo { ret lo }\n  when x > hi { ret hi }\n  ret x\n}\n\nprint(clamp(142, 0, 100))`,
+    note: 'Bypasses AI completely — your syntax rules compile deterministically straight into the v2 compiler in IDE and CLI.',
+    href: '/dialects',
+    cta: 'Open Dialect Studio →',
+    runnable: false,
   },
   {
     id: 'v1',
     label: 'Classic v1',
-    tag: 'Optional · Batteries-included',
-    summary: 'Expressive syntax with pipes, lambdas, classes, 2D canvas, GIS maps, and HTML generation built in.',
+    tag: 'Batteries-Included',
+    summary: 'Expressive syntax with |> pipes, lambdas, classes, 2D canvas, GIS maps, and HTML web generation built in.',
     code: `conjure greet(who) ::\n  yield "Hello, " + who + "!"\n;;\n\nforge guests be ["Ada", "Linus", "Grace"]\n  |> each(name -> greet(name))\n  |> weave(" · ")\n\nspeak(guests)`,
-    note: 'Runs as written in the browser interpreter, bytecode VM, CLI, and Python parity runtime.',
-  },
-  {
-    id: 'dialect',
-    label: 'Personal Dialect',
-    tag: 'Optional · Deterministic',
-    summary: 'Define your own keywords, block style, and operators in a pure .dialect.sdev file. Translates deterministically straight to Prism v2.',
-    code: `#!dialect @team/minimal\nfn clamp(x, lo, hi) {\n  when x < lo { ret lo }\n  when x > hi { ret hi }\n  ret x\n}\n\nprint(clamp(142, 0, 100))`,
-    note: 'Bypasses AI completely — your syntax rules compile deterministically in both the IDE and CLI.',
-  },
-  {
-    id: 'understander',
-    label: 'Syntax-free (!#ai)',
-    tag: 'Optional · Local AI',
-    summary: 'Write naturally in any style or phrasing; the sdev-written code understander turns your intent into canonical sdev.',
-    code: `!#ai\nlet prices = [19, 24, 35, 12]\nshow the sum of prices\nfor each p in prices:\n  if p > 20 then print p`,
-    note: 'Runs the deterministic sdev engine first, with optional local WebGPU brain — zero cloud credits needed.',
+    note: 'Reaches the compiler byte-identical via asWritten() in browser interpreter, bytecode VM, CLI, and Python parity runtime.',
+    href: '/docs/reference',
+    cta: 'Read v1 reference →',
+    runnable: true,
   },
 ] as const;
 
@@ -92,7 +117,19 @@ const Index = () => {
   const heroRef = useRef<HTMLElement>(null);
   const [modeId, setModeId] = useState<(typeof MODES)[number]['id']>('v2');
   const activeMode = MODES.find((m) => m.id === modeId) ?? MODES[0];
+  const [modeRes, setModeRes] = useState<RunResult | null>(null);
+  const [modeBusy, setModeBusy] = useState(false);
   useReveal();
+
+  const runEditionSample = async () => {
+    if (!activeMode.runnable) return;
+    setModeBusy(true);
+    try {
+      setModeRes(await runSdevAsync(activeMode.code));
+    } finally {
+      setModeBusy(false);
+    }
+  };
 
   useEffect(() => {
     const el = heroRef.current;
@@ -180,8 +217,8 @@ const Index = () => {
               </p>
               <div className="mt-auto flex flex-wrap gap-2.5 pt-6">
                 <Link to="/ide" className="btn-ink text-xs">Open Browser IDE <ArrowRight className="h-3.5 w-3.5" /></Link>
-                <Link to="/docs/v2?track=learn" className="btn-line text-xs">Prism v2 Guide (Default)</Link>
-                <a href="#dialects" className="btn-line text-xs">26 Languages</a>
+                <Link to="/v2" className="btn-line text-xs">Prism v2 (Default)</Link>
+                <Link to="/syntax-free" className="btn-line text-xs">No-Syntax Edition</Link>
               </div>
             </div>
 
@@ -206,15 +243,19 @@ const Index = () => {
         <Section id="try" n="01" kicker="Try it" title={<>Real compiler. <span className="serif-i font-normal text-primary">Right here.</span></>}>
           <div className="grid gap-10 lg:grid-cols-12">
             <div className="rv lg:col-span-3 space-y-4 text-muted-foreground">
-              <p>Every Run below goes through the same lexer, parser, interpreter and bytecode compiler the IDE uses — console, 2D canvas, HTML apps, and live OCE causal demos included.</p>
-              <p className="text-sm">Try <strong className="text-foreground">oce-sensor.sdev</strong> (virtual Arduino trend discovery) or <strong className="text-foreground">oce-ball.sdev</strong> (learn gravity on 2D Canvas without coding <code className="font-mono text-xs">g = 9.8</code>), or press <kbd className="rounded border border-border px-1 font-mono text-xs">⌘↵</kbd>.</p>
-              <Link to="/docs/oce" className="inline-flex items-center gap-1 font-mono text-xs text-primary hover:underline">See OCE real-world tutorials →</Link>
+              <p>Every Run goes through the real toolchain in your browser — <strong className="text-foreground">Prism v2</strong> on the WebAssembly Seed VM, <strong className="text-foreground">No-Syntax</strong> &amp; <strong className="text-foreground">sdev:ai</strong> via <code className="font-mono text-xs">understander.sdev</code>, plus 2D canvas, HTML apps, and OCE causal discovery.</p>
+              <p className="text-sm">Try <strong className="text-foreground">prism-v2.sdev</strong>, <strong className="text-foreground">no-syntax.sdev</strong> (click the <strong className="text-foreground">Canonical</strong> tab to inspect how sdev read it!), or <strong className="text-foreground">sdev-ai.sdev</strong>.</p>
+              <div className="flex flex-col gap-1.5 pt-1">
+                <Link to="/v2" className="inline-flex items-center gap-1 font-mono text-xs text-primary hover:underline">Explore Prism v2 (#!sdev v2) →</Link>
+                <Link to="/syntax-free" className="inline-flex items-center gap-1 font-mono text-xs text-primary hover:underline">Try the No-Syntax live lab →</Link>
+                <Link to="/docs/oce" className="inline-flex items-center gap-1 font-mono text-xs text-muted-foreground hover:text-primary hover:underline">See OCE causal tutorials →</Link>
+              </div>
             </div>
             <div className="rv lg:col-span-9" style={{ ['--d' as string]: '120ms' }}><LivePlayground /></div>
           </div>
         </Section>
 
-        <Section n="02" kicker="Editions" title={<>Four ways in. <span className="serif-i font-normal text-primary">One runtime underneath.</span></>}>
+        <Section n="02" kicker="Editions" title={<>Five ways in. <span className="serif-i font-normal text-primary">One runtime underneath.</span></>}>
           <div className="rv grid gap-px overflow-hidden rounded-2xl border border-border bg-border lg:grid-cols-12" data-testid="home-editions">
             <div className="bg-card p-4 sm:p-6 lg:col-span-5 flex flex-col gap-2">
               {MODES.map((m) => {
@@ -223,11 +264,11 @@ const Index = () => {
                   <button
                     key={m.id}
                     data-testid={`edition-tab-${m.id}`}
-                    onClick={() => setModeId(m.id)}
+                    onClick={() => { setModeId(m.id); setModeRes(null); }}
                     className={`rounded-xl border p-4 text-left transition-colors ${active ? 'border-foreground bg-foreground text-background' : 'border-border bg-background/50 hover:border-foreground/40'}`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-display text-xl font-bold">{m.label}</span>
+                      <span className="font-display text-lg font-bold">{m.label}</span>
                       <span className={`font-mono text-[10px] uppercase tracking-wider ${active ? 'text-[hsl(var(--lime))]' : 'text-muted-foreground'}`}>{m.tag}</span>
                     </div>
                     <p className={`mt-1.5 text-xs leading-relaxed ${active ? 'text-background/80' : 'text-muted-foreground'}`}>{m.summary}</p>
@@ -237,24 +278,59 @@ const Index = () => {
             </div>
             <div className="ink p-6 sm:p-8 lg:col-span-7 flex flex-col justify-between">
               <div>
-                <div className="flex items-center justify-between border-b border-border pb-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
                   <span className="font-mono text-xs text-muted-foreground">{activeMode.label}</span>
-                  <button
-                    data-testid="edition-open-ide"
-                    onClick={() => openInIde(activeMode.code, activeMode.id, navigate)}
-                    className="inline-flex items-center gap-1.5 rounded-md bg-[hsl(var(--lime))] px-3 py-1 font-mono text-[11px] font-semibold text-[hsl(var(--ink))]"
-                  >
-                    <ExternalLink className="h-3 w-3" /> Open in IDE
-                  </button>
+                  <div className="flex items-center gap-2">
+                    {activeMode.runnable && (
+                      <button
+                        data-testid="edition-run"
+                        onClick={runEditionSample}
+                        disabled={modeBusy}
+                        className="inline-flex items-center gap-1.5 rounded-md bg-[hsl(var(--lime))] px-3 py-1 font-mono text-[11px] font-semibold text-[hsl(var(--ink))] transition-transform active:scale-95 disabled:opacity-60"
+                      >
+                        {modeBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />} Run
+                      </button>
+                    )}
+                    <button
+                      data-testid="edition-open-ide"
+                      onClick={() => openInIde(activeMode.code, activeMode.id, navigate)}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1 font-mono text-[11px] text-foreground hover:bg-foreground/10"
+                    >
+                      <ExternalLink className="h-3 w-3" /> Open in IDE
+                    </button>
+                  </div>
                 </div>
                 <SdevCode code={activeMode.code} numbered className="py-5" />
+                {modeRes && (
+                  <div className="mb-4 rounded-xl border border-border bg-background/50 p-3.5 font-mono text-xs leading-5">
+                    {modeRes.lines.map((l, i) => <p key={i} className="text-foreground">› {l}</p>)}
+                    {modeRes.error && <p className="text-[#ff8a7a]">{modeRes.error}</p>}
+                  </div>
+                )}
               </div>
-              <p className="border-t border-border pt-4 font-mono text-xs text-muted-foreground">{activeMode.note}</p>
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4 font-mono text-xs">
+                <span className="text-muted-foreground">{activeMode.note}</span>
+                <Link to={activeMode.href} className="text-[hsl(var(--lime))] hover:underline shrink-0">{activeMode.cta}</Link>
+              </div>
             </div>
           </div>
         </Section>
 
-        <Section id="dialects" n="03" kicker="Dialects" title={<>One language, <span className="serif-i font-normal text-primary">twenty-six</span> ways to write it.</>}>
+        <Section id="prism-v2" n="03" kicker="Prism v2" title={<>Plain English. <span className="serif-i font-normal text-primary">Native speed.</span></>}>
+          <p className="rv -mt-6 mb-10 max-w-2xl text-muted-foreground">
+            <strong>sdev v2 (&ldquo;Prism&rdquo;)</strong> is the clean, self-hosted heart of sdev. Start any file with <code className="font-mono text-xs text-foreground">#!sdev v2</code> for readable <code className="font-mono text-xs text-foreground">to … with … end</code> blocks, <code className="font-mono text-xs text-foreground">kind</code> classes, value-capturing closures, and direct compilation to WebAssembly and zero-dependency x86-64 binaries.
+          </p>
+          <div className="rv"><PrismV2Showcase /></div>
+        </Section>
+
+        <Section id="no-syntax" n="04" kicker="No-Syntax & sdev:ai" title={<>Forget the grammar. <span className="serif-i font-normal text-primary">Write your intent.</span></>}>
+          <p className="rv -mt-6 mb-10 max-w-2xl text-muted-foreground">
+            Alongside v1 and v2, the <strong>Code Understander</strong> is the syntax-free version of sdev — letting beginners, domain experts, hardware makers, and AI models write in whatever phrasing feels natural while <code className="font-mono text-xs text-foreground">understander.sdev</code> and <code className="font-mono text-xs text-foreground">ai-dialect.sdev</code> turn it into canonical sdev locally.
+          </p>
+          <div className="rv"><SyntaxFreeLab /></div>
+        </Section>
+
+        <Section id="dialects" n="05" kicker="Dialects" title={<>One language, <span className="serif-i font-normal text-primary">twenty-six</span> ways to write it.</>}>
           <p className="rv -mt-6 mb-10 max-w-2xl text-muted-foreground">Keywords are built into the lexer for 26 human languages. Pick a place on the map, read the keyword table, and run the same program written in that language.</p>
           <div className="rv"><DialectMap /></div>
         </Section>
@@ -262,7 +338,7 @@ const Index = () => {
         <section id="under-the-hood" className="ink" data-testid="home-selfhost">
           <div className="wrap grid gap-14 py-24 sm:py-32 lg:grid-cols-12">
             <div className="rv lg:col-span-5">
-              <p className="label">§04 — Self-hosting</p>
+              <p className="label">§06 — Self-hosting</p>
               <h2 className="mt-6 font-display text-4xl font-bold leading-[1.02] sm:text-5xl lg:text-6xl">It compiles itself. <span className="serif-i font-normal text-[hsl(var(--lime))]">Byte for byte.</span></h2>
               <p className="mt-6 max-w-md text-muted-foreground">The lexer, parser and code generator are written in sdev. Every change must rebuild the compiler with itself and produce identical output.</p>
               <div className="mt-10 grid grid-cols-[repeat(29,minmax(0,1fr))] gap-[3px]" aria-hidden="true">
@@ -287,7 +363,7 @@ const Index = () => {
           </div>
         </section>
 
-        <Section n="05" kicker="Targets" title={<>Write once. <span className="serif-i font-normal text-primary">Ship it anywhere.</span></>}>
+        <Section n="07" kicker="Targets" title={<>Write once. <span className="serif-i font-normal text-primary">Ship it anywhere.</span></>}>
           <div className="rv overflow-hidden rounded-2xl border border-border bg-card" data-testid="home-targets">
             {TARGETS.map((t, i) => {
               const inner = (
@@ -305,12 +381,12 @@ const Index = () => {
           </div>
         </Section>
 
-        <Section n="06" kicker="Learn" title={<>Everything is <span className="serif-i font-normal text-primary">open to read.</span></>}>
+        <Section n="08" kicker="Learn" title={<>Everything is <span className="serif-i font-normal text-primary">open to read.</span></>}>
           <div className="grid gap-4 md:grid-cols-3">
             {[
-              { icon: BookOpen, t: 'The sdev Book', d: 'The complete guide — second edition. Available in English and Bulgarian.', href: '/sdev-book-en.pdf', cta: 'Download PDF', ext: true },
-              { icon: Download, t: 'Documentation', d: 'Language reference, v2 stdlib, OCE causal engine, compiler internals and tooling.', href: '/docs', cta: 'Read the docs' },
-              { icon: Puzzle, t: 'Dialect Studio', d: 'Rename every keyword, pick your own block style, and publish your version of sdev.', href: '/dialects', cta: 'Build a dialect' },
+              { icon: Cpu, t: 'Prism v2 (#!sdev v2)', d: 'Interactive tour, v1 → v2 Rosetta table, pure-v2 stdlib modules, and WASM + native x86-64 architecture.', href: '/v2', cta: 'Explore Prism v2' },
+              { icon: Sparkles, t: 'No-Syntax & sdev:ai', d: 'Write in plain words, Python/JS habits, loose hardware blocks, or compact !#ai — live sandbox included.', href: '/syntax-free', cta: 'Open No-Syntax Lab' },
+              { icon: Puzzle, t: 'Dialect Studio', d: 'Rename every keyword, pick your own block style, and publish your deterministic version of sdev.', href: '/dialects', cta: 'Build a dialect' },
             ].map((c, i) => {
               const body = (
                 <div className="flex h-full min-h-[240px] flex-col rounded-2xl border border-border bg-card p-7 transition-[border-color,transform] duration-300 hover:-translate-y-1 hover:border-foreground/40">
@@ -322,12 +398,14 @@ const Index = () => {
               );
               return (
                 <div key={c.t} className="rv" style={{ ['--d' as string]: `${i * 90}ms` }}>
-                  {c.ext ? <a href={c.href} data-testid={`learn-${i}`} className="block h-full">{body}</a> : <Link to={c.href} data-testid={`learn-${i}`} className="block h-full">{body}</Link>}
+                  <Link to={c.href} data-testid={`learn-${i}`} className="block h-full">{body}</Link>
                 </div>
               );
             })}
           </div>
           <div className="rv mt-4 flex flex-wrap gap-3 text-sm">
+            <a href="/sdev-book-en.pdf" className="btn-line"><BookOpen className="h-4 w-4" /> The sdev Book (PDF)</a>
+            <Link to="/docs" className="btn-line"><Download className="h-4 w-4" /> Documentation</Link>
             <Link to="/libraries" className="btn-line"><Library className="h-4 w-4" /> Libraries</Link>
             <Link to="/extensions" className="btn-line"><Puzzle className="h-4 w-4" /> Extensions</Link>
             <Link to="/explore" className="btn-line">Community showcase <ArrowUpRight className="h-4 w-4" /></Link>

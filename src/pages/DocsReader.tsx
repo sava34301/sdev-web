@@ -11,7 +11,7 @@ import { SiteFooter } from '@/components/site/SiteFooter';
 import { CanvasPanel } from '@/components/CanvasPanel';
 import { WebPreviewPanel } from '@/components/ide/WebPreviewPanel';
 import { SdevCode } from '@/components/home/SdevCode';
-import { openInIde, runSdev, type RunResult } from '@/components/home/engine';
+import { openInIde, runSdevAsync, editionLabel, type RunResult } from '@/components/home/engine';
 import { slugify } from '@/lib/utils';
 import { CATEGORIES, SOURCES, normalizeRelPath, resolveSourceId } from './Docs';
 
@@ -39,20 +39,33 @@ const PDFS: Record<string, string> = { 'book-en': '/sdev-book-en.pdf', 'book-bg'
 function CodeBlock({ lang, code }: { lang?: string; code: string }) {
   const navigate = useNavigate();
   const [res, setRes] = useState<RunResult | null>(null);
+  const [busy, setBusy] = useState(false);
   const isSdev = !lang || lang === 'sdev' || lang === 'sd';
-  const canRunInline = isSdev && !code.trimStart().startsWith('#!sdev v2') && !code.trimStart().startsWith('!#ai') && !code.trimStart().startsWith('#!dialect') && !/\bboard\s+"/.test(code);
+  const canRunInline = isSdev && !code.trimStart().startsWith('#!dialect') && !/\bboard\s+(?:"|'|\w+\s*(?:::|:|\{))/.test(code);
+
+  const handleRun = async () => {
+    setBusy(true);
+    try {
+      setRes(await runSdevAsync(code));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <div className="ink not-prose my-7 overflow-hidden rounded-xl border border-border">
       <div className="flex items-center justify-between border-b border-border px-4 py-2">
-        <span className="font-mono text-[11px] uppercase tracking-widest text-muted-foreground">{lang || 'sdev'}</span>
+        <span className="font-mono text-[11px] uppercase tracking-widest text-muted-foreground">
+          {code.trimStart().startsWith('#!sdev v2') ? 'sdev v2 · prism' : code.trimStart().startsWith('!#ai') ? 'sdev:ai' : (lang || 'sdev')}
+        </span>
         <div className="flex items-center gap-1">
           {canRunInline && (
             <button
-              onClick={() => setRes(runSdev(code))}
-              className="inline-flex h-7 items-center gap-1 rounded bg-[hsl(var(--lime))] px-2.5 text-[11px] font-semibold text-[hsl(var(--ink))] transition-transform active:scale-95"
+              onClick={handleRun}
+              disabled={busy}
+              className="inline-flex h-7 items-center gap-1 rounded bg-[hsl(var(--lime))] px-2.5 text-[11px] font-semibold text-[hsl(var(--ink))] transition-transform active:scale-95 disabled:opacity-60"
             >
-              <Play className="h-3 w-3" /> Run
+              {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />} Run
             </button>
           )}
           {isSdev && (
@@ -66,6 +79,11 @@ function CodeBlock({ lang, code }: { lang?: string; code: string }) {
       {isSdev ? <SdevCode code={code} className="p-4" /> : <pre className="overflow-x-auto p-4 font-mono text-[13px] leading-6 text-foreground/90">{code}</pre>}
       {res && (
         <div className="border-t border-border bg-background/60 p-3 font-mono text-xs leading-5">
+          {res.edition && (
+            <p className="mb-1.5 text-[10px] uppercase tracking-wider text-[hsl(var(--lime))]">
+              {editionLabel(res.edition)} · {res.ms.toFixed(2)} ms
+            </p>
+          )}
           {res.web?.produced && (
             <div className="mb-2 overflow-hidden rounded-lg border border-border bg-white text-[#13161b]">
               <div className="h-52 [&>*]:h-full"><WebPreviewPanel state={res.web} /></div>
@@ -78,7 +96,7 @@ function CodeBlock({ lang, code }: { lang?: string; code: string }) {
           )}
           {res.lines.map((l, i) => <p key={i} className="text-foreground">› {l}</p>)}
           {!res.error && res.lines.length === 0 && res.commands.length === 0 && !res.web?.produced && (
-            <p className="text-muted-foreground">✓ Ran in {res.ms.toFixed(2)} ms</p>
+            <p className="text-muted-foreground">✓ Ran cleanly</p>
           )}
           {res.error && <p className="text-[#ff8a7a]">{res.error}</p>}
         </div>

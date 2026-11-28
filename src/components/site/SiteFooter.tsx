@@ -4,7 +4,7 @@ import releaseInfo from '../../../release.json';
 
 const COLS: { h: string; l: [string, string][] }[] = [
   { h: 'Build', l: [['Web IDE', '/ide'], ['Command line', '/downloads/sdev.mjs'], ['VS Code extension', '/downloads/sdev-language.vsix'], ['WebAssembly seed', '/downloads/sdev-seed.wasm']] },
-  { h: 'Learn', l: [['Documentation', '/docs'], ['The sdev Book (EN)', '/sdev-book-en.pdf'], ['Книгата за sdev (BG)', '/sdev-book-bg.pdf'], ['Self-hosting guide', '/docs/self-hosting-design-guide']] },
+  { h: 'Learn', l: [['Prism v2 (#!sdev v2)', '/v2'], ['No-Syntax & sdev:ai', '/syntax-free'], ['Documentation', '/docs'], ['The sdev Book (EN)', '/sdev-book-en.pdf'], ['Книгата за sdev (BG)', '/sdev-book-bg.pdf'], ['Self-hosting guide', '/docs/self-hosting-design-guide']] },
   { h: 'Ecosystem', l: [['Dialects', '/dialects'], ['Libraries', '/libraries'], ['Extensions', '/extensions'], ['Community', '/explore'], ['My sdev', '/my']] },
   { h: 'Account & Legal', l: [['Sign in', '/auth'], ['Account', '/account'], ['Privacy', '/privacy'], ['Terms', '/terms']] },
 ];
