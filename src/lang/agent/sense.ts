@@ -60,7 +60,7 @@ export function builtinNames(): Set<string> {
     try {
       builtinCache = new Set(runtimeNames());
       // the window toolkit (window, button, label, uiget, …) is there in the IDE too
-      for (const n of ['window','endwindow','row','endrow','column','endcolumn','group','endgroup','tabs','endtabs','tab','endtab','heading','label','paragraph','image','divider','spacer','progress','button','textarea','checkbox','slider','select','table','menu','endmenu','menuitem','uiget','uiset','show','alert']) builtinCache.add(n);
+      for (const n of ['window','endwindow','row','endrow','column','endcolumn','group','endgroup','tabs','endtabs','tab','endtab','heading','label','paragraph','image','divider','spacer','progress','button','textarea','checkbox','slider','select','table','menu','endmenu','menuitem','uiget','uiset','ui_get','ui_set','show','alert']) builtinCache.add(n);
       // graphics / turtle builtins available in the IDE runtime
       try {
         const gfx = createGraphicsBuiltins(

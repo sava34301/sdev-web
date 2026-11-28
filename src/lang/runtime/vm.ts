@@ -23,7 +23,7 @@ export class VM {
   private steps = 0;
   kernel: Kernel;
 
-  constructor(output: OutputCallback) {
+  constructor(output: OutputCallback, extraBuiltins?: Map<string, SdevFunction>) {
     this.output = output;
     this.globals = new Environment();
 
@@ -35,6 +35,11 @@ export class VM {
     const { builtins: kernelBuiltins, kernel } = createKernelBuiltins(output);
     this.kernel = kernel;
     kernelBuiltins.forEach((fn, name) => this.globals.define(name, fn));
+
+    // Optional host builtins (e.g. IDE 2D Canvas & Turtle graphics)
+    if (extraBuiltins) {
+      extraBuiltins.forEach((fn, name) => this.globals.define(name, fn));
+    }
 
     // Constants
     this.globals.define('PI', Math.PI);

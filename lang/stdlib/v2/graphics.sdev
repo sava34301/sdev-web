@@ -150,9 +150,9 @@ to gfx_text with txt x y
 end
 
 to gfx_linear_gradient with grad_id x1 y1 x2 y2 c1 c2
-  set def to "<linearGradient id=\"" + concat(grad_id, "") + "\" x1=\"" + str(x1) + "%\" y1=\"" + str(y1) + "%\" x2=\"" + str(x2) + "%\" y2=\"" + str(y2) + "%\"><stop offset=\"0%\" stop-color=\"" + concat(c1, "") + "\"/><stop offset=\"100%\" stop-color=\"" + concat(c2, "") + "\"/></linearGradient>"
+  set grad_def to "<linearGradient id=\"" + concat(grad_id, "") + "\" x1=\"" + str(x1) + "%\" y1=\"" + str(y1) + "%\" x2=\"" + str(x2) + "%\" y2=\"" + str(y2) + "%\"><stop offset=\"0%\" stop-color=\"" + concat(c1, "") + "\"/><stop offset=\"100%\" stop-color=\"" + concat(c2, "") + "\"/></linearGradient>"
   set cur to concat(_gfx[10], "")
-  set _gfx[10] to cur + def
+  set _gfx[10] to cur + grad_def
   set _gfx[3] to "url(#" + concat(grad_id, "") + ")"
   set _gfx[7] to 1
   return 0

@@ -310,6 +310,8 @@ export function createUiBuiltins(
     emit(state);
     return null;
   }});
+  builtins.set('ui_get', builtins.get('uiget')!);
+  builtins.set('ui_set', builtins.get('uiset')!);
 
   // Show window (re-emit in case)
   builtins.set('show', { type: 'builtin', call: () => { emit(state); return null; }});

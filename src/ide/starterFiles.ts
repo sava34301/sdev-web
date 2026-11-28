@@ -70,34 +70,35 @@ cycle i < 210 ::
     id: '8',
     name: 'ui-app.sdev',
     content: `// Interactive Desktop UI — opens in the APP tab
-window("Task Counter Studio", 440, 320)
-ui_set("count", 3)
-ui_set("note", "Ship the release")
+window("Task Counter Studio", 440, 340)
+uiset("count", 3)
+uiset("note", "Ship the release")
 
 heading("Workshop Counter", 2)
-paragraph("Interactive native-style widgets driven directly by sdev callbacks.")
+paragraph("Interactive widgets driven directly by sdev callbacks.")
 
-group("Live State", () -> ::
-  label({ bind: "note" })
-  input({ bind: "note", placeholder: "Update task label..." })
-  progress({ bind: "count", max: 10 })
-  row(() -> ::
+group("Live State")
+  label("@note")
+  input("note", "Update task label...")
+  progress("@count", 10)
+  row()
     button("-1", () -> ::
-      forge next be max(0, ui_get("count") - 1)
-      ui_set("count", next)
+      forge next be max(0, uiget("count") - 1)
+      uiset("count", next)
       speak("Count ->", next)
-    ;;, { variant: "outline" })
+    ;;, "outline")
     button("Reset", () -> ::
-      ui_set("count", 0)
+      uiset("count", 0)
       speak("Counter reset")
-    ;;, { variant: "secondary" })
+    ;;, "secondary")
     button("+1", () -> ::
-      forge next be min(10, ui_get("count") + 1)
-      ui_set("count", next)
+      forge next be min(10, uiget("count") + 1)
+      uiset("count", next)
       speak("Count ->", next)
     ;;)
-  ;;)
-;;)
+  endrow()
+endgroup()
+endwindow()
 `,
   },
   {
