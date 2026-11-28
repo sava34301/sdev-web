@@ -248,7 +248,7 @@ export function HardwareSimulatorCanvas({
             <div className="rounded border border-border/40 bg-background/50 p-2 flex flex-col justify-between">
               <div className="flex items-center justify-between text-[10px] text-muted-foreground">
                 <span className="flex items-center gap-1">
-                  <Gauge className="w-3 h-3 text-cyan-400" /> Servo
+                  <Gauge className="w-3 h-3 text-primary" /> Servo
                 </span>
                 <span className="font-mono text-foreground">
                   {simState.servoAngle !== null ? `${simState.servoAngle}° (D${simState.servoPin})` : 'idle'}
@@ -256,7 +256,7 @@ export function HardwareSimulatorCanvas({
               </div>
               <div className="flex items-center justify-between text-[10px] text-muted-foreground mt-1">
                 <span className="flex items-center gap-1">
-                  <Volume2 className="w-3 h-3 text-purple-400" /> Buzzer
+                  <Volume2 className="w-3 h-3 text-amber-400" /> Buzzer
                 </span>
                 <span className="font-mono text-foreground">
                   {simState.activeToneHz ? `${simState.activeToneHz} Hz` : 'silent'}

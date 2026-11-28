@@ -19,12 +19,12 @@ import { CanvasPanel, CanvasHandle } from '@/components/CanvasPanel';
 import { Button } from '@/components/ui/button';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import {
-  Download, Terminal, Code, SplitSquareHorizontal, Palette, X,
-  RefreshCw, CheckCircle2, Eye, EyeOff, AlertCircle, Sparkles, Globe, History,
+  Download, Terminal, Code, Palette, X, Cpu, BookOpen, Wand2, FolderOpen,
+  RefreshCw, CheckCircle2, Eye, EyeOff, AlertCircle, Sparkles, Globe, History, Usb, Plus,
 } from 'lucide-react';
 import { toast } from 'sonner';
 
-import { getActiveDialect, findLocalDialect } from '@/hooks/useDialects';
+import { useDialects, getActiveDialect, findLocalDialect } from '@/hooks/useDialects';
 import { useWorkspaceSync } from '@/hooks/useWorkspaceSync';
 import { useCodeTranslation } from '@/hooks/useCodeTranslation';
 import { useCloudFiles } from '@/hooks/useCloudFiles';
@@ -45,9 +45,10 @@ import {
 
 import type { Problem } from '@/components/ide/lintSdev';
 import type { GraphicsCommand, TurtleState } from '@/lang/stdlib/graphics';
-import type { IdeFile, IdeFolder, SidePanel, BottomPanel, IdeSettings } from '@/ide/types';
+import type { IdeFile, IdeFolder, SidePanel, BottomPanel, RunMode, IdeSettings } from '@/ide/types';
 import type { UiState, UiCallback } from '@/lang/stdlib/ui';
 import type { WebState } from '@/lang/stdlib/web';
+import { SdevMark } from '@/components/site/SdevMark';
 
 const PersonalPanel = lazy(() => import('@/components/ide/PersonalPanel').then(m => ({ default: m.PersonalPanel })));
 const IdeCommandPalette = lazy(() => import('@/components/ide/IdeCommandPalette').then(m => ({ default: m.IdeCommandPalette })));
@@ -65,6 +66,9 @@ const WasiComponentDialog = lazy(() => import('@/components/ide/WasiComponentDia
 const GitHubPushDialog = lazy(() => import('@/components/ide/GitHubPushDialog').then(m => ({ default: m.GitHubPushDialog })));
 const AppPreviewPanel = lazy(() => import('@/components/ide/AppPreviewPanel').then(m => ({ default: m.AppPreviewPanel })));
 const WebPreviewPanel = lazy(() => import('@/components/ide/WebPreviewPanel').then(m => ({ default: m.WebPreviewPanel })));
+const CompilerPanel = lazy(() => import('@/components/CompilerPanel').then(m => ({ default: m.CompilerPanel })));
+const CodeTranslator = lazy(() => import('@/components/CodeTranslator').then(m => ({ default: m.CodeTranslator })));
+const IdeExamplesPanel = lazy(() => import('@/components/ide/IdeExamplesPanel').then(m => ({ default: m.IdeExamplesPanel })));
 
 const LS_FILES = 'sdev-ide-files';
 const LS_FOLDERS = 'sdev-ide-folders';
@@ -74,6 +78,7 @@ const LS_SETTINGS = 'sdev-ide-settings';
 
 export default function IDEPage() {
   const navigate = useNavigate();
+  const { active: activeDialectCtx } = useDialects();
 
   const [files, setFiles] = useState<IdeFile[]>(() => loadJson(LS_FILES, STARTER_FILES));
   const [folders, setFolders] = useState<IdeFolder[]>(() => loadJson(LS_FOLDERS, []));
@@ -81,20 +86,45 @@ export default function IDEPage() {
   const [openIds, setOpenIds] = useState<string[]>(() => loadJson(LS_OPEN, ['1']));
   const [settings, setSettings] = useState<IdeSettings>(() => loadJson(LS_SETTINGS, DEFAULT_SETTINGS));
 
-  const [isMobile, setIsMobile] = useState(() => typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches);
-  const [sidePanel, setSidePanel] = useState<SidePanel>(() => (typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches ? null : 'explorer'));
-  const [showBottom, setShowBottom] = useState(false);
+  const [isMobile, setIsMobile] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches
+  );
+  const [sidePanel, setSidePanel] = useState<SidePanel>(
+    () => (typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches ? null : 'explorer')
+  );
+  const [showBottom, setShowBottom] = useState(
+    () => !(typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches)
+  );
   useEffect(() => {
     const mq = window.matchMedia('(max-width: 767px)');
     const on = () => setIsMobile(mq.matches);
     mq.addEventListener('change', on);
     return () => mq.removeEventListener('change', on);
   }, []);
+
   const [bottomPanel, setBottomPanel] = useState<BottomPanel>('terminal');
   const [showCommandPalette, setShowCommandPalette] = useState(false);
   const [showCanvas, setShowCanvas] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [runMode, setRunMode] = useState<'interpreter' | 'vm'>('interpreter');
+  const [runMode, setRunModeState] = useState<RunMode>(() => {
+    const stored = typeof localStorage !== 'undefined' ? localStorage.getItem('sdev_runtime') : null;
+    if (stored === 'v2' || stored === 'v2-wasm') return 'v2';
+    return 'interpreter';
+  });
+
+  const setRunMode = useCallback((next: RunMode) => {
+    setRunModeState(next);
+    try {
+      if (next === 'v2') localStorage.setItem('sdev_runtime', 'v2');
+      else localStorage.removeItem('sdev_runtime');
+    } catch {
+      /* ignore private mode */
+    }
+  }, []);
+
+  const cycleRunMode = useCallback(() => {
+    setRunMode(runMode === 'interpreter' ? 'vm' : runMode === 'vm' ? 'v2' : 'interpreter');
+  }, [runMode, setRunMode]);
 
   const [selectedLanguage, setSelectedLanguage] = useState('auto');
   const [translatedContent, setTranslatedContent] = useState<Map<string, string>>(new Map());
@@ -133,14 +163,23 @@ export default function IDEPage() {
   const [searchParams] = useSearchParams();
   const [cloudIds, setCloudIds] = useState<Record<string, string>>({});
 
-  const activeFile = files.find(f => f.id === activeId);
-  const openFiles = openIds.map(id => files.find(f => f.id === id)).filter(Boolean) as IdeFile[];
+  // Recover activeId if open tabs exist but activeId points to a closed/missing file
+  useEffect(() => {
+    if (openIds.length > 0 && !openIds.includes(activeId)) {
+      const validOpen = openIds.find((id) => files.some((f) => f.id === id));
+      if (validOpen) setActiveId(validOpen);
+    }
+  }, [openIds, activeId, files]);
+
+  const activeFile = openIds.includes(activeId) ? files.find((f) => f.id === activeId) : undefined;
+  const openFiles = openIds.map((id) => files.find((f) => f.id === id)).filter(Boolean) as IdeFile[];
   const translatedSourceForActive = activeFile
     ? (activeFile.understood?.source ?? translatedContent.get(activeFile.id) ?? readSignature(activeFile.content)?.translated ?? null)
     : null;
   const activePlainBody = activeFile ? stripSignature(activeFile.content) : '';
   const hasTranslation = Boolean(activeFile && translationHasDiff(activePlainBody, translatedSourceForActive));
 
+  // Imported gist / snippet from Explore, Gist, Docs, or Playground
   useEffect(() => {
     const imported = sessionStorage.getItem('sdev:imported_code');
     const importedName = sessionStorage.getItem('sdev:imported_name');
@@ -150,12 +189,24 @@ export default function IDEPage() {
       const id = nextFileId();
       const name = (importedName || 'imported').replace(/[^\w.-]/g, '_') + (importedName?.endsWith('.sdev') ? '' : '.sdev');
       const file: IdeFile = { id, name, content: imported };
-      setFiles(prev => [...prev, file]);
-      setOpenIds(prev => [...prev, id]);
+      setFiles((prev) => [...prev, file]);
+      setOpenIds((prev) => [...prev, id]);
       setActiveId(id);
-      toast.success('Imported gist into IDE');
+      toast.success('Opened snippet in Workshop');
     }
   }, []);
+
+  // URL query parameters: ?room=, ?panel=, ?sample=
+  const roomParam = searchParams.get('room');
+  useEffect(() => {
+    if (roomParam) {
+      setSidePanel('classroom');
+    }
+    const panelParam = searchParams.get('panel') as SidePanel | null;
+    if (panelParam) {
+      setSidePanel(panelParam);
+    }
+  }, [roomParam, searchParams]);
 
   useEffect(() => {
     const cloudParam = searchParams.get('cloud');
@@ -186,10 +237,10 @@ export default function IDEPage() {
             }
           : undefined,
       };
-      setFiles(prev => [...prev, file]);
-      setOpenIds(prev => [...prev, id]);
+      setFiles((prev) => [...prev, file]);
+      setOpenIds((prev) => [...prev, id]);
       setActiveId(id);
-      setCloudIds(prev => ({ ...prev, [id]: data.id }));
+      setCloudIds((prev) => ({ ...prev, [id]: data.id }));
       toast.success('Loaded ' + data.name);
     })();
   }, [searchParams, user]);
@@ -210,7 +261,7 @@ export default function IDEPage() {
     hydratedAppliedRef.current = true;
     if (!hydrated.hasRemoteData) {
       setCloudIds({});
-      setFiles(prev => prev.map(file => ({ ...file, cloudId: null })));
+      setFiles((prev) => prev.map((file) => ({ ...file, cloudId: null })));
       return;
     }
     setFolders(hydrated.folders);
@@ -221,45 +272,7 @@ export default function IDEPage() {
   }, [hydrated]);
   useEffect(() => { hydratedAppliedRef.current = false; }, [user?.id]);
 
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      const ctrl = e.ctrlKey || e.metaKey;
-      if (ctrl && e.key === 'p') { e.preventDefault(); setShowCommandPalette(true); }
-      if (ctrl && e.shiftKey && e.key === 'Enter') { e.preventDefault(); void runCode({ noUnderstand: true }); }
-      else if (ctrl && e.key === 'Enter') { e.preventDefault(); void runCode(); }
-      if (ctrl && e.key === 's') { e.preventDefault(); void downloadCurrentFile('written'); }
-      if (ctrl && e.key === 'b') { e.preventDefault(); setSidePanel(p => p === 'explorer' ? null : 'explorer'); }
-      if (ctrl && e.shiftKey && (e.key === 'F' || e.key === 'f')) { e.preventDefault(); setSidePanel(p => p === 'search' ? null : 'search'); }
-      if (ctrl && e.shiftKey && (e.key === 'O' || e.key === 'o')) { e.preventDefault(); setSidePanel(p => p === 'outline' ? null : 'outline'); }
-      if (ctrl && e.shiftKey && (e.key === 'M' || e.key === 'm')) { e.preventDefault(); setBottomPanel('problems'); }
-      if (ctrl && e.shiftKey && (e.key === 'P' || e.key === 'p')) { e.preventDefault(); setShowCommandPalette(true); }
-      if (ctrl && e.key === 'g') { e.preventDefault(); setShowGoToLine(true); }
-      if (e.key === 'F1') {
-        e.preventDefault();
-        const word = editorRef.current?.getWordAtCursor?.();
-        if (word) {
-          void import('@/lang/registry/api-registry').then(({ findApi, searchApis }) => {
-            if (findApi(word) || searchApis(word).length > 0) {
-              setSidePanel('runtime');
-              setRuntimeQuery(word);
-            } else {
-              setShowCommandPalette(true);
-            }
-          });
-          return;
-        }
-        setShowCommandPalette(true);
-      }
-      if (e.key === 'F11') { e.preventDefault(); setIsFullscreen(f => !f); }
-      if (ctrl && e.key === '`') { e.preventDefault(); setBottomPanel('terminal'); }
-      if (ctrl && e.altKey && (e.key === 'z' || e.key === 'Z')) { e.preventDefault(); setZenMode(z => !z); }
-      if (e.key === 'Escape') { setShowCommandPalette(false); setShowGoToLine(false); }
-    };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeFile]);
-
+  // Live Diagnostics (reacts to active file edits AND active dialect changes)
   const [problems, setProblems] = useState<Problem[]>([]);
   useEffect(() => {
     let cancelled = false;
@@ -268,484 +281,632 @@ export default function IDEPage() {
       void import('@/components/ide/lintSdev').then(async ({ lintEditorFile }) => {
         if (cancelled) return;
         const result = activeFile
-          ? await lintEditorFile(activeFile.content, { dialectActive: Boolean(getActiveDialect()) })
+          ? await lintEditorFile(activeFile.content, { dialectActive: Boolean(activeDialectCtx || getActiveDialect()) })
           : [];
         if (!cancelled) setProblems(result);
       });
-    }, 300);
+    }, 250);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [activeFile?.id, activeFile?.content]);
+  }, [activeFile?.id, activeFile?.content, activeDialectCtx?.meta.slug]);
 
   const formatCurrent = useCallback(() => {
     if (!activeFile) return;
     const formatted = formatSdev(activeFile.content, settings.tabSize);
-    setFiles(prev => prev.map(f => f.id === activeId
-      ? { ...f, content: formatted, modified: true, understood: formatted === f.content ? f.understood : undefined }
-      : f));
-    toast.success('Formatted');
+    setFiles((prev) =>
+      prev.map((f) =>
+        f.id === activeId
+          ? { ...f, content: formatted, modified: true, understood: formatted === f.content ? f.understood : undefined }
+          : f
+      )
+    );
+    toast.success('Formatted document');
   }, [activeFile, activeId, settings.tabSize]);
 
-  const updateActiveContent = useCallback((content: string) => {
-    setFiles(prev => prev.map(f => {
-      if (f.id !== activeId) return f;
-      if (f.content === content) return f;
-      return { ...f, content, modified: true, understood: undefined };
-    }));
-    setTranslatedContent(prev => {
-      if (!prev.has(activeId)) return prev;
-      const next = new Map(prev);
-      next.delete(activeId);
-      return next;
-    });
-    if (settings.autoSave) {
-      if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current);
-      autoSaveTimer.current = setTimeout(() => {
-        setFiles(prev => prev.map(f => f.id === activeId ? { ...f, modified: false } : f));
-        setStatusMsg('Auto-saved');
-        setTimeout(() => setStatusMsg('Ready'), 1500);
-      }, 1500);
-    }
-  }, [activeId, settings.autoSave]);
-
-  const runCode = useCallback(async (override?: unknown, retried = false) => {
-    const overrideSrc = typeof override === 'string' ? override : undefined;
-    const reunderstand = typeof override === 'object' && override !== null && 'reunderstand' in override && Boolean((override as { reunderstand?: boolean }).reunderstand);
-    const noUnderstand = typeof override === 'object' && override !== null && 'noUnderstand' in override && Boolean((override as { noUnderstand?: boolean }).noUnderstand);
-    if (!activeFile) return;
-
-    let activeDialect = getActiveDialect();
-    const strippedSrc = stripSignature(activeFile.content);
-    let dialectSrc = strippedSrc;
-    try {
-      if (activeDialect || strippedSrc.includes('#!dialect')) {
-        const { resolveDialectSource } = await import('@/lang/dialect/resolve');
-        const { findLocalDialect } = await import('@/hooks/useDialects');
-        const resolved = resolveDialectSource(strippedSrc, activeDialect,
-          files.map(f => ({ name: f.name, content: stripSignature(f.content) })), findLocalDialect);
-        activeDialect = resolved.dialect;
-        dialectSrc = resolved.source;
+  const updateActiveContent = useCallback(
+    (content: string) => {
+      setFiles((prev) =>
+        prev.map((f) => {
+          if (f.id !== activeId) return f;
+          if (f.content === content) return f;
+          return { ...f, content, modified: true, understood: undefined };
+        })
+      );
+      setTranslatedContent((prev) => {
+        if (!prev.has(activeId)) return prev;
+        const next = new Map(prev);
+        next.delete(activeId);
+        return next;
+      });
+      if (settings.autoSave) {
+        if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current);
+        autoSaveTimer.current = setTimeout(() => {
+          setFiles((prev) => prev.map((f) => (f.id === activeId ? { ...f, modified: false } : f)));
+          setStatusMsg('Auto-saved');
+          setTimeout(() => setStatusMsg('Ready'), 1500);
+        }, 1500);
       }
-    } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
-      setError(message); setOutput([]); setStatusMsg(`✗ ${message}`);
-      setBottomPanel('terminal'); setIsRunning(false);
-      return;
-    }
-    const { applyExtensions } = await import('@/lang/dialect/extensions');
-    const hasDirectives = dialectSrc.includes('!#');
-    const writtenSrc = hasDirectives
-      ? (await import('@/lang/agent')).asWritten(dialectSrc)
-      : dialectSrc;
-    const runtimePref = (typeof localStorage !== 'undefined' && localStorage.getItem('sdev_runtime')) || null;
-    const wantsV2 = (src: string) => {
-      const head10 = src.split('\n', 10).map(l => l.trim());
-      const shebangV2 = head10.some(l => l.startsWith('#!sdev v2'));
-      const shebangV1 = head10.some(l => l.startsWith('#!sdev v1'));
-      return Boolean(activeDialect) || shebangV2 || (!shebangV1 && (runtimePref === 'v2' || runtimePref === 'v2-wasm'));
-    };
+    },
+    [activeId, settings.autoSave]
+  );
 
-    const tryV2 = async (src: string): Promise<{ success: boolean; output: string[]; error: string | null } | { notCompiled: string }> => {
-      const { runWasm, WasmSubsetError } = await import('@/lang-bridge/wasm-runtime');
-      const body = applyExtensions(src);
-      const { resolveLibraries } = await import('@/lang/dialect/registry');
-      const moduleMap: Record<string, string> = await resolveLibraries(body);
-      const canonicalizeFn = activeDialect ? (await import('@/lang/dialect/canonicalize')).canonicalize : null;
-      for (const f of files) {
-        const stripped = stripSignature(f.content);
-        const source = canonicalizeFn && activeDialect ? canonicalizeFn(stripped, activeDialect).source : stripped;
-        moduleMap[f.name] = source;
-        moduleMap['./' + f.name] = source;
-      }
-      try {
-        return await runWasm(body, moduleMap, { sourceLanguage: selectedLanguage, dialect: activeDialect });
-      } catch (e) {
-        if (e instanceof WasmSubsetError) return { notCompiled: e.message };
-        throw e;
-      }
-    };
-    const showV2 = (r: { success: boolean; output: string[]; error: string | null }) => {
-      setOutput(r.output);
-      setError(r.success ? undefined : r.error ?? 'error');
-      setStatusMsg(r.success ? (noUnderstand ? 'Done (v2 · without understanding)' : 'Done (v2 · self-hosted)') : `✗ ${r.error ?? 'error'}`);
-      if (!r.success) setBottomPanel('terminal');
-    };
+  const openBottomDockTab = useCallback((panel: BottomPanel) => {
+    setShowBottom(true);
+    setBottomPanel(panel);
+  }, []);
 
-    // v2: working code is compiled exactly as written before the understander reads it
-    let v2AsWrittenError: string | null = null;
-    if (overrideSrc === undefined && wantsV2(writtenSrc) && (activeDialect || noUnderstand || !(await import('@/lang/agent')).wordsNeedReading(writtenSrc))) {
-      setIsRunning(true);
-      setStatusMsg(noUnderstand ? 'Running (v2 · without understanding)…' : 'Running (v2 · self-hosted)…');
-      setUiState(null); setWebState(null);
-      try {
-        const r = await tryV2(writtenSrc);
-        if (!('notCompiled' in r)) { showV2(r); setIsRunning(false); return; }
-        if (activeDialect || noUnderstand) {
+  const runCode = useCallback(
+    async (override?: unknown, retried = false) => {
+      const overrideSrc = typeof override === 'string' ? override : undefined;
+      const reunderstand =
+        typeof override === 'object' &&
+        override !== null &&
+        'reunderstand' in override &&
+        Boolean((override as { reunderstand?: boolean }).reunderstand);
+      const noUnderstand =
+        typeof override === 'object' &&
+        override !== null &&
+        'noUnderstand' in override &&
+        Boolean((override as { noUnderstand?: boolean }).noUnderstand);
+      const explicitFile =
+        typeof override === 'object' && override !== null && 'file' in override
+          ? (override as { file?: IdeFile }).file
+          : undefined;
+      const targetFile = explicitFile ?? activeFile;
+      if (!targetFile) {
+        toast.error('Open or create a file first.');
+        return;
+      }
+
+      setShowBottom(true);
+
+      let activeDialect = activeDialectCtx ?? getActiveDialect();
+      const strippedSrc = stripSignature(targetFile.content);
+
+      // Pure hardware sketch check: if file ONLY has a board block and no sdev runtime statements, guide user to Hardware Simulator
+      if (/^[ \t]*board\s+/m.test(strippedSrc)) {
+        const { stripBoardBlocks } = await import('@/lang/hardware/strip');
+        if (!stripBoardBlocks(strippedSrc).replace(/\/\/[^\n]*|#[^\n]*/g, '').trim()) {
+          setSidePanel('hardware');
           setOutput([
-            `✗ the self-hosted sdev compiler cannot compile this yet: ${r.notCompiled}`,
-            '  v2 runs only on the self-hosted toolchain — no JavaScript fallback.',
-            '  Run it with #!sdev v1 while this feature is being self-hosted.',
+            `[hw] Board firmware sketch detected in ${targetFile.name}.`,
+            '     Opened the Hardware panel — run it live on the Virtual Breadboard Simulator or click Compile / Upload.',
           ]);
-          setError(r.notCompiled);
-          setStatusMsg('✗ not yet self-hosted');
+          setError(undefined);
+          setStatusMsg('Hardware sketch ready');
           setBottomPanel('terminal');
-          setIsRunning(false);
           return;
         }
-        v2AsWrittenError = r.notCompiled;
+      }
+
+      let dialectSrc = strippedSrc;
+      try {
+        if (activeDialect || strippedSrc.includes('#!dialect')) {
+          const { resolveDialectSource } = await import('@/lang/dialect/resolve');
+          const resolved = resolveDialectSource(
+            strippedSrc,
+            activeDialect,
+            files.map((f) => ({ name: f.name, content: stripSignature(f.content) })),
+            findLocalDialect
+          );
+          activeDialect = resolved.dialect;
+          dialectSrc = resolved.source;
+        }
       } catch (e) {
         const message = e instanceof Error ? e.message : String(e);
-        setError(message); setOutput([]); setBottomPanel('terminal');
-        setStatusMsg(`✗ v2: ${message}`);
+        setError(message);
+        setOutput([]);
+        setStatusMsg(`✗ ${message}`);
+        setBottomPanel('terminal');
         setIsRunning(false);
         return;
       }
-    }
 
-    const bodySum = checksum(strippedSrc);
-    const savedBySum =
-      !reunderstand &&
-      !noUnderstand &&
-      !activeDialect &&
-      activeFile.understood?.bodySum === bodySum
-        ? activeFile.understood.source
-        : null;
+      const { applyExtensions } = await import('@/lang/dialect/extensions');
+      const hasDirectives = dialectSrc.includes('!#');
+      const writtenSrc = hasDirectives ? (await import('@/lang/agent')).asWritten(dialectSrc) : dialectSrc;
+      const runtimePref = runMode === 'v2' ? 'v2' : (typeof localStorage !== 'undefined' && localStorage.getItem('sdev_runtime')) || null;
+      const wantsV2 = (src: string) => {
+        const head10 = src.split('\n', 10).map((l) => l.trim());
+        const shebangV2 = head10.some((l) => l.startsWith('#!sdev v2'));
+        const shebangV1 = head10.some((l) => l.startsWith('#!sdev v1'));
+        return Boolean(activeDialect) || shebangV2 || (!shebangV1 && (runtimePref === 'v2' || runtimePref === 'v2-wasm'));
+      };
 
-    let fileKey = activeFile.understood?.key ?? '';
-    let saved: string | null = savedBySum;
-    let skipUnderstandForValid = false;
-
-    if (overrideSrc === undefined && !noUnderstand && saved === null) {
-      const { senseFile, definedNames, understandKey, AGENT_VERSION } = await import('@/lang/agent');
-      const { withoutBoardBlocks } = await import('@/lang/agent/boards');
-      const quickSense = !reunderstand ? senseFile(withoutBoardBlocks(writtenSrc)) : null;
-      if (quickSense && !quickSense.suspicious && quickSense.parses) {
-        skipUnderstandForValid = true;
-      } else {
-        const projectNamesSet = new Set<string>();
+      const tryV2 = async (
+        src: string
+      ): Promise<{ success: boolean; output: string[]; error: string | null } | { notCompiled: string }> => {
+        const { runWasm, WasmSubsetError } = await import('@/lang-bridge/wasm-runtime');
+        const body = applyExtensions(src);
+        const { resolveLibraries } = await import('@/lang/dialect/registry');
+        const moduleMap: Record<string, string> = await resolveLibraries(body);
+        const canonicalizeFn = activeDialect ? (await import('@/lang/dialect/canonicalize')).canonicalize : null;
         for (const f of files) {
-          if (f.id === activeFile.id) continue;
-          for (const n of definedNames(stripSignature(f.content))) projectNamesSet.add(n);
+          const stripped = stripSignature(f.content);
+          const source = canonicalizeFn && activeDialect ? canonicalizeFn(stripped, activeDialect).source : stripped;
+          moduleMap[f.name] = source;
+          moduleMap['./' + f.name] = source;
         }
-        const projectNames = [...projectNamesSet];
-        fileKey = understandKey(dialectSrc, JSON.stringify([AGENT_VERSION, activeDialect ?? null, projectNames]));
-        if (!reunderstand && activeFile.understood?.key === fileKey) {
-          saved = activeFile.understood.source;
+        try {
+          return await runWasm(body, moduleMap, { sourceLanguage: selectedLanguage, dialect: activeDialect });
+        } catch (e) {
+          if (e instanceof WasmSubsetError) return { notCompiled: e.message };
+          throw e;
+        }
+      };
+
+      const showV2 = (r: { success: boolean; output: string[]; error: string | null }, elapsedMs: number) => {
+        setOutput(r.output);
+        setError(r.success ? undefined : r.error ?? 'error');
+        setGraphicsCommands([]);
+        setShowCanvas(false);
+        setExecTime(elapsedMs);
+        setStatusMsg(
+          r.success
+            ? `✓ Done in ${elapsedMs}ms (v2 · self-hosted${noUnderstand ? ' · raw' : ''})`
+            : `✗ ${r.error ?? 'error'}`
+        );
+        setBottomPanel('terminal');
+        recordRun(
+          targetFile.name,
+          targetFile.content,
+          r.output.join('\n') + (r.error ? `\nERROR: ${r.error}` : ''),
+          r.success ? 'success' : 'error',
+          elapsedMs
+        );
+      };
+
+      // v2: working code is compiled as written before the understander reads it
+      let v2AsWrittenError: string | null = null;
+      if (
+        overrideSrc === undefined &&
+        wantsV2(writtenSrc) &&
+        (activeDialect || noUnderstand || !(await import('@/lang/agent')).wordsNeedReading(writtenSrc))
+      ) {
+        setIsRunning(true);
+        setStatusMsg(noUnderstand ? 'Running (v2 · raw)…' : 'Running (v2 · self-hosted)…');
+        setUiState(null);
+        setWebState(null);
+        const tV2 = performance.now();
+        try {
+          const r = await tryV2(writtenSrc);
+          if (!('notCompiled' in r)) {
+            showV2(r, Math.round((performance.now() - tV2) * 10) / 10);
+            setIsRunning(false);
+            return;
+          }
+          if (activeDialect || noUnderstand) {
+            setOutput([
+              `✗ the self-hosted sdev compiler cannot compile this yet: ${r.notCompiled}`,
+              '  v2 runs only on the self-hosted toolchain — no JavaScript fallback.',
+              '  Switch runtime to v1 or add #!sdev v1 while this feature is being self-hosted.',
+            ]);
+            setError(r.notCompiled);
+            setStatusMsg('✗ not yet self-hosted');
+            setBottomPanel('terminal');
+            setIsRunning(false);
+            return;
+          }
+          v2AsWrittenError = r.notCompiled;
+        } catch (e) {
+          const message = e instanceof Error ? e.message : String(e);
+          setError(message);
+          setOutput([]);
+          setBottomPanel('terminal');
+          setStatusMsg(`✗ v2: ${message}`);
+          setIsRunning(false);
+          return;
         }
       }
-    }
 
-    const understood = overrideSrc !== undefined
-      ? { source: overrideSrc, notes: [{ line: 0 }], brainUsed: 'none' as const, cached: false }
-      : noUnderstand || skipUnderstandForValid
-        ? { source: writtenSrc, notes: [] as unknown[], brainUsed: 'none' as const, cached: false }
-        : saved !== null
-          ? { source: saved, notes: [] as unknown[], brainUsed: activeFile.understood?.brainUsed ?? ('none' as const), cached: true }
-          : await (async () => {
-              const { understandAsync, definedNames } = await import('@/lang/agent');
-              const projectNamesSet = new Set<string>();
-              for (const f of files) {
-                if (f.id === activeFile.id) continue;
-                for (const n of definedNames(stripSignature(f.content))) projectNamesSet.add(n);
-              }
-              const projectNames = [...projectNamesSet];
-              const { onBrowserBrain } = await import('@/lang/agent/browser-brain');
-              const off = onBrowserBrain((b) => {
-                if (b.state === 'loading') setStatusMsg(`Preparing the built-in AI (first time only) — ${Math.round(b.progress * 100)}%`);
-              });
-              try { return await understandAsync(dialectSrc, { dialect: activeDialect, projectNames, fresh: reunderstand }); } finally { off(); }
-            })();
-    const brainMissing =
-      overrideSrc === undefined && !noUnderstand && !skipUnderstandForValid && saved === null
-        ? (await import('@/lang/agent/brain')).lastBrainMissing
-        : false;
-    if (brainMissing) {
-      const { browserBrainStatus } = await import('@/lang/agent/browser-brain');
-      const b = browserBrainStatus();
-      toast.info(b.state === 'unsupported' || b.state === 'failed'
-        ? b.text + ' Try Chrome or Edge, or switch on the website AI in Settings → Code understander AI.'
-        : 'The understander could not finish this file. Try again, or switch on the website AI in Settings → Code understander AI.');
-    }
-    const recipeOpsCount = translationHasDiff(strippedSrc, understood.source)
-      ? buildTranslationRecipe(strippedSrc, understood.source).length
-      : 0;
-    const baseUnderstoodMeta = {
-      key: fileKey,
-      bodySum,
-      source: understood.source,
-      notesCount: understood.notes.length,
-      brainUsed: understood.brainUsed,
-      fromCache: saved !== null || Boolean('cached' in understood && understood.cached),
-      detectedLanguage: activeFile.understood?.detectedLanguage ?? null,
-      recipeOps: recipeOpsCount || undefined,
-    };
-    if (overrideSrc === undefined && !noUnderstand && !skipUnderstandForValid && saved === null && !brainMissing) {
-      const fileId = activeFile.id;
-      setFiles((prev) => prev.map((f) => (f.id === fileId ? { ...f, understood: baseUnderstoodMeta } : f)));
-    } else if (overrideSrc !== undefined) {
-      const fileId = activeFile.id;
-      setFiles((prev) => prev.map((f) => (f.id === fileId ? { ...f, understood: { ...baseUnderstoodMeta, source: overrideSrc, fromCache: false } } : f)));
-    }
-    const canonicalSrc = understood.source;
-    if (understood.notes.length) {
-      setStatusMsg(`Agent understood ${understood.notes.length} line${understood.notes.length === 1 ? '' : 's'}`);
-    }
-    if (reunderstand && !brainMissing) {
-      const via = understood.brainUsed === 'online'
-        ? 'via Website AI'
-        : understood.brainUsed === 'local'
-          ? 'via Built-in AI'
-          : canonicalSrc.trim() !== writtenSrc.trim()
-            ? 'by understander rules'
-            : '(already canonical sdev)';
-      toast.success(`Re-understood ${via}`);
-    }
-    const rawSrc = applyExtensions(canonicalSrc);
+      const bodySum = checksum(strippedSrc);
+      const savedBySum =
+        !reunderstand && !noUnderstand && !activeDialect && targetFile.understood?.bodySum === bodySum
+          ? targetFile.understood.source
+          : null;
 
-    if (wantsV2(canonicalSrc)) {
-      setIsRunning(true);
-      setStatusMsg('Running (v2 · self-hosted)…');
-      setUiState(null); setWebState(null);
-      try {
-        let r = v2AsWrittenError !== null && canonicalSrc.trim() === writtenSrc.trim()
-          ? { notCompiled: v2AsWrittenError }
-          : await tryV2(canonicalSrc);
-        if ('notCompiled' in r && v2AsWrittenError === null && overrideSrc === undefined && canonicalSrc.trim() !== writtenSrc.trim()) {
-          const asIs = await tryV2(writtenSrc);
-          if (!('notCompiled' in asIs)) r = asIs;
-        }
-        if ('notCompiled' in r) {
-          const reason = v2AsWrittenError ?? r.notCompiled;
-          setOutput([
-            `✗ the self-hosted sdev compiler cannot compile this yet: ${reason}`,
-            '  v2 runs only on the self-hosted toolchain — no JavaScript fallback.',
-            '  Run it with #!sdev v1 while this feature is being self-hosted.',
-          ]);
-          setError(reason);
-          setStatusMsg('✗ not yet self-hosted');
-          setBottomPanel('terminal');
-          const failedId = activeFile.id;
-          setFiles((prev) => prev.map((f) => (f.id === failedId ? { ...f, understood: undefined } : f)));
+      let fileKey = targetFile.understood?.key ?? '';
+      let saved: string | null = savedBySum;
+      let skipUnderstandForValid = false;
+
+      if (overrideSrc === undefined && !noUnderstand && saved === null) {
+        const { senseFile, definedNames, understandKey, AGENT_VERSION } = await import('@/lang/agent');
+        const { withoutBoardBlocks } = await import('@/lang/agent/boards');
+        const quickSense = !reunderstand ? senseFile(withoutBoardBlocks(writtenSrc)) : null;
+        if (quickSense && !quickSense.suspicious && quickSense.parses) {
+          skipUnderstandForValid = true;
         } else {
-          showV2(r);
+          const projectNamesSet = new Set<string>();
+          for (const f of files) {
+            if (f.id === targetFile.id) continue;
+            for (const n of definedNames(stripSignature(f.content))) projectNamesSet.add(n);
+          }
+          const projectNames = [...projectNamesSet];
+          fileKey = understandKey(dialectSrc, JSON.stringify([AGENT_VERSION, activeDialect ?? null, projectNames]));
+          if (!reunderstand && targetFile.understood?.key === fileKey) {
+            saved = targetFile.understood.source;
+          }
         }
+      }
+
+      const understood =
+        overrideSrc !== undefined
+          ? { source: overrideSrc, notes: [{ line: 0 }], brainUsed: 'none' as const, cached: false }
+          : noUnderstand || skipUnderstandForValid
+            ? { source: writtenSrc, notes: [] as unknown[], brainUsed: 'none' as const, cached: false }
+            : saved !== null
+              ? { source: saved, notes: [] as unknown[], brainUsed: targetFile.understood?.brainUsed ?? ('none' as const), cached: true }
+              : await (async () => {
+                  const { understandAsync, definedNames } = await import('@/lang/agent');
+                  const projectNamesSet = new Set<string>();
+                  for (const f of files) {
+                    if (f.id === targetFile.id) continue;
+                    for (const n of definedNames(stripSignature(f.content))) projectNamesSet.add(n);
+                  }
+                  const projectNames = [...projectNamesSet];
+                  const { onBrowserBrain } = await import('@/lang/agent/browser-brain');
+                  const off = onBrowserBrain((b) => {
+                    if (b.state === 'loading') {
+                      setStatusMsg(`Preparing built-in AI — ${Math.round(b.progress * 100)}%`);
+                    }
+                  });
+                  try {
+                    return await understandAsync(dialectSrc, { dialect: activeDialect, projectNames, fresh: reunderstand });
+                  } finally {
+                    off();
+                  }
+                })();
+
+      const brainMissing =
+        overrideSrc === undefined && !noUnderstand && !skipUnderstandForValid && saved === null
+          ? (await import('@/lang/agent/brain')).lastBrainMissing
+          : false;
+      if (brainMissing) {
+        const { browserBrainStatus } = await import('@/lang/agent/browser-brain');
+        const b = browserBrainStatus();
+        toast.info(
+          b.state === 'unsupported' || b.state === 'failed'
+            ? b.text + ' Configure a local LLM or switch on website AI in Settings → Code understander AI.'
+            : 'The understander could not finish this file. Try again or configure AI in Settings.'
+        );
+      }
+
+      const recipeOpsCount = translationHasDiff(strippedSrc, understood.source)
+        ? buildTranslationRecipe(strippedSrc, understood.source).length
+        : 0;
+      const baseUnderstoodMeta = {
+        key: fileKey,
+        bodySum,
+        source: understood.source,
+        notesCount: understood.notes.length,
+        brainUsed: understood.brainUsed,
+        fromCache: saved !== null || Boolean('cached' in understood && understood.cached),
+        detectedLanguage: targetFile.understood?.detectedLanguage ?? null,
+        recipeOps: recipeOpsCount || undefined,
+      };
+      if (overrideSrc === undefined && !noUnderstand && !skipUnderstandForValid && saved === null && !brainMissing) {
+        const fileId = targetFile.id;
+        setFiles((prev) => prev.map((f) => (f.id === fileId ? { ...f, understood: baseUnderstoodMeta } : f)));
+      } else if (overrideSrc !== undefined) {
+        const fileId = targetFile.id;
+        setFiles((prev) =>
+          prev.map((f) => (f.id === fileId ? { ...f, understood: { ...baseUnderstoodMeta, source: overrideSrc, fromCache: false } } : f))
+        );
+      }
+
+      const canonicalSrc = understood.source;
+      if (understood.notes.length) {
+        setStatusMsg(`Understood ${understood.notes.length} line${understood.notes.length === 1 ? '' : 's'}`);
+      }
+      if (reunderstand && !brainMissing) {
+        const via =
+          understood.brainUsed === 'online'
+            ? 'via Website AI'
+            : understood.brainUsed === 'local'
+              ? 'via Built-in AI'
+              : canonicalSrc.trim() !== writtenSrc.trim()
+                ? 'by understander rules'
+                : '(already canonical sdev)';
+        toast.success(`Re-understood ${via}`);
+      }
+      const rawSrc = applyExtensions(canonicalSrc);
+
+      if (wantsV2(canonicalSrc)) {
+        setIsRunning(true);
+        setStatusMsg('Running (v2 · self-hosted)…');
+        setUiState(null);
+        setWebState(null);
+        const tV2 = performance.now();
+        try {
+          let r =
+            v2AsWrittenError !== null && canonicalSrc.trim() === writtenSrc.trim()
+              ? { notCompiled: v2AsWrittenError }
+              : await tryV2(canonicalSrc);
+          if ('notCompiled' in r && v2AsWrittenError === null && overrideSrc === undefined && canonicalSrc.trim() !== writtenSrc.trim()) {
+            const asIs = await tryV2(writtenSrc);
+            if (!('notCompiled' in asIs)) r = asIs;
+          }
+          if ('notCompiled' in r) {
+            const reason = v2AsWrittenError ?? r.notCompiled;
+            setOutput([
+              `✗ the self-hosted sdev compiler cannot compile this yet: ${reason}`,
+              '  v2 runs only on the self-hosted toolchain — no JavaScript fallback.',
+              '  Switch runtime to v1 or add #!sdev v1 while this feature is being self-hosted.',
+            ]);
+            setError(reason);
+            setStatusMsg('✗ not yet self-hosted');
+            setBottomPanel('terminal');
+            const failedId = targetFile.id;
+            setFiles((prev) => prev.map((f) => (f.id === failedId ? { ...f, understood: undefined } : f)));
+          } else {
+            showV2(r, Math.round((performance.now() - tV2) * 10) / 10);
+          }
+        } catch (e) {
+          setStatusMsg(`✗ v2: ${e instanceof Error ? e.message : String(e)}`);
+        } finally {
+          setIsRunning(false);
+        }
+        return;
+      }
+
+      const { stripBoardBlocks } = await import('@/lang/hardware/strip');
+      let code = stripBoardBlocks(rawSrc);
+      const outputLines: string[] = [];
+      const commands: GraphicsCommand[] = [];
+      let turtleState: TurtleState = { x: 200, y: 200, angle: -90, penDown: true, color: '#1f7a5a', width: 2 };
+      uiStateRef.current = null;
+      setUiState(null);
+      setWebState(null);
+      setIsRunning(true);
+      setStatusMsg(noUnderstand ? 'Running (raw)…' : 'Running…');
+
+      if (selectedLanguage !== 'English') {
+        const tr = await translate(code, selectedLanguage);
+        if (tr) {
+          code = tr.translated;
+          if (tr.usedAI) toast.info('Translated using fallback engine');
+          const humanLangDetected = tr.detectedLanguage && tr.detectedLanguage !== 'English' ? tr.detectedLanguage : null;
+          if (humanLangDetected || code.trim() !== stripBoardBlocks(rawSrc).trim()) {
+            const translatedCode = code;
+            const fileId = targetFile.id;
+            setTranslatedContent((prev) => {
+              const next = new Map(prev);
+              next.set(fileId, translatedCode);
+              return next;
+            });
+            setFiles((prev) =>
+              prev.map((f) =>
+                f.id === fileId
+                  ? {
+                      ...f,
+                      understood: {
+                        ...baseUnderstoodMeta,
+                        source: translatedCode,
+                        detectedLanguage: humanLangDetected,
+                      },
+                    }
+                  : f
+              )
+            );
+          }
+        }
+      }
+
+      if (/\blink\s+["']/.test(code)) {
+        try {
+          const { resolveLinks } = await import('@/lang/tools/linker');
+          code = resolveLinks(
+            code,
+            files.map((f) => ({ name: f.name, content: f.content })),
+            { entryName: targetFile.name }
+          );
+        } catch (linkErr) {
+          toast.error(`Module link warning: ${linkErr instanceof Error ? linkErr.message : String(linkErr)}`);
+        }
+      }
+
+      const lexerOpts = { sourceLanguage: 'English' as const, translate: false };
+      const t0 = performance.now();
+
+      try {
+        const [{ Lexer }, { Parser }] = await Promise.all([
+          import('@/lang/core/lexer'),
+          import('@/lang/core/parser'),
+        ]);
+        const lexer = new Lexer(code, lexerOpts);
+        const tokens = lexer.tokenize();
+        const parser = new Parser(tokens);
+        const ast = parser.parse();
+
+        let usedVm = false;
+        let producedWeb = false;
+        let producedUi = false;
+
+        if (runMode === 'vm') {
+          const [{ Compiler }, { VM }, { createGraphicsBuiltins }] = await Promise.all([
+            import('@/lang/runtime/compiler'),
+            import('@/lang/runtime/vm'),
+            import('@/lang/stdlib/graphics'),
+          ]);
+          const compiler = new Compiler();
+          const chunk = compiler.compile(ast);
+          const gfx = createGraphicsBuiltins(
+            (cmd) => commands.push(cmd),
+            () => turtleState,
+            (state) => { turtleState = { ...turtleState, ...state }; }
+          );
+          const vm = new VM((msg) => outputLines.push(msg), gfx);
+          vm.run(chunk);
+          usedVm = true;
+        } else {
+          const [{ Interpreter }, { createGraphicsBuiltins }, { createUiBuiltins }, { createWebBuiltins, bindWebBuiltinsToEnv }] =
+            await Promise.all([
+              import('@/lang/runtime/interpreter'),
+              import('@/lang/stdlib/graphics'),
+              import('@/lang/stdlib/ui'),
+              import('@/lang/stdlib/web'),
+            ]);
+          let interpreting = true;
+          const interpreter = new Interpreter(
+            (msg) => {
+              if (interpreting) outputLines.push(msg);
+              else setOutput((prev) => [...prev, msg]);
+            },
+            { bindWeb: false }
+          );
+          const env = interpreter.getGlobalEnv();
+          const gfx = createGraphicsBuiltins(
+            (cmd) => commands.push(cmd),
+            () => turtleState,
+            (state) => { turtleState = { ...turtleState, ...state }; }
+          );
+          gfx.forEach((fn, name) => env.define(name, fn));
+          const runtimeInput = env.get('input', 0) as { type: 'builtin' | 'user' | 'lambda'; call: (args: unknown[], line: number) => unknown };
+          uiHandlersRef.current.clear();
+          uiHandlerIdRef.current = 0;
+          let pendingUi: UiState | null = null;
+          const ui = createUiBuiltins(
+            (s) => {
+              producedUi = true;
+              uiStateRef.current = s;
+              if (interpreting) {
+                pendingUi = s;
+              } else {
+                setUiState({ nodes: new Map(s.nodes), rootId: s.rootId, values: new Map(s.values) });
+              }
+            },
+            (cb) => {
+              const id = ++uiHandlerIdRef.current;
+              uiHandlersRef.current.set(id, cb);
+              return id;
+            }
+          );
+          const uiInput = ui.get('input');
+          ui.forEach((fn, name) => {
+            if (name !== 'input') env.define(name, fn);
+          });
+          if (uiInput) {
+            env.define('input', {
+              type: 'builtin',
+              call: (args: unknown[], line: number) => {
+                const hasUiRoot = uiStateRef.current?.rootId != null;
+                if (hasUiRoot && args.length <= 2) return uiInput.call(args, line);
+                return runtimeInput.call(args, line);
+              },
+            });
+          }
+          let pendingWeb: WebState | null = null;
+          const web = createWebBuiltins((s) => {
+            producedWeb = true;
+            if (interpreting) {
+              pendingWeb = s;
+            } else {
+              setWebState({
+                ...s,
+                head: [...s.head],
+                stack: s.stack.map((b) => [...b]),
+                css: [...s.css],
+                js: [...s.js],
+                moduleJs: [...(s.moduleJs ?? [])],
+              });
+            }
+          });
+          bindWebBuiltinsToEnv(env, web, { hasUiRoot: () => uiStateRef.current?.rootId != null });
+          try {
+            interpreter.interpret(ast);
+          } finally {
+            interpreting = false;
+          }
+          if (pendingUi) {
+            setUiState({ nodes: new Map(pendingUi.nodes), rootId: pendingUi.rootId, values: new Map(pendingUi.values) });
+          }
+          if (pendingWeb) {
+            setWebState({
+              ...pendingWeb,
+              head: [...pendingWeb.head],
+              stack: pendingWeb.stack.map((b) => [...b]),
+              css: [...pendingWeb.css],
+              js: [...pendingWeb.js],
+              moduleJs: [...(pendingWeb.moduleJs ?? [])],
+            });
+          }
+        }
+
+        const elapsed = Math.round((performance.now() - t0) * 10) / 10;
+        setOutput(outputLines);
+        setError(undefined);
+        setGraphicsCommands(commands);
+        setExecTime(elapsed);
+
+        if (producedWeb) {
+          setShowCanvas(false);
+          setBottomPanel('web');
+        } else if (producedUi) {
+          setShowCanvas(false);
+          setBottomPanel('app');
+        } else if (commands.length > 0) {
+          setShowCanvas(true);
+          setBottomPanel('canvas');
+        } else {
+          setShowCanvas(false);
+          if (bottomPanel !== 'debugger' && bottomPanel !== 'scratchpad' && bottomPanel !== 'bytecode') {
+            setBottomPanel('terminal');
+          } else if (outputLines.length > 0) {
+            setBottomPanel('terminal');
+          }
+        }
+
+        setStatusMsg(
+          noUnderstand
+            ? `✓ Done in ${elapsed}ms (${usedVm ? 'VM · ' : ''}raw)`
+            : `✓ Done in ${elapsed}ms${usedVm ? ' (VM)' : ''}`
+        );
+        recordRun(targetFile.name, targetFile.content, outputLines.join('\n'), 'success', elapsed);
       } catch (e) {
-        setStatusMsg(`✗ v2: ${e instanceof Error ? e.message : String(e)}`);
+        const msg =
+          e instanceof Error
+            ? e.message
+            : typeof e === 'object' && e !== null
+              ? (() => { try { return JSON.stringify(e); } catch { return String(e); } })()
+              : String(e);
+        const rewritten = canonicalSrc.trim() !== writtenSrc.trim();
+        if (!retried && !noUnderstand) {
+          const { parses, unknownNames, reconsider } = await import('@/lang/agent');
+          if (rewritten && parses(writtenSrc)) {
+            setIsRunning(false);
+            return runCode(writtenSrc, true);
+          }
+          const neededReading = rewritten || !parses(writtenSrc) || unknownNames(writtenSrc).length > 0;
+          if (neededReading && !/!#agent\s*:\s*off/i.test(dialectSrc)) {
+            setStatusMsg('Agent is rethinking…');
+            const again = await reconsider(dialectSrc, msg, { dialect: activeDialect }).catch(() => null);
+            if (again?.source) {
+              setIsRunning(false);
+              return runCode(again.source, true);
+            }
+          }
+        }
+        if (!noUnderstand) {
+          const failedId = targetFile.id;
+          setFiles((prev) => prev.map((f) => (f.id === failedId ? { ...f, understood: undefined } : f)));
+        }
+        setOutput(outputLines);
+        setError(msg);
+        setExecTime(null);
+        setStatusMsg('✗ Error');
+        setBottomPanel('terminal');
+        recordRun(
+          targetFile.name,
+          targetFile.content,
+          outputLines.join('\n') + '\nERROR: ' + msg,
+          'error',
+          Math.round((performance.now() - t0) * 10) / 10
+        );
       } finally {
         setIsRunning(false);
       }
-      return;
-    }
-
-    const { stripBoardBlocks } = await import('@/lang/hardware/strip');
-    let code = stripBoardBlocks(rawSrc);
-    const outputLines: string[] = [];
-    const commands: GraphicsCommand[] = [];
-    let turtleState: TurtleState = { x: 200, y: 200, angle: -90, penDown: true, color: '#00ff88', width: 2 };
-    uiStateRef.current = null;
-    setUiState(null);
-    setWebState(null);
-    setIsRunning(true);
-    setStatusMsg(noUnderstand ? 'Running (without understanding)…' : 'Running…');
-
-    if (selectedLanguage !== 'English') {
-      const tr = await translate(code, selectedLanguage);
-      if (tr) {
-        code = tr.translated;
-        if (tr.usedAI) toast.info('Translated using fallback engine');
-        const humanLangDetected = tr.detectedLanguage && tr.detectedLanguage !== 'English' ? tr.detectedLanguage : null;
-        if (humanLangDetected || code.trim() !== stripBoardBlocks(rawSrc).trim()) {
-          const translatedCode = code;
-          const fileId = activeFile.id;
-          setTranslatedContent(prev => {
-            const next = new Map(prev);
-            next.set(fileId, translatedCode);
-            return next;
-          });
-          setFiles((prev) => prev.map((f) => (f.id === fileId ? {
-            ...f,
-            understood: {
-              ...baseUnderstoodMeta,
-              source: translatedCode,
-              detectedLanguage: humanLangDetected,
-            },
-          } : f)));
-        }
-      }
-    }
-
-    if (/\blink\s+["']/.test(code)) {
-      try {
-        const { resolveLinks } = await import('@/lang/tools/linker');
-        code = resolveLinks(
-          code,
-          files.map(f => ({ name: f.name, content: f.content })),
-          { entryName: activeFile.name }
-        );
-      } catch (linkErr) {
-        toast.error(`Module link warning: ${linkErr instanceof Error ? linkErr.message : String(linkErr)}`);
-      }
-    }
-
-    const lexerOpts = { sourceLanguage: 'English' as const, translate: false };
-    const t0 = performance.now();
-
-    try {
-      const [{ Lexer }, { Parser }] = await Promise.all([
-        import('@/lang/core/lexer'),
-        import('@/lang/core/parser'),
-      ]);
-      const lexer = new Lexer(code, lexerOpts);
-      const tokens = lexer.tokenize();
-      const parser = new Parser(tokens);
-      const ast = parser.parse();
-
-      let usedVm = false;
-      if (runMode === 'vm') {
-        const [{ Compiler }, { VM }, { createGraphicsBuiltins }] = await Promise.all([
-          import('@/lang/runtime/compiler'),
-          import('@/lang/runtime/vm'),
-          import('@/lang/stdlib/graphics'),
-        ]);
-        const compiler = new Compiler();
-        const chunk = compiler.compile(ast);
-        const gfx = createGraphicsBuiltins(
-          (cmd) => commands.push(cmd),
-          () => turtleState,
-          (state) => { turtleState = { ...turtleState, ...state }; }
-        );
-        const vm = new VM((msg) => outputLines.push(msg), gfx);
-        vm.run(chunk);
-        usedVm = true;
-      } else {
-        const [{ Interpreter }, { createGraphicsBuiltins }, { createUiBuiltins }, { createWebBuiltins, bindWebBuiltinsToEnv }] = await Promise.all([
-          import('@/lang/runtime/interpreter'),
-          import('@/lang/stdlib/graphics'),
-          import('@/lang/stdlib/ui'),
-          import('@/lang/stdlib/web'),
-        ]);
-        const interpreter = new Interpreter((msg) => outputLines.push(msg), { bindWeb: false });
-        const env = interpreter.getGlobalEnv();
-        const gfx = createGraphicsBuiltins(
-          (cmd) => commands.push(cmd),
-          () => turtleState,
-          (state) => { turtleState = { ...turtleState, ...state }; }
-        );
-        gfx.forEach((fn, name) => env.define(name, fn));
-        const runtimeInput = env.get('input', 0) as { type: 'builtin' | 'user' | 'lambda'; call: (args: unknown[], line: number) => unknown };
-        uiHandlersRef.current.clear();
-        uiHandlerIdRef.current = 0;
-        let interpreting = true;
-        let producedUi = false;
-        let pendingUi: UiState | null = null;
-        const ui = createUiBuiltins(
-          (s) => {
-            producedUi = true;
-            uiStateRef.current = s;
-            if (interpreting) {
-              pendingUi = s;
-            } else {
-              setUiState({ nodes: new Map(s.nodes), rootId: s.rootId, values: new Map(s.values) });
-            }
-          },
-          (cb) => { const id = ++uiHandlerIdRef.current; uiHandlersRef.current.set(id, cb); return id; }
-        );
-        const uiInput = ui.get('input');
-        ui.forEach((fn, name) => {
-          if (name !== 'input') env.define(name, fn);
-        });
-        if (uiInput) {
-          env.define('input', {
-            type: 'builtin',
-            call: (args: unknown[], line: number) => {
-              const hasUiRoot = uiStateRef.current?.rootId != null;
-              if (hasUiRoot && args.length <= 2) return uiInput.call(args, line);
-              return runtimeInput.call(args, line);
-            },
-          });
-        }
-        let producedWeb = false;
-        let pendingWeb: WebState | null = null;
-        const web = createWebBuiltins((s) => {
-          producedWeb = true;
-          if (interpreting) {
-            pendingWeb = s;
-          } else {
-            setWebState({
-              ...s,
-              head: [...s.head],
-              stack: s.stack.map(b => [...b]),
-              css: [...s.css],
-              js: [...s.js],
-              moduleJs: [...(s.moduleJs ?? [])],
-            });
-          }
-        });
-        bindWebBuiltinsToEnv(env, web, { hasUiRoot: () => uiStateRef.current?.rootId != null });
-        try {
-          interpreter.interpret(ast);
-        } finally {
-          interpreting = false;
-        }
-        if (pendingUi) {
-          setUiState({ nodes: new Map(pendingUi.nodes), rootId: pendingUi.rootId, values: new Map(pendingUi.values) });
-        }
-        if (pendingWeb) {
-          setWebState({
-            ...pendingWeb,
-            head: [...pendingWeb.head],
-            stack: pendingWeb.stack.map(b => [...b]),
-            css: [...pendingWeb.css],
-            js: [...pendingWeb.js],
-            moduleJs: [...(pendingWeb.moduleJs ?? [])],
-          });
-        }
-        if (producedWeb) setBottomPanel('web');
-        else if (producedUi) setBottomPanel('app');
-      }
-
-      const elapsed = Math.round((performance.now() - t0) * 10) / 10;
-      setOutput(outputLines);
-      setError(undefined);
-      setGraphicsCommands(commands);
-      setExecTime(elapsed);
-      if (commands.length > 0) {
-        setShowCanvas(true);
-        setBottomPanel('canvas');
-      }
-      setStatusMsg(
-        noUnderstand
-          ? `✓ Done in ${elapsed}ms (${usedVm ? 'VM · ' : ''}without understanding)`
-          : `✓ Done in ${elapsed}ms${usedVm ? ' (VM)' : ''}`
-      );
-      recordRun(activeFile.name, activeFile.content, outputLines.join('\n'), 'success', elapsed);
-    } catch (e) {
-      const msg = e instanceof Error
-        ? e.message
-        : typeof e === 'object' && e !== null ? (() => { try { return JSON.stringify(e); } catch { return String(e); } })() : String(e);
-      const rewritten = canonicalSrc.trim() !== writtenSrc.trim();
-      if (!retried && !noUnderstand) {
-        const { parses, unknownNames, reconsider } = await import('@/lang/agent');
-        if (rewritten) {
-          if (parses(writtenSrc)) { setIsRunning(false); return runCode(writtenSrc, true); }
-        }
-        const neededReading = rewritten || !parses(writtenSrc) || unknownNames(writtenSrc).length > 0;
-        if (neededReading && !/!#agent\s*:\s*off/i.test(dialectSrc)) {
-          setStatusMsg('Agent is rethinking…');
-          const again = await reconsider(dialectSrc, msg, { dialect: activeDialect }).catch(() => null);
-          if (again?.source) { setIsRunning(false); return runCode(again.source, true); }
-        }
-      }
-      if (!noUnderstand) { const failedId = activeFile.id; setFiles((prev) => prev.map((f) => (f.id === failedId ? { ...f, understood: undefined } : f))); }
-      setOutput(outputLines);
-      setError(msg);
-      setExecTime(null);
-      setStatusMsg('✗ Error');
-      setBottomPanel('terminal');
-      recordRun(activeFile.name, activeFile.content, outputLines.join('\n') + '\nERROR: ' + msg, 'error', Math.round((performance.now() - t0) * 10) / 10);
-    } finally {
-      setIsRunning(false);
-    }
-  }, [activeFile, runMode, selectedLanguage, translate, recordRun, files]);
+    },
+    [activeFile, activeDialectCtx, runMode, selectedLanguage, translate, recordRun, files, bottomPanel]
+  );
 
   const reunderstandCurrentFile = useCallback(async () => {
     if (!activeFile) return;
@@ -760,14 +921,36 @@ export default function IDEPage() {
     await runCode({ reunderstand: true });
   }, [activeFile, runCode]);
 
-  const newFile = useCallback((folderId: string | null = null) => {
+  const newFile = useCallback((folderId: string | null = null, initialContent?: string, customName?: string) => {
     const id = nextFileId();
-    setFiles(prev => {
-      const name = uniqueUntitled(prev);
-      return [...prev, { id, name, content: `// ${name}\n`, folderId } as IdeFile];
+    let created: IdeFile | null = null;
+    setFiles((prev) => {
+      let name = customName || uniqueUntitled(prev);
+      if (!name.endsWith('.sdev')) name += '.sdev';
+      if (customName && prev.some((f) => f.name === name)) {
+        const base = name.replace(/\.sdev$/i, '');
+        let n = 2;
+        while (prev.some((f) => f.name === `${base}-${n}.sdev`)) n++;
+        name = `${base}-${n}.sdev`;
+      }
+      created = { id, name, content: initialContent ?? `// ${name}\n\nspeak("Hello from ${name}!")\n`, folderId };
+      return [...prev, created];
     });
-    setOpenIds(prev => [...prev, id]);
+    setOpenIds((prev) => [...prev, id]);
     setActiveId(id);
+    return created;
+  }, []);
+
+  const duplicateFile = useCallback((fileId: string) => {
+    const src = files.find((f) => f.id === fileId);
+    if (!src) return;
+    const base = src.name.replace(/\.sdev$/i, '');
+    newFile(src.folderId ?? null, src.content, `${base}-copy.sdev`);
+    toast.success(`Duplicated ${src.name}`);
+  }, [files, newFile]);
+
+  const moveFile = useCallback((fileId: string, folderId: string | null) => {
+    setFiles((prev) => prev.map((f) => (f.id === fileId ? { ...f, folderId } : f)));
   }, []);
 
   const convertAiView = useCallback(async () => {
@@ -778,175 +961,238 @@ export default function IDEPage() {
     const source = toAi ? (activeFile.understood?.source ?? body) : body;
     const converted = toAi ? sdevToAi(source) : aiToSdev(source);
     const base = activeFile.name.replace(/(\.ai)?\.sdev$/, '');
-    const id = nextFileId();
-    setFiles(prev => {
-      let name = `${base}${toAi ? '.ai' : ''}.sdev`;
-      for (let n = 2; prev.some(f => f.name === name); n++) name = `${base}${toAi ? '.ai' : ''}-${n}.sdev`;
-      return [...prev, { id, name, content: converted, folderId: activeFile.folderId ?? null } as IdeFile];
-    });
-    setOpenIds(prev => [...prev, id]);
-    setActiveId(id);
+    newFile(activeFile.folderId ?? null, converted, `${base}${toAi ? '.ai' : ''}.sdev`);
     toast.success(toAi ? 'Opened as sdev:ai' : 'Opened as plain sdev');
-  }, [activeFile]);
+  }, [activeFile, newFile]);
 
   const openSample = useCallback(async (file: string) => {
     const res = await fetch(`/samples/${file}`);
-    if (!res.ok) { toast.error(`Could not open ${file}`); return; }
+    if (!res.ok) {
+      toast.error(`Could not open ${file}`);
+      return;
+    }
     const content = await res.text();
-    const id = nextFileId();
-    setFiles(prev => {
-      let name = file;
-      for (let n = 2; prev.some(f => f.name === name); n++) name = file.replace(/\.sdev$/, `-${n}.sdev`);
-      return [...prev, { id, name, content, folderId: null } as IdeFile];
-    });
-    setOpenIds(prev => [...prev, id]);
-    setActiveId(id);
-  }, []);
+    newFile(null, content, file);
+    toast.success(`Opened sample ${file}`);
+  }, [newFile]);
+
+  const openExampleAsFile = useCallback(
+    (fileName: string, code: string, autoRun = false) => {
+      const id = nextFileId();
+      let finalName = fileName.endsWith('.sdev') ? fileName : `${fileName}.sdev`;
+      setFiles((prev) => {
+        if (prev.some((f) => f.name === finalName)) {
+          const base = finalName.replace(/\.sdev$/i, '');
+          let n = 2;
+          while (prev.some((f) => f.name === `${base}-${n}.sdev`)) n++;
+          finalName = `${base}-${n}.sdev`;
+        }
+        return [...prev, { id, name: finalName, content: code, folderId: null }];
+      });
+      setOpenIds((prev) => [...prev, id]);
+      setActiveId(id);
+      if (isMobile) setSidePanel(null);
+      if (autoRun) {
+        const tempFile: IdeFile = { id, name: finalName, content: code, folderId: null };
+        setTimeout(() => void runCode({ file: tempFile }), 30);
+      } else {
+        toast.success(`Opened ${finalName}`);
+      }
+    },
+    [isMobile, runCode]
+  );
+
+  const insertOrCreateCode = useCallback(
+    (snippet: string, label?: string) => {
+      if (!activeFile) {
+        newFile(null, snippet, label ? `${label}.sdev` : undefined);
+        return;
+      }
+      if (editorRef.current) {
+        editorRef.current.insertAtCursor(snippet);
+      } else {
+        updateActiveContent(activeFile.content + (activeFile.content.endsWith('\n') ? '' : '\n') + snippet);
+      }
+      if (label) toast.success(`Inserted ${label}`);
+    },
+    [activeFile, newFile, updateActiveContent]
+  );
 
   const newFolder = useCallback((parentId: string | null = null) => {
     const id = `f-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    setFolders(prev => [...prev, { id, name: 'New Folder', parentId, expanded: true }]);
+    setFolders((prev) => [...prev, { id, name: 'New Folder', parentId, expanded: true }]);
   }, []);
 
-  const deleteFolder = useCallback((id: string) => {
-    if (!confirm('Delete this folder and everything inside it?')) return;
-    const toDelete = new Set<string>([id]);
-    let changed = true;
-    while (changed) {
-      changed = false;
-      for (const f of folders) {
-        if (f.parentId && toDelete.has(f.parentId) && !toDelete.has(f.id)) {
-          toDelete.add(f.id); changed = true;
+  const deleteFolder = useCallback(
+    (id: string) => {
+      if (!confirm('Delete this folder and everything inside it?')) return;
+      const toDelete = new Set<string>([id]);
+      let changed = true;
+      while (changed) {
+        changed = false;
+        for (const f of folders) {
+          if (f.parentId && toDelete.has(f.parentId) && !toDelete.has(f.id)) {
+            toDelete.add(f.id);
+            changed = true;
+          }
         }
       }
-    }
-    setFolders(prev => prev.filter(f => !toDelete.has(f.id)));
-    setFiles(prev => prev.filter(f => !f.folderId || !toDelete.has(f.folderId)));
-  }, [folders]);
+      const deletedFileIds = new Set(files.filter((f) => f.folderId && toDelete.has(f.folderId)).map((f) => f.id));
+      setFolders((prev) => prev.filter((f) => !toDelete.has(f.id)));
+      setFiles((prev) => prev.filter((f) => !deletedFileIds.has(f.id)));
+      setOpenIds((prev) => prev.filter((fid) => !deletedFileIds.has(fid)));
+    },
+    [folders, files]
+  );
 
   const renameFolder = useCallback((id: string, name: string) => {
-    setFolders(prev => prev.map(f => f.id === id ? { ...f, name } : f));
+    setFolders((prev) => prev.map((f) => (f.id === id ? { ...f, name } : f)));
   }, []);
 
   const toggleFolder = useCallback((id: string) => {
-    setFolders(prev => prev.map(f => f.id === id ? { ...f, expanded: !(f.expanded ?? true) } : f));
+    setFolders((prev) => prev.map((f) => (f.id === id ? { ...f, expanded: !(f.expanded ?? true) } : f)));
   }, []);
 
-  const deleteFile = useCallback((id: string) => {
-    setFiles(prev => prev.filter(f => f.id !== id));
-    setOpenIds(prev => {
-      const next = prev.filter(x => x !== id);
-      if (activeId === id && next.length > 0) setActiveId(next[next.length - 1]);
-      return next;
-    });
-  }, [activeId]);
+  const deleteFile = useCallback(
+    (id: string) => {
+      setFiles((prev) => prev.filter((f) => f.id !== id));
+      setOpenIds((prev) => {
+        const next = prev.filter((x) => x !== id);
+        if (activeId === id) setActiveId(next.length > 0 ? next[next.length - 1] : '');
+        return next;
+      });
+    },
+    [activeId]
+  );
 
   const renameFile = useCallback((id: string, name: string) => {
     const safe = name.endsWith('.sdev') ? name : name + '.sdev';
-    setFiles(prev => prev.map(f => f.id === id ? { ...f, name: safe } : f));
+    setFiles((prev) => prev.map((f) => (f.id === id ? { ...f, name: safe } : f)));
   }, []);
 
   const selectFile = useCallback((id: string, line?: number) => {
     setActiveId(id);
-    setOpenIds(prev => prev.includes(id) ? prev : [...prev, id]);
+    setOpenIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
     if (line !== undefined) {
       setTimeout(() => editorRef.current?.jumpToLine(line), 20);
     }
   }, []);
 
-  const closeTab = useCallback((id: string) => {
-    const next = openIds.filter(x => x !== id);
-    setOpenIds(next);
-    if (activeId === id && next.length > 0) setActiveId(next[next.length - 1]);
-  }, [openIds, activeId]);
-
-  const downloadCurrentFile = async (variant: 'written' | 'translated' = 'written') => {
-    if (!activeFile) return;
-    const dialect = getActiveDialect();
-    const existing = readSignature(activeFile.content);
-    const runtime = (typeof localStorage !== 'undefined' && localStorage.getItem('sdev_runtime')) || 'v1';
-
-    let embeddedTranslated: string | null =
-      activeFile.understood?.source ?? translatedContent.get(activeFile.id) ?? existing?.translated ?? null;
-
-    if (variant === 'translated' && !embeddedTranslated) {
-      const { canonicalize } = await import('@/lang/dialect/canonicalize');
-      const stripped = stripSignature(activeFile.content);
-      const dialectSrc = dialect ? canonicalize(stripped, dialect).source : stripped;
-      const { understandAsync, definedNames, understandKey, AGENT_VERSION } = await import('@/lang/agent');
-      const projectNamesSet = new Set<string>();
-      for (const f of files) {
-        if (f.id === activeFile.id) continue;
-        for (const n of definedNames(stripSignature(f.content))) projectNamesSet.add(n);
+  const closeTab = useCallback(
+    (id: string) => {
+      const next = openIds.filter((x) => x !== id);
+      setOpenIds(next);
+      if (activeId === id) {
+        setActiveId(next.length > 0 ? next[next.length - 1] : '');
       }
-      const projectNames = [...projectNamesSet];
-      const fileKey = understandKey(dialectSrc, JSON.stringify([AGENT_VERSION, dialect ?? null, projectNames]));
-      const res = await understandAsync(dialectSrc, { dialect, projectNames });
-      embeddedTranslated = res.source;
-      const fileId = activeFile.id;
-      setFiles((prev) => prev.map((f) => (f.id === fileId ? {
-        ...f,
-        understood: {
-          key: fileKey,
-          bodySum: checksum(stripped),
-          source: res.source,
-          notesCount: res.notes.length,
-          brainUsed: res.brainUsed,
-          fromCache: !!res.cached,
-          recipeOps: translationHasDiff(stripped, res.source) ? buildTranslationRecipe(stripped, res.source).length : undefined,
-        },
-      } : f)));
-    }
+    },
+    [openIds, activeId]
+  );
 
-    const { signed, outName } = signFileForExport(activeFile, variant, dialect, embeddedTranslated, runtime);
-    downloadText(signed, outName);
-    toast.success(variant === 'translated' ? `Downloaded ${outName}` : `Saved ${outName}`);
-  };
+  const downloadCurrentFile = useCallback(
+    async (variant: 'written' | 'translated' = 'written') => {
+      if (!activeFile) {
+        toast.error('No file open to save');
+        return;
+      }
+      const dialect = activeDialectCtx ?? getActiveDialect();
+      const existing = readSignature(activeFile.content);
+      const runtime = runMode === 'v2' ? 'v2' : 'v1';
 
-  const downloadAllFiles = (variant: 'written' | 'translated' = 'written') => {
-    const dialect = getActiveDialect();
-    const runtime = (typeof localStorage !== 'undefined' && localStorage.getItem('sdev_runtime')) || 'v1';
-    for (const file of files) {
-      const existing = readSignature(file.content);
-      const cachedTranslated = file.understood?.source ?? translatedContent.get(file.id) ?? existing?.translated ?? null;
-      const { signed, outName } = signFileForExport(file, variant, dialect, cachedTranslated, runtime);
+      let embeddedTranslated: string | null =
+        activeFile.understood?.source ?? translatedContent.get(activeFile.id) ?? existing?.translated ?? null;
+
+      if (variant === 'translated' && !embeddedTranslated) {
+        const { canonicalize } = await import('@/lang/dialect/canonicalize');
+        const stripped = stripSignature(activeFile.content);
+        const dialectSrc = dialect ? canonicalize(stripped, dialect).source : stripped;
+        const { understandAsync, definedNames, understandKey, AGENT_VERSION } = await import('@/lang/agent');
+        const projectNamesSet = new Set<string>();
+        for (const f of files) {
+          if (f.id === activeFile.id) continue;
+          for (const n of definedNames(stripSignature(f.content))) projectNamesSet.add(n);
+        }
+        const projectNames = [...projectNamesSet];
+        const fileKey = understandKey(dialectSrc, JSON.stringify([AGENT_VERSION, dialect ?? null, projectNames]));
+        const res = await understandAsync(dialectSrc, { dialect, projectNames });
+        embeddedTranslated = res.source;
+        const fileId = activeFile.id;
+        setFiles((prev) =>
+          prev.map((f) =>
+            f.id === fileId
+              ? {
+                  ...f,
+                  understood: {
+                    key: fileKey,
+                    bodySum: checksum(stripped),
+                    source: res.source,
+                    notesCount: res.notes.length,
+                    brainUsed: res.brainUsed,
+                    fromCache: !!res.cached,
+                    recipeOps: translationHasDiff(stripped, res.source)
+                      ? buildTranslationRecipe(stripped, res.source).length
+                      : undefined,
+                  },
+                }
+              : f
+          )
+        );
+      }
+
+      const { signed, outName } = signFileForExport(activeFile, variant, dialect, embeddedTranslated, runtime);
       downloadText(signed, outName);
-    }
-    toast.success(`Downloaded ${files.length} files (${variant === 'translated' ? 'translated' : 'user-written'})`);
-  };
+      toast.success(variant === 'translated' ? `Downloaded ${outName}` : `Saved ${outName}`);
+    },
+    [activeFile, activeDialectCtx, runMode, translatedContent, files]
+  );
+
+  const downloadAllFiles = useCallback(
+    (variant: 'written' | 'translated' = 'written') => {
+      const dialect = activeDialectCtx ?? getActiveDialect();
+      const runtime = runMode === 'v2' ? 'v2' : 'v1';
+      for (const file of files) {
+        const existing = readSignature(file.content);
+        const cachedTranslated = file.understood?.source ?? translatedContent.get(file.id) ?? existing?.translated ?? null;
+        const { signed, outName } = signFileForExport(file, variant, dialect, cachedTranslated, runtime);
+        downloadText(signed, outName);
+      }
+      toast.success(`Downloaded ${files.length} files (${variant === 'translated' ? 'canonical' : 'as written'})`);
+    },
+    [activeDialectCtx, runMode, files, translatedContent]
+  );
 
   const downloadElectron = () => {
     downloadElectronWrapper();
-    toast.success('Downloaded Electron wrapper! See README for setup.');
+    toast.success('Downloaded Electron desktop scaffold');
   };
 
   const packageAsExe = async () => {
-    if (!activeFile) { toast.error('No file open'); return; }
-    const t = toast.loading('Packaging .exe — downloading runtime (~82 MB)…');
+    if (!activeFile) {
+      toast.error('No file open');
+      return;
+    }
+    const t = toast.loading('Packaging Windows .exe (~82 MB runtime)…');
     try {
       await packageSourceAsExe(activeFile.name, activeFile.content);
-      toast.success('Compiled to .exe — double-click to run on Windows', {
-        id: t,
-        description: 'Graphical apps open as native Windows windows. Unsigned builds may still show SmartScreen until SDEV is code-signed.',
-      });
+      toast.success('Compiled standalone .exe', { id: t });
     } catch (e) {
       toast.error(`Package failed: ${e instanceof Error ? e.message : String(e)}`, { id: t });
     }
   };
 
-  const uploadFile = () => {
+  const uploadFile = useCallback(() => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = '.sdev,.txt';
+    input.accept = '.sdev,.txt,.md';
     input.multiple = true;
     input.onchange = (e) => {
       const inputEl = e.target as HTMLInputElement;
-      Array.from(inputEl.files || []).forEach(file => {
+      Array.from(inputEl.files || []).forEach((file) => {
         const reader = new FileReader();
         reader.onload = async (ev) => {
           const raw = (ev.target?.result as string) ?? '';
           const sig = readSignature(raw);
-          const active = getActiveDialect();
+          const active = activeDialectCtx ?? getActiveDialect();
           let content = stripSignature(raw);
           let note = '';
           if (sig?.dialect && sig.dialect !== (active?.meta.slug ?? null)) {
@@ -968,20 +1214,21 @@ export default function IDEPage() {
             id,
             name: file.name,
             content,
-            understood: sigValid && sig?.translated
-              ? {
-                  key: '',
-                  bodySum: uploadedSum,
-                  source: sig.translated,
-                  brainUsed: sig.brain ?? 'none',
-                  fromCache: true,
-                  detectedLanguage: sig.lang ?? null,
-                  recipeOps: sig.recipe?.length,
-                }
-              : undefined,
+            understood:
+              sigValid && sig?.translated
+                ? {
+                    key: '',
+                    bodySum: uploadedSum,
+                    source: sig.translated,
+                    brainUsed: sig.brain ?? 'none',
+                    fromCache: true,
+                    detectedLanguage: sig.lang ?? null,
+                    recipeOps: sig.recipe?.length,
+                  }
+                : undefined,
           };
-          setFiles(prev => [...prev, newFileObj]);
-          setOpenIds(prev => [...prev, id]);
+          setFiles((prev) => [...prev, newFileObj]);
+          setOpenIds((prev) => [...prev, id]);
           setActiveId(id);
           toast.success(`Opened ${file.name}${note}`);
         };
@@ -989,28 +1236,290 @@ export default function IDEPage() {
       });
     };
     input.click();
-  };
+  }, [activeDialectCtx]);
 
-  const resetToDefaults = () => {
+  const resetToDefaults = useCallback(() => {
     setFiles(STARTER_FILES);
+    setFolders([]);
     setActiveId('1');
-    setOpenIds(['1']);
+    setOpenIds(['1', '7', '2', '8']);
     setOutput([]);
     setError(undefined);
-    toast.info('Reset to default files');
-  };
+    toast.success('Restored starter workspace files');
+  }, []);
+
+  // Global keyboard shortcuts with up-to-date callback ref & duplicate-event guard
+  const shortcutsRef = useRef({
+    runCode,
+    downloadCurrentFile,
+    newFile,
+    zenMode,
+  });
+  shortcutsRef.current = { runCode, downloadCurrentFile, newFile, zenMode };
+
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      const ctrl = e.ctrlKey || e.metaKey;
+      if (ctrl && (e.key === 'p' || e.key === 'P')) {
+        e.preventDefault();
+        setShowCommandPalette(true);
+        return;
+      }
+      if (ctrl && e.shiftKey && e.key === 'Enter') {
+        e.preventDefault();
+        void shortcutsRef.current.runCode({ noUnderstand: true });
+        return;
+      }
+      if (ctrl && e.key === 'Enter') {
+        e.preventDefault();
+        void shortcutsRef.current.runCode();
+        return;
+      }
+      if (ctrl && e.key === 's') {
+        e.preventDefault();
+        void shortcutsRef.current.downloadCurrentFile('written');
+        return;
+      }
+      if (e.altKey && !ctrl && (e.key === 'n' || e.key === 'N')) {
+        e.preventDefault();
+        shortcutsRef.current.newFile();
+        return;
+      }
+      if (ctrl && e.key === 'b') {
+        e.preventDefault();
+        setSidePanel((p) => (p === 'explorer' ? null : 'explorer'));
+        return;
+      }
+      if (ctrl && (e.key === 'j' || e.key === 'J')) {
+        e.preventDefault();
+        setShowBottom((b) => !b);
+        return;
+      }
+      if (ctrl && e.key === ',') {
+        e.preventDefault();
+        setSidePanel((p) => (p === 'settings' ? null : 'settings'));
+        return;
+      }
+      if (ctrl && e.shiftKey && (e.key === 'F' || e.key === 'f')) {
+        e.preventDefault();
+        setSidePanel((p) => (p === 'search' ? null : 'search'));
+        return;
+      }
+      if (ctrl && e.shiftKey && (e.key === 'O' || e.key === 'o')) {
+        e.preventDefault();
+        setSidePanel((p) => (p === 'outline' ? null : 'outline'));
+        return;
+      }
+      if (ctrl && e.shiftKey && (e.key === 'M' || e.key === 'm')) {
+        e.preventDefault();
+        openBottomDockTab('problems');
+        return;
+      }
+      if (ctrl && e.key === 'g') {
+        e.preventDefault();
+        setShowGoToLine(true);
+        return;
+      }
+      if (e.key === 'F1') {
+        e.preventDefault();
+        const word = editorRef.current?.getWordAtCursor?.();
+        if (word) {
+          void import('@/lang/registry/api-registry').then(({ findApi, searchApis }) => {
+            if (findApi(word) || searchApis(word).length > 0) {
+              setSidePanel('runtime');
+              setRuntimeQuery(word);
+            } else {
+              setShowCommandPalette(true);
+            }
+          });
+          return;
+        }
+        setShowCommandPalette(true);
+        return;
+      }
+      if (e.key === 'F11') {
+        e.preventDefault();
+        setIsFullscreen((f) => !f);
+        return;
+      }
+      if (ctrl && e.key === '`') {
+        e.preventDefault();
+        openBottomDockTab('terminal');
+        return;
+      }
+      if (ctrl && e.altKey && (e.key === 'z' || e.key === 'Z')) {
+        e.preventDefault();
+        setZenMode((z) => !z);
+        return;
+      }
+      if (e.key === 'Escape') {
+        setShowCommandPalette(false);
+        setShowGoToLine(false);
+      }
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, [openBottomDockTab]);
 
   const currentContent = activeFile?.content ?? '';
-  const currentLines = currentContent.split('\n').length;
+  const currentLines = currentContent ? currentContent.split('\n').length : 0;
   const currentChars = currentContent.length;
 
+  const sidePanelContent = sidePanel && (
+    <Suspense fallback={<div role="status" className="p-3 text-xs font-mono text-muted-foreground">Loading tool…</div>}>
+      <h2 className="sr-only">Workspace files and tools</h2>
+      {sidePanel === 'explorer' && (
+        <IdeFileTree
+          files={files}
+          folders={folders}
+          activeId={activeId}
+          onSelect={(id) => {
+            selectFile(id);
+            if (isMobile) setSidePanel(null);
+          }}
+          onNewFile={(fid) => newFile(fid)}
+          onNewFolder={(pid) => newFolder(pid)}
+          onDelete={deleteFile}
+          onDeleteFolder={deleteFolder}
+          onRename={renameFile}
+          onRenameFolder={renameFolder}
+          onToggleFolder={toggleFolder}
+          onDuplicateFile={duplicateFile}
+          onMoveFile={moveFile}
+          onResetStarters={resetToDefaults}
+          onUpload={uploadFile}
+          syncStatus={!user ? 'local' : isSyncing ? 'syncing' : lastSavedAt ? 'synced' : 'local'}
+        />
+      )}
+      {sidePanel === 'search' && (
+        <IdeSearchPanel
+          files={files}
+          onSelectFile={(id, ln) => {
+            selectFile(id, ln);
+            if (isMobile) setSidePanel(null);
+          }}
+        />
+      )}
+      {sidePanel === 'outline' && (
+        <IdeOutline
+          code={activeFile?.content ?? ''}
+          onJump={(line) => {
+            editorRef.current?.jumpToLine(line);
+            if (isMobile) setSidePanel(null);
+          }}
+        />
+      )}
+      {sidePanel === 'problems' && (
+        <IdeProblems
+          problems={problems}
+          onJump={(line) => {
+            editorRef.current?.jumpToLine(line);
+            if (isMobile) setSidePanel(null);
+          }}
+        />
+      )}
+      {sidePanel === 'examples' && (
+        <IdeExamplesPanel
+          onOpenExampleAsFile={openExampleAsFile}
+          onInsertSnippet={(code) => insertOrCreateCode(code, 'snippet')}
+          onOpenSample={(file) => void openSample(file)}
+        />
+      )}
+      {sidePanel === 'translator' && (
+        <CodeTranslator
+          compact
+          onTranslated={(code) => {
+            if (activeFile) updateActiveContent(code);
+            else newFile(null, code, 'translated.sdev');
+          }}
+          onOpenAsNewFile={(code, suggestedName) => {
+            newFile(null, code, suggestedName);
+            if (isMobile) setSidePanel(null);
+          }}
+        />
+      )}
+      {sidePanel === 'assistant' && (
+        <IdeAssistantPanel
+          code={activeFile?.content ?? ''}
+          fileName={activeFile?.name}
+          error={error}
+          problemSummary={problems.slice(0, 5).map((p) => `Line ${p.line}: ${p.message}`).join('\n')}
+          onApply={(fixed) => {
+            if (activeFile) updateActiveContent(fixed);
+            else newFile(null, fixed, 'fixed.sdev');
+          }}
+        />
+      )}
+      {sidePanel === 'hardware' && (
+        <HardwarePanel
+          source={activeFile?.content ?? ''}
+          onAppendLog={(line) => {
+            setOutput((prev) => [...prev, line]);
+            setShowBottom(true);
+          }}
+          onInsertCode={(snippet) => insertOrCreateCode(snippet, 'hardware')}
+        />
+      )}
+      {sidePanel === 'runtime' && (
+        <RuntimeExplorerPanel
+          initialQuery={runtimeQuery}
+          onInsertCode={(snippet) => insertOrCreateCode(snippet, 'example')}
+        />
+      )}
+      {sidePanel === 'classroom' && (
+        <LiveClassroomPanel
+          fileName={activeFile?.name ?? 'main.sdev'}
+          content={activeFile?.content ?? ''}
+          cursor={cursor}
+          lastOutput={output}
+          lastError={error}
+          initialRoomCode={roomParam}
+          onApplyRemoteCode={(newCode) => {
+            if (activeFile) updateActiveContent(newCode);
+            else newFile(null, newCode, 'classroom.sdev');
+          }}
+          onJumpToLine={(line) => editorRef.current?.jumpToLine(line)}
+        />
+      )}
+      {sidePanel === 'personal' && (
+        <PersonalPanel
+          content={activeFile?.content}
+          onReplaceContent={updateActiveContent}
+        />
+      )}
+      {sidePanel === 'settings' && (
+        <IdeSettingsPanel
+          settings={settings}
+          onChange={setSettings}
+          runMode={runMode}
+          onSetRunMode={setRunMode}
+        />
+      )}
+    </Suspense>
+  );
+
   return (
-    <TooltipProvider delayDuration={400}>
-      <SEO title="IDE — sdev" description="Full-featured sdev IDE in your browser. File tree, terminal, debugger, and live preview for the sdev programming language." path="/ide" />
+    <TooltipProvider delayDuration={350}>
+      <SEO
+        title="IDE — sdev Workshop"
+        description="Full-featured sdev Workshop in your browser: multi-runtime execution (v1, Stack VM, self-hosted v2 WASM), bytecode disassembler, time-travel debugger, polyglot code translator, hardware simulator, and live web/UI previews."
+        path="/ide"
+      />
       <div
         className={`ide-shell ide-theme-${settings.theme} relative flex flex-col h-screen text-foreground overflow-hidden ${isFullscreen ? 'fixed inset-0 z-50' : ''}`}
         style={{ fontFamily: "'Geist', system-ui, sans-serif", ...(IDE_THEME_VARS[settings.theme] as React.CSSProperties) }}
       >
+        {zenMode && (
+          <button
+            type="button"
+            onClick={() => setZenMode(false)}
+            className="fixed top-3 right-4 z-50 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-card/90 border border-border text-xs font-mono text-muted-foreground hover:text-foreground shadow-lg backdrop-blur"
+          >
+            <EyeOff className="w-3.5 h-3.5 text-primary" /> Exit Zen Mode
+          </button>
+        )}
+
         {!zenMode && (
           <IdeTitleBar
             activeFile={activeFile}
@@ -1024,11 +1533,15 @@ export default function IDEPage() {
             lastResult={lastResult}
             hasTranslation={hasTranslation}
             showTranslated={showTranslated}
-            onToggleShowTranslated={() => setShowTranslated(v => !v)}
+            onToggleShowTranslated={() => setShowTranslated((v) => !v)}
             isFullscreen={isFullscreen}
-            onToggleFullscreen={() => setIsFullscreen(f => !f)}
+            onToggleFullscreen={() => setIsFullscreen((f) => !f)}
+            zenMode={zenMode}
+            onToggleZenMode={() => setZenMode((z) => !z)}
+            bottomOpen={showBottom}
+            onToggleBottom={() => setShowBottom((b) => !b)}
             theme={settings.theme}
-            onToggleTheme={() => setSettings(s => ({ ...s, theme: s.theme === 'light' ? 'dark' : 'light' }))}
+            onToggleTheme={() => setSettings((s) => ({ ...s, theme: s.theme === 'light' ? 'dark' : 'light' }))}
             onNewFile={() => newFile()}
             onUploadFile={uploadFile}
             onDownloadCurrentFile={(variant) => void downloadCurrentFile(variant)}
@@ -1044,43 +1557,42 @@ export default function IDEPage() {
             onReunderstand={() => void reunderstandCurrentFile()}
             onConvertAiView={() => void convertAiView()}
             onOpenSample={(file) => void openSample(file)}
-            onInsertSnippet={(name, snippet) => {
-              if (!activeFile) return;
-              editorRef.current?.insertAtCursor(snippet.replace(/\$[0-9]/g, ''));
-              toast.success(`Inserted ${name} snippet`);
+            onInsertSnippet={(name, snippet) => insertOrCreateCode(snippet.replace(/\$[0-9]/g, ''), name)}
+            onToggleSidePanel={(panel) => setSidePanel((p) => (p === panel ? null : panel))}
+            onSetBottomPanel={openBottomDockTab}
+            onOpenCanvas={() => {
+              setShowCanvas(true);
+              openBottomDockTab('canvas');
             }}
-            onToggleSidePanel={(panel) => setSidePanel(p => p === panel ? null : panel)}
-            onSetBottomPanel={setBottomPanel}
-            onOpenCanvas={() => { setBottomPanel('canvas'); setShowCanvas(true); }}
             onRunCode={() => void runCode()}
             onRunWithoutUnderstanding={() => void runCode({ noUnderstand: true })}
             onOpenCommandPalette={() => setShowCommandPalette(true)}
             onNavigateHome={() => navigate('/')}
             onCloudIdChange={(cid) => {
               if (!activeFile) return;
-              setCloudIds(prev => ({ ...prev, [activeFile.id]: cid }));
-              setFiles(prev => prev.map(f => f.id === activeFile.id ? { ...f, cloudId: cid } : f));
+              setCloudIds((prev) => ({ ...prev, [activeFile.id]: cid }));
+              setFiles((prev) => prev.map((f) => (f.id === activeFile.id ? { ...f, cloudId: cid } : f)));
             }}
             onLoadCloudFile={(name, content, cid) => {
-              const existing = files.find(f => (cloudIds[f.id] ?? f.cloudId ?? null) === cid);
+              const existing = files.find((f) => (cloudIds[f.id] ?? f.cloudId ?? null) === cid);
               if (existing) {
-                setFiles(prev => prev.map(f => f.id === existing.id ? { ...f, name, content, cloudId: cid } : f));
-                setOpenIds(prev => prev.includes(existing.id) ? prev : [...prev, existing.id]);
+                setFiles((prev) => prev.map((f) => (f.id === existing.id ? { ...f, name, content, cloudId: cid } : f)));
+                setOpenIds((prev) => (prev.includes(existing.id) ? prev : [...prev, existing.id]));
                 setActiveId(existing.id);
-                setCloudIds(prev => ({ ...prev, [existing.id]: cid }));
+                setCloudIds((prev) => ({ ...prev, [existing.id]: cid }));
                 return;
               }
               const id = nextFileId();
               const file: IdeFile = { id, name, content, cloudId: cid };
-              setFiles(prev => [...prev, file]);
-              setOpenIds(prev => [...prev, id]);
+              setFiles((prev) => [...prev, file]);
+              setOpenIds((prev) => [...prev, id]);
               setActiveId(id);
-              setCloudIds(prev => ({ ...prev, [id]: cid }));
+              setCloudIds((prev) => ({ ...prev, [id]: cid }));
             }}
           />
         )}
 
-        {/* ── Activity Bar + Main Body ── */}
+        {/* ── Activity Bar + Main Workspace Body ── */}
         <div className="relative z-10 flex flex-1 min-h-0 overflow-hidden">
           {!zenMode && !isMobile && (
             <IdeActivityBar
@@ -1088,122 +1600,83 @@ export default function IDEPage() {
               onToggleSidePanel={setSidePanel}
               problemsCount={problems.length}
               zenMode={zenMode}
-              onToggleZenMode={() => setZenMode(z => !z)}
+              onToggleZenMode={() => setZenMode((z) => !z)}
               isFullscreen={isFullscreen}
-              onToggleFullscreen={() => setIsFullscreen(f => !f)}
+              onToggleFullscreen={() => setIsFullscreen((f) => !f)}
             />
           )}
 
+          {/* Mobile Slide-Over Side Panel Drawer (kept outside ResizablePanelGroup so panel math stays exact) */}
+          {isMobile && sidePanel && (
+            <>
+              <div
+                data-testid="ide-mobile-backdrop"
+                className="fixed inset-0 z-40 bg-black/55 md:hidden"
+                onClick={() => setSidePanel(null)}
+              />
+              <div className="fixed inset-y-0 left-0 z-50 w-[88vw] max-w-sm bg-card border-r border-border shadow-2xl flex flex-col md:hidden">
+                {sidePanelContent}
+              </div>
+            </>
+          )}
+
           <ResizablePanelGroup direction="horizontal" className="flex-1 min-h-0">
-            {sidePanel && isMobile && <div data-testid="ide-mobile-backdrop" className="fixed inset-0 z-40 bg-black/55 md:hidden" onClick={() => setSidePanel(null)} />}
-            {sidePanel && (
+            {!isMobile && sidePanel && (
               <>
-                <ResizablePanel id="side" order={1} defaultSize={18} minSize={12} maxSize={35} className="ide-sidepanel flex min-h-0 flex-col max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-50 max-md:!w-[86vw] max-md:max-w-sm max-md:shadow-2xl max-md:bg-card">
-                  <Suspense fallback={<div role="status" className="p-3 text-xs text-muted-foreground">Loading…</div>}>
-                    <h2 className="sr-only">Workspace files and tools</h2>
-                    {sidePanel === 'explorer' && (
-                      <IdeFileTree
-                        files={files}
-                        folders={folders}
-                        activeId={activeId}
-                        onSelect={(id) => { selectFile(id); if (isMobile) setSidePanel(null); }}
-                        onNewFile={(fid) => newFile(fid)}
-                        onNewFolder={(pid) => newFolder(pid)}
-                        onDelete={deleteFile}
-                        onDeleteFolder={deleteFolder}
-                        onRename={renameFile}
-                        onRenameFolder={renameFolder}
-                        onToggleFolder={toggleFolder}
-                        onUpload={uploadFile}
-                        syncStatus={!user ? 'local' : (isSyncing ? 'syncing' : (lastSavedAt ? 'synced' : 'local'))}
-                      />
-                    )}
-                    {sidePanel === 'search' && (
-                      <IdeSearchPanel files={files} onSelectFile={selectFile} />
-                    )}
-                    {sidePanel === 'outline' && activeFile && (
-                      <IdeOutline code={activeFile.content} onJump={(line) => editorRef.current?.jumpToLine(line)} />
-                    )}
-                    {sidePanel === 'problems' && (
-                      <IdeProblems problems={problems} onJump={(line) => editorRef.current?.jumpToLine(line)} />
-                    )}
-                    {sidePanel === 'assistant' && (
-                      <IdeAssistantPanel
-                        code={activeFile?.content ?? ''}
-                        fileName={activeFile?.name}
-                        error={error}
-                        problemSummary={problems.slice(0, 5).map(p => `Line ${p.line}: ${p.message}`).join('\n')}
-                        onApply={(fixed) => {
-                          if (!activeFile) return;
-                          setFiles(prev => prev.map(f => f.id === activeId ? { ...f, content: fixed, modified: true } : f));
-                        }}
-                      />
-                    )}
-                    {sidePanel === 'hardware' && (
-                      <HardwarePanel
-                        source={activeFile?.content ?? ''}
-                        onAppendLog={(line) => setOutput(prev => [...prev, line])}
-                        onInsertCode={(snippet) => {
-                          if (!activeFile) return;
-                          updateActiveContent(activeFile.content + (activeFile.content.endsWith('\n') ? '' : '\n') + snippet);
-                        }}
-                      />
-                    )}
-                    {sidePanel === 'runtime' && (
-                      <RuntimeExplorerPanel
-                        initialQuery={runtimeQuery}
-                        onInsertCode={(snippet) => {
-                          if (!activeFile) return;
-                          updateActiveContent(activeFile.content + (activeFile.content.endsWith('\n') ? '' : '\n') + snippet);
-                        }}
-                      />
-                    )}
-                    {sidePanel === 'classroom' && (
-                      <LiveClassroomPanel
-                        fileName={activeFile?.name ?? 'main.sdev'}
-                        content={activeFile?.content ?? ''}
-                        cursor={cursor}
-                        lastOutput={output}
-                        lastError={error}
-                        onApplyRemoteCode={(newCode) => updateActiveContent(newCode)}
-                        onJumpToLine={(line) => editorRef.current?.jumpToLine(line)}
-                      />
-                    )}
-                    {sidePanel === 'personal' && (
-                      <PersonalPanel
-                        content={activeFile?.content}
-                        onReplaceContent={updateActiveContent}
-                      />
-                    )}
-                    {sidePanel === 'settings' && (
-                      <IdeSettingsPanel settings={settings} onChange={setSettings} />
-                    )}
-                  </Suspense>
+                <ResizablePanel
+                  id="side"
+                  order={1}
+                  defaultSize={21}
+                  minSize={14}
+                  maxSize={40}
+                  className="ide-sidepanel flex min-h-0 flex-col"
+                >
+                  {sidePanelContent}
                 </ResizablePanel>
-                <ResizableHandle withHandle className="max-md:hidden" />
+                <ResizableHandle withHandle />
               </>
             )}
 
-            <ResizablePanel id="main" order={2} defaultSize={sidePanel && !isMobile ? 82 : 100} className="flex min-h-0 flex-col">
-              <ResizablePanelGroup direction="vertical" className="min-h-0">
-                <ResizablePanel id="editor" order={1} defaultSize={65} minSize={25} className="min-h-0">
+            <ResizablePanel
+              id="main"
+              order={2}
+              defaultSize={!isMobile && sidePanel ? 79 : 100}
+              className="flex min-h-0 flex-col"
+            >
+              <ResizablePanelGroup direction="vertical" className="min-h-0 flex-1">
+                <ResizablePanel
+                  id="editor"
+                  order={1}
+                  defaultSize={showBottom ? 64 : 100}
+                  minSize={25}
+                  className="min-h-0"
+                >
                   <div className="flex h-full min-h-0 flex-col">
-                    <IdeTabs files={openFiles} activeId={activeId} onSelect={selectFile} onClose={closeTab} />
+                    <IdeTabs
+                      files={openFiles}
+                      activeId={activeId}
+                      onSelect={selectFile}
+                      onClose={closeTab}
+                      onNewFile={() => newFile()}
+                      onOpenExamples={() => setSidePanel((p) => (p === 'examples' ? null : 'examples'))}
+                    />
+
                     {hasTranslation && (
-                      <div className="flex items-center gap-2 px-3 py-1 bg-primary/10 border-b border-primary/20 text-xs font-mono">
+                      <div className="flex items-center gap-2 px-3 py-1 bg-primary/10 border-b border-primary/25 text-xs font-mono shrink-0">
                         <CheckCircle2 className="w-3 h-3 text-primary flex-shrink-0" />
                         <span className="text-primary truncate">
-                          {activeFile?.understood?.fromCache ? '⚡ Cached translation' : '✨ Translated'}
+                          {activeFile?.understood?.fromCache ? 'Cached reading' : 'Understood'}
                           {activeFile?.understood?.detectedLanguage && activeFile.understood.detectedLanguage !== 'English'
                             ? <> from <strong>{activeFile.understood.detectedLanguage}</strong> → canonical sdev</>
                             : activeFile?.understood?.brainUsed === 'online'
                               ? ' via Website AI → canonical sdev'
                               : activeFile?.understood?.brainUsed === 'local'
                                 ? ' via Built-in AI → canonical sdev'
-                                : ' by understander → canonical sdev'}
+                                : ' → canonical sdev'}
                         </span>
                         <div className="ml-auto flex items-center gap-3 flex-shrink-0">
                           <button
+                            type="button"
                             onClick={() => void reunderstandCurrentFile()}
                             disabled={isRunning || isTranslating}
                             className="flex items-center gap-1 text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50"
@@ -1211,218 +1684,392 @@ export default function IDEPage() {
                             <RefreshCw className="w-3 h-3" /> Re-understand
                           </button>
                           <button
+                            type="button"
                             onClick={() => void downloadCurrentFile('translated')}
                             className="flex items-center gap-1 text-muted-foreground hover:text-foreground transition-colors"
                           >
-                            <Download className="w-3 h-3" /> Download translated
+                            <Download className="w-3 h-3" /> Export canonical
                           </button>
                           <button
-                            onClick={() => setShowTranslated(v => !v)}
+                            type="button"
+                            onClick={() => setShowTranslated((v) => !v)}
                             className="flex items-center gap-1 text-primary hover:text-foreground transition-colors font-semibold"
                           >
-                            {showTranslated ? <><EyeOff className="w-3 h-3" /> Show original</> : <><Eye className="w-3 h-3" /> Preview</>}
+                            {showTranslated ? <><EyeOff className="w-3 h-3" /> Original</> : <><Eye className="w-3 h-3" /> Preview</>}
                           </button>
                         </div>
                       </div>
                     )}
-                    <div className="flex-1 min-h-0 overflow-hidden">
+
+                    <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
                       {activeFile ? (
                         showTranslated && hasTranslation && translatedSourceForActive ? (
-                          <div className="flex flex-col h-full">
-                            <div className="px-3 py-1 text-[10px] font-mono text-muted-foreground bg-muted/10 border-b border-border/30 flex items-center justify-between gap-2">
+                          <div className="flex flex-col h-full min-h-0">
+                            <div className="px-3 py-1 text-[11px] font-mono text-muted-foreground bg-muted/15 border-b border-border/50 flex items-center justify-between gap-2 shrink-0">
                               <span className="flex items-center gap-2">
-                                <Eye className="w-3 h-3" />
-                                Translated canonical sdev (read-only) — edit your original to make changes
+                                <Eye className="w-3 h-3 text-primary" />
+                                Canonical sdev preview (read-only) — switch back to Original to edit
                               </span>
-                              <div className="flex items-center gap-3">
-                                <button
-                                  onClick={() => void reunderstandCurrentFile()}
-                                  disabled={isRunning || isTranslating}
-                                  className="hover:text-foreground transition-colors flex items-center gap-1 disabled:opacity-50"
-                                >
-                                  <RefreshCw className="w-3 h-3" /> Re-understand
-                                </button>
-                                <button
-                                  onClick={() => void downloadCurrentFile('translated')}
-                                  className="hover:text-foreground transition-colors flex items-center gap-1"
-                                >
-                                  <Download className="w-3 h-3" /> Download translated
-                                </button>
-                              </div>
+                              <button
+                                type="button"
+                                onClick={() => setShowTranslated(false)}
+                                className="text-primary hover:underline"
+                              >
+                                Back to original
+                              </button>
                             </div>
-                            <IdeEditor
-                              key={activeFile.id + '-translated'}
-                              value={translatedSourceForActive}
-                              onChange={() => {}}
-                              readOnly
-                              fileName={activeFile.name}
-                              settings={settings}
-                            />
+                            <div className="flex-1 min-h-0">
+                              <IdeEditor
+                                key={activeFile.id + '-translated'}
+                                value={translatedSourceForActive}
+                                onChange={() => {}}
+                                readOnly
+                                fileName={activeFile.name}
+                                settings={settings}
+                              />
+                            </div>
                           </div>
                         ) : (
                           <>
-                            <IdeBreadcrumbs file={activeFile} folders={folders} />
-                            <IdeEditor
-                              ref={editorRef}
-                              key={activeFile.id}
-                              value={activeFile.content}
-                              onChange={updateActiveContent}
-                              onRun={() => void runCode()}
+                            <IdeBreadcrumbs
+                              file={activeFile}
+                              folders={folders}
                               onFormat={formatCurrent}
-                              fileName={activeFile.name}
-                              problems={problems}
-                              settings={settings}
-                              onCursorChange={setCursor}
-                              onSelectionChange={setSelection}
                             />
+                            <div className="flex-1 min-h-0">
+                              <IdeEditor
+                                ref={editorRef}
+                                key={activeFile.id}
+                                value={activeFile.content}
+                                onChange={updateActiveContent}
+                                onRun={() => void runCode()}
+                                onFormat={formatCurrent}
+                                fileName={activeFile.name}
+                                problems={problems}
+                                settings={settings}
+                                onCursorChange={setCursor}
+                                onSelectionChange={setSelection}
+                              />
+                            </div>
                           </>
                         )
                       ) : (
-                        <div className="flex flex-col items-center justify-center h-full text-muted-foreground/50 gap-4">
-                          <SplitSquareHorizontal className="w-12 h-12 opacity-20" />
-                          <div className="text-sm font-mono text-center">
-                            <div>No file open</div>
-                            <div className="text-xs mt-1">Select a file from the Explorer or create a new one</div>
+                        /* Rich Paper & Ink Workshop Empty State */
+                        <div className="flex-1 overflow-y-auto flex flex-col items-center justify-center p-6 bg-background/60 dots">
+                          <div className="max-w-xl w-full rounded-2xl border border-border bg-card p-6 sm:p-8 shadow-sm space-y-6">
+                            <div className="flex items-center gap-3">
+                              <SdevMark size={32} />
+                              <div>
+                                <div className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground">
+                                  sdev Workshop
+                                </div>
+                                <h2 className="font-display text-xl font-bold tracking-tight text-foreground">
+                                  Write in plain words. Run it anywhere.
+                                </h2>
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                              <button
+                                type="button"
+                                onClick={() => newFile()}
+                                className="flex items-start gap-3 p-3 rounded-xl border border-border bg-background/60 hover:border-primary/60 text-left transition-colors"
+                              >
+                                <Plus className="w-4 h-4 text-primary shrink-0 mt-0.5" />
+                                <div>
+                                  <div className="font-mono text-xs font-semibold text-foreground">New sdev File</div>
+                                  <div className="text-[11px] text-muted-foreground">Start a fresh blank buffer (Alt+N)</div>
+                                </div>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={uploadFile}
+                                className="flex items-start gap-3 p-3 rounded-xl border border-border bg-background/60 hover:border-primary/60 text-left transition-colors"
+                              >
+                                <FolderOpen className="w-4 h-4 text-primary shrink-0 mt-0.5" />
+                                <div>
+                                  <div className="font-mono text-xs font-semibold text-foreground">Open Local File</div>
+                                  <div className="text-[11px] text-muted-foreground">Import .sdev or dialect source</div>
+                                </div>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => setSidePanel('examples')}
+                                className="flex items-start gap-3 p-3 rounded-xl border border-border bg-background/60 hover:border-primary/60 text-left transition-colors"
+                              >
+                                <BookOpen className="w-4 h-4 text-primary shrink-0 mt-0.5" />
+                                <div>
+                                  <div className="font-mono text-xs font-semibold text-foreground">Examples &amp; Cheat Sheet</div>
+                                  <div className="text-[11px] text-muted-foreground">2D/3D Canvas, Web DSL, UI &amp; v2 Prism</div>
+                                </div>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => setSidePanel('translator')}
+                                className="flex items-start gap-3 p-3 rounded-xl border border-border bg-background/60 hover:border-primary/60 text-left transition-colors"
+                              >
+                                <Wand2 className="w-4 h-4 text-primary shrink-0 mt-0.5" />
+                                <div>
+                                  <div className="font-mono text-xs font-semibold text-foreground">Translate Python / JS</div>
+                                  <div className="text-[11px] text-muted-foreground">Convert existing code into sdev</div>
+                                </div>
+                              </button>
+                            </div>
+
+                            {files.length > 0 && (
+                              <div className="pt-2 border-t border-border/60 space-y-2">
+                                <div className="text-[10px] font-mono uppercase tracking-widest text-muted-foreground">
+                                  Workspace Files
+                                </div>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {files.slice(0, 8).map((f) => (
+                                    <button
+                                      key={f.id}
+                                      type="button"
+                                      onClick={() => selectFile(f.id)}
+                                      className="px-2.5 py-1 rounded-md border border-border bg-muted/30 hover:border-primary/50 text-xs font-mono text-foreground transition-colors"
+                                    >
+                                      {f.name}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+
+                            <div className="flex items-center justify-between text-[11px] font-mono text-muted-foreground pt-1">
+                              <span>Command Palette: <kbd className="px-1.5 py-0.5 rounded border border-border bg-background">⌃P</kbd></span>
+                              <Button variant="ghost" size="sm" onClick={resetToDefaults} className="h-7 text-xs font-mono">
+                                Restore Starters
+                              </Button>
+                            </div>
                           </div>
-                          <Button variant="outline" size="sm" onClick={() => newFile()} className="text-xs gap-2">
-                            <Code className="w-3.5 h-3.5" /> New File
-                          </Button>
                         </div>
                       )}
                     </div>
                   </div>
                 </ResizablePanel>
 
-                {(!isMobile || showBottom) && <ResizableHandle withHandle />}
+                {showBottom && <ResizableHandle withHandle />}
 
-                {(!isMobile || showBottom) && <ResizablePanel id="bottom" order={2} defaultSize={35} minSize={15} maxSize={65} className="min-h-0 overflow-hidden">
-                  <div className="ide-tabsbar flex items-center flex-shrink-0">
-                    <button
-                      onClick={() => setBottomPanel('terminal')}
-                      className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-mono border-b-2 transition-all ${bottomPanel === 'terminal' ? 'border-primary text-primary' : 'border-transparent text-muted-foreground hover:text-foreground'}`}
-                    >
-                      <Terminal className="w-3 h-3" /> OUTPUT
-                      {error && <span className="w-1.5 h-1.5 rounded-full bg-destructive ml-1" />}
-                    </button>
-                    <button
-                      onClick={() => setBottomPanel('debugger')}
-                      className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-mono border-b-2 transition-all ${bottomPanel === 'debugger' ? 'border-primary text-primary' : 'border-transparent text-muted-foreground hover:text-foreground'}`}
-                    >
-                      <History className="w-3 h-3" /> TIME-TRAVEL
-                    </button>
-                    <button
-                      onClick={() => setBottomPanel('scratchpad')}
-                      className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-mono border-b-2 transition-all ${bottomPanel === 'scratchpad' ? 'border-primary text-primary' : 'border-transparent text-muted-foreground hover:text-foreground'}`}
-                    >
-                      <Sparkles className="w-3 h-3" /> LIVE SCRATCHPAD
-                    </button>
-                    {showCanvas && (
+                {showBottom && (
+                  <ResizablePanel
+                    id="bottom"
+                    order={2}
+                    defaultSize={36}
+                    minSize={15}
+                    maxSize={70}
+                    className="flex min-h-0 flex-col overflow-hidden"
+                  >
+                    {/* Bottom Dock Tabs Bar */}
+                    <div className="ide-tabsbar flex items-center overflow-x-auto scrollbar-none flex-shrink-0">
                       <button
-                        onClick={() => setBottomPanel('canvas')}
-                        className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-mono border-b-2 transition-all ${bottomPanel === 'canvas' ? 'border-primary text-primary' : 'border-transparent text-muted-foreground hover:text-foreground'}`}
+                        type="button"
+                        onClick={() => setBottomPanel('terminal')}
+                        className={`flex items-center gap-1.5 px-3 h-8 text-[11px] font-mono border-b-2 transition-colors whitespace-nowrap ${
+                          bottomPanel === 'terminal' ? 'border-primary text-foreground font-semibold' : 'border-transparent text-muted-foreground hover:text-foreground'
+                        }`}
                       >
-                        <Palette className="w-3 h-3" /> CANVAS
+                        <Terminal className="w-3 h-3 text-primary" /> CONSOLE
+                        {error && <span className="w-1.5 h-1.5 rounded-full bg-destructive ml-0.5" />}
                       </button>
-                    )}
-                    {uiState && uiState.rootId !== null && (
-                      <button
-                        onClick={() => setBottomPanel('app')}
-                        className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-mono border-b-2 transition-all ${bottomPanel === 'app' ? 'border-primary text-primary' : 'border-transparent text-muted-foreground hover:text-foreground'}`}
-                      >
-                        <Code className="w-3 h-3" /> APP
-                      </button>
-                    )}
-                    {webState && webState.produced && (
-                      <button
-                        onClick={() => setBottomPanel('web')}
-                        className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-mono border-b-2 transition-all ${bottomPanel === 'web' ? 'border-primary text-primary' : 'border-transparent text-muted-foreground hover:text-foreground'}`}
-                      >
-                        <Globe className="w-3 h-3" /> WEB
-                      </button>
-                    )}
-                    <button
-                      onClick={() => setBottomPanel('problems')}
-                      className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-mono border-b-2 transition-all ${bottomPanel === 'problems' ? 'border-primary text-primary' : 'border-transparent text-muted-foreground hover:text-foreground'}`}
-                    >
-                      <AlertCircle className="w-3 h-3" /> PROBLEMS
-                      {problems.length > 0 && <span className="ml-1 px-1 rounded bg-destructive/20 text-destructive text-[9px]">{problems.length}</span>}
-                    </button>
-                    <div className="flex-1" />
-                    {showCanvas && (
-                      <button onClick={() => setShowCanvas(false)} aria-label="Close canvas" className="p-1 mr-1 text-muted-foreground hover:text-foreground transition-colors rounded">
-                        <X className="w-3 h-3" />
-                      </button>
-                    )}
-                  </div>
 
-                  <Suspense fallback={<div role="status" className="p-3 text-xs text-muted-foreground">Loading…</div>}>
-                    {bottomPanel === 'terminal' && (
-                      <>
-                        <h2 className="sr-only">Terminal output</h2>
-                        <IdeTerminal
-                          lines={output}
-                          error={error}
-                          execTime={execTime}
-                          onClear={() => { setOutput([]); setError(undefined); setExecTime(null); }}
-                        />
-                      </>
-                    )}
-                    {bottomPanel === 'debugger' && (
-                      <TimeTravelDebugger
-                        source={activeFile?.content ?? ''}
-                        runtime={runMode === 'vm' ? 'v2' : 'v1'}
-                        onJumpToLine={(line) => editorRef.current?.jumpToLine(line)}
-                        onSyncCanvas={(cmds) => {
-                          setGraphicsCommands(cmds);
-                          setShowCanvas(true);
-                        }}
-                      />
-                    )}
-                    {bottomPanel === 'scratchpad' && (
-                      <LiveScratchpadPanel
-                        source={activeFile?.content ?? ''}
-                        onJumpToLine={(line) => editorRef.current?.jumpToLine(line)}
-                      />
-                    )}
-                    {bottomPanel === 'canvas' && showCanvas && (
-                      <div className="h-full overflow-auto p-2 bg-background/30">
-                        <CanvasPanel ref={canvasRef} commands={graphicsCommands} onClose={() => setShowCanvas(false)} />
-                      </div>
-                    )}
-                    {bottomPanel === 'app' && (
-                      <AppPreviewPanel
-                        state={uiState}
-                        invokeHandler={(id, args) => {
-                          const cb = uiHandlersRef.current.get(id);
-                          if (cb) {
-                            try {
-                              cb.fn(args ?? []);
-                              if (uiStateRef.current) {
-                                setUiState({
-                                  nodes: new Map(uiStateRef.current.nodes),
-                                  rootId: uiStateRef.current.rootId,
-                                  values: new Map(uiStateRef.current.values),
-                                });
+                      <button
+                        type="button"
+                        onClick={() => setBottomPanel('bytecode')}
+                        className={`flex items-center gap-1.5 px-3 h-8 text-[11px] font-mono border-b-2 transition-colors whitespace-nowrap ${
+                          bottomPanel === 'bytecode' ? 'border-primary text-foreground font-semibold' : 'border-transparent text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        <Cpu className="w-3 h-3 text-primary" /> BYTECODE IR
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setBottomPanel('debugger')}
+                        className={`flex items-center gap-1.5 px-3 h-8 text-[11px] font-mono border-b-2 transition-colors whitespace-nowrap ${
+                          bottomPanel === 'debugger' ? 'border-primary text-foreground font-semibold' : 'border-transparent text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        <History className="w-3 h-3 text-primary" /> TIME-TRAVEL
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setBottomPanel('scratchpad')}
+                        className={`flex items-center gap-1.5 px-3 h-8 text-[11px] font-mono border-b-2 transition-colors whitespace-nowrap ${
+                          bottomPanel === 'scratchpad' ? 'border-primary text-foreground font-semibold' : 'border-transparent text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        <Sparkles className="w-3 h-3 text-primary" /> LIVE SCRATCHPAD
+                      </button>
+
+                      {(showCanvas || bottomPanel === 'canvas') && (
+                        <button
+                          type="button"
+                          onClick={() => setBottomPanel('canvas')}
+                          className={`flex items-center gap-1.5 px-3 h-8 text-[11px] font-mono border-b-2 transition-colors whitespace-nowrap ${
+                            bottomPanel === 'canvas' ? 'border-primary text-foreground font-semibold' : 'border-transparent text-muted-foreground hover:text-foreground'
+                          }`}
+                        >
+                          <Palette className="w-3 h-3 text-primary" /> CANVAS
+                        </button>
+                      )}
+
+                      {uiState && uiState.rootId !== null && (
+                        <button
+                          type="button"
+                          onClick={() => setBottomPanel('app')}
+                          className={`flex items-center gap-1.5 px-3 h-8 text-[11px] font-mono border-b-2 transition-colors whitespace-nowrap ${
+                            bottomPanel === 'app' ? 'border-primary text-foreground font-semibold' : 'border-transparent text-muted-foreground hover:text-foreground'
+                          }`}
+                        >
+                          <Code className="w-3 h-3 text-primary" /> APP
+                        </button>
+                      )}
+
+                      {webState && webState.produced && (
+                        <button
+                          type="button"
+                          onClick={() => setBottomPanel('web')}
+                          className={`flex items-center gap-1.5 px-3 h-8 text-[11px] font-mono border-b-2 transition-colors whitespace-nowrap ${
+                            bottomPanel === 'web' ? 'border-primary text-foreground font-semibold' : 'border-transparent text-muted-foreground hover:text-foreground'
+                          }`}
+                        >
+                          <Globe className="w-3 h-3 text-primary" /> WEB
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => setBottomPanel('problems')}
+                        className={`flex items-center gap-1.5 px-3 h-8 text-[11px] font-mono border-b-2 transition-colors whitespace-nowrap ${
+                          bottomPanel === 'problems' ? 'border-primary text-foreground font-semibold' : 'border-transparent text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        <AlertCircle className="w-3 h-3 text-primary" /> PROBLEMS
+                        {problems.length > 0 && (
+                          <span className="ml-0.5 px-1.5 rounded bg-destructive/20 text-destructive text-[9px] font-bold">
+                            {problems.length}
+                          </span>
+                        )}
+                      </button>
+
+                      <div className="flex-1" />
+
+                      <button
+                        type="button"
+                        onClick={() => setShowBottom(false)}
+                        aria-label="Hide bottom dock"
+                        title="Hide bottom dock (Ctrl+J)"
+                        className="p-1.5 mr-1 text-muted-foreground hover:text-foreground transition-colors rounded"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    {/* Bottom Dock Body */}
+                    <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                      <Suspense fallback={<div role="status" className="p-3 text-xs font-mono text-muted-foreground">Loading panel…</div>}>
+                        {bottomPanel === 'terminal' && (
+                          <>
+                            <h2 className="sr-only">Terminal output</h2>
+                            <IdeTerminal
+                              lines={output}
+                              error={error}
+                              execTime={execTime}
+                              activeCode={activeFile?.content}
+                              activeFileName={activeFile?.name}
+                              onClear={() => {
+                                setOutput([]);
+                                setError(undefined);
+                                setExecTime(null);
+                              }}
+                            />
+                          </>
+                        )}
+                        {bottomPanel === 'bytecode' && (
+                          <CompilerPanel
+                            code={activeFile?.content ?? ''}
+                            fileName={activeFile?.name}
+                            onOutput={(lines, err, cmds) => {
+                              setOutput(lines);
+                              setError(err);
+                              if (cmds && cmds.length > 0) {
+                                setGraphicsCommands(cmds);
+                                setShowCanvas(true);
+                                setBottomPanel('canvas');
+                              } else {
+                                setBottomPanel('terminal');
                               }
-                            } catch (e) {
-                              toast.error(String(e));
-                            }
-                          }
-                        }}
-                        setValue={(k, v) => {
-                          if (uiStateRef.current) uiStateRef.current.values.set(k, v);
-                          setUiState(prev => prev ? { ...prev, values: new Map(prev.values).set(k, v) } : prev);
-                        }}
-                      />
-                    )}
-                    {bottomPanel === 'web' && (
-                      <WebPreviewPanel state={webState} />
-                    )}
-                    {bottomPanel === 'problems' && (
-                      <IdeProblems problems={problems} onJump={(line) => editorRef.current?.jumpToLine(line)} />
-                    )}
-                  </Suspense>
-                </ResizablePanel>}
+                            }}
+                          />
+                        )}
+                        {bottomPanel === 'debugger' && (
+                          <TimeTravelDebugger
+                            source={activeFile?.content ?? ''}
+                            runtime={runMode === 'v2' ? 'v2' : 'v1'}
+                            onJumpToLine={(line) => editorRef.current?.jumpToLine(line)}
+                            onSyncCanvas={(cmds) => {
+                              setGraphicsCommands(cmds);
+                              setShowCanvas(true);
+                            }}
+                          />
+                        )}
+                        {bottomPanel === 'scratchpad' && (
+                          <LiveScratchpadPanel
+                            source={activeFile?.content ?? ''}
+                            onJumpToLine={(line) => editorRef.current?.jumpToLine(line)}
+                          />
+                        )}
+                        {bottomPanel === 'canvas' && (
+                          <div className="h-full overflow-auto p-2 bg-background/30">
+                            <CanvasPanel
+                              ref={canvasRef}
+                              commands={graphicsCommands}
+                              onClose={() => {
+                                setShowCanvas(false);
+                                setBottomPanel('terminal');
+                              }}
+                            />
+                          </div>
+                        )}
+                        {bottomPanel === 'app' && (
+                          <AppPreviewPanel
+                            state={uiState}
+                            invokeHandler={(id, args) => {
+                              const cb = uiHandlersRef.current.get(id);
+                              if (cb) {
+                                try {
+                                  cb.fn(args ?? []);
+                                  if (uiStateRef.current) {
+                                    setUiState({
+                                      nodes: new Map(uiStateRef.current.nodes),
+                                      rootId: uiStateRef.current.rootId,
+                                      values: new Map(uiStateRef.current.values),
+                                    });
+                                  }
+                                } catch (e) {
+                                  toast.error(String(e));
+                                }
+                              }
+                            }}
+                            setValue={(k, v) => {
+                              if (uiStateRef.current) uiStateRef.current.values.set(k, v);
+                              setUiState((prev) => (prev ? { ...prev, values: new Map(prev.values).set(k, v) } : prev));
+                            }}
+                          />
+                        )}
+                        {bottomPanel === 'web' && <WebPreviewPanel state={webState} />}
+                        {bottomPanel === 'problems' && (
+                          <IdeProblems problems={problems} onJump={(line) => editorRef.current?.jumpToLine(line)} />
+                        )}
+                      </Suspense>
+                    </div>
+                  </ResizablePanel>
+                )}
               </ResizablePanelGroup>
             </ResizablePanel>
           </ResizablePanelGroup>
@@ -1434,12 +2081,23 @@ export default function IDEPage() {
             onTogglePanel={(p) => setSidePanel((cur) => (cur === p ? null : p))}
             bottomOpen={showBottom}
             onToggleBottom={() => setShowBottom((b) => !b)}
-            onRun={() => { setShowBottom(true); void runCode(); }}
+            onSelectBottomPanel={(p) => {
+              if (p === 'canvas') setShowCanvas(true);
+              openBottomDockTab(p);
+            }}
+            runMode={runMode}
+            onSetRunMode={setRunMode}
+            onRun={() => {
+              setShowBottom(true);
+              void runCode();
+            }}
           />
         )}
+
         <IdeStatusBar
           statusMsg={statusMsg}
           runMode={runMode}
+          onCycleRunMode={cycleRunMode}
           activeFile={activeFile}
           lines={currentLines}
           chars={currentChars}
@@ -1447,6 +2105,11 @@ export default function IDEPage() {
           selection={selection}
           execTime={execTime}
           error={!!error}
+          problemsCount={problems.length}
+          onOpenProblems={() => openBottomDockTab('problems')}
+          onOpenGoToLine={() => setShowGoToLine(true)}
+          onOpenGitHubPush={() => setShowGitHubPush(true)}
+          onToggleBottom={() => setShowBottom((b) => !b)}
           extra={
             <>
               {activeFile && (
@@ -1454,7 +2117,7 @@ export default function IDEPage() {
                   fileName={activeFile.name}
                   content={activeFile.content}
                   cloudId={cloudIds[activeFile.id] ?? activeFile.cloudId ?? null}
-                  runtime={runMode === 'vm' ? 'v2' : (typeof localStorage !== 'undefined' && localStorage.getItem('sdev_runtime')) || 'v1'}
+                  runtime={runMode === 'v2' ? 'v2' : runMode === 'vm' ? 'v1-vm' : 'v1'}
                   translatedSource={hasTranslation ? translatedSourceForActive : null}
                   recipeOps={activeFile.understood?.recipeOps}
                 />
@@ -1469,11 +2132,75 @@ export default function IDEPage() {
             <IdeCommandPalette
               files={files}
               onClose={() => setShowCommandPalette(false)}
-              onSelectFile={(id) => { selectFile(id); setShowCommandPalette(false); }}
-              onNewFile={() => { newFile(); setShowCommandPalette(false); }}
-              onRun={() => { void runCode(); setShowCommandPalette(false); }}
-              onRunWithoutUnderstanding={() => { void runCode({ noUnderstand: true }); setShowCommandPalette(false); }}
-              onTogglePanel={(panel) => { setSidePanel(p => p === panel ? null : panel); setShowCommandPalette(false); }}
+              onSelectFile={(id) => {
+                selectFile(id);
+                setShowCommandPalette(false);
+              }}
+              onNewFile={() => {
+                newFile();
+                setShowCommandPalette(false);
+              }}
+              onRun={() => {
+                void runCode();
+                setShowCommandPalette(false);
+              }}
+              onRunWithoutUnderstanding={() => {
+                void runCode({ noUnderstand: true });
+                setShowCommandPalette(false);
+              }}
+              onReunderstand={() => {
+                void reunderstandCurrentFile();
+                setShowCommandPalette(false);
+              }}
+              onSetRunMode={(m) => {
+                setRunMode(m);
+                setShowCommandPalette(false);
+              }}
+              onTogglePanel={(panel) => {
+                setSidePanel((p) => (p === panel ? null : panel));
+                setShowCommandPalette(false);
+              }}
+              onSetBottomPanel={(panel) => {
+                if (panel === 'canvas') setShowCanvas(true);
+                openBottomDockTab(panel);
+                setShowCommandPalette(false);
+              }}
+              onToggleBottom={() => {
+                setShowBottom((b) => !b);
+                setShowCommandPalette(false);
+              }}
+              onFormat={() => {
+                formatCurrent();
+                setShowCommandPalette(false);
+              }}
+              onGoToLine={() => {
+                setShowGoToLine(true);
+                setShowCommandPalette(false);
+              }}
+              onConvertAiView={() => {
+                void convertAiView();
+                setShowCommandPalette(false);
+              }}
+              onOpenWasi={() => {
+                setShowWasiDialog(true);
+                setShowCommandPalette(false);
+              }}
+              onOpenGitHub={() => {
+                setShowGitHubPush(true);
+                setShowCommandPalette(false);
+              }}
+              onToggleTheme={() => {
+                setSettings((s) => ({ ...s, theme: s.theme === 'light' ? 'dark' : 'light' }));
+                setShowCommandPalette(false);
+              }}
+              onToggleZen={() => {
+                setZenMode((z) => !z);
+                setShowCommandPalette(false);
+              }}
+              onResetStarters={() => {
+                resetToDefaults();
+                setShowCommandPalette(false);
+              }}
             />
           )}
 

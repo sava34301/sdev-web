@@ -118,6 +118,10 @@ export default function DocsReader() {
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState('');
   const [docFilter, setDocFilter] = useState('');
+  const [trackFilter, setTrackFilter] = useState<'all' | 'learn' | 'systems'>(() => {
+    const t = params.get('track');
+    return t === 'learn' || t === 'systems' ? t : 'all';
+  });
   const [active, setActive] = useState('');
   const articleRef = useRef<HTMLElement>(null);
 
@@ -223,6 +227,25 @@ export default function DocsReader() {
         <aside className="hidden lg:block">
           <div className="sticky top-24 max-h-[calc(100vh-7rem)] overflow-y-auto pr-2" data-lenis-prevent>
             <p className="label mb-3">Library</p>
+            <div className="mb-3 grid grid-cols-3 gap-1 rounded-lg border border-border bg-card p-1" role="tablist" aria-label="Documentation track">
+              {([
+                ['all', 'All'],
+                ['learn', 'Learners'],
+                ['systems', 'Systems'],
+              ] as const).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={trackFilter === id}
+                  data-testid={`docs-track-${id}`}
+                  onClick={() => setTrackFilter(id)}
+                  className={`rounded-md px-2 py-1 font-mono text-[11px] transition-colors ${trackFilter === id ? 'bg-foreground text-background font-semibold' : 'text-muted-foreground hover:text-foreground'}`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
             <label className="mb-4 flex items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-1.5">
               <Search className="h-3.5 w-3.5 text-muted-foreground" />
               <input
@@ -233,23 +256,31 @@ export default function DocsReader() {
                 className="w-full bg-transparent text-xs outline-none placeholder:text-muted-foreground"
               />
             </label>
-            <Link
-              to="/docs/self-hosting-design-guide"
-              className="mb-5 flex items-center justify-between gap-2 rounded-xl border border-border bg-card px-3 py-2.5 text-xs font-medium transition-colors hover:border-foreground/40"
-            >
-              <span>Self-Hosting Compiler Monograph</span>
-              <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-primary" />
-            </Link>
+            {trackFilter !== 'learn' && (
+              <Link
+                to="/docs/self-hosting-design-guide"
+                className="mb-5 flex items-center justify-between gap-2 rounded-xl border border-border bg-card px-3 py-2.5 text-xs font-medium transition-colors hover:border-foreground/40"
+              >
+                <span>Self-Hosting Compiler Monograph</span>
+                <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-primary" />
+              </Link>
+            )}
             {CATEGORIES.map((c) => {
-              const items = SOURCES.filter((s) => s.category === c.id && (!dq || s.title.toLowerCase().includes(dq) || s.id.includes(dq)));
+              const items = SOURCES.filter(
+                (s) =>
+                  s.category === c.id &&
+                  (trackFilter === 'all' || s.track === 'both' || s.track === trackFilter) &&
+                  (!dq || s.title.toLowerCase().includes(dq) || s.id.includes(dq)),
+              );
               if (!items.length) return null;
               return (
                 <div key={c.id} className="mb-5">
                   <p className="mb-1.5 text-xs font-semibold">{c.label}</p>
                   {items.map((s) => (
                     <Link key={s.id} to={`/docs/${s.id}`} data-testid={`docs-source-${s.id}`}
-                      className={`block rounded-md border-l-2 px-3 py-1.5 text-[13px] leading-snug transition-colors ${s.id === source.id ? 'border-primary bg-primary/[0.06] text-foreground font-medium' : 'border-transparent text-muted-foreground hover:text-foreground'}`}>
-                      {s.title}
+                      className={`flex items-center justify-between gap-1.5 rounded-md border-l-2 px-3 py-1.5 text-[13px] leading-snug transition-colors ${s.id === source.id ? 'border-primary bg-primary/[0.06] text-foreground font-medium' : 'border-transparent text-muted-foreground hover:text-foreground'}`}>
+                      <span className="truncate">{s.title}</span>
+                      {s.badge && <span className="shrink-0 rounded bg-[hsl(var(--lime)/0.4)] px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-wider text-foreground">{s.badge}</span>}
                     </Link>
                   ))}
                 </div>

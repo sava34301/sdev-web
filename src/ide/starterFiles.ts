@@ -6,8 +6,8 @@ export const STARTER_FILES: IdeFile[] = [
     id: '1',
     name: 'main.sdev',
     content: `// ═══════════════════════════════════════
-// Welcome to the sdev IDE!
-// Press Ctrl+Enter to run your code
+// Welcome to the sdev Workshop!
+// Press Ctrl+Enter to run your program
 // ═══════════════════════════════════════
 
 forge message be "Hello, World!"
@@ -20,7 +20,7 @@ conjure greet(name) ::
 
 speak(greet("sdev"))
 
-// Lists and higher-order functions:
+// Lists and higher-order pipelines:
 forge nums be [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
 forge evens be sift(nums, x -> x % 2 equals 0)
 forge doubled be each(evens, x -> x * 2)
@@ -28,21 +28,76 @@ speak("Doubled evens:", doubled)
 `,
   },
   {
+    id: '7',
+    name: 'prism-v2.sdev',
+    content: `#!sdev v2
+// sdev v2 "Prism" — self-hosted compiler edition
+// Compiled by sdev itself on the WebAssembly seed VM
+
+to greet with who
+  return "Welcome to self-hosted sdev, " + who + "!"
+end
+
+say greet("builder")
+
+set scores to [12, 28, 35, 42, 50]
+set total to 0
+for each s in scores
+  set total to total + s
+end
+say "Total score: " + str(total)
+`,
+  },
+  {
     id: '2',
     name: 'graphics.sdev',
-    content: `// Psychedelic Turtle Spiral
-canvas(400, 400)
-clear("#0d0d15")
+    content: `// Geometric Turtle Spiral — opens in the CANVAS tab
+canvas(420, 420)
+clear("#0e100f")
 turtle()
 
 forge i be 0
-cycle i < 200 ::
-  pencolor(hue(i * 1.8))
-  penwidth(1 + i * 0.02)
-  forward(i * 0.7)
+cycle i < 210 ::
+  pencolor(hue(110 + (i * 0.65) % 80, 85, 58))
+  penwidth(1 + i * 0.018)
+  forward(i * 0.72)
   right(29)
   i be i + 1
 ;;
+`,
+  },
+  {
+    id: '8',
+    name: 'ui-app.sdev',
+    content: `// Interactive Desktop UI — opens in the APP tab
+window("Task Counter Studio", 440, 320)
+ui_set("count", 3)
+ui_set("note", "Ship the release")
+
+heading("Workshop Counter", 2)
+paragraph("Interactive native-style widgets driven directly by sdev callbacks.")
+
+group("Live State", () -> ::
+  label({ bind: "note" })
+  input({ bind: "note", placeholder: "Update task label..." })
+  progress({ bind: "count", max: 10 })
+  row(() -> ::
+    button("-1", () -> ::
+      forge next be max(0, ui_get("count") - 1)
+      ui_set("count", next)
+      speak("Count ->", next)
+    ;;, { variant: "outline" })
+    button("Reset", () -> ::
+      ui_set("count", 0)
+      speak("Counter reset")
+    ;;, { variant: "secondary" })
+    button("+1", () -> ::
+      forge next be min(10, ui_get("count") + 1)
+      ui_set("count", next)
+      speak("Count ->", next)
+    ;;)
+  ;;)
+;;)
 `,
   },
   {
@@ -206,8 +261,8 @@ speak("Has age:", m.has("age"))
     id: '99',
     name: 'blink.sdev',
     content: `// Arduino Uno — classic blink, written in sdev.
-// Open the Hardware panel (Usb icon), pick your board, hit Detect Board,
-// then Compile + Upload. Requires Chrome / Edge / Opera on desktop.
+// Open the Hardware panel (USB icon), test on the Virtual Breadboard,
+// or click Detect Board -> Compile + Upload.
 
 board "uno" {
   conjure setup() {
@@ -230,12 +285,16 @@ board "uno" {
 
 export const SNIPPETS: Record<string, string> = {
   'hello': 'speak("Hello, World!")\n',
-  'forge': 'forge $1 be $2\n',
-  'conjure': 'conjure $1($2) ::\n  $3\n;;\n',
-  'ponder': 'ponder $1 ::\n  $2\n;;\n',
-  'cycle': 'cycle $1 ::\n  $2\n;;\n',
-  'within': 'within $1 be $2 ::\n  $3\n;;\n',
-  'class': 'essence $1 ::\n  conjure init(self) ::\n    $2\n  ;;\n;;\n',
+  'forge': 'forge name be "sdev"\n',
+  'conjure': 'conjure greet(who) ::\n  yield "Hello, " + who + "!"\n;;\n',
+  'ponder': 'ponder x > 0 ::\n  speak("positive")\n;; otherwise ::\n  speak("zero or negative")\n;;\n',
+  'cycle': 'forge i be 0\ncycle i < 5 ::\n  speak(i)\n  i be i + 1\n;;\n',
+  'iterate': 'iterate item through [1, 2, 3] ::\n  speak(item)\n;;\n',
+  'class': 'essence Thing ::\n  conjure init(self, name) ::\n    self.name be name\n  ;;\n;;\n',
+  'v2-fn': '#!sdev v2\nto compute with n\n  return n * 2\nend\nsay compute(21)\n',
+  'canvas': 'canvas(400, 400)\nclear("#0e100f")\nfill("#1f7a5a")\ncircle(200, 200, 80)\n',
+  'web-page': 'page("My Page", { theme: "sdev-dark" })\n  h1("Hello from sdev Web")\n  p("Built with zero external frameworks.")\nendpage()\n',
+  'board-uno': 'board "uno" {\n  conjure setup() {\n    pin 13 be output\n  }\n  conjure loop() {\n    pin 13 write high\n    wait 500\n    pin 13 write low\n    wait 500\n  }\n}\n',
 };
 
 /** Collision-proof file id: unique across reloads and restored workspaces. */

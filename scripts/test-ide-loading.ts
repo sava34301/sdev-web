@@ -37,9 +37,10 @@ for (const deferred of [
   'src/lang/stdlib/web.ts', 'src/lang/hardware/understand.ts',
   'src/components/ide/HardwarePanel.tsx', 'src/components/ide/IdeAssistantPanel.tsx',
   'src/components/ide/TimeTravelDebugger.tsx', 'src/components/ide/LiveScratchpadPanel.tsx',
+  'src/components/CompilerPanel.tsx', 'src/components/CodeTranslator.tsx',
   ...['PersonalPanel', 'IdeCommandPalette', 'IdeSearchPanel', 'IdeSettingsPanel',
     'IdeOutline', 'RuntimeExplorerPanel', 'LiveClassroomPanel', 'WasiComponentDialog',
-    'GitHubPushDialog', 'AppPreviewPanel', 'WebPreviewPanel']
+    'GitHubPushDialog', 'AppPreviewPanel', 'WebPreviewPanel', 'IdeExamplesPanel']
     .map(name => `src/components/ide/${name}.tsx`),
 ]) {
   assert.equal(startup.has(path.resolve(deferred)), false, `${deferred} must not block opening the editor`);

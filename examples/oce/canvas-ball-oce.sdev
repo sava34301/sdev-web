@@ -1,0 +1,30 @@
+// 2D Canvas Ball Game + OCE Gravity Discovery
+// Instead of hard-coding g = 9.8, OCE watches the ball fall, discovers
+// the causal gravity and kinematics laws in 60 bytes, and visualizes the path.
+
+forge m be oce_create()
+forge names be ["supported", "pos_z", "vel_z", "density", "x", "vx", "mass", "near"]
+oce_medium(m, 3, 12)
+forge ground be oce_entity(m)
+forge ball be oce_entity(m)
+forge w be [[0, 0, 0, 12, 0, 0, 0, 0], [1, 0, 0, 50, 0, 0, 10, 0], [1, 180, 0, 50, 0, 0, 10, 0]]
+
+oce_observe(m, w)
+w[2][0] be 0
+oce_intervene(m, ball, 0, 0)
+
+canvas(360, 220)
+clear("#0e100f")
+forge t be 0
+cycle t < 6 ::
+  forge v be w[2][2]
+  w[2][2] be v - 10
+  w[2][1] be w[2][1] + v
+  oce_observe(m, w)
+  fill("#c8ff2e")
+  circle(48 + t * 52, 200 - w[2][1], 9)
+  t be t + 1
+;;
+
+speak(oce_describe(m, names))
+speak("Model size: " + str(floor_div(oce_mdl_bits(m), 8)) + " bytes")

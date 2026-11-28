@@ -90,4 +90,14 @@ export const HOME_EXAMPLES = [
     name: 'web.sdev',
     code: `page("Built in sdev")\nstyle("body { font-family: system-ui, sans-serif; background: #f6f4ef; color: #13161b; padding: 28px; margin: 0 } .badge { display: inline-block; background: #c8ff2e; color: #13161b; padding: 4px 12px; border-radius: 99px; font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase } h1 { font-size: 32px; letter-spacing: -0.03em; margin: 14px 0 8px } p { color: #525860; line-height: 1.6; margin: 0 }")\nraw("<span class='badge'>Live HTML DSL</span>")\ntag("h1", "Web pages as plain sdev.")\ntag("p", "Every tag, style rule and interaction compiles right in your browser.")\nendpage()`,
   },
+  {
+    id: 'oce-sensor',
+    name: 'oce-sensor.sdev',
+    code: `// Virtual Arduino temperature sensor + OCE trend discovery\n// No hand-written curve-fitting math — OCE discovers the law live.\nforge readings be [20, 23, 26, 29, 32, 35]\nforge rule be oce_sequence_rule(readings)\nforge nextTemp be oce_sequence_next(readings, rule)\n\nspeak("Virtual Arduino readings (°C): " + str(readings))\nspeak("OCE discovered rule: " + str(rule))\nspeak("Predicted next reading: " + str(nextTemp) + " °C")`,
+  },
+  {
+    id: 'oce-ball',
+    name: 'oce-ball.sdev',
+    code: `// 2D Canvas + OCE: learn gravity from observations instead of coding g = 9.8\nforge m be oce_create()\nforge names be ["supported", "pos_z", "vel_z", "density", "x", "vx", "mass", "near"]\noce_medium(m, 3, 12)\nforge ground be oce_entity(m)\nforge ball be oce_entity(m)\nforge w be [[0,0,0,12,0,0,0,0], [1,0,0,50,0,0,10,0], [1,180,0,50,0,0,10,0]]\n\noce_observe(m, w)\nw[2][0] be 0\noce_intervene(m, ball, 0, 0)\n\ncanvas(360, 220)\nclear("#0e100f")\nforge t be 0\ncycle t < 6 ::\n  forge v be w[2][2]\n  w[2][2] be v - 10\n  w[2][1] be w[2][1] + v\n  oce_observe(m, w)\n  fill("#c8ff2e")\n  circle(48 + t * 52, 200 - w[2][1], 9)\n  t be t + 1\n;;\nspeak(oce_describe(m, names))\nspeak("Model size: " + str(floor_div(oce_mdl_bits(m), 8)) + " bytes")`,
+  },
 ];

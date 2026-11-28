@@ -116,24 +116,24 @@ export function UserMenu({ currentName, currentContent, currentCloudId, onCloudI
                 onError={() => setAvatarUrl(null)}
               />
             ) : (
-              <div className="w-4 h-4 rounded-full bg-gradient-to-br from-neon-cyan to-neon-violet flex items-center justify-center text-[8px] font-bold text-background">
+              <div className="w-4 h-4 rounded-full bg-primary text-primary-foreground flex items-center justify-center text-[8px] font-mono font-bold">
                 {initials}
               </div>
             )}
             <span className="hidden sm:inline truncate max-w-[100px]">{displayName || user.email}</span>
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-56 bg-card border-border/50">
+        <DropdownMenuContent align="end" className="w-56 bg-card border-border">
           <DropdownMenuLabel className="text-xs text-muted-foreground truncate">{user.email}</DropdownMenuLabel>
           <DropdownMenuSeparator />
           <DropdownMenuItem onClick={() => { setSaveName(currentName); setOpenSave(true); }} className="gap-2 text-xs cursor-pointer">
-            <Cloud className="w-3.5 h-3.5 text-neon-cyan" /> {currentCloudId ? 'Update in cloud' : 'Save to cloud'}
+            <Cloud className="w-3.5 h-3.5 text-primary" /> {currentCloudId ? 'Update in cloud' : 'Save to cloud'}
           </DropdownMenuItem>
           <DropdownMenuItem onClick={handleOpenCloud} className="gap-2 text-xs cursor-pointer" disabled={busy}>
-            <FolderOpen className="w-3.5 h-3.5 text-neon-green" /> Open from cloud
+            <FolderOpen className="w-3.5 h-3.5 text-primary" /> Open from cloud
           </DropdownMenuItem>
           <DropdownMenuItem onClick={() => { setGistTitle(currentName); setOpenShare(true); }} className="gap-2 text-xs cursor-pointer">
-            <Share2 className="w-3.5 h-3.5 text-neon-violet" /> Share as public gist
+            <Share2 className="w-3.5 h-3.5 text-primary" /> Share as public gist
           </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem onClick={() => navigate('/account')} className="gap-2 text-xs cursor-pointer">

@@ -30,31 +30,31 @@ const MODES = [
   {
     id: 'v2',
     label: 'Prism v2',
-    tag: 'Self-hosted compiler',
-    summary: 'Clean, indentation-friendly block words compiled by the self-hosted sdev compiler to WebAssembly and native x86-64.',
+    tag: 'Recommended Default',
+    summary: 'Start here. Clean, indentation-friendly plain English compiled by the self-hosted compiler to WebAssembly and native binaries.',
     code: `#!sdev v2\nto factorial with n\n  if n <= 1\n    return 1\n  end\n  return n * factorial(n - 1)\nend\n\nsay "10! = " + str(factorial(10))`,
-    note: 'Compiles directly through lexer.sdev → parser.sdev → codegen.sdev → WASM or x86-64 ELF/PE.',
+    note: 'Default standard for new projects — compiles directly through lexer.sdev → parser.sdev → codegen.sdev.',
   },
   {
     id: 'v1',
     label: 'Classic v1',
-    tag: 'Expressive & batteries-included',
-    summary: 'Readable English keywords with pipes, lambdas, classes, 2D canvas, GIS maps, and HTML generation built in.',
+    tag: 'Optional · Batteries-included',
+    summary: 'Expressive syntax with pipes, lambdas, classes, 2D canvas, GIS maps, and HTML generation built in.',
     code: `conjure greet(who) ::\n  yield "Hello, " + who + "!"\n;;\n\nforge guests be ["Ada", "Linus", "Grace"]\n  |> each(name -> greet(name))\n  |> weave(" · ")\n\nspeak(guests)`,
     note: 'Runs as written in the browser interpreter, bytecode VM, CLI, and Python parity runtime.',
   },
   {
     id: 'dialect',
     label: 'Personal Dialect',
-    tag: 'Deterministic · zero AI',
-    summary: 'Define your own keywords, block style, and operators in a pure .dialect.sdev file. Translates deterministically straight to v2.',
+    tag: 'Optional · Deterministic',
+    summary: 'Define your own keywords, block style, and operators in a pure .dialect.sdev file. Translates deterministically straight to Prism v2.',
     code: `#!dialect @team/minimal\nfn clamp(x, lo, hi) {\n  when x < lo { ret lo }\n  when x > hi { ret hi }\n  ret x\n}\n\nprint(clamp(142, 0, 100))`,
     note: 'Bypasses AI completely — your syntax rules compile deterministically in both the IDE and CLI.',
   },
   {
     id: 'understander',
     label: 'Syntax-free (!#ai)',
-    tag: 'Write in your own style',
+    tag: 'Optional · Local AI',
     summary: 'Write naturally in any style or phrasing; the sdev-written code understander turns your intent into canonical sdev.',
     code: `!#ai\nlet prices = [19, 24, 35, 12]\nshow the sum of prices\nfor each p in prices:\n  if p > 20 then print p`,
     note: 'Runs the deterministic sdev engine first, with optional local WebGPU brain — zero cloud credits needed.',
@@ -167,11 +167,48 @@ const Index = () => {
           </div>
         </div>
 
+        <section className="wrap pt-16 sm:pt-20" data-testid="home-paths">
+          <div className="rv grid gap-4 md:grid-cols-2">
+            <div className="flex flex-col rounded-2xl border border-border bg-card p-7 sm:p-8">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-[11px] uppercase tracking-[0.16em] text-primary">Path A · For Learners &amp; Classrooms</span>
+                <span className="rounded-full bg-[hsl(var(--lime)/0.35)] px-2.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-foreground">Zero install</span>
+              </div>
+              <h2 className="mt-4 font-display text-3xl font-bold leading-tight">sdev for Education</h2>
+              <p className="mt-2.5 text-sm leading-relaxed text-muted-foreground">
+                Start in your browser with <strong>Prism v2</strong> (our recommended default) or write in your own spoken language — including Bulgarian (<code className="font-mono text-xs text-foreground">изкова</code>, <code className="font-mono text-xs text-foreground">кажи</code>, <code className="font-mono text-xs text-foreground">цикъл</code>). Build 2D graphics, join a Live Classroom, or simulate 30 Arduino boards without touching assembly or setup tools.
+              </p>
+              <div className="mt-auto flex flex-wrap gap-2.5 pt-6">
+                <Link to="/ide" className="btn-ink text-xs">Open Browser IDE <ArrowRight className="h-3.5 w-3.5" /></Link>
+                <Link to="/docs/v2?track=learn" className="btn-line text-xs">Prism v2 Guide (Default)</Link>
+                <a href="#dialects" className="btn-line text-xs">26 Languages</a>
+              </div>
+            </div>
+
+            <div className="ink flex flex-col rounded-2xl border border-border p-7 sm:p-8">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-[11px] uppercase tracking-[0.16em] text-[hsl(var(--lime))]">Path B · For Systems Engineers</span>
+                <span className="rounded-full border border-border px-2.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">Self-hosted</span>
+              </div>
+              <h2 className="mt-4 font-display text-3xl font-bold leading-tight">sdev Under the Hood</h2>
+              <p className="mt-2.5 text-sm leading-relaxed text-muted-foreground">
+                A 100% pure-sdev self-hosted compiler (87/87 byte-identical fixed-point checks), hand-written 32-bit WebAssembly Seed VM, zero-host <code className="font-mono text-xs text-foreground">bin/sdev-vm</code>, <code className="font-mono text-xs text-foreground">libc</code>-free Linux x86-64 ELF, direct Windows PE32+ <code className="font-mono text-xs text-foreground">.exe</code>, and WASI 0.2 components.
+              </p>
+              <div className="mt-auto flex flex-wrap gap-2.5 pt-6">
+                <a href="#under-the-hood" className="inline-flex items-center gap-1.5 rounded-full bg-[hsl(var(--lime))] px-4 py-2 text-xs font-semibold text-[hsl(var(--ink))]">Compiler Architecture <ArrowRight className="h-3.5 w-3.5" /></a>
+                <Link to="/docs/internals?track=systems" className="btn-line text-xs">VM &amp; Native Internals</Link>
+                <Link to="/docs/self-hosting-design-guide" className="btn-line text-xs">Monograph</Link>
+              </div>
+            </div>
+          </div>
+        </section>
+
         <Section id="try" n="01" kicker="Try it" title={<>Real compiler. <span className="serif-i font-normal text-primary">Right here.</span></>}>
           <div className="grid gap-10 lg:grid-cols-12">
             <div className="rv lg:col-span-3 space-y-4 text-muted-foreground">
-              <p>Every Run below goes through the same lexer, parser, interpreter and bytecode compiler the IDE uses — console, 2D canvas, and HTML apps included.</p>
-              <p className="text-sm">Pick an example, edit it, inspect its VM bytecode, or press <kbd className="rounded border border-border px-1 font-mono text-xs">⌘↵</kbd>.</p>
+              <p>Every Run below goes through the same lexer, parser, interpreter and bytecode compiler the IDE uses — console, 2D canvas, HTML apps, and live OCE causal demos included.</p>
+              <p className="text-sm">Try <strong className="text-foreground">oce-sensor.sdev</strong> (virtual Arduino trend discovery) or <strong className="text-foreground">oce-ball.sdev</strong> (learn gravity on 2D Canvas without coding <code className="font-mono text-xs">g = 9.8</code>), or press <kbd className="rounded border border-border px-1 font-mono text-xs">⌘↵</kbd>.</p>
+              <Link to="/docs/oce" className="inline-flex items-center gap-1 font-mono text-xs text-primary hover:underline">See OCE real-world tutorials →</Link>
             </div>
             <div className="rv lg:col-span-9" style={{ ['--d' as string]: '120ms' }}><LivePlayground /></div>
           </div>
@@ -217,12 +254,12 @@ const Index = () => {
           </div>
         </Section>
 
-        <Section n="03" kicker="Dialects" title={<>One language, <span className="serif-i font-normal text-primary">twenty-six</span> ways to write it.</>}>
+        <Section id="dialects" n="03" kicker="Dialects" title={<>One language, <span className="serif-i font-normal text-primary">twenty-six</span> ways to write it.</>}>
           <p className="rv -mt-6 mb-10 max-w-2xl text-muted-foreground">Keywords are built into the lexer for 26 human languages. Pick a place on the map, read the keyword table, and run the same program written in that language.</p>
           <div className="rv"><DialectMap /></div>
         </Section>
 
-        <section className="ink" data-testid="home-selfhost">
+        <section id="under-the-hood" className="ink" data-testid="home-selfhost">
           <div className="wrap grid gap-14 py-24 sm:py-32 lg:grid-cols-12">
             <div className="rv lg:col-span-5">
               <p className="label">§04 — Self-hosting</p>

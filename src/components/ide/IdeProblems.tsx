@@ -10,7 +10,7 @@ export function lintSdev(code: string): Problem[] {
 }
 
 const SEVERITY_ICON = { error: AlertCircle, warning: AlertTriangle, info: Info };
-const SEVERITY_COLOR = { error: 'text-destructive', warning: 'text-neon-orange', info: 'text-muted-foreground' };
+const SEVERITY_COLOR = { error: 'text-destructive', warning: 'text-amber-500', info: 'text-muted-foreground' };
 
 interface Props {
   problems: Problem[];

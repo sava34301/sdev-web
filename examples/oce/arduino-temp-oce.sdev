@@ -1,0 +1,11 @@
+// Virtual Arduino temperature sensor + OCE automatic trend discovery
+// Demonstrates how OCE turns raw sensor readings into a live predictive law
+// without writing curve-fitting or regression equations by hand.
+
+forge readings be [20, 23, 26, 29, 32, 35]
+forge rule be oce_sequence_rule(readings)
+forge nextTemp be oce_sequence_next(readings, rule)
+
+speak("Virtual Arduino readings (°C): " + str(readings))
+speak("OCE discovered rule: " + str(rule))
+speak("Predicted next reading: " + str(nextTemp) + " °C")

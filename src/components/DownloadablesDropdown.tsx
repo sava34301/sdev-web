@@ -18,20 +18,22 @@ interface DownloadablesDropdownProps {
 }
 
 export function DownloadablesDropdown({ code }: DownloadablesDropdownProps) {
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://web.sdev.codes';
+
   const downloadSdevFile = () => {
     downloadText(code, 'main.sdev');
     toast.success('Downloaded main.sdev');
   };
 
   const generateHTML = () => {
-    downloadText(buildStandaloneHtmlApp(code), 'sdev-app.html', 'text/html');
+    downloadText(buildStandaloneHtmlApp(code, origin), 'sdev-app.html', 'text/html');
     toast.success('Downloaded sdev-app.html');
   };
 
   const downloadWindowsInstaller = () => {
-    downloadText(buildWindowsInstallerBat('https://web.sdev.codes'), 'sdev-installer.bat', 'application/bat');
+    downloadText(buildWindowsInstallerBat(origin), 'sdev-installer.bat', 'application/bat');
     toast.success('Downloaded Windows installer v2.0', {
-      description: 'Includes both interpreters with built-in 25-language translator',
+      description: 'Includes both interpreters with built-in 26-language translator',
       duration: 6000,
     });
   };
@@ -84,62 +86,56 @@ export function DownloadablesDropdown({ code }: DownloadablesDropdownProps) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button 
-          variant="outline" 
-          className="gap-2 border-border/50 hover:border-neon-cyan/50 hover:shadow-neon-cyan transition-all"
-        >
+        <Button variant="outline" className="gap-2 border-border hover:border-foreground/40 transition-colors">
           <Download className="w-4 h-4" />
-          <span className="hidden sm:inline">Downloads & Tutorials</span>
+          <span className="hidden sm:inline">Downloads &amp; Tools</span>
           <span className="sm:hidden">Downloads</span>
           <ChevronDown className="w-3 h-3 opacity-60" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent 
-        align="end" 
-        className="w-56 bg-card border-border/50 backdrop-blur-xl z-50"
-      >
-        <DropdownMenuLabel className="text-xs text-muted-foreground uppercase tracking-wider">
-          Code Files
+      <DropdownMenuContent align="end" className="w-60 bg-card border-border z-50">
+        <DropdownMenuLabel className="text-[10px] font-mono text-muted-foreground uppercase tracking-widest">
+          Code Exports
         </DropdownMenuLabel>
         <DropdownMenuItem onClick={downloadSdevFile} className="gap-3 cursor-pointer">
-          <FileCode className="w-4 h-4 text-neon-cyan" />
+          <FileCode className="w-4 h-4 text-primary" />
           <div>
-            <div className="font-medium">Download .sdev</div>
-            <div className="text-xs text-muted-foreground">Current code file</div>
+            <div className="font-medium text-xs">Download .sdev</div>
+            <div className="text-[11px] text-muted-foreground">Current source file</div>
           </div>
         </DropdownMenuItem>
         <DropdownMenuItem onClick={generateHTML} className="gap-3 cursor-pointer">
-          <Code2 className="w-4 h-4 text-neon-violet" />
+          <Code2 className="w-4 h-4 text-primary" />
           <div>
-            <div className="font-medium">Export as HTML</div>
-            <div className="text-xs text-muted-foreground">Standalone web app</div>
+            <div className="font-medium text-xs">Export as HTML</div>
+            <div className="text-[11px] text-muted-foreground">Standalone browser app</div>
           </div>
         </DropdownMenuItem>
-        
-        <DropdownMenuSeparator className="bg-border/30" />
-        
-        <DropdownMenuLabel className="text-xs text-muted-foreground uppercase tracking-wider">
-          Interpreters
+
+        <DropdownMenuSeparator />
+
+        <DropdownMenuLabel className="text-[10px] font-mono text-muted-foreground uppercase tracking-widest">
+          Runtimes &amp; CLI
         </DropdownMenuLabel>
         <DropdownMenuItem onClick={downloadPythonInterpreter} className="gap-3 cursor-pointer">
-          <Terminal className="w-4 h-4 text-neon-magenta" />
+          <Terminal className="w-4 h-4 text-primary" />
           <div>
-            <div className="font-medium">Python Interpreter</div>
-            <div className="text-xs text-muted-foreground">Full-featured CLI</div>
+            <div className="font-medium text-xs">Python Interpreter</div>
+            <div className="text-[11px] text-muted-foreground">Single-file CLI</div>
           </div>
         </DropdownMenuItem>
         <DropdownMenuItem onClick={downloadJavaScriptInterpreter} className="gap-3 cursor-pointer">
-          <Code2 className="w-4 h-4 text-yellow-400" />
+          <Code2 className="w-4 h-4 text-primary" />
           <div>
-            <div className="font-medium">JavaScript Interpreter</div>
-            <div className="text-xs text-muted-foreground">Node.js & browser</div>
+            <div className="font-medium text-xs">JavaScript Interpreter</div>
+            <div className="text-[11px] text-muted-foreground">Node.js &amp; browser</div>
           </div>
         </DropdownMenuItem>
         <DropdownMenuItem onClick={downloadWindowsInstaller} className="gap-3 cursor-pointer">
-          <Monitor className="w-4 h-4 text-blue-400" />
+          <Monitor className="w-4 h-4 text-primary" />
           <div>
-            <div className="font-medium">Windows Installer</div>
-            <div className="text-xs text-muted-foreground">Quick setup script</div>
+            <div className="font-medium text-xs">Windows Installer (.bat)</div>
+            <div className="text-[11px] text-muted-foreground">PATH + file associations</div>
           </div>
         </DropdownMenuItem>
         <DropdownMenuItem
@@ -148,32 +144,31 @@ export function DownloadablesDropdown({ code }: DownloadablesDropdownProps) {
               .then((r) => { if (!r.ok) throw new Error(`Download failed: ${r.status}`); return r.blob(); })
               .then((blob) => {
                 downloadBlob(blob, 'sdev-compiler.mjs');
-                toast.success('Downloaded sdev compiler v3.0', {
-                  description: 'Run: node sdev-compiler.mjs run file.sdev  •  compile  •  run-bc  •  disasm  •  repl',
-                  duration: 7000,
+                toast.success('Downloaded sdev compiler CLI', {
+                  description: 'Run: node sdev-compiler.mjs run file.sdev',
                 });
               })
               .catch((e) => toast.error(e.message));
           }}
           className="gap-3 cursor-pointer"
         >
-          <Cpu className="w-4 h-4 text-neon-green" />
+          <Cpu className="w-4 h-4 text-primary" />
           <div>
-            <div className="font-medium">sdev Compiler (.mjs)</div>
-            <div className="text-xs text-muted-foreground">Full bytecode compiler + VM CLI</div>
+            <div className="font-medium text-xs">Bytecode Compiler (.mjs)</div>
+            <div className="text-[11px] text-muted-foreground">Compiler + stack VM CLI</div>
           </div>
         </DropdownMenuItem>
 
-        <DropdownMenuSeparator className="bg-border/30" />
+        <DropdownMenuSeparator />
 
-        <DropdownMenuLabel className="text-xs text-muted-foreground uppercase tracking-wider">
-          Editor Tools
+        <DropdownMenuLabel className="text-[10px] font-mono text-muted-foreground uppercase tracking-widest">
+          Editor Tooling
         </DropdownMenuLabel>
         <DropdownMenuItem onClick={downloadVsix} className="gap-3 cursor-pointer">
-          <Puzzle className="w-4 h-4 text-neon-cyan" />
+          <Puzzle className="w-4 h-4 text-primary" />
           <div>
-            <div className="font-medium">VS Code Extension (.vsix) · v{RELEASE.version}</div>
-            <div className="text-xs text-muted-foreground">Runs files exactly like the website · updates itself</div>
+            <div className="font-medium text-xs">VS Code Extension · v{RELEASE.version}</div>
+            <div className="text-[11px] text-muted-foreground">Install from .vsix</div>
           </div>
         </DropdownMenuItem>
         <DropdownMenuItem
@@ -181,50 +176,50 @@ export function DownloadablesDropdown({ code }: DownloadablesDropdownProps) {
             fetch('/downloads/sdev.mjs').then((r) => { if (!r.ok) throw new Error(`Download failed: ${r.status}`); return r.blob(); })
               .then((b) => {
                 downloadBlob(b, 'sdev.mjs');
-                toast.success('Downloaded the sdev command-line tool', { description: 'Run it with: node sdev.mjs run file.sdev — "sdev update" keeps it current.' });
+                toast.success('Downloaded sdev.mjs CLI');
               })
               .catch((e) => toast.error(e.message));
           }}
           className="gap-3 cursor-pointer"
         >
-          <FileCode className="w-4 h-4 text-neon-cyan" />
+          <FileCode className="w-4 h-4 text-primary" />
           <div>
-            <div className="font-medium">Command-line tool (sdev.mjs) · v{RELEASE.version}</div>
-            <div className="text-xs text-muted-foreground">Needs Node.js · updates itself</div>
+            <div className="font-medium text-xs">CLI (sdev.mjs) · v{RELEASE.version}</div>
+            <div className="text-[11px] text-muted-foreground">Auto-updating Node CLI</div>
           </div>
         </DropdownMenuItem>
         <DropdownMenuItem onClick={downloadVsixZip} className="gap-3 cursor-pointer">
-          <FileCode className="w-4 h-4 text-neon-violet" />
+          <FileCode className="w-4 h-4 text-muted-foreground" />
           <div>
-            <div className="font-medium">Extension Source (.zip)</div>
-            <div className="text-xs text-muted-foreground">Unpacked folder for dev</div>
+            <div className="font-medium text-xs">Extension Source (.zip)</div>
+            <div className="text-[11px] text-muted-foreground">Unpacked folder</div>
           </div>
         </DropdownMenuItem>
 
-        <DropdownMenuSeparator className="bg-border/30" />
+        <DropdownMenuSeparator />
 
-        <DropdownMenuLabel className="text-xs text-muted-foreground uppercase tracking-wider">
-          Tutorials
+        <DropdownMenuLabel className="text-[10px] font-mono text-muted-foreground uppercase tracking-widest">
+          Books &amp; Docs
         </DropdownMenuLabel>
         <DropdownMenuItem onClick={openDocumentation} className="gap-3 cursor-pointer">
-          <BookOpen className="w-4 h-4 text-green-400" />
+          <BookOpen className="w-4 h-4 text-primary" />
           <div>
-            <div className="font-medium">Docs Site</div>
-            <div className="text-xs text-muted-foreground">Browse /docs with search</div>
+            <div className="font-medium text-xs">Documentation</div>
+            <div className="text-[11px] text-muted-foreground">Browse /docs</div>
           </div>
         </DropdownMenuItem>
         <DropdownMenuItem onClick={downloadBookEn} className="gap-3 cursor-pointer">
-          <BookOpen className="w-4 h-4 text-green-400" />
+          <BookOpen className="w-4 h-4 text-primary" />
           <div>
-            <div className="font-medium">The sdev Book (EN)</div>
-            <div className="text-xs text-muted-foreground">Full downloadable book</div>
+            <div className="font-medium text-xs">The sdev Book (EN)</div>
+            <div className="text-[11px] text-muted-foreground">PDF monograph</div>
           </div>
         </DropdownMenuItem>
         <DropdownMenuItem onClick={downloadBookBg} className="gap-3 cursor-pointer">
-          <BookOpen className="w-4 h-4 text-green-400" />
+          <BookOpen className="w-4 h-4 text-primary" />
           <div>
-            <div className="font-medium">Книга за sdev (BG)</div>
-            <div className="text-xs text-muted-foreground">Пълна изтегляема книга</div>
+            <div className="font-medium text-xs">Книга за sdev (BG)</div>
+            <div className="text-[11px] text-muted-foreground">PDF издание</div>
           </div>
         </DropdownMenuItem>
       </DropdownMenuContent>

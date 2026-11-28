@@ -1,10 +1,72 @@
 # OCE — Ontological Causal Engine in SDEV
 
-A weightless, token-free learner written entirely in SDEV (`lang/stdlib/v2/oce.sdev`).
-It has no weights, no gradients and no tokens. It watches a world, notices when its
-predictions are wrong, and writes itself small causal laws to fix them.
+## Why use OCE? (Real-World Scenarios First)
 
-The whole engine is **one 64 KB block of bytes**, laid out like the OCE paper:
+Most machine learning libraries require megabytes of neural-network weights, training datasets, and GPU setup just to learn a simple rule. **OCE** (`lang/stdlib/v2/oce.sdev`) is a lightweight, built-in causal learner written **100% in sdev** that watches live observations and discovers the underlying rule automatically — with **no weights, no gradients, and no external libraries**.
+
+Instead of writing physics or curve-fitting formulas by hand, you feed observations to OCE and let it derive the law in real time. Click **Run** on either example below right inside this page.
+
+---
+
+### Scenario 1: Virtual Arduino Temperature Sensor (Automatic Trend Discovery)
+
+Suppose a student runs a virtual Arduino board with a temperature sensor in the sdev Hardware Simulator. Instead of hand-coding linear regression or curve-fitting math to predict the next reading, they pass the sensor stream directly to `oce_sequence_rule`:
+
+```sdev
+// Virtual Arduino temperature sensor + OCE trend discovery
+forge readings be [20, 23, 26, 29, 32, 35]
+forge rule be oce_sequence_rule(readings)
+forge nextTemp be oce_sequence_next(readings, rule)
+
+speak("Virtual Arduino readings (°C): " + str(readings))
+speak("OCE discovered rule: " + str(rule))
+speak("Predicted next reading: " + str(nextTemp) + " °C")
+```
+
+Without any pre-training or formulas, OCE identifies the constant heating trend (`+3 °C` per tick) and predicts `38 °C` using a few bytes of memory. The full runnable example is in `examples/oce/arduino-temp-oce.sdev`.
+
+---
+
+### Scenario 2: 2D Canvas Ball Game (Discovering Gravity Without Writing `g = 9.8`)
+
+Normally, building a falling-ball game on a 2D Canvas requires writing velocity and gravity equations yourself. With OCE, you let the engine observe a few frames of the ball falling, discover the laws of gravity and kinematics automatically (`if supported == 0 then vel_z += -10` and `pos_z += vel_z`), and visualize the trajectory right on the Canvas:
+
+```sdev
+// 2D Canvas + OCE: learn gravity from observations instead of coding g = 9.8
+forge m be oce_create()
+forge names be ["supported", "pos_z", "vel_z", "density", "x", "vx", "mass", "near"]
+oce_medium(m, 3, 12)
+forge ground be oce_entity(m)
+forge ball be oce_entity(m)
+forge w be [[0, 0, 0, 12, 0, 0, 0, 0], [1, 0, 0, 50, 0, 0, 10, 0], [1, 180, 0, 50, 0, 0, 10, 0]]
+
+oce_observe(m, w)
+w[2][0] be 0
+oce_intervene(m, ball, 0, 0)
+
+canvas(360, 220)
+clear("#0e100f")
+forge t be 0
+cycle t < 6 ::
+  forge v be w[2][2]
+  w[2][2] be v - 10
+  w[2][1] be w[2][1] + v
+  oce_observe(m, w)
+  fill("#c8ff2e")
+  circle(48 + t * 52, 200 - w[2][1], 9)
+  t be t + 1
+;;
+speak(oce_describe(m, names))
+speak("Model size: " + str(floor_div(oce_mdl_bits(m), 8)) + " bytes")
+```
+
+The discovered model takes only **60 bytes** and runs identically across the browser IDE, WebAssembly Seed VM, native Linux x86-64, and Python. See `examples/oce/canvas-ball-oce.sdev` and `examples/oce/gravity.sdev`.
+
+---
+
+## Under the Hood: 64 KB Memory Architecture
+
+For systems engineers: the entire OCE engine fits inside **one flat 64 KB byte arena**, laid out deterministically with zero heap churn:
 
 | Address | Size | Contents |
 |---|---|---|
@@ -14,7 +76,7 @@ The whole engine is **one 64 KB block of bytes**, laid out like the OCE paper:
 | 0xE000–0xF7FF | 6 KB | six 1 KB "imagination" sandboxes |
 | 0xF800–0xFFFF | 2 KB | memory of the last 32 surprises |
 
-## Quick start
+## Quick start (Prism v2)
 
 ```sdev
 #!sdev v2

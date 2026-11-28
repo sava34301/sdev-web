@@ -1,6 +1,8 @@
 import { useEffect, useRef, forwardRef, useImperativeHandle } from 'react';
 import type { GraphicsCommand, TurtleState, SpriteData } from '@/lang/stdlib/graphics';
-import { X } from 'lucide-react';
+import { X, Download, Palette } from 'lucide-react';
+import { downloadBlob } from '@/lib/download';
+import { toast } from 'sonner';
 
 interface CanvasPanelProps {
   commands: GraphicsCommand[];
@@ -514,26 +516,54 @@ export const CanvasPanel = forwardRef<CanvasHandle, CanvasPanelProps>(({ command
     }
   }, [commands]);
 
+  const handleDownloadPng = () => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    canvas.toBlob((blob) => {
+      if (!blob) return;
+      downloadBlob(blob, 'sdev-canvas.png');
+      toast.success('Saved sdev-canvas.png');
+    }, 'image/png');
+  };
+
   return (
-    <div className="rounded-lg border border-border/50 glass overflow-hidden">
-      <div className="px-4 py-2 bg-muted/30 border-b border-border/50 flex items-center justify-between">
-        <span className="text-sm font-medium text-muted-foreground font-mono">{'>'} canvas_output</span>
-        {onClose && (
+    <div className="flex flex-col h-full rounded-lg border border-border/60 bg-card/80 overflow-hidden">
+      <div className="px-3 py-1.5 bg-muted/20 border-b border-border/50 flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-2 text-xs font-mono text-muted-foreground">
+          <Palette className="w-3.5 h-3.5 text-primary" />
+          <span className="text-foreground font-medium">Canvas 2D</span>
+          <span className="text-[10px] px-1.5 py-0.5 rounded bg-background/70 border border-border/40">
+            {displayWidth} × {displayHeight}
+          </span>
+          <span className="text-[10px] opacity-70">{commands.length} draw ops</span>
+        </div>
+        <div className="flex items-center gap-1">
           <button
-            onClick={onClose}
-            className="w-6 h-6 rounded flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-destructive/20 transition-colors"
-            aria-label="Close canvas"
+            type="button"
+            onClick={handleDownloadPng}
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-border/50 bg-background/60 hover:bg-muted text-[11px] font-mono text-foreground transition-colors"
+            title="Download Canvas as PNG"
           >
-            <X className="w-4 h-4" />
+            <Download className="w-3 h-3" /> Export PNG
           </button>
-        )}
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-6 h-6 rounded flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-destructive/15 transition-colors"
+              aria-label="Close canvas"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
       </div>
-      <div className="p-4 overflow-auto bg-[#0d0d15]">
+      <div className="flex-1 p-4 overflow-auto bg-[#0e100f] flex items-center justify-center">
         <canvas
           ref={canvasRef}
           width={displayWidth}
           height={displayHeight}
-          className="rounded-md shadow-lg block mx-auto"
+          className="rounded border border-white/10 shadow-xl block"
           style={{ imageRendering: 'auto', width: displayWidth, height: displayHeight }}
         />
       </div>

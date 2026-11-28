@@ -1,102 +1,97 @@
 import { useState } from 'react';
-import { Sparkles, Code2, Palette, Cpu, Box, Layers, Globe, ChevronDown } from 'lucide-react';
+import { Sparkles, Code2, Palette, Cpu, Box, Layers, Globe, Monitor, Usb, ChevronDown } from 'lucide-react';
 
 interface ExampleCodeProps {
-  onSelect: (code: string) => void;
+  onSelect: (code: string, name?: string) => void;
 }
 
-interface Example {
+export interface ExampleEntry {
   name: string;
+  fileName: string;
+  description: string;
   icon: React.ComponentType<{ className?: string }>;
-  category: 'basics' | 'algorithms' | 'graphics' | '3d' | 'web';
+  category: 'basics' | 'v2' | 'algorithms' | 'graphics' | '3d' | 'ui' | 'web' | 'hardware';
   code: string;
 }
 
-const EXAMPLES: Example[] = [
-  { name: 'Hello World', icon: Sparkles, category: 'basics', code: `// Welcome to sdev!\nspeak("Hello, World!")` },
-  { name: 'Variables', icon: Code2, category: 'basics', code: `forge name be "sdev"\nforge version be 1.0\nspeak("Welcome to " + name + " v" + morph(version, "text"))` },
-  { name: 'Functions', icon: Code2, category: 'basics', code: `conjure greet(who) ::\n  yield "Hello, " + who + "!"\n;;\n\nspeak(greet("World"))` },
-  { name: 'Loops', icon: Code2, category: 'basics', code: `forge i be 1\ncycle i <= 5 ::\n  speak("Count: " + morph(i, "text"))\n  i be i + 1\n;;` },
-  { name: 'Lists', icon: Code2, category: 'basics', code: `forge fruits be ["apple", "banana", "cherry"]\nspeak("Fruits: " + weave(fruits, ", "))\ngather(fruits, "mango")\nspeak("Added mango: " + weave(fruits, ", "))\nspeak("Total: " + morph(measure(fruits), "text"))` },
-  { name: 'Fibonacci', icon: Cpu, category: 'algorithms', code: `conjure fib(n) ::\n  ponder n <= 1 :: yield n ;;\n  yield fib(n - 1) + fib(n - 2)\n;;\n\nforge i be 0\ncycle i < 10 ::\n  speak("fib(" + morph(i, "text") + ") = " + morph(fib(i), "text"))\n  i be i + 1\n;;` },
-  { name: 'FizzBuzz', icon: Cpu, category: 'algorithms', code: `conjure fizzbuzz(n) ::\n  ponder n % 15 equals 0 :: yield "FizzBuzz" ;;\n  otherwise ponder n % 3 equals 0 :: yield "Fizz" ;;\n  otherwise ponder n % 5 equals 0 :: yield "Buzz" ;;\n  otherwise :: yield morph(n, "text") ;;\n;;\n\nforge i be 1\ncycle i <= 20 ::\n  speak(fizzbuzz(i))\n  i be i + 1\n;;` },
-  { name: 'Prime Check', icon: Cpu, category: 'algorithms', code: `conjure isPrime(n) ::\n  ponder n < 2 :: yield nope ;;\n  forge i be 2\n  cycle i * i <= n ::\n    ponder n % i equals 0 :: yield nope ;;\n    i be i + 1\n  ;;\n  yield yep\n;;\n\nforge num be 1\ncycle num <= 20 ::\n  ponder isPrime(num) ::\n    speak(morph(num, "text") + " is prime!")\n  ;;\n  num be num + 1\n;;` },
-  { name: 'Turtle Spiral', icon: Palette, category: 'graphics', code: `canvas(400, 400)\nclear("#0d0d15")\nturtle()\n\nforge i be 0\ncycle i < 200 ::\n  pencolor(hue(i * 2))\n  forward(i * 0.5)\n  right(25)\n  i be i + 1\n;;` },
-  { name: 'Turtle Flower', icon: Palette, category: 'graphics', code: `canvas(400, 400)\nclear("#0d0d15")\nturtle()\npenwidth(2)\n\nconjure petal() ::\n  forge j be 0\n  cycle j < 30 ::\n    forward(2)\n    right(6)\n    j be j + 1\n  ;;\n  forge k be 0\n  cycle k < 30 ::\n    forward(2)\n    right(6)\n    k be k + 1\n  ;;\n;;\n\nforge i be 0\ncycle i < 12 ::\n  pencolor(hue(i * 30, 80, 60))\n  petal()\n  right(30)\n  i be i + 1\n;;` },
-  { name: 'Shapes Gallery', icon: Palette, category: 'graphics', code: `canvas(400, 400)\nclear("#0d0d15")\n\nfill(hue(45, 100, 60))\nstroke(hue(45, 100, 80), 2)\nstar(80, 80, 40, 20, 5)\n\nfill(hue(350, 80, 55))\nnoStroke()\nheart(200, 30, 60)\n\nfill(hue(200, 70, 50))\nstroke("#ffffff", 2)\nrect(280, 50, 80, 60, 15)\n\nfill(hue(280, 70, 60))\nellipse(80, 200, 50, 30)\n\nfill(hue(120, 70, 50))\ntriangle(200, 160, 250, 240, 150, 240)\n\nfill("#ffffff")\ntext("Shapes Gallery", 120, 380, 20)` },
-  { name: 'Starfield', icon: Palette, category: 'graphics', code: `canvas(400, 400)\nclear("#0a0a12")\n\nforge i be 0\ncycle i < 150 ::\n  forge x be random() * 400\n  forge y be random() * 400\n  forge size be random() * 2 + 0.5\n  forge brightness be random() * 50 + 50\n  fill(hue(random() * 60 + 180, 20, brightness))\n  point(x, y, size)\n  i be i + 1\n;;\n\nforge j be 0\ncycle j < 10 ::\n  fill(hue(random() * 40 + 200, 60, 80))\n  star(random() * 380 + 10, random() * 380 + 10, 8, 3, 4)\n  j be j + 1\n;;` },
-  { name: 'Spirograph', icon: Palette, category: 'graphics', code: `canvas(400, 400)\nclear("#0d0d15")\nturtle()\npenwidth(1)\n\nforge R be 100\nforge r be 60\nforge d be 80\n\nforge t be 0\ncycle t < 3600 ::\n  forge angle be t * PI / 180\n  forge x be 200 + (R - r) * cos(angle) + d * cos((R - r) / r * angle)\n  forge y be 200 + (R - r) * sin(angle) + d * sin((R - r) / r * angle)\n  \n  pencolor(hue(t / 10))\n  ponder t equals 0 ::\n    penup()\n    goto(x, y)\n    pendown()\n  ;;\n  otherwise ::\n    goto(x, y)\n  ;;\n  t be t + 2\n;;` },
-  { name: 'Wave Pattern', icon: Palette, category: 'graphics', code: `canvas(400, 400)\nclear("#0d0d15")\n\nforge y be 0\ncycle y < 400 ::\n  forge x be 0\n  cycle x < 400 ::\n    forge wave be sin(x / 20 + y / 30) * 127 + 128\n    forge hueVal be (x + y) / 4\n    fill(hue(hueVal, 70, wave / 4))\n    point(x, y, 3)\n    x be x + 4\n  ;;\n  y be y + 4\n;;` },
-  { name: '3D Cube', icon: Box, category: '3d', code: `canvas(400, 400)\nclear("#0d0d15")\n\nforge vertices be [\n  [-50, -50, -50], [50, -50, -50], [50, 50, -50], [-50, 50, -50],\n  [-50, -50, 50], [50, -50, 50], [50, 50, 50], [-50, 50, 50]\n]\n\nforge edges be [\n  [0, 1], [1, 2], [2, 3], [3, 0],\n  [4, 5], [5, 6], [6, 7], [7, 4],\n  [0, 4], [1, 5], [2, 6], [3, 7]\n]\n\nforge angleX be 0.5\nforge angleY be 0.7\n\nconjure project(v) ::\n  forge x be v[0]\n  forge y be v[1]\n  forge z be v[2]\n  forge x2 be x * cos(angleY) - z * sin(angleY)\n  forge z2 be x * sin(angleY) + z * cos(angleY)\n  forge y2 be y * cos(angleX) - z2 * sin(angleX)\n  forge z3 be y * sin(angleX) + z2 * cos(angleX)\n  forge scale be 200 / (z3 + 300)\n  yield [200 + x2 * scale, 200 + y2 * scale]\n;;\n\nstroke(hue(180, 100, 60), 2)\nforge i be 0\ncycle i < measure(edges) ::\n  forge edge be edges[i]\n  forge p1 be project(vertices[edge[0]])\n  forge p2 be project(vertices[edge[1]])\n  line(p1[0], p1[1], p2[0], p2[1])\n  i be i + 1\n;;\n\nfill(hue(300, 100, 70))\nforge j be 0\ncycle j < measure(vertices) ::\n  forge p be project(vertices[j])\n  circle(p[0], p[1], 4)\n  j be j + 1\n;;\n\nfill("#ffffff")\ntext("3D Wireframe Cube", 110, 380, 18)` },
-  { name: '3D Pyramid', icon: Layers, category: '3d', code: `canvas(400, 400)\nclear("#0d0d15")\n\nforge apex be [0, -60, 0]\nforge base be [\n  [-50, 40, -50], [50, 40, -50],\n  [50, 40, 50], [-50, 40, 50]\n]\n\nforge angleY be 0.8\n\nconjure rotateProject(v) ::\n  forge x be v[0] * cos(angleY) - v[2] * sin(angleY)\n  forge z be v[0] * sin(angleY) + v[2] * cos(angleY)\n  forge scale be 200 / (z + 300)\n  yield [200 + x * scale, 200 + v[1] * scale]\n;;\n\nstroke(hue(50, 100, 60), 2)\nforge i be 0\ncycle i < 4 ::\n  forge p1 be rotateProject(base[i])\n  forge p2 be rotateProject(base[(i + 1) % 4])\n  line(p1[0], p1[1], p2[0], p2[1])\n  i be i + 1\n;;\n\nstroke(hue(200, 100, 70), 2)\nforge apexProj be rotateProject(apex)\nforge j be 0\ncycle j < 4 ::\n  forge bp be rotateProject(base[j])\n  line(apexProj[0], apexProj[1], bp[0], bp[1])\n  j be j + 1\n;;\n\nfill(hue(0, 100, 70))\ncircle(apexProj[0], apexProj[1], 6)\n\nfill(hue(120, 100, 60))\nforge k be 0\ncycle k < 4 ::\n  forge bp be rotateProject(base[k])\n  circle(bp[0], bp[1], 4)\n  k be k + 1\n;;\n\nfill("#ffffff")\ntext("3D Pyramid", 150, 380, 18)` },
-  { name: '3D Sphere', icon: Box, category: '3d', code: `canvas(400, 400)\nclear("#0d0d15")\n\nforge radius be 80\nforge rotY be 0.5\nforge points be 200\nforge phi be (1 + root(5)) / 2\n\nforge i be 0\ncycle i < points ::\n  forge y be 1 - (i / (points - 1)) * 2\n  forge radiusAtY be root(1 - y * y)\n  forge theta be 2 * PI * i / phi\n  forge x be cos(theta) * radiusAtY * radius\n  forge z be sin(theta) * radiusAtY * radius\n  forge yPos be y * radius\n  forge xRot be x * cos(rotY) - z * sin(rotY)\n  forge zRot be x * sin(rotY) + z * cos(rotY)\n  forge depth be (zRot + radius) / (radius * 2)\n  forge brightness be 30 + depth * 70\n  fill(hue(200 + depth * 60, 80, brightness))\n  forge size be 2 + depth * 3\n  circle(200 + xRot, 200 + yPos, size)\n  i be i + 1\n;;\n\nfill("#ffffff")\ntext("3D Sphere (Fibonacci)", 100, 380, 16)` },
-  { name: 'Website Builder', icon: Globe, category: 'web', code: `// Build a full HTML/CSS/JS app in sdev!\npage("sdev Web Studio", { theme: "sdev-dark" })\n  web_state({ count: 0 })\n\n  div({ class: "max-w-xl mx-auto p-6" }, () -> ::\n    div({ class: "card text-center" }, () -> ::\n      span("HTML + CSS + JS in sdev", { class: "pill mb-4" })\n      h1("Reactive Web Counter", { class: "text-3xl mb-2" })\n      p("Client handlers compile directly from sdev to JavaScript.", { class: "text-muted-foreground text-sm mb-6" })\n      div("0", { id: "counter", bind: "count", class: "text-5xl font-display text-primary mb-6" })\n      div({ class: "flex justify-center gap-3" }, () -> ::\n        button("-1", () -> :: state_set("count", state_get("count") - 1) ;;, { class: "btn btn-outline" })\n        button("Reset", () -> :: state_set("count", 0) ;;, { class: "btn btn-secondary" })\n        button("+1", () -> :: state_set("count", state_get("count") + 1) ;;, { class: "btn btn-primary" })\n      ;;)\n    ;;)\n  ;;)\nendpage()` },
-  { name: 'sdev Website', icon: Globe, category: 'web', code: `// The sdev homepage built in sdev!\npage("sdev — Self-Hosted Language", { theme: "sdev-dark" })\n  navbar("sdev", ["How it works", "Playground", "Features"], [\n    { label: "Open IDE", href: "#playground", variant: "primary" }\n  ])\n  hero_section({\n    badge: "Open source · A compiler written in itself",\n    title: "Write in plain words.",\n    highlight: "Run it anywhere.",\n    subtitle: "sdev is a programming language that reads like everyday language, runs in your browser, and compiles to native x86-64.",\n    primaryCta: { label: "Try Playground", href: "#playground" },\n    cli: "npm i -g sdev-lang"\n  })\n  stat_band([\n    { v: "2", l: "Runtimes", d: "WebAssembly and native x86-64" },\n    { v: "26", l: "Human languages", d: "for keywords and dialects" },\n    { v: "87", l: "Self-compile checks", d: "byte-identical every time" },\n    { v: "0", l: "Dependencies", d: "in native builds — no libc" }\n  ])\n  compiler_scene_3d()\n  sdev_playground()\n  footer_section("sdev", ["Docs", "IDE", "Privacy", "Terms"])\n  scroll_driver()\n  scroll_reveal()\nendpage()` },
+export const EXAMPLES: ExampleEntry[] = [
+  { name: 'Hello World', fileName: 'hello.sdev', description: 'Speak to console output', icon: Sparkles, category: 'basics', code: `// Welcome to sdev!\nspeak("Hello, World!")` },
+  { name: 'Variables & Types', fileName: 'variables.sdev', description: 'forge, be, and morph()', icon: Code2, category: 'basics', code: `forge name be "sdev"\nforge version be 2.0\nspeak("Welcome to " + name + " v" + morph(version, "text"))` },
+  { name: 'Functions & Closures', fileName: 'functions.sdev', description: 'conjure & higher-order lambdas', icon: Code2, category: 'basics', code: `conjure greet(who) ::\n  yield "Hello, " + who + "!"\n;;\n\nspeak(greet("Workshop"))\n\nforge nums be [1, 2, 3, 4, 5]\nspeak("Squares:", each(nums, x -> x * x))` },
+  { name: 'Loops & Ranges', fileName: 'loops.sdev', description: 'cycle and iterate blocks', icon: Code2, category: 'basics', code: `forge i be 1\ncycle i <= 5 ::\n  speak("Count: " + morph(i, "text"))\n  i be i + 1\n;;` },
+  { name: 'Lists & Pipelines', fileName: 'lists.sdev', description: 'gather, weave, sift, fold', icon: Code2, category: 'basics', code: `forge fruits be ["apple", "banana", "cherry"]\nspeak("Fruits: " + weave(fruits, ", "))\ngather(fruits, "mango")\nspeak("Added mango: " + weave(fruits, ", "))\nspeak("Total: " + morph(measure(fruits), "text"))` },
+  { name: 'v2 Prism Quickstart', fileName: 'prism-quickstart.sdev', description: 'Self-hosted v2 English syntax', icon: Sparkles, category: 'v2', code: `#!sdev v2\nto factorial with n\n  if n <= 1\n    return 1\n  end\n  return n * factorial(n - 1)\nend\n\nfor each k in [3, 5, 7]\n  say str(k) + "! = " + str(factorial(k))\nend` },
+  { name: 'v2 Records & Loops', fileName: 'prism-records.sdev', description: 'Self-hosted WASM seed execution', icon: Sparkles, category: 'v2', code: `#!sdev v2\nset items to [10, 25, 40, 55]\nset sum to 0\nfor each x in items\n  set sum to sum + x\nend\nsay "Items sum to " + str(sum)` },
+  { name: 'Fibonacci', fileName: 'fibonacci.sdev', description: 'Recursive sequence generator', icon: Cpu, category: 'algorithms', code: `conjure fib(n) ::\n  ponder n <= 1 :: yield n ;;\n  yield fib(n - 1) + fib(n - 2)\n;;\n\nforge i be 0\ncycle i < 10 ::\n  speak("fib(" + morph(i, "text") + ") = " + morph(fib(i), "text"))\n  i be i + 1\n;;` },
+  { name: 'FizzBuzz', fileName: 'fizzbuzz.sdev', description: 'ponder / otherwise branching', icon: Cpu, category: 'algorithms', code: `conjure fizzbuzz(n) ::\n  ponder n % 15 equals 0 :: yield "FizzBuzz" ;;\n  otherwise ponder n % 3 equals 0 :: yield "Fizz" ;;\n  otherwise ponder n % 5 equals 0 :: yield "Buzz" ;;\n  otherwise :: yield morph(n, "text") ;;\n;;\n\nforge i be 1\ncycle i <= 20 ::\n  speak(fizzbuzz(i))\n  i be i + 1\n;;` },
+  { name: 'Prime Sieve', fileName: 'primes.sdev', description: 'Trial division prime finder', icon: Cpu, category: 'algorithms', code: `conjure isPrime(n) ::\n  ponder n < 2 :: yield nope ;;\n  forge i be 2\n  cycle i * i <= n ::\n    ponder n % i equals 0 :: yield nope ;;\n    i be i + 1\n  ;;\n  yield yep\n;;\n\nforge num be 1\ncycle num <= 30 ::\n  ponder isPrime(num) :: speak(morph(num, "text") + " is prime") ;;\n  num be num + 1\n;;` },
+  { name: 'Turtle Spiral', fileName: 'turtle-spiral.sdev', description: '2D turtle vector spiral', icon: Palette, category: 'graphics', code: `canvas(400, 400)\nclear("#0e100f")\nturtle()\n\nforge i be 0\ncycle i < 200 ::\n  pencolor(hue(110 + (i * 0.7) % 80, 85, 58))\n  forward(i * 0.5)\n  right(25)\n  i be i + 1\n;;` },
+  { name: 'Turtle Botanical', fileName: 'turtle-flower.sdev', description: '12-petal geometric rosette', icon: Palette, category: 'graphics', code: `canvas(400, 400)\nclear("#0e100f")\nturtle()\npenwidth(2)\n\nconjure petal() ::\n  forge j be 0\n  cycle j < 30 :: forward(2)\n    right(6)\n    j be j + 1 ;;\n  forge k be 0\n  cycle k < 30 :: forward(2)\n    right(6)\n    k be k + 1 ;;\n;;\n\nforge i be 0\ncycle i < 12 ::\n  pencolor(hue(80 + i * 12, 80, 58))\n  petal()\n  right(30)\n  i be i + 1\n;;` },
+  { name: 'Shapes Poster', fileName: 'shapes-poster.sdev', description: 'Stars, polygons, circles & type', icon: Palette, category: 'graphics', code: `canvas(400, 400)\nclear("#f6f4ef")\n\nfill("#125b42")\nnoStroke()\ncircle(110, 120, 64)\n\nfill("#c8ff29")\nstroke("#12151a", 2)\nrect(210, 64, 120, 110, 12)\n\nfill("#d95d39")\nnoStroke()\ntriangle(120, 230, 200, 340, 40, 340)\n\nfill("#12151a")\nstar(280, 285, 48, 22, 6)\n\nfill("#12151a")\ntext("PAPER & INK STUDIO", 96, 384, 16)` },
+  { name: 'Spirograph', fileName: 'spirograph.sdev', description: 'Parametric hypotrochoid', icon: Palette, category: 'graphics', code: `canvas(400, 400)\nclear("#0e100f")\nturtle()\npenwidth(1)\n\nforge R be 105\nforge r be 63\nforge d be 82\n\nforge t be 0\ncycle t < 2160 ::\n  forge angle be t * PI / 180\n  forge x be 200 + (R - r) * cos(angle) + d * cos((R - r) / r * angle)\n  forge y be 200 + (R - r) * sin(angle) + d * sin((R - r) / r * angle)\n  pencolor(hue(120 + (t / 18) % 65, 85, 60))\n  ponder t equals 0 :: penup()\n    goto(x, y)\n    pendown() ;;\n  otherwise :: goto(x, y) ;;\n  t be t + 3\n;;` },
+  { name: '3D Wireframe Cube', fileName: 'cube-3d.sdev', description: 'Perspective matrix projection', icon: Box, category: '3d', code: `canvas(400, 400)\nclear("#0e100f")\n\nforge vertices be [\n  [-55, -55, -55], [55, -55, -55], [55, 55, -55], [-55, 55, -55],\n  [-55, -55, 55], [55, -55, 55], [55, 55, 55], [-55, 55, 55]\n]\nforge edges be [\n  [0, 1], [1, 2], [2, 3], [3, 0],\n  [4, 5], [5, 6], [6, 7], [7, 4],\n  [0, 4], [1, 5], [2, 6], [3, 7]\n]\nforge angleX be 0.5\nforge angleY be 0.7\n\nconjure project(v) ::\n  forge x2 be v[0] * cos(angleY) - v[2] * sin(angleY)\n  forge z2 be v[0] * sin(angleY) + v[2] * cos(angleY)\n  forge y2 be v[1] * cos(angleX) - z2 * sin(angleX)\n  forge z3 be v[1] * sin(angleX) + z2 * cos(angleX)\n  forge scale be 220 / (z3 + 300)\n  yield [200 + x2 * scale, 200 + y2 * scale]\n;;\n\nstroke("#2bd495", 2)\nforge i be 0\ncycle i < measure(edges) ::\n  forge e be edges[i]\n  forge p1 be project(vertices[e[0]])\n  forge p2 be project(vertices[e[1]])\n  line(p1[0], p1[1], p2[0], p2[1])\n  i be i + 1\n;;\n\nfill("#c8ff29")\nnoStroke()\nforge j be 0\ncycle j < measure(vertices) ::\n  forge p be project(vertices[j])\n  circle(p[0], p[1], 4)\n  j be j + 1\n;;` },
+  { name: '3D Fibonacci Sphere', fileName: 'sphere-3d.sdev', description: 'Golden-angle point cloud', icon: Layers, category: '3d', code: `canvas(400, 400)\nclear("#0e100f")\n\nforge radius be 110\nforge rotY be 0.5\nforge points be 220\nforge phi be (1 + root(5)) / 2\n\nnoStroke()\nforge i be 0\ncycle i < points ::\n  forge y be 1 - (i / (points - 1)) * 2\n  forge radiusAtY be root(1 - y * y)\n  forge theta be 2 * PI * i / phi\n  forge x be cos(theta) * radiusAtY * radius\n  forge z be sin(theta) * radiusAtY * radius\n  forge xRot be x * cos(rotY) - z * sin(rotY)\n  forge zRot be x * sin(rotY) + z * cos(rotY)\n  forge depth be (zRot + radius) / (radius * 2)\n  fill(hue(135 - depth * 55, 85, 25 + depth * 60))\n  circle(200 + xRot, 200 + y * radius, 1.8 + depth * 2.8)\n  i be i + 1\n;;` },
+  { name: 'Desktop UI Window', fileName: 'desktop-ui.sdev', description: 'Native widget toolkit in APP tab', icon: Monitor, category: 'ui', code: `window("Converter Utility", 420, 300)\nui_set("celsius", 22)\nui_set("result", "22 °C = 71.6 °F")\n\nheading("Temperature Lab", 2)\nlabel({ bind: "result" })\nslider({ bind: "celsius", min: -20, max: 60, step: 1 })\nrow(() -> ::\n  button("Convert to °F", () -> ::\n    forge c be ui_get("celsius")\n    forge f be round((c * 9 / 5 + 32) * 10) / 10\n    ui_set("result", morph(c, "text") + " °C = " + morph(f, "text") + " °F")\n    speak("Converted:", ui_get("result"))\n  ;;)\n  button("Reset 20°C", () -> ::\n    ui_set("celsius", 20)\n    ui_set("result", "20 °C = 68 °F")\n  ;;, { variant: "outline" })\n;;)` },
+  { name: 'Reactive Web Counter', fileName: 'web-counter.sdev', description: 'HTML + CSS + JS in WEB tab', icon: Globe, category: 'web', code: `page("sdev Web Studio", { theme: "sdev-dark" })\n  web_state({ count: 0 })\n\n  div({ class: "max-w-xl mx-auto p-6" }, () -> ::\n    div({ class: "card text-center" }, () -> ::\n      span("HTML + CSS + JS in sdev", { class: "pill mb-4" })\n      h1("Reactive Web Counter", { class: "text-3xl mb-2" })\n      p("Client handlers compile directly from sdev to JavaScript.", { class: "text-muted-foreground text-sm mb-6" })\n      div("0", { id: "counter", bind: "count", class: "text-5xl font-display text-primary mb-6" })\n      div({ class: "flex justify-center gap-3" }, () -> ::\n        button("-1", () -> :: state_set("count", state_get("count") - 1) ;;, { class: "btn btn-outline" })\n        button("Reset", () -> :: state_set("count", 0) ;;, { class: "btn btn-secondary" })\n        button("+1", () -> :: state_set("count", state_get("count") + 1) ;;, { class: "btn btn-primary" })\n      ;;)\n    ;;)\n  ;;)\nendpage()` },
+  { name: 'Arduino Blink + Serial', fileName: 'uno-blink.sdev', description: 'Transpiles to C++ & runs in Simulator', icon: Usb, category: 'hardware', code: `board "uno" {\n  conjure setup() {\n    pin 13 be output\n    serial begin 9600\n  }\n  conjure loop() {\n    pin 13 write high\n    serial println "LED ON"\n    wait 500\n    pin 13 write low\n    serial println "LED OFF"\n    wait 500\n  }\n}` },
 ];
 
-const CATEGORIES = [
-  { key: 'basics', label: 'Basics', icon: Sparkles, count: 5 },
-  { key: 'algorithms', label: 'Algorithms', icon: Cpu, count: 3 },
-  { key: 'graphics', label: 'Graphics', icon: Palette, count: 6 },
-  { key: '3d', label: '3D', icon: Box, count: 3 },
-  { key: 'web', label: 'Web', icon: Globe, count: 2 },
+export const EXAMPLE_CATEGORIES = [
+  { key: 'basics', label: 'Basics', icon: Sparkles },
+  { key: 'v2', label: 'v2 Prism', icon: Sparkles },
+  { key: 'algorithms', label: 'Algorithms', icon: Cpu },
+  { key: 'graphics', label: '2D Canvas', icon: Palette },
+  { key: '3d', label: '3D Math', icon: Box },
+  { key: 'ui', label: 'UI App', icon: Monitor },
+  { key: 'web', label: 'Web DSL', icon: Globe },
+  { key: 'hardware', label: 'Hardware', icon: Usb },
 ] as const;
 
 export function ExampleCode({ onSelect }: ExampleCodeProps) {
-  const [expanded, setExpanded] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<string | null>('basics');
 
   return (
     <div className="space-y-2">
-      {/* Quick access pills */}
-      <div className="flex flex-wrap gap-2">
-        {EXAMPLES.filter(e => ['Hello World', 'Fibonacci', 'Turtle Spiral', '3D Cube'].includes(e.name)).map(example => {
-          const Icon = example.icon;
-          return (
-            <button
-              key={example.name}
-              onClick={() => onSelect(example.code)}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border bg-card hover:border-primary/30 hover:bg-muted/50 transition-all text-xs font-mono text-muted-foreground hover:text-foreground"
-            >
-              <Icon className="w-3 h-3" />
-              {example.name}
-            </button>
-          );
-        })}
-        {/* Category dropdown triggers */}
-        {CATEGORIES.map(cat => {
+      <div className="flex flex-wrap gap-1.5">
+        {EXAMPLE_CATEGORIES.map((cat) => {
           const Icon = cat.icon;
+          const count = EXAMPLES.filter((e) => e.category === cat.key).length;
           return (
             <button
               key={cat.key}
+              type="button"
               onClick={() => setExpanded(expanded === cat.key ? null : cat.key)}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border transition-all text-xs font-mono ${
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md border transition-colors text-xs font-mono ${
                 expanded === cat.key
-                  ? 'border-primary/30 bg-primary/5 text-primary'
-                  : 'border-border bg-card hover:border-primary/20 text-muted-foreground hover:text-foreground'
+                  ? 'border-primary bg-primary/10 text-primary'
+                  : 'border-border bg-card hover:border-foreground/30 text-muted-foreground hover:text-foreground'
               }`}
             >
               <Icon className="w-3 h-3" />
               {cat.label}
-              <span className="opacity-50">({cat.count})</span>
+              <span className="opacity-50">({count})</span>
               <ChevronDown className={`w-3 h-3 transition-transform ${expanded === cat.key ? 'rotate-180' : ''}`} />
             </button>
           );
         })}
       </div>
 
-      {/* Expanded category */}
       {expanded && (
-        <div className="flex flex-wrap gap-2 pl-1 pt-1 animate-fade-in">
-          {EXAMPLES.filter(e => e.category === expanded).map(example => {
+        <div className="grid grid-cols-1 gap-1.5 pt-1">
+          {EXAMPLES.filter((e) => e.category === expanded).map((example) => {
             const Icon = example.icon;
             return (
               <button
                 key={example.name}
-                onClick={() => onSelect(example.code)}
-                className="flex items-center gap-2 px-3 py-2 rounded-lg border border-border bg-card/50 hover:border-primary/30 hover:bg-muted/30 transition-all text-xs font-mono text-muted-foreground hover:text-foreground"
+                type="button"
+                onClick={() => onSelect(example.code, example.fileName)}
+                className="flex items-start gap-2.5 px-3 py-2 rounded-md border border-border/60 bg-card/70 hover:border-primary/50 hover:bg-muted/30 transition-colors text-left"
               >
-                <Icon className="w-3.5 h-3.5 opacity-60" />
-                {example.name}
+                <Icon className="w-3.5 h-3.5 text-primary shrink-0 mt-0.5" />
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-mono font-medium text-foreground truncate">{example.name}</div>
+                  <div className="text-[11px] text-muted-foreground truncate">{example.description}</div>
+                </div>
               </button>
             );
           })}

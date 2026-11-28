@@ -1,10 +1,11 @@
 import type { ReactNode } from 'react';
-import { Zap, Cpu, AlertTriangle, CheckCircle2, Clock, GitBranch, Wifi } from 'lucide-react';
+import { Zap, Cpu, Sparkles, AlertTriangle, CheckCircle2, Clock, GitBranch, AlertCircle } from 'lucide-react';
 import type { IdeFile, RunMode } from '@/ide/types';
 
 interface Props {
   statusMsg: string;
   runMode: RunMode;
+  onCycleRunMode?: () => void;
   activeFile?: IdeFile;
   lines: number;
   chars: number;
@@ -12,30 +13,97 @@ interface Props {
   selection: number;
   execTime: number | null;
   error: boolean;
+  problemsCount?: number;
+  onOpenProblems?: () => void;
+  onOpenGoToLine?: () => void;
+  onOpenGitHubPush?: () => void;
+  onToggleBottom?: () => void;
   /** extra segments rendered on the right, e.g. the dialect switcher */
   extra?: ReactNode;
 }
 
-export function IdeStatusBar({ statusMsg, runMode, activeFile, lines, chars, cursor, selection, execTime, error, extra }: Props) {
+export function IdeStatusBar({
+  statusMsg,
+  runMode,
+  onCycleRunMode,
+  activeFile,
+  lines,
+  chars,
+  cursor,
+  selection,
+  execTime,
+  error,
+  problemsCount = 0,
+  onOpenProblems,
+  onOpenGoToLine,
+  onOpenGitHubPush,
+  onToggleBottom,
+  extra,
+}: Props) {
+  const runtimeLabel =
+    runMode === 'v2'
+      ? 'v2 Self-Hosted'
+      : runMode === 'vm'
+        ? 'v1 Bytecode VM'
+        : 'v1 Interpreter';
+
   return (
-    <div
+    <footer
+      data-testid="ide-statusbar"
       className="ide-statusbar flex items-center justify-between flex-shrink-0 font-mono select-none"
       data-state={error ? 'error' : 'ok'}
     >
       <div className="flex items-center h-full">
-        <span className="ide-status-seg">
+        <button
+          type="button"
+          onClick={onOpenGitHubPush}
+          className="ide-status-seg"
+          title="Push workspace to GitHub"
+        >
           <GitBranch className="w-3 h-3" /> main
-        </span>
-        <span className="ide-status-seg">
-          {error
-            ? <><AlertTriangle className="w-3 h-3 text-destructive-foreground" /> {statusMsg}</>
-            : <><CheckCircle2 className="w-3 h-3 ide-status-accent" /> {statusMsg}</>}
-        </span>
-        <span className="ide-status-seg">
-          {runMode === 'interpreter'
-            ? <><Zap className="w-3 h-3 ide-status-accent" /> Interpreter</>
-            : <><Cpu className="w-3 h-3 ide-status-accent" /> Compiler</>}
-        </span>
+        </button>
+
+        {onOpenProblems && (
+          <button
+            type="button"
+            onClick={onOpenProblems}
+            className="ide-status-seg"
+            title="Open Problems panel (Ctrl+Shift+M)"
+          >
+            <AlertCircle className={`w-3 h-3 ${problemsCount > 0 && !error ? 'text-destructive' : ''}`} />
+            <span>{problemsCount}</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={onToggleBottom}
+          className="ide-status-seg max-w-[260px] truncate"
+          title="Toggle Output Dock (Ctrl+J)"
+        >
+          {error ? (
+            <><AlertTriangle className="w-3 h-3 shrink-0" /> <span className="truncate">{statusMsg}</span></>
+          ) : (
+            <><CheckCircle2 className="w-3 h-3 ide-status-accent shrink-0" /> <span className="truncate">{statusMsg}</span></>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={onCycleRunMode}
+          className="ide-status-seg"
+          title="Click to cycle execution runtime (v1 Interp → v1 VM → v2 Self-Hosted)"
+        >
+          {runMode === 'v2' ? (
+            <Sparkles className="w-3 h-3 ide-status-accent" />
+          ) : runMode === 'vm' ? (
+            <Cpu className="w-3 h-3 ide-status-accent" />
+          ) : (
+            <Zap className="w-3 h-3 ide-status-accent" />
+          )}
+          <span>{runtimeLabel}</span>
+        </button>
+
         {execTime !== null && (
           <span className="ide-status-seg">
             <Clock className="w-3 h-3" /> {execTime}ms
@@ -47,18 +115,20 @@ export function IdeStatusBar({ statusMsg, runMode, activeFile, lines, chars, cur
         {activeFile && (
           <>
             {selection > 0 && <span className="ide-status-seg">{selection} sel</span>}
-            <span className="ide-status-seg">Ln {cursor.line}, Col {cursor.col}</span>
-            <span className="ide-status-seg">{lines} L · {chars} ch</span>
-            <span className="ide-status-seg">UTF-8</span>
-            <span className="ide-status-seg">LF</span>
-            <span className="ide-status-seg font-semibold ide-status-accent">sdev</span>
+            <button
+              type="button"
+              onClick={onOpenGoToLine}
+              className="ide-status-seg"
+              title="Go to Line (Ctrl+G)"
+            >
+              Ln {cursor.line}, Col {cursor.col}
+            </button>
+            <span className="ide-status-seg hidden sm:inline-flex">{lines} L · {chars} ch</span>
+            <span className="ide-status-seg hidden md:inline-flex">UTF-8</span>
           </>
         )}
         {extra}
-        <span className="ide-status-seg">
-          <Wifi className="w-3 h-3" /> Online
-        </span>
       </div>
-    </div>
+    </footer>
   );
 }

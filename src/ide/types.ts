@@ -28,9 +28,32 @@ export interface IdeFolder {
   expanded?: boolean;
 }
 
-export type RunMode = 'interpreter' | 'vm';
-export type SidePanel = 'explorer' | 'search' | 'outline' | 'problems' | 'assistant' | 'settings' | 'hardware' | 'personal' | 'runtime' | 'classroom' | null;
-export type BottomPanel = 'terminal' | 'debugger' | 'scratchpad' | 'canvas' | 'app' | 'web' | 'problems';
+export type RunMode = 'interpreter' | 'vm' | 'v2';
+
+export type SidePanel =
+  | 'explorer'
+  | 'search'
+  | 'outline'
+  | 'problems'
+  | 'examples'
+  | 'translator'
+  | 'assistant'
+  | 'settings'
+  | 'hardware'
+  | 'personal'
+  | 'runtime'
+  | 'classroom'
+  | null;
+
+export type BottomPanel =
+  | 'terminal'
+  | 'bytecode'
+  | 'debugger'
+  | 'scratchpad'
+  | 'canvas'
+  | 'app'
+  | 'web'
+  | 'problems';
 
 export interface IdeSettings {
   fontSize: number;

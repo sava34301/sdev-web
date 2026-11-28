@@ -1,12 +1,14 @@
 # sdev
 
-**sdev** is a multi-paradigm, multilingual, self-hosting programming language, browser & desktop IDE, CLI toolchain, and AI-assisted development environment (`v5.1.0` — see [`release.json`](./release.json)).
+**sdev** is a multilingual, self-hosting programming language and browser/desktop IDE (`v5.1.0` — see [`release.json`](./release.json)) built around one idea: **start writing code in everyday language in your browser, and grow all the way to native binaries without switching ecosystems.**
 
-It unites three complementary writing styles under one toolchain:
+> **Recommended Default — Start with sdev v2 "Prism" (`#!sdev v2`).**
+> New projects default to **Prism v2** (`set`, `fn`/`to`, `say`, `if`/`else`/`end`). Classic v1 (`forge`/`conjure`/`::`/`;;`), deterministic Personal Dialects (`#!dialect`), and syntax-free `sdev:ai` (`!#ai`) are available as optional styles when needed.
 
-- **sdev v1 (Classic / Keyword Syntax)** — readable, expressive prose-like syntax (`forge`, `be`, `conjure`, `speak`, `essence`, `window`/`endwindow`, 25 spoken-language translations).
-- **sdev v2 "Prism"** — concise indentation-based syntax (`set`, `fn`, `say`, `make`/`kind`/`has`, typed lists, lambdas) compiled by a **self-hosted compiler written in sdev** targeting the 32-bit WebAssembly Seed VM (`src/lang-bridge/seed/seed.wat`), zero-host native VM/driver binaries (`bin/sdev-vm`, `bin/sdev-driver`), native x86-64 Linux ELF & Windows PE `.exe`, and WASI 0.2 components.
-- **`sdev:ai` (`!#ai`) & Personal SDEV (`!#dialect` / `!#ext` / `!#sig`)** — intent-first coding interpreted deterministically by `lang/agent/understander.sdev` and user-defined dialects, with an offline-first 3-tier AI brain (WebGPU WebLLM in the browser -> local model server -> cloud fallback).
+### Choose Your Path
+
+- **For Learners, Teachers & Classrooms (Zero Install):** Open the [Web IDE](https://web.sdev.codes/ide), write in **Prism v2** or any of **26 spoken languages** (including Bulgarian: `изкова`, `кажи`, `цикъл`, `обмисли`), build 2D canvas apps, collaborate in Live Classroom, or simulate 30 Arduino boards — start with [sdev v2 "Prism" Guide](./docs/02-language/v2-prism-guide.md), [The sdev Book](./docs/01-overview/the-sdev-book-en.md) ([Български](./docs/01-overview/the-sdev-book-bg.md)), and [OCE Live Examples](./docs/04-ai-and-causal-engine/oce-library-reference.md).
+- **Under the Hood — For Systems Engineers:** Inspect the **100% pure-sdev self-hosted compiler** (`lang/compiler/*.sdev`, byte-identical fixed point), 32-bit WebAssembly Seed VM (`src/lang-bridge/seed/seed.wat`), zero-host `bin/sdev-vm`, `libc`-free x86-64 Linux ELF & Windows PE32+ `.exe` emitters, WASI 0.2 components, and 209-feature parity audits — start with [Compiler & VM Internals](./docs/06-compiler-and-internals/compiler-and-vm-internals.md) and [Zero-Host Native & PE](./docs/06-compiler-and-internals/zero-host-native-and-pe.md).
 
 ---
 

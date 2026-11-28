@@ -38,6 +38,7 @@ import {
 import { createUiBuiltins, type UiState } from '@/lang/stdlib/ui';
 import { createWebBuiltins, bindWebBuiltinsToEnv, type WebState } from '@/lang/stdlib/web';
 import { stripSignature } from '@/lang/dialect/signature';
+import { stripBoardBlocks } from '@/lang/hardware/strip';
 import { lintSdevSource, type LintDiagnostic } from '@/lang/tools/linter';
 import { understand } from '@/lang/agent';
 import type { ApiTarget } from '@/lang/registry/api-registry';
@@ -370,14 +371,15 @@ function executeWithTracing(
   const runtime = options.runtime ?? 'v1';
 
   const stripped = stripSignature(rawSource);
-  const detectedLanguage = options.sourceLanguage ?? detectLanguage(stripped);
-  let executableSource = stripped;
+  const withoutBoards = /^[ \t]*board\s+/m.test(stripped) ? stripBoardBlocks(stripped) : stripped;
+  const detectedLanguage = options.sourceLanguage ?? detectLanguage(withoutBoards);
+  let executableSource = withoutBoards;
   if (detectedLanguage && detectedLanguage !== 'English') {
-    executableSource = translateSource(stripped, detectedLanguage).translated;
+    executableSource = translateSource(withoutBoards, detectedLanguage).translated;
   }
 
   const sourceLines = stripped.split(/\r?\n/);
-  const diagnostics = lintSdevSource(stripped, {
+  const diagnostics = lintSdevSource(withoutBoards, {
     target: options.target,
   });
 

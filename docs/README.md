@@ -1,8 +1,18 @@
 # SDEV Documentation Hub
 
-Welcome to the canonical documentation index for the **SDEV Programming Language** (v1 Classic, v2 "Prism", `sdev:ai`, and Personal Dialects).
+Welcome to the canonical documentation index for the **SDEV Programming Language**.
 
-Every guide lives here once under a categorized, structured path and is served directly inside the [Web Documentation Viewer](/docs) and compiled into the [Ultimate Reference Compendium](01-overview/ultimate-reference.md).
+> **New to sdev? Start with sdev v2 "Prism" (Recommended Default).**
+> Every new project starts cleanly in **Prism v2** (`#!sdev v2`), with Classic v1, Personal Dialects, and `sdev:ai` available as optional styles when you need them.
+
+## Choose Your Path
+
+| Path | Best for | Start reading |
+| --- | --- | --- |
+| **Path A — sdev for Education & Learners** | Students, teachers, and first-time builders using the browser IDE, 26 spoken languages (incl. Bulgarian), 2D graphics, Live Classroom, and Arduino simulation — zero assembly or ABI jargon. | [sdev v2 "Prism" Guide (Default)](02-language/v2-prism-guide.md) · [The sdev Book (EN)](01-overview/the-sdev-book-en.md) · [Книгата за sdev (BG)](01-overview/the-sdev-book-bg.md) · [IDE & Live Classroom](05-ide-and-tooling/ide-and-debugging-tools.md) · [OCE Live Examples](04-ai-and-causal-engine/oce-library-reference.md) · [Hardware Simulator](07-domains/hardware-and-boards.md) |
+| **Path B — sdev Under the Hood (Systems Engineers)** | Compiler engineers and systems developers inspecting the 100% pure-sdev self-hosted compiler, 32-bit WASM Seed VM, zero-host native ELF/PE binaries, WASI 0.2, and parity audits. | [Compiler & VM Internals](06-compiler-and-internals/compiler-and-vm-internals.md) · [Zero-Host Native & PE](06-compiler-and-internals/zero-host-native-and-pe.md) · [WASI 0.2 Component Model](06-compiler-and-internals/wasi-component-model.md) · [Track Parity Matrix](06-compiler-and-internals/track-parity-matrix.md) · [API Registry & Linter](05-ide-and-tooling/api-registry-and-linter.md) |
+
+Every guide lives here once under a categorized, structured path and is served directly inside the [Web Documentation Viewer](/docs) (with a **Learners / Systems** filter) and compiled into the [Ultimate Reference Compendium](01-overview/ultimate-reference.md).
 
 ---
 

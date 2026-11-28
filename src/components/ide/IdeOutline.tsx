@@ -1,35 +1,58 @@
-import { Box, FunctionSquare, Variable, Hash } from 'lucide-react';
+import { Box, FunctionSquare, Variable, Hash, Cpu } from 'lucide-react';
 
-export interface Symbol {
+export interface SymbolItem {
   name: string;
-  kind: 'function' | 'class' | 'variable' | 'method';
+  kind: 'function' | 'class' | 'variable' | 'method' | 'board';
   line: number;
   detail?: string;
 }
 
-function extractSymbols(code: string): Symbol[] {
-  const out: Symbol[] = [];
+function extractSymbols(code: string): SymbolItem[] {
+  const out: SymbolItem[] = [];
   const lines = code.split('\n');
   let inClass: string | null = null;
   let classIndent = -1;
 
   lines.forEach((line, i) => {
     const indent = line.length - line.trimStart().length;
-    if (inClass !== null && indent <= classIndent) inClass = null;
+    if (inClass !== null && indent <= classIndent && !/^\s*(;;|end|\})/.test(line)) {
+      inClass = null;
+    }
 
-    let m;
-    if ((m = line.match(/^\s*essence\s+([A-Za-z_]\w*)/))) {
-      out.push({ name: m[1], kind: 'class', line: i + 1, detail: 'essence' });
-      inClass = m[1]; classIndent = indent;
-    } else if ((m = line.match(/^\s*conjure\s+([A-Za-z_]\w*)\s*\(([^)]*)\)/))) {
+    let m: RegExpMatchArray | null;
+    // Hardware board blocks
+    if ((m = line.match(/^\s*board\s+["']([^"']+)["']/))) {
+      out.push({ name: `board "${m[1]}"`, kind: 'board', line: i + 1, detail: 'MCU target' });
+    }
+    // v1 / v2 / sdev:ai classes
+    else if ((m = line.match(/^\s*(?:essence|kind|class)\s+([A-Za-z_]\w*)/))) {
+      out.push({ name: m[1], kind: 'class', line: i + 1, detail: 'type' });
+      inClass = m[1];
+      classIndent = indent;
+    }
+    // v1 conjure / sdev:ai fn
+    else if ((m = line.match(/^\s*(?:conjure|fn)\s+([A-Za-z_]\w*)\s*\(([^)]*)\)/))) {
       out.push({
         name: inClass ? `${inClass}.${m[1]}` : m[1],
         kind: inClass ? 'method' : 'function',
         line: i + 1,
         detail: `(${m[2].trim()})`,
       });
-    } else if ((m = line.match(/^\s*forge\s+([A-Za-z_]\w*)\s+be\s+(.+)/))) {
-      if (!inClass) out.push({ name: m[1], kind: 'variable', line: i + 1, detail: 'forge' });
+    }
+    // v2 Prism `to greet with who` or `to run`
+    else if ((m = line.match(/^\s*to\s+([A-Za-z_]\w*)(?:\s+with\s+(.+))?$/))) {
+      out.push({
+        name: inClass ? `${inClass}.${m[1]}` : m[1],
+        kind: inClass ? 'method' : 'function',
+        line: i + 1,
+        detail: m[2] ? `(${m[2].trim()})` : '()',
+      });
+    }
+    // v1 `forge x be ...` / v2 `set x to ...` / sdev:ai `v x = ...`
+    else if ((m = line.match(/^\s*(?:forge|set)\s+([A-Za-z_]\w*)\s+(?:be|to)\s+/)) || (m = line.match(/^\s*v\s+([A-Za-z_]\w*)\s*=/))) {
+      if (!inClass && indent === 0) {
+        out.push({ name: m[1], kind: 'variable', line: i + 1 });
+      }
     }
   });
   return out;
@@ -42,45 +65,55 @@ interface Props {
 
 const ICONS = {
   function: FunctionSquare,
-  method:   FunctionSquare,
-  class:    Box,
+  method: FunctionSquare,
+  class: Box,
   variable: Variable,
+  board: Cpu,
 };
 
 const COLORS = {
-  function: 'text-neon-cyan',
-  method:   'text-neon-cyan',
-  class:    'text-neon-magenta',
-  variable: 'text-neon-orange',
+  function: 'text-primary',
+  method: 'text-primary',
+  class: 'text-amber-500',
+  variable: 'text-muted-foreground',
+  board: 'text-primary',
 };
 
 export function IdeOutline({ code, onJump }: Props) {
   const symbols = extractSymbols(code);
 
   return (
-    <div className="flex flex-col h-full bg-background/20 overflow-hidden">
-      <div className="px-3 py-2 border-b border-border/40 flex items-center gap-2 flex-shrink-0">
-        <Hash className="w-3 h-3 text-muted-foreground" />
-        <span className="text-[11px] font-mono uppercase tracking-wider text-muted-foreground">Outline</span>
-        <span className="ml-auto text-[10px] text-muted-foreground/60 font-mono">{symbols.length}</span>
+    <div className="flex flex-col h-full bg-background/20 overflow-hidden select-none">
+      <div className="px-3 h-9 border-b border-border/50 bg-muted/15 flex items-center gap-2 flex-shrink-0">
+        <Hash className="w-3.5 h-3.5 text-primary" />
+        <span className="text-[11px] font-mono font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+          Outline
+        </span>
+        <span className="ml-auto text-[10px] text-muted-foreground font-mono">{symbols.length}</span>
       </div>
       <div className="flex-1 overflow-auto py-1">
         {symbols.length === 0 ? (
-          <div className="px-3 py-4 text-[11px] text-muted-foreground/50 italic font-mono">
-            No symbols found in this file.
+          <div className="px-3 py-6 text-[11px] text-muted-foreground/60 font-mono text-center">
+            No top-level functions, types, or bindings found in this file.
           </div>
-        ) : symbols.map((s, i) => {
-          const Icon = ICONS[s.kind];
-          return (
-            <div key={i} onClick={() => onJump(s.line)}
-                 className="flex items-center gap-2 px-3 py-1 cursor-pointer hover:bg-muted/30 text-xs font-mono group">
-              <Icon className={`w-3 h-3 flex-shrink-0 ${COLORS[s.kind]}`} />
-              <span className="text-foreground truncate">{s.name}</span>
-              {s.detail && <span className="text-[10px] text-muted-foreground/50 truncate">{s.detail}</span>}
-              <span className="ml-auto text-[10px] text-muted-foreground/40">{s.line}</span>
-            </div>
-          );
-        })}
+        ) : (
+          symbols.map((s, i) => {
+            const Icon = ICONS[s.kind];
+            return (
+              <button
+                key={i}
+                type="button"
+                onClick={() => onJump(s.line)}
+                className="w-full flex items-center gap-2 px-3 py-1.5 cursor-pointer hover:bg-muted/40 text-xs font-mono text-left transition-colors"
+              >
+                <Icon className={`w-3.5 h-3.5 flex-shrink-0 ${COLORS[s.kind]}`} />
+                <span className="text-foreground truncate">{s.name}</span>
+                {s.detail && <span className="text-[10px] text-muted-foreground truncate">{s.detail}</span>}
+                <span className="ml-auto text-[10px] text-muted-foreground/60">L{s.line}</span>
+              </button>
+            );
+          })
+        )}
       </div>
     </div>
   );

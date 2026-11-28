@@ -19,8 +19,54 @@ import {
   runStudioCode,
   type StudioRunResult,
   type ChronoStep,
+  type PrismNode,
 } from '@/studio/runner';
 import type { GraphicsCommand } from '@/lang/stdlib/graphics';
+
+function AstTreeNode({
+  node,
+  depth = 0,
+  onJumpToLine,
+}: {
+  node: PrismNode;
+  depth?: number;
+  onJumpToLine?: (line: number) => void;
+}) {
+  const [open, setOpen] = useState(depth < 2);
+  const hasKids = node.children.length > 0;
+  return (
+    <div>
+      <div
+        style={{ paddingLeft: depth * 12 }}
+        className="flex items-center gap-1 py-0.5 px-1 rounded hover:bg-muted/40 font-mono text-[10px]"
+      >
+        {hasKids ? (
+          <button
+            type="button"
+            onClick={() => setOpen((o) => !o)}
+            className="w-3.5 text-muted-foreground hover:text-foreground"
+          >
+            {open ? '▾' : '▸'}
+          </button>
+        ) : (
+          <span className="w-3.5" />
+        )}
+        <button
+          type="button"
+          onClick={() => onJumpToLine?.(node.line)}
+          className="flex-1 text-left truncate text-foreground hover:text-primary"
+        >
+          {node.label}
+        </button>
+        <span className="text-[9px] text-muted-foreground/60">L{node.line}</span>
+      </div>
+      {open &&
+        node.children.map((child) => (
+          <AstTreeNode key={child.id} node={child} depth={depth + 1} onJumpToLine={onJumpToLine} />
+        ))}
+    </div>
+  );
+}
 
 export interface TimeTravelDebuggerProps {
   source: string;
@@ -377,7 +423,7 @@ export function TimeTravelDebugger({
             <>
               <div className="flex items-center justify-between">
                 <span className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground flex items-center gap-1">
-                  <Eye className="w-3 h-3 text-cyan-400" /> Live Lens Annotations ({traceResult.liveLensList.length})
+                  <Eye className="w-3 h-3 text-primary" /> Live Lens Annotations ({traceResult.liveLensList.length})
                 </span>
               </div>
               <div className="space-y-1">
@@ -405,12 +451,14 @@ export function TimeTravelDebugger({
             <>
               <div className="flex items-center justify-between">
                 <span className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground flex items-center gap-1">
-                  <Sparkles className="w-3 h-3 text-purple-400" /> Prism AST Metrics
-                </span>
-                <span className="text-[10px] font-mono text-muted-foreground">
-                  {traceResult.prism.nodeCount} nodes • {traceResult.prism.tokenCount} tokens
+                  <Sparkles className="w-3 h-3 text-primary" /> Prism AST ({traceResult.prism.nodeCount} nodes · {traceResult.prism.tokenCount} tokens)
                 </span>
               </div>
+              {traceResult.prism.tree ? (
+                <div className="rounded border border-border/40 bg-background/50 p-1.5 max-h-40 overflow-auto">
+                  <AstTreeNode node={traceResult.prism.tree} onJumpToLine={onJumpToLine} />
+                </div>
+              ) : null}
               <div className="grid grid-cols-2 gap-1 font-mono text-[10px]">
                 {Object.entries(traceResult.prism.nodeCountsByType).map(([type, count]) => (
                   <div

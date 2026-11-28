@@ -24,22 +24,25 @@ export function LiveScratchpadPanel({ source, onJumpToLine }: Props) {
   const [notebookResult, setNotebookResult] = useState<NotebookExecutionResult | null>(null);
   const [isExecutingNotebook, setIsExecutingNotebook] = useState(false);
 
-  // Auto-evaluate scratchpad when source changes
+  // Auto-evaluate scratchpad with debounce when source changes
   useEffect(() => {
     let cancelled = false;
     setIsEvaluating(true);
-    evaluateLiveScratchpad(source, { maxInstructions: 5000 })
-      .then((res) => {
-        if (!cancelled) {
-          setScratchResult(res);
-          setIsEvaluating(false);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setIsEvaluating(false);
-      });
+    const timer = setTimeout(() => {
+      evaluateLiveScratchpad(source, { maxInstructions: 5000 })
+        .then((res) => {
+          if (!cancelled) {
+            setScratchResult(res);
+            setIsEvaluating(false);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setIsEvaluating(false);
+        });
+    }, 180);
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
   }, [source]);
 

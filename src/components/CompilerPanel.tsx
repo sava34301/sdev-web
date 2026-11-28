@@ -1,32 +1,50 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import { Button } from '@/components/ui/button';
-import { Cpu, Download, Play, ChevronDown, ChevronRight, Code2, Zap } from 'lucide-react';
+import { Cpu, Download, Play, Copy, Check, Zap, AlertCircle } from 'lucide-react';
 import { Lexer } from '@/lang/core/lexer';
 import { Parser } from '@/lang/core/parser';
 import { Compiler } from '@/lang/runtime/compiler';
 import { VM } from '@/lang/runtime/vm';
 import { disassemble, Chunk, serializeChunk } from '@/lang/runtime/bytecode';
+import { createGraphicsBuiltins, type GraphicsCommand, type TurtleState } from '@/lang/stdlib/graphics';
+import { stripSignature } from '@/lang/dialect/signature';
+import { stripBoardBlocks } from '@/lang/hardware/strip';
+import { understand } from '@/lang/agent';
 import { SdevError } from '@/lang/core/errors';
 import { downloadBlob, downloadText } from '@/lib/download';
+import { useClipboard } from '@/hooks/useClipboard';
+import { toast } from 'sonner';
 
 interface CompilerPanelProps {
   code: string;
-  onOutput: (lines: string[], error?: string) => void;
+  fileName?: string;
+  onOutput: (lines: string[], error?: string, commands?: GraphicsCommand[]) => void;
 }
 
-export function CompilerPanel({ code, onOutput }: CompilerPanelProps) {
+export function CompilerPanel({ code, fileName = 'output.sdev', onOutput }: CompilerPanelProps) {
   const [chunk, setChunk] = useState<Chunk | null>(null);
   const [disasm, setDisasm] = useState<string>('');
-  const [showDisasm, setShowDisasm] = useState(false);
   const [compileError, setCompileError] = useState<string>();
   const [compileTime, setCompileTime] = useState<number>();
   const [runTime, setRunTime] = useState<number>();
   const [phase, setPhase] = useState<'idle' | 'compiled' | 'ran'>('idle');
+  const { copied, copy } = useClipboard({ timeoutMs: 1600 });
+
+  const baseName = fileName.replace(/\.sdev$/i, '') || 'output';
 
   const handleCompile = useCallback(() => {
     try {
       const t0 = performance.now();
-      const lexer = new Lexer(code);
+      const stripped = stripSignature(code);
+      const withoutBoards = /^[ \t]*board\s+/m.test(stripped) ? stripBoardBlocks(stripped) : stripped;
+      let target = withoutBoards;
+      try {
+        const u = understand(withoutBoards);
+        if (u.changed && u.source) target = u.source;
+      } catch {
+        // Compile raw if understander skips
+      }
+      const lexer = new Lexer(target);
       const tokens = lexer.tokenize();
       const parser = new Parser(tokens);
       const ast = parser.parse();
@@ -34,154 +52,169 @@ export function CompilerPanel({ code, onOutput }: CompilerPanelProps) {
       const compiled = compiler.compile(ast);
       const t1 = performance.now();
 
+      const fullDisasm = [
+        disassemble(compiled.entry),
+        ...compiled.entry.functions.map((fn) => `\n; === fn ${fn.name || '<anon>'} (arity ${fn.arity}) ===\n` + disassemble(fn)),
+      ].join('\n');
+
       setChunk(compiled);
-      setDisasm(disassemble(compiled.entry));
+      setDisasm(fullDisasm);
       setCompileError(undefined);
       setCompileTime(Math.round((t1 - t0) * 100) / 100);
       setPhase('compiled');
     } catch (e) {
       setCompileError(e instanceof SdevError ? e.message : String(e));
       setChunk(null);
+      setDisasm('');
       setPhase('idle');
     }
   }, [code]);
 
+  // Auto-compile when opened with valid source
+  useEffect(() => {
+    if (code.trim()) {
+      handleCompile();
+    } else {
+      setChunk(null);
+      setDisasm('');
+      setCompileError(undefined);
+      setPhase('idle');
+    }
+  }, [code, handleCompile]);
+
   const handleRun = useCallback(() => {
     if (!chunk) return;
     const outputLines: string[] = [];
+    const commands: GraphicsCommand[] = [];
+    let turtleState: TurtleState = { x: 200, y: 200, angle: -90, penDown: true, color: '#1f7a5a', width: 2 };
     try {
       const t0 = performance.now();
-      const vm = new VM((msg) => outputLines.push(msg));
+      const gfx = createGraphicsBuiltins(
+        (cmd) => commands.push(cmd),
+        () => turtleState,
+        (state) => { turtleState = { ...turtleState, ...state }; }
+      );
+      const vm = new VM((msg) => outputLines.push(msg), gfx);
       vm.run(chunk);
       const t1 = performance.now();
-      setRunTime(Math.round((t1 - t0) * 100) / 100);
+      const dt = Math.round((t1 - t0) * 100) / 100;
+      setRunTime(dt);
       setPhase('ran');
-      onOutput(outputLines, undefined);
+      onOutput(outputLines, undefined, commands);
+      toast.success(`Executed bytecode on Stack VM in ${dt}ms`);
     } catch (e) {
-      onOutput(outputLines, e instanceof SdevError ? e.message : String(e));
+      const msg = e instanceof SdevError ? e.message : String(e);
+      onOutput(outputLines, msg, commands);
+      toast.error(`VM error: ${msg}`);
     }
   }, [chunk, onOutput]);
 
   const handleDownloadBytecode = useCallback(() => {
     if (!chunk) return;
     const binary = serializeChunk(chunk);
-    downloadBlob(new Blob([binary], { type: 'application/octet-stream' }), 'output.sdevc');
-  }, [chunk]);
+    downloadBlob(new Blob([binary.buffer as ArrayBuffer], { type: 'application/octet-stream' }), `${baseName}.sdevc`);
+    toast.success(`Exported ${baseName}.sdevc (${binary.byteLength} bytes)`);
+  }, [chunk, baseName]);
 
   const handleDownloadDisasm = useCallback(() => {
     if (!disasm) return;
-    downloadText(disasm, 'output.sdevir');
-  }, [disasm]);
+    downloadText(disasm, `${baseName}.sdevir`);
+    toast.success(`Exported ${baseName}.sdevir`);
+  }, [disasm, baseName]);
 
-  // Count total instructions
-  const countInstructions = (chunk: Chunk): number => {
-    const count = (fn: typeof chunk.entry): number =>
+  const countInstructions = (c: Chunk): number => {
+    const count = (fn: typeof c.entry): number =>
       fn.code.length + fn.functions.reduce((s, f) => s + count(f), 0);
-    return count(chunk.entry);
+    return count(c.entry);
   };
 
+  const serializedBytes = chunk ? serializeChunk(chunk).byteLength : 0;
+
   return (
-    <div className="rounded-lg border border-border/50 glass overflow-hidden">
-      {/* Header */}
-      <div className="flex items-center justify-between px-4 py-3 bg-muted/30 border-b border-border/50">
-        <div className="flex items-center gap-3">
-          <div className="w-8 h-8 rounded-lg bg-neon-violet/10 flex items-center justify-center">
-            <Cpu className="w-4 h-4 text-primary" />
-          </div>
-          <div>
-            <span className="font-semibold text-foreground text-sm">Bytecode Compiler</span>
-            <p className="text-xs text-muted-foreground font-mono">sdev → IR → VM</p>
-          </div>
-        </div>
+    <div className="flex flex-col h-full bg-background/40 text-foreground text-xs overflow-hidden">
+      {/* Compact Dock Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-muted/20 border-b border-border/40 shrink-0">
         <div className="flex items-center gap-2">
+          <Cpu className="w-3.5 h-3.5 text-primary" />
+          <span className="font-mono font-semibold uppercase tracking-wider text-[11px]">
+            Bytecode IR &amp; Stack VM
+          </span>
+          {chunk && (
+            <div className="hidden sm:flex items-center gap-1.5 font-mono text-[10px] text-muted-foreground ml-2">
+              <span className="px-1.5 py-0.5 rounded bg-background/70 border border-border/40 text-foreground">
+                {countInstructions(chunk)} ops
+              </span>
+              <span className="px-1.5 py-0.5 rounded bg-background/70 border border-border/40">
+                {chunk.entry.constants.length} consts
+              </span>
+              <span className="px-1.5 py-0.5 rounded bg-background/70 border border-border/40">
+                {chunk.entry.functions.length} fns
+              </span>
+              <span className="px-1.5 py-0.5 rounded bg-background/70 border border-border/40">
+                {serializedBytes} B
+              </span>
+              {compileTime !== undefined && (
+                <span className="text-primary">compiled {compileTime}ms</span>
+              )}
+              {phase === 'ran' && runTime !== undefined && (
+                <span className="text-primary font-semibold">· ran {runTime}ms</span>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <Button size="sm" variant="ghost" onClick={handleCompile} className="h-6 px-2 text-[11px] gap-1 font-mono">
+            <Zap className="w-3 h-3 text-primary" />
+            Recompile
+          </Button>
           {chunk && (
             <>
-              <Button size="sm" variant="outline" onClick={handleDownloadBytecode} className="gap-1.5 text-xs border-border/50">
-                <Download className="w-3 h-3" />
-                .sdevc
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => { copy(disasm); toast.success('Copied IR disassembly'); }}
+                className="h-6 px-2 text-[11px] gap-1 font-mono"
+              >
+                {copied ? <Check className="w-3 h-3 text-primary" /> : <Copy className="w-3 h-3" />}
+                {copied ? 'Copied' : 'Copy IR'}
               </Button>
-              <Button size="sm" variant="outline" onClick={handleDownloadDisasm} className="gap-1.5 text-xs border-border/50">
-                <Download className="w-3 h-3" />
-                .sdevir
+              <Button size="sm" variant="outline" onClick={handleDownloadBytecode} className="h-6 px-2 text-[11px] gap-1 font-mono">
+                <Download className="w-3 h-3" /> .sdevc
+              </Button>
+              <Button size="sm" variant="outline" onClick={handleDownloadDisasm} className="h-6 px-2 text-[11px] gap-1 font-mono">
+                <Download className="w-3 h-3" /> .sdevir
               </Button>
               <Button
                 size="sm"
                 onClick={handleRun}
-                className="gap-1.5 text-xs bg-gradient-to-r from-neon-cyan to-neon-violet border-0 text-primary-foreground"
+                className="h-6 px-2.5 text-[11px] gap-1 font-mono bg-[hsl(var(--lime))] text-[hsl(var(--ink))] hover:opacity-90 border-0 font-semibold"
               >
-                <Play className="w-3 h-3" />
-                Run VM
+                <Play className="w-3 h-3 fill-current" /> Run on VM
               </Button>
             </>
           )}
-          <Button
-            size="sm"
-            onClick={handleCompile}
-            variant={phase === 'idle' ? 'default' : 'secondary'}
-            className="gap-1.5 text-xs"
-          >
-            <Zap className="w-3 h-3" />
-            Compile
-          </Button>
         </div>
       </div>
 
-      <div className="p-4 space-y-3">
-        {/* Error */}
-        {compileError && (
-          <div className="rounded-md border border-destructive/50 bg-destructive/10 p-3">
-            <p className="text-xs font-mono text-destructive">{compileError}</p>
+      {/* Main Content */}
+      <div className="flex-1 min-h-0 overflow-auto p-3">
+        {compileError ? (
+          <div className="rounded-md border border-destructive/40 bg-destructive/10 p-3 flex items-start gap-2 text-destructive font-mono text-xs">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-semibold uppercase text-[10px] tracking-wider mb-0.5">Bytecode Compilation Note</div>
+              <p className="whitespace-pre-wrap">{compileError}</p>
+            </div>
           </div>
-        )}
-
-        {/* Stats */}
-        {chunk && (
-          <div className="grid grid-cols-3 gap-3">
-            {[
-              { label: 'Instructions', value: countInstructions(chunk) },
-              { label: 'Functions', value: chunk.entry.functions.length },
-              { label: 'Compile', value: compileTime ? `${compileTime}ms` : '—' },
-            ].map(({ label, value }) => (
-              <div key={label} className="rounded-md bg-background/50 border border-border/30 p-2 text-center">
-                <p className="text-lg font-bold font-mono text-primary">{value}</p>
-                <p className="text-xs text-muted-foreground">{label}</p>
-              </div>
-            ))}
+        ) : chunk ? (
+          <pre className="rounded-md bg-card/70 border border-border/50 p-3 text-[11px] font-mono text-foreground/90 leading-5 whitespace-pre overflow-x-auto select-text">
+            {disasm}
+          </pre>
+        ) : (
+          <div className="flex flex-col items-center justify-center h-full text-muted-foreground/60 font-mono text-xs py-6">
+            Write sdev code in the editor to inspect live Stack VM bytecode &amp; constants.
           </div>
-        )}
-
-        {/* Run time badge */}
-        {phase === 'ran' && runTime !== undefined && (
-          <div className="flex items-center gap-2 text-xs text-neon-green font-mono">
-            <div className="w-2 h-2 rounded-full bg-neon-green animate-pulse" />
-            VM executed in {runTime}ms
-          </div>
-        )}
-
-        {/* Disassembly toggle */}
-        {chunk && (
-          <div>
-            <button
-              onClick={() => setShowDisasm(!showDisasm)}
-              className="flex items-center gap-2 text-xs font-mono text-muted-foreground hover:text-foreground transition-colors"
-            >
-              {showDisasm ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
-              <Code2 className="w-3 h-3" />
-              {showDisasm ? 'Hide' : 'Show'} disassembly
-            </button>
-            {showDisasm && (
-              <pre className="mt-2 rounded-md bg-background/70 border border-border/30 p-3 text-xs font-mono text-muted-foreground overflow-auto max-h-64 leading-5">
-                {disasm}
-              </pre>
-            )}
-          </div>
-        )}
-
-        {/* Idle state */}
-        {phase === 'idle' && !compileError && (
-          <p className="text-xs text-muted-foreground font-mono text-center py-2">
-            Click <span className="text-primary">Compile</span> to generate bytecode IR from your sdev code
-          </p>
         )}
       </div>
     </div>

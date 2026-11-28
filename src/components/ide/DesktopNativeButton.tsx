@@ -69,7 +69,7 @@ export function DesktopNativeButton({ getSource }: Props) {
       <button
         onClick={() => build(true)}
         disabled={busy}
-        className="px-3 py-1.5 rounded-md text-xs font-mono bg-neon-cyan/20 border border-neon-cyan/50 text-neon-cyan hover:bg-neon-cyan/30 disabled:opacity-50"
+        className="px-3 py-1.5 rounded-md text-xs font-mono bg-[hsl(var(--lime))] text-[hsl(var(--ink))] font-semibold hover:opacity-90 disabled:opacity-50"
         title="Build the native binary and immediately run it"
       >
         Build &amp; Run

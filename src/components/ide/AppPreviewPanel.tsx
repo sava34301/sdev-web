@@ -47,10 +47,10 @@ export function AppPreviewPanel({ state, invokeHandler, setValue }: AppPreviewPr
         style={{ width: rootProps.width, maxWidth: '100%' }}
       >
         {/* Title bar */}
-        <div className="bg-gradient-to-r from-neon-cyan/10 to-neon-violet/10 border-b border-border/40 px-3 py-2 flex items-center gap-2">
-          <span className="w-2.5 h-2.5 rounded-full bg-red-500/70" />
-          <span className="w-2.5 h-2.5 rounded-full bg-yellow-500/70" />
-          <span className="w-2.5 h-2.5 rounded-full bg-green-500/70" />
+        <div className="bg-muted/40 border-b border-border/60 px-3 py-2 flex items-center gap-2">
+          <span className="w-2.5 h-2.5 rounded-full bg-destructive/70" />
+          <span className="w-2.5 h-2.5 rounded-full bg-amber-500/70" />
+          <span className="w-2.5 h-2.5 rounded-full bg-primary/70" />
           <span className="ml-2 text-xs font-mono text-muted-foreground">{rootProps.title}</span>
         </div>
         {/* Body */}

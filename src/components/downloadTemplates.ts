@@ -1,45 +1,47 @@
-export function buildStandaloneHtmlApp(code: string): string {
+export function buildStandaloneHtmlApp(code: string, origin = 'https://web.sdev.codes'): string {
+  const safeOrigin = origin.replace(/\/+$/, '');
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>sdev App</title>
+  <title>sdev Standalone App</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
-    body { font-family: 'SF Mono', 'Monaco', 'Consolas', monospace; background: #0d0d15; color: #e0e0e0; min-height: 100vh; display: flex; flex-direction: column; }
-    .header { padding: 1rem 2rem; border-bottom: 1px solid #2a2a4a; background: #1a1a2e; display: flex; justify-content: space-between; align-items: center; }
-    .header h1 { font-size: 1.25rem; color: #a78bfa; }
-    .run-btn { background: linear-gradient(135deg, #8b5cf6, #d946ef); color: white; border: none; padding: 0.5rem 1.5rem; border-radius: 0.5rem; cursor: pointer; font-size: 0.875rem; }
-    .run-btn:hover { opacity: 0.9; }
-    .main { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; padding: 1rem 2rem; flex: 1; }
-    .panel { background: #1a1a2e; border: 1px solid #2a2a4a; border-radius: 0.5rem; overflow: hidden; }
-    .panel-header { padding: 0.75rem 1rem; background: #252540; border-bottom: 1px solid #2a2a4a; font-size: 0.875rem; color: #888; }
-    .editor { height: 300px; padding: 1rem; font-family: inherit; font-size: 0.875rem; background: transparent; color: #e0e0e0; border: none; resize: none; width: 100%; outline: none; }
-    .output { padding: 1rem; font-size: 0.875rem; max-height: 300px; overflow-y: auto; }
-    .output-line { margin-bottom: 0.25rem; color: #a78bfa; }
-    .error { color: #f87171; }
-    canvas { max-width: 100%; height: auto; display: block; margin: 1rem auto; }
+    body { font-family: 'Geist', system-ui, -apple-system, sans-serif; background: #0e100f; color: #f1f1ec; min-height: 100vh; display: flex; flex-direction: column; }
+    .header { padding: 0.85rem 1.5rem; border-bottom: 1px solid #242927; background: #131615; display: flex; justify-content: space-between; align-items: center; }
+    .brand { display: flex; align-items: center; gap: 0.6rem; font-weight: 700; letter-spacing: -0.02em; font-size: 1rem; }
+    .dot { width: 10px; height: 10px; border-radius: 99px; background: #c8ff29; display: inline-block; }
+    .run-btn { background: #c8ff29; color: #12151a; border: none; padding: 0.45rem 1.15rem; border-radius: 999px; cursor: pointer; font-size: 0.8125rem; font-weight: 600; }
+    .run-btn:hover { opacity: 0.92; }
+    .main { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; padding: 1.25rem 1.5rem; flex: 1; }
+    .panel { background: #131615; border: 1px solid #242927; border-radius: 0.75rem; overflow: hidden; display: flex; flex-direction: column; }
+    .panel-header { padding: 0.6rem 1rem; background: #181c1b; border-bottom: 1px solid #242927; font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.14em; color: #9ea39b; font-family: ui-monospace, 'SF Mono', Consolas, monospace; }
+    .editor { flex: 1; min-height: 320px; padding: 1rem; font-family: ui-monospace, 'SF Mono', Consolas, monospace; font-size: 0.85rem; line-height: 1.6; background: transparent; color: #f1f1ec; border: none; resize: none; width: 100%; outline: none; }
+    .output { padding: 1rem; font-family: ui-monospace, 'SF Mono', Consolas, monospace; font-size: 0.85rem; line-height: 1.6; flex: 1; overflow-y: auto; }
+    .output-line { margin-bottom: 0.25rem; color: #d8f8e8; white-space: pre-wrap; }
+    .error { color: #f87171; white-space: pre-wrap; }
+    canvas { max-width: 100%; height: auto; display: block; margin: 1rem auto; border-radius: 0.5rem; border: 1px solid #242927; }
     @media (max-width: 768px) { .main { grid-template-columns: 1fr; } }
   </style>
 </head>
 <body>
   <div class="header">
-    <h1>sdev</h1>
-    <button class="run-btn" onclick="runCode()">▶ Run</button>
+    <div class="brand"><span class="dot"></span> sdev Standalone</div>
+    <button class="run-btn" onclick="runCode()">▶ Run Program</button>
   </div>
   <div class="main">
     <div class="panel">
-      <div class="panel-header">Code</div>
+      <div class="panel-header">Source (.sdev)</div>
       <textarea id="editor" class="editor" spellcheck="false">${code.replace(/</g, '&lt;').replace(/>/g, '&gt;')}</textarea>
     </div>
     <div class="panel">
-      <div class="panel-header">Output</div>
+      <div class="panel-header">Output &amp; Canvas</div>
       <div id="output" class="output"></div>
       <canvas id="canvas" width="400" height="400" style="display:none;"></canvas>
     </div>
   </div>
-  <script src="sdev-interpreter.js"></script>
+  <script src="${safeOrigin}/sdev-interpreter.js" onerror="var s=document.createElement('script');s.src='sdev-interpreter.js';document.body.appendChild(s);"></script>
   <script>
     function runCode() {
       const code = document.getElementById('editor').value;
@@ -47,10 +49,16 @@ export function buildStandaloneHtmlApp(code: string): string {
       const canvas = document.getElementById('canvas');
       outputEl.innerHTML = '';
       canvas.style.display = 'none';
-      
+      if (typeof sdev === 'undefined') {
+        const div = document.createElement('div');
+        div.className = 'error';
+        div.textContent = 'Interpreter runtime still loading or offline. Place sdev-interpreter.js next to this HTML file for offline execution.';
+        outputEl.appendChild(div);
+        return;
+      }
       try {
         const result = sdev.execute(code, canvas);
-        result.output.forEach(line => {
+        (result.output || []).forEach(line => {
           const div = document.createElement('div');
           div.className = 'output-line';
           div.textContent = line;
@@ -62,17 +70,17 @@ export function buildStandaloneHtmlApp(code: string): string {
         if (result.error) {
           const div = document.createElement('div');
           div.className = 'error';
-          div.textContent = '❌ ' + result.error;
+          div.textContent = '✗ ' + result.error;
           outputEl.appendChild(div);
         }
       } catch (e) {
         const div = document.createElement('div');
         div.className = 'error';
-        div.textContent = '❌ ' + e.message;
+        div.textContent = '✗ ' + e.message;
         outputEl.appendChild(div);
       }
     }
-    runCode();
+    window.addEventListener('load', runCode);
   </script>
 </body>
 </html>`;

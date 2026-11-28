@@ -29,6 +29,7 @@ export interface LiveClassroomPanelProps {
   cursor: { line: number; col: number };
   lastOutput: string[];
   lastError?: string;
+  initialRoomCode?: string | null;
   onApplyRemoteCode: (code: string, fromAuthor: string, isTeacherBroadcast: boolean) => void;
   onJumpToLine?: (line: number) => void;
 }
@@ -39,10 +40,11 @@ export function LiveClassroomPanel({
   cursor,
   lastOutput,
   lastError,
+  initialRoomCode,
   onApplyRemoteCode,
   onJumpToLine,
 }: LiveClassroomPanelProps) {
-  const [roomInput, setRoomInput] = useState<string>(() => generateRoomCode());
+  const [roomInput, setRoomInput] = useState<string>(() => (initialRoomCode ? initialRoomCode.toUpperCase() : generateRoomCode()));
   const [role, setRole] = useState<RoomRole>('peer');
   const [autoSync, setAutoSync] = useState<boolean>(true);
   const [session, setSession] = useState<LiveRoomSession | null>(null);

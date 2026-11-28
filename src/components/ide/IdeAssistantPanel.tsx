@@ -117,9 +117,9 @@ export function IdeAssistantPanel({ code, fileName, error, problemSummary, onApp
 
   const confidenceColor =
     result?.confidence === 'high'
-      ? 'text-neon-green'
+      ? 'text-primary'
       : result?.confidence === 'medium'
-      ? 'text-yellow-400'
+      ? 'text-amber-500'
       : 'text-orange-400';
 
   return (
