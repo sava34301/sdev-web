@@ -248,7 +248,7 @@ export default function DocsReader() {
             <div className="mb-3 grid grid-cols-3 gap-1 rounded-lg border border-border bg-card p-1" role="tablist" aria-label="Documentation track">
               {([
                 ['all', 'All'],
-                ['learn', 'Learners'],
+                ['learn', 'Everyone'],
                 ['systems', 'Systems'],
               ] as const).map(([id, label]) => (
                 <button

@@ -208,10 +208,10 @@ const Index = () => {
           <div className="rv grid gap-4 md:grid-cols-2">
             <div className="flex flex-col rounded-2xl border border-border bg-card p-7 sm:p-8">
               <div className="flex items-center justify-between gap-2">
-                <span className="font-mono text-[11px] uppercase tracking-[0.16em] text-primary">Path A · For Learners &amp; Classrooms</span>
+                <span className="font-mono text-[11px] uppercase tracking-[0.16em] text-primary">Path A · Start Building</span>
                 <span className="rounded-full bg-[hsl(var(--lime)/0.35)] px-2.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-foreground">Zero install</span>
               </div>
-              <h2 className="mt-4 font-display text-3xl font-bold leading-tight">sdev for Education</h2>
+              <h2 className="mt-4 font-display text-3xl font-bold leading-tight">sdev for Everyone</h2>
               <p className="mt-2.5 text-sm leading-relaxed text-muted-foreground">
                 Start in your browser with <strong>Prism v2</strong> (our recommended default) or write in your own spoken language — including Bulgarian (<code className="font-mono text-xs text-foreground">изкова</code>, <code className="font-mono text-xs text-foreground">кажи</code>, <code className="font-mono text-xs text-foreground">цикъл</code>). Build 2D graphics, join a Live Classroom, or simulate 30 Arduino boards without touching assembly or setup tools.
               </p>
