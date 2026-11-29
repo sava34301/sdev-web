@@ -56,6 +56,33 @@ export interface DialectMeta {
   visibility: 'private' | 'unlisted' | 'public';
 }
 
+export interface DialectFeatureMeta {
+  id: string;
+  label: string;
+  kind: 'core' | 'extension';
+  summary: string;
+}
+
+export const CORE_DIALECT_FEATURES: readonly DialectFeatureMeta[] = [
+  { id: 'pipes', label: 'Pipes (|>)', kind: 'core', summary: 'Pipeline operator chaining (x |> f |> g).' },
+  { id: 'lambdas', label: 'Lambdas & Closures', kind: 'core', summary: 'Inline make/capture/ref/call lambda expressions.' },
+  { id: 'classes', label: 'Kinds & Classes', kind: 'core', summary: 'kind, has, does, new, extends, and super OOP constructs.' },
+  { id: 'canvas', label: '2D Canvas & Graphics', kind: 'core', summary: 'Drawing builtins such as canvas(), rect(), circle(), and turtle().' },
+  { id: 'tomes', label: 'Tomes (Dictionaries)', kind: 'core', summary: 'Dictionary literals { k: v } and keys/values/entries helpers.' },
+  { id: 'async', label: 'Async & Timers', kind: 'core', summary: 'async, await, emit, and sleep_ms concurrency/timing forms.' },
+  { id: 'systems', label: 'Systems & Causal Primitives', kind: 'core', summary: 'Low-level bits_*, mem_*, and oce_* arena/causal primitives.' },
+] as const;
+
+export const OPTIONAL_DIALECT_FEATURES: readonly DialectFeatureMeta[] = [
+  { id: 'operator-overloading', label: 'Operator Overloading', kind: 'extension', summary: 'Allows custom infix operators to overload symbolic forms.' },
+  { id: 'pattern-guards', label: 'Pattern Guards', kind: 'extension', summary: 'Enables when guards inside structural match arms.' },
+  { id: 'infix-macros', label: 'Infix Macros', kind: 'extension', summary: 'Deterministic rewrite rules for custom infix operator chains.' },
+  { id: 'unit-suffixes', label: 'Numeric Unit Suffixes', kind: 'extension', summary: 'Allows deterministic unit suffixes on numbers (e.g. 10ms, 5px).' },
+] as const;
+
+export const KNOWN_CORE_FEATURE_IDS = new Set(CORE_DIALECT_FEATURES.map((f) => f.id));
+export const KNOWN_OPTIONAL_FEATURE_IDS = new Set(OPTIONAL_DIALECT_FEATURES.map((f) => f.id));
+
 export interface DialectSpec {
   specVersion: 1;
   meta: DialectMeta;
@@ -66,6 +93,14 @@ export interface DialectSpec {
     functions: DialectConstructFn[];
     operators: DialectConstructOp[];
   };
+  /** Core language features explicitly turned off in this dialect. */
+  disabledFeatures?: string[];
+  /** Optional non-standard capabilities enabled beyond base v1/v2. */
+  enabledFeatures?: string[];
+  /** Extension IDs, names, or addresses bundled into this dialect. */
+  attachedExtensions?: string[];
+  /** Library addresses (e.g. "@user/lib@1.0.0") or slugs bundled into this dialect. */
+  attachedLibraries?: string[];
 }
 
 export const DEFAULT_STYLE: DialectStyle = {
@@ -95,8 +130,17 @@ export function emptyDialect(partial: Partial<DialectMeta> = {}): DialectSpec {
   };
 }
 
+function mergeUniqueLists(a?: string[], b?: string[]): string[] | undefined {
+  const combined = Array.from(new Set([...(a ?? []), ...(b ?? [])].map((s) => s.trim()).filter(Boolean)));
+  return combined.length > 0 ? combined : undefined;
+}
+
 /** Merge a child spec over the dialect it extends. */
 export function inherit(base: DialectSpec, child: DialectSpec): DialectSpec {
+  const disabledFeatures = mergeUniqueLists(base.disabledFeatures, child.disabledFeatures);
+  const enabledFeatures = mergeUniqueLists(base.enabledFeatures, child.enabledFeatures);
+  const attachedExtensions = mergeUniqueLists(base.attachedExtensions, child.attachedExtensions);
+  const attachedLibraries = mergeUniqueLists(base.attachedLibraries, child.attachedLibraries);
   return {
     ...child,
     names: { ...base.names, ...child.names },
@@ -106,6 +150,10 @@ export function inherit(base: DialectSpec, child: DialectSpec): DialectSpec {
       functions: [...base.constructs.functions, ...child.constructs.functions],
       operators: [...base.constructs.operators, ...child.constructs.operators],
     },
+    ...(disabledFeatures ? { disabledFeatures } : {}),
+    ...(enabledFeatures ? { enabledFeatures } : {}),
+    ...(attachedExtensions ? { attachedExtensions } : {}),
+    ...(attachedLibraries ? { attachedLibraries } : {}),
   };
 }
 
@@ -206,6 +254,45 @@ export function validateDialect(spec: DialectSpec): ValidationIssue[] {
     }
   }
 
+  // ---- modular features & bundles ---------------------------------
+  const disabledSet = new Set<string>();
+  for (const raw of spec.disabledFeatures ?? []) {
+    const id = raw.trim();
+    if (!id || /\s/.test(id)) {
+      issues.push({ level: 'error', field: 'disabledFeatures', message: `"${raw}" is not a valid feature id.` });
+      continue;
+    }
+    disabledSet.add(id);
+    if (!KNOWN_CORE_FEATURE_IDS.has(id)) {
+      issues.push({ level: 'warning', field: `disabledFeatures.${id}`, message: `Unknown core feature "${id}".` });
+    }
+  }
+
+  for (const raw of spec.enabledFeatures ?? []) {
+    const id = raw.trim();
+    if (!id || /\s/.test(id)) {
+      issues.push({ level: 'error', field: 'enabledFeatures', message: `"${raw}" is not a valid feature id.` });
+      continue;
+    }
+    if (disabledSet.has(id)) {
+      issues.push({ level: 'error', field: `enabledFeatures.${id}`, message: `Feature "${id}" cannot be both disabled and enabled.` });
+    }
+    if (!KNOWN_OPTIONAL_FEATURE_IDS.has(id)) {
+      issues.push({ level: 'warning', field: `enabledFeatures.${id}`, message: `Custom optional feature "${id}" is not part of the built-in catalog.` });
+    }
+  }
+
+  for (const [field, items] of [
+    ['attachedExtensions', spec.attachedExtensions],
+    ['attachedLibraries', spec.attachedLibraries],
+  ] as const) {
+    for (const item of items ?? []) {
+      if (!item.trim()) {
+        issues.push({ level: 'error', field, message: 'Attached entry cannot be empty.' });
+      }
+    }
+  }
+
   return issues;
 }
 
@@ -215,6 +302,18 @@ export function isPublishable(spec: DialectSpec): boolean {
 
 /** The sdev prelude a dialect contributes ahead of user code. */
 export function preludeSource(spec: DialectSpec): string {
-  if (spec.constructs.functions.length === 0) return '';
-  return spec.constructs.functions.map((f) => f.source.trim()).join('\n\n') + '\n';
+  const parts: string[] = [];
+  const libs = (spec.attachedLibraries ?? []).map((s) => s.trim()).filter(Boolean);
+  if (libs.length > 0) {
+    const uses = libs.map((lib) =>
+      lib.startsWith('@') || lib.endsWith('.sdev') || lib.includes('/')
+        ? `use "${lib}"`
+        : `# attached library: ${lib}`,
+    );
+    parts.push(uses.join('\n'));
+  }
+  if (spec.constructs.functions.length > 0) {
+    parts.push(spec.constructs.functions.map((f) => f.source.trim()).join('\n\n'));
+  }
+  return parts.length > 0 ? parts.join('\n\n') + '\n' : '';
 }

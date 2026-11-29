@@ -1,17 +1,20 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { toast } from 'sonner';
-import { ArrowRightLeft, Blocks, BookOpen, Check, Download, ExternalLink, Languages, Package, Trash2 } from 'lucide-react';
+import { ArrowRightLeft, Blocks, BookOpen, Check, Download, ExternalLink, Languages, Package, Sparkles, Trash2 } from 'lucide-react';
 import { useDialects } from '@/hooks/useDialects';
 import { useAuth } from '@/hooks/useAuth';
 import { cachedLibraries, fetchLibrary, forgetBundle, type LibraryBundle } from '@/lang/dialect/registry';
 import { cachedExtensions, enabledIds, setExtensionEnabled, syncExtensions, type ExtensionRecord } from '@/lang/dialect/extensions';
 import { parseAddress } from '@/lang/dialect/address';
-import { canonicalize, translateDialect } from '@/lang/dialect/canonicalize';
+import { adaptDialectSource, canonicalize, normalizeDialectRef, translateDialect } from '@/lang/dialect/canonicalize';
 import { generateDialectDocs } from '@/lang/dialect/docs';
+import { presetList } from '@/lang/dialect/presets';
+import { checksum, readSignature } from '@/lang/dialect/signature';
+import { extractDialectDirective } from '@/lang/dialect/sdev-format';
 import type { DialectSpec } from '@/lang/dialect/spec';
 import { downloadText } from '@/lib/download';
 
@@ -27,6 +30,17 @@ interface Props {
  * your extensions. Everything here also has a full page; this panel keeps the
  * day-to-day actions one click from the editor.
  */
+const AUTO_ADAPT_KEY = 'sdev_dialect_auto_adapt';
+
+function readAutoAdapt(): boolean {
+  if (typeof localStorage === 'undefined') return false;
+  try {
+    return localStorage.getItem(AUTO_ADAPT_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 export function PersonalPanel({ content, onReplaceContent }: Props) {
   const { dialects, activeSlug, activate, install } = useDialects();
   const [reference, setReference] = useState('');
@@ -36,13 +50,93 @@ export function PersonalPanel({ content, onReplaceContent }: Props) {
   const { user } = useAuth();
   const [exts, setExts] = useState<ExtensionRecord[]>(() => cachedExtensions());
   const [enabled, setEnabled] = useState<string[]>(() => enabledIds());
+  const [sourceChoice, setSourceChoice] = useState<string>('auto');
+  const [autoAdapt, setAutoAdapt] = useState<boolean>(() => readAutoAdapt());
+  const lastAutoAdaptedSumRef = useRef<string | null>(null);
 
   useEffect(() => {
     syncExtensions(user?.id ?? null).then((rows) => { setExts(rows); setEnabled(enabledIds()); }).catch(() => undefined);
   }, [user]);
 
-  const active = useMemo(() => dialects.find((d) => d.meta.slug === activeSlug) ?? null, [dialects, activeSlug]);
+  const allDialects = useMemo(() => {
+    const bySlug = new Map<string, DialectSpec>();
+    for (const preset of presetList()) bySlug.set(preset.spec.meta.slug, preset.spec);
+    for (const d of dialects) bySlug.set(d.meta.slug, d);
+    return [...bySlug.values()];
+  }, [dialects]);
 
+  const findKnownDialect = useCallback(
+    (ref: string) => {
+      const norm = normalizeDialectRef(ref);
+      return allDialects.find((d) => d.meta.slug === ref || (norm !== null && d.meta.slug === norm)) ?? null;
+    },
+    [allDialects],
+  );
+
+  const active = useMemo(
+    () => (activeSlug ? allDialects.find((d) => d.meta.slug === activeSlug) ?? null : null),
+    [allDialects, activeSlug],
+  );
+
+  const toggleAutoAdapt = (checked: boolean) => {
+    setAutoAdapt(checked);
+    if (typeof localStorage !== 'undefined') {
+      try { localStorage.setItem(AUTO_ADAPT_KEY, checked ? '1' : '0'); } catch { /* ignore */ }
+    }
+  };
+
+  const explicitFromDialect = useMemo<DialectSpec | null | undefined>(() => {
+    if (sourceChoice === 'auto') return undefined;
+    if (sourceChoice === 'canonical') return null;
+    return allDialects.find((d) => d.meta.slug === sourceChoice) ?? undefined;
+  }, [sourceChoice, allDialects]);
+
+  const adaptation = useMemo(() => {
+    if (!content) return null;
+    return adaptDialectSource(content, {
+      fromDialect: explicitFromDialect,
+      toDialect: active,
+      findDialect: findKnownDialect,
+      candidateDialects: allDialects,
+    });
+  }, [content, explicitFromDialect, active, findKnownDialect, allDialects]);
+
+  const sourceLabel = useMemo(() => {
+    if (!adaptation) return 'Canonical sdev';
+    if (!adaptation.sourceDialect) return 'Canonical sdev';
+    return findKnownDialect(adaptation.sourceDialect)?.meta.name ?? adaptation.sourceDialect;
+  }, [adaptation, findKnownDialect]);
+
+  // Auto-adapt when opening a signed/directive/foreign-dialect file while autoAdapt is enabled
+  useEffect(() => {
+    if (!autoAdapt || !content || !onReplaceContent || !adaptation || !adaptation.changed) return;
+    const currentSum = checksum(content);
+    if (lastAutoAdaptedSumRef.current === currentSum) return;
+    const hasExplicitForeignTag = Boolean(readSignature(content)?.dialect || extractDialectDirective(content));
+    const hasForeignSurface = adaptation.sourceDialect !== null && adaptation.sourceDialect !== (active?.meta.slug ?? null);
+    if (!hasExplicitForeignTag && !hasForeignSurface) return;
+    lastAutoAdaptedSumRef.current = checksum(adaptation.adapted);
+    onReplaceContent(adaptation.adapted);
+    toast.success(`Auto-adapted from ${sourceLabel} to ${active?.meta.name ?? 'Canonical sdev'}`);
+  }, [autoAdapt, content, onReplaceContent, adaptation, active, sourceLabel]);
+
+  const handleActivateDialect = (nextSlug: string | null) => {
+    const nextSpec = nextSlug ? findKnownDialect(nextSlug) : null;
+    if (autoAdapt && content && onReplaceContent && nextSlug !== activeSlug) {
+      const res = adaptDialectSource(content, {
+        fromDialect: active ?? undefined,
+        toDialect: nextSpec,
+        findDialect: findKnownDialect,
+        candidateDialects: allDialects,
+      });
+      if (res.changed) {
+        lastAutoAdaptedSumRef.current = checksum(res.adapted);
+        onReplaceContent(res.adapted);
+        toast.success(`Adapted file to ${nextSpec?.meta.name ?? 'Canonical sdev'}`);
+      }
+    }
+    activate(nextSlug);
+  };
 
   const installDialect = async () => {
     if (!reference.trim()) return;
@@ -70,12 +164,30 @@ export function PersonalPanel({ content, onReplaceContent }: Props) {
     } finally { setBusy(false); }
   };
 
-  /** Rewrite the open file: dialect -> dialect, or dialect -> canonical sdev. */
+  /** Adapt the open editor file into the currently active dialect (or canonical sdev). */
+  const handleAdaptToActive = () => {
+    if (!content || !onReplaceContent || !adaptation) return;
+    if (adaptation.warning) toast.warning(adaptation.warning);
+    if (!adaptation.changed) {
+      toast.info(`Already matches ${active?.meta.name ?? 'Canonical sdev'}`);
+      return;
+    }
+    lastAutoAdaptedSumRef.current = checksum(adaptation.adapted);
+    onReplaceContent(adaptation.adapted);
+    if (adaptation.diagnostics?.length) {
+      toast.warning(`${adaptation.diagnostics.length} disabled-feature warning(s) in ${active?.meta.name ?? 'target'}`);
+    } else {
+      toast.success(`Translated (${sourceLabel} → ${active?.meta.name ?? 'Canonical sdev'})`);
+    }
+  };
+
+  /** Rewrite the open file: active dialect -> target dialect or canonical sdev. */
   const translateTo = (target: DialectSpec | null) => {
     if (!content || !onReplaceContent || !active) return;
     const next = target
       ? translateDialect(content, active, target)
       : canonicalize(content, active, { withPrelude: false }).source;
+    lastAutoAdaptedSumRef.current = checksum(next);
     onReplaceContent(next);
     activate(target?.meta.slug ?? null);
     toast.success(target ? `Rewritten in ${target.meta.name}` : 'Rewritten in canonical sdev');
@@ -100,7 +212,7 @@ export function PersonalPanel({ content, onReplaceContent }: Props) {
         <div className="flex items-center gap-1.5 text-muted-foreground"><Languages className="h-3.5 w-3.5" /> Dialects</div>
 
         <button
-          onClick={() => activate(null)}
+          onClick={() => handleActivateDialect(null)}
           className={`w-full text-left rounded px-2 py-1.5 hover:bg-muted/60 flex items-center justify-between ${!activeSlug ? 'bg-muted/70' : ''}`}
         >
           <span>Canonical sdev</span>
@@ -110,7 +222,7 @@ export function PersonalPanel({ content, onReplaceContent }: Props) {
         {dialects.map((d) => (
           <div key={d.meta.slug} className="flex items-center gap-1">
             <button
-              onClick={() => activate(d.meta.slug)}
+              onClick={() => handleActivateDialect(d.meta.slug)}
               className={`flex-1 text-left rounded px-2 py-1.5 hover:bg-muted/60 flex items-center justify-between ${activeSlug === d.meta.slug ? 'bg-muted/70' : ''}`}
             >
               <span className="truncate">{d.meta.name}</span>
@@ -123,6 +235,97 @@ export function PersonalPanel({ content, onReplaceContent }: Props) {
             )}
           </div>
         ))}
+
+        {active && ((active.disabledFeatures?.length ?? 0) > 0 || (active.enabledFeatures?.length ?? 0) > 0 || (active.attachedExtensions?.length ?? 0) > 0 || (active.attachedLibraries?.length ?? 0) > 0) && (
+          <div className="rounded border border-border/60 bg-muted/30 p-2 space-y-1 text-[10px] text-muted-foreground">
+            <div className="font-mono uppercase tracking-wider text-foreground/80">Active Modular Spec</div>
+            {(active.disabledFeatures?.length ?? 0) > 0 && (
+              <div>Off: <span className="font-mono text-foreground">{active.disabledFeatures!.join(', ')}</span></div>
+            )}
+            {(active.enabledFeatures?.length ?? 0) > 0 && (
+              <div>Opt-in: <span className="font-mono text-foreground">{active.enabledFeatures!.join(', ')}</span></div>
+            )}
+            {(active.attachedExtensions?.length ?? 0) > 0 && (
+              <div>Ext: <span className="font-mono text-foreground">{active.attachedExtensions!.join(', ')}</span></div>
+            )}
+            {(active.attachedLibraries?.length ?? 0) > 0 && (
+              <div>Libs: <span className="font-mono text-foreground">{active.attachedLibraries!.join(', ')}</span></div>
+            )}
+          </div>
+        )}
+
+        {/* Dialect Adapter ------------------------------------------------ */}
+        <div data-testid="personal-dialect-adapter" className="rounded-md border border-border/60 bg-card/60 p-2.5 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1 font-mono text-[10px] uppercase tracking-wider text-foreground">
+              <Sparkles className="h-3 w-3 text-primary" /> Dialect Adapter
+            </span>
+            <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground cursor-pointer">
+              <input
+                data-testid="personal-auto-adapt-toggle"
+                type="checkbox"
+                checked={autoAdapt}
+                onChange={(e) => toggleAutoAdapt(e.target.checked)}
+                className="accent-primary cursor-pointer"
+              />
+              Auto-adapt
+            </label>
+          </div>
+
+          <div className="space-y-1">
+            <label className="text-[10px] text-muted-foreground block">Source dialect</label>
+            <select
+              aria-label="Source dialect"
+              value={sourceChoice}
+              onChange={(e) => setSourceChoice(e.target.value)}
+              className="h-7 w-full rounded border border-border bg-background px-2 font-mono text-[11px] outline-none focus:border-primary"
+            >
+              <option value="auto">Auto-detect ({sourceLabel})</option>
+              <option value="canonical">Canonical sdev (Prism v2)</option>
+              {allDialects.map((d) => (
+                <option key={d.meta.slug} value={d.meta.slug}>
+                  {d.meta.name} ({d.meta.slug})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+            <span className="truncate">
+              {sourceLabel} → <strong className="text-foreground">{active?.meta.name ?? 'Canonical'}</strong>
+            </span>
+            {adaptation?.strategy === 'signature-translated' && (
+              <Badge variant="outline" className="font-mono text-[9px] shrink-0">#⟨sdev⟩</Badge>
+            )}
+          </div>
+
+          {adaptation?.warning && (
+            <p className="text-[10px] text-amber-500">{adaptation.warning}</p>
+          )}
+
+          <div className="flex gap-1.5">
+            <Button
+              data-testid="personal-translate-btn"
+              size="sm"
+              className="h-7 flex-1 text-xs gap-1"
+              disabled={!content || !onReplaceContent || !adaptation?.changed}
+              onClick={handleAdaptToActive}
+            >
+              <ArrowRightLeft className="h-3 w-3" /> Translate · Преведи
+            </Button>
+            {active && content && onReplaceContent && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-7 px-2 text-[11px]"
+                title="Convert active dialect file to canonical sdev"
+                onClick={() => translateTo(null)}
+              >
+                Canonical
+              </Button>
+            )}
+          </div>
+        </div>
 
         <div className="flex gap-1.5 pt-1">
           <Input value={reference} onChange={(e) => setReference(e.target.value)} placeholder="@user/dialect" className="h-7 text-xs font-mono" />

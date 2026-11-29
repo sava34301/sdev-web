@@ -14,6 +14,8 @@ import type { DialectSpec } from './spec';
 import { DEFAULT_STYLE, preludeSource } from './spec';
 import { CATALOG_WORDS } from './catalog';
 import { getDialectRunner } from './dialect-runner';
+import { extractDialectDirective } from './sdev-format';
+import { isSignatureStale, readSignature, stripSignature, writeSignature } from './signature';
 
 type Seg = { kind: 'code' | 'string' | 'comment'; text: string };
 
@@ -94,10 +96,25 @@ function rewriteAssignmentReverse(code: string, spec: DialectSpec): string {
   return code;
 }
 
+export interface DialectFeatureDiagnostic {
+  feature: string;
+  line: number;
+  construct: string;
+  message: string;
+}
+
+export interface CanonicalizeOptions {
+  withPrelude?: boolean;
+  /** When true, throw a deterministic Error if any disabled feature construct is encountered. */
+  strict?: boolean;
+}
+
 export interface CanonicalizeResult {
   source: string;
   /** the dialect prelude prepended, if any */
   prelude: string;
+  /** deterministic diagnostics reported when disabledFeatures are matched */
+  diagnostics?: DialectFeatureDiagnostic[];
 }
 
 const PLACEHOLDER = '\u0000';
@@ -126,15 +143,100 @@ function unmask(line: string, strings: string[]): string {
 
 const BLOCK_OPENERS = /^\s*(if|else|for|while|to|kind|does|attempt|rescue|make)\b/;
 
+interface FeatureRule {
+  match: (maskedCode: string, unmaskedCode: string) => string | null;
+}
+
+const FEATURE_RULES: Record<string, FeatureRule> = {
+  pipes: {
+    match: (masked) => masked.match(/\|>/)?.[0] ?? null,
+  },
+  lambdas: {
+    match: (masked) => masked.match(/\b(make|capture|ref|call)\b|=>|->/)?.[0] ?? null,
+  },
+  classes: {
+    match: (masked) => masked.match(/\b(kind|has|does|new|extends|super|essence)\b|\bself\s*\./)?.[0]?.trim() ?? null,
+  },
+  canvas: {
+    match: (masked) =>
+      masked.match(
+        /\b(canvas|canvas_create|clear|background|fill|noFill|stroke|noStroke|rect|circle|ellipse|arc|line|point|triangle|polygon|star|heart|beginPath|closePath|moveTo|lineTo|bezierTo|quadraticTo|fillPath|strokePath|createSprite|drawSprite|moveSprite|turtle|forward|backward|pencolor|penwidth|gfx_[a-z0-9_]+)\s*\(/,
+      )?.[1] ?? null,
+  },
+  tomes: {
+    match: (masked) =>
+      masked.match(/\{\s*\}|\{[^}\n]*:[^}\n]*\}|\b(keys|values|entries|fromEntries|inscriptions|contents|merge)\s*\(/)?.[0] ??
+      null,
+  },
+  async: {
+    match: (masked) => masked.match(/\b(async|await|emit|delegate)\b|\bsleep_ms\s*\(/)?.[0] ?? null,
+  },
+  systems: {
+    match: (masked, unmasked) =>
+      masked.match(/\b((?:bits|mem|oce)_[a-z0-9_]+)\s*\(/)?.[1] ??
+      unmasked.match(/\buse\s+["'][^"']*\/(?:bits|mem|oce)\.sdev["']/i)?.[0] ??
+      null,
+  },
+};
+
+function detectDisabledOnLine(
+  maskedCode: string,
+  unmaskedCode: string,
+  disabled: Set<string>,
+  spec: DialectSpec,
+  lineNumber: number,
+): DialectFeatureDiagnostic[] {
+  if (disabled.size === 0) return [];
+  const found: DialectFeatureDiagnostic[] = [];
+  for (const feature of disabled) {
+    const rule = FEATURE_RULES[feature];
+    if (!rule) continue;
+    const construct = rule.match(maskedCode, unmaskedCode);
+    if (construct) {
+      found.push({
+        feature,
+        line: lineNumber,
+        construct,
+        message: `Feature "${feature}" is disabled in dialect "${spec.meta.name}" (found "${construct}" on line ${lineNumber}).`,
+      });
+    }
+  }
+  return found;
+}
+
+/** Deterministically check canonical sdev v2 source against a dialect's disabledFeatures. */
+export function checkDisabledFeatures(canonicalSource: string, spec: DialectSpec): DialectFeatureDiagnostic[] {
+  const disabled = new Set((spec.disabledFeatures ?? []).map((s) => s.trim()).filter(Boolean));
+  if (disabled.size === 0) return [];
+  const diagnostics: DialectFeatureDiagnostic[] = [];
+  canonicalSource.split('\n').forEach((raw, idx) => {
+    const { line, strings } = mask(splitLine(raw, '#'));
+    const unmasked = unmask(line, strings);
+    diagnostics.push(...detectDisabledOnLine(line, unmasked, disabled, spec, idx + 1));
+  });
+  return diagnostics;
+}
+
+function rewriteUnitSuffixes(code: string): string {
+  return code.replace(
+    /(^|[^\p{L}\p{N}_])(\d+(?:\.\d+)?)(ms|px|rem|em|deg|rad|hz|kg|km|cm|mm|mb|kb)\b/gu,
+    '$1$2',
+  );
+}
+
 /** dialect surface -> canonical sdev v2. */
-export function canonicalize(source: string, spec: DialectSpec, opts: { withPrelude?: boolean } = {}): CanonicalizeResult {
+export function canonicalize(source: string, spec: DialectSpec, opts: CanonicalizeOptions = {}): CanonicalizeResult {
   const marker = spec.style.commentMarker || DEFAULT_STYLE.commentMarker;
   const dict = forwardDict(spec);
   const braces = spec.style.blockStyle === 'braces';
+  const disabled = new Set((spec.disabledFeatures ?? []).map((s) => s.trim()).filter(Boolean));
+  const unitSuffixes = Boolean(spec.enabledFeatures?.includes('unit-suffixes'));
+  const diagnostics: DialectFeatureDiagnostic[] = [];
 
-  const lines = source.split('\n').map((raw) => {
+  const lines = source.split('\n').map((raw, idx) => {
     const { line, strings, comment } = mask(splitLine(raw, marker));
     let code = mapWords(line, dict);
+    if (unitSuffixes) code = rewriteUnitSuffixes(code);
     if (spec.constructs.operators.length) code = desugarOperators(code, spec);
     if (braces) {
       // A branch changes the current block; it does not close the whole if.
@@ -142,13 +244,29 @@ export function canonicalize(source: string, spec: DialectSpec, opts: { withPrel
       code = code.replace(/\s*\{\s*$/, '').replace(/^(\s*)\}\s*$/, '$1end');
     }
     code = rewriteAssignmentForward(code, spec);
-    const canonicalComment = comment === null ? '' : '#' + comment.slice(marker.length);
-    return (unmask(code, strings) + canonicalComment).replace(/\s+$/, '');
+    const unmaskedCode = unmask(code, strings);
+    const lineDiags = detectDisabledOnLine(code, unmaskedCode, disabled, spec, idx + 1);
+    if (lineDiags.length > 0) diagnostics.push(...lineDiags);
+
+    let canonicalComment = comment === null ? '' : '#' + comment.slice(marker.length);
+    if (lineDiags.length > 0 && !opts.strict) {
+      const tag = lineDiags.map((d) => `[dialect-disabled:${d.feature}] ${d.construct} is disabled`).join('; ');
+      canonicalComment = canonicalComment ? `${canonicalComment} ; ${tag}` : ` # ${tag}`;
+    }
+    return (unmaskedCode + canonicalComment).replace(/\s+$/, '');
   });
+
+  if (opts.strict && diagnostics.length > 0) {
+    throw new Error(diagnostics.map((d) => d.message).join(' '));
+  }
 
   const prelude = opts.withPrelude === false ? '' : preludeSource(spec);
   const body = lines.join('\n');
-  return { source: prelude ? `${prelude}\n${body}` : body, prelude };
+  return {
+    source: prelude ? `${prelude}\n${body}` : body,
+    prelude,
+    ...(diagnostics.length > 0 ? { diagnostics } : {}),
+  };
 }
 
 /** canonical sdev v2 -> a dialect's surface. */
@@ -176,5 +294,237 @@ export function dialectize(source: string, spec: DialectSpec): string {
 /** Translate straight from one dialect to another. */
 export function translateDialect(source: string, from: DialectSpec, to: DialectSpec): string {
   return dialectize(canonicalize(source, from, { withPrelude: false }).source, to);
+}
+
+/** Normalize `@user/slug@1.0.0` or `slug` into the bare dialect slug. */
+export function normalizeDialectRef(ref: string | null | undefined): string | null {
+  if (!ref) return null;
+  let cleaned = ref.trim().replace(/^\.\//, '');
+  if (!cleaned) return null;
+  if (cleaned.startsWith('@')) {
+    const slash = cleaned.indexOf('/');
+    if (slash > 0) cleaned = cleaned.slice(slash + 1);
+    const at = cleaned.indexOf('@');
+    if (at > 0) cleaned = cleaned.slice(0, at);
+  }
+  return cleaned || null;
+}
+
+/**
+ * Deterministically identify which candidate dialect a source snippet is
+ * written in, ignoring comments and string literals. Returns `null` when
+ * the source already looks like canonical sdev.
+ */
+export function detectSourceDialect(source: string, candidates: DialectSpec[]): DialectSpec | null {
+  if (!candidates.length || !source.trim()) return null;
+  const stripped = stripSignature(source);
+  const directive = extractDialectDirective(stripped);
+  const body = directive ? directive.stripped : stripped;
+
+  if (directive) {
+    const norm = normalizeDialectRef(directive.target);
+    const directMatch = candidates.find(
+      (c) => c.meta.slug === directive.target || (norm !== null && c.meta.slug === norm),
+    );
+    if (directMatch) return directMatch;
+  }
+
+  let best: DialectSpec | null = null;
+  let bestScore = 0;
+
+  for (const spec of candidates) {
+    const marker = spec.style.commentMarker || DEFAULT_STYLE.commentMarker;
+    const customWords = new Set<string>();
+    const overriddenCanon = new Set<string>();
+    for (const canonical of CATALOG_WORDS) {
+      const mapped = spec.names[canonical] ?? canonical;
+      if (mapped !== canonical) {
+        customWords.add(mapped);
+        overriddenCanon.add(canonical);
+      }
+      for (const syn of spec.synonyms[canonical] ?? []) {
+        if (syn && syn !== canonical) customWords.add(syn);
+      }
+    }
+
+    let score = 0;
+    let uniqueHits = 0;
+    let styleHits = 0;
+
+    for (const raw of body.split('\n')) {
+      if (marker !== '#' && raw.trimStart().startsWith(marker)) {
+        score += 2;
+        styleHits++;
+      }
+      const { line } = mask(splitLine(raw, marker));
+      if (spec.style.assignment === 'arrow' && /->/.test(line)) {
+        score += 2;
+        styleHits++;
+      }
+      const words = line.match(/[\p{L}\p{N}_]+/gu) ?? [];
+      for (const w of words) {
+        if (customWords.has(w)) {
+          score += 3;
+          uniqueHits++;
+        } else if (overriddenCanon.has(w)) {
+          score -= 1;
+        }
+      }
+    }
+
+    if ((uniqueHits > 0 || styleHits > 0) && score > bestScore) {
+      bestScore = score;
+      best = spec;
+    }
+  }
+
+  return best;
+}
+
+export interface AdaptDialectOptions {
+  /** Explicit source dialect (`undefined` triggers signature / directive / surface detection). */
+  fromDialect?: DialectSpec | null;
+  /** Target dialect to adapt into (`null` adapts to canonical sdev v2). */
+  toDialect: DialectSpec | null;
+  /** Optional resolver by slug or `@user/slug` address. */
+  findDialect?: (slugOrAddress: string) => DialectSpec | null;
+  /** Candidate dialects for deterministic detection when source has no signature. */
+  candidateDialects?: DialectSpec[];
+  /** Re-stamp `#⟨sdev⟩` signature when the input carried one (default: false). */
+  preserveSignature?: boolean;
+}
+
+export type AdaptationStrategy =
+  | 'signature-translated'
+  | 'dialect-spec'
+  | 'canonical-passthrough'
+  | 'noop-same-dialect';
+
+export interface AdaptDialectResult {
+  /** Source text adapted for the target dialect (or canonical v2 when `toDialect` is null). */
+  adapted: string;
+  /** Intermediate canonical sdev v2 representation. */
+  canonical: string;
+  /** Origin dialect slug (`null` if canonical sdev). */
+  sourceDialect: string | null;
+  /** Target dialect slug (`null` if canonical sdev). */
+  targetDialect: string | null;
+  /** Which deterministic path produced the canonical intermediate. */
+  strategy: AdaptationStrategy;
+  /** True when `adapted` differs from the stripped input body. */
+  changed: boolean;
+  /** Target dialect disabled-feature diagnostics, if any. */
+  diagnostics?: DialectFeatureDiagnostic[];
+  /** Non-fatal notice (e.g., origin dialect not installed and no signature translation). */
+  warning?: string;
+}
+
+/**
+ * Adapt source code from Dialect A (or a `#⟨sdev⟩`-signed file carrying a
+ * `translated` payload) into Dialect B:
+ *   Dialect A / signature -> canonical sdev v2 -> Dialect B.
+ * 100% deterministic — zero AI calls.
+ */
+export function adaptDialectSource(rawSource: string, opts: AdaptDialectOptions): AdaptDialectResult {
+  const sig = readSignature(rawSource);
+  const stale = sig ? isSignatureStale(rawSource) : false;
+  const bodyWithoutSig = stripSignature(rawSource);
+  const directive = extractDialectDirective(bodyWithoutSig);
+  const cleanBody = directive ? directive.stripped : bodyWithoutSig;
+
+  const lookup = (ref: string | null | undefined): DialectSpec | null => {
+    if (!ref) return null;
+    const direct = opts.findDialect?.(ref);
+    if (direct) return direct;
+    const norm = normalizeDialectRef(ref);
+    if (norm) {
+      const byNorm = opts.findDialect?.(norm);
+      if (byNorm) return byNorm;
+      const cand = opts.candidateDialects?.find((d) => d.meta.slug === norm || d.meta.slug === ref);
+      if (cand) return cand;
+    }
+    return null;
+  };
+
+  let fromSpec: DialectSpec | null = opts.fromDialect ?? null;
+  if (!fromSpec && directive) fromSpec = lookup(directive.target);
+  if (!fromSpec && sig?.dialect) fromSpec = lookup(sig.dialect);
+  if (!fromSpec && opts.fromDialect === undefined && !sig?.dialect && !directive) {
+    fromSpec = detectSourceDialect(cleanBody, opts.candidateDialects ?? []);
+  }
+
+  const sourceDialect =
+    fromSpec?.meta.slug ??
+    normalizeDialectRef(directive?.target) ??
+    normalizeDialectRef(sig?.dialect) ??
+    null;
+  const targetDialect = opts.toDialect?.meta.slug ?? null;
+
+  if (sourceDialect !== null && sourceDialect === targetDialect) {
+    const canonical = fromSpec
+      ? canonicalize(cleanBody, fromSpec, { withPrelude: false }).source
+      : sig?.translated && !stale
+        ? sig.translated
+        : cleanBody;
+    const diagnostics = opts.toDialect ? checkDisabledFeatures(canonical, opts.toDialect) : [];
+    const adapted = opts.preserveSignature && sig ? rawSource : cleanBody;
+    return {
+      adapted,
+      canonical,
+      sourceDialect,
+      targetDialect,
+      strategy: 'noop-same-dialect',
+      changed: false,
+      ...(diagnostics.length > 0 ? { diagnostics } : {}),
+    };
+  }
+
+  let canonical: string;
+  let strategy: AdaptationStrategy;
+  let warning: string | undefined;
+
+  if (fromSpec) {
+    canonical = canonicalize(cleanBody, fromSpec, { withPrelude: false }).source;
+    strategy = 'dialect-spec';
+  } else if (sig?.translated && !stale) {
+    canonical = sig.translated;
+    strategy = 'signature-translated';
+  } else {
+    canonical = cleanBody;
+    strategy = 'canonical-passthrough';
+    if (sig?.dialect || directive?.target) {
+      warning = `Dialect "${sig?.dialect ?? directive?.target}" is not installed locally and no fresh canonical translation payload was embedded.`;
+    } else if (sig?.translated && stale) {
+      warning = 'Embedded #⟨sdev⟩ signature translation is stale and the origin dialect is not installed.';
+    }
+  }
+
+  const adaptedBody = opts.toDialect ? dialectize(canonical, opts.toDialect) : canonical;
+  const diagnostics = opts.toDialect ? checkDisabledFeatures(canonical, opts.toDialect) : [];
+
+  const adapted =
+    opts.preserveSignature && sig
+      ? writeSignature(adaptedBody, {
+          rt: sig.rt,
+          dialect: opts.toDialect ? opts.toDialect.meta.slug : null,
+          dialectVersion: opts.toDialect ? opts.toDialect.meta.version : null,
+          libs: sig.libs ?? [],
+          origin: sourceDialect,
+          translated: opts.toDialect && adaptedBody !== canonical ? canonical : undefined,
+          brain: sig.brain ?? null,
+          lang: sig.lang ?? null,
+        })
+      : adaptedBody;
+
+  return {
+    adapted,
+    canonical,
+    sourceDialect,
+    targetDialect,
+    strategy,
+    changed: adapted !== cleanBody,
+    ...(diagnostics.length > 0 ? { diagnostics } : {}),
+    ...(warning ? { warning } : {}),
+  };
 }
 

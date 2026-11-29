@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { formatDistanceToNow } from 'date-fns';
-import { LogOut, Save, Trash2, Star, Clock, FileCode, Share2, Copy, Loader2, Shield, ArrowUpRight } from 'lucide-react';
+import { LogOut, Save, Trash2, Star, Clock, FileCode, Share2, Copy, Loader2, Shield, ArrowUpRight, Sun, Moon, Globe, Check } from 'lucide-react';
 import { toast } from 'sonner';
 import { SEO } from '@/components/SEO';
 import { SiteNav } from '@/components/site/SiteNav';
@@ -11,6 +11,8 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
+import { useSitePreferences } from '@/contexts/SitePreferencesContext';
+import { SITE_LANGUAGES } from '@/lib/site-i18n';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useCloudFiles } from '@/hooks/useCloudFiles';
@@ -51,6 +53,7 @@ interface StarRow {
 
 export default function Account() {
   const navigate = useNavigate();
+  const { lang, setLang, t, theme, setTheme } = useSitePreferences();
   const { user, loading: authLoading, signOut } = useAuth();
   const { files, deleteFile } = useCloudFiles();
   const { isAdmin } = useIsAdmin();
@@ -132,14 +135,16 @@ export default function Account() {
   if (authLoading) return <div className="min-h-screen flex items-center justify-center bg-background"><Loader2 className="animate-spin h-6 w-6 text-muted-foreground" /></div>;
   if (!user) return null;
 
+  const activeLanguageLabel = SITE_LANGUAGES.find((item) => item.code === lang)?.nativeName ?? 'English';
+
   return (
     <div className="min-h-screen bg-background text-foreground" data-testid="account-page">
-      <SEO title="Account — sdev" description="Manage your sdev profile, cloud-saved files, public gists, and recent runs from your personal account dashboard." path="/account" />
+      <SEO title={t('account.seoTitle')} description={t('account.seoDesc')} path="/account" />
       <SiteNav />
 
       <section className="wrap pt-14 sm:pt-20">
         <div className="flex items-center justify-between border-b border-foreground/15 pb-4 font-mono text-[11px] uppercase tracking-[0.16em] text-muted-foreground">
-          <span>Account</span>
+          <span>{t('account.kicker')}</span>
           <span>{user.email}</span>
         </div>
 
@@ -148,17 +153,17 @@ export default function Account() {
             {profile.avatar_url ? (
               <img src={profile.avatar_url} alt={profile.display_name || 'avatar'} className="h-20 w-20 rounded-2xl object-cover border border-border" onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }} />
             ) : (
-              <div className="grid h-20 w-20 place-items-center rounded-2xl bg-foreground font-display text-2xl font-extrabold text-[hsl(var(--lime))]">
+              <div className="grid h-20 w-20 place-items-center rounded-2xl border border-border bg-[hsl(var(--ink))] font-display text-2xl font-extrabold text-[hsl(var(--lime))]">
                 {(profile.display_name || username || 'S').slice(0, 2).toUpperCase()}
               </div>
             )}
             <div className="min-w-0">
               <h1 className="font-display text-4xl font-extrabold tracking-tight sm:text-5xl">
-                {profile.display_name || (username ? `@${username}` : 'Your account')}
+                {profile.display_name || (username ? `@${username}` : t('account.yourAccount'))}
               </h1>
               <div className="mt-1.5 flex flex-wrap items-center gap-3 font-mono text-xs text-muted-foreground">
                 {username && <span className="rounded-full bg-[hsl(var(--lime))] px-2.5 py-0.5 font-semibold text-[hsl(var(--ink))]">@{username}</span>}
-                <span>{files.length} files · {gists.length} shared · {stars.length} starred</span>
+                <span>{t('account.statsLine', { files: files.length, gists: gists.length, stars: stars.length })}</span>
                 {profile.website && (
                   <a href={profile.website} target="_blank" rel="noopener noreferrer" className="underline hover:text-foreground">
                     {profile.website.replace(/^https?:\/\//, '').replace(/\/$/, '')}
@@ -169,8 +174,8 @@ export default function Account() {
           </div>
 
           <div className="flex flex-wrap gap-2">
-            <Link to="/ide" className="btn-ink !h-10">Open IDE <ArrowUpRight className="h-4 w-4" /></Link>
-            <button onClick={handleSignOut} className="btn-line !h-10"><LogOut className="h-4 w-4" /> Sign out</button>
+            <Link to="/ide" className="btn-ink !h-10">{t('account.openIde')} <ArrowUpRight className="h-4 w-4" /></Link>
+            <button onClick={handleSignOut} className="btn-line !h-10"><LogOut className="h-4 w-4" /> {t('account.signOut')}</button>
           </div>
         </div>
       </section>
@@ -178,12 +183,12 @@ export default function Account() {
       <main className="wrap py-12 pb-24">
         <Tabs defaultValue="profile">
           <TabsList className="flex-wrap h-auto gap-1">
-            <TabsTrigger value="profile">Profile & handle</TabsTrigger>
-            <TabsTrigger value="files"><FileCode className="h-3.5 w-3.5 mr-1.5" />Files ({files.length})</TabsTrigger>
-            <TabsTrigger value="gists"><Share2 className="h-3.5 w-3.5 mr-1.5" />Shared ({gists.length})</TabsTrigger>
-            <TabsTrigger value="stars"><Star className="h-3.5 w-3.5 mr-1.5" />Starred ({stars.length})</TabsTrigger>
-            <TabsTrigger value="history"><Clock className="h-3.5 w-3.5 mr-1.5" />Run history</TabsTrigger>
-            {isAdmin && <TabsTrigger value="admin"><Shield className="h-3.5 w-3.5 mr-1.5" />Admin</TabsTrigger>}
+            <TabsTrigger value="profile">{t('account.tab.profile')}</TabsTrigger>
+            <TabsTrigger value="files"><FileCode className="h-3.5 w-3.5 mr-1.5" />{t('account.tab.files')} ({files.length})</TabsTrigger>
+            <TabsTrigger value="gists"><Share2 className="h-3.5 w-3.5 mr-1.5" />{t('account.tab.gists')} ({gists.length})</TabsTrigger>
+            <TabsTrigger value="stars"><Star className="h-3.5 w-3.5 mr-1.5" />{t('account.tab.stars')} ({stars.length})</TabsTrigger>
+            <TabsTrigger value="history"><Clock className="h-3.5 w-3.5 mr-1.5" />{t('account.tab.history')}</TabsTrigger>
+            {isAdmin && <TabsTrigger value="admin"><Shield className="h-3.5 w-3.5 mr-1.5" />{t('account.tab.admin')}</TabsTrigger>}
           </TabsList>
 
           {isAdmin && (
@@ -193,50 +198,149 @@ export default function Account() {
           )}
 
           <TabsContent value="profile" className="mt-6 grid gap-8 lg:grid-cols-2">
-            <div className="rounded-2xl border border-border bg-card p-6 space-y-4 self-start">
-              <p className="label">Namespace</p>
-              <h2 className="font-display text-2xl font-bold">Your @handle</h2>
-              <p className="text-sm text-muted-foreground">
-                People install your libraries and dialects using <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground">@{username || 'you'}/package</code>.
-              </p>
-              <div className="flex gap-2">
-                <Input
-                  value={handleDraft}
-                  onChange={(e) => setHandleDraft(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''))}
-                  placeholder="your-handle"
-                  className="font-mono bg-background"
-                  aria-label="Handle"
-                />
-                <button onClick={saveHandle} disabled={claiming || !handleDraft.trim()} className="btn-ink shrink-0 disabled:opacity-50">
-                  {claiming ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-                  {username ? 'Update' : 'Claim'}
-                </button>
+            <div className="space-y-8 self-start">
+              <div className="rounded-2xl border border-border bg-card p-6 space-y-4">
+                <p className="label">{t('account.handle.kicker')}</p>
+                <h2 className="font-display text-2xl font-bold">{t('account.handle.title')}</h2>
+                <p className="text-sm text-muted-foreground">
+                  {t('account.handle.descPrefix')}{' '}
+                  <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground">@{username || 'you'}/package</code>.
+                </p>
+                <div className="flex gap-2">
+                  <Input
+                    value={handleDraft}
+                    onChange={(e) => setHandleDraft(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''))}
+                    placeholder="your-handle"
+                    className="font-mono bg-background"
+                    aria-label="Handle"
+                  />
+                  <button onClick={saveHandle} disabled={claiming || !handleDraft.trim()} className="btn-ink shrink-0 disabled:opacity-50">
+                    {claiming ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+                    {username ? t('account.handle.update') : t('account.handle.claim')}
+                  </button>
+                </div>
+                <p className="text-xs text-muted-foreground">{t('account.handle.hint')}</p>
               </div>
-              <p className="text-xs text-muted-foreground">2–32 characters: lowercase letters, digits and dashes.</p>
+
+              <section data-testid="account-preferences-panel" className="rounded-2xl border border-border bg-card p-6 space-y-5">
+                <div>
+                  <p className="label">{t('account.prefs.kicker')}</p>
+                  <h2 className="mt-1 font-display text-2xl font-bold">{t('account.prefs.title')}</h2>
+                  <p className="mt-1.5 text-sm text-muted-foreground">{t('account.prefs.desc')}</p>
+                </div>
+
+                <div>
+                  <p className="label mb-2.5">{t('account.prefs.themeLabel')}</p>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <button
+                      type="button"
+                      data-testid="account-theme-light"
+                      aria-pressed={theme === 'light'}
+                      onClick={() => setTheme('light')}
+                      className={`flex items-start justify-between gap-3 rounded-xl border p-3.5 text-left transition-colors ${
+                        theme === 'light'
+                          ? 'border-primary bg-primary/10'
+                          : 'border-border bg-background hover:border-foreground/40'
+                      }`}
+                    >
+                      <div className="flex items-start gap-3">
+                        <span className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-[#d6d1c6] bg-[#f7f6f2] text-[#13161b]">
+                          <Sun className="h-4 w-4" />
+                        </span>
+                        <div>
+                          <div className="text-sm font-semibold text-foreground">{t('account.prefs.themeLightTitle')}</div>
+                          <div className="text-xs text-muted-foreground">{t('account.prefs.themeLightDesc')}</div>
+                        </div>
+                      </div>
+                      {theme === 'light' && <Check className="h-4 w-4 shrink-0 text-primary" />}
+                    </button>
+
+                    <button
+                      type="button"
+                      data-testid="account-theme-dark"
+                      aria-pressed={theme === 'dark'}
+                      onClick={() => setTheme('dark')}
+                      className={`flex items-start justify-between gap-3 rounded-xl border p-3.5 text-left transition-colors ${
+                        theme === 'dark'
+                          ? 'border-primary bg-primary/10'
+                          : 'border-border bg-background hover:border-foreground/40'
+                      }`}
+                    >
+                      <div className="flex items-start gap-3">
+                        <span className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-[#2b3330] bg-[#0e1110] text-[#c8ff2e]">
+                          <Moon className="h-4 w-4" />
+                        </span>
+                        <div>
+                          <div className="text-sm font-semibold text-foreground">{t('account.prefs.themeDarkTitle')}</div>
+                          <div className="text-xs text-muted-foreground">{t('account.prefs.themeDarkDesc')}</div>
+                        </div>
+                      </div>
+                      {theme === 'dark' && <Check className="h-4 w-4 shrink-0 text-primary" />}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <p className="label mb-2.5 flex items-center gap-1.5">
+                    <Globe className="h-3.5 w-3.5" /> {t('account.prefs.langLabel')}
+                  </p>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                    {SITE_LANGUAGES.map((item) => {
+                      const active = lang === item.code;
+                      return (
+                        <button
+                          key={item.code}
+                          type="button"
+                          data-testid={`account-lang-${item.code}`}
+                          aria-pressed={active}
+                          onClick={() => setLang(item.code)}
+                          className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-xs transition-colors ${
+                            active
+                              ? 'border-foreground bg-foreground text-background font-medium'
+                              : 'border-border bg-background text-foreground hover:border-foreground/40'
+                          }`}
+                        >
+                          <span className="truncate">{item.nativeName}</span>
+                          <span className={`font-mono text-[10px] ${active ? 'opacity-80' : 'text-muted-foreground'}`}>
+                            {item.shortLabel}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <p className="font-mono text-[11px] text-muted-foreground">
+                  {t('account.prefs.savedNote', {
+                    theme: theme === 'dark' ? t('nav.dark') : t('nav.light'),
+                    lang: activeLanguageLabel,
+                  })}
+                </p>
+              </section>
             </div>
 
-            <div className="rounded-2xl border border-border bg-card p-6 space-y-4">
-              <p className="label">Public card</p>
-              <h2 className="font-display text-2xl font-bold">Profile details</h2>
+            <div className="rounded-2xl border border-border bg-card p-6 space-y-4 self-start">
+              <p className="label">{t('account.profile.kicker')}</p>
+              <h2 className="font-display text-2xl font-bold">{t('account.profile.title')}</h2>
               <div>
-                <Label>Display name</Label>
+                <Label>{t('account.profile.displayName')}</Label>
                 <Input className="mt-1 bg-background" value={profile.display_name ?? ''} onChange={(e) => setProfile({ ...profile, display_name: e.target.value })} />
               </div>
               <div>
-                <Label>Avatar URL</Label>
+                <Label>{t('account.profile.avatarUrl')}</Label>
                 <Input className="mt-1 bg-background" value={profile.avatar_url ?? ''} onChange={(e) => setProfile({ ...profile, avatar_url: e.target.value })} placeholder="https://..." />
               </div>
               <div>
-                <Label>Website</Label>
+                <Label>{t('account.profile.website')}</Label>
                 <Input className="mt-1 bg-background" value={profile.website ?? ''} onChange={(e) => setProfile({ ...profile, website: e.target.value })} placeholder="https://..." />
               </div>
               <div>
-                <Label>Bio</Label>
+                <Label>{t('account.profile.bio')}</Label>
                 <Textarea className="mt-1 bg-background" value={profile.bio ?? ''} onChange={(e) => setProfile({ ...profile, bio: e.target.value })} rows={3} />
               </div>
               <button onClick={saveProfile} disabled={savingProfile} className="btn-ink disabled:opacity-50">
                 {savingProfile ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-                Save profile
+                {t('account.profile.save')}
               </button>
             </div>
           </TabsContent>

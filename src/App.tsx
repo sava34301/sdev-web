@@ -6,6 +6,7 @@ import { Routes, Route } from "react-router-dom";
 import { appRouterForProtocol } from "@/lib/app-router";
 import { AuthProvider } from "@/contexts/AuthContext";
 import { DialectsProvider } from "@/contexts/DialectsContext";
+import { SitePreferencesProvider } from "@/contexts/SitePreferencesContext";
 const Index = lazy(() => import("./pages/Index"));
 const PrismV2 = lazy(() => import("./pages/PrismV2"));
 const SyntaxFree = lazy(() => import("./pages/SyntaxFree"));
@@ -16,6 +17,7 @@ const Dialects = lazy(() => import("./pages/Dialects"));
 const Libraries = lazy(() => import("./pages/Libraries"));
 const Extensions = lazy(() => import("./pages/Extensions"));
 const Explore = lazy(() => import("./pages/Explore"));
+const Donate = lazy(() => import("./pages/Donate"));
 const MySdev = lazy(() => import("./pages/MySdev"));
 const Auth = lazy(() => import("./pages/Auth"));
 const Account = lazy(() => import("./pages/Account"));
@@ -38,6 +40,7 @@ const queryClient = new QueryClient();
 const AppRouter = appRouterForProtocol(window.location.protocol);
 
 const App = () => (
+  <SitePreferencesProvider>
   <QueryClientProvider client={queryClient}>
     <AuthProvider>
       <DialectsProvider>
@@ -67,6 +70,7 @@ const App = () => (
             <Route path="/libraries" element={<Libraries />} />
             <Route path="/extensions" element={<Extensions />} />
             <Route path="/explore" element={<Explore />} />
+            <Route path="/donate" element={<Donate />} />
             <Route path="/my" element={<MySdev />} />
             <Route path="/account" element={<Account />} />
             <Route path="/g/:slug" element={<Gist />} />
@@ -83,6 +87,7 @@ const App = () => (
     </DialectsProvider>
   </AuthProvider>
 </QueryClientProvider>
+  </SitePreferencesProvider>
 );
 
 export default App;

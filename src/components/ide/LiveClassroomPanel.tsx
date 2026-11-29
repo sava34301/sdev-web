@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
   Users,
   Radio,
@@ -10,9 +10,15 @@ import {
   Terminal,
   LogOut,
   Plus,
+  ArrowRightLeft,
+  Languages,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useClipboard } from '@/hooks/useClipboard';
+import { useDialects } from '@/hooks/useDialects';
+import { adaptDialectSource, normalizeDialectRef } from '@/lang/dialect/canonicalize';
+import { presetList } from '@/lang/dialect/presets';
+import type { DialectSpec } from '@/lang/dialect/spec';
 import {
   LiveRoomSession,
   generateRoomCode,
@@ -44,9 +50,13 @@ export function LiveClassroomPanel({
   onApplyRemoteCode,
   onJumpToLine,
 }: LiveClassroomPanelProps) {
+  const { dialects, activeSlug } = useDialects();
   const [roomInput, setRoomInput] = useState<string>(() => (initialRoomCode ? initialRoomCode.toUpperCase() : generateRoomCode()));
   const [role, setRole] = useState<RoomRole>('peer');
   const [autoSync, setAutoSync] = useState<boolean>(true);
+  const [autoAdapt, setAutoAdapt] = useState<boolean>(true);
+  const [sourceChoice, setSourceChoice] = useState<string>('auto');
+  const [lastAdaptedNote, setLastAdaptedNote] = useState<string | null>(null);
   const [session, setSession] = useState<LiveRoomSession | null>(null);
   const [peers, setPeers] = useState<PeerPresence[]>([]);
   const [sharedExecs, setSharedExecs] = useState<SharedExecutionEntry[]>([]);
@@ -56,8 +66,36 @@ export function LiveClassroomPanel({
   } | null>(null);
   const { copied, copy } = useClipboard({ timeoutMs: 1500 });
 
+  const allDialects = useMemo(() => {
+    const bySlug = new Map<string, DialectSpec>();
+    for (const preset of presetList()) bySlug.set(preset.spec.meta.slug, preset.spec);
+    for (const d of dialects) bySlug.set(d.meta.slug, d);
+    return [...bySlug.values()];
+  }, [dialects]);
+
+  const activeDialect = useMemo(
+    () => (activeSlug ? allDialects.find((d) => d.meta.slug === activeSlug) ?? null : null),
+    [allDialects, activeSlug],
+  );
+
+  const findKnownDialect = useCallback(
+    (ref: string, list: DialectSpec[] = allDialects) => {
+      const norm = normalizeDialectRef(ref);
+      return list.find((d) => d.meta.slug === ref || (norm !== null && d.meta.slug === norm)) ?? null;
+    },
+    [allDialects],
+  );
+
   const sessionRef = useRef<LiveRoomSession | null>(null);
   const suppressOutgoingRef = useRef(false);
+  const autoSyncRef = useRef(autoSync);
+  const autoAdaptRef = useRef(autoAdapt);
+  const activeRef = useRef<DialectSpec | null>(activeDialect);
+  const allDialectsRef = useRef<DialectSpec[]>(allDialects);
+  autoSyncRef.current = autoSync;
+  autoAdaptRef.current = autoAdapt;
+  activeRef.current = activeDialect;
+  allDialectsRef.current = allDialects;
 
   const startRoom = useCallback(
     (codeToJoin: string, selectedRole: RoomRole) => {
@@ -71,11 +109,36 @@ export function LiveClassroomPanel({
       const live = new LiveRoomSession(cleanCode, selectedRole, content, fileName, {
         onPeersChanged: (list) => setPeers(list),
         onRemoteDocument: (snap, isTeacherBroadcast) => {
-          if (autoSync || isTeacherBroadcast) {
+          if (autoSyncRef.current || isTeacherBroadcast) {
+            const list = allDialectsRef.current;
+            const target = activeRef.current;
+            const res = adaptDialectSource(snap.content, {
+              toDialect: target,
+              findDialect: (ref) => findKnownDialect(ref, list),
+              candidateDialects: list,
+            });
+            const originName = res.sourceDialect
+              ? findKnownDialect(res.sourceDialect, list)?.meta.name ?? res.sourceDialect
+              : 'Canonical sdev';
+            const shouldAdapt = autoAdaptRef.current && res.changed;
+            const nextCode = shouldAdapt ? res.adapted : snap.content;
+            if (res.sourceDialect !== (target?.meta.slug ?? null)) {
+              setLastAdaptedNote(
+                shouldAdapt
+                  ? `Adapted from ${originName} → ${target?.meta.name ?? 'Canonical sdev'}`
+                  : `Peer sent ${originName}`,
+              );
+            } else {
+              setLastAdaptedNote(null);
+            }
             suppressOutgoingRef.current = true;
-            onApplyRemoteCode(snap.content, snap.authorPeerId, isTeacherBroadcast);
+            onApplyRemoteCode(nextCode, snap.authorPeerId, isTeacherBroadcast);
             if (isTeacherBroadcast) {
-              toast.info('Teacher broadcasted updated lesson code');
+              toast.info(
+                shouldAdapt
+                  ? `Teacher broadcasted code (adapted from ${originName})`
+                  : 'Teacher broadcasted updated lesson code',
+              );
             }
           } else {
             setPendingSnapshot({ snapshot: snap, isTeacher: isTeacherBroadcast });
@@ -91,7 +154,7 @@ export function LiveClassroomPanel({
       setPeers(live.getPeers());
       toast.success(`Joined Live Room #${cleanCode} as ${selectedRole}`);
     },
-    [content, fileName, autoSync, onApplyRemoteCode]
+    [content, fileName, findKnownDialect, onApplyRemoteCode]
   );
 
   const leaveRoom = useCallback(() => {
@@ -158,6 +221,48 @@ export function LiveClassroomPanel({
     toast.success(`Copied invite link for room #${session.roomCode}`);
   };
 
+  const explicitFromDialect = useMemo<DialectSpec | null | undefined>(() => {
+    if (sourceChoice === 'auto') return undefined;
+    if (sourceChoice === 'canonical') return null;
+    return allDialects.find((d) => d.meta.slug === sourceChoice) ?? undefined;
+  }, [sourceChoice, allDialects]);
+
+  const currentAdaptation = useMemo(() => {
+    if (!content) return null;
+    return adaptDialectSource(content, {
+      fromDialect: explicitFromDialect,
+      toDialect: activeDialect,
+      findDialect: (ref) => findKnownDialect(ref),
+      candidateDialects: allDialects,
+    });
+  }, [content, explicitFromDialect, activeDialect, findKnownDialect, allDialects]);
+
+  const pendingAdaptation = useMemo(() => {
+    if (!pendingSnapshot) return null;
+    return adaptDialectSource(pendingSnapshot.snapshot.content, {
+      toDialect: activeDialect,
+      findDialect: (ref) => findKnownDialect(ref),
+      candidateDialects: allDialects,
+    });
+  }, [pendingSnapshot, activeDialect, findKnownDialect, allDialects]);
+
+  const originLabel = (slug: string | null) =>
+    slug ? findKnownDialect(slug)?.meta.name ?? slug : 'Canonical sdev';
+
+  const handleTranslateCurrent = () => {
+    if (!content || !currentAdaptation) return;
+    if (currentAdaptation.warning) toast.warning(currentAdaptation.warning);
+    if (!currentAdaptation.changed) {
+      toast.info(`Already matches ${activeDialect?.meta.name ?? 'Canonical sdev'}`);
+      return;
+    }
+    suppressOutgoingRef.current = true;
+    onApplyRemoteCode(currentAdaptation.adapted, 'dialect-adapter', false);
+    const msg = `${originLabel(currentAdaptation.sourceDialect)} → ${activeDialect?.meta.name ?? 'Canonical sdev'}`;
+    setLastAdaptedNote(`Adapted (${msg})`);
+    toast.success(`Translated (${msg})`);
+  };
+
   return (
     <div className="flex flex-col h-full bg-background/40 text-foreground text-xs select-none overflow-y-auto">
       {/* Header */}
@@ -213,6 +318,68 @@ export function LiveClassroomPanel({
               </button>
             ))}
           </div>
+        </div>
+
+        {/* Classroom Dialect Adapter */}
+        <div data-testid="classroom-dialect-adapter" className="rounded border border-border/50 bg-card/60 p-2.5 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+              <Languages className="w-3.5 h-3.5 text-primary" />
+              Dialect Adapter
+            </span>
+            <label className="flex items-center gap-1.5 text-[11px] font-mono text-muted-foreground cursor-pointer">
+              <input
+                data-testid="classroom-auto-adapt-toggle"
+                type="checkbox"
+                checked={autoAdapt}
+                onChange={(e) => setAutoAdapt(e.target.checked)}
+                className="accent-primary cursor-pointer"
+              />
+              Auto-adapt
+            </label>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <span className="text-muted-foreground truncate">
+              Active: <strong className="text-foreground">{activeDialect?.meta.name ?? 'Canonical sdev'}</strong>
+            </span>
+            {currentAdaptation && (
+              <span className="font-mono text-[10px] text-muted-foreground shrink-0">
+                {originLabel(currentAdaptation.sourceDialect)}
+              </span>
+            )}
+          </div>
+
+          <div className="flex gap-1.5">
+            <select
+              aria-label="Classroom source dialect"
+              value={sourceChoice}
+              onChange={(e) => setSourceChoice(e.target.value)}
+              className="h-7 flex-1 min-w-0 rounded border border-border/60 bg-background px-2 font-mono text-[11px] outline-none focus:border-primary"
+            >
+              <option value="auto">Auto ({originLabel(currentAdaptation?.sourceDialect ?? null)})</option>
+              <option value="canonical">Canonical sdev</option>
+              {allDialects.map((d) => (
+                <option key={d.meta.slug} value={d.meta.slug}>
+                  {d.meta.name}
+                </option>
+              ))}
+            </select>
+            <Button
+              data-testid="classroom-translate-btn"
+              size="sm"
+              variant="outline"
+              className="h-7 px-2.5 text-[11px] gap-1 shrink-0"
+              disabled={!content || !currentAdaptation?.changed}
+              onClick={handleTranslateCurrent}
+            >
+              <ArrowRightLeft className="w-3 h-3" /> Translate · Преведи
+            </Button>
+          </div>
+
+          {lastAdaptedNote && (
+            <div className="text-[10px] font-mono text-primary truncate">{lastAdaptedNote}</div>
+          )}
         </div>
 
         {/* Connect / Active Session Controls */}
@@ -329,12 +496,39 @@ export function LiveClassroomPanel({
               <div className="rounded border border-amber-500/40 bg-amber-500/10 p-2 space-y-1.5">
                 <div className="text-[11px] text-amber-300 font-mono">
                   Incoming update ({pendingSnapshot.snapshot.fileName}, clock #{pendingSnapshot.snapshot.clock})
+                  {pendingAdaptation?.changed && (
+                    <span className="block text-[10px] text-amber-200/80">
+                      Detected: {originLabel(pendingAdaptation.sourceDialect)} → {activeDialect?.meta.name ?? 'Canonical sdev'}
+                    </span>
+                  )}
                 </div>
-                <div className="flex gap-1.5">
+                <div className="flex flex-wrap gap-1.5">
+                  {pendingAdaptation?.changed && (
+                    <Button
+                      size="sm"
+                      className="h-6 text-[10px] flex-1 gap-1"
+                      onClick={() => {
+                        suppressOutgoingRef.current = true;
+                        onApplyRemoteCode(
+                          pendingAdaptation.adapted,
+                          pendingSnapshot.snapshot.authorPeerId,
+                          pendingSnapshot.isTeacher
+                        );
+                        setLastAdaptedNote(
+                          `Adapted from ${originLabel(pendingAdaptation.sourceDialect)} → ${activeDialect?.meta.name ?? 'Canonical sdev'}`
+                        );
+                        setPendingSnapshot(null);
+                      }}
+                    >
+                      <ArrowRightLeft className="w-3 h-3" /> Translate · Преведи
+                    </Button>
+                  )}
                   <Button
                     size="sm"
+                    variant={pendingAdaptation?.changed ? 'outline' : 'default'}
                     className="h-6 text-[10px] flex-1"
                     onClick={() => {
+                      suppressOutgoingRef.current = true;
                       onApplyRemoteCode(
                         pendingSnapshot.snapshot.content,
                         pendingSnapshot.snapshot.authorPeerId,
@@ -343,7 +537,7 @@ export function LiveClassroomPanel({
                       setPendingSnapshot(null);
                     }}
                   >
-                    Accept Code
+                    Accept Raw
                   </Button>
                   <Button
                     size="sm"

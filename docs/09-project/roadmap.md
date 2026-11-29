@@ -4,6 +4,16 @@ Goal: every piece of the project that *can* be written in SDEV is written in
 SDEV. What stays in JavaScript is only the irreducible host boundary — the
 code that browsers, Node and Electron require in order to start SDEV at all.
 
+## Dialects, Community Pages, Site Localization & Theme
+
+- [x] **Modular dialect feature toggles (enable/disable features, extensions & libraries):** `DialectSpec` (`src/lang/dialect/spec.ts`), `.dialect.sdev` format (`sdev-format.ts`), `canonicalize()`, and Dialect Studio now support `disabledFeatures`, `enabledFeatures`, `attachedExtensions`, and `attachedLibraries` deterministically with zero AI.
+- [x] **Dialect adapters (automatic Dialect A → Dialect B translation):** Added `adaptDialectSource` & `detectSourceDialect` (`src/lang/dialect/canonicalize.ts`) plus **Translate · Преведи** buttons and `Auto-adapt` toggles in `PersonalPanel.tsx`, `LiveClassroomPanel.tsx`, and `/dialects`.
+- [x] **Modernize & deepen the Dialects page (`/dialects`):** Upgraded `src/pages/Dialects.tsx` with Paper & Ink explanation cards, deterministic pipeline overview, interactive **Dialect Adapter Playground**, `.sdev` collection import, and the **Features & Bundles** workbench tab.
+- [x] **Overhaul the Extensions (`/extensions`) & Libraries (`/libraries`) pages:** Expanded `src/lang/dialect/extensions.ts` to support functions, precedence `1–9` infix/prefix operators, and deterministic block/syntax constructs (`times`, `repeat`, `unless`, `|>`, `??`, `~`, `clamp`); rebuilt `/extensions` with a live **Compiler Addition & Operator Workbench** and `/libraries` with category filters, package inspector modal, and operator-bundle publishing. (Live Supabase deployment not verified.)
+- [x] **Top-level humanitarian Donations page (`/donate`):** Added `/donate` (`src/pages/Donate.tsx`) in `SiteNav.tsx` dedicated strictly to directing support to vetted charities helping people in need (`0%` to `sdev`), with cause filters and illustrative impact guide.
+- [x] **Full website localization / translation:** Added `SitePreferencesContext.tsx` and `src/lib/site-i18n.ts` supporting `en`, `bg`, `es`, `fr`, and `de` across nav, footer, homepage, `/donate`, and account preferences.
+- [x] **Website Light / Dark theme switch:** Added Light (`Paper`) / Dark (`Ink`) toggle in `SiteNav.tsx` and `Account.tsx` (`localStorage.sdev_site_theme`).
+
 ## Current task — dialect problems
 - [x] Fix Pirate sdev's missing `text` / `len` compiler aliases, preserve text conversions and restore `greet with name` calls; actual installed Studio example runs in signed-in preview (52 dialect checks, 18 diagnostics, 83 native checks and fixed-point pass); live deployment not verified
 - [x] Repair deterministic dialect execution, pure .sdev export, branch braces, translation selection and missing/invalid definition errors

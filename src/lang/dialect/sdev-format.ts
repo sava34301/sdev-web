@@ -23,7 +23,24 @@ const RESERVED_DIALECT_FNS = new Set([
   'dialect_words',
   'dialect_synonyms',
   'dialect_operators',
+  'dialect_features',
+  'dialect_extensions',
+  'dialect_libraries',
 ]);
+
+function cleanUnique(items?: string[]): string[] {
+  return Array.from(new Set((items ?? []).map((s) => s.trim()).filter(Boolean)));
+}
+
+function pushFlatStringListFn(lines: string[], fnName: string, items: string[]): void {
+  if (items.length === 0) return;
+  lines.push('', `to ${fnName}`, '  return [');
+  items.forEach((item, idx) => {
+    const comma = idx < items.length - 1 ? ',' : '';
+    lines.push(`    ${quoteSdev(item)}${comma}`);
+  });
+  lines.push('  ]', 'end');
+}
 
 function quoteSdev(value: string): string {
   return (
@@ -137,6 +154,25 @@ export function serializeDialectToSdev(spec: DialectSpec): string {
     lines.push('  ]');
   }
   lines.push('end');
+
+  // Modular features (only emitted when configured, preserving legacy output)
+  const disabled = cleanUnique(spec.disabledFeatures);
+  const enabled = cleanUnique(spec.enabledFeatures);
+  if (disabled.length > 0 || enabled.length > 0) {
+    const rows: Array<[string, string]> = [
+      ...disabled.map((id): [string, string] => ['disable', id]),
+      ...enabled.map((id): [string, string] => ['enable', id]),
+    ];
+    lines.push('', 'to dialect_features', '  return [');
+    rows.forEach(([mode, id], idx) => {
+      const comma = idx < rows.length - 1 ? ',' : '';
+      lines.push(`    [${quoteSdev(mode)}, ${quoteSdev(id)}]${comma}`);
+    });
+    lines.push('  ]', 'end');
+  }
+
+  pushFlatStringListFn(lines, 'dialect_extensions', cleanUnique(spec.attachedExtensions));
+  pushFlatStringListFn(lines, 'dialect_libraries', cleanUnique(spec.attachedLibraries));
 
   // Custom functions — written directly as sdev v2 functions for the compiler
   const fns = spec.constructs?.functions ?? [];
@@ -324,6 +360,31 @@ export function parseDialectFromSdev(source: string): DialectSpec {
       }
     }
     spec.constructs.operators = ops;
+  }
+
+  if (byName.has('dialect_features')) {
+    const disabled: string[] = [];
+    const enabled: string[] = [];
+    for (const row of extractNestedStringLists(byName.get('dialect_features')!.body)) {
+      const mode = row[0]?.trim().toLowerCase();
+      const ids = row.slice(1).map((s) => s.trim()).filter(Boolean);
+      if (mode === 'disable' || mode === 'disabled') disabled.push(...ids);
+      else if (mode === 'enable' || mode === 'enabled') enabled.push(...ids);
+    }
+    const cleanDisabled = cleanUnique(disabled);
+    const cleanEnabled = cleanUnique(enabled);
+    if (cleanDisabled.length > 0) spec.disabledFeatures = cleanDisabled;
+    if (cleanEnabled.length > 0) spec.enabledFeatures = cleanEnabled;
+  }
+
+  if (byName.has('dialect_extensions')) {
+    const exts = cleanUnique(extractStringList(byName.get('dialect_extensions')!.body));
+    if (exts.length > 0) spec.attachedExtensions = exts;
+  }
+
+  if (byName.has('dialect_libraries')) {
+    const libs = cleanUnique(extractStringList(byName.get('dialect_libraries')!.body));
+    if (libs.length > 0) spec.attachedLibraries = libs;
   }
 
   const customFns: DialectConstructFn[] = [];

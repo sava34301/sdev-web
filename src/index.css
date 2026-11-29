@@ -68,6 +68,11 @@
     --ink: 220 18% 9%;
     --paper: 40 25% 96%;
     --lime: 74 100% 58%;
+    color-scheme: light;
+  }
+
+  .dark {
+    color-scheme: dark;
   }
 
   .dark, .ink {
