@@ -1,0 +1,213 @@
+# =============================================================================
+# SDEV Zero-Host Self-Hosted Interpreter CLI & REPL Entry Point
+# (lang/runtime/interp_cli.sdev) — Gap 8
+#
+# Written in 100% pure SDEV v2. Compiles to Seed VM bytecode or standalone
+# native x86-64 / PE binary so SDEV can directly interpret `.sdev` source files,
+# one-liners, and stateful REPL sessions without any JS or Python host.
+#
+# Usage:
+#   sdev-vm lang/runtime/interp_cli.sdev <program.sdev>
+#   sdev-vm lang/runtime/interp_cli.sdev run <program.sdev>
+#   sdev-vm lang/runtime/interp_cli.sdev eval "set x to 6 * 7\nsay x"
+#   sdev-vm lang/runtime/interp_cli.sdev --trace <program.sdev>
+#   sdev-vm lang/runtime/interp_cli.sdev --max-steps 50000 <program.sdev>
+#   sdev-vm lang/runtime/interp_cli.sdev --repl [session.sdev]
+# =============================================================================
+
+use "lang/runtime/interpreter.sdev"
+
+to cli_unescape_eval with raw_code
+  set s to concat(raw_code, "")
+  if find(s, "\n") >= 0
+    return s
+  end
+  set out to ""
+  set n to length(s)
+  set i to 0
+  set in_str to 0
+  set qch to 0
+  while i < n
+    set c to ord(s, i)
+    if in_str is 0
+      if c is 34 or c is 39
+        set in_str to 1
+        set qch to c
+        set out to concat(out, chr(c))
+        set i to i + 1
+      else
+        if c is 92 and (i + 1) < n and ord(s, i + 1) is 110
+          set out to concat(out, "\n")
+          set i to i + 2
+        else
+          if c is 92 and (i + 1) < n and ord(s, i + 1) is 116
+            set out to concat(out, "\t")
+            set i to i + 2
+          else
+            set out to concat(out, chr(c))
+            set i to i + 1
+          end
+        end
+      end
+    else
+      if c is 92 and (i + 1) < n
+        set out to concat(out, chr(c))
+        set out to concat(out, chr(ord(s, i + 1)))
+        set i to i + 2
+      else
+        if c is qch
+          set in_str to 0
+        end
+        set out to concat(out, chr(c))
+        set i to i + 1
+      end
+    end
+  end
+  return concat(out, "")
+end
+
+to cli_print_usage
+  say "sdev-interp — Zero-Host Self-Hosted SDEV Interpreter (v1 + v2)"
+  say "Usage:"
+  say "  interp_cli.sdev [run] <file.sdev>          Execute an SDEV source file"
+  say "  interp_cli.sdev eval \"<code>\"              Evaluate inline SDEV code"
+  say "  interp_cli.sdev --trace <file.sdev>        Execute with line-by-line trace"
+  say "  interp_cli.sdev --max-steps <N> <file>     Set execution step budget"
+  say "  interp_cli.sdev --repl [turns.sdev]        Run stateful multi-turn REPL"
+  return 0
+end
+
+to cli_run_repl_session with env session_src
+  say "sdev zero-host REPL (Prism v2 + Classic v1)"
+  if length(trim(session_src)) is 0
+    say "Ready. Pass a turn script (`---` separated) or embed `interp_eval_in(env, line)`."
+    return 0
+  end
+  set turns to split(session_src, "\n---\n")
+  set nt to length(turns)
+  set ti to 0
+  while ti < nt
+    set chunk to trim(turns[ti])
+    if length(chunk) > 0
+      set r to interp_eval_in(env, chunk)
+      if length(r[1]) > 0
+        say concat(r[1], "")
+      end
+      if r[0] is 0
+        set _ to write_file("sdev:err", concat(r[2], "\n"))
+      end
+    end
+    set ti to ti + 1
+  end
+  return 0
+end
+
+set raw_args to read_file("sdev:args")
+set argv to split(raw_args, "\n")
+set argc to length(argv)
+
+set mode to "file"
+set target_path to ""
+set eval_code to ""
+set trace_on to 0
+set max_steps to 100000
+set show_help to 0
+
+set idx to 0
+while idx < argc
+  set arg to argv[idx]
+  if length(arg) > 0
+    if concat(arg, "") is "--help" or concat(arg, "") is "-h"
+      set show_help to 1
+    else if concat(arg, "") is "--trace"
+      set trace_on to 1
+    else if concat(arg, "") is "--max-steps"
+      if (idx + 1) < argc
+        set max_steps to ip_parse_int(argv[idx + 1])
+        set idx to idx + 1
+      end
+    else if concat(arg, "") is "--repl"
+      set mode to "repl"
+      if (idx + 1) < argc and length(argv[idx + 1]) > 0
+        set target_path to argv[idx + 1]
+        set idx to idx + 1
+      end
+    else if concat(arg, "") is "eval" or concat(arg, "") is "-e"
+      set mode to "eval"
+      if (idx + 1) < argc
+        set eval_code to argv[idx + 1]
+        set idx to idx + 1
+      end
+    else if concat(arg, "") is "run"
+      set mode to "file"
+      if (idx + 1) < argc
+        set target_path to argv[idx + 1]
+        set idx to idx + 1
+      end
+    else
+      if length(target_path) is 0
+        set target_path to arg
+      end
+    end
+  end
+  set idx to idx + 1
+end
+
+if show_help is 1
+  set _ to cli_print_usage()
+  set _ to write_file("sdev:exit:0", "")
+else if concat(mode, "") is "repl"
+  set repl_env to interp_new_env()
+  set _ to interp_set_max_steps(repl_env, max_steps)
+  set sess_txt to ""
+  if length(target_path) > 0
+    set sess_txt to read_file(target_path)
+  end
+  set _ to cli_run_repl_session(repl_env, sess_txt)
+  set _ to write_file("sdev:exit:0", "")
+else
+  set src_to_run to ""
+  set input_ok to 1
+  if concat(mode, "") is "eval"
+    set src_to_run to cli_unescape_eval(eval_code)
+  else
+    if length(target_path) is 0
+      set _ to cli_print_usage()
+      set _ to write_file("sdev:exit:2", "")
+      set input_ok to 0
+    else
+      set src_to_run to read_file(target_path)
+      if length(src_to_run) is 0
+        set _ to write_file("sdev:err", concat("sdev-interp: cannot read file or file is empty: ", concat(target_path, "\n")))
+        set _ to write_file("sdev:exit:1", "")
+        set input_ok to 0
+      end
+    end
+  end
+
+  if input_ok is 1
+    set env to interp_new_env()
+    set _ to interp_set_max_steps(env, max_steps)
+    if trace_on is 1
+      set env[5] to 1
+    end
+    set res to interp_eval_in(env, src_to_run)
+    if trace_on is 1
+      set tlist to ip_vec_to_list(env[6])
+      set ti to 0
+      while ti < length(tlist)
+        say concat("[trace] ", tlist[ti])
+        set ti to ti + 1
+      end
+    end
+    if length(res[1]) > 0
+      say concat(res[1], "")
+    end
+    if res[0] is 1
+      set _ to write_file("sdev:exit:0", "")
+    else
+      set _ to write_file("sdev:err", concat(res[2], "\n"))
+      set _ to write_file("sdev:exit:1", "")
+    end
+  end
+end

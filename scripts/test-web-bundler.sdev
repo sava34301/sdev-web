@@ -1,0 +1,81 @@
+# =============================================================================
+# Test Suite for Gap 7: Self-Hosted SDEV Web Bundler (`lang/web/bundler.sdev`)
+# Run with: node bin/sdevhost.mjs scripts/test-web-bundler.sdev
+# =============================================================================
+
+use "lang/stdlib/testkit.sdev"
+use "lang/web/bundler.sdev"
+
+# 1. Content hashing determinism & sensitivity
+set h1 to bundler_hash_hex("say \"hello web\"")
+set h2 to bundler_hash_hex("say \"hello web\"")
+set h3 to bundler_hash_hex("say \"hello web!\"")
+set _ to check("hash is 6 hex chars", length(h1) is 6)
+set _ to check("hash is deterministic", str_same(h1, h2))
+set _ to check("hash changes when content changes", str_same(h1, h3) is 0)
+
+# 2. Import scanner: eager `use`, `lazy_import`, and `extern js`
+set app_src to "# App entry\nuse \"./nav.sdev\"\nuse \"./i18n.sdev\"\nextern js \"@codemirror/view\" with EditorView\n# comment use \"./ignored.sdev\"\nset ide_loader to lazy_import(\"./pages/ide.sdev\")\nset donate_loader to lazy_import(\"./pages/donate.sdev\")\n"
+set scanned to bundler_scan_imports(app_src)
+set eager_l to scanned[0]
+set lazy_l to scanned[1]
+set ext_l to scanned[2]
+
+set _ to check("scanner finds 2 eager imports", length(eager_l) is 2)
+set _ to check("scanner eager[0] is ./nav.sdev", str_same(eager_l[0], "./nav.sdev"))
+set _ to check("scanner eager[1] is ./i18n.sdev", str_same(eager_l[1], "./i18n.sdev"))
+set _ to check("scanner ignores commented imports & finds 2 lazy chunks", length(lazy_l) is 2)
+set _ to check("scanner lazy[0] is ./pages/ide.sdev", str_same(lazy_l[0], "./pages/ide.sdev"))
+set _ to check("scanner finds extern js package", length(ext_l) is 1 and str_same(ext_l[0], "@codemirror/view"))
+
+# 3. Topological dependency graph & lazy route separation
+set paths to ["./app.sdev", "./nav.sdev", "./i18n.sdev", "./tokens.sdev", "./pages/ide.sdev", "./pages/donate.sdev"]
+set sources to [app_src, "use \"./tokens.sdev\"\nuse \"./i18n.sdev\"\nto render_nav\n  return \"<nav class='wrap btn-ink'></nav>\"\nend", "to t with k\n  return k\nend", "set PAPER to \"#f7f4ee\"", "extern js \"@mlc-ai/web-llm\" with CreateMLCEngine\nto mount_ide\n  return 1\nend", "to mount_donate\n  return 1\nend"]
+
+set g to bundler_resolve_graph("./app.sdev", paths, sources)
+set _ to check("graph resolves cleanly", g[0] is 1)
+set order to g[1]
+set lazy_chunks to g[2]
+set extern_pkgs to g[3]
+
+set _ to check("initial bundle has 4 modules (excludes lazy ./pages/*)", length(order) is 4)
+set _ to check("leaf ./tokens.sdev precedes ./nav.sdev", str_same(order[0], "./tokens.sdev"))
+set _ to check("entry ./app.sdev is emitted last in topological order", str_same(order[3], "./app.sdev"))
+set _ to check("lazy chunks list excludes eager modules & keeps 2 routes", length(lazy_chunks) is 2)
+set _ to check("initial bundle externs exclude lazy @mlc-ai/web-llm", length(extern_pkgs) is 1 and str_same(extern_pkgs[0], "@codemirror/view"))
+
+# 4. Circular dependency detection
+set cyc_paths to ["./a.sdev", "./b.sdev"]
+set cyc_srcs to ["use \"./b.sdev\"", "use \"./a.sdev\""]
+set cg to bundler_resolve_graph("./a.sdev", cyc_paths, cyc_srcs)
+set _ to check("circular dependency rejected cleanly", cg[0] is 0 and contains(cg[4], "Circular") is 1)
+
+# 5. Missing module detection
+set mg to bundler_resolve_graph("./a.sdev", ["./a.sdev"], ["use \"./missing.sdev\""])
+set _ to check("missing module reported cleanly", mg[0] is 0 and contains(mg[4], "Missing module") is 1)
+
+# 6. Startup budget gate (`bundler_check_budget`)
+set b_ok to bundler_check_budget(order, paths, sources, 4096, ["pages/ide", "web-llm", "hardware"])
+set _ to check("startup budget passes when lazy IDE/LLM excluded", b_ok[0] is 1)
+
+set b_forbid to bundler_check_budget(["./app.sdev", "./pages/ide.sdev"], paths, sources, 4096, ["pages/ide"])
+set _ to check("startup budget catches forbidden heavy module", b_forbid[0] is 0 and contains(b_forbid[2], "Forbidden") is 1)
+
+set b_size to bundler_check_budget(order, paths, sources, 10, [])
+set _ to check("startup budget catches byte-limit overflow", b_size[0] is 0 and contains(b_size[2], "exceeds budget") is 1)
+
+# 7. CSS utility tree-shaker
+set css_rules to [":root { --paper: 40 25% 96%; }", ".dark { --background: 160 6% 6%; }", ".wrap { max-width: 1240px; }", ".btn-ink { background: #111; }", ".unused-giant-carousel { min-height: 999px; }", "@media (min-width: 768px) { .wrap { padding: 2rem; } }"]
+set shaken to bundler_shake_css("<header class=\"wrap\"><a class=\"btn-ink\">Open</a></header>", css_rules)
+set _ to check("CSS shaker preserves :root and .dark", contains(shaken, ":root") is 1 and contains(shaken, ".dark") is 1)
+set _ to check("CSS shaker preserves used .wrap and .btn-ink", contains(shaken, ".wrap") is 1 and contains(shaken, ".btn-ink") is 1)
+set _ to check("CSS shaker strips .unused-giant-carousel", contains(shaken, "unused-giant-carousel") is 0)
+set _ to check("CSS shaker preserves @media rules", contains(shaken, "@media") is 1)
+
+# 8. Importmap, HMR client & HTML App Shell generation
+set imap to bundler_emit_importmap(["@codemirror/view"], ["/vendor/codemirror-view.mjs"])
+set html to bundler_emit_app_shell("sdev Pure Web", "styles." + h1 + ".css", "app." + h1 + ".mjs", imap, 1, 5173)
+set _ to check("HTML shell contains cache-busted stylesheet & module entry", contains(html, "styles." + h1 + ".css") is 1 and contains(html, "app." + h1 + ".mjs") is 1)
+set _ to check("HTML shell embeds importmap and HMR WebSocket client", contains(html, "\"@codemirror/view\"") is 1 and contains(html, "__sdev_hmr") is 1)
+
+set _ to tk_report("self-hosted web bundler")

@@ -226,6 +226,46 @@ else
   set total_failed to total_failed + 1
 end
 
+# 23. Pure-SDEV Static Type Checker & Eraser Suite (32 cases)
+set ok to run_suite("Pure-SDEV Static Type Checker & Eraser (32 cases)", "node bin/sdevhost.mjs scripts/test-typecheck.sdev")
+if ok is 1
+  set total_passed to total_passed + 1
+else
+  set total_failed to total_failed + 1
+end
+
+# 24. Zero-Host Self-Hosted Interpreter & REPL Suite (30 cases)
+set ok to run_suite("Zero-Host Self-Hosted Interpreter & REPL (30 cases)", "node bin/sdevhost.mjs scripts/test-self-interpreter.sdev")
+if ok is 1
+  set total_passed to total_passed + 1
+else
+  set total_failed to total_failed + 1
+end
+
+# 25. AST-Based SDEV -> ES Module JS Compiler Suite (36 cases)
+set ok to run_suite("AST SDEV -> ES Module JS Compiler (36 cases)", "node bin/sdevhost.mjs scripts/test-js-codegen.sdev")
+if ok is 1
+  set total_passed to total_passed + 1
+else
+  set total_failed to total_failed + 1
+end
+
+# 26. Pure-SDEV Reactive Web, Router, WASM UI & i18n Suite (42 cases)
+set ok to run_suite("Pure-SDEV Reactive Web, Router, WASM UI & i18n (42 cases)", "node bin/sdevhost.mjs scripts/test-web-reactive.sdev")
+if ok is 1
+  set total_passed to total_passed + 1
+else
+  set total_failed to total_failed + 1
+end
+
+# 27. Pure-SDEV Web Module Bundler Suite (26 cases)
+set ok to run_suite("Pure-SDEV Web Module Bundler (26 cases)", "node bin/sdevhost.mjs scripts/test-web-bundler.sdev")
+if ok is 1
+  set total_passed to total_passed + 1
+else
+  set total_failed to total_failed + 1
+end
+
 say "\n================================================================"
 if total_failed is 0
   say concat("  All ", concat(str(total_passed), " SDEV Self-Hosted Test Suites Passed Successfully!"))

@@ -87,7 +87,8 @@ Every guide lives here once under a categorized, structured path and is served d
 | Document | Description |
 | --- | --- |
 | [complete-project-history.md](09-project/complete-project-history.md) | **Complete Project History** — full chronological record from December 2025 through November 2026 (Edition v7). |
-| [roadmap.md](09-project/roadmap.md) | **Roadmap** — pure-SDEV milestones (A–J), feature/IDE tracking, and self-hosting status. |
+| [roadmap.md](09-project/roadmap.md) | **Roadmap** — pure-SDEV milestones (A–J), modular dialects, site localization, and self-hosting status. |
+| [sdev-web-self-hosting-plan.md](09-project/sdev-web-self-hosting-plan.md) | **SDEV Web Self-Hosting & TypeScript-Parity Plan** — missing capabilities and 6-phase migration to replace React/TypeScript with pure SDEV. |
 | [launch/README.md](09-project/launch/README.md) | **Launch Playbook** — archived July 12, 2026 launch campaign materials. |
 
 ---

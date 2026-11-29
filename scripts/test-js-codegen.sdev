@@ -1,0 +1,231 @@
+# =============================================================================
+# Test Suite: AST-Based SDEV -> ES Module JS Compiler & extern js FFI
+# (scripts/test-js-codegen.sdev)
+# Run with: node bin/sdevhost.mjs scripts/test-js-codegen.sdev
+# =============================================================================
+
+use "lang/stdlib/testkit.sdev"
+use "lang/web/js_codegen.sdev"
+
+to compile_ok_code with src
+  set res to js_compile_module(src, 0)
+  if res[0] is 0
+    return concat("COMPILE_ERR:", jc_str(res[2][0]))
+  end
+  return jc_str(res[1])
+end
+
+# Runs compiled JS script via a scratch file in Node.js and returns trimmed stdout
+to run_node_script with js_code tmp_path
+  set _ to write_file(tmp_path, js_code)
+  set raw to shell(concat("node ", tmp_path))
+  set _ to write_file(concat("sdev:rm:", tmp_path), "")
+  set nl to find(raw, "\n")
+  if nl < 0
+    return ""
+  end
+  set exit_s to substr(raw, 0, nl)
+  set out_s to substr(raw, nl + 1, length(raw) - (nl + 1))
+  if str_eq(exit_s, "0") is 0
+    return concat("EXIT_", concat(exit_s, concat(":", trim(out_s))))
+  end
+  return trim(out_s)
+end
+
+say "=== Testing AST-Based SDEV -> ES Module JS Compiler (js_codegen.sdev) ==="
+
+# -----------------------------------------------------------------------------
+# 1. Safe Lexical Analysis (Strings & Comments)
+# -----------------------------------------------------------------------------
+
+set s1 to "set msg to \"this is a test and or not yep nope void nothing equals differs\"\nsay msg"
+set js1 to compile_ok_code(s1)
+set _ to check("1. string literal operators/keywords stay 100% intact", contains(js1, "\"this is a test and or not yep nope void nothing equals differs\""))
+
+set s2 to "set q to 'single \"quoted\" is yep and nope'\nsay q"
+set js2 to compile_ok_code(s2)
+set _ to check("2. single-quoted string escapes inner double-quotes without mangling words", contains(js2, "single \\\"quoted\\\" is yep and nope"))
+
+set s3 to "# header comment\nset url to \"https://sdev.dev/docs#intro // not a comment\" // trailing comment\n/* multi-line\n comment */\nsay url"
+set js3 to compile_ok_code(s3)
+set _ to check("3. # // /* */ comments stripped while URLs inside strings stay intact", contains(js3, "\"https://sdev.dev/docs#intro // not a comment\"") and contains(js3, "header comment") is 0 and contains(js3, "trailing comment") is 0)
+
+set s4 to "set esc to \"line1\\nline2\\tend\""
+set js4 to compile_ok_code(s4)
+set _ to check("4. escape sequences (\\n, \\t) preserved in JS string token", contains(js4, "\"line1\\nline2\\tend\""))
+
+# -----------------------------------------------------------------------------
+# 2. Scope-Aware `let` vs Reassignment & LValue Targets
+# -----------------------------------------------------------------------------
+
+set s5 to "set x to 0\nwhile x < 5\n  set x to x + 1\n  set inner to x * 2\nend"
+set js5 to compile_ok_code(s5)
+set _ to check("5. outer variable uses let once and reassigns inside while loop without shadowing", contains(js5, "let x = 0;") and contains(js5, "  x = x + 1;") and contains(js5, "let x = x + 1") is 0 and contains(js5, "  let inner = x * 2;"))
+
+set s6 to "to alpha\n  set local_k to 1\n  return local_k\nend\nto beta\n  set local_k to 2\n  return local_k\nend"
+set js6 to compile_ok_code(s6)
+set parts6 to split(js6, "let local_k = ")
+set _ to check("6. sibling functions independently declare their own let locals", length(parts6) is 3)
+
+set s7 to "to step_val with n\n  set n to n + 10\n  return n\nend"
+set js7 to compile_ok_code(s7)
+set _ to check("7. function parameter reassignment emits n = n + 10 (no duplicate let n)", contains(js7, "  n = n + 10;") and contains(js7, "let n") is 0)
+
+set s8 to "set xs to [1, 2, 3]\nset xs[1] to 99\nset cfg to { ok: nope }\nset cfg.ok to yep"
+set js8 to compile_ok_code(s8)
+set _ to check("8. indexed and member assignments emit xs[1] = 99 and cfg.ok = true", contains(js8, "xs[1] = 99;") and contains(js8, "cfg.ok = true;"))
+
+set s9 to "forge total be 10\ncycle total < 20 ::\n  total be total + 5\n;;"
+set js9 to compile_ok_code(s9)
+set _ to check("9. Classic v1 forge + cycle reassignment emits let once then mutation", contains(js9, "let total = 10;") and contains(js9, "  total = total + 5;"))
+
+# -----------------------------------------------------------------------------
+# 3. Expression AST: Precedence, Pipes `|>`, Lambdas, Multi-line Literals
+# -----------------------------------------------------------------------------
+
+set s10 to "set r1 to (2 + 3) * 4\nset r2 to 10 - (3 - 1)\nset r3 to not a is b"
+set js10 to compile_ok_code(s10)
+set _ to check("10. AST precedence preserves parens and wraps !(a === b)", contains(js10, "(2 + 3) * 4") and contains(js10, "10 - (3 - 1)") and contains(js10, "!(a === b)"))
+
+set s11 to "set p1 to x |> double\nset p2 to x |> add(10, 20)\nset p3 to 5\n  |> add(3)\n  |> scale(2)"
+set js11 to compile_ok_code(s11)
+set _ to check("11. pipe operator |> lowers bare, multi-arg, and multi-line chained pipes", contains(js11, "double(x)") and contains(js11, "add(x, 10, 20)") and contains(js11, "scale(add(5, 3), 2)"))
+
+set s12 to "set f1 to x -> x * 2\nset f2 to (a, b) -> a + b\nset f3 to () -> 42\nset f4 to id -> { id: id, active: yep }"
+set js12 to compile_ok_code(s12)
+set _ to check("12. arrow lambdas support 1-arg, multi-arg, 0-arg, and parenthesized object returns", contains(js12, "(x) => x * 2") and contains(js12, "(a, b) => a + b") and contains(js12, "() => 42") and contains(js12, "(id) => ({ id: id, active: true })"))
+
+set s13 to "set fn_blk to make with a b\n  set sum to a + b\n  return sum * 2\nend"
+set js13 to compile_ok_code(s13)
+set _ to check("13. SDEV v2 make-with-end block closure emits arrow block function", contains(js13, "(a, b) => {") and contains(js13, "return sum * 2;"))
+
+set s14 to "set grid to [\n  10,\n  20,\n  30,\n]\nset meta to {\n  title: \"SDEV\",\n  \"x-ver\": 2,\n  grid,\n}"
+set js14 to compile_ok_code(s14)
+set _ to check("14. multi-line arrays and multi-line tomes with trailing commas & shorthand parse cleanly", contains(js14, "[10, 20, 30]") and contains(js14, "{ title: \"SDEV\", \"x-ver\": 2, grid: grid }"))
+
+# -----------------------------------------------------------------------------
+# 4. Control Flow, Async/Await, Attempt/Rescue/Throw (v2 & v1)
+# -----------------------------------------------------------------------------
+
+set s15 to "if score >= 90\n  say \"A\"\nelse if score >= 80\n  say \"B\"\nelse\n  say \"C\"\nend"
+set js15 to compile_ok_code(s15)
+set _ to check("15. if / else if / else / end compiles to structured JS branches", contains(js15, "if (score >= 90) {") and contains(js15, "} else if (score >= 80) {") and contains(js15, "} else {"))
+
+set s16 to "ponder n > 0 ::\n  speak(\"pos\")\notherwise ponder n < 0 ::\n  speak(\"neg\")\notherwise ::\n  speak(\"zero\")\n;;"
+set js16 to compile_ok_code(s16)
+set _ to check("16. Classic v1 ponder / otherwise ponder / otherwise compiles cleanly", contains(js16, "if (n > 0) {") and contains(js16, "} else if (n < 0) {") and contains(js16, "console.log(\"zero\");"))
+
+set s17 to "for each item in items\n  if item is 0\n    continue\n  end\n  if item < 0\n    break\n  end\nend"
+set js17 to compile_ok_code(s17)
+set _ to check("17. for-each loop with continue and break compiles to for-of", contains(js17, "for (let item of items) {") and contains(js17, "continue;") and contains(js17, "break;"))
+
+set s18 to "export async to load_json with url\n  set res to await fetch(url)\n  return await res.json()\nend"
+set js18 to compile_ok_code(s18)
+set _ to check("18. export async function and await expressions compile cleanly", contains(js18, "export async function load_json(url) {") and contains(js18, "let res = await fetch(url);") and contains(js18, "return await res.json();"))
+
+set s19 to "attempt\n  throw \"bad state\"\nrescue err\n  say err.message\nend"
+set js19 to compile_ok_code(s19)
+set _ to check("19. attempt / rescue / throw compiles to try / catch / throw new Error", contains(js19, "try {") and contains(js19, "throw new Error(\"bad state\");") and contains(js19, "} catch (err) {"))
+
+# -----------------------------------------------------------------------------
+# 5. Classes (`kind` / `essence`), `init` -> `constructor`, `self` -> `this`
+# -----------------------------------------------------------------------------
+
+set s20 to "export kind Counter\n  to init with start\n    set self.count to start\n  end\n  to add with self step\n    set self.count to self.count + step\n    return self.count\n  end\nend"
+set js20 to compile_ok_code(s20)
+set _ to check("20. kind compiles to ES class with constructor, stripped leading self param, and this", contains(js20, "export class Counter {") and contains(js20, "constructor(start) {") and contains(js20, "this.count = start;") and contains(js20, "add(step) {") and contains(js20, "this.count = this.count + step;"))
+
+set s21 to "kind Admin extends User\n  to init with name role\n    super.init(name)\n    set self.role to role\n  end\nend"
+set js21 to compile_ok_code(s21)
+set _ to check("21. kind extends Parent maps super.init(...) inside init to super(...)", contains(js21, "class Admin extends User {") and contains(js21, "super(name);") and contains(js21, "this.role = role;"))
+
+# -----------------------------------------------------------------------------
+# 6. ES Module Imports, `extern js` FFI (Gap 6), and `lazy_import`
+# -----------------------------------------------------------------------------
+
+set s22 to "use \"./utils.sdev\"\nuse add, sub from \"./math.sdev\""
+set js22 to compile_ok_code(s22)
+set _ to check("22. use namespace and named imports rewrite .sdev to .mjs", contains(js22, "import * as utils from \"./utils.mjs\";") and contains(js22, "import { add, sub } from \"./math.mjs\";"))
+
+set s23 to "extern js \"@codemirror/view\" with EditorView, keymap"
+set js23 to compile_ok_code(s23)
+set _ to check("23. extern js named FFI emits ES named import", str_eq(js23, "import { EditorView, keymap } from \"@codemirror/view\";"))
+
+set s24 to "extern js default \"three\" as THREE"
+set js24 to compile_ok_code(s24)
+set _ to check("24. extern js default FFI emits ES default import", str_eq(js24, "import THREE from \"three\";"))
+
+set s25 to "extern js namespace \"node:path\" as path\nextern js \"./theme.css\""
+set js25 to compile_ok_code(s25)
+set _ to check("25. extern js namespace and side-effect imports emit valid ES imports", contains(js25, "import * as path from \"node:path\";") and contains(js25, "import \"./theme.css\";"))
+
+set s26 to "set DonateChunk to lazy_import(\"./pages/Donate.sdev\")"
+set js26 to compile_ok_code(s26)
+set _ to check("26. lazy_import emits code-splitting arrow () => import(\"./pages/Donate.mjs\")", contains(js26, "let DonateChunk = () => import(\"./pages/Donate.mjs\");"))
+
+# -----------------------------------------------------------------------------
+# 7. On-Demand `$sdev_rt` Prelude, Source Maps & Error Diagnostics
+# -----------------------------------------------------------------------------
+
+set s27 to "export to square with x\n  return x * x\nend"
+set js27 to compile_ok_code(s27)
+set _ to check("27. $sdev_rt prelude is omitted when no runtime helpers are referenced", contains(js27, "$sdev_rt") is 0)
+
+set s28 to "set r to range(4)\nset n to length(r)\nset ok to contains(r, 2) and has({ a: 1 }, \"a\")"
+set js28 to compile_ok_code(s28)
+set _ to check("28. $sdev_rt prelude emits only referenced helpers (range, len, contains, has)", contains(js28, "const $sdev_rt = {") and contains(js28, "range:") and contains(js28, "len:") and contains(js28, "contains:") and contains(js28, "has:") and contains(js28, "substr:") is 0)
+
+set sm_res to js_compile_module("set a to 10\nset b to a + 5\nsay b", { sourcemap: 1 })
+set sm_js to jc_str(sm_res[1])
+set _ to check("29. sourcemap option emits /*@L<line>*/ annotations per statement", sm_res[0] is 1 and contains(sm_js, "/*@L1*/ let a = 10;") and contains(sm_js, "/*@L2*/ let b = a + 5;") and contains(sm_js, "/*@L3*/ console.log(b);"))
+
+set bad_res to js_compile_module("if x is 1\n  say \"unclosed", 0)
+set _ to check("30. malformed source returns ok_flag=0 and structured line diagnostics", bad_res[0] is 0 and length(bad_res[2]) > 0)
+
+# -----------------------------------------------------------------------------
+# 8. End-to-End Node.js Execution Parity Checks
+# -----------------------------------------------------------------------------
+
+set e2e1_sdev to "set acc to 0\nset i to 1\nwhile i <= 5\n  set acc to acc + i\n  set i to i + 1\nend\nset label to \"sum is \" + str(acc) + \" and not broken\"\nsay label"
+set e2e1_out to run_node_script(js_compile_script(e2e1_sdev), ".tmp_jc_e2e1.cjs")
+set _ to check("31. [Node E2E] while loop mutation + string literal 'is'/'and'/'not' preservation", str_eq(e2e1_out, "sum is 15 and not broken"))
+
+set e2e2_sdev to "to add_n with x n\n  return x + n\nend\nset bump to v -> v * 3\nset val to 4 |> bump |> add_n(8)\nset words to \"  hello world  \" |> trim |> upper |> split(\" \")\nset cfg to {\n  tag: join(words, \"-\"),\n  cnt: length(range(1, 5)),\n  ok: contains(words, \"HELLO\") and has({ k: 1 }, \"k\"),\n  parsed: int(\"42px\"),\n}\nsay cfg.tag + \":\" + str(val) + \":\" + str(cfg.cnt) + \":\" + str(cfg.ok) + \":\" + str(cfg.parsed)"
+set e2e2_out to run_node_script(js_compile_script(e2e2_sdev), ".tmp_jc_e2e2.cjs")
+set _ to check("32. [Node E2E] closures, pipes |>, multi-line objects, and $sdev_rt builtins", str_eq(e2e2_out, "HELLO-WORLD:20:4:true:42"))
+
+set e2e3_sdev to "kind Shape\n  to init with name\n    set self.name to name\n  end\nend\nkind Box extends Shape\n  to init with name w h\n    super.init(name)\n    set self.w to w\n    set self.h to h\n  end\n  to area with self\n    return self.w * self.h\n  end\nend\nset b to new Box(\"crate\", 6, 7)\nsay b.name + \"=\" + str(b.area())"
+set e2e3_out to run_node_script(js_compile_script(e2e3_sdev), ".tmp_jc_e2e3.cjs")
+set _ to check("33. [Node E2E] kind classes, extends, super.init, self -> this, method calls", str_eq(e2e3_out, "crate=42"))
+
+set e2e4_sdev to "async to compute_async with x\n  return x + 100\nend\nattempt\n  set v to await compute_async(23)\n  say \"val=\" + str(v)\n  throw \"expected_boom\"\nrescue err\n  say \"caught=\" + err.message\nend"
+set e2e4_out to run_node_script(js_compile_script(e2e4_sdev), ".tmp_jc_e2e4.cjs")
+set _ to check("34. [Node E2E] async/await + attempt/rescue/throw execution", str_eq(e2e4_out, "val=123\ncaught=expected_boom"))
+
+set e2e5_sdev to "conjure fib(n) ::\n  ponder n <= 1 ::\n    yield n\n  ;;\n  forge a be 0\n  forge b be 1\n  forge idx be 2\n  cycle idx <= n ::\n    forge nxt be a + b\n    a be b\n    b be nxt\n    idx be idx + 1\n  ;;\n  yield b\n;;\nspeak(str(fib(10)))"
+set e2e5_out to run_node_script(js_compile_script(e2e5_sdev), ".tmp_jc_e2e5.cjs")
+set _ to check("35. [Node E2E] Classic v1 conjure/ponder/forge/cycle/yield/speak fib(10)=55", str_eq(e2e5_out, "55"))
+
+# Multi-module ESM + extern js + lazy_import live execution in Node.js!
+set mod_math_sdev to "export to triple with x\n  return x * 3\nend\nexport set MAGIC to 7"
+set mod_lazy_sdev to "export to bonus\n  return 100\nend"
+set mod_main_sdev to "extern js \"node:path\" with basename\nuse triple, MAGIC from \"./.tmp_jc_math.sdev\"\nset load_lazy to lazy_import(\"./.tmp_jc_lazy.sdev\")\nasync to run\n  set chunk to await load_lazy()\n  set total to triple(MAGIC) + chunk.bonus()\n  say basename(\"/a/b/widget.sdev\") + \":\" + str(total)\nend\nrun()"
+
+set m1_res to js_compile_module(mod_math_sdev, 0)
+set m2_res to js_compile_module(mod_lazy_sdev, 0)
+set m3_res to js_compile_module(mod_main_sdev, 0)
+set _ to write_file(".tmp_jc_math.mjs", jc_str(m1_res[1]))
+set _ to write_file(".tmp_jc_lazy.mjs", jc_str(m2_res[1]))
+set _ to write_file(".tmp_jc_main.mjs", jc_str(m3_res[1]))
+set esm_raw to shell("node .tmp_jc_main.mjs")
+set _ to write_file("sdev:rm:.tmp_jc_math.mjs", "")
+set _ to write_file("sdev:rm:.tmp_jc_lazy.mjs", "")
+set _ to write_file("sdev:rm:.tmp_jc_main.mjs", "")
+set esm_nl to find(esm_raw, "\n")
+set esm_out to ""
+if esm_nl >= 0
+  set esm_out to trim(substr(esm_raw, esm_nl + 1, length(esm_raw) - (esm_nl + 1)))
+end
+set _ to check("36. [Node E2E ESM] multi-file export + use + extern js (node:path) + lazy_import()", str_eq(esm_out, "widget.sdev:121"))
+
+set _ to tk_report("js_codegen AST compiler")

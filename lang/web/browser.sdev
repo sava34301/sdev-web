@@ -1,0 +1,333 @@
+# =============================================================================
+# SDEV Self-Hosted Web Toolkit: Browser Web-API Stdlib & WASM UI Host Protocol
+# (lang/web/browser.sdev) — Gap 4 & Gap 6
+# Authored in 100% pure SDEV v2 — compiled by the self-hosted SDEV compiler.
+# =============================================================================
+
+use "lang/stdlib/v2/text.sdev"
+
+# ── WASM UI Syscall Opcodes (Gap 4) ──────────────────────────────────────────
+set DOM_CREATE to 1
+set DOM_SET_TEXT to 2
+set DOM_SET_ATTR to 3
+set DOM_PATCH_KEYED to 4
+set DOM_LISTEN to 5
+set CANVAS_CMD to 6
+
+to _br_esc_attr with s
+  set out to replace(concat(s, ""), "&", "&amp;")
+  set out to replace(out, "\"", "&quot;")
+  set out to replace(out, "<", "&lt;")
+  set out to replace(out, ">", "&gt;")
+  return concat(out, "")
+end
+
+to wasm_ui_json_escape with raw_s
+  set s to concat(raw_s, "")
+  set s to replace(s, "\\", "\\\\")
+  set s to replace(s, "\"", "\\\"")
+  set s to replace(s, "\n", "\\n")
+  set s to replace(s, chr(13), "\\r")
+  set s to replace(s, "\t", "\\t")
+  return concat(s, "")
+end
+
+# ── 1. Network & Streaming Bindings (Gap 6) ──────────────────────────────────
+
+to _web_signal_push_js with sig_name val_expr
+  set sn to wasm_ui_json_escape(sig_name)
+  set out to "(window.$sdev&&window.$sdev.set('" + sn + "'," + val_expr + "))"
+  return concat(out, "")
+end
+
+to web_fetch_json with url target_signal
+  set u to wasm_ui_json_escape(url)
+  set push to _web_signal_push_js(target_signal, "d")
+  set js to "fetch(\"" + u + "\",{headers:{Accept:\"application/json\"}}).then(r=>{if(!r.ok)throw new Error(r.status);return r.json();}).then(d=>{" + push + ";return d;})"
+  return concat(js, "")
+end
+
+to web_post_json with url body_json target_signal
+  set u to wasm_ui_json_escape(url)
+  set push to _web_signal_push_js(target_signal, "d")
+  set js to "fetch(\"" + u + "\",{method:\"POST\",headers:{\"Content-Type\":\"application/json\",Accept:\"application/json\"},body:typeof (" + body_json + ")===\"string\"?(" + body_json + "):JSON.stringify(" + body_json + ")}).then(r=>r.json()).then(d=>{" + push + ";return d;})"
+  return concat(js, "")
+end
+
+to web_sse_open with url event_name target_signal
+  set u to wasm_ui_json_escape(url)
+  set ev to wasm_ui_json_escape(event_name)
+  if length(ev) is 0
+    set ev to "message"
+  end
+  set push to _web_signal_push_js(target_signal, "p")
+  set js to "(function(){const es=new EventSource(\"" + u + "\");es.addEventListener(\"" + ev + "\",e=>{let p=e.data;try{p=JSON.parse(e.data);}catch(_){}" + push + ";});return es;})()"
+  return concat(js, "")
+end
+
+to web_ws_connect with channel_id url incoming_signal
+  set cid to wasm_ui_json_escape(channel_id)
+  set u to wasm_ui_json_escape(url)
+  set push to _web_signal_push_js(incoming_signal, "m")
+  set js to "(function(){const ws=new WebSocket(\"" + u + "\");ws.addEventListener(\"message\",e=>{let m=e.data;try{m=JSON.parse(e.data);}catch(_){}" + push + ";});(window.$sdevWs=window.$sdevWs||{})[\"" + cid + "\"]=ws;return ws;})()"
+  return concat(js, "")
+end
+
+# ── 2. Storage & Cross-Tab Sync ──────────────────────────────────────────────
+
+to _web_storage_obj with kind
+  set k to lower(trim(kind))
+  if str_eq(k, "session") or str_eq(k, "sessionstorage")
+    return concat("sessionStorage", "")
+  end
+  return concat("localStorage", "")
+end
+
+to web_storage_get with kind key fallback
+  set store_obj to _web_storage_obj(kind)
+  set k to wasm_ui_json_escape(key)
+  set fb to wasm_ui_json_escape(fallback)
+  set js to "(function(){try{const v=" + store_obj + ".getItem(\"" + k + "\");return v===null?\"" + fb + "\":v;}catch(_){return \"" + fb + "\";}})()"
+  return concat(js, "")
+end
+
+to web_storage_set with kind key val_expr
+  set store_obj to _web_storage_obj(kind)
+  set k to wasm_ui_json_escape(key)
+  set js to "(function(){try{" + store_obj + ".setItem(\"" + k + "\",String(" + val_expr + "));return true;}catch(_){return false;}})()"
+  return concat(js, "")
+end
+
+to web_idb_store with db_name store_name
+  set db to wasm_ui_json_escape(db_name)
+  set st to wasm_ui_json_escape(store_name)
+  set j1 to "(function(){const ST=\"" + st + "\";function open(){return new Promise((res,rej)=>{const r=indexedDB.open(\"" + db + "\",1);r.onupgradeneeded=()=>r.result.createObjectStore(ST);r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);});}"
+  set j2 to "return{get:k=>open().then(d=>new Promise((res,rej)=>{const q=d.transaction(ST,\"readonly\").objectStore(ST).get(k);q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error);})),put:(k,v)=>open().then(d=>new Promise((res,rej)=>{const q=d.transaction(ST,\"readwrite\").objectStore(ST).put(v,k);q.onsuccess=()=>res(v);q.onerror=()=>rej(q.error);})),del:k=>open().then(d=>new Promise((res,rej)=>{const q=d.transaction(ST,\"readwrite\").objectStore(ST).delete(k);q.onsuccess=()=>res(true);q.onerror=()=>rej(q.error);}))};})()"
+  set res to j1 + j2
+  return concat(res, "")
+end
+
+to web_broadcast_channel with channel_name target_signal
+  set ch to wasm_ui_json_escape(channel_name)
+  set push to _web_signal_push_js(target_signal, "e.data")
+  set js to "(function(){if(typeof BroadcastChannel===\"undefined\")return null;const bc=new BroadcastChannel(\"" + ch + "\");bc.onmessage=e=>{" + push + ";};return bc;})()"
+  return concat(js, "")
+end
+
+# ── 3. Files, Observers & Keyboard Input ─────────────────────────────────────
+
+to web_download_blob with filename content_expr mime_type
+  set fn to wasm_ui_json_escape(filename)
+  set mt to wasm_ui_json_escape(mime_type)
+  if length(mt) is 0
+    set mt to "text/plain;charset=utf-8"
+  end
+  set js to "(function(){const b=new Blob([" + content_expr + "],{type:\"" + mt + "\"});const u=URL.createObjectURL(b);const a=document.createElement(\"a\");a.href=u;a.download=\"" + fn + "\";a.click();URL.revokeObjectURL(u);})()"
+  return concat(js, "")
+end
+
+to web_file_picker with accept_ext target_signal
+  set acc to wasm_ui_json_escape(accept_ext)
+  set push to _web_signal_push_js(target_signal, "{name:f.name,text:t}")
+  set js to "(function(){const i=document.createElement(\"input\");i.type=\"file\";i.accept=\"" + acc + "\";i.onchange=async()=>{const f=i.files&&i.files[0];if(!f)return;const t=await f.text();" + push + ";};i.click();})()"
+  return concat(js, "")
+end
+
+to web_on_shortcut with combo action_js
+  set parts to split(combo, "+")
+  set n to length(parts)
+  set need_ctrl to 0
+  set need_shift to 0
+  set need_alt to 0
+  set key_target to ""
+  set i to 0
+  while i < n
+    set tok to lower(trim(parts[i]))
+    if str_eq(tok, "ctrl") or str_eq(tok, "cmd") or str_eq(tok, "mod") or str_eq(tok, "meta")
+      set need_ctrl to 1
+    else
+      if str_eq(tok, "shift")
+        set need_shift to 1
+      else
+        if str_eq(tok, "alt") or str_eq(tok, "option")
+          set need_alt to 1
+        else
+          set key_target to trim(parts[i])
+        end
+      end
+    end
+    set i to i + 1
+  end
+  set cond to "e.key.toLowerCase()===\"" + wasm_ui_json_escape(lower(key_target)) + "\""
+  if need_ctrl is 1
+    set cond to "(e.ctrlKey||e.metaKey)&&" + cond
+  end
+  if need_shift is 1
+    set cond to "e.shiftKey&&" + cond
+  end
+  if need_alt is 1
+    set cond to "e.altKey&&" + cond
+  end
+  set js to "window.addEventListener(\"keydown\",e=>{if(" + cond + "){e.preventDefault();" + action_js + "}});"
+  return concat(js, "")
+end
+
+to web_prefers_reduced_motion
+  return concat("(typeof window!==\"undefined\"&&!!window.matchMedia&&window.matchMedia(\"(prefers-reduced-motion: reduce)\").matches)", "")
+end
+
+to web_intersection_reveal with selector visible_class threshold_str
+  set sel to wasm_ui_json_escape(selector)
+  set cls to wasm_ui_json_escape(visible_class)
+  set th to trim(threshold_str)
+  if length(th) is 0
+    set th to "0.14"
+  end
+  set js to "(function(){const els=document.querySelectorAll(\"" + sel + "\");if(!(\"IntersectionObserver\" in window)||" + web_prefers_reduced_motion() + "){els.forEach(el=>el.classList.add(\"" + cls + "\"));return;}const io=new IntersectionObserver(es=>{es.forEach(e=>{if(e.isIntersecting){e.target.classList.add(\"" + cls + "\");io.unobserve(e.target);}});},{threshold:" + th + "});els.forEach(el=>io.observe(el));})()"
+  return concat(js, "")
+end
+
+to web_raf_loop with loop_id step_js
+  set lid to wasm_ui_json_escape(loop_id)
+  set js to "(function(){let id=0,active=true;function frame(t){if(!active)return;if(!document.hidden){" + step_js + "}id=requestAnimationFrame(frame);}id=requestAnimationFrame(frame);(window.$sdevLoops=window.$sdevLoops||{})[\"" + lid + "\"]=()=>{active=false;cancelAnimationFrame(id);};})()"
+  return concat(js, "")
+end
+
+# ── 4. Hardware, Canvas, WebGPU & Off-Main-Thread WASM Worker ────────────────
+
+to web_canvas_2d with canvas_id width height
+  set html to "<canvas id=\"" + _br_esc_attr(canvas_id) + "\" width=\"" + str(width) + "\" height=\"" + str(height) + "\"></canvas>"
+  return chr(1) + html + chr(2)
+end
+
+to web_gpu_probe with target_signal
+  set push to _web_signal_push_js(target_signal, "info")
+  set js to "(async function(){let webgpu=false;if(typeof navigator!==\"undefined\"&&\"gpu\" in navigator){try{webgpu=!!(await navigator.gpu.requestAdapter());}catch(_){}}const c=typeof document!==\"undefined\"?document.createElement(\"canvas\"):null;const info={webgpu,webgl2:!!(c&&c.getContext(\"webgl2\"))};" + push + ";return info;})()"
+  return concat(js, "")
+end
+
+to web_serial_open with baud_rate rx_signal
+  set push to _web_signal_push_js(rx_signal, "chunk")
+  set js to "(async function(){if(!(\"serial\" in navigator))throw new Error(\"WebSerial unavailable\");const port=await navigator.serial.requestPort();await port.open({baudRate:" + str(baud_rate) + "});const dec=new TextDecoder();const reader=port.readable.getReader();(async()=>{while(true){const{value,done}=await reader.read();if(done)break;const chunk=dec.decode(value);" + push + ";}})();return port;})()"
+  return concat(js, "")
+end
+
+to web_usb_open with vendor_id rx_signal
+  set push to _web_signal_push_js(rx_signal, "dev.productName||\"usb\"")
+  set js to "(async function(){if(!(\"usb\" in navigator))throw new Error(\"WebUSB unavailable\");const dev=await navigator.usb.requestDevice({filters:[{vendorId:" + str(vendor_id) + "}]});await dev.open();if(dev.configuration===null)await dev.selectConfiguration(1);await dev.claimInterface(0);" + push + ";return dev;})()"
+  return concat(js, "")
+end
+
+to web_worker_spawn with worker_id wasm_url rpc_signal
+  set wid to wasm_ui_json_escape(worker_id)
+  set wu to wasm_ui_json_escape(wasm_url)
+  set push to _web_signal_push_js(rpc_signal, "e.data")
+  set wk_src to "let mp=null;self.onmessage=async e=>{const{id,bytecode,stringPool}=e.data;try{if(!mp)mp=WebAssembly.compileStreaming(fetch(\"" + wu + "\"));const mod=await mp,out=[],uiOps=[],dec=new TextDecoder();let mem;const inst=await WebAssembly.instantiate(mod,{env:{host_say_i32:n=>out.push(String(n)),host_say_f64:x=>out.push(String(x)),host_say_str:(p,l)=>out.push(dec.decode(new Uint8Array(mem.buffer,p,l))),host_fmath:()=>0,host_read_file:()=>0,host_write_file:(pp,pl,dp,dl)=>{const k=dec.decode(new Uint8Array(mem.buffer,pp,pl)),v=dec.decode(new Uint8Array(mem.buffer,dp,dl));if(k===\"sdev:ui:flush\")uiOps.push(v);return 0;},host_http_get:()=>0}});mem=inst.exports.memory;const u8=new Uint8Array(mem.buffer);u8.set(stringPool,0);u8.set(bytecode,inst.exports.code_base());inst.exports.set_prog_len(bytecode.length);inst.exports.run();self.postMessage({id,ok:true,output:out.join(\"\\n\"),uiOps});}catch(err){self.postMessage({id,ok:false,error:String(err)});}};"
+  set esc_wk to wasm_ui_json_escape(wk_src)
+  set js to "(function(){const blob=new Blob([\"" + esc_wk + "\"],{type:\"text/javascript\"});const w=new Worker(URL.createObjectURL(blob));w.onmessage=e=>{" + push + ";};(window.$sdevWorkers=window.$sdevWorkers||{})[\"" + wid + "\"]=w;return w;})()"
+  return concat(js, "")
+end
+
+# ── 5. Pure WASM UI Host Syscall Command Encoder & Browser Driver (Gap 4) ────
+
+to wasm_ui_buf_new
+  set buf to mklist(4)
+  set buf[0] to 1
+  set buf[1] to 0
+  set buf[2] to ""
+  set buf[3] to 0
+  return buf
+end
+
+to _wasm_ui_push_cmd with buf cmd_json
+  set cnt to buf[1]
+  set cur to concat(buf[2], "")
+  if cnt > 0
+    set buf[2] to cur + "," + cmd_json
+  else
+    set buf[2] to concat(cmd_json, "")
+  end
+  set buf[1] to cnt + 1
+  return 0
+end
+
+to wasm_ui_create_el with buf parent_id tag_name
+  set nid to buf[0]
+  set buf[0] to nid + 1
+  set t to wasm_ui_json_escape(tag_name)
+  set cmd to "{\"code\":1,\"op\":\"DOM_CREATE\",\"id\":" + str(nid) + ",\"parent\":" + str(parent_id) + ",\"tag\":\"" + t + "\"}"
+  set _ to _wasm_ui_push_cmd(buf, cmd)
+  return nid
+end
+
+to wasm_ui_set_text with buf node_id text_val
+  set txt to wasm_ui_json_escape(text_val)
+  set cmd to "{\"code\":2,\"op\":\"DOM_SET_TEXT\",\"id\":" + str(node_id) + ",\"text\":\"" + txt + "\"}"
+  set _ to _wasm_ui_push_cmd(buf, cmd)
+  return node_id
+end
+
+to wasm_ui_set_attr with buf node_id attr_name attr_val
+  set k to wasm_ui_json_escape(attr_name)
+  set v to wasm_ui_json_escape(attr_val)
+  set cmd to "{\"code\":3,\"op\":\"DOM_SET_ATTR\",\"id\":" + str(node_id) + ",\"name\":\"" + k + "\",\"value\":\"" + v + "\"}"
+  set _ to _wasm_ui_push_cmd(buf, cmd)
+  return node_id
+end
+
+to wasm_ui_patch_keyed with buf parent_id tag_name keys_list texts_list
+  set t to wasm_ui_json_escape(tag_name)
+  set n to length(keys_list)
+  set items_json to "["
+  set i to 0
+  while i < n
+    set kv to wasm_ui_json_escape(concat(keys_list[i], ""))
+    set tv to wasm_ui_json_escape(concat(texts_list[i], ""))
+    if i > 0
+      set items_json to items_json + ","
+    end
+    set items_json to items_json + "{\"key\":\"" + kv + "\",\"text\":\"" + tv + "\"}"
+    set i to i + 1
+  end
+  set items_json to items_json + "]"
+  set cmd to "{\"code\":4,\"op\":\"DOM_PATCH_KEYED\",\"parent\":" + str(parent_id) + ",\"tag\":\"" + t + "\",\"items\":" + items_json + "}"
+  set _ to _wasm_ui_push_cmd(buf, cmd)
+  return parent_id
+end
+
+to wasm_ui_on with buf node_id event_name handler_id
+  set ev to wasm_ui_json_escape(event_name)
+  set hid to wasm_ui_json_escape(concat(handler_id, ""))
+  set cmd to "{\"code\":5,\"op\":\"DOM_LISTEN\",\"id\":" + str(node_id) + ",\"event\":\"" + ev + "\",\"handler\":\"" + hid + "\"}"
+  set _ to _wasm_ui_push_cmd(buf, cmd)
+  return node_id
+end
+
+to wasm_ui_canvas_cmd with buf node_id draw_op x y w h color_str
+  set dop to wasm_ui_json_escape(draw_op)
+  set col to wasm_ui_json_escape(color_str)
+  set cmd to "{\"code\":6,\"op\":\"CANVAS_CMD\",\"id\":" + str(node_id) + ",\"draw\":\"" + dop + "\",\"x\":" + str(x) + ",\"y\":" + str(y) + ",\"w\":" + str(w) + ",\"h\":" + str(h) + ",\"color\":\"" + col + "\"}"
+  set _ to _wasm_ui_push_cmd(buf, cmd)
+  return node_id
+end
+
+to wasm_ui_cmd_count with buf
+  return buf[1]
+end
+
+to wasm_ui_flush with buf
+  set body to concat(buf[2], "")
+  set packet to "[" + body + "]"
+  set buf[1] to 0
+  set buf[2] to ""
+  set buf[3] to buf[3] + 1
+  return concat(packet, "")
+end
+
+to wasm_ui_host_driver_js
+  set j1 to "(function(g){function createHost(rootEl,doc,onEvent){const d=doc||g.document,nodes=new Map([[0,rootEl]]);function applyBatch(batch){const cmds=typeof batch==='string'?JSON.parse(batch):batch;for(let i=0;i<cmds.length;i++){const c=cmds[i];if(c.op==='DOM_CREATE'||c.code===1){const el=d.createElement(c.tag);nodes.set(c.id,el);const p=nodes.get(c.parent)||rootEl;if(p&&p.appendChild)p.appendChild(el);}else if(c.op==='DOM_SET_TEXT'||c.code===2){const el=nodes.get(c.id);if(el)el.textContent=String(c.text);}else if(c.op==='DOM_SET_ATTR'||c.code===3){const el=nodes.get(c.id);if(el&&el.setAttribute)el.setAttribute(c.name,String(c.value));}"
+  set j2 to "else if(c.op==='DOM_PATCH_KEYED'||c.code===4){const p=nodes.get(c.parent)||rootEl;if(!p)continue;const km=p.__wasmKeyMap||(p.__wasmKeyMap=new Map()),seen=new Set(),ord=[];for(const it of c.items){const k=String(it.key);seen.add(k);let el=km.get(k);if(!el){el=d.createElement(c.tag||'div');el.setAttribute('data-key',k);km.set(k,el);}el.textContent=String(it.text);ord.push(el);}for(const[k,el]of Array.from(km.entries())){if(!seen.has(k)){if(el.parentNode===p)p.removeChild(el);km.delete(k);}}for(let j=0;j<ord.length;j++){const cur=p.childNodes[j]||null;if(cur!==ord[j])p.insertBefore(ord[j],cur);}}"
+  set j3 to "else if(c.op==='DOM_LISTEN'||c.code===5){const el=nodes.get(c.id);if(el&&el.addEventListener)el.addEventListener(c.event,ev=>onEvent&&onEvent(c.handler,c.id,ev));}else if(c.op==='CANVAS_CMD'||c.code===6){const cv=nodes.get(c.id),ctx=cv&&cv.getContext?cv.getContext('2d'):null;if(ctx){ctx.fillStyle=ctx.strokeStyle=c.color||'#a3e635';if(c.draw==='clear')ctx.clearRect(c.x,c.y,c.w,c.h);else if(c.draw==='rect'||c.draw==='fillRect')ctx.fillRect(c.x,c.y,c.w,c.h);else if(c.draw==='circle'){ctx.beginPath();ctx.arc(c.x,c.y,c.w,0,Math.PI*2);ctx.fill();}}}}return nodes.size;}function handleHostWrite(p,v){if(p==='sdev:ui:flush'){applyBatch(v);return 1;}return 0;}return{nodes,applyBatch,handleHostWrite,getNode:id=>nodes.get(id)};}const api={createHost};g.$sdevWasmUi=api;return api;})(typeof globalThis!=='undefined'?globalThis:window);"
+  set res to j1 + j2 + j3
+  return concat(res, "")
+end

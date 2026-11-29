@@ -1,0 +1,3272 @@
+# =============================================================================
+# SDEV Static Type Checker, Bidirectional Inference & Type Erasure Engine
+# (lang/compiler/typecheck.sdev)
+#
+# Authored in 100% pure SDEV v2 — compiles and runs natively on the Seed VM.
+# Brings TypeScript-grade optional static types, generics, unions, interfaces
+# (`shape`), component prop contracts (`component`), and control-flow narrowing
+# (`if x is not nothing`, `if typeof(x) is "text"`) to SDEV while keeping
+# unannotated Prism v2 and Classic v1 programs 100% valid.
+#
+# Diagnostic codes:
+#   TC001 — Variable assignment / initialization type mismatch
+#   TC002 — Arithmetic / operator operand type error
+#   TC003 — Function call argument count mismatch
+#   TC004 — Function call argument type mismatch
+#   TC005 — Return value type mismatch vs declared `-> ReturnType`
+#   TC006 — Missing required field or wrong field type on shape / tome / component
+#   TC007 — Invalid indexing target or non-integer/non-text index type
+#   TC008 — Unknown type name in type annotation
+# =============================================================================
+
+# ---- 1. Character, Text & List Helpers (Zero External Imports) --------------
+
+to str_eq with a b
+  if concat(a, "") is b
+    return 1
+  end
+  return 0
+end
+
+to _tc_in_words with pat w
+  if find(pat, concat("|", concat(w, "|"))) >= 0
+    return 1
+  end
+  return 0
+end
+
+to text_starts_with with s prefix
+  set pl to length(prefix)
+  if length(s) < pl
+    return 0
+  end
+  if substr(s, 0, pl) is prefix
+    return 1
+  end
+  return 0
+end
+
+to text_ends_with with s suffix
+  set sl to length(s)
+  set xl to length(suffix)
+  if sl < xl
+    return 0
+  end
+  if substr(s, sl - xl, xl) is suffix
+    return 1
+  end
+  return 0
+end
+
+to list_append with xs item
+  set n to length(xs)
+  set out to mklist(n + 1)
+  set i to 0
+  while i < n
+    set out[i] to xs[i]
+    set i to i + 1
+  end
+  set out[n] to item
+  return out
+end
+
+to list_clone with xs
+  set n to length(xs)
+  set out to mklist(n)
+  set i to 0
+  while i < n
+    set out[i] to xs[i]
+    set i to i + 1
+  end
+  return out
+end
+
+to _tc_is_digit with c
+  if c >= 48 and c <= 57
+    return 1
+  end
+  return 0
+end
+
+to _tc_is_alpha with c
+  if c is 95
+    return 1
+  end
+  if c >= 128
+    return 1
+  end
+  if c >= 65 and c <= 90
+    return 1
+  end
+  if c >= 97 and c <= 122
+    return 1
+  end
+  return 0
+end
+
+to _tc_is_alnum with c
+  if _tc_is_digit(c) is 1
+    return 1
+  end
+  return _tc_is_alpha(c)
+end
+
+to _tc_only_newlines with src a b
+  set out to ""
+  set i to a
+  set n to length(src)
+  if b > n
+    set b to n
+  end
+  while i < b
+    if ord(src, i) is 10
+      set out to concat(out, "\n")
+    end
+    set i to i + 1
+  end
+  return concat(out, "")
+end
+
+# ---- 2. Position-Tracking Lexer ---------------------------------------------
+#
+# Token kinds:
+#   0 = EOF
+#   1 = INT
+#   2 = FLOAT
+#   3 = STR
+#   4 = IDENT
+#   5 = OP
+#   6 = NL
+
+to _tc_lex with src
+  set n to length(src)
+  set cap to n + 4
+  set kinds to mklist(cap)
+  set texts to mklist(cap)
+  set lines to mklist(cap)
+  set starts to mklist(cap)
+  set ends to mklist(cap)
+  set cnt to 0
+  set i to 0
+  set ln to 1
+
+  while i < n
+    set c to ord(src, i)
+    if c is 32 or c is 9 or c is 13
+      set i to i + 1
+    else
+      if c is 10
+        set kinds[cnt] to 6
+        set texts[cnt] to "\n"
+        set lines[cnt] to ln
+        set starts[cnt] to i
+        set ends[cnt] to i + 1
+        set cnt to cnt + 1
+        set ln to ln + 1
+        set i to i + 1
+      else
+        set is_cmt to 0
+        if c is 35
+          set is_cmt to 1
+        end
+        if c is 47 and (i + 1) < n
+          if ord(src, i + 1) is 47
+            set is_cmt to 1
+          end
+        end
+        if c is 33 and (i + 1) < n
+          if ord(src, i + 1) is 35
+            set is_cmt to 1
+          end
+        end
+
+        if is_cmt is 1
+          while i < n and ord(src, i) is not 10
+            set i to i + 1
+          end
+        else
+          if _tc_is_digit(c) is 1
+            set start_i to i
+            while i < n and _tc_is_digit(ord(src, i)) is 1
+              set i to i + 1
+            end
+            set is_flt to 0
+            if i < n and ord(src, i) is 46
+              if (i + 1) < n and _tc_is_digit(ord(src, i + 1)) is 1
+                set is_flt to 1
+                set i to i + 1
+                while i < n and _tc_is_digit(ord(src, i)) is 1
+                  set i to i + 1
+                end
+              end
+            end
+            if is_flt is 1
+              set kinds[cnt] to 2
+            else
+              set kinds[cnt] to 1
+            end
+            set texts[cnt] to substr(src, start_i, i - start_i)
+            set lines[cnt] to ln
+            set starts[cnt] to start_i
+            set ends[cnt] to i
+            set cnt to cnt + 1
+          else
+            if c is 102 and (i + 1) < n and ord(src, i + 1) is 34
+              set c to 34
+            end
+            if c is 34 or c is 39
+              set q to c
+              set start_i to i
+              set start_ln to ln
+              if ord(src, i) is 102
+                set i to i + 2
+              else
+                set i to i + 1
+              end
+              set sbuf to ""
+              set going to 1
+              while going is 1
+                if i >= n
+                  set going to 0
+                else
+                  set qc to ord(src, i)
+                  if qc is q
+                    set going to 0
+                    set i to i + 1
+                  else
+                    if qc is 92 and (i + 1) < n
+                      set ec to ord(src, i + 1)
+                      if ec is 110
+                        set sbuf to concat(sbuf, "\n")
+                      else
+                        if ec is 116
+                          set sbuf to concat(sbuf, "\t")
+                        else
+                          set sbuf to concat(sbuf, chr(ec))
+                        end
+                      end
+                      set i to i + 2
+                    else
+                      if qc is 10
+                        set ln to ln + 1
+                      end
+                      set sbuf to concat(sbuf, chr(qc))
+                      set i to i + 1
+                    end
+                  end
+                end
+              end
+              set kinds[cnt] to 3
+              set texts[cnt] to sbuf
+              set lines[cnt] to start_ln
+              set starts[cnt] to start_i
+              set ends[cnt] to i
+              set cnt to cnt + 1
+            else
+              if _tc_is_alpha(c) is 1
+                set start_i to i
+                while i < n and _tc_is_alnum(ord(src, i)) is 1
+                  set i to i + 1
+                end
+                set kinds[cnt] to 4
+                set texts[cnt] to substr(src, start_i, i - start_i)
+                set lines[cnt] to ln
+                set starts[cnt] to start_i
+                set ends[cnt] to i
+                set cnt to cnt + 1
+              else
+                set start_i to i
+                set op_txt to chr(c)
+                set step to 1
+                if (i + 1) < n
+                  set two_ch to substr(src, i, 2)
+                  if _tc_in_words("|->|::|;;|<=|>=|==|!=|<>|&&|||||>", two_ch) is 1 or str_eq(two_ch, "||") is 1 or str_eq(two_ch, "|>") is 1
+                    set op_txt to two_ch
+                    set step to 2
+                  end
+                end
+                set kinds[cnt] to 5
+                set texts[cnt] to op_txt
+                set lines[cnt] to ln
+                set starts[cnt] to start_i
+                set ends[cnt] to i + step
+                set cnt to cnt + 1
+                set i to i + step
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
+  set kinds[cnt] to 0
+  set texts[cnt] to ""
+  set lines[cnt] to ln
+  set starts[cnt] to n
+  set ends[cnt] to n
+  set cnt to cnt + 1
+
+  set out to mklist(7)
+  set out[0] to cnt
+  set out[1] to kinds
+  set out[2] to texts
+  set out[3] to lines
+  set out[4] to starts
+  set out[5] to ends
+  set out[6] to src
+  return out
+end
+
+# ---- 3. Token Stream & State Accessors --------------------------------------
+
+to _tc_idx with st offset
+  set toks to st[0]
+  set idx to st[1] + offset
+  if idx >= toks[0]
+    return toks[0] - 1
+  end
+  return idx
+end
+
+to _tc_tk_at with st offset
+  return st[0][1][_tc_idx(st, offset)]
+end
+
+to _tc_tt_at with st offset
+  return concat(st[0][2][_tc_idx(st, offset)], "")
+end
+
+to _tc_tl_at with st offset
+  return st[0][3][_tc_idx(st, offset)]
+end
+
+to _tc_ts_at with st offset
+  return st[0][4][_tc_idx(st, offset)]
+end
+
+to _tc_te_at with st offset
+  return st[0][5][_tc_idx(st, offset)]
+end
+
+to _tc_adv with st
+  set toks to st[0]
+  if st[1] + 1 < toks[0]
+    set st[1] to st[1] + 1
+  end
+  return 0
+end
+
+to _tc_is_id with st offset word
+  if _tc_tk_at(st, offset) is not 4
+    return 0
+  end
+  return str_eq(_tc_tt_at(st, offset), word)
+end
+
+to _tc_is_op with st offset sym
+  if _tc_tk_at(st, offset) is not 5
+    return 0
+  end
+  return str_eq(_tc_tt_at(st, offset), sym)
+end
+
+to _tc_skip_nl with st
+  while _tc_tk_at(st, 0) is 6
+    set _ to _tc_adv(st)
+  end
+  return 0
+end
+
+to _tc_add_diag with st line code msg
+  set d to mklist(3)
+  set d[0] to line
+  set d[1] to concat(code, "")
+  set d[2] to concat(msg, "")
+  set st[3] to list_append(st[3], d)
+  return 0
+end
+
+to _tc_add_span with st start_i end_i rep
+  if end_i < start_i
+    return 0
+  end
+  set sp to mklist(3)
+  set sp[0] to start_i
+  set sp[1] to end_i
+  set sp[2] to concat(rep, "")
+  set st[13] to list_append(st[13], sp)
+  return 0
+end
+
+# Back up start_i across horizontal spaces/tabs on the same line for tidy erasure
+to _tc_trim_left_ws with src pos
+  set p to pos
+  while p > 0
+    set c to ord(src, p - 1)
+    if c is 32 or c is 9
+      set p to p - 1
+    else
+      return p
+    end
+  end
+  return p
+end
+
+# ---- 4. Type String Algebra & Registries ------------------------------------
+
+to _tc_split_top with s sep_code
+  set n to length(s)
+  set parts to mklist(0)
+  set depth to 0
+  set start_i to 0
+  set i to 0
+  while i < n
+    set c to ord(s, i)
+    if c is 60 or c is 40 or c is 123 or c is 91
+      set depth to depth + 1
+    else
+      if c is 62 or c is 41 or c is 125 or c is 93
+        # Ignore '>' in '->' arrow!
+        set is_arrow to 0
+        if c is 62 and i > 0
+          if ord(s, i - 1) is 45
+            set is_arrow to 1
+          end
+        end
+        if is_arrow is 0 and depth > 0
+          set depth to depth - 1
+        end
+      else
+        if depth is 0 and c is sep_code
+          set seg to trim(substr(s, start_i, i - start_i))
+          if length(seg) > 0
+            set parts to list_append(parts, seg)
+          end
+          set start_i to i + 1
+        end
+      end
+    end
+    set i to i + 1
+  end
+  set tail to trim(substr(s, start_i, n - start_i))
+  if length(tail) > 0
+    set parts to list_append(parts, tail)
+  end
+  return parts
+end
+
+to _tc_list_has_str with xs s
+  set n to length(xs)
+  set i to 0
+  while i < n
+    if str_eq(xs[i], s) is 1
+      return 1
+    end
+    set i to i + 1
+  end
+  return 0
+end
+
+to _tc_make_union with raw_parts
+  set flat to mklist(0)
+  set n to length(raw_parts)
+  set i to 0
+  while i < n
+    set p to concat(raw_parts[i], "")
+    if str_eq(p, "any") is 1
+      return "any"
+    end
+    set subs to _tc_split_top(p, 124)
+    set m to length(subs)
+    set j to 0
+    while j < m
+      set sub to concat(subs[j], "")
+      if str_eq(sub, "any") is 1
+        return "any"
+      end
+      if length(sub) > 0 and _tc_list_has_str(flat, sub) is 0
+        set flat to list_append(flat, sub)
+      end
+      set j to j + 1
+    end
+    set i to i + 1
+  end
+  if length(flat) is 0
+    return "any"
+  end
+  if length(flat) is 1
+    return concat(flat[0], "")
+  end
+  return concat(join(flat, " | "), "")
+end
+
+to _tc_join_two_types with a b
+  if str_eq(a, b) is 1
+    return concat(a, "")
+  end
+  return _tc_make_union([a, b])
+end
+
+to _tc_generic_inner1 with t prefix
+  set plen to length(prefix)
+  if text_starts_with(t, prefix) is 1 and text_ends_with(t, ">") is 1
+    return concat(trim(substr(t, plen, length(t) - plen - 1)), "")
+  end
+  return ""
+end
+
+to _tc_result_parts with t
+  if text_starts_with(t, "result<") is 1 and text_ends_with(t, ">") is 1
+    set inner to substr(t, 7, length(t) - 8)
+    set ps to _tc_split_top(inner, 44)
+    if length(ps) is 2
+      return ps
+    end
+    if length(ps) is 1
+      set out to mklist(2)
+      set out[0] to ps[0]
+      set out[1] to "any"
+      return out
+    end
+  end
+  return mklist(0)
+end
+
+to _tc_fn_type_parts with t
+  # Parses "fn(T1, T2) -> R" into [params_list, ret_type] or empty list
+  if text_starts_with(t, "fn(") is 0
+    return mklist(0)
+  end
+  set n to length(t)
+  set depth to 0
+  set close_i to 0 - 1
+  set i to 2
+  while i < n
+    set c to ord(t, i)
+    if c is 40
+      set depth to depth + 1
+    else
+      if c is 41
+        set depth to depth - 1
+        if depth is 0
+          set close_i to i
+          set i to n
+        end
+      end
+    end
+    set i to i + 1
+  end
+  if close_i < 0
+    return mklist(0)
+  end
+  set params_str to trim(substr(t, 3, close_i - 3))
+  set rest to trim(substr(t, close_i + 1, n - close_i - 1))
+  if text_starts_with(rest, "->") is 0
+    return mklist(0)
+  end
+  set ret_s to trim(substr(rest, 2, length(rest) - 2))
+  set ps to mklist(0)
+  if length(params_str) > 0
+    set ps to _tc_split_top(params_str, 44)
+  end
+  set out to mklist(2)
+  set out[0] to ps
+  set out[1] to concat(ret_s, "")
+  return out
+end
+
+to _tc_tome_struct_fields with t
+  # Parses "tome{a:int, b:text}" into [[k, ftype], ...]
+  if text_starts_with(t, "tome{") is 0 or text_ends_with(t, "}") is 0
+    return mklist(0)
+  end
+  set inner to trim(substr(t, 5, length(t) - 6))
+  if length(inner) is 0
+    return mklist(0)
+  end
+  set raw to _tc_split_top(inner, 44)
+  set out to mklist(0)
+  set i to 0
+  while i < length(raw)
+    set entry to raw[i]
+    set colon_i to find(entry, ":")
+    if colon_i > 0
+      set k to trim(substr(entry, 0, colon_i))
+      set ft to trim(substr(entry, colon_i + 1, length(entry) - colon_i - 1))
+      set pair to mklist(2)
+      set pair[0] to concat(k, "")
+      set pair[1] to concat(ft, "")
+      set out to list_append(out, pair)
+    end
+    set i to i + 1
+  end
+  return out
+end
+
+to _tc_find_by_name with xs name
+  set i to 0
+  while i < length(xs)
+    set item to xs[i]
+    if str_eq(item[0], name) is 1
+      return item
+    end
+    set i to i + 1
+  end
+  return 0
+end
+
+to _tc_find_shape with st sname
+  return _tc_find_by_name(st[4], sname)
+end
+
+to _tc_find_comp with st cname
+  return _tc_find_by_name(st[5], cname)
+end
+
+to _tc_find_func with st fname
+  return _tc_find_by_name(st[6], fname)
+end
+
+to _tc_has_kind with st kname
+  return _tc_list_has_str(st[7], kname)
+end
+
+to _tc_is_known_custom_type with st tname
+  if _tc_find_shape(st, tname) is not 0 or _tc_find_comp(st, tname) is not 0 or _tc_has_kind(st, tname) is 1
+    return 1
+  end
+  return 0
+end
+
+to _tc_is_numeric with t
+  return _tc_in_words("|int|float|", t)
+end
+
+to _tc_shape_field with sh fname
+  return _tc_find_by_name(sh[1], fname)
+end
+
+to _tc_tome_lookup with sfields fname
+  set i to 0
+  while i < length(sfields)
+    set sf to sfields[i]
+    if str_eq(sf[0], fname) is 1
+      return concat(sf[1], "")
+    end
+    set i to i + 1
+  end
+  return ""
+end
+
+to _tc_is_assignable with src_t dst_t st
+  if str_eq(src_t, dst_t) is 1 or str_eq(src_t, "any") is 1 or str_eq(dst_t, "any") is 1
+    return 1
+  end
+
+  set src_parts to _tc_split_top(src_t, 124)
+  if length(src_parts) > 1
+    set i to 0
+    while i < length(src_parts)
+      if _tc_is_assignable(src_parts[i], dst_t, st) is 0
+        return 0
+      end
+      set i to i + 1
+    end
+    return 1
+  end
+
+  set dst_parts to _tc_split_top(dst_t, 124)
+  if length(dst_parts) > 1
+    set j to 0
+    while j < length(dst_parts)
+      if _tc_is_assignable(src_t, dst_parts[j], st) is 1
+        return 1
+      end
+      set j to j + 1
+    end
+    return 0
+  end
+
+  if str_eq(src_t, "int") is 1 and str_eq(dst_t, "float") is 1
+    return 1
+  end
+
+  set dst_opt to _tc_generic_inner1(dst_t, "option<")
+  if length(dst_opt) > 0
+    if str_eq(src_t, "nothing") is 1
+      return 1
+    end
+    set src_opt to _tc_generic_inner1(src_t, "option<")
+    if length(src_opt) > 0
+      return _tc_is_assignable(src_opt, dst_opt, st)
+    end
+    return 0
+  end
+
+  set dst_res to _tc_result_parts(dst_t)
+  if length(dst_res) is 2
+    set src_res to _tc_result_parts(src_t)
+    if length(src_res) is 2
+      if _tc_is_assignable(src_res[0], dst_res[0], st) is 1 and _tc_is_assignable(src_res[1], dst_res[1], st) is 1
+        return 1
+      end
+    end
+    return 0
+  end
+
+  set dst_lst to _tc_generic_inner1(dst_t, "list<")
+  if length(dst_lst) > 0
+    set src_lst to _tc_generic_inner1(src_t, "list<")
+    if length(src_lst) > 0
+      return _tc_is_assignable(src_lst, dst_lst, st)
+    end
+    return 0
+  end
+
+  set dst_tm to _tc_generic_inner1(dst_t, "tome<")
+  if length(dst_tm) > 0
+    set src_tm to _tc_generic_inner1(src_t, "tome<")
+    if length(src_tm) > 0
+      return _tc_is_assignable(src_tm, dst_tm, st)
+    end
+    if text_starts_with(src_t, "tome{") is 1
+      set sfs to _tc_tome_struct_fields(src_t)
+      set k to 0
+      while k < length(sfs)
+        if _tc_is_assignable(sfs[k][1], dst_tm, st) is 0
+          return 0
+        end
+        set k to k + 1
+      end
+      return 1
+    end
+    set src_sh to _tc_find_shape(st, src_t)
+    if src_sh is not 0
+      set sh_fs to src_sh[1]
+      set k2 to 0
+      while k2 < length(sh_fs)
+        if _tc_is_assignable(sh_fs[k2][1], dst_tm, st) is 0
+          return 0
+        end
+        set k2 to k2 + 1
+      end
+      return 1
+    end
+    return 0
+  end
+
+  set dst_sh to _tc_find_shape(st, dst_t)
+  if dst_sh is not 0
+    if text_starts_with(src_t, "tome{") is 1 or str_eq(src_t, "tome<any>") is 1
+      set sfields to _tc_tome_struct_fields(src_t)
+      set reqs to dst_sh[1]
+      set r to 0
+      while r < length(reqs)
+        set rf to reqs[r]
+        set found_t to _tc_tome_lookup(sfields, rf[0])
+        if length(found_t) is 0
+          if rf[2] is 0
+            return 0
+          end
+        else
+          set allowed_t to rf[1]
+          if rf[2] is 1
+            set allowed_t to _tc_join_two_types(allowed_t, "nothing")
+          end
+          if _tc_is_assignable(found_t, allowed_t, st) is 0
+            return 0
+          end
+        end
+        set r to r + 1
+      end
+      return 1
+    end
+    set other_sh to _tc_find_shape(st, src_t)
+    if other_sh is not 0
+      set d_fs to dst_sh[1]
+      set di to 0
+      while di < length(d_fs)
+        set df to d_fs[di]
+        set match_o to _tc_shape_field(other_sh, df[0])
+        if match_o is 0
+          if df[2] is 0
+            return 0
+          end
+        else
+          if (df[2] is 0 and match_o[2] is 1) or _tc_is_assignable(match_o[1], df[1], st) is 0
+            return 0
+          end
+        end
+        set di to di + 1
+      end
+      return 1
+    end
+    return 0
+  end
+
+  set dst_fn to _tc_fn_type_parts(dst_t)
+  if length(dst_fn) is 2
+    set src_fn to _tc_fn_type_parts(src_t)
+    if length(src_fn) is 2 and length(dst_fn[0]) is length(src_fn[0])
+      set dps to dst_fn[0]
+      set sps to src_fn[0]
+      set pi to 0
+      while pi < length(dps)
+        if _tc_is_assignable(dps[pi], sps[pi], st) is 0
+          return 0
+        end
+        set pi to pi + 1
+      end
+      return _tc_is_assignable(src_fn[1], dst_fn[1], st)
+    end
+    return 0
+  end
+
+  return 0
+end
+
+to _tc_check_tome_vs_target with st src_t dst_t line
+  if text_starts_with(src_t, "tome{") is 0 and str_eq(src_t, "tome<any>") is 0
+    return 0
+  end
+
+  set dst_sh to _tc_find_shape(st, dst_t)
+  if dst_sh is not 0
+    set sfields to _tc_tome_struct_fields(src_t)
+    set dfields to dst_sh[1]
+    set emitted to 0
+    set i to 0
+    while i < length(dfields)
+      set df to dfields[i]
+      set val_t to _tc_tome_lookup(sfields, df[0])
+      if length(val_t) is 0
+        if df[2] is 0
+          set _ to _tc_add_diag(st, line, "TC006", "Missing required field '" + df[0] + "' for shape '" + dst_t + "'")
+          set emitted to 1
+        end
+      else
+        set expected_ft to df[1]
+        if df[2] is 1
+          set expected_ft to _tc_join_two_types(expected_ft, "nothing")
+        end
+        if _tc_is_assignable(val_t, expected_ft, st) is 0
+          set _ to _tc_add_diag(st, line, "TC006", "Field '" + df[0] + "' on shape '" + dst_t + "' expected '" + df[1] + "', got '" + val_t + "'")
+          set emitted to 1
+        end
+      end
+      set i to i + 1
+    end
+    return emitted
+  end
+
+  set dst_tm_v to _tc_generic_inner1(dst_t, "tome<")
+  if length(dst_tm_v) > 0 and str_eq(dst_tm_v, "any") is 0
+    set sfields2 to _tc_tome_struct_fields(src_t)
+    set emitted2 to 0
+    set k to 0
+    while k < length(sfields2)
+      set sf2 to sfields2[k]
+      if _tc_is_assignable(sf2[1], dst_tm_v, st) is 0
+        set _ to _tc_add_diag(st, line, "TC006", "Tome field '" + sf2[0] + "' expected value of type '" + dst_tm_v + "', got '" + sf2[1] + "'")
+        set emitted2 to 1
+      end
+      set k to k + 1
+    end
+    return emitted2
+  end
+
+  return 0
+end
+
+# ---- 5. Type Expression Parser ----------------------------------------------
+
+to _tc_parse_atom_type with st emit_err
+  # Function type: fn(T1, T2) -> R
+  if _tc_is_id(st, 0, "fn") is 1 and _tc_is_op(st, 1, "(") is 1
+    set _ to _tc_adv(st)
+    set _ to _tc_adv(st)
+    set ptypes to mklist(0)
+    if _tc_is_op(st, 0, ")") is 0 and _tc_tk_at(st, 0) is not 0
+      set pt1 to _tc_parse_type(st, emit_err)
+      set ptypes to list_append(ptypes, pt1)
+      while _tc_is_op(st, 0, ",") is 1
+        set _ to _tc_adv(st)
+        set ptn to _tc_parse_type(st, emit_err)
+        set ptypes to list_append(ptypes, ptn)
+      end
+    end
+    if _tc_is_op(st, 0, ")") is 1
+      set _ to _tc_adv(st)
+    end
+    set rtype to "nothing"
+    if _tc_is_op(st, 0, "->") is 1
+      set _ to _tc_adv(st)
+      set rtype to _tc_parse_atom_type(st, emit_err)
+    end
+    return concat("fn(", concat(join(ptypes, ", "), concat(") -> ", rtype)))
+  end
+
+  # Parenthesized type: (T1 | T2)
+  if _tc_is_op(st, 0, "(") is 1
+    set _ to _tc_adv(st)
+    set inner_t to _tc_parse_type(st, emit_err)
+    if _tc_is_op(st, 0, ")") is 1
+      set _ to _tc_adv(st)
+    end
+    return concat(inner_t, "")
+  end
+
+  if _tc_tk_at(st, 0) is not 4
+    return "any"
+  end
+
+  set raw_name to _tc_tt_at(st, 0)
+  set tline to _tc_tl_at(st, 0)
+  set _ to _tc_adv(st)
+
+  # Parse optional generic <...> arguments
+  set gargs to mklist(0)
+  set has_gargs to 0
+  if _tc_is_op(st, 0, "<") is 1
+    set has_gargs to 1
+    set _ to _tc_adv(st)
+    if _tc_is_op(st, 0, ">") is 0 and _tc_tk_at(st, 0) is not 0
+      set ga1 to _tc_parse_type(st, emit_err)
+      set gargs to list_append(gargs, ga1)
+      while _tc_is_op(st, 0, ",") is 1
+        set _ to _tc_adv(st)
+        set gan to _tc_parse_type(st, emit_err)
+        set gargs to list_append(gargs, gan)
+      end
+    end
+    if _tc_is_op(st, 0, ">") is 1
+      set _ to _tc_adv(st)
+    end
+  end
+
+  if str_eq(raw_name, "int") is 1 or str_eq(raw_name, "any") is 1
+    return concat(raw_name, "")
+  end
+  if _tc_in_words("|float|num|", raw_name) is 1
+    return "float"
+  end
+  if _tc_in_words("|text|str|string|", raw_name) is 1
+    return "text"
+  end
+  if _tc_in_words("|bool|boolean|", raw_name) is 1
+    return "bool"
+  end
+  if _tc_in_words("|void|nothing|none|null|", raw_name) is 1
+    return "nothing"
+  end
+
+  if _tc_in_words("|list|tome|option|", raw_name) is 1
+    set inner_g to "any"
+    if has_gargs is 1 and length(gargs) >= 1
+      set inner_g to gargs[0]
+    end
+    return concat(raw_name, concat("<", concat(inner_g, ">")))
+  end
+  if str_eq(raw_name, "result") is 1
+    if has_gargs is 1 and length(gargs) >= 2
+      return concat("result<", concat(gargs[0], concat(", ", concat(gargs[1], ">"))))
+    end
+    if has_gargs is 1 and length(gargs) is 1
+      return concat("result<", concat(gargs[0], ", any>"))
+    end
+    return "result<any, any>"
+  end
+
+  if _tc_is_known_custom_type(st, raw_name) is 1
+    return concat(raw_name, "")
+  end
+
+  if emit_err is 1
+    set _ to _tc_add_diag(st, tline, "TC008", "Unknown type '" + raw_name + "' in type annotation")
+  end
+  return "any"
+end
+
+to _tc_parse_type with st emit_err
+  set first_t to _tc_parse_atom_type(st, emit_err)
+  set parts to mklist(1)
+  set parts[0] to first_t
+  while _tc_is_op(st, 0, "|") is 1
+    set _ to _tc_adv(st)
+    set next_t to _tc_parse_atom_type(st, emit_err)
+    set parts to list_append(parts, next_t)
+  end
+  return _tc_make_union(parts)
+end
+
+# ---- 6. Lexical Scopes & Narrowing Engine -----------------------------------
+
+to _tc_scope_new with parent
+  set sc to mklist(4)
+  set sc[0] to mklist(0)
+  set sc[1] to mklist(0)
+  set sc[2] to mklist(0)
+  set sc[3] to parent
+  return sc
+end
+
+to _tc_scope_clone with sc
+  set out to mklist(4)
+  set out[0] to list_clone(sc[0])
+  set out[1] to list_clone(sc[1])
+  set out[2] to list_clone(sc[2])
+  set out[3] to sc[3]
+  return out
+end
+
+# Returns [found_flag, type_str, is_explicit, scope_level (0=local, 1=parent)]
+to _tc_scope_lookup with sc name
+  set names to sc[0]
+  set types to sc[1]
+  set exps to sc[2]
+  set i to 0
+  while i < length(names)
+    if str_eq(names[i], name) is 1
+      set r to mklist(4)
+      set r[0] to 1
+      set r[1] to concat(types[i], "")
+      set r[2] to exps[i]
+      set r[3] to 0
+      return r
+    end
+    set i to i + 1
+  end
+  set par to sc[3]
+  if par is not 0
+    set pr to _tc_scope_lookup(par, name)
+    if pr[0] is 1
+      set pr[3] to 1
+      return pr
+    end
+  end
+  set none_r to mklist(4)
+  set none_r[0] to 0
+  set none_r[1] to "any"
+  set none_r[2] to 0
+  set none_r[3] to 0
+  return none_r
+end
+
+to _tc_scope_get with sc name
+  set info to _tc_scope_lookup(sc, name)
+  return concat(info[1], "")
+end
+
+to _tc_scope_bind with sc name typ is_exp
+  set names to sc[0]
+  set types to sc[1]
+  set exps to sc[2]
+  set i to 0
+  while i < length(names)
+    if str_eq(names[i], name) is 1
+      set types[i] to concat(typ, "")
+      if is_exp is 1
+        set exps[i] to 1
+      end
+      return 0
+    end
+    set i to i + 1
+  end
+  set sc[0] to list_append(names, concat(name, ""))
+  set sc[1] to list_append(types, concat(typ, ""))
+  set sc[2] to list_append(exps, is_exp)
+  return 0
+end
+
+to _tc_scope_narrow with sc name narrowed_t
+  set info to _tc_scope_lookup(sc, name)
+  set is_exp to info[2]
+  set _ to _tc_scope_bind(sc, name, narrowed_t, is_exp)
+  return 0
+end
+
+to _tc_remove_from_type with cur_t rem_t
+  # Handle option<T> when removing "nothing" -> T
+  if str_eq(rem_t, "nothing") is 1
+    set opt_inner to _tc_generic_inner1(cur_t, "option<")
+    if length(opt_inner) > 0
+      return concat(opt_inner, "")
+    end
+  end
+  set ps to _tc_split_top(cur_t, 124)
+  set kept to mklist(0)
+  set i to 0
+  while i < length(ps)
+    set p to ps[i]
+    set drop to 0
+    if str_eq(p, rem_t) is 1
+      set drop to 1
+    end
+    if str_eq(rem_t, "list") is 1 and text_starts_with(p, "list<") is 1
+      set drop to 1
+    end
+    if str_eq(rem_t, "tome") is 1 and (text_starts_with(p, "tome<") is 1 or text_starts_with(p, "tome{") is 1)
+      set drop to 1
+    end
+    if str_eq(rem_t, "fn") is 1 and text_starts_with(p, "fn(") is 1
+      set drop to 1
+    end
+    if drop is 0
+      set kept to list_append(kept, p)
+    end
+    set i to i + 1
+  end
+  if length(kept) is 0
+    return concat(cur_t, "")
+  end
+  return _tc_make_union(kept)
+end
+
+to _tc_typeof_tag_to_type with tag cur_t
+  if _tc_in_words("|text|str|string|", tag) is 1
+    return "text|text"
+  end
+  if _tc_in_words("|int|integer|", tag) is 1
+    return "int|int"
+  end
+  if _tc_in_words("|float|num|", tag) is 1
+    return "float|float"
+  end
+  if _tc_in_words("|bool|boolean|", tag) is 1
+    return "bool|bool"
+  end
+  if _tc_in_words("|nothing|void|null|none|", tag) is 1
+    return "nothing|nothing"
+  end
+  if _tc_in_words("|function|fn|", tag) is 1
+    return "fn(any) -> any|fn"
+  end
+  if str_eq(tag, "number") is 1 or _tc_in_words("|list|array|tome|object|", tag) is 1
+    set ps to _tc_split_top(cur_t, 124)
+    set kept to mklist(0)
+    set i to 0
+    while i < length(ps)
+      set m to ps[i]
+      if str_eq(tag, "number") is 1 and _tc_is_numeric(m) is 1
+        set kept to list_append(kept, m)
+      end
+      if _tc_in_words("|list|array|", tag) is 1 and text_starts_with(m, "list<") is 1
+        set kept to list_append(kept, m)
+      end
+      if _tc_in_words("|tome|object|", tag) is 1 and (text_starts_with(m, "tome<") is 1 or text_starts_with(m, "tome{") is 1)
+        set kept to list_append(kept, m)
+      end
+      set i to i + 1
+    end
+    if str_eq(tag, "number") is 1
+      if length(kept) > 0
+        return concat(_tc_make_union(kept), "|number")
+      end
+      return "int | float|number"
+    end
+    if _tc_in_words("|list|array|", tag) is 1
+      if length(kept) > 0
+        return concat(_tc_make_union(kept), "|list")
+      end
+      return "list<any>|list"
+    end
+    if length(kept) > 0
+      return concat(_tc_make_union(kept), "|tome")
+    end
+    return "tome<any>|tome"
+  end
+  return ""
+end
+
+to _tc_push_nar with out vname th_t el_t is_compound
+  if is_compound is 1
+    set el_t to ""
+  end
+  set tr to mklist(3)
+  set tr[0] to concat(vname, "")
+  set tr[1] to concat(th_t, "")
+  set tr[2] to concat(el_t, "")
+  return list_append(out, tr)
+end
+
+to _tc_extract_narrowings with st s_idx e_idx sc
+  set toks to st[0]
+  set kinds to toks[1]
+  set texts to toks[2]
+  set out to mklist(0)
+
+  set seg_start to s_idx
+  set depth to 0
+  set i to s_idx
+  set segs to mklist(0)
+  while i < e_idx
+    set k to kinds[i]
+    set tx to texts[i]
+    if k is 5 and _tc_in_words("|(|[|", tx) is 1
+      set depth to depth + 1
+    else
+      if k is 5 and _tc_in_words("|)|]|", tx) is 1
+        if depth > 0
+          set depth to depth - 1
+        end
+      else
+        if depth is 0 and ((k is 4 and _tc_in_words("|and|also|", tx) is 1) or (k is 5 and str_eq(tx, "&&") is 1))
+          set pair to mklist(2)
+          set pair[0] to seg_start
+          set pair[1] to i
+          set segs to list_append(segs, pair)
+          set seg_start to i + 1
+        end
+      end
+    end
+    set i to i + 1
+  end
+  set last_p to mklist(2)
+  set last_p[0] to seg_start
+  set last_p[1] to e_idx
+  set segs to list_append(segs, last_p)
+
+  set is_compound to 0
+  if length(segs) > 1
+    set is_compound to 1
+  end
+
+  set si to 0
+  while si < length(segs)
+    set seg to segs[si]
+    set a to seg[0]
+    set b to seg[1]
+    set len_ab to b - a
+
+    if len_ab is 4 and kinds[a] is 4 and str_eq(texts[a + 1], "is") is 1 and str_eq(texts[a + 2], "not") is 1 and _tc_in_words("|nothing|void|none|", texts[a + 3]) is 1
+      set cur_t to _tc_scope_get(sc, texts[a])
+      set out to _tc_push_nar(out, texts[a], _tc_remove_from_type(cur_t, "nothing"), "nothing", is_compound)
+    end
+    if len_ab is 3 and kinds[a] is 4 and _tc_in_words("|nothing|void|none|", texts[a + 2]) is 1
+      set cur_t2 to _tc_scope_get(sc, texts[a])
+      set non_nil to _tc_remove_from_type(cur_t2, "nothing")
+      if _tc_in_words("|!=|differs|", texts[a + 1]) is 1
+        set out to _tc_push_nar(out, texts[a], non_nil, "nothing", is_compound)
+      end
+      if _tc_in_words("|is|equals|==|", texts[a + 1]) is 1
+        set out to _tc_push_nar(out, texts[a], "nothing", non_nil, is_compound)
+      end
+    end
+
+    if len_ab >= 6 and kinds[a] is 4 and str_eq(texts[a], "typeof") is 1 and str_eq(texts[a + 1], "(") is 1 and kinds[a + 2] is 4 and str_eq(texts[a + 3], ")") is 1
+      set tv to texts[a + 2]
+      set cur_tv to _tc_scope_get(sc, tv)
+      set tag_idx to 0 - 1
+      set neg_tof to 0
+      if len_ab is 6 and _tc_in_words("|is|equals|==|", texts[a + 4]) is 1 and kinds[a + 5] is 3
+        set tag_idx to a + 5
+      end
+      if len_ab is 7 and str_eq(texts[a + 4], "is") is 1 and str_eq(texts[a + 5], "not") is 1 and kinds[a + 6] is 3
+        set tag_idx to a + 6
+        set neg_tof to 1
+      end
+      if tag_idx >= 0
+        set mapped to _tc_typeof_tag_to_type(texts[tag_idx], cur_tv)
+        if length(mapped) > 0
+          set r_pos to length(mapped) - 1
+          while r_pos >= 0 and ord(mapped, r_pos) is not 124
+            set r_pos to r_pos - 1
+          end
+          set nar_t to substr(mapped, 0, r_pos)
+          set rem_tag to substr(mapped, r_pos + 1, length(mapped) - r_pos - 1)
+          set rem_t to _tc_remove_from_type(cur_tv, rem_tag)
+          if neg_tof is 0
+            set out to _tc_push_nar(out, tv, nar_t, rem_t, is_compound)
+          else
+            set out to _tc_push_nar(out, tv, rem_t, nar_t, is_compound)
+          end
+        end
+      end
+    end
+
+    set si to si + 1
+  end
+
+  return out
+end
+
+to _tc_apply_narrowings with sc nars branch_idx
+  # branch_idx: 1 = then_type, 2 = else_type
+  set i to 0
+  while i < length(nars)
+    set nr to nars[i]
+    set t_val to nr[branch_idx]
+    if length(t_val) > 0
+      set _ to _tc_scope_narrow(sc, nr[0], t_val)
+    end
+    set i to i + 1
+  end
+  return 0
+end
+
+# ---- 7. Pass 0 & Pass 1: Shape, Component & Function Collectors -------------
+
+to _tc_pass0_names with st
+  set st[1] to 0
+  while _tc_tk_at(st, 0) is not 0
+    if (st[1] is 0 or _tc_tk_at(st, 0 - 1) is 6) and _tc_tk_at(st, 0) is 4 and _tc_tk_at(st, 1) is 4
+      set kw to _tc_tt_at(st, 0)
+      set nm to _tc_tt_at(st, 1)
+      if str_eq(kw, "shape") is 1 and _tc_find_shape(st, nm) is 0
+        set st[4] to list_append(st[4], [nm, mklist(0)])
+      end
+      if str_eq(kw, "component") is 1 and _tc_find_comp(st, nm) is 0
+        set st[5] to list_append(st[5], [nm, mklist(0), _tc_tl_at(st, 0)])
+      end
+      if str_eq(kw, "kind") is 1 and _tc_has_kind(st, nm) is 0
+        set st[7] to list_append(st[7], nm)
+      end
+    end
+    set _ to _tc_adv(st)
+  end
+  set st[1] to 0
+  return 0
+end
+
+# Parses parameter list for `to`, `conjure`, `component`, or `make`.
+# Supports both `(p1: T1, p2?: T2)` and `with p1: T1 p2?: T2`!
+# Returns list of [pname, ptype, is_opt, has_ann]
+to _tc_parse_one_param with st emit_err record_spans eat_comma
+  set pname to _tc_tt_at(st, 0)
+  set ann_s to _tc_te_at(st, 0)
+  set _ to _tc_adv(st)
+  set is_opt to 0
+  set has_ann to 0
+  set ptype to "any"
+  if _tc_is_op(st, 0, "?") is 1
+    set is_opt to 1
+    set _ to _tc_adv(st)
+  end
+  if _tc_is_op(st, 0, ":") is 1
+    set has_ann to 1
+    set _ to _tc_adv(st)
+    set ptype to _tc_parse_type(st, emit_err)
+    set ann_e to _tc_te_at(st, 0 - 1)
+    if eat_comma is 1 and _tc_is_op(st, 0, ",") is 1
+      set ann_e to _tc_te_at(st, 0)
+      set _ to _tc_adv(st)
+    end
+    if record_spans is 1
+      set _ to _tc_add_span(st, ann_s, ann_e, "")
+    end
+  else
+    set end_q to _tc_te_at(st, 0 - 1)
+    if eat_comma is 1 and _tc_is_op(st, 0, ",") is 1
+      set end_q to _tc_te_at(st, 0)
+      set _ to _tc_adv(st)
+      if record_spans is 1
+        set _ to _tc_add_span(st, ann_s, end_q, "")
+      end
+    else
+      if is_opt is 1 and record_spans is 1
+        set _ to _tc_add_span(st, ann_s, end_q, "")
+      end
+    end
+  end
+  set pe to mklist(4)
+  set pe[0] to pname
+  set pe[1] to ptype
+  set pe[2] to is_opt
+  set pe[3] to has_ann
+  return pe
+end
+
+to _tc_parse_param_list with st emit_err record_spans
+  set params to mklist(0)
+  if _tc_is_op(st, 0, "(") is 1
+    set _ to _tc_adv(st)
+    set _ to _tc_skip_nl(st)
+    while _tc_is_op(st, 0, ")") is 0 and _tc_tk_at(st, 0) is not 0
+      if _tc_tk_at(st, 0) is 4
+        set params to list_append(params, _tc_parse_one_param(st, emit_err, record_spans, 0))
+      else
+        set _ to _tc_adv(st)
+      end
+      set _ to _tc_skip_nl(st)
+      if _tc_is_op(st, 0, ",") is 1
+        set _ to _tc_adv(st)
+        set _ to _tc_skip_nl(st)
+      end
+    end
+    if _tc_is_op(st, 0, ")") is 1
+      set _ to _tc_adv(st)
+    end
+    return params
+  end
+
+  if _tc_is_id(st, 0, "with") is 1
+    set _ to _tc_adv(st)
+    while _tc_tk_at(st, 0) is 4 and _tc_in_words("|capture|end|", _tc_tt_at(st, 0)) is 0
+      set params to list_append(params, _tc_parse_one_param(st, emit_err, record_spans, 1))
+    end
+  end
+  return params
+end
+
+to _tc_build_fn_sig_type with params ret_type
+  set pts to mklist(0)
+  set i to 0
+  while i < length(params)
+    set p to params[i]
+    set pt to p[1]
+    if p[2] is 1
+      set pt to _tc_join_two_types(pt, "nothing")
+    end
+    set pts to list_append(pts, pt)
+    set i to i + 1
+  end
+  return concat("fn(", concat(join(pts, ", "), concat(") -> ", ret_type)))
+end
+
+to _tc_update_shape_fields with st sname fields
+  set sh to _tc_find_shape(st, sname)
+  if sh is not 0
+    set sh[1] to fields
+  end
+  return 0
+end
+
+to _tc_update_comp_props with st cname props line
+  set cp to _tc_find_comp(st, cname)
+  if cp is not 0
+    set cp[1] to props
+    set cp[2] to line
+  end
+  return 0
+end
+
+to _tc_parse_ret_ann with st record_spans
+  if _tc_is_op(st, 0, "->") is 0
+    return [0, "any"]
+  end
+  set r_s to _tc_trim_left_ws(st[0][6], _tc_ts_at(st, 0))
+  set _ to _tc_adv(st)
+  set rt to _tc_parse_type(st, record_spans)
+  if record_spans is 1
+    set _ to _tc_add_span(st, r_s, _tc_te_at(st, 0 - 1), "")
+  end
+  return [1, rt]
+end
+
+to _tc_eat_end with st
+  if _tc_is_id(st, 0, "end") is 1 or _tc_is_op(st, 0, ";;") is 1
+    set _ to _tc_adv(st)
+  end
+  return 0
+end
+
+to _tc_pass1_collect with st
+  set src to st[0][6]
+  set st[1] to 0
+
+  while _tc_tk_at(st, 0) is not 0
+    set at_ls to 0
+    if st[1] is 0 or _tc_tk_at(st, 0 - 1) is 6
+      set at_ls to 1
+    end
+
+    if at_ls is 1 and _tc_tk_at(st, 0) is 4 and _tc_tk_at(st, 1) is 4
+      set kw to _tc_tt_at(st, 0)
+
+      if str_eq(kw, "shape") is 1
+        set sh_start to _tc_ts_at(st, 0)
+        set _ to _tc_adv(st)
+        set sname to _tc_tt_at(st, 0)
+        set _ to _tc_adv(st)
+        if _tc_is_op(st, 0, "::") is 1
+          set _ to _tc_adv(st)
+        end
+        set fields to mklist(0)
+        set sh_done to 0
+        while sh_done is 0 and _tc_tk_at(st, 0) is not 0
+          set _ to _tc_skip_nl(st)
+          if _tc_is_id(st, 0, "end") is 1 or _tc_is_op(st, 0, ";;") is 1
+            set sh_end to _tc_te_at(st, 0)
+            set _ to _tc_adv(st)
+            set _ to _tc_add_span(st, sh_start, sh_end, _tc_only_newlines(src, sh_start, sh_end))
+            set sh_done to 1
+          else
+            if _tc_tk_at(st, 0) is 4
+              set fname to _tc_tt_at(st, 0)
+              set _ to _tc_adv(st)
+              set fopt to 0
+              if _tc_is_op(st, 0, "?") is 1
+                set fopt to 1
+                set _ to _tc_adv(st)
+              end
+              set ftype to "any"
+              if _tc_is_op(st, 0, ":") is 1
+                set _ to _tc_adv(st)
+                set ftype to _tc_parse_type(st, 1)
+              end
+              if _tc_in_words("|,|;|", _tc_tt_at(st, 0)) is 1
+                set _ to _tc_adv(st)
+              end
+              set fields to list_append(fields, [fname, ftype, fopt])
+            else
+              set _ to _tc_adv(st)
+            end
+          end
+        end
+        set _ to _tc_update_shape_fields(st, sname, fields)
+      else
+        if str_eq(kw, "component") is 1
+          set cline to _tc_tl_at(st, 0)
+          set _ to _tc_add_span(st, _tc_ts_at(st, 0), _tc_te_at(st, 0), "to")
+          set _ to _tc_adv(st)
+          set cname to _tc_tt_at(st, 0)
+          set _ to _tc_adv(st)
+          set props to _tc_parse_param_list(st, 1, 1)
+          set _ to _tc_parse_ret_ann(st, 1)
+          set _ to _tc_update_comp_props(st, cname, props, cline)
+          set _ to _tc_scope_bind(st[8], cname, _tc_build_fn_sig_type(props, "text"), 1)
+        else
+          if _tc_in_words("|to|conjure|", kw) is 1
+            set fline to _tc_tl_at(st, 0)
+            set _ to _tc_adv(st)
+            set fname2 to _tc_tt_at(st, 0)
+            set _ to _tc_adv(st)
+            set params to _tc_parse_param_list(st, 1, 1)
+            set rinfo to _tc_parse_ret_ann(st, 1)
+            if _tc_find_func(st, fname2) is 0
+              set st[6] to list_append(st[6], [fname2, params, rinfo[1], rinfo[0], fline])
+              set _ to _tc_scope_bind(st[8], fname2, _tc_build_fn_sig_type(params, rinfo[1]), 1)
+            end
+          else
+            set _ to _tc_adv(st)
+          end
+        end
+      end
+    else
+      set _ to _tc_adv(st)
+    end
+  end
+  set st[1] to 0
+  return 0
+end
+
+# ---- 8. Built-in Function Signatures & Call Verification --------------------
+
+to _tc_builtin_fixed_table
+  set t1 to "|speak:any>nothing|typeof:any>text|upper:text>text|lower:text>text|trim:text>text|chr:int>text|str:any>text|text:any>text|i2f:int>float|f2i:float>int|"
+  set t2 to "fsqrt:float>float|fsin:float>float|fcos:float>float|ftan:float>float|fexp:float>float|flog:float>float|fabs:float>float|fneg:float>float|fceil:float>float|ffloor:float>float|fround:float>float|"
+  set t3 to "mklist:int>list<any>|range:int>list<int>|sequence:int>list<int>|sum:list<int>>int|random:int>int|keys:tome<any>>list<text>|inscriptions:tome<any>>list<text>|read_file:text>text|http_get:text>text|"
+  set t4 to "int:text | float | int | bool>int|num:text | float | int>float|abs:int | float>int|min:int | float,int | float>int|max:int | float,int | float>int|least:int | float,int | float>int|greatest:int | float,int | float>int|"
+  set t5 to "concat:text,text>text|find:text,text>int|contains:text,text>bool|split:text,text>list<text>|shatter:text,text>list<text>|join:list<any>,text>text|weave:list<any>,text>text|ord:text,int>int|fpow:float,float>float|has:tome<any>,text>bool|write_file:text,text>int|fbyte:float,int>int|substr:text,int,int>text|replace:text,text,text>text|"
+  set t6 to "is_some:option<any>>bool|is_none:option<any>>bool|is_ok:result<any, any>>bool|is_err:result<any, any>>bool|"
+  return t1 + t2 + t3 + t4 + t5 + t6
+end
+
+to _tc_is_builtin with name
+  if _tc_in_words("|Some|None|Ok|Err|unwrap_or|result_unwrap_or|length|len|measure|values|contents|", name) is 1
+    return 1
+  end
+  if find(_tc_builtin_fixed_table(), concat("|", concat(name, ":"))) >= 0
+    return 1
+  end
+  return 0
+end
+
+to _tc_expect_arg with st fn_name idx actual_t expected_t line
+  if _tc_is_assignable(actual_t, expected_t, st) is 0
+    set _ to _tc_add_diag(st, line, "TC004", "Argument " + str(idx + 1) + " of '" + fn_name + "' expected '" + expected_t + "', got '" + actual_t + "'")
+  end
+  return 0
+end
+
+to _tc_expect_arity with st fn_name argc want line
+  if argc is not want
+    set _ to _tc_add_diag(st, line, "TC003", "Function '" + fn_name + "' expected " + str(want) + " argument(s), got " + str(argc))
+    return 0
+  end
+  return 1
+end
+
+to _tc_check_builtin_call with st name arg_types line
+  set argc to length(arg_types)
+
+  if str_eq(name, "Some") is 1
+    if _tc_expect_arity(st, name, argc, 1, line) is 0
+      return "option<any>"
+    end
+    return concat("option<", concat(arg_types[0], ">"))
+  end
+  if str_eq(name, "None") is 1
+    set _ to _tc_expect_arity(st, name, argc, 0, line)
+    return "option<any>"
+  end
+  if str_eq(name, "Ok") is 1
+    if _tc_expect_arity(st, name, argc, 1, line) is 0
+      return "result<any, any>"
+    end
+    return concat("result<", concat(arg_types[0], ", any>"))
+  end
+  if str_eq(name, "Err") is 1
+    if _tc_expect_arity(st, name, argc, 1, line) is 0
+      return "result<any, any>"
+    end
+    return concat("result<any, ", concat(arg_types[0], ">"))
+  end
+  if str_eq(name, "unwrap_or") is 1
+    if _tc_expect_arity(st, name, argc, 2, line) is 0
+      return "any"
+    end
+    set _ to _tc_expect_arg(st, name, 0, arg_types[0], "option<any>", line)
+    set opt_in to _tc_generic_inner1(arg_types[0], "option<")
+    if length(opt_in) > 0 and str_eq(opt_in, "any") is 0
+      set _ to _tc_expect_arg(st, name, 1, arg_types[1], opt_in, line)
+      return concat(opt_in, "")
+    end
+    return concat(arg_types[1], "")
+  end
+  if str_eq(name, "result_unwrap_or") is 1
+    if _tc_expect_arity(st, name, argc, 2, line) is 0
+      return "any"
+    end
+    set _ to _tc_expect_arg(st, name, 0, arg_types[0], "result<any, any>", line)
+    set rps to _tc_result_parts(arg_types[0])
+    if length(rps) is 2 and str_eq(rps[0], "any") is 0
+      set _ to _tc_expect_arg(st, name, 1, arg_types[1], rps[0], line)
+      return concat(rps[0], "")
+    end
+    return concat(arg_types[1], "")
+  end
+  if _tc_in_words("|length|len|measure|", name) is 1
+    if _tc_expect_arity(st, name, argc, 1, line) is 1
+      set a0 to arg_types[0]
+      if str_eq(a0, "any") is 0 and str_eq(a0, "text") is 0 and text_starts_with(a0, "list<") is 0 and text_starts_with(a0, "tome<") is 0 and text_starts_with(a0, "tome{") is 0 and _tc_find_shape(st, a0) is 0
+        set _ to _tc_add_diag(st, line, "TC004", "Argument 1 of '" + name + "' expected 'text | list | tome', got '" + a0 + "'")
+      end
+    end
+    return "int"
+  end
+  if _tc_in_words("|values|contents|", name) is 1
+    if _tc_expect_arity(st, name, argc, 1, line) is 0
+      return "list<any>"
+    end
+    set _ to _tc_expect_arg(st, name, 0, arg_types[0], "tome<any>", line)
+    set tv_in to _tc_generic_inner1(arg_types[0], "tome<")
+    if length(tv_in) > 0
+      return concat("list<", concat(tv_in, ">"))
+    end
+    return "list<any>"
+  end
+
+  set tbl to _tc_builtin_fixed_table()
+  set needle to concat("|", concat(name, ":"))
+  set pos to find(tbl, needle)
+  if pos >= 0
+    set spec_s to pos + length(needle)
+    set rest to substr(tbl, spec_s, length(tbl) - spec_s)
+    set end_bar to find(rest, "|")
+    set entry to substr(rest, 0, end_bar)
+    # Find last '>' separating param types from return type
+    set gt_pos to length(entry) - 1
+    while gt_pos >= 0 and ord(entry, gt_pos) is not 62
+      set gt_pos to gt_pos - 1
+    end
+    set params_csv to substr(entry, 0, gt_pos)
+    set ret_t to substr(entry, gt_pos + 1, length(entry) - gt_pos - 1)
+    set want_ps to _tc_split_top(params_csv, 44)
+    if _tc_expect_arity(st, name, argc, length(want_ps), line) is 1
+      set k to 0
+      while k < argc
+        set _ to _tc_expect_arg(st, name, k, arg_types[k], want_ps[k], line)
+        set k to k + 1
+      end
+    end
+    return concat(ret_t, "")
+  end
+
+  return "any"
+end
+
+to _tc_verify_prop_map with st cname props pairs line
+  set n_props to length(props)
+  set pi to 0
+  while pi < n_props
+    set pr to props[pi]
+    set pname to pr[0]
+    set ptype to pr[1]
+    set popt to pr[2]
+    set found to 0
+    set val_t to ""
+    set ni to 0
+    while ni < length(pairs)
+      set np to pairs[ni]
+      if str_eq(np[0], pname) is 1
+        set found to 1
+        set val_t to np[1]
+      end
+      set ni to ni + 1
+    end
+    if found is 0
+      if popt is 0
+        set _ to _tc_add_diag(st, line, "TC006", "Missing required prop '" + pname + "' on component '" + cname + "'")
+      end
+    else
+      set allow_t to ptype
+      if popt is 1
+        set allow_t to _tc_join_two_types(ptype, "nothing")
+      end
+      if _tc_is_assignable(val_t, allow_t, st) is 0
+        set _ to _tc_add_diag(st, line, "TC006", "Prop '" + pname + "' on component '" + cname + "' expected '" + ptype + "', got '" + val_t + "'")
+      end
+    end
+    set pi to pi + 1
+  end
+  return "text"
+end
+
+to _tc_check_comp_props_call with st comp arg_types named_pairs line
+  set cname to comp[0]
+  set props to comp[1]
+  if length(named_pairs) > 0
+    return _tc_verify_prop_map(st, cname, props, named_pairs, line)
+  end
+  if length(arg_types) is 1 and (text_starts_with(arg_types[0], "tome{") is 1 or str_eq(arg_types[0], "tome<any>") is 1)
+    return _tc_verify_prop_map(st, cname, props, _tc_tome_struct_fields(arg_types[0]), line)
+  end
+  set n_props to length(props)
+  set argc to length(arg_types)
+  set pos_pairs to mklist(0)
+  set pk to 0
+  while pk < argc and pk < n_props
+    set pr3 to props[pk]
+    set pp to mklist(2)
+    set pp[0] to pr3[0]
+    set pp[1] to arg_types[pk]
+    set pos_pairs to list_append(pos_pairs, pp)
+    set pk to pk + 1
+  end
+  set _ to _tc_verify_prop_map(st, cname, props, pos_pairs, line)
+  if argc > n_props
+    set _ to _tc_add_diag(st, line, "TC003", "Component '" + cname + "' accepts at most " + str(n_props) + " prop(s), got " + str(argc))
+  end
+  return "text"
+end
+
+to _tc_check_user_fn_call with st fn_rec arg_types line
+  set fname to fn_rec[0]
+  set params to fn_rec[1]
+  set ret_t to fn_rec[2]
+  set max_a to length(params)
+  set min_a to 0
+  set i to 0
+  while i < max_a
+    set p to params[i]
+    if p[2] is 0
+      set min_a to i + 1
+    end
+    set i to i + 1
+  end
+
+  set argc to length(arg_types)
+  if argc < min_a or argc > max_a
+    if min_a is max_a
+      set _ to _tc_add_diag(st, line, "TC003", "Function '" + fname + "' expected " + str(max_a) + " argument(s), got " + str(argc))
+    else
+      set _ to _tc_add_diag(st, line, "TC003", "Function '" + fname + "' expected " + str(min_a) + ".." + str(max_a) + " argument(s), got " + str(argc))
+    end
+    return concat(ret_t, "")
+  end
+
+  set j to 0
+  while j < argc
+    set prm to params[j]
+    set ptype to prm[1]
+    if prm[2] is 1
+      set ptype to _tc_join_two_types(ptype, "nothing")
+    end
+    set at to arg_types[j]
+    if _tc_check_tome_vs_target(st, at, prm[1], line) is 0
+      if _tc_is_assignable(at, ptype, st) is 0
+        set _ to _tc_add_diag(st, line, "TC004", "Argument " + str(j + 1) + " ('" + prm[0] + "') of '" + fname + "' expected '" + ptype + "', got '" + at + "'")
+      end
+    end
+    set j to j + 1
+  end
+  return concat(ret_t, "")
+end
+
+to _tc_check_fn_value_call with st label fn_t arg_types line
+  set fparts to _tc_fn_type_parts(fn_t)
+  if length(fparts) is not 2
+    return "any"
+  end
+  set ptypes to fparts[0]
+  set ret_t to fparts[1]
+  set argc to length(arg_types)
+  if argc is not length(ptypes)
+    set _ to _tc_add_diag(st, line, "TC003", "Callable '" + label + "' expected " + str(length(ptypes)) + " argument(s), got " + str(argc))
+    return concat(ret_t, "")
+  end
+  set i to 0
+  while i < argc
+    if _tc_check_tome_vs_target(st, arg_types[i], ptypes[i], line) is 0
+      if _tc_is_assignable(arg_types[i], ptypes[i], st) is 0
+        set _ to _tc_add_diag(st, line, "TC004", "Argument " + str(i + 1) + " of '" + label + "' expected '" + ptypes[i] + "', got '" + arg_types[i] + "'")
+      end
+    end
+    set i to i + 1
+  end
+  return concat(ret_t, "")
+end
+
+to _tc_dispatch_call with st name arg_types named_pairs line
+  set comp to _tc_find_comp(st, name)
+  if comp is not 0
+    return _tc_check_comp_props_call(st, comp, arg_types, named_pairs, line)
+  end
+  if _tc_is_builtin(name) is 1
+    return _tc_check_builtin_call(st, name, arg_types, line)
+  end
+  set fn_rec to _tc_find_func(st, name)
+  if fn_rec is not 0
+    return _tc_check_user_fn_call(st, fn_rec, arg_types, line)
+  end
+  set var_info to _tc_scope_lookup(st[9], name)
+  if var_info[0] is 1
+    set vt to var_info[1]
+    if text_starts_with(vt, "fn(") is 1
+      return _tc_check_fn_value_call(st, name, vt, arg_types, line)
+    end
+    if str_eq(vt, "any") is 0
+      set _ to _tc_add_diag(st, line, "TC004", "Cannot invoke non-function value '" + name + "' of type '" + vt + "'")
+    end
+  end
+  return "any"
+end
+
+# ---- 9. Recursive-Descent Expression Type Checker ---------------------------
+#
+# Forward-structured mutual recursion: `_tc_parse_expr` calls lower-precedence
+# levels; atoms handle `( expr )`, `[ ... ]`, `{ ... }`, calls, indexing, fields.
+# Note: in SDEV v2 self-hosted codegen, functions must be defined before their
+# call sites unless recursive; to keep mutual recursion 100% compatible with
+# single-pass emit order, we route recursive sub-expression calls through a
+# level-parameterized `_tc_expr_prec(st, prec)`!
+#
+# Precedence levels for `_tc_expr_prec(st, prec)`:
+#   0 = pipe `|>`
+#   1 = logical `or` / `either` / `||`
+#   2 = logical `and` / `also` / `&&` (with short-circuit narrowing!)
+#   3 = unary `not` / `isnt` / `!`
+#   4 = equality & relational `is`, `is not`, `<`, `>`, `<=`, `>=`, `==`, `!=`
+#   5 = additive `+`, `-`
+#   6 = multiplicative `*`, `/`, `%`
+#   7 = unary `-`
+#   8 = postfix calls, indexing `[]`, field/method `.` & atoms
+
+to _tc_can_start_with_arg with st
+  set k to _tc_tk_at(st, 0)
+  if k is 1 or k is 2 or k is 3
+    return 1
+  end
+  if k is 5
+    set op to _tc_tt_at(st, 0)
+    if str_eq(op, "(") is 1 or str_eq(op, "[") is 1 or str_eq(op, "{") is 1
+      return 1
+    end
+    return 0
+  end
+  if k is 4
+    if _tc_in_words("|and|or|is|end|else|with|to|", _tc_tt_at(st, 0)) is 1
+      return 0
+    end
+    return 1
+  end
+  return 0
+end
+
+# Helper pointer cell for checking lambda bodies (wired after statement checker)
+to _tc_index_access_type with st target_t idx_t idx_lit_key has_lit_key line
+  if str_eq(target_t, "any") is 1
+    return "any"
+  end
+
+  set lst_el to _tc_generic_inner1(target_t, "list<")
+  if length(lst_el) > 0
+    if _tc_is_assignable(idx_t, "int", st) is 0
+      set _ to _tc_add_diag(st, line, "TC007", "List index must be 'int', got '" + idx_t + "'")
+    end
+    return concat(lst_el, "")
+  end
+
+  if str_eq(target_t, "text") is 1
+    if _tc_is_assignable(idx_t, "int", st) is 0
+      set _ to _tc_add_diag(st, line, "TC007", "Text index must be 'int', got '" + idx_t + "'")
+    end
+    return "text"
+  end
+
+  set tm_val to _tc_generic_inner1(target_t, "tome<")
+  if length(tm_val) > 0
+    if _tc_is_assignable(idx_t, "text", st) is 0
+      set _ to _tc_add_diag(st, line, "TC007", "Tome key index must be 'text', got '" + idx_t + "'")
+    end
+    return concat(tm_val, "")
+  end
+
+  if text_starts_with(target_t, "tome{") is 1
+    if _tc_is_assignable(idx_t, "text", st) is 0
+      set _ to _tc_add_diag(st, line, "TC007", "Tome key index must be 'text', got '" + idx_t + "'")
+    end
+    if has_lit_key is 1
+      set hit_t to _tc_tome_lookup(_tc_tome_struct_fields(target_t), idx_lit_key)
+      if length(hit_t) > 0
+        return hit_t
+      end
+    end
+    return "any"
+  end
+
+  set sh to _tc_find_shape(st, target_t)
+  if sh is not 0
+    if _tc_is_assignable(idx_t, "text", st) is 0
+      set _ to _tc_add_diag(st, line, "TC007", "Shape '" + target_t + "' key index must be 'text', got '" + idx_t + "'")
+      return "any"
+    end
+    if has_lit_key is 1
+      return _tc_field_access_type(st, target_t, idx_lit_key, line)
+    end
+    return "any"
+  end
+
+  set _ to _tc_add_diag(st, line, "TC007", "Cannot index value of non-collection type '" + target_t + "'")
+  return "any"
+end
+
+to _tc_field_access_type with st target_t fname line
+  if str_eq(target_t, "any") is 1
+    return "any"
+  end
+  set sh to _tc_find_shape(st, target_t)
+  if sh is not 0
+    set shf to _tc_shape_field(sh, fname)
+    if shf is not 0
+      if shf[2] is 1
+        return _tc_join_two_types(shf[1], "nothing")
+      end
+      return concat(shf[1], "")
+    end
+    set _ to _tc_add_diag(st, line, "TC006", "Field '" + fname + "' does not exist on shape '" + target_t + "'")
+    return "any"
+  end
+  if text_starts_with(target_t, "tome{") is 1
+    set hit_t2 to _tc_tome_lookup(_tc_tome_struct_fields(target_t), fname)
+    if length(hit_t2) > 0
+      return hit_t2
+    end
+    return "any"
+  end
+  set tv to _tc_generic_inner1(target_t, "tome<")
+  if length(tv) > 0
+    return concat(tv, "")
+  end
+  if _tc_has_kind(st, target_t) is 1
+    return "any"
+  end
+  set _ to _tc_add_diag(st, line, "TC006", "Cannot read property '" + fname + "' on type '" + target_t + "'")
+  return "any"
+end
+
+to _tc_check_bin_arith with st op lt rt line
+  if str_eq(op, "+") is 1
+    if _tc_in_words("|bool|nothing|", lt) is 1 or _tc_in_words("|bool|nothing|", rt) is 1
+      set _ to _tc_add_diag(st, line, "TC002", "Operator '+' cannot be applied to types '" + lt + "' and '" + rt + "'")
+      return "any"
+    end
+    if str_eq(lt, "any") is 1 or str_eq(rt, "any") is 1
+      if str_eq(lt, "text") is 1 or str_eq(rt, "text") is 1
+        return "text"
+      end
+      return "any"
+    end
+    if _tc_is_numeric(lt) is 1 and _tc_is_numeric(rt) is 1
+      if str_eq(lt, "float") is 1 or str_eq(rt, "float") is 1
+        return "float"
+      end
+      return "int"
+    end
+    if str_eq(lt, "text") is 1 and str_eq(rt, "text") is 1
+      return "text"
+    end
+    set ll to _tc_generic_inner1(lt, "list<")
+    set rl to _tc_generic_inner1(rt, "list<")
+    if length(ll) > 0 and length(rl) > 0
+      return concat("list<", concat(_tc_join_two_types(ll, rl), ">"))
+    end
+    set _ to _tc_add_diag(st, line, "TC002", "Operator '+' cannot be applied to types '" + lt + "' and '" + rt + "'")
+    return "any"
+  end
+
+  if (_tc_is_numeric(lt) is 0 and str_eq(lt, "any") is 0) or (_tc_is_numeric(rt) is 0 and str_eq(rt, "any") is 0)
+    set _ to _tc_add_diag(st, line, "TC002", "Arithmetic operator '" + op + "' requires numeric operands, got '" + lt + "' and '" + rt + "'")
+    return "any"
+  end
+  if str_eq(lt, "float") is 1 or str_eq(rt, "float") is 1
+    return "float"
+  end
+  if str_eq(lt, "int") is 1 or str_eq(rt, "int") is 1
+    return "int"
+  end
+  return "any"
+end
+
+to _tc_check_rel_cmp with st op lt rt line
+  if str_eq(lt, "any") is 1 or str_eq(rt, "any") is 1
+    if _tc_in_words("|bool|nothing|", lt) is 1 or _tc_in_words("|bool|nothing|", rt) is 1
+      set _ to _tc_add_diag(st, line, "TC002", "Comparison operator '" + op + "' cannot be applied to '" + lt + "' and '" + rt + "'")
+    end
+    return "bool"
+  end
+  if (_tc_is_numeric(lt) is 1 and _tc_is_numeric(rt) is 1) or (str_eq(lt, "text") is 1 and str_eq(rt, "text") is 1)
+    return "bool"
+  end
+  set _ to _tc_add_diag(st, line, "TC002", "Comparison operator '" + op + "' requires matching numeric or text operands, got '" + lt + "' and '" + rt + "'")
+  return "bool"
+end
+
+to _tc_parse_paren_exprs with st
+  set out to mklist(0)
+  if _tc_is_op(st, 0, "(") is 0
+    return out
+  end
+  set _ to _tc_adv(st)
+  set _ to _tc_skip_nl(st)
+  if _tc_is_op(st, 0, ")") is 0 and _tc_tk_at(st, 0) is not 0
+    set out to list_append(out, _tc_expr_prec(st, 0))
+    set _ to _tc_skip_nl(st)
+    while _tc_is_op(st, 0, ",") is 1
+      set _ to _tc_adv(st)
+      set _ to _tc_skip_nl(st)
+      if _tc_is_op(st, 0, ")") is 0
+        set out to list_append(out, _tc_expr_prec(st, 0))
+        set _ to _tc_skip_nl(st)
+      end
+    end
+  end
+  if _tc_is_op(st, 0, ")") is 1
+    set _ to _tc_adv(st)
+  end
+  return out
+end
+
+to _tc_expr_prec with st prec
+  if prec is 0
+    set lt to _tc_expr_prec(st, 1)
+    while _tc_is_op(st, 0, "|>") is 1
+      set pline to _tc_tl_at(st, 0)
+      set _ to _tc_adv(st)
+      if _tc_tk_at(st, 0) is 4
+        set fn_nm to _tc_tt_at(st, 0)
+        set _ to _tc_adv(st)
+                                      set pipe_args to mklist(1)
+        set pipe_args[0] to lt
+        if _tc_is_op(st, 0, "(") is 1
+          set extra_pa to _tc_parse_paren_exprs(st)
+          set epi to 0
+          while epi < length(extra_pa)
+            set pipe_args to list_append(pipe_args, extra_pa[epi])
+            set epi to epi + 1
+          end
+        end
+        set lt to _tc_dispatch_call(st, fn_nm, pipe_args, mklist(0), pline)
+      else
+        set _ to _tc_expr_prec(st, 1)
+        set lt to "any"
+      end
+    end
+    return concat(lt, "")
+  end
+
+  if prec is 1
+    set lt1 to _tc_expr_prec(st, 2)
+    while _tc_is_id(st, 0, "or") is 1 or _tc_is_id(st, 0, "either") is 1 or _tc_is_op(st, 0, "||") is 1
+      set _ to _tc_adv(st)
+      set _ to _tc_expr_prec(st, 2)
+      set lt1 to "bool"
+    end
+    return concat(lt1, "")
+  end
+
+  if prec is 2
+    set lhs_start to st[1]
+    set lt2 to _tc_expr_prec(st, 3)
+    set lhs_end to st[1]
+    while _tc_is_id(st, 0, "and") is 1 or _tc_is_id(st, 0, "also") is 1 or _tc_is_op(st, 0, "&&") is 1
+      set _ to _tc_adv(st)
+      set saved_sc to st[9]
+      set nars to _tc_extract_narrowings(st, lhs_start, lhs_end, saved_sc)
+      if length(nars) > 0
+        set rhs_sc to _tc_scope_clone(saved_sc)
+        set _ to _tc_apply_narrowings(rhs_sc, nars, 1)
+        set st[9] to rhs_sc
+      end
+      set lhs_start to st[1]
+      set _ to _tc_expr_prec(st, 3)
+      set lhs_end to st[1]
+      set st[9] to saved_sc
+      set lt2 to "bool"
+    end
+    return concat(lt2, "")
+  end
+
+  if prec is 3
+    if _tc_is_id(st, 0, "not") is 1 or _tc_is_id(st, 0, "isnt") is 1 or _tc_is_op(st, 0, "!") is 1
+      set _ to _tc_adv(st)
+      set _ to _tc_expr_prec(st, 3)
+      return "bool"
+    end
+    return _tc_expr_prec(st, 4)
+  end
+
+  if prec is 4
+    set lt4 to _tc_expr_prec(st, 5)
+    set cont4 to 1
+    while cont4 is 1
+      if _tc_is_id(st, 0, "is") is 1
+        set _ to _tc_adv(st)
+        if _tc_is_id(st, 0, "not") is 1
+          set _ to _tc_adv(st)
+        end
+        set _ to _tc_expr_prec(st, 5)
+        set lt4 to "bool"
+      else
+        if _tc_in_words("|equals|same|differs|==|!=|<>|", _tc_tt_at(st, 0)) is 1
+          set _ to _tc_adv(st)
+          set _ to _tc_expr_prec(st, 5)
+          set lt4 to "bool"
+        else
+          if _tc_tk_at(st, 0) is 5 and _tc_in_words("|<|>|<=|>=|", _tc_tt_at(st, 0)) is 1
+            set cmp_op to _tc_tt_at(st, 0)
+            set cmp_ln to _tc_tl_at(st, 0)
+            set _ to _tc_adv(st)
+            set rt4 to _tc_expr_prec(st, 5)
+            set lt4 to _tc_check_rel_cmp(st, cmp_op, lt4, rt4, cmp_ln)
+          else
+            set cont4 to 0
+          end
+        end
+      end
+    end
+    return concat(lt4, "")
+  end
+
+  if prec is 5
+    set lt5 to _tc_expr_prec(st, 6)
+    while _tc_is_op(st, 0, "+") is 1 or _tc_is_op(st, 0, "-") is 1
+      set aop to _tc_tt_at(st, 0)
+      set aln to _tc_tl_at(st, 0)
+      set _ to _tc_adv(st)
+      set rt5 to _tc_expr_prec(st, 6)
+      set lt5 to _tc_check_bin_arith(st, aop, lt5, rt5, aln)
+    end
+    return concat(lt5, "")
+  end
+
+  if prec is 6
+    set lt6 to _tc_expr_prec(st, 7)
+    while _tc_is_op(st, 0, "*") is 1 or _tc_is_op(st, 0, "/") is 1 or _tc_is_op(st, 0, "%") is 1
+      set mop to _tc_tt_at(st, 0)
+      set mln to _tc_tl_at(st, 0)
+      set _ to _tc_adv(st)
+      set rt6 to _tc_expr_prec(st, 7)
+      set lt6 to _tc_check_bin_arith(st, mop, lt6, rt6, mln)
+    end
+    return concat(lt6, "")
+  end
+
+  if prec is 7
+    if _tc_is_op(st, 0, "-") is 1
+      set uln to _tc_tl_at(st, 0)
+      set _ to _tc_adv(st)
+      set ut to _tc_expr_prec(st, 7)
+      if _tc_is_numeric(ut) is 0 and str_eq(ut, "any") is 0
+        set _ to _tc_add_diag(st, uln, "TC002", "Unary '-' requires a numeric operand, got '" + ut + "'")
+        return "any"
+      end
+      return concat(ut, "")
+    end
+    return _tc_expr_prec(st, 8)
+  end
+
+  # prec == 8: atom + postfix
+  set k to _tc_tk_at(st, 0)
+  set txt to _tc_tt_at(st, 0)
+  set line to _tc_tl_at(st, 0)
+  set cur_t to "any"
+  set atom_ident to ""
+
+  if k is 1
+    set _ to _tc_adv(st)
+    set cur_t to "int"
+  else
+    if k is 2
+      set _ to _tc_adv(st)
+      set cur_t to "float"
+    else
+      if k is 3
+        set _ to _tc_adv(st)
+        set cur_t to "text"
+      else
+        if k is 5 and str_eq(txt, "(") is 1
+          set _ to _tc_adv(st)
+          set _ to _tc_skip_nl(st)
+          set cur_t to _tc_expr_prec(st, 0)
+          set _ to _tc_skip_nl(st)
+          if _tc_is_op(st, 0, ")") is 1
+            set _ to _tc_adv(st)
+          end
+        else
+          if k is 5 and str_eq(txt, "[") is 1
+            set _ to _tc_adv(st)
+            set _ to _tc_skip_nl(st)
+            set el_types to mklist(0)
+            if _tc_is_op(st, 0, "]") is 0 and _tc_tk_at(st, 0) is not 0
+              set el_types to list_append(el_types, _tc_expr_prec(st, 0))
+              set _ to _tc_skip_nl(st)
+              while _tc_is_op(st, 0, ",") is 1
+                set _ to _tc_adv(st)
+                set _ to _tc_skip_nl(st)
+                if _tc_is_op(st, 0, "]") is 0
+                  set el_types to list_append(el_types, _tc_expr_prec(st, 0))
+                  set _ to _tc_skip_nl(st)
+                end
+              end
+            end
+            if _tc_is_op(st, 0, "]") is 1
+              set _ to _tc_adv(st)
+            end
+            if length(el_types) is 0
+              set cur_t to "list<any>"
+            else
+              set cur_t to concat("list<", concat(_tc_make_union(el_types), ">"))
+            end
+          else
+            if k is 5 and str_eq(txt, "{") is 1
+              set _ to _tc_adv(st)
+              set _ to _tc_skip_nl(st)
+              set struct_entries to mklist(0)
+              set dyn_vals to mklist(0)
+              set has_dyn to 0
+              if _tc_is_op(st, 0, "}") is 0 and _tc_tk_at(st, 0) is not 0
+                set more_pairs to 1
+                while more_pairs is 1
+                  set _ to _tc_skip_nl(st)
+                  if _tc_is_op(st, 0, "}") is 1 or _tc_tk_at(st, 0) is 0
+                    set more_pairs to 0
+                  else
+                    set key_name to ""
+                    set is_static_k to 0
+                    if (_tc_tk_at(st, 0) is 4 or _tc_tk_at(st, 0) is 3) and _tc_is_op(st, 1, ":") is 1
+                      set key_name to _tc_tt_at(st, 0)
+                      set is_static_k to 1
+                      set _ to _tc_adv(st)
+                      set _ to _tc_adv(st)
+                    else
+                      set has_dyn to 1
+                      set kt to _tc_expr_prec(st, 0)
+                      set _ to _tc_expect_arg(st, "tome", 0, kt, "text", _tc_tl_at(st, 0))
+                      if _tc_is_op(st, 0, ":") is 1
+                        set _ to _tc_adv(st)
+                      end
+                    end
+                    set vt to _tc_expr_prec(st, 0)
+                    if is_static_k is 1
+                      set struct_entries to list_append(struct_entries, concat(key_name, concat(":", vt)))
+                    end
+                    set dyn_vals to list_append(dyn_vals, vt)
+                    set _ to _tc_skip_nl(st)
+                    if _tc_is_op(st, 0, ",") is 1
+                      set _ to _tc_adv(st)
+                    else
+                      set more_pairs to 0
+                    end
+                  end
+                end
+              end
+              set _ to _tc_skip_nl(st)
+              if _tc_is_op(st, 0, "}") is 1
+                set _ to _tc_adv(st)
+              end
+              if length(dyn_vals) is 0
+                set cur_t to "tome<any>"
+              else
+                if has_dyn is 0
+                  set cur_t to concat("tome{", concat(join(struct_entries, ", "), "}"))
+                else
+                  set cur_t to concat("tome<", concat(_tc_make_union(dyn_vals), ">"))
+                end
+              end
+            else
+              if k is 4
+                if _tc_in_words("|true|false|yep|nope|", txt) is 1
+                  set _ to _tc_adv(st)
+                  set cur_t to "bool"
+                else
+                  if _tc_in_words("|nothing|void|none|null|", txt) is 1
+                    set _ to _tc_adv(st)
+                    set cur_t to "nothing"
+                  else
+                    if str_eq(txt, "ref") is 1 and _tc_tk_at(st, 1) is 4
+                      set _ to _tc_adv(st)
+                      set rname to _tc_tt_at(st, 0)
+                      set _ to _tc_adv(st)
+                      set rf to _tc_find_func(st, rname)
+                      if rf is not 0
+                        set cur_t to _tc_build_fn_sig_type(rf[1], rf[2])
+                      else
+                        set cur_t to _tc_scope_get(st[9], rname)
+                      end
+                    else
+                      if str_eq(txt, "call") is 1 and _tc_tk_at(st, 1) is 4
+                        set _ to _tc_adv(st)
+                        set cname to _tc_tt_at(st, 0)
+                        set cline to _tc_tl_at(st, 0)
+                        set _ to _tc_adv(st)
+                        set cargs to _tc_parse_paren_exprs(st)
+                        set cfn_t to _tc_scope_get(st[9], cname)
+                        if text_starts_with(cfn_t, "fn(") is 1
+                          set cur_t to _tc_check_fn_value_call(st, cname, cfn_t, cargs, cline)
+                        else
+                          if str_eq(cfn_t, "any") is 0
+                            set _ to _tc_add_diag(st, cline, "TC004", "Cannot invoke non-function value '" + cname + "' of type '" + cfn_t + "'")
+                          end
+                          set cur_t to "any"
+                        end
+                      else
+                        if str_eq(txt, "new") is 1 and _tc_tk_at(st, 1) is 4
+                          set _ to _tc_adv(st)
+                          set cls_nm to _tc_tt_at(st, 0)
+                          set _ to _tc_adv(st)
+                          set _ to _tc_parse_paren_exprs(st)
+                          if _tc_has_kind(st, cls_nm) is 1
+                            set cur_t to cls_nm
+                          else
+                            set cur_t to "tome<any>"
+                          end
+                        else
+                          if str_eq(txt, "make") is 1
+                            set _ to _tc_adv(st)
+                            set lparams to _tc_parse_param_list(st, 1, 1)
+                            if _tc_is_id(st, 0, "capture") is 1
+                              set _ to _tc_adv(st)
+                              while _tc_tk_at(st, 0) is 4 and str_eq(_tc_tt_at(st, 0), "end") is 0
+                                set _ to _tc_adv(st)
+                              end
+                            end
+                            set lr_info to _tc_parse_ret_ann(st, 1)
+                            set ldepth to 1
+                            while ldepth > 0 and _tc_tk_at(st, 0) is not 0
+                              if _tc_tk_at(st, 0) is 4
+                                set lw to _tc_tt_at(st, 0)
+                                if _tc_in_words("|if|while|for|attempt|make|", lw) is 1
+                                  set ldepth to ldepth + 1
+                                end
+                                if str_eq(lw, "end") is 1
+                                  set ldepth to ldepth - 1
+                                end
+                              end
+                              set _ to _tc_adv(st)
+                            end
+                            set cur_t to _tc_build_fn_sig_type(lparams, lr_info[1])
+                          else
+                            set atom_ident to txt
+                            set _ to _tc_adv(st)
+                            if _tc_is_op(st, 0, "(") is 1 or _tc_is_id(st, 0, "with") is 1
+                              set is_paren_c to _tc_is_op(st, 0, "(")
+                              set _ to _tc_adv(st)
+                              set arg_ts to mklist(0)
+                              set named_ps to mklist(0)
+                              set arg_prec to 8
+                              if is_paren_c is 1
+                                set arg_prec to 0
+                                set _ to _tc_skip_nl(st)
+                              end
+                              set more_a to 1
+                              if is_paren_c is 1 and (_tc_is_op(st, 0, ")") is 1 or _tc_tk_at(st, 0) is 0)
+                                set more_a to 0
+                              end
+                              if is_paren_c is 0 and _tc_can_start_with_arg(st) is 0
+                                set more_a to 0
+                              end
+                              while more_a is 1
+                                if is_paren_c is 1
+                                  set _ to _tc_skip_nl(st)
+                                end
+                                if _tc_tk_at(st, 0) is 4 and _tc_is_op(st, 1, ":") is 1
+                                  set nk to _tc_tt_at(st, 0)
+                                  set _ to _tc_adv(st)
+                                  set _ to _tc_adv(st)
+                                  set named_ps to list_append(named_ps, [nk, _tc_expr_prec(st, arg_prec)])
+                                else
+                                  set arg_ts to list_append(arg_ts, _tc_expr_prec(st, arg_prec))
+                                end
+                                if is_paren_c is 1
+                                  set _ to _tc_skip_nl(st)
+                                  if _tc_is_op(st, 0, ",") is 1
+                                    set _ to _tc_adv(st)
+                                  else
+                                    set more_a to 0
+                                  end
+                                else
+                                  if _tc_can_start_with_arg(st) is 0
+                                    set more_a to 0
+                                  end
+                                end
+                              end
+                              if is_paren_c is 1 and _tc_is_op(st, 0, ")") is 1
+                                set _ to _tc_adv(st)
+                              end
+                              set cur_t to _tc_dispatch_call(st, atom_ident, arg_ts, named_ps, line)
+                              set atom_ident to ""
+                            else
+                              set cur_t to _tc_scope_get(st[9], atom_ident)
+                            end
+                          end
+                        end
+                      end
+                    end
+                  end
+                end
+              else
+                # Unexpected punctuation: advance to avoid infinite loop
+                if _tc_tk_at(st, 0) is not 0 and _tc_tk_at(st, 0) is not 6
+                  set _ to _tc_adv(st)
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
+  # Postfix indexing `[idx]` and field/method `.name`
+  set post_going to 1
+  while post_going is 1
+    if _tc_is_op(st, 0, "[") is 1
+      set idx_ln to _tc_tl_at(st, 0)
+      set _ to _tc_adv(st)
+      set has_lit_k to 0
+      set lit_k to ""
+      if _tc_tk_at(st, 0) is 3 and _tc_is_op(st, 1, "]") is 1
+        set has_lit_k to 1
+        set lit_k to _tc_tt_at(st, 0)
+      end
+      set idx_t to _tc_expr_prec(st, 0)
+      if _tc_is_op(st, 0, "]") is 1
+        set _ to _tc_adv(st)
+      end
+      set cur_t to _tc_index_access_type(st, cur_t, idx_t, lit_k, has_lit_k, idx_ln)
+    else
+      if _tc_is_op(st, 0, ".") is 1 and _tc_tk_at(st, 1) is 4
+        set dot_ln to _tc_tl_at(st, 0)
+        set _ to _tc_adv(st)
+        set fld_nm to _tc_tt_at(st, 0)
+        set _ to _tc_adv(st)
+        if _tc_is_op(st, 0, "(") is 1
+          set _ to _tc_parse_paren_exprs(st)
+          set mfn to _tc_find_func(st, concat(cur_t, concat("_", fld_nm)))
+          if mfn is not 0
+            set cur_t to mfn[2]
+          else
+            set cur_t to "any"
+          end
+        else
+          set cur_t to _tc_field_access_type(st, cur_t, fld_nm, dot_ln)
+        end
+      else
+        set post_going to 0
+      end
+    end
+  end
+
+  return concat(cur_t, "")
+end
+
+to _tc_parse_expr with st
+  return _tc_expr_prec(st, 0)
+end
+
+# ---- 10. Statement & Block Type Checker (Pass 2) ----------------------------
+
+to _tc_at_block_terminator with st
+  set k to _tc_tk_at(st, 0)
+  if k is 0
+    return 1
+  end
+  if k is 5 and str_eq(_tc_tt_at(st, 0), ";;") is 1
+    return 1
+  end
+  if k is 4
+    return _tc_in_words("|end|else|otherwise|rescue|case|", _tc_tt_at(st, 0))
+  end
+  return 0
+end
+
+to _tc_assign_var with st vname has_ann ann_t rhs_t line
+  set sc to st[9]
+  if has_ann is 1
+    if _tc_check_tome_vs_target(st, rhs_t, ann_t, line) is 0
+      if _tc_is_assignable(rhs_t, ann_t, st) is 0
+        set _ to _tc_add_diag(st, line, "TC001", "Type '" + rhs_t + "' is not assignable to variable '" + vname + "' of type '" + ann_t + "'")
+      end
+    end
+    set _ to _tc_scope_bind(sc, vname, ann_t, 1)
+    return 0
+  end
+
+  set prev to _tc_scope_lookup(sc, vname)
+  # Only enforce against local binding (or global when at top-level)
+  if prev[0] is 1 and prev[3] is 0
+    set prev_t to prev[1]
+    set prev_exp to prev[2]
+    if prev_exp is 1
+      if _tc_check_tome_vs_target(st, rhs_t, prev_t, line) is 0
+        if _tc_is_assignable(rhs_t, prev_t, st) is 0
+          set _ to _tc_add_diag(st, line, "TC001", "Type '" + rhs_t + "' is not assignable to variable '" + vname + "' of declared type '" + prev_t + "'")
+        end
+      end
+      return 0
+    end
+    if st[2] is 1
+      # Strict mode: forbid implicit retyping of inferred variables
+      if str_eq(prev_t, "nothing") is 1
+        set _ to _tc_scope_bind(sc, vname, rhs_t, 0)
+        return 0
+      end
+      if str_eq(prev_t, "list<any>") is 1 and text_starts_with(rhs_t, "list<") is 1
+        set _ to _tc_scope_bind(sc, vname, rhs_t, 0)
+        return 0
+      end
+      if str_eq(prev_t, "tome<any>") is 1 and (text_starts_with(rhs_t, "tome<") is 1 or text_starts_with(rhs_t, "tome{") is 1)
+        set _ to _tc_scope_bind(sc, vname, rhs_t, 0)
+        return 0
+      end
+      if _tc_is_assignable(rhs_t, prev_t, st) is 0
+        set _ to _tc_add_diag(st, line, "TC001", "Cannot implicitly retype variable '" + vname + "' from inferred '" + prev_t + "' to '" + rhs_t + "' in strict mode")
+        return 0
+      end
+      return 0
+    end
+  end
+
+  set _ to _tc_scope_bind(sc, vname, rhs_t, 0)
+  return 0
+end
+
+# Merge inferred bindings from two branches back into parent scope
+to _tc_merge_branch_scopes with dst_sc s1 s2 strict_mode
+  set n1 to s1[0]
+  set t1 to s1[1]
+  set e1 to s1[2]
+  set i to 0
+  while i < length(n1)
+    set nm to n1[i]
+    set dst_info to _tc_scope_lookup(dst_sc, nm)
+    set in_s2 to _tc_scope_lookup(s2, nm)
+    if dst_info[0] is 1 and dst_info[3] is 0
+      if dst_info[2] is 0 and strict_mode is 0 and in_s2[0] is 1
+        set joined to _tc_join_two_types(t1[i], in_s2[1])
+        set _ to _tc_scope_bind(dst_sc, nm, joined, 0)
+      end
+    else
+      if in_s2[0] is 1 and in_s2[3] is 0
+        set joined2 to _tc_join_two_types(t1[i], in_s2[1])
+        set is_e to 0
+        if e1[i] is 1 and in_s2[2] is 1
+          set is_e to 1
+        end
+        set _ to _tc_scope_bind(dst_sc, nm, joined2, is_e)
+      end
+    end
+    set i to i + 1
+  end
+  return 0
+end
+
+# `_tc_check_block` checks statements until a block terminator and returns
+# 1 if the block definitely returns/throws on all paths, else 0.
+to _tc_check_block with st
+  set def_ret to 0
+  set _ to _tc_skip_nl(st)
+
+  while _tc_at_block_terminator(st) is 0
+    set stmt_ret to _tc_check_stmt(st)
+    if stmt_ret is 1
+      set def_ret to 1
+    end
+    set _ to _tc_skip_nl(st)
+  end
+
+  return def_ret
+end
+
+to _tc_check_if_chain with st
+  set _ to _tc_adv(st)
+  set cond_s to st[1]
+  set _ to _tc_parse_expr(st)
+  set cond_e to st[1]
+  if _tc_is_op(st, 0, "::") is 1
+    set _ to _tc_adv(st)
+  end
+
+  set base_sc to st[9]
+  set nars to _tc_extract_narrowings(st, cond_s, cond_e, base_sc)
+  set then_sc to _tc_scope_clone(base_sc)
+  set _ to _tc_apply_narrowings(then_sc, nars, 1)
+  set st[9] to then_sc
+  set then_ret to _tc_check_block(st)
+
+  set else_sc to _tc_scope_clone(base_sc)
+  set _ to _tc_apply_narrowings(else_sc, nars, 2)
+
+  set closed_v1 to 0
+  if _tc_is_op(st, 0, ";;") is 1
+    set _ to _tc_adv(st)
+    set closed_v1 to 1
+    set _ to _tc_skip_nl(st)
+  end
+
+  set has_else to 0
+  set else_ret to 0
+  if _tc_in_words("|else|otherwise|", _tc_tt_at(st, 0)) is 1
+    set has_else to 1
+    set _ to _tc_adv(st)
+    if _tc_in_words("|if|ponder|", _tc_tt_at(st, 0)) is 1
+      set st[9] to else_sc
+      set else_ret to _tc_check_if_chain(st)
+      set else_sc to st[9]
+    else
+      if _tc_is_op(st, 0, "::") is 1
+        set _ to _tc_adv(st)
+      end
+      set st[9] to else_sc
+      set else_ret to _tc_check_block(st)
+      set _ to _tc_eat_end(st)
+    end
+  else
+    if closed_v1 is 0
+      set _ to _tc_eat_end(st)
+    end
+  end
+
+  if has_else is 0
+    if then_ret is 1
+      set st[9] to else_sc
+    else
+      set st[9] to base_sc
+    end
+    return 0
+  end
+  if then_ret is 1 and else_ret is 0
+    set st[9] to else_sc
+    return 0
+  end
+  if else_ret is 1 and then_ret is 0
+    set st[9] to then_sc
+    return 0
+  end
+  if then_ret is 1 and else_ret is 1
+    set st[9] to base_sc
+    return 1
+  end
+  set merged to _tc_scope_clone(base_sc)
+  set _ to _tc_merge_branch_scopes(merged, then_sc, else_sc, st[2])
+  set st[9] to merged
+  return 0
+end
+
+to _tc_check_stmt with st
+  set k to _tc_tk_at(st, 0)
+  set txt to _tc_tt_at(st, 0)
+  set line to _tc_tl_at(st, 0)
+
+  if k is 0
+    return 0
+  end
+
+  if k is 4 and str_eq(txt, "shape") is 1 and _tc_tk_at(st, 1) is 4
+    set _ to _tc_adv(st)
+    set _ to _tc_adv(st)
+    while _tc_tk_at(st, 0) is not 0
+      if _tc_is_id(st, 0, "end") is 1 or _tc_is_op(st, 0, ";;") is 1
+        set _ to _tc_adv(st)
+        return 0
+      end
+      set _ to _tc_adv(st)
+    end
+    return 0
+  end
+
+  if k is 4 and _tc_in_words("|component|to|conjure|", txt) is 1 and _tc_tk_at(st, 1) is 4
+    set is_comp to str_eq(txt, "component")
+    set fline to line
+    set _ to _tc_adv(st)
+    set fname to _tc_tt_at(st, 0)
+    set _ to _tc_adv(st)
+    set parsed_ps to _tc_parse_param_list(st, 0, 0)
+    set r_ann to _tc_parse_ret_ann(st, 0)
+    set has_decl_ret to r_ann[0]
+    set decl_ret to r_ann[1]
+    if _tc_is_op(st, 0, "::") is 1
+      set _ to _tc_adv(st)
+    end
+
+    set use_ps to parsed_ps
+    set fn_rec to 0
+    if is_comp is 1
+      set comp_rec to _tc_find_comp(st, fname)
+      if comp_rec is not 0
+        set use_ps to comp_rec[1]
+      end
+      set has_decl_ret to 0
+    else
+      set fn_rec to _tc_find_func(st, fname)
+      if fn_rec is not 0
+        set use_ps to fn_rec[1]
+        set decl_ret to fn_rec[2]
+        set has_decl_ret to fn_rec[3]
+      end
+    end
+
+    set saved_sc to st[9]
+    set saved_in to st[10]
+    set saved_ret to st[11]
+    set saved_inf to st[12]
+
+    set fn_sc to _tc_scope_new(st[8])
+    set pi to 0
+    while pi < length(use_ps)
+      set prm to use_ps[pi]
+      set pt to prm[1]
+      if prm[2] is 1
+        set pt to _tc_join_two_types(pt, "nothing")
+      end
+      set exp_flag to prm[3]
+      if is_comp is 1
+        set exp_flag to 1
+      end
+      set _ to _tc_scope_bind(fn_sc, prm[0], pt, exp_flag)
+      set pi to pi + 1
+    end
+
+    set st[9] to fn_sc
+    set st[10] to 1
+    if has_decl_ret is 1
+      set st[11] to decl_ret
+    else
+      set st[11] to ""
+    end
+    set st[12] to mklist(0)
+
+    set body_returns to _tc_check_block(st)
+    set _ to _tc_eat_end(st)
+
+    if is_comp is 0
+      if has_decl_ret is 1
+        if body_returns is 0 and _tc_is_assignable("nothing", decl_ret, st) is 0
+          set _ to _tc_add_diag(st, fline, "TC005", "Function '" + fname + "' declared return type '" + decl_ret + "' lacks a return statement on all code paths")
+        end
+      else
+        if length(st[12]) > 0 and fn_rec is not 0
+          set inf_ret to _tc_make_union(st[12])
+          set fn_rec[2] to inf_ret
+          set _ to _tc_scope_bind(st[8], fname, _tc_build_fn_sig_type(use_ps, inf_ret), 1)
+        end
+      end
+    end
+
+    set st[9] to saved_sc
+    set st[10] to saved_in
+    set st[11] to saved_ret
+    set st[12] to saved_inf
+    return 0
+  end
+
+  if k is 4 and str_eq(txt, "kind") is 1 and _tc_tk_at(st, 1) is 4
+    set _ to _tc_adv(st)
+    set _ to _tc_adv(st)
+    if _tc_is_id(st, 0, "extends") is 1 and _tc_tk_at(st, 1) is 4
+      set _ to _tc_adv(st)
+      set _ to _tc_adv(st)
+    end
+    set _ to _tc_skip_nl(st)
+    while _tc_at_block_terminator(st) is 0
+      set _ to _tc_check_stmt(st)
+      set _ to _tc_skip_nl(st)
+    end
+    set _ to _tc_eat_end(st)
+    return 0
+  end
+
+  # 5. `set` / `forge` / `fixed`
+  if k is 4 and _tc_in_words("|set|forge|fixed|", txt) is 1
+    set _ to _tc_adv(st)
+    if _tc_tk_at(st, 0) is not 4
+      return 0
+    end
+    set vname to _tc_tt_at(st, 0)
+    set v_end_off to _tc_te_at(st, 0)
+    set _ to _tc_adv(st)
+
+    # 5a. `set obj.field to expr`
+    if _tc_is_op(st, 0, ".") is 1 and _tc_tk_at(st, 1) is 4
+      set _ to _tc_adv(st)
+      set fld_name to _tc_tt_at(st, 0)
+      set _ to _tc_adv(st)
+      if _tc_in_words("|to|be|=|", _tc_tt_at(st, 0)) is 1
+        set _ to _tc_adv(st)
+      end
+      set val_t to _tc_parse_expr(st)
+      set obj_t to _tc_scope_get(st[9], vname)
+      set sh_obj to _tc_find_shape(st, obj_t)
+      if sh_obj is not 0
+        set shf to _tc_shape_field(sh_obj, fld_name)
+        if shf is 0
+          set _ to _tc_add_diag(st, line, "TC006", "Field '" + fld_name + "' does not exist on shape '" + obj_t + "'")
+        else
+          set exp_ft to shf[1]
+          if shf[2] is 1
+            set exp_ft to _tc_join_two_types(exp_ft, "nothing")
+          end
+          if _tc_is_assignable(val_t, exp_ft, st) is 0
+            set _ to _tc_add_diag(st, line, "TC006", "Field '" + fld_name + "' on shape '" + obj_t + "' expected '" + shf[1] + "', got '" + val_t + "'")
+          end
+        end
+      end
+      return 0
+    end
+
+    # 5b. `set arr[idx] to expr`
+    if _tc_is_op(st, 0, "[") is 1
+      set _ to _tc_adv(st)
+      set has_lit_k to 0
+      set lit_k to ""
+      if _tc_tk_at(st, 0) is 3 and _tc_is_op(st, 1, "]") is 1
+        set has_lit_k to 1
+        set lit_k to _tc_tt_at(st, 0)
+      end
+      set idx_t to _tc_parse_expr(st)
+      if _tc_is_op(st, 0, "]") is 1
+        set _ to _tc_adv(st)
+      end
+      if _tc_in_words("|to|be|=|", _tc_tt_at(st, 0)) is 1
+        set _ to _tc_adv(st)
+      end
+      set rhs_el_t to _tc_parse_expr(st)
+      set tgt_t to _tc_scope_get(st[9], vname)
+      set elem_expected to _tc_index_access_type(st, tgt_t, idx_t, lit_k, has_lit_k, line)
+      if _tc_find_shape(st, tgt_t) is not 0
+        if has_lit_k is 1 and _tc_is_assignable(rhs_el_t, elem_expected, st) is 0
+          set _ to _tc_add_diag(st, line, "TC006", "Field '" + lit_k + "' on shape '" + tgt_t + "' expected '" + elem_expected + "', got '" + rhs_el_t + "'")
+        end
+      else
+        if _tc_is_assignable(rhs_el_t, elem_expected, st) is 0
+          set _ to _tc_add_diag(st, line, "TC001", "Cannot assign element of type '" + rhs_el_t + "' into '" + tgt_t + "' (expected '" + elem_expected + "')")
+        end
+      end
+      return 0
+    end
+
+    # 5c. `set name (: Type)? to expr` / `forge name (: Type)? be expr`
+    set has_ann to 0
+    set ann_t to "any"
+    if _tc_is_op(st, 0, ":") is 1
+      set has_ann to 1
+      set _ to _tc_adv(st)
+      set ann_t to _tc_parse_type(st, 1)
+      set _ to _tc_add_span(st, v_end_off, _tc_te_at(st, 0 - 1), "")
+    end
+    if _tc_in_words("|to|be|=|", _tc_tt_at(st, 0)) is 1
+      set _ to _tc_adv(st)
+    end
+    set rhs_t to _tc_parse_expr(st)
+    set _ to _tc_assign_var(st, vname, has_ann, ann_t, rhs_t, line)
+    return 0
+  end
+
+  if k is 4 and _tc_is_id(st, 1, "be") is 1
+    set _ to _tc_adv(st)
+    set _ to _tc_adv(st)
+    set _ to _tc_assign_var(st, txt, 0, "any", _tc_parse_expr(st), line)
+    return 0
+  end
+
+  if k is 4 and _tc_in_words("|return|yield|", txt) is 1
+    set _ to _tc_adv(st)
+    set rval_t to "nothing"
+    if _tc_tk_at(st, 0) is not 6 and _tc_at_block_terminator(st) is 0
+      set rval_t to _tc_parse_expr(st)
+    end
+    set exp_r to st[11]
+    if length(exp_r) > 0
+      if _tc_check_tome_vs_target(st, rval_t, exp_r, line) is 0 and _tc_is_assignable(rval_t, exp_r, st) is 0
+        set _ to _tc_add_diag(st, line, "TC005", "Return value of type '" + rval_t + "' is not assignable to declared return type '" + exp_r + "'")
+      end
+    end
+    set st[12] to list_append(st[12], rval_t)
+    return 1
+  end
+
+  if k is 4 and _tc_in_words("|throw|hurl|", txt) is 1
+    set _ to _tc_adv(st)
+    set _ to _tc_parse_expr(st)
+    return 1
+  end
+
+  if k is 4 and str_eq(txt, "say") is 1
+    set _ to _tc_adv(st)
+    set _ to _tc_parse_expr(st)
+    return 0
+  end
+
+  if k is 4 and _tc_in_words("|use|summon|", txt) is 1
+    set _ to _tc_adv(st)
+    if _tc_tk_at(st, 0) is 3
+      set _ to _tc_adv(st)
+    end
+    return 0
+  end
+
+  if k is 4 and _tc_in_words("|break|continue|yeet|skip|", txt) is 1
+    set _ to _tc_adv(st)
+    return 0
+  end
+
+  if k is 4 and _tc_in_words("|if|ponder|", txt) is 1
+    return _tc_check_if_chain(st)
+  end
+
+  if k is 4 and _tc_in_words("|while|cycle|", txt) is 1
+    set _ to _tc_adv(st)
+    set wc_s to st[1]
+    set _ to _tc_parse_expr(st)
+    set wc_e to st[1]
+    if _tc_is_op(st, 0, "::") is 1
+      set _ to _tc_adv(st)
+    end
+    set w_base to st[9]
+    set wnars to _tc_extract_narrowings(st, wc_s, wc_e, w_base)
+    set w_sc to _tc_scope_clone(w_base)
+    set _ to _tc_apply_narrowings(w_sc, wnars, 1)
+    set st[9] to w_sc
+    set _ to _tc_check_block(st)
+    set _ to _tc_eat_end(st)
+    set st[9] to w_base
+    return 0
+  end
+
+  if k is 4 and _tc_in_words("|for|iterate|", txt) is 1
+    set _ to _tc_adv(st)
+    if _tc_is_id(st, 0, "each") is 1
+      set _ to _tc_adv(st)
+    end
+    set loop_var to "_"
+    set lv_end to _tc_te_at(st, 0)
+    if _tc_tk_at(st, 0) is 4
+      set loop_var to _tc_tt_at(st, 0)
+      set lv_end to _tc_te_at(st, 0)
+      set _ to _tc_adv(st)
+    end
+    set has_lv_ann to 0
+    set lv_ann_t to "any"
+    if _tc_is_op(st, 0, ":") is 1
+      set has_lv_ann to 1
+      set _ to _tc_adv(st)
+      set lv_ann_t to _tc_parse_type(st, 1)
+      set _ to _tc_add_span(st, lv_end, _tc_te_at(st, 0 - 1), "")
+    end
+    if _tc_in_words("|in|through|", _tc_tt_at(st, 0)) is 1
+      set _ to _tc_adv(st)
+    end
+    set iter_t to _tc_parse_expr(st)
+    if _tc_is_op(st, 0, "::") is 1
+      set _ to _tc_adv(st)
+    end
+    set elem_t to "any"
+    set lst_inner to _tc_generic_inner1(iter_t, "list<")
+    if length(lst_inner) > 0
+      set elem_t to lst_inner
+    else
+      if str_eq(iter_t, "text") is 1
+        set elem_t to "text"
+      else
+        if str_eq(iter_t, "any") is 0
+          set _ to _tc_add_diag(st, line, "TC002", "Cannot iterate over non-iterable value of type '" + iter_t + "'")
+        end
+      end
+    end
+    set f_base to st[9]
+    set f_sc to _tc_scope_clone(f_base)
+    if has_lv_ann is 1
+      if _tc_is_assignable(elem_t, lv_ann_t, st) is 0
+        set _ to _tc_add_diag(st, line, "TC001", "Loop variable '" + loop_var + "' annotated as '" + lv_ann_t + "' cannot receive elements of type '" + elem_t + "'")
+      end
+      set _ to _tc_scope_bind(f_sc, loop_var, lv_ann_t, 1)
+    else
+      set _ to _tc_scope_bind(f_sc, loop_var, elem_t, 0)
+    end
+    set st[9] to f_sc
+    set _ to _tc_check_block(st)
+    set _ to _tc_eat_end(st)
+    set st[9] to f_base
+    return 0
+  end
+
+  if k is 4 and str_eq(txt, "attempt") is 1
+    set _ to _tc_adv(st)
+    if _tc_is_op(st, 0, "::") is 1
+      set _ to _tc_adv(st)
+    end
+    set a_base to st[9]
+    set st[9] to _tc_scope_clone(a_base)
+    set a_ret to _tc_check_block(st)
+    if _tc_is_op(st, 0, ";;") is 1
+      set _ to _tc_adv(st)
+      set _ to _tc_skip_nl(st)
+    end
+    set r_ret to 0
+    if _tc_is_id(st, 0, "rescue") is 1
+      set _ to _tc_adv(st)
+      set r_sc to _tc_scope_clone(a_base)
+      if _tc_tk_at(st, 0) is 4
+        set _ to _tc_scope_bind(r_sc, _tc_tt_at(st, 0), "text", 1)
+        set _ to _tc_adv(st)
+      end
+      if _tc_is_op(st, 0, "::") is 1
+        set _ to _tc_adv(st)
+      end
+      set st[9] to r_sc
+      set r_ret to _tc_check_block(st)
+    end
+    set _ to _tc_eat_end(st)
+    set st[9] to a_base
+    if a_ret is 1 and r_ret is 1
+      return 1
+    end
+    return 0
+  end
+
+  if k is 4 and str_eq(txt, "match") is 1
+    set _ to _tc_adv(st)
+    set _ to _tc_parse_expr(st)
+    if _tc_is_op(st, 0, "::") is 1
+      set _ to _tc_adv(st)
+    end
+    set _ to _tc_skip_nl(st)
+    while _tc_is_id(st, 0, "case") is 1
+      set _ to _tc_adv(st)
+      if _tc_is_id(st, 0, "_") is 1
+        set _ to _tc_adv(st)
+      else
+        set _ to _tc_parse_expr(st)
+      end
+      if _tc_is_op(st, 0, "::") is 1
+        set _ to _tc_adv(st)
+      end
+      set m_base to st[9]
+      set st[9] to _tc_scope_clone(m_base)
+      set _ to _tc_check_block(st)
+      set st[9] to m_base
+      set _ to _tc_eat_end(st)
+      set _ to _tc_skip_nl(st)
+    end
+    set _ to _tc_eat_end(st)
+    return 0
+  end
+
+  # 17. Default: expression statement
+  set before_p to st[1]
+  set _ to _tc_parse_expr(st)
+  if st[1] is before_p
+    set _ to _tc_adv(st)
+  end
+  return 0
+end
+
+# ---- 11. Core Runner, Environment Builder & Span Erasure --------------------
+
+to _tc_format_shape_sig with sh
+  set fs to sh[1]
+  set parts to mklist(0)
+  set i to 0
+  while i < length(fs)
+    set f to fs[i]
+    set q to ""
+    if f[2] is 1
+      set q to "?"
+    end
+    set parts to list_append(parts, concat(f[0], concat(q, concat(": ", f[1]))))
+    set i to i + 1
+  end
+  return concat("shape{", concat(join(parts, ", "), "}"))
+end
+
+to _tc_build_env_summary with st
+  set env to {}
+  set shapes to st[4]
+  set i to 0
+  while i < length(shapes)
+    set sh to shapes[i]
+    set sname to sh[0]
+    set env[sname] to _tc_format_shape_sig(sh)
+    set i to i + 1
+  end
+  set gsc to st[8]
+  set gnames to gsc[0]
+  set gtypes to gsc[1]
+  set j to 0
+  while j < length(gnames)
+    set gn to gnames[j]
+    set gt to gtypes[j]
+    set env[gn] to gt
+    set j to j + 1
+  end
+  return env
+end
+
+to _tc_new_state with source strict_mode
+  set gsc to _tc_scope_new(0)
+  return [_tc_lex(source), 0, strict_mode, mklist(0), mklist(0), mklist(0), mklist(0), mklist(0), gsc, gsc, 0, "", mklist(0), mklist(0)]
+end
+
+to _tc_run_engine with source strict_mode
+  set st to _tc_new_state(source, strict_mode)
+  set _ to _tc_pass0_names(st)
+  set _ to _tc_pass1_collect(st)
+  set st[1] to 0
+  set _ to _tc_skip_nl(st)
+  while _tc_tk_at(st, 0) is not 0
+    if _tc_at_block_terminator(st) is 1
+      set _ to _tc_adv(st)
+    else
+      set _ to _tc_check_stmt(st)
+    end
+    set _ to _tc_skip_nl(st)
+  end
+  return st
+end
+
+to _tc_sort_spans with spans
+  set n to length(spans)
+  set arr to list_clone(spans)
+  set i to 1
+  while i < n
+    set key_sp to arr[i]
+    set j to i - 1
+    while j >= 0 and arr[j][0] > key_sp[0]
+      set arr[j + 1] to arr[j]
+      set j to j - 1
+    end
+    set arr[j + 1] to key_sp
+    set i to i + 1
+  end
+  return arr
+end
+
+# ---- 12. Public APIs --------------------------------------------------------
+
+to _tc_check_mode with source strict_mode
+  set st to _tc_run_engine(source, strict_mode)
+  set ok to 0
+  if length(st[3]) is 0
+    set ok to 1
+  end
+  return [ok, st[3], _tc_build_env_summary(st)]
+end
+
+to tc_check with source
+  return _tc_check_mode(source, 0)
+end
+
+to tc_check_strict with source
+  return _tc_check_mode(source, 1)
+end
+
+# tc_format_diagnostics(diags) -> human-readable multi-line report string
+to tc_format_diagnostics with diags
+  set n to length(diags)
+  if n is 0
+    return "No type errors found (0 diagnostics)."
+  end
+  set lines_out to mklist(n)
+  set i to 0
+  while i < n
+    set d to diags[i]
+    set lines_out[i] to "[" + d[1] + "] line " + str(d[0]) + ": " + d[2]
+    set i to i + 1
+  end
+  return concat(join(lines_out, "\n"), "")
+end
+
+# tc_strip_types(source) -> canonical untyped SDEV source string (preserving line numbers)
+to tc_strip_types with source
+  set st to _tc_run_engine(source, 0)
+  set spans to _tc_sort_spans(st[13])
+  set n_sp to length(spans)
+  if n_sp is 0
+    return concat(source, "")
+  end
+  set out to ""
+  set cursor to 0
+  set i to 0
+  while i < n_sp
+    set sp to spans[i]
+    set s_off to sp[0]
+    set e_off to sp[1]
+    set rep to sp[2]
+    if s_off >= cursor
+      if s_off > cursor
+        set out to concat(out, substr(source, cursor, s_off - cursor))
+      end
+      set out to concat(out, rep)
+      set cursor to e_off
+    end
+    set i to i + 1
+  end
+  if cursor < length(source)
+    set out to concat(out, substr(source, cursor, length(source) - cursor))
+  end
+  return concat(out, "")
+end
+
+# Convenience helper to read a symbol's inferred/declared type from `res[2]`
+to tc_env_get with env name
+  set ks to keys(env)
+  set vs to values(env)
+  set n to length(ks)
+  set i to 0
+  while i < n
+    if str_eq(ks[i], name) is 1
+      return concat(vs[i], "")
+    end
+    set i to i + 1
+  end
+  return ""
+end
+
+to tc_format_env with env
+  set ks to keys(env)
+  set vs to values(env)
+  set n to length(ks)
+  if n is 0
+    return ""
+  end
+  set rows to mklist(n)
+  set i to 0
+  while i < n
+    set rows[i] to concat(ks[i], concat(": ", vs[i]))
+    set i to i + 1
+  end
+  return concat(join(rows, "\n"), "")
+end

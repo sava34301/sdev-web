@@ -1,0 +1,2530 @@
+# =============================================================================
+# SDEV Self-Hosted Web Toolkit: AST-Based SDEV -> ES Module JS Compiler
+# (lang/web/js_codegen.sdev)
+#
+# Full lexical analyzer + recursive-descent AST parser + scope-aware ES module
+# code generator authored in 100% pure SDEV v2.
+# Supports both Prism (v2) and Classic (v1) syntax, closures, pipes (|>),
+# multi-line arrays/tomes, classes (kind/essence), async/await, attempt/rescue,
+# ES module imports/exports, extern js FFI (Gap 6), and lazy_import chunks.
+# =============================================================================
+
+use "lang/stdlib/v2/text.sdev"
+use "lang/stdlib/v2/tome.sdev"
+
+# ---- String & Character Primitives ------------------------------------------
+
+to jc_str with s
+  return concat(s, "")
+end
+
+to jc_is_digit with c
+  if c >= 48 and c <= 57
+    return 1
+  end
+  return 0
+end
+
+to jc_is_hex with c
+  if c >= 48 and c <= 57
+    return 1
+  end
+  if c >= 65 and c <= 70
+    return 1
+  end
+  if c >= 97 and c <= 102
+    return 1
+  end
+  return 0
+end
+
+to jc_is_ident_start with c
+  if c >= 65 and c <= 90
+    return 1
+  end
+  if c >= 97 and c <= 122
+    return 1
+  end
+  if c is 95 or c is 36
+    return 1
+  end
+  return 0
+end
+
+to jc_is_ident_part with c
+  if jc_is_ident_start(c)
+    return 1
+  end
+  if jc_is_digit(c)
+    return 1
+  end
+  return 0
+end
+
+# ---- Growable O(1) Vector ([len, cap, backing_list]) ------------------------
+
+to jc_vec_new
+  set box to mklist(3)
+  set box[0] to 0
+  set box[1] to 16
+  set box[2] to mklist(16)
+  return box
+end
+
+to jc_vec_push with v item
+  set n to v[0]
+  set cap to v[1]
+  set arr to v[2]
+  if n >= cap
+    set ncap to cap * 2
+    set narr to mklist(ncap)
+    set i to 0
+    while i < n
+      set narr[i] to arr[i]
+      set i to i + 1
+    end
+    set v[1] to ncap
+    set v[2] to narr
+    set arr to narr
+  end
+  set arr[n] to item
+  set v[0] to n + 1
+  return 0
+end
+
+to jc_vec_len with v
+  return v[0]
+end
+
+to jc_vec_get with v idx
+  set arr to v[2]
+  return arr[idx]
+end
+
+to jc_vec_has_str with v target
+  set n to v[0]
+  set arr to v[2]
+  set i to 0
+  while i < n
+    if str_eq(arr[i], target)
+      return 1
+    end
+    set i to i + 1
+  end
+  return 0
+end
+
+to jc_vec_to_list with v
+  set n to v[0]
+  set arr to v[2]
+  set out to mklist(n)
+  set i to 0
+  while i < n
+    set out[i] to arr[i]
+    set i to i + 1
+  end
+  return out
+end
+
+to jc_vec_join_str with v sep
+  set n to v[0]
+  set arr to v[2]
+  set out to ""
+  set i to 0
+  while i < n
+    if i > 0
+      set out to concat(out, sep)
+    end
+    set out to concat(out, jc_str(arr[i]))
+    set i to i + 1
+  end
+  return concat(out, "")
+end
+
+# ---- Compiler State & Scope Management --------------------------------------
+# st[0] = tk_kind_vec    (0=EOF, 1=NUM, 2=IDENT, 3=STR, 4=OP, 5=NL)
+# st[1] = tk_val_vec     (string handles)
+# st[2] = tk_line_vec    (1-based line numbers)
+# st[3] = tk_count       (int, excluding EOF sentinels)
+# st[4] = pos            (current parser token index)
+# st[5] = errors_vec     (growable list of error strings)
+# st[6] = scopes_vec     (stack of growable string vectors)
+# st[7] = used_rt_vec    (referenced $sdev_rt helper names)
+# st[8] = opt_sourcemap  (1 = emit /*@L<n>*/ comments)
+# st[9] = in_class_meth  (1 = map self -> this; 2 = inside constructor init)
+# st[10] = opt_script    (1 = script mode: omit export keyword)
+# st[11] = top_await     (set to 1 if await appears at module top-level)
+# st[12] = fn_depth      (nesting depth of functions/lambdas)
+
+to jc_state_new with opt_sourcemap opt_script
+  set st to mklist(14)
+  set st[0] to jc_vec_new()
+  set st[1] to jc_vec_new()
+  set st[2] to jc_vec_new()
+  set st[3] to 0
+  set st[4] to 0
+  set st[5] to jc_vec_new()
+  set st[6] to jc_vec_new()
+  set st[7] to jc_vec_new()
+  set st[8] to opt_sourcemap
+  set st[9] to 0
+  set st[10] to opt_script
+  set st[11] to 0
+  set st[12] to 0
+  return st
+end
+
+to jc_error with st line msg
+  set errs to st[5]
+  set full to concat("Line ", concat(str(line), concat(": ", msg)))
+  set _ to jc_vec_push(errs, full)
+  return 0
+end
+
+to jc_scope_push with st
+  set scopes to st[6]
+  set _ to jc_vec_push(scopes, jc_vec_new())
+  return 0
+end
+
+to jc_scope_pop with st
+  set scopes to st[6]
+  set d to scopes[0]
+  if d > 1
+    set scopes[0] to d - 1
+  end
+  return 0
+end
+
+to jc_scope_declare with st name
+  set scopes to st[6]
+  set d to scopes[0]
+  if d is 0
+    set _ to jc_scope_push(st)
+    set d to 1
+  end
+  set top to jc_vec_get(scopes, d - 1)
+  if jc_vec_has_str(top, name) is 0
+    set _ to jc_vec_push(top, name)
+  end
+  return 0
+end
+
+to jc_scope_has_current with st name
+  set scopes to st[6]
+  set d to scopes[0]
+  if d is 0
+    return 0
+  end
+  set top to jc_vec_get(scopes, d - 1)
+  return jc_vec_has_str(top, name)
+end
+
+to jc_scope_has_any with st name
+  set scopes to st[6]
+  set i to scopes[0] - 1
+  while i >= 0
+    set sc to jc_vec_get(scopes, i)
+    if jc_vec_has_str(sc, name)
+      return 1
+    end
+    set i to i - 1
+  end
+  return 0
+end
+
+to jc_use_rt with st helper
+  set rt to st[7]
+  if jc_vec_has_str(rt, helper) is 0
+    set _ to jc_vec_push(rt, helper)
+  end
+  return 0
+end
+
+# ---- Lexical Analyzer -------------------------------------------------------
+
+to jc_push_tok with st kind val line
+  set kinds to st[0]
+  set vals to st[1]
+  set lines to st[2]
+  set _ to jc_vec_push(kinds, kind)
+  set _ to jc_vec_push(vals, val)
+  set _ to jc_vec_push(lines, line)
+  return 0
+end
+
+to jc_tokenize with st src
+  set n to length(src)
+  set i to 0
+  set line to 1
+  set kinds to st[0]
+
+  while i < n
+    set c to ord(src, i)
+
+    # Spaces, tabs, CR
+    if c is 32 or c is 9 or c is 13
+      set i to i + 1
+    else
+      # Newline
+      if c is 10
+        set cur_len to jc_vec_len(kinds)
+        if cur_len > 0
+          if jc_vec_get(kinds, cur_len - 1) is not 5
+            set _ to jc_push_tok(st, 5, "\n", line)
+          end
+        end
+        set line to line + 1
+        set i to i + 1
+      else
+        # `#` line comment
+        if c is 35
+          while i < n and ord(src, i) is not 10
+            set i to i + 1
+          end
+        else
+          # `//` line comment or `/* ... */` block comment
+          set handled_comment to 0
+          if c is 47 and i + 1 < n
+            set c2 to ord(src, i + 1)
+            if c2 is 47
+              set handled_comment to 1
+              set i to i + 2
+              while i < n and ord(src, i) is not 10
+                set i to i + 1
+              end
+            else
+              if c2 is 42
+                set handled_comment to 1
+                set start_ln to line
+                set i to i + 2
+                set closed to 0
+                while i < n and closed is 0
+                  if ord(src, i) is 42 and i + 1 < n and ord(src, i + 1) is 47
+                    set closed to 1
+                    set i to i + 2
+                  else
+                    if ord(src, i) is 10
+                      set line to line + 1
+                    end
+                    set i to i + 1
+                  end
+                end
+                if closed is 0
+                  set _ to jc_error(st, start_ln, "Unterminated block comment")
+                end
+              end
+            end
+          end
+
+          if handled_comment is 0
+            # String literals: "..." or '...'
+            if c is 34 or c is 39
+              set quote to c
+              set str_ln to line
+              set j to i + 1
+              set sbuf to chr(34)
+              set closed_s to 0
+              while j < n and closed_s is 0
+                set q to ord(src, j)
+                if q is quote
+                  set closed_s to 1
+                  set j to j + 1
+                else
+                  if q is 92
+                    if j + 1 < n
+                      set esc to ord(src, j + 1)
+                      if esc is 39
+                        # Single quote inside double-quoted JS string needs no backslash
+                        set sbuf to concat(sbuf, "'")
+                      else
+                        if esc is 10
+                          set line to line + 1
+                          set sbuf to concat(sbuf, concat(chr(92), "n"))
+                        else
+                          set sbuf to concat(sbuf, concat(chr(92), chr(esc)))
+                        end
+                      end
+                      set j to j + 2
+                    else
+                      set j to j + 1
+                    end
+                  else
+                    if q is 34
+                      # Unescaped double-quote inside single-quoted string
+                      set sbuf to concat(sbuf, concat(chr(92), chr(34)))
+                      set j to j + 1
+                    else
+                      if q is 10
+                        set line to line + 1
+                        set sbuf to concat(sbuf, concat(chr(92), "n"))
+                        set j to j + 1
+                      else
+                        if q is 13
+                          set j to j + 1
+                        else
+                          set sbuf to concat(sbuf, chr(q))
+                          set j to j + 1
+                        end
+                      end
+                    end
+                  end
+                end
+              end
+              if closed_s is 0
+                set _ to jc_error(st, str_ln, "Unterminated string literal")
+              end
+              set sbuf to concat(sbuf, chr(34))
+              set _ to jc_push_tok(st, 3, sbuf, str_ln)
+              set i to j
+            else
+              # Numbers: decimal or 0x hex or float
+              if jc_is_digit(c)
+                set j to i
+                if c is 48 and j + 1 < n and (ord(src, j + 1) is 120 or ord(src, j + 1) is 88)
+                  set j to j + 2
+                  while j < n and jc_is_hex(ord(src, j))
+                    set j to j + 1
+                  end
+                else
+                  while j < n and jc_is_digit(ord(src, j))
+                    set j to j + 1
+                  end
+                  if j + 1 < n and ord(src, j) is 46 and jc_is_digit(ord(src, j + 1))
+                    set j to j + 1
+                    while j < n and jc_is_digit(ord(src, j))
+                      set j to j + 1
+                    end
+                  end
+                end
+                set _ to jc_push_tok(st, 1, substr(src, i, j - i), line)
+                set i to j
+              else
+                # Identifiers & keywords
+                if jc_is_ident_start(c)
+                  set j to i + 1
+                  while j < n and jc_is_ident_part(ord(src, j))
+                    set j to j + 1
+                  end
+                  set _ to jc_push_tok(st, 2, substr(src, i, j - i), line)
+                  set i to j
+                else
+                  # Two-character & single-character operators / punctuation
+                  set two to ""
+                  if i + 1 < n
+                    set two to substr(src, i, 2)
+                  end
+                  if str_eq(two, "|>") or str_eq(two, "->") or str_eq(two, "=>") or str_eq(two, "::") or str_eq(two, ";;") or str_eq(two, "==") or str_eq(two, "!=") or str_eq(two, "<=") or str_eq(two, ">=") or str_eq(two, "&&") or str_eq(two, "||")
+                    set _ to jc_push_tok(st, 4, two, line)
+                    set i to i + 2
+                  else
+                    set one to chr(c)
+                    if contains("()[]{},:.;+-*/%<>=!", one)
+                      set _ to jc_push_tok(st, 4, one, line)
+                      set i to i + 1
+                    else
+                      set _ to jc_error(st, line, concat("Unexpected character: ", one))
+                      set i to i + 1
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
+  set st[3] to jc_vec_len(kinds)
+  # Append 3 EOF sentinels for safe lookahead
+  set _ to jc_push_tok(st, 0, "", line)
+  set _ to jc_push_tok(st, 0, "", line)
+  set _ to jc_push_tok(st, 0, "", line)
+  return 0
+end
+
+# ---- Token Stream Navigation Helpers ----------------------------------------
+
+to jc_peek_kind with st off
+  set p to st[4] + off
+  set kinds to st[0]
+  if p >= jc_vec_len(kinds)
+    return 0
+  end
+  return jc_vec_get(kinds, p)
+end
+
+to jc_peek_val with st off
+  set p to st[4] + off
+  set vals to st[1]
+  if p >= jc_vec_len(vals)
+    return ""
+  end
+  return jc_str(jc_vec_get(vals, p))
+end
+
+to jc_peek_line with st off
+  set p to st[4] + off
+  set lines to st[2]
+  if p >= jc_vec_len(lines)
+    return 1
+  end
+  return jc_vec_get(lines, p)
+end
+
+to jc_skip_nl with st
+  while jc_peek_kind(st, 0) is 5 or (jc_peek_kind(st, 0) is 4 and str_eq(jc_peek_val(st, 0), ";"))
+    set st[4] to st[4] + 1
+  end
+  return 0
+end
+
+to jc_at_word with st off word
+  if jc_peek_kind(st, off) is 2 and str_eq(jc_peek_val(st, off), word)
+    return 1
+  end
+  return 0
+end
+
+to jc_at_op with st off sym
+  if jc_peek_kind(st, off) is 4 and str_eq(jc_peek_val(st, off), sym)
+    return 1
+  end
+  return 0
+end
+
+to jc_eat_word with st word
+  if jc_at_word(st, 0, word)
+    set st[4] to st[4] + 1
+    return 1
+  end
+  return 0
+end
+
+to jc_eat_op with st sym
+  if jc_at_op(st, 0, sym)
+    set st[4] to st[4] + 1
+    return 1
+  end
+  return 0
+end
+
+to jc_expect_ident with st what
+  if jc_peek_kind(st, 0) is 2
+    set v to jc_peek_val(st, 0)
+    set st[4] to st[4] + 1
+    return concat(v, "")
+  end
+  set _ to jc_error(st, jc_peek_line(st, 0), concat("Expected identifier for ", concat(what, concat(", got '", concat(jc_peek_val(st, 0), "'")))))
+  return "_invalid"
+end
+
+to jc_expect_op with st sym
+  if jc_eat_op(st, sym)
+    return 1
+  end
+  set _ to jc_error(st, jc_peek_line(st, 0), concat("Expected '", concat(sym, concat("', got '", concat(jc_peek_val(st, 0), "'")))))
+  return 0
+end
+
+# ---- AST Node Constructors --------------------------------------------------
+# Expr kinds:
+#  1=NUM, 2=STR, 3=IDENT, 4=BOOL, 5=NULL, 6=UNARY, 7=BINARY, 8=PIPE,
+#  9=CALL, 10=INDEX, 11=MEMBER, 12=ARRAY, 13=OBJECT, 14=LAMBDA,
+#  15=NEW, 16=AWAIT, 17=GROUP
+# Stmt kinds:
+#  30=SET, 31=SET_TARGET, 32=IF, 33=WHILE, 34=FOR, 35=FUNC, 36=KIND,
+#  37=ATTEMPT, 38=THROW, 39=RETURN, 40=BREAK, 41=CONTINUE, 42=SAY,
+#  43=USE, 44=EXTERN_JS, 45=EXPORT_DEFAULT, 46=EXPR_STMT
+
+to jc_node with kind line a b c d
+  set nd to mklist(6)
+  set nd[0] to kind
+  set nd[1] to line
+  set nd[2] to a
+  set nd[3] to b
+  set nd[4] to c
+  set nd[5] to d
+  return nd
+end
+
+# ---- Path & Specifier Helpers for ES Modules --------------------------------
+
+to jc_rewrite_sdev_spec with quoted_str
+  set n to length(quoted_str)
+  if n >= 7
+    if text_ends_with(quoted_str, concat(".sdev", chr(34)))
+      return concat(substr(quoted_str, 0, n - 6), concat(".mjs", chr(34)))
+    end
+  end
+  return concat(quoted_str, "")
+end
+
+to jc_derive_ns_from_spec with quoted_str
+  set n to length(quoted_str)
+  if n <= 2
+    return "mod"
+  end
+  set raw to substr(quoted_str, 1, n - 2)
+  # Take basename after last '/'
+  set parts to split(raw, "/")
+  set base to jc_str(parts[length(parts) - 1])
+  if text_ends_with(base, ".sdev")
+    set base to substr(base, 0, length(base) - 5)
+  else
+    if text_ends_with(base, ".mjs")
+      set base to substr(base, 0, length(base) - 4)
+    else
+      if text_ends_with(base, ".js")
+        set base to substr(base, 0, length(base) - 3)
+      end
+    end
+  end
+  set out to ""
+  set i to 0
+  set blen to length(base)
+  while i < blen
+    set c to ord(base, i)
+    if jc_is_ident_part(c)
+      set out to concat(out, chr(c))
+    else
+      set out to concat(out, "_")
+    end
+    set i to i + 1
+  end
+  if length(out) is 0
+    return "mod"
+  end
+  if jc_is_digit(ord(out, 0))
+    set out to concat("_", out)
+  end
+  return concat(out, "")
+end
+
+# ---- Recursive-Descent Expression Parser ------------------------------------
+
+to jc_is_arrow_ahead with st start_off
+  # Checks if tokens starting at pos + start_off match `([IDENT ("," IDENT)*]) ("->" | "=>")`
+  if jc_at_op(st, start_off, "(") is 0
+    return 0
+  end
+  set k to start_off + 1
+  while jc_peek_kind(st, k) is 5
+    set k to k + 1
+  end
+  if jc_at_op(st, k, ")")
+    set k to k + 1
+    if jc_at_op(st, k, "->") or jc_at_op(st, k, "=>")
+      return 1
+    end
+    return 0
+  end
+  set expect_id to 1
+  set scanning to 1
+  while scanning
+    while jc_peek_kind(st, k) is 5
+      set k to k + 1
+    end
+    if expect_id
+      if jc_peek_kind(st, k) is not 2
+        return 0
+      end
+      set k to k + 1
+      set expect_id to 0
+    else
+      if jc_at_op(st, k, ",")
+        set k to k + 1
+        set expect_id to 1
+      else
+        if jc_at_op(st, k, ")")
+          set k to k + 1
+          set scanning to 0
+        else
+          return 0
+        end
+      end
+    end
+  end
+  if jc_at_op(st, k, "->") or jc_at_op(st, k, "=>")
+    return 1
+  end
+  return 0
+end
+
+to jc_is_prefix_kw with w
+  if str_eq(w, "not") or str_eq(w, "isnt") or str_eq(w, "await") or str_eq(w, "new") or str_eq(w, "spawn") or str_eq(w, "make") or str_eq(w, "async")
+    return 1
+  end
+  return 0
+end
+
+to jc_parse_expr with st
+  set ln to jc_peek_line(st, 0)
+
+  # Async arrow lambdas: `async x -> expr` or `async (a, b) -> expr`
+  if jc_at_word(st, 0, "async")
+    if jc_peek_kind(st, 1) is 2 and (jc_at_op(st, 2, "->") or jc_at_op(st, 2, "=>"))
+      set st[4] to st[4] + 1
+      set pvec to jc_vec_new()
+      set _ to jc_vec_push(pvec, jc_expect_ident(st, "lambda parameter"))
+      set st[4] to st[4] + 1
+      set _ to jc_skip_nl(st)
+      set body to jc_parse_expr(st)
+      return jc_node(14, ln, pvec, body, 2, 0)
+    end
+    if jc_is_arrow_ahead(st, 1)
+      set st[4] to st[4] + 1
+      return jc_parse_paren_lambda(st, ln, 2)
+    end
+  end
+
+  # Single-parameter arrow lambda: `x -> expr` or `x => expr`
+  if jc_peek_kind(st, 0) is 2 and jc_is_prefix_kw(jc_peek_val(st, 0)) is 0
+    if jc_at_op(st, 1, "->") or jc_at_op(st, 1, "=>")
+      set pvec to jc_vec_new()
+      set _ to jc_vec_push(pvec, jc_expect_ident(st, "lambda parameter"))
+      set st[4] to st[4] + 1
+      set _ to jc_skip_nl(st)
+      set body to jc_parse_expr(st)
+      return jc_node(14, ln, pvec, body, 0, 0)
+    end
+  end
+
+  # Parenthesized arrow lambda: `(a, b) -> expr` or `() -> expr`
+  if jc_is_arrow_ahead(st, 0)
+    return jc_parse_paren_lambda(st, ln, 0)
+  end
+
+  return jc_parse_pipe(st)
+end
+
+to jc_parse_paren_lambda with st ln flags
+  set _ to jc_expect_op(st, "(")
+  set pvec to jc_vec_new()
+  set _ to jc_skip_nl(st)
+  while jc_peek_kind(st, 0) is not 0 and jc_at_op(st, 0, ")") is 0
+    set _ to jc_vec_push(pvec, jc_expect_ident(st, "lambda parameter"))
+    set _ to jc_skip_nl(st)
+    if jc_eat_op(st, ",")
+      set _ to jc_skip_nl(st)
+    end
+  end
+  set _ to jc_expect_op(st, ")")
+  if jc_eat_op(st, "->") is 0
+    set _ to jc_expect_op(st, "=>")
+  end
+  set _ to jc_skip_nl(st)
+  set body to jc_parse_expr(st)
+  return jc_node(14, ln, pvec, body, flags, 0)
+end
+
+to jc_next_non_nl_off with st
+  set off to 0
+  while jc_peek_kind(st, off) is 5
+    set off to off + 1
+  end
+  return off
+end
+
+to jc_parse_pipe with st
+  set left to jc_parse_or(st)
+  set keep_piping to 1
+  while keep_piping
+    set off to jc_next_non_nl_off(st)
+    if jc_at_op(st, off, "|>")
+      set st[4] to st[4] + off + 1
+      set _ to jc_skip_nl(st)
+      set ln to jc_peek_line(st, 0)
+      set right to jc_parse_or(st)
+      set left to jc_node(8, ln, left, right, 0, 0)
+    else
+      set keep_piping to 0
+    end
+  end
+  return left
+end
+
+to jc_parse_or with st
+  set left to jc_parse_and(st)
+  while jc_at_word(st, 0, "or") or jc_at_word(st, 0, "either") or jc_at_op(st, 0, "||")
+    set ln to jc_peek_line(st, 0)
+    set st[4] to st[4] + 1
+    set _ to jc_skip_nl(st)
+    set right to jc_parse_and(st)
+    set left to jc_node(7, ln, "||", left, right, 0)
+  end
+  return left
+end
+
+to jc_parse_and with st
+  set left to jc_parse_not(st)
+  while jc_at_word(st, 0, "and") or jc_at_word(st, 0, "also") or jc_at_op(st, 0, "&&")
+    set ln to jc_peek_line(st, 0)
+    set st[4] to st[4] + 1
+    set _ to jc_skip_nl(st)
+    set right to jc_parse_not(st)
+    set left to jc_node(7, ln, "&&", left, right, 0)
+  end
+  return left
+end
+
+to jc_parse_not with st
+  if jc_at_word(st, 0, "not") or jc_at_word(st, 0, "isnt")
+    set ln to jc_peek_line(st, 0)
+    set st[4] to st[4] + 1
+    set operand to jc_parse_not(st)
+    return jc_node(6, ln, "!", operand, 0, 0)
+  end
+  return jc_parse_cmp(st)
+end
+
+to jc_parse_cmp with st
+  set left to jc_parse_add(st)
+  set more_cmp to 1
+  while more_cmp
+    set ln to jc_peek_line(st, 0)
+    if jc_at_word(st, 0, "is")
+      set st[4] to st[4] + 1
+      set op_str to "==="
+      if jc_eat_word(st, "not")
+        set op_str to "!=="
+      end
+      set _ to jc_skip_nl(st)
+      set right to jc_parse_add(st)
+      set left to jc_node(7, ln, op_str, left, right, 0)
+    else
+      if jc_eat_word(st, "equals") or jc_eat_op(st, "==")
+        set _ to jc_skip_nl(st)
+        set right to jc_parse_add(st)
+        set left to jc_node(7, ln, "===", left, right, 0)
+      else
+        if jc_eat_word(st, "differs") or jc_eat_op(st, "!=")
+          set _ to jc_skip_nl(st)
+          set right to jc_parse_add(st)
+          set left to jc_node(7, ln, "!==", left, right, 0)
+        else
+          if jc_at_op(st, 0, "<") or jc_at_op(st, 0, ">") or jc_at_op(st, 0, "<=") or jc_at_op(st, 0, ">=")
+            set cop to jc_peek_val(st, 0)
+            set st[4] to st[4] + 1
+            set _ to jc_skip_nl(st)
+            set right to jc_parse_add(st)
+            set left to jc_node(7, ln, cop, left, right, 0)
+          else
+            set more_cmp to 0
+          end
+        end
+      end
+    end
+  end
+  return left
+end
+
+to jc_parse_add with st
+  set left to jc_parse_mul(st)
+  while jc_at_op(st, 0, "+") or jc_at_op(st, 0, "-")
+    set ln to jc_peek_line(st, 0)
+    set aop to jc_peek_val(st, 0)
+    set st[4] to st[4] + 1
+    set _ to jc_skip_nl(st)
+    set right to jc_parse_mul(st)
+    set left to jc_node(7, ln, aop, left, right, 0)
+  end
+  return left
+end
+
+to jc_parse_mul with st
+  set left to jc_parse_unary(st)
+  while jc_at_op(st, 0, "*") or jc_at_op(st, 0, "/") or jc_at_op(st, 0, "%")
+    set ln to jc_peek_line(st, 0)
+    set mop to jc_peek_val(st, 0)
+    set st[4] to st[4] + 1
+    set _ to jc_skip_nl(st)
+    set right to jc_parse_unary(st)
+    set left to jc_node(7, ln, mop, left, right, 0)
+  end
+  return left
+end
+
+to jc_parse_unary with st
+  set ln to jc_peek_line(st, 0)
+  if jc_eat_op(st, "-")
+    return jc_node(6, ln, "-", jc_parse_unary(st), 0, 0)
+  end
+  if jc_eat_op(st, "!") or jc_eat_word(st, "not") or jc_eat_word(st, "isnt")
+    return jc_node(6, ln, "!", jc_parse_unary(st), 0, 0)
+  end
+  if jc_eat_word(st, "await")
+    if st[12] is 0
+      set st[11] to 1
+    end
+    return jc_node(16, ln, jc_parse_unary(st), 0, 0, 0)
+  end
+  return jc_parse_postfix(st)
+end
+
+to jc_parse_arg_list with st
+  set args to jc_vec_new()
+  set _ to jc_skip_nl(st)
+  while jc_peek_kind(st, 0) is not 0 and jc_at_op(st, 0, ")") is 0
+    set _ to jc_vec_push(args, jc_parse_expr(st))
+    set _ to jc_skip_nl(st)
+    if jc_eat_op(st, ",")
+      set _ to jc_skip_nl(st)
+    else
+      if jc_at_op(st, 0, ")") is 0
+        set _ to jc_error(st, jc_peek_line(st, 0), concat("Expected ',' or ')' in argument list, got '", concat(jc_peek_val(st, 0), "'")))
+        return args
+      end
+    end
+  end
+  set _ to jc_expect_op(st, ")")
+  return args
+end
+
+to jc_parse_postfix with st
+  set cur to jc_parse_primary(st)
+  set looping to 1
+  while looping
+    set ln to jc_peek_line(st, 0)
+    if jc_eat_op(st, "(")
+      set args to jc_parse_arg_list(st)
+      set cur to jc_node(9, ln, cur, args, 0, 0)
+    else
+      if jc_eat_op(st, "[")
+        set _ to jc_skip_nl(st)
+        set idx_nd to jc_parse_expr(st)
+        set _ to jc_skip_nl(st)
+        set _ to jc_expect_op(st, "]")
+        set cur to jc_node(10, ln, cur, idx_nd, 0, 0)
+      else
+        set off to jc_next_non_nl_off(st)
+        if jc_at_op(st, off, ".") and jc_peek_kind(st, off + 1) is 2
+          set st[4] to st[4] + off + 1
+          set prop_ln to jc_peek_line(st, 0)
+          set prop to jc_expect_ident(st, "property name")
+          set cur to jc_node(11, prop_ln, cur, prop, 0, 0)
+        else
+          set looping to 0
+        end
+      end
+    end
+  end
+  return cur
+end
+
+to jc_parse_primary with st
+  set k to jc_peek_kind(st, 0)
+  set v to jc_peek_val(st, 0)
+  set ln to jc_peek_line(st, 0)
+
+  # Numeric literal
+  if k is 1
+    set st[4] to st[4] + 1
+    return jc_node(1, ln, v, 0, 0, 0)
+  end
+
+  # String literal
+  if k is 3
+    set st[4] to st[4] + 1
+    return jc_node(2, ln, v, 0, 0, 0)
+  end
+
+  # Identifiers, boolean/null literals, `new` / `spawn`, `make` closures
+  if k is 2
+    if str_eq(v, "yep") or str_eq(v, "true")
+      set st[4] to st[4] + 1
+      return jc_node(4, ln, "true", 0, 0, 0)
+    end
+    if str_eq(v, "nope") or str_eq(v, "false")
+      set st[4] to st[4] + 1
+      return jc_node(4, ln, "false", 0, 0, 0)
+    end
+    if str_eq(v, "void") or str_eq(v, "nothing") or str_eq(v, "null")
+      set st[4] to st[4] + 1
+      return jc_node(5, ln, "null", 0, 0, 0)
+    end
+    if str_eq(v, "new") or str_eq(v, "spawn")
+      set st[4] to st[4] + 1
+      # Parse constructor target (supports `new pkg.ClassName(a, b)` and `new ClassName`)
+      set cls_nd to jc_node(3, ln, jc_expect_ident(st, "class name"), 0, 0, 0)
+      while jc_eat_op(st, ".")
+        set cls_nd to jc_node(11, ln, cls_nd, jc_expect_ident(st, "class member"), 0, 0)
+      end
+      set nargs to jc_vec_new()
+      if jc_eat_op(st, "(")
+        set nargs to jc_parse_arg_list(st)
+      end
+      return jc_node(15, ln, cls_nd, nargs, 0, 0)
+    end
+    if str_eq(v, "make")
+      return jc_parse_make_closure(st)
+    end
+    set st[4] to st[4] + 1
+    return jc_node(3, ln, v, 0, 0, 0)
+  end
+
+  # Parenthesized expression `( expr )`
+  if jc_eat_op(st, "(")
+    set _ to jc_skip_nl(st)
+    set inner to jc_parse_expr(st)
+    set _ to jc_skip_nl(st)
+    set _ to jc_expect_op(st, ")")
+    return jc_node(17, ln, inner, 0, 0, 0)
+  end
+
+  # Multi-line Array literal `[ ... ]`
+  if jc_eat_op(st, "[")
+    set items to jc_vec_new()
+    set _ to jc_skip_nl(st)
+    while jc_peek_kind(st, 0) is not 0 and jc_at_op(st, 0, "]") is 0
+      set _ to jc_vec_push(items, jc_parse_expr(st))
+      set _ to jc_skip_nl(st)
+      if jc_eat_op(st, ",")
+        set _ to jc_skip_nl(st)
+      else
+        if jc_at_op(st, 0, "]") is 0
+          set _ to jc_error(st, jc_peek_line(st, 0), concat("Expected ',' or ']' in array literal, got '", concat(jc_peek_val(st, 0), "'")))
+          return jc_node(12, ln, items, 0, 0, 0)
+        end
+      end
+    end
+    set _ to jc_expect_op(st, "]")
+    return jc_node(12, ln, items, 0, 0, 0)
+  end
+
+  # Multi-line Tome / Object literal `{ key: val, ... }`
+  if jc_eat_op(st, "{")
+    set ok_keys to jc_vec_new()
+    set ok_vals to jc_vec_new()
+    set _ to jc_skip_nl(st)
+    while jc_peek_kind(st, 0) is not 0 and jc_at_op(st, 0, "}") is 0
+      set kk to jc_peek_kind(st, 0)
+      set kv to jc_peek_val(st, 0)
+      if kk is 2 or kk is 3 or kk is 1
+        set st[4] to st[4] + 1
+        set _ to jc_skip_nl(st)
+        if jc_eat_op(st, ":")
+          set _ to jc_skip_nl(st)
+          set val_nd to jc_parse_expr(st)
+          set _ to jc_vec_push(ok_keys, kv)
+          set _ to jc_vec_push(ok_vals, val_nd)
+        else
+          # Object property shorthand `{ x, y }`
+          set _ to jc_vec_push(ok_keys, kv)
+          set _ to jc_vec_push(ok_vals, jc_node(3, ln, kv, 0, 0, 0))
+        end
+      else
+        set _ to jc_error(st, jc_peek_line(st, 0), concat("Expected object key, got '", concat(kv, "'")))
+        set st[4] to st[4] + 1
+        return jc_node(13, ln, ok_keys, ok_vals, 0, 0)
+      end
+      set _ to jc_skip_nl(st)
+      if jc_eat_op(st, ",")
+        set _ to jc_skip_nl(st)
+      else
+        if jc_at_op(st, 0, "}") is 0
+          set _ to jc_error(st, jc_peek_line(st, 0), concat("Expected ',' or '}' in object literal, got '", concat(jc_peek_val(st, 0), "'")))
+          return jc_node(13, ln, ok_keys, ok_vals, 0, 0)
+        end
+      end
+    end
+    set _ to jc_expect_op(st, "}")
+    return jc_node(13, ln, ok_keys, ok_vals, 0, 0)
+  end
+
+  set _ to jc_error(st, ln, concat("Unexpected token in expression: '", concat(v, "'")))
+  if k is not 0
+    set st[4] to st[4] + 1
+  end
+  return jc_node(5, ln, "null", 0, 0, 0)
+end
+
+to jc_parse_make_closure with st
+  # SDEV v2 block closure: `make [with a b] [capture c] ... end`
+  set ln to jc_peek_line(st, 0)
+  set st[4] to st[4] + 1
+  set pvec to jc_vec_new()
+  if jc_eat_word(st, "with")
+    while jc_peek_kind(st, 0) is 2 and jc_at_word(st, 0, "capture") is 0
+      set _ to jc_vec_push(pvec, jc_expect_ident(st, "closure parameter"))
+      set _ to jc_eat_op(st, ",")
+    end
+  end
+  if jc_eat_word(st, "capture")
+    while jc_peek_kind(st, 0) is 2
+      set _ to jc_expect_ident(st, "captured variable")
+      set _ to jc_eat_op(st, ",")
+    end
+  end
+  set _ to jc_eat_op(st, "::")
+  set _ to jc_skip_nl(st)
+  set st[12] to st[12] + 1
+  set body_stmts to jc_parse_block_until(st, 0)
+  set st[12] to st[12] - 1
+  if jc_eat_word(st, "end") is 0
+    if jc_eat_op(st, ";;") is 0
+      set _ to jc_error(st, jc_peek_line(st, 0), "Expected 'end' to close 'make' closure")
+    end
+  end
+  return jc_node(14, ln, pvec, body_stmts, 1, 0)
+end
+
+# ---- Recursive-Descent Statement & Module Parser ----------------------------
+
+to jc_at_block_stop with st mode
+  # mode 0: stop at `end` or `;;`
+  # mode 1: if/ponder branch — stop at `end`, `;;`, `else`, `otherwise`
+  # mode 2: attempt body — stop at `end`, `;;`, `rescue`
+  set k to jc_peek_kind(st, 0)
+  if k is 0
+    return 1
+  end
+  if jc_at_word(st, 0, "end") or jc_at_op(st, 0, ";;")
+    return 1
+  end
+  if mode is 1
+    if jc_at_word(st, 0, "else") or jc_at_word(st, 0, "otherwise")
+      return 1
+    end
+  end
+  if mode is 2
+    if jc_at_word(st, 0, "rescue")
+      return 1
+    end
+  end
+  return 0
+end
+
+to jc_parse_block_until with st mode
+  set stmts to jc_vec_new()
+  set _ to jc_skip_nl(st)
+  while jc_at_block_stop(st, mode) is 0
+    set before_pos to st[4]
+    set s to jc_parse_stmt(st)
+    set _ to jc_vec_push(stmts, s)
+    if st[4] is before_pos
+      set st[4] to st[4] + 1
+    end
+    set _ to jc_skip_nl(st)
+  end
+  return stmts
+end
+
+to jc_parse_func_params with st
+  set pvec to jc_vec_new()
+  if jc_eat_op(st, "(")
+    set _ to jc_skip_nl(st)
+    while jc_peek_kind(st, 0) is not 0 and jc_at_op(st, 0, ")") is 0
+      set _ to jc_vec_push(pvec, jc_expect_ident(st, "parameter"))
+      set _ to jc_skip_nl(st)
+      set _ to jc_eat_op(st, ",")
+      set _ to jc_skip_nl(st)
+    end
+    set _ to jc_expect_op(st, ")")
+    return pvec
+  end
+  if jc_eat_word(st, "with")
+    while jc_peek_kind(st, 0) is 2
+      set _ to jc_vec_push(pvec, jc_expect_ident(st, "parameter"))
+      set _ to jc_eat_op(st, ",")
+    end
+  end
+  return pvec
+end
+
+to jc_parse_func_decl with st ln flags
+  # Consumes `to` or `conjure`, name, params, body, `end` / `;;`
+  if jc_eat_word(st, "to") is 0
+    set _ to jc_eat_word(st, "conjure")
+  end
+  set fname to jc_expect_ident(st, "function name")
+  set pvec to jc_parse_func_params(st)
+  set _ to jc_eat_op(st, "::")
+  set _ to jc_skip_nl(st)
+  set st[12] to st[12] + 1
+  set body to jc_parse_block_until(st, 0)
+  set st[12] to st[12] - 1
+  if jc_eat_word(st, "end") is 0
+    if jc_eat_op(st, ";;") is 0
+      set _ to jc_error(st, jc_peek_line(st, 0), concat("Expected 'end' to close function '", concat(fname, "'")))
+    end
+  end
+  return jc_node(35, ln, fname, pvec, body, flags)
+end
+
+to jc_parse_kind_decl with st ln is_exp
+  if jc_eat_word(st, "kind") is 0
+    set _ to jc_eat_word(st, "essence")
+  end
+  set cname to jc_expect_ident(st, "class name")
+  set parent_name to ""
+  if jc_eat_word(st, "extends") or jc_eat_word(st, "extend")
+    set parent_name to jc_expect_ident(st, "parent class name")
+  end
+  set _ to jc_eat_op(st, "::")
+  set _ to jc_skip_nl(st)
+  set methods to jc_vec_new()
+  while jc_at_block_stop(st, 0) is 0
+    set mln to jc_peek_line(st, 0)
+    set mflags to 0
+    if jc_eat_word(st, "async")
+      set mflags to 2
+    end
+    if jc_at_word(st, 0, "to") or jc_at_word(st, 0, "conjure")
+      set mnode to jc_parse_func_decl(st, mln, mflags)
+      set _ to jc_vec_push(methods, mnode)
+    else
+      set _ to jc_error(st, mln, concat("Expected method declaration inside kind '", concat(cname, "'")))
+      set st[4] to st[4] + 1
+    end
+    set _ to jc_skip_nl(st)
+  end
+  if jc_eat_word(st, "end") is 0
+    if jc_eat_op(st, ";;") is 0
+      set _ to jc_error(st, jc_peek_line(st, 0), concat("Expected 'end' to close kind '", concat(cname, "'")))
+    end
+  end
+  return jc_node(36, ln, cname, parent_name, methods, is_exp)
+end
+
+to jc_parse_if_stmt with st
+  set ln to jc_peek_line(st, 0)
+  if jc_eat_word(st, "if") is 0
+    set _ to jc_eat_word(st, "ponder")
+  end
+  set cond to jc_parse_expr(st)
+  set _ to jc_eat_op(st, "::")
+  set _ to jc_skip_nl(st)
+  set then_vec to jc_parse_block_until(st, 1)
+
+  # Classic v1 allows `;; otherwise ...` where `;;` precedes `otherwise`
+  if jc_at_op(st, 0, ";;")
+    set off to 1
+    while jc_peek_kind(st, off) is 5
+      set off to off + 1
+    end
+    if jc_at_word(st, off, "otherwise")
+      set st[4] to st[4] + off
+    end
+  end
+
+  if jc_eat_word(st, "else") or jc_eat_word(st, "otherwise")
+    if jc_at_word(st, 0, "if") or jc_at_word(st, 0, "ponder")
+      set elif_nd to jc_parse_if_stmt(st)
+      return jc_node(32, ln, cond, then_vec, 0, elif_nd)
+    end
+    set _ to jc_eat_op(st, "::")
+    set _ to jc_skip_nl(st)
+    set else_vec to jc_parse_block_until(st, 0)
+    if jc_eat_word(st, "end") is 0
+      if jc_eat_op(st, ";;") is 0
+        set _ to jc_error(st, jc_peek_line(st, 0), "Expected 'end' after else block")
+      end
+    end
+    return jc_node(32, ln, cond, then_vec, else_vec, 0)
+  end
+
+  if jc_eat_word(st, "end") is 0
+    if jc_eat_op(st, ";;") is 0
+      set _ to jc_error(st, jc_peek_line(st, 0), "Expected 'end' to close if statement")
+    end
+  end
+  return jc_node(32, ln, cond, then_vec, 0, 0)
+end
+
+to jc_parse_set_stmt with st ln flags
+  # Consumes `set` or `forge`, target lvalue, `to`/`be`/`=`, rhs
+  if jc_eat_word(st, "set") is 0
+    set _ to jc_eat_word(st, "forge")
+  end
+  set base_name to jc_expect_ident(st, "assignment target")
+  set lhs to jc_node(3, ln, base_name, 0, 0, 0)
+  set is_complex to 0
+  while jc_at_op(st, 0, ".") or jc_at_op(st, 0, "[")
+    set is_complex to 1
+    if jc_eat_op(st, ".")
+      set prop to jc_expect_ident(st, "property name")
+      set lhs to jc_node(11, ln, lhs, prop, 0, 0)
+    else
+      set _ to jc_eat_op(st, "[")
+      set _ to jc_skip_nl(st)
+      set idx_e to jc_parse_expr(st)
+      set _ to jc_skip_nl(st)
+      set _ to jc_expect_op(st, "]")
+      set lhs to jc_node(10, ln, lhs, idx_e, 0, 0)
+    end
+  end
+  if jc_eat_word(st, "to") is 0
+    if jc_eat_word(st, "be") is 0
+      if jc_eat_op(st, "=") is 0
+        set _ to jc_error(st, jc_peek_line(st, 0), "Expected 'to' in assignment")
+      end
+    end
+  end
+  set _ to jc_skip_nl(st)
+  set rhs to jc_parse_expr(st)
+  if is_complex
+    return jc_node(31, ln, lhs, rhs, 0, 0)
+  end
+  return jc_node(30, ln, base_name, rhs, flags, 0)
+end
+
+to jc_parse_use_stmt with st ln
+  if jc_eat_word(st, "use") is 0
+    set _ to jc_eat_word(st, "summon")
+  end
+  set names to jc_vec_new()
+  # Direct module path: `use "./utils.sdev"` [as alias]
+  if jc_peek_kind(st, 0) is 3
+    set raw_spec to jc_peek_val(st, 0)
+    set st[4] to st[4] + 1
+    set ns to ""
+    if jc_eat_word(st, "as")
+      set ns to jc_expect_ident(st, "module alias")
+    else
+      set ns to jc_derive_ns_from_spec(raw_spec)
+    end
+    return jc_node(43, ln, jc_rewrite_sdev_spec(raw_spec), names, ns, 0)
+  end
+
+  # Named imports: `use add, sub from "./utils.sdev"` or `use { add, sub } from ...`
+  set has_brace to jc_eat_op(st, "{")
+  set _ to jc_skip_nl(st)
+  while jc_peek_kind(st, 0) is 2 and jc_at_word(st, 0, "from") is 0
+    set orig to jc_expect_ident(st, "imported symbol")
+    if jc_eat_word(st, "as")
+      set al to jc_expect_ident(st, "import alias")
+      set _ to jc_vec_push(names, concat(orig, concat(" as ", al)))
+    else
+      set _ to jc_vec_push(names, orig)
+    end
+    set _ to jc_skip_nl(st)
+    set _ to jc_eat_op(st, ",")
+    set _ to jc_skip_nl(st)
+  end
+  if has_brace
+    set _ to jc_expect_op(st, "}")
+  end
+  if jc_eat_word(st, "from") is 0
+    set _ to jc_error(st, jc_peek_line(st, 0), "Expected 'from' in named 'use' import")
+  end
+  if jc_peek_kind(st, 0) is 3
+    set fspec to jc_peek_val(st, 0)
+    set st[4] to st[4] + 1
+    return jc_node(43, ln, jc_rewrite_sdev_spec(fspec), names, "", 0)
+  end
+  set _ to jc_error(st, jc_peek_line(st, 0), "Expected module path string after 'from'")
+  return jc_node(43, ln, concat(chr(34), concat("./unknown.mjs", chr(34))), names, "", 0)
+end
+
+to jc_parse_extern_js with st ln
+  set _ to jc_eat_word(st, "extern")
+  if jc_eat_word(st, "js") is 0
+    set _ to jc_error(st, ln, "Expected 'js' after 'extern'")
+  end
+  set names to jc_vec_new()
+
+  # `extern js default "three" as THREE`
+  if jc_eat_word(st, "default")
+    if jc_peek_kind(st, 0) is not 3
+      set _ to jc_error(st, ln, "Expected package specifier string after 'extern js default'")
+      return jc_node(44, ln, concat(chr(34), chr(34)), names, "mod", 1)
+    end
+    set pkg to jc_peek_val(st, 0)
+    set st[4] to st[4] + 1
+    if jc_eat_word(st, "as") is 0
+      set _ to jc_error(st, ln, "Expected 'as <Identifier>' after default package string")
+    end
+    set def_id to jc_expect_ident(st, "default import binding")
+    return jc_node(44, ln, pkg, names, def_id, 1)
+  end
+
+  # `extern js namespace "three" as THREE`
+  if jc_eat_word(st, "namespace")
+    set pkg2 to jc_peek_val(st, 0)
+    if jc_peek_kind(st, 0) is 3
+      set st[4] to st[4] + 1
+    else
+      set _ to jc_error(st, ln, "Expected package string after 'extern js namespace'")
+    end
+    set _ to jc_eat_word(st, "as")
+    set ns_id to jc_expect_ident(st, "namespace import binding")
+    return jc_node(44, ln, pkg2, names, ns_id, 2)
+  end
+
+  if jc_peek_kind(st, 0) is not 3
+    set _ to jc_error(st, ln, "Expected package specifier string after 'extern js'")
+    return jc_node(44, ln, concat(chr(34), chr(34)), names, "", 3)
+  end
+  set pkg_spec to jc_peek_val(st, 0)
+  set st[4] to st[4] + 1
+
+  # `extern js "@codemirror/view" with EditorView, keymap`
+  if jc_eat_word(st, "with")
+    while jc_peek_kind(st, 0) is 2
+      set sym to jc_expect_ident(st, "extern js symbol")
+      if jc_eat_word(st, "as")
+        set sal to jc_expect_ident(st, "extern js alias")
+        set _ to jc_vec_push(names, concat(sym, concat(" as ", sal)))
+      else
+        set _ to jc_vec_push(names, sym)
+      end
+      set _ to jc_eat_op(st, ",")
+    end
+    return jc_node(44, ln, pkg_spec, names, "", 0)
+  end
+
+  # `extern js "three" as THREE` -> `import * as THREE from "three";`
+  if jc_eat_word(st, "as")
+    set ns_alias to jc_expect_ident(st, "namespace alias")
+    return jc_node(44, ln, pkg_spec, names, ns_alias, 2)
+  end
+
+  # Side-effect import `extern js "./theme.css"`
+  return jc_node(44, ln, pkg_spec, names, "", 3)
+end
+
+to jc_parse_stmt with st
+  set _ to jc_skip_nl(st)
+  set ln to jc_peek_line(st, 0)
+  set k to jc_peek_kind(st, 0)
+  set w to jc_peek_val(st, 0)
+
+  if k is 2
+    # Module imports & FFI
+    if str_eq(w, "use") or str_eq(w, "summon")
+      return jc_parse_use_stmt(st, ln)
+    end
+    if str_eq(w, "extern")
+      return jc_parse_extern_js(st, ln)
+    end
+
+    # Exports
+    if str_eq(w, "export")
+      set st[4] to st[4] + 1
+      if jc_eat_word(st, "default")
+        return jc_node(45, ln, jc_parse_expr(st), 0, 0, 0)
+      end
+      if jc_eat_word(st, "async")
+        return jc_parse_func_decl(st, ln, 3)
+      end
+      if jc_at_word(st, 0, "to") or jc_at_word(st, 0, "conjure")
+        return jc_parse_func_decl(st, ln, 1)
+      end
+      if jc_at_word(st, 0, "kind") or jc_at_word(st, 0, "essence")
+        return jc_parse_kind_decl(st, ln, 1)
+      end
+      if jc_at_word(st, 0, "set") or jc_at_word(st, 0, "forge")
+        return jc_parse_set_stmt(st, ln, 1)
+      end
+      set _ to jc_error(st, ln, concat("Unsupported declaration after 'export': '", concat(jc_peek_val(st, 0), "'")))
+    end
+
+    # Async functions
+    if str_eq(w, "async") and (jc_at_word(st, 1, "to") or jc_at_word(st, 1, "conjure"))
+      set st[4] to st[4] + 1
+      return jc_parse_func_decl(st, ln, 2)
+    end
+
+    # Functions & Classes
+    if str_eq(w, "to") or str_eq(w, "conjure")
+      return jc_parse_func_decl(st, ln, 0)
+    end
+    if str_eq(w, "kind") or str_eq(w, "essence")
+      return jc_parse_kind_decl(st, ln, 0)
+    end
+
+    # Assignments
+    if str_eq(w, "set") or str_eq(w, "forge")
+      return jc_parse_set_stmt(st, ln, 0)
+    end
+
+    # Conditionals
+    if str_eq(w, "if") or str_eq(w, "ponder")
+      return jc_parse_if_stmt(st)
+    end
+
+    # While / cycle
+    if str_eq(w, "while") or str_eq(w, "cycle")
+      set st[4] to st[4] + 1
+      set wcond to jc_parse_expr(st)
+      set _ to jc_eat_op(st, "::")
+      set _ to jc_skip_nl(st)
+      set wbody to jc_parse_block_until(st, 0)
+      if jc_eat_word(st, "end") is 0
+        if jc_eat_op(st, ";;") is 0
+          set _ to jc_error(st, jc_peek_line(st, 0), "Expected 'end' to close while loop")
+        end
+      end
+      return jc_node(33, ln, wcond, wbody, 0, 0)
+    end
+
+    # For each / iterate
+    if str_eq(w, "for") or str_eq(w, "iterate")
+      set is_iter to str_eq(w, "iterate")
+      set st[4] to st[4] + 1
+      if is_iter is 0
+        set _ to jc_eat_word(st, "each")
+      end
+      set item_nm to jc_expect_ident(st, "loop variable")
+      set val_nm to ""
+      if jc_eat_op(st, ",")
+        set val_nm to jc_expect_ident(st, "loop value variable")
+      end
+      if is_iter
+        if jc_eat_word(st, "through") is 0
+          set _ to jc_eat_word(st, "in")
+        end
+      else
+        if jc_eat_word(st, "in") is 0
+          set _ to jc_error(st, jc_peek_line(st, 0), "Expected 'in' in for-each loop")
+        end
+      end
+      set iter_e to jc_parse_expr(st)
+      set _ to jc_eat_op(st, "::")
+      set _ to jc_skip_nl(st)
+      set fbody to jc_parse_block_until(st, 0)
+      if jc_eat_word(st, "end") is 0
+        if jc_eat_op(st, ";;") is 0
+          set _ to jc_error(st, jc_peek_line(st, 0), "Expected 'end' to close for loop")
+        end
+      end
+      return jc_node(34, ln, item_nm, iter_e, fbody, val_nm)
+    end
+
+    # Attempt / rescue
+    if str_eq(w, "attempt")
+      set st[4] to st[4] + 1
+      set _ to jc_eat_op(st, "::")
+      set _ to jc_skip_nl(st)
+      set try_vec to jc_parse_block_until(st, 2)
+      if jc_at_op(st, 0, ";;") and jc_at_word(st, 1, "rescue")
+        set st[4] to st[4] + 1
+      end
+      set err_nm to "_err"
+      set catch_vec to jc_vec_new()
+      if jc_eat_word(st, "rescue")
+        if jc_peek_kind(st, 0) is 2
+          set err_nm to jc_expect_ident(st, "rescue error binding")
+        end
+        set _ to jc_eat_op(st, "::")
+        set _ to jc_skip_nl(st)
+        set catch_vec to jc_parse_block_until(st, 0)
+      end
+      if jc_eat_word(st, "end") is 0
+        if jc_eat_op(st, ";;") is 0
+          set _ to jc_error(st, jc_peek_line(st, 0), "Expected 'end' to close attempt block")
+        end
+      end
+      return jc_node(37, ln, try_vec, err_nm, catch_vec, 0)
+    end
+
+    # Throw
+    if str_eq(w, "throw")
+      set st[4] to st[4] + 1
+      return jc_node(38, ln, jc_parse_expr(st), 0, 0, 0)
+    end
+
+    # Return / yield
+    if str_eq(w, "return") or str_eq(w, "yield")
+      set st[4] to st[4] + 1
+      set nk to jc_peek_kind(st, 0)
+      if nk is 0 or nk is 5 or jc_at_word(st, 0, "end") or jc_at_op(st, 0, ";;") or jc_at_op(st, 0, ";")
+        return jc_node(39, ln, 0, 0, 0, 0)
+      end
+      return jc_node(39, ln, jc_parse_expr(st), 0, 0, 0)
+    end
+
+    # Break / continue
+    if str_eq(w, "break") or str_eq(w, "yeet")
+      set st[4] to st[4] + 1
+      return jc_node(40, ln, 0, 0, 0, 0)
+    end
+    if str_eq(w, "continue") or str_eq(w, "skip")
+      set st[4] to st[4] + 1
+      return jc_node(41, ln, 0, 0, 0, 0)
+    end
+
+    # `say <expr>` (when not written as `say(...)` call, though `say(...)` also works)
+    if str_eq(w, "say") and jc_at_op(st, 1, "(") is 0
+      set st[4] to st[4] + 1
+      return jc_node(42, ln, jc_parse_expr(st), 0, 0, 0)
+    end
+  end
+
+  # Expression statement OR Classic v1 `lhs be rhs` / `lhs = rhs` reassignment
+  set expr_nd to jc_parse_expr(st)
+  if jc_eat_word(st, "be") or jc_eat_op(st, "=")
+    set rhs_nd to jc_parse_expr(st)
+    set ek to expr_nd[0]
+    if ek is 3
+      return jc_node(30, ln, jc_str(expr_nd[2]), rhs_nd, 0, 0)
+    end
+    if ek is 10 or ek is 11
+      return jc_node(31, ln, expr_nd, rhs_nd, 0, 0)
+    end
+    set _ to jc_error(st, ln, "Invalid assignment target")
+  end
+  return jc_node(46, ln, expr_nd, 0, 0, 0)
+end
+
+to jc_parse_module with st
+  set stmts to jc_vec_new()
+  set _ to jc_skip_nl(st)
+  while jc_peek_kind(st, 0) is not 0
+    set before_p to st[4]
+    if jc_at_word(st, 0, "end") or jc_at_op(st, 0, ";;")
+      set _ to jc_error(st, jc_peek_line(st, 0), concat("Unexpected block closer '", concat(jc_peek_val(st, 0), "'")))
+      set st[4] to st[4] + 1
+    else
+      set s to jc_parse_stmt(st)
+      set _ to jc_vec_push(stmts, s)
+      if st[4] is before_p
+        set st[4] to st[4] + 1
+      end
+    end
+    set _ to jc_skip_nl(st)
+  end
+  return stmts
+end
+
+# ---- Scoped ES Module JavaScript Emitter ------------------------------------
+
+to jc_indent with depth
+  return text_repeat("  ", depth)
+end
+
+to jc_line_prefix with st depth line_no
+  set pad to jc_indent(depth)
+  if st[8] is 1 and line_no > 0
+    return concat(pad, concat("/*@L", concat(str(line_no), "*/ ")))
+  end
+  return concat(pad, "")
+end
+
+to jc_dom_builtin_js with fname
+  if str_eq(fname, "state_get")
+    return "window.$sdev.get"
+  end
+  if str_eq(fname, "state_set")
+    return "window.$sdev.set"
+  end
+  if str_eq(fname, "dom_text")
+    return "window.$sdev.setText"
+  end
+  if str_eq(fname, "dom_get_text")
+    return "window.$sdev.getText"
+  end
+  if str_eq(fname, "dom_html")
+    return "window.$sdev.setHtml"
+  end
+  if str_eq(fname, "dom_value")
+    return "window.$sdev.setVal"
+  end
+  if str_eq(fname, "dom_get_value")
+    return "window.$sdev.getVal"
+  end
+  if str_eq(fname, "dom_style")
+    return "window.$sdev.setStyle"
+  end
+  if str_eq(fname, "dom_attr")
+    return "window.$sdev.setAttr"
+  end
+  if str_eq(fname, "dom_add_class")
+    return "window.$sdev.addClass"
+  end
+  if str_eq(fname, "dom_remove_class")
+    return "window.$sdev.removeClass"
+  end
+  if str_eq(fname, "dom_toggle_class")
+    return "window.$sdev.toggleClass"
+  end
+  if str_eq(fname, "open_modal")
+    return "window.$sdev.openModal"
+  end
+  if str_eq(fname, "close_modal")
+    return "window.$sdev.closeModal"
+  end
+  if str_eq(fname, "toast")
+    return "window.$sdev.toast"
+  end
+  if str_eq(fname, "clipboard_copy")
+    return "window.$sdev.copy"
+  end
+  if str_eq(fname, "navigate_to")
+    return "window.$sdev.navigate"
+  end
+  return ""
+end
+
+to jc_emit_args_joined with st args_vec
+  set n to jc_vec_len(args_vec)
+  set out to ""
+  set i to 0
+  while i < n
+    if i > 0
+      set out to concat(out, ", ")
+    end
+    set out to concat(out, jc_emit_expr(st, jc_vec_get(args_vec, i)))
+    set i to i + 1
+  end
+  return concat(out, "")
+end
+
+to jc_emit_call with st callee_nd args_vec
+  set ck to callee_nd[0]
+  set argc to jc_vec_len(args_vec)
+
+  # `super.init(...)` inside constructor -> `super(...)`
+  if ck is 11 and st[9] is 2
+    set recv to callee_nd[2]
+    if recv[0] is 3 and str_eq(recv[2], "super") and str_eq(callee_nd[3], "init")
+      return concat("super(", concat(jc_emit_args_joined(st, args_vec), ")"))
+    end
+  end
+
+  if ck is 3
+    set fname to jc_str(callee_nd[2])
+
+    # Code-splitting dynamic import chunk: `lazy_import("./pages/Donate.sdev")`
+    if str_eq(fname, "lazy_import") and argc >= 1
+      set a0 to jc_vec_get(args_vec, 0)
+      if a0[0] is 2
+        set spec_js to jc_rewrite_sdev_spec(jc_str(a0[2]))
+        return concat("() => import(", concat(spec_js, ")"))
+      end
+      return concat("() => import(", concat(jc_emit_expr(st, a0), ")"))
+    end
+
+    # Constructor `super(...)`
+    if str_eq(fname, "super")
+      return concat("super(", concat(jc_emit_args_joined(st, args_vec), ")"))
+    end
+
+    # Only map SDEV runtime builtins if NOT shadowed by a user declaration in scope
+    if jc_scope_has_any(st, fname) is 0
+      if str_eq(fname, "say") or str_eq(fname, "speak")
+        return concat("console.log(", concat(jc_emit_args_joined(st, args_vec), ")"))
+      end
+      if (str_eq(fname, "length") or str_eq(fname, "len") or str_eq(fname, "measure")) and argc is 1
+        set _ to jc_use_rt(st, "len")
+        return concat("$sdev_rt.len(", concat(jc_emit_expr(st, jc_vec_get(args_vec, 0)), ")"))
+      end
+      if (str_eq(fname, "str") or str_eq(fname, "text")) and argc is 1
+        return concat("String(", concat(jc_emit_expr(st, jc_vec_get(args_vec, 0)), ")"))
+      end
+      if str_eq(fname, "int") and argc is 1
+        set _ to jc_use_rt(st, "int")
+        return concat("$sdev_rt.int(", concat(jc_emit_expr(st, jc_vec_get(args_vec, 0)), ")"))
+      end
+      if str_eq(fname, "num") and argc is 1
+        return concat("Number(", concat(jc_emit_expr(st, jc_vec_get(args_vec, 0)), ")"))
+      end
+      if str_eq(fname, "range") and argc >= 1
+        set _ to jc_use_rt(st, "range")
+        return concat("$sdev_rt.range(", concat(jc_emit_args_joined(st, args_vec), ")"))
+      end
+      if (str_eq(fname, "upper") or str_eq(fname, "text_upper")) and argc is 1
+        return concat("String(", concat(jc_emit_expr(st, jc_vec_get(args_vec, 0)), ").toUpperCase()"))
+      end
+      if (str_eq(fname, "lower") or str_eq(fname, "text_lower")) and argc is 1
+        return concat("String(", concat(jc_emit_expr(st, jc_vec_get(args_vec, 0)), ").toLowerCase()"))
+      end
+      if (str_eq(fname, "trim") or str_eq(fname, "text_trim")) and argc is 1
+        return concat("String(", concat(jc_emit_expr(st, jc_vec_get(args_vec, 0)), ").trim()"))
+      end
+      if (str_eq(fname, "split") or str_eq(fname, "shatter") or str_eq(fname, "text_split")) and argc is 2
+        set s0 to jc_emit_expr(st, jc_vec_get(args_vec, 0))
+        set s1 to jc_emit_expr(st, jc_vec_get(args_vec, 1))
+        return concat("String(", concat(s0, concat(").split(", concat(s1, ")"))))
+      end
+      if (str_eq(fname, "join") or str_eq(fname, "weave") or str_eq(fname, "text_join")) and argc is 2
+        set j0 to jc_emit_expr(st, jc_vec_get(args_vec, 0))
+        set j1 to jc_emit_expr(st, jc_vec_get(args_vec, 1))
+        return concat(j0, concat(".join(", concat(j1, ")")))
+      end
+      if (str_eq(fname, "contains") or str_eq(fname, "text_contains")) and argc is 2
+        set _ to jc_use_rt(st, "contains")
+        return concat("$sdev_rt.contains(", concat(jc_emit_args_joined(st, args_vec), ")"))
+      end
+      if (str_eq(fname, "replace") or str_eq(fname, "text_replace")) and argc is 3
+        set r0 to jc_emit_expr(st, jc_vec_get(args_vec, 0))
+        set r1 to jc_emit_expr(st, jc_vec_get(args_vec, 1))
+        set r2 to jc_emit_expr(st, jc_vec_get(args_vec, 2))
+        return concat("String(", concat(r0, concat(").replaceAll(", concat(r1, concat(", ", concat(r2, ")"))))))
+      end
+      if str_eq(fname, "keys") and argc is 1
+        return concat("Object.keys(", concat(jc_emit_expr(st, jc_vec_get(args_vec, 0)), ")"))
+      end
+      if str_eq(fname, "values") and argc is 1
+        return concat("Object.values(", concat(jc_emit_expr(st, jc_vec_get(args_vec, 0)), ")"))
+      end
+      if str_eq(fname, "has") and argc is 2
+        set _ to jc_use_rt(st, "has")
+        return concat("$sdev_rt.has(", concat(jc_emit_args_joined(st, args_vec), ")"))
+      end
+      if str_eq(fname, "substr") and argc is 3
+        set _ to jc_use_rt(st, "substr")
+        return concat("$sdev_rt.substr(", concat(jc_emit_args_joined(st, args_vec), ")"))
+      end
+      if (str_eq(fname, "find") or str_eq(fname, "index_of")) and argc is 2
+        set f0 to jc_emit_expr(st, jc_vec_get(args_vec, 0))
+        set f1 to jc_emit_expr(st, jc_vec_get(args_vec, 1))
+        return concat("String(", concat(f0, concat(").indexOf(", concat(f1, ")"))))
+      end
+      if str_eq(fname, "ord") and argc >= 1
+        set o0 to jc_emit_expr(st, jc_vec_get(args_vec, 0))
+        set o1 to "0"
+        if argc >= 2
+          set o1 to jc_emit_expr(st, jc_vec_get(args_vec, 1))
+        end
+        return concat("String(", concat(o0, concat(").charCodeAt(", concat(o1, ")"))))
+      end
+      if str_eq(fname, "chr") and argc is 1
+        return concat("String.fromCharCode(", concat(jc_emit_expr(st, jc_vec_get(args_vec, 0)), ")"))
+      end
+      if str_eq(fname, "abs") and argc is 1
+        return concat("Math.abs(", concat(jc_emit_expr(st, jc_vec_get(args_vec, 0)), ")"))
+      end
+      if str_eq(fname, "min") and argc is 2
+        return concat("Math.min(", concat(jc_emit_args_joined(st, args_vec), ")"))
+      end
+      if str_eq(fname, "max") and argc is 2
+        return concat("Math.max(", concat(jc_emit_args_joined(st, args_vec), ")"))
+      end
+      if (str_eq(fname, "pluck") or str_eq(fname, "list_append")) and argc is 2
+        set l0 to jc_emit_expr(st, jc_vec_get(args_vec, 0))
+        set l1 to jc_emit_expr(st, jc_vec_get(args_vec, 1))
+        return concat("[...", concat(l0, concat(", ", concat(l1, "]"))))
+      end
+      set dom_fn to jc_dom_builtin_js(fname)
+      if length(dom_fn) > 0
+        return concat(dom_fn, concat("(", concat(jc_emit_args_joined(st, args_vec), ")")))
+      end
+    end
+  end
+
+  set callee_js to jc_emit_expr(st, callee_nd)
+  if ck is 14 or ck is 7 or ck is 6
+    set callee_js to concat("(", concat(callee_js, ")"))
+  end
+  return concat(callee_js, concat("(", concat(jc_emit_args_joined(st, args_vec), ")")))
+end
+
+to jc_emit_pipe with st left_nd right_nd
+  set rk to right_nd[0]
+  # `x |> f(a, b)` -> `f(x, a, b)`
+  if rk is 9
+    set orig_callee to right_nd[2]
+    set orig_args to right_nd[3]
+    set combined to jc_vec_new()
+    set _ to jc_vec_push(combined, left_nd)
+    set n to jc_vec_len(orig_args)
+    set i to 0
+    while i < n
+      set _ to jc_vec_push(combined, jc_vec_get(orig_args, i))
+      set i to i + 1
+    end
+    return jc_emit_call(st, orig_callee, combined)
+  end
+  # `x |> f` or `x |> (v -> v + 1)` -> `f(x)`
+  set single to jc_vec_new()
+  set _ to jc_vec_push(single, left_nd)
+  return jc_emit_call(st, right_nd, single)
+end
+
+to jc_op_prec with op_s
+  if str_eq(op_s, "||")
+    return 1
+  end
+  if str_eq(op_s, "&&")
+    return 2
+  end
+  if str_eq(op_s, "===") or str_eq(op_s, "!==") or str_eq(op_s, "<") or str_eq(op_s, ">") or str_eq(op_s, "<=") or str_eq(op_s, ">=")
+    return 3
+  end
+  if str_eq(op_s, "+") or str_eq(op_s, "-")
+    return 4
+  end
+  return 5
+end
+
+to jc_emit_expr with st nd
+  set k to nd[0]
+
+  # Literals & Identifiers
+  if k is 1 or k is 2 or k is 4 or k is 5
+    return jc_str(nd[2])
+  end
+  if k is 3
+    set id_s to jc_str(nd[2])
+    if str_eq(id_s, "self") and st[9] > 0
+      return "this"
+    end
+    return concat(id_s, "")
+  end
+
+  # Unary
+  if k is 6
+    set uop to jc_str(nd[2])
+    set sub to nd[3]
+    set sub_js to jc_emit_expr(st, sub)
+    if sub[0] is 7 or sub[0] is 8 or sub[0] is 14 or sub[0] is 16
+      return concat(uop, concat("(", concat(sub_js, ")")))
+    end
+    return concat(uop, sub_js)
+  end
+
+  # Binary
+  if k is 7
+    set bop to jc_str(nd[2])
+    set lnd to nd[3]
+    set rnd to nd[4]
+    set my_p to jc_op_prec(bop)
+    set ljs to jc_emit_expr(st, lnd)
+    set rjs to jc_emit_expr(st, rnd)
+    if lnd[0] is 7 and jc_op_prec(jc_str(lnd[2])) < my_p
+      set ljs to concat("(", concat(ljs, ")"))
+    end
+    if lnd[0] is 14
+      set ljs to concat("(", concat(ljs, ")"))
+    end
+    if rnd[0] is 7 and jc_op_prec(jc_str(rnd[2])) <= my_p
+      if jc_op_prec(jc_str(rnd[2])) < my_p or str_eq(bop, "-") or str_eq(bop, "/") or str_eq(bop, "%")
+        set rjs to concat("(", concat(rjs, ")"))
+      end
+    end
+    if rnd[0] is 14
+      set rjs to concat("(", concat(rjs, ")"))
+    end
+    return concat(ljs, concat(" ", concat(bop, concat(" ", rjs))))
+  end
+
+  # Pipe
+  if k is 8
+    return jc_emit_pipe(st, nd[2], nd[3])
+  end
+
+  # Call
+  if k is 9
+    return jc_emit_call(st, nd[2], nd[3])
+  end
+
+  # Index
+  if k is 10
+    set t_nd to nd[2]
+    set t_js to jc_emit_expr(st, t_nd)
+    if t_nd[0] is 7 or t_nd[0] is 14 or t_nd[0] is 16
+      set t_js to concat("(", concat(t_js, ")"))
+    end
+    return concat(t_js, concat("[", concat(jc_emit_expr(st, nd[3]), "]")))
+  end
+
+  # Member
+  if k is 11
+    set m_nd to nd[2]
+    set m_js to jc_emit_expr(st, m_nd)
+    if m_nd[0] is 7 or m_nd[0] is 13 or m_nd[0] is 14 or m_nd[0] is 16 or m_nd[0] is 1
+      set m_js to concat("(", concat(m_js, ")"))
+    end
+    return concat(m_js, concat(".", jc_str(nd[3])))
+  end
+
+  # Array literal
+  if k is 12
+    set items to nd[2]
+    return concat("[", concat(jc_emit_args_joined(st, items), "]"))
+  end
+
+  # Object / Tome literal
+  if k is 13
+    set okeys to nd[2]
+    set ovals to nd[3]
+    set cnt to jc_vec_len(okeys)
+    if cnt is 0
+      return "{}"
+    end
+    set obuf to "{ "
+    set i to 0
+    while i < cnt
+      if i > 0
+        set obuf to concat(obuf, ", ")
+      end
+      set key_s to jc_str(jc_vec_get(okeys, i))
+      set val_s to jc_emit_expr(st, jc_vec_get(ovals, i))
+      set obuf to concat(obuf, concat(key_s, concat(": ", val_s)))
+      set i to i + 1
+    end
+    return concat(obuf, " }")
+  end
+
+  # Arrow Lambda / Closure
+  if k is 14
+    set pvec to nd[2]
+    set body_or_stmts to nd[3]
+    set lflags to nd[4]
+    set is_blk to lflags % 2
+    set is_async to (lflags / 2) % 2
+    set prefix to ""
+    if is_async is 1
+      set prefix to "async "
+    end
+    set _ to jc_scope_push(st)
+    set pn to jc_vec_len(pvec)
+    set pi to 0
+    while pi < pn
+      set _ to jc_scope_declare(st, jc_str(jc_vec_get(pvec, pi)))
+      set pi to pi + 1
+    end
+    set params_js to jc_vec_join_str(pvec, ", ")
+    if is_blk is 1
+      set blk_js to jc_emit_stmts(st, body_or_stmts, 1)
+      set _ to jc_scope_pop(st)
+      return concat(prefix, concat("(", concat(params_js, concat(") => {\n", concat(blk_js, "\n}")))))
+    end
+    set b_js to jc_emit_expr(st, body_or_stmts)
+    if body_or_stmts[0] is 13
+      # Wrap returned object literal in parens `(x) => ({ k: x })`
+      set b_js to concat("(", concat(b_js, ")"))
+    end
+    set _ to jc_scope_pop(st)
+    return concat(prefix, concat("(", concat(params_js, concat(") => ", b_js))))
+  end
+
+  # `new ClassName(args)`
+  if k is 15
+    set cls_js to jc_emit_expr(st, nd[2])
+    set nargs_js to jc_emit_args_joined(st, nd[3])
+    return concat("new ", concat(cls_js, concat("(", concat(nargs_js, ")"))))
+  end
+
+  # `await expr`
+  if k is 16
+    set aw_nd to nd[2]
+    set aw_js to jc_emit_expr(st, aw_nd)
+    if aw_nd[0] is 7 or aw_nd[0] is 8 or aw_nd[0] is 14
+      set aw_js to concat("(", concat(aw_js, ")"))
+    end
+    return concat("await ", aw_js)
+  end
+
+  # Explicit parenthesized group `( expr )`
+  if k is 17
+    return concat("(", concat(jc_emit_expr(st, nd[2]), ")"))
+  end
+
+  return "null"
+end
+
+# ---- Statement & Declaration Emitter ----------------------------------------
+
+to jc_register_import_binding with st spec_entry
+  # spec_entry is either "foo" or "orig as alias"
+  set idx to find(spec_entry, " as ")
+  if idx >= 0
+    set al to substr(spec_entry, idx + 4, length(spec_entry) - (idx + 4))
+    set _ to jc_scope_declare(st, trim(al))
+  else
+    set _ to jc_scope_declare(st, trim(spec_entry))
+  end
+  return 0
+end
+
+to jc_emit_if with st nd depth is_elif
+  set ln to nd[1]
+  set cond_js to jc_emit_expr(st, nd[2])
+  set then_vec to nd[3]
+  set else_vec to nd[4]
+  set elif_nd to nd[5]
+
+  set head to ""
+  if is_elif is 1
+    set head to concat(" else if (", concat(cond_js, ") {"))
+  else
+    set head to concat(jc_line_prefix(st, depth, ln), concat("if (", concat(cond_js, ") {")))
+  end
+
+  set _ to jc_scope_push(st)
+  set then_js to jc_emit_stmts(st, then_vec, depth + 1)
+  set _ to jc_scope_pop(st)
+
+  set out to head
+  if length(then_js) > 0
+    set out to concat(out, concat("\n", then_js))
+  end
+  set out to concat(out, concat("\n", concat(jc_indent(depth), "}")))
+
+  if elif_nd is not 0
+    return concat(out, jc_emit_if(st, elif_nd, depth, 1))
+  end
+
+  if else_vec is not 0
+    set _ to jc_scope_push(st)
+    set else_js to jc_emit_stmts(st, else_vec, depth + 1)
+    set _ to jc_scope_pop(st)
+    set out to concat(out, " else {")
+    if length(else_js) > 0
+      set out to concat(out, concat("\n", else_js))
+    end
+    set out to concat(out, concat("\n", concat(jc_indent(depth), "}")))
+  end
+
+  return concat(out, "")
+end
+
+to jc_emit_func with st nd depth is_method
+  set ln to nd[1]
+  set fname to jc_str(nd[2])
+  set pvec to nd[3]
+  set body_vec to nd[4]
+  set flags to nd[5]
+  set is_exp to flags % 2
+  set is_async to (flags / 2) % 2
+
+  if is_method is 0
+    set _ to jc_scope_declare(st, fname)
+  end
+
+  set _ to jc_scope_push(st)
+  set emit_pvec to jc_vec_new()
+  set pn to jc_vec_len(pvec)
+  set pi to 0
+  while pi < pn
+    set pnm to jc_str(jc_vec_get(pvec, pi))
+    if is_method is 1 and pi is 0 and str_eq(pnm, "self")
+      # Strip explicit Python/SDEV-style leading `self` parameter on class methods
+      set pi to pi + 1
+    else
+      set _ to jc_scope_declare(st, pnm)
+      set _ to jc_vec_push(emit_pvec, pnm)
+      set pi to pi + 1
+    end
+  end
+
+  set params_str to jc_vec_join_str(emit_pvec, ", ")
+  set saved_cls to st[9]
+  if is_method is 1
+    if str_eq(fname, "init")
+      set st[9] to 2
+    else
+      set st[9] to 1
+    end
+  else
+    set st[9] to 0
+  end
+
+  set body_js to jc_emit_stmts(st, body_vec, depth + 1)
+  set st[9] to saved_cls
+  set _ to jc_scope_pop(st)
+
+  set head to jc_line_prefix(st, depth, ln)
+  if is_method is 1
+    set mname to fname
+    if str_eq(fname, "init")
+      set mname to "constructor"
+    end
+    if is_async is 1 and str_eq(mname, "constructor") is 0
+      set head to concat(head, "async ")
+    end
+    set head to concat(head, concat(mname, concat("(", concat(params_str, ") {"))))
+  else
+    if is_exp is 1 and st[10] is 0
+      set head to concat(head, "export ")
+    end
+    if is_async is 1
+      set head to concat(head, "async ")
+    end
+    set head to concat(head, concat("function ", concat(fname, concat("(", concat(params_str, ") {")))))
+  end
+
+  if length(body_js) > 0
+    return concat(head, concat("\n", concat(body_js, concat("\n", concat(jc_indent(depth), "}")))))
+  end
+  return concat(head, concat("\n", concat(jc_indent(depth), "}")))
+end
+
+to jc_emit_stmt with st nd depth
+  set k to nd[0]
+  set ln to nd[1]
+  set pfx to jc_line_prefix(st, depth, ln)
+
+  # ST_SET: scope-aware `let` vs reassignment!
+  if k is 30
+    set vname to jc_str(nd[2])
+    set rhs_js to jc_emit_expr(st, nd[3])
+    set sflags to nd[4]
+    set is_exp to sflags % 2
+    if is_exp is 1
+      set _ to jc_scope_declare(st, vname)
+      if st[10] is 0
+        return concat(pfx, concat("export let ", concat(vname, concat(" = ", concat(rhs_js, ";")))))
+      end
+      return concat(pfx, concat("let ", concat(vname, concat(" = ", concat(rhs_js, ";")))))
+    end
+    if jc_scope_has_any(st, vname)
+      return concat(pfx, concat(vname, concat(" = ", concat(rhs_js, ";"))))
+    end
+    set _ to jc_scope_declare(st, vname)
+    return concat(pfx, concat("let ", concat(vname, concat(" = ", concat(rhs_js, ";")))))
+  end
+
+  # ST_SET_TARGET: `a[i] = v;` / `obj.k = v;` / `this.x = v;`
+  if k is 31
+    set lhs_js to jc_emit_expr(st, nd[2])
+    set trhs_js to jc_emit_expr(st, nd[3])
+    return concat(pfx, concat(lhs_js, concat(" = ", concat(trhs_js, ";"))))
+  end
+
+  # ST_IF
+  if k is 32
+    return jc_emit_if(st, nd, depth, 0)
+  end
+
+  # ST_WHILE
+  if k is 33
+    set wcond_js to jc_emit_expr(st, nd[2])
+    set _ to jc_scope_push(st)
+    set wbody_js to jc_emit_stmts(st, nd[3], depth + 1)
+    set _ to jc_scope_pop(st)
+    set whead to concat(pfx, concat("while (", concat(wcond_js, ") {")))
+    if length(wbody_js) > 0
+      return concat(whead, concat("\n", concat(wbody_js, concat("\n", concat(jc_indent(depth), "}")))))
+    end
+    return concat(whead, concat("\n", concat(jc_indent(depth), "}")))
+  end
+
+  # ST_FOR
+  if k is 34
+    set item_nm to jc_str(nd[2])
+    set iter_js to jc_emit_expr(st, nd[3])
+    set val_nm to jc_str(nd[5])
+    set _ to jc_scope_push(st)
+    set _ to jc_scope_declare(st, item_nm)
+    set fhead to ""
+    if length(val_nm) > 0
+      set _ to jc_scope_declare(st, val_nm)
+      set fhead to concat(pfx, concat("for (let [", concat(item_nm, concat(", ", concat(val_nm, concat("] of Object.entries(", concat(iter_js, ")) {")))))))
+    else
+      set fhead to concat(pfx, concat("for (let ", concat(item_nm, concat(" of ", concat(iter_js, ") {")))))
+    end
+    set fbody_js to jc_emit_stmts(st, nd[4], depth + 1)
+    set _ to jc_scope_pop(st)
+    if length(fbody_js) > 0
+      return concat(fhead, concat("\n", concat(fbody_js, concat("\n", concat(jc_indent(depth), "}")))))
+    end
+    return concat(fhead, concat("\n", concat(jc_indent(depth), "}")))
+  end
+
+  # ST_FUNC
+  if k is 35
+    return jc_emit_func(st, nd, depth, 0)
+  end
+
+  # ST_KIND (Class declaration)
+  if k is 36
+    set cname to jc_str(nd[2])
+    set parent_nm to jc_str(nd[3])
+    set methods_vec to nd[4]
+    set cls_exp to nd[5]
+    set _ to jc_scope_declare(st, cname)
+    set chead to pfx
+    if cls_exp is 1 and st[10] is 0
+      set chead to concat(chead, "export ")
+    end
+    set chead to concat(chead, concat("class ", cname))
+    if length(parent_nm) > 0
+      set chead to concat(chead, concat(" extends ", parent_nm))
+    end
+    set chead to concat(chead, " {")
+    set mn to jc_vec_len(methods_vec)
+    set mlines to jc_vec_new()
+    set mi to 0
+    while mi < mn
+      set m_js to jc_emit_func(st, jc_vec_get(methods_vec, mi), depth + 1, 1)
+      set _ to jc_vec_push(mlines, m_js)
+      set mi to mi + 1
+    end
+    set mbody to jc_vec_join_str(mlines, "\n")
+    if length(mbody) > 0
+      return concat(chead, concat("\n", concat(mbody, concat("\n", concat(jc_indent(depth), "}")))))
+    end
+    return concat(chead, concat("\n", concat(jc_indent(depth), "}")))
+  end
+
+  # ST_ATTEMPT (`try { ... } catch (err) { ... }`)
+  if k is 37
+    set _ to jc_scope_push(st)
+    set try_js to jc_emit_stmts(st, nd[2], depth + 1)
+    set _ to jc_scope_pop(st)
+    set err_id to jc_str(nd[3])
+    set _ to jc_scope_push(st)
+    set _ to jc_scope_declare(st, err_id)
+    set catch_js to jc_emit_stmts(st, nd[4], depth + 1)
+    set _ to jc_scope_pop(st)
+    set out to concat(pfx, "try {")
+    if length(try_js) > 0
+      set out to concat(out, concat("\n", try_js))
+    end
+    set out to concat(out, concat("\n", concat(jc_indent(depth), concat("} catch (", concat(err_id, ") {")))))
+    if length(catch_js) > 0
+      set out to concat(out, concat("\n", catch_js))
+    end
+    return concat(out, concat("\n", concat(jc_indent(depth), "}")))
+  end
+
+  # ST_THROW (`throw new Error(...)`)
+  if k is 38
+    set tex_nd to nd[2]
+    set tex_js to jc_emit_expr(st, tex_nd)
+    if tex_nd[0] is 15
+      return concat(pfx, concat("throw ", concat(tex_js, ";")))
+    end
+    return concat(pfx, concat("throw new Error(", concat(tex_js, ");")))
+  end
+
+  # ST_RETURN
+  if k is 39
+    if nd[2] is 0
+      return concat(pfx, "return;")
+    end
+    return concat(pfx, concat("return ", concat(jc_emit_expr(st, nd[2]), ";")))
+  end
+
+  # ST_BREAK / ST_CONTINUE
+  if k is 40
+    return concat(pfx, "break;")
+  end
+  if k is 41
+    return concat(pfx, "continue;")
+  end
+
+  # ST_SAY
+  if k is 42
+    return concat(pfx, concat("console.log(", concat(jc_emit_expr(st, nd[2]), ");")))
+  end
+
+  # ST_USE (ES module import from SDEV/JS path)
+  if k is 43
+    set uspec to jc_str(nd[2])
+    set unames to nd[3]
+    set uns to jc_str(nd[4])
+    if jc_vec_len(unames) > 0
+      set ui to 0
+      while ui < jc_vec_len(unames)
+        set _ to jc_register_import_binding(st, jc_str(jc_vec_get(unames, ui)))
+        set ui to ui + 1
+      end
+      return concat(pfx, concat("import { ", concat(jc_vec_join_str(unames, ", "), concat(" } from ", concat(uspec, ";")))))
+    end
+    set _ to jc_scope_declare(st, uns)
+    return concat(pfx, concat("import * as ", concat(uns, concat(" from ", concat(uspec, ";")))))
+  end
+
+  # ST_EXTERN_JS (`extern js` FFI -> ES module import)
+  if k is 44
+    set epkg to jc_str(nd[2])
+    set enames to nd[3]
+    set ebind to jc_str(nd[4])
+    set emode to nd[5]
+    if emode is 1
+      set _ to jc_scope_declare(st, ebind)
+      return concat(pfx, concat("import ", concat(ebind, concat(" from ", concat(epkg, ";")))))
+    end
+    if emode is 2
+      set _ to jc_scope_declare(st, ebind)
+      return concat(pfx, concat("import * as ", concat(ebind, concat(" from ", concat(epkg, ";")))))
+    end
+    if emode is 3
+      return concat(pfx, concat("import ", concat(epkg, ";")))
+    end
+    set ei to 0
+    while ei < jc_vec_len(enames)
+      set _ to jc_register_import_binding(st, jc_str(jc_vec_get(enames, ei)))
+      set ei to ei + 1
+    end
+    return concat(pfx, concat("import { ", concat(jc_vec_join_str(enames, ", "), concat(" } from ", concat(epkg, ";")))))
+  end
+
+  # ST_EXPORT_DEFAULT
+  if k is 45
+    if st[10] is 1
+      return concat(pfx, concat(jc_emit_expr(st, nd[2]), ";"))
+    end
+    return concat(pfx, concat("export default ", concat(jc_emit_expr(st, nd[2]), ";")))
+  end
+
+  # ST_EXPR
+  return concat(pfx, concat(jc_emit_expr(st, nd[2]), ";"))
+end
+
+to jc_emit_stmts with st stmts_vec depth
+  set lines_out to jc_vec_new()
+  set n to jc_vec_len(stmts_vec)
+  set i to 0
+  while i < n
+    set line_js to jc_emit_stmt(st, jc_vec_get(stmts_vec, i), depth)
+    if length(line_js) > 0
+      set _ to jc_vec_push(lines_out, line_js)
+    end
+    set i to i + 1
+  end
+  return jc_vec_join_str(lines_out, "\n")
+end
+
+to jc_emit_prelude with st depth
+  set rt to st[7]
+  set cnt to jc_vec_len(rt)
+  if cnt is 0
+    return ""
+  end
+  set pad to jc_indent(depth)
+  set entries to jc_vec_new()
+  set i to 0
+  while i < cnt
+    set h to jc_str(jc_vec_get(rt, i))
+    if str_eq(h, "len")
+      set _ to jc_vec_push(entries, "len: (v) => (v == null ? 0 : (typeof v === \"string\" || Array.isArray(v)) ? v.length : Object.keys(v).length)")
+    end
+    if str_eq(h, "int")
+      set _ to jc_vec_push(entries, "int: (v) => { const n = parseInt(v, 10); return Number.isNaN(n) ? 0 : n; }")
+    end
+    if str_eq(h, "range")
+      set _ to jc_vec_push(entries, "range: (a, b, s = 1) => { const lo = b === undefined ? 0 : a, hi = b === undefined ? a : b, r = []; for (let i = lo; s > 0 ? i < hi : i > hi; i += s) r.push(i); return r; }")
+    end
+    if str_eq(h, "contains")
+      set _ to jc_vec_push(entries, "contains: (x, v) => ((typeof x === \"string\" || Array.isArray(x)) ? x.includes(v) : (x != null && Object.prototype.hasOwnProperty.call(x, v)))")
+    end
+    if str_eq(h, "has")
+      set _ to jc_vec_push(entries, "has: (o, k) => (o != null && Object.prototype.hasOwnProperty.call(o, k))")
+    end
+    if str_eq(h, "substr")
+      set _ to jc_vec_push(entries, "substr: (s, i, n) => String(s).slice(i, i + n)")
+    end
+    set i to i + 1
+  end
+  return concat(pad, concat("const $sdev_rt = { ", concat(jc_vec_join_str(entries, ", "), " };")))
+end
+
+to jc_predeclare_toplevel with st stmts_vec
+  set n to jc_vec_len(stmts_vec)
+  set i to 0
+  while i < n
+    set nd to jc_vec_get(stmts_vec, i)
+    if nd[0] is 35 or nd[0] is 36
+      set _ to jc_scope_declare(st, jc_str(nd[2]))
+    end
+    set i to i + 1
+  end
+  return 0
+end
+
+# ---- Public Compiler Entry Points -------------------------------------------
+
+to jc_extract_sourcemap_opt with opts
+  if opts is 0
+    return 0
+  end
+  # Integer flags (e.g. 1 = sourcemap)
+  if opts > 0 and opts < 64
+    return opts % 2
+  end
+  # Heap tome `{ sourcemap: 1 }` (Seed VM heap starts at 0x30000 = 196608)
+  if opts >= 196608
+    if has(opts, "sourcemap")
+      if tome_get_or(opts, "sourcemap", 0)
+        return 1
+      end
+    end
+    if has(opts, "sourceMap")
+      if tome_get_or(opts, "sourceMap", 0)
+        return 1
+      end
+    end
+  end
+  return 0
+end
+
+to js_compile_module with source opts_tome_or_flags
+  set sm to jc_extract_sourcemap_opt(opts_tome_or_flags)
+  set st to jc_state_new(sm, 0)
+  set _ to jc_tokenize(st, source)
+  set stmts to jc_parse_module(st)
+  set errs to st[5]
+  if jc_vec_len(errs) > 0
+    set res_err to mklist(3)
+    set res_err[0] to 0
+    set res_err[1] to ""
+    set res_err[2] to jc_vec_to_list(errs)
+    return res_err
+  end
+
+  set _ to jc_scope_push(st)
+  set _ to jc_predeclare_toplevel(st, stmts)
+
+  # Separate imports so `$sdev_rt` prelude sits cleanly after static ES imports
+  set imp_vec to jc_vec_new()
+  set body_vec to jc_vec_new()
+  set total to jc_vec_len(stmts)
+  set i to 0
+  while i < total
+    set s to jc_vec_get(stmts, i)
+    if s[0] is 43 or s[0] is 44
+      set _ to jc_vec_push(imp_vec, s)
+    else
+      set _ to jc_vec_push(body_vec, s)
+    end
+    set i to i + 1
+  end
+
+  set imp_js to jc_emit_stmts(st, imp_vec, 0)
+  set body_js to jc_emit_stmts(st, body_vec, 0)
+  set prelude_js to jc_emit_prelude(st, 0)
+
+  set parts to jc_vec_new()
+  if length(imp_js) > 0
+    set _ to jc_vec_push(parts, imp_js)
+  end
+  if length(prelude_js) > 0
+    set _ to jc_vec_push(parts, prelude_js)
+  end
+  if length(body_js) > 0
+    set _ to jc_vec_push(parts, body_js)
+  end
+
+  set final_js to jc_vec_join_str(parts, "\n")
+  set res_ok to mklist(3)
+  set res_ok[0] to 1
+  set res_ok[1] to final_js
+  set res_ok[2] to mklist(0)
+  return res_ok
+end
+
+to js_compile_script with source
+  set st to jc_state_new(0, 1)
+  set _ to jc_tokenize(st, source)
+  set stmts to jc_parse_module(st)
+  set errs to st[5]
+  if jc_vec_len(errs) > 0
+    return concat("throw new Error(", concat(chr(34), concat("SDEV compile error", concat(chr(34), ");"))))
+  end
+
+  set _ to jc_scope_push(st)
+  set _ to jc_predeclare_toplevel(st, stmts)
+  set body_js to jc_emit_stmts(st, stmts, 1)
+  set prelude_js to jc_emit_prelude(st, 1)
+
+  set inner to body_js
+  if length(prelude_js) > 0
+    if length(body_js) > 0
+      set inner to concat(prelude_js, concat("\n", body_js))
+    else
+      set inner to prelude_js
+    end
+  end
+
+  if st[11] is 1
+    return concat("(async () => {\n", concat(inner, "\n})();"))
+  end
+  return concat("(() => {\n", concat(inner, "\n})();"))
+end

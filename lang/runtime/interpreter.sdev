@@ -1,0 +1,3069 @@
+# SDEV Zero-Host Self-Hosted AST Interpreter & Stateful REPL Engine
+# Written in 100% pure SDEV v2 — compiles cleanly on Seed VM and x86-64 native.
+#
+# Supports both Prism v2 and Classic v1 surfaces:
+#   - v2: set/to, say, if/else if/else/end, while/end, for each/in/end,
+#         to/with/end, return, break, continue, kind/extends/new/self,
+#         attempt/rescue/end, throw, make with ... end, pipe |>
+#   - v1: forge/be, x be v, speak, ponder/::/;;/otherwise, cycle/::/;;,
+#         iterate/through/::/;;, conjure/::/;;, yield, yeet, skip,
+#         yep/nope/void, essence/::/;;, me
+
+# ---- Core String & Character Helpers --------------------------------------
+
+to ip_str_eq with a b
+  if concat(a, "") is b
+    return 1
+  end
+  return 0
+end
+
+to ip_in_words with pat w
+  if find(pat, concat("|", concat(w, "|"))) >= 0
+    return 1
+  end
+  return 0
+end
+
+to ip_is_digit with c
+  if c >= 48 and c <= 57
+    return 1
+  end
+  return 0
+end
+
+to ip_is_alpha with c
+  if c is 95 or c >= 128
+    return 1
+  end
+  if c >= 65 and c <= 90
+    return 1
+  end
+  if c >= 97 and c <= 122
+    return 1
+  end
+  return 0
+end
+
+to ip_is_alnum with c
+  if ip_is_digit(c) is 1
+    return 1
+  end
+  return ip_is_alpha(c)
+end
+
+to ip_parse_int with s
+  set t to trim(concat(s, ""))
+  set n to length(t)
+  if n is 0
+    return 0
+  end
+  set i to 0
+  set neg to 0
+  set c0 to ord(t, 0)
+  if c0 is 45
+    set neg to 1
+    set i to 1
+  else if c0 is 43
+    set i to 1
+  end
+  set val to 0
+  while i < n
+    set d to ord(t, i)
+    if d < 48 or d > 57
+      break
+    end
+    set val to val * 10 + (d - 48)
+    set i to i + 1
+  end
+  if neg is 1
+    return 0 - val
+  end
+  return val
+end
+
+# ---- Growable Vector [arr, count] -----------------------------------------
+
+to ip_vec_new with cap
+  if cap < 4
+    set cap to 4
+  end
+  set v to mklist(2)
+  set v[0] to mklist(cap)
+  set v[1] to 0
+  return v
+end
+
+to ip_vec_push with v item
+  set arr to v[0]
+  set cnt to v[1]
+  set cap to length(arr)
+  if cnt >= cap
+    set ncap to cap * 2
+    set narr to mklist(ncap)
+    set i to 0
+    while i < cnt
+      set narr[i] to arr[i]
+      set i to i + 1
+    end
+    set arr to narr
+    set v[0] to arr
+  end
+  set arr[cnt] to item
+  set v[1] to cnt + 1
+  return v
+end
+
+to ip_vec_to_list with v
+  set cnt to v[1]
+  set arr to v[0]
+  set out to mklist(cnt)
+  set i to 0
+  while i < cnt
+    set out[i] to arr[i]
+    set i to i + 1
+  end
+  return out
+end
+
+# ---- Ordered Tome Data [keys_vec, vals_vec] -------------------------------
+
+to ip_map_new
+  set m to mklist(2)
+  set m[0] to ip_vec_new(8)
+  set m[1] to ip_vec_new(8)
+  return m
+end
+
+to ip_map_find with m key
+  set kv to m[0]
+  set karr to kv[0]
+  set cnt to kv[1]
+  set i to 0
+  while i < cnt
+    if ip_str_eq(karr[i], key) is 1
+      return i
+    end
+    set i to i + 1
+  end
+  return 0 - 1
+end
+
+to ip_map_set with m key val
+  set idx to ip_map_find(m, key)
+  if idx >= 0
+    set vv to m[1]
+    set varr to vv[0]
+    set varr[idx] to val
+    return 0
+  end
+  set _ to ip_vec_push(m[0], concat(key, ""))
+  set _ to ip_vec_push(m[1], val)
+  return 0
+end
+
+to ip_map_get with m key
+  set idx to ip_map_find(m, key)
+  if idx < 0
+    return 0
+  end
+  set vv to m[1]
+  set varr to vv[0]
+  return varr[idx]
+end
+
+# ---- Runtime Tagged Values [tag, payload] ---------------------------------
+# Tags: 0=nil, 1=int, 2=str, 3=bool, 4=list(vec), 5=tome(map),
+#       6=fn, 7=class, 8=inst, 9=bound_method, 10=builtin
+
+to ip_val_nil
+  set v to mklist(2)
+  set v[0] to 0
+  set v[1] to 0
+  return v
+end
+
+to ip_val_int with n
+  set v to mklist(2)
+  set v[0] to 1
+  set v[1] to n
+  return v
+end
+
+to ip_val_str with s
+  set v to mklist(2)
+  set v[0] to 2
+  set v[1] to concat(s, "")
+  return v
+end
+
+to ip_val_bool with b
+  set v to mklist(2)
+  set v[0] to 3
+  if b
+    set v[1] to 1
+  else
+    set v[1] to 0
+  end
+  return v
+end
+
+to ip_val_list with vec
+  set v to mklist(2)
+  set v[0] to 4
+  set v[1] to vec
+  return v
+end
+
+to ip_val_tome with mp
+  set v to mklist(2)
+  set v[0] to 5
+  set v[1] to mp
+  return v
+end
+
+to ip_truthy with v
+  set tag to v[0]
+  if tag is 0
+    return 0
+  end
+  if tag is 1 or tag is 3
+    if v[1] is not 0
+      return 1
+    end
+    return 0
+  end
+  if tag is 2
+    if length(v[1]) > 0
+      return 1
+    end
+    return 0
+  end
+  if tag is 4
+    set vec to v[1]
+    if vec[1] > 0
+      return 1
+    end
+    return 0
+  end
+  return 1
+end
+
+to ip_typeof_str with v
+  set tag to v[0]
+  if tag is 0
+    return "nothing"
+  end
+  if tag is 1
+    return "number"
+  end
+  if tag is 2
+    return "string"
+  end
+  if tag is 3
+    return "boolean"
+  end
+  if tag is 4
+    return "list"
+  end
+  if tag is 5
+    return "tome"
+  end
+  if tag is 6 or tag is 9 or tag is 10
+    return "function"
+  end
+  if tag is 7
+    return "class"
+  end
+  if tag is 8
+    return "instance"
+  end
+  return "nothing"
+end
+
+to ip_val_str_repr with v in_col
+  set tag to v[0]
+  if tag is 0
+    return "nothing"
+  end
+  if tag is 1
+    return str(v[1])
+  end
+  if tag is 2
+    return concat(v[1], "")
+  end
+  if tag is 3
+    if v[1] is 1
+      return "true"
+    end
+    return "false"
+  end
+  if tag is 4
+    set vec to v[1]
+    set arr to vec[0]
+    set cnt to vec[1]
+    set out to "["
+    set i to 0
+    while i < cnt
+      if i > 0
+        set out to concat(out, ", ")
+      end
+      set out to concat(out, ip_val_str_repr(arr[i], 1))
+      set i to i + 1
+    end
+    return concat(out, "]")
+  end
+  if tag is 5 or tag is 8
+    set mp to v[1]
+    if tag is 8
+      set inst_d to v[1]
+      set mp to inst_d[1]
+    end
+    set kv to mp[0]
+    set vv to mp[1]
+    set karr to kv[0]
+    set varr to vv[0]
+    set cnt to kv[1]
+    set out to "{"
+    set i to 0
+    while i < cnt
+      if i > 0
+        set out to concat(out, ", ")
+      end
+      set out to concat(out, concat(karr[i], concat(": ", ip_val_str_repr(varr[i], 1))))
+      set i to i + 1
+    end
+    return concat(out, "}")
+  end
+  if tag is 6
+    set fd to v[1]
+    return concat("<fn ", concat(fd[0], ">"))
+  end
+  if tag is 7
+    set cd to v[1]
+    return concat("<class ", concat(cd[0], ">"))
+  end
+  if tag is 9
+    return "<bound method>"
+  end
+  if tag is 10
+    return concat("<builtin ", concat(v[1], ">"))
+  end
+  return "nothing"
+end
+
+to ip_stringify with v
+  return ip_val_str_repr(v, 0)
+end
+
+to ip_val_eq with a b
+  set ta to a[0]
+  set tb to b[0]
+  if ta is not tb
+    return 0
+  end
+  if ta is 0
+    return 1
+  end
+  if ta is 1 or ta is 3
+    if a[1] is b[1]
+      return 1
+    end
+    return 0
+  end
+  if ta is 2 or ta is 10
+    return ip_str_eq(a[1], b[1])
+  end
+  if ta is 4
+    set va to a[1]
+    set vb to b[1]
+    if va[1] is not vb[1]
+      return 0
+    end
+    set aa to va[0]
+    set ab to vb[0]
+    set i to 0
+    while i < va[1]
+      if ip_val_eq(aa[i], ab[i]) is 0
+        return 0
+      end
+      set i to i + 1
+    end
+    return 1
+  end
+  if a[1] is b[1]
+    return 1
+  end
+  return 0
+end
+
+# ---- Lexical Scope Chain [map, parent_or_0, is_global] --------------------
+
+to ip_scope_new with parent is_global
+  set sc to mklist(3)
+  set sc[0] to ip_map_new()
+  set sc[1] to parent
+  set sc[2] to is_global
+  return sc
+end
+
+to ip_scope_define with sc name val
+  set _ to ip_map_set(sc[0], name, val)
+  return 0
+end
+
+# mode 0 = v2 `set`: update in current or enclosing non-global closure scope, else define in sc
+# mode 1 = v1 `forge`: define/update in current scope sc
+# mode 2 = v1 `be` / aug: update in any enclosing scope (including global), else define in sc
+to ip_scope_assign with sc name val mode
+  if mode is 1 or sc[2] is 1
+    set _ to ip_map_set(sc[0], name, val)
+    return 0
+  end
+  set cur to sc
+  while cur is not 0
+    if mode is 0 and cur[2] is 1
+      break
+    end
+    set idx to ip_map_find(cur[0], name)
+    if idx >= 0
+      set mp to cur[0]
+      set vv to mp[1]
+      set varr to vv[0]
+      set varr[idx] to val
+      return 0
+    end
+    set cur to cur[1]
+  end
+  set _ to ip_map_set(sc[0], name, val)
+  return 0
+end
+
+to ip_scope_lookup with sc name
+  set cur to sc
+  while cur is not 0
+    set got to ip_map_get(cur[0], name)
+    if got is not 0
+      return got
+    end
+    set cur to cur[1]
+  end
+  return 0
+end
+
+# ---- Lexer ----------------------------------------------------------------
+# Token: [kind, txt, num, line]
+# Kinds: 0=EOF, 1=INT, 2=IDENT, 3=STR, 4=OP, 5=NL
+
+to ip_mk_tok with kind txt num line
+  set t to mklist(4)
+  set t[0] to kind
+  set t[1] to concat(txt, "")
+  set t[2] to num
+  set t[3] to line
+  return t
+end
+
+to ip_two_char_op with c1 c2
+  set s to concat(chr(c1), chr(c2))
+  if ip_in_words("|::|;;|==|!=|<>|<=|>=||>|+=|-=|*=|/=|&&||||->|", s) is 1
+    return s
+  end
+  if c1 is 124 and c2 is 124
+    return "||"
+  end
+  if c1 is 124 and c2 is 62
+    return "|>"
+  end
+  return ""
+end
+
+to ip_lex with src err_box
+  set toks to ip_vec_new(64)
+  set n to length(src)
+  set i to 0
+  set line to 1
+  while i < n
+    set c to ord(src, i)
+    set nx to 0 - 1
+    if i + 1 < n
+      set nx to ord(src, i + 1)
+    end
+    if c is 32 or c is 9 or c is 13
+      set i to i + 1
+    else if c is 10
+      set _ to ip_vec_push(toks, ip_mk_tok(5, "\n", 0, line))
+      set line to line + 1
+      set i to i + 1
+    else if c is 59 and nx is not 59
+      set _ to ip_vec_push(toks, ip_mk_tok(5, ";", 0, line))
+      set i to i + 1
+    else if c is 35 or (c is 47 and nx is 47)
+      while i < n and ord(src, i) is not 10
+        set i to i + 1
+      end
+    else if c is 47 and nx is 42
+      set i to i + 2
+      while i < n
+        if ord(src, i) is 10
+          set line to line + 1
+        end
+        if ord(src, i) is 42 and i + 1 < n and ord(src, i + 1) is 47
+          set i to i + 2
+          break
+        end
+        set i to i + 1
+      end
+    else if c is 34 or c is 39
+      set quote to c
+      set sline to line
+      set i to i + 1
+      set buf to ""
+      set closed to 0
+      while i < n
+        set ch to ord(src, i)
+        if ch is quote
+          set closed to 1
+          set i to i + 1
+          break
+        else if ch is 92 and i + 1 < n
+          set esc to ord(src, i + 1)
+          if esc is 110
+            set buf to concat(buf, chr(10))
+          else if esc is 116
+            set buf to concat(buf, chr(9))
+          else if esc is 114
+            set buf to concat(buf, chr(13))
+          else if esc is 34
+            set buf to concat(buf, chr(34))
+          else if esc is 39
+            set buf to concat(buf, chr(39))
+          else if esc is 92
+            set buf to concat(buf, chr(92))
+          else
+            set buf to concat(buf, chr(esc))
+          end
+          set i to i + 2
+        else
+          if ch is 10
+            set line to line + 1
+          end
+          set buf to concat(buf, chr(ch))
+          set i to i + 1
+        end
+      end
+      if closed is 0
+        set err_box[0] to concat("SyntaxError (line ", concat(str(sline), "): unterminated string literal"))
+        return toks
+      end
+      set _ to ip_vec_push(toks, ip_mk_tok(3, buf, 0, sline))
+    else if ip_is_digit(c) is 1
+      set v to 0
+      while i < n
+        set d to ord(src, i)
+        if d is 95
+          set i to i + 1
+        else if ip_is_digit(d) is 1
+          set v to v * 10 + (d - 48)
+          set i to i + 1
+        else
+          break
+        end
+      end
+      set _ to ip_vec_push(toks, ip_mk_tok(1, "", v, line))
+    else if ip_is_alpha(c) is 1
+      set start to i
+      while i < n and ip_is_alnum(ord(src, i)) is 1
+        set i to i + 1
+      end
+      set w to substr(src, start, i - start)
+      set _ to ip_vec_push(toks, ip_mk_tok(2, w, 0, line))
+    else
+      set op2 to ""
+      if nx >= 0
+        set op2 to ip_two_char_op(c, nx)
+      end
+      if length(op2) > 0
+        set _ to ip_vec_push(toks, ip_mk_tok(4, op2, 0, line))
+        set i to i + 2
+      else
+        set _ to ip_vec_push(toks, ip_mk_tok(4, chr(c), 0, line))
+        set i to i + 1
+      end
+    end
+  end
+  set _ to ip_vec_push(toks, ip_mk_tok(0, "", 0, line))
+  return toks
+end
+
+# ---- Parser State & Helpers -----------------------------------------------
+# Parser p = [tok_arr, tok_cnt, pos, err_str]
+
+to ip_p_cur with p
+  set arr to p[0]
+  set pos to p[2]
+  if pos >= p[1]
+    return arr[p[1] - 1]
+  end
+  return arr[pos]
+end
+
+to ip_p_peek with p off
+  set arr to p[0]
+  set idx to p[2] + off
+  if idx >= p[1]
+    return arr[p[1] - 1]
+  end
+  return arr[idx]
+end
+
+to ip_p_err with p msg
+  if length(p[3]) is 0
+    set t to ip_p_cur(p)
+    set p[3] to concat("SyntaxError (line ", concat(str(t[3]), concat("): ", msg)))
+  end
+  return 0
+end
+
+to ip_p_skip_nl with p
+  while 1
+    set t to ip_p_cur(p)
+    if t[0] is 5
+      set p[2] to p[2] + 1
+    else
+      break
+    end
+  end
+  return 0
+end
+
+to ip_p_is_word with p w
+  set t to ip_p_cur(p)
+  if t[0] is 2 and ip_str_eq(t[1], w) is 1
+    return 1
+  end
+  return 0
+end
+
+to ip_p_word_in with p pat
+  set t to ip_p_cur(p)
+  if t[0] is 2 and ip_in_words(pat, t[1]) is 1
+    return 1
+  end
+  return 0
+end
+
+to ip_p_is_op with p op
+  set t to ip_p_cur(p)
+  if t[0] is 4 and ip_str_eq(t[1], op) is 1
+    return 1
+  end
+  return 0
+end
+
+to ip_p_eat_block_open with p
+  if ip_p_is_op(p, "::") is 1
+    set p[2] to p[2] + 1
+  end
+  set _ to ip_p_skip_nl(p)
+  return 0
+end
+
+to ip_p_expect_end with p
+  set _ to ip_p_skip_nl(p)
+  if ip_p_is_word(p, "end") is 1 or ip_p_is_op(p, ";;") is 1
+    set p[2] to p[2] + 1
+    return 1
+  end
+  set _ to ip_p_err(p, "expected 'end' or ';;' to close block")
+  return 0
+end
+
+to ip_nd2 with kind line a
+  set nd to mklist(4)
+  set nd[0] to kind
+  set nd[1] to line
+  set nd[2] to a
+  set nd[3] to 0
+  return nd
+end
+
+to ip_nd3 with kind line a b
+  set nd to mklist(5)
+  set nd[0] to kind
+  set nd[1] to line
+  set nd[2] to a
+  set nd[3] to b
+  set nd[4] to 0
+  return nd
+end
+
+to ip_nd4 with kind line a b c
+  set nd to mklist(5)
+  set nd[0] to kind
+  set nd[1] to line
+  set nd[2] to a
+  set nd[3] to b
+  set nd[4] to c
+  return nd
+end
+
+to ip_norm_self with name
+  if ip_str_eq(name, "me") is 1
+    return "self"
+  end
+  return concat(name, "")
+end
+
+# ---- Expression Parser ----------------------------------------------------
+
+to ip_parse_arg_list with p
+  set args to ip_vec_new(4)
+  set p[2] to p[2] + 1
+  set _ to ip_p_skip_nl(p)
+  if ip_p_is_op(p, ")") is 1
+    set p[2] to p[2] + 1
+    return ip_vec_to_list(args)
+  end
+  while length(p[3]) is 0
+    set _ to ip_p_skip_nl(p)
+    set _ to ip_vec_push(args, ip_parse_expr(p))
+    set _ to ip_p_skip_nl(p)
+    if ip_p_is_op(p, ",") is 1
+      set p[2] to p[2] + 1
+      set _ to ip_p_skip_nl(p)
+      if ip_p_is_op(p, ")") is 1
+        set p[2] to p[2] + 1
+        return ip_vec_to_list(args)
+      end
+    else if ip_p_is_op(p, ")") is 1
+      set p[2] to p[2] + 1
+      return ip_vec_to_list(args)
+    else
+      set _ to ip_p_err(p, "expected ',' or ')' in argument list")
+      return ip_vec_to_list(args)
+    end
+  end
+  return ip_vec_to_list(args)
+end
+
+to ip_parse_params_decl with p
+  set params to ip_vec_new(4)
+  if ip_p_is_op(p, "(") is 1
+    set p[2] to p[2] + 1
+    set _ to ip_p_skip_nl(p)
+    while length(p[3]) is 0 and ip_p_is_op(p, ")") is 0
+      set t to ip_p_cur(p)
+      if t[0] is not 2
+        set _ to ip_p_err(p, "expected parameter name")
+        break
+      end
+      set _ to ip_vec_push(params, ip_norm_self(t[1]))
+      set p[2] to p[2] + 1
+      set _ to ip_p_skip_nl(p)
+      if ip_p_is_op(p, ",") is 1
+        set p[2] to p[2] + 1
+        set _ to ip_p_skip_nl(p)
+      end
+    end
+    if ip_p_is_op(p, ")") is 1
+      set p[2] to p[2] + 1
+    else
+      set _ to ip_p_err(p, "expected ')' after parameters")
+    end
+    return ip_vec_to_list(params)
+  end
+  if ip_p_is_word(p, "with") is 1
+    set p[2] to p[2] + 1
+    while length(p[3]) is 0
+      set t to ip_p_cur(p)
+      if t[0] is 2 and ip_str_eq(t[1], "capture") is 0
+        set _ to ip_vec_push(params, ip_norm_self(t[1]))
+        set p[2] to p[2] + 1
+        if ip_p_is_op(p, ",") is 1
+          set p[2] to p[2] + 1
+        end
+      else if t[0] is 2 and ip_str_eq(t[1], "capture") is 1
+        # Optional v2 `capture a b` clause — lexical closures capture automatically!
+        set p[2] to p[2] + 1
+        while ip_p_cur(p)[0] is 2
+          set p[2] to p[2] + 1
+        end
+        break
+      else
+        break
+      end
+    end
+  end
+  return ip_vec_to_list(params)
+end
+
+to ip_parse_primary with p
+  set t to ip_p_cur(p)
+  set tk to t[0]
+  set ln to t[3]
+
+  if tk is 1
+    set p[2] to p[2] + 1
+    return ip_nd2(1, ln, t[2])
+  end
+  if tk is 3
+    set p[2] to p[2] + 1
+    return ip_nd2(2, ln, t[1])
+  end
+  if tk is 2
+    set w to t[1]
+    if ip_str_eq(w, "true") is 1 or ip_str_eq(w, "yep") is 1
+      set p[2] to p[2] + 1
+      return ip_nd2(3, ln, 1)
+    end
+    if ip_str_eq(w, "false") is 1 or ip_str_eq(w, "nope") is 1
+      set p[2] to p[2] + 1
+      return ip_nd2(3, ln, 0)
+    end
+    if ip_str_eq(w, "nothing") is 1 or ip_str_eq(w, "void") is 1 or ip_str_eq(w, "null") is 1
+      set p[2] to p[2] + 1
+      return ip_nd2(4, ln, 0)
+    end
+    if ip_str_eq(w, "new") is 1
+      set p[2] to p[2] + 1
+      set ct to ip_p_cur(p)
+      if ct[0] is not 2
+        set _ to ip_p_err(p, "expected class name after 'new'")
+        return ip_nd2(4, ln, 0)
+      end
+      set cname to ct[1]
+      set p[2] to p[2] + 1
+      set args to mklist(0)
+      if ip_p_is_op(p, "(") is 1
+        set args to ip_parse_arg_list(p)
+      end
+      return ip_nd3(13, ln, cname, args)
+    end
+    if ip_str_eq(w, "make") is 1 or ip_str_eq(w, "fn") is 1
+      set p[2] to p[2] + 1
+      set params to ip_parse_params_decl(p)
+      set _ to ip_p_eat_block_open(p)
+      set body to ip_parse_block(p)
+      set _ to ip_p_expect_end(p)
+      return ip_nd3(14, ln, params, body)
+    end
+    if ip_str_eq(w, "ref") is 1
+      set p[2] to p[2] + 1
+      set ft to ip_p_cur(p)
+      if ft[0] is 2
+        set p[2] to p[2] + 1
+        return ip_nd2(5, ln, ft[1])
+      end
+      set _ to ip_p_err(p, "expected function name after 'ref'")
+      return ip_nd2(4, ln, 0)
+    end
+    if ip_str_eq(w, "call") is 1
+      set nx_t to ip_p_peek(p, 1)
+      if nx_t[0] is 2
+        set p[2] to p[2] + 1
+      end
+    end
+    if ip_str_eq(w, "super") is 1 or ip_str_eq(w, "ancestor") is 1
+      set p[2] to p[2] + 1
+      if ip_p_is_op(p, ".") is 1
+        set p[2] to p[2] + 1
+        set mt to ip_p_cur(p)
+        set mname to mt[1]
+        set p[2] to p[2] + 1
+        set sargs to mklist(0)
+        if ip_p_is_op(p, "(") is 1
+          set sargs to ip_parse_arg_list(p)
+        end
+        return ip_nd3(16, ln, mname, sargs)
+      end
+      return ip_nd2(5, ln, "self")
+    end
+    set cur_t to ip_p_cur(p)
+    set p[2] to p[2] + 1
+    return ip_nd2(5, ln, ip_norm_self(cur_t[1]))
+  end
+
+  if ip_p_is_op(p, "(") is 1
+    set p[2] to p[2] + 1
+    set _ to ip_p_skip_nl(p)
+    set inner to ip_parse_expr(p)
+    set _ to ip_p_skip_nl(p)
+    if ip_p_is_op(p, ")") is 1
+      set p[2] to p[2] + 1
+    else
+      set _ to ip_p_err(p, "expected ')'")
+    end
+    return inner
+  end
+
+  if ip_p_is_op(p, "[") is 1
+    set p[2] to p[2] + 1
+    set items to ip_vec_new(4)
+    set _ to ip_p_skip_nl(p)
+    if ip_p_is_op(p, "]") is 1
+      set p[2] to p[2] + 1
+      return ip_nd2(6, ln, ip_vec_to_list(items))
+    end
+    while length(p[3]) is 0
+      set _ to ip_p_skip_nl(p)
+      set _ to ip_vec_push(items, ip_parse_expr(p))
+      set _ to ip_p_skip_nl(p)
+      if ip_p_is_op(p, ",") is 1
+        set p[2] to p[2] + 1
+        set _ to ip_p_skip_nl(p)
+        if ip_p_is_op(p, "]") is 1
+          set p[2] to p[2] + 1
+          return ip_vec_to_list_node(ln, items)
+        end
+      else if ip_p_is_op(p, "]") is 1
+        set p[2] to p[2] + 1
+        return ip_vec_to_list_node(ln, items)
+      else
+        set _ to ip_p_err(p, "expected ',' or ']' in list literal")
+        return ip_vec_to_list_node(ln, items)
+      end
+    end
+    return ip_vec_to_list_node(ln, items)
+  end
+
+  if ip_p_is_op(p, "{") is 1
+    set p[2] to p[2] + 1
+    set ks to ip_vec_new(4)
+    set vs to ip_vec_new(4)
+    set _ to ip_p_skip_nl(p)
+    if ip_p_is_op(p, "}") is 1
+      set p[2] to p[2] + 1
+      return ip_nd3(7, ln, ip_vec_to_list(ks), ip_vec_to_list(vs))
+    end
+    while length(p[3]) is 0
+      set _ to ip_p_skip_nl(p)
+      set kt to ip_p_cur(p)
+      set knx to ip_p_peek(p, 1)
+      set kexpr to 0
+      if kt[0] is 2 and knx[0] is 4 and ip_str_eq(knx[1], ":") is 1
+        set kexpr to ip_nd2(2, kt[3], kt[1])
+        set p[2] to p[2] + 1
+      else
+        set kexpr to ip_parse_expr(p)
+      end
+      set _ to ip_p_skip_nl(p)
+      if ip_p_is_op(p, ":") is 1
+        set p[2] to p[2] + 1
+      else
+        set _ to ip_p_err(p, "expected ':' in tome literal")
+        break
+      end
+      set _ to ip_p_skip_nl(p)
+      set vexpr to ip_parse_expr(p)
+      set _ to ip_vec_push(ks, kexpr)
+      set _ to ip_vec_push(vs, vexpr)
+      set _ to ip_p_skip_nl(p)
+      if ip_p_is_op(p, ",") is 1
+        set p[2] to p[2] + 1
+        set _ to ip_p_skip_nl(p)
+        if ip_p_is_op(p, "}") is 1
+          set p[2] to p[2] + 1
+          return ip_nd3(7, ln, ip_vec_to_list(ks), ip_vec_to_list(vs))
+        end
+      else if ip_p_is_op(p, "}") is 1
+        set p[2] to p[2] + 1
+        return ip_nd3(7, ln, ip_vec_to_list(ks), ip_vec_to_list(vs))
+      else
+        set _ to ip_p_err(p, "expected ',' or '}' in tome literal")
+        break
+      end
+    end
+    return ip_nd3(7, ln, ip_vec_to_list(ks), ip_vec_to_list(vs))
+  end
+
+  set _ to ip_p_err(p, concat("unexpected token '", concat(t[1], "'")))
+  set p[2] to p[2] + 1
+  return ip_nd2(4, ln, 0)
+end
+
+to ip_vec_to_list_node with ln items
+  return ip_nd2(6, ln, ip_vec_to_list(items))
+end
+
+to ip_parse_postfix with p
+  set expr to ip_parse_primary(p)
+  while length(p[3]) is 0
+    set t to ip_p_cur(p)
+    set ln to t[3]
+    if ip_p_is_op(p, "(") is 1
+      set args to ip_parse_arg_list(p)
+      set expr to ip_nd3(10, ln, expr, args)
+    else if ip_p_is_op(p, "[") is 1
+      set p[2] to p[2] + 1
+      set _ to ip_p_skip_nl(p)
+      set idx to ip_parse_expr(p)
+      set _ to ip_p_skip_nl(p)
+      if ip_p_is_op(p, "]") is 1
+        set p[2] to p[2] + 1
+      else
+        set _ to ip_p_err(p, "expected ']'")
+      end
+      set expr to ip_nd3(11, ln, expr, idx)
+    else if ip_p_is_op(p, ".") is 1
+      set p[2] to p[2] + 1
+      set ft to ip_p_cur(p)
+      if ft[0] is not 2
+        set _ to ip_p_err(p, "expected property name after '.'")
+        break
+      end
+      set p[2] to p[2] + 1
+      set expr to ip_nd3(12, ln, expr, ft[1])
+    else
+      break
+    end
+  end
+  return expr
+end
+
+to ip_parse_unary with p
+  set t to ip_p_cur(p)
+  if ip_p_is_op(p, "-") is 1
+    set p[2] to p[2] + 1
+    return ip_nd3(8, t[3], "-", ip_parse_unary(p))
+  end
+  if ip_p_is_op(p, "+") is 1
+    set p[2] to p[2] + 1
+    return ip_parse_unary(p)
+  end
+  return ip_parse_postfix(p)
+end
+
+to ip_parse_mul with p
+  set left to ip_parse_unary(p)
+  while length(p[3]) is 0
+    set t to ip_p_cur(p)
+    if t[0] is 4 and ip_in_words("|*|/|%|", t[1]) is 1
+      set op to t[1]
+      set p[2] to p[2] + 1
+      set _ to ip_p_skip_nl(p)
+      set right to ip_parse_unary(p)
+      set left to ip_nd4(9, t[3], op, left, right)
+    else
+      break
+    end
+  end
+  return left
+end
+
+to ip_parse_add with p
+  set left to ip_parse_mul(p)
+  while length(p[3]) is 0
+    set t to ip_p_cur(p)
+    if t[0] is 4 and (ip_str_eq(t[1], "+") is 1 or ip_str_eq(t[1], "-") is 1)
+      set op to t[1]
+      set p[2] to p[2] + 1
+      set _ to ip_p_skip_nl(p)
+      set right to ip_parse_mul(p)
+      set left to ip_nd4(9, t[3], op, left, right)
+    else
+      break
+    end
+  end
+  return left
+end
+
+to ip_parse_cmp with p
+  set left to ip_parse_add(p)
+  while length(p[3]) is 0
+    set t to ip_p_cur(p)
+    set ln to t[3]
+    if ip_p_is_word(p, "is") is 1
+      set p[2] to p[2] + 1
+      set op to "=="
+      if ip_p_is_word(p, "not") is 1
+        set p[2] to p[2] + 1
+        set op to "!="
+      end
+      set right to ip_parse_add(p)
+      set left to ip_nd4(9, ln, op, left, right)
+    else if ip_p_word_in(p, "|equals|differs|") is 1
+      set op to "=="
+      if ip_str_eq(t[1], "differs") is 1
+        set op to "!="
+      end
+      set p[2] to p[2] + 1
+      set right to ip_parse_add(p)
+      set left to ip_nd4(9, ln, op, left, right)
+    else if t[0] is 4 and ip_in_words("|==|!=|<>|<|>|<=|>=|", t[1]) is 1
+      set op to t[1]
+      if ip_str_eq(op, "<>") is 1
+        set op to "!="
+      end
+      set p[2] to p[2] + 1
+      set right to ip_parse_add(p)
+      set left to ip_nd4(9, ln, op, left, right)
+    else
+      break
+    end
+  end
+  return left
+end
+
+to ip_parse_not with p
+  set t to ip_p_cur(p)
+  if ip_p_word_in(p, "|not|isnt|") is 1 or ip_p_is_op(p, "!") is 1
+    set p[2] to p[2] + 1
+    return ip_nd3(8, t[3], "not", ip_parse_not(p))
+  end
+  return ip_parse_cmp(p)
+end
+
+to ip_parse_and with p
+  set left to ip_parse_not(p)
+  while length(p[3]) is 0
+    set t to ip_p_cur(p)
+    if ip_p_word_in(p, "|and|also|") is 1 or ip_p_is_op(p, "&&") is 1
+      set p[2] to p[2] + 1
+      set _ to ip_p_skip_nl(p)
+      set right to ip_parse_not(p)
+      set left to ip_nd4(9, t[3], "and", left, right)
+    else
+      break
+    end
+  end
+  return left
+end
+
+to ip_parse_or with p
+  set left to ip_parse_and(p)
+  while length(p[3]) is 0
+    set t to ip_p_cur(p)
+    if ip_p_word_in(p, "|or|either|") is 1 or ip_p_is_op(p, "||") is 1
+      set p[2] to p[2] + 1
+      set _ to ip_p_skip_nl(p)
+      set right to ip_parse_and(p)
+      set left to ip_nd4(9, t[3], "or", left, right)
+    else
+      break
+    end
+  end
+  return left
+end
+
+to ip_parse_expr with p
+  set left to ip_parse_or(p)
+  while length(p[3]) is 0
+    set save_pos to p[2]
+    set _ to ip_p_skip_nl(p)
+    set t to ip_p_cur(p)
+    if ip_p_is_op(p, "|>") is 1
+      set p[2] to p[2] + 1
+      set _ to ip_p_skip_nl(p)
+      set right to ip_parse_or(p)
+      set left to ip_nd3(15, t[3], left, right)
+    else
+      set p[2] to save_pos
+      break
+    end
+  end
+  return left
+end
+
+# ---- Statement & Block Parser ---------------------------------------------
+
+to ip_is_block_stop with p
+  set t to ip_p_cur(p)
+  if t[0] is 0
+    return 1
+  end
+  if t[0] is 4 and ip_str_eq(t[1], ";;") is 1
+    return 1
+  end
+  if t[0] is 2 and ip_in_words("|end|else|elif|otherwise|elsewise|rescue|catch|", t[1]) is 1
+    return 1
+  end
+  return 0
+end
+
+to ip_parse_block with p
+  set stmts to ip_vec_new(8)
+  set start_ln to ip_p_cur(p)[3]
+  while length(p[3]) is 0
+    set _ to ip_p_skip_nl(p)
+    if ip_is_block_stop(p) is 1
+      break
+    end
+    set before to p[2]
+    set st to ip_parse_stmt(p)
+    set _ to ip_vec_push(stmts, st)
+    if p[2] is before
+      set p[2] to p[2] + 1
+    end
+  end
+  return ip_nd2(20, start_ln, ip_vec_to_list(stmts))
+end
+
+to ip_make_assign_node with ln lhs rhs mode p
+  set lk to lhs[0]
+  if lk is 5
+    return ip_nd4(21, ln, lhs[2], rhs, mode)
+  end
+  if lk is 11
+    return ip_nd4(22, ln, lhs[2], lhs[3], rhs)
+  end
+  if lk is 12
+    return ip_nd4(23, ln, lhs[2], lhs[3], rhs)
+  end
+  set _ to ip_p_err(p, "invalid assignment target")
+  return ip_nd2(35, ln, lhs)
+end
+
+to ip_parse_if_chain with p
+  set ln to ip_p_cur(p)[3]
+  set p[2] to p[2] + 1
+  set cond to ip_parse_expr(p)
+  set _ to ip_p_eat_block_open(p)
+  set then_blk to ip_parse_block(p)
+  set else_nd to 0
+
+  if ip_p_is_op(p, ";;") is 1
+    set p[2] to p[2] + 1
+    set save_pos to p[2]
+    set _ to ip_p_skip_nl(p)
+    if ip_p_word_in(p, "|otherwise|elsewise|") is 1
+      set else_nd to ip_parse_else_tail(p)
+    else
+      set p[2] to save_pos
+    end
+    return ip_nd4(25, ln, cond, then_blk, else_nd)
+  end
+
+  if ip_p_word_in(p, "|elif|elsewise|") is 1
+    set else_nd to ip_parse_if_chain(p)
+    return ip_nd4(25, ln, cond, then_blk, else_nd)
+  end
+
+  if ip_p_word_in(p, "|else|otherwise|") is 1
+    set else_nd to ip_parse_else_tail(p)
+    return ip_nd4(25, ln, cond, then_blk, else_nd)
+  end
+
+  set _ to ip_p_expect_end(p)
+  return ip_nd4(25, ln, cond, then_blk, else_nd)
+end
+
+to ip_parse_else_tail with p
+  if ip_p_is_word(p, "elsewise") is 1
+    return ip_parse_if_chain(p)
+  end
+  set p[2] to p[2] + 1
+  if ip_p_word_in(p, "|if|ponder|") is 1
+    return ip_parse_if_chain(p)
+  end
+  set _ to ip_p_eat_block_open(p)
+  set else_blk to ip_parse_block(p)
+  set _ to ip_p_expect_end(p)
+  return else_blk
+end
+
+to ip_parse_fn_decl with p
+  set ln to ip_p_cur(p)[3]
+  set p[2] to p[2] + 1
+  set nt to ip_p_cur(p)
+  if nt[0] is not 2
+    set _ to ip_p_err(p, "expected function name")
+    return ip_nd2(4, ln, 0)
+  end
+  set fname to nt[1]
+  set p[2] to p[2] + 1
+  set params to ip_parse_params_decl(p)
+  set _ to ip_p_eat_block_open(p)
+  set body to ip_parse_block(p)
+  set _ to ip_p_expect_end(p)
+  return ip_nd4(28, ln, fname, params, body)
+end
+
+to ip_parse_class_decl with p
+  set ln to ip_p_cur(p)[3]
+  set p[2] to p[2] + 1
+  set ct to ip_p_cur(p)
+  if ct[0] is not 2
+    set _ to ip_p_err(p, "expected class name")
+    return ip_nd2(4, ln, 0)
+  end
+  set cname to ct[1]
+  set p[2] to p[2] + 1
+  set pname to ""
+  if ip_p_word_in(p, "|extends|extend|") is 1
+    set p[2] to p[2] + 1
+    set pt to ip_p_cur(p)
+    if pt[0] is 2
+      set pname to pt[1]
+      set p[2] to p[2] + 1
+    else
+      set _ to ip_p_err(p, "expected parent class name")
+    end
+  end
+  set _ to ip_p_eat_block_open(p)
+  set mths to ip_vec_new(4)
+  while length(p[3]) is 0
+    set _ to ip_p_skip_nl(p)
+    if ip_p_is_word(p, "end") is 1 or ip_p_is_op(p, ";;") is 1
+      set p[2] to p[2] + 1
+      return ip_nd4(34, ln, cname, pname, ip_vec_to_list(mths))
+    end
+    if ip_p_cur(p)[0] is 0
+      set _ to ip_p_err(p, "unclosed class declaration")
+      break
+    end
+    if ip_p_word_in(p, "|to|conjure|func|def|") is 1
+      set fn_nd to ip_parse_fn_decl(p)
+      set m_entry to mklist(3)
+      set m_entry[0] to fn_nd[2]
+      set m_entry[1] to fn_nd[3]
+      set m_entry[2] to fn_nd[4]
+      set _ to ip_vec_push(mths, m_entry)
+    else
+      set _ to ip_p_err(p, "expected method declaration inside class")
+      break
+    end
+  end
+  return ip_nd4(34, ln, cname, pname, ip_vec_to_list(mths))
+end
+
+to ip_parse_stmt with p
+  set _ to ip_p_skip_nl(p)
+  set t to ip_p_cur(p)
+  set ln to t[3]
+
+  if ip_p_is_word(p, "set") is 1
+    set p[2] to p[2] + 1
+    set lhs to ip_parse_postfix(p)
+    if ip_p_word_in(p, "|to|be|") is 1 or ip_p_is_op(p, "=") is 1
+      set p[2] to p[2] + 1
+    else
+      set _ to ip_p_err(p, "expected 'to' in set statement")
+    end
+    set rhs to ip_parse_expr(p)
+    return ip_make_assign_node(ln, lhs, rhs, 0, p)
+  end
+
+  if ip_p_word_in(p, "|forge|fixed|") is 1
+    set p[2] to p[2] + 1
+    set nt to ip_p_cur(p)
+    if nt[0] is not 2
+      set _ to ip_p_err(p, "expected variable name after 'forge'")
+      return ip_nd2(4, ln, 0)
+    end
+    set vname to nt[1]
+    set p[2] to p[2] + 1
+    if ip_p_word_in(p, "|be|to|") is 1 or ip_p_is_op(p, "=") is 1
+      set p[2] to p[2] + 1
+    else
+      set _ to ip_p_err(p, "expected 'be' after variable name")
+    end
+    set rhs to ip_parse_expr(p)
+    return ip_nd4(21, ln, vname, rhs, 1)
+  end
+
+  if ip_p_is_word(p, "say") is 1
+    set p[2] to p[2] + 1
+    set expr to ip_parse_expr(p)
+    return ip_nd2(24, ln, expr)
+  end
+
+  if ip_p_word_in(p, "|if|ponder|") is 1
+    return ip_parse_if_chain(p)
+  end
+
+  if ip_p_word_in(p, "|while|cycle|") is 1
+    set p[2] to p[2] + 1
+    set cond to ip_parse_expr(p)
+    set _ to ip_p_eat_block_open(p)
+    set body to ip_parse_block(p)
+    set _ to ip_p_expect_end(p)
+    return ip_nd3(26, ln, cond, body)
+  end
+
+  if ip_p_word_in(p, "|for|iterate|") is 1
+    set p[2] to p[2] + 1
+    if ip_p_is_word(p, "each") is 1
+      set p[2] to p[2] + 1
+    end
+    set vt to ip_p_cur(p)
+    if vt[0] is not 2
+      set _ to ip_p_err(p, "expected loop variable name")
+      return ip_nd2(4, ln, 0)
+    end
+    set vname to vt[1]
+    set p[2] to p[2] + 1
+    if ip_p_word_in(p, "|in|through|") is 1
+      set p[2] to p[2] + 1
+    else
+      set _ to ip_p_err(p, "expected 'in' or 'through' in loop")
+    end
+    set iter_expr to ip_parse_expr(p)
+    set _ to ip_p_eat_block_open(p)
+    set body to ip_parse_block(p)
+    set _ to ip_p_expect_end(p)
+    return ip_nd4(27, ln, vname, iter_expr, body)
+  end
+
+  if ip_p_word_in(p, "|to|conjure|") is 1
+    return ip_parse_fn_decl(p)
+  end
+
+  if ip_p_word_in(p, "|return|yield|") is 1
+    set p[2] to p[2] + 1
+    set nx to ip_p_cur(p)
+    if nx[0] is 0 or nx[0] is 5 or (nx[0] is 4 and ip_str_eq(nx[1], ";;") is 1) or (nx[0] is 2 and ip_in_words("|end|else|otherwise|rescue|", nx[1]) is 1)
+      return ip_nd2(29, ln, 0)
+    end
+    return ip_nd2(29, ln, ip_parse_expr(p))
+  end
+
+  if ip_p_word_in(p, "|break|yeet|") is 1
+    set p[2] to p[2] + 1
+    return ip_nd2(30, ln, 0)
+  end
+
+  if ip_p_word_in(p, "|continue|skip|") is 1
+    set p[2] to p[2] + 1
+    return ip_nd2(31, ln, 0)
+  end
+
+  if ip_p_word_in(p, "|throw|raise|") is 1
+    set p[2] to p[2] + 1
+    return ip_nd2(33, ln, ip_parse_expr(p))
+  end
+
+  if ip_p_word_in(p, "|attempt|try|") is 1
+    set p[2] to p[2] + 1
+    set _ to ip_p_eat_block_open(p)
+    set try_blk to ip_parse_block(p)
+    if ip_p_is_op(p, ";;") is 1
+      set p[2] to p[2] + 1
+      set _ to ip_p_skip_nl(p)
+    end
+    set evar to ""
+    set catch_blk to ip_nd2(20, ln, mklist(0))
+    if ip_p_word_in(p, "|rescue|catch|") is 1
+      set p[2] to p[2] + 1
+      set et to ip_p_cur(p)
+      if et[0] is 2 and ip_str_eq(et[1], "end") is 0
+        set evar to et[1]
+        set p[2] to p[2] + 1
+      end
+      set _ to ip_p_eat_block_open(p)
+      set catch_blk to ip_parse_block(p)
+    else
+      set _ to ip_p_err(p, "expected 'rescue' block after 'attempt'")
+    end
+    set _ to ip_p_expect_end(p)
+    return ip_nd4(32, ln, try_blk, evar, catch_blk)
+  end
+
+  if ip_p_word_in(p, "|kind|essence|class|") is 1
+    set nx_t to ip_p_peek(p, 1)
+    if nx_t[0] is 2
+      return ip_parse_class_decl(p)
+    end
+  end
+
+  if ip_p_word_in(p, "|use|summon|") is 1
+    set p[2] to p[2] + 1
+    set pt to ip_p_cur(p)
+    if pt[0] is 3
+      set p[2] to p[2] + 1
+      return ip_nd2(36, ln, pt[1])
+    end
+    set _ to ip_p_err(p, "expected module path string after 'use'")
+    return ip_nd2(4, ln, 0)
+  end
+
+  set expr to ip_parse_expr(p)
+  if ip_p_is_word(p, "be") is 1 or ip_p_is_op(p, "=") is 1
+    set p[2] to p[2] + 1
+    set rhs to ip_parse_expr(p)
+    return ip_make_assign_node(ln, expr, rhs, 2, p)
+  end
+  set cur_op to ip_p_cur(p)
+  if cur_op[0] is 4 and ip_in_words("|+=|-=|*=|/=|", cur_op[1]) is 1
+    set bop to substr(cur_op[1], 0, 1)
+    set p[2] to p[2] + 1
+    set rhs to ip_parse_expr(p)
+    set comb to ip_nd4(9, ln, bop, expr, rhs)
+    return ip_make_assign_node(ln, expr, comb, 2, p)
+  end
+  return ip_nd2(35, ln, expr)
+end
+
+to ip_parse_program with src err_box
+  set tok_vec to ip_lex(src, err_box)
+  if length(err_box[0]) > 0
+    return 0
+  end
+  set p to mklist(4)
+  set p[0] to tok_vec[0]
+  set p[1] to tok_vec[1]
+  set p[2] to 0
+  set p[3] to ""
+  set stmts to ip_vec_new(16)
+  while length(p[3]) is 0
+    set _ to ip_p_skip_nl(p)
+    set cur to ip_p_cur(p)
+    if cur[0] is 0
+      break
+    end
+    if ip_is_block_stop(p) is 1
+      set _ to ip_p_err(p, concat("unexpected '", concat(cur[1], "'")))
+      break
+    end
+    set before to p[2]
+    set st to ip_parse_stmt(p)
+    set _ to ip_vec_push(stmts, st)
+    if p[2] is before
+      set p[2] to p[2] + 1
+    end
+  end
+  if length(p[3]) > 0
+    set err_box[0] to concat(p[3], "")
+    return 0
+  end
+  return ip_nd2(20, 1, ip_vec_to_list(stmts))
+end
+
+# ---- Runtime Environment & Step/Trace Engine ------------------------------
+# env layout (list of 10 slots):
+#   0: global_scope
+#   1: out_vec (output lines for current evaluation)
+#   2: error_str
+#   3: steps (step count in current evaluation)
+#   4: max_steps (budget guard; default 100000)
+#   5: trace_enabled (0 or 1)
+#   6: trace_vec (growable vector of trace strings)
+#   7: sig (0=none, 1=return, 2=break, 3=continue, 4=error/throw, 5=budget_halt)
+#   8: sig_val (tagged value for return or throw)
+#   9: last_val (last evaluated value)
+
+to interp_new_env
+  set env to mklist(10)
+  set env[0] to ip_scope_new(0, 1)
+  set env[1] to ip_vec_new(16)
+  set env[2] to ""
+  set env[3] to 0
+  set env[4] to 100000
+  set env[5] to 0
+  set env[6] to ip_vec_new(16)
+  set env[7] to 0
+  set env[8] to ip_val_nil()
+  set env[9] to ip_val_nil()
+  return env
+end
+
+to interp_set_max_steps with env limit
+  set env[4] to limit
+  return 0
+end
+
+to interp_get_steps with env
+  return env[3]
+end
+
+to ip_raise with env msg line
+  if env[7] is 0
+    set full to concat("RuntimeError (line ", concat(str(line), concat("): ", msg)))
+    set env[7] to 4
+    set env[8] to ip_val_str(full)
+    set env[2] to full
+  end
+  return ip_val_nil()
+end
+
+to ip_tick with env line
+  if env[7] is not 0
+    return 0
+  end
+  set st to env[3] + 1
+  set env[3] to st
+  if st > env[4]
+    set msg to concat("StepLimitError (line ", concat(str(line), concat("): step budget exceeded (", concat(str(env[4]), " max)"))))
+    set env[7] to 5
+    set env[8] to ip_val_str(msg)
+    set env[2] to msg
+    return 0
+  end
+  return 1
+end
+
+to ip_trace_log with env line text
+  if env[5] is 1
+    set entry to concat("L", concat(str(line), concat(": ", text)))
+    set _ to ip_vec_push(env[6], entry)
+  end
+  return 0
+end
+
+to ip_emit_out with env text
+  set _ to ip_vec_push(env[1], concat(text, ""))
+  return 0
+end
+
+# ---- Standard Built-in Functions ------------------------------------------
+
+to ip_is_builtin_name with name
+  set tbl to "|speak|say|str|text|int|num|length|measure|len|ord|chr|substr|snatch|upper|lower|trim|split|shatter|join|weave|contains|replace|find|index_of|abs|min|max|range|sequence|sum|push|gather|append|pop|pluck|keys|tome_keys|inscriptions|values|contents|has|typeof|type|mklist|concat|etch|"
+  return ip_in_words(tbl, name)
+end
+
+to ip_call_builtin with env name args line
+  set nargs to length(args)
+
+  if ip_in_words("|speak|say|", name) is 1
+    set out to ""
+    set i to 0
+    while i < nargs
+      if i > 0
+        set out to concat(out, " ")
+      end
+      set out to concat(out, ip_stringify(args[i]))
+      set i to i + 1
+    end
+    set _ to ip_emit_out(env, out)
+    set _ to ip_trace_log(env, line, concat("say => ", out))
+    return ip_val_nil()
+  end
+
+  if ip_in_words("|str|text|", name) is 1
+    if nargs is not 1
+      return ip_raise(env, "str() expects 1 argument", line)
+    end
+    return ip_val_str(ip_stringify(args[0]))
+  end
+
+  if ip_in_words("|int|num|", name) is 1
+    if nargs is not 1
+      return ip_raise(env, "int() expects 1 argument", line)
+    end
+    set a0 to args[0]
+    if a0[0] is 1 or a0[0] is 3
+      return ip_val_int(a0[1])
+    end
+    if a0[0] is 2
+      return ip_val_int(ip_parse_int(a0[1]))
+    end
+    return ip_val_int(0)
+  end
+
+  if ip_in_words("|length|measure|len|", name) is 1
+    if nargs is not 1
+      return ip_raise(env, "length() expects 1 argument", line)
+    end
+    set a0 to args[0]
+    if a0[0] is 2
+      return ip_val_int(length(a0[1]))
+    end
+    if a0[0] is 4
+      set vec to a0[1]
+      return ip_val_int(vec[1])
+    end
+    if a0[0] is 5
+      set mp to a0[1]
+      set kv to mp[0]
+      return ip_val_int(kv[1])
+    end
+    if a0[0] is 8
+      set inst_d to a0[1]
+      set mp to inst_d[1]
+      set kv to mp[0]
+      return ip_val_int(kv[1])
+    end
+    return ip_raise(env, "length() requires string, list, or tome", line)
+  end
+
+  if ip_str_eq(name, "ord") is 1
+    if nargs < 1 or nargs > 2
+      return ip_raise(env, "ord() expects 1 or 2 arguments", line)
+    end
+    set a0 to args[0]
+    if a0[0] is not 2
+      return ip_raise(env, "ord() expects string", line)
+    end
+    set idx to 0
+    if nargs is 2
+      set idx to args[1][1]
+    end
+    set s to a0[1]
+    if idx < 0 or idx >= length(s)
+      return ip_val_int(0)
+    end
+    return ip_val_int(ord(s, idx))
+  end
+
+  if ip_str_eq(name, "chr") is 1
+    if nargs is not 1
+      return ip_raise(env, "chr() expects 1 argument", line)
+    end
+    return ip_val_str(chr(args[0][1]))
+  end
+
+  if ip_str_eq(name, "substr") is 1
+    if nargs < 2 or nargs > 3
+      return ip_raise(env, "substr() expects 2 or 3 arguments", line)
+    end
+    set s to concat(args[0][1], "")
+    set slen to length(s)
+    set st to args[1][1]
+    if st < 0
+      set st to slen + st
+      if st < 0
+        set st to 0
+      end
+    end
+    if st >= slen
+      return ip_val_str("")
+    end
+    set ln to slen - st
+    if nargs is 3
+      set ln to args[2][1]
+    end
+    if ln <= 0
+      return ip_val_str("")
+    end
+    if st + ln > slen
+      set ln to slen - st
+    end
+    return ip_val_str(substr(s, st, ln))
+  end
+
+  if ip_str_eq(name, "snatch") is 1
+    if nargs < 2 or nargs > 3
+      return ip_raise(env, "snatch() expects 2 or 3 arguments", line)
+    end
+    set a0 to args[0]
+    if a0[0] is 4
+      set vec to a0[1]
+      set cnt to vec[1]
+      set idx to args[1][1]
+      if idx < 0
+        set idx to cnt + idx
+      end
+      if idx < 0 or idx >= cnt
+        return ip_raise(env, "snatch() list index out of range", line)
+      end
+      set arr to vec[0]
+      set removed to arr[idx]
+      set k to idx
+      while k + 1 < cnt
+        set arr[k] to arr[k + 1]
+        set k to k + 1
+      end
+      set vec[1] to cnt - 1
+      return removed
+    end
+    set s to concat(a0[1], "")
+    set slen to length(s)
+    set st to args[1][1]
+    if st < 0
+      set st to slen + st
+      if st < 0
+        set st to 0
+      end
+    end
+    set ed to slen
+    if nargs is 3
+      set ed to args[2][1]
+      if ed < 0
+        set ed to slen + ed
+      end
+    end
+    if ed > slen
+      set ed to slen
+    end
+    if ed <= st or st >= slen
+      return ip_val_str("")
+    end
+    return ip_val_str(substr(s, st, ed - st))
+  end
+
+  if ip_str_eq(name, "upper") is 1
+    return ip_val_str(upper(concat(args[0][1], "")))
+  end
+  if ip_str_eq(name, "lower") is 1
+    return ip_val_str(lower(concat(args[0][1], "")))
+  end
+  if ip_str_eq(name, "trim") is 1
+    return ip_val_str(trim(concat(args[0][1], "")))
+  end
+
+  if ip_in_words("|split|shatter|", name) is 1
+    if nargs is not 2
+      return ip_raise(env, "split() expects 2 arguments", line)
+    end
+    set parts to split(concat(args[0][1], ""), concat(args[1][1], ""))
+    set pn to length(parts)
+    set out_v to ip_vec_new(pn + 1)
+    set i to 0
+    while i < pn
+      set _ to ip_vec_push(out_v, ip_val_str(parts[i]))
+      set i to i + 1
+    end
+    return ip_val_list(out_v)
+  end
+
+  if ip_in_words("|join|weave|", name) is 1
+    if nargs is not 2
+      return ip_raise(env, "join() expects 2 arguments", line)
+    end
+    set vec to args[0][1]
+    set arr to vec[0]
+    set cnt to vec[1]
+    set sep to concat(args[1][1], "")
+    set out to ""
+    set i to 0
+    while i < cnt
+      if i > 0
+        set out to concat(out, sep)
+      end
+      set out to concat(out, ip_stringify(arr[i]))
+      set i to i + 1
+    end
+    return ip_val_str(out)
+  end
+
+  if ip_str_eq(name, "contains") is 1
+    if nargs is not 2
+      return ip_raise(env, "contains() expects 2 arguments", line)
+    end
+    set hay to args[0]
+    set ndl to args[1]
+    if hay[0] is 2
+      return ip_val_bool(contains(concat(hay[1], ""), ip_stringify(ndl)))
+    end
+    if hay[0] is 4
+      set vec to hay[1]
+      set arr to vec[0]
+      set i to 0
+      while i < vec[1]
+        if ip_val_eq(arr[i], ndl) is 1
+          return ip_val_bool(1)
+        end
+        set i to i + 1
+      end
+      return ip_val_bool(0)
+    end
+    if hay[0] is 5
+      return ip_val_bool(ip_map_find(hay[1], ip_stringify(ndl)) >= 0)
+    end
+    return ip_val_bool(0)
+  end
+
+  if ip_str_eq(name, "replace") is 1
+    if nargs is not 3
+      return ip_raise(env, "replace() expects 3 arguments", line)
+    end
+    return ip_val_str(replace(concat(args[0][1], ""), concat(args[1][1], ""), concat(args[2][1], "")))
+  end
+
+  if ip_in_words("|find|index_of|", name) is 1
+    if nargs is not 2
+      return ip_raise(env, "find() expects 2 arguments", line)
+    end
+    set hay to args[0]
+    set ndl to args[1]
+    if hay[0] is 2
+      return ip_val_int(find(concat(hay[1], ""), ip_stringify(ndl)))
+    end
+    if hay[0] is 4
+      set vec to hay[1]
+      set arr to vec[0]
+      set i to 0
+      while i < vec[1]
+        if ip_val_eq(arr[i], ndl) is 1
+          return ip_val_int(i)
+        end
+        set i to i + 1
+      end
+      return ip_val_int(0 - 1)
+    end
+    return ip_val_int(0 - 1)
+  end
+
+  if ip_str_eq(name, "abs") is 1
+    return ip_val_int(abs(args[0][1]))
+  end
+
+  if ip_str_eq(name, "min") is 1
+    if nargs is 1 and args[0][0] is 4
+      set vec to args[0][1]
+      if vec[1] is 0
+        return ip_val_int(0)
+      end
+      set arr to vec[0]
+      set best to arr[0][1]
+      set i to 1
+      while i < vec[1]
+        if arr[i][1] < best
+          set best to arr[i][1]
+        end
+        set i to i + 1
+      end
+      return ip_val_int(best)
+    end
+    set best to args[0][1]
+    set i to 1
+    while i < nargs
+      if args[i][1] < best
+        set best to args[i][1]
+      end
+      set i to i + 1
+    end
+    return ip_val_int(best)
+  end
+
+  if ip_str_eq(name, "max") is 1
+    if nargs is 1 and args[0][0] is 4
+      set vec to args[0][1]
+      if vec[1] is 0
+        return ip_val_int(0)
+      end
+      set arr to vec[0]
+      set best to arr[0][1]
+      set i to 1
+      while i < vec[1]
+        if arr[i][1] > best
+          set best to arr[i][1]
+        end
+        set i to i + 1
+      end
+      return ip_val_int(best)
+    end
+    set best to args[0][1]
+    set i to 1
+    while i < nargs
+      if args[i][1] > best
+        set best to args[i][1]
+      end
+      set i to i + 1
+    end
+    return ip_val_int(best)
+  end
+
+  if ip_in_words("|range|sequence|", name) is 1
+    set st to 0
+    set ed to 0
+    set step to 1
+    if nargs is 1
+      set ed to args[0][1]
+    else if nargs is 2
+      set st to args[0][1]
+      set ed to args[1][1]
+    else if nargs is 3
+      set st to args[0][1]
+      set ed to args[1][1]
+      set step to args[2][1]
+    else
+      return ip_raise(env, "range() expects 1 to 3 arguments", line)
+    end
+    if step is 0
+      return ip_raise(env, "range() step cannot be 0", line)
+    end
+    set rv to ip_vec_new(16)
+    set cur to st
+    if step > 0
+      while cur < ed
+        set _ to ip_vec_push(rv, ip_val_int(cur))
+        set cur to cur + step
+      end
+    else
+      while cur > ed
+        set _ to ip_vec_push(rv, ip_val_int(cur))
+        set cur to cur + step
+      end
+    end
+    return ip_val_list(rv)
+  end
+
+  if ip_str_eq(name, "sum") is 1
+    set vec to args[0][1]
+    set arr to vec[0]
+    set total to 0
+    set i to 0
+    while i < vec[1]
+      set total to total + arr[i][1]
+      set i to i + 1
+    end
+    return ip_val_int(total)
+  end
+
+  if ip_in_words("|push|gather|append|", name) is 1
+    if nargs is 0 and ip_str_eq(name, "gather") is 1
+      return ip_val_list(ip_vec_new(4))
+    end
+    if nargs is not 2 or args[0][0] is not 4
+      return ip_raise(env, "push() expects (list, item)", line)
+    end
+    set _ to ip_vec_push(args[0][1], args[1])
+    return args[0]
+  end
+
+  if ip_in_words("|pop|pluck|", name) is 1
+    if nargs is 2 and ip_str_eq(name, "pluck") is 1
+      set _ to ip_vec_push(args[0][1], args[1])
+      return args[0]
+    end
+    set vec to args[0][1]
+    if vec[1] is 0
+      return ip_raise(env, "cannot pop from empty list", line)
+    end
+    set idx to vec[1] - 1
+    set vec[1] to idx
+    return vec[0][idx]
+  end
+
+  if ip_in_words("|keys|tome_keys|inscriptions|", name) is 1
+    set mp to args[0][1]
+    if args[0][0] is 8
+      set mp to mp[1]
+    end
+    set kv to mp[0]
+    set karr to kv[0]
+    set out_v to ip_vec_new(kv[1] + 1)
+    set i to 0
+    while i < kv[1]
+      set _ to ip_vec_push(out_v, ip_val_str(karr[i]))
+      set i to i + 1
+    end
+    return ip_val_list(out_v)
+  end
+
+  if ip_in_words("|values|contents|", name) is 1
+    set mp to args[0][1]
+    if args[0][0] is 8
+      set mp to mp[1]
+    end
+    set vv to mp[1]
+    set varr to vv[0]
+    set out_v to ip_vec_new(vv[1] + 1)
+    set i to 0
+    while i < vv[1]
+      set _ to ip_vec_push(out_v, varr[i])
+      set i to i + 1
+    end
+    return ip_val_list(out_v)
+  end
+
+  if ip_str_eq(name, "has") is 1
+    set mp to args[0][1]
+    if args[0][0] is 8
+      set mp to mp[1]
+    end
+    set k to ip_stringify(args[1])
+    return ip_val_bool(ip_map_find(mp, k) >= 0)
+  end
+
+  if ip_in_words("|typeof|type|", name) is 1
+    return ip_val_str(ip_typeof_str(args[0]))
+  end
+
+  if ip_str_eq(name, "mklist") is 1
+    set sz to args[0][1]
+    set lv to ip_vec_new(sz + 1)
+    set i to 0
+    while i < sz
+      set _ to ip_vec_push(lv, ip_val_int(0))
+      set i to i + 1
+    end
+    return ip_val_list(lv)
+  end
+
+  if ip_in_words("|concat|etch|", name) is 1
+    if args[0][0] is 4 and args[1][0] is 4
+      return ip_concat_lists(args[0], args[1])
+    end
+    return ip_val_str(concat(ip_stringify(args[0]), ip_stringify(args[1])))
+  end
+
+  return ip_raise(env, concat("unknown builtin: ", name), line)
+end
+
+to ip_concat_lists with la lb
+  set va to la[1]
+  set vb to lb[1]
+  set out_v to ip_vec_new(va[1] + vb[1] + 1)
+  set aa to va[0]
+  set ab to vb[0]
+  set i to 0
+  while i < va[1]
+    set _ to ip_vec_push(out_v, aa[i])
+    set i to i + 1
+  end
+  set j to 0
+  while j < vb[1]
+    set _ to ip_vec_push(out_v, ab[j])
+    set j to j + 1
+  end
+  return ip_val_list(out_v)
+end
+
+# ---- Class Method Lookup & Invocation -------------------------------------
+
+to ip_class_find_method with cls_val mname
+  set cur to cls_val
+  while cur is not 0
+    set cd to cur[1]
+    set mmp to cd[2]
+    set fn_v to ip_map_get(mmp, mname)
+    if fn_v is not 0
+      return fn_v
+    end
+    set cur to cd[1]
+  end
+  return 0
+end
+
+to ip_invoke_fn with env fn_val self_or_0 args line
+  set fd to fn_val[1]
+  set fname to fd[0]
+  set params to fd[1]
+  set body to fd[2]
+  set clos_sc to fd[3]
+  set call_sc to ip_scope_new(clos_sc, 0)
+
+  if length(fd) > 4 and fd[4] is not 0
+    set _ to ip_scope_define(call_sc, "__super__", fd[4])
+  end
+
+  set p_idx to 0
+  set a_idx to 0
+  set plen to length(params)
+  set alen to length(args)
+
+  if self_or_0 is not 0
+    set _ to ip_scope_define(call_sc, "self", self_or_0)
+    if plen > 0 and ip_str_eq(params[0], "self") is 1
+      set p_idx to 1
+    end
+  end
+
+  while p_idx < plen
+    if a_idx < alen
+      set _ to ip_scope_define(call_sc, params[p_idx], args[a_idx])
+    else
+      set _ to ip_scope_define(call_sc, params[p_idx], ip_val_nil())
+    end
+    set p_idx to p_idx + 1
+    set a_idx to a_idx + 1
+  end
+
+  set _ to ip_trace_log(env, line, concat("call ", concat(fname, "()")))
+  set _ to ip_exec_block(env, call_sc, body)
+  if env[7] is 1
+    set ret_v to env[8]
+    set env[7] to 0
+    set env[8] to ip_val_nil()
+    return ret_v
+  end
+  return ip_val_nil()
+end
+
+to ip_instantiate with env cls_val args line
+  set inst_d to mklist(2)
+  set inst_d[0] to cls_val
+  set inst_d[1] to ip_map_new()
+  set inst_v to mklist(2)
+  set inst_v[0] to 8
+  set inst_v[1] to inst_d
+
+  set init_fn to ip_class_find_method(cls_val, "init")
+  if init_fn is 0
+    set init_fn to ip_class_find_method(cls_val, "on_init")
+  end
+  if init_fn is not 0
+    set _ to ip_invoke_fn(env, init_fn, inst_v, args, line)
+  end
+  return inst_v
+end
+
+to ip_call_value with env callee args line
+  if ip_tick(env, line) is 0
+    return ip_val_nil()
+  end
+  set tag to callee[0]
+  if tag is 10
+    return ip_call_builtin(env, callee[1], args, line)
+  end
+  if tag is 6
+    return ip_invoke_fn(env, callee, 0, args, line)
+  end
+  if tag is 9
+    set bd to callee[1]
+    return ip_invoke_fn(env, bd[1], bd[0], args, line)
+  end
+  if tag is 7
+    return ip_instantiate(env, callee, args, line)
+  end
+  return ip_raise(env, concat("cannot call non-function value of type ", ip_typeof_str(callee)), line)
+end
+
+# ---- Tree-Walking Expression Evaluator ------------------------------------
+
+to ip_eval_args with env sc arg_nodes
+  set n to length(arg_nodes)
+  set out to mklist(n)
+  set i to 0
+  while i < n
+    set out[i] to ip_eval(env, sc, arg_nodes[i])
+    if env[7] is not 0
+      return out
+    end
+    set i to i + 1
+  end
+  return out
+end
+
+to ip_eval_binary with env sc op lnode rnode line
+  if ip_str_eq(op, "and") is 1
+    set lv to ip_eval(env, sc, lnode)
+    if env[7] is not 0 or ip_truthy(lv) is 0
+      return ip_val_bool(0)
+    end
+    return ip_val_bool(ip_truthy(ip_eval(env, sc, rnode)))
+  end
+  if ip_str_eq(op, "or") is 1
+    set lv to ip_eval(env, sc, lnode)
+    if env[7] is not 0
+      return ip_val_nil()
+    end
+    if ip_truthy(lv) is 1
+      return ip_val_bool(1)
+    end
+    return ip_val_bool(ip_truthy(ip_eval(env, sc, rnode)))
+  end
+
+  set lv to ip_eval(env, sc, lnode)
+  if env[7] is not 0
+    return ip_val_nil()
+  end
+  set rv to ip_eval(env, sc, rnode)
+  if env[7] is not 0
+    return ip_val_nil()
+  end
+
+  if ip_str_eq(op, "==") is 1
+    return ip_val_bool(ip_val_eq(lv, rv))
+  end
+  if ip_str_eq(op, "!=") is 1
+    if ip_val_eq(lv, rv) is 1
+      return ip_val_bool(0)
+    end
+    return ip_val_bool(1)
+  end
+
+  if ip_str_eq(op, "+") is 1
+    if lv[0] is 2 or rv[0] is 2
+      return ip_val_str(concat(ip_stringify(lv), ip_stringify(rv)))
+    end
+    if lv[0] is 4 and rv[0] is 4
+      return ip_concat_lists(lv, rv)
+    end
+    if lv[0] is 1 and rv[0] is 1
+      return ip_val_int(lv[1] + rv[1])
+    end
+    return ip_raise(env, "unsupported operand types for '+'", line)
+  end
+
+  if ip_str_eq(op, "-") is 1
+    if lv[0] is 1 and rv[0] is 1
+      return ip_val_int(lv[1] - rv[1])
+    end
+    return ip_raise(env, "'-' requires numbers", line)
+  end
+
+  if ip_str_eq(op, "*") is 1
+    if lv[0] is 1 and rv[0] is 1
+      return ip_val_int(lv[1] * rv[1])
+    end
+    if lv[0] is 2 and rv[0] is 1
+      set out to ""
+      set k to 0
+      while k < rv[1]
+        set out to concat(out, lv[1])
+        set k to k + 1
+      end
+      return ip_val_str(out)
+    end
+    return ip_raise(env, "'*' requires numbers", line)
+  end
+
+  if ip_str_eq(op, "/") is 1
+    if lv[0] is not 1 or rv[0] is not 1
+      return ip_raise(env, "'/' requires numbers", line)
+    end
+    if rv[1] is 0
+      return ip_raise(env, "division by zero", line)
+    end
+    return ip_val_int(lv[1] / rv[1])
+  end
+
+  if ip_str_eq(op, "%") is 1
+    if lv[0] is not 1 or rv[0] is not 1
+      return ip_raise(env, "'%' requires numbers", line)
+    end
+    if rv[1] is 0
+      return ip_raise(env, "modulo by zero", line)
+    end
+    return ip_val_int(lv[1] % rv[1])
+  end
+
+  if lv[0] is 2 and rv[0] is 2
+    set cmp to ip_str_cmp(lv[1], rv[1])
+    if ip_str_eq(op, "<") is 1
+      return ip_val_bool(cmp < 0)
+    end
+    if ip_str_eq(op, ">") is 1
+      return ip_val_bool(cmp > 0)
+    end
+    if ip_str_eq(op, "<=") is 1
+      return ip_val_bool(cmp <= 0)
+    end
+    if ip_str_eq(op, ">=") is 1
+      return ip_val_bool(cmp >= 0)
+    end
+  end
+
+  if lv[0] is 1 and rv[0] is 1
+    if ip_str_eq(op, "<") is 1
+      return ip_val_bool(lv[1] < rv[1])
+    end
+    if ip_str_eq(op, ">") is 1
+      return ip_val_bool(lv[1] > rv[1])
+    end
+    if ip_str_eq(op, "<=") is 1
+      return ip_val_bool(lv[1] <= rv[1])
+    end
+    if ip_str_eq(op, ">=") is 1
+      return ip_val_bool(lv[1] >= rv[1])
+    end
+  end
+
+  return ip_raise(env, concat("invalid comparison with '", concat(op, "'")), line)
+end
+
+to ip_str_cmp with a b
+  set na to length(a)
+  set nb to length(b)
+  set n to na
+  if nb < n
+    set n to nb
+  end
+  set i to 0
+  while i < n
+    set ca to ord(a, i)
+    set cb to ord(b, i)
+    if ca < cb
+      return 0 - 1
+    end
+    if ca > cb
+      return 1
+    end
+    set i to i + 1
+  end
+  if na < nb
+    return 0 - 1
+  end
+  if na > nb
+    return 1
+  end
+  return 0
+end
+
+to ip_eval with env sc nd
+  set nk to nd[0]
+  set ln to nd[1]
+  if ip_tick(env, ln) is 0
+    return ip_val_nil()
+  end
+
+  if nk is 1
+    return ip_val_int(nd[2])
+  end
+  if nk is 2
+    return ip_val_str(nd[2])
+  end
+  if nk is 3
+    return ip_val_bool(nd[2])
+  end
+  if nk is 4
+    return ip_val_nil()
+  end
+
+  if nk is 5
+    set name to nd[2]
+    set got to ip_scope_lookup(sc, name)
+    if got is not 0
+      return got
+    end
+    if ip_is_builtin_name(name) is 1
+      set bv to mklist(2)
+      set bv[0] to 10
+      set bv[1] to concat(name, "")
+      return bv
+    end
+    return ip_raise(env, concat("undefined variable '", concat(name, "'")), ln)
+  end
+
+  if nk is 6
+    set elems to nd[2]
+    set en to length(elems)
+    set lv to ip_vec_new(en + 1)
+    set i to 0
+    while i < en
+      set ev to ip_eval(env, sc, elems[i])
+      if env[7] is not 0
+        return ip_val_nil()
+      end
+      set _ to ip_vec_push(lv, ev)
+      set i to i + 1
+    end
+    return ip_val_list(lv)
+  end
+
+  if nk is 7
+    set ks to nd[2]
+    set vs to nd[3]
+    set mp to ip_map_new()
+    set i to 0
+    while i < length(ks)
+      set kv to ip_eval(env, sc, ks[i])
+      if env[7] is not 0
+        return ip_val_nil()
+      end
+      set vv to ip_eval(env, sc, vs[i])
+      if env[7] is not 0
+        return ip_val_nil()
+      end
+      set _ to ip_map_set(mp, ip_stringify(kv), vv)
+      set i to i + 1
+    end
+    return ip_val_tome(mp)
+  end
+
+  if nk is 8
+    set op to nd[2]
+    set val to ip_eval(env, sc, nd[3])
+    if env[7] is not 0
+      return ip_val_nil()
+    end
+    if ip_str_eq(op, "-") is 1
+      if val[0] is not 1
+        return ip_raise(env, "unary '-' requires a number", ln)
+      end
+      return ip_val_int(0 - val[1])
+    end
+    if ip_truthy(val) is 1
+      return ip_val_bool(0)
+    end
+    return ip_val_bool(1)
+  end
+
+  if nk is 9
+    return ip_eval_binary(env, sc, nd[2], nd[3], nd[4], ln)
+  end
+
+  if nk is 10
+    set callee to ip_eval(env, sc, nd[2])
+    if env[7] is not 0
+      return ip_val_nil()
+    end
+    set args to ip_eval_args(env, sc, nd[3])
+    if env[7] is not 0
+      return ip_val_nil()
+    end
+    return ip_call_value(env, callee, args, ln)
+  end
+
+  if nk is 11
+    set obj to ip_eval(env, sc, nd[2])
+    if env[7] is not 0
+      return ip_val_nil()
+    end
+    set idx_v to ip_eval(env, sc, nd[3])
+    if env[7] is not 0
+      return ip_val_nil()
+    end
+    if obj[0] is 4
+      set vec to obj[1]
+      set cnt to vec[1]
+      set idx to idx_v[1]
+      if idx < 0
+        set idx to cnt + idx
+      end
+      if idx < 0 or idx >= cnt
+        return ip_raise(env, concat("list index out of range: ", str(idx_v[1])), ln)
+      end
+      return vec[0][idx]
+    end
+    if obj[0] is 2
+      set s to obj[1]
+      set slen to length(s)
+      set idx to idx_v[1]
+      if idx < 0
+        set idx to slen + idx
+      end
+      if idx < 0 or idx >= slen
+        return ip_raise(env, "string index out of range", ln)
+      end
+      return ip_val_str(chr(ord(s, idx)))
+    end
+    if obj[0] is 5 or obj[0] is 8
+      set mp to obj[1]
+      if obj[0] is 8
+        set mp to mp[1]
+      end
+      set got to ip_map_get(mp, ip_stringify(idx_v))
+      if got is 0
+        return ip_val_nil()
+      end
+      return got
+    end
+    return ip_raise(env, "cannot index value", ln)
+  end
+
+  if nk is 12
+    set obj to ip_eval(env, sc, nd[2])
+    if env[7] is not 0
+      return ip_val_nil()
+    end
+    set field to nd[3]
+    if obj[0] is 5
+      set got to ip_map_get(obj[1], field)
+      if got is 0
+        return ip_val_nil()
+      end
+      return got
+    end
+    if obj[0] is 8
+      set inst_d to obj[1]
+      set fgot to ip_map_get(inst_d[1], field)
+      if fgot is not 0
+        return fgot
+      end
+      set mfn to ip_class_find_method(inst_d[0], field)
+      if mfn is not 0
+        set bm to mklist(2)
+        set bm[0] to 9
+        set bd to mklist(2)
+        set bd[0] to obj
+        set bd[1] to mfn
+        set bm[1] to bd
+        return bm
+      end
+      return ip_val_nil()
+    end
+    if obj[0] is 4 and ip_str_eq(field, "length") is 1
+      return ip_val_int(obj[1][1])
+    end
+    if obj[0] is 2 and ip_str_eq(field, "length") is 1
+      return ip_val_int(length(obj[1]))
+    end
+    return ip_raise(env, concat("cannot read property '", concat(field, "'")), ln)
+  end
+
+  if nk is 13
+    set cname to nd[2]
+    set cls_v to ip_scope_lookup(sc, cname)
+    if cls_v is 0 or cls_v[0] is not 7
+      return ip_raise(env, concat("unknown class '", concat(cname, "'")), ln)
+    end
+    set args to ip_eval_args(env, sc, nd[3])
+    if env[7] is not 0
+      return ip_val_nil()
+    end
+    return ip_instantiate(env, cls_v, args, ln)
+  end
+
+  if nk is 14
+    set fd to mklist(4)
+    set fd[0] to "<lambda>"
+    set fd[1] to nd[2]
+    set fd[2] to nd[3]
+    set fd[3] to sc
+    set fv to mklist(2)
+    set fv[0] to 6
+    set fv[1] to fd
+    return fv
+  end
+
+  if nk is 15
+    set val to ip_eval(env, sc, nd[2])
+    if env[7] is not 0
+      return ip_val_nil()
+    end
+    set rnode to nd[3]
+    if rnode[0] is 10
+      set callee to ip_eval(env, sc, rnode[2])
+      if env[7] is not 0
+        return ip_val_nil()
+      end
+      set rest_args to ip_eval_args(env, sc, rnode[3])
+      if env[7] is not 0
+        return ip_val_nil()
+      end
+      set rn to length(rest_args)
+      set pargs to mklist(rn + 1)
+      set pargs[0] to val
+      set k to 0
+      while k < rn
+        set pargs[k + 1] to rest_args[k]
+        set k to k + 1
+      end
+      return ip_call_value(env, callee, pargs, ln)
+    end
+    set callee to ip_eval(env, sc, rnode)
+    if env[7] is not 0
+      return ip_val_nil()
+    end
+    set one_arg to mklist(1)
+    set one_arg[0] to val
+    return ip_call_value(env, callee, one_arg, ln)
+  end
+
+  if nk is 16
+    set self_v to ip_scope_lookup(sc, "self")
+    if self_v is 0 or self_v[0] is not 8
+      return ip_raise(env, "'super' used outside of an instance method", ln)
+    end
+    set parent_cls to ip_scope_lookup(sc, "__super__")
+    if parent_cls is 0
+      set inst_d to self_v[1]
+      set cur_cls to inst_d[0]
+      set parent_cls to cur_cls[1][1]
+    end
+    if parent_cls is 0
+      return ip_raise(env, "class has no parent class for 'super'", ln)
+    end
+    set sfn to ip_class_find_method(parent_cls, nd[2])
+    if sfn is 0
+      return ip_raise(env, concat("unknown super method '", concat(nd[2], "'")), ln)
+    end
+    set sargs to ip_eval_args(env, sc, nd[3])
+    if env[7] is not 0
+      return ip_val_nil()
+    end
+    return ip_invoke_fn(env, sfn, self_v, sargs, ln)
+  end
+
+  return ip_val_nil()
+end
+
+# ---- Tree-Walking Statement Executor --------------------------------------
+
+to ip_exec_block with env sc blk_nd
+  set stmts to blk_nd[2]
+  set n to length(stmts)
+  set i to 0
+  while i < n
+    if env[7] is not 0
+      return 0
+    end
+    set _ to ip_exec_stmt(env, sc, stmts[i])
+    set i to i + 1
+  end
+  return 0
+end
+
+to ip_exec_stmt with env sc nd
+  set nk to nd[0]
+  set ln to nd[1]
+  if ip_tick(env, ln) is 0
+    return 0
+  end
+
+  if nk is 20
+    return ip_exec_block(env, sc, nd)
+  end
+
+  if nk is 21
+    set vname to nd[2]
+    set val to ip_eval(env, sc, nd[3])
+    if env[7] is not 0
+      return 0
+    end
+    set _ to ip_scope_assign(sc, vname, val, nd[4])
+    set env[9] to val
+    set _ to ip_trace_log(env, ln, concat("set ", concat(vname, concat(" = ", ip_stringify(val)))))
+    return 0
+  end
+
+  if nk is 22
+    set obj to ip_eval(env, sc, nd[2])
+    if env[7] is not 0
+      return 0
+    end
+    set idx_v to ip_eval(env, sc, nd[3])
+    if env[7] is not 0
+      return 0
+    end
+    set val to ip_eval(env, sc, nd[4])
+    if env[7] is not 0
+      return 0
+    end
+    if obj[0] is 4
+      set vec to obj[1]
+      set cnt to vec[1]
+      set idx to idx_v[1]
+      if idx < 0
+        set idx to cnt + idx
+      end
+      if idx < 0 or idx >= cnt
+        set _ to ip_raise(env, "list assignment index out of range", ln)
+        return 0
+      end
+      set arr to vec[0]
+      set arr[idx] to val
+      set env[9] to val
+      set _ to ip_trace_log(env, ln, concat("set [", concat(str(idx), concat("] = ", ip_stringify(val)))))
+      return 0
+    end
+    if obj[0] is 5 or obj[0] is 8
+      set mp to obj[1]
+      if obj[0] is 8
+        set mp to mp[1]
+      end
+      set key to ip_stringify(idx_v)
+      set _ to ip_map_set(mp, key, val)
+      set env[9] to val
+      set _ to ip_trace_log(env, ln, concat("set [", concat(key, concat("] = ", ip_stringify(val)))))
+      return 0
+    end
+    set _ to ip_raise(env, "cannot assign to index on value", ln)
+    return 0
+  end
+
+  if nk is 23
+    set obj to ip_eval(env, sc, nd[2])
+    if env[7] is not 0
+      return 0
+    end
+    set val to ip_eval(env, sc, nd[4])
+    if env[7] is not 0
+      return 0
+    end
+    set field to nd[3]
+    if obj[0] is 5
+      set _ to ip_map_set(obj[1], field, val)
+      set env[9] to val
+      set _ to ip_trace_log(env, ln, concat("set .", concat(field, concat(" = ", ip_stringify(val)))))
+      return 0
+    end
+    if obj[0] is 8
+      set inst_d to obj[1]
+      set _ to ip_map_set(inst_d[1], field, val)
+      set env[9] to val
+      set _ to ip_trace_log(env, ln, concat("set .", concat(field, concat(" = ", ip_stringify(val)))))
+      return 0
+    end
+    set _ to ip_raise(env, concat("cannot set property '", concat(field, "'")), ln)
+    return 0
+  end
+
+  if nk is 24
+    set val to ip_eval(env, sc, nd[2])
+    if env[7] is not 0
+      return 0
+    end
+    set text to ip_stringify(val)
+    set _ to ip_emit_out(env, text)
+    set _ to ip_trace_log(env, ln, concat("say => ", text))
+    return 0
+  end
+
+  if nk is 25
+    set cv to ip_eval(env, sc, nd[2])
+    if env[7] is not 0
+      return 0
+    end
+    if ip_truthy(cv) is 1
+      set _ to ip_trace_log(env, ln, "if => true")
+      return ip_exec_block(env, sc, nd[3])
+    end
+    set _ to ip_trace_log(env, ln, "if => false")
+    if nd[4] is not 0
+      return ip_exec_stmt(env, sc, nd[4])
+    end
+    return 0
+  end
+
+  if nk is 26
+    while env[7] is 0
+      set cv to ip_eval(env, sc, nd[2])
+      if env[7] is not 0
+        return 0
+      end
+      if ip_truthy(cv) is 0
+        return 0
+      end
+      set _ to ip_trace_log(env, ln, "while => step")
+      set _ to ip_exec_block(env, sc, nd[3])
+      if env[7] is 2
+        set env[7] to 0
+        return 0
+      end
+      if env[7] is 3
+        set env[7] to 0
+      end
+    end
+    return 0
+  end
+
+  if nk is 27
+    set iter_v to ip_eval(env, sc, nd[3])
+    if env[7] is not 0
+      return 0
+    end
+    set vname to nd[2]
+    if iter_v[0] is 4
+      set vec to iter_v[1]
+      set i to 0
+      while i < vec[1] and env[7] is 0
+        set item to vec[0][i]
+        set _ to ip_scope_assign(sc, vname, item, 0)
+        set _ to ip_trace_log(env, ln, concat("for ", concat(vname, concat(" = ", ip_stringify(item)))))
+        set _ to ip_exec_block(env, sc, nd[4])
+        if env[7] is 2
+          set env[7] to 0
+          return 0
+        end
+        if env[7] is 3
+          set env[7] to 0
+        end
+        set i to i + 1
+      end
+      return 0
+    end
+    if iter_v[0] is 2
+      set s to iter_v[1]
+      set slen to length(s)
+      set i to 0
+      while i < slen and env[7] is 0
+        set ch_v to ip_val_str(chr(ord(s, i)))
+        set _ to ip_scope_assign(sc, vname, ch_v, 0)
+        set _ to ip_exec_block(env, sc, nd[4])
+        if env[7] is 2
+          set env[7] to 0
+          return 0
+        end
+        if env[7] is 3
+          set env[7] to 0
+        end
+        set i to i + 1
+      end
+      return 0
+    end
+    set _ to ip_raise(env, "for-each requires a list or string", ln)
+    return 0
+  end
+
+  if nk is 28
+    set fname to nd[2]
+    set fd to mklist(4)
+    set fd[0] to fname
+    set fd[1] to nd[3]
+    set fd[2] to nd[4]
+    set fd[3] to sc
+    set fv to mklist(2)
+    set fv[0] to 6
+    set fv[1] to fd
+    set _ to ip_scope_define(sc, fname, fv)
+    set _ to ip_trace_log(env, ln, concat("def fn ", fname))
+    return 0
+  end
+
+  if nk is 29
+    set rv to ip_val_nil()
+    if nd[2] is not 0
+      set rv to ip_eval(env, sc, nd[2])
+      if env[7] is not 0
+        return 0
+      end
+    end
+    set env[7] to 1
+    set env[8] to rv
+    set _ to ip_trace_log(env, ln, concat("return ", ip_stringify(rv)))
+    return 0
+  end
+
+  if nk is 30
+    set env[7] to 2
+    set _ to ip_trace_log(env, ln, "break")
+    return 0
+  end
+
+  if nk is 31
+    set env[7] to 3
+    set _ to ip_trace_log(env, ln, "continue")
+    return 0
+  end
+
+  if nk is 32
+    set _ to ip_trace_log(env, ln, "attempt")
+    set _ to ip_exec_block(env, sc, nd[2])
+    if env[7] is 4
+      set thrown to env[8]
+      set env[7] to 0
+      set env[8] to ip_val_nil()
+      set env[2] to ""
+      set catch_sc to ip_scope_new(sc, 0)
+      if length(nd[3]) > 0
+        set _ to ip_scope_define(catch_sc, nd[3], thrown)
+      end
+      set _ to ip_trace_log(env, ln, concat("rescue ", ip_stringify(thrown)))
+      set _ to ip_exec_block(env, catch_sc, nd[4])
+    end
+    return 0
+  end
+
+  if nk is 33
+    set tv to ip_eval(env, sc, nd[2])
+    if env[7] is not 0
+      return 0
+    end
+    set env[7] to 4
+    set env[8] to tv
+    set env[2] to ip_stringify(tv)
+    set _ to ip_trace_log(env, ln, concat("throw ", ip_stringify(tv)))
+    return 0
+  end
+
+  if nk is 34
+    set cname to nd[2]
+    set pname to nd[3]
+    set mlist to nd[4]
+    set pcls to 0
+    if length(pname) > 0
+      set pcls to ip_scope_lookup(sc, pname)
+      if pcls is 0 or pcls[0] is not 7
+        set _ to ip_raise(env, concat("unknown parent class '", concat(pname, "'")), ln)
+        return 0
+      end
+    end
+    set mmp to ip_map_new()
+    set cd to mklist(3)
+    set cd[0] to cname
+    set cd[1] to pcls
+    set cd[2] to mmp
+    set cv to mklist(2)
+    set cv[0] to 7
+    set cv[1] to cd
+    set _ to ip_scope_define(sc, cname, cv)
+    set i to 0
+    while i < length(mlist)
+      set me to mlist[i]
+      set mfd to mklist(5)
+      set mfd[0] to concat(cname, concat(".", me[0]))
+      set mfd[1] to me[1]
+      set mfd[2] to me[2]
+      set mfd[3] to sc
+      set mfd[4] to pcls
+      set mfv to mklist(2)
+      set mfv[0] to 6
+      set mfv[1] to mfd
+      set _ to ip_map_set(mmp, me[0], mfv)
+      set i to i + 1
+    end
+    set _ to ip_trace_log(env, ln, concat("def class ", cname))
+    return 0
+  end
+
+  if nk is 35
+    set val to ip_eval(env, sc, nd[2])
+    if env[7] is 0
+      set env[9] to val
+    end
+    return 0
+  end
+
+  if nk is 36
+    set mpath to nd[2]
+    set msrc to read_file(mpath)
+    if length(msrc) is 0
+      set _ to ip_raise(env, concat("cannot read module '", concat(mpath, "'")), ln)
+      return 0
+    end
+    set ebox to mklist(1)
+    set ebox[0] to ""
+    set mast to ip_parse_program(msrc, ebox)
+    if length(ebox[0]) > 0
+      set env[7] to 4
+      set env[8] to ip_val_str(ebox[0])
+      set env[2] to ebox[0]
+      return 0
+    end
+    set _ to ip_exec_block(env, env[0], mast)
+    return 0
+  end
+
+  return 0
+end
+
+# ---- Public Interpreter & REPL APIs ---------------------------------------
+
+to interp_eval_in with env source
+  set env[1] to ip_vec_new(16)
+  set env[2] to ""
+  set env[3] to 0
+  set env[7] to 0
+  set env[8] to ip_val_nil()
+
+  set err_box to mklist(1)
+  set err_box[0] to ""
+  set prog to ip_parse_program(source, err_box)
+  if length(err_box[0]) > 0
+    set env[2] to err_box[0]
+    set res_err to mklist(3)
+    set res_err[0] to 0
+    set res_err[1] to ""
+    set res_err[2] to concat(err_box[0], "")
+    return res_err
+  end
+
+  set _ to ip_exec_block(env, env[0], prog)
+
+  set out_lines to ip_vec_to_list(env[1])
+  set out_str to join(out_lines, "\n")
+
+  if env[7] is 2 or env[7] is 3
+    set env[2] to "SyntaxError: 'break' or 'continue' outside of a loop"
+    set env[7] to 4
+  end
+
+  if env[7] is 4 or env[7] is 5
+    if length(env[2]) is 0
+      set env[2] to ip_stringify(env[8])
+    end
+    set res_fail to mklist(3)
+    set res_fail[0] to 0
+    set res_fail[1] to out_str
+    set res_fail[2] to concat(env[2], "")
+    return res_fail
+  end
+
+  set res_ok to mklist(3)
+  set res_ok[0] to 1
+  set res_ok[1] to out_str
+  set res_ok[2] to ""
+  return res_ok
+end
+
+to interp_run with source
+  set env to interp_new_env()
+  return interp_eval_in(env, source)
+end
+
+to interp_trace with source
+  set env to interp_new_env()
+  set env[5] to 1
+  set res to interp_eval_in(env, source)
+  set tres to mklist(3)
+  set tres[0] to res[0]
+  set tres[1] to res[1]
+  set tres[2] to ip_vec_to_list(env[6])
+  return tres
+end

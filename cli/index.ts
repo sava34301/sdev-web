@@ -12,7 +12,7 @@ import { die, emit, flag, help, positionals, runOptions, value } from './args';
 import { cmdAgent } from './commands/agent';
 import { cmdAuth, cmdCloud } from './commands/cloud';
 import { cmdDialect, cmdExt, cmdInfo, cmdLib, cmdSign } from './commands/dialect';
-import { cmdBuildWeb, cmdCompile, cmdDisasm, cmdEdit, cmdNative, cmdRepl, cmdRun, cmdRunBc, cmdWatch, parseFile } from './commands/run';
+import { cmdBuildWeb, cmdCompile, cmdDisasm, cmdEdit, cmdNative, cmdRepl, cmdRun, cmdRunBc, cmdSelfInterp, cmdTypecheck, cmdWatch, parseFile } from './commands/run';
 import { cmdApi, cmdDoctor, cmdExplain, cmdInit, cmdLint, cmdNew } from './commands/tools';
 import { readSource } from './pipeline';
 import { runtimePreference, setRuntimePreference } from './store';
@@ -46,6 +46,12 @@ async function main(): Promise<void> {
       console.log('OK — no syntax errors');
       return;
     }
+    case 'typecheck':
+    case 'tc':
+      return cmdTypecheck(process.argv.slice(3));
+    case 'interp':
+    case 'self-interp':
+      return cmdSelfInterp(process.argv.slice(3));
     case 'ast': {
       const { ast } = parseFile(pos[1] ?? die('sdev ast <file>'), runOptions());
       emit(JSON.stringify(ast, null, 2));

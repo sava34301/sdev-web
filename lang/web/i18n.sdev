@@ -1,0 +1,170 @@
+# =============================================================================
+# SDEV Self-Hosted Web Toolkit: Paper & Ink Themes + Multi-Language Site i18n
+# (lang/web/i18n.sdev) — Gap 5
+# Authored in 100% pure SDEV v2 — compiled by the self-hosted SDEV compiler.
+# =============================================================================
+
+use "lang/stdlib/v2/text.sdev"
+
+to _i18n_esc_attr with s
+  set out to replace(concat(s, ""), "&", "&amp;")
+  set out to replace(out, "\"", "&quot;")
+  set out to replace(out, "<", "&lt;")
+  set out to replace(out, ">", "&gt;")
+  return concat(out, "")
+end
+
+# ── 1. Authentic "Paper & Ink" Design System (Light & Dark CSS Tokens) ───────
+
+to web_paper_ink_theme_css
+  set c1 to ":root {\n  --background: 40 25% 96%;\n  --foreground: 220 18% 9%;\n  --card: 0 0% 100%;\n  --card-foreground: 220 18% 9%;\n  --popover: 0 0% 100%;\n  --popover-foreground: 220 18% 9%;\n  --primary: 160 84% 24%;\n  --primary-foreground: 0 0% 100%;\n  --secondary: 40 14% 90%;\n  --secondary-foreground: 220 18% 9%;\n  --muted: 40 16% 92%;\n  --muted-foreground: 220 9% 36%;\n  --accent: 74 100% 58%;\n  --accent-foreground: 220 18% 9%;\n  --destructive: 2 72% 48%;\n  --destructive-foreground: 0 0% 100%;\n  --border: 40 12% 84%;\n  --input: 40 12% 82%;\n  --ring: 160 84% 24%;\n  --radius: 0.5rem;\n  --ink: 220 18% 9%;\n  --paper: 40 25% 96%;\n  --lime: 74 100% 58%;\n  color-scheme: light;\n}\n"
+  set c2 to ".dark {\n  color-scheme: dark;\n}\n.dark, .ink {\n  --background: 160 6% 6%;\n  --foreground: 60 9% 94%;\n  --card: 160 5% 9%;\n  --card-foreground: 60 9% 94%;\n  --popover: 160 5% 10%;\n  --popover-foreground: 60 9% 94%;\n  --primary: 156 68% 46%;\n  --primary-foreground: 160 6% 6%;\n  --secondary: 160 5% 14%;\n  --secondary-foreground: 60 9% 94%;\n  --muted: 160 5% 13%;\n  --muted-foreground: 60 4% 66%;\n  --accent: 74 100% 58%;\n  --accent-foreground: 160 6% 6%;\n  --border: 160 5% 18%;\n  --input: 160 5% 16%;\n  --ring: 156 68% 46%;\n}\n"
+  set c3 to ".ink { background-color: hsl(var(--background)); color: hsl(var(--foreground)); }\n::selection { background: hsl(var(--lime)); color: hsl(var(--ink)); }\n.btn-ink { display: inline-flex; height: 2.75rem; align-items: center; gap: 0.5rem; border-radius: 9999px; background: hsl(var(--foreground)); padding: 0 1.25rem; font-size: 0.875rem; font-weight: 500; color: hsl(var(--background)); cursor: pointer; }\n.btn-lime { display: inline-flex; height: 2.75rem; align-items: center; gap: 0.5rem; border-radius: 9999px; background: hsl(var(--lime)); padding: 0 1.25rem; font-size: 0.875rem; font-weight: 600; color: hsl(var(--ink)); cursor: pointer; }\n.serif-i { font-family: 'Instrument Serif', Georgia, serif; font-style: italic; font-weight: 400; }"
+  set res to c1 + c2 + c3
+  return concat(res, "")
+end
+
+to web_theme_toggle_js
+  set j1 to "(function(g){const KEY='sdev_site_theme';function get(){try{const v=g.localStorage&&g.localStorage.getItem(KEY);return v==='dark'?'dark':'light';}catch(_){return'light';}}function apply(t){const n=t==='dark'?'dark':'light';if(g.document&&g.document.documentElement){g.document.documentElement.classList.toggle('dark',n==='dark');const m=g.document.querySelector&&g.document.querySelector('meta[name=\"theme-color\"]');if(m)m.setAttribute('content',n==='dark'?'#0e1110':'#f7f6f2');}try{if(g.localStorage)g.localStorage.setItem(KEY,n);}catch(_){}return n;}"
+  set j2 to "function toggle(){return apply(get()==='dark'?'light':'dark');}apply(get());if(g.addEventListener){g.addEventListener('storage',e=>{if(e.key===KEY&&(e.newValue==='light'||e.newValue==='dark'))apply(e.newValue);});if(g.document&&g.document.addEventListener)g.document.addEventListener('click',e=>{const b=e.target&&e.target.closest?e.target.closest('[data-sdev-theme-toggle]'):null;if(b)toggle();});}const api={key:KEY,get,set:apply,toggle};g.$sdevTheme=api;return api;})(typeof globalThis!=='undefined'?globalThis:window);"
+  set res to j1 + j2
+  return concat(res, "")
+end
+
+# ── 2. Pure-SDEV Multi-Language Catalog (en / bg / es / fr / de) ─────────────
+
+to i18n_supported_langs
+  return ["en", "bg", "es", "fr", "de"]
+end
+
+to i18n_is_supported with lang
+  set l to lower(trim(lang))
+  if str_eq(l, "en") or str_eq(l, "bg") or str_eq(l, "es") or str_eq(l, "fr") or str_eq(l, "de")
+    return 1
+  end
+  return 0
+end
+
+to i18n_register with cat lang key val
+  set l_clean to lower(trim(lang))
+  set k_clean to concat(key, "")
+  set v_clean to concat(val, "")
+  set n to cat[0]
+  set langs to cat[1]
+  set keys_arr to cat[2]
+  set vals_arr to cat[3]
+  set i to 0
+  while i < n
+    if str_eq(langs[i], l_clean) and str_eq(keys_arr[i], k_clean)
+      set vals_arr[i] to v_clean
+      return i
+    end
+    set i to i + 1
+  end
+  set langs[n] to l_clean
+  set keys_arr[n] to k_clean
+  set vals_arr[n] to v_clean
+  set cat[0] to n + 1
+  return n
+end
+
+to _i18n_seed_lang with cat lang docs_v dialects_v libs_v sign_in_v open_ide_v hero_v try_v theme_v light_v dark_v free_v self_v
+  set _ to i18n_register(cat, lang, "nav.docs", docs_v)
+  set _ to i18n_register(cat, lang, "nav.dialects", dialects_v)
+  set _ to i18n_register(cat, lang, "nav.libraries", libs_v)
+  set _ to i18n_register(cat, lang, "nav.signIn", sign_in_v)
+  set _ to i18n_register(cat, lang, "nav.openIde", open_ide_v)
+  set _ to i18n_register(cat, lang, "home.heroLine1", hero_v)
+  set _ to i18n_register(cat, lang, "home.heroTry", try_v)
+  set _ to i18n_register(cat, lang, "nav.theme", theme_v)
+  set _ to i18n_register(cat, lang, "nav.light", light_v)
+  set _ to i18n_register(cat, lang, "nav.dark", dark_v)
+  set _ to i18n_register(cat, lang, "footer.bottomLeft", free_v)
+  set _ to i18n_register(cat, lang, "footer.bottomRight", self_v)
+  return 0
+end
+
+to i18n_create
+  set cat to mklist(4)
+  set cat[0] to 0
+  set cat[1] to mklist(512)
+  set cat[2] to mklist(512)
+  set cat[3] to mklist(512)
+  set _ to _i18n_seed_lang(cat, "en", "Docs", "Dialects", "Libraries", "Sign in", "Open IDE", "Write code", "Run it here", "Theme", "Light", "Dark", "Free and open source.", "Compiled by itself, byte for byte.")
+  set _ to _i18n_seed_lang(cat, "bg", "Документация", "Диалекти", "Библиотеки", "Вход", "Отвори IDE", "Пиши код", "Изпълни тук", "Тема", "Светла", "Тъмна", "Безплатен и с отворен код.", "Компилиран от самия себе си, байт по байт.")
+  set _ to _i18n_seed_lang(cat, "es", "Documentación", "Dialectos", "Bibliotecas", "Iniciar sesión", "Abrir el IDE", "Escribe código", "Pruébalo aquí", "Tema", "Claro", "Oscuro", "Gratuito y de código abierto.", "Compilado por sí mismo, byte a byte.")
+  set _ to _i18n_seed_lang(cat, "fr", "Documentation", "Dialectes", "Bibliothèques", "Connexion", "Ouvrir l'IDE", "Écrivez du code", "Essayer ici", "Thème", "Clair", "Sombre", "Libre et open source.", "Compilé par lui-même, octet par octet.")
+  set _ to _i18n_seed_lang(cat, "de", "Dokumentation", "Dialekte", "Bibliotheken", "Anmelden", "Browser-IDE öffnen", "Schreibe Code", "Hier starten", "Design", "Hell", "Dunkel", "Frei und Open Source.", "Von sich selbst kompiliert, Byte für Byte.")
+  return cat
+end
+
+to i18n_t with cat lang key
+  set l_req to lower(trim(lang))
+  set k_req to concat(key, "")
+  set n to cat[0]
+  set langs to cat[1]
+  set keys_arr to cat[2]
+  set vals_arr to cat[3]
+  set i to 0
+  while i < n
+    if str_eq(langs[i], l_req) and str_eq(keys_arr[i], k_req)
+      return concat(vals_arr[i], "")
+    end
+    set i to i + 1
+  end
+  if not str_eq(l_req, "en")
+    set j to 0
+    while j < n
+      if str_eq(langs[j], "en") and str_eq(keys_arr[j], k_req)
+        return concat(vals_arr[j], "")
+      end
+      set j to j + 1
+    end
+  end
+  return concat(k_req, "")
+end
+
+to i18n_t_var with cat lang key var_name var_val
+  set base to i18n_t(cat, lang, key)
+  set res to replace(base, "{" + var_name + "}", concat(var_val, ""))
+  return concat(res, "")
+end
+
+to i18n_span with cat lang key cls
+  set txt to i18n_t(cat, lang, key)
+  set c_attr to ""
+  if length(cls) > 0
+    set c_attr to " class=\"" + _i18n_esc_attr(cls) + "\""
+  end
+  set out to "<span data-sdev-i18n=\"" + _i18n_esc_attr(key) + "\"" + c_attr + ">" + _i18n_esc_attr(txt) + "</span>"
+  return chr(1) + out + chr(2)
+end
+
+to _i18n_js_esc with s
+  set out to replace(concat(s, ""), "\\", "\\\\")
+  set out to replace(out, "\"", "\\\"")
+  set out to replace(out, "\n", "\\n")
+  set out to replace(out, chr(13), "")
+  return concat(out, "")
+end
+
+to i18n_client_js with cat
+  set n to cat[0]
+  set langs to cat[1]
+  set keys_arr to cat[2]
+  set vals_arr to cat[3]
+  set entries to "["
+  set i to 0
+  while i < n
+    if i > 0
+      set entries to entries + ","
+    end
+    set entries to entries + "[\"" + _i18n_js_esc(concat(langs[i], "")) + "\",\"" + _i18n_js_esc(concat(keys_arr[i], "")) + "\",\"" + _i18n_js_esc(concat(vals_arr[i], "")) + "\"]"
+    set i to i + 1
+  end
+  set entries to entries + "]"
+  set j1 to "(function(g){const KEY='sdev_site_lang',VALID=new Set(['en','bg','es','fr','de']),dict=new Map();for(const[l,k,v]of " + entries + "){if(!dict.has(l))dict.set(l,new Map());dict.get(l).set(k,v);}let cur='en';try{const s=g.localStorage&&g.localStorage.getItem(KEY);if(VALID.has(s))cur=s;}catch(_){}function t(k,lo){const l=lo||cur,lm=dict.get(l),em=dict.get('en');if(lm&&lm.has(k))return lm.get(k);if(em&&em.has(k))return em.get(k);return k;}"
+  set j2 to "function setLang(nx){if(!VALID.has(nx))return cur;cur=nx;try{if(g.localStorage)g.localStorage.setItem(KEY,cur);}catch(_){}if(g.document){if(g.document.documentElement)g.document.documentElement.lang=cur;if(g.document.querySelectorAll)g.document.querySelectorAll('[data-sdev-i18n]').forEach(el=>{el.textContent=t(el.getAttribute('data-sdev-i18n'));});}return cur;}setLang(cur);const api={key:KEY,getLang:()=>cur,setLang,t};g.$sdevI18n=api;return api;})(typeof globalThis!=='undefined'?globalThis:window);"
+  set res to j1 + j2
+  return concat(res, "")
+end

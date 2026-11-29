@@ -114,11 +114,17 @@ plus the seed VM.
 `cli/*.ts` and `bin/sdev.mjs` become `cli/*.sdev` run by the host kernel;
 `build-cli.mjs` then only bundles the kernel and the baked bytecode.
 
-**I. Website and IDE**
-`src/**` is React/TypeScript. Plan: move language logic (`src/lang/**`) into
-SDEV modules executed through the WASM bridge, leaving `src/components/**`
-and `src/pages/**` as the thin React host. Full replacement of React itself
-is out of scope until SDEV has a DOM binding.
+**I. Website and IDE — Pure SDEV Web Self-Hosting & TypeScript Parity**
+Full specification and audit live in [sdev-web-self-hosting-plan.md](./sdev-web-self-hosting-plan.md). Core pure-SDEV compiler, type-checker, interpreter, reactive web stdlib, and bundler modules are implemented and verified (`166/166` checks across 5 pure-SDEV suites); incremental `src/pages/*.tsx` migration (`Phases 3–6`) follows next:
+- [x] **Gap 1 — Static Type Checker (`lang/compiler/typecheck.sdev` + `typecheck_cli.sdev`):** Optional type annotations, `shape` interfaces, `component` prop checks, generics (`list<T>`, `tome<V>`, `option<T>`, `result<T, E>`), unions, control-flow narrowing, and line-preserving `tc_strip_types` (`32/32` checks in `scripts/test-typecheck.sdev`, CLI `sdev typecheck`).
+- [x] **Gap 2 — AST SDEV → ES Module Compiler (`lang/web/js_codegen.sdev`):** Full lexer + recursive-descent AST compiler emitting ES modules with lexical closures, `async/await`, `attempt/rescue`, `kind` classes, pipes `|>`, `extern js` FFI, `lazy_import()` chunks, and line markers (`36/36` checks in `scripts/test-js-codegen.sdev`).
+- [x] **Gap 3 — Signals & Reactive DOM Runtime (`lang/web/reactive.sdev`):** Pure-SDEV signal store + browser runtime (`createSignal`/`createComputed`/`createEffect`/`batch`), `rx_component`, scoped context, delegated `data-sdev-on-*` events, and keyed list reconciliation (`42/42` checks across `scripts/test-web-reactive.sdev`).
+- [x] **Gap 4 — WASM UI Driver Protocol (`lang/web/browser.sdev`):** Batched DOM/keyed-list/Canvas command encoder (`wasm_ui_*`) and host driver (`wasm_ui_host_driver_js`) verified against a mock DOM.
+- [x] **Gap 5 — SPA Router, Paper & Ink Themes & Site i18n (`router.sdev`, `i18n.sdev`):** History API + `file:` hash routing, `:param`/`*`/`?query` matching, Light/Dark Paper & Ink CSS tokens, and 5-language (`en`/`bg`/`es`/`fr`/`de`) reactive catalog with `en` fallback.
+- [x] **Gap 6 (Core Stdlib & FFI) — Browser APIs & `extern js` (`browser.sdev`, `js_codegen.sdev`):** Bindings for `fetch`/SSE/WebSockets/Storage/IndexedDB/WebGPU/Web Serial/WebUSB/WASM Worker + `extern js` ES imports.
+- [x] **Gap 7 (Core Bundler) — SDEV Web Module Bundler (`lang/web/bundler.sdev`):** Dependency graph scanner, topological sort, cycle/missing-module detection, FNV-1a content hashing, lazy chunk splitting, CSS utility tree-shaking, budget checks, and HMR/HTML shell emission (`26/26` checks in `scripts/test-web-bundler.sdev`).
+- [x] **Gap 8 — Zero-Host Self-Hosted SDEV Interpreter (`lang/runtime/interpreter.sdev` + `interp_cli.sdev`):** Full tree-walking AST interpreter and stateful multi-turn REPL authored 100% in SDEV (covering Prism v2 + Classic v1 OOP/closures/`attempt`–`rescue`/pipes/`use`/step budgets/`--trace`), compiled cleanly by the self-hosted compiler (`30/30` checks in `scripts/test-self-interpreter.sdev`, CLI `sdev interp`).
+- [ ] **Phases 3–6 — Incremental `src/` UI Migration & WASM Worker Cutover:** Migrate public, community, and IDE React/TypeScript pages (`src/pages/*.tsx`), wrap CodeMirror 6 / WebLLM / `esptool-js` / Three.js / Supabase via `extern js`, move live IDE linting/REPL into the WASM worker, and switch production web packaging to `lang/web/bundler.sdev`.
 
 **J. Retire the bootstrap**
 Once B–D pass without the oracle, delete `src/lang-bridge/oracle/compile.mjs` and

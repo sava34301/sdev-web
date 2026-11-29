@@ -1,0 +1,136 @@
+# =============================================================================
+# SDEV Zero-Host Self-Hosted Interpreter & REPL Test Suite (Gap 8)
+# Authored in 100% pure SDEV v2 — executed on the Seed VM:
+#
+#   node bin/sdevhost.mjs scripts/test-self-interpreter.sdev
+# =============================================================================
+
+use "lang/stdlib/testkit.sdev"
+use "lang/runtime/interpreter.sdev"
+
+say "=== Testing Zero-Host Self-Hosted SDEV Interpreter (interpreter.sdev) ==="
+
+# 1. Arithmetic, precedence, unary negation & modulo
+set r1 to interp_run("set a to 2 + 3 * 4\nset b to (0 - 10) + 25 % 7\nsay a\nsay b")
+set _ to check("1. arithmetic precedence, unary minus & modulo", r1[0] is 1 and str_same(r1[1], "14\n-6"))
+
+# 2. String operations, concatenation, repetition & text builtins
+set r2 to interp_run("set s to \"  sdev v2  \"\nsay upper(trim(s))\nsay \"go\" * 3\nsay substr(\"abcdef\", 2, 3)")
+set _ to check("2. string builtins (upper, trim, substr) & repetition", r2[0] is 1 and str_same(r2[1], "SDEV V2\ngogogo\ncde"))
+
+# 3. Prism v2 if / else if / else & short-circuit boolean logic
+set r3 to interp_run("set score to 85\nif score >= 90\n  say \"A\"\nelse if score >= 80 and not (score is 0)\n  say \"B\"\nelse\n  say \"C\"\nend\nsay (0 is 1) or (5 > 2)")
+set _ to check("3. Prism v2 if/else-if/else & boolean short-circuit", r3[0] is 1 and str_same(r3[1], "B\ntrue"))
+
+# 4. Prism v2 while loop with continue and break
+set r4 to interp_run("set i to 0\nset acc to 0\nwhile i < 10\n  set i to i + 1\n  if i is 3\n    continue\n  end\n  if i is 7\n    break\n  end\n  set acc to acc + i\nend\nsay acc")
+set _ to check("4. while loop with continue and break (1+2+4+5+6=18)", r4[0] is 1 and str_same(r4[1], "18"))
+
+# 5. Prism v2 for-each over list and string
+set r5 to interp_run("set total to 0\nfor each n in [10, 20, 30]\n  set total to total + n\nend\nset chars to []\nfor each ch in \"hi!\"\n  set _ to push(chars, ch)\nend\nsay total\nsay join(chars, \"-\")")
+set _ to check("5. for-each over list and string characters", r5[0] is 1 and str_same(r5[1], "60\nh-i-!"))
+
+# 6. Recursive functions: Fibonacci & factorial
+set r6 to interp_run("to fib with n\n  if n <= 1\n    return n\n  end\n  return fib(n - 1) + fib(n - 2)\nend\nsay fib(10)")
+set _ to check("6. recursive Fibonacci fib(10) == 55", r6[0] is 1 and str_same(r6[1], "55"))
+
+# 7. First-class closures (`make with ... end`) capturing & mutating outer scope
+set r7 to interp_run("to make_counter with start\n  set count to start\n  return make with step\n    set count to count + step\n    return count\n  end\nend\nset c to make_counter(10)\nsay c(5)\nsay c(3)")
+set _ to check("7. lexical closures capture & mutate enclosing variables", r7[0] is 1 and str_same(r7[1], "15\n18"))
+
+# 8. Pipe operator `|>` (single-arg and extra-arg lowering)
+set r8 to interp_run("to dbl with x\n  return x * 2\nend\nto add with x y\n  return x + y\nend\nset v to 5 |> dbl |> add(7)\nsay v")
+set _ to check("8. pipe operator |> chains bare and multi-arg calls", r8[0] is 1 and str_same(r8[1], "17"))
+
+# 9. List literals, negative indexing, mutation, concatenation & range/sum
+set r9 to interp_run("set xs to [1, 2, 3] + [4, 5]\nset xs[-1] to 50\nset _ to push(xs, 60)\nset last to pop(xs)\nsay xs[4]\nsay last\nsay sum(range(1, 6))")
+set _ to check("9. list concat, negative index write, push/pop & sum(range)", r9[0] is 1 and str_same(r9[1], "50\n60\n15"))
+
+# 10. Tomes (dictionaries): literal, dot & bracket access, mutation, keys/has
+set r10 to interp_run("set cfg to {host: \"localhost\", port: 8080}\nset cfg.port to 3000\nset cfg[\"tls\"] to true\nsay cfg.host\nsay cfg[\"port\"]\nsay has(cfg, \"tls\")\nsay length(keys(cfg))")
+set _ to check("10. tome literal, dot/bracket access, has() & keys()", r10[0] is 1 and str_same(r10[1], "localhost\n3000\ntrue\n3"))
+
+# 11. Classes (`kind`), inheritance (`extends`), `new`, `self` & method override
+set r11 to interp_run("kind Animal\n  to init with self name\n    set self.name to name\n  end\n  to speak with self\n    return self.name + \" makes a sound\"\n  end\nend\nkind Dog extends Animal\n  to speak with self\n    return self.name + \" barks\"\n  end\nend\nset d to new Dog(\"Rex\")\nsay d.speak()")
+set _ to check("11. kind class instantiation, inheritance & method override", r11[0] is 1 and str_same(r11[1], "Rex barks"))
+
+# 12. Structured exception handling (`attempt / rescue / throw`)
+set r12 to interp_run("attempt\n  throw \"bad-token\"\n  say \"unreachable\"\nrescue err\n  say \"caught:\" + err\nend")
+set _ to check("12. attempt / rescue catches user throw value", r12[0] is 1 and str_same(r12[1], "caught:bad-token"))
+
+# 13. Catching runtime division-by-zero inside `attempt / rescue`
+set r13 to interp_run("attempt\n  set z to 10 / 0\n  say z\nrescue err\n  say contains(err, \"division by zero\")\nend")
+set _ to check("13. attempt / rescue catches runtime division by zero", r13[0] is 1 and str_same(r13[1], "true"))
+
+# 14. Uncaught runtime error reports line number cleanly
+set r14 to interp_run("set ok_v to 1\nsay missing_ident")
+set _ to check("14. undefined variable reports RuntimeError with line 2", r14[0] is 0 and contains(r14[2], "line 2"))
+
+# 15. Classic v1 surface: forge/be, ponder/otherwise, cycle, conjure/yield, speak
+set v1_src to "conjure fact(n) ::\n  ponder n <= 1 ::\n    yield 1\n  ;;\n  yield n * fact(n - 1)\n;;\nforge i be 1\nforge total be 0\ncycle i <= 5 ::\n  total be total + i\n  i be i + 1\n;;\nspeak(fact(5))\nspeak(total)"
+set r15 to interp_run(v1_src)
+set _ to check("15. Classic v1 conjure/ponder/forge/cycle/yield/speak", r15[0] is 1 and str_same(r15[1], "120\n15"))
+
+# 16. Classic v1 `iterate ... through` and `essence` class with `me`
+set v1_cls to "essence Counter ::\n  conjure init(start) ::\n    me.v be start\n  ;;\n  conjure bump(d) ::\n    me.v be me.v + d\n    yield me.v\n  ;;\n;;\nforge c be Counter(10)\nforge xs be [1, 2, 3]\niterate x through xs ::\n  c.bump(x)\n;;\nspeak(c.v)"
+set r16 to interp_run(v1_cls)
+set _ to check("16. Classic v1 essence class, me & iterate/through", r16[0] is 1 and str_same(r16[1], "16"))
+
+# 17. Multi-file `use "<module.sdev>"` import inside interpreter
+set _ to write_file(".tmp_interp_mod.sdev", "to cube with x\n  return x * x * x\nend\nset MOD_TAG to \"loaded\"\n")
+set r17 to interp_run("use \".tmp_interp_mod.sdev\"\nsay MOD_TAG\nsay cube(4)")
+set _ to write_file("sdev:rm:.tmp_interp_mod.sdev", "")
+set _ to check("17. multi-file `use` loads pure-SDEV module into interpreter", r17[0] is 1 and str_same(r17[1], "loaded\n64"))
+
+# 18-21. Stateful Multi-Turn REPL Session (variables, functions, classes, error recovery)
+set repl to interp_new_env()
+set t1 to interp_eval_in(repl, "set base to 100\nto scale with x\n  return base + x * 10\nend")
+set _ to check("18. REPL turn 1 defines persistent state & function", t1[0] is 1)
+
+set t2 to interp_eval_in(repl, "say scale(4)")
+set _ to check("19. REPL turn 2 reads turn 1 state (scale(4) == 140)", t2[0] is 1 and str_same(t2[1], "140"))
+
+set t3 to interp_eval_in(repl, "say nonexistent_repl_var")
+set _ to check("20. REPL turn 3 reports error without corrupting environment", t3[0] is 0 and contains(t3[2], "RuntimeError"))
+
+set t4 to interp_eval_in(repl, "set base to 200\nsay scale(4)")
+set _ to check("21. REPL turn 4 recovers cleanly and sees updated base == 240", t4[0] is 1 and str_same(t4[1], "240"))
+
+# 22. Step budget guard prevents runaway infinite loops safely
+set loop_env to interp_new_env()
+set _ to interp_set_max_steps(loop_env, 250)
+set r22 to interp_eval_in(loop_env, "set k to 0\nwhile 1 is 1\n  set k to k + 1\nend")
+set _ to check("22. step budget halts infinite loop with StepLimitError", r22[0] is 0 and contains(r22[2], "StepLimitError") and interp_get_steps(loop_env) > 250)
+
+# 23. Execution step tracer records line-numbered trace entries
+set tr to interp_trace("set x to 9\nsay x * 2")
+set _ to check("23. interp_trace captures line-numbered execution trace", tr[0] is 1 and str_same(tr[1], "18") and length(tr[2]) >= 2)
+
+# 24. Syntax error reporting on unclosed block
+set r24 to interp_run("if 1 is 1\n  say 42")
+set _ to check("24. parser reports unclosed block cleanly", r24[0] is 0 and length(r24[2]) > 0)
+
+# 25. Zero-host compilation check: `interp_cli.sdev` compiles cleanly with self-hosted compiler
+set cli_blob to read_file("sdev:compile:self:lang/runtime/interp_cli.sdev")
+set _ to check("25. self-hosted compiler compiles lang/runtime/interp_cli.sdev to Seed VM bytecode", length(cli_blob) > 1000 and (find(cli_blob, "error") is not 0))
+
+# 26-29. Standalone CLI (`lang/runtime/interp_cli.sdev`) end-to-end tests
+set cli_eval to shell("node bin/sdevhost.mjs lang/runtime/interp_cli.sdev eval \"set x to 6 * 7\\nsay x\"")
+set _ to check("26. CLI `eval` executes inline code and prints 42", find(cli_eval, "0\n42") is 0)
+
+set _ to write_file(".tmp_interp_prog.sdev", "to greet with who\n  return \"Hello, \" + who + \"!\"\nend\nsay greet(\"SDEV\")\n")
+set cli_file to shell("node bin/sdevhost.mjs lang/runtime/interp_cli.sdev .tmp_interp_prog.sdev")
+set cli_trace to shell("node bin/sdevhost.mjs lang/runtime/interp_cli.sdev --trace .tmp_interp_prog.sdev")
+set _ to write_file("sdev:rm:.tmp_interp_prog.sdev", "")
+set _ to check("27. CLI `<file.sdev>` executes file and prints output", find(cli_file, "0\nHello, SDEV!") is 0)
+set _ to check("28. CLI `--trace <file.sdev>` prints [trace] lines and output", find(cli_trace, "0\n") is 0 and contains(cli_trace, "[trace]") and contains(cli_trace, "Hello, SDEV!"))
+
+set cli_fail to shell("node bin/sdevhost.mjs lang/runtime/interp_cli.sdev eval \"say missing_xyz\"")
+set _ to check("29. CLI exits with code 1 on uncaught RuntimeError", find(cli_fail, "1\n") is 0 and contains(cli_fail, "RuntimeError"))
+
+set _ to write_file(".tmp_interp_repl.sdev", "set total to 10\n---\nset total to total + 32\nsay total\n")
+set cli_repl to shell("node bin/sdevhost.mjs lang/runtime/interp_cli.sdev --repl .tmp_interp_repl.sdev")
+set _ to write_file("sdev:rm:.tmp_interp_repl.sdev", "")
+set _ to check("30. CLI `--repl <turns.sdev>` executes multi-turn REPL session", find(cli_repl, "0\n") is 0 and contains(cli_repl, "42"))
+
+set _ to tk_report("zero-host self-hosted interpreter")

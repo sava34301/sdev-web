@@ -1,5 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { basename, dirname, extname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
 import { Lexer } from '@/lang/core/lexer';
 import { Parser } from '@/lang/core/parser';
@@ -229,4 +231,25 @@ export async function cmdNative(file: string): Promise<void> {
 export async function cmdEdit(file: string | undefined): Promise<void> {
   if (!file) die('sdev edit <file.sdev>');
   await runEditor({ ...runOptions(), path: file });
+}
+
+function runSelfHostedTool(toolRelPath: string, toolArgs: string[]): void {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const candidates = [resolve(process.cwd()), resolve(here, '../..'), resolve(here, '..')];
+  const root = candidates.find((c) => existsSync(resolve(c, 'bin/sdevhost.mjs')) && existsSync(resolve(c, toolRelPath)));
+  if (!root) die(`cannot locate self-hosted driver "${toolRelPath}"`);
+  const res = spawnSync(process.execPath, [resolve(root, 'bin/sdevhost.mjs'), resolve(root, toolRelPath), ...toolArgs], {
+    stdio: 'inherit',
+  });
+  process.exit(res.status ?? 1);
+}
+
+export async function cmdTypecheck(rawArgs: string[]): Promise<void> {
+  if (rawArgs.length === 0) die('sdev typecheck [--strict] [--emit-erased [-o out.sdev]] [--env] <file.sdev>');
+  runSelfHostedTool('lang/compiler/typecheck_cli.sdev', rawArgs);
+}
+
+export async function cmdSelfInterp(rawArgs: string[]): Promise<void> {
+  if (rawArgs.length === 0) die('sdev interp [run <file.sdev> | eval "<code>" | --trace <file.sdev> | --repl [turns.sdev]]');
+  runSelfHostedTool('lang/runtime/interp_cli.sdev', rawArgs);
 }

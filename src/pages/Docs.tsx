@@ -93,8 +93,9 @@ export const SOURCES: DocSource[] = [
   // 08 & 09 — Operations & Project History
   { id: 'contributing', title: 'Contributing Guide',             relPath: '08-operations/contributing-guide.md',     url: docUrl('08-operations/contributing-guide.md'),     category: 'operations', track: 'systems', icon: ScrollText },
   { id: 'env',          title: 'Environment Variables',          relPath: '08-operations/environment-variables.md',  url: docUrl('08-operations/environment-variables.md'),  category: 'operations', track: 'systems', icon: Wrench },
-  { id: 'runbook',      title: 'Operations Runbook',             relPath: '08-operations/operations-runbook.md',     url: docUrl('08-operations/operations-runbook.md'),     category: 'operations', track: 'systems', icon: Shield },
-  { id: 'history',      title: 'Complete Project History',       relPath: '09-project/complete-project-history.md',  url: docUrl('09-project/complete-project-history.md'),  category: 'operations', track: 'both',    icon: History },
+  { id: 'runbook',          title: 'Operations Runbook',            relPath: '08-operations/operations-runbook.md',          url: docUrl('08-operations/operations-runbook.md'),          category: 'operations', track: 'systems', icon: Shield },
+  { id: 'history',          title: 'Complete Project History',      relPath: '09-project/complete-project-history.md',       url: docUrl('09-project/complete-project-history.md'),       category: 'operations', track: 'both',    icon: History },
+  { id: 'web-self-hosting', title: 'SDEV Web Self-Hosting Plan',    relPath: '09-project/sdev-web-self-hosting-plan.md',     url: docUrl('09-project/sdev-web-self-hosting-plan.md'),     category: 'operations', track: 'systems', icon: Cpu },
 ];
 
 const SOURCE_ALIASES: Record<string, string> = {
@@ -129,6 +130,7 @@ const SOURCE_ALIASES: Record<string, string> = {
   contrib: 'contributing',
   'env-vars': 'env',
   'project-history': 'history',
+  'web-migration': 'web-self-hosting',
 };
 
 export function resolveSourceId(raw: string | null | undefined): string {

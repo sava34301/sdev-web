@@ -1,0 +1,110 @@
+# =============================================================================
+# SDEV Static Type Checker & Type Erasure CLI Driver
+# (lang/compiler/typecheck_cli.sdev) — Gap 1
+#
+# Authored in 100% pure SDEV v2 — runs on Seed VM and native binaries.
+#
+# Usage:
+#   sdev-vm lang/compiler/typecheck_cli.sdev [--strict] [--env] <file.sdev>
+#   sdev-vm lang/compiler/typecheck_cli.sdev --emit-erased [-o out.sdev] <file.sdev>
+# =============================================================================
+
+use "lang/compiler/typecheck.sdev"
+
+to tc_cli_usage
+  say "sdev-typecheck — Pure-SDEV Static Type Checker & Type Eraser"
+  say "Usage:"
+  say "  typecheck_cli.sdev [--strict] [--env] <file.sdev>"
+  say "  typecheck_cli.sdev --emit-erased [-o <out.sdev>] <file.sdev>"
+  return 0
+end
+
+set argv to split(read_file("sdev:args"), "\n")
+set argc to length(argv)
+
+set strict_mode to 0
+set show_env to 0
+set emit_erased to 0
+set out_path to ""
+set src_path to ""
+set show_help to 0
+
+set i to 0
+while i < argc
+  set a to argv[i]
+  if length(a) > 0
+    if str_eq(a, "--help") is 1 or str_eq(a, "-h") is 1
+      set show_help to 1
+    else
+      if str_eq(a, "--strict") is 1
+        set strict_mode to 1
+      else
+        if str_eq(a, "--env") is 1
+          set show_env to 1
+        else
+          if str_eq(a, "--emit-erased") is 1 or str_eq(a, "--strip") is 1
+            set emit_erased to 1
+          else
+            if str_eq(a, "-o") is 1 and (i + 1) < argc
+              set out_path to argv[i + 1]
+              set i to i + 1
+            else
+              if length(src_path) is 0
+                set src_path to a
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  set i to i + 1
+end
+
+if show_help is 1
+  set _ to tc_cli_usage()
+  set _ to write_file("sdev:exit:0", "")
+else
+  if length(src_path) is 0
+    set _ to tc_cli_usage()
+    set _ to write_file("sdev:exit:2", "")
+  else
+    set src to read_file(src_path)
+    if length(src) is 0
+      set _ to write_file("sdev:err", concat("sdev-typecheck: cannot read file or file is empty: ", concat(src_path, "\n")))
+      set _ to write_file("sdev:exit:1", "")
+    else
+      set res to mklist(3)
+      if strict_mode is 1
+        set res to tc_check_strict(src)
+      else
+        set res to tc_check(src)
+      end
+
+      if res[0] is 0
+        set report to tc_format_diagnostics(res[1])
+        set _ to write_file("sdev:err", concat(src_path, concat(":\n", concat(report, "\n"))))
+        set _ to write_file("sdev:exit:1", "")
+      else
+        if emit_erased is 1
+          set stripped to tc_strip_types(src)
+          if length(out_path) > 0
+            set _ to write_file(out_path, stripped)
+            say concat("wrote ", out_path)
+          else
+            say concat(stripped, "")
+          end
+        else
+          say concat("ok ", concat(src_path, " (0 type errors)"))
+          if show_env is 1
+            set env_txt to tc_format_env(res[2])
+            if length(env_txt) > 0
+              say env_txt
+            end
+          end
+        end
+        set _ to write_file("sdev:exit:0", "")
+      end
+    end
+  end
+end

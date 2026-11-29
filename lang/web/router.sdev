@@ -1,0 +1,251 @@
+# =============================================================================
+# SDEV Self-Hosted Web Toolkit: SPA History + File-Hash Router & Lazy Chunks
+# (lang/web/router.sdev) — Gap 5
+# Honours AGENTS.md: hash routing ONLY on file: desktop protocol; browser
+# routing on http:/https: hosted entries so index.html#/ide opens the IDE.
+# Authored in 100% pure SDEV v2 — compiled by the self-hosted SDEV compiler.
+# =============================================================================
+
+use "lang/stdlib/v2/text.sdev"
+use "lang/stdlib/v2/list.sdev"
+
+to router_mode_for_protocol with proto
+  set p to lower(trim(proto))
+  if str_eq(p, "file:")
+    return concat("hash", "")
+  end
+  return concat("browser", "")
+end
+
+to router_clean_path with raw_url
+  set s to trim(raw_url)
+  set q_idx to find(s, "?")
+  if q_idx >= 0
+    set s to substr(s, 0, q_idx)
+  end
+  set h_idx to find(s, "#")
+  if h_idx >= 0
+    set s to substr(s, 0, h_idx)
+  end
+  if length(s) is 0
+    return concat("/", "")
+  end
+  if ord(s, 0) is not 47
+    set s to "/" + s
+  end
+  if length(s) > 1 and ord(s, length(s) - 1) is 47
+    set s to substr(s, 0, length(s) - 1)
+  end
+  return concat(s, "")
+end
+
+to _router_segments with clean_p
+  if str_eq(clean_p, "/") or length(clean_p) <= 1
+    return mklist(0)
+  end
+  set body to substr(clean_p, 1, length(clean_p) - 1)
+  return split(body, "/")
+end
+
+# Returns [matched_flag, params_keys, params_vals]
+to router_match with pattern path
+  set pat_raw to trim(pattern)
+  set clean_p to router_clean_path(path)
+  if str_eq(pat_raw, "*") or str_eq(pat_raw, "/*")
+    return [1, ["*"], [clean_p]]
+  end
+  set clean_pat to router_clean_path(pat_raw)
+  set pat_segs to _router_segments(clean_pat)
+  set path_segs to _router_segments(clean_p)
+  set np to length(pat_segs)
+  set ns to length(path_segs)
+  set p_keys to mklist(0)
+  set p_vals to mklist(0)
+  set i to 0
+  while i < np
+    set p_seg to concat(pat_segs[i], "")
+    if str_eq(p_seg, "*")
+      set rest to ""
+      set r to i
+      while r < ns
+        if length(rest) > 0
+          set rest to rest + "/" + concat(path_segs[r], "")
+        else
+          set rest to concat(path_segs[r], "")
+        end
+        set r to r + 1
+      end
+      set p_keys to list_append(p_keys, "*")
+      set p_vals to list_append(p_vals, rest)
+      return [1, p_keys, p_vals]
+    end
+    if i >= ns
+      return [0, mklist(0), mklist(0)]
+    end
+    set s_seg to concat(path_segs[i], "")
+    if length(p_seg) > 1 and ord(p_seg, 0) is 58
+      set param_name to substr(p_seg, 1, length(p_seg) - 1)
+      set p_keys to list_append(p_keys, param_name)
+      set p_vals to list_append(p_vals, s_seg)
+    else
+      if not str_eq(p_seg, s_seg)
+        return [0, mklist(0), mklist(0)]
+      end
+    end
+    set i to i + 1
+  end
+  if np is not ns
+    return [0, mklist(0), mklist(0)]
+  end
+  return [1, p_keys, p_vals]
+end
+
+to router_matched with match_res
+  return match_res[0]
+end
+
+to router_param with match_res key
+  if match_res[0] is 0
+    return concat("", "")
+  end
+  set ks to match_res[1]
+  set vs to match_res[2]
+  set n to length(ks)
+  set i to 0
+  while i < n
+    if str_eq(ks[i], key)
+      return concat(vs[i], "")
+    end
+    set i to i + 1
+  end
+  return concat("", "")
+end
+
+to _router_hex_val with ch_code
+  if ch_code >= 48 and ch_code <= 57
+    return ch_code - 48
+  end
+  if ch_code >= 65 and ch_code <= 70
+    return ch_code - 55
+  end
+  if ch_code >= 97 and ch_code <= 102
+    return ch_code - 87
+  end
+  return 0 - 1
+end
+
+to router_url_decode with raw_s
+  set s to replace(raw_s, "+", " ")
+  set n to length(s)
+  set out to ""
+  set i to 0
+  while i < n
+    set c to ord(s, i)
+    if c is 37 and i + 2 < n
+      set hi to _router_hex_val(ord(s, i + 1))
+      set lo to _router_hex_val(ord(s, i + 2))
+      if hi >= 0 and lo >= 0
+        set out to out + chr(hi * 16 + lo)
+        set i to i + 3
+      else
+        set out to out + chr(c)
+        set i to i + 1
+      end
+    else
+      set out to out + chr(c)
+      set i to i + 1
+    end
+  end
+  return concat(out, "")
+end
+
+to router_parse_query with query_str
+  set out to {}
+  set s to trim(query_str)
+  set q_pos to find(s, "?")
+  if q_pos >= 0
+    set s to substr(s, q_pos + 1, length(s) - q_pos - 1)
+  end
+  set h_pos to find(s, "#")
+  if h_pos >= 0
+    set s to substr(s, 0, h_pos)
+  end
+  if length(s) is 0
+    return out
+  end
+  set pairs to split(s, "&")
+  set n to length(pairs)
+  set i to 0
+  while i < n
+    set pair to concat(pairs[i], "")
+    if length(pair) > 0
+      set eq_pos to find(pair, "=")
+      if eq_pos >= 0
+        set k to router_url_decode(substr(pair, 0, eq_pos))
+        set v to router_url_decode(substr(pair, eq_pos + 1, length(pair) - eq_pos - 1))
+        if length(k) > 0
+          set out[k] to v
+        end
+      else
+        set k_only to router_url_decode(pair)
+        if length(k_only) > 0
+          set out[k_only] to ""
+        end
+      end
+    end
+    set i to i + 1
+  end
+  return out
+end
+
+to router_query_get with q_tome key fallback
+  set ks to keys(q_tome)
+  set vs to values(q_tome)
+  set n to length(ks)
+  set i to 0
+  while i < n
+    if str_eq(ks[i], key)
+      return concat(vs[i], "")
+    end
+    set i to i + 1
+  end
+  return concat(fallback, "")
+end
+
+# ── Lazy Route Table Builder & SPA Client Runtime Emitter ────────────────────
+
+to router_define_lazy with path chunk_url fallback_html
+  set clean_fb to replace(replace(fallback_html, chr(1), ""), chr(2), "")
+  return [concat(path, ""), concat(chunk_url, ""), concat(clean_fb, "")]
+end
+
+to _router_js_esc with s
+  set out to replace(concat(s, ""), "\\", "\\\\")
+  set out to replace(out, "\"", "\\\"")
+  set out to replace(out, "\n", "\\n")
+  set out to replace(out, chr(13), "")
+  return concat(out, "")
+end
+
+to router_client_js with routes_spec
+  set n to length(routes_spec)
+  set arr_json to "["
+  set i to 0
+  while i < n
+    set item to routes_spec[i]
+    set p_str to _router_js_esc(concat(item[0], ""))
+    set c_str to _router_js_esc(concat(item[1], ""))
+    set f_str to _router_js_esc(concat(item[2], ""))
+    if i > 0
+      set arr_json to arr_json + ","
+    end
+    set arr_json to arr_json + "{\"path\":\"" + p_str + "\",\"chunk\":\"" + c_str + "\",\"fallback\":\"" + f_str + "\"}"
+    set i to i + 1
+  end
+  set arr_json to arr_json + "]"
+  set j1 to "(function(g){const ROUTES=" + arr_json + ",cache=new Map(),subs=new Set();function modeFor(p){return p==='file:'?'hash':'browser';}const mode=(g.location&&modeFor(g.location.protocol))||'browser';function matchPath(pat,path){const clean=(path.split('?')[0].split('#')[0]||'/').replace(/\\/+$/,'')||'/';if(pat==='*'||pat==='/*')return{ok:true,params:{'*':clean}};const ps=pat==='/'?[]:pat.replace(/^\\/|\\/+$/g,'').split('/'),ss=clean==='/'?[]:clean.replace(/^\\/|\\/+$/g,'').split('/'),params={};for(let i=0;i<ps.length;i++){if(ps[i]==='*'){params['*']=ss.slice(i).join('/');return{ok:true,params};}if(i>=ss.length)return{ok:false,params:{}};if(ps[i].startsWith(':'))params[ps[i].slice(1)]=decodeURIComponent(ss[i]);else if(ps[i]!==ss[i])return{ok:false,params:{}};}return ps.length===ss.length?{ok:true,params}:{ok:false,params:{}};}"
+  set j2 to "function curUrl(){if(!g.location)return'/';if(mode==='hash')return(g.location.hash?g.location.hash.slice(1):'/')||'/';return(g.location.pathname||'/')+(g.location.search||'');}async function resolve(to){const u=to||curUrl();let hit=null,params={};for(const r of ROUTES){const m=matchPath(r.path,u);if(m.ok){hit=r;params=m.params;break;}}const out=g.document&&g.document.querySelector('[data-sdev-outlet]');if(out&&hit&&!cache.has(hit.chunk))out.innerHTML=hit.fallback;let mod=null;if(hit&&hit.chunk){if(cache.has(hit.chunk))mod=cache.get(hit.chunk);else if(typeof g.__sdevImportChunk==='function'){mod=await g.__sdevImportChunk(hit.chunk);cache.set(hit.chunk,mod);}}const st={mode,url:u,route:hit,params,module:mod};subs.forEach(fn=>fn(st));return st;}"
+  set j3 to "function navigate(to,rep){if(g.location){if(mode==='hash')g.location.hash='#'+to;else if(g.history)g.history[rep?'replaceState':'pushState']({},'',to);}return resolve(to);}if(g.addEventListener){g.addEventListener(mode==='hash'?'hashchange':'popstate',()=>resolve());if(g.document)g.document.addEventListener('click',e=>{const a=e.target&&e.target.closest?e.target.closest('a[data-sdev-link]'):null;if(!a||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey||a.target==='_blank')return;const h=a.getAttribute('href');if(h&&h.startsWith('/')){e.preventDefault();navigate(h,false);}});}const api={mode,modeFor,routes:ROUTES,matchPath,navigate,resolve,subscribe:fn=>{subs.add(fn);return()=>subs.delete(fn);}};g.$sdevRouter=api;return api;})(typeof globalThis!=='undefined'?globalThis:window);"
+  set res to j1 + j2 + j3
+  return concat(res, "")
+end

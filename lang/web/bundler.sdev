@@ -1,0 +1,359 @@
+# =============================================================================
+# SDEV Self-Hosted Web Bundler, Lazy Chunk Splitter, CSS Tree-Shaker & HMR
+# (lang/web/bundler.sdev) — Gap 7 of the Pure-SDEV Web Self-Hosting Plan.
+# Authored in 100% pure SDEV v2 — compiles and runs on the Seed VM & native x64.
+# =============================================================================
+
+use "lang/stdlib/v2/text.sdev"
+use "lang/stdlib/v2/list.sdev"
+
+# --- Deterministic FNV-1a 24-bit positive content hash (8-hex-char digest) ---
+
+to bundler_hex_digit with n
+  if n < 10
+    return chr(48 + n)
+  end
+  return chr(87 + n)
+end
+
+to bundler_to_hex6 with val
+  set v to val
+  if v < 0
+    set v to 0 - v
+  end
+  set out to ""
+  set i to 0
+  while i < 6
+    set nib to v % 16
+    set out to bundler_hex_digit(nib) + out
+    set v to v / 16
+    set i to i + 1
+  end
+  return concat(out, "")
+end
+
+to bundler_hash_hex with content
+  set h to 216613
+  set n to length(content)
+  set i to 0
+  while i < n
+    set c to ord(content, i)
+    set h to ((h * 1677) + c + (i * 31)) % 16777216
+    set i to i + 1
+  end
+  return bundler_to_hex6(h)
+end
+
+# --- Helper: check if a list of strings already contains `item` --------------
+
+to bundler_pop_last with xs
+  set n to length(xs)
+  if n <= 1
+    return []
+  end
+  set out to []
+  set i to 0
+  while i < n - 1
+    set out to list_append(out, xs[i])
+    set i to i + 1
+  end
+  return out
+end
+
+to bundler_list_has_str with xs item
+  set n to length(xs)
+  set i to 0
+  while i < n
+    if str_eq(xs[i], item) is 1
+      return 1
+    end
+    set i to i + 1
+  end
+  return 0
+end
+
+# --- Extract quoted string literal starting at or after `start_idx` ----------
+
+to bundler_extract_quoted with line start_idx
+  set n to length(line)
+  set i to start_idx
+  set q to 0 - 1
+  while i < n
+    set c to ord(line, i)
+    if c is 34 or c is 39
+      set q to c
+      set i to i + 1
+      set out to ""
+      while i < n
+        set c2 to ord(line, i)
+        if c2 is q
+          return concat(out, "")
+        end
+        set out to out + chr(c2)
+        set i to i + 1
+      end
+      return concat(out, "")
+    end
+    set i to i + 1
+  end
+  return ""
+end
+
+# --- Scan a single module's source for eager `use`, `lazy_import`, `extern js`
+# Returns [eager_list, lazy_list, extern_list]
+
+to bundler_scan_imports with source
+  set eager to []
+  set lazy to []
+  set externs to []
+  set ls to split(source, "\n")
+  set n to length(ls)
+  set i to 0
+  while i < n
+    set t to trim(ls[i])
+    if length(t) > 0 and text_starts_with(t, "#") is 0 and text_starts_with(t, "//") is 0
+      if text_starts_with(t, "extern js ") is 1
+        set pkg to bundler_extract_quoted(t, 10)
+        if length(pkg) > 0 and bundler_list_has_str(externs, pkg) is 0
+          set externs to list_append(externs, pkg)
+        end
+      else
+        if text_starts_with(t, "use ") is 1
+          set mod_p to bundler_extract_quoted(t, 4)
+          if length(mod_p) > 0 and bundler_list_has_str(eager, mod_p) is 0
+            set eager to list_append(eager, mod_p)
+          end
+        end
+      end
+
+      # Scan inline `lazy_import("...")` anywhere on a code line
+      set li_pos to find(t, "lazy_import(")
+      if li_pos >= 0
+        set chunk_p to bundler_extract_quoted(t, li_pos + 12)
+        if length(chunk_p) > 0 and bundler_list_has_str(lazy, chunk_p) is 0
+          set lazy to list_append(lazy, chunk_p)
+        end
+      end
+    end
+    set i to i + 1
+  end
+  return [eager, lazy, externs]
+end
+
+# --- Lookup virtual/in-memory module table `[paths_list, sources_list]` ------
+
+to bundler_lookup_source with paths sources target
+  set n to length(paths)
+  set i to 0
+  while i < n
+    if str_eq(paths[i], target) is 1
+      return concat(sources[i], "")
+    end
+    set i to i + 1
+  end
+  return ""
+end
+
+# --- Build Dependency Graph & Separate Initial Entry Bundle vs Lazy Chunks ---
+# Takes `entry_path`, `mod_paths`, `mod_sources`.
+# Returns `[ok_flag, initial_order, lazy_entrypoints, extern_pkgs, error_msg]`.
+
+to bundler_resolve_graph with entry_path mod_paths mod_sources
+  set visited to []
+  set visiting to []
+  set order to []
+  set lazy_all to []
+  set extern_all to []
+  set err_box to mklist(1)
+  set err_box[0] to ""
+
+  # Iterative DFS worklist using explicit stack `[path, phase]` (phase 0=enter, 1=exit)
+  set stack_paths to [entry_path]
+  set stack_phase to [0]
+
+  while length(stack_paths) > 0
+    set top_idx to length(stack_paths) - 1
+    set cur to stack_paths[top_idx]
+    set ph to stack_phase[top_idx]
+    set stack_paths to bundler_pop_last(stack_paths)
+    set stack_phase to bundler_pop_last(stack_phase)
+
+    if ph is 1
+      # Remove from `visiting` and append to post-order topological `order`
+      set next_vis to []
+      set vi to 0
+      while vi < length(visiting)
+        if str_eq(visiting[vi], cur) is 0
+          set next_vis to list_append(next_vis, visiting[vi])
+        end
+        set vi to vi + 1
+      end
+      set visiting to next_vis
+      if bundler_list_has_str(order, cur) is 0
+        set order to list_append(order, cur)
+      end
+    else
+      if bundler_list_has_str(visited, cur) is 0
+        if bundler_list_has_str(visiting, cur) is 1
+          set err_box[0] to "Circular module dependency involving " + cur
+          return [0, [], [], [], err_box[0]]
+        end
+        set src to bundler_lookup_source(mod_paths, mod_sources, cur)
+        if length(src) is 0
+          set err_box[0] to "Missing module: " + cur
+          return [0, [], [], [], err_box[0]]
+        end
+        set visiting to list_append(visiting, cur)
+        set visited to list_append(visited, cur)
+
+        # Push exit marker first so children run before `cur` finishes
+        set stack_paths to list_append(stack_paths, cur)
+        set stack_phase to list_append(stack_phase, 1)
+
+        set scanned to bundler_scan_imports(src)
+        set e_deps to scanned[0]
+        set l_deps to scanned[1]
+        set x_deps to scanned[2]
+
+        set li to 0
+        while li < length(l_deps)
+          if bundler_list_has_str(lazy_all, l_deps[li]) is 0
+            set lazy_all to list_append(lazy_all, l_deps[li])
+          end
+          set li to li + 1
+        end
+
+        set xi to 0
+        while xi < length(x_deps)
+          if bundler_list_has_str(extern_all, x_deps[xi]) is 0
+            set extern_all to list_append(extern_all, x_deps[xi])
+          end
+          set xi to xi + 1
+        end
+
+        # Push eager deps in reverse so first-listed dep is visited first
+        set ei to length(e_deps) - 1
+        while ei >= 0
+          set dep to e_deps[ei]
+          if bundler_list_has_str(visiting, dep) is 1
+            set err_box[0] to "Circular module dependency: " + cur + " -> " + dep
+            return [0, [], [], [], err_box[0]]
+          end
+          if bundler_list_has_str(visited, dep) is 0
+            set stack_paths to list_append(stack_paths, dep)
+            set stack_phase to list_append(stack_phase, 0)
+          end
+          set ei to ei - 1
+        end
+      end
+    end
+  end
+
+  return [1, order, lazy_all, extern_all, ""]
+end
+
+# --- CSS Utility Tree-Shaker -------------------------------------------------
+# Given combined HTML/JS/SDEV markup and a list of single-rule CSS strings,
+# keeps all non-class rules (`:root`, `.dark`, `@media`, `@keyframes`, tag rules)
+# and keeps `.class-name { ... }` rules ONLY when `class-name` appears in markup!
+
+to bundler_extract_css_class with rule_str
+  set t to trim(rule_str)
+  if text_starts_with(t, ".") is 0
+    return ""
+  end
+  if text_starts_with(t, ".dark") is 1 or text_starts_with(t, ".ink") is 1
+    return ""
+  end
+  set n to length(t)
+  set out to ""
+  set i to 1
+  while i < n
+    set c to ord(t, i)
+    if c is 32 or c is 123 or c is 58 or c is 62 or c is 44
+      return concat(out, "")
+    end
+    if c is not 92
+      set out to out + chr(c)
+    end
+    set i to i + 1
+  end
+  return concat(out, "")
+end
+
+to bundler_shake_css with used_markup css_rules
+  set kept to []
+  set n to length(css_rules)
+  set i to 0
+  while i < n
+    set rule to css_rules[i]
+    set cls to bundler_extract_css_class(rule)
+    if length(cls) is 0
+      set kept to list_append(kept, rule)
+    else
+      if contains(used_markup, cls) is 1
+        set kept to list_append(kept, rule)
+      end
+    end
+    set i to i + 1
+  end
+  return join(kept, "\n")
+end
+
+# --- Startup Budget Verifier (`test:web-loading` gate) -----------------------
+
+to bundler_check_budget with initial_paths mod_paths mod_sources max_bytes forbidden_substrings
+  set total to 0
+  set i to 0
+  while i < length(initial_paths)
+    set p to initial_paths[i]
+    set fi to 0
+    while fi < length(forbidden_substrings)
+      if contains(p, forbidden_substrings[fi]) is 1
+        return [0, total, "Forbidden heavy module in startup bundle: " + p]
+      end
+      set fi to fi + 1
+    end
+    set s to bundler_lookup_source(mod_paths, mod_sources, p)
+    set total to total + length(s)
+    set i to i + 1
+  end
+  if total > max_bytes
+    return [0, total, "Initial bundle exceeds budget (" + str(total) + " > " + str(max_bytes) + " bytes)"]
+  end
+  return [1, total, "OK"]
+end
+
+# --- Emit Irreducible HTML Shell + Import Map + HMR Client (`sdev web dev`) --
+
+to bundler_emit_importmap with pkg_names pkg_urls
+  set entries to []
+  set n to length(pkg_names)
+  set i to 0
+  while i < n
+    set entries to list_append(entries, "    \"" + pkg_names[i] + "\": \"" + pkg_urls[i] + "\"")
+    set i to i + 1
+  end
+  return "<script type=\"importmap\">\n{\n  \"imports\": {\n" + join(entries, ",\n") + "\n  }\n}\n</script>"
+end
+
+to bundler_hmr_client_js with ws_port
+  set p1 to "(function(){\n  const ws = new WebSocket('ws://localhost:" + str(ws_port) + "/__sdev_hmr');\n"
+  set p2 to "  ws.addEventListener('message', (ev) => {\n    const msg = JSON.parse(ev.data);\n"
+  set p3 to "    if (msg.type === 'css-update') { const el = document.getElementById('sdev-styles'); if (el) el.href = msg.href + '?t=' + Date.now(); }\n"
+  set p4 to "    else if (msg.type === 'reload') { window.location.reload(); }\n  });\n})();"
+  return p1 + p2 + p3 + p4
+end
+
+to bundler_emit_app_shell with title css_file entry_js_file importmap_html include_hmr hmr_port
+  set h1 to "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\" />\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />\n"
+  set h2 to "  <title>" + title + "</title>\n  <link id=\"sdev-styles\" rel=\"stylesheet\" href=\"/" + css_file + "\" />\n"
+  if length(importmap_html) > 0
+    set h2 to h2 + "  " + importmap_html + "\n"
+  end
+  set h3 to "</head>\n<body>\n  <div id=\"app\"></div>\n  <script type=\"module\" src=\"/" + entry_js_file + "\"></script>\n"
+  if include_hmr is 1
+    set h3 to h3 + "  <script>" + bundler_hmr_client_js(hmr_port) + "</script>\n"
+  end
+  return h1 + h2 + h3 + "</body>\n</html>"
+end

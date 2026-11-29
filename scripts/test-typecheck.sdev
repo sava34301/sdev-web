@@ -1,0 +1,204 @@
+# =============================================================================
+# SDEV Static Type Checker, Inference & Type Erasure Test Suite (Gap 1)
+# Authored in 100% pure SDEV v2 — executed on the Seed VM:
+#
+#   node bin/sdevhost.mjs scripts/test-typecheck.sdev
+# =============================================================================
+
+use "lang/stdlib/testkit.sdev"
+use "lang/compiler/typecheck.sdev"
+
+to has_diag_code with diags want_code
+  set n to length(diags)
+  set i to 0
+  while i < n
+    set d to diags[i]
+    if str_same(d[1], want_code)
+      return 1
+    end
+    set i to i + 1
+  end
+  return 0
+end
+
+to has_diag_at with diags want_code want_line
+  set n to length(diags)
+  set i to 0
+  while i < n
+    set d to diags[i]
+    if str_same(d[1], want_code) and d[0] is want_line
+      return 1
+    end
+    set i to i + 1
+  end
+  return 0
+end
+
+to count_newlines with s
+  set cnt to 0
+  set n to length(s)
+  set i to 0
+  while i < n
+    if ord(s, i) is 10
+      set cnt to cnt + 1
+    end
+    set i to i + 1
+  end
+  return cnt
+end
+
+say "=== Testing Pure-SDEV Static Type Checker & Eraser (typecheck.sdev) ==="
+
+# 1. Unannotated Prism v2 code remains 100% valid & infers accurate types
+set r1 to tc_check("set n to 42\nset title to \"Prism\"\nset items to [1, 2, 3]\nto dbl with x\n  return x * 2\nend\nset out to dbl(n)\nsay title")
+set _ to check("1. unannotated Prism v2 passes cleanly & infers types", r1[0] is 1 and str_same(tc_env_get(r1[2], "n"), "int") and str_same(tc_env_get(r1[2], "title"), "text") and str_same(tc_env_get(r1[2], "items"), "list<int>"))
+
+# 2. Unannotated Classic v1 code remains 100% valid
+set r2 to tc_check("conjure sq(x) ::\n  yield x * x\n;;\nforge v be sq(9)\nspeak(v)")
+set _ to check("2. unannotated Classic v1 passes cleanly with 0 diagnostics", r2[0] is 1 and length(r2[1]) is 0)
+
+# 3. Valid explicit variable annotations (`int`, `float`, `text`, `bool`, `int -> float` widening)
+set r3 to tc_check("set a: int to 10\nset b: float to 3.5\nset c: float to a\nset d: text to \"ok\"\nset e: bool to true")
+set _ to check("3. explicit primitive annotations & int->float widening pass", r3[0] is 1)
+
+# 4. TC001: Variable initialization & reassignment type mismatch
+set r4a to tc_check("set count: int to \"forty-two\"")
+set r4b to tc_check("set count: int to 10\nset count to \"oops\"")
+set _ to check("4. TC001 caught on wrong annotated variable init & reassignment", r4a[0] is 0 and has_diag_at(r4a[1], "TC001", 1) is 1 and r4b[0] is 0 and has_diag_at(r4b[1], "TC001", 2) is 1)
+
+# 5. Strict mode (`tc_check_strict`) vs Gradual mode (`tc_check`) on inferred variables
+set dyn_rebind to "set x to 100\nset x to \"now-text\""
+set r5_grad to tc_check(dyn_rebind)
+set r5_strict to tc_check_strict(dyn_rebind)
+set _ to check("5. tc_check_strict flags implicit retyping (TC001) while tc_check allows gradual rebind", r5_grad[0] is 1 and r5_strict[0] is 0 and has_diag_at(r5_strict[1], "TC001", 2) is 1)
+
+# 6. TC002: Arithmetic, unary, relational & non-iterable loop type errors
+set r6a to tc_check("set bad to \"hello\" - 5")
+set r6b to tc_check("set bad2 to true + 1")
+set r6c to tc_check("set bad3 to \"abc\" < 10")
+set r6d to tc_check("for each item in 42\n  say item\nend")
+set _ to check("6. TC002 caught on invalid '-', 'bool + int', 'text < int', and non-iterable for-each", has_diag_code(r6a[1], "TC002") is 1 and has_diag_code(r6b[1], "TC002") is 1 and has_diag_code(r6c[1], "TC002") is 1 and has_diag_code(r6d[1], "TC002") is 1)
+
+# 7. Typed functions (`with a: int b: int -> int`) & optional parameters (`tag?: text`)
+set fn_ok_src to "to fmt_score with name: text score: int tag?: text -> text\n  if tag is not nothing\n    return name + \":\" + str(score) + tag\n  end\n  return name + \":\" + str(score)\nend\nset s1: text to fmt_score(\"Ada\", 99)\nset s2: text to fmt_score(\"Ada\", 99, \"!\")"
+set r7 to tc_check(fn_ok_src)
+set _ to check("7. typed function with optional parameter & -> text return passes", r7[0] is 1)
+
+# 8. TC003: Function call arity mismatch (user fn & builtin)
+set r8a to tc_check("to add2 with a: int b: int -> int\n  return a + b\nend\nset v to add2(1)")
+set r8b to tc_check("set n to substr(\"hello\", 1)")
+set _ to check("8. TC003 caught on wrong argument count for user fn & builtin", has_diag_at(r8a[1], "TC003", 4) is 1 and has_diag_at(r8b[1], "TC003", 1) is 1)
+
+# 9. TC004: Function call argument type mismatch & calling non-function value
+set r9a to tc_check("to repeat_txt with s: text times: int -> text\n  return s\nend\nset v to repeat_txt(123, \"bad\")")
+set r9b to tc_check("set n: int to 7\nset z to n(1)")
+set _ to check("9. TC004 caught on wrong argument types & invoking int as function", has_diag_at(r9a[1], "TC004", 4) is 1 and has_diag_at(r9b[1], "TC004", 2) is 1)
+
+# 10. TC005: Return type mismatch & missing return path on non-void function
+set r10a to tc_check("to compute with x: int -> int\n  return \"not-an-int\"\nend")
+set r10b to tc_check("to maybe_ret with x: int -> int\n  if x > 0\n    return x\n  end\nend")
+set _ to check("10. TC005 caught on wrong return value & missing return path", has_diag_at(r10a[1], "TC005", 2) is 1 and has_diag_at(r10b[1], "TC005", 1) is 1)
+
+# 11. Generics: `list<int>`, heterogeneous `list<int | text>`, element mutation checking
+set r11_ok to tc_check("set xs: list<int> to [10, 20, 30]\nset first_n: int to xs[0]\nset xs[1] to 99\nset mix: list<int | text> to [1, \"two\"]")
+set r11_bad to tc_check("set xs: list<int> to [10, 20]\nset xs[0] to \"wrong\"")
+set _ to check("11. generic list<T> reads/writes pass & wrong element write emits TC001", r11_ok[0] is 1 and has_diag_at(r11_bad[1], "TC001", 2) is 1)
+
+# 12. Generics: `tome<int>`, `option<T>` (`Some`/`None`/`unwrap_or`), `result<T, E>` (`Ok`/`Err`/`result_unwrap_or`)
+set r12_ok to tc_check("set scores: tome<int> to {alice: 10, bob: 20}\nset maybe_s: option<text> to Some(\"hi\")\nset empty_s: option<text> to None()\nset val_s: text to unwrap_or(maybe_s, \"fallback\")\nset res_ok: result<int, text> to Ok(200)\nset res_err: result<int, text> to Err(\"timeout\")\nset code_n: int to result_unwrap_or(res_ok, 500)")
+set r12_bad to tc_check("set scores: tome<int> to {alice: 10, bob: \"oops\"}")
+set _ to check("12. generic tome<V>, option<T> & result<T, E> pass; wrong tome value emits TC006", r12_ok[0] is 1 and has_diag_code(r12_bad[1], "TC006") is 1)
+
+# 13. Union types (`int | text`) & subtyping
+set r13_ok to tc_check("set id: int | text to 101\nset id to \"usr_101\"\nto show_id with v: int | text -> text\n  return str(v)\nend\nset out: text to show_id(42)")
+set r13_bad to tc_check("set id: int | text to true")
+set _ to check("13. union types accept member types & reject bool (TC001)", r13_ok[0] is 1 and has_diag_code(r13_bad[1], "TC001") is 1)
+
+# 14. First-class function types (`fn(int) -> int`), `ref`, `call` & pipe `|>`
+set r14_ok to tc_check("to inc with x: int -> int\n  return x + 1\nend\nset fn_v: fn(int) -> int to ref inc\nset a: int to call fn_v(41)\nset b: int to 10 |> inc")
+set r14_bad to tc_check("to inc with x: int -> int\n  return x + 1\nend\nset fn_v: fn(int) -> int to ref inc\nset bad to call fn_v(\"nope\")")
+set _ to check("14. fn(int) -> int, ref, call & pipe |> type-check cleanly & catch TC004", r14_ok[0] is 1 and has_diag_at(r14_bad[1], "TC004", 5) is 1)
+
+# 15. `shape` structural interfaces: required & optional fields, property access & mutation
+set sh_base to "shape User\n  id: int\n  name: text\n  bio?: text\nend\n"
+set r15_ok to tc_check(sh_base + "set u1: User to {id: 1, name: \"Ada\"}\nset u2: User to {id: 2, name: \"Grace\", bio: \"Compiler pioneer\"}\nset nm: text to u1.name\nset u1.name to \"Ada Lovelace\"")
+set r15_miss to tc_check(sh_base + "set u_bad: User to {id: 1}")
+set r15_wrong to tc_check(sh_base + "set u_bad2: User to {id: \"one\", name: \"Ada\"}")
+set r15_unknown_fld to tc_check(sh_base + "set u1: User to {id: 1, name: \"Ada\"}\nset z to u1.nonexistent")
+set _ to check("15. shape structural interface validates required/optional fields", r15_ok[0] is 1)
+set _ to check("16. TC006 caught on missing shape field, wrong field type & unknown property access", has_diag_code(r15_miss[1], "TC006") is 1 and has_diag_code(r15_wrong[1], "TC006") is 1 and has_diag_code(r15_unknown_fld[1], "TC006") is 1)
+
+# 17-18. `component` prop contracts (named props, tome props, positional props, missing/wrong prop TC006)
+set comp_base to "component DocCard with title: text views: int badge?: text\n  return \"<div>\" + title + \"</div>\"\nend\n"
+set r17_ok to tc_check(comp_base + "set h1: text to DocCard(title: \"Guide\", views: 120)\nset h2: text to DocCard({title: \"Spec\", views: 45, badge: \"New\"})\nset h3: text to DocCard(\"Intro\", 10)")
+set r18_miss to tc_check(comp_base + "set h_bad to DocCard(title: \"OnlyTitle\")")
+set r18_wrong to tc_check(comp_base + "set h_bad2 to DocCard(title: \"Guide\", views: \"many\")")
+set _ to check("17. component prop checking passes for named, tome-literal & positional calls", r17_ok[0] is 1)
+set _ to check("18. TC006 caught on missing required component prop & wrong prop type", has_diag_code(r18_miss[1], "TC006") is 1 and has_diag_code(r18_wrong[1], "TC006") is 1)
+
+# 19. TC007: Invalid collection indexing & non-collection indexing
+set r19a to tc_check("set xs: list<int> to [1, 2, 3]\nset v to xs[\"zero\"]")
+set r19b to tc_check("set mp: tome<int> to {a: 1}\nset v to mp[0]")
+set r19c to tc_check("set num_v: int to 50\nset v to num_v[0]")
+set _ to check("19. TC007 caught on list[text], tome[int], and int[0] indexing", has_diag_code(r19a[1], "TC007") is 1 and has_diag_code(r19b[1], "TC007") is 1 and has_diag_code(r19c[1], "TC007") is 1)
+
+# 20. TC008: Unknown type name in annotation
+set r20 to tc_check("set phantom: ImaginaryWidget to 123")
+set _ to check("20. TC008 caught on unknown type annotation", r20[0] is 0 and has_diag_at(r20[1], "TC008", 1) is 1)
+
+# 21-24. Control-Flow Type Narrowing!
+# 21. `if x is not nothing` narrows `text | nothing` and `option<text>` to `text`
+set nar1_src to "to greet_opt with who: text | nothing -> int\n  if who is not nothing\n    return length(upper(who))\n  end\n  return 0\nend"
+set r21 to tc_check(nar1_src)
+set _ to check("21. narrowing: `if who is not nothing` narrows `text | nothing` to `text`", r21[0] is 1)
+
+# 22. Early-return guard narrowing: `if x is nothing return ... end` narrows `x` in rest of function!
+set nar2_src to "to must_trim with raw_s: text | nothing -> text\n  if raw_s is nothing\n    return \"\"\n  end\n  return trim(raw_s)\nend"
+set r22 to tc_check(nar2_src)
+set _ to check("22. narrowing: early-return `if raw_s is nothing` narrows `raw_s` to `text` afterwards", r22[0] is 1)
+
+# 23. `typeof(x) is "text"` narrows `int | text` to `text` in `then` and `int` in `else`!
+set nar3_src to "to measure_any with v: int | text -> int\n  if typeof(v) is \"text\"\n    return length(upper(v))\n  else\n    return v + 10\n  end\nend"
+set r23 to tc_check(nar3_src)
+set _ to check("23. narrowing: `if typeof(v) is \"text\"` narrows then->text and else->int", r23[0] is 1)
+
+# 24. Short-circuit `and` narrowing: `if s is not nothing and length(upper(s)) > 0`
+set nar4_src to "to non_empty with s: text | nothing -> bool\n  if s is not nothing and length(upper(s)) > 0\n    return true\n  end\n  return false\nend"
+set r24 to tc_check(nar4_src)
+set _ to check("24. narrowing: compound `s is not nothing and upper(s)` narrows RHS of `and`", r24[0] is 1)
+
+# 25. Diagnostic formatter (`tc_format_diagnostics`) includes code, line number & message
+set fmt_txt to tc_format_diagnostics(r20[1])
+set _ to check("25. tc_format_diagnostics formats `[TC008] line 1:` human-readable report", contains(fmt_txt, "[TC008] line 1:") and contains(fmt_txt, "ImaginaryWidget"))
+
+# 26-28. Line-Preserving Type Erasure (`tc_strip_types`) + Self-Hosted Execution!
+set typed_prog to "shape Point\n  x: int\n  y: int\nend\n\ncomponent Pill with label: text -> text\n  return \"[\" + label + \"]\"\nend\n\nto manhattan with p: Point scale?: int -> int\n  set factor: int to 1\n  if scale is not nothing\n    set factor to scale\n  end\n  return (p[\"x\"] + p[\"y\"]) * factor\nend\n\nset pt: Point to {x: 7, y: 8}\nsay Pill(\"ok\")\nsay manhattan(pt, 3)\n"
+set r26_chk to tc_check(typed_prog)
+set erased_prog to tc_strip_types(typed_prog)
+set _ to check("26. complex typed program (shape + component + optional typed params) passes tc_check", r26_chk[0] is 1)
+set _ to check("27. tc_strip_types preserves exact line count & strips shape/type annotations", count_newlines(typed_prog) is count_newlines(erased_prog) and (contains(erased_prog, "shape Point") is 0) and (contains(erased_prog, ": Point") is 0) and (contains(erased_prog, "-> int") is 0) and contains(erased_prog, "to Pill with label"))
+
+set _ to write_file(".tmp_tc_erased.sdev", erased_prog)
+set erased_run to shell("node bin/sdevhost.mjs .tmp_tc_erased.sdev")
+set _ to write_file("sdev:rm:.tmp_tc_erased.sdev", "")
+set _ to check("28. erased output compiles & runs on Seed VM producing `[ok]` and `45`", find(erased_run, "0\n[ok]\n45") is 0)
+
+# 29-32. Standalone CLI (`lang/compiler/typecheck_cli.sdev`) end-to-end verification
+set cli_blob to read_file("sdev:compile:self:lang/compiler/typecheck_cli.sdev")
+set _ to check("29. self-hosted compiler compiles lang/compiler/typecheck_cli.sdev cleanly", length(cli_blob) > 1000 and (find(cli_blob, "error") is not 0))
+
+set _ to write_file(".tmp_tc_valid.sdev", typed_prog)
+set cli_ok to shell("node bin/sdevhost.mjs lang/compiler/typecheck_cli.sdev .tmp_tc_valid.sdev")
+set cli_strip to shell("node bin/sdevhost.mjs lang/compiler/typecheck_cli.sdev --emit-erased -o .tmp_tc_out.sdev .tmp_tc_valid.sdev")
+set cli_out_run to shell("node bin/sdevhost.mjs .tmp_tc_out.sdev")
+set _ to write_file("sdev:rm:.tmp_tc_valid.sdev", "")
+set _ to write_file("sdev:rm:.tmp_tc_out.sdev", "")
+set _ to check("30. CLI `typecheck_cli.sdev <valid.sdev>` exits 0 with 0 type errors", find(cli_ok, "0\nok ") is 0)
+set _ to check("31. CLI `--emit-erased -o` writes runnable canonical SDEV v2", find(cli_strip, "0\nwrote ") is 0 and find(cli_out_run, "0\n[ok]\n45") is 0)
+
+set _ to write_file(".tmp_tc_invalid.sdev", "set count: int to \"wrong\"\n")
+set cli_err to shell("node bin/sdevhost.mjs lang/compiler/typecheck_cli.sdev .tmp_tc_invalid.sdev")
+set _ to write_file("sdev:rm:.tmp_tc_invalid.sdev", "")
+set _ to check("32. CLI `typecheck_cli.sdev <invalid.sdev>` exits 1 with [TC001]", find(cli_err, "1\n") is 0 and contains(cli_err, "[TC001]"))
+
+set _ to tk_report("pure-SDEV static type checker & eraser")

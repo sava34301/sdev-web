@@ -1,0 +1,234 @@
+# =============================================================================
+# SDEV Browser Stdlib Test Suite (Gaps 3, 4, 5 & 6) — authored in 100% SDEV v2
+#
+#   node bin/sdevhost.mjs scripts/test-web-reactive.sdev
+#
+# Verifies:
+#   1. lang/web/reactive.sdev — Signals, computed sums, glitch-free batching,
+#      components, context, keyed lists, delegated events & Node runtime test
+#   2. lang/web/router.sdev   — Protocol mode (file: vs https:), :param routes,
+#      wildcard catch-all, query parser & Node SPA router verification
+#   3. lang/web/browser.sdev  — Web-API bindings, WASM UI syscall encoder &
+#      Node mock-DOM execution of wasm_ui_host_driver_js()
+#   4. lang/web/i18n.sdev     — Paper & Ink Light/Dark CSS, theme toggle &
+#      en/bg/es/fr/de translations with automatic "en" fallback
+# =============================================================================
+
+use "lang/stdlib/testkit.sdev"
+use "lang/web/reactive.sdev"
+use "lang/web/router.sdev"
+use "lang/web/browser.sdev"
+use "lang/web/i18n.sdev"
+
+# ── 1. Pure-SDEV Reactive Signals, Computed & Batching (Gap 3) ───────────────
+
+set store to rx_store_create()
+set sig_a to rx_signal(store, 10)
+set sig_b to rx_signal(store, 25)
+set sig_sum to rx_computed_sum(store, [sig_a, sig_b])
+
+set _ to check("Reactive: initial signal values read cleanly", rx_get(store, sig_a) is 10 and rx_get(store, sig_b) is 25)
+set _ to check("Reactive: initial computed sum equals 35", rx_get(store, sig_sum) is 35)
+
+set sub_sum to rx_subscriber_new()
+set _ to rx_subscribe(store, sig_sum, sub_sum)
+
+set fn_tracker to mklist(2)
+set fn_tracker[0] to 0
+set fn_tracker[1] to 0
+set on_a_change to make with v capture fn_tracker
+  set fn_tracker[0] to fn_tracker[0] + 1
+  set fn_tracker[1] to v
+end
+set _ to rx_subscribe_fn(store, sig_a, on_a_change)
+
+set _ to rx_set(store, sig_a, 15)
+set _ to check("Reactive: rx_set recomputes sum to 40", rx_get(store, sig_sum) is 40)
+set _ to check("Reactive: rx_set notifies box & closure subscribers", rx_sub_count(sub_sum) is 1 and rx_sub_last(sub_sum) is 40 and fn_tracker[0] is 1 and fn_tracker[1] is 15)
+
+# Setting identical value skips notification
+set _ to rx_set(store, sig_a, 15)
+set _ to check("Reactive: setting unchanged signal value skips notification", rx_sub_count(sub_sum) is 1 and fn_tracker[0] is 1)
+
+# Glitch-free batching: updating both sig_a and sig_b fires sum subscriber ONCE
+set _ to rx_batch_begin(store)
+set _ to rx_set(store, sig_a, 100)
+set _ to rx_set(store, sig_b, 200)
+set mid_count to rx_sub_count(sub_sum)
+set _ to rx_batch_end(store)
+set _ to check("Reactive: rx_batch_begin defers notifications mid-batch", mid_count is 1)
+set _ to check("Reactive: rx_batch_end flushes computed sum once with 300", rx_sub_count(sub_sum) is 2 and rx_sub_last(sub_sum) is 300 and rx_get(store, sig_sum) is 300)
+
+set sig_label to rx_signal_str(store, "draft")
+set _ to rx_set_str(store, sig_label, "published")
+set _ to check("Reactive: string signals read/write cleanly", str_same(rx_get_str(store, sig_label), "published"))
+
+# Component, Context, Conditional & Keyed List Descriptors
+set ctx_html to rx_provide_context("ideTheme", "{\"mode\":\"ink\"}")
+set bind_html to rx_bind_context("ideTheme", "mode")
+set show_html to rx_show_when("isLoggedIn", "<span>Account</span>", "<span>Sign in</span>")
+set list_html to rx_for_each_keyed("files", "file", "path", "<div class=\"file-row\"></div>")
+set on_attr to rx_on("click", "runCode", "activeTab")
+set btn_del to rx_button("Run", "click", "runCode", "tab1", "btn-lime")
+set comp_html to rx_component("FileExplorer", ["files", "active"], list_html)
+
+set _ to check("Reactive: rx_component renders component boundary & props", contains(comp_html, "data-sdev-component=\"FileExplorer\"") and contains(comp_html, "data-sdev-props=\"files,active\""))
+set _ to check("Reactive: rx_provide_context & rx_bind_context emit descriptors", contains(ctx_html, "data-sdev-context=\"ideTheme\"") and contains(bind_html, "data-sdev-ctx-key=\"mode\""))
+set _ to check("Reactive: rx_show_when mounts conditional truthy/fallback branches", contains(show_html, "data-sdev-show=\"isLoggedIn\"") and contains(show_html, "data-sdev-branch=\"truthy\"") and contains(show_html, "data-sdev-branch=\"fallback\""))
+set _ to check("Reactive: rx_for_each_keyed emits keyed template descriptor", contains(list_html, "data-sdev-for=\"files\"") and contains(list_html, "data-sdev-key=\"path\"") and contains(list_html, "<template data-sdev-tpl>"))
+set _ to check("Reactive: rx_on & rx_button use data-sdev-on-* with zero window.* globals", contains(on_attr, "data-sdev-on-click=\"runCode\"") and contains(btn_del, "data-sdev-payload=\"tab1\"") and (contains(on_attr, "window.") is 0))
+
+# Node-verified execution of reactive_client_runtime_js()
+set rx_js to reactive_client_runtime_js()
+set rxh1 to "const assert = require('node:assert');\nconst docListeners = {};\nglobalThis.document = { addEventListener(ev, fn) { docListeners[ev] = fn; } };\n"
+set rxh2 to "\nconst rx = globalThis.$sdevRx;\nconst [a, setA] = rx.createSignal(2);\nconst [b, setB] = rx.createSignal(3);\nconst sum = rx.createComputed(() => a() + b());\nlet runs = 0, seen = 0;\nrx.createEffect(() => { runs++; seen = sum(); });\nassert.strictEqual(seen, 5);\nconst beforeBatchRuns = runs;\nrx.batch(() => { setA(10); setB(20); });\nassert.strictEqual(seen, 30);\nassert.strictEqual(runs, beforeBatchRuns + 1);\n"
+set rxh3 to "function mkEl(tag, text) { return { tag, text, attrs: {}, childNodes: [], parentNode: null, setAttribute(k, v) { this.attrs[k] = String(v); }, getAttribute(k) { return this.attrs[k] || null; }, insertBefore(n, ref) { if (n.parentNode) n.parentNode.removeChild(n); n.parentNode = this; const idx = ref ? this.childNodes.indexOf(ref) : -1; if (idx >= 0) this.childNodes.splice(idx, 0, n); else this.childNodes.push(n); }, removeChild(n) { const i = this.childNodes.indexOf(n); if (i >= 0) { this.childNodes.splice(i, 1); n.parentNode = null; } } }; }\n"
+set rxh4 to "const box = mkEl('div', '');\nrx.reconcileKeyed(box, [{id:'a',v:'A'},{id:'b',v:'B'},{id:'c',v:'C'}], x => x.id, x => mkEl('li', x.v), (el, x) => { el.text = x.v; });\nconst nodeB = box.childNodes[1];\nrx.reconcileKeyed(box, [{id:'c',v:'C2'},{id:'b',v:'B2'},{id:'d',v:'D'}], x => x.id, x => mkEl('li', x.v), (el, x) => { el.text = x.v; });\nassert.strictEqual(box.childNodes.length, 3);\nassert.strictEqual(box.childNodes[1], nodeB);\nassert.strictEqual(box.childNodes.map(n => n.text).join(','), 'C2,B2,D');\n"
+set rxh5 to "rx.provideContext('lang', 'bg');\nassert.strictEqual(rx.useContext('lang', 'en'), 'bg');\nlet delegated = '';\nrx.onAction('openFile', p => { delegated = p; });\nconst btn = mkEl('button', 'Open'); btn.setAttribute('data-sdev-on-click', 'openFile'); btn.setAttribute('data-sdev-payload', 'main.sdev');\nconst icon = mkEl('span', '*'); btn.insertBefore(icon, null);\ndocListeners.click({ target: icon });\nassert.strictEqual(delegated, 'main.sdev');\nconsole.log('RX_NODE_OK');\n"
+set rx_harness to rxh1 + rx_js + rxh2 + rxh3 + rxh4 + rxh5
+
+set _ to write_file(".tmp_snippet_web_rx.cjs", rx_harness)
+set rx_exec_out to shell("node .tmp_snippet_web_rx.cjs")
+set _ to write_file("sdev:rm:.tmp_snippet_web_rx.cjs", "")
+set _ to check("Reactive: Node-verified reactive_client_runtime_js() signals, batch, keyed diff & delegation", text_starts_with(rx_exec_out, "0\n") and contains(rx_exec_out, "RX_NODE_OK"))
+
+# ── 2. SPA History + File-Hash Router & Lazy Chunks (Gap 5) ──────────────────
+
+set _ to check("Router: file: protocol selects hash routing", str_same(router_mode_for_protocol("file:"), "hash"))
+set _ to check("Router: https: and http: protocols select browser routing", str_same(router_mode_for_protocol("https:"), "browser") and str_same(router_mode_for_protocol("http:"), "browser"))
+
+set m_root_ok to router_match("/", "/")
+set m_root_no to router_match("/", "/ide")
+set _ to check("Router: exact root route matches / and rejects /ide", router_matched(m_root_ok) is 1 and router_matched(m_root_no) is 0)
+
+set m_docs to router_match("/docs/:section", "/docs/oce?track=learn#intro")
+set _ to check("Router: :param route matches /docs/oce -> section=oce", router_matched(m_docs) is 1 and str_same(router_param(m_docs, "section"), "oce"))
+
+set m_gist to router_match("/g/:slug", "/g/self-hosted-compiler")
+set _ to check("Router: :param route matches /g/:slug", router_matched(m_gist) is 1 and str_same(router_param(m_gist, "slug"), "self-hosted-compiler"))
+
+set m_multi to router_match("/org/:org/pkg/:pkg", "/org/sdev/pkg/oce")
+set _ to check("Router: multi-param route extracts both :org and :pkg", router_matched(m_multi) is 1 and str_same(router_param(m_multi, "org"), "sdev") and str_same(router_param(m_multi, "pkg"), "oce"))
+
+set m_wild to router_match("*", "/unknown/deep/path")
+set m_sub_wild to router_match("/docs/*", "/docs/guides/v2/native")
+set _ to check("Router: * catch-all and /docs/* wildcard match cleanly", router_matched(m_wild) is 1 and router_matched(m_sub_wild) is 1 and str_same(router_param(m_sub_wild, "*"), "guides/v2/native"))
+
+set q_parsed to router_parse_query("?track=learn&lang=bg&title=hello%20world+v2")
+set _ to check("Router: parses ?track=learn&lang=bg query params", str_same(router_query_get(q_parsed, "track", ""), "learn") and str_same(router_query_get(q_parsed, "lang", ""), "bg"))
+set _ to check("Router: URL-decodes %20 and + in query values", str_same(router_query_get(q_parsed, "title", ""), "hello world v2"))
+
+set r1 to router_define_lazy("/", "/chunks/home.js", "<div>Loading Home...</div>")
+set r2 to router_define_lazy("/ide", "/chunks/ide.js", "<div>Loading IDE...</div>")
+set r3 to router_define_lazy("/docs/:section", "/chunks/docs.js", "<div>Loading Docs...</div>")
+set r4 to router_define_lazy("*", "/chunks/404.js", "<div>Not Found</div>")
+set router_js to router_client_js([r1, r2, r3, r4])
+
+set rth1 to "const assert = require('node:assert');\nlet loads = 0;\nconst outlet = { innerHTML: '' };\nglobalThis.location = { protocol: 'file:', hash: '#/ide', pathname: '/C:/app/index.html', search: '' };\nglobalThis.document = { querySelector: sel => sel === '[data-sdev-outlet]' ? outlet : null, addEventListener(){} };\nglobalThis.__sdevImportChunk = async url => { loads++; return { chunkUrl: url }; };\n"
+set rth2 to "\n(async () => { const r = globalThis.$sdevRouter; assert.strictEqual(r.mode, 'hash'); assert.strictEqual(r.modeFor('https:'), 'browser'); const s1 = await r.resolve(); assert.strictEqual(s1.route.path, '/ide'); assert.strictEqual(outlet.innerHTML, '<div>Loading IDE...</div>'); const s2 = await r.navigate('/docs/oce'); assert.strictEqual(s2.params.section, 'oce'); await r.navigate('/docs/wasm'); assert.strictEqual(loads, 2); console.log('ROUTER_NODE_OK'); })();\n"
+set router_harness to rth1 + router_js + rth2
+
+set _ to write_file(".tmp_snippet_web_router.cjs", router_harness)
+set router_exec_out to shell("node .tmp_snippet_web_router.cjs")
+set _ to write_file("sdev:rm:.tmp_snippet_web_router.cjs", "")
+set _ to check("Router: Node-verified file:#/ide hash mode, :param navigate & chunk cache", text_starts_with(router_exec_out, "0\n") and contains(router_exec_out, "ROUTER_NODE_OK"))
+
+# ── 3. Browser Web-API Bindings & Pure WASM UI Protocol (Gap 4 & Gap 6) ──────
+
+set fetch_js to web_fetch_json("/api/releases.json", "releases")
+set post_js to web_post_json("/api/compile", "{\"code\":\"say 1\"}", "compileOut")
+set sse_js to web_sse_open("/api/stream", "token", "aiToken")
+set ws_js to web_ws_connect("collab", "wss://sdev.dev/collab", "peerMsg")
+set _ to check("Browser: network & streaming emitters (fetch, post, SSE, WebSocket)", contains(fetch_js, "Accept:\"application/json\"") and contains(post_js, "method:\"POST\"") and contains(sse_js, "new EventSource") and contains(ws_js, "new WebSocket"))
+
+set ls_get to web_storage_get("local", "sdev_site_theme", "light")
+set ss_set to web_storage_set("session", "draft_code", "code")
+set idb_js to web_idb_store("sdev_offline", "libraries")
+set bc_js to web_broadcast_channel("sdev_tabs", "tabSync")
+set _ to check("Browser: storage & cross-tab emitters (localStorage, sessionStorage, IndexedDB, BroadcastChannel)", contains(ls_get, "localStorage.getItem") and contains(ss_set, "sessionStorage.setItem") and contains(idb_js, "indexedDB.open(\"sdev_offline\"") and contains(bc_js, "BroadcastChannel(\"sdev_tabs\")"))
+
+set dl_js to web_download_blob("program.sdev", "editorCode", "text/plain")
+set fp_js to web_file_picker(".sdev", "openedFile")
+set raf_js to web_raf_loop("sim", "stepSim(t);")
+set cv_tag to web_canvas_2d("sim-canvas", 640, 360)
+set _ to check("Browser: file download/picker, rAF loop & 2D canvas helpers", contains(dl_js, "URL.createObjectURL") and contains(fp_js, "accept=\".sdev\"") and contains(raf_js, "requestAnimationFrame") and contains(cv_tag, "width=\"640\""))
+
+set sc_enter to web_on_shortcut("Ctrl+Enter", "runCode();")
+set sc_palette to web_on_shortcut("Ctrl+Shift+P", "openPalette();")
+set sc_f1 to web_on_shortcut("F1", "openHelp();")
+set io_rev to web_intersection_reveal(".rv", "in", "0.15")
+set _ to check("Browser: keyboard shortcuts (Ctrl+Enter, Ctrl+Shift+P, F1) & reduced-motion reveal", contains(sc_enter, "(e.ctrlKey||e.metaKey)") and contains(sc_palette, "e.shiftKey&&") and contains(sc_f1, "\"f1\"") and contains(io_rev, "prefers-reduced-motion: reduce"))
+
+set gpu_js to web_gpu_probe("gpuCaps")
+set ser_js to web_serial_open(115200, "serialRx")
+set usb_js to web_usb_open(9025, "usbDev")
+set wrk_js to web_worker_spawn("vm0", "/wasm/sdev-seed.wasm", "vmResult")
+set _ to check("Browser: WebGPU, WebSerial, WebUSB & off-main-thread WASM Worker RPC", contains(gpu_js, "navigator.gpu.requestAdapter") and contains(ser_js, "baudRate:115200") and contains(usb_js, "vendorId:9025") and contains(wrk_js, "/wasm/sdev-seed.wasm") and contains(wrk_js, "new Worker"))
+
+# Gap 4: WASM UI Command Buffer Encoding + Node Mock-DOM Verification
+set ubuf to wasm_ui_buf_new()
+set panel_id to wasm_ui_create_el(ubuf, 0, "section")
+set _ to wasm_ui_set_attr(ubuf, panel_id, "class", "ide-shell")
+set title_id to wasm_ui_create_el(ubuf, panel_id, "h2")
+set _ to wasm_ui_set_text(ubuf, title_id, "WASM Live UI")
+set btn_id to wasm_ui_create_el(ubuf, panel_id, "button")
+set _ to wasm_ui_set_text(ubuf, btn_id, "Run")
+set _ to wasm_ui_on(ubuf, btn_id, "click", "onRunBtn")
+set list_id to wasm_ui_create_el(ubuf, panel_id, "ul")
+set _ to wasm_ui_patch_keyed(ubuf, list_id, "li", ["f1", "f2"], ["main.sdev", "oce.sdev"])
+set cv_id to wasm_ui_create_el(ubuf, panel_id, "canvas")
+set _ to wasm_ui_canvas_cmd(ubuf, cv_id, "rect", 10, 20, 120, 60, "#c8ff2e")
+
+set _ to check("WASM UI: recorded all 11 protocol commands before flush", wasm_ui_cmd_count(ubuf) is 11)
+set batch1_json to wasm_ui_flush(ubuf)
+set _ to check("WASM UI: flush emits JSON packet and resets command buffer", wasm_ui_cmd_count(ubuf) is 0 and contains(batch1_json, "\"op\":\"DOM_CREATE\"") and contains(batch1_json, "\"op\":\"DOM_PATCH_KEYED\"") and contains(batch1_json, "\"op\":\"CANVAS_CMD\""))
+
+set _ to wasm_ui_patch_keyed(ubuf, list_id, "li", ["f2", "f3"], ["oce-v2.sdev", "router.sdev"])
+set batch2_json to wasm_ui_flush(ubuf)
+
+set wasm_driver_js to wasm_ui_host_driver_js()
+set wmh1 to "const assert = require('node:assert');\n" + wasm_driver_js + "\nconst drawLog = [];\n"
+set wmh2 to "function mkNode(tag) { return { tag, textContent: '', attrs: {}, listeners: {}, childNodes: [], parentNode: null, appendChild(c) { this.insertBefore(c, null); }, insertBefore(c, ref) { if (c.parentNode) c.parentNode.removeChild(c); c.parentNode = this; const i = ref ? this.childNodes.indexOf(ref) : -1; if (i >= 0) this.childNodes.splice(i, 0, c); else this.childNodes.push(c); }, removeChild(c) { const i = this.childNodes.indexOf(c); if (i >= 0) { this.childNodes.splice(i, 1); c.parentNode = null; } }, setAttribute(k, v) { this.attrs[k] = String(v); }, addEventListener(ev, fn) { this.listeners[ev] = fn; }, getContext() { return { fillRect(x,y,w,h){ drawLog.push([this.fillStyle,x,y,w,h]); } }; } }; }\n"
+set wmh3 to "const mockDoc = { createElement: tag => mkNode(tag) };\nconst root = mkNode('div');\nconst events = [];\nconst host = globalThis.$sdevWasmUi.createHost(root, mockDoc, (h, id) => events.push(h + ':' + id));\n"
+set wmh4 to "host.handleHostWrite('sdev:ui:flush', '" + replace(batch1_json, "'", "\\'") + "');\nconst panel = root.childNodes[0];\nassert.strictEqual(panel.attrs.class, 'ide-shell');\nassert.strictEqual(panel.childNodes[0].textContent, 'WASM Live UI');\nconst ul = panel.childNodes[2];\nconst f2Before = ul.childNodes[1];\npanel.childNodes[1].listeners.click({});\nassert.strictEqual(events[0], 'onRunBtn:3');\nassert.strictEqual(drawLog.length, 1);\nassert.deepStrictEqual(drawLog[0], ['#c8ff2e', 10, 20, 120, 60]);\n"
+set wmh5 to "host.handleHostWrite('sdev:ui:flush', '" + replace(batch2_json, "'", "\\'") + "');\nassert.strictEqual(ul.childNodes[0], f2Before);\nassert.strictEqual(ul.childNodes.map(n => n.textContent).join('|'), 'oce-v2.sdev|router.sdev');\nconsole.log('WASM_UI_NODE_OK');\n"
+set wasm_harness to wmh1 + wmh2 + wmh3 + wmh4 + wmh5
+
+set _ to write_file(".tmp_snippet_wasm_ui.cjs", wasm_harness)
+set wasm_exec_out to shell("node .tmp_snippet_wasm_ui.cjs")
+set _ to write_file("sdev:rm:.tmp_snippet_wasm_ui.cjs", "")
+set _ to check("WASM UI: Node-verified mock-DOM execution of wasm_ui_host_driver_js()", text_starts_with(wasm_exec_out, "0\n") and contains(wasm_exec_out, "WASM_UI_NODE_OK"))
+
+# ── 4. Paper & Ink Themes + Multi-Language Site i18n (Gap 5) ─────────────────
+
+set pi_css to web_paper_ink_theme_css()
+set _ to check("Theme: Paper & Ink light tokens (--paper: 40 25% 96%, color-scheme: light)", contains(pi_css, "--background: 40 25% 96%;") and contains(pi_css, "--paper: 40 25% 96%;") and contains(pi_css, "color-scheme: light;"))
+set _ to check("Theme: Paper & Ink dark tokens (.dark, .ink 160 6% 6%, --lime: 74 100% 58%)", contains(pi_css, ".dark, .ink") and contains(pi_css, "--background: 160 6% 6%;") and contains(pi_css, "--lime: 74 100% 58%;") and contains(pi_css, "color-scheme: dark;"))
+
+set toggle_js to web_theme_toggle_js()
+set _ to check("Theme: web_theme_toggle_js syncs sdev_site_theme and classList.toggle('dark')", contains(toggle_js, "sdev_site_theme") and contains(toggle_js, "classList.toggle('dark'"))
+
+set cat to i18n_create()
+set _ to check("i18n: supports all 5 site languages (en, bg, es, fr, de)", length(i18n_supported_langs()) is 5 and i18n_is_supported("bg") is 1 and i18n_is_supported("xx") is 0)
+set _ to check("i18n: translates nav.openIde in English and Bulgarian", str_same(i18n_t(cat, "en", "nav.openIde"), "Open IDE") and str_same(i18n_t(cat, "bg", "nav.openIde"), "Отвори IDE"))
+set _ to check("i18n: translates nav.openIde in Spanish, French and German", str_same(i18n_t(cat, "es", "nav.openIde"), "Abrir el IDE") and str_same(i18n_t(cat, "fr", "nav.openIde"), "Ouvrir l'IDE") and str_same(i18n_t(cat, "de", "nav.openIde"), "Browser-IDE öffnen"))
+
+set _ to i18n_register(cat, "en", "ide.onlyEnglishNote", "Self-hosted compiler v{ver} ready")
+set _ to check("i18n: falls back automatically to 'en' when key missing in 'bg' or 'fr'", str_same(i18n_t(cat, "bg", "ide.onlyEnglishNote"), "Self-hosted compiler v{ver} ready") and str_same(i18n_t(cat, "fr", "ide.onlyEnglishNote"), "Self-hosted compiler v{ver} ready"))
+set _ to check("i18n: interpolates {ver} placeholder and echoes unknown keys safely", str_same(i18n_t_var(cat, "de", "ide.onlyEnglishNote", "ver", "2.0"), "Self-hosted compiler v2.0 ready") and str_same(i18n_t(cat, "bg", "unknown.missing.key"), "unknown.missing.key"))
+
+set i18n_el_html to i18n_span(cat, "es", "nav.docs", "nav-link")
+set _ to check("i18n: i18n_span emits data-sdev-i18n attribute & translated label", contains(i18n_el_html, "data-sdev-i18n=\"nav.docs\"") and contains(i18n_el_html, "Documentación"))
+
+set i18n_js to i18n_client_js(cat)
+set ih1 to "const assert = require('node:assert');\nconst store = {};\nconst span = { textContent: '', getAttribute: () => 'nav.docs' };\nlet darkOn = false;\n"
+set ih2 to "globalThis.localStorage = { getItem: k => store[k] || null, setItem: (k, v) => { store[k] = v; } };\nglobalThis.document = { documentElement: { lang: 'en', classList: { toggle: (c, f) => { if (c === 'dark') darkOn = !!f; } } }, querySelector: () => null, querySelectorAll: () => [span], addEventListener() {} };\n"
+set ih3 to toggle_js + "\n" + i18n_js + "\nglobalThis.$sdevTheme.toggle();\nassert.strictEqual(darkOn, true);\nassert.strictEqual(store.sdev_site_theme, 'dark');\nglobalThis.$sdevI18n.setLang('bg');\nassert.strictEqual(globalThis.document.documentElement.lang, 'bg');\nassert.strictEqual(span.textContent, 'Документация');\nassert.strictEqual(globalThis.$sdevI18n.t('ide.onlyEnglishNote'), 'Self-hosted compiler v{ver} ready');\nconsole.log('I18N_NODE_OK');\n"
+set i18n_harness to ih1 + ih2 + ih3
+
+set _ to write_file(".tmp_snippet_web_i18n.cjs", i18n_harness)
+set i18n_exec_out to shell("node .tmp_snippet_web_i18n.cjs")
+set _ to write_file("sdev:rm:.tmp_snippet_web_i18n.cjs", "")
+set _ to check("i18n & Theme: Node-verified client language switcher & theme toggle", text_starts_with(i18n_exec_out, "0\n") and contains(i18n_exec_out, "I18N_NODE_OK"))
+
+set _ to tk_report("browser stdlib (reactive, router, wasm-ui, i18n)")

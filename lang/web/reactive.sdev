@@ -1,0 +1,330 @@
+# =============================================================================
+# SDEV Self-Hosted Web Toolkit: Fine-Grained Signals, Keyed Lists & Context
+# (lang/web/reactive.sdev) — Gap 3
+# Authored in 100% pure SDEV v2 — compiled by the self-hosted SDEV compiler.
+# =============================================================================
+
+use "lang/stdlib/v2/text.sdev"
+
+to _rx_esc_attr with s
+  set out to replace(concat(s, ""), "&", "&amp;")
+  set out to replace(out, "\"", "&quot;")
+  set out to replace(out, "<", "&lt;")
+  set out to replace(out, ">", "&gt;")
+  return concat(out, "")
+end
+
+to _rx_esc_html with s
+  set raw_s to concat(s, "")
+  if find(raw_s, chr(1)) >= 0
+    return concat(replace(replace(raw_s, chr(1), ""), chr(2), ""), "")
+  end
+  return _rx_esc_attr(raw_s)
+end
+
+to _rx_raw with html_str
+  return chr(1) + html_str + chr(2)
+end
+
+# ── Pure-SDEV Reactive Store Layout (SSR & Deterministic Component Tests) ────
+
+to rx_store_create
+  set store to mklist(16)
+  set store[0] to 0
+  set store[1] to mklist(256)
+  set store[2] to 0
+  set store[3] to mklist(64)
+  set store[4] to mklist(64)
+  set store[5] to 0
+  set store[6] to mklist(128)
+  set store[7] to mklist(128)
+  set store[8] to mklist(128)
+  set store[9] to 0
+  set store[10] to mklist(256)
+  set store[11] to mklist(64)
+  set store[12] to mklist(64)
+  set store[13] to 0
+  return store
+end
+
+to rx_signal with store initial
+  set id to store[0]
+  set vals to store[1]
+  set dirty to store[10]
+  set vals[id] to initial
+  set dirty[id] to 0
+  set store[0] to id + 1
+  return id
+end
+
+to rx_signal_str with store initial_str
+  set id to store[0]
+  set vals to store[1]
+  set dirty to store[10]
+  set vals[id] to concat(initial_str, "")
+  set dirty[id] to 0
+  set store[0] to id + 1
+  return id
+end
+
+to rx_get with store sig_id
+  set vals to store[1]
+  return vals[sig_id]
+end
+
+to rx_get_str with store sig_id
+  set vals to store[1]
+  return concat(vals[sig_id], "")
+end
+
+to _rx_recompute_all with store
+  set cc to store[2]
+  if cc is 0
+    return 0
+  end
+  set vals to store[1]
+  set targets to store[3]
+  set deps_list to store[4]
+  set dirty to store[10]
+  set pass to 0
+  set changed to 1
+  while pass < cc and changed is 1
+    set changed to 0
+    set i to 0
+    while i < cc
+      set tid to targets[i]
+      set deps to deps_list[i]
+      set dn to length(deps)
+      set total to 0
+      set j to 0
+      while j < dn
+        set dep_id to deps[j]
+        set total to total + vals[dep_id]
+        set j to j + 1
+      end
+      if vals[tid] is not total
+        set vals[tid] to total
+        set dirty[tid] to 1
+        set changed to 1
+      end
+      set i to i + 1
+    end
+    set pass to pass + 1
+  end
+  return 0
+end
+
+to _rx_flush_dirty with store
+  set _ to _rx_recompute_all(store)
+  set vals to store[1]
+  set sc to store[5]
+  set sub_sigs to store[6]
+  set sub_targets to store[7]
+  set sub_kinds to store[8]
+  set dirty to store[10]
+  set i to 0
+  while i < sc
+    set sid to sub_sigs[i]
+    if dirty[sid] is 1
+      set cur_val to vals[sid]
+      if sub_kinds[i] is 0
+        set box to sub_targets[i]
+        set box[0] to box[0] + 1
+        set box[1] to cur_val
+      else
+        set fn_ref to sub_targets[i]
+        set _ to call fn_ref(cur_val)
+      end
+    end
+    set i to i + 1
+  end
+  set n_sigs to store[0]
+  set k to 0
+  while k < n_sigs
+    set dirty[k] to 0
+    set k to k + 1
+  end
+  return 0
+end
+
+to rx_set with store sig_id val
+  set vals to store[1]
+  if vals[sig_id] is val
+    return val
+  end
+  set dirty to store[10]
+  set vals[sig_id] to val
+  set dirty[sig_id] to 1
+  if store[9] is 0
+    set _ to _rx_flush_dirty(store)
+  end
+  return val
+end
+
+to rx_set_str with store sig_id val_str
+  set vals to store[1]
+  set clean_v to concat(val_str, "")
+  if str_eq(vals[sig_id], clean_v)
+    return concat(clean_v, "")
+  end
+  set dirty to store[10]
+  set vals[sig_id] to clean_v
+  set dirty[sig_id] to 1
+  if store[9] is 0
+    set _ to _rx_flush_dirty(store)
+  end
+  return concat(clean_v, "")
+end
+
+to rx_computed_sum with store dep_sig_ids
+  set vals to store[1]
+  set dn to length(dep_sig_ids)
+  set init_total to 0
+  set i to 0
+  while i < dn
+    set dep_id to dep_sig_ids[i]
+    set init_total to init_total + vals[dep_id]
+    set i to i + 1
+  end
+  set cid to rx_signal(store, init_total)
+  set idx to store[2]
+  set targets to store[3]
+  set deps_list to store[4]
+  set targets[idx] to cid
+  set deps_list[idx] to dep_sig_ids
+  set store[2] to idx + 1
+  return cid
+end
+
+to rx_subscriber_new
+  set box to mklist(2)
+  set box[0] to 0
+  set box[1] to 0
+  return box
+end
+
+to rx_sub_count with sub_box
+  return sub_box[0]
+end
+
+to rx_sub_last with sub_box
+  return sub_box[1]
+end
+
+to rx_subscribe with store sig_id sub_box
+  set idx to store[5]
+  set sub_sigs to store[6]
+  set sub_targets to store[7]
+  set sub_kinds to store[8]
+  set sub_sigs[idx] to sig_id
+  set sub_targets[idx] to sub_box
+  set sub_kinds[idx] to 0
+  set store[5] to idx + 1
+  return idx
+end
+
+to rx_subscribe_fn with store sig_id fn_val
+  set idx to store[5]
+  set sub_sigs to store[6]
+  set sub_targets to store[7]
+  set sub_kinds to store[8]
+  set sub_sigs[idx] to sig_id
+  set sub_targets[idx] to fn_val
+  set sub_kinds[idx] to 1
+  set store[5] to idx + 1
+  return idx
+end
+
+to rx_batch_begin with store
+  set next_d to store[9] + 1
+  set store[9] to next_d
+  return next_d
+end
+
+to rx_batch_end with store
+  if store[9] > 0
+    set store[9] to store[9] - 1
+  end
+  if store[9] is 0
+    set _ to _rx_flush_dirty(store)
+  end
+  return 0
+end
+
+# ── Component, Context & Fine-Grained DOM Descriptors ────────────────────────
+
+to _rx_clean_html with html_str
+  set s to concat(html_str, "")
+  set s to replace(s, chr(1), "")
+  set s to replace(s, chr(2), "")
+  return concat(s, "")
+end
+
+to rx_component with name props_list body_html
+  set n to length(props_list)
+  set props_csv to ""
+  set i to 0
+  while i < n
+    if i > 0
+      set props_csv to props_csv + "," + concat(props_list[i], "")
+    else
+      set props_csv to concat(props_list[i], "")
+    end
+    set i to i + 1
+  end
+  set clean_b to _rx_clean_html(body_html)
+  set out to "<div data-sdev-component=\"" + _rx_esc_attr(name) + "\" data-sdev-props=\"" + _rx_esc_attr(props_csv) + "\">" + clean_b + "</div>"
+  return _rx_raw(out)
+end
+
+to rx_provide_context with ctx_name initial_json
+  set out to "<script type=\"application/json\" data-sdev-context=\"" + _rx_esc_attr(ctx_name) + "\">" + concat(initial_json, "") + "</script>"
+  return _rx_raw(out)
+end
+
+to rx_bind_context with ctx_name prop_key
+  set out to "<span data-sdev-ctx=\"" + _rx_esc_attr(ctx_name) + "\" data-sdev-ctx-key=\"" + _rx_esc_attr(prop_key) + "\"></span>"
+  return _rx_raw(out)
+end
+
+to rx_show_when with signal_name truthy_html fallback_html
+  set t_clean to _rx_clean_html(truthy_html)
+  set f_clean to _rx_clean_html(fallback_html)
+  set out to "<div data-sdev-show=\"" + _rx_esc_attr(signal_name) + "\"><div data-sdev-branch=\"truthy\">" + t_clean + "</div><div data-sdev-branch=\"fallback\" style=\"display:none\">" + f_clean + "</div></div>"
+  return _rx_raw(out)
+end
+
+to rx_for_each_keyed with list_signal item_var key_field template_html
+  set tpl_clean to _rx_clean_html(template_html)
+  set out to "<div data-sdev-for=\"" + _rx_esc_attr(list_signal) + "\" data-sdev-item=\"" + _rx_esc_attr(item_var) + "\" data-sdev-key=\"" + _rx_esc_attr(key_field) + "\"><template data-sdev-tpl>" + tpl_clean + "</template></div>"
+  return _rx_raw(out)
+end
+
+to rx_on with event_name action_id payload_expr
+  set ev to _rx_esc_attr(event_name)
+  set act to _rx_esc_attr(action_id)
+  set pay to _rx_esc_attr(payload_expr)
+  set res to "data-sdev-on-" + ev + "=\"" + act + "\" data-sdev-payload=\"" + pay + "\""
+  return concat(res, "")
+end
+
+to rx_button with label_txt event_name action_id payload_expr cls
+  set attrs to rx_on(event_name, action_id, payload_expr)
+  set c_attr to ""
+  if length(cls) > 0
+    set c_attr to " class=\"" + _rx_esc_attr(cls) + "\""
+  end
+  set out to "<button type=\"button\"" + c_attr + " " + attrs + ">" + _rx_esc_html(label_txt) + "</button>"
+  return _rx_raw(out)
+end
+
+# ── Self-Contained Browser Signals & Keyed Reconciliation Runtime (~2 KB) ────
+
+to reactive_client_runtime_js
+  set j1 to "(function(g){if(g.$sdevRx)return g.$sdevRx;let activeObs=null,batchDepth=0;const pending=new Set(),contexts=new Map(),actions=new Map();function cleanup(o){for(const d of o.deps)d.delete(o);o.deps.clear();}function runObs(o){cleanup(o);const p=activeObs;activeObs=o;try{o.run();}finally{activeObs=p;}}function flush(){if(batchDepth>0)return;while(pending.size>0){const ls=Array.from(pending);pending.clear();for(const o of ls)if(!o.disposed)runObs(o);}}"
+  set j2 to "function createSignal(init){let v=init;const subs=new Set();const r=()=>{if(activeObs){subs.add(activeObs);activeObs.deps.add(subs);}return v;};const w=nx=>{const nv=typeof nx==='function'?nx(v):nx;if(Object.is(v,nv))return v;v=nv;for(const s of Array.from(subs))pending.add(s);flush();return v;};return[r,w];}function createEffect(fn){const o={deps:new Set(),disposed:false,run:fn};runObs(o);return()=>{o.disposed=true;cleanup(o);pending.delete(o);};}function createComputed(fn){const[r,w]=createSignal(undefined);createEffect(()=>{w(fn());});return r;}function batch(fn){batchDepth++;try{return fn();}finally{batchDepth--;flush();}}"
+  set j3 to "function reconcileKeyed(box,items,keyFn,renderFn,updateFn){const map=box.__sdevKeyMap||(box.__sdevKeyMap=new Map()),seen=new Set(),next=[];for(let i=0;i<items.length;i++){const it=items[i],k=String(keyFn(it,i));seen.add(k);let n=map.get(k);if(!n){n=renderFn(it,i);map.set(k,n);}else if(updateFn)updateFn(n,it,i);next.push(n);}for(const[k,n]of Array.from(map.entries())){if(!seen.has(k)){if(n.parentNode===box)box.removeChild(n);map.delete(k);}}for(let i=0;i<next.length;i++){const n=next[i],c=box.childNodes[i]||null;if(c!==n)box.insertBefore(n,c);}return next;}"
+  set j4 to "function provideContext(k,v){contexts.set(String(k),v);return v;}function useContext(k,fb){return contexts.has(String(k))?contexts.get(String(k)):fb;}function onAction(id,fn){actions.set(String(id),fn);return()=>actions.delete(String(id));}function dispatchDelegated(ev,t,raw){const a='data-sdev-on-'+ev;let c=t;while(c&&c.getAttribute){const id=c.getAttribute(a);if(id&&actions.has(id))return actions.get(id)(c.getAttribute('data-sdev-payload')||'',c,raw);c=c.parentNode;}}if(g.document&&g.document.addEventListener){['click','input','change','submit','keydown'].forEach(ev=>g.document.addEventListener(ev,e=>dispatchDelegated(ev,e.target,e)));}const api={createSignal,createComputed,createEffect,batch,reconcileKeyed,provideContext,useContext,onAction,dispatchDelegated};g.$sdevRx=api;return api;})(typeof globalThis!=='undefined'?globalThis:window);"
+  set res to j1 + j2 + j3 + j4
+  return concat(res, "")
+end
