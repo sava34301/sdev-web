@@ -414,7 +414,7 @@ export default function IDEPage() {
 
       const tryV2 = async (
         src: string
-      ): Promise<{ success: boolean; output: string[]; error: string | null } | { notCompiled: string }> => {
+      ): Promise<{ success: boolean; output: string[]; error: string | null; webState?: WebState | null } | { notCompiled: string }> => {
         const { runWasm, WasmSubsetError } = await import('@/lang-bridge/wasm-runtime');
         const body = applyExtensions(src);
         const { resolveLibraries } = await import('@/lang/dialect/registry');
@@ -434,18 +434,24 @@ export default function IDEPage() {
         }
       };
 
-      const showV2 = (r: { success: boolean; output: string[]; error: string | null }, elapsedMs: number) => {
+      const showV2 = (r: { success: boolean; output: string[]; error: string | null; webState?: WebState | null }, elapsedMs: number) => {
         setOutput(r.output);
         setError(r.success ? undefined : r.error ?? 'error');
         setGraphicsCommands([]);
         setShowCanvas(false);
         setExecTime(elapsedMs);
+        if (r.success && r.webState?.produced) {
+          setWebState(r.webState);
+          setBottomPanel('web');
+        } else {
+          setWebState(null);
+          setBottomPanel('terminal');
+        }
         setStatusMsg(
           r.success
             ? `✓ Done in ${elapsedMs}ms (v2 · self-hosted${noUnderstand ? ' · raw' : ''})`
             : `✗ ${r.error ?? 'error'}`
         );
-        setBottomPanel('terminal');
         recordRun(
           targetFile.name,
           targetFile.content,

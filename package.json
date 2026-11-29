@@ -24,6 +24,7 @@
     "test:web-reactive": "node bin/sdevhost.mjs scripts/test-web-reactive.sdev",
     "test:web-bundler": "node bin/sdevhost.mjs scripts/test-web-bundler.sdev",
     "test:website": "node bin/sdevhost.mjs lang/web/sdev-website.sdev",
+    "test:examples": "node scripts/run-ts.mjs scripts/test-examples.ts",
     "test:oce": "node bin/sdevhost.mjs scripts/test-oce.sdev",
     "test:oce-parity": "node scripts/run-ts.mjs scripts/test-oce-parity.ts",
     "test:ide-loading": "node scripts/run-ts.mjs scripts/test-ide-loading.ts",

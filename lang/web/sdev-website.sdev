@@ -1,3 +1,4 @@
+#!sdev v2
 # =============================================================================
 # SDEV Official Website — Authored in 100% Self-Hosted SDEV
 # (lang/web/sdev-website.sdev)
@@ -11,11 +12,11 @@
 use "lang/stdlib/v2/web.sdev"
 
 set _ to page("sdev — A programming language that builds itself")
-set _ to web_meta("Write in plain words or 26 human languages. Self-hosted compiler, browser WebAssembly, bare-metal x86-64, and microcontroller hardware.", "/favicon.png")
+set _ to web_meta("Write in plain words or 26 human languages. Self-hosted compiler, zero-host interpreter, static type checker, causal AI, browser WebAssembly, bare-metal x86-64, and microcontroller hardware.", "/favicon.png")
 set _ to theme("sdev-dark")
 
 # ── 1. Sticky Navigation Header & Reading Progress Bar ──────────────────────
-set nav_links to [{ label: "Try it", href: "#try" }, { label: "Features", href: "#features" }, { label: "Docs", href: "/docs" }, { label: "Dialects", href: "/dialects" }, { label: "IDE", href: "/ide" }]
+set nav_links to [{ label: "Try it", href: "#try" }, { label: "Features", href: "#features" }, { label: "Docs", href: "/docs" }, { label: "Dialects", href: "/dialects" }, { label: "Donate", href: "/donate" }, { label: "IDE", href: "/ide" }]
 set nav_actions to a_html("Sign in", "/auth", { class: "btn btn-ghost btn-sm" }) + a_html(raw("Open IDE " + inline_icon("arrow-right", "w-4 h-4")), "/ide", { class: "btn btn-primary btn-sm" })
 set _ to navbar("sdev", "v2.0", nav_links, nav_actions)
 
@@ -26,10 +27,10 @@ set _ to open_main({ id: "top" })
 set hero_title to raw("Write in <span class=\"italic text-primary\">plain words.</span><br>Run it anywhere.")
 set hero_btns to a_html(raw("Open the browser IDE " + inline_icon("arrow-right", "w-4 h-4")), "/ide", { class: "btn btn-primary btn-lg" }) + a_html("Try it on this page", "#try", { class: "btn btn-secondary btn-lg" }) + a_html("Read the docs", "/docs", { class: "btn btn-ghost btn-lg" })
 set hero_right to hero_demo_html()
-set _ to hero_section("Self-hosted · 26 human languages · Browser, native & hardware", hero_title, "sdev is a programming language that understands natural sentences, translates 26 languages, and compiles itself to WebAssembly and native machine code with zero dependencies.", hero_btns, hero_right)
+set _ to hero_section("Self-hosted · Type-checked · 26 human languages · Browser, native & hardware", hero_title, "sdev is a programming language that understands natural sentences, checks types statically in pure sdev, translates 26 languages, and compiles itself to WebAssembly and native machine code with zero dependencies.", hero_btns, hero_right)
 
 # ── 4-Column Count-Up Stats Band ────────────────────────────────────────────
-set _ to stat_band([{ v: "26", l: "Human languages", d: "write in your native tongue" }, { v: "8", l: "KB seed runtime", d: "runs in any browser tab" }, { v: "87", l: "Self-compile checks", d: "byte-identical every time" }, { v: "0", l: "Dependencies", d: "in native builds — no libc" }])
+set _ to stat_band([{ v: "26", l: "Human languages", d: "write in your native tongue" }, { v: "8", l: "KB seed runtime", d: "runs in any browser tab" }, { v: "166", l: "Self-host assertions", d: "compiler, types, web & interpreter" }, { v: "0", l: "Dependencies", d: "in native builds — no libc" }])
 
 # ── Sticky 3D "How It Works" Stack + Pipeline Scene ─────────────────────────
 set _ to compiler_scene_3d()

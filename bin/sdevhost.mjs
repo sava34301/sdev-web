@@ -260,6 +260,7 @@ async function main() {
         if (path.startsWith('sdev:rm:')) {
           try { unlinkSync(path.slice(8)); return 0; } catch { return -1; }
         }
+        if (path.startsWith('sdev:web:')) return 0;
         try { writeFileSync(path, data); return 0; } catch { return -1; }
       },
       host_http_get: () => 0,

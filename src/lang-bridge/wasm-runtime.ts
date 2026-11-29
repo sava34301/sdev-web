@@ -15,16 +15,52 @@
 import { compile as selfCompile, setSeedLoader } from './compile-self.mjs';
 import { applyFmath, writeBlobToMemory, readSliceFromMemory } from './seed-vm.mjs';
 import { translateSource, type TranslatorDialect } from '@/lang/tools/translator';
+import type { WebState } from '@/lang/stdlib/web';
 
 export class WasmSubsetError extends Error {}
 
-// The SDEV standard library ships with the website, so `use
-// "lang/stdlib/v2/oce.sdev"` works in the browser exactly as on the CLI.
+export function webStateFromRawDocument(doc: string): WebState {
+  const titleMatch = doc.match(/<title>([\s\S]*?)<\/title>/i);
+  const title = titleMatch ? titleMatch[1].trim() : 'sdev Web App';
+  const styleBlocks = Array.from(doc.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/gi)).map((m) => m[1].trim()).filter(Boolean);
+  const scriptBlocks = Array.from(doc.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)).map((m) => m[1].trim()).filter(Boolean);
+  const bodyMatch = doc.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
+  const bodyWithoutScripts = (bodyMatch ? bodyMatch[1] : doc).replace(/<script[\s\S]*?<\/script>/gi, '').trim();
+  return {
+    title,
+    lang: 'en',
+    dir: 'ltr',
+    htmlAttrs: {},
+    bodyAttrs: {},
+    head: [],
+    stack: [[bodyWithoutScripts]],
+    css: styleBlocks,
+    js: scriptBlocks,
+    moduleJs: [],
+    theme: 'sdev-dark',
+    includeUtilities: true,
+    rawDocument: doc,
+    produced: true,
+  };
+}
+
+// The SDEV standard library, web toolkit, type checker, and self-hosted
+// interpreter ship with the website, so `use "lang/stdlib/v2/oce.sdev"`,
+// `use "lang/stdlib/v2/web.sdev"`, `use "lang/compiler/typecheck.sdev"`, and
+// `use "lang/runtime/interpreter.sdev"` work in the browser just like on CLI.
 // Files load lazily, only when a program names them.
 type Loader = () => Promise<string>;
 let STDLIB: Record<string, Loader> = {};
 try {
-  STDLIB = import.meta.glob('/lang/stdlib/**/*.sdev', { query: '?raw', import: 'default' }) as Record<string, Loader>;
+  STDLIB = import.meta.glob(
+    [
+      '/lang/stdlib/**/*.sdev',
+      '/lang/web/*.sdev',
+      '/lang/compiler/typecheck.sdev',
+      '/lang/runtime/interpreter.sdev',
+    ],
+    { query: '?raw', import: 'default' },
+  ) as Record<string, Loader>;
 } catch { /* not running under Vite (Node / Bun) — files come from disk */ }
 
 const USE_RE = /^[ \t]*use "([^"]+)"[ \t]*$/gm;
@@ -102,8 +138,9 @@ export async function runWasm(
   source: string,
   modules?: Record<string, string>,
   options: RunWasmOptions = {},
-): Promise<{ success: boolean; output: string[]; error: string | null }> {
+): Promise<{ success: boolean; output: string[]; error: string | null; webHtml?: string | null; webState?: WebState | null }> {
   const output: string[] = [];
+  let webHtml: string | null = null;
 
   // ── Built-in multilingual pass ──
   // Part of the language, not the IDE: any entry point that reaches the
@@ -209,6 +246,11 @@ export async function runWasm(
       host_write_file: (pPtr: number, pLen: number, dPtr: number, dLen: number): number => {
         const path = decoder.decode(readSliceFromMemory(mem, pPtr, pLen));
         const data = readSliceFromMemory(mem, dPtr, dLen).slice();
+        if (path === 'sdev:web:html') {
+          webHtml = decoder.decode(data);
+          return 0;
+        }
+        if (path.startsWith('sdev:web:')) return 0;
         return writeVfs(path, data) ? 0 : -1;
       },
       // Networking in the browser is best-effort and gated on CORS. Fetch is
@@ -237,9 +279,15 @@ export async function runWasm(
 
   try {
     exports.run();
-    return { success: true, output, error: null };
+    return {
+      success: true,
+      output,
+      error: null,
+      webHtml,
+      webState: webHtml ? webStateFromRawDocument(webHtml) : null,
+    };
   } catch (e) {
-    return { success: false, output, error: e instanceof Error ? e.message : String(e) };
+    return { success: false, output, error: e instanceof Error ? e.message : String(e), webHtml: null, webState: null };
   }
 }
 

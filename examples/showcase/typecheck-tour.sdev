@@ -1,0 +1,16 @@
+#!sdev v2
+# =============================================================================
+# SDEV v2 Showcase — Static Type Checker & Erasure (examples/showcase/typecheck-tour.sdev)
+# Run with: node bin/sdevhost.mjs examples/showcase/typecheck-tour.sdev
+# =============================================================================
+
+use "lang/compiler/typecheck.sdev"
+
+set src to "shape ServiceConfig {\n  host: text\n  port: num\n  tls?: bool\n}\n\nto endpoint_url with cfg: ServiceConfig -> text\n  return \"https://\" + cfg.host + \":\" + str(cfg.port)\nend\n\nset prod: ServiceConfig to { host: \"sdev.dev\", port: 443, tls: true }\nsay endpoint_url(prod)"
+
+set res to tc_check(src)
+say "▸ Static Type Checker status: " + str(res[0])
+say tc_format_env(res[2])
+say ""
+say "▸ Type-Erased Canonical Output:"
+say tc_strip_types(src)

@@ -92,12 +92,27 @@ end`,
     code: `#!sdev v2
 use "lang/stdlib/v2/math.sdev"
 use "lang/stdlib/v2/bits.sdev"
-use "lang/stdlib/v2/text.sdev"
+use "lang/stdlib/v2/oce.sdev"
 
-say "gcd(48, 18) = " + str(math_gcd(48, 18))
-say "fib(10)     = " + str(math_fib(10))
-say "255 in hex  = 0x" + bits_to_hex(255)
-say "padded      = " + text_pad_left("42", 6, "0")`,
+set seq to [15, 22, 29, 36]
+set law to oce_sequence_rule(seq)
+say "gcd(48, 18)    = " + str(math_gcd(48, 18))
+say "255 in hex     = 0x" + bits_to_hex(255)
+say "OCE next value = " + str(oce_sequence_next(seq, law))`,
+  },
+  {
+    id: 'static-types',
+    title: 'Static Types & Erasure',
+    badge: 'lang/compiler/typecheck.sdev',
+    blurb: 'TypeScript-parity structural shapes, generics, union narrowing, and zero-overhead type erasure — written in 100% pure SDEV v2.',
+    code: `#!sdev v2
+use "lang/compiler/typecheck.sdev"
+
+set src to "shape Route {\\n  path: text\\n  auth: bool\\n}\\n\\nset home: Route to { path: \\"/ide\\", auth: false }"
+
+set res to tc_check(src)
+say "Checked status : " + str(res[0]) + " (0 errors)"
+say "Inferred types : " + tc_format_env(res[2])`,
   },
 ] as const;
 

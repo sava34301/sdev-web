@@ -235,7 +235,7 @@ export async function runSdevAsync(code: string): Promise<RunResult> {
     return {
       lines: v2.output,
       commands: [],
-      web: null,
+      web: v2.webState ?? null,
       error: v2.success ? undefined : (v2.error ?? 'Prism v2 execution failed'),
       ms: performance.now() - t0,
       edition: 'v2-wasm',
@@ -254,11 +254,13 @@ export function compileSdevBytecode(code: string): BytecodeResult {
       disasm: [
         '; Prism v2 (#!sdev v2) — Self-Hosted Toolchain Pipeline',
         '; -----------------------------------------------------',
-        '; 1. lang/compiler/lexer.sdev    → token stream in linear memory',
-        '; 2. lang/compiler/parser.sdev   → flat AST arena',
-        '; 3. lang/compiler/codegen.sdev  → stage-0 stack bytecode + string pool',
-        '; 4. public/wasm/sdev-seed.wasm  → ~1,700-line hand-written WAT VM',
-        ';    (or bin/sdev.mjs build      → zero-libc x86-64 ELF / Windows PE)',
+        '; 1. lang/compiler/typecheck.sdev → optional static type checking + erasure',
+        '; 2. lang/compiler/lexer.sdev     → token stream in linear memory',
+        '; 3. lang/compiler/parser.sdev    → flat AST arena',
+        '; 4. lang/compiler/codegen.sdev   → stage-0 stack bytecode + string pool',
+        '; 5. public/wasm/sdev-seed.wasm   → ~1,700-line hand-written WAT VM',
+        ';    (or bin/sdev.mjs build       → zero-libc x86-64 ELF / Windows PE)',
+        ';    (or lang/web/js_codegen.sdev → zero-overhead ES2022 browser modules)',
         ';',
         '; Open in the IDE → Runtime Explorer to inspect raw WASM linear memory',
         '; and hex bytecode bytes emitted by codegen.sdev.',
@@ -290,47 +292,123 @@ export const HOME_EXAMPLES = [
     name: 'prism-v2.sdev',
     code: `#!sdev v2
 # Prism v2 — self-hosted on the WebAssembly Seed VM
-kind Sensor
-  to start with self base
-    set self.base to base
+kind RuntimeNode
+  to start with self name base_ms
+    set self.name to name
+    set self.base_ms to base_ms
     return 0
   end
-  to sample with self step
-    return self.base + step * 3
+  to report with self
+    return self.name + " · " + str(self.base_ms) + " ms"
   end
 end
 
-to average with items
-  return sum(items) / length(items)
+kind WasmEdgeNode extends RuntimeNode
+  to report with self
+    return super.report() + " (zero-libc seed)"
+  end
 end
 
-set probe to new Sensor()
-probe.start(20)
-set readings to [probe.sample(0), probe.sample(1), probe.sample(2), probe.sample(3)]
-say "Prism v2 on sdev-seed.wasm"
-say "Readings (°C): " + join([str(readings[0]), str(readings[1]), str(readings[2]), str(readings[3])], ", ")
-say "Mean (°C): " + str(average(readings))`,
+to make_sla_gate with limit
+  return make with ms capture limit
+    if ms > limit
+      throw "exceeded " + str(limit) + " ms SLA (" + str(ms) + " ms)"
+    end
+    return limit - ms
+  end
+end
+
+set edge to new WasmEdgeNode()
+edge.start("sdev-seed.wasm", 2)
+say "▸ " + edge.report()
+
+set check_sla to make_sla_gate(10)
+for each sample in [2, 6, 14]
+  attempt
+    say "  ✓ " + str(sample) + " ms OK (" + str(call check_sla(sample)) + " ms spare)"
+  rescue err
+    say "  ! Alert: " + err
+  end
+end`,
+  },
+  {
+    id: 'webpage',
+    name: 'paper-web.sdev',
+    code: `// Paper & Ink Interactive Web App — renders live in the preview!
+page("Paper & Ink Studio")
+web_state({ deploys: 24, mode: "paper" })
+
+raw_css(":root { --bg: #f7f6f2; --fg: #0e1110; --muted: #58605c; --card: #ffffff; --line: rgba(14,17,16,0.14); --lime: #c8ff2e; --em: #106d4e; }")
+raw_css("body[data-mode='ink'] { --bg: #0e1110; --fg: #f4f3ee; --muted: #9aa39e; --card: #161b19; --line: rgba(244,243,238,0.16); --em: #3ddc97; }")
+style("body", { fontFamily: "system-ui, -apple-system, sans-serif", background: "var(--bg)", color: "var(--fg)", padding: "20px 22px", margin: 0, transition: ".2s" })
+style(".row", { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 })
+style(".badge", { display: "inline-block", background: "var(--lime)", color: "#0e1110", padding: "3px 10px", borderRadius: 99, fontSize: 10, fontWeight: 800, letterSpacing: ".09em", textTransform: "uppercase" })
+style("h1", { fontSize: 26, letterSpacing: "-0.03em", lineHeight: 1.05, margin: "12px 0 6px", fontWeight: 800 })
+style(".serif", { fontFamily: "Georgia, serif", fontStyle: "italic", fontWeight: 400, color: "var(--em)" })
+style(".card", { marginTop: 14, background: "var(--card)", border: "1px solid var(--line)", borderRadius: 12, padding: "12px 14px" })
+style(".btn", { borderRadius: 99, border: "1px solid var(--line)", background: "transparent", color: "var(--fg)", padding: "6px 12px", fontSize: 11, fontWeight: 700, cursor: "pointer" })
+style(".btn-lime", { background: "var(--lime)", color: "#0e1110", border: 0 })
+
+div({ class: "row" }, () -> ::
+  span("● Pure SDEV Web DSL", { class: "badge" })
+  button("Paper / Ink", () -> ::
+    forge next be "ink"
+    ponder state_get("mode") equals "ink" :: next be "paper" ;;
+    state_set("mode", next)
+    dom_attr("body", "data-mode", next)
+  ;;, { class: "btn" })
+;;)
+
+h1(raw("Editorial UI, <span class='serif'>built in sdev.</span>"))
+p("Reactive state, CSS tokens, and handlers compile right in your browser.", { style: { color: "var(--muted)", fontSize: "13px", margin: "0" } })
+
+div({ class: "card row" }, () -> ::
+  div(() -> ::
+    div("LIVE EDGE DEPLOYS", { style: { fontSize: "10px", letterSpacing: ".1em", color: "var(--muted)", fontWeight: "700" } })
+    div("24", { bind: "deploys", style: { fontSize: "24px", fontWeight: "800" } })
+  ;;)
+  button("+ Ship Build", () -> :: state_set("deploys", state_get("deploys") + 1) ;;, { class: "btn btn-lime" })
+;;)
+endpage()`,
+  },
+  {
+    id: 'typecheck',
+    name: 'typecheck.sdev',
+    code: `#!sdev v2
+# Pure-SDEV static type checker (lang/compiler/typecheck.sdev)
+use "lang/compiler/typecheck.sdev"
+
+set src to "shape Artifact {\\n  target: text\\n  kb: num\\n}\\n\\nto label_of with a: Artifact -> text\\n  return a.target + \\" (\\" + str(a.kb) + \\" KB)\\"\\nend\\n\\nset seed: Artifact to { target: \\"wasm32\\", kb: 8 }"
+
+set res to tc_check(src)
+say "Typecheck status: " + str(res[0]) + " (0 errors)"
+say tc_format_env(res[2])`,
   },
   {
     id: 'no-syntax',
     name: 'no-syntax.sdev',
-    code: `// No-Syntax sdev — write in plain English or Python/JS habits.
-// Click the "Canonical" tab on the right to see how sdev reads it!
-let prices = [18, 29, 42, 15, 34]
+    code: `// No-Syntax sdev — write plain English or Python/JS habits.
+// Click "Canonical" on the right to inspect understander.sdev's reading!
+def gradeLatency(ms):
+  if ms < 5:
+    return "⚡ sub-5ms (" + str(ms) + " ms)"
+  return "✓ nominal (" + str(ms) + " ms)"
+
+let samples = [1.8, 3.2, 7.4, 2.6]
 set total to 0
 
-for p in prices:
-  if p > 24:
-    total = total + p
-    print("Keeping item: $" + str(p))
+for t in samples:
+  total = total + t
+  print(gradeLatency(t))
 
-show "Filtered total = $" + str(total)`,
+let avg = total / 4
+show "Mean latency = " + str(avg) + " ms"`,
   },
   {
     id: 'compact-ai',
     name: 'sdev-ai.sdev',
     code: `!#ai
-// sdev:ai (!#ai) — ultra-compact, low-token syntax (ai-dialect.sdev)
+// sdev:ai (!#ai) — deterministic low-token dialect (ai-dialect.sdev)
 k LIMIT = 8
 f fib(n) {
   ? n <= 1 {
@@ -345,36 +423,91 @@ w i < LIMIT {
   seq = seq + [fib(i)]
   i += 1
 }
-p("Fibonacci 0..7 → " + str(seq))`,
+p("Fibonacci 0..7 → " + str(seq))
+p("Sum of series  → " + str(sum(seq)))`,
   },
   {
-    id: 'hello',
-    name: 'hello.sdev',
-    code: `forge name be "Ada"\nspeak("Hello, " + name + "!")\n\nforge total be 12 * 4\nspeak("12 × 4 = " + total)`,
-  },
-  {
-    id: 'pipe',
-    name: 'pipe.sdev',
-    code: `forge scores be [42, 88, 95, 67, 100, 73]\n\nforge curved be scores\n  |> sift(x -> x >= 70)\n  |> each(x -> "★ " + x)\n  |> weave(" · ")\n\nspeak(curved)`,
+    id: 'oce-ball',
+    name: 'oce-causal.sdev',
+    code: `// 2D Canvas + OCE: discover free-fall law from observations (no hardcoded g!)
+forge m be oce_create()
+forge names be ["supported", "pos_z", "vel_z", "density", "x", "vx", "mass", "near"]
+oce_medium(m, 3, 12)
+forge ground be oce_entity(m)
+forge ball be oce_entity(m)
+forge w be [[0,0,0,12,0,0,0,0], [1,0,0,50,0,0,10,0], [1,180,0,50,0,0,10,0]]
+
+oce_observe(m, w)
+w[2][0] be 0
+oce_intervene(m, ball, 0, 0)
+
+canvas(360, 220)
+clear("#0e1110")
+stroke("#222a27", 1)
+line(20, 198, 340, 198)
+
+forge t be 0
+cycle t < 6 ::
+  forge v be w[2][2]
+  w[2][2] be v - 10
+  w[2][1] be w[2][1] + v
+  oce_observe(m, w)
+  forge px be 48 + t * 52
+  forge py be 196 - w[2][1]
+  stroke("#1f7a5a", 1.5)
+  line(px, 198, px, py)
+  fill("#c8ff2e")
+  noStroke()
+  circle(px, py, 8)
+  t be t + 1
+;;
+speak(oce_describe(m, names))
+speak("MDL footprint: " + str(floor_div(oce_mdl_bits(m), 8)) + " bytes")`,
   },
   {
     id: 'canvas',
     name: 'canvas.sdev',
-    code: `canvas(360, 260)\nclear("#0e100f")\n\nforge i be 0\ncycle i < 24 ::\n  forge angle be (i / 24) * 2 * PI\n  forge x be 180 + cos(angle) * 76\n  forge y be 130 + sin(angle) * 76\n  stroke("#c8ff2e", 1.5)\n  circle(x, y, 36)\n  i be i + 1\n;;\n\nfill("#3ddc97")\ncircle(180, 130, 8)`,
+    code: `canvas(360, 260)
+clear("#0e1110")
+
+stroke("#1c2320", 1)
+line(180, 12, 180, 248)
+line(16, 130, 344, 130)
+
+noFill()
+forge i be 0
+cycle i < 24 ::
+  forge angle be (i / 24) * 2 * PI
+  forge x be 180 + cos(angle) * 72
+  forge y be 130 + sin(angle) * 72
+  ponder i % 2 equals 0 ::
+    stroke("#c8ff2e", 1.4)
+  ;; otherwise ::
+    stroke("#1f7a5a", 1.1)
+  ;;
+  circle(x, y, 34)
+  i be i + 1
+;;
+
+fill("#c8ff2e")
+noStroke()
+circle(180, 130, 7)`,
   },
   {
-    id: 'webpage',
-    name: 'web.sdev',
-    code: `page("Built in sdev")\nstyle("body { font-family: system-ui, sans-serif; background: #f6f4ef; color: #13161b; padding: 28px; margin: 0 } .badge { display: inline-block; background: #c8ff2e; color: #13161b; padding: 4px 12px; border-radius: 99px; font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase } h1 { font-size: 32px; letter-spacing: -0.03em; margin: 14px 0 8px } p { color: #525860; line-height: 1.6; margin: 0 }")\nraw("<span class='badge'>Live HTML DSL</span>")\ntag("h1", "Web pages as plain sdev.")\ntag("p", "Every tag, style rule and interaction compiles right in your browser.")\nendpage()`,
-  },
-  {
-    id: 'oce-sensor',
-    name: 'oce-sensor.sdev',
-    code: `// Virtual Arduino temperature sensor + OCE trend discovery\n// No hand-written curve-fitting math — OCE discovers the law live.\nforge readings be [20, 23, 26, 29, 32, 35]\nforge rule be oce_sequence_rule(readings)\nforge nextTemp be oce_sequence_next(readings, rule)\n\nspeak("Virtual Arduino readings (°C): " + str(readings))\nspeak("OCE discovered rule: " + str(rule))\nspeak("Predicted next reading: " + str(nextTemp) + " °C")`,
-  },
-  {
-    id: 'oce-ball',
-    name: 'oce-ball.sdev',
-    code: `// 2D Canvas + OCE: learn gravity from observations instead of coding g = 9.8\nforge m be oce_create()\nforge names be ["supported", "pos_z", "vel_z", "density", "x", "vx", "mass", "near"]\noce_medium(m, 3, 12)\nforge ground be oce_entity(m)\nforge ball be oce_entity(m)\nforge w be [[0,0,0,12,0,0,0,0], [1,0,0,50,0,0,10,0], [1,180,0,50,0,0,10,0]]\n\noce_observe(m, w)\nw[2][0] be 0\noce_intervene(m, ball, 0, 0)\n\ncanvas(360, 220)\nclear("#0e100f")\nforge t be 0\ncycle t < 6 ::\n  forge v be w[2][2]\n  w[2][2] be v - 10\n  w[2][1] be w[2][1] + v\n  oce_observe(m, w)\n  fill("#c8ff2e")\n  circle(48 + t * 52, 200 - w[2][1], 9)\n  t be t + 1\n;;\nspeak(oce_describe(m, names))\nspeak("Model size: " + str(floor_div(oce_mdl_bits(m), 8)) + " bytes")`,
+    id: 'pipe',
+    name: 'pipe.sdev',
+    code: `forge suites be [
+  { name: "compiler", pct: 100 },
+  { name: "typecheck", pct: 100 },
+  { name: "reactive", pct: 98 },
+  { name: "draft", pct: 64 }
+]
+
+forge report be suites
+  |> sift(s -> s.pct >= 95)
+  |> each(s -> "✓ " + s.name + " (" + s.pct + "%)")
+  |> weave("  ·  ")
+
+speak(report)`,
   },
 ];

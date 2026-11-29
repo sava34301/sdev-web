@@ -173,6 +173,8 @@ export interface WebState {
   theme?: string;
   /** Whether to inject the full SDEV component & utility stylesheet. */
   includeUtilities?: boolean;
+  /** Complete pre-rendered HTML document emitted by the self-hosted v2 WebAssembly compiler. */
+  rawDocument?: string;
   /** True once any web builtin has run (so the IDE knows to flip to the web panel). */
   produced: boolean;
 }
@@ -2134,6 +2136,7 @@ export function createWebBuiltins(emit: WebEmitCallback): Map<string, SdevFuncti
 
 /** Render a complete HTML document from the captured state. */
 export function renderWebDocument(state: WebState): string {
+  if (state.rawDocument) return state.rawDocument;
   const body = stripSafeMarkers(state.stack[0]?.join('') ?? '');
   const customCss = state.css.join('\n\n');
   const customJs = state.js.join('\n\n');

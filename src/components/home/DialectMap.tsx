@@ -16,7 +16,7 @@ const COORDS: Record<string, [number, number]> = {
 };
 const LANGS = ['English', ...Object.keys(KEYWORD_TABLES)].filter((l) => COORDS[l]);
 const SHOWN = ['forge', 'be', 'speak', 'conjure', 'yield', 'ponder', 'otherwise', 'cycle', 'iterate', 'through', 'essence', 'attempt'];
-const SAMPLE = `forge name be "Ada"\nspeak("Hello, " + name)\n\nforge n be 1\ncycle n <= 3 ::\n  speak(n)\n  n be n + 1\n;;`;
+const SAMPLE = `conjure scale(x) ::\n  yield x * 2\n;;\n\nforge n be 1\ncycle n <= 3 ::\n  speak("Step " + n + " → " + scale(n))\n  n be n + 1\n;;`;
 
 const VIEWS = { world: [0, 20, 1000, 395], europe: [425, 45, 317, 125] } as const;
 type View = keyof typeof VIEWS;

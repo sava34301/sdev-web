@@ -1,0 +1,13 @@
+#!sdev v2
+# =============================================================================
+# SDEV v2 Showcase — Zero-Host Meta-Circular Interpreter (examples/showcase/self-interpreter-tour.sdev)
+# Run with: node bin/sdevhost.mjs examples/showcase/self-interpreter-tour.sdev
+# =============================================================================
+
+use "lang/runtime/interpreter.sdev"
+
+set guest_src to "kind Counter\n  to start with self n\n    set self.n to n\n    return 0\n  end\n  to step with self d\n    set self.n to self.n + d\n    return self.n\n  end\nend\n\nset c to new Counter()\nc.start(10)\nsay \"Counter stepped → \" + str(c.step(5)) + \", \" + str(c.step(15))"
+
+set out to interp_run(guest_src)
+say "▸ Self-Interpreter status: " + str(out[0])
+say concat(out[1], "")

@@ -56,7 +56,14 @@ export async function executeV2(source: string, options: ExecuteOptions = {}): P
       const understood = await understandFor(source, options, true);
       try {
         r = await runWasm(understood);
-        return { success: r.success, output: r.output, error: r.error ?? undefined, detectedLanguage: null };
+        return {
+          success: r.success,
+          output: r.output,
+          error: r.error ?? undefined,
+          detectedLanguage: null,
+          webHtml: r.webHtml ?? null,
+          webState: r.webState ?? null,
+        };
       } catch {
         // the reading does not compile — try the file as written
       }
@@ -69,7 +76,14 @@ export async function executeV2(source: string, options: ExecuteOptions = {}): P
       if (understood.trim() === written.trim()) throw first;
       try { r = await runWasm(understood); } catch { throw first; }
     }
-    return { success: r.success, output: r.output, error: r.error ?? undefined, detectedLanguage: null };
+    return {
+      success: r.success,
+      output: r.output,
+      error: r.error ?? undefined,
+      detectedLanguage: null,
+      webHtml: r.webHtml ?? null,
+      webState: r.webState ?? null,
+    };
   } catch (e) {
     const notYet = e instanceof WasmSubsetError;
     return {

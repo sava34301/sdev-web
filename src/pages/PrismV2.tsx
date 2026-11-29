@@ -109,6 +109,31 @@ say "Observed sequence: 12, 19, 26, 33, 40"
 say "Discovered step Δ: " + str(rule[1])
 say "Predicted next:    " + str(next_val)`,
   },
+  {
+    id: 'typecheck-v2',
+    name: 'typecheck.sdev',
+    label: 'Static Type Checker',
+    code: `#!sdev v2
+use "lang/compiler/typecheck.sdev"
+
+set typed_src to "shape Package {\\n  name: text\\n  kb: num\\n}\\n\\nto summary with p: Package -> text\\n  return p.name + \\" (\\" + str(p.kb) + \\" KB)\\"\\nend\\n\\nset seed: Package to { name: \\"sdev-seed\\", kb: 8 }"
+
+set res to tc_check(typed_src)
+say "Typecheck ok: " + str(res[0])
+say tc_format_env(res[2])`,
+  },
+  {
+    id: 'self-interp-v2',
+    name: 'self-interp.sdev',
+    label: 'Zero-Host Interpreter',
+    code: `#!sdev v2
+use "lang/runtime/interpreter.sdev"
+
+set guest to "to square with n\\n  return n * n\\nend\\nsay \\"Guest AST square(12) = \\" + str(square(12))"
+
+set out to interp_run(guest)
+say concat(out[1], "")`,
+  },
 ] as const;
 
 const FULL_ROSETTA: [string, string, string][] = [
@@ -123,15 +148,15 @@ const FULL_ROSETTA: [string, string, string][] = [
 ];
 
 const V2_STDLIB_MODULES = [
-  ['text.sdev', 'Padding, reversing, prefix/suffix checks, case helpers, and deterministic string builders.'],
-  ['list.sdev', 'Concatenation, slicing, sorting, functional reductions, and in-place helpers.'],
-  ['math.sdev', 'GCD/LCM, primality, Fibonacci, combinatorics, clamping, and integer number theory.'],
-  ['bits.sdev', 'Bitwise AND/OR/XOR, shifts, hex encoding/decoding, and popcount built on VM arithmetic.'],
-  ['mem.sdev', 'Linear byte arenas with typed u8, i16, and little-endian i32 reads/writes.'],
+  ['typecheck.sdev', 'TypeScript-parity static type checker, structural shapes, generics, narrowing, and type erasure.'],
+  ['interpreter.sdev', 'Zero-host meta-circular AST interpreter evaluating both Prism v2 and Classic v1 in pure SDEV.'],
+  ['js_codegen.sdev', 'Recursive-descent SDEV → ES2022 JavaScript compiler with scope-aware let bindings and extern js FFI.'],
+  ['reactive.sdev', 'Fine-grained reactive signals, glitch-free batching, keyed list reconciliation, and delegated events.'],
+  ['router.sdev', 'History + file: hash SPA router with :param segments, wildcards, and query decoding.'],
+  ['i18n.sdev', 'Paper & Ink light/dark design tokens plus 5-locale (EN/BG/ES/FR/DE) translation engine.'],
   ['oce.sdev', 'Observational Causal Engine — MDL sequence laws and world-model interventions in pure v2.'],
-  ['matrix.sdev', '2D matrices, dot products, transpose, trace, determinants, and linear algebra.'],
-  ['sql.sdev', 'In-memory relational queries, filtering, projections, and aggregations over tome rows.'],
-  ['buffer.sdev', 'Binary byte buffers, hexadecimal serialization, and RFC-compliant Base64 round-trips.'],
+  ['bits.sdev & mem.sdev', 'Bitwise ops, hex encoding, and linear byte arenas with typed u8, i16, and i32 reads/writes.'],
+  ['sql.sdev & matrix.sdev', 'In-memory relational queries over tome rows plus 2D linear algebra, transpose, and determinants.'],
 ];
 
 export default function PrismV2() {

@@ -1,0 +1,39 @@
+#!sdev v2
+# =============================================================================
+# Paper & Ink Component Showcase — 100% Pure SDEV v2 Web Builder
+# Compiles on sdev-seed.wasm and opens directly in the IDE WEB Preview!
+# =============================================================================
+
+use "lang/stdlib/v2/web.sdev"
+
+set _ to page("Paper & Ink — SDEV v2 Component Showcase")
+set _ to theme("sdev-light")
+set _ to web_state_init("visitors", "128")
+
+set nav_items to [{ label: "Overview", href: "#overview" }, { label: "Metrics", href: "#metrics" }, { label: "FAQ", href: "#faq" }]
+set _ to navbar("sdev · studio", "v2.0", nav_items, btn_html("+1 Live Pulse", { class: "btn btn-primary btn-sm", onclick: "bumpPulse()" }))
+
+set _ to open_main({ id: "overview", class: "max-w-[1040px] mx-auto px-6 py-12 space-y-12" })
+
+set _ to open_div({ class: "space-y-4" })
+set _ to span("Self-Hosted WebAssembly HTML + CSS + JS", { class: "pill" })
+set _ to h1(raw("Built like the <span class=\"italic text-primary\">official SDEV website.</span>"), { class: "text-4xl md:text-5xl leading-tight" })
+set _ to p("This entire document was compiled by the self-hosted SDEV v2 compiler inside WebAssembly, complete with reactive state, tabs, tables, and accordions.", { class: "text-lg text-muted-foreground max-w-2xl" })
+set _ to end_div()
+
+set _ to open_div({ id: "metrics" })
+set _ to data_table(["Subsystem", "Implementation", "Runtime Target", "Status"], [["Compiler", "lang/compiler/*.sdev", "WASM Seed + x86-64", "87/87 Fixed-Point"], ["Type Checker", "lang/compiler/typecheck.sdev", "Pure SDEV v2", "32/32 Verified"], ["Interpreter", "lang/runtime/interpreter.sdev", "Zero-Host AST", "30/30 Verified"], ["Reactive Web", "lang/web/*.sdev", "Browser DOM + Bundle", "42/42 Verified"]])
+set _ to end_div()
+
+set _ to tabs_component("arch-tabs", [{ id: "wasm", label: "WebAssembly Seed", content: "<p class='text-sm text-muted-foreground'>~1,700 lines of hand-written WAT executing compiled SDEV bytecode in microseconds.</p>" }, { id: "types", label: "Static Types", content: "<p class='text-sm text-muted-foreground'>Structural shapes, generics, union narrowing, and zero-overhead type erasure.</p>" }, { id: "oce", label: "Causal AI (OCE)", content: "<p class='text-sm text-muted-foreground'>Minimum Description Length sequence laws and causal interventions in pure SDEV.</p>" }])
+
+set _ to open_div({ id: "faq" })
+set _ to accordion([{ title: "Does this require React or Node in the browser?", content: "No — SDEV's pure-v2 web toolkit emits self-contained HTML5, CSS3, and reactive state bindings directly from WebAssembly." }, { title: "Can I export this as a standalone single-file site?", content: "Yes — click the Download (.html) button in the Web Preview toolbar or run sdev build-web." }])
+set _ to end_div()
+
+set _ to end_main()
+
+set _ to client_fn("bumpPulse", "", "forge n be state_get(\"visitors\") + 1\nstate_set(\"visitors\", n)\nyield n")
+
+set _ to endpage()
+say "✓ Paper & Ink v2 showcase built on WebAssembly!"

@@ -261,6 +261,14 @@ to web_add_js with js_str
   return 0
 end
 
+to raw_css with rule_str
+  return web_add_css(rule_str)
+end
+
+to raw_js with js_str
+  return web_add_js(js_str)
+end
+
 to style with selector style_tome
   return web_add_css(web_style_rule(selector, style_tome))
 end
@@ -696,5 +704,7 @@ to save_html with path
 end
 
 to endpage
-  return render_html()
+  set full_doc to render_html()
+  set _ to write_file("sdev:web:html", full_doc)
+  return full_doc
 end

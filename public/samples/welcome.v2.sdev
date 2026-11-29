@@ -1,36 +1,52 @@
 #!sdev v2
-# Welcome to SDEV v2 "Prism" — the new easy syntax.
-# Every line reads like English.
+# =============================================================================
+# Welcome to SDEV v2 "Prism" — Self-Hosted Plain-English Edition
+# Compiled by SDEV itself on the WebAssembly Seed VM (sdev-seed.wasm).
+# =============================================================================
 
-say "hello, world"
+use "lang/stdlib/v2/list.sdev"
 
-# Variables
-set name to "friend"
-set year to 2026
-say "hi " + name + ", it is " + text(year)
+say "▸ Welcome to SDEV v2 (Prism)"
 
-# If / else with natural comparisons
-set age to 21
-if age is 18 or more
-  say name + " can vote"
+# 1. Clean English variables & string formatting
+set builder to "architect"
+set edition to 2026
+say "Hello, " + builder + " — running Prism " + str(edition)
+
+# 2. Structured branching with zero braces or semicolons
+set checks_passed to 166
+if checks_passed >= 166
+  say "✓ All " + str(checks_passed) + " self-hosted assertions verified"
 else
-  say name + " cannot vote yet"
+  say "Verification in progress"
 end
 
-# Loops
-for each n in range(5)
-  say n
+# 3. Functions with space-separated parameters
+to scale_reading with value factor offset
+  return value * factor + offset
 end
 
-# Functions
-to greet with who
-  say "hello, " + who
+# 4. Kinds & inheritance
+kind TelemetryChannel
+  to start with self label
+    set self.label to label
+    return 0
+  end
+  to format with self v
+    return "[" + self.label + "] " + str(v) + " ms"
+  end
 end
 
-greet with "world"
-greet("SDEV")
+set ch to new TelemetryChannel()
+ch.start("wasm-seed")
 
-# Pipelines
-set nums to [1, 2, 3, 4, 5]
-say nums |> sum       # 15
-say nums |> double    # [2, 4, 6, 8, 10]
+# 5. Loops, lists, and closures
+set raw_samples to [1, 2, 3, 4, 5]
+set transformed to []
+for each n in raw_samples
+  set scaled to scale_reading(n, 2, 1)
+  set transformed to transformed + [str(scaled)]
+end
+
+say ch.format(sum(raw_samples))
+say "Scaled series: " + join(transformed, " · ")

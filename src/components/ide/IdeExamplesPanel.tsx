@@ -10,9 +10,10 @@ interface IdeExamplesPanelProps {
 }
 
 const SAMPLE_FILES = [
-  { file: 'welcome.v2.sdev', label: 'welcome.v2.sdev', desc: 'Interactive v2 Prism tour' },
-  { file: 'quiz.ai.sdev', label: 'quiz.ai.sdev', desc: 'Compact sdev:ai quiz game' },
-  { file: 'todo.ai.sdev', label: 'todo.ai.sdev', desc: 'Compact sdev:ai task manager' },
+  { file: 'welcome.v2.sdev', label: 'welcome.v2.sdev', desc: 'Self-hosted Prism v2 tour (kinds, loops & functions)' },
+  { file: 'paper-studio.sdev', label: 'paper-studio.sdev', desc: 'Pure-v2 Paper & Ink web showcase in WASM' },
+  { file: 'todo.ai.sdev', label: 'todo.ai.sdev', desc: 'Compact sdev:ai (!#ai) release sprint board' },
+  { file: 'quiz.ai.sdev', label: 'quiz.ai.sdev', desc: 'Compact sdev:ai (!#ai) interactive quiz' },
 ];
 
 export function IdeExamplesPanel({

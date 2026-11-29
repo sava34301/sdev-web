@@ -7,29 +7,35 @@ type Demo = { file: string; code: string; output: string[] };
 /** Short, real-looking programs that show sdev reading like plain language. */
 const DEMOS: Demo[] = [
   {
-    file: 'hello.sdev',
-    code: `forge name be "Ada"\nspeak("Hello, " + name + "!")`,
-    output: ['Hello, Ada!'],
+    file: 'prism.sdev',
+    code: `#!sdev v2\nto welcome with who role\n  return who + " · " + role\nend\nsay welcome("Ada", "Compiler Architect")`,
+    output: ['Ada · Compiler Architect'],
   },
   {
     file: 'everyday.sdev',
-    code: `calculate 23 - 21\nprint the first 6 fibonacci numbers`,
-    output: ['2', '0  1  1  2  3  5'],
+    code: `calculate 2 to the power of 10\nprint the first 6 fibonacci numbers`,
+    output: ['1024', '0  1  1  2  3  5'],
   },
   {
-    file: 'loop.sdev',
-    code: `forge names be ["Ada", "Grace", "Linus"]\niterate name through names ::\n  speak("Welcome, " + name)\n;;`,
-    output: ['Welcome, Ada', 'Welcome, Grace', 'Welcome, Linus'],
+    file: 'pipeline.sdev',
+    code: `forge targets be ["WASM Seed", "x86-64 ELF", "Arduino C++"]\nspeak(targets |> weave(" · "))`,
+    output: ['WASM Seed · x86-64 ELF · Arduino C++'],
   },
 ];
 
-const KEYWORDS = new Set(['forge', 'be', 'speak', 'iterate', 'through', 'calculate', 'print']);
+const KEYWORDS = new Set([
+  'forge', 'be', 'speak', 'iterate', 'through', 'calculate', 'print',
+  'to', 'with', 'return', 'end', 'say', 'set', 'for', 'each', 'in', 'weave',
+]);
 
 function highlight(line: string) {
-  return line.split(/("[^"]*"?|\b\w+\b|::|;;)/g).map((part, i) => {
+  if (line.startsWith('#!')) {
+    return <span className="text-primary font-semibold">{line}</span>;
+  }
+  return line.split(/("[^"]*"?|\|>|\b\w+\b|::|;;)/g).map((part, i) => {
     if (!part) return null;
     if (part.startsWith('"')) return <span key={i} className="text-brand-green">{part}</span>;
-    if (KEYWORDS.has(part)) return <span key={i} className="text-primary">{part}</span>;
+    if (KEYWORDS.has(part) || part === '|>') return <span key={i} className="text-primary">{part}</span>;
     if (/^\d+$/.test(part)) return <span key={i} className="text-brand-amber">{part}</span>;
     if (part === '::' || part === ';;') return <span key={i} className="text-muted-foreground">{part}</span>;
     return <span key={i}>{part}</span>;

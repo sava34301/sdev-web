@@ -1,23 +1,38 @@
 !#ai
-// A to-do list, written in sdev:ai.
-v todos = []
-f add(task) {
-  todos = todos + [task]
-  p("Added: " + task)
+// ============================================================================
+// Release Engineering Board — Written in sdev:ai (!#ai)
+// Ultra-compact deterministic dialect for AI agents & rapid prototyping
+// ============================================================================
+
+v backlog = []
+
+f add_task(title, priority, owner) {
+  backlog = backlog + [{ title: title, priority: priority, owner: owner, done: false }]
 }
-f show() {
-  ? len(todos) == 0 {
-    p("Nothing to do!")
-    r null
-  }
-  v n = 0
-  each t in todos {
-    n = n + 1
-    p(str(n) + ". " + t)
-  }
+
+f complete_task(index) {
+  backlog[index].done = true
 }
-add("Buy milk")
-add("Write an sdev program")
-add("Share it with a friend")
-show()
-p("You have " + str(len(todos)) + " things to do.")
+
+f render_board() {
+  p("▸ SDEV Release Sprint Board")
+  v done_count = 0
+  v i = 0
+  each item in backlog {
+    v box = "[ ]"
+    ? item.done {
+      box = "[✓]"
+      done_count += 1
+    }
+    p("  " + box + " [" + item.priority + "] " + item.title + " (@" + item.owner + ")")
+    i += 1
+  }
+  p("Progress: " + str(done_count) + "/" + str(len(backlog)) + " milestones shipped")
+}
+
+add_task("Verify 87/87 compiler fixed-point checks", "P0", "compiler")
+add_task("Run pure-SDEV static type checker suite", "P0", "types")
+add_task("Bundle Paper & Ink reactive web assets", "P1", "web")
+complete_task(0)
+complete_task(1)
+render_board()

@@ -5,9 +5,10 @@ const KW = new Set([
   'forge', 'be', 'conjure', 'yield', 'ponder', 'otherwise', 'cycle', 'iterate', 'through', 'within',
   'speak', 'yeet', 'skip', 'essence', 'extend', 'attempt', 'rescue', 'also', 'either', 'isnt',
   'equals', 'differs', 'yep', 'nope', 'void', 'summon', 'new', 'self', 'async', 'await', 'ask',
-  // Prism v2
+  // Prism v2 & static type system
   'say', 'set', 'to', 'with', 'if', 'else', 'end', 'for', 'each', 'in', 'while', 'return',
   'kind', 'extends', 'super', 'make', 'capture', 'ref', 'call', 'throw',
+  'shape', 'component', 'signal', 'effect', 'computed', 'option',
   'use', 'true', 'false', 'and', 'or', 'not', 'break', 'continue',
   'when', 'is', 'add', 'as',
   // sdev:ai (!#ai) & hardware blocks

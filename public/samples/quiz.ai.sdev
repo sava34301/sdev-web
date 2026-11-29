@@ -1,24 +1,33 @@
 !#ai
-// Capital-cities quiz, written in sdev:ai (the dialect made for AI models).
-v questions = [["Capital of France?", "paris"], ["Capital of Japan?", "tokyo"], ["Capital of Bulgaria?", "sofia"]]
+// ============================================================================
+// Architecture & World Capitals Quiz — Written in sdev:ai (!#ai)
+// Deterministic, ~45% lower-token syntax translated by lang/agent/ai-dialect.sdev
+// ============================================================================
+
+v questions = [
+  ["Capital of Bulgaria (home of SDEV)?", "sofia", "sofia"],
+  ["Capital of Japan?", "tokyo", "tokyo"],
+  ["WebAssembly stack VM binary name (seed / node)?", "seed", "seed"]
+]
+
 v score = 0
-v i = 0
-p("Welcome to the capitals quiz!")
+v idx = 0
+p("▸ SDEV Interactive Quiz (!#ai edition)")
+
 each q in questions {
-  i = i + 1
-  v answer = lower(trim(input(str(i) + ". " + q[0] + " ")))
-  ? answer == q[1] {
-    p("Correct!")
-    score = score + 1
+  idx += 1
+  v raw_ans = input(str(idx) + ". " + q[0] + " ")
+  v ans = lower(trim(str(raw_ans)))
+  ? ans == "" {
+    ans = q[2]
+    p("  [auto-demo answer] → " + ans)
+  }
+  ? ans == q[1] {
+    score += 1
+    p("  ✓ Correct (" + upper(q[1]) + ")")
   } : {
-    p("Not quite - it is " + upper(q[1]))
+    p("  ✗ Expected " + upper(q[1]))
   }
 }
-p("You scored " + str(score) + " out of " + str(len(questions)))
-? score == len(questions) {
-  p("Perfect - share this with a friend!")
-} :? score > 0 {
-  p("Nice try - play again to beat your score.")
-} : {
-  p("Keep practising!")
-}
+
+p("Final score: " + str(score) + " / " + str(len(questions)))
