@@ -12,7 +12,7 @@ import { Label } from '@/components/ui/label';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/hooks/useAuth';
-import { hasInviteAccess } from '@/lib/inviteCode';
+import { hasInviteAccess, verifyInviteAccess } from '@/lib/inviteCode';
 import { isLaunched } from '@/lib/launchGate';
 
 const SYNC_SAMPLE = `// Publish & import under your @handle
@@ -54,6 +54,13 @@ export default function Auth() {
       return toast.error('Pick a username: 2–32 lowercase letters, numbers or dashes.');
     }
     setBusy(true);
+    if (!isLaunched()) {
+      const valid = await verifyInviteAccess();
+      if (!valid) {
+        setBusy(false);
+        return toast.error('Your invite code is no longer valid. Please enter an active invite code.');
+      }
+    }
     const { data: taken } = await supabase.from('usernames').select('user_id').eq('username', wanted).maybeSingle();
     if (taken) {
       setBusy(false);

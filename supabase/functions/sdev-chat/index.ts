@@ -273,12 +273,12 @@ Deno.serve(async (req) => {
     for (const m of messages) {
       if (
         !m || typeof m !== "object" ||
-        !["user", "assistant"].includes(m.role) ||
+        m.role !== "user" ||
         typeof m.content !== "string" ||
         m.content.length === 0 ||
         m.content.length > 8000
       ) {
-        return errorResponse("Invalid message: each must have role user/assistant and content string ≤ 8000 chars", 400);
+        return errorResponse("Invalid message: each must have role 'user' and content string ≤ 8000 chars", 400);
       }
     }
 
