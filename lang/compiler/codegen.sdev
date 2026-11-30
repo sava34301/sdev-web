@@ -248,6 +248,12 @@ to patch_i16 with pos target
     return 0
   end
   set off to target - (pos + 2)
+  if off > 32767
+    throw "program too large for the seed VM: jump of " + str(off) + " bytes exceeds the 16-bit range"
+  end
+  if off < 0 - 32768
+    throw "program too large for the seed VM: jump of " + str(off) + " bytes exceeds the 16-bit range"
+  end
   if off < 0
     set off to off + 65536
   end
@@ -724,6 +730,7 @@ to emit_call with name nargs
     set expr_type[0] to 0
   end
   if known is 1
+    check_target16(target)
     emit_byte(target % 256)
     emit_byte((target / 256) % 256)
   else
@@ -773,6 +780,14 @@ to emit_ref with name
   return 0
 end
 
+# CALL and CLOSURE carry an unsigned 16-bit code offset in the seed VM.
+to check_target16 with target
+  if target > 65535
+    throw "program too large for the seed VM: code offset " + str(target) + " is beyond 64 KiB"
+  end
+  return 0
+end
+
 # Back-patch every deferred CALL now that all function offsets are known.
 to resolve_pending_calls
   set r to 1
@@ -782,6 +797,9 @@ to resolve_pending_calls
     if idx >= 0
       set target to fn_offsets[idx + 1]
       set pos to pend_pos[r]
+      if bc[pos] is 96
+        check_target16(target)
+      end
       set bc[pos + 1] to target % 256
       set bc[pos + 2] to (target / 256) % 256
       if bc[pos] is not 96
@@ -1383,6 +1401,7 @@ to parse_atom with pos
       emit_byte(97)
       patch_i16(lover, bc[0])
       emit_byte(197)
+      check_target16(lbody_off)
       emit_byte(lbody_off % 256)
       emit_byte((lbody_off / 256) % 256)
       emit_byte(lncaps)

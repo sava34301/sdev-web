@@ -166,7 +166,7 @@ export async function runWasm(
   modules = (await withStdlib(source, modules)) ?? undefined;
   setSeedLoader(loadSeedBytes);
   const isDiagnosticError = (msg: string) =>
-    /unknown function|expected \d+ args|joining lists with \+|unknown (?:parent )?kind|outside of a loop|too many (?:globals|locals)|overflow/.test(msg);
+    /unknown function|expected \d+ args|joining lists with \+|unknown (?:parent )?kind|outside of a loop|too many (?:globals|locals)|overflow|too large for the seed VM/.test(msg);
 
   // Check with the reference compiler first so syntax or semantic issues fail
   // fast without spinning up the WASM self-hosted compiler.
