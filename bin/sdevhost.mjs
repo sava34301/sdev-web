@@ -174,14 +174,19 @@ async function prefetch(scriptSrc, args) {
 
 async function main() {
   const rawArgs = process.argv.slice(2);
+  // --v1: compile with v1_driver.sdev (the v1 compiler written in v2);
+  // --v1-self: with v1_self.sdev (the v1 compiler written in v1), as the
+  // IDE's "v1 · Self-Hosted Compiler" runtime does.
   let v1Mode = false;
-  if (rawArgs[0] === '--v1') {
+  let v1Self = false;
+  if (rawArgs[0] === '--v1' || rawArgs[0] === '--v1-self') {
     v1Mode = true;
+    v1Self = rawArgs[0] === '--v1-self';
     rawArgs.shift();
   }
   const [scriptPath, ...args] = rawArgs;
   if (!scriptPath) {
-    console.error('usage: node bin/sdevhost.mjs [--v1] <program.sdev> [args...]');
+    console.error('usage: node bin/sdevhost.mjs [--v1 | --v1-self] <program.sdev> [args...]');
     process.exit(2);
   }
   const scriptSrc = readFileSync(scriptPath, 'utf8');
@@ -195,7 +200,7 @@ async function main() {
   let program;
   try {
     if (v1Mode) {
-      program = await compileWith(await v1Driver(), scriptSrc, collectModules(scriptSrc));
+      program = await compileWith(await (v1Self ? v1SelfDriver() : v1Driver()), scriptSrc, collectModules(scriptSrc));
     } else {
       (await oracle())(scriptSrc);
       program = await selfCompile(scriptSrc);
