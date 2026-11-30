@@ -274,7 +274,7 @@ export function compileSdevBytecode(code: string): BytecodeResult {
     })();
     const ast = new Parser(new Lexer(stripBoardBlocks(target), { sourceLanguage: 'auto' }).tokenize()).parse();
     const chunk = new Compiler().compile(ast);
-    return { disasm: disassemble(chunk) };
+    return { disasm: disassemble(chunk.entry) };
   } catch (e) {
     return { disasm: '', error: e instanceof SdevError ? e.message : String(e) };
   }

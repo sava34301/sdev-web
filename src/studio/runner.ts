@@ -12,7 +12,8 @@
  *      canonical linter diagnostics (`lintSdevSource`).
  */
 
-import { Lexer, type Token } from '@/lang/core/lexer';
+import { Lexer } from '@/lang/core/lexer';
+import type { Token } from '@/lang/core/tokens';
 import { Parser } from '@/lang/core/parser';
 import { Interpreter, type InterpreterTraceHook } from '@/lang/runtime/interpreter';
 import { SdevError } from '@/lang/core/errors';
