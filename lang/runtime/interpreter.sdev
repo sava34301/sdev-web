@@ -82,6 +82,448 @@ to ip_parse_int with s
   return val
 end
 
+# ---- Decimal Floats ---------------------------------------------------------
+# A float is a seed VM f64 box. The v2 compiler only picks float opcodes for
+# values it knows are floats, so a box read back out of a tagged value is
+# re-typed with fneg(): the arithmetic below works on negated operands
+# (-a op -b), which IEEE negation keeps exact. Only `is`, `<` and `>` compare
+# floats in v2, so <=, >= and "not equal" are spelled with those.
+
+# Decimal literal digits (no point) and digits-after-point -> f64. Exact
+# (one correctly rounded division) while the digits fit in 2^53.
+to ip_dec_to_f with digits sc
+  set ten to i2f(10)
+  set acc to i2f(0)
+  set n to length(digits)
+  set i to 0
+  while i < n
+    set acc to acc * ten + i2f(ord(digits, i) - 48)
+    set i to i + 1
+  end
+  set p to i2f(1)
+  while sc > 0
+    set p to p * ten
+    set sc to sc - 1
+  end
+  return acc / p
+end
+
+# Text -> f64 for num(): optional sign, digits, optional fraction.
+to ip_parse_float with s
+  set t to trim(concat(s, ""))
+  set n to length(t)
+  set i to 0
+  set neg to 0
+  if n > 0 and ord(t, 0) is 45
+    set neg to 1
+    set i to 1
+  else if n > 0 and ord(t, 0) is 43
+    set i to 1
+  end
+  set digits to ""
+  set sc to 0
+  set seen_point to 0
+  while i < n
+    set d to ord(t, i)
+    if d is 46 and seen_point is 0
+      set seen_point to 1
+    else if d >= 48 and d <= 57
+      set digits to concat(digits, chr(d))
+      if seen_point is 1
+        set sc to sc + 1
+      end
+    else
+      break
+    end
+    set i to i + 1
+  end
+  set f to ip_dec_to_f(digits, sc)
+  if neg is 1
+    return fneg(f)
+  end
+  return f
+end
+
+# Exact fmod (JavaScript `%`): subtract the largest doubling of |b| that
+# fits; each step is exact, so the remainder is too. Sign follows a.
+to ip_fmod with ab bb
+  set r to fabs(ab)
+  set d to fabs(bb)
+  set two to i2f(2)
+  set zero to i2f(0)
+  if ((r - r) is zero) is 0
+    return zero / zero
+  end
+  if (d > zero) is 0
+    return zero / zero
+  end
+  while (d < r) or (d is r)
+    set t to d
+    set t2 to t * two
+    while (t2 < r) or (t2 is r)
+      set t to t2
+      set t2 to t * two
+    end
+    set r to r - t
+  end
+  if fneg(ab) > zero
+    return fneg(r)
+  end
+  return r
+end
+
+# Little-endian decimal bignums for the float printer: b[0] = digit count,
+# b[1..] = digits (b[1] least significant). Sized by the caller.
+to ip_bn_new with cap
+  set b to mklist(cap + 2)
+  set b[0] to 0
+  return b
+end
+
+to ip_bn_set with b v
+  set n to 0
+  while v > 0
+    set n to n + 1
+    set b[n] to v % 10
+    set v to v / 10
+  end
+  set b[0] to n
+  return b
+end
+
+to ip_bn_copy with dst src
+  set n to src[0]
+  set i to 1
+  while i <= n
+    set dst[i] to src[i]
+    set i to i + 1
+  end
+  set dst[0] to n
+  return dst
+end
+
+# b *= k in place (0 <= k < 2^27, so digit * k + carry stays in i32)
+to ip_bn_mul with b k
+  set n to b[0]
+  set carry to 0
+  set i to 1
+  while i <= n
+    set t to b[i] * k + carry
+    set b[i] to t % 10
+    set carry to t / 10
+    set i to i + 1
+  end
+  while carry > 0
+    set n to n + 1
+    set b[n] to carry % 10
+    set carry to carry / 10
+  end
+  while n > 0 and b[n] is 0
+    set n to n - 1
+  end
+  set b[0] to n
+  return b
+end
+
+to ip_bn_add with dst src
+  set n to dst[0]
+  set m to src[0]
+  set top to n
+  if m > top
+    set top to m
+  end
+  set carry to 0
+  set i to 1
+  while i <= top
+    set s to carry
+    if i <= n
+      set s to s + dst[i]
+    end
+    if i <= m
+      set s to s + src[i]
+    end
+    set dst[i] to s % 10
+    set carry to s / 10
+    set i to i + 1
+  end
+  if carry > 0
+    set top to top + 1
+    set dst[top] to carry
+  end
+  set dst[0] to top
+  return dst
+end
+
+# dst -= src (requires dst >= src)
+to ip_bn_sub with dst src
+  set n to dst[0]
+  set m to src[0]
+  set borrow to 0
+  set i to 1
+  while i <= n
+    set s to dst[i] - borrow
+    if i <= m
+      set s to s - src[i]
+    end
+    if s < 0
+      set s to s + 10
+      set borrow to 1
+    else
+      set borrow to 0
+    end
+    set dst[i] to s
+    set i to i + 1
+  end
+  while n > 0 and dst[n] is 0
+    set n to n - 1
+  end
+  set dst[0] to n
+  return dst
+end
+
+to ip_bn_cmp with a b
+  if a[0] > b[0]
+    return 1
+  end
+  if a[0] < b[0]
+    return 0 - 1
+  end
+  set i to a[0]
+  while i >= 1
+    if a[i] > b[i]
+      return 1
+    end
+    if a[i] < b[i]
+      return 0 - 1
+    end
+    set i to i - 1
+  end
+  return 0
+end
+
+# Shortest round-trip text for an f64 box, exactly as JavaScript's
+# Number.prototype.toString prints it (the v1 TypeScript interpreter's
+# output). The value M * 2^E and its rounding interval are computed exactly
+# as decimal bignums scaled by 10^sc; the first digit count whose rounded-down
+# or rounded-up candidate lies inside the interval wins, nearest first.
+to ip_fmt_float with x
+  set by to mklist(8)
+  set i to 0
+  while i < 8
+    set by[i] to fbyte(x, i)
+    set i to i + 1
+  end
+  set neg to 0
+  if by[7] >= 128
+    set neg to 1
+  end
+  set ex to (by[7] % 128) * 16 + by[6] / 16
+  set top to by[6] % 16
+  set frac_zero to 0
+  if top is 0 and by[5] is 0 and by[4] is 0 and by[3] is 0 and by[2] is 0 and by[1] is 0 and by[0] is 0
+    set frac_zero to 1
+  end
+  if ex is 2047
+    if frac_zero is 0
+      return "NaN"
+    end
+    if neg is 1
+      return "-Infinity"
+    end
+    return "Infinity"
+  end
+  if ex is 0 and frac_zero is 1
+    return "0"
+  end
+  set e2 to 0 - 1074
+  if ex > 0
+    set top to top + 16
+    set e2 to ex - 1075
+  end
+  set inclusive to 0
+  if by[0] % 2 is 0
+    set inclusive to 1
+  end
+  set mag to e2
+  if mag < 0
+    set mag to 0 - mag
+  end
+  set cap to 40 + (mag * 7) / 10
+  # unit u = 2^(E-2), or 5^sc with sc = 2 - E decimal places
+  set u to ip_bn_set(ip_bn_new(cap), 1)
+  set sc to 0
+  if e2 >= 2
+    set k to e2 - 2
+    while k >= 20
+      set _ to ip_bn_mul(u, 1048576)
+      set k to k - 20
+    end
+    while k > 0
+      set _ to ip_bn_mul(u, 2)
+      set k to k - 1
+    end
+  else
+    set sc to 2 - e2
+    set k to sc
+    while k >= 11
+      set _ to ip_bn_mul(u, 48828125)
+      set k to k - 11
+    end
+    while k > 0
+      set _ to ip_bn_mul(u, 5)
+      set k to k - 1
+    end
+  end
+  # xv = 4 * M * u ; hi = xv + 2u ; lo = xv - 2u (xv - u below a power of 2)
+  set mb to mklist(7)
+  set mb[0] to top
+  set j to 1
+  while j < 7
+    set mb[j] to by[6 - j]
+    set j to j + 1
+  end
+  set xv to ip_bn_new(cap)
+  set tmp to ip_bn_new(cap)
+  set j to 0
+  while j < 7
+    set _ to ip_bn_mul(xv, 256)
+    set _ to ip_bn_copy(tmp, u)
+    set _ to ip_bn_mul(tmp, mb[j])
+    set _ to ip_bn_add(xv, tmp)
+    set j to j + 1
+  end
+  set _ to ip_bn_mul(xv, 4)
+  set hi to ip_bn_copy(ip_bn_new(cap), xv)
+  set _ to ip_bn_add(hi, u)
+  set _ to ip_bn_add(hi, u)
+  set lo to ip_bn_copy(ip_bn_new(cap), xv)
+  set _ to ip_bn_sub(lo, u)
+  if ex <= 1 or frac_zero is 0
+    set _ to ip_bn_sub(lo, u)
+  end
+  set len to xv[0]
+  set cd to ip_bn_new(cap)
+  set cu to ip_bn_new(cap)
+  set pick to xv
+  set p to 1
+  while p <= len
+    set cut to len - p
+    set _ to ip_bn_copy(cd, xv)
+    set i to 1
+    while i <= cut
+      set cd[i] to 0
+      set i to i + 1
+    end
+    set c to ip_bn_cmp(cd, lo)
+    set down_ok to 0
+    if c > 0 or (c is 0 and inclusive is 1)
+      set down_ok to 1
+    end
+    # cu = cd + 10^cut
+    set _ to ip_bn_copy(cu, cd)
+    set i to cut + 1
+    set carry to 1
+    while carry > 0
+      if i > cu[0]
+        set cu[0] to i
+        set cu[i] to 0
+      end
+      set s to cu[i] + carry
+      set cu[i] to s % 10
+      set carry to s / 10
+      set i to i + 1
+    end
+    set c to ip_bn_cmp(cu, hi)
+    set up_ok to 0
+    if c < 0 or (c is 0 and inclusive is 1)
+      set up_ok to 1
+    end
+    if cut is 0
+      set up_ok to 0
+    end
+    if down_ok is 1 and up_ok is 1
+      # nearer candidate wins; a tie keeps the even last digit
+      set d to xv[cut]
+      set rest to 0
+      set i to 1
+      while i < cut
+        if xv[i] is not 0
+          set rest to 1
+        end
+        set i to i + 1
+      end
+      if d > 5 or (d is 5 and rest is 1) or (d is 5 and rest is 0 and xv[cut + 1] % 2 is 1)
+        set down_ok to 0
+      else
+        set up_ok to 0
+      end
+    end
+    if down_ok is 1
+      set pick to cd
+      break
+    end
+    if up_ok is 1
+      set pick to cu
+      break
+    end
+    set p to p + 1
+  end
+  set nd to pick[0]
+  set low to 1
+  while low < nd and pick[low] is 0
+    set low to low + 1
+  end
+  set digits to ""
+  set i to nd
+  while i >= low
+    set digits to concat(digits, chr(48 + pick[i]))
+    set i to i - 1
+  end
+  set out to ip_fmt_digits(digits, nd - sc)
+  if neg is 1
+    return concat("-", out)
+  end
+  return out
+end
+
+# Lay out significant digits s with decimal exponent n (value = 0.s * 10^n)
+# the way JavaScript's Number::toString does.
+to ip_fmt_digits with s n
+  set k to length(s)
+  if k <= n and n <= 21
+    set out to concat(s, "")
+    set i to k
+    while i < n
+      set out to concat(out, "0")
+      set i to i + 1
+    end
+    return out
+  end
+  if 0 < n and n <= 21
+    return concat(substr(s, 0, n), concat(".", substr(s, n, k - n)))
+  end
+  if 0 - 6 < n and n <= 0
+    set out to "0."
+    set i to n
+    while i < 0
+      set out to concat(out, "0")
+      set i to i + 1
+    end
+    return concat(out, s)
+  end
+  set e to n - 1
+  set sign to "+"
+  if e < 0
+    set sign to "-"
+    set e to 0 - e
+  end
+  set mant to substr(s, 0, 1)
+  if k > 1
+    set mant to concat(mant, concat(".", substr(s, 1, k - 1)))
+  end
+  return concat(mant, concat("e", concat(sign, str(e))))
+end
+
 # ---- Growable Vector [arr, count] -----------------------------------------
 
 to ip_vec_new with cap
@@ -174,7 +616,7 @@ end
 
 # ---- Runtime Tagged Values [tag, payload] ---------------------------------
 # Tags: 0=nil, 1=int, 2=str, 3=bool, 4=list(vec), 5=tome(map),
-#       6=fn, 7=class, 8=inst, 9=bound_method, 10=builtin
+#       6=fn, 7=class, 8=inst, 9=bound_method, 10=builtin, 11=float(f64 box)
 
 to ip_val_nil
   set v to mklist(2)
@@ -188,6 +630,43 @@ to ip_val_int with n
   set v[0] to 1
   set v[1] to n
   return v
+end
+
+to ip_val_float with f
+  set v to mklist(2)
+  set v[0] to 11
+  set v[1] to f
+  return v
+end
+
+to ip_is_num with v
+  if v[0] is 1 or v[0] is 11
+    return 1
+  end
+  return 0
+end
+
+# The f64 box behind a number value (ints are converted).
+to ip_num_box with v
+  if v[0] is 11
+    return v[1]
+  end
+  return i2f(v[1])
+end
+
+# Number-value helpers for builtins (int stays int unless a float is involved)
+to ip_num_lt with a b
+  if a[0] is 1 and b[0] is 1
+    return a[1] < b[1]
+  end
+  return fneg(ip_num_box(b)) < fneg(ip_num_box(a))
+end
+
+to ip_num_add with a b
+  if a[0] is 1 and b[0] is 1
+    return ip_val_int(a[1] + b[1])
+  end
+  return ip_val_float(fneg(fneg(ip_num_box(a)) + fneg(ip_num_box(b))))
 end
 
 to ip_val_str with s
@@ -246,6 +725,16 @@ to ip_truthy with v
     end
     return 0
   end
+  if tag is 11
+    set nf to fneg(v[1])
+    if nf is i2f(0)
+      return 0
+    end
+    if (nf is nf) is 0
+      return 0
+    end
+    return 1
+  end
   return 1
 end
 
@@ -254,7 +743,7 @@ to ip_typeof_str with v
   if tag is 0
     return "nothing"
   end
-  if tag is 1
+  if tag is 1 or tag is 11
     return "number"
   end
   if tag is 2
@@ -288,6 +777,9 @@ to ip_val_str_repr with v in_col
   end
   if tag is 1
     return str(v[1])
+  end
+  if tag is 11
+    return ip_fmt_float(v[1])
   end
   if tag is 2
     return concat(v[1], "")
@@ -359,6 +851,12 @@ end
 to ip_val_eq with a b
   set ta to a[0]
   set tb to b[0]
+  if (ta is 11 or tb is 11) and ip_is_num(a) is 1 and ip_is_num(b) is 1
+    if fneg(ip_num_box(a)) is fneg(ip_num_box(b))
+      return 1
+    end
+    return 0
+  end
   if ta is not tb
     return 0
   end
@@ -559,18 +1057,40 @@ to ip_lex with src err_box
       set _ to ip_vec_push(toks, ip_mk_tok(3, buf, 0, sline))
     else if ip_is_digit(c) is 1
       set v to 0
+      set digits to ""
       while i < n
         set d to ord(src, i)
         if d is 95
           set i to i + 1
         else if ip_is_digit(d) is 1
           set v to v * 10 + (d - 48)
+          set digits to concat(digits, chr(d))
           set i to i + 1
         else
           break
         end
       end
-      set _ to ip_vec_push(toks, ip_mk_tok(1, "", v, line))
+      # `1.5` is a float literal (token 6: digits without the point, scale);
+      # `xs.1` style member access never has a digit right after a number.
+      if i + 1 < n and ord(src, i) is 46 and ip_is_digit(ord(src, i + 1)) is 1
+        set i to i + 1
+        set fsc to 0
+        while i < n
+          set d to ord(src, i)
+          if d is 95
+            set i to i + 1
+          else if ip_is_digit(d) is 1
+            set digits to concat(digits, chr(d))
+            set fsc to fsc + 1
+            set i to i + 1
+          else
+            break
+          end
+        end
+        set _ to ip_vec_push(toks, ip_mk_tok(6, digits, fsc, line))
+      else
+        set _ to ip_vec_push(toks, ip_mk_tok(1, "", v, line))
+      end
     else if ip_is_alpha(c) is 1
       set start to i
       while i < n and ip_is_alnum(ord(src, i)) is 1
@@ -806,6 +1326,10 @@ to ip_parse_primary with p
   if tk is 1
     set p[2] to p[2] + 1
     return ip_nd2(1, ln, t[2])
+  end
+  if tk is 6
+    set p[2] to p[2] + 1
+    return ip_nd2(17, ln, ip_dec_to_f(t[1], t[2]))
   end
   if tk is 3
     set p[2] to p[2] + 1
@@ -1642,6 +2166,17 @@ to ip_call_builtin with env name args line
       return ip_raise(env, "int() expects 1 argument", line)
     end
     set a0 to args[0]
+    if ip_str_eq(name, "num") is 1
+      if a0[0] is 11
+        return a0
+      end
+      if a0[0] is 2 and find(a0[1], ".") >= 0
+        return ip_val_float(ip_parse_float(a0[1]))
+      end
+    end
+    if a0[0] is 11
+      return ip_val_int(f2i(a0[1]))
+    end
     if a0[0] is 1 or a0[0] is 3
       return ip_val_int(a0[1])
     end
@@ -1886,63 +2421,54 @@ to ip_call_builtin with env name args line
   end
 
   if ip_str_eq(name, "abs") is 1
+    if args[0][0] is 11
+      return ip_val_float(fabs(args[0][1]))
+    end
     return ip_val_int(abs(args[0][1]))
   end
 
   if ip_str_eq(name, "min") is 1
+    set arr to args
+    set cnt to nargs
     if nargs is 1 and args[0][0] is 4
       set vec to args[0][1]
-      if vec[1] is 0
-        return ip_val_int(0)
-      end
       set arr to vec[0]
-      set best to arr[0][1]
-      set i to 1
-      while i < vec[1]
-        if arr[i][1] < best
-          set best to arr[i][1]
-        end
-        set i to i + 1
-      end
-      return ip_val_int(best)
+      set cnt to vec[1]
     end
-    set best to args[0][1]
+    if cnt is 0
+      return ip_val_int(0)
+    end
+    set best to arr[0]
     set i to 1
-    while i < nargs
-      if args[i][1] < best
-        set best to args[i][1]
+    while i < cnt
+      if ip_num_lt(arr[i], best)
+        set best to arr[i]
       end
       set i to i + 1
     end
-    return ip_val_int(best)
+    return best
   end
 
   if ip_str_eq(name, "max") is 1
+    set arr to args
+    set cnt to nargs
     if nargs is 1 and args[0][0] is 4
       set vec to args[0][1]
-      if vec[1] is 0
-        return ip_val_int(0)
-      end
       set arr to vec[0]
-      set best to arr[0][1]
-      set i to 1
-      while i < vec[1]
-        if arr[i][1] > best
-          set best to arr[i][1]
-        end
-        set i to i + 1
-      end
-      return ip_val_int(best)
+      set cnt to vec[1]
     end
-    set best to args[0][1]
+    if cnt is 0
+      return ip_val_int(0)
+    end
+    set best to arr[0]
     set i to 1
-    while i < nargs
-      if args[i][1] > best
-        set best to args[i][1]
+    while i < cnt
+      if ip_num_lt(best, arr[i])
+        set best to arr[i]
       end
       set i to i + 1
     end
-    return ip_val_int(best)
+    return best
   end
 
   if ip_in_words("|range|sequence|", name) is 1
@@ -1983,13 +2509,13 @@ to ip_call_builtin with env name args line
   if ip_str_eq(name, "sum") is 1
     set vec to args[0][1]
     set arr to vec[0]
-    set total to 0
+    set total to ip_val_int(0)
     set i to 0
     while i < vec[1]
-      set total to total + arr[i][1]
+      set total to ip_num_add(total, arr[i])
       set i to i + 1
     end
-    return ip_val_int(total)
+    return total
   end
 
   if ip_in_words("|push|gather|append|", name) is 1
@@ -2256,6 +2782,10 @@ to ip_eval_binary with env sc op lnode rnode line
     return ip_val_bool(1)
   end
 
+  if (lv[0] is 11 or rv[0] is 11) and ip_is_num(lv) is 1 and ip_is_num(rv) is 1
+    return ip_float_binop(env, op, lv, rv, line)
+  end
+
   if ip_str_eq(op, "+") is 1
     if lv[0] is 2 or rv[0] is 2
       return ip_val_str(concat(ip_stringify(lv), ip_stringify(rv)))
@@ -2346,6 +2876,54 @@ to ip_eval_binary with env sc op lnode rnode line
   return ip_raise(env, concat("invalid comparison with '", concat(op, "'")), line)
 end
 
+# Arithmetic and comparison with at least one float operand (the other may
+# be an int). na/nb hold -a/-b so the v2 compiler emits float opcodes:
+# a+b = -(na+nb), a-b = -(na-nb), a*b = na*nb, a/b = na/nb, a<b = nb<na.
+to ip_float_binop with env op lv rv line
+  set na to fneg(ip_num_box(lv))
+  set nb to fneg(ip_num_box(rv))
+  set zero to i2f(0)
+  if ip_str_eq(op, "+") is 1
+    return ip_val_float(fneg(na + nb))
+  end
+  if ip_str_eq(op, "-") is 1
+    return ip_val_float(fneg(na - nb))
+  end
+  if ip_str_eq(op, "*") is 1
+    return ip_val_float(na * nb)
+  end
+  if ip_str_eq(op, "/") is 1
+    if nb is zero
+      return ip_raise(env, "division by zero", line)
+    end
+    return ip_val_float(na / nb)
+  end
+  if ip_str_eq(op, "%") is 1
+    if nb is zero
+      return ip_raise(env, "modulo by zero", line)
+    end
+    # floored like the TypeScript interpreter: the result takes b's sign
+    set r to fneg(ip_fmod(ip_num_box(lv), ip_num_box(rv)))
+    if ((r < zero) and (nb > zero)) or ((r > zero) and (nb < zero))
+      return ip_val_float(fneg(r + nb))
+    end
+    return ip_val_float(fneg(r))
+  end
+  if ip_str_eq(op, "<") is 1
+    return ip_val_bool(nb < na)
+  end
+  if ip_str_eq(op, ">") is 1
+    return ip_val_bool(na < nb)
+  end
+  if ip_str_eq(op, "<=") is 1
+    return ip_val_bool((na > nb) or (na is nb))
+  end
+  if ip_str_eq(op, ">=") is 1
+    return ip_val_bool((na < nb) or (na is nb))
+  end
+  return ip_raise(env, concat("unsupported operand types for '", concat(op, "'")), line)
+end
+
 to ip_str_cmp with a b
   set na to length(a)
   set nb to length(b)
@@ -2383,6 +2961,9 @@ to ip_eval with env sc nd
 
   if nk is 1
     return ip_val_int(nd[2])
+  end
+  if nk is 17
+    return ip_val_float(nd[2])
   end
   if nk is 2
     return ip_val_str(nd[2])
@@ -2452,6 +3033,9 @@ to ip_eval with env sc nd
       return ip_val_nil()
     end
     if ip_str_eq(op, "-") is 1
+      if val[0] is 11
+        return ip_val_float(fneg(val[1]))
+      end
       if val[0] is not 1
         return ip_raise(env, "unary '-' requires a number", ln)
       end

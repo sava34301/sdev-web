@@ -328,43 +328,89 @@ set emit_enabled[0] to 1
 emit_byte(64)
 set _jmp_main to placeholder16()
 
-set _i to 1
+# Function bodies follow the leading JMP to main. JMP offsets are i16, so
+# when the bodies are longer than 32767 bytes they are emitted a second time
+# with trampoline JMPs (each hop fits; sizes come from the first attempt).
+# Programs whose bodies fit never take the second attempt.
 set _fstop to fn_names[0] + 1
-while _i < _fstop
-  set fn_offsets[_i] to bc[0]
-  set loc_names[0] to 0
-  set loc_types[0] to 0
-  set pos to fn_body_start[_i]
-  set pos to parse_params(pos)
-  set _extras to fn_extras[_i]
-  if _extras > 0
-    emit_byte(98)
-    emit_byte(_extras)
+set _fsize to mklist(_fstop + 1)
+set _tramp to mklist(_fstop + 1)
+set _start to bc[0]
+set _pend0 to pend_names[0]
+set _attempt to 0
+set _hoisting to 1
+while _hoisting
+  set bc[0] to _start
+  set pend_names[0] to _pend0
+  set pend_pos[0] to _pend0
+  set _chain to _jmp_main
+  # Offsets from an earlier attempt are stale: calls must go through the
+  # pending list again, exactly as on the first attempt.
+  set _i to 1
+  while _i < _fstop
+    set fn_offsets[_i] to 0
+    set _i to _i + 1
   end
-  set cur_fn[0] to _i
-  # Milestone 6c: silent pre-walk registers every assigned name as a local
-  # in source order, so loads that precede the first assignment of a name
-  # resolve locally — matching the reference compiler's collect pass.
-  set _ppos to pos
-  set _psyms to sym_names[0]
-  set emit_enabled[0] to 0
-  set in_func[0] to 1
-  set _pend to parse_block(pos)
-  set emit_enabled[0] to 1
-  set sym_names[0] to _psyms
-  set sym_types[0] to _psyms
-  set pos to _ppos
-  set in_func[0] to 1
-  set pos to parse_block(pos)
-  emit_byte(1)
-  emit_i32(0)
-  emit_byte(97)
-  set in_func[0] to 0
-  set cur_fn[0] to 0
-  set _i to _i + 1
+  set _i to 1
+  while _i < _fstop
+    if _tramp[_i] is 1
+      patch_i16(_chain, bc[0])
+      emit_byte(64)
+      set _chain to placeholder16()
+    end
+    set fn_offsets[_i] to bc[0]
+    set loc_names[0] to 0
+    set loc_types[0] to 0
+    set pos to fn_body_start[_i]
+    set pos to parse_params(pos)
+    set _extras to fn_extras[_i]
+    if _extras > 0
+      emit_byte(98)
+      emit_byte(_extras)
+    end
+    set cur_fn[0] to _i
+    # Milestone 6c: silent pre-walk registers every assigned name as a local
+    # in source order, so loads that precede the first assignment of a name
+    # resolve locally — matching the reference compiler's collect pass.
+    set _ppos to pos
+    set _psyms to sym_names[0]
+    set emit_enabled[0] to 0
+    set in_func[0] to 1
+    set _pend to parse_block(pos)
+    set emit_enabled[0] to 1
+    set sym_names[0] to _psyms
+    set sym_types[0] to _psyms
+    set pos to _ppos
+    set in_func[0] to 1
+    set pos to parse_block(pos)
+    emit_byte(1)
+    emit_i32(0)
+    emit_byte(97)
+    set in_func[0] to 0
+    set cur_fn[0] to 0
+    set _fsize[_i] to bc[0] - fn_offsets[_i]
+    set _i to _i + 1
+  end
+  set _hoisting to 0
+  if _attempt is 0 and bc[0] - (_jmp_main + 2) > 32767
+    set _attempt to 1
+    set _hoisting to 1
+    set _pos to _start
+    set _after to _start
+    set _i to 1
+    while _i < _fstop
+      if _pos + _fsize[_i] + 3 - _after > 32767
+        set _tramp[_i] to 1
+        set _pos to _pos + 3
+        set _after to _pos
+      end
+      set _pos to _pos + _fsize[_i]
+      set _i to _i + 1
+    end
+  end
 end
 
-patch_i16(_jmp_main, bc[0])
+patch_i16(_chain, bc[0])
 
 set skip_fn_defs[0] to 1
 set pos to 0

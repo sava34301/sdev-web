@@ -222,24 +222,64 @@ function emit(stmts, em) {
   const jmpToMainPos = em.placeholder16();
   const afterJmpToMain = em.here();
 
-  // Emit each function body
-  for (const f of funcs) {
-    const info = em.functions.get(f.name);
-    info.offset = em.here();
-    // Local slot table: params first, then locals in declaration order.
-    const locals = new Map();
-    f.params.forEach((p, i) => locals.set(p, i));
-    // Scan for `set` and function params to determine extra locals.
-    collectSets(f.body, locals);
-    const extra = locals.size - f.params.length;
-    if (extra > 0) { em.emit(OP.ENTER); em.emit(extra); }
-    for (const s of f.body) emitStmt(s, em, locals);
-    // Fallthrough guard: implicit `return 0`.
-    em.emit(OP.PUSH_I32); em.emitI32(0); em.emit(OP.RET);
+  // Emit each function body. `tramp[i]` puts a trampoline JMP before
+  // function i (see below); the chain of jumps ends at main.
+  const sizes = [];
+  const emitBodies = (tramp) => {
+    let chainPos = jmpToMainPos;
+    let chainAfter = afterJmpToMain;
+    funcs.forEach((f, i) => {
+      if (tramp && tramp[i]) {
+        em.patchI16(chainPos, em.here() - chainAfter);
+        em.emit(OP.JMP);
+        chainPos = em.placeholder16();
+        chainAfter = em.here();
+      }
+      const info = em.functions.get(f.name);
+      info.offset = em.here();
+      // Local slot table: params first, then locals in declaration order.
+      const locals = new Map();
+      f.params.forEach((p, j) => locals.set(p, j));
+      // Scan for `set` and function params to determine extra locals.
+      collectSets(f.body, locals);
+      const extra = locals.size - f.params.length;
+      if (extra > 0) { em.emit(OP.ENTER); em.emit(extra); }
+      for (const s of f.body) emitStmt(s, em, locals);
+      // Fallthrough guard: implicit `return 0`.
+      em.emit(OP.PUSH_I32); em.emitI32(0); em.emit(OP.RET);
+      sizes[i] = em.here() - info.offset;
+    });
+    return { chainPos, chainAfter };
+  };
+  const siteCounts = [...em.functions.values()].map((info) => [info.patchSites.length, info.refSites.length]);
+  let chain = emitBodies(null);
+
+  // JMP offsets are i16. When the function bodies are longer than that,
+  // emit them again with trampoline JMPs placed so every hop fits (sizes are
+  // known from the first attempt and do not change). Programs whose bodies
+  // fit are untouched — this path never runs for them.
+  if (em.here() - afterJmpToMain > 32767) {
+    em.bytes.length = afterJmpToMain;
+    [...em.functions.values()].forEach((info, k) => {
+      info.patchSites.length = siteCounts[k][0];
+      info.refSites.length = siteCounts[k][1];
+    });
+    const tramp = [];
+    let pos = afterJmpToMain;
+    let after = afterJmpToMain;
+    funcs.forEach((f, i) => {
+      if (pos + sizes[i] + 3 - after > 32767) {
+        tramp[i] = true;
+        pos += 3;
+        after = pos;
+      }
+      pos += sizes[i];
+    });
+    chain = emitBodies(tramp);
   }
 
-  // Patch the leading JMP to point at main
-  em.patchI16(jmpToMainPos, em.here() - afterJmpToMain);
+  // Patch the last JMP in the chain to point at main
+  em.patchI16(chain.chainPos, em.here() - chain.chainAfter);
 
   // Emit main
   for (const s of main) emitStmt(s, em, null); // null → globals
