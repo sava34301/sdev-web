@@ -41,13 +41,13 @@ export function SiteNav() {
 
   return (
     <header data-testid="site-nav" className="sticky top-0 z-50 border-b border-border bg-background/85 backdrop-blur-md">
-      <div className="wrap flex h-16 items-center gap-3 2xl:gap-6">
+      <div className="wrap !max-w-[1600px] flex h-16 items-center gap-3 2xl:gap-6">
         <Link to="/" data-testid="site-nav-logo" className="flex shrink-0 items-center gap-2.5">
           <SdevMark size={28} className="rounded-[7px] ring-1 ring-border dark:ring-foreground/20" />
           <span className="font-display text-[19px] font-bold tracking-tight">sdev</span>
         </Link>
 
-        <nav className="hidden xl:flex min-w-0 items-center gap-0.5 2xl:gap-1" aria-label="Main">
+        <nav className="hidden min-[1400px]:flex min-w-0 items-center gap-0.5 2xl:gap-1" aria-label="Main">
           {SITE_LINKS.map((l) => {
             const label = t(l.labelKey);
             const isDonate = l.to === '/donate';
@@ -71,7 +71,7 @@ export function SiteNav() {
           })}
         </nav>
 
-        <div className="ml-auto hidden xl:flex shrink-0 items-center gap-1.5 2xl:gap-2">
+        <div className="ml-auto hidden min-[1400px]:flex shrink-0 items-center gap-1.5 2xl:gap-2">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button
@@ -211,7 +211,7 @@ export function SiteNav() {
           </Link>
         </div>
 
-        <div className="ml-auto flex xl:hidden items-center gap-2">
+        <div className="ml-auto flex min-[1400px]:hidden items-center gap-2">
           <button
             type="button"
             data-testid="site-nav-theme-toggle-mobile"
@@ -236,7 +236,7 @@ export function SiteNav() {
       </div>
 
       {open && (
-        <div data-testid="site-nav-mobile" className="xl:hidden border-t border-border bg-background">
+        <div data-testid="site-nav-mobile" className="min-[1400px]:hidden border-t border-border bg-background">
           <div className="wrap py-6 flex flex-col">
             {SITE_LINKS.map((l) => (
               <Link
