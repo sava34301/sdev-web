@@ -255,7 +255,10 @@ function runSelfHostedTool(toolRelPath: string, toolArgs: string[]): void {
   const here = dirname(fileURLToPath(import.meta.url));
   const candidates = [resolve(process.cwd()), resolve(here, '../..'), resolve(here, '..')];
   const root = candidates.find((c) => existsSync(resolve(c, 'bin/sdevhost.mjs')) && existsSync(resolve(c, toolRelPath)));
-  if (!root) die(`cannot locate self-hosted driver "${toolRelPath}"`);
+  if (!root) {
+    die(`this command runs the self-hosted tool ${toolRelPath}, which ships with the sdev source, not the standalone CLI download.\n` +
+      `Run it from a checkout of the sdev repository (or any folder inside one).`);
+  }
   // The tool's own `use "lang/..."` imports resolve from the toolchain root,
   // so run it there and hand it absolute paths for the user's files.
   const userArgs = toolArgs.map((arg, i) => {

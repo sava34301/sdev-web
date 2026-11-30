@@ -120,7 +120,7 @@ export function WebPreviewPanel({ state }: Props) {
         : doc;
 
   return (
-    <div className="h-full flex flex-col bg-muted/10">
+    <div className="h-full flex flex-col bg-background text-foreground">
       {/* ── Top Studio Toolbar ── */}
       <div className="flex items-center gap-1.5 px-3 py-1.5 border-b border-border/40 bg-card/40 flex-wrap">
         <Globe className="w-4 h-4 text-primary shrink-0" />

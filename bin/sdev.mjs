@@ -47873,7 +47873,10 @@ function runSelfHostedTool(toolRelPath, toolArgs) {
   const here = dirname5(fileURLToPath2(import.meta.url));
   const candidates2 = [resolve9(process.cwd()), resolve9(here, "../.."), resolve9(here, "..")];
   const root = candidates2.find((c) => existsSync5(resolve9(c, "bin/sdevhost.mjs")) && existsSync5(resolve9(c, toolRelPath)));
-  if (!root) die(`cannot locate self-hosted driver "${toolRelPath}"`);
+  if (!root) {
+    die(`this command runs the self-hosted tool ${toolRelPath}, which ships with the sdev source, not the standalone CLI download.
+Run it from a checkout of the sdev repository (or any folder inside one).`);
+  }
   const userArgs = toolArgs.map((arg, i) => {
     if (arg.startsWith("-")) return arg;
     const afterOut = i > 0 && (toolArgs[i - 1] === "-o" || toolArgs[i - 1] === "--out");
