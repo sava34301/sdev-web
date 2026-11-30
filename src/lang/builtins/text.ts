@@ -3,7 +3,7 @@
  * starting with the self-hosted understander (lang/agent/understander.sdev) —
  * can be written in sdev itself. Mirrored in the Python interpreter.
  */
-import { SdevFunction } from './utils';
+import { SdevFunction, type OutputCallback } from './utils';
 import { SdevError } from '../core/errors';
 import { regexProblem } from './regex-guard';
 

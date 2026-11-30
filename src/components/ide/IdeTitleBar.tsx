@@ -27,6 +27,8 @@ interface IdeTitleBarProps {
   activeFile?: IdeFile;
   currentCloudId: string | null;
   runMode: RunMode;
+  /** set when the active file (header or dialect) overrides the chosen engine */
+  runModeNote?: string;
   onSetRunMode: (mode: RunMode) => void;
   isRunning: boolean;
   isTranslating: boolean;
@@ -75,6 +77,7 @@ export function IdeTitleBar({
   activeFile,
   currentCloudId,
   runMode,
+  runModeNote,
   onSetRunMode,
   isRunning,
   isTranslating,
@@ -478,6 +481,7 @@ export function IdeTitleBar({
         <div
           role="group"
           aria-label="Execution runtime"
+          title={runModeNote}
           className="hidden sm:flex items-center border border-border rounded-md overflow-hidden bg-background/50 h-7 p-0.5 gap-0.5"
         >
           {(
@@ -502,7 +506,7 @@ export function IdeTitleBar({
                   {rt.label}
                 </button>
               </TooltipTrigger>
-              <TooltipContent>{rt.tip}</TooltipContent>
+              <TooltipContent>{runModeNote ? `${rt.tip} — ${runModeNote}` : rt.tip}</TooltipContent>
             </Tooltip>
           ))}
         </div>

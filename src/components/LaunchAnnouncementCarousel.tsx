@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Dialog, DialogContent } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { ArrowRight, ArrowLeft, Rocket, Sparkles, Code2, Cpu, Globe2, PartyPopper, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { SdevCode } from '@/components/home/SdevCode';
@@ -120,7 +120,7 @@ export function LaunchAnnouncementCarousel() {
 
   return (
     <Dialog open={open} onOpenChange={(v) => (v ? setOpen(true) : close())}>
-      <DialogContent className="max-w-xl p-0 overflow-hidden bg-card border-border rounded-2xl">
+      <DialogContent aria-describedby={undefined} className="max-w-xl p-0 overflow-hidden bg-card border-border rounded-2xl">
         <button
           onClick={close}
           className="absolute right-4 top-4 z-10 rounded-full p-1.5 text-muted-foreground hover:text-foreground hover:bg-muted transition"
@@ -133,9 +133,9 @@ export function LaunchAnnouncementCarousel() {
           <div className="mx-auto mb-4 inline-flex items-center gap-2 px-3 py-1 rounded-full border border-border font-mono text-[11px] uppercase tracking-wider text-muted-foreground">
             <Icon className="h-3.5 w-3.5 text-primary" /> {slide.eyebrow}
           </div>
-          <h2 className="font-display text-3xl sm:text-4xl font-extrabold tracking-tight text-foreground mb-5">
+          <DialogTitle className="font-display text-3xl sm:text-4xl font-extrabold tracking-tight text-foreground mb-5">
             {slide.title}
-          </h2>
+          </DialogTitle>
           <div className="flex-1 text-base text-foreground/90 max-w-lg mx-auto">
             {slide.body}
           </div>

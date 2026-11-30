@@ -37,3 +37,6 @@ dist-ssr
 .tmp_snippet_*
 __pycache__/
 *.pyc
+
+# Office lock files
+~$*

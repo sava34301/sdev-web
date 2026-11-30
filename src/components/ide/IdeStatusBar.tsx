@@ -5,6 +5,8 @@ import type { IdeFile, RunMode } from '@/ide/types';
 interface Props {
   statusMsg: string;
   runMode: RunMode;
+  /** set when the active file (header or dialect) overrides the chosen engine */
+  runModeNote?: string;
   onCycleRunMode?: () => void;
   activeFile?: IdeFile;
   lines: number;
@@ -25,6 +27,7 @@ interface Props {
 export function IdeStatusBar({
   statusMsg,
   runMode,
+  runModeNote,
   onCycleRunMode,
   activeFile,
   lines,
@@ -92,7 +95,11 @@ export function IdeStatusBar({
           type="button"
           onClick={onCycleRunMode}
           className="ide-status-seg"
-          title="Click to cycle execution runtime (v1 Interp → v1 VM → v2 Self-Hosted)"
+          title={
+            runModeNote
+              ? `${runModeNote}. Click to change the default runtime for other files (v1 Interp → v1 VM → v2 Self-Hosted)`
+              : 'Click to cycle execution runtime (v1 Interp → v1 VM → v2 Self-Hosted)'
+          }
         >
           {runMode === 'v2' ? (
             <Sparkles className="w-3 h-3 ide-status-accent" />
