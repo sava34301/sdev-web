@@ -124,11 +124,11 @@ var listDialects = defineTool2({
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   handler: async ({ search }, ctx) => {
     if (!ctx.isAuthenticated()) return { content: [{ type: "text", text: "Not authenticated" }], isError: true };
-    let q = supabaseForUser(ctx).from("dialects").select("id,name,slug,description,languages,visibility,latest_version,user_id").order("install_count", { ascending: false }).limit(100);
+    const me = ctx.getUserId();
+    let q = supabaseForUser(ctx).from("dialects").select("id,name,slug,description,languages,visibility,latest_version,user_id").or(me ? `visibility.eq.public,user_id.eq.${me}` : "visibility.eq.public").order("install_count", { ascending: false }).limit(100);
     if (search) q = q.ilike("name", `%${search}%`);
     const { data, error } = await q;
     if (error) throw new ToolError2(error.message);
-    const me = ctx.getUserId();
     const dialects = (data ?? []).map((d) => ({
       name: d.name,
       slug: d.slug,
