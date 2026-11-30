@@ -8,6 +8,24 @@ export function hasInviteAccess(): boolean {
   return localStorage.getItem(KEY) === '1';
 }
 
+export async function verifyInviteAccess(): Promise<boolean> {
+  if (typeof window === 'undefined') return false;
+  const code = localStorage.getItem(CODE_KEY)?.trim();
+  if (!code) {
+    clearInviteAccess();
+    return false;
+  }
+  const { data, error } = await (supabase.rpc as unknown as (
+    fn: string,
+    args: Record<string, unknown>,
+  ) => Promise<{ data: unknown; error: unknown }>)('is_invite_valid', { _code: code });
+  if (error || data !== true) {
+    clearInviteAccess();
+    return false;
+  }
+  return true;
+}
+
 export function clearInviteAccess() {
   try {
     localStorage.removeItem(KEY);

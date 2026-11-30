@@ -1545,7 +1545,7 @@ export function translateSite(
   let text = dict?.[key] ?? fallback[key] ?? key;
   if (vars) {
     for (const [varKey, value] of Object.entries(vars)) {
-      text = text.replaceAll(`{${varKey}}`, String(value));
+      text = text.split(`{${varKey}}`).join(String(value));
     }
   }
   return text;

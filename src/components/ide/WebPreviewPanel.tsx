@@ -270,7 +270,7 @@ export function WebPreviewPanel({ state }: Props) {
               <iframe
                 ref={iframeRef}
                 title="sdev web preview"
-                sandbox="allow-scripts allow-forms allow-modals allow-popups allow-same-origin"
+                sandbox="allow-scripts allow-forms allow-modals allow-popups"
                 srcDoc={doc}
                 className="w-full h-full border-0"
               />

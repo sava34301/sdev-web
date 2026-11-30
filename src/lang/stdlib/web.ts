@@ -548,8 +548,13 @@ export function createWebBuiltins(emit: WebEmitCallback): Map<string, SdevFuncti
       }
     }
 
-    if (typeof attrs.html === 'string') rawHtml = attrs.html;
-    else if (typeof attrs.innerHTML === 'string') rawHtml = attrs.innerHTML;
+    const sanitizeHtml = (s: string) =>
+      s
+        .replace(/<\s*script\b[^>]*>[\s\S]*?<\s*\/\s*script\s*>/gi, '')
+        .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+        .replace(/\bjavascript\s*:/gi, '');
+    if (typeof attrs.html === 'string') rawHtml = sanitizeHtml(attrs.html);
+    else if (typeof attrs.innerHTML === 'string') rawHtml = sanitizeHtml(attrs.innerHTML);
     if (typeof attrs.text === 'string' && !text) text = attrs.text;
     if (isFunction(attrs.children) && !childrenFn) childrenFn = attrs.children;
     if (Array.isArray(attrs.children) && !childrenList) childrenList = attrs.children as unknown[];
@@ -2059,7 +2064,18 @@ export function createWebBuiltins(emit: WebEmitCallback): Map<string, SdevFuncti
 
   /* ─────────────────────────── Raw Passthrough & Export ─────────────────────────── */
 
-  builtins.set('raw_html', { type: 'builtin', call: (args: unknown[]) => { push(asStr(args[0])); mark(); return null; }});
+  builtins.set('raw_html', {
+    type: 'builtin',
+    call: (args: unknown[]) => {
+      const safe = asStr(args[0])
+        .replace(/<\s*script\b[^>]*>[\s\S]*?<\s*\/\s*script\s*>/gi, '')
+        .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+        .replace(/\bjavascript\s*:/gi, '');
+      push(safe);
+      mark();
+      return null;
+    },
+  });
   builtins.set('raw_css',  { type: 'builtin', call: (args: unknown[]) => { state.css.push(asStr(args[0])); mark(); return null; }});
   builtins.set('raw_js',   { type: 'builtin', call: (args: unknown[]) => { state.js.push(asStr(args[0])); mark(); return null; }});
 

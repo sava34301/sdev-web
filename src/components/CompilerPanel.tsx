@@ -54,7 +54,7 @@ export function CompilerPanel({ code, fileName = 'output.sdev', onOutput }: Comp
 
       const fullDisasm = [
         disassemble(compiled.entry),
-        ...compiled.entry.functions.map((fn) => `\n; === fn ${fn.name || '<anon>'} (arity ${fn.arity}) ===\n` + disassemble(fn)),
+        ...compiled.entry.functions.map((fn) => `\n; === fn ${fn.name || '<anon>'} (arity ${fn.params.length}) ===\n` + disassemble(fn)),
       ].join('\n');
 
       setChunk(compiled);
@@ -112,7 +112,7 @@ export function CompilerPanel({ code, fileName = 'output.sdev', onOutput }: Comp
   const handleDownloadBytecode = useCallback(() => {
     if (!chunk) return;
     const binary = serializeChunk(chunk);
-    downloadBlob(new Blob([binary.buffer as ArrayBuffer], { type: 'application/octet-stream' }), `${baseName}.sdevc`);
+    downloadBlob(new Blob([binary], { type: 'application/octet-stream' }), `${baseName}.sdevc`);
     toast.success(`Exported ${baseName}.sdevc (${binary.byteLength} bytes)`);
   }, [chunk, baseName]);
 
@@ -145,7 +145,7 @@ export function CompilerPanel({ code, fileName = 'output.sdev', onOutput }: Comp
                 {countInstructions(chunk)} ops
               </span>
               <span className="px-1.5 py-0.5 rounded bg-background/70 border border-border/40">
-                {chunk.entry.constants.length} consts
+                {chunk.constants.numbers.length + chunk.constants.strings.length} consts
               </span>
               <span className="px-1.5 py-0.5 rounded bg-background/70 border border-border/40">
                 {chunk.entry.functions.length} fns
