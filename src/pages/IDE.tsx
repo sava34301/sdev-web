@@ -48,7 +48,23 @@ import type { GraphicsCommand, TurtleState } from '@/lang/stdlib/graphics';
 import type { IdeFile, IdeFolder, SidePanel, BottomPanel, RunMode, IdeSettings } from '@/ide/types';
 import type { UiState, UiCallback } from '@/lang/stdlib/ui';
 import type { WebState } from '@/lang/stdlib/web';
+import type { DialectSpec } from '@/lang/dialect/spec';
 import { SdevMark } from '@/components/site/SdevMark';
+
+/**
+ * A new file's starter program. With a personal dialect active the file is
+ * written in that dialect (its comment marker, its words, v2 `say`), so the
+ * header comment is a comment there too and the file runs as created.
+ */
+function starterContent(name: string, dialect: DialectSpec | null): string {
+  if (!dialect) return `# ${name}\n\nspeak("Hello from ${name}!")\n`;
+  const marker = dialect.style.commentMarker || '#';
+  return `${marker} ${name}\n\n${dialectizeWord(dialect, 'say')} "Hello from ${name}!"\n`;
+}
+
+function dialectizeWord(dialect: DialectSpec, word: string): string {
+  return dialect.names[word] ?? word;
+}
 
 const PersonalPanel = lazy(() => import('@/components/ide/PersonalPanel').then(m => ({ default: m.PersonalPanel })));
 const IdeCommandPalette = lazy(() => import('@/components/ide/IdeCommandPalette').then(m => ({ default: m.IdeCommandPalette })));
@@ -929,6 +945,7 @@ export default function IDEPage() {
 
   const newFile = useCallback((folderId: string | null = null, initialContent?: string, customName?: string) => {
     const id = nextFileId();
+    const dialect = initialContent === undefined ? activeDialectCtx ?? getActiveDialect() : null;
     let created: IdeFile | null = null;
     setFiles((prev) => {
       let name = customName || uniqueUntitled(prev);
@@ -939,13 +956,13 @@ export default function IDEPage() {
         while (prev.some((f) => f.name === `${base}-${n}.sdev`)) n++;
         name = `${base}-${n}.sdev`;
       }
-      created = { id, name, content: initialContent ?? `// ${name}\n\nspeak("Hello from ${name}!")\n`, folderId };
+      created = { id, name, content: initialContent ?? starterContent(name, dialect), folderId };
       return [...prev, created];
     });
     setOpenIds((prev) => [...prev, id]);
     setActiveId(id);
     return created;
-  }, []);
+  }, [activeDialectCtx]);
 
   const duplicateFile = useCallback((fileId: string) => {
     const src = files.find((f) => f.id === fileId);
@@ -1094,6 +1111,34 @@ export default function IDEPage() {
     },
     [openIds, activeId]
   );
+
+  /** Read the open (syntax-free) file with the understander so the dialect adapter can adapt it. */
+  const understandActiveForAdapter = useCallback(async (): Promise<string | null> => {
+    if (!activeFile) return null;
+    const stripped = stripSignature(activeFile.content);
+    const bodySum = checksum(stripped);
+    if (activeFile.understood?.bodySum === bodySum) return activeFile.understood.source;
+    const { understandAsync, definedNames, understandKey, AGENT_VERSION } = await import('@/lang/agent');
+    const projectNamesSet = new Set<string>();
+    for (const f of files) {
+      if (f.id === activeFile.id) continue;
+      for (const n of definedNames(stripSignature(f.content))) projectNamesSet.add(n);
+    }
+    const projectNames = [...projectNamesSet];
+    const res = await understandAsync(stripped, { projectNames });
+    const fileId = activeFile.id;
+    const meta = {
+      key: understandKey(stripped, JSON.stringify([AGENT_VERSION, null, projectNames])),
+      bodySum,
+      source: res.source,
+      notesCount: res.notes.length,
+      brainUsed: res.brainUsed,
+      fromCache: !!res.cached,
+      recipeOps: translationHasDiff(stripped, res.source) ? buildTranslationRecipe(stripped, res.source).length : undefined,
+    };
+    setFiles((prev) => prev.map((f) => (f.id === fileId && checksum(stripSignature(f.content)) === bodySum ? { ...f, understood: meta } : f)));
+    return res.source;
+  }, [activeFile, files]);
 
   const downloadCurrentFile = useCallback(
     async (variant: 'written' | 'translated' = 'written') => {
@@ -1492,6 +1537,12 @@ export default function IDEPage() {
         <PersonalPanel
           content={activeFile?.content}
           onReplaceContent={updateActiveContent}
+          understoodSource={
+            activeFile?.understood && activeFile.understood.bodySum === checksum(activePlainBody)
+              ? activeFile.understood.source
+              : null
+          }
+          onUnderstand={understandActiveForAdapter}
         />
       )}
       {sidePanel === 'settings' && (
