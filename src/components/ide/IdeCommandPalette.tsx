@@ -72,6 +72,8 @@ export function IdeCommandPalette({
       { id: 'rt-v1', label: 'Switch Runtime: v1 Interpreter', description: 'Tree-walk interpreter with Graphics, UI & Web DSL', icon: Zap, action: () => onSetRunMode('interpreter'), category: 'Run & Build' },
       { id: 'rt-vm', label: 'Switch Runtime: v1 Bytecode Stack VM', description: 'Compile AST to bytecode chunk and execute on VM', icon: Cpu, action: () => onSetRunMode('vm'), category: 'Run & Build' },
       { id: 'rt-v2', label: 'Switch Runtime: v2 Self-Hosted WASM', description: 'Run on the self-hosted sdev-in-sdev compiler', icon: Sparkles, action: () => onSetRunMode('v2'), category: 'Run & Build' },
+      { id: 'rt-self-interp', label: 'Switch Runtime: Self-Hosted Interpreter', description: 'interpreter.sdev — SDEV interpreter written in SDEV (v1 & v2)', icon: Sparkles, action: () => onSetRunMode('self-interp'), category: 'Run & Build' },
+      { id: 'rt-v1-self', label: 'Switch Runtime: v1 Self-Hosted Compiler', description: 'v1_self.sdev — v1 compiler written in v1, on the seed VM', icon: Sparkles, action: () => onSetRunMode('v1-self'), category: 'Run & Build' },
     ] : []),
     ...(onOpenWasi ? [{ id: 'wasi', label: 'Build WASI 0.2 Component (.wasm)', description: 'Export WebAssembly component & polyglot WIT bindings', icon: Boxes, action: onOpenWasi, category: 'Run & Build' }] : []),
 

@@ -1,5 +1,6 @@
 import { aiKey, aiUrl, aiHeaders, aiModel, AI_NOT_CONFIGURED } from '../_shared/ai.ts';
-import { handleCors, jsonResponse, errorResponse } from '../_shared/http.ts';
+import { requireUser } from '../_shared/auth.ts';
+import { corsHeaders, handleCors, jsonResponse, errorResponse } from '../_shared/http.ts';
 
 /**
  * AI-assisted dialect drafting.
@@ -18,6 +19,9 @@ interface Body {
 Deno.serve(async (req) => {
   const preflight = handleCors(req);
   if (preflight) return preflight;
+
+  const denied = await requireUser(req, corsHeaders);
+  if (denied) return denied;
 
   if (!aiKey()) {
     return errorResponse(AI_NOT_CONFIGURED, 500);

@@ -12,9 +12,11 @@ export interface TemplateEntry {
 import { template as launchReminder } from './launch-reminder.tsx'
 import { template as launchDay } from './launch-day.tsx'
 import { template as postLaunchGuide } from './post-launch-guide.tsx'
+import { template as whatsNewRedesign } from './whats-new-redesign.tsx'
 
 export const TEMPLATES: Record<string, TemplateEntry> = {
   'launch-reminder': launchReminder,
   'launch-day': launchDay,
   'post-launch-guide': postLaunchGuide,
+  'whats-new-redesign': whatsNewRedesign,
 }

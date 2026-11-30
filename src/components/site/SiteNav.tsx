@@ -1,13 +1,16 @@
 import { useEffect, useState } from 'react';
 import { Link, NavLink, useLocation } from 'react-router-dom';
-import { ArrowUpRight, Check, ChevronDown, Globe, Heart, Menu, Moon, Sun, X } from 'lucide-react';
+import { ArrowUpRight, Check, ChevronDown, Eye, Globe, Heart, KeyRound, LogOut, Menu, Moon, Package, Sun, UserCircle, X } from 'lucide-react';
 import { useAuthContext } from '@/contexts/AuthContext';
 import { useSitePreferences } from '@/contexts/SitePreferencesContext';
 import { SITE_LANGUAGES, type SiteTranslationKey } from '@/lib/site-i18n';
+import { initialsFrom } from '@/lib/avatar';
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { SdevMark } from './SdevMark';
@@ -123,13 +126,81 @@ export function SiteNav() {
             {t('nav.mySdev')}
           </NavLink>
 
-          <Link
-            to={auth?.user ? '/account' : '/auth'}
-            data-testid="site-nav-account"
-            className="whitespace-nowrap px-2 xl:px-2.5 py-1.5 text-[12.5px] xl:text-sm text-muted-foreground hover:text-foreground"
-          >
-            {auth?.user ? t('nav.account') : t('nav.signIn')}
-          </Link>
+          {auth?.user ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  data-testid="site-nav-account"
+                  className="inline-flex h-8 xl:h-9 items-center gap-2 rounded-full border border-border bg-card/70 pl-1.5 pr-2.5 text-xs font-medium text-foreground transition-colors hover:border-foreground/40"
+                >
+                  {auth.profile?.avatar_url ? (
+                    <img
+                      src={auth.profile.avatar_url}
+                      alt={auth.profile.display_name || 'avatar'}
+                      className="h-5 w-5 rounded-full object-cover"
+                    />
+                  ) : (
+                    <span className="grid h-5 w-5 place-items-center rounded-full bg-[hsl(var(--ink))] font-mono text-[9px] font-bold text-[hsl(var(--lime))]">
+                      {initialsFrom(auth.profile?.display_name || auth.username || auth.user.email || 'SD')}
+                    </span>
+                  )}
+                  <span className="max-w-[96px] truncate font-mono text-[11px]">
+                    {auth.username ? `@${auth.username}` : (auth.profile?.display_name || t('nav.account'))}
+                  </span>
+                  <ChevronDown className="h-3 w-3 text-muted-foreground" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-56">
+                <DropdownMenuLabel className="space-y-0.5">
+                  <div className="truncate text-xs font-semibold text-foreground">
+                    {auth.profile?.display_name || (auth.username ? `@${auth.username}` : auth.user.email)}
+                  </div>
+                  <div className="truncate font-mono text-[10px] font-normal text-muted-foreground">
+                    {auth.user.email}
+                  </div>
+                </DropdownMenuLabel>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem asChild className="cursor-pointer gap-2 text-xs">
+                  <Link to="/account">
+                    <UserCircle className="h-3.5 w-3.5 text-primary" /> {t('nav.account')}
+                  </Link>
+                </DropdownMenuItem>
+                {auth.username && (
+                  <DropdownMenuItem asChild className="cursor-pointer gap-2 text-xs">
+                    <Link to={`/u/${auth.username}`}>
+                      <Eye className="h-3.5 w-3.5 text-primary" /> Public profile (@{auth.username})
+                    </Link>
+                  </DropdownMenuItem>
+                )}
+                <DropdownMenuItem asChild className="cursor-pointer gap-2 text-xs">
+                  <Link to="/account?tab=packages">
+                    <Package className="h-3.5 w-3.5 text-primary" /> My packages
+                  </Link>
+                </DropdownMenuItem>
+                <DropdownMenuItem asChild className="cursor-pointer gap-2 text-xs">
+                  <Link to="/account?tab=security">
+                    <KeyRound className="h-3.5 w-3.5 text-primary" /> Security &amp; backup
+                  </Link>
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  onClick={() => void auth.signOut('local')}
+                  className="cursor-pointer gap-2 text-xs text-destructive focus:text-destructive"
+                >
+                  <LogOut className="h-3.5 w-3.5" /> Sign out
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : (
+            <Link
+              to="/auth"
+              data-testid="site-nav-account"
+              className="whitespace-nowrap px-2 xl:px-2.5 py-1.5 text-[12.5px] xl:text-sm text-muted-foreground hover:text-foreground"
+            >
+              {t('nav.signIn')}
+            </Link>
+          )}
 
           <Link
             to="/ide"

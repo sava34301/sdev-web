@@ -9,7 +9,7 @@ import { SiteFooter } from '@/components/site/SiteFooter';
 import { CanvasPanel } from '@/components/CanvasPanel';
 import { WebPreviewPanel } from '@/components/ide/WebPreviewPanel';
 import { SdevCode } from '@/components/home/SdevCode';
-import { openInIde, runSdev, type RunResult } from '@/components/home/engine';
+import { openInIde, runSdevAsync, editionLabel, type RunResult } from '@/components/home/engine';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/hooks/useAuth';
 
@@ -42,6 +42,7 @@ export default function Gist() {
   const [loading, setLoading] = useState(true);
   const [starred, setStarred] = useState(false);
   const [res, setRes] = useState<RunResult | null>(null);
+  const [running, setRunning] = useState(false);
 
   useEffect(() => {
     if (!slug) return;
@@ -156,8 +157,18 @@ export default function Gist() {
               )}
               <div className="text-sm">
                 <div className="font-medium">
-                  {author?.display_name || (authorHandle ? `@${authorHandle}` : 'sdev author')}
-                  {authorHandle && author?.display_name && <span className="ml-2 font-mono text-xs text-muted-foreground">@{authorHandle}</span>}
+                  {authorHandle ? (
+                    <Link to={`/u/${authorHandle}`} className="hover:underline">
+                      {author?.display_name || `@${authorHandle}`}
+                    </Link>
+                  ) : (
+                    author?.display_name || 'sdev author'
+                  )}
+                  {authorHandle && author?.display_name && (
+                    <Link to={`/u/${authorHandle}`} className="ml-2 font-mono text-xs text-primary hover:underline">
+                      @{authorHandle}
+                    </Link>
+                  )}
                 </div>
                 <div className="font-mono text-xs text-muted-foreground">
                   {linesCount} lines · shared {new Date(gist.created_at).toLocaleDateString()}
@@ -170,8 +181,20 @@ export default function Gist() {
           </div>
 
           <div className="lg:col-span-4 flex flex-wrap gap-2 lg:justify-end">
-            <button data-testid="gist-run" onClick={() => setRes(runSdev(gist.content))} className="btn-ink !h-10">
-              <Play className="h-4 w-4" /> {res ? 'Run again' : 'Run program'}
+            <button
+              data-testid="gist-run"
+              disabled={running}
+              onClick={async () => {
+                setRunning(true);
+                try {
+                  setRes(await runSdevAsync(gist.content));
+                } finally {
+                  setRunning(false);
+                }
+              }}
+              className="btn-ink !h-10 disabled:opacity-60"
+            >
+              {running ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />} {res ? 'Run again' : 'Run program'}
             </button>
             <button data-testid="gist-open-ide" onClick={() => openInIde(gist.content, gist.title, navigate)} className="btn-line !h-10">
               <ExternalLink className="h-4 w-4" /> Open in IDE
@@ -189,7 +212,7 @@ export default function Gist() {
           <section data-testid="gist-output" className="mt-8 overflow-hidden rounded-2xl border border-border bg-card">
             <div className="flex items-center justify-between border-b border-border px-5 py-3">
               <span className="label">Live execution</span>
-              <span className="font-mono text-xs text-muted-foreground">{res.ms.toFixed(2)} ms · real interpreter</span>
+              <span className="font-mono text-xs text-muted-foreground">{res.ms.toFixed(2)} ms · {editionLabel(res.edition)}</span>
             </div>
             {res.web?.produced && (
               <div className="border-b border-border bg-white text-[#13161b]">

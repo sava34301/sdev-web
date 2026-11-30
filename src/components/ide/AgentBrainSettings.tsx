@@ -91,10 +91,10 @@ export function AgentBrainSettings() {
   const supported = browserBrainSupported();
   const stateText =
     !supported ? 'Not available in this browser (needs WebGPU — Chrome, Edge, or recent Safari).'
-    : b.state === 'ready' ? 'Ready — runs on this computer, works offline.'
-    : b.state === 'loading' ? `Preparing… ${Math.round(b.progress * 100)}% (first time only)`
+    : b.state === 'ready' ? `Ready — runs on this computer, works offline${b.model ? ` (${b.model})` : ''}.`
+    : b.state === 'loading' ? `Downloading in the background… ${Math.round(b.progress * 100)}% (first time only — runs never wait for it)`
     : b.state === 'failed' || b.state === 'unsupported' ? b.text
-    : 'Starts by itself the first time a file needs it (about 1 GB, kept by the browser).';
+    : 'Downloads in the background the first time a file needs it (about 1 GB, kept by the browser). Or press Prepare now.';
 
   return (
     <div>

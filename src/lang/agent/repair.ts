@@ -529,10 +529,21 @@ export function repair(source: string, ctx: RepairContext = {}): RepairResult {
       return raw;
     }
 
-    const statements = splitStatements(line);
+    // `pad` indents what a statement becomes: the body of a one-line
+    // `if … then <statement>` is read like any other statement, one level in.
+    const statements = splitStatements(line).map((text) => ({ text, pad: '' }));
     const rewritten: string[] = [];
+    let mark = 0;
+    let pad = '';
+    const settle = () => {
+      if (pad) for (let k = mark; k < rewritten.length; k++) rewritten[k] = pad + rewritten[k].split('\n').join('\n' + pad);
+    };
 
-    for (const original of statements) {
+    for (let si = 0; si < statements.length; si++) {
+      settle();
+      mark = rewritten.length;
+      pad = statements[si].pad;
+      const original = statements[si].text;
       // "I want ...", "please ...", "let's ..." — the sentence around the statement.
       const stmt = original.replace(FILLER_HEAD, '').trim() || original;
       const toks = wordsOf(stmt);
@@ -625,10 +636,19 @@ export function repair(source: string, ctx: RepairContext = {}): RepairResult {
           rewritten.push(stmt);
           continue;
         }
-        case 'if':
+        case 'if': {
           learn(headKey, 'if');
+          // `if x > 3 then print "big"` — the body goes on its own line, in a block.
+          const oneLine = rest.match(/^(.*?\S)\s+then\s+(.*?)\s*$/is);
+          const body = oneLine?.[2].replace(/^[:{]\s*/, '').trim();
+          if (oneLine && body) {
+            rewritten.push(`if ${cond(oneLine[1])}`);
+            statements.splice(si + 1, 0, { text: body, pad: pad + '  ' }, { text: 'end', pad });
+            continue;
+          }
           rewritten.push(`if ${cond(rest)}`);
           continue;
+        }
         case 'else': {
           learn(headKey, 'else');
           const tail = rest.replace(/^[:{]\s*|[:{]\s*$/g, '').trim();
@@ -740,6 +760,7 @@ export function repair(source: string, ctx: RepairContext = {}): RepairResult {
       rewritten.push(stmt);
       unresolved.push(lineNo);
     }
+    settle();
 
     const joined = rewritten.join('\n' + indent);
     // Text the rules made up out of a whole sentence is only a guess — the

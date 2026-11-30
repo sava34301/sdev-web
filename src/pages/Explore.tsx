@@ -218,7 +218,14 @@ export default function Explore() {
                         <div className="min-w-0">
                           <h3 className="truncate font-display text-2xl font-bold">{d.name}</h3>
                           <p className="mt-0.5 font-mono text-xs text-muted-foreground">
-                            {authorLabel(authors, d.user_id)}/{d.slug} · v{d.latest_version} · {d.install_count ?? 0} installs
+                            {authors[d.user_id] ? (
+                              <Link to={`/u/${authors[d.user_id]}`} className="text-primary hover:underline">
+                                @{authors[d.user_id]}
+                              </Link>
+                            ) : (
+                              'someone'
+                            )}
+                            /{d.slug} · v{d.latest_version} · {d.install_count ?? 0} installs
                           </p>
                         </div>
                         <div className="flex flex-wrap gap-1 shrink-0">

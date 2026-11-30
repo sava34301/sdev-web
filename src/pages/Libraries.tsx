@@ -6,6 +6,7 @@ import { SiteFooter } from '@/components/site/SiteFooter';
 import { GalleryHero } from '@/components/community/Gallery';
 import { SdevCode } from '@/components/home/SdevCode';
 import { openInIde, runSdevAsync, editionLabel, type RunResult } from '@/components/home/engine';
+import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';

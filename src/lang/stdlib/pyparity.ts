@@ -7,6 +7,7 @@
 
 import { SdevFunction, OutputCallback, stringify, isTruthy } from '../builtins/utils';
 import { SdevError } from '../core/errors';
+import { regexProblem } from '../builtins/regex-guard';
 import {
   SdevSet, SdevRaise, keyOf, makeTuple, isTuple, makeGenerator, isGenerator,
   isFunction, SdevGenerator,
@@ -725,18 +726,35 @@ export function createParityBuiltins(output: OutputCallback, host: ParityHost): 
     sleep: fn('sleep', () => null),
   });
 
+  const safeRegExp = (pattern: string, text: string, flags?: string): RegExp => {
+    const bad = regexProblem(pattern, text);
+    if (bad) throw new SdevError(bad, 0);
+    return new RegExp(pattern, flags);
+  };
+
   const reModule = moduleTome({
     match: fn('match', (a) => {
-      const m = new RegExp('^' + String(a[0])).exec(String(a[1]));
+      const text = String(a[1]);
+      const m = safeRegExp('^' + String(a[0]), text).exec(text);
       return m ? { group: m[0], groups: m.slice(1), index: m.index } : null;
     }),
     search: fn('search', (a) => {
-      const m = new RegExp(String(a[0])).exec(String(a[1]));
+      const text = String(a[1]);
+      const m = safeRegExp(String(a[0]), text).exec(text);
       return m ? { group: m[0], groups: m.slice(1), index: m.index } : null;
     }),
-    findall: fn('findall', (a) => String(a[1]).match(new RegExp(String(a[0]), 'g')) ?? []),
-    sub: fn('sub', (a) => String(a[2]).replace(new RegExp(String(a[0]), 'g'), String(a[1]))),
-    split: fn('split', (a) => String(a[1]).split(new RegExp(String(a[0])))),
+    findall: fn('findall', (a) => {
+      const text = String(a[1]);
+      return text.match(safeRegExp(String(a[0]), text, 'g')) ?? [];
+    }),
+    sub: fn('sub', (a) => {
+      const text = String(a[2]);
+      return text.replace(safeRegExp(String(a[0]), text, 'g'), String(a[1]));
+    }),
+    split: fn('split', (a) => {
+      const text = String(a[1]);
+      return text.split(safeRegExp(String(a[0]), text));
+    }),
   });
 
   const sysModule = moduleTome({

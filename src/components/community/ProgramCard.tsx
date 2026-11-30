@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { Play, ExternalLink, Loader2, Palette, TerminalSquare, Globe, Star } from 'lucide-react';
 import { CanvasPanel } from '@/components/CanvasPanel';
 import { WebPreviewPanel } from '@/components/ide/WebPreviewPanel';
@@ -54,7 +54,16 @@ export function ProgramCard({ p, index }: { p: ShowcaseProgram; index: number })
       <div className="flex items-start justify-between gap-3 p-5 pb-4">
         <div className="min-w-0">
           <h3 className="truncate font-display text-xl font-bold">{p.title}</h3>
-          <p className="mt-0.5 font-mono text-xs text-muted-foreground">{p.author}{p.views != null && ` · ${p.views} views`}</p>
+          <p className="mt-0.5 font-mono text-xs text-muted-foreground">
+            {p.author.startsWith('@') ? (
+              <Link to={`/u/${p.author.slice(1)}`} className="text-primary hover:underline">
+                {p.author}
+              </Link>
+            ) : (
+              p.author
+            )}
+            {p.views != null && ` · ${p.views} views`}
+          </p>
         </div>
         <div className="flex shrink-0 flex-col items-end gap-1.5">
           {p.featured && <span data-testid={`showcase-featured-${p.id}`} className="inline-flex items-center gap-1 rounded-full bg-[hsl(var(--lime))] px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[hsl(var(--ink))]"><Star className="h-3 w-3 fill-current" />Featured</span>}

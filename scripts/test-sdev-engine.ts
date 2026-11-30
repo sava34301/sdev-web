@@ -46,6 +46,7 @@ const cases: [string, string, string][] = [
   ['count by', 'count from 0 to 10 by 5', '0|5|10'],
   ['count to', 'please count to 2', '1|2'],
   ['mixed canonical', 'forge a be 2\nprint a + 3', '5'],
+  ['one-line if … then', 'set x to 5\nif x > 3 then print "big"\nif x < 3 then say "small"\nsay "done"', 'big|done'],
 ];
 for (const [name, src, want] of cases) {
   (globalThis as { prompt?: () => string }).prompt = () => (name === 'typed numbers' ? '4' : name === 'yes answer' ? ' No ' : 'Sam');
