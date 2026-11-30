@@ -4,6 +4,7 @@ import {
   ListTree, AlertCircle, Wand2, Sparkles, Cpu, Usb, Users, Languages, Settings, History, Palette,
 } from 'lucide-react';
 import type { SidePanel, BottomPanel, RunMode } from '@/ide/types';
+import { RUNTIMES } from '@/ide/runtimes';
 
 interface Props {
   sidePanel: SidePanel;
@@ -79,13 +80,8 @@ export function IdeMobileBar({
               <div className="space-y-1.5">
                 <div className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground">Runtime Engine</div>
                 <div className="grid grid-cols-3 gap-1.5">
-                  {(
-                    [
-                      { id: 'interpreter' as const, label: 'v1 Interp' },
-                      { id: 'vm' as const, label: 'v1 VM' },
-                      { id: 'v2' as const, label: 'v2 WASM' },
-                    ]
-                  ).map((r) => (
+                  {RUNTIMES.map((r) => ({ id: r.id, label: r.short }))
+                  .map((r) => (
                     <button
                       key={r.id}
                       type="button"

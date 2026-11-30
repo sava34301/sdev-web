@@ -1,5 +1,6 @@
 import { Settings } from 'lucide-react';
 import type { IdeSettings, RunMode } from '@/ide/types';
+import { RUNTIMES } from '@/ide/runtimes';
 import { DEFAULT_SETTINGS } from '@/ide/themes';
 import { AgentBrainSettings } from './AgentBrainSettings';
 
@@ -65,13 +66,8 @@ export function IdeSettingsPanel({ settings, onChange, runMode = 'interpreter', 
             Default Execution Engine
           </label>
           <div className="grid grid-cols-3 gap-1">
-            {(
-              [
-                { id: 'interpreter' as const, label: 'V1 INTERP', desc: 'Full stdlib (Graphics, UI, Web)' },
-                { id: 'vm' as const, label: 'V1 VM', desc: 'AST → Bytecode Stack VM' },
-                { id: 'v2' as const, label: 'V2 WASM', desc: 'Self-hosted sdev compiler' },
-              ]
-            ).map((rt) => {
+            {RUNTIMES.map((r) => ({ id: r.id, label: r.short.toUpperCase(), desc: r.tip }))
+            .map((rt) => {
               const active = runMode === rt.id;
               return (
                 <button
@@ -79,8 +75,6 @@ export function IdeSettingsPanel({ settings, onChange, runMode = 'interpreter', 
                   type="button"
                   title={rt.desc}
                   onClick={() => {
-                    if (rt.id === 'v2') localStorage.setItem('sdev_runtime', 'v2');
-                    else localStorage.removeItem('sdev_runtime');
                     onSetRunMode?.(rt.id);
                   }}
                   className={`text-[10px] font-mono py-1.5 rounded border transition-colors ${

@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { Zap, Cpu, Sparkles, AlertTriangle, CheckCircle2, Clock, GitBranch, AlertCircle } from 'lucide-react';
 import type { IdeFile, RunMode } from '@/ide/types';
+import { runtimeInfo } from '@/ide/runtimes';
 
 interface Props {
   statusMsg: string;
@@ -40,12 +41,7 @@ export function IdeStatusBar({
   onToggleBottom,
   extra,
 }: Props) {
-  const runtimeLabel =
-    runMode === 'v2'
-      ? 'v2 Self-Hosted'
-      : runMode === 'vm'
-        ? 'v1 Bytecode VM'
-        : 'v1 Interpreter';
+  const runtimeLabel = runtimeInfo(runMode).label;
 
   return (
     <footer
@@ -92,9 +88,9 @@ export function IdeStatusBar({
           type="button"
           onClick={onCycleRunMode}
           className="ide-status-seg"
-          title="Click to cycle execution runtime (v1 Interp → v1 VM → v2 Self-Hosted)"
+          title="Click to cycle execution runtime (v1 → VM → v2 → self-hosted interpreter → v1 self-hosted)"
         >
-          {runMode === 'v2' ? (
+          {runtimeInfo(runMode).selfHosted ? (
             <Sparkles className="w-3 h-3 ide-status-accent" />
           ) : runMode === 'vm' ? (
             <Cpu className="w-3 h-3 ide-status-accent" />

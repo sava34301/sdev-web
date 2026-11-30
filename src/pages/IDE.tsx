@@ -75,6 +75,38 @@ const LS_FOLDERS = 'sdev-ide-folders';
 const LS_ACTIVE = 'sdev-ide-active';
 const LS_OPEN = 'sdev-ide-open';
 const LS_SETTINGS = 'sdev-ide-settings';
+const LS_ENGINE = 'sdev-ide-engine';
+
+/**
+ * The built-in AI downloads in the background (runs never wait for it); keep
+ * one toast up to date until it is ready or fails.
+ */
+let watchingBrain = false;
+async function watchBrainDownload() {
+  if (watchingBrain) return;
+  watchingBrain = true;
+  const { onBrowserBrain, browserBrainStatus } = await import('@/lang/agent/browser-brain');
+  const show = (b: ReturnType<typeof browserBrainStatus>) => {
+    if (b.state === 'loading') {
+      toast.loading(`Built-in AI downloading in the background — ${Math.round(b.progress * 100)}% (first time only)`, {
+        id: 'sdev-brain',
+        description: 'This run used the understander rules. Run again once the AI is ready.',
+      });
+    } else if (b.state === 'ready') {
+      toast.success('Built-in AI is ready — run again to use it.', { id: 'sdev-brain', description: undefined });
+    } else if (b.state === 'failed' || b.state === 'unsupported') {
+      toast.error(b.text, { id: 'sdev-brain', description: 'Configure a local model server or website AI in Settings → Code understander AI.' });
+    }
+  };
+  show(browserBrainStatus());
+  const off = onBrowserBrain((b) => {
+    show(b);
+    if (b.state !== 'loading') {
+      off();
+      watchingBrain = false;
+    }
+  });
+}
 
 export default function IDEPage() {
   const navigate = useNavigate();
@@ -109,6 +141,8 @@ export default function IDEPage() {
   const [runMode, setRunModeState] = useState<RunMode>(() => {
     const stored = typeof localStorage !== 'undefined' ? localStorage.getItem('sdev_runtime') : null;
     if (stored === 'v2' || stored === 'v2-wasm') return 'v2';
+    const engine = typeof localStorage !== 'undefined' ? localStorage.getItem(LS_ENGINE) : null;
+    if (engine === 'vm' || engine === 'self-interp' || engine === 'v1-self') return engine;
     return 'interpreter';
   });
 
@@ -117,13 +151,19 @@ export default function IDEPage() {
     try {
       if (next === 'v2') localStorage.setItem('sdev_runtime', 'v2');
       else localStorage.removeItem('sdev_runtime');
+      localStorage.setItem(LS_ENGINE, next);
     } catch {
       /* ignore private mode */
+    }
+    if (next === 'self-interp' || next === 'v1-self') {
+      // build the engine now so the first run does not pay for it
+      void import('@/lang-bridge/self-engines').then((m) => m.prepareSelfEngine(next));
     }
   }, []);
 
   const cycleRunMode = useCallback(() => {
-    setRunMode(runMode === 'interpreter' ? 'vm' : runMode === 'vm' ? 'v2' : 'interpreter');
+    const order: RunMode[] = ['interpreter', 'vm', 'v2', 'self-interp', 'v1-self'];
+    setRunMode(order[(order.indexOf(runMode) + 1) % order.length]);
   }, [runMode, setRunMode]);
 
   const [selectedLanguage, setSelectedLanguage] = useState('auto');
@@ -271,6 +311,31 @@ export default function IDEPage() {
     if (hydrated.files.length > 0) toast.success(`Restored ${hydrated.files.length} files from cloud`);
   }, [hydrated]);
   useEffect(() => { hydratedAppliedRef.current = false; }, [user?.id]);
+
+  // Warm the execution engines once the editor is idle, so the first Run is fast.
+  // Never blocks opening the editor: everything loads after first paint, lazily.
+  useEffect(() => {
+    const w = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    let cancelled = false;
+    const warm = () => {
+      if (cancelled) return;
+      void import('@/lang-bridge/wasm-runtime').then((m) => m.prewarmV2()).catch(() => undefined);
+      // the understander's sdev engine is parsed on first use — do it now, not on Run
+      void import('@/lang/agent').then((m) => { if (!cancelled) m.wordsNeedReading('say "hi"'); }).catch(() => undefined);
+      const mode = (() => { try { return localStorage.getItem(LS_ENGINE); } catch { return null; } })();
+      if (mode === 'self-interp' || mode === 'v1-self') {
+        void import('@/lang-bridge/self-engines').then((m) => m.prepareSelfEngine(mode));
+      }
+    };
+    const timer = window.setTimeout(() => {
+      if (w.requestIdleCallback) w.requestIdleCallback(warm, { timeout: 4000 });
+      else warm();
+    }, 1200);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, []);
 
   // Live Diagnostics (reacts to active file edits AND active dialect changes)
   const [problems, setProblems] = useState<Problem[]>([]);
@@ -461,6 +526,51 @@ export default function IDEPage() {
         );
       };
 
+      // The self-hosted interpreter (interpreter.sdev) and the self-hosted v1
+      // compiler (v1_self.sdev): pure SDEV running on the seed VM.
+      const selfEngine = runMode === 'self-interp' || runMode === 'v1-self' ? runMode : null;
+      const runOnSelfEngine = async (engine: 'self-interp' | 'v1-self', src: string) => {
+        const label = engine === 'self-interp' ? 'self-hosted interpreter' : 'v1 self-hosted compiler';
+        setIsRunning(true);
+        setUiState(null);
+        setWebState(null);
+        setStatusMsg(`Running (${label})…`);
+        const t = performance.now();
+        try {
+          const { runSelfEngine } = await import('@/lang-bridge/self-engines');
+          const r = await runSelfEngine(engine, src);
+          const elapsed = Math.round((performance.now() - t) * 10) / 10;
+          setOutput(r.output);
+          setError(r.success ? undefined : r.error ?? 'error');
+          setGraphicsCommands([]);
+          setShowCanvas(false);
+          setExecTime(elapsed);
+          setBottomPanel('terminal');
+          setStatusMsg(r.success ? `✓ Done in ${elapsed}ms (${label} · ${r.engine})` : `✗ ${r.error ?? 'error'}`);
+          recordRun(
+            targetFile.name,
+            targetFile.content,
+            r.output.join('\n') + (r.error ? `\nERROR: ${r.error}` : ''),
+            r.success ? 'success' : 'error',
+            elapsed
+          );
+        } catch (e) {
+          const message = e instanceof Error ? e.message : String(e);
+          setError(message);
+          setOutput([]);
+          setBottomPanel('terminal');
+          setStatusMsg(`✗ ${label}: ${message}`);
+        } finally {
+          setIsRunning(false);
+        }
+      };
+
+      // v2 files on the self-hosted interpreter run as written, like every v2 file
+      if (selfEngine === 'self-interp' && overrideSrc === undefined && wantsV2(writtenSrc)) {
+        await runOnSelfEngine('self-interp', applyExtensions(writtenSrc));
+        return;
+      }
+
       // v2: working code is compiled as written before the understander reads it
       let v2AsWrittenError: string | null = null;
       if (
@@ -549,17 +659,8 @@ export default function IDEPage() {
                     for (const n of definedNames(stripSignature(f.content))) projectNamesSet.add(n);
                   }
                   const projectNames = [...projectNamesSet];
-                  const { onBrowserBrain } = await import('@/lang/agent/browser-brain');
-                  const off = onBrowserBrain((b) => {
-                    if (b.state === 'loading') {
-                      setStatusMsg(`Preparing built-in AI — ${Math.round(b.progress * 100)}%`);
-                    }
-                  });
-                  try {
-                    return await understandAsync(dialectSrc, { dialect: activeDialect, projectNames, fresh: reunderstand });
-                  } finally {
-                    off();
-                  }
+                  setStatusMsg('Understanding…');
+                  return await understandAsync(dialectSrc, { dialect: activeDialect, projectNames, fresh: reunderstand });
                 })();
 
       const brainMissing =
@@ -569,11 +670,16 @@ export default function IDEPage() {
       if (brainMissing) {
         const { browserBrainStatus } = await import('@/lang/agent/browser-brain');
         const b = browserBrainStatus();
-        toast.info(
-          b.state === 'unsupported' || b.state === 'failed'
-            ? b.text + ' Configure a local LLM or switch on website AI in Settings → Code understander AI.'
-            : 'The understander could not finish this file. Try again or configure AI in Settings.'
-        );
+        if (b.state === 'loading') {
+          void watchBrainDownload();
+        } else {
+          toast.info(
+            b.state === 'unsupported' || b.state === 'failed'
+              ? b.text + ' Configure a local model server or switch on website AI in Settings → Code understander AI.'
+              : 'The understander could not finish this file. Try again or configure AI in Settings.',
+            { id: 'sdev-brain' }
+          );
+        }
       }
 
       const recipeOpsCount = translationHasDiff(strippedSrc, understood.source)
@@ -708,6 +814,11 @@ export default function IDEPage() {
         } catch (linkErr) {
           toast.error(`Module link warning: ${linkErr instanceof Error ? linkErr.message : String(linkErr)}`);
         }
+      }
+
+      if (selfEngine) {
+        await runOnSelfEngine(selfEngine, code);
+        return;
       }
 
       const lexerOpts = { sourceLanguage: 'English' as const, translate: false };
