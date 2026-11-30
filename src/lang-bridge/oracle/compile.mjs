@@ -153,8 +153,22 @@ class Emitter {
     this.bytes[pos] = v & 0xff; this.bytes[pos + 1] = (v >> 8) & 0xff;
     this.bytes[pos + 2] = (v >> 16) & 0xff; this.bytes[pos + 3] = (v >> 24) & 0xff;
   }
-  patchI16(pos, v) { this.bytes[pos] = v & 0xff; this.bytes[pos + 1] = (v >> 8) & 0xff; }
-  patchU16(pos, v) { this.bytes[pos] = v & 0xff; this.bytes[pos + 1] = (v >> 8) & 0xff; }
+  // Jumps are signed 16-bit and call targets unsigned 16-bit in the seed VM.
+  // A value out of range used to wrap silently, so an oversized program
+  // jumped into garbage and stopped without output; fail loudly instead.
+  patchI16(pos, v) {
+    if (v < -32768 || v > 32767) {
+      throw new SdevError(`program too large for the seed VM: a jump spans ${Math.abs(v)} bytes (limit 32767). ` +
+        'The functions of a program, including every `use`d module, must compile to under 32 KiB.', 0);
+    }
+    this.bytes[pos] = v & 0xff; this.bytes[pos + 1] = (v >> 8) & 0xff;
+  }
+  patchU16(pos, v) {
+    if (v < 0 || v > 0xffff) {
+      throw new SdevError(`program too large for the seed VM: code offset ${v} exceeds 65535 bytes.`, 0);
+    }
+    this.bytes[pos] = v & 0xff; this.bytes[pos + 1] = (v >> 8) & 0xff;
+  }
   placeholder16() { this.emit(0); this.emit(0); return this.bytes.length - 2; }
   here() { return this.bytes.length; }
   globalSlot(name) {

@@ -18,7 +18,7 @@
     "test:self-stdlib": "node bin/sdevhost.mjs scripts/test-selfhosted-stdlib.sdev",
     "test:self-subsystems": "node bin/sdevhost.mjs scripts/test-selfhosted-subsystems.sdev",
     "test:self-web": "node bin/sdevhost.mjs scripts/test-selfhosted-web.sdev",
-    "test:self-features": "node bin/sdevhost.mjs scripts/test-selfhosted-features.sdev",
+    "test:self-features": "node bin/sdevhost.mjs scripts/test-selfhosted-features.sdev && node bin/sdevhost.mjs scripts/test-selfhosted-features-2.sdev",
     "test:typecheck": "node bin/sdevhost.mjs scripts/test-typecheck.sdev",
     "test:self-interp": "node bin/sdevhost.mjs scripts/test-self-interpreter.sdev",
     "test:js-codegen": "node bin/sdevhost.mjs scripts/test-js-codegen.sdev",
