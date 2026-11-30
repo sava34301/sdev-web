@@ -13,7 +13,7 @@ import { parseAddress } from '@/lang/dialect/address';
 import { adaptDialectSource, canonicalize, normalizeDialectRef, translateDialect } from '@/lang/dialect/canonicalize';
 import { generateDialectDocs } from '@/lang/dialect/docs';
 import { presetList } from '@/lang/dialect/presets';
-import { checksum, readSignature } from '@/lang/dialect/signature';
+import { checksum, readSignature, stripSignature } from '@/lang/dialect/signature';
 import { extractDialectDirective } from '@/lang/dialect/sdev-format';
 import type { DialectSpec } from '@/lang/dialect/spec';
 import { downloadText } from '@/lib/download';
@@ -23,6 +23,10 @@ interface Props {
   /** current editor content, so the panel can translate it in place */
   content?: string;
   onReplaceContent?: (next: string) => void;
+  /** canonical sdev the understander already produced for exactly this file body */
+  understoodSource?: string | null;
+  /** run the code understander on the open file and return its canonical sdev */
+  onUnderstand?: () => Promise<string | null>;
 }
 
 /**
@@ -41,7 +45,7 @@ function readAutoAdapt(): boolean {
   }
 }
 
-export function PersonalPanel({ content, onReplaceContent }: Props) {
+export function PersonalPanel({ content, onReplaceContent, understoodSource, onUnderstand }: Props) {
   const { dialects, activeSlug, activate, install } = useDialects();
   const [reference, setReference] = useState('');
   const [libRef, setLibRef] = useState('');
@@ -53,6 +57,9 @@ export function PersonalPanel({ content, onReplaceContent }: Props) {
   const [sourceChoice, setSourceChoice] = useState<string>('auto');
   const [autoAdapt, setAutoAdapt] = useState<boolean>(() => readAutoAdapt());
   const lastAutoAdaptedSumRef = useRef<string | null>(null);
+  const [needsReading, setNeedsReading] = useState(false);
+  const [understanding, setUnderstanding] = useState(false);
+  const understandingRef = useRef(false);
 
   useEffect(() => {
     syncExtensions(user?.id ?? null).then((rows) => { setExts(rows); setEnabled(enabledIds()); }).catch(() => undefined);
@@ -98,29 +105,77 @@ export function PersonalPanel({ content, onReplaceContent }: Props) {
       toDialect: active,
       findDialect: findKnownDialect,
       candidateDialects: allDialects,
+      understoodCanonical: understoodSource,
     });
-  }, [content, explicitFromDialect, active, findKnownDialect, allDialects]);
+  }, [content, explicitFromDialect, active, findKnownDialect, allDialects, understoodSource]);
+
+  // A file written without syntax is not canonical text: it only adapts once the
+  // understander has read it. Find out (lazily, without loading the agent up
+  // front) whether this file needs that reading.
+  const passthrough = adaptation?.strategy === 'canonical-passthrough';
+  useEffect(() => {
+    if (!content || !passthrough || !onUnderstand) { setNeedsReading(false); return; }
+    let cancelled = false;
+    const t = setTimeout(() => {
+      import('@/lang/agent')
+        .then(({ wordsNeedReading }) => { if (!cancelled) setNeedsReading(wordsNeedReading(stripSignature(content))); })
+        .catch(() => { if (!cancelled) setNeedsReading(false); });
+    }, 300);
+    return () => { cancelled = true; clearTimeout(t); };
+  }, [content, passthrough, onUnderstand]);
+
+  /** Read the syntax-free file with the understander, then adapt its canonical form. */
+  const adaptViaUnderstander = async (target: DialectSpec | null): Promise<boolean> => {
+    if (!content || !onReplaceContent || !onUnderstand) return false;
+    setUnderstanding(true);
+    understandingRef.current = true;
+    try {
+      const canonical = await onUnderstand();
+      if (!canonical) { toast.error('The code understander could not read this file.'); return false; }
+      const res = adaptDialectSource(content, {
+        fromDialect: explicitFromDialect,
+        toDialect: target,
+        findDialect: findKnownDialect,
+        candidateDialects: allDialects,
+        understoodCanonical: canonical,
+      });
+      if (!res.changed) { toast.info(`Already matches ${target?.meta.name ?? 'Canonical sdev'}`); return false; }
+      lastAutoAdaptedSumRef.current = checksum(res.adapted);
+      onReplaceContent(res.adapted);
+      toast.success(`Understood and adapted to ${target?.meta.name ?? 'Canonical sdev'}`);
+      return true;
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'The code understander could not read this file.');
+      return false;
+    } finally {
+      understandingRef.current = false;
+      setUnderstanding(false);
+    }
+  };
 
   const sourceLabel = useMemo(() => {
     if (!adaptation) return 'Canonical sdev';
+    if (adaptation.strategy === 'understood') return 'Syntax-free (understood)';
     if (!adaptation.sourceDialect) return 'Canonical sdev';
     return findKnownDialect(adaptation.sourceDialect)?.meta.name ?? adaptation.sourceDialect;
   }, [adaptation, findKnownDialect]);
 
   // Auto-adapt when opening a signed/directive/foreign-dialect file while autoAdapt is enabled
   useEffect(() => {
-    if (!autoAdapt || !content || !onReplaceContent || !adaptation || !adaptation.changed) return;
+    if (!autoAdapt || !content || !onReplaceContent || !adaptation || !adaptation.changed || understandingRef.current) return;
     const currentSum = checksum(content);
     if (lastAutoAdaptedSumRef.current === currentSum) return;
     const hasExplicitForeignTag = Boolean(readSignature(content)?.dialect || extractDialectDirective(content));
     const hasForeignSurface = adaptation.sourceDialect !== null && adaptation.sourceDialect !== (active?.meta.slug ?? null);
-    if (!hasExplicitForeignTag && !hasForeignSurface) return;
+    // a syntax-free file the understander has read adapts into the active dialect
+    const understoodIntoDialect = adaptation.strategy === 'understood' && Boolean(active);
+    if (!hasExplicitForeignTag && !hasForeignSurface && !understoodIntoDialect) return;
     lastAutoAdaptedSumRef.current = checksum(adaptation.adapted);
     onReplaceContent(adaptation.adapted);
     toast.success(`Auto-adapted from ${sourceLabel} to ${active?.meta.name ?? 'Canonical sdev'}`);
   }, [autoAdapt, content, onReplaceContent, adaptation, active, sourceLabel]);
 
-  const handleActivateDialect = (nextSlug: string | null) => {
+  const handleActivateDialect = async (nextSlug: string | null) => {
     const nextSpec = nextSlug ? findKnownDialect(nextSlug) : null;
     if (autoAdapt && content && onReplaceContent && nextSlug !== activeSlug) {
       const res = adaptDialectSource(content, {
@@ -128,7 +183,13 @@ export function PersonalPanel({ content, onReplaceContent }: Props) {
         toDialect: nextSpec,
         findDialect: findKnownDialect,
         candidateDialects: allDialects,
+        understoodCanonical: understoodSource,
       });
+      if (res.strategy === 'canonical-passthrough' && needsReading && onUnderstand) {
+        activate(nextSlug);
+        await adaptViaUnderstander(nextSpec);
+        return;
+      }
       if (res.changed) {
         lastAutoAdaptedSumRef.current = checksum(res.adapted);
         onReplaceContent(res.adapted);
@@ -165,9 +226,13 @@ export function PersonalPanel({ content, onReplaceContent }: Props) {
   };
 
   /** Adapt the open editor file into the currently active dialect (or canonical sdev). */
-  const handleAdaptToActive = () => {
+  const handleAdaptToActive = async () => {
     if (!content || !onReplaceContent || !adaptation) return;
     if (adaptation.warning) toast.warning(adaptation.warning);
+    if (adaptation.strategy === 'canonical-passthrough' && needsReading && onUnderstand) {
+      await adaptViaUnderstander(active);
+      return;
+    }
     if (!adaptation.changed) {
       toast.info(`Already matches ${active?.meta.name ?? 'Canonical sdev'}`);
       return;
@@ -299,6 +364,10 @@ export function PersonalPanel({ content, onReplaceContent }: Props) {
             )}
           </div>
 
+          {passthrough && needsReading && onUnderstand && (
+            <p className="text-[10px] text-muted-foreground">Written without syntax — Translate reads it with the code understander first.</p>
+          )}
+
           {adaptation?.warning && (
             <p className="text-[10px] text-amber-500">{adaptation.warning}</p>
           )}
@@ -308,10 +377,10 @@ export function PersonalPanel({ content, onReplaceContent }: Props) {
               data-testid="personal-translate-btn"
               size="sm"
               className="h-7 flex-1 text-xs gap-1"
-              disabled={!content || !onReplaceContent || !adaptation?.changed}
+              disabled={!content || !onReplaceContent || understanding || !(adaptation?.changed || (passthrough && needsReading && onUnderstand))}
               onClick={handleAdaptToActive}
             >
-              <ArrowRightLeft className="h-3 w-3" /> Translate · Преведи
+              <ArrowRightLeft className="h-3 w-3" /> {understanding ? 'Understanding…' : 'Translate · Преведи'}
             </Button>
             {active && content && onReplaceContent && (
               <Button

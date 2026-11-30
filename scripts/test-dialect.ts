@@ -5,7 +5,7 @@
  *   signatures write / read / strip / repair
  */
 import { emptyDialect, validateDialect, type DialectSpec } from '../src/lang/dialect/spec';
-import { canonicalize, dialectize, translateDialect } from '../src/lang/dialect/canonicalize';
+import { adaptDialectSource, canonicalize, dialectize, translateDialect } from '../src/lang/dialect/canonicalize';
 import { resolveDialectSource } from '../src/lang/dialect/resolve';
 import { SAMPLE } from '../src/lang/dialect/sample';
 import { execFileSync } from 'node:child_process';
@@ -198,6 +198,38 @@ try {
     check(`${spec.meta.slug} Studio example runs to completion`, output, 'hello, world\n0\none\n2\ncaught boom\n');
   }
 } finally { rmSync(tourDir, { recursive: true, force: true }); }
+
+// Canonical `//` comments (e.g. the IDE's file-name header) stay comments in a
+// dialect with its own marker, and reach the v2 compiler as `#`.
+{
+  const dashes = emptyDialect({ name: 'Dashes', slug: 'dashes' });
+  dashes.style = { ...dashes.style, commentMarker: '--' };
+  dashes.names.say = 'tell';
+  check('dialectize turns // comments into the dialect marker',
+    dialectize('// main.sdev\nsay "a // b" // tail', dashes), '-- main.sdev\ntell "a // b" -- tail');
+  check('canonicalize reads // and # header lines as comments in any dialect',
+    canonicalize('// main.sdev\n# note\ntell "hi" // tail', dashes, { withPrelude: false }).source,
+    '# main.sdev\n# note\nsay "hi" # tail');
+  const dir = mkdtempSync(join(tmpdir(), 'sdev-dialect-comment-'));
+  try {
+    const file = join(dir, 'header.sdev');
+    writeFileSync(file, canonicalize('// main.sdev\n\ntell "hi"\n', dashes).source);
+    check('a // header runs under a dialect on the self-hosted compiler',
+      execFileSync('node', ['bin/sdevhost.mjs', file], { encoding: 'utf8' }), 'hi\n');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+
+  // A syntax-free file is not canonical text: once the understander has read
+  // it, the adapter adapts that reading.
+  const syntaxFree = 'x is 5\nprint x * 2\n';
+  check('syntax-free text alone does not adapt',
+    adaptDialectSource(syntaxFree, { toDialect: dashes, candidateDialects: [dashes] }).strategy, 'canonical-passthrough');
+  const adapted = adaptDialectSource(syntaxFree, {
+    toDialect: dashes, candidateDialects: [dashes], understoodCanonical: 'set x to 5\nsay x * 2\n',
+  });
+  check('the understood reading adapts into the dialect', [adapted.strategy, adapted.changed, adapted.adapted], ['understood', true, 'set x to 5\ntell x * 2\n']);
+  check('the understood reading adapts into canonical sdev',
+    adaptDialectSource(syntaxFree, { toDialect: null, understoodCanonical: 'set x to 5\nsay x * 2\n' }).adapted, 'set x to 5\nsay x * 2\n');
+}
 
 if (failures.length) {
   console.error(`\n${failures.length} FAILED:\n` + failures.join('\n\n'));
