@@ -153,8 +153,21 @@ class Emitter {
     this.bytes[pos] = v & 0xff; this.bytes[pos + 1] = (v >> 8) & 0xff;
     this.bytes[pos + 2] = (v >> 16) & 0xff; this.bytes[pos + 3] = (v >> 24) & 0xff;
   }
-  patchI16(pos, v) { this.bytes[pos] = v & 0xff; this.bytes[pos + 1] = (v >> 8) & 0xff; }
-  patchU16(pos, v) { this.bytes[pos] = v & 0xff; this.bytes[pos + 1] = (v >> 8) & 0xff; }
+  // Jump offsets are signed 16-bit and CALL / CLOSURE targets unsigned
+  // 16-bit in the seed VM: refuse anything that would wrap instead of
+  // emitting a jump to the wrong address.
+  patchI16(pos, v) {
+    if (v < -0x8000 || v > 0x7fff) throw new SdevError(`program too large for the seed VM: jump of ${v} bytes exceeds the 16-bit range`, 0);
+    this.bytes[pos] = v & 0xff; this.bytes[pos + 1] = (v >> 8) & 0xff;
+  }
+  patchU16(pos, v) {
+    if (v < 0 || v > 0xffff) throw new SdevError(`program too large for the seed VM: code offset ${v} is beyond 64 KiB`, 0);
+    this.bytes[pos] = v & 0xff; this.bytes[pos + 1] = (v >> 8) & 0xff;
+  }
+  emitTarget16(v) {
+    if (v < 0 || v > 0xffff) throw new SdevError(`program too large for the seed VM: code offset ${v} is beyond 64 KiB`, 0);
+    this.emitU16(v);
+  }
   placeholder16() { this.emit(0); this.emit(0); return this.bytes.length - 2; }
   here() { return this.bytes.length; }
   globalSlot(name) {
@@ -192,6 +205,16 @@ function scopeTypes(locals, em) {
 // Pass 2: emit a leading JMP to main, then function bodies (recording
 //         their offsets), then main, then HALT. Patch all CALL sites and
 //         the leading JMP with the recorded offsets.
+//
+// JMP carries a signed 16-bit offset, so it cannot skip more than 32 KiB of
+// function bodies. When the bodies are larger, `compile` emits the program
+// again with `em.farMain` set: the entry becomes `CALL <u16 main> 0`, which
+// reaches any offset below 64 KiB (HALT ends the program whatever frames are
+// open). Programs that fit keep the JMP, so their bytecode never changes.
+// The self-hosted driver (lang/compiler/driver.sdev) makes the same choice.
+
+const JMP_REACH = 0x7fff;
+class FarMain extends Error {}
 
 function emit(stmts, em) {
   const funcs = stmts.filter(s => s.k === 'func');
@@ -217,69 +240,32 @@ function emit(stmts, em) {
     }
   }
 
-  // Leading JMP to main (patched later)
-  em.emit(OP.JMP);
+  // Leading JMP to main (patched later) — or CALL when main is out of reach.
+  em.emit(em.farMain ? OP.CALL : OP.JMP);
   const jmpToMainPos = em.placeholder16();
+  if (em.farMain) em.emit(0);   // CALL's n_args
   const afterJmpToMain = em.here();
 
-  // Emit each function body. `tramp[i]` puts a trampoline JMP before
-  // function i (see below); the chain of jumps ends at main.
-  const sizes = [];
-  const emitBodies = (tramp) => {
-    let chainPos = jmpToMainPos;
-    let chainAfter = afterJmpToMain;
-    funcs.forEach((f, i) => {
-      if (tramp && tramp[i]) {
-        em.patchI16(chainPos, em.here() - chainAfter);
-        em.emit(OP.JMP);
-        chainPos = em.placeholder16();
-        chainAfter = em.here();
-      }
-      const info = em.functions.get(f.name);
-      info.offset = em.here();
-      // Local slot table: params first, then locals in declaration order.
-      const locals = new Map();
-      f.params.forEach((p, j) => locals.set(p, j));
-      // Scan for `set` and function params to determine extra locals.
-      collectSets(f.body, locals);
-      const extra = locals.size - f.params.length;
-      if (extra > 0) { em.emit(OP.ENTER); em.emit(extra); }
-      for (const s of f.body) emitStmt(s, em, locals);
-      // Fallthrough guard: implicit `return 0`.
-      em.emit(OP.PUSH_I32); em.emitI32(0); em.emit(OP.RET);
-      sizes[i] = em.here() - info.offset;
-    });
-    return { chainPos, chainAfter };
-  };
-  const siteCounts = [...em.functions.values()].map((info) => [info.patchSites.length, info.refSites.length]);
-  let chain = emitBodies(null);
-
-  // JMP offsets are i16. When the function bodies are longer than that,
-  // emit them again with trampoline JMPs placed so every hop fits (sizes are
-  // known from the first attempt and do not change). Programs whose bodies
-  // fit are untouched — this path never runs for them.
-  if (em.here() - afterJmpToMain > 32767) {
-    em.bytes.length = afterJmpToMain;
-    [...em.functions.values()].forEach((info, k) => {
-      info.patchSites.length = siteCounts[k][0];
-      info.refSites.length = siteCounts[k][1];
-    });
-    const tramp = [];
-    let pos = afterJmpToMain;
-    let after = afterJmpToMain;
-    funcs.forEach((f, i) => {
-      if (pos + sizes[i] + 3 - after > 32767) {
-        tramp[i] = true;
-        pos += 3;
-        after = pos;
-      }
-      pos += sizes[i];
-    });
-    chain = emitBodies(tramp);
+  // Emit each function body
+  for (const f of funcs) {
+    const info = em.functions.get(f.name);
+    info.offset = em.here();
+    // Local slot table: params first, then locals in declaration order.
+    const locals = new Map();
+    f.params.forEach((p, i) => locals.set(p, i));
+    // Scan for `set` and function params to determine extra locals.
+    collectSets(f.body, locals);
+    const extra = locals.size - f.params.length;
+    if (extra > 0) { em.emit(OP.ENTER); em.emit(extra); }
+    for (const s of f.body) emitStmt(s, em, locals);
+    // Fallthrough guard: implicit `return 0`.
+    em.emit(OP.PUSH_I32); em.emitI32(0); em.emit(OP.RET);
   }
 
-  // Patch the last JMP in the chain to point at main
-  em.patchI16(chain.chainPos, em.here() - chain.chainAfter);
+  // Patch the leading JMP to point at main
+  if (em.farMain) em.patchU16(jmpToMainPos, em.here());
+  else if (em.here() - afterJmpToMain > JMP_REACH) throw new FarMain();
+  else em.patchI16(jmpToMainPos, em.here() - afterJmpToMain);
 
   // Emit main
   for (const s of main) emitStmt(s, em, null); // null → globals
@@ -290,7 +276,13 @@ function emit(stmts, em) {
     for (const site of info.patchSites) em.patchU16(site, info.offset);
     for (const site of info.refSites)   em.patchI32(site, info.offset);
   }
+  if (em.bytes.length > MAX_CODE) {
+    throw new SdevError(`program too large for the seed VM: ${em.bytes.length} bytes of bytecode (max ${MAX_CODE})`, 0);
+  }
 }
+
+// Code area of the seed VM: CODE_BASE 0x1C000 .. HEAP_BASE 0x30000.
+const MAX_CODE = 0x14000;
 
 const collectSets = (body, locals) =>
   collectSetNames(body, locals, (s) => [feList(s.d), feIdx(s.d), s.name]);
@@ -419,7 +411,7 @@ function emitExpr(e, em, locals) {
       for (const s of e.body) emitStmt(s, em, lLocals);
       em.emit(OP.PUSH_I32); em.emitI32(0); em.emit(OP.RET);
       em.patchI16(overPos, em.here() - afterOver);
-      em.emit(OP.CLOSURE); em.emitU16(bodyOff); em.emit(e.caps.length);
+      em.emit(OP.CLOSURE); em.emitTarget16(bodyOff); em.emit(e.caps.length);
       return 'int';
     }
     // Milestone 5y: `new NAME` — an object is a tome whose entries are the
@@ -742,10 +734,21 @@ export function compile(source, opts = {}) {
   const tokens = tokenize(src);
   const classes = desugarKinds(tokens);
   const ast = parseProgram(tokens);
-  const em = new Emitter();
-  em.classes = classes;
-  em.functions._classes = classes;   // read by the inference pass
-  emit(ast, em);
+  const run = (farMain) => {
+    const em = new Emitter();
+    em.farMain = farMain;
+    em.classes = classes;
+    em.functions._classes = classes;   // read by the inference pass
+    emit(ast, em);
+    return em;
+  };
+  let em;
+  try {
+    em = run(false);
+  } catch (e) {
+    if (!(e instanceof FarMain)) throw e;
+    em = run(true);
+  }
   return {
     bytecode: new Uint8Array(em.bytes),
     stringPool: em.stringPool.slice(0, em.poolNext),

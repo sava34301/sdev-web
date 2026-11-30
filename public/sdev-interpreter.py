@@ -44,6 +44,8 @@ class TokenType(Enum):
     OTHERWISE = auto()   # else
     CYCLE = auto()       # while loop
     WITHIN = auto()      # for-in loop
+    ITERATE = auto()     # for-each loop: iterate x through xs
+    THROUGH = auto()     # for-each keyword / membership operator
     YIELD = auto()       # return
     YEET = auto()        # break
     SKIP = auto()        # continue
@@ -119,6 +121,8 @@ KEYWORDS = {
     'otherwise': TokenType.OTHERWISE,
     'cycle': TokenType.CYCLE,
     'within': TokenType.WITHIN,
+    'iterate': TokenType.ITERATE,
+    'through': TokenType.THROUGH,
     'yield': TokenType.YIELD,
     'yeet': TokenType.YEET,
     'skip': TokenType.SKIP,
@@ -1185,6 +1189,9 @@ class ForInStatement(ASTNode):
     var_name: str
     iterable: ASTNode
     body: 'BlockStatement'
+    # `iterate a, b through pairs` binds several names; `otherwise ::` runs when the loop did not break
+    var_names: Optional[List[str]] = None
+    else_block: Optional['BlockStatement'] = None
 
 @dataclass
 class TryStatement(ASTNode):
@@ -1334,6 +1341,8 @@ class Parser:
             return self.parse_cycle_statement()
         if self.check(TokenType.WITHIN):
             return self.parse_within_statement()
+        if self.check(TokenType.ITERATE):
+            return self.parse_iterate_statement()
         if self.check(TokenType.YIELD):
             return self.parse_yield_statement()
         if self.check(TokenType.YEET):
@@ -1531,6 +1540,27 @@ class Parser:
         body = self.parse_block_statement()
         return ForInStatement(within_token.line, var_name, iterable, body)
     
+    # iterate item[, item2] through list :: body ;; [otherwise :: ;;]  (mirrors parser.ts)
+    def parse_iterate_statement(self) -> ForInStatement:
+        iterate_token = self.consume(TokenType.ITERATE, "Expected 'iterate'")
+        nxt = self.tokens[self.pos + 1] if self.pos + 1 < len(self.tokens) else None
+        if self.peek().value == 'each' and nxt is not None and nxt.type not in (TokenType.THROUGH, TokenType.WITHIN):
+            self.advance()
+        names = [self.consume(TokenType.IDENTIFIER, "Expected variable name").value]
+        while self.match(TokenType.COMMA):
+            names.append(self.consume(TokenType.IDENTIFIER, "Expected variable name").value)
+        if not self.match(TokenType.WITHIN):
+            self.consume(TokenType.THROUGH, "Expected 'through'")
+        iterable = self.parse_expression()
+        body = self.parse_block_statement()
+        else_block = None
+        nxt = self.tokens[self.pos + 1] if self.pos + 1 < len(self.tokens) else None
+        if self.check(TokenType.OTHERWISE) and nxt is not None and nxt.type == TokenType.DOUBLE_COLON:
+            self.advance()
+            else_block = self.parse_block_statement()
+        return ForInStatement(iterate_token.line, names[0], iterable, body,
+                              names if len(names) > 1 else None, else_block)
+
     def parse_yield_statement(self) -> ReturnStatement:
         yield_token = self.consume(TokenType.YIELD, "Expected 'yield'")
         value = None
@@ -1649,11 +1679,17 @@ class Parser:
     
     def parse_comparison(self) -> ASTNode:
         left = self.parse_shift()
-        while self.match(TokenType.LESS, TokenType.MORE, TokenType.ATMOST, TokenType.ATLEAST):
-            operator = self.previous().value
-            right = self.parse_shift()
-            left = BinaryExpr(left.line, operator, left, right)
-        return left
+        while True:
+            if self.match(TokenType.LESS, TokenType.MORE, TokenType.ATMOST, TokenType.ATLEAST):
+                operator = self.previous().value
+                right = self.parse_shift()
+                left = BinaryExpr(left.line, operator, left, right)
+            elif self.match(TokenType.THROUGH):
+                # `x through xs` — membership, as in parser.ts
+                right = self.parse_shift()
+                left = BinaryExpr(left.line, 'in', left, right)
+            else:
+                return left
 
     def parse_shift(self) -> ASTNode:
         left = self.parse_term()
@@ -3270,6 +3306,154 @@ class Interpreter:
             raise SdevError('measure() argument must be text, list, or tome', line)
         builtins['measure'] = SdevBuiltin('measure', measure, 1, 1)
         builtins['length'] = builtins['measure']
+
+        # ========== Core aliases (ported from src/lang/builtins misc/string/list/math.ts) ==========
+        # Same names and results as the TypeScript runtime, so classic programs
+        # print identically in both (gated by scripts/test-python-parity.ts).
+        def _num(v, line, fname):
+            if isinstance(v, bool) or not isinstance(v, (int, float)):
+                raise SdevError(f'{fname}() needs a number', line)
+            return v
+        def _flatten_minmax(args):
+            return args[0] if len(args) == 1 and isinstance(args[0], list) else args
+        def b_len(args, line):
+            if len(args) != 1:
+                raise SdevError('len() takes 1 argument', line)
+            return measure(args, line)
+        builtins['len'] = SdevBuiltin('len', b_len, 1, 1)
+        def b_min(args, line):
+            if not args:
+                raise SdevError('min() takes at least 1 argument', line)
+            return min(_flatten_minmax(args))
+        builtins['min'] = SdevBuiltin('min', b_min, 1)
+        def b_max(args, line):
+            if not args:
+                raise SdevError('max() takes at least 1 argument', line)
+            return max(_flatten_minmax(args))
+        builtins['max'] = SdevBuiltin('max', b_max, 1)
+        builtins['abs'] = SdevBuiltin('abs', lambda a, l: abs(_num(a[0], l, 'abs')), 1, 1)
+        builtins['floor'] = SdevBuiltin('floor', lambda a, l: math.floor(_num(a[0], l, 'floor')), 1, 1)
+        builtins['ceil'] = SdevBuiltin('ceil', lambda a, l: math.ceil(_num(a[0], l, 'ceil')), 1, 1)
+        # JavaScript Math.round: halves round up (2.5 -> 3, -2.5 -> -2)
+        builtins['round'] = SdevBuiltin('round', lambda a, l: math.floor(_num(a[0], l, 'round') + 0.5), 1, 1)
+        def b_sqrt(args, line):
+            x = _num(args[0], line, 'sqrt')
+            return math.sqrt(x) if x >= 0 else float('nan')
+        builtins['sqrt'] = SdevBuiltin('sqrt', b_sqrt, 1, 1)
+        def b_pow(args, line):
+            if len(args) != 2:
+                raise SdevError('pow() takes 2 arguments (base, exponent)', line)
+            return _num(args[0], line, 'pow') ** _num(args[1], line, 'pow')
+        builtins['pow'] = SdevBuiltin('pow', b_pow, 2, 2)
+        def b_int(args, line):
+            v = args[0]
+            try:
+                if isinstance(v, str):
+                    m = re.match(r'\s*[+-]?\d+', v)
+                    if not m:
+                        raise ValueError
+                    return int(m.group(0))
+                return int(math.trunc(float(v)))
+            except (ValueError, TypeError, OverflowError):
+                raise SdevError(f'Cannot convert to integer: {self._stringify(v)}', line)
+        builtins['int'] = SdevBuiltin('int', b_int, 1, 1)
+        def b_num(args, line):
+            v = args[0]
+            try:
+                if isinstance(v, bool):
+                    return 1 if v else 0
+                if v is None:
+                    return 0
+                if isinstance(v, str):
+                    return 0 if v.strip() == '' else float(v) if not re.fullmatch(r'\s*[+-]?\d+\s*', v) else int(v)
+                return v if isinstance(v, (int, float)) else float(v)
+            except (ValueError, TypeError):
+                raise SdevError(f'Cannot convert to number: {self._stringify(v)}', line)
+        builtins['num'] = SdevBuiltin('num', b_num, 1, 1)
+        def b_range(args, line):
+            if len(args) < 1 or len(args) > 3:
+                raise SdevError('range() takes 1-3 arguments', line)
+            nums = [_num(x, line, 'range') for x in args]
+            start, end, step = (0, nums[0], 1) if len(nums) == 1 else (nums[0], nums[1], nums[2] if len(nums) == 3 else 1)
+            if step == 0:
+                raise SdevError('range() step cannot be 0', line)
+            out, i = [], start
+            while (i < end) if step > 0 else (i > end):
+                out.append(i)
+                i += step
+            return out
+        builtins['range'] = SdevBuiltin('range', b_range, 1, 3)
+        def b_typeof(args, line):
+            v = args[0]
+            if v is None:
+                return 'void'
+            if isinstance(v, bool):
+                return 'truth'
+            if isinstance(v, (int, float)):
+                return 'number'
+            if isinstance(v, str):
+                return 'text'
+            if isinstance(v, list):
+                return 'list'
+            if isinstance(v, (SdevBuiltin, SdevUserFunc, SdevLambda, SdevBoundMethod)):
+                return 'conjuration'
+            if isinstance(v, SdevClass):
+                return 'class'
+            return 'tome'
+        builtins['typeof'] = SdevBuiltin('typeof', b_typeof, 1, 1)
+        def _tome(args, line, fname):
+            if len(args) != 1:
+                raise SdevError(f'{fname}() takes 1 argument', line)
+            if not isinstance(args[0], dict):
+                raise SdevError('Argument must be a tome', line)
+            return args[0]
+        builtins['keys'] = SdevBuiltin('keys', lambda a, l: list(_tome(a, l, 'keys').keys()), 1, 1)
+        builtins['values'] = SdevBuiltin('values', lambda a, l: list(_tome(a, l, 'values').values()), 1, 1)
+        def _ends(fname, pick):
+            def f(args, line):
+                if len(args) != 1:
+                    raise SdevError(f'{fname}() takes 1 argument', line)
+                v = args[0]
+                if isinstance(v, list):
+                    return pick(v) if v else None
+                if isinstance(v, str):
+                    return pick(v) if v else ''
+                raise SdevError('Argument must be a list or text', line)
+            return f
+        builtins['first'] = SdevBuiltin('first', _ends('first', lambda v: v[0]), 1, 1)
+        builtins['last'] = SdevBuiltin('last', _ends('last', lambda v: v[-1]), 1, 1)
+        def _texts(args, line, fname):
+            if len(args) != 2:
+                raise SdevError(f'{fname}() takes 2 arguments', line)
+            if not isinstance(args[0], str) or not isinstance(args[1], str):
+                raise SdevError('Arguments must be text', line)
+            return args
+        builtins['startswith'] = SdevBuiltin('startswith', lambda a, l: (lambda t: t[0].startswith(t[1]))(_texts(a, l, 'startswith')), 2, 2)
+        builtins['endswith'] = SdevBuiltin('endswith', lambda a, l: (lambda t: t[0].endswith(t[1]))(_texts(a, l, 'endswith')), 2, 2)
+        def b_repeat(args, line):
+            if len(args) != 2:
+                raise SdevError('repeat() takes 2 arguments (text, count)', line)
+            if not isinstance(args[0], str):
+                raise SdevError('First argument must be text', line)
+            return args[0] * max(0, math.floor(_num(args[1], line, 'repeat')))
+        builtins['repeat'] = SdevBuiltin('repeat', b_repeat, 2, 2)
+        builtins['chr'] = SdevBuiltin('chr', lambda a, l: chr(int(_num(a[0], l, 'chr'))), 1, 1)
+        def b_ord(args, line):
+            if not isinstance(args[0], str) or not args[0]:
+                raise SdevError('Argument must be a non-empty string', line)
+            idx = int(args[1]) if len(args) == 2 else 0
+            return ord(args[0][idx]) if 0 <= idx < len(args[0]) else 0
+        builtins['ord'] = SdevBuiltin('ord', b_ord, 1, 2)
+        def _quantifier(fname, combine):
+            def f(args, line):
+                if len(args) != 2:
+                    raise SdevError(f'{fname}() takes 2 arguments (list, predicate)', line)
+                if not isinstance(args[0], list):
+                    raise SdevError('First argument must be a list', line)
+                return combine(self._is_truthy(self._call_function(args[1], [x], line)) for x in args[0])
+            return f
+        builtins['all'] = SdevBuiltin('all', _quantifier('all', all), 2, 2)
+        builtins['any'] = SdevBuiltin('any', _quantifier('any', any), 2, 2)
         
         def sequence(args, line):
             if len(args) < 1 or len(args) > 3:
@@ -7191,6 +7375,12 @@ class Interpreter:
         right = self._execute(node.right, env)
         
         op = node.operator
+        if op == 'in':
+            if isinstance(right, str):
+                return self._stringify(left) in right
+            if isinstance(right, (list, dict)):
+                return left in right
+            raise SdevError("'through' needs a list, text, or tome on the right", node.line)
         if op == '+':
             if isinstance(left, (int, float)) and isinstance(right, (int, float)):
                 return left + right
@@ -7525,16 +7715,26 @@ class Interpreter:
         if isinstance(iterable, dict):
             items = list(iterable.keys())
         
+        broke = False
         for item in items:
             loop_env = Environment(env)
-            loop_env.define(node.var_name, item)
+            if node.var_names:
+                if not isinstance(item, (list, tuple)) or len(item) != len(node.var_names):
+                    raise SdevError(f'Cannot unpack {self._stringify(item)} into {len(node.var_names)} names', node.line)
+                for name, value in zip(node.var_names, item):
+                    loop_env.define(name, value)
+            else:
+                loop_env.define(node.var_name, item)
             try:
                 result = self._execute(node.body, loop_env)
             except BreakException:
+                broke = True
                 break
             except ContinueException:
                 continue
         
+        if not broke and node.else_block is not None:
+            self._execute(node.else_block, env)
         return result
     
     def _execute_try(self, node: TryStatement, env: Environment) -> Any:

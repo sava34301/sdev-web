@@ -75,6 +75,16 @@ export interface TimeTravelDebuggerProps {
   onSyncCanvas?: (commands: GraphicsCommand[]) => void;
 }
 
+/** step-by-step tracing runs on the v1 interpreter; `#!sdev v2` files compile to the seed VM */
+function isV2File(source: string): boolean {
+  for (const raw of source.split('\n', 10)) {
+    const line = raw.trim();
+    if (line.startsWith('#!sdev v2')) return true;
+    if (line.startsWith('#!sdev v1')) return false;
+  }
+  return false;
+}
+
 export function TimeTravelDebugger({
   source,
   runtime = 'v1',
@@ -82,7 +92,7 @@ export function TimeTravelDebugger({
   onSyncCanvas,
 }: TimeTravelDebuggerProps) {
   const [traceResult, setTraceResult] = useState<StudioRunResult>(() =>
-    runStudioCode(source, { runtime, maxChronoSteps: 600 })
+    runStudioCode(isV2File(source) ? '' : source, { runtime, maxChronoSteps: 600 })
   );
   const [stepIdx, setStepIdx] = useState<number>(0);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -91,14 +101,14 @@ export function TimeTravelDebugger({
 
   const recomputeTrace = useCallback(() => {
     setIsPlaying(false);
-    const res = runStudioCode(source, { runtime, maxChronoSteps: 600 });
+    const res = runStudioCode(isV2File(source) ? '' : source, { runtime, maxChronoSteps: 600 });
     setTraceResult(res);
     setStepIdx(res.chrono.length > 0 ? res.chrono.length - 1 : 0);
   }, [source, runtime]);
 
   // Re-run trace when source changes
   useEffect(() => {
-    const res = runStudioCode(source, { runtime, maxChronoSteps: 600 });
+    const res = runStudioCode(isV2File(source) ? '' : source, { runtime, maxChronoSteps: 600 });
     setTraceResult(res);
     setStepIdx(res.chrono.length > 0 ? res.chrono.length - 1 : 0);
     setIsPlaying(false);
@@ -297,6 +307,15 @@ export function TimeTravelDebugger({
           </Button>
         </div>
       </div>
+
+      {isV2File(source) && (
+        <div className="flex items-center gap-2 px-3 py-1 bg-muted/40 border-b border-border/40 text-muted-foreground font-mono text-[11px] shrink-0">
+          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">
+            Time-travel steps through classic (v1) programs. This file is <b>#!sdev v2</b>, which runs on the WebAssembly seed VM — use Run ▸ and the Console.
+          </span>
+        </div>
+      )}
 
       {/* Error Banner if execution threw */}
       {traceResult.error && (

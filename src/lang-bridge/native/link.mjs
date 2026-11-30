@@ -3,7 +3,8 @@
 // `nix run nixpkgs#binutils`. On a real desktop just have binutils on PATH.
 
 import { spawnSync } from 'node:child_process';
-import { writeFileSync, mkdirSync } from 'node:fs';
+import { writeFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -37,16 +38,24 @@ function run(cmd, args, opts = {}) {
 export function link(asmText, outPath, opts = {}) {
   const as = opts.as || 'as';
   const ld = opts.ld || 'ld';
-  const tmp = opts.tmpDir || dirname(outPath);
+  // Intermediate files go to a private temp folder (removed afterwards)
+  // unless the caller asks for a specific scratch dir.
+  const ownTmp = !opts.tmpDir;
+  const tmp = opts.tmpDir || mkdtempSync(resolve(tmpdir(), 'sdev-link-'));
   mkdirSync(tmp, { recursive: true });
+  mkdirSync(dirname(resolve(outPath)), { recursive: true });
 
   const progS = resolve(tmp, '_sdev_prog.s');
   const progO = resolve(tmp, '_sdev_prog.o');
   const rtO   = resolve(tmp, '_sdev_runtime.o');
 
-  writeFileSync(progS, asmText);
-  run(as, ['--64', '-o', progO, progS]);
-  run(as, ['--64', '-o', rtO, RUNTIME_S]);
-  run(ld, ['-o', outPath, rtO, progO]);
+  try {
+    writeFileSync(progS, asmText);
+    run(as, ['--64', '-o', progO, progS]);
+    run(as, ['--64', '-o', rtO, RUNTIME_S]);
+    run(ld, ['-o', outPath, rtO, progO]);
+  } finally {
+    if (ownTmp) rmSync(tmp, { recursive: true, force: true });
+  }
   return outPath;
 }

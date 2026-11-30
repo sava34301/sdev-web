@@ -58,6 +58,7 @@ try {
       '/lang/web/*.sdev',
       '/lang/compiler/typecheck.sdev',
       '/lang/runtime/interpreter.sdev',
+      '/lang/compiler/v1_*.sdev',
     ],
     { query: '?raw', import: 'default' },
   ) as Record<string, Loader>;
@@ -112,7 +113,7 @@ function compiledCacheKey(source: string, modules?: Record<string, string>): str
   return key;
 }
 
-async function loadSeedBytes(): Promise<ArrayBuffer> {
+export async function loadSeedBytes(): Promise<ArrayBuffer> {
   if (!cachedBytes) {
     cachedBytes = fetch('/wasm/sdev-seed.wasm')
       .then(r => { if (!r.ok) throw new Error(`fetch sdev-seed.wasm: ${r.status}`); return r.arrayBuffer(); });
@@ -120,7 +121,8 @@ async function loadSeedBytes(): Promise<ArrayBuffer> {
   return cachedBytes;
 }
 
-async function loadSeed(): Promise<WebAssembly.Module> {
+/** The compiled seed VM module (fetched and compiled once per page). */
+export async function loadSeed(): Promise<WebAssembly.Module> {
   if (!cached) {
     cached = loadSeedBytes().then(buf => WebAssembly.compile(buf));
   }
@@ -166,7 +168,7 @@ export async function runWasm(
   modules = (await withStdlib(source, modules)) ?? undefined;
   setSeedLoader(loadSeedBytes);
   const isDiagnosticError = (msg: string) =>
-    /unknown function|expected \d+ args|joining lists with \+|unknown (?:parent )?kind|outside of a loop|too many (?:globals|locals)|overflow/.test(msg);
+    /unknown function|expected \d+ args|joining lists with \+|unknown (?:parent )?kind|outside of a loop|too many (?:globals|locals)|overflow|program too large/.test(msg);
 
   // Check with the reference compiler first so syntax or semantic issues fail
   // fast without spinning up the WASM self-hosted compiler.
@@ -297,4 +299,45 @@ export async function seedVersion(): Promise<number> {
     env: { host_say_i32: () => {}, host_say_str: () => {}, host_say_f64: () => {}, host_fmath: () => 0, host_read_file: () => 0, host_write_file: () => -1, host_http_get: () => 0 },
   });
   return (inst.exports as unknown as SeedExports).sdev_version();
+}
+
+/**
+ * Compile a `#!sdev v2` program with the self-hosted compiler for inspection
+ * only (the IDE's bytecode panel): returns the seed-VM bytecode and string
+ * pool without running anything. Throws the compiler's message on failure.
+ */
+export async function compileV2Bytecode(source: string): Promise<{ bytecode: Uint8Array; stringPool: Uint8Array }> {
+  const modules = (await withStdlib(source, undefined)) ?? undefined;
+  setSeedLoader(loadSeedBytes);
+  if (!cachedOracleCompile) {
+    const oracle = await import('./oracle/compile.mjs');
+    cachedOracleCompile = oracle.compile;
+  }
+  try {
+    cachedOracleCompile(source, modules ? { readModule: (path: string) => modules?.[path] ?? '' } : {});
+  } catch (e) {
+    throw new Error((e instanceof Error ? e.message : String(e)).replace(/^\[sdev v2\] line \d+: /, ''));
+  }
+  const program = await selfCompile(source, modules ?? null);
+  return { bytecode: program.bytecode, stringPool: program.stringPool };
+}
+
+let prewarmed: Promise<void> | null = null;
+/**
+ * Get the v2 toolchain ready while the user is still typing: fetch and
+ * compile the seed VM, load the reference checker, and compile one tiny
+ * program so the first real Run does not pay for any of it.
+ */
+export function prewarmV2(): Promise<void> {
+  if (!prewarmed) {
+    prewarmed = (async () => {
+      setSeedLoader(loadSeedBytes);
+      await loadSeed();
+      if (!cachedOracleCompile) cachedOracleCompile = (await import('./oracle/compile.mjs')).compile;
+      await selfCompile('#!sdev v2\nsay "ready"\n', null);
+    })().catch(() => {
+      prewarmed = null;
+    });
+  }
+  return prewarmed;
 }

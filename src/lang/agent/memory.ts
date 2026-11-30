@@ -3,6 +3,10 @@
  */
 import type { Intent } from './vocabulary';
 import { sdevMemoryLearnNames, sdevMemoryUnderstandKey } from './sdev-engine';
+import { KEYWORD_TOKEN_BY_WORD } from '@/lang/core/keywords';
+
+/** sdev's own keywords (forge, conjure, yield, …) are never someone's personal word. */
+const isKeyword = (word: string) => Object.prototype.hasOwnProperty.call(KEYWORD_TOKEN_BY_WORD, word);
 
 export interface AgentMemory {
   version: 1;
@@ -88,6 +92,7 @@ const MAX_RESULTS = 100;
 
 export function rememberWord(memory: AgentMemory, word: string, intent: Intent): void {
   const key = word.toLowerCase();
+  if (isKeyword(key)) return;
   const prev = memory.words[key];
   memory.words[key] = { intent, hits: (prev?.intent === intent ? prev.hits : 0) + 1 };
 }
@@ -121,7 +126,7 @@ export function learnFromProgram(memory: AgentMemory, canonical: string): void {
 export function memoryWordMap(memory: AgentMemory): Map<string, Intent> {
   const map = new Map<string, Intent>();
   for (const [word, entry] of Object.entries(memory.words)) {
-    if (entry.hits > 0) map.set(word, entry.intent);
+    if (entry.hits > 0 && !isKeyword(word)) map.set(word, entry.intent);
   }
   return map;
 }

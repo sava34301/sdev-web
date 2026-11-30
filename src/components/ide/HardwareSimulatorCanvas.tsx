@@ -130,11 +130,11 @@ export function HardwareSimulatorCanvas({
   return (
     <div className="rounded-md border border-primary/30 bg-card/70 p-2.5 space-y-2.5 text-xs">
       {/* Top Bar: Board & Controls */}
-      <div className="flex items-center justify-between gap-1.5 border-b border-border/40 pb-2">
-        <div className="flex items-center gap-1.5 min-w-0">
+      <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-border/40 pb-2">
+        <div className="flex items-center gap-1.5 min-w-0 flex-1 basis-40">
           <Cpu className="w-3.5 h-3.5 text-primary shrink-0" />
           <span className="font-semibold truncate">{simState.boardLabel} Simulator</span>
-          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-primary/15 text-primary">
+          <span className="shrink-0 text-[10px] font-mono px-1.5 py-0.5 rounded bg-primary/15 text-primary">
             {simState.elapsedMs}ms
           </span>
         </div>

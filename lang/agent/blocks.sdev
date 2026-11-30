@@ -74,7 +74,7 @@ conjure close_blocks(source) ::
 
 // code of a line with strings and // comments removed, for brace counting
 conjure brace_code(line) ::
-  forge c be regex_replace(line, "\"(?:\\\\.|[^\"\\\\])*\"|'[^']*'", "\"\"")
+  forge c be regex_replace(line, "\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"|'[^']*'", "\"\"")
   forge k be find_from(c, "//", 0)
   ponder k >= 0 ::
     c be snatch(c, 0, k)

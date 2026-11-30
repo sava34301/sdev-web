@@ -190,6 +190,8 @@ function expression(rest: string, known: Set<string>, renames?: Map<string, stri
     if (/^[-+*/%<>=!,()[\]]+$/.test(t)) return true;
     const bare = t.replace(/[(),[\]]/g, '');
     if (!bare) return true;
+    // a number inside a call or list split on spaces: `8])` in `f([4, 8])`
+    if (/^-?[\d.]+$/.test(bare)) return true;
     if (RESERVED.has(bare) || BUILTINS.has(bare)) return true;
     if (known.has(bare)) return true;
     if (/[(.[]/.test(t)) return true;
@@ -208,7 +210,10 @@ function expression(rest: string, known: Set<string>, renames?: Map<string, stri
   // A record/list literal written out in full (`{ theme: "dark" }`, `[1, 2]`)
   // is code, whatever the spacing around its colons.
   const codeLiteral = (/^\{[\s\S]*\}$/.test(trimmed) || /^\[[\s\S]*\]$/.test(trimmed));
-  if (codeOperator || codePunctuation || codeLiteral) return trimmed;
+  // One whole call, `name(...)` with balanced brackets, is code too.
+  const callArgs = trimmed.slice(trimmed.indexOf('('));
+  const codeCall = /^[\p{L}_][\p{L}\p{N}_.]*\(/u.test(trimmed) && unwrap(callArgs) !== callArgs;
+  if (codeOperator || codePunctuation || codeLiteral || codeCall) return trimmed;
   if (allBare && !tokens.some((t) => known.has(t))) return '"' + tokens.join(' ').replace(/"/g, '\\"') + '"';
 
   // mixed: text runs become strings, the author's names stay values —
@@ -524,10 +529,21 @@ export function repair(source: string, ctx: RepairContext = {}): RepairResult {
       return raw;
     }
 
-    const statements = splitStatements(line);
+    // `pad` indents what a statement becomes: the body of a one-line
+    // `if … then <statement>` is read like any other statement, one level in.
+    const statements = splitStatements(line).map((text) => ({ text, pad: '' }));
     const rewritten: string[] = [];
+    let mark = 0;
+    let pad = '';
+    const settle = () => {
+      if (pad) for (let k = mark; k < rewritten.length; k++) rewritten[k] = pad + rewritten[k].split('\n').join('\n' + pad);
+    };
 
-    for (const original of statements) {
+    for (let si = 0; si < statements.length; si++) {
+      settle();
+      mark = rewritten.length;
+      pad = statements[si].pad;
+      const original = statements[si].text;
       // "I want ...", "please ...", "let's ..." — the sentence around the statement.
       const stmt = original.replace(FILLER_HEAD, '').trim() || original;
       const toks = wordsOf(stmt);
@@ -620,10 +636,19 @@ export function repair(source: string, ctx: RepairContext = {}): RepairResult {
           rewritten.push(stmt);
           continue;
         }
-        case 'if':
+        case 'if': {
           learn(headKey, 'if');
+          // `if x > 3 then print "big"` — the body goes on its own line, in a block.
+          const oneLine = rest.match(/^(.*?\S)\s+then\s+(.*?)\s*$/is);
+          const body = oneLine?.[2].replace(/^[:{]\s*/, '').trim();
+          if (oneLine && body) {
+            rewritten.push(`if ${cond(oneLine[1])}`);
+            statements.splice(si + 1, 0, { text: body, pad: pad + '  ' }, { text: 'end', pad });
+            continue;
+          }
           rewritten.push(`if ${cond(rest)}`);
           continue;
+        }
         case 'else': {
           learn(headKey, 'else');
           const tail = rest.replace(/^[:{]\s*|[:{]\s*$/g, '').trim();
@@ -735,6 +760,7 @@ export function repair(source: string, ctx: RepairContext = {}): RepairResult {
       rewritten.push(stmt);
       unresolved.push(lineNo);
     }
+    settle();
 
     const joined = rewritten.join('\n' + indent);
     // Text the rules made up out of a whole sentence is only a guess — the

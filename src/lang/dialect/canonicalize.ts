@@ -141,6 +141,31 @@ function unmask(line: string, strings: string[]): string {
   return line.replace(/\u0000(\d+)\u0000/g, (_m, i) => strings[Number(i)]);
 }
 
+/**
+ * Canonical sdev also writes comments as `// …` (and whole-line `# …`). A
+ * dialect with its own comment marker must still read those as comments —
+ * otherwise a file header such as `// main.sdev` reaches the v2 compiler,
+ * which only knows `#`, as code. Returns the code part and the comment text
+ * (without its marker), or null when the masked line has no such comment.
+ */
+function splitForeignComment(
+  maskedLine: string,
+  strings: string[],
+  marker: string,
+  spec: DialectSpec | null,
+): { code: string; body: string } | null {
+  const opSymbols = spec?.constructs.operators.map((op) => op.symbol) ?? [];
+  if (marker !== '//' && !opSymbols.some((s) => s.includes('//'))) {
+    const at = maskedLine.indexOf('//');
+    if (at >= 0) return { code: maskedLine.slice(0, at), body: unmask(maskedLine.slice(at + 2), strings) };
+  }
+  if (marker !== '#' && !opSymbols.some((s) => s.startsWith('#'))) {
+    const m = maskedLine.match(/^(\s*)#(?!!)(.*)$/s);
+    if (m) return { code: m[1], body: unmask(m[2], strings) };
+  }
+  return null;
+}
+
 const BLOCK_OPENERS = /^\s*(if|else|for|while|to|kind|does|attempt|rescue|make)\b/;
 
 interface FeatureRule {
@@ -234,7 +259,15 @@ export function canonicalize(source: string, spec: DialectSpec, opts: Canonicali
   const diagnostics: DialectFeatureDiagnostic[] = [];
 
   const lines = source.split('\n').map((raw, idx) => {
-    const { line, strings, comment } = mask(splitLine(raw, marker));
+    const masked = mask(splitLine(raw, marker));
+    const { strings } = masked;
+    let line = masked.line;
+    let commentBody = masked.comment === null ? null : masked.comment.slice(marker.length);
+    const foreign = splitForeignComment(line, strings, marker, spec);
+    if (foreign) {
+      line = foreign.code;
+      commentBody = foreign.body + (masked.comment ?? '');
+    }
     let code = mapWords(line, dict);
     if (unitSuffixes) code = rewriteUnitSuffixes(code);
     if (spec.constructs.operators.length) code = desugarOperators(code, spec);
@@ -248,7 +281,7 @@ export function canonicalize(source: string, spec: DialectSpec, opts: Canonicali
     const lineDiags = detectDisabledOnLine(code, unmaskedCode, disabled, spec, idx + 1);
     if (lineDiags.length > 0) diagnostics.push(...lineDiags);
 
-    let canonicalComment = comment === null ? '' : '#' + comment.slice(marker.length);
+    let canonicalComment = commentBody === null ? '' : '#' + commentBody;
     if (lineDiags.length > 0 && !opts.strict) {
       const tag = lineDiags.map((d) => `[dialect-disabled:${d.feature}] ${d.construct} is disabled`).join('; ');
       canonicalComment = canonicalComment ? `${canonicalComment} ; ${tag}` : ` # ${tag}`;
@@ -278,14 +311,22 @@ export function dialectize(source: string, spec: DialectSpec): string {
   return source
     .split('\n')
     .map((raw) => {
-      const { line, strings, comment } = mask(splitLine(raw, '#'));
+      const masked = mask(splitLine(raw, '#'));
+      const { strings } = masked;
+      let line = masked.line;
+      let commentBody = masked.comment === null ? null : masked.comment.slice(1);
+      const foreign = splitForeignComment(line, strings, '#', null);
+      if (foreign) {
+        line = foreign.code;
+        commentBody = foreign.body + (masked.comment ?? '');
+      }
       let code = rewriteAssignmentReverse(line, spec);
       if (braces) {
         if (/^\s*end\s*$/.test(code)) code = code.replace(/^(\s*)end\s*$/, '$1}');
         else if (BLOCK_OPENERS.test(code)) code = `${code.replace(/\s+$/, '')} {`;
       }
       code = mapWords(code, dict);
-      const dialectComment = comment === null ? '' : marker + comment.slice(1);
+      const dialectComment = commentBody === null ? '' : marker + commentBody;
       return (unmask(code, strings) + dialectComment).replace(/\s+$/, '');
     })
     .join('\n');
@@ -392,12 +433,20 @@ export interface AdaptDialectOptions {
   candidateDialects?: DialectSpec[];
   /** Re-stamp `#⟨sdev⟩` signature when the input carried one (default: false). */
   preserveSignature?: boolean;
+  /**
+   * Canonical sdev the code understander already produced for this exact body
+   * (syntax-free files). Used when the source is neither a known dialect nor a
+   * fresh signed translation, so a file written without any syntax still
+   * adapts — the text itself is not canonical and dialectizing it changes nothing.
+   */
+  understoodCanonical?: string | null;
 }
 
 export type AdaptationStrategy =
   | 'signature-translated'
   | 'dialect-spec'
   | 'canonical-passthrough'
+  | 'understood'
   | 'noop-same-dialect';
 
 export interface AdaptDialectResult {
@@ -489,6 +538,9 @@ export function adaptDialectSource(rawSource: string, opts: AdaptDialectOptions)
   } else if (sig?.translated && !stale) {
     canonical = sig.translated;
     strategy = 'signature-translated';
+  } else if (opts.understoodCanonical && opts.understoodCanonical.trim()) {
+    canonical = opts.understoodCanonical;
+    strategy = 'understood';
   } else {
     canonical = cleanBody;
     strategy = 'canonical-passthrough';

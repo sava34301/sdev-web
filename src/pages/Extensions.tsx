@@ -398,7 +398,7 @@ function GalleryExtensionCard({
   return (
     <article
       data-testid={`extension-card-${hydrated.id}`}
-      className={`flex flex-col rounded-2xl border bg-card p-5 transition-[border-color] ${enabled ? 'border-foreground/45 ring-1 ring-[hsl(var(--lime))]' : 'border-border hover:border-foreground/30'}`}
+      className={`flex min-w-0 flex-col rounded-2xl border bg-card p-5 transition-[border-color] ${enabled ? 'border-foreground/45 ring-1 ring-[hsl(var(--lime))]' : 'border-border hover:border-foreground/30'}`}
     >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
@@ -1403,7 +1403,7 @@ export default function Extensions() {
             <p className="mt-2 text-sm text-muted-foreground">Clear the search filter or craft a new addition in the Workbench above.</p>
           </div>
         ) : (
-          <div className="grid gap-5 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
             {galleryItems.map(({ ext, author, isOwn }) => (
               <GalleryExtensionCard
                 key={ext.id}
@@ -1443,7 +1443,7 @@ export default function Extensions() {
             </p>
           </div>
         ) : (
-          <div className="grid gap-5 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
             {personalExtensions.map((ext) => (
               <GalleryExtensionCard
                 key={ext.id}

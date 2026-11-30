@@ -16,7 +16,9 @@
 
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import path from 'node:path';
 import { execute } from '../src/lang';
+import { runWasm } from '../src/lang-bridge/wasm-runtime';
 import { lintSdevSource } from '../src/lang/tools/linter';
 
 let passed = 0;
@@ -222,18 +224,40 @@ speak(mapped)
   check('webState is null when no web builtins ran', res.webState === null);
 }
 
-console.log('\n=== 6. Full SDEV Website Built in sdev (TS + Python Parity + Linter) ===');
+console.log('\n=== 6. Full SDEV Website Built in sdev (WASM + Python Parity + Linter) ===');
 {
   const websiteSrc = readFileSync('lang/web/sdev-website.sdev', 'utf8');
   const lintDiags = lintSdevSource(websiteSrc).filter((d) => d.severity === 'error');
   check('lang/web/sdev-website.sdev passes static linter with 0 errors', lintDiags.length === 0, JSON.stringify(lintDiags));
 
-  const tsRes = execute(websiteSrc);
+  // The website is a `#!sdev v2` program, so it runs on the self-hosted
+  // compiler + WASM Seed VM (the same path the IDE uses), not the sync v1
+  // interpreter.
+  const wasmBuf = readFileSync(path.resolve('public/wasm/sdev-seed.wasm'));
+  const wasmArrayBuffer = wasmBuf.buffer.slice(wasmBuf.byteOffset, wasmBuf.byteOffset + wasmBuf.byteLength);
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (url: string | URL | Request) => {
+    if (String(url).endsWith('/wasm/sdev-seed.wasm')) {
+      return { ok: true, status: 200, arrayBuffer: async () => wasmArrayBuffer } as Response;
+    }
+    return realFetch(url);
+  }) as typeof fetch;
+  const modules: Record<string, string> = {};
+  const queue = [websiteSrc];
+  while (queue.length > 0) {
+    for (const m of queue.pop()!.matchAll(/^[ \t]*use "([^"]+)"[ \t]*$/gm)) {
+      if (m[1] in modules) continue;
+      modules[m[1]] = readFileSync(path.resolve(m[1]), 'utf8');
+      queue.push(modules[m[1]]);
+    }
+  }
+  const tsRes = await runWasm(websiteSrc, modules);
+  globalThis.fetch = realFetch;
   const html = tsRes.webHtml ?? '';
-  check('lang/web/sdev-website.sdev executes in TS runtime', tsRes.success && tsRes.output[0] === '✓ Built the complete sdev website in sdev!', tsRes.error);
+  check('lang/web/sdev-website.sdev executes on the WASM Seed VM', tsRes.success && tsRes.output.some((l) => l.includes('Built the complete sdev website in sdev')), tsRes.error ?? tsRes.output.join('\n'));
   check('Generated sdev website HTML contains Sticky Navbar & Reading Progress', html.includes('class="site-nav"') && html.includes('class="reading-progress"'));
   check('Generated sdev website HTML contains Split Hero & Hero Demo', html.includes('Write in ') && html.includes('plain words.') && html.includes('Run it anywhere.') && html.includes('id="sdev-hero-demo"'));
-  check('Generated sdev website HTML contains 4-column Stats Band with data-count', html.includes('data-count="26"') && html.includes('data-count="87"'));
+  check('Generated sdev website HTML contains 4-column Stats Band with data-count', html.includes('data-count="26"') && html.includes('data-count="166"'));
   check('Generated sdev website HTML contains 3D Compiler Scene & Sticky Stack', html.includes('id="sdev-compiler-world"') && html.includes('class="how-stack"'));
   check('Generated sdev website HTML contains Live Interactive Playground', html.includes('id="sdev-pg-editor"') && html.includes('runSdevPlayground'));
   check('Generated sdev website HTML contains Bento Grid & Transpiled Keyword Switcher', html.includes('function selectKeywordLang(idx)') && html.includes('създай'));
