@@ -133,4 +133,28 @@ set cli_repl to shell("node bin/sdevhost.mjs lang/runtime/interp_cli.sdev --repl
 set _ to write_file("sdev:rm:.tmp_interp_repl.sdev", "")
 set _ to check("30. CLI `--repl <turns.sdev>` executes multi-turn REPL session", find(cli_repl, "0\n") is 0 and contains(cli_repl, "42"))
 
+# 31-36. Decimal floats: literals, mixed int/float arithmetic, comparisons,
+# str()/say — output matches the v1 TypeScript interpreter (JavaScript numbers).
+set r31 to interp_run("say 1.4 + 1\nsay 0.1 + 0.2\nsay 2.5 * 2\nsay 1.0 / 3\nsay 0 - 2.5\nsay -1.5\nsay 12.0 / 4")
+set _ to check("31. float literals & mixed int/float arithmetic", r31[0] is 1 and str_same(r31[1], "2.4\n0.30000000000000004\n5\n0.3333333333333333\n-2.5\n-1.5\n3"))
+
+set r32 to interp_run("say 1.5 < 2\nsay 3.0 is 3\nsay 2 >= 2.0\nsay 3 <= 2.5\nsay 1.4 is not 1.4\nsay 1.4 > 1.39")
+set _ to check("32. float/int comparisons and equality", r32[0] is 1 and str_same(r32[1], "true\ntrue\ntrue\nfalse\nfalse\ntrue"))
+
+set r33 to interp_run("say str(2.5) + \"!\"\nsay \"x\" + 1.5\nsay [1.5, 2, 2.0]\nsay 0.000001\nsay 0.0000001\nsay 100.0 * 1000000.0 * 1000000.0 * 1000000.0 * 10\nsay 123456789.125\nsay 4.35 * 100")
+set _ to check("33. str()/say print floats like JavaScript (shortest round-trip)", r33[0] is 1 and str_same(r33[1], "2.5!\nx1.5\n[1.5, 2, 2]\n0.000001\n1e-7\n1e+21\n123456789.125\n434.99999999999994"))
+
+set r34 to interp_run("say 7.5 % 2\nsay -7.5 % 2\nsay 5.5 % 0.1\nsay min([2.5, 1, 3])\nsay max(1, 2.5)\nsay abs(0 - 2.5)\nsay num(\"2.75\") * 2\nsay int(3.9)")
+set _ to check("34. float %, min/max/abs, num() and int()", r34[0] is 1 and str_same(r34[1], "1.5\n0.5\n0.0999999999999997\n1\n2.5\n2.5\n5.5\n3"))
+
+set r35 to interp_run("set samples to [1.4, 2.8, 6.2, 3.1]\nset total to 0\nfor each t in samples\n  set total to total + t\nend\nsay total / 4\nsay sum(samples) / length(samples)")
+set _ to check("35. averaging [1.4, 2.8, 6.2, 3.1] == 3.3749999999999996", r35[0] is 1 and str_same(r35[1], "3.3749999999999996\n3.3749999999999996"))
+
+set _ to check("36. float division by zero raises like the TS interpreter", contains(interp_run("say 1 / 0.0")[2], "division by zero"))
+
+# 37. The IDE starter `syntax-free.sdev`, as the understander canonicalizes it
+set sf_src to "to latencyScore with ms\n  if ms < 5\n    return \"⚡ sub-5ms (\" + str(ms) + \" ms)\"\n  end\n  return \"✓ fast (\" + str(ms) + \" ms)\"\nend\n\nset samples to [1.4, 2.8, 6.2, 3.1]\nset total to 0\n\nfor each t in samples\n  set total to total + t\n  say ((latencyScore(t)))\nend\n\nset avg to total / 4\nsay \"Average execution time: \" + str(avg) + \" ms\"\n"
+set r37 to interp_run(sf_src)
+set _ to check("37. starter syntax-free.sdev output matches the TS interpreter", r37[0] is 1 and str_same(r37[1], "⚡ sub-5ms (1.4 ms)\n⚡ sub-5ms (2.8 ms)\n✓ fast (6.2 ms)\n⚡ sub-5ms (3.1 ms)\nAverage execution time: 3.3749999999999996 ms"))
+
 set _ to tk_report("zero-host self-hosted interpreter")
