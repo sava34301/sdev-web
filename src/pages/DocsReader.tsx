@@ -241,7 +241,7 @@ export default function DocsReader() {
         <div data-testid="docs-progress" className="h-full origin-left bg-primary transition-transform duration-150" style={{ transform: `scaleX(${progress})` }} />
       </div>
 
-      <div className="wrap grid gap-10 pb-24 pt-10 lg:grid-cols-[240px_minmax(0,1fr)] xl:grid-cols-[240px_minmax(0,1fr)_240px]">
+      <div className="wrap grid grid-cols-1 gap-10 pb-24 pt-10 lg:grid-cols-[240px_minmax(0,1fr)] xl:grid-cols-[240px_minmax(0,1fr)_240px]">
         <aside className="hidden lg:block">
           <div className="sticky top-24 max-h-[calc(100vh-7rem)] overflow-y-auto pr-2" data-lenis-prevent>
             <p className="label mb-3">Library</p>

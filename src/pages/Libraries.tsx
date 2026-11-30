@@ -1328,7 +1328,7 @@ export default function Libraries() {
         </div>
 
         <Tabs defaultValue="browse">
-          <TabsList>
+          <TabsList className="max-w-full justify-start overflow-x-auto">
             <TabsTrigger value="browse"><Search className="h-3.5 w-3.5 mr-1.5" />Browse ({allCatalog.length})</TabsTrigger>
             <TabsTrigger value="installed"><Package className="h-3.5 w-3.5 mr-1.5" />Cached ({installed.length})</TabsTrigger>
             <TabsTrigger value="publish"><Upload className="h-3.5 w-3.5 mr-1.5" />Publish Studio</TabsTrigger>
@@ -1379,7 +1379,7 @@ export default function Libraries() {
                 </p>
               </div>
             ) : (
-              <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
+              <div className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3">
                 {shown.map((l) => {
                   const addr = l.username ? `@${l.username}/${l.slug}` : null;
                   const isCached = Boolean(addr && installed.some((b) => b.address === addr));
@@ -1388,7 +1388,7 @@ export default function Libraries() {
                     <article
                       key={l.id}
                       data-testid={`library-card-${l.slug}`}
-                      className={`flex flex-col rounded-2xl border bg-card p-5 transition-[border-color] ${
+                      className={`flex min-w-0 flex-col rounded-2xl border bg-card p-5 transition-[border-color] ${
                         isCached ? 'border-foreground/45 ring-1 ring-[hsl(var(--lime))]' : 'border-border hover:border-foreground/30'
                       }`}
                     >
@@ -1778,7 +1778,7 @@ export default function Libraries() {
                 </div>
 
                 <DialogFooter className="gap-2 sm:gap-2">
-                  <Button variant="outline" onClick={() => setInspected(null)}>Close</Button>
+                  <button onClick={() => setInspected(null)} className="btn-line !h-10">Close</button>
                   {inspected.username && (
                     <button
                       onClick={() => void installEntry(inspected, inspected.operators.length > 0)}

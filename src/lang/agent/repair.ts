@@ -190,6 +190,8 @@ function expression(rest: string, known: Set<string>, renames?: Map<string, stri
     if (/^[-+*/%<>=!,()[\]]+$/.test(t)) return true;
     const bare = t.replace(/[(),[\]]/g, '');
     if (!bare) return true;
+    // a number inside a call or list split on spaces: `8])` in `f([4, 8])`
+    if (/^-?[\d.]+$/.test(bare)) return true;
     if (RESERVED.has(bare) || BUILTINS.has(bare)) return true;
     if (known.has(bare)) return true;
     if (/[(.[]/.test(t)) return true;
@@ -208,7 +210,10 @@ function expression(rest: string, known: Set<string>, renames?: Map<string, stri
   // A record/list literal written out in full (`{ theme: "dark" }`, `[1, 2]`)
   // is code, whatever the spacing around its colons.
   const codeLiteral = (/^\{[\s\S]*\}$/.test(trimmed) || /^\[[\s\S]*\]$/.test(trimmed));
-  if (codeOperator || codePunctuation || codeLiteral) return trimmed;
+  // One whole call, `name(...)` with balanced brackets, is code too.
+  const callArgs = trimmed.slice(trimmed.indexOf('('));
+  const codeCall = /^[\p{L}_][\p{L}\p{N}_.]*\(/u.test(trimmed) && unwrap(callArgs) !== callArgs;
+  if (codeOperator || codePunctuation || codeLiteral || codeCall) return trimmed;
   if (allBare && !tokens.some((t) => known.has(t))) return '"' + tokens.join(' ').replace(/"/g, '\\"') + '"';
 
   // mixed: text runs become strings, the author's names stay values —

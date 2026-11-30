@@ -21,6 +21,25 @@ interface CompilerPanelProps {
   onOutput: (lines: string[], error?: string, commands?: GraphicsCommand[]) => void;
 }
 
+function isV2Source(code: string): boolean {
+  for (const raw of code.split('\n', 10)) {
+    const line = raw.trim();
+    if (line.startsWith('#!sdev v2')) return true;
+    if (line.startsWith('#!sdev v1')) return false;
+  }
+  return false;
+}
+
+/** 16 bytes per row, like `sdev disasm` prints for v2 programs */
+function hexDump(bytes: Uint8Array): string {
+  const rows: string[] = [];
+  for (let i = 0; i < bytes.length; i += 16) {
+    const row = Array.from(bytes.slice(i, i + 16), (b) => b.toString(16).padStart(2, '0')).join(' ');
+    rows.push(i.toString(16).padStart(6, '0') + '  ' + row);
+  }
+  return rows.join('\n');
+}
+
 export function CompilerPanel({ code, fileName = 'output.sdev', onOutput }: CompilerPanelProps) {
   const [chunk, setChunk] = useState<Chunk | null>(null);
   const [disasm, setDisasm] = useState<string>('');
@@ -28,11 +47,34 @@ export function CompilerPanel({ code, fileName = 'output.sdev', onOutput }: Comp
   const [compileTime, setCompileTime] = useState<number>();
   const [runTime, setRunTime] = useState<number>();
   const [phase, setPhase] = useState<'idle' | 'compiled' | 'ran'>('idle');
+  // `#!sdev v2` files run on the self-hosted compiler + seed VM, not the v1
+  // stack VM: show their seed bytecode instead of a v1 parse error.
+  const [v2Dump, setV2Dump] = useState<{ text: string; bytes: number; pool: number } | null>(null);
   const { copied, copy } = useClipboard({ timeoutMs: 1600 });
 
   const baseName = fileName.replace(/\.sdev$/i, '') || 'output';
 
   const handleCompile = useCallback(() => {
+    if (isV2Source(code)) {
+      setChunk(null);
+      setDisasm('');
+      const t0 = performance.now();
+      import('@/lang-bridge/wasm-runtime')
+        .then(({ compileV2Bytecode }) => compileV2Bytecode(stripSignature(code)))
+        .then(({ bytecode, stringPool }) => {
+          setV2Dump({ text: hexDump(bytecode), bytes: bytecode.length, pool: stringPool.length });
+          setCompileError(undefined);
+          setCompileTime(Math.round((performance.now() - t0) * 100) / 100);
+          setPhase('compiled');
+        })
+        .catch((e) => {
+          setV2Dump(null);
+          setCompileError(e instanceof Error ? e.message : String(e));
+          setPhase('idle');
+        });
+      return;
+    }
+    setV2Dump(null);
     try {
       const t0 = performance.now();
       const stripped = stripSignature(code);
@@ -145,7 +187,7 @@ export function CompilerPanel({ code, fileName = 'output.sdev', onOutput }: Comp
                 {countInstructions(chunk)} ops
               </span>
               <span className="px-1.5 py-0.5 rounded bg-background/70 border border-border/40">
-                {chunk.constants.numbers.length + chunk.constants.strings.length} consts
+                {(chunk.constants?.numbers.length ?? 0) + (chunk.constants?.strings.length ?? 0)} consts
               </span>
               <span className="px-1.5 py-0.5 rounded bg-background/70 border border-border/40">
                 {chunk.entry.functions.length} fns
@@ -206,6 +248,18 @@ export function CompilerPanel({ code, fileName = 'output.sdev', onOutput }: Comp
               <div className="font-semibold uppercase text-[10px] tracking-wider mb-0.5">Bytecode Compilation Note</div>
               <p className="whitespace-pre-wrap">{compileError}</p>
             </div>
+          </div>
+        ) : v2Dump ? (
+          <div className="space-y-2">
+            <p className="font-mono text-[11px] text-muted-foreground">
+              sdev v2 · self-hosted compiler → seed VM bytecode · {v2Dump.bytes} B code · {v2Dump.pool} B string pool
+              {compileTime !== undefined && <span className="text-primary"> · compiled {compileTime}ms</span>}
+              <br />
+              v2 programs run on the WebAssembly seed VM (Run ▸); the v1 stack-VM view applies to classic files.
+            </p>
+            <pre className="rounded-md bg-card/70 border border-border/50 p-3 text-[11px] font-mono text-foreground/90 leading-5 whitespace-pre overflow-x-auto select-text">
+              {v2Dump.text}
+            </pre>
           </div>
         ) : chunk ? (
           <pre className="rounded-md bg-card/70 border border-border/50 p-3 text-[11px] font-mono text-foreground/90 leading-5 whitespace-pre overflow-x-auto select-text">

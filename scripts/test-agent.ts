@@ -140,5 +140,11 @@ check('hardware: the documented script-style example gets setup() and loop()',
 check('parses returns true for valid code', String(parses('set x to 5') && parses('to foo() \n 1 \n end')), 'true');
 check('parses returns false for invalid code', String(!parses('set x to') && !parses('function () {')), 'true');
 check('parseError returns null for valid code and string for invalid', String(parseError('set x to 5') === null && typeof parseError('set x to') === 'string'), 'true');
+check('a call with a list argument stays a call, not a string',
+  understand('forge x be randn([4, 8])\nspeak(x)', { learn: false, fresh: true }).source,
+  'set x to randn([4, 8])\nspeak(x)');
+check('names from linked / project files count as defined (file left as written)',
+  understand('forge x be randn([4, 8])\nspeak(x)', { learn: false, fresh: true, projectNames: ['randn'] }).source,
+  'forge x be randn([4, 8])\nspeak(x)');
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

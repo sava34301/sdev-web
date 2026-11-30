@@ -5,7 +5,7 @@ import './env';
 import { SDEV_HOME } from './env';
 import { existsSync, writeFileSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
-import { translateSource, detectLanguage, SUPPORTED_LANGUAGES } from '@/lang/tools/translator';
+import { translateSource, detectLanguage, localizeSource, KEYWORD_TABLES, SUPPORTED_LANGUAGES } from '@/lang/tools/translator';
 import { formatSdev } from '@/lang/tools/formatter';
 import { readSignature, stripSignature, repairSignature } from '@/lang/dialect/signature';
 import { die, emit, flag, help, positionals, runOptions, value } from './args';
@@ -63,7 +63,9 @@ async function main(): Promise<void> {
       const formatted = formatSdev(stripSignature(raw));
       if (flag('-w', '--write')) {
         const sig = readSignature(raw);
-        writeFileSync(resolve(process.cwd(), file), sig ? repairSignature(raw.split('\n')[0] + '\n' + formatted) : formatted);
+        const next = sig ? repairSignature(raw.split('\n')[0] + '\n' + formatted) : formatted;
+        if (next === raw) { console.log(basename(file), 'is already formatted'); return; }
+        writeFileSync(resolve(process.cwd(), file), next);
         console.log('formatted', basename(file));
       } else process.stdout.write(formatted.endsWith('\n') ? formatted : formatted + '\n');
       return;
@@ -117,7 +119,20 @@ async function main(): Promise<void> {
       const to = value('--to') ?? die('--to <Language> is required');
       const src = stripSignature(readSource(file));
       const from = value('--from') ?? detectLanguage(src) ?? 'English';
-      emit(translateSource(src, from, to).translated);
+      const toName = Object.keys(KEYWORD_TABLES).find((l) => l.toLowerCase() === to.toLowerCase())
+        ?? (to.toLowerCase() === 'english' ? 'English' : die(`unknown language "${to}" — see \`sdev languages\``));
+      // Anything not already in English goes through canonical sdev first.
+      const surface = /^\s*#!sdev v2\b/m.test(src.split('\n', 10).join('\n')) ? 'v2' : 'v1';
+      const canonical = from === 'English' ? src : translateSource(src, from, { target: surface }).translated;
+      if (toName === 'English') { emit(canonical); return; }
+      const { translated, untranslated, collisions } = localizeSource(canonical, toName);
+      if (collisions.length) {
+        process.stderr.write(`warning: ${collisions.join(', ')} ${collisions.length === 1 ? 'is a' : 'are'} ${toName} keyword${collisions.length === 1 ? '' : 's'} — rename ${collisions.length === 1 ? 'it' : 'them'} so the translated file reads back the same\n`);
+      }
+      if (untranslated.length) {
+        process.stderr.write(`note: ${toName} has no word for: ${untranslated.join(', ')} — kept in English\n`);
+      }
+      emit(translated);
       return;
     }
     case 'home':

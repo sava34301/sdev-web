@@ -92,6 +92,10 @@ export default function Gist() {
   if (!gist) {
     return (
       <div className="min-h-screen bg-background text-foreground flex flex-col">
+        <Helmet>
+          <title>Share link not found — sdev</title>
+          <meta name="robots" content="noindex" />
+        </Helmet>
         <SiteNav />
         <main className="wrap flex-1 py-28 text-center">
           <p className="label">404 — Shared program</p>

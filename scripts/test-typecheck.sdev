@@ -201,4 +201,13 @@ set cli_err to shell("node bin/sdevhost.mjs lang/compiler/typecheck_cli.sdev .tm
 set _ to write_file("sdev:rm:.tmp_tc_invalid.sdev", "")
 set _ to check("32. CLI `typecheck_cli.sdev <invalid.sdev>` exits 1 with [TC001]", find(cli_err, "1\n") is 0 and contains(cli_err, "[TC001]"))
 
+# 33. brace-delimited shapes `shape X { ... }` end at `}` (they used to swallow the rest of the file)
+set sh_brace to "shape Release {\n  version: text\n  checks: num\n  notes?: text\n}\n\nto badge with rel: Release -> text\n  return rel.version\nend\n"
+set r33_ok to tc_check(sh_brace + "set cur: Release to { version: \"v2\", checks: 1 }\nsay badge(cur)")
+set r33_miss to tc_check(sh_brace + "set bad: Release to { version: \"v2\" }")
+set r33_wrong to tc_check(sh_brace + "set bad2: Release to { version: \"v2\", checks: \"many\" }")
+set _ to check("33. brace shapes end at `}`, pass when valid and still catch TC006", r33_ok[0] is 1 and has_diag_code(r33_miss[1], "TC006") is 1 and has_diag_code(r33_wrong[1], "TC006") is 1)
+set r33_env to tc_format_env(r33_ok[2])
+set _ to check("34. brace shape fields are only the declared ones", contains(r33_env, "Release: shape{version: text, checks: float, notes?: text}") is 1)
+
 set _ to tk_report("pure-SDEV static type checker & eraser")

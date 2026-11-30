@@ -167,6 +167,9 @@ export function IdeCommandPalette({
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 pt-16 px-4" onClick={onClose}>
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Command palette"
         className="w-full max-w-xl bg-card border border-border rounded-xl shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
@@ -178,6 +181,7 @@ export function IdeCommandPalette({
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleKeyDown}
             placeholder="Search commands, panels, runtimes, or files…"
+            aria-label="Search commands"
             className="flex-1 bg-transparent text-sm font-mono text-foreground placeholder:text-muted-foreground/55 outline-none"
           />
           <kbd className="text-[10px] font-mono text-muted-foreground border border-border rounded px-1.5 py-0.5">ESC</kbd>

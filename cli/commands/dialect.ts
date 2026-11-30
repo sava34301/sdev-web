@@ -128,7 +128,15 @@ export async function cmdDialect(sub: string, rest: string[]): Promise<void> {
       const [slug, canonical, word] = rest;
       if (!slug || !canonical || !word) die('sdev dialect set <slug> <canonical-word> <your-word>');
       const spec = requireLocalDialect(slug);
+      if (!Object.prototype.hasOwnProperty.call(spec.names, canonical)) {
+        die(`"${canonical}" is not a word you can change — see \`sdev dialect words\``);
+      }
+      const before = new Set(validateDialect(spec).filter((i) => i.level === 'error').map((i) => i.message));
       spec.names[canonical] = word;
+      // Refuse a change that would break the dialect (e.g. a word another
+      // construct already uses) instead of saving something that won't load.
+      const added = validateDialect(spec).filter((i) => i.level === 'error' && !before.has(i.message));
+      if (added.length) die(`cannot use "${word}" for "${canonical}": ${added.map((i) => i.message).join(' ')}`);
       saveDialect(spec);
       console.log(`${canonical} -> ${word}`);
       return;
@@ -155,7 +163,7 @@ export async function cmdDialect(sub: string, rest: string[]): Promise<void> {
       }
       if (spec.constructs.operators.length) {
         console.log('\noperators:');
-        for (const o of spec.constructs.operators) console.log(`  ${o.symbol} -> ${o.call}`);
+        for (const o of spec.constructs.operators) console.log(`  ${o.symbol} -> ${o.fn}`);
       }
       return;
     }

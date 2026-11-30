@@ -201,7 +201,7 @@ export async function runEditor(opts: EditorOptions): Promise<void> {
     stdout.write('\x1b[2J\x1b[H' + C.accent + `running ${basename(path)}` + C.reset + '\n\n');
     const started = Date.now();
     try {
-      const prepared = prepare(lines.join('\n'), opts);
+      const prepared = prepare(lines.join('\n'), { ...opts, file: path });
       const outcome = await runPrepared(prepared, path, opts);
       if (!outcome.success) stdout.write('\n' + C.warn + 'error: ' + (outcome.error ?? 'program failed') + C.reset + '\n');
     } catch (e) {

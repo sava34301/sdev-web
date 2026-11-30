@@ -150,6 +150,7 @@ const V2_WASM_BUILTINS = new Set<string>([
   'each', 'sift', 'fold', 'reverse', 'sort', 'clone',
   'etch', 'unetch', 'essence', 'gettype', 'typeof',
   'lines', 'unlines', 'words', 'char_at', 'code_at', 'find_from', 'find_last',
+  'len', 'length', 'concat', 'text', 'substr', 'find',
   'leading_space', 'is_letter', 'is_digit', 'is_space', 'is_name',
   'regex_test', 'regex_capture', 'regex_find_all', 'regex_replace',
   'evaluate', 'quote_text',
@@ -236,7 +237,7 @@ const CURATED_SEEDS: CuratedSeed[] = [
   },
   {
     name: 'measure',
-    aliases: ['len'],
+    aliases: ['len', 'length'],
     module: 'core',
     signature: 'measure(collection: text | list | tome) -> number',
     params: [{ name: 'collection', type: 'text | list | tome', description: 'String, list, or tome to measure' }],

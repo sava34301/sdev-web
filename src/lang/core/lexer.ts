@@ -515,6 +515,7 @@ export class Lexer {
   }
 
   private isAlphaNumeric(char: string): boolean {
-    return this.isAlpha(char) || this.isDigit(char);
+    // combining marks (Devanagari ़ ा, Thai vowels, …) continue a word
+    return this.isAlpha(char) || this.isDigit(char) || /\p{M}/u.test(char);
   }
 }

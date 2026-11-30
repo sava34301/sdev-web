@@ -87,6 +87,8 @@ export function registerString(builtins: Map<string, SdevFunction>): void {
       throw new SdevError('len() argument must be string, list, or dict', line);
     },
   });
+  // length - same as len; v2 and the Python interpreter spell it this way too
+  builtins.set('length', builtins.get('len')!);
 
   // gettype - get the type of a value (avoids 'essence' keyword clash)
   builtins.set('gettype', {

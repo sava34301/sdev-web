@@ -1,4 +1,4 @@
-import { SdevFunction, OutputCallback, isTruthy, stringify } from './utils';
+import { SdevFunction, isTruthy, stringify, type OutputCallback } from './utils';
 import { SdevError } from '../core/errors';
 
 export interface FopFeatureRefinement {

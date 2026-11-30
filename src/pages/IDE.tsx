@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef, useEffect, lazy, Suspense } from 'react';
+import { useState, useCallback, useRef, useEffect, useMemo, lazy, Suspense } from 'react';
 import { SEO } from '@/components/SEO';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ResizablePanelGroup, ResizablePanel, ResizableHandle } from '@/components/ui/resizable';
@@ -229,6 +229,31 @@ export default function IDEPage() {
 
   const activeFile = openIds.includes(activeId) ? files.find((f) => f.id === activeId) : undefined;
   const openFiles = openIds.map((id) => files.find((f) => f.id === id)).filter(Boolean) as IdeFile[];
+  // The runtime that will actually execute the active file. A `#!sdev v2` /
+  // `#!sdev v1` header (or an active dialect, which always compiles to v2)
+  // overrides the stored engine preference, so show that instead of the
+  // preference — otherwise a v2 file is labelled "v1 Interpreter".
+  const activeContent = activeFile?.content ?? '';
+  const fileRuntimeHeader = useMemo(() => {
+    for (const raw of activeContent.split('\n', 10)) {
+      const line = raw.trim();
+      if (line.startsWith('#!sdev v2')) return 'v2' as const;
+      if (line.startsWith('#!sdev v1')) return 'v1' as const;
+    }
+    return null;
+  }, [activeContent]);
+  const effectiveRunMode: RunMode =
+    activeDialectCtx || fileRuntimeHeader === 'v2'
+      ? 'v2'
+      : fileRuntimeHeader === 'v1' && runMode === 'v2'
+        ? 'interpreter'
+        : runMode;
+  const runModeNote =
+    effectiveRunMode === runMode
+      ? undefined
+      : activeDialectCtx
+        ? 'Dialect programs always run on the v2 self-hosted compiler'
+        : `This file's #!sdev ${fileRuntimeHeader} header selects the runtime`;
   const translatedSourceForActive = activeFile
     ? (activeFile.understood?.source ?? translatedContent.get(activeFile.id) ?? readSignature(activeFile.content)?.translated ?? null)
     : null;
@@ -1692,7 +1717,8 @@ export default function IDEPage() {
           <IdeTitleBar
             activeFile={activeFile}
             currentCloudId={activeFile ? (cloudIds[activeFile.id] ?? activeFile.cloudId ?? null) : null}
-            runMode={runMode}
+            runMode={effectiveRunMode}
+            runModeNote={runModeNote}
             onSetRunMode={setRunMode}
             isRunning={isRunning}
             isTranslating={isTranslating}
@@ -2264,7 +2290,8 @@ export default function IDEPage() {
 
         <IdeStatusBar
           statusMsg={statusMsg}
-          runMode={runMode}
+          runMode={effectiveRunMode}
+          runModeNote={runModeNote}
           onCycleRunMode={cycleRunMode}
           activeFile={activeFile}
           lines={currentLines}

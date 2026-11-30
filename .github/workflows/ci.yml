@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npx eslint src --quiet
+      - run: npm run build
+      - run: npm test
+      - run: npm run test:web
+      - run: npm run test:examples
+      - run: npm run test:ide-loading
+      - run: npm run test:understander-docs
+      - run: npm run test:agent
+      - run: npm run test:python-parity
