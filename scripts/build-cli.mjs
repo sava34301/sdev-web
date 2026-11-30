@@ -8,7 +8,7 @@
  */
 import { build } from 'esbuild';
 import { mkdirSync, copyFileSync, readFileSync, chmodSync, existsSync } from 'node:fs';
-import { resolve, dirname } from 'node:path';
+import { resolve, dirname, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -31,8 +31,14 @@ function envValue(name) {
 const rawPlugin = {
   name: 'raw',
   setup(b) {
-    b.onResolve({ filter: /\?raw$/ }, (a) => ({ path: resolve(a.resolveDir, a.path.replace(/\?raw$/, '')), namespace: 'raw' }));
-    b.onLoad({ filter: /.*/, namespace: 'raw' }, (a) => ({ contents: readFileSync(a.path, 'utf8'), loader: 'text' }));
+    // Paths are kept repo-relative (with forward slashes) so the bundle never
+    // embeds the build machine's directory layout and rebuilds are identical
+    // on every OS.
+    b.onResolve({ filter: /\?raw$/ }, (a) => ({
+      path: relative(root, resolve(a.resolveDir, a.path.replace(/\?raw$/, ''))).split(sep).join('/'),
+      namespace: 'raw',
+    }));
+    b.onLoad({ filter: /.*/, namespace: 'raw' }, (a) => ({ contents: readFileSync(resolve(root, a.path), 'utf8'), loader: 'text' }));
   },
 };
 

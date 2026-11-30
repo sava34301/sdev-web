@@ -136,7 +136,7 @@ ipcMain.handle('sdev:compileNative', async (_e, { source, outPath }) => {
     const asm = generateAsm(source);
     const asmPath = outPath + '.s';
     fs.writeFileSync(asmPath, asm);
-    link(asm, outPath, { tmpDir: path.dirname(outPath) });
+    link(asm, outPath);
     return { ok: true, outPath, asmPath };
   } catch (err) {
     return { ok: false, error: String(err && err.message || err) };

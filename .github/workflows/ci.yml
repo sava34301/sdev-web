@@ -27,3 +27,5 @@ jobs:
       - run: npm run test:examples
       - run: npm run test:ide-loading
       - run: npm run test:understander-docs
+      - run: npm run test:agent
+      - run: npm run test:python-parity

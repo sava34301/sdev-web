@@ -50,6 +50,7 @@ node bin/sdevhost.mjs path/to/program.sdev
 | `npm run test:registry` | Verify canonical API registry & static linter (`SDEV001`–`SDEV015`) |
 | `npm run test:understander-docs` | Verify documented `sdev` code blocks preserve `asWritten()` invariants |
 | `npm run test:parity` | Run `lang/parity/agent.sdev` and update the Track Parity Matrix |
+| `npm run test:python-parity` | Check the TypeScript and Python interpreters print identical output |
 | `npm run test:oce-parity` | Verify byte-identical OCE/bits/mem/ring output across JS, Python & Seed VM |
 | `npm run test:wasm-runtime` | Compile and run programs on the WASM Seed VM in Node (no browser) |
 | `npm run test:driver` | Verify `bin/sdev-driver` artifact integrity |
@@ -59,7 +60,7 @@ node bin/sdevhost.mjs path/to/program.sdev
 | `npm run docs:hardware` | Regenerate hardware documentation from `board-db.ts` & `library-index.json` |
 | `node scripts/build-ultimate-docs.mjs` | Regenerate the single-file Ultimate Reference compendium |
 | `npm run lint` | Run ESLint across the web & IDE codebase |
-| `npm run typecheck` | Type-check the web & IDE codebase (`vite build` does not) |
+| `npm run typecheck` | Type-check the web, IDE & CLI code (`vite build` does not) |
 
 ---
 

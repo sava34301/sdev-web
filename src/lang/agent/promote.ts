@@ -4,7 +4,7 @@
 import { emptyDialect, type DialectSpec } from '@/lang/dialect/spec';
 import { slugify } from '@/lib/utils';
 import { CANONICAL, type Intent } from './vocabulary';
-import type { AgentMemory } from './memory';
+import { memoryWordMap, type AgentMemory } from './memory';
 import type { UnderstandResult } from './types';
 import { sdevPromoteWords } from './sdev-engine';
 
@@ -23,7 +23,7 @@ export function promoteToDialect(opts: PromoteOptions = {}): DialectSpec {
   const spec = emptyDialect({ name, slug: opts.slug ?? slugify(name), description: 'Learned by the understanding agent.' });
   const pairs: [string, string][] = [
     ...Object.entries(opts.used ?? {}).map(([w, i]) => [w, i] as [string, string]),
-    ...Object.entries(opts.memory?.words ?? {}).map(([w, e]) => [w, e.intent] as [string, string]),
+    ...(opts.memory ? [...memoryWordMap(opts.memory)] : []).map(([w, i]) => [w, i] as [string, string]),
   ];
   const promoted = sdevPromoteWords(pairs, CANONICAL, Boolean(opts.rename));
   if (promoted) {
