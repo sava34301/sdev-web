@@ -320,6 +320,8 @@ export async function compileV2Bytecode(source: string): Promise<{ bytecode: Uin
   }
   const program = await selfCompile(source, modules ?? null);
   return { bytecode: program.bytecode, stringPool: program.stringPool };
+}
+
 let prewarmed: Promise<void> | null = null;
 /**
  * Get the v2 toolchain ready while the user is still typing: fetch and
