@@ -43,7 +43,8 @@ export function DesktopNativeButton({ getSource }: Props) {
       const source = getSource();
       const r = await bridge.compileNative({ source });
       if (!r.ok) {
-        if (!r.cancelled) toast.error(`Native build failed: ${r.error ?? 'Unknown error'}`);
+        const failed = r as { ok: false; error?: string; cancelled?: boolean };
+        if (!failed.cancelled) toast.error(`Native build failed: ${failed.error ?? 'Unknown error'}`);
         return;
       }
       toast.success(`Built ${r.outPath}`);

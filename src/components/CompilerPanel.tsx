@@ -145,7 +145,7 @@ export function CompilerPanel({ code, fileName = 'output.sdev', onOutput }: Comp
                 {countInstructions(chunk)} ops
               </span>
               <span className="px-1.5 py-0.5 rounded bg-background/70 border border-border/40">
-                {chunk.constants.length} consts
+                {chunk.constants.numbers.length + chunk.constants.strings.length} consts
               </span>
               <span className="px-1.5 py-0.5 rounded bg-background/70 border border-border/40">
                 {chunk.entry.functions.length} fns
