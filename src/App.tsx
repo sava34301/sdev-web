@@ -21,6 +21,7 @@ const Donate = lazy(() => import("./pages/Donate"));
 const MySdev = lazy(() => import("./pages/MySdev"));
 const Auth = lazy(() => import("./pages/Auth"));
 const Account = lazy(() => import("./pages/Account"));
+const PublicProfile = lazy(() => import("./pages/PublicProfile"));
 const Gist = lazy(() => import("./pages/Gist"));
 const Docs = lazy(() => import("./pages/DocsReader"));
 const SelfHostingGuide = lazy(() => import("./pages/SelfHostingGuide"));
@@ -73,6 +74,7 @@ const App = () => (
             <Route path="/donate" element={<Donate />} />
             <Route path="/my" element={<MySdev />} />
             <Route path="/account" element={<Account />} />
+            <Route path="/u/:handle" element={<PublicProfile />} />
             <Route path="/g/:slug" element={<Gist />} />
             <Route path="/docs" element={<Docs />} />
             <Route path="/docs/self-hosting-design-guide" element={<SelfHostingGuide />} />
