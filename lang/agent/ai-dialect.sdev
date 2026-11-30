@@ -34,7 +34,7 @@
 
 // split a line into [code, text, code, text, …] so strings are never touched
 conjure ai_segments(line) ::
-  yield regex_find_all(line, "\"(?:\\\\.|[^\"\\\\])*\"|'[^']*'|[^\"']+|[\"']")
+  yield regex_find_all(line, "\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"|'[^']*'|[^\"']+|[\"']")
 ;;
 
 conjure ai_ops_to_sdev(code) ::
