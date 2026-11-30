@@ -41,13 +41,13 @@ export function SiteNav() {
 
   return (
     <header data-testid="site-nav" className="sticky top-0 z-50 border-b border-border bg-background/85 backdrop-blur-md">
-      <div className="wrap flex h-16 items-center gap-3 xl:gap-6">
+      <div className="wrap flex h-16 items-center gap-3 2xl:gap-6">
         <Link to="/" data-testid="site-nav-logo" className="flex shrink-0 items-center gap-2.5">
           <SdevMark size={28} className="rounded-[7px] ring-1 ring-border dark:ring-foreground/20" />
           <span className="font-display text-[19px] font-bold tracking-tight">sdev</span>
         </Link>
 
-        <nav className="hidden lg:flex min-w-0 items-center gap-0.5 xl:gap-1" aria-label="Main">
+        <nav className="hidden xl:flex min-w-0 items-center gap-0.5 2xl:gap-1" aria-label="Main">
           {SITE_LINKS.map((l) => {
             const label = t(l.labelKey);
             const isDonate = l.to === '/donate';
@@ -57,7 +57,7 @@ export function SiteNav() {
                 to={l.to}
                 data-testid={`site-nav-${l.testId}`}
                 className={({ isActive }) =>
-                  `inline-flex items-center gap-1.5 whitespace-nowrap px-2 xl:px-2.5 py-1.5 text-[12.5px] xl:text-sm rounded-full transition-colors ${
+                  `inline-flex items-center gap-1.5 whitespace-nowrap px-2 2xl:px-2.5 py-1.5 text-[12.5px] 2xl:text-sm rounded-full transition-colors ${
                     isActive
                       ? 'bg-foreground/[0.08] text-foreground font-medium'
                       : 'text-muted-foreground hover:text-foreground'
@@ -71,14 +71,14 @@ export function SiteNav() {
           })}
         </nav>
 
-        <div className="ml-auto hidden lg:flex shrink-0 items-center gap-1.5 xl:gap-2">
+        <div className="ml-auto hidden xl:flex shrink-0 items-center gap-1.5 2xl:gap-2">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button
                 type="button"
                 data-testid="site-nav-lang-switcher"
                 aria-label={t('nav.language')}
-                className="inline-flex h-8 xl:h-9 items-center gap-1.5 rounded-full border border-border bg-card/70 px-2.5 font-mono text-[11px] font-medium text-foreground transition-colors hover:border-foreground/40"
+                className="inline-flex h-8 2xl:h-9 items-center gap-1.5 rounded-full border border-border bg-card/70 px-2.5 font-mono text-[11px] font-medium text-foreground transition-colors hover:border-foreground/40"
               >
                 <Globe className="h-3.5 w-3.5 text-muted-foreground" />
                 <span>{currentLang.shortLabel}</span>
@@ -109,7 +109,7 @@ export function SiteNav() {
             onClick={toggleTheme}
             aria-label={themeToggleLabel}
             title={themeToggleLabel}
-            className="grid h-8 w-8 xl:h-9 xl:w-9 place-items-center rounded-full border border-border bg-card/70 text-foreground transition-colors hover:border-foreground/40"
+            className="grid h-8 w-8 2xl:h-9 2xl:w-9 place-items-center rounded-full border border-border bg-card/70 text-foreground transition-colors hover:border-foreground/40"
           >
             {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
           </button>
@@ -118,7 +118,7 @@ export function SiteNav() {
             to="/my"
             data-testid="site-nav-my"
             className={({ isActive }) =>
-              `whitespace-nowrap px-2 xl:px-2.5 py-1.5 text-[12.5px] xl:text-sm rounded-full transition-colors ${
+              `whitespace-nowrap px-2 2xl:px-2.5 py-1.5 text-[12.5px] 2xl:text-sm rounded-full transition-colors ${
                 isActive ? 'bg-foreground/[0.08] text-foreground font-medium' : 'text-muted-foreground hover:text-foreground'
               }`
             }
@@ -132,7 +132,7 @@ export function SiteNav() {
                 <button
                   type="button"
                   data-testid="site-nav-account"
-                  className="inline-flex h-8 xl:h-9 items-center gap-2 rounded-full border border-border bg-card/70 pl-1.5 pr-2.5 text-xs font-medium text-foreground transition-colors hover:border-foreground/40"
+                  className="inline-flex h-8 2xl:h-9 items-center gap-2 rounded-full border border-border bg-card/70 pl-1.5 pr-2.5 text-xs font-medium text-foreground transition-colors hover:border-foreground/40"
                 >
                   {auth.profile?.avatar_url ? (
                     <img
@@ -145,7 +145,7 @@ export function SiteNav() {
                       {initialsFrom(auth.profile?.display_name || auth.username || auth.user.email || 'SD')}
                     </span>
                   )}
-                  <span className="max-w-[96px] truncate font-mono text-[11px]">
+                  <span className="max-w-[80px] 2xl:max-w-[96px] truncate font-mono text-[11px]">
                     {auth.username ? `@${auth.username}` : (auth.profile?.display_name || t('nav.account'))}
                   </span>
                   <ChevronDown className="h-3 w-3 text-muted-foreground" />
@@ -196,7 +196,7 @@ export function SiteNav() {
             <Link
               to="/auth"
               data-testid="site-nav-account"
-              className="whitespace-nowrap px-2 xl:px-2.5 py-1.5 text-[12.5px] xl:text-sm text-muted-foreground hover:text-foreground"
+              className="whitespace-nowrap px-2 2xl:px-2.5 py-1.5 text-[12.5px] 2xl:text-sm text-muted-foreground hover:text-foreground"
             >
               {t('nav.signIn')}
             </Link>
@@ -205,13 +205,13 @@ export function SiteNav() {
           <Link
             to="/ide"
             data-testid="site-nav-open-ide"
-            className="btn-ink !h-9 xl:!h-10 !px-3.5 xl:!px-4 whitespace-nowrap !text-xs xl:!text-sm"
+            className="btn-ink !h-9 2xl:!h-10 !px-3.5 2xl:!px-4 whitespace-nowrap !text-xs 2xl:!text-sm"
           >
-            {t('nav.openIde')} <ArrowUpRight className="h-3.5 w-3.5 xl:h-4 xl:w-4" />
+            {t('nav.openIde')} <ArrowUpRight className="h-3.5 w-3.5 2xl:h-4 2xl:w-4" />
           </Link>
         </div>
 
-        <div className="ml-auto flex lg:hidden items-center gap-2">
+        <div className="ml-auto flex xl:hidden items-center gap-2">
           <button
             type="button"
             data-testid="site-nav-theme-toggle-mobile"
@@ -236,7 +236,7 @@ export function SiteNav() {
       </div>
 
       {open && (
-        <div data-testid="site-nav-mobile" className="lg:hidden border-t border-border bg-background">
+        <div data-testid="site-nav-mobile" className="xl:hidden border-t border-border bg-background">
           <div className="wrap py-6 flex flex-col">
             {SITE_LINKS.map((l) => (
               <Link
