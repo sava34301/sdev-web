@@ -10340,9 +10340,11 @@ If no file is given, an interactive REPL is started.
 if __name__ == '__main__':
     # Windows consoles default to a legacy code page (cp1251 on Bulgarian systems), which
     # cannot print characters such as ✓ or emoji and crashed programs with UnicodeEncodeError.
+    # newline='\n' keeps output identical to the TS runtime: Windows text mode would turn every
+    # line break into \r\n.
     for _stream in (sys.stdout, sys.stderr):
         try:
-            _stream.reconfigure(encoding='utf-8', errors='replace')
+            _stream.reconfigure(encoding='utf-8', errors='replace', newline='\n')
         except (AttributeError, ValueError):
             pass
     args = sys.argv[1:]
