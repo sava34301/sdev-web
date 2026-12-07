@@ -13,6 +13,7 @@ import { registerHost } from './host';
 import { registerText } from './text';
 import { registerSql } from './sql';
 import { registerOce } from './oce';
+import { registerStats } from './stats';
 import { registerFop, FopRegistry } from './fop';
 
 /** Pure TypeScript builtins (no `.sdev` module runner dependencies). */
@@ -32,6 +33,7 @@ export function createCoreBuiltins(output: OutputCallback, fopRegistry?: FopRegi
   registerText(builtins, output);
   registerSql(builtins);
   registerOce(builtins);
+  registerStats(builtins);
   registerFop(builtins, output, fopRegistry);
   return builtins;
 }

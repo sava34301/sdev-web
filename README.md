@@ -46,11 +46,12 @@ node bin/sdevhost.mjs path/to/program.sdev
 
 | Command | Purpose |
 |---|---|
-| `npm test` | Run the 29-suite self-hosted SDEV test harness (`scripts/test-all.sdev`) |
+| `npm test` | Run the 32-suite self-hosted SDEV test harness (`scripts/test-all.sdev`) |
 | `npm run test:registry` | Verify canonical API registry & static linter (`SDEV001`–`SDEV015`) |
 | `npm run test:understander-docs` | Verify documented `sdev` code blocks preserve `asWritten()` invariants |
 | `npm run test:parity` | Run `lang/parity/agent.sdev` and update the Track Parity Matrix |
 | `npm run test:python-parity` | Check the TypeScript and Python interpreters print identical output |
+| `npm run test:stats` | Verify the R-style statistics library prints identical output in the browser & Python runtimes |
 | `npm run test:oce-parity` | Verify byte-identical OCE/bits/mem/ring output across JS, Python & Seed VM |
 | `npm run test:wasm-runtime` | Compile and run programs on the WASM Seed VM in Node (no browser) |
 | `npm run test:driver` | Verify `bin/sdev-driver` artifact integrity |
@@ -90,6 +91,7 @@ All project documentation is organized under [`docs/`](./docs/README.md) (and br
 - [WebGPU Acceleration](./docs/03-standard-library/webgpu-acceleration.md)
 - [CUDA Fast Path](./docs/03-standard-library/cuda-fast-path.md)
 - [Autonomous Evolution](./docs/03-standard-library/autonomous-evolution.md)
+- [Statistics & Data Science (R-style)](./docs/03-standard-library/statistics-and-data-science.md)
 
 ### 04 — AI & Causal Engine
 - [Understanding Agent & Local AI Brain](./docs/04-ai-and-causal-engine/understanding-agent-and-local-brain.md)
@@ -131,6 +133,12 @@ All project documentation is organized under [`docs/`](./docs/README.md) (and br
 
 ---
 
+## License
+
+sdev, including the VS Code extension in `extension/`, is licensed under the [GNU General Public License v3.0](./LICENSE), as required by the NOIT regulation.
+
+---
+
 <!-- FOLDER_INVENTORY_START -->
 ## Folder Contents
 
@@ -167,6 +175,7 @@ All project documentation is organized under [`docs/`](./docs/README.md) (and br
 | `drizzle.config.ts` | Drizzle ORM kit configuration pointing to `drizzle/schema.ts`. |
 | `eslint.config.js` | ESLint flat configuration for TypeScript and React hooks. |
 | `index.html` | Root HTML entry point for the Vite React web application. |
+| `LICENSE` | GNU General Public License v3.0 for the project. |
 | `package-lock.json` | Locked npm dependency tree. |
 | `package.json` | Node.js package manifest, dependencies, and npm scripts. |
 | `postcss.config.js` | PostCSS configuration enabling Tailwind CSS and Autoprefixer. |

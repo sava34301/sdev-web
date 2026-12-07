@@ -3233,6 +3233,2126 @@ def _register_oce(builtins):
     builtins['mem_fill'] = SdevBuiltin('mem_fill', wrap('mem_fill', mem_fill_list), 4, 4)
     builtins['mem_copy'] = SdevBuiltin('mem_copy', wrap('mem_copy', mem_copy_list), 5, 5)
 
+# ============= Statistics & data science (R-style) =============
+# Line-for-line port of src/lang/builtins/stats.ts — keep the two in step.
+# scripts/test-stats-parity.ts checks that both runtimes print the same text.
+
+class _StatsError(Exception):
+    pass
+
+def _st_fail(msg):
+    raise _StatsError(msg)
+
+def _st_is_num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+def _st_is_na(v):
+    return v is None or (isinstance(v, float) and math.isnan(v))
+
+def _st_is_fn(v):
+    return isinstance(v, (SdevBuiltin, SdevUserFunc, SdevLambda, SdevBoundMethod))
+
+def _st_is_dict(v):
+    return isinstance(v, dict)
+
+def _st_same(a, b):
+    if isinstance(a, bool) != isinstance(b, bool):
+        return False
+    if _st_is_num(a) != _st_is_num(b):
+        return False
+    return a == b
+
+def _st_class_attr(v):
+    if not isinstance(v, dict):
+        return []
+    c = v.get('class')
+    if isinstance(c, str):
+        return [c]
+    if isinstance(c, list):
+        return [str(x) for x in c]
+    return []
+
+def _st_div(a, b):
+    if b == 0:
+        if a > 0: return math.inf
+        if a < 0: return -math.inf
+        return math.nan
+    return a / b
+
+def _st_pow(a, b):
+    if a < 0 and math.floor(b) != b:
+        return math.nan
+    if a == 0 and b < 0:
+        return math.inf
+    try:
+        return float(a) ** b
+    except OverflowError:
+        return math.inf
+
+def _st_mod(a, b):
+    if b == 0:
+        return math.nan
+    return a - math.floor(a / b) * b
+
+def fmt_num(x, digits=4):
+    if x is None:
+        return 'NA'
+    if isinstance(x, bool):
+        return 'TRUE' if x else 'FALSE'
+    if not _st_is_num(x):
+        return str(x)
+    if isinstance(x, float) and math.isnan(x):
+        return 'NaN'
+    if x == math.inf:
+        return 'Inf'
+    if x == -math.inf:
+        return '-Inf'
+    digits = int(digits)
+    p = 10 ** digits
+    r = math.floor(x * p + 0.5) / p
+    s = f'{r:.{digits}f}'
+    if '.' in s:
+        s = s.rstrip('0')
+        if s.endswith('.'):
+            s = s[:-1]
+    if s == '-0':
+        s = '0'
+    return s
+
+def fmt_p(p, digits):
+    if _st_is_num(p) and not (isinstance(p, float) and math.isnan(p)) and p < 10 ** -digits:
+        return '<' + fmt_num(10 ** -digits, digits)
+    return fmt_num(p, digits)
+
+def _st_as_vec(v):
+    if isinstance(v, list):
+        return v
+    if _st_is_factor(v):
+        return _st_factor_values(v)
+    return [v]
+
+def _st_type_name(x):
+    if x is None: return 'NA'
+    if isinstance(x, bool): return 'logical'
+    if _st_is_num(x): return 'number'
+    if isinstance(x, str): return 'text'
+    if isinstance(x, list): return 'list'
+    return 'tome'
+
+def _st_nums(v, na_rm):
+    out = []
+    for x in v:
+        if _st_is_na(x):
+            if na_rm: continue
+            return None
+        if isinstance(x, bool):
+            out.append(1 if x else 0); continue
+        if not _st_is_num(x):
+            _st_fail('expected numbers, got ' + _st_type_name(x))
+        out.append(x)
+    return out
+
+# ---------------- vectorized arithmetic with recycling ----------------
+def _st_recycle(a, b, f):
+    av, bv = isinstance(a, list), isinstance(b, list)
+    if not av and not bv:
+        return f(a, b)
+    A, B = _st_as_vec(a), _st_as_vec(b)
+    if len(A) == 0 or len(B) == 0:
+        return []
+    n = max(len(A), len(B))
+    return [f(A[i % len(A)], B[i % len(B)]) for i in range(n)]
+
+def _st_arith(op, x, y):
+    if _st_is_na(x) or _st_is_na(y):
+        if isinstance(x, float) and math.isnan(x): return math.nan
+        if isinstance(y, float) and math.isnan(y): return math.nan
+        return None
+    a = (1 if x else 0) if isinstance(x, bool) else x
+    b = (1 if y else 0) if isinstance(y, bool) else y
+    if op == '+' and (isinstance(a, str) or isinstance(b, str)):
+        return _st_text(a) + _st_text(b)
+    if not _st_is_num(a) or not _st_is_num(b):
+        _st_fail(f'cannot use {op} on {_st_type_name(a)} and {_st_type_name(b)}')
+    if op == '+': return a + b
+    if op == '-': return a - b
+    if op == '*': return a * b
+    if op == '/': return _st_div(a, b)
+    if op == '^': return _st_pow(a, b)
+    if op == '%': return _st_mod(a, b)
+    _st_fail('unknown operator ' + op)
+
+def _st_text(v):
+    if _st_is_num(v):
+        if isinstance(v, float) and v.is_integer():
+            return str(int(v))
+        return str(v)
+    return str(v)
+
+def _st_compare(op, x, y):
+    if _st_is_na(x) or _st_is_na(y):
+        return None
+    if op == '==': return _st_same(x, y)
+    if op == '!=': return not _st_same(x, y)
+    sx, sy = isinstance(x, str), isinstance(y, str)
+    if sx != sy:
+        _st_fail(f'cannot compare {_st_type_name(x)} with {_st_type_name(y)}')
+    if op == '<': return x < y
+    if op == '<=': return x <= y
+    if op == '>': return x > y
+    if op == '>=': return x >= y
+    _st_fail('unknown comparison ' + op)
+
+def _st_logic(op, x, y):
+    tx = None if _st_is_na(x) else bool(x)
+    ty = None if _st_is_na(y) else bool(y)
+    if op == 'and':
+        if tx is False or ty is False: return False
+        if tx is None or ty is None: return None
+        return True
+    if tx is True or ty is True: return True
+    if tx is None or ty is None: return None
+    return False
+
+def _st_log(x):
+    if x < 0: return math.nan
+    if x == 0: return -math.inf
+    return math.log(x)
+
+def _st_log10(x):
+    if x < 0: return math.nan
+    if x == 0: return -math.inf
+    return math.log10(x)
+
+def _st_exp(x):
+    try:
+        return math.exp(x)
+    except OverflowError:
+        return math.inf
+
+_ST_MATH1 = {
+    'abs': abs, 'sqrt': lambda x: math.nan if x < 0 else math.sqrt(x), 'exp': _st_exp,
+    'log': _st_log, 'log10': _st_log10,
+    'floor': lambda x: math.floor(x), 'ceiling': lambda x: math.ceil(x),
+    'sin': math.sin, 'cos': math.cos, 'tan': math.tan,
+}
+
+def _st_apply_math(name, v):
+    f = _ST_MATH1.get(name)
+    if f is None:
+        _st_fail('unknown math function ' + name)
+    def one(x):
+        if _st_is_na(x):
+            return math.nan if isinstance(x, float) else None
+        if not _st_is_num(x):
+            _st_fail(f'{name}() needs numbers, got {_st_type_name(x)}')
+        if isinstance(x, float) and math.isinf(x) and name in ('floor', 'ceiling'):
+            return x
+        return f(x)
+    return [one(x) for x in v] if isinstance(v, list) else one(v)
+
+def _st_round_to(x, d):
+    if _st_is_na(x):
+        return x
+    if not _st_is_num(x):
+        _st_fail('round needs numbers')
+    p = 10 ** int(d)
+    return math.floor(x * p + 0.5) / p
+
+# ---------------- basic statistics ----------------
+def stat_sum(v, na_rm):
+    xs = _st_nums(v, na_rm)
+    if xs is None: return None
+    s = 0
+    for x in xs: s += x
+    return s
+
+def stat_mean(v, na_rm):
+    xs = _st_nums(v, na_rm)
+    if xs is None: return None
+    if len(xs) == 0: return math.nan
+    s = 0
+    for x in xs: s += x
+    return s / len(xs)
+
+def stat_var(v, na_rm):
+    xs = _st_nums(v, na_rm)
+    if xs is None: return None
+    if len(xs) < 2: return None
+    m = 0
+    for x in xs: m += x
+    m /= len(xs)
+    ss = 0
+    for x in xs: ss += (x - m) * (x - m)
+    return ss / (len(xs) - 1)
+
+def stat_sd(v, na_rm):
+    s = stat_var(v, na_rm)
+    return None if s is None else math.sqrt(s)
+
+def stat_quantile(v, p, na_rm):
+    xs0 = _st_nums(v, na_rm)
+    if xs0 is None: return None
+    if len(xs0) == 0: return None
+    if p < 0 or p > 1:
+        _st_fail('quantile probability must be between 0 and 1')
+    xs = sorted(xs0)
+    h = (len(xs) - 1) * p
+    lo = math.floor(h)
+    if lo + 1 >= len(xs):
+        return xs[-1]
+    return xs[lo] + (h - lo) * (xs[lo + 1] - xs[lo])
+
+def stat_median(v, na_rm):
+    return stat_quantile(v, 0.5, na_rm)
+
+def stat_min(v, na_rm):
+    xs = _st_nums(v, na_rm)
+    if xs is None or len(xs) == 0: return None
+    m = xs[0]
+    for x in xs:
+        if x < m: m = x
+    return m
+
+def stat_max(v, na_rm):
+    xs = _st_nums(v, na_rm)
+    if xs is None or len(xs) == 0: return None
+    m = xs[0]
+    for x in xs:
+        if x > m: m = x
+    return m
+
+def stat_cor(x, y):
+    if len(x) != len(y):
+        _st_fail('cor() needs two lists of the same length')
+    a, b = [], []
+    for i in range(len(x)):
+        if _st_is_na(x[i]) or _st_is_na(y[i]):
+            return None
+        a.append(x[i]); b.append(y[i])
+    ma, mb = stat_mean(a, False), stat_mean(b, False)
+    sab = saa = sbb = 0
+    for i in range(len(a)):
+        sab += (a[i] - ma) * (b[i] - mb); saa += (a[i] - ma) ** 2; sbb += (b[i] - mb) ** 2
+    return sab / math.sqrt(saa * sbb)
+
+def _st_cumsum(v):
+    out = []
+    s = 0
+    for x in v:
+        if s is None or _st_is_na(x):
+            s = None; out.append(None); continue
+        s += x; out.append(s)
+    return out
+
+def _st_seq_by(frm, to, by):
+    if by == 0:
+        _st_fail('seq_by() step cannot be 0')
+    if (to - frm) * by < 0:
+        return []
+    n = math.floor((to - frm) / by + 1e-10)
+    return [frm + i * by for i in range(n + 1)]
+
+def _st_rep(x, times):
+    src = _st_as_vec(x)
+    out = []
+    for _ in range(int(times)):
+        out.extend(src)
+    return out
+
+# ---------------- sorting ----------------
+def _st_cmp(a, b):
+    na, nb = _st_is_na(a), _st_is_na(b)
+    if na and nb: return 0
+    if na: return 1
+    if nb: return -1
+    sa, sb = isinstance(a, str), isinstance(b, str)
+    if sa and not sb: return 1
+    if not sa and sb: return -1
+    if sa:
+        return -1 if a < b else (1 if a > b else 0)
+    x = (1 if a else 0) if isinstance(a, bool) else a
+    y = (1 if b else 0) if isinstance(b, bool) else b
+    return -1 if x < y else (1 if x > y else 0)
+
+def _st_order(v, desc):
+    idx = list(range(len(v)))
+    for i in range(1, len(idx)):
+        cur = idx[i]; j = i - 1
+        while j >= 0:
+            c = _st_cmp(v[idx[j]], v[cur])
+            if desc and not _st_is_na(v[idx[j]]) and not _st_is_na(v[cur]):
+                c = -c
+            if c <= 0: break
+            idx[j + 1] = idx[j]; j -= 1
+        idx[j + 1] = cur
+    return idx
+
+def _st_unique_sorted(v):
+    seen = []
+    for x in v:
+        if _st_is_na(x): continue
+        found = False
+        for s in seen:
+            if _st_same(s, x):
+                found = True; break
+        if not found: seen.append(x)
+    return [seen[i] for i in _st_order(seen, False)]
+
+# ---------------- factor ----------------
+def _st_is_factor(v):
+    ca = _st_class_attr(v)
+    return len(ca) > 0 and ca[0] == 'factor'
+
+def st_factor(values, levels):
+    lv = _st_unique_sorted(values) if levels is None else list(levels)
+    codes = []
+    for x in values:
+        if _st_is_na(x):
+            codes.append(None); continue
+        code = None
+        for i in range(len(lv)):
+            if _st_same(lv[i], x):
+                code = i + 1; break
+        codes.append(code)
+    return {'class': 'factor', 'levels': lv, 'codes': codes}
+
+def _st_factor_values(f):
+    lv = f['levels']
+    return [None if c is None else lv[int(c) - 1] for c in f['codes']]
+
+# ---------------- data frame ----------------
+def _st_is_df(v):
+    ca = _st_class_attr(v)
+    return len(ca) > 0 and ca[0] == 'data.frame'
+
+def _st_need_df(v, who):
+    if not _st_is_df(v):
+        _st_fail(f'{who}() needs a data frame (make one with data_frame)')
+    return v
+
+def _st_nrow(df):
+    return len(df['columns'][df['names'][0]]) if df['names'] else 0
+
+def st_data_frame(cols):
+    if not isinstance(cols, dict):
+        _st_fail('data_frame() takes a tome of columns, e.g. :: "x": [1, 2], "y": ["a", "b"] ;;')
+    names = list(cols.keys())
+    columns = {}
+    n = -1
+    for k in names:
+        v = _st_as_vec(cols[k])
+        if len(v) > n: n = len(v)
+    for k in names:
+        v = _st_as_vec(cols[k])
+        if len(v) != n and len(v) != 1:
+            _st_fail(f'column "{k}" has {len(v)} values but others have {n}')
+        columns[k] = list(v) if len(v) == n else _st_rep(v, n)
+    return {'class': 'data.frame', 'names': names, 'columns': columns}
+
+def _st_make_df(names, columns, groups=None):
+    df = {'class': 'data.frame', 'names': list(names), 'columns': columns}
+    if groups:
+        df['groups'] = list(groups)
+    return df
+
+def _st_column(df, name):
+    if name not in df['names']:
+        _st_fail(f'no column named "{name}" (columns: {", ".join(df["names"])})')
+    return df['columns'][name]
+
+def _st_take(df, rows):
+    cols = {}
+    for k in df['names']:
+        cols[k] = [df['columns'][k][i] for i in rows]
+    return _st_make_df(df['names'], cols, df.get('groups'))
+
+def _st_row(df, i):
+    return {k: df['columns'][k][i] for k in df['names']}
+
+_ST_NUM_RE = re.compile(r'^-?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$')
+
+def st_read_csv_text(text):
+    rows = []
+    field, row, q = '', [], False
+    i = 0
+    while i < len(text):
+        c = text[i]
+        if q:
+            if c == '"' and i + 1 < len(text) and text[i + 1] == '"':
+                field += '"'; i += 1
+            elif c == '"':
+                q = False
+            else:
+                field += c
+            i += 1
+            continue
+        if c == '"':
+            q = True
+        elif c == ',':
+            row.append(field); field = ''
+        elif c == '\n' or c == '\r':
+            if c == '\r' and i + 1 < len(text) and text[i + 1] == '\n':
+                i += 1
+            row.append(field); field = ''
+            if not (len(row) == 1 and row[0] == ''):
+                rows.append(row)
+            row = []
+        else:
+            field += c
+        i += 1
+    row.append(field)
+    if not (len(row) == 1 and row[0] == ''):
+        rows.append(row)
+    if len(rows) == 0:
+        _st_fail('read_csv_text(): no header row')
+    names = [s.strip() for s in rows[0]]
+    cols = {}
+    for j, nm in enumerate(names):
+        raw = [(r[j].strip() if j < len(r) else '') for r in rows[1:]]
+        all_num = all(s == '' or s == 'NA' or _ST_NUM_RE.match(s) for s in raw)
+        def conv(s):
+            if s == '' or s == 'NA': return None
+            if all_num:
+                f = float(s)
+                return int(f) if f.is_integer() and abs(f) < 2 ** 53 else f
+            return s
+        cols[nm] = [conv(s) for s in raw]
+    return _st_make_df(names, cols)
+
+def _st_cell(v):
+    if _st_is_na(v):
+        return 'NaN' if isinstance(v, float) else 'NA'
+    if isinstance(v, bool):
+        return 'TRUE' if v else 'FALSE'
+    if _st_is_num(v):
+        return fmt_num(v, 4)
+    return str(v)
+
+def _st_pad_l(s, w):
+    return ' ' * max(0, w - len(s)) + s
+
+def _st_pad_r(s, w):
+    return s + ' ' * max(0, w - len(s))
+
+def df_to_text(df, max_rows):
+    n = _st_nrow(df)
+    shown = min(n, int(max_rows))
+    idx_w = len(str(shown))
+    cols = []
+    for k in df['names']:
+        cells = [_st_cell(df['columns'][k][i]) for i in range(shown)]
+        w = len(k)
+        for c in cells:
+            if len(c) > w: w = len(c)
+        is_num = all(_st_is_na(v) or _st_is_num(v) for v in df['columns'][k])
+        cols.append((k, cells, w, is_num))
+    lines = []
+    lines.append(' ' * idx_w + ''.join(' ' + (_st_pad_l(k, w) if num else _st_pad_r(k, w)) for k, cells, w, num in cols))
+    for i in range(shown):
+        lines.append(_st_pad_l(str(i + 1), idx_w) + ''.join(' ' + (_st_pad_l(cells[i], w) if num else _st_pad_r(cells[i], w)) for k, cells, w, num in cols))
+    if n > shown:
+        lines.append(f'... {n - shown} more rows')
+    return '\n'.join(l.rstrip() for l in lines)
+
+# ---------------- column expressions (data masking) ----------------
+def _st_lex(src):
+    out = []
+    i = 0
+    n = len(src)
+    def at(k):
+        return src[k] if k < n else ''
+    while i < n:
+        c = src[i]
+        if c in ' \t\n':
+            i += 1; continue
+        if ('0' <= c <= '9') or (c == '.' and '0' <= at(i + 1) <= '9' and at(i + 1) != ''):
+            j = i
+            while j < n and (('0' <= src[j] <= '9') or src[j] == '.'):
+                j += 1
+            if at(j) in ('e', 'E') and at(j) != '':
+                j += 1
+                if at(j) in ('-', '+') and at(j) != '':
+                    j += 1
+                while j < n and '0' <= src[j] <= '9':
+                    j += 1
+            out.append(('num', src[i:j])); i = j; continue
+        if c == '"' or c == "'":
+            j = i + 1; s = ''
+            while j < n and src[j] != c:
+                if src[j] == '\\' and j + 1 < n:
+                    s += src[j + 1]; j += 2; continue
+                s += src[j]; j += 1
+            if j >= n:
+                _st_fail('unclosed text in expression: ' + src)
+            out.append(('str', s)); i = j + 1; continue
+        if c == '`':
+            j = src.find('`', i + 1)
+            if j < 0:
+                _st_fail('unclosed `name` in expression')
+            out.append(('id', src[i + 1:j])); i = j + 1; continue
+        if re.match(r'[A-Za-z_]', c):
+            j = i
+            while j < n and re.match(r'[A-Za-z0-9_.]', src[j]):
+                j += 1
+            w = src[i:j]
+            if w in ('and', 'or', 'not'): out.append(('op', w))
+            elif w in ('TRUE', 'yep'): out.append(('bool', '1'))
+            elif w in ('FALSE', 'nope'): out.append(('bool', '0'))
+            elif w in ('NA', 'void'): out.append(('na', ''))
+            else: out.append(('id', w))
+            i = j; continue
+        two = src[i:i + 2]
+        if two in ('==', '!=', '<=', '>=', '&&', '||'):
+            out.append(('op', 'and' if two == '&&' else ('or' if two == '||' else two))); i += 2; continue
+        if c in '+-*/^%<>!&|(),~:':
+            v = 'and' if c == '&' else ('or' if c == '|' else ('not' if c == '!' else c))
+            out.append(('op', v)); i += 1; continue
+        _st_fail(f'unexpected "{c}" in expression: {src}')
+    return out
+
+def _st_parse(src):
+    toks = _st_lex(src)
+    pos = [0]
+    def peek(v):
+        p = pos[0]
+        return p < len(toks) and toks[p][0] == 'op' and toks[p][1] == v
+    def take(v):
+        if not peek(v):
+            _st_fail(f'expected "{v}" in expression: {src}')
+        pos[0] += 1
+    def or_e():
+        a = and_e()
+        while peek('or'):
+            pos[0] += 1; a = {'k': 'logic', 'op': 'or', 'a': a, 'b': and_e()}
+        return a
+    def and_e():
+        a = not_e()
+        while peek('and'):
+            pos[0] += 1; a = {'k': 'logic', 'op': 'and', 'a': a, 'b': not_e()}
+        return a
+    def not_e():
+        if peek('not'):
+            pos[0] += 1; return {'k': 'not', 'a': not_e()}
+        return cmp_e()
+    def cmp_e():
+        a = add_e()
+        for op in ('==', '!=', '<=', '>=', '<', '>'):
+            if peek(op):
+                pos[0] += 1; return {'k': 'cmp', 'op': op, 'a': a, 'b': add_e()}
+        return a
+    def add_e():
+        a = mul_e()
+        while peek('+') or peek('-'):
+            op = toks[pos[0]][1]; pos[0] += 1; a = {'k': 'arith', 'op': op, 'a': a, 'b': mul_e()}
+        return a
+    def mul_e():
+        a = un_e()
+        while peek('*') or peek('/') or peek('%'):
+            op = toks[pos[0]][1]; pos[0] += 1; a = {'k': 'arith', 'op': op, 'a': a, 'b': un_e()}
+        return a
+    def un_e():
+        if peek('-'):
+            pos[0] += 1; return {'k': 'neg', 'a': un_e()}
+        return pow_e()
+    def pow_e():
+        a = prim()
+        if peek('^'):
+            pos[0] += 1; return {'k': 'arith', 'op': '^', 'a': a, 'b': un_e()}
+        return a
+    def prim():
+        if pos[0] >= len(toks):
+            _st_fail('expression ends too early: ' + src)
+        t = toks[pos[0]]; pos[0] += 1
+        if t[0] == 'num':
+            f = float(t[1])
+            return {'k': 'lit', 'v': int(f) if f.is_integer() and abs(f) < 2 ** 53 else f}
+        if t[0] == 'str': return {'k': 'lit', 'v': t[1]}
+        if t[0] == 'bool': return {'k': 'lit', 'v': t[1] == '1'}
+        if t[0] == 'na': return {'k': 'lit', 'v': None}
+        if t[0] == 'op' and t[1] == '(':
+            e = or_e(); take(')'); return e
+        if t[0] == 'id':
+            if peek('('):
+                pos[0] += 1
+                args = []
+                if not peek(')'):
+                    args.append(or_e())
+                    while peek(','):
+                        pos[0] += 1; args.append(or_e())
+                take(')')
+                return {'k': 'call', 'name': t[1], 'args': args}
+            return {'k': 'col', 'name': t[1]}
+        _st_fail(f'unexpected "{t[1]}" in expression: {src}')
+    e = or_e()
+    if pos[0] < len(toks):
+        _st_fail(f'unexpected "{toks[pos[0]][1]}" in expression: {src}')
+    return e
+
+_ST_AGGS = {
+    'mean': stat_mean, 'sum': stat_sum, 'sd': stat_sd, 'var': stat_var, 'median': stat_median,
+    'min': stat_min, 'max': stat_max,
+}
+
+def _st_eval_call(name, args, sc):
+    def ev(i):
+        return _st_eval(args[i], sc)
+    def need(k):
+        if len(args) != k:
+            _st_fail(f'{name}() takes {k} argument{"" if k == 1 else "s"} in an expression')
+    if name == 'n':
+        need(0); return sc['n']
+    if name in ('I', 'c'):
+        need(1); return ev(0)
+    if name in _ST_MATH1:
+        need(1); return _st_apply_math(name, ev(0))
+    if name == 'round':
+        v = ev(0); d = ev(1) if len(args) > 1 else 0
+        return [_st_round_to(x, d) for x in v] if isinstance(v, list) else _st_round_to(v, d)
+    if name == 'is_na':
+        need(1); v = ev(0)
+        return [_st_is_na(x) for x in v] if isinstance(v, list) else _st_is_na(v)
+    if name == 'ifelse':
+        need(3)
+        c, a, b = ev(0), ev(1), ev(2)
+        if not isinstance(c, list):
+            return None if _st_is_na(c) else (a if c else b)
+        av, bv = _st_as_vec(a), _st_as_vec(b)
+        return [None if _st_is_na(ci) else (av[i % len(av)] if ci else bv[i % len(bv)]) for i, ci in enumerate(c)]
+    if name in _ST_AGGS:
+        v = _st_as_vec(ev(0))
+        na_rm = bool(ev(1)) if len(args) > 1 else False
+        return _ST_AGGS[name](v, na_rm)
+    if name == 'length':
+        need(1); return len(_st_as_vec(ev(0)))
+    if name == 'n_distinct':
+        need(1); return len(_st_unique_sorted(_st_as_vec(ev(0))))
+    _st_fail(f'unknown function {name}() in expression')
+
+def _st_eval(nd, sc):
+    k = nd['k']
+    if k == 'lit':
+        return nd['v']
+    if k == 'col':
+        name = nd['name']
+        if name in sc['df']['names']:
+            return sc['df']['columns'][name]
+        if sc['env'] is not None and name in sc['env']:
+            return sc['env'][name]
+        _st_fail(f'unknown column "{name}" (columns: {", ".join(sc["df"]["names"])})')
+    if k == 'neg':
+        return _st_recycle(_st_eval(nd['a'], sc), -1, lambda x, y: _st_arith('*', x, y))
+    if k == 'not':
+        v = _st_eval(nd['a'], sc)
+        one = lambda x: None if _st_is_na(x) else (not x)
+        return [one(x) for x in v] if isinstance(v, list) else one(v)
+    if k == 'arith':
+        return _st_recycle(_st_eval(nd['a'], sc), _st_eval(nd['b'], sc), lambda x, y: _st_arith(nd['op'], x, y))
+    if k == 'cmp':
+        return _st_recycle(_st_eval(nd['a'], sc), _st_eval(nd['b'], sc), lambda x, y: _st_compare(nd['op'], x, y))
+    if k == 'logic':
+        return _st_recycle(_st_eval(nd['a'], sc), _st_eval(nd['b'], sc), lambda x, y: _st_logic(nd['op'], x, y))
+    if k == 'call':
+        return _st_eval_call(nd['name'], nd['args'], sc)
+    _st_fail('bad expression')
+
+def _st_eval_in(df, expr, env):
+    return _st_eval(_st_parse(expr), {'df': df, 'env': env, 'n': _st_nrow(df)})
+
+def _st_full(v, n):
+    vv = _st_as_vec(v)
+    if len(vv) == n:
+        return list(vv)
+    if len(vv) == 1:
+        return _st_rep(vv, n)
+    _st_fail(f'expression gave {len(vv)} values for {n} rows')
+
+# ---------------- data frame verbs ----------------
+def _st_row_mask(df, cond, call, env):
+    n = _st_nrow(df)
+    if _st_is_fn(cond):
+        return [call(cond, [_st_row(df, i)]) for i in range(n)]
+    if not isinstance(cond, str):
+        _st_fail('give a condition as text, e.g. "age > 30", or as a function row -> ...')
+    return _st_full(_st_eval_in(df, cond, env), n)
+
+def _st_group_keys(df):
+    by = df.get('groups') or []
+    n = _st_nrow(df)
+    keys, groups, vals = [], [], []
+    for i in range(n):
+        vs = [df['columns'][g][i] for g in by]
+        key = '\u0001'.join(_st_cell(v) for v in vs)
+        if key in keys:
+            gi = keys.index(key)
+        else:
+            keys.append(key); groups.append([]); vals.append(vs); gi = len(keys) - 1
+        groups[gi].append(i)
+    order = list(range(len(vals)))
+    for i in range(1, len(order)):
+        cur = order[i]; j = i - 1
+        while j >= 0:
+            c = 0
+            g = 0
+            while g < len(by) and c == 0:
+                c = _st_cmp(vals[order[j]][g], vals[cur][g]); g += 1
+            if c <= 0: break
+            order[j + 1] = order[j]; j -= 1
+        order[j + 1] = cur
+    return {'keys': [keys[i] for i in order], 'groups': [groups[i] for i in order], 'vals': [vals[i] for i in order]}
+
+def _st_summarise(df, specs, env, call):
+    by = df.get('groups') or []
+    if by:
+        g = _st_group_keys(df)
+    else:
+        g = {'groups': [list(range(_st_nrow(df)))], 'vals': [[]]}
+    names = list(by)
+    cols = {}
+    for bi, b in enumerate(by):
+        cols[b] = [v[bi] for v in g['vals']]
+    for name in specs.keys():
+        names.append(name)
+        out = []
+        for rows in g['groups']:
+            sub = _st_take(df, rows)
+            spec = specs[name]
+            v = call(spec, [sub]) if _st_is_fn(spec) else _st_eval_in(sub, _st_text(spec), env)
+            if isinstance(v, list):
+                if len(v) != 1:
+                    _st_fail(f'summary "{name}" must give one value per group')
+                v = v[0]
+            out.append(v)
+        cols[name] = out
+    return _st_make_df(names, cols)
+
+def _st_tabulate(v):
+    vals = _st_as_vec(v)
+    lv = v['levels'] if _st_is_factor(v) else _st_unique_sorted(vals)
+    counts = [len([x for x in vals if _st_same(x, l)]) for l in lv]
+    cols = {'value': list(lv), 'n': counts}
+    nas = len([x for x in vals if _st_is_na(x)])
+    if nas > 0:
+        cols['value'].append(None); cols['n'].append(nas)
+    return _st_make_df(['value', 'n'], cols)
+
+# ---------------- matrices & arrays ----------------
+def _st_mat_new(data, nrow, ncol, byrow):
+    if len(data) == 0:
+        _st_fail('mat_new() needs data')
+    nrow, ncol = int(nrow), int(ncol)
+    m = []
+    for i in range(nrow):
+        m.append([data[(i * ncol + j if byrow else j * nrow + i) % len(data)] for j in range(ncol)])
+    return m
+
+def _st_need_mat(v, who):
+    if not isinstance(v, list) or len(v) == 0 or not all(isinstance(r, list) for r in v):
+        _st_fail(f'{who}() needs a matrix (a list of rows)')
+    w = len(v[0])
+    if not all(len(r) == w for r in v):
+        _st_fail(f'{who}(): all rows must have the same length')
+    return v
+
+def _st_mat_t(a):
+    return [[a[i][j] for i in range(len(a))] for j in range(len(a[0]))]
+
+def _st_mat_mul(a, b):
+    if len(a[0]) != len(b):
+        _st_fail(f'mat_mul(): {len(a)}x{len(a[0])} times {len(b)}x{len(b[0])} does not fit')
+    out = []
+    for i in range(len(a)):
+        r = []
+        for j in range(len(b[0])):
+            s = 0
+            for k in range(len(b)):
+                s += a[i][k] * b[k][j]
+            r.append(s)
+        out.append(r)
+    return out
+
+def _st_mat_inv(a0):
+    n = len(a0)
+    if len(a0[0]) != n:
+        _st_fail('mat_inv() needs a square matrix')
+    a = [list(r) for r in a0]
+    inv = [[1 if i == j else 0 for j in range(n)] for i in range(n)]
+    scale = 0
+    for r in a:
+        for x in r:
+            if abs(x) > scale: scale = abs(x)
+    for c in range(n):
+        piv = c
+        for r in range(c + 1, n):
+            if abs(a[r][c]) > abs(a[piv][c]): piv = r
+        if abs(a[piv][c]) <= 1e-10 * (scale or 1):
+            _st_fail('matrix is singular (columns depend on each other)')
+        if piv != c:
+            a[c], a[piv] = a[piv], a[c]
+            inv[c], inv[piv] = inv[piv], inv[c]
+        d = a[c][c]
+        for j in range(n):
+            a[c][j] /= d; inv[c][j] /= d
+        for r in range(n):
+            if r == c: continue
+            f = a[r][c]
+            if f == 0: continue
+            for j in range(n):
+                a[r][j] -= f * a[c][j]; inv[r][j] -= f * inv[c][j]
+    return inv
+
+def _st_array_new(data, dims):
+    total = 1
+    for d in dims: total *= int(d)
+    out = [data[i % len(data)] if data else None for i in range(total)]
+    return {'class': 'array', 'dim': [int(d) for d in dims], 'data': out}
+
+def _st_array_index(a, idx):
+    dims = a['dim']
+    if len(idx) != len(dims):
+        _st_fail(f'array has {len(dims)} dimensions, got {len(idx)} indexes')
+    off, mul = 0, 1
+    for k in range(len(dims)):
+        if idx[k] < 1 or idx[k] > dims[k]:
+            _st_fail(f'index {_st_text(idx[k])} is outside 1..{dims[k]}')
+        off += (int(idx[k]) - 1) * mul; mul *= dims[k]
+    return off
+
+# ---------------- distributions ----------------
+def _st_lgamma(x):
+    g = [76.18009172947146, -86.50532032941678, 24.01409824083091, -1.231739572450155, 0.001208650973866179, -0.000005395239384953]
+    y = x
+    tmp0 = x + 5.5
+    tmp = tmp0 - (x + 0.5) * math.log(tmp0)
+    ser = 1.000000000190015
+    for j in range(6):
+        y += 1; ser += g[j] / y
+    return -tmp + math.log(2.5066282746310007 * ser / x)
+
+def _st_betacf(a, b, x):
+    qab, qap, qam = a + b, a + 1, a - 1
+    c = 1; d = 1 - qab * x / qap
+    if abs(d) < 1e-300: d = 1e-300
+    d = 1 / d; h = d
+    for m in range(1, 301):
+        m2 = 2 * m
+        aa = m * (b - m) * x / ((qam + m2) * (a + m2))
+        d = 1 + aa * d
+        if abs(d) < 1e-300: d = 1e-300
+        c = 1 + aa / c
+        if abs(c) < 1e-300: c = 1e-300
+        d = 1 / d; h *= d * c
+        aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2))
+        d = 1 + aa * d
+        if abs(d) < 1e-300: d = 1e-300
+        c = 1 + aa / c
+        if abs(c) < 1e-300: c = 1e-300
+        d = 1 / d; dl = d * c; h *= dl
+        if abs(dl - 1) < 3e-14: break
+    return h
+
+def _st_ibeta(a, b, x):
+    if x <= 0: return 0
+    if x >= 1: return 1
+    bt = math.exp(_st_lgamma(a + b) - _st_lgamma(a) - _st_lgamma(b) + a * math.log(x) + b * math.log(1 - x))
+    if x < (a + 1) / (a + b + 2):
+        return bt * _st_betacf(a, b, x) / a
+    return 1 - bt * _st_betacf(b, a, 1 - x) / b
+
+def _st_pt2(t, df):
+    if math.isinf(t) or math.isnan(t): return 0
+    return _st_ibeta(df / 2, 0.5, df / (df + t * t))
+
+def _st_pf(f, d1, d2):
+    if f <= 0: return 1
+    return _st_ibeta(d2 / 2, d1 / 2, d2 / (d2 + d1 * f))
+
+def _st_gamma_q(a, x):
+    if x <= 0: return 1
+    if x < a + 1:
+        s = 1 / a; dl = s; ap = a
+        for _ in range(500):
+            ap += 1; dl *= x / ap; s += dl
+            if abs(dl) < abs(s) * 3e-14: break
+        return 1 - s * math.exp(-x + a * math.log(x) - _st_lgamma(a))
+    b = x + 1 - a; c = 1e300; d = 1 / b; h = d
+    for i in range(1, 501):
+        an = -i * (i - a); b += 2
+        d = an * d + b
+        if abs(d) < 1e-300: d = 1e-300
+        c = b + an / c
+        if abs(c) < 1e-300: c = 1e-300
+        d = 1 / d; dl = d * c; h *= dl
+        if abs(dl - 1) < 3e-14: break
+    return math.exp(-x + a * math.log(x) - _st_lgamma(a)) * h
+
+# ---------------- formulas & linear models ----------------
+def _st_split_top(s, seps):
+    parts, signs = [], []
+    depth = 0; cur = ''; sign = '+'
+    for c in s:
+        if c == '(': depth += 1
+        if c == ')': depth -= 1
+        if depth == 0 and c in seps:
+            if cur.strip() != '' or len(parts) > 0:
+                parts.append(cur.strip()); signs.append(sign)
+            sign = c; cur = ''
+            continue
+        cur += c
+    parts.append(cur.strip()); signs.append(sign)
+    return parts, signs
+
+def st_formula_terms(rhs, df, response):
+    parts, signs = _st_split_top(rhs, '+-')
+    intercept = True
+    terms = []
+    drop = []
+    for i, p in enumerate(parts):
+        if p == '': continue
+        if p == '1':
+            intercept = intercept if signs[i] == '+' else False
+            continue
+        if p == '0':
+            intercept = False; continue
+        expanded = []
+        if p == '.':
+            expanded = [k for k in df['names'] if k != response]
+        else:
+            star = _st_split_top(p, '*')[0]
+            if len(star) > 1:
+                n = len(star)
+                for mask in range(1, 1 << n):
+                    expanded.append(':'.join(star[b] for b in range(n) if mask & (1 << b)))
+            else:
+                expanded.append(':'.join(_st_split_top(p, ':')[0]))
+        for t in expanded:
+            if signs[i] == '-':
+                drop.append(t)
+            elif t not in terms:
+                terms.append(t)
+    kept = [t for t in terms if t not in drop]
+    order = lambda t: len(_st_split_top(t, ':')[0])
+    srt = []
+    for k in range(1, 9):
+        for t in kept:
+            if order(t) == k: srt.append(t)
+    return srt, intercept
+
+def _st_term_columns(df, part, xlev, rows):
+    v = _st_full(_st_eval_in(df, part, None), _st_nrow(df))
+    vals = [v[i] for i in rows]
+    categorical = _st_is_factor(v) or any(isinstance(x, str) for x in vals) or any(isinstance(x, bool) for x in vals)
+    if not categorical:
+        return [part], [list(vals)]
+    norm = lambda x: ('TRUE' if x else 'FALSE') if isinstance(x, bool) else x
+    if part not in xlev:
+        xlev[part] = _st_unique_sorted([norm(x) for x in vals])
+    lv = xlev[part]
+    names, cols = [], []
+    for k in range(1, len(lv)):
+        names.append(part + _st_text(lv[k]))
+        cols.append([1 if _st_same(norm(x), lv[k]) else 0 for x in vals])
+    return names, cols
+
+def _st_design(formula, df, xlev_in, with_response, terms_in=None):
+    tilde = formula.find('~')
+    if tilde < 0:
+        _st_fail('a formula needs "~", e.g. "y ~ x1 + x2"')
+    y_name = formula[:tilde].strip()
+    rhs = formula[tilde + 1:].strip()
+    terms, intercept = terms_in if terms_in is not None else st_formula_terms(rhs, df, y_name)
+    n = _st_nrow(df)
+    used = []
+    if with_response:
+        used.append(_st_full(_st_eval_in(df, y_name, None), n))
+    parts = []
+    for t in terms:
+        for f in _st_split_top(t, ':')[0]:
+            if f not in parts: parts.append(f)
+    for f in parts:
+        used.append(_st_full(_st_eval_in(df, f, None), n))
+    rows = [i for i in range(n) if all(not _st_is_na(c[i]) for c in used)]
+    xlev = dict(xlev_in) if xlev_in else {}
+    names, cols = [], []
+    if intercept:
+        names.append('(Intercept)'); cols.append([1 for _ in rows])
+    for t in terms:
+        fs = _st_split_top(t, ':')[0]
+        acc_names, acc_cols = [''], [[1 for _ in rows]]
+        for f in fs:
+            tn, tc = _st_term_columns(df, f, xlev, rows)
+            nn, nc = [], []
+            for a in range(len(acc_names)):
+                for b in range(len(tn)):
+                    nn.append(tn[b] if acc_names[a] == '' else acc_names[a] + ':' + tn[b])
+                    nc.append([x * tc[b][i] for i, x in enumerate(acc_cols[a])])
+            acc_names, acc_cols = nn, nc
+        names.extend(acc_names); cols.extend(acc_cols)
+    X = [[c[i] for c in cols] for i in range(len(rows))]
+    y = None
+    if with_response:
+        yc = used[0]
+        y = [yc[i] for i in rows]
+        if any(not _st_is_num(v) for v in y):
+            _st_fail(f'the response "{y_name}" must be numeric')
+    return {'X': X, 'names': names, 'rows': rows, 'y': y, 'y_name': y_name, 'terms': terms, 'intercept': intercept, 'xlev': xlev}
+
+def st_lm(formula, df):
+    d = _st_design(formula, df, None, True)
+    n, p = len(d['X']), len(d['names'])
+    if p == 0:
+        _st_fail('the model has no terms')
+    if n <= p:
+        _st_fail(f'not enough complete rows ({n}) for {p} coefficients')
+    Xt = _st_mat_t(d['X'])
+    XtXi = _st_mat_inv(_st_mat_mul(Xt, d['X']))
+    Xty = _st_mat_mul(Xt, [[v] for v in d['y']])
+    beta = [r[0] for r in _st_mat_mul(XtXi, Xty)]
+    fitted = []
+    for row in d['X']:
+        s = 0
+        for j in range(p): s += row[j] * beta[j]
+        fitted.append(s)
+    resid = [v - fitted[i] for i, v in enumerate(d['y'])]
+    rss = 0
+    for r in resid: rss += r * r
+    df_res = n - p
+    sigma2 = rss / df_res
+    ym = stat_mean(d['y'], False)
+    tss = 0
+    for v in d['y']:
+        tss += (v - ym) * (v - ym) if d['intercept'] else v * v
+    r2 = 0 if tss == 0 else 1 - rss / tss
+    df_model = p - 1 if d['intercept'] else p
+    adj = 1 - (1 - r2) * ((n - (1 if d['intercept'] else 0)) / df_res)
+    se = [math.sqrt(sigma2 * XtXi[j][j]) for j in range(p)]
+    tv = [beta[j] / se[j] for j in range(p)]
+    pv = [_st_pt2(t, df_res) for t in tv]
+    fstat = ((tss - rss) / df_model) / sigma2 if df_model > 0 else None
+    return {
+        'class': 'lm', 'formula': formula, 'response': d['y_name'], 'terms': d['terms'], 'intercept': d['intercept'], 'xlevels': d['xlev'],
+        'coef_names': d['names'], 'coefficients': beta, 'std_errors': se, 't_values': tv, 'p_values': pv,
+        'fitted': fitted, 'residuals': resid, 'rows': [i + 1 for i in d['rows']], 'sigma': math.sqrt(sigma2), 'df_residual': df_res,
+        'r_squared': r2, 'adj_r_squared': adj, 'f_statistic': fstat, 'f_df': [df_model, df_res],
+        'f_p_value': None if fstat is None else _st_pf(fstat, df_model, df_res), 'n': n,
+    }
+
+def _st_need_model(m, who):
+    if 'lm' not in _st_class_attr(m):
+        _st_fail(f'{who}() needs a model made with lm()')
+    return m
+
+def st_predict(m, df):
+    formula = str(m['formula'])
+    tilde = formula.find('~')
+    d = _st_design('~' + formula[tilde + 1:], df, m['xlevels'], False, (m['terms'], bool(m['intercept'])))
+    names, beta = m['coef_names'], m['coefficients']
+    out = [None] * _st_nrow(df)
+    for k, ri in enumerate(d['rows']):
+        s = 0
+        for j in range(len(names)):
+            col = d['names'].index(names[j]) if names[j] in d['names'] else -1
+            s += (d['X'][k][col] if col >= 0 else 0) * beta[j]
+        out[ri] = s
+    return out
+
+def _st_stars(p):
+    if p < 0.001: return '***'
+    if p < 0.01: return '**'
+    if p < 0.05: return '*'
+    if p < 0.1: return '.'
+    return ''
+
+def _st_lm_summary(m):
+    names = m['coef_names']
+    rows = [[nm, fmt_num(m['coefficients'][j], 4), fmt_num(m['std_errors'][j], 4), fmt_num(m['t_values'][j], 3),
+             fmt_p(m['p_values'][j], 4) + ' ' + _st_stars(m['p_values'][j])] for j, nm in enumerate(names)]
+    head = ['', 'Estimate', 'Std. Error', 't value', 'Pr(>|t|)']
+    w = [max([len(h)] + [len(r[k]) for r in rows]) for k, h in enumerate(head)]
+    line = lambda r: '  '.join((_st_pad_r(c, w[k]) if k == 0 else _st_pad_l(c, w[k])) for k, c in enumerate(r)).rstrip()
+    resid = m['residuals']
+    out = [
+        f'Call: lm({m["formula"]})', '',
+        'Residuals:',
+        f'  Min {fmt_num(stat_min(resid, False), 4)}  1Q {fmt_num(stat_quantile(resid, 0.25, False), 4)}  Median {fmt_num(stat_median(resid, False), 4)}  3Q {fmt_num(stat_quantile(resid, 0.75, False), 4)}  Max {fmt_num(stat_max(resid, False), 4)}',
+        '', 'Coefficients:', line(head)] + [line(r) for r in rows] + [
+        "Signif. codes: 0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1",
+        '',
+        f'Residual standard error: {fmt_num(m["sigma"], 4)} on {m["df_residual"]} degrees of freedom',
+        f'Multiple R-squared: {fmt_num(m["r_squared"], 4)}, Adjusted R-squared: {fmt_num(m["adj_r_squared"], 4)}',
+    ]
+    if m['f_statistic'] is not None:
+        fd = m['f_df']
+        out.append(f'F-statistic: {fmt_num(m["f_statistic"], 3)} on {fd[0]} and {fd[1]} DF, p-value: {fmt_p(m["f_p_value"], 6)}')
+    return '\n'.join(out)
+
+def _st_numeric_summary(v):
+    xs = [x for x in v if not _st_is_na(x)]
+    nas = len(v) - len(xs)
+    parts = [('Min.', stat_min(xs, False)), ('1st Qu.', stat_quantile(xs, 0.25, False)), ('Median', stat_median(xs, False)),
+             ('Mean', stat_mean(xs, False)), ('3rd Qu.', stat_quantile(xs, 0.75, False)), ('Max.', stat_max(xs, False))]
+    if nas > 0:
+        parts.append(("NA's", nas))
+    cells = []
+    for k, v2 in parts:
+        s = fmt_num(v2, 4); w = max(len(k), len(s))
+        cells.append((_st_pad_l(k, w), _st_pad_l(s, w)))
+    return '  '.join(c[0] for c in cells) + '\n' + '  '.join(c[1] for c in cells)
+
+def _st_factor_summary(f):
+    t = _st_tabulate(f)
+    return '\n'.join(f'{_st_cell(l)}: {t["columns"]["n"][i]}' for i, l in enumerate(t['columns']['value']))
+
+def _st_df_summary(df):
+    blocks = []
+    for k in df['names']:
+        col = df['columns'][k]
+        if all(_st_is_na(x) or _st_is_num(x) for x in col):
+            body = _st_numeric_summary(col)
+        else:
+            t = _st_tabulate(col)
+            parts = [f'{_st_cell(l)}: {t["columns"]["n"][i]}' for i, l in enumerate(t['columns']['value'])]
+            body = '  '.join(parts[:6]) + (f'  (+{len(parts) - 6} more)' if len(parts) > 6 else '')
+        blocks.append(f'{k}\n{body}')
+    return f'data frame: {_st_nrow(df)} rows x {len(df["names"])} columns\n\n' + '\n\n'.join(blocks)
+
+# ---------------- hypothesis tests & domain packages ----------------
+def st_t_test(x, y, mu):
+    a = _st_nums(x, True)
+    if len(a) < 2:
+        _st_fail('t_test() needs at least 2 values')
+    if y is None:
+        m, s = stat_mean(a, False), stat_sd(a, False)
+        t = (m - mu) / (s / math.sqrt(len(a)))
+        df = len(a) - 1
+        return {'class': 'htest', 'method': 'One Sample t-test', 'statistic': t, 'df': df, 'p_value': _st_pt2(t, df), 'estimate': m}
+    b = _st_nums(y, True)
+    if len(b) < 2:
+        _st_fail('t_test() needs at least 2 values in each group')
+    ma, mb = stat_mean(a, False), stat_mean(b, False)
+    va, vb = stat_var(a, False) / len(a), stat_var(b, False) / len(b)
+    t = (ma - mb - mu) / math.sqrt(va + vb)
+    df = (va + vb) * (va + vb) / (va * va / (len(a) - 1) + vb * vb / (len(b) - 1))
+    return {'class': 'htest', 'method': 'Welch Two Sample t-test', 'statistic': t, 'df': df, 'p_value': _st_pt2(t, df), 'estimate': [ma, mb]}
+
+def st_chisq_test(table):
+    m = _st_need_mat(table, 'chisq_test')
+    R, C = len(m), len(m[0])
+    rs = [sum(r) for r in m]
+    cs = []
+    for j in range(C):
+        s = 0
+        for i in range(R): s += m[i][j]
+        cs.append(s)
+    tot = 0
+    for s in rs: tot += s
+    x2 = 0
+    for i in range(R):
+        for j in range(C):
+            e = rs[i] * cs[j] / tot
+            if e == 0:
+                _st_fail('chisq_test(): a row or column is all zero')
+            x2 += (m[i][j] - e) ** 2 / e
+    df = (R - 1) * (C - 1)
+    return {'class': 'htest', 'method': "Pearson's Chi-squared test", 'statistic': x2, 'df': df, 'p_value': _st_gamma_q(df / 2, x2 / 2)}
+
+def _st_htest_text(h):
+    out = [str(h['method']), f't = {fmt_num(h["statistic"], 4)}, df = {fmt_num(h["df"], 4)}, p-value = {fmt_p(h["p_value"], 6)}']
+    if 'Chi' in str(h['method']):
+        out[1] = f'X-squared = {fmt_num(h["statistic"], 4)}, df = {fmt_num(h["df"], 4)}, p-value = {fmt_p(h["p_value"], 6)}'
+    est = h.get('estimate', '__none__')
+    if isinstance(est, list):
+        out.append('means: ' + ' '.join(fmt_num(e, 4) for e in est))
+    elif est != '__none__':
+        out.append(f'mean: {fmt_num(est, 4)}')
+    return '\n'.join(out)
+
+def st_km_fit(times, events):
+    t, e = _st_nums(times, False), _st_nums(events, False)
+    if t is None or e is None:
+        _st_fail('km_fit(): times and events cannot have missing values')
+    if len(t) != len(e):
+        _st_fail('km_fit(): times and events must have the same length')
+    uniq = _st_unique_sorted(t)
+    out_t, risk, ev, surv = [], [], [], []
+    s = 1
+    for u in uniq:
+        at_risk = 0; d = 0
+        for i in range(len(t)):
+            if t[i] >= u: at_risk += 1
+            if t[i] == u and e[i] == 1: d += 1
+        if d == 0: continue
+        s = s * (1 - d / at_risk)
+        out_t.append(u); risk.append(at_risk); ev.append(d); surv.append(s)
+    return _st_make_df(['time', 'n_risk', 'n_event', 'survival'], {'time': out_t, 'n_risk': risk, 'n_event': ev, 'survival': surv})
+
+def st_haversine_km(lat1, lon1, lat2, lon2):
+    rad = math.pi / 180
+    d_lat, d_lon = (lat2 - lat1) * rad, (lon2 - lon1) * rad
+    a = math.sin(d_lat / 2) ** 2 + math.cos(lat1 * rad) * math.cos(lat2 * rad) * math.sin(d_lon / 2) ** 2
+    return 2 * 6371.0088 * math.asin(min(1, math.sqrt(a)))
+
+def st_gc_content(seq):
+    gc = n = 0
+    for c in seq.upper():
+        if c not in 'ACGTU': continue
+        n += 1
+        if c in ('G', 'C'): gc += 1
+    return math.nan if n == 0 else gc / n
+
+def st_reverse_complement(seq):
+    mp = {'A': 'T', 'T': 'A', 'G': 'C', 'C': 'G', 'a': 't', 't': 'a', 'g': 'c', 'c': 'g', 'N': 'N', 'n': 'n'}
+    return ''.join(mp.get(ch, ch) for ch in reversed(seq))
+
+def st_durbin_watson(m):
+    r = _st_need_model(m, 'durbin_watson')['residuals']
+    num = den = 0
+    for i in range(len(r)):
+        den += r[i] * r[i]
+        if i > 0: num += (r[i] - r[i - 1]) ** 2
+    return num / den
+
+def _st_lag(v, k):
+    k = int(k)
+    return [v[i - k] if 0 <= i - k < len(v) else None for i in range(len(v))]
+
+STATS_PACKAGES = {
+    'stats': ['mean_of', 'median', 'sd', 'variance', 'quantile', 'cor', 'lm', 'predict', 'coef', 'residuals', 't_test', 'chisq_test'],
+    'survival': ['km_fit'],
+    'clinical': ['t_test', 'chisq_test', 'km_fit'],
+    'econometrics': ['lm', 'durbin_watson', 'lag'],
+    'spatial': ['haversine_km'],
+    'bioinfo': ['gc_content', 'reverse_complement'],
+    'graphics': ['ggplot', 'aes', 'geom_point', 'geom_line', 'geom_col', 'geom_bar', 'geom_histogram', 'geom_smooth', 'labs', 'facet_wrap', 'gg_render', 'autoplot'],
+    'reports': ['knit', 'interactive_app', 'app_slider', 'app_select'],
+}
+
+# ---------------- grammar of graphics ----------------
+_ST_PALETTE = ['#1b9e77', '#d95f02', '#7570b3', '#e7298a', '#66a61e', '#e6ab02', '#a6761d', '#666666']
+
+def _st_esc(s):
+    return s.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;').replace('"', '&quot;')
+
+def _st_f2(x):
+    return fmt_num(x, 2)
+
+def _st_nice_ticks(lo, hi):
+    span = hi - lo
+    if span <= 0:
+        span = abs(hi) if abs(hi) > 0 else 1
+    raw = span / 5
+    mag = 1
+    while mag * 10 <= raw: mag *= 10
+    while mag > raw: mag /= 10
+    norm = raw / mag
+    step = (1 if norm < 1.5 else 2 if norm < 3 else 5 if norm < 7 else 10) * mag
+    ticks = []
+    k = math.ceil(lo / step - 1e-9)
+    while k * step <= hi + step * 1e-9 and len(ticks) < 50:
+        ticks.append(_st_round_to(k * step, 10)); k += 1
+    return ticks
+
+def _st_clone_spec(p):
+    ca = _st_class_attr(p)
+    if not ca or ca[0] != 'ggplot':
+        _st_fail('this needs a plot made with ggplot(df, aes(...))')
+    return {'class': 'ggplot', 'data': p['data'], 'aes': p['aes'], 'layers': list(p['layers']), 'labels': dict(p['labels']), 'facet': p['facet']}
+
+def _st_aes_from(args):
+    if len(args) == 1 and isinstance(args[0], dict):
+        return dict(args[0])
+    keys = ['x', 'y', 'color', 'size']
+    out = {}
+    for i, a in enumerate(args):
+        if i < len(keys) and not _st_is_na(a):
+            out[keys[i]] = _st_text(a)
+    return out
+
+def st_gg_render(spec, width, height):
+    df = spec['data']; aes = spec['aes']; layers = spec['layers']
+    if len(layers) == 0:
+        _st_fail('add a layer first, e.g. |> geom_point()')
+    n = _st_nrow(df)
+    def col(k):
+        return _st_full(_st_eval_in(df, _st_text(aes[k]), None), n) if aes.get(k) else None
+    xv = col('x')
+    if xv is None:
+        _st_fail('aes() needs an x column')
+    yv = col('y')
+    cv = col('color')
+    discrete_x = any(isinstance(v, (str, bool)) for v in xv)
+    x_levels = _st_unique_sorted(xv) if discrete_x else []
+    c_levels = _st_unique_sorted(cv) if cv else []
+    def lv_index(levels, v):
+        for i, l in enumerate(levels):
+            if _st_same(l, v): return i
+        return -1
+    def color_of(i):
+        return _ST_PALETTE[max(0, lv_index(c_levels, cv[i])) % len(_ST_PALETTE)] if cv else _ST_PALETTE[0]
+    panels = []
+    if spec['facet']:
+        fv = _st_full(_st_eval_in(df, _st_text(spec['facet']), None), n)
+        for lv in _st_unique_sorted(fv):
+            panels.append({'title': f'{spec["facet"]} = {_st_cell(lv)}', 'rows': [i for i in range(n) if _st_same(fv[i], lv)]})
+    else:
+        panels.append({'title': '', 'rows': list(range(n))})
+    def x_num(i):
+        return lv_index(x_levels, xv[i]) + 1 if discrete_x else xv[i]
+    def marks_for(rows):
+        marks = []
+        for L in layers:
+            g = _st_text(L['geom'])
+            ok = [i for i in rows if not _st_is_na(xv[i]) and (g in ('bar', 'histogram') or (yv and not _st_is_na(yv[i])))]
+            if g in ('point', 'line'):
+                groups = [[i for i in ok if _st_same(cv[i], lv)] for lv in c_levels] if cv else [ok]
+                for grp in groups:
+                    pts = [{'x': x_num(i), 'y': yv[i], 'i': i, 'c': color_of(i)} for i in grp]
+                    if g == 'line':
+                        pts = sorted(pts, key=lambda q: q['x'])
+                    marks.append({'kind': g, 'pts': pts})
+            elif g in ('col', 'bar'):
+                lvls = x_levels if discrete_x else _st_unique_sorted([xv[i] for i in ok])
+                pts = []
+                for lv in lvls:
+                    sel = [i for i in ok if _st_same(xv[i], lv)]
+                    h = len(sel)
+                    if g == 'col':
+                        h = 0
+                        for i in sel: h += yv[i]
+                    pts.append({'x': lv_index(x_levels, lv) + 1 if discrete_x else lv, 'y': h, 'i': sel[0] if sel else 0, 'c': _ST_PALETTE[0], 'w': 0.8})
+                marks.append({'kind': 'rect', 'pts': pts})
+            elif g == 'histogram':
+                if discrete_x:
+                    _st_fail('geom_histogram() needs a numeric x')
+                vals = [xv[i] for i in ok]
+                bins = max(1, math.floor(L['bins']))
+                lo, hi = stat_min(vals, False), stat_max(vals, False)
+                bw = (hi - lo) / bins if hi > lo else 1
+                counts = [0] * bins
+                for v in vals:
+                    b = math.floor((v - lo) / bw)
+                    if b >= bins: b = bins - 1
+                    counts[b] += 1
+                marks.append({'kind': 'rect', 'pts': [{'x': lo + (b + 0.5) * bw, 'y': c, 'i': 0, 'c': _ST_PALETTE[0], 'w': bw} for b, c in enumerate(counts)]})
+            elif g == 'smooth':
+                if discrete_x or not yv:
+                    _st_fail('geom_smooth() needs numeric x and y')
+                sub = _st_make_df(['x', 'y'], {'x': [xv[i] for i in ok], 'y': [yv[i] for i in ok]})
+                if len(ok) < 3: continue
+                m = st_lm('y ~ x', sub)
+                xs = [xv[i] for i in ok]
+                lo, hi = stat_min(xs, False), stat_max(xs, False)
+                b = m['coefficients']
+                marks.append({'kind': 'smooth', 'pts': [{'x': lo, 'y': b[0] + b[1] * lo, 'i': 0, 'c': '#3366ff'}, {'x': hi, 'y': b[0] + b[1] * hi, 'i': 0, 'c': '#3366ff'}]})
+            else:
+                _st_fail('unknown geom ' + g)
+        return marks
+    all_marks = [marks_for(p['rows']) for p in panels]
+    xmin, xmax, ymin, ymax = math.inf, -math.inf, math.inf, -math.inf
+    for ms in all_marks:
+        for m in ms:
+            for p in m['pts']:
+                hw = p.get('w', 0.8) / 2 if m['kind'] == 'rect' else 0
+                if p['x'] - hw < xmin: xmin = p['x'] - hw
+                if p['x'] + hw > xmax: xmax = p['x'] + hw
+                if p['y'] < ymin: ymin = p['y']
+                if p['y'] > ymax: ymax = p['y']
+                if m['kind'] == 'rect' and 0 < ymin: ymin = 0
+    if math.isinf(xmin):
+        xmin, xmax, ymin, ymax = 0, 1, 0, 1
+    if discrete_x:
+        xmin, xmax = 0.4, len(x_levels) + 0.6
+    yt = _st_nice_ticks(ymin, ymax)
+    if yt:
+        if yt[0] < ymin: ymin = yt[0]
+        if yt[-1] > ymax: ymax = yt[-1]
+    if ymax == ymin:
+        ymax = ymin + 1
+    xt = [] if discrete_x else _st_nice_ticks(xmin, xmax)
+    labels = spec['labels']
+    legend_w = 120 if cv else 0
+    top = 40 if labels.get('title') else 16
+    cols = min(len(panels), 3)
+    prow = math.ceil(len(panels) / cols)
+    left, bottom = 56, 46
+    pw, ph = (width - left - 16 - legend_w) / cols, (height - top - bottom) / prow
+    F = _st_f2
+    out = []
+    out.append(f'<svg xmlns="http://www.w3.org/2000/svg" width="{F(width)}" height="{F(height)}" viewBox="0 0 {F(width)} {F(height)}" font-family="sans-serif" font-size="11">')
+    out.append(f'<rect width="{F(width)}" height="{F(height)}" fill="#ffffff"/>')
+    if labels.get('title'):
+        out.append(f'<text x="{left}" y="24" font-size="15" font-weight="bold">{_st_esc(_st_text(labels["title"]))}</text>')
+    for pi, panel in enumerate(panels):
+        ox, oy = left + (pi % cols) * pw, top + (pi // cols) * ph
+        iw, ih = pw - 10, ph - (22 if panel['title'] else 8)
+        py0 = oy + (18 if panel['title'] else 4)
+        sx = lambda x, ox=ox, iw=iw: ox + ((x - xmin) / (xmax - xmin)) * iw
+        sy = lambda y, py0=py0, ih=ih: py0 + ih - ((y - ymin) / (ymax - ymin)) * ih
+        out.append(f'<rect x="{F(ox)}" y="{F(py0)}" width="{F(iw)}" height="{F(ih)}" fill="#ebebeb"/>')
+        if panel['title']:
+            out.append(f'<text x="{F(ox + iw / 2)}" y="{F(oy + 13)}" text-anchor="middle">{_st_esc(panel["title"])}</text>')
+        for t in yt:
+            out.append(f'<line x1="{F(ox)}" x2="{F(ox + iw)}" y1="{F(sy(t))}" y2="{F(sy(t))}" stroke="#ffffff"/>')
+        for t in xt:
+            out.append(f'<line x1="{F(sx(t))}" x2="{F(sx(t))}" y1="{F(py0)}" y2="{F(py0 + ih)}" stroke="#ffffff"/>')
+        if pi % cols == 0:
+            for t in yt:
+                out.append(f'<text x="{F(ox - 4)}" y="{F(sy(t) + 4)}" text-anchor="end">{_st_esc(fmt_num(t, 4))}</text>')
+        if pi // cols == prow - 1 or pi + cols >= len(panels):
+            if discrete_x:
+                for k, lv in enumerate(x_levels):
+                    out.append(f'<text x="{F(sx(k + 1))}" y="{F(py0 + ih + 14)}" text-anchor="middle">{_st_esc(_st_cell(lv))}</text>')
+            else:
+                for t in xt:
+                    out.append(f'<text x="{F(sx(t))}" y="{F(py0 + ih + 14)}" text-anchor="middle">{_st_esc(fmt_num(t, 4))}</text>')
+        for m in all_marks[pi]:
+            if m['kind'] == 'point':
+                for p in m['pts']:
+                    out.append(f'<circle cx="{F(sx(p["x"]))}" cy="{F(sy(p["y"]))}" r="3" fill="{p["c"]}"/>')
+            elif m['kind'] in ('line', 'smooth'):
+                if len(m['pts']) < 2: continue
+                d = ' '.join(f'{"L" if k else "M"}{F(sx(p["x"]))},{F(sy(p["y"]))}' for k, p in enumerate(m['pts']))
+                out.append(f'<path d="{d}" fill="none" stroke="{m["pts"][0]["c"]}" stroke-width="{2 if m["kind"] == "smooth" else 1.5}"/>')
+            elif m['kind'] == 'rect':
+                for p in m['pts']:
+                    w = p.get('w', 0.8)
+                    x0, x1 = sx(p['x'] - w / 2), sx(p['x'] + w / 2)
+                    y0, y1 = sy(max(p['y'], 0)), sy(min(p['y'], 0))
+                    out.append(f'<rect x="{F(x0)}" y="{F(y0)}" width="{F(x1 - x0)}" height="{F(y1 - y0)}" fill="{p["c"]}" stroke="#ffffff"/>')
+    xl = labels['x'] if 'x' in labels else aes.get('x')
+    yl = labels['y'] if 'y' in labels else aes.get('y', 'count')
+    out.append(f'<text x="{F(left + (width - left - legend_w) / 2)}" y="{F(height - 8)}" text-anchor="middle">{_st_esc(_st_text(xl))}</text>')
+    out.append(f'<text transform="translate(14,{F(top + (height - top - bottom) / 2)}) rotate(-90)" text-anchor="middle">{_st_esc(_st_text(yl))}</text>')
+    if cv:
+        lx = width - legend_w + 10
+        out.append(f'<text x="{F(lx)}" y="{F(top + 10)}" font-weight="bold">{_st_esc(_st_text(labels["color"] if "color" in labels else aes.get("color")))}</text>')
+        for k, lv in enumerate(c_levels):
+            out.append(f'<rect x="{F(lx)}" y="{F(top + 18 + k * 16)}" width="10" height="10" fill="{_ST_PALETTE[k % len(_ST_PALETTE)]}"/>')
+            out.append(f'<text x="{F(lx + 16)}" y="{F(top + 27 + k * 16)}">{_st_esc(_st_cell(lv))}</text>')
+    out.append('</svg>')
+    return '\n'.join(out)
+
+# ---------------- literate programming & interactive apps ----------------
+def _st_inline_md(s):
+    t = _st_esc(s)
+    t = re.sub(r'\*\*([^*]+)\*\*', r'<strong>\1</strong>', t)
+    t = re.sub(r'\*([^*]+)\*', r'<em>\1</em>', t)
+    t = re.sub(r'\$([^$]+)\$', r'<span class="math">\1</span>', t)
+    t = re.sub(r'`([^`]+)`', r'<code>\1</code>', t)
+    return t
+
+def _st_run_source(source):
+    lines = []
+    try:
+        execute(source, lambda s: lines.append(s))
+        ok, err = True, ''
+    except SdevError as e:
+        ok, err = False, str(e)
+    except Exception as e:
+        ok, err = False, str(e)
+    flat = '\n'.join(lines).split('\n')
+    if flat and flat[-1] == '':
+        flat.pop()
+    return ok, flat, err
+
+def st_knit(md):
+    lines = md.replace('\r\n', '\n').split('\n')
+    html = ['<article class="sdev-knit">']
+    state = {'code': '', 'printed': 0}
+    para, lst = [], []
+    def inline_eval(text):
+        parts = re.split(r'`sdev ([^`]+)`', text)
+        out = ''
+        for k, part in enumerate(parts):
+            if k % 2 == 0:
+                out += _st_inline_md(part); continue
+            ok, got, err = _st_run_source(state['code'] + '\nspeak(' + part + ')')
+            out += '<code class="value">' + _st_esc((got[-1] if got else '') if ok else 'error: ' + err) + '</code>'
+        return out
+    def flush():
+        nonlocal para, lst
+        if para:
+            html.append('<p>' + ' '.join(inline_eval(p) for p in para) + '</p>'); para = []
+        if lst:
+            html.append('<ul>' + ''.join('<li>' + inline_eval(l) + '</li>' for l in lst) + '</ul>'); lst = []
+    i = 0
+    while i < len(lines):
+        ln = lines[i]
+        if re.match(r'^```\s*sdev\s*$', ln.strip()):
+            flush()
+            chunk = []
+            i += 1
+            while i < len(lines) and lines[i].strip() != '```':
+                chunk.append(lines[i]); i += 1
+            src = '\n'.join(chunk)
+            html.append('<pre class="code"><code>' + _st_esc(src) + '</code></pre>')
+            ok, got, err = _st_run_source(state['code'] + '\n' + src)
+            fresh = got[state['printed']:]
+            if ok:
+                state['code'] += '\n' + src; state['printed'] = len(got)
+            text = []
+            def flush_text():
+                if text:
+                    html.append('<pre class="output">' + _st_esc('\n'.join(text)) + '</pre>')
+                    del text[:]
+            k = 0
+            while k < len(fresh):
+                if fresh[k].startswith('<svg'):
+                    flush_text()
+                    svg = []
+                    while k < len(fresh):
+                        svg.append(fresh[k])
+                        if fresh[k].startswith('</svg>'):
+                            k += 1; break
+                        k += 1
+                    html.append('<figure>' + '\n'.join(svg) + '</figure>')
+                    continue
+                text.append(fresh[k]); k += 1
+            flush_text()
+            if not ok:
+                html.append('<pre class="error">' + _st_esc(err) + '</pre>')
+            i += 1
+            continue
+        h = re.match(r'^(#{1,6})\s+(.*)$', ln)
+        if h:
+            flush()
+            html.append(f'<h{len(h.group(1))}>{inline_eval(h.group(2))}</h{len(h.group(1))}>')
+            i += 1; continue
+        li = re.match(r'^\s*[-*]\s+(.*)$', ln)
+        if li:
+            if para:
+                p = para; para = []
+                html.append('<p>' + ' '.join(inline_eval(x) for x in p) + '</p>')
+            lst.append(li.group(1)); i += 1; continue
+        if re.match(r'^\$\$.*\$\$$', ln.strip()):
+            flush()
+            html.append('<div class="math display">' + _st_esc(ln.strip()[2:-2]) + '</div>')
+            i += 1; continue
+        if ln.strip() == '':
+            flush(); i += 1; continue
+        if lst:
+            flush()
+        para.append(ln.strip())
+        i += 1
+    flush()
+    html.append('</article>')
+    return '\n'.join(html)
+
+def st_app_slider(label, mn, mx, step):
+    if step <= 0:
+        _st_fail('app_slider() step must be positive')
+    values = [_st_round_to(v, 10) for v in _st_seq_by(mn, mx, step)]
+    if len(values) > 201:
+        _st_fail('app_slider() allows at most 201 positions')
+    return {'class': 'app_input', 'kind': 'slider', 'label': label, 'values': values}
+
+def st_app_select(label, options):
+    if len(options) == 0 or len(options) > 201:
+        _st_fail('app_select() needs 1 to 201 options')
+    return {'class': 'app_input', 'kind': 'select', 'label': label, 'values': list(options)}
+
+def st_interactive_app(title, inp, render, call):
+    ca = _st_class_attr(inp)
+    if not ca or ca[0] != 'app_input':
+        _st_fail('interactive_app() needs an input from app_slider() or app_select()')
+    values = inp['values']
+    views = []
+    for v in values:
+        r = call(render, [v])
+        views.append(r if isinstance(r, str) else _st_cell(r))
+    out = ['<!DOCTYPE html>', '<html><head><meta charset="utf-8"><title>' + _st_esc(title) + '</title>',
+           '<style>body{font-family:sans-serif;margin:24px}label{display:block;margin:12px 0}.view{display:none}.view.on{display:block}</style></head><body>',
+           '<h1>' + _st_esc(title) + '</h1>']
+    mid = (len(values) - 1) // 2
+    if inp['kind'] == 'slider':
+        out.append(f'<label>{_st_esc(_st_text(inp["label"]))}: <output id="val">{_st_esc(_st_cell(values[mid]))}</output><br><input id="ctl" type="range" min="0" max="{len(values) - 1}" step="1" value="{mid}"></label>')
+    else:
+        out.append(f'<label>{_st_esc(_st_text(inp["label"]))} <select id="ctl">' + ''.join(f'<option value="{k}"{" selected" if k == mid else ""}>{_st_esc(_st_cell(v))}</option>' for k, v in enumerate(values)) + '</select></label>')
+    for k, v in enumerate(views):
+        out.append(f'<div class="view{" on" if k == mid else ""}" data-k="{k}">' + (v if v.startswith('<') else '<pre>' + _st_esc(v) + '</pre>') + '</div>')
+    out.append('<script>(function(){var c=document.getElementById("ctl"),o=document.getElementById("val"),vs=document.querySelectorAll(".view"),labels=' +
+               json.dumps([_st_cell(v) for v in values], ensure_ascii=False, separators=(',', ':')) +
+               ';function show(){var k=+c.value;for(var i=0;i<vs.length;i++)vs[i].className="view"+(i===k?" on":"");if(o)o.textContent=labels[k];}c.addEventListener("input",show);c.addEventListener("change",show);})();</script>')
+    out.append('</body></html>')
+    return '\n'.join(out)
+
+# ---------------- object systems ----------------
+_ST_BASE_TYPES = ['numeric', 'character', 'logical', 'list', 'tome', 'function', 'NULL', 'any']
+
+def _st_class_of(x):
+    c = _st_class_attr(x)
+    if c: return c
+    if _st_is_na(x): return ['numeric'] if isinstance(x, float) else ['NULL']
+    if isinstance(x, bool): return ['logical']
+    if _st_is_num(x): return ['numeric']
+    if isinstance(x, str): return ['character']
+    if _st_is_fn(x): return ['function']
+    if isinstance(x, list):
+        vals = [v for v in x if not _st_is_na(v)]
+        if vals and all(_st_is_num(v) for v in vals): return ['numeric']
+        if vals and all(isinstance(v, str) for v in vals): return ['character']
+        if vals and all(isinstance(v, bool) for v in vals): return ['logical']
+        return ['list']
+    return ['tome']
+
+def _st_type_matches(t, v):
+    if t == 'any': return True
+    if _st_is_na(v): return True
+    c = _st_class_of(v)
+    if t == 'numeric': return _st_is_num(v) or c[0] == 'numeric'
+    if t == 'character': return isinstance(v, str) or c[0] == 'character'
+    if t == 'logical': return isinstance(v, bool) or c[0] == 'logical'
+    if t == 'list': return isinstance(v, list)
+    return t in c
+
+STATS_BUILTIN_NAMES = []
+
+def _register_stats(builtins, interp, web_state):
+    methods = {}
+    class_defs = {}
+    def call_fn(fn, args):
+        return interp._call_function(fn, list(args), 0)
+
+    def define(name, mn, mx, impl):
+        if name not in STATS_BUILTIN_NAMES:
+            STATS_BUILTIN_NAMES.append(name)
+        def call(args, line=0):
+            args = list(args)
+            if len(args) < mn or (mx >= 0 and len(args) > mx):
+                want = f'{mn}' if mn == mx else (f'at least {mn}' if mx < 0 else f'{mn} to {mx}')
+                raise SdevError(f'{name}() takes {want} argument{"" if want == "1" else "s"}, got {len(args)}', line)
+            try:
+                return impl(args, line)
+            except SdevError:
+                raise
+            except _StatsError as e:
+                raise SdevError(f'{name}(): {e}', line)
+            except (ArithmeticError, ValueError, TypeError, KeyError, IndexError) as e:
+                raise SdevError(f'{name}(): {e}', line)
+        builtins[name] = SdevBuiltin(name, call, 0, -1)
+
+    def s_(v, who):
+        if not isinstance(v, str): _st_fail(f'{who} must be text')
+        return v
+    def n_(v, who):
+        if not _st_is_num(v): _st_fail(f'{who} must be a number')
+        return v
+    def l_(v, who):
+        if not isinstance(v, list) and not _st_is_factor(v): _st_fail(f'{who} must be a list')
+        return _st_as_vec(v)
+    def env_(a, k):
+        return a[k] if len(a) > k and isinstance(a[k], dict) else None
+    def na_rm(a, k):
+        return len(a) > k and bool(a[k]) and a[k] is not None
+
+    def vec_or(v, f):
+        return [f(x) for x in v] if isinstance(v, list) else f(v)
+
+    # missing values
+    define('na', 0, 0, lambda a, l: None)
+    define('nan', 0, 0, lambda a, l: math.nan)
+    define('inf', 0, 0, lambda a, l: math.inf)
+    define('is_na', 1, 1, lambda a, l: vec_or(a[0], _st_is_na))
+    define('is_nan', 1, 1, lambda a, l: vec_or(a[0], lambda x: isinstance(x, float) and math.isnan(x)))
+    define('is_inf', 1, 1, lambda a, l: vec_or(a[0], lambda x: _st_is_num(x) and math.isinf(x)))
+    define('na_omit', 1, 1, lambda a, l: [x for x in l_(a[0], 'na_omit()') if not _st_is_na(x)])
+    define('fmt_num', 1, 2, lambda a, l: fmt_num(a[0], n_(a[1], 'digits') if len(a) > 1 else 4))
+
+    # vectorized arithmetic with recycling
+    for name, op in (('v_add', '+'), ('v_sub', '-'), ('v_mul', '*'), ('v_div', '/'), ('v_pow', '^'), ('v_mod', '%')):
+        define(name, 2, 2, lambda a, l, op=op: _st_recycle(a[0], a[1], lambda x, y: _st_arith(op, x, y)))
+    define('v_cmp', 3, 3, lambda a, l: _st_recycle(a[0], a[2], lambda x, y: _st_compare(s_(a[1], 'the operator'), x, y)))
+    define('v_and', 2, 2, lambda a, l: _st_recycle(a[0], a[1], lambda x, y: _st_logic('and', x, y)))
+    define('v_or', 2, 2, lambda a, l: _st_recycle(a[0], a[1], lambda x, y: _st_logic('or', x, y)))
+    define('v_math', 2, 2, lambda a, l: _st_apply_math(s_(a[0], 'the function name'), a[1]))
+    define('v_round', 1, 2, lambda a, l: vec_or(a[0], lambda x: _st_round_to(x, n_(a[1], 'digits') if len(a) > 1 else 0)))
+    def _v_map(a, l):
+        if not _st_is_fn(a[1]): _st_fail('v_map() needs a function')
+        return [None if _st_is_na(x) else call_fn(a[1], [x]) for x in l_(a[0], 'v_map()')]
+    define('v_map', 2, 2, _v_map)
+    def _v_eval(a, l):
+        vs = a[1]
+        if not isinstance(vs, dict): _st_fail('v_eval() needs a tome of named values')
+        names = list(vs.keys())
+        empty = _st_make_df([], {})
+        return _st_eval(_st_parse(s_(a[0], 'the expression')), {'df': empty, 'env': vs, 'n': len(_st_as_vec(vs[names[0]])) if names else 1})
+    define('v_eval', 2, 3, _v_eval)
+    define('rep', 2, 2, lambda a, l: _st_rep(a[0], n_(a[1], 'times')))
+    define('seq_by', 3, 3, lambda a, l: _st_seq_by(n_(a[0], 'from'), n_(a[1], 'to'), n_(a[2], 'by')))
+    define('cumsum', 1, 1, lambda a, l: _st_cumsum(l_(a[0], 'cumsum()')))
+    define('which', 1, 1, lambda a, l: [i + 1 for i, x in enumerate(l_(a[0], 'which()')) if x is True])
+    define('order_of', 1, 2, lambda a, l: [i + 1 for i in _st_order(l_(a[0], 'order_of()'), na_rm(a, 1))])
+
+    # summary statistics
+    define('mean_of', 1, 2, lambda a, l: stat_mean(l_(a[0], 'mean_of()'), na_rm(a, 1)))
+    define('sum_of', 1, 2, lambda a, l: stat_sum(l_(a[0], 'sum_of()'), na_rm(a, 1)))
+    define('median', 1, 2, lambda a, l: stat_median(l_(a[0], 'median()'), na_rm(a, 1)))
+    define('variance', 1, 2, lambda a, l: stat_var(l_(a[0], 'variance()'), na_rm(a, 1)))
+    define('sd', 1, 2, lambda a, l: stat_sd(l_(a[0], 'sd()'), na_rm(a, 1)))
+    def _quantile(a, l):
+        v = l_(a[0], 'quantile()')
+        if isinstance(a[1], list):
+            return [stat_quantile(v, n_(p, 'probability'), na_rm(a, 2)) for p in a[1]]
+        return stat_quantile(v, n_(a[1], 'probability'), na_rm(a, 2))
+    define('quantile', 2, 3, _quantile)
+    define('cor', 2, 2, lambda a, l: stat_cor(l_(a[0], 'cor()'), l_(a[1], 'cor()')))
+    def _tabulate(a, l):
+        if not (isinstance(a[0], list) or _st_is_factor(a[0])): _st_fail('tabulate() needs a list or factor')
+        return _st_tabulate(a[0])
+    define('tabulate', 1, 1, _tabulate)
+
+    # factor
+    define('factor', 1, 2, lambda a, l: st_factor(l_(a[0], 'factor()'), l_(a[1], 'levels') if len(a) > 1 else None))
+    def _levels(a, l):
+        if not _st_is_factor(a[0]): _st_fail('levels() needs a factor')
+        return list(a[0]['levels'])
+    define('levels', 1, 1, _levels)
+    define('as_values', 1, 1, lambda a, l: _st_factor_values(a[0]) if _st_is_factor(a[0]) else list(l_(a[0], 'as_values()')))
+
+    # data frames
+    define('data_frame', 1, 1, lambda a, l: st_data_frame(a[0]))
+    define('read_csv_text', 1, 1, lambda a, l: st_read_csv_text(s_(a[0], 'the CSV')))
+    def _nrow(a, l):
+        if _st_is_df(a[0]): return _st_nrow(a[0])
+        if isinstance(a[0], list): return len(a[0])
+        _st_fail('nrow() needs a data frame or matrix')
+    define('nrow', 1, 1, _nrow)
+    define('ncol', 1, 1, lambda a, l: len(a[0]['names']) if _st_is_df(a[0]) else len(_st_need_mat(a[0], 'ncol')[0]))
+    define('col_names', 1, 1, lambda a, l: list(_st_need_df(a[0], 'col_names')['names']))
+    define('col', 2, 2, lambda a, l: list(_st_column(_st_need_df(a[0], 'col'), s_(a[1], 'the column name'))))
+    def _row_at(a, l):
+        df = _st_need_df(a[0], 'row_at'); i = n_(a[1], 'row')
+        if i < 1 or i > _st_nrow(df): _st_fail(f'row {_st_text(i)} is outside 1..{_st_nrow(df)}')
+        return _st_row(df, int(i) - 1)
+    define('row_at', 2, 2, _row_at)
+    define('df_rows', 1, 1, lambda a, l: [_st_row(_st_need_df(a[0], 'df_rows'), i) for i in range(_st_nrow(a[0]))])
+    def _df_head(a, l):
+        df = _st_need_df(a[0], 'df_head'); k = n_(a[1], 'n') if len(a) > 1 else 6
+        return _st_take(df, list(range(min(int(k), _st_nrow(df)))))
+    define('df_head', 1, 2, _df_head)
+    define('df_text', 1, 2, lambda a, l: df_to_text(_st_need_df(a[0], 'df_text'), n_(a[1], 'max rows') if len(a) > 1 else 20))
+    def _df_filter(a, l):
+        df = _st_need_df(a[0], 'df_filter')
+        mask = _st_row_mask(df, a[1], call_fn, env_(a, 2))
+        return _st_take(df, [i for i, m in enumerate(mask) if m is True])
+    define('df_filter', 2, 3, _df_filter)
+    def _split_cols(v, who):
+        if isinstance(v, list): return [_st_text(x) for x in v]
+        return [s.strip() for s in s_(v, who).split(',') if s.strip()]
+    def _df_select(a, l):
+        df = _st_need_df(a[0], 'df_select')
+        want = _split_cols(a[1], 'the columns')
+        drop = [w[1:] for w in want if w.startswith('-')]
+        keep = [k for k in df['names'] if k not in drop] if drop else want
+        cols = {k: list(_st_column(df, k)) for k in keep}
+        return _st_make_df(keep, cols)
+    define('df_select', 2, 2, _df_select)
+    def _df_mutate(a, l):
+        df = _st_need_df(a[0], 'df_mutate')
+        name = s_(a[1], 'the new column name')
+        n = _st_nrow(df)
+        if _st_is_fn(a[2]):
+            v = [call_fn(a[2], [_st_row(df, i)]) for i in range(n)]
+        elif isinstance(a[2], str):
+            if df.get('groups'):
+                v = [None] * n
+                for rows in _st_group_keys(df)['groups']:
+                    sub = _st_take(df, rows)
+                    gv = _st_full(_st_eval_in(sub, a[2], env_(a, 3)), len(rows))
+                    for k, r in enumerate(rows): v[r] = gv[k]
+            else:
+                v = _st_full(_st_eval_in(df, a[2], env_(a, 3)), n)
+        else:
+            v = _st_full(a[2], n)
+        names = list(df['names']) if name in df['names'] else df['names'] + [name]
+        cols = dict(df['columns']); cols[name] = v
+        return _st_make_df(names, cols, df.get('groups'))
+    define('df_mutate', 3, 4, _df_mutate)
+    def _df_arrange(a, l):
+        df = _st_need_df(a[0], 'df_arrange')
+        key = s_(a[1], 'the column')
+        desc = key.startswith('-') or na_rm(a, 2)
+        v = _st_full(_st_eval_in(df, key[1:] if key.startswith('-') else key, None), _st_nrow(df))
+        return _st_take(df, _st_order(v, desc))
+    define('df_arrange', 2, 3, _df_arrange)
+    def _df_group_by(a, l):
+        df = _st_need_df(a[0], 'df_group_by')
+        by = _split_cols(a[1], 'the columns')
+        for b in by: _st_column(df, b)
+        return _st_make_df(df['names'], dict(df['columns']), by)
+    define('df_group_by', 2, 2, _df_group_by)
+    define('df_ungroup', 1, 1, lambda a, l: _st_make_df(_st_need_df(a[0], 'df_ungroup')['names'], dict(a[0]['columns'])))
+    def _df_summarise(a, l):
+        if not isinstance(a[1], dict): _st_fail('df_summarise() needs a tome like :: "avg": "mean(x)" ;;')
+        return _st_summarise(_st_need_df(a[0], 'df_summarise'), a[1], env_(a, 2), call_fn)
+    define('df_summarise', 2, 3, _df_summarise)
+    define('with_df', 2, 3, lambda a, l: _st_eval_in(_st_need_df(a[0], 'with_df'), s_(a[1], 'the expression'), env_(a, 2)))
+    def _bind_rows(a, l):
+        x, y = _st_need_df(a[0], 'df_bind_rows'), _st_need_df(a[1], 'df_bind_rows')
+        names = list(x['names'])
+        for k in y['names']:
+            if k not in names: names.append(k)
+        cols = {}
+        for k in names:
+            cx = x['columns'][k] if k in x['names'] else [None] * _st_nrow(x)
+            cy = y['columns'][k] if k in y['names'] else [None] * _st_nrow(y)
+            cols[k] = list(cx) + list(cy)
+        return _st_make_df(names, cols)
+    define('df_bind_rows', 2, 2, _bind_rows)
+
+    # matrices & arrays
+    define('mat_new', 3, 4, lambda a, l: _st_mat_new(l_(a[0], 'mat_new() data'), n_(a[1], 'nrow'), n_(a[2], 'ncol'), na_rm(a, 3)))
+    define('mat_mul', 2, 2, lambda a, l: _st_mat_mul(_st_need_mat(a[0], 'mat_mul'), _st_need_mat(a[1], 'mat_mul')))
+    define('mat_t', 1, 1, lambda a, l: _st_mat_t(_st_need_mat(a[0], 'mat_t')))
+    define('mat_inv', 1, 1, lambda a, l: _st_mat_inv(_st_need_mat(a[0], 'mat_inv')))
+    define('mat_solve', 2, 2, lambda a, l: [r[0] for r in _st_mat_mul(_st_mat_inv(_st_need_mat(a[0], 'mat_solve')), [[v] for v in l_(a[1], 'mat_solve() right side')])])
+    define('array_new', 2, 2, lambda a, l: _st_array_new(l_(a[0], 'array_new() data'), [n_(d, 'a dimension') for d in l_(a[1], 'dims')]))
+    def _need_arr(v, who):
+        ca = _st_class_attr(v)
+        if not ca or ca[0] != 'array': _st_fail(f'{who}() needs an array')
+        return v
+    define('array_get', 2, 2, lambda a, l: _need_arr(a[0], 'array_get')['data'][_st_array_index(a[0], [n_(i, 'an index') for i in l_(a[1], 'index')])])
+    def _array_set(a, l):
+        arr = _need_arr(a[0], 'array_set')
+        arr['data'][_st_array_index(arr, [n_(i, 'an index') for i in l_(a[1], 'index')])] = a[2]
+        return arr
+    define('array_set', 3, 3, _array_set)
+    define('array_dim', 1, 1, lambda a, l: list(_need_arr(a[0], 'array_dim')['dim']))
+
+    # models
+    define('lm', 2, 2, lambda a, l: st_lm(s_(a[0], 'the formula'), _st_need_df(a[1], 'lm')))
+    def _model_matrix(a, l):
+        d = _st_design(s_(a[0], 'the formula'), _st_need_df(a[1], 'model_matrix'), None, False)
+        cols = {nm: [r[j] for r in d['X']] for j, nm in enumerate(d['names'])}
+        return _st_make_df(d['names'], cols)
+    define('model_matrix', 2, 2, _model_matrix)
+    def _formula_terms(a, l):
+        f = s_(a[0], 'the formula'); t = f.find('~')
+        df = _st_need_df(a[1], 'formula_terms') if len(a) > 1 else _st_make_df([], {})
+        terms, intercept = st_formula_terms(f[t + 1:] if t >= 0 else f, df, f[:t].strip() if t >= 0 else '')
+        return {'response': f[:t].strip() if t >= 0 else None, 'terms': terms, 'intercept': intercept}
+    define('formula_terms', 1, 2, _formula_terms)
+    define('predict', 2, 2, lambda a, l: st_predict(_st_need_model(a[0], 'predict'), _st_need_df(a[1], 'predict')))
+    def _coef(a, l):
+        m = _st_need_model(a[0], 'coef')
+        return {nm: m['coefficients'][j] for j, nm in enumerate(m['coef_names'])}
+    define('coef', 1, 1, _coef)
+    define('residuals', 1, 1, lambda a, l: list(_st_need_model(a[0], 'residuals')['residuals']))
+    define('fitted_values', 1, 1, lambda a, l: list(_st_need_model(a[0], 'fitted_values')['fitted']))
+    define('t_test', 1, 3, lambda a, l: st_t_test(l_(a[0], 't_test()'), l_(a[1], 't_test()') if len(a) > 1 and not _st_is_na(a[1]) else None, n_(a[2], 'mu') if len(a) > 2 else 0))
+    define('chisq_test', 1, 1, lambda a, l: st_chisq_test(a[0]))
+
+    # domain packages
+    define('km_fit', 2, 2, lambda a, l: st_km_fit(l_(a[0], 'times'), l_(a[1], 'events')))
+    define('haversine_km', 4, 4, lambda a, l: st_haversine_km(n_(a[0], 'lat1'), n_(a[1], 'lon1'), n_(a[2], 'lat2'), n_(a[3], 'lon2')))
+    define('gc_content', 1, 1, lambda a, l: st_gc_content(s_(a[0], 'the sequence')))
+    define('reverse_complement', 1, 1, lambda a, l: st_reverse_complement(s_(a[0], 'the sequence')))
+    define('durbin_watson', 1, 1, lambda a, l: st_durbin_watson(a[0]))
+    define('lag', 1, 2, lambda a, l: _st_lag(l_(a[0], 'lag()'), n_(a[1], 'k') if len(a) > 1 else 1))
+    def _library(a, l):
+        name = s_(a[0], 'the package name')
+        if name not in STATS_PACKAGES:
+            _st_fail(f'no package "{name}". Built-in packages: {", ".join(STATS_PACKAGES.keys())}. CRAN packages cannot be installed; share your own with @user/lib.')
+        return list(STATS_PACKAGES[name])
+    define('library', 1, 1, _library)
+    define('installed_packages', 0, 0, lambda a, l: list(STATS_PACKAGES.keys()))
+
+    # S3 generics
+    def _class_of(a, l):
+        c = _st_class_of(a[0])
+        return c[0] if len(c) == 1 else c
+    define('class_of', 1, 1, _class_of)
+    def _set_class(a, l):
+        if not isinstance(a[0], dict): _st_fail('set_class() needs a tome')
+        c = [_st_text(x) for x in a[1]] if isinstance(a[1], list) else s_(a[1], 'the class')
+        out = dict(a[0]); out['class'] = c
+        return out
+    define('set_class', 2, 2, _set_class)
+    define('inherits', 2, 2, lambda a, l: s_(a[1], 'the class') in _st_class_of(a[0]))
+    def _def_method(a, l):
+        g, c = s_(a[0], 'the generic'), s_(a[1], 'the class')
+        if not _st_is_fn(a[2]): _st_fail('def_method() needs a function')
+        methods.setdefault(g, {})[c] = a[2]
+        return None
+    define('def_method', 3, 3, _def_method)
+    def builtin_summary(x):
+        c = _st_class_of(x)[0]
+        if c == 'lm': return _st_lm_summary(x)
+        if c == 'data.frame': return _st_df_summary(x)
+        if c == 'factor': return _st_factor_summary(x)
+        if c == 'htest': return _st_htest_text(x)
+        if c in ('numeric', 'logical'): return _st_numeric_summary(_st_as_vec(x))
+        if c == 'character': return _st_df_summary(_st_make_df(['value'], {'value': _st_as_vec(x)}))
+        _st_fail(f'no summary() method for class "{c}" (add one with def_method("summary", "{c}", fn))')
+    def dispatch(generic, args, fallback):
+        table = methods.get(generic, {})
+        for c in _st_class_of(args[0]) + ['default']:
+            if c in table:
+                return call_fn(table[c], args)
+        if fallback:
+            return fallback(args[0], args[1:])
+        _st_fail(f'no method for {generic}() on class "{"/".join(_st_class_of(args[0]))}"')
+    define('use_method', 2, -1, lambda a, l: dispatch(s_(a[0], 'the generic'), a[1:], None))
+    define('summary', 1, -1, lambda a, l: dispatch('summary', a, lambda x, rest: builtin_summary(x)))
+    def describe_default(x, rest):
+        c = _st_class_of(x)[0]
+        if c == 'data.frame': return df_to_text(x, 20)
+        if c == 'factor': return 'factor: ' + ' '.join(_st_cell(v) for v in _st_factor_values(x)) + '\nlevels: ' + ' '.join(_st_cell(v) for v in x['levels'])
+        if c == 'lm': return f'lm({x["formula"]})\n' + ','.join(x['coef_names']) + '\n' + ' '.join(fmt_num(v, 4) for v in x['coefficients'])
+        if c == 'htest': return _st_htest_text(x)
+        if isinstance(x, list): return ' '.join(_st_cell(v) for v in x)
+        return _st_cell(x)
+    define('describe', 1, -1, lambda a, l: dispatch('describe', a, describe_default))
+
+    # S4-style formal classes
+    def _set_class_def(a, l):
+        name = s_(a[0], 'the class name')
+        if not isinstance(a[1], dict):
+            _st_fail('set_class_def() needs a tome of slots, e.g. :: "name": "character", "age": "numeric" ;;')
+        for k, t in a[1].items():
+            t = _st_text(t)
+            if t not in _ST_BASE_TYPES and t not in class_defs:
+                _st_fail(f'slot "{k}" has unknown type "{t}"')
+        if len(a) > 2 and not _st_is_fn(a[2]):
+            _st_fail('the validity check must be a function')
+        class_defs[name] = {'slots': a[1], 'validity': a[2] if len(a) > 2 else None}
+        return name
+    define('set_class_def', 2, 3, _set_class_def)
+    def _new_object(a, l):
+        name = s_(a[0], 'the class name')
+        d = class_defs.get(name)
+        if d is None: _st_fail(f'no class "{name}" (define it with set_class_def)')
+        if not isinstance(a[1], dict): _st_fail('new_object() needs a tome of slot values')
+        slots = d['slots']
+        obj = {'class': name}
+        for k in a[1].keys():
+            if k not in slots: _st_fail(f'class "{name}" has no slot "{k}"')
+        for k in slots.keys():
+            t = _st_text(slots[k])
+            v = a[1].get(k)
+            if not _st_type_matches(t, v):
+                _st_fail(f'slot "{k}" must be {t}, got {"/".join(_st_class_of(v))}')
+            obj[k] = v
+        if d['validity'] is not None:
+            r = call_fn(d['validity'], [obj])
+            if r is not True and r is not None:
+                _st_fail(f'invalid {name}: {r if isinstance(r, str) else "validity check failed"}')
+        return obj
+    define('new_object', 2, 2, _new_object)
+    def _validate(a, l):
+        ca = _st_class_attr(a[0])
+        d = class_defs.get(ca[0]) if ca else None
+        if d is None: _st_fail('validate_object() needs an object made with new_object')
+        for k, t in d['slots'].items():
+            if not _st_type_matches(_st_text(t), a[0].get(k)):
+                return f'slot "{k}" must be {_st_text(t)}'
+        if d['validity'] is not None:
+            r = call_fn(d['validity'], [a[0]])
+            if r is not True and r is not None:
+                return r if isinstance(r, str) else 'validity check failed'
+        return True
+    define('validate_object', 1, 1, _validate)
+
+    # R6-style reference classes
+    def _r6_class(a, l):
+        name = s_(a[0], 'the class name')
+        if not isinstance(a[1], dict) or not isinstance(a[2], dict):
+            _st_fail('r6_class(name, fields, methods) needs two tomes')
+        for k, v in a[2].items():
+            if not _st_is_fn(v): _st_fail(f'method "{k}" must be a function')
+        return {'class': 'R6ClassGenerator', 'name': name, 'fields': a[1], 'methods': a[2]}
+    define('r6_class', 3, 3, _r6_class)
+    def _r6_new(a, l):
+        g = a[0]
+        ca = _st_class_attr(g)
+        if not ca or ca[0] != 'R6ClassGenerator': _st_fail('r6_new() needs a generator made with r6_class')
+        obj = {'class': [_st_text(g['name']), 'R6']}
+        def copy(v):
+            if isinstance(v, list): return [copy(x) for x in v]
+            if isinstance(v, dict): return dict(v)
+            return v
+        for k, v in g['fields'].items():
+            obj[k] = copy(v)
+        for k, m in g['methods'].items():
+            obj[k] = SdevBuiltin(k, lambda args, line=0, m=m: interp._call_function(m, [obj] + list(args), line), 0, -1)
+        if 'initialize' in obj:
+            interp._call_function(obj['initialize'], list(a[1:]), 0)
+        return obj
+    define('r6_new', 1, -1, _r6_new)
+
+    # grammar of graphics
+    define('aes', 1, 4, lambda a, l: _st_aes_from(a))
+    def _ggplot(a, l):
+        df = _st_need_df(a[0], 'ggplot')
+        if not isinstance(a[1], dict): _st_fail('ggplot() needs aes(...)')
+        return {'class': 'ggplot', 'data': df, 'aes': dict(a[1]), 'layers': [], 'labels': {}, 'facet': None}
+    define('ggplot', 2, 2, _ggplot)
+    def layer(name, extra):
+        def impl(a, l):
+            s = _st_clone_spec(a[0])
+            lay = extra(a); lay['geom'] = name[5:]
+            s['layers'].append(lay)
+            return s
+        define(name, 1, 3, impl)
+    layer('geom_point', lambda a: {})
+    layer('geom_line', lambda a: {})
+    layer('geom_col', lambda a: {})
+    layer('geom_bar', lambda a: {})
+    layer('geom_histogram', lambda a: {'bins': n_(a[1], 'bins') if len(a) > 1 else 10})
+    layer('geom_smooth', lambda a: {})
+    def _labs(a, l):
+        s = _st_clone_spec(a[0]); lb = s['labels']
+        if not _st_is_na(a[1]): lb['title'] = a[1]
+        if len(a) > 2 and not _st_is_na(a[2]): lb['x'] = a[2]
+        if len(a) > 3 and not _st_is_na(a[3]): lb['y'] = a[3]
+        return s
+    define('labs', 2, 4, _labs)
+    def _facet(a, l):
+        s = _st_clone_spec(a[0]); s['facet'] = s_(a[1], 'the facet column')
+        return s
+    define('facet_wrap', 2, 2, _facet)
+    define('gg_render', 1, 3, lambda a, l: st_gg_render(_st_clone_spec(a[0]), n_(a[1], 'width') if len(a) > 1 else 640, n_(a[2], 'height') if len(a) > 2 else 400))
+    def autoplot_default(x, rest):
+        c = _st_class_of(x)[0]
+        if c == 'lm':
+            df = _st_make_df(['fitted', 'residuals'], {'fitted': list(x['fitted']), 'residuals': list(x['residuals'])})
+            return st_gg_render({'class': 'ggplot', 'data': df, 'aes': {'x': 'fitted', 'y': 'residuals'}, 'layers': [{'geom': 'point'}], 'labels': {'title': 'Residuals vs Fitted'}, 'facet': None}, 640, 400)
+        if c == 'numeric':
+            df = _st_make_df(['x'], {'x': _st_as_vec(x)})
+            return st_gg_render({'class': 'ggplot', 'data': df, 'aes': {'x': 'x'}, 'layers': [{'geom': 'histogram', 'bins': 10}], 'labels': {}, 'facet': None}, 640, 400)
+        if c == 'data.frame':
+            nums = [k for k in x['names'] if all(_st_is_na(v) or _st_is_num(v) for v in x['columns'][k])]
+            if len(nums) < 2: _st_fail('autoplot() needs two numeric columns')
+            return st_gg_render({'class': 'ggplot', 'data': x, 'aes': {'x': nums[0], 'y': nums[1]}, 'layers': [{'geom': 'point'}], 'labels': {}, 'facet': None}, 640, 400)
+        _st_fail(f'no autoplot() for class "{c}"')
+    define('autoplot', 1, -1, lambda a, l: dispatch('autoplot', a, autoplot_default))
+
+    # literate programming & interactive apps
+    define('knit', 1, 1, lambda a, l: st_knit(s_(a[0], 'the document')))
+    define('app_slider', 4, 4, lambda a, l: st_app_slider(s_(a[0], 'the label'), n_(a[1], 'min'), n_(a[2], 'max'), n_(a[3], 'step')))
+    define('app_select', 2, 2, lambda a, l: st_app_select(s_(a[0], 'the label'), l_(a[1], 'the options')))
+    def _app(a, l):
+        if not _st_is_fn(a[2]): _st_fail('interactive_app() needs a render function')
+        return st_interactive_app(s_(a[0], 'the title'), a[1], a[2], call_fn)
+    define('interactive_app', 3, 3, _app)
+
+    # `summary` / `col` are also HTML tags: statistics unless an HTML page is being
+    # built and the argument is not a statistics value (same rule as the browser runtime).
+    def is_stats_value(v):
+        return isinstance(v, list) or _st_is_num(v) or (isinstance(v, dict) and any(k in v for k in ('names', 'coef_names', 'codes', 'statistic')))
+    for nm in ('summary', 'col'):
+        stats_fn = builtins[nm]
+        tag_fn = builtins.get(f'html_{nm}')
+        if tag_fn is None:
+            continue
+        def make(sf, tf):
+            def disp(args, line=0):
+                if not web_state['produced'] or (len(args) >= 1 and is_stats_value(args[0])):
+                    return sf.func(args, line)
+                return tf.func(args, line)
+            return disp
+        builtins[nm] = SdevBuiltin(nm, make(stats_fn, tag_fn), 0, -1)
+
 
 class Interpreter:
     def __init__(self, output_callback: Callable[[str], None] = print):
@@ -5933,6 +8053,8 @@ class Interpreter:
                 return _disp
             builtins[_sh] = SdevBuiltin(_sh, _make_shared(_prev_ui, _web_fn), 0, 5)
 
+        _register_stats(builtins, self, web_state)
+
         orig_core_input = builtins.get('input')
         def _smart_input(args, line=0):
             if web_state['produced'] and not ui_active['root'] and (len(args) == 0 or isinstance(args[0], dict) or (len(args) > 1 and isinstance(args[1], dict))):
@@ -8107,6 +10229,10 @@ class Interpreter:
         if isinstance(value, bool):
             return 'yep' if value else 'nope'
         if isinstance(value, float):
+            if math.isnan(value):
+                return 'NaN'
+            if math.isinf(value):
+                return 'inf' if value > 0 else '-inf'
             if value == int(value):
                 return str(int(value))
             return str(value)
@@ -8212,6 +10338,15 @@ If no file is given, an interactive REPL is started.
 """.format(v=__version__, n=len(SUPPORTED_LANGUAGES)))
 
 if __name__ == '__main__':
+    # Windows consoles default to a legacy code page (cp1251 on Bulgarian systems), which
+    # cannot print characters such as ✓ or emoji and crashed programs with UnicodeEncodeError.
+    # newline='\n' keeps output identical to the TS runtime: Windows text mode would turn every
+    # line break into \r\n.
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(encoding='utf-8', errors='replace', newline='\n')
+        except (AttributeError, ValueError):
+            pass
     args = sys.argv[1:]
     lang = 'auto'
     translate_only = False

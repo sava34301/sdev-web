@@ -1,0 +1,175 @@
+// Statistics & data-science suite — classic sdev, for the browser and Python runtimes.
+// Both runtimes must print exactly the same text:
+//   node scripts/run-ts.mjs scripts/test-stats-parity.ts
+
+forge tally be [0, 0]
+conjure check(name, ok) ::
+  ponder ok ::
+    tally[0] be tally[0] + 1
+    speak("ok   " + name)
+  ;; otherwise ::
+    tally[1] be tally[1] + 1
+    speak("FAIL " + name)
+  ;;
+;;
+conjure near(a, b) ::
+  yield fmt_num(a, 6) == fmt_num(b, 6)
+;;
+
+// -- missing values, NaN, Inf
+check("NA is void", is_na(na()))
+check("NaN counts as missing", is_na(nan()))
+check("is_nan only NaN", is_nan(nan()) also is_nan(na()) == nope)
+check("Inf", is_inf(inf()) also is_inf(v_sub(0, inf())))
+check("NA propagates through +", is_na(v_add(1, na())))
+check("vector NA propagation", fmt_num(v_add([1, na(), 3], 1)[1]) == "NA")
+check("1/0 is Inf", fmt_num(v_div(1, 0)) == "Inf")
+check("-1/0 is -Inf", fmt_num(v_div(-1, 0)) == "-Inf")
+check("0/0 is NaN", fmt_num(v_div(0, 0)) == "NaN")
+check("na_omit", na_omit([1, na(), 2, nan()]) == [1, 2])
+check("mean with NA is NA", is_na(mean_of([1, na(), 3])))
+check("mean na_rm", mean_of([1, na(), 3], yep) == 2)
+check("fmt_num rounding", fmt_num(2 / 3, 3) == "0.667" also fmt_num(2.5, 0) == "3" also fmt_num(0.125, 2) == "0.13")
+
+// -- vectorized arithmetic & recycling
+check("v_add recycles", v_add([1, 2, 3, 4], [10, 20]) == [11, 22, 13, 24])
+check("v_mul scalar", v_mul([1, 2, 3], 2) == [2, 4, 6])
+check("v_pow", v_pow([1, 2, 3], 2) == [1, 4, 9])
+check("v_cmp", v_cmp([1, 5, 3], ">", 2) == [nope, yep, yep])
+check("which", which(v_cmp([1, 5, 3], ">", 2)) == [2, 3])
+check("v_math sqrt", v_math("sqrt", [4, 9, 16]) == [2, 3, 4])
+check("v_round", v_round([1.234, 5.678], 1) == [1.2, 5.7])
+check("v_eval", v_eval("a * 2 + b", :: "a": [1, 2, 3], "b": 10 ;;) == [12, 14, 16])
+check("cumsum", cumsum([1, 2, 3, 4]) == [1, 3, 6, 10])
+check("rep", rep([1, 2], 3) == [1, 2, 1, 2, 1, 2])
+check("seq_by", seq_by(0, 1, 0.25) == [0, 0.25, 0.5, 0.75, 1])
+check("order_of", order_of([30, 10, 20]) == [2, 3, 1])
+
+// -- summary statistics
+forge xs be [2, 4, 4, 4, 5, 5, 7, 9]
+check("median", median(xs) == 4.5)
+check("variance", near(variance(xs), 4.571429))
+check("sd", near(sd(xs), 2.13809))
+check("quantile type 7", quantile(xs, 0.25) == 4 also quantile(xs, [0, 1]) == [2, 9])
+check("cor perfect", near(cor([1, 2, 3], [2, 4, 6]), 1))
+
+// -- factor
+forge f be factor(["lo", "hi", "lo", "mid"], ["lo", "mid", "hi"])
+check("factor levels keep order", levels(f) == ["lo", "mid", "hi"])
+check("factor codes", f.codes == [1, 3, 1, 2])
+check("factor values", as_values(f) == ["lo", "hi", "lo", "mid"])
+check("class_of factor", class_of(f) == "factor")
+speak(summary(f))
+
+// -- data frames
+forge df be data_frame(:: "name": ["Ana", "Boris", "Vera", "Ivan", "Mila", "Petar"], "sex": ["F", "M", "F", "M", "F", "M"], "height": [165, 180, 170, 175, 160, na()], "weight": [55, 80, 62, 72, 50, 90] ;;)
+check("nrow / ncol", nrow(df) == 6 also ncol(df) == 4)
+check("col", col(df, "weight") == [55, 80, 62, 72, 50, 90])
+speak(df_text(df))
+forge tall be df_filter(df, "height > 168 and sex == 'M'")
+check("df_filter with column names", col(tall, "name") == ["Boris", "Ivan"])
+check("NA rows are dropped by filter", nrow(df_filter(df, "height > 0")) == 5)
+check("df_filter with a function", nrow(df_filter(df, (r) -> r.weight > 60)) == 4)
+forge withBmi be df_mutate(df, "bmi", "round(weight / (height / 100) ^ 2, 1)")
+check("df_mutate", col(withBmi, "bmi")[0] == 20.2 also is_na(col(withBmi, "bmi")[5]))
+check("df_select", col_names(df_select(df, "name, weight")) == ["name", "weight"])
+check("df_select drop", col_names(df_select(df, "-sex")) == ["name", "height", "weight"])
+check("df_arrange desc", col(df_arrange(df, "-weight"), "name")[0] == "Petar")
+forge bySex be df |> df_group_by("sex") |> df_summarise(:: "n": "n()", "avg_w": "mean(weight)", "avg_h": "mean(height, yep)" ;;)
+speak(df_text(bySex))
+check("group summarise", col(bySex, "avg_w") == [55.666666666666664, 80.66666666666667] either near(col(bySex, "avg_w")[1], 80.666667))
+check("with_df", with_df(df, "max(weight) - min(weight)") == 40)
+check("tabulate", col(tabulate(col(df, "sex")), "n") == [3, 3])
+forge csv be read_csv_text("x,y,g\n1,2.5,a\n2,NA,b\n3,6.5,a\n")
+check("read_csv_text numbers", col(csv, "x") == [1, 2, 3] also is_na(col(csv, "y")[1]))
+speak(summary(df_select(df, "sex, height")))
+
+// -- matrices & arrays
+forge m be mat_new([1, 2, 3, 4], 2, 2)
+check("mat_new fills by column", m == [[1, 3], [2, 4]])
+check("mat_mul", mat_mul(m, mat_new([1, 0, 0, 1], 2, 2)) == m)
+check("mat_inv", near(mat_inv(m)[0][0], -2) also near(mat_inv(m)[1][1], -0.5))
+check("mat_solve", mat_solve([[2, 0], [0, 4]], [2, 8]) == [1, 2])
+forge arr be array_new(seq_by(1, 24, 1), [2, 3, 4])
+check("array_get column-major", array_get(arr, [2, 3, 4]) == 24 also array_get(arr, [1, 2, 1]) == 3)
+check("array_dim", array_dim(arr) == [2, 3, 4])
+
+// -- formulas & linear models
+forge cars be data_frame(:: "speed": [4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25], "dist": [2, 4, 16, 10, 18, 17, 24, 34, 26, 54, 40, 32, 42, 36, 48, 66, 54, 70, 85], "type": ["a", "b", "a", "b", "a", "b", "a", "b", "a", "b", "a", "b", "a", "b", "a", "b", "a", "b", "a"] ;;)
+forge fit be lm("dist ~ speed", cars)
+speak(summary(fit))
+check("lm coef names", fit.coef_names == ["(Intercept)", "speed"])
+check("predict", fmt_num(predict(fit, data_frame(:: "speed": [10, 20] ;;))[1], 3) == fmt_num(coef(fit)["(Intercept)"] + 20 * coef(fit)["speed"], 3))
+forge terms be formula_terms("y ~ a * b + c - 1")
+check("formula a*b expands", terms.terms == ["a", "b", "c", "a:b"] also terms.intercept == nope)
+forge fit2 be lm("dist ~ speed + type + speed:type", cars)
+check("factor dummies & interaction", fit2.coef_names == ["(Intercept)", "speed", "typeb", "speed:typeb"])
+speak(summary(fit2))
+forge fit3 be lm("log(dist) ~ I(speed ^ 2)", cars)
+check("transformed terms", fit3.coef_names == ["(Intercept)", "I(speed ^ 2)"])
+check("durbin_watson", near(durbin_watson(fit), durbin_watson(fit)) also durbin_watson(fit) > 0)
+
+// -- hypothesis tests & domain packages
+forge tt be t_test([5.1, 4.9, 5.6, 5.8, 6.0, 5.5], [4.1, 4.5, 4.8, 4.0, 4.6, 4.3])
+speak(summary(tt))
+check("t_test p small", tt.p_value < 0.01)
+forge ct be chisq_test([[20, 30], [30, 20]])
+speak(summary(ct))
+speak(df_text(km_fit([6, 6, 6, 7, 10, 13, 16, 22, 23], [1, 1, 1, 1, 0, 1, 1, 0, 1])))
+check("haversine Sofia-Plovdiv", fmt_num(haversine_km(42.6977, 23.3219, 42.1354, 24.7453), 1) == "132.5")
+check("gc_content", gc_content("ATGCGC") == 4 / 6)
+check("reverse_complement", reverse_complement("ATGCN") == "NGCAT")
+check("lag", lag([1, 2, 3]) == [void, 1, 2])
+check("library", library("survival") == ["km_fit"])
+check("installed_packages", measure(installed_packages()) == 8)
+
+// -- object systems
+forge acct be set_class(:: "owner": "Ana", "balance": 120 ;;, "account")
+def_method("summary", "account", (a) -> "Account of " + a.owner + ": " + fmt_num(a.balance))
+check("S3 dispatch to user method", summary(acct) == "Account of Ana: 120")
+check("inherits", inherits(set_class(:: "x": 1 ;;, ["child", "parent"]), "parent"))
+def_method("area", "square", (s) -> s.side * s.side)
+check("use_method", use_method("area", set_class(:: "side": 3 ;;, "square")) == 9)
+set_class_def("person", :: "name": "character", "age": "numeric" ;;, (p) -> p.age >= 0)
+forge p be new_object("person", :: "name": "Mila", "age": 15 ;;)
+check("S4 new_object", p.name == "Mila" also class_of(p) == "person")
+forge bad be "none"
+attempt :: new_object("person", :: "name": "X", "age": "old" ;;) ;; rescue err :: bad be "type" ;;
+check("S4 slot type check", bad == "type")
+attempt :: new_object("person", :: "name": "X", "age": -3 ;;) ;; rescue err :: bad be "validity" ;;
+check("S4 validity", bad == "validity")
+forge Counter be r6_class("Counter", :: "count": 0 ;;, :: "add": (me, k) -> ::
+  me.count be me.count + k
+  yield me.count
+;; ;;)
+forge c1 be r6_new(Counter)
+c1.add(2)
+c1.add(3)
+forge c2 be r6_new(Counter)
+check("R6 mutable state", c1.count == 5 also c2.count == 0)
+check("R6 class", inherits(c1, "R6") also inherits(c1, "Counter"))
+
+// -- grammar of graphics
+forge plot be ggplot(cars, aes("speed", "dist", "type")) |> geom_point() |> geom_smooth() |> labs("Stopping distance", "Speed (mph)", "Distance (ft)")
+forge svg be gg_render(plot, 480, 300)
+check("svg document", starts(svg, "<svg") also contains(svg, "</svg>"))
+check("svg has points", contains(svg, "<circle"))
+check("svg has legend", contains(svg, ">type</text>"))
+speak(measure(svg))
+forge hist be gg_render(ggplot(cars, aes("dist")) |> geom_histogram(5) |> facet_wrap("type"))
+check("facets", contains(hist, "type = a") also contains(hist, "type = b"))
+speak(measure(hist))
+check("autoplot lm", contains(autoplot(fit), "Residuals vs Fitted"))
+check("bar chart", contains(gg_render(ggplot(df, aes("sex")) |> geom_bar()), "<rect"))
+
+// -- literate programming & apps
+forge doc be knit("# Report\n\nCars: `sdev nrow(cars)`\n\n```sdev\nforge k be 6\nspeak(k * 7)\n```\n\n- the answer is `sdev k * 7`\n")
+check("knit heading", contains(doc, "<h1>Report</h1>"))
+check("knit chunk output", contains(doc, "<pre class=\"output\">42</pre>"))
+check("knit inline value", contains(doc, "<code class=\"value\">42</code>"))
+forge app be interactive_app("Square", app_slider("n", 1, 5, 1), (n) -> "n squared = " + fmt_num(n * n))
+check("app has slider", contains(app, "type=\"range\""))
+check("app precomputes views", contains(app, "n squared = 25"))
+speak(measure(app))
+
+speak("stats: " + str(tally[0]) + " passed, " + str(tally[1]) + " failed")

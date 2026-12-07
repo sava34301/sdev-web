@@ -55,6 +55,9 @@ Build, release, documentation-generation, and verification test scripts for the 
 | `test-native.mjs` | Regression suite for the native x86-64 backend. |
 | `test-new-features-tdd.ts` | TypeScript module (`test-new-features-tdd.ts`). |
 | `test-oce-classic.sdev` | OCE regression suite — classic sdev, for the browser and Python runtimes. |
+| `test-regex-guard.ts` | ReDoS guard: rejects catastrophic-backtracking patterns, allows safe ones used by the stdlib. |
+| `test-stats-parity.ts` | Statistics parity gate: the R-style data-science library prints identical text in the browser and Python runtimes. |
+| `test-stats.sdev` | 85 classic-sdev checks for NA, vectors, factors, data frames, formulas, S3/S4/R6, ggplot-style SVG, knit and apps. |
 | `test-oce-parity.ts` | OCE parity gate: the causal engine must give the same answers everywhere. |
 | `test-oce.sdev` | OCE regression suite — authored in SDEV. |
 | `test-parity.ts` | Parity gate — runs the sdev-written parity agent. |

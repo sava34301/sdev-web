@@ -14,6 +14,7 @@ Reference guides for the self-hosted v2 standard library, Website Building Toolk
 | `ffi-and-native-accel.md` | sdev FFI & Native Acceleration (Milestone 9) |
 | `ml-and-llm-stdlib.md` | SDEV Machine Learning & LLM Stdlib |
 | `README.md` | Folder documentation and complete inventory of files and subfolders in this directory. |
+| `statistics-and-data-science.md` | R-style statistics & data science for classic and `!#ai` programs (NA, vectors, data frames, formulas, S3/S4/R6, ggplot-style SVG, knit). |
 | `v2-stdlib-and-web-toolkit.md` | Self-Hosted v2 Standard Library & Website Building Toolkit |
 | `webgpu-acceleration.md` | sdev WebGPU Acceleration (M10) |
 
