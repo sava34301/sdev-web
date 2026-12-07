@@ -22,6 +22,7 @@ Core SDEV v1 built-in function modules (21 files) covering I/O, types, math, lis
 | `math.ts` | Math operations with unique names. |
 | `misc.ts` | Missing documented builtins. |
 | `oce.ts` | sdev v1 / sdev:ai built-ins: bit logic, byte memory, ring buffers and the. |
+| `stats.ts` | R-style statistics & data science: NA/NaN/Inf, vectorized arithmetic, factors, data frames, column expressions, formula models (`lm`), tests, S3/S4/R6 objects, ggplot-style SVG, `knit` and slider apps. Ported line for line to `public/sdev-interpreter.py`. |
 | `README.md` | Folder documentation and complete inventory of files and subfolders in this directory. |
 | `regex-guard.ts` | Guards against regex patterns that can freeze the browser tab (catastrophic backtracking). |
 | `regex.ts` | TypeScript module (`regex.ts`). |

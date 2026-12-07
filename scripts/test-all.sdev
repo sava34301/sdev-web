@@ -266,6 +266,14 @@ else
   set total_failed to total_failed + 1
 end
 
+# 30. Statistics & Data Science TS & Python Parity Suite
+set ok to run_suite("Statistics & Data Science TS & Python Parity", "node scripts/run-ts.mjs scripts/test-stats-parity.ts")
+if ok is 1
+  set total_passed to total_passed + 1
+else
+  set total_failed to total_failed + 1
+end
+
 # 31. Regex Guard (ReDoS) Suite
 set ok to run_suite("Regex Guard (ReDoS) Suite", "node scripts/run-ts.mjs scripts/test-regex-guard.ts")
 if ok is 1

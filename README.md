@@ -50,6 +50,7 @@ node bin/sdevhost.mjs path/to/program.sdev
 | `npm run test:registry` | Verify canonical API registry & static linter (`SDEV001`–`SDEV015`) |
 | `npm run test:understander-docs` | Verify documented `sdev` code blocks preserve `asWritten()` invariants |
 | `npm run test:parity` | Run `lang/parity/agent.sdev` and update the Track Parity Matrix |
+| `npm run test:stats` | Verify the R-style statistics library prints identical output in the browser & Python runtimes |
 | `npm run test:oce-parity` | Verify byte-identical OCE/bits/mem/ring output across JS, Python & Seed VM |
 | `npm run test:wasm-runtime` | Run the WASM Seed VM instruction suite |
 | `npm run test:driver` | Verify `bin/sdev-driver` artifact integrity |
@@ -87,6 +88,7 @@ All project documentation is organized under [`docs/`](./docs/README.md) (and br
 - [WebGPU Acceleration](./docs/03-standard-library/webgpu-acceleration.md)
 - [CUDA Fast Path](./docs/03-standard-library/cuda-fast-path.md)
 - [Autonomous Evolution](./docs/03-standard-library/autonomous-evolution.md)
+- [Statistics & Data Science (R-style)](./docs/03-standard-library/statistics-and-data-science.md)
 
 ### 04 — AI & Causal Engine
 - [Understanding Agent & Local AI Brain](./docs/04-ai-and-causal-engine/understanding-agent-and-local-brain.md)

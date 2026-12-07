@@ -1,0 +1,47 @@
+// Student heights — a small data-science walk-through in classic sdev.
+// Data frames, missing values, dplyr-style verbs, a formula model,
+// an S3 method and a ggplot-style chart. Runs the same in the browser and Python.
+
+forge csv be "name,class,sex,age,height,weight\n"
+csv be csv + "Ana,8A,F,14,158,47\nBoris,8A,M,14,166,55\nVera,8B,F,15,163,52\n"
+csv be csv + "Ivan,9A,M,15,174,63\nMila,9A,F,15,165,NA\nPetar,9B,M,16,181,70\n"
+csv be csv + "Rada,10A,F,16,168,58\nGeorgi,10A,M,16,178,68\n"
+csv be csv + "Elena,10B,F,17,167,57\nNikola,10B,M,17,183,74\n"
+
+forge students be read_csv_text(csv)
+speak(df_text(students))
+speak("")
+
+// missing values stay missing until you say otherwise
+speak("mean weight: " + fmt_num(mean_of(col(students, "weight"))))
+speak("mean weight (na_rm): " + fmt_num(mean_of(col(students, "weight"), yep), 1))
+speak("")
+
+// dplyr-style verbs — column names are written directly inside the text
+forge withBmi be df_mutate(students, "bmi", "round(weight / (height / 100) ^ 2, 1)")
+forge older be df_filter(withBmi, "age >= 16 and not is_na(bmi)")
+speak(df_text(df_arrange(df_select(older, "name, age, bmi"), "-bmi")))
+speak("")
+forge bySex be df_group_by(withBmi, "sex")
+forge specs be :: "n": "n()", "height": "mean(height)", "bmi": "mean(bmi, yep)" ;;
+speak(df_text(df_summarise(bySex, specs)))
+speak("")
+
+// a formula model: height explained by age and sex
+forge fit be lm("height ~ age + sex", students)
+speak(summary(fit))
+speak("")
+forge girl be data_frame(:: "age": [15], "sex": ["F"] ;;)
+speak("predicted height of a 15-year-old girl: " + fmt_num(predict(fit, girl)[0], 1) + " cm")
+speak("")
+
+// your own class with its own summary() method (S3 style)
+forge report be set_class(:: "title": "Class 10A", "n": 2 ;;, "class_report")
+def_method("summary", "class_report", (r) -> r.title + " has " + str(r.n) + " students")
+speak(summary(report))
+speak("")
+
+// grammar of graphics — the SVG can go into a web page with raw_html() or into knit()
+forge chart be ggplot(students, aes("age", "height", "sex")) |> geom_point() |> geom_smooth() |> labs("Height by age", "Age (years)", "Height (cm)")
+forge svg be gg_render(chart, 520, 320)
+speak("chart: " + str(measure(svg)) + " characters of SVG")

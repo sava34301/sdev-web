@@ -5,6 +5,7 @@ import type { WebState } from '../stdlib/web';
 import { stripBoardBlocks } from '../hardware/strip';
 import { understand, understandAsync, stripAgentDirectives, reconsider, asWritten, parses, wordsNeedReading } from '../agent';
 import type { UnderstandOptions, UnderstandResult } from '../agent';
+import { setStatsSourceRunner } from '../builtins/stats';
 
 export interface ExecutionResult {
   success: boolean;
@@ -184,3 +185,11 @@ export function execute(source: string, options: ExecuteOptions = {}): Execution
   const writtenAttempt = attempt(plain);
   return writtenAttempt.success ? writtenAttempt : first;
 }
+
+// knit() runs code chunks of a literate document as classic sdev, exactly as written.
+setStatsSourceRunner((source) => {
+  const r = execute(source, { agent: false });
+  const lines = r.output.join('\n').split('\n');
+  if (lines.length && lines[lines.length - 1] === '') lines.pop();
+  return { ok: r.success, lines, error: r.error ?? '' };
+});

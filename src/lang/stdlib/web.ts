@@ -2231,6 +2231,8 @@ export function bindWebBuiltinsToEnv(
   const prevTime = existing('time');
   const prevMap = existing('map');
   const prevCanvas = existing('canvas');
+  const prevSummary = existing('summary');
+  const prevCol = existing('col');
 
   const uiShared = ['button', 'select', 'textarea', 'label', 'progress', 'table', 'menu', 'image', 'dialog'];
   const prevUi = new Map<string, SdevFunction | null>();
@@ -2239,7 +2241,7 @@ export function bindWebBuiltinsToEnv(
   }
 
   webBuiltins.forEach((fn, name) => {
-    if (name === 'title' || name === 'close' || name === 'canvas') return;
+    if (name === 'title' || name === 'close' || name === 'canvas' || name === 'summary' || name === 'col') return;
     env.define(name, fn);
   });
 
@@ -2310,6 +2312,23 @@ export function bindWebBuiltinsToEnv(
       return htmlMap.call(args, line);
     },
   });
+
+  // `summary` / `col`: statistics (data frames, models, factors) — see builtins/stats.ts —
+  // unless an HTML page is being built and the argument is not a statistics value.
+  const isStatsValue = (v: unknown): boolean =>
+    Array.isArray(v) || typeof v === 'number' ||
+    (isPlainObject(v) && ['names', 'coef_names', 'codes', 'statistic'].some((k) => k in (v as object)));
+  for (const [name, prev] of [['summary', prevSummary], ['col', prevCol]] as const) {
+    const tag = webBuiltins.get(name);
+    if (!tag) continue;
+    env.define(name, {
+      type: 'builtin',
+      call: (args: unknown[], line: number) => {
+        if (prev && (!isWebActive() || (args.length >= 1 && isStatsValue(args[0])))) return prev.call(args, line);
+        return tag.call(args, line);
+      },
+    });
+  }
 
   // `canvas`: 2 numeric args outside `page()` -> 2D graphics canvas; inside `page()` with attrs/0 args -> `<canvas>`
   const htmlCanvas = webBuiltins.get('html_canvas')!;

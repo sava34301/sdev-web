@@ -60,6 +60,7 @@
     "test:features-ts": "node scripts/run-ts.mjs scripts/test-multi-language-features.ts",
     "test:strip": "node scripts/run-ts.mjs scripts/test-strip.ts",
     "test:regex-guard": "node scripts/run-ts.mjs scripts/test-regex-guard.ts",
+    "test:stats": "node scripts/run-ts.mjs scripts/test-stats-parity.ts",
     "test:ui": "node scripts/run-ts.mjs scripts/test-ui.ts",
     "test:web": "node scripts/run-ts.mjs scripts/test-web.ts",
     "test:transpile": "node scripts/run-ts.mjs scripts/test-transpile.ts",
