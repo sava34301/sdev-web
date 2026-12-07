@@ -10,15 +10,18 @@ export const listDialects = defineTool({
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   handler: async ({ search }, ctx) => {
     if (!ctx.isAuthenticated()) return { content: [{ type: "text", text: "Not authenticated" }], isError: true };
+    const me = ctx.getUserId();
+    // Row-level security lets unlisted dialects be read by link; a listing
+    // must only show public ones plus the user's own (like the Explore page).
     let q = supabaseForUser(ctx)
       .from("dialects")
       .select("id,name,slug,description,languages,visibility,latest_version,user_id")
+      .or(me ? `visibility.eq.public,user_id.eq.${me}` : "visibility.eq.public")
       .order("install_count", { ascending: false })
       .limit(100);
     if (search) q = q.ilike("name", `%${search}%`);
     const { data, error } = await q;
     if (error) throw new ToolError(error.message);
-    const me = ctx.getUserId();
     const dialects = (data ?? []).map((d) => ({
       name: d.name as string,
       slug: d.slug as string,

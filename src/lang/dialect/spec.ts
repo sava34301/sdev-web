@@ -204,7 +204,7 @@ export function validateDialect(spec: DialectSpec): ValidationIssue[] {
       }
       const owner = seen.get(w);
       if (owner && owner !== entry.word) {
-        issues.push({ level: 'error', field: `names.${entry.word}`, message: `"${w}" is already used for "${owner}".` });
+        issues.push({ level: 'error', field: `names.${entry.word}`, message: `"${w}" is already used for "${owner}", so it cannot also mean "${entry.word}".` });
       } else {
         seen.set(w, entry.word);
       }

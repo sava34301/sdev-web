@@ -11,6 +11,11 @@ import { Parser } from '@/lang/core/parser';
 import { Interpreter } from '@/lang/runtime/interpreter';
 import type { WebState } from '@/lang/stdlib/web';
 import { stripBoardBlocks } from '@/lang/hardware/strip';
+import { extractBoardBlock } from '@/lang/hardware/transpile';
+import { createGraphicsBuiltins, type TurtleState } from '@/lang/stdlib/graphics';
+
+const IDE_URL = 'https://web.sdev.codes/ide';
+const DEFAULT_TURTLE: TurtleState = { x: 0, y: 0, angle: 0, penDown: true, color: '#000000', width: 1 };
 import { resolveLinks, type LinkableFile } from '@/lang/tools/linker';
 import { applyExtensions } from '@/lang/dialect/extensions';
 import { resolveLibraries } from '@/lang/dialect/registry';
@@ -18,6 +23,7 @@ import { resolveDialectSource } from '@/lang/dialect/resolve';
 import { extractDialectDirective, isDialectSdevFile, parseDialectFromSdev } from '@/lang/dialect/sdev-format';
 import { readSignature, stripSignature, type FileSignature } from '@/lang/dialect/signature';
 import type { DialectSpec } from '@/lang/dialect/spec';
+import { definedNames } from '@/lang/agent/sense';
 import { senseFile, understand, understandAsync, wordsNeedReading, type AgentMode, type BrainMode, type UnderstandResult } from '@/lang/agent';
 import { activeDialect, findDialect, runtimePreference } from './store';
 
@@ -29,6 +35,8 @@ export interface PrepareOptions {
   agent?: AgentMode;
   brain?: BrainMode;
   explain?: boolean;
+  /** the file being prepared; its `link`/`use` files are read relative to it (else the CWD) */
+  file?: string | null;
 }
 
 export interface Prepared {
@@ -37,10 +45,17 @@ export interface Prepared {
   dialect: DialectSpec | null;
   runtime: 'v1' | 'v2';
   agent: UnderstandResult | null;
+  /** the file holds `board` firmware blocks (set aside before running) */
+  hasBoard?: boolean;
 }
 
 export function explainAgent(result: UnderstandResult | null): void {
-  if (!result || !result.notes.length) return;
+  if (!result) return;
+  if (!result.notes.length) {
+    // Rewritten from a remembered reading of this exact file: no per-line notes.
+    if (result.changed) process.stdout.write(`agent (${result.mode}) rewrote this file from what it remembered of an earlier run (\`sdev agent forget\` makes it read the file afresh)\n`);
+    return;
+  }
   process.stdout.write(`agent (${result.mode}${result.brainUsed !== 'none' ? `, ${result.brainUsed} AI` : ''}) understood:\n`);
   for (const n of result.notes) process.stdout.write(`  ${n.line}: ${n.from}  ->  ${n.to}\n`);
 }
@@ -136,7 +151,8 @@ function prepareStage(rawSource: string, opts: PrepareOptions) {
     runtimePreference();
 
   const needsUnderstand = !shouldSkipUnderstander(code, dialect, runtime, opts.agent);
-  return { signature, dialect, runtime, code, needsUnderstand };
+  const hasBoard = extractBoardBlock(stripSignature(rawSource)) !== null;
+  return { signature, dialect, runtime, code, needsUnderstand, hasBoard };
 }
 
 function finishPrepare(
@@ -146,13 +162,28 @@ function finishPrepare(
 ): Prepared {
   let code = agent ? agent.source : stage.code;
   if (!opts.noExt) code = applyExtensions(code);
-  return { code, signature: stage.signature, dialect: stage.dialect, runtime: stage.runtime, agent };
+  return { code, signature: stage.signature, dialect: stage.dialect, runtime: stage.runtime, agent, hasBoard: stage.hasBoard };
+}
+
+/**
+ * Names defined in the files this program pulls in with `link` / `use`, so
+ * the understander treats calls into those libraries as defined instead of
+ * "repairing" them (the IDE passes the same list from its open project).
+ */
+export function referencedNames(entryPath: string | null, source: string): string[] {
+  const names = new Set<string>();
+  const files = [
+    ...localLinkFiles(entryPath, source).map((f) => f.content),
+    ...Object.values(localModules(entryPath, source)),
+  ];
+  for (const content of files) for (const n of definedNames(content)) names.add(n);
+  return [...names];
 }
 
 export function prepare(rawSource: string, opts: PrepareOptions = {}): Prepared {
   const stage = prepareStage(rawSource, opts);
   const agent = stage.needsUnderstand
-    ? understand(stage.code, { mode: opts.agent, brain: opts.brain, dialect: stage.dialect })
+    ? understand(stage.code, { mode: opts.agent, brain: opts.brain, dialect: stage.dialect, projectNames: referencedNames(opts.file ?? null, stage.code) })
     : null;
   return finishPrepare(stage, opts, agent);
 }
@@ -161,7 +192,7 @@ export function prepare(rawSource: string, opts: PrepareOptions = {}): Prepared 
 export async function prepareAsync(rawSource: string, opts: PrepareOptions = {}): Promise<Prepared> {
   const stage = prepareStage(rawSource, opts);
   const agent = stage.needsUnderstand
-    ? await understandAsync(stage.code, { mode: opts.agent, brain: opts.brain, dialect: stage.dialect })
+    ? await understandAsync(stage.code, { mode: opts.agent, brain: opts.brain, dialect: stage.dialect, projectNames: referencedNames(opts.file ?? null, stage.code) })
     : null;
   return finishPrepare(stage, opts, agent);
 }
@@ -195,7 +226,7 @@ function collectReferencedPaths(
 }
 
 /** Local `use "path"` modules, read relative to the file then the CWD. */
-export function localModules(entryPath: string, source: string): Record<string, string> {
+export function localModules(entryPath: string | null, source: string): Record<string, string> {
   const modules: Record<string, string> = {};
   for (const { spec, content } of collectReferencedPaths(entryPath, source, /\buse\s+"([^"@][^"]*)"/g)) {
     modules[spec] = content;
@@ -249,7 +280,14 @@ export async function runPrepared(
   }
 
   try {
-    const linked = resolveLinks(prepared.code, localLinkFiles(entryPath, prepared.code), {
+    const linkFiles = localLinkFiles(entryPath, prepared.code);
+    const found = new Set(linkFiles.map((f) => f.name));
+    for (const m of prepared.code.matchAll(/^[ \t]*link\b[^\n"']*["']([^"'\n]+)["']/gm)) {
+      if (!found.has(m[1])) {
+        process.stderr.write(`warning: link "${m[1]}" — file not found (looked next to ${entryPath ?? 'the program'} and in ${process.cwd()})\n`);
+      }
+    }
+    const linked = resolveLinks(prepared.code, linkFiles, {
       entryName: entryPath ?? '<entry>',
     });
     const lexer = new Lexer(stripBoardBlocks(linked), {
@@ -257,8 +295,25 @@ export async function runPrepared(
       dialect: prepared.dialect,
     });
     const ast = new Parser(lexer.tokenize()).parse();
-    const interpreter = new Interpreter(say);
+    let printed = 0;
+    const interpreter = new Interpreter((line) => { printed++; say(line); });
+    // The terminal has no canvas: accept drawing calls so canvas programs
+    // still run, then say where the picture can be seen.
+    let drawn = 0;
+    let turtle: TurtleState = { ...DEFAULT_TURTLE };
+    createGraphicsBuiltins(
+      () => { drawn++; },
+      () => turtle,
+      (state) => { turtle = { ...turtle, ...state }; },
+    ).forEach((fn, name) => interpreter.getGlobalEnv().define(name, fn));
     interpreter.interpret(ast);
+    const note = (msg: string) => process.stderr.write(process.stderr.isTTY ? `\x1b[2m${msg}\x1b[0m\n` : `${msg}\n`);
+    if (drawn > 0) {
+      note(`(drew ${drawn} canvas command${drawn === 1 ? '' : 's'} — the terminal cannot show a canvas; open this file in the web IDE at ${IDE_URL} to see it)`);
+    }
+    if (printed === 0 && drawn === 0 && prepared.hasBoard) {
+      note(`(this file is board firmware — simulate it or flash it to a board from the Hardware panel of the web IDE at ${IDE_URL})`);
+    }
     return {
       success: true,
       webState: interpreter.getWebState(),

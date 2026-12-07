@@ -1,0 +1,61 @@
+# =============================================================================
+# SDEV Self-Hosted Complete Feature Suite (part 2 of 2) — authored in SDEV
+#
+#   node bin/sdevhost.mjs scripts/test-selfhosted-features-2.sdev
+#
+# Dialect engine, API registry, native PE/COFF, WASI component, notebook,
+# benchmark, CRDT collab, linter, translator and hardware helpers on the
+# self-hosted compiler. Part 1 is scripts/test-selfhosted-features.sdev.
+# =============================================================================
+
+use "lang/stdlib/testkit.sdev"
+use "lang/dialect/dialect.sdev"
+use "lang/registry/registry.sdev"
+use "lang/native/pe_x64.sdev"
+use "lang/runtime/wasi.sdev"
+use "lang/runtime/notebook.sdev"
+use "lang/linter/linter.sdev"
+use "lang/translator/translator.sdev"
+use "lang/paradigms/hardware.sdev"
+
+
+# 7. Custom Dialect Engine (in SDEV)
+set bg_d to dialect_preset("bg")
+set bg_canon to dialect_canonicalize("нека x бъде 42\nкажи(x)", bg_d)
+set bg_addr to dialect_encode_address(bg_d)
+set _ to check("Dialect: Bulgarian preset canonicalizes to set/to/say", contains(bg_canon, "set x to 42") and contains(bg_canon, "say(x)"))
+set _ to check("Dialect: sdev:// address round-trips slug", str_same(dialect_decode_slug(bg_addr), "bg"))
+
+# 8. Canonical API Registry & Diagnostic Catalogue (in SDEV)
+set _ to check("Registry: 15 canonical modules registered", length(registry_modules()) is 15)
+set _ to check("Registry: resolves page() to web and mat_mul() to matrix", str_same(registry_find_module("page"), "web") and str_same(registry_find_module("mat_mul"), "matrix"))
+set _ to check("Registry: explains SDEV001..SDEV015", contains(registry_explain_diagnostic("SDEV001"), "Unbalanced") and contains(registry_explain_diagnostic("SDEV015"), "Planned"))
+
+# 9. Native PE/COFF (.exe), WASI Component, Notebook & Collab (in SDEV)
+set exe_buf to pe_build_minimal_exe(0)
+set _ to check("Native PE: valid MZ + PE\\0\\0 x86-64 header", pe_verify_header(exe_buf) is 1)
+set wasm_hdr to wasi_emit_component_header()
+set _ to check("WASI Component: valid \\0asm header", wasm_hdr[0] is 0 and wasm_hdr[1] is 97 and wasm_hdr[4] is 13)
+set nb to nb_create()
+set _ to nb_add_cell(nb, "markdown", "# SDEV Notebook")
+set _ to nb_add_cell(nb, "code", "say 42")
+set _ to check("Notebook: exports markdown & sdev code fence", nb_cell_count(nb) is 2 and contains(nb_to_markdown(nb), "```sdev"))
+set cdoc to collab_doc_create("Hello World")
+set _ to collab_apply_insert(cdoc, 5, " SDEV")
+set _ to check("Collab: OT insert produces 'Hello SDEV World'", str_same(cdoc[0], "Hello SDEV World"))
+
+# 10. Newly Ported Self-Hosted Engine Checks (SDEV Parity Verification)
+set paddr to dialect_parse_address("@sava/sdev-bg@1.0.0")
+set _ to check("Dialect: parse address & FNV-1a hex", str_same(paddr[0], "sava") and str_same(paddr[1], "sdev-bg") and length(dialect_fnv1a_hex("say \"hi\"\n")) is 8 and dialect_is_share_code("deadbeef") is 1)
+set _ to check("Registry: Damerau-Levenshtein transposition", registry_damerau_levenshtein("ab", "ba") is 1)
+set _ to check("Linter: stripLineComment preserves strings", str_same(sdev_strip_line_comment("say \"#keep\" # drop"), "say \"#keep\" "))
+set _ to check("Translator: script detection, segmentation & levenshtein", translator_has_non_ascii("кажи") is 1 and length(translator_segment_source("say \"#s\"")) is 2 and translator_levenshtein("kitten", "sitting") is 3)
+set wit_s to wasi_generate_wit("mathOps", [["hipotSq", [["a", "f64"], ["b", "f64"]], "f64"]])
+set _ to check("WASI: kebab-case, ULEB128 & WIT", str_same(wasi_to_kebab("hipotSq"), "hipot-sq") and length(wasi_encode_uleb128(300)) is 2 and contains(wit_s, "hipot-sq: func(a: f64, b: f64) -> f64;"))
+set nb_parsed to nb_parse_cells("# Demo\n\n```sdev\nsay 1\n```")
+set bstats to bench_compute([2.0, 4.0, 6.0])
+set crdt_res to crdt_should_accept(1, "peer-a", "a", 2, "peer-b", "b", 0)
+set _ to check("Notebook/Bench/CRDT: parse, stats & merge", str_same(nb_parsed[0], "Demo") and length(nb_parsed[1]) is 2 and bstats[1] <= bstats[3] and crdt_res[0] is 1)
+set _ to check("Hardware: strip spans preserves newlines", str_same(hw_strip_spans("a\nb\nc\nd", [[2, 5]]), "a\n\n\nd"))
+
+set _ to tk_report("self-hosted features (part 2)")

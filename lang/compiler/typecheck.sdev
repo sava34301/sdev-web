@@ -1479,14 +1479,22 @@ to _tc_pass1_collect with st
         set _ to _tc_adv(st)
         set sname to _tc_tt_at(st, 0)
         set _ to _tc_adv(st)
+        # body opens with `::` (closed by `;;` / `end`) or `{` (closed by `}`)
+        set sh_brace to 0
+        set _ to _tc_skip_nl(st)
         if _tc_is_op(st, 0, "::") is 1
           set _ to _tc_adv(st)
+        else
+          if _tc_is_op(st, 0, "{") is 1
+            set sh_brace to 1
+            set _ to _tc_adv(st)
+          end
         end
         set fields to mklist(0)
         set sh_done to 0
         while sh_done is 0 and _tc_tk_at(st, 0) is not 0
           set _ to _tc_skip_nl(st)
-          if _tc_is_id(st, 0, "end") is 1 or _tc_is_op(st, 0, ";;") is 1
+          if _tc_is_id(st, 0, "end") is 1 or _tc_is_op(st, 0, ";;") is 1 or (sh_brace is 1 and _tc_is_op(st, 0, "}") is 1)
             set sh_end to _tc_te_at(st, 0)
             set _ to _tc_adv(st)
             set _ to _tc_add_span(st, sh_start, sh_end, _tc_only_newlines(src, sh_start, sh_end))
@@ -2698,8 +2706,13 @@ to _tc_check_stmt with st
   if k is 4 and str_eq(txt, "shape") is 1 and _tc_tk_at(st, 1) is 4
     set _ to _tc_adv(st)
     set _ to _tc_adv(st)
+    set _ to _tc_skip_nl(st)
+    # `{ ... }` bodies end at their matching `}`; `:: ... ;;` / `... end` as before
+    set ob to _tc_is_op(st, 0, "{")
+    set bd to 0
     while _tc_tk_at(st, 0) is not 0
-      if _tc_is_id(st, 0, "end") is 1 or _tc_is_op(st, 0, ";;") is 1
+      set bd to bd + _tc_is_op(st, 0, "{") - _tc_is_op(st, 0, "}")
+      if bd is 0 and (_tc_is_id(st, 0, "end") is 1 or _tc_is_op(st, 0, ";;") is 1 or ob * _tc_is_op(st, 0, "}") is 1)
         set _ to _tc_adv(st)
         return 0
       end

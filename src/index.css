@@ -341,7 +341,7 @@
 .reader > * + * { margin-top: 1.15em; }
 .reader p { text-wrap: pretty; }
 .reader .doc-h1 { font-size: 1.1rem; letter-spacing: .14em; text-transform: uppercase; font-family: 'Geist Mono', monospace; font-weight: 500; color: hsl(var(--muted-foreground)); margin-top: 0; }
-.reader h2, .reader h3, .reader h4 { color: hsl(var(--foreground)); scroll-margin-top: 6rem; line-height: 1.15; }
+.reader h2, .reader h3, .reader h4 { color: hsl(var(--foreground)); scroll-margin-top: 6rem; line-height: 1.15; overflow-wrap: anywhere; }
 .reader h2 { font-size: 2rem; margin-top: 3.2em; padding-top: 1.4em; border-top: 1px solid hsl(var(--foreground) / 0.15); }
 .reader h2:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
 .reader h2.chapter { counter-increment: chapter; }
@@ -355,7 +355,7 @@
 .reader ul { list-style: disc; } .reader ol { list-style: decimal; }
 .reader li + li { margin-top: .35em; }
 .reader li::marker { color: hsl(var(--primary)); }
-.reader :not(pre) > code { font-family: 'Geist Mono', monospace; font-size: .86em; background: hsl(var(--foreground) / 0.06); border: 1px solid hsl(var(--foreground) / 0.08); border-radius: 5px; padding: .1em .38em; color: hsl(var(--foreground)); }
+.reader :not(pre) > code { overflow-wrap: anywhere; font-family: 'Geist Mono', monospace; font-size: .86em; background: hsl(var(--foreground) / 0.06); border: 1px solid hsl(var(--foreground) / 0.08); border-radius: 5px; padding: .1em .38em; color: hsl(var(--foreground)); }
 .reader blockquote { border-left: 3px solid hsl(var(--lime)); padding: .3em 0 .3em 1.2em; font-family: 'Instrument Serif', Georgia, serif; font-size: 1.3em; line-height: 1.5; color: hsl(var(--foreground)); }
 .reader table { width: 100%; border-collapse: collapse; font-size: 14px; line-height: 1.5; }
 .reader th { text-align: left; font-weight: 600; background: hsl(var(--muted)); }

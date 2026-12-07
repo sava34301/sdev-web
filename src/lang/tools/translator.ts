@@ -584,7 +584,7 @@ function buildPhraseNormalizations(lang: string, target: TranslationTarget = 'v1
     const spaced = p.replace(/_/g, '\\s+');
     // Use Unicode-aware lookarounds — match if not surrounded by word chars.
     // Negative lookarounds prevent partial-word matches inside identifiers.
-    return [new RegExp(`(^|[^\\p{L}\\p{N}_])${spaced}(?=$|[^\\p{L}\\p{N}_])`, 'gu'), `$1${p}`];
+    return [new RegExp(`(^|[^\\p{L}\\p{M}\\p{N}_])${spaced}(?=$|[^\\p{L}\\p{M}\\p{N}_])`, 'gu'), `$1${p}`];
   });
   PHRASE_NORMALIZATIONS[key] = result;
   return result;
@@ -614,7 +614,7 @@ function compileReplacer(lang: string, target: TranslationTarget = 'v1'): (s: st
 
   // (^|non-word)(KEYWORD)(?=$|non-word)
   // \p{L} covers letters in any script; \p{N} numbers. Underscore is also "word".
-  const re = new RegExp(`(^|[^\\p{L}\\p{N}_])(${pattern})(?=$|[^\\p{L}\\p{N}_])`, 'gu');
+  const re = new RegExp(`(^|[^\\p{L}\\p{M}\\p{N}_])(${pattern})(?=$|[^\\p{L}\\p{M}\\p{N}_])`, 'gu');
   const map = new Map(entries);
 
   const fn = (src: string, protect?: ReadonlySet<string>): string => {
@@ -711,7 +711,7 @@ function getDetectTables(): DetectTable[] {
         const weight = NON_ASCII_RE.test(word) ? 2 : 1;
         if (word.includes('_')) {
           const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/_/g, '[\\s_]+');
-          const re = new RegExp(`(^|[^\\p{L}\\p{N}_])${escaped}(?=$|[^\\p{L}\\p{N}_])`, 'u');
+          const re = new RegExp(`(^|[^\\p{L}\\p{M}\\p{N}_])${escaped}(?=$|[^\\p{L}\\p{M}\\p{N}_])`, 'u');
           phrases.push([word, word.split('_')[0], re, weight]);
         } else {
           singles.push([word, weight]);
@@ -726,7 +726,7 @@ function getDetectTables(): DetectTable[] {
 }
 
 const ENGLISH_SIGNAL_RE = /\b(forge|be|conjure|ponder|cycle|speak|yield|set|say|if|else|end|while|return|kind|page|endpage|style|styles|theme|window|canvas|board)\b/g;
-const WORD_TOKEN_RE = /[\p{L}\p{N}_]+/gu;
+const WORD_TOKEN_RE = /[\p{L}\p{M}\p{N}_]+/gu;
 
 /**
  * Auto-detect the source language by counting keyword hits per table.
@@ -868,10 +868,10 @@ export function translateSource(
         // Context fix: `forge name(` is really a method/function declaration in
         // most natural languages where "create" covers both vars and functions
         // (e.g. Bulgarian `създай`). Rewrite to `conjure name(`.
-        t = t.replace(/\bforge(\s+(?:[\p{L}_][\p{L}\p{N}_]*\s*\.\s*)*[\p{L}_][\p{L}\p{N}_]*\s*\()/gu, 'conjure$1');
+        t = t.replace(/\bforge(\s+(?:[\p{L}_][\p{L}\p{M}\p{N}_]*\s*\.\s*)*[\p{L}_][\p{L}\p{M}\p{N}_]*\s*\()/gu, 'conjure$1');
       } else {
         // v2: `set name(` / `set name with` is a function declaration -> `to name`.
-        t = t.replace(/\bset(\s+(?:[\p{L}_][\p{L}\p{N}_]*\s*\.\s*)*[\p{L}_][\p{L}\p{N}_]*\s*(?:\(|with\b))/gu, 'to$1');
+        t = t.replace(/\bset(\s+(?:[\p{L}_][\p{L}\p{M}\p{N}_]*\s*\.\s*)*[\p{L}_][\p{L}\p{M}\p{N}_]*\s*(?:\(|with\b))/gu, 'to$1');
         // Many languages use one word ("е", "es", "ist") for both binding and
         // comparison. Inside a condition it means `is`, not the `set … to` word.
         t = t
@@ -888,6 +888,50 @@ export function translateSource(
     .join('');
 
   return { translated, detectedLanguage: lang };
+}
+
+/**
+ * The reverse of `translateSource`: canonical (English) sdev -> the keywords
+ * of another human language. For every canonical word it picks the first
+ * word of that language that `translateSource` reads back as the same word,
+ * so `translateSource(localizeSource(src, lang).translated, lang)` returns
+ * the original program. Strings, comments and member names (`x.speak`) are
+ * left alone.
+ */
+export function localizeSource(
+  source: string,
+  language: string,
+  options: { target?: TranslationTarget } = {},
+): { translated: string; untranslated: string[]; collisions: string[] } {
+  const target: TranslationTarget =
+    options.target ?? (/^\s*#!sdev v2\b/m.test(source.split('\n', 10).join('\n')) ? 'v2' : 'v1');
+  const table = effectiveTable(language, target);
+  if (!table) throw new Error(`unknown language "${language}"`);
+  const back = compileReplacer(language, target);
+  const pick = new Map<string, string>();
+  for (const [foreign, canonical] of Object.entries(table)) {
+    if (pick.has(canonical) || /\s/.test(foreign)) continue;
+    if (back(foreign) === canonical) pick.set(canonical, foreign);
+  }
+  const missing = new Set<string>();
+  const collisions = new Set<string>();
+  const known = new Set(Object.values(table));
+  const translated = segmentSource(source)
+    .map((seg) => {
+      if (!seg.code) return seg.text;
+      return seg.text.replace(/(\.\s*)?([\p{L}_][\p{L}\p{M}\p{N}_]*)/gu, (whole, dot: string | undefined, word: string) => {
+        if (dot) return whole;
+        const foreign = pick.get(word);
+        if (foreign) return foreign;
+        if (known.has(word)) missing.add(word);
+        // A name of the author's that is also a keyword of the target language
+        // (`i` is "and" in Polish) would be read back as that keyword.
+        else if (Object.prototype.hasOwnProperty.call(table, word)) collisions.add(word);
+        return word;
+      });
+    })
+    .join('');
+  return { translated, untranslated: [...missing], collisions: [...collisions] };
 }
 
 /**
@@ -952,7 +996,7 @@ function compileFuzzyReplacer(lang: string, target: TranslationTarget = 'v1'): (
   }
 
   // Match runs of Unicode letters (any script). Skip pure-ASCII (already English).
-  const wordRe = /[\p{L}][\p{L}\p{N}_]*/gu;
+  const wordRe = /[\p{L}][\p{L}\p{M}\p{N}_]*/gu;
 
   // Words that introduce an identifier as their next token — we must NOT
   // fuzzy-translate the following word, otherwise variable names like

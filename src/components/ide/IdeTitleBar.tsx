@@ -20,6 +20,7 @@ import { buildStandaloneHtmlApp, buildWindowsInstallerBat } from '@/components/d
 import { downloadBlob, downloadText } from '@/lib/download';
 import { toast } from 'sonner';
 import type { IdeFile, RunMode, SidePanel, BottomPanel, IdeSettings } from '@/ide/types';
+import { RUNTIMES } from '@/ide/runtimes';
 import type { TranslationResult } from '@/hooks/useCodeTranslation';
 import { SdevMark } from '@/components/site/SdevMark';
 
@@ -27,6 +28,8 @@ interface IdeTitleBarProps {
   activeFile?: IdeFile;
   currentCloudId: string | null;
   runMode: RunMode;
+  /** set when the active file (header or dialect) overrides the chosen engine */
+  runModeNote?: string;
   onSetRunMode: (mode: RunMode) => void;
   isRunning: boolean;
   isTranslating: boolean;
@@ -75,6 +78,7 @@ export function IdeTitleBar({
   activeFile,
   currentCloudId,
   runMode,
+  runModeNote,
   onSetRunMode,
   isRunning,
   isTranslating,
@@ -359,15 +363,12 @@ export function IdeTitleBar({
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuLabel className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground">Execution Engine</DropdownMenuLabel>
-              <DropdownMenuItem onClick={() => onSetRunMode('interpreter')} className="text-xs gap-2 cursor-pointer">
-                <Zap className="w-3.5 h-3.5 text-primary" /> v1 · Tree-Walk Interpreter {runMode === 'interpreter' && <span className="ml-auto text-primary font-bold">✓</span>}
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => onSetRunMode('vm')} className="text-xs gap-2 cursor-pointer">
-                <Cpu className="w-3.5 h-3.5 text-primary" /> v1 · Bytecode Stack VM {runMode === 'vm' && <span className="ml-auto text-primary font-bold">✓</span>}
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => onSetRunMode('v2')} className="text-xs gap-2 cursor-pointer">
-                <Sparkles className="w-3.5 h-3.5 text-primary" /> v2 · Self-Hosted WASM {runMode === 'v2' && <span className="ml-auto text-primary font-bold">✓</span>}
-              </DropdownMenuItem>
+              {RUNTIMES.map((rt) => (
+                <DropdownMenuItem key={rt.id} onClick={() => onSetRunMode(rt.id)} className="text-xs gap-2 cursor-pointer" title={rt.tip}>
+                  {rt.id === 'vm' ? <Cpu className="w-3.5 h-3.5 text-primary" /> : rt.selfHosted ? <Sparkles className="w-3.5 h-3.5 text-primary" /> : <Zap className="w-3.5 h-3.5 text-primary" />}
+                  {rt.label} {runMode === rt.id && <span className="ml-auto text-primary font-bold">✓</span>}
+                </DropdownMenuItem>
+              ))}
               <DropdownMenuSeparator />
               <DropdownMenuItem onClick={() => onSetBottomPanel('bytecode')} className="text-xs gap-2 cursor-pointer">
                 <Cpu className="w-3.5 h-3.5" /> Inspect Bytecode Disassembly
@@ -478,15 +479,11 @@ export function IdeTitleBar({
         <div
           role="group"
           aria-label="Execution runtime"
+          title={runModeNote}
           className="hidden sm:flex items-center border border-border rounded-md overflow-hidden bg-background/50 h-7 p-0.5 gap-0.5"
         >
-          {(
-            [
-              { id: 'interpreter' as const, label: 'v1', tip: 'v1 Tree-Walk Interpreter (Full Stdlib: Graphics, UI, Web)' },
-              { id: 'vm' as const, label: 'VM', tip: 'v1 Bytecode Compiler + Stack VM' },
-              { id: 'v2' as const, label: 'v2', tip: 'v2 Self-Hosted Compiler on WebAssembly Seed VM' },
-            ]
-          ).map((rt) => (
+          {RUNTIMES.map((rt) => ({ id: rt.id, label: rt.short, tip: rt.tip }))
+          .map((rt) => (
             <Tooltip key={rt.id}>
               <TooltipTrigger asChild>
                 <button
@@ -502,7 +499,7 @@ export function IdeTitleBar({
                   {rt.label}
                 </button>
               </TooltipTrigger>
-              <TooltipContent>{rt.tip}</TooltipContent>
+              <TooltipContent>{runModeNote ? `${rt.tip} — ${runModeNote}` : rt.tip}</TooltipContent>
             </Tooltip>
           ))}
         </div>

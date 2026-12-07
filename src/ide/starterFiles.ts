@@ -357,7 +357,7 @@ for t in samples:
   total = total + t
   print(latencyScore(t))
 
-let avg = total / 4
+let avg = round(total / 4 * 100) / 100
 show "Average execution time: " + str(avg) + " ms"
 `,
   },

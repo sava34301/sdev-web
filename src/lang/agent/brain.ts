@@ -263,7 +263,10 @@ export async function think(req: BrainRequest, mode: BrainMode, localUrl?: strin
       const reply = await callBrowser(req, parseReply);
       if (reply) return { reply, used: 'local' };
     }
-    if (!cfg.customLocal && !localUrl) {
+    // The default address is only tried outside the browser (the CLI's local option):
+    // a web page probing 127.0.0.1 nobody configured costs a timeout or a
+    // local-network permission prompt on every run.
+    if (!cfg.customLocal && !localUrl && typeof window === 'undefined') {
       const reply = await callLocal(req, url, cfg.localModel);
       if (reply) return { reply, used: 'local' };
     }

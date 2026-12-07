@@ -43,6 +43,16 @@ check('function declaration', canon('def greet(name):'), 'to greet with name');
 check('foreach loop', canon('for each item in list:'), 'for each item in list');
 check('braces close', canon('}'), 'end');
 check('give back', canon('give back 7'), 'return 7');
+check('one-line if … then becomes a block', canon('if x > 3 then print "big"'), 'if x > 3\n  say "big"\nend');
+check('if … then keeps "then" inside text', canon('if x > 3 then print "and then"'), 'if x > 3\n  say "and then"\nend');
+check('if … then: still opens a block', canon('if x > 3 then:'), 'if x > 3');
+{
+  const src = 'x is 5\nprint x * 2\nif x > 3 then print "big"\n';
+  const u = understand(src).source;
+  check('syntax-free one-line if', u, 'set x to 5\nsay x * 2\nif x > 3\n  say "big"\nend');
+  const run = execute(u);
+  check('syntax-free one-line if runs', run.output.join('|'), '10|big');
+}
 
 // ---- directives -------------------------------------------------------
 const off = scanDirectives('!#agent:off\nsay "x"');
@@ -130,5 +140,11 @@ check('hardware: the documented script-style example gets setup() and loop()',
 check('parses returns true for valid code', String(parses('set x to 5') && parses('to foo() \n 1 \n end')), 'true');
 check('parses returns false for invalid code', String(!parses('set x to') && !parses('function () {')), 'true');
 check('parseError returns null for valid code and string for invalid', String(parseError('set x to 5') === null && typeof parseError('set x to') === 'string'), 'true');
+check('a call with a list argument stays a call, not a string',
+  understand('forge x be randn([4, 8])\nspeak(x)', { learn: false, fresh: true }).source,
+  'set x to randn([4, 8])\nspeak(x)');
+check('names from linked / project files count as defined (file left as written)',
+  understand('forge x be randn([4, 8])\nspeak(x)', { learn: false, fresh: true, projectNames: ['randn'] }).source,
+  'forge x be randn([4, 8])\nspeak(x)');
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

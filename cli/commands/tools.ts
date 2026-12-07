@@ -194,14 +194,15 @@ const PROJECT_TEMPLATES: Record<string, ProjectTemplate> = {
   console: {
     runtime: 'v2',
     description: 'Standard SDEV console application',
-    code: `# Standard SDEV console application
-speak "Welcome to {name}!"
+    code: `#!sdev v2
+# Standard SDEV console application (sdev v2 "Prism")
+say "Welcome to {name}!"
 
-conjure greet(user) ::
-  yield "Hello, " + user + "!"
-;;
+to greet with user
+  return "Hello, " + user + "!"
+end
 
-speak greet("developer")
+say greet("developer")
 `,
   },
   game: {
@@ -240,17 +241,25 @@ board "uno" {
 `,
   },
   ml: {
-    runtime: 'v2',
+    runtime: 'v1',
     description: 'SDEV Machine Learning and tensor starter',
-    code: `# SDEV Machine Learning & Tensor starter
+    code: `# SDEV Machine Learning & matrix starter
+# One dense layer, y = x · w + b, with the built-in matrix functions.
 speak "Initializing SDEV ML model..."
-forge x be randn([4, 8])
-forge w be randn([8, 2])
-forge y be matmul(x, w)
+forge x be [[1, 2], [3, 4], [5, 6]]
+forge w be [[0.5, -1], [0.25, 2]]
+forge b be [[0.1, 0.1], [0.1, 0.1], [0.1, 0.1]]
+forge y be matadd(matmul(x, w), b)
 
-speak "Shape of output tensor:"
+speak "Shape of output:"
 speak shape(y)
+speak "Output:"
+speak y
+speak "Mean activation:"
+speak matmean(y)
 speak "ML pipeline ready."
+# The full autograd / Transformer library lives in lang/stdlib/ml/*.sdev —
+# link "tensor.sdev" once it is in your project.
 `,
   },
   web: {

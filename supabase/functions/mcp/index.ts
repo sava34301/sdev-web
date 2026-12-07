@@ -3,14 +3,14 @@
 // supabase function: mcp
 // Bundled from src/lib/mcp/index.ts by @lovable.dev/mcp-js.
 // src/lib/mcp/index.ts
-import { auth, defineMcp } from "npm:@lovable.dev/mcp-js@3.3.0";
+import { auth, defineMcp } from "npm:@lovable.dev/mcp-js@3.6.1";
 
 // src/lib/mcp/tools/files.ts
-import { defineTool, ToolError } from "npm:@lovable.dev/mcp-js@3.3.0";
+import { defineTool, ToolError } from "npm:@lovable.dev/mcp-js@3.6.1";
 import { z } from "npm:zod@^3.25.76";
 
 // src/lib/mcp/supabase.ts
-import { createClient } from "npm:@supabase/supabase-js@^2.93.3";
+import { createClient } from "npm:@supabase/supabase-js@2.93.3";
 function runtimeEnv(name) {
   const runtime = globalThis;
   return runtime.Deno?.env?.get?.(name) ?? runtime.process?.env?.[name];
@@ -114,7 +114,7 @@ var saveFile = defineTool({
 });
 
 // src/lib/mcp/tools/community.ts
-import { defineTool as defineTool2, ToolError as ToolError2 } from "npm:@lovable.dev/mcp-js@3.3.0";
+import { defineTool as defineTool2, ToolError as ToolError2 } from "npm:@lovable.dev/mcp-js@3.6.1";
 import { z as z2 } from "npm:zod@^3.25.76";
 var listDialects = defineTool2({
   name: "list_dialects",
@@ -124,11 +124,11 @@ var listDialects = defineTool2({
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   handler: async ({ search }, ctx) => {
     if (!ctx.isAuthenticated()) return { content: [{ type: "text", text: "Not authenticated" }], isError: true };
-    let q = supabaseForUser(ctx).from("dialects").select("id,name,slug,description,languages,visibility,latest_version,user_id").order("install_count", { ascending: false }).limit(100);
+    const me = ctx.getUserId();
+    let q = supabaseForUser(ctx).from("dialects").select("id,name,slug,description,languages,visibility,latest_version,user_id").or(me ? `visibility.eq.public,user_id.eq.${me}` : "visibility.eq.public").order("install_count", { ascending: false }).limit(100);
     if (search) q = q.ilike("name", `%${search}%`);
     const { data, error } = await q;
     if (error) throw new ToolError2(error.message);
-    const me = ctx.getUserId();
     const dialects = (data ?? []).map((d) => ({
       name: d.name,
       slug: d.slug,
@@ -193,5 +193,5 @@ var mcp_default = defineMcp({
 });
 
 // lovable-mcp-supabase-entry.ts
-import { createSupabaseHandler } from "npm:@lovable.dev/mcp-js@3.3.0/stacks/supabase";
+import { createSupabaseHandler } from "npm:@lovable.dev/mcp-js@3.6.1/stacks/supabase";
 Deno.serve(createSupabaseHandler(mcp_default, { functionName: "mcp" }));

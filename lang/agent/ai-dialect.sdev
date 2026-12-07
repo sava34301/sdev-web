@@ -34,7 +34,7 @@
 
 // split a line into [code, text, code, text, …] so strings are never touched
 conjure ai_segments(line) ::
-  yield regex_find_all(line, "\"(?:\\\\.|[^\"\\\\])*\"|'[^']*'|[^\"']+|[\"']")
+  yield regex_find_all(line, "\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"|'[^']*'|[^\"']+|[\"']")
 ;;
 
 conjure ai_ops_to_sdev(code) ::
@@ -154,12 +154,12 @@ conjure ai_line_to_sdev(body) ::
     yield "skip"
   ;;
   // compound assignment: x += e / x -= e / x *= e / x /= e
-  m be regex_capture(body, "^(" + AI_NAME + "(?:\\[[^\\]]+\\]|\\." + AI_NAME + ")*)\\s*([-+*/])=\\s*(.+)$")
+  m be regex_capture(body, "^(" + AI_NAME + "(?:\\[[^\\]]+\\])*(?:\\." + AI_NAME + "(?:\\[[^\\]]+\\])*)*)\\s*([-+*/])=\\s*(.+)$")
   ponder m differs void ::
     yield m[1] + " be " + m[1] + " " + m[2] + " (" + ai_map_code(m[3], yep) + ")"
   ;;
   // index or name assignment: x = e / xs[0] = e / o.k = e
-  m be regex_capture(body, "^(" + AI_NAME + "(?:\\[[^\\]]+\\]|\\." + AI_NAME + ")*)\\s*=\\s*([^=].*)$")
+  m be regex_capture(body, "^(" + AI_NAME + "(?:\\[[^\\]]+\\])*(?:\\." + AI_NAME + "(?:\\[[^\\]]+\\])*)*)\\s*=\\s*([^=].*)$")
   ponder m differs void ::
     yield m[1] + " be " + ai_map_code(m[2], yep)
   ;;
@@ -190,7 +190,7 @@ conjure english_line_to_ai(body, AI_DECLARED) ::
   ponder m differs void ::
     yield "p(" + ai_map_code(m[1], nope) + ")"
   ;;
-  m be regex_capture(body, "^set\\s+(" + AI_NAME + "(?:\\[[^\\]]+\\]|\\." + AI_NAME + ")*)\\s+to\\s+(.+)$")
+  m be regex_capture(body, "^set\\s+(" + AI_NAME + "(?:\\[[^\\]]+\\])*(?:\\." + AI_NAME + "(?:\\[[^\\]]+\\])*)*)\\s+to\\s+(.+)$")
   ponder m differs void ::
     ponder has(AI_DECLARED, m[1]) either contains(m[1], "[") either contains(m[1], ".") ::
       yield m[1] + " = " + ai_map_code(m[2], nope)
@@ -333,7 +333,7 @@ conjure sdev_line_to_ai(body, declared) ::
   ponder body equals "skip" ::
     yield "next"
   ;;
-  m be regex_capture(body, "^(" + AI_NAME + "(?:\\[[^\\]]+\\]|\\." + AI_NAME + ")*)\\s+be\\s+(.+)$")
+  m be regex_capture(body, "^(" + AI_NAME + "(?:\\[[^\\]]+\\])*(?:\\." + AI_NAME + "(?:\\[[^\\]]+\\])*)*)\\s+be\\s+(.+)$")
   ponder m differs void ::
     yield m[1] + " = " + ai_map_code(m[2], nope)
   ;;

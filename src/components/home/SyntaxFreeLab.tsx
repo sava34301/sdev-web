@@ -316,7 +316,7 @@ export function SyntaxFreeLab() {
         </div>
 
         {/* Live Output & Reasoning Strip */}
-        <div className="ink border-t border-border bg-background/50 px-5 py-4 grid gap-4 lg:grid-cols-12">
+        <div className="ink border-t border-border bg-background px-5 py-4 grid gap-4 lg:grid-cols-12">
           <div className="lg:col-span-7 font-mono text-xs leading-6">
             <div className="mb-1 flex items-center gap-2 text-[10px] uppercase tracking-wider text-muted-foreground">
               <TerminalSquare className="h-3.5 w-3.5 text-[hsl(var(--lime))]" />

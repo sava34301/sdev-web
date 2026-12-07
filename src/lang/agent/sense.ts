@@ -120,7 +120,7 @@ export function definedNames(source: string): Set<string> {
  * language written as code ("calculate", "reverse", "hello"). Properties
  * (`a.b`) and record keys (`{ key: 1 }`) are not counted.
  */
-export function unknownNames(source: string): string[] {
+export function unknownNames(source: string, known?: ReadonlySet<string>): string[] {
   let tokens: { type: string; value: unknown; line?: number }[];
   try { tokens = new Lexer(source).tokenize() as unknown as { type: string; value: unknown; line?: number }[]; } catch { return []; }
   const defined = definedNames(source);
@@ -141,7 +141,7 @@ export function unknownNames(source: string): string[] {
     if (name === 'ref' && next && next.type === TokenType.IDENTIFIER && next.line === t.line) continue;
     if (name === 'call' && next && next.type === TokenType.IDENTIFIER && tokens[i + 2]?.type === TokenType.LPAREN) continue;
     if (name === 'make' && (!next || (next.line ?? 0) > (t.line ?? 0) || next.value === 'with' || next.value === 'capture')) continue;
-    if (defined.has(name) || builtins.has(name)) continue;
+    if (defined.has(name) || builtins.has(name) || known?.has(name)) continue;
     if (isWebProgram && WEB_CONTEXT_ONLY_NAMES.has(name)) continue;
     if (sdevDefined === null) sdevDefined = new Set(sdevDefinedNames(source) ?? []);
     if (sdevDefined.has(name)) continue;
@@ -176,7 +176,11 @@ function codeOnly(line: string): string {
 /** reasons that only say the file is written in another style — not that it means something else */
 const STYLE_ONLY = /several statements on one line|looks like an assignment written another way/;
 
-export function senseFile(source: string, extra?: Map<string, Intent>): Sense {
+/**
+ * `known` holds names defined outside this file (other project files, linked
+ * libraries), so calls into them count as defined.
+ */
+export function senseFile(source: string, extra?: Map<string, Intent>, known?: ReadonlySet<string>): Sense {
   const reasons: string[] = [];
   const lines = source.split('\n');
 
@@ -220,7 +224,7 @@ export function senseFile(source: string, extra?: Map<string, Intent>): Sense {
   }
 
   // A line that opens with a word nothing defines is a sentence, not code.
-  const unknown = new Set(unknownNames(source));
+  const unknown = new Set(unknownNames(source, known));
   if (unknown.size) {
     for (let i = 0; i < lines.length; i++) {
       const head = lines[i].trim().match(/^[A-Za-z_]\w*/)?.[0];

@@ -1,15 +1,18 @@
 import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { understandAsync, promoteToDialect, loadMemory } from '@/lang/agent';
+import { memoryWordMap } from '@/lang/agent/memory';
 import { die, flag, runOptions, value } from '../args';
-import { explainAgent, prepareAsync, readSource } from '../pipeline';
+import { explainAgent, prepareAsync, readSource, referencedNames } from '../pipeline';
 import { saveDialect } from '../store';
 
 export async function cmdAgent(sub: string | undefined, rest: string[]): Promise<void> {
   const memory = loadMemory();
   switch (sub ?? 'status') {
     case 'status': {
-      const words = Object.entries(memory.words);
+      // sdev's own keywords are never shown as "your words"
+      const usable = memoryWordMap(memory);
+      const words = Object.entries(memory.words).filter(([w]) => usable.has(w));
       console.log(`programs learned from : ${memory.programs}`);
       console.log(`words learned         : ${words.length}`);
       console.log(`line rewrites cached  : ${Object.keys(memory.lines).length}`);
@@ -24,7 +27,7 @@ export async function cmdAgent(sub: string | undefined, rest: string[]): Promise
     case 'explain': {
       const file = rest[0] ?? die('sdev agent explain <file>');
       const opts = runOptions();
-      const prepared = await prepareAsync(readSource(file), opts);
+      const prepared = await prepareAsync(readSource(file), { ...opts, file });
       explainAgent(prepared.agent);
       console.log('\n--- canonical sdev ---');
       console.log(prepared.code);
@@ -32,7 +35,8 @@ export async function cmdAgent(sub: string | undefined, rest: string[]): Promise
     }
     case 'understand': {
       const file = rest[0] ?? die('sdev agent understand <file>');
-      const result = await understandAsync(readSource(file), { mode: 'on' });
+      const source = readSource(file);
+      const result = await understandAsync(source, { mode: 'on', projectNames: referencedNames(file, source) });
       const out = value('-o', '--out');
       if (out) { writeFileSync(resolve(process.cwd(), out), result.source); console.log('written:', out); }
       else console.log(result.source);

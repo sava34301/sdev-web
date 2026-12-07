@@ -18,6 +18,12 @@ to run_suite with name cmd
   if length(output) > 0
     say output
   end
+  # A suite that exits 0 but prints nothing never ran its checks (e.g. the
+  # seed VM stopped early) — that is a failure, not a pass.
+  if status_code is "0" and length(output) is 0
+    say concat("✗ [FAILED] ", concat(name, " (exited 0 but printed nothing — its checks never ran)"))
+    return 0
+  end
   if status_code is "0"
     say concat("✓ [PASSED] ", name)
     return 1
@@ -171,7 +177,7 @@ else
 end
 
 # 16. WASM Runtime Suite
-set ok to run_suite("WASM Runtime Suite (73 cases)", "node scripts/test-wasm-runtime.mjs")
+set ok to run_suite("WASM Runtime Suite (80 cases)", "node scripts/test-wasm-runtime.mjs")
 if ok is 1
   set total_passed to total_passed + 1
 else
@@ -203,7 +209,13 @@ else
 end
 
 # 20. Self-Hosted All Features Suite (pure SDEV on Seed VM)
-set ok to run_suite("Self-Hosted All Features Suite (32 cases)", "node bin/sdevhost.mjs scripts/test-selfhosted-features.sdev")
+set ok to run_suite("Self-Hosted All Features Suite, part 1 (29 cases)", "node bin/sdevhost.mjs scripts/test-selfhosted-features.sdev")
+if ok is 1
+  set total_passed to total_passed + 1
+else
+  set total_failed to total_failed + 1
+end
+set ok to run_suite("Self-Hosted All Features Suite, part 2 (16 cases)", "node bin/sdevhost.mjs scripts/test-selfhosted-features-2.sdev")
 if ok is 1
   set total_passed to total_passed + 1
 else

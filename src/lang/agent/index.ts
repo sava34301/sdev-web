@@ -144,7 +144,8 @@ function runRules(prep: Prepared, opts: UnderstandOptions) {
     };
   }
   const extraWords = new Map([...dialectWordMap(opts), ...memoryWordMap(prep.memory)]);
-  const sense = senseFile(remembered, extraWords);
+  const projectNames = new Set(opts.projectNames ?? []);
+  const sense = senseFile(remembered, extraWords, projectNames);
 
   if (!sense.suspicious && sense.parses) {
     return { done: true as const, source: remembered, sense, learned: {} as Record<string, Intent>, notes: [], unresolved: [] as number[] };
@@ -156,7 +157,7 @@ function runRules(prep: Prepared, opts: UnderstandOptions) {
     const known = new Set([...knownNames(prep.memory), ...(opts.projectNames ?? [])]);
     const words: [string, string][] = [...extraWords].map(([w, intent]) => [w, CANONICAL_WORDS[intent] ?? w]);
     const s = sdevUnderstand(remembered, known, words);
-    if (s && s.sure && s.source !== remembered && parses(s.source) && unknownNames(s.source).length === 0) {
+    if (s && s.sure && s.source !== remembered && parses(s.source) && unknownNames(s.source, projectNames).length === 0) {
       lastEngine = 'sdev';
       return { done: true as const, source: s.source, sense, learned: {} as Record<string, Intent>, notes: s.notes, unresolved: [] as number[] };
     }

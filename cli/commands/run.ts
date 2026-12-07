@@ -8,10 +8,11 @@ import { Parser } from '@/lang/core/parser';
 import { Interpreter } from '@/lang/runtime/interpreter';
 import { SdevError } from '@/lang/core/errors';
 import { stripSignature } from '@/lang/dialect/signature';
+import { definedNames } from '@/lang/agent/sense';
 import { die, flag, runOptions, SDEVC_MAGIC, value } from '../args';
 import { runEditor } from '../editor';
 import { explainAgent, localModules, prepare, prepareAsync, readSource, runPrepared, type PrepareOptions } from '../pipeline';
-import { activeDialect, runtimePreference, setActiveSlug, setRuntimePreference } from '../store';
+import { activeDialect, activeSlug, runtimePreference, setActiveSlug, setRuntimePreference } from '../store';
 import { VERSION } from '../version';
 
 export async function cmdRun(file?: string): Promise<void> {
@@ -35,7 +36,7 @@ export async function cmdRun(file?: string): Promise<void> {
   if (!targetFile) die('sdev run <file> (or run inside an sdev project directory)');
 
   const opts = runOptions();
-  const prepared = await prepareAsync(readSource(targetFile), opts);
+  const prepared = await prepareAsync(readSource(targetFile), { ...opts, file: targetFile });
   if (opts.explain) explainAgent(prepared.agent);
   const outcome = await runPrepared(prepared, targetFile, opts);
   if (!outcome.success) die(outcome.error ?? 'program failed');
@@ -48,7 +49,7 @@ export async function cmdRun(file?: string): Promise<void> {
 
 export async function cmdBuildWeb(file: string): Promise<void> {
   const opts = { ...runOptions(), runtime: 'v1' as const };
-  const prepared = await prepareAsync(readSource(file), opts);
+  const prepared = await prepareAsync(readSource(file), { ...opts, file });
   const outcome = await runPrepared(prepared, file, opts);
   if (!outcome.success) die(outcome.error ?? 'web build failed');
   if (!outcome.webHtml || !outcome.webState) {
@@ -62,7 +63,7 @@ export async function cmdBuildWeb(file: string): Promise<void> {
 }
 
 export function parseFile(file: string, opts: PrepareOptions) {
-  const prepared = prepare(readSource(file), opts);
+  const prepared = prepare(readSource(file), { ...opts, file });
   const lexer = new Lexer(prepared.code, { sourceLanguage: opts.lang ?? 'auto' });
   const ast = new Parser(lexer.tokenize()).parse();
   return { ast, prepared, detected: lexer.detectedLanguage ?? 'English' };
@@ -71,10 +72,12 @@ export function parseFile(file: string, opts: PrepareOptions) {
 export async function cmdRepl(): Promise<void> {
   const dialect = activeDialect();
   console.log(`sdev ${VERSION} · runtime ${runtimePreference()} · dialect ${dialect ? dialect.meta.name : 'canonical'}`);
-  console.log(':q quit  :rt v1|v2  :dialect <slug|none>  :clear  :load <file>');
+  const help = ':q quit  :vars names defined so far  :rt v1|v2  :dialect <slug|none>  :clear  :load <file>  :help';
+  console.log(help);
   const rl = createInterface({ input: process.stdin, output: process.stdout, prompt: 'sdev> ' });
   const interpreter = new Interpreter((m) => console.log(m));
   let buffer = '';
+  let history = ''; // code that ran, for :vars
   rl.prompt();
   rl.on('line', async (line) => {
     const t = line.trim();
@@ -92,6 +95,13 @@ export async function cmdRepl(): Promise<void> {
       catch (e) { console.error(String(e)); }
       return rl.prompt();
     }
+    if (t === ':help' || t === ':h') { console.log(help); return rl.prompt(); }
+    if (t === ':vars') {
+      const names = [...definedNames(history + buffer)];
+      console.log(names.length ? names.join('  ') : '(nothing defined yet)');
+      return rl.prompt();
+    }
+    if (/^:[a-z]/i.test(t)) { console.log(`unknown command ${t.split(/\s/)[0]} — :help lists them`); return rl.prompt(); }
     buffer += line + '\n';
 
     let ast;
@@ -100,6 +110,7 @@ export async function cmdRepl(): Promise<void> {
       if (prepared.runtime === 'v2') {
         const r = await runPrepared(prepared, null, runOptions());
         if (!r.success) console.error('error:', r.error);
+        else history += buffer;
         buffer = '';
         return rl.prompt();
       }
@@ -116,6 +127,7 @@ export async function cmdRepl(): Promise<void> {
 
     try {
       interpreter.interpret(ast);
+      history += buffer;
     } catch (e) {
       console.error('error:', e instanceof Error ? e.message : String(e));
     }
@@ -171,7 +183,7 @@ function loadContainer(file: string): { source: string; runtime: 'v1' | 'v2' } {
 export async function cmdRunBc(file: string): Promise<void> {
   const c = loadContainer(file);
   const opts = { ...runOptions(), dialect: 'none', runtime: runOptions().runtime ?? c.runtime };
-  const outcome = await runPrepared(prepare(c.source, opts), file, opts);
+  const outcome = await runPrepared(prepare(c.source, { ...opts, file }), file, opts);
   if (!outcome.success) die(outcome.error ?? 'program failed');
 }
 
@@ -187,7 +199,7 @@ function hexdump(bytes: Uint8Array): string {
 
 export async function cmdDisasm(file: string): Promise<void> {
   const source = extname(file) === '.sdevc' ? loadContainer(file).source : stripSignature(readSource(file));
-  const prepared = prepare(source, { ...runOptions(), dialect: extname(file) === '.sdevc' ? 'none' : undefined });
+  const prepared = prepare(source, { ...runOptions(), file, dialect: extname(file) === '.sdevc' ? 'none' : undefined });
   let text: string;
   if (prepared.runtime === 'v2') {
     const { compile, setSeedLoader } = await import('../../src/lang-bridge/compile-self.mjs');
@@ -212,7 +224,10 @@ export async function cmdNative(file: string): Promise<void> {
   // eslint-disable-next-line @typescript-eslint/ban-ts-comment
   // @ts-ignore
   const { link } = await import('../../src/lang-bridge/native/link.mjs');
-  const prepared = prepare(readSource(file), runOptions());
+  const prepared = prepare(readSource(file), { ...runOptions(), file });
+  if (prepared.runtime !== 'v2') {
+    die(`native builds compile sdev v2 ("Prism") — ${basename(file)} is a v1 file. Add \`#!sdev v2\` as its first line and write it in v2, or run it with \`sdev run\` / package it with \`sdev compile\`.`);
+  }
   const modules = localModules(file, prepared.code);
   const asm = generateAsm(prepared.code, {
     readModule: (p: string) => {
@@ -221,10 +236,13 @@ export async function cmdNative(file: string): Promise<void> {
     },
   });
   const outBin = value('-o', '--out') ?? resolve(dirname(resolve(file)), basename(file).replace(/\.sdev$/, ''));
-  const asmPath = outBin + '.s';
-  writeFileSync(asmPath, asm);
-  if (flag('--emit-asm')) { console.log('wrote', asmPath); return; }
-  link(asm, outBin, { as: value('--as'), ld: value('--ld'), tmpDir: dirname(outBin) });
+  if (flag('--emit-asm')) {
+    const asmPath = outBin + '.s';
+    writeFileSync(asmPath, asm);
+    console.log('wrote', asmPath);
+    return;
+  }
+  link(asm, outBin, { as: value('--as'), ld: value('--ld') });
   console.log('wrote', outBin);
 }
 
@@ -237,9 +255,21 @@ function runSelfHostedTool(toolRelPath: string, toolArgs: string[]): void {
   const here = dirname(fileURLToPath(import.meta.url));
   const candidates = [resolve(process.cwd()), resolve(here, '../..'), resolve(here, '..')];
   const root = candidates.find((c) => existsSync(resolve(c, 'bin/sdevhost.mjs')) && existsSync(resolve(c, toolRelPath)));
-  if (!root) die(`cannot locate self-hosted driver "${toolRelPath}"`);
-  const res = spawnSync(process.execPath, [resolve(root, 'bin/sdevhost.mjs'), resolve(root, toolRelPath), ...toolArgs], {
+  if (!root) {
+    die(`this command runs the self-hosted tool ${toolRelPath}, which ships with the sdev source, not the standalone CLI download.\n` +
+      `Run it from a checkout of the sdev repository (or any folder inside one).`);
+  }
+  // The tool's own `use "lang/..."` imports resolve from the toolchain root,
+  // so run it there and hand it absolute paths for the user's files.
+  const userArgs = toolArgs.map((arg, i) => {
+    if (arg.startsWith('-')) return arg;
+    const afterOut = i > 0 && (toolArgs[i - 1] === '-o' || toolArgs[i - 1] === '--out');
+    const abs = resolve(process.cwd(), arg);
+    return afterOut || existsSync(abs) ? abs : arg;
+  });
+  const res = spawnSync(process.execPath, [resolve(root, 'bin/sdevhost.mjs'), resolve(root, toolRelPath), ...userArgs], {
     stdio: 'inherit',
+    cwd: root,
   });
   process.exit(res.status ?? 1);
 }

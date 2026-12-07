@@ -340,6 +340,17 @@ conjure understand_line(body, names) ::
     yield ["set " + c + " to 0\nwhile " + c + " < " + m[2] + "\n#bump " + c, yep]
   ;;
 
+  // one-line conditions: if COND then STATEMENT  ->  if COND / STATEMENT / end
+  m be regex_capture(b, "^(when|if)\\s+(.+?)\\s+then\\s+(.+)$", "i")
+  ponder m differs void also isnt regex_test(b, "::") also isnt regex_test(trim(m[3]), "^[:{]?$") ::
+    forge cond_line be understand_line(m[1] + " " + m[2], names)
+    forge then_line be understand_line(regex_replace(trim(m[3]), "^[:{]\\s*", ""), names)
+    ponder cond_line[1] also then_line[1] also isnt contains(cond_line[0], "\n") also isnt contains(then_line[0], "#bump") ::
+      yield [cond_line[0] + "\n  " + replace(then_line[0], "\n", "\n  ") + "\nend", yep]
+    ;;
+    yield [body, nope]
+  ;;
+
   // conditions: when/if COND [then][:]  ->  if COND
   m be regex_capture(b, "^(when|if)\\s+(.+?)\\s*(then)?\\s*:?$", "i")
   ponder m differs void also isnt regex_test(b, "::") ::

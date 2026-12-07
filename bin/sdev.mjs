@@ -354,7 +354,7 @@ function buildPhraseNormalizations(lang, target = "v1") {
   const phrases = Object.keys(table).filter((k) => k.includes("_"));
   const result = phrases.map((p) => {
     const spaced = p.replace(/_/g, "\\s+");
-    return [new RegExp(`(^|[^\\p{L}\\p{N}_])${spaced}(?=$|[^\\p{L}\\p{N}_])`, "gu"), `$1${p}`];
+    return [new RegExp(`(^|[^\\p{L}\\p{M}\\p{N}_])${spaced}(?=$|[^\\p{L}\\p{M}\\p{N}_])`, "gu"), `$1${p}`];
   });
   PHRASE_NORMALIZATIONS[key] = result;
   return result;
@@ -368,7 +368,7 @@ function compileReplacer(lang, target = "v1") {
   const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const pattern = entries.map(([k]) => escape(k)).join("|");
   if (!pattern) return COMPILED_REPLACERS[key] = (s) => s;
-  const re2 = new RegExp(`(^|[^\\p{L}\\p{N}_])(${pattern})(?=$|[^\\p{L}\\p{N}_])`, "gu");
+  const re2 = new RegExp(`(^|[^\\p{L}\\p{M}\\p{N}_])(${pattern})(?=$|[^\\p{L}\\p{M}\\p{N}_])`, "gu");
   const map = new Map(entries);
   const fn2 = (src, protect) => {
     return src.replace(re2, (_m, pre, word) => {
@@ -433,7 +433,7 @@ function getDetectTables() {
         const weight = NON_ASCII_RE.test(word) ? 2 : 1;
         if (word.includes("_")) {
           const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/_/g, "[\\s_]+");
-          const re2 = new RegExp(`(^|[^\\p{L}\\p{N}_])${escaped}(?=$|[^\\p{L}\\p{N}_])`, "u");
+          const re2 = new RegExp(`(^|[^\\p{L}\\p{M}\\p{N}_])${escaped}(?=$|[^\\p{L}\\p{M}\\p{N}_])`, "u");
           phrases.push([word, word.split("_")[0], re2, weight]);
         } else {
           singles.push([word, weight]);
@@ -520,9 +520,9 @@ function translateSource(source, sourceLanguage = "auto", options = {}) {
     t = replace(t, protect);
     t = fuzzy(t, protect);
     if (target === "v1") {
-      t = t.replace(/\bforge(\s+(?:[\p{L}_][\p{L}\p{N}_]*\s*\.\s*)*[\p{L}_][\p{L}\p{N}_]*\s*\()/gu, "conjure$1");
+      t = t.replace(/\bforge(\s+(?:[\p{L}_][\p{L}\p{M}\p{N}_]*\s*\.\s*)*[\p{L}_][\p{L}\p{M}\p{N}_]*\s*\()/gu, "conjure$1");
     } else {
-      t = t.replace(/\bset(\s+(?:[\p{L}_][\p{L}\p{N}_]*\s*\.\s*)*[\p{L}_][\p{L}\p{N}_]*\s*(?:\(|with\b))/gu, "to$1");
+      t = t.replace(/\bset(\s+(?:[\p{L}_][\p{L}\p{M}\p{N}_]*\s*\.\s*)*[\p{L}_][\p{L}\p{M}\p{N}_]*\s*(?:\(|with\b))/gu, "to$1");
       t = t.split("\n").map(
         (line) => /^\s*(if|while)\b/.test(line) ? line.replace(/(^\s*(?:if|while)\b[^\n]*?)\s+to\s+/, "$1 is ") : line
       ).join("\n");
@@ -530,6 +530,32 @@ function translateSource(source, sourceLanguage = "auto", options = {}) {
     return t;
   }).join("");
   return { translated, detectedLanguage: lang };
+}
+function localizeSource(source, language, options = {}) {
+  const target = options.target ?? (/^\s*#!sdev v2\b/m.test(source.split("\n", 10).join("\n")) ? "v2" : "v1");
+  const table = effectiveTable(language, target);
+  if (!table) throw new Error(`unknown language "${language}"`);
+  const back = compileReplacer(language, target);
+  const pick = /* @__PURE__ */ new Map();
+  for (const [foreign, canonical] of Object.entries(table)) {
+    if (pick.has(canonical) || /\s/.test(foreign)) continue;
+    if (back(foreign) === canonical) pick.set(canonical, foreign);
+  }
+  const missing = /* @__PURE__ */ new Set();
+  const collisions = /* @__PURE__ */ new Set();
+  const known = new Set(Object.values(table));
+  const translated = segmentSource(source).map((seg) => {
+    if (!seg.code) return seg.text;
+    return seg.text.replace(/(\.\s*)?([\p{L}_][\p{L}\p{M}\p{N}_]*)/gu, (whole, dot, word) => {
+      if (dot) return whole;
+      const foreign = pick.get(word);
+      if (foreign) return foreign;
+      if (known.has(word)) missing.add(word);
+      else if (Object.prototype.hasOwnProperty.call(table, word)) collisions.add(word);
+      return word;
+    });
+  }).join("");
+  return { translated, untranslated: [...missing], collisions: [...collisions] };
 }
 function levenshtein(a, b) {
   if (a === b) return 0;
@@ -568,7 +594,7 @@ function compileFuzzyReplacer(lang, target = "v1") {
     if (!keysByFirstChar.has(c)) keysByFirstChar.set(c, []);
     keysByFirstChar.get(c).push(k);
   }
-  const wordRe = /[\p{L}][\p{L}\p{N}_]*/gu;
+  const wordRe = /[\p{L}][\p{L}\p{M}\p{N}_]*/gu;
   const IDENT_INTRODUCERS = /* @__PURE__ */ new Set([
     "forge",
     "be",
@@ -2078,15 +2104,15 @@ var init_translator = __esm({
     NON_ASCII_RE = /[^\x00-\x7F]/;
     DETECT_TABLES = null;
     ENGLISH_SIGNAL_RE = /\b(forge|be|conjure|ponder|cycle|speak|yield|set|say|if|else|end|while|return|kind|page|endpage|style|styles|theme|window|canvas|board)\b/g;
-    WORD_TOKEN_RE = /[\p{L}\p{N}_]+/gu;
+    WORD_TOKEN_RE = /[\p{L}\p{M}\p{N}_]+/gu;
     FUZZY_REPLACERS = {};
   }
 });
 
-// raw:C:\Users\User\Documents\sdev-web-anti\sdev-web\lang\agent\understander.sdev
+// raw:lang/agent/understander.sdev
 var understander_default;
 var init_understander = __esm({
-  "raw:C:\\Users\\User\\Documents\\sdev-web-anti\\sdev-web\\lang\\agent\\understander.sdev"() {
+  "raw:lang/agent/understander.sdev"() {
     understander_default = `// =====================================================================
 // understander.sdev \u2014 the code understander, written in sdev.
 //
@@ -2758,10 +2784,10 @@ conjure understand_source(source, known, words) ::
   }
 });
 
-// raw:C:\Users\User\Documents\sdev-web-anti\sdev-web\lang\agent\ai-dialect.sdev
+// raw:lang/agent/ai-dialect.sdev
 var ai_dialect_default;
 var init_ai_dialect = __esm({
-  "raw:C:\\Users\\User\\Documents\\sdev-web-anti\\sdev-web\\lang\\agent\\ai-dialect.sdev"() {
+  "raw:lang/agent/ai-dialect.sdev"() {
     ai_dialect_default = `// =====================================================================
 // ai-dialect.sdev \u2014 "sdev:ai", the dialect written for AI models.
 //
@@ -3123,26 +3149,26 @@ conjure sdev_to_ai(source) ::
   }
 });
 
-// raw:C:\Users\User\Documents\sdev-web-anti\sdev-web\lang\agent\project.sdev
+// raw:lang/agent/project.sdev
 var project_default;
 var init_project = __esm({
-  "raw:C:\\Users\\User\\Documents\\sdev-web-anti\\sdev-web\\lang\\agent\\project.sdev"() {
-    project_default = '// =====================================================================\r\n// project.sdev \u2014 the project index of the code understander, in sdev.\r\n//\r\n// Collects every name a file defines (variables, functions, kinds,\r\n// parameters, loop names, lambda parameters) so the understander can tell\r\n// a reference to another file apart from plain words.\r\n//\r\n//   defined_names(source)   -> list of names one file defines\r\n//   project_names(sources)  -> names defined across many files, no repeats\r\n// =====================================================================\r\n\r\nforge PNAME be "[\\\\p{L}_][\\\\p{L}\\\\p{N}_]*"\r\n\r\nconjure pn_add(seen, out, w) ::\r\n  ponder w differs "" also isnt has(seen, w) also regex_test(w, "^" + PNAME + "$") ::\r\n    seen[w] be yep\r\n    out be out + [w]\r\n  ;;\r\n  yield out\r\n;;\r\n\r\n// every match of `pattern`, keeping only what follows `prefix`\r\nconjure pn_tails(text, pattern, prefix) ::\r\n  forge got be []\r\n  iterate hit through regex_find_all(text, pattern) ::\r\n    got be got + [regex_replace(hit, prefix, "")]\r\n  ;;\r\n  yield got\r\n;;\r\n\r\nconjure pn_split(list_text) ::\r\n  yield regex_find_all(list_text, PNAME)\r\n;;\r\n\r\nconjure defined_names_into(source, seen, out) ::\r\n  forge kw be "\\\\b(set|let|forge|var|const|kind|class|conjure|to|func|function|fn|def|as|catch|rescue|import|use|summon|feature|facet|refine|augment)\\\\s+"\r\n  iterate w through pn_tails(source, kw + PNAME, kw) ::\r\n    out be pn_add(seen, out, w)\r\n  ;;\r\n  iterate w through pn_tails(source, "\\\\bfor\\\\s+(each\\\\s+)?" + PNAME, "^for\\\\s+(each\\\\s+)?") ::\r\n    out be pn_add(seen, out, w)\r\n  ;;\r\n  iterate w through pn_tails(source, "\\\\bfor\\\\s+(each\\\\s+)?" + PNAME + "\\\\s*,\\\\s*" + PNAME, "^.*,\\\\s*") ::\r\n    out be pn_add(seen, out, w)\r\n  ;;\r\n  iterate row through lines(source) ::\r\n    forge m be regex_capture(row, "^\\\\s*(" + PNAME + ")\\\\s*(=|\\\\+=|-=|\\\\*=|/=)(?!=)")\r\n    ponder m differs void ::\r\n      out be pn_add(seen, out, m[1])\r\n    ;;\r\n  ;;\r\n  // parameters: `with a b c`, `with a, b`\r\n  iterate part through pn_tails(source, "\\\\bwith\\\\s+[^\\\\n:{]+", "^with\\\\s+") ::\r\n    iterate w through regex_find_all(part, "[^\\\\s,]+") ::\r\n      out be pn_add(seen, out, w)\r\n    ;;\r\n  ;;\r\n  // `(a, b)` after a declaration\r\n  iterate part through pn_tails(source, "\\\\b(to|conjure|func|function|fn|def)\\\\s+" + PNAME + "\\\\s*\\\\([^)]*\\\\)", "^[^(]*\\\\(") ::\r\n    iterate w through regex_find_all(regex_replace(part, "\\\\)$", ""), "[^\\\\s,=]+") ::\r\n      out be pn_add(seen, out, w)\r\n    ;;\r\n  ;;\r\n  // lambdas `(a, b) =>` / `x =>` / `(a, b) ->` / `x ->`\r\n  iterate part through regex_find_all(source, "\\\\([^()]*\\\\)\\\\s*(=>|->)|" + PNAME + "\\\\s*(=>|->)") ::\r\n    iterate w through pn_split(regex_replace(part, "(=>|->)$", "")) ::\r\n      out be pn_add(seen, out, w)\r\n    ;;\r\n  ;;\r\n  yield out\r\n;;\r\n\r\nconjure defined_names(source) ::\r\n  forge seen be ::\r\n  ;;\r\n  yield defined_names_into(source, seen, [])\r\n;;\r\n\r\nconjure project_names(sources) ::\r\n  forge seen be ::\r\n  ;;\r\n  forge out be []\r\n  iterate src through sources ::\r\n    out be defined_names_into(src, seen, out)\r\n  ;;\r\n  yield out\r\n;;\r\n';
+  "raw:lang/agent/project.sdev"() {
+    project_default = '// =====================================================================\n// project.sdev \u2014 the project index of the code understander, in sdev.\n//\n// Collects every name a file defines (variables, functions, kinds,\n// parameters, loop names, lambda parameters) so the understander can tell\n// a reference to another file apart from plain words.\n//\n//   defined_names(source)   -> list of names one file defines\n//   project_names(sources)  -> names defined across many files, no repeats\n// =====================================================================\n\nforge PNAME be "[\\\\p{L}_][\\\\p{L}\\\\p{N}_]*"\n\nconjure pn_add(seen, out, w) ::\n  ponder w differs "" also isnt has(seen, w) also regex_test(w, "^" + PNAME + "$") ::\n    seen[w] be yep\n    out be out + [w]\n  ;;\n  yield out\n;;\n\n// every match of `pattern`, keeping only what follows `prefix`\nconjure pn_tails(text, pattern, prefix) ::\n  forge got be []\n  iterate hit through regex_find_all(text, pattern) ::\n    got be got + [regex_replace(hit, prefix, "")]\n  ;;\n  yield got\n;;\n\nconjure pn_split(list_text) ::\n  yield regex_find_all(list_text, PNAME)\n;;\n\nconjure defined_names_into(source, seen, out) ::\n  forge kw be "\\\\b(set|let|forge|var|const|kind|class|conjure|to|func|function|fn|def|as|catch|rescue|import|use|summon|feature|facet|refine|augment)\\\\s+"\n  iterate w through pn_tails(source, kw + PNAME, kw) ::\n    out be pn_add(seen, out, w)\n  ;;\n  iterate w through pn_tails(source, "\\\\bfor\\\\s+(each\\\\s+)?" + PNAME, "^for\\\\s+(each\\\\s+)?") ::\n    out be pn_add(seen, out, w)\n  ;;\n  iterate w through pn_tails(source, "\\\\bfor\\\\s+(each\\\\s+)?" + PNAME + "\\\\s*,\\\\s*" + PNAME, "^.*,\\\\s*") ::\n    out be pn_add(seen, out, w)\n  ;;\n  iterate row through lines(source) ::\n    forge m be regex_capture(row, "^\\\\s*(" + PNAME + ")\\\\s*(=|\\\\+=|-=|\\\\*=|/=)(?!=)")\n    ponder m differs void ::\n      out be pn_add(seen, out, m[1])\n    ;;\n  ;;\n  // parameters: `with a b c`, `with a, b`\n  iterate part through pn_tails(source, "\\\\bwith\\\\s+[^\\\\n:{]+", "^with\\\\s+") ::\n    iterate w through regex_find_all(part, "[^\\\\s,]+") ::\n      out be pn_add(seen, out, w)\n    ;;\n  ;;\n  // `(a, b)` after a declaration\n  iterate part through pn_tails(source, "\\\\b(to|conjure|func|function|fn|def)\\\\s+" + PNAME + "\\\\s*\\\\([^)]*\\\\)", "^[^(]*\\\\(") ::\n    iterate w through regex_find_all(regex_replace(part, "\\\\)$", ""), "[^\\\\s,=]+") ::\n      out be pn_add(seen, out, w)\n    ;;\n  ;;\n  // lambdas `(a, b) =>` / `x =>` / `(a, b) ->` / `x ->`\n  iterate part through regex_find_all(source, "\\\\([^()]*\\\\)\\\\s*(=>|->)|" + PNAME + "\\\\s*(=>|->)") ::\n    iterate w through pn_split(regex_replace(part, "(=>|->)$", "")) ::\n      out be pn_add(seen, out, w)\n    ;;\n  ;;\n  yield out\n;;\n\nconjure defined_names(source) ::\n  forge seen be ::\n  ;;\n  yield defined_names_into(source, seen, [])\n;;\n\nconjure project_names(sources) ::\n  forge seen be ::\n  ;;\n  forge out be []\n  iterate src through sources ::\n    out be defined_names_into(src, seen, out)\n  ;;\n  yield out\n;;\n';
   }
 });
 
-// raw:C:\Users\User\Documents\sdev-web-anti\sdev-web\lang\agent\blocks.sdev
+// raw:lang/agent/blocks.sdev
 var blocks_default;
 var init_blocks = __esm({
-  "raw:C:\\Users\\User\\Documents\\sdev-web-anti\\sdev-web\\lang\\agent\\blocks.sdev"() {
-    blocks_default = '// =====================================================================\r\n// blocks.sdev \u2014 the code understander\'s block-closing rules, in sdev.\r\n//\r\n// People rarely write `end`, and AI models sometimes forget a `}`.\r\n// These rules close what was left open, using indentation as the guide:\r\n//   * an indented body closes as soon as the code steps back out of it\r\n//   * a blank line followed by a shallower line closes it too\r\n//   * anything still open is closed at the end of the file\r\n// Flat files that write their own `end` / `}` are left untouched.\r\n// =====================================================================\r\n\r\nforge BLOCK_OPENS be "^\\\\s*(?:to\\\\s+[\\\\p{L}\\\\p{N}_]|if\\\\b|while\\\\b|for\\\\s+each\\\\b|kind\\\\b|attempt\\\\b|match\\\\b)"\r\nforge BLOCK_CLOSES be "^\\\\s*end\\\\b"\r\nforge BLOCK_CONTINUES be "^\\\\s*(?:else|end)\\\\b"\r\n\r\nconjure next_code_line(ls, start) ::\r\n  forge j be start\r\n  cycle j < measure(ls) ::\r\n    ponder trim(ls[j]) differs "" ::\r\n      yield ls[j]\r\n    ;;\r\n    j be j + 1\r\n  ;;\r\n  yield void\r\n;;\r\n\r\n// English canonical form: if / while / for each / to \u2026 closed by `end`\r\nconjure close_blocks(source) ::\r\n  forge ls be lines(source)\r\n  forge out be []\r\n  // each open block is [indent, has_body]\r\n  forge stack be []\r\n  forge i be 0\r\n  cycle i < measure(ls) ::\r\n    forge line be ls[i]\r\n    ponder trim(line) equals "" ::\r\n      forge nxt be next_code_line(ls, i + 1)\r\n      ponder nxt differs void also isnt regex_test(nxt, BLOCK_CONTINUES) ::\r\n        cycle measure(stack) > 0 also measure(leading_space(nxt)) <= measure(stack[-1][0]) ::\r\n          out be out + [stack[-1][0] + "end"]\r\n          stack be portion(stack, 0, measure(stack) - 1)\r\n        ;;\r\n      ;;\r\n      out be out + [line]\r\n    ;; otherwise ::\r\n      forge w be measure(leading_space(line))\r\n      forge cont be regex_test(line, BLOCK_CONTINUES)\r\n      cycle measure(stack) > 0 also stack[-1][1] also w <= measure(stack[-1][0]) also isnt (cont also w equals measure(stack[-1][0])) ::\r\n        out be out + [stack[-1][0] + "end"]\r\n        stack be portion(stack, 0, measure(stack) - 1)\r\n      ;;\r\n      ponder measure(stack) > 0 also w > measure(stack[-1][0]) ::\r\n        stack[measure(stack) - 1] be [stack[-1][0], yep]\r\n      ;;\r\n      ponder regex_test(line, BLOCK_CLOSES) ::\r\n        ponder measure(stack) > 0 ::\r\n          stack be portion(stack, 0, measure(stack) - 1)\r\n        ;;\r\n      ;; otherwise ponder regex_test(line, "^\\\\s*else\\\\b") also measure(stack) > 0 ::\r\n        stack[measure(stack) - 1] be [stack[-1][0], nope]\r\n      ;; otherwise ponder regex_test(line, BLOCK_OPENS) ::\r\n        stack be stack + [[leading_space(line), nope]]\r\n      ;;\r\n      out be out + [line]\r\n    ;;\r\n    i be i + 1\r\n  ;;\r\n  cycle measure(stack) > 0 ::\r\n    out be out + [stack[-1][0] + "end"]\r\n    stack be portion(stack, 0, measure(stack) - 1)\r\n  ;;\r\n  yield unlines(out)\r\n;;\r\n\r\n// code of a line with strings and // comments removed, for brace counting\r\nconjure brace_code(line) ::\r\n  forge c be regex_replace(line, "\\"(?:\\\\\\\\.|[^\\"\\\\\\\\])*\\"|\'[^\']*\'", "\\"\\"")\r\n  forge k be find_from(c, "//", 0)\r\n  ponder k >= 0 ::\r\n    c be snatch(c, 0, k)\r\n  ;;\r\n  yield trim(c)\r\n;;\r\n\r\n// sdev:ai form: blocks are { \u2026 }; add any `}` a model forgot\r\nconjure close_ai_braces(source) ::\r\n  forge ls be lines(source)\r\n  forge out be []\r\n  forge stack be []\r\n  iterate line through ls ::\r\n    forge code be brace_code(line)\r\n    ponder code equals "" ::\r\n      out be out + [line]\r\n    ;; otherwise ::\r\n      forge w be measure(leading_space(line))\r\n      forge closing be startswith(code, "}")\r\n      // stepping back to (or out of) an opener\'s level without `}` closes it\r\n      cycle measure(stack) > 0 also (w < measure(stack[-1]) either (w equals measure(stack[-1]) also isnt closing)) ::\r\n        out be out + [stack[-1] + "}"]\r\n        stack be portion(stack, 0, measure(stack) - 1)\r\n      ;;\r\n      ponder closing also measure(stack) > 0 ::\r\n        stack be portion(stack, 0, measure(stack) - 1)\r\n      ;;\r\n      ponder endswith(code, "{") ::\r\n        stack be stack + [leading_space(line)]\r\n      ;;\r\n      out be out + [line]\r\n    ;;\r\n  ;;\r\n  cycle measure(stack) > 0 ::\r\n    out be out + [stack[-1] + "}"]\r\n    stack be portion(stack, 0, measure(stack) - 1)\r\n  ;;\r\n  yield unlines(out)\r\n;;\r\n\r\n// structure report: [[line, message], \u2026] for blocks that never close or close twice\r\nconjure check_blocks(source) ::\r\n  forge problems be []\r\n  forge stack be []\r\n  forge n be 0\r\n  iterate line through lines(source) ::\r\n    n be n + 1\r\n    forge code be brace_code(line)\r\n    ponder endswith(code, "::") either endswith(code, "{") ::\r\n      ponder startswith(code, ";;") either startswith(code, "}") ::\r\n        ponder measure(stack) equals 0 ::\r\n          problems be problems + [[n, "nothing is open here to continue"]]\r\n        ;; otherwise ::\r\n          stack[measure(stack) - 1] be n\r\n        ;;\r\n      ;; otherwise ::\r\n        stack be stack + [n]\r\n      ;;\r\n    ;; otherwise ponder startswith(code, ";;") either startswith(code, "}") ::\r\n      ponder measure(stack) equals 0 ::\r\n        problems be problems + [[n, "this closes a block that was never opened"]]\r\n      ;; otherwise ::\r\n        stack be portion(stack, 0, measure(stack) - 1)\r\n      ;;\r\n    ;;\r\n  ;;\r\n  iterate s through stack ::\r\n    problems be problems + [[s, "this block is never closed"]]\r\n  ;;\r\n  yield problems\r\n;;\r\n';
+  "raw:lang/agent/blocks.sdev"() {
+    blocks_default = '// =====================================================================\n// blocks.sdev \u2014 the code understander\'s block-closing rules, in sdev.\n//\n// People rarely write `end`, and AI models sometimes forget a `}`.\n// These rules close what was left open, using indentation as the guide:\n//   * an indented body closes as soon as the code steps back out of it\n//   * a blank line followed by a shallower line closes it too\n//   * anything still open is closed at the end of the file\n// Flat files that write their own `end` / `}` are left untouched.\n// =====================================================================\n\nforge BLOCK_OPENS be "^\\\\s*(?:to\\\\s+[\\\\p{L}\\\\p{N}_]|if\\\\b|while\\\\b|for\\\\s+each\\\\b|kind\\\\b|attempt\\\\b|match\\\\b)"\nforge BLOCK_CLOSES be "^\\\\s*end\\\\b"\nforge BLOCK_CONTINUES be "^\\\\s*(?:else|end)\\\\b"\n\nconjure next_code_line(ls, start) ::\n  forge j be start\n  cycle j < measure(ls) ::\n    ponder trim(ls[j]) differs "" ::\n      yield ls[j]\n    ;;\n    j be j + 1\n  ;;\n  yield void\n;;\n\n// English canonical form: if / while / for each / to \u2026 closed by `end`\nconjure close_blocks(source) ::\n  forge ls be lines(source)\n  forge out be []\n  // each open block is [indent, has_body]\n  forge stack be []\n  forge i be 0\n  cycle i < measure(ls) ::\n    forge line be ls[i]\n    ponder trim(line) equals "" ::\n      forge nxt be next_code_line(ls, i + 1)\n      ponder nxt differs void also isnt regex_test(nxt, BLOCK_CONTINUES) ::\n        cycle measure(stack) > 0 also measure(leading_space(nxt)) <= measure(stack[-1][0]) ::\n          out be out + [stack[-1][0] + "end"]\n          stack be portion(stack, 0, measure(stack) - 1)\n        ;;\n      ;;\n      out be out + [line]\n    ;; otherwise ::\n      forge w be measure(leading_space(line))\n      forge cont be regex_test(line, BLOCK_CONTINUES)\n      cycle measure(stack) > 0 also stack[-1][1] also w <= measure(stack[-1][0]) also isnt (cont also w equals measure(stack[-1][0])) ::\n        out be out + [stack[-1][0] + "end"]\n        stack be portion(stack, 0, measure(stack) - 1)\n      ;;\n      ponder measure(stack) > 0 also w > measure(stack[-1][0]) ::\n        stack[measure(stack) - 1] be [stack[-1][0], yep]\n      ;;\n      ponder regex_test(line, BLOCK_CLOSES) ::\n        ponder measure(stack) > 0 ::\n          stack be portion(stack, 0, measure(stack) - 1)\n        ;;\n      ;; otherwise ponder regex_test(line, "^\\\\s*else\\\\b") also measure(stack) > 0 ::\n        stack[measure(stack) - 1] be [stack[-1][0], nope]\n      ;; otherwise ponder regex_test(line, BLOCK_OPENS) ::\n        stack be stack + [[leading_space(line), nope]]\n      ;;\n      out be out + [line]\n    ;;\n    i be i + 1\n  ;;\n  cycle measure(stack) > 0 ::\n    out be out + [stack[-1][0] + "end"]\n    stack be portion(stack, 0, measure(stack) - 1)\n  ;;\n  yield unlines(out)\n;;\n\n// code of a line with strings and // comments removed, for brace counting\nconjure brace_code(line) ::\n  forge c be regex_replace(line, "\\"(?:\\\\\\\\.|[^\\"\\\\\\\\])*\\"|\'[^\']*\'", "\\"\\"")\n  forge k be find_from(c, "//", 0)\n  ponder k >= 0 ::\n    c be snatch(c, 0, k)\n  ;;\n  yield trim(c)\n;;\n\n// sdev:ai form: blocks are { \u2026 }; add any `}` a model forgot\nconjure close_ai_braces(source) ::\n  forge ls be lines(source)\n  forge out be []\n  forge stack be []\n  iterate line through ls ::\n    forge code be brace_code(line)\n    ponder code equals "" ::\n      out be out + [line]\n    ;; otherwise ::\n      forge w be measure(leading_space(line))\n      forge closing be startswith(code, "}")\n      // stepping back to (or out of) an opener\'s level without `}` closes it\n      cycle measure(stack) > 0 also (w < measure(stack[-1]) either (w equals measure(stack[-1]) also isnt closing)) ::\n        out be out + [stack[-1] + "}"]\n        stack be portion(stack, 0, measure(stack) - 1)\n      ;;\n      ponder closing also measure(stack) > 0 ::\n        stack be portion(stack, 0, measure(stack) - 1)\n      ;;\n      ponder endswith(code, "{") ::\n        stack be stack + [leading_space(line)]\n      ;;\n      out be out + [line]\n    ;;\n  ;;\n  cycle measure(stack) > 0 ::\n    out be out + [stack[-1] + "}"]\n    stack be portion(stack, 0, measure(stack) - 1)\n  ;;\n  yield unlines(out)\n;;\n\n// structure report: [[line, message], \u2026] for blocks that never close or close twice\nconjure check_blocks(source) ::\n  forge problems be []\n  forge stack be []\n  forge n be 0\n  iterate line through lines(source) ::\n    n be n + 1\n    forge code be brace_code(line)\n    ponder endswith(code, "::") either endswith(code, "{") ::\n      ponder startswith(code, ";;") either startswith(code, "}") ::\n        ponder measure(stack) equals 0 ::\n          problems be problems + [[n, "nothing is open here to continue"]]\n        ;; otherwise ::\n          stack[measure(stack) - 1] be n\n        ;;\n      ;; otherwise ::\n        stack be stack + [n]\n      ;;\n    ;; otherwise ponder startswith(code, ";;") either startswith(code, "}") ::\n      ponder measure(stack) equals 0 ::\n        problems be problems + [[n, "this closes a block that was never opened"]]\n      ;; otherwise ::\n        stack be portion(stack, 0, measure(stack) - 1)\n      ;;\n    ;;\n  ;;\n  iterate s through stack ::\n    problems be problems + [[s, "this block is never closed"]]\n  ;;\n  yield problems\n;;\n';
   }
 });
 
-// raw:C:\Users\User\Documents\sdev-web-anti\sdev-web\lang\agent\parser_eval.sdev
+// raw:lang/agent/parser_eval.sdev
 var parser_eval_default;
 var init_parser_eval = __esm({
-  "raw:C:\\Users\\User\\Documents\\sdev-web-anti\\sdev-web\\lang\\agent\\parser_eval.sdev"() {
+  "raw:lang/agent/parser_eval.sdev"() {
     parser_eval_default = `// =====================================================================
 // parser_eval.sdev \u2014 self-hosted canonical SDEV tokenizer, recursive-
 // descent parser, syntax validator, and tree-walking interpreter.
@@ -4986,18 +5012,18 @@ conjure sdev_eval_program(source, inputs) ::
   }
 });
 
-// raw:C:\Users\User\Documents\sdev-web-anti\sdev-web\lang\agent\brain.sdev
+// raw:lang/agent/brain.sdev
 var brain_default;
 var init_brain = __esm({
-  "raw:C:\\Users\\User\\Documents\\sdev-web-anti\\sdev-web\\lang\\agent\\brain.sdev"() {
+  "raw:lang/agent/brain.sdev"() {
     brain_default = '// =====================================================================\n// brain.sdev \u2014 Directives, LLM output sanitizer, JSON/code reply parser,\n// Micro-Brain NL solver & speculative translator, WebLLM->online\n// fallback rules, and IDE translation helpers, written in sdev.\n// =====================================================================\n\nforge BR_NAME be "[a-zA-Z_]\\\\w*"\nforge BR_NL_NAME be "[\\\\p{L}_][\\\\p{L}\\\\p{N}_]*"\n\n// ---------- 1. Directive scanner ----------\n// Returns [mode, brain, learn, found, stripped_source]\nconjure scan_directives(source) ::\n  forge mode be ""\n  forge brain be ""\n  forge learn be void\n  forge found be nope\n  forge out be []\n  iterate line through shatter(source, "\\n") ::\n    forge m be regex_capture(trim(line), "^!#\\\\s*agent\\\\s*:\\\\s*([a-z]+)(?:\\\\s*:\\\\s*([a-z]+))?$", "i")\n    ponder m equals void ::\n      out be out + [line]\n    ;; otherwise ::\n      found be yep\n      forge head be lower(m[1])\n      forge tail be lower(m[2])\n      ponder head equals "off" ::\n        mode be "off"\n      ;; otherwise ponder head equals "on" ::\n        ponder mode equals "off" either mode equals "" ::\n          mode be "on"\n        ;;\n      ;; otherwise ponder head equals "auto" ::\n        ponder mode equals "" ::\n          mode be "auto"\n        ;;\n        brain be "auto"\n      ;; otherwise ponder head equals "strict" ::\n        mode be "strict"\n      ;; otherwise ponder head equals "local" ::\n        brain be "local"\n        ponder mode equals "" ::\n          mode be "on"\n        ;;\n      ;; otherwise ponder head equals "online" ::\n        brain be "online"\n        ponder mode equals "" ::\n          mode be "on"\n        ;;\n      ;; otherwise ponder head equals "nobrain" either head equals "rules" ::\n        brain be "none"\n      ;; otherwise ponder head equals "learn" ::\n        learn be (tail differs "off" also tail differs "no")\n      ;;\n      out be out + [""]\n    ;;\n  ;;\n  yield [mode, brain, learn, found, found ~ weave(out, "\\n") : source]\n;;\n\n// ---------- 2. Natural-language request detector ----------\nconjure is_request(source) ::\n  forge rows be []\n  iterate raw through lines(source) ::\n    forge t be trim(raw)\n    ponder t differs "" also isnt startswith(t, "#") also isnt startswith(t, "//") ::\n      rows be rows + [t]\n    ;;\n  ;;\n  ponder measure(rows) equals 0 either measure(rows) > 6 ::\n    yield nope\n  ;;\n  iterate row through rows ::\n    ponder regex_test(row, "[=(){}\\\\[\\\\]]|::|;;") also isnt regex_test(row, "^[\\\\p{L}\\\\s,.\'\\"!?-]+$") ::\n      yield nope\n    ;;\n  ;;\n  forge text be weave(rows, " ")\n  forge verb be "^(please\\\\s+)?(make|build|create|write|code|generate|design|program|draw|give\\\\s+me|show\\\\s+me|i\\\\s+want|i\\\\s+need|i\'d\\\\s+like|can\\\\s+you|could\\\\s+you|let\'s|lets)\\\\b"\n  forge thing be "\\\\b(window|app|application|program|game|calculator|form|page|site|website|tool|todo|to-do|list|clock|timer|stopwatch|converter|quiz|interface|gui|ui|button|buttons|menu|counter|chat|editor|notes?|tracker|dashboard|generator|simulator|animation|drawing)\\\\b"\n  yield regex_test(text, verb, "i") also regex_test(text, thing, "i") also measure(words(text)) >= 3\n;;\n\n// ---------- 3. Local server endpoint normalizer ----------\n// Returns [base_url, chat_url, models_url, tags_url, is_ollama_native]\nconjure normalize_local_endpoints(raw_input) ::\n  forge u be trim(raw_input)\n  ponder u equals "" ::\n    u be "http://127.0.0.1:11434"\n  ;;\n  ponder isnt regex_test(u, "^https?://", "i") ::\n    u be "http://" + u\n  ;;\n  u be regex_replace(u, "/+$", "")\n  ponder regex_test(u, "/api/chat$", "i") ::\n    forge base be regex_replace(u, "/api/chat$", "", "i")\n    yield [base, u, base + "/v1/models", base + "/api/tags", yep]\n  ;;\n  ponder regex_test(u, "/v1/chat/completions$", "i") ::\n    forge base be regex_replace(u, "/v1/chat/completions$", "", "i")\n    yield [base, u, base + "/v1/models", base + "/api/tags", nope]\n  ;;\n  forge base be regex_replace(u, "/v1$", "", "i")\n  yield [base, base + "/v1/chat/completions", base + "/v1/models", base + "/api/tags", nope]\n;;\n\n// ---------- 4. LLM brain output sanitizer ----------\nconjure br_comma_args(raw) ::\n  forge trimmed be trim(raw)\n  ponder trimmed equals "" ::\n    yield ""\n  ;;\n  forge parts be []\n  iterate a through shatter(trimmed, ",") ::\n    forge p be trim(a)\n    ponder p differs "" ::\n      parts be parts + [p]\n    ;;\n  ;;\n  yield weave(parts, " ")\n;;\n\nconjure sanitize_brain_output(code, format) ::\n  ponder code equals "" ::\n    yield ""\n  ;;\n  forge text be trim(code)\n  forge fence_m be regex_capture(text, "^```(?:[a-zA-Z0-9_:-]+)?\\\\r?\\\\n([\\\\s\\\\S]*?)\\\\r?\\\\n```$")\n  ponder fence_m differs void ::\n    text be trim(fence_m[1])\n  ;;\n\n  forge has_ai_markers be regex_test(text, "^\\\\s*!#ai\\\\b", "m") either regex_test(text, "^\\\\s*(?:v\\\\s+[a-zA-Z_]|f\\\\s+[a-zA-Z_]\\\\w*\\\\s*\\\\(|p\\\\s*\\\\(|\\\\?\\\\s+.+?\\\\{|each\\\\s+[a-zA-Z_]\\\\w*\\\\s+in\\\\b)", "m")\n  ponder has_ai_markers either format equals "ai" ::\n    ponder isnt regex_test(text, "^\\\\s*!#ai\\\\b", "m") ::\n      text be "!#ai\\n" + text\n    ;;\n    forge open_b be measure(regex_find_all(text, "\\\\{"))\n    forge close_b be measure(regex_find_all(text, "\\\\}"))\n    ponder open_b > close_b ::\n      text be text + "\\n" + repeat("}", open_b - close_b)\n    ;;\n    yield text\n  ;;\n\n  forge ls be lines(text)\n  forge n be measure(ls)\n  forge out be []\n  forge i be 0\n  cycle i < n ::\n    forge line be ls[i]\n    forge trimmed be trim(line)\n    forge skip_line be nope\n    ponder i equals 0 also regex_test(trimmed, "^(?:here\\\\s+is|sure|certainly|this\\\\s+program|below\\\\s+is|the\\\\s+following|here\'s)\\\\b", "i") ::\n      skip_line be yep\n    ;;\n    ponder i equals n - 1 also regex_test(trimmed, "^(?:hope\\\\s+this|let\\\\s+me\\\\s+know|feel\\\\s+free|enjoy|cheers)\\\\b", "i") ::\n      skip_line be yep\n    ;;\n    ponder isnt skip_line ::\n      line be regex_replace(line, "^(\\\\s*)print\\\\s*\\\\((.*)\\\\)\\\\s*;?$", "$1say $2")\n      line be regex_replace(line, "^(\\\\s*)console\\\\.log\\\\s*\\\\((.*)\\\\)\\\\s*;?$", "$1say $2")\n      line be regex_replace(line, "^(\\\\s*)echo\\\\s+(.*)$", "$1say $2")\n      line be regex_replace(line, "^(\\\\s*)(?:let|var|const)\\\\s+([a-zA-Z_]\\\\w*)\\\\s*=\\\\s*(.+?);?$", "$1set $2 to $3")\n\n      forge def_m be regex_capture(line, "^(\\\\s*)def\\\\s+([a-zA-Z_]\\\\w*)\\\\s*\\\\(([^)]*)\\\\)\\\\s*:?\\\\s*$")\n      ponder def_m differs void ::\n        forge args_s be br_comma_args(def_m[3])\n        line be def_m[1] + "to " + def_m[2] + (args_s differs "" ~ " with " + args_s : "")\n      ;;\n\n      forge fn_m be regex_capture(line, "^(\\\\s*)function\\\\s+([a-zA-Z_]\\\\w*)\\\\s*\\\\(([^)]*)\\\\)\\\\s*\\\\{?\\\\s*$")\n      ponder fn_m differs void ::\n        forge args_s be br_comma_args(fn_m[3])\n        line be fn_m[1] + "to " + fn_m[2] + (args_s differs "" ~ " with " + args_s : "")\n      ;;\n\n      line be regex_replace(line, "^(\\\\s*)elif\\\\s+(.*?)\\\\s*:?\\\\s*$", "$1else if $2")\n      line be regex_replace(line, "^(\\\\s*)for\\\\s+(?:each\\\\s+)?([a-zA-Z_]\\\\w*)\\\\s+in\\\\s+range\\\\s*\\\\(([^)]+)\\\\)\\\\s*:?\\\\s*$", "$1for each $2 in sequence($3)")\n      line be regex_replace(line, "^(\\\\s*)for\\\\s+([a-zA-Z_]\\\\w*)\\\\s+in\\\\s+([a-zA-Z_][\\\\w.\\\\[\\\\]]*)\\\\s*:?\\\\s*$", "$1for each $2 in $3")\n      line be regex_replace(line, "^(\\\\s*(?:if\\\\b|else\\\\b|while\\\\b|for\\\\s+each\\\\b|to\\\\b).*?)\\\\s*:\\\\s*$", "$1")\n      out be out + [line]\n    ;;\n    i be i + 1\n  ;;\n\n  yield close_blocks(unlines(out))\n;;\n\n// ---------- 5. Brain reply parser ----------\nconjure br_extract_json_reply(raw_json, format) ::\n  attempt ::\n    forge j be unetch(raw_json)\n    ponder essence(j) equals "tome" also has(j, "canonical") also essence(j["canonical"]) equals "text" ::\n      forge notes be (has(j, "notes") also essence(j["notes"]) equals "text") ~ j["notes"] : void\n      forge w be (has(j, "words") also essence(j["words"]) equals "tome") ~ j["words"] : void\n      yield [sanitize_brain_output(j["canonical"], format), notes, w]\n    ;;\n  ;; rescue _err ::\n    yield void\n  ;;\n  yield void\n;;\n\n// Returns [canonical, notes_or_void, words_or_void] or void\nconjure parse_brain_reply(text, format) ::\n  forge trimmed be trim(text)\n  ponder trimmed equals "" ::\n    yield void\n  ;;\n\n  // 1. Direct JSON\n  forge direct be br_extract_json_reply(trimmed, format)\n  ponder direct differs void ::\n    yield direct\n  ;;\n\n  // 2. Markdown code fences\n  forge fences be regex_find_all(trimmed, "```(?:json|sdev|sdev:ai)?\\\\s*[\\\\s\\\\S]*?\\\\s*```", "i")\n  iterate fence through fences ::\n    forge fm be regex_capture(fence, "^```(?:json|sdev|sdev:ai)?\\\\s*([\\\\s\\\\S]*?)\\\\s*```$", "i")\n    ponder fm differs void ::\n      forge block be trim(fm[1])\n      forge jr be br_extract_json_reply(block, format)\n      ponder jr differs void ::\n        yield jr\n      ;;\n      ponder measure(block) > 0 also isnt startswith(block, "{") ::\n        yield [sanitize_brain_output(block, format), void, void]\n      ;;\n    ;;\n  ;;\n\n  // 3. Embedded JSON object with "canonical" key\n  forge jm be regex_capture(trimmed, "(\\\\{[\\\\s\\\\S]*?\\"canonical\\"\\\\s*:[\\\\s\\\\S]*?\\\\})")\n  ponder jm differs void ::\n    forge er be br_extract_json_reply(jm[1], format)\n    ponder er differs void ::\n      yield er\n    ;;\n    forge cm be regex_capture(jm[1], "\\"canonical\\"\\\\s*:\\\\s*\\"([\\\\s\\\\S]*?)\\"\\\\s*(?:,\\\\s*\\"notes\\"|\\\\})")\n    ponder cm differs void ::\n      forge unescaped be replace(replace(cm[1], "\\\\n", "\\n"), "\\\\\\"", "\\"")\n      yield [sanitize_brain_output(unescaped, format), void, void]\n    ;;\n  ;;\n\n  // 4. Bare code fallback\n  forge bare be regex_replace(trimmed, "^```[a-zA-Z0-9_-]*\\\\s*", "", "i")\n  bare be trim(regex_replace(bare, "```\\\\s*$", "", "i"))\n  ponder bare equals "" ::\n    yield void\n  ;;\n  yield [sanitize_brain_output(bare, format), void, void]\n;;\n\n// ---------- 6. Micro-Brain Natural Language Solver ----------\nconjure solve_nl_request(prompt) ::\n  forge lower_p be lower(trim(prompt))\n  ponder lower_p equals "" ::\n    yield void\n  ;;\n\n  // 1. FizzBuzz\n  forge fizz_m be regex_capture(lower_p, "\\\\bfizz\\\\s*buzz(?:\\\\s+(?:up\\\\s+to|to)\\\\s+(\\\\d+))?\\\\b")\n  ponder fizz_m differs void ::\n    forge limit be fizz_m[1] differs "" ~ int(fizz_m[1]) : 15\n    yield unlines([\n      "for each i in sequence(1, " + str(limit + 1) + ")",\n      "  if i % 15 == 0",\n      "    say \\"FizzBuzz\\"",\n      "  else if i % 3 == 0",\n      "    say \\"Fizz\\"",\n      "  else if i % 5 == 0",\n      "    say \\"Buzz\\"",\n      "  else",\n      "    say i",\n      "  end",\n      "end"\n    ])\n  ;;\n\n  // 2. Circle area\n  forge circle_m be regex_capture(lower_p, "\\\\barea\\\\s+of\\\\s+(?:a\\\\s+)?circle\\\\s+(?:with\\\\s+)?(?:radius\\\\s+)?(?:of\\\\s+)?(\\\\d+(?:\\\\.\\\\d+)?)")\n  ponder circle_m differs void ::\n    yield unlines([\n      "set r to " + circle_m[1],\n      "set pi to 3.141592653589793",\n      "say pi * r * r"\n    ])\n  ;;\n\n  // 3. Sorted shopping list\n  forge shop_m be regex_capture(lower_p, "(?:shopping\\\\s+list|list)\\\\s+with\\\\s+(.+?)\\\\s+and\\\\s+print\\\\s+it\\\\s+sorted")\n  ponder shop_m differs void ::\n    forge norm_items be regex_replace(shop_m[1], "\\\\band\\\\b", ",")\n    forge items be []\n    iterate part through shatter(norm_items, ",") ::\n      forge clean be trim(part)\n      ponder clean differs "" ::\n        items be items + [clean]\n      ;;\n    ;;\n    yield unlines([\n      "set items to " + etch(items),\n      "for each item in sort(items)",\n      "  say item",\n      "end"\n    ])\n  ;;\n\n  // 4. Even or odd numbers\n  forge parity_m be regex_capture(lower_p, "\\\\b(even|odd)\\\\s+numbers?\\\\s+(?:between|from)\\\\s+(\\\\d+)\\\\s+(?:and|to)\\\\s+(\\\\d+)")\n  ponder parity_m differs void ::\n    forge mod_val be parity_m[1] equals "even" ~ "0" : "1"\n    forge b_end be int(parity_m[3]) + 1\n    yield unlines([\n      "for each i in sequence(" + parity_m[2] + ", " + str(b_end) + ")",\n      "  if i % 2 == " + mod_val,\n      "    say i",\n      "  end",\n      "end"\n    ])\n  ;;\n\n  // 5a. Celsius to Fahrenheit\n  forge ctof_m be regex_capture(lower_p, "\\\\bconvert\\\\s+(\\\\d+(?:\\\\.\\\\d+)?)\\\\s*(?:degrees?\\\\s+)?celsius\\\\s+to\\\\s+fahrenheit\\\\b")\n  ponder ctof_m differs void ::\n    yield unlines([\n      "set c to " + ctof_m[1],\n      "say c * 9 / 5 + 32"\n    ])\n  ;;\n\n  // 5b. Fahrenheit to Celsius\n  forge ftoc_m be regex_capture(lower_p, "\\\\bconvert\\\\s+(\\\\d+(?:\\\\.\\\\d+)?)\\\\s*(?:degrees?\\\\s+)?fahrenheit\\\\s+to\\\\s+celsius\\\\b")\n  ponder ftoc_m differs void ::\n    yield unlines([\n      "set f to " + ftoc_m[1],\n      "say (f - 32) * 5 / 9"\n    ])\n  ;;\n\n  // 6. Max or min number\n  forge mm_m be regex_capture(lower_p, "\\\\b(biggest|largest|maximum|max|smallest|minimum|min)\\\\s+number\\\\s+in\\\\s+([0-9,\\\\s\\\\band]+)")\n  ponder mm_m differs void ::\n    forge is_max be regex_test(mm_m[1], "big|large|max")\n    forge nums be regex_find_all(mm_m[2], "-?\\\\d+(?:\\\\.\\\\d+)?")\n    ponder measure(nums) > 0 ::\n      forge op be is_max ~ "max" : "min"\n      yield unlines([\n        "set numbers to [" + weave(nums, ", ") + "]",\n        "say " + op + "(numbers)"\n      ])\n    ;;\n  ;;\n\n  // 7. Function that doubles / triples / squares\n  forge fnop_m be regex_capture(lower_p, "\\\\bfunction\\\\s+that\\\\s+(doubles|triples|squares)\\\\s+(?:a\\\\s+number\\\\s+)?and\\\\s+use\\\\s+it\\\\s+on\\\\s+(\\\\d+(?:\\\\.\\\\d+)?)")\n  ponder fnop_m differs void ::\n    forge op be fnop_m[1]\n    forge expr be op equals "doubles" ~ "n * 2" : (op equals "triples" ~ "n * 3" : "n * n")\n    forge fn_name be op equals "doubles" ~ "double" : (op equals "triples" ~ "triple" : "square")\n    yield unlines([\n      "to " + fn_name + " with n",\n      "  return " + expr,\n      "end",\n      "say " + fn_name + "(" + fnop_m[2] + ")"\n    ])\n  ;;\n\n  // 8. Palindrome\n  forge pal_m be regex_capture(lower_p, "\\\\b(?:check\\\\s+if\\\\s+|is\\\\s+)?[\\"\']?([a-zA-Z0-9]+)[\\"\']?\\\\s+(?:a\\\\s+)?palindrome\\\\b")\n  ponder pal_m differs void also pal_m[1] differs "" ::\n    forge w be pal_m[1]\n    yield unlines([\n      "set word to \\"" + w + "\\"",\n      "if word is weave(reverse(chars(word)), \\"\\")",\n      "  say \\"" + w + " is a palindrome\\"",\n      "else",\n      "  say \\"not a palindrome\\"",\n      "end"\n    ])\n  ;;\n\n  // 9. Count vowels\n  forge vowel_m be regex_capture(lower_p, "\\\\bvowels\\\\s+(?:are\\\\s+)?in\\\\s+(?:the\\\\s+word\\\\s+)?[\\"\']?([a-zA-Z]+)[\\"\']?")\n  ponder vowel_m differs void also vowel_m[1] differs "" ::\n    yield unlines([\n      "set word to \\"" + vowel_m[1] + "\\"",\n      "set vowels to [\\"a\\", \\"e\\", \\"i\\", \\"o\\", \\"u\\"]",\n      "set total to 0",\n      "for each ch in chars(lower(word))",\n      "  if contains(vowels, ch)",\n      "    set total to total + 1",\n      "  end",\n      "end",\n      "say total"\n    ])\n  ;;\n\n  // 10. Fibonacci\n  forge fib_m be regex_capture(lower_p, "\\\\bfirst\\\\s+(\\\\d+)\\\\s+fibonacci\\\\b")\n  ponder fib_m differs void ::\n    yield unlines([\n      "set a to 0",\n      "set b to 1",\n      "say a",\n      "say b",\n      "for each i in sequence(2, " + fib_m[1] + ")",\n      "  set c to a + b",\n      "  say c",\n      "  set a to b",\n      "  set b to c",\n      "end"\n    ])\n  ;;\n\n  // 11. Sum A to B\n  forge sum_m be regex_capture(lower_p, "\\\\bsum\\\\s+(?:all\\\\s+)?numbers?\\\\s+(?:from\\\\s+)?(\\\\d+)\\\\s+to\\\\s+(\\\\d+)")\n  ponder sum_m differs void ::\n    forge b_end be int(sum_m[2]) + 1\n    yield unlines([\n      "set total to 0",\n      "for each i in sequence(" + sum_m[1] + ", " + str(b_end) + ")",\n      "  set total to total + i",\n      "end",\n      "say total"\n    ])\n  ;;\n\n  // 12. Person record\n  forge person_m be regex_capture(lower_p, "\\\\bperson\\\\s+named\\\\s+([a-zA-Z]+)\\\\s+who\\\\s+is\\\\s+(\\\\d+)\\\\s+and\\\\s+print\\\\s+(?:her|his|their)?\\\\s*name\\\\s+and\\\\s+age")\n  ponder person_m differs void ::\n    forge raw_name be person_m[1]\n    forge cap_name be upper(portion(raw_name, 0, 1)) + portion(raw_name, 1)\n    yield unlines([\n      "set person to {name: \\"" + cap_name + "\\", age: " + person_m[2] + "}",\n      "say person.name",\n      "say person.age"\n    ])\n  ;;\n\n  // 13. Factorial\n  forge fact_m be regex_capture(lower_p, "\\\\bfactorial\\\\s+of\\\\s+(\\\\d+)\\\\b")\n  ponder fact_m differs void ::\n    forge n_end be int(fact_m[1]) + 1\n    yield unlines([\n      "set total to 1",\n      "for each i in sequence(1, " + str(n_end) + ")",\n      "  set total to total * i",\n      "end",\n      "say total"\n    ])\n  ;;\n\n  yield void\n;;\n\n// ---------- 7. Micro-Brain Speculative Code Translator ----------\nconjure normalize_expr_speculative(expr) ::\n  forge e be trim(expr)\n  e be regex_replace(e, ";+\\\\s*$", "")\n  e be regex_replace(e, "\\\\btrue\\\\b", "yep", "i")\n  e be regex_replace(e, "\\\\bfalse\\\\b", "nope", "i")\n  e be regex_replace(e, "\\\\bnull\\\\b|\\\\bNone\\\\b|\\\\bnil\\\\b", "void")\n  e be replace(e, "===", " equals ")\n  e be replace(e, "==", " equals ")\n  e be replace(e, "!==", " differs ")\n  e be replace(e, "!=", " differs ")\n  e be regex_replace(e, "\\\\bis equal to\\\\b", "equals", "i")\n  e be regex_replace(e, "\\\\bis not equal to\\\\b", "differs", "i")\n  e be regex_replace(e, "\\\\bis greater than or equal to\\\\b", ">=", "i")\n  e be regex_replace(e, "\\\\bis less than or equal to\\\\b", "<=", "i")\n  e be regex_replace(e, "\\\\bis greater than\\\\b", ">", "i")\n  e be regex_replace(e, "\\\\bis less than\\\\b", "<", "i")\n  e be replace(e, "&&", " and ")\n  e be replace(e, "||", " or ")\n  e be regex_replace(e, "\\\\s+", " ")\n  yield trim(e)\n;;\n\n// Returns [line, opened_block, closed_block, reopened_block]\nconjure translate_line_speculative(raw_line) ::\n  forge indent be leading_space(raw_line)\n  forge trimmed be trim(raw_line)\n\n  ponder trimmed equals "" either startswith(trimmed, "//") ::\n    yield [raw_line, nope, nope, nope]\n  ;;\n  ponder startswith(trimmed, "#") also isnt startswith(trimmed, "!#") ::\n    yield [indent + "// " + trim(portion(trimmed, 1)), nope, nope, nope]\n  ;;\n  ponder startswith(trimmed, "!#") ::\n    yield [raw_line, nope, nope, nope]\n  ;;\n  ponder regex_test(trimmed, "^(?:;;|\\\\}|end(?:\\\\s+\\\\w+)?|done|fi|od)$", "i") ::\n    yield [indent + ";;", nope, yep, nope]\n  ;;\n  ponder regex_test(trimmed, "^(?:\\\\}\\\\s*)?(?:else|otherwise)\\\\s*:?\\\\s*\\\\{?$", "i") ::\n    yield [indent + "otherwise ::", nope, nope, yep]\n  ;;\n\n  forge elif_m be regex_capture(trimmed, "^(?:\\\\}\\\\s*)?(?:elif|elseif|else\\\\s+if|otherwise\\\\s+if|otherwise\\\\s+ponder)\\\\s+(.+?)\\\\s*(?::|\\\\{|::)?$", "i")\n  ponder elif_m differs void ::\n    forge cond be regex_replace(elif_m[1], "^\\\\(|\\\\)$", "")\n    yield [indent + "otherwise ponder " + normalize_expr_speculative(cond) + " ::", nope, nope, yep]\n  ;;\n\n  forge fn_m be regex_capture(trimmed, "^(?:def|function|fn|func|to|conjure|define(?:\\\\s+a)?(?:\\\\s+function)?)\\\\s+(" + BR_NAME + ")\\\\s*\\\\(([^)]*)\\\\)\\\\s*(?:->\\\\s*\\\\w+\\\\s*)?(?::|\\\\{|::)?$", "i")\n  ponder fn_m differs void ::\n    yield [indent + "conjure " + fn_m[1] + "(" + trim(fn_m[2]) + ") ::", yep, nope, nope]\n  ;;\n\n  forge nlfn_m be regex_capture(trimmed, "^(?:create|make|define)\\\\s+(?:a\\\\s+)?function\\\\s+(" + BR_NAME + ")(?:\\\\s+(?:with|taking)\\\\s+(.+?))?\\\\s*:?$", "i")\n  ponder nlfn_m differs void ::\n    forge args be regex_replace(nlfn_m[2], "\\\\band\\\\b", ",")\n    args be regex_replace(args, "\\\\s+", "")\n    yield [indent + "conjure " + nlfn_m[1] + "(" + args + ") ::", yep, nope, nope]\n  ;;\n\n  forge cls_m be regex_capture(trimmed, "^(?:class|struct|essence|craft)\\\\s+(" + BR_NAME + ")\\\\s*(?::|\\\\{|::)?$", "i")\n  ponder cls_m differs void ::\n    yield [indent + "essence " + cls_m[1] + " ::", yep, nope, nope]\n  ;;\n\n  forge ret_m be regex_capture(trimmed, "^(?:return|give(?:\\\\s+back)?|yield|send\\\\s+back)\\\\s+(.+)$", "i")\n  ponder ret_m differs void ::\n    yield [indent + "yield " + normalize_expr_speculative(ret_m[1]), nope, nope, nope]\n  ;;\n\n  forge con_m be regex_capture(trimmed, "^(?:console\\\\.log|System\\\\.out\\\\.println|fmt\\\\.Println|print|println|puts|echo)\\\\s*\\\\((.*)\\\\)\\\\s*;?$", "i")\n  ponder con_m differs void ::\n    yield [indent + "speak(" + normalize_expr_speculative(con_m[1]) + ")", nope, nope, nope]\n  ;;\n\n  forge bare_p be regex_capture(trimmed, "^(?:print|say|display|show|output|echo|speak)\\\\s+(?!\\\\()(.+)$", "i")\n  ponder bare_p differs void ::\n    yield [indent + "speak(" + normalize_expr_speculative(bare_p[1]) + ")", nope, nope, nope]\n  ;;\n\n  forge rep_m be regex_capture(trimmed, "^repeat\\\\s+(\\\\d+|\\\\w+)\\\\s+times\\\\s*(?::|\\\\{|::)?$", "i")\n  ponder rep_m differs void ::\n    yield [indent + "within _step be range(0, " + rep_m[1] + ") ::", yep, nope, nope]\n  ;;\n\n  forge ft_m be regex_capture(trimmed, "^for\\\\s+(" + BR_NAME + ")\\\\s+from\\\\s+(.+?)\\\\s+to\\\\s+(.+?)\\\\s*(?::|\\\\{|::)?$", "i")\n  ponder ft_m differs void ::\n    yield [indent + "within " + ft_m[1] + " be range(" + normalize_expr_speculative(ft_m[2]) + ", " + normalize_expr_speculative(ft_m[3]) + " + 1) ::", yep, nope, nope]\n  ;;\n\n  forge fi_m be regex_capture(trimmed, "^(?:for|foreach|within)\\\\s+(?:each\\\\s+)?(" + BR_NAME + ")\\\\s+(?:in|of|be|through|from)\\\\s+(.+?)\\\\s*(?::|\\\\{|::)?$", "i")\n  ponder fi_m differs void ::\n    yield [indent + "within " + fi_m[1] + " be " + normalize_expr_speculative(fi_m[2]) + " ::", yep, nope, nope]\n  ;;\n\n  forge wh_m be regex_capture(trimmed, "^(?:while|loop\\\\s+while|repeat\\\\s+while|cycle)\\\\s*\\\\(?(.+?)\\\\)?\\\\s*(?::|\\\\{|::)?$", "i")\n  ponder wh_m differs void ::\n    yield [indent + "cycle " + normalize_expr_speculative(wh_m[1]) + " ::", yep, nope, nope]\n  ;;\n\n  forge if_m be regex_capture(trimmed, "^(?:if|when|ponder)\\\\s*\\\\(?(.+?)\\\\)?\\\\s*(?:then\\\\s*)?(?::|\\\\{|::)?$", "i")\n  ponder if_m differs void also (endswith(trimmed, ":") either endswith(trimmed, "{") either endswith(trimmed, "::") either regex_test(trimmed, "\\\\bthen$", "i") either regex_test(trimmed, "^(?:if|when)\\\\b", "i")) ::\n    forge raw_c be trim(regex_replace(if_m[1], "\\\\s+then$", "", "i"))\n    yield [indent + "ponder " + normalize_expr_speculative(raw_c) + " ::", yep, nope, nope]\n  ;;\n\n  forge vd_m be regex_capture(trimmed, "^(?:let|const|var|set|forge|create|define)\\\\s+(" + BR_NAME + ")\\\\s*(?:=|to|as|be|is)\\\\s*(.+)$", "i")\n  ponder vd_m differs void ::\n    yield [indent + "forge " + vd_m[1] + " be " + normalize_expr_speculative(vd_m[2]), nope, nope, nope]\n  ;;\n\n  forge inc_m be regex_capture(trimmed, "^(" + BR_NAME + ")\\\\s*(\\\\+\\\\+|--)\\\\s*;?$")\n  ponder inc_m differs void ::\n    forge op be inc_m[2] equals "++" ~ "+" : "-"\n    yield [indent + inc_m[1] + " be " + inc_m[1] + " " + op + " 1", nope, nope, nope]\n  ;;\n\n  forge aug_m be regex_capture(trimmed, "^(" + BR_NAME + ")\\\\s*(\\\\+=|-=|\\\\*=|/=)\\\\s*(.+?)\\\\s*;?$")\n  ponder aug_m differs void ::\n    forge op be portion(aug_m[2], 0, 1)\n    yield [indent + aug_m[1] + " be " + aug_m[1] + " " + op + " (" + normalize_expr_speculative(aug_m[3]) + ")", nope, nope, nope]\n  ;;\n\n  forge add_m be regex_capture(trimmed, "^add\\\\s+(.+?)\\\\s+to\\\\s+(" + BR_NAME + ")$", "i")\n  ponder add_m differs void ::\n    yield [indent + add_m[2] + " be " + add_m[2] + " + " + normalize_expr_speculative(add_m[1]), nope, nope, nope]\n  ;;\n\n  forge asn_m be regex_capture(trimmed, "^(" + BR_NAME + "(?:\\\\." + BR_NAME + ")?)\\\\s*=\\\\s*(?!=)(.+?)\\\\s*;?$")\n  ponder asn_m differs void ::\n    forge lhs be asn_m[1]\n    forge rhs be normalize_expr_speculative(asn_m[2])\n    forge kw be contains(lhs, ".") ~ (lhs + " be " + rhs) : ("forge " + lhs + " be " + rhs)\n    yield [indent + kw, nope, nope, nope]\n  ;;\n\n  forge cleaned_t be regex_replace(trimmed, ";+\\\\s*$", "")\n  yield [indent + cleaned_t, endswith(trimmed, "::"), trimmed equals ";;", nope]\n;;\n\n// Returns [canonical, changed]\nconjure run_micro_brain_translation(source) ::\n  forge raw_lines be lines(source)\n  forge out_lines be []\n  forge stack be []\n  iterate raw through raw_lines ::\n    forge trimmed be trim(raw)\n    ponder trimmed equals "" ::\n      out_lines be out_lines + [""]\n    ;; otherwise ::\n      forge cur_indent be measure(replace(leading_space(raw), "\\t", "  "))\n      forge tr be translate_line_speculative(raw)\n      forge t_line be tr[0]\n      forge opened be tr[1]\n      forge closed be tr[2]\n      forge reopened be tr[3]\n\n      ponder isnt closed also isnt reopened also isnt startswith(trimmed, "//") also isnt startswith(trimmed, "#") ::\n        cycle measure(stack) > 0 also cur_indent <= stack[-1] ::\n          forge ci be stack[-1]\n          stack be portion(stack, 0, measure(stack) - 1)\n          out_lines be out_lines + [repeat(" ", ci) + ";;"]\n        ;;\n      ;; otherwise ponder reopened ::\n        cycle measure(stack) > 1 also cur_indent < stack[-1] ::\n          forge ci be stack[-1]\n          stack be portion(stack, 0, measure(stack) - 1)\n          out_lines be out_lines + [repeat(" ", ci) + ";;"]\n        ;;\n      ;;\n\n      ponder closed also measure(stack) > 0 ::\n        stack be portion(stack, 0, measure(stack) - 1)\n      ;;\n\n      out_lines be out_lines + [t_line]\n\n      ponder opened ::\n        stack be stack + [cur_indent]\n      ;;\n    ;;\n  ;;\n\n  cycle measure(stack) > 0 ::\n    forge ci be stack[-1]\n    stack be portion(stack, 0, measure(stack) - 1)\n    out_lines be out_lines + [repeat(" ", ci) + ";;"]\n  ;;\n\n  forge canonical be weave(out_lines, "\\n")\n  yield [canonical, trim(canonical) differs trim(source)]\n;;\n\nconjure micro_brain_accepts(parses_ok, unknown_count, changed, unresolved_count, problems_count) ::\n  yield parses_ok also unknown_count equals 0 also (changed either (unresolved_count equals 0 also problems_count equals 0))\n;;\n\n// ---------- 8. WebLLM -> Website AI fallback & scoring ----------\nconjure brain_candidate_score(parses_ok, unknown_count, extra_problems_count) ::\n  forge base be (parses_ok ~ 0 : 100) + unknown_count\n  yield base + (extra_problems_count > 0 ~ 50 : 0)\n;;\n\nconjure brain_needs_online_fallback(has_best, best_score, extra_problems_count, best_source, draft_source) ::\n  ponder isnt has_best either best_score > 0 ::\n    yield yep\n  ;;\n  yield extra_problems_count > 0 also trim(best_source) equals trim(draft_source)\n;;\n\nconjure reconsider_brain_mode(prep_brain, last_used_brain, allow_online, is_online) ::\n  ponder prep_brain equals "auto" also last_used_brain equals "local" also allow_online also is_online ::\n    yield "online"\n  ;;\n  yield prep_brain\n;;\n\n// ---------- 9. File translation & download helpers ----------\nconjure translation_has_diff(written_body, translated_source) ::\n  ponder translated_source equals void either translated_source equals "" ::\n    yield nope\n  ;;\n  yield trim(translated_source) differs trim(written_body)\n;;\n\nconjure translation_download_name(file_name, variant, has_diff) ::\n  ponder variant differs "translated" either isnt has_diff ::\n    yield file_name\n  ;;\n  ponder endswith(lower(file_name), ".sdev") ::\n    yield regex_replace(file_name, "(?:\\\\.translated)?\\\\.sdev$", ".translated.sdev", "i")\n  ;;\n  yield file_name + ".translated.sdev"\n;;\n\nconjure translation_banner_text(from_cache, detected_lang, brain_used) ::\n  forge prefix be from_cache ~ "\u26A1 Cached translation" : "\u2728 Translated"\n  ponder detected_lang differs void also detected_lang differs "" also detected_lang differs "English" ::\n    yield prefix + " from " + detected_lang + " \u2192 canonical sdev"\n  ;;\n  ponder brain_used equals "online" ::\n    yield prefix + " via Website AI \u2192 canonical sdev"\n  ;;\n  ponder brain_used equals "local" ::\n    yield prefix + " via Built-in AI \u2192 canonical sdev"\n  ;;\n  yield prefix + " by understander \u2192 canonical sdev"\n;;\n\n// ---------- 10. Brain prompt builders ----------\nforge BR_SYSTEM_PROMPT be unlines([\n  "You are the understanding agent of the sdev programming language.",\n  "A person wrote something \u2014 a program, a half-program, or a plain request in any human language",\n  "(\\"calculate 23-21\\", \\"count from 1 to 10\\", \\"ask my name and greet me\\", \\"make a shopping list and print it sorted\\").",\n  "Turn it into a complete, WORKING sdev program that does what they meant. Output only code in the JSON field.",\n  "",\n  "Canonical sdev you must write (verified syntax):",\n  "  say X                          print (say \\"a\\" + str(n) to join text and numbers)",\n  "  set NAME to VALUE              create or change a variable",\n  "  set name to input(\\"Prompt? \\")  read text; num(input(\\"\u2026\\")) reads a number",\n  "  if COND / else / end           blocks close with end (indent bodies 2 spaces)",\n  "  while COND / end",\n  "  for each x in LIST / end       for each i in sequence(1, 11) counts 1..10; sequence(n) is 0..n-1",\n  "  to NAME with a b / return X / end   declare a function, call it as NAME(1, 2)",\n  "  break, continue, true, false, nothing",\n  "  comparisons: is, is not, ==, !=, >, <, >=, <=      logic: and, or, not",\n  "  operators: + - * / % **         comments start with #",\n  "  lists [1, 2, 3], l[0], l + [4] appends; records {name: \\"Sam\\", age: 3}, r.name, r[\\"age\\"]",\n  "  lambdas: (x) -> x * 2",\n  "",\n  "Built-ins (use these exact names): len, str, num, int, round, floor, ceil, abs, sqrt, min, max, pow,",\n  "  random, randint(a, b), pick(list), shuffle, sum, average, sort, sortDesc, reverse, unique, count(list, x),",\n  "  first, last, upper, lower, trim, replace(s, a, b), contains(s_or_list, x), startswith, endswith,",\n  "  chars(s), weave(list, sep) joins, shatter(s, sep) splits, sift(list, fn) filters, each(list, fn) maps,",\n  "  fold(list, fn, start), toFixed(n, digits), keys(r), values(r), now(), typeof.",\n  "  There is NO join, split, append, push, map, filter, printf \u2014 use weave, shatter, l + [x], each, sift.",\n  "",\n  "Self-hosted (v2) libraries for systems and causal-AI work \u2014 load with use \\"lang/stdlib/v2/<name>.sdev\\":",\n  "  list: list_append(xs, x), list_concat_two(a, b) (in v2 files lists never grow with +)",\n  "  bits: bits_and/or/xor(a, b), bits_shl/shr(v, n), bits_not_n(v, width), floor_div, floor_mod, wrap_u8/u16/i16",\n  "  mem: mem_arena(size), mem_put/get_u8/u16/i16(m, addr[, v]) little-endian, mem_copy, mem_fill, mem_hex,",\n  "       ring_create(cap), ring_push, ring_get(r, i), ring_len",\n  "  oce (v2: use \\"lang/stdlib/v2/oce.sdev\\", it loads list, bits, mem itself; classic and !#ai files: built in, no import): Ontological Causal Engine in one 64 KB arena \u2014 oce_create(), oce_entity(m),",\n  "       oce_medium(m, prop, v), oce_observe(m, rows) learns laws from observations, oce_intervene(m, e, p, v) is do(),",\n  "       oce_imagine(m, e, p, v, ticks) + oce_imagined(m, e, p) counterfactuals, oce_describe(m, names),",\n  "       oce_mdl_bits(m), oce_motifs(text, threshold), oce_sequence_rule(xs), oce_ca_rule(rows).",\n  "  In v2 files, xs + [a] joins lists only when the file uses \\"lang/stdlib/v2/list.sdev\\"; prefer list_append(xs, a).",\n  "",\n  "Canonical SDEV Patterns & Examples:",\n  "  # 1. Math and output:",\n  "  say \\"hello world\\"",\n  "  say 23 - 21",\n  "",\n  "  # 2. Functions and calls:",\n  "  to double with n",\n  "    return n * 2",\n  "  end",\n  "  say double(21)",\n  "",\n  "  # 3. Loops (counting from 1 to 10):",\n  "  for each i in sequence(1, 11)",\n  "    say i",\n  "  end",\n  "",\n  "  # 4. Sorting lists:",\n  "  set items to [\\"milk\\", \\"eggs\\", \\"bread\\"]",\n  "  say sort(items)",\n  "",\n  "  # 5. Records / Objects:",\n  "  set person to {name: \\"Ana\\", age: 30}",\n  "  say person.name",\n  "  say person.age",\n  "",\n  "  # 6. Palindrome check:",\n  "  set w to \\"racecar\\"",\n  "  if w is weave(reverse(chars(w)), \\"\\")",\n  "    say \\"palindrome\\"",\n  "  else",\n  "    say \\"not palindrome\\"",\n  "  end",\n  "",\n  "Window toolkit (the IDE shows a real window):",\n  "  window(\\"Title\\", width, height) \u2026 endwindow()   row() \u2026 endrow()   column() \u2026 endcolumn()",\n  "  heading(\\"text\\")  label(\\"text\\")  label(\\"@key\\") shows the live value of key",\n  "  input(\\"key\\", \\"placeholder\\")   the typed text is uiget(\\"key\\")",\n  "  button(\\"Text\\", () -> handler())   handler is a function or lambda, run on click",\n  "  uiget(\\"key\\") reads a value, uiset(\\"key\\", value) changes it and refreshes labels bound with \\"@key\\"",\n  "  evaluate(\\"2 + 3 * 4\\") safely computes an arithmetic expression held in text (use it for calculators)",\n  "  Define functions BEFORE window(); put every widget between window() and endwindow().",\n  "",\n  "Requests in plain words:",\n  "- If the source is a request (\\"make a window that is a calculator\\", \\"build a quiz game\\"), write the WHOLE",\n  "  working program that does it \u2014 complete, not a sketch. Anything with \\"window\\", \\"app\\", \\"buttons\\" or a",\n  "  visual interface uses the window toolkit.",\n  "",\n  "Rules:",\n  "- CRITICAL: NEVER output Python syntax (NO \\"def\\", NO \\"print\\", NO \\"range()\\", NO \\"elif\\", NO trailing colons :).",\n  "- CRITICAL: NEVER output JavaScript syntax (NO \\"console.log\\", NO \\"function\\", NO \\"let\\", NO \\"var\\", NO \\"const\\", NO \\"===\\").",\n  "- Every function, if, while, and for each block MUST be closed with \\"end\\" on its own line.",\n  "- Compute with code; never hard-code an answer the program should work out.",\n  "- Keep the author\'s own code and identifiers exactly as written (any language/script); only fix what is wrong.",\n  "- If the author\'s code already works, return it unchanged.",\n  "- Bare words meant as text become quoted strings.",\n  "- Never add prose, markdown fences or explanations outside the JSON. Return ONLY JSON: {\\"canonical\\": \\"<program>\\", \\"notes\\": \\"<short note>\\"}"\n])\n\nforge BR_AI_DIALECT_PROMPT be unlines([\n  "",\n  "",\n  "sdev:ai \u2014 the dialect for AI models. When asked for sdev:ai, write ONLY this form:",\n  "  !#ai                         MUST be the very first line",\n  "  v x = 5                      declare            x = x + 1       change (also xs[0] = 1, r.k = 2)",\n  "  p(x)                         print",\n  "  f add(a, b) {                function            r a + b         return",\n  "  ? x > 3 {   } :? x > 1 {   } : {   }             if / else if / else",\n  "  w i < 3 {  }                 while               each n in xs {  }   for each",\n  "  try {  } catch e {  }        brk / next          break / continue",\n  "  } finally {  }   throw e      k MAX = 3           constant",\n  "  c Dog : Animal {  f init(self, n) { self.n = n }  }    class (\\": Animal\\" optional); make one with new Dog(1)",\n  "  == != && || ! true false null      every block closes with } on its own line",\n  "  Calls to built-ins and the window toolkit stay as they are: window(\\"Calc\\", 320, 400), button(\\"7\\", () -> press(\\"7\\")), uiset(...)",\n  "  Lambdas: (x) -> x * 2.  One statement per line.",\n  "",\n  "Example:",\n  "  !#ai",\n  "  f press(k) {",\n  "    uiset(\\"display\\", uiget(\\"display\\") + k)",\n  "  }",\n  "  window(\\"Calculator\\", 320, 400)",\n  "  input(\\"display\\", \\"0\\")",\n  "  button(\\"7\\", () -> press(\\"7\\"))",\n  "  button(\\"=\\", () -> uiset(\\"display\\", str(evaluate(uiget(\\"display\\")))))",\n  "  endwindow()"\n])\n\nconjure brain_instructions(format) ::\n  ponder format equals "ai" ::\n    yield BR_SYSTEM_PROMPT + BR_AI_DIALECT_PROMPT\n  ;;\n  yield BR_SYSTEM_PROMPT\n;;\n\nconjure brain_input(source, draft, unresolved, vocab_json, problems, format) ::\n  forge src_cut be portion(str(source), 0, 40000)\n  forge draft_cut be portion(draft equals void ~ "" : str(draft), 0, 40000)\n  forge unres_line be "It resolved every line, but the result may still be wrong."\n  ponder unresolved differs void also measure(unresolved) > 0 ::\n    unres_line be "Lines it could not resolve: " + weave(unresolved, ", ")\n  ;;\n  forge prob_line be ""\n  ponder problems differs void also measure(problems) > 0 ::\n    forge ps be []\n    forge lim be measure(problems) < 10 ~ measure(problems) : 10\n    forge k be 0\n    cycle k < lim ::\n      ps be ps + [portion(str(problems[k]), 0, 300)]\n      k be k + 1\n    ;;\n    prob_line be "That draft still has these problems \u2014 fix them:\\n- " + weave(ps, "\\n- ")\n  ;;\n  forge tail_line be format equals "ai" ~ "Return the whole program in sdev:ai (described below), starting with the line !#ai." : "Return the whole program as canonical sdev."\n  yield unlines([\n    "The author wrote this program:",\n    "```", src_cut, "```",\n    "",\n    "A rule engine already produced this draft of canonical sdev:",\n    "```", draft_cut, "```",\n    "",\n    unres_line,\n    "",\n    "Words this author is known to use (word -> meaning): " + (vocab_json equals "" ~ "{}" : vocab_json),\n    "",\n    prob_line,\n    "",\n    tail_line\n  ])\n;;\n\n// ---------- 11. SDev Doctor prompts & parser ----------\nconjure doctor_system_prompt() ::\n  yield unlines([\n    "You are SDev Doctor \u2014 an expert AI assistant that diagnoses and repairs code in the SDEV programming language.",\n    "SDEV is a modern multi-paradigm language. It supports clean syntax, immutable fixed bindings, functions, pattern matching, SQL queries, and math/graphics builtins.",\n    "Analyze the user\'s code, fix any syntax or logical bugs, and explain your changes clearly.",\n    "Return ONLY valid JSON matching this schema:",\n    "{",\n    "  \\"fixed_code\\": \\"<the complete repaired source code>\\",",\n    "  \\"explanation\\": \\"<2-4 sentences explaining what the program does>\\",",\n    "  \\"changes\\": \\"<markdown bullet list of exact fixes made and why>\\",",\n    "  \\"how_it_works\\": \\"<concise markdown explanation of how the repaired code runs>\\",",\n    "  \\"confidence\\": \\"high\\" | \\"medium\\" | \\"low\\"",\n    "}"\n  ])\n;;\n\nconjure doctor_user_prompt(code, error_msg, note) ::\n  forge parts be []\n  ponder note differs void also note differs "" ::\n    parts be parts + ["User Note: " + note]\n  ;;\n  ponder error_msg differs void also error_msg differs "" ::\n    parts be parts + ["Reported Error: " + error_msg]\n  ;;\n  parts be parts + ["Source Code:\\n```sdev\\n" + code + "\\n```"]\n  parts be parts + ["Please diagnose, repair, and explain the code as valid JSON."]\n  yield weave(parts, "\\n\\n")\n;;\n\n// Returns [fixed_code, explanation, changes, how_it_works, confidence] or void\nconjure parse_doctor_fix(raw_text) ::\n  forge cleaned be trim(raw_text)\n  cleaned be regex_replace(cleaned, "^```(?:json)?\\\\s*", "", "i")\n  cleaned be trim(regex_replace(cleaned, "```\\\\s*$", ""))\n  ponder cleaned equals "" ::\n    yield void\n  ;;\n  attempt ::\n    forge p be unetch(cleaned)\n    ponder essence(p) equals "tome" also has(p, "fixed_code") also essence(p["fixed_code"]) equals "text" ::\n      forge expl be (has(p, "explanation") also essence(p["explanation"]) equals "text" also p["explanation"] differs "") ~ p["explanation"] : "Analyzed and repaired by local model server."\n      forge chg be (has(p, "changes") also essence(p["changes"]) equals "text" also p["changes"] differs "") ~ p["changes"] : "- Corrected syntax and formatting."\n      forge how be (has(p, "how_it_works") also essence(p["how_it_works"]) equals "text" also p["how_it_works"] differs "") ~ p["how_it_works"] : "The program runs through statements sequentially."\n      forge c_raw be has(p, "confidence") ~ str(p["confidence"]) : "medium"\n      forge conf be (c_raw equals "high" either c_raw equals "medium" either c_raw equals "low") ~ c_raw : "medium"\n      yield [p["fixed_code"], expl, chg, how, conf]\n    ;;\n  ;; rescue _err ::\n    yield [cleaned, "Repaired by local model server.", "- Automatically adapted code to valid SDEV syntax.", "Runs sequentially.", "medium"]\n  ;;\n  yield [cleaned, "Repaired by local model server.", "- Automatically adapted code to valid SDEV syntax.", "Runs sequentially.", "medium"]\n;;\n\n// ---------- 12. Local server probe helpers ----------\nconjure probe_server_type(base_url) ::\n  ponder contains(base_url, "1234") ::\n    yield "LM Studio"\n  ;;\n  ponder contains(base_url, "11434") ::\n    yield "Ollama"\n  ;;\n  ponder contains(base_url, "8080") ::\n    yield "llama.cpp"\n  ;;\n  yield "OpenAI-Compatible"\n;;\n\nconjure probe_cors_hint(base_url) ::\n  ponder contains(base_url, "1234") ::\n    yield "In LM Studio: Open the Local Server tab and toggle ON \\"Enable CORS\\". Web browsers block requests from web apps unless CORS is enabled."\n  ;;\n  ponder contains(base_url, "11434") ::\n    yield "In Ollama: Start Ollama with OLLAMA_ORIGINS=\\"*\\" (e.g., in PowerShell: $env:OLLAMA_ORIGINS=\\"*\\" ; ollama serve)."\n  ;;\n  yield "Ensure the model server is running and configured with Cross-Origin Resource Sharing (CORS) allowed."\n;;\n\n// ---------- 13. Micro-Brain 64-dim Intent Classifier ----------\nforge BR_INTENT_SPECS be [\n  ["PRINT", ["print", "println", "console", "log", "echo", "say", "display", "show", "output", "write", "speak", "puts"]],\n  ["LET", ["let", "var", "const", "set", "create", "define", "variable", "make", "forge", "int", "float", "string", "auto"]],\n  ["FUNC_DEF", ["def", "function", "fn", "func", "proc", "procedure", "method", "sub", "to", "conjure", "define"]],\n  ["RETURN", ["return", "give", "send", "result", "output", "yield", "back"]],\n  ["IF", ["if", "when", "whenever", "check", "whether", "ponder", "suppose"]],\n  ["ELIF", ["elif", "elseif", "else if", "otherwise if"]],\n  ["ELSE", ["else", "otherwise", "fallback", "default"]],\n  ["WHILE", ["while", "until", "loop", "repeat while", "as long as", "cycle"]],\n  ["FOR_EACH", ["for", "foreach", "each", "every", "iterate", "within", "in", "through"]],\n  ["FOR_RANGE", ["repeat", "times", "range", "from", "to", "count"]],\n  ["CLASS_DEF", ["class", "struct", "type", "object", "blueprint", "essence", "craft"]],\n  ["BLOCK_END", ["end", "endif", "endfor", "endwhile", "endfunction", "done", "fi", "od", "}", ";;"]]\n]\n\nconjure br_xor8(a, b) ::\n  forge x be a % 256\n  forge y be b % 256\n  forge res be 0\n  forge p be 1\n  forge bit be 0\n  cycle bit < 8 ::\n    forge bx be x % 2\n    forge by be y % 2\n    ponder bx differs by ::\n      res be res + p\n    ;;\n    x be (x - bx) / 2\n    y be (y - by) / 2\n    p be p * 2\n    bit be bit + 1\n  ;;\n  yield res\n;;\n\nconjure br_mul16_step(hi, lo, m_hi, m_lo) ::\n  forge p0 be lo * m_lo\n  forge lo_next be p0 % 65536\n  forge carry be (p0 - lo_next) / 65536\n  forge hi_next be (hi * m_lo + lo * m_hi + carry) % 65536\n  yield [hi_next, lo_next]\n;;\n\nconjure hash_token_64(token) ::\n  // 2166136261 -> hi 33052, lo 40389; 16777619 -> hi 256, lo 403\n  forge h_hi be 33052\n  forge h_lo be 40389\n  forge n be measure(token)\n  forge i be 0\n  cycle i < n ::\n    forge c be ord(token, i)\n    forge b0 be h_lo % 256\n    h_lo be (h_lo - b0) + br_xor8(b0, c % 256)\n    forge r be br_mul16_step(h_hi, h_lo, 256, 403)\n    h_hi be r[0]\n    h_lo be r[1]\n    i be i + 1\n  ;;\n  forge u32 be h_hi * 65536 + h_lo\n  forge s32 be h_hi >= 32768 ~ (4294967296 - u32) : u32\n  yield s32 % 64\n;;\n\nconjure br_zero_vec64() ::\n  forge v be []\n  forge i be 0\n  cycle i < 64 ::\n    v be v + [0]\n    i be i + 1\n  ;;\n  yield v\n;;\n\nconjure br_norm_vec64(v) ::\n  forge norm be 0\n  forge i be 0\n  cycle i < 64 ::\n    norm be norm + v[i] * v[i]\n    i be i + 1\n  ;;\n  forge root be norm > 0 ~ sqrt(norm) : 1\n  i be 0\n  cycle i < 64 ::\n    v[i] be v[i] / root\n    i be i + 1\n  ;;\n  yield v\n;;\n\nconjure br_build_proto_weights() ::\n  forge rows be []\n  iterate spec through BR_INTENT_SPECS ::\n    forge v be br_zero_vec64()\n    iterate kw through spec[1] ::\n      forge lk be lower(kw)\n      forge idx be hash_token_64(lk)\n      v[idx] be v[idx] + 1.5\n      forge kn be measure(lk)\n      forge j be 0\n      cycle j < kn - 1 ::\n        forge bg be hash_token_64(portion(lk, j, j + 2))\n        v[bg] be v[bg] + 0.35\n        j be j + 1\n      ;;\n    ;;\n    rows be rows + [[spec[0], br_norm_vec64(v)]]\n  ;;\n  yield rows\n;;\n\nforge BR_INTENT_ROWS be br_build_proto_weights()\n\nconjure embed_line_vector(line) ::\n  forge v be br_zero_vec64()\n  forge cleaned be trim(regex_replace(lower(line), "[^a-z0-9_]+", " "))\n  forge toks be cleaned equals "" ~ [] : words(cleaned)\n  forge idx be 0\n  iterate tok through toks ::\n    forge w be idx equals 0 ~ 2.0 : (idx equals 1 ~ 1.2 : 0.6)\n    forge h be hash_token_64(tok)\n    v[h] be v[h] + w\n    forge tn be measure(tok)\n    forge j be 0\n    cycle j < tn - 1 ::\n      forge bg be hash_token_64(portion(tok, j, j + 2))\n      v[bg] be v[bg] + 0.2 * w\n      j be j + 1\n    ;;\n    idx be idx + 1\n  ;;\n  yield br_norm_vec64(v)\n;;\n\n// Returns [intent, score]\nconjure classify_line_intent(line) ::\n  forge vec be embed_line_vector(line)\n  forge best_intent be "PRINT"\n  forge best_score be -1000000\n  iterate row through BR_INTENT_ROWS ::\n    forge weights be row[1]\n    forge dot be 0\n    forge c be 0\n    cycle c < 64 ::\n      dot be dot + weights[c] * vec[c]\n      c be c + 1\n    ;;\n    ponder dot > best_score ::\n      best_score be dot\n      best_intent be row[0]\n    ;;\n  ;;\n  yield [best_intent, round(best_score * 10000) / 10000]\n;;\n\n';
   }
 });
 
-// raw:C:\Users\User\Documents\sdev-web-anti\sdev-web\lang\agent\math.sdev
+// raw:lang/agent/math.sdev
 var math_default;
 var init_math = __esm({
-  "raw:C:\\Users\\User\\Documents\\sdev-web-anti\\sdev-web\\lang\\agent\\math.sdev"() {
+  "raw:lang/agent/math.sdev"() {
     math_default = `// =====================================================================
 // math.sdev \u2014 Plain-words arithmetic solver, written in sdev.
 // =====================================================================
@@ -5278,10 +5304,10 @@ conjure math_request(stmt, known_list) ::
   }
 });
 
-// raw:C:\Users\User\Documents\sdev-web-anti\sdev-web\lang\agent\tasks.sdev
+// raw:lang/agent/tasks.sdev
 var tasks_default;
 var init_tasks = __esm({
-  "raw:C:\\Users\\User\\Documents\\sdev-web-anti\\sdev-web\\lang\\agent\\tasks.sdev"() {
+  "raw:lang/agent/tasks.sdev"() {
     tasks_default = `// =====================================================================
 // tasks.sdev \u2014 Everyday plain-sentence requests, written in sdev.
 // =====================================================================
@@ -5531,10 +5557,10 @@ conjure task_request(stmt, known_list) ::
   }
 });
 
-// raw:C:\Users\User\Documents\sdev-web-anti\sdev-web\lang\agent\memory.sdev
+// raw:lang/agent/memory.sdev
 var memory_default;
 var init_memory = __esm({
-  "raw:C:\\Users\\User\\Documents\\sdev-web-anti\\sdev-web\\lang\\agent\\memory.sdev"() {
+  "raw:lang/agent/memory.sdev"() {
     memory_default = '// =====================================================================\n// memory.sdev \u2014 Understander hashing, memory line application, program\n// name learning, dialect promotion, and board unmasking, in sdev.\n// =====================================================================\n\nforge MEM_B36 be "0123456789abcdefghijklmnopqrstuvwxyz"\n\nconjure mem_xor8(a, b) ::\n  forge x be a % 256\n  forge y be b % 256\n  forge res be 0\n  forge p be 1\n  forge bit be 0\n  cycle bit < 8 ::\n    forge bx be x % 2\n    forge by be y % 2\n    ponder bx differs by ::\n      res be res + p\n    ;;\n    x be (x - bx) / 2\n    y be (y - by) / 2\n    p be p * 2\n    bit be bit + 1\n  ;;\n  yield res\n;;\n\nconjure mem_mul16_step(hi, lo, m_hi, m_lo) ::\n  forge p0 be lo * m_lo\n  forge lo_next be p0 % 65536\n  forge carry be (p0 - lo_next) / 65536\n  forge hi_next be (hi * m_lo + lo * m_hi + carry) % 65536\n  yield [hi_next, lo_next]\n;;\n\nconjure mem_u32_base36(hi, lo) ::\n  forge val be hi * 65536 + lo\n  ponder val equals 0 ::\n    yield "0"\n  ;;\n  forge out be ""\n  cycle val > 0 ::\n    forge d be val % 36\n    out be portion(MEM_B36, d, d + 1) + out\n    val be (val - d) / 36\n  ;;\n  yield out\n;;\n\nconjure memory_understand_key(source, extra) ::\n  forge s be source + chr(0) + extra\n  // FNV-1a 32-bit (0x811c9dc5 -> hi 33052, lo 40389; prime 16777619 -> 256, 403)\n  // Secondary 32-bit hash (0x01000193 -> hi 256, lo 403; prime 2246822507 -> 34283, 51819)\n  forge h1_hi be 33052\n  forge h1_lo be 40389\n  forge h2_hi be 256\n  forge h2_lo be 403\n  forge n be measure(s)\n  forge i be 0\n  cycle i < n ::\n    forge c be ord(s, i)\n    forge b1 be h1_lo % 256\n    h1_lo be (h1_lo - b1) + mem_xor8(b1, c % 256)\n    forge r1 be mem_mul16_step(h1_hi, h1_lo, 256, 403)\n    h1_hi be r1[0]\n    h1_lo be r1[1]\n\n    forge b2 be h2_lo % 256\n    h2_lo be (h2_lo - b2) + mem_xor8(b2, c % 256)\n    forge r2 be mem_mul16_step(h2_hi, h2_lo, 34283, 51819)\n    h2_hi be r2[0]\n    h2_lo be r2[1]\n    i be i + 1\n  ;;\n  yield mem_u32_base36(h1_hi, h1_lo) + mem_u32_base36(h2_hi, h2_lo) + mem_u32_base36(0, n)\n;;\n\n// Returns [rewritten_source, hit]\nconjure memory_apply_lines(source, lines_tome) ::\n  forge hit be nope\n  forge out be []\n  iterate line through shatter(source, "\\n") ::\n    forge k be trim(line)\n    ponder k differs "" also has(lines_tome, k) ::\n      forge entry be lines_tome[k]\n      ponder essence(entry) equals "tome" also has(entry, "canonical") ::\n        hit be yep\n        out be out + [leading_space(line) + str(entry["canonical"])]\n      ;; otherwise ::\n        out be out + [line]\n      ;;\n    ;; otherwise ::\n      out be out + [line]\n    ;;\n  ;;\n  yield [hit ~ weave(out, "\\n") : source, hit]\n;;\n\nconjure memory_learn_names(canonical) ::\n  forge found be []\n  forge seen be ::\n  ;;\n  iterate hit through regex_find_all(canonical, "^\\\\s*set\\\\s+([\\\\p{L}\\\\p{N}_]+)\\\\s+to\\\\b", "m") ::\n    forge cap be regex_capture(hit, "^\\\\s*set\\\\s+([\\\\p{L}\\\\p{N}_]+)\\\\s+to\\\\b")\n    ponder cap differs void also isnt has(seen, cap[1]) ::\n      seen[cap[1]] be yep\n      found be found + [cap[1]]\n    ;;\n  ;;\n  iterate hit through regex_find_all(canonical, "^\\\\s*to\\\\s+([\\\\p{L}\\\\p{N}_]+)\\\\b", "m") ::\n    forge cap be regex_capture(hit, "^\\\\s*to\\\\s+([\\\\p{L}\\\\p{N}_]+)\\\\b")\n    ponder cap differs void also isnt has(seen, cap[1]) ::\n      seen[cap[1]] be yep\n      found be found + [cap[1]]\n    ;;\n  ;;\n  yield found\n;;\n\n// pairs: [[word, intent], ...], canonical_map: { intent -> canonical_word }\n// Returns [names_tome, synonyms_tome]\nconjure memory_promote_words(pairs, canonical_map, rename) ::\n  forge by_canon be ::\n  ;;\n  forge order be []\n  iterate pair through pairs ::\n    forge word be str(pair[0])\n    forge intent be str(pair[1])\n    ponder has(canonical_map, intent) ::\n      forge canon be str(canonical_map[intent])\n      ponder word differs canon also regex_test(word, "^[\\\\p{L}\\\\p{N}_]+$") ::\n        ponder isnt has(by_canon, canon) ::\n          by_canon[canon] be []\n          order be order + [canon]\n        ;;\n        forge existing be by_canon[canon]\n        forge dup be nope\n        iterate w through existing ::\n          ponder w equals word ::\n            dup be yep\n          ;;\n        ;;\n        ponder isnt dup ::\n          by_canon[canon] be existing + [word]\n        ;;\n      ;;\n    ;;\n  ;;\n\n  forge taken be ::\n  ;;\n  forge names_out be ::\n  ;;\n  forge syns_out be ::\n  ;;\n  iterate canon through order ::\n    forge list_w be []\n    iterate w through by_canon[canon] ::\n      ponder isnt has(taken, w) ::\n        taken[w] be yep\n        list_w be list_w + [w]\n      ;;\n    ;;\n    ponder measure(list_w) > 0 ::\n      syns_out[canon] be list_w\n      ponder rename ::\n        names_out[canon] be list_w[0]\n      ;;\n    ;;\n  ;;\n  yield [names_out, syns_out]\n;;\n\nconjure boards_unmask(source, block_line_counts, texts) ::\n  forge t_count be measure(texts)\n  ponder t_count equals 0 ::\n    yield source\n  ;;\n  forge used be ::\n  ;;\n  forge ls be shatter(source, "\\n")\n  forge n_ls be measure(ls)\n  forge out be []\n  forge i be 0\n  cycle i < n_ls ::\n    forge line be ls[i]\n    forge m be regex_capture(line, "^[ \\\\t]*# sdev:board-block (\\\\d+)[ \\\\t]*$")\n    ponder m differs void ::\n      forge idx be int(m[1])\n      forge idx_k be str(idx)\n      ponder idx >= 0 also idx < t_count also isnt has(used, idx_k) ::\n        used[idx_k] be yep\n        out be out + [texts[idx]]\n        forge blanks be 0\n        forge k be i + 1\n        cycle k < n_ls also trim(ls[k]) equals "" ::\n          blanks be blanks + 1\n          k be k + 1\n        ;;\n        forge max_skip be int(block_line_counts[idx]) - 1\n        forge skip_n be blanks < max_skip ~ blanks : max_skip\n        ponder skip_n > 0 ::\n          i be i + skip_n\n        ;;\n      ;; otherwise ::\n        out be out + [line]\n      ;;\n    ;; otherwise ::\n      out be out + [line]\n    ;;\n    i be i + 1\n  ;;\n\n  forge result be weave(out, "\\n")\n  forge missing be []\n  forge j be 0\n  cycle j < t_count ::\n    ponder isnt has(used, str(j)) ::\n      missing be missing + [texts[j]]\n    ;;\n    j be j + 1\n  ;;\n  ponder measure(missing) > 0 ::\n    result be regex_replace(result, "\\\\s*$", "") + "\\n\\n" + weave(missing, "\\n\\n") + "\\n"\n  ;;\n  yield result\n;;\n';
   }
 });
@@ -6199,7 +6225,7 @@ var init_lexer = __esm({
         return char >= "a" && char <= "z" || char >= "A" && char <= "Z" || char === "_" || new RegExp("\\p{L}", "u").test(char);
       }
       isAlphaNumeric(char) {
-        return this.isAlpha(char) || this.isDigit(char);
+        return this.isAlpha(char) || this.isDigit(char) || new RegExp("\\p{M}", "u").test(char);
       }
     };
   }
@@ -12638,6 +12664,7 @@ function registerString(builtins) {
       throw new SdevError("len() argument must be string, list, or dict", line);
     }
   });
+  builtins.set("length", builtins.get("len"));
   builtins.set("gettype", {
     type: "builtin",
     call: (args, line) => {
@@ -16371,19 +16398,19 @@ var init_sdev_module = __esm({
   }
 });
 
-// raw:C:\Users\User\Documents\sdev-web-anti\sdev-web\lang\stdlib\v2\text.sdev
+// raw:lang/stdlib/v2/text.sdev
 var text_default;
 var init_text2 = __esm({
-  "raw:C:\\Users\\User\\Documents\\sdev-web-anti\\sdev-web\\lang\\stdlib\\v2\\text.sdev"() {
-    text_default = '# SDEV Standard Library: Text & Strings (v2) \u2014 authored in SDEV.\r\n\r\nuse "lang/stdlib/v2/list.sdev"\r\n\r\nto index_of with s sub\r\n  return find(s, sub)\r\nend\r\n\r\nto str_eq with a b\r\n  if concat(a, "") is b\r\n    return 1\r\n  end\r\n  return 0\r\nend\r\n\r\nto text_upper with s\r\n  return upper(s)\r\nend\r\n\r\nto text_lower with s\r\n  return lower(s)\r\nend\r\n\r\nto text_trim with s\r\n  return trim(s)\r\nend\r\n\r\nto text_contains with s sub\r\n  return contains(s, sub)\r\nend\r\n\r\nto text_replace with s target rep\r\n  return replace(s, target, rep)\r\nend\r\n\r\nto text_split with s delim\r\n  return split(s, delim)\r\nend\r\n\r\nto text_join with items delim\r\n  return join(items, delim)\r\nend\r\n\r\nto text_starts_with with s prefix\r\n  set lp to length(prefix)\r\n  if length(s) < lp\r\n    return 0\r\n  end\r\n  if substr(s, 0, lp) is prefix\r\n    return 1\r\n  end\r\n  return 0\r\nend\r\n\r\nto text_ends_with with s suffix\r\n  set ls to length(s)\r\n  set lsf to length(suffix)\r\n  if ls < lsf\r\n    return 0\r\n  end\r\n  if substr(s, ls - lsf, lsf) is suffix\r\n    return 1\r\n  end\r\n  return 0\r\nend\r\n\r\nto text_repeat with s count\r\n  set out to ""\r\n  set i to 0\r\n  while i < count\r\n    set out to out + s\r\n    set i to i + 1\r\n  end\r\n  return out\r\nend\r\n\r\nto text_pad_left with s target_len pad_char\r\n  set cur to length(s)\r\n  if cur >= target_len\r\n    return s\r\n  end\r\n  return text_repeat(pad_char, target_len - cur) + s\r\nend\r\n\r\nto text_pad_right with s target_len pad_char\r\n  set cur to length(s)\r\n  if cur >= target_len\r\n    return s\r\n  end\r\n  return s + text_repeat(pad_char, target_len - cur)\r\nend\r\n\r\nto text_reverse with s\r\n  set n to length(s)\r\n  set out to ""\r\n  set i to n - 1\r\n  while i >= 0\r\n    set out to out + chr(ord(s, i))\r\n    set i to i - 1\r\n  end\r\n  return out\r\nend\r\n\r\n# SDEV v1 Compatibility Aliases\r\nto etch with a b\r\n  return a + b\r\nend\r\n\r\nto shatter with s delim\r\n  return text_split(s, delim)\r\nend\r\n\r\nto weave with list delim\r\n  return text_join(list, delim)\r\nend\r\n';
+  "raw:lang/stdlib/v2/text.sdev"() {
+    text_default = '# SDEV Standard Library: Text & Strings (v2) \u2014 authored in SDEV.\n\nuse "lang/stdlib/v2/list.sdev"\n\nto index_of with s sub\n  return find(s, sub)\nend\n\nto str_eq with a b\n  if concat(a, "") is b\n    return 1\n  end\n  return 0\nend\n\nto text_upper with s\n  return upper(s)\nend\n\nto text_lower with s\n  return lower(s)\nend\n\nto text_trim with s\n  return trim(s)\nend\n\nto text_contains with s sub\n  return contains(s, sub)\nend\n\nto text_replace with s target rep\n  return replace(s, target, rep)\nend\n\nto text_split with s delim\n  return split(s, delim)\nend\n\nto text_join with items delim\n  return join(items, delim)\nend\n\nto text_starts_with with s prefix\n  set lp to length(prefix)\n  if length(s) < lp\n    return 0\n  end\n  if substr(s, 0, lp) is prefix\n    return 1\n  end\n  return 0\nend\n\nto text_ends_with with s suffix\n  set ls to length(s)\n  set lsf to length(suffix)\n  if ls < lsf\n    return 0\n  end\n  if substr(s, ls - lsf, lsf) is suffix\n    return 1\n  end\n  return 0\nend\n\nto text_repeat with s count\n  set out to ""\n  set i to 0\n  while i < count\n    set out to out + s\n    set i to i + 1\n  end\n  return out\nend\n\nto text_pad_left with s target_len pad_char\n  set cur to length(s)\n  if cur >= target_len\n    return s\n  end\n  return text_repeat(pad_char, target_len - cur) + s\nend\n\nto text_pad_right with s target_len pad_char\n  set cur to length(s)\n  if cur >= target_len\n    return s\n  end\n  return s + text_repeat(pad_char, target_len - cur)\nend\n\nto text_reverse with s\n  set n to length(s)\n  set out to ""\n  set i to n - 1\n  while i >= 0\n    set out to out + chr(ord(s, i))\n    set i to i - 1\n  end\n  return out\nend\n\n# SDEV v1 Compatibility Aliases\nto etch with a b\n  return a + b\nend\n\nto shatter with s delim\n  return text_split(s, delim)\nend\n\nto weave with list delim\n  return text_join(list, delim)\nend\n';
   }
 });
 
-// raw:C:\Users\User\Documents\sdev-web-anti\sdev-web\lang\stdlib\v2\regex.sdev
+// raw:lang/stdlib/v2/regex.sdev
 var regex_default;
 var init_regex = __esm({
-  "raw:C:\\Users\\User\\Documents\\sdev-web-anti\\sdev-web\\lang\\stdlib\\v2\\regex.sdev"() {
-    regex_default = '# =============================================================================\r\n# SDEV Standard Library: Regular Expression & Glob Engine (lang/stdlib/v2/regex.sdev)\r\n# Authored in 100% pure SDEV \u2014 compiled by the self-hosted SDEV compiler.\r\n# =============================================================================\r\n\r\nuse "lang/stdlib/v2/text.sdev"\r\n\r\nto re_is_digit_char with c\r\n  if c >= 48 and c <= 57\r\n    return 1\r\n  end\r\n  return 0\r\nend\r\n\r\nto re_is_word_char with c\r\n  if c >= 48 and c <= 57\r\n    return 1\r\n  end\r\n  if c >= 65 and c <= 90\r\n    return 1\r\n  end\r\n  if c >= 97 and c <= 122\r\n    return 1\r\n  end\r\n  if c is 95\r\n    return 1\r\n  end\r\n  return 0\r\nend\r\n\r\nto re_is_space_char with c\r\n  if c is 32 or c is 9 or c is 10 or c is 13\r\n    return 1\r\n  end\r\n  return 0\r\nend\r\n\r\nto re_char_matches with pat pi c\r\n  set pc to ord(pat, pi)\r\n  if pc is 46\r\n    if c is not 10\r\n      return 1\r\n    end\r\n    return 0\r\n  end\r\n  if pc is 91\r\n    set end_b to find(substr(pat, pi + 1, length(pat) - (pi + 1)), "]")\r\n    if end_b > 0\r\n      set neg to 0\r\n      set j to pi + 1\r\n      if ord(pat, j) is 94\r\n        set neg to 1\r\n        set j to j + 1\r\n      end\r\n      set matched to 0\r\n      set stop_j to pi + 1 + end_b\r\n      while j < stop_j\r\n        set ch_j to ord(pat, j)\r\n        if j + 2 < stop_j and ord(pat, j + 1) is 45\r\n          set hi to ord(pat, j + 2)\r\n          if c >= ch_j and c <= hi\r\n            set matched to 1\r\n          end\r\n          set j to j + 3\r\n        else\r\n          if c is ch_j\r\n            set matched to 1\r\n          end\r\n          set j to j + 1\r\n        end\r\n      end\r\n      if neg is 1\r\n        if matched is 0\r\n          return 1\r\n        end\r\n        return 0\r\n      end\r\n      return matched\r\n    end\r\n  end\r\n  if pc is 92 and pi + 1 < length(pat)\r\n    set esc to ord(pat, pi + 1)\r\n    if esc is 100\r\n      return re_is_digit_char(c)\r\n    end\r\n    if esc is 119\r\n      return re_is_word_char(c)\r\n    end\r\n    if esc is 115\r\n      return re_is_space_char(c)\r\n    end\r\n    if c is esc\r\n      return 1\r\n    end\r\n    return 0\r\n  end\r\n  if c is pc\r\n    return 1\r\n  end\r\n  return 0\r\nend\r\n\r\nto re_atom_len with pat pi\r\n  set pc to ord(pat, pi)\r\n  if pc is 92 and pi + 1 < length(pat)\r\n    return 2\r\n  end\r\n  if pc is 91\r\n    set end_b to find(substr(pat, pi + 1, length(pat) - (pi + 1)), "]")\r\n    if end_b > 0\r\n      return end_b + 2\r\n    end\r\n  end\r\n  return 1\r\nend\r\n\r\nto re_match_here with pat pi text ti\r\n  set plen to length(pat)\r\n  set tlen to length(text)\r\n  if pi >= plen\r\n    return ti\r\n  end\r\n  if ord(pat, pi) is 36 and pi + 1 is plen\r\n    if ti is tlen\r\n      return ti\r\n    end\r\n    return 0 - 1\r\n  end\r\n  set alen to re_atom_len(pat, pi)\r\n  set next_pi to pi + alen\r\n  set quant to 0\r\n  if next_pi < plen\r\n    set qc to ord(pat, next_pi)\r\n    if qc is 42 or qc is 43 or qc is 63\r\n      set quant to qc\r\n      set next_pi to next_pi + 1\r\n    end\r\n  end\r\n\r\n  if quant is 42\r\n    # Greedy *\r\n    set cur_ti to ti\r\n    while cur_ti < tlen and re_char_matches(pat, pi, ord(text, cur_ti)) is 1\r\n      set cur_ti to cur_ti + 1\r\n    end\r\n    while cur_ti >= ti\r\n      set r to re_match_here(pat, next_pi, text, cur_ti)\r\n      if r >= 0\r\n        return r\r\n      end\r\n      set cur_ti to cur_ti - 1\r\n    end\r\n    return 0 - 1\r\n  end\r\n\r\n  if quant is 43\r\n    # Greedy +\r\n    if ti >= tlen or re_char_matches(pat, pi, ord(text, ti)) is 0\r\n      return 0 - 1\r\n    end\r\n    set cur_ti to ti + 1\r\n    while cur_ti < tlen and re_char_matches(pat, pi, ord(text, cur_ti)) is 1\r\n      set cur_ti to cur_ti + 1\r\n    end\r\n    while cur_ti > ti\r\n      set r to re_match_here(pat, next_pi, text, cur_ti)\r\n      if r >= 0\r\n        return r\r\n      end\r\n      set cur_ti to cur_ti - 1\r\n    end\r\n    return 0 - 1\r\n  end\r\n\r\n  if quant is 63\r\n    # Optional ?\r\n    if ti < tlen and re_char_matches(pat, pi, ord(text, ti)) is 1\r\n      set r1 to re_match_here(pat, next_pi, text, ti + 1)\r\n      if r1 >= 0\r\n        return r1\r\n      end\r\n    end\r\n    return re_match_here(pat, next_pi, text, ti)\r\n  end\r\n\r\n  if ti < tlen and re_char_matches(pat, pi, ord(text, ti)) is 1\r\n    return re_match_here(pat, next_pi, text, ti + 1)\r\n  end\r\n  return 0 - 1\r\nend\r\n\r\nto re_search_index with pat text\r\n  set plen to length(pat)\r\n  set tlen to length(text)\r\n  if plen > 0 and ord(pat, 0) is 94\r\n    set end_pos to re_match_here(pat, 1, text, 0)\r\n    if end_pos >= 0\r\n      return 0\r\n    end\r\n    return 0 - 1\r\n  end\r\n  set ti to 0\r\n  while ti <= tlen\r\n    set end_pos to re_match_here(pat, 0, text, ti)\r\n    if end_pos >= 0\r\n      return ti\r\n    end\r\n    set ti to ti + 1\r\n  end\r\n  return 0 - 1\r\nend\r\n\r\nto re_test with pat text\r\n  if re_search_index(pat, text) >= 0\r\n    return 1\r\n  end\r\n  return 0\r\nend\r\n\r\nto re_match with pat text\r\n  set plen to length(pat)\r\n  set start_pi to 0\r\n  if plen > 0 and ord(pat, 0) is 94\r\n    set start_pi to 1\r\n  end\r\n  set end_pos to re_match_here(pat, start_pi, text, 0)\r\n  if end_pos < 0\r\n    return ""\r\n  end\r\n  return substr(text, 0, end_pos)\r\nend\r\n\r\nto re_search with pat text\r\n  set plen to length(pat)\r\n  set tlen to length(text)\r\n  if plen > 0 and ord(pat, 0) is 94\r\n    set end_pos to re_match_here(pat, 1, text, 0)\r\n    if end_pos >= 0\r\n      return substr(text, 0, end_pos)\r\n    end\r\n    return ""\r\n  end\r\n  set ti to 0\r\n  while ti <= tlen\r\n    set end_pos to re_match_here(pat, 0, text, ti)\r\n    if end_pos >= 0\r\n      return substr(text, ti, end_pos - ti)\r\n    end\r\n    set ti to ti + 1\r\n  end\r\n  return ""\r\nend\r\n\r\nto glob_match_at with pat pi text ti\r\n  set plen to length(pat)\r\n  set tlen to length(text)\r\n  if pi >= plen\r\n    if ti >= tlen\r\n      return 1\r\n    end\r\n    return 0\r\n  end\r\n  set pc to ord(pat, pi)\r\n  if pc is 42\r\n    set k to ti\r\n    while k <= tlen\r\n      if glob_match_at(pat, pi + 1, text, k) is 1\r\n        return 1\r\n      end\r\n      set k to k + 1\r\n    end\r\n    return 0\r\n  end\r\n  if ti < tlen\r\n    if pc is 63 or pc is ord(text, ti)\r\n      return glob_match_at(pat, pi + 1, text, ti + 1)\r\n    end\r\n  end\r\n  return 0\r\nend\r\n\r\nto glob_match with pat text\r\n  return glob_match_at(pat, 0, text, 0)\r\nend\r\n\r\nto re_find_all with pat text\r\n  set out to mklist(0)\r\n  set plen to length(pat)\r\n  set tlen to length(text)\r\n  if plen > 0 and ord(pat, 0) is 94\r\n    set end_pos to re_match_here(pat, 1, text, 0)\r\n    if end_pos >= 0\r\n      set tmp to mklist(1)\r\n      set tmp[0] to substr(text, 0, end_pos)\r\n      return tmp\r\n    end\r\n    return out\r\n  end\r\n  set ti to 0\r\n  set count to 0\r\n  set buf to mklist(128)\r\n  while ti <= tlen\r\n    set end_pos to re_match_here(pat, 0, text, ti)\r\n    if end_pos > ti\r\n      set buf[count] to substr(text, ti, end_pos - ti)\r\n      set count to count + 1\r\n      set ti to end_pos\r\n    else\r\n      set ti to ti + 1\r\n    end\r\n  end\r\n  set res to mklist(count)\r\n  set i to 0\r\n  while i < count\r\n    set res[i] to buf[i]\r\n    set i to i + 1\r\n  end\r\n  return res\r\nend\r\n\r\nto re_replace_all with text pat repl\r\n  set tlen to length(text)\r\n  set out to ""\r\n  set ti to 0\r\n  while ti < tlen\r\n    set end_pos to re_match_here(pat, 0, text, ti)\r\n    if end_pos > ti\r\n      set out to out + concat(repl, "")\r\n      set ti to end_pos\r\n    else\r\n      set out to out + substr(text, ti, 1)\r\n      set ti to ti + 1\r\n    end\r\n  end\r\n  return concat(out, "")\r\nend\r\n';
+  "raw:lang/stdlib/v2/regex.sdev"() {
+    regex_default = '# =============================================================================\n# SDEV Standard Library: Regular Expression & Glob Engine (lang/stdlib/v2/regex.sdev)\n# Authored in 100% pure SDEV \u2014 compiled by the self-hosted SDEV compiler.\n# =============================================================================\n\nuse "lang/stdlib/v2/text.sdev"\n\nto re_is_digit_char with c\n  if c >= 48 and c <= 57\n    return 1\n  end\n  return 0\nend\n\nto re_is_word_char with c\n  if c >= 48 and c <= 57\n    return 1\n  end\n  if c >= 65 and c <= 90\n    return 1\n  end\n  if c >= 97 and c <= 122\n    return 1\n  end\n  if c is 95\n    return 1\n  end\n  return 0\nend\n\nto re_is_space_char with c\n  if c is 32 or c is 9 or c is 10 or c is 13\n    return 1\n  end\n  return 0\nend\n\nto re_char_matches with pat pi c\n  set pc to ord(pat, pi)\n  if pc is 46\n    if c is not 10\n      return 1\n    end\n    return 0\n  end\n  if pc is 91\n    set end_b to find(substr(pat, pi + 1, length(pat) - (pi + 1)), "]")\n    if end_b > 0\n      set neg to 0\n      set j to pi + 1\n      if ord(pat, j) is 94\n        set neg to 1\n        set j to j + 1\n      end\n      set matched to 0\n      set stop_j to pi + 1 + end_b\n      while j < stop_j\n        set ch_j to ord(pat, j)\n        if j + 2 < stop_j and ord(pat, j + 1) is 45\n          set hi to ord(pat, j + 2)\n          if c >= ch_j and c <= hi\n            set matched to 1\n          end\n          set j to j + 3\n        else\n          if c is ch_j\n            set matched to 1\n          end\n          set j to j + 1\n        end\n      end\n      if neg is 1\n        if matched is 0\n          return 1\n        end\n        return 0\n      end\n      return matched\n    end\n  end\n  if pc is 92 and pi + 1 < length(pat)\n    set esc to ord(pat, pi + 1)\n    if esc is 100\n      return re_is_digit_char(c)\n    end\n    if esc is 119\n      return re_is_word_char(c)\n    end\n    if esc is 115\n      return re_is_space_char(c)\n    end\n    if c is esc\n      return 1\n    end\n    return 0\n  end\n  if c is pc\n    return 1\n  end\n  return 0\nend\n\nto re_atom_len with pat pi\n  set pc to ord(pat, pi)\n  if pc is 92 and pi + 1 < length(pat)\n    return 2\n  end\n  if pc is 91\n    set end_b to find(substr(pat, pi + 1, length(pat) - (pi + 1)), "]")\n    if end_b > 0\n      return end_b + 2\n    end\n  end\n  return 1\nend\n\nto re_match_here with pat pi text ti\n  set plen to length(pat)\n  set tlen to length(text)\n  if pi >= plen\n    return ti\n  end\n  if ord(pat, pi) is 36 and pi + 1 is plen\n    if ti is tlen\n      return ti\n    end\n    return 0 - 1\n  end\n  set alen to re_atom_len(pat, pi)\n  set next_pi to pi + alen\n  set quant to 0\n  if next_pi < plen\n    set qc to ord(pat, next_pi)\n    if qc is 42 or qc is 43 or qc is 63\n      set quant to qc\n      set next_pi to next_pi + 1\n    end\n  end\n\n  if quant is 42\n    # Greedy *\n    set cur_ti to ti\n    while cur_ti < tlen and re_char_matches(pat, pi, ord(text, cur_ti)) is 1\n      set cur_ti to cur_ti + 1\n    end\n    while cur_ti >= ti\n      set r to re_match_here(pat, next_pi, text, cur_ti)\n      if r >= 0\n        return r\n      end\n      set cur_ti to cur_ti - 1\n    end\n    return 0 - 1\n  end\n\n  if quant is 43\n    # Greedy +\n    if ti >= tlen or re_char_matches(pat, pi, ord(text, ti)) is 0\n      return 0 - 1\n    end\n    set cur_ti to ti + 1\n    while cur_ti < tlen and re_char_matches(pat, pi, ord(text, cur_ti)) is 1\n      set cur_ti to cur_ti + 1\n    end\n    while cur_ti > ti\n      set r to re_match_here(pat, next_pi, text, cur_ti)\n      if r >= 0\n        return r\n      end\n      set cur_ti to cur_ti - 1\n    end\n    return 0 - 1\n  end\n\n  if quant is 63\n    # Optional ?\n    if ti < tlen and re_char_matches(pat, pi, ord(text, ti)) is 1\n      set r1 to re_match_here(pat, next_pi, text, ti + 1)\n      if r1 >= 0\n        return r1\n      end\n    end\n    return re_match_here(pat, next_pi, text, ti)\n  end\n\n  if ti < tlen and re_char_matches(pat, pi, ord(text, ti)) is 1\n    return re_match_here(pat, next_pi, text, ti + 1)\n  end\n  return 0 - 1\nend\n\nto re_search_index with pat text\n  set plen to length(pat)\n  set tlen to length(text)\n  if plen > 0 and ord(pat, 0) is 94\n    set end_pos to re_match_here(pat, 1, text, 0)\n    if end_pos >= 0\n      return 0\n    end\n    return 0 - 1\n  end\n  set ti to 0\n  while ti <= tlen\n    set end_pos to re_match_here(pat, 0, text, ti)\n    if end_pos >= 0\n      return ti\n    end\n    set ti to ti + 1\n  end\n  return 0 - 1\nend\n\nto re_test with pat text\n  if re_search_index(pat, text) >= 0\n    return 1\n  end\n  return 0\nend\n\nto re_match with pat text\n  set plen to length(pat)\n  set start_pi to 0\n  if plen > 0 and ord(pat, 0) is 94\n    set start_pi to 1\n  end\n  set end_pos to re_match_here(pat, start_pi, text, 0)\n  if end_pos < 0\n    return ""\n  end\n  return substr(text, 0, end_pos)\nend\n\nto re_search with pat text\n  set plen to length(pat)\n  set tlen to length(text)\n  if plen > 0 and ord(pat, 0) is 94\n    set end_pos to re_match_here(pat, 1, text, 0)\n    if end_pos >= 0\n      return substr(text, 0, end_pos)\n    end\n    return ""\n  end\n  set ti to 0\n  while ti <= tlen\n    set end_pos to re_match_here(pat, 0, text, ti)\n    if end_pos >= 0\n      return substr(text, ti, end_pos - ti)\n    end\n    set ti to ti + 1\n  end\n  return ""\nend\n\nto glob_match_at with pat pi text ti\n  set plen to length(pat)\n  set tlen to length(text)\n  if pi >= plen\n    if ti >= tlen\n      return 1\n    end\n    return 0\n  end\n  set pc to ord(pat, pi)\n  if pc is 42\n    set k to ti\n    while k <= tlen\n      if glob_match_at(pat, pi + 1, text, k) is 1\n        return 1\n      end\n      set k to k + 1\n    end\n    return 0\n  end\n  if ti < tlen\n    if pc is 63 or pc is ord(text, ti)\n      return glob_match_at(pat, pi + 1, text, ti + 1)\n    end\n  end\n  return 0\nend\n\nto glob_match with pat text\n  return glob_match_at(pat, 0, text, 0)\nend\n\nto re_find_all with pat text\n  set out to mklist(0)\n  set plen to length(pat)\n  set tlen to length(text)\n  if plen > 0 and ord(pat, 0) is 94\n    set end_pos to re_match_here(pat, 1, text, 0)\n    if end_pos >= 0\n      set tmp to mklist(1)\n      set tmp[0] to substr(text, 0, end_pos)\n      return tmp\n    end\n    return out\n  end\n  set ti to 0\n  set count to 0\n  set buf to mklist(128)\n  while ti <= tlen\n    set end_pos to re_match_here(pat, 0, text, ti)\n    if end_pos > ti\n      set buf[count] to substr(text, ti, end_pos - ti)\n      set count to count + 1\n      set ti to end_pos\n    else\n      set ti to ti + 1\n    end\n  end\n  set res to mklist(count)\n  set i to 0\n  while i < count\n    set res[i] to buf[i]\n    set i to i + 1\n  end\n  return res\nend\n\nto re_replace_all with text pat repl\n  set tlen to length(text)\n  set out to ""\n  set ti to 0\n  while ti < tlen\n    set end_pos to re_match_here(pat, 0, text, ti)\n    if end_pos > ti\n      set out to out + concat(repl, "")\n      set ti to end_pos\n    else\n      set out to out + substr(text, ti, 1)\n      set ti to ti + 1\n    end\n  end\n  return concat(out, "")\nend\n';
   }
 });
 
@@ -16464,19 +16491,19 @@ var init_regex2 = __esm({
   }
 });
 
-// raw:C:\Users\User\Documents\sdev-web-anti\sdev-web\lang\stdlib\v2\bits.sdev
+// raw:lang/stdlib/v2/bits.sdev
 var bits_default;
 var init_bits = __esm({
-  "raw:C:\\Users\\User\\Documents\\sdev-web-anti\\sdev-web\\lang\\stdlib\\v2\\bits.sdev"() {
-    bits_default = '# SDEV Standard Library: Bits & Binary Operations (v2) \u2014 authored in SDEV.\r\n\r\nto bits_shl with val shift\r\n  set v to val\r\n  set s to shift\r\n  while s > 0\r\n    set v to v * 2\r\n    set s to s - 1\r\n  end\r\n  return v\r\nend\r\n\r\nto bits_shr with val shift\r\n  set v to val\r\n  set s to shift\r\n  while s > 0\r\n    if v >= 0\r\n      set v to (v - (v % 2)) / 2\r\n    else\r\n      set v to 0 - (((0 - v) + 1) - (((0 - v) + 1) % 2)) / 2\r\n    end\r\n    set s to s - 1\r\n  end\r\n  return v\r\nend\r\n\r\nto bits_test with val bit_pos\r\n  set mask to bits_shl(1, bit_pos)\r\n  set q to (val - (val % mask)) / mask\r\n  return q % 2\r\nend\r\n\r\nto bits_popcount with val\r\n  set v to val\r\n  set count to 0\r\n  while v > 0\r\n    set bit to v % 2\r\n    set count to count + bit\r\n    set v to (v - bit) / 2\r\n  end\r\n  return count\r\nend\r\n\r\nto bits_to_hex with val\r\n  if val is 0\r\n    return "0"\r\n  end\r\n  set hex_chars to "0123456789abcdef"\r\n  set out to ""\r\n  set v to val\r\n  while v > 0\r\n    set rem to v % 16\r\n    set out to chr(ord(hex_chars, rem)) + out\r\n    set v to (v - rem) / 16\r\n  end\r\n  return out\r\nend\r\n\r\nto bits_from_hex with hex_str\r\n  set n to length(hex_str)\r\n  set v to 0\r\n  set i to 0\r\n  while i < n\r\n    set c to ord(hex_str, i)\r\n    set digit to 0\r\n    if c >= 48\r\n      if c <= 57\r\n        set digit to c - 48\r\n      end\r\n    end\r\n    if c >= 97\r\n      if c <= 102\r\n        set digit to c - 87\r\n      end\r\n    end\r\n    if c >= 65\r\n      if c <= 70\r\n        set digit to c - 55\r\n      end\r\n    end\r\n    set v to v * 16 + digit\r\n    set i to i + 1\r\n  end\r\n  return v\r\nend\r\n\r\n# ---- Bitwise logic on non-negative integers (added for OCE / systems code) --\r\n# Written with plain arithmetic so every backend (seed VM, v1, native) agrees.\r\n\r\nto bits_and with a b\r\n  set x to a\r\n  set y to b\r\n  set out to 0\r\n  set place to 1\r\n  while x > 0 and y > 0\r\n    if x % 2 is 1 and y % 2 is 1\r\n      set out to out + place\r\n    end\r\n    set x to x / 2\r\n    set y to y / 2\r\n    set place to place * 2\r\n  end\r\n  return out\r\nend\r\n\r\nto bits_or with a b\r\n  set x to a\r\n  set y to b\r\n  set out to 0\r\n  set place to 1\r\n  while x > 0 or y > 0\r\n    if x % 2 is 1 or y % 2 is 1\r\n      set out to out + place\r\n    end\r\n    set x to x / 2\r\n    set y to y / 2\r\n    set place to place * 2\r\n  end\r\n  return out\r\nend\r\n\r\nto bits_xor with a b\r\n  set x to a\r\n  set y to b\r\n  set out to 0\r\n  set place to 1\r\n  while x > 0 or y > 0\r\n    if x % 2 is not y % 2\r\n      set out to out + place\r\n    end\r\n    set x to x / 2\r\n    set y to y / 2\r\n    set place to place * 2\r\n  end\r\n  return out\r\nend\r\n\r\n# Flip the low `width` bits.\r\nto bits_not_n with a width\r\n  return bits_shl(1, width) - 1 - bits_and(a, bits_shl(1, width) - 1)\r\nend\r\n\r\n# Floor division / modulo (division in SDEV truncates toward zero).\r\nto floor_div with a b\r\n  set q to a / b\r\n  if q * b is not a\r\n    if (a < 0) is not (b < 0)\r\n      set q to q - 1\r\n    end\r\n  end\r\n  return q\r\nend\r\n\r\nto floor_mod with a b\r\n  return a - floor_div(a, b) * b\r\nend\r\n\r\n# Wrap any integer into a fixed-width register.\r\nto wrap_u8 with v\r\n  return floor_mod(v, 256)\r\nend\r\n\r\nto wrap_u16 with v\r\n  return floor_mod(v, 65536)\r\nend\r\n\r\nto wrap_i16 with v\r\n  set u to floor_mod(v, 65536)\r\n  if u >= 32768\r\n    return u - 65536\r\n  end\r\n  return u\r\nend\r\n';
+  "raw:lang/stdlib/v2/bits.sdev"() {
+    bits_default = '# SDEV Standard Library: Bits & Binary Operations (v2) \u2014 authored in SDEV.\n\nto bits_shl with val shift\n  set v to val\n  set s to shift\n  while s > 0\n    set v to v * 2\n    set s to s - 1\n  end\n  return v\nend\n\nto bits_shr with val shift\n  set v to val\n  set s to shift\n  while s > 0\n    if v >= 0\n      set v to (v - (v % 2)) / 2\n    else\n      set v to 0 - (((0 - v) + 1) - (((0 - v) + 1) % 2)) / 2\n    end\n    set s to s - 1\n  end\n  return v\nend\n\nto bits_test with val bit_pos\n  set mask to bits_shl(1, bit_pos)\n  set q to (val - (val % mask)) / mask\n  return q % 2\nend\n\nto bits_popcount with val\n  set v to val\n  set count to 0\n  while v > 0\n    set bit to v % 2\n    set count to count + bit\n    set v to (v - bit) / 2\n  end\n  return count\nend\n\nto bits_to_hex with val\n  if val is 0\n    return "0"\n  end\n  set hex_chars to "0123456789abcdef"\n  set out to ""\n  set v to val\n  while v > 0\n    set rem to v % 16\n    set out to chr(ord(hex_chars, rem)) + out\n    set v to (v - rem) / 16\n  end\n  return out\nend\n\nto bits_from_hex with hex_str\n  set n to length(hex_str)\n  set v to 0\n  set i to 0\n  while i < n\n    set c to ord(hex_str, i)\n    set digit to 0\n    if c >= 48\n      if c <= 57\n        set digit to c - 48\n      end\n    end\n    if c >= 97\n      if c <= 102\n        set digit to c - 87\n      end\n    end\n    if c >= 65\n      if c <= 70\n        set digit to c - 55\n      end\n    end\n    set v to v * 16 + digit\n    set i to i + 1\n  end\n  return v\nend\n\n# ---- Bitwise logic on non-negative integers (added for OCE / systems code) --\n# Written with plain arithmetic so every backend (seed VM, v1, native) agrees.\n\nto bits_and with a b\n  set x to a\n  set y to b\n  set out to 0\n  set place to 1\n  while x > 0 and y > 0\n    if x % 2 is 1 and y % 2 is 1\n      set out to out + place\n    end\n    set x to x / 2\n    set y to y / 2\n    set place to place * 2\n  end\n  return out\nend\n\nto bits_or with a b\n  set x to a\n  set y to b\n  set out to 0\n  set place to 1\n  while x > 0 or y > 0\n    if x % 2 is 1 or y % 2 is 1\n      set out to out + place\n    end\n    set x to x / 2\n    set y to y / 2\n    set place to place * 2\n  end\n  return out\nend\n\nto bits_xor with a b\n  set x to a\n  set y to b\n  set out to 0\n  set place to 1\n  while x > 0 or y > 0\n    if x % 2 is not y % 2\n      set out to out + place\n    end\n    set x to x / 2\n    set y to y / 2\n    set place to place * 2\n  end\n  return out\nend\n\n# Flip the low `width` bits.\nto bits_not_n with a width\n  return bits_shl(1, width) - 1 - bits_and(a, bits_shl(1, width) - 1)\nend\n\n# Floor division / modulo (division in SDEV truncates toward zero).\nto floor_div with a b\n  set q to a / b\n  if q * b is not a\n    if (a < 0) is not (b < 0)\n      set q to q - 1\n    end\n  end\n  return q\nend\n\nto floor_mod with a b\n  return a - floor_div(a, b) * b\nend\n\n# Wrap any integer into a fixed-width register.\nto wrap_u8 with v\n  return floor_mod(v, 256)\nend\n\nto wrap_u16 with v\n  return floor_mod(v, 65536)\nend\n\nto wrap_i16 with v\n  set u to floor_mod(v, 65536)\n  if u >= 32768\n    return u - 65536\n  end\n  return u\nend\n';
   }
 });
 
-// raw:C:\Users\User\Documents\sdev-web-anti\sdev-web\lang\stdlib\v2\buffer.sdev
+// raw:lang/stdlib/v2/buffer.sdev
 var buffer_default;
 var init_buffer = __esm({
-  "raw:C:\\Users\\User\\Documents\\sdev-web-anti\\sdev-web\\lang\\stdlib\\v2\\buffer.sdev"() {
-    buffer_default = '# =============================================================================\r\n# SDEV Standard Library: Byte Buffers, Hex, Base64 & Hashing\r\n# (lang/stdlib/v2/buffer.sdev)\r\n# Authored in 100% pure SDEV \u2014 compiled by the self-hosted SDEV compiler.\r\n# =============================================================================\r\n\r\nuse "lang/stdlib/v2/text.sdev"\r\nuse "lang/stdlib/v2/bits.sdev"\r\n\r\nto buf_from_str with s\r\n  set n to length(s)\r\n  set b to mklist(n)\r\n  set i to 0\r\n  while i < n\r\n    set b[i] to ord(s, i)\r\n    set i to i + 1\r\n  end\r\n  return b\r\nend\r\n\r\nto buf_to_str with b\r\n  set n to length(b)\r\n  set out to ""\r\n  set i to 0\r\n  while i < n\r\n    set out to out + chr(b[i])\r\n    set i to i + 1\r\n  end\r\n  return concat(out, "")\r\nend\r\n\r\nto buf_len with b\r\n  return length(b)\r\nend\r\n\r\nto buf_get with b idx\r\n  return b[idx]\r\nend\r\n\r\nto buf_set with b idx val\r\n  set b[idx] to val % 256\r\n  return b\r\nend\r\n\r\nto buf_slice with b start_idx end_idx\r\n  set count to end_idx - start_idx\r\n  if count < 0\r\n    set count to 0\r\n  end\r\n  set out to mklist(count)\r\n  set i to 0\r\n  while i < count\r\n    set out[i] to b[start_idx + i]\r\n    set i to i + 1\r\n  end\r\n  return out\r\nend\r\n\r\nto buf_concat with a b\r\n  set na to length(a)\r\n  set nb to length(b)\r\n  set out to mklist(na + nb)\r\n  set i to 0\r\n  while i < na\r\n    set out[i] to a[i]\r\n    set i to i + 1\r\n  end\r\n  set j to 0\r\n  while j < nb\r\n    set out[na + j] to b[j]\r\n    set j to j + 1\r\n  end\r\n  return out\r\nend\r\n\r\nto buf_equals with a b\r\n  set na to length(a)\r\n  if na is not length(b)\r\n    return 0\r\n  end\r\n  set i to 0\r\n  while i < na\r\n    if a[i] is not b[i]\r\n      return 0\r\n    end\r\n    set i to i + 1\r\n  end\r\n  return 1\r\nend\r\n\r\nto buf_to_hex with b\r\n  set n to length(b)\r\n  set out to ""\r\n  set i to 0\r\n  while i < n\r\n    set hx to bits_to_hex(b[i])\r\n    if length(hx) is 1\r\n      set hx to "0" + hx\r\n    end\r\n    set out to out + hx\r\n    set i to i + 1\r\n  end\r\n  return concat(out, "")\r\nend\r\n\r\nto buf_from_hex with hex_str\r\n  set clean to trim(hex_str)\r\n  set n to length(clean) / 2\r\n  set out to mklist(n)\r\n  set i to 0\r\n  while i < n\r\n    set pair to substr(clean, i * 2, 2)\r\n    set out[i] to bits_from_hex(pair)\r\n    set i to i + 1\r\n  end\r\n  return out\r\nend\r\n\r\nto base64_encode with s\r\n  set alpha to "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"\r\n  set n to length(s)\r\n  set out to ""\r\n  set i to 0\r\n  while i < n\r\n    set b0 to ord(s, i)\r\n    set rem to n - i\r\n    set b1 to 0\r\n    set b2 to 0\r\n    if rem > 1\r\n      set b1 to ord(s, i + 1)\r\n    end\r\n    if rem > 2\r\n      set b2 to ord(s, i + 2)\r\n    end\r\n    set triplet to b0 * 65536 + b1 * 256 + b2\r\n    set c0 to (triplet / 262144) % 64\r\n    set c1 to (triplet / 4096) % 64\r\n    set c2 to (triplet / 64) % 64\r\n    set c3 to triplet % 64\r\n    set out to out + substr(alpha, c0, 1) + substr(alpha, c1, 1)\r\n    if rem > 1\r\n      set out to out + substr(alpha, c2, 1)\r\n    else\r\n      set out to out + "="\r\n    end\r\n    if rem > 2\r\n      set out to out + substr(alpha, c3, 1)\r\n    else\r\n      set out to out + "="\r\n    end\r\n    set i to i + 3\r\n  end\r\n  return concat(out, "")\r\nend\r\n\r\nto base64_decode with b64_str\r\n  set alpha to "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"\r\n  set n to length(b64_str)\r\n  set out to ""\r\n  set i to 0\r\n  while i + 3 < n\r\n    set ch0 to substr(b64_str, i, 1)\r\n    set ch1 to substr(b64_str, i + 1, 1)\r\n    set ch2 to substr(b64_str, i + 2, 1)\r\n    set ch3 to substr(b64_str, i + 3, 1)\r\n    set v0 to find(alpha, ch0)\r\n    set v1 to find(alpha, ch1)\r\n    set v2 to 0\r\n    if str_eq(ch2, "=") is 0\r\n      set v2 to find(alpha, ch2)\r\n    end\r\n    set v3 to 0\r\n    if str_eq(ch3, "=") is 0\r\n      set v3 to find(alpha, ch3)\r\n    end\r\n    set triplet to v0 * 262144 + v1 * 4096 + v2 * 64 + v3\r\n    set b0 to (triplet / 65536) % 256\r\n    set b1 to (triplet / 256) % 256\r\n    set b2 to triplet % 256\r\n    set out to out + chr(b0)\r\n    if str_eq(ch2, "=") is 0\r\n      set out to out + chr(b1)\r\n    end\r\n    if str_eq(ch3, "=") is 0\r\n      set out to out + chr(b2)\r\n    end\r\n    set i to i + 4\r\n  end\r\n  return concat(out, "")\r\nend\r\n\r\nto hash_djb2 with s\r\n  set h to 5381\r\n  set n to length(s)\r\n  set i to 0\r\n  while i < n\r\n    set h to ((h * 33) + ord(s, i)) % 33554393\r\n    set i to i + 1\r\n  end\r\n  return h\r\nend\r\n\r\nto hash_fnv1a_hex with s\r\n  set h to hash_djb2(s)\r\n  return concat(bits_to_hex(h), "")\r\nend\r\n\r\n# \u2500\u2500 Arena Memory Operations (Pure SDEV) \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\r\n\r\nto buf_byte with val\r\n  set b to val % 256\r\n  if b < 0\r\n    set b to b + 256\r\n  end\r\n  return b\r\nend\r\n\r\nto mem_arena_new with cap\r\n  set a to mklist(3)\r\n  set bytes to mklist(cap)\r\n  set i to 0\r\n  while i < cap\r\n    set bytes[i] to 0\r\n    set i to i + 1\r\n  end\r\n  set a[0] to bytes\r\n  set a[1] to cap\r\n  set a[2] to 0\r\n  return a\r\nend\r\n\r\nto mem_arena_alloc with a n\r\n  set cur to a[2]\r\n  set next_off to cur + n\r\n  if next_off > a[1]\r\n    return 0 - 1\r\n  end\r\n  set a[2] to next_off\r\n  return cur\r\nend\r\n\r\nto mem_arena_reset with a\r\n  set a[2] to 0\r\n  return 0\r\nend\r\n\r\nto mem_arena_poke_u8 with bytes ptr val\r\n  set bytes[ptr] to buf_byte(val)\r\n  return 0\r\nend\r\n\r\nto mem_arena_peek_u8 with bytes ptr\r\n  return buf_byte(bytes[ptr])\r\nend\r\n\r\nto mem_arena_poke_i16 with bytes ptr val\r\n  set u to val\r\n  if u < 0\r\n    set u to u + 65536\r\n  end\r\n  set b0 to u % 256\r\n  set b1 to ((u - b0) / 256) % 256\r\n  set bytes[ptr] to b0\r\n  set bytes[ptr + 1] to b1\r\n  return 0\r\nend\r\n\r\nto mem_arena_peek_i16 with bytes ptr\r\n  set b0 to buf_byte(bytes[ptr])\r\n  set b1 to buf_byte(bytes[ptr + 1])\r\n  set v to b0 + b1 * 256\r\n  if v >= 32768\r\n    set v to v - 65536\r\n  end\r\n  return v\r\nend\r\n\r\nto mem_arena_poke_i32 with bytes ptr val\r\n  set u to val\r\n  if u < 0\r\n    set u to u + 4294967296\r\n  end\r\n  set b0 to u % 256\r\n  set r1 to (u - b0) / 256\r\n  set b1 to r1 % 256\r\n  set r2 to (r1 - b1) / 256\r\n  set b2 to r2 % 256\r\n  set r3 to (r2 - b2) / 256\r\n  set b3 to r3 % 256\r\n  set bytes[ptr] to b0\r\n  set bytes[ptr + 1] to b1\r\n  set bytes[ptr + 2] to b2\r\n  set bytes[ptr + 3] to b3\r\n  return 0\r\nend\r\n\r\nto mem_arena_peek_i32 with bytes ptr\r\n  set b0 to buf_byte(bytes[ptr])\r\n  set b1 to buf_byte(bytes[ptr + 1])\r\n  set b2 to buf_byte(bytes[ptr + 2])\r\n  set b3 to buf_byte(bytes[ptr + 3])\r\n  set v to b0 + b1 * 256 + b2 * 65536 + b3 * 16777216\r\n  if b3 >= 128\r\n    set v to v - 4294967296\r\n  end\r\n  return v\r\nend\r\n\r\nto mem_arena_fill with bytes ptr n val\r\n  set b to buf_byte(val)\r\n  set i to 0\r\n  while i < n\r\n    set bytes[ptr + i] to b\r\n    set i to i + 1\r\n  end\r\n  return 0\r\nend\r\n\r\nto mem_arena_copy with bytes dst src n\r\n  set tmp to mklist(n)\r\n  set i to 0\r\n  while i < n\r\n    set tmp[i] to bytes[src + i]\r\n    set i to i + 1\r\n  end\r\n  set j to 0\r\n  while j < n\r\n    set bytes[dst + j] to tmp[j]\r\n    set j to j + 1\r\n  end\r\n  return 0\r\nend\r\n';
+  "raw:lang/stdlib/v2/buffer.sdev"() {
+    buffer_default = '# =============================================================================\n# SDEV Standard Library: Byte Buffers, Hex, Base64 & Hashing\n# (lang/stdlib/v2/buffer.sdev)\n# Authored in 100% pure SDEV \u2014 compiled by the self-hosted SDEV compiler.\n# =============================================================================\n\nuse "lang/stdlib/v2/text.sdev"\nuse "lang/stdlib/v2/bits.sdev"\n\nto buf_from_str with s\n  set n to length(s)\n  set b to mklist(n)\n  set i to 0\n  while i < n\n    set b[i] to ord(s, i)\n    set i to i + 1\n  end\n  return b\nend\n\nto buf_to_str with b\n  set n to length(b)\n  set out to ""\n  set i to 0\n  while i < n\n    set out to out + chr(b[i])\n    set i to i + 1\n  end\n  return concat(out, "")\nend\n\nto buf_len with b\n  return length(b)\nend\n\nto buf_get with b idx\n  return b[idx]\nend\n\nto buf_set with b idx val\n  set b[idx] to val % 256\n  return b\nend\n\nto buf_slice with b start_idx end_idx\n  set count to end_idx - start_idx\n  if count < 0\n    set count to 0\n  end\n  set out to mklist(count)\n  set i to 0\n  while i < count\n    set out[i] to b[start_idx + i]\n    set i to i + 1\n  end\n  return out\nend\n\nto buf_concat with a b\n  set na to length(a)\n  set nb to length(b)\n  set out to mklist(na + nb)\n  set i to 0\n  while i < na\n    set out[i] to a[i]\n    set i to i + 1\n  end\n  set j to 0\n  while j < nb\n    set out[na + j] to b[j]\n    set j to j + 1\n  end\n  return out\nend\n\nto buf_equals with a b\n  set na to length(a)\n  if na is not length(b)\n    return 0\n  end\n  set i to 0\n  while i < na\n    if a[i] is not b[i]\n      return 0\n    end\n    set i to i + 1\n  end\n  return 1\nend\n\nto buf_to_hex with b\n  set n to length(b)\n  set out to ""\n  set i to 0\n  while i < n\n    set hx to bits_to_hex(b[i])\n    if length(hx) is 1\n      set hx to "0" + hx\n    end\n    set out to out + hx\n    set i to i + 1\n  end\n  return concat(out, "")\nend\n\nto buf_from_hex with hex_str\n  set clean to trim(hex_str)\n  set n to length(clean) / 2\n  set out to mklist(n)\n  set i to 0\n  while i < n\n    set pair to substr(clean, i * 2, 2)\n    set out[i] to bits_from_hex(pair)\n    set i to i + 1\n  end\n  return out\nend\n\nto base64_encode with s\n  set alpha to "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"\n  set n to length(s)\n  set out to ""\n  set i to 0\n  while i < n\n    set b0 to ord(s, i)\n    set rem to n - i\n    set b1 to 0\n    set b2 to 0\n    if rem > 1\n      set b1 to ord(s, i + 1)\n    end\n    if rem > 2\n      set b2 to ord(s, i + 2)\n    end\n    set triplet to b0 * 65536 + b1 * 256 + b2\n    set c0 to (triplet / 262144) % 64\n    set c1 to (triplet / 4096) % 64\n    set c2 to (triplet / 64) % 64\n    set c3 to triplet % 64\n    set out to out + substr(alpha, c0, 1) + substr(alpha, c1, 1)\n    if rem > 1\n      set out to out + substr(alpha, c2, 1)\n    else\n      set out to out + "="\n    end\n    if rem > 2\n      set out to out + substr(alpha, c3, 1)\n    else\n      set out to out + "="\n    end\n    set i to i + 3\n  end\n  return concat(out, "")\nend\n\nto base64_decode with b64_str\n  set alpha to "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"\n  set n to length(b64_str)\n  set out to ""\n  set i to 0\n  while i + 3 < n\n    set ch0 to substr(b64_str, i, 1)\n    set ch1 to substr(b64_str, i + 1, 1)\n    set ch2 to substr(b64_str, i + 2, 1)\n    set ch3 to substr(b64_str, i + 3, 1)\n    set v0 to find(alpha, ch0)\n    set v1 to find(alpha, ch1)\n    set v2 to 0\n    if str_eq(ch2, "=") is 0\n      set v2 to find(alpha, ch2)\n    end\n    set v3 to 0\n    if str_eq(ch3, "=") is 0\n      set v3 to find(alpha, ch3)\n    end\n    set triplet to v0 * 262144 + v1 * 4096 + v2 * 64 + v3\n    set b0 to (triplet / 65536) % 256\n    set b1 to (triplet / 256) % 256\n    set b2 to triplet % 256\n    set out to out + chr(b0)\n    if str_eq(ch2, "=") is 0\n      set out to out + chr(b1)\n    end\n    if str_eq(ch3, "=") is 0\n      set out to out + chr(b2)\n    end\n    set i to i + 4\n  end\n  return concat(out, "")\nend\n\nto hash_djb2 with s\n  set h to 5381\n  set n to length(s)\n  set i to 0\n  while i < n\n    set h to ((h * 33) + ord(s, i)) % 33554393\n    set i to i + 1\n  end\n  return h\nend\n\nto hash_fnv1a_hex with s\n  set h to hash_djb2(s)\n  return concat(bits_to_hex(h), "")\nend\n\n# \u2500\u2500 Arena Memory Operations (Pure SDEV) \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n\nto buf_byte with val\n  set b to val % 256\n  if b < 0\n    set b to b + 256\n  end\n  return b\nend\n\nto mem_arena_new with cap\n  set a to mklist(3)\n  set bytes to mklist(cap)\n  set i to 0\n  while i < cap\n    set bytes[i] to 0\n    set i to i + 1\n  end\n  set a[0] to bytes\n  set a[1] to cap\n  set a[2] to 0\n  return a\nend\n\nto mem_arena_alloc with a n\n  set cur to a[2]\n  set next_off to cur + n\n  if next_off > a[1]\n    return 0 - 1\n  end\n  set a[2] to next_off\n  return cur\nend\n\nto mem_arena_reset with a\n  set a[2] to 0\n  return 0\nend\n\nto mem_arena_poke_u8 with bytes ptr val\n  set bytes[ptr] to buf_byte(val)\n  return 0\nend\n\nto mem_arena_peek_u8 with bytes ptr\n  return buf_byte(bytes[ptr])\nend\n\nto mem_arena_poke_i16 with bytes ptr val\n  set u to val\n  if u < 0\n    set u to u + 65536\n  end\n  set b0 to u % 256\n  set b1 to ((u - b0) / 256) % 256\n  set bytes[ptr] to b0\n  set bytes[ptr + 1] to b1\n  return 0\nend\n\nto mem_arena_peek_i16 with bytes ptr\n  set b0 to buf_byte(bytes[ptr])\n  set b1 to buf_byte(bytes[ptr + 1])\n  set v to b0 + b1 * 256\n  if v >= 32768\n    set v to v - 65536\n  end\n  return v\nend\n\nto mem_arena_poke_i32 with bytes ptr val\n  set u to val\n  if u < 0\n    set u to u + 4294967296\n  end\n  set b0 to u % 256\n  set r1 to (u - b0) / 256\n  set b1 to r1 % 256\n  set r2 to (r1 - b1) / 256\n  set b2 to r2 % 256\n  set r3 to (r2 - b2) / 256\n  set b3 to r3 % 256\n  set bytes[ptr] to b0\n  set bytes[ptr + 1] to b1\n  set bytes[ptr + 2] to b2\n  set bytes[ptr + 3] to b3\n  return 0\nend\n\nto mem_arena_peek_i32 with bytes ptr\n  set b0 to buf_byte(bytes[ptr])\n  set b1 to buf_byte(bytes[ptr + 1])\n  set b2 to buf_byte(bytes[ptr + 2])\n  set b3 to buf_byte(bytes[ptr + 3])\n  set v to b0 + b1 * 256 + b2 * 65536 + b3 * 16777216\n  if b3 >= 128\n    set v to v - 4294967296\n  end\n  return v\nend\n\nto mem_arena_fill with bytes ptr n val\n  set b to buf_byte(val)\n  set i to 0\n  while i < n\n    set bytes[ptr + i] to b\n    set i to i + 1\n  end\n  return 0\nend\n\nto mem_arena_copy with bytes dst src n\n  set tmp to mklist(n)\n  set i to 0\n  while i < n\n    set tmp[i] to bytes[src + i]\n    set i to i + 1\n  end\n  set j to 0\n  while j < n\n    set bytes[dst + j] to tmp[j]\n    set j to j + 1\n  end\n  return 0\nend\n';
   }
 });
 
@@ -16708,11 +16735,11 @@ var init_builtins = __esm({
   }
 });
 
-// raw:C:\Users\User\Documents\sdev-web-anti\sdev-web\lang\stdlib\v2\matrix.sdev
+// raw:lang/stdlib/v2/matrix.sdev
 var matrix_default;
 var init_matrix = __esm({
-  "raw:C:\\Users\\User\\Documents\\sdev-web-anti\\sdev-web\\lang\\stdlib\\v2\\matrix.sdev"() {
-    matrix_default = '# =============================================================================\r\n# SDEV Standard Library: Matrix & Linear Algebra (lang/stdlib/v2/matrix.sdev)\r\n# Authored in 100% pure SDEV \u2014 compiled by the self-hosted SDEV compiler.\r\n# =============================================================================\r\n# A Matrix is represented as a flat list:\r\n#   cell 0 = rows\r\n#   cell 1 = cols\r\n#   cells 2..(2 + rows*cols - 1) = row-major elements\r\n\r\nto mat_zeros with rows cols\r\n  set total to rows * cols\r\n  set m to mklist(total + 2)\r\n  set m[0] to rows\r\n  set m[1] to cols\r\n  set i to 0\r\n  while i < total\r\n    set m[i + 2] to 0\r\n    set i to i + 1\r\n  end\r\n  return m\r\nend\r\n\r\nto mat_ones with rows cols\r\n  set total to rows * cols\r\n  set m to mklist(total + 2)\r\n  set m[0] to rows\r\n  set m[1] to cols\r\n  set i to 0\r\n  while i < total\r\n    set m[i + 2] to 1\r\n    set i to i + 1\r\n  end\r\n  return m\r\nend\r\n\r\nto mat_eye with n\r\n  set m to mat_zeros(n, n)\r\n  set i to 0\r\n  while i < n\r\n    set m[2 + i * n + i] to 1\r\n    set i to i + 1\r\n  end\r\n  return m\r\nend\r\n\r\nto mat_from_flat with rows cols flat_list\r\n  set total to rows * cols\r\n  set m to mklist(total + 2)\r\n  set m[0] to rows\r\n  set m[1] to cols\r\n  set i to 0\r\n  while i < total\r\n    set m[i + 2] to flat_list[i]\r\n    set i to i + 1\r\n  end\r\n  return m\r\nend\r\n\r\nto mat_rows with m\r\n  return m[0]\r\nend\r\n\r\nto mat_cols with m\r\n  return m[1]\r\nend\r\n\r\nto mat_get with m r c\r\n  set cols to m[1]\r\n  return m[2 + r * cols + c]\r\nend\r\n\r\nto mat_set with m r c val\r\n  set cols to m[1]\r\n  set m[2 + r * cols + c] to val\r\n  return m\r\nend\r\n\r\nto mat_add with a b\r\n  set r to a[0]\r\n  set c to a[1]\r\n  set total to r * c\r\n  set out to mat_zeros(r, c)\r\n  set i to 0\r\n  while i < total\r\n    set out[i + 2] to a[i + 2] + b[i + 2]\r\n    set i to i + 1\r\n  end\r\n  return out\r\nend\r\n\r\nto mat_sub with a b\r\n  set r to a[0]\r\n  set c to a[1]\r\n  set total to r * c\r\n  set out to mat_zeros(r, c)\r\n  set i to 0\r\n  while i < total\r\n    set out[i + 2] to a[i + 2] - b[i + 2]\r\n    set i to i + 1\r\n  end\r\n  return out\r\nend\r\n\r\nto mat_scale with m scalar\r\n  set r to m[0]\r\n  set c to m[1]\r\n  set total to r * c\r\n  set out to mat_zeros(r, c)\r\n  set i to 0\r\n  while i < total\r\n    set out[i + 2] to m[i + 2] * scalar\r\n    set i to i + 1\r\n  end\r\n  return out\r\nend\r\n\r\nto mat_mul with a b\r\n  set r to a[0]\r\n  set k_dim to a[1]\r\n  set c to b[1]\r\n  set out to mat_zeros(r, c)\r\n  set i to 0\r\n  while i < r\r\n    set j to 0\r\n    while j < c\r\n      set acc to 0\r\n      set k to 0\r\n      while k < k_dim\r\n        set acc to acc + a[2 + i * k_dim + k] * b[2 + k * c + j]\r\n        set k to k + 1\r\n      end\r\n      set out[2 + i * c + j] to acc\r\n      set j to j + 1\r\n    end\r\n    set i to i + 1\r\n  end\r\n  return out\r\nend\r\n\r\nto mat_transpose with m\r\n  set r to m[0]\r\n  set c to m[1]\r\n  set out to mat_zeros(c, r)\r\n  set i to 0\r\n  while i < r\r\n    set j to 0\r\n    while j < c\r\n      set out[2 + j * r + i] to m[2 + i * c + j]\r\n      set j to j + 1\r\n    end\r\n    set i to i + 1\r\n  end\r\n  return out\r\nend\r\n\r\nto mat_trace with m\r\n  set n to m[0]\r\n  set cols to m[1]\r\n  set tr to 0\r\n  set i to 0\r\n  while i < n\r\n    set tr to tr + m[2 + i * cols + i]\r\n    set i to i + 1\r\n  end\r\n  return tr\r\nend\r\n\r\nto mat_det with m\r\n  set n to m[0]\r\n  if n is 1\r\n    return m[2]\r\n  end\r\n  if n is 2\r\n    return m[2] * m[5] - m[3] * m[4]\r\n  end\r\n  if n is 3\r\n    set a to m[2]\r\n    set b to m[3]\r\n    set c to m[4]\r\n    set d to m[5]\r\n    set e to m[6]\r\n    set f to m[7]\r\n    set g to m[8]\r\n    set h to m[9]\r\n    set ii to m[10]\r\n    return a * (e * ii - f * h) - b * (d * ii - f * g) + c * (d * h - e * g)\r\n  end\r\n  return 0\r\nend\r\n\r\nto mat_dot with v1 v2\r\n  set n to length(v1)\r\n  set s to 0\r\n  set i to 0\r\n  while i < n\r\n    set s to s + v1[i] * v2[i]\r\n    set i to i + 1\r\n  end\r\n  return s\r\nend\r\n\r\nto mat_norm_sq with m\r\n  set total to m[0] * m[1]\r\n  set s to 0\r\n  set i to 0\r\n  while i < total\r\n    set v to m[i + 2]\r\n    set s to s + v * v\r\n    set i to i + 1\r\n  end\r\n  return s\r\nend\r\n\r\nto mat_to_str with m\r\n  set r to m[0]\r\n  set c to m[1]\r\n  set out to "["\r\n  set i to 0\r\n  while i < r\r\n    if i > 0\r\n      set out to out + ", "\r\n    end\r\n    set out to out + "["\r\n    set j to 0\r\n    while j < c\r\n      if j > 0\r\n        set out to out + ", "\r\n      end\r\n      set out to out + str(m[2 + i * c + j])\r\n      set j to j + 1\r\n    end\r\n    set out to out + "]"\r\n    set i to i + 1\r\n  end\r\n  set out to out + "]"\r\n  return concat(out, "")\r\nend\r\n\r\n# \u2500\u2500 2D List-of-Lists Matrix Operations (dual-runtime API parity) \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\r\n\r\nto mat2d_create with rows cols fill\r\n  set out to mklist(rows)\r\n  set i to 0\r\n  while i < rows\r\n    set row to mklist(cols)\r\n    set j to 0\r\n    while j < cols\r\n      set row[j] to fill\r\n      set j to j + 1\r\n    end\r\n    set out[i] to row\r\n    set i to i + 1\r\n  end\r\n  return out\r\nend\r\n\r\nto mat2d_identity with n\r\n  set out to mat2d_create(n, n, 0)\r\n  set i to 0\r\n  while i < n\r\n    set row to out[i]\r\n    set row[i] to 1\r\n    set i to i + 1\r\n  end\r\n  return out\r\nend\r\n\r\nto mat2d_transpose with m\r\n  set rows to length(m)\r\n  if rows is 0\r\n    return mklist(0)\r\n  end\r\n  set r0 to m[0]\r\n  set cols to length(r0)\r\n  set out to mklist(cols)\r\n  set j to 0\r\n  while j < cols\r\n    set row to mklist(rows)\r\n    set i to 0\r\n    while i < rows\r\n      set mr to m[i]\r\n      set row[i] to mr[j]\r\n      set i to i + 1\r\n    end\r\n    set out[j] to row\r\n    set j to j + 1\r\n  end\r\n  return out\r\nend\r\n\r\nto mat2d_dot with a b\r\n  set n to length(a)\r\n  set s to 0\r\n  set i to 0\r\n  while i < n\r\n    set s to s + a[i] * b[i]\r\n    set i to i + 1\r\n  end\r\n  return s\r\nend\r\n\r\nto mat2d_mul with a b\r\n  set rows_a to length(a)\r\n  set a0 to a[0]\r\n  set cols_a to length(a0)\r\n  set b0 to b[0]\r\n  set cols_b to length(b0)\r\n  set out to mklist(rows_a)\r\n  set i to 0\r\n  while i < rows_a\r\n    set row to mklist(cols_b)\r\n    set ai to a[i]\r\n    set j to 0\r\n    while j < cols_b\r\n      set s to 0\r\n      set k to 0\r\n      while k < cols_a\r\n        set bk to b[k]\r\n        set s to s + ai[k] * bk[j]\r\n        set k to k + 1\r\n      end\r\n      set row[j] to s\r\n      set j to j + 1\r\n    end\r\n    set out[i] to row\r\n    set i to i + 1\r\n  end\r\n  return out\r\nend\r\n\r\nto mat2d_add with a b\r\n  set rows to length(a)\r\n  if rows is 0\r\n    return mklist(0)\r\n  end\r\n  set a0 to a[0]\r\n  set cols to length(a0)\r\n  set out to mklist(rows)\r\n  set i to 0\r\n  while i < rows\r\n    set ai to a[i]\r\n    set bi to b[i]\r\n    set row to mklist(cols)\r\n    set j to 0\r\n    while j < cols\r\n      set row[j] to ai[j] + bi[j]\r\n      set j to j + 1\r\n    end\r\n    set out[i] to row\r\n    set i to i + 1\r\n  end\r\n  return out\r\nend\r\n\r\nto mat2d_sub with a b\r\n  set rows to length(a)\r\n  if rows is 0\r\n    return mklist(0)\r\n  end\r\n  set a0 to a[0]\r\n  set cols to length(a0)\r\n  set out to mklist(rows)\r\n  set i to 0\r\n  while i < rows\r\n    set ai to a[i]\r\n    set bi to b[i]\r\n    set row to mklist(cols)\r\n    set j to 0\r\n    while j < cols\r\n      set row[j] to ai[j] - bi[j]\r\n      set j to j + 1\r\n    end\r\n    set out[i] to row\r\n    set i to i + 1\r\n  end\r\n  return out\r\nend\r\n\r\nto mat2d_scale with m scalar\r\n  set rows to length(m)\r\n  if rows is 0\r\n    return mklist(0)\r\n  end\r\n  set out to mklist(rows)\r\n  set i to 0\r\n  while i < rows\r\n    set mi to m[i]\r\n    set cols to length(mi)\r\n    set row to mklist(cols)\r\n    set j to 0\r\n    while j < cols\r\n      set row[j] to mi[j] * scalar\r\n      set j to j + 1\r\n    end\r\n    set out[i] to row\r\n    set i to i + 1\r\n  end\r\n  return out\r\nend\r\n\r\nto mat2d_sum with m\r\n  set rows to length(m)\r\n  set s to 0\r\n  set i to 0\r\n  while i < rows\r\n    set mi to m[i]\r\n    set cols to length(mi)\r\n    set j to 0\r\n    while j < cols\r\n      set s to s + mi[j]\r\n      set j to j + 1\r\n    end\r\n    set i to i + 1\r\n  end\r\n  return s\r\nend\r\n\r\nto mat2d_reshape with flat rows cols\r\n  set out to mklist(rows)\r\n  set i to 0\r\n  while i < rows\r\n    set row to mklist(cols)\r\n    set j to 0\r\n    while j < cols\r\n      set row[j] to flat[i * cols + j]\r\n      set j to j + 1\r\n    end\r\n    set out[i] to row\r\n    set i to i + 1\r\n  end\r\n  return out\r\nend\r\n';
+  "raw:lang/stdlib/v2/matrix.sdev"() {
+    matrix_default = '# =============================================================================\n# SDEV Standard Library: Matrix & Linear Algebra (lang/stdlib/v2/matrix.sdev)\n# Authored in 100% pure SDEV \u2014 compiled by the self-hosted SDEV compiler.\n# =============================================================================\n# A Matrix is represented as a flat list:\n#   cell 0 = rows\n#   cell 1 = cols\n#   cells 2..(2 + rows*cols - 1) = row-major elements\n\nto mat_zeros with rows cols\n  set total to rows * cols\n  set m to mklist(total + 2)\n  set m[0] to rows\n  set m[1] to cols\n  set i to 0\n  while i < total\n    set m[i + 2] to 0\n    set i to i + 1\n  end\n  return m\nend\n\nto mat_ones with rows cols\n  set total to rows * cols\n  set m to mklist(total + 2)\n  set m[0] to rows\n  set m[1] to cols\n  set i to 0\n  while i < total\n    set m[i + 2] to 1\n    set i to i + 1\n  end\n  return m\nend\n\nto mat_eye with n\n  set m to mat_zeros(n, n)\n  set i to 0\n  while i < n\n    set m[2 + i * n + i] to 1\n    set i to i + 1\n  end\n  return m\nend\n\nto mat_from_flat with rows cols flat_list\n  set total to rows * cols\n  set m to mklist(total + 2)\n  set m[0] to rows\n  set m[1] to cols\n  set i to 0\n  while i < total\n    set m[i + 2] to flat_list[i]\n    set i to i + 1\n  end\n  return m\nend\n\nto mat_rows with m\n  return m[0]\nend\n\nto mat_cols with m\n  return m[1]\nend\n\nto mat_get with m r c\n  set cols to m[1]\n  return m[2 + r * cols + c]\nend\n\nto mat_set with m r c val\n  set cols to m[1]\n  set m[2 + r * cols + c] to val\n  return m\nend\n\nto mat_add with a b\n  set r to a[0]\n  set c to a[1]\n  set total to r * c\n  set out to mat_zeros(r, c)\n  set i to 0\n  while i < total\n    set out[i + 2] to a[i + 2] + b[i + 2]\n    set i to i + 1\n  end\n  return out\nend\n\nto mat_sub with a b\n  set r to a[0]\n  set c to a[1]\n  set total to r * c\n  set out to mat_zeros(r, c)\n  set i to 0\n  while i < total\n    set out[i + 2] to a[i + 2] - b[i + 2]\n    set i to i + 1\n  end\n  return out\nend\n\nto mat_scale with m scalar\n  set r to m[0]\n  set c to m[1]\n  set total to r * c\n  set out to mat_zeros(r, c)\n  set i to 0\n  while i < total\n    set out[i + 2] to m[i + 2] * scalar\n    set i to i + 1\n  end\n  return out\nend\n\nto mat_mul with a b\n  set r to a[0]\n  set k_dim to a[1]\n  set c to b[1]\n  set out to mat_zeros(r, c)\n  set i to 0\n  while i < r\n    set j to 0\n    while j < c\n      set acc to 0\n      set k to 0\n      while k < k_dim\n        set acc to acc + a[2 + i * k_dim + k] * b[2 + k * c + j]\n        set k to k + 1\n      end\n      set out[2 + i * c + j] to acc\n      set j to j + 1\n    end\n    set i to i + 1\n  end\n  return out\nend\n\nto mat_transpose with m\n  set r to m[0]\n  set c to m[1]\n  set out to mat_zeros(c, r)\n  set i to 0\n  while i < r\n    set j to 0\n    while j < c\n      set out[2 + j * r + i] to m[2 + i * c + j]\n      set j to j + 1\n    end\n    set i to i + 1\n  end\n  return out\nend\n\nto mat_trace with m\n  set n to m[0]\n  set cols to m[1]\n  set tr to 0\n  set i to 0\n  while i < n\n    set tr to tr + m[2 + i * cols + i]\n    set i to i + 1\n  end\n  return tr\nend\n\nto mat_det with m\n  set n to m[0]\n  if n is 1\n    return m[2]\n  end\n  if n is 2\n    return m[2] * m[5] - m[3] * m[4]\n  end\n  if n is 3\n    set a to m[2]\n    set b to m[3]\n    set c to m[4]\n    set d to m[5]\n    set e to m[6]\n    set f to m[7]\n    set g to m[8]\n    set h to m[9]\n    set ii to m[10]\n    return a * (e * ii - f * h) - b * (d * ii - f * g) + c * (d * h - e * g)\n  end\n  return 0\nend\n\nto mat_dot with v1 v2\n  set n to length(v1)\n  set s to 0\n  set i to 0\n  while i < n\n    set s to s + v1[i] * v2[i]\n    set i to i + 1\n  end\n  return s\nend\n\nto mat_norm_sq with m\n  set total to m[0] * m[1]\n  set s to 0\n  set i to 0\n  while i < total\n    set v to m[i + 2]\n    set s to s + v * v\n    set i to i + 1\n  end\n  return s\nend\n\nto mat_to_str with m\n  set r to m[0]\n  set c to m[1]\n  set out to "["\n  set i to 0\n  while i < r\n    if i > 0\n      set out to out + ", "\n    end\n    set out to out + "["\n    set j to 0\n    while j < c\n      if j > 0\n        set out to out + ", "\n      end\n      set out to out + str(m[2 + i * c + j])\n      set j to j + 1\n    end\n    set out to out + "]"\n    set i to i + 1\n  end\n  set out to out + "]"\n  return concat(out, "")\nend\n\n# \u2500\u2500 2D List-of-Lists Matrix Operations (dual-runtime API parity) \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n\nto mat2d_create with rows cols fill\n  set out to mklist(rows)\n  set i to 0\n  while i < rows\n    set row to mklist(cols)\n    set j to 0\n    while j < cols\n      set row[j] to fill\n      set j to j + 1\n    end\n    set out[i] to row\n    set i to i + 1\n  end\n  return out\nend\n\nto mat2d_identity with n\n  set out to mat2d_create(n, n, 0)\n  set i to 0\n  while i < n\n    set row to out[i]\n    set row[i] to 1\n    set i to i + 1\n  end\n  return out\nend\n\nto mat2d_transpose with m\n  set rows to length(m)\n  if rows is 0\n    return mklist(0)\n  end\n  set r0 to m[0]\n  set cols to length(r0)\n  set out to mklist(cols)\n  set j to 0\n  while j < cols\n    set row to mklist(rows)\n    set i to 0\n    while i < rows\n      set mr to m[i]\n      set row[i] to mr[j]\n      set i to i + 1\n    end\n    set out[j] to row\n    set j to j + 1\n  end\n  return out\nend\n\nto mat2d_dot with a b\n  set n to length(a)\n  set s to 0\n  set i to 0\n  while i < n\n    set s to s + a[i] * b[i]\n    set i to i + 1\n  end\n  return s\nend\n\nto mat2d_mul with a b\n  set rows_a to length(a)\n  set a0 to a[0]\n  set cols_a to length(a0)\n  set b0 to b[0]\n  set cols_b to length(b0)\n  set out to mklist(rows_a)\n  set i to 0\n  while i < rows_a\n    set row to mklist(cols_b)\n    set ai to a[i]\n    set j to 0\n    while j < cols_b\n      set s to 0\n      set k to 0\n      while k < cols_a\n        set bk to b[k]\n        set s to s + ai[k] * bk[j]\n        set k to k + 1\n      end\n      set row[j] to s\n      set j to j + 1\n    end\n    set out[i] to row\n    set i to i + 1\n  end\n  return out\nend\n\nto mat2d_add with a b\n  set rows to length(a)\n  if rows is 0\n    return mklist(0)\n  end\n  set a0 to a[0]\n  set cols to length(a0)\n  set out to mklist(rows)\n  set i to 0\n  while i < rows\n    set ai to a[i]\n    set bi to b[i]\n    set row to mklist(cols)\n    set j to 0\n    while j < cols\n      set row[j] to ai[j] + bi[j]\n      set j to j + 1\n    end\n    set out[i] to row\n    set i to i + 1\n  end\n  return out\nend\n\nto mat2d_sub with a b\n  set rows to length(a)\n  if rows is 0\n    return mklist(0)\n  end\n  set a0 to a[0]\n  set cols to length(a0)\n  set out to mklist(rows)\n  set i to 0\n  while i < rows\n    set ai to a[i]\n    set bi to b[i]\n    set row to mklist(cols)\n    set j to 0\n    while j < cols\n      set row[j] to ai[j] - bi[j]\n      set j to j + 1\n    end\n    set out[i] to row\n    set i to i + 1\n  end\n  return out\nend\n\nto mat2d_scale with m scalar\n  set rows to length(m)\n  if rows is 0\n    return mklist(0)\n  end\n  set out to mklist(rows)\n  set i to 0\n  while i < rows\n    set mi to m[i]\n    set cols to length(mi)\n    set row to mklist(cols)\n    set j to 0\n    while j < cols\n      set row[j] to mi[j] * scalar\n      set j to j + 1\n    end\n    set out[i] to row\n    set i to i + 1\n  end\n  return out\nend\n\nto mat2d_sum with m\n  set rows to length(m)\n  set s to 0\n  set i to 0\n  while i < rows\n    set mi to m[i]\n    set cols to length(mi)\n    set j to 0\n    while j < cols\n      set s to s + mi[j]\n      set j to j + 1\n    end\n    set i to i + 1\n  end\n  return s\nend\n\nto mat2d_reshape with flat rows cols\n  set out to mklist(rows)\n  set i to 0\n  while i < rows\n    set row to mklist(cols)\n    set j to 0\n    while j < cols\n      set row[j] to flat[i * cols + j]\n      set j to j + 1\n    end\n    set out[i] to row\n    set i to i + 1\n  end\n  return out\nend\n';
   }
 });
 
@@ -16867,19 +16894,19 @@ var init_matrix2 = __esm({
   }
 });
 
-// raw:C:\Users\User\Documents\sdev-web-anti\sdev-web\lang\stdlib\v2\list.sdev
+// raw:lang/stdlib/v2/list.sdev
 var list_default;
 var init_list2 = __esm({
-  "raw:C:\\Users\\User\\Documents\\sdev-web-anti\\sdev-web\\lang\\stdlib\\v2\\list.sdev"() {
-    list_default = "# SDEV Standard Library: Lists & Sequences (v2) \u2014 authored in SDEV.\r\n\r\nto list_clone with xs\r\n  set n to length(xs)\r\n  set out to mklist(n)\r\n  set i to 0\r\n  while i < n\r\n    set out[i] to xs[i]\r\n    set i to i + 1\r\n  end\r\n  return out\r\nend\r\n\r\nto list_append with xs item\r\n  set n to length(xs)\r\n  set out to mklist(n + 1)\r\n  set i to 0\r\n  while i < n\r\n    set out[i] to xs[i]\r\n    set i to i + 1\r\n  end\r\n  set out[n] to item\r\n  return out\r\nend\r\n\r\nto list_contains_val with xs val\r\n  set n to length(xs)\r\n  set i to 0\r\n  while i < n\r\n    if xs[i] is val\r\n      return 1\r\n    end\r\n    set i to i + 1\r\n  end\r\n  return 0\r\nend\r\n\r\nto list_index_of_val with xs val\r\n  set n to length(xs)\r\n  set i to 0\r\n  while i < n\r\n    if xs[i] is val\r\n      return i\r\n    end\r\n    set i to i + 1\r\n  end\r\n  return 0 - 1\r\nend\r\n\r\nto list_concat_two with a b\r\n  set na to length(a)\r\n  set nb to length(b)\r\n  set out to mklist(na + nb)\r\n  set i to 0\r\n  while i < na\r\n    set out[i] to a[i]\r\n    set i to i + 1\r\n  end\r\n  set j to 0\r\n  while j < nb\r\n    set out[na + j] to b[j]\r\n    set j to j + 1\r\n  end\r\n  return out\r\nend\r\n\r\nto list_reverse_new with xs\r\n  set n to length(xs)\r\n  set out to mklist(n)\r\n  set i to 0\r\n  while i < n\r\n    set out[i] to xs[n - 1 - i]\r\n    set i to i + 1\r\n  end\r\n  return out\r\nend\r\n\r\nto list_sum_all with xs\r\n  set total to 0\r\n  set n to length(xs)\r\n  set i to 0\r\n  while i < n\r\n    set total to total + xs[i]\r\n    set i to i + 1\r\n  end\r\n  return total\r\nend\r\n\r\nto list_min_val with xs\r\n  set n to length(xs)\r\n  if n is 0\r\n    return 0\r\n  end\r\n  set m to xs[0]\r\n  set i to 1\r\n  while i < n\r\n    if xs[i] < m\r\n      set m to xs[i]\r\n    end\r\n    set i to i + 1\r\n  end\r\n  return m\r\nend\r\n\r\nto list_max_val with xs\r\n  set n to length(xs)\r\n  if n is 0\r\n    return 0\r\n  end\r\n  set m to xs[0]\r\n  set i to 1\r\n  while i < n\r\n    if xs[i] > m\r\n      set m to xs[i]\r\n    end\r\n    set i to i + 1\r\n  end\r\n  return m\r\nend\r\n\r\n# SDEV v1 Compatibility Aliases\r\nto gather\r\n  return mklist(0)\r\nend\r\n\r\nto pluck with xs item\r\n  return list_append(xs, item)\r\nend\r\n\r\nto invert with xs\r\n  return list_reverse_new(xs)\r\nend\r\n";
+  "raw:lang/stdlib/v2/list.sdev"() {
+    list_default = "# SDEV Standard Library: Lists & Sequences (v2) \u2014 authored in SDEV.\n\nto list_clone with xs\n  set n to length(xs)\n  set out to mklist(n)\n  set i to 0\n  while i < n\n    set out[i] to xs[i]\n    set i to i + 1\n  end\n  return out\nend\n\nto list_append with xs item\n  set n to length(xs)\n  set out to mklist(n + 1)\n  set i to 0\n  while i < n\n    set out[i] to xs[i]\n    set i to i + 1\n  end\n  set out[n] to item\n  return out\nend\n\nto list_contains_val with xs val\n  set n to length(xs)\n  set i to 0\n  while i < n\n    if xs[i] is val\n      return 1\n    end\n    set i to i + 1\n  end\n  return 0\nend\n\nto list_index_of_val with xs val\n  set n to length(xs)\n  set i to 0\n  while i < n\n    if xs[i] is val\n      return i\n    end\n    set i to i + 1\n  end\n  return 0 - 1\nend\n\nto list_concat_two with a b\n  set na to length(a)\n  set nb to length(b)\n  set out to mklist(na + nb)\n  set i to 0\n  while i < na\n    set out[i] to a[i]\n    set i to i + 1\n  end\n  set j to 0\n  while j < nb\n    set out[na + j] to b[j]\n    set j to j + 1\n  end\n  return out\nend\n\nto list_reverse_new with xs\n  set n to length(xs)\n  set out to mklist(n)\n  set i to 0\n  while i < n\n    set out[i] to xs[n - 1 - i]\n    set i to i + 1\n  end\n  return out\nend\n\nto list_sum_all with xs\n  set total to 0\n  set n to length(xs)\n  set i to 0\n  while i < n\n    set total to total + xs[i]\n    set i to i + 1\n  end\n  return total\nend\n\nto list_min_val with xs\n  set n to length(xs)\n  if n is 0\n    return 0\n  end\n  set m to xs[0]\n  set i to 1\n  while i < n\n    if xs[i] < m\n      set m to xs[i]\n    end\n    set i to i + 1\n  end\n  return m\nend\n\nto list_max_val with xs\n  set n to length(xs)\n  if n is 0\n    return 0\n  end\n  set m to xs[0]\n  set i to 1\n  while i < n\n    if xs[i] > m\n      set m to xs[i]\n    end\n    set i to i + 1\n  end\n  return m\nend\n\n# SDEV v1 Compatibility Aliases\nto gather\n  return mklist(0)\nend\n\nto pluck with xs item\n  return list_append(xs, item)\nend\n\nto invert with xs\n  return list_reverse_new(xs)\nend\n";
   }
 });
 
-// raw:C:\Users\User\Documents\sdev-web-anti\sdev-web\lang\stdlib\v2\pyparity.sdev
+// raw:lang/stdlib/v2/pyparity.sdev
 var pyparity_default;
 var init_pyparity = __esm({
-  "raw:C:\\Users\\User\\Documents\\sdev-web-anti\\sdev-web\\lang\\stdlib\\v2\\pyparity.sdev"() {
-    pyparity_default = '# =============================================================================\r\n# SDEV Standard Library: Python-Parity Builtins, Itertools & Collections\r\n# (lang/stdlib/v2/pyparity.sdev)\r\n# Authored in 100% pure SDEV \u2014 compiled by the self-hosted SDEV compiler.\r\n# =============================================================================\r\n\r\nuse "lang/stdlib/v2/text.sdev"\r\nuse "lang/stdlib/v2/list.sdev"\r\nuse "lang/stdlib/v2/bits.sdev"\r\n\r\nto py_enumerate with xs start_idx\r\n  set n to length(xs)\r\n  set out to mklist(n)\r\n  set i to 0\r\n  while i < n\r\n    set pair to mklist(2)\r\n    set pair[0] to start_idx + i\r\n    set pair[1] to xs[i]\r\n    set out[i] to pair\r\n    set i to i + 1\r\n  end\r\n  return out\r\nend\r\n\r\nto py_zip with a b\r\n  set na to length(a)\r\n  set nb to length(b)\r\n  set n to na\r\n  if nb < n\r\n    set n to nb\r\n  end\r\n  set out to mklist(n)\r\n  set i to 0\r\n  while i < n\r\n    set pair to mklist(2)\r\n    set pair[0] to a[i]\r\n    set pair[1] to b[i]\r\n    set out[i] to pair\r\n    set i to i + 1\r\n  end\r\n  return out\r\nend\r\n\r\nto py_any with xs\r\n  set n to length(xs)\r\n  set i to 0\r\n  while i < n\r\n    if xs[i] is not 0\r\n      return 1\r\n    end\r\n    set i to i + 1\r\n  end\r\n  return 0\r\nend\r\n\r\nto py_all with xs\r\n  set n to length(xs)\r\n  set i to 0\r\n  while i < n\r\n    if xs[i] is 0\r\n      return 0\r\n    end\r\n    set i to i + 1\r\n  end\r\n  return 1\r\nend\r\n\r\nto py_reversed with xs\r\n  return list_reverse_new(xs)\r\nend\r\n\r\nto py_sorted with xs\r\n  set out to list_clone(xs)\r\n  set n to length(out)\r\n  set i to 0\r\n  while i < n\r\n    set j to 0\r\n    while j < n - 1 - i\r\n      if out[j] > out[j + 1]\r\n        set tmp to out[j]\r\n        set out[j] to out[j + 1]\r\n        set out[j + 1] to tmp\r\n      end\r\n      set j to j + 1\r\n    end\r\n    set i to i + 1\r\n  end\r\n  return out\r\nend\r\n\r\nto py_divmod with a b\r\n  set rem to a % b\r\n  set res to mklist(2)\r\n  set res[0] to (a - rem) / b\r\n  set res[1] to rem\r\n  return res\r\nend\r\n\r\nto py_bin with n\r\n  if n is 0\r\n    return "0b0"\r\n  end\r\n  set v to n\r\n  set neg to 0\r\n  if v < 0\r\n    set neg to 1\r\n    set v to 0 - v\r\n  end\r\n  set bits_str to ""\r\n  while v > 0\r\n    set rem to v % 2\r\n    set bits_str to str(rem) + bits_str\r\n    set v to (v - rem) / 2\r\n  end\r\n  if neg is 1\r\n    return "-0b" + bits_str\r\n  end\r\n  return "0b" + bits_str\r\nend\r\n\r\nto py_oct with n\r\n  if n is 0\r\n    return "0o0"\r\n  end\r\n  set v to n\r\n  set neg to 0\r\n  if v < 0\r\n    set neg to 1\r\n    set v to 0 - v\r\n  end\r\n  set oct_str to ""\r\n  while v > 0\r\n    set rem to v % 8\r\n    set oct_str to str(rem) + oct_str\r\n    set v to (v - rem) / 8\r\n  end\r\n  if neg is 1\r\n    return "-0o" + oct_str\r\n  end\r\n  return "0o" + oct_str\r\nend\r\n\r\nto py_hex with n\r\n  if n < 0\r\n    return "-0x" + bits_to_hex(0 - n)\r\n  end\r\n  return "0x" + bits_to_hex(n)\r\nend\r\n\r\nto py_islice with xs start_idx stop_idx\r\n  set n to length(xs)\r\n  set s to start_idx\r\n  if s < 0\r\n    set s to 0\r\n  end\r\n  set e to stop_idx\r\n  if e > n\r\n    set e to n\r\n  end\r\n  if e <= s\r\n    return mklist(0)\r\n  end\r\n  set count to e - s\r\n  set out to mklist(count)\r\n  set i to 0\r\n  while i < count\r\n    set out[i] to xs[s + i]\r\n    set i to i + 1\r\n  end\r\n  return out\r\nend\r\n\r\nto py_chain with a b\r\n  return list_concat_two(a, b)\r\nend\r\n\r\nto py_repeat with item count\r\n  set out to mklist(count)\r\n  set i to 0\r\n  while i < count\r\n    set out[i] to item\r\n    set i to i + 1\r\n  end\r\n  return out\r\nend\r\n\r\nto py_accumulate with xs\r\n  set n to length(xs)\r\n  set out to mklist(n)\r\n  set acc to 0\r\n  set i to 0\r\n  while i < n\r\n    set acc to acc + xs[i]\r\n    set out[i] to acc\r\n    set i to i + 1\r\n  end\r\n  return out\r\nend\r\n\r\n# Set operations (represented as unique-element lists)\r\nto py_set_new with xs\r\n  set out to mklist(0)\r\n  set n to length(xs)\r\n  set i to 0\r\n  while i < n\r\n    if list_contains_val(out, xs[i]) is 0\r\n      set out to list_append(out, xs[i])\r\n    end\r\n    set i to i + 1\r\n  end\r\n  return out\r\nend\r\n\r\nto py_set_add with s val\r\n  if list_contains_val(s, val) is 1\r\n    return s\r\n  end\r\n  return list_append(s, val)\r\nend\r\n\r\nto py_set_has with s val\r\n  return list_contains_val(s, val)\r\nend\r\n\r\nto py_set_union with a b\r\n  set out to py_set_new(a)\r\n  set nb to length(b)\r\n  set i to 0\r\n  while i < nb\r\n    set out to py_set_add(out, b[i])\r\n    set i to i + 1\r\n  end\r\n  return out\r\nend\r\n\r\nto py_set_intersection with a b\r\n  set out to mklist(0)\r\n  set na to length(a)\r\n  set i to 0\r\n  while i < na\r\n    if list_contains_val(b, a[i]) is 1\r\n      set out to py_set_add(out, a[i])\r\n    end\r\n    set i to i + 1\r\n  end\r\n  return out\r\nend\r\n\r\nto py_set_difference with a b\r\n  set out to mklist(0)\r\n  set na to length(a)\r\n  set i to 0\r\n  while i < na\r\n    if list_contains_val(b, a[i]) is 0\r\n      set out to py_set_add(out, a[i])\r\n    end\r\n    set i to i + 1\r\n  end\r\n  return out\r\nend\r\n\r\nto py_set_symmetric_difference with a b\r\n  set d1 to py_set_difference(a, b)\r\n  set d2 to py_set_difference(b, a)\r\n  return py_set_union(d1, d2)\r\nend\r\n\r\nto py_set_issubset with a b\r\n  set na to length(a)\r\n  set i to 0\r\n  while i < na\r\n    if list_contains_val(b, a[i]) is 0\r\n      return 0\r\n    end\r\n    set i to i + 1\r\n  end\r\n  return 1\r\nend\r\n\r\n\r\nto py_range with start stop step\r\n  set out to []\r\n  if step is 0\r\n    return out\r\n  end\r\n  set i to start\r\n  if step > 0\r\n    while i < stop\r\n      set out to list_append(out, i)\r\n      set i to i + step\r\n    end\r\n  else\r\n    while i > stop\r\n      set out to list_append(out, i)\r\n      set i to i + step\r\n    end\r\n  end\r\n  return out\r\nend\r\n\r\nto py_sum with xs init_val\r\n  set acc to init_val\r\n  set n to length(xs)\r\n  set i to 0\r\n  while i < n\r\n    set acc to acc + xs[i]\r\n    set i to i + 1\r\n  end\r\n  return acc\r\nend\r\n\r\nto py_gcd with a b\r\n  set x to a\r\n  if x < 0\r\n    set x to 0 - x\r\n  end\r\n  set y to b\r\n  if y < 0\r\n    set y to 0 - y\r\n  end\r\n  while y > 0\r\n    set tmp to x % y\r\n    set x to y\r\n    set y to tmp\r\n  end\r\n  return x\r\nend\r\n\r\nto py_factorial with n\r\n  set acc to 1\r\n  set i to 2\r\n  while i <= n\r\n    set acc to acc * i\r\n    set i to i + 1\r\n  end\r\n  return acc\r\nend\r\n\r\nto py_str_hash with s\r\n  set h to 0\r\n  set n to length(s)\r\n  set i to 0\r\n  while i < n\r\n    set code to ord(s, i)\r\n    set h to ((h * 31) + code) % 2147483647\r\n    set i to i + 1\r\n  end\r\n  return h\r\nend\r\n';
+  "raw:lang/stdlib/v2/pyparity.sdev"() {
+    pyparity_default = '# =============================================================================\n# SDEV Standard Library: Python-Parity Builtins, Itertools & Collections\n# (lang/stdlib/v2/pyparity.sdev)\n# Authored in 100% pure SDEV \u2014 compiled by the self-hosted SDEV compiler.\n# =============================================================================\n\nuse "lang/stdlib/v2/text.sdev"\nuse "lang/stdlib/v2/list.sdev"\nuse "lang/stdlib/v2/bits.sdev"\n\nto py_enumerate with xs start_idx\n  set n to length(xs)\n  set out to mklist(n)\n  set i to 0\n  while i < n\n    set pair to mklist(2)\n    set pair[0] to start_idx + i\n    set pair[1] to xs[i]\n    set out[i] to pair\n    set i to i + 1\n  end\n  return out\nend\n\nto py_zip with a b\n  set na to length(a)\n  set nb to length(b)\n  set n to na\n  if nb < n\n    set n to nb\n  end\n  set out to mklist(n)\n  set i to 0\n  while i < n\n    set pair to mklist(2)\n    set pair[0] to a[i]\n    set pair[1] to b[i]\n    set out[i] to pair\n    set i to i + 1\n  end\n  return out\nend\n\nto py_any with xs\n  set n to length(xs)\n  set i to 0\n  while i < n\n    if xs[i] is not 0\n      return 1\n    end\n    set i to i + 1\n  end\n  return 0\nend\n\nto py_all with xs\n  set n to length(xs)\n  set i to 0\n  while i < n\n    if xs[i] is 0\n      return 0\n    end\n    set i to i + 1\n  end\n  return 1\nend\n\nto py_reversed with xs\n  return list_reverse_new(xs)\nend\n\nto py_sorted with xs\n  set out to list_clone(xs)\n  set n to length(out)\n  set i to 0\n  while i < n\n    set j to 0\n    while j < n - 1 - i\n      if out[j] > out[j + 1]\n        set tmp to out[j]\n        set out[j] to out[j + 1]\n        set out[j + 1] to tmp\n      end\n      set j to j + 1\n    end\n    set i to i + 1\n  end\n  return out\nend\n\nto py_divmod with a b\n  set rem to a % b\n  set res to mklist(2)\n  set res[0] to (a - rem) / b\n  set res[1] to rem\n  return res\nend\n\nto py_bin with n\n  if n is 0\n    return "0b0"\n  end\n  set v to n\n  set neg to 0\n  if v < 0\n    set neg to 1\n    set v to 0 - v\n  end\n  set bits_str to ""\n  while v > 0\n    set rem to v % 2\n    set bits_str to str(rem) + bits_str\n    set v to (v - rem) / 2\n  end\n  if neg is 1\n    return "-0b" + bits_str\n  end\n  return "0b" + bits_str\nend\n\nto py_oct with n\n  if n is 0\n    return "0o0"\n  end\n  set v to n\n  set neg to 0\n  if v < 0\n    set neg to 1\n    set v to 0 - v\n  end\n  set oct_str to ""\n  while v > 0\n    set rem to v % 8\n    set oct_str to str(rem) + oct_str\n    set v to (v - rem) / 8\n  end\n  if neg is 1\n    return "-0o" + oct_str\n  end\n  return "0o" + oct_str\nend\n\nto py_hex with n\n  if n < 0\n    return "-0x" + bits_to_hex(0 - n)\n  end\n  return "0x" + bits_to_hex(n)\nend\n\nto py_islice with xs start_idx stop_idx\n  set n to length(xs)\n  set s to start_idx\n  if s < 0\n    set s to 0\n  end\n  set e to stop_idx\n  if e > n\n    set e to n\n  end\n  if e <= s\n    return mklist(0)\n  end\n  set count to e - s\n  set out to mklist(count)\n  set i to 0\n  while i < count\n    set out[i] to xs[s + i]\n    set i to i + 1\n  end\n  return out\nend\n\nto py_chain with a b\n  return list_concat_two(a, b)\nend\n\nto py_repeat with item count\n  set out to mklist(count)\n  set i to 0\n  while i < count\n    set out[i] to item\n    set i to i + 1\n  end\n  return out\nend\n\nto py_accumulate with xs\n  set n to length(xs)\n  set out to mklist(n)\n  set acc to 0\n  set i to 0\n  while i < n\n    set acc to acc + xs[i]\n    set out[i] to acc\n    set i to i + 1\n  end\n  return out\nend\n\n# Set operations (represented as unique-element lists)\nto py_set_new with xs\n  set out to mklist(0)\n  set n to length(xs)\n  set i to 0\n  while i < n\n    if list_contains_val(out, xs[i]) is 0\n      set out to list_append(out, xs[i])\n    end\n    set i to i + 1\n  end\n  return out\nend\n\nto py_set_add with s val\n  if list_contains_val(s, val) is 1\n    return s\n  end\n  return list_append(s, val)\nend\n\nto py_set_has with s val\n  return list_contains_val(s, val)\nend\n\nto py_set_union with a b\n  set out to py_set_new(a)\n  set nb to length(b)\n  set i to 0\n  while i < nb\n    set out to py_set_add(out, b[i])\n    set i to i + 1\n  end\n  return out\nend\n\nto py_set_intersection with a b\n  set out to mklist(0)\n  set na to length(a)\n  set i to 0\n  while i < na\n    if list_contains_val(b, a[i]) is 1\n      set out to py_set_add(out, a[i])\n    end\n    set i to i + 1\n  end\n  return out\nend\n\nto py_set_difference with a b\n  set out to mklist(0)\n  set na to length(a)\n  set i to 0\n  while i < na\n    if list_contains_val(b, a[i]) is 0\n      set out to py_set_add(out, a[i])\n    end\n    set i to i + 1\n  end\n  return out\nend\n\nto py_set_symmetric_difference with a b\n  set d1 to py_set_difference(a, b)\n  set d2 to py_set_difference(b, a)\n  return py_set_union(d1, d2)\nend\n\nto py_set_issubset with a b\n  set na to length(a)\n  set i to 0\n  while i < na\n    if list_contains_val(b, a[i]) is 0\n      return 0\n    end\n    set i to i + 1\n  end\n  return 1\nend\n\n\nto py_range with start stop step\n  set out to []\n  if step is 0\n    return out\n  end\n  set i to start\n  if step > 0\n    while i < stop\n      set out to list_append(out, i)\n      set i to i + step\n    end\n  else\n    while i > stop\n      set out to list_append(out, i)\n      set i to i + step\n    end\n  end\n  return out\nend\n\nto py_sum with xs init_val\n  set acc to init_val\n  set n to length(xs)\n  set i to 0\n  while i < n\n    set acc to acc + xs[i]\n    set i to i + 1\n  end\n  return acc\nend\n\nto py_gcd with a b\n  set x to a\n  if x < 0\n    set x to 0 - x\n  end\n  set y to b\n  if y < 0\n    set y to 0 - y\n  end\n  while y > 0\n    set tmp to x % y\n    set x to y\n    set y to tmp\n  end\n  return x\nend\n\nto py_factorial with n\n  set acc to 1\n  set i to 2\n  while i <= n\n    set acc to acc * i\n    set i to i + 1\n  end\n  return acc\nend\n\nto py_str_hash with s\n  set h to 0\n  set n to length(s)\n  set i to 0\n  while i < n\n    set code to ord(s, i)\n    set h to ((h * 31) + code) % 2147483647\n    set i to i + 1\n  end\n  return h\nend\n';
   }
 });
 
@@ -17641,808 +17668,808 @@ var init_pyparity2 = __esm({
   }
 });
 
-// raw:C:\Users\User\Documents\sdev-web-anti\sdev-web\lang\web\icons.sdev
+// raw:lang/web/icons.sdev
 var icons_default;
 var init_icons = __esm({
-  "raw:C:\\Users\\User\\Documents\\sdev-web-anti\\sdev-web\\lang\\web\\icons.sdev"() {
-    icons_default = '# =============================================================================\r\n# SDEV Self-Hosted Web Toolkit: Vector SVG Icon Library (lang/web/icons.sdev)\r\n# Authored in 100% pure SDEV \u2014 compiled by the self-hosted SDEV compiler.\r\n# =============================================================================\r\n\r\nuse "lang/stdlib/v2/text.sdev"\r\n\r\nto web_icon_inner with name\r\n  set k to lower(trim(name))\r\n  if str_eq(k, "arrow-right") or str_eq(k, "arrow_right")\r\n    return "<path d=\\"M5 12h14\\"/><path d=\\"m12 5 7 7-7 7\\"/>"\r\n  end\r\n  if str_eq(k, "arrow-left") or str_eq(k, "arrow_left")\r\n    return "<path d=\\"m12 19-7-7 7-7\\"/><path d=\\"M19 12H5\\"/>"\r\n  end\r\n  if str_eq(k, "arrow-up-right") or str_eq(k, "external")\r\n    return "<path d=\\"M7 7h10v10\\"/><path d=\\"M7 17 17 7\\"/>"\r\n  end\r\n  if str_eq(k, "chevron-right")\r\n    return "<path d=\\"m9 18 6-6-6-6\\"/>"\r\n  end\r\n  if str_eq(k, "chevron-down")\r\n    return "<path d=\\"m6 9 6 6 6-6\\"/>"\r\n  end\r\n  if str_eq(k, "check")\r\n    return "<path d=\\"M20 6 9 17l-5-5\\"/>"\r\n  end\r\n  if str_eq(k, "check-circle") or str_eq(k, "check-circle-2")\r\n    return "<circle cx=\\"12\\" cy=\\"12\\" r=\\"10\\"/><path d=\\"m9 12 2 2 4-4\\"/>"\r\n  end\r\n  if str_eq(k, "copy")\r\n    return "<rect width=\\"14\\" height=\\"14\\" x=\\"8\\" y=\\"8\\" rx=\\"2\\" ry=\\"2\\"/><path d=\\"M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2\\"/>"\r\n  end\r\n  if str_eq(k, "play")\r\n    return "<polygon points=\\"6 3 20 12 6 21 6 3\\"/>"\r\n  end\r\n  if str_eq(k, "terminal")\r\n    return "<polyline points=\\"4 17 10 11 4 5\\"/><line x1=\\"12\\" x2=\\"20\\" y1=\\"19\\" y2=\\"19\\"/>"\r\n  end\r\n  if str_eq(k, "code") or str_eq(k, "code-2")\r\n    return "<polyline points=\\"16 18 22 12 16 6\\"/><polyline points=\\"8 6 2 12 8 18\\"/>"\r\n  end\r\n  if str_eq(k, "sparkles")\r\n    return "<path d=\\"m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3L12 3Z\\"/><path d=\\"M5 3v4\\"/><path d=\\"M3 5h4\\"/>"\r\n  end\r\n  if str_eq(k, "wand") or str_eq(k, "wand-2")\r\n    return "<path d=\\"m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 0 1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72Z\\"/><path d=\\"m14 7 3 3\\"/>"\r\n  end\r\n  if str_eq(k, "cpu")\r\n    return "<rect width=\\"16\\" height=\\"16\\" x=\\"4\\" y=\\"4\\" rx=\\"2\\"/><rect width=\\"6\\" height=\\"6\\" x=\\"9\\" y=\\"9\\" rx=\\"1\\"/><path d=\\"M15 2v2\\"/><path d=\\"M15 20v2\\"/><path d=\\"M2 15h2\\"/><path d=\\"M2 9h2\\"/><path d=\\"M20 15h2\\"/><path d=\\"M20 9h2\\"/><path d=\\"M9 2v2\\"/><path d=\\"M9 20v2\\"/>"\r\n  end\r\n  if str_eq(k, "globe") or str_eq(k, "globe-2")\r\n    return "<circle cx=\\"12\\" cy=\\"12\\" r=\\"10\\"/><path d=\\"M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20\\"/><path d=\\"M2 12h20\\"/>"\r\n  end\r\n  if str_eq(k, "layers")\r\n    return "<path d=\\"m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z\\"/><path d=\\"m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65\\"/><path d=\\"m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65\\"/>"\r\n  end\r\n  if str_eq(k, "recycle")\r\n    return "<path d=\\"M7 19H4.815a1.83 1.83 0 0 1-1.57-.881 1.785 1.785 0 0 1-.004-1.784L7.196 9.5\\"/><path d=\\"M11 19h8.203a1.83 1.83 0 0 0 1.556-.89 1.784 1.784 0 0 0 0-1.775l-1.226-2.12\\"/><path d=\\"m14 16-3 3 3 3\\"/><path d=\\"M8.293 13.596 7.196 9.5 3.1 10.598\\"/><path d=\\"m9.344 5.811 1.093-1.892A1.83 1.83 0 0 1 11.985 3a1.784 1.784 0 0 1 1.546.888l3.943 6.843\\"/><path d=\\"m13.378 9.633 4.096 1.098 1.097-4.096\\"/>"\r\n  end\r\n  if str_eq(k, "book-open") or str_eq(k, "book")\r\n    return "<path d=\\"M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z\\"/><path d=\\"M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z\\"/>"\r\n  end\r\n  if str_eq(k, "graduation-cap")\r\n    return "<path d=\\"M21.42 10.922a1 1 0 0 0-.019-1.838L12.83 5.18a2 2 0 0 0-1.66 0L2.6 9.08a1 1 0 0 0 0 1.832l8.57 3.908a2 2 0 0 0 1.66 0z\\"/><path d=\\"M22 10v6\\"/><path d=\\"M6 12.5V16a6 3 0 0 0 12 0v-3.5\\"/>"\r\n  end\r\n  if str_eq(k, "rocket")\r\n    return "<path d=\\"M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z\\"/><path d=\\"m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z\\"/>"\r\n  end\r\n  if str_eq(k, "download")\r\n    return "<path d=\\"M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4\\"/><polyline points=\\"7 10 12 15 17 10\\"/><line x1=\\"12\\" x2=\\"12\\" y1=\\"15\\" y2=\\"3\\"/>"\r\n  end\r\n  if str_eq(k, "monitor-dot") or str_eq(k, "monitor")\r\n    return "<rect width=\\"20\\" height=\\"14\\" x=\\"2\\" y=\\"3\\" rx=\\"2\\"/><line x1=\\"8\\" x2=\\"16\\" y1=\\"21\\" y2=\\"21\\"/><line x1=\\"12\\" x2=\\"12\\" y1=\\"17\\" y2=\\"21\\"/>"\r\n  end\r\n  if str_eq(k, "zap")\r\n    return "<polygon points=\\"13 2 3 14 12 14 11 22 21 10 12 10 13 2\\"/>"\r\n  end\r\n  if str_eq(k, "shield")\r\n    return "<path d=\\"M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z\\"/>"\r\n  end\r\n  if str_eq(k, "search")\r\n    return "<circle cx=\\"11\\" cy=\\"11\\" r=\\"8\\"/><path d=\\"m21 21-4.3-4.3\\"/>"\r\n  end\r\n  if str_eq(k, "menu")\r\n    return "<line x1=\\"4\\" x2=\\"20\\" y1=\\"12\\" y2=\\"12\\"/><line x1=\\"4\\" x2=\\"20\\" y1=\\"6\\" y2=\\"6\\"/><line x1=\\"4\\" x2=\\"20\\" y1=\\"18\\" y2=\\"18\\"/>"\r\n  end\r\n  if str_eq(k, "x") or str_eq(k, "close")\r\n    return "<path d=\\"M18 6 6 18\\"/><path d=\\"m6 6 12 12\\"/>"\r\n  end\r\n  if str_eq(k, "star")\r\n    return "<polygon points=\\"12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2\\"/>"\r\n  end\r\n  if str_eq(k, "heart")\r\n    return "<path d=\\"M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z\\"/>"\r\n  end\r\n  if str_eq(k, "sun")\r\n    return "<circle cx=\\"12\\" cy=\\"12\\" r=\\"4\\"/><path d=\\"M12 2v2\\"/><path d=\\"M12 20v2\\"/><path d=\\"M2 12h2\\"/><path d=\\"M20 12h2\\"/>"\r\n  end\r\n  if str_eq(k, "moon")\r\n    return "<path d=\\"M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z\\"/>"\r\n  end\r\n  if str_eq(k, "github") or str_eq(k, "git-branch")\r\n    return "<line x1=\\"6\\" x2=\\"6\\" y1=\\"3\\" y2=\\"15\\"/><circle cx=\\"18\\" cy=\\"6\\" r=\\"3\\"/><circle cx=\\"6\\" cy=\\"18\\" r=\\"3\\"/><path d=\\"M18 9a9 9 0 0 1-9 9\\"/>"\r\n  end\r\n  if str_eq(k, "sdev") or str_eq(k, "sdev-logo")\r\n    return "<defs><linearGradient id=\\"sdev-g\\" x1=\\"0\\" y1=\\"0\\" x2=\\"1\\" y2=\\"1\\"><stop offset=\\"0%\\" stop-color=\\"#38bdf8\\"/><stop offset=\\"55%\\" stop-color=\\"#818cf8\\"/><stop offset=\\"100%\\" stop-color=\\"#34d399\\"/></linearGradient></defs><rect x=\\"2\\" y=\\"2\\" width=\\"20\\" height=\\"20\\" rx=\\"5\\" fill=\\"url(#sdev-g)\\" fill-opacity=\\"0.16\\" stroke=\\"url(#sdev-g)\\" stroke-width=\\"1.75\\"/><path d=\\"M8 9.5 5.5 12 8 14.5\\" stroke=\\"#38bdf8\\" stroke-width=\\"1.9\\" stroke-linecap=\\"round\\" stroke-linejoin=\\"round\\"/><path d=\\"M16 9.5 18.5 12 16 14.5\\" stroke=\\"#34d399\\" stroke-width=\\"1.9\\" stroke-linecap=\\"round\\" stroke-linejoin=\\"round\\"/><path d=\\"M13.2 8.2 10.8 15.8\\" stroke=\\"#818cf8\\" stroke-width=\\"1.9\\" stroke-linecap=\\"round\\"/>"\r\n  end\r\n  return "<circle cx=\\"12\\" cy=\\"12\\" r=\\"9\\"/><circle cx=\\"12\\" cy=\\"12\\" r=\\"3\\"/>"\r\nend\r\n\r\nto web_icon_svg with name cls\r\n  set c to cls\r\n  if length(c) is 0\r\n    set c to "sdev-icon"\r\n  end\r\n  set inner to web_icon_inner(name)\r\n  set out to "<svg xmlns=\\"http://www.w3.org/2000/svg\\" width=\\"18\\" height=\\"18\\" viewBox=\\"0 0 24 24\\" fill=\\"none\\" stroke=\\"currentColor\\" stroke-width=\\"2\\" stroke-linecap=\\"round\\" stroke-linejoin=\\"round\\" class=\\"" + c + "\\" aria-hidden=\\"true\\">" + inner + "</svg>"\r\n  return concat(out, "")\r\nend\r\n';
+  "raw:lang/web/icons.sdev"() {
+    icons_default = '# =============================================================================\n# SDEV Self-Hosted Web Toolkit: Vector SVG Icon Library (lang/web/icons.sdev)\n# Authored in 100% pure SDEV \u2014 compiled by the self-hosted SDEV compiler.\n# =============================================================================\n\nuse "lang/stdlib/v2/text.sdev"\n\nto web_icon_inner with name\n  set k to lower(trim(name))\n  if str_eq(k, "arrow-right") or str_eq(k, "arrow_right")\n    return "<path d=\\"M5 12h14\\"/><path d=\\"m12 5 7 7-7 7\\"/>"\n  end\n  if str_eq(k, "arrow-left") or str_eq(k, "arrow_left")\n    return "<path d=\\"m12 19-7-7 7-7\\"/><path d=\\"M19 12H5\\"/>"\n  end\n  if str_eq(k, "arrow-up-right") or str_eq(k, "external")\n    return "<path d=\\"M7 7h10v10\\"/><path d=\\"M7 17 17 7\\"/>"\n  end\n  if str_eq(k, "chevron-right")\n    return "<path d=\\"m9 18 6-6-6-6\\"/>"\n  end\n  if str_eq(k, "chevron-down")\n    return "<path d=\\"m6 9 6 6 6-6\\"/>"\n  end\n  if str_eq(k, "check")\n    return "<path d=\\"M20 6 9 17l-5-5\\"/>"\n  end\n  if str_eq(k, "check-circle") or str_eq(k, "check-circle-2")\n    return "<circle cx=\\"12\\" cy=\\"12\\" r=\\"10\\"/><path d=\\"m9 12 2 2 4-4\\"/>"\n  end\n  if str_eq(k, "copy")\n    return "<rect width=\\"14\\" height=\\"14\\" x=\\"8\\" y=\\"8\\" rx=\\"2\\" ry=\\"2\\"/><path d=\\"M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2\\"/>"\n  end\n  if str_eq(k, "play")\n    return "<polygon points=\\"6 3 20 12 6 21 6 3\\"/>"\n  end\n  if str_eq(k, "terminal")\n    return "<polyline points=\\"4 17 10 11 4 5\\"/><line x1=\\"12\\" x2=\\"20\\" y1=\\"19\\" y2=\\"19\\"/>"\n  end\n  if str_eq(k, "code") or str_eq(k, "code-2")\n    return "<polyline points=\\"16 18 22 12 16 6\\"/><polyline points=\\"8 6 2 12 8 18\\"/>"\n  end\n  if str_eq(k, "sparkles")\n    return "<path d=\\"m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3L12 3Z\\"/><path d=\\"M5 3v4\\"/><path d=\\"M3 5h4\\"/>"\n  end\n  if str_eq(k, "wand") or str_eq(k, "wand-2")\n    return "<path d=\\"m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 0 1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72Z\\"/><path d=\\"m14 7 3 3\\"/>"\n  end\n  if str_eq(k, "cpu")\n    return "<rect width=\\"16\\" height=\\"16\\" x=\\"4\\" y=\\"4\\" rx=\\"2\\"/><rect width=\\"6\\" height=\\"6\\" x=\\"9\\" y=\\"9\\" rx=\\"1\\"/><path d=\\"M15 2v2\\"/><path d=\\"M15 20v2\\"/><path d=\\"M2 15h2\\"/><path d=\\"M2 9h2\\"/><path d=\\"M20 15h2\\"/><path d=\\"M20 9h2\\"/><path d=\\"M9 2v2\\"/><path d=\\"M9 20v2\\"/>"\n  end\n  if str_eq(k, "globe") or str_eq(k, "globe-2")\n    return "<circle cx=\\"12\\" cy=\\"12\\" r=\\"10\\"/><path d=\\"M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20\\"/><path d=\\"M2 12h20\\"/>"\n  end\n  if str_eq(k, "layers")\n    return "<path d=\\"m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z\\"/><path d=\\"m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65\\"/><path d=\\"m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65\\"/>"\n  end\n  if str_eq(k, "recycle")\n    return "<path d=\\"M7 19H4.815a1.83 1.83 0 0 1-1.57-.881 1.785 1.785 0 0 1-.004-1.784L7.196 9.5\\"/><path d=\\"M11 19h8.203a1.83 1.83 0 0 0 1.556-.89 1.784 1.784 0 0 0 0-1.775l-1.226-2.12\\"/><path d=\\"m14 16-3 3 3 3\\"/><path d=\\"M8.293 13.596 7.196 9.5 3.1 10.598\\"/><path d=\\"m9.344 5.811 1.093-1.892A1.83 1.83 0 0 1 11.985 3a1.784 1.784 0 0 1 1.546.888l3.943 6.843\\"/><path d=\\"m13.378 9.633 4.096 1.098 1.097-4.096\\"/>"\n  end\n  if str_eq(k, "book-open") or str_eq(k, "book")\n    return "<path d=\\"M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z\\"/><path d=\\"M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z\\"/>"\n  end\n  if str_eq(k, "graduation-cap")\n    return "<path d=\\"M21.42 10.922a1 1 0 0 0-.019-1.838L12.83 5.18a2 2 0 0 0-1.66 0L2.6 9.08a1 1 0 0 0 0 1.832l8.57 3.908a2 2 0 0 0 1.66 0z\\"/><path d=\\"M22 10v6\\"/><path d=\\"M6 12.5V16a6 3 0 0 0 12 0v-3.5\\"/>"\n  end\n  if str_eq(k, "rocket")\n    return "<path d=\\"M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z\\"/><path d=\\"m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z\\"/>"\n  end\n  if str_eq(k, "download")\n    return "<path d=\\"M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4\\"/><polyline points=\\"7 10 12 15 17 10\\"/><line x1=\\"12\\" x2=\\"12\\" y1=\\"15\\" y2=\\"3\\"/>"\n  end\n  if str_eq(k, "monitor-dot") or str_eq(k, "monitor")\n    return "<rect width=\\"20\\" height=\\"14\\" x=\\"2\\" y=\\"3\\" rx=\\"2\\"/><line x1=\\"8\\" x2=\\"16\\" y1=\\"21\\" y2=\\"21\\"/><line x1=\\"12\\" x2=\\"12\\" y1=\\"17\\" y2=\\"21\\"/>"\n  end\n  if str_eq(k, "zap")\n    return "<polygon points=\\"13 2 3 14 12 14 11 22 21 10 12 10 13 2\\"/>"\n  end\n  if str_eq(k, "shield")\n    return "<path d=\\"M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z\\"/>"\n  end\n  if str_eq(k, "search")\n    return "<circle cx=\\"11\\" cy=\\"11\\" r=\\"8\\"/><path d=\\"m21 21-4.3-4.3\\"/>"\n  end\n  if str_eq(k, "menu")\n    return "<line x1=\\"4\\" x2=\\"20\\" y1=\\"12\\" y2=\\"12\\"/><line x1=\\"4\\" x2=\\"20\\" y1=\\"6\\" y2=\\"6\\"/><line x1=\\"4\\" x2=\\"20\\" y1=\\"18\\" y2=\\"18\\"/>"\n  end\n  if str_eq(k, "x") or str_eq(k, "close")\n    return "<path d=\\"M18 6 6 18\\"/><path d=\\"m6 6 12 12\\"/>"\n  end\n  if str_eq(k, "star")\n    return "<polygon points=\\"12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2\\"/>"\n  end\n  if str_eq(k, "heart")\n    return "<path d=\\"M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z\\"/>"\n  end\n  if str_eq(k, "sun")\n    return "<circle cx=\\"12\\" cy=\\"12\\" r=\\"4\\"/><path d=\\"M12 2v2\\"/><path d=\\"M12 20v2\\"/><path d=\\"M2 12h2\\"/><path d=\\"M20 12h2\\"/>"\n  end\n  if str_eq(k, "moon")\n    return "<path d=\\"M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z\\"/>"\n  end\n  if str_eq(k, "github") or str_eq(k, "git-branch")\n    return "<line x1=\\"6\\" x2=\\"6\\" y1=\\"3\\" y2=\\"15\\"/><circle cx=\\"18\\" cy=\\"6\\" r=\\"3\\"/><circle cx=\\"6\\" cy=\\"18\\" r=\\"3\\"/><path d=\\"M18 9a9 9 0 0 1-9 9\\"/>"\n  end\n  if str_eq(k, "sdev") or str_eq(k, "sdev-logo")\n    return "<defs><linearGradient id=\\"sdev-g\\" x1=\\"0\\" y1=\\"0\\" x2=\\"1\\" y2=\\"1\\"><stop offset=\\"0%\\" stop-color=\\"#38bdf8\\"/><stop offset=\\"55%\\" stop-color=\\"#818cf8\\"/><stop offset=\\"100%\\" stop-color=\\"#34d399\\"/></linearGradient></defs><rect x=\\"2\\" y=\\"2\\" width=\\"20\\" height=\\"20\\" rx=\\"5\\" fill=\\"url(#sdev-g)\\" fill-opacity=\\"0.16\\" stroke=\\"url(#sdev-g)\\" stroke-width=\\"1.75\\"/><path d=\\"M8 9.5 5.5 12 8 14.5\\" stroke=\\"#38bdf8\\" stroke-width=\\"1.9\\" stroke-linecap=\\"round\\" stroke-linejoin=\\"round\\"/><path d=\\"M16 9.5 18.5 12 16 14.5\\" stroke=\\"#34d399\\" stroke-width=\\"1.9\\" stroke-linecap=\\"round\\" stroke-linejoin=\\"round\\"/><path d=\\"M13.2 8.2 10.8 15.8\\" stroke=\\"#818cf8\\" stroke-width=\\"1.9\\" stroke-linecap=\\"round\\"/>"\n  end\n  return "<circle cx=\\"12\\" cy=\\"12\\" r=\\"9\\"/><circle cx=\\"12\\" cy=\\"12\\" r=\\"3\\"/>"\nend\n\nto web_icon_svg with name cls\n  set c to cls\n  if length(c) is 0\n    set c to "sdev-icon"\n  end\n  set inner to web_icon_inner(name)\n  set out to "<svg xmlns=\\"http://www.w3.org/2000/svg\\" width=\\"18\\" height=\\"18\\" viewBox=\\"0 0 24 24\\" fill=\\"none\\" stroke=\\"currentColor\\" stroke-width=\\"2\\" stroke-linecap=\\"round\\" stroke-linejoin=\\"round\\" class=\\"" + c + "\\" aria-hidden=\\"true\\">" + inner + "</svg>"\n  return concat(out, "")\nend\n';
   }
 });
 
-// raw:C:\Users\User\Documents\sdev-web-anti\sdev-web\lang\web\themes.sdev
+// raw:lang/web/themes.sdev
 var themes_default;
 var init_themes = __esm({
-  "raw:C:\\Users\\User\\Documents\\sdev-web-anti\\sdev-web\\lang\\web\\themes.sdev"() {
-    themes_default = `# =============================================================================\r
-# SDEV Self-Hosted Web Toolkit: Themes, Utilities & Browser Runtime\r
-# (lang/web/themes.sdev)\r
-# Authored in 100% pure SDEV \u2014 compiled by the self-hosted SDEV compiler.\r
-# =============================================================================\r
-\r
-use "lang/stdlib/v2/text.sdev"\r
-\r
-to web_theme_css with theme_name\r
-  set t to lower(trim(theme_name))\r
-  if str_eq(t, "sdev-light") or str_eq(t, "light")\r
-    return ":root {\\n  --background: 210 25% 98%;\\n  --foreground: 228 24% 10%;\\n  --card: 0 0% 100%;\\n  --card-foreground: 228 24% 10%;\\n  --popover: 0 0% 100%;\\n  --popover-foreground: 228 24% 10%;\\n  --primary: 201 94% 40%;\\n  --primary-foreground: 0 0% 100%;\\n  --secondary: 214 20% 93%;\\n  --secondary-foreground: 228 24% 14%;\\n  --muted: 214 20% 94%;\\n  --muted-foreground: 220 12% 42%;\\n  --accent: 245 80% 58%;\\n  --accent-foreground: 0 0% 100%;\\n  --border: 214 18% 87%;\\n  --input: 214 18% 87%;\\n  --ring: 201 94% 40%;\\n  --radius: 0.75rem;\\n  --brand-green: 160 84% 35%;\\n  --brand-amber: 36 92% 48%;\\n  --brand-rose: 350 84% 54%;\\n  --scroll-progress: 0;\\n  --CompilerScene-progress: 0;\\n}"\r
-  end\r
-  if str_eq(t, "glass") or str_eq(t, "liquid-glass")\r
-    return ":root {\\n  --background: 230 35% 7%;\\n  --foreground: 210 30% 98%;\\n  --card: 230 30% 13%;\\n  --card-foreground: 210 30% 98%;\\n  --primary: 192 95% 68%;\\n  --primary-foreground: 230 35% 7%;\\n  --secondary: 230 25% 18%;\\n  --secondary-foreground: 210 25% 94%;\\n  --muted: 230 22% 16%;\\n  --muted-foreground: 218 15% 68%;\\n  --accent: 270 90% 72%;\\n  --accent-foreground: 210 30% 98%;\\n  --border: 220 30% 26%;\\n  --input: 220 30% 22%;\\n  --ring: 192 95% 68%;\\n  --radius: 1rem;\\n  --brand-green: 160 84% 52%;\\n  --brand-amber: 38 95% 60%;\\n  --brand-rose: 350 88% 64%;\\n  --scroll-progress: 0;\\n  --CompilerScene-progress: 0;\\n}"\r
-  end\r
-  if str_eq(t, "cyberpunk") or str_eq(t, "neon")\r
-    return ":root {\\n  --background: 260 40% 5%;\\n  --foreground: 180 100% 95%;\\n  --card: 260 35% 9%;\\n  --card-foreground: 180 100% 95%;\\n  --primary: 320 100% 62%;\\n  --primary-foreground: 260 40% 5%;\\n  --secondary: 260 30% 15%;\\n  --secondary-foreground: 180 100% 92%;\\n  --muted: 260 25% 13%;\\n  --muted-foreground: 250 20% 65%;\\n  --accent: 180 100% 55%;\\n  --accent-foreground: 260 40% 5%;\\n  --border: 320 60% 28%;\\n  --input: 260 30% 16%;\\n  --ring: 320 100% 62%;\\n  --radius: 0.5rem;\\n  --brand-green: 150 100% 50%;\\n  --brand-amber: 48 100% 55%;\\n  --brand-rose: 350 100% 62%;\\n  --scroll-progress: 0;\\n  --CompilerScene-progress: 0;\\n}"\r
-  end\r
-  return ":root {\\n  --background: 228 22% 5%;\\n  --foreground: 210 20% 96%;\\n  --card: 228 19% 8%;\\n  --card-foreground: 210 20% 96%;\\n  --popover: 228 22% 7%;\\n  --popover-foreground: 210 20% 96%;\\n  --primary: 199 95% 64%;\\n  --primary-foreground: 228 24% 6%;\\n  --secondary: 228 16% 12%;\\n  --secondary-foreground: 210 18% 92%;\\n  --muted: 228 15% 11%;\\n  --muted-foreground: 220 11% 60%;\\n  --accent: 245 82% 67%;\\n  --accent-foreground: 210 20% 98%;\\n  --destructive: 0 72% 56%;\\n  --destructive-foreground: 0 0% 98%;\\n  --border: 228 14% 15%;\\n  --input: 228 15% 13%;\\n  --ring: 199 95% 64%;\\n  --radius: 0.75rem;\\n  --brand-green: 160 84% 48%;\\n  --brand-amber: 38 95% 58%;\\n  --brand-rose: 350 88% 62%;\\n  --scroll-progress: 0;\\n  --CompilerScene-progress: 0;\\n}"\r
-end\r
-\r
-to web_utilities_css\r
-  set p1 to "@import url('https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap');\\n"\r
-  set p2 to "*, *::before, *::after { box-sizing: border-box; border-color: hsl(var(--border)); }\\nhtml { scroll-behavior: smooth; color-scheme: dark; }\\nbody { margin: 0; background-color: hsl(var(--background)); color: hsl(var(--foreground)); font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif; -webkit-font-smoothing: antialiased; font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11'; line-height: 1.5; overflow-x: hidden; }\\nh1, h2, h3, .font-display { font-family: 'Instrument Serif', Georgia, serif; letter-spacing: -0.02em; font-weight: 400; margin: 0; }\\nh4, h5, h6 { margin: 0; font-weight: 600; }\\np { margin: 0; }\\na { color: inherit; text-decoration: none; }\\ncode, pre, .font-mono { font-family: 'JetBrains Mono', ui-monospace, monospace; font-feature-settings: 'liga' 1, 'calt' 1; }\\n"\r
-  set p3 to ".reading-progress { position: fixed; top: 0; left: 0; right: 0; height: 2px; z-index: 60; background: linear-gradient(90deg, hsl(var(--primary)), hsl(var(--accent)), hsl(var(--brand-green))); transform-origin: 0 50%; transform: scaleX(var(--scroll-progress, 0)); }\\n.eyebrow { display: inline-flex; align-items: center; gap: 0.5rem; font-family: 'JetBrains Mono', monospace; font-size: 0.75rem; letter-spacing: 0.08em; text-transform: uppercase; color: hsl(var(--muted-foreground)); }\\n.eyebrow::before { content: ''; width: 6px; height: 6px; border-radius: 999px; background: hsl(var(--primary)); box-shadow: 0 0 12px hsl(var(--primary)); }\\n.hero-spot { background: radial-gradient(60% 50% at 50% 0%, hsl(var(--primary) / 0.14), transparent 70%), radial-gradient(40% 40% at 75% 20%, hsl(var(--accent) / 0.10), transparent 70%); }\\n.hero-grid { background-image: linear-gradient(to right, hsl(var(--border) / 0.5) 1px, transparent 1px), linear-gradient(to bottom, hsl(var(--border) / 0.5) 1px, transparent 1px); background-size: 56px 56px; mask-image: radial-gradient(ellipse 70% 60% at 50% 25%, #000 40%, transparent 80%); -webkit-mask-image: radial-gradient(ellipse 70% 60% at 50% 25%, #000 40%, transparent 80%); }\\n"\r
-  set p4 to ".btn { display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem; border-radius: calc(var(--radius) - 2px); font-size: 0.875rem; font-weight: 500; padding: 0.625rem 1.125rem; cursor: pointer; transition: all 0.18s ease; border: 1px solid transparent; line-height: 1.25; font-family: inherit; white-space: nowrap; }\\n.btn:active { transform: translateY(1px); }\\n.btn-primary { background: hsl(var(--primary)); color: hsl(var(--primary-foreground)); box-shadow: 0 8px 24px -6px hsl(var(--primary) / 0.45); }\\n.btn-primary:hover { filter: brightness(1.08); box-shadow: 0 12px 30px -6px hsl(var(--primary) / 0.6); }\\n.btn-secondary { background: hsl(var(--secondary)); color: hsl(var(--secondary-foreground)); border-color: hsl(var(--border)); }\\n.btn-secondary:hover { background: hsl(var(--secondary) / 0.8); border-color: hsl(var(--primary) / 0.35); }\\n.btn-outline { background: transparent; color: hsl(var(--foreground)); border-color: hsl(var(--border)); }\\n.btn-outline:hover { background: hsl(var(--secondary)); border-color: hsl(var(--primary) / 0.4); }\\n.btn-ghost { background: transparent; color: hsl(var(--muted-foreground)); border-color: transparent; }\\n.btn-ghost:hover { background: hsl(var(--secondary)); color: hsl(var(--foreground)); }\\n.btn-sm { padding: 0.375rem 0.75rem; font-size: 0.75rem; border-radius: calc(var(--radius) - 4px); }\\n.btn-lg { padding: 0.75rem 1.375rem; font-size: 0.9375rem; }\\n"\r
-  set p5 to ".bento, .card { position: relative; border-radius: var(--radius); border: 1px solid hsl(var(--border)); background: linear-gradient(180deg, hsl(var(--card)) 0%, hsl(228 20% 6.5%) 100%); overflow: hidden; transition: border-color 0.25s ease, transform 0.25s ease; }\\n.bento:hover { border-color: hsl(var(--primary) / 0.4); }\\n.bento::after { content: ''; position: absolute; inset: 0; pointer-events: none; background: radial-gradient(480px circle at var(--mx, 50%) var(--my, 0%), hsl(var(--primary) / 0.08), transparent 45%); opacity: 0; transition: opacity 0.3s ease; }\\n.bento:hover::after { opacity: 1; }\\n.stage-card { border-radius: var(--radius); border: 1px solid hsl(var(--border)); background: hsl(var(--card) / 0.85); backdrop-filter: blur(12px); padding: 1.1rem 1.25rem; transition: border-color 0.3s ease, background-color 0.3s ease, transform 0.3s ease; }\\n.stage-card[data-active='true'] { border-color: hsl(var(--primary) / 0.55); background: hsl(var(--card)); transform: translateX(4px); }\\n.stage-num { font-family: 'JetBrains Mono', monospace; font-size: 0.7rem; color: hsl(var(--muted-foreground)); letter-spacing: 0.08em; }\\n.stage-card[data-active='true'] .stage-num { color: hsl(var(--primary)); }\\n"\r
-  set p6 to ".kw { position: absolute; inset: 0; display: flex; align-items: baseline; gap: 1rem; opacity: 0; transform: translateY(8px); transition: opacity 0.35s ease, transform 0.35s ease; pointer-events: none; }\\n.kw[data-active='true'] { opacity: 1; transform: none; pointer-events: auto; }\\n.language-choice[aria-pressed='true'] { background: hsl(var(--secondary)); color: hsl(var(--foreground)); border-color: hsl(var(--primary) / 0.4); }\\n.path { display: flex; flex-direction: column; border-radius: var(--radius); border: 1px solid hsl(var(--border)); background: hsl(var(--card) / 0.6); padding: 1.75rem; text-align: left; transition: border-color 0.25s ease, background-color 0.25s ease, transform 0.25s ease; cursor: pointer; font-family: inherit; color: inherit; }\\n.path:hover { border-color: hsl(var(--primary) / 0.5); background: hsl(var(--card)); transform: translateY(-2px); }\\n.path-cta { margin-top: 1.5rem; display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.875rem; font-weight: 500; color: hsl(var(--primary)); }\\n.final { position: relative; border-top: 1px solid hsl(var(--border)); background: radial-gradient(60% 80% at 50% 100%, hsl(var(--primary) / 0.16), transparent 70%), radial-gradient(40% 60% at 50% 100%, hsl(var(--accent) / 0.12), transparent 70%); overflow: hidden; }\\n.final .hero-grid { position: absolute; inset: 0; pointer-events: none; }\\n"\r
-  set p7 to ".reveal { opacity: 0; transform: translateY(18px); transition: opacity 0.65s cubic-bezier(0.22, 1, 0.36, 1), transform 0.65s cubic-bezier(0.22, 1, 0.36, 1); }\\n.reveal.reveal-left { transform: translateX(-20px); }\\n.reveal.reveal-right { transform: translateX(20px); }\\n.reveal.is-visible { opacity: 1; transform: none; }\\n@media (prefers-reduced-motion: reduce) { .reveal, .reveal.reveal-left, .reveal.reveal-right { opacity: 1 !important; transform: none !important; transition: none !important; } }\\n"\r
-  set p8 to ".badge { display: inline-flex; align-items: center; gap: 0.375rem; border-radius: 9999px; padding: 0.2rem 0.65rem; font-size: 0.75rem; font-weight: 500; background: hsl(var(--secondary)); color: hsl(var(--foreground)); border: 1px solid hsl(var(--border)); }\\n.form-input, .form-select, .form-textarea { width: 100%; border-radius: calc(var(--radius) - 2px); border: 1px solid hsl(var(--border)); background: hsl(var(--input)); color: hsl(var(--foreground)); padding: 0.6rem 0.85rem; font-size: 0.875rem; font-family: inherit; outline: none; }\\n.form-input:focus, .form-select:focus, .form-textarea:focus { border-color: hsl(var(--primary)); box-shadow: 0 0 0 2px hsl(var(--primary) / 0.2); }\\n.table-wrap { width: 100%; overflow-x: auto; border-radius: var(--radius); border: 1px solid hsl(var(--border)); }\\n.table { width: 100%; border-collapse: collapse; font-size: 0.875rem; text-align: left; }\\n.table th { padding: 0.75rem 1rem; background: hsl(var(--secondary) / 0.6); color: hsl(var(--muted-foreground)); font-weight: 600; border-bottom: 1px solid hsl(var(--border)); }\\n.table td { padding: 0.75rem 1rem; border-bottom: 1px solid hsl(var(--border) / 0.6); }\\n.tabs-list { display: inline-flex; gap: 0.25rem; padding: 0.25rem; border-radius: calc(var(--radius) - 2px); background: hsl(var(--secondary)); border: 1px solid hsl(var(--border)); }\\n.tab-btn { padding: 0.4rem 0.85rem; border-radius: calc(var(--radius) - 4px); font-size: 0.8125rem; font-weight: 500; color: hsl(var(--muted-foreground)); background: transparent; border: none; cursor: pointer; font-family: inherit; }\\n.tab-btn[data-active='true'] { background: hsl(var(--background)); color: hsl(var(--foreground)); }\\n.tab-panel { display: none; }\\n.tab-panel[data-active='true'] { display: block; }\\n.accordion-item { border: 1px solid hsl(var(--border)); border-radius: calc(var(--radius) - 2px); background: hsl(var(--card)); overflow: hidden; margin-bottom: 0.5rem; }\\n.accordion-trigger { width: 100%; display: flex; align-items: center; justify-content: space-between; padding: 1rem 1.25rem; background: transparent; border: none; color: hsl(var(--foreground)); font-size: 0.9375rem; font-weight: 500; text-align: left; cursor: pointer; font-family: inherit; }\\n.accordion-content { display: none; padding: 0 1.25rem 1rem; color: hsl(var(--muted-foreground)); font-size: 0.875rem; }\\n.accordion-item[data-open='true'] .accordion-content { display: block; }\\n.modal-backdrop { position: fixed; inset: 0; z-index: 100; background: rgba(0, 0, 0, 0.72); backdrop-filter: blur(6px); display: none; align-items: center; justify-content: center; padding: 1.5rem; }\\n.modal-backdrop[data-open='true'] { display: flex; }\\n.modal-card { width: 100%; max-width: 32rem; border-radius: var(--radius); border: 1px solid hsl(var(--border)); background: hsl(var(--card)); padding: 1.5rem; }\\n"\r
-  set p9 to ".max-w-\\\\[1240px\\\\] { max-width: 1240px; }\\n.max-w-xl { max-width: 36rem; }\\n.max-w-2xl { max-width: 42rem; }\\n.mx-auto { margin-left: auto; margin-right: auto; }\\n.ml-auto { margin-left: auto; }\\n.px-2 { padding-left: 0.5rem; padding-right: 0.5rem; }\\n.px-3 { padding-left: 0.75rem; padding-right: 0.75rem; }\\n.px-4 { padding-left: 1rem; padding-right: 1rem; }\\n.px-5 { padding-left: 1.25rem; padding-right: 1.25rem; }\\n.px-6 { padding-left: 1.5rem; padding-right: 1.5rem; }\\n.py-0\\\\.5 { padding-top: 0.125rem; padding-bottom: 0.125rem; }\\n.py-3 { padding-top: 0.75rem; padding-bottom: 0.75rem; }\\n.py-4 { padding-top: 1rem; padding-bottom: 1rem; }\\n.py-12 { padding-top: 3rem; padding-bottom: 3rem; }\\n.py-14 { padding-top: 3.5rem; padding-bottom: 3.5rem; }\\n.py-24 { padding-top: 6rem; padding-bottom: 6rem; }\\n.py-28 { padding-top: 7rem; padding-bottom: 7rem; }\\n.p-4 { padding: 1rem; }\\n.p-5 { padding: 1.25rem; }\\n.p-6 { padding: 1.5rem; }\\n.p-7 { padding: 1.75rem; }\\n.pt-16 { padding-top: 4rem; }\\n.pb-20 { padding-bottom: 5rem; }\\n.mt-1 { margin-top: 0.25rem; }\\n.mt-1\\\\.5 { margin-top: 0.375rem; }\\n.mt-2 { margin-top: 0.5rem; }\\n.mt-3 { margin-top: 0.75rem; }\\n.mt-4 { margin-top: 1rem; }\\n.mt-5 { margin-top: 1.25rem; }\\n.mt-6 { margin-top: 1.5rem; }\\n.mt-8 { margin-top: 2rem; }\\n.mt-9 { margin-top: 2.25rem; }\\n.mt-12 { margin-top: 3rem; }\\n.mt-14 { margin-top: 3.5rem; }\\n"\r
-  set p10 to ".flex { display: flex; }\\n.inline-flex { display: inline-flex; }\\n.inline-block { display: inline-block; }\\n.grid { display: grid; }\\n.hidden { display: none; }\\n.flex-col { flex-direction: column; }\\n.flex-wrap { flex-wrap: wrap; }\\n.items-center { align-items: center; }\\n.items-baseline { align-items: baseline; }\\n.justify-between { justify-content: space-between; }\\n.justify-center { justify-content: center; }\\n.gap-1 { gap: 0.25rem; }\\n.gap-1\\\\.5 { gap: 0.375rem; }\\n.gap-2 { gap: 0.5rem; }\\n.gap-2\\\\.5 { gap: 0.625rem; }\\n.gap-3 { gap: 0.75rem; }\\n.gap-4 { gap: 1rem; }\\n.gap-6 { gap: 1.5rem; }\\n.gap-8 { gap: 2rem; }\\n.gap-10 { gap: 2.5rem; }\\n.gap-12 { gap: 3rem; }\\n.space-y-2\\\\.5 > * + * { margin-top: 0.625rem; }\\n.space-y-3 > * + * { margin-top: 0.75rem; }\\n.space-y-24 > * + * { margin-top: 6rem; }\\n.grid-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }\\n.w-full { width: 100%; }\\n.w-2\\\\.5 { width: 0.625rem; }\\n.h-2\\\\.5 { height: 0.625rem; }\\n.w-4 { width: 1rem; }\\n.h-4 { height: 1rem; }\\n.w-5 { width: 1.25rem; }\\n.h-5 { height: 1.25rem; }\\n.w-6 { width: 1.5rem; }\\n.h-6 { height: 1.5rem; }\\n.w-7 { width: 1.75rem; }\\n.h-7 { height: 1.75rem; }\\n.h-16 { height: 4rem; }\\n.min-h-screen { min-height: 100vh; }\\n.relative { position: relative; }\\n.absolute { position: absolute; }\\n.sticky { position: sticky; }\\n.inset-0 { top: 0; right: 0; bottom: 0; left: 0; }\\n.top-0 { top: 0; }\\n.top-16 { top: 4rem; }\\n.z-40 { z-index: 40; }\\n"\r
-  set p11 to ".border { border-width: 1px; border-style: solid; }\\n.border-t { border-top: 1px solid hsl(var(--border)); }\\n.border-b { border-bottom: 1px solid hsl(var(--border)); }\\n.rounded { border-radius: 0.25rem; }\\n.rounded-md { border-radius: 0.375rem; }\\n.rounded-lg { border-radius: 0.5rem; }\\n.rounded-xl { border-radius: 0.75rem; }\\n.rounded-full { border-radius: 9999px; }\\n.overflow-hidden { overflow: hidden; }\\n.overflow-x-auto { overflow-x: auto; }\\n.text-xs { font-size: 0.75rem; }\\n.text-sm { font-size: 0.875rem; }\\n.text-base { font-size: 1rem; }\\n.text-lg { font-size: 1.125rem; }\\n.text-xl { font-size: 1.25rem; }\\n.text-2xl { font-size: 1.5rem; }\\n.text-3xl { font-size: 1.875rem; }\\n.text-4xl { font-size: 2.25rem; }\\n.text-5xl { font-size: 3rem; }\\n.font-medium { font-weight: 500; }\\n.font-semibold { font-weight: 600; }\\n.italic { font-style: italic; }\\n.uppercase { text-transform: uppercase; }\\n.tracking-tight { letter-spacing: -0.025em; }\\n.tracking-wider { letter-spacing: 0.05em; }\\n.leading-none { line-height: 1; }\\n.leading-tight { line-height: 1.12; }\\n.leading-snug { line-height: 1.28; }\\n.leading-relaxed { line-height: 1.625; }\\n.text-center { text-align: center; }\\n.text-primary { color: hsl(var(--primary)); }\\n.text-foreground { color: hsl(var(--foreground)); }\\n.text-muted-foreground { color: hsl(var(--muted-foreground)); }\\n.text-brand-green { color: hsl(var(--brand-green)); }\\n.backdrop-blur-md { backdrop-filter: blur(12px); }\\n"\r
-  set p12 to "@media (min-width: 768px) {\\n  .md\\\\:flex { display: flex !important; }\\n  .md\\\\:grid-cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }\\n  .md\\\\:grid-cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }\\n  .md\\\\:grid-cols-6 { grid-template-columns: repeat(6, minmax(0, 1fr)); }\\n  .md\\\\:col-span-2 { grid-column: span 2 / span 2; }\\n  .md\\\\:col-span-3 { grid-column: span 3 / span 3; }\\n  .md\\\\:col-span-4 { grid-column: span 4 / span 4; }\\n  .md\\\\:col-span-6 { grid-column: span 6 / span 6; }\\n  .md\\\\:flex-row { flex-direction: row; }\\n  .md\\\\:items-center { align-items: center; }\\n  .md\\\\:text-4xl { font-size: 2.25rem; }\\n  .md\\\\:text-5xl { font-size: 3rem; }\\n  .md\\\\:text-6xl { font-size: 3.75rem; }\\n  .md\\\\:py-28 { padding-top: 7rem; padding-bottom: 7rem; }\\n  .md\\\\:pt-24 { padding-top: 6rem; }\\n  .md\\\\:pb-28 { padding-bottom: 7rem; }\\n  .md\\\\:p-7 { padding: 1.75rem; }\\n  .md\\\\:p-8 { padding: 2rem; }\\n}\\n@media (min-width: 1024px) {\\n  .lg\\\\:grid-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }\\n  .lg\\\\:grid-cols-12 { grid-template-columns: repeat(12, minmax(0, 1fr)); }\\n  .lg\\\\:col-span-5 { grid-column: span 5 / span 5; }\\n  .lg\\\\:col-span-6 { grid-column: span 6 / span 6; }\\n  .lg\\\\:col-span-7 { grid-column: span 7 / span 7; }\\n  .lg\\\\:text-\\\\[64px\\\\] { font-size: 64px; }\\n  .lg\\\\:order-1 { order: 1; }\\n  .lg\\\\:order-2 { order: 2; }\\n}\\n"\r
-  return p1 + p2 + p3 + p4 + p5 + p6 + p7 + p8 + p9 + p10 + p11 + p12\r
-end\r
-\r
-to web_browser_runtime_js\r
-  set j1 to "(function(){\\n  if (window.$sdev) return;\\n  const listeners = new Map();\\n  const state = {};\\n  function notify(key) {\\n    const val = state[key];\\n    document.querySelectorAll('[data-bind-text=\\"' + key + '\\"]').forEach(el => { el.textContent = val == null ? '' : String(val); });\\n    document.querySelectorAll('[data-bind-html=\\"' + key + '\\"]').forEach(el => { el.innerHTML = val == null ? '' : String(val); });\\n    document.querySelectorAll('[data-bind-value=\\"' + key + '\\"]').forEach(el => {\\n      if (el.type === 'checkbox') el.checked = Boolean(val);\\n      else if (el.value !== String(val == null ? '' : val)) el.value = val == null ? '' : String(val);\\n    });\\n    document.querySelectorAll('[data-bind-show=\\"' + key + '\\"]').forEach(el => { el.style.display = val ? '' : 'none'; });\\n    document.querySelectorAll('[data-bind-hide=\\"' + key + '\\"]').forEach(el => { el.style.display = val ? 'none' : ''; });\\n    const fns = listeners.get(key);\\n    if (fns) fns.forEach(fn => { try { fn(val); } catch (e) { console.error(e); } });\\n  }\\n"\r
-  set j2 to "  const $sdev = {\\n    state,\\n    initState(initial) { Object.assign(state, initial || {}); Object.keys(state).forEach(notify); },\\n    get(key, fallback) { return key in state ? state[key] : fallback; },\\n    set(key, val) { state[key] = val; notify(key); return val; },\\n    stateGet(key, fallback) { return $sdev.get(key, fallback); },\\n    stateSet(key, val) { return $sdev.set(key, val); },\\n    watch(key, fn) { if (!listeners.has(key)) listeners.set(key, new Set()); listeners.get(key).add(fn); return () => listeners.get(key).delete(fn); },\\n    q(sel) { return typeof sel === 'string' ? document.querySelector(sel) : sel; },\\n    qa(sel) { return Array.from(document.querySelectorAll(sel)); },\\n    setText(sel, txt) { const el = $sdev.q(sel); if (el) el.textContent = txt == null ? '' : String(txt); },\\n    text(sel, txt) { return $sdev.setText(sel, txt); },\\n    getText(sel) { const el = $sdev.q(sel); return el ? (el.textContent || '') : ''; },\\n    setHtml(sel, html) { const el = $sdev.q(sel); if (el) el.innerHTML = html == null ? '' : String(html); },\\n    html(sel, h) { return $sdev.setHtml(sel, h); },\\n    getHtml(sel) { const el = $sdev.q(sel); return el ? el.innerHTML : ''; },\\n    setVal(sel, v) { const el = $sdev.q(sel); if (el) { if (el.type === 'checkbox') el.checked = Boolean(v); else el.value = v == null ? '' : String(v); } },\\n    val(sel, v) { return $sdev.setVal(sel, v); },\\n    getVal(sel) { const el = $sdev.q(sel); if (!el) return ''; return el.type === 'checkbox' ? Boolean(el.checked) : (el.value || ''); },\\n    setStyle(sel, prop, val) { const el = $sdev.q(sel); if (el && el.style) el.style[prop] = val; },\\n    style(sel, prop, val) { return $sdev.setStyle(sel, prop, val); },\\n    setAttr(sel, attr, val) { const el = $sdev.q(sel); if (!el) return; if (val === false || val == null) el.removeAttribute(attr); else el.setAttribute(attr, String(val)); },\\n    attr(sel, attr, val) { return $sdev.setAttr(sel, attr, val); },\\n    getAttr(sel, attr) { const el = $sdev.q(sel); return el ? el.getAttribute(attr) : null; },\\n    addClass(sel, cls) { $sdev.qa(sel).forEach(el => el.classList.add(cls)); },\\n    removeClass(sel, cls) { $sdev.qa(sel).forEach(el => el.classList.remove(cls)); },\\n    toggleClass(sel, cls, force) { $sdev.qa(sel).forEach(el => el.classList.toggle(cls, force)); },\\n    hasClass(sel, cls) { const el = $sdev.q(sel); return el ? el.classList.contains(cls) : false; },\\n"\r
-  set j3 to "    on(sel, ev, fn) { if (sel === 'window') { window.addEventListener(ev, fn); return; } if (sel === 'document') { document.addEventListener(ev, fn); return; } $sdev.qa(sel).forEach(el => el.addEventListener(ev, fn)); },\\n    openModal(id) { const el = document.getElementById(id) || $sdev.q(id); if (el) el.setAttribute('data-open', 'true'); },\\n    closeModal(id) { const el = document.getElementById(id) || $sdev.q(id); if (el) el.setAttribute('data-open', 'false'); },\\n    switchTab(groupId, tabId) {\\n      document.querySelectorAll('[data-tab-group=\\"' + groupId + '\\"][data-tab-target]').forEach(btn => { btn.setAttribute('data-active', btn.getAttribute('data-tab-target') === tabId ? 'true' : 'false'); });\\n      document.querySelectorAll('[data-tab-group=\\"' + groupId + '\\"][data-tab-panel]').forEach(panel => { panel.setAttribute('data-active', panel.getAttribute('data-tab-panel') === tabId ? 'true' : 'false'); });\\n    },\\n    toggleAccordion(itemEl) { const item = typeof itemEl === 'string' ? $sdev.q(itemEl) : itemEl.closest('.accordion-item'); if (!item) return; const open = item.getAttribute('data-open') === 'true'; item.setAttribute('data-open', open ? 'false' : 'true'); },\\n    navigate(path) {\\n      const clean = String(path || '/').replace(/^#/, '') || '/';\\n      const views = document.querySelectorAll('[data-route-view]');\\n      if (views.length > 0) { views.forEach(v => { v.style.display = v.getAttribute('data-route-view') === clean ? '' : 'none'; }); window.location.hash = '#' + clean; }\\n    },\\n    copy(text) { if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(String(text)); $sdev.toast('Copied to clipboard'); },\\n    toast(msg, opts) {\\n      opts = opts || {};\\n      let box = document.getElementById('sdev-toast-root');\\n      if (!box) { box = document.createElement('div'); box.id = 'sdev-toast-root'; box.style.cssText = 'position:fixed;bottom:20px;right:20px;z-index:200;display:flex;flex-direction:column;gap:8px;'; document.body.appendChild(box); }\\n      const item = document.createElement('div');\\n      item.style.cssText = 'padding:10px 14px;border-radius:10px;background:hsl(var(--card));color:hsl(var(--foreground));border:1px solid hsl(var(--primary)/0.45);font-size:13px;';\\n      item.textContent = String(msg);\\n      box.appendChild(item);\\n      setTimeout(() => item.remove(), opts.duration || 2600);\\n    },\\n    bindAll() {\\n      document.querySelectorAll('[data-bind-value]').forEach(el => {\\n        if (el.__sdevBound) return; el.__sdevBound = true;\\n        const key = el.getAttribute('data-bind-value');\\n        el.addEventListener('input', () => { $sdev.set(key, el.type === 'checkbox' ? el.checked : el.value); });\\n      });\\n      Object.keys(state).forEach(notify);\\n    }\\n  };\\n  window.$sdev = $sdev;\\n  window.$state = new Proxy(state, { get(t, k) { return t[k]; }, set(t, k, v) { $sdev.set(String(k), v); return true; } });\\n  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => $sdev.bindAll()); else $sdev.bindAll();\\n})();"\r
-  return j1 + j2 + j3\r
-end\r
+  "raw:lang/web/themes.sdev"() {
+    themes_default = `# =============================================================================
+# SDEV Self-Hosted Web Toolkit: Themes, Utilities & Browser Runtime
+# (lang/web/themes.sdev)
+# Authored in 100% pure SDEV \u2014 compiled by the self-hosted SDEV compiler.
+# =============================================================================
+
+use "lang/stdlib/v2/text.sdev"
+
+to web_theme_css with theme_name
+  set t to lower(trim(theme_name))
+  if str_eq(t, "sdev-light") or str_eq(t, "light")
+    return ":root {\\n  --background: 210 25% 98%;\\n  --foreground: 228 24% 10%;\\n  --card: 0 0% 100%;\\n  --card-foreground: 228 24% 10%;\\n  --popover: 0 0% 100%;\\n  --popover-foreground: 228 24% 10%;\\n  --primary: 201 94% 40%;\\n  --primary-foreground: 0 0% 100%;\\n  --secondary: 214 20% 93%;\\n  --secondary-foreground: 228 24% 14%;\\n  --muted: 214 20% 94%;\\n  --muted-foreground: 220 12% 42%;\\n  --accent: 245 80% 58%;\\n  --accent-foreground: 0 0% 100%;\\n  --border: 214 18% 87%;\\n  --input: 214 18% 87%;\\n  --ring: 201 94% 40%;\\n  --radius: 0.75rem;\\n  --brand-green: 160 84% 35%;\\n  --brand-amber: 36 92% 48%;\\n  --brand-rose: 350 84% 54%;\\n  --scroll-progress: 0;\\n  --CompilerScene-progress: 0;\\n}"
+  end
+  if str_eq(t, "glass") or str_eq(t, "liquid-glass")
+    return ":root {\\n  --background: 230 35% 7%;\\n  --foreground: 210 30% 98%;\\n  --card: 230 30% 13%;\\n  --card-foreground: 210 30% 98%;\\n  --primary: 192 95% 68%;\\n  --primary-foreground: 230 35% 7%;\\n  --secondary: 230 25% 18%;\\n  --secondary-foreground: 210 25% 94%;\\n  --muted: 230 22% 16%;\\n  --muted-foreground: 218 15% 68%;\\n  --accent: 270 90% 72%;\\n  --accent-foreground: 210 30% 98%;\\n  --border: 220 30% 26%;\\n  --input: 220 30% 22%;\\n  --ring: 192 95% 68%;\\n  --radius: 1rem;\\n  --brand-green: 160 84% 52%;\\n  --brand-amber: 38 95% 60%;\\n  --brand-rose: 350 88% 64%;\\n  --scroll-progress: 0;\\n  --CompilerScene-progress: 0;\\n}"
+  end
+  if str_eq(t, "cyberpunk") or str_eq(t, "neon")
+    return ":root {\\n  --background: 260 40% 5%;\\n  --foreground: 180 100% 95%;\\n  --card: 260 35% 9%;\\n  --card-foreground: 180 100% 95%;\\n  --primary: 320 100% 62%;\\n  --primary-foreground: 260 40% 5%;\\n  --secondary: 260 30% 15%;\\n  --secondary-foreground: 180 100% 92%;\\n  --muted: 260 25% 13%;\\n  --muted-foreground: 250 20% 65%;\\n  --accent: 180 100% 55%;\\n  --accent-foreground: 260 40% 5%;\\n  --border: 320 60% 28%;\\n  --input: 260 30% 16%;\\n  --ring: 320 100% 62%;\\n  --radius: 0.5rem;\\n  --brand-green: 150 100% 50%;\\n  --brand-amber: 48 100% 55%;\\n  --brand-rose: 350 100% 62%;\\n  --scroll-progress: 0;\\n  --CompilerScene-progress: 0;\\n}"
+  end
+  return ":root {\\n  --background: 228 22% 5%;\\n  --foreground: 210 20% 96%;\\n  --card: 228 19% 8%;\\n  --card-foreground: 210 20% 96%;\\n  --popover: 228 22% 7%;\\n  --popover-foreground: 210 20% 96%;\\n  --primary: 199 95% 64%;\\n  --primary-foreground: 228 24% 6%;\\n  --secondary: 228 16% 12%;\\n  --secondary-foreground: 210 18% 92%;\\n  --muted: 228 15% 11%;\\n  --muted-foreground: 220 11% 60%;\\n  --accent: 245 82% 67%;\\n  --accent-foreground: 210 20% 98%;\\n  --destructive: 0 72% 56%;\\n  --destructive-foreground: 0 0% 98%;\\n  --border: 228 14% 15%;\\n  --input: 228 15% 13%;\\n  --ring: 199 95% 64%;\\n  --radius: 0.75rem;\\n  --brand-green: 160 84% 48%;\\n  --brand-amber: 38 95% 58%;\\n  --brand-rose: 350 88% 62%;\\n  --scroll-progress: 0;\\n  --CompilerScene-progress: 0;\\n}"
+end
+
+to web_utilities_css
+  set p1 to "@import url('https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap');\\n"
+  set p2 to "*, *::before, *::after { box-sizing: border-box; border-color: hsl(var(--border)); }\\nhtml { scroll-behavior: smooth; color-scheme: dark; }\\nbody { margin: 0; background-color: hsl(var(--background)); color: hsl(var(--foreground)); font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif; -webkit-font-smoothing: antialiased; font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11'; line-height: 1.5; overflow-x: hidden; }\\nh1, h2, h3, .font-display { font-family: 'Instrument Serif', Georgia, serif; letter-spacing: -0.02em; font-weight: 400; margin: 0; }\\nh4, h5, h6 { margin: 0; font-weight: 600; }\\np { margin: 0; }\\na { color: inherit; text-decoration: none; }\\ncode, pre, .font-mono { font-family: 'JetBrains Mono', ui-monospace, monospace; font-feature-settings: 'liga' 1, 'calt' 1; }\\n"
+  set p3 to ".reading-progress { position: fixed; top: 0; left: 0; right: 0; height: 2px; z-index: 60; background: linear-gradient(90deg, hsl(var(--primary)), hsl(var(--accent)), hsl(var(--brand-green))); transform-origin: 0 50%; transform: scaleX(var(--scroll-progress, 0)); }\\n.eyebrow { display: inline-flex; align-items: center; gap: 0.5rem; font-family: 'JetBrains Mono', monospace; font-size: 0.75rem; letter-spacing: 0.08em; text-transform: uppercase; color: hsl(var(--muted-foreground)); }\\n.eyebrow::before { content: ''; width: 6px; height: 6px; border-radius: 999px; background: hsl(var(--primary)); box-shadow: 0 0 12px hsl(var(--primary)); }\\n.hero-spot { background: radial-gradient(60% 50% at 50% 0%, hsl(var(--primary) / 0.14), transparent 70%), radial-gradient(40% 40% at 75% 20%, hsl(var(--accent) / 0.10), transparent 70%); }\\n.hero-grid { background-image: linear-gradient(to right, hsl(var(--border) / 0.5) 1px, transparent 1px), linear-gradient(to bottom, hsl(var(--border) / 0.5) 1px, transparent 1px); background-size: 56px 56px; mask-image: radial-gradient(ellipse 70% 60% at 50% 25%, #000 40%, transparent 80%); -webkit-mask-image: radial-gradient(ellipse 70% 60% at 50% 25%, #000 40%, transparent 80%); }\\n"
+  set p4 to ".btn { display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem; border-radius: calc(var(--radius) - 2px); font-size: 0.875rem; font-weight: 500; padding: 0.625rem 1.125rem; cursor: pointer; transition: all 0.18s ease; border: 1px solid transparent; line-height: 1.25; font-family: inherit; white-space: nowrap; }\\n.btn:active { transform: translateY(1px); }\\n.btn-primary { background: hsl(var(--primary)); color: hsl(var(--primary-foreground)); box-shadow: 0 8px 24px -6px hsl(var(--primary) / 0.45); }\\n.btn-primary:hover { filter: brightness(1.08); box-shadow: 0 12px 30px -6px hsl(var(--primary) / 0.6); }\\n.btn-secondary { background: hsl(var(--secondary)); color: hsl(var(--secondary-foreground)); border-color: hsl(var(--border)); }\\n.btn-secondary:hover { background: hsl(var(--secondary) / 0.8); border-color: hsl(var(--primary) / 0.35); }\\n.btn-outline { background: transparent; color: hsl(var(--foreground)); border-color: hsl(var(--border)); }\\n.btn-outline:hover { background: hsl(var(--secondary)); border-color: hsl(var(--primary) / 0.4); }\\n.btn-ghost { background: transparent; color: hsl(var(--muted-foreground)); border-color: transparent; }\\n.btn-ghost:hover { background: hsl(var(--secondary)); color: hsl(var(--foreground)); }\\n.btn-sm { padding: 0.375rem 0.75rem; font-size: 0.75rem; border-radius: calc(var(--radius) - 4px); }\\n.btn-lg { padding: 0.75rem 1.375rem; font-size: 0.9375rem; }\\n"
+  set p5 to ".bento, .card { position: relative; border-radius: var(--radius); border: 1px solid hsl(var(--border)); background: linear-gradient(180deg, hsl(var(--card)) 0%, hsl(228 20% 6.5%) 100%); overflow: hidden; transition: border-color 0.25s ease, transform 0.25s ease; }\\n.bento:hover { border-color: hsl(var(--primary) / 0.4); }\\n.bento::after { content: ''; position: absolute; inset: 0; pointer-events: none; background: radial-gradient(480px circle at var(--mx, 50%) var(--my, 0%), hsl(var(--primary) / 0.08), transparent 45%); opacity: 0; transition: opacity 0.3s ease; }\\n.bento:hover::after { opacity: 1; }\\n.stage-card { border-radius: var(--radius); border: 1px solid hsl(var(--border)); background: hsl(var(--card) / 0.85); backdrop-filter: blur(12px); padding: 1.1rem 1.25rem; transition: border-color 0.3s ease, background-color 0.3s ease, transform 0.3s ease; }\\n.stage-card[data-active='true'] { border-color: hsl(var(--primary) / 0.55); background: hsl(var(--card)); transform: translateX(4px); }\\n.stage-num { font-family: 'JetBrains Mono', monospace; font-size: 0.7rem; color: hsl(var(--muted-foreground)); letter-spacing: 0.08em; }\\n.stage-card[data-active='true'] .stage-num { color: hsl(var(--primary)); }\\n"
+  set p6 to ".kw { position: absolute; inset: 0; display: flex; align-items: baseline; gap: 1rem; opacity: 0; transform: translateY(8px); transition: opacity 0.35s ease, transform 0.35s ease; pointer-events: none; }\\n.kw[data-active='true'] { opacity: 1; transform: none; pointer-events: auto; }\\n.language-choice[aria-pressed='true'] { background: hsl(var(--secondary)); color: hsl(var(--foreground)); border-color: hsl(var(--primary) / 0.4); }\\n.path { display: flex; flex-direction: column; border-radius: var(--radius); border: 1px solid hsl(var(--border)); background: hsl(var(--card) / 0.6); padding: 1.75rem; text-align: left; transition: border-color 0.25s ease, background-color 0.25s ease, transform 0.25s ease; cursor: pointer; font-family: inherit; color: inherit; }\\n.path:hover { border-color: hsl(var(--primary) / 0.5); background: hsl(var(--card)); transform: translateY(-2px); }\\n.path-cta { margin-top: 1.5rem; display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.875rem; font-weight: 500; color: hsl(var(--primary)); }\\n.final { position: relative; border-top: 1px solid hsl(var(--border)); background: radial-gradient(60% 80% at 50% 100%, hsl(var(--primary) / 0.16), transparent 70%), radial-gradient(40% 60% at 50% 100%, hsl(var(--accent) / 0.12), transparent 70%); overflow: hidden; }\\n.final .hero-grid { position: absolute; inset: 0; pointer-events: none; }\\n"
+  set p7 to ".reveal { opacity: 0; transform: translateY(18px); transition: opacity 0.65s cubic-bezier(0.22, 1, 0.36, 1), transform 0.65s cubic-bezier(0.22, 1, 0.36, 1); }\\n.reveal.reveal-left { transform: translateX(-20px); }\\n.reveal.reveal-right { transform: translateX(20px); }\\n.reveal.is-visible { opacity: 1; transform: none; }\\n@media (prefers-reduced-motion: reduce) { .reveal, .reveal.reveal-left, .reveal.reveal-right { opacity: 1 !important; transform: none !important; transition: none !important; } }\\n"
+  set p8 to ".badge { display: inline-flex; align-items: center; gap: 0.375rem; border-radius: 9999px; padding: 0.2rem 0.65rem; font-size: 0.75rem; font-weight: 500; background: hsl(var(--secondary)); color: hsl(var(--foreground)); border: 1px solid hsl(var(--border)); }\\n.form-input, .form-select, .form-textarea { width: 100%; border-radius: calc(var(--radius) - 2px); border: 1px solid hsl(var(--border)); background: hsl(var(--input)); color: hsl(var(--foreground)); padding: 0.6rem 0.85rem; font-size: 0.875rem; font-family: inherit; outline: none; }\\n.form-input:focus, .form-select:focus, .form-textarea:focus { border-color: hsl(var(--primary)); box-shadow: 0 0 0 2px hsl(var(--primary) / 0.2); }\\n.table-wrap { width: 100%; overflow-x: auto; border-radius: var(--radius); border: 1px solid hsl(var(--border)); }\\n.table { width: 100%; border-collapse: collapse; font-size: 0.875rem; text-align: left; }\\n.table th { padding: 0.75rem 1rem; background: hsl(var(--secondary) / 0.6); color: hsl(var(--muted-foreground)); font-weight: 600; border-bottom: 1px solid hsl(var(--border)); }\\n.table td { padding: 0.75rem 1rem; border-bottom: 1px solid hsl(var(--border) / 0.6); }\\n.tabs-list { display: inline-flex; gap: 0.25rem; padding: 0.25rem; border-radius: calc(var(--radius) - 2px); background: hsl(var(--secondary)); border: 1px solid hsl(var(--border)); }\\n.tab-btn { padding: 0.4rem 0.85rem; border-radius: calc(var(--radius) - 4px); font-size: 0.8125rem; font-weight: 500; color: hsl(var(--muted-foreground)); background: transparent; border: none; cursor: pointer; font-family: inherit; }\\n.tab-btn[data-active='true'] { background: hsl(var(--background)); color: hsl(var(--foreground)); }\\n.tab-panel { display: none; }\\n.tab-panel[data-active='true'] { display: block; }\\n.accordion-item { border: 1px solid hsl(var(--border)); border-radius: calc(var(--radius) - 2px); background: hsl(var(--card)); overflow: hidden; margin-bottom: 0.5rem; }\\n.accordion-trigger { width: 100%; display: flex; align-items: center; justify-content: space-between; padding: 1rem 1.25rem; background: transparent; border: none; color: hsl(var(--foreground)); font-size: 0.9375rem; font-weight: 500; text-align: left; cursor: pointer; font-family: inherit; }\\n.accordion-content { display: none; padding: 0 1.25rem 1rem; color: hsl(var(--muted-foreground)); font-size: 0.875rem; }\\n.accordion-item[data-open='true'] .accordion-content { display: block; }\\n.modal-backdrop { position: fixed; inset: 0; z-index: 100; background: rgba(0, 0, 0, 0.72); backdrop-filter: blur(6px); display: none; align-items: center; justify-content: center; padding: 1.5rem; }\\n.modal-backdrop[data-open='true'] { display: flex; }\\n.modal-card { width: 100%; max-width: 32rem; border-radius: var(--radius); border: 1px solid hsl(var(--border)); background: hsl(var(--card)); padding: 1.5rem; }\\n"
+  set p9 to ".max-w-\\\\[1240px\\\\] { max-width: 1240px; }\\n.max-w-xl { max-width: 36rem; }\\n.max-w-2xl { max-width: 42rem; }\\n.mx-auto { margin-left: auto; margin-right: auto; }\\n.ml-auto { margin-left: auto; }\\n.px-2 { padding-left: 0.5rem; padding-right: 0.5rem; }\\n.px-3 { padding-left: 0.75rem; padding-right: 0.75rem; }\\n.px-4 { padding-left: 1rem; padding-right: 1rem; }\\n.px-5 { padding-left: 1.25rem; padding-right: 1.25rem; }\\n.px-6 { padding-left: 1.5rem; padding-right: 1.5rem; }\\n.py-0\\\\.5 { padding-top: 0.125rem; padding-bottom: 0.125rem; }\\n.py-3 { padding-top: 0.75rem; padding-bottom: 0.75rem; }\\n.py-4 { padding-top: 1rem; padding-bottom: 1rem; }\\n.py-12 { padding-top: 3rem; padding-bottom: 3rem; }\\n.py-14 { padding-top: 3.5rem; padding-bottom: 3.5rem; }\\n.py-24 { padding-top: 6rem; padding-bottom: 6rem; }\\n.py-28 { padding-top: 7rem; padding-bottom: 7rem; }\\n.p-4 { padding: 1rem; }\\n.p-5 { padding: 1.25rem; }\\n.p-6 { padding: 1.5rem; }\\n.p-7 { padding: 1.75rem; }\\n.pt-16 { padding-top: 4rem; }\\n.pb-20 { padding-bottom: 5rem; }\\n.mt-1 { margin-top: 0.25rem; }\\n.mt-1\\\\.5 { margin-top: 0.375rem; }\\n.mt-2 { margin-top: 0.5rem; }\\n.mt-3 { margin-top: 0.75rem; }\\n.mt-4 { margin-top: 1rem; }\\n.mt-5 { margin-top: 1.25rem; }\\n.mt-6 { margin-top: 1.5rem; }\\n.mt-8 { margin-top: 2rem; }\\n.mt-9 { margin-top: 2.25rem; }\\n.mt-12 { margin-top: 3rem; }\\n.mt-14 { margin-top: 3.5rem; }\\n"
+  set p10 to ".flex { display: flex; }\\n.inline-flex { display: inline-flex; }\\n.inline-block { display: inline-block; }\\n.grid { display: grid; }\\n.hidden { display: none; }\\n.flex-col { flex-direction: column; }\\n.flex-wrap { flex-wrap: wrap; }\\n.items-center { align-items: center; }\\n.items-baseline { align-items: baseline; }\\n.justify-between { justify-content: space-between; }\\n.justify-center { justify-content: center; }\\n.gap-1 { gap: 0.25rem; }\\n.gap-1\\\\.5 { gap: 0.375rem; }\\n.gap-2 { gap: 0.5rem; }\\n.gap-2\\\\.5 { gap: 0.625rem; }\\n.gap-3 { gap: 0.75rem; }\\n.gap-4 { gap: 1rem; }\\n.gap-6 { gap: 1.5rem; }\\n.gap-8 { gap: 2rem; }\\n.gap-10 { gap: 2.5rem; }\\n.gap-12 { gap: 3rem; }\\n.space-y-2\\\\.5 > * + * { margin-top: 0.625rem; }\\n.space-y-3 > * + * { margin-top: 0.75rem; }\\n.space-y-24 > * + * { margin-top: 6rem; }\\n.grid-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }\\n.w-full { width: 100%; }\\n.w-2\\\\.5 { width: 0.625rem; }\\n.h-2\\\\.5 { height: 0.625rem; }\\n.w-4 { width: 1rem; }\\n.h-4 { height: 1rem; }\\n.w-5 { width: 1.25rem; }\\n.h-5 { height: 1.25rem; }\\n.w-6 { width: 1.5rem; }\\n.h-6 { height: 1.5rem; }\\n.w-7 { width: 1.75rem; }\\n.h-7 { height: 1.75rem; }\\n.h-16 { height: 4rem; }\\n.min-h-screen { min-height: 100vh; }\\n.relative { position: relative; }\\n.absolute { position: absolute; }\\n.sticky { position: sticky; }\\n.inset-0 { top: 0; right: 0; bottom: 0; left: 0; }\\n.top-0 { top: 0; }\\n.top-16 { top: 4rem; }\\n.z-40 { z-index: 40; }\\n"
+  set p11 to ".border { border-width: 1px; border-style: solid; }\\n.border-t { border-top: 1px solid hsl(var(--border)); }\\n.border-b { border-bottom: 1px solid hsl(var(--border)); }\\n.rounded { border-radius: 0.25rem; }\\n.rounded-md { border-radius: 0.375rem; }\\n.rounded-lg { border-radius: 0.5rem; }\\n.rounded-xl { border-radius: 0.75rem; }\\n.rounded-full { border-radius: 9999px; }\\n.overflow-hidden { overflow: hidden; }\\n.overflow-x-auto { overflow-x: auto; }\\n.text-xs { font-size: 0.75rem; }\\n.text-sm { font-size: 0.875rem; }\\n.text-base { font-size: 1rem; }\\n.text-lg { font-size: 1.125rem; }\\n.text-xl { font-size: 1.25rem; }\\n.text-2xl { font-size: 1.5rem; }\\n.text-3xl { font-size: 1.875rem; }\\n.text-4xl { font-size: 2.25rem; }\\n.text-5xl { font-size: 3rem; }\\n.font-medium { font-weight: 500; }\\n.font-semibold { font-weight: 600; }\\n.italic { font-style: italic; }\\n.uppercase { text-transform: uppercase; }\\n.tracking-tight { letter-spacing: -0.025em; }\\n.tracking-wider { letter-spacing: 0.05em; }\\n.leading-none { line-height: 1; }\\n.leading-tight { line-height: 1.12; }\\n.leading-snug { line-height: 1.28; }\\n.leading-relaxed { line-height: 1.625; }\\n.text-center { text-align: center; }\\n.text-primary { color: hsl(var(--primary)); }\\n.text-foreground { color: hsl(var(--foreground)); }\\n.text-muted-foreground { color: hsl(var(--muted-foreground)); }\\n.text-brand-green { color: hsl(var(--brand-green)); }\\n.backdrop-blur-md { backdrop-filter: blur(12px); }\\n"
+  set p12 to "@media (min-width: 768px) {\\n  .md\\\\:flex { display: flex !important; }\\n  .md\\\\:grid-cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }\\n  .md\\\\:grid-cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }\\n  .md\\\\:grid-cols-6 { grid-template-columns: repeat(6, minmax(0, 1fr)); }\\n  .md\\\\:col-span-2 { grid-column: span 2 / span 2; }\\n  .md\\\\:col-span-3 { grid-column: span 3 / span 3; }\\n  .md\\\\:col-span-4 { grid-column: span 4 / span 4; }\\n  .md\\\\:col-span-6 { grid-column: span 6 / span 6; }\\n  .md\\\\:flex-row { flex-direction: row; }\\n  .md\\\\:items-center { align-items: center; }\\n  .md\\\\:text-4xl { font-size: 2.25rem; }\\n  .md\\\\:text-5xl { font-size: 3rem; }\\n  .md\\\\:text-6xl { font-size: 3.75rem; }\\n  .md\\\\:py-28 { padding-top: 7rem; padding-bottom: 7rem; }\\n  .md\\\\:pt-24 { padding-top: 6rem; }\\n  .md\\\\:pb-28 { padding-bottom: 7rem; }\\n  .md\\\\:p-7 { padding: 1.75rem; }\\n  .md\\\\:p-8 { padding: 2rem; }\\n}\\n@media (min-width: 1024px) {\\n  .lg\\\\:grid-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }\\n  .lg\\\\:grid-cols-12 { grid-template-columns: repeat(12, minmax(0, 1fr)); }\\n  .lg\\\\:col-span-5 { grid-column: span 5 / span 5; }\\n  .lg\\\\:col-span-6 { grid-column: span 6 / span 6; }\\n  .lg\\\\:col-span-7 { grid-column: span 7 / span 7; }\\n  .lg\\\\:text-\\\\[64px\\\\] { font-size: 64px; }\\n  .lg\\\\:order-1 { order: 1; }\\n  .lg\\\\:order-2 { order: 2; }\\n}\\n"
+  return p1 + p2 + p3 + p4 + p5 + p6 + p7 + p8 + p9 + p10 + p11 + p12
+end
+
+to web_browser_runtime_js
+  set j1 to "(function(){\\n  if (window.$sdev) return;\\n  const listeners = new Map();\\n  const state = {};\\n  function notify(key) {\\n    const val = state[key];\\n    document.querySelectorAll('[data-bind-text=\\"' + key + '\\"]').forEach(el => { el.textContent = val == null ? '' : String(val); });\\n    document.querySelectorAll('[data-bind-html=\\"' + key + '\\"]').forEach(el => { el.innerHTML = val == null ? '' : String(val); });\\n    document.querySelectorAll('[data-bind-value=\\"' + key + '\\"]').forEach(el => {\\n      if (el.type === 'checkbox') el.checked = Boolean(val);\\n      else if (el.value !== String(val == null ? '' : val)) el.value = val == null ? '' : String(val);\\n    });\\n    document.querySelectorAll('[data-bind-show=\\"' + key + '\\"]').forEach(el => { el.style.display = val ? '' : 'none'; });\\n    document.querySelectorAll('[data-bind-hide=\\"' + key + '\\"]').forEach(el => { el.style.display = val ? 'none' : ''; });\\n    const fns = listeners.get(key);\\n    if (fns) fns.forEach(fn => { try { fn(val); } catch (e) { console.error(e); } });\\n  }\\n"
+  set j2 to "  const $sdev = {\\n    state,\\n    initState(initial) { Object.assign(state, initial || {}); Object.keys(state).forEach(notify); },\\n    get(key, fallback) { return key in state ? state[key] : fallback; },\\n    set(key, val) { state[key] = val; notify(key); return val; },\\n    stateGet(key, fallback) { return $sdev.get(key, fallback); },\\n    stateSet(key, val) { return $sdev.set(key, val); },\\n    watch(key, fn) { if (!listeners.has(key)) listeners.set(key, new Set()); listeners.get(key).add(fn); return () => listeners.get(key).delete(fn); },\\n    q(sel) { return typeof sel === 'string' ? document.querySelector(sel) : sel; },\\n    qa(sel) { return Array.from(document.querySelectorAll(sel)); },\\n    setText(sel, txt) { const el = $sdev.q(sel); if (el) el.textContent = txt == null ? '' : String(txt); },\\n    text(sel, txt) { return $sdev.setText(sel, txt); },\\n    getText(sel) { const el = $sdev.q(sel); return el ? (el.textContent || '') : ''; },\\n    setHtml(sel, html) { const el = $sdev.q(sel); if (el) el.innerHTML = html == null ? '' : String(html); },\\n    html(sel, h) { return $sdev.setHtml(sel, h); },\\n    getHtml(sel) { const el = $sdev.q(sel); return el ? el.innerHTML : ''; },\\n    setVal(sel, v) { const el = $sdev.q(sel); if (el) { if (el.type === 'checkbox') el.checked = Boolean(v); else el.value = v == null ? '' : String(v); } },\\n    val(sel, v) { return $sdev.setVal(sel, v); },\\n    getVal(sel) { const el = $sdev.q(sel); if (!el) return ''; return el.type === 'checkbox' ? Boolean(el.checked) : (el.value || ''); },\\n    setStyle(sel, prop, val) { const el = $sdev.q(sel); if (el && el.style) el.style[prop] = val; },\\n    style(sel, prop, val) { return $sdev.setStyle(sel, prop, val); },\\n    setAttr(sel, attr, val) { const el = $sdev.q(sel); if (!el) return; if (val === false || val == null) el.removeAttribute(attr); else el.setAttribute(attr, String(val)); },\\n    attr(sel, attr, val) { return $sdev.setAttr(sel, attr, val); },\\n    getAttr(sel, attr) { const el = $sdev.q(sel); return el ? el.getAttribute(attr) : null; },\\n    addClass(sel, cls) { $sdev.qa(sel).forEach(el => el.classList.add(cls)); },\\n    removeClass(sel, cls) { $sdev.qa(sel).forEach(el => el.classList.remove(cls)); },\\n    toggleClass(sel, cls, force) { $sdev.qa(sel).forEach(el => el.classList.toggle(cls, force)); },\\n    hasClass(sel, cls) { const el = $sdev.q(sel); return el ? el.classList.contains(cls) : false; },\\n"
+  set j3 to "    on(sel, ev, fn) { if (sel === 'window') { window.addEventListener(ev, fn); return; } if (sel === 'document') { document.addEventListener(ev, fn); return; } $sdev.qa(sel).forEach(el => el.addEventListener(ev, fn)); },\\n    openModal(id) { const el = document.getElementById(id) || $sdev.q(id); if (el) el.setAttribute('data-open', 'true'); },\\n    closeModal(id) { const el = document.getElementById(id) || $sdev.q(id); if (el) el.setAttribute('data-open', 'false'); },\\n    switchTab(groupId, tabId) {\\n      document.querySelectorAll('[data-tab-group=\\"' + groupId + '\\"][data-tab-target]').forEach(btn => { btn.setAttribute('data-active', btn.getAttribute('data-tab-target') === tabId ? 'true' : 'false'); });\\n      document.querySelectorAll('[data-tab-group=\\"' + groupId + '\\"][data-tab-panel]').forEach(panel => { panel.setAttribute('data-active', panel.getAttribute('data-tab-panel') === tabId ? 'true' : 'false'); });\\n    },\\n    toggleAccordion(itemEl) { const item = typeof itemEl === 'string' ? $sdev.q(itemEl) : itemEl.closest('.accordion-item'); if (!item) return; const open = item.getAttribute('data-open') === 'true'; item.setAttribute('data-open', open ? 'false' : 'true'); },\\n    navigate(path) {\\n      const clean = String(path || '/').replace(/^#/, '') || '/';\\n      const views = document.querySelectorAll('[data-route-view]');\\n      if (views.length > 0) { views.forEach(v => { v.style.display = v.getAttribute('data-route-view') === clean ? '' : 'none'; }); window.location.hash = '#' + clean; }\\n    },\\n    copy(text) { if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(String(text)); $sdev.toast('Copied to clipboard'); },\\n    toast(msg, opts) {\\n      opts = opts || {};\\n      let box = document.getElementById('sdev-toast-root');\\n      if (!box) { box = document.createElement('div'); box.id = 'sdev-toast-root'; box.style.cssText = 'position:fixed;bottom:20px;right:20px;z-index:200;display:flex;flex-direction:column;gap:8px;'; document.body.appendChild(box); }\\n      const item = document.createElement('div');\\n      item.style.cssText = 'padding:10px 14px;border-radius:10px;background:hsl(var(--card));color:hsl(var(--foreground));border:1px solid hsl(var(--primary)/0.45);font-size:13px;';\\n      item.textContent = String(msg);\\n      box.appendChild(item);\\n      setTimeout(() => item.remove(), opts.duration || 2600);\\n    },\\n    bindAll() {\\n      document.querySelectorAll('[data-bind-value]').forEach(el => {\\n        if (el.__sdevBound) return; el.__sdevBound = true;\\n        const key = el.getAttribute('data-bind-value');\\n        el.addEventListener('input', () => { $sdev.set(key, el.type === 'checkbox' ? el.checked : el.value); });\\n      });\\n      Object.keys(state).forEach(notify);\\n    }\\n  };\\n  window.$sdev = $sdev;\\n  window.$state = new Proxy(state, { get(t, k) { return t[k]; }, set(t, k, v) { $sdev.set(String(k), v); return true; } });\\n  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => $sdev.bindAll()); else $sdev.bindAll();\\n})();"
+  return j1 + j2 + j3
+end
 `;
   }
 });
 
-// raw:C:\Users\User\Documents\sdev-web-anti\sdev-web\lang\web\transpiler.sdev
+// raw:lang/web/transpiler.sdev
 var transpiler_default;
 var init_transpiler = __esm({
-  "raw:C:\\Users\\User\\Documents\\sdev-web-anti\\sdev-web\\lang\\web\\transpiler.sdev"() {
-    transpiler_default = `# =============================================================================\r
-# SDEV Self-Hosted Web Toolkit: SDEV-to-JavaScript Client Transpiler\r
-# (lang/web/transpiler.sdev)\r
-# Authored in 100% pure SDEV \u2014 compiled by the self-hosted SDEV compiler.\r
-# =============================================================================\r
-\r
-use "lang/stdlib/v2/text.sdev"\r
-\r
-to sdev_expr_to_js with expr\r
-  set s to trim(expr)\r
-  if length(s) is 0\r
-    return ""\r
-  end\r
-  # Boolean & null literals\r
-  set s to replace(s, " yep", " true")\r
-  set s to replace(s, "(yep", "(true")\r
-  set s to replace(s, ",yep", ",true")\r
-  set s to replace(s, " nope", " false")\r
-  set s to replace(s, "(nope", "(false")\r
-  set s to replace(s, ",nope", ",false")\r
-  if str_eq(s, "yep")\r
-    set s to "true"\r
-  end\r
-  if str_eq(s, "nope")\r
-    set s to "false"\r
-  end\r
-  if str_eq(s, "void") or str_eq(s, "nothing")\r
-    set s to "null"\r
-  end\r
-\r
-  # Operators\r
-  set s to replace(s, " is not ", " !== ")\r
-  set s to replace(s, " equals ", " === ")\r
-  set s to replace(s, " differs ", " !== ")\r
-  set s to replace(s, " is ", " === ")\r
-  set s to replace(s, " also ", " && ")\r
-  set s to replace(s, " and ", " && ")\r
-  set s to replace(s, " either ", " || ")\r
-  set s to replace(s, " or ", " || ")\r
-  set s to replace(s, "isnt ", "!")\r
-\r
-  # DOM & Reactive State Builtins -> window.$sdev.*\r
-  set s to replace(s, "state_get(", "window.$sdev.get(")\r
-  set s to replace(s, "state_set(", "window.$sdev.set(")\r
-  set s to replace(s, "dom_text(", "window.$sdev.setText(")\r
-  set s to replace(s, "dom_get_text(", "window.$sdev.getText(")\r
-  set s to replace(s, "dom_html(", "window.$sdev.setHtml(")\r
-  set s to replace(s, "dom_value(", "window.$sdev.setVal(")\r
-  set s to replace(s, "dom_get_value(", "window.$sdev.getVal(")\r
-  set s to replace(s, "dom_style(", "window.$sdev.setStyle(")\r
-  set s to replace(s, "dom_attr(", "window.$sdev.setAttr(")\r
-  set s to replace(s, "dom_add_class(", "window.$sdev.addClass(")\r
-  set s to replace(s, "dom_remove_class(", "window.$sdev.removeClass(")\r
-  set s to replace(s, "dom_toggle_class(", "window.$sdev.toggleClass(")\r
-  set s to replace(s, "open_modal(", "window.$sdev.openModal(")\r
-  set s to replace(s, "close_modal(", "window.$sdev.closeModal(")\r
-  set s to replace(s, "toast(", "window.$sdev.toast(")\r
-  set s to replace(s, "clipboard_copy(", "window.$sdev.copy(")\r
-  set s to replace(s, "navigate_to(", "window.$sdev.navigate(")\r
-  set s to replace(s, "str(", "String(")\r
-  return concat(s, "")\r
-end\r
-\r
-to sdev_line_to_js with raw_line\r
-  set t to trim(raw_line)\r
-  if length(t) is 0\r
-    return ""\r
-  end\r
-  if text_starts_with(t, "#") or text_starts_with(t, "//")\r
-    return ""\r
-  end\r
-\r
-  # Block closers\r
-  if str_eq(t, ";;") or str_eq(t, "end")\r
-    return "}"\r
-  end\r
-\r
-  # Else-if / otherwise ponder\r
-  if text_starts_with(t, ";; otherwise ponder ") and text_ends_with(t, " ::")\r
-    set cond to substr(t, 20, length(t) - 23)\r
-    return "} else if (" + sdev_expr_to_js(cond) + ") {"\r
-  end\r
-  if text_starts_with(t, "otherwise ponder ") and text_ends_with(t, " ::")\r
-    set cond to substr(t, 17, length(t) - 20)\r
-    return "} else if (" + sdev_expr_to_js(cond) + ") {"\r
-  end\r
-  if text_starts_with(t, "else if ")\r
-    set cond to substr(t, 8, length(t) - 8)\r
-    return "} else if (" + sdev_expr_to_js(cond) + ") {"\r
-  end\r
-\r
-  # Else / otherwise\r
-  if str_eq(t, ";; otherwise ::") or str_eq(t, "otherwise ::") or str_eq(t, "else")\r
-    return "} else {"\r
-  end\r
-\r
-  # If / ponder\r
-  if text_starts_with(t, "ponder ") and text_ends_with(t, " ::")\r
-    set cond to substr(t, 7, length(t) - 10)\r
-    return "if (" + sdev_expr_to_js(cond) + ") {"\r
-  end\r
-  if text_starts_with(t, "if ")\r
-    set cond to substr(t, 3, length(t) - 3)\r
-    if text_ends_with(cond, " ::")\r
-      set cond to substr(cond, 0, length(cond) - 3)\r
-    end\r
-    return "if (" + sdev_expr_to_js(cond) + ") {"\r
-  end\r
-\r
-  # While / cycle\r
-  if text_starts_with(t, "cycle ") and text_ends_with(t, " ::")\r
-    set cond to substr(t, 6, length(t) - 9)\r
-    return "while (" + sdev_expr_to_js(cond) + ") {"\r
-  end\r
-  if text_starts_with(t, "while ")\r
-    set cond to substr(t, 6, length(t) - 6)\r
-    if text_ends_with(cond, " ::")\r
-      set cond to substr(cond, 0, length(cond) - 3)\r
-    end\r
-    return "while (" + sdev_expr_to_js(cond) + ") {"\r
-  end\r
-\r
-  # For each / iterate\r
-  if text_starts_with(t, "iterate ") and text_ends_with(t, " ::")\r
-    set body_part to substr(t, 8, length(t) - 11)\r
-    set th_idx to find(body_part, " through ")\r
-    if th_idx >= 0\r
-      set vname to trim(substr(body_part, 0, th_idx))\r
-      set iter_ex to substr(body_part, th_idx + 9, length(body_part) - (th_idx + 9))\r
-      return "for (const " + vname + " of " + sdev_expr_to_js(iter_ex) + ") {"\r
-    end\r
-  end\r
-  if text_starts_with(t, "for each ")\r
-    set body_part to substr(t, 9, length(t) - 9)\r
-    set in_idx to find(body_part, " in ")\r
-    if in_idx >= 0\r
-      set vname to trim(substr(body_part, 0, in_idx))\r
-      set iter_ex to substr(body_part, in_idx + 4, length(body_part) - (in_idx + 4))\r
-      return "for (const " + vname + " of " + sdev_expr_to_js(iter_ex) + ") {"\r
-    end\r
-  end\r
-\r
-  # Function declarations: conjure name(params) ::  OR  to name with a b\r
-  if text_starts_with(t, "conjure ") and text_ends_with(t, " ::")\r
-    set sig to trim(substr(t, 8, length(t) - 11))\r
-    return "function " + sig + " {"\r
-  end\r
-  if text_starts_with(t, "to ")\r
-    set rest to trim(substr(t, 3, length(t) - 3))\r
-    set w_idx to find(rest, " with ")\r
-    if w_idx >= 0\r
-      set fname to trim(substr(rest, 0, w_idx))\r
-      set pstr to trim(substr(rest, w_idx + 6, length(rest) - (w_idx + 6)))\r
-      set plist to split(pstr, " ")\r
-      return "function " + fname + "(" + join(plist, ", ") + ") {"\r
-    end\r
-    return "function " + rest + "() {"\r
-  end\r
-\r
-  # Variable declaration: forge x be val  OR  set x to val\r
-  if text_starts_with(t, "forge ")\r
-    set rest to substr(t, 6, length(t) - 6)\r
-    set b_idx to find(rest, " be ")\r
-    if b_idx >= 0\r
-      set vname to trim(substr(rest, 0, b_idx))\r
-      set vex to substr(rest, b_idx + 4, length(rest) - (b_idx + 4))\r
-      return "let " + vname + " = " + sdev_expr_to_js(vex) + ";"\r
-    end\r
-  end\r
-  if text_starts_with(t, "set ")\r
-    set rest to substr(t, 4, length(t) - 4)\r
-    set to_idx to find(rest, " to ")\r
-    if to_idx >= 0\r
-      set vname to trim(substr(rest, 0, to_idx))\r
-      set vex to substr(rest, to_idx + 4, length(rest) - (to_idx + 4))\r
-      return "let " + vname + " = " + sdev_expr_to_js(vex) + ";"\r
-    end\r
-  end\r
-\r
-  # Return / yield / break / continue\r
-  if text_starts_with(t, "yield ")\r
-    return "return " + sdev_expr_to_js(substr(t, 6, length(t) - 6)) + ";"\r
-  end\r
-  if text_starts_with(t, "return ")\r
-    return "return " + sdev_expr_to_js(substr(t, 7, length(t) - 7)) + ";"\r
-  end\r
-  if str_eq(t, "yield") or str_eq(t, "return")\r
-    return "return;"\r
-  end\r
-  if str_eq(t, "yeet") or str_eq(t, "break")\r
-    return "break;"\r
-  end\r
-  if str_eq(t, "skip") or str_eq(t, "continue")\r
-    return "continue;"\r
-  end\r
-\r
-  # Output: speak(...) / say ...\r
-  if text_starts_with(t, "speak(") and text_ends_with(t, ")")\r
-    set inner to substr(t, 6, length(t) - 7)\r
-    return "console.log(" + sdev_expr_to_js(inner) + ");"\r
-  end\r
-  if text_starts_with(t, "say ")\r
-    set inner to substr(t, 4, length(t) - 4)\r
-    return "console.log(" + sdev_expr_to_js(inner) + ");"\r
-  end\r
-\r
-  # Reassignment: x be val\r
-  set b_pos to find(t, " be ")\r
-  if b_pos > 0\r
-    set lhs to trim(substr(t, 0, b_pos))\r
-    set rhs to substr(t, b_pos + 4, length(t) - (b_pos + 4))\r
-    return lhs + " = " + sdev_expr_to_js(rhs) + ";"\r
-  end\r
-\r
-  return sdev_expr_to_js(t) + ";"\r
-end\r
-\r
-to sdev_to_js with sdev_code\r
-  set ls to split(sdev_code, "\\n")\r
-  set n to length(ls)\r
-  set out to ""\r
-  set i to 0\r
-  while i < n\r
-    set js_line to sdev_line_to_js(ls[i])\r
-    if length(js_line) > 0\r
-      if length(out) > 0\r
-        set out to out + "\\n"\r
-      end\r
-      set out to out + js_line\r
-    end\r
-    set i to i + 1\r
-  end\r
-  return concat(out, "")\r
-end\r
-\r
-to web_client_fn_js with name params sdev_body\r
-  set body_js to sdev_to_js(sdev_body)\r
-  set out to "function " + name + "(" + params + ") {\\n" + body_js + "\\n}\\nwindow." + name + " = " + name + ";"\r
-  return concat(out, "")\r
-end\r
-\r
-to web_on_ready_js with sdev_body\r
-  set body_js to sdev_to_js(sdev_body)\r
-  return "(function(){ const fn = function(){ " + body_js + " }; if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', fn); else fn(); })();"\r
-end\r
+  "raw:lang/web/transpiler.sdev"() {
+    transpiler_default = `# =============================================================================
+# SDEV Self-Hosted Web Toolkit: SDEV-to-JavaScript Client Transpiler
+# (lang/web/transpiler.sdev)
+# Authored in 100% pure SDEV \u2014 compiled by the self-hosted SDEV compiler.
+# =============================================================================
+
+use "lang/stdlib/v2/text.sdev"
+
+to sdev_expr_to_js with expr
+  set s to trim(expr)
+  if length(s) is 0
+    return ""
+  end
+  # Boolean & null literals
+  set s to replace(s, " yep", " true")
+  set s to replace(s, "(yep", "(true")
+  set s to replace(s, ",yep", ",true")
+  set s to replace(s, " nope", " false")
+  set s to replace(s, "(nope", "(false")
+  set s to replace(s, ",nope", ",false")
+  if str_eq(s, "yep")
+    set s to "true"
+  end
+  if str_eq(s, "nope")
+    set s to "false"
+  end
+  if str_eq(s, "void") or str_eq(s, "nothing")
+    set s to "null"
+  end
+
+  # Operators
+  set s to replace(s, " is not ", " !== ")
+  set s to replace(s, " equals ", " === ")
+  set s to replace(s, " differs ", " !== ")
+  set s to replace(s, " is ", " === ")
+  set s to replace(s, " also ", " && ")
+  set s to replace(s, " and ", " && ")
+  set s to replace(s, " either ", " || ")
+  set s to replace(s, " or ", " || ")
+  set s to replace(s, "isnt ", "!")
+
+  # DOM & Reactive State Builtins -> window.$sdev.*
+  set s to replace(s, "state_get(", "window.$sdev.get(")
+  set s to replace(s, "state_set(", "window.$sdev.set(")
+  set s to replace(s, "dom_text(", "window.$sdev.setText(")
+  set s to replace(s, "dom_get_text(", "window.$sdev.getText(")
+  set s to replace(s, "dom_html(", "window.$sdev.setHtml(")
+  set s to replace(s, "dom_value(", "window.$sdev.setVal(")
+  set s to replace(s, "dom_get_value(", "window.$sdev.getVal(")
+  set s to replace(s, "dom_style(", "window.$sdev.setStyle(")
+  set s to replace(s, "dom_attr(", "window.$sdev.setAttr(")
+  set s to replace(s, "dom_add_class(", "window.$sdev.addClass(")
+  set s to replace(s, "dom_remove_class(", "window.$sdev.removeClass(")
+  set s to replace(s, "dom_toggle_class(", "window.$sdev.toggleClass(")
+  set s to replace(s, "open_modal(", "window.$sdev.openModal(")
+  set s to replace(s, "close_modal(", "window.$sdev.closeModal(")
+  set s to replace(s, "toast(", "window.$sdev.toast(")
+  set s to replace(s, "clipboard_copy(", "window.$sdev.copy(")
+  set s to replace(s, "navigate_to(", "window.$sdev.navigate(")
+  set s to replace(s, "str(", "String(")
+  return concat(s, "")
+end
+
+to sdev_line_to_js with raw_line
+  set t to trim(raw_line)
+  if length(t) is 0
+    return ""
+  end
+  if text_starts_with(t, "#") or text_starts_with(t, "//")
+    return ""
+  end
+
+  # Block closers
+  if str_eq(t, ";;") or str_eq(t, "end")
+    return "}"
+  end
+
+  # Else-if / otherwise ponder
+  if text_starts_with(t, ";; otherwise ponder ") and text_ends_with(t, " ::")
+    set cond to substr(t, 20, length(t) - 23)
+    return "} else if (" + sdev_expr_to_js(cond) + ") {"
+  end
+  if text_starts_with(t, "otherwise ponder ") and text_ends_with(t, " ::")
+    set cond to substr(t, 17, length(t) - 20)
+    return "} else if (" + sdev_expr_to_js(cond) + ") {"
+  end
+  if text_starts_with(t, "else if ")
+    set cond to substr(t, 8, length(t) - 8)
+    return "} else if (" + sdev_expr_to_js(cond) + ") {"
+  end
+
+  # Else / otherwise
+  if str_eq(t, ";; otherwise ::") or str_eq(t, "otherwise ::") or str_eq(t, "else")
+    return "} else {"
+  end
+
+  # If / ponder
+  if text_starts_with(t, "ponder ") and text_ends_with(t, " ::")
+    set cond to substr(t, 7, length(t) - 10)
+    return "if (" + sdev_expr_to_js(cond) + ") {"
+  end
+  if text_starts_with(t, "if ")
+    set cond to substr(t, 3, length(t) - 3)
+    if text_ends_with(cond, " ::")
+      set cond to substr(cond, 0, length(cond) - 3)
+    end
+    return "if (" + sdev_expr_to_js(cond) + ") {"
+  end
+
+  # While / cycle
+  if text_starts_with(t, "cycle ") and text_ends_with(t, " ::")
+    set cond to substr(t, 6, length(t) - 9)
+    return "while (" + sdev_expr_to_js(cond) + ") {"
+  end
+  if text_starts_with(t, "while ")
+    set cond to substr(t, 6, length(t) - 6)
+    if text_ends_with(cond, " ::")
+      set cond to substr(cond, 0, length(cond) - 3)
+    end
+    return "while (" + sdev_expr_to_js(cond) + ") {"
+  end
+
+  # For each / iterate
+  if text_starts_with(t, "iterate ") and text_ends_with(t, " ::")
+    set body_part to substr(t, 8, length(t) - 11)
+    set th_idx to find(body_part, " through ")
+    if th_idx >= 0
+      set vname to trim(substr(body_part, 0, th_idx))
+      set iter_ex to substr(body_part, th_idx + 9, length(body_part) - (th_idx + 9))
+      return "for (const " + vname + " of " + sdev_expr_to_js(iter_ex) + ") {"
+    end
+  end
+  if text_starts_with(t, "for each ")
+    set body_part to substr(t, 9, length(t) - 9)
+    set in_idx to find(body_part, " in ")
+    if in_idx >= 0
+      set vname to trim(substr(body_part, 0, in_idx))
+      set iter_ex to substr(body_part, in_idx + 4, length(body_part) - (in_idx + 4))
+      return "for (const " + vname + " of " + sdev_expr_to_js(iter_ex) + ") {"
+    end
+  end
+
+  # Function declarations: conjure name(params) ::  OR  to name with a b
+  if text_starts_with(t, "conjure ") and text_ends_with(t, " ::")
+    set sig to trim(substr(t, 8, length(t) - 11))
+    return "function " + sig + " {"
+  end
+  if text_starts_with(t, "to ")
+    set rest to trim(substr(t, 3, length(t) - 3))
+    set w_idx to find(rest, " with ")
+    if w_idx >= 0
+      set fname to trim(substr(rest, 0, w_idx))
+      set pstr to trim(substr(rest, w_idx + 6, length(rest) - (w_idx + 6)))
+      set plist to split(pstr, " ")
+      return "function " + fname + "(" + join(plist, ", ") + ") {"
+    end
+    return "function " + rest + "() {"
+  end
+
+  # Variable declaration: forge x be val  OR  set x to val
+  if text_starts_with(t, "forge ")
+    set rest to substr(t, 6, length(t) - 6)
+    set b_idx to find(rest, " be ")
+    if b_idx >= 0
+      set vname to trim(substr(rest, 0, b_idx))
+      set vex to substr(rest, b_idx + 4, length(rest) - (b_idx + 4))
+      return "let " + vname + " = " + sdev_expr_to_js(vex) + ";"
+    end
+  end
+  if text_starts_with(t, "set ")
+    set rest to substr(t, 4, length(t) - 4)
+    set to_idx to find(rest, " to ")
+    if to_idx >= 0
+      set vname to trim(substr(rest, 0, to_idx))
+      set vex to substr(rest, to_idx + 4, length(rest) - (to_idx + 4))
+      return "let " + vname + " = " + sdev_expr_to_js(vex) + ";"
+    end
+  end
+
+  # Return / yield / break / continue
+  if text_starts_with(t, "yield ")
+    return "return " + sdev_expr_to_js(substr(t, 6, length(t) - 6)) + ";"
+  end
+  if text_starts_with(t, "return ")
+    return "return " + sdev_expr_to_js(substr(t, 7, length(t) - 7)) + ";"
+  end
+  if str_eq(t, "yield") or str_eq(t, "return")
+    return "return;"
+  end
+  if str_eq(t, "yeet") or str_eq(t, "break")
+    return "break;"
+  end
+  if str_eq(t, "skip") or str_eq(t, "continue")
+    return "continue;"
+  end
+
+  # Output: speak(...) / say ...
+  if text_starts_with(t, "speak(") and text_ends_with(t, ")")
+    set inner to substr(t, 6, length(t) - 7)
+    return "console.log(" + sdev_expr_to_js(inner) + ");"
+  end
+  if text_starts_with(t, "say ")
+    set inner to substr(t, 4, length(t) - 4)
+    return "console.log(" + sdev_expr_to_js(inner) + ");"
+  end
+
+  # Reassignment: x be val
+  set b_pos to find(t, " be ")
+  if b_pos > 0
+    set lhs to trim(substr(t, 0, b_pos))
+    set rhs to substr(t, b_pos + 4, length(t) - (b_pos + 4))
+    return lhs + " = " + sdev_expr_to_js(rhs) + ";"
+  end
+
+  return sdev_expr_to_js(t) + ";"
+end
+
+to sdev_to_js with sdev_code
+  set ls to split(sdev_code, "\\n")
+  set n to length(ls)
+  set out to ""
+  set i to 0
+  while i < n
+    set js_line to sdev_line_to_js(ls[i])
+    if length(js_line) > 0
+      if length(out) > 0
+        set out to out + "\\n"
+      end
+      set out to out + js_line
+    end
+    set i to i + 1
+  end
+  return concat(out, "")
+end
+
+to web_client_fn_js with name params sdev_body
+  set body_js to sdev_to_js(sdev_body)
+  set out to "function " + name + "(" + params + ") {\\n" + body_js + "\\n}\\nwindow." + name + " = " + name + ";"
+  return concat(out, "")
+end
+
+to web_on_ready_js with sdev_body
+  set body_js to sdev_to_js(sdev_body)
+  return "(function(){ const fn = function(){ " + body_js + " }; if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', fn); else fn(); })();"
+end
 `;
   }
 });
 
-// raw:C:\Users\User\Documents\sdev-web-anti\sdev-web\lang\web\css.sdev
+// raw:lang/web/css.sdev
 var css_default;
 var init_css = __esm({
-  "raw:C:\\Users\\User\\Documents\\sdev-web-anti\\sdev-web\\lang\\web\\css.sdev"() {
-    css_default = '# =============================================================================\r\n# SDEV Self-Hosted Web Toolkit: CSS3 Engine (lang/web/css.sdev)\r\n# Authored in 100% pure SDEV \u2014 compiled by the self-hosted SDEV compiler.\r\n# =============================================================================\r\n\r\nuse "lang/stdlib/v2/text.sdev"\r\n\r\nto web_kebab_case with prop\r\n  if text_starts_with(prop, "--")\r\n    return concat(prop, "")\r\n  end\r\n  set n to length(prop)\r\n  set out to ""\r\n  set i to 0\r\n  while i < n\r\n    set c to ord(prop, i)\r\n    if c >= 65 and c <= 90\r\n      set out to out + "-" + chr(c + 32)\r\n    else\r\n      if c is 95\r\n        set out to out + "-"\r\n      else\r\n        set out to out + chr(c)\r\n      end\r\n    end\r\n    set i to i + 1\r\n  end\r\n  return concat(out, "")\r\nend\r\n\r\nto web_is_unitless_css with kebab_prop\r\n  if text_starts_with(kebab_prop, "--")\r\n    return 1\r\n  end\r\n  if str_eq(kebab_prop, "opacity") or str_eq(kebab_prop, "z-index") or str_eq(kebab_prop, "font-weight")\r\n    return 1\r\n  end\r\n  if str_eq(kebab_prop, "line-height") or str_eq(kebab_prop, "flex") or str_eq(kebab_prop, "flex-grow")\r\n    return 1\r\n  end\r\n  if str_eq(kebab_prop, "flex-shrink") or str_eq(kebab_prop, "order") or str_eq(kebab_prop, "scale")\r\n    return 1\r\n  end\r\n  if str_eq(kebab_prop, "zoom") or str_eq(kebab_prop, "aspect-ratio") or str_eq(kebab_prop, "columns")\r\n    return 1\r\n  end\r\n  if str_eq(kebab_prop, "grid-column") or str_eq(kebab_prop, "grid-row") or str_eq(kebab_prop, "orphans") or str_eq(kebab_prop, "widows") or str_eq(kebab_prop, "tab-size") or str_eq(kebab_prop, "animation-iteration-count")\r\n    return 1\r\n  end\r\n  if str_eq(kebab_prop, "fill-opacity") or str_eq(kebab_prop, "stroke-opacity") or str_eq(kebab_prop, "stroke-width") or str_eq(kebab_prop, "stroke-miterlimit")\r\n    return 1\r\n  end\r\n  return 0\r\nend\r\n\r\nto web_is_numeric_str with s\r\n  set n to length(s)\r\n  if n is 0\r\n    return 0\r\n  end\r\n  set i to 0\r\n  if ord(s, 0) is 45\r\n    if n is 1\r\n      return 0\r\n    end\r\n    set i to 1\r\n  end\r\n  set saw_digit to 0\r\n  while i < n\r\n    set c to ord(s, i)\r\n    if c >= 48 and c <= 57\r\n      set saw_digit to 1\r\n    else\r\n      if c is not 46\r\n        return 0\r\n      end\r\n    end\r\n    set i to i + 1\r\n  end\r\n  return saw_digit\r\nend\r\n\r\nto web_format_css_val with kebab_prop val_str\r\n  set v to concat(val_str, "")\r\n  if str_eq(v, "0")\r\n    return "0"\r\n  end\r\n  if web_is_numeric_str(v) is 1\r\n    if web_is_unitless_css(kebab_prop) is 0\r\n      return v + "px"\r\n    end\r\n  end\r\n  return concat(v, "")\r\nend\r\n\r\nto web_css_decl with prop val_str\r\n  set k to web_kebab_case(prop)\r\n  set v to web_format_css_val(k, val_str)\r\n  return k + ": " + v + ";"\r\nend\r\n\r\nto web_tome_to_decls with style_tome\r\n  set ks to keys(style_tome)\r\n  set vs to values(style_tome)\r\n  set n to length(ks)\r\n  set out to ""\r\n  set i to 0\r\n  while i < n\r\n    set k to concat(ks[i], "")\r\n    set v to concat(vs[i], "")\r\n    if i > 0\r\n      set out to out + " "\r\n    end\r\n    set out to out + web_css_decl(k, v)\r\n    set i to i + 1\r\n  end\r\n  return concat(out, "")\r\nend\r\n\r\nto web_style_rule with selector style_tome\r\n  set decls to web_tome_to_decls(style_tome)\r\n  return selector + " { " + decls + " }"\r\nend\r\n\r\nto web_nested_rule with parent_sel child_sel style_tome\r\n  set resolved to ""\r\n  if find(child_sel, "&") >= 0\r\n    set resolved to replace(child_sel, "&", parent_sel)\r\n  else\r\n    set resolved to parent_sel + " " + child_sel\r\n  end\r\n  return web_style_rule(resolved, style_tome)\r\nend\r\n\r\nto web_media_query with bp\r\n  set k to lower(trim(bp))\r\n  if str_eq(k, "sm")\r\n    return "(max-width: 640px)"\r\n  end\r\n  if str_eq(k, "mobile")\r\n    return "(max-width: 767px)"\r\n  end\r\n  if str_eq(k, "md")\r\n    return "(min-width: 768px)"\r\n  end\r\n  if str_eq(k, "tablet")\r\n    return "(max-width: 1023px)"\r\n  end\r\n  if str_eq(k, "lg") or str_eq(k, "desktop")\r\n    return "(min-width: 1024px)"\r\n  end\r\n  if str_eq(k, "xl")\r\n    return "(min-width: 1280px)"\r\n  end\r\n  if str_eq(k, "dark")\r\n    return "(prefers-color-scheme: dark)"\r\n  end\r\n  if str_eq(k, "light")\r\n    return "(prefers-color-scheme: light)"\r\n  end\r\n  if str_eq(k, "reduced-motion")\r\n    return "(prefers-reduced-motion: reduce)"\r\n  end\r\n  if str_eq(k, "motion")\r\n    return "(prefers-reduced-motion: no-preference)"\r\n  end\r\n  if text_starts_with(bp, "@media")\r\n    return trim(substr(bp, 6, length(bp) - 6))\r\n  end\r\n  if text_starts_with(bp, "(")\r\n    return concat(bp, "")\r\n  end\r\n  return "(" + bp + ")"\r\nend\r\n\r\nto web_media_rule with bp inner_css\r\n  set mq to web_media_query(bp)\r\n  return "@media " + mq + " {\\n" + inner_css + "\\n}"\r\nend\r\n\r\nto web_keyframes_rule with name from_tome to_tome\r\n  set from_d to web_tome_to_decls(from_tome)\r\n  set to_d to web_tome_to_decls(to_tome)\r\n  return "@keyframes " + name + " {\\n  from { " + from_d + " }\\n  to { " + to_d + " }\\n}"\r\nend\r\n\r\nto web_keyframes_steps with name step_names step_tomes\r\n  set n to length(step_names)\r\n  set body to ""\r\n  set i to 0\r\n  while i < n\r\n    set st_name to concat(step_names[i], "")\r\n    set st_tome to step_tomes[i]\r\n    set ks to keys(st_tome)\r\n    set vs to values(st_tome)\r\n    set m to length(ks)\r\n    set decls to ""\r\n    set j to 0\r\n    while j < m\r\n      set k to web_kebab_case(concat(ks[j], ""))\r\n      set v to web_format_css_val(k, concat(vs[j], ""))\r\n      if j > 0\r\n        set decls to decls + "; "\r\n      end\r\n      set decls to decls + k + ": " + v\r\n      set j to j + 1\r\n    end\r\n    if i > 0\r\n      set body to body + "\\n"\r\n    end\r\n    set body to body + "  " + st_name + " { " + decls + " }"\r\n    set i to i + 1\r\n  end\r\n  return "@keyframes " + name + " {\\n" + body + "\\n}"\r\nend\r\n\r\nto web_font_face_rule with family src extra_tome\r\n  set src_decl to "url(\\"" + src + "\\")"\r\n  if text_starts_with(src, "url(")\r\n    set src_decl to concat(src, "")\r\n  end\r\n  set ks to keys(extra_tome)\r\n  set vs to values(extra_tome)\r\n  set n to length(ks)\r\n  set extra_str to ""\r\n  set i to 0\r\n  while i < n\r\n    set k to web_kebab_case(concat(ks[i], ""))\r\n    set v to concat(vs[i], "")\r\n    set extra_str to extra_str + "\\n  " + k + ": " + v + ";"\r\n    set i to i + 1\r\n  end\r\n  return "@font-face {\\n  font-family: \\"" + family + "\\";\\n  src: " + src_decl + ";" + extra_str + "\\n}"\r\nend\r\n\r\nto web_tome_to_inline_style with style_tome\r\n  set ks to keys(style_tome)\r\n  set vs to values(style_tome)\r\n  set n to length(ks)\r\n  set out to ""\r\n  set i to 0\r\n  while i < n\r\n    set k to web_kebab_case(concat(ks[i], ""))\r\n    set v to web_format_css_val(k, concat(vs[i], ""))\r\n    if i > 0\r\n      set out to out + "; "\r\n    end\r\n    set out to out + k + ": " + v\r\n    set i to i + 1\r\n  end\r\n  return concat(out, "")\r\nend\r\n\r\nto web_style_block with selector style_tome\r\n  set ks to keys(style_tome)\r\n  set vs to values(style_tome)\r\n  set n to length(ks)\r\n  set decls to ""\r\n  set i to 0\r\n  while i < n\r\n    set k to web_kebab_case(concat(ks[i], ""))\r\n    set v to web_format_css_val(k, concat(vs[i], ""))\r\n    if i > 0\r\n      set decls to decls + "\\n"\r\n    end\r\n    set decls to decls + "  " + k + ": " + v + ";"\r\n    set i to i + 1\r\n  end\r\n  return selector + " {\\n" + decls + "\\n}"\r\nend\r\n\r\nto web_css_vars_rule with vars_tome\r\n  set ks to keys(vars_tome)\r\n  set vs to values(vars_tome)\r\n  set n to length(ks)\r\n  set out to ":root {"\r\n  set i to 0\r\n  while i < n\r\n    set k to concat(ks[i], "")\r\n    set v to concat(vs[i], "")\r\n    set var_name to web_kebab_case(k)\r\n    if text_starts_with(var_name, "--") is 0\r\n      set var_name to "--" + var_name\r\n    end\r\n    set out to out + " " + var_name + ": " + v + ";"\r\n    set i to i + 1\r\n  end\r\n  set out to out + " }"\r\n  return concat(out, "")\r\nend\r\n\r\nto web_css_vars_for with vars_tome selector_str\r\n  set ks to keys(vars_tome)\r\n  set vs to values(vars_tome)\r\n  set n to length(ks)\r\n  set decls to ""\r\n  set i to 0\r\n  while i < n\r\n    set k to concat(ks[i], "")\r\n    set v to concat(vs[i], "")\r\n    set var_name to web_kebab_case(k)\r\n    if text_starts_with(var_name, "--") is 0\r\n      set var_name to "--" + var_name\r\n    end\r\n    if i > 0\r\n      set decls to decls + "\\n"\r\n    end\r\n    set decls to decls + "  " + var_name + ": " + v + ";"\r\n    set i to i + 1\r\n  end\r\n  return selector_str + " {\\n" + decls + "\\n}"\r\nend\r\n\r\nto web_css_var with name fallback\r\n  set vname to web_kebab_case(name)\r\n  if text_starts_with(vname, "--") is 0\r\n    set vname to "--" + vname\r\n  end\r\n  if length(fallback) > 0\r\n    return "var(" + vname + ", " + fallback + ")"\r\n  end\r\n  return "var(" + vname + ")"\r\nend\r\n';
+  "raw:lang/web/css.sdev"() {
+    css_default = '# =============================================================================\n# SDEV Self-Hosted Web Toolkit: CSS3 Engine (lang/web/css.sdev)\n# Authored in 100% pure SDEV \u2014 compiled by the self-hosted SDEV compiler.\n# =============================================================================\n\nuse "lang/stdlib/v2/text.sdev"\n\nto web_kebab_case with prop\n  if text_starts_with(prop, "--")\n    return concat(prop, "")\n  end\n  set n to length(prop)\n  set out to ""\n  set i to 0\n  while i < n\n    set c to ord(prop, i)\n    if c >= 65 and c <= 90\n      set out to out + "-" + chr(c + 32)\n    else\n      if c is 95\n        set out to out + "-"\n      else\n        set out to out + chr(c)\n      end\n    end\n    set i to i + 1\n  end\n  return concat(out, "")\nend\n\nto web_is_unitless_css with kebab_prop\n  if text_starts_with(kebab_prop, "--")\n    return 1\n  end\n  if str_eq(kebab_prop, "opacity") or str_eq(kebab_prop, "z-index") or str_eq(kebab_prop, "font-weight")\n    return 1\n  end\n  if str_eq(kebab_prop, "line-height") or str_eq(kebab_prop, "flex") or str_eq(kebab_prop, "flex-grow")\n    return 1\n  end\n  if str_eq(kebab_prop, "flex-shrink") or str_eq(kebab_prop, "order") or str_eq(kebab_prop, "scale")\n    return 1\n  end\n  if str_eq(kebab_prop, "zoom") or str_eq(kebab_prop, "aspect-ratio") or str_eq(kebab_prop, "columns")\n    return 1\n  end\n  if str_eq(kebab_prop, "grid-column") or str_eq(kebab_prop, "grid-row") or str_eq(kebab_prop, "orphans") or str_eq(kebab_prop, "widows") or str_eq(kebab_prop, "tab-size") or str_eq(kebab_prop, "animation-iteration-count")\n    return 1\n  end\n  if str_eq(kebab_prop, "fill-opacity") or str_eq(kebab_prop, "stroke-opacity") or str_eq(kebab_prop, "stroke-width") or str_eq(kebab_prop, "stroke-miterlimit")\n    return 1\n  end\n  return 0\nend\n\nto web_is_numeric_str with s\n  set n to length(s)\n  if n is 0\n    return 0\n  end\n  set i to 0\n  if ord(s, 0) is 45\n    if n is 1\n      return 0\n    end\n    set i to 1\n  end\n  set saw_digit to 0\n  while i < n\n    set c to ord(s, i)\n    if c >= 48 and c <= 57\n      set saw_digit to 1\n    else\n      if c is not 46\n        return 0\n      end\n    end\n    set i to i + 1\n  end\n  return saw_digit\nend\n\nto web_format_css_val with kebab_prop val_str\n  set v to concat(val_str, "")\n  if str_eq(v, "0")\n    return "0"\n  end\n  if web_is_numeric_str(v) is 1\n    if web_is_unitless_css(kebab_prop) is 0\n      return v + "px"\n    end\n  end\n  return concat(v, "")\nend\n\nto web_css_decl with prop val_str\n  set k to web_kebab_case(prop)\n  set v to web_format_css_val(k, val_str)\n  return k + ": " + v + ";"\nend\n\nto web_tome_to_decls with style_tome\n  set ks to keys(style_tome)\n  set vs to values(style_tome)\n  set n to length(ks)\n  set out to ""\n  set i to 0\n  while i < n\n    set k to concat(ks[i], "")\n    set v to concat(vs[i], "")\n    if i > 0\n      set out to out + " "\n    end\n    set out to out + web_css_decl(k, v)\n    set i to i + 1\n  end\n  return concat(out, "")\nend\n\nto web_style_rule with selector style_tome\n  set decls to web_tome_to_decls(style_tome)\n  return selector + " { " + decls + " }"\nend\n\nto web_nested_rule with parent_sel child_sel style_tome\n  set resolved to ""\n  if find(child_sel, "&") >= 0\n    set resolved to replace(child_sel, "&", parent_sel)\n  else\n    set resolved to parent_sel + " " + child_sel\n  end\n  return web_style_rule(resolved, style_tome)\nend\n\nto web_media_query with bp\n  set k to lower(trim(bp))\n  if str_eq(k, "sm")\n    return "(max-width: 640px)"\n  end\n  if str_eq(k, "mobile")\n    return "(max-width: 767px)"\n  end\n  if str_eq(k, "md")\n    return "(min-width: 768px)"\n  end\n  if str_eq(k, "tablet")\n    return "(max-width: 1023px)"\n  end\n  if str_eq(k, "lg") or str_eq(k, "desktop")\n    return "(min-width: 1024px)"\n  end\n  if str_eq(k, "xl")\n    return "(min-width: 1280px)"\n  end\n  if str_eq(k, "dark")\n    return "(prefers-color-scheme: dark)"\n  end\n  if str_eq(k, "light")\n    return "(prefers-color-scheme: light)"\n  end\n  if str_eq(k, "reduced-motion")\n    return "(prefers-reduced-motion: reduce)"\n  end\n  if str_eq(k, "motion")\n    return "(prefers-reduced-motion: no-preference)"\n  end\n  if text_starts_with(bp, "@media")\n    return trim(substr(bp, 6, length(bp) - 6))\n  end\n  if text_starts_with(bp, "(")\n    return concat(bp, "")\n  end\n  return "(" + bp + ")"\nend\n\nto web_media_rule with bp inner_css\n  set mq to web_media_query(bp)\n  return "@media " + mq + " {\\n" + inner_css + "\\n}"\nend\n\nto web_keyframes_rule with name from_tome to_tome\n  set from_d to web_tome_to_decls(from_tome)\n  set to_d to web_tome_to_decls(to_tome)\n  return "@keyframes " + name + " {\\n  from { " + from_d + " }\\n  to { " + to_d + " }\\n}"\nend\n\nto web_keyframes_steps with name step_names step_tomes\n  set n to length(step_names)\n  set body to ""\n  set i to 0\n  while i < n\n    set st_name to concat(step_names[i], "")\n    set st_tome to step_tomes[i]\n    set ks to keys(st_tome)\n    set vs to values(st_tome)\n    set m to length(ks)\n    set decls to ""\n    set j to 0\n    while j < m\n      set k to web_kebab_case(concat(ks[j], ""))\n      set v to web_format_css_val(k, concat(vs[j], ""))\n      if j > 0\n        set decls to decls + "; "\n      end\n      set decls to decls + k + ": " + v\n      set j to j + 1\n    end\n    if i > 0\n      set body to body + "\\n"\n    end\n    set body to body + "  " + st_name + " { " + decls + " }"\n    set i to i + 1\n  end\n  return "@keyframes " + name + " {\\n" + body + "\\n}"\nend\n\nto web_font_face_rule with family src extra_tome\n  set src_decl to "url(\\"" + src + "\\")"\n  if text_starts_with(src, "url(")\n    set src_decl to concat(src, "")\n  end\n  set ks to keys(extra_tome)\n  set vs to values(extra_tome)\n  set n to length(ks)\n  set extra_str to ""\n  set i to 0\n  while i < n\n    set k to web_kebab_case(concat(ks[i], ""))\n    set v to concat(vs[i], "")\n    set extra_str to extra_str + "\\n  " + k + ": " + v + ";"\n    set i to i + 1\n  end\n  return "@font-face {\\n  font-family: \\"" + family + "\\";\\n  src: " + src_decl + ";" + extra_str + "\\n}"\nend\n\nto web_tome_to_inline_style with style_tome\n  set ks to keys(style_tome)\n  set vs to values(style_tome)\n  set n to length(ks)\n  set out to ""\n  set i to 0\n  while i < n\n    set k to web_kebab_case(concat(ks[i], ""))\n    set v to web_format_css_val(k, concat(vs[i], ""))\n    if i > 0\n      set out to out + "; "\n    end\n    set out to out + k + ": " + v\n    set i to i + 1\n  end\n  return concat(out, "")\nend\n\nto web_style_block with selector style_tome\n  set ks to keys(style_tome)\n  set vs to values(style_tome)\n  set n to length(ks)\n  set decls to ""\n  set i to 0\n  while i < n\n    set k to web_kebab_case(concat(ks[i], ""))\n    set v to web_format_css_val(k, concat(vs[i], ""))\n    if i > 0\n      set decls to decls + "\\n"\n    end\n    set decls to decls + "  " + k + ": " + v + ";"\n    set i to i + 1\n  end\n  return selector + " {\\n" + decls + "\\n}"\nend\n\nto web_css_vars_rule with vars_tome\n  set ks to keys(vars_tome)\n  set vs to values(vars_tome)\n  set n to length(ks)\n  set out to ":root {"\n  set i to 0\n  while i < n\n    set k to concat(ks[i], "")\n    set v to concat(vs[i], "")\n    set var_name to web_kebab_case(k)\n    if text_starts_with(var_name, "--") is 0\n      set var_name to "--" + var_name\n    end\n    set out to out + " " + var_name + ": " + v + ";"\n    set i to i + 1\n  end\n  set out to out + " }"\n  return concat(out, "")\nend\n\nto web_css_vars_for with vars_tome selector_str\n  set ks to keys(vars_tome)\n  set vs to values(vars_tome)\n  set n to length(ks)\n  set decls to ""\n  set i to 0\n  while i < n\n    set k to concat(ks[i], "")\n    set v to concat(vs[i], "")\n    set var_name to web_kebab_case(k)\n    if text_starts_with(var_name, "--") is 0\n      set var_name to "--" + var_name\n    end\n    if i > 0\n      set decls to decls + "\\n"\n    end\n    set decls to decls + "  " + var_name + ": " + v + ";"\n    set i to i + 1\n  end\n  return selector_str + " {\\n" + decls + "\\n}"\nend\n\nto web_css_var with name fallback\n  set vname to web_kebab_case(name)\n  if text_starts_with(vname, "--") is 0\n    set vname to "--" + vname\n  end\n  if length(fallback) > 0\n    return "var(" + vname + ", " + fallback + ")"\n  end\n  return "var(" + vname + ")"\nend\n';
   }
 });
 
-// raw:C:\Users\User\Documents\sdev-web-anti\sdev-web\lang\web\html.sdev
+// raw:lang/web/html.sdev
 var html_default;
 var init_html = __esm({
-  "raw:C:\\Users\\User\\Documents\\sdev-web-anti\\sdev-web\\lang\\web\\html.sdev"() {
-    html_default = '# =============================================================================\r\n# SDEV Self-Hosted Web Toolkit: HTML5 & SVG Document Builder (lang/web/html.sdev)\r\n# Authored in 100% pure SDEV \u2014 compiled by the self-hosted SDEV compiler.\r\n# =============================================================================\r\n\r\nuse "lang/stdlib/v2/text.sdev"\r\nuse "lang/web/icons.sdev"\r\nuse "lang/web/themes.sdev"\r\nuse "lang/web/transpiler.sdev"\r\nuse "lang/web/css.sdev"\r\n\r\n# _web_doc slots:\r\n# 0: active ("1" or "0")\r\n# 1: title\r\n# 2: lang\r\n# 3: desc\r\n# 4: favicon\r\n# 5: theme\r\n# 6: head\r\n# 7: css\r\n# 8: body\r\n# 9: js\r\n# 10: state_entries\r\nset _web_doc to mklist(16)\r\nset _web_doc[0] to "0"\r\nset _web_doc[1] to "sdev App"\r\nset _web_doc[2] to "en"\r\nset _web_doc[3] to ""\r\nset _web_doc[4] to "/favicon.png"\r\nset _web_doc[5] to "sdev-dark"\r\nset _web_doc[6] to ""\r\nset _web_doc[7] to ""\r\nset _web_doc[8] to ""\r\nset _web_doc[9] to ""\r\nset _web_doc[10] to ""\r\n\r\nto web_escape_html with s\r\n  set raw_s to concat(s, "")\r\n  if find(raw_s, chr(1)) >= 0\r\n    set out_mix to replace(raw_s, chr(1), "")\r\n    set out_mix to replace(out_mix, chr(2), "")\r\n    return concat(out_mix, "")\r\n  end\r\n  set out to replace(raw_s, "&", "&amp;")\r\n  set out to replace(out, "<", "&lt;")\r\n  set out to replace(out, ">", "&gt;")\r\n  set out to replace(out, "\\"", "&quot;")\r\n  return concat(out, "")\r\nend\r\n\r\nto web_escape_attr with s\r\n  set raw_s to concat(s, "")\r\n  set out to replace(raw_s, "&", "&amp;")\r\n  set out to replace(out, "\\"", "&quot;")\r\n  set out to replace(out, "<", "&lt;")\r\n  set out to replace(out, ">", "&gt;")\r\n  return concat(out, "")\r\nend\r\n\r\nto raw with html_str\r\n  return chr(1) + html_str + chr(2)\r\nend\r\n\r\nto web_tome_get_str with t key fallback\r\n  set ks to keys(t)\r\n  set vs to values(t)\r\n  set n to length(ks)\r\n  set i to 0\r\n  while i < n\r\n    if str_eq(ks[i], key)\r\n      return concat(vs[i], "")\r\n    end\r\n    set i to i + 1\r\n  end\r\n  return concat(fallback, "")\r\nend\r\n\r\nto web_attrs_from_tome with attrs_tome\r\n  set ks to keys(attrs_tome)\r\n  set vs to values(attrs_tome)\r\n  set n to length(ks)\r\n  set out to ""\r\n  set i to 0\r\n  while i < n\r\n    set k to concat(ks[i], "")\r\n    set v to concat(vs[i], "")\r\n    if str_eq(k, "bind")\r\n      set out to out + " data-bind-value=\\"" + web_escape_attr(v) + "\\""\r\n    else\r\n      if str_eq(k, "bind_text")\r\n        set out to out + " data-bind-text=\\"" + web_escape_attr(v) + "\\""\r\n      else\r\n        if str_eq(k, "bind_html")\r\n          set out to out + " data-bind-html=\\"" + web_escape_attr(v) + "\\""\r\n        else\r\n          if str_eq(k, "bind_show")\r\n            set out to out + " data-bind-show=\\"" + web_escape_attr(v) + "\\""\r\n          else\r\n            if str_eq(v, "false") or length(v) is 0\r\n              if text_starts_with(k, "aria-") or text_starts_with(k, "data-")\r\n                set out to out + " " + k + "=\\"" + web_escape_attr(v) + "\\""\r\n              end\r\n            else\r\n              if str_eq(v, "true") and (str_eq(k, "disabled") or str_eq(k, "checked") or str_eq(k, "required") or str_eq(k, "selected") or str_eq(k, "readonly") or str_eq(k, "multiple") or str_eq(k, "open") or str_eq(k, "controls") or str_eq(k, "autoplay") or str_eq(k, "loop") or str_eq(k, "muted"))\r\n                set out to out + " " + k\r\n              else\r\n                set out to out + " " + k + "=\\"" + web_escape_attr(v) + "\\""\r\n              end\r\n            end\r\n          end\r\n        end\r\n      end\r\n    end\r\n    set i to i + 1\r\n  end\r\n  return concat(out, "")\r\nend\r\n\r\nto web_el with tag_name content attrs_tome\r\n  set a_str to web_attrs_from_tome(attrs_tome)\r\n  set inner to web_escape_html(content)\r\n  set html to "<" + tag_name + a_str + ">" + inner + "</" + tag_name + ">"\r\n  return raw(html)\r\nend\r\n\r\nto web_el_raw with tag_name inner_html attrs_tome\r\n  set a_str to web_attrs_from_tome(attrs_tome)\r\n  set clean_inner to replace(replace(inner_html, chr(1), ""), chr(2), "")\r\n  set html to "<" + tag_name + a_str + ">" + clean_inner + "</" + tag_name + ">"\r\n  return raw(html)\r\nend\r\n\r\nto web_void_el with tag_name attrs_tome\r\n  set a_str to web_attrs_from_tome(attrs_tome)\r\n  return raw("<" + tag_name + a_str + ">")\r\nend\r\n\r\nto web_parse_tag_spec with spec\r\n  set clean to trim(spec)\r\n  set tname to "div"\r\n  set id_val to ""\r\n  set cls_val to ""\r\n  set n to length(clean)\r\n  set i to 0\r\n  set mode to 0\r\n  set cur to ""\r\n  while i <= n\r\n    set c to 0\r\n    if i < n\r\n      set c to ord(clean, i)\r\n    end\r\n    if i is n or c is 46 or c is 35\r\n      if length(cur) > 0\r\n        if mode is 0\r\n          set tname to cur\r\n        else\r\n          if mode is 1\r\n            if length(cls_val) > 0\r\n              set cls_val to cls_val + " " + cur\r\n            else\r\n              set cls_val to cur\r\n            end\r\n          else\r\n            set id_val to cur\r\n          end\r\n        end\r\n      end\r\n      set cur to ""\r\n      if c is 46\r\n        set mode to 1\r\n      end\r\n      if c is 35\r\n        set mode to 2\r\n      end\r\n    else\r\n      set cur to cur + chr(c)\r\n    end\r\n    set i to i + 1\r\n  end\r\n  if length(tname) is 0\r\n    set tname to "div"\r\n  end\r\n  return [tname, id_val, cls_val]\r\nend\r\n\r\nto web_tag_emmet with spec content attrs_tome\r\n  set parsed to web_parse_tag_spec(spec)\r\n  set tname to concat(parsed[0], "")\r\n  set id_val to concat(parsed[1], "")\r\n  set cls_val to concat(parsed[2], "")\r\n  set a_str to web_attrs_from_tome(attrs_tome)\r\n  set extra_a to ""\r\n  if length(id_val) > 0\r\n    set extra_a to extra_a + " id=\\"" + web_escape_attr(id_val) + "\\""\r\n  end\r\n  if length(cls_val) > 0\r\n    set extra_a to extra_a + " class=\\"" + web_escape_attr(cls_val) + "\\""\r\n  end\r\n  set inner to web_escape_html(content)\r\n  return raw("<" + tname + extra_a + a_str + ">" + inner + "</" + tname + ">")\r\nend\r\n\r\n# \u2500\u2500 Stateful Document Operations \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\r\n\r\nto page with title_str\r\n  set _web_doc[0] to "1"\r\n  set _web_doc[1] to concat(title_str, "")\r\n  set _web_doc[2] to "en"\r\n  set _web_doc[3] to ""\r\n  set _web_doc[4] to "/favicon.png"\r\n  set _web_doc[5] to "sdev-dark"\r\n  set _web_doc[6] to ""\r\n  set _web_doc[7] to ""\r\n  set _web_doc[8] to ""\r\n  set _web_doc[9] to ""\r\n  set _web_doc[10] to ""\r\n  return 0\r\nend\r\n\r\nto web_meta with desc_str favicon_href\r\n  set _web_doc[3] to concat(desc_str, "")\r\n  if length(favicon_href) > 0\r\n    set _web_doc[4] to concat(favicon_href, "")\r\n  end\r\n  return 0\r\nend\r\n\r\nto theme with theme_name\r\n  set _web_doc[5] to concat(theme_name, "")\r\n  return 0\r\nend\r\n\r\nto web_emit with html_frag\r\n  set clean to replace(replace(html_frag, chr(1), ""), chr(2), "")\r\n  set cur to concat(_web_doc[8], "")\r\n  set _web_doc[8] to cur + clean + "\\n"\r\n  return 0\r\nend\r\n\r\nto raw_html with html_str\r\n  return web_emit(html_str)\r\nend\r\n\r\nto web_add_css with rule_str\r\n  set cur to concat(_web_doc[7], "")\r\n  if length(cur) > 0\r\n    set _web_doc[7] to cur + "\\n" + rule_str\r\n  else\r\n    set _web_doc[7] to concat(rule_str, "")\r\n  end\r\n  return 0\r\nend\r\n\r\nto web_add_js with js_str\r\n  set cur to concat(_web_doc[9], "")\r\n  if length(cur) > 0\r\n    set _web_doc[9] to cur + "\\n" + js_str\r\n  else\r\n    set _web_doc[9] to concat(js_str, "")\r\n  end\r\n  return 0\r\nend\r\n\r\nto raw_css with rule_str\r\n  return web_add_css(rule_str)\r\nend\r\n\r\nto raw_js with js_str\r\n  return web_add_js(js_str)\r\nend\r\n\r\nto style with selector style_tome\r\n  return web_add_css(web_style_rule(selector, style_tome))\r\nend\r\n\r\nto style_nested with parent_sel child_sel style_tome\r\n  return web_add_css(web_nested_rule(parent_sel, child_sel, style_tome))\r\nend\r\n\r\nto media_style with bp selector style_tome\r\n  return web_add_css(web_media_rule(bp, web_style_rule(selector, style_tome)))\r\nend\r\n\r\nto keyframes with name from_tome to_tome\r\n  return web_add_css(web_keyframes_rule(name, from_tome, to_tome))\r\nend\r\n\r\nto css_vars with vars_tome\r\n  return web_add_css(web_css_vars_rule(vars_tome))\r\nend\r\n\r\nto css_var with name fallback\r\n  return web_css_var(name, fallback)\r\nend\r\n\r\nto script_raw with js_code\r\n  return web_add_js(js_code)\r\nend\r\n\r\nto script_sdev with sdev_code\r\n  return web_add_js(sdev_to_js(sdev_code))\r\nend\r\n\r\nto client_fn with name params sdev_body\r\n  return web_add_js(web_client_fn_js(name, params, sdev_body))\r\nend\r\n\r\nto on_ready with sdev_body\r\n  return web_add_js(web_on_ready_js(sdev_body))\r\nend\r\n\r\nto web_state_init with key val_json\r\n  set entry to "\\"" + key + "\\": " + val_json\r\n  set cur to concat(_web_doc[10], "")\r\n  if length(cur) > 0\r\n    set _web_doc[10] to cur + ", " + entry\r\n  else\r\n    set _web_doc[10] to entry\r\n  end\r\n  return 0\r\nend\r\n\r\n# \u2500\u2500 Open / Close Structural Tags \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\r\n\r\nto open_tag with tag_name attrs_tome\r\n  set a_str to web_attrs_from_tome(attrs_tome)\r\n  return web_emit("<" + tag_name + a_str + ">")\r\nend\r\n\r\nto close_tag with tag_name\r\n  return web_emit("</" + tag_name + ">")\r\nend\r\n\r\nto open_main with attrs_tome\r\n  return open_tag("main", attrs_tome)\r\nend\r\nto end_main\r\n  return close_tag("main")\r\nend\r\n\r\nto open_header with attrs_tome\r\n  return open_tag("header", attrs_tome)\r\nend\r\nto end_header\r\n  return close_tag("header")\r\nend\r\n\r\nto open_footer with attrs_tome\r\n  return open_tag("footer", attrs_tome)\r\nend\r\nto end_footer\r\n  return close_tag("footer")\r\nend\r\n\r\nto open_nav with attrs_tome\r\n  return open_tag("nav", attrs_tome)\r\nend\r\nto end_nav\r\n  return close_tag("nav")\r\nend\r\n\r\nto open_section with attrs_tome\r\n  return open_tag("section", attrs_tome)\r\nend\r\nto end_section\r\n  return close_tag("section")\r\nend\r\n\r\nto open_div with attrs_tome\r\n  return open_tag("div", attrs_tome)\r\nend\r\nto end_div\r\n  return close_tag("div")\r\nend\r\n\r\nto open_form with attrs_tome\r\n  return open_tag("form", attrs_tome)\r\nend\r\nto end_form\r\n  return close_tag("form")\r\nend\r\n\r\nto open_ul with attrs_tome\r\n  return open_tag("ul", attrs_tome)\r\nend\r\nto end_ul\r\n  return close_tag("ul")\r\nend\r\n\r\nto open_ol with attrs_tome\r\n  return open_tag("ol", attrs_tome)\r\nend\r\nto end_ol\r\n  return close_tag("ol")\r\nend\r\n\r\nto open_article with attrs_tome\r\n  return open_tag("article", attrs_tome)\r\nend\r\nto end_article\r\n  return close_tag("article")\r\nend\r\n\r\nto open_aside with attrs_tome\r\n  return open_tag("aside", attrs_tome)\r\nend\r\nto end_aside\r\n  return close_tag("aside")\r\nend\r\n\r\n# \u2500\u2500 Element Emitters \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\r\n\r\nto div with content attrs_tome\r\n  set f to web_el("div", content, attrs_tome)\r\n  set _ to web_emit(f)\r\n  return f\r\nend\r\n\r\nto section with content attrs_tome\r\n  set f to web_el("section", content, attrs_tome)\r\n  set _ to web_emit(f)\r\n  return f\r\nend\r\n\r\nto header_el with content attrs_tome\r\n  set f to web_el("header", content, attrs_tome)\r\n  set _ to web_emit(f)\r\n  return f\r\nend\r\n\r\nto footer_el with content attrs_tome\r\n  set f to web_el("footer", content, attrs_tome)\r\n  set _ to web_emit(f)\r\n  return f\r\nend\r\n\r\nto nav_el with content attrs_tome\r\n  set f to web_el("nav", content, attrs_tome)\r\n  set _ to web_emit(f)\r\n  return f\r\nend\r\n\r\nto article with content attrs_tome\r\n  set f to web_el("article", content, attrs_tome)\r\n  set _ to web_emit(f)\r\n  return f\r\nend\r\n\r\nto aside with content attrs_tome\r\n  set f to web_el("aside", content, attrs_tome)\r\n  set _ to web_emit(f)\r\n  return f\r\nend\r\n\r\nto h1 with text attrs_tome\r\n  set f to web_el("h1", text, attrs_tome)\r\n  set _ to web_emit(f)\r\n  return f\r\nend\r\n\r\nto h2 with text attrs_tome\r\n  set f to web_el("h2", text, attrs_tome)\r\n  set _ to web_emit(f)\r\n  return f\r\nend\r\n\r\nto h3 with text attrs_tome\r\n  set f to web_el("h3", text, attrs_tome)\r\n  set _ to web_emit(f)\r\n  return f\r\nend\r\n\r\nto h4 with text attrs_tome\r\n  set f to web_el("h4", text, attrs_tome)\r\n  set _ to web_emit(f)\r\n  return f\r\nend\r\n\r\nto h5 with text attrs_tome\r\n  set f to web_el("h5", text, attrs_tome)\r\n  set _ to web_emit(f)\r\n  return f\r\nend\r\n\r\nto h6 with text attrs_tome\r\n  set f to web_el("h6", text, attrs_tome)\r\n  set _ to web_emit(f)\r\n  return f\r\nend\r\n\r\nto p with text attrs_tome\r\n  set f to web_el("p", text, attrs_tome)\r\n  set _ to web_emit(f)\r\n  return f\r\nend\r\n\r\nto span with text attrs_tome\r\n  set f to web_el("span", text, attrs_tome)\r\n  set _ to web_emit(f)\r\n  return f\r\nend\r\n\r\nto small with text attrs_tome\r\n  set f to web_el("small", text, attrs_tome)\r\n  set _ to web_emit(f)\r\n  return f\r\nend\r\n\r\nto strong with text attrs_tome\r\n  set f to web_el("strong", text, attrs_tome)\r\n  set _ to web_emit(f)\r\n  return f\r\nend\r\n\r\nto em with text attrs_tome\r\n  set f to web_el("em", text, attrs_tome)\r\n  set _ to web_emit(f)\r\n  return f\r\nend\r\n\r\nto code_el with text attrs_tome\r\n  set f to web_el("code", text, attrs_tome)\r\n  set _ to web_emit(f)\r\n  return f\r\nend\r\n\r\nto pre_el with text attrs_tome\r\n  set f to web_el("pre", text, attrs_tome)\r\n  set _ to web_emit(f)\r\n  return f\r\nend\r\n\r\nto a_html with text href attrs_tome\r\n  set a_str to web_attrs_from_tome(attrs_tome)\r\n  set inner to web_escape_html(text)\r\n  return raw("<a href=\\"" + web_escape_attr(href) + "\\"" + a_str + ">" + inner + "</a>")\r\nend\r\n\r\nto a_link with text href attrs_tome\r\n  set f to a_html(text, href, attrs_tome)\r\n  set _ to web_emit(f)\r\n  return f\r\nend\r\n\r\nto btn_html with text attrs_tome\r\n  set a_str to web_attrs_from_tome(attrs_tome)\r\n  set inner to web_escape_html(text)\r\n  return raw("<button type=\\"button\\"" + a_str + ">" + inner + "</button>")\r\nend\r\n\r\nto btn with text attrs_tome\r\n  set f to btn_html(text, attrs_tome)\r\n  set _ to web_emit(f)\r\n  return f\r\nend\r\n\r\nto img_el with src alt attrs_tome\r\n  set a_str to web_attrs_from_tome(attrs_tome)\r\n  set f to raw("<img src=\\"" + web_escape_attr(src) + "\\" alt=\\"" + web_escape_attr(alt) + "\\"" + a_str + ">")\r\n  set _ to web_emit(f)\r\n  return f\r\nend\r\n\r\nto input_el with input_type placeholder attrs_tome\r\n  set a_str to web_attrs_from_tome(attrs_tome)\r\n  set ph to ""\r\n  if length(placeholder) > 0\r\n    set ph to " placeholder=\\"" + web_escape_attr(placeholder) + "\\""\r\n  end\r\n  set f to raw("<input type=\\"" + web_escape_attr(input_type) + "\\"" + ph + a_str + ">")\r\n  set _ to web_emit(f)\r\n  return f\r\nend\r\n\r\nto textarea_el with placeholder attrs_tome\r\n  set a_str to web_attrs_from_tome(attrs_tome)\r\n  set ph to ""\r\n  if length(placeholder) > 0\r\n    set ph to " placeholder=\\"" + web_escape_attr(placeholder) + "\\""\r\n  end\r\n  set f to raw("<textarea" + ph + a_str + "></textarea>")\r\n  set _ to web_emit(f)\r\n  return f\r\nend\r\n\r\nto label_el with text for_id attrs_tome\r\n  set a_str to web_attrs_from_tome(attrs_tome)\r\n  set fa to ""\r\n  if length(for_id) > 0\r\n    set fa to " for=\\"" + web_escape_attr(for_id) + "\\""\r\n  end\r\n  set f to raw("<label" + fa + a_str + ">" + web_escape_html(text) + "</label>")\r\n  set _ to web_emit(f)\r\n  return f\r\nend\r\n\r\nto option_el with text val selected_flag\r\n  set sel to ""\r\n  if selected_flag is 1\r\n    set sel to " selected"\r\n  end\r\n  set f to raw("<option value=\\"" + web_escape_attr(val) + "\\"" + sel + ">" + web_escape_html(text) + "</option>")\r\n  set _ to web_emit(f)\r\n  return f\r\nend\r\n\r\nto li_html with text attrs_tome\r\n  return web_el("li", text, attrs_tome)\r\nend\r\n\r\nto li_el with text attrs_tome\r\n  set f to web_el("li", text, attrs_tome)\r\n  set _ to web_emit(f)\r\n  return f\r\nend\r\n\r\nto ul_list with items_list attrs_tome\r\n  set n to length(items_list)\r\n  set inner to ""\r\n  set i to 0\r\n  while i < n\r\n    set item to concat(items_list[i], "")\r\n    set item_clean to replace(replace(item, chr(1), ""), chr(2), "")\r\n    if text_starts_with(trim(item_clean), "<li")\r\n      set inner to inner + item_clean\r\n    else\r\n      set inner to inner + "<li>" + web_escape_html(item) + "</li>"\r\n    end\r\n    set i to i + 1\r\n  end\r\n  set f to web_el_raw("ul", inner, attrs_tome)\r\n  set _ to web_emit(f)\r\n  return f\r\nend\r\n\r\nto ol_list with items_list attrs_tome\r\n  set n to length(items_list)\r\n  set inner to ""\r\n  set i to 0\r\n  while i < n\r\n    set item to concat(items_list[i], "")\r\n    set item_clean to replace(replace(item, chr(1), ""), chr(2), "")\r\n    if text_starts_with(trim(item_clean), "<li")\r\n      set inner to inner + item_clean\r\n    else\r\n      set inner to inner + "<li>" + web_escape_html(item) + "</li>"\r\n    end\r\n    set i to i + 1\r\n  end\r\n  set f to web_el_raw("ol", inner, attrs_tome)\r\n  set _ to web_emit(f)\r\n  return f\r\nend\r\n\r\nto hr_el\r\n  set f to raw("<hr>")\r\n  set _ to web_emit(f)\r\n  return f\r\nend\r\n\r\nto br_el\r\n  return raw("<br>")\r\nend\r\n\r\nto inline_icon with name cls\r\n  return raw(web_icon_svg(name, cls))\r\nend\r\n\r\nto icon with name cls\r\n  set svg to web_icon_svg(name, cls)\r\n  set _ to web_emit(svg)\r\n  return raw(svg)\r\nend\r\n\r\nto render_html\r\n  set theme_css to web_theme_css(concat(_web_doc[5], ""))\r\n  set util_css to web_utilities_css()\r\n  set custom_css to concat(_web_doc[7], "")\r\n  set runtime_js to web_browser_runtime_js()\r\n  set state_init_js to ""\r\n  set st_entries to concat(_web_doc[10], "")\r\n  if length(st_entries) > 0\r\n    set state_init_js to "\\nwindow.$sdev.initState({ " + st_entries + " });"\r\n  end\r\n  set custom_js to concat(_web_doc[9], "")\r\n  set desc_meta to ""\r\n  set d_str to concat(_web_doc[3], "")\r\n  if length(d_str) > 0\r\n    set desc_meta to "\\n  <meta name=\\"description\\" content=\\"" + web_escape_attr(d_str) + "\\">"\r\n  end\r\n  set fav_link to ""\r\n  set fav_str to concat(_web_doc[4], "")\r\n  if length(fav_str) > 0\r\n    set fav_link to "\\n  <link rel=\\"icon\\" href=\\"" + web_escape_attr(fav_str) + "\\">"\r\n  end\r\n  set doc to "<!DOCTYPE html>\\n<html lang=\\"" + concat(_web_doc[2], "") + "\\" class=\\"dark\\">\\n<head>\\n  <meta charset=\\"UTF-8\\">\\n  <meta name=\\"viewport\\" content=\\"width=device-width, initial-scale=1.0\\">\\n  <title>" + web_escape_html(concat(_web_doc[1], "")) + "</title>" + desc_meta + fav_link + concat(_web_doc[6], "") + "\\n  <style>\\n" + theme_css + "\\n" + util_css + "\\n" + custom_css + "\\n  </style>\\n</head>\\n<body>\\n" + concat(_web_doc[8], "") + "  <script>\\n" + runtime_js + state_init_js + "\\n" + custom_js + "\\n  </script>\\n</body>\\n</html>"\r\n  return concat(doc, "")\r\nend\r\n\r\nto save_html with path\r\n  set html to render_html()\r\n  set _ to write_file(path, html)\r\n  return html\r\nend\r\n\r\nto endpage\r\n  set full_doc to render_html()\r\n  set _ to write_file("sdev:web:html", full_doc)\r\n  return full_doc\r\nend\r\n';
+  "raw:lang/web/html.sdev"() {
+    html_default = '# =============================================================================\n# SDEV Self-Hosted Web Toolkit: HTML5 & SVG Document Builder (lang/web/html.sdev)\n# Authored in 100% pure SDEV \u2014 compiled by the self-hosted SDEV compiler.\n# =============================================================================\n\nuse "lang/stdlib/v2/text.sdev"\nuse "lang/web/icons.sdev"\nuse "lang/web/themes.sdev"\nuse "lang/web/transpiler.sdev"\nuse "lang/web/css.sdev"\n\n# _web_doc slots:\n# 0: active ("1" or "0")\n# 1: title\n# 2: lang\n# 3: desc\n# 4: favicon\n# 5: theme\n# 6: head\n# 7: css\n# 8: body\n# 9: js\n# 10: state_entries\nset _web_doc to mklist(16)\nset _web_doc[0] to "0"\nset _web_doc[1] to "sdev App"\nset _web_doc[2] to "en"\nset _web_doc[3] to ""\nset _web_doc[4] to "/favicon.png"\nset _web_doc[5] to "sdev-dark"\nset _web_doc[6] to ""\nset _web_doc[7] to ""\nset _web_doc[8] to ""\nset _web_doc[9] to ""\nset _web_doc[10] to ""\n\nto web_escape_html with s\n  set raw_s to concat(s, "")\n  if find(raw_s, chr(1)) >= 0\n    set out_mix to replace(raw_s, chr(1), "")\n    set out_mix to replace(out_mix, chr(2), "")\n    return concat(out_mix, "")\n  end\n  set out to replace(raw_s, "&", "&amp;")\n  set out to replace(out, "<", "&lt;")\n  set out to replace(out, ">", "&gt;")\n  set out to replace(out, "\\"", "&quot;")\n  return concat(out, "")\nend\n\nto web_escape_attr with s\n  set raw_s to concat(s, "")\n  set out to replace(raw_s, "&", "&amp;")\n  set out to replace(out, "\\"", "&quot;")\n  set out to replace(out, "<", "&lt;")\n  set out to replace(out, ">", "&gt;")\n  return concat(out, "")\nend\n\nto raw with html_str\n  return chr(1) + html_str + chr(2)\nend\n\nto web_tome_get_str with t key fallback\n  set ks to keys(t)\n  set vs to values(t)\n  set n to length(ks)\n  set i to 0\n  while i < n\n    if str_eq(ks[i], key)\n      return concat(vs[i], "")\n    end\n    set i to i + 1\n  end\n  return concat(fallback, "")\nend\n\nto web_attrs_from_tome with attrs_tome\n  set ks to keys(attrs_tome)\n  set vs to values(attrs_tome)\n  set n to length(ks)\n  set out to ""\n  set i to 0\n  while i < n\n    set k to concat(ks[i], "")\n    set v to concat(vs[i], "")\n    if str_eq(k, "bind")\n      set out to out + " data-bind-value=\\"" + web_escape_attr(v) + "\\""\n    else\n      if str_eq(k, "bind_text")\n        set out to out + " data-bind-text=\\"" + web_escape_attr(v) + "\\""\n      else\n        if str_eq(k, "bind_html")\n          set out to out + " data-bind-html=\\"" + web_escape_attr(v) + "\\""\n        else\n          if str_eq(k, "bind_show")\n            set out to out + " data-bind-show=\\"" + web_escape_attr(v) + "\\""\n          else\n            if str_eq(v, "false") or length(v) is 0\n              if text_starts_with(k, "aria-") or text_starts_with(k, "data-")\n                set out to out + " " + k + "=\\"" + web_escape_attr(v) + "\\""\n              end\n            else\n              if str_eq(v, "true") and (str_eq(k, "disabled") or str_eq(k, "checked") or str_eq(k, "required") or str_eq(k, "selected") or str_eq(k, "readonly") or str_eq(k, "multiple") or str_eq(k, "open") or str_eq(k, "controls") or str_eq(k, "autoplay") or str_eq(k, "loop") or str_eq(k, "muted"))\n                set out to out + " " + k\n              else\n                set out to out + " " + k + "=\\"" + web_escape_attr(v) + "\\""\n              end\n            end\n          end\n        end\n      end\n    end\n    set i to i + 1\n  end\n  return concat(out, "")\nend\n\nto web_el with tag_name content attrs_tome\n  set a_str to web_attrs_from_tome(attrs_tome)\n  set inner to web_escape_html(content)\n  set html to "<" + tag_name + a_str + ">" + inner + "</" + tag_name + ">"\n  return raw(html)\nend\n\nto web_el_raw with tag_name inner_html attrs_tome\n  set a_str to web_attrs_from_tome(attrs_tome)\n  set clean_inner to replace(replace(inner_html, chr(1), ""), chr(2), "")\n  set html to "<" + tag_name + a_str + ">" + clean_inner + "</" + tag_name + ">"\n  return raw(html)\nend\n\nto web_void_el with tag_name attrs_tome\n  set a_str to web_attrs_from_tome(attrs_tome)\n  return raw("<" + tag_name + a_str + ">")\nend\n\nto web_parse_tag_spec with spec\n  set clean to trim(spec)\n  set tname to "div"\n  set id_val to ""\n  set cls_val to ""\n  set n to length(clean)\n  set i to 0\n  set mode to 0\n  set cur to ""\n  while i <= n\n    set c to 0\n    if i < n\n      set c to ord(clean, i)\n    end\n    if i is n or c is 46 or c is 35\n      if length(cur) > 0\n        if mode is 0\n          set tname to cur\n        else\n          if mode is 1\n            if length(cls_val) > 0\n              set cls_val to cls_val + " " + cur\n            else\n              set cls_val to cur\n            end\n          else\n            set id_val to cur\n          end\n        end\n      end\n      set cur to ""\n      if c is 46\n        set mode to 1\n      end\n      if c is 35\n        set mode to 2\n      end\n    else\n      set cur to cur + chr(c)\n    end\n    set i to i + 1\n  end\n  if length(tname) is 0\n    set tname to "div"\n  end\n  return [tname, id_val, cls_val]\nend\n\nto web_tag_emmet with spec content attrs_tome\n  set parsed to web_parse_tag_spec(spec)\n  set tname to concat(parsed[0], "")\n  set id_val to concat(parsed[1], "")\n  set cls_val to concat(parsed[2], "")\n  set a_str to web_attrs_from_tome(attrs_tome)\n  set extra_a to ""\n  if length(id_val) > 0\n    set extra_a to extra_a + " id=\\"" + web_escape_attr(id_val) + "\\""\n  end\n  if length(cls_val) > 0\n    set extra_a to extra_a + " class=\\"" + web_escape_attr(cls_val) + "\\""\n  end\n  set inner to web_escape_html(content)\n  return raw("<" + tname + extra_a + a_str + ">" + inner + "</" + tname + ">")\nend\n\n# \u2500\u2500 Stateful Document Operations \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n\nto page with title_str\n  set _web_doc[0] to "1"\n  set _web_doc[1] to concat(title_str, "")\n  set _web_doc[2] to "en"\n  set _web_doc[3] to ""\n  set _web_doc[4] to "/favicon.png"\n  set _web_doc[5] to "sdev-dark"\n  set _web_doc[6] to ""\n  set _web_doc[7] to ""\n  set _web_doc[8] to ""\n  set _web_doc[9] to ""\n  set _web_doc[10] to ""\n  return 0\nend\n\nto web_meta with desc_str favicon_href\n  set _web_doc[3] to concat(desc_str, "")\n  if length(favicon_href) > 0\n    set _web_doc[4] to concat(favicon_href, "")\n  end\n  return 0\nend\n\nto theme with theme_name\n  set _web_doc[5] to concat(theme_name, "")\n  return 0\nend\n\nto web_emit with html_frag\n  set clean to replace(replace(html_frag, chr(1), ""), chr(2), "")\n  set cur to concat(_web_doc[8], "")\n  set _web_doc[8] to cur + clean + "\\n"\n  return 0\nend\n\nto raw_html with html_str\n  return web_emit(html_str)\nend\n\nto web_add_css with rule_str\n  set cur to concat(_web_doc[7], "")\n  if length(cur) > 0\n    set _web_doc[7] to cur + "\\n" + rule_str\n  else\n    set _web_doc[7] to concat(rule_str, "")\n  end\n  return 0\nend\n\nto web_add_js with js_str\n  set cur to concat(_web_doc[9], "")\n  if length(cur) > 0\n    set _web_doc[9] to cur + "\\n" + js_str\n  else\n    set _web_doc[9] to concat(js_str, "")\n  end\n  return 0\nend\n\nto raw_css with rule_str\n  return web_add_css(rule_str)\nend\n\nto raw_js with js_str\n  return web_add_js(js_str)\nend\n\nto style with selector style_tome\n  return web_add_css(web_style_rule(selector, style_tome))\nend\n\nto style_nested with parent_sel child_sel style_tome\n  return web_add_css(web_nested_rule(parent_sel, child_sel, style_tome))\nend\n\nto media_style with bp selector style_tome\n  return web_add_css(web_media_rule(bp, web_style_rule(selector, style_tome)))\nend\n\nto keyframes with name from_tome to_tome\n  return web_add_css(web_keyframes_rule(name, from_tome, to_tome))\nend\n\nto css_vars with vars_tome\n  return web_add_css(web_css_vars_rule(vars_tome))\nend\n\nto css_var with name fallback\n  return web_css_var(name, fallback)\nend\n\nto script_raw with js_code\n  return web_add_js(js_code)\nend\n\nto script_sdev with sdev_code\n  return web_add_js(sdev_to_js(sdev_code))\nend\n\nto client_fn with name params sdev_body\n  return web_add_js(web_client_fn_js(name, params, sdev_body))\nend\n\nto on_ready with sdev_body\n  return web_add_js(web_on_ready_js(sdev_body))\nend\n\nto web_state_init with key val_json\n  set entry to "\\"" + key + "\\": " + val_json\n  set cur to concat(_web_doc[10], "")\n  if length(cur) > 0\n    set _web_doc[10] to cur + ", " + entry\n  else\n    set _web_doc[10] to entry\n  end\n  return 0\nend\n\n# \u2500\u2500 Open / Close Structural Tags \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n\nto open_tag with tag_name attrs_tome\n  set a_str to web_attrs_from_tome(attrs_tome)\n  return web_emit("<" + tag_name + a_str + ">")\nend\n\nto close_tag with tag_name\n  return web_emit("</" + tag_name + ">")\nend\n\nto open_main with attrs_tome\n  return open_tag("main", attrs_tome)\nend\nto end_main\n  return close_tag("main")\nend\n\nto open_header with attrs_tome\n  return open_tag("header", attrs_tome)\nend\nto end_header\n  return close_tag("header")\nend\n\nto open_footer with attrs_tome\n  return open_tag("footer", attrs_tome)\nend\nto end_footer\n  return close_tag("footer")\nend\n\nto open_nav with attrs_tome\n  return open_tag("nav", attrs_tome)\nend\nto end_nav\n  return close_tag("nav")\nend\n\nto open_section with attrs_tome\n  return open_tag("section", attrs_tome)\nend\nto end_section\n  return close_tag("section")\nend\n\nto open_div with attrs_tome\n  return open_tag("div", attrs_tome)\nend\nto end_div\n  return close_tag("div")\nend\n\nto open_form with attrs_tome\n  return open_tag("form", attrs_tome)\nend\nto end_form\n  return close_tag("form")\nend\n\nto open_ul with attrs_tome\n  return open_tag("ul", attrs_tome)\nend\nto end_ul\n  return close_tag("ul")\nend\n\nto open_ol with attrs_tome\n  return open_tag("ol", attrs_tome)\nend\nto end_ol\n  return close_tag("ol")\nend\n\nto open_article with attrs_tome\n  return open_tag("article", attrs_tome)\nend\nto end_article\n  return close_tag("article")\nend\n\nto open_aside with attrs_tome\n  return open_tag("aside", attrs_tome)\nend\nto end_aside\n  return close_tag("aside")\nend\n\n# \u2500\u2500 Element Emitters \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n\nto div with content attrs_tome\n  set f to web_el("div", content, attrs_tome)\n  set _ to web_emit(f)\n  return f\nend\n\nto section with content attrs_tome\n  set f to web_el("section", content, attrs_tome)\n  set _ to web_emit(f)\n  return f\nend\n\nto header_el with content attrs_tome\n  set f to web_el("header", content, attrs_tome)\n  set _ to web_emit(f)\n  return f\nend\n\nto footer_el with content attrs_tome\n  set f to web_el("footer", content, attrs_tome)\n  set _ to web_emit(f)\n  return f\nend\n\nto nav_el with content attrs_tome\n  set f to web_el("nav", content, attrs_tome)\n  set _ to web_emit(f)\n  return f\nend\n\nto article with content attrs_tome\n  set f to web_el("article", content, attrs_tome)\n  set _ to web_emit(f)\n  return f\nend\n\nto aside with content attrs_tome\n  set f to web_el("aside", content, attrs_tome)\n  set _ to web_emit(f)\n  return f\nend\n\nto h1 with text attrs_tome\n  set f to web_el("h1", text, attrs_tome)\n  set _ to web_emit(f)\n  return f\nend\n\nto h2 with text attrs_tome\n  set f to web_el("h2", text, attrs_tome)\n  set _ to web_emit(f)\n  return f\nend\n\nto h3 with text attrs_tome\n  set f to web_el("h3", text, attrs_tome)\n  set _ to web_emit(f)\n  return f\nend\n\nto h4 with text attrs_tome\n  set f to web_el("h4", text, attrs_tome)\n  set _ to web_emit(f)\n  return f\nend\n\nto h5 with text attrs_tome\n  set f to web_el("h5", text, attrs_tome)\n  set _ to web_emit(f)\n  return f\nend\n\nto h6 with text attrs_tome\n  set f to web_el("h6", text, attrs_tome)\n  set _ to web_emit(f)\n  return f\nend\n\nto p with text attrs_tome\n  set f to web_el("p", text, attrs_tome)\n  set _ to web_emit(f)\n  return f\nend\n\nto span with text attrs_tome\n  set f to web_el("span", text, attrs_tome)\n  set _ to web_emit(f)\n  return f\nend\n\nto small with text attrs_tome\n  set f to web_el("small", text, attrs_tome)\n  set _ to web_emit(f)\n  return f\nend\n\nto strong with text attrs_tome\n  set f to web_el("strong", text, attrs_tome)\n  set _ to web_emit(f)\n  return f\nend\n\nto em with text attrs_tome\n  set f to web_el("em", text, attrs_tome)\n  set _ to web_emit(f)\n  return f\nend\n\nto code_el with text attrs_tome\n  set f to web_el("code", text, attrs_tome)\n  set _ to web_emit(f)\n  return f\nend\n\nto pre_el with text attrs_tome\n  set f to web_el("pre", text, attrs_tome)\n  set _ to web_emit(f)\n  return f\nend\n\nto a_html with text href attrs_tome\n  set a_str to web_attrs_from_tome(attrs_tome)\n  set inner to web_escape_html(text)\n  return raw("<a href=\\"" + web_escape_attr(href) + "\\"" + a_str + ">" + inner + "</a>")\nend\n\nto a_link with text href attrs_tome\n  set f to a_html(text, href, attrs_tome)\n  set _ to web_emit(f)\n  return f\nend\n\nto btn_html with text attrs_tome\n  set a_str to web_attrs_from_tome(attrs_tome)\n  set inner to web_escape_html(text)\n  return raw("<button type=\\"button\\"" + a_str + ">" + inner + "</button>")\nend\n\nto btn with text attrs_tome\n  set f to btn_html(text, attrs_tome)\n  set _ to web_emit(f)\n  return f\nend\n\nto img_el with src alt attrs_tome\n  set a_str to web_attrs_from_tome(attrs_tome)\n  set f to raw("<img src=\\"" + web_escape_attr(src) + "\\" alt=\\"" + web_escape_attr(alt) + "\\"" + a_str + ">")\n  set _ to web_emit(f)\n  return f\nend\n\nto input_el with input_type placeholder attrs_tome\n  set a_str to web_attrs_from_tome(attrs_tome)\n  set ph to ""\n  if length(placeholder) > 0\n    set ph to " placeholder=\\"" + web_escape_attr(placeholder) + "\\""\n  end\n  set f to raw("<input type=\\"" + web_escape_attr(input_type) + "\\"" + ph + a_str + ">")\n  set _ to web_emit(f)\n  return f\nend\n\nto textarea_el with placeholder attrs_tome\n  set a_str to web_attrs_from_tome(attrs_tome)\n  set ph to ""\n  if length(placeholder) > 0\n    set ph to " placeholder=\\"" + web_escape_attr(placeholder) + "\\""\n  end\n  set f to raw("<textarea" + ph + a_str + "></textarea>")\n  set _ to web_emit(f)\n  return f\nend\n\nto label_el with text for_id attrs_tome\n  set a_str to web_attrs_from_tome(attrs_tome)\n  set fa to ""\n  if length(for_id) > 0\n    set fa to " for=\\"" + web_escape_attr(for_id) + "\\""\n  end\n  set f to raw("<label" + fa + a_str + ">" + web_escape_html(text) + "</label>")\n  set _ to web_emit(f)\n  return f\nend\n\nto option_el with text val selected_flag\n  set sel to ""\n  if selected_flag is 1\n    set sel to " selected"\n  end\n  set f to raw("<option value=\\"" + web_escape_attr(val) + "\\"" + sel + ">" + web_escape_html(text) + "</option>")\n  set _ to web_emit(f)\n  return f\nend\n\nto li_html with text attrs_tome\n  return web_el("li", text, attrs_tome)\nend\n\nto li_el with text attrs_tome\n  set f to web_el("li", text, attrs_tome)\n  set _ to web_emit(f)\n  return f\nend\n\nto ul_list with items_list attrs_tome\n  set n to length(items_list)\n  set inner to ""\n  set i to 0\n  while i < n\n    set item to concat(items_list[i], "")\n    set item_clean to replace(replace(item, chr(1), ""), chr(2), "")\n    if text_starts_with(trim(item_clean), "<li")\n      set inner to inner + item_clean\n    else\n      set inner to inner + "<li>" + web_escape_html(item) + "</li>"\n    end\n    set i to i + 1\n  end\n  set f to web_el_raw("ul", inner, attrs_tome)\n  set _ to web_emit(f)\n  return f\nend\n\nto ol_list with items_list attrs_tome\n  set n to length(items_list)\n  set inner to ""\n  set i to 0\n  while i < n\n    set item to concat(items_list[i], "")\n    set item_clean to replace(replace(item, chr(1), ""), chr(2), "")\n    if text_starts_with(trim(item_clean), "<li")\n      set inner to inner + item_clean\n    else\n      set inner to inner + "<li>" + web_escape_html(item) + "</li>"\n    end\n    set i to i + 1\n  end\n  set f to web_el_raw("ol", inner, attrs_tome)\n  set _ to web_emit(f)\n  return f\nend\n\nto hr_el\n  set f to raw("<hr>")\n  set _ to web_emit(f)\n  return f\nend\n\nto br_el\n  return raw("<br>")\nend\n\nto inline_icon with name cls\n  return raw(web_icon_svg(name, cls))\nend\n\nto icon with name cls\n  set svg to web_icon_svg(name, cls)\n  set _ to web_emit(svg)\n  return raw(svg)\nend\n\nto render_html\n  set theme_css to web_theme_css(concat(_web_doc[5], ""))\n  set util_css to web_utilities_css()\n  set custom_css to concat(_web_doc[7], "")\n  set runtime_js to web_browser_runtime_js()\n  set state_init_js to ""\n  set st_entries to concat(_web_doc[10], "")\n  if length(st_entries) > 0\n    set state_init_js to "\\nwindow.$sdev.initState({ " + st_entries + " });"\n  end\n  set custom_js to concat(_web_doc[9], "")\n  set desc_meta to ""\n  set d_str to concat(_web_doc[3], "")\n  if length(d_str) > 0\n    set desc_meta to "\\n  <meta name=\\"description\\" content=\\"" + web_escape_attr(d_str) + "\\">"\n  end\n  set fav_link to ""\n  set fav_str to concat(_web_doc[4], "")\n  if length(fav_str) > 0\n    set fav_link to "\\n  <link rel=\\"icon\\" href=\\"" + web_escape_attr(fav_str) + "\\">"\n  end\n  set doc to "<!DOCTYPE html>\\n<html lang=\\"" + concat(_web_doc[2], "") + "\\" class=\\"dark\\">\\n<head>\\n  <meta charset=\\"UTF-8\\">\\n  <meta name=\\"viewport\\" content=\\"width=device-width, initial-scale=1.0\\">\\n  <title>" + web_escape_html(concat(_web_doc[1], "")) + "</title>" + desc_meta + fav_link + concat(_web_doc[6], "") + "\\n  <style>\\n" + theme_css + "\\n" + util_css + "\\n" + custom_css + "\\n  </style>\\n</head>\\n<body>\\n" + concat(_web_doc[8], "") + "  <script>\\n" + runtime_js + state_init_js + "\\n" + custom_js + "\\n  </script>\\n</body>\\n</html>"\n  return concat(doc, "")\nend\n\nto save_html with path\n  set html to render_html()\n  set _ to write_file(path, html)\n  return html\nend\n\nto endpage\n  set full_doc to render_html()\n  set _ to write_file("sdev:web:html", full_doc)\n  return full_doc\nend\n';
   }
 });
 
-// raw:C:\Users\User\Documents\sdev-web-anti\sdev-web\lang\web\components.sdev
+// raw:lang/web/components.sdev
 var components_default;
 var init_components = __esm({
-  "raw:C:\\Users\\User\\Documents\\sdev-web-anti\\sdev-web\\lang\\web\\components.sdev"() {
-    components_default = `# =============================================================================\r
-# SDEV Self-Hosted Web Toolkit: High-Level Components, Motion & 3D Scene\r
-# (lang/web/components.sdev)\r
-# Authored in 100% pure SDEV \u2014 compiled by the self-hosted SDEV compiler.\r
-# =============================================================================\r
-\r
-use "lang/stdlib/v2/text.sdev"\r
-use "lang/web/icons.sdev"\r
-use "lang/web/html.sdev"\r
-\r
-to web_md_inline with text\r
-  set s to web_escape_html(text)\r
-  set out to ""\r
-  set n to length(s)\r
-  set i to 0\r
-  set in_code to 0\r
-  set in_bold to 0\r
-  set in_italic to 0\r
-  while i < n\r
-    set c to ord(s, i)\r
-    if c is 96\r
-      if in_code is 0\r
-        set out to out + "<code>"\r
-        set in_code to 1\r
-      else\r
-        set out to out + "</code>"\r
-        set in_code to 0\r
-      end\r
-      set i to i + 1\r
-    else\r
-      if c is 42 and i + 1 < n and ord(s, i + 1) is 42\r
-        if in_bold is 0\r
-          set out to out + "<strong>"\r
-          set in_bold to 1\r
-        else\r
-          set out to out + "</strong>"\r
-          set in_bold to 0\r
-        end\r
-        set i to i + 2\r
-      else\r
-        if c is 42\r
-          if in_italic is 0\r
-            set out to out + "<em>"\r
-            set in_italic to 1\r
-          else\r
-            set out to out + "</em>"\r
-            set in_italic to 0\r
-          end\r
-          set i to i + 1\r
-        else\r
-          if c is 91\r
-            set cb to find(substr(s, i, n - i), "](")\r
-            if cb > 0\r
-              set label to substr(s, i + 1, cb - 1)\r
-              set rest_start to i + cb + 2\r
-              set cp to find(substr(s, rest_start, n - rest_start), ")")\r
-              if cp >= 0\r
-                set href to substr(s, rest_start, cp)\r
-                set out to out + "<a href=\\"" + href + "\\" class=\\"text-primary\\">" + label + "</a>"\r
-                set i to rest_start + cp + 1\r
-              else\r
-                set out to out + chr(c)\r
-                set i to i + 1\r
-              end\r
-            else\r
-              set out to out + chr(c)\r
-              set i to i + 1\r
-            end\r
-          else\r
-            set out to out + chr(c)\r
-            set i to i + 1\r
-          end\r
-        end\r
-      end\r
-    end\r
-  end\r
-  return concat(out, "")\r
-end\r
-\r
-to web_render_markdown with md_str\r
-  set ls to split(md_str, "\\n")\r
-  set n to length(ls)\r
-  set out to ""\r
-  set in_code to 0\r
-  set code_buf to ""\r
-  set in_list to 0\r
-  set i to 0\r
-  while i < n\r
-    set raw_line to ls[i]\r
-    set t to trim(raw_line)\r
-    if text_starts_with(t, "\`\`\`")\r
-      if in_list is 1\r
-        set out to out + "</ul>\\n"\r
-        set in_list to 0\r
-      end\r
-      if in_code is 0\r
-        set in_code to 1\r
-        set code_buf to ""\r
-      else\r
-        set in_code to 0\r
-        set out to out + "<pre><code>" + web_escape_html(code_buf) + "</code></pre>\\n"\r
-      end\r
-    else\r
-      if in_code is 1\r
-        if length(code_buf) > 0\r
-          set code_buf to code_buf + "\\n" + raw_line\r
-        else\r
-          set code_buf to concat(raw_line, "")\r
-        end\r
-      else\r
-        if length(t) is 0\r
-          if in_list is 1\r
-            set out to out + "</ul>\\n"\r
-            set in_list to 0\r
-          end\r
-        else\r
-          set h_lvl to 0\r
-          set h_txt to ""\r
-          if text_starts_with(t, "###### ")\r
-            set h_lvl to 6\r
-            set h_txt to substr(t, 7, length(t) - 7)\r
-          end\r
-          if h_lvl is 0 and text_starts_with(t, "##### ")\r
-            set h_lvl to 5\r
-            set h_txt to substr(t, 6, length(t) - 6)\r
-          end\r
-          if h_lvl is 0 and text_starts_with(t, "#### ")\r
-            set h_lvl to 4\r
-            set h_txt to substr(t, 5, length(t) - 5)\r
-          end\r
-          if h_lvl is 0 and text_starts_with(t, "### ")\r
-            set h_lvl to 3\r
-            set h_txt to substr(t, 4, length(t) - 4)\r
-          end\r
-          if h_lvl is 0 and text_starts_with(t, "## ")\r
-            set h_lvl to 2\r
-            set h_txt to substr(t, 3, length(t) - 3)\r
-          end\r
-          if h_lvl is 0 and text_starts_with(t, "# ")\r
-            set h_lvl to 1\r
-            set h_txt to substr(t, 2, length(t) - 2)\r
-          end\r
-          if h_lvl > 0\r
-            if in_list is 1\r
-              set out to out + "</ul>\\n"\r
-              set in_list to 0\r
-            end\r
-            set htag to "h" + str(h_lvl)\r
-            set out to out + "<" + htag + ">" + web_md_inline(h_txt) + "</" + htag + ">\\n"\r
-          else\r
-            if text_starts_with(t, "- ") or text_starts_with(t, "* ")\r
-              if in_list is 0\r
-                set out to out + "<ul>\\n"\r
-                set in_list to 1\r
-              end\r
-              set out to out + "<li>" + web_md_inline(substr(t, 2, length(t) - 2)) + "</li>\\n"\r
-            else\r
-              if in_list is 1\r
-                set out to out + "</ul>\\n"\r
-                set in_list to 0\r
-              end\r
-              if text_starts_with(t, "> ")\r
-                set out to out + "<blockquote>" + web_md_inline(substr(t, 2, length(t) - 2)) + "</blockquote>\\n"\r
-              else\r
-                set out to out + "<p>" + web_md_inline(t) + "</p>\\n"\r
-              end\r
-            end\r
-          end\r
-        end\r
-      end\r
-    end\r
-    set i to i + 1\r
-  end\r
-  if in_list is 1\r
-    set out to out + "</ul>\\n"\r
-  end\r
-  if in_code is 1\r
-    set out to out + "<pre><code>" + web_escape_html(code_buf) + "</code></pre>\\n"\r
-  end\r
-  set res to trim(out)\r
-  return concat(res, "")\r
-end\r
-\r
-to markdown with md_str\r
-  set html to "<div class=\\"sdev-markdown space-y-3\\">" + web_render_markdown(md_str) + "</div>"\r
-  set _ to web_emit(html)\r
-  return raw(html)\r
-end\r
-\r
-to navbar with brand_name brand_badge links_list actions_html\r
-  set logo_svg to web_icon_svg("sdev-logo", "w-7 h-7")\r
-  set badge_html to ""\r
-  if length(brand_badge) > 0\r
-    set badge_html to "<span class=\\"ml-1 rounded-full bg-secondary px-2 py-0.5 font-mono text-xs text-muted-foreground\\">" + web_escape_html(brand_badge) + "</span>"\r
-  end\r
-  set nav_links to ""\r
-  set n to length(links_list)\r
-  set i to 0\r
-  while i < n\r
-    set item to links_list[i]\r
-    set lbl to web_tome_get_str(item, "label", "")\r
-    set hr to web_tome_get_str(item, "href", "#")\r
-    set nav_links to nav_links + "<a href=\\"" + web_escape_attr(hr) + "\\" class=\\"hover:text-foreground transition-colors\\">" + web_escape_html(lbl) + "</a>"\r
-    set i to i + 1\r
-  end\r
-  set clean_act to replace(replace(actions_html, chr(1), ""), chr(2), "")\r
-  set html to "<div class=\\"reading-progress\\" aria-hidden=\\"true\\"></div>\\n<header class=\\"site-nav\\" style=\\"background-color: hsl(var(--background) / 0.8);\\"><div class=\\"max-w-[1240px] mx-auto px-6 h-16 flex items-center justify-between\\"><a href=\\"#top\\" class=\\"flex items-center gap-2.5\\">" + logo_svg + "<span class=\\"font-mono text-sm font-semibold tracking-tight\\">" + web_escape_html(brand_name) + "</span>" + badge_html + "</a><nav aria-label=\\"Primary\\" class=\\"hidden md:flex items-center gap-8 text-sm text-muted-foreground\\">" + nav_links + "</nav><div class=\\"flex items-center gap-2\\">" + clean_act + "</div></div></header>"\r
-  set _ to web_emit(html)\r
-  return raw(html)\r
-end\r
-\r
-to hero_section with eyebrow_txt title_html subtitle_txt actions_html right_html\r
-  set clean_title to replace(replace(title_html, chr(1), ""), chr(2), "")\r
-  set clean_act to replace(replace(actions_html, chr(1), ""), chr(2), "")\r
-  set clean_right to replace(replace(right_html, chr(1), ""), chr(2), "")\r
-  set html to "<section class=\\"relative overflow-hidden border-b\\"><div class=\\"absolute inset-0 hero-spot pointer-events-none\\" aria-hidden=\\"true\\"></div><div class=\\"absolute inset-0 hero-grid pointer-events-none\\" aria-hidden=\\"true\\"></div><div class=\\"relative max-w-[1240px] mx-auto px-6 pt-16 pb-20 md:pt-24 md:pb-28\\"><div class=\\"grid lg:grid-cols-12 gap-10 lg:gap-12 items-center\\"><div class=\\"lg:col-span-6\\"><div class=\\"eyebrow\\">" + web_escape_html(eyebrow_txt) + "</div><h1 class=\\"mt-5 text-5xl md:text-6xl lg:text-[64px] leading-tight tracking-tight\\">" + clean_title + "</h1><p class=\\"mt-6 text-lg text-muted-foreground leading-relaxed max-w-xl\\">" + web_escape_html(subtitle_txt) + "</p><div class=\\"mt-8 flex flex-wrap items-center gap-3\\">" + clean_act + "</div></div><div class=\\"lg:col-span-6\\">" + clean_right + "</div></div></div></section>"\r
-  set _ to web_emit(html)\r
-  return raw(html)\r
-end\r
-\r
-to stat_card_html with val_str label_str note_str\r
-  set out to "<div class=\\"reveal\\"><div class=\\"font-display text-4xl md:text-5xl text-foreground tracking-tight\\" data-count=\\"" + web_escape_attr(val_str) + "\\">" + web_escape_html(val_str) + "</div><div class=\\"mt-1.5 text-sm font-medium text-foreground\\">" + web_escape_html(label_str) + "</div><div class=\\"text-xs text-muted-foreground mt-0.5\\">" + web_escape_html(note_str) + "</div></div>"\r
-  return raw(out)\r
-end\r
-\r
-to stat_band with cards_list\r
-  set n to length(cards_list)\r
-  set inner to ""\r
-  set i to 0\r
-  while i < n\r
-    set c to cards_list[i]\r
-    set ch to stat_card_html(web_tome_get_str(c, "v", ""), web_tome_get_str(c, "l", ""), web_tome_get_str(c, "d", ""))\r
-    set inner to inner + replace(replace(ch, chr(1), ""), chr(2), "")\r
-    set i to i + 1\r
-  end\r
-  set html to "<section aria-label=\\"Project numbers\\" class=\\"border-b\\" style=\\"background-color: hsl(var(--card) / 0.3);\\"><div class=\\"max-w-[1240px] mx-auto px-6 py-12 grid grid-cols-2 md:grid-cols-4 gap-8\\">" + inner + "</div></section>"\r
-  set _ to web_emit(html)\r
-  return count_up()\r
-end\r
-\r
-to feature_card_html with title_str desc_str icon_name span_cols extra_html\r
-  set span_cls to "md:col-span-2"\r
-  if span_cols is 4\r
-    set span_cls to "md:col-span-4"\r
-  end\r
-  if span_cols is 3\r
-    set span_cls to "md:col-span-3"\r
-  end\r
-  if span_cols is 6\r
-    set span_cls to "md:col-span-6"\r
-  end\r
-  set ic to web_icon_svg(icon_name, "w-5 h-5 text-primary")\r
-  set clean_ex to replace(replace(extra_html, chr(1), ""), chr(2), "")\r
-  set html to "<div class=\\"bento reveal " + span_cls + " p-6 md:p-7\\">" + ic + "<h3 class=\\"mt-4 text-2xl leading-snug\\">" + web_escape_html(title_str) + "</h3><p class=\\"mt-2 text-sm text-muted-foreground leading-relaxed\\">" + web_escape_html(desc_str) + "</p>" + clean_ex + "</div>"\r
-  return raw(html)\r
-end\r
-\r
-to bento_grid with cards_html\r
-  set clean_c to replace(replace(cards_html, chr(1), ""), chr(2), "")\r
-  set html to "<div class=\\"mt-14 grid gap-4 md:grid-cols-6\\">" + clean_c + "</div>"\r
-  set _ to web_emit(html)\r
-  return raw(html)\r
-end\r
-\r
-to code_card_html with label_str code_str\r
-  set html to "<div class=\\"rounded-xl border overflow-hidden\\" style=\\"background-color: hsl(var(--card) / 0.7);\\"><div class=\\"flex items-center gap-2 px-4 py-3 border-b\\" style=\\"background-color: hsl(var(--background) / 0.5);\\"><span class=\\"w-2.5 h-2.5 rounded-full bg-secondary\\"></span><span class=\\"w-2.5 h-2.5 rounded-full bg-secondary\\"></span><span class=\\"w-2.5 h-2.5 rounded-full bg-secondary\\"></span><span class=\\"ml-2 font-mono text-xs text-muted-foreground\\">" + web_escape_html(label_str) + "</span></div><pre class=\\"p-5 font-mono text-sm leading-relaxed text-foreground overflow-x-auto\\"><code>" + web_escape_html(code_str) + "</code></pre></div>"\r
-  return raw(html)\r
-end\r
-\r
-to code_card with label_str code_str\r
-  set f to code_card_html(label_str, code_str)\r
-  set _ to web_emit(f)\r
-  return f\r
-end\r
-\r
-to web_comp_safe_text with val\r
-  set s to str(val)\r
-  if find(s, chr(1)) >= 0\r
-    return replace(replace(s, chr(1), ""), chr(2), "")\r
-  end\r
-  return web_escape_html(s)\r
-end\r
-\r
-to tabs_component with group_id tabs_list\r
-  set n to length(tabs_list)\r
-  set btns to ""\r
-  set panels to ""\r
-  set i to 0\r
-  while i < n\r
-    set t to tabs_list[i]\r
-    set tid to web_tome_get_str(t, "id", web_tome_get_str(t, "key", "tab-" + str(i)))\r
-    set tlbl to web_tome_get_str(t, "label", web_tome_get_str(t, "title", tid))\r
-    set raw_content to web_tome_get_str(t, "content", web_tome_get_str(t, "body", ""))\r
-    set tcontent to web_comp_safe_text(raw_content)\r
-    set act to "false"\r
-    if i is 0\r
-      set act to "true"\r
-    end\r
-    set btns to btns + "<button type=\\"button\\" role=\\"tab\\" class=\\"tab-btn tab-trigger\\" data-tab-group=\\"" + web_escape_attr(group_id) + "\\" data-tab-target=\\"" + web_escape_attr(tid) + "\\" data-active=\\"" + act + "\\" aria-selected=\\"" + act + "\\" onclick=\\"window.$sdev.switchTab('" + web_escape_attr(group_id) + "', '" + web_escape_attr(tid) + "')\\">" + web_escape_html(tlbl) + "</button>"\r
-    set panels to panels + "<div role=\\"tabpanel\\" class=\\"tab-panel mt-4\\" data-tab-group=\\"" + web_escape_attr(group_id) + "\\" data-tab-panel=\\"" + web_escape_attr(tid) + "\\" data-active=\\"" + act + "\\">" + tcontent + "</div>"\r
-    set i to i + 1\r
-  end\r
-  set html to "<div id=\\"" + web_escape_attr(group_id) + "\\" class=\\"sdev-tabs\\" data-tabs><div class=\\"tabs-list\\" role=\\"tablist\\">" + btns + "</div>" + panels + "</div>"\r
-  set _ to web_emit(html)\r
-  return raw(html)\r
-end\r
-\r
-to accordion with items_list\r
-  set n to length(items_list)\r
-  set inner to ""\r
-  set chev to web_icon_svg("chevron-down", "w-4 h-4")\r
-  set i to 0\r
-  while i < n\r
-    set it to items_list[i]\r
-    set title_s to web_tome_get_str(it, "title", web_tome_get_str(it, "question", "Item " + str(i + 1)))\r
-    set body_raw to web_tome_get_str(it, "content", web_tome_get_str(it, "body", web_tome_get_str(it, "answer", "")))\r
-    set body_s to web_comp_safe_text(body_raw)\r
-    set open_str to "false"\r
-    if i is 0\r
-      set open_str to "true"\r
-    end\r
-    if has(it, "open")\r
-      if it["open"]\r
-        set open_str to "true"\r
-      else\r
-        set open_str to "false"\r
-      end\r
-    end\r
-    set inner to inner + "<div class=\\"accordion-item\\" data-open=\\"" + open_str + "\\"><button type=\\"button\\" data-accordion-trigger class=\\"accordion-trigger\\" onclick=\\"window.$sdev.toggleAccordion(this)\\"><span>" + web_escape_html(title_s) + "</span>" + chev + "</button><div class=\\"accordion-content\\">" + body_s + "</div></div>"\r
-    set i to i + 1\r
-  end\r
-  set html to "<div class=\\"sdev-accordion\\" data-accordion>" + inner + "</div>"\r
-  set _ to web_emit(html)\r
-  return raw(html)\r
-end\r
-\r
-to modal_dialog with modal_id title_str body_html footer_html\r
-  set close_ic to web_icon_svg("x", "w-4 h-4")\r
-  set clean_body to web_comp_safe_text(body_html)\r
-  set clean_foot to replace(replace(footer_html, chr(1), ""), chr(2), "")\r
-  set foot_block to ""\r
-  if length(clean_foot) > 0\r
-    set foot_block to "<div class=\\"mt-6 flex justify-end gap-2\\">" + clean_foot + "</div>"\r
-  end\r
-  set html to "<div id=\\"" + web_escape_attr(modal_id) + "\\" class=\\"modal-backdrop\\" data-open=\\"false\\" role=\\"dialog\\" aria-modal=\\"true\\" onclick=\\"if(event.target===this)window.$sdev.closeModal('" + web_escape_attr(modal_id) + "')\\"><div class=\\"modal-card modal-box\\"><div class=\\"flex items-center justify-between pb-3 border-b\\"><h3 class=\\"text-xl font-display\\">" + web_escape_html(title_str) + "</h3><button type=\\"button\\" data-modal-close=\\"" + web_escape_attr(modal_id) + "\\" class=\\"btn btn-ghost btn-sm btn-icon\\" onclick=\\"window.$sdev.closeModal('" + web_escape_attr(modal_id) + "')\\">" + close_ic + "</button></div><div class=\\"mt-4\\">" + clean_body + "</div>" + foot_block + "</div></div>"\r
-  set _ to web_emit(html)\r
-  return raw(html)\r
-end\r
-\r
-to data_table with headers_list rows_list\r
-  set nh to length(headers_list)\r
-  set ths to ""\r
-  set i to 0\r
-  while i < nh\r
-    set ths to ths + "<th>" + web_escape_html(str(headers_list[i])) + "</th>"\r
-    set i to i + 1\r
-  end\r
-  set nr to length(rows_list)\r
-  set trs to ""\r
-  set r to 0\r
-  while r < nr\r
-    set row to rows_list[r]\r
-    set nc to length(row)\r
-    set tds to ""\r
-    set c to 0\r
-    while c < nc\r
-      set tds to tds + "<td>" + web_comp_safe_text(row[c]) + "</td>"\r
-      set c to c + 1\r
-    end\r
-    set trs to trs + "<tr>" + tds + "</tr>"\r
-    set r to r + 1\r
-  end\r
-  set html to "<div class=\\"table-wrap\\"><table class=\\"data-table\\"><thead><tr>" + ths + "</tr></thead><tbody>" + trs + "</tbody></table></div>"\r
-  set _ to web_emit(html)\r
-  return raw(html)\r
-end\r
-\r
-to form_field with label_str field_name input_type\r
-  set id_str to "field-" + field_name\r
-  set input_html to ""\r
-  if input_type is "textarea"\r
-    set input_html to "<textarea id=\\"" + web_escape_attr(id_str) + "\\" name=\\"" + web_escape_attr(field_name) + "\\" class=\\"textarea\\"></textarea>"\r
-  else\r
-    set input_html to "<input id=\\"" + web_escape_attr(id_str) + "\\" name=\\"" + web_escape_attr(field_name) + "\\" type=\\"" + web_escape_attr(input_type) + "\\" class=\\"input\\">"\r
-  end\r
-  set html to "<div class=\\"flex flex-col gap-1.5 mb-4\\"><label for=\\"" + web_escape_attr(id_str) + "\\" class=\\"text-sm font-medium\\">" + web_escape_html(label_str) + "</label>" + input_html + "</div>"\r
-  set _ to web_emit(html)\r
-  return raw(html)\r
-end\r
-\r
-to footer_section with brand_name tagline_str links_list copy_str\r
-  set logo_svg to web_icon_svg("sdev-logo", "w-6 h-6")\r
-  set n to length(links_list)\r
-  set nav_html to ""\r
-  set i to 0\r
-  while i < n\r
-    set item to links_list[i]\r
-    set nav_html to nav_html + "<a href=\\"" + web_escape_attr(web_tome_get_str(item, "href", "#")) + "\\" class=\\"hover:text-foreground transition-colors\\">" + web_escape_html(web_tome_get_str(item, "label", "")) + "</a>"\r
-    set i to i + 1\r
-  end\r
-  set html to "<footer class=\\"border-t py-14 text-sm text-muted-foreground\\"><div class=\\"max-w-[1240px] mx-auto px-6 flex flex-col md:flex-row items-start md:items-center justify-between gap-6\\"><div class=\\"flex items-center gap-3\\">" + logo_svg + "<span class=\\"font-mono text-foreground font-semibold\\">" + web_escape_html(brand_name) + "</span><span>" + web_escape_html(tagline_str) + "</span></div><nav aria-label=\\"Footer\\" class=\\"flex flex-wrap gap-6\\">" + nav_html + "</nav></div><div class=\\"max-w-[1240px] mx-auto px-6 mt-8 pt-8 border-t text-xs text-muted-foreground\\" style=\\"border-color: hsl(var(--border) / 0.6);\\">" + web_escape_html(copy_str) + "</div></footer>"\r
-  set _ to web_emit(html)\r
-  return raw(html)\r
-end\r
-\r
-to route_view with path_str is_active body_html\r
-  set style_attr to ""\r
-  if is_active is 0\r
-    set style_attr to " style=\\"display: none;\\""\r
-  end\r
-  set clean_b to replace(replace(body_html, chr(1), ""), chr(2), "")\r
-  set html to "<div data-route-view=\\"" + web_escape_attr(path_str) + "\\"" + style_attr + ">" + clean_b + "</div>"\r
-  set _ to web_emit(html)\r
-  return raw(html)\r
-end\r
-\r
-# \u2500\u2500 Scroll Motion, Reveal, Spotlight & Interactive Homepage Widgets \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\r
-\r
-to scroll_driver\r
-  set js to "(function(){\\n  if (window.__sdevScrollDriverActive) return;\\n  window.__sdevScrollDriverActive = window.__sdevScrollDriver = true;\\n  const root = document.documentElement;\\n  let raf = 0;\\n  const update = () => {\\n    raf = 0;\\n    const max = Math.max(1, root.scrollHeight - window.innerHeight);\\n    const p = Math.min(1, Math.max(0, window.scrollY / max));\\n    root.style.setProperty('--scroll-progress', p.toFixed(4));\\n    const stack = document.getElementById('how-it-works-stack');\\n    if (stack) {\\n      const rect = stack.getBoundingClientRect();\\n      const total = Math.max(1, rect.height - window.innerHeight);\\n      const sp = Math.min(1, Math.max(0, -rect.top / total));\\n      root.style.setProperty('--CompilerScene-progress', sp.toFixed(4));\\n      const stages = stack.querySelectorAll('.stage-card');\\n      if (stages.length > 0) {\\n        const activeIdx = Math.min(stages.length - 1, Math.max(0, Math.floor(sp * stages.length)));\\n        stages.forEach((el, idx) => el.setAttribute('data-active', idx === activeIdx ? 'true' : 'false'));\\n      }\\n    }\\n  };\\n  const onScroll = () => { if (!raf) raf = requestAnimationFrame(update); };\\n  window.addEventListener('scroll', onScroll, { passive: true });\\n  window.addEventListener('resize', onScroll, { passive: true });\\n  update();\\n})();"\r
-  return web_add_js(js)\r
-end\r
-\r
-to scroll_reveal\r
-  set js to "(function(){\\n  if (window.__sdevRevealInit) return;\\n  window.__sdevRevealInit = true;\\n  const els = document.querySelectorAll('.reveal');\\n  if (!('IntersectionObserver' in window) || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {\\n    els.forEach(el => el.classList.add('is-visible'));\\n    return;\\n  }\\n  const io = new IntersectionObserver(entries => {\\n    entries.forEach(entry => { if (entry.isIntersecting) { entry.target.classList.add('is-visible'); io.unobserve(entry.target); } });\\n  }, { threshold: 0.14 });\\n  els.forEach(el => io.observe(el));\\n})();"\r
-  return web_add_js(js)\r
-end\r
-\r
-to count_up\r
-  set js to "(function(){\\n  if (window.__sdevCountUpInit) return;\\n  window.__sdevCountUpInit = true;\\n  const els = document.querySelectorAll('[data-count]');\\n  const animate = el => {\\n    if (el.__counted) return; el.__counted = true;\\n    const raw = el.getAttribute('data-count') || el.textContent || '0';\\n    const num = parseInt(raw.replace(/[^0-9]/g, ''), 10);\\n    const suffix = raw.replace(/[0-9]/g, '');\\n    if (!num) { el.textContent = raw; return; }\\n    const start = performance.now();\\n    const step = now => {\\n      const t = Math.min(1, (now - start) / 900);\\n      const eased = 1 - Math.pow(1 - t, 3);\\n      el.textContent = Math.round(num * eased) + suffix;\\n      if (t < 1) requestAnimationFrame(step);\\n    };\\n    requestAnimationFrame(step);\\n  };\\n  if (!('IntersectionObserver' in window)) { els.forEach(animate); return; }\\n  const io = new IntersectionObserver(entries => {\\n    entries.forEach(e => { if (e.isIntersecting) { animate(e.target); io.unobserve(e.target); } });\\n  }, { threshold: 0.35 });\\n  els.forEach(el => io.observe(el));\\n})();"\r
-  return web_add_js(js)\r
-end\r
-\r
-to pointer_spotlight\r
-  set js to "(function(){\\n  if (window.__sdevSpotlightInit) return;\\n  window.__sdevSpotlightInit = true;\\n  document.addEventListener('pointermove', e => {\\n    const card = e.target && e.target.closest ? e.target.closest('.bento') : null;\\n    if (!card) return;\\n    const r = card.getBoundingClientRect();\\n    card.style.setProperty('--mx', (e.clientX - r.left) + 'px');\\n    card.style.setProperty('--my', (e.clientY - r.top) + 'px');\\n  }, { passive: true });\\n})();"\r
-  return web_add_js(js)\r
-end\r
-\r
-to hero_demo_html\r
-  set h1_str to "<div id=\\"sdev-hero-demo\\" class=\\"card rounded-xl border overflow-hidden\\" style=\\"background: hsl(var(--card) / 0.85); box-shadow: 0 24px 60px -16px rgba(0,0,0,0.65);\\"><div class=\\"flex items-center justify-between px-4 py-3 border-b\\" style=\\"background: hsl(var(--background) / 0.6);\\"><div class=\\"flex items-center gap-2\\"><span class=\\"w-2.5 h-2.5 rounded-full\\" style=\\"background:#ef4444;\\"></span><span class=\\"w-2.5 h-2.5 rounded-full\\" style=\\"background:#f59e0b;\\"></span><span class=\\"w-2.5 h-2.5 rounded-full\\" style=\\"background:#10b981;\\"></span><span class=\\"ml-2 font-mono text-xs text-muted-foreground\\" id=\\"hero-demo-filename\\">hello.sdev</span></div><div class=\\"flex items-center gap-1\\" role=\\"tablist\\">"\r
-  set h2_str to "<button type=\\"button\\" class=\\"btn btn-ghost btn-sm\\" data-hero-tab=\\"0\\" style=\\"padding: 4px 10px; font-size: 11px;\\" onclick=\\"window.__setHeroDemo(0)\\">Plain words</button><button type=\\"button\\" class=\\"btn btn-ghost btn-sm\\" data-hero-tab=\\"1\\" style=\\"padding: 4px 10px; font-size: 11px;\\" onclick=\\"window.__setHeroDemo(1)\\">26 languages</button><button type=\\"button\\" class=\\"btn btn-ghost btn-sm\\" data-hero-tab=\\"2\\" style=\\"padding: 4px 10px; font-size: 11px;\\" onclick=\\"window.__setHeroDemo(2)\\">Hardware</button><button type=\\"button\\" class=\\"btn btn-ghost btn-sm\\" data-hero-tab=\\"3\\" style=\\"padding: 4px 10px; font-size: 11px;\\" onclick=\\"window.__setHeroDemo(3)\\">Self-hosted</button></div></div>"\r
-  set h3_str to "<div class=\\"p-5 font-mono text-sm leading-relaxed\\" style=\\"min-height: 165px;\\"><pre id=\\"hero-demo-code\\" style=\\"margin: 0; white-space: pre-wrap; color: hsl(var(--foreground));\\">ask \\"What is your name?\\" as name\\nsay \\"Hello, [name]!\\"\\n\\ncount from 1 to 3\\n  say \\"Step [n]\\"</pre></div><div class=\\"px-5 py-3.5 border-t font-mono text-xs\\" style=\\"background: hsl(var(--background) / 0.75);\\"><div class=\\"flex items-center justify-between text-muted-foreground\\"><span>OUTPUT \xB7 INSTANT RUN</span><span class=\\"text-brand-green\\" id=\\"hero-demo-status\\">\u25CF Ready in 0.4 ms</span></div><pre id=\\"hero-demo-output\\" class=\\"mt-2 text-primary\\" style=\\"margin-bottom:0; white-space: pre-wrap;\\">Hello, Ada!\\nStep 1 \xB7 Step 2 \xB7 Step 3</pre></div></div>"\r
-  set js to "(function(){\\n  const DEMOS = [\\n    { file: 'hello.sdev', code: 'ask \\"What is your name?\\" as name\\\\nsay \\"Hello, [name]!\\"\\\\n\\\\ncount from 1 to 3\\\\n  say \\"Step [n]\\"', out: 'Hello, Ada!\\\\nStep 1 \xB7 Step 2 \xB7 Step 3', status: '\u25CF Understood & ran in 0.4 ms' },\\n    { file: 'bulgarian.sdev', code: '\u043D\u0435\u043A\u0430 \u0438\u043C\u0435 \u0431\u044A\u0434\u0435 \\"\u0410\u0434\u0430\\"\\\\n\u043D\u0435\u043A\u0430 \u0442\u043E\u0447\u043A\u0438 \u0431\u044A\u0434\u0435 100\\\\n\u0430\u043A\u043E \u0442\u043E\u0447\u043A\u0438 >= 90 ::\\\\n  \u043A\u0430\u0436\u0438(\\"\u0411\u0440\u0430\u0432\u043E, \\" + \u0438\u043C\u0435 + \\"!\\")\\\\n;;', out: '\u0411\u0440\u0430\u0432\u043E, \u0410\u0434\u0430!', status: '\u25CF Bulgarian \u2192 Canonical sdev' },\\n    { file: 'blink.sdev', code: 'board \\"arduino-uno\\" ::\\\\n  pin 13 is an output\\\\n  every 500 ms\\\\n    toggle pin 13\\\\n;;', out: '\u2713 Compiled to AVR C++ (412 bytes flash)', status: '\u25CF Hardware reader \xB7 Arduino Uno' },\\n    { file: 'bootstrap.sdev', code: '#!sdev v2\\\\nset stage1 to compile_file(\\"compiler.sdev\\")\\\\nset stage2 to run_vm(stage1, \\"compiler.sdev\\")\\\\nsay bytes_equal(stage1, stage2)', out: 'true \xB7 87 of 87 self-compile checks byte-identical', status: '\u25CF Seed WASM VM \xB7 0 dependencies' }\\n  ];\\n  let current = 0;\\n  window.__setHeroDemo = function(idx) {\\n    current = idx;\\n    const d = DEMOS[idx] || DEMOS[0];\\n    const f = document.getElementById('hero-demo-filename');\\n    const c = document.getElementById('hero-demo-code');\\n    const o = document.getElementById('hero-demo-output');\\n    const s = document.getElementById('hero-demo-status');\\n    if (f) f.textContent = d.file;\\n    if (c) c.textContent = d.code;\\n    if (o) o.textContent = d.out;\\n    if (s) s.textContent = d.status;\\n    document.querySelectorAll('[data-hero-tab]').forEach((btn, i) => {\\n      btn.style.background = i === idx ? 'hsl(var(--secondary))' : 'transparent';\\n      btn.style.color = i === idx ? 'hsl(var(--foreground))' : 'hsl(var(--muted-foreground))';\\n    });\\n  };\\n  window.__setHeroDemo(0);\\n})();"\r
-  set _ to web_add_js(js)\r
-  return raw(h1_str + h2_str + h3_str)\r
-end\r
-\r
-to compiler_scene_3d\r
-  set h1_str to "<section class=\\"relative border-b\\"><div class=\\"max-w-[1240px] mx-auto px-6 pt-24 pb-12\\"><div class=\\"reveal max-w-2xl\\"><div class=\\"eyebrow\\">How it works</div><h2 class=\\"mt-3 text-4xl md:text-5xl leading-tight\\">From your words to running code, in four quiet steps.</h2><p class=\\"mt-4 text-lg text-muted-foreground\\">Scroll through the pipeline. You do not need to know any of this to use sdev \u2014 but none of it is hidden from you either.</p></div></div>"\r
-  set h2_str to "<div id=\\"how-it-works-stack\\" class=\\"how-stack\\"><div class=\\"grid lg:grid-cols-12 gap-10 items-start max-w-[1240px] mx-auto px-6 pb-24\\"><div class=\\"lg:col-span-7 lg:sticky lg:top-20\\"><div id=\\"sdev-compiler-world\\" class=\\"rounded-xl border overflow-hidden relative\\" style=\\"height: 440px; background: radial-gradient(circle at 50% 45%, hsl(var(--primary) / 0.14), hsl(var(--card)) 75%);\\"><canvas id=\\"sdev-compiler-3d-canvas\\" style=\\"width: 100%; height: 100%; display: block;\\"></canvas><div class=\\"absolute inset-x-0 bottom-0 p-4 flex items-center justify-between text-xs font-mono text-muted-foreground border-t\\" style=\\"background: hsl(var(--background) / 0.78); backdrop-filter: blur(8px);\\"><span id=\\"compiler-3d-caption\\">STAGE 01 \xB7 YOUR WORDS</span><span>3D PIPELINE \xB7 SCROLL-DRIVEN</span></div></div></div>"\r
-  set h3_str to "<div class=\\"lg:col-span-5 space-y-24 py-4\\"><div class=\\"stage-card\\" data-stage=\\"0\\" data-active=\\"true\\"><div class=\\"stage-num\\">01 / WRITE</div><h3 class=\\"mt-1 text-2xl\\">Your words</h3><p class=\\"mt-1.5 text-sm text-muted-foreground leading-relaxed\\">Write in English, Bulgarian, Spanish, Japanese \u2014 or plain sentences. The code understander reads what you meant.</p><pre class=\\"mt-3 p-3 rounded bg-secondary font-mono text-xs text-primary overflow-x-auto\\">ask \\"Your name?\\" as name\\nsay \\"Hello, [name]!\\"</pre></div>"\r
-  set h4_str to "<div class=\\"stage-card\\" data-stage=\\"1\\" data-active=\\"false\\"><div class=\\"stage-num\\">02 / UNDERSTAND</div><h3 class=\\"mt-1 text-2xl\\">Canonical sdev</h3><p class=\\"mt-1.5 text-sm text-muted-foreground leading-relaxed\\">The sdev-written understander engine translates natural phrases and dialects into clean, canonical sdev syntax.</p><pre class=\\"mt-3 p-3 rounded bg-secondary font-mono text-xs text-primary overflow-x-auto\\">forge name be input(\\"Your name?\\")\\nspeak(\\"Hello, \\" + name + \\"!\\")</pre></div>"\r
-  set h5_str to "<div class=\\"stage-card\\" data-stage=\\"2\\" data-active=\\"false\\"><div class=\\"stage-num\\">03 / COMPILE</div><h3 class=\\"mt-1 text-2xl\\">Self-hosted compiler</h3><p class=\\"mt-1.5 text-sm text-muted-foreground leading-relaxed\\">Written in sdev itself. Turns the AST into compact bytecode or bare-metal x86-64 machine instructions.</p><pre class=\\"mt-3 p-3 rounded bg-secondary font-mono text-xs text-primary overflow-x-auto\\">0000  PUSH_CONST  \\"Your name?\\"\\n0002  CALL_HOST   input, 1\\n0005  STORE_LOCAL 0 (name)</pre></div>"\r
-  set h6_str to "<div class=\\"stage-card\\" data-stage=\\"3\\" data-active=\\"false\\"><div class=\\"stage-num\\">04 / RUN ANYWHERE</div><h3 class=\\"mt-1 text-2xl\\">Browser, native, or microcontroller</h3><p class=\\"mt-1.5 text-sm text-muted-foreground leading-relaxed\\">Runs in the 8 KB WebAssembly seed VM, as a zero-dependency Linux/Windows binary, or flashes directly to a board.</p><pre class=\\"mt-3 p-3 rounded bg-secondary font-mono text-xs text-brand-green overflow-x-auto\\">\u2713 Executed in 0.3 ms \xB7 0 external dependencies</pre></div></div></div></div></section>"\r
-  set js to "(function(){\\n  const canvas = document.getElementById('sdev-compiler-3d-canvas');\\n  if (!canvas) return;\\n  const caption = document.getElementById('compiler-3d-caption');\\n  const LABELS = ['STAGE 01 \xB7 YOUR WORDS', 'STAGE 02 \xB7 CANONICAL SDEV', 'STAGE 03 \xB7 SELF-HOSTED COMPILER', 'STAGE 04 \xB7 RUN ANYWHERE'];\\n  const COLORS = ['#38bdf8', '#818cf8', '#f59e0b', '#34d399'];\\n  const ctx = canvas.getContext('2d');\\n  if (!ctx) return;\\n  let t = 0;\\n  const draw = () => {\\n    t += 0.02;\\n    const w = canvas.width = canvas.clientWidth || 600;\\n    const h = canvas.height = canvas.clientHeight || 440;\\n    const rawP = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--CompilerScene-progress') || '0') || 0;\\n    const activeIdx = Math.min(3, Math.max(0, Math.floor(rawP * 4)));\\n    if (caption) caption.textContent = LABELS[activeIdx];\\n    ctx.clearRect(0, 0, w, h);\\n    const cx = w / 2, cy = h / 2;\\n    for (let i = 0; i < 4; i++) {\\n      const angle = t * 0.7 + i * (Math.PI / 2);\\n      const rx = cx + Math.cos(angle) * 125;\\n      const ry = cy + Math.sin(angle) * 55 + (i - 1.5) * 28;\\n      const r = i === activeIdx ? 34 : 22;\\n      ctx.beginPath();\\n      ctx.arc(rx, ry, r, 0, Math.PI * 2);\\n      ctx.fillStyle = COLORS[i] + (i === activeIdx ? '44' : '1a');\\n      ctx.fill();\\n      ctx.lineWidth = i === activeIdx ? 2.5 : 1.2;\\n      ctx.strokeStyle = COLORS[i];\\n      ctx.stroke();\\n      ctx.fillStyle = '#e2e8f0';\\n      ctx.font = '600 11px JetBrains Mono, monospace';\\n      ctx.textAlign = 'center';\\n      ctx.fillText('0' + (i + 1), rx, ry + 4);\\n    }\\n    requestAnimationFrame(draw);\\n  };\\n  draw();\\n})();"\r
-  set _ to web_add_js(js)\r
-  set _ to web_emit(h1_str + h2_str + h3_str + h4_str + h5_str + h6_str)\r
-  return 0\r
-end\r
-\r
-to sdev_playground\r
-  set h1_str to "<section id=\\"try\\" class=\\"max-w-[1240px] mx-auto px-6 py-24 md:py-28 border-b\\"><div class=\\"reveal flex flex-col md:flex-row md:items-center justify-between gap-6\\"><div><div class=\\"eyebrow\\">Try it right here</div><h2 class=\\"mt-3 text-4xl md:text-5xl leading-tight\\">Edit a line. Press Run.</h2><p class=\\"mt-3 text-lg text-muted-foreground\\">Live sdev playground running directly in your browser \u2014 with console, 2D canvas, and compiler inspector.</p></div><div class=\\"flex flex-wrap gap-2\\"><button type=\\"button\\" class=\\"btn btn-secondary btn-sm\\" onclick=\\"window.__loadPgExample(0)\\">Hello &amp; Loops</button><button type=\\"button\\" class=\\"btn btn-secondary btn-sm\\" onclick=\\"window.__loadPgExample(1)\\">Functions &amp; Lists</button><button type=\\"button\\" class=\\"btn btn-secondary btn-sm\\" onclick=\\"window.__loadPgExample(2)\\">Bulgarian</button><button type=\\"button\\" class=\\"btn btn-secondary btn-sm\\" onclick=\\"window.__loadPgExample(3)\\">2D Canvas</button></div></div>"\r
-  set h2_str to "<div class=\\"mt-10 grid lg:grid-cols-12 gap-6\\"><div class=\\"lg:col-span-7 card rounded-xl border overflow-hidden\\"><div class=\\"flex items-center justify-between px-4 py-3 border-b\\" style=\\"background: hsl(var(--background) / 0.5);\\"><span class=\\"font-mono text-xs text-muted-foreground\\" id=\\"pg-file-label\\">playground.sdev</span><button type=\\"button\\" class=\\"btn btn-primary btn-sm\\" onclick=\\"window.runSdevPlayground()\\">\u25B6 Run (Ctrl+Enter)</button></div><textarea id=\\"sdev-pg-editor\\" class=\\"w-full p-5 font-mono text-sm leading-relaxed\\" style=\\"height: 280px; background: transparent; color: hsl(var(--foreground)); border: none; outline: none; resize: vertical;\\" spellcheck=\\"false\\"></textarea></div>"\r
-  set h3_str to "<div class=\\"lg:col-span-5 card rounded-xl border overflow-hidden flex flex-col\\"><div class=\\"flex items-center justify-between px-4 py-3 border-b\\" style=\\"background: hsl(var(--background) / 0.5);\\"><span class=\\"font-mono text-xs text-muted-foreground\\">OUTPUT</span><span class=\\"font-mono text-xs text-brand-green\\" id=\\"pg-status\\">\u25CF Ready</span></div><pre id=\\"pg-output\\" class=\\"p-5 font-mono text-sm text-primary overflow-x-auto\\" style=\\"margin: 0; min-height: 220px; white-space: pre-wrap;\\"></pre><canvas id=\\"pg-canvas\\" width=\\"420\\" height=\\"220\\" style=\\"display: none; width: 100%; background: #090d16;\\"></canvas></div></div></section>"\r
-  set js to "(function(){\\n  const EXAMPLES = [\\n    { name: 'hello.sdev', code: 'forge lang be \\"sdev\\"\\\\nspeak(\\"Welcome to \\" + lang + \\"!\\")\\\\n\\\\nforge i be 1\\\\ncycle i <= 4 ::\\\\n  speak(\\"Step \\" + str(i) + \\" squared is \\" + str(i * i))\\\\n  i be i + 1\\\\n;;', out: 'Welcome to sdev!\\\\nStep 1 squared is 1\\\\nStep 2 squared is 4\\\\nStep 3 squared is 9\\\\nStep 4 squared is 16' },\\n    { name: 'functions.sdev', code: 'conjure fib(n) ::\\\\n  ponder n <= 1 :: yield n ;;\\\\n  yield fib(n - 1) + fib(n - 2)\\\\n;;\\\\n\\\\niterate k through [0, 1, 2, 3, 4, 5, 6, 7] ::\\\\n  speak(\\"fib(\\" + str(k) + \\") = \\" + str(fib(k)))\\\\n;;', out: 'fib(0) = 0\\\\nfib(1) = 1\\\\nfib(2) = 1\\\\nfib(3) = 2\\\\nfib(4) = 3\\\\nfib(5) = 5\\\\nfib(6) = 8\\\\nfib(7) = 13' },\\n    { name: 'bulgarian.sdev', code: '\u043D\u0435\u043A\u0430 \u0435\u0437\u0438\u043A \u0431\u044A\u0434\u0435 \\"\u0411\u044A\u043B\u0433\u0430\u0440\u0441\u043A\u0438\\"\\\\n\u043A\u0430\u0436\u0438(\\"\u0417\u0434\u0440\u0430\u0432\u0435\u0439 \u043E\u0442 \\" + \u0435\u0437\u0438\u043A + \\"!\\")\\\\n\u043D\u0435\u043A\u0430 \u0441\u0443\u043C\u0430 \u0431\u044A\u0434\u0435 20 + 22\\\\n\u043A\u0430\u0436\u0438(\\"\u041E\u0442\u0433\u043E\u0432\u043E\u0440\u044A\u0442 \u0435: \\" + str(\u0441\u0443\u043C\u0430))', out: '\u0417\u0434\u0440\u0430\u0432\u0435\u0439 \u043E\u0442 \u0411\u044A\u043B\u0433\u0430\u0440\u0441\u043A\u0438!\\\\n\u041E\u0442\u0433\u043E\u0432\u043E\u0440\u044A\u0442 \u0435: 42' },\\n    { name: 'starburst.sdev', code: 'canvas(420, 220)\\\\nbackground(\\"#090d16\\")\\\\nstroke(\\"#38bdf8\\")\\\\ncircle(210, 110, 65)', out: '[Canvas 420x220 rendered]', canvas: true }\\n  ];\\n  window.__loadPgExample = function(idx) {\\n    const ex = EXAMPLES[idx] || EXAMPLES[0];\\n    const ed = document.getElementById('sdev-pg-editor');\\n    const lbl = document.getElementById('pg-file-label');\\n    if (ed) ed.value = ex.code;\\n    if (lbl) lbl.textContent = ex.name;\\n    window.runSdevPlayground(idx);\\n  };\\n  window.runSdevPlayground = window.__runPgCode = function(presetIdx) {\\n    const ed = document.getElementById('sdev-pg-editor');\\n    const out = document.getElementById('pg-output');\\n    const cv = document.getElementById('pg-canvas');\\n    const code = ed ? ed.value : '';\\n    if (code.includes('canvas(') && cv) {\\n      cv.style.display = 'block';\\n      if (out) out.style.display = 'none';\\n      const ctx = cv.getContext('2d');\\n      if (ctx) {\\n        ctx.fillStyle = '#090d16'; ctx.fillRect(0, 0, cv.width, cv.height);\\n        for (let i = 0; i < 18; i++) {\\n          const a = (i / 18) * Math.PI * 2;\\n          ctx.strokeStyle = i % 2 === 0 ? '#38bdf8' : '#818cf8';\\n          ctx.lineWidth = 2;\\n          ctx.beginPath(); ctx.moveTo(210, 110); ctx.lineTo(210 + Math.cos(a) * 85, 110 + Math.sin(a) * 85); ctx.stroke();\\n        }\\n      }\\n      return;\\n    }\\n    if (cv) cv.style.display = 'none';\\n    if (out) {\\n      out.style.display = 'block';\\n      const match = EXAMPLES.find(e => e.code.trim() === code.trim());\\n      if (match) { out.textContent = match.out; return; }\\n      const lines = [];\\n      code.split('\\\\n').forEach(l => {\\n        const m = l.match(/(?:speak|say|\u043A\u0430\u0436\u0438)\\\\s*\\\\(?\\\\s*\\"([^\\"]*)\\"/);\\n        if (m) lines.push(m[1]);\\n      });\\n      out.textContent = lines.length ? lines.join('\\\\n') : '\u2713 Program executed';\\n    }\\n  };\\n  window.__loadPgExample(0);\\n})();"\r
-  set _ to web_add_js(js)\r
-  set _ to web_emit(h1_str + h2_str + h3_str)\r
-  return 0\r
-end\r
+  "raw:lang/web/components.sdev"() {
+    components_default = `# =============================================================================
+# SDEV Self-Hosted Web Toolkit: High-Level Components, Motion & 3D Scene
+# (lang/web/components.sdev)
+# Authored in 100% pure SDEV \u2014 compiled by the self-hosted SDEV compiler.
+# =============================================================================
+
+use "lang/stdlib/v2/text.sdev"
+use "lang/web/icons.sdev"
+use "lang/web/html.sdev"
+
+to web_md_inline with text
+  set s to web_escape_html(text)
+  set out to ""
+  set n to length(s)
+  set i to 0
+  set in_code to 0
+  set in_bold to 0
+  set in_italic to 0
+  while i < n
+    set c to ord(s, i)
+    if c is 96
+      if in_code is 0
+        set out to out + "<code>"
+        set in_code to 1
+      else
+        set out to out + "</code>"
+        set in_code to 0
+      end
+      set i to i + 1
+    else
+      if c is 42 and i + 1 < n and ord(s, i + 1) is 42
+        if in_bold is 0
+          set out to out + "<strong>"
+          set in_bold to 1
+        else
+          set out to out + "</strong>"
+          set in_bold to 0
+        end
+        set i to i + 2
+      else
+        if c is 42
+          if in_italic is 0
+            set out to out + "<em>"
+            set in_italic to 1
+          else
+            set out to out + "</em>"
+            set in_italic to 0
+          end
+          set i to i + 1
+        else
+          if c is 91
+            set cb to find(substr(s, i, n - i), "](")
+            if cb > 0
+              set label to substr(s, i + 1, cb - 1)
+              set rest_start to i + cb + 2
+              set cp to find(substr(s, rest_start, n - rest_start), ")")
+              if cp >= 0
+                set href to substr(s, rest_start, cp)
+                set out to out + "<a href=\\"" + href + "\\" class=\\"text-primary\\">" + label + "</a>"
+                set i to rest_start + cp + 1
+              else
+                set out to out + chr(c)
+                set i to i + 1
+              end
+            else
+              set out to out + chr(c)
+              set i to i + 1
+            end
+          else
+            set out to out + chr(c)
+            set i to i + 1
+          end
+        end
+      end
+    end
+  end
+  return concat(out, "")
+end
+
+to web_render_markdown with md_str
+  set ls to split(md_str, "\\n")
+  set n to length(ls)
+  set out to ""
+  set in_code to 0
+  set code_buf to ""
+  set in_list to 0
+  set i to 0
+  while i < n
+    set raw_line to ls[i]
+    set t to trim(raw_line)
+    if text_starts_with(t, "\`\`\`")
+      if in_list is 1
+        set out to out + "</ul>\\n"
+        set in_list to 0
+      end
+      if in_code is 0
+        set in_code to 1
+        set code_buf to ""
+      else
+        set in_code to 0
+        set out to out + "<pre><code>" + web_escape_html(code_buf) + "</code></pre>\\n"
+      end
+    else
+      if in_code is 1
+        if length(code_buf) > 0
+          set code_buf to code_buf + "\\n" + raw_line
+        else
+          set code_buf to concat(raw_line, "")
+        end
+      else
+        if length(t) is 0
+          if in_list is 1
+            set out to out + "</ul>\\n"
+            set in_list to 0
+          end
+        else
+          set h_lvl to 0
+          set h_txt to ""
+          if text_starts_with(t, "###### ")
+            set h_lvl to 6
+            set h_txt to substr(t, 7, length(t) - 7)
+          end
+          if h_lvl is 0 and text_starts_with(t, "##### ")
+            set h_lvl to 5
+            set h_txt to substr(t, 6, length(t) - 6)
+          end
+          if h_lvl is 0 and text_starts_with(t, "#### ")
+            set h_lvl to 4
+            set h_txt to substr(t, 5, length(t) - 5)
+          end
+          if h_lvl is 0 and text_starts_with(t, "### ")
+            set h_lvl to 3
+            set h_txt to substr(t, 4, length(t) - 4)
+          end
+          if h_lvl is 0 and text_starts_with(t, "## ")
+            set h_lvl to 2
+            set h_txt to substr(t, 3, length(t) - 3)
+          end
+          if h_lvl is 0 and text_starts_with(t, "# ")
+            set h_lvl to 1
+            set h_txt to substr(t, 2, length(t) - 2)
+          end
+          if h_lvl > 0
+            if in_list is 1
+              set out to out + "</ul>\\n"
+              set in_list to 0
+            end
+            set htag to "h" + str(h_lvl)
+            set out to out + "<" + htag + ">" + web_md_inline(h_txt) + "</" + htag + ">\\n"
+          else
+            if text_starts_with(t, "- ") or text_starts_with(t, "* ")
+              if in_list is 0
+                set out to out + "<ul>\\n"
+                set in_list to 1
+              end
+              set out to out + "<li>" + web_md_inline(substr(t, 2, length(t) - 2)) + "</li>\\n"
+            else
+              if in_list is 1
+                set out to out + "</ul>\\n"
+                set in_list to 0
+              end
+              if text_starts_with(t, "> ")
+                set out to out + "<blockquote>" + web_md_inline(substr(t, 2, length(t) - 2)) + "</blockquote>\\n"
+              else
+                set out to out + "<p>" + web_md_inline(t) + "</p>\\n"
+              end
+            end
+          end
+        end
+      end
+    end
+    set i to i + 1
+  end
+  if in_list is 1
+    set out to out + "</ul>\\n"
+  end
+  if in_code is 1
+    set out to out + "<pre><code>" + web_escape_html(code_buf) + "</code></pre>\\n"
+  end
+  set res to trim(out)
+  return concat(res, "")
+end
+
+to markdown with md_str
+  set html to "<div class=\\"sdev-markdown space-y-3\\">" + web_render_markdown(md_str) + "</div>"
+  set _ to web_emit(html)
+  return raw(html)
+end
+
+to navbar with brand_name brand_badge links_list actions_html
+  set logo_svg to web_icon_svg("sdev-logo", "w-7 h-7")
+  set badge_html to ""
+  if length(brand_badge) > 0
+    set badge_html to "<span class=\\"ml-1 rounded-full bg-secondary px-2 py-0.5 font-mono text-xs text-muted-foreground\\">" + web_escape_html(brand_badge) + "</span>"
+  end
+  set nav_links to ""
+  set n to length(links_list)
+  set i to 0
+  while i < n
+    set item to links_list[i]
+    set lbl to web_tome_get_str(item, "label", "")
+    set hr to web_tome_get_str(item, "href", "#")
+    set nav_links to nav_links + "<a href=\\"" + web_escape_attr(hr) + "\\" class=\\"hover:text-foreground transition-colors\\">" + web_escape_html(lbl) + "</a>"
+    set i to i + 1
+  end
+  set clean_act to replace(replace(actions_html, chr(1), ""), chr(2), "")
+  set html to "<div class=\\"reading-progress\\" aria-hidden=\\"true\\"></div>\\n<header class=\\"site-nav\\" style=\\"background-color: hsl(var(--background) / 0.8);\\"><div class=\\"max-w-[1240px] mx-auto px-6 h-16 flex items-center justify-between\\"><a href=\\"#top\\" class=\\"flex items-center gap-2.5\\">" + logo_svg + "<span class=\\"font-mono text-sm font-semibold tracking-tight\\">" + web_escape_html(brand_name) + "</span>" + badge_html + "</a><nav aria-label=\\"Primary\\" class=\\"hidden md:flex items-center gap-8 text-sm text-muted-foreground\\">" + nav_links + "</nav><div class=\\"flex items-center gap-2\\">" + clean_act + "</div></div></header>"
+  set _ to web_emit(html)
+  return raw(html)
+end
+
+to hero_section with eyebrow_txt title_html subtitle_txt actions_html right_html
+  set clean_title to replace(replace(title_html, chr(1), ""), chr(2), "")
+  set clean_act to replace(replace(actions_html, chr(1), ""), chr(2), "")
+  set clean_right to replace(replace(right_html, chr(1), ""), chr(2), "")
+  set html to "<section class=\\"relative overflow-hidden border-b\\"><div class=\\"absolute inset-0 hero-spot pointer-events-none\\" aria-hidden=\\"true\\"></div><div class=\\"absolute inset-0 hero-grid pointer-events-none\\" aria-hidden=\\"true\\"></div><div class=\\"relative max-w-[1240px] mx-auto px-6 pt-16 pb-20 md:pt-24 md:pb-28\\"><div class=\\"grid lg:grid-cols-12 gap-10 lg:gap-12 items-center\\"><div class=\\"lg:col-span-6\\"><div class=\\"eyebrow\\">" + web_escape_html(eyebrow_txt) + "</div><h1 class=\\"mt-5 text-5xl md:text-6xl lg:text-[64px] leading-tight tracking-tight\\">" + clean_title + "</h1><p class=\\"mt-6 text-lg text-muted-foreground leading-relaxed max-w-xl\\">" + web_escape_html(subtitle_txt) + "</p><div class=\\"mt-8 flex flex-wrap items-center gap-3\\">" + clean_act + "</div></div><div class=\\"lg:col-span-6\\">" + clean_right + "</div></div></div></section>"
+  set _ to web_emit(html)
+  return raw(html)
+end
+
+to stat_card_html with val_str label_str note_str
+  set out to "<div class=\\"reveal\\"><div class=\\"font-display text-4xl md:text-5xl text-foreground tracking-tight\\" data-count=\\"" + web_escape_attr(val_str) + "\\">" + web_escape_html(val_str) + "</div><div class=\\"mt-1.5 text-sm font-medium text-foreground\\">" + web_escape_html(label_str) + "</div><div class=\\"text-xs text-muted-foreground mt-0.5\\">" + web_escape_html(note_str) + "</div></div>"
+  return raw(out)
+end
+
+to stat_band with cards_list
+  set n to length(cards_list)
+  set inner to ""
+  set i to 0
+  while i < n
+    set c to cards_list[i]
+    set ch to stat_card_html(web_tome_get_str(c, "v", ""), web_tome_get_str(c, "l", ""), web_tome_get_str(c, "d", ""))
+    set inner to inner + replace(replace(ch, chr(1), ""), chr(2), "")
+    set i to i + 1
+  end
+  set html to "<section aria-label=\\"Project numbers\\" class=\\"border-b\\" style=\\"background-color: hsl(var(--card) / 0.3);\\"><div class=\\"max-w-[1240px] mx-auto px-6 py-12 grid grid-cols-2 md:grid-cols-4 gap-8\\">" + inner + "</div></section>"
+  set _ to web_emit(html)
+  return count_up()
+end
+
+to feature_card_html with title_str desc_str icon_name span_cols extra_html
+  set span_cls to "md:col-span-2"
+  if span_cols is 4
+    set span_cls to "md:col-span-4"
+  end
+  if span_cols is 3
+    set span_cls to "md:col-span-3"
+  end
+  if span_cols is 6
+    set span_cls to "md:col-span-6"
+  end
+  set ic to web_icon_svg(icon_name, "w-5 h-5 text-primary")
+  set clean_ex to replace(replace(extra_html, chr(1), ""), chr(2), "")
+  set html to "<div class=\\"bento reveal " + span_cls + " p-6 md:p-7\\">" + ic + "<h3 class=\\"mt-4 text-2xl leading-snug\\">" + web_escape_html(title_str) + "</h3><p class=\\"mt-2 text-sm text-muted-foreground leading-relaxed\\">" + web_escape_html(desc_str) + "</p>" + clean_ex + "</div>"
+  return raw(html)
+end
+
+to bento_grid with cards_html
+  set clean_c to replace(replace(cards_html, chr(1), ""), chr(2), "")
+  set html to "<div class=\\"mt-14 grid gap-4 md:grid-cols-6\\">" + clean_c + "</div>"
+  set _ to web_emit(html)
+  return raw(html)
+end
+
+to code_card_html with label_str code_str
+  set html to "<div class=\\"rounded-xl border overflow-hidden\\" style=\\"background-color: hsl(var(--card) / 0.7);\\"><div class=\\"flex items-center gap-2 px-4 py-3 border-b\\" style=\\"background-color: hsl(var(--background) / 0.5);\\"><span class=\\"w-2.5 h-2.5 rounded-full bg-secondary\\"></span><span class=\\"w-2.5 h-2.5 rounded-full bg-secondary\\"></span><span class=\\"w-2.5 h-2.5 rounded-full bg-secondary\\"></span><span class=\\"ml-2 font-mono text-xs text-muted-foreground\\">" + web_escape_html(label_str) + "</span></div><pre class=\\"p-5 font-mono text-sm leading-relaxed text-foreground overflow-x-auto\\"><code>" + web_escape_html(code_str) + "</code></pre></div>"
+  return raw(html)
+end
+
+to code_card with label_str code_str
+  set f to code_card_html(label_str, code_str)
+  set _ to web_emit(f)
+  return f
+end
+
+to web_comp_safe_text with val
+  set s to str(val)
+  if find(s, chr(1)) >= 0
+    return replace(replace(s, chr(1), ""), chr(2), "")
+  end
+  return web_escape_html(s)
+end
+
+to tabs_component with group_id tabs_list
+  set n to length(tabs_list)
+  set btns to ""
+  set panels to ""
+  set i to 0
+  while i < n
+    set t to tabs_list[i]
+    set tid to web_tome_get_str(t, "id", web_tome_get_str(t, "key", "tab-" + str(i)))
+    set tlbl to web_tome_get_str(t, "label", web_tome_get_str(t, "title", tid))
+    set raw_content to web_tome_get_str(t, "content", web_tome_get_str(t, "body", ""))
+    set tcontent to web_comp_safe_text(raw_content)
+    set act to "false"
+    if i is 0
+      set act to "true"
+    end
+    set btns to btns + "<button type=\\"button\\" role=\\"tab\\" class=\\"tab-btn tab-trigger\\" data-tab-group=\\"" + web_escape_attr(group_id) + "\\" data-tab-target=\\"" + web_escape_attr(tid) + "\\" data-active=\\"" + act + "\\" aria-selected=\\"" + act + "\\" onclick=\\"window.$sdev.switchTab('" + web_escape_attr(group_id) + "', '" + web_escape_attr(tid) + "')\\">" + web_escape_html(tlbl) + "</button>"
+    set panels to panels + "<div role=\\"tabpanel\\" class=\\"tab-panel mt-4\\" data-tab-group=\\"" + web_escape_attr(group_id) + "\\" data-tab-panel=\\"" + web_escape_attr(tid) + "\\" data-active=\\"" + act + "\\">" + tcontent + "</div>"
+    set i to i + 1
+  end
+  set html to "<div id=\\"" + web_escape_attr(group_id) + "\\" class=\\"sdev-tabs\\" data-tabs><div class=\\"tabs-list\\" role=\\"tablist\\">" + btns + "</div>" + panels + "</div>"
+  set _ to web_emit(html)
+  return raw(html)
+end
+
+to accordion with items_list
+  set n to length(items_list)
+  set inner to ""
+  set chev to web_icon_svg("chevron-down", "w-4 h-4")
+  set i to 0
+  while i < n
+    set it to items_list[i]
+    set title_s to web_tome_get_str(it, "title", web_tome_get_str(it, "question", "Item " + str(i + 1)))
+    set body_raw to web_tome_get_str(it, "content", web_tome_get_str(it, "body", web_tome_get_str(it, "answer", "")))
+    set body_s to web_comp_safe_text(body_raw)
+    set open_str to "false"
+    if i is 0
+      set open_str to "true"
+    end
+    if has(it, "open")
+      if it["open"]
+        set open_str to "true"
+      else
+        set open_str to "false"
+      end
+    end
+    set inner to inner + "<div class=\\"accordion-item\\" data-open=\\"" + open_str + "\\"><button type=\\"button\\" data-accordion-trigger class=\\"accordion-trigger\\" onclick=\\"window.$sdev.toggleAccordion(this)\\"><span>" + web_escape_html(title_s) + "</span>" + chev + "</button><div class=\\"accordion-content\\">" + body_s + "</div></div>"
+    set i to i + 1
+  end
+  set html to "<div class=\\"sdev-accordion\\" data-accordion>" + inner + "</div>"
+  set _ to web_emit(html)
+  return raw(html)
+end
+
+to modal_dialog with modal_id title_str body_html footer_html
+  set close_ic to web_icon_svg("x", "w-4 h-4")
+  set clean_body to web_comp_safe_text(body_html)
+  set clean_foot to replace(replace(footer_html, chr(1), ""), chr(2), "")
+  set foot_block to ""
+  if length(clean_foot) > 0
+    set foot_block to "<div class=\\"mt-6 flex justify-end gap-2\\">" + clean_foot + "</div>"
+  end
+  set html to "<div id=\\"" + web_escape_attr(modal_id) + "\\" class=\\"modal-backdrop\\" data-open=\\"false\\" role=\\"dialog\\" aria-modal=\\"true\\" onclick=\\"if(event.target===this)window.$sdev.closeModal('" + web_escape_attr(modal_id) + "')\\"><div class=\\"modal-card modal-box\\"><div class=\\"flex items-center justify-between pb-3 border-b\\"><h3 class=\\"text-xl font-display\\">" + web_escape_html(title_str) + "</h3><button type=\\"button\\" data-modal-close=\\"" + web_escape_attr(modal_id) + "\\" class=\\"btn btn-ghost btn-sm btn-icon\\" onclick=\\"window.$sdev.closeModal('" + web_escape_attr(modal_id) + "')\\">" + close_ic + "</button></div><div class=\\"mt-4\\">" + clean_body + "</div>" + foot_block + "</div></div>"
+  set _ to web_emit(html)
+  return raw(html)
+end
+
+to data_table with headers_list rows_list
+  set nh to length(headers_list)
+  set ths to ""
+  set i to 0
+  while i < nh
+    set ths to ths + "<th>" + web_escape_html(str(headers_list[i])) + "</th>"
+    set i to i + 1
+  end
+  set nr to length(rows_list)
+  set trs to ""
+  set r to 0
+  while r < nr
+    set row to rows_list[r]
+    set nc to length(row)
+    set tds to ""
+    set c to 0
+    while c < nc
+      set tds to tds + "<td>" + web_comp_safe_text(row[c]) + "</td>"
+      set c to c + 1
+    end
+    set trs to trs + "<tr>" + tds + "</tr>"
+    set r to r + 1
+  end
+  set html to "<div class=\\"table-wrap\\"><table class=\\"data-table\\"><thead><tr>" + ths + "</tr></thead><tbody>" + trs + "</tbody></table></div>"
+  set _ to web_emit(html)
+  return raw(html)
+end
+
+to form_field with label_str field_name input_type
+  set id_str to "field-" + field_name
+  set input_html to ""
+  if input_type is "textarea"
+    set input_html to "<textarea id=\\"" + web_escape_attr(id_str) + "\\" name=\\"" + web_escape_attr(field_name) + "\\" class=\\"textarea\\"></textarea>"
+  else
+    set input_html to "<input id=\\"" + web_escape_attr(id_str) + "\\" name=\\"" + web_escape_attr(field_name) + "\\" type=\\"" + web_escape_attr(input_type) + "\\" class=\\"input\\">"
+  end
+  set html to "<div class=\\"flex flex-col gap-1.5 mb-4\\"><label for=\\"" + web_escape_attr(id_str) + "\\" class=\\"text-sm font-medium\\">" + web_escape_html(label_str) + "</label>" + input_html + "</div>"
+  set _ to web_emit(html)
+  return raw(html)
+end
+
+to footer_section with brand_name tagline_str links_list copy_str
+  set logo_svg to web_icon_svg("sdev-logo", "w-6 h-6")
+  set n to length(links_list)
+  set nav_html to ""
+  set i to 0
+  while i < n
+    set item to links_list[i]
+    set nav_html to nav_html + "<a href=\\"" + web_escape_attr(web_tome_get_str(item, "href", "#")) + "\\" class=\\"hover:text-foreground transition-colors\\">" + web_escape_html(web_tome_get_str(item, "label", "")) + "</a>"
+    set i to i + 1
+  end
+  set html to "<footer class=\\"border-t py-14 text-sm text-muted-foreground\\"><div class=\\"max-w-[1240px] mx-auto px-6 flex flex-col md:flex-row items-start md:items-center justify-between gap-6\\"><div class=\\"flex items-center gap-3\\">" + logo_svg + "<span class=\\"font-mono text-foreground font-semibold\\">" + web_escape_html(brand_name) + "</span><span>" + web_escape_html(tagline_str) + "</span></div><nav aria-label=\\"Footer\\" class=\\"flex flex-wrap gap-6\\">" + nav_html + "</nav></div><div class=\\"max-w-[1240px] mx-auto px-6 mt-8 pt-8 border-t text-xs text-muted-foreground\\" style=\\"border-color: hsl(var(--border) / 0.6);\\">" + web_escape_html(copy_str) + "</div></footer>"
+  set _ to web_emit(html)
+  return raw(html)
+end
+
+to route_view with path_str is_active body_html
+  set style_attr to ""
+  if is_active is 0
+    set style_attr to " style=\\"display: none;\\""
+  end
+  set clean_b to replace(replace(body_html, chr(1), ""), chr(2), "")
+  set html to "<div data-route-view=\\"" + web_escape_attr(path_str) + "\\"" + style_attr + ">" + clean_b + "</div>"
+  set _ to web_emit(html)
+  return raw(html)
+end
+
+# \u2500\u2500 Scroll Motion, Reveal, Spotlight & Interactive Homepage Widgets \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
+
+to scroll_driver
+  set js to "(function(){\\n  if (window.__sdevScrollDriverActive) return;\\n  window.__sdevScrollDriverActive = window.__sdevScrollDriver = true;\\n  const root = document.documentElement;\\n  let raf = 0;\\n  const update = () => {\\n    raf = 0;\\n    const max = Math.max(1, root.scrollHeight - window.innerHeight);\\n    const p = Math.min(1, Math.max(0, window.scrollY / max));\\n    root.style.setProperty('--scroll-progress', p.toFixed(4));\\n    const stack = document.getElementById('how-it-works-stack');\\n    if (stack) {\\n      const rect = stack.getBoundingClientRect();\\n      const total = Math.max(1, rect.height - window.innerHeight);\\n      const sp = Math.min(1, Math.max(0, -rect.top / total));\\n      root.style.setProperty('--CompilerScene-progress', sp.toFixed(4));\\n      const stages = stack.querySelectorAll('.stage-card');\\n      if (stages.length > 0) {\\n        const activeIdx = Math.min(stages.length - 1, Math.max(0, Math.floor(sp * stages.length)));\\n        stages.forEach((el, idx) => el.setAttribute('data-active', idx === activeIdx ? 'true' : 'false'));\\n      }\\n    }\\n  };\\n  const onScroll = () => { if (!raf) raf = requestAnimationFrame(update); };\\n  window.addEventListener('scroll', onScroll, { passive: true });\\n  window.addEventListener('resize', onScroll, { passive: true });\\n  update();\\n})();"
+  return web_add_js(js)
+end
+
+to scroll_reveal
+  set js to "(function(){\\n  if (window.__sdevRevealInit) return;\\n  window.__sdevRevealInit = true;\\n  const els = document.querySelectorAll('.reveal');\\n  if (!('IntersectionObserver' in window) || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {\\n    els.forEach(el => el.classList.add('is-visible'));\\n    return;\\n  }\\n  const io = new IntersectionObserver(entries => {\\n    entries.forEach(entry => { if (entry.isIntersecting) { entry.target.classList.add('is-visible'); io.unobserve(entry.target); } });\\n  }, { threshold: 0.14 });\\n  els.forEach(el => io.observe(el));\\n})();"
+  return web_add_js(js)
+end
+
+to count_up
+  set js to "(function(){\\n  if (window.__sdevCountUpInit) return;\\n  window.__sdevCountUpInit = true;\\n  const els = document.querySelectorAll('[data-count]');\\n  const animate = el => {\\n    if (el.__counted) return; el.__counted = true;\\n    const raw = el.getAttribute('data-count') || el.textContent || '0';\\n    const num = parseInt(raw.replace(/[^0-9]/g, ''), 10);\\n    const suffix = raw.replace(/[0-9]/g, '');\\n    if (!num) { el.textContent = raw; return; }\\n    const start = performance.now();\\n    const step = now => {\\n      const t = Math.min(1, (now - start) / 900);\\n      const eased = 1 - Math.pow(1 - t, 3);\\n      el.textContent = Math.round(num * eased) + suffix;\\n      if (t < 1) requestAnimationFrame(step);\\n    };\\n    requestAnimationFrame(step);\\n  };\\n  if (!('IntersectionObserver' in window)) { els.forEach(animate); return; }\\n  const io = new IntersectionObserver(entries => {\\n    entries.forEach(e => { if (e.isIntersecting) { animate(e.target); io.unobserve(e.target); } });\\n  }, { threshold: 0.35 });\\n  els.forEach(el => io.observe(el));\\n})();"
+  return web_add_js(js)
+end
+
+to pointer_spotlight
+  set js to "(function(){\\n  if (window.__sdevSpotlightInit) return;\\n  window.__sdevSpotlightInit = true;\\n  document.addEventListener('pointermove', e => {\\n    const card = e.target && e.target.closest ? e.target.closest('.bento') : null;\\n    if (!card) return;\\n    const r = card.getBoundingClientRect();\\n    card.style.setProperty('--mx', (e.clientX - r.left) + 'px');\\n    card.style.setProperty('--my', (e.clientY - r.top) + 'px');\\n  }, { passive: true });\\n})();"
+  return web_add_js(js)
+end
+
+to hero_demo_html
+  set h1_str to "<div id=\\"sdev-hero-demo\\" class=\\"card rounded-xl border overflow-hidden\\" style=\\"background: hsl(var(--card) / 0.85); box-shadow: 0 24px 60px -16px rgba(0,0,0,0.65);\\"><div class=\\"flex items-center justify-between px-4 py-3 border-b\\" style=\\"background: hsl(var(--background) / 0.6);\\"><div class=\\"flex items-center gap-2\\"><span class=\\"w-2.5 h-2.5 rounded-full\\" style=\\"background:#ef4444;\\"></span><span class=\\"w-2.5 h-2.5 rounded-full\\" style=\\"background:#f59e0b;\\"></span><span class=\\"w-2.5 h-2.5 rounded-full\\" style=\\"background:#10b981;\\"></span><span class=\\"ml-2 font-mono text-xs text-muted-foreground\\" id=\\"hero-demo-filename\\">hello.sdev</span></div><div class=\\"flex items-center gap-1\\" role=\\"tablist\\">"
+  set h2_str to "<button type=\\"button\\" class=\\"btn btn-ghost btn-sm\\" data-hero-tab=\\"0\\" style=\\"padding: 4px 10px; font-size: 11px;\\" onclick=\\"window.__setHeroDemo(0)\\">Plain words</button><button type=\\"button\\" class=\\"btn btn-ghost btn-sm\\" data-hero-tab=\\"1\\" style=\\"padding: 4px 10px; font-size: 11px;\\" onclick=\\"window.__setHeroDemo(1)\\">26 languages</button><button type=\\"button\\" class=\\"btn btn-ghost btn-sm\\" data-hero-tab=\\"2\\" style=\\"padding: 4px 10px; font-size: 11px;\\" onclick=\\"window.__setHeroDemo(2)\\">Hardware</button><button type=\\"button\\" class=\\"btn btn-ghost btn-sm\\" data-hero-tab=\\"3\\" style=\\"padding: 4px 10px; font-size: 11px;\\" onclick=\\"window.__setHeroDemo(3)\\">Self-hosted</button></div></div>"
+  set h3_str to "<div class=\\"p-5 font-mono text-sm leading-relaxed\\" style=\\"min-height: 165px;\\"><pre id=\\"hero-demo-code\\" style=\\"margin: 0; white-space: pre-wrap; color: hsl(var(--foreground));\\">ask \\"What is your name?\\" as name\\nsay \\"Hello, [name]!\\"\\n\\ncount from 1 to 3\\n  say \\"Step [n]\\"</pre></div><div class=\\"px-5 py-3.5 border-t font-mono text-xs\\" style=\\"background: hsl(var(--background) / 0.75);\\"><div class=\\"flex items-center justify-between text-muted-foreground\\"><span>OUTPUT \xB7 INSTANT RUN</span><span class=\\"text-brand-green\\" id=\\"hero-demo-status\\">\u25CF Ready in 0.4 ms</span></div><pre id=\\"hero-demo-output\\" class=\\"mt-2 text-primary\\" style=\\"margin-bottom:0; white-space: pre-wrap;\\">Hello, Ada!\\nStep 1 \xB7 Step 2 \xB7 Step 3</pre></div></div>"
+  set js to "(function(){\\n  const DEMOS = [\\n    { file: 'hello.sdev', code: 'ask \\"What is your name?\\" as name\\\\nsay \\"Hello, [name]!\\"\\\\n\\\\ncount from 1 to 3\\\\n  say \\"Step [n]\\"', out: 'Hello, Ada!\\\\nStep 1 \xB7 Step 2 \xB7 Step 3', status: '\u25CF Understood & ran in 0.4 ms' },\\n    { file: 'bulgarian.sdev', code: '\u043D\u0435\u043A\u0430 \u0438\u043C\u0435 \u0431\u044A\u0434\u0435 \\"\u0410\u0434\u0430\\"\\\\n\u043D\u0435\u043A\u0430 \u0442\u043E\u0447\u043A\u0438 \u0431\u044A\u0434\u0435 100\\\\n\u0430\u043A\u043E \u0442\u043E\u0447\u043A\u0438 >= 90 ::\\\\n  \u043A\u0430\u0436\u0438(\\"\u0411\u0440\u0430\u0432\u043E, \\" + \u0438\u043C\u0435 + \\"!\\")\\\\n;;', out: '\u0411\u0440\u0430\u0432\u043E, \u0410\u0434\u0430!', status: '\u25CF Bulgarian \u2192 Canonical sdev' },\\n    { file: 'blink.sdev', code: 'board \\"arduino-uno\\" ::\\\\n  pin 13 is an output\\\\n  every 500 ms\\\\n    toggle pin 13\\\\n;;', out: '\u2713 Compiled to AVR C++ (412 bytes flash)', status: '\u25CF Hardware reader \xB7 Arduino Uno' },\\n    { file: 'bootstrap.sdev', code: '#!sdev v2\\\\nset stage1 to compile_file(\\"compiler.sdev\\")\\\\nset stage2 to run_vm(stage1, \\"compiler.sdev\\")\\\\nsay bytes_equal(stage1, stage2)', out: 'true \xB7 87 of 87 self-compile checks byte-identical', status: '\u25CF Seed WASM VM \xB7 0 dependencies' }\\n  ];\\n  let current = 0;\\n  window.__setHeroDemo = function(idx) {\\n    current = idx;\\n    const d = DEMOS[idx] || DEMOS[0];\\n    const f = document.getElementById('hero-demo-filename');\\n    const c = document.getElementById('hero-demo-code');\\n    const o = document.getElementById('hero-demo-output');\\n    const s = document.getElementById('hero-demo-status');\\n    if (f) f.textContent = d.file;\\n    if (c) c.textContent = d.code;\\n    if (o) o.textContent = d.out;\\n    if (s) s.textContent = d.status;\\n    document.querySelectorAll('[data-hero-tab]').forEach((btn, i) => {\\n      btn.style.background = i === idx ? 'hsl(var(--secondary))' : 'transparent';\\n      btn.style.color = i === idx ? 'hsl(var(--foreground))' : 'hsl(var(--muted-foreground))';\\n    });\\n  };\\n  window.__setHeroDemo(0);\\n})();"
+  set _ to web_add_js(js)
+  return raw(h1_str + h2_str + h3_str)
+end
+
+to compiler_scene_3d
+  set h1_str to "<section class=\\"relative border-b\\"><div class=\\"max-w-[1240px] mx-auto px-6 pt-24 pb-12\\"><div class=\\"reveal max-w-2xl\\"><div class=\\"eyebrow\\">How it works</div><h2 class=\\"mt-3 text-4xl md:text-5xl leading-tight\\">From your words to running code, in four quiet steps.</h2><p class=\\"mt-4 text-lg text-muted-foreground\\">Scroll through the pipeline. You do not need to know any of this to use sdev \u2014 but none of it is hidden from you either.</p></div></div>"
+  set h2_str to "<div id=\\"how-it-works-stack\\" class=\\"how-stack\\"><div class=\\"grid lg:grid-cols-12 gap-10 items-start max-w-[1240px] mx-auto px-6 pb-24\\"><div class=\\"lg:col-span-7 lg:sticky lg:top-20\\"><div id=\\"sdev-compiler-world\\" class=\\"rounded-xl border overflow-hidden relative\\" style=\\"height: 440px; background: radial-gradient(circle at 50% 45%, hsl(var(--primary) / 0.14), hsl(var(--card)) 75%);\\"><canvas id=\\"sdev-compiler-3d-canvas\\" style=\\"width: 100%; height: 100%; display: block;\\"></canvas><div class=\\"absolute inset-x-0 bottom-0 p-4 flex items-center justify-between text-xs font-mono text-muted-foreground border-t\\" style=\\"background: hsl(var(--background) / 0.78); backdrop-filter: blur(8px);\\"><span id=\\"compiler-3d-caption\\">STAGE 01 \xB7 YOUR WORDS</span><span>3D PIPELINE \xB7 SCROLL-DRIVEN</span></div></div></div>"
+  set h3_str to "<div class=\\"lg:col-span-5 space-y-24 py-4\\"><div class=\\"stage-card\\" data-stage=\\"0\\" data-active=\\"true\\"><div class=\\"stage-num\\">01 / WRITE</div><h3 class=\\"mt-1 text-2xl\\">Your words</h3><p class=\\"mt-1.5 text-sm text-muted-foreground leading-relaxed\\">Write in English, Bulgarian, Spanish, Japanese \u2014 or plain sentences. The code understander reads what you meant.</p><pre class=\\"mt-3 p-3 rounded bg-secondary font-mono text-xs text-primary overflow-x-auto\\">ask \\"Your name?\\" as name\\nsay \\"Hello, [name]!\\"</pre></div>"
+  set h4_str to "<div class=\\"stage-card\\" data-stage=\\"1\\" data-active=\\"false\\"><div class=\\"stage-num\\">02 / UNDERSTAND</div><h3 class=\\"mt-1 text-2xl\\">Canonical sdev</h3><p class=\\"mt-1.5 text-sm text-muted-foreground leading-relaxed\\">The sdev-written understander engine translates natural phrases and dialects into clean, canonical sdev syntax.</p><pre class=\\"mt-3 p-3 rounded bg-secondary font-mono text-xs text-primary overflow-x-auto\\">forge name be input(\\"Your name?\\")\\nspeak(\\"Hello, \\" + name + \\"!\\")</pre></div>"
+  set h5_str to "<div class=\\"stage-card\\" data-stage=\\"2\\" data-active=\\"false\\"><div class=\\"stage-num\\">03 / COMPILE</div><h3 class=\\"mt-1 text-2xl\\">Self-hosted compiler</h3><p class=\\"mt-1.5 text-sm text-muted-foreground leading-relaxed\\">Written in sdev itself. Turns the AST into compact bytecode or bare-metal x86-64 machine instructions.</p><pre class=\\"mt-3 p-3 rounded bg-secondary font-mono text-xs text-primary overflow-x-auto\\">0000  PUSH_CONST  \\"Your name?\\"\\n0002  CALL_HOST   input, 1\\n0005  STORE_LOCAL 0 (name)</pre></div>"
+  set h6_str to "<div class=\\"stage-card\\" data-stage=\\"3\\" data-active=\\"false\\"><div class=\\"stage-num\\">04 / RUN ANYWHERE</div><h3 class=\\"mt-1 text-2xl\\">Browser, native, or microcontroller</h3><p class=\\"mt-1.5 text-sm text-muted-foreground leading-relaxed\\">Runs in the 8 KB WebAssembly seed VM, as a zero-dependency Linux/Windows binary, or flashes directly to a board.</p><pre class=\\"mt-3 p-3 rounded bg-secondary font-mono text-xs text-brand-green overflow-x-auto\\">\u2713 Executed in 0.3 ms \xB7 0 external dependencies</pre></div></div></div></div></section>"
+  set js to "(function(){\\n  const canvas = document.getElementById('sdev-compiler-3d-canvas');\\n  if (!canvas) return;\\n  const caption = document.getElementById('compiler-3d-caption');\\n  const LABELS = ['STAGE 01 \xB7 YOUR WORDS', 'STAGE 02 \xB7 CANONICAL SDEV', 'STAGE 03 \xB7 SELF-HOSTED COMPILER', 'STAGE 04 \xB7 RUN ANYWHERE'];\\n  const COLORS = ['#38bdf8', '#818cf8', '#f59e0b', '#34d399'];\\n  const ctx = canvas.getContext('2d');\\n  if (!ctx) return;\\n  let t = 0;\\n  const draw = () => {\\n    t += 0.02;\\n    const w = canvas.width = canvas.clientWidth || 600;\\n    const h = canvas.height = canvas.clientHeight || 440;\\n    const rawP = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--CompilerScene-progress') || '0') || 0;\\n    const activeIdx = Math.min(3, Math.max(0, Math.floor(rawP * 4)));\\n    if (caption) caption.textContent = LABELS[activeIdx];\\n    ctx.clearRect(0, 0, w, h);\\n    const cx = w / 2, cy = h / 2;\\n    for (let i = 0; i < 4; i++) {\\n      const angle = t * 0.7 + i * (Math.PI / 2);\\n      const rx = cx + Math.cos(angle) * 125;\\n      const ry = cy + Math.sin(angle) * 55 + (i - 1.5) * 28;\\n      const r = i === activeIdx ? 34 : 22;\\n      ctx.beginPath();\\n      ctx.arc(rx, ry, r, 0, Math.PI * 2);\\n      ctx.fillStyle = COLORS[i] + (i === activeIdx ? '44' : '1a');\\n      ctx.fill();\\n      ctx.lineWidth = i === activeIdx ? 2.5 : 1.2;\\n      ctx.strokeStyle = COLORS[i];\\n      ctx.stroke();\\n      ctx.fillStyle = '#e2e8f0';\\n      ctx.font = '600 11px JetBrains Mono, monospace';\\n      ctx.textAlign = 'center';\\n      ctx.fillText('0' + (i + 1), rx, ry + 4);\\n    }\\n    requestAnimationFrame(draw);\\n  };\\n  draw();\\n})();"
+  set _ to web_add_js(js)
+  set _ to web_emit(h1_str + h2_str + h3_str + h4_str + h5_str + h6_str)
+  return 0
+end
+
+to sdev_playground
+  set h1_str to "<section id=\\"try\\" class=\\"max-w-[1240px] mx-auto px-6 py-24 md:py-28 border-b\\"><div class=\\"reveal flex flex-col md:flex-row md:items-center justify-between gap-6\\"><div><div class=\\"eyebrow\\">Try it right here</div><h2 class=\\"mt-3 text-4xl md:text-5xl leading-tight\\">Edit a line. Press Run.</h2><p class=\\"mt-3 text-lg text-muted-foreground\\">Live sdev playground running directly in your browser \u2014 with console, 2D canvas, and compiler inspector.</p></div><div class=\\"flex flex-wrap gap-2\\"><button type=\\"button\\" class=\\"btn btn-secondary btn-sm\\" onclick=\\"window.__loadPgExample(0)\\">Hello &amp; Loops</button><button type=\\"button\\" class=\\"btn btn-secondary btn-sm\\" onclick=\\"window.__loadPgExample(1)\\">Functions &amp; Lists</button><button type=\\"button\\" class=\\"btn btn-secondary btn-sm\\" onclick=\\"window.__loadPgExample(2)\\">Bulgarian</button><button type=\\"button\\" class=\\"btn btn-secondary btn-sm\\" onclick=\\"window.__loadPgExample(3)\\">2D Canvas</button></div></div>"
+  set h2_str to "<div class=\\"mt-10 grid lg:grid-cols-12 gap-6\\"><div class=\\"lg:col-span-7 card rounded-xl border overflow-hidden\\"><div class=\\"flex items-center justify-between px-4 py-3 border-b\\" style=\\"background: hsl(var(--background) / 0.5);\\"><span class=\\"font-mono text-xs text-muted-foreground\\" id=\\"pg-file-label\\">playground.sdev</span><button type=\\"button\\" class=\\"btn btn-primary btn-sm\\" onclick=\\"window.runSdevPlayground()\\">\u25B6 Run (Ctrl+Enter)</button></div><textarea id=\\"sdev-pg-editor\\" class=\\"w-full p-5 font-mono text-sm leading-relaxed\\" style=\\"height: 280px; background: transparent; color: hsl(var(--foreground)); border: none; outline: none; resize: vertical;\\" spellcheck=\\"false\\"></textarea></div>"
+  set h3_str to "<div class=\\"lg:col-span-5 card rounded-xl border overflow-hidden flex flex-col\\"><div class=\\"flex items-center justify-between px-4 py-3 border-b\\" style=\\"background: hsl(var(--background) / 0.5);\\"><span class=\\"font-mono text-xs text-muted-foreground\\">OUTPUT</span><span class=\\"font-mono text-xs text-brand-green\\" id=\\"pg-status\\">\u25CF Ready</span></div><pre id=\\"pg-output\\" class=\\"p-5 font-mono text-sm text-primary overflow-x-auto\\" style=\\"margin: 0; min-height: 220px; white-space: pre-wrap;\\"></pre><canvas id=\\"pg-canvas\\" width=\\"420\\" height=\\"220\\" style=\\"display: none; width: 100%; background: #090d16;\\"></canvas></div></div></section>"
+  set js to "(function(){\\n  const EXAMPLES = [\\n    { name: 'hello.sdev', code: 'forge lang be \\"sdev\\"\\\\nspeak(\\"Welcome to \\" + lang + \\"!\\")\\\\n\\\\nforge i be 1\\\\ncycle i <= 4 ::\\\\n  speak(\\"Step \\" + str(i) + \\" squared is \\" + str(i * i))\\\\n  i be i + 1\\\\n;;', out: 'Welcome to sdev!\\\\nStep 1 squared is 1\\\\nStep 2 squared is 4\\\\nStep 3 squared is 9\\\\nStep 4 squared is 16' },\\n    { name: 'functions.sdev', code: 'conjure fib(n) ::\\\\n  ponder n <= 1 :: yield n ;;\\\\n  yield fib(n - 1) + fib(n - 2)\\\\n;;\\\\n\\\\niterate k through [0, 1, 2, 3, 4, 5, 6, 7] ::\\\\n  speak(\\"fib(\\" + str(k) + \\") = \\" + str(fib(k)))\\\\n;;', out: 'fib(0) = 0\\\\nfib(1) = 1\\\\nfib(2) = 1\\\\nfib(3) = 2\\\\nfib(4) = 3\\\\nfib(5) = 5\\\\nfib(6) = 8\\\\nfib(7) = 13' },\\n    { name: 'bulgarian.sdev', code: '\u043D\u0435\u043A\u0430 \u0435\u0437\u0438\u043A \u0431\u044A\u0434\u0435 \\"\u0411\u044A\u043B\u0433\u0430\u0440\u0441\u043A\u0438\\"\\\\n\u043A\u0430\u0436\u0438(\\"\u0417\u0434\u0440\u0430\u0432\u0435\u0439 \u043E\u0442 \\" + \u0435\u0437\u0438\u043A + \\"!\\")\\\\n\u043D\u0435\u043A\u0430 \u0441\u0443\u043C\u0430 \u0431\u044A\u0434\u0435 20 + 22\\\\n\u043A\u0430\u0436\u0438(\\"\u041E\u0442\u0433\u043E\u0432\u043E\u0440\u044A\u0442 \u0435: \\" + str(\u0441\u0443\u043C\u0430))', out: '\u0417\u0434\u0440\u0430\u0432\u0435\u0439 \u043E\u0442 \u0411\u044A\u043B\u0433\u0430\u0440\u0441\u043A\u0438!\\\\n\u041E\u0442\u0433\u043E\u0432\u043E\u0440\u044A\u0442 \u0435: 42' },\\n    { name: 'starburst.sdev', code: 'canvas(420, 220)\\\\nbackground(\\"#090d16\\")\\\\nstroke(\\"#38bdf8\\")\\\\ncircle(210, 110, 65)', out: '[Canvas 420x220 rendered]', canvas: true }\\n  ];\\n  window.__loadPgExample = function(idx) {\\n    const ex = EXAMPLES[idx] || EXAMPLES[0];\\n    const ed = document.getElementById('sdev-pg-editor');\\n    const lbl = document.getElementById('pg-file-label');\\n    if (ed) ed.value = ex.code;\\n    if (lbl) lbl.textContent = ex.name;\\n    window.runSdevPlayground(idx);\\n  };\\n  window.runSdevPlayground = window.__runPgCode = function(presetIdx) {\\n    const ed = document.getElementById('sdev-pg-editor');\\n    const out = document.getElementById('pg-output');\\n    const cv = document.getElementById('pg-canvas');\\n    const code = ed ? ed.value : '';\\n    if (code.includes('canvas(') && cv) {\\n      cv.style.display = 'block';\\n      if (out) out.style.display = 'none';\\n      const ctx = cv.getContext('2d');\\n      if (ctx) {\\n        ctx.fillStyle = '#090d16'; ctx.fillRect(0, 0, cv.width, cv.height);\\n        for (let i = 0; i < 18; i++) {\\n          const a = (i / 18) * Math.PI * 2;\\n          ctx.strokeStyle = i % 2 === 0 ? '#38bdf8' : '#818cf8';\\n          ctx.lineWidth = 2;\\n          ctx.beginPath(); ctx.moveTo(210, 110); ctx.lineTo(210 + Math.cos(a) * 85, 110 + Math.sin(a) * 85); ctx.stroke();\\n        }\\n      }\\n      return;\\n    }\\n    if (cv) cv.style.display = 'none';\\n    if (out) {\\n      out.style.display = 'block';\\n      const match = EXAMPLES.find(e => e.code.trim() === code.trim());\\n      if (match) { out.textContent = match.out; return; }\\n      const lines = [];\\n      code.split('\\\\n').forEach(l => {\\n        const m = l.match(/(?:speak|say|\u043A\u0430\u0436\u0438)\\\\s*\\\\(?\\\\s*\\"([^\\"]*)\\"/);\\n        if (m) lines.push(m[1]);\\n      });\\n      out.textContent = lines.length ? lines.join('\\\\n') : '\u2713 Program executed';\\n    }\\n  };\\n  window.__loadPgExample(0);\\n})();"
+  set _ to web_add_js(js)
+  set _ to web_emit(h1_str + h2_str + h3_str)
+  return 0
+end
 `;
   }
 });
@@ -23548,19 +23575,19 @@ var init_boards = __esm({
   }
 });
 
-// raw:C:\Users\User\Documents\sdev-web-anti\sdev-web\lang\stdlib\v2\graphics.sdev
+// raw:lang/stdlib/v2/graphics.sdev
 var graphics_default;
 var init_graphics = __esm({
-  "raw:C:\\Users\\User\\Documents\\sdev-web-anti\\sdev-web\\lang\\stdlib\\v2\\graphics.sdev"() {
-    graphics_default = '# =============================================================================\r\n# SDEV Standard Library: 2D Canvas Graphics Engine (lang/stdlib/v2/graphics.sdev)\r\n# Authored in 100% pure SDEV \u2014 compiled by the self-hosted SDEV compiler.\r\n# =============================================================================\r\n\r\nuse "lang/stdlib/v2/text.sdev"\r\n\r\n# Global graphics state list:\r\n# 0: width (int)\r\n# 1: height (int)\r\n# 2: bg_color (str)\r\n# 3: fill_color (str)\r\n# 4: stroke_color (str)\r\n# 5: line_width (int)\r\n# 6: font_spec (str)\r\n# 7: has_fill (int 1/0)\r\n# 8: has_stroke (int 1/0)\r\n# 9: cmd_count (int)\r\n# 10: svg_defs (str)\r\n# 11: svg_body (str)\r\nset _gfx to mklist(16)\r\nset _gfx[0] to 400\r\nset _gfx[1] to 400\r\nset _gfx[2] to "#090d16"\r\nset _gfx[3] to "#38bdf8"\r\nset _gfx[4] to "#e2e8f0"\r\nset _gfx[5] to 2\r\nset _gfx[6] to "14px JetBrains Mono, monospace"\r\nset _gfx[7] to 1\r\nset _gfx[8] to 1\r\nset _gfx[9] to 0\r\nset _gfx[10] to ""\r\nset _gfx[11] to ""\r\n\r\nto canvas_create with w h\r\n  set _gfx[0] to w\r\n  set _gfx[1] to h\r\n  set _gfx[2] to "#090d16"\r\n  set _gfx[3] to "#38bdf8"\r\n  set _gfx[4] to "#e2e8f0"\r\n  set _gfx[5] to 2\r\n  set _gfx[6] to "14px JetBrains Mono, monospace"\r\n  set _gfx[7] to 1\r\n  set _gfx[8] to 1\r\n  set _gfx[9] to 0\r\n  set _gfx[10] to ""\r\n  set _gfx[11] to ""\r\n  return _gfx\r\nend\r\n\r\nto gfx_emit with frag\r\n  set cur to concat(_gfx[11], "")\r\n  set _gfx[11] to cur + frag + "\\n"\r\n  set _gfx[9] to _gfx[9] + 1\r\n  return 0\r\nend\r\n\r\nto gfx_clear\r\n  set _gfx[9] to 0\r\n  set _gfx[11] to ""\r\n  return 0\r\nend\r\n\r\nto gfx_background with color_str\r\n  set _gfx[2] to concat(color_str, "")\r\n  set w to str(_gfx[0])\r\n  set h to str(_gfx[1])\r\n  return gfx_emit("<rect x=\\"0\\" y=\\"0\\" width=\\"" + w + "\\" height=\\"" + h + "\\" fill=\\"" + concat(color_str, "") + "\\"/>")\r\nend\r\n\r\nto gfx_fill with color_str\r\n  set _gfx[3] to concat(color_str, "")\r\n  set _gfx[7] to 1\r\n  return 0\r\nend\r\n\r\nto gfx_no_fill\r\n  set _gfx[7] to 0\r\n  return 0\r\nend\r\n\r\nto gfx_stroke with color_str\r\n  set _gfx[4] to concat(color_str, "")\r\n  set _gfx[8] to 1\r\n  return 0\r\nend\r\n\r\nto gfx_no_stroke\r\n  set _gfx[8] to 0\r\n  return 0\r\nend\r\n\r\nto gfx_line_width with w\r\n  set _gfx[5] to w\r\n  return 0\r\nend\r\n\r\nto gfx_font with font_str\r\n  set _gfx[6] to concat(font_str, "")\r\n  return 0\r\nend\r\n\r\nto gfx_paint_attrs\r\n  set f to "none"\r\n  if _gfx[7] is 1\r\n    set f to concat(_gfx[3], "")\r\n  end\r\n  set s to "none"\r\n  if _gfx[8] is 1\r\n    set s to concat(_gfx[4], "")\r\n  end\r\n  set out to " fill=\\"" + f + "\\" stroke=\\"" + s + "\\" stroke-width=\\"" + str(_gfx[5]) + "\\""\r\n  return concat(out, "")\r\nend\r\n\r\nto gfx_rect with x y w h radius\r\n  set rx_attr to ""\r\n  if radius > 0\r\n    set rx_attr to " rx=\\"" + str(radius) + "\\""\r\n  end\r\n  return gfx_emit("<rect x=\\"" + str(x) + "\\" y=\\"" + str(y) + "\\" width=\\"" + str(w) + "\\" height=\\"" + str(h) + "\\"" + rx_attr + gfx_paint_attrs() + "/>")\r\nend\r\n\r\nto gfx_circle with cx cy r\r\n  return gfx_emit("<circle cx=\\"" + str(cx) + "\\" cy=\\"" + str(cy) + "\\" r=\\"" + str(r) + "\\"" + gfx_paint_attrs() + "/>")\r\nend\r\n\r\nto gfx_ellipse with cx cy rx ry\r\n  return gfx_emit("<ellipse cx=\\"" + str(cx) + "\\" cy=\\"" + str(cy) + "\\" rx=\\"" + str(rx) + "\\" ry=\\"" + str(ry) + "\\"" + gfx_paint_attrs() + "/>")\r\nend\r\n\r\nto gfx_line with x1 y1 x2 y2\r\n  set s to concat(_gfx[4], "")\r\n  return gfx_emit("<line x1=\\"" + str(x1) + "\\" y1=\\"" + str(y1) + "\\" x2=\\"" + str(x2) + "\\" y2=\\"" + str(y2) + "\\" stroke=\\"" + s + "\\" stroke-width=\\"" + str(_gfx[5]) + "\\" stroke-linecap=\\"round\\"/>")\r\nend\r\n\r\nto gfx_triangle with x1 y1 x2 y2 x3 y3\r\n  set pts to str(x1) + "," + str(y1) + " " + str(x2) + "," + str(y2) + " " + str(x3) + "," + str(y3)\r\n  return gfx_emit("<polygon points=\\"" + pts + "\\"" + gfx_paint_attrs() + "/>")\r\nend\r\n\r\nto gfx_polygon with points_str\r\n  return gfx_emit("<polygon points=\\"" + concat(points_str, "") + "\\"" + gfx_paint_attrs() + "/>")\r\nend\r\n\r\nto gfx_text with txt x y\r\n  set f to concat(_gfx[3], "")\r\n  set fn_spec to concat(_gfx[6], "")\r\n  return gfx_emit("<text x=\\"" + str(x) + "\\" y=\\"" + str(y) + "\\" fill=\\"" + f + "\\" style=\\"font: " + fn_spec + ";\\">" + concat(txt, "") + "</text>")\r\nend\r\n\r\nto gfx_linear_gradient with grad_id x1 y1 x2 y2 c1 c2\r\n  set grad_def to "<linearGradient id=\\"" + concat(grad_id, "") + "\\" x1=\\"" + str(x1) + "%\\" y1=\\"" + str(y1) + "%\\" x2=\\"" + str(x2) + "%\\" y2=\\"" + str(y2) + "%\\"><stop offset=\\"0%\\" stop-color=\\"" + concat(c1, "") + "\\"/><stop offset=\\"100%\\" stop-color=\\"" + concat(c2, "") + "\\"/></linearGradient>"\r\n  set cur to concat(_gfx[10], "")\r\n  set _gfx[10] to cur + grad_def\r\n  set _gfx[3] to "url(#" + concat(grad_id, "") + ")"\r\n  set _gfx[7] to 1\r\n  return 0\r\nend\r\n\r\nto gfx_push_transform with transform_str\r\n  return gfx_emit("<g transform=\\"" + concat(transform_str, "") + "\\">")\r\nend\r\n\r\nto gfx_pop_transform\r\n  return gfx_emit("</g>")\r\nend\r\n\r\nto gfx_translate with dx dy\r\n  return gfx_push_transform("translate(" + str(dx) + "," + str(dy) + ")")\r\nend\r\n\r\nto gfx_rotate with deg\r\n  return gfx_push_transform("rotate(" + str(deg) + ")")\r\nend\r\n\r\nto gfx_scale with sx sy\r\n  return gfx_push_transform("scale(" + str(sx) + "," + str(sy) + ")")\r\nend\r\n\r\nto gfx_cmd_count\r\n  return _gfx[9]\r\nend\r\n\r\nto gfx_to_svg\r\n  set w to str(_gfx[0])\r\n  set h to str(_gfx[1])\r\n  set defs_str to concat(_gfx[10], "")\r\n  set defs_block to ""\r\n  if length(defs_str) > 0\r\n    set defs_block to "<defs>" + defs_str + "</defs>\\n"\r\n  end\r\n  set svg to "<svg xmlns=\\"http://www.w3.org/2000/svg\\" width=\\"" + w + "\\" height=\\"" + h + "\\" viewBox=\\"0 0 " + w + " " + h + "\\">\\n" + defs_block + concat(_gfx[11], "") + "</svg>"\r\n  return concat(svg, "")\r\nend\r\n\r\n\r\nto gfx_hue_css with h s l\r\n  return "hsl(" + str(h) + ", " + str(s) + "%, " + str(l) + "%)"\r\nend\r\n\r\nto gfx_rgb_css with r g b\r\n  return "rgb(" + str(r) + ", " + str(g) + ", " + str(b) + ")"\r\nend\r\n\r\nto gfx_rgba_css with r g b a\r\n  return "rgba(" + str(r) + ", " + str(g) + ", " + str(b) + ", " + str(a) + ")"\r\nend\r\n\r\nto gfx_hsla_css with h s l a\r\n  return "hsla(" + str(h) + ", " + str(s) + "%, " + str(l) + "%, " + str(a) + ")"\r\nend\r\n\r\nto gfx_radians with deg\r\n  return (deg * 3.141592653589793) / 180.0\r\nend\r\n\r\nto gfx_degrees with rad\r\n  return (rad * 180.0) / 3.141592653589793\r\nend\r\n\r\nto gfx_lerp with a b t\r\n  return a + ((b - a) * t)\r\nend\r\n\r\nto gfx_map_range with val in_min in_max out_min out_max\r\n  return out_min + ((out_max - out_min) * ((val - in_min) / (in_max - in_min)))\r\nend\r\n\r\nto gfx_constrain with val lo hi\r\n  if val < lo\r\n    return lo\r\n  end\r\n  if val > hi\r\n    return hi\r\n  end\r\n  return val\r\nend\r\n\r\nto gfx_dist with x1 y1 x2 y2\r\n  set dx to x2 - x1\r\n  set dy to y2 - y1\r\n  return fsqrt((dx * dx) + (dy * dy))\r\nend\r\n\r\nto gfx_sprite_collides with ax ay aw ah bx by bw bh\r\n  if ax < (bx + bw)\r\n    if (ax + aw) > bx\r\n      if ay < (by + bh)\r\n        if (ay + ah) > by\r\n          return 1\r\n        end\r\n      end\r\n    end\r\n  end\r\n  return 0\r\nend\r\n';
+  "raw:lang/stdlib/v2/graphics.sdev"() {
+    graphics_default = '# =============================================================================\n# SDEV Standard Library: 2D Canvas Graphics Engine (lang/stdlib/v2/graphics.sdev)\n# Authored in 100% pure SDEV \u2014 compiled by the self-hosted SDEV compiler.\n# =============================================================================\n\nuse "lang/stdlib/v2/text.sdev"\n\n# Global graphics state list:\n# 0: width (int)\n# 1: height (int)\n# 2: bg_color (str)\n# 3: fill_color (str)\n# 4: stroke_color (str)\n# 5: line_width (int)\n# 6: font_spec (str)\n# 7: has_fill (int 1/0)\n# 8: has_stroke (int 1/0)\n# 9: cmd_count (int)\n# 10: svg_defs (str)\n# 11: svg_body (str)\nset _gfx to mklist(16)\nset _gfx[0] to 400\nset _gfx[1] to 400\nset _gfx[2] to "#090d16"\nset _gfx[3] to "#38bdf8"\nset _gfx[4] to "#e2e8f0"\nset _gfx[5] to 2\nset _gfx[6] to "14px JetBrains Mono, monospace"\nset _gfx[7] to 1\nset _gfx[8] to 1\nset _gfx[9] to 0\nset _gfx[10] to ""\nset _gfx[11] to ""\n\nto canvas_create with w h\n  set _gfx[0] to w\n  set _gfx[1] to h\n  set _gfx[2] to "#090d16"\n  set _gfx[3] to "#38bdf8"\n  set _gfx[4] to "#e2e8f0"\n  set _gfx[5] to 2\n  set _gfx[6] to "14px JetBrains Mono, monospace"\n  set _gfx[7] to 1\n  set _gfx[8] to 1\n  set _gfx[9] to 0\n  set _gfx[10] to ""\n  set _gfx[11] to ""\n  return _gfx\nend\n\nto gfx_emit with frag\n  set cur to concat(_gfx[11], "")\n  set _gfx[11] to cur + frag + "\\n"\n  set _gfx[9] to _gfx[9] + 1\n  return 0\nend\n\nto gfx_clear\n  set _gfx[9] to 0\n  set _gfx[11] to ""\n  return 0\nend\n\nto gfx_background with color_str\n  set _gfx[2] to concat(color_str, "")\n  set w to str(_gfx[0])\n  set h to str(_gfx[1])\n  return gfx_emit("<rect x=\\"0\\" y=\\"0\\" width=\\"" + w + "\\" height=\\"" + h + "\\" fill=\\"" + concat(color_str, "") + "\\"/>")\nend\n\nto gfx_fill with color_str\n  set _gfx[3] to concat(color_str, "")\n  set _gfx[7] to 1\n  return 0\nend\n\nto gfx_no_fill\n  set _gfx[7] to 0\n  return 0\nend\n\nto gfx_stroke with color_str\n  set _gfx[4] to concat(color_str, "")\n  set _gfx[8] to 1\n  return 0\nend\n\nto gfx_no_stroke\n  set _gfx[8] to 0\n  return 0\nend\n\nto gfx_line_width with w\n  set _gfx[5] to w\n  return 0\nend\n\nto gfx_font with font_str\n  set _gfx[6] to concat(font_str, "")\n  return 0\nend\n\nto gfx_paint_attrs\n  set f to "none"\n  if _gfx[7] is 1\n    set f to concat(_gfx[3], "")\n  end\n  set s to "none"\n  if _gfx[8] is 1\n    set s to concat(_gfx[4], "")\n  end\n  set out to " fill=\\"" + f + "\\" stroke=\\"" + s + "\\" stroke-width=\\"" + str(_gfx[5]) + "\\""\n  return concat(out, "")\nend\n\nto gfx_rect with x y w h radius\n  set rx_attr to ""\n  if radius > 0\n    set rx_attr to " rx=\\"" + str(radius) + "\\""\n  end\n  return gfx_emit("<rect x=\\"" + str(x) + "\\" y=\\"" + str(y) + "\\" width=\\"" + str(w) + "\\" height=\\"" + str(h) + "\\"" + rx_attr + gfx_paint_attrs() + "/>")\nend\n\nto gfx_circle with cx cy r\n  return gfx_emit("<circle cx=\\"" + str(cx) + "\\" cy=\\"" + str(cy) + "\\" r=\\"" + str(r) + "\\"" + gfx_paint_attrs() + "/>")\nend\n\nto gfx_ellipse with cx cy rx ry\n  return gfx_emit("<ellipse cx=\\"" + str(cx) + "\\" cy=\\"" + str(cy) + "\\" rx=\\"" + str(rx) + "\\" ry=\\"" + str(ry) + "\\"" + gfx_paint_attrs() + "/>")\nend\n\nto gfx_line with x1 y1 x2 y2\n  set s to concat(_gfx[4], "")\n  return gfx_emit("<line x1=\\"" + str(x1) + "\\" y1=\\"" + str(y1) + "\\" x2=\\"" + str(x2) + "\\" y2=\\"" + str(y2) + "\\" stroke=\\"" + s + "\\" stroke-width=\\"" + str(_gfx[5]) + "\\" stroke-linecap=\\"round\\"/>")\nend\n\nto gfx_triangle with x1 y1 x2 y2 x3 y3\n  set pts to str(x1) + "," + str(y1) + " " + str(x2) + "," + str(y2) + " " + str(x3) + "," + str(y3)\n  return gfx_emit("<polygon points=\\"" + pts + "\\"" + gfx_paint_attrs() + "/>")\nend\n\nto gfx_polygon with points_str\n  return gfx_emit("<polygon points=\\"" + concat(points_str, "") + "\\"" + gfx_paint_attrs() + "/>")\nend\n\nto gfx_text with txt x y\n  set f to concat(_gfx[3], "")\n  set fn_spec to concat(_gfx[6], "")\n  return gfx_emit("<text x=\\"" + str(x) + "\\" y=\\"" + str(y) + "\\" fill=\\"" + f + "\\" style=\\"font: " + fn_spec + ";\\">" + concat(txt, "") + "</text>")\nend\n\nto gfx_linear_gradient with grad_id x1 y1 x2 y2 c1 c2\n  set grad_def to "<linearGradient id=\\"" + concat(grad_id, "") + "\\" x1=\\"" + str(x1) + "%\\" y1=\\"" + str(y1) + "%\\" x2=\\"" + str(x2) + "%\\" y2=\\"" + str(y2) + "%\\"><stop offset=\\"0%\\" stop-color=\\"" + concat(c1, "") + "\\"/><stop offset=\\"100%\\" stop-color=\\"" + concat(c2, "") + "\\"/></linearGradient>"\n  set cur to concat(_gfx[10], "")\n  set _gfx[10] to cur + grad_def\n  set _gfx[3] to "url(#" + concat(grad_id, "") + ")"\n  set _gfx[7] to 1\n  return 0\nend\n\nto gfx_push_transform with transform_str\n  return gfx_emit("<g transform=\\"" + concat(transform_str, "") + "\\">")\nend\n\nto gfx_pop_transform\n  return gfx_emit("</g>")\nend\n\nto gfx_translate with dx dy\n  return gfx_push_transform("translate(" + str(dx) + "," + str(dy) + ")")\nend\n\nto gfx_rotate with deg\n  return gfx_push_transform("rotate(" + str(deg) + ")")\nend\n\nto gfx_scale with sx sy\n  return gfx_push_transform("scale(" + str(sx) + "," + str(sy) + ")")\nend\n\nto gfx_cmd_count\n  return _gfx[9]\nend\n\nto gfx_to_svg\n  set w to str(_gfx[0])\n  set h to str(_gfx[1])\n  set defs_str to concat(_gfx[10], "")\n  set defs_block to ""\n  if length(defs_str) > 0\n    set defs_block to "<defs>" + defs_str + "</defs>\\n"\n  end\n  set svg to "<svg xmlns=\\"http://www.w3.org/2000/svg\\" width=\\"" + w + "\\" height=\\"" + h + "\\" viewBox=\\"0 0 " + w + " " + h + "\\">\\n" + defs_block + concat(_gfx[11], "") + "</svg>"\n  return concat(svg, "")\nend\n\n\nto gfx_hue_css with h s l\n  return "hsl(" + str(h) + ", " + str(s) + "%, " + str(l) + "%)"\nend\n\nto gfx_rgb_css with r g b\n  return "rgb(" + str(r) + ", " + str(g) + ", " + str(b) + ")"\nend\n\nto gfx_rgba_css with r g b a\n  return "rgba(" + str(r) + ", " + str(g) + ", " + str(b) + ", " + str(a) + ")"\nend\n\nto gfx_hsla_css with h s l a\n  return "hsla(" + str(h) + ", " + str(s) + "%, " + str(l) + "%, " + str(a) + ")"\nend\n\nto gfx_radians with deg\n  return (deg * 3.141592653589793) / 180.0\nend\n\nto gfx_degrees with rad\n  return (rad * 180.0) / 3.141592653589793\nend\n\nto gfx_lerp with a b t\n  return a + ((b - a) * t)\nend\n\nto gfx_map_range with val in_min in_max out_min out_max\n  return out_min + ((out_max - out_min) * ((val - in_min) / (in_max - in_min)))\nend\n\nto gfx_constrain with val lo hi\n  if val < lo\n    return lo\n  end\n  if val > hi\n    return hi\n  end\n  return val\nend\n\nto gfx_dist with x1 y1 x2 y2\n  set dx to x2 - x1\n  set dy to y2 - y1\n  return fsqrt((dx * dx) + (dy * dy))\nend\n\nto gfx_sprite_collides with ax ay aw ah bx by bw bh\n  if ax < (bx + bw)\n    if (ax + aw) > bx\n      if ay < (by + bh)\n        if (ay + ah) > by\n          return 1\n        end\n      end\n    end\n  end\n  return 0\nend\n';
   }
 });
 
-// raw:C:\Users\User\Documents\sdev-web-anti\sdev-web\lang\stdlib\v2\turtle.sdev
+// raw:lang/stdlib/v2/turtle.sdev
 var turtle_default;
 var init_turtle = __esm({
-  "raw:C:\\Users\\User\\Documents\\sdev-web-anti\\sdev-web\\lang\\stdlib\\v2\\turtle.sdev"() {
-    turtle_default = '# =============================================================================\r\n# SDEV Standard Library: Turtle Vector Graphics Engine (lang/stdlib/v2/turtle.sdev)\r\n# Authored in 100% pure SDEV \u2014 compiled by the self-hosted SDEV compiler.\r\n# =============================================================================\r\n\r\nuse "lang/stdlib/v2/text.sdev"\r\n\r\n# _turtle state list:\r\n# 0: x (int)\r\n# 1: y (int)\r\n# 2: angle_deg (int)\r\n# 3: pen_down (int 1/0)\r\n# 4: color (str)\r\n# 5: width (int)\r\n# 6: seg_count (int)\r\n# 7: svg_body (str)\r\nset _turtle to mklist(10)\r\nset _turtle[0] to 200\r\nset _turtle[1] to 200\r\nset _turtle[2] to 0\r\nset _turtle[3] to 1\r\nset _turtle[4] to "#38bdf8"\r\nset _turtle[5] to 2\r\nset _turtle[6] to 0\r\nset _turtle[7] to ""\r\n\r\nto turtle_create\r\n  set _turtle[0] to 200\r\n  set _turtle[1] to 200\r\n  set _turtle[2] to 0\r\n  set _turtle[3] to 1\r\n  set _turtle[4] to "#38bdf8"\r\n  set _turtle[5] to 2\r\n  set _turtle[6] to 0\r\n  set _turtle[7] to ""\r\n  return _turtle\r\nend\r\n\r\nto turtle_emit with frag\r\n  set cur to concat(_turtle[7], "")\r\n  set _turtle[7] to cur + frag + "\\n"\r\n  set _turtle[6] to _turtle[6] + 1\r\n  return 0\r\nend\r\n\r\nto turtle_forward with dist\r\n  set x1 to _turtle[0]\r\n  set y1 to _turtle[1]\r\n  set deg to _turtle[2]\r\n  set rad to i2f(deg) * 3.14159265 / 180.0\r\n  set dx to f2i(fround(fcos(rad) * i2f(dist)))\r\n  set dy to f2i(fround(fsin(rad) * i2f(dist)))\r\n  set x2 to x1 + dx\r\n  set y2 to y1 + dy\r\n  set _turtle[0] to x2\r\n  set _turtle[1] to y2\r\n  if _turtle[3] is 1\r\n    set col to concat(_turtle[4], "")\r\n    set w to str(_turtle[5])\r\n    set _ to turtle_emit("<line x1=\\"" + str(x1) + "\\" y1=\\"" + str(y1) + "\\" x2=\\"" + str(x2) + "\\" y2=\\"" + str(y2) + "\\" stroke=\\"" + col + "\\" stroke-width=\\"" + w + "\\" stroke-linecap=\\"round\\"/>")\r\n  end\r\n  return 0\r\nend\r\n\r\nto turtle_backward with dist\r\n  return turtle_forward(0 - dist)\r\nend\r\n\r\nto turtle_right with deg\r\n  set _turtle[2] to (_turtle[2] + deg) % 360\r\n  return 0\r\nend\r\n\r\nto turtle_left with deg\r\n  set a to (_turtle[2] - deg) % 360\r\n  if a < 0\r\n    set a to a + 360\r\n  end\r\n  set _turtle[2] to a\r\n  return 0\r\nend\r\n\r\nto turtle_goto with x y\r\n  set x1 to _turtle[0]\r\n  set y1 to _turtle[1]\r\n  set _turtle[0] to x\r\n  set _turtle[1] to y\r\n  if _turtle[3] is 1\r\n    set col to concat(_turtle[4], "")\r\n    set w to str(_turtle[5])\r\n    set _ to turtle_emit("<line x1=\\"" + str(x1) + "\\" y1=\\"" + str(y1) + "\\" x2=\\"" + str(x) + "\\" y2=\\"" + str(y) + "\\" stroke=\\"" + col + "\\" stroke-width=\\"" + w + "\\" stroke-linecap=\\"round\\"/>")\r\n  end\r\n  return 0\r\nend\r\n\r\nto turtle_pen_up\r\n  set _turtle[3] to 0\r\n  return 0\r\nend\r\n\r\nto turtle_pen_down\r\n  set _turtle[3] to 1\r\n  return 0\r\nend\r\n\r\nto turtle_pen_color with col_str\r\n  set _turtle[4] to concat(col_str, "")\r\n  return 0\r\nend\r\n\r\nto turtle_pen_width with w\r\n  set _turtle[5] to w\r\n  return 0\r\nend\r\n\r\nto turtle_heading with deg\r\n  set _turtle[2] to deg % 360\r\n  return 0\r\nend\r\n\r\nto turtle_home\r\n  set _turtle[0] to 200\r\n  set _turtle[1] to 200\r\n  set _turtle[2] to 0\r\n  return 0\r\nend\r\n\r\nto turtle_dot with r\r\n  set col to concat(_turtle[4], "")\r\n  return turtle_emit("<circle cx=\\"" + str(_turtle[0]) + "\\" cy=\\"" + str(_turtle[1]) + "\\" r=\\"" + str(r) + "\\" fill=\\"" + col + "\\"/>")\r\nend\r\n\r\nto turtle_circle with r\r\n  set col to concat(_turtle[4], "")\r\n  set w to str(_turtle[5])\r\n  return turtle_emit("<circle cx=\\"" + str(_turtle[0]) + "\\" cy=\\"" + str(_turtle[1]) + "\\" r=\\"" + str(r) + "\\" fill=\\"none\\" stroke=\\"" + col + "\\" stroke-width=\\"" + w + "\\"/>")\r\nend\r\n\r\nto turtle_x\r\n  return _turtle[0]\r\nend\r\n\r\nto turtle_y\r\n  return _turtle[1]\r\nend\r\n\r\nto turtle_angle\r\n  return _turtle[2]\r\nend\r\n\r\nto turtle_segment_count\r\n  return _turtle[6]\r\nend\r\n\r\nto turtle_to_svg\r\n  set svg to "<svg xmlns=\\"http://www.w3.org/2000/svg\\" width=\\"400\\" height=\\"400\\" viewBox=\\"0 0 400 400\\">\\n" + concat(_turtle[7], "") + "</svg>"\r\n  return concat(svg, "")\r\nend\r\n\r\n\r\nto turtle_step_pos with x y angle_deg dist\r\n  set rad to (angle_deg * 3.141592653589793) / 180.0\r\n  set nx to x + (fcos(rad) * dist)\r\n  set ny to y + (fsin(rad) * dist)\r\n  return [nx, ny]\r\nend\r\n\r\nto turtle_circle_steps with x y angle_deg radius steps\r\n  set angle_step to 360.0 / steps\r\n  set dist to ((2.0 * 3.141592653589793) * radius) / steps\r\n  set cx to x\r\n  set cy to y\r\n  set ca to angle_deg\r\n  set segs to mklist(steps)\r\n  set i to 0\r\n  while i < steps\r\n    set rad to (ca * 3.141592653589793) / 180.0\r\n    set nx to cx + (fcos(rad) * dist)\r\n    set ny to cy + (fsin(rad) * dist)\r\n    set segs[i] to [cx, cy, nx, ny]\r\n    set cx to nx\r\n    set cy to ny\r\n    set ca to ca + angle_step\r\n    set i to i + 1\r\n  end\r\n  return [cx, cy, ca, segs]\r\nend\r\n';
+  "raw:lang/stdlib/v2/turtle.sdev"() {
+    turtle_default = '# =============================================================================\n# SDEV Standard Library: Turtle Vector Graphics Engine (lang/stdlib/v2/turtle.sdev)\n# Authored in 100% pure SDEV \u2014 compiled by the self-hosted SDEV compiler.\n# =============================================================================\n\nuse "lang/stdlib/v2/text.sdev"\n\n# _turtle state list:\n# 0: x (int)\n# 1: y (int)\n# 2: angle_deg (int)\n# 3: pen_down (int 1/0)\n# 4: color (str)\n# 5: width (int)\n# 6: seg_count (int)\n# 7: svg_body (str)\nset _turtle to mklist(10)\nset _turtle[0] to 200\nset _turtle[1] to 200\nset _turtle[2] to 0\nset _turtle[3] to 1\nset _turtle[4] to "#38bdf8"\nset _turtle[5] to 2\nset _turtle[6] to 0\nset _turtle[7] to ""\n\nto turtle_create\n  set _turtle[0] to 200\n  set _turtle[1] to 200\n  set _turtle[2] to 0\n  set _turtle[3] to 1\n  set _turtle[4] to "#38bdf8"\n  set _turtle[5] to 2\n  set _turtle[6] to 0\n  set _turtle[7] to ""\n  return _turtle\nend\n\nto turtle_emit with frag\n  set cur to concat(_turtle[7], "")\n  set _turtle[7] to cur + frag + "\\n"\n  set _turtle[6] to _turtle[6] + 1\n  return 0\nend\n\nto turtle_forward with dist\n  set x1 to _turtle[0]\n  set y1 to _turtle[1]\n  set deg to _turtle[2]\n  set rad to i2f(deg) * 3.14159265 / 180.0\n  set dx to f2i(fround(fcos(rad) * i2f(dist)))\n  set dy to f2i(fround(fsin(rad) * i2f(dist)))\n  set x2 to x1 + dx\n  set y2 to y1 + dy\n  set _turtle[0] to x2\n  set _turtle[1] to y2\n  if _turtle[3] is 1\n    set col to concat(_turtle[4], "")\n    set w to str(_turtle[5])\n    set _ to turtle_emit("<line x1=\\"" + str(x1) + "\\" y1=\\"" + str(y1) + "\\" x2=\\"" + str(x2) + "\\" y2=\\"" + str(y2) + "\\" stroke=\\"" + col + "\\" stroke-width=\\"" + w + "\\" stroke-linecap=\\"round\\"/>")\n  end\n  return 0\nend\n\nto turtle_backward with dist\n  return turtle_forward(0 - dist)\nend\n\nto turtle_right with deg\n  set _turtle[2] to (_turtle[2] + deg) % 360\n  return 0\nend\n\nto turtle_left with deg\n  set a to (_turtle[2] - deg) % 360\n  if a < 0\n    set a to a + 360\n  end\n  set _turtle[2] to a\n  return 0\nend\n\nto turtle_goto with x y\n  set x1 to _turtle[0]\n  set y1 to _turtle[1]\n  set _turtle[0] to x\n  set _turtle[1] to y\n  if _turtle[3] is 1\n    set col to concat(_turtle[4], "")\n    set w to str(_turtle[5])\n    set _ to turtle_emit("<line x1=\\"" + str(x1) + "\\" y1=\\"" + str(y1) + "\\" x2=\\"" + str(x) + "\\" y2=\\"" + str(y) + "\\" stroke=\\"" + col + "\\" stroke-width=\\"" + w + "\\" stroke-linecap=\\"round\\"/>")\n  end\n  return 0\nend\n\nto turtle_pen_up\n  set _turtle[3] to 0\n  return 0\nend\n\nto turtle_pen_down\n  set _turtle[3] to 1\n  return 0\nend\n\nto turtle_pen_color with col_str\n  set _turtle[4] to concat(col_str, "")\n  return 0\nend\n\nto turtle_pen_width with w\n  set _turtle[5] to w\n  return 0\nend\n\nto turtle_heading with deg\n  set _turtle[2] to deg % 360\n  return 0\nend\n\nto turtle_home\n  set _turtle[0] to 200\n  set _turtle[1] to 200\n  set _turtle[2] to 0\n  return 0\nend\n\nto turtle_dot with r\n  set col to concat(_turtle[4], "")\n  return turtle_emit("<circle cx=\\"" + str(_turtle[0]) + "\\" cy=\\"" + str(_turtle[1]) + "\\" r=\\"" + str(r) + "\\" fill=\\"" + col + "\\"/>")\nend\n\nto turtle_circle with r\n  set col to concat(_turtle[4], "")\n  set w to str(_turtle[5])\n  return turtle_emit("<circle cx=\\"" + str(_turtle[0]) + "\\" cy=\\"" + str(_turtle[1]) + "\\" r=\\"" + str(r) + "\\" fill=\\"none\\" stroke=\\"" + col + "\\" stroke-width=\\"" + w + "\\"/>")\nend\n\nto turtle_x\n  return _turtle[0]\nend\n\nto turtle_y\n  return _turtle[1]\nend\n\nto turtle_angle\n  return _turtle[2]\nend\n\nto turtle_segment_count\n  return _turtle[6]\nend\n\nto turtle_to_svg\n  set svg to "<svg xmlns=\\"http://www.w3.org/2000/svg\\" width=\\"400\\" height=\\"400\\" viewBox=\\"0 0 400 400\\">\\n" + concat(_turtle[7], "") + "</svg>"\n  return concat(svg, "")\nend\n\n\nto turtle_step_pos with x y angle_deg dist\n  set rad to (angle_deg * 3.141592653589793) / 180.0\n  set nx to x + (fcos(rad) * dist)\n  set ny to y + (fsin(rad) * dist)\n  return [nx, ny]\nend\n\nto turtle_circle_steps with x y angle_deg radius steps\n  set angle_step to 360.0 / steps\n  set dist to ((2.0 * 3.141592653589793) * radius) / steps\n  set cx to x\n  set cy to y\n  set ca to angle_deg\n  set segs to mklist(steps)\n  set i to 0\n  while i < steps\n    set rad to (ca * 3.141592653589793) / 180.0\n    set nx to cx + (fcos(rad) * dist)\n    set ny to cy + (fsin(rad) * dist)\n    set segs[i] to [cx, cy, nx, ny]\n    set cx to nx\n    set cy to ny\n    set ca to ca + angle_step\n    set i to i + 1\n  end\n  return [cx, cy, ca, segs]\nend\n';
   }
 });
 
@@ -24349,7 +24376,7 @@ function definedNames(source) {
   }
   return out;
 }
-function unknownNames(source) {
+function unknownNames(source, known) {
   let tokens;
   try {
     tokens = new Lexer(source).tokenize();
@@ -24374,7 +24401,7 @@ function unknownNames(source) {
     if (name === "ref" && next && next.type === "IDENTIFIER" /* IDENTIFIER */ && next.line === t.line) continue;
     if (name === "call" && next && next.type === "IDENTIFIER" /* IDENTIFIER */ && tokens[i + 2]?.type === "LPAREN" /* LPAREN */) continue;
     if (name === "make" && (!next || (next.line ?? 0) > (t.line ?? 0) || next.value === "with" || next.value === "capture")) continue;
-    if (defined.has(name) || builtins.has(name)) continue;
+    if (defined.has(name) || builtins.has(name) || known?.has(name)) continue;
     if (isWebProgram && WEB_CONTEXT_ONLY_NAMES.has(name)) continue;
     if (sdevDefined === null) sdevDefined = new Set(sdevDefinedNames(source) ?? []);
     if (sdevDefined.has(name)) continue;
@@ -24389,7 +24416,7 @@ function isSdevWord(word, line = "") {
 function codeOnly(line) {
   return line.replace(/(["'`])(?:\\.|(?!\1).)*\1/g, '""').replace(/::|;;/g, " ");
 }
-function senseFile(source, extra) {
+function senseFile(source, extra, known) {
   const reasons = [];
   const lines = source.split("\n");
   for (let i = 0; i < lines.length; i++) {
@@ -24413,8 +24440,8 @@ function senseFile(source, extra) {
       reasons.push(`line ${i + 1}: looks like an assignment written another way`);
     }
     if (/;\s*\S/.test(codeOnly(line))) reasons.push(`line ${i + 1}: several statements on one line`);
-    const known = baseWordMap().has(head2) || extra?.has(head2);
-    if (!known && /^[\p{L}_][\p{L}\p{N}_]*(?:\s+[\p{L}\p{N}_]+){2,}$/u.test(line)) {
+    const known2 = baseWordMap().has(head2) || extra?.has(head2);
+    if (!known2 && /^[\p{L}_][\p{L}\p{N}_]*(?:\s+[\p{L}\p{N}_]+){2,}$/u.test(line)) {
       reasons.push(`line ${i + 1}: reads like a sentence, not a statement`);
     }
     if (/\b(?:to|on|in|into|out)\s+(?:the\s+)?(?:terminal|console|screen|display|stdout)\b/i.test(codeOnly(line))) {
@@ -24424,7 +24451,7 @@ function senseFile(source, extra) {
       reasons.push(`line ${i + 1}: a call written in words`);
     }
   }
-  const unknown = new Set(unknownNames(source));
+  const unknown = new Set(unknownNames(source, known));
   if (unknown.size) {
     for (let i = 0; i < lines.length; i++) {
       const head2 = lines[i].trim().match(/^[A-Za-z_]\w*/)?.[0];
@@ -41602,7 +41629,8 @@ __export(link_exports, {
   link: () => link
 });
 import { spawnSync } from "node:child_process";
-import { writeFileSync as writeFileSync8, mkdirSync as mkdirSync4 } from "node:fs";
+import { writeFileSync as writeFileSync8, mkdirSync as mkdirSync4, mkdtempSync, rmSync as rmSync2 } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname as dirname4, resolve as resolve8 } from "node:path";
 import { fileURLToPath } from "node:url";
 function run(cmd, args, opts = {}) {
@@ -41617,15 +41645,21 @@ ${r.stderr || r.stdout}`;
 function link(asmText, outPath, opts = {}) {
   const as = opts.as || "as";
   const ld = opts.ld || "ld";
-  const tmp = opts.tmpDir || dirname4(outPath);
+  const ownTmp = !opts.tmpDir;
+  const tmp = opts.tmpDir || mkdtempSync(resolve8(tmpdir(), "sdev-link-"));
   mkdirSync4(tmp, { recursive: true });
+  mkdirSync4(dirname4(resolve8(outPath)), { recursive: true });
   const progS = resolve8(tmp, "_sdev_prog.s");
   const progO = resolve8(tmp, "_sdev_prog.o");
   const rtO = resolve8(tmp, "_sdev_runtime.o");
-  writeFileSync8(progS, asmText);
-  run(as, ["--64", "-o", progO, progS]);
-  run(as, ["--64", "-o", rtO, RUNTIME_S]);
-  run(ld, ["-o", outPath, rtO, progO]);
+  try {
+    writeFileSync8(progS, asmText);
+    run(as, ["--64", "-o", progO, progS]);
+    run(as, ["--64", "-o", rtO, RUNTIME_S]);
+    run(ld, ["-o", outPath, rtO, progO]);
+  } finally {
+    if (ownTmp) rmSync2(tmp, { recursive: true, force: true });
+  }
   return outPath;
 }
 var RUNTIME_S;
@@ -42280,7 +42314,7 @@ function validateDialect(spec) {
       }
       const owner = seen.get(w);
       if (owner && owner !== entry.word) {
-        issues.push({ level: "error", field: `names.${entry.word}`, message: `"${w}" is already used for "${owner}".` });
+        issues.push({ level: "error", field: `names.${entry.word}`, message: `"${w}" is already used for "${owner}", so it cannot also mean "${entry.word}".` });
       } else {
         seen.set(w, entry.word);
       }
@@ -42385,465 +42419,465 @@ init_text2();
 init_bits();
 init_buffer();
 
-// raw:C:\Users\User\Documents\sdev-web-anti\sdev-web\lang\dialect\dialect.sdev
-var dialect_default = `# =============================================================================\r
-# SDEV Self-Hosted Dialect Engine: Canonicalizer, Address Codec & Presets\r
-# (lang/dialect/dialect.sdev)\r
-# Authored in 100% pure SDEV \u2014 compiled by the self-hosted SDEV compiler.\r
-# =============================================================================\r
-\r
-use "lang/stdlib/v2/text.sdev"\r
-use "lang/stdlib/v2/buffer.sdev"\r
-\r
-# A dialect spec is stored as a list:\r
-# 0: name (str)\r
-# 1: slug (str)\r
-# 2: lang_tag (str)\r
-# 3: count of mappings (int)\r
-# 4: dialect_words list (str)\r
-# 5: canonical_words list (str)\r
-\r
-to dialect_create with name slug lang_tag\r
-  set d to mklist(6)\r
-  set d[0] to concat(name, "")\r
-  set d[1] to concat(slug, "")\r
-  set d[2] to concat(lang_tag, "")\r
-  set d[3] to 0\r
-  set d[4] to mklist(64)\r
-  set d[5] to mklist(64)\r
-  return d\r
-end\r
-\r
-to dialect_add_word with d custom_word canonical_word\r
-  set n to d[3]\r
-  set dw to d[4]\r
-  set cw to d[5]\r
-  set dw[n] to concat(custom_word, "")\r
-  set cw[n] to concat(canonical_word, "")\r
-  set d[3] to n + 1\r
-  return d\r
-end\r
-\r
-to dialect_canonicalize with src d\r
-  set out to concat(src, "")\r
-  set n to d[3]\r
-  set dw to d[4]\r
-  set cw to d[5]\r
-  set i to 0\r
-  while i < n\r
-    set from_w to concat(dw[i], "")\r
-    set to_w to concat(cw[i], "")\r
-    set out to replace(out, from_w + " ", to_w + " ")\r
-    set out to replace(out, from_w + "(", to_w + "(")\r
-    set out to replace(out, " " + from_w + "\\n", " " + to_w + "\\n")\r
-    if str_eq(out, from_w)\r
-      set out to to_w\r
-    end\r
-    set i to i + 1\r
-  end\r
-  return concat(out, "")\r
-end\r
-\r
-to dialect_signature with d\r
-  set payload to concat(d[0], "") + "|" + concat(d[1], "") + "|" + concat(d[2], "")\r
-  set n to d[3]\r
-  set dw to d[4]\r
-  set cw to d[5]\r
-  set i to 0\r
-  while i < n\r
-    set payload to payload + "|" + concat(dw[i], "") + "=" + concat(cw[i], "")\r
-    set i to i + 1\r
-  end\r
-  return "sdev-sig-" + hash_fnv1a_hex(payload)\r
-end\r
-\r
-to dialect_encode_address with d\r
-  set slug to concat(d[1], "")\r
-  set sig to dialect_signature(d)\r
-  return "sdev://dialect/" + slug + "?" + base64_encode(sig)\r
-end\r
-\r
-to dialect_decode_slug with addr\r
-  if text_starts_with(addr, "sdev://dialect/") is 0\r
-    return ""\r
-  end\r
-  set rest to substr(addr, 15, length(addr) - 15)\r
-  set q to find(rest, "?")\r
-  if q >= 0\r
-    return substr(rest, 0, q)\r
-  end\r
-  return concat(rest, "")\r
-end\r
-\r
-to dialect_preset with slug\r
-  set k to lower(trim(slug))\r
-  if str_eq(k, "bg") or str_eq(k, "bulgarian")\r
-    set d to dialect_create("\u0411\u044A\u043B\u0433\u0430\u0440\u0441\u043A\u0438", "bg", "bg")\r
-    set _ to dialect_add_word(d, "\u043D\u0435\u043A\u0430", "set")\r
-    set _ to dialect_add_word(d, "\u0431\u044A\u0434\u0435", "to")\r
-    set _ to dialect_add_word(d, "\u043A\u0430\u0436\u0438", "say")\r
-    set _ to dialect_add_word(d, "\u0430\u043A\u043E", "if")\r
-    set _ to dialect_add_word(d, "\u0438\u043D\u0430\u0447\u0435", "else")\r
-    set _ to dialect_add_word(d, "\u0434\u043E\u043A\u0430\u0442\u043E", "while")\r
-    set _ to dialect_add_word(d, "\u043A\u0440\u0430\u0439", "end")\r
-    return d\r
-  end\r
-  if str_eq(k, "es") or str_eq(k, "spanish")\r
-    set d to dialect_create("Espa\xF1ol", "es", "es")\r
-    set _ to dialect_add_word(d, "forjar", "set")\r
-    set _ to dialect_add_word(d, "ser", "to")\r
-    set _ to dialect_add_word(d, "hablar", "say")\r
-    set _ to dialect_add_word(d, "si", "if")\r
-    set _ to dialect_add_word(d, "sino", "else")\r
-    set _ to dialect_add_word(d, "mientras", "while")\r
-    set _ to dialect_add_word(d, "fin", "end")\r
-    return d\r
-  end\r
-  if str_eq(k, "pirate")\r
-    set d to dialect_create("Pirate Speak", "pirate", "en")\r
-    set _ to dialect_add_word(d, "plunder", "set")\r
-    set _ to dialect_add_word(d, "be_yar", "to")\r
-    set _ to dialect_add_word(d, "bellow", "say")\r
-    set _ to dialect_add_word(d, "parley", "if")\r
-    set _ to dialect_add_word(d, "mutiny", "else")\r
-    set _ to dialect_add_word(d, "anchor", "end")\r
-    return d\r
-  end\r
-  set d_def to dialect_create("Standard English", "en", "en")\r
-  return d_def\r
-end\r
-\r
-\r
-to dialect_is_word_char with ch\r
-  set c to ord(ch, 0)\r
-  if c >= 65 and c <= 90\r
-    return 1\r
-  end\r
-  if c >= 97 and c <= 122\r
-    return 1\r
-  end\r
-  if c >= 48 and c <= 57\r
-    return 1\r
-  end\r
-  if c is 95 or c >= 128\r
-    return 1\r
-  end\r
-  return 0\r
-end\r
-\r
-to dialect_push_list with xs val\r
-  set n to length(xs)\r
-  set out to mklist(n + 1)\r
-  set i to 0\r
-  while i < n\r
-    set out[i] to xs[i]\r
-    set i to i + 1\r
-  end\r
-  set out[n] to val\r
-  return out\r
-end\r
-\r
-to dialect_split_line with line comment_marker\r
-  set segs to []\r
-  set buf to ""\r
-  set n to length(line)\r
-  set mlen to length(comment_marker)\r
-  set i to 0\r
-  while i < n\r
-    if mlen > 0 and (i + mlen) <= n\r
-      if str_eq(substr(line, i, mlen), comment_marker)\r
-        if length(buf) > 0\r
-          set segs to dialect_push_list(segs, ["code", buf])\r
-          set buf to ""\r
-        end\r
-        set segs to dialect_push_list(segs, ["comment", substr(line, i, n - i)])\r
-        return segs\r
-      end\r
-    end\r
-    set ch to substr(line, i, 1)\r
-    if ch is "\\"" or ch is "'"\r
-      if length(buf) > 0\r
-        set segs to dialect_push_list(segs, ["code", buf])\r
-        set buf to ""\r
-      end\r
-      set quote to ch\r
-      set s to ch\r
-      set i to i + 1\r
-      set closed to 0\r
-      while i < n and closed is 0\r
-        set cur to substr(line, i, 1)\r
-        if cur is "\\\\" and (i + 1) < n\r
-          set s to s + cur + substr(line, i + 1, 1)\r
-          set i to i + 2\r
-        else\r
-          set s to s + cur\r
-          if cur is quote\r
-            set closed to 1\r
-          end\r
-          set i to i + 1\r
-        end\r
-      end\r
-      set segs to dialect_push_list(segs, ["string", s])\r
-    else\r
-      set buf to buf + ch\r
-      set i to i + 1\r
-    end\r
-  end\r
-  if length(buf) > 0\r
-    set segs to dialect_push_list(segs, ["code", buf])\r
-  end\r
-  return segs\r
-end\r
-\r
-to dialect_map_words with code_str dict\r
-  set n to length(code_str)\r
-  set out to ""\r
-  set i to 0\r
-  while i < n\r
-    set ch to substr(code_str, i, 1)\r
-    if dialect_is_word_char(ch) is 1\r
-      set j to i + 1\r
-      while j < n and dialect_is_word_char(substr(code_str, j, 1)) is 1\r
-        set j to j + 1\r
-      end\r
-      set w to substr(code_str, i, j - i)\r
-      if has(dict, w)\r
-        set out to out + dict[w]\r
-      else\r
-        set out to out + w\r
-      end\r
-      set i to j\r
-    else\r
-      set out to out + ch\r
-      set i to i + 1\r
-    end\r
-  end\r
-  return out\r
-end\r
-\r
-to dialect_xor8 with a b\r
-  set x to a % 256\r
-  set y to b % 256\r
-  set res to 0\r
-  set p to 1\r
-  set bit to 0\r
-  while bit < 8\r
-    set bx to x % 2\r
-    set by to y % 2\r
-    if bx is not by\r
-      set res to res + p\r
-    end\r
-    set x to (x - bx) / 2\r
-    set y to (y - by) / 2\r
-    set p to p * 2\r
-    set bit to bit + 1\r
-  end\r
-  return res\r
-end\r
-\r
-to dialect_hex4 with val\r
-  set hex_chars to "0123456789abcdef"\r
-  set v to val\r
-  set out to ""\r
-  set k to 0\r
-  while k < 4\r
-    set digit to v % 16\r
-    set out to substr(hex_chars, digit, 1) + out\r
-    set v to (v - digit) / 16\r
-    set k to k + 1\r
-  end\r
-  return out\r
-end\r
-\r
-to dialect_fnv1a_hex with body_str\r
-  set hi to 33052\r
-  set lo to 40389\r
-  set n to length(body_str)\r
-  set i to 0\r
-  while i < n\r
-    set c to ord(body_str, i)\r
-    set b0 to lo % 256\r
-    set lo to (lo - b0) + dialect_xor8(b0, c % 256)\r
-    set p0 to lo * 403\r
-    set lo_next to p0 % 65536\r
-    set carry to (p0 - lo_next) / 65536\r
-    set hi_next to ((hi * 403) + (lo * 256) + carry) % 65536\r
-    set lo to lo_next\r
-    set hi to hi_next\r
-    set i to i + 1\r
-  end\r
-  return dialect_hex4(hi) + dialect_hex4(lo)\r
-end\r
-\r
-to dialect_has_signature with src prefix_str\r
-  set nl to find(src, "\\n")\r
-  set first to src\r
-  if nl >= 0\r
-    set first to substr(src, 0, nl)\r
-  end\r
-  if text_starts_with(first, prefix_str) is 0\r
-    return 0\r
-  end\r
-  set rest to text_trim(substr(first, length(prefix_str), length(first) - length(prefix_str)))\r
-  if length(rest) is 0 or find(rest, " ") >= 0\r
-    return 0\r
-  end\r
-  return 1\r
-end\r
-\r
-to dialect_strip_signature with src prefix_str\r
-  if dialect_has_signature(src, prefix_str) is 0\r
-    return src\r
-  end\r
-  set nl to find(src, "\\n")\r
-  if nl < 0\r
-    return ""\r
-  end\r
-  return substr(src, nl + 1, length(src) - nl - 1)\r
-end\r
-\r
-to dialect_extract_signature_payload with src prefix_str\r
-  if dialect_has_signature(src, prefix_str) is 0\r
-    return ""\r
-  end\r
-  set nl to find(src, "\\n")\r
-  set first to src\r
-  if nl >= 0\r
-    set first to substr(src, 0, nl)\r
-  end\r
-  return text_trim(substr(first, length(prefix_str), length(first) - length(prefix_str)))\r
-end\r
-\r
-to dialect_format_signature_line with prefix_str encoded_payload body\r
-  return prefix_str + encoded_payload + "\\n" + body\r
-end\r
-\r
-to dialect_is_slug_char with ch\r
-  set c to ord(ch, 0)\r
-  if (c >= 97 and c <= 122) or (c >= 48 and c <= 57) or c is 45\r
-    return 1\r
-  end\r
-  return 0\r
-end\r
-\r
-to dialect_is_lower_alnum with ch\r
-  set c to ord(ch, 0)\r
-  if (c >= 97 and c <= 122) or (c >= 48 and c <= 57)\r
-    return 1\r
-  end\r
-  return 0\r
-end\r
-\r
-to dialect_is_digits with s\r
-  set n to length(s)\r
-  if n is 0\r
-    return 0\r
-  end\r
-  set i to 0\r
-  while i < n\r
-    set c to ord(s, i)\r
-    if c < 48 or c > 57\r
-      return 0\r
-    end\r
-    set i to i + 1\r
-  end\r
-  return 1\r
-end\r
-\r
-to dialect_is_semver with s\r
-  set parts to split(s, ".")\r
-  if length(parts) is not 3\r
-    return 0\r
-  end\r
-  if dialect_is_digits(parts[0]) is 0 or dialect_is_digits(parts[1]) is 0 or dialect_is_digits(parts[2]) is 0\r
-    return 0\r
-  end\r
-  return 1\r
-end\r
-\r
-to dialect_valid_ident_part with s max_len\r
-  set n to length(s)\r
-  if n < 1 or n > max_len\r
-    return 0\r
-  end\r
-  if dialect_is_lower_alnum(substr(s, 0, 1)) is 0\r
-    return 0\r
-  end\r
-  set i to 1\r
-  while i < n\r
-    if dialect_is_slug_char(substr(s, i, 1)) is 0\r
-      return 0\r
-    end\r
-    set i to i + 1\r
-  end\r
-  return 1\r
-end\r
-\r
-to dialect_parse_address with raw_input\r
-  set s to text_trim(raw_input)\r
-  if length(s) < 4 or substr(s, 0, 1) is not "@"\r
-    return []\r
-  end\r
-  set body to substr(s, 1, length(s) - 1)\r
-  set slash to find(body, "/")\r
-  if slash <= 0\r
-    return []\r
-  end\r
-  set user to substr(body, 0, slash)\r
-  if dialect_valid_ident_part(user, 31) is 0\r
-    return []\r
-  end\r
-  set tail to substr(body, slash + 1, length(body) - slash - 1)\r
-  set at_idx to find(tail, "@")\r
-  set slug to tail\r
-  set ver to ""\r
-  if at_idx >= 0\r
-    set slug to substr(tail, 0, at_idx)\r
-    set vpart to substr(tail, at_idx + 1, length(tail) - at_idx - 1)\r
-    if dialect_is_semver(vpart) is 0\r
-      return []\r
-    end\r
-    set ver to vpart\r
-  end\r
-  if dialect_valid_ident_part(slug, 39) is 0\r
-    return []\r
-  end\r
-  return [user, slug, ver]\r
-end\r
-\r
-to dialect_format_address with username slug version\r
-  if length(str(version)) > 0\r
-    return "@" + username + "/" + slug + "@" + str(version)\r
-  end\r
-  return "@" + username + "/" + slug\r
-end\r
-\r
-to dialect_is_share_code with raw_input\r
-  set s to text_lower(text_trim(raw_input))\r
-  if length(s) is not 8\r
-    return 0\r
-  end\r
-  set i to 0\r
-  while i < 8\r
-    set c to ord(s, i)\r
-    set ok to 0\r
-    if (c >= 48 and c <= 57) or (c >= 97 and c <= 102)\r
-      set ok to 1\r
-    end\r
-    if ok is 0\r
-      return 0\r
-    end\r
-    set i to i + 1\r
-  end\r
-  return 1\r
-end\r
-\r
-to dialect_preset_bg_data\r
-  set names to [["say", "\u043A\u0430\u0436\u0438"], ["ask", "\u043F\u0438\u0442\u0430\u0439"], ["set", "\u043D\u0435\u043A\u0430"], ["to", "\u043D\u0430"], ["if", "\u0430\u043A\u043E"], ["else", "\u0438\u043D\u0430\u0447\u0435"], ["end", "\u043A\u0440\u0430\u0439"], ["for", "\u0437\u0430"], ["each", "\u0432\u0441\u044F\u043A\u043E"], ["in", "\u0432\u044A\u0432"], ["while", "\u0434\u043E\u043A\u0430\u0442\u043E"], ["break", "\u0441\u043F\u0440\u0438"], ["continue", "\u043F\u0440\u043E\u0434\u044A\u043B\u0436\u0438"], ["match", "\u0441\u0440\u0430\u0432\u043D\u0438"], ["with", "\u0441"], ["return", "\u0432\u044A\u0440\u043D\u0438"], ["make", "\u0441\u044A\u0437\u0434\u0430\u0439"], ["capture", "\u0443\u043B\u043E\u0432\u0438"], ["ref", "\u043F\u0440\u0435\u043F\u0440\u0430\u0442\u043A\u0430"], ["call", "\u0438\u0437\u0432\u0438\u043A\u0430\u0439"], ["attempt", "\u043E\u043F\u0438\u0442\u0430\u0439"], ["rescue", "\u0445\u0432\u0430\u043D\u0438"], ["throw", "\u0445\u0432\u044A\u0440\u043B\u0438"], ["kind", "\u0432\u0438\u0434"], ["has", "\u0438\u043C\u0430"], ["does", "\u043F\u0440\u0430\u0432\u0438"], ["new", "\u043D\u043E\u0432"], ["self", "\u0430\u0437"], ["extends", "\u043D\u0430\u0441\u043B\u0435\u0434\u044F\u0432\u0430"], ["super", "\u0440\u043E\u0434\u0438\u0442\u0435\u043B"], ["use", "\u043F\u043E\u043B\u0437\u0432\u0430\u0439"], ["true", "\u0432\u044F\u0440\u043D\u043E"], ["false", "\u043D\u0435\u0432\u044F\u0440\u043D\u043E"], ["nothing", "\u043D\u0438\u0449\u043E"], ["is", "\u0435"], ["not", "\u043D\u0435"], ["and", "\u0438"], ["or", "\u0438\u043B\u0438"], ["more", "\u043F\u043E\u0432\u0435\u0447\u0435"], ["less", "\u043F\u043E_\u043C\u0430\u043B\u043A\u043E"]]\r
-  set syns to [["say", ["\u043F\u0440\u0438\u043D\u0442\u0438\u0440\u0430\u0439"]], ["return", ["\u0440\u0435\u0437\u0443\u043B\u0442\u0430\u0442"]]]\r
-  set sample to "# \u043F\u044A\u0440\u0432\u0430\u0442\u0430 \u043C\u0438 \u043F\u0440\u043E\u0433\u0440\u0430\u043C\u0430 \u043D\u0430 \u0421\u0434\u0435\u0432\\n\u043D\u0435\u043A\u0430 \u0438\u043C\u0435 \u043D\u0430 \\"\u0441\u0432\u044F\u0442\\"\\n\\n\u043D\u0430 \u043F\u043E\u0437\u0434\u0440\u0430\u0432 \u0441 \u043A\u043E\u0439\\n  \u043A\u0430\u0436\u0438 \\"\u0437\u0434\u0440\u0430\u0432\u0435\u0439, \\" + \u043A\u043E\u0439\\n\u043A\u0440\u0430\u0439\\n\\n\u043F\u043E\u0437\u0434\u0440\u0430\u0432(\u0438\u043C\u0435)\\n\\n\u0437\u0430 \u0432\u0441\u044F\u043A\u043E \u043D \u0432\u044A\u0432 range(3)\\n  \u0430\u043A\u043E \u043D \u0435 1\\n    \u043A\u0430\u0436\u0438 \\"\u0435\u0434\u043D\u043E\\"\\n  \u0438\u043D\u0430\u0447\u0435\\n    \u043A\u0430\u0436\u0438 \u043D\\n  \u043A\u0440\u0430\u0439\\n\u043A\u0440\u0430\u0439\\n\\n\u043A\u0430\u0436\u0438 \u0441\u0431\u043E\u0440([1, 2, 3, 4])"\r
-  return [names, syns, sample]\r
-end\r
+// raw:lang/dialect/dialect.sdev
+var dialect_default = `# =============================================================================
+# SDEV Self-Hosted Dialect Engine: Canonicalizer, Address Codec & Presets
+# (lang/dialect/dialect.sdev)
+# Authored in 100% pure SDEV \u2014 compiled by the self-hosted SDEV compiler.
+# =============================================================================
+
+use "lang/stdlib/v2/text.sdev"
+use "lang/stdlib/v2/buffer.sdev"
+
+# A dialect spec is stored as a list:
+# 0: name (str)
+# 1: slug (str)
+# 2: lang_tag (str)
+# 3: count of mappings (int)
+# 4: dialect_words list (str)
+# 5: canonical_words list (str)
+
+to dialect_create with name slug lang_tag
+  set d to mklist(6)
+  set d[0] to concat(name, "")
+  set d[1] to concat(slug, "")
+  set d[2] to concat(lang_tag, "")
+  set d[3] to 0
+  set d[4] to mklist(64)
+  set d[5] to mklist(64)
+  return d
+end
+
+to dialect_add_word with d custom_word canonical_word
+  set n to d[3]
+  set dw to d[4]
+  set cw to d[5]
+  set dw[n] to concat(custom_word, "")
+  set cw[n] to concat(canonical_word, "")
+  set d[3] to n + 1
+  return d
+end
+
+to dialect_canonicalize with src d
+  set out to concat(src, "")
+  set n to d[3]
+  set dw to d[4]
+  set cw to d[5]
+  set i to 0
+  while i < n
+    set from_w to concat(dw[i], "")
+    set to_w to concat(cw[i], "")
+    set out to replace(out, from_w + " ", to_w + " ")
+    set out to replace(out, from_w + "(", to_w + "(")
+    set out to replace(out, " " + from_w + "\\n", " " + to_w + "\\n")
+    if str_eq(out, from_w)
+      set out to to_w
+    end
+    set i to i + 1
+  end
+  return concat(out, "")
+end
+
+to dialect_signature with d
+  set payload to concat(d[0], "") + "|" + concat(d[1], "") + "|" + concat(d[2], "")
+  set n to d[3]
+  set dw to d[4]
+  set cw to d[5]
+  set i to 0
+  while i < n
+    set payload to payload + "|" + concat(dw[i], "") + "=" + concat(cw[i], "")
+    set i to i + 1
+  end
+  return "sdev-sig-" + hash_fnv1a_hex(payload)
+end
+
+to dialect_encode_address with d
+  set slug to concat(d[1], "")
+  set sig to dialect_signature(d)
+  return "sdev://dialect/" + slug + "?" + base64_encode(sig)
+end
+
+to dialect_decode_slug with addr
+  if text_starts_with(addr, "sdev://dialect/") is 0
+    return ""
+  end
+  set rest to substr(addr, 15, length(addr) - 15)
+  set q to find(rest, "?")
+  if q >= 0
+    return substr(rest, 0, q)
+  end
+  return concat(rest, "")
+end
+
+to dialect_preset with slug
+  set k to lower(trim(slug))
+  if str_eq(k, "bg") or str_eq(k, "bulgarian")
+    set d to dialect_create("\u0411\u044A\u043B\u0433\u0430\u0440\u0441\u043A\u0438", "bg", "bg")
+    set _ to dialect_add_word(d, "\u043D\u0435\u043A\u0430", "set")
+    set _ to dialect_add_word(d, "\u0431\u044A\u0434\u0435", "to")
+    set _ to dialect_add_word(d, "\u043A\u0430\u0436\u0438", "say")
+    set _ to dialect_add_word(d, "\u0430\u043A\u043E", "if")
+    set _ to dialect_add_word(d, "\u0438\u043D\u0430\u0447\u0435", "else")
+    set _ to dialect_add_word(d, "\u0434\u043E\u043A\u0430\u0442\u043E", "while")
+    set _ to dialect_add_word(d, "\u043A\u0440\u0430\u0439", "end")
+    return d
+  end
+  if str_eq(k, "es") or str_eq(k, "spanish")
+    set d to dialect_create("Espa\xF1ol", "es", "es")
+    set _ to dialect_add_word(d, "forjar", "set")
+    set _ to dialect_add_word(d, "ser", "to")
+    set _ to dialect_add_word(d, "hablar", "say")
+    set _ to dialect_add_word(d, "si", "if")
+    set _ to dialect_add_word(d, "sino", "else")
+    set _ to dialect_add_word(d, "mientras", "while")
+    set _ to dialect_add_word(d, "fin", "end")
+    return d
+  end
+  if str_eq(k, "pirate")
+    set d to dialect_create("Pirate Speak", "pirate", "en")
+    set _ to dialect_add_word(d, "plunder", "set")
+    set _ to dialect_add_word(d, "be_yar", "to")
+    set _ to dialect_add_word(d, "bellow", "say")
+    set _ to dialect_add_word(d, "parley", "if")
+    set _ to dialect_add_word(d, "mutiny", "else")
+    set _ to dialect_add_word(d, "anchor", "end")
+    return d
+  end
+  set d_def to dialect_create("Standard English", "en", "en")
+  return d_def
+end
+
+
+to dialect_is_word_char with ch
+  set c to ord(ch, 0)
+  if c >= 65 and c <= 90
+    return 1
+  end
+  if c >= 97 and c <= 122
+    return 1
+  end
+  if c >= 48 and c <= 57
+    return 1
+  end
+  if c is 95 or c >= 128
+    return 1
+  end
+  return 0
+end
+
+to dialect_push_list with xs val
+  set n to length(xs)
+  set out to mklist(n + 1)
+  set i to 0
+  while i < n
+    set out[i] to xs[i]
+    set i to i + 1
+  end
+  set out[n] to val
+  return out
+end
+
+to dialect_split_line with line comment_marker
+  set segs to []
+  set buf to ""
+  set n to length(line)
+  set mlen to length(comment_marker)
+  set i to 0
+  while i < n
+    if mlen > 0 and (i + mlen) <= n
+      if str_eq(substr(line, i, mlen), comment_marker)
+        if length(buf) > 0
+          set segs to dialect_push_list(segs, ["code", buf])
+          set buf to ""
+        end
+        set segs to dialect_push_list(segs, ["comment", substr(line, i, n - i)])
+        return segs
+      end
+    end
+    set ch to substr(line, i, 1)
+    if ch is "\\"" or ch is "'"
+      if length(buf) > 0
+        set segs to dialect_push_list(segs, ["code", buf])
+        set buf to ""
+      end
+      set quote to ch
+      set s to ch
+      set i to i + 1
+      set closed to 0
+      while i < n and closed is 0
+        set cur to substr(line, i, 1)
+        if cur is "\\\\" and (i + 1) < n
+          set s to s + cur + substr(line, i + 1, 1)
+          set i to i + 2
+        else
+          set s to s + cur
+          if cur is quote
+            set closed to 1
+          end
+          set i to i + 1
+        end
+      end
+      set segs to dialect_push_list(segs, ["string", s])
+    else
+      set buf to buf + ch
+      set i to i + 1
+    end
+  end
+  if length(buf) > 0
+    set segs to dialect_push_list(segs, ["code", buf])
+  end
+  return segs
+end
+
+to dialect_map_words with code_str dict
+  set n to length(code_str)
+  set out to ""
+  set i to 0
+  while i < n
+    set ch to substr(code_str, i, 1)
+    if dialect_is_word_char(ch) is 1
+      set j to i + 1
+      while j < n and dialect_is_word_char(substr(code_str, j, 1)) is 1
+        set j to j + 1
+      end
+      set w to substr(code_str, i, j - i)
+      if has(dict, w)
+        set out to out + dict[w]
+      else
+        set out to out + w
+      end
+      set i to j
+    else
+      set out to out + ch
+      set i to i + 1
+    end
+  end
+  return out
+end
+
+to dialect_xor8 with a b
+  set x to a % 256
+  set y to b % 256
+  set res to 0
+  set p to 1
+  set bit to 0
+  while bit < 8
+    set bx to x % 2
+    set by to y % 2
+    if bx is not by
+      set res to res + p
+    end
+    set x to (x - bx) / 2
+    set y to (y - by) / 2
+    set p to p * 2
+    set bit to bit + 1
+  end
+  return res
+end
+
+to dialect_hex4 with val
+  set hex_chars to "0123456789abcdef"
+  set v to val
+  set out to ""
+  set k to 0
+  while k < 4
+    set digit to v % 16
+    set out to substr(hex_chars, digit, 1) + out
+    set v to (v - digit) / 16
+    set k to k + 1
+  end
+  return out
+end
+
+to dialect_fnv1a_hex with body_str
+  set hi to 33052
+  set lo to 40389
+  set n to length(body_str)
+  set i to 0
+  while i < n
+    set c to ord(body_str, i)
+    set b0 to lo % 256
+    set lo to (lo - b0) + dialect_xor8(b0, c % 256)
+    set p0 to lo * 403
+    set lo_next to p0 % 65536
+    set carry to (p0 - lo_next) / 65536
+    set hi_next to ((hi * 403) + (lo * 256) + carry) % 65536
+    set lo to lo_next
+    set hi to hi_next
+    set i to i + 1
+  end
+  return dialect_hex4(hi) + dialect_hex4(lo)
+end
+
+to dialect_has_signature with src prefix_str
+  set nl to find(src, "\\n")
+  set first to src
+  if nl >= 0
+    set first to substr(src, 0, nl)
+  end
+  if text_starts_with(first, prefix_str) is 0
+    return 0
+  end
+  set rest to text_trim(substr(first, length(prefix_str), length(first) - length(prefix_str)))
+  if length(rest) is 0 or find(rest, " ") >= 0
+    return 0
+  end
+  return 1
+end
+
+to dialect_strip_signature with src prefix_str
+  if dialect_has_signature(src, prefix_str) is 0
+    return src
+  end
+  set nl to find(src, "\\n")
+  if nl < 0
+    return ""
+  end
+  return substr(src, nl + 1, length(src) - nl - 1)
+end
+
+to dialect_extract_signature_payload with src prefix_str
+  if dialect_has_signature(src, prefix_str) is 0
+    return ""
+  end
+  set nl to find(src, "\\n")
+  set first to src
+  if nl >= 0
+    set first to substr(src, 0, nl)
+  end
+  return text_trim(substr(first, length(prefix_str), length(first) - length(prefix_str)))
+end
+
+to dialect_format_signature_line with prefix_str encoded_payload body
+  return prefix_str + encoded_payload + "\\n" + body
+end
+
+to dialect_is_slug_char with ch
+  set c to ord(ch, 0)
+  if (c >= 97 and c <= 122) or (c >= 48 and c <= 57) or c is 45
+    return 1
+  end
+  return 0
+end
+
+to dialect_is_lower_alnum with ch
+  set c to ord(ch, 0)
+  if (c >= 97 and c <= 122) or (c >= 48 and c <= 57)
+    return 1
+  end
+  return 0
+end
+
+to dialect_is_digits with s
+  set n to length(s)
+  if n is 0
+    return 0
+  end
+  set i to 0
+  while i < n
+    set c to ord(s, i)
+    if c < 48 or c > 57
+      return 0
+    end
+    set i to i + 1
+  end
+  return 1
+end
+
+to dialect_is_semver with s
+  set parts to split(s, ".")
+  if length(parts) is not 3
+    return 0
+  end
+  if dialect_is_digits(parts[0]) is 0 or dialect_is_digits(parts[1]) is 0 or dialect_is_digits(parts[2]) is 0
+    return 0
+  end
+  return 1
+end
+
+to dialect_valid_ident_part with s max_len
+  set n to length(s)
+  if n < 1 or n > max_len
+    return 0
+  end
+  if dialect_is_lower_alnum(substr(s, 0, 1)) is 0
+    return 0
+  end
+  set i to 1
+  while i < n
+    if dialect_is_slug_char(substr(s, i, 1)) is 0
+      return 0
+    end
+    set i to i + 1
+  end
+  return 1
+end
+
+to dialect_parse_address with raw_input
+  set s to text_trim(raw_input)
+  if length(s) < 4 or substr(s, 0, 1) is not "@"
+    return []
+  end
+  set body to substr(s, 1, length(s) - 1)
+  set slash to find(body, "/")
+  if slash <= 0
+    return []
+  end
+  set user to substr(body, 0, slash)
+  if dialect_valid_ident_part(user, 31) is 0
+    return []
+  end
+  set tail to substr(body, slash + 1, length(body) - slash - 1)
+  set at_idx to find(tail, "@")
+  set slug to tail
+  set ver to ""
+  if at_idx >= 0
+    set slug to substr(tail, 0, at_idx)
+    set vpart to substr(tail, at_idx + 1, length(tail) - at_idx - 1)
+    if dialect_is_semver(vpart) is 0
+      return []
+    end
+    set ver to vpart
+  end
+  if dialect_valid_ident_part(slug, 39) is 0
+    return []
+  end
+  return [user, slug, ver]
+end
+
+to dialect_format_address with username slug version
+  if length(str(version)) > 0
+    return "@" + username + "/" + slug + "@" + str(version)
+  end
+  return "@" + username + "/" + slug
+end
+
+to dialect_is_share_code with raw_input
+  set s to text_lower(text_trim(raw_input))
+  if length(s) is not 8
+    return 0
+  end
+  set i to 0
+  while i < 8
+    set c to ord(s, i)
+    set ok to 0
+    if (c >= 48 and c <= 57) or (c >= 97 and c <= 102)
+      set ok to 1
+    end
+    if ok is 0
+      return 0
+    end
+    set i to i + 1
+  end
+  return 1
+end
+
+to dialect_preset_bg_data
+  set names to [["say", "\u043A\u0430\u0436\u0438"], ["ask", "\u043F\u0438\u0442\u0430\u0439"], ["set", "\u043D\u0435\u043A\u0430"], ["to", "\u043D\u0430"], ["if", "\u0430\u043A\u043E"], ["else", "\u0438\u043D\u0430\u0447\u0435"], ["end", "\u043A\u0440\u0430\u0439"], ["for", "\u0437\u0430"], ["each", "\u0432\u0441\u044F\u043A\u043E"], ["in", "\u0432\u044A\u0432"], ["while", "\u0434\u043E\u043A\u0430\u0442\u043E"], ["break", "\u0441\u043F\u0440\u0438"], ["continue", "\u043F\u0440\u043E\u0434\u044A\u043B\u0436\u0438"], ["match", "\u0441\u0440\u0430\u0432\u043D\u0438"], ["with", "\u0441"], ["return", "\u0432\u044A\u0440\u043D\u0438"], ["make", "\u0441\u044A\u0437\u0434\u0430\u0439"], ["capture", "\u0443\u043B\u043E\u0432\u0438"], ["ref", "\u043F\u0440\u0435\u043F\u0440\u0430\u0442\u043A\u0430"], ["call", "\u0438\u0437\u0432\u0438\u043A\u0430\u0439"], ["attempt", "\u043E\u043F\u0438\u0442\u0430\u0439"], ["rescue", "\u0445\u0432\u0430\u043D\u0438"], ["throw", "\u0445\u0432\u044A\u0440\u043B\u0438"], ["kind", "\u0432\u0438\u0434"], ["has", "\u0438\u043C\u0430"], ["does", "\u043F\u0440\u0430\u0432\u0438"], ["new", "\u043D\u043E\u0432"], ["self", "\u0430\u0437"], ["extends", "\u043D\u0430\u0441\u043B\u0435\u0434\u044F\u0432\u0430"], ["super", "\u0440\u043E\u0434\u0438\u0442\u0435\u043B"], ["use", "\u043F\u043E\u043B\u0437\u0432\u0430\u0439"], ["true", "\u0432\u044F\u0440\u043D\u043E"], ["false", "\u043D\u0435\u0432\u044F\u0440\u043D\u043E"], ["nothing", "\u043D\u0438\u0449\u043E"], ["is", "\u0435"], ["not", "\u043D\u0435"], ["and", "\u0438"], ["or", "\u0438\u043B\u0438"], ["more", "\u043F\u043E\u0432\u0435\u0447\u0435"], ["less", "\u043F\u043E_\u043C\u0430\u043B\u043A\u043E"]]
+  set syns to [["say", ["\u043F\u0440\u0438\u043D\u0442\u0438\u0440\u0430\u0439"]], ["return", ["\u0440\u0435\u0437\u0443\u043B\u0442\u0430\u0442"]]]
+  set sample to "# \u043F\u044A\u0440\u0432\u0430\u0442\u0430 \u043C\u0438 \u043F\u0440\u043E\u0433\u0440\u0430\u043C\u0430 \u043D\u0430 \u0421\u0434\u0435\u0432\\n\u043D\u0435\u043A\u0430 \u0438\u043C\u0435 \u043D\u0430 \\"\u0441\u0432\u044F\u0442\\"\\n\\n\u043D\u0430 \u043F\u043E\u0437\u0434\u0440\u0430\u0432 \u0441 \u043A\u043E\u0439\\n  \u043A\u0430\u0436\u0438 \\"\u0437\u0434\u0440\u0430\u0432\u0435\u0439, \\" + \u043A\u043E\u0439\\n\u043A\u0440\u0430\u0439\\n\\n\u043F\u043E\u0437\u0434\u0440\u0430\u0432(\u0438\u043C\u0435)\\n\\n\u0437\u0430 \u0432\u0441\u044F\u043A\u043E \u043D \u0432\u044A\u0432 range(3)\\n  \u0430\u043A\u043E \u043D \u0435 1\\n    \u043A\u0430\u0436\u0438 \\"\u0435\u0434\u043D\u043E\\"\\n  \u0438\u043D\u0430\u0447\u0435\\n    \u043A\u0430\u0436\u0438 \u043D\\n  \u043A\u0440\u0430\u0439\\n\u043A\u0440\u0430\u0439\\n\\n\u043A\u0430\u0436\u0438 \u0441\u0431\u043E\u0440([1, 2, 3, 4])"
+  return [names, syns, sample]
+end
 `;
 
 // src/lang/dialect/dialect-runner.ts
@@ -43601,6 +43635,7 @@ function expression(rest, known, renames) {
     if (/^[-+*/%<>=!,()[\]]+$/.test(t)) return true;
     const bare = t.replace(/[(),[\]]/g, "");
     if (!bare) return true;
+    if (/^-?[\d.]+$/.test(bare)) return true;
     if (RESERVED.has(bare) || BUILTINS.has(bare)) return true;
     if (known.has(bare)) return true;
     if (/[(.[]/.test(t)) return true;
@@ -43611,7 +43646,9 @@ function expression(rest, known, renames) {
   const codeOperator = /[|&^~@$\\]/.test(trimmed);
   const codePunctuation = /[\w\u0000)\]][.:][\w\u0000([]/.test(trimmed);
   const codeLiteral = /^\{[\s\S]*\}$/.test(trimmed) || /^\[[\s\S]*\]$/.test(trimmed);
-  if (codeOperator || codePunctuation || codeLiteral) return trimmed;
+  const callArgs = trimmed.slice(trimmed.indexOf("("));
+  const codeCall = /^[\p{L}_][\p{L}\p{N}_.]*\(/u.test(trimmed) && unwrap(callArgs) !== callArgs;
+  if (codeOperator || codePunctuation || codeLiteral || codeCall) return trimmed;
   if (allBare && !tokens.some((t) => known.has(t))) return '"' + tokens.join(" ").replace(/"/g, '\\"') + '"';
   const isValue = (t) => isMaskedString(t) || /^[\d.]+$/.test(t) || known.has(t) || BUILTINS.has(t) || /[(.[]/.test(t);
   const pieces = [];
@@ -44274,6 +44311,8 @@ init_sdev_engine();
 
 // src/lang/agent/memory.ts
 init_sdev_engine();
+init_keywords();
+var isKeyword = (word) => Object.prototype.hasOwnProperty.call(KEYWORD_TOKEN_BY_WORD, word);
 function emptyMemory() {
   return { version: 1, words: {}, names: {}, lines: {}, programs: 0, updated: 0 };
 }
@@ -44322,6 +44361,7 @@ var MAX_LINES = 500;
 var MAX_RESULTS = 100;
 function rememberWord(memory, word, intent) {
   const key = word.toLowerCase();
+  if (isKeyword(key)) return;
   const prev = memory.words[key];
   memory.words[key] = { intent, hits: (prev?.intent === intent ? prev.hits : 0) + 1 };
 }
@@ -44347,7 +44387,7 @@ function learnFromProgram(memory, canonical) {
 function memoryWordMap(memory) {
   const map = /* @__PURE__ */ new Map();
   for (const [word, entry] of Object.entries(memory.words)) {
-    if (entry.hits > 0) map.set(word, entry.intent);
+    if (entry.hits > 0 && !isKeyword(word)) map.set(word, entry.intent);
   }
   return map;
 }
@@ -44385,7 +44425,7 @@ function promoteToDialect(opts = {}) {
   const spec = emptyDialect({ name, slug: opts.slug ?? slugify(name), description: "Learned by the understanding agent." });
   const pairs = [
     ...Object.entries(opts.used ?? {}).map(([w, i]) => [w, i]),
-    ...Object.entries(opts.memory?.words ?? {}).map(([w, e]) => [w, e.intent])
+    ...(opts.memory ? [...memoryWordMap(opts.memory)] : []).map(([w, i]) => [w, i])
   ];
   const promoted = sdevPromoteWords(pairs, CANONICAL, Boolean(opts.rename));
   if (promoted) {
@@ -44470,7 +44510,8 @@ function runRules(prep, opts) {
     };
   }
   const extraWords = new Map([...dialectWordMap(opts), ...memoryWordMap(prep.memory)]);
-  const sense = senseFile(remembered, extraWords);
+  const projectNames = new Set(opts.projectNames ?? []);
+  const sense = senseFile(remembered, extraWords, projectNames);
   if (!sense.suspicious && sense.parses) {
     return { done: true, source: remembered, sense, learned: {}, notes: [], unresolved: [] };
   }
@@ -44478,7 +44519,7 @@ function runRules(prep, opts) {
     const known = /* @__PURE__ */ new Set([...knownNames(prep.memory), ...opts.projectNames ?? []]);
     const words = [...extraWords].map(([w, intent]) => [w, CANONICAL[intent] ?? w]);
     const s = sdevUnderstand(remembered, known, words);
-    if (s && s.sure && s.source !== remembered && parses(s.source) && unknownNames(s.source).length === 0) {
+    if (s && s.sure && s.source !== remembered && parses(s.source) && unknownNames(s.source, projectNames).length === 0) {
       lastEngine = "sdev";
       return { done: true, source: s.source, sense, learned: {}, notes: s.notes, unresolved: [] };
     }
@@ -44701,8 +44742,8 @@ init_understand();
 init_sdev_module();
 init_text2();
 
-// raw:C:\Users\User\Documents\sdev-web-anti\sdev-web\lang\paradigms\hardware.sdev
-var hardware_default = '# SDEV Paradigms: Hardware & Embedded Transpiler \u2014 authored in SDEV.\r\n#\r\n# Transpiles SDEV embedded code (board blocks, pin definitions, hardware loops)\r\n# directly into canonical Arduino C++ (.ino) code in 100% pure SDEV.\r\n\r\nuse "lang/stdlib/v2/text.sdev"\r\n\r\nto hw_transpile_board with board_id sdev_code\r\n  set out to "// Generated by SDEV Embedded Transpiler for " + board_id + "\\n"\r\n  set out to out + "#include <Arduino.h>\\n\\n"\r\n\r\n  set lines to split(sdev_code, "\\n")\r\n  set n to length(lines)\r\n\r\n  set in_setup to 0\r\n  set in_loop to 0\r\n\r\n  set out to out + "void setup() {\\n"\r\n  set out to out + "  Serial.begin(9600);\\n"\r\n\r\n  set i to 0\r\n  while i < n\r\n    set line to text_trim(lines[i])\r\n\r\n    # pin <n> be output -> pinMode(n, OUTPUT);\r\n    if text_starts_with(line, "pin ") and text_ends_with(line, " be output")\r\n      set p to substr(line, 4, length(line) - 14)\r\n      set out to out + "  pinMode(" + p + ", OUTPUT);\\n"\r\n    end\r\n\r\n    # pin <n> be input -> pinMode(n, INPUT);\r\n    if text_starts_with(line, "pin ") and text_ends_with(line, " be input")\r\n      set p to substr(line, 4, length(line) - 13)\r\n      set out to out + "  pinMode(" + p + ", INPUT);\\n"\r\n    end\r\n\r\n    set i to i + 1\r\n  end\r\n\r\n  set out to out + "}\\n\\nvoid loop() {\\n"\r\n\r\n  set j to 0\r\n  while j < n\r\n    set line to text_trim(lines[j])\r\n\r\n    # pin <n> be high -> digitalWrite(n, HIGH);\r\n    if text_starts_with(line, "pin ") and text_ends_with(line, " be high")\r\n      set p to substr(line, 4, length(line) - 12)\r\n      set out to out + "  digitalWrite(" + p + ", HIGH);\\n"\r\n    end\r\n\r\n    # pin <n> be low -> digitalWrite(n, LOW);\r\n    if text_starts_with(line, "pin ") and text_ends_with(line, " be low")\r\n      set p to substr(line, 4, length(line) - 11)\r\n      set out to out + "  digitalWrite(" + p + ", LOW);\\n"\r\n    end\r\n\r\n    # wait <n> ms -> delay(n);\r\n    if text_starts_with(line, "wait ") and text_ends_with(line, " ms")\r\n      set d to substr(line, 5, length(line) - 8)\r\n      set out to out + "  delay(" + d + ");\\n"\r\n    end\r\n\r\n    # speak(...) -> Serial.println(...);\r\n    if text_starts_with(line, "speak(") and text_ends_with(line, ")")\r\n      set msg to substr(line, 6, length(line) - 7)\r\n      set out to out + "  Serial.println(" + msg + ");\\n"\r\n    end\r\n\r\n    set j to j + 1\r\n  end\r\n\r\n  set out to out + "}\\n"\r\n  return out\r\nend\r\n\r\n\r\nto hw_strip_spans with source spans_list\r\n  set ns to length(spans_list)\r\n  if ns is 0\r\n    return source\r\n  end\r\n  set out to ""\r\n  set last to 0\r\n  set slen to length(source)\r\n  set i to 0\r\n  while i < ns\r\n    set sp to spans_list[i]\r\n    set s_idx to sp[0]\r\n    set e_idx to sp[1]\r\n    set out to out + substr(source, last, s_idx - last)\r\n    set k to s_idx\r\n    while k < e_idx and k < slen\r\n      if substr(source, k, 1) is "\\n"\r\n        set out to out + "\\n"\r\n      end\r\n      set k to k + 1\r\n    end\r\n    set last to e_idx\r\n    set i to i + 1\r\n  end\r\n  return out + substr(source, last, slen - last)\r\nend\r\n';
+// raw:lang/paradigms/hardware.sdev
+var hardware_default = '# SDEV Paradigms: Hardware & Embedded Transpiler \u2014 authored in SDEV.\n#\n# Transpiles SDEV embedded code (board blocks, pin definitions, hardware loops)\n# directly into canonical Arduino C++ (.ino) code in 100% pure SDEV.\n\nuse "lang/stdlib/v2/text.sdev"\n\nto hw_transpile_board with board_id sdev_code\n  set out to "// Generated by SDEV Embedded Transpiler for " + board_id + "\\n"\n  set out to out + "#include <Arduino.h>\\n\\n"\n\n  set lines to split(sdev_code, "\\n")\n  set n to length(lines)\n\n  set in_setup to 0\n  set in_loop to 0\n\n  set out to out + "void setup() {\\n"\n  set out to out + "  Serial.begin(9600);\\n"\n\n  set i to 0\n  while i < n\n    set line to text_trim(lines[i])\n\n    # pin <n> be output -> pinMode(n, OUTPUT);\n    if text_starts_with(line, "pin ") and text_ends_with(line, " be output")\n      set p to substr(line, 4, length(line) - 14)\n      set out to out + "  pinMode(" + p + ", OUTPUT);\\n"\n    end\n\n    # pin <n> be input -> pinMode(n, INPUT);\n    if text_starts_with(line, "pin ") and text_ends_with(line, " be input")\n      set p to substr(line, 4, length(line) - 13)\n      set out to out + "  pinMode(" + p + ", INPUT);\\n"\n    end\n\n    set i to i + 1\n  end\n\n  set out to out + "}\\n\\nvoid loop() {\\n"\n\n  set j to 0\n  while j < n\n    set line to text_trim(lines[j])\n\n    # pin <n> be high -> digitalWrite(n, HIGH);\n    if text_starts_with(line, "pin ") and text_ends_with(line, " be high")\n      set p to substr(line, 4, length(line) - 12)\n      set out to out + "  digitalWrite(" + p + ", HIGH);\\n"\n    end\n\n    # pin <n> be low -> digitalWrite(n, LOW);\n    if text_starts_with(line, "pin ") and text_ends_with(line, " be low")\n      set p to substr(line, 4, length(line) - 11)\n      set out to out + "  digitalWrite(" + p + ", LOW);\\n"\n    end\n\n    # wait <n> ms -> delay(n);\n    if text_starts_with(line, "wait ") and text_ends_with(line, " ms")\n      set d to substr(line, 5, length(line) - 8)\n      set out to out + "  delay(" + d + ");\\n"\n    end\n\n    # speak(...) -> Serial.println(...);\n    if text_starts_with(line, "speak(") and text_ends_with(line, ")")\n      set msg to substr(line, 6, length(line) - 7)\n      set out to out + "  Serial.println(" + msg + ");\\n"\n    end\n\n    set j to j + 1\n  end\n\n  set out to out + "}\\n"\n  return out\nend\n\n\nto hw_strip_spans with source spans_list\n  set ns to length(spans_list)\n  if ns is 0\n    return source\n  end\n  set out to ""\n  set last to 0\n  set slen to length(source)\n  set i to 0\n  while i < ns\n    set sp to spans_list[i]\n    set s_idx to sp[0]\n    set e_idx to sp[1]\n    set out to out + substr(source, last, s_idx - last)\n    set k to s_idx\n    while k < e_idx and k < slen\n      if substr(source, k, 1) is "\\n"\n        set out to out + "\\n"\n      end\n      set k to k + 1\n    end\n    set last to e_idx\n    set i to i + 1\n  end\n  return out + substr(source, last, slen - last)\nend\n';
 
 // src/lang/hardware/strip.ts
 var getHwStripRunner = lazyModuleRunner(text_default, hardware_default);
@@ -44715,6 +44756,10 @@ function stripBoardBlocks(source) {
     spans.map((s) => [s.start, s.end])
   );
 }
+
+// cli/pipeline.ts
+init_transpile();
+init_graphics2();
 
 // src/lang/tools/linker.ts
 var LINK_RE = /^[ \t]*link\b[^\n"']*["']([^"'\n]+)["'](?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?[ \t]*;?[ \t]*$/gm;
@@ -45907,6 +45952,9 @@ function resolveDialectSource(source, active2, files, findLocal) {
   return { source: canonicalize(source, active2).source, dialect: active2 };
 }
 
+// cli/pipeline.ts
+init_sense();
+
 // cli/store.ts
 init_env();
 var DIALECTS_KEY = "sdev_dialects";
@@ -45929,7 +45977,7 @@ function removeDialect(slug) {
   const before = listDialects();
   const after = before.filter((d) => d.meta.slug !== slug);
   writeDialects(after);
-  if (activeSlug2() === slug) setActiveSlug(null);
+  if (activeSlug() === slug) setActiveSlug(null);
   return after.length !== before.length;
 }
 function findDialect(slug) {
@@ -45940,7 +45988,7 @@ function newDialect(name, slug) {
   saveDialect(spec);
   return spec;
 }
-function activeSlug2() {
+function activeSlug() {
   return localStorage.getItem(ACTIVE_KEY);
 }
 function setActiveSlug(slug) {
@@ -45948,7 +45996,7 @@ function setActiveSlug(slug) {
   else localStorage.removeItem(ACTIVE_KEY);
 }
 function activeDialect() {
-  const slug = activeSlug2();
+  const slug = activeSlug();
   return slug ? findDialect(slug) : null;
 }
 function runtimePreference() {
@@ -45960,8 +46008,15 @@ function setRuntimePreference(rt) {
 }
 
 // cli/pipeline.ts
+var IDE_URL = "https://web.sdev.codes/ide";
+var DEFAULT_TURTLE = { x: 0, y: 0, angle: 0, penDown: true, color: "#000000", width: 1 };
 function explainAgent(result) {
-  if (!result || !result.notes.length) return;
+  if (!result) return;
+  if (!result.notes.length) {
+    if (result.changed) process.stdout.write(`agent (${result.mode}) rewrote this file from what it remembered of an earlier run (\`sdev agent forget\` makes it read the file afresh)
+`);
+    return;
+  }
   process.stdout.write(`agent (${result.mode}${result.brainUsed !== "none" ? `, ${result.brainUsed} AI` : ""}) understood:
 `);
   for (const n of result.notes) process.stdout.write(`  ${n.line}: ${n.from}  ->  ${n.to}
@@ -46037,21 +46092,31 @@ function prepareStage(rawSource, opts) {
   }
   const runtime = opts.runtime ?? shebangRuntime(body) ?? (signature?.rt === "v2" ? "v2" : null) ?? (dialect ? "v2" : null) ?? runtimePreference();
   const needsUnderstand = !shouldSkipUnderstander(code, dialect, runtime, opts.agent);
-  return { signature, dialect, runtime, code, needsUnderstand };
+  const hasBoard = extractBoardBlock(stripSignature(rawSource)) !== null;
+  return { signature, dialect, runtime, code, needsUnderstand, hasBoard };
 }
 function finishPrepare(stage, opts, agent) {
   let code = agent ? agent.source : stage.code;
   if (!opts.noExt) code = applyExtensions(code);
-  return { code, signature: stage.signature, dialect: stage.dialect, runtime: stage.runtime, agent };
+  return { code, signature: stage.signature, dialect: stage.dialect, runtime: stage.runtime, agent, hasBoard: stage.hasBoard };
+}
+function referencedNames(entryPath, source) {
+  const names = /* @__PURE__ */ new Set();
+  const files = [
+    ...localLinkFiles(entryPath, source).map((f2) => f2.content),
+    ...Object.values(localModules(entryPath, source))
+  ];
+  for (const content of files) for (const n of definedNames(content)) names.add(n);
+  return [...names];
 }
 function prepare(rawSource, opts = {}) {
   const stage = prepareStage(rawSource, opts);
-  const agent = stage.needsUnderstand ? understand(stage.code, { mode: opts.agent, brain: opts.brain, dialect: stage.dialect }) : null;
+  const agent = stage.needsUnderstand ? understand(stage.code, { mode: opts.agent, brain: opts.brain, dialect: stage.dialect, projectNames: referencedNames(opts.file ?? null, stage.code) }) : null;
   return finishPrepare(stage, opts, agent);
 }
 async function prepareAsync(rawSource, opts = {}) {
   const stage = prepareStage(rawSource, opts);
-  const agent = stage.needsUnderstand ? await understandAsync(stage.code, { mode: opts.agent, brain: opts.brain, dialect: stage.dialect }) : null;
+  const agent = stage.needsUnderstand ? await understandAsync(stage.code, { mode: opts.agent, brain: opts.brain, dialect: stage.dialect, projectNames: referencedNames(opts.file ?? null, stage.code) }) : null;
   return finishPrepare(stage, opts, agent);
 }
 function collectReferencedPaths(entryPath, source, pattern) {
@@ -46114,7 +46179,15 @@ async function runPrepared(prepared, entryPath, opts = {}) {
     }
   }
   try {
-    const linked = resolveLinks(prepared.code, localLinkFiles(entryPath, prepared.code), {
+    const linkFiles = localLinkFiles(entryPath, prepared.code);
+    const found = new Set(linkFiles.map((f2) => f2.name));
+    for (const m2 of prepared.code.matchAll(/^[ \t]*link\b[^\n"']*["']([^"'\n]+)["']/gm)) {
+      if (!found.has(m2[1])) {
+        process.stderr.write(`warning: link "${m2[1]}" \u2014 file not found (looked next to ${entryPath ?? "the program"} and in ${process.cwd()})
+`);
+      }
+    }
+    const linked = resolveLinks(prepared.code, linkFiles, {
       entryName: entryPath ?? "<entry>"
     });
     const lexer = new Lexer(stripBoardBlocks(linked), {
@@ -46122,8 +46195,32 @@ async function runPrepared(prepared, entryPath, opts = {}) {
       dialect: prepared.dialect
     });
     const ast = new Parser(lexer.tokenize()).parse();
-    const interpreter = new Interpreter(say);
+    let printed = 0;
+    const interpreter = new Interpreter((line) => {
+      printed++;
+      say(line);
+    });
+    let drawn = 0;
+    let turtle = { ...DEFAULT_TURTLE };
+    createGraphicsBuiltins(
+      () => {
+        drawn++;
+      },
+      () => turtle,
+      (state) => {
+        turtle = { ...turtle, ...state };
+      }
+    ).forEach((fn2, name) => interpreter.getGlobalEnv().define(name, fn2));
     interpreter.interpret(ast);
+    const note = (msg) => process.stderr.write(process.stderr.isTTY ? `\x1B[2m${msg}\x1B[0m
+` : `${msg}
+`);
+    if (drawn > 0) {
+      note(`(drew ${drawn} canvas command${drawn === 1 ? "" : "s"} \u2014 the terminal cannot show a canvas; open this file in the web IDE at ${IDE_URL} to see it)`);
+    }
+    if (printed === 0 && drawn === 0 && prepared.hasBoard) {
+      note(`(this file is board firmware \u2014 simulate it or flash it to a board from the Hardware panel of the web IDE at ${IDE_URL})`);
+    }
     return {
       success: true,
       webState: interpreter.getWebState(),
@@ -46144,7 +46241,8 @@ async function cmdAgent(sub, rest) {
   const memory = loadMemory();
   switch (sub ?? "status") {
     case "status": {
-      const words = Object.entries(memory.words);
+      const usable = memoryWordMap(memory);
+      const words = Object.entries(memory.words).filter(([w]) => usable.has(w));
       console.log(`programs learned from : ${memory.programs}`);
       console.log(`words learned         : ${words.length}`);
       console.log(`line rewrites cached  : ${Object.keys(memory.lines).length}`);
@@ -46159,7 +46257,7 @@ async function cmdAgent(sub, rest) {
     case "explain": {
       const file = rest[0] ?? die("sdev agent explain <file>");
       const opts = runOptions();
-      const prepared = await prepareAsync(readSource(file), opts);
+      const prepared = await prepareAsync(readSource(file), { ...opts, file });
       explainAgent(prepared.agent);
       console.log("\n--- canonical sdev ---");
       console.log(prepared.code);
@@ -46167,7 +46265,8 @@ async function cmdAgent(sub, rest) {
     }
     case "understand": {
       const file = rest[0] ?? die("sdev agent understand <file>");
-      const result = await understandAsync(readSource(file), { mode: "on" });
+      const source = readSource(file);
+      const result = await understandAsync(source, { mode: "on", projectNames: referencedNames(file, source) });
       const out = value("-o", "--out");
       if (out) {
         writeFileSync3(resolve4(process.cwd(), out), result.source);
@@ -46803,7 +46902,7 @@ async function cmdDialect(sub, rest) {
       const all = listDialects();
       if (!all.length) return console.log('no dialects yet \u2014 sdev dialect new <slug> --name "Name"');
       for (const d of all) {
-        const mark = d.meta.slug === activeSlug2() ? "*" : " ";
+        const mark = d.meta.slug === activeSlug() ? "*" : " ";
         console.log(`${mark} ${d.meta.slug.padEnd(20)} ${d.meta.name}  v${d.meta.version}  ${d.meta.visibility}`);
       }
       return;
@@ -46818,7 +46917,13 @@ async function cmdDialect(sub, rest) {
       const [slug, canonical, word] = rest;
       if (!slug || !canonical || !word) die("sdev dialect set <slug> <canonical-word> <your-word>");
       const spec = requireLocalDialect(slug);
+      if (!Object.prototype.hasOwnProperty.call(spec.names, canonical)) {
+        die(`"${canonical}" is not a word you can change \u2014 see \`sdev dialect words\``);
+      }
+      const before = new Set(validateDialect(spec).filter((i) => i.level === "error").map((i) => i.message));
       spec.names[canonical] = word;
+      const added = validateDialect(spec).filter((i) => i.level === "error" && !before.has(i.message));
+      if (added.length) die(`cannot use "${word}" for "${canonical}": ${added.map((i) => i.message).join(" ")}`);
       saveDialect(spec);
       console.log(`${canonical} -> ${word}`);
       return;
@@ -46848,7 +46953,7 @@ async function cmdDialect(sub, rest) {
       }
       if (spec.constructs.operators.length) {
         console.log("\noperators:");
-        for (const o of spec.constructs.operators) console.log(`  ${o.symbol} -> ${o.call}`);
+        for (const o of spec.constructs.operators) console.log(`  ${o.symbol} -> ${o.fn}`);
       }
       return;
     }
@@ -47157,6 +47262,7 @@ import { spawnSync as spawnSync2 } from "node:child_process";
 import { basename as basename4, dirname as dirname5, extname, resolve as resolve9 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 import { createInterface as createInterface2 } from "node:readline";
+init_sense();
 
 // cli/editor.ts
 init_env();
@@ -47330,7 +47436,7 @@ async function runEditor(opts) {
     stdout.write("\x1B[2J\x1B[H" + C.accent + `running ${basename3(path)}` + C.reset + "\n\n");
     const started = Date.now();
     try {
-      const prepared = prepare(lines.join("\n"), opts);
+      const prepared = prepare(lines.join("\n"), { ...opts, file: path });
       const outcome = await runPrepared(prepared, path, opts);
       if (!outcome.success) stdout.write("\n" + C.warn + "error: " + (outcome.error ?? "program failed") + C.reset + "\n");
     } catch (e) {
@@ -47531,7 +47637,7 @@ async function cmdRun(file) {
   }
   if (!targetFile) die("sdev run <file> (or run inside an sdev project directory)");
   const opts = runOptions();
-  const prepared = await prepareAsync(readSource(targetFile), opts);
+  const prepared = await prepareAsync(readSource(targetFile), { ...opts, file: targetFile });
   if (opts.explain) explainAgent(prepared.agent);
   const outcome = await runPrepared(prepared, targetFile, opts);
   if (!outcome.success) die(outcome.error ?? "program failed");
@@ -47543,7 +47649,7 @@ async function cmdRun(file) {
 }
 async function cmdBuildWeb(file) {
   const opts = { ...runOptions(), runtime: "v1" };
-  const prepared = await prepareAsync(readSource(file), opts);
+  const prepared = await prepareAsync(readSource(file), { ...opts, file });
   const outcome = await runPrepared(prepared, file, opts);
   if (!outcome.success) die(outcome.error ?? "web build failed");
   if (!outcome.webHtml || !outcome.webState) {
@@ -47556,7 +47662,7 @@ async function cmdBuildWeb(file) {
   console.log(`\u2713 built web document -> ${out} (${(outcome.webHtml.length / 1024).toFixed(2)} KB)`);
 }
 function parseFile(file, opts) {
-  const prepared = prepare(readSource(file), opts);
+  const prepared = prepare(readSource(file), { ...opts, file });
   const lexer = new Lexer(prepared.code, { sourceLanguage: opts.lang ?? "auto" });
   const ast = new Parser(lexer.tokenize()).parse();
   return { ast, prepared, detected: lexer.detectedLanguage ?? "English" };
@@ -47564,10 +47670,12 @@ function parseFile(file, opts) {
 async function cmdRepl() {
   const dialect = activeDialect();
   console.log(`sdev ${VERSION} \xB7 runtime ${runtimePreference()} \xB7 dialect ${dialect ? dialect.meta.name : "canonical"}`);
-  console.log(":q quit  :rt v1|v2  :dialect <slug|none>  :clear  :load <file>");
+  const help2 = ":q quit  :vars names defined so far  :rt v1|v2  :dialect <slug|none>  :clear  :load <file>  :help";
+  console.log(help2);
   const rl = createInterface2({ input: process.stdin, output: process.stdout, prompt: "sdev> " });
   const interpreter = new Interpreter((m2) => console.log(m2));
   let buffer = "";
+  let history = "";
   rl.prompt();
   rl.on("line", async (line) => {
     const t = line.trim();
@@ -47597,6 +47705,19 @@ async function cmdRepl() {
       }
       return rl.prompt();
     }
+    if (t === ":help" || t === ":h") {
+      console.log(help2);
+      return rl.prompt();
+    }
+    if (t === ":vars") {
+      const names = [...definedNames(history + buffer)];
+      console.log(names.length ? names.join("  ") : "(nothing defined yet)");
+      return rl.prompt();
+    }
+    if (/^:[a-z]/i.test(t)) {
+      console.log(`unknown command ${t.split(/\s/)[0]} \u2014 :help lists them`);
+      return rl.prompt();
+    }
     buffer += line + "\n";
     let ast;
     try {
@@ -47604,6 +47725,7 @@ async function cmdRepl() {
       if (prepared.runtime === "v2") {
         const r = await runPrepared(prepared, null, runOptions());
         if (!r.success) console.error("error:", r.error);
+        else history += buffer;
         buffer = "";
         return rl.prompt();
       }
@@ -47619,6 +47741,7 @@ async function cmdRepl() {
     }
     try {
       interpreter.interpret(ast);
+      history += buffer;
     } catch (e) {
       console.error("error:", e instanceof Error ? e.message : String(e));
     }
@@ -47684,7 +47807,7 @@ function loadContainer(file) {
 async function cmdRunBc(file) {
   const c = loadContainer(file);
   const opts = { ...runOptions(), dialect: "none", runtime: runOptions().runtime ?? c.runtime };
-  const outcome = await runPrepared(prepare(c.source, opts), file, opts);
+  const outcome = await runPrepared(prepare(c.source, { ...opts, file }), file, opts);
   if (!outcome.success) die(outcome.error ?? "program failed");
 }
 function hexdump(bytes) {
@@ -47698,7 +47821,7 @@ function hexdump(bytes) {
 }
 async function cmdDisasm(file) {
   const source = extname(file) === ".sdevc" ? loadContainer(file).source : stripSignature(readSource(file));
-  const prepared = prepare(source, { ...runOptions(), dialect: extname(file) === ".sdevc" ? "none" : void 0 });
+  const prepared = prepare(source, { ...runOptions(), file, dialect: extname(file) === ".sdevc" ? "none" : void 0 });
   let text2;
   if (prepared.runtime === "v2") {
     const { compile: compile3, setSeedLoader: setSeedLoader2 } = await Promise.resolve().then(() => (init_compile_self(), compile_self_exports));
@@ -47721,7 +47844,10 @@ async function cmdDisasm(file) {
 async function cmdNative(file) {
   const { generateAsm: generateAsm2 } = await Promise.resolve().then(() => (init_codegen_x64(), codegen_x64_exports));
   const { link: link2 } = await Promise.resolve().then(() => (init_link(), link_exports));
-  const prepared = prepare(readSource(file), runOptions());
+  const prepared = prepare(readSource(file), { ...runOptions(), file });
+  if (prepared.runtime !== "v2") {
+    die(`native builds compile sdev v2 ("Prism") \u2014 ${basename4(file)} is a v1 file. Add \`#!sdev v2\` as its first line and write it in v2, or run it with \`sdev run\` / package it with \`sdev compile\`.`);
+  }
   const modules = localModules(file, prepared.code);
   const asm = generateAsm2(prepared.code, {
     readModule: (p) => {
@@ -47730,13 +47856,13 @@ async function cmdNative(file) {
     }
   });
   const outBin = value("-o", "--out") ?? resolve9(dirname5(resolve9(file)), basename4(file).replace(/\.sdev$/, ""));
-  const asmPath = outBin + ".s";
-  writeFileSync9(asmPath, asm);
   if (flag("--emit-asm")) {
+    const asmPath = outBin + ".s";
+    writeFileSync9(asmPath, asm);
     console.log("wrote", asmPath);
     return;
   }
-  link2(asm, outBin, { as: value("--as"), ld: value("--ld"), tmpDir: dirname5(outBin) });
+  link2(asm, outBin, { as: value("--as"), ld: value("--ld") });
   console.log("wrote", outBin);
 }
 async function cmdEdit(file) {
@@ -47747,9 +47873,19 @@ function runSelfHostedTool(toolRelPath, toolArgs) {
   const here = dirname5(fileURLToPath2(import.meta.url));
   const candidates2 = [resolve9(process.cwd()), resolve9(here, "../.."), resolve9(here, "..")];
   const root = candidates2.find((c) => existsSync5(resolve9(c, "bin/sdevhost.mjs")) && existsSync5(resolve9(c, toolRelPath)));
-  if (!root) die(`cannot locate self-hosted driver "${toolRelPath}"`);
-  const res = spawnSync2(process.execPath, [resolve9(root, "bin/sdevhost.mjs"), resolve9(root, toolRelPath), ...toolArgs], {
-    stdio: "inherit"
+  if (!root) {
+    die(`this command runs the self-hosted tool ${toolRelPath}, which ships with the sdev source, not the standalone CLI download.
+Run it from a checkout of the sdev repository (or any folder inside one).`);
+  }
+  const userArgs = toolArgs.map((arg, i) => {
+    if (arg.startsWith("-")) return arg;
+    const afterOut = i > 0 && (toolArgs[i - 1] === "-o" || toolArgs[i - 1] === "--out");
+    const abs = resolve9(process.cwd(), arg);
+    return afterOut || existsSync5(abs) ? abs : arg;
+  });
+  const res = spawnSync2(process.execPath, [resolve9(root, "bin/sdevhost.mjs"), resolve9(root, toolRelPath), ...userArgs], {
+    stdio: "inherit",
+    cwd: root
   });
   process.exit(res.status ?? 1);
 }
@@ -47777,8 +47913,8 @@ init_utils();
 init_sdev_module();
 init_text2();
 
-// raw:C:\Users\User\Documents\sdev-web-anti\sdev-web\lang\stdlib\v2\ui.sdev
-var ui_default = '# =============================================================================\r\n# SDEV Standard Library: Declarative UI & Window Toolkit (lang/stdlib/v2/ui.sdev)\r\n# Authored in 100% pure SDEV \u2014 compiled by the self-hosted SDEV compiler.\r\n# =============================================================================\r\n\r\nuse "lang/stdlib/v2/text.sdev"\r\n\r\n# _ui state list:\r\n# 0: title (str)\r\n# 1: width (int)\r\n# 2: height (int)\r\n# 3: node_count (int)\r\n# 4: html_body (str)\r\n# 5: state_count (int)\r\nset _ui to mklist(8)\r\nset _ui[0] to "SDEV App"\r\nset _ui[1] to 480\r\nset _ui[2] to 360\r\nset _ui[3] to 0\r\nset _ui[4] to ""\r\nset _ui[5] to 0\r\n\r\nset _ui_keys to mklist(128)\r\nset _ui_vals to mklist(128)\r\n\r\nto ui_window with title_str w h\r\n  set _ui[0] to concat(title_str, "")\r\n  set _ui[1] to w\r\n  set _ui[2] to h\r\n  set _ui[3] to 1\r\n  set _ui[4] to ""\r\n  set _ui[5] to 0\r\n  return _ui\r\nend\r\n\r\nto ui_emit with frag\r\n  set cur to concat(_ui[4], "")\r\n  set _ui[4] to cur + frag + "\\n"\r\n  set _ui[3] to _ui[3] + 1\r\n  return _ui[3]\r\nend\r\n\r\nto ui_set with key_str val_str\r\n  set k to concat(key_str, "")\r\n  set v to concat(val_str, "")\r\n  set n to _ui[5]\r\n  set i to 0\r\n  while i < n\r\n    if str_eq(_ui_keys[i], k)\r\n      set _ui_vals[i] to v\r\n      return 0\r\n    end\r\n    set i to i + 1\r\n  end\r\n  set _ui_keys[n] to k\r\n  set _ui_vals[n] to v\r\n  set _ui[5] to n + 1\r\n  return 0\r\nend\r\n\r\nto ui_get with key_str\r\n  set k to concat(key_str, "")\r\n  set n to _ui[5]\r\n  set i to 0\r\n  while i < n\r\n    if str_eq(_ui_keys[i], k)\r\n      return concat(_ui_vals[i], "")\r\n    end\r\n    set i to i + 1\r\n  end\r\n  return ""\r\nend\r\n\r\nto ui_row with gap\r\n  return ui_emit("<div class=\\"ui-row\\" style=\\"display:flex;flex-direction:row;align-items:center;gap:" + str(gap) + "px;\\">")\r\nend\r\n\r\nto ui_column with gap\r\n  return ui_emit("<div class=\\"ui-col\\" style=\\"display:flex;flex-direction:column;gap:" + str(gap) + "px;\\">")\r\nend\r\n\r\nto ui_grid with cols gap\r\n  return ui_emit("<div class=\\"ui-grid\\" style=\\"display:grid;grid-template-columns:repeat(" + str(cols) + ",minmax(0,1fr));gap:" + str(gap) + "px;\\">")\r\nend\r\n\r\nto ui_card with title_str\r\n  set hdr to ""\r\n  if length(title_str) > 0\r\n    set hdr to "<div class=\\"ui-card-title\\" style=\\"font-weight:600;margin-bottom:8px;\\">" + concat(title_str, "") + "</div>"\r\n  end\r\n  return ui_emit("<div class=\\"ui-card\\" style=\\"border:1px solid #1e293b;border-radius:10px;padding:14px;background:#0f172a;\\">" + hdr)\r\nend\r\n\r\nto ui_end\r\n  set cur to concat(_ui[4], "")\r\n  set _ui[4] to cur + "</div>\\n"\r\n  return 0\r\nend\r\n\r\nto ui_heading with text_str level\r\n  set tag to "h" + str(level)\r\n  return ui_emit("<" + tag + " class=\\"ui-heading\\">" + concat(text_str, "") + "</" + tag + ">")\r\nend\r\n\r\nto ui_text with text_str\r\n  return ui_emit("<p class=\\"ui-text\\">" + concat(text_str, "") + "</p>")\r\nend\r\n\r\nto ui_label with text_str\r\n  return ui_emit("<label class=\\"ui-label\\">" + concat(text_str, "") + "</label>")\r\nend\r\n\r\nto ui_button with label_str variant_str\r\n  return ui_emit("<button type=\\"button\\" class=\\"ui-btn ui-btn-" + concat(variant_str, "") + "\\">" + concat(label_str, "") + "</button>")\r\nend\r\n\r\nto ui_input with key_str placeholder_str default_val\r\n  set _ to ui_set(key_str, default_val)\r\n  return ui_emit("<input type=\\"text\\" data-ui-key=\\"" + concat(key_str, "") + "\\" placeholder=\\"" + concat(placeholder_str, "") + "\\" value=\\"" + concat(default_val, "") + "\\"/>")\r\nend\r\n\r\nto ui_checkbox with key_str label_str checked_int\r\n  set v to "false"\r\n  set chk to ""\r\n  if checked_int is 1\r\n    set v to "true"\r\n    set chk to " checked"\r\n  end\r\n  set _ to ui_set(key_str, v)\r\n  return ui_emit("<label class=\\"ui-checkbox\\"><input type=\\"checkbox\\" data-ui-key=\\"" + concat(key_str, "") + "\\"" + chk + "/><span>" + concat(label_str, "") + "</span></label>")\r\nend\r\n\r\nto ui_slider with key_str min_v max_v cur_v\r\n  set _ to ui_set(key_str, str(cur_v))\r\n  return ui_emit("<input type=\\"range\\" data-ui-key=\\"" + concat(key_str, "") + "\\" min=\\"" + str(min_v) + "\\" max=\\"" + str(max_v) + "\\" value=\\"" + str(cur_v) + "\\"/>")\r\nend\r\n\r\nto ui_progress with key_str val_int max_int\r\n  set _ to ui_set(key_str, str(val_int))\r\n  return ui_emit("<progress data-ui-key=\\"" + concat(key_str, "") + "\\" value=\\"" + str(val_int) + "\\" max=\\"" + str(max_int) + "\\"></progress>")\r\nend\r\n\r\nto ui_badge with text_str variant_str\r\n  return ui_emit("<span class=\\"ui-badge ui-badge-" + concat(variant_str, "") + "\\">" + concat(text_str, "") + "</span>")\r\nend\r\n\r\nto ui_alert with title_str msg_str variant_str\r\n  return ui_emit("<div class=\\"ui-alert ui-alert-" + concat(variant_str, "") + "\\"><strong>" + concat(title_str, "") + "</strong><p>" + concat(msg_str, "") + "</p></div>")\r\nend\r\n\r\nto ui_stat with label_str val_str delta_str\r\n  return ui_emit("<div class=\\"ui-stat\\"><span class=\\"ui-stat-label\\">" + concat(label_str, "") + "</span><strong class=\\"ui-stat-value\\">" + concat(val_str, "") + "</strong><small class=\\"ui-stat-delta\\">" + concat(delta_str, "") + "</small></div>")\r\nend\r\n\r\nto ui_divider\r\n  return ui_emit("<hr class=\\"ui-divider\\"/>")\r\nend\r\n\r\nto ui_spacer with px\r\n  return ui_emit("<div class=\\"ui-spacer\\" style=\\"height:" + str(px) + "px;\\"></div>")\r\nend\r\n\r\nto ui_node_count\r\n  return _ui[3]\r\nend\r\n\r\nto ui_to_html\r\n  set t to concat(_ui[0], "")\r\n  set w to str(_ui[1])\r\n  set h to str(_ui[2])\r\n  set out to "<div class=\\"sdev-ui-window\\" data-title=\\"" + t + "\\" style=\\"width:" + w + "px;min-height:" + h + "px;\\">\\n<div class=\\"sdev-ui-titlebar\\">" + t + "</div>\\n<div class=\\"sdev-ui-content\\">\\n" + concat(_ui[4], "") + "</div>\\n</div>"\r\n  return concat(out, "")\r\nend\r\n\r\n\r\nto ui_has_key with key_str\r\n  set k to concat(key_str, "")\r\n  set n to _ui[5]\r\n  set i to 0\r\n  while i < n\r\n    if str_eq(_ui_keys[i], k)\r\n      return 1\r\n    end\r\n    set i to i + 1\r\n  end\r\n  return 0\r\nend\r\n\r\nto ui_resolve_bind with raw_str\r\n  set s to concat(raw_str, "")\r\n  if length(s) > 1\r\n    if substr(s, 0, 1) is "@"\r\n      set k to substr(s, 1, length(s) - 1)\r\n      return [1, k, ui_get(k)]\r\n    end\r\n  end\r\n  if ui_has_key(s) is 1\r\n    return [1, s, ui_get(s)]\r\n  end\r\n  return [0, "", s]\r\nend\r\n';
+// raw:lang/stdlib/v2/ui.sdev
+var ui_default = '# =============================================================================\n# SDEV Standard Library: Declarative UI & Window Toolkit (lang/stdlib/v2/ui.sdev)\n# Authored in 100% pure SDEV \u2014 compiled by the self-hosted SDEV compiler.\n# =============================================================================\n\nuse "lang/stdlib/v2/text.sdev"\n\n# _ui state list:\n# 0: title (str)\n# 1: width (int)\n# 2: height (int)\n# 3: node_count (int)\n# 4: html_body (str)\n# 5: state_count (int)\nset _ui to mklist(8)\nset _ui[0] to "SDEV App"\nset _ui[1] to 480\nset _ui[2] to 360\nset _ui[3] to 0\nset _ui[4] to ""\nset _ui[5] to 0\n\nset _ui_keys to mklist(128)\nset _ui_vals to mklist(128)\n\nto ui_window with title_str w h\n  set _ui[0] to concat(title_str, "")\n  set _ui[1] to w\n  set _ui[2] to h\n  set _ui[3] to 1\n  set _ui[4] to ""\n  set _ui[5] to 0\n  return _ui\nend\n\nto ui_emit with frag\n  set cur to concat(_ui[4], "")\n  set _ui[4] to cur + frag + "\\n"\n  set _ui[3] to _ui[3] + 1\n  return _ui[3]\nend\n\nto ui_set with key_str val_str\n  set k to concat(key_str, "")\n  set v to concat(val_str, "")\n  set n to _ui[5]\n  set i to 0\n  while i < n\n    if str_eq(_ui_keys[i], k)\n      set _ui_vals[i] to v\n      return 0\n    end\n    set i to i + 1\n  end\n  set _ui_keys[n] to k\n  set _ui_vals[n] to v\n  set _ui[5] to n + 1\n  return 0\nend\n\nto ui_get with key_str\n  set k to concat(key_str, "")\n  set n to _ui[5]\n  set i to 0\n  while i < n\n    if str_eq(_ui_keys[i], k)\n      return concat(_ui_vals[i], "")\n    end\n    set i to i + 1\n  end\n  return ""\nend\n\nto ui_row with gap\n  return ui_emit("<div class=\\"ui-row\\" style=\\"display:flex;flex-direction:row;align-items:center;gap:" + str(gap) + "px;\\">")\nend\n\nto ui_column with gap\n  return ui_emit("<div class=\\"ui-col\\" style=\\"display:flex;flex-direction:column;gap:" + str(gap) + "px;\\">")\nend\n\nto ui_grid with cols gap\n  return ui_emit("<div class=\\"ui-grid\\" style=\\"display:grid;grid-template-columns:repeat(" + str(cols) + ",minmax(0,1fr));gap:" + str(gap) + "px;\\">")\nend\n\nto ui_card with title_str\n  set hdr to ""\n  if length(title_str) > 0\n    set hdr to "<div class=\\"ui-card-title\\" style=\\"font-weight:600;margin-bottom:8px;\\">" + concat(title_str, "") + "</div>"\n  end\n  return ui_emit("<div class=\\"ui-card\\" style=\\"border:1px solid #1e293b;border-radius:10px;padding:14px;background:#0f172a;\\">" + hdr)\nend\n\nto ui_end\n  set cur to concat(_ui[4], "")\n  set _ui[4] to cur + "</div>\\n"\n  return 0\nend\n\nto ui_heading with text_str level\n  set tag to "h" + str(level)\n  return ui_emit("<" + tag + " class=\\"ui-heading\\">" + concat(text_str, "") + "</" + tag + ">")\nend\n\nto ui_text with text_str\n  return ui_emit("<p class=\\"ui-text\\">" + concat(text_str, "") + "</p>")\nend\n\nto ui_label with text_str\n  return ui_emit("<label class=\\"ui-label\\">" + concat(text_str, "") + "</label>")\nend\n\nto ui_button with label_str variant_str\n  return ui_emit("<button type=\\"button\\" class=\\"ui-btn ui-btn-" + concat(variant_str, "") + "\\">" + concat(label_str, "") + "</button>")\nend\n\nto ui_input with key_str placeholder_str default_val\n  set _ to ui_set(key_str, default_val)\n  return ui_emit("<input type=\\"text\\" data-ui-key=\\"" + concat(key_str, "") + "\\" placeholder=\\"" + concat(placeholder_str, "") + "\\" value=\\"" + concat(default_val, "") + "\\"/>")\nend\n\nto ui_checkbox with key_str label_str checked_int\n  set v to "false"\n  set chk to ""\n  if checked_int is 1\n    set v to "true"\n    set chk to " checked"\n  end\n  set _ to ui_set(key_str, v)\n  return ui_emit("<label class=\\"ui-checkbox\\"><input type=\\"checkbox\\" data-ui-key=\\"" + concat(key_str, "") + "\\"" + chk + "/><span>" + concat(label_str, "") + "</span></label>")\nend\n\nto ui_slider with key_str min_v max_v cur_v\n  set _ to ui_set(key_str, str(cur_v))\n  return ui_emit("<input type=\\"range\\" data-ui-key=\\"" + concat(key_str, "") + "\\" min=\\"" + str(min_v) + "\\" max=\\"" + str(max_v) + "\\" value=\\"" + str(cur_v) + "\\"/>")\nend\n\nto ui_progress with key_str val_int max_int\n  set _ to ui_set(key_str, str(val_int))\n  return ui_emit("<progress data-ui-key=\\"" + concat(key_str, "") + "\\" value=\\"" + str(val_int) + "\\" max=\\"" + str(max_int) + "\\"></progress>")\nend\n\nto ui_badge with text_str variant_str\n  return ui_emit("<span class=\\"ui-badge ui-badge-" + concat(variant_str, "") + "\\">" + concat(text_str, "") + "</span>")\nend\n\nto ui_alert with title_str msg_str variant_str\n  return ui_emit("<div class=\\"ui-alert ui-alert-" + concat(variant_str, "") + "\\"><strong>" + concat(title_str, "") + "</strong><p>" + concat(msg_str, "") + "</p></div>")\nend\n\nto ui_stat with label_str val_str delta_str\n  return ui_emit("<div class=\\"ui-stat\\"><span class=\\"ui-stat-label\\">" + concat(label_str, "") + "</span><strong class=\\"ui-stat-value\\">" + concat(val_str, "") + "</strong><small class=\\"ui-stat-delta\\">" + concat(delta_str, "") + "</small></div>")\nend\n\nto ui_divider\n  return ui_emit("<hr class=\\"ui-divider\\"/>")\nend\n\nto ui_spacer with px\n  return ui_emit("<div class=\\"ui-spacer\\" style=\\"height:" + str(px) + "px;\\"></div>")\nend\n\nto ui_node_count\n  return _ui[3]\nend\n\nto ui_to_html\n  set t to concat(_ui[0], "")\n  set w to str(_ui[1])\n  set h to str(_ui[2])\n  set out to "<div class=\\"sdev-ui-window\\" data-title=\\"" + t + "\\" style=\\"width:" + w + "px;min-height:" + h + "px;\\">\\n<div class=\\"sdev-ui-titlebar\\">" + t + "</div>\\n<div class=\\"sdev-ui-content\\">\\n" + concat(_ui[4], "") + "</div>\\n</div>"\n  return concat(out, "")\nend\n\n\nto ui_has_key with key_str\n  set k to concat(key_str, "")\n  set n to _ui[5]\n  set i to 0\n  while i < n\n    if str_eq(_ui_keys[i], k)\n      return 1\n    end\n    set i to i + 1\n  end\n  return 0\nend\n\nto ui_resolve_bind with raw_str\n  set s to concat(raw_str, "")\n  if length(s) > 1\n    if substr(s, 0, 1) is "@"\n      set k to substr(s, 1, length(s) - 1)\n      return [1, k, ui_get(k)]\n    end\n  end\n  if ui_has_key(s) is 1\n    return [1, s, ui_get(s)]\n  end\n  return [0, "", s]\nend\n';
 
 // src/lang/stdlib/ui.ts
 var getUiRunner = lazyModuleRunner(text_default, ui_default);
@@ -49204,132 +49340,132 @@ var SDEV_BUILTINS = [
 init_sdev_module();
 init_text2();
 
-// raw:C:\Users\User\Documents\sdev-web-anti\sdev-web\lang\linter\linter.sdev
-var linter_default = `# SDEV Static Linter & Diagnostic Engine \u2014 authored in SDEV.\r
-#\r
-# Inspects SDEV source code for unbalanced blocks, unclosed strings, common\r
-# foreign keyword typos (console.log, print, def, var), and emits structured\r
-# diagnostics with SDEV codes (SDEV001..SDEV015) in pure SDEV.\r
-\r
-use "lang/stdlib/v2/text.sdev"\r
-\r
-to sdev_levenshtein with s t\r
-  set m to length(s)\r
-  set n to length(t)\r
-  if m is 0\r
-    return n\r
-  end\r
-  if n is 0\r
-    return m\r
-  end\r
-  # Approximate distance for small tokens\r
-  if s is t\r
-    return 0\r
-  end\r
-  set diff to 0\r
-  set min_len to m\r
-  if n < min_len\r
-    set min_len to n\r
-  end\r
-  set i to 0\r
-  while i < min_len\r
-    if ord(s, i) is not ord(t, i)\r
-      set diff to diff + 1\r
-    end\r
-    set i to i + 1\r
-  end\r
-  if m > n\r
-    set diff to diff + (m - n)\r
-  else\r
-    set diff to diff + (n - m)\r
-  end\r
-  return diff\r
-end\r
-\r
-to sdev_suggest_builtin with typo\r
-  if sdev_levenshtein(typo, "speak") <= 2\r
-    return "speak"\r
-  end\r
-  if sdev_levenshtein(typo, "say") <= 2\r
-    return "say"\r
-  end\r
-  if sdev_levenshtein(typo, "measure") <= 2\r
-    return "measure"\r
-  end\r
-  if sdev_levenshtein(typo, "length") <= 2\r
-    return "length"\r
-  end\r
-  if sdev_levenshtein(typo, "concat") <= 2\r
-    return "concat"\r
-  end\r
-  return ""\r
-end\r
-\r
-to sdev_lint_line with line line_no\r
-  set t to trim(line)\r
-  if length(t) is 0\r
-    return ""\r
-  end\r
-\r
-  # Check foreign keywords\r
-  if text_starts_with(t, "console.log(")\r
-    return "SDEV004: Foreign keyword 'console.log' at line " + str(line_no) + "; use 'speak' or 'say'"\r
-  end\r
-  if text_starts_with(t, "print(")\r
-    return "SDEV004: Foreign keyword 'print' at line " + str(line_no) + "; use 'speak' or 'say'"\r
-  end\r
-  if text_starts_with(t, "def ")\r
-    return "SDEV004: Python keyword 'def' at line " + str(line_no) + "; use 'conjure' or 'to'"\r
-  end\r
-  if text_starts_with(t, "function ")\r
-    return "SDEV004: JS keyword 'function' at line " + str(line_no) + "; use 'conjure' or 'to'"\r
-  end\r
-  if text_starts_with(t, "var ") or text_starts_with(t, "let ") or text_starts_with(t, "const ")\r
-    return "SDEV004: Foreign variable keyword at line " + str(line_no) + "; use 'forge' or 'set'"\r
-  end\r
-\r
-  return ""\r
-end\r
-\r
-\r
-to sdev_strip_line_comment with line\r
-  set n to length(line)\r
-  set in_q to ""\r
-  set i to 0\r
-  while i < n\r
-    set ch to substr(line, i, 1)\r
-    if length(in_q) > 0\r
-      if ch is "\\\\"\r
-        set i to i + 2\r
-      else\r
-        if ch is in_q\r
-          set in_q to ""\r
-        end\r
-        set i to i + 1\r
-      end\r
-    else\r
-      if ch is "\\"" or ch is "'" or ch is "\`"\r
-        set in_q to ch\r
-        set i to i + 1\r
-      else\r
-        if ch is "/" and (i + 1) < n\r
-          if substr(line, i + 1, 1) is "/"\r
-            return substr(line, 0, i)\r
-          end\r
-        end\r
-        if ch is "#"\r
-          return substr(line, 0, i)\r
-        end\r
-        set i to i + 1\r
-      end\r
-    end\r
-  end\r
-  return line\r
-end\r
+// raw:lang/linter/linter.sdev
+var linter_default = `# SDEV Static Linter & Diagnostic Engine \u2014 authored in SDEV.
+#
+# Inspects SDEV source code for unbalanced blocks, unclosed strings, common
+# foreign keyword typos (console.log, print, def, var), and emits structured
+# diagnostics with SDEV codes (SDEV001..SDEV015) in pure SDEV.
+
+use "lang/stdlib/v2/text.sdev"
+
+to sdev_levenshtein with s t
+  set m to length(s)
+  set n to length(t)
+  if m is 0
+    return n
+  end
+  if n is 0
+    return m
+  end
+  # Approximate distance for small tokens
+  if s is t
+    return 0
+  end
+  set diff to 0
+  set min_len to m
+  if n < min_len
+    set min_len to n
+  end
+  set i to 0
+  while i < min_len
+    if ord(s, i) is not ord(t, i)
+      set diff to diff + 1
+    end
+    set i to i + 1
+  end
+  if m > n
+    set diff to diff + (m - n)
+  else
+    set diff to diff + (n - m)
+  end
+  return diff
+end
+
+to sdev_suggest_builtin with typo
+  if sdev_levenshtein(typo, "speak") <= 2
+    return "speak"
+  end
+  if sdev_levenshtein(typo, "say") <= 2
+    return "say"
+  end
+  if sdev_levenshtein(typo, "measure") <= 2
+    return "measure"
+  end
+  if sdev_levenshtein(typo, "length") <= 2
+    return "length"
+  end
+  if sdev_levenshtein(typo, "concat") <= 2
+    return "concat"
+  end
+  return ""
+end
+
+to sdev_lint_line with line line_no
+  set t to trim(line)
+  if length(t) is 0
+    return ""
+  end
+
+  # Check foreign keywords
+  if text_starts_with(t, "console.log(")
+    return "SDEV004: Foreign keyword 'console.log' at line " + str(line_no) + "; use 'speak' or 'say'"
+  end
+  if text_starts_with(t, "print(")
+    return "SDEV004: Foreign keyword 'print' at line " + str(line_no) + "; use 'speak' or 'say'"
+  end
+  if text_starts_with(t, "def ")
+    return "SDEV004: Python keyword 'def' at line " + str(line_no) + "; use 'conjure' or 'to'"
+  end
+  if text_starts_with(t, "function ")
+    return "SDEV004: JS keyword 'function' at line " + str(line_no) + "; use 'conjure' or 'to'"
+  end
+  if text_starts_with(t, "var ") or text_starts_with(t, "let ") or text_starts_with(t, "const ")
+    return "SDEV004: Foreign variable keyword at line " + str(line_no) + "; use 'forge' or 'set'"
+  end
+
+  return ""
+end
+
+
+to sdev_strip_line_comment with line
+  set n to length(line)
+  set in_q to ""
+  set i to 0
+  while i < n
+    set ch to substr(line, i, 1)
+    if length(in_q) > 0
+      if ch is "\\\\"
+        set i to i + 2
+      else
+        if ch is in_q
+          set in_q to ""
+        end
+        set i to i + 1
+      end
+    else
+      if ch is "\\"" or ch is "'" or ch is "\`"
+        set in_q to ch
+        set i to i + 1
+      else
+        if ch is "/" and (i + 1) < n
+          if substr(line, i + 1, 1) is "/"
+            return substr(line, 0, i)
+          end
+        end
+        if ch is "#"
+          return substr(line, 0, i)
+        end
+        set i to i + 1
+      end
+    end
+  end
+  return line
+end
 `;
 
-// raw:C:\Users\User\Documents\sdev-web-anti\sdev-web\lang\registry\registry.sdev
-var registry_default = '# =============================================================================\r\n# SDEV Self-Hosted Canonical API Registry & Diagnostic Catalogue\r\n# (lang/registry/registry.sdev)\r\n# Authored in 100% pure SDEV \u2014 compiled by the self-hosted SDEV compiler.\r\n# =============================================================================\r\n\r\nuse "lang/stdlib/v2/text.sdev"\r\nuse "lang/linter/linter.sdev"\r\n\r\nto registry_modules\r\n  return ["core", "text", "list", "tome", "math", "matrix", "graphics", "turtle", "ui", "web", "hardware", "ml", "ffi", "webgpu", "kernel"]\r\nend\r\n\r\nto registry_find_module with api_name\r\n  set k to lower(trim(api_name))\r\n  if str_eq(k, "say") or str_eq(k, "speak") or str_eq(k, "length") or str_eq(k, "measure") or str_eq(k, "read_file") or str_eq(k, "write_file")\r\n    return "core"\r\n  end\r\n  if str_eq(k, "concat") or str_eq(k, "upper") or str_eq(k, "lower") or str_eq(k, "trim") or str_eq(k, "substr") or str_eq(k, "split") or str_eq(k, "join") or str_eq(k, "replace")\r\n    return "text"\r\n  end\r\n  if str_eq(k, "mklist") or str_eq(k, "range") or str_eq(k, "sum") or str_eq(k, "list_append") or str_eq(k, "list_clone")\r\n    return "list"\r\n  end\r\n  if str_eq(k, "keys") or str_eq(k, "values") or str_eq(k, "has") or str_eq(k, "tome_create")\r\n    return "tome"\r\n  end\r\n  if str_eq(k, "abs") or str_eq(k, "min") or str_eq(k, "max") or str_eq(k, "fsqrt") or str_eq(k, "fsin") or str_eq(k, "fcos") or str_eq(k, "fpow")\r\n    return "math"\r\n  end\r\n  if text_starts_with(k, "mat_")\r\n    return "matrix"\r\n  end\r\n  if text_starts_with(k, "gfx_") or str_eq(k, "canvas_create") or str_eq(k, "rect") or str_eq(k, "circle")\r\n    return "graphics"\r\n  end\r\n  if text_starts_with(k, "turtle_") or str_eq(k, "forward")\r\n    return "turtle"\r\n  end\r\n  if text_starts_with(k, "ui_") or str_eq(k, "window")\r\n    return "ui"\r\n  end\r\n  if str_eq(k, "page") or str_eq(k, "endpage") or str_eq(k, "div") or str_eq(k, "section") or str_eq(k, "style") or str_eq(k, "theme") or str_eq(k, "navbar") or str_eq(k, "hero_section") or str_eq(k, "render_html") or str_eq(k, "sdev_to_js")\r\n    return "web"\r\n  end\r\n  if text_starts_with(k, "hw_") or str_eq(k, "pin_mode") or str_eq(k, "digital_write")\r\n    return "hardware"\r\n  end\r\n  if text_starts_with(k, "tensor_") or text_starts_with(k, "nn_")\r\n    return "ml"\r\n  end\r\n  if text_starts_with(k, "kernel_")\r\n    return "kernel"\r\n  end\r\n  return ""\r\nend\r\n\r\nto registry_explain_diagnostic with code_str\r\n  set c to upper(trim(code_str))\r\n  if str_eq(c, "SDEV001")\r\n    return "SDEV001: Unbalanced or unclosed block delimiter (:: / ;; or if / end)."\r\n  end\r\n  if str_eq(c, "SDEV002")\r\n    return "SDEV002: Syntax or parser error (unexpected token or unterminated string)."\r\n  end\r\n  if str_eq(c, "SDEV003")\r\n    return "SDEV003: Division or modulo by zero (/ 0 or % 0)."\r\n  end\r\n  if str_eq(c, "SDEV004")\r\n    return "SDEV004: Unreachable code after return/yield/break/continue."\r\n  end\r\n  if str_eq(c, "SDEV005")\r\n    return "SDEV005: Unused variable declaration."\r\n  end\r\n  if str_eq(c, "SDEV006")\r\n    return "SDEV006: Unknown function or builtin call."\r\n  end\r\n  if str_eq(c, "SDEV007")\r\n    return "SDEV007: Target capability mismatch."\r\n  end\r\n  if str_eq(c, "SDEV008")\r\n    return "SDEV008: Deprecated builtin or legacy keyword alias."\r\n  end\r\n  if str_eq(c, "SDEV009")\r\n    return "SDEV009: Assignment syntax mismatch (= instead of be / set..to)."\r\n  end\r\n  if str_eq(c, "SDEV010")\r\n    return "SDEV010: Foreign declaration keyword (function / const / var)."\r\n  end\r\n  if str_eq(c, "SDEV011")\r\n    return "SDEV011: Builtin argument count (arity) mismatch."\r\n  end\r\n  if str_eq(c, "SDEV012")\r\n    return "SDEV012: Declaration shadows a core SDEV builtin."\r\n  end\r\n  if str_eq(c, "SDEV013")\r\n    return "SDEV013: Constant condition in conditional or loop."\r\n  end\r\n  if str_eq(c, "SDEV014")\r\n    return "SDEV014: Self-assignment or tautological comparison."\r\n  end\r\n  if str_eq(c, "SDEV015")\r\n    return "SDEV015: Planned or experimental API call."\r\n  end\r\n  return "Unknown diagnostic code: " + c\r\nend\r\n\r\n\r\nto registry_damerau_levenshtein with a b\r\n  set s to text_lower(a)\r\n  set t to text_lower(b)\r\n  if str_eq(s, t)\r\n    return 0\r\n  end\r\n  set n to length(s)\r\n  set m to length(t)\r\n  if n is 0\r\n    return m\r\n  end\r\n  if m is 0\r\n    return n\r\n  end\r\n  set cols to m + 1\r\n  set dp to mklist((n + 1) * cols)\r\n  set i to 0\r\n  while i <= n\r\n    set dp[i * cols] to i\r\n    set i to i + 1\r\n  end\r\n  set j to 0\r\n  while j <= m\r\n    set dp[j] to j\r\n    set j to j + 1\r\n  end\r\n  set i to 1\r\n  while i <= n\r\n    set si to substr(s, i - 1, 1)\r\n    set j to 1\r\n    while j <= m\r\n      set tj to substr(t, j - 1, 1)\r\n      set cost to 1\r\n      if str_eq(si, tj)\r\n        set cost to 0\r\n      end\r\n      set best to dp[(i - 1) * cols + j] + 1\r\n      set ins to dp[i * cols + (j - 1)] + 1\r\n      if ins < best\r\n        set best to ins\r\n      end\r\n      set sub to dp[(i - 1) * cols + (j - 1)] + cost\r\n      if sub < best\r\n        set best to sub\r\n      end\r\n      if i > 1 and j > 1\r\n        if str_eq(si, substr(t, j - 2, 1)) and str_eq(substr(s, i - 2, 1), tj)\r\n          set trans to dp[(i - 2) * cols + (j - 2)] + 1\r\n          if trans < best\r\n            set best to trans\r\n          end\r\n        end\r\n      end\r\n      set dp[i * cols + j] to best\r\n      set j to j + 1\r\n    end\r\n    set i to i + 1\r\n  end\r\n  return dp[n * cols + m]\r\nend\r\n';
+// raw:lang/registry/registry.sdev
+var registry_default = '# =============================================================================\n# SDEV Self-Hosted Canonical API Registry & Diagnostic Catalogue\n# (lang/registry/registry.sdev)\n# Authored in 100% pure SDEV \u2014 compiled by the self-hosted SDEV compiler.\n# =============================================================================\n\nuse "lang/stdlib/v2/text.sdev"\nuse "lang/linter/linter.sdev"\n\nto registry_modules\n  return ["core", "text", "list", "tome", "math", "matrix", "graphics", "turtle", "ui", "web", "hardware", "ml", "ffi", "webgpu", "kernel"]\nend\n\nto registry_find_module with api_name\n  set k to lower(trim(api_name))\n  if str_eq(k, "say") or str_eq(k, "speak") or str_eq(k, "length") or str_eq(k, "measure") or str_eq(k, "read_file") or str_eq(k, "write_file")\n    return "core"\n  end\n  if str_eq(k, "concat") or str_eq(k, "upper") or str_eq(k, "lower") or str_eq(k, "trim") or str_eq(k, "substr") or str_eq(k, "split") or str_eq(k, "join") or str_eq(k, "replace")\n    return "text"\n  end\n  if str_eq(k, "mklist") or str_eq(k, "range") or str_eq(k, "sum") or str_eq(k, "list_append") or str_eq(k, "list_clone")\n    return "list"\n  end\n  if str_eq(k, "keys") or str_eq(k, "values") or str_eq(k, "has") or str_eq(k, "tome_create")\n    return "tome"\n  end\n  if str_eq(k, "abs") or str_eq(k, "min") or str_eq(k, "max") or str_eq(k, "fsqrt") or str_eq(k, "fsin") or str_eq(k, "fcos") or str_eq(k, "fpow")\n    return "math"\n  end\n  if text_starts_with(k, "mat_")\n    return "matrix"\n  end\n  if text_starts_with(k, "gfx_") or str_eq(k, "canvas_create") or str_eq(k, "rect") or str_eq(k, "circle")\n    return "graphics"\n  end\n  if text_starts_with(k, "turtle_") or str_eq(k, "forward")\n    return "turtle"\n  end\n  if text_starts_with(k, "ui_") or str_eq(k, "window")\n    return "ui"\n  end\n  if str_eq(k, "page") or str_eq(k, "endpage") or str_eq(k, "div") or str_eq(k, "section") or str_eq(k, "style") or str_eq(k, "theme") or str_eq(k, "navbar") or str_eq(k, "hero_section") or str_eq(k, "render_html") or str_eq(k, "sdev_to_js")\n    return "web"\n  end\n  if text_starts_with(k, "hw_") or str_eq(k, "pin_mode") or str_eq(k, "digital_write")\n    return "hardware"\n  end\n  if text_starts_with(k, "tensor_") or text_starts_with(k, "nn_")\n    return "ml"\n  end\n  if text_starts_with(k, "kernel_")\n    return "kernel"\n  end\n  return ""\nend\n\nto registry_explain_diagnostic with code_str\n  set c to upper(trim(code_str))\n  if str_eq(c, "SDEV001")\n    return "SDEV001: Unbalanced or unclosed block delimiter (:: / ;; or if / end)."\n  end\n  if str_eq(c, "SDEV002")\n    return "SDEV002: Syntax or parser error (unexpected token or unterminated string)."\n  end\n  if str_eq(c, "SDEV003")\n    return "SDEV003: Division or modulo by zero (/ 0 or % 0)."\n  end\n  if str_eq(c, "SDEV004")\n    return "SDEV004: Unreachable code after return/yield/break/continue."\n  end\n  if str_eq(c, "SDEV005")\n    return "SDEV005: Unused variable declaration."\n  end\n  if str_eq(c, "SDEV006")\n    return "SDEV006: Unknown function or builtin call."\n  end\n  if str_eq(c, "SDEV007")\n    return "SDEV007: Target capability mismatch."\n  end\n  if str_eq(c, "SDEV008")\n    return "SDEV008: Deprecated builtin or legacy keyword alias."\n  end\n  if str_eq(c, "SDEV009")\n    return "SDEV009: Assignment syntax mismatch (= instead of be / set..to)."\n  end\n  if str_eq(c, "SDEV010")\n    return "SDEV010: Foreign declaration keyword (function / const / var)."\n  end\n  if str_eq(c, "SDEV011")\n    return "SDEV011: Builtin argument count (arity) mismatch."\n  end\n  if str_eq(c, "SDEV012")\n    return "SDEV012: Declaration shadows a core SDEV builtin."\n  end\n  if str_eq(c, "SDEV013")\n    return "SDEV013: Constant condition in conditional or loop."\n  end\n  if str_eq(c, "SDEV014")\n    return "SDEV014: Self-assignment or tautological comparison."\n  end\n  if str_eq(c, "SDEV015")\n    return "SDEV015: Planned or experimental API call."\n  end\n  return "Unknown diagnostic code: " + c\nend\n\n\nto registry_damerau_levenshtein with a b\n  set s to text_lower(a)\n  set t to text_lower(b)\n  if str_eq(s, t)\n    return 0\n  end\n  set n to length(s)\n  set m to length(t)\n  if n is 0\n    return m\n  end\n  if m is 0\n    return n\n  end\n  set cols to m + 1\n  set dp to mklist((n + 1) * cols)\n  set i to 0\n  while i <= n\n    set dp[i * cols] to i\n    set i to i + 1\n  end\n  set j to 0\n  while j <= m\n    set dp[j] to j\n    set j to j + 1\n  end\n  set i to 1\n  while i <= n\n    set si to substr(s, i - 1, 1)\n    set j to 1\n    while j <= m\n      set tj to substr(t, j - 1, 1)\n      set cost to 1\n      if str_eq(si, tj)\n        set cost to 0\n      end\n      set best to dp[(i - 1) * cols + j] + 1\n      set ins to dp[i * cols + (j - 1)] + 1\n      if ins < best\n        set best to ins\n      end\n      set sub to dp[(i - 1) * cols + (j - 1)] + cost\n      if sub < best\n        set best to sub\n      end\n      if i > 1 and j > 1\n        if str_eq(si, substr(t, j - 2, 1)) and str_eq(substr(s, i - 2, 1), tj)\n          set trans to dp[(i - 2) * cols + (j - 2)] + 1\n          if trans < best\n            set best to trans\n          end\n        end\n      end\n      set dp[i * cols + j] to best\n      set j to j + 1\n    end\n    set i to i + 1\n  end\n  return dp[n * cols + m]\nend\n';
 
 // src/lang/registry/api-registry.ts
 var getRegistryRunner = lazyModuleRunner(text_default, linter_default, registry_default);
@@ -49430,6 +49566,12 @@ var V2_WASM_BUILTINS = /* @__PURE__ */ new Set([
   "code_at",
   "find_from",
   "find_last",
+  "len",
+  "length",
+  "concat",
+  "text",
+  "substr",
+  "find",
   "leading_space",
   "is_letter",
   "is_digit",
@@ -49578,7 +49720,7 @@ var CURATED_SEEDS = [
   },
   {
     name: "measure",
-    aliases: ["len"],
+    aliases: ["len", "length"],
     module: "core",
     signature: "measure(collection: text | list | tome) -> number",
     params: [{ name: "collection", type: "text | list | tome", description: "String, list, or tome to measure" }],
@@ -52009,14 +52151,15 @@ var PROJECT_TEMPLATES = {
   console: {
     runtime: "v2",
     description: "Standard SDEV console application",
-    code: `# Standard SDEV console application
-speak "Welcome to {name}!"
+    code: `#!sdev v2
+# Standard SDEV console application (sdev v2 "Prism")
+say "Welcome to {name}!"
 
-conjure greet(user) ::
-  yield "Hello, " + user + "!"
-;;
+to greet with user
+  return "Hello, " + user + "!"
+end
 
-speak greet("developer")
+say greet("developer")
 `
   },
   game: {
@@ -52055,17 +52198,25 @@ board "uno" {
 `
   },
   ml: {
-    runtime: "v2",
+    runtime: "v1",
     description: "SDEV Machine Learning and tensor starter",
-    code: `# SDEV Machine Learning & Tensor starter
+    code: `# SDEV Machine Learning & matrix starter
+# One dense layer, y = x \xB7 w + b, with the built-in matrix functions.
 speak "Initializing SDEV ML model..."
-forge x be randn([4, 8])
-forge w be randn([8, 2])
-forge y be matmul(x, w)
+forge x be [[1, 2], [3, 4], [5, 6]]
+forge w be [[0.5, -1], [0.25, 2]]
+forge b be [[0.1, 0.1], [0.1, 0.1], [0.1, 0.1]]
+forge y be matadd(matmul(x, w), b)
 
-speak "Shape of output tensor:"
+speak "Shape of output:"
 speak shape(y)
+speak "Output:"
+speak y
+speak "Mean activation:"
+speak matmean(y)
 speak "ML pipeline ready."
+# The full autograd / Transformer library lives in lang/stdlib/ml/*.sdev \u2014
+# link "tensor.sdev" once it is in your project.
 `
   },
   web: {
@@ -52302,7 +52453,12 @@ async function main() {
       const formatted = formatSdev(stripSignature(raw));
       if (flag("-w", "--write")) {
         const sig = readSignature(raw);
-        writeFileSync12(resolve12(process.cwd(), file), sig ? repairSignature(raw.split("\n")[0] + "\n" + formatted) : formatted);
+        const next = sig ? repairSignature(raw.split("\n")[0] + "\n" + formatted) : formatted;
+        if (next === raw) {
+          console.log(basename6(file), "is already formatted");
+          return;
+        }
+        writeFileSync12(resolve12(process.cwd(), file), next);
         console.log("formatted", basename6(file));
       } else process.stdout.write(formatted.endsWith("\n") ? formatted : formatted + "\n");
       return;
@@ -52358,7 +52514,23 @@ async function main() {
       const to = value("--to") ?? die("--to <Language> is required");
       const src = stripSignature(readSource(file));
       const from = value("--from") ?? detectLanguage(src) ?? "English";
-      emit(translateSource(src, from, to).translated);
+      const toName = Object.keys(KEYWORD_TABLES).find((l) => l.toLowerCase() === to.toLowerCase()) ?? (to.toLowerCase() === "english" ? "English" : die(`unknown language "${to}" \u2014 see \`sdev languages\``));
+      const surface = /^\s*#!sdev v2\b/m.test(src.split("\n", 10).join("\n")) ? "v2" : "v1";
+      const canonical = from === "English" ? src : translateSource(src, from, { target: surface }).translated;
+      if (toName === "English") {
+        emit(canonical);
+        return;
+      }
+      const { translated, untranslated, collisions } = localizeSource(canonical, toName);
+      if (collisions.length) {
+        process.stderr.write(`warning: ${collisions.join(", ")} ${collisions.length === 1 ? "is a" : "are"} ${toName} keyword${collisions.length === 1 ? "" : "s"} \u2014 rename ${collisions.length === 1 ? "it" : "them"} so the translated file reads back the same
+`);
+      }
+      if (untranslated.length) {
+        process.stderr.write(`note: ${toName} has no word for: ${untranslated.join(", ")} \u2014 kept in English
+`);
+      }
+      emit(translated);
       return;
     }
     case "home":

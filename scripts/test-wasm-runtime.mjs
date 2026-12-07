@@ -648,7 +648,67 @@ say αριθμός * 2`,
   },
 ];
 
+// ---- Oversized programs: functions past the seed VM's 32 KiB jump reach ----
+// The leading `JMP main` has a signed 16-bit offset. When the function
+// bodies outgrow it, both compilers switch the entry to `CALL <u16 main> 0`;
+// smaller programs keep the JMP byte for byte.
+function oversizedSource(nFuncs) {
+  const lines = [];
+  for (let i = 0; i < nFuncs; i++) {
+    lines.push(`to pad_${i} with x`, '  set acc to x');
+    for (let j = 0; j < 6; j++) {
+      lines.push(`  if acc > ${j * 7}`, `    set acc to acc - ${j + 1}`, '  else',
+        `    set acc to acc + ${(i % 13) + j}`, '  end');
+    }
+    lines.push(`  set tag to "p${i}"`, '  return acc', 'end');
+  }
+  lines.push('to last_one with a b', '  return pad_0(a) + pad_' + (nFuncs - 1) + '(b)', 'end');
+  lines.push('set total to 0');
+  for (let i = 0; i < nFuncs; i += 37) lines.push(`set total to total + pad_${i}(${i})`);
+  lines.push('say total', 'say last_one(3, 4)', 'set f to ref pad_1', 'say call f(9)', 'say "big ok"');
+  return lines.join('\n');
+}
+function oversizedExpect(nFuncs) {
+  const pad = (i, x) => { let acc = x; for (let j = 0; j < 6; j++) { if (acc > j * 7) acc -= j + 1; else acc += (i % 13) + j; } return acc; };
+  let total = 0;
+  for (let i = 0; i < nFuncs; i += 37) total += pad(i, i);
+  return [String(total), String(pad(0, 3) + pad(nFuncs - 1, 4)), String(pad(1, 9)), 'big ok'];
+}
+const BIG_N = 200;   // ~45 KiB of function bodies
+const bigSrc = oversizedSource(BIG_N);
+cases.push(
+  { name: 'oversized program (>32 KiB of functions) runs', src: bigSrc, expect: oversizedExpect(BIG_N) },
+  { name: 'oversized program (>32 KiB of functions) runs', src: bigSrc, expect: oversizedExpect(BIG_N), compiler: 'bootstrap' },
+);
+
 let failed = 0;
+const layoutCheck = (name, ok, detail = '') => {
+  console.log(`${ok ? '✓' : '✗'} ${name}`);
+  if (!ok) { failed++; if (detail) console.log('   ' + detail); }
+};
+{
+  const boot = bootstrapCompile(bigSrc);
+  const self = await selfCompile(bigSrc);
+  const fnRegion = boot.bytecode[1] | (boot.bytecode[2] << 8);
+  layoutCheck('oversized program enters main through CALL', boot.bytecode[0] === 0x60 && boot.bytecode[3] === 0 && fnRegion > 32767,
+    `entry op 0x${boot.bytecode[0].toString(16)}, main at ${fnRegion}`);
+  layoutCheck('oversized program: self-hosted and reference bytecode identical',
+    Buffer.compare(Buffer.from(boot.bytecode), Buffer.from(self.bytecode)) === 0
+      && Buffer.compare(Buffer.from(boot.stringPool), Buffer.from(self.stringPool)) === 0);
+  const small = bootstrapCompile(oversizedSource(20));
+  layoutCheck('program that fits keeps the leading JMP', small.bytecode[0] === 0x40);
+  let tooBig = '';
+  try { bootstrapCompile(oversizedSource(330)); } catch (e) { tooBig = String(e.message); }
+  layoutCheck('program past 64 KiB of functions fails loudly', /too large for the seed VM/.test(tooBig), `got: ${tooBig || 'no error'}`);
+  const bigPath = path.join(tmpDir, 'sdev-oversized.sdev');
+  writeFileSync(bigPath, bigSrc);
+  let hostOut = '';
+  try { hostOut = execFileSync(process.execPath, ['bin/sdevhost.mjs', bigPath], { encoding: 'utf8' }); } catch (e) { hostOut = `threw: ${e.message}`; }
+  try { unlinkSync(bigPath); } catch { /* ignore */ }
+  layoutCheck('oversized program runs via bin/sdevhost.mjs',
+    JSON.stringify(hostOut.trim().split('\n')) === JSON.stringify(oversizedExpect(BIG_N)), `got: ${hostOut}`);
+}
+
 for (const c of cases) {
   try {
     const out = await runProgram(c.src, c.compiler);
