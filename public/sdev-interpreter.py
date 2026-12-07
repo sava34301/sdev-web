@@ -8012,6 +8012,13 @@ If no file is given, an interactive REPL is started.
 """.format(v=__version__, n=len(SUPPORTED_LANGUAGES)))
 
 if __name__ == '__main__':
+    # Windows consoles default to a legacy code page (cp1251 on Bulgarian systems), which
+    # cannot print characters such as ✓ or emoji and crashed programs with UnicodeEncodeError.
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(encoding='utf-8', errors='replace')
+        except (AttributeError, ValueError):
+            pass
     args = sys.argv[1:]
     lang = 'auto'
     translate_only = False

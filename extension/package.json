@@ -7,7 +7,7 @@
   "author": {
     "name": "SDEV, CodeSM"
   },
-  "license": "MIT",
+  "license": "GPL-3.0-only",
   "icon": "icon.png",
   "homepage": "https://web.sdev.codes",
   "repository": {

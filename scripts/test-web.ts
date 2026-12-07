@@ -14,10 +14,36 @@
  *   npm run test:web
  */
 
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { execute } from '../src/lang';
 import { lintSdevSource } from '../src/lang/tools/linter';
+import { runWasm } from '../src/lang-bridge/wasm-runtime';
+import { renderWebDocument } from '../src/lang/stdlib/web';
+
+// v2 programs run on the Seed VM; serve its .wasm from disk instead of over HTTP.
+const seedWasm = readFileSync('public/wasm/sdev-seed.wasm');
+const realFetch = globalThis.fetch;
+globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+  if (String(url).endsWith('/wasm/sdev-seed.wasm')) {
+    return { ok: true, status: 200, arrayBuffer: async () => seedWasm.buffer.slice(seedWasm.byteOffset, seedWasm.byteOffset + seedWasm.byteLength) } as Response;
+  }
+  return realFetch(url, init);
+}) as typeof fetch;
+
+/** Reads every `use "path"` module a v2 program imports, recursively, from disk. */
+function diskModules(source: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const queue = [source];
+  while (queue.length) {
+    for (const m of queue.pop()!.matchAll(/^[ \t]*use "([^"]+)"[ \t]*$/gm)) {
+      if (m[1] in out || !existsSync(m[1])) continue;
+      out[m[1]] = readFileSync(m[1], 'utf8');
+      queue.push(out[m[1]]);
+    }
+  }
+  return out;
+}
 
 let passed = 0;
 let failed = 0;
@@ -228,12 +254,13 @@ console.log('\n=== 6. Full SDEV Website Built in sdev (TS + Python Parity + Lint
   const lintDiags = lintSdevSource(websiteSrc).filter((d) => d.severity === 'error');
   check('lang/web/sdev-website.sdev passes static linter with 0 errors', lintDiags.length === 0, JSON.stringify(lintDiags));
 
-  const tsRes = execute(websiteSrc);
-  const html = tsRes.webHtml ?? '';
-  check('lang/web/sdev-website.sdev executes in TS runtime', tsRes.success && tsRes.output[0] === '✓ Built the complete sdev website in sdev!', tsRes.error);
+  // The website is written in Prism v2, so it runs on the self-hosted compiler (Seed VM).
+  const tsRes = await runWasm(websiteSrc, diskModules(websiteSrc));
+  const html = tsRes.webState ? renderWebDocument(tsRes.webState) : '';
+  check('lang/web/sdev-website.sdev executes in TS runtime', tsRes.success && tsRes.output[0] === '✓ Built the complete sdev website in sdev!', tsRes.error ?? JSON.stringify(tsRes.output.slice(0, 2)));
   check('Generated sdev website HTML contains Sticky Navbar & Reading Progress', html.includes('class="site-nav"') && html.includes('class="reading-progress"'));
   check('Generated sdev website HTML contains Split Hero & Hero Demo', html.includes('Write in ') && html.includes('plain words.') && html.includes('Run it anywhere.') && html.includes('id="sdev-hero-demo"'));
-  check('Generated sdev website HTML contains 4-column Stats Band with data-count', html.includes('data-count="26"') && html.includes('data-count="87"'));
+  check('Generated sdev website HTML contains 4-column Stats Band with data-count', html.includes('data-count="26"') && html.includes('data-count="166"'));
   check('Generated sdev website HTML contains 3D Compiler Scene & Sticky Stack', html.includes('id="sdev-compiler-world"') && html.includes('class="how-stack"'));
   check('Generated sdev website HTML contains Live Interactive Playground', html.includes('id="sdev-pg-editor"') && html.includes('runSdevPlayground'));
   check('Generated sdev website HTML contains Bento Grid & Transpiled Keyword Switcher', html.includes('function selectKeywordLang(idx)') && html.includes('създай'));
