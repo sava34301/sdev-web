@@ -30,7 +30,7 @@ export default function Privacy() {
       <section className="wrap pt-14 sm:pt-20">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-foreground/15 pb-4 font-mono text-[11px] uppercase tracking-[0.16em] text-muted-foreground">
           <span>Legal · Privacy</span>
-          <span>Last updated: June 2, 2026</span>
+          <span>Last updated: December 12, 2026</span>
         </div>
         <div className="mt-10 flex flex-wrap items-end justify-between gap-6">
           <div>
@@ -91,6 +91,14 @@ export default function Privacy() {
             We use browser localStorage and session cookies to persist your IDE workspace files, active dialect, theme preferences, and authentication session. You can clear local storage or refuse cookies in your browser settings at any time.
           </p>
 
+          <h3 id="advertising">2.4 Advertising Measurement</h3>
+          <p>
+            We advertise sdev on Google. To learn which ads bring people to sdev, our website loads the Google Ads tag, which can set cookies and receive the ad click identifier, your browser and device details, IP address, and the pages you visit. We report two events to Google: when a new free account is created, and the first time a program runs without errors in the browser editor. We do not send your email, name, code, or program output to Google for this. Google uses this to measure and optimize our ads; see <a href="https://business.safety.google/privacy/" target="_blank" rel="noreferrer">how Google uses information</a>.
+          </p>
+          <p>
+            In the UK, the EU/EEA, Switzerland, and Canada, and wherever we cannot tell your location, advertising measurement stays off until you accept it in our cookie banner. Elsewhere it is on unless you turn it off. You can change your choice at any time from <strong>Cookie settings</strong> in the footer (or the editor's Help menu). A browser Global Privacy Control signal always turns it off. The offline desktop app never loads it.
+          </p>
+
           <h2 id="use">3. How We Use Your Information</h2>
           <p>We use collected information solely to:</p>
           <ul>
@@ -98,6 +106,7 @@ export default function Privacy() {
             <li>Authenticate accounts and synchronize cloud-saved files</li>
             <li>Attribute published libraries, dialects, extensions, and shared gists under your chosen <code>@handle</code></li>
             <li>Prevent abuse, spam, and security incidents, and comply with legal obligations</li>
+            <li>Measure and improve our advertising, when your cookie choice allows it (see section 2.4)</li>
           </ul>
 
           <h2 id="share">4. How We Share Your Information</h2>
@@ -105,6 +114,7 @@ export default function Privacy() {
           <ul>
             <li><strong>Public Registry & Gists:</strong> Content you explicitly mark as public (public gists, public dialects, public libraries, or extensions) is readable by other users.</li>
             <li><strong>Infrastructure Providers:</strong> Trusted hosting, database, and authentication providers operating strictly on our behalf.</li>
+            <li><strong>Advertising Measurement:</strong> Google receives the events described in section 2.4 when your choice allows it, to measure and optimize our ads.</li>
             <li><strong>Legal Compliance:</strong> When required by applicable law, regulation, or valid legal process.</li>
           </ul>
 
