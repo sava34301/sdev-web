@@ -32,6 +32,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           content?: string
           created_at?: string
@@ -87,6 +88,7 @@ export type Database = {
           title: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           extension_id?: string | null
@@ -127,6 +129,7 @@ export type Database = {
           stale: boolean
           template_version: string
         }
+        ComputedFields: never
         Insert: {
           content: string
           created_at?: string
@@ -160,21 +163,22 @@ export type Database = {
           created_at: string
           dialect_id: string
           id: string
-          spec: Json
+          spec: NonNullable<Json>
           version: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           dialect_id: string
           id?: string
-          spec: Json
+          spec: NonNullable<Json>
           version: string
         }
         Update: {
           created_at?: string
           dialect_id?: string
           id?: string
-          spec?: Json
+          spec?: NonNullable<Json>
           version?: string
         }
         Relationships: [
@@ -199,11 +203,12 @@ export type Database = {
           name: string
           share_code: string
           slug: string
-          spec: Json
+          spec: NonNullable<Json>
           updated_at: string
           user_id: string
           visibility: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           description?: string | null
@@ -215,7 +220,7 @@ export type Database = {
           name: string
           share_code?: string
           slug: string
-          spec: Json
+          spec: NonNullable<Json>
           updated_at?: string
           user_id: string
           visibility?: string
@@ -231,7 +236,7 @@ export type Database = {
           name?: string
           share_code?: string
           slug?: string
-          spec?: Json
+          spec?: NonNullable<Json>
           updated_at?: string
           user_id?: string
           visibility?: string
@@ -249,6 +254,7 @@ export type Database = {
           status: string
           template_name: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           error_message?: string | null
@@ -281,6 +287,7 @@ export type Database = {
           transactional_email_ttl_minutes: number
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           auth_email_ttl_minutes?: number
           batch_size?: number
@@ -309,6 +316,7 @@ export type Database = {
           token: string
           used_at: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           email: string
@@ -334,6 +342,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -373,6 +382,7 @@ export type Database = {
           user_id: string
           view_count: number
         }
+        ComputedFields: never
         Insert: {
           content: string
           created_at?: string
@@ -409,6 +419,7 @@ export type Database = {
           note: string | null
           uses: number
         }
+        ComputedFields: never
         Insert: {
           code: string
           created_at?: string
@@ -442,6 +453,7 @@ export type Database = {
           user_id: string
           visibility: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           description?: string | null
@@ -473,24 +485,25 @@ export type Database = {
           created_at: string
           id: string
           library_id: string
-          manifest: Json
-          modules: Json
+          manifest: NonNullable<Json>
+          modules: NonNullable<Json>
           version: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
           library_id: string
-          manifest?: Json
-          modules: Json
+          manifest?: NonNullable<Json>
+          modules: NonNullable<Json>
           version: string
         }
         Update: {
           created_at?: string
           id?: string
           library_id?: string
-          manifest?: Json
-          modules?: Json
+          manifest?: NonNullable<Json>
+          modules?: NonNullable<Json>
           version?: string
         }
         Relationships: [
@@ -514,6 +527,7 @@ export type Database = {
           user_id: string
           website: string | null
         }
+        ComputedFields: never
         Insert: {
           avatar_url?: string | null
           bio?: string | null
@@ -547,6 +561,7 @@ export type Database = {
           status: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           code_snippet: string
           created_at?: string
@@ -583,6 +598,7 @@ export type Database = {
           user_id: string
           visibility: string
         }
+        ComputedFields: never
         Insert: {
           about?: string | null
           created_at?: string
@@ -618,6 +634,7 @@ export type Database = {
           id: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           gist_id: string
@@ -648,6 +665,7 @@ export type Database = {
           metadata: Json | null
           reason: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           email: string
@@ -671,6 +689,7 @@ export type Database = {
           role: Database["public"]["Enums"]["app_role"]
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -691,6 +710,7 @@ export type Database = {
           user_id: string
           username: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           user_id: string
@@ -716,7 +736,10 @@ export type Database = {
         Args: { message_id: number; queue_name: string }
         Returns: boolean
       }
-      email_queue_dispatch: { Args: never; Returns: undefined }
+      email_queue_dispatch: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
       enqueue_email: {
         Args: { payload: Json; queue_name: string }
         Returns: number
@@ -729,6 +752,7 @@ export type Database = {
         }
         Returns: boolean
       }
+      is_invite_valid: { Args: { _code: string }; Returns: boolean }
       move_to_dlq: {
         Args: {
           dlq_name: string
