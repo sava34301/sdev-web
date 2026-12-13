@@ -1,0 +1,27 @@
+Резултати от Claude Code (обобщен запис Б05). Всеки комит носи ред "Co-Authored-By: Claude Opus 5.5" или "Claude Sonnet 5.5".
+
+Pull Requests #66–#75 (клонове claude/*, слети от автора на 30.11.2026 г.):
+- 0119643 Fix runtime crashes, mobile overflow, IDE runtime label; add CI (.github/workflows/ci.yml)
+- 3fa4926 Fix CLI commands, understander rewrites and Python parity found by testing
+- 91ec4f8 Fix unreadable web preview toolbar and No-Syntax result strip; clarify standalone CLI limits
+- 34e8ed4 Fix type checker brace shapes; make oversized seed-VM programs fail loudly
+- 3af8f31 IDE: show v2 bytecode, explain time-travel for v2, palette a11y, simulator toolbar
+- 22a8c83 Let v2 programs with >32 KiB of functions run on the seed VM
+- 9eab4a1 MCP: list_dialects no longer exposes other users' unlisted dialects
+- c5efd52 Adapt syntax-free files in the IDE and keep header comments working in dialects
+- 68cb2c3 Apply non-breaking npm audit fixes (31 -> 19 advisories, 20 -> 2 high)
+- 9e959d2 IDE: stop runs waiting on the AI, fix built-in AI, add self-hosted runtimes
+- b4c09dd / f0b27c7 Fix and rewrite regexes rejected by the safety guard
+- 3bbd651 Understander: one-line if … then <statement> becomes a block
+- ff77a19 Self-hosted interpreter: decimal floats; v2 compiler: trampolines for >32 KiB function code
+- 33d3400 v1 self-hosted compiler: decimal floats
+- 244f554 / f09c7ec Navbar overflow fixes (Claude Sonnet 5.5)
+
+Локални комити в клона noit-license-fixes-and-stats (07.12.2026 г., автор Sava Milanov, съавтор Claude Opus 5.5):
+- 822f9be License under GPL-3.0 and fix failing test suites (нов пакет test:regex-guard, UTF-8 изход в Python)
+- d94048d Add R-style statistics & data science library (browser + Python) — src/lang/builtins/stats.ts, public/sdev-interpreter.py, examples/stats/, scripts/test-stats-parity.ts
+- 082c3f1 Print LF line endings from the Python interpreter on Windows
+
+08.12.2026 г.: актуализиране на docs/noit/Prilozhenie_5_Deklaracia_II.md и папката AI/.
+
+Всички промени са прегледани от автора, проверени с тестовете (AI/tests/test-results.txt) и слети от него.
