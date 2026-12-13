@@ -1,0 +1,8 @@
+#!sdev cortex
+// expect: C0203
+fn main() -> none effects [io] {
+  let n = 3
+  if n {
+    print("yes")
+  }
+}

@@ -1,0 +1,412 @@
+#!sdev cortex
+
+// Semantic types and effects, written in Cortex (mirrors
+// src/lang/cortex/types.ts).
+//
+// A c.Ty's `k` is one of: int num bool text none json never unknown list
+// map result opt record enum fn, or "" for "no expected type".
+//   list/map: el=[element]   result: el=[ok type]   opt: el=[inner]
+//   record: name (may be ""), fnames + ftys in field order
+//   enum: name, fnames = cases
+//   fn: el = parameter types, ftys = [return type], effs
+
+import common as c
+
+fn ty(k: text) -> c.Ty {
+  return c.mk_ty(k)
+}
+
+fn no_want() -> c.Ty {
+  return c.mk_ty("")
+}
+
+fn list_of(el: c.Ty) -> c.Ty {
+  return c.wrap_ty("list", el)
+}
+
+fn map_of(el: c.Ty) -> c.Ty {
+  return c.wrap_ty("map", el)
+}
+
+fn result_of(ok: c.Ty) -> c.Ty {
+  return c.wrap_ty("result", ok)
+}
+
+fn opt_of(inner: c.Ty) -> c.Ty {
+  return c.wrap_ty("opt", inner)
+}
+
+fn fn_ty(params: list[c.Ty], ret: c.Ty, effs: list[c.Effect]) -> c.Ty {
+  let t = c.mk_ty("fn")
+  t.el = params
+  t.ftys = [ret]
+  t.effs = effs
+  return t
+}
+
+fn enum_ty(name: text, cases: list[text]) -> c.Ty {
+  let t = c.mk_ty("enum")
+  t.name = name
+  t.fnames = cases
+  return t
+}
+
+fn record_ty(name: text) -> c.Ty {
+  let t = c.mk_ty("record")
+  t.name = name
+  return t
+}
+
+/// The first element type: list/map element, Result ok type, opt inner.
+fn inner(t: c.Ty) -> c.Ty {
+  if len(t.el) == 0 {
+    return c.unknown_ty()
+  }
+  return t.el[0]
+}
+
+fn ret_of(t: c.Ty) -> c.Ty {
+  if len(t.ftys) == 0 {
+    return c.unknown_ty()
+  }
+  return t.ftys[0]
+}
+
+/// The index of field `name` in a record, or -1.
+fn field_index(t: c.Ty, name: text) -> int {
+  var i = 0
+  while i < len(t.fnames) {
+    if t.fnames[i] == name {
+      return i
+    }
+    i += 1
+  }
+  return -1
+}
+
+fn add_field(t: c.Ty, name: text, ft: c.Ty) -> none {
+  let at = field_index(t, name)
+  if at >= 0 {
+    t.ftys[at] = ft
+    return
+  }
+  t.fnames = append(t.fnames, name)
+  t.ftys = append(t.ftys, ft)
+}
+
+fn is_numeric(t: c.Ty) -> bool {
+  return t.k == "int" || t.k == "num"
+}
+
+fn is_scalar(t: c.Ty) -> bool {
+  return t.k == "int" || t.k == "num" || t.k == "bool" || t.k == "text" || t.k == "enum"
+}
+
+fn show(t: c.Ty) -> text {
+  let k = t.k
+  if k == "list" {
+    return "list[" + show(inner(t)) + "]"
+  }
+  if k == "map" {
+    return "map[" + show(inner(t)) + "]"
+  }
+  if k == "result" {
+    return "Result[" + show(inner(t)) + "]"
+  }
+  if k == "opt" {
+    return show(inner(t)) + "?"
+  }
+  if k == "record" {
+    if t.name != "" {
+      return t.name
+    }
+    var fs: list[text] = []
+    var i = 0
+    while i < len(t.fnames) {
+      fs = append(fs, t.fnames[i] + ": " + show(t.ftys[i]))
+      i += 1
+    }
+    return "\{ " + c.join_texts(fs, ", ") + " \}"
+  }
+  if k == "enum" {
+    return t.name
+  }
+  if k == "fn" {
+    var eff = ""
+    if len(t.effs) > 0 {
+      var es: list[text] = []
+      for e in t.effs {
+        es = append(es, show_effect(e))
+      }
+      eff = " effects [" + c.join_texts(es, ", ") + "]"
+    }
+    var ps: list[text] = []
+    for p in t.el {
+      ps = append(ps, show(p))
+    }
+    return "fn(" + c.join_texts(ps, ", ") + ") -> " + show(ret_of(t)) + eff
+  }
+  if k == "unknown" {
+    return "?"
+  }
+  return k
+}
+
+/// Text order by UTF-16 code units, as JavaScript sorts.
+fn text_lt(a: text, b: text) -> bool {
+  let n = min(len(a), len(b))
+  var i = 0
+  while i < n {
+    let x = code_at(a, i)
+    let y = code_at(b, i)
+    if x != y {
+      return x < y
+    }
+    i += 1
+  }
+  return len(a) < len(b)
+}
+
+fn sort_texts(xs: list[text]) -> list[text] {
+  var out = copy(xs)
+  var i = 1
+  while i < len(out) {
+    let v = out[i]
+    var j = i - 1
+    while j >= 0 && text_lt(v, out[j]) {
+      out[j + 1] = out[j]
+      j -= 1
+    }
+    out[j + 1] = v
+    i += 1
+  }
+  return out
+}
+
+fn effect_key(es: list[c.Effect]) -> text {
+  var xs: list[text] = []
+  for e in es {
+    xs = append(xs, show_effect(e))
+  }
+  return c.join_texts(sort_texts(xs), ",")
+}
+
+/// Structural equality; `unknown` matches anything.
+fn same(a: c.Ty, b: c.Ty) -> bool {
+  if a.k == "unknown" || b.k == "unknown" {
+    return true
+  }
+  if a.k != b.k {
+    return false
+  }
+  let k = a.k
+  if k == "list" || k == "map" || k == "result" || k == "opt" {
+    return same(inner(a), inner(b))
+  }
+  if k == "enum" {
+    return a.name == b.name
+  }
+  if k == "record" {
+    if a.name != "" && b.name != "" {
+      return a.name == b.name
+    }
+    if len(a.fnames) != len(b.fnames) {
+      return false
+    }
+    var i = 0
+    while i < len(a.fnames) {
+      let at = field_index(b, a.fnames[i])
+      if at < 0 {
+        return false
+      }
+      if !same(a.ftys[i], b.ftys[at]) {
+        return false
+      }
+      i += 1
+    }
+    return true
+  }
+  if k == "fn" {
+    if effect_key(a.effs) != effect_key(b.effs) {
+      return false
+    }
+    if len(a.el) != len(b.el) {
+      return false
+    }
+    var i = 0
+    while i < len(a.el) {
+      if !same(a.el[i], b.el[i]) {
+        return false
+      }
+      i += 1
+    }
+    return same(ret_of(a), ret_of(b))
+  }
+  return true
+}
+
+/// Can a value of type `from` be used where `to` is expected?
+fn assignable(from: c.Ty, to: c.Ty) -> bool {
+  if from.k == "unknown" || to.k == "unknown" || from.k == "never" {
+    return true
+  }
+  if from.k == "int" && to.k == "num" {
+    return true
+  }
+  if to.k == "opt" {
+    if from.k == "none" {
+      return true
+    }
+    if from.k == "opt" {
+      return same(inner(from), inner(to))
+    }
+    return assignable(from, inner(to))
+  }
+  if from.k == "record" && to.k == "record" {
+    if from.name != "" && to.name != "" {
+      return from.name == to.name
+    }
+    if len(from.fnames) != len(to.fnames) {
+      return false
+    }
+    var i = 0
+    while i < len(to.fnames) {
+      let at = field_index(from, to.fnames[i])
+      if at < 0 {
+        return false
+      }
+      if !assignable(from.ftys[at], to.ftys[i]) {
+        return false
+      }
+      i += 1
+    }
+    return true
+  }
+  return same(from, to)
+}
+
+fn has_unknown(t: c.Ty) -> bool {
+  if t.k == "unknown" {
+    return true
+  }
+  if t.k == "list" || t.k == "map" || t.k == "result" || t.k == "opt" {
+    return has_unknown(inner(t))
+  }
+  return false
+}
+
+// ── effects ──────────────────────────────────────────────────────────────
+
+const effect_kinds: list[text] = ["io", "fs.read", "fs.write", "net", "model", "random", "clock", "human", "proc"]
+
+fn effect_arg(e: c.Effect, dflt: text) -> text {
+  if e.has_arg {
+    return e.arg
+  }
+  return dflt
+}
+
+fn show_effect(e: c.Effect) -> text {
+  if e.kind == "fs.read" || e.kind == "fs.write" {
+    return e.kind + "(" + c.json_text(effect_arg(e, ".")) + ")"
+  }
+  if e.kind == "net" {
+    if e.has_arg && e.arg != "" {
+      return "net(" + c.json_text(e.arg) + ")"
+    }
+    return "net"
+  }
+  if e.kind == "model" {
+    return "model(" + e.arg + ")"
+  }
+  return e.kind
+}
+
+fn within(path: text, dir: text) -> bool {
+  if dir == "*" {
+    return true
+  }
+  if path == "*" {
+    return false
+  }
+  return dir == "." || path == dir || c.starts_with(path, dir + "/")
+}
+
+/// Does the declared effect `d` allow the used effect `u`?
+fn covers(d: c.Effect, u: c.Effect) -> bool {
+  if u.kind == "fs.read" {
+    if d.kind != "fs.read" && d.kind != "fs.write" {
+      return false
+    }
+    return u.dynamic || within(effect_arg(u, "."), effect_arg(d, "."))
+  }
+  if u.kind == "fs.write" {
+    if d.kind != "fs.write" {
+      return false
+    }
+    return u.dynamic || within(effect_arg(u, "."), effect_arg(d, "."))
+  }
+  if u.kind == "net" {
+    if d.kind != "net" {
+      return false
+    }
+    return !(d.has_arg && d.arg != "") || u.dynamic || effect_arg(d, "") == effect_arg(u, "")
+  }
+  if u.kind == "model" {
+    return d.kind == "model" && effect_arg(d, "") == effect_arg(u, "")
+  }
+  return d.kind == u.kind
+}
+
+/// A folder argument made project-relative, or "!" when it leaves the project.
+fn normalize_path(p: text) -> text {
+  if p == "*" {
+    return "*"
+  }
+  var s = c.replace_all(p, "\\", "/")
+  if c.starts_with(s, "/") {
+    return "!"
+  }
+  if len(s) >= 2 && code_at(s, 1) == 58 && (c.is_upper(code_at(s, 0)) || c.is_lower(code_at(s, 0))) {
+    return "!"
+  }
+  while c.starts_with(s, "./") {
+    s = c.rest_from(s, 2)
+  }
+  while c.ends_with(s, "/") {
+    s = slice(s, 0, len(s) - 1)
+  }
+  if s == "" {
+    s = "."
+  }
+  for seg in c.split_keep(s, "/") {
+    if seg == ".." {
+      return "!"
+    }
+  }
+  return s
+}
+
+/// The lower-cased host of an http(s) URL, or "".
+fn host_of(url: text) -> text {
+  let low = lower(url)
+  var rest = ""
+  if c.starts_with(low, "https://") {
+    rest = c.rest_from(url, 8)
+  } else if c.starts_with(low, "http://") {
+    rest = c.rest_from(url, 7)
+  } else {
+    return ""
+  }
+  var n = 0
+  var going = true
+  while going && n < len(rest) {
+    let k = code_at(rest, n)
+    if k == 47 || k == 58 || k == 63 || k == 35 {
+      going = false
+    } else {
+      n += 1
+    }
+  }
+  return lower(slice(rest, 0, n))
+}

@@ -1,0 +1,98 @@
+#!sdev cortex
+
+// The v2 helpers lowering may add to a program, in output order.
+// Generated from PRELUDE in src/lang/cortex/lower.ts by
+// scripts/cortex/gen-tables.ts — do not edit by hand.
+
+const names: list[text] = ["cx__text_eq", "cx__slice", "cx__bool_str", "cx__num_str", "cx__append", "cx__list_concat", "cx__list_copy", "cx__tome_copy", "cx__unwrap_or", "cx__is_digits", "cx__fmin", "cx__fmax", "cx__err", "cx__starts", "cx__path_ok", "cx__fs_read", "cx__fs_write", "cx__http_get", "cx__resize", "cx__args", "cx__exec", "cx__todo"]
+
+/// The helpers `name` needs, separated by commas.
+fn deps(name: text) -> text {
+  if name == "cx__path_ok" {
+    return "cx__starts,cx__text_eq"
+  }
+  if name == "cx__fs_read" {
+    return "cx__path_ok,cx__err"
+  }
+  if name == "cx__fs_write" {
+    return "cx__path_ok,cx__err"
+  }
+  if name == "cx__http_get" {
+    return "cx__starts,cx__text_eq,cx__err"
+  }
+  if name == "cx__exec" {
+    return "cx__err"
+  }
+  return ""
+}
+
+/// The v2 source of helper `name`.
+fn source(name: text) -> text {
+  if name == "cx__text_eq" {
+    return "to cx__text_eq with a b\n  set n to length(a)\n  if not (n is length(b))\n    return false\n  end\n  set i to 0\n  while i < n\n    if not (ord(a, i) is ord(b, i))\n      return false\n    end\n    set i to i + 1\n  end\n  return true\nend"
+  }
+  if name == "cx__slice" {
+    return "to cx__slice with s a b\n  return substr(s, a, b - a)\nend"
+  }
+  if name == "cx__bool_str" {
+    return "to cx__bool_str with b\n  if b\n    return \"true\"\n  end\n  return \"false\"\nend"
+  }
+  if name == "cx__num_str" {
+    return "to cx__num_str with x0\n  set x to fneg(fneg(x0))\n  set neg to false\n  if x < 0.0\n    set neg to true\n    set x to fneg(x)\n  end\n  set scaled to fround(x * 1000000.0)\n  set ip to ffloor(scaled / 1000000.0)\n  set fp to f2i(scaled - ip * 1000000.0)\n  set s to str(f2i(ip))\n  set out to concat(s, \".0\")\n  if fp > 0\n    set ds to str(fp)\n    while length(ds) < 6\n      set ds to concat(\"0\", ds)\n    end\n    set n to length(ds)\n    while substr(ds, n - 1, 1) is \"0\"\n      set n to n - 1\n    end\n    set out to concat(concat(s, \".\"), substr(ds, 0, n))\n  end\n  if neg\n    set out to concat(\"-\", out)\n  end\n  return out\nend"
+  }
+  if name == "cx__append" {
+    return "to cx__append with xs item\n  set n to length(xs)\n  set out to mklist(n + 1)\n  set i to 0\n  while i < n\n    set out[i] to xs[i]\n    set i to i + 1\n  end\n  set out[n] to item\n  return out\nend"
+  }
+  if name == "cx__list_concat" {
+    return "to cx__list_concat with a b\n  set na to length(a)\n  set nb to length(b)\n  set out to mklist(na + nb)\n  set i to 0\n  while i < na\n    set out[i] to a[i]\n    set i to i + 1\n  end\n  set j to 0\n  while j < nb\n    set out[na + j] to b[j]\n    set j to j + 1\n  end\n  return out\nend"
+  }
+  if name == "cx__list_copy" {
+    return "to cx__list_copy with xs\n  set n to length(xs)\n  set out to mklist(n)\n  set i to 0\n  while i < n\n    set out[i] to xs[i]\n    set i to i + 1\n  end\n  return out\nend"
+  }
+  if name == "cx__tome_copy" {
+    return "to cx__tome_copy with t\n  set out to \{\}\n  for each k in keys(t)\n    set out[k] to t[k]\n  end\n  return out\nend"
+  }
+  if name == "cx__unwrap_or" {
+    return "to cx__unwrap_or with r d\n  if r[\"ok\"]\n    return r[\"value\"]\n  end\n  return d\nend"
+  }
+  if name == "cx__is_digits" {
+    return "to cx__is_digits with s0\n  set s to concat(s0, \"\")\n  set n to length(s)\n  if n is 0\n    return false\n  end\n  set i to 0\n  while i < n\n    set c to ord(s, i)\n    if c < 48 or c > 57\n      return false\n    end\n    set i to i + 1\n  end\n  return true\nend"
+  }
+  if name == "cx__fmin" {
+    return "to cx__fmin with a0 b0\n  set a to fneg(fneg(a0))\n  set b to fneg(fneg(b0))\n  if a < b\n    return a\n  end\n  return b\nend"
+  }
+  if name == "cx__fmax" {
+    return "to cx__fmax with a0 b0\n  set a to fneg(fneg(a0))\n  set b to fneg(fneg(b0))\n  if a > b\n    return a\n  end\n  return b\nend"
+  }
+  if name == "cx__err" {
+    return "to cx__err with code message\n  return \{ \"ok\": false, \"error\": \{ \"code\": code, \"message\": message \} \}\nend"
+  }
+  if name == "cx__starts" {
+    return "to cx__starts with s0 pre0\n  set s to concat(s0, \"\")\n  set pre to concat(pre0, \"\")\n  if length(pre) > length(s)\n    return false\n  end\n  return substr(s, 0, length(pre)) is pre\nend"
+  }
+  if name == "cx__path_ok" {
+    return "to cx__path_ok with p0 dirs\n  set p to concat(p0, \"\")\n  for each d in dirs\n    if cx__text_eq(d, \"*\")\n      return true\n    end\n  end\n  while cx__starts(p, \"./\")\n    set p to substr(p, 2, length(p) - 2)\n  end\n  if find(p, \"..\") >= 0 or find(p, \":\") >= 0 or find(p, \"\\\\\") >= 0 or cx__starts(p, \"/\")\n    return false\n  end\n  for each d in dirs\n    if cx__text_eq(d, \".\") or cx__text_eq(p, d) or cx__starts(p, concat(d, \"/\"))\n      return true\n    end\n  end\n  return false\nend"
+  }
+  if name == "cx__fs_read" {
+    return "to cx__fs_read with p dirs\n  if not cx__path_ok(p, dirs)\n    return cx__err(\"E_EFFECT\", concat(\"reading outside the granted folders: \", p))\n  end\n  set s to read_file(p)\n  if length(s) is 0\n    return cx__err(\"E_IO\", concat(\"missing or empty file: \", p))\n  end\n  return \{ \"ok\": true, \"value\": s \}\nend"
+  }
+  if name == "cx__fs_write" {
+    return "to cx__fs_write with p body dirs\n  if not cx__path_ok(p, dirs)\n    return cx__err(\"E_EFFECT\", concat(\"writing outside the granted folders: \", p))\n  end\n  set r to write_file(p, body)\n  if r is 0\n    return \{ \"ok\": true, \"value\": nothing \}\n  end\n  return cx__err(\"E_IO\", concat(\"could not write: \", p))\nend"
+  }
+  if name == "cx__http_get" {
+    return "to cx__http_get with url0 hosts\n  set url to concat(url0, \"\")\n  set rest to url\n  if cx__starts(url, \"https://\")\n    set rest to substr(url, 8, length(url) - 8)\n  else if cx__starts(url, \"http://\")\n    set rest to substr(url, 7, length(url) - 7)\n  else\n    return cx__err(\"E_NET\", concat(\"not an http(s) URL: \", url))\n  end\n  set host to lower(split(split(split(rest, \"/\")[0], \":\")[0], \"?\")[0])\n  set allowed to false\n  for each h in hosts\n    if cx__text_eq(h, \"\") or cx__text_eq(h, host)\n      set allowed to true\n    end\n  end\n  if not allowed\n    return cx__err(\"E_EFFECT\", concat(\"network access to a host that is not granted: \", host))\n  end\n  set body to http_get(url)\n  if length(body) is 0\n    return cx__err(\"E_NET\", concat(\"no response from \", url))\n  end\n  return \{ \"ok\": true, \"value\": body \}\nend"
+  }
+  if name == "cx__resize" {
+    return "to cx__resize with xs n fill\n  set out to mklist(n)\n  set m to length(xs)\n  set i to 0\n  while i < n\n    if i < m\n      set out[i] to xs[i]\n    else\n      set out[i] to fill\n    end\n    set i to i + 1\n  end\n  return out\nend"
+  }
+  if name == "cx__args" {
+    return "to cx__args\n  set parts to split(read_file(\"sdev:args\"), \"\\n\")\n  set n to 0\n  for each p in parts\n    if length(p) > 0\n      set n to n + 1\n    end\n  end\n  set out to mklist(n)\n  set i to 0\n  for each p in parts\n    if length(p) > 0\n      set out[i] to p\n      set i to i + 1\n    end\n  end\n  return out\nend"
+  }
+  if name == "cx__exec" {
+    return "to cx__exec with cmd\n  set r to read_file(concat(\"sdev:exec:\", cmd))\n  set nl to find(r, \"\\n\")\n  if nl < 0\n    return cx__err(\"E_PROC\", concat(\"could not run: \", cmd))\n  end\n  set code to int(substr(r, 0, nl))\n  set out to substr(r, nl + 1, length(r) - nl - 1)\n  if code is 0\n    return \{ \"ok\": true, \"value\": out \}\n  end\n  return cx__err(\"E_PROC\", out)\nend"
+  }
+  if name == "cx__todo" {
+    return "to cx__todo with what\n  throw concat(\"a todo hole was reached: \", what)\nend"
+  }
+  return ""
+}

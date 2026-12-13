@@ -1,0 +1,6 @@
+#!sdev cortex
+// expect: C0201
+fn main() -> none effects [io] {
+  let n = 3
+  print("n is " + n)
+}

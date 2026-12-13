@@ -697,9 +697,21 @@ const layoutCheck = (name, ok, detail = '') => {
       && Buffer.compare(Buffer.from(boot.stringPool), Buffer.from(self.stringPool)) === 0);
   const small = bootstrapCompile(oversizedSource(20));
   layoutCheck('program that fits keeps the leading JMP', small.bytecode[0] === 0x40);
+  // Past CALL's 64 KiB reach, functions are called with PUSH_I32 + CALLV
+  // and main is entered the same way; both compilers agree and it runs.
+  const hugeSrc = oversizedSource(330);
+  const hugeBoot = bootstrapCompile(hugeSrc);
+  const hugeSelf = await selfCompile(hugeSrc);
+  layoutCheck('program past 64 KiB of functions enters main through PUSH_I32 + CALLV',
+    hugeBoot.bytecode.length > 0xffff && hugeBoot.bytecode[0] === 0x01 && hugeBoot.bytecode[5] === 0xc4,
+    `entry op 0x${hugeBoot.bytecode[0].toString(16)}, ${hugeBoot.bytecode.length} bytes`);
+  layoutCheck('program past 64 KiB: self-hosted and reference bytecode identical',
+    Buffer.compare(Buffer.from(hugeBoot.bytecode), Buffer.from(hugeSelf.bytecode)) === 0
+      && Buffer.compare(Buffer.from(hugeBoot.stringPool), Buffer.from(hugeSelf.stringPool)) === 0);
+  cases.push({ name: 'program past 64 KiB of functions runs', src: hugeSrc, expect: oversizedExpect(330) });
   let tooBig = '';
-  try { bootstrapCompile(oversizedSource(330)); } catch (e) { tooBig = String(e.message); }
-  layoutCheck('program past 64 KiB of functions fails loudly', /too large for the seed VM/.test(tooBig), `got: ${tooBig || 'no error'}`);
+  try { bootstrapCompile(oversizedSource(4500)); } catch (e) { tooBig = String(e.message); }
+  layoutCheck('program past the 912 KiB code area fails loudly', /too large for the seed VM/.test(tooBig), `got: ${tooBig || 'no error'}`);
   const bigPath = path.join(tmpDir, 'sdev-oversized.sdev');
   writeFileSync(bigPath, bigSrc);
   let hostOut = '';

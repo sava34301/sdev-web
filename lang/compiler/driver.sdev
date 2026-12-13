@@ -25,11 +25,11 @@ set src to prelink_source(src)
 # byte, or 300 for <= and 301 for >=), 5 newline, 6 float (tk_num = digits,
 # tk_num2 = decimal scale).
 
-set tk_kind to mklist(80000)
-set tk_num  to mklist(80000)
-set tk_num2 to mklist(80000)
+set tk_kind to mklist(400000)
+set tk_num  to mklist(400000)
+set tk_num2 to mklist(400000)
 
-set tk_txt  to mklist(80000)
+set tk_txt  to mklist(400000)
 set tk_count to 0
 set _srclen to length(src)
 set _i to 0
@@ -211,13 +211,14 @@ while _i < _srclen
   end
 end
 
-if tk_count >= 80000
-  throw "token buffer overflow (80000 max)"
+if tk_count >= 400000
+  throw "token buffer overflow (400000 max)"
 end
 
 # ---- drive: two collect passes, then emit functions and the main body -----
 
-set bc to mklist(81920)
+# The seed VM's code area: CODE_BASE 0x1C000 .. HEAP_BASE 0x100000.
+set bc to mklist(933889)
 set bc[0] to 0
 set sym_names to mklist(1024)
 set sym_names[0] to 0
@@ -227,18 +228,20 @@ set loc_names to mklist(512)
 set loc_names[0] to 0
 set loc_types to mklist(512)
 set loc_types[0] to 0
-set fn_names to mklist(1024)
+set fn_names to mklist(4096)
 set fn_names[0] to 0
-set fn_offsets to mklist(1024)
+set fn_offsets to mklist(4096)
 set fn_offsets[0] to 0
-set fn_arities to mklist(1024)
+set fn_arities to mklist(4096)
 set fn_arities[0] to 0
-set fn_ret_types to mklist(1024)
+set fn_ret_types to mklist(4096)
 set fn_ret_types[0] to 0
-set fn_extras to mklist(1024)
+set fn_extras to mklist(4096)
 set fn_extras[0] to 0
-set fn_body_start to mklist(1024)
+set fn_body_start to mklist(4096)
 set fn_body_start[0] to 0
+set fn_far to mklist(4096)
+set fn_far[0] to 0
 set lam_names to mklist(128)
 set lam_names[0] to 0
 set lam_caps to mklist(128)
@@ -249,9 +252,9 @@ set lsav_types to mklist(512)
 set lsav_types[0] to 0
 set cur_fn to mklist(2)
 set cur_fn[0] to 0
-set pend_names to mklist(2048)
+set pend_names to mklist(16384)
 set pend_names[0] to 0
-set pend_pos to mklist(2048)
+set pend_pos to mklist(16384)
 set pend_pos[0] to 0
 set in_func to mklist(2)
 set in_func[0] to 0
@@ -265,9 +268,9 @@ set skip_fn_defs to mklist(2)
 set skip_fn_defs[0] to 0
 set pool_bytes to mklist(65536)
 set pool_bytes[0] to 0
-set pool_keys to mklist(2048)
+set pool_keys to mklist(8192)
 set pool_keys[0] to 0
-set pool_offs to mklist(2048)
+set pool_offs to mklist(8192)
 set pool_offs[0] to 0
 set brk_pos to mklist(512)
 set brk_pos[0] to 0
@@ -323,6 +326,10 @@ end
 # emitted a second time behind `CALL <u16 main> 0` instead (HALT ends the
 # program whatever frames are open). Programs that fit keep the JMP, so
 # their bytecode is unchanged; the reference compiler makes the same choice.
+# CALL's target is u16 as well: a function that starts beyond 64 KiB is
+# marked far (fn_far) and called with PUSH_I32 + CALLV, and a main beyond
+# 64 KiB is entered that way (_far = 2). Far calls are longer, so the round
+# repeats until no new function lands beyond 64 KiB.
 set _far to 0
 set _round to 0
 while _round < 2
@@ -333,14 +340,22 @@ while _round < 2
   set bc[0] to 0
   set emit_enabled[0] to 1
 
-  if _far is 1
-    emit_byte(96)
-  else
-    emit_byte(64)
-  end
-  set _jmp_main to placeholder16()
-  if _far is 1
+  if _far is 2
+    emit_byte(1)
+    set _jmp_main to bc[0]
+    emit_i32(0)
+    emit_byte(196)
     emit_byte(0)
+  else
+    if _far is 1
+      emit_byte(96)
+    else
+      emit_byte(64)
+    end
+    set _jmp_main to placeholder16()
+    if _far is 1
+      emit_byte(0)
+    end
   end
 
   set _i to 1
@@ -384,20 +399,49 @@ while _round < 2
     set _i to _i + 1
   end
 
-  if _far is 1
-    if bc[0] > 65535
-      throw "program too large for the seed VM: main starts beyond 64 KiB"
+  set _newfar to 0
+  set _i to 1
+  while _i < _fstop
+    if fn_offsets[_i] > 65535
+      if fn_far[_i] is 0
+        set fn_far[_i] to 1
+        set _newfar to 1
+      end
     end
-    set bc[_jmp_main + 1] to bc[0] % 256
-    set bc[_jmp_main + 2] to (bc[0] / 256) % 256
-    set _round to 2
+    set _i to _i + 1
+  end
+
+  if _newfar is 1
+    set _round to 1
   else
-    if bc[0] - 3 > 32767
-      set _far to 1
-      set _round to 1
-    else
-      patch_i16(_jmp_main, bc[0])
+    if _far is 2
+      set _mo to bc[0]
+      set bc[_jmp_main + 1] to _mo % 256
+      set _mo to _mo / 256
+      set bc[_jmp_main + 2] to _mo % 256
+      set _mo to _mo / 256
+      set bc[_jmp_main + 3] to _mo % 256
+      set bc[_jmp_main + 4] to (_mo / 256) % 256
       set _round to 2
+    else
+      if _far is 1
+        if bc[0] > 65535
+          set _far to 2
+          set _round to 1
+        else
+          set bc[_jmp_main + 1] to bc[0] % 256
+          set bc[_jmp_main + 2] to (bc[0] / 256) % 256
+          set _round to 2
+        end
+      else
+        if bc[0] - 3 > 32767
+          set _far to 1
+          set _round to 1
+        else
+          patch_i16(_jmp_main, bc[0])
+          set _round to 2
+        end
+      end
     end
   end
 end

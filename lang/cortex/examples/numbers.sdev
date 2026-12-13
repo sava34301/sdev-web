@@ -1,0 +1,50 @@
+#!sdev cortex
+
+/// Average of a list of numbers.
+fn mean(xs: list[num]) -> num {
+  var total = 0.0
+  for x in xs {
+    total += x
+  }
+  return total / len(xs)
+}
+
+fn area(r: num) -> num {
+  return pi * r * r
+}
+
+const pi: num = 3.14159
+
+const radii: list[num] = [1, 2.5, 10]
+
+fn main() -> none effects [io] {
+  let a = 7
+  let b = 2
+  print(a + b)
+  print(a - b)
+  print(a * b)
+  print(a / b)
+  print(div(a, b))
+  print(a % b)
+  print(-a)
+  let half = 0.5
+  print(half + a)
+  print(mean([1.5, 2.5, 4]))
+  for r in radii {
+    let ar = area(r)
+    print("r={r} area={ar}")
+  }
+  print(min(3, 9))
+  print(max(2.5, 1))
+  print(abs(-4))
+  print(abs(-1.25))
+  print(to_int("42") + 1)
+  print(to_num("3.25") * 2)
+  print(to_int(9.99))
+  print(to_num(3))
+  print(1 < 2.5)
+  print(2.0 == 2)
+  print(0.1 + 0.2)
+  print(-2.75)
+  print(1000000.0)
+}

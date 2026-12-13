@@ -1,0 +1,4 @@
+// expect: C0506
+fn main() -> none {
+  return
+}

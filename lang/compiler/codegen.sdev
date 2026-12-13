@@ -118,8 +118,20 @@ end
 set pre_seen to "|"
 
 to prelink_source with s
-  set out to ""
+  # One piece per line, joined once at the end: `out + line` here copied the
+  # whole text so far for every line, and the seed VM never frees, so large
+  # programs took quadratic memory.
   set n to length(s)
+  set lines_total to 1
+  set k to 0
+  while k < n
+    if ord(s, k) is 10
+      set lines_total to lines_total + 1
+    end
+    set k to k + 1
+  end
+  set pieces to mklist(lines_total)
+  set np to 0
   set i to 0
   while i < n + 1
     set j to i
@@ -145,17 +157,19 @@ to prelink_source with s
     end
     if is_use
       set path to substr(t, 5, length(t) - 6)
+      set piece to "\n"
       if find(pre_seen, "|" + path + "|") < 0
         set pre_seen to pre_seen + path + "|"
-        set out to out + prelink_source(read_file(path))
+        set piece to prelink_source(read_file(path)) + "\n"
       end
-      set out to out + "\n"
+      set pieces[np] to piece
     else
-      set out to out + line + "\n"
+      set pieces[np] to line + "\n"
     end
+    set np to np + 1
     set i to j + 1
   end
-  return out
+  return join(pieces, "")
 end
 
 # ---- byte emitter (writes into the global `bc` list, count at bc[0]) -----
@@ -196,6 +210,9 @@ to intern_str with s
       return pool_offs[k]
     end
     set k to k + 1
+  end
+  if n + 2 >= length(pool_keys)
+    throw "too many distinct strings (" + str(length(pool_keys) - 2) + " max)"
   end
   set off to pool_bytes[0]
   set slen to length(s)
@@ -716,6 +733,25 @@ to emit_call with name nargs
       throw name + ": expected " + str(fn_arities[idx + 1]) + " args, got " + str(nargs)
     end
   end
+  # A callee that starts beyond 64 KiB is out of CALL's u16 reach: push its
+  # offset as an i32 (patched like `ref`) and call it indirectly with CALLV.
+  if idx >= 0
+    if fn_far[idx + 1] is 1
+      emit_byte(1)
+      set patch_pos to bc[0]
+      set target to fn_offsets[idx + 1]
+      if target > 0
+        emit_i32(target)
+      else
+        emit_i32(0)
+        add_pending(name, patch_pos)
+      end
+      emit_byte(196)
+      emit_byte(nargs)
+      set expr_type[0] to fn_ret_types[idx + 1]
+      return 0
+    end
+  end
   emit_byte(96)
   set patch_pos to bc[0]
   set target to 0
@@ -730,20 +766,33 @@ to emit_call with name nargs
     set expr_type[0] to 0
   end
   if known is 1
-    check_target16(target)
+    # A target beyond 64 KiB is left unpatched here: the driver marks that
+    # callee far at the end of the round and emits the program again.
+    if target > 65535
+      set target to 0
+    end
     emit_byte(target % 256)
     emit_byte((target / 256) % 256)
   else
     emit_byte(0)
     emit_byte(0)
-    if emit_enabled[0] is 1
-      set pend_names[pend_names[0] + 1] to name
-      set pend_pos[pend_names[0] + 1] to patch_pos
-      set pend_names[0] to pend_names[0] + 1
-      set pend_pos[0] to pend_pos[0] + 1
-    end
+    add_pending(name, patch_pos)
   end
   emit_byte(nargs)
+  return 0
+end
+
+# Record a call or ref site whose target is patched once every offset is known.
+to add_pending with name patch_pos
+  if emit_enabled[0] is 1
+    if pend_names[0] + 2 >= length(pend_names)
+      throw "too many forward calls (" + str(length(pend_names) - 2) + " max)"
+    end
+    set pend_names[pend_names[0] + 1] to name
+    set pend_pos[pend_names[0] + 1] to patch_pos
+    set pend_names[0] to pend_names[0] + 1
+    set pend_pos[0] to pend_pos[0] + 1
+  end
   return 0
 end
 
@@ -769,12 +818,7 @@ to emit_ref with name
     emit_i32(target)
   else
     emit_i32(0)
-    if emit_enabled[0] is 1
-      set pend_names[pend_names[0] + 1] to name
-      set pend_pos[pend_names[0] + 1] to patch_pos
-      set pend_names[0] to pend_names[0] + 1
-      set pend_pos[0] to pend_pos[0] + 1
-    end
+    add_pending(name, patch_pos)
   end
   set expr_type[0] to 0
   return 0
@@ -2461,7 +2505,11 @@ to parse_stmt with pos
     # Pass 1 (collect + infer). Register once, reuse across iterations.
     set idx to find_fn(fname)
     if idx < 0
+      if fn_names[0] + 2 >= length(fn_names)
+        throw "too many functions (" + str(length(fn_names) - 2) + " max)"
+      end
       set fn_names[fn_names[0] + 1] to fname
+      set fn_far[fn_names[0] + 1] to 0
       set fn_offsets[fn_names[0] + 1] to 0
       set fn_arities[fn_names[0] + 1] to n_params
       set fn_ret_types[fn_names[0] + 1] to 0

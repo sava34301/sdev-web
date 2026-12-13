@@ -1,0 +1,9 @@
+#!sdev cortex
+// expect: C0213
+fn get() -> Result[int] {
+  return Ok(1)
+}
+
+fn main() -> none {
+  let n = get()?
+}
