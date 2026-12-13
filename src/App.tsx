@@ -30,6 +30,7 @@ const Terms = lazy(() => import("./pages/Terms"));
 const NotFound = lazy(() => import("./pages/NotFound"));
 const Unsubscribe = lazy(() => import("./pages/Unsubscribe"));
 const OAuthConsent = lazy(() => import("./pages/OAuthConsent"));
+const CookieConsent = lazy(() => import("./components/site/CookieConsent").then((m) => ({ default: m.CookieConsent })));
 
 const PageFallback = () => (
   <div className="min-h-screen flex items-center justify-center bg-background text-muted-foreground text-sm">
@@ -83,6 +84,9 @@ const App = () => (
             {/* ADD ALL CUSTOM ROUTES ABOVE THE CATCH-ALL "*" ROUTE */}
             <Route path="*" element={<NotFound />} />
             </Routes>
+          </Suspense>
+          <Suspense fallback={null}>
+            <CookieConsent />
           </Suspense>
         </AppRouter>
       </TooltipProvider>

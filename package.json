@@ -35,6 +35,7 @@
     "test:cortex-self": "node scripts/run-ts.mjs scripts/test-cortex-self.ts",
     "cortex:seed": "node scripts/run-ts.mjs scripts/cortex/build-seed.ts",
     "test:ide-loading": "node scripts/run-ts.mjs scripts/test-ide-loading.ts",
+    "test:ad-conversions": "node scripts/run-ts.mjs scripts/test-ad-conversions.ts",
     "test:v2-diagnostics": "node scripts/test-v2-diagnostics.mjs",
     "test:parity": "node scripts/run-ts.mjs scripts/test-parity.ts",
     "test:formatter": "node bin/sdevhost.mjs scripts/test-formatter.sdev",

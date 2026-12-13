@@ -23,6 +23,7 @@ import type { IdeFile, RunMode, SidePanel, BottomPanel, IdeSettings } from '@/id
 import { RUNTIMES } from '@/ide/runtimes';
 import type { TranslationResult } from '@/hooks/useCodeTranslation';
 import { SdevMark } from '@/components/site/SdevMark';
+import { openCookieSettings } from '@/lib/cookie-settings';
 
 interface IdeTitleBarProps {
   activeFile?: IdeFile;
@@ -396,6 +397,9 @@ export function IdeTitleBar({
               </DropdownMenuItem>
               <DropdownMenuItem onClick={onOpenCommandPalette} className="text-xs gap-2 cursor-pointer">
                 <Command className="w-3.5 h-3.5" /> Command Palette <span className="ml-auto font-mono text-[10px] text-muted-foreground">⌃P</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={openCookieSettings} className="text-xs gap-2 cursor-pointer">
+                <Globe className="w-3.5 h-3.5" /> Cookie settings
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               <div className="px-2.5 py-1.5 text-[11px] text-muted-foreground space-y-1 font-mono">

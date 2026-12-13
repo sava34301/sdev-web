@@ -98,6 +98,9 @@ export function useCloudFiles() {
   }, [user, refresh]);
 
   const recordRun = useCallback(async (fileName: string | null, code: string, output: string, status: 'success' | 'error', durationMs: number) => {
+    if (status === 'success') {
+      void import('@/lib/ad-conversions').then((m) => m.reportFirstProgramRun()).catch(() => {});
+    }
     if (!user) return;
     await supabase.from('run_history').insert({
       user_id: user.id,

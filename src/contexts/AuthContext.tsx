@@ -82,6 +82,10 @@ export function useStandaloneAuth(enabled = true): AuthContextValue {
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, sess) => {
       setSession(sess);
       const nextUser = sess?.user ?? null;
+      if (_event === 'SIGNED_IN' && nextUser) {
+        // Counts a new free account (email, magic link or Google) once, only when consent allows.
+        void import('@/lib/ad-conversions').then((m) => m.reportSignup(nextUser)).catch(() => {});
+      }
       setUser(nextUser);
       void loadIdentity(nextUser);
     });
