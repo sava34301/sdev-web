@@ -29,3 +29,26 @@ aiToSdev output: "forge x be 10\nspeak(x)"
   ok   Extracts JSON and cleans prose preambles/postambles
   ok   Extracts bare JSON object embedded in text
 All Brain Sanitizer tests passed!
+
+=== Повторна проверка — 08.12.2026 г. (Windows 11, без лични API ключове) ===
+
+1) npm run test:understander-docs
+blocks=482 runnable(v1)=194 rewritten=13 broken=0 threw=0 | v2 blocks=75 v2 rewritten=19   (exit 0)
+
+2) npm run test:brain-benchmarks
+All Brain Sanitizer tests passed!   (exit 0)
+
+3) npm run test:stats
+stats parity: 7 passed, 0 failed   (exit 0)
+
+4) npm run test:parity
+MUST_MISSING=0 — parity: every required feature is present on every track   (exit 0)
+
+5) npm run test:python-parity
+python parity: 12 passed, 0 failed   (exit 0)
+
+6) npm run test:oce-parity
+oce parity: 9 passed, 0 failed (native Linux build skipped: no assembler on this machine)   (exit 0)
+
+7) npm run test:ide-loading
+PASS x3   (exit 0)
