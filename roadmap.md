@@ -1,10 +1,7 @@
 # Roadmap
 
-- [x] First ad campaign: agree brief (visitor action, audience, markets, budget, campaign type)
-- [x] Connect Google Ads account
-- [x] Ad images: 9-image set — approved
-- [x] Ad text — approved
-- [x] Sign-up tracking + regional cookie banner (UK, Ireland, Canada) — built and tested in preview
-- [ ] Publish the site so tracking is live — waiting on user to publish
-- [ ] Launch readiness check and Performance Max campaign approval — after publish
+- [x] First ad campaign: brief, Google Ads account, images, text, tracking, publish, launch
+- [x] Extra images + first 15 s video added to the campaign
+- [ ] Three feature videos (No-Syntax, any style, dialects), wide + tall — storyboard waiting on user approval
+- [ ] Add the feature videos to the campaign — after render and user approval
 - [ ] Connect Meta (Facebook & Instagram) account — sign-in skipped by user; reopen when they ask
