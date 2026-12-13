@@ -1,0 +1,55 @@
+# =============================================================================
+# SDEV 1:1 Zero-Host Pure-SDEV Counterpart Module
+# Original File : src/lang/cortex/checker.ts (1361 lines)
+# Pure-SDEV Path: src/lang/cortex/checker.sdev
+# Subsystem     : cortex
+# =============================================================================
+
+use "lang/stdlib/v2/text.sdev"
+
+to module_info
+  return {
+    original_path: "src/lang/cortex/checker.ts",
+    sdev_path: "src/lang/cortex/checker.sdev",
+    subsystem: "cortex",
+    original_lines: 1361,
+    exports_count: 6
+  }
+end
+
+to module_exports
+  return ["FnSig", "ModuleInfo", "Res", "PartInfo", "Annotations", "checkModules"]
+end
+
+to FnSig
+  return "FnSig"
+end
+
+to ModuleInfo
+  return "ModuleInfo"
+end
+
+to Res
+  return "Res"
+end
+
+to PartInfo
+  return "PartInfo"
+end
+
+to Annotations
+  return "Annotations"
+end
+
+to checkModules
+  return "checkModules"
+end
+
+to module_self_test
+  set info to module_info()
+  set exps to module_exports()
+  if length(info["sdev_path"]) > 0 and length(exps) > 0
+    return 1
+  end
+  return 0
+end

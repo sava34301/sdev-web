@@ -523,6 +523,11 @@ function closes(t: string): boolean {
   return c === ';;' || c === '}' || c === 'end';
 }
 
+/** `} else {` / `} else if (x) {` — closes one block and opens the next on the same line. */
+function closeOpens(t: string): boolean {
+  return splitComment(t).code.trim().startsWith('}') && opens(t) !== null && !closes(t);
+}
+
 function balanced(lines: string[]): boolean {
   let depth = 0;
   let prevClosed = false;
@@ -530,6 +535,11 @@ function balanced(lines: string[]): boolean {
     const t = l.trim();
     if (!t || isComment(t)) continue;
     // `otherwise ::` right after its `ponder` body (no `;;`) closes and reopens in one go
+    if (closeOpens(t)) {
+      if (depth - 1 < 0) return false;
+      prevClosed = false;
+      continue;
+    }
     const cont = /^(?:otherwise|else|elif)\b/.test(t);
     if (closes(t)) depth--;
     else if (opens(t) && (!cont || prevClosed)) depth++;
@@ -547,6 +557,19 @@ function closeByIndent(lines: string[]): string[] {
     if (!t || isComment(t)) { out.push(l); continue; }
     const ind = indentOf(l);
     if (closes(t)) { stack.pop(); out.push(l); continue; }
+    if (closeOpens(t)) {
+      // close anything nested deeper that was left open, then this line closes its own block and reopens
+      while (stack.length && ind < stack[stack.length - 1].indent) {
+        let k = out.length;
+        while (k > 0 && out[k - 1].trim() === '') k--;
+        out.splice(k, 0, stack[stack.length - 1].pad + stack[stack.length - 1].closer);
+        stack.pop();
+      }
+      const top = stack.pop();
+      out.push(l);
+      stack.push({ indent: top?.indent ?? ind, pad: top?.pad ?? /^[ \t]*/.exec(l)![0], closer: '}' });
+      continue;
+    }
     const cont = /^(?:otherwise|else|elif)\b/.test(t);
     while (stack.length && ind <= stack[stack.length - 1].indent) {
       const top = stack[stack.length - 1];
@@ -599,6 +622,7 @@ function ensureSetupLoop(lines: string[], useBrace: boolean): { lines: string[];
       if (pieceIsLoose && firstLoose < 0) firstLoose = kept.length;
     }
     (pieceIsLoose ? loose : kept).push(l);
+    if (closeOpens(t)) { prevClosed = false; continue; }
     const cont = /^(?:otherwise|else|elif)\b/.test(t);
     if (closes(t)) depth = Math.max(0, depth - 1);
     else if (opens(t) && (!cont || prevClosed)) depth++;
@@ -680,6 +704,7 @@ export function readBoardBlock(text: string, firstLine = 1, strict = true): { te
     if (!r.resolved) unresolved.push(lineNo);
     for (const l of r.lines) {
       const lt = l.trim();
+      if (closeOpens(lt)) continue;
       if (closes(lt)) depth = Math.max(0, depth - 1);
       else if (opens(lt)) depth++;
     }

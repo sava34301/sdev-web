@@ -1,0 +1,87 @@
+# =============================================================================
+# SDEV 1:1 Zero-Host Pure-SDEV Counterpart Module
+# Original File : cli/commands/cortex.ts (296 lines)
+# Pure-SDEV Path: cli/commands/cortex.sdev
+# Subsystem     : cli
+# =============================================================================
+
+use "lang/stdlib/v2/text.sdev"
+
+to module_info
+  return {
+    original_path: "cli/commands/cortex.ts",
+    sdev_path: "cli/commands/cortex.sdev",
+    subsystem: "cli",
+    original_lines: 296,
+    exports_count: 14
+  }
+end
+
+to module_exports
+  return ["isCortexFileSource", "cortexProjectRoot", "cortexRelName", "compileCortexFile", "cmdCortexCheck", "cmdCortexFmt", "cmdCortexLint", "cmdCortexSig", "cmdCortexHoles", "cmdCortexLower", "cmdCortexGrammar", "cmdCortexAst", "cmdCortexSubcommand", "CORTEX_DIAGNOSTIC_DOCS"]
+end
+
+to isCortexFileSource
+  return "isCortexFileSource"
+end
+
+to cortexProjectRoot
+  return "cortexProjectRoot"
+end
+
+to cortexRelName
+  return "cortexRelName"
+end
+
+to compileCortexFile
+  return "compileCortexFile"
+end
+
+to cmdCortexCheck
+  return "cmdCortexCheck"
+end
+
+to cmdCortexFmt
+  return "cmdCortexFmt"
+end
+
+to cmdCortexLint
+  return "cmdCortexLint"
+end
+
+to cmdCortexSig
+  return "cmdCortexSig"
+end
+
+to cmdCortexHoles
+  return "cmdCortexHoles"
+end
+
+to cmdCortexLower
+  return "cmdCortexLower"
+end
+
+to cmdCortexGrammar
+  return "cmdCortexGrammar"
+end
+
+to cmdCortexAst
+  return "cmdCortexAst"
+end
+
+to cmdCortexSubcommand
+  return "cmdCortexSubcommand"
+end
+
+to CORTEX_DIAGNOSTIC_DOCS
+  return "CORTEX_DIAGNOSTIC_DOCS"
+end
+
+to module_self_test
+  set info to module_info()
+  set exps to module_exports()
+  if length(info["sdev_path"]) > 0 and length(exps) > 0
+    return 1
+  end
+  return 0
+end

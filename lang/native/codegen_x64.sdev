@@ -308,7 +308,7 @@ to x64_compile_bytecode with bc pool
   set ccnt to ccnt + 1
 
   set pool_seen to mklist(65536)
-  set pool_list to mklist(4096)
+  set pool_list to mklist(16384)
   set pool_cnt to 0
 
   # Pre-scan valid instruction boundaries and indirect call / try targets.
@@ -329,7 +329,7 @@ to x64_compile_bytecode with bc pool
   end
 
   set fn_seen to mklist(n + 1)
-  set fn_list to mklist(2048)
+  set fn_list to mklist(8192)
   set fn_cnt to 0
   if has_callv is 1
     set spc to 0
@@ -350,8 +350,8 @@ to x64_compile_bytecode with bc pool
     end
   end
 
-  set try_pcs to mklist(256)
-  set try_hs to mklist(256)
+  set try_pcs to mklist(1024)
+  set try_hs to mklist(1024)
   set try_cnt to 0
 
   set pc to 0
@@ -545,12 +545,12 @@ to x64_compile_bytecode with bc pool
                                         set pc to pc + 3
                                       else
                                         if op is 129
-                                          set chunks[ccnt] to "    subq $8, %r15\n    movq (%r15), %rax\n    subq $8, %r15\n    movq (%r15), %rcx\n    movq 8(%rcx,%rax,8), %rax\n    movq %rax, (%r15)\n    addq $8, %r15\n"
+                                          set chunks[ccnt] to "    subq $8, %r15\n    movq (%r15), %rsi\n    subq $8, %r15\n    movq (%r15), %rdi\n    call sdev_lget\n    movq %rax, (%r15)\n    addq $8, %r15\n"
                                           set ccnt to ccnt + 1
                                           set pc to pc + 1
                                         else
                                           if op is 130
-                                            set chunks[ccnt] to "    subq $8, %r15\n    movq (%r15), %rax\n    subq $8, %r15\n    movq (%r15), %rdx\n    subq $8, %r15\n    movq (%r15), %rcx\n    movq %rax, 8(%rcx,%rdx,8)\n"
+                                            set chunks[ccnt] to "    subq $8, %r15\n    movq (%r15), %rdx\n    subq $8, %r15\n    movq (%r15), %rsi\n    subq $8, %r15\n    movq (%r15), %rdi\n    call sdev_lset\n"
                                             set ccnt to ccnt + 1
                                             set pc to pc + 1
                                           else
@@ -705,7 +705,7 @@ to x64_compile_bytecode with bc pool
                                                                                                         set pc to pc + 1
                                                                                                       else
                                                                                                         if op is 177
-                                                                                                          set chunks[ccnt] to "    subq $8, %r15\n    movq (%r15), %rsi\n    subq $8, %r15\n    movq (%r15), %rdi\n    call sdev_write_file\n    movq %rax, (%r15)\n    addq $8, %r15\n"
+                                                                                                          set chunks[ccnt] to "    subq $8, %r15\n    movq (%r15), %rsi\n    subq $8, %r15\n    movq (%r15), %rdi\n    call sdev_write_file\n    subq $1, %rax\n    movq %rax, (%r15)\n    addq $8, %r15\n"
                                                                                                           set ccnt to ccnt + 1
                                                                                                           set pc to pc + 1
                                                                                                         else
@@ -804,7 +804,7 @@ to x64_compile_bytecode with bc pool
     set rt to rt + "    movq %r14, %rdi\n    xorq %rax, %rax\n    movq $256, %rcx\n    rep stosq\n"
     set rt to rt + "    movq %rdx, %rcx\n    subq $1, %rcx\n"
     set rt to rt + ".Lcallv_arg_loop:\n    cmpq $0, %rcx\n    jl .Lcallv_args_done\n    subq $8, %r15\n    movq (%r15), %rax\n    movq %rax, (%r14,%rcx,8)\n    subq $1, %rcx\n    jmp .Lcallv_arg_loop\n"
-    set rt to rt + ".Lcallv_args_done:\n    cmpq $65536, %r8\n    jb .Lcallv_lookup\n    movq (%r8), %rax\n    cmpq $-777777, %rax\n    jne .Lcallv_lookup\n"
+    set rt to rt + ".Lcallv_args_done:\n    cmpq $1048576, %r8\n    jb .Lcallv_lookup\n    movq (%r8), %rax\n    cmpq $-777777, %rax\n    jne .Lcallv_lookup\n"
     set rt to rt + "    movq 16(%r8), %rcx\n    xorq %rdi, %rdi\n"
     set rt to rt + ".Lcallv_cap_loop:\n    cmpq %rcx, %rdi\n    jge .Lcallv_cap_done\n    movq 24(%r8,%rdi,8), %rax\n    movq %rdx, %rsi\n    addq %rdi, %rsi\n    movq %rax, (%r14,%rsi,8)\n    incq %rdi\n    jmp .Lcallv_cap_loop\n"
     set rt to rt + ".Lcallv_cap_done:\n    movq 8(%r8), %r8\n"
@@ -850,7 +850,7 @@ to x64_compile_bytecode with bc pool
   if try_cnt > 0
     set extra_bss to ".Lbss_xdep:\n    .quad 0\n.Lbss_xctx:\n    .space 1536\n"
   end
-  set chunks[ccnt] to "    .bss\n    .align 8\n.Lbss_globals:\n    .space 2048\n.Lbss_opstack:\n    .space 65536\n.Lbss_locstack:\n    .space 4194304\n.Lbss_callstack:\n    .space 65536\n" + extra_bss
+  set chunks[ccnt] to "    .bss\n    .align 8\n.Lbss_globals:\n    .space 8192\n.Lbss_opstack:\n    .space 262144\n.Lbss_locstack:\n    .space 16777216\n.Lbss_callstack:\n    .space 262144\n" + extra_bss
   set ccnt to ccnt + 1
 
   set out_list to mklist(ccnt)

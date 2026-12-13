@@ -1,0 +1,49 @@
+#!sdev v2
+# Pure-SDEV self-hosted seed builder for sdev Cortex.
+#
+#   node bin/sdevhost.mjs scripts/cortex/build-seed.sdev
+#   ./bin/sdev-vm scripts/cortex/build-seed.sdev
+#
+# Rebuilds lang/cortex/compiler/cortexc.v2.sdev using ONLY the self-hosted
+# Cortex compiler seed (zero TypeScript), and verifies Stage-1 == Stage-2
+# fixed-point identity before writing.
+
+set seed_path to "lang/cortex/compiler/cortexc.v2.sdev"
+set src_path to "lang/cortex/compiler/cortexc.sdev"
+
+set host_cmd to "./bin/sdev-vm"
+if length(read_file("bin/sdev-vm")) is 0
+  set host_cmd to "node bin/sdevhost.mjs"
+end
+if find(read_file("sdev:cwd"), ":") >= 0
+  set host_cmd to "node bin/sdevhost.mjs"
+end
+
+set stage1_tmp to "lang/cortex/compiler/.cortexc.stage1.tmp.v2.sdev"
+set r1 to read_file("sdev:exec:" + host_cmd + " " + seed_path + " lower " + src_path + " > " + stage1_tmp)
+if find(r1, "0\n") is not 0
+  write_file("sdev:err", "cortex:seed stage 1 failed:\n" + r1)
+  write_file("sdev:rm:" + stage1_tmp, "")
+  write_file("sdev:exit:1", "")
+else
+  set stage1 to read_file(stage1_tmp)
+  set stage2_tmp to "lang/cortex/compiler/.cortexc.stage2.tmp.v2.sdev"
+  set r2 to read_file("sdev:exec:" + host_cmd + " " + stage1_tmp + " lower " + src_path + " > " + stage2_tmp)
+  if find(r2, "0\n") is not 0
+    write_file("sdev:err", "cortex:seed stage 2 failed:\n" + r2)
+    write_file("sdev:rm:" + stage1_tmp, "")
+    write_file("sdev:rm:" + stage2_tmp, "")
+    write_file("sdev:exit:1", "")
+  else
+    set stage2 to read_file(stage2_tmp)
+    write_file("sdev:rm:" + stage1_tmp, "")
+    write_file("sdev:rm:" + stage2_tmp, "")
+    if not (stage1 is stage2)
+      write_file("sdev:err", "cortex:seed fixed-point mismatch: stage 1 != stage 2\n")
+      write_file("sdev:exit:1", "")
+    else
+      set _ to write_file(seed_path, stage2)
+      say "seed written (self-hosted fixed point): " + seed_path + " (" + str(length(stage2)) + " bytes)"
+    end
+  end
+end

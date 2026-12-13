@@ -1,0 +1,391 @@
+#!sdev cortex
+
+// Front end: load a program and its imports, check it, and report
+// (mirrors check/compile in src/lang/cortex/index.ts and the JSON output
+// of src/lang/cortex/cli.ts).
+
+import common as c
+import parser as ps
+import checker as ck
+
+const marker: text = "#!sdev cortex"
+
+schema Checked {
+  ok: bool
+  has_entry: bool
+  mods: list[ck.Mod]
+  entry: ck.Mod
+  ann: ck.Ann
+  diags: list[c.Diag]
+}
+
+schema Loader {
+  root: text
+  entry_file: text
+  by_path: map[ck.Mod]
+  order: list[ck.Mod]
+  visiting: list[text]
+  failed: bool
+  diags: list[c.Diag]
+}
+
+fn is_cortex(source: text) -> bool {
+  var s = source
+  // A UTF-8 byte-order mark is three bytes: EF BB BF.
+  if len(s) >= 3 && code_at(s, 0) == 239 && code_at(s, 1) == 187 && code_at(s, 2) == 191 {
+    s = c.rest_from(s, 3)
+  }
+  var nl = index_of(s, "\n")
+  if nl < 0 {
+    nl = len(s)
+  }
+  return c.trim_ws(slice(s, 0, nl)) == marker
+}
+
+/// Read a project file; "" when it is missing.
+fn read_project(root: text, rel: text) -> text effects [fs.read("*")] {
+  return fs.read_text(join_path(root, rel)).unwrap_or("")
+}
+
+fn join_path(root: text, rel: text) -> text {
+  if root == "" || root == "." {
+    return rel
+  }
+  return root + "/" + rel
+}
+
+fn load(ld: Loader, mod_path: text, file: text, source: text) -> ck.Mod {
+  let bag = c.new_bag(file)
+  let r = ps.parse(source, bag)
+  let m = ck.new_mod(mod_path, file, r.file, bag)
+  if !r.ok {
+    for d in c.diags_of(bag) {
+      ld.diags = append(ld.diags, d)
+    }
+    m.path = "!"
+    return m
+  }
+  ld.by_path[mod_path] = m
+  return m
+}
+
+/// Parse and check a program and everything it imports.
+fn check(root: text, file: text, source: text) -> Checked effects [fs.read("*")] {
+  let empty_diags: list[c.Diag] = []
+  let by_path: map[ck.Mod] = {}
+  let empty_mods: list[ck.Mod] = []
+  let empty_texts: list[text] = []
+  let ld = Loader {
+    root: root,
+    entry_file: file,
+    by_path: by_path,
+    order: empty_mods,
+    visiting: empty_texts,
+    failed: false,
+    diags: empty_diags,
+  }
+  let ann = ck.new_ann()
+  let entry = load(ld, "", file, source)
+  if entry.path == "!" {
+    return Checked { ok: false, has_entry: false, mods: empty_mods, entry: entry, ann: ann, diags: ld.diags }
+  }
+  resolve_imports(ld, entry)
+  if !ld.failed {
+    ck.check_modules(ld.order, entry, ann)
+  }
+  var all = ld.diags
+  for m in ld.order {
+    for d in c.diags_of(m.bag) {
+      all = append(all, d)
+    }
+  }
+  let sorted = sort_diags(all)
+  return Checked { ok: !has_error(sorted), has_entry: true, mods: ld.order, entry: entry, ann: ann, diags: sorted }
+}
+
+fn has_error(ds: list[c.Diag]) -> bool {
+  for d in ds {
+    if d.severity == "error" {
+      return true
+    }
+  }
+  return false
+}
+
+fn resolve_imports(ld: Loader, m: ck.Mod) -> none effects [fs.read("*")] {
+  ld.visiting = append(ld.visiting, m.path)
+  let bag = m.bag
+  for item in m.ast.a {
+    if item.kind != "i_import" {
+      continue
+    }
+    let iname = item.name
+    c.set_item(bag, "import {iname}")
+    let dotted = c.join_texts(item.strs, ".")
+    if item.strs[0] == "std" {
+      if !item.flag {
+        c.add_fix(bag, "C0601", item.line, item.col, item.len, "std imports need a major version: import {dotted}@1", "import {dotted}@1")
+      } else {
+        c.add(bag, "C0604", item.line, item.col, item.len, "{dotted} is not available yet: the standard libraries arrive in Phase 2 of Cortex")
+      }
+      continue
+    }
+    if c.contains_text(ld.visiting, dotted) {
+      var chain: list[text] = []
+      for p in append(ld.visiting, dotted) {
+        if p == "" {
+          chain = append(chain, ld.entry_file)
+        } else {
+          chain = append(chain, p)
+        }
+      }
+      let shown = c.join_texts(chain, " → ")
+      c.add(bag, "C0603", item.line, item.col, item.len, "import cycle: {shown}")
+      ld.failed = true
+      continue
+    }
+    if !has(ld.by_path, dotted) {
+      let file = c.join_texts(item.strs, "/") + ".sdev"
+      let src = read_project(ld.root, file)
+      if src == "" {
+        c.add(bag, "C0604", item.line, item.col, item.len, "module {dotted} not found (looked for {file})")
+        continue
+      }
+      if !is_cortex(src) {
+        c.add(bag, "C0604", item.line, item.col, item.len, "{file} is not a Cortex file (its first line is not '#!sdev cortex')")
+        continue
+      }
+      let loaded = load(ld, dotted, file, src)
+      if loaded.path == "!" {
+        ld.failed = true
+        continue
+      }
+      resolve_imports(ld, loaded)
+    }
+    m.imports[item.name] = ld.by_path[dotted]
+  }
+  c.clear_item(bag)
+  ld.visiting = resize(ld.visiting, len(ld.visiting) - 1, "")
+  ld.order = append(ld.order, m)
+}
+
+// ── diagnostics ──────────────────────────────────────────────────────────
+
+fn text_cmp(a: text, b: text) -> int {
+  let n = min(len(a), len(b))
+  var i = 0
+  while i < n {
+    let x = code_at(a, i)
+    let y = code_at(b, i)
+    if x != y {
+      return x - y
+    }
+    i += 1
+  }
+  return len(a) - len(b)
+}
+
+fn diag_before(a: c.Diag, b: c.Diag) -> bool {
+  let f = text_cmp(a.file, b.file)
+  if f != 0 {
+    return f < 0
+  }
+  if a.line != b.line {
+    return a.line < b.line
+  }
+  if a.col != b.col {
+    return a.col < b.col
+  }
+  return text_cmp(a.code, b.code) < 0
+}
+
+/// Stable sort by file, line, column and code.
+fn sort_diags(xs: list[c.Diag]) -> list[c.Diag] {
+  var out = copy(xs)
+  var i = 1
+  while i < len(out) {
+    let v = out[i]
+    var j = i - 1
+    while j >= 0 && diag_before(v, out[j]) {
+      out[j + 1] = out[j]
+      j -= 1
+    }
+    out[j + 1] = v
+    i += 1
+  }
+  return out
+}
+
+/// The one-line form the CLI prints without --json.
+fn format_diag(d: c.Diag) -> text {
+  var extra = ""
+  if d.has_fix {
+    extra = " (fix: " + d.fix + ")"
+  }
+  let f = d.file
+  return "{f}:{d.line}:{d.col}: " + d.severity + " " + d.code + ": " + d.message + extra
+}
+
+fn span_json(ind: text, line: int, col: int, width: int) -> text {
+  return "\{\n" + ind + "  \"line\": {line},\n" + ind + "  \"col\": {col},\n" + ind + "  \"len\": {width}\n" + ind + "\}"
+}
+
+fn diag_json(d: c.Diag, ind: text) -> text {
+  let i2 = ind + "  "
+  var out = "\{\n"
+  out = out + i2 + "\"code\": " + c.json_text(d.code) + ",\n"
+  out = out + i2 + "\"severity\": " + c.json_text(d.severity) + ",\n"
+  out = out + i2 + "\"message\": " + c.json_text(d.message) + ",\n"
+  out = out + i2 + "\"file\": " + c.json_text(d.file) + ",\n"
+  out = out + i2 + "\"span\": " + span_json(i2, d.line, d.col, d.len)
+  if d.has_item {
+    out = out + ",\n" + i2 + "\"item\": " + c.json_text(d.item)
+  }
+  if d.has_expected {
+    out = out + ",\n" + i2 + "\"expected\": " + c.json_text(d.expected)
+  }
+  if d.has_fix {
+    out = out + ",\n" + i2 + "\"fix\": \{\n" + i2 + "  \"op\": \"replace_span\",\n" + i2 + "  \"text\": " + c.json_text(d.fix) + "\n" + i2 + "\}"
+  }
+  return out + "\n" + ind + "\}"
+}
+
+/// `{ format, ok, diagnostics }` as JSON.stringify(x, null, 2) prints it.
+fn report_json(ds: list[c.Diag], ok: bool) -> text {
+  var out = "\{\n  \"format\": 1,\n  \"ok\": {ok},\n  \"diagnostics\": "
+  if len(ds) == 0 {
+    out = out + "[]"
+  } else {
+    var items: list[text] = []
+    for d in ds {
+      items = append(items, "    " + diag_json(d, "    "))
+    }
+    out = out + "[\n" + c.join_texts(items, ",\n") + "\n  ]"
+  }
+  return out + "\n\}\n"
+}
+
+fn holes_json(hs: list[c.Hole]) -> text {
+  var out = "\{\n  \"format\": 1,\n  \"holes\": "
+  if len(hs) == 0 {
+    return out + "[]\n\}\n"
+  }
+  var items: list[text] = []
+  for h in hs {
+    var s = "    \{\n      \"file\": " + c.json_text(h.file) + ",\n"
+    if h.has_item {
+      s = s + "      \"item\": " + c.json_text(h.item) + ",\n"
+    }
+    s = s + "      \"span\": " + span_json("      ", h.line, h.col, h.len) + ",\n"
+    s = s + "      \"expected\": " + c.json_text(h.expected) + "\n    \}"
+    items = append(items, s)
+  }
+  return out + "[\n" + c.join_texts(items, ",\n") + "\n  ]\n\}\n"
+}
+
+// ── paths ────────────────────────────────────────────────────────────────
+
+fn is_absolute(p: text) -> bool {
+  if c.starts_with(p, "/") {
+    return true
+  }
+  return len(p) >= 2 && code_at(p, 1) == 58 && (c.is_upper(code_at(p, 0)) || c.is_lower(code_at(p, 0)))
+}
+
+/// An absolute, normalized form of `p` ("/" separators, no "." or "..").
+fn resolve_path(cwd: text, p0: text) -> text {
+  let p = c.replace_all(p0, "\\", "/")
+  var full = p
+  if !is_absolute(p) {
+    full = c.replace_all(cwd, "\\", "/") + "/" + p
+  }
+  var head = ""
+  var rest = full
+  if c.starts_with(full, "/") {
+    head = "/"
+    rest = c.rest_from(full, 1)
+  } else {
+    head = slice(full, 0, 2) + "/"
+    rest = c.rest_from(full, 3)
+  }
+  var segs: list[text] = []
+  for s in c.split_keep(rest, "/") {
+    if s == "" || s == "." {
+      continue
+    }
+    if s == ".." {
+      if len(segs) > 0 {
+        segs = resize(segs, len(segs) - 1, "")
+      }
+      continue
+    }
+    segs = append(segs, s)
+  }
+  return head + c.join_texts(segs, "/")
+}
+
+fn dirname(p: text) -> text {
+  var i = len(p) - 1
+  while i >= 0 && code_at(p, i) != 47 {
+    i -= 1
+  }
+  if i < 0 {
+    return "."
+  }
+  if i == 0 {
+    return "/"
+  }
+  if i == 2 && code_at(p, 1) == 58 {
+    return slice(p, 0, 3)
+  }
+  return slice(p, 0, i)
+}
+
+/// The nearest folder above `file` that holds cortex.json, else the file's folder.
+fn project_root(abs_file: text) -> text effects [fs.read("*")] {
+  var dir = dirname(abs_file)
+  var going = true
+  while going {
+    if fs.read_text(join_dir(dir, "cortex.json")).is_ok() {
+      return dir
+    }
+    let up = dirname(dir)
+    if up == dir {
+      going = false
+    } else {
+      dir = up
+    }
+  }
+  return dirname(abs_file)
+}
+
+fn join_dir(dir: text, name: text) -> text {
+  if c.ends_with(dir, "/") {
+    return dir + name
+  }
+  return dir + "/" + name
+}
+
+/// The path of `abs` relative to the folder `root` (both absolute).
+fn relative(root: text, abs: text) -> text {
+  let a = c.split_keep(c.replace_all(root, "\\", "/"), "/")
+  let b = c.split_keep(abs, "/")
+  var i = 0
+  while i < len(a) && i < len(b) && lower(a[i]) == lower(b[i]) {
+    i += 1
+  }
+  var parts: list[text] = []
+  var j = i
+  while j < len(a) {
+    if a[j] != "" {
+      parts = append(parts, "..")
+    }
+    j += 1
+  }
+  var k = i
+  while k < len(b) {
+    parts = append(parts, b[k])
+    k += 1
+  }
+  return c.join_texts(parts, "/")
+}

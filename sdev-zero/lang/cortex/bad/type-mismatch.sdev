@@ -1,0 +1,9 @@
+#!sdev cortex
+// expect: C0201
+fn half(n: num) -> num {
+  return n / 2
+}
+
+fn main() -> none effects [io] {
+  print(half("ten"))
+}

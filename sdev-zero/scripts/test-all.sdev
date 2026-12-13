@@ -133,8 +133,11 @@ set _ to record(run_suite("IDE Intelligence, 3D Compiler Scene & App Router", ".
 # 29. Release Pipeline, Book Builder & Hardware Docs in Pure SDEV
 set _ to record(run_suite("Release Pipeline, Book Builder & Hardware Docs", "./bin/sdev scripts/test-tools-release.sdev"))
 
-# 30. 1:1 Pure-SDEV Repository Mirror Verification (370 Source Counterparts)
-set _ to record(run_suite("1:1 Pure-SDEV Repository Mirror (370 Counterparts)", "./bin/sdev scripts/test-1to1-mirror.sdev"))
+# 30. 1:1 Pure-SDEV Repository Mirror Verification (390 Source Counterparts)
+set _ to record(run_suite("1:1 Pure-SDEV Repository Mirror (390 Counterparts)", "./bin/sdev scripts/test-1to1-mirror.sdev"))
+
+# 31. Zero-Host Self-Hosted & Bare-Metal Cortex Suite
+set _ to record(run_suite("Zero-Host Self-Hosted & Bare-Metal Cortex Suite (18 cases)", "./bin/sdev scripts/test-cortex-zero.sdev"))
 
 say "\n================================================================"
 if tally[1] is 0

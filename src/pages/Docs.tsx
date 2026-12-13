@@ -54,6 +54,7 @@ export const SOURCES: DocSource[] = [
   { id: 'ultimate',  title: 'Ultimate Reference (All)',          relPath: '01-overview/ultimate-reference.md',         url: docUrl('01-overview/ultimate-reference.md'),         category: 'overview', track: 'systems', icon: Library },
 
   // 02 — Language & Personal SDEV
+  { id: 'cortex',         title: 'sdev Cortex Specification',     relPath: '02-language/cortex-spec.md',                       url: docUrl('02-language/cortex-spec.md'),                       category: 'language', track: 'both',    badge: 'New', icon: Shield },
   { id: 'personal',       title: 'Personal SDEV & @user/lib',    relPath: '02-language/personal-dialects-and-libraries.md',   url: docUrl('02-language/personal-dialects-and-libraries.md'),   category: 'language', track: 'learn',   icon: Code2 },
   { id: 'reference',      title: 'sdev v1 Reference',            relPath: '02-language/v1-reference.md',                      url: docUrl('02-language/v1-reference.md'),                      category: 'language', track: 'both',    icon: Library },
   { id: 'ai-syntax',      title: 'sdev:ai Syntax',               relPath: '02-language/ai-syntax-reference.md',               url: docUrl('02-language/ai-syntax-reference.md'),               category: 'language', track: 'learn',   icon: Brain },
@@ -105,6 +106,7 @@ const SOURCE_ALIASES: Record<string, string> = {
   book: 'book-en',
   v1: 'reference',
   'v2-prism': 'v2',
+  'cortex-spec': 'cortex',
   fop: 'fop-fp',
   fp: 'fop-fp',
   functional: 'fop-fp',

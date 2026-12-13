@@ -31,12 +31,21 @@ export function cmdInfo(file: string): void {
   const raw = readSource(file);
   const sig = readSignature(raw);
   const body = stripSignature(raw);
+  const firstLine = body.replace(/^\uFEFF/, '').split(/\r?\n/, 1)[0]?.trim() ?? '';
+  const detectedRt =
+    firstLine === '#!sdev cortex'
+      ? 'cortex (lowers to sdev v2)'
+      : firstLine.startsWith('#!sdev v2')
+        ? 'v2 (Prism)'
+        : firstLine.startsWith('#!sdev v1')
+          ? 'v1 (Classic)'
+          : sig?.rt ?? `${runtimePreference()} (default)`;
   const dialect = sig?.dialect ? findDialect(sig.dialect.replace(/^@[^/]+\//, '')) : null;
   const rows: [string, string][] = [
     ['file', resolve(process.cwd(), file)],
     ['size', `${Buffer.byteLength(body)} bytes · ${body.split('\n').length} lines`],
     ['signed', hasSignature(raw) ? 'yes' : 'no'],
-    ['runtime', sig?.rt ?? `${runtimePreference()} (default)`],
+    ['runtime', detectedRt],
     ['dialect', sig?.dialect ? `${sig.dialect}${sig.dialectVersion ? ' v' + sig.dialectVersion : ''}${dialect ? '' : ' (not installed)'}` : 'canonical sdev'],
     ['origin', sig?.origin ?? '—'],
     ['checksum', sig?.sum ? `${sig.sum} · ${isSignatureStale(raw) ? 'STALE' : 'valid'}` : checksum(body) + ' (unrecorded)'],

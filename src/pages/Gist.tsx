@@ -12,6 +12,7 @@ import { SdevCode } from '@/components/home/SdevCode';
 import { openInIde, runSdevAsync, editionLabel, type RunResult } from '@/components/home/engine';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/hooks/useAuth';
+import { useDialectView, type DialectViewMode } from '@/hooks/useDialectView';
 
 interface GistView {
   id: string;
@@ -43,6 +44,7 @@ export default function Gist() {
   const [starred, setStarred] = useState(false);
   const [res, setRes] = useState<RunResult | null>(null);
   const [running, setRunning] = useState(false);
+  const view = useDialectView(gist?.content ?? '');
 
   useEffect(() => {
     if (!slug) return;
@@ -247,14 +249,38 @@ export default function Gist() {
                 <Link2 className="h-3.5 w-3.5" /> Share URL
               </button>
               <button
-                onClick={() => { navigator.clipboard.writeText(gist.content); toast.success('Code copied'); }}
+                onClick={() => { navigator.clipboard.writeText(view.shown); toast.success('Code copied'); }}
                 className="inline-flex h-7 items-center gap-1.5 rounded px-2.5 font-mono text-xs text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
               >
                 <Copy className="h-3.5 w-3.5" /> Copy code
               </button>
             </div>
           </div>
-          <SdevCode code={gist.content} numbered className="p-5" />
+          <div className="flex flex-wrap items-center gap-2 border-b border-border px-5 py-2" data-testid="gist-dialect-view">
+            <span className="font-mono text-[11px] uppercase tracking-[0.14em] text-muted-foreground">View</span>
+            {([
+              ['author', "Author's"],
+              ['canonical', 'Canonical sdev'],
+              ...(view.myDialect ? [['mine', `My dialect · ${view.myDialect.meta.name}`]] : []),
+            ] as [DialectViewMode, string][]).map(([m, label]) => (
+              <button
+                key={m}
+                data-testid={`gist-view-${m}`}
+                aria-pressed={view.mode === m}
+                onClick={() => view.setMode(m)}
+                className={`h-7 rounded-full border px-3 font-mono text-xs ${view.mode === m ? 'border-foreground bg-foreground text-background' : 'border-border text-muted-foreground hover:text-foreground'}`}
+              >
+                {label}
+              </button>
+            ))}
+            {view.mode !== 'author' && (
+              <span className="font-mono text-[11px] text-muted-foreground">
+                Translated for reading · Run uses the author's file{view.sourceDialect ? ` (written in ${view.sourceDialect})` : ''}
+              </span>
+            )}
+            {view.warning && <span className="w-full font-mono text-[11px] text-[#ff8a7a]">{view.warning}</span>}
+          </div>
+          <SdevCode code={view.shown} numbered className="p-5" />
         </section>
       </main>
 

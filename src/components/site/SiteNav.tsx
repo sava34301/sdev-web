@@ -17,6 +17,7 @@ import { SdevMark } from './SdevMark';
 
 export const SITE_LINKS: readonly { to: string; labelKey: SiteTranslationKey; testId: string }[] = [
   { to: '/v2', labelKey: 'nav.v2', testId: 'prism v2' },
+  { to: '/cortex', labelKey: 'nav.cortex', testId: 'cortex' },
   { to: '/syntax-free', labelKey: 'nav.noSyntax', testId: 'no-syntax' },
   { to: '/docs', labelKey: 'nav.docs', testId: 'docs' },
   { to: '/dialects', labelKey: 'nav.dialects', testId: 'dialects' },

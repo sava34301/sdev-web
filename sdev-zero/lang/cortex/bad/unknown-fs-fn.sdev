@@ -1,0 +1,5 @@
+#!sdev cortex
+// expect: C0102
+fn load() -> Result[text] effects [fs.read("data")] {
+  return fs.read_txt("data/a.txt")
+}

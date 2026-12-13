@@ -12,6 +12,7 @@ sdev-zero/
 │   ├── sdev          # Native Zero-Host SDEV VM + Embedded Self-Hosted Compiler (v2 & v1)
 │   ├── sdev-driver   # 74 KB Static Linux x86-64 ELF v2 Compiler (compiled from driver.sdev, zero libc)
 │   ├── sdev-v1-driver# Static Linux x86-64 ELF v1 Compiler (compiled from pure-v1 v1_self.sdev, zero libc)
+│   ├── sdev-cortexc  # Static Linux x86-64 ELF Cortex Compiler (compiled from cortexc.v2.sdev, zero libc)
 │   ├── sdev-cli      # Static Linux x86-64 ELF CLI (compiled from cli/sdev.sdev by pure SDEV, zero libc)
 │   ├── sdev-win.exe  # 2 KB Standalone Windows x86-64 PE32+ Console Executable (built by pure-SDEV pe_x64.sdev)
 │   └── runtime.s     # System V AMD64 Linux syscall assembly runtime (zero libc)
@@ -23,6 +24,7 @@ sdev-zero/
 │   └── pipeline.sdev    # End-to-end CLI execution pipeline (signatures -> dialects -> agent -> hardware)
 ├── lang/                # 100% Pure-SDEV Language Core (112 .sdev modules, 0 foreign files)
 │   ├── compiler/        # Self-hosted v2 & v1 lexers, parsers, codegens, and drivers
+│   ├── cortex/          # Self-hosted Cortex (#!sdev cortex) compiler, examples, GBNF grammar & negative tests
 │   ├── native/          # Pure-SDEV x86-64 assembly codegen, runtime generator, ELF linker, and Windows PE32+ emitter
 │   ├── runtime/         # Pure-SDEV bytecode VM, disassembler, VFS OS kernel, WASI, and notebook engine
 │   ├── bridge/          # Pure-SDEV WebAssembly (.wasm & .wat) seed emitter & self-compiler bridge
@@ -66,17 +68,26 @@ Run from inside `sdev-zero/`:
 # Verify zero-foreign-file purity (.js / .mjs / .ts / .wasm = 0) & toolchain health
 ./bin/sdev doctor
 
-# Verify Stage-1 == Stage-2 == Stage-3 self-compilation fixed points (v2 & v1)
+# Verify Stage-1 == Stage-2 == Stage-3 self-compilation fixed points (v2, v1, Cortex)
 ./bin/sdev bootstrap
 ./bin/sdev bootstrap --v1
+./bin/sdev bootstrap --cortex
 
 # Run all zero-host pure-SDEV test suites
 ./bin/sdev test
 
-# Run any SDEV v2 or v1 program, or evaluate an inline snippet
+# Run any SDEV v2, v1, or Cortex (#!sdev cortex) program, or evaluate an inline snippet
 ./bin/sdev run program.sdev
 ./bin/sdev run --v1 classic_program.sdev
-./bin/sdev eval [--v1] "say 6 * 7"
+./bin/sdev run lang/cortex/examples/results.sdev
+./bin/sdev eval [--v1|--cortex] "say 6 * 7"
+
+# Inspect, format, lower, or verify Cortex modules directly on bare metal (zero libc)
+./bin/sdev-cortexc check --json lang/cortex/examples/results.sdev
+./bin/sdev sig lang/cortex/examples/results.sdev
+./bin/sdev holes --json program.sdev
+./bin/sdev lower lang/cortex/examples/hello.sdev
+./bin/sdev grammar
 
 # Compile to a standalone static Linux x86-64 ELF binary (via pure-SDEV codegen_x64.sdev)
 ./bin/sdev native [--v1] program.sdev -o program

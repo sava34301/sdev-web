@@ -9,6 +9,7 @@ import { DialectsProvider } from "@/contexts/DialectsContext";
 import { SitePreferencesProvider } from "@/contexts/SitePreferencesContext";
 const Index = lazy(() => import("./pages/Index"));
 const PrismV2 = lazy(() => import("./pages/PrismV2"));
+const Cortex = lazy(() => import("./pages/Cortex"));
 const SyntaxFree = lazy(() => import("./pages/SyntaxFree"));
 
 const Launch = lazy(() => import("./pages/Launch"));
@@ -66,6 +67,7 @@ const App = () => (
 
             <Route path="/ide" element={<IDEPage />} />
             <Route path="/v2" element={<PrismV2 />} />
+            <Route path="/cortex" element={<Cortex />} />
             <Route path="/syntax-free" element={<SyntaxFree />} />
             <Route path="/no-syntax" element={<SyntaxFree />} />
             <Route path="/dialects" element={<Dialects />} />

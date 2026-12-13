@@ -37,18 +37,28 @@ end
 to pick_compile_key with argv
   set idx to 1
   set v1_flag to 0
+  set cx_flag to 0
   if length(argv) >= 2 and trim(argv[1]) is "--v1"
     set v1_flag to 1
+    set idx to 2
+  else if length(argv) >= 2 and trim(argv[1]) is "--cortex"
+    set cx_flag to 1
     set idx to 2
   end
   if length(argv) <= idx
     return ""
   end
   set target to trim(argv[idx])
-  if v1_flag is 0
-    if find(read_file(target), "#!sdev v1") is 0
+  if v1_flag is 0 and cx_flag is 0
+    set fsrc to read_file(target)
+    if find(fsrc, "#!sdev cortex") is 0
+      set cx_flag to 1
+    else if find(fsrc, "#!sdev v1") is 0
       set v1_flag to 1
     end
+  end
+  if cx_flag is 1
+    return "sdev:compile:cortex:" + target
   end
   if v1_flag is 1
     return "sdev:compile:v1:" + target
@@ -57,13 +67,55 @@ to pick_compile_key with argv
 end
 
 to pick_target_name with argv
-  if length(argv) >= 2 and trim(argv[1]) is "--v1" and length(argv) >= 3
+  if length(argv) >= 3 and (trim(argv[1]) is "--v1" or trim(argv[1]) is "--cortex")
     return trim(argv[2])
   end
   if length(argv) >= 2
     return trim(argv[1])
   end
   return ""
+end
+
+to shell_quote with s
+  return "'" + replace(s, "'", "'\"'\"'") + "'"
+end
+
+to run_cortexc_args with args_list
+  set bin_cmd to "./bin/sdev-cortexc"
+  if length(read_file("bin/sdev-cortexc")) is 0
+    set bin_cmd to "./bin/sdev lang/cortex/compiler/cortexc.v2.sdev"
+  end
+  set cmd_str to bin_cmd
+  set i to 0
+  while i < length(args_list)
+    set a to trim(args_list[i])
+    if length(a) > 0
+      set cmd_str to cmd_str + " " + shell_quote(a)
+    end
+    set i to i + 1
+  end
+  set res to read_file("sdev:exec:" + cmd_str)
+  set nl to find(res, "\n")
+  set st to substr(res, 0, nl)
+  set body to substr(res, nl + 1, length(res) - nl - 1)
+  if length(body) > 0
+    if substr(body, length(body) - 1, 1) is "\n"
+      set body to substr(body, 0, length(body) - 1)
+    end
+    if st is "0"
+      say body
+    else
+      if find(body, "{") is 0
+        say body
+      else
+        write_file("sdev:err", body + "\n")
+      end
+    end
+  end
+  if st is not "0"
+    write_file("sdev:exit:" + st, "")
+  end
+  return int(st)
 end
 
 to print_help
@@ -73,30 +125,35 @@ to print_help
   say "  sdev <command> [options]"
   say ""
   say "EXECUTION & COMPILATION (Zero Node.js / Zero Wasm)"
-  say "  run [--v1] <file.sdev> [args...]        Compile and run an SDEV v2 or v1 program"
-  say "  eval [--v1] \"<code>\"                    Evaluate an inline SDEV v2/v1 snippet"
-  say "  compile [--v1] <file.sdev> [-o out]     Compile to an SDEVC4 bytecode container"
-  say "  run-bc <file.sdevc> [args...]           Execute an SDEVC4 bytecode container"
-  say "  native [--v1] <file.sdev> [-o out]      Compile to a standalone native x86-64 ELF binary"
-  say "  pe <out.exe> [msg] [exit_code]          Emit a standalone Windows x86-64 PE32+ (.exe)"
-  say "  new <dir>                               Scaffold a new pure-SDEV project"
+  say "  run [--v1|--cortex] <file.sdev> [args...]  Compile and run an SDEV v2, v1, or Cortex program"
+  say "  eval [--v1|--cortex] \"<code>\"              Evaluate an inline SDEV v2/v1/Cortex snippet"
+  say "  compile [--v1|--cortex] <file.sdev> [-o]   Compile to an SDEVC4 bytecode container"
+  say "  run-bc <file.sdevc> [args...]              Execute an SDEVC4 bytecode container"
+  say "  native [--v1|--cortex] <file.sdev> [-o]    Compile to a standalone native x86-64 ELF binary"
+  say "  pe <out.exe> [msg] [exit_code]             Emit a standalone Windows x86-64 PE32+ (.exe)"
+  say "  new [--cortex] <dir>                       Scaffold a new pure-SDEV or Cortex project"
   say ""
-  say "INSPECTION & CODE QUALITY (100% Pure SDEV)"
-  say "  check [--v1] <file.sdev>                Validate syntax, arity, and symbols"
-  say "  disasm [--v1] <file.sdev>               Compile and disassemble bytecode"
-  say "  lint <file.sdev>                        Run static linter (SDEV001..SDEV015)"
-  say "  fmt <file.sdev> [-w]                    Format SDEV source (-w writes in place)"
-  say "  translate <file.sdev>                   Detect script & translate keywords (26 languages)"
-  say "  dialect <slug> <file.sdev>              Canonicalize preset dialect (bg/es/py/mystic)"
-  say "  v1 <file.sdev>                          Transpile SDEV v1 mystical syntax to canonical v2"
-  say "  api [name]                              Inspect canonical API modules & functions"
-  say "  explain <SDEV001..SDEV015>              Explain a diagnostic error code"
+  say "INSPECTION, CORTEX & CODE QUALITY (100% Pure SDEV)"
+  say "  check [--v1|--cortex] <file.sdev>          Validate syntax, types, effects, and symbols"
+  say "  disasm [--v1|--cortex] <file.sdev>         Compile and disassemble bytecode"
+  say "  cortex <check|lower|run|fmt|sig|holes|grammar> [--json] [file]"
+  say "  lower <file.sdev>                          Lower a #!sdev cortex file to canonical SDEV v2"
+  say "  sig <file.sdev>                            Print compact Cortex module signatures"
+  say "  holes [--json] <file.sdev>                 List typed todo: Type holes in a Cortex file"
+  say "  grammar [--json]                           Emit formal Cortex GBNF / JSON grammar"
+  say "  lint <file.sdev>                           Run static linter (SDEV001..SDEV015)"
+  say "  fmt <file.sdev> [-w|--check]               Format SDEV or Cortex source (-w writes in place)"
+  say "  translate <file.sdev>                      Detect script & translate keywords (26 languages)"
+  say "  dialect <slug> <file.sdev>                 Canonicalize preset dialect (bg/es/py/mystic)"
+  say "  v1 <file.sdev>                             Transpile SDEV v1 mystical syntax to canonical v2"
+  say "  api [name]                                 Inspect canonical API modules & functions"
+  say "  explain <SDEV001..SDEV015>                 Explain a diagnostic error code"
   say ""
   say "SELF-HOSTING & VERIFICATION"
-  say "  test                                    Run all zero-host pure-SDEV test suites"
-  say "  bootstrap [--v1]                        Verify Stage-1 == Stage-2 == Stage-3 fixed points (v2 & v1)"
-  say "  web                                     Build the complete SDEV website in pure SDEV"
-  say "  doctor                                  Audit zero-host toolchain & zero-foreign-file purity"
+  say "  test                                       Run all zero-host pure-SDEV test suites"
+  say "  bootstrap [--v1|--cortex]                  Verify self-hosted & bare-metal fixed points (v2, v1, Cortex)"
+  say "  web                                        Build the complete SDEV website in pure SDEV"
+  say "  doctor                                     Audit zero-host toolchain & zero-foreign-file purity"
   say "  version | help"
   return 0
 end
@@ -167,8 +224,13 @@ to cmd_doctor
   set bad to bad + audit_dir("lang/paradigms")
   set bad to bad + audit_dir("lang/agent")
   set bad to bad + audit_dir("lang/web")
+  set bad to bad + audit_dir("lang/cortex")
+  set bad to bad + audit_dir("lang/cortex/compiler")
+  set bad to bad + audit_dir("lang/cortex/examples")
+  set bad to bad + audit_dir("lang/cortex/bad")
   set bad to bad + audit_dir("src")
   set bad to bad + audit_dir("src/lang")
+  set bad to bad + audit_dir("src/lang/cortex")
   set bad to bad + audit_dir("src/lang-bridge")
   set bad to bad + audit_dir("src/pages")
   set bad to bad + audit_dir("src/components")
@@ -212,6 +274,24 @@ to cmd_doctor
     say "  ✓ Self-hosted v1 compiler driver: ready"
   else
     say "  ✗ Self-hosted v1 compiler driver failed"
+    write_file("sdev:exit:1", "")
+    return 1
+  end
+
+  set cxd to read_file("sdev:driver:cortex")
+  if length(cxd) > 1000 and find(cxd, "error ") is not 0
+    say "  ✓ Self-hosted Cortex compiler driver: ready"
+  else
+    say "  ✗ Self-hosted Cortex compiler driver failed"
+    write_file("sdev:exit:1", "")
+    return 1
+  end
+
+  set cx_elf to read_file("bin/sdev-cortexc")
+  if length(cx_elf) > 1000
+    say "  ✓ Bare-metal x86-64 ELF Cortex compiler (bin/sdev-cortexc): ready (" + str(length(cx_elf)) + " bytes)"
+  else
+    say "  ✗ Missing bare-metal bin/sdev-cortexc"
     write_file("sdev:exit:1", "")
     return 1
   end
@@ -300,16 +380,41 @@ else
           else
             if cmd is "fmt"
               if length(argv) < 2
-                write_file("sdev:err", "usage: sdev fmt <file.sdev> [-w]\n")
+                write_file("sdev:err", "usage: sdev fmt <file.sdev> [-w|--check]\n")
                 write_file("sdev:exit:2", "")
               else
-                set target to trim(argv[1])
-                set formatted to sdev_format(read_file(target), 2)
-                if length(argv) >= 3 and trim(argv[2]) is "-w"
-                  set _ to write_file(target, formatted + "\n")
-                  say "formatted " + target
+                set fmt_target to ""
+                set fmt_write to 0
+                set fmt_check to 0
+                set fi to 1
+                while fi < length(argv)
+                  set fa to trim(argv[fi])
+                  if fa is "-w" or fa is "--write"
+                    set fmt_write to 1
+                  else if fa is "--check"
+                    set fmt_check to 1
+                  else if length(fa) > 0 and length(fmt_target) is 0
+                    set fmt_target to fa
+                  end
+                  set fi to fi + 1
+                end
+                set raw_src to read_file(fmt_target)
+                if find(raw_src, "#!sdev cortex") is 0
+                  if fmt_write is 1
+                    set _ to run_cortexc_args(["fmt", "--write", fmt_target])
+                  else if fmt_check is 1
+                    set _ to run_cortexc_args(["fmt", "--check", fmt_target])
+                  else
+                    set _ to run_cortexc_args(["fmt", fmt_target])
+                  end
                 else
-                  say formatted
+                  set formatted to sdev_format(raw_src, 2)
+                  if fmt_write is 1
+                    set _ to write_file(fmt_target, formatted + "\n")
+                    say "formatted " + fmt_target
+                  else
+                    say formatted
+                  end
                 end
               end
             else
@@ -369,17 +474,27 @@ else
                   else
                     if cmd is "eval"
                       if length(argv) < 2
-                        write_file("sdev:err", "usage: sdev eval [--v1] \"<code>\"\n")
+                        write_file("sdev:err", "usage: sdev eval [--v1|--cortex] \"<code>\"\n")
                         write_file("sdev:exit:2", "")
                       else
                         set ev_flag to ""
                         set snippet to argv[1]
+                        set tmp_f to ".tmp_eval.sdev"
                         if trim(argv[1]) is "--v1" and length(argv) >= 3
                           set ev_flag to "--v1 "
                           set snippet to argv[2]
+                          set _ to write_file(tmp_f, snippet + "\n")
+                        else if trim(argv[1]) is "--cortex" and length(argv) >= 3
+                          set ev_flag to "--cortex "
+                          set snippet to argv[2]
+                          if find(snippet, "#!sdev cortex") is 0
+                            set _ to write_file(tmp_f, snippet + "\n")
+                          else
+                            set _ to write_file(tmp_f, "#!sdev cortex\n\nfn main() -> none effects [io] {\n  " + snippet + "\n}\n")
+                          end
+                        else
+                          set _ to write_file(tmp_f, snippet + "\n")
                         end
-                        set tmp_f to ".tmp_eval.sdev"
-                        set _ to write_file(tmp_f, snippet + "\n")
                         set res to read_file("sdev:exec:./bin/sdev " + ev_flag + tmp_f + " && rm -f " + tmp_f)
                         set nl to find(res, "\n")
                         set st to substr(res, 0, nl)
@@ -428,15 +543,43 @@ else
                           else
                             if cmd is "new"
                               if length(argv) < 2
-                                write_file("sdev:err", "usage: sdev new <project_dir>\n")
+                                write_file("sdev:err", "usage: sdev new [--cortex] <project_dir>\n")
                                 write_file("sdev:exit:2", "")
                               else
+                                set cx_new to 0
                                 set pdir to trim(argv[1])
+                                if pdir is "--cortex" and length(argv) >= 3
+                                  set cx_new to 1
+                                  set pdir to trim(argv[2])
+                                end
                                 set _ to read_file("sdev:exec:mkdir -p " + pdir)
-                                set _ to write_file(pdir + "/sdev.json", "{\n  \"name\": \"" + pdir + "\",\n  \"entry\": \"main.sdev\",\n  \"runtime\": \"v2\"\n}\n")
-                                set _ to write_file(pdir + "/main.sdev", "# " + pdir + " — pure SDEV project\nsay \"Hello from " + pdir + "!\"\n")
-                                say "✓ Created pure-SDEV project in " + pdir + "/ (sdev.json, main.sdev)"
+                                if cx_new is 1
+                                  set _ to write_file(pdir + "/cortex.json", "{\n  \"name\": \"" + pdir + "\",\n  \"edition\": \"cortex-1\",\n  \"entry\": \"main.sdev\"\n}\n")
+                                  set _ to write_file(pdir + "/main.sdev", "#!sdev cortex\n\nfn main() -> none effects [io] {\n  print(\"hello from " + pdir + "\")\n}\n")
+                                  say "✓ Created pure-SDEV Cortex project in " + pdir + "/ (cortex.json, main.sdev)"
+                                else
+                                  set _ to write_file(pdir + "/sdev.json", "{\n  \"name\": \"" + pdir + "\",\n  \"entry\": \"main.sdev\",\n  \"runtime\": \"v2\"\n}\n")
+                                  set _ to write_file(pdir + "/main.sdev", "# " + pdir + " — pure SDEV project\nsay \"Hello from " + pdir + "!\"\n")
+                                  say "✓ Created pure-SDEV project in " + pdir + "/ (sdev.json, main.sdev)"
+                                end
                               end
+                            else if cmd is "cortex"
+                              set sub_args to mklist(length(argv) - 1)
+                              set si to 1
+                              while si < length(argv)
+                                set sub_args[si - 1] to argv[si]
+                                set si to si + 1
+                              end
+                              set _ to run_cortexc_args(sub_args)
+                            else if cmd is "sig" or cmd is "holes" or cmd is "lower" or cmd is "grammar"
+                              set sub_args to mklist(length(argv))
+                              set sub_args[0] to cmd
+                              set si to 1
+                              while si < length(argv)
+                                set sub_args[si] to argv[si]
+                                set si to si + 1
+                              end
+                              set _ to run_cortexc_args(sub_args)
                             else
                               if cmd is "web"
                       set res to read_file("sdev:exec:./bin/sdev lang/web/sdev-website.sdev")
@@ -454,8 +597,9 @@ else
                       else
                         if cmd is "bootstrap"
                           set v1_only to length(argv) >= 2 and trim(argv[1]) is "--v1"
+                          set cx_only to length(argv) >= 2 and trim(argv[1]) is "--cortex"
                           set boot_ok to 1
-                          if v1_only is 0
+                          if v1_only is 0 and cx_only is 0
                             say "▶ [v2] Stage 1: Compiling lang/compiler/driver.sdev with embedded self-hosted driver..."
                             set s1 to read_file("sdev:compile:self:lang/compiler/driver.sdev")
                             say "▶ [v2] Stage 2: Compiling lang/compiler/driver.sdev with freshly built Stage-2 driver..."
@@ -468,17 +612,37 @@ else
                               set boot_ok to 0
                             end
                           end
-                          say "▶ [v1] Stage 1: Compiling pure-v1 lang/compiler/v1_self.sdev with v1_driver..."
-                          set v1_s1 to read_file("sdev:driver:v1-self")
-                          say "▶ [v1] Stage 2: Compiling pure-v1 lang/compiler/v1_self.sdev with Stage 1..."
-                          set v1_s2 to read_file("sdev:driver:v1-self-stage2")
-                          say "▶ [v1] Stage 3: Compiling pure-v1 lang/compiler/v1_self.sdev with Stage 2..."
-                          set v1_s3 to read_file("sdev:compile:v1-self-stage2:lang/compiler/v1_self.sdev")
-                          if length(v1_s1) > 1000 and find(v1_s1, "error ") is not 0 and v1_s1 is v1_s2 and v1_s2 is v1_s3
-                            say "✓ [v1] Pure-v1 Fixed-Point Verified: Stage 1 == Stage 2 == Stage 3 (byte-identical)"
-                          else
-                            write_file("sdev:err", "✗ [v1] Fixed-Point mismatch!\n")
-                            set boot_ok to 0
+                          if cx_only is 0
+                            say "▶ [v1] Stage 1: Compiling pure-v1 lang/compiler/v1_self.sdev with v1_driver..."
+                            set v1_s1 to read_file("sdev:driver:v1-self")
+                            say "▶ [v1] Stage 2: Compiling pure-v1 lang/compiler/v1_self.sdev with Stage 1..."
+                            set v1_s2 to read_file("sdev:driver:v1-self-stage2")
+                            say "▶ [v1] Stage 3: Compiling pure-v1 lang/compiler/v1_self.sdev with Stage 2..."
+                            set v1_s3 to read_file("sdev:compile:v1-self-stage2:lang/compiler/v1_self.sdev")
+                            if length(v1_s1) > 1000 and find(v1_s1, "error ") is not 0 and v1_s1 is v1_s2 and v1_s2 is v1_s3
+                              say "✓ [v1] Pure-v1 Fixed-Point Verified: Stage 1 == Stage 2 == Stage 3 (byte-identical)"
+                            else
+                              write_file("sdev:err", "✗ [v1] Fixed-Point mismatch!\n")
+                              set boot_ok to 0
+                            end
+                          end
+                          if v1_only is 0
+                            say "▶ [cortex] Stage 1: Lowering lang/cortex/compiler/cortexc.sdev via zero-host VM..."
+                            set cx_vm_low to read_file("sdev:lower:cortex:lang/cortex/compiler/cortexc.sdev")
+                            say "▶ [cortex] Stage 2: Lowering lang/cortex/compiler/cortexc.sdev via bare-metal ELF bin/sdev-cortexc..."
+                            set cx_elf_res to read_file("sdev:exec:./bin/sdev-cortexc lower lang/cortex/compiler/cortexc.sdev")
+                            set cx_nl to find(cx_elf_res, "\n")
+                            set cx_st to substr(cx_elf_res, 0, cx_nl)
+                            set cx_elf_low to substr(cx_elf_res, cx_nl + 1, length(cx_elf_res) - cx_nl - 1)
+                            set cx_seed to replace(read_file("lang/cortex/compiler/cortexc.v2.sdev"), chr(13), "")
+                            set cx_drv1 to read_file("sdev:driver:cortex")
+                            set cx_drv2 to read_file("sdev:compile:self:lang/cortex/compiler/cortexc.v2.sdev")
+                            if cx_st is "0" and cx_vm_low is cx_seed and cx_elf_low is cx_seed and cx_drv1 is cx_drv2 and length(cx_seed) > 100000
+                              say "✓ [cortex] Self-Hosted & Bare-Metal Fixed-Point Verified: VM == ELF == Seed (byte-identical)"
+                            else
+                              write_file("sdev:err", "✗ [cortex] Fixed-Point mismatch!\n")
+                              set boot_ok to 0
+                            end
                           end
                           if boot_ok is 0
                             write_file("sdev:exit:1", "")

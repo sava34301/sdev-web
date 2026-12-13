@@ -2,12 +2,23 @@
 // Zero runtime dependencies so CodeMirror and startup editor paths stay lightweight.
 
 export const SDEV_KEYWORDS = [
+  // Classic v1
   'forge', 'be', 'conjure', 'yield', 'yeet', 'skip',
   'ponder', 'otherwise', 'cycle', 'iterate', 'through', 'within',
   'summon', 'essence', 'extend', 'self', 'super', 'new',
   'async', 'await', 'spawn', 'attempt', 'rescue',
   'also', 'either', 'isnt', 'equals', 'differs',
   'void', 'yep', 'nope',
+  // Prism v2
+  'set', 'to', 'with', 'say', 'if', 'else', 'end', 'for', 'each', 'in',
+  'while', 'return', 'break', 'continue', 'kind', 'extends', 'make', 'capture',
+  'ref', 'call', 'throw', 'use', 'and', 'or', 'not', 'is',
+  // sdev Cortex
+  'fn', 'let', 'var', 'const', 'schema', 'enum', 'match', 'effects', 'import', 'as',
+  'todo', 'model', 'prompt', 'tool', 'agent', 'dataset', 'eval', 'test', 'net', 'train',
+  'using', 'system', 'user', 'assistant', 'retries', 'temperature', 'example',
+  'tools', 'budget', 'stop', 'when', 'over', 'expect', 'weight', 'require',
+  'approve', 'human', 'on', 'from_json', 'schema_json',
 ];
 
 export interface BuiltinDoc {
@@ -249,9 +260,31 @@ export const SDEV_BUILTINS: BuiltinDoc[] = [
   { name: 'knit',           signature: 'knit(markdown) -> text',                    doc: 'Literate programming: run ```sdev chunks and `sdev expr` inline code in a Markdown document and return HTML with the results.', category: 'web' },
   { name: 'app_slider',     signature: 'app_slider(label, min, max, step) -> input', doc: 'A slider input for interactive_app. Also app_select(label, options).', category: 'web' },
   { name: 'interactive_app', signature: 'interactive_app(title, input, render) -> text', doc: 'A standalone HTML app: render(value) is computed for every slider/select position, so it works offline.', category: 'web' },
+
+  // sdev Cortex core builtins
+  { name: 'len',            signature: 'len(x: text | list[T] | map[T]) -> int',    doc: 'Cortex: length of UTF-8 text (in bytes), list, or map.', category: 'list' },
+  { name: 'str',            signature: 'str(x) -> text',                            doc: 'Cortex & v2: convert int, num, bool, text, or enum to text.', category: 'type' },
+  { name: 'to_int',         signature: 'to_int(x: text | num) -> int',              doc: 'Cortex: convert text or floating-point num to int.', category: 'type' },
+  { name: 'to_num',         signature: 'to_num(x: text | int) -> num',              doc: 'Cortex: convert text or int to floating-point num.', category: 'type' },
+  { name: 'div',            signature: 'div(a: int, b: int) -> int',                doc: 'Cortex: integer division (`/` on ints returns `num`, `//` starts a comment).', category: 'math' },
+  { name: 'append',         signature: 'append(xs: list[T], item: T) -> list[T]',   doc: 'Cortex: return a new list with item appended at the end.', category: 'list' },
+  { name: 'copy',           signature: 'copy(x) -> T',                              doc: 'Cortex: shallow copy of a list, map, or record.', category: 'list' },
+  { name: 'has',            signature: 'has(m: map[T], key: text) -> bool',         doc: 'Cortex & v2: true if map/tome contains key.', category: 'list' },
+  { name: 'contains',       signature: 'contains(s: text, sub: text) -> bool',      doc: 'Cortex & v2: true if text contains substring.', category: 'string' },
+  { name: 'is_digits',      signature: 'is_digits(s: text) -> bool',                doc: 'Cortex: true if non-empty text consists only of ASCII digits 0..9.', category: 'string' },
+  { name: 'rand',           signature: 'rand(n: int) -> int [effect random]',       doc: 'Cortex: random integer in 0..n-1 (requires `effects [random]`).', category: 'math' },
+  { name: 'code_at',        signature: 'code_at(s: text, i: int) -> int',           doc: 'Cortex: UTF-8 byte code at index i of text s.', category: 'string' },
+  { name: 'from_code',      signature: 'from_code(byte: int) -> text',              doc: 'Cortex: single-byte text from integer code.', category: 'string' },
+  { name: 'slice',          signature: 'slice(s: text, start: int, end: int) -> text', doc: 'Cortex: slice bytes [start, end) of text s.', category: 'string' },
+  { name: 'index_of',       signature: 'index_of(s: text, sub: text) -> int',       doc: 'Cortex: first byte index of sub in s, or -1.', category: 'string' },
+  { name: 'resize',         signature: 'resize(xs: list[T], n: int, fill: T) -> list[T]', doc: 'Cortex: return a new list of length n, padded with fill.', category: 'list' },
+  { name: 'panic',          signature: 'panic(message: text) -> never',             doc: 'Cortex: abort execution immediately on an unrecoverable invariant failure.', category: 'sys' },
+  { name: 'unwrap_or',      signature: 'r.unwrap_or(fallback: T) -> T',             doc: 'Cortex Result method: unwrap Ok(v) or return fallback on Err.', category: 'type' },
+  { name: 'is_ok',          signature: 'r.is_ok() -> bool',                         doc: 'Cortex Result method: true when Result is Ok(_).', category: 'type' },
+  { name: 'is_err',         signature: 'r.is_err() -> bool',                        doc: 'Cortex Result method: true when Result is Err(_).', category: 'type' },
 ];
 
-export const SDEV_CONSTANTS = ['PI', 'TAU', 'E', 'INFINITY', 'yep', 'nope', 'void'];
+export const SDEV_CONSTANTS = ['PI', 'TAU', 'E', 'INFINITY', 'yep', 'nope', 'void', 'true', 'false', 'none', 'nothing', 'Ok', 'Err'];
 
 export interface Snippet {
   prefix: string;
@@ -275,6 +308,10 @@ export const SDEV_SNIPPETS: Snippet[] = [
   { prefix: 'window',   body: 'window("$1")\nbutton("$2", () -> ::\n  $3\n;;)',       description: 'UI window with button' },
   { prefix: 'page',     body: 'page("$1")\n  h1("$2")\n  p("$3")\nendpage()',         description: 'Web page (renders in WEB preview panel)' },
   { prefix: 'webform',  body: 'page("$1")\n  open_form({ id: "f" })\n    html_input({ name: "q", placeholder: "type..." })\n    html_button("Go", { type: "submit" })\n  end_form()\n  onclick("#f button", "event.preventDefault(); alert(document.querySelector(\'[name=q]\').value)")\nendpage()', description: 'Web form with click handler' },
+  { prefix: 'cortex',   body: '#!sdev cortex\n\nfn main() -> Result[none] effects [io] {\n  print("Hello from sdev Cortex!")\n  return Ok(none)\n}\n', description: 'sdev Cortex module skeleton' },
+  { prefix: 'cxfn',     body: 'fn $1($2: text) -> Result[int] {\n  return Ok(0)\n}', description: 'sdev Cortex typed function' },
+  { prefix: 'cxschema', body: 'schema $1 {\n  id: int\n  label: text\n}',            description: 'sdev Cortex schema definition' },
+  { prefix: 'cxmatch',  body: 'match $1 {\n  Ok(v) => print("{v}")\n  Err(e) => print("error: {e.message}")\n}', description: 'sdev Cortex Result match' },
 ];
 
 export function getHoverDoc(word: string): { title: string; doc: string } | null {

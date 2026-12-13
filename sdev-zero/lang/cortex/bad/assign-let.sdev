@@ -1,0 +1,6 @@
+#!sdev cortex
+// expect: C0212
+fn main() -> none {
+  let n = 1
+  n = 2
+}

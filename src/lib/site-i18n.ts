@@ -20,6 +20,7 @@ export const SITE_LANGUAGES: readonly SiteLanguageOption[] = [
 const EN_MESSAGES = {
   // Navigation & Preferences
   'nav.v2': 'Prism v2',
+  'nav.cortex': 'Cortex',
   'nav.noSyntax': 'No-Syntax',
   'nav.docs': 'Docs',
   'nav.dialects': 'Dialects',
@@ -51,6 +52,7 @@ const EN_MESSAGES = {
   'footer.link.vscode': 'VS Code extension',
   'footer.link.wasm': 'WebAssembly seed',
   'footer.link.prismV2': 'Prism v2 (#!sdev v2)',
+  'footer.link.cortex': 'Cortex (#!sdev cortex)',
   'footer.link.noSyntax': 'No-Syntax & sdev:ai',
   'footer.link.docs': 'Documentation',
   'footer.link.bookEn': 'The sdev Book (EN)',
@@ -322,6 +324,7 @@ export type SiteTranslationKey = keyof typeof EN_MESSAGES;
 const BG_MESSAGES: Record<SiteTranslationKey, string> = {
   // Navigation & Preferences
   'nav.v2': 'Prism v2',
+  'nav.cortex': 'Cortex',
   'nav.noSyntax': 'Без синтаксис',
   'nav.docs': 'Документация',
   'nav.dialects': 'Диалекти',
@@ -353,6 +356,7 @@ const BG_MESSAGES: Record<SiteTranslationKey, string> = {
   'footer.link.vscode': 'VS Code разширение',
   'footer.link.wasm': 'WebAssembly ядро',
   'footer.link.prismV2': 'Prism v2 (#!sdev v2)',
+  'footer.link.cortex': 'Cortex (#!sdev cortex)',
   'footer.link.noSyntax': 'Без синтаксис & sdev:ai',
   'footer.link.docs': 'Документация',
   'footer.link.bookEn': 'The sdev Book (EN)',
@@ -621,6 +625,7 @@ const BG_MESSAGES: Record<SiteTranslationKey, string> = {
 
 const ES_MESSAGES: Record<SiteTranslationKey, string> = {
   'nav.v2': 'Prism v2',
+  'nav.cortex': 'Cortex',
   'nav.noSyntax': 'Sin sintaxis',
   'nav.docs': 'Documentación',
   'nav.dialects': 'Dialectos',
@@ -651,6 +656,7 @@ const ES_MESSAGES: Record<SiteTranslationKey, string> = {
   'footer.link.vscode': 'Extensión VS Code',
   'footer.link.wasm': 'Semilla WebAssembly',
   'footer.link.prismV2': 'Prism v2 (#!sdev v2)',
+  'footer.link.cortex': 'Cortex (#!sdev cortex)',
   'footer.link.noSyntax': 'Sin sintaxis y sdev:ai',
   'footer.link.docs': 'Documentación',
   'footer.link.bookEn': 'The sdev Book (EN)',
@@ -916,6 +922,7 @@ const ES_MESSAGES: Record<SiteTranslationKey, string> = {
 
 const FR_MESSAGES: Record<SiteTranslationKey, string> = {
   'nav.v2': 'Prism v2',
+  'nav.cortex': 'Cortex',
   'nav.noSyntax': 'Sans syntaxe',
   'nav.docs': 'Docs',
   'nav.dialects': 'Dialectes',
@@ -946,6 +953,7 @@ const FR_MESSAGES: Record<SiteTranslationKey, string> = {
   'footer.link.vscode': 'Extension VS Code',
   'footer.link.wasm': 'Noyau WebAssembly',
   'footer.link.prismV2': 'Prism v2 (#!sdev v2)',
+  'footer.link.cortex': 'Cortex (#!sdev cortex)',
   'footer.link.noSyntax': 'Sans syntaxe & sdev:ai',
   'footer.link.docs': 'Documentation',
   'footer.link.bookEn': 'The sdev Book (EN)',
@@ -1211,6 +1219,7 @@ const FR_MESSAGES: Record<SiteTranslationKey, string> = {
 
 const DE_MESSAGES: Record<SiteTranslationKey, string> = {
   'nav.v2': 'Prism v2',
+  'nav.cortex': 'Cortex',
   'nav.noSyntax': 'Ohne Syntax',
   'nav.docs': 'Doku',
   'nav.dialects': 'Dialekte',
@@ -1241,6 +1250,7 @@ const DE_MESSAGES: Record<SiteTranslationKey, string> = {
   'footer.link.vscode': 'VS-Code-Erweiterung',
   'footer.link.wasm': 'WebAssembly-Seed',
   'footer.link.prismV2': 'Prism v2 (#!sdev v2)',
+  'footer.link.cortex': 'Cortex (#!sdev cortex)',
   'footer.link.noSyntax': 'Ohne Syntax & sdev:ai',
   'footer.link.docs': 'Dokumentation',
   'footer.link.bookEn': 'The sdev Book (EN)',

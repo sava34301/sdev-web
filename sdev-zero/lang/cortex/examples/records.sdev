@@ -1,0 +1,84 @@
+#!sdev cortex
+
+enum Severity {
+  Low
+  High
+}
+
+/// One finding in a review.
+schema Issue {
+  line: int
+  note: text
+  severity: Severity
+}
+
+schema Review {
+  score: num
+  issues: list[Issue]
+  tags: map[int]
+  reviewer: Reviewer?
+}
+
+schema Reviewer {
+  name: text
+}
+
+fn label(s: Severity) -> text {
+  match s {
+    Severity.Low => {
+      return "low"
+    }
+    Severity.High => {
+      return "HIGH"
+    }
+  }
+}
+
+fn worst(r: Review) -> int {
+  var n = 0
+  for i in r.issues {
+    if i.severity == Severity.High {
+      n += 1
+    }
+  }
+  return n
+}
+
+fn main() -> none effects [io] {
+  let empty: list[Issue] = []
+  var r = Review { score: 4, issues: empty, tags: { style: 1 } }
+  r.issues = append(r.issues, Issue { line: 3, note: "unused import", severity: Severity.Low })
+  r.issues = append(r.issues, Issue { line: 9, note: "null check", severity: Severity.High })
+  r.score += 0.5
+  r.tags["bug"] = 2
+  r.issues[0].note = "unused import (fixed)"
+  let high = worst(r)
+  print("score {r.score}, {high} high")
+  for i in r.issues {
+    let sev = label(i.severity)
+    print("line {i.line}: {i.note} [{sev}]")
+  }
+  for k in r.tags {
+    let count = r.tags[k]
+    print("{k}={count}")
+  }
+  print(has(r.tags, "bug"))
+  print(has(r.tags, "perf"))
+  print(len(r.tags))
+  if r.reviewer == none {
+    print("no reviewer yet")
+  }
+  r.reviewer = Reviewer { name: "Ada" }
+  let who = r.reviewer
+  if who != none {
+    print("reviewed by {who.name}")
+  }
+  let copy_of = copy(r.issues)
+  r.issues = append(r.issues, Issue { line: 12, note: "typo", severity: Severity.Low })
+  print(len(copy_of))
+  print(len(r.issues))
+  let both = copy_of + r.issues
+  print(len(both))
+  let point = { x: 1, y: 2 }
+  print(point.x + point.y)
+}
