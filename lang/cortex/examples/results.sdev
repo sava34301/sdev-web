@@ -1,0 +1,53 @@
+#!sdev cortex
+
+fn parse_score(s: text) -> Result[int] {
+  if !is_digits(s) {
+    return Err(Error { code: "E_PARSE", message: "not a number: {s}" })
+  }
+  return Ok(to_int(s))
+}
+
+fn total(xs: list[text]) -> Result[int] {
+  var sum = 0
+  for x in xs {
+    sum += parse_score(x)?
+  }
+  return Ok(sum)
+}
+
+fn ratio(a: text, b: text) -> Result[num] {
+  let top = parse_score(a)?
+  let bottom = parse_score(b)?
+  if bottom == 0 {
+    return Err(Error { code: "E_ZERO", message: "division by zero" })
+  }
+  return Ok(top / bottom)
+}
+
+fn show(r: Result[int]) -> none effects [io] {
+  match r {
+    Ok(n) => print("total {n}")
+    Err(e) => print("failed: {e.code}: {e.message}")
+  }
+}
+
+fn main() -> Result[none] effects [io] {
+  show(total(["1", "2", "39"]))
+  show(total(["4", "x5"]))
+  print(total(["7"]).is_ok())
+  print(total(["?"]).is_err())
+  print(total(["nope"]).unwrap_or(-1))
+  match ratio("3", "4") {
+    Ok(v) => print(v)
+    Err(e) => print(e.message)
+  }
+  match ratio("3", "0") {
+    Ok(v) => print(v)
+    Err(e) => print(e.message)
+  }
+  let n = total(["10", "20"])?
+  print("n = {n}")
+  let bad = total(["1", "oops"])?
+  print("never printed {bad}")
+  return Ok(none)
+}

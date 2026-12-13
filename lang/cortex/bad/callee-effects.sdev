@@ -1,0 +1,9 @@
+#!sdev cortex
+// expect: C0301
+fn log(m: text) -> none effects [io] {
+  print(m)
+}
+
+fn work() -> none {
+  log("x")
+}

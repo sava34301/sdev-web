@@ -1,0 +1,582 @@
+#!sdev cortex
+
+// `sdev fmt` for Cortex (cortex-spec.md §13.5), written in Cortex: one
+// canonical layout (mirrors src/lang/cortex/format.ts).
+//
+// The formatter prints the syntax tree, so its output depends only on the
+// tree: formatting twice gives the same text. Comments are carried on the
+// tree; one the parser had to move is kept before the next statement.
+
+import common as c
+
+const width_limit: int = 100
+
+fn comment(body: text, indent: text) -> text {
+  if body == "" {
+    return indent + "//"
+  }
+  return indent + "// " + body
+}
+
+fn with_trail(l: text, n: c.Node) -> text {
+  if n.has_trail {
+    return l + " " + comment(n.trail, "")
+  }
+  return l
+}
+
+fn doc_line(d: text) -> text {
+  if d == "" {
+    return "///"
+  }
+  return "/// " + d
+}
+
+fn push_all(out: c.TextBuf, ls: list[text]) -> none {
+  for l in ls {
+    c.put(out, l)
+  }
+}
+
+// ── types ────────────────────────────────────────────────────────────────
+
+fn print_type(t: c.Node) -> text {
+  let k = t.kind
+  if k == "t_name" {
+    return t.name
+  }
+  if k == "t_qual" {
+    return t.extra + "." + t.name
+  }
+  if k == "t_list" {
+    return "list[" + print_type(t.a[0]) + "]"
+  }
+  if k == "t_map" {
+    return "map[" + print_type(t.a[0]) + "]"
+  }
+  if k == "t_result" {
+    return "Result[" + print_type(t.a[0]) + "]"
+  }
+  if k == "t_opt" {
+    return print_type(t.a[0]) + "?"
+  }
+  if k == "t_tensor" {
+    return "tensor[" + join(t.strs, ", ") + "]"
+  }
+  if k == "t_net" {
+    return "net[" + print_type(t.a[0]) + ", " + print_type(t.a[1]) + "]"
+  }
+  if k == "t_fn" {
+    var ps: list[text] = []
+    for p in t.a {
+      ps = append(ps, print_type(p))
+    }
+    return "fn(" + join(ps, ", ") + ") -> " + print_type(t.b[0])
+  }
+  // t_record
+  if len(t.strs) == 0 {
+    return "\{\}"
+  }
+  var fs: list[text] = []
+  var i = 0
+  for n in t.strs {
+    fs = append(fs, n + ": " + print_type(t.a[i]))
+    i += 1
+  }
+  return "\{ " + join(fs, ", ") + " \}"
+}
+
+// ── expressions ──────────────────────────────────────────────────────────
+
+fn flat_list(es: list[c.Node]) -> text {
+  var out: list[text] = []
+  for e in es {
+    out = append(out, flat_expr(e))
+  }
+  return join(out, ", ")
+}
+
+fn flat_fields(fs: list[c.Node]) -> text {
+  var out: list[text] = []
+  for f in fs {
+    out = append(out, f.name + ": " + flat_expr(f.a[0]))
+  }
+  return join(out, ", ")
+}
+
+fn flat_expr(e: c.Node) -> text {
+  let k = e.kind
+  if k == "int" || k == "num" || k == "text" {
+    return e.raw
+  }
+  if k == "bool" {
+    if e.flag {
+      return "true"
+    }
+    return "false"
+  }
+  if k == "none" {
+    return "none"
+  }
+  if k == "name" {
+    return e.name
+  }
+  if k == "tname" {
+    if e.flag {
+      return e.name + "." + e.extra
+    }
+    return e.name
+  }
+  if k == "construct" {
+    if len(e.a) == 0 {
+      return e.name + " \{\}"
+    }
+    return e.name + " \{ " + flat_fields(e.a) + " \}"
+  }
+  if k == "record" {
+    if len(e.a) == 0 {
+      return "\{\}"
+    }
+    return "\{ " + flat_fields(e.a) + " \}"
+  }
+  if k == "list" {
+    return "[" + flat_list(e.a) + "]"
+  }
+  if k == "unary" {
+    return e.name + flat_expr(e.a[0])
+  }
+  if k == "binary" {
+    return flat_expr(e.a[0]) + " " + e.name + " " + flat_expr(e.a[1])
+  }
+  if k == "call" {
+    return flat_expr(e.a[0]) + "(" + flat_list(e.b) + ")"
+  }
+  if k == "field" {
+    return flat_expr(e.a[0]) + "." + e.name
+  }
+  if k == "index" {
+    return flat_expr(e.a[0]) + "[" + flat_expr(e.a[1]) + "]"
+  }
+  if k == "try" {
+    return flat_expr(e.a[0]) + "?"
+  }
+  if k == "paren" {
+    return "(" + flat_expr(e.a[0]) + ")"
+  }
+  if k == "todo" {
+    return "todo: " + print_type(e.a[0])
+  }
+  if k == "typed" {
+    return e.name + "[" + print_type(e.a[0]) + "]"
+  }
+  if k == "range" {
+    return flat_expr(e.a[0]) + ".." + flat_expr(e.a[1])
+  }
+  // train
+  return "train " + e.name + " on " + flat_expr(e.a[0]) + " " + flat_expr(e.a[1])
+}
+
+fn wrap(flat: text, open: text, items: list[text], close: text, indent: text) -> text {
+  if len(items) == 0 {
+    return flat
+  }
+  let inner = indent + "  "
+  var ls: list[text] = []
+  for s in items {
+    ls = append(ls, inner + s + ",")
+  }
+  return open + "\n" + join(ls, "\n") + "\n" + indent + close
+}
+
+fn wrap_fields(fs: list[c.Node], inner: text) -> list[text] {
+  var items: list[text] = []
+  for f in fs {
+    items = append(items, f.name + ": " + print_expr(f.a[0], inner, len(inner) + len(f.name) + 2))
+  }
+  return items
+}
+
+/// Print an expression; wraps the outermost call/list/record when the line
+/// starting at column `col` would pass the width limit.
+fn print_expr(e: c.Node, indent: text, col: int) -> text {
+  let flat = flat_expr(e)
+  if col + c.width(flat) <= width_limit || index_of(flat, "\n") >= 0 {
+    return flat
+  }
+  let inner = indent + "  "
+  let k = e.kind
+  if k == "call" {
+    var items: list[text] = []
+    for a in e.b {
+      items = append(items, print_expr(a, inner, len(inner)))
+    }
+    return wrap(flat, flat_expr(e.a[0]) + "(", items, ")", indent)
+  }
+  if k == "list" {
+    var items: list[text] = []
+    for a in e.a {
+      items = append(items, print_expr(a, inner, len(inner)))
+    }
+    return wrap(flat, "[", items, "]", indent)
+  }
+  if k == "record" {
+    return wrap(flat, "\{", wrap_fields(e.a, inner), "\}", indent)
+  }
+  if k == "train" {
+    return wrap(flat, "train " + e.name + " on " + flat_expr(e.a[0]) + " \{", wrap_fields(e.a[1].a, inner), "\}", indent)
+  }
+  if k == "construct" {
+    return wrap(flat, e.name + " \{", wrap_fields(e.a, inner), "\}", indent)
+  }
+  return flat
+}
+
+// ── statements ───────────────────────────────────────────────────────────
+
+fn print_block(b: c.Node, indent: text, out: c.TextBuf) -> none {
+  let inner = indent + "  "
+  for s in b.a {
+    print_stmt(s, inner, out)
+  }
+  for cm in b.end_comments {
+    c.put(out, comment(cm, inner))
+  }
+}
+
+fn line_of(indent: text, head: text, e: c.Node, tail: text) -> text {
+  return indent + head + print_expr(e, indent, len(indent) + len(head)) + tail
+}
+
+fn print_stmt(s: c.Node, indent: text, out: c.TextBuf) -> none {
+  if s.blank {
+    c.put(out, "")
+  }
+  for cm in s.comments {
+    c.put(out, comment(cm, indent))
+  }
+  let k = s.kind
+  if k == "s_let" || k == "s_var" {
+    var head = c.rest_from(k, 2) + " " + s.name
+    if len(s.a) > 0 {
+      head = head + ": " + print_type(s.a[0])
+    }
+    c.put(out, with_trail(line_of(indent, head + " = ", s.b[0], ""), s))
+  } else if k == "s_assign" {
+    c.put(out, with_trail(line_of(indent, flat_expr(s.a[0]) + " " + s.name + " ", s.a[1], ""), s))
+  } else if k == "s_if" {
+    var i = 0
+    for cond in s.a {
+      if i == 0 {
+        c.put(out, with_trail(indent + "if " + flat_expr(cond) + " \{", s))
+      } else {
+        c.put(out, indent + "\} else if " + flat_expr(cond) + " \{")
+      }
+      print_block(s.b[i], indent, out)
+      i += 1
+    }
+    if len(s.c) > 0 {
+      c.put(out, indent + "\} else \{")
+      print_block(s.c[0], indent, out)
+    }
+    c.put(out, indent + "\}")
+  } else if k == "s_for" {
+    c.put(out, with_trail(indent + "for " + s.name + " in " + flat_expr(s.a[0]) + " \{", s))
+    print_block(s.b[0], indent, out)
+    c.put(out, indent + "\}")
+  } else if k == "s_while" {
+    c.put(out, with_trail(indent + "while " + flat_expr(s.a[0]) + " \{", s))
+    print_block(s.b[0], indent, out)
+    c.put(out, indent + "\}")
+  } else if k == "s_match" {
+    c.put(out, with_trail(indent + "match " + flat_expr(s.a[0]) + " \{", s))
+    for arm in s.b {
+      print_arm(arm, indent + "  ", out)
+    }
+    for cm in s.end_comments {
+      c.put(out, comment(cm, indent + "  "))
+    }
+    c.put(out, indent + "\}")
+  } else if k == "s_return" {
+    if len(s.a) > 0 {
+      c.put(out, with_trail(line_of(indent, "return ", s.a[0], ""), s))
+    } else {
+      c.put(out, with_trail(indent + "return", s))
+    }
+  } else if k == "s_break" || k == "s_continue" {
+    c.put(out, with_trail(indent + c.rest_from(k, 2), s))
+  } else if k == "s_expr" {
+    c.put(out, with_trail(line_of(indent, "", s.a[0], ""), s))
+  } else if k == "s_expect" {
+    var l = indent + "expect " + flat_expr(s.a[0])
+    if len(s.b) > 0 {
+      l = l + " weight " + flat_expr(s.b[0])
+    }
+    c.put(out, with_trail(l, s))
+  } else if k == "s_require" {
+    c.put(out, with_trail(indent + "require score " + s.name + " " + flat_expr(s.a[0]), s))
+  }
+}
+
+fn print_pattern(p: c.Node) -> text {
+  let k = p.kind
+  if k == "p_ok" {
+    return "Ok(" + p.name + ")"
+  }
+  if k == "p_err" {
+    return "Err(" + p.name + ")"
+  }
+  if k == "p_none" {
+    return "none"
+  }
+  if k == "p_case" {
+    if p.flag {
+      return p.name + "." + p.extra
+    }
+    return p.name
+  }
+  if k == "p_lit" {
+    return flat_expr(p.a[0])
+  }
+  return "_"
+}
+
+fn print_arm(arm: c.Node, indent: text, out: c.TextBuf) -> none {
+  for cm in arm.comments {
+    c.put(out, comment(cm, indent))
+  }
+  let head = print_pattern(arm.a[0]) + " => "
+  if arm.flag {
+    c.put(out, with_trail(indent + head + "\{", arm))
+    print_block(arm.b[0], indent, out)
+    c.put(out, indent + "\}")
+  } else {
+    c.put(out, with_trail(line_of(indent, head, arm.b[0], ""), arm))
+  }
+}
+
+// ── items ────────────────────────────────────────────────────────────────
+
+fn print_effects(effs: list[c.Node]) -> text {
+  var out: list[text] = []
+  for e in effs {
+    var s = join(e.strs, ".")
+    if len(e.a) > 0 {
+      s = s + "(" + flat_expr(e.a[0]) + ")"
+    } else if e.flag {
+      s = s + "()"
+    }
+    out = append(out, s)
+  }
+  return "effects [" + join(out, ", ") + "]"
+}
+
+fn print_params(ps: list[c.Node]) -> text {
+  var out: list[text] = []
+  for p in ps {
+    out = append(out, p.name + ": " + print_type(p.a[0]))
+  }
+  return "(" + join(out, ", ") + ")"
+}
+
+fn print_limit(l: c.Node) -> text {
+  if l.name == "in" {
+    return "in " + flat_expr(l.a[0]) + ".." + flat_expr(l.a[1])
+  }
+  if l.name == "oneof" {
+    return "oneof [" + flat_list(l.a) + "]"
+  }
+  return l.name + " " + flat_expr(l.a[0])
+}
+
+fn print_limits(ls: list[c.Node]) -> text {
+  var out: list[text] = []
+  for l in ls {
+    out = append(out, print_limit(l))
+  }
+  return join(out, " ")
+}
+
+/// A schema field without its comments: `name: type limits`.
+fn field_line(f: c.Node) -> text {
+  let limits = print_limits(f.b)
+  var l = "  " + f.name + ": " + print_type(f.a[0])
+  if limits != "" {
+    l = l + " " + limits
+  }
+  return l
+}
+
+/// The item's first line, without body (shared with `sdev sig`).
+fn item_header(it: c.Node) -> text {
+  let k = it.kind
+  if k == "i_import" {
+    var s = "import " + join(it.strs, ".")
+    if it.flag {
+      s = s + "@" + str(it.num)
+    }
+    if it.extra != "" {
+      s = s + " as " + it.extra
+    }
+    return s
+  }
+  if k == "i_const" {
+    return "const " + it.name + ": " + print_type(it.a[0])
+  }
+  if k == "i_fn" {
+    var s = "fn " + it.name + print_params(it.a) + " -> " + print_type(it.b[0])
+    if it.flag {
+      s = s + " " + print_effects(it.c)
+    }
+    return s
+  }
+  if k == "i_tool" {
+    var s = "tool " + it.name + print_params(it.a) + " -> " + print_type(it.b[0]) + " " + print_effects(it.c)
+    if it.flag {
+      s = s + " approve human"
+    }
+    return s
+  }
+  if k == "i_schema" {
+    return "schema " + it.name
+  }
+  if k == "i_enum" {
+    return "enum " + it.name
+  }
+  if k == "i_model" {
+    return "model " + it.name
+  }
+  if k == "i_prompt" {
+    return "prompt " + it.name + print_params(it.a) + " -> " + print_type(it.b[0]) + " using " + it.extra
+  }
+  if k == "i_agent" {
+    return "agent " + it.name + print_params(it.a) + " -> " + print_type(it.b[0]) + " using " + it.extra
+  }
+  if k == "i_dataset" {
+    return "dataset " + it.name + ": " + print_type(it.a[0])
+  }
+  if k == "i_net" {
+    return "net " + it.name + ": " + print_type(it.a[0])
+  }
+  if k == "i_eval" {
+    return "eval " + it.name + " over " + it.strs[0] + " as " + it.strs[1]
+  }
+  return "test " + it.name
+}
+
+fn print_item(it: c.Node, out: c.TextBuf) -> none {
+  for cm in it.comments {
+    c.put(out, comment(cm, ""))
+  }
+  for d in it.docs {
+    c.put(out, doc_line(d))
+  }
+  let head = item_header(it)
+  let k = it.kind
+  if k == "i_import" {
+    c.put(out, with_trail(head, it))
+  } else if k == "i_const" || k == "i_dataset" || k == "i_net" {
+    c.put(out, with_trail(line_of("", head + " = ", it.b[0], ""), it))
+  } else if k == "i_model" {
+    c.put(out, with_trail(line_of("", head + " = ", it.a[0], ""), it))
+  } else if k == "i_fn" || k == "i_tool" || k == "i_eval" || k == "i_test" {
+    c.put(out, with_trail(head + " \{", it))
+    print_block(it.d[0], "", out)
+    c.put(out, "\}")
+  } else if k == "i_schema" {
+    c.put(out, with_trail(head + " \{", it))
+    for f in it.a {
+      for cm in f.comments {
+        c.put(out, comment(cm, "  "))
+      }
+      c.put(out, with_trail(field_line(f), f))
+    }
+    for cm in it.end_comments {
+      c.put(out, comment(cm, "  "))
+    }
+    c.put(out, "\}")
+  } else if k == "i_enum" {
+    c.put(out, with_trail(head + " \{", it))
+    for cs in it.a {
+      c.put(out, "  " + cs.name)
+    }
+    c.put(out, "\}")
+  } else if k == "i_prompt" {
+    c.put(out, with_trail(head + " \{", it))
+    for l in it.c {
+      if l.name == "example" {
+        c.put(out, "  example " + flat_expr(l.a[0]) + " -> " + flat_expr(l.b[0]))
+      } else {
+        c.put(out, "  " + l.name + " " + flat_expr(l.a[0]))
+      }
+    }
+    c.put(out, "\}")
+  } else if k == "i_agent" {
+    c.put(out, with_trail(head + " \{", it))
+    for l in it.c {
+      if l.name == "tools" {
+        c.put(out, "  tools [" + join(l.strs, ", ") + "]")
+      } else if l.name == "stop" {
+        c.put(out, "  stop when " + flat_expr(l.a[0]))
+      } else {
+        c.put(out, "  " + l.name + " " + flat_expr(l.a[0]))
+      }
+    }
+    c.put(out, "\}")
+  }
+}
+
+fn import_key(it: c.Node) -> text {
+  return join(it.strs, ".")
+}
+
+/// The canonical text of a parsed file.
+fn print_file(file: c.Node) -> text {
+  let out = c.new_buf()
+  c.put(out, "#!sdev cortex")
+  // Imports first, sorted by path (stable, by UTF-16 code unit).
+  var imports: list[c.Node] = []
+  for it in file.a {
+    if it.kind == "i_import" {
+      var at = len(imports)
+      imports = append(imports, it)
+      while at > 0 && text_less(import_key(it), import_key(imports[at - 1])) {
+        imports[at] = imports[at - 1]
+        at -= 1
+      }
+      imports[at] = it
+    }
+  }
+  if len(imports) > 0 {
+    c.put(out, "")
+    for it in imports {
+      print_item(it, out)
+    }
+  }
+  for it in file.a {
+    if it.kind != "i_import" {
+      c.put(out, "")
+      print_item(it, out)
+    }
+  }
+  if len(file.end_comments) > 0 {
+    c.put(out, "")
+    for cm in file.end_comments {
+      c.put(out, comment(cm, ""))
+    }
+  }
+  return join(c.buf_lines(out), "\n") + "\n"
+}
+
+/// a < b by UTF-16 code units (ASCII import paths compare byte-wise).
+fn text_less(a: text, b: text) -> bool {
+  var i = 0
+  while i < len(a) && i < len(b) {
+    let x = code_at(a, i)
+    let y = code_at(b, i)
+    if x != y {
+      return x < y
+    }
+    i += 1
+  }
+  return len(a) < len(b)
+}

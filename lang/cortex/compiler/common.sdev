@@ -1,0 +1,644 @@
+#!sdev cortex
+
+// Shared records and helpers for the self-hosted Cortex compiler.
+// This compiler is written in Cortex and mirrors src/lang/cortex/*.ts
+// rule for rule: for every input both must give byte-identical output.
+
+/// A source position.
+schema Span {
+  line: int
+  col: int
+  len: int
+}
+
+/// A piece of a text literal: plain text, or a {name.field} interpolation.
+schema Part {
+  is_lit: bool
+  lit: text
+  path: list[text]
+  line: int
+  col: int
+  len: int
+  res: text
+  res_id: int
+  res_mod: text
+  res_name: text
+  res_what: text
+  ty: Ty
+}
+
+schema Token {
+  kind: text
+  value: text
+  line: int
+  col: int
+  len: int
+  end_line: int
+  raw: text
+  parts: list[Part]
+}
+
+schema Comment {
+  line: int
+  body: text
+  trailing: bool
+}
+
+/// One syntax-tree node. `kind` says what it is; the meaning of the
+/// generic slots (name, extra, a, b, c, …) is documented in parser.sdev.
+schema Node {
+  id: int
+  kind: text
+  name: text
+  extra: text
+  raw: text
+  num: int
+  flag: bool
+  line: int
+  col: int
+  len: int
+  name_line: int
+  name_col: int
+  name_len: int
+  a: list[Node]
+  b: list[Node]
+  c: list[Node]
+  d: list[Node]
+  parts: list[Part]
+  docs: list[text]
+  strs: list[text]
+  comments: list[text]
+  end_comments: list[text]
+  trail: text
+  has_trail: bool
+  blank: bool
+  ty: Ty
+  widen: bool
+  res: text
+  res_id: int
+  res_mod: text
+  res_name: text
+  res_what: text
+  res_member: text
+  bind: int
+  desugar: list[Node]
+  deps: list[text]
+  effs: list[Effect]
+}
+
+/// A semantic type (cortex-spec.md §6).
+schema Ty {
+  k: text
+  el: list[Ty]
+  name: text
+  fnames: list[text]
+  ftys: list[Ty]
+  effs: list[Effect]
+}
+
+schema Effect {
+  kind: text
+  arg: text
+  has_arg: bool
+  dynamic: bool
+}
+
+schema Diag {
+  code: text
+  severity: text
+  message: text
+  file: text
+  line: int
+  col: int
+  len: int
+  item: text
+  has_item: bool
+  expected: text
+  has_expected: bool
+  fix: text
+  has_fix: bool
+}
+
+/// Diagnostics for one file, plus the item being checked.
+schema Bag {
+  file: text
+  item: text
+  has_item: bool
+  list: list[Diag]
+  n: int
+}
+
+schema Hole {
+  file: text
+  item: text
+  has_item: bool
+  line: int
+  col: int
+  len: int
+  expected: text
+}
+
+// ── nodes ────────────────────────────────────────────────────────────────
+
+fn new_node(kind: text, id: int, line: int, col: int, len: int) -> Node {
+  let none_nodes: list[Node] = []
+  let none_parts: list[Part] = []
+  let none_texts: list[text] = []
+  let none_effects: list[Effect] = []
+  return Node {
+    id: id,
+    kind: kind,
+    name: "",
+    extra: "",
+    raw: "",
+    num: 0,
+    flag: false,
+    line: line,
+    col: col,
+    len: len,
+    name_line: line,
+    name_col: col,
+    name_len: len,
+    a: none_nodes,
+    b: none_nodes,
+    c: none_nodes,
+    d: none_nodes,
+    parts: none_parts,
+    docs: none_texts,
+    strs: none_texts,
+    comments: none_texts,
+    end_comments: none_texts,
+    trail: "",
+    has_trail: false,
+    blank: false,
+    ty: unknown_ty(),
+    widen: false,
+    res: "",
+    res_id: 0,
+    res_mod: "",
+    res_name: "",
+    res_what: "",
+    res_member: "",
+    bind: 0,
+    desugar: none_nodes,
+    deps: none_texts,
+    effs: none_effects,
+  }
+}
+
+fn new_token(kind: text, value: text, line: int, col: int, width: int, end_line: int) -> Token {
+  let none_parts: list[Part] = []
+  return Token { kind: kind, value: value, line: line, col: col, len: width, end_line: end_line, raw: "", parts: none_parts }
+}
+
+fn new_comment(line: int, body: text, trailing: bool) -> Comment {
+  return Comment { line: line, body: body, trailing: trailing }
+}
+
+fn new_hole(file: text, b: Bag, line: int, col: int, width: int, expected: text) -> Hole {
+  return Hole { file: file, item: b.item, has_item: b.has_item, line: line, col: col, len: width, expected: expected }
+}
+
+fn new_part() -> Part {
+  let none_texts: list[text] = []
+  return Part {
+    is_lit: true,
+    lit: "",
+    path: none_texts,
+    line: 0,
+    col: 0,
+    len: 0,
+    res: "",
+    res_id: 0,
+    res_mod: "",
+    res_name: "",
+    res_what: "",
+    ty: unknown_ty(),
+  }
+}
+
+// ── types ────────────────────────────────────────────────────────────────
+
+fn mk_ty(k: text) -> Ty {
+  let none_tys: list[Ty] = []
+  let none_texts: list[text] = []
+  let none_effects: list[Effect] = []
+  return Ty { k: k, el: none_tys, name: "", fnames: none_texts, ftys: none_tys, effs: none_effects }
+}
+
+fn unknown_ty() -> Ty {
+  return mk_ty("unknown")
+}
+
+fn wrap_ty(k: text, inner: Ty) -> Ty {
+  let t = mk_ty(k)
+  t.el = [inner]
+  return t
+}
+
+fn error_ty() -> Ty {
+  let t = mk_ty("record")
+  t.name = "Error"
+  t.fnames = ["code", "message"]
+  t.ftys = [mk_ty("text"), mk_ty("text")]
+  return t
+}
+
+fn new_effect(kind: text) -> Effect {
+  return Effect { kind: kind, arg: "", has_arg: false, dynamic: false }
+}
+
+fn effect_with(kind: text, arg: text) -> Effect {
+  return Effect { kind: kind, arg: arg, has_arg: true, dynamic: false }
+}
+
+fn dynamic_effect(kind: text) -> Effect {
+  return Effect { kind: kind, arg: "", has_arg: false, dynamic: true }
+}
+
+// ── diagnostics ──────────────────────────────────────────────────────────
+
+fn new_bag(file: text) -> Bag {
+  let empty: list[Diag] = []
+  return Bag { file: file, item: "", has_item: false, list: empty, n: 0 }
+}
+
+fn plain_diag(b: Bag, code: text, line: int, col: int, len: int, message: text) -> Diag {
+  var severity = "error"
+  if slice(code, 0, 1) == "W" {
+    severity = "warning"
+  }
+  return Diag {
+    code: code,
+    severity: severity,
+    message: message,
+    file: b.file,
+    line: line,
+    col: col,
+    len: len,
+    item: b.item,
+    has_item: b.has_item,
+    expected: "",
+    has_expected: false,
+    fix: "",
+    has_fix: false,
+  }
+}
+
+fn push_diag(b: Bag, d: Diag) -> none {
+  if b.n == len(b.list) {
+    b.list = resize(b.list, b.n * 2 + 8, d)
+  }
+  b.list[b.n] = d
+  b.n += 1
+}
+
+fn add(b: Bag, code: text, line: int, col: int, len: int, message: text) -> none {
+  push_diag(b, plain_diag(b, code, line, col, len, message))
+}
+
+fn add_fix(b: Bag, code: text, line: int, col: int, len: int, message: text, fix: text) -> none {
+  let d = plain_diag(b, code, line, col, len, message)
+  d.fix = fix
+  d.has_fix = true
+  push_diag(b, d)
+}
+
+fn add_expected(b: Bag, code: text, line: int, col: int, len: int, message: text, expected: text) -> none {
+  let d = plain_diag(b, code, line, col, len, message)
+  d.expected = expected
+  d.has_expected = true
+  push_diag(b, d)
+}
+
+fn diags_of(b: Bag) -> list[Diag] {
+  return resize(b.list, b.n, plain_diag(b, "", 0, 0, 0, ""))
+}
+
+fn has_errors(b: Bag) -> bool {
+  for i in 0..b.n - 1 {
+    if b.list[i].severity == "error" {
+      return true
+    }
+  }
+  return false
+}
+
+fn set_item(b: Bag, item: text) -> none {
+  b.item = item
+  b.has_item = true
+}
+
+fn clear_item(b: Bag) -> none {
+  b.item = ""
+  b.has_item = false
+}
+
+// ── text helpers ─────────────────────────────────────────────────────────
+
+fn is_digit(c: int) -> bool {
+  return c >= 48 && c <= 57
+}
+
+fn is_upper(c: int) -> bool {
+  return c >= 65 && c <= 90
+}
+
+fn is_lower(c: int) -> bool {
+  return c >= 97 && c <= 122
+}
+
+fn is_ident_start(c: int) -> bool {
+  return is_upper(c) || is_lower(c) || c == 95
+}
+
+fn is_ident_char(c: int) -> bool {
+  return is_ident_start(c) || is_digit(c)
+}
+
+fn starts_with(s: text, prefix: text) -> bool {
+  if len(prefix) > len(s) {
+    return false
+  }
+  return slice(s, 0, len(prefix)) == prefix
+}
+
+fn ends_with(s: text, suffix: text) -> bool {
+  if len(suffix) > len(s) {
+    return false
+  }
+  return slice(s, len(s) - len(suffix), len(s)) == suffix
+}
+
+fn rest_from(s: text, start: int) -> text {
+  return slice(s, start, len(s))
+}
+
+/// The index of `sub` in `s` at or after `from`, or -1 (allocates nothing).
+fn find_from(s: text, sub: text, from: int) -> int {
+  let n = len(s)
+  let m = len(sub)
+  if m == 0 {
+    if from <= n {
+      return from
+    }
+    return -1
+  }
+  let first = code_at(sub, 0)
+  var i = from
+  while i + m <= n {
+    if code_at(s, i) == first {
+      var j = 1
+      while j < m && code_at(s, i + j) == code_at(sub, j) {
+        j += 1
+      }
+      if j == m {
+        return i
+      }
+    }
+    i += 1
+  }
+  return -1
+}
+
+fn repeat_text(s: text, n: int) -> text {
+  var parts: list[text] = []
+  if n > 0 {
+    parts = resize(parts, n, s)
+  }
+  return join(parts, "")
+}
+
+/// Remove trailing spaces and tabs.
+fn trim_end_ws(s: text) -> text {
+  var n = len(s)
+  while n > 0 && (code_at(s, n - 1) == 32 || code_at(s, n - 1) == 9) {
+    n -= 1
+  }
+  return slice(s, 0, n)
+}
+
+/// Number of leading spaces and tabs.
+fn indent_of(s: text) -> int {
+  var n = 0
+  while n < len(s) && (code_at(s, n) == 32 || code_at(s, n) == 9) {
+    n += 1
+  }
+  return n
+}
+
+fn is_blank(s: text) -> bool {
+  return indent_of(s) == len(s)
+}
+
+/// JavaScript-style trim of spaces, tabs and newlines on both ends.
+fn trim_ws(s: text) -> text {
+  var a = 0
+  var b = len(s)
+  while a < b && is_space(code_at(s, a)) {
+    a += 1
+  }
+  while b > a && is_space(code_at(s, b - 1)) {
+    b -= 1
+  }
+  return slice(s, a, b)
+}
+
+/// The length of a UTF-8 text in UTF-16 code units, which is what the
+/// reference compiler counts for columns, lengths and line widths.
+fn width(s: text) -> int {
+  var n = 0
+  var i = 0
+  while i < len(s) {
+    let b = code_at(s, i)
+    if b < 128 || b >= 192 {
+      n += 1
+    }
+    if b >= 240 {
+      n += 1
+    }
+    i += 1
+  }
+  return n
+}
+
+fn is_space(c: int) -> bool {
+  return c == 32 || c == 9 || c == 10 || c == 13
+}
+
+/// Split on a separator, keeping empty pieces (like JavaScript's split).
+fn split_keep(s: text, sep: text) -> list[text] {
+  return split(s, sep)
+}
+
+fn join_texts(xs: list[text], sep: text) -> text {
+  var out = ""
+  var first = true
+  for x in xs {
+    if first {
+      out = x
+      first = false
+    } else {
+      out = out + sep + x
+    }
+  }
+  return out
+}
+
+fn contains_text(xs: list[text], x: text) -> bool {
+  for y in xs {
+    if y == x {
+      return true
+    }
+  }
+  return false
+}
+
+fn replace_all(s: text, target: text, with_text: text) -> text {
+  return replace(s, target, with_text)
+}
+
+/// JSON.stringify for a text value.
+fn json_text(s: text) -> text {
+  let out = new_buf()
+  put(out, "\"")
+  var start = 0
+  var i = 0
+  while i < len(s) {
+    let c = code_at(s, i)
+    var esc = ""
+    if c == 34 {
+      esc = "\\\""
+    } else if c == 92 {
+      esc = "\\\\"
+    } else if c == 10 {
+      esc = "\\n"
+    } else if c == 13 {
+      esc = "\\r"
+    } else if c == 9 {
+      esc = "\\t"
+    } else if c == 8 {
+      esc = "\\b"
+    } else if c == 12 {
+      esc = "\\f"
+    } else if c >= 0 && c < 32 {
+      esc = "\\u00" + hex2(c)
+    }
+    if esc != "" {
+      put(out, slice(s, start, i))
+      put(out, esc)
+      start = i + 1
+    }
+    i += 1
+  }
+  put(out, slice(s, start, len(s)))
+  put(out, "\"")
+  return buf_text(out)
+}
+
+fn hex2(n: int) -> text {
+  let digits = "0123456789abcdef"
+  let hi = div(n, 16)
+  let lo = n % 16
+  return slice(digits, hi, hi + 1) + slice(digits, lo, lo + 1)
+}
+
+// ── text buffers ─────────────────────────────────────────────────────────
+
+/// A growable list of text pieces. The seed VM never frees memory, so a
+/// long output built with `out = out + piece` costs quadratic space; push
+/// pieces here and join them once instead.
+schema TextBuf {
+  items: list[text]
+  n: int
+}
+
+fn new_buf() -> TextBuf {
+  let empty: list[text] = []
+  return TextBuf { items: empty, n: 0 }
+}
+
+fn put(b: TextBuf, piece: text) -> none {
+  if b.n == len(b.items) {
+    b.items = resize(b.items, b.n * 2 + 16, "")
+  }
+  b.items[b.n] = piece
+  b.n += 1
+}
+
+fn buf_text(b: TextBuf) -> text {
+  return join(resize(b.items, b.n, ""), "")
+}
+
+fn buf_lines(b: TextBuf) -> list[text] {
+  return resize(b.items, b.n, "")
+}
+
+// ── "did you mean" ───────────────────────────────────────────────────────
+
+/// Edit distance counting a swap of two neighbours as one edit.
+fn edit_distance(a: text, b: text) -> int {
+  let m = len(a)
+  let n = len(b)
+  let w = n + 1
+  var d = resize([0], (m + 1) * w, 0)
+  for i in 0..m {
+    d[i * w] = i
+  }
+  for j in 0..n {
+    d[j] = j
+  }
+  for i in 1..m {
+    for j in 1..n {
+      var cost = 1
+      if code_at(a, i - 1) == code_at(b, j - 1) {
+        cost = 0
+      }
+      var best = d[(i - 1) * w + j] + 1
+      if d[i * w + j - 1] + 1 < best {
+        best = d[i * w + j - 1] + 1
+      }
+      if d[(i - 1) * w + j - 1] + cost < best {
+        best = d[(i - 1) * w + j - 1] + cost
+      }
+      if i > 1 && j > 1 {
+        if code_at(a, i - 1) == code_at(b, j - 2) && code_at(a, i - 2) == code_at(b, j - 1) {
+          if d[(i - 2) * w + j - 2] + 1 < best {
+            best = d[(i - 2) * w + j - 2] + 1
+          }
+        }
+      }
+      d[i * w + j] = best
+    }
+  }
+  return d[m * w + n]
+}
+
+/// The closest candidate within a third of the name's length, or "".
+fn closest(name: text, candidates: list[text]) -> text {
+  var best = ""
+  var best_d = 1000000
+  for c in candidates {
+    let dist = edit_distance(name, c)
+    if dist < best_d {
+      best_d = dist
+      best = c
+    }
+  }
+  var limit = div(len(name), 3)
+  if limit < 1 {
+    limit = 1
+  }
+  if best_d <= limit {
+    return best
+  }
+  return ""
+}
+
+/// " — did you mean x?" or "".
+fn did_you_mean(hint: text) -> text {
+  if hint == "" {
+    return ""
+  }
+  return " — did you mean {hint}?"
+}

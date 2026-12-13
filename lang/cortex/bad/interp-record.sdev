@@ -1,0 +1,10 @@
+#!sdev cortex
+// expect: C0209
+schema P {
+  x: int
+}
+
+fn main() -> none effects [io] {
+  let p = P { x: 1 }
+  print("p is {p}")
+}

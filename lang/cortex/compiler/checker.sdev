@@ -1,0 +1,2209 @@
+#!sdev cortex
+
+// Checker for Cortex, written in Cortex (mirrors src/lang/cortex/checker.ts).
+//
+// Resolves every name, types every expression and checks effects. What
+// lowering needs is written onto the syntax nodes themselves:
+//   ty      the expression's type          widen  int → num here
+//   res     "local" res_id | "global" res_mod res_name res_what=fn|const
+//           | "builtin" res_name | "method" res_name | "ctor" res_name
+//           | "value" | "enum" res_name res_member
+//   bind    binding id of let/var/for/param/arm nodes
+//   desugar [x + e] for `x += e`
+//   deps    const items a const initializer reads ("module|name")
+//   effs    declared effects of a fn item
+
+import common as c
+import types as t
+
+schema FnSig {
+  name: text
+  params: list[c.Ty]
+  param_names: list[text]
+  ret: c.Ty
+  effs: list[c.Effect]
+  item: c.Node
+}
+
+schema ConstInfo {
+  ty: c.Ty
+  item: c.Node
+}
+
+/// One loaded module. `path` is dotted, "" for the entry file.
+schema Mod {
+  path: text
+  file: text
+  ast: c.Node
+  prefix: text
+  imports: map[Mod]
+  fns: map[FnSig]
+  consts: map[ConstInfo]
+  schemas: map[c.Ty]
+  enums: map[c.Ty]
+  bag: c.Bag
+}
+
+schema Ann {
+  bind_names: list[text]
+  n_binds: int
+  holes: list[c.Hole]
+}
+
+schema Binding {
+  id: int
+  ty: c.Ty
+  mutable: bool
+  kind: text
+}
+
+schema Scope {
+  vars: map[Binding]
+  parent: list[Scope]
+}
+
+schema Used {
+  e: c.Effect
+  line: int
+  col: int
+  len: int
+}
+
+schema Ctx {
+  ret: c.Ty
+  used: list[Used]
+  loops: int
+  in_fn: bool
+}
+
+schema Ck {
+  m: Mod
+  ann: Ann
+  bag: c.Bag
+  scope: Scope
+  ctx: Ctx
+  reading_const: bool
+  const_item: c.Node
+}
+
+/// A binding a match pattern introduces (`has` is false when none).
+schema PatBind {
+  has: bool
+  name: text
+  ty: c.Ty
+  id: int
+  kind: text
+}
+
+const builtins: list[text] = ["print", "len", "str", "to_int", "to_num", "div", "copy", "range", "min", "max", "abs", "keys", "values", "has", "append", "join", "split", "trim", "upper", "lower", "contains", "replace", "is_digits", "panic", "rand", "code_at", "from_code", "slice", "index_of", "resize"]
+
+const later_builtins: list[text] = ["to_json", "now", "ask_human"]
+
+const namespace_names: list[text] = ["fs", "http", "sys"]
+
+fn namespace_members(ns: text) -> list[text] {
+  if ns == "fs" {
+    return ["read_text", "write_text"]
+  }
+  if ns == "http" {
+    return ["get"]
+  }
+  return ["args", "err", "set_exit", "exec", "cwd", "run"]
+}
+
+fn phase_of(kind: text) -> int {
+  if kind == "model" || kind == "prompt" || kind == "tool" || kind == "agent" || kind == "dataset" || kind == "eval" || kind == "test" {
+    return 2
+  }
+  if kind == "net" {
+    return 3
+  }
+  return 0
+}
+
+fn arity(name: text) -> int {
+  if name == "div" || name == "min" || name == "max" || name == "has" || name == "append" || name == "join" || name == "split" || name == "contains" || name == "fs.write_text" || name == "code_at" || name == "index_of" || name == "sys.run" {
+    return 2
+  }
+  if name == "replace" || name == "slice" || name == "resize" {
+    return 3
+  }
+  if name == "sys.args" || name == "sys.cwd" {
+    return 0
+  }
+  return 1
+}
+
+fn new_ann() -> Ann {
+  let names: list[text] = [""]
+  let holes: list[c.Hole] = []
+  return Ann { bind_names: names, n_binds: 1, holes: holes }
+}
+
+fn new_binding(ann: Ann, name: text) -> int {
+  let id = ann.n_binds
+  if id == len(ann.bind_names) {
+    ann.bind_names = resize(ann.bind_names, id * 2 + 16, "")
+  }
+  ann.bind_names[id] = name
+  ann.n_binds += 1
+  return id
+}
+
+fn new_mod(path: text, file: text, ast: c.Node, bag: c.Bag) -> Mod {
+  var prefix = ""
+  if path != "" {
+    prefix = c.replace_all(path, ".", "_") + "__"
+  }
+  let imports: map[Mod] = {}
+  let fns: map[FnSig] = {}
+  let consts: map[ConstInfo] = {}
+  let schemas: map[c.Ty] = {}
+  let enums: map[c.Ty] = {}
+  return Mod {
+    path: path,
+    file: file,
+    ast: ast,
+    prefix: prefix,
+    imports: imports,
+    fns: fns,
+    consts: consts,
+    schemas: schemas,
+    enums: enums,
+    bag: bag,
+  }
+}
+
+/// "fn main", "schema Review", …
+fn item_id(item: c.Node) -> text {
+  return c.rest_from(item.kind, 2) + " " + item.name
+}
+
+fn new_scope() -> Scope {
+  let vars: map[Binding] = {}
+  let none_parent: list[Scope] = []
+  return Scope { vars: vars, parent: none_parent }
+}
+
+fn child_scope(parent: Scope) -> Scope {
+  let vars: map[Binding] = {}
+  return Scope { vars: vars, parent: [parent] }
+}
+
+fn has_binding(s: Scope, name: text) -> bool {
+  if has(s.vars, name) {
+    return true
+  }
+  if len(s.parent) > 0 {
+    return has_binding(s.parent[0], name)
+  }
+  return false
+}
+
+/// Look a name up; call has_binding first.
+fn lookup(s: Scope, name: text) -> Binding {
+  if has(s.vars, name) {
+    return s.vars[name]
+  }
+  return lookup(s.parent[0], name)
+}
+
+fn scope_names(s: Scope) -> list[text] {
+  var out = keys(s.vars)
+  if len(s.parent) > 0 {
+    for n in scope_names(s.parent[0]) {
+      out = append(out, n)
+    }
+  }
+  return out
+}
+
+fn new_ctx(ret: c.Ty, in_fn: bool) -> Ctx {
+  let used: list[Used] = []
+  return Ctx { ret: ret, used: used, loops: 0, in_fn: in_fn }
+}
+
+fn concat_texts(a: list[text], b: list[text]) -> list[text] {
+  var out = copy(a)
+  for x in b {
+    out = append(out, x)
+  }
+  return out
+}
+
+// ── diagnostics helpers ──────────────────────────────────────────────────
+
+fn err(ck: Ck, code: text, n: c.Node, message: text) -> none {
+  c.add(ck.bag, code, n.line, n.col, n.len, message)
+}
+
+fn err_expected(ck: Ck, code: text, n: c.Node, message: text, expected: text) -> none {
+  c.add_expected(ck.bag, code, n.line, n.col, n.len, message, expected)
+}
+
+/// Report with " — did you mean …?" and a fix when a hint was found.
+fn err_hint(bag: c.Bag, code: text, line: int, col: int, width: int, message: text, hint: text) -> none {
+  if hint == "" {
+    c.add(bag, code, line, col, width, message)
+  } else {
+    c.add_fix(bag, code, line, col, width, message + c.did_you_mean(hint), hint)
+  }
+}
+
+// ── entry point ──────────────────────────────────────────────────────────
+
+/// Check every module (in dependency order, the entry last).
+fn check_modules(mods: list[Mod], entry: Mod, ann: Ann) -> none {
+  for m in mods {
+    collect_types(m)
+  }
+  for m in mods {
+    collect_values(m)
+  }
+  for m in mods {
+    run_module(m, ann, m.path == entry.path)
+  }
+}
+
+fn collect_types(m: Mod) -> none {
+  var seen: map[text] = {}
+  let bag = m.bag
+  for item in m.ast.a {
+    c.set_item(bag, item_id(item))
+    let name = item.name
+    if has(seen, name) {
+      let prev = seen[name]
+      c.add(bag, "C0104", item.name_line, item.name_col, item.name_len, "'{name}' is already defined (as {prev}); item names are unique in a module")
+      continue
+    }
+    seen[name] = item_id(item)
+    if item.kind == "i_fn" || item.kind == "i_const" {
+      if c.contains_text(builtins, name) || c.contains_text(namespace_names, name) || c.contains_text(later_builtins, name) {
+        c.add(bag, "C0105", item.name_line, item.name_col, item.name_len, "'{name}' is a built-in name; pick another")
+      }
+    }
+    if item.kind == "i_enum" {
+      var cases: list[text] = []
+      for cn in item.a {
+        cases = append(cases, cn.name)
+      }
+      m.enums[name] = t.enum_ty(name, cases)
+      var i = 0
+      var found = false
+      while i < len(item.a) && !found {
+        let cn = item.a[i]
+        var first = 0
+        while item.a[first].name != cn.name {
+          first += 1
+        }
+        if first != i {
+          let cname = cn.name
+          c.add(bag, "C0104", cn.line, cn.col, cn.len, "case '{cname}' appears twice in enum {name}")
+          found = true
+        }
+        i += 1
+      }
+    }
+    if item.kind == "i_schema" {
+      if name == "Error" {
+        c.add(bag, "C0105", item.name_line, item.name_col, item.name_len, "'Error' is the built-in error schema; pick another name")
+      }
+      m.schemas[name] = t.record_ty(name)
+    }
+  }
+  c.clear_item(bag)
+}
+
+fn collect_values(m: Mod) -> none {
+  let bag = m.bag
+  for item in m.ast.a {
+    c.set_item(bag, item_id(item))
+    let k = c.rest_from(item.kind, 2)
+    if k == "schema" {
+      let rec = m.schemas[item.name]
+      for f in item.a {
+        if t.field_index(rec, f.name) >= 0 {
+          let fname = f.name
+          let sname = item.name
+          c.add(bag, "C0104", f.line, f.col, f.len, "field '{fname}' appears twice in schema {sname}")
+        }
+        t.add_field(rec, f.name, resolve(m, f.a[0], true))
+      }
+    } else if k == "fn" {
+      var params: list[c.Ty] = []
+      var names: list[text] = []
+      for p in item.a {
+        params = append(params, resolve(m, p.a[0], false))
+        names = append(names, p.name)
+      }
+      let ret = resolve(m, item.b[0], false)
+      var effs: list[c.Effect] = []
+      if item.flag {
+        effs = resolve_effects(item.c, bag)
+      }
+      item.effs = effs
+      m.fns[item.name] = FnSig { name: item.name, params: params, param_names: names, ret: ret, effs: effs, item: item }
+    } else if k == "const" {
+      m.consts[item.name] = ConstInfo { ty: resolve(m, item.a[0], false), item: item }
+    } else if phase_of(k) > 0 {
+      let ph = phase_of(k)
+      c.add(bag, "C0901", item.line, item.col, item.len, "'{k}' arrives in Phase {ph} of Cortex; this compiler implements Phase 1 (the core language)")
+    }
+  }
+  c.clear_item(bag)
+}
+
+/// A text literal with no interpolation, as one piece; `ok` false otherwise.
+schema Lit {
+  ok: bool
+  value: text
+}
+
+fn single_lit(n: c.Node) -> Lit {
+  if n.kind == "text" && len(n.parts) == 1 && n.parts[0].is_lit {
+    return Lit { ok: true, value: n.parts[0].lit }
+  }
+  return Lit { ok: false, value: "" }
+}
+
+fn literal_text(n: c.Node) -> Lit {
+  if n.kind != "text" {
+    return Lit { ok: false, value: "" }
+  }
+  var out = ""
+  for p in n.parts {
+    if !p.is_lit {
+      return Lit { ok: false, value: "" }
+    }
+    out = out + p.lit
+  }
+  return Lit { ok: true, value: out }
+}
+
+fn resolve_effects(nodes: list[c.Node], bag: c.Bag) -> list[c.Effect] {
+  var out: list[c.Effect] = []
+  for n in nodes {
+    let kind = c.join_texts(n.strs, ".")
+    if !c.contains_text(t.effect_kinds, kind) {
+      let hint = c.closest(kind, t.effect_kinds)
+      err_hint(bag, "C0303", n.line, n.col, n.len, "unknown effect '{kind}'", hint)
+      continue
+    }
+    var lit = Lit { ok: false, value: "" }
+    if len(n.a) > 0 {
+      lit = single_lit(n.a[0])
+    }
+    if kind == "fs.read" || kind == "fs.write" {
+      if !lit.ok {
+        c.add(bag, "C0303", n.line, n.col, n.len, "{kind} needs a folder as a text literal, e.g. {kind}(\"data\")")
+        continue
+      }
+      let p = t.normalize_path(lit.value)
+      if p == "!" {
+        c.add(bag, "C0304", n.line, n.col, n.len, "the folder " + c.json_text(lit.value) + " leaves the project; use a path inside it without '..'")
+        continue
+      }
+      out = append(out, c.effect_with(kind, p))
+    } else if kind == "net" {
+      if len(n.a) > 0 && !lit.ok {
+        c.add(bag, "C0303", n.line, n.col, n.len, "net takes a host name as a text literal, e.g. net(\"api.example.com\"), or nothing for any host")
+        continue
+      }
+      if lit.ok && lit.value != "" {
+        out = append(out, c.effect_with(kind, lit.value))
+      } else {
+        out = append(out, c.new_effect(kind))
+      }
+    } else if kind == "model" {
+      if len(n.a) == 0 || n.a[0].kind != "name" {
+        c.add(bag, "C0303", n.line, n.col, n.len, "model takes the name of a model route, e.g. model(fast)")
+        continue
+      }
+      out = append(out, c.effect_with(kind, n.a[0].name))
+    } else {
+      if len(n.a) > 0 || n.flag {
+        c.add(bag, "C0303", n.line, n.col, n.len, "{kind} takes no argument")
+      }
+      out = append(out, c.new_effect(kind))
+    }
+  }
+  return out
+}
+
+// ── types ────────────────────────────────────────────────────────────────
+
+fn resolve(m: Mod, n: c.Node, in_schema: bool) -> c.Ty {
+  let bag = m.bag
+  let k = n.kind
+  if k == "t_name" {
+    let name = n.name
+    if name == "int" || name == "num" || name == "bool" || name == "text" || name == "none" {
+      return t.ty(name)
+    }
+    if name == "json" {
+      c.add(bag, "C0901", n.line, n.col, n.len, "'json' arrives in Phase 2 of Cortex")
+      return c.unknown_ty()
+    }
+    if name == "Error" {
+      return c.error_ty()
+    }
+    if has(m.schemas, name) {
+      return m.schemas[name]
+    }
+    if has(m.enums, name) {
+      return m.enums[name]
+    }
+    let cands = concat_texts(concat_texts(["int", "num", "bool", "text", "none", "Error"], keys(m.schemas)), keys(m.enums))
+    err_hint(bag, "C0101", n.line, n.col, n.len, "unknown type '{name}'", c.closest(name, cands))
+    return c.unknown_ty()
+  }
+  if k == "t_qual" {
+    let modname = n.extra
+    let name = n.name
+    if !has(m.imports, modname) {
+      c.add(bag, "C0102", n.line, n.col, n.len, "unknown module '{modname}' — import it first")
+      return c.unknown_ty()
+    }
+    let mod = m.imports[modname]
+    if has(mod.schemas, name) {
+      return mod.schemas[name]
+    }
+    if has(mod.enums, name) {
+      return mod.enums[name]
+    }
+    c.add(bag, "C0101", n.line, n.col, n.len, "module '{modname}' has no type '{name}'")
+    return c.unknown_ty()
+  }
+  if k == "t_list" {
+    return t.list_of(resolve(m, n.a[0], false))
+  }
+  if k == "t_map" {
+    return t.map_of(resolve(m, n.a[0], false))
+  }
+  if k == "t_result" {
+    return t.result_of(resolve(m, n.a[0], false))
+  }
+  if k == "t_opt" {
+    let inner = resolve(m, n.a[0], false)
+    if t.is_scalar(inner) && !in_schema {
+      let s = t.show(inner)
+      c.add(bag, "C0210", n.line, n.col, n.len, "optional {s} values arrive in Phase 2; use Result[{s}] or wrap it in a record")
+    } else if t.is_scalar(inner) {
+      let s = t.show(inner)
+      c.add(bag, "C0210", n.line, n.col, n.len, "optional {s} fields arrive in Phase 2")
+    }
+    return t.opt_of(inner)
+  }
+  if k == "t_fn" {
+    var ps: list[c.Ty] = []
+    for p in n.a {
+      ps = append(ps, resolve(m, p, false))
+    }
+    let none_effs: list[c.Effect] = []
+    return t.fn_ty(ps, resolve(m, n.b[0], false), none_effs)
+  }
+  if k == "t_record" {
+    let r = t.record_ty("")
+    var i = 0
+    while i < len(n.strs) {
+      t.add_field(r, n.strs[i], resolve(m, n.a[i], false))
+      i += 1
+    }
+    return r
+  }
+  let what = c.rest_from(k, 2)
+  c.add(bag, "C0901", n.line, n.col, n.len, "'{what}' types arrive in Phase 3 of Cortex")
+  return c.unknown_ty()
+}
+
+// ── bodies ───────────────────────────────────────────────────────────────
+
+fn run_module(m: Mod, ann: Ann, is_entry: bool) -> none {
+  let ck = Ck {
+    m: m,
+    ann: ann,
+    bag: m.bag,
+    scope: new_scope(),
+    ctx: new_ctx(t.ty("none"), false),
+    reading_const: false,
+    const_item: c.new_node("none", 0, 0, 0, 0),
+  }
+  for item in m.ast.a {
+    c.set_item(ck.bag, item_id(item))
+    if item.kind == "i_fn" {
+      check_fn(ck, item)
+    } else if item.kind == "i_const" {
+      check_const(ck, item)
+    }
+  }
+  c.clear_item(ck.bag)
+  if is_entry && has(m.fns, "main") {
+    let main = m.fns["main"]
+    c.set_item(ck.bag, "fn main")
+    let ok_ret = main.ret.k == "none" || (main.ret.k == "result" && t.inner(main.ret).k == "none")
+    if len(main.params) > 0 || !ok_ret {
+      let it = main.item
+      c.add(ck.bag, "C0211", it.name_line, it.name_col, it.name_len, "main must be `fn main() -> Result[none]` or `fn main() -> none`")
+    }
+    c.clear_item(ck.bag)
+  }
+}
+
+fn check_const(ck: Ck, item: c.Node) -> none {
+  let want = ck.m.consts[item.name].ty
+  ck.ctx = new_ctx(t.ty("none"), false)
+  ck.scope = new_scope()
+  ck.reading_const = true
+  ck.const_item = item
+  let none_deps: list[text] = []
+  item.deps = none_deps
+  against(ck, item.b[0], want, "this")
+  ck.reading_const = false
+  for u in ck.ctx.used {
+    let s = t.show_effect(u.e)
+    c.add(ck.bag, "C0301", u.line, u.col, u.len, "a const cannot have effects ({s}); compute it in a function")
+  }
+}
+
+fn check_fn(ck: Ck, item: c.Node) -> none {
+  let sig = ck.m.fns[item.name]
+  ck.ctx = new_ctx(sig.ret, true)
+  ck.scope = new_scope()
+  var i = 0
+  for p in item.a {
+    if has(ck.scope.vars, p.name) {
+      let pn = p.name
+      c.add(ck.bag, "C0103", p.line, p.col, p.len, "parameter '{pn}' appears twice")
+    }
+    let id = new_binding(ck.ann, p.name)
+    p.bind = id
+    var pty = c.unknown_ty()
+    if i < len(sig.params) {
+      pty = sig.params[i]
+    }
+    ck.scope.vars[p.name] = Binding { id: id, ty: pty, mutable: false, kind: "param" }
+    i += 1
+  }
+  let empty: list[Binding] = []
+  block(ck, item.d[0], false, "", empty)
+  let fname = item.name
+  if sig.ret.k != "none" && sig.ret.k != "unknown" && !returns(ck, item.d[0]) {
+    let rs = t.show(sig.ret)
+    c.add(ck.bag, "C0205", item.name_line, item.name_col, item.name_len, "fn {fname} must return a {rs} on every path")
+  }
+  for u in ck.ctx.used {
+    var ok = false
+    for d in sig.effs {
+      if t.covers(d, u.e) {
+        ok = true
+      }
+    }
+    if !ok {
+      let s = t.show_effect(u.e)
+      c.add_expected(ck.bag, "C0301", u.line, u.col, u.len, "this uses {s}, which fn {fname} does not declare; add it to 'effects [...]'", s)
+    }
+  }
+  for d in sig.effs {
+    var used = false
+    for u in ck.ctx.used {
+      if t.covers(d, u.e) {
+        used = true
+      }
+    }
+    if !used {
+      var line = item.name_line
+      var col = item.name_col
+      var width = item.name_len
+      var found = false
+      for n in item.c {
+        if !found && c.join_texts(n.strs, ".") == d.kind {
+          line = n.line
+          col = n.col
+          width = n.len
+          found = true
+        }
+      }
+      let s = t.show_effect(d)
+      c.add(ck.bag, "W0303", line, col, width, "fn {fname} declares {s} but never uses it")
+    }
+  }
+}
+
+fn use_effect(ck: Ck, e: c.Effect, n: c.Node) -> none {
+  ck.ctx.used = append(ck.ctx.used, Used { e: e, line: n.line, col: n.col, len: n.len })
+}
+
+// ── statements ───────────────────────────────────────────────────────────
+
+/// Check a block. `pre` (zero or one binding) is added to its scope as `pre_name`.
+fn block(ck: Ck, b: c.Node, fresh: bool, pre_name: text, pre: list[Binding]) -> none {
+  let saved = ck.scope
+  if fresh {
+    ck.scope = child_scope(saved)
+  }
+  if len(pre) > 0 {
+    ck.scope.vars[pre_name] = pre[0]
+  }
+  for s in b.a {
+    stmt(ck, s)
+  }
+  ck.scope = saved
+}
+
+fn declare(ck: Ck, name: text, at: c.Node, ty: c.Ty, kind: text, owner: c.Node) -> none {
+  if has(ck.scope.vars, name) {
+    c.add(ck.bag, "C0103", at.name_line, at.name_col, at.name_len, "'{name}' is already defined in this block; pick a new name or use var and assign")
+  }
+  let id = new_binding(ck.ann, name)
+  owner.bind = id
+  ck.scope.vars[name] = Binding { id: id, ty: ty, mutable: kind == "var", kind: kind }
+}
+
+fn stmt(ck: Ck, s: c.Node) -> none {
+  let k = s.kind
+  if k == "s_let" || k == "s_var" {
+    var ty = c.unknown_ty()
+    if len(s.a) > 0 {
+      ty = resolve(ck.m, s.a[0], false)
+      against(ck, s.b[0], ty, "this")
+    } else {
+      ty = expr(ck, s.b[0], t.no_want(), false)
+      if ty.k == "none" && s.b[0].kind == "none" {
+        let n = s.name
+        err(ck, "C0204", s.b[0], "'{n}' needs a type: let {n}: T? = none")
+      }
+    }
+    declare(ck, s.name, s, ty, c.rest_from(k, 2), s)
+    return
+  }
+  if k == "s_assign" {
+    assign(ck, s)
+    return
+  }
+  if k == "s_if" {
+    var i = 0
+    while i < len(s.a) {
+      cond(ck, s.a[i])
+      let nb = narrowing(ck, s.a[i], "!=")
+      block(ck, s.b[i], true, nb.name, narrowed(nb))
+      i += 1
+    }
+    if len(s.c) > 0 {
+      var nb = PatBind { has: false, name: "", ty: c.unknown_ty(), id: 0, kind: "" }
+      if len(s.a) == 1 {
+        nb = narrowing(ck, s.a[0], "==")
+      }
+      block(ck, s.c[0], true, nb.name, narrowed(nb))
+    }
+    return
+  }
+  if k == "s_for" {
+    var el = c.unknown_ty()
+    let iter = s.a[0]
+    if iter.kind == "range" {
+      against(ck, iter.a[0], t.ty("int"), "this")
+      against(ck, iter.a[1], t.ty("int"), "this")
+      el = t.ty("int")
+    } else {
+      let it = expr(ck, iter, t.no_want(), false)
+      if it.k == "list" {
+        el = t.inner(it)
+      } else if it.k == "map" {
+        el = t.ty("text")
+      } else if it.k != "unknown" {
+        let sh = t.show(it)
+        err(ck, "C0201", iter, "for needs a list, a map or a range a..b, not {sh}")
+      }
+    }
+    ck.ctx.loops += 1
+    let id = new_binding(ck.ann, s.name)
+    s.bind = id
+    block(ck, s.b[0], true, s.name, [Binding { id: id, ty: el, mutable: false, kind: "loop" }])
+    ck.ctx.loops -= 1
+    return
+  }
+  if k == "s_while" {
+    cond(ck, s.a[0])
+    ck.ctx.loops += 1
+    let empty: list[Binding] = []
+    block(ck, s.b[0], true, "", empty)
+    ck.ctx.loops -= 1
+    return
+  }
+  if k == "s_match" {
+    match_stmt(ck, s)
+    return
+  }
+  if k == "s_return" {
+    if !ck.ctx.in_fn {
+      return
+    }
+    let want = ck.ctx.ret
+    if len(s.a) == 0 {
+      if want.k != "none" && want.k != "unknown" {
+        let ws = t.show(want)
+        err_expected(ck, "C0216", s, "return needs a value of type {ws}", ws)
+      }
+      return
+    }
+    if want.k == "none" {
+      err(ck, "C0216", s.a[0], "this function returns none; write just `return`")
+      expr(ck, s.a[0], t.no_want(), false)
+      return
+    }
+    against(ck, s.a[0], want, "this")
+    return
+  }
+  if k == "s_break" || k == "s_continue" {
+    if ck.ctx.loops == 0 {
+      let w = c.rest_from(k, 2)
+      err(ck, "C0214", s, "{w} is only allowed inside a loop")
+    }
+    return
+  }
+  if k == "s_expr" {
+    let e = s.a[0]
+    let et = expr(ck, e, t.no_want(), true)
+    if et.k == "result" {
+      err(ck, "W0102", e, "this Result is ignored; handle it with ?, match, or let _ignored = …")
+    } else if e.kind != "call" && e.kind != "try" {
+      err(ck, "W0103", e, "this expression does nothing")
+    }
+    return
+  }
+  let w = c.rest_from(k, 2)
+  err(ck, "C0901", s, "'{w}' arrives in Phase 2 of Cortex")
+}
+
+fn narrowed(nb: PatBind) -> list[Binding] {
+  if !nb.has {
+    let empty: list[Binding] = []
+    return empty
+  }
+  return [Binding { id: nb.id, ty: nb.ty, mutable: false, kind: nb.kind }]
+}
+
+/// `x != none` (or `==` for the else branch) narrows an optional x: the
+/// branch sees the same binding (id and kind) with the inner type, read-only.
+fn narrowing(ck: Ck, e: c.Node, op: text) -> PatBind {
+  let nope = PatBind { has: false, name: "", ty: c.unknown_ty(), id: 0, kind: "" }
+  if e.kind != "binary" || e.name != op {
+    return nope
+  }
+  var n = e.a[0]
+  var other = e.a[1]
+  if n.kind != "name" {
+    n = e.a[1]
+    other = e.a[0]
+  }
+  if n.kind != "name" || other.kind != "none" {
+    return nope
+  }
+  if !has_binding(ck.scope, n.name) {
+    return nope
+  }
+  let b = lookup(ck.scope, n.name)
+  if b.ty.k != "opt" {
+    return nope
+  }
+  return PatBind { has: true, name: n.name, ty: t.inner(b.ty), id: b.id, kind: b.kind }
+}
+
+fn cond(ck: Ck, e: c.Node) -> none {
+  let ct = expr(ck, e, t.no_want(), false)
+  if ct.k != "bool" && ct.k != "unknown" && ct.k != "never" {
+    let s = t.show(ct)
+    err(ck, "C0203", e, "a condition must be bool, not {s}; compare explicitly (e.g. x != 0, len(s) > 0)")
+  }
+}
+
+fn assign(ck: Ck, s: c.Node) -> none {
+  let target = s.a[0]
+  let value = s.a[1]
+  var tty = c.unknown_ty()
+  if target.kind == "name" {
+    if !has_binding(ck.scope, target.name) {
+      expr(ck, target, t.no_want(), false)
+      expr(ck, value, t.no_want(), false)
+      return
+    }
+    let b = lookup(ck.scope, target.name)
+    if !b.mutable {
+      var what = "a let"
+      if b.kind == "param" {
+        what = "a parameter"
+      } else if b.kind == "loop" {
+        what = "a loop variable"
+      }
+      let tn = target.name
+      err(ck, "C0212", target, "'{tn}' is {what} and cannot be assigned; declare it with var")
+    }
+    target.res = "local"
+    target.res_id = b.id
+    tty = b.ty
+    target.ty = tty
+  } else {
+    tty = expr(ck, target, t.no_want(), false)
+  }
+  if s.name == "=" {
+    against(ck, value, tty, "this")
+    return
+  }
+  let synth = c.new_node("binary", 0, s.line, s.col, s.len)
+  synth.name = slice(s.name, 0, 1)
+  synth.a = [target, value]
+  s.desugar = [synth]
+  let rt = binary(ck, synth)
+  if !t.assignable(rt, tty) {
+    let op = s.name
+    let rs = t.show(rt)
+    let ts = t.show(tty)
+    err(ck, "C0201", s, "'{op}' gives {rs}, which does not fit {ts}")
+  }
+}
+
+fn match_stmt(ck: Ck, s: c.Node) -> none {
+  let st = expr(ck, s.a[0], t.no_want(), false)
+  var seen: list[text] = []
+  var wild = false
+  for arm in s.b {
+    let pat = arm.a[0]
+    if wild {
+      err(ck, "C0215", pat, "this arm can never run: it comes after _")
+    }
+    let pb = pattern(ck, pat, st)
+    for x in pb_seen(pat, st) {
+      seen = append(seen, x)
+    }
+    if pat.kind == "p_wild" {
+      wild = true
+    }
+    check_arm(ck, arm, pb)
+  }
+  if wild || st.k == "unknown" {
+    return
+  }
+  var missing: list[text] = []
+  if st.k == "result" {
+    for x in ["Ok", "Err"] {
+      if !c.contains_text(seen, x) {
+        missing = append(missing, x)
+      }
+    }
+  } else if st.k == "enum" {
+    for x in st.fnames {
+      if !c.contains_text(seen, x) {
+        missing = append(missing, st.name + "." + x)
+      }
+    }
+  } else if st.k == "bool" {
+    for x in ["true", "false"] {
+      if !c.contains_text(seen, x) {
+        missing = append(missing, x)
+      }
+    }
+  } else {
+    missing = ["_"]
+  }
+  if len(missing) > 0 {
+    let ms = c.join_texts(missing, ", ")
+    err(ck, "C0206", s, "match does not cover {ms}; add the missing arms or _")
+  }
+}
+
+/// What a pattern adds to the `seen` set of a match (mirrors pattern()).
+fn pb_seen(p: c.Node, st: c.Ty) -> list[text] {
+  let k = p.kind
+  if k == "p_ok" || k == "p_err" {
+    if st.k != "result" && st.k != "unknown" {
+      let empty: list[text] = []
+      return empty
+    }
+    if k == "p_ok" {
+      return ["Ok"]
+    }
+    return ["Err"]
+  }
+  if k == "p_none" {
+    return ["none"]
+  }
+  if k == "p_case" {
+    if st.k != "enum" {
+      let empty: list[text] = []
+      return empty
+    }
+    if p.flag {
+      return [p.extra]
+    }
+    return [p.name]
+  }
+  if k == "p_lit" && p.a[0].kind == "bool" {
+    if p.a[0].flag {
+      return ["true"]
+    }
+    return ["false"]
+  }
+  let empty: list[text] = []
+  return empty
+}
+
+fn pattern(ck: Ck, p: c.Node, st: c.Ty) -> PatBind {
+  let nope = PatBind { has: false, name: "", ty: c.unknown_ty(), id: 0, kind: "" }
+  let k = p.kind
+  if k == "p_ok" || k == "p_err" {
+    if st.k != "result" && st.k != "unknown" {
+      let s = t.show(st)
+      err(ck, "C0201", p, "Ok/Err patterns need a Result, but this is {s}")
+      return PatBind { has: true, name: p.name, ty: c.unknown_ty(), id: 0, kind: "" }
+    }
+    if k == "p_ok" {
+      var okt = c.unknown_ty()
+      if st.k == "result" {
+        okt = t.inner(st)
+      }
+      return PatBind { has: true, name: p.name, ty: okt, id: 0, kind: "" }
+    }
+    return PatBind { has: true, name: p.name, ty: c.error_ty(), id: 0, kind: "" }
+  }
+  if k == "p_none" {
+    if st.k != "opt" && st.k != "unknown" {
+      let s = t.show(st)
+      err(ck, "C0201", p, "none can only match an optional value, not {s}")
+    }
+    return nope
+  }
+  if k == "p_case" {
+    if st.k != "enum" {
+      if st.k != "unknown" {
+        let s = t.show(st)
+        err(ck, "C0201", p, "a case pattern needs an enum, not {s}")
+      }
+      return nope
+    }
+    var case_name = p.name
+    if p.flag {
+      case_name = p.extra
+    }
+    let en = st.name
+    if p.flag && p.name != st.name {
+      let pn = p.name
+      err(ck, "C0201", p, "this match is on {en}, not {pn}")
+    }
+    if !c.contains_text(st.fnames, case_name) {
+      let hint = c.closest(case_name, st.fnames)
+      err(ck, "C0106", p, "{en} has no case '{case_name}'" + c.did_you_mean(hint))
+    }
+    p.res = "enum"
+    p.res_name = st.name
+    p.res_member = case_name
+    return nope
+  }
+  if k == "p_lit" {
+    let v = p.a[0]
+    let lt = expr(ck, v, t.no_want(), false)
+    if !t.same(lt, st) && !(t.is_numeric(lt) && t.is_numeric(st)) {
+      let ls = t.show(lt)
+      let ss = t.show(st)
+      err(ck, "C0201", p, "this pattern is {ls}, but the value is {ss}")
+    }
+    if lt.k == "int" && st.k == "num" {
+      v.widen = true
+    }
+    return nope
+  }
+  return nope
+}
+
+fn check_arm(ck: Ck, arm: c.Node, pb: PatBind) -> none {
+  var pre: list[Binding] = []
+  if pb.has {
+    let id = new_binding(ck.ann, pb.name)
+    arm.bind = id
+    pre = [Binding { id: id, ty: pb.ty, mutable: false, kind: "match" }]
+  }
+  if arm.flag {
+    block(ck, arm.b[0], true, pb.name, pre)
+    return
+  }
+  let saved = ck.scope
+  ck.scope = child_scope(saved)
+  if len(pre) > 0 {
+    ck.scope.vars[pb.name] = pre[0]
+  }
+  let body = arm.b[0]
+  let at = expr(ck, body, t.no_want(), true)
+  if at.k == "result" {
+    err(ck, "W0102", body, "this Result is ignored")
+  }
+  ck.scope = saved
+}
+
+fn returns(ck: Ck, b: c.Node) -> bool {
+  if len(b.a) == 0 {
+    return false
+  }
+  let last = b.a[len(b.a) - 1]
+  let k = last.kind
+  if k == "s_return" {
+    return true
+  }
+  if k == "s_expr" {
+    return is_panic(ck, last.a[0])
+  }
+  if k == "s_if" {
+    if len(last.c) == 0 {
+      return false
+    }
+    for body in last.b {
+      if !returns(ck, body) {
+        return false
+      }
+    }
+    return returns(ck, last.c[0])
+  }
+  if k == "s_match" {
+    var exhaustive = false
+    for arm in last.b {
+      if arm.a[0].kind == "p_wild" {
+        exhaustive = true
+      }
+    }
+    if !exhaustive {
+      exhaustive = match_covers(last)
+    }
+    if !exhaustive {
+      return false
+    }
+    for arm in last.b {
+      if arm.flag {
+        if !returns(ck, arm.b[0]) {
+          return false
+        }
+      } else if !is_panic(ck, arm.b[0]) {
+        return false
+      }
+    }
+    return true
+  }
+  return false
+}
+
+fn match_covers(s: c.Node) -> bool {
+  let st = s.a[0].ty
+  var names: list[text] = []
+  for arm in s.b {
+    let p = arm.a[0]
+    var n = ""
+    if p.kind == "p_ok" {
+      n = "Ok"
+    } else if p.kind == "p_err" {
+      n = "Err"
+    } else if p.kind == "p_case" {
+      n = p.name
+      if p.flag {
+        n = p.extra
+      }
+    } else if p.kind == "p_lit" && p.a[0].kind == "bool" {
+      n = "false"
+      if p.a[0].flag {
+        n = "true"
+      }
+    }
+    names = append(names, n)
+  }
+  if st.k == "result" {
+    return c.contains_text(names, "Ok") && c.contains_text(names, "Err")
+  }
+  if st.k == "enum" {
+    for x in st.fnames {
+      if !c.contains_text(names, x) {
+        return false
+      }
+    }
+    return true
+  }
+  if st.k == "bool" {
+    return c.contains_text(names, "true") && c.contains_text(names, "false")
+  }
+  return false
+}
+
+fn is_panic(ck: Ck, e: c.Node) -> bool {
+  return e.kind == "call" && e.a[0].kind == "name" && e.a[0].name == "panic" && !has_binding(ck.scope, "panic")
+}
+
+// ── expressions ──────────────────────────────────────────────────────────
+
+/// Check `e` against an expected type, reporting a mismatch.
+fn against(ck: Ck, e: c.Node, want: c.Ty, what: text) -> c.Ty {
+  let et = expr(ck, e, want, false)
+  if !t.assignable(et, want) {
+    let es = t.show(et)
+    let ws = t.show(want)
+    err_expected(ck, "C0201", e, "{what} is {es}, but {ws} is expected here", ws)
+  } else if et.k == "int" && (want.k == "num" || (want.k == "opt" && t.inner(want).k == "num")) {
+    e.widen = true
+  }
+  if want.k == "unknown" {
+    return et
+  }
+  return want
+}
+
+fn expr(ck: Ck, e: c.Node, want: c.Ty, stmt_level: bool) -> c.Ty {
+  let et = expr_inner(ck, e, want, stmt_level)
+  e.ty = et
+  return et
+}
+
+fn expr_inner(ck: Ck, e: c.Node, want: c.Ty, stmt_level: bool) -> c.Ty {
+  let k = e.kind
+  if k == "int" || k == "num" || k == "bool" {
+    return t.ty(k)
+  }
+  if k == "none" {
+    if want.k == "opt" {
+      return want
+    }
+    return t.ty("none")
+  }
+  if k == "text" {
+    for part in e.parts {
+      if !part.is_lit {
+        text_part(ck, part)
+      }
+    }
+    return t.ty("text")
+  }
+  if k == "name" {
+    return name_ty(ck, e)
+  }
+  if k == "tname" {
+    return tname(ck, e)
+  }
+  if k == "construct" {
+    return construct(ck, e)
+  }
+  if k == "record" {
+    if want.k == "record" {
+      return record_against(ck, e.a, want, e, false)
+    }
+    if want.k == "map" {
+      for f in e.a {
+        let fname = f.name
+        against(ck, f.a[0], t.inner(want), "key '{fname}'")
+      }
+      return want
+    }
+    let r = t.record_ty("")
+    for f in e.a {
+      if t.field_index(r, f.name) >= 0 {
+        let fname = f.name
+        err(ck, "C0104", f, "field '{fname}' appears twice")
+      }
+      t.add_field(r, f.name, expr(ck, f.a[0], t.no_want(), false))
+    }
+    return r
+  }
+  if k == "list" {
+    if want.k == "list" {
+      for it in e.a {
+        against(ck, it, t.inner(want), "this")
+      }
+      return want
+    }
+    if len(e.a) == 0 {
+      err(ck, "C0204", e, "an empty list needs a type: let xs: list[int] = []")
+      return t.list_of(c.unknown_ty())
+    }
+    var tys: list[c.Ty] = []
+    for it in e.a {
+      tys = append(tys, expr(ck, it, t.no_want(), false))
+    }
+    let el = tys[0]
+    var all_num = true
+    var some_num = false
+    for x in tys {
+      if !t.is_numeric(x) {
+        all_num = false
+      }
+      if x.k == "num" {
+        some_num = true
+      }
+    }
+    if all_num && some_num {
+      var i = 0
+      while i < len(e.a) {
+        if tys[i].k == "int" {
+          e.a[i].widen = true
+        }
+        i += 1
+      }
+      return t.list_of(t.ty("num"))
+    }
+    var i = 0
+    while i < len(e.a) {
+      if !t.assignable(tys[i], el) {
+        let ts = t.show(tys[i])
+        let es = t.show(el)
+        err(ck, "C0201", e.a[i], "list items must have one type: this is {ts}, the first is {es}")
+      }
+      i += 1
+    }
+    return t.list_of(el)
+  }
+  if k == "unary" {
+    let at = expr(ck, e.a[0], t.no_want(), false)
+    if e.name == "!" {
+      if at.k != "bool" && at.k != "unknown" {
+        let s = t.show(at)
+        err(ck, "C0201", e, "'!' needs a bool, not {s}")
+      }
+      return t.ty("bool")
+    }
+    if !t.is_numeric(at) && at.k != "unknown" {
+      let s = t.show(at)
+      err(ck, "C0201", e, "'-' needs a number, not {s}")
+    }
+    return at
+  }
+  if k == "binary" {
+    return binary(ck, e)
+  }
+  if k == "call" {
+    return call(ck, e, want, stmt_level)
+  }
+  if k == "field" {
+    return field(ck, e)
+  }
+  if k == "index" {
+    let ot = expr(ck, e.a[0], t.no_want(), false)
+    if ot.k == "list" {
+      against(ck, e.a[1], t.ty("int"), "the index")
+      return t.inner(ot)
+    }
+    if ot.k == "map" {
+      against(ck, e.a[1], t.ty("text"), "the key")
+      return t.inner(ot)
+    }
+    expr(ck, e.a[1], t.no_want(), false)
+    if ot.k != "unknown" {
+      let s = t.show(ot)
+      err(ck, "C0201", e, "only lists and maps can be indexed, not {s}")
+    }
+    return c.unknown_ty()
+  }
+  if k == "try" {
+    let at = expr(ck, e.a[0], t.no_want(), false)
+    if !ck.ctx.in_fn || ck.ctx.ret.k != "result" {
+      err(ck, "C0213", e, "'?' can only be used in a function that returns Result[...]")
+    }
+    if at.k == "unknown" {
+      return c.unknown_ty()
+    }
+    if at.k != "result" {
+      let s = t.show(at)
+      err(ck, "C0201", e, "'?' needs a Result, but this is {s}")
+      return c.unknown_ty()
+    }
+    return t.inner(at)
+  }
+  if k == "paren" {
+    let pt = expr(ck, e.a[0], want, false)
+    if pt.k == "int" && want.k == "num" {
+      e.a[0].widen = true
+      return t.ty("num")
+    }
+    return pt
+  }
+  if k == "todo" {
+    let ht = resolve(ck.m, e.a[0], false)
+    let s = t.show(ht)
+    err_expected(ck, "W0101", e, "hole: a {s} is needed here", s)
+    ck.ann.holes = append(ck.ann.holes, c.new_hole(ck.m.file, ck.bag, e.line, e.col, e.len, s))
+    return ht
+  }
+  if k == "typed" {
+    let fname = e.name
+    err(ck, "C0901", e, "'{fname}' arrives in Phase 2 of Cortex")
+    return c.unknown_ty()
+  }
+  if k == "range" {
+    err(ck, "C0201", e, "a range a..b can only be used in a for loop")
+    return c.unknown_ty()
+  }
+  err(ck, "C0901", e, "'train' arrives in Phase 3 of Cortex")
+  return c.unknown_ty()
+}
+
+fn text_part(ck: Ck, part: c.Part) -> none {
+  let head = part.path[0]
+  let fake = c.new_node("name", 0, part.line, part.col, part.len)
+  fake.name = head
+  var pt = expr(ck, fake, t.no_want(), false)
+  if fake.res == "" {
+    fake.res = "value"
+  }
+  let shown = c.join_texts(part.path, ".")
+  var i = 1
+  var going = true
+  while going && i < len(part.path) {
+    let f = part.path[i]
+    if pt.k != "record" {
+      if pt.k != "unknown" {
+        let s = t.show(pt)
+        c.add(ck.bag, "C0209", part.line, part.col, part.len, "'{shown}': {s} has no fields")
+      }
+      pt = c.unknown_ty()
+      going = false
+    } else {
+      let at = t.field_index(pt, f)
+      if at < 0 {
+        let hint = c.closest(f, pt.fnames)
+        let s = t.show(pt)
+        c.add(ck.bag, "C0106", part.line, part.col, part.len, "{s} has no field '{f}'" + c.did_you_mean(hint))
+        pt = c.unknown_ty()
+        going = false
+      } else {
+        pt = pt.ftys[at]
+        i += 1
+      }
+    }
+  }
+  if !t.is_scalar(pt) && pt.k != "unknown" {
+    let s = t.show(pt)
+    c.add(ck.bag, "C0209", part.line, part.col, part.len, "only int, num, bool, text and enum values can go inside \{\} in text, not {s}")
+  }
+  part.res = fake.res
+  part.res_id = fake.res_id
+  part.res_mod = fake.res_mod
+  part.res_name = fake.res_name
+  part.res_what = fake.res_what
+  part.ty = pt
+}
+
+fn set_global(n: c.Node, mod: Mod, name: text, what: text) -> none {
+  n.res = "global"
+  n.res_mod = mod.path
+  n.res_name = name
+  n.res_what = what
+}
+
+fn note_const_read(ck: Ck, mod: Mod, name: text) -> none {
+  if ck.reading_const {
+    let key = mod.path + "|" + name
+    if !c.contains_text(ck.const_item.deps, key) {
+      ck.const_item.deps = append(ck.const_item.deps, key)
+    }
+  }
+}
+
+fn sig_ty(f: FnSig) -> c.Ty {
+  return t.fn_ty(f.params, f.ret, f.effs)
+}
+
+fn name_ty(ck: Ck, e: c.Node) -> c.Ty {
+  let name = e.name
+  if has_binding(ck.scope, name) {
+    let b = lookup(ck.scope, name)
+    e.res = "local"
+    e.res_id = b.id
+    return b.ty
+  }
+  let m = ck.m
+  if has(m.consts, name) {
+    set_global(e, m, name, "const")
+    note_const_read(ck, m, name)
+    return m.consts[name].ty
+  }
+  if has(m.fns, name) {
+    set_global(e, m, name, "fn")
+    return sig_ty(m.fns[name])
+  }
+  if c.contains_text(builtins, name) || c.contains_text(namespace_names, name) {
+    err(ck, "C0217", e, "'{name}' is built in and can only be called, not used as a value")
+    return c.unknown_ty()
+  }
+  if has(m.imports, name) {
+    err(ck, "C0217", e, "'{name}' is a module; use {name}.<name>")
+    return c.unknown_ty()
+  }
+  unknown_name(ck, name, e)
+  return c.unknown_ty()
+}
+
+fn unknown_name(ck: Ck, name: text, at: c.Node) -> none {
+  var cands = scope_names(ck.scope)
+  cands = concat_texts(cands, keys(ck.m.consts))
+  cands = concat_texts(cands, keys(ck.m.fns))
+  cands = concat_texts(cands, builtins)
+  cands = concat_texts(cands, namespace_names)
+  err_hint(ck.bag, "C0102", at.line, at.col, at.len, "unknown name '{name}'", c.closest(name, cands))
+}
+
+fn enum_ref(ck: Ck, mod: Mod, name: text, member: text, e: c.Node) -> c.Ty {
+  if !has(mod.enums, name) {
+    if has(mod.schemas, name) || name == "Error" {
+      err(ck, "C0201", e, "{name} is a schema; build a value with {name} \{ ... \}")
+    } else {
+      err(ck, "C0101", e, "unknown enum '{name}'")
+    }
+    return c.unknown_ty()
+  }
+  let en = mod.enums[name]
+  if !c.contains_text(en.fnames, member) {
+    err_hint(ck.bag, "C0106", e.line, e.col, e.len, "{name} has no case '{member}'", c.closest(member, en.fnames))
+    return c.unknown_ty()
+  }
+  e.res = "enum"
+  e.res_name = name
+  e.res_member = member
+  return en
+}
+
+fn tname(ck: Ck, e: c.Node) -> c.Ty {
+  let name = e.name
+  if e.flag {
+    return enum_ref(ck, ck.m, name, e.extra, e)
+  }
+  if name == "Ok" || name == "Err" {
+    err(ck, "C0201", e, "{name} needs a value: {name}(…)")
+    return c.unknown_ty()
+  }
+  if has(ck.m.schemas, name) || name == "Error" {
+    err(ck, "C0201", e, "{name} is a type; build a value with {name} \{ … \}")
+    return c.unknown_ty()
+  }
+  if has(ck.m.enums, name) {
+    let cases = ck.m.enums[name].fnames
+    var first = "Case"
+    if len(cases) > 0 {
+      first = cases[0]
+    }
+    err(ck, "C0201", e, "{name} is an enum; name a case: {name}.{first}")
+    return c.unknown_ty()
+  }
+  err(ck, "C0101", e, "unknown type '{name}'")
+  return c.unknown_ty()
+}
+
+fn construct(ck: Ck, e: c.Node) -> c.Ty {
+  let name = e.name
+  var found = false
+  var rt = c.unknown_ty()
+  if name == "Error" {
+    rt = c.error_ty()
+    found = true
+  } else if has(ck.m.schemas, name) {
+    rt = ck.m.schemas[name]
+    found = rt.k == "record"
+  }
+  if !found {
+    let hint = c.closest(name, concat_texts(["Error"], keys(ck.m.schemas)))
+    err(ck, "C0101", e, "unknown schema '{name}'" + c.did_you_mean(hint))
+    for f in e.a {
+      expr(ck, f.a[0], t.no_want(), false)
+    }
+    return c.unknown_ty()
+  }
+  return record_against(ck, e.a, rt, e, true)
+}
+
+fn record_against(ck: Ck, fields: list[c.Node], rt: c.Ty, at: c.Node, named: bool) -> c.Ty {
+  var given: list[text] = []
+  for f in fields {
+    let fname = f.name
+    let idx = t.field_index(rt, fname)
+    if c.contains_text(given, fname) {
+      err(ck, "C0104", f, "field '{fname}' appears twice")
+    }
+    given = append(given, fname)
+    if idx < 0 {
+      let s = t.show(rt)
+      err_hint(ck.bag, "C0106", f.line, f.col, f.len, "{s} has no field '{fname}'", c.closest(fname, rt.fnames))
+      expr(ck, f.a[0], t.no_want(), false)
+      continue
+    }
+    against(ck, f.a[0], rt.ftys[idx], "field '{fname}'")
+  }
+  var missing: list[text] = []
+  var i = 0
+  while i < len(rt.fnames) {
+    if !c.contains_text(given, rt.fnames[i]) && rt.ftys[i].k != "opt" {
+      missing = append(missing, "'" + rt.fnames[i] + "'")
+    }
+    i += 1
+  }
+  if len(missing) > 0 {
+    var who = "this record"
+    if named {
+      who = rt.name
+    }
+    let ms = c.join_texts(missing, ", ")
+    err(ck, "C0218", at, "{who} is missing {ms}")
+  }
+  return rt
+}
+
+fn starts_upper(s: text) -> bool {
+  return len(s) > 0 && c.is_upper(code_at(s, 0))
+}
+
+fn field(ck: Ck, e: c.Node) -> c.Ty {
+  let obj = e.a[0]
+  let name = e.name
+  if obj.kind == "name" && !has_binding(ck.scope, obj.name) {
+    if has(ck.m.imports, obj.name) {
+      return module_member(ck, ck.m.imports[obj.name], name, e)
+    }
+    if c.contains_text(namespace_names, obj.name) {
+      let objn = obj.name
+      err(ck, "C0217", e, "{objn}.{name} is built in and can only be called")
+      return c.unknown_ty()
+    }
+  }
+  if obj.kind == "field" && obj.a[0].kind == "name" && starts_upper(obj.name) && !has_binding(ck.scope, obj.a[0].name) {
+    if has(ck.m.imports, obj.a[0].name) {
+      return enum_ref(ck, ck.m.imports[obj.a[0].name], obj.name, name, e)
+    }
+  }
+  let ot = expr(ck, obj, t.no_want(), false)
+  if ot.k == "unknown" {
+    return c.unknown_ty()
+  }
+  if ot.k == "record" {
+    let at = t.field_index(ot, name)
+    if at >= 0 {
+      return ot.ftys[at]
+    }
+    let s = t.show(ot)
+    err_hint(ck.bag, "C0106", e.line, e.col, e.len, "{s} has no field '{name}'", c.closest(name, ot.fnames))
+    return c.unknown_ty()
+  }
+  if ot.k == "result" {
+    err(ck, "C0106", e, "a Result has no field '{name}'; take the value with ? or match first")
+    return c.unknown_ty()
+  }
+  if ot.k == "opt" {
+    err(ck, "C0106", e, "this value may be none; check it first: if x != none \{ … \}")
+    return c.unknown_ty()
+  }
+  let s = t.show(ot)
+  err(ck, "C0106", e, "{s} has no field '{name}'")
+  return c.unknown_ty()
+}
+
+fn module_member(ck: Ck, mod: Mod, name: text, e: c.Node) -> c.Ty {
+  let mp = mod.path
+  if c.starts_with(name, "_") {
+    err(ck, "C0107", e, "'{name}' is private to module {mp}")
+    return c.unknown_ty()
+  }
+  if has(mod.consts, name) {
+    set_global(e, mod, name, "const")
+    note_const_read(ck, mod, name)
+    return mod.consts[name].ty
+  }
+  if has(mod.fns, name) {
+    set_global(e, mod, name, "fn")
+    return sig_ty(mod.fns[name])
+  }
+  let cands = concat_texts(keys(mod.consts), keys(mod.fns))
+  err_hint(ck.bag, "C0102", e.line, e.col, e.len, "module {mp} has no '{name}'", c.closest(name, cands))
+  return c.unknown_ty()
+}
+
+fn contains_try(e: c.Node) -> bool {
+  let k = e.kind
+  if k == "try" {
+    return true
+  }
+  if k == "binary" || k == "unary" || k == "paren" || k == "field" || k == "index" || k == "list" || k == "call" {
+    for x in e.a {
+      if contains_try(x) {
+        return true
+      }
+    }
+    if k == "call" {
+      for x in e.b {
+        if contains_try(x) {
+          return true
+        }
+      }
+    }
+    return false
+  }
+  if k == "record" || k == "construct" {
+    for f in e.a {
+      if contains_try(f.a[0]) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+fn bad(ck: Ck, e: c.Node, lt: c.Ty, rt: c.Ty, why: text) -> c.Ty {
+  let op = e.name
+  let ls = t.show(lt)
+  let rs = t.show(rt)
+  err(ck, "C0201", e, "'{op}' does not work on {ls} and {rs}" + why)
+  return c.unknown_ty()
+}
+
+fn widen_ints(e: c.Node, lt: c.Ty, rt: c.Ty) -> none {
+  if lt.k == "int" {
+    e.a[0].widen = true
+  }
+  if rt.k == "int" {
+    e.a[1].widen = true
+  }
+}
+
+fn binary(ck: Ck, e: c.Node) -> c.Ty {
+  let op = e.name
+  if op == "&&" || op == "||" {
+    if contains_try(e.a[1]) {
+      err(ck, "C0207", e.a[1], "'?' cannot be used on the right of '{op}'; compute it first with let")
+    }
+    for side in e.a {
+      let st = expr(ck, side, t.no_want(), false)
+      if st.k != "bool" && st.k != "unknown" {
+        let s = t.show(st)
+        err(ck, "C0201", side, "'{op}' needs bools, not {s}")
+      }
+    }
+    return t.ty("bool")
+  }
+  let lt = expr(ck, e.a[0], t.no_want(), false)
+  let rt = expr(ck, e.a[1], t.no_want(), false)
+  let is_cmp = op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">="
+  if lt.k == "unknown" || rt.k == "unknown" {
+    if is_cmp {
+      return t.ty("bool")
+    }
+    return c.unknown_ty()
+  }
+  if op == "+" {
+    if lt.k == "text" && rt.k == "text" {
+      return t.ty("text")
+    }
+    if lt.k == "list" && rt.k == "list" {
+      if t.same(t.inner(lt), t.inner(rt)) {
+        return lt
+      }
+      return bad(ck, e, lt, rt, "")
+    }
+    if lt.k == "text" || rt.k == "text" {
+      return bad(ck, e, lt, rt, "; put values into text with \"\{name\}\"")
+    }
+  }
+  if op == "+" || op == "-" || op == "*" {
+    if !t.is_numeric(lt) || !t.is_numeric(rt) {
+      return bad(ck, e, lt, rt, "")
+    }
+    if lt.k == "int" && rt.k == "int" {
+      return t.ty("int")
+    }
+    widen_ints(e, lt, rt)
+    return t.ty("num")
+  }
+  if op == "/" {
+    if !t.is_numeric(lt) || !t.is_numeric(rt) {
+      return bad(ck, e, lt, rt, "")
+    }
+    widen_ints(e, lt, rt)
+    return t.ty("num")
+  }
+  if op == "%" {
+    if lt.k != "int" || rt.k != "int" {
+      return bad(ck, e, lt, rt, "; % works on int only")
+    }
+    return t.ty("int")
+  }
+  if op == "@" {
+    err(ck, "C0901", e, "'@' (matrix multiply) arrives in Phase 3 of Cortex")
+    return c.unknown_ty()
+  }
+  if op == "<" || op == "<=" || op == ">" || op == ">=" {
+    if !t.is_numeric(lt) || !t.is_numeric(rt) {
+      return bad(ck, e, lt, rt, "; only numbers can be ordered")
+    }
+    if lt.k != rt.k {
+      widen_ints(e, lt, rt)
+    }
+    return t.ty("bool")
+  }
+  if op == "==" || op == "!=" {
+    if lt.k == "opt" || rt.k == "opt" {
+      if lt.k == "none" || rt.k == "none" {
+        return t.ty("bool")
+      }
+      return bad(ck, e, lt, rt, "; compare an optional value with none first")
+    }
+    if t.is_numeric(lt) && t.is_numeric(rt) {
+      if lt.k != rt.k {
+        widen_ints(e, lt, rt)
+      }
+      return t.ty("bool")
+    }
+    if !t.is_scalar(lt) || !t.is_scalar(rt) {
+      return bad(ck, e, lt, rt, "; only int, num, bool, text and enum values can be compared")
+    }
+    if !t.same(lt, rt) {
+      return bad(ck, e, lt, rt, "")
+    }
+    return t.ty("bool")
+  }
+  return bad(ck, e, lt, rt, "")
+}
+
+// ── calls ────────────────────────────────────────────────────────────────
+
+fn plural(n: int) -> text {
+  if n == 1 {
+    return ""
+  }
+  return "s"
+}
+
+fn check_args_only(ck: Ck, e: c.Node) -> none {
+  for a in e.b {
+    expr(ck, a, t.no_want(), false)
+  }
+}
+
+fn call(ck: Ck, e: c.Node, want: c.Ty, stmt_level: bool) -> c.Ty {
+  let callee = e.a[0]
+  let args = e.b
+  if callee.kind == "tname" && !callee.flag && (callee.name == "Ok" || callee.name == "Err") {
+    let name = callee.name
+    e.res = "ctor"
+    e.res_name = name
+    if len(args) != 1 {
+      let n = len(args)
+      err(ck, "C0202", e, "{name} takes 1 value, got {n}")
+      check_args_only(ck, e)
+      return c.unknown_ty()
+    }
+    if name == "Ok" {
+      if want.k == "result" {
+        against(ck, args[0], t.inner(want), "this")
+        return want
+      }
+      return t.result_of(expr(ck, args[0], t.no_want(), false))
+    }
+    against(ck, args[0], c.error_ty(), "the error")
+    if want.k == "result" {
+      return want
+    }
+    if want.k == "" {
+      err(ck, "C0204", e, "Err(…) needs a known Result type here; annotate the variable: let r: Result[int] = Err(…)")
+    }
+    return t.result_of(c.unknown_ty())
+  }
+  if callee.kind == "name" && !has_binding(ck.scope, callee.name) && !has(ck.m.fns, callee.name) && !has(ck.m.consts, callee.name) {
+    if c.contains_text(builtins, callee.name) {
+      return builtin(ck, callee.name, e, want, stmt_level)
+    }
+    if c.contains_text(later_builtins, callee.name) {
+      let cn = callee.name
+      err(ck, "C0901", callee, "'{cn}' arrives in Phase 2 of Cortex")
+      check_args_only(ck, e)
+      return c.unknown_ty()
+    }
+  }
+  if callee.kind == "field" && callee.a[0].kind == "name" {
+    let ns = callee.a[0].name
+    if c.contains_text(namespace_names, ns) && !has_binding(ck.scope, ns) && !has(ck.m.imports, ns) {
+      let full = ns + "." + callee.name
+      let members = namespace_members(ns)
+      if !c.contains_text(members, callee.name) {
+        let hint = c.closest(callee.name, members)
+        if hint == "" {
+          err(ck, "C0102", callee, "unknown function '{full}'")
+        } else {
+          c.add_fix(ck.bag, "C0102", callee.line, callee.col, callee.len, "unknown function '{full}' — did you mean {ns}.{hint}?", hint)
+        }
+        check_args_only(ck, e)
+        return c.unknown_ty()
+      }
+      return builtin(ck, full, e, want, stmt_level)
+    }
+  }
+  if callee.kind == "field" && (callee.name == "is_ok" || callee.name == "is_err" || callee.name == "unwrap_or") {
+    let ot = expr(ck, callee.a[0], t.no_want(), false)
+    let name = callee.name
+    if ot.k == "result" {
+      e.res = "method"
+      e.res_name = name
+      var n = 0
+      if name == "unwrap_or" {
+        n = 1
+      }
+      if len(args) != n {
+        let got = len(args)
+        let s = plural(n)
+        err(ck, "C0202", e, "{name} takes {n} argument{s}, got {got}")
+        check_args_only(ck, e)
+        return c.unknown_ty()
+      }
+      if name == "unwrap_or" {
+        against(ck, args[0], t.inner(ot), "the default")
+        return t.inner(ot)
+      }
+      return t.ty("bool")
+    }
+    if ot.k != "unknown" {
+      let s = t.show(ot)
+      err(ck, "C0106", callee, "{s} has no method '{name}'")
+    }
+    check_args_only(ck, e)
+    return c.unknown_ty()
+  }
+  let ct = expr(ck, callee, t.no_want(), false)
+  if ct.k == "unknown" {
+    check_args_only(ck, e)
+    return c.unknown_ty()
+  }
+  if ct.k != "fn" {
+    let s = t.show(ct)
+    err(ck, "C0201", callee, "{s} is not a function")
+    check_args_only(ck, e)
+    return c.unknown_ty()
+  }
+  let direct = callee.res == "global" && callee.res_what == "fn"
+  if direct {
+    e.res = "global"
+    e.res_mod = callee.res_mod
+    e.res_name = callee.res_name
+    e.res_what = "fn"
+  } else {
+    e.res = "value"
+  }
+  let np = len(ct.el)
+  if len(args) != np {
+    var sig = t.show(ct)
+    if direct {
+      sig = sig_text(ck, callee)
+    }
+    let got = len(args)
+    let s = plural(np)
+    err_expected(ck, "C0202", e, "expected {np} argument{s}, got {got}", sig)
+  }
+  var i = 0
+  for a in args {
+    if i < np {
+      let num = i + 1
+      against(ck, a, ct.el[i], "argument {num}")
+    } else {
+      expr(ck, a, t.no_want(), false)
+    }
+    i += 1
+  }
+  for eff in ct.effs {
+    use_effect(ck, eff, e)
+  }
+  return t.ret_of(ct)
+}
+
+fn find_mod(ck: Ck, path: text) -> Mod {
+  if ck.m.path == path {
+    return ck.m
+  }
+  for name in keys(ck.m.imports) {
+    let m = ck.m.imports[name]
+    if m.path == path {
+      return m
+    }
+  }
+  return ck.m
+}
+
+fn sig_text(ck: Ck, callee: c.Node) -> text {
+  let f = find_mod(ck, callee.res_mod).fns[callee.res_name]
+  var ps: list[text] = []
+  var i = 0
+  while i < len(f.param_names) {
+    ps = append(ps, f.param_names[i] + ": " + t.show(f.params[i]))
+    i += 1
+  }
+  let fname = f.name
+  return "fn {fname}(" + c.join_texts(ps, ", ") + ") -> " + t.show(f.ret)
+}
+
+/// Check an argument against a predicate named by `pred`.
+fn need(ck: Ck, name: text, a: c.Node, pred: text, what: text) -> c.Ty {
+  let at = expr(ck, a, t.no_want(), false)
+  var ok = true
+  let k = at.k
+  if pred == "scalar" {
+    ok = t.is_scalar(at)
+  } else if pred == "sized" {
+    ok = k == "text" || k == "list" || k == "map"
+  } else if pred == "to_int" {
+    ok = k == "text" || k == "num" || k == "int"
+  } else if pred == "to_num" {
+    ok = k == "text" || k == "int" || k == "num"
+  } else if pred == "copyable" {
+    ok = k == "list" || k == "map" || k == "record"
+  } else if pred == "numeric" {
+    ok = t.is_numeric(at)
+  } else if pred == "map" {
+    ok = k == "map"
+  }
+  if k != "unknown" && !ok {
+    let s = t.show(at)
+    c.add_expected(ck.bag, "C0201", a.line, a.col, a.len, "{name} needs {what}, not {s}", what)
+  }
+  return at
+}
+
+fn builtin(ck: Ck, name: text, e: c.Node, want: c.Ty, stmt_level: bool) -> c.Ty {
+  e.res = "builtin"
+  e.res_name = name
+  let args = e.b
+  let n = arity(name)
+  if len(args) != n {
+    let got = len(args)
+    let s = plural(n)
+    err(ck, "C0202", e, "{name} takes {n} argument{s}, got {got}")
+    check_args_only(ck, e)
+    return c.unknown_ty()
+  }
+  let int_t = t.ty("int")
+  let text_t = t.ty("text")
+  if name == "print" {
+    if !stmt_level {
+      err(ck, "C0219", e, "print has no value; call it on its own line")
+    }
+    need(ck, name, args[0], "scalar", "an int, num, bool, text or enum")
+    use_effect(ck, c.new_effect("io"), e)
+    return t.ty("none")
+  }
+  if name == "panic" {
+    if !stmt_level {
+      err(ck, "C0219", e, "panic stops the program; call it on its own line")
+    }
+    against(ck, args[0], text_t, "this")
+    return t.ty("never")
+  }
+  if name == "len" {
+    need(ck, name, args[0], "sized", "a text, list or map")
+    return int_t
+  }
+  if name == "str" {
+    need(ck, name, args[0], "scalar", "an int, num, bool, text or enum")
+    return text_t
+  }
+  if name == "to_int" {
+    need(ck, name, args[0], "to_int", "a text or num")
+    return int_t
+  }
+  if name == "to_num" {
+    need(ck, name, args[0], "to_num", "a text or int")
+    return t.ty("num")
+  }
+  if name == "div" {
+    against(ck, args[0], int_t, "this")
+    against(ck, args[1], int_t, "this")
+    return int_t
+  }
+  if name == "copy" {
+    return need(ck, name, args[0], "copyable", "a list, map or record")
+  }
+  if name == "range" {
+    against(ck, args[0], int_t, "this")
+    return t.list_of(int_t)
+  }
+  if name == "min" || name == "max" {
+    let a = need(ck, name, args[0], "numeric", "numbers")
+    let b = need(ck, name, args[1], "numeric", "numbers")
+    if a.k == "int" && b.k == "int" {
+      return int_t
+    }
+    if a.k == "int" {
+      args[0].widen = true
+    }
+    if b.k == "int" {
+      args[1].widen = true
+    }
+    return t.ty("num")
+  }
+  if name == "abs" {
+    let a = need(ck, name, args[0], "numeric", "a number")
+    if a.k == "num" {
+      return t.ty("num")
+    }
+    return int_t
+  }
+  if name == "keys" {
+    need(ck, name, args[0], "map", "a map")
+    return t.list_of(text_t)
+  }
+  if name == "values" {
+    let m = need(ck, name, args[0], "map", "a map")
+    if m.k == "map" {
+      return t.list_of(t.inner(m))
+    }
+    return c.unknown_ty()
+  }
+  if name == "has" {
+    need(ck, name, args[0], "map", "a map")
+    against(ck, args[1], text_t, "the key")
+    return t.ty("bool")
+  }
+  if name == "append" || name == "resize" {
+    var lw = t.no_want()
+    if want.k == "list" {
+      lw = want
+    }
+    let lt = expr(ck, args[0], lw, false)
+    if name == "resize" {
+      against(ck, args[1], int_t, "the size")
+    }
+    let last = args[len(args) - 1]
+    if lt.k != "list" {
+      if lt.k != "unknown" {
+        let s = t.show(lt)
+        err(ck, "C0201", args[0], "{name} needs a list, not {s}")
+      }
+      expr(ck, last, t.no_want(), false)
+      return c.unknown_ty()
+    }
+    if name == "append" {
+      against(ck, last, t.inner(lt), "the item")
+    } else {
+      against(ck, last, t.inner(lt), "the fill value")
+    }
+    return lt
+  }
+  if name == "join" {
+    against(ck, args[0], t.list_of(text_t), "this")
+    against(ck, args[1], text_t, "the separator")
+    return text_t
+  }
+  if name == "split" {
+    against(ck, args[0], text_t, "this")
+    against(ck, args[1], text_t, "the separator")
+    return t.list_of(text_t)
+  }
+  if name == "trim" || name == "upper" || name == "lower" {
+    against(ck, args[0], text_t, "this")
+    return text_t
+  }
+  if name == "contains" {
+    against(ck, args[0], text_t, "this")
+    against(ck, args[1], text_t, "this")
+    return t.ty("bool")
+  }
+  if name == "replace" {
+    for a in args {
+      against(ck, a, text_t, "this")
+    }
+    return text_t
+  }
+  if name == "is_digits" {
+    against(ck, args[0], text_t, "this")
+    return t.ty("bool")
+  }
+  if name == "code_at" {
+    against(ck, args[0], text_t, "this")
+    against(ck, args[1], int_t, "the index")
+    return int_t
+  }
+  if name == "from_code" {
+    against(ck, args[0], int_t, "this")
+    return text_t
+  }
+  if name == "slice" {
+    against(ck, args[0], text_t, "this")
+    against(ck, args[1], int_t, "the start")
+    against(ck, args[2], int_t, "the end")
+    return text_t
+  }
+  if name == "index_of" {
+    against(ck, args[0], text_t, "this")
+    against(ck, args[1], text_t, "this")
+    return int_t
+  }
+  if name == "sys.args" {
+    use_effect(ck, c.new_effect("io"), e)
+    return t.list_of(text_t)
+  }
+  if name == "sys.cwd" {
+    use_effect(ck, c.new_effect("io"), e)
+    return text_t
+  }
+  if name == "sys.exec" {
+    against(ck, args[0], text_t, "the command")
+    use_effect(ck, c.new_effect("proc"), e)
+    return t.result_of(text_t)
+  }
+  if name == "sys.run" {
+    against(ck, args[0], text_t, "the directory")
+    against(ck, args[1], text_t, "the program")
+    use_effect(ck, c.new_effect("proc"), e)
+    return int_t
+  }
+  if name == "sys.err" || name == "sys.set_exit" {
+    if !stmt_level {
+      err(ck, "C0219", e, "{name} has no value; call it on its own line")
+    }
+    if name == "sys.err" {
+      against(ck, args[0], text_t, "this")
+    } else {
+      against(ck, args[0], int_t, "this")
+    }
+    use_effect(ck, c.new_effect("io"), e)
+    return t.ty("none")
+  }
+  if name == "rand" {
+    against(ck, args[0], int_t, "this")
+    use_effect(ck, c.new_effect("random"), e)
+    return int_t
+  }
+  if name == "fs.read_text" || name == "fs.write_text" {
+    against(ck, args[0], text_t, "the path")
+    if name == "fs.write_text" {
+      against(ck, args[1], text_t, "the text")
+    }
+    var kind = "fs.write"
+    if name == "fs.read_text" {
+      kind = "fs.read"
+    }
+    let lit = literal_text(args[0])
+    if lit.ok {
+      let p = t.normalize_path(lit.value)
+      if p == "!" {
+        err(ck, "C0304", args[0], "the path " + c.json_text(lit.value) + " leaves the project; use a path inside it without '..'")
+      } else {
+        use_effect(ck, c.effect_with(kind, p), e)
+      }
+    } else {
+      use_effect(ck, c.dynamic_effect(kind), e)
+    }
+    if name == "fs.read_text" {
+      return t.result_of(text_t)
+    }
+    return t.result_of(t.ty("none"))
+  }
+  if name == "http.get" {
+    against(ck, args[0], text_t, "the URL")
+    let lit = literal_text(args[0])
+    var host = ""
+    if lit.ok {
+      host = t.host_of(lit.value)
+      if host == "" {
+        err(ck, "C0201", args[0], "http.get needs an http:// or https:// URL")
+      }
+    }
+    if host != "" {
+      use_effect(ck, c.effect_with("net", host), e)
+    } else {
+      use_effect(ck, c.dynamic_effect("net"), e)
+    }
+    return t.result_of(text_t)
+  }
+  return c.unknown_ty()
+}

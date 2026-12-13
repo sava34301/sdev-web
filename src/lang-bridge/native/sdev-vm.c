@@ -29,7 +29,8 @@
 #define STACK_BASE   0x14000U
 #define CALL_BASE    0x18000U
 #define CODE_BASE    0x1C000U
-#define HEAP_BASE    0x30000U
+#define HEAP_BASE    0x100000U
+#define CODE_MAX     (HEAP_BASE - CODE_BASE)
 
 #define TOME_MAGIC   0x7FED10E5
 #define CLOS_MAGIC   0x7FC105E5
@@ -500,6 +501,13 @@ static uint32_t host_read_file(Vm *vm, const char *path_raw, uint32_t path_len) 
     return vm_alloc_str(vm, vm->stdin_src, (uint32_t)vm->stdin_len);
   }
 
+  if (strcmp(path, "sdev:cwd") == 0) {
+    free(path);
+    char buf[4096];
+    if (!getcwd(buf, sizeof buf)) buf[0] = '\0';
+    return vm_alloc_str(vm, buf, (uint32_t)strlen(buf));
+  }
+
   if (strcmp(path, "sdev:args") == 0) {
     free(path);
     size_t total = 0;
@@ -660,6 +668,55 @@ static uint32_t host_read_file(Vm *vm, const char *path_raw, uint32_t path_len) 
     uint32_t res = vm_alloc_str(vm, buf, (uint32_t)len);
     free(buf);
     return res;
+  }
+
+  // "sdev:run:<dir>\n<program>": run a v2 program text in <dir> with this
+  // same VM, stdio inherited, and answer its exit code.
+  if (strncmp(path, "sdev:run:", 9) == 0) {
+    const char *spec = path + 9;
+    const char *nl = strchr(spec, '\n');
+    char dir[4096];
+    dir[0] = '\0';
+    const char *prog = spec;
+    if (nl) {
+      size_t dl = (size_t)(nl - spec);
+      if (dl >= sizeof dir) dl = sizeof dir - 1;
+      memcpy(dir, spec, dl);
+      dir[dl] = '\0';
+      prog = nl + 1;
+    }
+    char tmpl[] = "/tmp/sdev-run-XXXXXX.sdev";
+    int code = 1;
+    int fd = mkstemps(tmpl, 5);
+    if (fd >= 0) {
+      size_t left = strlen(prog);
+      const char *at = prog;
+      int ok = 1;
+      while (left > 0) {
+        ssize_t w = write(fd, at, left);
+        if (w <= 0) { ok = 0; break; }
+        at += w;
+        left -= (size_t)w;
+      }
+      close(fd);
+      if (ok) {
+        fflush(stdout);
+        fflush(stderr);
+        pid_t pid = fork();
+        if (pid == 0) {
+          if (dir[0] && chdir(dir) != 0) _exit(1);
+          execl("/proc/self/exe", "sdev-vm", tmpl, (char *)NULL);
+          _exit(127);
+        }
+        int st = 0;
+        if (pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st)) code = WEXITSTATUS(st);
+      }
+      unlink(tmpl);
+    }
+    free(path);
+    char buf[16];
+    int blen = snprintf(buf, sizeof buf, "%d", code);
+    return vm_alloc_str(vm, buf, (uint32_t)blen);
   }
 
   if (strncmp(path, "sdev:exec:", 10) == 0) {
@@ -1365,6 +1422,11 @@ static void vm_run(Vm *vm) {
 }
 
 static void vm_init(Vm *vm, const uint8_t *bc, uint32_t bc_len, const uint8_t *pool, uint32_t pool_len) {
+  if (bc_len > CODE_MAX || pool_len > VAR_BASE) {
+    fprintf(stderr, "sdev-vm: program too large (%u bytes of bytecode, max %u; %u bytes of strings, max %u)\n",
+            bc_len, (unsigned)CODE_MAX, pool_len, (unsigned)VAR_BASE);
+    exit(1);
+  }
   memset(vm, 0, sizeof(*vm));
   vm->mem_cap = MEM_INIT_CAPACITY;
   vm->mem = (uint8_t *)calloc(vm->mem_cap, 1);
@@ -1412,7 +1474,7 @@ static int compile_with_driver(
 
   size_t cur = 0;
   int32_t bcl = vm.dumped[cur++];
-  if (bcl < 0 || bcl > 0x14000 || cur + (size_t)bcl > vm.dumped_len) {
+  if (bcl < 0 || bcl > (int32_t)CODE_MAX || cur + (size_t)bcl > vm.dumped_len) {
     if (out_err) *out_err = strdup("bytecode buffer overflow");
     vm_destroy(&vm);
     return 0;

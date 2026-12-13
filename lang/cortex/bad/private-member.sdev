@@ -1,0 +1,7 @@
+#!sdev cortex
+// expect: C0107
+import util.helpers
+
+fn main() -> none effects [io] {
+  print(helpers._hidden())
+}

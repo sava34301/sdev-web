@@ -1,0 +1,5 @@
+#!sdev cortex
+// expect: C0101
+fn f(n: integer) -> int {
+  return 1
+}

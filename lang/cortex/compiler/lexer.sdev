@@ -1,0 +1,491 @@
+#!sdev cortex
+
+// Lexer for Cortex, written in Cortex (mirrors src/lang/cortex/lexer.ts).
+
+import common as c
+
+const marker: text = "#!sdev cortex"
+
+const keywords: text = "|agent|approve|as|assistant|budget|break|const|continue|dataset|effects|else|enum|eval|example|expect|false|fn|for|from_json|human|if|import|in|let|match|model|net|none|on|over|prompt|require|retries|return|schema|schema_json|stop|system|temperature|test|todo|tool|tools|train|true|user|using|var|weight|when|while|"
+
+const continues: list[text] = [",", "(", "[", "+", "-", "*", "/", "%", "@", "==", "!=", "<", "<=", ">", ">=", "&&", "||", "=", "+=", "-=", "*=", "/=", "->", "=>", "..", ":", "!"]
+
+const ops2: list[text] = ["..", "->", "=>", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/="]
+
+const ops1: text = "+-*/%@=<>!?.,:()[]\{\}"
+
+schema Lexed {
+  tokens: list[c.Token]
+  n: int
+  comments: list[c.Comment]
+}
+
+schema LexState {
+  src: text
+  i: int
+  line: int
+  line_start: int
+  depth: int
+  line_has_code: bool
+  out: Lexed
+  bag: c.Bag
+  failed: bool
+}
+
+fn is_keyword(w: text) -> bool {
+  return index_of(keywords, "|" + w + "|") >= 0
+}
+
+fn is_continuation(op: text) -> bool {
+  return c.contains_text(continues, op)
+}
+
+fn new_token(kind: text, value: text, line: int, col: int, width: int, end_line: int) -> c.Token {
+  return c.new_token(kind, value, line, col, width, end_line)
+}
+
+fn push(st: LexState, t: c.Token) -> none {
+  let out = st.out
+  if out.n == len(out.tokens) {
+    out.tokens = resize(out.tokens, out.n * 2 + 16, t)
+  }
+  out.tokens[out.n] = t
+  out.n += 1
+}
+
+fn push_code(st: LexState, t: c.Token) -> none {
+  push(st, t)
+  st.line_has_code = true
+}
+
+fn last_kind(st: LexState) -> text {
+  if st.out.n == 0 {
+    return ""
+  }
+  return st.out.tokens[st.out.n - 1].kind
+}
+
+fn last_value(st: LexState) -> text {
+  if st.out.n == 0 {
+    return ""
+  }
+  return st.out.tokens[st.out.n - 1].value
+}
+
+fn col_now(st: LexState) -> int {
+  return c.width(slice(st.src, st.line_start, st.i)) + 1
+}
+
+fn ch(st: LexState, k: int) -> int {
+  if k >= len(st.src) {
+    return -1
+  }
+  return code_at(st.src, k)
+}
+
+fn eof_token(line: int) -> c.Token {
+  return new_token("eof", "", line, 1, 0, line)
+}
+
+/// Turn source text into tokens and comments. Errors go to `bag`.
+fn lex(source: text, bag: c.Bag) -> Lexed {
+  let cr = from_code(13)
+  let src = c.replace_all(c.replace_all(source, cr + "\n", "\n"), cr, "\n")
+  let empty_tokens: list[c.Token] = []
+  let empty_comments: list[c.Comment] = []
+  let out = Lexed { tokens: empty_tokens, n: 0, comments: empty_comments }
+  let first_nl = index_of(src, "\n")
+  var first = src
+  if first_nl >= 0 {
+    first = slice(src, 0, first_nl)
+  }
+  first = c.trim_end_ws(first)
+  if first != marker {
+    var mlen = c.width(first)
+    if mlen < 1 {
+      mlen = 1
+    }
+    c.add_fix(bag, "C0506", 1, 1, mlen, "the first line must be exactly '{marker}'", marker)
+    out.tokens = [eof_token(1)]
+    out.n = 1
+    return out
+  }
+  var start = len(src)
+  if first_nl >= 0 {
+    start = first_nl + 1
+  }
+  let st = LexState {
+    src: src,
+    i: start,
+    line: 2,
+    line_start: start,
+    depth: 0,
+    line_has_code: false,
+    out: out,
+    bag: bag,
+    failed: false,
+  }
+  while st.i < len(src) && !st.failed {
+    step(st)
+  }
+  if st.failed {
+    push(st, eof_token(st.line))
+  } else {
+    if st.out.n > 0 && last_kind(st) != "nl" {
+      push(st, new_token("nl", "\n", st.line, col_now(st), 0, st.line))
+    }
+    push(st, eof_token(st.line))
+  }
+  out.tokens = resize(out.tokens, out.n, eof_token(st.line))
+  return out
+}
+
+fn step(st: LexState) -> none {
+  let src = st.src
+  let cc = ch(st, st.i)
+  if cc == 10 {
+    let pk = last_kind(st)
+    let suppress = st.depth > 0 || st.out.n == 0 || pk == "nl" || (pk == "op" && is_continuation(last_value(st)))
+    if !suppress {
+      push(st, new_token("nl", "\n", st.line, col_now(st), 1, st.line))
+    }
+    st.i += 1
+    st.line += 1
+    st.line_start = st.i
+    st.line_has_code = false
+    return
+  }
+  if cc == 32 || cc == 9 {
+    st.i += 1
+    return
+  }
+  // Comments and doc comments.
+  if cc == 47 && ch(st, st.i + 1) == 47 {
+    var end = c.find_from(src, "\n", st.i)
+    if end < 0 {
+      end = len(src)
+    }
+    let body = slice(src, st.i, end)
+    if c.starts_with(body, "///") && !st.line_has_code {
+      let doc = c.trim_end_ws(drop_one_space(c.rest_from(body, 3)))
+      push(st, new_token("doc", doc, st.line, col_now(st), c.width(body), st.line))
+      st.line_has_code = true
+    } else {
+      let cm = c.new_comment(st.line, c.trim_end_ws(drop_one_space(c.rest_from(body, 2))), st.line_has_code)
+      st.out.comments = append(st.out.comments, cm)
+    }
+    st.i = end
+    return
+  }
+  let start_col = col_now(st)
+  let start_line = st.line
+  if cc == 34 {
+    lex_text(st, start_line, start_col)
+    return
+  }
+  if c.is_digit(cc) {
+    lex_number(st, start_col)
+    return
+  }
+  if c.is_ident_start(cc) {
+    var j = st.i
+    while j < len(src) && c.is_ident_char(code_at(src, j)) {
+      j += 1
+    }
+    let word = slice(src, st.i, j)
+    var kind = "ident"
+    if is_keyword(word) {
+      kind = "kw"
+    } else if c.is_upper(code_at(word, 0)) {
+      kind = "type"
+    }
+    push_code(st, new_token(kind, word, st.line, start_col, len(word), st.line))
+    st.i = j
+    return
+  }
+  var op = ""
+  for o in ops2 {
+    if op == "" && st.i + 2 <= len(src) && slice(src, st.i, st.i + 2) == o {
+      op = o
+    }
+  }
+  if op == "" && index_of(ops1, from_code(cc)) >= 0 {
+    op = from_code(cc)
+  }
+  if op != "" {
+    if op == "(" || op == "[" {
+      st.depth += 1
+    }
+    if (op == ")" || op == "]") && st.depth > 0 {
+      st.depth -= 1
+    }
+    push_code(st, new_token("op", op, st.line, start_col, len(op), st.line))
+    st.i += len(op)
+    return
+  }
+  let bad = slice(src, st.i, st.i + 1)
+  c.add(st.bag, "C0504", st.line, start_col, 1, "unexpected character '{bad}'")
+  st.failed = true
+}
+
+fn drop_one_space(s: text) -> text {
+  if c.starts_with(s, " ") {
+    return c.rest_from(s, 1)
+  }
+  return s
+}
+
+fn lex_number(st: LexState, start_col: int) -> none {
+  let src = st.src
+  var j = st.i
+  while j < len(src) && (c.is_digit(code_at(src, j)) || code_at(src, j) == 95) {
+    j += 1
+  }
+  var is_num = false
+  if ch(st, j) == 46 && c.is_digit(ch(st, j + 1)) {
+    is_num = true
+    j += 1
+    while j < len(src) && (c.is_digit(code_at(src, j)) || code_at(src, j) == 95) {
+      j += 1
+    }
+  }
+  if (ch(st, j) == 101 || ch(st, j) == 69) && (c.is_digit(ch(st, j + 1)) || ch(st, j + 1) == 43 || ch(st, j + 1) == 45) {
+    var k = j + 1
+    if ch(st, k) == 43 || ch(st, k) == 45 {
+      k += 1
+    }
+    if c.is_digit(ch(st, k)) {
+      is_num = true
+      j = k
+      while j < len(src) && c.is_digit(code_at(src, j)) {
+        j += 1
+      }
+    }
+  }
+  let raw = slice(src, st.i, j)
+  var kind = "int"
+  if is_num {
+    kind = "num"
+  }
+  let t = new_token(kind, c.replace_all(raw, "_", ""), st.line, start_col, len(raw), st.line)
+  t.raw = raw
+  push_code(st, t)
+  st.i = j
+}
+
+fn lex_text(st: LexState, start_line: int, start_col: int) -> none {
+  let src = st.src
+  let triple = st.i + 3 <= len(src) && slice(src, st.i, st.i + 3) == "\"\"\""
+  var j = st.i + 1
+  if triple {
+    j = st.i + 3
+  }
+  var closed = false
+  var going = true
+  while going && j < len(src) {
+    let cj = code_at(src, j)
+    if cj == 92 {
+      j += 2
+    } else if triple && j + 3 <= len(src) && slice(src, j, j + 3) == "\"\"\"" {
+      closed = true
+      going = false
+    } else if !triple && cj == 34 {
+      closed = true
+      going = false
+    } else if !triple && cj == 10 {
+      going = false
+    } else {
+      j += 1
+    }
+  }
+  if !closed {
+    c.add(st.bag, "C0508", st.line, start_col, 1, "this text is not closed")
+    st.failed = true
+    return
+  }
+  var end_quote = j + 1
+  var body_start = st.i + 1
+  if triple {
+    end_quote = j + 3
+    body_start = st.i + 3
+  }
+  let raw = slice(src, st.i, end_quote)
+  var body = slice(src, body_start, j)
+  if triple {
+    body = dedent(body)
+  }
+  let parts = parse_text_body(st, body, start_line, start_col)
+  if st.failed {
+    return
+  }
+  var k = st.i
+  while k < end_quote {
+    if code_at(src, k) == 10 {
+      st.line += 1
+      st.line_start = k + 1
+    }
+    k += 1
+  }
+  let t = new_token("text", body, start_line, start_col, c.width(raw), st.line)
+  t.raw = raw
+  t.parts = parts
+  push_code(st, t)
+  st.i = end_quote
+}
+
+/// Remove the common indentation of a triple-quoted text.
+fn dedent(body: text) -> text {
+  var lines = c.split_keep(body, "\n")
+  if len(lines) > 1 && c.is_blank(lines[0]) {
+    lines = drop_first(lines)
+  }
+  if len(lines) > 1 && c.is_blank(lines[len(lines) - 1]) {
+    lines = resize(lines, len(lines) - 1, "")
+  }
+  var common = -1
+  for l in lines {
+    if !c.is_blank(l) {
+      let ind = c.indent_of(l)
+      if common < 0 || ind < common {
+        common = ind
+      }
+    }
+  }
+  if common < 0 {
+    common = 0
+  }
+  var out: list[text] = []
+  for l in lines {
+    var cut = c.indent_of(l)
+    if common < cut {
+      cut = common
+    }
+    out = append(out, c.rest_from(l, cut))
+  }
+  return c.join_texts(out, "\n")
+}
+
+fn drop_first(xs: list[text]) -> list[text] {
+  var out: list[text] = []
+  var i = 1
+  while i < len(xs) {
+    out = append(out, xs[i])
+    i += 1
+  }
+  return out
+}
+
+fn is_interp_path(s: text) -> bool {
+  if len(s) == 0 {
+    return false
+  }
+  let c0 = code_at(s, 0)
+  if !(c.is_lower(c0) || c0 == 95) {
+    return false
+  }
+  var after_dot = false
+  var i = 1
+  while i < len(s) {
+    let k = code_at(s, i)
+    if k == 46 {
+      if after_dot {
+        return false
+      }
+      after_dot = true
+    } else if after_dot {
+      if !c.is_ident_start(k) {
+        return false
+      }
+      after_dot = false
+    } else if !c.is_ident_char(k) {
+      return false
+    }
+    i += 1
+  }
+  return !after_dot
+}
+
+fn parse_text_body(st: LexState, body: text, line: int, col: int) -> list[c.Part] {
+  var parts: list[c.Part] = []
+  var lit = ""
+  var k = 0
+  while k < len(body) {
+    let code = code_at(body, k)
+    if code == 92 {
+      var mapped = ""
+      var ok = true
+      if k + 1 >= len(body) {
+        ok = false
+      } else {
+        let nx = code_at(body, k + 1)
+        if nx == 110 {
+          mapped = "\n"
+        } else if nx == 116 {
+          mapped = "\t"
+        } else if nx == 92 {
+          mapped = "\\"
+        } else if nx == 34 {
+          mapped = "\""
+        } else if nx == 123 {
+          mapped = "\{"
+        } else if nx == 125 {
+          mapped = "\}"
+        } else {
+          ok = false
+        }
+      }
+      if !ok {
+        let shown = slice(body, k + 1, k + 2)
+        c.add(st.bag, "C0509", line, col, 2, "unknown escape '\\{shown}' (use \\n \\t \\\\ \\\" \\\{ \\\})")
+        st.failed = true
+        return parts
+      }
+      lit = lit + mapped
+      k += 2
+    } else if code == 123 {
+      let end = c.find_from(body, "\}", k)
+      var inner = ""
+      if end >= 0 {
+        inner = c.trim_ws(slice(body, k + 1, end))
+      }
+      if end < 0 || !is_interp_path(inner) {
+        c.add(st.bag, "C0503", line, col, 1, "only a name or name.field may go inside \{\} in text; write \\\{ for a literal brace")
+        st.failed = true
+        return parts
+      }
+      if lit != "" {
+        parts = append(parts, lit_part(lit))
+      }
+      lit = ""
+      let p = c.new_part()
+      p.is_lit = false
+      p.path = c.split_keep(inner, ".")
+      p.line = line
+      p.col = col
+      p.len = 1
+      parts = append(parts, p)
+      k = end + 1
+    } else if code == 125 {
+      c.add(st.bag, "C0503", line, col, 1, "a '\}' in text must be written \\\}")
+      st.failed = true
+      return parts
+    } else {
+      var j = k + 1
+      while j < len(body) && code_at(body, j) != 92 && code_at(body, j) != 123 && code_at(body, j) != 125 {
+        j += 1
+      }
+      lit = lit + slice(body, k, j)
+      k = j
+    }
+  }
+  if lit != "" || len(parts) == 0 {
+    parts = append(parts, lit_part(lit))
+  }
+  return parts
+}
+
+fn lit_part(s: text) -> c.Part {
+  let p = c.new_part()
+  p.lit = s
+  return p
+}

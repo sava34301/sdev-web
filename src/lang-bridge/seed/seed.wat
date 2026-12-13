@@ -15,8 +15,10 @@
 ;;   0x10000..0x13FFF  global variable slots (256 slots × 4 bytes → rounded)
 ;;   0x14000..0x17FFF  operand stack (u32 cells; sp grows up)
 ;;   0x18000..0x1BFFF  call stack (frames of ret_ip, saved_fp, locals…)
-;;   0x1C000..0x2FFFF  bytecode program (u8 stream, up to 80 KiB)
-;;   0x30000..0x1FFFFFF bump-pointer heap (lists, dynamic strings; ~31.8 MiB).
+;;   0x1C000..0xFFFFF  bytecode program (u8 stream, up to 912 KiB; CALL's
+;;                     u16 target reaches 64 KiB, so compilers call functions
+;;                     beyond it with PUSH_I32 + CALLV)
+;;   0x100000..        bump-pointer heap (lists, dynamic strings; grows on demand).
 ;;   The heap is a bump allocator with no reclamation, so self-hosting the
 ;;   full codegen (which churns string temporaries) needs the wide arena.
 ;;
@@ -128,12 +130,12 @@
   (global $STACK_BASE i32 (i32.const 0x14000))
   (global $CALL_BASE  i32 (i32.const 0x18000))
   (global $CODE_BASE  i32 (i32.const 0x1C000))
-  (global $HEAP_BASE  i32 (i32.const 0x30000))
+  (global $HEAP_BASE  i32 (i32.const 0x100000))
 
   ;; ---- call-frame registers ---------------------------------------------
   (global $fp  (mut i32) (i32.const 0x18000))  ;; current frame base
   (global $csp (mut i32) (i32.const 0x18000))  ;; call-stack tip
-  (global $hp  (mut i32) (i32.const 0x30000))  ;; heap bump pointer
+  (global $hp  (mut i32) (i32.const 0x100000))  ;; heap bump pointer
 
   ;; ---- Milestone 5v: error handling -------------------------------------
   ;; A handler stack of 16-byte records [handler_ip | sp | fp | csp] lives in

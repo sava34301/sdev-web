@@ -15,6 +15,8 @@
 //   read_file("sdev:args")                → CLI args, one per line
 //   read_file("sdev:ls:<dir>")            → directory entries, one per line
 //   read_file("sdev:exec:<cmd>")          → "<exit>\n<combined output>"
+//   read_file("sdev:run:<dir>\n<program>") → runs a v2 program text in <dir> on
+//                                           this host, stdio inherited → "<exit>"
 //   read_file("sdev:compile:self:<p>")    → "<bytecode hex> <pool hex>" (shipped compiler)
 //   read_file("sdev:compile:stage2:<p>")  → same, compiled by the compiler that
 //                                           lang/compiler/driver.sdev builds today
@@ -29,7 +31,10 @@
 // ─────────────────────────────────────────────────────────────────────────
 
 import { readFileSync, writeFileSync, appendFileSync, readdirSync, unlinkSync } from 'node:fs';
-import { execSync } from 'node:child_process';
+import { execSync, spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join as joinPath } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { compile as selfCompile, compileWith, bakedDriver } from '../src/lang-bridge/compile-self.mjs';
 import { applyFmath, writeBlobToMemory, readSliceFromMemory } from '../src/lang-bridge/seed-vm.mjs';
 
@@ -228,6 +233,7 @@ async function main() {
   };
   const hostRead = (path) => {
     if (table.has(path)) return table.get(path);
+    if (path === 'sdev:cwd') return process.cwd().replace(/\\/g, '/');
     if (path.startsWith('sdev:ls:')) {
       try { return readdirSync(path.slice(8)).join('\n'); } catch { return ''; }
     }
@@ -238,6 +244,22 @@ async function main() {
         return `0\n${out}`;
       } catch (e) {
         return `${e.status ?? 1}\n${(e.stdout ?? '') + (e.stderr ?? '')}`;
+      }
+    }
+    if (path.startsWith('sdev:run:')) {
+      const spec = path.slice(9);
+      const nl = spec.indexOf('\n');
+      const dir = nl < 0 ? '' : spec.slice(0, nl);
+      const tmp = joinPath(tmpdir(), `sdev-run-${process.pid}-${Date.now()}.sdev`);
+      writeFileSync(tmp, nl < 0 ? spec : spec.slice(nl + 1));
+      try {
+        const r = spawnSync(process.execPath, [fileURLToPath(import.meta.url), tmp.replace(/\\/g, '/')], {
+          cwd: dir || undefined,
+          stdio: 'inherit',
+        });
+        return String(r.status ?? 1);
+      } finally {
+        try { unlinkSync(tmp); } catch { /* already gone */ }
       }
     }
     if (path.startsWith('sdev:')) return '';

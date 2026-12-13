@@ -1,0 +1,6 @@
+#!sdev cortex
+// expect: C0102
+fn main() -> none effects [io] {
+  let count = 1
+  print(cuont)
+}

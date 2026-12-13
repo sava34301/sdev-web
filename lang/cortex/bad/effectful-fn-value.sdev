@@ -1,0 +1,14 @@
+#!sdev cortex
+// expect: C0201
+fn log(n: int) -> int effects [io] {
+  print(n)
+  return n
+}
+
+fn twice(f: fn(int) -> int, x: int) -> int {
+  return f(f(x))
+}
+
+fn main() -> none effects [io] {
+  print(twice(log, 1))
+}

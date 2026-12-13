@@ -1,0 +1,8 @@
+#!sdev cortex
+// expect: C0215
+fn f(n: int) -> none effects [io] {
+  match n {
+    _ => print("any")
+    1 => print("one")
+  }
+}

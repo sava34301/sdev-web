@@ -212,9 +212,22 @@ function scopeTypes(locals, em) {
 // reaches any offset below 64 KiB (HALT ends the program whatever frames are
 // open). Programs that fit keep the JMP, so their bytecode never changes.
 // The self-hosted driver (lang/compiler/driver.sdev) makes the same choice.
+//
+// CALL's target is an unsigned 16-bit offset too. A function whose body
+// starts at or beyond 64 KiB is "far": calls to it become
+// `PUSH_I32 <target>; CALLV <n>`, the same indirect call `ref` uses, and a
+// main beyond 64 KiB is entered that way as well. Turning calls far makes
+// the code longer, which can push more functions past 64 KiB, so `compile`
+// repeats until the far set stops growing. Programs below 64 KiB never take
+// this path, so their bytecode never changes.
 
 const JMP_REACH = 0x7fff;
+const CALL_REACH = 0xffff;
 class FarMain extends Error {}
+class FarMainWide extends Error {}
+class FarFns extends Error {
+  constructor(names) { super('far functions'); this.names = names; }
+}
 
 function emit(stmts, em) {
   const funcs = stmts.filter(s => s.k === 'func');
@@ -240,10 +253,19 @@ function emit(stmts, em) {
     }
   }
 
-  // Leading JMP to main (patched later) — or CALL when main is out of reach.
-  em.emit(em.farMain ? OP.CALL : OP.JMP);
-  const jmpToMainPos = em.placeholder16();
-  if (em.farMain) em.emit(0);   // CALL's n_args
+  // Leading JMP to main (patched later) — or CALL when main is out of reach,
+  // or PUSH_I32 + CALLV when main starts beyond 64 KiB.
+  let jmpToMainPos;
+  if (em.farMain === 'wide') {
+    em.emit(OP.PUSH_I32);
+    jmpToMainPos = em.here();
+    em.emitI32(0);
+    em.emit(OP.CALLV); em.emit(0);
+  } else {
+    em.emit(em.farMain ? OP.CALL : OP.JMP);
+    jmpToMainPos = em.placeholder16();
+    if (em.farMain) em.emit(0);   // CALL's n_args
+  }
   const afterJmpToMain = em.here();
 
   // Emit each function body
@@ -262,9 +284,19 @@ function emit(stmts, em) {
     em.emit(OP.PUSH_I32); em.emitI32(0); em.emit(OP.RET);
   }
 
+  // Every function that starts beyond 64 KiB must be called indirectly.
+  const newlyFar = [];
+  for (const [name, info] of em.functions) {
+    if (info.offset > CALL_REACH && !em.farFns.has(name)) newlyFar.push(name);
+  }
+  if (newlyFar.length) throw new FarFns(newlyFar);
+
   // Patch the leading JMP to point at main
-  if (em.farMain) em.patchU16(jmpToMainPos, em.here());
-  else if (em.here() - afterJmpToMain > JMP_REACH) throw new FarMain();
+  if (em.farMain === 'wide') em.patchI32(jmpToMainPos, em.here());
+  else if (em.farMain) {
+    if (em.here() > CALL_REACH) throw new FarMainWide();
+    em.patchU16(jmpToMainPos, em.here());
+  } else if (em.here() - afterJmpToMain > JMP_REACH) throw new FarMain();
   else em.patchI16(jmpToMainPos, em.here() - afterJmpToMain);
 
   // Emit main
@@ -281,8 +313,8 @@ function emit(stmts, em) {
   }
 }
 
-// Code area of the seed VM: CODE_BASE 0x1C000 .. HEAP_BASE 0x30000.
-const MAX_CODE = 0x14000;
+// Code area of the seed VM: CODE_BASE 0x1C000 .. HEAP_BASE 0x100000.
+const MAX_CODE = 0x100000 - 0x1C000;
 
 const collectSets = (body, locals) =>
   collectSetNames(body, locals, (s) => [feList(s.d), feIdx(s.d), s.name]);
@@ -489,6 +521,15 @@ function emitExpr(e, em, locals) {
       if (!info) throw new SdevError(`unknown function ${e.name}`, e.line ?? 0);
       if (e.args.length !== info.arity) throw new SdevError(`${e.name}: expected ${info.arity} args, got ${e.args.length}`, e.line ?? 0);
       for (const a of e.args) emitExpr(a, em, locals);
+      if (em.farFns.has(e.name)) {
+        // Beyond CALL's 16-bit reach: push the target and call indirectly.
+        em.emit(OP.PUSH_I32);
+        info.refSites.push(em.here());
+        em.emitI32(0);
+        em.emit(OP.CALLV);
+        em.emit(e.args.length);
+        return info.retType || 'int';
+      }
       em.emit(OP.CALL);
       const site = em.here();
       em.emitU16(0);            // target placeholder — patched at end
@@ -734,20 +775,27 @@ export function compile(source, opts = {}) {
   const tokens = tokenize(src);
   const classes = desugarKinds(tokens);
   const ast = parseProgram(tokens);
-  const run = (farMain) => {
+  const run = (farMain, farFns) => {
     const em = new Emitter();
     em.farMain = farMain;
+    em.farFns = farFns;
     em.classes = classes;
     em.functions._classes = classes;   // read by the inference pass
     emit(ast, em);
     return em;
   };
-  let em;
-  try {
-    em = run(false);
-  } catch (e) {
-    if (!(e instanceof FarMain)) throw e;
-    em = run(true);
+  let em = null;
+  let farMain = false;
+  const farFns = new Set();
+  while (!em) {
+    try {
+      em = run(farMain, farFns);
+    } catch (e) {
+      if (e instanceof FarMain) farMain = true;
+      else if (e instanceof FarMainWide) farMain = 'wide';
+      else if (e instanceof FarFns) for (const n of e.names) farFns.add(n);
+      else throw e;
+    }
   }
   return {
     bytecode: new Uint8Array(em.bytes),

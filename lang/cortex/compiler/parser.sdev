@@ -1,0 +1,1419 @@
+#!sdev cortex
+
+// Recursive-descent parser for Cortex, written in Cortex (mirrors
+// src/lang/cortex/parser.ts). It stops at the first syntax error: after
+// `fail` the cursor sits on the end-of-file token and every loop ends.
+//
+// Every syntax-tree node is a c.Node; `kind` says what it is.
+//
+//   types        t_name name | t_qual extra=module name | t_list/t_map/t_result a=[el]
+//                t_opt a=[inner] | t_tensor strs=dims | t_net a=[in, out]
+//                t_fn a=params b=[ret] | t_record strs=field names a=field types
+//   expressions  int/num raw extra=value | text parts raw | bool flag | none
+//                name name | tname name extra=member flag=has member
+//                construct name a=fields | list a=items | record a=fields
+//                  (a field is finit: name a=[value])
+//                unary name=op a=[arg] | binary name=op a=[left, right]
+//                call a=[callee] b=args | field a=[obj] name | index a=[obj, index]
+//                try a=[arg] | paren a=[inner] | todo a=[type]
+//                typed name=from_json|schema_json a=[type] | range a=[lo, hi]
+//                train name=net a=[data, options]
+//   statements   (all carry comments, trail/has_trail, blank)
+//                s_let/s_var name a=[type]? b=[value] | s_assign name=op a=[target, value]
+//                s_if a=conditions b=bodies c=[else]? | s_for name a=[iter] b=[body]
+//                s_while a=[cond] b=[body] | s_match a=[subject] b=arms end_comments
+//                  (an arm is arm: a=[pattern] b=[body] flag=is block, comments, trail)
+//                s_return a=[value]? | s_break | s_continue | s_expr a=[expr]
+//                s_expect a=[expr] b=[weight]? | s_require name=op a=[value]
+//   blocks       block a=statements end_comments
+//   patterns     p_ok/p_err name=bind | p_none | p_case name extra=member flag
+//                p_lit a=[value] | p_wild
+//   items        (all carry name + name span, docs, comments, trail, blank)
+//                i_import strs=path num=version flag=has version extra=alias
+//                i_const a=[type] b=[value]
+//                i_fn a=params b=[ret] c=effects flag=has effects d=[body]
+//                  (a param is param: name a=[type]; an effect is effect:
+//                   strs=path a=[arg]? flag=empty parens)
+//                i_schema a=fields end_comments (sfield: name a=[type] b=limits,
+//                  trail, comments; a limit is limit: name=kind a=values)
+//                i_enum a=cases (case: name) | i_model a=[value]
+//                i_prompt a=params b=[ret] extra=model c=lines
+//                  (pline: name=kind a=[value] b=[output]?)
+//                i_tool a=params b=[ret] c=effects flag=approve d=[body]
+//                i_agent a=params b=[ret] extra=model c=lines
+//                  (aline: name=kind strs=names a=[value]?)
+//                i_dataset/i_net a=[type] b=[value]
+//                i_eval strs=[over, as] d=[body] | i_test d=[body]
+//   file         file a=items end_comments
+
+import common as c
+import lexer as lx
+
+schema P {
+  toks: list[c.Token]
+  n: int
+  pos: int
+  comments: list[c.Comment]
+  ci: int
+  last_line: int
+  in_eval: bool
+  failed: bool
+  bag: c.Bag
+}
+
+schema Parsed {
+  ok: bool
+  file: c.Node
+}
+
+const assign_ops: list[text] = ["=", "+=", "-=", "*=", "/="]
+
+const cmp_ops: list[text] = ["==", "!=", "<", "<=", ">", ">="]
+
+/// Parse a whole file. Diagnostics go to `bag`; `ok` is false on any error.
+fn parse(source: text, bag: c.Bag) -> Parsed {
+  let lexed = lx.lex(source, bag)
+  if c.has_errors(bag) {
+    return Parsed { ok: false, file: c.new_node("file", 0, 1, 1, 0) }
+  }
+  let p = P {
+    toks: lexed.tokens,
+    n: len(lexed.tokens),
+    pos: 0,
+    comments: lexed.comments,
+    ci: 0,
+    last_line: 1,
+    in_eval: false,
+    failed: false,
+    bag: bag,
+  }
+  let f = file_node(p)
+  return Parsed { ok: !p.failed, file: f }
+}
+
+// ── token helpers ────────────────────────────────────────────────────────
+
+fn tok(p: P) -> c.Token {
+  return p.toks[p.pos]
+}
+
+fn peek(p: P, k: int) -> c.Token {
+  var at = p.pos + k
+  if at > p.n - 1 {
+    at = p.n - 1
+  }
+  return p.toks[at]
+}
+
+fn kind_now(p: P) -> text {
+  return p.toks[p.pos].kind
+}
+
+fn is_op(p: P, v: text) -> bool {
+  let t = p.toks[p.pos]
+  return t.kind == "op" && t.value == v
+}
+
+fn tok_is_op(t: c.Token, v: text) -> bool {
+  return t.kind == "op" && t.value == v
+}
+
+fn is_kw(p: P, v: text) -> bool {
+  let t = p.toks[p.pos]
+  return t.kind == "kw" && t.value == v
+}
+
+fn is_ident(p: P, v: text) -> bool {
+  let t = p.toks[p.pos]
+  return t.kind == "ident" && t.value == v
+}
+
+fn next(p: P) -> c.Token {
+  let t = p.toks[p.pos]
+  if t.kind != "eof" {
+    p.pos += 1
+  }
+  p.last_line = t.end_line
+  return t
+}
+
+fn fail(p: P, code: text, t: c.Token, message: text) -> none {
+  fail_at(p, code, t.line, t.col, t.len, message)
+}
+
+fn fail_at(p: P, code: text, line: int, col: int, width: int, message: text) -> none {
+  if p.failed {
+    return
+  }
+  c.add(p.bag, code, line, col, width, message)
+  p.failed = true
+  p.pos = p.n - 1
+}
+
+fn describe(t: c.Token) -> text {
+  if t.kind == "nl" {
+    return "end of line"
+  }
+  if t.kind == "eof" {
+    return "end of file"
+  }
+  if t.kind == "text" {
+    return "text"
+  }
+  return "'" + t.value + "'"
+}
+
+fn expect_op(p: P, v: text) -> c.Token {
+  if !is_op(p, v) {
+    fail(p, "C0504", tok(p), "expected '{v}', found " + describe(tok(p)))
+  }
+  return next(p)
+}
+
+fn expect_kw(p: P, v: text) -> c.Token {
+  if !is_kw(p, v) {
+    fail(p, "C0504", tok(p), "expected '{v}', found " + describe(tok(p)))
+  }
+  return next(p)
+}
+
+fn expect_ident(p: P, what: text) -> c.Token {
+  let t0 = tok(p)
+  if t0.kind != "ident" {
+    if t0.kind == "type" {
+      let v = t0.value
+      fail(p, "C0501", t0, "{what} must start with a lower-case letter: '{v}'")
+    }
+    fail(p, "C0504", tok(p), "expected {what}, found " + describe(tok(p)))
+  }
+  let t = next(p)
+  check_name(p, t)
+  return t
+}
+
+fn expect_type(p: P, what: text) -> c.Token {
+  let t0 = tok(p)
+  if t0.kind != "type" {
+    if t0.kind == "ident" {
+      let v = t0.value
+      fail(p, "C0501", t0, "{what} must start with an upper-case letter: '{v}'")
+    }
+    fail(p, "C0504", tok(p), "expected {what}, found " + describe(tok(p)))
+  }
+  let t = next(p)
+  check_name(p, t)
+  return t
+}
+
+fn check_name(p: P, t: c.Token) -> none {
+  if index_of(t.value, "__") >= 0 {
+    let v = t.value
+    fail(p, "C0505", t, "names may not contain '__': '{v}'")
+  }
+}
+
+fn expect_nl(p: P) -> none {
+  if kind_now(p) == "eof" {
+    return
+  }
+  if kind_now(p) != "nl" {
+    fail(p, "C0504", tok(p), "expected end of line, found " + describe(tok(p)))
+  }
+  next(p)
+}
+
+fn skip_nl(p: P) -> none {
+  while kind_now(p) == "nl" {
+    next(p)
+  }
+}
+
+fn node_at(kind: text, t: c.Token) -> c.Node {
+  return c.new_node(kind, 0, t.line, t.col, t.len)
+}
+
+fn node_like(kind: text, x: c.Node) -> c.Node {
+  return c.new_node(kind, 0, x.line, x.col, x.len)
+}
+
+fn named(n: c.Node, t: c.Token) -> none {
+  n.name = t.value
+  n.name_line = t.line
+  n.name_col = t.col
+  n.name_len = t.len
+}
+
+// ── comments ─────────────────────────────────────────────────────────────
+
+fn leading(p: P, before_line: int) -> list[text] {
+  var out: list[text] = []
+  while p.ci < len(p.comments) && p.comments[p.ci].line < before_line {
+    out = append(out, p.comments[p.ci].body)
+    p.ci += 1
+  }
+  return out
+}
+
+fn leading_all(p: P) -> list[text] {
+  var out: list[text] = []
+  while p.ci < len(p.comments) {
+    out = append(out, p.comments[p.ci].body)
+    p.ci += 1
+  }
+  return out
+}
+
+/// Attach a trailing comment on `line`, if there is one.
+fn trailing(p: P, n: c.Node, line: int) -> none {
+  if p.ci < len(p.comments) {
+    let cm = p.comments[p.ci]
+    if cm.line == line && cm.trailing {
+      p.ci += 1
+      n.trail = cm.body
+      n.has_trail = true
+    }
+  }
+}
+
+fn blank_before(line: int, prev_end: int, comment_lines: int) -> bool {
+  return line - comment_lines - prev_end > 1
+}
+
+fn comment_lines_between(p: P, from: int, before_line: int, after: int) -> int {
+  var n = 0
+  var k = p.ci - 1
+  var going = true
+  while going && k >= from {
+    let cm = p.comments[k]
+    if cm.line > after && cm.line == before_line - 1 - n {
+      n += 1
+      k -= 1
+    } else {
+      going = false
+    }
+  }
+  return n
+}
+
+// ── file and items ───────────────────────────────────────────────────────
+
+fn file_node(p: P) -> c.Node {
+  let f = c.new_node("file", 0, 1, 1, 0)
+  var items: list[c.Node] = []
+  var prev_end = 1
+  skip_nl(p)
+  while kind_now(p) != "eof" && !p.failed {
+    let start_line = tok(p).line
+    let comments_start = p.ci
+    let comments = leading(p, start_line)
+    let cl = comment_lines_between(p, comments_start, start_line, prev_end)
+    let blank = blank_before(start_line, prev_end, cl)
+    items = append(items, item(p, comments, blank))
+    prev_end = p.last_line
+    skip_nl(p)
+  }
+  f.a = items
+  f.end_comments = leading_all(p)
+  return f
+}
+
+fn item_fail(p: P, suffix: text) -> none {
+  fail(p, "C0504", tok(p), "expected an item (fn, const, schema, enum, import, …), found " + describe(tok(p)) + "; " + suffix)
+}
+
+fn item(p: P, comments: list[text], blank: bool) -> c.Node {
+  var docs: list[text] = []
+  while kind_now(p) == "doc" && !p.failed {
+    docs = append(docs, next(p).value)
+    expect_nl(p)
+  }
+  let start = tok(p)
+  if start.kind != "kw" {
+    item_fail(p, "code outside items goes in fn main")
+    return node_at("i_bad", start)
+  }
+  let kw = start.value
+  let it = node_at("i_" + kw, start)
+  it.docs = docs
+  it.comments = comments
+  it.blank = blank
+  if kw == "import" {
+    next(p)
+    var path: list[text] = [expect_ident(p, "a module name").value]
+    var last_tok = p.toks[p.pos - 1]
+    while is_op(p, ".") {
+      next(p)
+      last_tok = expect_ident(p, "a module name")
+      path = append(path, last_tok.value)
+    }
+    if is_op(p, "@") {
+      next(p)
+      if kind_now(p) != "int" {
+        fail(p, "C0504", tok(p), "expected a major version number after @")
+      }
+      it.num = to_int(next(p).value)
+      it.flag = true
+    }
+    var name_tok = last_tok
+    if is_kw(p, "as") {
+      next(p)
+      name_tok = expect_ident(p, "an import alias")
+      it.extra = name_tok.value
+    }
+    named(it, name_tok)
+    if it.extra == "" {
+      it.name = path[len(path) - 1]
+    }
+    it.strs = path
+    trailing(p, it, start.line)
+    expect_nl(p)
+    return it
+  }
+  if kw == "const" {
+    next(p)
+    named(it, expect_ident(p, "a constant name"))
+    expect_op(p, ":")
+    it.a = [type_node(p)]
+    expect_op(p, "=")
+    it.b = [expr(p)]
+    trailing(p, it, start.line)
+    expect_nl(p)
+    return it
+  }
+  if kw == "fn" {
+    next(p)
+    named(it, expect_ident(p, "a function name"))
+    it.a = params(p)
+    expect_op(p, "->")
+    it.b = [type_node(p)]
+    if is_kw(p, "effects") {
+      it.c = effect_list(p)
+      it.flag = true
+    }
+    trailing(p, it, start.line)
+    it.d = [block(p)]
+    expect_nl(p)
+    return it
+  }
+  if kw == "tool" {
+    next(p)
+    named(it, expect_ident(p, "a tool name"))
+    it.a = params(p)
+    expect_op(p, "->")
+    it.b = [type_node(p)]
+    if !is_kw(p, "effects") {
+      fail(p, "C0504", tok(p), "a tool must list its effects: add 'effects [...]' (it may be empty)")
+    }
+    it.c = effect_list(p)
+    if is_kw(p, "approve") {
+      next(p)
+      expect_kw(p, "human")
+      it.flag = true
+    }
+    trailing(p, it, start.line)
+    it.d = [block(p)]
+    expect_nl(p)
+    return it
+  }
+  if kw == "schema" {
+    next(p)
+    named(it, expect_type(p, "a schema name"))
+    trailing(p, it, start.line)
+    expect_op(p, "\{")
+    expect_nl(p)
+    var fields: list[c.Node] = []
+    skip_nl(p)
+    while !is_op(p, "\}") && !p.failed {
+      let f_comments = leading(p, tok(p).line)
+      let ft = expect_ident(p, "a field name")
+      let f = node_at("sfield", ft)
+      named(f, ft)
+      f.comments = f_comments
+      expect_op(p, ":")
+      f.a = [type_node(p)]
+      f.b = limits(p)
+      trailing(p, f, ft.line)
+      fields = append(fields, f)
+      expect_nl(p)
+      skip_nl(p)
+    }
+    it.end_comments = leading(p, tok(p).line)
+    expect_op(p, "\}")
+    it.a = fields
+    expect_nl(p)
+    return it
+  }
+  if kw == "enum" {
+    next(p)
+    named(it, expect_type(p, "an enum name"))
+    trailing(p, it, start.line)
+    expect_op(p, "\{")
+    expect_nl(p)
+    skip_nl(p)
+    var cases: list[c.Node] = []
+    while !is_op(p, "\}") && !p.failed {
+      let ct = expect_type(p, "an enum case")
+      let cn = node_at("case", ct)
+      named(cn, ct)
+      cases = append(cases, cn)
+      expect_nl(p)
+      skip_nl(p)
+    }
+    expect_op(p, "\}")
+    it.a = cases
+    expect_nl(p)
+    return it
+  }
+  if kw == "model" {
+    next(p)
+    named(it, expect_ident(p, "a model name"))
+    expect_op(p, "=")
+    it.a = [expr(p)]
+    trailing(p, it, start.line)
+    expect_nl(p)
+    return it
+  }
+  if kw == "prompt" {
+    next(p)
+    named(it, expect_ident(p, "a prompt name"))
+    it.a = params(p)
+    expect_op(p, "->")
+    it.b = [type_node(p)]
+    expect_kw(p, "using")
+    it.extra = expect_ident(p, "a model name").value
+    trailing(p, it, start.line)
+    expect_op(p, "\{")
+    expect_nl(p)
+    skip_nl(p)
+    var lines: list[c.Node] = []
+    while !is_op(p, "\}") && !p.failed {
+      let t = tok(p)
+      let ln = node_at("pline", t)
+      ln.name = t.value
+      if is_kw(p, "system") || is_kw(p, "user") || is_kw(p, "assistant") {
+        next(p)
+        if kind_now(p) != "text" {
+          let v = t.value
+          fail(p, "C0504", tok(p), "{v} needs a text")
+        }
+        ln.a = [primary(p)]
+      } else if is_kw(p, "retries") || is_kw(p, "temperature") {
+        next(p)
+        ln.a = [primary(p)]
+      } else if is_kw(p, "example") {
+        next(p)
+        ln.a = [primary(p)]
+        expect_op(p, "->")
+        ln.b = [expr(p)]
+      } else {
+        fail(p, "C0504", t, "expected system, user, assistant, example, retries or temperature, found " + describe(t))
+      }
+      lines = append(lines, ln)
+      expect_nl(p)
+      skip_nl(p)
+    }
+    expect_op(p, "\}")
+    it.c = lines
+    expect_nl(p)
+    return it
+  }
+  if kw == "agent" {
+    next(p)
+    named(it, expect_ident(p, "an agent name"))
+    it.a = params(p)
+    expect_op(p, "->")
+    it.b = [type_node(p)]
+    expect_kw(p, "using")
+    it.extra = expect_ident(p, "a model name").value
+    trailing(p, it, start.line)
+    expect_op(p, "\{")
+    expect_nl(p)
+    skip_nl(p)
+    var lines: list[c.Node] = []
+    while !is_op(p, "\}") && !p.failed {
+      let t = tok(p)
+      let ln = node_at("aline", t)
+      ln.name = t.value
+      if is_kw(p, "tools") {
+        next(p)
+        expect_op(p, "[")
+        var names: list[text] = [expect_ident(p, "a tool name").value]
+        var going = true
+        while going && is_op(p, ",") {
+          next(p)
+          if is_op(p, "]") {
+            going = false
+          } else {
+            names = append(names, expect_ident(p, "a tool name").value)
+          }
+        }
+        expect_op(p, "]")
+        ln.strs = names
+      } else if is_kw(p, "budget") {
+        next(p)
+        ln.a = [record_lit(p)]
+      } else if is_kw(p, "stop") {
+        next(p)
+        expect_kw(p, "when")
+        ln.a = [expr(p)]
+      } else if is_kw(p, "system") {
+        next(p)
+        if kind_now(p) != "text" {
+          fail(p, "C0504", tok(p), "system needs a text")
+        }
+        ln.a = [primary(p)]
+      } else {
+        fail(p, "C0504", t, "expected tools, budget, stop or system, found " + describe(t))
+      }
+      lines = append(lines, ln)
+      expect_nl(p)
+      skip_nl(p)
+    }
+    expect_op(p, "\}")
+    it.c = lines
+    expect_nl(p)
+    return it
+  }
+  if kw == "dataset" || kw == "net" {
+    next(p)
+    named(it, expect_ident(p, "a {kw} name"))
+    expect_op(p, ":")
+    it.a = [type_node(p)]
+    expect_op(p, "=")
+    it.b = [expr(p)]
+    trailing(p, it, start.line)
+    expect_nl(p)
+    return it
+  }
+  if kw == "eval" {
+    next(p)
+    named(it, expect_ident(p, "an eval name"))
+    expect_kw(p, "over")
+    let over_name = expect_ident(p, "a dataset name").value
+    expect_kw(p, "as")
+    let row = expect_ident(p, "a row name").value
+    it.strs = [over_name, row]
+    trailing(p, it, start.line)
+    p.in_eval = true
+    it.d = [block(p)]
+    p.in_eval = false
+    expect_nl(p)
+    return it
+  }
+  if kw == "test" {
+    next(p)
+    named(it, expect_ident(p, "a test name"))
+    trailing(p, it, start.line)
+    p.in_eval = true
+    it.d = [block(p)]
+    p.in_eval = false
+    expect_nl(p)
+    return it
+  }
+  item_fail(p, "statements go inside fn main")
+  return it
+}
+
+fn limits(p: P) -> list[c.Node] {
+  var out: list[c.Node] = []
+  var going = true
+  while going && !p.failed {
+    let t = tok(p)
+    let lim = node_at("limit", t)
+    if is_kw(p, "in") {
+      next(p)
+      let lo = additive(p)
+      expect_op(p, "..")
+      let hi = additive(p)
+      lim.name = "in"
+      lim.a = [lo, hi]
+      out = append(out, lim)
+    } else if is_ident(p, "min") || is_ident(p, "max") {
+      lim.name = next(p).value
+      lim.a = [additive(p)]
+      out = append(out, lim)
+    } else if is_ident(p, "oneof") {
+      next(p)
+      expect_op(p, "[")
+      var values: list[c.Node] = [expr(p)]
+      var more = true
+      while more && is_op(p, ",") {
+        next(p)
+        if is_op(p, "]") {
+          more = false
+        } else {
+          values = append(values, expr(p))
+        }
+      }
+      expect_op(p, "]")
+      lim.name = "oneof"
+      lim.a = values
+      out = append(out, lim)
+    } else if is_ident(p, "pattern") {
+      next(p)
+      if kind_now(p) != "text" {
+        fail(p, "C0504", tok(p), "pattern needs a text")
+      }
+      lim.name = "pattern"
+      lim.a = [primary(p)]
+      out = append(out, lim)
+    } else {
+      going = false
+    }
+  }
+  return out
+}
+
+fn params(p: P) -> list[c.Node] {
+  expect_op(p, "(")
+  var out: list[c.Node] = []
+  var going = true
+  while going && !is_op(p, ")") && !p.failed {
+    let nt = expect_ident(p, "a parameter name")
+    if !is_op(p, ":") {
+      let v = nt.value
+      fail(p, "C0504", tok(p), "parameter '{v}' needs a type: '{v}: <type>'")
+    }
+    next(p)
+    let pn = node_at("param", nt)
+    named(pn, nt)
+    pn.a = [type_node(p)]
+    out = append(out, pn)
+    if is_op(p, ",") {
+      next(p)
+    } else {
+      going = false
+    }
+  }
+  expect_op(p, ")")
+  return out
+}
+
+fn effect_list(p: P) -> list[c.Node] {
+  expect_kw(p, "effects")
+  expect_op(p, "[")
+  var out: list[c.Node] = []
+  var going = true
+  while going && !is_op(p, "]") && !p.failed {
+    let first = tok(p)
+    if first.kind != "ident" && !(first.kind == "kw" && (first.value == "model" || first.value == "human")) {
+      fail(p, "C0504", first, "expected an effect (io, fs.read, fs.write, net, model, random, clock, human), found " + describe(first))
+    }
+    next(p)
+    var path: list[text] = [first.value]
+    while is_op(p, ".") {
+      next(p)
+      path = append(path, expect_ident(p, "an effect name").value)
+    }
+    let en = node_at("effect", first)
+    en.strs = path
+    if is_op(p, "(") {
+      next(p)
+      if is_op(p, ")") {
+        en.flag = true
+      } else {
+        en.a = [expr(p)]
+      }
+      expect_op(p, ")")
+    }
+    out = append(out, en)
+    if is_op(p, ",") {
+      next(p)
+    } else {
+      going = false
+    }
+  }
+  expect_op(p, "]")
+  return out
+}
+
+// ── types ────────────────────────────────────────────────────────────────
+
+fn type_node(p: P) -> c.Node {
+  let t = base_type(p)
+  if is_op(p, "?") {
+    next(p)
+    let o = node_like("t_opt", t)
+    o.a = [t]
+    return o
+  }
+  return t
+}
+
+fn base_type(p: P) -> c.Node {
+  let t = tok(p)
+  if t.kind == "ident" && (t.value == "list" || t.value == "map") {
+    next(p)
+    expect_op(p, "[")
+    let el = type_node(p)
+    expect_op(p, "]")
+    let n = node_at("t_" + t.value, t)
+    n.a = [el]
+    return n
+  }
+  if t.kind == "type" && t.value == "Result" {
+    next(p)
+    expect_op(p, "[")
+    let el = type_node(p)
+    expect_op(p, "]")
+    let n = node_at("t_result", t)
+    n.a = [el]
+    return n
+  }
+  if t.kind == "ident" && t.value == "tensor" {
+    next(p)
+    expect_op(p, "[")
+    var dims: list[text] = []
+    var going = true
+    while going && !p.failed {
+      if kind_now(p) == "int" || kind_now(p) == "type" {
+        dims = append(dims, next(p).value)
+      } else {
+        fail(p, "C0504", tok(p), "a tensor dimension is a whole number or an upper-case name")
+      }
+      if is_op(p, ",") {
+        next(p)
+      } else {
+        going = false
+      }
+    }
+    expect_op(p, "]")
+    let n = node_at("t_tensor", t)
+    n.strs = dims
+    return n
+  }
+  if is_kw(p, "net") {
+    next(p)
+    expect_op(p, "[")
+    let input = type_node(p)
+    expect_op(p, ",")
+    let output = type_node(p)
+    expect_op(p, "]")
+    let n = node_at("t_net", t)
+    n.a = [input, output]
+    return n
+  }
+  if is_kw(p, "fn") {
+    next(p)
+    expect_op(p, "(")
+    var ps: list[c.Node] = []
+    var going = true
+    while going && !is_op(p, ")") && !p.failed {
+      ps = append(ps, type_node(p))
+      if is_op(p, ",") {
+        next(p)
+      } else {
+        going = false
+      }
+    }
+    expect_op(p, ")")
+    expect_op(p, "->")
+    let n = node_at("t_fn", t)
+    n.a = ps
+    n.b = [type_node(p)]
+    return n
+  }
+  if is_op(p, "\{") {
+    next(p)
+    skip_nl(p)
+    var names: list[text] = []
+    var types: list[c.Node] = []
+    var going = true
+    while going && !is_op(p, "\}") && !p.failed {
+      let nt = expect_ident(p, "a field name")
+      expect_op(p, ":")
+      names = append(names, nt.value)
+      types = append(types, type_node(p))
+      skip_nl(p)
+      if is_op(p, ",") {
+        next(p)
+        skip_nl(p)
+      } else {
+        going = false
+      }
+    }
+    skip_nl(p)
+    expect_op(p, "\}")
+    let n = node_at("t_record", t)
+    n.strs = names
+    n.a = types
+    return n
+  }
+  if is_kw(p, "none") {
+    next(p)
+    let n = node_at("t_name", t)
+    n.name = "none"
+    return n
+  }
+  if t.kind == "ident" {
+    next(p)
+    if is_op(p, ".") && peek(p, 1).kind == "type" {
+      next(p)
+      let nt = next(p)
+      let n = node_at("t_qual", t)
+      n.extra = t.value
+      n.name = nt.value
+      return n
+    }
+    let n = node_at("t_name", t)
+    n.name = t.value
+    return n
+  }
+  if t.kind == "type" {
+    next(p)
+    let n = node_at("t_name", t)
+    n.name = t.value
+    return n
+  }
+  fail(p, "C0504", t, "expected a type, found " + describe(t))
+  return node_at("t_name", t)
+}
+
+// ── blocks and statements ────────────────────────────────────────────────
+
+fn block(p: P) -> c.Node {
+  let open = expect_op(p, "\{")
+  let b = node_at("block", open)
+  if kind_now(p) != "nl" {
+    fail(p, "C0510", tok(p), "a block's statements start on the line after '\{'")
+  }
+  next(p)
+  var stmts: list[c.Node] = []
+  var prev_end = open.line
+  skip_nl(p)
+  while !is_op(p, "\}") && !p.failed {
+    if kind_now(p) == "eof" {
+      fail(p, "C0504", open, "this '\{' is never closed")
+    } else {
+      let start_line = tok(p).line
+      let c_start = p.ci
+      let comments = leading(p, start_line)
+      let cl = comment_lines_between(p, c_start, start_line, prev_end)
+      let blank = len(stmts) > 0 && blank_before(start_line, prev_end, cl)
+      let s = stmt(p, comments, blank)
+      stmts = append(stmts, s)
+      prev_end = p.last_line
+      if !is_op(p, "\}") {
+        expect_nl(p)
+      } else {
+        fail(p, "C0504", tok(p), "'\}' goes on its own line")
+      }
+      skip_nl(p)
+    }
+  }
+  b.end_comments = leading(p, tok(p).line)
+  next(p)
+  b.a = stmts
+  return b
+}
+
+fn stmt(p: P, comments: list[text], blank: bool) -> c.Node {
+  let t = tok(p)
+  let line = t.line
+  if t.kind == "kw" {
+    let kw = t.value
+    if kw == "let" || kw == "var" {
+      let s = meta(node_at("s_" + kw, t), comments, blank)
+      next(p)
+      named(s, expect_ident(p, "a variable name"))
+      if is_op(p, ":") {
+        next(p)
+        s.a = [type_node(p)]
+      }
+      expect_op(p, "=")
+      s.b = [expr(p)]
+      return done(p, s, line)
+    }
+    if kw == "if" {
+      let s = meta(node_at("s_if", t), comments, blank)
+      next(p)
+      var conds: list[c.Node] = [expr(p)]
+      trailing(p, s, line)
+      var bodies: list[c.Node] = [block(p)]
+      var going = true
+      while going && is_kw(p, "else") {
+        next(p)
+        if is_kw(p, "if") {
+          next(p)
+          conds = append(conds, expr(p))
+          bodies = append(bodies, block(p))
+        } else {
+          s.c = [block(p)]
+          going = false
+        }
+      }
+      s.a = conds
+      s.b = bodies
+      return s
+    }
+    if kw == "for" {
+      let s = meta(node_at("s_for", t), comments, blank)
+      next(p)
+      named(s, expect_ident(p, "a loop variable"))
+      expect_kw(p, "in")
+      var iter = expr(p)
+      if is_op(p, "..") {
+        next(p)
+        let hi = expr(p)
+        let r = node_like("range", iter)
+        r.a = [iter, hi]
+        iter = r
+      }
+      trailing(p, s, line)
+      s.a = [iter]
+      s.b = [block(p)]
+      return s
+    }
+    if kw == "while" {
+      let s = meta(node_at("s_while", t), comments, blank)
+      next(p)
+      s.a = [expr(p)]
+      trailing(p, s, line)
+      s.b = [block(p)]
+      return s
+    }
+    if kw == "match" {
+      return match_stmt(p, meta(node_at("s_match", t), comments, blank))
+    }
+    if kw == "return" {
+      let s = meta(node_at("s_return", t), comments, blank)
+      next(p)
+      if !(kind_now(p) == "nl" || is_op(p, "\}")) {
+        s.a = [expr(p)]
+      }
+      return done(p, s, line)
+    }
+    if kw == "break" || kw == "continue" {
+      let s = meta(node_at("s_" + kw, t), comments, blank)
+      next(p)
+      return done(p, s, line)
+    }
+    if kw == "expect" {
+      let s = meta(node_at("s_expect", t), comments, blank)
+      if !p.in_eval {
+        fail(p, "C0504", t, "expect is only allowed inside eval and test")
+      }
+      next(p)
+      s.a = [expr(p)]
+      if is_kw(p, "weight") {
+        next(p)
+        s.b = [primary(p)]
+      }
+      return done(p, s, line)
+    }
+    if kw == "require" {
+      let s = meta(node_at("s_require", t), comments, blank)
+      if !p.in_eval {
+        fail(p, "C0504", t, "require is only allowed inside eval")
+      }
+      next(p)
+      if !is_ident(p, "score") {
+        fail(p, "C0504", tok(p), "expected 'score' after require")
+      }
+      next(p)
+      if !is_op(p, ">=") && !is_op(p, ">") {
+        fail(p, "C0504", tok(p), "expected '>=' or '>'")
+      }
+      s.name = next(p).value
+      s.a = [primary(p)]
+      return done(p, s, line)
+    }
+  }
+  let e = expr(p)
+  let now = tok(p)
+  if now.kind == "op" && c.contains_text(assign_ops, now.value) {
+    if e.kind != "name" && e.kind != "field" && e.kind != "index" {
+      fail(p, "C0504", now, "only a variable, field or list/map slot can be assigned to")
+    }
+    let s = meta(node_at("s_assign", t), comments, blank)
+    s.name = next(p).value
+    s.a = [e, expr(p)]
+    return done(p, s, line)
+  }
+  let s = meta(node_at("s_expr", t), comments, blank)
+  s.a = [e]
+  return done(p, s, line)
+}
+
+fn meta(s: c.Node, comments: list[text], blank: bool) -> c.Node {
+  s.comments = comments
+  s.blank = blank
+  return s
+}
+
+fn done(p: P, s: c.Node, line: int) -> c.Node {
+  if !s.has_trail {
+    trailing(p, s, line)
+  }
+  return s
+}
+
+fn match_stmt(p: P, s: c.Node) -> c.Node {
+  let line = tok(p).line
+  next(p)
+  s.a = [expr(p)]
+  trailing(p, s, line)
+  expect_op(p, "\{")
+  expect_nl(p)
+  skip_nl(p)
+  var arms: list[c.Node] = []
+  while !is_op(p, "\}") && !p.failed {
+    let comments = leading(p, tok(p).line)
+    let arm_line = tok(p).line
+    let pat = pattern(p)
+    expect_op(p, "=>")
+    let arm = node_like("arm", pat)
+    arm.comments = comments
+    arm.a = [pat]
+    if is_op(p, "\{") {
+      trailing(p, arm, arm_line)
+      arm.b = [block(p)]
+      arm.flag = true
+    } else {
+      arm.b = [expr(p)]
+      trailing(p, arm, arm_line)
+    }
+    arms = append(arms, arm)
+    expect_nl(p)
+    skip_nl(p)
+  }
+  s.end_comments = leading(p, tok(p).line)
+  expect_op(p, "\}")
+  s.b = arms
+  return s
+}
+
+fn pattern(p: P) -> c.Node {
+  let t = tok(p)
+  if t.kind == "type" && (t.value == "Ok" || t.value == "Err") {
+    next(p)
+    expect_op(p, "(")
+    let b = expect_ident(p, "a name to bind")
+    expect_op(p, ")")
+    var k = "p_err"
+    if t.value == "Ok" {
+      k = "p_ok"
+    }
+    let n = node_at(k, t)
+    n.name = b.value
+    return n
+  }
+  if is_kw(p, "none") {
+    next(p)
+    return node_at("p_none", t)
+  }
+  if t.kind == "ident" && t.value == "_" {
+    next(p)
+    return node_at("p_wild", t)
+  }
+  if t.kind == "type" {
+    next(p)
+    let n = node_at("p_case", t)
+    n.name = t.value
+    if is_op(p, ".") {
+      next(p)
+      n.extra = expect_type(p, "an enum case").value
+      n.flag = true
+    }
+    return n
+  }
+  let pk = peek(p, 1).kind
+  if t.kind == "int" || t.kind == "num" || t.kind == "text" || is_kw(p, "true") || is_kw(p, "false") || (is_op(p, "-") && (pk == "int" || pk == "num")) {
+    let n = node_at("p_lit", t)
+    n.a = [unary(p)]
+    return n
+  }
+  fail(p, "C0504", t, "expected a pattern (Ok(x), Err(e), none, Enum.Case, a literal or _), found " + describe(t))
+  return node_at("p_wild", t)
+}
+
+// ── expressions ──────────────────────────────────────────────────────────
+
+fn expr(p: P) -> c.Node {
+  return or_expr(p)
+}
+
+fn bin(op: text, l: c.Node, r: c.Node) -> c.Node {
+  let n = node_like("binary", l)
+  n.name = op
+  n.a = [l, r]
+  return n
+}
+
+fn or_expr(p: P) -> c.Node {
+  var l = and_expr(p)
+  while is_op(p, "||") {
+    next(p)
+    l = bin("||", l, and_expr(p))
+  }
+  return l
+}
+
+fn and_expr(p: P) -> c.Node {
+  var l = cmp_expr(p)
+  while is_op(p, "&&") {
+    next(p)
+    l = bin("&&", l, cmp_expr(p))
+  }
+  return l
+}
+
+fn cmp_expr(p: P) -> c.Node {
+  let l = additive(p)
+  let t = tok(p)
+  if t.kind == "op" && c.contains_text(cmp_ops, t.value) {
+    let op = next(p).value
+    let r = additive(p)
+    let t2 = tok(p)
+    if t2.kind == "op" && c.contains_text(cmp_ops, t2.value) {
+      fail(p, "C0502", t2, "comparisons do not chain: write (a < b) && (b < c)")
+    }
+    return bin(op, l, r)
+  }
+  return l
+}
+
+fn additive(p: P) -> c.Node {
+  var l = mul(p)
+  while is_op(p, "+") || is_op(p, "-") {
+    let op = next(p).value
+    l = bin(op, l, mul(p))
+  }
+  return l
+}
+
+fn mul(p: P) -> c.Node {
+  var l = unary(p)
+  while is_op(p, "*") || is_op(p, "/") || is_op(p, "%") || is_op(p, "@") {
+    let op = next(p).value
+    l = bin(op, l, unary(p))
+  }
+  return l
+}
+
+fn unary(p: P) -> c.Node {
+  if is_op(p, "!") || is_op(p, "-") {
+    let t = next(p)
+    let n = node_at("unary", t)
+    n.name = t.value
+    n.a = [unary(p)]
+    return n
+  }
+  return postfix(p)
+}
+
+fn postfix(p: P) -> c.Node {
+  var x = primary(p)
+  var going = true
+  while going && !p.failed {
+    if is_op(p, ".") {
+      next(p)
+      let nt = tok(p)
+      if nt.kind != "ident" && nt.kind != "type" {
+        fail(p, "C0504", nt, "expected a field name after '.', found " + describe(nt))
+      }
+      next(p)
+      let f = node_at("field", nt)
+      f.a = [x]
+      f.name = nt.value
+      x = f
+    } else if is_op(p, "[") {
+      let t = next(p)
+      let idx = expr(p)
+      expect_op(p, "]")
+      let n = node_at("index", t)
+      n.a = [x, idx]
+      x = n
+    } else if is_op(p, "(") {
+      let t = next(p)
+      var args: list[c.Node] = []
+      var more = true
+      while more && !is_op(p, ")") && !p.failed {
+        args = append(args, expr(p))
+        if is_op(p, ",") {
+          next(p)
+        } else {
+          more = false
+        }
+      }
+      expect_op(p, ")")
+      var n = node_like("call", x)
+      if x.line != t.line {
+        n = node_at("call", t)
+      }
+      n.a = [x]
+      n.b = args
+      x = n
+    } else if is_op(p, "?") {
+      let t = next(p)
+      let n = node_at("try", t)
+      n.a = [x]
+      x = n
+    } else {
+      going = false
+    }
+  }
+  return x
+}
+
+/// True when the `{` at the cursor starts a record (not a block).
+fn record_ahead(p: P) -> bool {
+  if !is_op(p, "\{") {
+    return false
+  }
+  if tok_is_op(peek(p, 1), "\}") {
+    return true
+  }
+  var k = 1
+  while peek(p, k).kind == "nl" {
+    k += 1
+  }
+  return peek(p, k).kind == "ident" && tok_is_op(peek(p, k + 1), ":")
+}
+
+fn primary(p: P) -> c.Node {
+  let t = tok(p)
+  let k = t.kind
+  if k == "int" || k == "num" {
+    next(p)
+    let n = node_at(k, t)
+    n.raw = t.raw
+    n.extra = t.value
+    return n
+  }
+  if k == "text" {
+    next(p)
+    let n = node_at("text", t)
+    n.parts = t.parts
+    n.raw = t.raw
+    return n
+  }
+  if k == "ident" {
+    next(p)
+    check_name(p, t)
+    let n = node_at("name", t)
+    n.name = t.value
+    return n
+  }
+  if k == "type" {
+    next(p)
+    check_name(p, t)
+    if is_op(p, ".") && peek(p, 1).kind == "type" {
+      next(p)
+      let m = next(p)
+      let n = node_at("tname", t)
+      n.name = t.value
+      n.extra = m.value
+      n.flag = true
+      return n
+    }
+    if record_ahead(p) {
+      let r = record_lit(p)
+      let n = node_at("construct", t)
+      n.name = t.value
+      n.a = r.a
+      return n
+    }
+    let n = node_at("tname", t)
+    n.name = t.value
+    return n
+  }
+  if k == "kw" {
+    let v = t.value
+    if v == "true" || v == "false" {
+      next(p)
+      let n = node_at("bool", t)
+      n.flag = v == "true"
+      return n
+    }
+    if v == "none" {
+      next(p)
+      return node_at("none", t)
+    }
+    if v == "train" {
+      next(p)
+      let n = node_at("train", t)
+      n.name = expect_ident(p, "a net name").value
+      expect_kw(p, "on")
+      let data = expr(p)
+      n.a = [data, record_lit(p)]
+      return n
+    }
+    if v == "todo" {
+      next(p)
+      expect_op(p, ":")
+      let n = node_at("todo", t)
+      n.a = [type_node(p)]
+      return n
+    }
+    if v == "from_json" || v == "schema_json" {
+      next(p)
+      expect_op(p, "[")
+      let n = node_at("typed", t)
+      n.name = v
+      n.a = [type_node(p)]
+      expect_op(p, "]")
+      return n
+    }
+  }
+  if k == "op" {
+    let v = t.value
+    if v == "(" {
+      next(p)
+      let inner = expr(p)
+      expect_op(p, ")")
+      let n = node_at("paren", t)
+      n.a = [inner]
+      return n
+    }
+    if v == "[" {
+      next(p)
+      var items: list[c.Node] = []
+      var going = true
+      while going && !is_op(p, "]") && !p.failed {
+        items = append(items, expr(p))
+        if is_op(p, ",") {
+          next(p)
+        } else {
+          going = false
+        }
+      }
+      expect_op(p, "]")
+      let n = node_at("list", t)
+      n.a = items
+      return n
+    }
+    if v == "\{" {
+      return record_lit(p)
+    }
+  }
+  fail(p, "C0504", t, "expected a value, found " + describe(t))
+  return node_at("none", t)
+}
+
+fn record_lit(p: P) -> c.Node {
+  let open = expect_op(p, "\{")
+  skip_nl(p)
+  var fields: list[c.Node] = []
+  var going = true
+  while going && !is_op(p, "\}") && !p.failed {
+    let nt = expect_ident(p, "a field name")
+    expect_op(p, ":")
+    let f = node_at("finit", nt)
+    f.name = nt.value
+    f.a = [expr(p)]
+    fields = append(fields, f)
+    skip_nl(p)
+    if is_op(p, ",") {
+      next(p)
+      skip_nl(p)
+    } else {
+      going = false
+    }
+  }
+  skip_nl(p)
+  expect_op(p, "\}")
+  let n = node_at("record", open)
+  n.a = fields
+  return n
+}

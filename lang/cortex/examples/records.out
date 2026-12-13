@@ -1,0 +1,14 @@
+score 4.5, 1 high
+line 3: unused import (fixed) [low]
+line 9: null check [HIGH]
+style=1
+bug=2
+true
+false
+2
+no reviewer yet
+reviewed by Ada
+2
+3
+5
+3

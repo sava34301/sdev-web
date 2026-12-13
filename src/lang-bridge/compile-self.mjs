@@ -53,6 +53,9 @@ export function setSeedLoader(fn) {
 // The seed binary is a static asset served from `public/wasm/`. It is never
 // imported — the browser fetches it by URL, Node reads it off disk at
 // runtime — so no bundler ever pulls the binary into a JS chunk.
+// Code area of the seed VM: CODE_BASE 0x1C000 .. HEAP_BASE 0x100000.
+const CODE_MAX = 0x100000 - 0x1C000;
+
 const SEED_ASSET_PATH = '/wasm/sdev-seed' + '.wasm';
 
 async function defaultSeedBytes() {
@@ -121,7 +124,7 @@ export async function compileWith(driver, userSrc, modules = null) {
   mem = inst.exports.memory;
   allocStr = inst.exports.alloc_str;
   if (driver.stringPool.length > 0x10000) throw new Error('driver string pool exceeds 64 KiB seed VM limit');
-  if (driver.bytecode.length > 0x14000) throw new Error('driver bytecode exceeds 80 KiB seed VM limit');
+  if (driver.bytecode.length > CODE_MAX) throw new Error('driver bytecode exceeds the seed VM code area');
   new Uint8Array(mem.buffer).set(driver.stringPool, 0);
   const codeBase = inst.exports.code_base();
   new Uint8Array(mem.buffer).set(driver.bytecode, codeBase);
@@ -137,7 +140,7 @@ export async function compileWith(driver, userSrc, modules = null) {
 
   let cursor = 0;
   const bcCount = dumped[cursor++] | 0;
-  if (bcCount < 0 || bcCount > 0x14000) throw new Error(`bytecode buffer overflow (${bcCount} bytes, max 81920)`);
+  if (bcCount < 0 || bcCount > CODE_MAX) throw new Error(`bytecode buffer overflow (${bcCount} bytes, max ${CODE_MAX})`);
   const bytecode = new Uint8Array(bcCount);
   for (let i = 0; i < bcCount; i++) bytecode[i] = dumped[cursor++] & 0xff;
   const poolCount = dumped[cursor++] | 0;
