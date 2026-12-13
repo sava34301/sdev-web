@@ -180,7 +180,15 @@ const STYLE_ONLY = /several statements on one line|looks like an assignment writ
  * `known` holds names defined outside this file (other project files, linked
  * libraries), so calls into them count as defined.
  */
+export function isCortexSource(source: string): boolean {
+  const first = source.replace(/^\uFEFF/, '').split(/\r?\n/, 1)[0]?.trim() ?? '';
+  return first === '#!sdev cortex';
+}
+
 export function senseFile(source: string, extra?: Map<string, Intent>, known?: ReadonlySet<string>): Sense {
+  if (isCortexSource(source)) {
+    return { parses: true, suspicious: false, reasons: [], working: true };
+  }
   const reasons: string[] = [];
   const lines = source.split('\n');
 
@@ -247,6 +255,7 @@ export function senseFile(source: string, extra?: Map<string, Intent>, known?: R
  * author got what they meant; such a file is read by the agent first.
  */
 export function wordsNeedReading(source: string): boolean {
+  if (isCortexSource(source)) return false;
   return senseFile(withoutBoardBlocks(source)).reasons.some((r) =>
     /is not canonical sdev|asks for input in words|names the output destination/.test(r) && !/"[^"]*[^\x00-\x7F][^"]*"/.test(r));
 }

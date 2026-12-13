@@ -134,6 +134,14 @@ export interface RunWasmOptions {
   sourceLanguage?: string | null;
   /** Active dialect — its words are already canonical and stay untouched. */
   dialect?: TranslatorDialect | null;
+  /** Optional in-memory virtual files (e.g. open IDE workspace tabs) visible to read_file / fs.read_text. */
+  vfsFiles?: Record<string, string>;
+  /** Optional callback notified whenever write_file / fs.write_text writes a normal file path. */
+  onVfsWrite?: (path: string, content: string) => void;
+  /** Optional command-line arguments returned by read_file("sdev:args") / sys.args(). */
+  args?: string[];
+  /** Optional working directory returned by read_file("sdev:cwd") / sys.cwd(). */
+  cwd?: string;
 }
 
 export async function runWasm(
@@ -219,6 +227,13 @@ export async function runWasm(
   // Browser file I/O maps onto localStorage under an "sdev:file:" namespace,
   // so the same read_file/write_file builtins work in the IDE without
   // dragging in a proper virtual filesystem yet.
+  const normVfsPath = (p: string) => p.replace(/\\/g, '/').replace(/^\.\//, '');
+  const memVfs = new Map<string, string>(
+    Object.entries(options.vfsFiles ?? {}).map(([k, v]) => [normVfsPath(k), v]),
+  );
+  let exitCode = 0;
+  let errText = '';
+
   const readVfs = (path: string): Uint8Array | null => {
     try {
       const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('sdev:file:' + path) : null;
@@ -242,18 +257,44 @@ export async function runWasm(
       host_fmath: (op: number, a: number, b: number): number => applyFmath(op, a, b),
       host_read_file: (ptr: number, len: number): number => {
         const path = decoder.decode(readSliceFromMemory(mem, ptr, len));
-        const bytes = readVfs(path) ?? new Uint8Array(0);
+        if (path === 'sdev:args') {
+          return writeBlobToMemory(mem, allocStr, encoder.encode((options.args ?? []).join('\n')));
+        }
+        if (path === 'sdev:cwd') {
+          return writeBlobToMemory(mem, allocStr, encoder.encode(options.cwd ?? '.'));
+        }
+        if (path.startsWith('sdev:')) {
+          return writeBlobToMemory(mem, allocStr, new Uint8Array(0));
+        }
+        const norm = normVfsPath(path);
+        if (memVfs.has(norm)) {
+          return writeBlobToMemory(mem, allocStr, encoder.encode(memVfs.get(norm)!));
+        }
+        const bytes = readVfs(path) ?? (norm !== path ? readVfs(norm) : null) ?? new Uint8Array(0);
         return writeBlobToMemory(mem, allocStr, bytes);
       },
       host_write_file: (pPtr: number, pLen: number, dPtr: number, dLen: number): number => {
         const path = decoder.decode(readSliceFromMemory(mem, pPtr, pLen));
         const data = readSliceFromMemory(mem, dPtr, dLen).slice();
+        if (path.startsWith('sdev:exit:')) {
+          exitCode = Number(path.slice(10)) | 0;
+          return 0;
+        }
+        if (path === 'sdev:err') {
+          errText += decoder.decode(data);
+          return 0;
+        }
         if (path === 'sdev:web:html') {
           webHtml = decoder.decode(data);
           return 0;
         }
         if (path.startsWith('sdev:web:')) return 0;
-        return writeVfs(path, data) ? 0 : -1;
+        const norm = normVfsPath(path);
+        const decoded = decoder.decode(data);
+        memVfs.set(norm, decoded);
+        options.onVfsWrite?.(norm, decoded);
+        const wrote = writeVfs(path, data);
+        return wrote || Boolean(options.onVfsWrite || options.vfsFiles) ? 0 : -1;
       },
       // Networking in the browser is best-effort and gated on CORS. Fetch is
       // async; the seed VM is synchronous, so we degrade to an empty blob
@@ -281,6 +322,20 @@ export async function runWasm(
 
   try {
     exports.run();
+    if (errText) {
+      const lines = errText.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n');
+      for (const l of lines) if (l) output.push(l);
+    }
+    if (exitCode !== 0) {
+      const errDetail = errText.trim() || output[output.length - 1] || `exited with status ${exitCode}`;
+      return {
+        success: false,
+        output,
+        error: errDetail,
+        webHtml,
+        webState: webHtml ? webStateFromRawDocument(webHtml) : null,
+      };
+    }
     return {
       success: true,
       output,
@@ -289,7 +344,16 @@ export async function runWasm(
       webState: webHtml ? webStateFromRawDocument(webHtml) : null,
     };
   } catch (e) {
-    return { success: false, output, error: e instanceof Error ? e.message : String(e), webHtml: null, webState: null };
+    if (errText) {
+      const lines = errText.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n');
+      for (const l of lines) if (l) output.push(l);
+    }
+    const rawMsg = e instanceof Error ? e.message : String(e);
+    const friendly =
+      rawMsg === 'unreachable' && (errText.trim() || output.length > 0)
+        ? (errText.trim() || output[output.length - 1])
+        : rawMsg;
+    return { success: false, output, error: friendly, webHtml: null, webState: null };
   }
 }
 

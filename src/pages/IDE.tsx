@@ -66,6 +66,24 @@ function dialectizeWord(dialect: DialectSpec, word: string): string {
   return dialect.names[word] ?? word;
 }
 
+function ideFileRelPath(file: IdeFile, allFolders: IdeFolder[]): string {
+  const parts: string[] = [file.name];
+  let cur = file.folderId ?? null;
+  let guard = 0;
+  while (cur && guard++ < 32) {
+    const folder = allFolders.find((x) => x.id === cur);
+    if (!folder) break;
+    parts.unshift(folder.name);
+    cur = folder.parentId ?? null;
+  }
+  return parts.join('/');
+}
+
+function isCortexSourceText(source: string): boolean {
+  const first = source.replace(/^\uFEFF/, '').split(/\r?\n/, 1)[0]?.trim() ?? '';
+  return first === '#!sdev cortex';
+}
+
 const PersonalPanel = lazy(() => import('@/components/ide/PersonalPanel').then(m => ({ default: m.PersonalPanel })));
 const IdeCommandPalette = lazy(() => import('@/components/ide/IdeCommandPalette').then(m => ({ default: m.IdeCommandPalette })));
 const IdeSearchPanel = lazy(() => import('@/components/ide/IdeSearchPanel').then(m => ({ default: m.IdeSearchPanel })));
@@ -235,7 +253,9 @@ export default function IDEPage() {
   // preference — otherwise a v2 file is labelled "v1 Interpreter".
   const activeContent = activeFile?.content ?? '';
   const fileRuntimeHeader = useMemo(() => {
-    for (const raw of activeContent.split('\n', 10)) {
+    const plain = stripSignature(activeContent);
+    if (isCortexSourceText(plain)) return 'cortex' as const;
+    for (const raw of plain.split('\n', 10)) {
       const line = raw.trim();
       if (line.startsWith('#!sdev v2')) return 'v2' as const;
       if (line.startsWith('#!sdev v1')) return 'v1' as const;
@@ -243,17 +263,19 @@ export default function IDEPage() {
     return null;
   }, [activeContent]);
   const effectiveRunMode: RunMode =
-    activeDialectCtx || fileRuntimeHeader === 'v2'
+    activeDialectCtx || fileRuntimeHeader === 'v2' || fileRuntimeHeader === 'cortex'
       ? 'v2'
       : fileRuntimeHeader === 'v1' && runMode === 'v2'
         ? 'interpreter'
         : runMode;
   const runModeNote =
-    effectiveRunMode === runMode
-      ? undefined
-      : activeDialectCtx
-        ? 'Dialect programs always run on the v2 self-hosted compiler'
-        : `This file's #!sdev ${fileRuntimeHeader} header selects the runtime`;
+    fileRuntimeHeader === 'cortex'
+      ? 'sdev Cortex checks types & effects, lowers to canonical v2, and runs on the WASM Seed VM'
+      : effectiveRunMode === runMode
+        ? undefined
+        : activeDialectCtx
+          ? 'Dialect programs always run on the v2 self-hosted compiler'
+          : `This file's #!sdev ${fileRuntimeHeader} header selects the runtime`;
   const translatedSourceForActive = activeFile
     ? (activeFile.understood?.source ?? translatedContent.get(activeFile.id) ?? readSignature(activeFile.content)?.translated ?? null)
     : null;
@@ -378,25 +400,63 @@ export default function IDEPage() {
     return () => { cancelled = true; clearTimeout(timer); };
   }, []);
 
-  // Live Diagnostics (reacts to active file edits AND active dialect changes)
+  // Live Diagnostics (reacts to active file edits, Cortex workspace imports, and active dialect changes)
+  const activeIsCortex = fileRuntimeHeader === 'cortex';
+  const cortexWorkspaceKey = useMemo(() => {
+    if (!activeIsCortex) return '';
+    return files.map((f) => `${ideFileRelPath(f, folders)}:${f.content.length}`).join('|');
+  }, [activeIsCortex, files, folders]);
+
   const [problems, setProblems] = useState<Problem[]>([]);
   useEffect(() => {
     let cancelled = false;
     setProblems([]);
     const timer = setTimeout(() => {
       void import('@/components/ide/lintSdev').then(async ({ lintEditorFile }) => {
-        if (cancelled) return;
-        const result = activeFile
-          ? await lintEditorFile(activeFile.content, { dialectActive: Boolean(activeDialectCtx || getActiveDialect()) })
-          : [];
+        if (cancelled || !activeFile) return;
+        const plain = stripSignature(activeFile.content);
+        let workspaceFiles: Record<string, string> | undefined;
+        if (isCortexSourceText(plain)) {
+          workspaceFiles = {};
+          for (const f of files) {
+            const rel = ideFileRelPath(f, folders);
+            workspaceFiles[rel] = stripSignature(f.content);
+            workspaceFiles[f.name] = stripSignature(f.content);
+          }
+        }
+        const result = await lintEditorFile(plain, {
+          dialectActive: Boolean(activeDialectCtx || getActiveDialect()),
+          fileName: ideFileRelPath(activeFile, folders),
+          workspaceFiles,
+        });
         if (!cancelled) setProblems(result);
       });
     }, 250);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [activeFile?.id, activeFile?.content, activeDialectCtx?.meta.slug]);
+  }, [activeFile?.id, activeFile?.content, activeDialectCtx?.meta.slug, cortexWorkspaceKey]);
 
   const formatCurrent = useCallback(() => {
     if (!activeFile) return;
+    const plain = stripSignature(activeFile.content);
+    if (isCortexSourceText(plain)) {
+      const targetId = activeId;
+      const relName = ideFileRelPath(activeFile, folders);
+      void import('@/lang-bridge/cortex-self').then(async ({ formatCortexSelf, formatCortexDiagnostic }) => {
+        const res = await formatCortexSelf(plain, relName);
+        if (!res.ok || !res.text) {
+          const msg = res.diagnostics.map((d) => formatCortexDiagnostic(d)).join('\n') || 'Cannot format Cortex file with syntax errors';
+          toast.error(msg);
+          return;
+        }
+        setFiles((prev) =>
+          prev.map((f) =>
+            f.id === targetId ? { ...f, content: res.text!, modified: true, understood: undefined } : f
+          )
+        );
+        toast.success('Formatted Cortex module (self-hosted)');
+      });
+      return;
+    }
     const formatted = formatSdev(activeFile.content, settings.tabSize);
     setFiles((prev) =>
       prev.map((f) =>
@@ -406,7 +466,7 @@ export default function IDEPage() {
       )
     );
     toast.success('Formatted document');
-  }, [activeFile, activeId, settings.tabSize]);
+  }, [activeFile, activeId, folders, settings.tabSize]);
 
   const updateActiveContent = useCallback(
     (content: string) => {
@@ -467,6 +527,74 @@ export default function IDEPage() {
 
       let activeDialect = activeDialectCtx ?? getActiveDialect();
       const strippedSrc = stripSignature(targetFile.content);
+      const cortexCandidate = overrideSrc ?? strippedSrc;
+
+      if (isCortexSourceText(cortexCandidate)) {
+        setIsRunning(true);
+        setUiState(null);
+        setWebState(null);
+        setGraphicsCommands([]);
+        setShowCanvas(false);
+        setStatusMsg('Checking & running Cortex…');
+        const t0 = performance.now();
+        try {
+          const workspaceMap: Record<string, string> = {};
+          for (const f of files) {
+            const rel = ideFileRelPath(f, folders);
+            const plain = stripSignature(f.content);
+            workspaceMap[rel] = plain;
+            workspaceMap[f.name] = plain;
+          }
+          const { executeCortex } = await import('@/lang/runtime/executor');
+          const relEntry = ideFileRelPath(targetFile, folders);
+          const r = await executeCortex(cortexCandidate, {
+            file: relEntry,
+            vfsFiles: workspaceMap,
+            onVfsWrite: (writtenPath, content) => {
+              setFiles((prev) => {
+                const idx = prev.findIndex(
+                  (f) => ideFileRelPath(f, folders) === writtenPath || f.name === writtenPath
+                );
+                if (idx >= 0) {
+                  return prev.map((f, i) => (i === idx ? { ...f, content, modified: true } : f));
+                }
+                return prev;
+              });
+            },
+          });
+          const elapsed = Math.round((performance.now() - t0) * 10) / 10;
+          setOutput(r.output);
+          setError(r.success ? undefined : r.error ?? 'Cortex execution failed');
+          setExecTime(elapsed);
+          if (r.success && r.webState?.produced) {
+            setWebState(r.webState);
+            setBottomPanel('web');
+          } else {
+            setBottomPanel('terminal');
+          }
+          setStatusMsg(
+            r.success
+              ? `✓ Done in ${elapsed}ms (Cortex → v2 · WASM Seed VM)`
+              : `✗ ${r.error?.split('\n')[0] ?? 'Cortex error'}`
+          );
+          recordRun(
+            targetFile.name,
+            targetFile.content,
+            r.output.join('\n') + (r.error ? `\nERROR: ${r.error}` : ''),
+            r.success ? 'success' : 'error',
+            elapsed
+          );
+        } catch (e) {
+          const message = e instanceof Error ? e.message : String(e);
+          setOutput([]);
+          setError(message);
+          setBottomPanel('terminal');
+          setStatusMsg(`✗ Cortex: ${message}`);
+        } finally {
+          setIsRunning(false);
+        }
+        return;
+      }
 
       // Pure hardware sketch check: if file ONLY has a board block and no sdev runtime statements, guide user to Hardware Simulator
       if (/^[ \t]*board\s+/m.test(strippedSrc)) {

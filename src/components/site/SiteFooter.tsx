@@ -19,6 +19,7 @@ const COLS: { headingKey: SiteTranslationKey; links: [SiteTranslationKey, string
     headingKey: 'footer.col.learn',
     links: [
       ['footer.link.prismV2', '/v2'],
+      ['footer.link.cortex', '/cortex'],
       ['footer.link.noSyntax', '/syntax-free'],
       ['footer.link.docs', '/docs'],
       ['footer.link.bookEn', '/sdev-book-en.pdf'],

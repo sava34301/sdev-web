@@ -4,13 +4,40 @@ import {
   AccordionItem,
   AccordionTrigger,
 } from '@/components/ui/accordion';
-import { Variable, Wand2, GitBranch, Calculator, ArrowRight, Wrench, Sparkles, Globe, Plus } from 'lucide-react';
+import { Variable, Wand2, GitBranch, Calculator, ArrowRight, Wrench, Sparkles, Globe, Plus, ShieldCheck } from 'lucide-react';
 
 interface LanguageReferenceProps {
   onInsertSnippet?: (code: string) => void;
 }
 
 const REFERENCE = [
+  {
+    title: 'sdev Cortex — Typed & Effect-Checked',
+    icon: ShieldCheck,
+    snippet: `#!sdev cortex\n\nfn greet(who: text) -> text {\n  return "Hello, {who}!"\n}\n\nfn main() -> Result[none] effects [io] {\n  print(greet("Cortex"))\n  return Ok(none)\n}\n`,
+    content: `Add \`#!sdev cortex\` on line 1 for boundary types, \`Result[T]\` with \`?\`, and enforced \`effects [...]\`:
+\`\`\`
+#!sdev cortex
+
+schema Score {
+  name: text
+  pts: int
+}
+
+fn load_pts(s: text) -> Result[int] {
+  if !is_digits(s) {
+    return Err(Error { code: "E_PARSE", message: "bad int" })
+  }
+  return Ok(to_int(s))
+}
+
+fn main() -> Result[none] effects [io] {
+  let n = load_pts("42")?
+  print("points: {n}")
+  return Ok(none)
+}
+\`\`\``,
+  },
   {
     title: 'v2 "Prism" — Self-Hosted Syntax',
     icon: Sparkles,

@@ -8,11 +8,23 @@ import { basename, resolve } from 'node:path';
 import { translateSource, detectLanguage, localizeSource, KEYWORD_TABLES, SUPPORTED_LANGUAGES } from '@/lang/tools/translator';
 import { formatSdev } from '@/lang/tools/formatter';
 import { readSignature, stripSignature, repairSignature } from '@/lang/dialect/signature';
+import { warmCortexSelf } from '@/lang-bridge/cortex-self';
 import { die, emit, flag, help, positionals, runOptions, value } from './args';
 import { cmdAgent } from './commands/agent';
 import { cmdAuth, cmdCloud } from './commands/cloud';
+import {
+  cmdCortexAst,
+  cmdCortexCheck,
+  cmdCortexFmt,
+  cmdCortexGrammar,
+  cmdCortexHoles,
+  cmdCortexLower,
+  cmdCortexSig,
+  cmdCortexSubcommand,
+  isCortexFileSource,
+} from './commands/cortex';
 import { cmdDialect, cmdExt, cmdInfo, cmdLib, cmdSign } from './commands/dialect';
-import { cmdBuildWeb, cmdCompile, cmdDisasm, cmdEdit, cmdNative, cmdRepl, cmdRun, cmdRunBc, cmdSelfInterp, cmdTypecheck, cmdWatch, parseFile } from './commands/run';
+import { cmdBuildWeb, cmdCompile, cmdDisasm, cmdEdit, cmdNative, cmdRepl, cmdRun, cmdRunBc, cmdSelfInterp, cmdTest, cmdLock, cmdTypecheck, cmdWatch, parseFile } from './commands/run';
 import { cmdApi, cmdDoctor, cmdExplain, cmdInit, cmdLint, cmdNew } from './commands/tools';
 import { readSource } from './pipeline';
 import { runtimePreference, setRuntimePreference } from './store';
@@ -26,6 +38,14 @@ async function main(): Promise<void> {
   if (!cmd || flag('--help', '-h')) return help();
   if (flag('--version', '-v')) return console.log('sdev v' + VERSION);
   if (cmd !== 'update') void maybeNotifyUpdate();
+
+  const needsCortexWarm =
+    ['cortex', 'sig', 'holes', 'lower', 'grammar', 'doctor'].includes(cmd) ||
+    value('--runtime') === 'cortex' ||
+    Boolean(pos[1] && existsSync(resolve(process.cwd(), pos[1])) && isCortexFileSource(readSource(pos[1])));
+  if (needsCortexWarm) {
+    await warmCortexSelf();
+  }
 
   switch (cmd) {
     case 'update':
@@ -42,10 +62,26 @@ async function main(): Promise<void> {
     case 'watch':
       return cmdWatch(pos[1] ?? die('sdev watch <file>'));
     case 'check': {
-      parseFile(pos[1] ?? die('sdev check <file>'), runOptions());
+      const file = pos[1] ?? die('sdev check <file>');
+      const raw = readSource(file);
+      if (isCortexFileSource(raw) || value('--runtime') === 'cortex') {
+        await cmdCortexCheck(file);
+        return;
+      }
+      parseFile(file, runOptions());
       console.log('OK — no syntax errors');
       return;
     }
+    case 'sig':
+      return cmdCortexSig(pos[1] ?? die('sdev sig <file.sdev>'));
+    case 'holes':
+      return cmdCortexHoles(pos[1] ?? die('sdev holes [--json] <file.sdev>'));
+    case 'lower':
+      return cmdCortexLower(pos[1] ?? die('sdev lower <file.sdev>'));
+    case 'grammar':
+      return cmdCortexGrammar();
+    case 'cortex':
+      return cmdCortexSubcommand(process.argv.slice(3));
     case 'typecheck':
     case 'tc':
       return cmdTypecheck(process.argv.slice(3));
@@ -53,14 +89,31 @@ async function main(): Promise<void> {
     case 'self-interp':
       return cmdSelfInterp(process.argv.slice(3));
     case 'ast': {
-      const { ast } = parseFile(pos[1] ?? die('sdev ast <file>'), runOptions());
+      const file = pos[1] ?? die('sdev ast <file>');
+      const raw = readSource(file);
+      if (isCortexFileSource(raw) || value('--runtime') === 'cortex') {
+        await cmdCortexAst(file);
+        return;
+      }
+      const { ast } = parseFile(file, runOptions());
       emit(JSON.stringify(ast, null, 2));
       return;
     }
     case 'fmt': {
       const file = pos[1] ?? die('sdev fmt <file>');
       const raw = readSource(file);
+      if (isCortexFileSource(raw) || value('--runtime') === 'cortex') {
+        await cmdCortexFmt(file);
+        return;
+      }
       const formatted = formatSdev(stripSignature(raw));
+      if (flag('--check')) {
+        if (formatted.replace(/\r\n?/g, '\n').trimEnd() !== stripSignature(raw).replace(/\r\n?/g, '\n').trimEnd()) {
+          process.stderr.write(`${basename(file)}: not formatted (run sdev fmt -w ${file})\n`);
+          process.exit(1);
+        }
+        return;
+      }
       if (flag('-w', '--write')) {
         const sig = readSignature(raw);
         const next = sig ? repairSignature(raw.split('\n')[0] + '\n' + formatted) : formatted;
@@ -142,6 +195,10 @@ async function main(): Promise<void> {
       return cmdDoctor();
     case 'explain':
       return cmdExplain(pos[1] ?? die('sdev explain <CODE|name>'));
+    case 'lock':
+      return cmdLock(pos[1]);
+    case 'test':
+      return cmdTest(pos[1] ?? die('sdev test <file.sdev>'));
     case 'lint':
       return cmdLint(pos[1] ?? die('sdev lint <file.sdev>'));
     case 'api':

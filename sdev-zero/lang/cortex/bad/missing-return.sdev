@@ -1,0 +1,7 @@
+#!sdev cortex
+// expect: C0205
+fn sign(n: int) -> int {
+  if n > 0 {
+    return 1
+  }
+}

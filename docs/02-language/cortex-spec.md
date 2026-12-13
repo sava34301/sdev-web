@@ -686,7 +686,7 @@ Where the code goes:
 
 Building the front end against the seed VM fixed these points. They are part of the language now.
 
-- **Commands.** Until Cortex is wired into the `sdev` CLI and the IDE, the commands run as `npm run cortex -- check|lower|run|fmt|sig|holes|grammar`.
+- **Commands.** `#!sdev cortex` runs directly in the Web IDE, VS Code extension, and `sdev` CLI (`sdev run|check|lint|fmt|sig|holes|lower|grammar|native`), as well as the standalone reference CLI (`npm run cortex -- check|lower|run|fmt|sig|holes|grammar`) and zero-hosted seed (`cortexc.v2.sdev`).
 - **Names.** Constants follow the lower-case rule like every other value (`const limit: int = 3`); there is no `ALL_CAPS` form.
 - **Layout.** `fmt` puts exactly one blank line between items, imports first and sorted, and keeps at most one blank line between statements. A line over 100 characters has its outermost call, list or record wrapped one element per line.
 - **Maps.** A record literal is also the map literal: `let m: map[int] = { a: 1 }`.

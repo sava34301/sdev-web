@@ -1,0 +1,91 @@
+#!sdev v2
+# Hand-written v2 twin of results.sdev, using attempt / rescue.
+
+to is_digits with s0
+  set s to concat(s0, "")
+  if length(s) is 0
+    return false
+  end
+  for each i in range(length(s))
+    set c to ord(s, i)
+    if c < 48 or c > 57
+      return false
+    end
+  end
+  return true
+end
+
+to parse_score with s
+  if not is_digits(s)
+    throw concat("E_PARSE: not a number: ", s)
+  end
+  return int(s)
+end
+
+to total with xs
+  set sum to 0
+  for each x in xs
+    set sum to sum + parse_score(x)
+  end
+  return sum
+end
+
+to ratio with a b
+  set top to parse_score(a)
+  set bottom to parse_score(b)
+  if bottom is 0
+    throw "division by zero"
+  end
+  return i2f(top) / i2f(bottom)
+end
+
+to show with xs
+  attempt
+    set n to total(xs)
+    say concat("total ", str(n))
+  rescue e
+    say concat("failed: ", e)
+  end
+end
+
+to works with xs
+  attempt
+    set n to total(xs)
+    return true
+  rescue e
+    return false
+  end
+end
+
+show(["1", "2", "39"])
+show(["4", "x5"])
+if works(["7"])
+  say "true"
+end
+if not works(["?"])
+  say "true"
+end
+set v to 0 - 1
+attempt
+  set v to total(["nope"])
+rescue e
+  set v to 0 - 1
+end
+say v
+attempt
+  say fneg(fneg(ratio("3", "4")))
+rescue e
+  say e
+end
+attempt
+  say fneg(fneg(ratio("3", "0")))
+rescue e
+  say e
+end
+attempt
+  say concat("n = ", str(total(["10", "20"])))
+  set bad to total(["1", "oops"])
+  say concat("never printed ", str(bad))
+rescue e
+  say concat("error ", e)
+end

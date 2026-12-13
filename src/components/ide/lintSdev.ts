@@ -9,16 +9,56 @@ export interface Problem {
 export interface LintEditorOptions {
   /** True when a personal dialect is active in the IDE. */
   dialectActive?: boolean;
+  /** Project-relative file name for Cortex diagnostics. */
+  fileName?: string;
+  /** Open workspace files (project-relative path -> stripped source) for Cortex imports. */
+  workspaceFiles?: Record<string, string>;
+}
+
+export function isCortexHeader(code: string): boolean {
+  const first = code.replace(/^\uFEFF/, '').split(/\r?\n/, 1)[0]?.trim() ?? '';
+  return first === '#!sdev cortex';
 }
 
 /** Existing editor diagnostics after hardware blocks have been removed. */
 export function lintEditorSource(code: string, opts: LintEditorOptions = {}): Problem[] {
+  if (isCortexHeader(code)) return [];
   if (/^\s*(\/\/[^\n]*\n\s*)*!#ai\b/.test(code)) return lintCanonical(code, opts).filter((p) => p.severity === 'error');
   return lintCanonical(code, opts);
 }
 
-/** Ordinary files need no hardware reader or execution engine. */
+/** Ordinary files need no hardware reader or execution engine; Cortex loads its checker on demand. */
 export async function lintEditorFile(code: string, opts: LintEditorOptions = {}): Promise<Problem[]> {
+  if (isCortexHeader(code)) {
+    const { compileCortexSelf, formatCortexSelf } = await import('@/lang-bridge/cortex-self');
+    const file = opts.fileName || 'main.sdev';
+    const ws = opts.workspaceFiles ?? {};
+    const readFile = (relPath: string): string | null => {
+      const norm = relPath.replace(/\\/g, '/').replace(/^\.\//, '');
+      return ws[norm] ?? ws[relPath] ?? null;
+    };
+    const res = await compileCortexSelf({ file, source: code, vfsFiles: ws, readFile });
+    const problems: Problem[] = res.diagnostics.map((d) => ({
+      severity: d.severity === 'warning' ? 'warning' : 'error',
+      line: d.span.line,
+      col: d.span.col,
+      file: d.file,
+      message: `[${d.code}] ${d.message}${d.fix ? ` (fix: '${d.fix.text}')` : ''}`,
+    }));
+    if (res.ok) {
+      const fmt = await formatCortexSelf(code, file);
+      if (fmt.ok && fmt.text !== code.replace(/\r\n?/g, '\n')) {
+        problems.push({
+          severity: 'info',
+          line: 1,
+          col: 1,
+          file,
+          message: '[W0501] Module differs from canonical Cortex layout — click Format (Ctrl+Shift+I).',
+        });
+      }
+    }
+    return problems;
+  }
   if (/^[ \t]*board\s+/m.test(code)) {
     const { stripBoardBlocks } = await import('@/lang/hardware/strip');
     code = stripBoardBlocks(code);

@@ -1,0 +1,5 @@
+#!sdev cortex
+// expect: C0301
+fn load() -> Result[text] effects [fs.read("data")] {
+  return fs.read_text("secrets/key.txt")
+}

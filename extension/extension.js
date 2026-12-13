@@ -99,25 +99,43 @@ async function runSource(context, source, label) {
   }
 }
 
-/** Run a file through the bundled v2 toolchain (self-hosted compiler + seed VM). */
-async function runV2(context, file) {
+function runCliOnFile(context, subcmd, file, extraArgs = []) {
   const out = getOutput();
   out.show(true);
-  out.appendLine(`──── sdev v2: ${path.basename(file)} ────`);
+  out.appendLine(`──── sdev ${subcmd}: ${path.basename(file)} ────`);
   const node = getConfig().get('nodePath', 'node');
   const ext = context.extensionPath;
   const cli = path.join(ext, 'interpreter', 'sdev-cli.mjs');
   if (!fs.existsSync(cli)) {
-    vscode.window.showErrorMessage('Bundled v2 runtime (sdev-cli.mjs) is missing from the extension package.');
-    return;
+    vscode.window.showErrorMessage('Bundled sdev CLI (sdev-cli.mjs) is missing from the extension package.');
+    return Promise.resolve(1);
   }
-  const args = [cli, 'run', file, '--runtime', 'v2'];
+  const args = [cli, subcmd, file, ...extraArgs];
   const start = Date.now();
-  const child = spawn(node, args, { shell: false, env: cliEnv(ext) });
-  child.stdout.on('data', (c) => out.append(c.toString()));
-  child.stderr.on('data', (c) => out.append(c.toString()));
-  child.on('error', (err) => out.appendLine(`\n✗ Failed to start '${node}': ${err.message}`));
-  child.on('close', (code) => out.appendLine(`\n${code === 0 ? '✓' : '✗'} Exit ${code} · ${Date.now() - start}ms`));
+  return new Promise((resolveCode) => {
+    const child = spawn(node, args, {
+      shell: false,
+      cwd: path.dirname(file),
+      env: cliEnv(ext),
+    });
+    child.stdout.on('data', (c) => out.append(c.toString()));
+    child.stderr.on('data', (c) => out.append(c.toString()));
+    child.on('error', (err) => {
+      out.appendLine(`\n✗ Failed to start '${node}': ${err.message}`);
+      resolveCode(1);
+    });
+    child.on('close', (code) => {
+      out.appendLine(`\n${code === 0 ? '✓' : '✗'} Exit ${code} · ${Date.now() - start}ms`);
+      resolveCode(code ?? 1);
+    });
+  });
+}
+/** Run a file through the bundled v2 toolchain (self-hosted compiler + seed VM). */
+async function runV2(context, file) {
+  const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+  const first = text.replace(/^\uFEFF/, '').split(/\r?\n/, 1)[0].trim();
+  const extra = first === '#!sdev cortex' ? [] : ['--runtime', 'v2'];
+  await runCliOnFile(context, 'run', file, extra);
 }
 
 /** Compile a file to a native x86-64 executable with the bundled backend. */
@@ -154,13 +172,45 @@ function activate(context) {
         vscode.window.showWarningMessage('Open an .sdev file to run it.');
         return;
       }
-      // Save first so the on-disk file matches what we run.
-      if (editor.document.isDirty) await editor.document.save();
-      if (getConfig().get('dialect', 'v1') === 'v2') {
-        await runV2(context, editor.document.fileName);
-        return;
+      // Save first so the on-disk file matches what we run (resolves cortex.json & imports).
+      if (editor.document.isDirty && !editor.document.isUntitled) await editor.document.save();
+      const firstLine = editor.document.getText().replace(/^\uFEFF/, '').split(/\r?\n/, 1)[0].trim();
+      if (!editor.document.isUntitled && fs.existsSync(editor.document.fileName)) {
+        if (firstLine === '#!sdev cortex' || getConfig().get('runner', 'bundled') !== 'python') {
+          const extra = getConfig().get('dialect', 'v1') === 'v2' && firstLine !== '#!sdev cortex' ? ['--runtime', 'v2'] : [];
+          await runCliOnFile(context, 'run', editor.document.fileName, extra);
+          return;
+        }
       }
       await runSource(context, editor.document.getText(), `Run ${path.basename(editor.document.fileName)}`);
+    }),
+
+    vscode.commands.registerCommand('sdev.checkFile', async () => {
+      const editor = vscode.window.activeTextEditor;
+      if (!editor || editor.document.languageId !== 'sdev') {
+        vscode.window.showWarningMessage('Open an .sdev file to check it.');
+        return;
+      }
+      if (editor.document.isDirty && !editor.document.isUntitled) await editor.document.save();
+      if (editor.document.isUntitled || !fs.existsSync(editor.document.fileName)) {
+        vscode.window.showWarningMessage('Save the file first before checking.');
+        return;
+      }
+      await runCliOnFile(context, 'check', editor.document.fileName);
+    }),
+
+    vscode.commands.registerCommand('sdev.formatFile', async () => {
+      const editor = vscode.window.activeTextEditor;
+      if (!editor || editor.document.languageId !== 'sdev') {
+        vscode.window.showWarningMessage('Open an .sdev file to format it.');
+        return;
+      }
+      if (editor.document.isDirty && !editor.document.isUntitled) await editor.document.save();
+      if (editor.document.isUntitled || !fs.existsSync(editor.document.fileName)) {
+        vscode.window.showWarningMessage('Save the file first before formatting.');
+        return;
+      }
+      await runCliOnFile(context, 'fmt', editor.document.fileName, ['-w']);
     }),
 
     vscode.commands.registerCommand('sdev.runV2', async () => {

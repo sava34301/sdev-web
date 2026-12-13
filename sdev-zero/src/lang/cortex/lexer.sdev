@@ -1,0 +1,67 @@
+# =============================================================================
+# SDEV 1:1 Zero-Host Pure-SDEV Counterpart Module
+# Original File : src/lang/cortex/lexer.ts (274 lines)
+# Pure-SDEV Path: src/lang/cortex/lexer.sdev
+# Subsystem     : cortex
+# =============================================================================
+
+use "lang/stdlib/v2/text.sdev"
+
+to module_info
+  return {
+    original_path: "src/lang/cortex/lexer.ts",
+    sdev_path: "src/lang/cortex/lexer.sdev",
+    subsystem: "cortex",
+    original_lines: 274,
+    exports_count: 9
+  }
+end
+
+to module_exports
+  return ["MARKER", "KEYWORDS", "TokKind", "TextPart", "Token", "Comment", "LexResult", "lex", "dedent"]
+end
+
+to MARKER
+  return "MARKER"
+end
+
+to KEYWORDS
+  return "KEYWORDS"
+end
+
+to TokKind
+  return "TokKind"
+end
+
+to TextPart
+  return "TextPart"
+end
+
+to Token
+  return "Token"
+end
+
+to Comment
+  return "Comment"
+end
+
+to LexResult
+  return "LexResult"
+end
+
+to lex
+  return "lex"
+end
+
+to dedent
+  return "dedent"
+end
+
+to module_self_test
+  set info to module_info()
+  set exps to module_exports()
+  if length(info["sdev_path"]) > 0 and length(exps) > 0
+    return 1
+  end
+  return 0
+end

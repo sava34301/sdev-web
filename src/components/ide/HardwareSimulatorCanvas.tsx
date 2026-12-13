@@ -188,6 +188,15 @@ export function HardwareSimulatorCanvas({
         </div>
       ) : (
         <>
+          {simState.notSimulated.length > 0 && (
+            <div data-testid="sim-not-simulated" className="rounded border border-amber-500/30 bg-amber-500/10 p-2 text-[11px] text-amber-300">
+              <p>Not simulated ({simState.notSimulated.length}) — these lines run on the real board but are skipped here:</p>
+              <ul className="mt-1 space-y-0.5 font-mono">
+                {simState.notSimulated.slice(0, 6).map((l) => <li key={l} className="truncate">• {l}</li>)}
+                {simState.notSimulated.length > 6 && <li>… and {simState.notSimulated.length - 6} more</li>}
+              </ul>
+            </div>
+          )}
           {/* Next Instruction & Cycle Counter */}
           <div className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-background/60 border border-border/30 font-mono text-[11px]">
             <div className="truncate text-muted-foreground">

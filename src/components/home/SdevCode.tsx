@@ -14,8 +14,15 @@ const KW = new Set([
   // sdev:ai (!#ai) & hardware blocks
   'v', 'k', 'f', 'r', 'p', 'w', 'c', 'brk', 'next', 'try', 'catch', 'finally',
   'board', 'pin', 'wait', 'output', 'input', 'loop', 'setup',
+  // sdev Cortex
+  'fn', 'let', 'var', 'const', 'schema', 'enum', 'match', 'effects', 'import',
+  'todo', 'model', 'prompt', 'tool', 'agent', 'dataset', 'eval', 'test', 'net', 'train',
+  'using', 'system', 'user', 'assistant', 'retries', 'temperature', 'example',
+  'tools', 'budget', 'stop', 'over', 'expect', 'weight', 'require', 'approve', 'human',
+  'on', 'from_json', 'schema_json', 'none', 'int', 'num', 'bool', 'text', 'list', 'map',
+  'json', 'tensor', 'Result', 'Ok', 'Err', 'Error',
 ]);
-const RE = /("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|(?:\/\/|#!(?:sdev|dialect)|!#(?:ai|agent)).*$|#.*$|\|>|::|;;|->|\d+(?:\.\d+)?|[\p{L}_][\p{L}\p{N}_]*|[+\-*/<>=%^~]+)/u;
+const RE = /("""[\s\S]*?"""|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|(?:\/\/|#!(?:sdev|dialect)|!#(?:ai|agent)).*$|#.*$|\|>|::|;;|->|=>|\.\.|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?|[\p{L}_][\p{L}\p{N}_]*|[+\-*/<>=!%&|^~?@]+)/u;
 const SPLIT = new RegExp(RE.source, 'gu');
 
 const cls = (t: string, next: string) => {
@@ -23,7 +30,7 @@ const cls = (t: string, next: string) => {
   if (t.startsWith('"') || t.startsWith("'")) return 'text-[#e9c46a]';
   if (t.startsWith('//') || t.startsWith('#')) return 'text-[#7d8783] italic';
   if (/^\d/.test(t)) return 'text-[#8fd3ff]';
-  if (/^(\|>|::|;;|->|[+\-*/<>=%^~]+)$/.test(t)) return 'text-[#c8ff2e]';
+  if (/^(\|>|::|;;|->|=>|\.\.|[+\-*/<>=!%&|^~?@]+)$/.test(t)) return 'text-[#c8ff2e]';
   if (KW.has(t)) return 'text-[#3ddc97] font-medium';
   if (next.startsWith('(')) return 'text-[#f4f1ea]';
   if (/^[\p{L}_]/u.test(t)) return 'text-[#cfd6d2]';

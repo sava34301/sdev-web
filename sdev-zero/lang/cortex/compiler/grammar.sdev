@@ -1,0 +1,65 @@
+#!sdev cortex
+
+// The Cortex grammar for constrained decoding (cortex-spec.md §13.6),
+// written in Cortex (mirrors src/lang/cortex/grammar.ts). The GBNF text
+// itself lives in gbnf.sdev, generated from the reference.
+
+import common as c
+import gbnf as g
+
+/// The grammar as GBNF text.
+fn gbnf() -> text {
+  return g.source
+}
+
+/// The rule name a line starts, or "" (the line must read `name ::= ...`).
+fn rule_name(l: text) -> text {
+  if len(l) == 0 || !c.is_lower(code_at(l, 0)) {
+    return ""
+  }
+  var i = 1
+  while i < len(l) {
+    let ch = code_at(l, i)
+    if !(c.is_lower(ch) || c.is_digit(ch) || ch == 45) {
+      break
+    }
+    i += 1
+  }
+  if !c.starts_with(c.rest_from(l, i), " ::= ") {
+    return ""
+  }
+  return slice(l, 0, i)
+}
+
+/// The grammar as JSON: the GBNF text plus each rule's alternatives,
+/// laid out like JSON.stringify(value, null, 2).
+fn grammar_json() -> text {
+  var rules: map[text] = {}
+  var current = ""
+  for raw in split(g.source, "\n") {
+    if c.starts_with(raw, "#") || c.trim_ws(raw) == "" {
+      continue
+    }
+    let name = rule_name(raw)
+    if name != "" {
+      current = name
+      rules[current] = c.rest_from(raw, len(name) + 5)
+    } else if current != "" {
+      rules[current] = rules[current] + " " + c.trim_ws(raw)
+    }
+  }
+  let out = c.new_buf()
+  c.put(out, "\{\n  \"format\": 1,\n  \"root\": \"root\",\n  \"gbnf\": ")
+  c.put(out, c.json_text(g.source))
+  c.put(out, ",\n  \"rules\": \{")
+  var first = true
+  for k in rules {
+    if !first {
+      c.put(out, ",")
+    }
+    first = false
+    c.put(out, "\n    " + c.json_text(k) + ": " + c.json_text(rules[k]))
+  }
+  c.put(out, "\n  \}\n\}\n")
+  return c.buf_text(out)
+}
