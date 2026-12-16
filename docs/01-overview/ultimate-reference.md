@@ -2095,7 +2095,7 @@ This prints `caught: cannot divide by zero` and then `done`.
 
 #### Built-in Causal Engine & Tooling Integration
 
-- On the website, `!#ai` files have all OCE (`oce_*`), `bits_*`, and `mem_*` functions built in (see `examples/oce/gravity-ai.sdev`). Note that the standalone Python interpreter requires classic syntax and does not execute `!#ai` files yet.
+- On the website, `!#ai` files have all OCE (`oce_*`), `bits_*`, and `mem_*` functions built in (see `examples/oce/gravity-ai.sdev`). The standalone Python interpreter runs `!#ai` files too, with the same translator.
 - Plain-language requests in the IDE (such as `"make a window that is a calculator"`) are routed directly through the Understanding Agent (`lang/agent/ai-dialect.sdev` & `brain.sdev`) and converted into canonical SDEV.
 - Use **Edit → Open as sdev:ai** / **Open as plain sdev** in the Web IDE to convert files cleanly in either direction. See [Understanding Agent & Local AI Brain](../04-ai-and-causal-engine/understanding-agent-and-local-brain.md).
 
@@ -8001,7 +8001,7 @@ To look at nodes, use `oce_node_count(m)`, `oce_n_op/conf/a/b/out/delta(m, i)` a
 | It learned your hand-made change as a law | Call `oce_intervene` whenever **you** change something. |
 | Wrong entity numbers | Row 0 is the medium. The first `oce_entity` returns 1. |
 | A row has fewer than 8 numbers | Always give 8. Fill unused properties with 0. |
-| `!#ai` file fails in Python | The Python version doesn't read `!#ai` yet. Use classic syntax there. |
+| `!#ai` file fails in Python | Update `sdev-interpreter.py`: older copies don't read `!#ai`. Current ones carry the same translator as the browser. |
 
 ---
 

@@ -110,6 +110,6 @@ This prints `caught: cannot divide by zero` and then `done`.
 
 ## Built-in Causal Engine & Tooling Integration
 
-- On the website, `!#ai` files have all OCE (`oce_*`), `bits_*`, and `mem_*` functions built in (see `examples/oce/gravity-ai.sdev`). Note that the standalone Python interpreter requires classic syntax and does not execute `!#ai` files yet.
+- On the website, `!#ai` files have all OCE (`oce_*`), `bits_*`, and `mem_*` functions built in (see `examples/oce/gravity-ai.sdev`). The standalone Python interpreter (`sdev-interpreter.py`) runs `!#ai` files too: it carries the same `lang/agent/ai-dialect.sdev` translator and runs it itself, so a file prints the same output there as in the browser (`npm run test:python-parity`). `--translate-only` prints the canonical form.
 - Plain-language requests in the IDE (such as `"make a window that is a calculator"`) are routed directly through the Understanding Agent (`lang/agent/ai-dialect.sdev` & `brain.sdev`) and converted into canonical SDEV.
 - Use **Edit → Open as sdev:ai** / **Open as plain sdev** in the Web IDE to convert files cleanly in either direction. See [Understanding Agent & Local AI Brain](../04-ai-and-causal-engine/understanding-agent-and-local-brain.md).

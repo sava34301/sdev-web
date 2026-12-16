@@ -18,7 +18,7 @@ code that browsers, Node and Electron require in order to start SDEV at all.
 - [x] 11. `sdev lock` writes SHA-256-pinned `sdev.lock`; `sdev run` pins and checks it, `--frozen` fails on change (`test:lockfile`)
 - [x] 12. `sdev lsp` language server
 - [ ] 13. ARM64 (then RISC-V) native backend
-- [ ] 14. Python runtime for `!#ai` files
+- [x] 14. Python runtime for `!#ai` files
 - [ ] 15. One program, every view (text / dialect / visual)
 
 ## Dialects, Community Pages, Site Localization & Theme
@@ -49,7 +49,7 @@ code that browsers, Node and Electron require in order to start SDEV at all.
 - [x] Classic + `!#ai` files: bits/mem/oce built into the browser and Python runtimes (parity gate `scripts/test-oce-parity.ts`)
 - [x] Website loads `use "lang/stdlib/..."` files
 - [x] Restore v2 compiler loading and mark the lamp and gravity examples for automatic v2 selection
-- [ ] Python version reading `!#ai` files (not started)
+- [x] Python version reading `!#ai` files
 
 ## Current task — Arduino remake (completed in Antigravity)
 - [x] Every Arduino board in the catalogue (Uno R3/R4 Minima/R4 WiFi/Q, Nano family, Mega, Leonardo, Micro, MKR, Zero, Due, Giga, Portenta, ESP32/ESP8266, Pico)

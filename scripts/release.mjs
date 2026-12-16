@@ -43,7 +43,9 @@ writeFileSync(manPath, readFileSync(manPath, 'utf8').replace(/(Id="sdev-language
 // 2. CLI from the current language code
 execFileSync(process.execPath, [at('scripts/build-cli.mjs')], { stdio: 'inherit' });
 
-// 3. the extension ships that exact CLI and the current Python interpreter
+// 3. the Python interpreter carries the current !#ai translator; the extension
+//    ships that exact CLI and the current Python interpreter
+execFileSync(process.execPath, [at('scripts/embed-ai-dialect.mjs')], { stdio: 'inherit' });
 for (const [from, to] of [
   ['bin/sdev.mjs', 'sdev-cli.mjs'],
   ['bin/sdev-seed.wasm', 'sdev-seed.wasm'],

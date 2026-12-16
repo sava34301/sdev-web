@@ -9,6 +9,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execute } from '../src/lang';
 import { localizeSource } from '../src/lang/tools/translator';
+import { aiToSdev, isAiDialect } from '../src/lang/agent/sdev-engine';
+import { readFileSync } from 'node:fs';
+import { SNIPPETS } from '../src/ide/starterFiles';
 
 const CORE = `forge total be 0
 conjure add(a, b) :: yield a + b ;;
@@ -89,6 +92,106 @@ for (const lang of ['Spanish', 'Bulgarian', 'Hindi', 'Japanese', 'Arabic', 'Germ
   PROGRAMS[`core program written in ${lang}`] = localizeSource(CORE, lang).translated;
 }
 
+// sdev:ai (`!#ai`) files: Python runs the raw file through its embedded copy of
+// lang/agent/ai-dialect.sdev; the browser translates with aiToSdev first.
+const AI_PROGRAMS: Record<string, string> = {
+  '!#ai sample: todo board': readFileSync('public/samples/todo.ai.sdev', 'utf8'),
+  '!#ai sample: OCE gravity': readFileSync('examples/oce/gravity-ai.sdev', 'utf8'),
+  '!#ai IDE snippet': SNIPPETS['ai-compact'],
+  '!#ai reference: complete example': `!#ai
+k MAX = 3
+v total = 0
+f add(a, b) {
+  r a + b
+}
+each n in [1, 2, 3] {
+  total = add(total, n)
+}
+? total > MAX {
+  p("big: " + total)
+} : {
+  p("small")
+}
+`,
+  '!#ai reference: error handling': `!#ai
+f divide(a, b) {
+  ? b == 0 {
+    throw "cannot divide by zero"
+  }
+  r a / b
+}
+try {
+  p(divide(10, 0))
+} catch e {
+  p("caught: " + e)
+} finally {
+  p("done")
+}
+`,
+  '!#ai else-if, while, brk/next, operators, quoted text': `// a comment before the header
+!#ai
+f grade(n) {
+  ? n > 2 {
+    r "high"
+  } :? n > 1 {
+    r "mid"
+  } : {
+    r "low"
+  }
+}
+v i = 0
+w true {
+  i += 1
+  ? i == 2 && !(i > 5) {
+    next
+  }
+  ? i > 3 || i == 99 {
+    brk
+  }
+  p(grade(i))
+}
+v xs = []
+each n in [1, 2, 3] {
+  ? n != 2 {
+    xs = xs + [n * 10]
+  }
+}
+p(xs)
+p(null == null)
+p("a == b && c")
+`,
+  '!#ai classes': `!#ai
+c Animal {
+  f init(self, name) {
+    self.name = name
+  }
+  f speak(self) {
+    r self.name + " makes a sound"
+  }
+}
+c Dog : Animal {
+  f speak(self) {
+    r self.name + " barks"
+  }
+}
+v d = Dog("Rex")
+p(d.speak())
+p(Animal("Cat").speak())
+`,
+};
+for (const [name, source] of Object.entries(AI_PROGRAMS)) {
+  if (!isAiDialect(source)) throw new Error(`${name} is not an !#ai file`);
+  PROGRAMS[name] = source;
+}
+const browserSource = (source: string) => (isAiDialect(source) ? aiToSdev(source) : source);
+
+// The Python file carries its own copy of the translator: it must be current.
+const embedded = spawnSync(process.execPath, ['scripts/embed-ai-dialect.mjs', '--check'], { encoding: 'utf8' });
+if (embedded.status !== 0) {
+  console.error(embedded.stderr.trim());
+  process.exit(1);
+}
+
 const python = ['python3', 'python'].find((bin) => spawnSync(bin, ['--version']).status === 0);
 if (!python) {
   console.log('python not found — skipping parity check');
@@ -99,7 +202,7 @@ const dir = mkdtempSync(join(tmpdir(), 'sdev-parity-'));
 let passed = 0;
 let failed = 0;
 for (const [name, source] of Object.entries(PROGRAMS)) {
-  const ts = execute(source, { agent: false });
+  const ts = execute(browserSource(source), { agent: false });
   const file = join(dir, 'p.sdev');
   writeFileSync(file, source);
   const py = spawnSync(python, ['public/sdev-interpreter.py', file], { encoding: 'utf8', timeout: 20000 });
