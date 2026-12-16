@@ -1,0 +1,5 @@
+#!sdev cortex
+// expect: C0217
+fn main() -> none {
+  let p = print
+}

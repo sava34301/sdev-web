@@ -1,0 +1,9 @@
+#!sdev cortex
+// expect: C0207
+fn ok() -> Result[bool] {
+  return Ok(true)
+}
+
+fn both() -> Result[bool] {
+  return Ok(true && ok()?)
+}

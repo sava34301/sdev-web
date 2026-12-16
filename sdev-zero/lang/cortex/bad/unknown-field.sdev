@@ -1,0 +1,9 @@
+#!sdev cortex
+// expect: C0106
+schema P {
+  name: text
+}
+
+fn f(p: P) -> text {
+  return p.nmae
+}

@@ -1,0 +1,1216 @@
+#!sdev cortex
+
+// Lowering from checked Cortex to canonical sdev v2, written in Cortex
+// (mirrors src/lang/cortex/lower.ts; see cortex-spec.md §14).
+//
+// The v2 seed VM types values by how they were made, not by declarations,
+// so lowering leans on the checker's types: a `num` read from a parameter,
+// list, map, record or call result is wrapped in fneg(fneg(…)); text
+// equality goes through cx__text_eq; text `+` becomes concat(). Every name
+// the lowering invents contains `__`, which Cortex names cannot.
+
+import common as c
+import types as t
+import checker as ck
+import prelude as pl
+
+const reserved: list[text] = ["set", "to", "with", "return", "if", "else", "while", "for", "each", "in", "break", "continue", "end", "and", "or", "not", "is", "true", "false", "nothing", "say", "print", "use", "ref", "call", "make", "capture", "kind", "new", "extends", "super", "attempt", "rescue", "throw", "self", "this", "length", "len", "concat", "ord", "chr", "str", "text", "mklist", "keys", "values", "has", "i2f", "f2i", "fneg", "fabs", "fsqrt", "fsin", "fcos", "ftan", "fexp", "flog", "fpow", "read_file", "write_file", "http_get", "fbyte", "upper", "lower", "trim", "substr", "find", "contains", "split", "join", "replace", "int", "abs", "min", "max", "range", "sum", "random", "fceil", "ffloor", "fround", "num", "float", "list", "tome", "bool", "string", "type", "input", "exit", "assert", "push", "pop", "main__r", "yes", "no", "ask", "more", "less", "match", "than", "yep", "nope"]
+
+schema Lowered {
+  pre: list[text]
+  code: text
+}
+
+schema Out {
+  lines: c.TextBuf
+  indent: int
+}
+
+schema Seq {
+  pre: list[text]
+  codes: list[text]
+}
+
+schema Lw {
+  mods: map[ck.Mod]
+  ann: ck.Ann
+  needed: list[text]
+  global_names: map[bool]
+  locals: map[text]
+  used_local: map[bool]
+  tmp: int
+  read_dirs: list[text]
+  write_dirs: list[text]
+  net_hosts: list[text]
+}
+
+schema ConstRef {
+  m: ck.Mod
+  item: c.Node
+}
+
+// ── output ───────────────────────────────────────────────────────────────
+
+fn new_out() -> Out {
+  return Out { lines: c.new_buf(), indent: 0 }
+}
+
+fn line(o: Out, s: text) -> none {
+  c.put(o.lines, c.repeat_text("  ", o.indent) + s)
+}
+
+fn lines(o: Out, ls: list[text]) -> none {
+  for l in ls {
+    line(o, l)
+  }
+}
+
+fn indent_in(o: Out) -> none {
+  o.indent += 1
+}
+
+fn indent_out(o: Out) -> none {
+  o.indent -= 1
+}
+
+fn v2_string(s: text) -> text {
+  let cr = from_code(13)
+  let a = replace(s, "\\", "\\\\")
+  let b = replace(a, "\"", "\\\"")
+  let d = replace(b, "\n", "\\n")
+  let e = replace(d, "\t", "\\t")
+  return "\"" + replace(e, cr, "") + "\""
+}
+
+fn plain(code: text) -> Lowered {
+  let empty: list[text] = []
+  return Lowered { pre: empty, code: code }
+}
+
+fn with_pre(pre: list[text], code: text) -> Lowered {
+  return Lowered { pre: pre, code: code }
+}
+
+fn concat_texts(a: list[text], b: list[text]) -> list[text] {
+  if len(b) == 0 {
+    return a
+  }
+  var out = copy(a)
+  for x in b {
+    out = append(out, x)
+  }
+  return out
+}
+
+fn is_word(s: text) -> bool {
+  if len(s) == 0 {
+    return false
+  }
+  if !c.is_ident_start(code_at(s, 0)) {
+    return false
+  }
+  for i in 1..len(s) - 1 {
+    if !c.is_ident_char(code_at(s, i)) {
+      return false
+    }
+  }
+  return true
+}
+
+fn is_word_or_digits(s: text) -> bool {
+  if len(s) == 0 {
+    return false
+  }
+  for i in 0..len(s) - 1 {
+    if !c.is_ident_char(code_at(s, i)) {
+      return false
+    }
+  }
+  return true
+}
+
+/// A number literal's source text as a plain v2 decimal (no exponent).
+fn num_literal(raw: text) -> text {
+  let s = lower(replace(raw, "_", ""))
+  let e_pos = index_of(s, "e")
+  var mant = s
+  var ex = 0
+  if e_pos >= 0 {
+    mant = slice(s, 0, e_pos)
+    var digits = c.rest_from(s, e_pos + 1)
+    var sign = 1
+    if c.starts_with(digits, "+") {
+      digits = c.rest_from(digits, 1)
+    } else if c.starts_with(digits, "-") {
+      sign = -1
+      digits = c.rest_from(digits, 1)
+    }
+    ex = sign * to_int(digits)
+  }
+  let dot = index_of(mant, ".")
+  var ip = mant
+  var fp = ""
+  if dot >= 0 {
+    ip = slice(mant, 0, dot)
+    fp = c.rest_from(mant, dot + 1)
+  }
+  let digits = ip + fp
+  let point = len(ip) + ex
+  var whole = ""
+  var frac = ""
+  if point <= 0 {
+    whole = "0"
+    frac = c.repeat_text("0", -point) + digits
+  } else if point >= len(digits) {
+    whole = digits + c.repeat_text("0", point - len(digits))
+    frac = ""
+  } else {
+    whole = slice(digits, 0, point)
+    frac = c.rest_from(digits, point)
+  }
+  var z = 0
+  while z < len(whole) - 1 && code_at(whole, z) == 48 {
+    z += 1
+  }
+  whole = c.rest_from(whole, z)
+  var fe = len(frac)
+  while fe > 0 && code_at(frac, fe - 1) == 48 {
+    fe -= 1
+  }
+  frac = slice(frac, 0, fe)
+  if frac == "" {
+    frac = "0"
+  }
+  return whole + "." + frac
+}
+
+/// The digits of an int literal as written, without `_` or leading zeros.
+fn int_literal(raw: text) -> text {
+  let s = replace(raw, "_", "")
+  var z = 0
+  while z < len(s) - 1 && code_at(s, z) == 48 {
+    z += 1
+  }
+  return c.rest_from(s, z)
+}
+
+// ── program ──────────────────────────────────────────────────────────────
+
+fn prefix_of(path: text) -> text {
+  if path == "" {
+    return ""
+  }
+  return replace(path, ".", "_") + "__"
+}
+
+fn global_name_in(prefix: text, name: text) -> text {
+  let n = prefix + name
+  if c.contains_text(reserved, n) {
+    return n + "__u"
+  }
+  return n
+}
+
+fn global_name(m: ck.Mod, name: text) -> text {
+  return global_name_in(m.prefix, name)
+}
+
+fn res_global(n: c.Node) -> text {
+  return global_name_in(prefix_of(n.res_mod), n.res_name)
+}
+
+fn need(lw: Lw, h: text) -> text {
+  if !c.contains_text(lw.needed, h) {
+    lw.needed = append(lw.needed, h)
+    let ds = pl.deps(h)
+    if ds != "" {
+      for d in split(ds, ",") {
+        need(lw, d)
+      }
+    }
+  }
+  return h
+}
+
+fn local(lw: Lw, id: int) -> text {
+  let key = str(id)
+  if has(lw.locals, key) {
+    return lw.locals[key]
+  }
+  let base = lw.ann.bind_names[id]
+  var n = base
+  if c.contains_text(reserved, base) {
+    n = base + "__u"
+  }
+  var k = 2
+  while has(lw.used_local, n) || has(lw.global_names, n) {
+    n = base + "__" + str(k)
+    k += 1
+  }
+  lw.used_local[n] = true
+  lw.locals[key] = n
+  return n
+}
+
+fn temp(lw: Lw, kind: text) -> text {
+  lw.tmp += 1
+  return kind + "__" + str(lw.tmp)
+}
+
+fn reset_fn(lw: Lw) -> none {
+  let locals: map[text] = {}
+  let used: map[bool] = {}
+  lw.locals = locals
+  lw.used_local = used
+}
+
+/// The generated v2 program for checked modules (dependency order, entry last).
+fn lower_program(mods: list[ck.Mod], entry: ck.Mod, ann: ck.Ann, source_name: text) -> text {
+  let by_path: map[ck.Mod] = {}
+  let names: map[bool] = {}
+  let empty: list[text] = []
+  let locals: map[text] = {}
+  let used: map[bool] = {}
+  let lw = Lw {
+    mods: by_path,
+    ann: ann,
+    needed: empty,
+    global_names: names,
+    locals: locals,
+    used_local: used,
+    tmp: 0,
+    read_dirs: empty,
+    write_dirs: empty,
+    net_hosts: empty,
+  }
+  for m in mods {
+    lw.mods[m.path] = m
+    for n in keys(m.fns) {
+      lw.global_names[global_name(m, n)] = true
+    }
+    for n in keys(m.consts) {
+      lw.global_names[global_name(m, n)] = true
+    }
+  }
+  let fn_out = new_out()
+  let top_out = new_out()
+  for m in mods {
+    for item in m.ast.a {
+      if item.kind == "i_fn" {
+        lower_fn(lw, m, item, fn_out)
+      }
+    }
+  }
+  var consts: list[ConstRef] = []
+  for m in mods {
+    for item in m.ast.a {
+      if item.kind == "i_const" {
+        consts = append(consts, ConstRef { m: m, item: item })
+      }
+    }
+  }
+  var done: map[bool] = {}
+  for cr in consts {
+    var stack: map[bool] = {}
+    visit_const(lw, cr, consts, done, stack, top_out)
+  }
+  if has(entry.fns, "main") {
+    let main = entry.fns["main"]
+    let name = global_name(entry, "main")
+    if main.ret.k == "result" {
+      line(top_out, "set main__r to {name}()")
+      line(top_out, "if not main__r[\"ok\"]")
+      line(top_out, "  set main__e to main__r[\"error\"]")
+      line(top_out, "  write_file(\"sdev:exit:1\", \"\")")
+      line(top_out, "  throw concat(concat(concat(\"error \", main__e[\"code\"]), \": \"), main__e[\"message\"])")
+      line(top_out, "end")
+    } else {
+      line(top_out, "{name}()")
+    }
+  }
+  let parts = c.new_buf()
+  c.put(parts, "#!sdev v2")
+  c.put(parts, "# Generated from {source_name} by the sdev Cortex compiler. Do not edit.")
+  c.put(parts, "")
+  for h in pl.names {
+    if c.contains_text(lw.needed, h) {
+      c.put(parts, pl.source(h))
+      c.put(parts, "")
+    }
+  }
+  for l in c.buf_lines(fn_out.lines) {
+    c.put(parts, l)
+  }
+  if top_out.lines.n > 0 {
+    c.put(parts, "")
+    for l in c.buf_lines(top_out.lines) {
+      c.put(parts, l)
+    }
+  }
+  return tidy(join(c.buf_lines(parts), "\n"))
+}
+
+/// At most one empty line in a row, and exactly one newline at the end.
+fn tidy(s: text) -> text {
+  let ls = split(s, "\n")
+  let out = c.new_buf()
+  var prev_empty = false
+  for l in ls {
+    if l == "" {
+      if !prev_empty {
+        c.put(out, l)
+      }
+      prev_empty = true
+    } else {
+      c.put(out, l)
+      prev_empty = false
+    }
+  }
+  var kept = c.buf_lines(out)
+  var n = len(kept)
+  while n > 0 && kept[n - 1] == "" {
+    n -= 1
+  }
+  return join(resize(kept, n, ""), "\n") + "\n"
+}
+
+fn const_key(cr: ConstRef) -> text {
+  return cr.m.path + "|" + cr.item.name
+}
+
+fn visit_const(lw: Lw, cr: ConstRef, consts: list[ConstRef], done: map[bool], stack: map[bool], top_out: Out) -> none {
+  let key = const_key(cr)
+  if has(done, key) || has(stack, key) {
+    return
+  }
+  stack[key] = true
+  for dep in cr.item.deps {
+    for d in consts {
+      if const_key(d) == dep {
+        visit_const(lw, d, consts, done, stack, top_out)
+      }
+    }
+  }
+  done[key] = true
+  reset_fn(lw)
+  let v = expr(lw, cr.item.b[0])
+  lines(top_out, v.pre)
+  let gname = global_name(cr.m, cr.item.name)
+  line(top_out, "set {gname} to " + v.code)
+}
+
+fn lower_fn(lw: Lw, m: ck.Mod, item: c.Node, o: Out) -> none {
+  reset_fn(lw)
+  var reads: list[text] = []
+  var writes: list[text] = []
+  var hosts: list[text] = []
+  for e in item.effs {
+    if c.starts_with(e.kind, "fs.") {
+      reads = append(reads, t.effect_arg(e, "."))
+    }
+    if e.kind == "fs.write" {
+      writes = append(writes, t.effect_arg(e, "."))
+    }
+    if e.kind == "net" {
+      hosts = append(hosts, t.effect_arg(e, ""))
+    }
+  }
+  lw.read_dirs = reads
+  lw.write_dirs = writes
+  lw.net_hosts = hosts
+  var params: list[text] = []
+  for p in item.a {
+    params = append(params, local(lw, p.bind))
+  }
+  var head = "to " + global_name(m, item.name)
+  if len(params) > 0 {
+    head = head + " with " + join(params, " ")
+  }
+  line(o, head)
+  indent_in(o)
+  block(lw, item.d[0], o)
+  indent_out(o)
+  line(o, "end")
+  line(o, "")
+}
+
+// ── statements ───────────────────────────────────────────────────────────
+
+fn block(lw: Lw, b: c.Node, o: Out) -> none {
+  for s in b.a {
+    stmt(lw, s, o)
+  }
+}
+
+fn stmt(lw: Lw, s: c.Node, o: Out) -> none {
+  let k = s.kind
+  if k == "s_let" || k == "s_var" {
+    let v = expr(lw, s.b[0])
+    lines(o, v.pre)
+    line(o, "set " + local(lw, s.bind) + " to " + v.code)
+    return
+  }
+  if k == "s_assign" {
+    assign(lw, s, o)
+    return
+  }
+  if k == "s_if" {
+    var els: list[c.Node] = []
+    if len(s.c) > 0 {
+      els = s.c
+    }
+    if_stmt(lw, s.a, s.b, 0, els, o)
+    return
+  }
+  if k == "s_for" {
+    for_stmt(lw, s, o)
+    return
+  }
+  if k == "s_while" {
+    let cv = expr(lw, s.a[0])
+    if len(cv.pre) == 0 {
+      line(o, "while " + cv.code)
+      indent_in(o)
+    } else {
+      line(o, "while true")
+      indent_in(o)
+      lines(o, cv.pre)
+      line(o, "if not " + cv.code)
+      line(o, "  break")
+      line(o, "end")
+    }
+    block(lw, s.b[0], o)
+    indent_out(o)
+    line(o, "end")
+    return
+  }
+  if k == "s_match" {
+    match_stmt(lw, s, o)
+    return
+  }
+  if k == "s_return" {
+    if len(s.a) == 0 {
+      line(o, "return")
+      return
+    }
+    let v = expr(lw, s.a[0])
+    lines(o, v.pre)
+    line(o, "return " + v.code)
+    return
+  }
+  if k == "s_break" || k == "s_continue" {
+    line(o, c.rest_from(k, 2))
+    return
+  }
+  expr_stmt(lw, s.a[0], o)
+}
+
+fn expr_stmt(lw: Lw, e: c.Node, o: Out) -> none {
+  if e.kind == "call" {
+    if e.res == "builtin" && e.res_name == "print" {
+      let arg = e.b[0]
+      let v = expr(lw, arg)
+      lines(o, v.pre)
+      let at = arg.ty
+      var typed = ""
+      if (at.k == "text" || at.k == "enum") && !c.starts_with(v.code, "\"") {
+        typed = "concat(" + v.code + ", \"\")"
+      } else {
+        typed = to_text(lw, v.code, at)
+      }
+      line(o, "say " + typed)
+      return
+    }
+    if e.res == "builtin" && (e.res_name == "sys.err" || e.res_name == "sys.set_exit") {
+      let v = expr(lw, e.b[0])
+      lines(o, v.pre)
+      if e.res_name == "sys.err" {
+        line(o, "write_file(\"sdev:err\", " + v.code + ")")
+      } else {
+        line(o, "write_file(concat(\"sdev:exit:\", str(" + v.code + ")), \"\")")
+      }
+      return
+    }
+    if e.res == "builtin" && e.res_name == "panic" {
+      let v = expr(lw, e.b[0])
+      lines(o, v.pre)
+      line(o, "throw " + v.code)
+      return
+    }
+    let v = expr(lw, e)
+    lines(o, v.pre)
+    line(o, v.code)
+    return
+  }
+  let v = expr(lw, e)
+  lines(o, v.pre)
+}
+
+fn assign(lw: Lw, s: c.Node, o: Out) -> none {
+  var value_expr = s.a[1]
+  if len(s.desugar) > 0 {
+    value_expr = s.desugar[0]
+  }
+  let v = expr(lw, value_expr)
+  lines(o, v.pre)
+  let target = s.a[0]
+  if target.kind == "name" {
+    line(o, "set " + name_code(lw, target) + " to " + v.code)
+    return
+  }
+  let ov = expr(lw, target.a[0])
+  lines(o, ov.pre)
+  var base = ov.code
+  if !is_word(base) {
+    let tv = temp(lw, "t")
+    line(o, "set {tv} to " + base)
+    base = tv
+  }
+  if target.kind == "field" {
+    line(o, "set " + base + "[" + v2_string(target.name) + "] to " + v.code)
+  } else {
+    let ix = expr(lw, target.a[1])
+    lines(o, ix.pre)
+    line(o, "set " + base + "[" + ix.code + "] to " + v.code)
+  }
+}
+
+/// `if` branches from index `from` on; `els` holds the else block, if any.
+fn if_stmt(lw: Lw, conds: list[c.Node], bodies: list[c.Node], from: int, els: list[c.Node], o: Out) -> none {
+  let cv = expr(lw, conds[from])
+  lines(o, cv.pre)
+  line(o, "if " + cv.code)
+  indent_in(o)
+  block(lw, bodies[from], o)
+  indent_out(o)
+  var i = from + 1
+  while i < len(conds) {
+    let rc = expr(lw, conds[i])
+    if len(rc.pre) > 0 {
+      // The condition needs statements first: continue in a nested if.
+      // (The reference compiler lowers that condition twice; so do we, to
+      // keep temporaries numbered the same.)
+      line(o, "else")
+      indent_in(o)
+      if_stmt(lw, conds, bodies, i, els, o)
+      indent_out(o)
+      line(o, "end")
+      return
+    }
+    line(o, "else if " + rc.code)
+    indent_in(o)
+    block(lw, bodies[i], o)
+    indent_out(o)
+    i += 1
+  }
+  if len(els) > 0 {
+    line(o, "else")
+    indent_in(o)
+    block(lw, els[0], o)
+    indent_out(o)
+  }
+  line(o, "end")
+}
+
+fn for_stmt(lw: Lw, s: c.Node, o: Out) -> none {
+  let v = local(lw, s.bind)
+  let iter = s.a[0]
+  if iter.kind == "range" {
+    let lo = expr(lw, iter.a[0])
+    let hi = expr(lw, iter.a[1])
+    lines(o, lo.pre)
+    lines(o, hi.pre)
+    let end_name = temp(lw, "end")
+    line(o, "set {v} to " + lo.code + " - 1")
+    line(o, "set {end_name} to " + hi.code)
+    line(o, "while {v} < {end_name}")
+    indent_in(o)
+    line(o, "set {v} to {v} + 1")
+    block(lw, s.b[0], o)
+    indent_out(o)
+    line(o, "end")
+    return
+  }
+  let it = expr(lw, iter)
+  lines(o, it.pre)
+  var src = it.code
+  if iter.ty.k == "map" {
+    src = "keys(" + it.code + ")"
+  }
+  line(o, "for each {v} in " + src)
+  indent_in(o)
+  block(lw, s.b[0], o)
+  indent_out(o)
+  line(o, "end")
+}
+
+fn match_stmt(lw: Lw, s: c.Node, o: Out) -> none {
+  let subj = expr(lw, s.a[0])
+  lines(o, subj.pre)
+  let m = temp(lw, "m")
+  line(o, "set {m} to " + subj.code)
+  let st = s.a[0].ty
+  var first = true
+  var closed = false
+  var halted = false
+  for arm in s.b {
+    if !halted {
+      let cond = pattern_cond(lw, arm, m, st)
+      if cond == "" {
+        if first {
+          arm_body(lw, arm, m, st, o)
+          closed = true
+        } else {
+          line(o, "else")
+          indent_in(o)
+          arm_body(lw, arm, m, st, o)
+          indent_out(o)
+        }
+        halted = true
+      } else {
+        if first {
+          line(o, "if " + cond)
+        } else {
+          line(o, "else if " + cond)
+        }
+        indent_in(o)
+        arm_body(lw, arm, m, st, o)
+        indent_out(o)
+        first = false
+      }
+    }
+  }
+  if !closed && !first {
+    line(o, "end")
+  }
+}
+
+/// The v2 condition for an arm, or "" for `_`.
+fn pattern_cond(lw: Lw, arm: c.Node, m: text, st: c.Ty) -> text {
+  let p = arm.a[0]
+  let k = p.kind
+  if k == "p_ok" {
+    return m + "[\"ok\"]"
+  }
+  if k == "p_err" {
+    return "not " + m + "[\"ok\"]"
+  }
+  if k == "p_none" {
+    return m + " is nothing"
+  }
+  if k == "p_wild" {
+    return ""
+  }
+  if k == "p_case" {
+    var val = p.name + "." + p.extra
+    if p.res == "enum" {
+      val = p.res_name + "." + p.res_member
+    }
+    return need(lw, "cx__text_eq") + "(" + m + ", " + v2_string(val) + ")"
+  }
+  let v = expr(lw, p.a[0])
+  if st.k == "text" {
+    return need(lw, "cx__text_eq") + "(" + m + ", " + v.code + ")"
+  }
+  var subj = m
+  if st.k == "num" {
+    subj = "fneg(fneg(" + m + "))"
+  }
+  return subj + " is " + v.code
+}
+
+fn arm_body(lw: Lw, arm: c.Node, m: text, st: c.Ty, o: Out) -> none {
+  if arm.bind > 0 {
+    let name = local(lw, arm.bind)
+    if arm.a[0].kind == "p_ok" {
+      var ok_num = false
+      if st.k == "result" {
+        ok_num = t.inner(st).k == "num"
+      }
+      if ok_num {
+        line(o, "set {name} to fneg(fneg(" + m + "[\"value\"]))")
+      } else {
+        line(o, "set {name} to " + m + "[\"value\"]")
+      }
+    } else {
+      line(o, "set {name} to " + m + "[\"error\"]")
+    }
+  }
+  if arm.flag {
+    block(lw, arm.b[0], o)
+  } else {
+    expr_stmt(lw, arm.b[0], o)
+  }
+}
+
+// ── expressions ──────────────────────────────────────────────────────────
+
+fn is_trivial(e: c.Node) -> bool {
+  let k = e.kind
+  if k == "int" || k == "num" || k == "bool" || k == "none" || k == "name" || k == "tname" {
+    return true
+  }
+  if k == "text" {
+    for p in e.parts {
+      if !p.is_lit {
+        return false
+      }
+    }
+    return true
+  }
+  return false
+}
+
+/// Lower expressions that run left to right, hoisting earlier ones when a
+/// later one needs statements first (keeps the order).
+fn seq(lw: Lw, es: list[c.Node]) -> Seq {
+  var outs: list[Lowered] = []
+  for e in es {
+    outs = append(outs, expr(lw, e))
+  }
+  var last_pre = -1
+  var i = 0
+  for ov in outs {
+    if len(ov.pre) > 0 {
+      last_pre = i
+    }
+    i += 1
+  }
+  var pre: list[text] = []
+  var codes: list[text] = []
+  i = 0
+  for ov in outs {
+    pre = concat_texts(pre, ov.pre)
+    if i < last_pre && !is_trivial(es[i]) {
+      let tv = temp(lw, "q")
+      pre = append(pre, "set {tv} to " + ov.code)
+      codes = append(codes, tv)
+    } else {
+      codes = append(codes, ov.code)
+    }
+    i += 1
+  }
+  return Seq { pre: pre, codes: codes }
+}
+
+fn expr(lw: Lw, e: c.Node) -> Lowered {
+  let r = expr_inner(lw, e)
+  let k = e.kind
+  var code = r.code
+  if e.ty.k == "num" && (k == "name" || k == "field" || k == "index" || k == "call" || k == "try") {
+    code = "fneg(fneg(" + code + "))"
+  }
+  if e.widen {
+    if k == "int" {
+      code = num_literal(e.raw)
+    } else {
+      code = "i2f(" + code + ")"
+    }
+  }
+  return Lowered { pre: r.pre, code: code }
+}
+
+fn name_code(lw: Lw, e: c.Node) -> text {
+  if e.res == "local" {
+    return local(lw, e.res_id)
+  }
+  return res_global(e)
+}
+
+fn to_text(lw: Lw, code: text, ty: c.Ty) -> text {
+  if ty.k == "int" {
+    return "str(" + code + ")"
+  }
+  if ty.k == "num" {
+    return need(lw, "cx__num_str") + "(" + code + ")"
+  }
+  if ty.k == "bool" {
+    return need(lw, "cx__bool_str") + "(" + code + ")"
+  }
+  return code
+}
+
+fn text_code(lw: Lw, parts: list[c.Part]) -> text {
+  var pieces: list[text] = []
+  for p in parts {
+    if p.is_lit {
+      if p.lit != "" || len(parts) == 1 {
+        pieces = append(pieces, v2_string(p.lit))
+      }
+      continue
+    }
+    var code = "nothing"
+    if p.res == "local" {
+      code = local(lw, p.res_id)
+    } else if p.res == "global" {
+      code = global_name_in(prefix_of(p.res_mod), p.res_name)
+    }
+    var i = 1
+    while i < len(p.path) {
+      code = code + "[" + v2_string(p.path[i]) + "]"
+      i += 1
+    }
+    pieces = append(pieces, to_text(lw, code, p.ty))
+  }
+  if len(pieces) == 0 {
+    return "\"\""
+  }
+  var acc = pieces[0]
+  var j = 1
+  while j < len(pieces) {
+    acc = "concat(" + acc + ", " + pieces[j] + ")"
+    j += 1
+  }
+  return acc
+}
+
+fn record_code(lw: Lw, fields: list[c.Node], ty: c.Ty) -> Lowered {
+  var values: list[c.Node] = []
+  for f in fields {
+    values = append(values, f.a[0])
+  }
+  let s = seq(lw, values)
+  var entries: list[text] = []
+  var i = 0
+  for f in fields {
+    entries = append(entries, v2_string(f.name) + ": " + s.codes[i])
+    i += 1
+  }
+  if ty.k == "record" {
+    var j = 0
+    while j < len(ty.fnames) {
+      let n = ty.fnames[j]
+      if ty.ftys[j].k == "opt" {
+        var given = false
+        for f in fields {
+          if f.name == n {
+            given = true
+          }
+        }
+        if !given {
+          entries = append(entries, v2_string(n) + ": nothing")
+        }
+      }
+      j += 1
+    }
+  }
+  if len(entries) == 0 {
+    return with_pre(s.pre, "\{\}")
+  }
+  return with_pre(s.pre, "\{ " + join(entries, ", ") + " \}")
+}
+
+fn expr_inner(lw: Lw, e: c.Node) -> Lowered {
+  let k = e.kind
+  if k == "int" {
+    return plain(int_literal(e.raw))
+  }
+  if k == "num" {
+    return plain(num_literal(e.raw))
+  }
+  if k == "text" {
+    return plain(text_code(lw, e.parts))
+  }
+  if k == "bool" {
+    if e.flag {
+      return plain("true")
+    }
+    return plain("false")
+  }
+  if k == "none" {
+    return plain("nothing")
+  }
+  if k == "name" {
+    if e.res == "global" && e.res_what == "fn" {
+      return plain("ref " + res_global(e))
+    }
+    return plain(name_code(lw, e))
+  }
+  if k == "tname" {
+    return plain(v2_string(e.res_name + "." + e.res_member))
+  }
+  if k == "construct" || k == "record" {
+    return record_code(lw, e.a, e.ty)
+  }
+  if k == "list" {
+    let s = seq(lw, e.a)
+    return with_pre(s.pre, "[" + join(s.codes, ", ") + "]")
+  }
+  if k == "paren" {
+    let v = expr(lw, e.a[0])
+    return with_pre(v.pre, "(" + v.code + ")")
+  }
+  if k == "unary" {
+    let v = expr(lw, e.a[0])
+    if e.name == "!" {
+      return with_pre(v.pre, "(not " + v.code + ")")
+    }
+    if e.ty.k == "num" {
+      return with_pre(v.pre, "fneg(" + v.code + ")")
+    }
+    return with_pre(v.pre, "(0 - " + v.code + ")")
+  }
+  if k == "binary" {
+    return binary(lw, e)
+  }
+  if k == "call" {
+    return call(lw, e)
+  }
+  if k == "field" {
+    if e.res == "global" {
+      if e.res_what == "fn" {
+        return plain("ref " + res_global(e))
+      }
+      return plain(res_global(e))
+    }
+    if e.res == "enum" {
+      return plain(v2_string(e.res_name + "." + e.res_member))
+    }
+    let ov = expr(lw, e.a[0])
+    return with_pre(ov.pre, ov.code + "[" + v2_string(e.name) + "]")
+  }
+  if k == "index" {
+    let s = seq(lw, e.a)
+    return with_pre(s.pre, s.codes[0] + "[" + s.codes[1] + "]")
+  }
+  if k == "try" {
+    let v = expr(lw, e.a[0])
+    let q = temp(lw, "q")
+    var pre = copy(v.pre)
+    pre = append(pre, "set {q} to " + v.code)
+    pre = append(pre, "if not {q}[\"ok\"]")
+    pre = append(pre, "  return {q}")
+    pre = append(pre, "end")
+    return with_pre(pre, q + "[\"value\"]")
+  }
+  // todo: the only other kind that reaches lowering.
+  return plain(need(lw, "cx__todo") + "(" + v2_string(show_ty(e.ty)) + ")")
+}
+
+fn show_ty(ty: c.Ty) -> text {
+  let k = ty.k
+  if k == "list" {
+    return "list[" + show_ty(t.inner(ty)) + "]"
+  }
+  if k == "map" {
+    return "map[" + show_ty(t.inner(ty)) + "]"
+  }
+  if k == "result" {
+    return "Result[" + show_ty(t.inner(ty)) + "]"
+  }
+  if k == "record" {
+    if ty.name != "" {
+      return ty.name
+    }
+    return "record"
+  }
+  if k == "enum" {
+    return ty.name
+  }
+  return k
+}
+
+fn binary(lw: Lw, e: c.Node) -> Lowered {
+  let s = seq(lw, e.a)
+  let l = s.codes[0]
+  let r = s.codes[1]
+  let lt = e.a[0].ty
+  let rt = e.a[1].ty
+  let op = e.name
+  if op == "&&" {
+    return with_pre(s.pre, "(" + l + " and " + r + ")")
+  }
+  if op == "||" {
+    return with_pre(s.pre, "(" + l + " or " + r + ")")
+  }
+  if op == "+" {
+    if lt.k == "text" {
+      return with_pre(s.pre, "concat(" + l + ", " + r + ")")
+    }
+    if lt.k == "list" {
+      return with_pre(s.pre, need(lw, "cx__list_concat") + "(" + l + ", " + r + ")")
+    }
+    return with_pre(s.pre, "(" + l + " + " + r + ")")
+  }
+  if op == "==" || op == "!=" {
+    var cmp = ""
+    if lt.k == "none" || rt.k == "none" {
+      var x = l
+      if lt.k == "none" {
+        x = r
+      }
+      cmp = "(" + x + " is nothing)"
+    } else if lt.k == "text" || lt.k == "enum" {
+      cmp = need(lw, "cx__text_eq") + "(" + l + ", " + r + ")"
+    } else {
+      cmp = "(" + l + " is " + r + ")"
+    }
+    if op == "==" {
+      return with_pre(s.pre, cmp)
+    }
+    return with_pre(s.pre, "(not " + cmp + ")")
+  }
+  return with_pre(s.pre, "(" + l + " " + op + " " + r + ")")
+}
+
+fn call(lw: Lw, e: c.Node) -> Lowered {
+  let res = e.res
+  if res == "ctor" {
+    let v = expr(lw, e.b[0])
+    if e.res_name == "Ok" {
+      return with_pre(v.pre, "\{ \"ok\": true, \"value\": " + v.code + " \}")
+    }
+    return with_pre(v.pre, "\{ \"ok\": false, \"error\": " + v.code + " \}")
+  }
+  if res == "method" {
+    let callee = e.a[0]
+    var es: list[c.Node] = [callee.a[0]]
+    for a in e.b {
+      es = append(es, a)
+    }
+    let s = seq(lw, es)
+    let ov = s.codes[0]
+    if e.res_name == "is_ok" {
+      return with_pre(s.pre, ov + "[\"ok\"]")
+    }
+    if e.res_name == "is_err" {
+      return with_pre(s.pre, "(not " + ov + "[\"ok\"])")
+    }
+    return with_pre(s.pre, need(lw, "cx__unwrap_or") + "(" + ov + ", " + s.codes[1] + ")")
+  }
+  if res == "global" {
+    let s = seq(lw, e.b)
+    return with_pre(s.pre, res_global(e) + "(" + join(s.codes, ", ") + ")")
+  }
+  if res == "value" {
+    var es: list[c.Node] = [e.a[0]]
+    for a in e.b {
+      es = append(es, a)
+    }
+    let s = seq(lw, es)
+    var pre = s.pre
+    var target = s.codes[0]
+    if !is_word(target) {
+      let f = temp(lw, "f")
+      pre = append(copy(pre), "set {f} to " + target)
+      target = f
+    }
+    var rest: list[text] = []
+    var i = 1
+    while i < len(s.codes) {
+      rest = append(rest, s.codes[i])
+      i += 1
+    }
+    return with_pre(pre, "call " + target + "(" + join(rest, ", ") + ")")
+  }
+  return builtin(lw, e.res_name, e)
+}
+
+fn text_list(xs: list[text]) -> text {
+  var out: list[text] = []
+  for x in xs {
+    out = append(out, v2_string(x))
+  }
+  return "[" + join(out, ", ") + "]"
+}
+
+fn builtin(lw: Lw, name: text, e: c.Node) -> Lowered {
+  let s = seq(lw, e.b)
+  let a = s.codes
+  var a0k = ""
+  if len(e.b) > 0 {
+    a0k = e.b[0].ty.k
+  }
+  var code = ""
+  if name == "len" {
+    if a0k == "map" {
+      code = "length(keys(" + a[0] + "))"
+    } else {
+      code = "length(" + a[0] + ")"
+    }
+  } else if name == "str" {
+    code = to_text(lw, a[0], e.b[0].ty)
+  } else if name == "to_int" {
+    if a0k == "text" {
+      code = "int(" + a[0] + ")"
+    } else if a0k == "num" {
+      code = "f2i(" + a[0] + ")"
+    } else {
+      code = a[0]
+    }
+  } else if name == "to_num" {
+    if a0k == "text" {
+      code = "num(" + a[0] + ")"
+    } else if a0k == "int" {
+      code = "i2f(" + a[0] + ")"
+    } else {
+      code = a[0]
+    }
+  } else if name == "div" {
+    code = "(" + a[0] + " / " + a[1] + ")"
+  } else if name == "copy" {
+    if a0k == "list" {
+      code = need(lw, "cx__list_copy") + "(" + a[0] + ")"
+    } else {
+      code = need(lw, "cx__tome_copy") + "(" + a[0] + ")"
+    }
+  } else if name == "range" {
+    code = "range(" + a[0] + ")"
+  } else if name == "min" || name == "max" {
+    if e.ty.k != "num" {
+      code = name + "(" + a[0] + ", " + a[1] + ")"
+    } else if name == "min" {
+      code = need(lw, "cx__fmin") + "(" + a[0] + ", " + a[1] + ")"
+    } else {
+      code = need(lw, "cx__fmax") + "(" + a[0] + ", " + a[1] + ")"
+    }
+  } else if name == "abs" {
+    if a0k == "num" {
+      code = "fabs(" + a[0] + ")"
+    } else {
+      code = "abs(" + a[0] + ")"
+    }
+  } else if name == "keys" || name == "values" || name == "trim" || name == "upper" || name == "lower" {
+    code = name + "(" + a[0] + ")"
+  } else if name == "has" || name == "join" || name == "split" || name == "contains" {
+    code = name + "(" + a[0] + ", " + a[1] + ")"
+  } else if name == "append" {
+    code = need(lw, "cx__append") + "(" + a[0] + ", " + a[1] + ")"
+  } else if name == "replace" {
+    code = "replace(" + a[0] + ", " + a[1] + ", " + a[2] + ")"
+  } else if name == "is_digits" {
+    code = need(lw, "cx__is_digits") + "(" + a[0] + ")"
+  } else if name == "rand" {
+    code = "random(" + a[0] + ")"
+  } else if name == "code_at" {
+    code = "ord(" + a[0] + ", " + a[1] + ")"
+  } else if name == "from_code" {
+    code = "chr(" + a[0] + ")"
+  } else if name == "slice" {
+    if is_word_or_digits(a[1]) {
+      code = "substr(" + a[0] + ", " + a[1] + ", (" + a[2] + ") - " + a[1] + ")"
+    } else {
+      code = need(lw, "cx__slice") + "(" + a[0] + ", " + a[1] + ", " + a[2] + ")"
+    }
+  } else if name == "index_of" {
+    code = "find(" + a[0] + ", " + a[1] + ")"
+  } else if name == "resize" {
+    code = need(lw, "cx__resize") + "(" + a[0] + ", " + a[1] + ", " + a[2] + ")"
+  } else if name == "sys.args" {
+    code = need(lw, "cx__args") + "()"
+  } else if name == "sys.cwd" {
+    code = "read_file(\"sdev:cwd\")"
+  } else if name == "sys.run" {
+    // The host runs a v2 program text in a directory and answers its exit code.
+    code = "int(read_file(concat(concat(concat(\"sdev:run:\", " + a[0] + "), \"\\n\"), " + a[1] + ")))"
+  } else if name == "sys.exec" {
+    code = need(lw, "cx__exec") + "(" + a[0] + ")"
+  } else if name == "fs.read_text" {
+    code = need(lw, "cx__fs_read") + "(" + a[0] + ", " + text_list(lw.read_dirs) + ")"
+  } else if name == "fs.write_text" {
+    code = need(lw, "cx__fs_write") + "(" + a[0] + ", " + a[1] + ", " + text_list(lw.write_dirs) + ")"
+  } else if name == "http.get" {
+    code = need(lw, "cx__http_get") + "(" + a[0] + ", " + text_list(lw.net_hosts) + ")"
+  }
+  return with_pre(s.pre, code)
+}

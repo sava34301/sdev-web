@@ -1,0 +1,21 @@
+#!sdev cortex
+
+/// The square of n.
+fn square(n: int) -> int {
+  return n * n
+}
+
+/// Sum of squares from 1 to n.
+fn sum_squares(n: int) -> int {
+  var total = 0
+  for i in 1..n {
+    total += square(i)
+  }
+  return total
+}
+
+const golden: num = 1.618
+
+fn _secret() -> int {
+  return 7
+}

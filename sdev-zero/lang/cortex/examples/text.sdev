@@ -1,0 +1,45 @@
+#!sdev cortex
+
+enum Mood {
+  Calm
+  Busy
+}
+
+fn same(a: text, b: text) -> bool {
+  return a == b
+}
+
+fn shout(s: text) -> text {
+  return upper(trim(s)) + "!"
+}
+
+fn main() -> none effects [io] {
+  let name = "Ada"
+  let n = 3
+  let ok = true
+  let mood = Mood.Busy
+  print("hi {name}, n={n}, ok={ok}, mood={mood}")
+  print(same("ab", "a" + "b"))
+  print(same("ab", "ba"))
+  print(shout("  hello "))
+  let parts = split("a,b,c", ",")
+  print(len(parts))
+  print(join(parts, "-"))
+  print(contains("cortex", "rte"))
+  print(replace("a-b-c", "-", "+"))
+  print(lower("MiXeD"))
+  print(is_digits("2026"))
+  print(is_digits("20x6"))
+  print(is_digits(""))
+  print(str(42) + str(1.5) + str(false))
+  print("braces: \{ and \}")
+  print("""
+    line one
+      indented
+    line three
+    """)
+  if mood == Mood.Busy {
+    print("busy")
+  }
+  print(len(name))
+}

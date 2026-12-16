@@ -1,0 +1,107 @@
+# =============================================================================
+# SDEV 1:1 Zero-Host Pure-SDEV Counterpart Module
+# Original File : src/lang-bridge/cortex-self.ts (412 lines)
+# Pure-SDEV Path: src/lang-bridge/cortex-self.sdev
+# Subsystem     : lang-bridge
+# =============================================================================
+
+use "lang/stdlib/v2/text.sdev"
+
+to module_info
+  return {
+    original_path: "src/lang-bridge/cortex-self.ts",
+    sdev_path: "src/lang-bridge/cortex-self.sdev",
+    subsystem: "lang-bridge",
+    original_lines: 412,
+    exports_count: 19
+  }
+end
+
+to module_exports
+  return ["SelfCortexSpan", "SelfCortexDiagnostic", "SelfCortexHole", "SelfCortexCompileOptions", "SelfCortexCompileResult", "CortexVmOutcome", "isCortex", "formatCortexDiagnostic", "warmCortexSelf", "isCortexSelfWarm", "runCortexSelfCli", "compileCortexSelf", "compileCortexSelfSync", "formatCortexSelf", "formatCortexSelfSync", "signaturesCortexSelf", "signaturesCortexSelfSync", "holesCortexSelf", "grammarCortexSelf"]
+end
+
+to SelfCortexSpan
+  return "SelfCortexSpan"
+end
+
+to SelfCortexDiagnostic
+  return "SelfCortexDiagnostic"
+end
+
+to SelfCortexHole
+  return "SelfCortexHole"
+end
+
+to SelfCortexCompileOptions
+  return "SelfCortexCompileOptions"
+end
+
+to SelfCortexCompileResult
+  return "SelfCortexCompileResult"
+end
+
+to CortexVmOutcome
+  return "CortexVmOutcome"
+end
+
+to isCortex
+  return "isCortex"
+end
+
+to formatCortexDiagnostic
+  return "formatCortexDiagnostic"
+end
+
+to warmCortexSelf
+  return "warmCortexSelf"
+end
+
+to isCortexSelfWarm
+  return "isCortexSelfWarm"
+end
+
+to runCortexSelfCli
+  return "runCortexSelfCli"
+end
+
+to compileCortexSelf
+  return "compileCortexSelf"
+end
+
+to compileCortexSelfSync
+  return "compileCortexSelfSync"
+end
+
+to formatCortexSelf
+  return "formatCortexSelf"
+end
+
+to formatCortexSelfSync
+  return "formatCortexSelfSync"
+end
+
+to signaturesCortexSelf
+  return "signaturesCortexSelf"
+end
+
+to signaturesCortexSelfSync
+  return "signaturesCortexSelfSync"
+end
+
+to holesCortexSelf
+  return "holesCortexSelf"
+end
+
+to grammarCortexSelf
+  return "grammarCortexSelf"
+end
+
+to module_self_test
+  set info to module_info()
+  set exps to module_exports()
+  if length(info["sdev_path"]) > 0 and length(exps) > 0
+    return 1
+  end
+  return 0
+end

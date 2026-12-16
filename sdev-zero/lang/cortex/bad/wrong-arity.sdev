@@ -1,0 +1,9 @@
+#!sdev cortex
+// expect: C0202
+fn add(a: int, b: int) -> int {
+  return a + b
+}
+
+fn main() -> none effects [io] {
+  print(add(1, 2, 3))
+}

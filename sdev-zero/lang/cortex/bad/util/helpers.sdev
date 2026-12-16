@@ -1,0 +1,5 @@
+#!sdev cortex
+
+fn _hidden() -> int {
+  return 1
+}

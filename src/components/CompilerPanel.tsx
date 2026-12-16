@@ -21,6 +21,11 @@ interface CompilerPanelProps {
   onOutput: (lines: string[], error?: string, commands?: GraphicsCommand[]) => void;
 }
 
+function isCortexSource(code: string): boolean {
+  const first = stripSignature(code).replace(/^\uFEFF/, '').split(/\r?\n/, 1)[0]?.trim() ?? '';
+  return first === '#!sdev cortex';
+}
+
 function isV2Source(code: string): boolean {
   for (const raw of code.split('\n', 10)) {
     const line = raw.trim();
@@ -55,6 +60,34 @@ export function CompilerPanel({ code, fileName = 'output.sdev', onOutput }: Comp
   const baseName = fileName.replace(/\.sdev$/i, '') || 'output';
 
   const handleCompile = useCallback(() => {
+    if (isCortexSource(code)) {
+      setChunk(null);
+      setDisasm('');
+      const t0 = performance.now();
+      const plain = stripSignature(code);
+      Promise.all([import('@/lang-bridge/cortex-self'), import('@/lang-bridge/wasm-runtime')])
+        .then(async ([cortexSelf, { compileV2Bytecode }]) => {
+          const checked = await cortexSelf.compileCortexSelf({ file: fileName, source: plain });
+          if (!checked.ok || !checked.v2) {
+            const errs = checked.diagnostics
+              .filter((d) => d.severity === 'error')
+              .map((d) => cortexSelf.formatCortexDiagnostic(d));
+            throw new Error(errs.join('\n') || 'Cortex compilation failed');
+          }
+          const { bytecode, stringPool } = await compileV2Bytecode(checked.v2);
+          const combined = `# ── Lowered canonical sdev v2 (by self-hosted cortexc.sdev) ──\n${checked.v2.trimEnd()}\n\n# ── Seed VM Bytecode (${bytecode.length} bytes) ──\n${hexDump(bytecode)}`;
+          setV2Dump({ text: combined, bytes: bytecode.length, pool: stringPool.length });
+          setCompileError(undefined);
+          setCompileTime(Math.round((performance.now() - t0) * 100) / 100);
+          setPhase('compiled');
+        })
+        .catch((e) => {
+          setV2Dump(null);
+          setCompileError(e instanceof Error ? e.message : String(e));
+          setPhase('idle');
+        });
+      return;
+    }
     if (isV2Source(code)) {
       setChunk(null);
       setDisasm('');

@@ -388,6 +388,40 @@ board "uno" {
 }
 `,
   },
+  {
+    id: '100',
+    name: 'cortex-audit.sdev',
+    content: `#!sdev cortex
+
+enum Tier {
+  Fast
+  Strong
+}
+
+/// Checked contract for a model task evaluation.
+schema EvalSummary {
+  task: text
+  passed: int
+  total: int
+  tier: Tier
+}
+
+/// Compute pass ratio and verify non-empty suite.
+fn pass_rate(s: EvalSummary) -> Result[num] {
+  if s.total <= 0 {
+    return Err(Error { code: "E_EMPTY", message: "suite {s.task} has zero cases" })
+  }
+  return Ok(to_num(s.passed) / to_num(s.total))
+}
+
+fn main() -> Result[none] effects [io] {
+  let suite = EvalSummary { task: "structured-json", passed: 19, total: 20, tier: Tier.Fast }
+  let ratio = pass_rate(suite)?
+  print("▸ sdev Cortex ready · {suite.task} ({suite.tier}) -> {ratio}")
+  return Ok(none)
+}
+`,
+  },
 ];
 
 export const SNIPPETS: Record<string, string> = {
@@ -396,6 +430,7 @@ export const SNIPPETS: Record<string, string> = {
   'v2-closure': '#!sdev v2\nto scaler with k\n  return make with x capture k\n    return x * k\n  end\nend\nset times10 to scaler(10)\nsay str(call times10(42))\n',
   'v2-oce': '#!sdev v2\nuse "lang/stdlib/v2/oce.sdev"\nset seq to [10, 17, 24, 31]\nset rule to oce_sequence_rule(seq)\nsay "Next: " + str(oce_sequence_next(seq, rule))\n',
   'v2-typecheck': '#!sdev v2\nuse "lang/compiler/typecheck.sdev"\nset res to tc_check("set count: num to 42")\nsay "Typecheck ok: " + str(res[0])\n',
+  'cortex-result': '#!sdev cortex\n\nfn parse_int(s: text) -> Result[int] {\n  if !is_digits(s) {\n    return Err(Error { code: "E_PARSE", message: "invalid int: {s}" })\n  }\n  return Ok(to_int(s))\n}\n\nfn main() -> Result[none] effects [io] {\n  let n = parse_int("42")?\n  print("Parsed: {n}")\n  return Ok(none)\n}\n',
   'ai-compact': '!#ai\nk LIMIT = 5\nv total = 0\neach n in [10, 20, 30] {\n  total += n\n}\np("Total: " + total)\n',
   'hello': 'speak("Hello, World!")\n',
   'forge': 'forge name be "sdev"\n',

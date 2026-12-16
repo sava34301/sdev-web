@@ -1,0 +1,9 @@
+total 42
+failed: E_PARSE: not a number: x5
+true
+true
+-1
+0.75
+division by zero
+n = 30
+error E_PARSE: not a number: oops

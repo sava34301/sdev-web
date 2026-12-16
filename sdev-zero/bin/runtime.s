@@ -107,26 +107,34 @@ sdev_say_int:
 sdev_alloc:
     pushq %rbp
     movq %rsp, %rbp
-    addq $7, %rdi
+    testq %rdi, %rdi
+    jnz 1f
+    movq $8, %rdi
+1:  addq $7, %rdi
     andq $-8, %rdi
     movq sdev_heap_ptr(%rip), %rax
-    testq %rax, %rax
-    jnz .Lheap_ready
+    leaq (%rax,%rdi,1), %rcx
+    cmpq sdev_heap_end(%rip), %rcx
+    jbe .Lalloc_fit
     pushq %rdi
+    movq $268435456, %rsi           # 256 MiB slab
+    cmpq %rsi, %rdi
+    cmovaq %rdi, %rsi
+    pushq %rsi
     movq $9, %rax                   # sys_mmap
     xorq %rdi, %rdi                 # addr = NULL
-    movq $536870912, %rsi           # 512 MiB
     movq $3, %rdx                   # PROT_READ|PROT_WRITE
     movq $16418, %r10               # MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE
     movq $-1, %r8
     xorq %r9, %r9
     syscall
-    movq %rax, sdev_heap_ptr(%rip)
+    popq %rcx
     popq %rdi
-.Lheap_ready:
-    movq sdev_heap_ptr(%rip), %rax
-    addq %rax, %rdi
-    movq %rdi, sdev_heap_ptr(%rip)
+    leaq (%rax,%rcx,1), %rdx
+    movq %rdx, sdev_heap_end(%rip)
+    leaq (%rax,%rdi,1), %rcx
+.Lalloc_fit:
+    movq %rcx, sdev_heap_ptr(%rip)
     popq %rbp
     ret
 
@@ -674,16 +682,37 @@ sdev_join:
     popq %rbp
     ret
 
-# ---- sdev_tnew() -> tome (capacity 64 pairs) ----
+# ---- sdev_tnew() -> tome (32-byte header [count][magic][cap][pairs_ptr], grows 2x) ----
     .globl sdev_tnew
 sdev_tnew:
     pushq %rbp
     movq %rsp, %rbp
-    movq $1040, %rdi
+    movq $160, %rdi
     call sdev_alloc
     movq $0, (%rax)
-    movq $64, 8(%rax)
+    movabsq $0x53444556544F4D45, %rcx
+    movq %rcx, 8(%rax)
+    movq $8, 16(%rax)
+    leaq 32(%rax), %rcx
+    movq %rcx, 24(%rax)
     popq %rbp
+    ret
+
+# ---- sdev_lget / sdev_lset (polymorphic list + tome index access) ----
+    .globl sdev_lget
+sdev_lget:
+    movabsq $0x53444556544F4D45, %rcx
+    cmpq %rcx, 8(%rdi)
+    je sdev_tget
+    movq 8(%rdi,%rsi,8), %rax
+    ret
+
+    .globl sdev_lset
+sdev_lset:
+    movabsq $0x53444556544F4D45, %rcx
+    cmpq %rcx, 8(%rdi)
+    je sdev_tset
+    movq %rdx, 8(%rdi,%rsi,8)
     ret
 
 # ---- sdev_tfind(t, k) -> pair index or -1 ----
@@ -699,9 +728,10 @@ sdev_tfind:
     xorq %rbx, %rbx
 1:  cmpq (%r12), %rbx
     jge 2f
+    movq 24(%r12), %rcx
     movq %rbx, %rax
     shlq $4, %rax
-    movq 16(%r12,%rax,1), %rdi
+    movq (%rcx,%rax,1), %rdi
     movq %r13, %rsi
     call sdev_str_eq
     testq %rax, %rax
@@ -722,6 +752,7 @@ sdev_tfind:
 sdev_tset:
     pushq %rbp
     movq %rsp, %rbp
+    pushq %rbx
     pushq %r12
     pushq %r13
     pushq %r14
@@ -732,21 +763,37 @@ sdev_tset:
     testq %rax, %rax
     jns 1f
     movq (%r12), %rax
-    cmpq 8(%r12), %rax
-    jge 2f
-    incq %rax
-    movq %rax, (%r12)
-    decq %rax
+    cmpq 16(%r12), %rax
+    jl .Ltset_put
+    movq 16(%r12), %rbx
+    shlq $1, %rbx
+    movq %rbx, %rdi
+    shlq $4, %rdi
+    call sdev_alloc
+    movq 24(%r12), %rsi
+    movq %rax, %rdi
+    movq (%r12), %rcx
+    shlq $1, %rcx
+    rep movsq
+    movq %rbx, 16(%r12)
+    movq %rax, 24(%r12)
+.Ltset_put:
+    movq (%r12), %rax
+    leaq 1(%rax), %rdx
+    movq %rdx, (%r12)
     shlq $4, %rax
-    movq %r13, 16(%r12,%rax,1)
-    movq %r14, 24(%r12,%rax,1)
+    movq 24(%r12), %rcx
+    movq %r13, (%rcx,%rax,1)
+    movq %r14, 8(%rcx,%rax,1)
     jmp 2f
 1:  shlq $4, %rax
-    movq %r14, 24(%r12,%rax,1)
+    movq 24(%r12), %rcx
+    movq %r14, 8(%rcx,%rax,1)
 2:  movq %r12, %rax
     popq %r14
     popq %r13
     popq %r12
+    popq %rbx
     popq %rbp
     ret
 
@@ -761,7 +808,8 @@ sdev_tget:
     testq %rax, %rax
     js 1f
     shlq $4, %rax
-    movq 24(%r12,%rax,1), %rax
+    movq 24(%r12), %rcx
+    movq 8(%rcx,%rax,1), %rax
     jmp 2f
 1:  xorq %rax, %rax
 2:  popq %r12
@@ -794,12 +842,13 @@ sdev_tkeys:
     leaq 8(,%r13,8), %rdi
     call sdev_alloc
     movq %r13, (%rax)
+    movq 24(%r12), %rsi
     xorq %rbx, %rbx
 1:  cmpq %r13, %rbx
     jge 2f
     movq %rbx, %rcx
     shlq $4, %rcx
-    movq 16(%r12,%rcx,1), %rdx
+    movq (%rsi,%rcx,1), %rdx
     movq %rdx, 8(%rax,%rbx,8)
     incq %rbx
     jmp 1b
@@ -821,12 +870,13 @@ sdev_tvals:
     leaq 8(,%r13,8), %rdi
     call sdev_alloc
     movq %r13, (%rax)
+    movq 24(%r12), %rsi
     xorq %rbx, %rbx
 1:  cmpq %r13, %rbx
     jge 2f
     movq %rbx, %rcx
     shlq $4, %rcx
-    movq 24(%r12,%rcx,1), %rdx
+    movq 8(%rsi,%rcx,1), %rdx
     movq %rdx, 8(%rax,%rbx,8)
     incq %rbx
     jmp 1b
@@ -1252,6 +1302,18 @@ sdev_read_file:
     call sdev_str_eq
     testq %rax, %rax
     jnz .Lrf_sdev_args
+    # Check for "sdev:cwd"
+    movq %r12, %rdi
+    leaq .Lstr_sdev_cwd(%rip), %rsi
+    call sdev_str_eq
+    testq %rax, %rax
+    jnz .Lrf_sdev_cwd
+    # Check for "sdev:run:" prefix
+    movq %r12, %rdi
+    leaq .Lstr_sdev_run(%rip), %rsi
+    call sdev_index_of
+    testq %rax, %rax
+    jz .Lrf_sdev_run
     # Check for "sdev:exec:" prefix
     movq %r12, %rdi
     leaq .Lstr_sdev_exec(%rip), %rsi
@@ -1274,6 +1336,118 @@ sdev_read_file:
     movq %rax, %rdi
     leaq .Lstr_nl(%rip), %rsi
     call sdev_join
+    jmp .Lrf_ret
+
+.Lrf_sdev_cwd:
+    movq $4096, %rdi
+    call sdev_alloc
+    movq %rax, %rbx
+    movq $79, %rax                  # sys_getcwd(buf, 4096)
+    movq %rbx, %rdi
+    movq $4096, %rsi
+    syscall
+    testq %rax, %rax
+    js .Lrf_fail
+    movq %rbx, %rdi
+    call sdev_from_cstr
+    jmp .Lrf_ret
+
+.Lrf_sdev_run:
+    movq %r12, %rdi
+    movq $9, %rsi
+    movq (%r12), %rdx
+    subq $9, %rdx
+    call sdev_substr
+    movq %rax, %r12                 # spec = "<dir>\n<prog>"
+    movq %r12, %rdi
+    leaq .Lstr_nl(%rip), %rsi
+    call sdev_index_of
+    testq %rax, %rax
+    js .Lrf_run_no_nl
+    movq %rax, %r13                 # nl_idx
+    movq %r12, %rdi
+    xorq %rsi, %rsi
+    movq %r13, %rdx
+    call sdev_substr
+    movq %rax, %rdi
+    call sdev_cstr
+    movq %rax, %r14                 # dir_cstr
+    movq %r12, %rdi
+    leaq 1(%r13), %rsi
+    movq (%r12), %rdx
+    subq %rsi, %rdx
+    call sdev_substr
+    movq %rax, %r12                 # prog str
+    jmp .Lrf_run_have_parts
+.Lrf_run_no_nl:
+    leaq .Lstr_empty(%rip), %rdi
+    call sdev_cstr
+    movq %rax, %r14                 # dir_cstr = ""
+.Lrf_run_have_parts:
+    movq $39, %rax                  # sys_getpid
+    syscall
+    movq %rax, %rdi
+    call sdev_str_int
+    movq %rax, %rsi
+    leaq .Lstr_tmp_run_pre(%rip), %rdi
+    call sdev_concat
+    movq %rax, %rdi
+    leaq .Lstr_tmp_run_suf(%rip), %rsi
+    call sdev_concat
+    movq %rax, %r13                 # tmp_path str
+    movq %r13, %rdi
+    movq %r12, %rsi
+    call sdev_write_file
+    testq %rax, %rax
+    jz .Lrf_run_err
+    movq %r13, %rdi
+    call sdev_cstr
+    movq %rax, %rbx                 # tmp_cstr
+    movq $57, %rax                  # sys_fork
+    syscall
+    testq %rax, %rax
+    js .Lrf_run_err
+    jz .Lrf_run_child
+    movq %rax, %r12                 # child pid
+    subq $16, %rsp
+    movl $0, (%rsp)
+    movq $61, %rax                  # sys_wait4(pid, &wstatus, 0, NULL)
+    movq %r12, %rdi
+    movq %rsp, %rsi
+    xorq %rdx, %rdx
+    xorq %r10, %r10
+    syscall
+    movl (%rsp), %edi
+    shrl $8, %edi
+    andl $255, %edi
+    addq $16, %rsp
+    call sdev_str_int
+    jmp .Lrf_ret
+.Lrf_run_child:
+    subq $64, %rsp
+    leaq .Lcstr_bin_sh(%rip), %rax
+    movq %rax, (%rsp)
+    leaq .Lcstr_dash_c(%rip), %rax
+    movq %rax, 8(%rsp)
+    leaq .Lcstr_run_sh(%rip), %rax
+    movq %rax, 16(%rsp)
+    movq sdev_argv(%rip), %rcx
+    movq (%rcx), %rax               # argv[0]
+    movq %rax, 24(%rsp)
+    movq %r14, 32(%rsp)             # dir_cstr ($1)
+    movq %rbx, 40(%rsp)             # tmp_cstr ($2)
+    movq $0, 48(%rsp)
+    movq $59, %rax                  # sys_execve("/bin/sh", argv, envp)
+    leaq .Lcstr_bin_sh(%rip), %rdi
+    movq %rsp, %rsi
+    movq sdev_envp(%rip), %rdx
+    syscall
+    movq $60, %rax
+    movq $127, %rdi
+    syscall
+.Lrf_run_err:
+    movq $1, %rdi
+    call sdev_str_int
     jmp .Lrf_ret
 
 .Lrf_sdev_exec:
@@ -1569,10 +1743,30 @@ sdev_write_file:
     call sdev_index_of
     testq %rax, %rax
     jz .Lwf_sdev_append
+    # Check for "sdev:rm:" prefix
+    movq %r12, %rdi
+    leaq .Lstr_sdev_rm(%rip), %rsi
+    call sdev_index_of
+    testq %rax, %rax
+    jz .Lwf_sdev_rm
     movq %r12, %rdi
     call sdev_cstr                  # %rdi = path
     movq %rax, %rbx
     jmp .Lwf_open
+
+.Lwf_sdev_rm:
+    movq %r12, %rdi
+    movq $8, %rsi
+    movq (%r12), %rdx
+    subq $8, %rdx
+    call sdev_substr
+    movq %rax, %rdi
+    call sdev_cstr
+    movq %rax, %rdi
+    movq $87, %rax                  # sys_unlink(path)
+    syscall
+    movq $1, %rax
+    jmp .Lwf_ret
 
 .Lwf_sdev_append:
     movq %r12, %rdi
@@ -1583,7 +1777,6 @@ sdev_write_file:
     movq %rax, %rdi
     movq %r13, %rsi
     call sdev_append_file
-    xorq %rax, %rax
     jmp .Lwf_ret
 
 .Lwf_sdev_err:
@@ -1592,7 +1785,7 @@ sdev_write_file:
     leaq 8(%r13), %rsi
     movq (%r13), %rdx
     syscall
-    xorq %rax, %rax
+    movq $1, %rax
     jmp .Lwf_ret
 
 .Lwf_sdev_exit:
@@ -1606,7 +1799,7 @@ sdev_write_file:
     movq %rax, %xmm0
     cvttsd2siq %xmm0, %rax
     movq %rax, sdev_exit_code(%rip)
-    xorq %rax, %rax
+    movq $1, %rax
     jmp .Lwf_ret
 
 .Lwf_open:
@@ -2030,6 +2223,8 @@ sdev_fbyte:
     .align 8
 sdev_heap_ptr:
     .quad 0
+sdev_heap_end:
+    .quad 0
 sdev_argc:
     .quad 0
 sdev_argv:
@@ -2059,6 +2254,29 @@ nl: .byte 10
 .Lstr_sdev_args:
     .quad 9
     .ascii "sdev:args"
+    .byte 0
+.Lstr_sdev_cwd:
+    .quad 8
+    .ascii "sdev:cwd"
+    .byte 0
+.Lstr_sdev_run:
+    .quad 9
+    .ascii "sdev:run:"
+    .byte 0
+.Lstr_sdev_rm:
+    .quad 8
+    .ascii "sdev:rm:"
+    .byte 0
+.Lstr_tmp_run_pre:
+    .quad 17
+    .ascii "/tmp/sdev-cx-run-"
+    .byte 0
+.Lstr_tmp_run_suf:
+    .quad 5
+    .ascii ".sdev"
+    .byte 0
+.Lcstr_run_sh:
+    .ascii "d=$(dirname \"$0\"); if [ -x \"$d/sdev-vm\" ]; then v=\"$d/sdev-vm\"; elif [ -x \"$d/sdev\" ]; then v=\"$d/sdev\"; else v=sdev-vm; fi; case \"$v\" in /*) ;; *) v=\"$PWD/$v\" ;; esac; [ -n \"$1\" ] && cd \"$1\"; \"$v\" \"$2\"; r=$?; rm -f \"$2\"; exit $r"
     .byte 0
 .Lstr_sdev_err:
     .quad 8

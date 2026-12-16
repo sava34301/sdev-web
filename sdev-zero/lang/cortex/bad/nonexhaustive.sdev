@@ -1,0 +1,12 @@
+#!sdev cortex
+// expect: C0206
+enum Color {
+  Red
+  Green
+}
+
+fn name(c: Color) -> none effects [io] {
+  match c {
+    Color.Red => print("red")
+  }
+}

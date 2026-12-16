@@ -60,6 +60,8 @@ export interface HardwareSimState {
   loopInstructions: SimInstruction[];
   loopCursor: number;
   setupDone: boolean;
+  /** setup()/loop() lines the simulator cannot run — shown to the user, never silently dropped */
+  notSimulated: string[];
   error?: string;
 }
 
@@ -78,7 +80,8 @@ export type SimInstruction =
   | { op: 'neopixelClear'; raw: string }
   | { op: 'assign'; name: string; expr: string; raw: string }
   | { op: 'if'; condExpr: string; thenBody: SimInstruction[]; elseBody: SimInstruction[]; raw: string }
-  | { op: 'repeat'; countExpr: string; body: SimInstruction[]; raw: string };
+  | { op: 'repeat'; countExpr: string; body: SimInstruction[]; raw: string }
+  | { op: 'for'; name: string; startExpr: string; condExpr: string; stepExpr: string; body: SimInstruction[]; raw: string };
 
 export function getBuiltinLedPin(boardId: string): number {
   const id = boardId.toLowerCase();
@@ -127,8 +130,11 @@ export function parseBoardInstructions(
   globals: SimInstruction[];
   setup: SimInstruction[];
   loop: SimInstruction[];
+  /** setup()/loop() lines with no simulator equivalent */
+  skipped: string[];
 } {
   const globals: SimInstruction[] = [];
+  const skipped: string[] = [];
   const setup: SimInstruction[] = [];
   const loop: SimInstruction[] = [];
 
@@ -173,22 +179,33 @@ export function parseBoardInstructions(
   const loopSrc = extractFnBody(inoOrBody, 'loop') ?? '';
 
   // Also grab top-level variable definitions outside setup/loop
-  const topLines = inoOrBody
-    .replace(/void\s+setup\s*\([^)]*\)\s*\{[\s\S]*?\}/gi, '')
-    .replace(/void\s+loop\s*\([^)]*\)\s*\{[\s\S]*?\}/gi, '');
+  // (brace-matched, so nested blocks inside setup/loop never leak into globals)
+  const removeFn = (src: string, fnName: string): string => {
+    const m = new RegExp(`\\bvoid\\s+${fnName}\\s*\\([^)]*\\)\\s*\\{`, 'i').exec(src);
+    if (!m) return src;
+    let depth = 1;
+    let i = m.index + m[0].length;
+    while (i < src.length && depth > 0) {
+      if (src[i] === '{') depth++;
+      else if (src[i] === '}') depth--;
+      i++;
+    }
+    return src.slice(0, m.index) + src.slice(i);
+  };
+  const topLines = removeFn(removeFn(inoOrBody, 'setup'), 'loop');
 
   globals.push(...parseBlockLines(topLines, builtinLedPin));
-  setup.push(...parseBlockLines(setupSrc, builtinLedPin));
-  loop.push(...parseBlockLines(loopSrc, builtinLedPin));
+  setup.push(...parseBlockLines(setupSrc, builtinLedPin, skipped));
+  loop.push(...parseBlockLines(loopSrc, builtinLedPin, skipped));
 
-  return { globals, setup, loop };
+  return { globals, setup, loop, skipped: [...new Set(skipped)] };
 }
 
-function parseBlockLines(blockText: string, builtinLedPin: number): SimInstruction[] {
+function parseBlockLines(blockText: string, builtinLedPin: number, skipped?: string[]): SimInstruction[] {
   const rawLines = blockText
     .split(/\r?\n/)
     .map((l) => l.replace(/\/\/.*$/, '').trim())
-    .filter((l) => l.length > 0 && l !== '{' && l !== '}' && l !== ';;');
+    .filter((l) => l.length > 0 && l !== '{' && l !== ';;');
 
   let idx = 0;
 
@@ -196,12 +213,19 @@ function parseBlockLines(blockText: string, builtinLedPin: number): SimInstructi
     const out: SimInstruction[] = [];
     while (idx < rawLines.length) {
       const line = rawLines[idx];
-      if (line === '}' || line.startsWith('}')) {
-        idx++;
+      if (line.startsWith('}')) {
+        // `}` closes this block; `} else {` closes it and leaves `else {` for the caller.
+        const rest = line.slice(1).trim();
+        if (rest && rest !== ';') rawLines[idx] = rest;
+        else idx++;
         break;
       }
       const inst = parseSingleOrCompound(line);
       if (inst) out.push(inst);
+      else if (skipped) {
+        const clean = line.replace(/;+\s*$/, '').trim();
+        if (clean && !clean.startsWith('#include') && clean !== 'else' && !/^\}?\s*else\s*\{?$/.test(clean)) skipped.push(clean);
+      }
     }
     return out;
   }
@@ -218,10 +242,34 @@ function parseBlockLines(blockText: string, builtinLedPin: number): SimInstructi
       const thenBody = parseSequence();
       let elseBody: SimInstruction[] = [];
       if (idx < rawLines.length && /^(?:\}\s*)?(?:else|otherwise)\b/.test(rawLines[idx])) {
-        idx++;
-        elseBody = parseSequence();
+        const elseIf = /^(?:\}\s*)?(?:else|otherwise)\s+((?:if|ponder)\b.*)$/.exec(rawLines[idx]);
+        if (elseIf) {
+          // `else if (...) {` — the else branch is one nested if
+          rawLines[idx] = elseIf[1];
+          const nested = parseSingleOrCompound(rawLines[idx]);
+          elseBody = nested ? [nested] : [];
+        } else {
+          idx++;
+          elseBody = parseSequence();
+        }
       }
       return { op: 'if', condExpr, thenBody, elseBody, raw: clean };
+    }
+
+    // for (long a = 1; a < 127; a++) { ... } — general C for loop with a counter variable
+    const forFull = /^for\s*\(\s*(?:(?:unsigned\s+)?(?:int|long|short|byte|uint8_t|uint16_t|uint32_t|size_t|float|double|auto)\s+)?([a-zA-Z_]\w*)\s*=\s*([^;]+);\s*([^;]+);\s*(.+)\)\s*\{?$/.exec(clean);
+    if (forFull && line.endsWith('{')) {
+      const name = forFull[1];
+      const stepRaw = forFull[4].trim();
+      let stepExpr: string | null = null;
+      const inc = new RegExp(`^(?:${name}\\s*(\\+\\+|--)|(\\+\\+|--)\\s*${name})$`).exec(stepRaw);
+      const aug = new RegExp(`^${name}\\s*(\\+=|-=)\\s*(.+)$`).exec(stepRaw);
+      if (inc) stepExpr = `${name} ${(inc[1] ?? inc[2]) === '++' ? '+' : '-'} 1`;
+      else if (aug) stepExpr = `${name} ${aug[1][0]} (${aug[2]})`;
+      if (stepExpr) {
+        const body = parseSequence();
+        return { op: 'for', name, startExpr: forFull[2].trim(), condExpr: forFull[3].trim(), stepExpr, body, raw: clean };
+      }
     }
 
     // for (int i = 0; i < N; i++) { ... }
@@ -402,7 +450,11 @@ function parseBlockLines(blockText: string, builtinLedPin: number): SimInstructi
     return null;
   }
 
-  return parseSequence();
+  const all: SimInstruction[] = [];
+  while (idx < rawLines.length) {
+    all.push(...parseSequence());
+  }
+  return all;
 }
 
 /**
@@ -490,7 +542,7 @@ export function evalSimExpr(
     });
 
   // Safe numeric/boolean evaluation
-  if (/^[0-9+\-*/%().<>=!&|\s]+$/.test(withVars)) {
+  if (/^[0-9+\-*/%().<>=!&|?:\s]+$/.test(withVars)) {
     try {
       const fn = new Function(`return (${withVars});`);
       const res = fn();
@@ -616,6 +668,7 @@ export function createHardwareSimState(
       loopInstructions: [],
       loopCursor: 0,
       setupDone: false,
+      notSimulated: [],
       error: 'No `board "<id>"` block found in current file.',
     };
   }
@@ -647,6 +700,7 @@ export function createHardwareSimState(
     loopInstructions: parsed.loop,
     loopCursor: 0,
     setupDone: false,
+    notSimulated: parsed.skipped,
   };
 
   return state;
@@ -813,6 +867,16 @@ export function executeSimInstruction(
         for (const sub of inst.body) {
           executeSimInstruction(sub, state);
         }
+      }
+      break;
+    }
+    case 'for': {
+      state.variables[inst.name] = evalSimExpr(inst.startExpr, state);
+      for (let guard = 0; guard < 1024; guard++) {
+        const cond = evalSimExpr(inst.condExpr, state);
+        if (!(Boolean(cond) && cond !== 0 && cond !== '0' && cond !== 'false')) break;
+        for (const sub of inst.body) executeSimInstruction(sub, state);
+        state.variables[inst.name] = evalSimExpr(inst.stepExpr, state);
       }
       break;
     }

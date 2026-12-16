@@ -1,0 +1,70 @@
+#!sdev cortex
+
+enum Severity {
+  Low
+  Medium
+  High
+}
+
+/// Structured audit report for an AI prompt or module.
+schema AuditReport {
+  module: text
+  score: int
+  severity: Severity
+  issues: list[text]
+}
+
+const min_pass_score: int = 80
+
+/// Parse an integer score and validate 0..100 bounds.
+fn parse_score(raw: text) -> Result[int] {
+  if !is_digits(raw) {
+    return Err(Error { code: "E_PARSE", message: "not an integer: {raw}" })
+  }
+  let n = to_int(raw)
+  if n > 100 {
+    return Err(Error { code: "E_RANGE", message: "score {n} exceeds 100" })
+  }
+  return Ok(n)
+}
+
+/// Build an AuditReport from raw score strings.
+fn evaluate_module(name: text, raw_scores: list[text]) -> Result[AuditReport] {
+  var total = 0
+  for s in raw_scores {
+    total += parse_score(s)?
+  }
+  let avg = div(total, len(raw_scores))
+  var issues: list[text] = []
+  var sev = Severity.Low
+  if avg < min_pass_score {
+    issues = append(issues, "mean score {avg} is below {min_pass_score}")
+    sev = Severity.High
+  } else if avg < 90 {
+    sev = Severity.Medium
+  }
+  return Ok(AuditReport { module: name, score: avg, severity: sev, issues: issues })
+}
+
+/// Format an AuditReport into a single status line.
+fn format_report(r: AuditReport) -> text {
+  let tag = join(r.issues, "; ")
+  if len(r.issues) == 0 {
+    return "[PASS] {r.module} · score={r.score} · severity={r.severity}"
+  }
+  return "[WARN] {r.module} · score={r.score} · severity={r.severity} ({tag})"
+}
+
+fn main() -> Result[none] effects [io] {
+  let ok_run = evaluate_module("prompt.reviewer", ["92", "88", "96"])?
+  print(format_report(ok_run))
+
+  let low_run = evaluate_module("agent.patcher", ["70", "75", "68"])?
+  print(format_report(low_run))
+
+  match evaluate_module("bad.dataset", ["90", "nan"]) {
+    Ok(r) => print(format_report(r))
+    Err(e) => print("[ERR] {e.code}: {e.message}")
+  }
+  return Ok(none)
+}

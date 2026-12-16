@@ -1,0 +1,55 @@
+#!sdev cortex
+
+import util.mathx
+
+const limit: int = base * 2
+
+const base: int = 5
+
+const greeting: text = "hi"
+
+fn fib(n: int) -> int {
+  if n < 2 {
+    return n
+  }
+  return fib(n - 1) + fib(n - 2)
+}
+
+fn twice(f: fn(int) -> int, x: int) -> int {
+  return f(f(x))
+}
+
+fn inc(n: int) -> int {
+  return n + 1
+}
+
+fn apply_all(fs: list[fn(int) -> int], x: int) -> list[int] {
+  var out: list[int] = []
+  for f in fs {
+    out = append(out, f(x))
+  }
+  return out
+}
+
+fn main() -> none effects [io] {
+  print(limit)
+  print(fib(15))
+  print(twice(inc, 5))
+  print(twice(mathx.square, 3))
+  let results = apply_all([inc, mathx.square, fib], 6)
+  for r in results {
+    print(r)
+  }
+  print(mathx.sum_squares(4))
+  print(mathx.golden)
+  // v2 keywords are fine as Cortex names.
+  let end = 3
+  let say = "said"
+  let set = end + 1
+  print("{greeting}: {say} {set}")
+  var sum = 0
+  for each in range(4) {
+    sum += each
+  }
+  print(sum)
+}

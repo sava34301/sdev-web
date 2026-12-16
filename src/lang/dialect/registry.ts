@@ -53,12 +53,21 @@ export async function fetchLibrary(address: Address): Promise<LibraryBundle> {
  * Module map for a program: every referenced library's modules keyed both by
  * their address form and by their plain path, so `use` resolves either way.
  */
-export async function resolveLibraries(source: string): Promise<Record<string, string>> {
+export interface ResolveLibrariesOptions {
+  /** `@user/slug` → version, for references that name no version (from `sdev.lock`) */
+  pins?: Record<string, string>;
+  /** called with every bundle actually used, e.g. to check it against `sdev.lock` */
+  onBundle?: (bundle: LibraryBundle) => void;
+}
+
+export async function resolveLibraries(source: string, opts: ResolveLibrariesOptions = {}): Promise<Record<string, string>> {
   const map: Record<string, string> = {};
-  for (const ref of libraryReferences(source)) {
+  for (const ref0 of libraryReferences(source)) {
     try {
+      const bare = `@${ref0.username}/${ref0.slug}`;
+      const ref = !ref0.version && opts.pins?.[bare] ? { ...ref0, version: opts.pins[bare] } : ref0;
       const bundle = await fetchLibrary(ref);
-      const bare = `@${ref.username}/${ref.slug}`;
+      opts.onBundle?.(bundle);
       for (const [path, code] of Object.entries(bundle.modules)) {
         map[path] = code;
         map[`${bare}/${path}`] = code;

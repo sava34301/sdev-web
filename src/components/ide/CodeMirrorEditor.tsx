@@ -22,6 +22,7 @@ import { lintGutter, setDiagnostics, type Diagnostic } from '@codemirror/lint';
 import { tags as t } from '@lezer/highlight';
 
 import { SDEV_KEYWORDS, SDEV_BUILTINS, SDEV_CONSTANTS, SDEV_SNIPPETS, getHoverDoc } from '@/lang/registry/builtin-docs';
+import { examplesFor } from '@/lang/tools/examples';
 import type { IdeSettings } from '@/ide/types';
 import type { Problem } from './IdeProblems';
 
@@ -52,11 +53,20 @@ interface Props {
 const KEYWORD_SET = new Set(SDEV_KEYWORDS);
 const BUILTIN_SET = new Set(SDEV_BUILTINS.map(b => b.name));
 const CONSTANT_SET = new Set(SDEV_CONSTANTS);
+const TYPE_SET = new Set(['int', 'num', 'bool', 'text', 'list', 'map', 'json', 'tensor', 'Result', 'Error']);
 
-const sdevLanguage = StreamLanguage.define<{ inBlockComment: boolean }>({
+const sdevLanguage = StreamLanguage.define<{ inBlockComment: boolean; inTripleString: boolean }>({
   name: 'sdev',
-  startState: () => ({ inBlockComment: false }),
+  startState: () => ({ inBlockComment: false, inTripleString: false }),
   token(stream, state) {
+    if (state.inTripleString) {
+      while (!stream.eol()) {
+        if (stream.match('"""')) { state.inTripleString = false; break; }
+        if (stream.peek() === '\\') { stream.next(); if (!stream.eol()) stream.next(); continue; }
+        stream.next();
+      }
+      return 'string';
+    }
     if (state.inBlockComment) {
       while (!stream.eol()) {
         if (stream.match('*/')) { state.inBlockComment = false; break; }
@@ -66,9 +76,23 @@ const sdevLanguage = StreamLanguage.define<{ inBlockComment: boolean }>({
     }
     if (stream.eatSpace()) return null;
 
+    if (stream.sol() && (stream.match(/^#!sdev\b.*/) || stream.match(/^#!dialect\b.*/) || stream.match(/^!#ai\b.*/))) {
+      return 'keyword';
+    }
     if (stream.match('/*')) { state.inBlockComment = true; return 'comment'; }
     if (stream.match('//')) { stream.skipToEnd(); return 'comment'; }
     if (stream.match('#')) { stream.skipToEnd(); return 'comment'; }
+
+    if (stream.match('"""')) {
+      let closed = false;
+      while (!stream.eol()) {
+        if (stream.match('"""')) { closed = true; break; }
+        if (stream.peek() === '\\') { stream.next(); if (!stream.eol()) stream.next(); continue; }
+        stream.next();
+      }
+      if (!closed) state.inTripleString = true;
+      return 'string';
+    }
 
     const quote = stream.peek();
     if (quote === '"' || quote === "'" || quote === '`') {
@@ -89,9 +113,10 @@ const sdevLanguage = StreamLanguage.define<{ inBlockComment: boolean }>({
       const word = stream.current();
       if (KEYWORD_SET.has(word)) return 'keyword';
       if (CONSTANT_SET.has(word)) return 'constant';
+      if (TYPE_SET.has(word)) return 'typeName';
       if (BUILTIN_SET.has(word)) return 'builtin';
       if (stream.peek() === '(') return 'function';
-      if (/^[A-Z]/.test(word)) return 'type';
+      if (/^[A-Z]/.test(word)) return 'typeName';
       return 'variable';
     }
 
@@ -175,8 +200,14 @@ const sdevHover = hoverTooltip((view, pos) => {
   while (end < to && /\w/.test(text[end - from])) end++;
   if (start === end) return null;
   const word = text.slice(start - from, end - from);
-  const doc = getHoverDoc(word);
+  const examples = examplesFor(view.state.doc.toString(), word);
+  const doc = getHoverDoc(word) ?? (examples.length
+    ? { title: `${word}(…) — your function`, doc: '' }
+    : null);
   if (!doc) return null;
+  const exampleText = examples.length
+    ? `${doc.doc ? '\n\n' : ''}Examples (run with sdev test):\n${examples.map((e) => `  ${e.expr} is ${e.expected}`).join('\n')}`
+    : '';
   return {
     pos: start, end, above: true,
     create() {
@@ -184,7 +215,8 @@ const sdevHover = hoverTooltip((view, pos) => {
       dom.className = 'cm-sdev-hover';
       dom.innerHTML = `<div class="cm-sdev-hover-title"></div><div class="cm-sdev-hover-doc"></div>`;
       (dom.firstChild as HTMLElement).textContent = doc.title;
-      (dom.lastChild as HTMLElement).textContent = doc.doc;
+      (dom.lastChild as HTMLElement).textContent = doc.doc + exampleText;
+      if (exampleText) (dom.lastChild as HTMLElement).style.whiteSpace = 'pre-wrap';
       return { dom };
     },
   };

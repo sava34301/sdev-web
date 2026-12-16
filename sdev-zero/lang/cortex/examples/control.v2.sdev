@@ -1,0 +1,50 @@
+#!sdev v2
+# Hand-written v2 twin of control.sdev: both must print the same thing.
+
+to grade with score
+  if score >= 90
+    return "A"
+  else if score >= 75
+    return "B"
+  else if score >= 50
+    return "C"
+  end
+  return "F"
+end
+
+for each s in [95, 80, 51, 10]
+  say concat(str(s), concat(" -> ", grade(s)))
+end
+
+set total to 0
+set i to 0
+while i < 10
+  set i to i + 1
+  if i % 2 is 0
+    continue
+  end
+  if i > 7
+    break
+  end
+  set total to total + i
+end
+say total
+
+set k to 0
+while k < 3
+  set k to k + 1
+end
+say k
+
+for each a in range(2)
+  for each b in range(2)
+    say a * 10 + b
+  end
+end
+say 1
+
+if not (k is 3) or k > 2 and k < 5
+  say "true"
+else
+  say "false"
+end

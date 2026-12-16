@@ -1,0 +1,3 @@
+#!sdev cortex
+// expect: C0510
+fn main() -> none { return }

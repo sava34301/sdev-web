@@ -1,7 +1,7 @@
 {
   "name": "SDEV-language",
   "displayName": "SDEV Programming Language",
-  "description": "Official VS Code support for the sdev programming language — v1 + v2 syntax highlighting, snippets, hardware & ML support, and built-in run/build commands.",
+  "description": "Official VS Code support for the sdev programming language — v1, Prism v2, No-Syntax, and sdev Cortex syntax highlighting, snippets, type/effect checking, formatting, hardware & ML support, and built-in run/build commands.",
   "version": "5.1.0",
   "publisher": "CodeSM",
   "author": {
@@ -37,6 +37,8 @@
     "onCommand:sdev.run",
     "onCommand:sdev.runSelection",
     "onCommand:sdev.runV2",
+    "onCommand:sdev.checkFile",
+    "onCommand:sdev.formatFile",
     "onCommand:sdev.buildNative",
     "onCommand:sdev.openPlayground",
     "onCommand:sdev.openDocs",
@@ -92,6 +94,14 @@
         "title": "sdev: Run File with v2 (self-hosted compiler + seed VM)"
       },
       {
+        "command": "sdev.checkFile",
+        "title": "sdev: Check Syntax / Cortex Types & Effects"
+      },
+      {
+        "command": "sdev.formatFile",
+        "title": "sdev: Format File"
+      },
+      {
         "command": "sdev.buildNative",
         "title": "sdev: Build Native Executable (x86-64)"
       },
@@ -135,6 +145,14 @@
         },
         {
           "command": "sdev.runV2",
+          "when": "resourceLangId == sdev"
+        },
+        {
+          "command": "sdev.checkFile",
+          "when": "resourceLangId == sdev"
+        },
+        {
+          "command": "sdev.formatFile",
           "when": "resourceLangId == sdev"
         },
         {
