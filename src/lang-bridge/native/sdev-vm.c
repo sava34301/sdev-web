@@ -58,6 +58,15 @@ typedef struct {
   // For normal execution mode:
   int prog_argc;
   char **prog_argv;
+
+  // For in-process sub-compiler output capture (e.g. Cortex lowering):
+  int capture_io;
+  char *cap_out;
+  size_t cap_out_len;
+  size_t cap_out_cap;
+  char *cap_err;
+  size_t cap_err_len;
+  size_t cap_err_cap;
 } Vm;
 
 static inline int32_t load_i32(const uint8_t *mem, uint32_t addr) {
@@ -390,8 +399,47 @@ static int compile_with_driver(
 );
 
 static char *read_disk_file(const char *path, size_t *out_len);
+static void vm_init(Vm *vm, const uint8_t *bc, uint32_t bc_len, const uint8_t *pool, uint32_t pool_len);
+static void vm_run(Vm *vm);
+static void vm_destroy(Vm *vm);
 
-// Cached stage2 / v1 drivers (lazily compiled on demand)
+static void vm_append_buf(char **buf, size_t *len, size_t *cap, const char *data, size_t n) {
+  if (*len + n + 1 > *cap) {
+    size_t next = *cap ? *cap * 2 : 4096;
+    while (next < *len + n + 1) next *= 2;
+    *buf = (char *)realloc(*buf, next);
+    *cap = next;
+  }
+  if (n > 0) memcpy(*buf + *len, data, n);
+  *len += n;
+  (*buf)[*len] = '\0';
+}
+
+static int find_repo_asset(const char *rel_path, char *out_buf, size_t out_cap) {
+  if (access(rel_path, R_OK) == 0) {
+    snprintf(out_buf, out_cap, "%s", rel_path);
+    return 1;
+  }
+  char exe_path[4096];
+  ssize_t n = readlink("/proc/self/exe", exe_path, sizeof(exe_path) - 1);
+  if (n > 0) {
+    exe_path[n] = '\0';
+    char *slash1 = strrchr(exe_path, '/');
+    if (slash1) {
+      *slash1 = '\0';
+      char *slash2 = strrchr(exe_path, '/');
+      if (slash2) {
+        *slash2 = '\0';
+        int w = snprintf(out_buf, out_cap, "%s/%s", exe_path, rel_path);
+        if (w > 0 && (size_t)w < out_cap && access(out_buf, R_OK) == 0) return 1;
+      }
+    }
+  }
+  snprintf(out_buf, out_cap, "%s", rel_path);
+  return 0;
+}
+
+// Cached stage2 / v1 / cortex drivers (lazily compiled on demand)
 static uint8_t *g_stage2_bc = NULL, *g_stage2_pool = NULL;
 static uint32_t g_stage2_bc_len = 0, g_stage2_pool_len = 0;
 
@@ -403,6 +451,9 @@ static uint32_t g_v1self_bc_len = 0, g_v1self_pool_len = 0;
 
 static uint8_t *g_v1self2_bc = NULL, *g_v1self2_pool = NULL;
 static uint32_t g_v1self2_bc_len = 0, g_v1self2_pool_len = 0;
+
+static uint8_t *g_cortex_bc = NULL, *g_cortex_pool = NULL;
+static uint32_t g_cortex_bc_len = 0, g_cortex_pool_len = 0;
 
 static int ensure_stage2_driver(char **err) {
   if (g_stage2_bc) return 1;
@@ -450,8 +501,10 @@ static int ensure_v1_self_driver(char **err) {
 static int ensure_v1_self_stage2_driver(char **err) {
   if (g_v1self2_bc) return 1;
   if (!ensure_v1_self_driver(err)) return 0;
+  char path[4096];
+  find_repo_asset("lang/compiler/v1_self.sdev", path, sizeof(path));
   size_t slen = 0;
-  char *src = read_disk_file("lang/compiler/v1_self.sdev", &slen);
+  char *src = read_disk_file(path, &slen);
   if (!src) { if (err) *err = strdup("cannot read lang/compiler/v1_self.sdev"); return 0; }
   int ok = compile_with_driver(
     g_v1self_bc, g_v1self_bc_len,
@@ -459,6 +512,123 @@ static int ensure_v1_self_stage2_driver(char **err) {
     src, slen, &g_v1self2_bc, &g_v1self2_bc_len, &g_v1self2_pool, &g_v1self2_pool_len, err
   );
   free(src);
+  return ok;
+}
+
+static int ensure_cortex_compiler(char **err) {
+  if (g_cortex_bc) return 1;
+  char seed_path[4096];
+  find_repo_asset("lang/cortex/compiler/cortexc.v2.sdev", seed_path, sizeof(seed_path));
+  size_t slen = 0;
+  char *src = read_disk_file(seed_path, &slen);
+  if (!src) {
+    if (err) *err = strdup("cannot read lang/cortex/compiler/cortexc.v2.sdev");
+    return 0;
+  }
+  int ok = compile_with_driver(
+    BAKED_DRIVER_BC, BAKED_DRIVER_BC_LEN,
+    BAKED_DRIVER_POOL, BAKED_DRIVER_POOL_LEN,
+    src, slen, &g_cortex_bc, &g_cortex_bc_len, &g_cortex_pool, &g_cortex_pool_len, err
+  );
+  free(src);
+  return ok;
+}
+
+static int has_cortex_shebang(const char *src, size_t slen) {
+  size_t off = 0;
+  if (slen >= 3 && (unsigned char)src[0] == 0xEF && (unsigned char)src[1] == 0xBB && (unsigned char)src[2] == 0xBF) {
+    off = 3;
+  }
+  while (off < slen && (src[off] == ' ' || src[off] == '\t')) off++;
+  if (slen - off < 13) return 0;
+  if (strncmp(src + off, "#!sdev cortex", 13) != 0) return 0;
+  if (slen - off == 13) return 1;
+  char next = src[off + 13];
+  return next == '\n' || next == '\r' || next == ' ' || next == '\t';
+}
+
+static void find_cortex_project_root(const char *script_path, char *out_root, size_t out_cap) {
+  char abs_buf[4096];
+  const char *resolved = realpath(script_path, abs_buf);
+  char dir[4096];
+  snprintf(dir, sizeof(dir), "%s", resolved ? resolved : script_path);
+  char *slash = strrchr(dir, '/');
+  if (slash) {
+    if (slash == dir) slash[1] = '\0';
+    else *slash = '\0';
+  } else {
+    snprintf(dir, sizeof(dir), ".");
+  }
+  char fallback[4096];
+  snprintf(fallback, sizeof(fallback), "%s", dir);
+  for (;;) {
+    char cand[4200];
+    snprintf(cand, sizeof(cand), "%s/cortex.json", strcmp(dir, "/") == 0 ? "" : dir);
+    if (access(cand, R_OK) == 0) {
+      snprintf(out_root, out_cap, "%s", dir);
+      return;
+    }
+    if (strcmp(dir, "/") == 0 || strcmp(dir, ".") == 0) break;
+    char *up = strrchr(dir, '/');
+    if (!up) break;
+    if (up == dir) dir[1] = '\0';
+    else *up = '\0';
+  }
+  snprintf(out_root, out_cap, "%s", fallback);
+}
+
+static int lower_cortex_file(const char *script_path, char **out_v2, size_t *out_v2_len, char **out_err) {
+  if (!ensure_cortex_compiler(out_err)) return 0;
+  Vm vm;
+  vm_init(&vm, g_cortex_bc, g_cortex_bc_len, g_cortex_pool, g_cortex_pool_len);
+  vm.capture_io = 1;
+  char *cargv[2];
+  cargv[0] = (char *)"lower";
+  cargv[1] = (char *)script_path;
+  vm.prog_argc = 2;
+  vm.prog_argv = cargv;
+  vm_run(&vm);
+  if (vm.exit_code != 0 || vm.cap_out_len == 0) {
+    if (out_err) {
+      if (vm.cap_err && vm.cap_err_len > 0) {
+        while (vm.cap_err_len > 0 && (vm.cap_err[vm.cap_err_len - 1] == '\n' || vm.cap_err[vm.cap_err_len - 1] == '\r')) {
+          vm.cap_err[--vm.cap_err_len] = '\0';
+        }
+        *out_err = strdup(vm.cap_err);
+      } else {
+        *out_err = strdup("Cortex compilation failed");
+      }
+    }
+    vm_destroy(&vm);
+    return 0;
+  }
+  if (vm.cap_err && vm.cap_err_len > 0) {
+    fwrite(vm.cap_err, 1, vm.cap_err_len, stderr);
+  }
+  *out_v2 = vm.cap_out;
+  *out_v2_len = vm.cap_out_len;
+  vm.cap_out = NULL;
+  vm.cap_out_len = 0;
+  vm.cap_out_cap = 0;
+  vm_destroy(&vm);
+  return 1;
+}
+
+static int compile_cortex_file(
+  const char *script_path,
+  uint8_t **out_bc, uint32_t *out_bc_len,
+  uint8_t **out_pool, uint32_t *out_pool_len,
+  char **out_err
+) {
+  char *v2_src = NULL;
+  size_t v2_len = 0;
+  if (!lower_cortex_file(script_path, &v2_src, &v2_len, out_err)) return 0;
+  int ok = compile_with_driver(
+    BAKED_DRIVER_BC, BAKED_DRIVER_BC_LEN,
+    BAKED_DRIVER_POOL, BAKED_DRIVER_POOL_LEN,
+    v2_src, v2_len, out_bc, out_bc_len, out_pool, out_pool_len, out_err
+  );
+  free(v2_src);
   return ok;
 }
 
@@ -541,7 +711,8 @@ static uint32_t host_read_file(Vm *vm, const char *path_raw, uint32_t path_len) 
 
   if (strcmp(path, "sdev:driver:v1") == 0 ||
       strcmp(path, "sdev:driver:v1-self") == 0 ||
-      strcmp(path, "sdev:driver:v1-self-stage2") == 0) {
+      strcmp(path, "sdev:driver:v1-self-stage2") == 0 ||
+      strcmp(path, "sdev:driver:cortex") == 0) {
     char *err = NULL;
     int ok = 0;
     const uint8_t *dbc = NULL, *dpool = NULL;
@@ -552,6 +723,9 @@ static uint32_t host_read_file(Vm *vm, const char *path_raw, uint32_t path_len) 
     } else if (strcmp(path, "sdev:driver:v1-self") == 0) {
       ok = ensure_v1_self_driver(&err);
       dbc = g_v1self_bc; dbcl = g_v1self_bc_len; dpool = g_v1self_pool; dpl = g_v1self_pool_len;
+    } else if (strcmp(path, "sdev:driver:cortex") == 0) {
+      ok = ensure_cortex_compiler(&err);
+      dbc = g_cortex_bc; dbcl = g_cortex_bc_len; dpool = g_cortex_pool; dpl = g_cortex_pool_len;
     } else {
       ok = ensure_v1_self_stage2_driver(&err);
       dbc = g_v1self2_bc; dbcl = g_v1self2_bc_len; dpool = g_v1self2_pool; dpl = g_v1self2_pool_len;
@@ -575,6 +749,27 @@ static uint32_t host_read_file(Vm *vm, const char *path_raw, uint32_t path_len) 
     return res;
   }
 
+  if (strncmp(path, "sdev:lower:cortex:", 18) == 0) {
+    const char *target_path = path + 18;
+    char *v2_src = NULL;
+    size_t v2_len = 0;
+    char *err = NULL;
+    int ok = lower_cortex_file(target_path, &v2_src, &v2_len, &err);
+    free(path);
+    if (!ok) {
+      size_t elen = err ? strlen(err) : 14;
+      char *buf = (char *)malloc(elen + 16);
+      int n = snprintf(buf, elen + 16, "error %s", err ? err : "lower failed");
+      free(err);
+      uint32_t res = vm_alloc_str(vm, buf, (uint32_t)n);
+      free(buf);
+      return res;
+    }
+    uint32_t res = vm_alloc_str(vm, v2_src, (uint32_t)v2_len);
+    free(v2_src);
+    return res;
+  }
+
   if (strncmp(path, "sdev:compile:", 13) == 0) {
     const char *rest = path + 13;
     const char *colon = strchr(rest, ':');
@@ -592,38 +787,46 @@ static uint32_t host_read_file(Vm *vm, const char *path_raw, uint32_t path_len) 
         const char *err = "error file not found";
         return vm_alloc_str(vm, err, (uint32_t)strlen(err));
       }
-      const uint8_t *dbc = BAKED_DRIVER_BC;
-      uint32_t dbcl = BAKED_DRIVER_BC_LEN;
-      const uint8_t *dpool = BAKED_DRIVER_POOL;
-      uint32_t dpl = BAKED_DRIVER_POOL_LEN;
-      char *err = NULL;
-      int drv_ok = 1;
-      if (strcmp(mode, "stage2") == 0) {
-        drv_ok = ensure_stage2_driver(&err);
-        dbc = g_stage2_bc; dbcl = g_stage2_bc_len; dpool = g_stage2_pool; dpl = g_stage2_pool_len;
-      } else if (strcmp(mode, "v1") == 0) {
-        drv_ok = ensure_v1_driver(&err);
-        dbc = g_v1_bc; dbcl = g_v1_bc_len; dpool = g_v1_pool; dpl = g_v1_pool_len;
-      } else if (strcmp(mode, "v1-self") == 0) {
-        drv_ok = ensure_v1_self_driver(&err);
-        dbc = g_v1self_bc; dbcl = g_v1self_bc_len; dpool = g_v1self_pool; dpl = g_v1self_pool_len;
-      } else if (strcmp(mode, "v1-self-stage2") == 0) {
-        drv_ok = ensure_v1_self_stage2_driver(&err);
-        dbc = g_v1self2_bc; dbcl = g_v1self2_bc_len; dpool = g_v1self2_pool; dpl = g_v1self2_pool_len;
-      }
       uint8_t *bc = NULL, *pool = NULL;
       uint32_t bc_len = 0, pool_len = 0;
-      int ok = drv_ok ? compile_with_driver(
-        dbc, dbcl, dpool, dpl,
-        src, slen, &bc, &bc_len, &pool, &pool_len, &err
-      ) : 0;
+      char *err = NULL;
+      int ok = 0;
+      if (strcmp(mode, "cortex") == 0 || (strcmp(mode, "self") == 0 && has_cortex_shebang(src, slen))) {
+        ok = compile_cortex_file(target_path, &bc, &bc_len, &pool, &pool_len, &err);
+      } else {
+        const uint8_t *dbc = BAKED_DRIVER_BC;
+        uint32_t dbcl = BAKED_DRIVER_BC_LEN;
+        const uint8_t *dpool = BAKED_DRIVER_POOL;
+        uint32_t dpl = BAKED_DRIVER_POOL_LEN;
+        int drv_ok = 1;
+        if (strcmp(mode, "stage2") == 0) {
+          drv_ok = ensure_stage2_driver(&err);
+          dbc = g_stage2_bc; dbcl = g_stage2_bc_len; dpool = g_stage2_pool; dpl = g_stage2_pool_len;
+        } else if (strcmp(mode, "v1") == 0) {
+          drv_ok = ensure_v1_driver(&err);
+          dbc = g_v1_bc; dbcl = g_v1_bc_len; dpool = g_v1_pool; dpl = g_v1_pool_len;
+        } else if (strcmp(mode, "v1-self") == 0) {
+          drv_ok = ensure_v1_self_driver(&err);
+          dbc = g_v1self_bc; dbcl = g_v1self_bc_len; dpool = g_v1self_pool; dpl = g_v1self_pool_len;
+        } else if (strcmp(mode, "v1-self-stage2") == 0) {
+          drv_ok = ensure_v1_self_stage2_driver(&err);
+          dbc = g_v1self2_bc; dbcl = g_v1self2_bc_len; dpool = g_v1self2_pool; dpl = g_v1self2_pool_len;
+        }
+        ok = drv_ok ? compile_with_driver(
+          dbc, dbcl, dpool, dpl,
+          src, slen, &bc, &bc_len, &pool, &pool_len, &err
+        ) : 0;
+      }
       free(src);
       free(path);
       if (!ok) {
-        char buf[512];
-        snprintf(buf, sizeof(buf), "error %s", err ? err : "compile failed");
+        size_t elen = err ? strlen(err) : 16;
+        char *buf = (char *)malloc(elen + 16);
+        int n = snprintf(buf, elen + 16, "error %s", err ? err : "compile failed");
         free(err);
-        return vm_alloc_str(vm, buf, (uint32_t)strlen(buf));
+        uint32_t res = vm_alloc_str(vm, buf, (uint32_t)n);
+        free(buf);
+        return res;
       }
       char *bh = bytes_to_hex(bc, bc_len);
       char *ph = bytes_to_hex(pool, pool_len);
@@ -781,7 +984,16 @@ static int32_t host_write_file(Vm *vm, const char *p_raw, uint32_t p_len, const 
     return 0;
   }
   if (strcmp(path, "sdev:err") == 0) {
-    fwrite(d_raw, 1, d_len, stderr);
+    if (vm->capture_io) {
+      vm_append_buf(&vm->cap_err, &vm->cap_err_len, &vm->cap_err_cap, d_raw, d_len);
+    } else {
+      fwrite(d_raw, 1, d_len, stderr);
+    }
+    free(path);
+    return 0;
+  }
+  if (strncmp(path, "sdev:rm:", 8) == 0) {
+    unlink(path + 8);
     free(path);
     return 0;
   }
@@ -828,6 +1040,12 @@ static void host_say_i32(Vm *vm, int32_t n) {
     vm->dumped[vm->dumped_len++] = n;
     return;
   }
+  if (vm->capture_io) {
+    char tmp[32];
+    int k = snprintf(tmp, sizeof(tmp), "%d\n", n);
+    if (k > 0) vm_append_buf(&vm->cap_out, &vm->cap_out_len, &vm->cap_out_cap, tmp, (size_t)k);
+    return;
+  }
   printf("%d\n", n);
 }
 
@@ -840,12 +1058,23 @@ static void host_say_str(Vm *vm, uint32_t ptr, uint32_t len) {
     vm->compiler_err = msg;
     return;
   }
+  if (vm->capture_io) {
+    vm_append_buf(&vm->cap_out, &vm->cap_out_len, &vm->cap_out_cap, (const char *)(vm->mem + ptr), len);
+    vm_append_buf(&vm->cap_out, &vm->cap_out_len, &vm->cap_out_cap, "\n", 1);
+    return;
+  }
   fwrite(vm->mem + ptr, 1, len, stdout);
   fputc('\n', stdout);
 }
 
 static void host_say_f64(Vm *vm, double x) {
   if (vm->is_compiler_mode) return;
+  if (vm->capture_io) {
+    char tmp[64];
+    int k = snprintf(tmp, sizeof(tmp), "%.15g\n", x);
+    if (k > 0) vm_append_buf(&vm->cap_out, &vm->cap_out_len, &vm->cap_out_cap, tmp, (size_t)k);
+    return;
+  }
   printf("%.15g\n", x);
 }
 
@@ -1444,6 +1673,8 @@ static void vm_destroy(Vm *vm) {
   free(vm->mem);
   free(vm->dumped);
   free(vm->compiler_err);
+  free(vm->cap_out);
+  free(vm->cap_err);
 }
 
 static int compile_with_driver(
@@ -1504,11 +1735,11 @@ static void print_usage(void) {
   printf(
     "sdev-vm — Zero-Host Native SDEV Virtual Machine & Self-Hosted Compiler\n\n"
     "USAGE\n"
-    "  sdev-vm [--v1] <program.sdev> [args...]         Compile and run an SDEV v2/v1 program\n"
-    "  sdev-vm run [--v1] <program.sdev> [args...]     Compile and run an SDEV v2/v1 program\n"
-    "  sdev-vm compile [--v1] <program.sdev> [-o out]  Compile to an SDEVC4 bytecode container\n"
-    "  sdev-vm run-bc <program.sdevc> [args...]        Execute an SDEVC4 bytecode container\n"
-    "  sdev-vm native [--v1] <program.sdev> [-o out]   Compile to a standalone native ELF via pure SDEV\n"
+    "  sdev-vm [--v1|--cortex] <program.sdev> [args...]         Compile and run an SDEV v2, v1, or Cortex program\n"
+    "  sdev-vm run [--v1|--cortex] <program.sdev> [args...]     Compile and run an SDEV v2, v1, or Cortex program\n"
+    "  sdev-vm compile [--v1|--cortex] <program.sdev> [-o out]  Compile to an SDEVC4 bytecode container\n"
+    "  sdev-vm run-bc <program.sdevc> [args...]                 Execute an SDEVC4 bytecode container\n"
+    "  sdev-vm native [--v1|--cortex] <program.sdev> [-o out]   Compile to a standalone native ELF via pure SDEV\n"
     "  sdev-vm --version | --help\n"
   );
 }
@@ -1517,7 +1748,8 @@ static int is_cli_subcommand(const char *cmd) {
   static const char *SUBS[] = {
     "doctor", "check", "disasm", "lint", "fmt", "translate",
     "v1", "pe", "web", "test", "bootstrap",
-    "eval", "dialect", "api", "explain", "new", NULL
+    "eval", "dialect", "api", "explain", "new",
+    "cortex", "sig", "holes", "lower", "grammar", NULL
   };
   for (int i = 0; SUBS[i]; i++) {
     if (strcmp(cmd, SUBS[i]) == 0) return 1;
@@ -1570,15 +1802,23 @@ static int has_v1_shebang(const char *src, size_t slen) {
 }
 
 static int compile_source_mode(
-  int v1_mode, const char *script_path, const char *src, size_t slen,
+  int src_mode, const char *script_path, const char *src, size_t slen,
   uint8_t **bc, uint32_t *bc_len, uint8_t **pool, uint32_t *pool_len
 ) {
   char *err = NULL;
+  if (src_mode == 2) {
+    if (!compile_cortex_file(script_path, bc, bc_len, pool, pool_len, &err)) {
+      fprintf(stderr, "%s\n", err ? err : "Cortex compile error");
+      free(err);
+      return 0;
+    }
+    return 1;
+  }
   const uint8_t *dbc = BAKED_DRIVER_BC;
   uint32_t dbcl = BAKED_DRIVER_BC_LEN;
   const uint8_t *dpool = BAKED_DRIVER_POOL;
   uint32_t dpl = BAKED_DRIVER_POOL_LEN;
-  if (v1_mode) {
+  if (src_mode == 1) {
     char bad_fixed[64];
     if (check_v1_fixed_reassignment(src, bad_fixed, sizeof(bad_fixed))) {
       fprintf(stderr, "sdev: %s: Cannot reassign fixed constant '%s'\n", script_path, bad_fixed);
@@ -1642,18 +1882,19 @@ int main(int argc, char **argv) {
     return 0;
   }
 
-  // Subcommand: compile [--v1] <file.sdev> [-o out.sdevc]
+  // Subcommand: compile [--v1|--cortex] <file.sdev> [-o out.sdevc]
   if (strcmp(argv[1], "compile") == 0) {
-    int c_v1 = 0;
+    int c_mode = 0;
     const char *src_path = NULL;
     const char *out_path = NULL;
     for (int i = 2; i < argc; i++) {
-      if (strcmp(argv[i], "--v1") == 0) c_v1 = 1;
+      if (strcmp(argv[i], "--v1") == 0) c_mode = 1;
+      else if (strcmp(argv[i], "--cortex") == 0) c_mode = 2;
       else if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) out_path = argv[++i];
       else if (!src_path) src_path = argv[i];
     }
     if (!src_path) {
-      fprintf(stderr, "usage: sdev-vm compile [--v1] <file.sdev> [-o out.sdevc]\n");
+      fprintf(stderr, "usage: sdev-vm compile [--v1|--cortex] <file.sdev> [-o out.sdevc]\n");
       return 2;
     }
     char default_out[512];
@@ -1667,10 +1908,13 @@ int main(int argc, char **argv) {
       fprintf(stderr, "sdev-vm: cannot read %s\n", src_path);
       return 1;
     }
-    if (!c_v1 && has_v1_shebang(src, slen)) c_v1 = 1;
+    if (c_mode == 0) {
+      if (has_cortex_shebang(src, slen)) c_mode = 2;
+      else if (has_v1_shebang(src, slen)) c_mode = 1;
+    }
     uint8_t *bc = NULL, *pool = NULL;
     uint32_t bc_len = 0, pool_len = 0;
-    if (!compile_source_mode(c_v1, src_path, src, slen, &bc, &bc_len, &pool, &pool_len)) {
+    if (!compile_source_mode(c_mode, src_path, src, slen, &bc, &bc_len, &pool, &pool_len)) {
       free(src);
       return 1;
     }
@@ -1761,11 +2005,14 @@ int main(int argc, char **argv) {
     return code;
   }
 
-  // Default / `run`: compile and execute [--v1] <file.sdev> [args...]
+  // Default / `run`: compile and execute [--v1|--cortex] <file.sdev> [args...]
   int arg_idx = (strcmp(argv[1], "run") == 0) ? 2 : 1;
-  int v1_mode = 0;
+  int src_mode = 0;
   if (arg_idx < argc && strcmp(argv[arg_idx], "--v1") == 0) {
-    v1_mode = 1;
+    src_mode = 1;
+    arg_idx++;
+  } else if (arg_idx < argc && strcmp(argv[arg_idx], "--cortex") == 0) {
+    src_mode = 2;
     arg_idx++;
   }
   if (arg_idx >= argc) {
@@ -1779,17 +2026,30 @@ int main(int argc, char **argv) {
     fprintf(stderr, "sdev-vm: cannot open %s\n", script_path);
     return 1;
   }
-  if (!v1_mode && has_v1_shebang(src, slen)) {
-    v1_mode = 1;
+  if (src_mode == 0) {
+    if (has_cortex_shebang(src, slen)) src_mode = 2;
+    else if (has_v1_shebang(src, slen)) src_mode = 1;
+  }
+
+  char cortex_root[4096];
+  cortex_root[0] = '\0';
+  if (src_mode == 2) {
+    find_cortex_project_root(script_path, cortex_root, sizeof(cortex_root));
   }
 
   uint8_t *bc = NULL, *pool = NULL;
   uint32_t bc_len = 0, pool_len = 0;
-  if (!compile_source_mode(v1_mode, script_path, src, slen, &bc, &bc_len, &pool, &pool_len)) {
+  if (!compile_source_mode(src_mode, script_path, src, slen, &bc, &bc_len, &pool, &pool_len)) {
     free(src);
     return 1;
   }
   free(src);
+
+  if (src_mode == 2 && cortex_root[0]) {
+    if (chdir(cortex_root) != 0) {
+      // ignore chdir failure if already inside or inaccessible
+    }
+  }
 
   Vm vm;
   vm_init(&vm, bc, bc_len, pool, pool_len);

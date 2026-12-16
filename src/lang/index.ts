@@ -2,6 +2,7 @@ export {
   execute,
   executeAsync,
   executeV2,
+  executeCortex,
   pickRuntime,
   lastAgentRun,
   type ExecutionResult,

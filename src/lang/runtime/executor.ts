@@ -3,7 +3,7 @@ import { Parser } from '../core/parser';
 import { Interpreter } from './interpreter';
 import type { WebState } from '../stdlib/web';
 import { stripBoardBlocks } from '../hardware/strip';
-import { understand, understandAsync, stripAgentDirectives, reconsider, asWritten, parses, wordsNeedReading } from '../agent';
+import { understand, understandAsync, stripAgentDirectives, reconsider, asWritten, parses, wordsNeedReading, isCortexSource } from '../agent';
 import type { UnderstandOptions, UnderstandResult } from '../agent';
 import { setStatsSourceRunner } from '../builtins/stats';
 
@@ -26,13 +26,22 @@ export interface ExecuteOptions extends LexerOptions {
    * to run the source exactly as written.
    */
   agent?: UnderstandOptions | false;
+  /** Optional entry file name for Cortex diagnostics and relative imports. */
+  file?: string;
+  /** Optional module / file reader for Cortex imports. */
+  readFile?: (relPath: string) => string | null;
+  /** Optional virtual workspace files for WASM fs.read_text / fs.write_text. */
+  vfsFiles?: Record<string, string>;
+  onVfsWrite?: (path: string, content: string) => void;
 }
 
-export function pickRuntime(source: string): 'v1' | 'v2' {
+export function pickRuntime(source: string): 'v1' | 'v2' | 'cortex' {
+  if (isCortexSource(source)) return 'cortex';
   const head = source.split('\n', 10);
   for (const raw of head) {
     const line = raw.trim();
     if (!line) continue;
+    if (line.startsWith('#!sdev cortex')) return 'cortex';
     if (line.startsWith('#!sdev v2')) return 'v2';
     if (line.startsWith('#!sdev v1')) return 'v1';
   }
@@ -42,6 +51,66 @@ export function pickRuntime(source: string): 'v1' | 'v2' {
     if (pref === 'v1') return 'v1';
   }
   return 'v1';
+}
+
+/**
+ * Compile and run `#!sdev cortex` source: parse → type/effect check → lower
+ * to canonical sdev v2 → execute on the self-hosted seed VM.
+ */
+export async function executeCortex(source: string, options: ExecuteOptions = {}): Promise<ExecutionResult & { loweredV2?: string }> {
+  const [{ compileCortexSelf, formatCortexDiagnostic }, { runWasm }] = await Promise.all([
+    import('@/lang-bridge/cortex-self'),
+    import('@/lang-bridge/wasm-runtime'),
+  ]);
+  const file = options.file ?? 'main.sdev';
+  const readFile = options.readFile ?? ((relPath: string) => {
+    const norm = relPath.replace(/\\/g, '/').replace(/^\.\//, '');
+    return options.vfsFiles?.[norm] ?? options.vfsFiles?.[relPath] ?? null;
+  });
+  const compiled = await compileCortexSelf({
+    file,
+    source,
+    vfsFiles: options.vfsFiles,
+    readFile,
+  });
+  if (!compiled.ok || !compiled.v2) {
+    const errors = compiled.diagnostics
+      .filter((d) => d.severity === 'error')
+      .map((d) => formatCortexDiagnostic(d));
+    return {
+      success: false,
+      output: [],
+      error: errors.join('\n') || 'Cortex compilation failed',
+      detectedLanguage: 'English',
+    };
+  }
+  const warnings = compiled.diagnostics
+    .filter((d) => d.severity === 'warning')
+    .map((d) => formatCortexDiagnostic(d));
+  try {
+    const r = await runWasm(compiled.v2, undefined, {
+      sourceLanguage: 'English',
+      vfsFiles: options.vfsFiles,
+      onVfsWrite: options.onVfsWrite,
+    });
+    return {
+      success: r.success,
+      output: [...warnings, ...r.output],
+      error: r.error ?? undefined,
+      detectedLanguage: 'English',
+      webHtml: r.webHtml ?? null,
+      webState: r.webState ?? null,
+      loweredV2: compiled.v2,
+    };
+  } catch (e) {
+    return {
+      success: false,
+      output: warnings,
+      error: e instanceof Error ? e.message : String(e),
+      detectedLanguage: 'English',
+      loweredV2: compiled.v2,
+    };
+  }
 }
 
 /**
@@ -117,9 +186,11 @@ async function understandFor(source: string, options: ExecuteOptions, allowAI: b
   return result.source;
 }
 
-/** Async entry point: v2 goes to the self-hosted toolchain, v1 to the interpreter. */
+/** Async entry point: Cortex and v2 go to the self-hosted toolchain, v1 to the interpreter. */
 export async function executeAsync(source: string, options: ExecuteOptions = {}): Promise<ExecutionResult> {
-  if (pickRuntime(source) === 'v2') return executeV2(source, options);
+  const rt = pickRuntime(source);
+  if (rt === 'cortex') return executeCortex(source, options);
+  if (rt === 'v2') return executeV2(source, options);
   const understood = await understandFor(source, options, true);
   const first = execute(understood, { ...options, agent: false });
   if (first.success || options.agent === false || !first.error) return first;
@@ -136,11 +207,12 @@ export async function executeAsync(source: string, options: ExecuteOptions = {})
 export function execute(source: string, options: ExecuteOptions = {}): ExecutionResult {
   const output: string[] = [];
 
-  if (pickRuntime(source) === 'v2') {
+  const rt = pickRuntime(source);
+  if (rt === 'cortex' || rt === 'v2') {
     return {
       success: false,
       output,
-      error: 'sdev v2 runs only on the self-hosted compiler (async). Use executeAsync().',
+      error: `sdev ${rt} runs only on the self-hosted compiler (async). Use executeAsync().`,
       detectedLanguage: null,
     };
   }

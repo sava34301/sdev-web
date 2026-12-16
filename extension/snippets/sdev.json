@@ -306,5 +306,58 @@
       "self_modify(plan)"
     ],
     "description": "Model-driven source evolution"
+  },
+  "Cortex: module skeleton": {
+    "prefix": "cortex",
+    "body": [
+      "#!sdev cortex",
+      "",
+      "fn main() -> Result[none] effects [io] {",
+      "  print(\"${1:Hello from sdev Cortex!}\")",
+      "  return Ok(none)",
+      "}"
+    ],
+    "description": "sdev Cortex — typed, effect-checked module skeleton"
+  },
+  "Cortex: typed function": {
+    "prefix": "cxfn",
+    "body": [
+      "/// ${1:Describe function contract.}",
+      "fn ${2:compute}(${3:input}: ${4:text}) -> Result[${5:int}] {",
+      "  ${0:return Ok(0)}",
+      "}"
+    ],
+    "description": "sdev Cortex — typed function returning Result[T]"
+  },
+  "Cortex: schema": {
+    "prefix": "cxschema",
+    "body": [
+      "/// ${1:Describe schema.}",
+      "schema ${2:RecordName} {",
+      "  ${3:id}: ${4:int}",
+      "  ${5:summary}: ${6:text}",
+      "}"
+    ],
+    "description": "sdev Cortex — structured data schema"
+  },
+  "Cortex: enum": {
+    "prefix": "cxenum",
+    "body": [
+      "enum ${1:Status} {",
+      "  ${2:Low}",
+      "  ${3:High}",
+      "}"
+    ],
+    "description": "sdev Cortex — tagged enum"
+  },
+  "Cortex: match Result": {
+    "prefix": "cxmatch",
+    "body": [
+      "match ${1:result} {",
+      "  Ok(${2:val}) => ${3:print(\"{val}\")}",
+      "  Err(${4:err}) => ${0:print(\"error {err.code}: {err.message}\")}",
+      "}"
+    ],
+    "description": "sdev Cortex — exhaustive Result match"
   }
 }

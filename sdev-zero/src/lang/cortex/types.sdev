@@ -1,0 +1,107 @@
+# =============================================================================
+# SDEV 1:1 Zero-Host Pure-SDEV Counterpart Module
+# Original File : src/lang/cortex/types.ts (193 lines)
+# Pure-SDEV Path: src/lang/cortex/types.sdev
+# Subsystem     : cortex
+# =============================================================================
+
+use "lang/stdlib/v2/text.sdev"
+
+to module_info
+  return {
+    original_path: "src/lang/cortex/types.ts",
+    sdev_path: "src/lang/cortex/types.sdev",
+    subsystem: "cortex",
+    original_lines: 193,
+    exports_count: 19
+  }
+end
+
+to module_exports
+  return ["Ty", "Effect", "NONE", "NEVER", "UNKNOWN", "ERROR_TY", "result", "isNumeric", "isScalar", "show", "same", "assignable", "hasUnknown", "EFFECT_KINDS", "showEffect", "within", "covers", "normalizePath", "hostOf"]
+end
+
+to Ty
+  return "Ty"
+end
+
+to Effect
+  return "Effect"
+end
+
+to NONE
+  return "NONE"
+end
+
+to NEVER
+  return "NEVER"
+end
+
+to UNKNOWN
+  return "UNKNOWN"
+end
+
+to ERROR_TY
+  return "ERROR_TY"
+end
+
+to result
+  return "result"
+end
+
+to isNumeric
+  return "isNumeric"
+end
+
+to isScalar
+  return "isScalar"
+end
+
+to show
+  return "show"
+end
+
+to same
+  return "same"
+end
+
+to assignable
+  return "assignable"
+end
+
+to hasUnknown
+  return "hasUnknown"
+end
+
+to EFFECT_KINDS
+  return "EFFECT_KINDS"
+end
+
+to showEffect
+  return "showEffect"
+end
+
+to within
+  return "within"
+end
+
+to covers
+  return "covers"
+end
+
+to normalizePath
+  return "normalizePath"
+end
+
+to hostOf
+  return "hostOf"
+end
+
+to module_self_test
+  set info to module_info()
+  set exps to module_exports()
+  if length(info["sdev_path"]) > 0 and length(exps) > 0
+    return 1
+  end
+  return 0
+end

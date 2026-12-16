@@ -12,8 +12,8 @@ SDEV runs **zero-host** on native OS processes without Node.js, V8, or a WebAsse
 - **Binary:** [bin/sdev-vm](../../bin/sdev-vm) (native executable)
 - **What it contains:**
   1. Native implementation of the full SDEV v2 Seed VM instruction set (arithmetic, comparisons, control flow, `CALL`/`RET`/`CALLV`, closures, lists, tomes, IEEE-754 floats, `try`/`throw`, string/math builtins, and dynamically growing heap up to 1 GiB).
-  2. The baked self-hosted compiler ([lang/compiler/driver.sdev](../../lang/compiler/driver.sdev)) embedded directly in the binary, plus on-demand compilation of the self-hosted v1 compiler ([lang/compiler/v1_driver.sdev](../../lang/compiler/v1_driver.sdev) & [lang/compiler/v1_self.sdev](../../lang/compiler/v1_self.sdev)).
-  3. Native OS host bridge over the `sdev:` virtual path protocol (`sdev:args`, `sdev:ls:<dir>`, `sdev:exec:<cmd>`, `sdev:compile:self|stage2|boot|v1|v1-self|v1-self-stage2:<path>`, `sdev:driver:baked|fresh|v1|v1-self|v1-self-stage2`, `sdev:append:<path>`, `sdev:err`, `sdev:exit:<code>`, plus direct filesystem I/O).
+  2. The baked self-hosted compiler ([lang/compiler/driver.sdev](../../lang/compiler/driver.sdev)) embedded directly in the binary, plus on-demand compilation of the self-hosted v1 compiler ([lang/compiler/v1_driver.sdev](../../lang/compiler/v1_driver.sdev) & [lang/compiler/v1_self.sdev](../../lang/compiler/v1_self.sdev)) and the self-hosted Cortex compiler ([lang/cortex/compiler/cortexc.sdev](../../lang/cortex/compiler/cortexc.sdev) via [lang/cortex/compiler/cortexc.v2.sdev](../../lang/cortex/compiler/cortexc.v2.sdev)).
+  3. Native OS host bridge over the `sdev:` virtual path protocol (`sdev:args`, `sdev:cwd`, `sdev:ls:<dir>`, `sdev:run:<dir>\n<prog>`, `sdev:exec:<cmd>`, `sdev:lower:cortex:<path>`, `sdev:compile:self|stage2|boot|v1|v1-self|v1-self-stage2|cortex:<path>`, `sdev:driver:baked|fresh|v1|v1-self|v1-self-stage2|cortex`, `sdev:append:<path>`, `sdev:rm:<path>`, `sdev:err`, `sdev:exit:<code>`, plus direct filesystem I/O).
 
 ### Usage
 
@@ -96,12 +96,13 @@ Verified by `node scripts/run-ts.mjs tests/ts/test-native-pe.ts` and `npm run te
 
 ```bash
 ./bin/sdev doctor                         # Audit 0 foreign files & toolchain health
-./bin/sdev bootstrap [--v1]               # Verify Stage-1 == Stage-2 == Stage-3 fixed points (v2 & v1)
+./bin/sdev bootstrap [--v1|--cortex]      # Verify self-hosted & bare-metal fixed points (v2, v1, Cortex)
 ./bin/sdev test                           # Run all zero-host pure-SDEV test suites
-./bin/sdev run program.sdev               # Run an SDEV v2 program
+./bin/sdev run program.sdev               # Run an SDEV v2 or #!sdev cortex program
 ./bin/sdev run --v1 classic.sdev          # Run an SDEV v1 program
-./bin/sdev eval [--v1] "<code>"           # Evaluate an inline v2/v1 snippet
-./bin/sdev native [--v1] prog.sdev -o bin # Compile v2 or v1 to a static Linux x86-64 ELF binary
+./bin/sdev eval [--v1|--cortex] "<code>"  # Evaluate an inline v2/v1/Cortex snippet
+./bin/sdev native [--v1|--cortex] p.sdev  # Compile v2, v1, or Cortex to a static Linux x86-64 ELF binary
+./bin/sdev-cortexc lower lang/cortex/compiler/cortexc.sdev # Bare-metal zero-libc ELF Cortex compiler
 ./bin/sdev compile [--v1] p.sdev -o a.sdevc # Compile v2 or v1 to an SDEVC4 bytecode container
 ./bin/sdev run-bc a.sdevc                 # Execute an SDEVC4 bytecode container
 ./bin/sdev pe app.exe 0                   # Emit a standalone Windows x86-64 PE32+ (.exe)

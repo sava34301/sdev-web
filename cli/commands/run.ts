@@ -14,6 +14,9 @@ import { runEditor } from '../editor';
 import { explainAgent, localModules, prepare, prepareAsync, readSource, runPrepared, type PrepareOptions } from '../pipeline';
 import { activeDialect, activeSlug, runtimePreference, setActiveSlug, setRuntimePreference } from '../store';
 import { VERSION } from '../version';
+import { buildLock, formatLock, LOCK_FILE } from '@/lang/dialect/lockfile';
+import { libraryReferences, resolveLibraries, type LibraryBundle } from '@/lang/dialect/registry';
+import { findExamples, programOutput, readExampleResults, withExampleRunner } from '@/lang/tools/examples';
 
 export async function cmdRun(file?: string): Promise<void> {
   let targetFile = file;
@@ -64,6 +67,9 @@ export async function cmdBuildWeb(file: string): Promise<void> {
 
 export function parseFile(file: string, opts: PrepareOptions) {
   const prepared = prepare(readSource(file), { ...opts, file });
+  if (prepared.surface === 'cortex') {
+    return { ast: null, prepared, detected: 'English' };
+  }
   const lexer = new Lexer(prepared.code, { sourceLanguage: opts.lang ?? 'auto' });
   const ast = new Parser(lexer.tokenize()).parse();
   return { ast, prepared, detected: lexer.detectedLanguage ?? 'English' };
@@ -282,4 +288,62 @@ export async function cmdTypecheck(rawArgs: string[]): Promise<void> {
 export async function cmdSelfInterp(rawArgs: string[]): Promise<void> {
   if (rawArgs.length === 0) die('sdev interp [run <file.sdev> | eval "<code>" | --trace <file.sdev> | --repl [turns.sdev]]');
   runSelfHostedTool('lang/runtime/interp_cli.sdev', rawArgs);
+}
+
+/** `sdev test <file>` — run every `# example: expr is expected` line in a file. */
+export async function cmdTest(file: string): Promise<void> {
+  const raw = readSource(file);
+  const examples = findExamples(raw);
+  if (examples.length === 0) {
+    console.log(`${file}: no example lines — add one above a function, e.g.\n  # example: add(2, 3) is 5`);
+    return;
+  }
+  const opts = runOptions();
+  const prepared = await prepareAsync(raw, { ...opts, file });
+  const output: string[] = [];
+  const outcome = await runPrepared(
+    { ...prepared, code: withExampleRunner(prepared.code, examples) },
+    file,
+    opts,
+    (line) => output.push(line),
+  );
+  const own = programOutput(output);
+  if (flag('--show-output')) for (const l of own) console.log(l);
+  const results = readExampleResults(output, examples, outcome.success ? undefined : outcome.error);
+  const json = flag('--json');
+  if (json) {
+    console.log(JSON.stringify({ file, passed: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length, results }, null, 2));
+  } else {
+    for (const r of results) {
+      if (r.ok) console.log(`  ok    line ${r.line}: ${r.expr} is ${r.expected}`);
+      else if (r.error) console.log(`  FAIL  line ${r.line}: ${r.expr} — ${r.error}`);
+      else console.log(`  FAIL  line ${r.line}: ${r.expr} gave ${r.actual}, expected ${r.wanted}`);
+    }
+    const failed = results.filter((r) => !r.ok).length;
+    console.log(`\n${results.length - failed} passed, ${failed} failed`);
+  }
+  if (results.some((r) => !r.ok)) process.exitCode = 1;
+}
+
+/** `sdev lock [file]` — write sdev.lock next to the program. */
+export async function cmdLock(file?: string): Promise<void> {
+  const target = file ?? (existsSync(resolve(process.cwd(), 'main.sdev')) ? 'main.sdev' : undefined);
+  if (!target) die('sdev lock <file> (or run inside a directory with main.sdev)');
+  const opts = runOptions();
+  const prepared = await prepareAsync(readSource(target), { ...opts, file: target });
+  const bundles: LibraryBundle[] = [];
+  await resolveLibraries(prepared.code, { onBundle: (b) => bundles.push(b) });
+  const refs = libraryReferences(prepared.code);
+  const found = new Set(bundles.map((b) => b.address.replace(/@[^@/]+$/, '')));
+  const unresolved = refs.filter((r) => !found.has(`@${r.username}/${r.slug}`));
+  if (unresolved.length) {
+    die(`could not resolve: ${unresolved.map((r) => `@${r.username}/${r.slug}${r.version ? '@' + r.version : ''}`).join(', ')} — nothing written`);
+  }
+  const lock = await buildLock(bundles, prepared.dialect);
+  const out = resolve(dirname(resolve(target)), LOCK_FILE);
+  writeFileSync(out, formatLock(lock));
+  console.log(`wrote ${out}`);
+  for (const l of lock.libraries) console.log(`  ${l.address}@${l.version}  ${l.hash.slice(0, 19)}…`);
+  if (lock.dialect) console.log(`  dialect ${lock.dialect.slug}${lock.dialect.version ? '@' + lock.dialect.version : ''}  ${lock.dialect.hash.slice(0, 19)}…`);
+  if (!lock.libraries.length && !lock.dialect) console.log('  (no libraries or dialect to pin)');
 }

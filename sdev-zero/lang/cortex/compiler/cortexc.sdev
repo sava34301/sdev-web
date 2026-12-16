@@ -1,0 +1,172 @@
+#!sdev cortex
+
+// The self-hosted Cortex compiler's command line (mirrors
+// src/lang/cortex/cli.ts).
+//
+//   cortexc check [--json] <file>
+//   cortexc lower <file>           print the generated v2
+//   cortexc run <file>             compile and run on this same VM
+//   cortexc fmt [--check|--write] <file>
+//   cortexc sig <file>
+//   cortexc holes --json <file>
+//   cortexc grammar [--gbnf|--json]
+//
+// It runs wherever sdev v2 runs: on Node (bin/sdevhost.mjs) or with no
+// JavaScript at all on the native VM (bin/sdev-vm).
+
+import common as c
+import fmt as f
+import front as fr
+import grammar as gr
+import lower as lw
+import parser as ps
+import sig as sg
+
+fn usage() -> none effects [io] {
+  sys.err("usage: cortex <check|lower|run|fmt|sig|holes|grammar> [--json] <file>\n")
+  sys.set_exit(2)
+}
+
+fn report(ds: list[c.Diag], json: bool, ok: bool) -> none effects [io] {
+  if json {
+    print_raw(fr.report_json(ds, ok))
+  } else {
+    for d in ds {
+      sys.err(fr.format_diag(d) + "\n")
+    }
+  }
+}
+
+/// Print text that already ends with a newline.
+fn print_raw(s: text) -> none effects [io] {
+  if c.ends_with(s, "\n") {
+    print(slice(s, 0, len(s) - 1))
+  } else {
+    print(s)
+  }
+}
+
+/// Parse one file on its own (fmt and sig need no imports or types).
+fn parse_only(name: text, source: text) -> ps.Parsed effects [io] {
+  let bag = c.new_bag(name)
+  let r = ps.parse(source, bag)
+  if !r.ok {
+    report(c.diags_of(bag), false, false)
+    sys.set_exit(1)
+  }
+  return r
+}
+
+fn main() -> Result[none] effects [io, fs.read("*"), fs.write("*"), proc] {
+  let args = sys.args()
+  if len(args) == 0 {
+    usage()
+    return Ok(none)
+  }
+  let cmd = args[0]
+  var flags: list[text] = []
+  var file = ""
+  var i = 1
+  while i < len(args) {
+    let a = args[i]
+    if c.starts_with(a, "--") {
+      flags = append(flags, a)
+    } else if file == "" {
+      file = a
+    }
+    i += 1
+  }
+  let json = c.contains_text(flags, "--json")
+  if cmd == "grammar" {
+    if json {
+      print_raw(gr.grammar_json())
+    } else {
+      print_raw(gr.gbnf())
+    }
+    return Ok(none)
+  }
+  if file == "" {
+    usage()
+    return Ok(none)
+  }
+  let source = fs.read_text(file)?
+  let abs = fr.resolve_path(sys.cwd(), file)
+  let root = fr.project_root(abs)
+  let name = fr.relative(root, abs)
+  if cmd == "check" {
+    let r = fr.check(root, name, source)
+    report(r.diags, json, r.ok)
+    if !r.ok {
+      sys.set_exit(1)
+    }
+    return Ok(none)
+  }
+  if cmd == "lower" {
+    let r = fr.check(root, name, source)
+    if !r.ok {
+      report(r.diags, json, false)
+      sys.set_exit(1)
+      return Ok(none)
+    }
+    print_raw(lw.lower_program(r.mods, r.entry, r.ann, name))
+    return Ok(none)
+  }
+  if cmd == "run" {
+    let r = fr.check(root, name, source)
+    if !r.ok {
+      report(r.diags, json, false)
+      sys.set_exit(1)
+      return Ok(none)
+    }
+    var warnings: list[c.Diag] = []
+    for d in r.diags {
+      if d.severity == "warning" {
+        warnings = append(warnings, d)
+      }
+    }
+    if len(warnings) > 0 {
+      report(warnings, false, true)
+    }
+    let code = sys.run(root, lw.lower_program(r.mods, r.entry, r.ann, name))
+    sys.set_exit(code)
+    return Ok(none)
+  }
+  if cmd == "fmt" {
+    let r = parse_only(name, source)
+    if !r.ok {
+      return Ok(none)
+    }
+    let out = f.print_file(r.file)
+    if c.contains_text(flags, "--check") {
+      let cr = from_code(13)
+      let normal = replace(replace(source, cr + "\n", "\n"), cr, "\n")
+      if out != normal {
+        sys.err("{name}: not formatted (run cortex fmt --write)\n")
+        sys.set_exit(1)
+      }
+      return Ok(none)
+    }
+    if c.contains_text(flags, "--write") {
+      fs.write_text(file, out)?
+      return Ok(none)
+    }
+    print_raw(out)
+    return Ok(none)
+  }
+  if cmd == "sig" {
+    let r = parse_only(name, source)
+    if !r.ok {
+      return Ok(none)
+    }
+    print_raw(sg.signatures(r.file, name))
+    return Ok(none)
+  }
+  if cmd == "holes" {
+    let r = fr.check(root, name, source)
+    print_raw(fr.holes_json(r.ann.holes))
+    return Ok(none)
+  }
+  sys.err("cortex: unknown command '{cmd}'\n")
+  sys.set_exit(2)
+  return Ok(none)
+}

@@ -12,11 +12,13 @@ import {
   type ApiModule,
 } from '@/lang/registry/api-registry';
 import { lintSdevSource } from '@/lang/tools/linter';
+import { compileCortexSelfSync } from '@/lang-bridge/cortex-self';
 import { stripSignature } from '@/lang/dialect/signature';
 import { die, value } from '../args';
 import { SDEV_HOME, seedWasmPath } from '../env';
 import { readSource } from '../pipeline';
 import { VERSION } from '../version';
+import { cmdCortexLint, CORTEX_DIAGNOSTIC_DOCS, isCortexFileSource } from './cortex';
 
 export function cmdDoctor(): void {
   console.log(`sdev doctor — toolchain & environment check (v${VERSION})\n`);
@@ -56,6 +58,11 @@ export function cmdDoctor(): void {
     { label: 'Node.js Runtime', ok: true, detail: `${process.version} (${process.platform}/${process.arch})` },
     { label: 'Python Runtime', ok: pythonVersion !== 'not found', detail: pythonVersion },
     { label: 'Self-Hosted WASM VM', ok: hasWasm, detail: hasWasm ? wasmPath : 'missing (sdev-seed.wasm)' },
+    {
+      label: 'Self-Hosted Cortex Compiler',
+      ok: Boolean(compileCortexSelfSync({ file: 'doctor.sdev', source: '#!sdev cortex\n\nfn main() -> none {\n}\n' })?.ok),
+      detail: 'lang/cortex/compiler/cortexc.sdev (seed VM fixed point)',
+    },
     { label: 'Canonical API Registry', ok: API_REGISTRY.length > 0, detail: `${API_REGISTRY.length} canonical APIs · ${DIAGNOSTIC_LIST.length} diagnostic codes` },
     { label: 'Local SDEV Home', ok: existsSync(SDEV_HOME), detail: SDEV_HOME },
   ];
@@ -95,6 +102,15 @@ export function cmdDoctor(): void {
 }
 
 export function cmdExplain(codeOrName: string): void {
+  const cortexDoc = CORTEX_DIAGNOSTIC_DOCS[codeOrName.toUpperCase()];
+  if (cortexDoc) {
+    const code = codeOrName.toUpperCase();
+    console.log(`${code} — ${cortexDoc.title} [${cortexDoc.severity.toUpperCase()} · sdev Cortex]`);
+    console.log(`\nEXPLANATION\n  ${cortexDoc.explanation}`);
+    console.log(`\nFIX HINT\n  ${cortexDoc.fixHint}`);
+    return;
+  }
+
   const diag = findDiagnostic(codeOrName);
   if (diag) {
     console.log(`${diag.code} — ${diag.title} [${diag.severity.toUpperCase()} · ${diag.category}]`);
@@ -133,8 +149,12 @@ export function cmdExplain(codeOrName: string): void {
   process.exit(1);
 }
 
-export function cmdLint(file: string): void {
+export async function cmdLint(file: string): Promise<void> {
   const raw = readSource(file);
+  if (isCortexFileSource(raw) || value('--runtime') === 'cortex') {
+    await cmdCortexLint(file);
+    return;
+  }
   const body = stripSignature(raw);
   const targetFlag = value('--target') as ApiTarget | undefined;
   const diags = lintSdevSource(body, { target: targetFlag });
@@ -185,12 +205,34 @@ export function cmdApi(query?: string): void {
 }
 
 interface ProjectTemplate {
-  runtime: 'v1' | 'v2';
+  runtime: 'v1' | 'v2' | 'cortex';
   description: string;
   code: string;
+  cortexJson?: Record<string, unknown>;
 }
 
 const PROJECT_TEMPLATES: Record<string, ProjectTemplate> = {
+  cortex: {
+    runtime: 'cortex',
+    description: 'Typed, effect-checked sdev Cortex application',
+    cortexJson: {
+      allow_online: false,
+      replay: 'replay',
+      fs_root: '.',
+    },
+    code: `#!sdev cortex
+
+/// Greet a developer by name.
+fn greet(who: text) -> text {
+  return "Hello, {who} — welcome to {name}!"
+}
+
+fn main() -> Result[none] effects [io] {
+  print(greet("developer"))
+  return Ok(none)
+}
+`,
+  },
   console: {
     runtime: 'v2',
     description: 'Standard SDEV console application',
@@ -305,7 +347,7 @@ function createProjectFiles(targetDir: string, name: string, templateKey: string
   const resolvedKey = templateKey in PROJECT_TEMPLATES ? templateKey : 'console';
   const tmpl = PROJECT_TEMPLATES[resolvedKey];
   if (!(templateKey in PROJECT_TEMPLATES)) {
-    console.warn(`Template "${templateKey}" not found. Falling back to "console" (options: console, game, hardware, ml).`);
+    console.warn(`Template "${templateKey}" not found. Falling back to "console" (options: console, cortex, web, game, hardware, ml).`);
   }
 
   mkdirSync(targetDir, { recursive: true });
@@ -326,6 +368,12 @@ function createProjectFiles(targetDir: string, name: string, templateKey: string
 
   const mainPath = resolve(targetDir, 'main.sdev');
   if (!existsSync(mainPath)) writeFileSync(mainPath, tmpl.code.replace(/\{name\}/g, name));
+  if (tmpl.cortexJson) {
+    const cortexConfigPath = resolve(targetDir, 'cortex.json');
+    if (!existsSync(cortexConfigPath)) {
+      writeFileSync(cortexConfigPath, JSON.stringify(tmpl.cortexJson, null, 2) + '\n');
+    }
+  }
 
   const readmePath = resolve(targetDir, 'README.md');
   if (!existsSync(readmePath)) {

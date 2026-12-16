@@ -1,0 +1,27 @@
+#!sdev cortex
+
+/// Save a note and read it back.
+fn round_trip(body: text) -> Result[text] effects [fs.write("scratch")] {
+  fs.write_text("scratch/note.txt", body)?
+  return fs.read_text("scratch/note.txt")
+}
+
+/// Read any path the caller gives: the grant still limits it at run time.
+fn read_any(path: text) -> Result[text] effects [fs.read("scratch")] {
+  return fs.read_text(path)
+}
+
+fn report(r: Result[text]) -> none effects [io] {
+  match r {
+    Ok(t) => print("ok: {t}")
+    Err(e) => print("{e.code}")
+  }
+}
+
+fn main() -> none effects [io, fs.write("scratch")] {
+  report(round_trip("remember the milk"))
+  report(read_any("scratch/note.txt"))
+  report(read_any("cortex.json"))
+  report(read_any("scratch/../cortex.json"))
+  report(read_any("scratch/missing.txt"))
+}

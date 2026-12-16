@@ -23,11 +23,94 @@ export interface ExampleEntry {
   fileName: string;
   description: string;
   icon: React.ComponentType<{ className?: string }>;
-  category: 'v2' | 'web' | 'types' | 'oce' | 'graphics' | 'ui' | 'hardware';
+  category: 'v2' | 'cortex' | 'web' | 'types' | 'oce' | 'graphics' | 'ui' | 'hardware';
   code: string;
 }
 
 export const EXAMPLES: ExampleEntry[] = [
+  // ── 0. sdev Cortex (Typed, Effect-Checked AI Edition -> WASM Seed VM) ─────
+  {
+    name: 'Cortex Schemas, Results & ? Operator',
+    fileName: 'cortex-results.sdev',
+    description: 'Boundary types, Result[T] with ? & exhaustive match on WASM Seed VM',
+    icon: ShieldCheck,
+    category: 'cortex',
+    code: `#!sdev cortex
+
+enum Severity {
+  Low
+  High
+}
+
+/// Checked score card record.
+schema ScoreCard {
+  label: text
+  score: int
+  severity: Severity
+}
+
+fn parse_score(s: text) -> Result[int] {
+  if !is_digits(s) {
+    return Err(Error { code: "E_PARSE", message: "not digits: {s}" })
+  }
+  return Ok(to_int(s))
+}
+
+fn build_card(label: text, parts: list[text]) -> Result[ScoreCard] {
+  var sum = 0
+  for p in parts {
+    sum += parse_score(p)?
+  }
+  var sev = Severity.High
+  if sum >= 80 {
+    sev = Severity.Low
+  }
+  return Ok(ScoreCard { label: label, score: sum, severity: sev })
+}
+
+fn main() -> Result[none] effects [io] {
+  let card = build_card("safety-gate", ["30", "35", "25"])?
+  print("{card.label}: {card.score} ({card.severity})")
+
+  match build_card("broken-row", ["40", "bad"]) {
+    Ok(c) => print("{c.label}: {c.score}")
+    Err(e) => print("caught {e.code} -> {e.message}")
+  }
+  return Ok(none)
+}
+`,
+  },
+  {
+    name: 'Cortex Capability Effects & File Guard',
+    fileName: 'cortex-effects.sdev',
+    description: 'Compile-time & runtime fs.read / fs.write folder capability confinement',
+    icon: Cpu,
+    category: 'cortex',
+    code: `#!sdev cortex
+
+/// Write and verify a report inside the granted reports/ folder.
+fn save_report(body: text) -> Result[text] effects [fs.write("reports")] {
+  fs.write_text("reports/summary.txt", body)?
+  return fs.read_text("reports/summary.txt")
+}
+
+/// Attempt to read an arbitrary path under a reports/-only grant.
+fn read_guarded(path: text) -> Result[text] effects [fs.read("reports")] {
+  return fs.read_text(path)
+}
+
+fn main() -> Result[none] effects [io, fs.write("reports")] {
+  let saved = save_report("eval pass_rate=0.98")?
+  print("saved in VFS: {saved}")
+
+  match read_guarded("secrets/keys.txt") {
+    Ok(s) => print("unexpected: {s}")
+    Err(e) => print("guard blocked escape -> {e.code}: {e.message}")
+  }
+  return Ok(none)
+}
+`,
+  },
   // ── 1. Prism v2 (Self-Hosted WASM Seed VM) ───────────────────────────────
   {
     name: 'Prism v2 Kinds & Inheritance',
@@ -619,6 +702,7 @@ speak("✓ Firmware extracted for Arduino Uno while host script runs cleanly!")`
 
 export const EXAMPLE_CATEGORIES = [
   { key: 'v2', label: 'Prism v2', icon: Sparkles },
+  { key: 'cortex', label: 'Cortex', icon: ShieldCheck },
   { key: 'web', label: 'Paper & Ink Web', icon: Globe },
   { key: 'types', label: 'Types & Dialects', icon: ShieldCheck },
   { key: 'oce', label: 'Causal AI & Mem', icon: Brain },

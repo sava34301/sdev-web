@@ -1,0 +1,52 @@
+#!sdev cortex
+
+// `sdev sig` for Cortex (cortex-spec.md §13.2), written in Cortex: the
+// public contract of a module — doc comments and signatures, no bodies
+// (mirrors src/lang/cortex/sig.ts).
+
+import common as c
+import fmt as f
+
+/// The signatures of a parsed file named `name`.
+fn signatures(file: c.Node, name: text) -> text {
+  let out = c.new_buf()
+  c.put(out, "#!sdev cortex")
+  c.put(out, "// signatures of {name}")
+  for it in file.a {
+    if it.kind != "i_import" && !c.starts_with(it.name, "_") {
+      c.put(out, "")
+      for d in it.docs {
+        c.put(out, f.doc_line(d))
+      }
+      let head = f.item_header(it)
+      let k = it.kind
+      if k == "i_schema" {
+        c.put(out, head + " \{")
+        for fld in it.a {
+          c.put(out, f.field_line(fld))
+        }
+        c.put(out, "\}")
+      } else if k == "i_enum" {
+        c.put(out, head + " \{")
+        for cs in it.a {
+          c.put(out, "  " + cs.name)
+        }
+        c.put(out, "\}")
+      } else if k == "i_agent" {
+        c.put(out, head + " \{")
+        for l in it.c {
+          if l.name == "tools" {
+            c.put(out, "  tools [" + join(l.strs, ", ") + "]")
+          }
+          if l.name == "budget" {
+            c.put(out, "  budget " + f.flat_expr(l.a[0]))
+          }
+        }
+        c.put(out, "\}")
+      } else {
+        c.put(out, head)
+      }
+    }
+  }
+  return join(c.buf_lines(out), "\n") + "\n"
+}

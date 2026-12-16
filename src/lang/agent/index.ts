@@ -12,7 +12,7 @@
  */
 import { scanDirectives, type AgentMode, type BrainMode } from './directives';
 import { repair, closeBlocks } from './repair';
-import { senseFile, parses, unknownNames, parseError } from './sense';
+import { senseFile, parses, unknownNames, parseError, isCortexSource } from './sense';
 import { think, online, brainSettings } from './brain';
 import {
   sdevUnderstand,
@@ -38,7 +38,7 @@ export * from './types';
 export * from './directives';
 export * from './memory';
 export * from './promote';
-export { senseFile, parses, unknownNames, definedNames, builtinNames, wordsNeedReading } from './sense';
+export { senseFile, parses, unknownNames, definedNames, builtinNames, wordsNeedReading, isCortexSource } from './sense';
 export { repair } from './repair';
 export { VOCABULARY, CANONICAL } from './vocabulary';
 export type { Intent } from './vocabulary';
@@ -201,6 +201,7 @@ function finish(prep: Prepared, source: string, learned: Record<string, Intent>)
 
 /** Synchronous understanding: directives + rules + memory. No network. */
 export function understand(source: string, opts: UnderstandOptions = {}): UnderstandResult {
+  if (isCortexSource(source)) return skip(source, 'off');
   const prep = begin(source, opts);
   if (prep.mode === 'off') return skip(prep.original, 'off');
 
@@ -226,6 +227,7 @@ export function understand(source: string, opts: UnderstandOptions = {}): Unders
  * the file is explicitly in `on` mode.
  */
 export async function understandAsync(source: string, opts: UnderstandOptions = {}): Promise<UnderstandResult> {
+  if (isCortexSource(source)) return skip(source, 'off');
   const prep = begin(source, opts);
   if (prep.mode === 'off') return skip(prep.original, 'off');
 
@@ -437,6 +439,7 @@ async function askBrain(
  * runtime said and get a corrected program back (or null).
  */
 export async function reconsider(source: string, error: string, opts: UnderstandOptions = {}): Promise<UnderstandResult | null> {
+  if (isCortexSource(source)) return null;
   const prep = begin(source, opts);
   if (prep.mode === 'off' || prep.brain === 'none') return null;
   const draft = (lastUnderstood.get(source) ?? prep.stripped);

@@ -1,0 +1,5 @@
+#!sdev cortex
+
+fn main() -> none effects [io] {
+  print("hello, cortex")
+}

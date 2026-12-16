@@ -54,8 +54,9 @@ export function runOptions(): PrepareOptions {
   return {
     dialect: value('--dialect'),
     noExt: flag('--no-ext'),
+    frozen: flag('--frozen'),
     lang: value('--lang'),
-    runtime: rt === 'v1' || rt === 'v2' ? rt : undefined,
+    runtime: rt === 'v1' || rt === 'v2' || rt === 'cortex' ? rt : undefined,
     agent,
     brain,
     explain: flag('--explain'),
@@ -80,20 +81,26 @@ USAGE
   sdev <command> [options]
 
 PROJECT
-  new <name> [-t <tmpl>]  Create an SDEV project (templates: console, web, game, hardware, ml)
+  new <name> [-t <tmpl>]  Create an SDEV project (templates: console, cortex, web, game, hardware, ml)
   init [-t <tmpl>]        Initialize sdev.json in the current directory
 
-RUNNING
-  run [file]              Run a program (or project entry from sdev.json)
+RUNNING & CORTEX
+  run [file]              Run a program (v1, v2, dialect, !#ai, or #!sdev cortex)
   edit <file>             Full-screen editor: ^S save, ^R run, ^F find, ^Q quit
   repl                    Interactive session
-  check <file>            Parse only, report syntax errors
-  lint <file>             Lint source (--target v1|v2-wasm|native-x64|arduino-cpp|web)
+  check <file> [--json]   Check syntax (full type & effect check for #!sdev cortex)
+  lock [file]             Pin used libraries and dialect to sdev.lock (run checks it; --frozen fails on change)
+  test <file> [--json]    Run the file's  # example: expr is expected  lines
+  lint <file> [--json]    Lint source (--target v1|v2-wasm|native-x64|arduino-cpp|web)
+  sig <file>              Print public doc comments & signatures (#!sdev cortex)
+  holes <file> [--json]   List typed todo holes and in-scope bindings (#!sdev cortex)
+  lower <file> [-o]       Lower #!sdev cortex to canonical #!sdev v2
+  grammar [--gbnf|--json] Print the sdev Cortex grammar for constrained decoding
   api [query]             Search canonical API registry (--module <m>, --target <t>)
-  explain <CODE|name>     Explain a diagnostic code (SDEV001..SDEV015) or API
+  explain <CODE|name>     Explain a diagnostic code (SDEV001..015, C01xx..W0xxx) or API
   doctor                  Check SDEV toolchain, runtimes, and API registry health
   ast <file>              Print the syntax tree as JSON
-  fmt <file> [-w]         Format source (-w writes in place)
+  fmt <file> [-w|--check] Format source (-w writes in place, --check exits 1 if unformatted)
   watch <file>            Re-run on every save
 
 BUILDING

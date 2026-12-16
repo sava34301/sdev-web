@@ -3,7 +3,13 @@ import { Parser } from '@/lang/core/parser';
 import { Interpreter } from '@/lang/runtime/interpreter';
 import { Compiler } from '@/lang/runtime/compiler';
 import { disassemble } from '@/lang/runtime/bytecode';
-import { executeV2 } from '@/lang/runtime/executor';
+import { executeV2, executeCortex } from '@/lang/runtime/executor';
+import {
+  compileCortexSelfSync,
+  formatCortexDiagnostic,
+  isCortex,
+  warmCortexSelf,
+} from '@/lang-bridge/cortex-self';
 import { SdevError } from '@/lang/core/errors';
 import { understand, isAiDialect, aiToSdev, asWritten, parses, type AgentNote } from '@/lang/agent';
 import { stripBoardBlocks } from '@/lang/hardware/strip';
@@ -12,7 +18,7 @@ import { findBoardById, BOARDS } from '@/lang/hardware/board-db';
 import { createGraphicsBuiltins, type GraphicsCommand, type TurtleState } from '@/lang/stdlib/graphics';
 import { createWebBuiltins, bindWebBuiltinsToEnv, type WebState } from '@/lang/stdlib/web';
 
-export type SdevEdition = 'v2-wasm' | 'no-syntax' | 'ai-dialect' | 'v1';
+export type SdevEdition = 'cortex' | 'v2-wasm' | 'no-syntax' | 'ai-dialect' | 'v1';
 
 export interface RunResult {
   lines: string[];
@@ -42,10 +48,12 @@ export interface UnderstandingPreview {
 }
 
 export function detectEdition(code: string): SdevEdition {
+  if (isCortex(code)) return 'cortex';
   const head = code.split('\n', 10);
   for (const raw of head) {
     const line = raw.trim();
     if (!line) continue;
+    if (line.startsWith('#!sdev cortex')) return 'cortex';
     if (line.startsWith('#!sdev v2')) return 'v2-wasm';
     if (line.startsWith('#!sdev v1')) return 'v1';
     break;
@@ -59,6 +67,8 @@ export function detectEdition(code: string): SdevEdition {
 
 export function editionLabel(edition?: SdevEdition): string {
   switch (edition) {
+    case 'cortex':
+      return 'sdev Cortex · Typed → WASM Seed VM';
     case 'v2-wasm':
       return 'Prism v2 · WASM Seed VM';
     case 'no-syntax':
@@ -105,6 +115,33 @@ function executeCanonicalV1(source: string): {
  * (and Arduino C++ when a board block is present).
  */
 export function inspectUnderstanding(code: string): UnderstandingPreview {
+  if (isCortex(code)) {
+    const r = compileCortexSelfSync({ file: 'playground.sdev', source: code });
+    if (!r) {
+      void warmCortexSelf();
+      return {
+        edition: 'cortex',
+        canonical: `#!sdev v2\n# Self-hosted Cortex compiler (cortexc.sdev) warming on sdev-seed.wasm — press Run to execute.\n`,
+        changed: false,
+        notes: [{ line: 1, from: '#!sdev cortex', to: '#!sdev v2', why: 'compiled by self-hosted lang/cortex/compiler/cortexc.sdev on sdev-seed.wasm', source: 'rules' }],
+        unresolved: [],
+        arduinoCpp: null,
+        boardLabel: null,
+      };
+    }
+    const errs = r.diagnostics.filter((d) => d.severity === 'error');
+    return {
+      edition: 'cortex',
+      canonical: r.ok && r.v2 ? r.v2 : errs.map((d) => `// ${formatCortexDiagnostic(d)}`).join('\n') + '\n\n' + code,
+      changed: Boolean(r.ok && r.v2),
+      notes: r.ok
+        ? [{ line: 1, from: '#!sdev cortex', to: '#!sdev v2', why: 'typechecked, effect-checked & lowered by self-hosted cortexc.sdev', source: 'rules' }]
+        : errs.map((d) => ({ line: d.span.line, from: d.code, to: d.fix?.text ?? 'diagnostic', why: d.message, source: 'rules' as const })),
+      unresolved: errs.map((d) => d.span.line),
+      arduinoCpp: null,
+      boardLabel: null,
+    };
+  }
   if (code.trimStart().startsWith('#!sdev v2')) {
     const u = understand(code);
     return {
@@ -157,6 +194,16 @@ export function inspectUnderstanding(code: string): UnderstandingPreview {
 /** Synchronous runner for v1, `!#ai`, and rule-understood No-Syntax code (respecting `asWritten()`). */
 export function runSdev(code: string): RunResult {
   const t0 = performance.now();
+  if (isCortex(code)) {
+    return {
+      lines: [],
+      commands: [],
+      web: null,
+      edition: 'cortex',
+      error: 'sdev Cortex compiles to v2 and executes asynchronously on the WebAssembly Seed VM — press Run to execute.',
+      ms: performance.now() - t0,
+    };
+  }
   if (code.trimStart().startsWith('#!sdev v2')) {
     return {
       lines: [],
@@ -228,6 +275,23 @@ export function runSdev(code: string): RunResult {
  *  - No-syntax, `!#ai`, and Classic v1 run through `understand()` + interpreter (with Canvas 2D & Web DSL).
  */
 export async function runSdevAsync(code: string): Promise<RunResult> {
+  if (isCortex(code)) {
+    const t0 = performance.now();
+    const r = await executeCortex(code, { file: 'playground.sdev' });
+    return {
+      lines: r.output,
+      commands: [],
+      web: r.webState ?? null,
+      error: r.success ? undefined : (r.error ?? 'sdev Cortex execution failed'),
+      ms: performance.now() - t0,
+      edition: 'cortex',
+      understoodSource: r.loweredV2,
+      changed: Boolean(r.loweredV2),
+      notes: r.loweredV2
+        ? [{ line: 1, from: '#!sdev cortex', to: '#!sdev v2', why: 'typechecked, effect-checked & lowered to canonical sdev v2', source: 'rules' }]
+        : [],
+    };
+  }
   if (code.trimStart().startsWith('#!sdev v2')) {
     const t0 = performance.now();
     const u = understand(code);
@@ -249,6 +313,43 @@ export async function runSdevAsync(code: string): Promise<RunResult> {
 
 /** Compiles sdev source (or its understood canonical form) to stack-VM bytecode disassembly. */
 export function compileSdevBytecode(code: string): BytecodeResult {
+  if (isCortex(code)) {
+    const r = compileCortexSelfSync({ file: 'playground.sdev', source: code });
+    if (!r) {
+      void warmCortexSelf();
+      return {
+        disasm: [
+          '; sdev Cortex (#!sdev cortex) — 100% Self-Hosted Toolchain Pipeline',
+          '; -----------------------------------------------------------------',
+          '; 1. lang/cortex/compiler/parser.sdev  → LL(1) AST (GBNF-constrained)',
+          '; 2. lang/cortex/compiler/checker.sdev → static types, Result[T] & effect grants',
+          '; 3. lang/cortex/compiler/lower.sdev   → canonical #!sdev v2',
+          '; 4. lang/compiler/codegen.sdev        → WASM Seed VM / zero-libc x86-64 ELF',
+          ';',
+          '; Press Run to warm cortexc.v2.sdev on sdev-seed.wasm and inspect lowered v2.',
+        ].join('\n'),
+      };
+    }
+    if (!r.ok || !r.v2) {
+      return {
+        disasm: '',
+        error: r.diagnostics.map((d) => formatCortexDiagnostic(d)).join('\n') || 'Cortex check failed',
+      };
+    }
+    return {
+      disasm: [
+        '; sdev Cortex (#!sdev cortex) — 100% Self-Hosted Toolchain Pipeline',
+        '; -----------------------------------------------------------------',
+        '; 1. lang/cortex/compiler/parser.sdev  → LL(1) AST (GBNF-constrained)',
+        '; 2. lang/cortex/compiler/checker.sdev → static types, Result[T] & effect grants',
+        '; 3. lang/cortex/compiler/lower.sdev   → canonical #!sdev v2',
+        '; 4. lang/compiler/codegen.sdev        → WASM Seed VM / zero-libc x86-64 ELF',
+        ';',
+        '; ── Lowered canonical sdev v2 (emitted by self-hosted cortexc.sdev) ──',
+        r.v2.trimEnd(),
+      ].join('\n'),
+    };
+  }
   if (code.trimStart().startsWith('#!sdev v2')) {
     return {
       disasm: [
@@ -330,6 +431,54 @@ for each sample in [2, 6, 14]
     say "  ! Alert: " + err
   end
 end`,
+  },
+  {
+    id: 'cortex',
+    name: 'cortex.sdev',
+    code: `#!sdev cortex
+
+enum Gate {
+  Pass
+  Block
+}
+
+/// Checked evaluation record for an AI step.
+schema StepCheck {
+  step: text
+  score: int
+  gate: Gate
+}
+
+fn parse_pts(s: text) -> Result[int] {
+  if !is_digits(s) {
+    return Err(Error { code: "E_PARSE", message: "not digits: {s}" })
+  }
+  return Ok(to_int(s))
+}
+
+fn verify(step: text, raw: list[text]) -> Result[StepCheck] {
+  var total = 0
+  for item in raw {
+    total += parse_pts(item)?
+  }
+  var gate = Gate.Block
+  if total >= 80 {
+    gate = Gate.Pass
+  }
+  return Ok(StepCheck { step: step, score: total, gate: gate })
+}
+
+fn main() -> Result[none] effects [io] {
+  let ok = verify("schema-output", ["30", "35", "25"])?
+  print("▸ {ok.step} -> {ok.score} ({ok.gate})")
+
+  match verify("malformed-row", ["50", "oops"]) {
+    Ok(c) => print("▸ {c.step} -> {c.score}")
+    Err(e) => print("! {e.code}: {e.message}")
+  }
+  return Ok(none)
+}
+`,
   },
   {
     id: 'webpage',

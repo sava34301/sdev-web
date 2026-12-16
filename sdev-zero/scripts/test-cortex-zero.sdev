@@ -1,0 +1,71 @@
+# =============================================================================
+# Zero-Host Self-Hosted & Bare-Metal Cortex Verification Suite
+# (sdev-zero/scripts/test-cortex-zero.sdev)
+#
+#   ./bin/sdev scripts/test-cortex-zero.sdev
+# =============================================================================
+
+use "lang/stdlib/testkit.sdev"
+
+# 1. Direct zero-host VM execution of #!sdev cortex programs (zero Node, zero Wasm)
+set r_hello to shell("./bin/sdev lang/cortex/examples/hello.sdev")
+set _ to check("Zero-host VM executes Cortex hello.sdev", find(r_hello, "0\n") is 0 and contains(r_hello, "hello, cortex"))
+
+set r_files to shell("./bin/sdev lang/cortex/examples/files.sdev")
+set _ to check("Zero-host VM enforces Cortex fs folder capabilities in files.sdev", find(r_files, "0\n") is 0 and contains(r_files, "ok: remember the milk") and contains(r_files, "E_EFFECT") and contains(r_files, "E_IO"))
+
+set r_res to shell("./bin/sdev lang/cortex/examples/results.sdev")
+set _ to check("Zero-host VM propagates Result? errors & exit code 1 in results.sdev", find(r_res, "1\n") is 0 and contains(r_res, "total 42") and contains(r_res, "error E_PARSE: not a number: oops"))
+
+set r_ctrl to shell("./bin/sdev lang/cortex/examples/control.sdev")
+set _ to check("Zero-host VM executes Cortex control.sdev matching golden .out", find(r_ctrl, "0\n") is 0 and substr(r_ctrl, 2, length(r_ctrl) - 2) is replace(read_file("lang/cortex/examples/control.out"), chr(13), ""))
+
+set r_rec to shell("./bin/sdev lang/cortex/examples/records.sdev")
+set _ to check("Zero-host VM executes Cortex records.sdev matching golden .out", find(r_rec, "0\n") is 0 and substr(r_rec, 2, length(r_rec) - 2) is replace(read_file("lang/cortex/examples/records.out"), chr(13), ""))
+
+set r_fn to shell("./bin/sdev lang/cortex/examples/funcs.sdev")
+set _ to check("Zero-host VM executes Cortex multi-module funcs.sdev matching golden .out", find(r_fn, "0\n") is 0 and substr(r_fn, 2, length(r_fn) - 2) is replace(read_file("lang/cortex/examples/funcs.out"), chr(13), ""))
+
+# 2. Pure-SDEV CLI subcommands for Cortex (check, disasm, eval, lower, sig, holes, grammar, fmt)
+set r_chk to shell("./bin/sdev check lang/cortex/examples/results.sdev")
+set _ to check("CLI 'sdev check' validates #!sdev cortex automatically", find(r_chk, "0\n") is 0 and contains(r_chk, "syntax & symbols OK"))
+
+set r_dis to shell("./bin/sdev disasm lang/cortex/examples/hello.sdev")
+set _ to check("CLI 'sdev disasm' disassembles compiled Cortex bytecode", find(r_dis, "0\n") is 0 and contains(r_dis, "PUSH_STR") and contains(r_dis, "HALT"))
+
+set r_ev to shell("./bin/sdev eval --cortex \"print(6 * 7)\"")
+set _ to check("CLI 'sdev eval --cortex' evaluates inline Cortex expression", find(r_ev, "0\n") is 0 and contains(r_ev, "42"))
+
+set r_low to shell("./bin/sdev lower lang/cortex/examples/hello.sdev")
+set _ to check("CLI 'sdev lower' emits canonical SDEV v2 from Cortex", find(r_low, "0\n") is 0 and contains(r_low, "#!sdev v2") and contains(r_low, "hello, cortex"))
+
+set r_sig to shell("./bin/sdev sig lang/cortex/examples/results.sdev")
+set _ to check("CLI 'sdev sig' extracts compact Cortex module signatures", find(r_sig, "0\n") is 0 and contains(r_sig, "fn parse_score(s: text) -> Result[int]"))
+
+set r_grm to shell("./bin/sdev grammar")
+set _ to check("CLI 'sdev grammar' emits Cortex GBNF grammar", find(r_grm, "0\n") is 0 and contains(r_grm, "root ::="))
+
+set r_fmt to shell("./bin/sdev fmt lang/cortex/examples/hello.sdev --check")
+set _ to check("CLI 'sdev fmt --check' verifies canonical Cortex formatting", find(r_fmt, "0\n") is 0)
+
+# 3. Typed holes & static diagnostic rejection via bare-metal ./bin/sdev-cortexc
+set tmp_hole to ".tmp_zh_cx_hole.sdev"
+set _ to write_file(tmp_hole, "#!sdev cortex\n\nfn answer(x: int) -> int {\n  return todo: int\n}\n\nfn main() -> none effects [io] {\n  print(1)\n}\n")
+set r_holes to shell("./bin/sdev holes --json " + tmp_hole + " && rm -f " + tmp_hole)
+set _ to check("CLI 'sdev holes --json' inspects typed todo holes with scope", find(r_holes, "0\n") is 0 and contains(r_holes, "\"expected\":\"int\"") and contains(r_holes, "\"name\":\"x\""))
+
+set r_bad to shell("./bin/sdev-cortexc check --json lang/cortex/bad/undeclared-effect.sdev")
+set _ to check("Bare-metal './bin/sdev-cortexc check --json' catches C0301 undeclared effect", find(r_bad, "1\n") is 0 and contains(r_bad, "\"code\":\"C0301\"") and contains(r_bad, "\"ok\":false"))
+
+# 4. SDEVC4 bytecode container & standalone static Linux x86-64 ELF compilation of #!sdev cortex
+set r_bc to shell("./bin/sdev compile lang/cortex/examples/hello.sdev -o .tmp_zh_cx.sdevc && ./bin/sdev run-bc .tmp_zh_cx.sdevc && rm -f .tmp_zh_cx.sdevc")
+set _ to check("CLI 'sdev compile' + 'run-bc' compiles Cortex to SDEVC4 and runs it", find(r_bc, "0\n") is 0 and contains(r_bc, "hello, cortex"))
+
+set r_nat to shell("./bin/sdev native lang/cortex/examples/hello.sdev -o .tmp_zh_cx_elf && ./.tmp_zh_cx_elf && rm -f .tmp_zh_cx_elf .tmp_zh_cx_elf.s")
+set _ to check("CLI 'sdev native' compiles #!sdev cortex to standalone zero-libc x86-64 ELF", find(r_nat, "0\n") is 0 and contains(r_nat, "static Linux ELF") and contains(r_nat, "\nhello, cortex"))
+
+# 5. Bare-metal sdev-cortexc self-compilation fixed point
+set r_boot to shell("./bin/sdev bootstrap --cortex")
+set _ to check("CLI 'sdev bootstrap --cortex' verifies VM == Bare-Metal ELF == Seed fixed point", find(r_boot, "0\n") is 0 and contains(r_boot, "Self-Hosted & Bare-Metal Fixed-Point Verified"))
+
+set _ to tk_report("zero-host self-hosted & bare-metal Cortex suite")

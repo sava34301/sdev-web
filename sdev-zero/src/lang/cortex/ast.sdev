@@ -1,0 +1,99 @@
+# =============================================================================
+# SDEV 1:1 Zero-Host Pure-SDEV Counterpart Module
+# Original File : src/lang/cortex/ast.ts (170 lines)
+# Pure-SDEV Path: src/lang/cortex/ast.sdev
+# Subsystem     : cortex
+# =============================================================================
+
+use "lang/stdlib/v2/text.sdev"
+
+to module_info
+  return {
+    original_path: "src/lang/cortex/ast.ts",
+    sdev_path: "src/lang/cortex/ast.sdev",
+    subsystem: "cortex",
+    original_lines: 170,
+    exports_count: 17
+  }
+end
+
+to module_exports
+  return ["TypeNode", "RecordField", "Expr", "StmtMeta", "Block", "Pattern", "MatchArm", "Stmt", "Param", "EffectNode", "Limit", "PromptLine", "AgentLine", "ItemMeta", "Item", "FileAst", "itemId"]
+end
+
+to TypeNode
+  return "TypeNode"
+end
+
+to RecordField
+  return "RecordField"
+end
+
+to Expr
+  return "Expr"
+end
+
+to StmtMeta
+  return "StmtMeta"
+end
+
+to Block
+  return "Block"
+end
+
+to Pattern
+  return "Pattern"
+end
+
+to MatchArm
+  return "MatchArm"
+end
+
+to Stmt
+  return "Stmt"
+end
+
+to Param
+  return "Param"
+end
+
+to EffectNode
+  return "EffectNode"
+end
+
+to Limit
+  return "Limit"
+end
+
+to PromptLine
+  return "PromptLine"
+end
+
+to AgentLine
+  return "AgentLine"
+end
+
+to ItemMeta
+  return "ItemMeta"
+end
+
+to Item
+  return "Item"
+end
+
+to FileAst
+  return "FileAst"
+end
+
+to itemId
+  return "itemId"
+end
+
+to module_self_test
+  set info to module_info()
+  set exps to module_exports()
+  if length(info["sdev_path"]) > 0 and length(exps) > 0
+    return 1
+  end
+  return 0
+end

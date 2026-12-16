@@ -22,8 +22,10 @@ export function IdeBreadcrumbs({ file, folders, onFormat }: Props) {
   }
 
   const head = file.content.split('\n', 5).join('\n');
-  const badge = /^\s*#!sdev\s+v2\b/m.test(head)
-    ? 'v2 Prism'
+  const badge = /^\s*#!sdev\s+cortex\b/m.test(head)
+    ? 'Cortex'
+    : /^\s*#!sdev\s+v2\b/m.test(head)
+      ? 'v2 Prism'
     : /^\s*(\/\/[^\n]*\n\s*)*!#ai\b/.test(file.content)
       ? 'sdev:ai'
       : /^[ \t]*board\s+/m.test(file.content)

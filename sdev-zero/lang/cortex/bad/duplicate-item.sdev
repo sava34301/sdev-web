@@ -1,0 +1,9 @@
+#!sdev cortex
+// expect: C0104
+fn a() -> int {
+  return 1
+}
+
+fn a() -> int {
+  return 2
+}

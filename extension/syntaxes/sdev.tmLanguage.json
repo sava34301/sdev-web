@@ -4,11 +4,15 @@
   "scopeName": "source.sdev",
   "fileTypes": ["sdev", "sdv"],
   "patterns": [
+    { "include": "#shebang" },
     { "include": "#comment" },
     { "include": "#js-block" },
     { "include": "#board-block" },
     { "include": "#string" },
     { "include": "#number" },
+    { "include": "#cortex-decl" },
+    { "include": "#keyword-cortex" },
+    { "include": "#type-cortex" },
     { "include": "#keyword-v2" },
     { "include": "#keyword" },
     { "include": "#constant" },
@@ -22,8 +26,17 @@
     { "include": "#block" }
   ],
   "repository": {
+    "shebang": {
+      "patterns": [
+        {
+          "name": "keyword.control.directive.sdev",
+          "match": "^\\s*(#!sdev\\s+(?:cortex|v2|v1)|#!dialect\\s+\\S+|!#ai|!#agent:\\S+).*$"
+        }
+      ]
+    },
     "comment": {
       "patterns": [
+        { "name": "comment.line.documentation.sdev", "match": "///.*$" },
         { "name": "comment.line.double-slash.sdev", "match": "//.*$" },
         { "name": "comment.line.number-sign.sdev",  "match": "#.*$" },
         { "name": "comment.block.sdev", "begin": "/\\*", "end": "\\*/" }
@@ -48,9 +61,21 @@
     "string": {
       "patterns": [
         {
+          "name": "string.quoted.triple.sdev",
+          "begin": "\"\"\"",
+          "end": "\"\"\"",
+          "patterns": [
+            { "name": "constant.character.escape.sdev", "match": "\\\\[nt\\\\\"{}]" },
+            { "name": "meta.interpolation.cortex.sdev", "match": "\\{[A-Za-z_][A-Za-z0-9_.]*\\}" }
+          ]
+        },
+        {
           "name": "string.quoted.double.sdev",
           "begin": "\"", "end": "\"",
-          "patterns": [{ "name": "constant.character.escape.sdev", "match": "\\\\." }]
+          "patterns": [
+            { "name": "constant.character.escape.sdev", "match": "\\\\." },
+            { "name": "meta.interpolation.cortex.sdev", "match": "\\{[A-Za-z_][A-Za-z0-9_.]*\\}" }
+          ]
         },
         {
           "name": "string.quoted.single.sdev",
@@ -66,10 +91,53 @@
     },
     "number": {
       "patterns": [
-        { "name": "constant.numeric.hex.sdev",        "match": "\\b0[xX][0-9a-fA-F]+\\b" },
-        { "name": "constant.numeric.scientific.sdev", "match": "\\b\\d+\\.?\\d*[eE][+-]?\\d+\\b" },
-        { "name": "constant.numeric.float.sdev",      "match": "\\b\\d+\\.\\d+\\b" },
-        { "name": "constant.numeric.integer.sdev",    "match": "\\b\\d+\\b" }
+        { "name": "constant.numeric.hex.sdev",        "match": "\\b0[xX][0-9a-fA-F_]+\\b" },
+        { "name": "constant.numeric.scientific.sdev", "match": "\\b\\d[\\d_]*\\.?[\\d_]*[eE][+-]?\\d+\\b" },
+        { "name": "constant.numeric.float.sdev",      "match": "\\b\\d[\\d_]*\\.[\\d_]+\\b" },
+        { "name": "constant.numeric.integer.sdev",    "match": "\\b\\d[\\d_]*\\b" }
+      ]
+    },
+    "cortex-decl": {
+      "patterns": [
+        {
+          "match": "\\b(fn|prompt|tool|agent|eval|test)\\s+([a-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.cortex.sdev" },
+            "2": { "name": "entity.name.function.cortex.sdev" }
+          }
+        },
+        {
+          "match": "\\b(schema|enum)\\s+([A-Z][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.type.cortex.sdev" },
+            "2": { "name": "entity.name.type.cortex.sdev" }
+          }
+        }
+      ]
+    },
+    "keyword-cortex": {
+      "comment": "sdev Cortex keywords",
+      "patterns": [
+        {
+          "name": "keyword.control.cortex.sdev",
+          "match": "\\b(match|when|over|as|using|approve|human|expect|require|weight|retries|temperature|example|stop|on)\\b"
+        },
+        {
+          "name": "keyword.declaration.cortex.sdev",
+          "match": "\\b(fn|let|var|const|schema|enum|import|effects|todo|model|prompt|tool|tools|budget|agent|dataset|eval|test|net|train|system|user|assistant|from_json|schema_json)\\b"
+        }
+      ]
+    },
+    "type-cortex": {
+      "patterns": [
+        {
+          "name": "storage.type.cortex.sdev",
+          "match": "\\b(int|num|bool|text|none|json|list|map|Result|Error|tensor)\\b"
+        },
+        {
+          "name": "support.constant.constructor.cortex.sdev",
+          "match": "\\b(Ok|Err)\\b"
+        }
       ]
     },
     "keyword-v2": {
@@ -124,9 +192,9 @@
           "match": "\\b(speak|print|input|wait|random|floor|ground|ceil|round|abs|root|pow|min|max|sin|cos|tan|log|morph|type|measure|upper|lower|trim|split|join|replace|includes|startsWith|endsWith|gather|append|remove|sort|reverse|slice|map|filter)\\b"
         },
         {
-          "comment": "v2 core builtins (seed VM opcodes)",
+          "comment": "v2 & Cortex core builtins",
           "name": "support.function.builtin.v2.sdev",
-          "match": "\\b(length|concat|ord|chr|str|mklist|keys|values|has|i2f|f2i|fneg|fabs|fsqrt|fsin|fcos|ftan|fexp|flog|fpow|fbyte|read_file|write_file|http_get)\\b"
+          "match": "\\b(len|length|concat|ord|chr|str|to_int|to_num|div|copy|is_digits|rand|code_at|from_code|index_of|resize|panic|unwrap_or|is_ok|is_err|read_text|write_text|mklist|keys|values|has|contains|i2f|f2i|fneg|fabs|fsqrt|fsin|fcos|ftan|fexp|flog|fpow|fbyte|read_file|write_file|http_get)\\b"
         },
         {
           "comment": "ML / LLM stdlib",
@@ -142,12 +210,15 @@
     },
     "operator": {
       "patterns": [
-        { "name": "keyword.operator.arrow.sdev",    "match": "->" },
+        { "name": "keyword.operator.arrow.sdev",    "match": "->|=>" },
+        { "name": "keyword.operator.range.sdev",    "match": "\\.\\." },
         { "name": "keyword.operator.pipe.sdev",     "match": "\\|>" },
-        { "name": "keyword.operator.ternary.sdev",  "match": "~" },
+        { "name": "keyword.operator.ternary.sdev",  "match": "~|\\?" },
         { "name": "keyword.operator.block.sdev",    "match": "::|;;" },
-        { "name": "keyword.operator.compare.sdev",  "match": "<=|>=|<>|<|>" },
-        { "name": "keyword.operator.arithmetic.sdev","match": "\\+|-|\\*|/|%|\\^" }
+        { "name": "keyword.operator.logical.sdev",  "match": "&&|\\|\\||!" },
+        { "name": "keyword.operator.compare.sdev",  "match": "==|!=|<=|>=|<>|<|>" },
+        { "name": "keyword.operator.assign.sdev",   "match": "\\+=|-=|\\*=|/=|=" },
+        { "name": "keyword.operator.arithmetic.sdev","match": "\\+|-|\\*|/|%|\\^|@" }
       ]
     },
     "class-decl": {

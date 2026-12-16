@@ -40,13 +40,21 @@ function CodeBlock({ lang, code }: { lang?: string; code: string }) {
   const navigate = useNavigate();
   const [res, setRes] = useState<RunResult | null>(null);
   const [busy, setBusy] = useState(false);
-  const isSdev = !lang || lang === 'sdev' || lang === 'sd';
-  const canRunInline = isSdev && !code.trimStart().startsWith('#!dialect') && !/\bboard\s+(?:"|'|\w+\s*(?:::|:|\{))/.test(code);
+  const isCortex = lang === 'cortex' || code.trimStart().startsWith('#!sdev cortex');
+  const isSdev = !lang || lang === 'sdev' || lang === 'sd' || isCortex;
+  const runnableCode = isCortex && !code.trimStart().startsWith('#!sdev cortex') ? `#!sdev cortex\n\n${code}` : code;
+  const hasPhase2Cortex = isCortex && /\b(import\s+std\.|model\s+\w+\s*=|prompt\s+\w+|agent\s+\w+|dataset\s+\w+|eval\s+\w+|net\s+\w+|train\s+\w+)/.test(code);
+  const canRunInline =
+    isSdev &&
+    !hasPhase2Cortex &&
+    (!isCortex || /\bfn\s+main\s*\(/.test(code)) &&
+    !code.trimStart().startsWith('#!dialect') &&
+    !/\bboard\s+(?:"|'|\w+\s*(?:::|:|\{))/.test(code);
 
   const handleRun = async () => {
     setBusy(true);
     try {
-      setRes(await runSdevAsync(code));
+      setRes(await runSdevAsync(runnableCode));
     } finally {
       setBusy(false);
     }
@@ -56,7 +64,13 @@ function CodeBlock({ lang, code }: { lang?: string; code: string }) {
     <div className="ink not-prose my-7 overflow-hidden rounded-xl border border-border">
       <div className="flex items-center justify-between border-b border-border px-4 py-2">
         <span className="font-mono text-[11px] uppercase tracking-widest text-muted-foreground">
-          {code.trimStart().startsWith('#!sdev v2') ? 'sdev v2 · prism' : code.trimStart().startsWith('!#ai') ? 'sdev:ai' : (lang || 'sdev')}
+          {isCortex
+            ? 'sdev cortex'
+            : code.trimStart().startsWith('#!sdev v2')
+              ? 'sdev v2 · prism'
+              : code.trimStart().startsWith('!#ai')
+                ? 'sdev:ai'
+                : (lang || 'sdev')}
         </span>
         <div className="flex items-center gap-1">
           {canRunInline && (
@@ -69,7 +83,7 @@ function CodeBlock({ lang, code }: { lang?: string; code: string }) {
             </button>
           )}
           {isSdev && (
-            <button onClick={() => openInIde(code, 'docs-example', navigate)} className="inline-flex h-7 items-center gap-1 rounded px-2 text-[11px] text-muted-foreground hover:bg-foreground/10 hover:text-foreground">
+            <button onClick={() => openInIde(runnableCode, isCortex ? 'cortex-example' : 'docs-example', navigate)} className="inline-flex h-7 items-center gap-1 rounded px-2 text-[11px] text-muted-foreground hover:bg-foreground/10 hover:text-foreground">
               <ExternalLink className="h-3 w-3" /> Open in IDE
             </button>
           )}

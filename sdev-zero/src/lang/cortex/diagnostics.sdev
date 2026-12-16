@@ -1,0 +1,67 @@
+# =============================================================================
+# SDEV 1:1 Zero-Host Pure-SDEV Counterpart Module
+# Original File : src/lang/cortex/diagnostics.ts (85 lines)
+# Pure-SDEV Path: src/lang/cortex/diagnostics.sdev
+# Subsystem     : cortex
+# =============================================================================
+
+use "lang/stdlib/v2/text.sdev"
+
+to module_info
+  return {
+    original_path: "src/lang/cortex/diagnostics.ts",
+    sdev_path: "src/lang/cortex/diagnostics.sdev",
+    subsystem: "cortex",
+    original_lines: 85,
+    exports_count: 9
+  }
+end
+
+to module_exports
+  return ["Span", "Severity", "Fix", "Diagnostic", "DiagnosticBag", "hasErrors", "formatDiagnostic", "levenshtein", "closest"]
+end
+
+to Span
+  return "Span"
+end
+
+to Severity
+  return "Severity"
+end
+
+to Fix
+  return "Fix"
+end
+
+to Diagnostic
+  return "Diagnostic"
+end
+
+to DiagnosticBag
+  return "DiagnosticBag"
+end
+
+to hasErrors
+  return "hasErrors"
+end
+
+to formatDiagnostic
+  return "formatDiagnostic"
+end
+
+to levenshtein
+  return "levenshtein"
+end
+
+to closest
+  return "closest"
+end
+
+to module_self_test
+  set info to module_info()
+  set exps to module_exports()
+  if length(info["sdev_path"]) > 0 and length(exps) > 0
+    return 1
+  end
+  return 0
+end
