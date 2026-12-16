@@ -6,6 +6,7 @@ import { stripBoardBlocks } from '../hardware/strip';
 import { understand, understandAsync, stripAgentDirectives, reconsider, asWritten, parses, wordsNeedReading, isCortexSource } from '../agent';
 import type { UnderstandOptions, UnderstandResult } from '../agent';
 import { setStatsSourceRunner } from '../builtins/stats';
+import { guardEnvironment, refusalFor, type Permission } from '../permissions';
 
 export interface ExecutionResult {
   success: boolean;
@@ -33,6 +34,27 @@ export interface ExecuteOptions extends LexerOptions {
   /** Optional virtual workspace files for WASM fs.read_text / fs.write_text. */
   vfsFiles?: Record<string, string>;
   onVfsWrite?: (path: string, content: string) => void;
+  /**
+   * Run as someone else's shared program, allowed only these host groups (what
+   * its `// needs …` header declares). The program is refused before it runs
+   * if it calls anything else, and the runtime refuses such calls too. The
+   * online AI is never asked about it unless `ai` is granted.
+   * Omit for your own programs.
+   */
+  permissions?: readonly Permission[];
+}
+
+/** Refuse a shared program before it runs. null = it may run. */
+function permissionRefusal(source: string, options: ExecuteOptions): ExecutionResult | null {
+  if (!options.permissions) return null;
+  const why = refusalFor(source, options.permissions);
+  return why ? { success: false, output: [], error: why, detectedLanguage: null } : null;
+}
+
+/** A shared program without the `ai` grant never reaches the online AI. */
+function agentFor(options: ExecuteOptions): ExecuteOptions {
+  if (!options.permissions || options.permissions.includes('ai') || options.agent === false) return options;
+  return { ...options, agent: { ...(options.agent ?? {}), brain: 'local' } };
 }
 
 export function pickRuntime(source: string): 'v1' | 'v2' | 'cortex' {
@@ -58,6 +80,8 @@ export function pickRuntime(source: string): 'v1' | 'v2' | 'cortex' {
  * to canonical sdev v2 → execute on the self-hosted seed VM.
  */
 export async function executeCortex(source: string, options: ExecuteOptions = {}): Promise<ExecutionResult & { loweredV2?: string }> {
+  const refused = permissionRefusal(source, options);
+  if (refused) return refused;
   const [{ compileCortexSelf, formatCortexDiagnostic }, { runWasm }] = await Promise.all([
     import('@/lang-bridge/cortex-self'),
     import('@/lang-bridge/wasm-runtime'),
@@ -92,6 +116,7 @@ export async function executeCortex(source: string, options: ExecuteOptions = {}
       sourceLanguage: 'English',
       vfsFiles: options.vfsFiles,
       onVfsWrite: options.onVfsWrite,
+      permissions: options.permissions,
     });
     return {
       success: r.success,
@@ -118,14 +143,18 @@ export async function executeCortex(source: string, options: ExecuteOptions = {}
  * (lang/compiler/*.sdev) executing on the seed VM. No JavaScript interpreter.
  */
 export async function executeV2(source: string, options: ExecuteOptions = {}): Promise<ExecutionResult> {
+  const refused = permissionRefusal(source, options);
+  if (refused) return refused;
+  options = agentFor(options);
   const { runWasm, WasmSubsetError } = await import('@/lang-bridge/wasm-runtime');
+  const wasmOptions = { permissions: options.permissions };
   try {
     const written = asWritten(source);
     let r: Awaited<ReturnType<typeof runWasm>>;
     if (options.agent !== false && wordsNeedReading(written)) {
       const understood = await understandFor(source, options, true);
       try {
-        r = await runWasm(understood);
+        r = await runWasm(understood, undefined, wasmOptions);
         return {
           success: r.success,
           output: r.output,
@@ -139,12 +168,12 @@ export async function executeV2(source: string, options: ExecuteOptions = {}): P
       }
     }
     try {
-      r = await runWasm(written);
+      r = await runWasm(written, undefined, wasmOptions);
     } catch (first) {
       if (!(first instanceof WasmSubsetError) || options.agent === false) throw first;
       const understood = await understandFor(source, options, true);
       if (understood.trim() === written.trim()) throw first;
-      try { r = await runWasm(understood); } catch { throw first; }
+      try { r = await runWasm(understood, undefined, wasmOptions); } catch { throw first; }
     }
     return {
       success: r.success,
@@ -188,6 +217,9 @@ async function understandFor(source: string, options: ExecuteOptions, allowAI: b
 
 /** Async entry point: Cortex and v2 go to the self-hosted toolchain, v1 to the interpreter. */
 export async function executeAsync(source: string, options: ExecuteOptions = {}): Promise<ExecutionResult> {
+  const refused = permissionRefusal(source, options);
+  if (refused) return refused;
+  options = agentFor(options);
   const rt = pickRuntime(source);
   if (rt === 'cortex') return executeCortex(source, options);
   if (rt === 'v2') return executeV2(source, options);
@@ -206,6 +238,9 @@ export async function executeAsync(source: string, options: ExecuteOptions = {})
 
 export function execute(source: string, options: ExecuteOptions = {}): ExecutionResult {
   const output: string[] = [];
+  const refused = permissionRefusal(source, options);
+  if (refused) return refused;
+  options = agentFor(options);
 
   const rt = pickRuntime(source);
   if (rt === 'cortex' || rt === 'v2') {
@@ -237,6 +272,7 @@ export function execute(source: string, options: ExecuteOptions = {}): Execution
       const ast = parser.parse();
 
       const interpreter = new Interpreter((msg) => lineOutput.push(msg));
+      if (options.permissions) guardEnvironment(interpreter.getGlobalEnv(), options.permissions);
       interpreter.interpret(ast);
 
       return {

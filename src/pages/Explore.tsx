@@ -117,7 +117,7 @@ export default function Explore() {
   const shownPrograms = useMemo(() => programs.filter((p) => match(p.title, p.description, p.slug)), [programs, match]);
 
   const allShowcase = useMemo<ShowcaseProgram[]>(() => [
-    ...shownPrograms.filter((p) => (p.content ?? '').trim().length > 40).map((p) => ({ id: p.id, title: p.title, author: authorLabel(authors, p.user_id), code: p.content ?? '', href: `/g/${p.slug}`, views: p.view_count ?? 0, featured: pinned(p.slug) })),
+    ...shownPrograms.filter((p) => (p.content ?? '').trim().length > 40).map((p) => ({ id: p.id, title: p.title, author: authorLabel(authors, p.user_id), code: p.content ?? '', href: `/g/${p.slug}`, views: p.view_count ?? 0, featured: pinned(p.slug), shared: true })),
     ...CURATED.filter((c) => match(c.title, c.code)).map((c) => ({ ...c, featured: pinned(c.title) })),
   ].sort((a, b) => Number(!!b.featured) - Number(!!a.featured)), [shownPrograms, authors, match]);
 

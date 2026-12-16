@@ -16,6 +16,7 @@ import { activeDialect, activeSlug, runtimePreference, setActiveSlug, setRuntime
 import { VERSION } from '../version';
 import { buildLock, formatLock, LOCK_FILE } from '@/lang/dialect/lockfile';
 import { libraryReferences, resolveLibraries, type LibraryBundle } from '@/lang/dialect/registry';
+import { checkPermissions, PERMISSION_LABELS, refusalMessage } from '@/lang/permissions';
 import { findExamples, programOutput, readExampleResults, withExampleRunner } from '@/lang/tools/examples';
 
 export async function cmdRun(file?: string): Promise<void> {
@@ -38,6 +39,9 @@ export async function cmdRun(file?: string): Promise<void> {
   }
   if (!targetFile) die('sdev run <file> (or run inside an sdev project directory)');
 
+  const share = !existsSync(resolve(process.cwd(), targetFile)) ? SHARE_LINK.exec(targetFile.trim()) : null;
+  if (share || flag('--shared')) return runShared(targetFile, share?.[1] ?? null);
+
   const opts = runOptions();
   const prepared = await prepareAsync(readSource(targetFile), { ...opts, file: targetFile });
   if (opts.explain) explainAgent(prepared.agent);
@@ -48,6 +52,51 @@ export async function cmdRun(file?: string): Promise<void> {
     writeFileSync(resolve(process.cwd(), outPath), outcome.webHtml);
     console.log(`wrote web document -> ${outPath} (${(outcome.webHtml.length / 1024).toFixed(2)} KB)`);
   }
+}
+
+/** A share link: https://sdev.codes/g/<slug>, /g/<slug> or g/<slug>. */
+const SHARE_LINK = /^(?:https?:\/\/[^/\s]+)?\/?g\/([A-Za-z0-9_-]+)\/?(?:[?#].*)?$/;
+
+/**
+ * Run someone else's shared program (a share link, or a local file with
+ * --shared): it may reach only what its `// needs …` header declares, and is
+ * refused before it runs if it calls anything else.
+ */
+async function runShared(target: string, slug: string | null): Promise<void> {
+  let source: string;
+  let entry: string | null = null;
+  let name = target;
+  if (slug) {
+    const { db } = await import('../cloud');
+    const { data, error } = await db.from('gists').select('title, content').eq('slug', slug).maybeSingle();
+    if (error) die(`could not fetch the shared program: ${error.message}`);
+    if (!data) die(`no shared program at /g/${slug}`);
+    source = stripSignature(String(data.content ?? ''));
+    name = `${data.title ?? slug} (/g/${slug})`;
+  } else {
+    source = stripSignature(readSource(target));
+    entry = target;
+  }
+  const report = checkPermissions(source);
+  const note = (msg: string) => process.stderr.write(process.stderr.isTTY ? `\x1b[2m${msg}\x1b[0m\n` : `${msg}\n`);
+  if (!report.ok) die(refusalMessage(report, source));
+  note(report.needs.length
+    ? `shared program ${name}: may ${report.needs.map((p) => PERMISSION_LABELS[p]).join(', ')}`
+    : `shared program ${name}: runs sealed (no files, network, devices or AI)`);
+  if (report.unknown.length) note(`  ignored in the needs header: ${report.unknown.join(', ')}`);
+  const base = runOptions();
+  const opts: PrepareOptions = {
+    ...base,
+    // the author's words, not your dialect; the online AI only with `needs ai`
+    dialect: base.dialect ?? 'none',
+    brain: report.needs.includes('ai') ? base.brain : 'local',
+    permissions: report.needs,
+    file: entry,
+  };
+  const prepared = await prepareAsync(source, opts);
+  if (opts.explain) explainAgent(prepared.agent);
+  const outcome = await runPrepared(prepared, entry, opts);
+  if (!outcome.success) die(outcome.error ?? 'program failed');
 }
 
 export async function cmdBuildWeb(file: string): Promise<void> {

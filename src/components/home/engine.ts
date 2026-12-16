@@ -13,6 +13,7 @@ import {
 import { SdevError } from '@/lang/core/errors';
 import { understand, isAiDialect, aiToSdev, asWritten, parses, type AgentNote } from '@/lang/agent';
 import { stripBoardBlocks } from '@/lang/hardware/strip';
+import { guardEnvironment, refusalFor, type Permission } from '@/lang/permissions';
 import { extractBoardBlock, transpileBoard } from '@/lang/hardware/transpile';
 import { findBoardById, BOARDS } from '@/lang/hardware/board-db';
 import { createGraphicsBuiltins, type GraphicsCommand, type TurtleState } from '@/lang/stdlib/graphics';
@@ -80,7 +81,13 @@ export function editionLabel(edition?: SdevEdition): string {
   }
 }
 
-function executeCanonicalV1(source: string): {
+/** Options for running someone else's shared program. */
+export interface RunOptions {
+  /** Host groups the program declared (`// needs …`); omit for your own code. */
+  permissions?: readonly Permission[];
+}
+
+function executeCanonicalV1(source: string, permissions?: readonly Permission[]): {
   lines: string[];
   commands: GraphicsCommand[];
   web: WebState | null;
@@ -102,6 +109,7 @@ function executeCanonicalV1(source: string): {
     bindWebBuiltinsToEnv(env, createWebBuiltins((s) => {
       web = { ...s, head: [...s.head], stack: s.stack.map((b) => [...b]), css: [...s.css], js: [...s.js], moduleJs: [...(s.moduleJs ?? [])] };
     }));
+    if (permissions) guardEnvironment(env, permissions);
     it.interpret(ast);
     return { lines, commands, web };
   } catch (e) {
@@ -192,8 +200,11 @@ export function inspectUnderstanding(code: string): UnderstandingPreview {
 }
 
 /** Synchronous runner for v1, `!#ai`, and rule-understood No-Syntax code (respecting `asWritten()`). */
-export function runSdev(code: string): RunResult {
+export function runSdev(code: string, opts: RunOptions = {}): RunResult {
   const t0 = performance.now();
+  const refused = opts.permissions ? refusalFor(code, opts.permissions) : null;
+  if (refused) return { lines: [], commands: [], web: null, error: refused, ms: performance.now() - t0, edition: detectEdition(code) };
+  const run = (src: string) => executeCanonicalV1(src, opts.permissions);
   if (isCortex(code)) {
     return {
       lines: [],
@@ -217,7 +228,7 @@ export function runSdev(code: string): RunResult {
   const ai = isAiDialect(code);
   if (ai) {
     const canon = aiToSdev(code);
-    const aiRun = executeCanonicalV1(canon);
+    const aiRun = run(canon);
     if (!aiRun.error) {
       return {
         ...aiRun,
@@ -234,11 +245,11 @@ export function runSdev(code: string): RunResult {
 
   // Respect asWritten(): if it was not !#ai and theunderstander didn't change it, run written directly.
   if (!ai && !u.changed) {
-    const r = executeCanonicalV1(written);
+    const r = run(written);
     return { ...r, ms: performance.now() - t0, edition: 'v1', understoodSource: written, changed: false, notes: [] };
   }
 
-  const first = executeCanonicalV1(u.source);
+  const first = run(u.source);
   if (!first.error) {
     return {
       ...first,
@@ -252,7 +263,7 @@ export function runSdev(code: string): RunResult {
 
   // Fallback to author's file if the rule rewrite broke a valid program
   if (!ai && parses(written)) {
-    const fallback = executeCanonicalV1(written);
+    const fallback = run(written);
     if (!fallback.error) {
       return { ...fallback, ms: performance.now() - t0, edition: 'v1', understoodSource: written, changed: false, notes: [] };
     }
@@ -274,10 +285,14 @@ export function runSdev(code: string): RunResult {
  *    and executes on `sdev-seed.wasm` (`executeV2`).
  *  - No-syntax, `!#ai`, and Classic v1 run through `understand()` + interpreter (with Canvas 2D & Web DSL).
  */
-export async function runSdevAsync(code: string): Promise<RunResult> {
+export async function runSdevAsync(code: string, opts: RunOptions = {}): Promise<RunResult> {
+  if (opts.permissions) {
+    const refused = refusalFor(code, opts.permissions);
+    if (refused) return { lines: [], commands: [], web: null, error: refused, ms: 0, edition: detectEdition(code) };
+  }
   if (isCortex(code)) {
     const t0 = performance.now();
-    const r = await executeCortex(code, { file: 'playground.sdev' });
+    const r = await executeCortex(code, { file: 'playground.sdev', permissions: opts.permissions });
     return {
       lines: r.output,
       commands: [],
@@ -295,7 +310,7 @@ export async function runSdevAsync(code: string): Promise<RunResult> {
   if (code.trimStart().startsWith('#!sdev v2')) {
     const t0 = performance.now();
     const u = understand(code);
-    const v2 = await executeV2(code);
+    const v2 = await executeV2(code, opts.permissions ? { permissions: opts.permissions } : {});
     return {
       lines: v2.output,
       commands: [],
@@ -308,7 +323,7 @@ export async function runSdevAsync(code: string): Promise<RunResult> {
       notes: u.notes,
     };
   }
-  return runSdev(code);
+  return runSdev(code, opts);
 }
 
 /** Compiles sdev source (or its understood canonical form) to stack-VM bytecode disassembly. */

@@ -86,6 +86,8 @@ PROJECT
 
 RUNNING & CORTEX
   run [file]              Run a program (v1, v2, dialect, !#ai, or #!sdev cortex)
+  run <share link>        Run a shared program (https://sdev.codes/g/<slug>) with only what its "// needs" header allows
+                          (--shared applies the same rules to a local file)
   edit <file>             Full-screen editor: ^S save, ^R run, ^F find, ^Q quit
   repl                    Interactive session
   check <file> [--json]   Check syntax (full type & effect check for #!sdev cortex)

@@ -3,6 +3,7 @@
  *   strip signature -> resolve `#!dialect` / active dialect -> apply extensions
  *   -> resolve `use` libraries -> execute on v1 or v2 (WASM seed VM).
  */
+import { guardEnvironment, type Permission } from '@/lang/permissions';
 import './env';
 import { readFileSync, existsSync } from 'node:fs';
 import { resolve, dirname, isAbsolute, relative } from 'node:path';
@@ -46,6 +47,8 @@ export interface PrepareOptions {
   file?: string | null;
   /** fail instead of warning when libraries or the dialect differ from sdev.lock */
   frozen?: boolean;
+  /** run as someone else's shared program, allowed only these host groups (its `// needs` header) */
+  permissions?: readonly Permission[];
 }
 
 /** The `sdev.lock` that governs a file: next to it, else in the CWD. */
@@ -384,6 +387,7 @@ export async function runPrepared(
         sourceLanguage: prepared.surface === 'cortex' ? 'English' : (opts.lang ?? 'auto'),
         dialect: prepared.dialect,
         cwd: (targetCwd ?? prevCwd).replace(/\\/g, '/'),
+        permissions: opts.permissions,
       });
       for (const line of r.output) say(line);
       return { success: r.success, error: r.error ?? undefined };
@@ -430,6 +434,7 @@ export async function runPrepared(
       () => turtle,
       (state) => { turtle = { ...turtle, ...state }; },
     ).forEach((fn, name) => interpreter.getGlobalEnv().define(name, fn));
+    if (opts.permissions) guardEnvironment(interpreter.getGlobalEnv(), opts.permissions);
     interpreter.interpret(ast);
     const note = (msg: string) => process.stderr.write(process.stderr.isTTY ? `\x1b[2m${msg}\x1b[0m\n` : `${msg}\n`);
     if (drawn > 0) {

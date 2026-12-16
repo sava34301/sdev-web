@@ -2280,6 +2280,138 @@ var init_compile_self = __esm({
   }
 });
 
+// src/lang/permissions.ts
+function permissionOf(name) {
+  return BY_NAME.get(name) ?? BY_NAME.get(name.replace(/^py_/, "")) ?? null;
+}
+function readNeeds(source) {
+  const lines = source.replace(/^\uFEFF/, "").split(/\r?\n/);
+  for (let i = 0; i < lines.length && i < 40; i++) {
+    const raw = lines[i];
+    const m2 = NEEDS_LINE.exec(raw);
+    if (m2) {
+      const words = m2[1].split(/[\s,]+/).map((w) => w.toLowerCase()).filter(Boolean);
+      const needs = PERMISSIONS.filter((p) => words.includes(p));
+      const unknown = words.filter((w) => !PERMISSIONS.includes(w));
+      return { needs, line: i + 1, unknown };
+    }
+    const t = raw.trim();
+    if (!t || t.startsWith("//") || t.startsWith("#") || t.startsWith("!#")) continue;
+    break;
+  }
+  return { needs: [], line: null, unknown: [] };
+}
+function codeOf(line) {
+  let out = "";
+  let quote = null;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quote) {
+      if (ch === "\\") {
+        i++;
+        continue;
+      }
+      if (ch === quote) {
+        quote = null;
+        out += ch;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch;
+      out += ch;
+      continue;
+    }
+    if (ch === "#" || ch === "/" && line[i + 1] === "/") break;
+    out += ch;
+  }
+  return out;
+}
+function scanUses(source) {
+  const uses = [];
+  const lines = source.replace(/^\uFEFF/, "").split(/\r?\n/);
+  lines.forEach((raw, i) => {
+    const line = i + 1;
+    const t = raw.trim();
+    if (/^!#agent\s*:\s*online\b/i.test(t)) uses.push({ permission: "ai", what: "!#agent:online", line });
+    const code = codeOf(raw);
+    const board = /^\s*board\s+["']/.test(code) ? /^\s*board\s+["']([^"']+)["']/.exec(raw) : null;
+    if (board) uses.push({ permission: "serial", what: `board "${board[1]}"`, line });
+    const link2 = /^\s*link\b/.test(code) ? /^\s*link\b[^"']*["']([^"']+)["']/.exec(raw) : null;
+    if (link2) uses.push({ permission: "files", what: `link "${link2[1]}"`, line });
+    for (const m2 of code.matchAll(CALL)) {
+      const p = permissionOf(m2[1]);
+      if (p) uses.push({ permission: p, what: m2[1], line });
+    }
+  });
+  return uses;
+}
+function checkPermissions(source) {
+  const header = readNeeds(source);
+  const uses = scanUses(source);
+  const missing = uses.filter((u) => !header.needs.includes(u.permission));
+  return { ...header, uses, missing, ok: missing.length === 0 };
+}
+function needsLine(source, perms) {
+  const mark = /^\s*#!sdev\s+v2\b/m.test(source.split("\n", 10).join("\n")) ? "#" : "//";
+  return `${mark} needs ${perms.join(", ")}`;
+}
+function refusalMessage(report, source = "") {
+  const groups = [...new Set(report.missing.map((u) => u.permission))];
+  const where = report.missing.map((u) => `  line ${u.line}: ${u.what} needs "${u.permission}"`).join("\n");
+  const header = needsLine(source, [.../* @__PURE__ */ new Set([...report.needs, ...groups])]);
+  return `This shared program was not run: it tries to ${groups.map((g) => PERMISSION_LABELS[g]).join(" and ")} without declaring it.
+${where}
+Its author can add this line at the top: ${header}`;
+}
+function guardedNames(globals, granted) {
+  const out = [];
+  for (const n of globals) {
+    const p = permissionOf(n);
+    if (p && !granted.includes(p)) out.push([n, p]);
+  }
+  return out;
+}
+function guardEnvironment(env2, granted) {
+  for (const [name, permission] of guardedNames([...env2.ownKeys()], granted)) {
+    env2.define(name, { type: "builtin", call: () => {
+      throw new PermissionDenied(name, permission);
+    } });
+  }
+}
+var PERMISSIONS, PERMISSION_LABELS, PERMISSION_FUNCTIONS, BY_NAME, NEEDS_LINE, CALL, PermissionDenied;
+var init_permissions = __esm({
+  "src/lang/permissions.ts"() {
+    PERMISSIONS = ["files", "net", "serial", "ai", "native"];
+    PERMISSION_LABELS = {
+      files: "read and write files",
+      net: "use the network",
+      serial: "talk to a connected board",
+      ai: "send the program to an online AI",
+      native: "load native code"
+    };
+    PERMISSION_FUNCTIONS = {
+      files: ["read_file", "write_file", "save_html"],
+      net: ["invoke", "http_get", "fetch", "http_request"],
+      serial: [],
+      ai: [],
+      native: ["ffi_open", "ffi_sym", "ffi_call", "ffi_close"]
+    };
+    BY_NAME = /* @__PURE__ */ new Map();
+    for (const p of PERMISSIONS) for (const n of PERMISSION_FUNCTIONS[p]) BY_NAME.set(n, p);
+    NEEDS_LINE = /^\s*(?:\/\/|#)\s*needs\s*:?\s+(.+?)\s*$/i;
+    CALL = /(?<![\w.$])([A-Za-z_]\w*)\s*\(/g;
+    PermissionDenied = class extends Error {
+      constructor(fn2, permission) {
+        super(`${fn2}() needs the "${permission}" permission, and this shared program does not declare it (its author can add a "needs ${permission}" header line)`);
+        this.fn = fn2;
+        this.permission = permission;
+        this.name = "PermissionDenied";
+      }
+    };
+  }
+});
+
 // src/lang-bridge/v2-lexer.mjs
 function tokenize(src) {
   const tokens = [];
@@ -4222,6 +4354,7 @@ async function runWasm(source, modules, options = {}) {
         if (path.startsWith("sdev:")) {
           return writeBlobToMemory(mem, allocStr, new Uint8Array(0));
         }
+        if (options.permissions && !options.permissions.includes("files")) throw new PermissionDenied("read_file", "files");
         const norm2 = normVfsPath(path);
         if (memVfs.has(norm2)) {
           return writeBlobToMemory(mem, allocStr, encoder3.encode(memVfs.get(norm2)));
@@ -4245,6 +4378,7 @@ async function runWasm(source, modules, options = {}) {
           return 0;
         }
         if (path.startsWith("sdev:web:")) return 0;
+        if (options.permissions && !options.permissions.includes("files")) throw new PermissionDenied("write_file", "files");
         const norm2 = normVfsPath(path);
         const decoded = decoder3.decode(data);
         memVfs.set(norm2, decoded);
@@ -4256,6 +4390,7 @@ async function runWasm(source, modules, options = {}) {
       // async; the seed VM is synchronous, so we degrade to an empty blob
       // and log a hint. Programs that need HTTP should run under Node.
       host_http_get: (_ptr, _len) => {
+        if (options.permissions && !options.permissions.includes("net")) throw new PermissionDenied("http_get", "net");
         console.warn("[sdev] http_get is unavailable in the browser runtime; use the Node CLI.");
         return writeBlobToMemory(mem, allocStr, new Uint8Array(0));
       }
@@ -4346,6 +4481,7 @@ function prewarmV2() {
 var WasmSubsetError, STDLIB, USE_RE, cached, cachedBytes, cachedOracleCompile, compiledProgramCache, COMPILED_CACHE_MAX, prewarmed;
 var init_wasm_runtime = __esm({
   "src/lang-bridge/wasm-runtime.ts"() {
+    init_permissions();
     init_compile_self();
     init_seed_vm();
     init_translator();
@@ -11890,6 +12026,15 @@ var init_cortex_self = __esm({
     encoder2 = new TextEncoder();
     cachedReady = null;
     syncReady = null;
+  }
+});
+
+// cli/version.ts
+var VERSION, SITE;
+var init_version = __esm({
+  "cli/version.ts"() {
+    VERSION = "5.1.0";
+    SITE = "https://web.sdev.codes";
   }
 });
 
@@ -49575,6 +49720,200 @@ var init_strip = __esm({
   }
 });
 
+// cli/auth.ts
+import { readFileSync as readFileSync3, writeFileSync as writeFileSync4, existsSync as existsSync3, rmSync, chmodSync } from "node:fs";
+import { join as join2 } from "node:path";
+function saveSession(session) {
+  if (!session) return clearSession();
+  const payload = {
+    access_token: session.access_token,
+    refresh_token: session.refresh_token,
+    expires_at: session.expires_at,
+    email: session.user?.email ?? null
+  };
+  writeFileSync4(SESSION_PATH, JSON.stringify(payload, null, 2));
+  try {
+    chmodSync(SESSION_PATH, 384);
+  } catch {
+  }
+}
+function clearSession() {
+  try {
+    if (existsSync3(SESSION_PATH)) rmSync(SESSION_PATH);
+  } catch {
+  }
+}
+function readStored() {
+  try {
+    const s = JSON.parse(readFileSync3(SESSION_PATH, "utf8"));
+    return s.access_token && s.refresh_token ? s : null;
+  } catch {
+    return null;
+  }
+}
+async function ensureSession() {
+  if (!restored) {
+    restored = true;
+    const stored2 = readStored();
+    const { data: data2 } = await supabase.auth.getSession();
+    if (!data2.session && stored2) {
+      const { data: set2 } = await supabase.auth.setSession({
+        access_token: stored2.access_token,
+        refresh_token: stored2.refresh_token
+      });
+      if (set2.session) saveSession(set2.session);
+    }
+  }
+  const { data } = await supabase.auth.getSession();
+  const session = data.session;
+  if (!session) return null;
+  const expiresAt = (session.expires_at ?? 0) * 1e3;
+  if (expiresAt && expiresAt - Date.now() < 6e4) {
+    const { data: refreshed, error } = await supabase.auth.refreshSession();
+    if (error || !refreshed.session) {
+      clearSession();
+      return null;
+    }
+    saveSession(refreshed.session);
+    return refreshed.session;
+  }
+  return session;
+}
+async function currentUser() {
+  const session = await ensureSession();
+  if (!session) return null;
+  const { data, error } = await supabase.auth.getUser();
+  if (error) {
+    clearSession();
+    return null;
+  }
+  return data.user ?? null;
+}
+async function requireUser() {
+  const user = await currentUser();
+  if (!user) {
+    throw new Error(
+      "Not signed in.\n  sdev auth login <email>   email and password\n  sdev auth code <email>    one-time code by email"
+    );
+  }
+  return user;
+}
+function explain(message) {
+  const m2 = message.toLowerCase();
+  if (m2.includes("invalid login credentials")) {
+    return "That email and password combination was not accepted.\nIf you signed up with Google, set a password on the website first, or use: sdev auth code <email>";
+  }
+  if (m2.includes("email not confirmed")) {
+    return "This account still needs email confirmation. Open the link we emailed you, then try again.";
+  }
+  if (m2.includes("email logins are disabled") || m2.includes("signups not allowed") || m2.includes("email provider")) {
+    return "Password sign-in is not enabled for this account type. Try: sdev auth code <email>";
+  }
+  if (m2.includes("token has expired") || m2.includes("invalid token")) {
+    return "That code is no longer valid. Request a fresh one with: sdev auth code <email>";
+  }
+  if (m2.includes("fetch failed") || m2.includes("network") || m2.includes("enotfound")) {
+    return "Could not reach the sdev backend. Check your internet connection or proxy settings.";
+  }
+  return message;
+}
+async function signInWithPassword(email, password2) {
+  const { data, error } = await supabase.auth.signInWithPassword({ email: email.trim(), password: password2 });
+  if (error) throw new Error(explain(error.message));
+  saveSession(data.session);
+  return data.user;
+}
+async function signUpWithPassword(email, password2, displayName) {
+  const { data, error } = await supabase.auth.signUp({
+    email: email.trim(),
+    password: password2,
+    options: { data: { display_name: displayName || email.split("@")[0] } }
+  });
+  if (error) throw new Error(explain(error.message));
+  if (data.session) saveSession(data.session);
+  return { user: data.user, needsConfirmation: !data.session };
+}
+async function sendEmailCode(email, allowCreate) {
+  const { error } = await supabase.auth.signInWithOtp({
+    email: email.trim(),
+    options: { shouldCreateUser: allowCreate }
+  });
+  if (error) throw new Error(explain(error.message));
+}
+async function verifyEmailCode(email, code) {
+  const { data, error } = await supabase.auth.verifyOtp({
+    email: email.trim(),
+    token: code.trim(),
+    type: "email"
+  });
+  if (error) throw new Error(explain(error.message));
+  saveSession(data.session);
+  return data.user;
+}
+async function signInWithTokens(accessToken, refreshToken) {
+  const { data, error } = await supabase.auth.setSession({
+    access_token: accessToken.trim(),
+    refresh_token: refreshToken.trim()
+  });
+  if (error) throw new Error(explain(error.message));
+  saveSession(data.session);
+  return data.user;
+}
+async function sendPasswordReset(email) {
+  const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+    redirectTo: `${SITE}/reset-password`
+  });
+  if (error) throw new Error(explain(error.message));
+}
+async function signOut() {
+  try {
+    await supabase.auth.signOut();
+  } catch {
+  }
+  clearSession();
+}
+function sessionFile() {
+  return SESSION_PATH;
+}
+function storedSummary() {
+  return readStored();
+}
+var SESSION_PATH, restored;
+var init_auth = __esm({
+  "cli/auth.ts"() {
+    init_env();
+    init_env();
+    init_version();
+    init_client();
+    SESSION_PATH = join2(SDEV_HOME, "session.json");
+    restored = false;
+  }
+});
+
+// cli/cloud.ts
+var cloud_exports = {};
+__export(cloud_exports, {
+  currentUser: () => currentUser,
+  db: () => db3,
+  myUsername: () => myUsername,
+  requireUser: () => requireUser,
+  signOut: () => signOut
+});
+async function myUsername(userId) {
+  const { data, error } = await db3.from("usernames").select("username").eq("user_id", userId).maybeSingle();
+  if (error) return null;
+  return data?.username ?? null;
+}
+var db3;
+var init_cloud = __esm({
+  "cli/cloud.ts"() {
+    init_env();
+    init_client();
+    init_auth();
+    db3 = supabase;
+  }
+});
+
 // src/lang/runtime/bytecode.ts
 var bytecode_exports = {};
 __export(bytecode_exports, {
@@ -52107,13 +52446,8 @@ function repairSignature(source) {
 init_cortex_self();
 
 // cli/args.ts
+init_version();
 import { writeFileSync as writeFileSync2 } from "node:fs";
-
-// cli/version.ts
-var VERSION = "5.1.0";
-var SITE = "https://web.sdev.codes";
-
-// cli/args.ts
 var SDEVC_MAGIC = "SDEVC4";
 var argv = process.argv.slice(2);
 function flag(name, short) {
@@ -52197,6 +52531,8 @@ PROJECT
 
 RUNNING & CORTEX
   run [file]              Run a program (v1, v2, dialect, !#ai, or #!sdev cortex)
+  run <share link>        Run a shared program (https://sdev.codes/g/<slug>) with only what its "// needs" header allows
+                          (--shared applies the same rules to a local file)
   edit <file>             Full-screen editor: ^S save, ^R run, ^F find, ^Q quit
   repl                    Interactive session
   check <file> [--json]   Check syntax (full type & effect check for #!sdev cortex)
@@ -54986,6 +55322,7 @@ var lastUnderstood = /* @__PURE__ */ new Map();
 var lastUnderstoodBrain = /* @__PURE__ */ new Map();
 
 // cli/pipeline.ts
+init_permissions();
 init_env();
 init_lexer();
 init_parser();
@@ -56588,7 +56925,8 @@ async function runPrepared(prepared, entryPath, opts = {}, sink) {
       const r = await runWasm2(prepared.code, modules, {
         sourceLanguage: prepared.surface === "cortex" ? "English" : opts.lang ?? "auto",
         dialect: prepared.dialect,
-        cwd: (targetCwd ?? prevCwd).replace(/\\/g, "/")
+        cwd: (targetCwd ?? prevCwd).replace(/\\/g, "/"),
+        permissions: opts.permissions
       });
       for (const line of r.output) say(line);
       return { success: r.success, error: r.error ?? void 0 };
@@ -56642,6 +56980,7 @@ async function runPrepared(prepared, entryPath, opts = {}, sink) {
         turtle = { ...turtle, ...state };
       }
     ).forEach((fn2, name) => interpreter.getGlobalEnv().define(name, fn2));
+    if (opts.permissions) guardEnvironment(interpreter.getGlobalEnv(), opts.permissions);
     interpreter.interpret(ast);
     const note = (msg) => process.stderr.write(process.stderr.isTTY ? `\x1B[2m${msg}\x1B[0m
 ` : `${msg}
@@ -56727,180 +57066,8 @@ async function cmdAgent(sub, rest) {
 // cli/commands/cloud.ts
 import { mkdirSync as mkdirSync2, writeFileSync as writeFileSync5 } from "node:fs";
 import { basename, resolve as resolve5 } from "node:path";
-
-// cli/auth.ts
-init_env();
-init_env();
-init_client();
-import { readFileSync as readFileSync3, writeFileSync as writeFileSync4, existsSync as existsSync3, rmSync, chmodSync } from "node:fs";
-import { join as join2 } from "node:path";
-var SESSION_PATH = join2(SDEV_HOME, "session.json");
-function saveSession(session) {
-  if (!session) return clearSession();
-  const payload = {
-    access_token: session.access_token,
-    refresh_token: session.refresh_token,
-    expires_at: session.expires_at,
-    email: session.user?.email ?? null
-  };
-  writeFileSync4(SESSION_PATH, JSON.stringify(payload, null, 2));
-  try {
-    chmodSync(SESSION_PATH, 384);
-  } catch {
-  }
-}
-function clearSession() {
-  try {
-    if (existsSync3(SESSION_PATH)) rmSync(SESSION_PATH);
-  } catch {
-  }
-}
-function readStored() {
-  try {
-    const s = JSON.parse(readFileSync3(SESSION_PATH, "utf8"));
-    return s.access_token && s.refresh_token ? s : null;
-  } catch {
-    return null;
-  }
-}
-var restored = false;
-async function ensureSession() {
-  if (!restored) {
-    restored = true;
-    const stored2 = readStored();
-    const { data: data2 } = await supabase.auth.getSession();
-    if (!data2.session && stored2) {
-      const { data: set2 } = await supabase.auth.setSession({
-        access_token: stored2.access_token,
-        refresh_token: stored2.refresh_token
-      });
-      if (set2.session) saveSession(set2.session);
-    }
-  }
-  const { data } = await supabase.auth.getSession();
-  const session = data.session;
-  if (!session) return null;
-  const expiresAt = (session.expires_at ?? 0) * 1e3;
-  if (expiresAt && expiresAt - Date.now() < 6e4) {
-    const { data: refreshed, error } = await supabase.auth.refreshSession();
-    if (error || !refreshed.session) {
-      clearSession();
-      return null;
-    }
-    saveSession(refreshed.session);
-    return refreshed.session;
-  }
-  return session;
-}
-async function currentUser() {
-  const session = await ensureSession();
-  if (!session) return null;
-  const { data, error } = await supabase.auth.getUser();
-  if (error) {
-    clearSession();
-    return null;
-  }
-  return data.user ?? null;
-}
-async function requireUser() {
-  const user = await currentUser();
-  if (!user) {
-    throw new Error(
-      "Not signed in.\n  sdev auth login <email>   email and password\n  sdev auth code <email>    one-time code by email"
-    );
-  }
-  return user;
-}
-function explain(message) {
-  const m2 = message.toLowerCase();
-  if (m2.includes("invalid login credentials")) {
-    return "That email and password combination was not accepted.\nIf you signed up with Google, set a password on the website first, or use: sdev auth code <email>";
-  }
-  if (m2.includes("email not confirmed")) {
-    return "This account still needs email confirmation. Open the link we emailed you, then try again.";
-  }
-  if (m2.includes("email logins are disabled") || m2.includes("signups not allowed") || m2.includes("email provider")) {
-    return "Password sign-in is not enabled for this account type. Try: sdev auth code <email>";
-  }
-  if (m2.includes("token has expired") || m2.includes("invalid token")) {
-    return "That code is no longer valid. Request a fresh one with: sdev auth code <email>";
-  }
-  if (m2.includes("fetch failed") || m2.includes("network") || m2.includes("enotfound")) {
-    return "Could not reach the sdev backend. Check your internet connection or proxy settings.";
-  }
-  return message;
-}
-async function signInWithPassword(email, password2) {
-  const { data, error } = await supabase.auth.signInWithPassword({ email: email.trim(), password: password2 });
-  if (error) throw new Error(explain(error.message));
-  saveSession(data.session);
-  return data.user;
-}
-async function signUpWithPassword(email, password2, displayName) {
-  const { data, error } = await supabase.auth.signUp({
-    email: email.trim(),
-    password: password2,
-    options: { data: { display_name: displayName || email.split("@")[0] } }
-  });
-  if (error) throw new Error(explain(error.message));
-  if (data.session) saveSession(data.session);
-  return { user: data.user, needsConfirmation: !data.session };
-}
-async function sendEmailCode(email, allowCreate) {
-  const { error } = await supabase.auth.signInWithOtp({
-    email: email.trim(),
-    options: { shouldCreateUser: allowCreate }
-  });
-  if (error) throw new Error(explain(error.message));
-}
-async function verifyEmailCode(email, code) {
-  const { data, error } = await supabase.auth.verifyOtp({
-    email: email.trim(),
-    token: code.trim(),
-    type: "email"
-  });
-  if (error) throw new Error(explain(error.message));
-  saveSession(data.session);
-  return data.user;
-}
-async function signInWithTokens(accessToken, refreshToken) {
-  const { data, error } = await supabase.auth.setSession({
-    access_token: accessToken.trim(),
-    refresh_token: refreshToken.trim()
-  });
-  if (error) throw new Error(explain(error.message));
-  saveSession(data.session);
-  return data.user;
-}
-async function sendPasswordReset(email) {
-  const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
-    redirectTo: `${SITE}/reset-password`
-  });
-  if (error) throw new Error(explain(error.message));
-}
-async function signOut() {
-  try {
-    await supabase.auth.signOut();
-  } catch {
-  }
-  clearSession();
-}
-function sessionFile() {
-  return SESSION_PATH;
-}
-function storedSummary() {
-  return readStored();
-}
-
-// cli/cloud.ts
-init_env();
-init_client();
-var db3 = supabase;
-async function myUsername(userId) {
-  const { data, error } = await db3.from("usernames").select("username").eq("user_id", userId).maybeSingle();
-  if (error) return null;
-  return data?.username ?? null;
-}
+init_auth();
+init_cloud();
 
 // cli/prompt.ts
 import { createInterface } from "node:readline";
@@ -56958,6 +57125,7 @@ async function password(explicit, label = "password: ") {
 }
 
 // cli/commands/cloud.ts
+init_version();
 async function cmdAuth(sub, rest) {
   switch (sub) {
     case "login": {
@@ -57479,6 +57647,10 @@ async function runEditor(opts) {
   if (dirty) console.log(`discarded unsaved changes to ${basename2(path)}`);
 }
 
+// cli/commands/run.ts
+init_version();
+init_permissions();
+
 // src/lang/tools/examples.ts
 var EXAMPLE_LINE = /^\s*(?:#|\/\/)\s*example\s*:\s*(.+?)\s*$/i;
 var MARK2 = "\u27E6sdev-example\u27E7";
@@ -57574,6 +57746,8 @@ async function cmdRun(file) {
     targetFile = "main.sdev";
   }
   if (!targetFile) die("sdev run <file> (or run inside an sdev project directory)");
+  const share = !existsSync5(resolve8(process.cwd(), targetFile)) ? SHARE_LINK.exec(targetFile.trim()) : null;
+  if (share || flag("--shared")) return runShared(targetFile, share?.[1] ?? null);
   const opts = runOptions();
   const prepared = await prepareAsync(readSource(targetFile), { ...opts, file: targetFile });
   if (opts.explain) explainAgent(prepared.agent);
@@ -57584,6 +57758,43 @@ async function cmdRun(file) {
     writeFileSync8(resolve8(process.cwd(), outPath), outcome.webHtml);
     console.log(`wrote web document -> ${outPath} (${(outcome.webHtml.length / 1024).toFixed(2)} KB)`);
   }
+}
+var SHARE_LINK = /^(?:https?:\/\/[^/\s]+)?\/?g\/([A-Za-z0-9_-]+)\/?(?:[?#].*)?$/;
+async function runShared(target, slug) {
+  let source;
+  let entry = null;
+  let name = target;
+  if (slug) {
+    const { db: db4 } = await Promise.resolve().then(() => (init_cloud(), cloud_exports));
+    const { data, error } = await db4.from("gists").select("title, content").eq("slug", slug).maybeSingle();
+    if (error) die(`could not fetch the shared program: ${error.message}`);
+    if (!data) die(`no shared program at /g/${slug}`);
+    source = stripSignature(String(data.content ?? ""));
+    name = `${data.title ?? slug} (/g/${slug})`;
+  } else {
+    source = stripSignature(readSource(target));
+    entry = target;
+  }
+  const report = checkPermissions(source);
+  const note = (msg) => process.stderr.write(process.stderr.isTTY ? `\x1B[2m${msg}\x1B[0m
+` : `${msg}
+`);
+  if (!report.ok) die(refusalMessage(report, source));
+  note(report.needs.length ? `shared program ${name}: may ${report.needs.map((p) => PERMISSION_LABELS[p]).join(", ")}` : `shared program ${name}: runs sealed (no files, network, devices or AI)`);
+  if (report.unknown.length) note(`  ignored in the needs header: ${report.unknown.join(", ")}`);
+  const base = runOptions();
+  const opts = {
+    ...base,
+    // the author's words, not your dialect; the online AI only with `needs ai`
+    dialect: base.dialect ?? "none",
+    brain: report.needs.includes("ai") ? base.brain : "local",
+    permissions: report.needs,
+    file: entry
+  };
+  const prepared = await prepareAsync(source, opts);
+  if (opts.explain) explainAgent(prepared.agent);
+  const outcome = await runPrepared(prepared, entry, opts);
+  if (!outcome.success) die(outcome.error ?? "program failed");
 }
 async function cmdBuildWeb(file) {
   const opts = { ...runOptions(), runtime: "v1" };
@@ -58292,6 +58503,7 @@ function generateDialectDocs(spec) {
 }
 
 // cli/commands/dialect.ts
+init_cloud();
 function cmdInfo(file) {
   const raw = readSource(file);
   const sig = readSignature(raw);
@@ -60852,6 +61064,7 @@ function createKernelBuiltins(output) {
 
 // src/lang/registry/api-registry.ts
 init_arduino_api();
+init_permissions();
 init_sdev_module();
 init_text2();
 
@@ -62503,6 +62716,10 @@ function buildRegistry() {
   for (const seed of CURATED_SEEDS) {
     upsert(seed.name, seed.module ?? "core", seed);
   }
+  for (const entry of byName.values()) {
+    const needs = permissionOf(entry.name);
+    if (needs) entry.needs = needs;
+  }
   return Array.from(byName.values()).sort((a, b) => a.name.localeCompare(b.name));
 }
 var API_REGISTRY = buildRegistry();
@@ -63499,6 +63716,7 @@ function lintSdevSource(source, options = {}) {
 // cli/commands/tools.ts
 init_cortex_self();
 init_env();
+init_version();
 function cmdDoctor() {
   console.log(`sdev doctor \u2014 toolchain & environment check (v${VERSION})
 `);
@@ -63893,10 +64111,11 @@ function cmdInit() {
 }
 
 // cli/update.ts
+init_version();
+init_env();
 import { existsSync as existsSync8, readFileSync as readFileSync8, writeFileSync as writeFileSync12, renameSync, chmodSync as chmodSync2, mkdirSync as mkdirSync7 } from "node:fs";
 import { dirname as dirname9, join as join4, resolve as resolve12 } from "node:path";
 import { fileURLToPath as fileURLToPath4 } from "node:url";
-init_env();
 function newer(a, b) {
   const pa = a.split(".").map(Number), pb = b.split(".").map(Number);
   for (let i = 0; i < 3; i++) if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) > (pb[i] ?? 0);
@@ -63976,6 +64195,7 @@ async function runUpdate(force = false) {
 }
 
 // cli/index.ts
+init_version();
 async function main() {
   const pos = positionals();
   const cmd = pos[0];

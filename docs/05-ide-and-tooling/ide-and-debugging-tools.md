@@ -97,6 +97,38 @@ When the understanding agent or human-language translator rewrites a file:
 - **Windows `.exe` / Electron Desktop App:** Package standalone executables from the **Downloads** dropdown.
 - **Push to GitHub (`GitHubPushDialog.tsx`):** Commit and push workspace files directly to a GitHub repository via personal access token, with optional private repo creation.
 
+### Permissions for shared programs (`src/lang/permissions.ts`)
+
+A program you run from someone else's share link (`/g/<slug>`, the cards on
+`/explore`, or `sdev run https://sdev.codes/g/<slug>`) runs **sealed** unless its
+first lines say what it needs. The header is a comment in the file's own syntax:
+
+```sdev
+// needs net, files
+speak(http_get("https://example.com"))
+```
+
+(`# needs net` in `#!sdev v2` files, which have no `//` comments.)
+
+| Word | Lets the program | Host functions |
+| --- | --- | --- |
+| `files` | read and write files on your machine or in the browser | `read_file`, `write_file`, `save_html`, `link "file.sdev"` |
+| `net` | use the network | `http_get`, `invoke` |
+| `serial` | talk to a connected board | `board "…"` blocks |
+| `ai` | send the program to an online AI | `!#agent:online` |
+| `native` | load native code | `ffi_open`, `ffi_sym`, `ffi_call`, `ffi_close` |
+
+- The share page shows what the program asks for before you press Run.
+- A program that calls something it did not declare is refused **before it
+  runs**, with the line and the header line its author should add.
+- While it runs, the same functions are refused even when called indirectly
+  (`forge g be http_get` then `g(url)`), so library code is covered too.
+- Without `ai`, the understander never sends a shared program to the online AI.
+- In-memory files (`inscribe`, `decipher`) and the simulated kernel's
+  `fsRead`/`fsWrite` stay inside the run and need nothing.
+- Your own files are never checked. `sdev run --shared <file>` applies the
+  rules to a local file so authors can test their header.
+
 ### Key Shortcuts
 
 | Shortcut | Action |
