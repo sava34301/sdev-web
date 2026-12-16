@@ -65,6 +65,42 @@ When running `sdev run` without a file argument inside a project root, the CLI a
 | `sdev ast <file>` | Print the parsed AST as JSON. |
 | `sdev fmt <file> [-w]` | Format SDEV source (`-w` writes in place). |
 | `sdev watch <file>` | Re-run automatically when the file changes on disk. |
+| `sdev test <file>` | Run the file's `# example: expr is expected` lines. |
+| `sdev lock [file]` | Pin `use`d libraries and the active dialect to `sdev.lock`; `sdev run --frozen` fails on any change. |
+| `sdev lsp` | Language server over stdio, for editors other than the sdev IDE (see below). |
+
+#### Using sdev in other editors (`sdev lsp`)
+
+`sdev lsp` speaks the Language Server Protocol over stdio. It gives the same
+diagnostics as the IDE's Problems panel (it runs the same `lintEditorFile`), the
+IDE hover text (including a function's `# example:` lines), the outline,
+go-to-definition across open files, and formatting (the same as `sdev fmt`).
+
+Neovim (0.9+):
+
+```lua
+vim.filetype.add({ extension = { sdev = 'sdev' } })
+vim.api.nvim_create_autocmd('FileType', {
+  pattern = 'sdev',
+  callback = function()
+    vim.lsp.start({ name = 'sdev', cmd = { 'sdev', 'lsp' }, root_dir = vim.fn.getcwd() })
+  end,
+})
+```
+
+Helix (`languages.toml`):
+
+```toml
+[language-server.sdev]
+command = "sdev"
+args = ["lsp"]
+
+[[language]]
+name = "sdev"
+scope = "source.sdev"
+file-types = ["sdev"]
+language-servers = ["sdev"]
+```
 
 ### Building & Native Compilation
 

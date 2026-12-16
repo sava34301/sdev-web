@@ -92,6 +92,7 @@ RUNNING & CORTEX
   lock [file]             Pin used libraries and dialect to sdev.lock (run checks it; --frozen fails on change)
   test <file> [--json]    Run the file's  # example: expr is expected  lines
   lint <file> [--json]    Lint source (--target v1|v2-wasm|native-x64|arduino-cpp|web)
+  lsp                     Language server over stdio (diagnostics, hover, outline, go-to-definition, format)
   sig <file>              Print public doc comments & signatures (#!sdev cortex)
   holes <file> [--json]   List typed todo holes and in-scope bindings (#!sdev cortex)
   lower <file> [-o]       Lower #!sdev cortex to canonical #!sdev v2

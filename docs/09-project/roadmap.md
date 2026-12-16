@@ -16,7 +16,7 @@ code that browsers, Node and Electron require in order to start SDEV at all.
 - [ ] 9. Record and replay board sensor data
 - [ ] 10. `needs …` permissions for shared programs
 - [x] 11. `sdev lock` writes SHA-256-pinned `sdev.lock`; `sdev run` pins and checks it, `--frozen` fails on change (`test:lockfile`)
-- [ ] 12. `sdev lsp` language server
+- [x] 12. `sdev lsp` language server
 - [ ] 13. ARM64 (then RISC-V) native backend
 - [ ] 14. Python runtime for `!#ai` files
 - [ ] 15. One program, every view (text / dialect / visual)
