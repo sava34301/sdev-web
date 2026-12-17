@@ -95,7 +95,8 @@
     "test:expansion": "node scripts/run-ts.mjs scripts/test-expansion-features.ts",
     "test:brain-benchmarks": "node scripts/run-ts.mjs scripts/test-micro-brain-benchmarks.ts && node scripts/run-ts.mjs scripts/test-brain-sanitizer.ts",
     "test:tdd-features": "node scripts/run-ts.mjs scripts/test-new-features-tdd.ts",
-    "security:scan": "npx ecc-agentshield scan --path remotion-pitch --format terminal"
+    "security:scan": "npx ecc-agentshield scan --path remotion-pitch --format terminal",
+    "test:why": "node scripts/run-ts.mjs scripts/test-why.ts"
   },
   "main": "electron/main.cjs",
   "dependencies": {

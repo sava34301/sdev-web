@@ -2393,6 +2393,7 @@ export default function IDEPage() {
                             source={activeFile?.content ?? ''}
                             runtime={runMode === 'v2' ? 'v2' : 'v1'}
                             onJumpToLine={(line) => editorRef.current?.jumpToLine(line)}
+                            onHighlightLines={(lines) => editorRef.current?.highlightLines?.(lines)}
                             onSyncCanvas={(cmds) => {
                               setGraphicsCommands(cmds);
                               setShowCanvas(true);

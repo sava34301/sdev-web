@@ -50,7 +50,7 @@ When the understanding agent or human-language translator rewrites a file:
 | Panel | Purpose |
 | --- | --- |
 | **Terminal** (`IdeTerminal`) | Program stdout/stderr, runtime status, and interactive prompts. |
-| **Time-Travel Debugger** (`TimeTravelDebugger`) | Step-by-step Chrono execution trace with play/pause, speed slider, step scrubber, line highlight sync, **Variables**, **Live Lens**, and **Prism AST/Token** inspector, plus **Canvas Snapshot** replay. |
+| **Time-Travel Debugger** (`TimeTravelDebugger`) | Step-by-step Chrono execution trace with play/pause, speed slider, step scrubber, line highlight sync, **Variables**, **Live Lens**, and **Prism AST/Token** inspector, plus **Canvas Snapshot** replay, and **Why? / What if?** answers. |
 | **Live Scratchpad, Benchmark & Notebook** (`LiveScratchpadPanel`) | Three live-execution tools in one tab (detailed below). |
 | **Canvas** (`CanvasPanel`) | Live 2D vector, shape, gradient, sprite, and turtle graphics output. |
 | **App Preview** (`AppPreviewPanel`) | Live interactive window/widget renderer (`window` / `endwindow` UI toolkit). |
@@ -65,6 +65,44 @@ When the understanding agent or human-language translator rewrites a file:
 
 - Executes code with `runStudioCode` up to 600 Chrono steps.
 - Scrubbing backwards or forwards jumps the editor cursor to the executed line, updates variable snapshots, displays Prism AST & token counts, and restores canvas graphics snapshots at that exact step.
+
+#### "Why?" and "What if?" (`src/studio/why.ts`)
+
+While the trace runs, the debugger also records which line wrote each value and
+which earlier values that line read (scopes are kept apart, so a function's own
+`x` is never mistaken for a global `x`). A condition counts as a cause of the
+lines it let run, a loop's collection as the cause of its loop variable, and a
+function's `yield` as the cause of the call.
+
+- **Why?** — every row in *Memory* has a **Why?** button, and every printed
+  line in *Output Snapshot* can be clicked. The answer names the line that set
+  the value at the current step and the lines it came from, and those lines are
+  marked in the editor. For example, with
+
+  ```sdev norun
+  forge total be 0
+  forge xs be [3, 8, 1, 9]
+  forge label be "sum"
+  iterate n through xs ::
+    ponder n > 5 ::
+      total be total + n
+    ;;
+  ;;
+  speak(label + " " + str(total))
+  ```
+
+  "Why is total 17?" marks lines 1, 2, 4, 5 and 6 — not line 3, because
+  `label` has nothing to do with it.
+- **What if?** — pick a variable, type a value (`5`, `"text"`, `[1, 2]`, `yes`)
+  and press **Run both & compare**. The program runs as written and again with
+  the variable's first value replaced (`do(xs = [10, 20])`), and the debugger
+  lists the printed lines that change, the final values that change, how many
+  canvas drawing commands differ, and the lines the effect travels through. A
+  re-run that would never finish is stopped after two million steps and says so.
+  `input()` answers `""` while tracing, so both runs see the same answers.
+
+`npm run test:why` checks the chains and comparisons, including the quiz
+sample and the OCE gravity example.
 
 ### Live Interactive Scratchpad (`src/lang/eval-live.ts`)
 
