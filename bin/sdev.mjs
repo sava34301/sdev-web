@@ -15696,7 +15696,7 @@ var init_tokens = __esm({
       return TokenType2;
     })(TokenType || {});
     KEYWORDS2 = (() => {
-      const map = {};
+      const map = /* @__PURE__ */ Object.create(null);
       for (const [word, token] of Object.entries(KEYWORD_TOKEN_BY_WORD)) {
         if (word === "essence" || word === "kind") continue;
         if (token === "FIXED" || token === "FEATURE" || token === "REFINE") continue;
@@ -17353,13 +17353,14 @@ var init_parser = __esm({
         }
         return this.parseTernary();
       }
-      // Ternary: condition ~ thenExpr : elseExpr
+      // Ternary: condition ~ thenExpr : elseExpr — right-associative, so
+      // `a ~ x : b ~ y : z` reads as `a ~ x : (b ~ y : z)` (as in Python's interpreter).
       parseTernary() {
         const left = this.parsePipe();
         if (this.match("TILDE" /* TILDE */)) {
-          const thenExpr = this.parsePipe();
+          const thenExpr = this.parseTernary();
           this.consume("COLON" /* COLON */, "Expected ':' in ternary expression");
-          const elseExpr = this.parsePipe();
+          const elseExpr = this.parseTernary();
           return { type: "TernaryExpr", condition: left, thenExpr, elseExpr, line: left.line };
         }
         return left;
@@ -36793,6 +36794,7 @@ function senseFile(source, extra, known) {
   }
   const reasons = [];
   const lines = source.split("\n");
+  const defined = new Set([...definedNames(source)].map((n) => n.toLowerCase()));
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].trim();
     if (!line || line.startsWith("#") || line.startsWith("//")) continue;
@@ -36802,7 +36804,8 @@ function senseFile(source, extra, known) {
       reasons.push(`line ${i + 1}: a calculation asked for in words`);
       continue;
     }
-    if (NON_CANONICAL_HEAD.has(head2) && !isSdevWord(head2, line) || extra?.has(head2)) {
+    const ownVariable = defined.has(head2) && /^[\p{L}_][\p{L}\p{N}_]*\s*(?:be\b|=(?!=)|[+\-*/]=|\[|\.)/iu.test(line);
+    if ((NON_CANONICAL_HEAD.has(head2) && !isSdevWord(head2, line) || extra?.has(head2)) && !ownVariable) {
       reasons.push(`line ${i + 1}: "${head2}" is not canonical sdev`);
       continue;
     }
@@ -52584,6 +52587,7 @@ RUNNING & CORTEX
   run [file]              Run a program (v1, v2, dialect, !#ai, or #!sdev cortex)
   run <share link>        Run a shared program (https://sdev.codes/g/<slug>) with only what its "// needs" header allows
                           (--shared applies the same rules to a local file)
+  run <book.sdevbook>     Run a markdown notebook cell by cell (--book for a .md file, --json for results)
   edit <file>             Full-screen editor: ^S save, ^R run, ^F find, ^Q quit
   repl                    Interactive session
   check <file> [--json]   Check syntax (full type & effect check for #!sdev cortex)
@@ -57778,6 +57782,121 @@ function programOutput(output) {
   return k < 0 ? output : output.slice(0, k);
 }
 
+// src/lang/tools/book.ts
+var BOOK_EXTENSION = ".sdevbook";
+var SDEV_LANGS = /* @__PURE__ */ new Set(["sdev", "sd", "cortex", "sdev-v2", "sdev:ai"]);
+function classifyCell(info, code, bareIsSdev = false, edition = "v1") {
+  const words = info.trim().split(/\s+/).filter(Boolean);
+  const lang = (words[0] ?? "").toLowerCase();
+  if (!lang && !bareIsSdev) return { kind: null };
+  if (lang && !SDEV_LANGS.has(lang)) return { kind: null };
+  if (words.slice(1).some((w) => /^(norun|no-run|illustration)$/i.test(w))) return { kind: null, skip: "norun" };
+  const head2 = code.trimStart();
+  if (head2.startsWith("#!dialect")) return { kind: null, skip: "dialect" };
+  if (/^\s*board\s+(?:"|'|\w+\s*(?:::|:|\{))/m.test(code)) return { kind: null, skip: "board" };
+  if (lang === "cortex" || head2.startsWith("#!sdev cortex")) {
+    if (/\b(import\s+std\.|model\s+\w+\s*=|prompt\s+\w+|agent\s+\w+|dataset\s+\w+|eval\s+\w+|net\s+\w+|train\s+\w+)/.test(code)) return { kind: null, skip: "cortex-phase-2" };
+    if (!/\bfn\s+main\s*\(/.test(code)) return { kind: null, skip: "cortex-fragment" };
+    return { kind: "cortex" };
+  }
+  if (head2.startsWith("#!sdev v2") || lang === "sdev-v2") return { kind: "v2" };
+  if (head2.startsWith("!#ai") || lang === "sdev:ai") return { kind: "ai" };
+  if (head2.startsWith("#!sdev v1")) return { kind: "v1" };
+  return { kind: edition };
+}
+function cellSource(kind, code) {
+  const head2 = code.trimStart();
+  if (kind === "v2" && !head2.startsWith("#!sdev v2")) return `#!sdev v2
+${code}`;
+  if (kind === "cortex" && !head2.startsWith("#!sdev cortex")) return `#!sdev cortex
+
+${code}`;
+  return code;
+}
+var EDITION_MARK = /^\s*<!--\s*sdevbook:\s*(v1|v2|norun)\b.*-->\s*$/;
+function bookCells(markdown, opts = {}) {
+  const out = [];
+  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
+  let open = null;
+  let edition = opts.edition ?? "v1";
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!open) {
+      const mark = EDITION_MARK.exec(line);
+      if (mark) {
+        edition = mark[1];
+        continue;
+      }
+      const m2 = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+      if (m2 && !m2[2].includes("`")) open = { fence: m2[1], info: m2[2].trim(), start: i + 2, buf: [] };
+      continue;
+    }
+    const close = new RegExp(`^\\s*${open.fence[0] === "`" ? "`" : "~"}{${open.fence.length},}\\s*$`);
+    if (close.test(line)) {
+      const indent = Math.min(...open.buf.filter((l) => l.trim()).map((l) => /^\s*/.exec(l)[0].length), Infinity);
+      const code = open.buf.map((l) => Number.isFinite(indent) ? l.slice(indent) : l).join("\n").replace(/\s+$/, "");
+      const c = edition === "norun" ? classifyCell(open.info, code, opts.bareIsSdev).kind ? { kind: null, skip: "norun" } : { kind: null } : classifyCell(open.info, code, opts.bareIsSdev, edition);
+      out.push({ index: out.length, info: open.info, code, source: cellSource(c.kind, code), line: open.start, kind: c.kind, ...c.skip ? { skip: c.skip } : {} });
+      open = null;
+    } else open.buf.push(line);
+  }
+  return out;
+}
+var needsEarlierCells = (error) => !!error && /undefined (variable|function|name)|cannot call non-function|is not defined|not a function|unknown (function|variable|name)|no (function|variable) named/i.test(error);
+var BookSession = class {
+  constructor(cells, run2) {
+    this.cells = cells;
+    this.run = run2;
+  }
+  results = /* @__PURE__ */ new Map();
+  contexts = /* @__PURE__ */ new Map();
+  /** Runs a cell (again, when `fresh`). */
+  runCell(index, fresh = false) {
+    if (!fresh && this.results.has(index)) return this.results.get(index);
+    const p = this.compute(index);
+    this.results.set(index, p);
+    return p;
+  }
+  async safeRun(code, cell) {
+    try {
+      return await this.run(code, cell);
+    } catch (e) {
+      return { success: false, output: [], error: e instanceof Error ? e.message : String(e) };
+    }
+  }
+  async compute(index) {
+    const cell = this.cells[index];
+    if (!cell || !cell.kind) return { success: true, output: [], error: null, usedContext: false, contextOutputs: 0 };
+    const alone = await this.safeRun(cell.source, cell);
+    const shares = cell.kind === "v1" || cell.kind === "v2";
+    if (alone.success || !shares || !needsEarlierCells(alone.error)) return { ...alone, usedContext: false, contextOutputs: 0 };
+    const body = (c) => c.kind === "v2" ? c.source.replace(/^\s*#!sdev v2[^\n]*\n?/, "") : c.source;
+    const whole = (parts) => cell.kind === "v2" ? `#!sdev v2
+${parts.join("\n\n")}` : parts.join("\n\n");
+    const earlier = [];
+    for (let i = 0; i < index; i++) {
+      if (this.cells[i].kind !== cell.kind) continue;
+      const r = await this.runCell(i);
+      if (r.success) earlier.push(body(this.cells[i]));
+    }
+    if (!earlier.length) return { ...alone, usedContext: false, contextOutputs: 0 };
+    const ctxCode = whole(earlier);
+    if (!this.contexts.has(ctxCode)) this.contexts.set(ctxCode, this.safeRun(ctxCode, cell));
+    const ctx = await this.contexts.get(ctxCode);
+    if (!ctx.success) return { ...alone, usedContext: false, contextOutputs: 0 };
+    const joined = await this.safeRun(whole([...earlier, body(cell)]), cell);
+    if (!joined.success) return { ...alone, usedContext: false, contextOutputs: 0 };
+    return { ...joined, output: joined.output.slice(ctx.output.length), usedContext: true, contextOutputs: ctx.output.length, contextResult: ctx.result };
+  }
+};
+async function runBook(markdown, run2, opts = {}) {
+  const cells = bookCells(markdown, opts);
+  const session = new BookSession(cells, run2);
+  const out = [];
+  for (const cell of cells) if (cell.kind) out.push({ cell, run: await session.runCell(cell.index) });
+  return out;
+}
+
 // cli/commands/run.ts
 async function cmdRun(file) {
   let targetFile = file;
@@ -57799,6 +57918,7 @@ async function cmdRun(file) {
   if (!targetFile) die("sdev run <file> (or run inside an sdev project directory)");
   const share = !existsSync5(resolve8(process.cwd(), targetFile)) ? SHARE_LINK.exec(targetFile.trim()) : null;
   if (share || flag("--shared")) return runShared(targetFile, share?.[1] ?? null);
+  if (targetFile.endsWith(BOOK_EXTENSION) || flag("--book")) return runBookFile(targetFile);
   const opts = runOptions();
   const prepared = await prepareAsync(readSource(targetFile), { ...opts, file: targetFile });
   if (opts.explain) explainAgent(prepared.agent);
@@ -57809,6 +57929,37 @@ async function cmdRun(file) {
     writeFileSync8(resolve8(process.cwd(), outPath), outcome.webHtml);
     console.log(`wrote web document -> ${outPath} (${(outcome.webHtml.length / 1024).toFixed(2)} KB)`);
   }
+}
+async function runBookFile(file) {
+  const path = resolve8(process.cwd(), file);
+  if (!existsSync5(path)) die(`no such book: ${file}`);
+  const opts = runOptions();
+  const json = flag("--json");
+  const results = await runBook(readFileSync5(path, "utf8"), async (code) => {
+    const output = [];
+    const prepared = await prepareAsync(code, { ...opts, file });
+    const outcome = await runPrepared(prepared, file, opts, (line) => output.push(line));
+    return { success: outcome.success, output, error: outcome.success ? null : outcome.error ?? "cell failed" };
+  });
+  const failed = results.filter((r) => !r.run.success);
+  if (json) {
+    console.log(JSON.stringify({
+      file,
+      cells: results.map(({ cell, run: run2 }) => ({ line: cell.line, kind: cell.kind, success: run2.success, usedContext: run2.usedContext, output: run2.output, error: run2.error })),
+      passed: results.length - failed.length,
+      failed: failed.length
+    }, null, 2));
+  } else {
+    for (const { cell, run: run2 } of results) {
+      const note = run2.usedContext ? " (after earlier cells)" : "";
+      console.log(`\u2500\u2500 cell ${cell.index + 1} \xB7 line ${cell.line}${note}`);
+      for (const l of run2.output) console.log(l);
+      if (!run2.success) console.log(`\u2717 ${run2.error}`);
+    }
+    console.log(`
+${results.length - failed.length} of ${results.length} cells ran${failed.length ? `, ${failed.length} failed` : ""}`);
+  }
+  if (failed.length) process.exitCode = 1;
 }
 var SHARE_LINK = /^(?:https?:\/\/[^/\s]+)?\/?g\/([A-Za-z0-9_-]+)\/?(?:[?#].*)?$/;
 async function runShared(target, slug) {

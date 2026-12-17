@@ -66,6 +66,7 @@ When running `sdev run` without a file argument inside a project root, the CLI a
 | `sdev fmt <file> [-w]` | Format SDEV source (`-w` writes in place). |
 | `sdev watch <file>` | Re-run automatically when the file changes on disk. |
 | `sdev test <file>` | Run the file's `# example: expr is expected` lines. |
+| `sdev run <book.sdevbook>` | Run a markdown notebook cell by cell: each cell alone, or after the earlier cells when a name is missing (`--book` for a `.md` file, `--json` for results; exit 1 if a cell fails). |
 | `sdev lock [file]` | Pin `use`d libraries and the active dialect to `sdev.lock`; `sdev run --frozen` fails on any change. |
 | `sdev lsp` | Language server over stdio, for editors other than the sdev IDE (see below). |
 

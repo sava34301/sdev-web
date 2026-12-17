@@ -10,7 +10,7 @@ code that browsers, Node and Electron require in order to start SDEV at all.
 - [ ] 3. "Why?" and "what if?" in the time-travel debugger (OCE over the trace)
 - [ ] 4. Errors in the user's dialect keywords and site language
 - [ ] 5. Concept map and v1 → v2 "level up" panel
-- [ ] 6. `.sdevbook` notebooks + runnable docs gate (engine exists)
+- [x] 6. `.sdevbook` notebooks + runnable docs: cells run alone, then after earlier cells (`src/lang/tools/book.ts`); docs pages have Run all; `sdev run book.sdevbook`; `test:docs-cells` gate with a reviewed baseline; fixed nested `~ :` ternaries and `toString`-style names being read as keywords
 - [x] 7. `# example: expr is expected` comment lines → `sdev test`, IDE hover (`src/lang/tools/examples.ts`, `test:example-lines`)
 - [x] 8. Simulator shows "Not simulated" lines, runs general `for` / `else if`; `test:sim-coverage`; fixed the hardware reader adding a stray `}` after C++ `} else {`
 - [x] 9. Record and replay board sensor data

@@ -18,6 +18,7 @@ import { buildLock, formatLock, LOCK_FILE } from '@/lang/dialect/lockfile';
 import { libraryReferences, resolveLibraries, type LibraryBundle } from '@/lang/dialect/registry';
 import { checkPermissions, PERMISSION_LABELS, refusalMessage } from '@/lang/permissions';
 import { findExamples, programOutput, readExampleResults, withExampleRunner } from '@/lang/tools/examples';
+import { BOOK_EXTENSION, runBook } from '@/lang/tools/book';
 
 export async function cmdRun(file?: string): Promise<void> {
   let targetFile = file;
@@ -42,6 +43,8 @@ export async function cmdRun(file?: string): Promise<void> {
   const share = !existsSync(resolve(process.cwd(), targetFile)) ? SHARE_LINK.exec(targetFile.trim()) : null;
   if (share || flag('--shared')) return runShared(targetFile, share?.[1] ?? null);
 
+  if (targetFile.endsWith(BOOK_EXTENSION) || flag('--book')) return runBookFile(targetFile);
+
   const opts = runOptions();
   const prepared = await prepareAsync(readSource(targetFile), { ...opts, file: targetFile });
   if (opts.explain) explainAgent(prepared.agent);
@@ -52,6 +55,42 @@ export async function cmdRun(file?: string): Promise<void> {
     writeFileSync(resolve(process.cwd(), outPath), outcome.webHtml);
     console.log(`wrote web document -> ${outPath} (${(outcome.webHtml.length / 1024).toFixed(2)} KB)`);
   }
+}
+
+/**
+ * `sdev run book.sdevbook` (or `--book notes.md`) — run a markdown notebook
+ * cell by cell: each ```sdev cell alone first, after the earlier cells when a
+ * name is missing (`src/lang/tools/book.ts`, the docs reader's rule).
+ */
+async function runBookFile(file: string): Promise<void> {
+  const path = resolve(process.cwd(), file);
+  if (!existsSync(path)) die(`no such book: ${file}`);
+  const opts = runOptions();
+  const json = flag('--json');
+  const results = await runBook(readFileSync(path, 'utf8'), async (code) => {
+    const output: string[] = [];
+    const prepared = await prepareAsync(code, { ...opts, file });
+    const outcome = await runPrepared(prepared, file, opts, (line) => output.push(line));
+    return { success: outcome.success, output, error: outcome.success ? null : (outcome.error ?? 'cell failed') };
+  });
+  const failed = results.filter((r) => !r.run.success);
+  if (json) {
+    console.log(JSON.stringify({
+      file,
+      cells: results.map(({ cell, run }) => ({ line: cell.line, kind: cell.kind, success: run.success, usedContext: run.usedContext, output: run.output, error: run.error })),
+      passed: results.length - failed.length,
+      failed: failed.length,
+    }, null, 2));
+  } else {
+    for (const { cell, run } of results) {
+      const note = run.usedContext ? ' (after earlier cells)' : '';
+      console.log(`\u2500\u2500 cell ${cell.index + 1} \u00b7 line ${cell.line}${note}`);
+      for (const l of run.output) console.log(l);
+      if (!run.success) console.log(`\u2717 ${run.error}`);
+    }
+    console.log(`\n${results.length - failed.length} of ${results.length} cells ran${failed.length ? `, ${failed.length} failed` : ''}`);
+  }
+  if (failed.length) process.exitCode = 1;
 }
 
 /** A share link: https://sdev.codes/g/<slug>, /g/<slug> or g/<slug>. */

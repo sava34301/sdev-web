@@ -1374,13 +1374,14 @@ export class Parser {
     return this.parseTernary();
   }
 
-  // Ternary: condition ~ thenExpr : elseExpr
+  // Ternary: condition ~ thenExpr : elseExpr — right-associative, so
+  // `a ~ x : b ~ y : z` reads as `a ~ x : (b ~ y : z)` (as in Python's interpreter).
   private parseTernary(): AST.ASTNode {
     const left = this.parsePipe();
     if (this.match(TokenType.TILDE)) {
-      const thenExpr = this.parsePipe();
+      const thenExpr = this.parseTernary();
       this.consume(TokenType.COLON, "Expected ':' in ternary expression");
-      const elseExpr = this.parsePipe();
+      const elseExpr = this.parseTernary();
       return { type: 'TernaryExpr', condition: left, thenExpr, elseExpr, line: left.line };
     }
     return left;

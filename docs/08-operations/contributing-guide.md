@@ -109,6 +109,7 @@ SDEV maintains extensive test coverage across the language parser, compiler, sta
 | **TDD Features** | `npm run test:tdd-features` | Tests live scratchpad, micro-benchmarker, and literate notebooks. |
 | **AI Understander** | `npm run test:brain-benchmarks` | Benchmarks MicroBrain natural language translations & sanitizer. |
 | **Agent Docs** | `npm run test:understander-docs` | Verifies all documented code examples pass through understander. |
+| **Docs Cells** | `npm run test:docs-cells` | Runs every ```` ```sdev ```` docs cell as a notebook; fails on a cell that broke (baseline: `scripts/docs-cells-baseline.json`). |
 | **Expansion** | `npm run test:expansion` | Tests extended stdlib, data structures, and algorithms. |
 | **Parity** | `npm run test:parity` | Verifies dual-dialect (v1 vs v2 Prism) parity across 209 features. |
 | **WASM Runtime** | `npm run test:wasm-runtime` | Tests WebAssembly compiler target execution. |
@@ -141,6 +142,7 @@ Before pushing your branch, execute the following checklist:
 - [ ] Production build succeeds: `npm run build`
 - [ ] Relevant test suites pass: `npm run test:expansion && npm run test:tdd-features`
 - [ ] Understander test suite passes: `npm run test:understander-docs`
+- [ ] Docs examples still run: `npm run test:docs-cells` (fix the example or mark it ```` ```sdev norun ````)
 - [ ] No hardcoded secrets or personal API keys in commits.
 - [ ] Synchronized `brain-prompt.ts` with `supabase/functions/sdev-agent/index.ts` if agent prompts changed.
 - [ ] Documentation updated if introducing new keywords, builtins, or environment variables.

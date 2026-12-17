@@ -526,6 +526,49 @@ export default function IDEPage() {
 
       setShowBottom(true);
 
+      // A .sdevbook is a markdown notebook: run its sdev cells one by one
+      // (alone first, after the earlier cells when a name is missing).
+      if (targetFile.name.endsWith('.sdevbook')) {
+        setIsRunning(true);
+        setUiState(null);
+        setWebState(null);
+        setGraphicsCommands([]);
+        setShowCanvas(false);
+        setStatusMsg('Running notebook cells…');
+        const t0 = performance.now();
+        try {
+          const [{ runBook }, { runSdevAsync }] = await Promise.all([
+            import('@/lang/tools/book'),
+            import('@/components/home/engine'),
+          ]);
+          const results = await runBook(overrideSrc ?? targetFile.content, async (code) => {
+            const r = await runSdevAsync(code);
+            return { success: !r.error, output: r.lines, error: r.error ?? null };
+          });
+          const lines: string[] = [];
+          for (const { cell, run } of results) {
+            lines.push(`── cell ${cell.index + 1} · line ${cell.line}${run.usedContext ? ' (after earlier cells)' : ''}`);
+            lines.push(...run.output);
+            if (!run.success) lines.push(`✗ ${run.error}`);
+          }
+          const failed = results.filter((r) => !r.run.success).length;
+          const elapsed = Math.round((performance.now() - t0) * 10) / 10;
+          setOutput(lines);
+          setError(failed ? `${failed} of ${results.length} notebook cells failed` : undefined);
+          setExecTime(elapsed);
+          setBottomPanel('terminal');
+          setStatusMsg(failed ? `✗ ${failed} of ${results.length} cells failed` : `✓ ${results.length} cells ran in ${elapsed}ms`);
+          recordRun(targetFile.name, targetFile.content, lines.join('\n'), failed ? 'error' : 'success', elapsed);
+        } catch (e) {
+          setOutput([]);
+          setError(e instanceof Error ? e.message : String(e));
+          setBottomPanel('terminal');
+        } finally {
+          setIsRunning(false);
+        }
+        return;
+      }
+
       let activeDialect = activeDialectCtx ?? getActiveDialect();
       const strippedSrc = stripSignature(targetFile.content);
       const cortexCandidate = overrideSrc ?? strippedSrc;
@@ -1499,7 +1542,7 @@ export default function IDEPage() {
   const uploadFile = useCallback(() => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = '.sdev,.txt,.md';
+    input.accept = '.sdev,.sdevbook,.sdevrec,.txt,.md';
     input.multiple = true;
     input.onchange = (e) => {
       const inputEl = e.target as HTMLInputElement;

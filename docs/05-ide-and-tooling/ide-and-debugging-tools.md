@@ -81,6 +81,30 @@ When the understanding agent or human-language translator rewrites a file:
 - Parses Markdown documents into sequential `markdown` and `code` cells (`nb_parse_cells`).
 - Executes fenced SDEV code cells sequentially while preserving accumulated variable and function state across cells and isolating cell errors.
 
+### `.sdevbook` notebooks and runnable docs (`src/lang/tools/book.ts`)
+
+A `.sdevbook` file is markdown whose ```` ```sdev ```` cells run one by one. The docs pages on the website are read the same way.
+
+- **How a cell runs.** It runs on its own first, since most examples are complete programs. If it fails only because a name is undefined, it runs again after the earlier cells of the same page that worked. You then see only its own output, marked "ran after the earlier cells on this page". A chapter can define a function in one cell and use it in the next.
+- **Fence info.**
+  - ```` ```sdev norun ```` marks an illustration: it shows the label "illustration" and has no Run button.
+  - `<!-- sdevbook: v2 -->` on its own line makes the cells after it sdev v2 even without a `#!sdev v2` line.
+  - `<!-- sdevbook: norun -->` makes the cells after it illustrations. The Leaflet appendix uses it because that API is planned and not implemented yet.
+  - `<!-- sdevbook: v1 -->` goes back to v1.
+- **In the IDE.** Create `notes.sdevbook` and press Run. The terminal shows each cell's output under a `── cell N · line L` header.
+- **In the CLI.** `sdev run notes.sdevbook` runs the same way. Use `--book` for a `.md` file and `--json` for per-cell results. The exit code is 1 if any cell fails.
+- **On the docs site.** Every runnable cell has a Run button, and the page header has **Run all N cells**. It runs every ```` ```sdev ```` cell in order and reports how many failed.
+- **Gate.** `npm run test:docs-cells` runs every sdev cell in `docs/` through the docs reader's own runner. Cells that do not run today are listed in `scripts/docs-cells-baseline.json` with the reason. Any other failing cell fails the gate. To deal with one, fix the example, mark it `norun`, or as a last resort re-baseline with `--update` and review the diff.
+
+```sdev norun
+// notes.sdevbook (inside a ```sdev fence)
+conjure square(n) ::
+  yield n * n
+;;
+// next cell:
+speak(square(7))   // 49, after the earlier cell
+```
+
 ---
 
 ## 5. Live Classroom & Pair-Programming Rooms (`src/lang/collab/live-room.ts`)
