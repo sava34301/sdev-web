@@ -160,7 +160,7 @@ AGENT (understands however you write)
   agent status            What the agent has learned from your programs
   agent explain <file>    Show what it understood, line by line
   agent understand <file> Print the canonical sdev for a file [-o out]
-  agent promote <name>    Turn what it learned into a dialect [--rename]
+  agent promote <name>    Turn what it learned (words + line patterns) into a dialect [--rename] [--min-hits N]
   agent forget            Clear the agent's memory
 
 SETTINGS

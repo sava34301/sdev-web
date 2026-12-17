@@ -24,6 +24,25 @@ A `DialectSpec` contains four parts:
 | `names` / `synonyms` | Canonical word → your dialect's word(s) across any script (Latin, Cyrillic, Greek, CJK, Arabic, etc.) |
 | `style` | Block style (`word` for `end`, or `braces` for `{` / `}`), comment marker (`#` or `//`), string quote, assignment style (`set-to`, `equals`, `arrow`) |
 | `constructs` | Custom sdev helper functions (`preludeSource`) and infix operator mappings (`symbol` → `fn`) |
+| `patterns` | Whole-line rules such as `make $a equal $b` → `set $a to $b`, tried before the word mapping (`dialect_patterns` in the `.sdev` file) |
+
+### Readings become dialect rules
+
+When the code understander has to read a line of yours, it learns the reading. For example, `make total equal 0` becomes `set total to 0`. A phrasing it has read the same way at least twice can then become a **line pattern** of your dialect. After that the file runs through the dialect alone, with no understander and no AI.
+
+- **How a pattern is made.** `memory_promote_lines` in `lang/agent/memory.sdev` turns readings into patterns. The parts of your line that come back unchanged in the canonical line become slots: names, numbers, strings, and expressions such as `total + price * 3`. Your own words stay literal. So `make total equal 0` → `set total to 0` becomes `make $a equal $b` → `set $a to $b`.
+- **When a pattern is dropped.** A pattern needs at least one word of its own. Readings that disagree drop it: if `tell me $a` was read once as `say $a` and once as something else, it never becomes a rule. A pattern seen fewer than 2 times waits.
+- **How it is checked.** `promoteLines` (`src/lang/agent/promote.ts`) checks that every rule gives back each reading it came from. When you promote from a file, it also checks that the dialect turns the whole file into the same canonical sdev as the understander's reading. Nothing can be saved until both checks pass.
+- **In the IDE.** Open the **Personal sdev** panel, then **Make this part of my dialect**, then **Read this file**. The panel shows:
+  - each rule with how often it was seen and one example;
+  - phrasings seen once that are waiting for a second time;
+  - rules that were rejected, and why.
+
+  **Add N rules** saves the rules into your active dialect. If the active dialect is a preset, they go into a private copy of it; with no dialect active, they go into a new "My way of writing" dialect.
+- **In the CLI.** `sdev agent promote <name> [--min-hits N]` writes learned words and line patterns into a dialect. `sdev run app.sdev --dialect mine.sdev` then reads them from the `.sdev` file.
+- **Matching.** Slots match any text, and a slot used twice must hold the same text. Literal words are compared case-insensitively, and spacing around punctuation is free. Indentation and a trailing comment are kept.
+
+`npm run test:promote-lines` checks the whole round trip. A file that needed readings on day 1 does not run through the dialect before promotion. After promotion it gives the same canonical source, and `sdev run --dialect mine.sdev --no-agent` prints the right answer.
 
 ### Ready-Made Presets
 

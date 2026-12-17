@@ -2139,6 +2139,25 @@ A `DialectSpec` contains four parts:
 | `names` / `synonyms` | Canonical word → your dialect's word(s) across any script (Latin, Cyrillic, Greek, CJK, Arabic, etc.) |
 | `style` | Block style (`word` for `end`, or `braces` for `{` / `}`), comment marker (`#` or `//`), string quote, assignment style (`set-to`, `equals`, `arrow`) |
 | `constructs` | Custom sdev helper functions (`preludeSource`) and infix operator mappings (`symbol` → `fn`) |
+| `patterns` | Whole-line rules such as `make $a equal $b` → `set $a to $b`, tried before the word mapping (`dialect_patterns` in the `.sdev` file) |
+
+##### Readings become dialect rules
+
+When the code understander has to read a line of yours, it learns the reading. For example, `make total equal 0` becomes `set total to 0`. A phrasing it has read the same way at least twice can then become a **line pattern** of your dialect. After that the file runs through the dialect alone, with no understander and no AI.
+
+- **How a pattern is made.** `memory_promote_lines` in `lang/agent/memory.sdev` turns readings into patterns. The parts of your line that come back unchanged in the canonical line become slots: names, numbers, strings, and expressions such as `total + price * 3`. Your own words stay literal. So `make total equal 0` → `set total to 0` becomes `make $a equal $b` → `set $a to $b`.
+- **When a pattern is dropped.** A pattern needs at least one word of its own. Readings that disagree drop it: if `tell me $a` was read once as `say $a` and once as something else, it never becomes a rule. A pattern seen fewer than 2 times waits.
+- **How it is checked.** `promoteLines` (`src/lang/agent/promote.ts`) checks that every rule gives back each reading it came from. When you promote from a file, it also checks that the dialect turns the whole file into the same canonical sdev as the understander's reading. Nothing can be saved until both checks pass.
+- **In the IDE.** Open the **Personal sdev** panel, then **Make this part of my dialect**, then **Read this file**. The panel shows:
+  - each rule with how often it was seen and one example;
+  - phrasings seen once that are waiting for a second time;
+  - rules that were rejected, and why.
+
+  **Add N rules** saves the rules into your active dialect. If the active dialect is a preset, they go into a private copy of it; with no dialect active, they go into a new "My way of writing" dialect.
+- **In the CLI.** `sdev agent promote <name> [--min-hits N]` writes learned words and line patterns into a dialect. `sdev run app.sdev --dialect mine.sdev` then reads them from the `.sdev` file.
+- **Matching.** Slots match any text, and a slot used twice must hold the same text. Literal words are compared case-insensitively, and spacing around punctuation is free. Indentation and a trailing comment are kept.
+
+`npm run test:promote-lines` checks the whole round trip. A file that needed readings on day 1 does not run through the dialect before promotion. After promotion it gives the same canonical source, and `sdev run --dialect mine.sdev --no-agent` prints the right answer.
 
 ##### Ready-Made Presets
 
@@ -17938,7 +17957,7 @@ follow the opcode byte directly in the bytecode stream.
 | `0xFF` | `HALT` | Seed VM instruction. |
 
 
-### sdev-written source index (199 files, 2289 functions)
+### sdev-written source index (199 files, 2297 functions)
 
 Every function defined in sdev itself — the self-hosted compiler, the parity
 agent, and the standard library.
@@ -18037,7 +18056,7 @@ math.sdev — Plain-words arithmetic solver, written in sdev.
 
 memory.sdev — Understander hashing, memory line application, program name learning, dialect promotion, and board unmasking, in sdev.
 
-8 functions.
+16 functions.
 
 | Function | Parameters | What it does | Returns | Line |
 | --- | --- | --- | --- | --- |
@@ -18049,6 +18068,14 @@ memory.sdev — Understander hashing, memory line application, program name lear
 | `memory_learn_names` | `canonical` | Computes and yields `found`. | `found` | 99 |
 | `memory_promote_words` | `pairs, canonical_map, rename` | pairs: [[word, intent], ...], canonical_map: { intent -> canonical_word } Returns [names_tome, synonyms_tome] | `[names_out, syns_out]` | 122 |
 | `boards_unmask` | `source, block_line_counts, texts` | Computes and yields `source`. | `source` | 174 |
+| `promote_tokens` | `s` | the non-space tokens of a line | `out` | 244 |
+| `promote_is_keyword` | `t` | Computes and yields `yep`. | `yep` | 254 |
+| `promote_is_value` | `t` | a value a slot may hold: a name, a number or a string (keywords never) | `nope` | 264 |
+| `promote_occurs` | `seq, toks` | does seq (list of tokens) occur contiguously in toks? | `yep` | 272 |
+| `promote_span_ok` | `seq, ctoks` | a span may be a slot: it occurs in the canonical line, holds a value, and holds no keyword | `nope` | 294 |
+| `promote_generalize` | `original, canonical` | [pattern, template] for one rewrite, or void when it cannot be generalized | `void` | 314 |
+| `promote_join` | `toks` | join tokens with single spaces, but not inside calls, indexes or before commas | `s` | 387 |
+| `memory_promote_lines` | `entries, min_hits` | entries: [[original, canonical, hits], ...] Returns [[pattern, template, hits, example_original, example_canonical], ...] for every pattern seen at least min_hits times that never disagreed. | `out` | 404 |
 
 #### `lang/agent/parser_eval.sdev`
 
@@ -22249,6 +22276,7 @@ Registry: **209 features** across **3 tracks**.
 - `src/lang/dialect/extensions.ts`
 - `src/lang/dialect/library-cache.ts`
 - `src/lang/dialect/lockfile.ts`
+- `src/lang/dialect/patterns.ts`
 - `src/lang/dialect/presets.ts`
 - `src/lang/dialect/registry.ts`
 - `src/lang/dialect/resolve.ts`
@@ -22451,6 +22479,7 @@ Registry: **209 features** across **3 tracks**.
 - `scripts/test-parser-literals.ts`
 - `scripts/test-permissions.ts`
 - `scripts/test-preset-dialect.ts`
+- `scripts/test-promote-lines.ts`
 - `scripts/test-python-parity.ts`
 - `scripts/test-recording.ts`
 - `scripts/test-regex-guard.ts`
@@ -22557,6 +22586,7 @@ Registry: **209 features** across **3 tracks**.
 | `node scripts/run-ts.mjs scripts/test-parser-literals.ts` | `val` and `const` stay usable as ordinary names. |
 | `node scripts/run-ts.mjs scripts/test-permissions.ts` | ── the header ── |
 | `node scripts/run-ts.mjs scripts/test-preset-dialect.ts` |  |
+| `node scripts/run-ts.mjs scripts/test-promote-lines.ts` | Day 1: a file in the user's own words; the AI read each line (as index.ts records it). |
 | `node scripts/run-ts.mjs scripts/test-python-parity.ts` | sdev:ai (`!#ai`) files: Python runs the raw file through its embedded copy of |
 | `node scripts/run-ts.mjs scripts/test-recording.ts` | ── recorder: lines are stamped when their newline arrives, whatever the chunking ── |
 | `node scripts/run-ts.mjs scripts/test-regex-guard.ts` | Catastrophic backtracking must stay blocked. |

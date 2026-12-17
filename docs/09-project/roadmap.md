@@ -5,7 +5,7 @@ SDEV. What stays in JavaScript is only the irreducible host boundary — the
 code that browsers, Node and Electron require in order to start SDEV at all.
 
 ## Next features (approved 2026-12-16) — spec in [next-features.md](./next-features.md)
-- [ ] 1. Understander readings become dialect rules (line patterns + IDE flow; word promotion exists)
+- [x] 1. Understander readings become dialect rules — `memory_promote_lines` (memory.sdev) generalises readings into `$slot` line patterns; `DialectSpec.patterns` (`dialect_patterns` in `.sdev` files) applied first by `canonicalize`; promoted only after 2 consistent hits and when the dialect reproduces the reading; Personal panel "Make this part of my dialect"; `sdev agent promote` (`test:promote-lines`)
 - [x] 2. View shared programs in your own dialect — Author's / Canonical / My dialect switch on `/g/<slug>` (`useDialectView`); v1 keywords stay untranslated because dialects map canonical v2 words
 - [ ] 3. "Why?" and "what if?" in the time-travel debugger (OCE over the trace)
 - [ ] 4. Errors in the user's dialect keywords and site language

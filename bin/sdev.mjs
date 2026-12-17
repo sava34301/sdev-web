@@ -15501,7 +15501,440 @@ conjure task_request(stmt, known_list) ::
 var memory_default;
 var init_memory = __esm({
   "raw:lang/agent/memory.sdev"() {
-    memory_default = '// =====================================================================\n// memory.sdev \u2014 Understander hashing, memory line application, program\n// name learning, dialect promotion, and board unmasking, in sdev.\n// =====================================================================\n\nforge MEM_B36 be "0123456789abcdefghijklmnopqrstuvwxyz"\n\nconjure mem_xor8(a, b) ::\n  forge x be a % 256\n  forge y be b % 256\n  forge res be 0\n  forge p be 1\n  forge bit be 0\n  cycle bit < 8 ::\n    forge bx be x % 2\n    forge by be y % 2\n    ponder bx differs by ::\n      res be res + p\n    ;;\n    x be (x - bx) / 2\n    y be (y - by) / 2\n    p be p * 2\n    bit be bit + 1\n  ;;\n  yield res\n;;\n\nconjure mem_mul16_step(hi, lo, m_hi, m_lo) ::\n  forge p0 be lo * m_lo\n  forge lo_next be p0 % 65536\n  forge carry be (p0 - lo_next) / 65536\n  forge hi_next be (hi * m_lo + lo * m_hi + carry) % 65536\n  yield [hi_next, lo_next]\n;;\n\nconjure mem_u32_base36(hi, lo) ::\n  forge val be hi * 65536 + lo\n  ponder val equals 0 ::\n    yield "0"\n  ;;\n  forge out be ""\n  cycle val > 0 ::\n    forge d be val % 36\n    out be portion(MEM_B36, d, d + 1) + out\n    val be (val - d) / 36\n  ;;\n  yield out\n;;\n\nconjure memory_understand_key(source, extra) ::\n  forge s be source + chr(0) + extra\n  // FNV-1a 32-bit (0x811c9dc5 -> hi 33052, lo 40389; prime 16777619 -> 256, 403)\n  // Secondary 32-bit hash (0x01000193 -> hi 256, lo 403; prime 2246822507 -> 34283, 51819)\n  forge h1_hi be 33052\n  forge h1_lo be 40389\n  forge h2_hi be 256\n  forge h2_lo be 403\n  forge n be measure(s)\n  forge i be 0\n  cycle i < n ::\n    forge c be ord(s, i)\n    forge b1 be h1_lo % 256\n    h1_lo be (h1_lo - b1) + mem_xor8(b1, c % 256)\n    forge r1 be mem_mul16_step(h1_hi, h1_lo, 256, 403)\n    h1_hi be r1[0]\n    h1_lo be r1[1]\n\n    forge b2 be h2_lo % 256\n    h2_lo be (h2_lo - b2) + mem_xor8(b2, c % 256)\n    forge r2 be mem_mul16_step(h2_hi, h2_lo, 34283, 51819)\n    h2_hi be r2[0]\n    h2_lo be r2[1]\n    i be i + 1\n  ;;\n  yield mem_u32_base36(h1_hi, h1_lo) + mem_u32_base36(h2_hi, h2_lo) + mem_u32_base36(0, n)\n;;\n\n// Returns [rewritten_source, hit]\nconjure memory_apply_lines(source, lines_tome) ::\n  forge hit be nope\n  forge out be []\n  iterate line through shatter(source, "\\n") ::\n    forge k be trim(line)\n    ponder k differs "" also has(lines_tome, k) ::\n      forge entry be lines_tome[k]\n      ponder essence(entry) equals "tome" also has(entry, "canonical") ::\n        hit be yep\n        out be out + [leading_space(line) + str(entry["canonical"])]\n      ;; otherwise ::\n        out be out + [line]\n      ;;\n    ;; otherwise ::\n      out be out + [line]\n    ;;\n  ;;\n  yield [hit ~ weave(out, "\\n") : source, hit]\n;;\n\nconjure memory_learn_names(canonical) ::\n  forge found be []\n  forge seen be ::\n  ;;\n  iterate hit through regex_find_all(canonical, "^\\\\s*set\\\\s+([\\\\p{L}\\\\p{N}_]+)\\\\s+to\\\\b", "m") ::\n    forge cap be regex_capture(hit, "^\\\\s*set\\\\s+([\\\\p{L}\\\\p{N}_]+)\\\\s+to\\\\b")\n    ponder cap differs void also isnt has(seen, cap[1]) ::\n      seen[cap[1]] be yep\n      found be found + [cap[1]]\n    ;;\n  ;;\n  iterate hit through regex_find_all(canonical, "^\\\\s*to\\\\s+([\\\\p{L}\\\\p{N}_]+)\\\\b", "m") ::\n    forge cap be regex_capture(hit, "^\\\\s*to\\\\s+([\\\\p{L}\\\\p{N}_]+)\\\\b")\n    ponder cap differs void also isnt has(seen, cap[1]) ::\n      seen[cap[1]] be yep\n      found be found + [cap[1]]\n    ;;\n  ;;\n  yield found\n;;\n\n// pairs: [[word, intent], ...], canonical_map: { intent -> canonical_word }\n// Returns [names_tome, synonyms_tome]\nconjure memory_promote_words(pairs, canonical_map, rename) ::\n  forge by_canon be ::\n  ;;\n  forge order be []\n  iterate pair through pairs ::\n    forge word be str(pair[0])\n    forge intent be str(pair[1])\n    ponder has(canonical_map, intent) ::\n      forge canon be str(canonical_map[intent])\n      ponder word differs canon also regex_test(word, "^[\\\\p{L}\\\\p{N}_]+$") ::\n        ponder isnt has(by_canon, canon) ::\n          by_canon[canon] be []\n          order be order + [canon]\n        ;;\n        forge existing be by_canon[canon]\n        forge dup be nope\n        iterate w through existing ::\n          ponder w equals word ::\n            dup be yep\n          ;;\n        ;;\n        ponder isnt dup ::\n          by_canon[canon] be existing + [word]\n        ;;\n      ;;\n    ;;\n  ;;\n\n  forge taken be ::\n  ;;\n  forge names_out be ::\n  ;;\n  forge syns_out be ::\n  ;;\n  iterate canon through order ::\n    forge list_w be []\n    iterate w through by_canon[canon] ::\n      ponder isnt has(taken, w) ::\n        taken[w] be yep\n        list_w be list_w + [w]\n      ;;\n    ;;\n    ponder measure(list_w) > 0 ::\n      syns_out[canon] be list_w\n      ponder rename ::\n        names_out[canon] be list_w[0]\n      ;;\n    ;;\n  ;;\n  yield [names_out, syns_out]\n;;\n\nconjure boards_unmask(source, block_line_counts, texts) ::\n  forge t_count be measure(texts)\n  ponder t_count equals 0 ::\n    yield source\n  ;;\n  forge used be ::\n  ;;\n  forge ls be shatter(source, "\\n")\n  forge n_ls be measure(ls)\n  forge out be []\n  forge i be 0\n  cycle i < n_ls ::\n    forge line be ls[i]\n    forge m be regex_capture(line, "^[ \\\\t]*# sdev:board-block (\\\\d+)[ \\\\t]*$")\n    ponder m differs void ::\n      forge idx be int(m[1])\n      forge idx_k be str(idx)\n      ponder idx >= 0 also idx < t_count also isnt has(used, idx_k) ::\n        used[idx_k] be yep\n        out be out + [texts[idx]]\n        forge blanks be 0\n        forge k be i + 1\n        cycle k < n_ls also trim(ls[k]) equals "" ::\n          blanks be blanks + 1\n          k be k + 1\n        ;;\n        forge max_skip be int(block_line_counts[idx]) - 1\n        forge skip_n be blanks < max_skip ~ blanks : max_skip\n        ponder skip_n > 0 ::\n          i be i + skip_n\n        ;;\n      ;; otherwise ::\n        out be out + [line]\n      ;;\n    ;; otherwise ::\n      out be out + [line]\n    ;;\n    i be i + 1\n  ;;\n\n  forge result be weave(out, "\\n")\n  forge missing be []\n  forge j be 0\n  cycle j < t_count ::\n    ponder isnt has(used, str(j)) ::\n      missing be missing + [texts[j]]\n    ;;\n    j be j + 1\n  ;;\n  ponder measure(missing) > 0 ::\n    result be regex_replace(result, "\\\\s*$", "") + "\\n\\n" + weave(missing, "\\n\\n") + "\\n"\n  ;;\n  yield result\n;;\n';
+    memory_default = `// =====================================================================
+// memory.sdev \u2014 Understander hashing, memory line application, program
+// name learning, dialect promotion, and board unmasking, in sdev.
+// =====================================================================
+
+forge MEM_B36 be "0123456789abcdefghijklmnopqrstuvwxyz"
+
+conjure mem_xor8(a, b) ::
+  forge x be a % 256
+  forge y be b % 256
+  forge res be 0
+  forge p be 1
+  forge bit be 0
+  cycle bit < 8 ::
+    forge bx be x % 2
+    forge by be y % 2
+    ponder bx differs by ::
+      res be res + p
+    ;;
+    x be (x - bx) / 2
+    y be (y - by) / 2
+    p be p * 2
+    bit be bit + 1
+  ;;
+  yield res
+;;
+
+conjure mem_mul16_step(hi, lo, m_hi, m_lo) ::
+  forge p0 be lo * m_lo
+  forge lo_next be p0 % 65536
+  forge carry be (p0 - lo_next) / 65536
+  forge hi_next be (hi * m_lo + lo * m_hi + carry) % 65536
+  yield [hi_next, lo_next]
+;;
+
+conjure mem_u32_base36(hi, lo) ::
+  forge val be hi * 65536 + lo
+  ponder val equals 0 ::
+    yield "0"
+  ;;
+  forge out be ""
+  cycle val > 0 ::
+    forge d be val % 36
+    out be portion(MEM_B36, d, d + 1) + out
+    val be (val - d) / 36
+  ;;
+  yield out
+;;
+
+conjure memory_understand_key(source, extra) ::
+  forge s be source + chr(0) + extra
+  // FNV-1a 32-bit (0x811c9dc5 -> hi 33052, lo 40389; prime 16777619 -> 256, 403)
+  // Secondary 32-bit hash (0x01000193 -> hi 256, lo 403; prime 2246822507 -> 34283, 51819)
+  forge h1_hi be 33052
+  forge h1_lo be 40389
+  forge h2_hi be 256
+  forge h2_lo be 403
+  forge n be measure(s)
+  forge i be 0
+  cycle i < n ::
+    forge c be ord(s, i)
+    forge b1 be h1_lo % 256
+    h1_lo be (h1_lo - b1) + mem_xor8(b1, c % 256)
+    forge r1 be mem_mul16_step(h1_hi, h1_lo, 256, 403)
+    h1_hi be r1[0]
+    h1_lo be r1[1]
+
+    forge b2 be h2_lo % 256
+    h2_lo be (h2_lo - b2) + mem_xor8(b2, c % 256)
+    forge r2 be mem_mul16_step(h2_hi, h2_lo, 34283, 51819)
+    h2_hi be r2[0]
+    h2_lo be r2[1]
+    i be i + 1
+  ;;
+  yield mem_u32_base36(h1_hi, h1_lo) + mem_u32_base36(h2_hi, h2_lo) + mem_u32_base36(0, n)
+;;
+
+// Returns [rewritten_source, hit]
+conjure memory_apply_lines(source, lines_tome) ::
+  forge hit be nope
+  forge out be []
+  iterate line through shatter(source, "\\n") ::
+    forge k be trim(line)
+    ponder k differs "" also has(lines_tome, k) ::
+      forge entry be lines_tome[k]
+      ponder essence(entry) equals "tome" also has(entry, "canonical") ::
+        hit be yep
+        out be out + [leading_space(line) + str(entry["canonical"])]
+      ;; otherwise ::
+        out be out + [line]
+      ;;
+    ;; otherwise ::
+      out be out + [line]
+    ;;
+  ;;
+  yield [hit ~ weave(out, "\\n") : source, hit]
+;;
+
+conjure memory_learn_names(canonical) ::
+  forge found be []
+  forge seen be ::
+  ;;
+  iterate hit through regex_find_all(canonical, "^\\\\s*set\\\\s+([\\\\p{L}\\\\p{N}_]+)\\\\s+to\\\\b", "m") ::
+    forge cap be regex_capture(hit, "^\\\\s*set\\\\s+([\\\\p{L}\\\\p{N}_]+)\\\\s+to\\\\b")
+    ponder cap differs void also isnt has(seen, cap[1]) ::
+      seen[cap[1]] be yep
+      found be found + [cap[1]]
+    ;;
+  ;;
+  iterate hit through regex_find_all(canonical, "^\\\\s*to\\\\s+([\\\\p{L}\\\\p{N}_]+)\\\\b", "m") ::
+    forge cap be regex_capture(hit, "^\\\\s*to\\\\s+([\\\\p{L}\\\\p{N}_]+)\\\\b")
+    ponder cap differs void also isnt has(seen, cap[1]) ::
+      seen[cap[1]] be yep
+      found be found + [cap[1]]
+    ;;
+  ;;
+  yield found
+;;
+
+// pairs: [[word, intent], ...], canonical_map: { intent -> canonical_word }
+// Returns [names_tome, synonyms_tome]
+conjure memory_promote_words(pairs, canonical_map, rename) ::
+  forge by_canon be ::
+  ;;
+  forge order be []
+  iterate pair through pairs ::
+    forge word be str(pair[0])
+    forge intent be str(pair[1])
+    ponder has(canonical_map, intent) ::
+      forge canon be str(canonical_map[intent])
+      ponder word differs canon also regex_test(word, "^[\\\\p{L}\\\\p{N}_]+$") ::
+        ponder isnt has(by_canon, canon) ::
+          by_canon[canon] be []
+          order be order + [canon]
+        ;;
+        forge existing be by_canon[canon]
+        forge dup be nope
+        iterate w through existing ::
+          ponder w equals word ::
+            dup be yep
+          ;;
+        ;;
+        ponder isnt dup ::
+          by_canon[canon] be existing + [word]
+        ;;
+      ;;
+    ;;
+  ;;
+
+  forge taken be ::
+  ;;
+  forge names_out be ::
+  ;;
+  forge syns_out be ::
+  ;;
+  iterate canon through order ::
+    forge list_w be []
+    iterate w through by_canon[canon] ::
+      ponder isnt has(taken, w) ::
+        taken[w] be yep
+        list_w be list_w + [w]
+      ;;
+    ;;
+    ponder measure(list_w) > 0 ::
+      syns_out[canon] be list_w
+      ponder rename ::
+        names_out[canon] be list_w[0]
+      ;;
+    ;;
+  ;;
+  yield [names_out, syns_out]
+;;
+
+conjure boards_unmask(source, block_line_counts, texts) ::
+  forge t_count be measure(texts)
+  ponder t_count equals 0 ::
+    yield source
+  ;;
+  forge used be ::
+  ;;
+  forge ls be shatter(source, "\\n")
+  forge n_ls be measure(ls)
+  forge out be []
+  forge i be 0
+  cycle i < n_ls ::
+    forge line be ls[i]
+    forge m be regex_capture(line, "^[ \\\\t]*# sdev:board-block (\\\\d+)[ \\\\t]*$")
+    ponder m differs void ::
+      forge idx be int(m[1])
+      forge idx_k be str(idx)
+      ponder idx >= 0 also idx < t_count also isnt has(used, idx_k) ::
+        used[idx_k] be yep
+        out be out + [texts[idx]]
+        forge blanks be 0
+        forge k be i + 1
+        cycle k < n_ls also trim(ls[k]) equals "" ::
+          blanks be blanks + 1
+          k be k + 1
+        ;;
+        forge max_skip be int(block_line_counts[idx]) - 1
+        forge skip_n be blanks < max_skip ~ blanks : max_skip
+        ponder skip_n > 0 ::
+          i be i + skip_n
+        ;;
+      ;; otherwise ::
+        out be out + [line]
+      ;;
+    ;; otherwise ::
+      out be out + [line]
+    ;;
+    i be i + 1
+  ;;
+
+  forge result be weave(out, "\\n")
+  forge missing be []
+  forge j be 0
+  cycle j < t_count ::
+    ponder isnt has(used, str(j)) ::
+      missing be missing + [texts[j]]
+    ;;
+    j be j + 1
+  ;;
+  ponder measure(missing) > 0 ::
+    result be regex_replace(result, "\\\\s*$", "") + "\\n\\n" + weave(missing, "\\n\\n") + "\\n"
+  ;;
+  yield result
+;;
+
+// =====================================================================
+// Readings become dialect rules.
+//
+// A line the understander rewrote ("make total equal 3 * 4" ->
+// "set total to 3 * 4") becomes a pattern: the parts of the line that come
+// back unchanged in the canonical line are slots, the user's own words stay
+// literal ("make $a equal $b" -> "set $a to $b"). Patterns are grouped and
+// kept only when they were seen often enough and never disagreed.
+// =====================================================================
+
+forge PROMOTE_TOKEN be "\\"(?:[^\\"\\\\\\\\]|\\\\\\\\.)*\\"|'(?:[^'\\\\\\\\]|\\\\\\\\.)*'|[\\\\p{L}\\\\p{N}_]+(?:\\\\.[\\\\p{N}]+)?|\\\\s+|\\\\S"
+forge PROMOTE_KEYWORDS be ["set", "to", "say", "if", "else", "end", "for", "each", "in", "while", "return", "with", "and", "or", "not", "is", "kind", "try", "catch", "throw", "break", "continue", "repeat", "use"]
+forge PROMOTE_SLOTS be ["a", "b", "c", "d", "e", "f", "g", "h"]
+
+// the non-space tokens of a line
+conjure promote_tokens(s) ::
+  forge out be []
+  iterate t through regex_find_all(s, PROMOTE_TOKEN, "gu") ::
+    ponder trim(t) differs "" ::
+      out be out + [t]
+    ;;
+  ;;
+  yield out
+;;
+
+conjure promote_is_keyword(t) ::
+  iterate k through PROMOTE_KEYWORDS ::
+    ponder k equals t ::
+      yield yep
+    ;;
+  ;;
+  yield nope
+;;
+
+// a value a slot may hold: a name, a number or a string (keywords never)
+conjure promote_is_value(t) ::
+  ponder promote_is_keyword(t) ::
+    yield nope
+  ;;
+  yield regex_test(t, "^(?:[\\\\p{L}\\\\p{N}_]+(?:\\\\.[\\\\p{N}]+)?|\\".*\\"|'.*')$", "u")
+;;
+
+// does seq (list of tokens) occur contiguously in toks?
+conjure promote_occurs(seq, toks) ::
+  forge n be measure(seq)
+  forge i be 0
+  cycle i + n <= measure(toks) ::
+    forge ok be yep
+    forge k be 0
+    cycle ok also k < n ::
+      ponder toks[i + k] differs seq[k] ::
+        ok be nope
+      ;;
+      k be k + 1
+    ;;
+    ponder ok ::
+      yield yep
+    ;;
+    i be i + 1
+  ;;
+  yield nope
+;;
+
+// a span may be a slot: it occurs in the canonical line, holds a value,
+// and holds no keyword
+conjure promote_span_ok(seq, ctoks) ::
+  forge has_value be nope
+  iterate t through seq ::
+    ponder promote_is_keyword(t) ::
+      yield nope
+    ;;
+    ponder promote_is_value(t) ::
+      has_value be yep
+    ;;
+  ;;
+  ponder isnt has_value ::
+    yield nope
+  ;;
+  ponder isnt promote_is_value(seq[0]) also seq[0] differs "(" also seq[0] differs "[" also seq[0] differs "-" ::
+    yield nope
+  ;;
+  yield promote_occurs(seq, ctoks)
+;;
+
+// [pattern, template] for one rewrite, or void when it cannot be generalized
+conjure promote_generalize(original, canonical) ::
+  ponder contains(canonical, "\\n") either trim(original) equals "" ::
+    yield void
+  ;;
+  forge otoks be promote_tokens(original)
+  forge ctoks be promote_tokens(canonical)
+  forge parts be []
+  forge slots be []
+  forge literal_words be 0
+  forge i be 0
+  cycle i < measure(otoks) ::
+    forge best be 0
+    forge j be measure(otoks)
+    cycle j > i also best equals 0 ::
+      ponder promote_span_ok(portion(otoks, i, j), ctoks) ::
+        best be j
+      ;;
+      j be j - 1
+    ;;
+    ponder best > 0 also measure(slots) < measure(PROMOTE_SLOTS) ::
+      forge seq be portion(otoks, i, best)
+      // the same text twice is the same slot
+      forge name be ""
+      iterate s through slots ::
+        ponder weave(s[1], " ") equals weave(seq, " ") ::
+          name be s[0]
+        ;;
+      ;;
+      ponder name equals "" ::
+        name be PROMOTE_SLOTS[measure(slots)]
+        slots be slots + [[name, seq]]
+      ;;
+      parts be parts + ["$" + name]
+      i be best
+    ;; otherwise ::
+      ponder regex_test(otoks[i], "^[\\\\p{L}_]", "u") ::
+        literal_words be literal_words + 1
+      ;;
+      parts be parts + [otoks[i]]
+      i be i + 1
+    ;;
+  ;;
+  // a pattern needs words of its own, or it would match every line
+  ponder literal_words equals 0 either measure(slots) equals 0 ::
+    yield void
+  ;;
+  // the template: the canonical line with each slot's tokens replaced, longest first
+  forge out be []
+  forge k be 0
+  cycle k < measure(ctoks) ::
+    forge hit be ""
+    forge hit_len be 0
+    iterate s through slots ::
+      forge n be measure(s[1])
+      ponder n > hit_len also k + n <= measure(ctoks) ::
+        ponder weave(portion(ctoks, k, k + n), "\\u0001") equals weave(s[1], "\\u0001") ::
+          hit be s[0]
+          hit_len be n
+        ;;
+      ;;
+    ;;
+    ponder hit_len > 0 ::
+      out be out + ["$" + hit]
+      k be k + hit_len
+    ;; otherwise ::
+      out be out + [ctoks[k]]
+      k be k + 1
+    ;;
+  ;;
+  yield [promote_join(parts), promote_join(out)]
+;;
+
+// join tokens with single spaces, but not inside calls, indexes or before commas
+conjure promote_join(toks) ::
+  forge s be ""
+  forge prev be ""
+  iterate t through toks ::
+    ponder s equals "" either t equals "," either t equals ")" either t equals "]" either t equals "." either prev equals "(" either prev equals "[" either prev equals "." either (t equals "(" also regex_test(prev, "^[\\\\p{L}\\\\p{N}_]", "u")) either (t equals "[" also regex_test(prev, "^[\\\\p{L}\\\\p{N}_\\\\])]", "u")) ::
+      s be s + t
+    ;; otherwise ::
+      s be s + " " + t
+    ;;
+    prev be t
+  ;;
+  yield s
+;;
+
+// entries: [[original, canonical, hits], ...]
+// Returns [[pattern, template, hits, example_original, example_canonical], ...]
+// for every pattern seen at least min_hits times that never disagreed.
+conjure memory_promote_lines(entries, min_hits) ::
+  forge order be []
+  forge by_pattern be ::
+  ;;
+  iterate e through entries ::
+    forge g be promote_generalize(str(e[0]), str(e[1]))
+    ponder g differs void ::
+      forge key be g[0]
+      ponder isnt has(by_pattern, key) ::
+        by_pattern[key] be [g[1], 0, str(e[0]), str(e[1]), yep]
+        order be order + [key]
+      ;;
+      forge cur be by_pattern[key]
+      ponder cur[0] differs g[1] ::
+        // the same words were read two ways: not a rule
+        by_pattern[key] be [cur[0], cur[1], cur[2], cur[3], nope]
+      ;; otherwise ::
+        by_pattern[key] be [cur[0], cur[1] + e[2], cur[2], cur[3], cur[4]]
+      ;;
+    ;;
+  ;;
+  forge out be []
+  iterate key through order ::
+    forge cur be by_pattern[key]
+    ponder cur[4] also cur[1] >= min_hits ::
+      out be out + [[key, cur[0], cur[1], cur[2], cur[3]]]
+    ;;
+  ;;
+  yield out
+;;
+`;
   }
 });
 
@@ -24166,14 +24599,14 @@ function registerFunctional(builtins) {
       if (args.length !== 1) throw new SdevError2("memoize() takes 1 argument", line);
       const fn2 = args[0];
       if (!fn2 || typeof fn2 !== "object" || !("call" in fn2)) throw new SdevError2("Argument must be a function", line);
-      const cache2 = /* @__PURE__ */ new Map();
+      const cache3 = /* @__PURE__ */ new Map();
       return {
         type: "builtin",
         call: (innerArgs, innerLine) => {
           const key = JSON.stringify(innerArgs);
-          if (cache2.has(key)) return cache2.get(key);
+          if (cache3.has(key)) return cache3.get(key);
           const result = fn2.call(innerArgs, innerLine);
-          cache2.set(key, result);
+          cache3.set(key, result);
           return result;
         }
       };
@@ -33021,6 +33454,7 @@ function load() {
       memoryApplyLines: env2.get("memory_apply_lines", 0),
       memoryLearnNames: env2.get("memory_learn_names", 0),
       promoteWords: env2.get("memory_promote_words", 0),
+      promoteLines: env2.get("memory_promote_lines", 0),
       boardsUnmask: env2.get("boards_unmask", 0),
       brainInstructions: env2.get("brain_instructions", 0),
       brainInput: env2.get("brain_input", 0),
@@ -49486,9 +49920,9 @@ __export(micro_brain_exports, {
 async function initMicroBrainCache() {
   if (typeof window !== "undefined" && "caches" in window) {
     try {
-      const cache2 = await window.caches.open(MICRO_BRAIN_CACHE_KEY);
-      if (!await cache2.match("/__sdev_micro_brain_weights.bin")) {
-        await cache2.put(
+      const cache3 = await window.caches.open(MICRO_BRAIN_CACHE_KEY);
+      if (!await cache3.match("/__sdev_micro_brain_weights.bin")) {
+        await cache3.put(
           "/__sdev_micro_brain_weights.bin",
           new Response(new Blob([new Float32Array(12 * 64).buffer], { type: "application/octet-stream" }), {
             headers: { "Content-Type": "application/octet-stream", "X-Sdev-Micro-Brain": MICRO_BRAIN_VERSION }
@@ -52865,6 +53299,7 @@ function inherit(base, child) {
   const enabledFeatures = mergeUniqueLists(base.enabledFeatures, child.enabledFeatures);
   const attachedExtensions = mergeUniqueLists(base.attachedExtensions, child.attachedExtensions);
   const attachedLibraries = mergeUniqueLists(base.attachedLibraries, child.attachedLibraries);
+  const patterns = [...child.patterns ?? [], ...base.patterns ?? []];
   return {
     ...child,
     names: { ...base.names, ...child.names },
@@ -52877,7 +53312,8 @@ function inherit(base, child) {
     ...disabledFeatures ? { disabledFeatures } : {},
     ...enabledFeatures ? { enabledFeatures } : {},
     ...attachedExtensions ? { attachedExtensions } : {},
-    ...attachedLibraries ? { attachedLibraries } : {}
+    ...attachedLibraries ? { attachedLibraries } : {},
+    ...patterns.length ? { patterns } : {}
   };
 }
 var WORD_RE = /^[\p{L}\p{N}_][\p{L}\p{N}_]*$/u;
@@ -53010,6 +53446,73 @@ function preludeSource(spec) {
     parts.push(spec.constructs.functions.map((f3) => f3.source.trim()).join("\n\n"));
   }
   return parts.length > 0 ? parts.join("\n\n") + "\n" : "";
+}
+
+// src/lang/dialect/patterns.ts
+var SLOT = /\$([A-Za-z_][A-Za-z0-9_]*)/g;
+var escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+var WORD = /[\p{L}\p{N}_]/u;
+function literalRe(text2, before, after) {
+  let out = "";
+  const pieces = text2.split(/(\s+)/);
+  for (let i = 0; i < pieces.length; i++) {
+    const p = pieces[i];
+    if (!p) continue;
+    if (/^\s+$/.test(p)) {
+      const l = pieces[i - 1]?.slice(-1) ?? before;
+      const r = pieces[i + 1]?.[0] ?? after;
+      out += WORD.test(l) && WORD.test(r) ? "\\s+" : "\\s*";
+    } else out += escapeRe(p);
+  }
+  return out;
+}
+function compileLinePattern(rule) {
+  const pattern = rule.pattern.trim();
+  if (!pattern || !rule.template.trim()) return null;
+  const slots = [];
+  let re2 = "^";
+  let last = 0;
+  for (const m2 of pattern.matchAll(SLOT)) {
+    const lit = pattern.slice(last, m2.index);
+    re2 += literalRe(lit, "", "$");
+    if (lit && WORD.test(lit.slice(-1))) re2 += "\\b";
+    if (slots.includes(m2[1])) re2 += `\\k<${m2[1]}>`;
+    else {
+      slots.push(m2[1]);
+      re2 += `(?<${m2[1]}>.+?)`;
+    }
+    last = m2.index + m2[0].length;
+  }
+  const tail = pattern.slice(last);
+  if (tail && WORD.test(tail[0]) && last > 0) re2 += "\\b";
+  re2 += literalRe(tail, last > 0 ? "$" : "", "") + "$";
+  if (!slots.length && !pattern) return null;
+  try {
+    return { rule, re: new RegExp(re2, "iu"), slots };
+  } catch {
+    return null;
+  }
+}
+function applyLinePatterns(code, compiled) {
+  const text2 = code.trim();
+  if (!text2) return null;
+  for (const c of compiled) {
+    const m2 = c.re.exec(text2);
+    if (!m2) continue;
+    const groups = m2.groups ?? {};
+    return c.rule.template.replace(SLOT, (all, name) => name in groups ? groups[name].trim() : all);
+  }
+  return null;
+}
+var cache2 = /* @__PURE__ */ new WeakMap();
+function compiledPatterns(rules) {
+  if (!rules?.length) return [];
+  let c = cache2.get(rules);
+  if (!c) {
+    c = rules.map(compileLinePattern).filter((x) => x !== null);
+    cache2.set(rules, c);
+  }
+  return c;
 }
 
 // src/lang/dialect/dialect-runner.ts
@@ -53496,7 +53999,8 @@ var RESERVED_DIALECT_FNS = /* @__PURE__ */ new Set([
   "dialect_operators",
   "dialect_features",
   "dialect_extensions",
-  "dialect_libraries"
+  "dialect_libraries",
+  "dialect_patterns"
 ]);
 function cleanUnique(items) {
   return Array.from(new Set((items ?? []).map((s) => s.trim()).filter(Boolean)));
@@ -53620,6 +54124,15 @@ function serializeDialectToSdev(spec) {
   }
   pushFlatStringListFn(lines, "dialect_extensions", cleanUnique(spec.attachedExtensions));
   pushFlatStringListFn(lines, "dialect_libraries", cleanUnique(spec.attachedLibraries));
+  const patterns = (spec.patterns ?? []).filter((p) => p.pattern.trim() && p.template.trim());
+  if (patterns.length > 0) {
+    lines.push("", "to dialect_patterns", "  return [");
+    patterns.forEach((p, idx) => {
+      const comma = idx < patterns.length - 1 ? "," : "";
+      lines.push(`    [${[p.pattern, p.template, p.about ?? ""].map(quoteSdev).join(", ")}]${comma}`);
+    });
+    lines.push("  ]", "end");
+  }
   const fns = spec.constructs?.functions ?? [];
   if (fns.length > 0) {
     lines.push("", "# Custom dialect functions");
@@ -53770,6 +54283,13 @@ function parseDialectFromSdev(source) {
     }
     spec.constructs.operators = ops;
   }
+  if (byName.has("dialect_patterns")) {
+    const patterns = [];
+    for (const row of extractNestedStringLists(byName.get("dialect_patterns").body)) {
+      if (row.length >= 2 && row[0] && row[1]) patterns.push({ pattern: row[0], template: row[1], ...row[2] ? { about: row[2] } : {} });
+    }
+    if (patterns.length) spec.patterns = patterns;
+  }
   if (byName.has("dialect_features")) {
     const disabled = [];
     const enabled = [];
@@ -53866,7 +54386,7 @@ function reverseDict(spec) {
   }
   return dict;
 }
-function escapeRe(s) {
+function escapeRe2(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 function desugarOperators(code, spec) {
@@ -53874,7 +54394,7 @@ function desugarOperators(code, spec) {
   const ops = [...spec.constructs.operators].sort((a, b) => b.symbol.length - a.symbol.length);
   const atom = String.raw`(?:[\p{L}\p{N}_]+(?:\([^()]*\))?|"[^"]*")`;
   for (const op of ops) {
-    const re2 = new RegExp(`(${atom})\\s*${escapeRe(op.symbol)}\\s*(${atom})`, "gu");
+    const re2 = new RegExp(`(${atom})\\s*${escapeRe2(op.symbol)}\\s*(${atom})`, "gu");
     for (let pass = 0; pass < 8; pass++) {
       const next = out.replace(re2, (_m, a, b) => `${op.fn}(${a}, ${b})`);
       if (next === out) break;
@@ -53997,8 +54517,19 @@ function canonicalize(source, spec, opts = {}) {
   const disabled = new Set((spec.disabledFeatures ?? []).map((s) => s.trim()).filter(Boolean));
   const unitSuffixes = Boolean(spec.enabledFeatures?.includes("unit-suffixes"));
   const diagnostics = [];
+  const patterns = compiledPatterns(spec.patterns);
   const lines = source.split("\n").map((raw, idx) => {
-    const masked = mask(splitLine(raw, marker));
+    const segs = splitLine(raw, marker);
+    if (patterns.length) {
+      const code2 = segs.filter((s) => s.kind !== "comment").map((s) => s.text).join("");
+      const hit = applyLinePatterns(code2, patterns);
+      if (hit !== null) {
+        const comment = segs.find((s) => s.kind === "comment");
+        const indent = /^\s*/.exec(raw)[0];
+        return `${indent}${hit}${comment ? ` #${comment.text.slice(marker.length)}` : ""}`.replace(/\s+$/, "");
+      }
+    }
+    const masked = mask(segs);
     const { strings } = masked;
     let line = masked.line;
     let commentBody = masked.comment === null ? null : masked.comment.slice(marker.length);
@@ -54387,7 +54918,7 @@ function scanAsks(lines, words) {
       numeric.add(name);
       continue;
     }
-    const n = escapeRe(name);
+    const n = escapeRe2(name);
     const arithmetic = new RegExp(`${edge}${n}${tail}\\s*[-*/%]|[-*/%]\\s*${edge}${n}${tail}`, "u");
     const againstNumber = new RegExp(
       `${edge}${n}${tail}\\s*(?:is(?:\\s+not)?|equals|==|!=|>=|<=|>|<|is\\s+(?:greater|less|more|bigger|smaller)(?:\\s+than)?|(?:greater|less|more|bigger|smaller)\\s+than)\\s*-?\\d`,
@@ -54397,7 +54928,7 @@ function scanAsks(lines, words) {
     if (arithmetic.test(body) || againstNumber.test(body) || plusNumber.test(body)) numeric.add(name);
   }
   for (const a of names) for (const b of names) {
-    if (new RegExp(`${edge}${escapeRe(a)}${tail}\\s*\\+\\s*${edge}${escapeRe(b)}${tail}`, "u").test(body)) {
+    if (new RegExp(`${edge}${escapeRe2(a)}${tail}\\s*\\+\\s*${edge}${escapeRe2(b)}${tail}`, "u").test(body)) {
       numeric.add(a);
       numeric.add(b);
     }
@@ -55454,7 +55985,7 @@ var CACHE_KEY = "sdev_extensions_cache";
 var ENABLED_KEY = "sdev_extensions_enabled";
 var EXT_PRAGMA_PREFIX = "#!ext ";
 var db = supabase;
-function escapeRe2(s) {
+function escapeRe3(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 function normalizeExtensionKind(kind) {
@@ -55701,7 +56232,7 @@ function compileHeaderPattern(patternLine) {
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i];
     if (part.type === "lit") {
-      let escaped = escapeRe2(part.text).replace(/\\?\s+/g, "\\s+");
+      let escaped = escapeRe3(part.text).replace(/\\?\s+/g, "\\s+");
       if (/^[\p{L}\p{N}_]/u.test(part.text)) escaped = `\\b${escaped}`;
       if (/[\p{L}\p{N}_]$/u.test(part.text)) escaped = `${escaped}\\b`;
       regexStr += escaped;
@@ -55760,7 +56291,7 @@ function dedentLines(lines) {
 function renderTemplate(template, baseIndent, bindings, bodyLines, bodyPlaceholder, uniqueId) {
   let out = template.replace(/\b__(rep|it|i|tmp)\b/g, (_m, k) => `__${k}_${uniqueId}`);
   for (const [k, v] of Object.entries(bindings)) {
-    out = out.replace(new RegExp(`\\$${escapeRe2(k)}\\b`, "g"), () => v.trim());
+    out = out.replace(new RegExp(`\\$${escapeRe3(k)}\\b`, "g"), () => v.trim());
   }
   const result = [];
   for (const line of out.split("\n")) {
@@ -56331,7 +56862,7 @@ function joinContinuationOperators(lines, boardFlags, ops) {
     if (!boardFlags[i] && out.length > 0) {
       const trimmed = cur.trimStart();
       const matched = infixSyms.find(
-        (s) => /^[\p{L}_]/u.test(s) ? new RegExp(`^${escapeRe2(s)}\\b`, "u").test(trimmed) : trimmed.startsWith(s)
+        (s) => /^[\p{L}_]/u.test(s) ? new RegExp(`^${escapeRe3(s)}\\b`, "u").test(trimmed) : trimmed.startsWith(s)
       );
       if (matched) {
         const prev = out[out.length - 1];
@@ -56369,7 +56900,7 @@ function desugarOperatorsInternal(source, exts) {
     if (!code.trim()) return line;
     if (/^\s*(?:to|conjure|func|def)\s+[\p{L}\p{N}_]+/u.test(code) && !code.includes("=>")) return line;
     const hasAnyOp = ops.some(
-      (o) => o.isWord ? new RegExp(`\\b${escapeRe2(o.symbol)}\\b`, "u").test(code) : code.includes(o.symbol)
+      (o) => o.isWord ? new RegExp(`\\b${escapeRe3(o.symbol)}\\b`, "u").test(code) : code.includes(o.symbol)
     );
     if (!hasAnyOp) return line;
     const indent = line.slice(0, line.length - line.trimStart().length);
@@ -56478,22 +57009,22 @@ function readCache() {
     return {};
   }
 }
-function writeCache(cache2) {
+function writeCache(cache3) {
   if (typeof localStorage === "undefined") return;
-  localStorage.setItem(CACHE_KEY2, JSON.stringify(cache2));
+  localStorage.setItem(CACHE_KEY2, JSON.stringify(cache3));
 }
 function cachedLibraries() {
   return Object.values(readCache());
 }
 function cacheBundle(bundle) {
-  const cache2 = readCache();
-  cache2[bundle.address] = bundle;
-  writeCache(cache2);
+  const cache3 = readCache();
+  cache3[bundle.address] = bundle;
+  writeCache(cache3);
 }
 function forgetBundle(address) {
-  const cache2 = readCache();
-  delete cache2[address];
-  writeCache(cache2);
+  const cache3 = readCache();
+  delete cache3[address];
+  writeCache(cache3);
 }
 
 // src/lang/dialect/registry.ts
@@ -56510,7 +57041,7 @@ function libraryReferences(source) {
 }
 async function fetchLibrary(address) {
   const key = formatAddress(address);
-  const cache2 = readCache();
+  const cache3 = readCache();
   try {
     const { data: owner } = await db2.from("usernames").select("user_id").eq("username", address.username).maybeSingle();
     if (!owner) throw new Error(`No user named @${address.username}.`);
@@ -56523,7 +57054,7 @@ async function fetchLibrary(address) {
     cacheBundle(bundle);
     return bundle;
   } catch (e) {
-    const offline = cache2[key] ?? cache2[formatAddress({ ...address, version: null })];
+    const offline = cache3[key] ?? cache3[formatAddress({ ...address, version: null })];
     if (offline) return offline;
     throw e instanceof Error ? e : new Error(`Could not resolve ${key}.`);
   }
