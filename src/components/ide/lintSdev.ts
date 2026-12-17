@@ -1,6 +1,11 @@
+import { catalogMessage, type MessageArgs, type MessageId } from '@/lang/diagnostics/messages';
+
 export interface Problem {
   severity: 'error' | 'warning' | 'info';
   message: string;
+  /** catalogue id + arguments, so the IDE can show the message in the reader's language and dialect */
+  messageId?: MessageId;
+  messageArgs?: MessageArgs;
   line: number;
   col?: number;
   file?: string;
@@ -82,6 +87,10 @@ function stripLineComment(line: string): string {
   return line;
 }
 
+function caught(severity: Problem['severity'], line: number, messageId: MessageId, messageArgs: MessageArgs): Problem {
+  return { severity, line, message: catalogMessage(messageId, messageArgs), messageId, messageArgs };
+}
+
 function lintCanonical(code: string, opts: LintEditorOptions = {}): Problem[] {
   const problems: Problem[] = [];
   const lines = code.split('\n');
@@ -124,7 +133,7 @@ function lintCanonical(code: string, opts: LintEditorOptions = {}): Problem[] {
       else if (ch === ']') openBrackets--;
     }
     if (openString) {
-      problems.push({ severity: 'error', line: stringStartLine, message: `Unterminated string starting on line ${stringStartLine}.` });
+      problems.push(caught('error', stringStartLine, 'unterminated-string', { line: stringStartLine }));
       openString = null;
     }
 
@@ -150,15 +159,19 @@ function lintCanonical(code: string, opts: LintEditorOptions = {}): Problem[] {
   });
 
   if (openBlocks > 0) {
-    problems.push({ severity: 'error', line: lines.length, message: `${openBlocks} unclosed block${openBlocks === 1 ? '' : 's'} — missing ";;"`});
+    problems.push(caught('error', lines.length, 'unclosed-blocks', { count: openBlocks, s: openBlocks === 1 ? '' : 's', closer: ';;' }));
   } else if (openBlocks < 0) {
-    problems.push({ severity: 'error', line: lines.length, message: `${-openBlocks} extra ";;" — too many block closers` });
+    problems.push(caught('error', lines.length, 'extra-block-closers', { count: -openBlocks, closer: ';;' }));
   }
   if (openParens !== 0) {
-    problems.push({ severity: 'error', line: lines.length, message: openParens > 0 ? `${openParens} unclosed parenthesis` : `${-openParens} extra closing parens` });
+    problems.push(openParens > 0
+      ? caught('error', lines.length, 'unclosed-parens', { count: openParens })
+      : caught('error', lines.length, 'extra-parens', { count: -openParens }));
   }
   if (openBrackets !== 0) {
-    problems.push({ severity: 'error', line: lines.length, message: openBrackets > 0 ? `${openBrackets} unclosed brackets [` : `${-openBrackets} extra closing brackets ]` });
+    problems.push(openBrackets > 0
+      ? caught('error', lines.length, 'unclosed-brackets', { count: openBrackets })
+      : caught('error', lines.length, 'extra-brackets', { count: -openBrackets }));
   }
 
   return problems.slice(0, 100);

@@ -18,7 +18,21 @@ import { applyFmath, writeBlobToMemory, readSliceFromMemory } from './seed-vm.mj
 import { translateSource, type TranslatorDialect } from '@/lang/tools/translator';
 import type { WebState } from '@/lang/stdlib/web';
 
-export class WasmSubsetError extends Error {}
+export class WasmSubsetError extends Error {
+  /** the line the reference compiler named, in the source given to runWasm */
+  line?: number;
+  constructor(message: string, line?: number) {
+    super(message);
+    if (line) this.line = line;
+  }
+}
+
+/** `[sdev v2] line N: …` → N (0 when the compiler did not know the line) */
+function compilerLine(e: unknown): number | undefined {
+  const m = /^\[sdev v2\] line (\d+): /.exec(e instanceof Error ? e.message : String(e));
+  const n = m ? Number(m[1]) : 0;
+  return n > 0 ? n : undefined;
+}
 
 export function webStateFromRawDocument(doc: string): WebState {
   const titleMatch = doc.match(/<title>([\s\S]*?)<\/title>/i);
@@ -155,7 +169,7 @@ export async function runWasm(
   source: string,
   modules?: Record<string, string>,
   options: RunWasmOptions = {},
-): Promise<{ success: boolean; output: string[]; error: string | null; webHtml?: string | null; webState?: WebState | null }> {
+): Promise<{ success: boolean; output: string[]; error: string | null; errorLine?: number; webHtml?: string | null; webState?: WebState | null }> {
   const output: string[] = [];
   let webHtml: string | null = null;
 
@@ -199,9 +213,9 @@ export async function runWasm(
     } catch (e) {
       const msg = (e instanceof Error ? e.message : String(e)).replace(/^\[sdev v2\] line \d+: /, '');
       if (isDiagnosticError(msg)) {
-        return { success: false, output: [], error: msg };
+        return { success: false, output: [], error: msg, errorLine: compilerLine(e) };
       }
-      throw new WasmSubsetError(msg);
+      throw new WasmSubsetError(msg, compilerLine(e));
     }
 
     try {
@@ -210,10 +224,10 @@ export async function runWasm(
     } catch (e) {
       const msg = (e instanceof Error ? e.message : String(e)).replace(/^\[sdev v2\] line \d+: /, '');
       if (isDiagnosticError(msg)) {
-        return { success: false, output: [], error: msg };
+        return { success: false, output: [], error: msg, errorLine: compilerLine(e) };
       }
       // Signal "not in stage-0 subset" so the dispatcher can fall back to the understander.
-      throw new WasmSubsetError(msg);
+      throw new WasmSubsetError(msg, compilerLine(e));
     }
 
     if (compiledProgramCache.size >= COMPILED_CACHE_MAX) {

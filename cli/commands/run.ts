@@ -11,7 +11,7 @@ import { stripSignature } from '@/lang/dialect/signature';
 import { definedNames } from '@/lang/agent/sense';
 import { die, flag, runOptions, SDEVC_MAGIC, value } from '../args';
 import { runEditor } from '../editor';
-import { explainAgent, localModules, prepare, prepareAsync, readSource, runPrepared, type PrepareOptions } from '../pipeline';
+import { explainAgent, localModules, prepare, prepareAsync, readSource, runErrorMessage, runPrepared, type PrepareOptions } from '../pipeline';
 import { activeDialect, activeSlug, runtimePreference, setActiveSlug, setRuntimePreference } from '../store';
 import { VERSION } from '../version';
 import { buildLock, formatLock, LOCK_FILE } from '@/lang/dialect/lockfile';
@@ -49,7 +49,7 @@ export async function cmdRun(file?: string): Promise<void> {
   const prepared = await prepareAsync(readSource(targetFile), { ...opts, file: targetFile });
   if (opts.explain) explainAgent(prepared.agent);
   const outcome = await runPrepared(prepared, targetFile, opts);
-  if (!outcome.success) die(outcome.error ?? 'program failed');
+  if (!outcome.success) die(runErrorMessage(prepared, outcome, value('--messages')));
   const outPath = value('-o', '--out');
   if (outPath && outcome.webHtml) {
     writeFileSync(resolve(process.cwd(), outPath), outcome.webHtml);

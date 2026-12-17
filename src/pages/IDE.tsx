@@ -49,6 +49,7 @@ import type { IdeFile, IdeFolder, SidePanel, BottomPanel, RunMode, IdeSettings }
 import type { UiState, UiCallback } from '@/lang/stdlib/ui';
 import type { WebState } from '@/lang/stdlib/web';
 import type { DialectSpec } from '@/lang/dialect/spec';
+import { useSitePreferences } from '@/contexts/SitePreferencesContext';
 import { SdevMark } from '@/components/site/SdevMark';
 
 /**
@@ -408,7 +409,28 @@ export default function IDEPage() {
     return files.map((f) => `${ideFileRelPath(f, folders)}:${f.content.length}`).join('|');
   }, [activeIsCortex, files, folders]);
 
-  const [problems, setProblems] = useState<Problem[]>([]);
+  const [rawProblems, setProblems] = useState<Problem[]>([]);
+  const { lang: siteLang } = useSitePreferences();
+  // Problems in the reader's language, keywords spelled the active dialect's way
+  const [problems, setShownProblems] = useState<Problem[]>([]);
+  useEffect(() => {
+    const dialect = activeDialectCtx ?? getActiveDialect();
+    if (!rawProblems.some((p) => p.messageId)) {
+      setShownProblems(rawProblems);
+      return;
+    }
+    let cancelled = false;
+    void import('@/lang/diagnostics/messages').then((m) => {
+      if (cancelled) return;
+      const lang = m.chooseMessageLanguage({ dialect, preferred: siteLang });
+      setShownProblems(
+        m.wantsLocalizedErrors(lang, dialect)
+          ? rawProblems.map((p) => (p.messageId ? { ...p, message: m.renderMessage(p.messageId, p.messageArgs, { lang, dialect }) } : p))
+          : rawProblems
+      );
+    });
+    return () => { cancelled = true; };
+  }, [rawProblems, siteLang, activeDialectCtx]);
   useEffect(() => {
     let cancelled = false;
     setProblems([]);
@@ -705,10 +727,23 @@ export default function IDEPage() {
           moduleMap[f.name] = source;
           moduleMap['./' + f.name] = source;
         }
+        // errors in the reader's language, with keywords spelled the dialect's way
+        const reword = async (msg: string, line?: number): Promise<string> => {
+          const m = await import('@/lang/diagnostics/messages');
+          const lang = m.chooseMessageLanguage({ dialect: activeDialect, preferred: siteLang });
+          if (!m.wantsLocalizedErrors(lang, activeDialect)) return msg;
+          const { preludeSource } = await import('@/lang/dialect/spec');
+          const prelude = activeDialect ? preludeSource(activeDialect) : '';
+          const offset = prelude ? prelude.split('\n').length : 0;
+          return m.localizeError(msg, { lang, dialect: activeDialect, line: m.authorLine(line, offset), source: body, lineOffset: offset });
+        };
         try {
-          return await runWasm(body, moduleMap, { sourceLanguage: selectedLanguage, dialect: activeDialect });
+          const r = await runWasm(body, moduleMap, { sourceLanguage: selectedLanguage, dialect: activeDialect });
+          return r.success || !r.error ? r : { ...r, error: await reword(r.error, r.errorLine) };
         } catch (e) {
-          if (e instanceof WasmSubsetError) return { notCompiled: e.message };
+          if (e instanceof WasmSubsetError) {
+            return { notCompiled: activeDialect ? await reword(`the self-hosted sdev compiler cannot compile this yet: ${e.message}`, e.line) : e.message };
+          }
           throw e;
         }
       };
@@ -805,11 +840,15 @@ export default function IDEPage() {
             return;
           }
           if (activeDialect || noUnderstand) {
-            setOutput([
-              `✗ the self-hosted sdev compiler cannot compile this yet: ${r.notCompiled}`,
-              '  v2 runs only on the self-hosted toolchain — no JavaScript fallback.',
-              '  Switch runtime to v1 or add #!sdev v1 while this feature is being self-hosted.',
-            ]);
+            setOutput(
+              activeDialect
+                ? [`✗ ${r.notCompiled}`]
+                : [
+                    `✗ the self-hosted sdev compiler cannot compile this yet: ${r.notCompiled}`,
+                    '  v2 runs only on the self-hosted toolchain — no JavaScript fallback.',
+                    '  Switch runtime to v1 or add #!sdev v1 while this feature is being self-hosted.',
+                  ]
+            );
             setError(r.notCompiled);
             setStatusMsg('✗ not yet self-hosted');
             setBottomPanel('terminal');
@@ -1236,7 +1275,7 @@ export default function IDEPage() {
         setIsRunning(false);
       }
     },
-    [activeFile, activeDialectCtx, runMode, selectedLanguage, translate, recordRun, files, bottomPanel]
+    [activeFile, activeDialectCtx, runMode, selectedLanguage, translate, recordRun, files, bottomPanel, siteLang]
   );
 
   const reunderstandCurrentFile = useCallback(async () => {

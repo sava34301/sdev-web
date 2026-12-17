@@ -16,7 +16,7 @@ export function value(name: string, short?: string): string | undefined {
 }
 
 const FLAGS_WITH_VALUES = new Set([
-  '--dialect', '--lang', '--to', '--from', '-o', '--out', '--as', '--ld',
+  '--dialect', '--lang', '--messages', '--to', '--from', '-o', '--out', '--as', '--ld',
   '--runtime', '--name', '--about', '--agent', '--brain', '--target',
   '--module', '--template', '-t', '--password', '--symbol',
 ]);
@@ -176,6 +176,7 @@ OPTIONS
   --runtime <v1|v2>       Override the runtime
   --no-ext                Ignore enabled extensions
   --lang <Language>       Source language for the lexer
+  --messages <en|bg|es|fr|de>  Language for error messages (default: the dialect's, or SDEV_LANG)
   --agent <mode>          off | auto | on | strict (or local / online)
   --brain <where>         auto (this computer's AI, free) | local | online (website AI, uses credits) | none
                           SDEV_AGENT_LOCAL_URL / SDEV_AGENT_LOCAL_MODEL pick the local model (default Ollama, qwen2.5-coder:7b)

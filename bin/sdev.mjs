@@ -4191,6 +4191,11 @@ __export(wasm_runtime_exports, {
   webStateFromRawDocument: () => webStateFromRawDocument,
   withStdlib: () => withStdlib
 });
+function compilerLine(e) {
+  const m2 = /^\[sdev v2\] line (\d+): /.exec(e instanceof Error ? e.message : String(e));
+  const n = m2 ? Number(m2[1]) : 0;
+  return n > 0 ? n : void 0;
+}
 function webStateFromRawDocument(doc) {
   const titleMatch = doc.match(/<title>([\s\S]*?)<\/title>/i);
   const title = titleMatch ? titleMatch[1].trim() : "sdev Web App";
@@ -4287,9 +4292,9 @@ async function runWasm(source, modules, options = {}) {
     } catch (e) {
       const msg = (e instanceof Error ? e.message : String(e)).replace(/^\[sdev v2\] line \d+: /, "");
       if (isDiagnosticError(msg)) {
-        return { success: false, output: [], error: msg };
+        return { success: false, output: [], error: msg, errorLine: compilerLine(e) };
       }
-      throw new WasmSubsetError(msg);
+      throw new WasmSubsetError(msg, compilerLine(e));
     }
     try {
       program = await compile(source, modules ?? null);
@@ -4297,9 +4302,9 @@ async function runWasm(source, modules, options = {}) {
     } catch (e) {
       const msg = (e instanceof Error ? e.message : String(e)).replace(/^\[sdev v2\] line \d+: /, "");
       if (isDiagnosticError(msg)) {
-        return { success: false, output: [], error: msg };
+        return { success: false, output: [], error: msg, errorLine: compilerLine(e) };
       }
-      throw new WasmSubsetError(msg);
+      throw new WasmSubsetError(msg, compilerLine(e));
     }
     if (compiledProgramCache.size >= COMPILED_CACHE_MAX) {
       const oldest = compiledProgramCache.keys().next().value;
@@ -4486,6 +4491,12 @@ var init_wasm_runtime = __esm({
     init_seed_vm();
     init_translator();
     WasmSubsetError = class extends Error {
+      /** the line the reference compiler named, in the source given to runWasm */
+      line;
+      constructor(message, line) {
+        super(message);
+        if (line) this.line = line;
+      }
     };
     STDLIB = {};
     try {
@@ -33756,6 +33767,16 @@ function sdevPromoteWords(pairs, canonicalMap, rename) {
     return null;
   }
 }
+function sdevPromoteLines(entries, minHits) {
+  const e = load();
+  if (!e) return null;
+  try {
+    const r = e.promoteLines.call([entries, minHits], 0);
+    return Array.isArray(r) ? r : null;
+  } catch {
+    return null;
+  }
+}
 function sdevBoardsUnmask(source, blockLineCounts, texts) {
   const e = load();
   if (!e) return null;
@@ -52948,6 +52969,7 @@ function value(name, short) {
 var FLAGS_WITH_VALUES = /* @__PURE__ */ new Set([
   "--dialect",
   "--lang",
+  "--messages",
   "--to",
   "--from",
   "-o",
@@ -53093,7 +53115,7 @@ AGENT (understands however you write)
   agent status            What the agent has learned from your programs
   agent explain <file>    Show what it understood, line by line
   agent understand <file> Print the canonical sdev for a file [-o out]
-  agent promote <name>    Turn what it learned into a dialect [--rename]
+  agent promote <name>    Turn what it learned (words + line patterns) into a dialect [--rename] [--min-hits N]
   agent forget            Clear the agent's memory
 
 SETTINGS
@@ -53109,6 +53131,7 @@ OPTIONS
   --runtime <v1|v2>       Override the runtime
   --no-ext                Ignore enabled extensions
   --lang <Language>       Source language for the lexer
+  --messages <en|bg|es|fr|de>  Language for error messages (default: the dialect's, or SDEV_LANG)
   --agent <mode>          off | auto | on | strict (or local / online)
   --brain <where>         auto (this computer's AI, free) | local | online (website AI, uses credits) | none
                           SDEV_AGENT_LOCAL_URL / SDEV_AGENT_LOCAL_MODEL pick the local model (default Ollama, qwen2.5-coder:7b)
@@ -55610,6 +55633,49 @@ function promoteToDialect(opts = {}) {
   }
   return spec;
 }
+var sameCode = (a, b) => a.replace(/\s+/g, " ").trim() === b.replace(/\s+/g, " ").trim();
+var codeLines = (s) => s.split("\n").map((l) => l.replace(/\s+$/, "")).filter((l) => l.trim() && !/^#!sdev\b/.test(l.trim()));
+function promoteLines(opts = {}) {
+  const entries = /* @__PURE__ */ new Map();
+  for (const [orig, v] of Object.entries(opts.memory?.lines ?? {})) entries.set(orig.trim(), [orig.trim(), v.canonical.trim(), v.hits]);
+  if (opts.file && opts.canonical) {
+    const a = opts.file.split("\n");
+    const b = opts.canonical.split("\n").filter((l) => !/^#!sdev\b/.test(l.trim()));
+    if (a.length === b.length) {
+      a.forEach((orig, i) => {
+        const key = orig.trim();
+        if (key && !sameCode(key, b[i]) && !entries.has(key)) entries.set(key, [key, b[i].trim(), 1]);
+      });
+    }
+  }
+  const base = opts.base ?? emptyDialect({ name: "My way of writing", slug: "my-way-of-writing", description: "Learned by the understanding agent." });
+  const rows = sdevPromoteLines([...entries.values()], opts.minHits ?? 2) ?? [];
+  const patterns = [];
+  const rejected = [];
+  for (const [pattern, template, hits, example, exampleCanonical] of rows) {
+    if ((base.patterns ?? []).some((p) => p.pattern === pattern)) continue;
+    const rule = { pattern, template, about: `learned from "${example}"` };
+    const trial = { ...base, patterns: [rule] };
+    const bad = [...entries.values()].find(([orig, canon]) => {
+      const out = canonicalize(orig, trial, { withPrelude: false }).source;
+      return out.trim() !== orig.trim() && !sameCode(out, canon);
+    });
+    if (bad) rejected.push({ pattern, why: `reads "${bad[0]}" as something other than "${bad[1]}"` });
+    else patterns.push({ ...rule, hits, example, exampleCanonical });
+  }
+  const spec = { ...base, patterns: [...base.patterns ?? [], ...patterns.map(({ pattern, template, about }) => ({ pattern, template, about }))] };
+  let reproduces = null;
+  const differences = [];
+  if (opts.file && opts.canonical) {
+    const got = codeLines(canonicalize(opts.file, spec, { withPrelude: false }).source);
+    const want = codeLines(opts.canonical);
+    for (let i = 0; i < Math.max(got.length, want.length); i++) {
+      if (!sameCode(got[i] ?? "", want[i] ?? "")) differences.push({ line: i + 1, dialect: got[i] ?? "", understood: want[i] ?? "" });
+    }
+    reproduces = differences.length === 0;
+  }
+  return { patterns, rejected, spec, reproduces, differences };
+}
 
 // src/lang/agent/index.ts
 init_sense();
@@ -57198,6 +57264,287 @@ function resolveDialectSource(source, active2, files, findLocal) {
   return { source: canonicalize(source, active2).source, dialect: active2 };
 }
 
+// src/lang/diagnostics/messages.ts
+var MESSAGE_LANGS = ["en", "bg", "es", "fr", "de"];
+var CATALOG2 = {
+  "unknown-function": {
+    en: "unknown function {word:fn} \u2014 define it with \u201C{kw:to} {word:fn} \u2026\u201D or check the spelling",
+    bg: "\u043D\u0435\u043F\u043E\u0437\u043D\u0430\u0442\u0430 \u0444\u0443\u043D\u043A\u0446\u0438\u044F {word:fn} \u2014 \u0434\u0435\u0444\u0438\u043D\u0438\u0440\u0430\u0439\u0442\u0435 \u044F \u0441 \u201E{kw:to} {word:fn} \u2026\u201C \u0438\u043B\u0438 \u043F\u0440\u043E\u0432\u0435\u0440\u0435\u0442\u0435 \u043A\u0430\u043A \u0435 \u0438\u0437\u043F\u0438\u0441\u0430\u043D\u0430",
+    es: "funci\xF3n desconocida {word:fn}: def\xEDnala con \xAB{kw:to} {word:fn} \u2026\xBB o revise c\xF3mo est\xE1 escrita",
+    fr: "fonction inconnue {word:fn} \u2014 d\xE9finissez-la avec \xAB {kw:to} {word:fn} \u2026 \xBB ou v\xE9rifiez l\u2019orthographe",
+    de: "unbekannte Funktion {word:fn} \u2013 definieren Sie sie mit \u201E{kw:to} {word:fn} \u2026\u201C oder pr\xFCfen Sie die Schreibweise"
+  },
+  "wrong-arg-count": {
+    en: "{word:fn} takes {want} argument(s), but was given {got}",
+    bg: "{word:fn} \u043F\u0440\u0438\u0435\u043C\u0430 {want} \u0430\u0440\u0433\u0443\u043C\u0435\u043D\u0442(\u0430), \u0430 \u043F\u043E\u043B\u0443\u0447\u0438 {got}",
+    es: "{word:fn} espera {want} argumento(s), pero recibi\xF3 {got}",
+    fr: "{word:fn} attend {want} argument(s), mais en a re\xE7u {got}",
+    de: "{word:fn} erwartet {want} Argument(e), bekam aber {got}"
+  },
+  "missing-end": {
+    en: "the program ended inside a block \u2014 is an \u201C{kw:end}\u201D missing?",
+    bg: "\u043F\u0440\u043E\u0433\u0440\u0430\u043C\u0430\u0442\u0430 \u0441\u0432\u044A\u0440\u0448\u0438 \u0432\u044A\u0442\u0440\u0435 \u0432 \u0431\u043B\u043E\u043A \u2014 \u043B\u0438\u043F\u0441\u0432\u0430 \u043B\u0438 \u201E{kw:end}\u201C?",
+    es: "el programa termin\xF3 dentro de un bloque: \xBFfalta un \xAB{kw:end}\xBB?",
+    fr: "le programme se termine \xE0 l\u2019int\xE9rieur d\u2019un bloc \u2014 manque-t-il un \xAB {kw:end} \xBB ?",
+    de: "das Programm endet mitten in einem Block \u2013 fehlt ein \u201E{kw:end}\u201C?"
+  },
+  "unexpected-else": {
+    en: "\u201C{kw:else}\u201D has no matching \u201C{kw:if}\u201D above it",
+    bg: "\u201E{kw:else}\u201C \u043D\u044F\u043C\u0430 \u0441\u044A\u043E\u0442\u0432\u0435\u0442\u043D\u043E \u201E{kw:if}\u201C \u043D\u0430\u0434 \u0441\u0435\u0431\u0435 \u0441\u0438",
+    es: "\xAB{kw:else}\xBB no tiene un \xAB{kw:if}\xBB correspondiente encima",
+    fr: "\xAB {kw:else} \xBB n\u2019a pas de \xAB {kw:if} \xBB correspondant au-dessus",
+    de: "\u201E{kw:else}\u201C hat kein passendes \u201E{kw:if}\u201C dar\xFCber"
+  },
+  "unexpected-end": {
+    en: "an extra \u201C{kw:end}\u201D \u2014 there is no open block to close here",
+    bg: "\u0438\u0437\u043B\u0438\u0448\u043D\u043E \u201E{kw:end}\u201C \u2014 \u0442\u0443\u043A \u043D\u044F\u043C\u0430 \u043E\u0442\u0432\u043E\u0440\u0435\u043D \u0431\u043B\u043E\u043A \u0437\u0430 \u0437\u0430\u0442\u0432\u0430\u0440\u044F\u043D\u0435",
+    es: "un \xAB{kw:end}\xBB de m\xE1s: aqu\xED no hay ning\xFAn bloque abierto que cerrar",
+    fr: "un \xAB {kw:end} \xBB en trop \u2014 aucun bloc ouvert \xE0 fermer ici",
+    de: "ein \u201E{kw:end}\u201C zu viel \u2013 hier ist kein offener Block zu schlie\xDFen"
+  },
+  "unexpected-word": {
+    en: "\u201C{word:word}\u201D is not expected here",
+    bg: "\u201E{word:word}\u201C \u043D\u0435 \u0441\u0435 \u043E\u0447\u0430\u043A\u0432\u0430 \u0442\u0443\u043A",
+    es: "\xAB{word:word}\xBB no se espera aqu\xED",
+    fr: "\xAB {word:word} \xBB n\u2019est pas attendu ici",
+    de: "\u201E{word:word}\u201C ist hier nicht erwartet"
+  },
+  "expected-before-eol": {
+    en: "the line ended before \u201C{want}\u201D \u2014 is it missing?",
+    bg: "\u0440\u0435\u0434\u044A\u0442 \u0441\u0432\u044A\u0440\u0448\u0438 \u043F\u0440\u0435\u0434\u0438 \u201E{want}\u201C \u2014 \u043B\u0438\u043F\u0441\u0432\u0430 \u043B\u0438?",
+    es: "la l\xEDnea termin\xF3 antes de \xAB{want}\xBB: \xBFfalta?",
+    fr: "la ligne se termine avant \xAB {want} \xBB \u2014 manque-t-il ?",
+    de: "die Zeile endet vor \u201E{want}\u201C \u2013 fehlt es?"
+  },
+  "expected-token": {
+    en: "expected \u201C{want}\u201D but found \u201C{word:got}\u201D",
+    bg: "\u043E\u0447\u0430\u043A\u0432\u0430 \u0441\u0435 \u201E{want}\u201C, \u0430 \u0438\u043C\u0430 \u201E{word:got}\u201C",
+    es: "se esperaba \xAB{want}\xBB pero se encontr\xF3 \xAB{word:got}\xBB",
+    fr: "\xAB {want} \xBB attendu, mais \xAB {word:got} \xBB trouv\xE9",
+    de: "\u201E{want}\u201C erwartet, aber \u201E{word:got}\u201C gefunden"
+  },
+  "outside-loop": {
+    en: "\u201C{word:word}\u201D can only be used inside a loop",
+    bg: "\u201E{word:word}\u201C \u043C\u043E\u0436\u0435 \u0434\u0430 \u0441\u0435 \u043F\u043E\u043B\u0437\u0432\u0430 \u0441\u0430\u043C\u043E \u0432 \u0446\u0438\u043A\u044A\u043B",
+    es: "\xAB{word:word}\xBB solo se puede usar dentro de un bucle",
+    fr: "\xAB {word:word} \xBB ne peut \xEAtre utilis\xE9 que dans une boucle",
+    de: "\u201E{word:word}\u201C ist nur innerhalb einer Schleife erlaubt"
+  },
+  "list-join-needs-library": {
+    en: 'joining lists with + needs \u201C{kw:use} "{path}"\u201D at the top of the file',
+    bg: '\u0441\u0432\u044A\u0440\u0437\u0432\u0430\u043D\u0435\u0442\u043E \u043D\u0430 \u0441\u043F\u0438\u0441\u044A\u0446\u0438 \u0441 + \u0438\u0437\u0438\u0441\u043A\u0432\u0430 \u201E{kw:use} "{path}"\u201C \u0432 \u043D\u0430\u0447\u0430\u043B\u043E\u0442\u043E \u043D\u0430 \u0444\u0430\u0439\u043B\u0430',
+    es: 'unir listas con + necesita \xAB{kw:use} "{path}"\xBB al principio del archivo',
+    fr: 'joindre des listes avec + demande \xAB {kw:use} "{path}" \xBB en haut du fichier',
+    de: 'Listen mit + zu verbinden braucht \u201E{kw:use} "{path}"\u201C am Anfang der Datei'
+  },
+  "divide-by-zero": {
+    en: "division by zero",
+    bg: "\u0434\u0435\u043B\u0435\u043D\u0438\u0435 \u043D\u0430 \u043D\u0443\u043B\u0430",
+    es: "divisi\xF3n por cero",
+    fr: "division par z\xE9ro",
+    de: "Division durch null"
+  },
+  "undefined-variable": {
+    en: "\u201C{name}\u201D has no value yet \u2014 give it one before this line",
+    bg: "\u201E{name}\u201C \u043E\u0449\u0435 \u043D\u044F\u043C\u0430 \u0441\u0442\u043E\u0439\u043D\u043E\u0441\u0442 \u2014 \u0434\u0430\u0439\u0442\u0435 \u045D \u0441\u0442\u043E\u0439\u043D\u043E\u0441\u0442 \u043F\u0440\u0435\u0434\u0438 \u0442\u043E\u0437\u0438 \u0440\u0435\u0434",
+    es: "\xAB{name}\xBB a\xFAn no tiene valor: dele uno antes de esta l\xEDnea",
+    fr: "\xAB {name} \xBB n\u2019a pas encore de valeur \u2014 donnez-lui-en une avant cette ligne",
+    de: "\u201E{name}\u201C hat noch keinen Wert \u2013 geben Sie ihm vor dieser Zeile einen"
+  },
+  "fixed-variable": {
+    en: "\u201C{name}\u201D is fixed and cannot be given a new value",
+    bg: "\u201E{name}\u201C \u0435 \u043F\u043E\u0441\u0442\u043E\u044F\u043D\u043D\u0430 \u0438 \u043D\u0435 \u043C\u043E\u0436\u0435 \u0434\u0430 \u043F\u043E\u043B\u0443\u0447\u0438 \u043D\u043E\u0432\u0430 \u0441\u0442\u043E\u0439\u043D\u043E\u0441\u0442",
+    es: "\xAB{name}\xBB es fija y no puede recibir un valor nuevo",
+    fr: "\xAB {name} \xBB est fixe et ne peut pas recevoir de nouvelle valeur",
+    de: "\u201E{name}\u201C ist fest und kann keinen neuen Wert bekommen"
+  },
+  "not-compiled": {
+    en: "the self-hosted sdev compiler cannot compile this yet: {detail}",
+    bg: "\u0441\u0430\u043C\u043E\u0441\u0442\u043E\u044F\u0442\u0435\u043B\u043D\u0438\u044F\u0442 \u043A\u043E\u043C\u043F\u0438\u043B\u0430\u0442\u043E\u0440 \u043D\u0430 sdev \u043E\u0449\u0435 \u043D\u0435 \u043C\u043E\u0436\u0435 \u0434\u0430 \u043F\u0440\u0435\u0432\u0435\u0434\u0435 \u0442\u043E\u0432\u0430: {detail}",
+    es: "el compilador autoalojado de sdev a\xFAn no puede compilar esto: {detail}",
+    fr: "le compilateur autoh\xE9berg\xE9 de sdev ne sait pas encore compiler ceci : {detail}",
+    de: "der selbst gehostete sdev-Compiler kann das noch nicht \xFCbersetzen: {detail}"
+  },
+  "unterminated-string": {
+    en: "Unterminated string starting on line {line}.",
+    bg: "\u0442\u0435\u043A\u0441\u0442\u044A\u0442 \u0432 \u043A\u0430\u0432\u0438\u0447\u043A\u0438, \u0437\u0430\u043F\u043E\u0447\u0432\u0430\u0449 \u043D\u0430 \u0440\u0435\u0434 {line}, \u043D\u0435 \u0435 \u0437\u0430\u0442\u0432\u043E\u0440\u0435\u043D",
+    es: "el texto entre comillas que empieza en la l\xEDnea {line} nunca se cierra",
+    fr: "le texte entre guillemets qui commence \xE0 la ligne {line} n\u2019est jamais ferm\xE9",
+    de: "der Text in Anf\xFChrungszeichen ab Zeile {line} wird nie geschlossen"
+  },
+  "unclosed-parens": {
+    en: "{count} unclosed parenthesis",
+    bg: "\u043D\u0435\u0437\u0430\u0442\u0432\u043E\u0440\u0435\u043D\u0438 \u0441\u043A\u043E\u0431\u0438 \u201E(\u201C: {count}",
+    es: "{count} par\xE9ntesis sin cerrar",
+    fr: "{count} parenth\xE8se(s) non ferm\xE9e(s)",
+    de: "{count} nicht geschlossene Klammer(n)"
+  },
+  "extra-parens": {
+    en: "{count} extra closing parens",
+    bg: "\u0438\u0437\u043B\u0438\u0448\u043D\u0438 \u0437\u0430\u0442\u0432\u0430\u0440\u044F\u0449\u0438 \u0441\u043A\u043E\u0431\u0438 \u201E)\u201C: {count}",
+    es: "{count} par\xE9ntesis de cierre de m\xE1s",
+    fr: "{count} parenth\xE8se(s) fermante(s) en trop",
+    de: "{count} schlie\xDFende Klammer(n) zu viel"
+  },
+  "unclosed-brackets": {
+    en: "{count} unclosed brackets [",
+    bg: "\u043D\u0435\u0437\u0430\u0442\u0432\u043E\u0440\u0435\u043D\u0438 \u043A\u0432\u0430\u0434\u0440\u0430\u0442\u043D\u0438 \u0441\u043A\u043E\u0431\u0438 \u201E[\u201C: {count}",
+    es: "{count} corchetes [ sin cerrar",
+    fr: "{count} crochet(s) [ non ferm\xE9(s)",
+    de: "{count} nicht geschlossene eckige Klammer(n) ["
+  },
+  "extra-brackets": {
+    en: "{count} extra closing brackets ]",
+    bg: "\u0438\u0437\u043B\u0438\u0448\u043D\u0438 \u0437\u0430\u0442\u0432\u0430\u0440\u044F\u0449\u0438 \u043A\u0432\u0430\u0434\u0440\u0430\u0442\u043D\u0438 \u0441\u043A\u043E\u0431\u0438 \u201E]\u201C: {count}",
+    es: "{count} corchetes ] de cierre de m\xE1s",
+    fr: "{count} crochet(s) ] fermant(s) en trop",
+    de: "{count} schlie\xDFende eckige Klammer(n) ] zu viel"
+  },
+  "unclosed-blocks": {
+    en: '{count} unclosed block{s} \u2014 missing "{closer}"',
+    bg: "\u043D\u0435\u0437\u0430\u0442\u0432\u043E\u0440\u0435\u043D\u0438 \u0431\u043B\u043E\u043A\u043E\u0432\u0435: {count} \u2014 \u043B\u0438\u043F\u0441\u0432\u0430 \u201E{closer}\u201C",
+    es: "{count} bloque(s) sin cerrar: falta \xAB{closer}\xBB",
+    fr: "{count} bloc(s) non ferm\xE9(s) \u2014 \xAB {closer} \xBB manquant",
+    de: "{count} offene(r) Block/Bl\xF6cke \u2013 \u201E{closer}\u201C fehlt"
+  },
+  "extra-block-closers": {
+    en: '{count} extra "{closer}" \u2014 too many block closers',
+    bg: "\u0438\u0437\u043B\u0438\u0448\u043D\u0438 \u201E{closer}\u201C: {count} \u2014 \u0442\u0432\u044A\u0440\u0434\u0435 \u043C\u043D\u043E\u0433\u043E \u0437\u0430\u0442\u0432\u0430\u0440\u044F\u043D\u0438\u044F \u043D\u0430 \u0431\u043B\u043E\u043A",
+    es: "{count} \xAB{closer}\xBB de m\xE1s: demasiados cierres de bloque",
+    fr: "{count} \xAB {closer} \xBB en trop \u2014 trop de fermetures de bloc",
+    de: "{count} \u201E{closer}\u201C zu viel \u2013 zu viele Blockenden"
+  }
+};
+var LINE_PREFIX = {
+  en: "line {n}: ",
+  bg: "\u0440\u0435\u0434 {n}: ",
+  es: "l\xEDnea {n}: ",
+  fr: "ligne {n} : ",
+  de: "Zeile {n}: "
+};
+function tokenWord(token) {
+  const m2 = /^(?:KW|ID|IDENT|NAME|OP|PUNCT|SYM):(.*)$/.exec(token);
+  if (m2) return m2[1];
+  if (/^NL:/.test(token)) return "\u23CE";
+  if (/^EOF:/.test(token)) return "\u27C2";
+  return token.replace(/^[A-Z]+:/, "");
+}
+var LOOP_WORDS = /* @__PURE__ */ new Set(["break", "continue"]);
+var RECOGNIZERS = [
+  { re: /^(?:native: )?unknown function '?([^\s'(]+)'?(?:\(\))?$/, id: "unknown-function", args: (m2) => ({ fn: m2[1] }) },
+  { re: /^(\S+): expected (\d+) args?, got (\d+)$/, id: "wrong-arg-count", args: (m2) => ({ fn: m2[1], want: m2[2], got: m2[3] }) },
+  { re: /^Function '([^']+)' expects (\d+) args?, got (\d+)$/, id: "wrong-arg-count", args: (m2) => ({ fn: m2[1], want: m2[2], got: m2[3] }) },
+  { re: /^(?:bootstrap: )?unexpected EOF(?::.*)?$/, id: "missing-end" },
+  {
+    re: /^(?:bootstrap: )?unexpected (?:KW|ID|OP|PUNCT|SYM):(\S+)$/,
+    id: (m2) => m2[1] === "else" ? "unexpected-else" : m2[1] === "end" ? "unexpected-end" : "unexpected-word",
+    args: (m2) => ({ word: m2[1] })
+  },
+  { re: /^(?:bootstrap: )?expected (\S+), got NL:?\s*$/, id: "expected-before-eol", args: (m2) => ({ want: m2[1] }) },
+  { re: /^(?:bootstrap: )?expected (\S+), got EOF(?::.*)?$/, id: "expected-before-eol", args: (m2) => ({ want: m2[1] }) },
+  { re: /^(?:bootstrap: )?expected (\S+), got (\S+)$/, id: "expected-token", args: (m2) => ({ want: m2[1], got: tokenWord(m2[2]) }) },
+  { re: /^(\w+) outside of a loop$/, id: "outside-loop", args: (m2) => ({ word: LOOP_WORDS.has(m2[1]) ? m2[1] : m2[1] }) },
+  { re: /^joining lists with \+ needs use "([^"]+)"$/, id: "list-join-needs-library", args: (m2) => ({ path: m2[1] }) },
+  { re: /^(?:divide by zero|division by zero|Division by zero|integer divide by zero)$/i, id: "divide-by-zero" },
+  { re: /^Undefined variable: '([^']+)'$/, id: "undefined-variable", args: (m2) => ({ name: m2[1] }) },
+  { re: /^Cannot reassign fixed variable '([^']+)'$/, id: "fixed-variable", args: (m2) => ({ name: m2[1] }) },
+  { re: /^Unterminated string starting on line (\d+)\.$/, id: "unterminated-string", args: (m2) => ({ line: m2[1] }) },
+  { re: /^(\d+) unclosed parenthesis$/, id: "unclosed-parens", args: (m2) => ({ count: m2[1] }) },
+  { re: /^(\d+) extra closing parens$/, id: "extra-parens", args: (m2) => ({ count: m2[1] }) },
+  { re: /^(\d+) unclosed brackets \[$/, id: "unclosed-brackets", args: (m2) => ({ count: m2[1] }) },
+  { re: /^(\d+) extra closing brackets \]$/, id: "extra-brackets", args: (m2) => ({ count: m2[1] }) },
+  { re: /^(\d+) unclosed blocks? — missing "([^"]+)"$/, id: "unclosed-blocks", args: (m2) => ({ count: m2[1], closer: m2[2] }) },
+  { re: /^(\d+) extra "([^"]+)" — too many block closers$/, id: "extra-block-closers", args: (m2) => ({ count: m2[1], closer: m2[2] }) }
+];
+var NOT_COMPILED = /^the self-hosted sdev compiler cannot compile this yet: ([\s\S]*)$/;
+var LINE_HEAD = /^(?:(?:\[sdev v2\] )?line (\d+): |\[line (\d+)(?:, col \d+)?\] )/;
+function describeError(message) {
+  let text2 = message.trim();
+  let line;
+  const head2 = LINE_HEAD.exec(text2);
+  if (head2) {
+    line = Number(head2[1] ?? head2[2]) || void 0;
+    text2 = text2.slice(head2[0].length);
+  }
+  const wrapped = NOT_COMPILED.exec(text2);
+  if (wrapped) {
+    const detail = wrapped[1].replace(LINE_HEAD, "").trim();
+    const inner = describeError(detail);
+    if (inner) return { ...inner, line: line ?? inner.line };
+    return { id: "not-compiled", args: { detail }, inner: null, line };
+  }
+  for (const r of RECOGNIZERS) {
+    const m2 = r.re.exec(text2);
+    if (!m2) continue;
+    const id = typeof r.id === "function" ? r.id(m2) : r.id;
+    return { id, args: r.args ? r.args(m2) : {}, line };
+  }
+  return null;
+}
+function dialectWord(dialect, word) {
+  const w = dialect?.names?.[word];
+  return w && w.trim() ? w : word;
+}
+function isMessageLang(value2) {
+  return typeof value2 === "string" && MESSAGE_LANGS.includes(value2);
+}
+function renderMessage(id, args = {}, opts = {}) {
+  const lang = opts.lang ?? "en";
+  const template = CATALOG2[id][lang] ?? CATALOG2[id].en;
+  return template.replace(/\{(kw|word):?([A-Za-z_]*)\}|\{([A-Za-z_]+)\}/g, (_all, kind, key, plain) => {
+    if (kind === "kw") return dialectWord(opts.dialect, key);
+    if (kind === "word") return dialectWord(opts.dialect, String(args[key] ?? ""));
+    return String(args[plain] ?? "");
+  });
+}
+function catalogMessage(id, args = {}) {
+  return renderMessage(id, args, { lang: "en" });
+}
+function findCallLine(source, fn2, offset) {
+  const esc2 = fn2.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const call = new RegExp(`(^|[^\\p{L}\\p{N}_])${esc2}\\s*\\(`, "u");
+  const lines = source.split("\n");
+  for (let i = offset; i < lines.length; i++) {
+    const code = lines[i].replace(/(^|\s)(#|\/\/).*$/, "");
+    if (call.test(code) && !/^\s*(to|conjure|fn|def|function)\s/.test(code)) return i + 1 - offset;
+  }
+  return null;
+}
+function localizeError(message, opts = {}) {
+  const lang = opts.lang ?? "en";
+  const described = describeError(message);
+  let line = opts.line ?? described?.line ?? null;
+  if (described?.id === "missing-end") line = null;
+  if (!line && described && opts.source && typeof described.args.fn === "string") {
+    line = findCallLine(opts.source, described.args.fn, opts.lineOffset ?? 0);
+  }
+  const prefix = line && line > 0 ? LINE_PREFIX[lang].replace("{n}", String(line)) : "";
+  if (!described) {
+    const bare = message.replace(LINE_HEAD, "");
+    return prefix + bare;
+  }
+  return prefix + renderMessage(described.id, described.args, opts);
+}
+function chooseMessageLanguage(opts) {
+  const norm2 = (v) => v?.toLowerCase().replace(/[-_.].*$/, "");
+  const explicit = norm2(opts.explicit);
+  if (isMessageLang(explicit)) return explicit;
+  const first = norm2(opts.dialect?.meta?.languages?.find((l) => l && !/^en\b/i.test(l)));
+  if (isMessageLang(first)) return first;
+  const pref = norm2(opts.preferred);
+  if (isMessageLang(pref)) return pref;
+  return "en";
+}
+function wantsLocalizedErrors(lang, dialect) {
+  return lang !== "en" || Boolean(dialect);
+}
+function authorLine(compiledLine, preludeLines) {
+  if (!compiledLine || compiledLine < 1) return null;
+  const line = compiledLine - preludeLines;
+  return line >= 1 ? line : null;
+}
+var MESSAGE_IDS = Object.keys(CATALOG2);
+
 // cli/pipeline.ts
 init_sense();
 init_cortex_self();
@@ -57515,12 +57862,13 @@ async function runPrepared(prepared, entryPath, opts = {}, sink) {
         permissions: opts.permissions
       });
       for (const line of r.output) say(line);
-      return { success: r.success, error: r.error ?? void 0 };
+      return { success: r.success, error: r.error ?? void 0, errorLine: r.errorLine };
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       return {
         success: false,
-        error: e instanceof WasmSubsetError2 ? `the self-hosted sdev compiler cannot compile this yet: ${msg}` : msg
+        error: e instanceof WasmSubsetError2 ? `the self-hosted sdev compiler cannot compile this yet: ${msg}` : msg,
+        errorLine: e instanceof WasmSubsetError2 ? e.line : void 0
       };
     } finally {
       if (targetCwd && process.cwd() !== prevCwd) {
@@ -57586,6 +57934,20 @@ async function runPrepared(prepared, entryPath, opts = {}, sink) {
     return { success: false, error: e instanceof Error ? e.message : String(e) };
   }
 }
+function runErrorMessage(prepared, outcome, explicit) {
+  const error = outcome.error ?? "program failed";
+  const lang = chooseMessageLanguage({ dialect: prepared.dialect, explicit: explicit ?? process.env.SDEV_LANG ?? null });
+  if (!wantsLocalizedErrors(lang, prepared.dialect)) return error;
+  const prelude = prepared.dialect ? preludeSource(prepared.dialect) : "";
+  const offset = prelude ? prelude.split("\n").length : 0;
+  return localizeError(error, {
+    lang,
+    dialect: prepared.dialect,
+    line: authorLine(outcome.errorLine, offset),
+    source: prepared.code,
+    lineOffset: offset
+  });
+}
 function readSource(file) {
   const p = resolve3(process.cwd(), file);
   if (!existsSync2(p)) throw new Error(`File not found: ${p}`);
@@ -57632,10 +57994,15 @@ async function cmdAgent(sub, rest) {
     }
     case "promote": {
       const name = rest.join(" ") || "My way of writing";
-      const spec = promoteToDialect({ name, memory, rename: flag("--rename") });
+      const words = promoteToDialect({ name, memory, rename: flag("--rename") });
+      const minHits = Number(value("--min-hits") ?? 2) || 2;
+      const lines = promoteLines({ memory, base: words, minHits });
+      const spec = lines.spec;
       saveDialect(spec);
       const learned = Object.keys(spec.synonyms).length;
-      console.log(`dialect "${spec.meta.name}" (${spec.meta.slug}) created from ${learned} learned word groups.`);
+      console.log(`dialect "${spec.meta.name}" (${spec.meta.slug}) created from ${learned} learned word groups and ${lines.patterns.length} line patterns.`);
+      for (const r of lines.patterns) console.log(`  ${r.pattern}  ->  ${r.template}   (seen ${r.hits}x)`);
+      for (const r of lines.rejected) console.log(`  skipped ${r.pattern}: ${r.why}`);
       console.log(`activate it with: sdev dialect use ${spec.meta.slug}`);
       return;
     }
@@ -58454,7 +58821,7 @@ async function cmdRun(file) {
   const prepared = await prepareAsync(readSource(targetFile), { ...opts, file: targetFile });
   if (opts.explain) explainAgent(prepared.agent);
   const outcome = await runPrepared(prepared, targetFile, opts);
-  if (!outcome.success) die(outcome.error ?? "program failed");
+  if (!outcome.success) die(runErrorMessage(prepared, outcome, value("--messages")));
   const outPath = value("-o", "--out");
   if (outPath && outcome.webHtml) {
     writeFileSync8(resolve8(process.cwd(), outPath), outcome.webHtml);
@@ -59746,6 +60113,9 @@ function stripLineComment(line) {
   }
   return line;
 }
+function caught(severity, line, messageId, messageArgs) {
+  return { severity, line, message: catalogMessage(messageId, messageArgs), messageId, messageArgs };
+}
 function lintCanonical(code, opts = {}) {
   const problems = [];
   const lines = code.split("\n");
@@ -59783,7 +60153,7 @@ function lintCanonical(code, opts = {}) {
       else if (ch === "]") openBrackets--;
     }
     if (openString) {
-      problems.push({ severity: "error", line: stringStartLine, message: `Unterminated string starting on line ${stringStartLine}.` });
+      problems.push(caught("error", stringStartLine, "unterminated-string", { line: stringStartLine }));
       openString = null;
     }
     if (!isV2OrDialect) {
@@ -59802,15 +60172,15 @@ function lintCanonical(code, opts = {}) {
     }
   });
   if (openBlocks > 0) {
-    problems.push({ severity: "error", line: lines.length, message: `${openBlocks} unclosed block${openBlocks === 1 ? "" : "s"} \u2014 missing ";;"` });
+    problems.push(caught("error", lines.length, "unclosed-blocks", { count: openBlocks, s: openBlocks === 1 ? "" : "s", closer: ";;" }));
   } else if (openBlocks < 0) {
-    problems.push({ severity: "error", line: lines.length, message: `${-openBlocks} extra ";;" \u2014 too many block closers` });
+    problems.push(caught("error", lines.length, "extra-block-closers", { count: -openBlocks, closer: ";;" }));
   }
   if (openParens !== 0) {
-    problems.push({ severity: "error", line: lines.length, message: openParens > 0 ? `${openParens} unclosed parenthesis` : `${-openParens} extra closing parens` });
+    problems.push(openParens > 0 ? caught("error", lines.length, "unclosed-parens", { count: openParens }) : caught("error", lines.length, "extra-parens", { count: -openParens }));
   }
   if (openBrackets !== 0) {
-    problems.push({ severity: "error", line: lines.length, message: openBrackets > 0 ? `${openBrackets} unclosed brackets [` : `${-openBrackets} extra closing brackets ]` });
+    problems.push(openBrackets > 0 ? caught("error", lines.length, "unclosed-brackets", { count: openBrackets }) : caught("error", lines.length, "extra-brackets", { count: -openBrackets }));
   }
   return problems.slice(0, 100);
 }

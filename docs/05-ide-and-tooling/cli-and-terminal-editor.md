@@ -54,7 +54,7 @@ When running `sdev run` without a file argument inside a project root, the CLI a
 
 | Command | Description |
 | --- | --- |
-| `sdev run [file]` | Execute a program (supports `--runtime v1\|v2`, `--dialect`, `--lang`, `--no-ext`, `--agent`, `--brain`, `--no-agent`, `--explain`). |
+| `sdev run [file]` | Execute a program (supports `--runtime v1\|v2`, `--dialect`, `--lang`, `--messages en\|bg\|es\|fr\|de` for error messages, `--no-ext`, `--agent`, `--brain`, `--no-agent`, `--explain`). |
 | `sdev edit <file>` (alias `ide`) | Open the built-in full-screen terminal editor. |
 | `sdev repl` | Start an interactive SDEV session. |
 | `sdev check <file>` | Parse source and report syntax errors without running. |

@@ -2161,7 +2161,46 @@ When the code understander has to read a line of yours, it learns the reading. F
 
 ##### Ready-Made Presets
 
-- **`sdev-bg` ("Сдев"):** Built-in Bulgarian dialect preset (`src/lang/dialect/presets.ts`) mapping keywords word-for-word into Bulgarian (`задай ... на`, `кажи`, `ако`, `докато`, `за всяко ... в`, `върни`, `край`) along with a `сбор` prelude function and runnable Bulgarian sample.
+- **`sdev-bg` ("Сдев"):** Built-in Bulgarian dialect preset (`src/lang/dialect/presets.ts`) mapping keywords word-for-word into Bulgarian (`нека ... на`, `кажи`, `ако`, `докато`, `за всяко ... във`, `върни`, `край`) along with a `сбор` prelude function and runnable Bulgarian sample.
+
+##### Errors in your dialect and your language
+
+When a dialect program fails, the error comes back in the dialect's language
+and names its keywords the way the dialect spells them. A Сдев file with one
+`край` too many:
+
+```sdev norun
+ако 1 е 1
+  кажи 1
+край
+край
+```
+
+reports `ред 4: излишно „край“ — тук няма отворен блок за затваряне` in the
+IDE console and from `sdev run prog.sdev --dialect sdev-bg`, instead of the
+compiler's `bootstrap: unexpected KW:end`.
+
+- The messages live in one catalogue, `src/lang/diagnostics/messages.ts`: each
+  has an id, its arguments and a text in English, Bulgarian, Spanish, French
+  and German. Keywords in a text are written `{kw:end}` and are rendered
+  through the dialect's `names`.
+- The compilers and runtimes keep reporting plain English. `describeError`
+  recognises their messages (unknown function, wrong number of arguments, a
+  missing or extra `end`, `else` without `if`, a missing `)`, `break` outside a
+  loop, list `+` without the list library, division by zero, a name with no
+  value yet). The editor linter builds its messages from the catalogue and
+  attaches the id, so the Problems list is translated too. A message the
+  catalogue does not know is shown as it is.
+- The line is the line in your file: the dialect prelude in front of the
+  program is subtracted. When the compiler names no line (unknown functions,
+  argument counts), the first line that calls the function is used.
+- Language: the dialect's own language when it is one of the five (Сдев →
+  Bulgarian), otherwise the site language in the IDE, or `--messages <lang>` /
+  `SDEV_LANG` for `sdev run`. Plain English canonical sdev keeps the tools'
+  own wording.
+
+`npm run test:messages` checks every translation, the compilers' real
+messages and the CLI end to end.
 
 ##### Validation & Lossless Round-Tripping
 
@@ -8424,7 +8463,7 @@ When running `sdev run` without a file argument inside a project root, the CLI a
 
 | Command | Description |
 | --- | --- |
-| `sdev run [file]` | Execute a program (supports `--runtime v1\|v2`, `--dialect`, `--lang`, `--no-ext`, `--agent`, `--brain`, `--no-agent`, `--explain`). |
+| `sdev run [file]` | Execute a program (supports `--runtime v1\|v2`, `--dialect`, `--lang`, `--messages en\|bg\|es\|fr\|de` for error messages, `--no-ext`, `--agent`, `--brain`, `--no-agent`, `--explain`). |
 | `sdev edit <file>` (alias `ide`) | Open the built-in full-screen terminal editor. |
 | `sdev repl` | Start an interactive SDEV session. |
 | `sdev check <file>` | Parse source and report syntax errors without running. |
@@ -22305,6 +22344,7 @@ Registry: **209 features** across **3 tracks**.
 - `src/lang/cortex/parser.ts`
 - `src/lang/cortex/sig.ts`
 - `src/lang/cortex/types.ts`
+- `src/lang/diagnostics/messages.ts`
 - `src/lang/dialect/README.md`
 - `src/lang/dialect/address.ts`
 - `src/lang/dialect/canonicalize.ts`
@@ -22503,6 +22543,7 @@ Registry: **209 features** across **3 tracks**.
 - `scripts/test-math.ts`
 - `scripts/test-matrix.ts`
 - `scripts/test-mcp-deployment.mjs`
+- `scripts/test-messages.ts`
 - `scripts/test-micro-brain-benchmarks.ts`
 - `scripts/test-ml-stdlib.ts`
 - `scripts/test-multi-language-features.sdev`
@@ -22611,6 +22652,7 @@ Registry: **209 features** across **3 tracks**.
 | `node scripts/run-ts.mjs scripts/test-math.ts` |  |
 | `node scripts/run-ts.mjs scripts/test-matrix.ts` | matrix |
 | `node scripts/test-mcp-deployment.mjs` |  |
+| `node scripts/run-ts.mjs scripts/test-messages.ts` | @ts-expect-error plain JS module |
 | `node scripts/run-ts.mjs scripts/test-micro-brain-benchmarks.ts` |  |
 | `node scripts/run-ts.mjs scripts/test-ml-stdlib.ts` | ---- Node host bindings consumed by src/lang/builtins.ts ---- |
 | `node bin/sdevhost.mjs scripts/test-multi-language-features.sdev` | Multi-Language Parity Suite — authored in SDEV. |
