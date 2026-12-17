@@ -9,7 +9,7 @@ code that browsers, Node and Electron require in order to start SDEV at all.
 - [x] 2. View shared programs in your own dialect — Author's / Canonical / My dialect switch on `/g/<slug>` (`useDialectView`); v1 keywords stay untranslated because dialects map canonical v2 words
 - [ ] 3. "Why?" and "what if?" in the time-travel debugger (OCE over the trace)
 - [ ] 4. Errors in the user's dialect keywords and site language
-- [ ] 5. Concept map and v1 → v2 "level up" panel
+- [x] 5. Concept map and v1 → v2 "level up" panel — `lang/ide/concepts.sdev` (detection, order, next step, examples) fed by parser facts from `src/lang/tools/concepts.ts`; lazy `ConceptMapPanel`; per-user progress; level up through `v1_frontend.sdev` with a run-both check (`test:concepts`)
 - [x] 6. `.sdevbook` notebooks + runnable docs: cells run alone, then after earlier cells (`src/lang/tools/book.ts`); docs pages have Run all; `sdev run book.sdevbook`; `test:docs-cells` gate with a reviewed baseline; fixed nested `~ :` ternaries and `toString`-style names being read as keywords
 - [x] 7. `# example: expr is expected` comment lines → `sdev test`, IDE hover (`src/lang/tools/examples.ts`, `test:example-lines`)
 - [x] 8. Simulator shows "Not simulated" lines, runs general `for` / `else if`; `test:sim-coverage`; fixed the hardware reader adding a stray `}` after C++ `} else {`

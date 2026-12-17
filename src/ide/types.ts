@@ -44,6 +44,7 @@ export type SidePanel =
   | 'personal'
   | 'runtime'
   | 'classroom'
+  | 'concepts'
   | null;
 
 export type BottomPanel =

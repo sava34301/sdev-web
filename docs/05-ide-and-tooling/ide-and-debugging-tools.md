@@ -81,6 +81,21 @@ When the understanding agent or human-language translator rewrites a file:
 - Parses Markdown documents into sequential `markdown` and `code` cells (`nb_parse_cells`).
 - Executes fenced SDEV code cells sequentially while preserving accumulated variable and function state across cells and isolating cell errors.
 
+### Concept map and "level up" (`src/components/ide/ConceptMapPanel.tsx`, `lang/ide/concepts.sdev`)
+
+Open it from the graduation-cap button in the activity bar, or from **Open Concept Map** in the command palette. The panel loads only when you open it, and it reads the file again shortly after you stop typing.
+
+- **This file uses** lists the concepts in the file. There are sixteen, in teaching order: output, variables, math, text, conditions, loops, lists, functions, return values, tomes, lambdas, choose-a-value (`~ :`), errors, kinds, pipes and sdev v2. `src/lang/tools/concepts.ts` reads the file with the parser and passes on what it saw: node types, called names, operators and `|>`. The sdev code in `lang/ide/concepts.sdev`, used by `intelligence.sdev`, decides which concepts those facts mean. A v2 file, or a v1 file that does not parse yet, is read line by line. A word in a comment or a string never counts.
+- **Your map** lists every concept you have used before and in how many files. It is stored per signed-in user in this browser, under `sdev.concepts:<user>`.
+- **Next** is the first concept you have not used yet. It comes with one sentence on why it matters and a short example you can insert or try in a new file.
+- **Level up** shows your own v1 file next to the same program in sdev v2, translated by the sdev-written frontend (`lang/legacy/v1_frontend.sdev`). **Run both and compare** runs the two and says whether their output is the same. If it is not, the panel says so instead of hiding it. **Open v2 as a new file** saves the translation.
+
+`npm run test:concepts` checks four things:
+- every concept's example is detected and runs;
+- comments and strings never count as concepts;
+- progress is kept per user;
+- the translated v2 programs print exactly what the v1 originals print.
+
 ### `.sdevbook` notebooks and runnable docs (`src/lang/tools/book.ts`)
 
 A `.sdevbook` file is markdown whose ```` ```sdev ```` cells run one by one. The docs pages on the website are read the same way.

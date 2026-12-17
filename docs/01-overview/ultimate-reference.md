@@ -8198,6 +8198,21 @@ When the understanding agent or human-language translator rewrites a file:
 - Parses Markdown documents into sequential `markdown` and `code` cells (`nb_parse_cells`).
 - Executes fenced SDEV code cells sequentially while preserving accumulated variable and function state across cells and isolating cell errors.
 
+##### Concept map and "level up" (`src/components/ide/ConceptMapPanel.tsx`, `lang/ide/concepts.sdev`)
+
+Open it from the graduation-cap button in the activity bar, or from **Open Concept Map** in the command palette. The panel loads only when you open it, and it reads the file again shortly after you stop typing.
+
+- **This file uses** lists the concepts in the file. There are sixteen, in teaching order: output, variables, math, text, conditions, loops, lists, functions, return values, tomes, lambdas, choose-a-value (`~ :`), errors, kinds, pipes and sdev v2. `src/lang/tools/concepts.ts` reads the file with the parser and passes on what it saw: node types, called names, operators and `|>`. The sdev code in `lang/ide/concepts.sdev`, used by `intelligence.sdev`, decides which concepts those facts mean. A v2 file, or a v1 file that does not parse yet, is read line by line. A word in a comment or a string never counts.
+- **Your map** lists every concept you have used before and in how many files. It is stored per signed-in user in this browser, under `sdev.concepts:<user>`.
+- **Next** is the first concept you have not used yet. It comes with one sentence on why it matters and a short example you can insert or try in a new file.
+- **Level up** shows your own v1 file next to the same program in sdev v2, translated by the sdev-written frontend (`lang/legacy/v1_frontend.sdev`). **Run both and compare** runs the two and says whether their output is the same. If it is not, the panel says so instead of hiding it. **Open v2 as a new file** saves the translation.
+
+`npm run test:concepts` checks four things:
+- every concept's example is detected and runs;
+- comments and strings never count as concepts;
+- progress is kept per user;
+- the translated v2 programs print exactly what the v1 originals print.
+
 ##### `.sdevbook` notebooks and runnable docs (`src/lang/tools/book.ts`)
 
 A `.sdevbook` file is markdown whose ```` ```sdev ```` cells run one by one. The docs pages on the website are read the same way.
@@ -17923,7 +17938,7 @@ follow the opcode byte directly in the bytecode stream.
 | `0xFF` | `HALT` | Seed VM instruction. |
 
 
-### sdev-written source index (198 files, 2280 functions)
+### sdev-written source index (199 files, 2289 functions)
 
 Every function defined in sdev itself — the self-hosted compiler, the parity
 agent, and the standard library.
@@ -19934,6 +19949,23 @@ SDEV Hardware Subsystem — Natural-English Hardware Reader (understand.sdev) 10
 | `hw_understand_line` | `raw_line` | Computes and yields `""`. | `""` | 31 |
 | `hw_understand_body` | `body_src` | Computes and yields `join(out, "\n")`. | `join(out, "\n")` | 119 |
 
+#### `lang/ide/concepts.sdev`
+
+SDEV IDE Intelligence — Concept map & "what to learn next" (lang/ide/concepts.sdev, used by intelligence.sdev) The bridge (src/lang/tools/concepts.ts) reads a file with the parser and hands over its facts, one string each: AST node types ("IfStatement"), called names ("call:speak"), operators ("op:*") and token kinds ("tok:PIPE"). A v2 file, which the v1 parser does not read, arrives with no facts and is read line by line here instead; so is a v1 file that does not parse yet (lines are trimmed, so comments never start with a keyword).
+
+8 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `concept_ids` | _none_ | The concepts in teaching order. | `["output", "variables", "math", "text", "conditions", "loops", "lists", "functions", "retu` | 16 |
+| `concept_has` | `items x` | Computes and yields `1`. | `1` | 20 |
+| `concept_used` | `id facts lines` | Does the file use concept `id`? facts: list of strings; lines: trimmed source lines. | `1` | 33 |
+| `concept_line_starts` | `lines prefix` | Computes and yields `1`. | `1` | 124 |
+| `concept_line_has` | `lines part` | Computes and yields `1`. | `1` | 136 |
+| `ide_concepts` | `facts source` | The concepts a file uses, in teaching order. | `out` | 152 |
+| `ide_concept_next` | `known` | The first concept in teaching order that `known` does not hold yet ("" when all are known). | `ids[i]` | 178 |
+| `ide_concept_info` | `id` | [label, one line on why it matters, a short v1 example] | `["Output", "Show a value with speak.", "speak(\"Hello!\")"]` | 191 |
+
 #### `lang/ide/intelligence.sdev`
 
 SDEV IDE Intelligence — Autocomplete, Symbol Outline, Search & Problems (sdev-zero/lang/ide/intelligence.sdev) 100% Pure SDEV port of languageData.ts, IdeAutocomplete.tsx, IdeOutline.tsx, IdeSearchPanel.tsx, IdeCommandPalette.tsx & IdeProblems.tsx
@@ -19942,11 +19974,11 @@ SDEV IDE Intelligence — Autocomplete, Symbol Outline, Search & Problems (sdev-
 
 | Function | Parameters | What it does | Returns | Line |
 | --- | --- | --- | --- | --- |
-| `ide_default_keywords` | _none_ | Computes and yields `["set", "to", "with", "return", "end", "if", "else", "elif", "while", "for", "each", "in",`. | `["set", "to", "with", "return", "end", "if", "else", "elif", "while", "for", "each", "in",` | 11 |
-| `ide_autocomplete` | `prefix_str` | Computes and yields `[]`. | `[]` | 15 |
-| `ide_extract_outline` | `source` | Computes and yields `symbols`. | `symbols` | 34 |
-| `ide_collect_problems` | `source` | Computes and yields `problems`. | `problems` | 77 |
-| `ide_search_in_source` | `file_name source query` | Computes and yields `hits`. | `hits` | 92 |
+| `ide_default_keywords` | _none_ | Computes and yields `["set", "to", "with", "return", "end", "if", "else", "elif", "while", "for", "each", "in",`. | `["set", "to", "with", "return", "end", "if", "else", "elif", "while", "for", "each", "in",` | 12 |
+| `ide_autocomplete` | `prefix_str` | Computes and yields `[]`. | `[]` | 16 |
+| `ide_extract_outline` | `source` | Computes and yields `symbols`. | `symbols` | 35 |
+| `ide_collect_problems` | `source` | Computes and yields `problems`. | `problems` | 78 |
+| `ide_search_in_source` | `file_name source query` | Computes and yields `hits`. | `hits` | 93 |
 
 #### `lang/ide/scene_router.sdev`
 
@@ -19966,18 +19998,19 @@ SDEV IDE & Homepage Engine — App Router, 3D Scene Math & Launch Gate (sdev-zer
 
 SDEV v1-to-v2 Frontend Transpiler — authored in SDEV. Translates SDEV v1 syntax (`forge`/`be`, `conjure`, `essence`, `ponder`/ `otherwise`, `cycle`/`iterate`, `attempt`/`rescue`/`hurl`, `speak`, `yield`, `yeet`/`skip`, `::`/`;;`, v1 operators & builtins) into canonical SDEV v2.
 
-8 functions.
+9 functions.
 
 | Function | Parameters | What it does | Returns | Line |
 | --- | --- | --- | --- | --- |
 | `v1_fe_is_alnum` | `ch` | Computes and yields `ch is 95 or (ch >= 65 and ch <= 90) or (ch >= 97 and ch <= 122) or (ch >= 48 and ch <= 57)`. | `ch is 95 or (ch >= 65 and ch <= 90) or (ch >= 97 and ch <= 122) or (ch >= 48 and ch <= 57)` | 9 |
 | `v1_fe_word_map` | `w` | Computes and yields `"is"`. | `"is"` | 13 |
-| `v1_transpile_expr` | `expr` | Computes and yields `out`. | `out` | 80 |
-| `v1_fe_find_top_be` | `s` | Computes and yields `i`. | `i` | 135 |
-| `v1_fe_split_params` | `pstr` | Computes and yields `out`. | `out` | 167 |
-| `v1_fe_strip_colon` | `s` | Computes and yields `trim(substr(t, 0, length(t) - 2))`. | `trim(substr(t, 0, length(t) - 2))` | 189 |
-| `v1_transpile_line` | `line` | Computes and yields `line`. | `line` | 197 |
-| `v1_to_v2_source` | `src` | Part of the Compound assignments += -= *= / section of this module. | `out` | 402 |
+| `v1_fe_morph` | `expr open_at` | `morph(x, "text")` is v2's `str(x)` and `morph(x, "integer")` its `int(x)`. open_at is the index of "(" after morph. Returns "<index after )>\|<v2 call>", or "" for any other morph, which is left as written. | `""` | 83 |
+| `v1_transpile_expr` | `expr` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 130 |
+| `v1_fe_find_top_be` | `s` | Computes and yields `i`. | `i` | 196 |
+| `v1_fe_split_params` | `pstr` | Computes and yields `out`. | `out` | 228 |
+| `v1_fe_strip_colon` | `s` | Computes and yields `trim(substr(t, 0, length(t) - 2))`. | `trim(substr(t, 0, length(t) - 2))` | 250 |
+| `v1_transpile_line` | `line` | Computes and yields `line`. | `line` | 258 |
+| `v1_to_v2_source` | `src` | Part of the Compound assignments += -= *= / section of this module. | `out` | 467 |
 
 #### `lang/linter/linter.sdev`
 
@@ -22257,6 +22290,7 @@ Registry: **209 features** across **3 tracks**.
 - `src/lang/tools/README.md`
 - `src/lang/tools/benchmark.ts`
 - `src/lang/tools/book.ts`
+- `src/lang/tools/concepts.ts`
 - `src/lang/tools/examples.ts`
 - `src/lang/tools/formatter.ts`
 - `src/lang/tools/linker.ts`
@@ -22381,6 +22415,7 @@ Registry: **209 features** across **3 tracks**.
 - `scripts/test-brain-sanitizer.ts`
 - `scripts/test-brain.ts`
 - `scripts/test-compiler-features.ts`
+- `scripts/test-concepts.ts`
 - `scripts/test-cortex-integration.ts`
 - `scripts/test-cortex-self.ts`
 - `scripts/test-cortex.ts`
@@ -22486,6 +22521,7 @@ Registry: **209 features** across **3 tracks**.
 | `node scripts/run-ts.mjs scripts/test-brain-sanitizer.ts` | 1. Missing !#ai header restoration |
 | `node scripts/run-ts.mjs scripts/test-brain.ts` | Quick connectivity check: verify the online brain is reachable before running full suite |
 | `node scripts/run-ts.mjs scripts/test-compiler-features.ts` | 1. AugAssignStatement |
+| `node scripts/run-ts.mjs scripts/test-concepts.ts` | 1. Every concept's own example teaches that concept, and runs. |
 | `node scripts/run-ts.mjs scripts/test-cortex-integration.ts` | End-to-end platform integration gate for sdev Cortex: |
 | `node scripts/run-ts.mjs scripts/test-cortex-self.ts` | The self-hosted Cortex compiler gate (cortex-spec.md §16, Phase 5). |
 | `node scripts/run-ts.mjs scripts/test-cortex.ts` | Phase 1 gate for sdev Cortex (docs/02-language/cortex-spec.md §16). |
