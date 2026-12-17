@@ -6105,6 +6105,33 @@ class Interpreter:
             return list(args[0])
         builtins['chars'] = SdevBuiltin('chars', chars, 1, 1)
 
+        # ---- recorded serial sessions (.sdevrec), parity with src/lang/hardware/recording.ts ----
+        def _rec_lines(args, line, fname):
+            if len(args) != 1 or not isinstance(args[0], str):
+                raise SdevError(fname + '() takes the text of a .sdevrec recording', line)
+            out = []
+            for raw in args[0].lstrip('\ufeff').splitlines():
+                if not raw.strip() or raw.startswith('#'):
+                    continue
+                m = re.match(r'^(\d+(?:\.\d+)?)\t(.*)$', raw)
+                if m:
+                    out.append((float(m.group(1)), m.group(2)))
+            out.sort(key=lambda t: t[0])
+            return out
+        def _rec_num(x):
+            return int(x) if float(x).is_integer() else float(x)
+        def rec_values(args, line):
+            vals = []
+            for _ms, text in _rec_lines(args, line, 'rec_values'):
+                m = re.search(r'-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?', text)
+                if m:
+                    vals.append(_rec_num(float(m.group(0))))
+            return vals
+        def rec_times(args, line):
+            return [_rec_num(ms) for ms, _t in _rec_lines(args, line, 'rec_times')]
+        builtins['rec_values'] = SdevBuiltin('rec_values', rec_values, 1, 1)
+        builtins['rec_times'] = SdevBuiltin('rec_times', rec_times, 1, 1)
+
         # ---- text-tooling primitives (parity with src/lang/builtins/text.ts) ----
         import re as _re, json as _json
         def _pat(p):

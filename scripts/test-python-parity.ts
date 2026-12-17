@@ -46,6 +46,10 @@ iterate x through [1, 2] ::
   'membership with through': `speak(2 through [1, 2, 3])
 speak(5 through [1, 2, 3])
 speak("ell" through "hello")`,
+  'recorded serial sessions (.sdevrec)': `forge rec be "# sdevrec 1\\n# board uno · 9600 baud\\n0\\ttemp 21.5\\n1003\\ttemp 21.75\\n2010\\tno number\\n3000\\t-4 C\\n"
+speak(rec_values(rec))
+speak(rec_times(rec))
+speak(len(rec_values("")))`,
   'within loop': `within c be ["x", "y"] ::
   speak(c)
 ;;`,

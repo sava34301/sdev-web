@@ -238,6 +238,8 @@ export const SDEV_BUILTINS: BuiltinDoc[] = [
   { name: 'haversine_km',   signature: 'haversine_km(lat1, lon1, lat2, lon2) -> number', doc: 'Great-circle distance in km (spatial package).', category: 'math' },
   { name: 'gc_content',     signature: 'gc_content(dna) -> number',                 doc: 'Share of G and C bases (bioinfo package). Also reverse_complement(dna).', category: 'string' },
   { name: 'durbin_watson',  signature: 'durbin_watson(model) -> number',            doc: 'Autocorrelation of lm residuals (econometrics package). Also lag(list, k).', category: 'math' },
+  { name: 'rec_values',     signature: 'rec_values(recording: text) -> list',      doc: 'The first number on each line of a recorded serial session (.sdevrec text), ready for oce_* modelling.', category: 'sys' },
+  { name: 'rec_times',      signature: 'rec_times(recording: text) -> list',       doc: 'When each line of a recorded serial session (.sdevrec text) arrived, in milliseconds.', category: 'sys' },
   { name: 'library',        signature: 'library(name) -> list',                     doc: 'Functions of a built-in package: stats, survival, clinical, econometrics, spatial, bioinfo, graphics, reports.', category: 'sys' },
   { name: 'summary',        signature: 'summary(x) -> text',                        doc: 'Generic summary: data frames, factors, numbers, lm models and tests, or your own def_method("summary", class, fn).', category: 'oop' },
   { name: 'describe',       signature: 'describe(x) -> text',                       doc: 'Generic short description of any value; extend with def_method("describe", class, fn).', category: 'oop' },

@@ -1,7 +1,25 @@
 import { SdevFunction, OutputCallback, stringify, isTruthy, toNumber } from './utils';
 import { SdevError } from '../core/errors';
+import { parseRecording, recordingTimes, recordingValues } from '../hardware/recording';
 
 export function registerMisc(builtins: Map<string, SdevFunction>, output: OutputCallback): void {
+  // Recorded serial sessions (.sdevrec text): readings for OCE modelling.
+  // Parity: public/sdev-interpreter.py rec_values / rec_times.
+  builtins.set('rec_values', {
+    type: 'builtin',
+    call: (args: unknown[], line: number) => {
+      if (args.length !== 1 || typeof args[0] !== 'string') throw new SdevError('rec_values() takes the text of a .sdevrec recording', line);
+      return recordingValues(parseRecording(args[0]));
+    },
+  });
+  builtins.set('rec_times', {
+    type: 'builtin',
+    call: (args: unknown[], line: number) => {
+      if (args.length !== 1 || typeof args[0] !== 'string') throw new SdevError('rec_times() takes the text of a .sdevrec recording', line);
+      return recordingTimes(parseRecording(args[0]));
+    },
+  });
+
 
   // ============= Missing documented builtins =============
 

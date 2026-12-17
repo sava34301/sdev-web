@@ -414,6 +414,7 @@ export default function IDEPage() {
     const timer = setTimeout(() => {
       void import('@/components/ide/lintSdev').then(async ({ lintEditorFile }) => {
         if (cancelled || !activeFile) return;
+        if (activeFile.name.endsWith('.sdevrec') || activeFile.name.endsWith('.sdevbook')) return; // data / notebooks: not one sdev program
         const plain = stripSignature(activeFile.content);
         let workspaceFiles: Record<string, string> | undefined;
         if (isCortexSourceText(plain)) {
@@ -1774,6 +1775,11 @@ export default function IDEPage() {
             setShowBottom(true);
           }}
           onInsertCode={(snippet) => insertOrCreateCode(snippet, 'hardware')}
+          recordings={files.filter((f) => f.name.endsWith('.sdevrec')).map((f) => ({ name: f.name, content: f.content }))}
+          onSaveRecording={(name, content) => {
+            // a new workspace file; the program being edited stays open
+            setFiles((prev) => [...prev, { id: nextFileId(), name, content }]);
+          }}
         />
       )}
       {sidePanel === 'runtime' && (

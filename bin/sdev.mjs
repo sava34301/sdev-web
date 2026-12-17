@@ -23289,8 +23289,58 @@ var init_time = __esm({
   }
 });
 
+// src/lang/hardware/recording.ts
+function parseRecording(text2) {
+  const rec = { board: null, baud: null, startedAt: null, lines: [] };
+  for (const raw of text2.replace(/^\uFEFF/, "").split(/\r?\n/)) {
+    if (!raw.trim()) continue;
+    if (raw.startsWith("#")) {
+      const board = /\bboard\s+([\w-]+)/.exec(raw);
+      if (board) rec.board = board[1];
+      const baud = /(\d+)\s*baud/.exec(raw);
+      if (baud) rec.baud = Number(baud[1]);
+      const at = /\d{4}-\d\d-\d\dT[\d:.]+Z/.exec(raw);
+      if (at) rec.startedAt = at[0];
+      continue;
+    }
+    const m2 = /^(\d+(?:\.\d+)?)\t(.*)$/.exec(raw);
+    if (m2) rec.lines.push({ ms: Number(m2[1]), text: m2[2] });
+  }
+  rec.lines.sort((a, b) => a.ms - b.ms);
+  return rec;
+}
+function recordingValues(rec) {
+  const out = [];
+  for (const l of rec.lines) {
+    const m2 = /-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?/.exec(l.text);
+    if (m2) out.push(Number(m2[0]));
+  }
+  return out;
+}
+function recordingTimes(rec) {
+  return rec.lines.map((l) => l.ms);
+}
+var init_recording = __esm({
+  "src/lang/hardware/recording.ts"() {
+  }
+});
+
 // src/lang/builtins/misc.ts
 function registerMisc(builtins, output) {
+  builtins.set("rec_values", {
+    type: "builtin",
+    call: (args, line) => {
+      if (args.length !== 1 || typeof args[0] !== "string") throw new SdevError2("rec_values() takes the text of a .sdevrec recording", line);
+      return recordingValues(parseRecording(args[0]));
+    }
+  });
+  builtins.set("rec_times", {
+    type: "builtin",
+    call: (args, line) => {
+      if (args.length !== 1 || typeof args[0] !== "string") throw new SdevError2("rec_times() takes the text of a .sdevrec recording", line);
+      return recordingTimes(parseRecording(args[0]));
+    }
+  });
   builtins.set("starts", {
     type: "builtin",
     call: (args, line) => {
@@ -24052,6 +24102,7 @@ var init_misc = __esm({
   "src/lang/builtins/misc.ts"() {
     init_utils();
     init_errors();
+    init_recording();
   }
 });
 
@@ -59386,6 +59437,8 @@ var SDEV_BUILTINS = [
   { name: "haversine_km", signature: "haversine_km(lat1, lon1, lat2, lon2) -> number", doc: "Great-circle distance in km (spatial package).", category: "math" },
   { name: "gc_content", signature: "gc_content(dna) -> number", doc: "Share of G and C bases (bioinfo package). Also reverse_complement(dna).", category: "string" },
   { name: "durbin_watson", signature: "durbin_watson(model) -> number", doc: "Autocorrelation of lm residuals (econometrics package). Also lag(list, k).", category: "math" },
+  { name: "rec_values", signature: "rec_values(recording: text) -> list", doc: "The first number on each line of a recorded serial session (.sdevrec text), ready for oce_* modelling.", category: "sys" },
+  { name: "rec_times", signature: "rec_times(recording: text) -> list", doc: "When each line of a recorded serial session (.sdevrec text) arrived, in milliseconds.", category: "sys" },
   { name: "library", signature: "library(name) -> list", doc: "Functions of a built-in package: stats, survival, clinical, econometrics, spatial, bioinfo, graphics, reports.", category: "sys" },
   { name: "summary", signature: "summary(x) -> text", doc: 'Generic summary: data frames, factors, numbers, lm models and tests, or your own def_method("summary", class, fn).', category: "oop" },
   { name: "describe", signature: "describe(x) -> text", doc: 'Generic short description of any value; extend with def_method("describe", class, fn).', category: "oop" },

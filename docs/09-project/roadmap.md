@@ -13,7 +13,7 @@ code that browsers, Node and Electron require in order to start SDEV at all.
 - [ ] 6. `.sdevbook` notebooks + runnable docs gate (engine exists)
 - [x] 7. `# example: expr is expected` comment lines → `sdev test`, IDE hover (`src/lang/tools/examples.ts`, `test:example-lines`)
 - [x] 8. Simulator shows "Not simulated" lines, runs general `for` / `else if`; `test:sim-coverage`; fixed the hardware reader adding a stray `}` after C++ `} else {`
-- [ ] 9. Record and replay board sensor data
+- [x] 9. Record and replay board sensor data
 - [x] 10. `needs …` permissions for shared programs
 - [x] 11. `sdev lock` writes SHA-256-pinned `sdev.lock`; `sdev run` pins and checks it, `--frozen` fails on change (`test:lockfile`)
 - [x] 12. `sdev lsp` language server
