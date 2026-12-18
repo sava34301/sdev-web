@@ -14,6 +14,7 @@
 | `func.sdev` | SDEV Standard Library: Functional Combinators (v2) — authored in SDEV. |
 | `graphics.sdev` | SDEV Standard Library: 2D Canvas Graphics Engine (lang/stdlib/v2/graphics.sdev) |
 | `hw.sdev` | SDEV Standard Library: Hardware Access (v2) — peek/poke MMIO, barrier, asm; simulated on hosted runtimes, real instructions on bare metal. |
+| `irq.sdev` | SDEV Standard Library: Interrupts & Timer (v2) — on_interrupt handler, GIC enable/trigger, timer; simulated on hosted runtimes, real GICv2 + Arm timer on bare metal. |
 | `json.sdev` | SDEV Standard Library: JSON Serialization & Parsing (v2) — authored in SDEV. |
 | `list.sdev` | SDEV Standard Library: Lists & Sequences (v2) — authored in SDEV. |
 | `math.sdev` | SDEV Standard Library: Mathematics & Numerics (v2) — authored in SDEV. |

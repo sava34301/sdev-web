@@ -2,14 +2,17 @@
  *
  *   RAM     0x40000000  (QEMU loads the ELF here with -kernel)
  *   PL011   0x09000000  serial port used by `say`
+ *   GICv2   0x08000000  distributor, 0x08010000 CPU interface (interrupts)
  *
  * Copy this file and pass it with `--linker-script` to target another board:
  * keep the symbols below (__stack_top, __bss_start, __bss_end, __uart_base,
- * __semihost) and change the addresses. */
+ * __gicd_base, __gicc_base, __semihost) and change the addresses. */
 
 ENTRY(_start)
 
 PROVIDE(__uart_base = 0x09000000);
+PROVIDE(__gicd_base = 0x08000000);
+PROVIDE(__gicc_base = 0x08010000);
 PROVIDE(__semihost = 1);
 
 MEMORY

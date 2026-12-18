@@ -9,8 +9,8 @@ Native executable backends: bare-metal AArch64 codegen (`codegen-aarch64.mjs` + 
 
 | File | Purpose |
 | :--- | :--- |
-| `aarch64-virt.ld` | Default bare-metal memory map (QEMU virt: RAM 0x40000000, PL011 0x09000000); copy it for other boards. |
-| `codegen-aarch64.mjs` | SDEV → AArch64 assembly for freestanding targets: integer subset + peek/poke/barrier/asm intrinsics. |
+| `aarch64-virt.ld` | Default bare-metal memory map (QEMU virt: RAM 0x40000000, PL011 0x09000000, GICv2 0x08000000/0x08010000); copy it for other boards. |
+| `codegen-aarch64.mjs` | SDEV → AArch64 assembly for freestanding targets: integer subset, `say` of joined text, peek/poke/barrier/asm, interrupt and timer intrinsics. |
 | `codegen-x64.mjs` | SDEV → x86-64 GAS assembly (AT&T syntax, Linux SysV ABI). |
 | `driver-embedded.h` | Auto-generated from driver-artifact.mjs. |
 | `link.mjs` | Assemble + link a generated .s into a Linux x86-64 static ELF. |
@@ -18,7 +18,7 @@ Native executable backends: bare-metal AArch64 codegen (`codegen-aarch64.mjs` + 
 | `pe.mjs` | SDEV Native Windows PE/COFF (.exe) Generator. |
 | `README.md` | Folder documentation and complete inventory of files and subfolders in this directory. |
 | `runtime.s` | SDEV native runtime — hand-written x86-64 assembly (Linux SysV). |
-| `runtime-aarch64.s` | Bare-metal AArch64 runtime: boot, stack, .bss, exception vectors, PL011 `say`, semihosting halt. |
+| `runtime-aarch64.s` | Bare-metal AArch64 runtime: boot (EL2→EL1 drop), stack, .bss, exception vectors, GICv2 IRQ entry calling `on_interrupt`, PL011 `say`, semihosting halt. |
 | `sdev-vm.c` | sdev-vm — Standalone Zero-Host Native SDEV Virtual Machine & Compiler Host. |
 
 <!-- FOLDER_INVENTORY_END -->

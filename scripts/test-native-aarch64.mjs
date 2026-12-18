@@ -23,6 +23,37 @@ import { linkAarch64, findToolchain } from '../src/lang-bridge/native/link-aarch
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const HW = 'use "lang/stdlib/v2/hw.sdev"\n';
+const IRQ = 'use "lang/stdlib/v2/irq.sdev"\n';
+const TICKS = HW + IRQ + `set ticks to 0x4400_0000
+
+to on_interrupt with id
+  if id is timer_irq()
+    set n to peek32(ticks) + 1
+    set _ to poke32(ticks, n)
+    say "tick " + str(n)
+    if n < 3
+      set _ to timer_start(timer_freq() / 100)
+    else
+      set _ to timer_stop()
+    end
+  else
+    say "irq " + str(id)
+  end
+  return 0
+end
+
+set _ to poke32(ticks, 0)
+set _ to irq_enable(timer_irq())
+set _ to irq_enable(5)
+set _ to interrupts_on()
+set _ to irq_trigger(5)
+set t0 to timer_now()
+set _ to timer_start(timer_freq() / 100)
+while peek32(ticks) < 3
+  set _ to wait_for_interrupt()
+end
+say timer_now() - t0 >= timer_freq() / 100 * 3
+say "done"`;
 
 const CASES = [
   { name: 'say-int', src: 'say 42', out: '42\n', hosted: true },
@@ -75,6 +106,36 @@ const CASES = [
     out: '1\nsdev: cpu exception\n',
     exit: 70,
   },
+  { name: 'say-join', src: 'set n to 7\nsay "n=" + str(n) + "!"\nsay str(5)\nsay "a" + "b"', out: 'n=7!\n5\nab\n', hosted: true },
+  // The hosted VM mis-handles text + number without str() (a known seed VM bug), so native only.
+  { name: 'say-join-numbers', src: 'set n to 7\nsay "n=" + n + "!"\nsay 1 + 2 + "a"\nsay "a" + 1 + 2', out: 'n=7!\n3a\na12\n' },
+  {
+    name: 'sgi-masked-then-delivered',
+    src: IRQ + 'to on_interrupt with id\n  say "irq " + str(id)\n  return 0\nend\n' +
+      'set _ to irq_enable(3)\nset _ to irq_enable(4)\nsay "masked"\nset _ to irq_trigger(4)\nset _ to irq_trigger(3)\n' +
+      'say "still masked"\nset _ to interrupts_on()\nsay "after"\nset _ to irq_trigger(7)\nsay "end"',
+    // Software interrupts are always enabled on GICv2: id 7 arrives without irq_enable.
+    out: 'masked\nstill masked\nirq 3\nirq 4\nafter\nirq 7\nend\n',
+    hosted: true,
+  },
+  { name: 'timer-ticks', src: TICKS, out: 'irq 5\ntick 1\ntick 2\ntick 3\n1\ndone\n', hosted: true },
+  // Firmware on real boards starts in EL2; the runtime drops to EL1 first.
+  { name: 'timer-ticks-from-el2', src: TICKS, out: 'irq 5\ntick 1\ntick 2\ntick 3\n1\ndone\n', machine: 'virt,virtualization=on' },
+  {
+    name: 'timer-irq-disable',
+    src: IRQ + 'to on_interrupt with id\n  say "tick"\n  set _ to timer_start(timer_freq() / 50)\n  return 0\nend\n' +
+      'set _ to irq_enable(timer_irq())\nset _ to interrupts_on()\nset _ to timer_start(1000)\nset _ to wait_for_interrupt()\n' +
+      'set _ to irq_disable(timer_irq())\nset t to timer_now()\nwhile timer_now() - t < timer_freq() / 10\n  set _ to 0\nend\nsay "quiet"',
+    out: 'tick\nquiet\n',
+  },
+  {
+    name: 'timer-masked-wfi',
+    // wfi wakes on a pending interrupt even while masked; the handler runs once unmasked.
+    src: IRQ + 'to on_interrupt with id\n  say "tick"\n  set _ to timer_stop()\n  return 0\nend\n' +
+      'set _ to irq_enable(timer_irq())\nset _ to timer_start(1000)\nset _ to wait_for_interrupt()\nsay "woke"\nset _ to interrupts_on()\nsay "done"',
+    out: 'woke\ntick\ndone\n',
+    hosted: true,
+  },
 ];
 
 const ERRORS = [
@@ -82,6 +143,8 @@ const ERRORS = [
   { name: 'no-lists', src: 'set xs to [1, 2]', match: /lists is not supported/ },
   { name: 'asm-literal', src: 'set c to "nop"\nset _ to asm(c)', match: /asm\(\) needs a text literal/ },
   { name: 'unknown-fn', src: 'say mystery(1)', match: /calling mystery\(\)/ },
+  { name: 'handler-arity', src: 'to on_interrupt\n  return 0\nend', match: /on_interrupt must take exactly one parameter/ },
+  { name: 'text-outside-say', src: 'set s to "a" + 1', match: /joining text with \+ works directly in say/ },
 ];
 
 const allowSkip = process.argv.includes('--allow-skip');
@@ -128,7 +191,7 @@ try {
       continue;
     }
     const r = spawnSync('qemu-system-aarch64',
-      ['-M', 'virt', '-cpu', 'cortex-a53', '-nographic', '-semihosting', '-monitor', 'none', '-kernel', elf],
+      ['-M', c.machine || 'virt', '-cpu', 'cortex-a53', '-nographic', '-semihosting', '-monitor', 'none', '-kernel', elf],
       { encoding: 'utf8', timeout: 20000 });
     const out = (r.stdout || '').replace(/\r\n/g, '\n');
     const wantExit = c.exit ?? 0;
@@ -145,6 +208,12 @@ try {
       else ok(`${c.name} (hosted parity)`);
     }
   }
+  // The hosted simulation refuses to sleep when nothing could wake it.
+  const stuck = join(dir, 'stuck.sdev');
+  writeFileSync(stuck, '#!sdev v2\n' + IRQ + 'to on_interrupt with id\n  return 0\nend\nset _ to wait_for_interrupt()\n');
+  const h = spawnSync(process.execPath, [join(ROOT, 'bin/sdevhost.mjs'), stuck], { encoding: 'utf8', cwd: ROOT, timeout: 60000 });
+  if (/would sleep forever/.test(h.stdout + h.stderr)) ok('hosted wait_for_interrupt with nothing to wake it');
+  else bad('hosted wait_for_interrupt with nothing to wake it', `  exit ${h.status}: ${(h.stdout + h.stderr).trim()}`);
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

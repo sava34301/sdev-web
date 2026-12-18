@@ -18,6 +18,20 @@
 //   barrier()                   dsb sy + isb
 //   asm("instr; instr")         instructions copied verbatim
 //
+// Interrupts and the timer (same names as lang/stdlib/v2/irq.sdev):
+//   interrupts_on() / interrupts_off()   unmask / mask IRQs on this core
+//   wait_for_interrupt()        sleep until an interrupt arrives (wfi)
+//   irq_enable(id) / irq_disable(id)     GIC: route an interrupt to us or not
+//   irq_trigger(id)             raise software interrupt id (0..15; always enabled on GICv2)
+//   timer_irq()                 interrupt id of the core's timer (30)
+//   timer_start(ticks)          fire the timer interrupt in `ticks` counts
+//   timer_stop()                stop it (and clear a pending tick)
+//   timer_now()                 counter value; timer_freq(): counts per second
+// A program receives interrupts by defining `to on_interrupt with id`; the
+// runtime acknowledges each one at the GIC, calls it, then returns to the
+// interrupted code. A timer keeps interrupting until the handler restarts or
+// stops it, as on the hardware.
+//
 // Calling convention (our own, mirrors the x86-64 backend): arguments are
 // pushed right→left in 16-byte slots, so argument i lives at [x29, #16+16*i]
 // once the callee has pushed its frame record. The result is returned in x0.
@@ -33,9 +47,26 @@ export const HW_INTRINSICS = new Set([
   'peek8', 'peek16', 'peek32', 'peek64',
   'poke8', 'poke16', 'poke32', 'poke64',
   'barrier', 'asm',
+  'interrupts_on', 'interrupts_off', 'wait_for_interrupt',
+  'irq_enable', 'irq_disable', 'irq_trigger',
+  'timer_irq', 'timer_start', 'timer_stop', 'timer_now', 'timer_freq',
 ]);
 
-const HW_LIBRARY = /(^|[\\/])lang[\\/]stdlib[\\/]v2[\\/]hw\.sdev$/;
+// Intrinsics that are a fixed instruction sequence: [arity, lines].
+const FIXED = {
+  interrupts_on: [0, ['msr daifclr, #2', 'isb', 'mov x0, #0']],
+  interrupts_off: [0, ['msr daifset, #2', 'isb', 'mov x0, #0']],
+  wait_for_interrupt: [0, ['wfi', 'mov x0, #0']],
+  timer_irq: [0, ['mov x0, #30']],
+  timer_start: [1, ['msr cntp_tval_el0, x0', 'mov x0, #1', 'msr cntp_ctl_el0, x0', 'isb', 'mov x0, #0']],
+  timer_stop: [0, ['msr cntp_ctl_el0, xzr', 'isb', 'mov x0, #0']],
+  timer_now: [0, ['isb', 'mrs x0, cntpct_el0']],
+  timer_freq: [0, ['mrs x0, cntfrq_el0']],
+};
+// Intrinsics implemented by a runtime routine taking x0.
+const RUNTIME_CALL = { irq_enable: 'sdev_irq_enable', irq_disable: 'sdev_irq_disable', irq_trigger: 'sdev_irq_trigger' };
+
+const HW_LIBRARY = /(^|[\\/])lang[\\/]stdlib[\\/]v2[\\/](hw|irq)\.sdev$/;
 
 const LOAD = { peek8: 'ldrb w0', peek16: 'ldrh w0', peek32: 'ldr w0', peek64: 'ldr x0' };
 const STORE = { poke8: 'strb w0', poke16: 'strh w0', poke32: 'str w0', poke64: 'str x0' };
@@ -92,6 +123,16 @@ function isStr(e, tys) {
   return false;
 }
 
+// `"tick " + n + "!"` — text joined with +. Evaluated left to right like the
+// hosted runtimes, so `1 + 2 + "a"` is "3a" and `"a" + 1 + 2` is "a12".
+function isJoin(e, tys) {
+  return e.k === 'bin' && e.op === '+' && (isStr(e.l, tys) || isStr(e.r, tys) || isJoin(e.l, tys) || isJoin(e.r, tys));
+}
+
+function joinPieces(e, tys) {
+  return isJoin(e, tys) ? [...joinPieces(e.l, tys), ...joinPieces(e.r, tys)] : [e];
+}
+
 function slotOff(slot) { return -8 * (slot + 1); }
 
 function emitExpr(e, em, locals, tys) {
@@ -118,7 +159,9 @@ function emitExpr(e, em, locals, tys) {
       if (e.op === 'not') { em.L('    cmp x0, #0'); em.L('    cset x0, eq'); return; }
       throw unsupported(`unary ${e.op}`, e.line);
     case 'bin': {
-      if (isStr(e.l, tys) || isStr(e.r, tys)) throw unsupported('text operations', e.line);
+      if (isStr(e.l, tys) || isStr(e.r, tys) || isJoin(e, tys)) {
+        throw unsupported('text operations outside `say` (joining text with + works directly in say)', e.line);
+      }
       if (e.op === 'and' || e.op === 'or') {
         const short = em.gensym(e.op);
         emitExpr(e.l, em, locals, tys);
@@ -209,6 +252,19 @@ function emitIntrinsic(e, em, locals, tys) {
     em.L('    mov x0, #0');
     return;
   }
+  if (FIXED[e.name]) {
+    const [n, lines] = FIXED[e.name];
+    arity(e, n);
+    if (n) emitExpr(e.args[0], em, locals, tys);
+    for (const l of lines) em.L(`    ${l}`);
+    return;
+  }
+  if (RUNTIME_CALL[e.name]) {
+    arity(e, 1);
+    emitExpr(e.args[0], em, locals, tys);
+    em.L(`    bl ${RUNTIME_CALL[e.name]}`);
+    return;
+  }
   throw new Error(`native aarch64: unknown intrinsic ${e.name}`);
 }
 
@@ -216,6 +272,21 @@ function emitStmt(s, em, locals, ctx) {
   const tys = ctx.tys;
   switch (s.k) {
     case 'say':
+      if (s.expr.k === 'call' && s.expr.name === 'str' && s.expr.args.length === 1) {
+        return emitStmt({ ...s, expr: s.expr.args[0] }, em, locals, ctx);
+      }
+      if (isJoin(s.expr, tys)) {
+        // No heap on bare metal yet: print the pieces one after another.
+        for (let piece of joinPieces(s.expr, tys)) {
+          // str(n) of a number prints the number.
+          if (piece.k === 'call' && piece.name === 'str' && piece.args.length === 1 && !isStr(piece.args[0], tys)) piece = piece.args[0];
+          emitExpr(piece, em, locals, tys);
+          em.L(`    bl ${isStr(piece, tys) ? 'sdev_print_str' : 'sdev_print_int'}`);
+        }
+        em.L('    mov x0, #10');
+        em.L('    bl sdev_putc');
+        return;
+      }
       emitExpr(s.expr, em, locals, tys);
       em.L(`    bl ${isStr(s.expr, tys) ? 'sdev_say_str' : 'sdev_say_int'}`);
       return;
@@ -297,8 +368,8 @@ function unframe(em) {
 
 /** Compile v2 source to AArch64 assembly for a freestanding target. */
 export function generateAsmAarch64(source, opts = {}) {
-  // The hosted simulation library (lang/stdlib/v2/hw.sdev) defines the
-  // intrinsics in sdev over a simulated memory; on bare metal the real
+  // The hosted simulation libraries (lang/stdlib/v2/hw.sdev, irq.sdev)
+  // define the intrinsics in sdev over simulated hardware; on bare metal the real
   // instructions replace it, so the module links in as nothing.
   const read = opts.readModule || defaultReadModule;
   const readModule = (p) => (HW_LIBRARY.test(p) ? '' : read(p));
@@ -307,6 +378,10 @@ export function generateAsmAarch64(source, opts = {}) {
   const funcs = ast.filter((s) => s.k === 'func' && !HW_INTRINSICS.has(s.name));
   const main = ast.filter((s) => s.k !== 'func');
   for (const f of funcs) em.functions.set(f.name, { arity: f.params.length, label: `sdev_fn_${f.name}` });
+  const handler = funcs.find((f) => f.name === 'on_interrupt');
+  if (handler && handler.params.length !== 1) {
+    throw new Error('native aarch64: on_interrupt must take exactly one parameter, the interrupt id (to on_interrupt with id)');
+  }
 
   em.L('// Generated by src/lang-bridge/native/codegen-aarch64.mjs — do not edit by hand.');
   em.L('    .text');
@@ -320,6 +395,8 @@ export function generateAsmAarch64(source, opts = {}) {
     if (locals.size > LOCAL_SLOTS) throw unsupported(`more than ${LOCAL_SLOTS} locals in ${f.name}`, f.line);
     const slots = LOCAL_SLOTS;
     em.L(`    .p2align 2`);
+    // The runtime's IRQ entry finds the handler through a weak reference.
+    if (f.name === 'on_interrupt') em.L(`    .globl ${em.functions.get(f.name).label}`);
     em.L(`${em.functions.get(f.name).label}:`);
     frame(em, slots);
     em.L('    mov x0, #0');
