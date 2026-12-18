@@ -18,6 +18,7 @@ import {
 } from '@/lang/hardware/web-serial';
 import { compileSketch } from '@/lang/hardware/cloud-compile';
 import { HardwareSimulatorCanvas } from '@/components/ide/HardwareSimulatorCanvas';
+import { createRecorder, formatRecording, parseRecording, recordingAsSdev, RECORDING_EXTENSION } from '@/lang/hardware/recording';
 import { HardwareLibraryManager } from '@/components/ide/HardwareLibraryManager';
 import { downloadBlob, downloadText } from '@/lib/download';
 import { toast } from 'sonner';
@@ -26,13 +27,17 @@ interface Props {
   source: string;
   onAppendLog: (line: string) => void;
   onInsertCode?: (snippet: string) => void;
+  /** Recorded serial sessions in the workspace (.sdevrec). */
+  recordings?: { name: string; content: string }[];
+  /** Save a new recording as a workspace file. */
+  onSaveRecording?: (name: string, content: string) => void;
 }
 
 type Status = 'idle' | 'busy' | 'ok' | 'error';
 
 const DEFAULT_BUILD_URL = 'http://localhost:8765';
 
-export function HardwarePanel({ source, onAppendLog, onInsertCode }: Props) {
+export function HardwarePanel({ source, onAppendLog, onInsertCode, recordings = [], onSaveRecording }: Props) {
   const [boardId, setBoardId] = useState<string>(() => localStorage.getItem('sdev.hw.board') ?? 'uno');
   const [port, setPort] = useState<WebSerialPort | null>(null);
   const [portInfo, setPortInfo] = useState<string>('no port');
@@ -41,6 +46,8 @@ export function HardwarePanel({ source, onAppendLog, onInsertCode }: Props) {
   const [hexCache, setHexCache] = useState<string | null>(null);
   const [monitorOpen, setMonitorOpen] = useState(false);
   const monitorAbort = useRef<AbortController | null>(null);
+  const recorder = useRef<ReturnType<typeof createRecorder> | null>(null);
+  const [recording, setRecording] = useState(false);
   const [baud, setBaud] = useState(9600);
   const [serialInput, setSerialInput] = useState('');
   const [librariesOpen, setLibrariesOpen] = useState(false);
@@ -316,7 +323,10 @@ export function HardwarePanel({ source, onAppendLog, onInsertCode }: Props) {
       await openSerialMonitor(
         port,
         baud,
-        (text) => onAppendLog(text.replace(/\r/g, '').replace(/\n$/, '')),
+        (text) => {
+          recorder.current?.push(text);
+          onAppendLog(text.replace(/\r/g, '').replace(/\n$/, ''));
+        },
         ctl.signal
       );
     } catch (e) {
@@ -326,6 +336,28 @@ export function HardwarePanel({ source, onAppendLog, onInsertCode }: Props) {
       onAppendLog('[serial] monitor closed');
     }
   }, [monitorOpen, port, baud, onAppendLog]);
+
+  /** Record what the board prints, with arrival times, into a .sdevrec workspace file. */
+  const toggleRecording = useCallback(() => {
+    if (recorder.current) {
+      const rec = recorder.current.finish();
+      recorder.current = null;
+      setRecording(false);
+      const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '').slice(4);
+      const name = `${board.id}-${stamp}${RECORDING_EXTENSION}`;
+      onSaveRecording?.(name, formatRecording(rec));
+      onAppendLog(`[serial] recorded ${rec.lines.length} lines → ${name}`);
+      toast.success(`Saved ${rec.lines.length} lines to ${name}`);
+      return;
+    }
+    recorder.current = createRecorder({ board: board.id, baud });
+    setRecording(true);
+    onAppendLog('[serial] recording…');
+  }, [board.id, baud, onAppendLog, onSaveRecording]);
+
+  useEffect(() => {
+    if (!monitorOpen && recorder.current) toggleRecording();
+  }, [monitorOpen, toggleRecording]);
 
   const handleSendSerial = useCallback(async () => {
     if (!port || !monitorOpen || !serialInput) return;
@@ -591,6 +623,7 @@ export function HardwarePanel({ source, onAppendLog, onInsertCode }: Props) {
               source={understoodSource}
               boardId={board.id}
               onSerialLine={onAppendLog}
+              recordings={recordings}
             />
           )}
         </section>
@@ -644,7 +677,34 @@ export function HardwarePanel({ source, onAppendLog, onInsertCode }: Props) {
             >
               <Terminal className="w-3 h-3" /> {monitorOpen ? 'Stop' : 'Open'}
             </Button>
+            {onSaveRecording && (
+              <Button
+                size="sm"
+                variant={recording ? 'destructive' : 'outline'}
+                onClick={toggleRecording}
+                disabled={!monitorOpen}
+                className="h-7 text-xs"
+                title="Record the board's serial lines with their timing to a .sdevrec file"
+              >
+                {recording ? '■ Save recording' : '● Record'}
+              </Button>
+            )}
           </div>
+          {recordings.length > 0 && onInsertCode && (
+            <div className="flex flex-wrap gap-1 pt-1 text-[10px]">
+              <span className="text-muted-foreground">Recordings:</span>
+              {recordings.map((r) => (
+                <button
+                  key={r.name}
+                  className="rounded border border-border/60 px-1.5 font-mono hover:border-primary"
+                  title="Insert its readings as an sdev list (for oce_* modelling)"
+                  onClick={() => onInsertCode(recordingAsSdev(parseRecording(r.content)))}
+                >
+                  {r.name} → list
+                </button>
+              ))}
+            </div>
+          )}
           {monitorOpen && (
             <div className="flex gap-1.5 pt-1">
               <input

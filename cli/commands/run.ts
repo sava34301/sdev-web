@@ -11,12 +11,14 @@ import { stripSignature } from '@/lang/dialect/signature';
 import { definedNames } from '@/lang/agent/sense';
 import { die, flag, runOptions, SDEVC_MAGIC, value } from '../args';
 import { runEditor } from '../editor';
-import { explainAgent, localModules, prepare, prepareAsync, readSource, runPrepared, type PrepareOptions } from '../pipeline';
+import { explainAgent, localModules, prepare, prepareAsync, readSource, runErrorMessage, runPrepared, type PrepareOptions } from '../pipeline';
 import { activeDialect, activeSlug, runtimePreference, setActiveSlug, setRuntimePreference } from '../store';
 import { VERSION } from '../version';
 import { buildLock, formatLock, LOCK_FILE } from '@/lang/dialect/lockfile';
 import { libraryReferences, resolveLibraries, type LibraryBundle } from '@/lang/dialect/registry';
+import { checkPermissions, PERMISSION_LABELS, refusalMessage } from '@/lang/permissions';
 import { findExamples, programOutput, readExampleResults, withExampleRunner } from '@/lang/tools/examples';
+import { BOOK_EXTENSION, runBook } from '@/lang/tools/book';
 
 export async function cmdRun(file?: string): Promise<void> {
   let targetFile = file;
@@ -38,16 +40,102 @@ export async function cmdRun(file?: string): Promise<void> {
   }
   if (!targetFile) die('sdev run <file> (or run inside an sdev project directory)');
 
+  const share = !existsSync(resolve(process.cwd(), targetFile)) ? SHARE_LINK.exec(targetFile.trim()) : null;
+  if (share || flag('--shared')) return runShared(targetFile, share?.[1] ?? null);
+
+  if (targetFile.endsWith(BOOK_EXTENSION) || flag('--book')) return runBookFile(targetFile);
+
   const opts = runOptions();
   const prepared = await prepareAsync(readSource(targetFile), { ...opts, file: targetFile });
   if (opts.explain) explainAgent(prepared.agent);
   const outcome = await runPrepared(prepared, targetFile, opts);
-  if (!outcome.success) die(outcome.error ?? 'program failed');
+  if (!outcome.success) die(runErrorMessage(prepared, outcome, value('--messages')));
   const outPath = value('-o', '--out');
   if (outPath && outcome.webHtml) {
     writeFileSync(resolve(process.cwd(), outPath), outcome.webHtml);
     console.log(`wrote web document -> ${outPath} (${(outcome.webHtml.length / 1024).toFixed(2)} KB)`);
   }
+}
+
+/**
+ * `sdev run book.sdevbook` (or `--book notes.md`) — run a markdown notebook
+ * cell by cell: each ```sdev cell alone first, after the earlier cells when a
+ * name is missing (`src/lang/tools/book.ts`, the docs reader's rule).
+ */
+async function runBookFile(file: string): Promise<void> {
+  const path = resolve(process.cwd(), file);
+  if (!existsSync(path)) die(`no such book: ${file}`);
+  const opts = runOptions();
+  const json = flag('--json');
+  const results = await runBook(readFileSync(path, 'utf8'), async (code) => {
+    const output: string[] = [];
+    const prepared = await prepareAsync(code, { ...opts, file });
+    const outcome = await runPrepared(prepared, file, opts, (line) => output.push(line));
+    return { success: outcome.success, output, error: outcome.success ? null : (outcome.error ?? 'cell failed') };
+  });
+  const failed = results.filter((r) => !r.run.success);
+  if (json) {
+    console.log(JSON.stringify({
+      file,
+      cells: results.map(({ cell, run }) => ({ line: cell.line, kind: cell.kind, success: run.success, usedContext: run.usedContext, output: run.output, error: run.error })),
+      passed: results.length - failed.length,
+      failed: failed.length,
+    }, null, 2));
+  } else {
+    for (const { cell, run } of results) {
+      const note = run.usedContext ? ' (after earlier cells)' : '';
+      console.log(`\u2500\u2500 cell ${cell.index + 1} \u00b7 line ${cell.line}${note}`);
+      for (const l of run.output) console.log(l);
+      if (!run.success) console.log(`\u2717 ${run.error}`);
+    }
+    console.log(`\n${results.length - failed.length} of ${results.length} cells ran${failed.length ? `, ${failed.length} failed` : ''}`);
+  }
+  if (failed.length) process.exitCode = 1;
+}
+
+/** A share link: https://sdev.codes/g/<slug>, /g/<slug> or g/<slug>. */
+const SHARE_LINK = /^(?:https?:\/\/[^/\s]+)?\/?g\/([A-Za-z0-9_-]+)\/?(?:[?#].*)?$/;
+
+/**
+ * Run someone else's shared program (a share link, or a local file with
+ * --shared): it may reach only what its `// needs …` header declares, and is
+ * refused before it runs if it calls anything else.
+ */
+async function runShared(target: string, slug: string | null): Promise<void> {
+  let source: string;
+  let entry: string | null = null;
+  let name = target;
+  if (slug) {
+    const { db } = await import('../cloud');
+    const { data, error } = await db.from('gists').select('title, content').eq('slug', slug).maybeSingle();
+    if (error) die(`could not fetch the shared program: ${error.message}`);
+    if (!data) die(`no shared program at /g/${slug}`);
+    source = stripSignature(String(data.content ?? ''));
+    name = `${data.title ?? slug} (/g/${slug})`;
+  } else {
+    source = stripSignature(readSource(target));
+    entry = target;
+  }
+  const report = checkPermissions(source);
+  const note = (msg: string) => process.stderr.write(process.stderr.isTTY ? `\x1b[2m${msg}\x1b[0m\n` : `${msg}\n`);
+  if (!report.ok) die(refusalMessage(report, source));
+  note(report.needs.length
+    ? `shared program ${name}: may ${report.needs.map((p) => PERMISSION_LABELS[p]).join(', ')}`
+    : `shared program ${name}: runs sealed (no files, network, devices or AI)`);
+  if (report.unknown.length) note(`  ignored in the needs header: ${report.unknown.join(', ')}`);
+  const base = runOptions();
+  const opts: PrepareOptions = {
+    ...base,
+    // the author's words, not your dialect; the online AI only with `needs ai`
+    dialect: base.dialect ?? 'none',
+    brain: report.needs.includes('ai') ? base.brain : 'local',
+    permissions: report.needs,
+    file: entry,
+  };
+  const prepared = await prepareAsync(source, opts);
+  if (opts.explain) explainAgent(prepared.agent);
+  const outcome = await runPrepared(prepared, entry, opts);
+  if (!outcome.success) die(outcome.error ?? 'program failed');
 }
 
 export async function cmdBuildWeb(file: string): Promise<void> {
@@ -229,7 +317,10 @@ export async function cmdNative(file: string): Promise<void> {
   const { generateAsm } = await import('../../src/lang-bridge/native/codegen-x64.mjs');
   // eslint-disable-next-line @typescript-eslint/ban-ts-comment
   // @ts-ignore
-  const { link } = await import('../../src/lang-bridge/native/link.mjs');
+  const { link, nativeTarget, hostTarget } = await import('../../src/lang-bridge/native/link.mjs');
+  const wanted = value('--target');
+  const target = wanted ? nativeTarget(wanted) : hostTarget();
+  if (!target) die(`unknown native target "${wanted}" — use x64 (x86-64) or arm64 (AArch64)`);
   const prepared = prepare(readSource(file), { ...runOptions(), file });
   if (prepared.runtime !== 'v2') {
     die(`native builds compile sdev v2 ("Prism") — ${basename(file)} is a v1 file. Add \`#!sdev v2\` as its first line and write it in v2, or run it with \`sdev run\` / package it with \`sdev compile\`.`);
@@ -266,13 +357,16 @@ export async function cmdNative(file: string): Promise<void> {
   if (target && target !== 'linux' && target !== 'x86_64') die(`unknown native target "${target}" — use linux (x86-64) or aarch64-none`);
   const asm = generateAsm(prepared.code, { readModule });
   if (flag('--emit-asm')) {
+    // eslint-disable-next-line @typescript-eslint/ban-ts-comment
+    // @ts-ignore — plain JS module
+    const { translateToArm64 } = await import('../../src/lang-bridge/native/arm64.mjs');
     const asmPath = outBin + '.s';
-    writeFileSync(asmPath, asm);
+    writeFileSync(asmPath, target === 'arm64' ? translateToArm64(asm) : asm);
     console.log('wrote', asmPath);
     return;
   }
-  link(asm, outBin, { as: value('--as'), ld: value('--ld') });
-  console.log('wrote', outBin);
+  link(asm, outBin, { as: value('--as'), ld: value('--ld'), target });
+  console.log('wrote', outBin, `(Linux ${target === 'arm64' ? 'AArch64' : 'x86-64'})`);
 }
 
 export async function cmdEdit(file: string | undefined): Promise<void> {

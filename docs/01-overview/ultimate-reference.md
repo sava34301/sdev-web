@@ -4,7 +4,7 @@
 > machine, native backend, standard library, machine-learning stack, hardware,
 > GIS, tooling, and the full generated reference tables.
 >
-> Created by **Sava Milanov**. Generated on 2026-11-23 by
+> Created by **Sava Milanov**. Generated on 2026-12-17 by
 > `scripts/build-ultimate-docs.mjs`. Do not edit by hand — edit the source
 > guides or the implementation and re-run the generator.
 
@@ -164,6 +164,10 @@ iterate n through nums ::
 
 _Source: `docs/02-language/v2-prism-guide.md`_
 
+<!-- sdevbook: v1 -->
+
+
+<!-- sdevbook: v2 — code cells on this page are sdev v2 even without a #!sdev v2 line -->
 
 #### Complete Documentation, Tutorial & Reference Guide
 
@@ -1984,6 +1988,8 @@ the agent understands you without it.
 
 _Source: `docs/02-language/ai-syntax-reference.md`_
 
+<!-- sdevbook: v1 -->
+
 
 The AI syntax is a compact way to write sdev, designed for how AI models generate code: every statement says what it is in its first token, blocks always use `{ … }`, and the operators are the familiar `== != && || !`. Fewer tokens means faster, cheaper generation — and it is just as easy for people to read.
 
@@ -2095,7 +2101,7 @@ This prints `caught: cannot divide by zero` and then `done`.
 
 #### Built-in Causal Engine & Tooling Integration
 
-- On the website, `!#ai` files have all OCE (`oce_*`), `bits_*`, and `mem_*` functions built in (see `examples/oce/gravity-ai.sdev`). Note that the standalone Python interpreter requires classic syntax and does not execute `!#ai` files yet.
+- On the website, `!#ai` files have all OCE (`oce_*`), `bits_*`, and `mem_*` functions built in (see `examples/oce/gravity-ai.sdev`). The standalone Python interpreter (`sdev-interpreter.py`) runs `!#ai` files too: it carries the same `lang/agent/ai-dialect.sdev` translator and runs it itself, so a file prints the same output there as in the browser (`npm run test:python-parity`). `--translate-only` prints the canonical form.
 - Plain-language requests in the IDE (such as `"make a window that is a calculator"`) are routed directly through the Understanding Agent (`lang/agent/ai-dialect.sdev` & `brain.sdev`) and converted into canonical SDEV.
 - Use **Edit → Open as sdev:ai** / **Open as plain sdev** in the Web IDE to convert files cleanly in either direction. See [Understanding Agent & Local AI Brain](../04-ai-and-causal-engine/understanding-agent-and-local-brain.md).
 
@@ -2105,6 +2111,8 @@ This prints `caught: cannot divide by zero` and then `done`.
 ### Personal SDEV — dialects, extensions, signatures & @user/lib
 
 _Source: `docs/02-language/personal-dialects-and-libraries.md`_
+
+<!-- sdevbook: v1 -->
 
 
 Personal SDEV lets anyone build their own syntax — their own words, script family, style, operators, and custom functions — **without using the AI code understander** and without modifying or forking the self-hosted compiler. **A dialect is a pure `.sdev` data file, not a compiler fork or an AI prompt** — a deterministic, reversible canonicalizer translates dialect code straight into canonical sdev v2 and feeds it directly into `lexer.sdev` / `parser.sdev` / `codegen.sdev`.
@@ -2131,10 +2139,68 @@ A `DialectSpec` contains four parts:
 | `names` / `synonyms` | Canonical word → your dialect's word(s) across any script (Latin, Cyrillic, Greek, CJK, Arabic, etc.) |
 | `style` | Block style (`word` for `end`, or `braces` for `{` / `}`), comment marker (`#` or `//`), string quote, assignment style (`set-to`, `equals`, `arrow`) |
 | `constructs` | Custom sdev helper functions (`preludeSource`) and infix operator mappings (`symbol` → `fn`) |
+| `patterns` | Whole-line rules such as `make $a equal $b` → `set $a to $b`, tried before the word mapping (`dialect_patterns` in the `.sdev` file) |
+
+##### Readings become dialect rules
+
+When the code understander has to read a line of yours, it learns the reading. For example, `make total equal 0` becomes `set total to 0`. A phrasing it has read the same way at least twice can then become a **line pattern** of your dialect. After that the file runs through the dialect alone, with no understander and no AI.
+
+- **How a pattern is made.** `memory_promote_lines` in `lang/agent/memory.sdev` turns readings into patterns. The parts of your line that come back unchanged in the canonical line become slots: names, numbers, strings, and expressions such as `total + price * 3`. Your own words stay literal. So `make total equal 0` → `set total to 0` becomes `make $a equal $b` → `set $a to $b`.
+- **When a pattern is dropped.** A pattern needs at least one word of its own. Readings that disagree drop it: if `tell me $a` was read once as `say $a` and once as something else, it never becomes a rule. A pattern seen fewer than 2 times waits.
+- **How it is checked.** `promoteLines` (`src/lang/agent/promote.ts`) checks that every rule gives back each reading it came from. When you promote from a file, it also checks that the dialect turns the whole file into the same canonical sdev as the understander's reading. Nothing can be saved until both checks pass.
+- **In the IDE.** Open the **Personal sdev** panel, then **Make this part of my dialect**, then **Read this file**. The panel shows:
+  - each rule with how often it was seen and one example;
+  - phrasings seen once that are waiting for a second time;
+  - rules that were rejected, and why.
+
+  **Add N rules** saves the rules into your active dialect. If the active dialect is a preset, they go into a private copy of it; with no dialect active, they go into a new "My way of writing" dialect.
+- **In the CLI.** `sdev agent promote <name> [--min-hits N]` writes learned words and line patterns into a dialect. `sdev run app.sdev --dialect mine.sdev` then reads them from the `.sdev` file.
+- **Matching.** Slots match any text, and a slot used twice must hold the same text. Literal words are compared case-insensitively, and spacing around punctuation is free. Indentation and a trailing comment are kept.
+
+`npm run test:promote-lines` checks the whole round trip. A file that needed readings on day 1 does not run through the dialect before promotion. After promotion it gives the same canonical source, and `sdev run --dialect mine.sdev --no-agent` prints the right answer.
 
 ##### Ready-Made Presets
 
-- **`sdev-bg` ("Сдев"):** Built-in Bulgarian dialect preset (`src/lang/dialect/presets.ts`) mapping keywords word-for-word into Bulgarian (`задай ... на`, `кажи`, `ако`, `докато`, `за всяко ... в`, `върни`, `край`) along with a `сбор` prelude function and runnable Bulgarian sample.
+- **`sdev-bg` ("Сдев"):** Built-in Bulgarian dialect preset (`src/lang/dialect/presets.ts`) mapping keywords word-for-word into Bulgarian (`нека ... на`, `кажи`, `ако`, `докато`, `за всяко ... във`, `върни`, `край`) along with a `сбор` prelude function and runnable Bulgarian sample.
+
+##### Errors in your dialect and your language
+
+When a dialect program fails, the error comes back in the dialect's language
+and names its keywords the way the dialect spells them. A Сдев file with one
+`край` too many:
+
+```sdev norun
+ако 1 е 1
+  кажи 1
+край
+край
+```
+
+reports `ред 4: излишно „край“ — тук няма отворен блок за затваряне` in the
+IDE console and from `sdev run prog.sdev --dialect sdev-bg`, instead of the
+compiler's `bootstrap: unexpected KW:end`.
+
+- The messages live in one catalogue, `src/lang/diagnostics/messages.ts`: each
+  has an id, its arguments and a text in English, Bulgarian, Spanish, French
+  and German. Keywords in a text are written `{kw:end}` and are rendered
+  through the dialect's `names`.
+- The compilers and runtimes keep reporting plain English. `describeError`
+  recognises their messages (unknown function, wrong number of arguments, a
+  missing or extra `end`, `else` without `if`, a missing `)`, `break` outside a
+  loop, list `+` without the list library, division by zero, a name with no
+  value yet). The editor linter builds its messages from the catalogue and
+  attaches the id, so the Problems list is translated too. A message the
+  catalogue does not know is shown as it is.
+- The line is the line in your file: the dialect prelude in front of the
+  program is subtracted. When the compiler names no line (unknown functions,
+  argument counts), the first line that calls the function is used.
+- Language: the dialect's own language when it is one of the five (Сдев →
+  Bulgarian), otherwise the site language in the IDE, or `--messages <lang>` /
+  `SDEV_LANG` for `sdev run`. Plain English canonical sdev keeps the tools'
+  own wording.
+
+`npm run test:messages` checks every translation, the compilers' real
+messages and the CLI end to end.
 
 ##### Validation & Lossless Round-Tripping
 
@@ -2221,6 +2287,8 @@ use "@sava/matrixkit@1.2.0"
 ### Multi-Language Parity & Modern Paradigms (SQL, Kotlin, Rust, C++)
 
 _Source: `docs/02-language/multi-paradigm-parity.md`_
+
+<!-- sdevbook: v1 -->
 
 
 > **Comprehensive documentation for all new features and multi-language capabilities added to SDEV**  
@@ -2836,6 +2904,8 @@ _Document engineered, written, and verified in **Antigravity** on 1 November 202
 
 _Source: `docs/02-language/feature-and-function-oriented-programming.md`_
 
+<!-- sdevbook: v1 -->
+
 
 > Complete guide to **Feature-Oriented Programming (FOP)**, **Software Product Lines (SPL)**, and **Function-Oriented Programming (FP)** across SDEV v1, v2, the v2 bytecode VM, the Python runtime, and pure self-hosted `.sdev` modules.
 
@@ -3320,6 +3390,8 @@ npm run test:features
 
 _Source: `docs/02-language/v1-reference.md`_
 
+<!-- sdevbook: v1 -->
+
 
 #### Complete Documentation, Tutorial & Reference Guide
 
@@ -3459,6 +3531,8 @@ Welcome, Alice!
 sdev uses `::` to start a block and `;;` to end it — never curly braces `{}`:
 
 ```sdev
+forge x be 7
+
 ponder x > 5 ::
   speak("x is big")
 ;;
@@ -3471,6 +3545,8 @@ conjure add(a, b) ::
 Blocks can also be written inline for short single-statement bodies:
 
 ```sdev
+forge x be 7
+
 ponder x > 5 :: speak("big") ;;
 ```
 
@@ -3739,10 +3815,10 @@ Short-circuit evaluation applies: `also` stops at first `nope`, `either` stops a
 ##### String & List Concatenation
 
 ```sdev
-"Hello" + " World"    // "Hello World"
-[1, 2] + [3, 4]       // [1, 2, 3, 4]
-"ha" * 3              // "hahaha"
-[0] * 5               // [0, 0, 0, 0, 0]
+speak("Hello" + " World")   // "Hello World"
+speak([1, 2] + [3, 4])      // [1, 2, 3, 4]
+speak("ha" * 3)             // "hahaha"
+speak([0] * 5)              // [0, 0, 0, 0, 0]
 ```
 
 ##### Pipe Operator `|>`
@@ -4681,8 +4757,8 @@ speak(ord("A"))             // 65
 // Build a Caesar cipher
 conjure encrypt(text, shift) ::
   forge result be ""
-  iterate through text ::
-    forge code be ord(item) + shift
+  iterate ch in text ::
+    forge code be ord(ch) + shift
     result be result + chr(code)
   ;;
   yield result
@@ -4726,7 +4802,7 @@ forge pi be 3.14159265
 speak(toFixed(pi, 2))      // "3.14"
 speak(toPrecision(pi, 4))  // "3.142"
 speak(isInteger(42))       // yep
-speak(isFinite(1/0))       // nope
+speak(isFinite(2.5))       // yep
 ```
 
 ---
@@ -4976,7 +5052,7 @@ attempt ::
     throw("Negative numbers not allowed!")
   ;;
   speak("Square root: " + root(n))
-rescue err ::
+;; rescue err ::
   speak("Error: " + err)
 ;;
 
@@ -5138,6 +5214,7 @@ speak(morph("3.14", "number"))   // 3.14
 ##### Type Checking Helpers
 
 ```sdev
+forge x be 42
 speak(essence(x) equals "number")      // Check if number
 speak(essence(x) equals "text")        // Check if string
 speak(essence(x) equals "list")        // Check if list
@@ -6584,6 +6661,8 @@ See [OCE Library Reference](../04-ai-and-causal-engine/oce-library-reference.md)
 
 _Source: `docs/02-language/python-parity-reference.md`_
 
+<!-- sdevbook: v1 -->
+
 
 > Status: living document. Every feature listed here is implemented in the
 > sdev v1 interpreter (`src/lang/`) and exercised by the parity smoke tests.
@@ -6882,6 +6961,8 @@ Recent Python interpreter parity additions:
 ### Language overview & architecture summary
 
 _Source: `docs/01-overview/language-overview.md`_
+
+<!-- sdevbook: v1 -->
 
 
 Everything sdev is, in one document: the language, both runtimes, the
@@ -7410,6 +7491,8 @@ npm run test:native                      # x86-64 Linux ELF backend (81/81 via W
 
 _Source: `docs/03-standard-library/v2-stdlib-and-web-toolkit.md`_
 
+<!-- sdevbook: v1 -->
+
 
 SDEV's modular v2 standard library (`lang/stdlib/v2/`) and website building toolkit (`lang/web/`) are authored **100% in pure SDEV** and compile directly through the self-hosted compiler onto the WebAssembly Seed VM and native x86-64 backend.
 
@@ -7510,6 +7593,8 @@ npm run test:web            # Web toolkit TS & Python parity suite (51 cases)
 
 _Source: `docs/04-ai-and-causal-engine/understanding-agent-and-local-brain.md`_
 
+<!-- sdevbook: v1 -->
+
 
 SDEV's **Code Understander** is the **syntax-free version of SDEV** — alongside v1 and v2, it is the version with no fixed syntax. Rather than being just an error-fixer, it lets anyone write and learn in whatever style or mental model feels right to them, and turns their intent into canonical SDEV across every entry point (Web IDE, Node CLI, WASM bridge), while guaranteeing that valid canonical programs and deterministic [Personal Dialects](../02-language/personal-dialects-and-libraries.md) always reach the compiler untouched (`asWritten()`).
 
@@ -7609,12 +7694,76 @@ node scripts/run-ts.mjs scripts/test-local-brain.ts  # Local server endpoint & p
 
 _Source: `docs/04-ai-and-causal-engine/oce-library-reference.md`_
 
+<!-- sdevbook: v1 -->
 
-A weightless, token-free learner written entirely in SDEV (`lang/stdlib/v2/oce.sdev`).
-It has no weights, no gradients and no tokens. It watches a world, notices when its
-predictions are wrong, and writes itself small causal laws to fix them.
 
-The whole engine is **one 64 KB block of bytes**, laid out like the OCE paper:
+#### Why use OCE? (Real-World Scenarios First)
+
+Most machine learning libraries require megabytes of neural-network weights, training datasets, and GPU setup just to learn a simple rule. **OCE** (`lang/stdlib/v2/oce.sdev`) is a lightweight, built-in causal learner written **100% in sdev** that watches live observations and discovers the underlying rule automatically — with **no weights, no gradients, and no external libraries**.
+
+Instead of writing physics or curve-fitting formulas by hand, you feed observations to OCE and let it derive the law in real time. Click **Run** on either example below right inside this page.
+
+---
+
+##### Scenario 1: Virtual Arduino Temperature Sensor (Automatic Trend Discovery)
+
+Suppose a student runs a virtual Arduino board with a temperature sensor in the sdev Hardware Simulator. Instead of hand-coding linear regression or curve-fitting math to predict the next reading, they pass the sensor stream directly to `oce_sequence_rule`:
+
+```sdev
+// Virtual Arduino temperature sensor + OCE trend discovery
+forge readings be [20, 23, 26, 29, 32, 35]
+forge rule be oce_sequence_rule(readings)
+forge nextTemp be oce_sequence_next(readings, rule)
+
+speak("Virtual Arduino readings (°C): " + str(readings))
+speak("OCE discovered rule: " + str(rule))
+speak("Predicted next reading: " + str(nextTemp) + " °C")
+```
+
+Without any pre-training or formulas, OCE identifies the constant heating trend (`+3 °C` per tick) and predicts `38 °C` using a few bytes of memory. The full runnable example is in `examples/oce/arduino-temp-oce.sdev`.
+
+---
+
+##### Scenario 2: 2D Canvas Ball Game (Discovering Gravity Without Writing `g = 9.8`)
+
+Normally, building a falling-ball game on a 2D Canvas requires writing velocity and gravity equations yourself. With OCE, you let the engine observe a few frames of the ball falling, discover the laws of gravity and kinematics automatically (`if supported == 0 then vel_z += -10` and `pos_z += vel_z`), and visualize the trajectory right on the Canvas:
+
+```sdev
+// 2D Canvas + OCE: learn gravity from observations instead of coding g = 9.8
+forge m be oce_create()
+forge names be ["supported", "pos_z", "vel_z", "density", "x", "vx", "mass", "near"]
+oce_medium(m, 3, 12)
+forge ground be oce_entity(m)
+forge ball be oce_entity(m)
+forge w be [[0, 0, 0, 12, 0, 0, 0, 0], [1, 0, 0, 50, 0, 0, 10, 0], [1, 180, 0, 50, 0, 0, 10, 0]]
+
+oce_observe(m, w)
+w[2][0] be 0
+oce_intervene(m, ball, 0, 0)
+
+canvas(360, 220)
+clear("#0e100f")
+forge t be 0
+cycle t < 6 ::
+  forge v be w[2][2]
+  w[2][2] be v - 10
+  w[2][1] be w[2][1] + v
+  oce_observe(m, w)
+  fill("#c8ff2e")
+  circle(48 + t * 52, 200 - w[2][1], 9)
+  t be t + 1
+;;
+speak(oce_describe(m, names))
+speak("Model size: " + str(floor_div(oce_mdl_bits(m), 8)) + " bytes")
+```
+
+The discovered model takes only **60 bytes** and runs identically across the browser IDE, WebAssembly Seed VM, native Linux x86-64, and Python. See `examples/oce/canvas-ball-oce.sdev` and `examples/oce/gravity.sdev`.
+
+---
+
+#### Under the Hood: 64 KB Memory Architecture
+
+For systems engineers: the entire OCE engine fits inside **one flat 64 KB byte arena**, laid out deterministically with zero heap churn:
 
 | Address | Size | Contents |
 |---|---|---|
@@ -7624,7 +7773,7 @@ The whole engine is **one 64 KB block of bytes**, laid out like the OCE paper:
 | 0xE000–0xF7FF | 6 KB | six 1 KB "imagination" sandboxes |
 | 0xF800–0xFFFF | 2 KB | memory of the last 32 surprises |
 
-#### Quick start
+#### Quick start (Prism v2)
 
 ```sdev
 #!sdev v2
@@ -7733,6 +7882,8 @@ build, the website's classic runtime and the Python version, and requires identi
 ### Ontological Causal Engine (OCE) developer guide
 
 _Source: `docs/04-ai-and-causal-engine/oce-developer-guide.md`_
+
+<!-- sdevbook: v1 -->
 
 
 This guide takes you from your first program to adding new features to the engine itself.
@@ -8001,7 +8152,7 @@ To look at nodes, use `oce_node_count(m)`, `oce_n_op/conf/a/b/out/delta(m, i)` a
 | It learned your hand-made change as a law | Call `oce_intervene` whenever **you** change something. |
 | Wrong entity numbers | Row 0 is the medium. The first `oce_entity` returns 1. |
 | A row has fewer than 8 numbers | Always give 8. Fill unused properties with 0. |
-| `!#ai` file fails in Python | The Python version doesn't read `!#ai` yet. Use classic syntax there. |
+| `!#ai` file fails in Python | Update `sdev-interpreter.py`: older copies don't read `!#ai`. Current ones carry the same translator as the browser. |
 
 ---
 
@@ -8020,6 +8171,8 @@ To look at nodes, use `oce_node_count(m)`, `oce_n_op/conf/a/b/out/delta(m, i)` a
 ### Web IDE, Time-Travel Debugger, Runtime Explorer & Live Classroom
 
 _Source: `docs/05-ide-and-tooling/ide-and-debugging-tools.md`_
+
+<!-- sdevbook: v1 -->
 
 
 The SDEV Web IDE (`/ide`) pairs a CodeMirror 6 workspace, cloud-synced file tree, and multi-runtime execution engine with built-in debugging, live evaluation, benchmarking, literate notebooks, hardware simulation, and real-time collaboration.
@@ -8072,7 +8225,7 @@ When the understanding agent or human-language translator rewrites a file:
 | Panel | Purpose |
 | --- | --- |
 | **Terminal** (`IdeTerminal`) | Program stdout/stderr, runtime status, and interactive prompts. |
-| **Time-Travel Debugger** (`TimeTravelDebugger`) | Step-by-step Chrono execution trace with play/pause, speed slider, step scrubber, line highlight sync, **Variables**, **Live Lens**, and **Prism AST/Token** inspector, plus **Canvas Snapshot** replay. |
+| **Time-Travel Debugger** (`TimeTravelDebugger`) | Step-by-step Chrono execution trace with play/pause, speed slider, step scrubber, line highlight sync, **Variables**, **Live Lens**, and **Prism AST/Token** inspector, plus **Canvas Snapshot** replay, and **Why? / What if?** answers. |
 | **Live Scratchpad, Benchmark & Notebook** (`LiveScratchpadPanel`) | Three live-execution tools in one tab (detailed below). |
 | **Canvas** (`CanvasPanel`) | Live 2D vector, shape, gradient, sprite, and turtle graphics output. |
 | **App Preview** (`AppPreviewPanel`) | Live interactive window/widget renderer (`window` / `endwindow` UI toolkit). |
@@ -8087,6 +8240,44 @@ When the understanding agent or human-language translator rewrites a file:
 
 - Executes code with `runStudioCode` up to 600 Chrono steps.
 - Scrubbing backwards or forwards jumps the editor cursor to the executed line, updates variable snapshots, displays Prism AST & token counts, and restores canvas graphics snapshots at that exact step.
+
+###### "Why?" and "What if?" (`src/studio/why.ts`)
+
+While the trace runs, the debugger also records which line wrote each value and
+which earlier values that line read (scopes are kept apart, so a function's own
+`x` is never mistaken for a global `x`). A condition counts as a cause of the
+lines it let run, a loop's collection as the cause of its loop variable, and a
+function's `yield` as the cause of the call.
+
+- **Why?** — every row in *Memory* has a **Why?** button, and every printed
+  line in *Output Snapshot* can be clicked. The answer names the line that set
+  the value at the current step and the lines it came from, and those lines are
+  marked in the editor. For example, with
+
+  ```sdev norun
+  forge total be 0
+  forge xs be [3, 8, 1, 9]
+  forge label be "sum"
+  iterate n through xs ::
+    ponder n > 5 ::
+      total be total + n
+    ;;
+  ;;
+  speak(label + " " + str(total))
+  ```
+
+  "Why is total 17?" marks lines 1, 2, 4, 5 and 6 — not line 3, because
+  `label` has nothing to do with it.
+- **What if?** — pick a variable, type a value (`5`, `"text"`, `[1, 2]`, `yes`)
+  and press **Run both & compare**. The program runs as written and again with
+  the variable's first value replaced (`do(xs = [10, 20])`), and the debugger
+  lists the printed lines that change, the final values that change, how many
+  canvas drawing commands differ, and the lines the effect travels through. A
+  re-run that would never finish is stopped after two million steps and says so.
+  `input()` answers `""` while tracing, so both runs see the same answers.
+
+`npm run test:why` checks the chains and comparisons, including the quiz
+sample and the OCE gravity example.
 
 ##### Live Interactive Scratchpad (`src/lang/eval-live.ts`)
 
@@ -8103,6 +8294,45 @@ When the understanding agent or human-language translator rewrites a file:
 - Parses Markdown documents into sequential `markdown` and `code` cells (`nb_parse_cells`).
 - Executes fenced SDEV code cells sequentially while preserving accumulated variable and function state across cells and isolating cell errors.
 
+##### Concept map and "level up" (`src/components/ide/ConceptMapPanel.tsx`, `lang/ide/concepts.sdev`)
+
+Open it from the graduation-cap button in the activity bar, or from **Open Concept Map** in the command palette. The panel loads only when you open it, and it reads the file again shortly after you stop typing.
+
+- **This file uses** lists the concepts in the file. There are sixteen, in teaching order: output, variables, math, text, conditions, loops, lists, functions, return values, tomes, lambdas, choose-a-value (`~ :`), errors, kinds, pipes and sdev v2. `src/lang/tools/concepts.ts` reads the file with the parser and passes on what it saw: node types, called names, operators and `|>`. The sdev code in `lang/ide/concepts.sdev`, used by `intelligence.sdev`, decides which concepts those facts mean. A v2 file, or a v1 file that does not parse yet, is read line by line. A word in a comment or a string never counts.
+- **Your map** lists every concept you have used before and in how many files. It is stored per signed-in user in this browser, under `sdev.concepts:<user>`.
+- **Next** is the first concept you have not used yet. It comes with one sentence on why it matters and a short example you can insert or try in a new file.
+- **Level up** shows your own v1 file next to the same program in sdev v2, translated by the sdev-written frontend (`lang/legacy/v1_frontend.sdev`). **Run both and compare** runs the two and says whether their output is the same. If it is not, the panel says so instead of hiding it. **Open v2 as a new file** saves the translation.
+
+`npm run test:concepts` checks four things:
+- every concept's example is detected and runs;
+- comments and strings never count as concepts;
+- progress is kept per user;
+- the translated v2 programs print exactly what the v1 originals print.
+
+##### `.sdevbook` notebooks and runnable docs (`src/lang/tools/book.ts`)
+
+A `.sdevbook` file is markdown whose ```` ```sdev ```` cells run one by one. The docs pages on the website are read the same way.
+
+- **How a cell runs.** It runs on its own first, since most examples are complete programs. If it fails only because a name is undefined, it runs again after the earlier cells of the same page that worked. You then see only its own output, marked "ran after the earlier cells on this page". A chapter can define a function in one cell and use it in the next.
+- **Fence info.**
+  - ```` ```sdev norun ```` marks an illustration: it shows the label "illustration" and has no Run button.
+  - `<!-- sdevbook: v2 -->` on its own line makes the cells after it sdev v2 even without a `#!sdev v2` line.
+  - `<!-- sdevbook: norun -->` makes the cells after it illustrations. The Leaflet appendix uses it because that API is planned and not implemented yet.
+  - `<!-- sdevbook: v1 -->` goes back to v1.
+- **In the IDE.** Create `notes.sdevbook` and press Run. The terminal shows each cell's output under a `── cell N · line L` header.
+- **In the CLI.** `sdev run notes.sdevbook` runs the same way. Use `--book` for a `.md` file and `--json` for per-cell results. The exit code is 1 if any cell fails.
+- **On the docs site.** Every runnable cell has a Run button, and the page header has **Run all N cells**. It runs every ```` ```sdev ```` cell in order and reports how many failed.
+- **Gate.** `npm run test:docs-cells` runs every sdev cell in `docs/` through the docs reader's own runner. Cells that do not run today are listed in `scripts/docs-cells-baseline.json` with the reason. Any other failing cell fails the gate. To deal with one, fix the example, mark it `norun`, or as a last resort re-baseline with `--update` and review the diff.
+
+```sdev norun
+// notes.sdevbook (inside a ```sdev fence)
+conjure square(n) ::
+  yield n * n
+;;
+// next cell:
+speak(square(7))   // 49, after the earlier cell
+```
+
 ---
 
 #### 5. Live Classroom & Pair-Programming Rooms (`src/lang/collab/live-room.ts`)
@@ -8118,6 +8348,38 @@ When the understanding agent or human-language translator rewrites a file:
 - **WASI 0.2 Component Export:** Package SDEV functions into `.wasm` + `.wit` + host glue (`Downloads → WASI 0.2 Component`).
 - **Windows `.exe` / Electron Desktop App:** Package standalone executables from the **Downloads** dropdown.
 - **Push to GitHub (`GitHubPushDialog.tsx`):** Commit and push workspace files directly to a GitHub repository via personal access token, with optional private repo creation.
+
+##### Permissions for shared programs (`src/lang/permissions.ts`)
+
+A program you run from someone else's share link (`/g/<slug>`, the cards on
+`/explore`, or `sdev run https://sdev.codes/g/<slug>`) runs **sealed** unless its
+first lines say what it needs. The header is a comment in the file's own syntax:
+
+```sdev
+// needs net, files
+speak(http_get("https://example.com"))
+```
+
+(`# needs net` in `#!sdev v2` files, which have no `//` comments.)
+
+| Word | Lets the program | Host functions |
+| --- | --- | --- |
+| `files` | read and write files on your machine or in the browser | `read_file`, `write_file`, `save_html`, `link "file.sdev"` |
+| `net` | use the network | `http_get`, `invoke` |
+| `serial` | talk to a connected board | `board "…"` blocks |
+| `ai` | send the program to an online AI | `!#agent:online` |
+| `native` | load native code | `ffi_open`, `ffi_sym`, `ffi_call`, `ffi_close` |
+
+- The share page shows what the program asks for before you press Run.
+- A program that calls something it did not declare is refused **before it
+  runs**, with the line and the header line its author should add.
+- While it runs, the same functions are refused even when called indirectly
+  (`forge g be http_get` then `g(url)`), so library code is covered too.
+- Without `ai`, the understander never sends a shared program to the online AI.
+- In-memory files (`inscribe`, `decipher`) and the simulated kernel's
+  `fsRead`/`fsWrite` stay inside the run and need nothing.
+- Your own files are never checked. `sdev run --shared <file>` applies the
+  rules to a local file so authors can test their header.
 
 ##### Key Shortcuts
 
@@ -8143,6 +8405,8 @@ When the understanding agent or human-language translator rewrites a file:
 ### Unified CLI & terminal editor (`sdev edit`)
 
 _Source: `docs/05-ide-and-tooling/cli-and-terminal-editor.md`_
+
+<!-- sdevbook: v1 -->
 
 
 The `sdev` CLI (`cli/index.ts` → `bin/sdev.mjs`) shares the exact same language pipeline as the browser IDE — dialects, extensions, library registry, file signatures, the understanding agent, the v1 interpreter, the self-hosted v2 compiler, and the native x86-64 / Windows PE backends.
@@ -8199,7 +8463,7 @@ When running `sdev run` without a file argument inside a project root, the CLI a
 
 | Command | Description |
 | --- | --- |
-| `sdev run [file]` | Execute a program (supports `--runtime v1\|v2`, `--dialect`, `--lang`, `--no-ext`, `--agent`, `--brain`, `--no-agent`, `--explain`). |
+| `sdev run [file]` | Execute a program (supports `--runtime v1\|v2`, `--dialect`, `--lang`, `--messages en\|bg\|es\|fr\|de` for error messages, `--no-ext`, `--agent`, `--brain`, `--no-agent`, `--explain`). |
 | `sdev edit <file>` (alias `ide`) | Open the built-in full-screen terminal editor. |
 | `sdev repl` | Start an interactive SDEV session. |
 | `sdev check <file>` | Parse source and report syntax errors without running. |
@@ -8210,6 +8474,43 @@ When running `sdev run` without a file argument inside a project root, the CLI a
 | `sdev ast <file>` | Print the parsed AST as JSON. |
 | `sdev fmt <file> [-w]` | Format SDEV source (`-w` writes in place). |
 | `sdev watch <file>` | Re-run automatically when the file changes on disk. |
+| `sdev test <file>` | Run the file's `# example: expr is expected` lines. |
+| `sdev run <book.sdevbook>` | Run a markdown notebook cell by cell: each cell alone, or after the earlier cells when a name is missing (`--book` for a `.md` file, `--json` for results; exit 1 if a cell fails). |
+| `sdev lock [file]` | Pin `use`d libraries and the active dialect to `sdev.lock`; `sdev run --frozen` fails on any change. |
+| `sdev lsp` | Language server over stdio, for editors other than the sdev IDE (see below). |
+
+###### Using sdev in other editors (`sdev lsp`)
+
+`sdev lsp` speaks the Language Server Protocol over stdio. It gives the same
+diagnostics as the IDE's Problems panel (it runs the same `lintEditorFile`), the
+IDE hover text (including a function's `# example:` lines), the outline,
+go-to-definition across open files, and formatting (the same as `sdev fmt`).
+
+Neovim (0.9+):
+
+```lua
+vim.filetype.add({ extension = { sdev = 'sdev' } })
+vim.api.nvim_create_autocmd('FileType', {
+  pattern = 'sdev',
+  callback = function()
+    vim.lsp.start({ name = 'sdev', cmd = { 'sdev', 'lsp' }, root_dir = vim.fn.getcwd() })
+  end,
+})
+```
+
+Helix (`languages.toml`):
+
+```toml
+[language-server.sdev]
+command = "sdev"
+args = ["lsp"]
+
+[[language]]
+name = "sdev"
+scope = "source.sdev"
+file-types = ["sdev"]
+language-servers = ["sdev"]
+```
 
 ##### Building & Native Compilation
 
@@ -8265,6 +8566,8 @@ Implemented in `cli/editor.ts` with syntax highlighting, line numbers, and a sta
 ### Canonical API Registry (881 entries) & static linter (`SDEV001`–`SDEV015`)
 
 _Source: `docs/05-ide-and-tooling/api-registry-and-linter.md`_
+
+<!-- sdevbook: v1 -->
 
 
 SDEV provides a single machine-checked catalogue of every built-in function, target compatibility matrix, static diagnostic rule, quick-fix suggestion, and formal code formatter across the Web IDE and CLI.
@@ -8336,6 +8639,8 @@ npm run test:formatter-ts  # TypeScript formatter test suite
 ### Desktop app, VS Code extension & MCP server
 
 _Source: `docs/05-ide-and-tooling/desktop-vscode-and-mcp.md`_
+
+<!-- sdevbook: v1 -->
 
 
 Beyond the browser IDE and terminal CLI, SDEV ships as an Electron desktop application, an official Visual Studio Code extension, a single-version auto-updating release pipeline, and a Model Context Protocol (MCP) server for AI assistants.
@@ -8416,6 +8721,8 @@ SDEV exposes an OAuth-authenticated MCP server built with `@lovable.dev/mcp-js` 
 ### CLI README
 
 _Source: `cli/README.md`_
+
+<!-- sdevbook: v1 -->
 
 
 One binary with everything the web IDE can do.
@@ -8510,10 +8817,42 @@ format, `Ctrl+Q` quit (asks once when there are unsaved changes).
 
 ---
 
+<!-- FOLDER_INVENTORY_START -->
+#### Folder Contents
+
+##### Subfolders
+
+| Subfolder | Purpose |
+| :--- | :--- |
+| [`commands/`](./commands/) | Modular command handlers for the `sdev` CLI: running/compiling/native builds (`run.ts`), Personal SDEV dialects & libraries (`dialect.ts`), code understander & local AI configuration (`agent.ts`), cloud authentication & workspace sync (`cloud.ts`), and diagnostics/projects/WASI export (`tools.ts`). |
+
+##### Files
+
+| File | Purpose |
+| :--- | :--- |
+| `args.ts` | TypeScript module (`args.ts`). |
+| `auth.ts` | Sign-in for the command line. |
+| `cloud.ts` | Cloud access helpers for the CLI, backed by `~/.sdev/session.json`. |
+| `editor.ts` | `sdev edit <file>` — a small full-screen editor for sdev source, in the. |
+| `env.ts` | Node environment shims for the sdev CLI. |
+| `index.ts` | sdev — the official command line for the sdev language. |
+| `pipeline.ts` | The CLI execution pipeline — mirrors the web IDE pipeline:. |
+| `prompt.ts` | Terminal prompts. Password entry is genuinely masked: readline's own. |
+| `README.md` | Folder documentation and complete inventory of files and subfolders in this directory. |
+| `store.ts` | CLI-side view of the same local state the IDE keeps in localStorage:. |
+| `update.ts` | Keeping the CLI current. |
+| `version.ts` | TypeScript module (`version.ts`). |
+
+<!-- FOLDER_INVENTORY_END -->
+
+---
+
 
 ### Desktop IDE shell README
 
 _Source: `electron/README.md`_
+
+<!-- sdevbook: v1 -->
 
 
 A real, out-of-browser SDEV IDE. It bundles the same UI as the web IDE
@@ -8581,10 +8920,27 @@ The desktop app opens the live editor from the website, so it is always the newe
 
 ---
 
+<!-- FOLDER_INVENTORY_START -->
+#### Folder Contents
+
+##### Files
+
+| File | Purpose |
+| :--- | :--- |
+| `main.cjs` | SDEV Desktop IDE — Electron main process. |
+| `preload.cjs` | Preload bridge — exposes a minimal, safe API to the renderer. |
+| `README.md` | Folder documentation and complete inventory of files and subfolders in this directory. |
+
+<!-- FOLDER_INVENTORY_END -->
+
+---
+
 
 ### VS Code extension README
 
 _Source: `extension/README.md`_
+
+<!-- sdevbook: v1 -->
 
 
 Official VS Code support for the **sdev** programming language — both tracks:
@@ -8685,6 +9041,35 @@ MIT
 
 ---
 
+<!-- FOLDER_INVENTORY_START -->
+#### Folder Contents
+
+##### Subfolders
+
+| Subfolder | Purpose |
+| :--- | :--- |
+| [`interpreter/`](./interpreter/) | Bundled runtime artifacts shipped inside the VS Code extension: the unified Node CLI (`sdev-cli.mjs`), Python interpreter (`sdev-interpreter.py`), WebAssembly Seed VM (`sdev-seed.wasm`), and x86-64 assembly runtime (`runtime.s`). |
+| [`snippets/`](./snippets/) | VS Code code snippets (`sdev.json`) covering SDEV v1, SDEV v2, UI widgets, and hardware `board` blocks. |
+| [`syntaxes/`](./syntaxes/) | TextMate grammar (`sdev.tmLanguage.json`) for `.sdev` and `.sdv` syntax highlighting in VS Code. |
+| [`vsix-meta/`](./vsix-meta/) | OpenVSIX packaging manifests (`extension.vsixmanifest` and `[Content_Types].xml`) used by `scripts/release.mjs` to build `sdev-language.vsix`. |
+
+##### Files
+
+| File | Purpose |
+| :--- | :--- |
+| `.vscodeignore` | Project file (`.vscodeignore`). |
+| `CHANGELOG.md` | Changelog |
+| `extension.js` | sdev VS Code extension — main entry point. |
+| `icon.png` | Project file (`icon.png`). |
+| `language-configuration.json` | JSON configuration or data artifact (`language-configuration.json`). |
+| `LICENSE.txt` | Project file (`LICENSE.txt`). |
+| `package.json` | Node.js package manifest, dependencies, and npm scripts. |
+| `README.md` | Folder documentation and complete inventory of files and subfolders in this directory. |
+
+<!-- FOLDER_INVENTORY_END -->
+
+---
+
 
 ## Part VI — Compiler, VM, native targets & parity
 
@@ -8692,6 +9077,8 @@ MIT
 ### Compiler, VM, kernel & self-hosting internals
 
 _Source: `docs/06-compiler-and-internals/compiler-and-vm-internals.md`_
+
+<!-- sdevbook: v1 -->
 
 
 This is a contributor document. If you just want to write SDEV, read
@@ -10177,8 +10564,10 @@ All core language tools — HTML5/CSS3/client-JS web toolkit (`lang/web/*` power
 
 _Source: `docs/06-compiler-and-internals/zero-host-native-and-pe.md`_
 
+<!-- sdevbook: v1 -->
 
-SDEV runs **zero-host** on native OS processes without Node.js, V8, or a WebAssembly runtime. Both paths are implemented and verified in this repository.
+
+SDEV runs **zero-host** on native OS processes without Node.js, V8, or a WebAssembly runtime, while keeping the React Web IDE, browser WebAssembly runner, and TypeScript language engine intact.
 
 ---
 
@@ -10186,12 +10575,12 @@ SDEV runs **zero-host** on native OS processes without Node.js, V8, or a WebAsse
 
 "Our own Node for SDEV."
 
-- **Source:** [src/lang-bridge/native/sdev-vm.c](file:///c:/Users/User/Documents/sdev-web-anti/sdev-web/src/lang-bridge/native/sdev-vm.c) + [src/lang-bridge/native/driver-embedded.h](file:///c:/Users/User/Documents/sdev-web-anti/sdev-web/src/lang-bridge/native/driver-embedded.h)
-- **Binary:** [bin/sdev-vm](file:///c:/Users/User/Documents/sdev-web-anti/sdev-web/bin/sdev-vm) (59 KB native executable)
+- **Source:** [src/lang-bridge/native/sdev-vm.c](../../src/lang-bridge/native/sdev-vm.c) + [src/lang-bridge/native/driver-embedded.h](../../src/lang-bridge/native/driver-embedded.h)
+- **Binary:** [bin/sdev-vm](../../bin/sdev-vm) (native executable)
 - **What it contains:**
-  1. A native implementation of the full SDEV v2 Seed VM instruction set (arithmetic, comparisons, control flow, `CALL`/`RET`/`CALLV`, closures, lists, tomes, IEEE-754 floats, `try`/`throw`, string/math builtins, and dynamically growing heap up to 1 GiB).
-  2. The baked self-hosted compiler ([lang/compiler/driver.sdev](file:///c:/Users/User/Documents/sdev-web-anti/sdev-web/lang/compiler/driver.sdev)) embedded directly in the binary.
-  3. Native OS host bridge over the `sdev:` virtual path protocol (`sdev:args`, `sdev:ls:<dir>`, `sdev:exec:<cmd>`, `sdev:compile:self:<path>`, `sdev:driver:baked`, `sdev:append:<path>`, `sdev:err`, `sdev:exit:<code>`, plus direct filesystem I/O).
+  1. Native implementation of the full SDEV v2 Seed VM instruction set (arithmetic, comparisons, control flow, `CALL`/`RET`/`CALLV`, closures, lists, tomes, IEEE-754 floats, `try`/`throw`, string/math builtins, and dynamically growing heap up to 1 GiB).
+  2. The baked self-hosted compiler ([lang/compiler/driver.sdev](../../lang/compiler/driver.sdev)) embedded directly in the binary, plus on-demand compilation of the self-hosted v1 compiler ([lang/compiler/v1_driver.sdev](../../lang/compiler/v1_driver.sdev) & [lang/compiler/v1_self.sdev](../../lang/compiler/v1_self.sdev)) and the self-hosted Cortex compiler ([lang/cortex/compiler/cortexc.sdev](../../lang/cortex/compiler/cortexc.sdev) via [lang/cortex/compiler/cortexc.v2.sdev](../../lang/cortex/compiler/cortexc.v2.sdev)).
+  3. Native OS host bridge over the `sdev:` virtual path protocol (`sdev:args`, `sdev:cwd`, `sdev:ls:<dir>`, `sdev:run:<dir>\n<prog>`, `sdev:exec:<cmd>`, `sdev:lower:cortex:<path>`, `sdev:compile:self|stage2|boot|v1|v1-self|v1-self-stage2|cortex:<path>`, `sdev:driver:baked|fresh|v1|v1-self|v1-self-stage2|cortex`, `sdev:append:<path>`, `sdev:rm:<path>`, `sdev:err`, `sdev:exit:<code>`, plus direct filesystem I/O).
 
 ##### Usage
 
@@ -10216,22 +10605,22 @@ gcc -O2 -Wall -Wextra -o bin/sdev-vm src/lang-bridge/native/sdev-vm.c -lm
 
 ---
 
-#### Path B — Native x86-64 Self-Compiled Toolchain (`bin/sdev-driver`)
+#### Path B — Native x86-64 Self-Compiled Toolchain (`lang/native/`)
 
 True C++-style zero-host: SDEV's own compiler and native backend compiled to standalone static Linux x86-64 ELF executables with **zero libc** and direct Linux syscalls.
 
 ##### Components
 
-1. **Native Compiler Driver ([bin/sdev-driver](file:///c:/Users/User/Documents/sdev-web-anti/sdev-web/bin/sdev-driver)):**
-   - [lang/compiler/driver.sdev](file:///c:/Users/User/Documents/sdev-web-anti/sdev-web/lang/compiler/driver.sdev) compiled to native x86-64 machine code and linked against [bin/runtime.s](file:///c:/Users/User/Documents/sdev-web-anti/sdev-web/bin/runtime.s) / [src/lang-bridge/native/runtime.s](file:///c:/Users/User/Documents/sdev-web-anti/sdev-web/src/lang-bridge/native/runtime.s).
+1. **Compiler Driver ([lang/compiler/driver.sdev](../../lang/compiler/driver.sdev)):**
+   - Compiled to native x86-64 machine code and linked against [bin/runtime.s](../../bin/runtime.s) / [src/lang-bridge/native/runtime.s](../../src/lang-bridge/native/runtime.s).
    - Reads the target source file from `argv[1]` (or `<stdin>`), resolves `use "..."` modules directly via `sys_open`/`sys_read`, and emits the bytecode + string pool stream.
-2. **Pure-SDEV Bytecode → x86-64 Codegen ([lang/native/codegen_x64.sdev](file:///c:/Users/User/Documents/sdev-web-anti/sdev-web/lang/native/codegen_x64.sdev)):**
+2. **Pure-SDEV Bytecode → x86-64 Codegen ([lang/native/codegen_x64.sdev](../../lang/native/codegen_x64.sdev)):**
    - `x64_compile_bytecode(bc, pool)` translates compiled SDEV v2 bytecode and string pool into standalone System V AMD64 GAS assembly (`sdev_main`).
-3. **Pure-SDEV Native Build Driver ([lang/native/build.sdev](file:///c:/Users/User/Documents/sdev-web-anti/sdev-web/lang/native/build.sdev)):**
+3. **Pure-SDEV Native Build Driver ([lang/native/build.sdev](../../lang/native/build.sdev)):**
    - Orchestrates compilation (`sdev:compile:self:<path>`), native assembly emission (`x64_compile_bytecode`), and assembling/linking (`as` + `ld`) into a static ELF executable.
-4. **Native Runtime ([src/lang-bridge/native/runtime.s](file:///c:/Users/User/Documents/sdev-web-anti/sdev-web/src/lang-bridge/native/runtime.s) & [lang/native/runtime_x64.sdev](file:///c:/Users/User/Documents/sdev-web-anti/sdev-web/lang/native/runtime_x64.sdev)):**
+4. **Native Runtime ([src/lang-bridge/native/runtime.s](../../src/lang-bridge/native/runtime.s) & [lang/native/runtime_x64.sdev](../../lang/native/runtime_x64.sdev)):**
    - Provides `_start`, `sdev_alloc` (512 MiB `MAP_NORESERVE` `sys_mmap` arena), string/list/tome/float primitives, `attempt`/`rescue`/`throw`, and direct syscall wrappers for `read_file`, `write_file`, `append_file`, `file_exists`, `args`, `env`, `exit`, `now_ms`, `sleep_ms`, and the `sdev:` host protocol (`<stdin>`, `sdev:args`, `sdev:ls:`, `sdev:exec:`, `sdev:err`, `sdev:exit:`, `sdev:append:`).
-5. **Pure-SDEV Bytecode VM ([lang/runtime/vm.sdev](file:///c:/Users/User/Documents/sdev-web-anti/sdev-web/lang/runtime/vm.sdev)):**
+5. **Pure-SDEV Bytecode VM ([lang/runtime/vm.sdev](../../lang/runtime/vm.sdev)):**
    - Extended with `PUSH_STR`, `LOAD`/`STORE`, `CALL`/`RET`/`ENTER`, `LOAD_LOC`/`STORE_LOC`, `JMP`/`JZ`, comparisons, string ops (`LEN`, `SGET`, `I2S`, `CHR`, `STREQ`, `STRCAT`, `UPPER`, `LOWER`, `TRIM`, `SUBSTR`, `FIND`), host I/O, and `vm_from_driver_stream`.
 
 ##### Native Fixed-Point Self-Compilation
@@ -10244,23 +10633,55 @@ True C++-style zero-host: SDEV's own compiler and native backend compiled to sta
 ./sdev-driver-s2 lang/compiler/driver.sdev
 ```
 
-The resulting bytecode (20,933 bytes) and string pool (1,123 bytes) match the baked self-hosted driver byte-for-byte.
-
 ---
 
 #### Path C — Zero-Cost Windows x86-64 PE/COFF (`.exe`) Emitter
 
 On Windows, SDEV generates standalone 64-bit console executables (`PE32+`) directly from raw machine code without Visual Studio, MSVC, MinGW/GCC, or paid EV/OV signing certificates:
 
-- **Host Emitter:** `src/lang-bridge/native/pe.mjs` — generates DOS stub, `PE\0\0` signature, COFF AMD64 (`0x8664`) header, PE32+ Optional Header (`0x020B`, CUI subsystem `3`), `.text` section (Win64 ABI 16-byte stack alignment + 32-byte shadow space), and `.rdata` import table (`KERNEL32.dll`: `GetStdHandle`, `WriteFile`, `ExitProcess`).
-- **Pure-SDEV PE Emitter:** `lang/native/pe_x64.sdev` (`pe_build_minimal_exe`, `pe_verify_header`).
+- **Host Emitter:** [src/lang-bridge/native/pe.mjs](../../src/lang-bridge/native/pe.mjs) — generates DOS stub, `PE\0\0` signature, COFF AMD64 (`0x8664`) header, PE32+ Optional Header (`0x020B`, CUI subsystem `3`), `.text` section (Win64 ABI 16-byte stack alignment + 32-byte shadow space), and `.rdata` import table (`KERNEL32.dll`: `GetStdHandle`, `WriteFile`, `ExitProcess`).
+- **Pure-SDEV PE Emitter:** [lang/native/pe_x64.sdev](../../lang/native/pe_x64.sdev) (`pe_build_minimal_exe`, `pe_verify_header`).
 
 ```bash
-node scripts/sdev-native.mjs program.sdev -o program.exe --target windows --format pe
+node scripts/tools/sdev-native.mjs program.sdev -o program.exe --target windows --format pe
 .\program.exe
 ```
 
-Verified by `node scripts/run-ts.mjs scripts/test-native-pe.ts` (10 cases) and `npm run test:native` (81 Linux ELF cases via WSL).
+Verified by `node scripts/run-ts.mjs tests/ts/test-native-pe.ts` and `npm run test:native` (via WSL).
+
+---
+
+#### Path D — Standalone 100% Pure-SDEV Distribution (`sdev-zero/`)
+
+[sdev-zero/](../../sdev-zero/README.md) is the self-contained, zero-host SDEV distribution directory:
+
+- **0 foreign language files** (`0` `.js`, `.mjs`, `.ts`, `.tsx`, `.py`, `.wat`, or `.wasm` files — verified automatically by `./bin/sdev doctor`).
+- **Exact 1:1 `.sdev` Mirror of Repository Source & Core `lang/` Modules:** Mirrors every source file across `bin/`, `cli/`, `src/`, `scripts/`, `supabase/functions/`, `remotion-pitch/`, `extension/`, `public/`, `drizzle/`, `tools/`, `AI/`, and config files, alongside pure-SDEV language & CLI modules in `sdev-zero/lang/` and `sdev-zero/cli/`.
+- **Zero-host test runner** ([sdev-zero/scripts/test-all.sdev](../../sdev-zero/scripts/test-all.sdev)) executing without Node.js or WebAssembly.
+
+##### Commands (`cd sdev-zero`)
+
+```bash
+./bin/sdev doctor                         # Audit 0 foreign files & toolchain health
+./bin/sdev bootstrap [--v1|--cortex]      # Verify self-hosted & bare-metal fixed points (v2, v1, Cortex)
+./bin/sdev test                           # Run all zero-host pure-SDEV test suites
+./bin/sdev run program.sdev               # Run an SDEV v2 or #!sdev cortex program
+./bin/sdev run --v1 classic.sdev          # Run an SDEV v1 program
+./bin/sdev eval [--v1|--cortex] "<code>"  # Evaluate an inline v2/v1/Cortex snippet
+./bin/sdev native [--v1|--cortex] p.sdev  # Compile v2, v1, or Cortex to a static Linux x86-64 ELF binary
+./bin/sdev-cortexc lower lang/cortex/compiler/cortexc.sdev # Bare-metal zero-libc ELF Cortex compiler
+./bin/sdev compile [--v1] p.sdev -o a.sdevc # Compile v2 or v1 to an SDEVC4 bytecode container
+./bin/sdev run-bc a.sdevc                 # Execute an SDEVC4 bytecode container
+./bin/sdev pe app.exe 0                   # Emit a standalone Windows x86-64 PE32+ (.exe)
+./bin/sdev check [--v1] program.sdev      # Validate syntax, arity, and symbols
+./bin/sdev disasm [--v1] program.sdev     # Disassemble compiled v2/v1 bytecode
+./bin/sdev-v1-driver lang/compiler/v1_self.sdev # Bare-metal pure-v1 ELF compiler driver
+./bin/sdev lint program.sdev              # Run pure-SDEV static linter (SDEV001..SDEV015)
+./bin/sdev fmt program.sdev -w            # Format SDEV source code
+./bin/sdev translate program.sdev         # Translate localized keywords across 26 human languages
+./bin/sdev v1 classic.sdev                # Transpile SDEV v1 mystical syntax to canonical v2
+./bin/sdev web                            # Build the complete SDEV website in pure SDEV
+```
 
 ---
 
@@ -10268,6 +10689,8 @@ Verified by `node scripts/run-ts.mjs scripts/test-native-pe.ts` (10 cases) and `
 ### WASI 0.2 Component Model
 
 _Source: `docs/06-compiler-and-internals/wasi-component-model.md`_
+
+<!-- sdevbook: v1 -->
 
 
 SDEV programs authored in either **v1** (`conjure`) or **v2 "Prism"** (`to ... with ... end`) can be compiled directly into portable **WebAssembly Modules (`.wasm`)** with standard **WIT (WebAssembly Interface Types) 0.2** interface definitions (`.wit`) and ready-to-use host glue for **TypeScript, Python, Rust, and Go**.
@@ -10332,6 +10755,8 @@ along with a runnable `.wasm` module exporting `add_numbers` and host glue for a
 ### Track parity registry, agent & matrix
 
 _Source: `docs/06-compiler-and-internals/track-parity-matrix.md`_
+
+<!-- sdevbook: v1 -->
 
 
 Every sdev track — the v1 TypeScript interpreter, the self-hosted v2 compiler
@@ -10606,6 +11031,8 @@ Run `npm run test:parity` to re-run `lang/parity/agent.sdev` and regenerate `lan
 
 _Source: `lang/README.md`_
 
+<!-- sdevbook: v1 -->
+
 
 This directory contains the core source code for the **SDEV programming language**.
 
@@ -10779,10 +11206,54 @@ The entire language toolchain is tested using the SDEV host environment (`node b
 
 ---
 
+<!-- FOLDER_INVENTORY_START -->
+#### Folder Contents
+
+##### Subfolders
+
+| Subfolder | Purpose |
+| :--- | :--- |
+| [`agent/`](./agent/) | Pure-SDEV rule-first Code Understander (`understander.sdev`), `!#ai` dialect translator (`ai-dialect.sdev`), block closer (`blocks.sdev`), self-hosted parser/evaluator (`parser_eval.sdev`), natural-language math/task solvers, memory, and AI brain helpers. |
+| [`bootstrap/`](./bootstrap/) | Stage-0 bootstrap bytecode compiler (`bootstrap.sdev`) and WebAssembly Seed VM opcode/LEB128 specification (`seed_vm.sdev`). |
+| [`bridge/`](./bridge/) | Pure-SDEV WebAssembly `.wasm`/`.wat` binary seed emitter (`wasm_seed_emitter.sdev`) and self-compiler host bridge (`self_bridge.sdev`). |
+| [`builtins/`](./builtins/) | Pure-SDEV implementations of higher-order list & functional builtins (`functional_list.sdev`), JSON/tome helpers (`json_dict.sdev`), and time/I/O/host primitives (`time_io_host.sdev`). |
+| [`compiler/`](./compiler/) | Self-hosted SDEV v2 compiler (`lexer.sdev`, `parser.sdev`, `codegen.sdev`, `driver.sdev`) and self-hosted SDEV v1 compiler toolchain (`v1_lexer.sdev`, `v1_parser.sdev`, `v1_codegen.sdev`, `v1_driver.sdev`, `v1_ir.sdev`, and the 100% pure-v1 fixed-point compiler `v1_self.sdev`). |
+| [`core/`](./core/) | Pure-SDEV core language primitives: v1/v2 keywords & AST structures (`keywords_ast.sdev`), live scratchpad evaluator (`interpreter_live.sdev`), module linker & micro-benchmarker (`linker_bench.sdev`), and CRDT collaborative room engine (`collab_room.sdev`). |
+| [`dialect/`](./dialect/) | Pure-SDEV Personal Dialect engine (`dialect.sdev`), 46-word catalog (`spec_catalog.sdev`), built-in presets (`presets.sdev`), `#⟨sdev⟩` file signatures (`signature.sdev`), living docs generator (`docs.sdev`), and library/extension registry (`extensions_registry.sdev`). |
+| [`formatter/`](./formatter/) | Pure-SDEV canonical code formatter (`formatter.sdev`) normalizing block indentation, comments, strings, and whitespace. |
+| [`hardware/`](./hardware/) | Pure-SDEV microcontroller support: 30-board database (`board_db.sdev`), Arduino API catalogue (`arduino_api.sdev`), `board` block stripper (`strip.sdev`), natural-language hardware reader (`understand.sdev`), `.ino` C++ transpiler (`transpile.sdev`), virtual breadboard simulator (`simulator.sdev`), and STK500/UF2/Intel HEX protocol engine (`serial_cloud.sdev`). |
+| [`ide/`](./ide/) | Pure-SDEV IDE intelligence helpers (`intelligence.sdev`) and 3D scene/router logic (`scene_router.sdev`). |
+| [`legacy/`](./legacy/) | Pure-SDEV v1-to-v2 source transpiler (`v1_frontend.sdev`) converting classic `forge`/`conjure`/`::`/`;;` syntax into canonical SDEV v2. |
+| [`linter/`](./linter/) | Pure-SDEV static diagnostic linter (`linter.sdev`) with Levenshtein distance suggestions and diagnostic rules. |
+| [`mcp/`](./mcp/) | Pure-SDEV Model Context Protocol (MCP) JSON-RPC 2.0 server and tool definitions (`mcp_server.sdev`). |
+| [`native/`](./native/) | Pure-SDEV native x86-64 backend: System V AMD64 GAS assembly codegen (`codegen_x64.sdev`), assembly runtime generator (`runtime_x64.sdev`), ELF linker driver (`link.sdev`), standalone build driver (`build.sdev`), and Windows PE32+ `.exe` emitter (`pe_x64.sdev`). |
+| [`paradigms/`](./paradigms/) | Pure-SDEV multi-paradigm modules: functional ADTs (`Option`/`Result` in `functional.sdev`), Feature-Oriented Programming & SPL feature models (`feature.sdev`), low-level memory arenas (`systems.sdev`), relational tables & CSV/Markdown export (`data.sdev`), and embedded Arduino C++ transpilation (`hardware.sdev`). |
+| [`parity/`](./parity/) | Cross-track feature parity registry (`features.json`), pure-SDEV parity audit agent (`agent.sdev`), and machine-verified report (`report.json`) tracking 209 features across v1, v2 WASM, and native x86-64. |
+| [`registry/`](./registry/) | Pure-SDEV mirror of the Canonical API Registry and `SDEV001`–`SDEV015` diagnostic catalogue (`registry.sdev`). |
+| [`runtime/`](./runtime/) | Pure-SDEV stack bytecode virtual machine (`vm.sdev`), virtual OS kernel with VFS/processes/syscalls (`kernel.sdev`), literate notebook engine (`notebook.sdev`), and WASI 0.2 component generator (`wasi.sdev`). |
+| [`server/`](./server/) | Pure-SDEV cloud edge function handlers and OpenAI-compatible AI provider router (`edge_functions.sdev`). |
+| [`stdlib/`](./stdlib/) | Top-level SDEV standard library directory containing `v2/` core modules, `ml/` machine learning modules, C ABI Foreign Function Interface (`ffi.sdev`), WebGPU compute (`webgpu.sdev`), and the self-hosted test assertion kit (`testkit.sdev`). |
+| [`studio/`](./studio/) | Pure-SDEV Time-Travel Chrono step debugger and Live Lens variable/loop state tracer (`time_travel.sdev`). |
+| [`tools/`](./tools/) | Pure-SDEV release manifest & documentation generator (`release_docs.sdev`) and 1:1 repository mirror engine (`mirror_1to1.sdev`). |
+| [`translator/`](./translator/) | Pure-SDEV 26-language natural keyword translator and Unicode script detector (`translator.sdev`). |
+| [`web/`](./web/) | Pure-SDEV Website Building Toolkit (`html.sdev`, `css.sdev`, `themes.sdev`, `icons.sdev`, `components.sdev`, `transpiler.sdev`) and the self-hosted sdev website (`sdev-website.sdev`). |
+
+##### Files
+
+| File | Purpose |
+| :--- | :--- |
+| `README.md` | Folder documentation and complete inventory of files and subfolders in this directory. |
+
+<!-- FOLDER_INVENTORY_END -->
+
+---
+
 
 ### Native x86-64 backend README
 
 _Source: `lang/native/README.md`_
+
+<!-- sdevbook: v1 -->
 
 
 The **browser IDE** runs SDEV on WebAssembly (see `lang/bootstrap/seed_vm.sdev` and `src/lang-bridge/seed/`).
@@ -10819,6 +11290,24 @@ The compiler will:
 
 ---
 
+<!-- FOLDER_INVENTORY_START -->
+#### Folder Contents
+
+##### Files
+
+| File | Purpose |
+| :--- | :--- |
+| `build.sdev` | SDEV native build driver — 100% SDEV, runs on the zero-host VM. |
+| `codegen_x64.sdev` | SDEV x86-64 Native Assembly Codegen — authored in SDEV. |
+| `link.sdev` | SDEV Native ELF Linker Driver — authored in SDEV. |
+| `pe_x64.sdev` | SDEV Native Backend: Windows x86-64 PE/COFF (.exe) Emitter |
+| `README.md` | Folder documentation and complete inventory of files and subfolders in this directory. |
+| `runtime_x64.sdev` | SDEV Linux x86-64 Runtime Generator — authored in SDEV. |
+
+<!-- FOLDER_INVENTORY_END -->
+
+---
+
 
 ## Part VII — Machine learning & hardware acceleration
 
@@ -10826,6 +11315,8 @@ The compiler will:
 ### ML & LLM standard library
 
 _Source: `docs/03-standard-library/ml-and-llm-stdlib.md`_
+
+<!-- sdevbook: v1 -->
 
 
 A complete ML/LLM stack written in sdev itself. Everything lives under
@@ -10990,6 +11481,8 @@ Milestone M15 extends the ML stack with batched execution, accelerated matmul di
 
 _Source: `docs/03-standard-library/autonomous-evolution.md`_
 
+<!-- sdevbook: v1 -->
+
 
 The final piece of the ML stack: a loop that lets an sdev-trained
 model read demand signals, patch sdev's own source, and fine-tune
@@ -11067,6 +11560,8 @@ what the loop is allowed to touch.
 ### FFI & native acceleration
 
 _Source: `docs/03-standard-library/ffi-and-native-accel.md`_
+
+<!-- sdevbook: v1 -->
 
 
 sdev now speaks the C ABI. The `ffi.sdev` stdlib lets any sdev program
@@ -11167,6 +11662,8 @@ as untrusted, and always `lib_close` on shutdown.
 ### WebGPU compute acceleration
 
 _Source: `docs/03-standard-library/webgpu-acceleration.md`_
+
+<!-- sdevbook: v1 -->
 
 
 The `webgpu` stdlib module gives sdev programs GPU acceleration inside
@@ -11276,6 +11773,8 @@ through the exact same tensor API.
 
 _Source: `docs/03-standard-library/cuda-fast-path.md`_
 
+<!-- sdevbook: v1 -->
+
 
 `ml/cuda.sdev` puts the sdev ML stack on the GPU. It sits on top of
 `ffi.sdev`'s cuBLAS/cudart bindings, hides the C ABI awkwardness, and
@@ -11359,6 +11858,8 @@ authored on a workstation run unchanged in the web playground.
 ### Hardware, 30 boards, 10,232 libraries & browser simulator
 
 _Source: `docs/07-domains/hardware-and-boards.md`_
+
+<!-- sdevbook: v1 -->
 
 
 Program **30 microcontrollers** (Arduino Uno R3 / R4 Minima / R4 WiFi / Uno Q, Nano family, Mega 2560, Leonardo, Micro, MKR family, Zero, Due, Giga R1, Portenta H7, ESP32 / C3 / S2 / S3, ESP8266, Raspberry Pi Pico / Pico W, ATtiny85, and Teensy 4.1) directly in **sdev**.
@@ -13089,6 +13590,44 @@ When physical hardware is not connected, `src/lang/hardware/simulator.ts` and th
 - **Pin state & modes (`PinMode`, `PinState`)**: Tracks `UNSET`, `INPUT`, `OUTPUT`, `INPUT_PULLUP`, `PWM` (`0..255`), `SERVO` (`servoAngle` `0..180`), `analog` (`0..1023` on `A0..A5`), and buzzer `toneHz`.
 - **Interactive virtual breadboard (`HardwareSimState`)**: Interactive `analogInputs` sliders, digital `buttonStates` toggles, built-in LED indicator, `neopixels` RGB strip state, servo angle, serial log + `serialRxQueue` monitor, and cycle/timing event trace (`SimulatorEvent`: `pin`, `serial`, `wait`, `tone`, `servo`, `neopixel`, `setup`, `loop`).
 
+##### Record and replay sensor data (`.sdevrec`, `src/lang/hardware/recording.ts`)
+
+Record what a real board prints, then test your program against it in the
+simulator, without the board:
+
+1. Connect the board, open the **Serial monitor** in the Hardware panel and
+   press **● Record**. Press **■ Save recording** (or close the monitor) to save
+   a `<board>-<time>.sdevrec` file in your workspace.
+2. Open the simulator and pick the recording under **Serial input from**, then
+   press **Replay**. Each recorded line arrives in the simulated board's serial
+   input at the time it arrived from the real board (simulated time, which
+   `delay()` advances), so the program sees the same data with the same timing.
+
+The simulator reads serial input with `Serial.available()`, `read()`, `peek()`,
+`readString()`, `readStringUntil(c)`, `parseInt()` and `parseFloat()` (and the
+DSL's `serial read` / `serial available`), plus `String` `toFloat()`, `toInt()`,
+`trim()` and `length()`.
+
+A recording is plain text: a `# sdevrec 1` header, then one line per serial
+line with its arrival time in milliseconds and a tab:
+
+```
+# sdevrec 1
+# board uno · 9600 baud · 2026-12-17T10:00:00.000Z
+0	temp 21.5
+1003	temp 21.7
+```
+
+For modelling, **`<file> → list`** in the Hardware panel inserts the readings
+as an sdev list, and programs can read them with `rec_values(text)` (the first
+number on each line) and `rec_times(text)` (arrival times):
+
+```sdev
+forge rec be "0\t10\n1000\t17\n2000\t24\n3000\t31\n"
+forge seq be rec_values(rec)
+speak(oce_sequence_next(seq, oce_sequence_rule(seq)))   # 38
+```
+
 ---
 
 
@@ -13096,6 +13635,12 @@ When physical hardware is not connected, `src/lang/hardware/simulator.ts` and th
 
 _Source: `docs/07-domains/leaflet-and-gis.md`_
 
+<!-- sdevbook: v1 -->
+
+
+<!-- sdevbook: norun — the Leaflet API below is planned; its examples do not run yet -->
+
+> **Planned API.** The map functions in this appendix (`createMap`, `addMarker`, …) are not in the runtime yet, so their examples have no Run button. The `map(lat, lng, zoom)` widget from the UI toolkit works today.
 
 #### Interactive Maps for sdev
 
@@ -14598,6 +15143,8 @@ attempt ::
 
 _Source: `docs/08-operations/contributing-guide.md`_
 
+<!-- sdevbook: v1 -->
+
 
 Welcome to the **SDEV** open-source repository! SDEV is an accessible, multi-paradigm programming language featuring dual surface dialects (v1 expressive dialect and v2 Prism beginner-first dialect) and three execution tracks (TypeScript runtime, self-hosted WebAssembly compiler, and native x86-64 Linux/macOS backend).
 
@@ -14708,6 +15255,7 @@ SDEV maintains extensive test coverage across the language parser, compiler, sta
 | **TDD Features** | `npm run test:tdd-features` | Tests live scratchpad, micro-benchmarker, and literate notebooks. |
 | **AI Understander** | `npm run test:brain-benchmarks` | Benchmarks MicroBrain natural language translations & sanitizer. |
 | **Agent Docs** | `npm run test:understander-docs` | Verifies all documented code examples pass through understander. |
+| **Docs Cells** | `npm run test:docs-cells` | Runs every ```` ```sdev ```` docs cell as a notebook; fails on a cell that broke (baseline: `scripts/docs-cells-baseline.json`). |
 | **Expansion** | `npm run test:expansion` | Tests extended stdlib, data structures, and algorithms. |
 | **Parity** | `npm run test:parity` | Verifies dual-dialect (v1 vs v2 Prism) parity across 209 features. |
 | **WASM Runtime** | `npm run test:wasm-runtime` | Tests WebAssembly compiler target execution. |
@@ -14740,6 +15288,7 @@ Before pushing your branch, execute the following checklist:
 - [ ] Production build succeeds: `npm run build`
 - [ ] Relevant test suites pass: `npm run test:expansion && npm run test:tdd-features`
 - [ ] Understander test suite passes: `npm run test:understander-docs`
+- [ ] Docs examples still run: `npm run test:docs-cells` (fix the example or mark it ```` ```sdev norun ````)
 - [ ] No hardcoded secrets or personal API keys in commits.
 - [ ] Synchronized `brain-prompt.ts` with `supabase/functions/sdev-agent/index.ts` if agent prompts changed.
 - [ ] Documentation updated if introducing new keywords, builtins, or environment variables.
@@ -14750,6 +15299,8 @@ Before pushing your branch, execute the following checklist:
 ### Environment variables reference
 
 _Source: `docs/08-operations/environment-variables.md`_
+
+<!-- sdevbook: v1 -->
 
 
 <!-- AUTO-GENERATED: Source of truth .env.example, src/lang/agent/brain.ts, supabase/functions/_shared/ai.ts, cli/env.ts -->
@@ -14825,6 +15376,8 @@ Used by `supabase/functions/compile-firmware` to compile Arduino C++ sketches to
 ### Operations runbook
 
 _Source: `docs/08-operations/operations-runbook.md`_
+
+<!-- sdevbook: v1 -->
 
 
 This operations runbook outlines deployment processes, runtime infrastructure, environment configurations, and incident response procedures for the SDEV ecosystem (Web IDE, Edge Functions, Desktop App, and CLI).
@@ -14979,6 +15532,8 @@ If a breaking regression is shipped in a published release:
 ### Complete project history
 
 _Source: `docs/09-project/complete-project-history.md`_
+
+<!-- sdevbook: v1 -->
 
 
 > Everything discussed, built, decided, rejected, planned and imagined for the SDEV Programming Language, from the first message to today — now updated through November 2026 with the pure-SDEV website toolkit, Ontological Causal Engine (OCE), 3-stage self-hosted v1 compiler, zero-host native VM (`bin/sdev-vm`), self-compiled x86-64 toolchain (`bin/sdev-driver`), file-stored translations, Run without Understanding mode, portable MCP deployment, and structured documentation hub.
@@ -15536,7 +16091,7 @@ Then: "Add everything left in the plan. Redesign the whole IDE and add some of y
 
 **11 Sep — "Fix the translator. I want it updated and integrated in the language source code, and I want it to work with dialects."** The translator now targets v1 or v2 words (`forge`→`set`, `speak`→`say`, `ponder`→`if`, `cycle`→`while`, plus `end`, `each`, `with`, `more`, `less`), respects a dialect's own words (`translateForDialect`), knows when "is" means compare versus assign, and the self-hosted lexer accepts names in any alphabet (Cyrillic, Greek, Japanese). Works in the IDE, CLI and v2 engine. **Built.**
 
-**11 Sep — "Now we need to start removing the JavaScript or .mjs files and replacing all of them with SDEV."** You chose: **literally everything**; approach — "whatever you judge best"; pace — **one big sweep first, the rest as milestones**. The honest limit: a tiny JavaScript host must stay (browsers, Node and Electron need it to start SDEV at all). Built: `bin/sdevhost.mjs` (the single host kernel that compiles and runs any `.sdev` program and gives it files, shell, compiler and exit codes); `lang/stdlib/testkit.sdev`; three scripts rewritten in SDEV (`test-self-toolchain.sdev`, `test-driver-artifact.sdev`, `probe-self-lexer.sdev`) with their `.mjs` versions deleted. A real bug was found: `is` on two separately built strings compares identity, not text (fixed in **Antigravity** as Milestone A — see Era 19). **Milestones A–J** were written into `roadmap.md` (with Milestones A and B completed in **Antigravity** — see section 9.3).
+**11 Sep — "Now we need to start removing the JavaScript or .mjs files and replacing all of them with SDEV."** You chose: **literally everything**; approach — "whatever you judge best"; pace — **one big sweep first, the rest as milestones**. The honest limit: a tiny JavaScript host must stay (browsers, Node and Electron need it to start SDEV at all). Built: `bin/sdevhost.mjs` (the single host kernel that compiles and runs any `.sdev` program and gives it files, shell, compiler and exit codes); `lang/stdlib/testkit.sdev`; three scripts rewritten in SDEV (`test-self-toolchain.sdev`, `test-driver-artifact.sdev`, `probe-self-lexer.sdev`) with their `.mjs` versions deleted. A real bug was found: `is` on two separately built strings compares identity, not text (fixed in **Antigravity** as Milestone A — see Era 19). **Milestones A–J** were written into `docs/09-project/roadmap.md` (with Milestones A and B completed in **Antigravity** — see section 9.3).
 
 **11 Sep — "Update the CLI — I have a problem with logging in and everything; also add a code editor/IDE."** Saved sessions with refresh, sign-up, email one-time code, token login, password reset, `whoami`, `logout`; `sdev edit` / `sdev ide` — an in-terminal editor with highlighting, line numbers, save, run, find, go-to-line, cut, format, quit. **Built.**
 
@@ -16300,7 +16855,7 @@ What will always stay JavaScript: `bin/sdevhost.mjs`, the generated bridge files
 | `public/` | docs, books, interpreters, WASM, downloads, samples, Arduino index, firmware |
 | `docs/` | `SDEV_Complete_Project_History.md` (v4) and `docs/launch/` |
 | `scripts/` | build, release, `run-ts.mjs`, `test-all.mjs`, `gen-hardware-docs.ts`, and test scripts (`.sdev` and `.ts`) |
-| `release.json`, `roadmap.md`, `AGENTS.md` | version, roadmap, architecture rules |
+| `release.json`, `docs/09-project/roadmap.md`, `AGENTS.md` | version, roadmap, architecture rules |
 
 ##### 12.3 Test suites and gates
 
@@ -16511,26 +17066,30 @@ Between 13 and 20 November 2026, SDEV completed its full self-hosted subsystem m
 
 Everything below is extracted from the implementation at build time.
 
-### Builtin index — v1 runtime (740 builtins)
+### Builtin index — v1 runtime (715 builtins)
 
 Every function registered into the interpreter's global environment, grouped by
 the module that installs it.
 
 #### `src/lang/builtins/io.ts` — I/O — output (`speak`/`say`, `whisper`, `shout`), input, formatting
 
-16 builtins. Signatures are inferred from the implementation; "Rules" lists the constraints the runtime enforces at call time.
+20 builtins. Signatures are inferred from the implementation; "Rules" lists the constraints the runtime enforces at call time.
 
 | Call | What it does | Rules | Source |
 | --- | --- | --- | --- |
+| `decipher(a)` | Parses a string back into a structured value (numbers, lists, tomes). | decipher() takes 1 argument (path); File not found: ${path} | `builtins/io.ts:275` |
 | `each(a, b)` | map over array with lambda. | each() takes 2 arguments (list, transform); First argument must be a list | `builtins/io.ts:112` |
+| `erase(a, b)` | Runtime primitive. | erase() takes 1 argument (path) or 2 arguments (tome, key) | `builtins/io.ts:288` |
 | `essence(a)` | get type. | essence() takes 1 argument | `builtins/io.ts:239` |
 | `fold(a, b, c)` | reduce array. | fold() takes 3 arguments (list, initial, reducer); First argument must be a list | `builtins/io.ts:145` |
 | `gather(a, b)` | push to list. | gather() takes 0 or 2 arguments; First argument must be a list | `builtins/io.ts:164` |
+| `inscribe(a, b)` | Formats values into a template string and returns the result. | inscribe() takes 2 arguments (path, content) | `builtins/io.ts:263` |
 | `measure(a)` | get length. | measure() takes exactly 1 argument; measure() argument must be string, list, or dict | `builtins/io.ts:40` |
 | `morph(a, b)` | type conversion. | morph() takes 2 arguments (value, type); Second argument must be type name | `builtins/io.ts:55` |
 | `pluck(…)` | pop from list, or append when given a value (stdlib/ML dialect). | pluck() takes 1 or 2 arguments; Argument must be a list | `builtins/io.ts:179` |
 | `portion(…)` | slice - get portion. | portion() takes 2 or 3 arguments; First argument must be a list or string | `builtins/io.ts:196` |
 | `say()` | `say` is the v2 spelling — both runtimes must print the same way. | — | `builtins/io.ts:17` |
+| `scroll()` | Scrolls the rendered output or a target element. | — | `builtins/io.ts:307` |
 | `sequence(…)` | conjure a sequence. | sequence() takes 1 to 3 arguments; sequence() step cannot be 0 | `builtins/io.ts:83` |
 | `shatter(a, b)` | split string to list. | shatter() takes 2 arguments; First argument must be a string | `builtins/io.ts:226` |
 | `shout(…)` | output in uppercase. | — | `builtins/io.ts:30` |
@@ -16555,87 +17114,86 @@ the module that installs it.
 
 #### `src/lang/builtins/math.ts` — Math — arithmetic, trigonometry, constants, stats
 
-50 builtins. Signatures are inferred from the implementation; "Rules" lists the constraints the runtime enforces at call time.
+46 builtins. Signatures are inferred from the implementation; "Rules" lists the constraints the runtime enforces at call time.
 
 | Call | What it does | Rules | Source |
 | --- | --- | --- | --- |
-| `acos(a)` | Inverse cosine, in radians. | — | `builtins/math.ts:184` |
-| `asin(a)` | More trig. | — | `builtins/math.ts:183` |
-| `atan(a)` | Inverse tangent, in radians. | — | `builtins/math.ts:185` |
-| `atan2(a, b)` | Angle in radians from the origin to the point (b, a), correct in all four quadrants. | — | `builtins/math.ts:186` |
-| `bin(a)` | bin(n) - number to binary string. | bin() takes 1 argument; Argument must be a number | `builtins/math.ts:224` |
-| `bitAnd(a, b)` | Bitwise AND of two integers. | bitAnd() takes 2 arguments | `builtins/math.ts:299` |
-| `bitNot(a)` | Bitwise complement of an integer. | bitNot() takes 1 argument | `builtins/math.ts:323` |
-| `bitOr(a, b)` | Bitwise OR of two integers. | bitOr() takes 2 arguments | `builtins/math.ts:307` |
-| `bitShiftLeft(a, b)` | Shifts the bits of an integer left by n places. | bitShiftLeft() takes 2 arguments | `builtins/math.ts:331` |
-| `bitShiftRight(a, b)` | Shifts the bits of an integer right by n places. | bitShiftRight() takes 2 arguments | `builtins/math.ts:339` |
-| `bitXor(a, b)` | Bitwise exclusive OR of two integers. | bitXor() takes 2 arguments | `builtins/math.ts:315` |
+| `acos(a)` | Inverse cosine, in radians. | acos() takes 1 argument | `builtins/math.ts:222` |
+| `asin(a)` | Inverse sine, in radians. | asin() takes 1 argument | `builtins/math.ts:215` |
+| `atan(a)` | Inverse tangent, in radians. | atan() takes 1 argument | `builtins/math.ts:229` |
+| `atan2(a, b)` | Angle in radians from the origin to the point (b, a), correct in all four quadrants. | atan2() takes 2 arguments (y, x) | `builtins/math.ts:236` |
+| `bin(a)` | bin(n) - number to binary string. | bin() takes 1 argument; Argument must be a number | `builtins/math.ts:279` |
+| `bitAnd(a, b)` | Bitwise AND of two integers. | bitAnd() takes 2 arguments | `builtins/math.ts:354` |
+| `bitNot(a)` | Bitwise complement of an integer. | bitNot() takes 1 argument | `builtins/math.ts:378` |
+| `bitOr(a, b)` | Bitwise OR of two integers. | bitOr() takes 2 arguments | `builtins/math.ts:362` |
+| `bitShiftLeft(a, b)` | Shifts the bits of an integer left by n places. | bitShiftLeft() takes 2 arguments | `builtins/math.ts:386` |
+| `bitShiftRight(a, b)` | Shifts the bits of an integer right by n places. | bitShiftRight() takes 2 arguments | `builtins/math.ts:394` |
+| `bitXor(a, b)` | Bitwise exclusive OR of two integers. | bitXor() takes 2 arguments | `builtins/math.ts:370` |
 | `chaos()` | Random number generator with seedable, reproducible output. | — | `builtins/math.ts:69` |
-| `clamp(a, b, c)` | ============= Math Utilities =============. | clamp() takes 3 arguments (value, min, max); All arguments must be numbers | `builtins/math.ts:126` |
-| `cos(a)` | Cosine of an angle in radians. | — | `builtins/math.ts:76` |
-| `cosh(a)` | Evaluates `Math.cosh(a)`. | — | `builtins/math.ts:191` |
-| `E()` | Constants. | — | `builtins/math.ts:197` |
+| `clamp(a, b, c)` | ============= Math Utilities =============. | clamp() takes 3 arguments (value, min, max); All arguments must be numbers | `builtins/math.ts:159` |
+| `cos(a)` | Cosine of an angle in radians. | cos() takes 1 argument | `builtins/math.ts:81` |
+| `cosh(a)` | Evaluates `Math.cosh(a)`. | — | `builtins/math.ts:244` |
 | `elevate(a)` | Raises the current task to a privileged mode so it may use restricted syscalls. | elevate() takes 1 argument | `builtins/math.ts:53` |
-| `exp(a)` | e raised to the given power. | — | `builtins/math.ts:79` |
+| `exp(a)` | e raised to the given power. | exp() takes 1 argument | `builtins/math.ts:102` |
 | `greatest(…)` | The largest of the supplied numbers (or of a list). | greatest() takes at least 1 argument | `builtins/math.ts:26` |
 | `ground(a)` | Rounds a number down to the nearest integer (floor). | ground() takes 1 argument | `builtins/math.ts:45` |
-| `hex(a)` | hex(n) - number to hex string. | hex() takes 1 argument; Argument must be a number | `builtins/math.ts:204` |
-| `INFINITY()` | The floating-point positive infinity constant. | — | `builtins/math.ts:198` |
-| `isFinite(a)` | isFinite(v) - check if finite. | isFinite() takes 1 argument | `builtins/math.ts:280` |
-| `isInteger(a)` | isInteger(v) - check if integer. | isInteger() takes 1 argument | `builtins/math.ts:289` |
-| `isNaN(a)` | isNaN(v) - check if NaN. | isNaN() takes 1 argument | `builtins/math.ts:271` |
+| `hex(a)` | hex(n) - number to hex string. | hex() takes 1 argument; Argument must be a number | `builtins/math.ts:259` |
+| `isFinite(a)` | isFinite(v) - check if finite. | isFinite() takes 1 argument | `builtins/math.ts:335` |
+| `isInteger(a)` | isInteger(v) - check if integer. | isInteger() takes 1 argument | `builtins/math.ts:344` |
+| `isNaN(a)` | isNaN(v) - check if NaN. | isNaN() takes 1 argument | `builtins/math.ts:326` |
 | `least(…)` | The smallest of the supplied numbers (or of a list). | least() takes at least 1 argument | `builtins/math.ts:15` |
-| `lerp(a, b, c)` | Linear interpolation between two values by a factor in 0..1. | lerp() takes 3 arguments (start, end, t); All arguments must be numbers | `builtins/math.ts:138` |
-| `log(a)` | Natural logarithm. | — | `builtins/math.ts:78` |
-| `log10(a)` | Base-10 logarithm. | — | `builtins/math.ts:193` |
-| `log2(a)` | Base-2 logarithm. | — | `builtins/math.ts:194` |
+| `lerp(a, b, c)` | Linear interpolation between two values by a factor in 0..1. | lerp() takes 3 arguments (start, end, t); All arguments must be numbers | `builtins/math.ts:171` |
+| `log(a)` | Natural logarithm. | log() takes 1 argument | `builtins/math.ts:95` |
+| `log10(a)` | Base-10 logarithm. | log10() takes 1 argument | `builtins/math.ts:246` |
+| `log2(a)` | Base-2 logarithm. | — | `builtins/math.ts:253` |
 | `magnitude(a)` | Math operations with unique names. | magnitude() takes 1 argument | `builtins/math.ts:7` |
-| `mapRange(a, b, c, d, e)` | Re-maps a number from one numeric range into another, proportionally. | mapRange() takes 5 arguments (value, inMin, inMax, outMin, outMax); All arguments must be numbers | `builtins/math.ts:150` |
+| `mapRange(a, b, c, d, e)` | Re-maps a number from one numeric range into another, proportionally. | mapRange() takes 5 arguments (value, inMin, inMax, outMin, outMax); All arguments must be numbers | `builtins/math.ts:183` |
 | `nearby(a)` | True when two floating-point numbers are equal within a small tolerance. | nearby() takes 1 argument | `builtins/math.ts:61` |
-| `oct(a)` | oct(n) - number to octal string. | oct() takes 1 argument; Argument must be a number | `builtins/math.ts:214` |
-| `parseNum(…)` | parseNum(str, base?) - parse string to number with optional base. | parseNum() takes 1-2 arguments; First argument must be text | `builtins/math.ts:234` |
-| `PI()` | The constant π (3.14159…). | — | `builtins/math.ts:80` |
-| `pick(a)` | Runtime primitive. | pick() takes 1 argument; Argument must be a list | `builtins/math.ts:100` |
-| `pow(a, b)` | Raises the first number to the power of the second. | pow() takes 2 arguments (base, exponent); Arguments must be numbers | `builtins/math.ts:171` |
-| `randint(a, b)` | Random utilities. | randint() takes 2 arguments | `builtins/math.ts:90` |
-| `random()` | random() alias for chaos(). | — | `builtins/math.ts:84` |
+| `oct(a)` | oct(n) - number to octal string. | oct() takes 1 argument; Argument must be a number | `builtins/math.ts:269` |
+| `parseNum(…)` | parseNum(str, base?) - parse string to number with optional base. | parseNum() takes 1-2 arguments; First argument must be text | `builtins/math.ts:289` |
+| `pick(a)` | Runtime primitive. | pick() takes 1 argument; Argument must be a list | `builtins/math.ts:133` |
+| `pow(a, b)` | Raises the first number to the power of the second. | pow() takes 2 arguments (base, exponent); Arguments must be numbers | `builtins/math.ts:204` |
+| `randint(a, b)` | Runtime primitive. | randint() takes 2 arguments (min, max) | `builtins/math.ts:123` |
+| `random(a, b)` | Runtime primitive. | random() takes 0 or 2 arguments | `builtins/math.ts:110` |
 | `root(a)` | Square root (alias kept for readability). | root() takes 1 argument | `builtins/math.ts:37` |
-| `shuffle(a)` | Returns the list in a random order (Fisher–Yates). | shuffle() takes 1 argument; Argument must be a list | `builtins/math.ts:110` |
-| `sign(a)` | Returns -1, 0, or 1 depending on the sign of the number. | sign() takes 1 argument; Argument must be a number | `builtins/math.ts:162` |
-| `sin(a)` | Advanced math. | — | `builtins/math.ts:75` |
-| `sinh(a)` | Evaluates `Math.sinh(a)`. | — | `builtins/math.ts:190` |
-| `tan(a)` | Tangent of an angle in radians. | — | `builtins/math.ts:77` |
-| `tanh(a)` | Evaluates `Math.tanh(a)`. | — | `builtins/math.ts:192` |
-| `TAU()` | The constant τ — a full turn in radians, equal to 2π. | — | `builtins/math.ts:81` |
-| `toFixed(a, b)` | toFixed(n, digits) - format to fixed decimal places. | toFixed() takes 2 arguments (number, digits); First argument must be a number | `builtins/math.ts:249` |
-| `toPrecision(a, b)` | toPrecision(n, precision) - format to precision. | toPrecision() takes 2 arguments; First argument must be a number | `builtins/math.ts:260` |
+| `shuffle(a)` | Returns the list in a random order (Fisher–Yates). | shuffle() takes 1 argument; Argument must be a list | `builtins/math.ts:143` |
+| `sign(a)` | Returns -1, 0, or 1 depending on the sign of the number. | sign() takes 1 argument; Argument must be a number | `builtins/math.ts:195` |
+| `sin(a)` | Runtime primitive. | sin() takes 1 argument | `builtins/math.ts:74` |
+| `sinh(a)` | Evaluates `Math.sinh(a)`. | — | `builtins/math.ts:243` |
+| `tan(a)` | Tangent of an angle in radians. | tan() takes 1 argument | `builtins/math.ts:88` |
+| `tanh(a)` | Evaluates `Math.tanh(a)`. | — | `builtins/math.ts:245` |
+| `toFixed(a, b)` | toFixed(n, digits) - format to fixed decimal places. | toFixed() takes 2 arguments (number, digits); First argument must be a number | `builtins/math.ts:304` |
+| `toPrecision(a, b)` | toPrecision(n, precision) - format to precision. | toPrecision() takes 2 arguments; First argument must be a number | `builtins/math.ts:315` |
 
 #### `src/lang/builtins/list.ts` — Collections & lists — list builders, transforms, sorting
 
-20 builtins. Signatures are inferred from the implementation; "Rules" lists the constraints the runtime enforces at call time.
+23 builtins. Signatures are inferred from the implementation; "Rules" lists the constraints the runtime enforces at call time.
 
 | Call | What it does | Rules | Source |
 | --- | --- | --- | --- |
-| `all(a, b)` | True when every element of the list is truthy (or satisfies the given predicate). | all() takes 2 arguments (list, predicate); First argument must be a list | `builtins/list.ts:232` |
-| `any(a, b)` | True when at least one element of the list is truthy (or satisfies the given predicate). | any() takes 2 arguments (list, predicate); First argument must be a list | `builtins/list.ts:245` |
-| `average(a)` | Arithmetic mean of a list of numbers. | average() takes 1 argument; Argument must be a list | `builtins/list.ts:171` |
-| `concat(…)` | Joins two lists (or two strings) into a new one; the inputs are not modified. | concat() takes at least 2 arguments; All arguments must be lists | `builtins/list.ts:32` |
-| `count(a, b)` | How many times a value occurs in a list or a substring occurs in a string. | count() takes 2 arguments (list, value); First argument must be a list | `builtins/list.ts:222` |
-| `drop(a, b)` | Returns a copy of the list without its first `n` elements. | drop() takes 2 arguments (list, count); Second argument must be a number | `builtins/list.ts:136` |
-| `find(a, b)` | Returns the index of the first matching element, or -1 when nothing matches. | find() takes 2 arguments (list, predicate); First argument must be a list | `builtins/list.ts:258` |
-| `first(a)` | The first element of a list or the first character of a string. | first() takes 1 argument; Argument must be a list or text | `builtins/list.ts:95` |
-| `flatten(a)` | Collapses nested lists into a single flat list. | flatten() takes 1 argument; Argument must be a list | `builtins/list.ts:49` |
-| `insert(a, b, c)` | ============= List Operations =============. | insert() takes 3 arguments (list, index, value); First argument must be a list | `builtins/list.ts:7` |
-| `last(a)` | The final element of a list or the final character of a string. | last() takes 1 argument; Argument must be a list or text | `builtins/list.ts:105` |
-| `product(a)` | Multiplies every number in a list together. | product() takes 1 argument; Argument must be a list | `builtins/list.ts:159` |
-| `remove(a, b)` | Removes the first occurrence of a value from a list, in place. | remove() takes 2 arguments (list, index); First argument must be a list | `builtins/list.ts:19` |
-| `rest(a)` | Everything after the first element of a list. | rest() takes 1 argument; Argument must be a list or text | `builtins/list.ts:115` |
-| `sort(…)` | Returns the list sorted ascending, or by the supplied comparison function. | sort() takes 1-2 arguments; First argument must be a list | `builtins/list.ts:185` |
-| `sum(a)` | Adds every number in a list together. | sum() takes 1 argument; Argument must be a list | `builtins/list.ts:147` |
-| `take(a, b)` | Returns the first `n` elements of a list. | take() takes 2 arguments (list, count); Second argument must be a number | `builtins/list.ts:125` |
-| `unique(a)` | Removes duplicate values, preserving first-seen order. | unique() takes 1 argument; Argument must be a list | `builtins/list.ts:207` |
-| `unzip(a)` | Splits a list of pairs into two parallel lists. | unzip() takes 1 argument; Argument must be a list | `builtins/list.ts:75` |
-| `zip(…)` | Pairs up two lists element by element into a list of pairs. | zip() takes at least 2 arguments; Argument ${i + 1} must be a list | `builtins/list.ts:58` |
+| `all(a, b)` | True when every element of the list is truthy (or satisfies the given predicate). | all() takes 2 arguments (list, predicate); First argument must be a list | `builtins/list.ts:234` |
+| `any(a, b)` | True when at least one element of the list is truthy (or satisfies the given predicate). | any() takes 2 arguments (list, predicate); First argument must be a list | `builtins/list.ts:247` |
+| `average(a)` | Arithmetic mean of a list of numbers. | average() takes 1 argument; Argument must be a list | `builtins/list.ts:173` |
+| `concat(…)` | Joins two lists (or two strings) into a new one; the inputs are not modified. | concat() takes at least 2 arguments; All arguments must be lists | `builtins/list.ts:41` |
+| `count(a, b)` | How many times a value occurs in a list or a substring occurs in a string. | count() takes 2 arguments (list, value); First argument must be a list | `builtins/list.ts:224` |
+| `drop(a, b)` | Returns a copy of the list without its first `n` elements. | drop() takes 2 arguments (list, count); Second argument must be a number | `builtins/list.ts:138` |
+| `find(a, b)` | Returns the index of the first matching element, or -1 when nothing matches. | find() takes 2 arguments (list, predicate); First argument must be a list | `builtins/list.ts:260` |
+| `first(a)` | The first element of a list or the first character of a string. | first() takes 1 argument; Argument must be a list or text | `builtins/list.ts:97` |
+| `flatten()` | Collapses nested lists into a single flat list. | — | `builtins/list.ts:58` |
+| `insert(a, b, c)` | ============= List Operations =============. | insert() takes 3 arguments (list, index, value); First argument must be a list | `builtins/list.ts:16` |
+| `intersect(a, b)` | The set intersection of two lists — values present in both. | intersect() takes 2 arguments; Arguments must be lists | `builtins/list.ts:299` |
+| `last(a)` | The final element of a list or the final character of a string. | last() takes 1 argument; Argument must be a list or text | `builtins/list.ts:107` |
+| `position(a, b)` | The index at which a value or substring first appears. | position() takes 2 arguments; First argument must be a list | `builtins/list.ts:276` |
+| `product(a)` | Multiplies every number in a list together. | product() takes 1 argument; Argument must be a list | `builtins/list.ts:161` |
+| `remove(a, b)` | Removes the first occurrence of a value from a list, in place. | remove() takes 2 arguments (list, index); First argument must be a list | `builtins/list.ts:28` |
+| `rest(a)` | Everything after the first element of a list. | rest() takes 1 argument; Argument must be a list or text | `builtins/list.ts:117` |
+| `sort(…)` | Returns the list sorted ascending, or by the supplied comparison function. | sort() takes 1-2 arguments; First argument must be a list | `builtins/list.ts:187` |
+| `sum(a)` | Adds every number in a list together. | sum() takes 1 argument; Argument must be a list | `builtins/list.ts:149` |
+| `take(a, b)` | Returns the first `n` elements of a list. | take() takes 2 arguments (list, count); Second argument must be a number | `builtins/list.ts:127` |
+| `union(a, b)` | The set union of two lists — every distinct value from either side. | union() takes 2 arguments; Arguments must be lists | `builtins/list.ts:287` |
+| `unique(a)` | Removes duplicate values, preserving first-seen order. | unique() takes 1 argument; Argument must be a list | `builtins/list.ts:209` |
+| `unzip(a)` | Splits a list of pairs into two parallel lists. | unzip() takes 1 argument; Argument must be a list | `builtins/list.ts:77` |
+| `zip(…)` | Pairs up two lists element by element into a list of pairs. | zip() takes at least 2 arguments; Argument ${i + 1} must be a list | `builtins/list.ts:60` |
 
 #### `src/lang/builtins/dict.ts` — Tomes / dictionaries — keys, values, merging, lookup
 
@@ -16655,40 +17213,41 @@ the module that installs it.
 
 #### `src/lang/builtins/string.ts` — Strings — splitting, joining, searching, formatting
 
-31 builtins. Signatures are inferred from the implementation; "Rules" lists the constraints the runtime enforces at call time.
+32 builtins. Signatures are inferred from the implementation; "Rules" lists the constraints the runtime enforces at call time.
 
 | Call | What it does | Rules | Source |
 | --- | --- | --- | --- |
-| `base64decode(a)` | Decodes Base64 text back into a string. | base64decode() takes 1 argument; Argument must be text | `builtins/string.ts:379` |
-| `base64encode(a)` | Encodes a string or byte buffer as Base64 text. | base64encode() takes 1 argument; Argument must be text | `builtins/string.ts:370` |
-| `capitalize(a)` | capitalize(s) - first char uppercase. | capitalize() takes 1 argument; Argument must be text | `builtins/string.ts:227` |
-| `center(…)` | center(s, width, char?) - center-pad string. | center() takes 2-3 arguments; First argument must be text | `builtins/string.ts:247` |
-| `charAt(a, b)` | The character at a zero-based index in a string. | charAt() takes 2 arguments (text, index); First argument must be text | `builtins/string.ts:179` |
-| `chr(a)` | chr(n) - number to character. | chr() takes 1 argument; Argument must be a number | `builtins/string.ts:346` |
+| `base64decode(a)` | Decodes Base64 text back into a string. | base64decode() takes 1 argument; Argument must be text | `builtins/string.ts:381` |
+| `base64encode(a)` | Encodes a string or byte buffer as Base64 text. | base64encode() takes 1 argument; Argument must be text | `builtins/string.ts:372` |
+| `capitalize(a)` | capitalize(s) - first char uppercase. | capitalize() takes 1 argument; Argument must be text | `builtins/string.ts:229` |
+| `center(…)` | center(s, width, char?) - center-pad string. | center() takes 2-3 arguments; First argument must be text | `builtins/string.ts:249` |
+| `charAt(a, b)` | The character at a zero-based index in a string. | charAt() takes 2 arguments (text, index); First argument must be text | `builtins/string.ts:181` |
+| `chr(a)` | chr(n) - number to character. | chr() takes 1 argument; Argument must be a number | `builtins/string.ts:348` |
 | `contains(a, b)` | True when the collection holds the given value, or the string holds the substring. | contains() takes 2 arguments; First argument must be text, list, or tome | `builtins/string.ts:45` |
-| `endswith(a, b)` | True when the string ends with the given suffix. | endswith() takes 2 arguments; Arguments must be text | `builtins/string.ts:136` |
-| `gettype(a)` | get the type of a value (avoids 'essence' keyword clash). | gettype() takes 1 argument | `builtins/string.ts:92` |
-| `indexOf(a, b)` | Index of the first occurrence of a substring, or -1 when absent. | indexOf() takes 2 arguments; First argument must be text or list | `builtins/string.ts:191` |
-| `isAlpha(a)` | isAlpha(s) - check if all alphabetic. | isAlpha() takes 1 argument; Argument must be text | `builtins/string.ts:314` |
-| `isAlphaNum(a)` | isAlphaNum(s) - check if all alphanumeric. | isAlphaNum() takes 1 argument; Argument must be text | `builtins/string.ts:324` |
-| `isDigit(a)` | isDigit(s) - check if all digits. | isDigit() takes 1 argument; Argument must be text | `builtins/string.ts:304` |
-| `isLower(a)` | isLower(s) - check if all lowercase. | isLower() takes 1 argument; Argument must be text | `builtins/string.ts:294` |
-| `isSpace(a)` | isSpace(s) - check if all whitespace. | isSpace() takes 1 argument; Argument must be text | `builtins/string.ts:334` |
-| `isUpper(a)` | isUpper(s) - check if all uppercase. | isUpper() takes 1 argument; Argument must be text | `builtins/string.ts:284` |
-| `lastIndexOf(a, b)` | Index of the final occurrence of a substring, or -1 when absent. | lastIndexOf() takes 2 arguments; First argument must be text or list | `builtins/string.ts:207` |
+| `endswith(a, b)` | True when the string ends with the given suffix. | endswith() takes 2 arguments; Arguments must be text | `builtins/string.ts:138` |
+| `gettype(a)` | get the type of a value (avoids 'essence' keyword clash). | gettype() takes 1 argument | `builtins/string.ts:94` |
+| `indexOf(a, b)` | Index of the first occurrence of a substring, or -1 when absent. | indexOf() takes 2 arguments; First argument must be text or list | `builtins/string.ts:193` |
+| `isAlpha(a)` | isAlpha(s) - check if all alphabetic. | isAlpha() takes 1 argument; Argument must be text | `builtins/string.ts:316` |
+| `isAlphaNum(a)` | isAlphaNum(s) - check if all alphanumeric. | isAlphaNum() takes 1 argument; Argument must be text | `builtins/string.ts:326` |
+| `isDigit(a)` | isDigit(s) - check if all digits. | isDigit() takes 1 argument; Argument must be text | `builtins/string.ts:306` |
+| `isLower(a)` | isLower(s) - check if all lowercase. | isLower() takes 1 argument; Argument must be text | `builtins/string.ts:296` |
+| `isSpace(a)` | isSpace(s) - check if all whitespace. | isSpace() takes 1 argument; Argument must be text | `builtins/string.ts:336` |
+| `isUpper(a)` | isUpper(s) - check if all uppercase. | isUpper() takes 1 argument; Argument must be text | `builtins/string.ts:286` |
+| `lastIndexOf(a, b)` | Index of the final occurrence of a substring, or -1 when absent. | lastIndexOf() takes 2 arguments; First argument must be text or list | `builtins/string.ts:209` |
 | `len(a)` | alias for measure (used internally by compiler forEach). | len() takes 1 argument; len() argument must be string, list, or dict | `builtins/string.ts:67` |
+| `length()` | same as len; v2 and the Python interpreter spell it this way too. | — | `builtins/string.ts:91` |
 | `lower(a)` | Lowercases every character in the string. | lower() takes 1 argument; Argument must be text | `builtins/string.ts:16` |
-| `ord(…)` | ord(char) - character to number. | ord() takes 1 or 2 arguments; Argument must be a non-empty string | `builtins/string.ts:356` |
-| `padleft(…)` | Pads the string on the left with a fill character until it reaches the target width. | padleft() takes 2-3 arguments; First argument must be text | `builtins/string.ts:157` |
-| `padright(…)` | Pads the string on the right with a fill character until it reaches the target width. | padright() takes 2-3 arguments; First argument must be text | `builtins/string.ts:168` |
-| `repeat(a, b)` | Builds a list (or string) by repeating a value `n` times. | repeat() takes 2 arguments (text, count); First argument must be text | `builtins/string.ts:147` |
-| `replace(a, b, c)` | ============= String Operations =============. | replace() takes 3 arguments (text, search, replacement); First argument must be text | `builtins/string.ts:114` |
+| `ord(…)` | ord(char) - character to number. | ord() takes 1 or 2 arguments; Argument must be a non-empty string | `builtins/string.ts:358` |
+| `padleft(…)` | Pads the string on the left with a fill character until it reaches the target width. | padleft() takes 2-3 arguments; First argument must be text | `builtins/string.ts:159` |
+| `padright(…)` | Pads the string on the right with a fill character until it reaches the target width. | padright() takes 2-3 arguments; First argument must be text | `builtins/string.ts:170` |
+| `repeat(a, b)` | Builds a list (or string) by repeating a value `n` times. | repeat() takes 2 arguments (text, count); First argument must be text | `builtins/string.ts:149` |
+| `replace(a, b, c)` | ============= String Operations =============. | replace() takes 3 arguments (text, search, replacement); First argument must be text | `builtins/string.ts:116` |
 | `reverse(a)` | Returns the list or string in reverse order. | reverse() takes 1 argument; Argument must be text or list | `builtins/string.ts:34` |
-| `startswith(a, b)` | True when the string begins with the given prefix. | startswith() takes 2 arguments; Arguments must be text | `builtins/string.ts:125` |
-| `title(a)` | title(s) - title case. | title() takes 1 argument; Argument must be text | `builtins/string.ts:237` |
+| `startswith(a, b)` | True when the string begins with the given prefix. | startswith() takes 2 arguments; Arguments must be text | `builtins/string.ts:127` |
+| `title(a)` | title(s) - title case. | title() takes 1 argument; Argument must be text | `builtins/string.ts:239` |
 | `trim(a)` | Removes leading and trailing whitespace. | trim() takes 1 argument; Argument must be text | `builtins/string.ts:25` |
-| `trimLeft(a)` | trimLeft(s) / trimRight(s). | trimLeft() takes 1 argument; Argument must be text | `builtins/string.ts:265` |
-| `trimRight(a)` | Removes trailing whitespace only. | trimRight() takes 1 argument; Argument must be text | `builtins/string.ts:274` |
+| `trimLeft(a)` | trimLeft(s) / trimRight(s). | trimLeft() takes 1 argument; Argument must be text | `builtins/string.ts:267` |
+| `trimRight(a)` | Removes trailing whitespace only. | trimRight() takes 1 argument; Argument must be text | `builtins/string.ts:276` |
 | `upper(a)` | String operations. | upper() takes 1 argument; Argument must be text | `builtins/string.ts:7` |
 
 #### `src/lang/builtins/text.ts` — Text processing — padding, wrapping, diffing, cases
@@ -16704,10 +17263,10 @@ the module that installs it.
 
 | Call | What it does | Rules | Source |
 | --- | --- | --- | --- |
-| `match(a, b)` | match(text, pattern) - regex match, returns list of match or null. | match() takes 2 arguments (text, pattern); Arguments must be text | `builtins/regex.ts:25` |
-| `matchAll(a, b)` | matchAll(text, pattern) - all regex matches. | matchAll() takes 2 arguments (text, pattern); Arguments must be text | `builtins/regex.ts:42` |
-| `replaceRegex(a, b, c)` | replaceRegex(text, pattern, replacement) - regex replace. | replaceRegex() takes 3 arguments; Arguments must be text | `builtins/regex.ts:58` |
-| `test(a, b)` | test(text, pattern) - test if regex matches. | test() takes 2 arguments (text, pattern); Arguments must be text | `builtins/regex.ts:74` |
+| `match(a, b)` | match(text, pattern) - regex match, returns list of match or null. | match() takes 2 arguments (text, pattern); Arguments must be text | `builtins/regex.ts:21` |
+| `matchAll(a, b)` | matchAll(text, pattern) - all regex matches. | matchAll() takes 2 arguments (text, pattern); Arguments must be text | `builtins/regex.ts:38` |
+| `replaceRegex(a, b, c)` | replaceRegex(text, pattern, replacement) - regex replace. | replaceRegex() takes 3 arguments; Arguments must be text | `builtins/regex.ts:54` |
+| `test(a, b)` | test(text, pattern) - test if regex matches. | test() takes 2 arguments (text, pattern); Arguments must be text | `builtins/regex.ts:70` |
 
 #### `src/lang/builtins/time.ts` — Date, wall-clock time, timers, formatting
 
@@ -16726,69 +17285,68 @@ the module that installs it.
 
 | Call | What it does | Rules | Source |
 | --- | --- | --- | --- |
-| `etch(a)` | Evaluates `JSON.stringify(a)`. | — | `builtins/json.ts:6` |
-| `unetch(a)` | The inverse of `etch`: decodes an encoded string back to its original value. | Invalid JSON | `builtins/json.ts:7` |
+| `etch(a)` | Runtime primitive. | etch() takes 1 argument | `builtins/json.ts:5` |
+| `unetch(a)` | The inverse of `etch`: decodes an encoded string back to its original value. | unetch() takes 1 argument; Invalid JSON | `builtins/json.ts:13` |
 
 #### `src/lang/builtins/functional.ts` — Function-Oriented Programming (combinators, `>>`/`<<`, lenses, transducers, `Option`/`Result`)
 
-54 builtins. Signatures are inferred from the implementation; "Rules" lists the constraints the runtime enforces at call time.
+53 builtins. Signatures are inferred from the implementation; "Rules" lists the constraints the runtime enforces at call time.
 
 | Call | What it does | Rules | Source |
 | --- | --- | --- | --- |
-| `all_pass(a)` | Extended Function-Oriented Programming Combinators operation. | all_pass() takes a list of predicates | `builtins/functional.ts:480` |
-| `always()` | Extended Function-Oriented Programming Combinators operation. | — | `builtins/functional.ts:292` |
-| `any_pass(a)` | Extended Function-Oriented Programming Combinators operation. | any_pass() takes a list of predicates | `builtins/functional.ts:494` |
-| `ap(a, b)` | ap(fnsOrFunctor, valuesOrFunctor). | ap() takes 2 arguments (fns, values); ap() requires lists, Options, or Results | `builtins/functional.ts:327` |
-| `attempt_result(…)` | attempt_result(fn, ...args) & try_catch_fn(fn, onErr). | attempt_result() takes at least 1 argument (fn, ...args) | `builtins/functional.ts:756` |
-| `both(a, b)` | both(p1, p2) & either_fn(p1, p2) & all_pass(preds) & any_pass(preds). | both() takes 2 predicates | `builtins/functional.ts:452` |
-| `complement()` | Extended Function-Oriented Programming Combinators operation. | — | `builtins/functional.ts:448` |
+| `all_pass(a)` | Extended Function-Oriented Programming Combinators operation. | all_pass() takes a list of predicates | `builtins/functional.ts:479` |
+| `always()` | Extended Function-Oriented Programming Combinators operation. | — | `builtins/functional.ts:291` |
+| `any_pass(a)` | Extended Function-Oriented Programming Combinators operation. | any_pass() takes a list of predicates | `builtins/functional.ts:493` |
+| `ap(a, b)` | ap(fnsOrFunctor, valuesOrFunctor). | ap() takes 2 arguments (fns, values); ap() requires lists, Options, or Results | `builtins/functional.ts:326` |
+| `attempt_result(…)` | attempt_result(fn, ...args) & try_catch_fn(fn, onErr). | attempt_result() takes at least 1 argument (fn, ...args) | `builtins/functional.ts:755` |
+| `both(a, b)` | both(p1, p2) & either_fn(p1, p2) & all_pass(preds) & any_pass(preds). | both() takes 2 predicates | `builtins/functional.ts:451` |
+| `complement()` | Extended Function-Oriented Programming Combinators operation. | — | `builtins/functional.ts:447` |
 | `compose(…)` | compose(f, g) - function composition: compose(f, g)(x) = f(g(x)). | compose() takes at least 2 arguments; All arguments must be functions | `builtins/functional.ts:9` |
-| `cond(a)` | cond(pairs) - [[pred, fn], ...]. | cond() takes a list of [predicate, transform] pairs; Each cond() branch must be a [predicate, fn] pair | `builtins/functional.ts:509` |
-| `constant()` | Extended Function-Oriented Programming Combinators operation. | — | `builtins/functional.ts:291` |
-| `converge(a, b)` | converge(afterFn, branchFns). | converge() takes 2 arguments (afterFn, branchFns); Second argument to converge() must be a list of functions | `builtins/functional.ts:309` |
+| `cond(a)` | cond(pairs) - [[pred, fn], ...]. | cond() takes a list of [predicate, transform] pairs; Each cond() branch must be a [predicate, fn] pair | `builtins/functional.ts:508` |
+| `constant()` | Extended Function-Oriented Programming Combinators operation. | — | `builtins/functional.ts:290` |
+| `converge(a, b)` | converge(afterFn, branchFns). | converge() takes 2 arguments (afterFn, branchFns); Second argument to converge() must be a list of functions | `builtins/functional.ts:308` |
 | `curry(a, b)` | curry(fn, arity) - currying. | curry() takes 2 arguments (fn, arity); First argument must be a function | `builtins/functional.ts:46` |
-| `either_fn(a, b)` | Extended Function-Oriented Programming Combinators operation. | either_fn() takes 2 predicates | `builtins/functional.ts:466` |
+| `either_fn(a, b)` | Extended Function-Oriented Programming Combinators operation. | either_fn() takes 2 predicates | `builtins/functional.ts:465` |
 | `Err(a)` | Evaluates `({ is_ok: false, is_err: true, val: null, err: a })`. | — | `builtins/functional.ts:152` |
 | `flat_map_ok(a, b)` | Monadic Option & Result (Rust/Functional Parity) operation. | Second argument must be a function | `builtins/functional.ts:194` |
 | `flat_map_some(a, b)` | Monadic Option & Result (Rust/Functional Parity) operation. | Second argument must be a function | `builtins/functional.ts:136` |
 | `flip(a)` | flip(fn) - reverses first two arguments. | flip() takes 1 argument | `builtins/functional.ts:259` |
-| `id_fn(…)` | Extended Function-Oriented Programming Combinators operation. | — | `builtins/functional.ts:281` |
-| `identity()` | Extended Function-Oriented Programming Combinators operation. | — | `builtins/functional.ts:279` |
-| `identity_fn()` | Extended Function-Oriented Programming Combinators operation. | — | `builtins/functional.ts:280` |
+| `id_fn(…)` | Extended Function-Oriented Programming Combinators operation. | — | `builtins/functional.ts:280` |
+| `identity_fn()` | Extended Function-Oriented Programming Combinators operation. | — | `builtins/functional.ts:279` |
 | `is_err(a)` | Monadic Option & Result (Rust/Functional Parity) operation. | — | `builtins/functional.ts:165` |
 | `is_none(a)` | Monadic Option & Result (Rust/Functional Parity) operation. | — | `builtins/functional.ts:105` |
 | `is_ok(a)` | Monadic Option & Result (Rust/Functional Parity) operation. | — | `builtins/functional.ts:157` |
 | `is_some(a)` | Monadic Option & Result (Rust/Functional Parity) operation. | — | `builtins/functional.ts:97` |
-| `juxt(a)` | juxt(...fns) or juxt(fnsList). | juxt() requires at least 1 function | `builtins/functional.ts:295` |
-| `lens(a, b)` | Extended Function-Oriented Programming Combinators operation. | lens() takes 2 arguments (getter, setter) | `builtins/functional.ts:564` |
-| `lens_path(a)` | Extended Function-Oriented Programming Combinators operation. | lens_path() takes 1 argument (list of keys/indices) | `builtins/functional.ts:583` |
-| `lens_prop(a)` | Extended Function-Oriented Programming Combinators operation. | lens_prop() takes 1 argument (key) | `builtins/functional.ts:574` |
+| `juxt(a)` | juxt(...fns) or juxt(fnsList). | juxt() requires at least 1 function | `builtins/functional.ts:294` |
+| `lens(a, b)` | Extended Function-Oriented Programming Combinators operation. | lens() takes 2 arguments (getter, setter) | `builtins/functional.ts:563` |
+| `lens_path(a)` | Extended Function-Oriented Programming Combinators operation. | lens_path() takes 1 argument (list of keys/indices) | `builtins/functional.ts:582` |
+| `lens_prop(a)` | Extended Function-Oriented Programming Combinators operation. | lens_prop() takes 1 argument (key) | `builtins/functional.ts:573` |
 | `map_ok(a, b)` | Monadic Option & Result (Rust/Functional Parity) operation. | Second argument must be a function | `builtins/functional.ts:183` |
 | `map_some(a, b)` | Monadic Option & Result (Rust/Functional Parity) operation. | Second argument must be a function | `builtins/functional.ts:125` |
-| `match_option(a, b, c)` | match_option(opt, onSome, onNone) & match_result(res, onOk, onErr). | match_option() takes 3 arguments (opt, onSome, onNone) | `builtins/functional.ts:792` |
-| `match_result(a, b, c)` | Extended Function-Oriented Programming Combinators operation. | match_result() takes 3 arguments (res, onOk, onErr) | `builtins/functional.ts:807` |
+| `match_option(a, b, c)` | match_option(opt, onSome, onNone) & match_result(res, onOk, onErr). | match_option() takes 3 arguments (opt, onSome, onNone) | `builtins/functional.ts:791` |
+| `match_result(a, b, c)` | Extended Function-Oriented Programming Combinators operation. | match_result() takes 3 arguments (res, onOk, onErr) | `builtins/functional.ts:806` |
 | `memoize(a)` | memoize(fn) - memoization. | memoize() takes 1 argument; Argument must be a function | `builtins/functional.ts:66` |
-| `negate_fn()` | Extended Function-Oriented Programming Combinators operation. | — | `builtins/functional.ts:449` |
+| `negate_fn()` | Extended Function-Oriented Programming Combinators operation. | — | `builtins/functional.ts:448` |
 | `None()` | Monadic Option & Result (Rust/Functional Parity) operation. | — | `builtins/functional.ts:92` |
 | `Ok(a)` | Evaluates `({ is_ok: true, is_err: false, val: a, err: null })`. | — | `builtins/functional.ts:147` |
-| `once(a)` | once(fn). | once() takes 1 argument | `builtins/functional.ts:393` |
-| `over(a, b, c)` | Extended Function-Oriented Programming Combinators operation. | over() takes 3 arguments (lensOrKey, fn, target); First argument to over() must be a lens or property key | `builtins/functional.ts:640` |
+| `once(a)` | once(fn). | once() takes 1 argument | `builtins/functional.ts:392` |
+| `over(a, b, c)` | Extended Function-Oriented Programming Combinators operation. | over() takes 3 arguments (lensOrKey, fn, target); First argument to over() must be a lens or property key | `builtins/functional.ts:639` |
 | `partial(…)` | partial(fn, ...boundArgs) - supports `_` placeholder sentinels. | partial() takes at least 1 argument (fn, ...args) | `builtins/functional.ts:218` |
 | `partial_right(…)` | partial_right(fn, ...boundArgs). | partial_right() takes at least 1 argument (fn, ...args) | `builtins/functional.ts:237` |
 | `pipe(…)` | pipe(value, ...fns) - pipe value through functions. | pipe() takes at least 2 arguments (value, ...fns); Arguments after first must be functions | `builtins/functional.ts:31` |
 | `result_unwrap_or(a, b)` | Monadic Option & Result (Rust/Functional Parity) operation. | — | `builtins/functional.ts:173` |
-| `set_over(a, b, c)` | Extended Function-Oriented Programming Combinators operation. | set_over() takes 3 arguments (lens, value, target); First argument to set_over() must be a lens | `builtins/functional.ts:630` |
+| `set_over(a, b, c)` | Extended Function-Oriented Programming Combinators operation. | set_over() takes 3 arguments (lens, value, target); First argument to set_over() must be a lens | `builtins/functional.ts:629` |
 | `Some(a)` | ============= Monadic Option & Result (Rust/Functional Parity) =============. | — | `builtins/functional.ts:87` |
-| `tap(a, b)` | tap(fn) or tap(value, fn). | tap() takes 1 or 2 arguments | `builtins/functional.ts:359` |
-| `thru(a, b)` | thru(value, fn). | thru() takes 2 arguments (value, fn) | `builtins/functional.ts:383` |
-| `trampoline(a)` | trampoline(fn) or trampoline(fn, ...args). | trampoline() takes at least 1 argument; complement() takes 1 argument | `builtins/functional.ts:414` |
-| `transduce(a, b, c, d)` | Extended Function-Oriented Programming Combinators operation. | transduce() takes 4 arguments (xform, reducer, init, collection); transduce() 4th argument must be a list | `builtins/functional.ts:721` |
-| `try_catch_fn(a, b)` | Extended Function-Oriented Programming Combinators operation. | try_catch_fn() takes 2 arguments (fn, onErr) | `builtins/functional.ts:771` |
+| `tap(a, b)` | tap(fn) or tap(value, fn). | tap() takes 1 or 2 arguments | `builtins/functional.ts:358` |
+| `thru(a, b)` | thru(value, fn). | thru() takes 2 arguments (value, fn) | `builtins/functional.ts:382` |
+| `trampoline(a)` | trampoline(fn) or trampoline(fn, ...args). | trampoline() takes at least 1 argument; complement() takes 1 argument | `builtins/functional.ts:413` |
+| `transduce(a, b, c, d)` | Extended Function-Oriented Programming Combinators operation. | transduce() takes 4 arguments (xform, reducer, init, collection); transduce() 4th argument must be a list | `builtins/functional.ts:720` |
+| `try_catch_fn(a, b)` | Extended Function-Oriented Programming Combinators operation. | try_catch_fn() takes 2 arguments (fn, onErr) | `builtins/functional.ts:770` |
 | `unwrap_or(a, b)` | Monadic Option & Result (Rust/Functional Parity) operation. | — | `builtins/functional.ts:113` |
-| `view(a, b)` | Extended Function-Oriented Programming Combinators operation. | view() takes 2 arguments (lens, target); First argument to view() must be a lens | `builtins/functional.ts:620` |
-| `xf_filter(a)` | Extended Function-Oriented Programming Combinators operation. | xf_filter() takes 1 argument (pred) | `builtins/functional.ts:677` |
-| `xf_map(a)` | Transducers: xf_map, xf_filter, xf_take, transduce. | xf_map() takes 1 argument (fn) | `builtins/functional.ts:658` |
-| `xf_take(a)` | Extended Function-Oriented Programming Combinators operation. | xf_take() takes 1 argument (n) | `builtins/functional.ts:696` |
+| `view(a, b)` | Extended Function-Oriented Programming Combinators operation. | view() takes 2 arguments (lens, target); First argument to view() must be a lens | `builtins/functional.ts:619` |
+| `xf_filter(a)` | Extended Function-Oriented Programming Combinators operation. | xf_filter() takes 1 argument (pred) | `builtins/functional.ts:676` |
+| `xf_map(a)` | Transducers: xf_map, xf_filter, xf_take, transduce. | xf_map() takes 1 argument (fn) | `builtins/functional.ts:657` |
+| `xf_take(a)` | Extended Function-Oriented Programming Combinators operation. | xf_take() takes 1 argument (n) | `builtins/functional.ts:695` |
 
 #### `src/lang/builtins/fop.ts` — Feature-Oriented Programming (`feature`, `refine`, `proceed`, SPL `feature_model`, `with_features`)
 
@@ -16829,19 +17387,19 @@ the module that installs it.
 
 | Call | What it does | Rules | Source |
 | --- | --- | --- | --- |
-| `arena_alloc(a, b)` | Runtime primitive. | First argument must be an arena | `builtins/buffer.ts:135` |
-| `arena_create(a)` | Runtime primitive. | — | `builtins/buffer.ts:126` |
-| `arena_reset(a)` | Runtime primitive. | First argument must be an arena | `builtins/buffer.ts:147` |
-| `buffer(a)` | Runtime primitive. | buffer() takes 1 argument (size); Argument must be a number | `builtins/buffer.ts:15` |
-| `mem_copy(a, b, c, d)` | Runtime primitive. | — | `builtins/buffer.ts:214` |
-| `mem_fill(a, b, c, d)` | Runtime primitive. | — | `builtins/buffer.ts:206` |
-| `mem_peek_i16(a, b)` | Runtime primitive. | — | `builtins/buffer.ts:182` |
-| `mem_peek_i32(a, b)` | Runtime primitive. | — | `builtins/buffer.ts:198` |
-| `mem_peek_u8(a, b)` | Runtime primitive. | — | `builtins/buffer.ts:166` |
-| `mem_poke_i16(a, b, c)` | Runtime primitive. | — | `builtins/buffer.ts:174` |
-| `mem_poke_i32(a, b, c)` | Runtime primitive. | — | `builtins/buffer.ts:190` |
-| `mem_poke_u8(a, b, c)` | Runtime primitive. | — | `builtins/buffer.ts:158` |
-| `pointer(a, b)` | Runtime primitive. | pointer() takes 2 arguments (buffer, offset); First argument must be a buffer | `builtins/buffer.ts:74` |
+| `arena_alloc(a, b)` | Runtime primitive. | First argument must be an arena | `builtins/buffer.ts:131` |
+| `arena_create(a)` | Runtime primitive. | — | `builtins/buffer.ts:122` |
+| `arena_reset(a)` | Runtime primitive. | First argument must be an arena | `builtins/buffer.ts:143` |
+| `buffer(a)` | Runtime primitive. | buffer() takes 1 argument (size); Argument must be a number | `builtins/buffer.ts:11` |
+| `mem_copy(a, b, c, d)` | Runtime primitive. | — | `builtins/buffer.ts:210` |
+| `mem_fill(a, b, c, d)` | Runtime primitive. | — | `builtins/buffer.ts:202` |
+| `mem_peek_i16(a, b)` | Runtime primitive. | — | `builtins/buffer.ts:178` |
+| `mem_peek_i32(a, b)` | Runtime primitive. | — | `builtins/buffer.ts:194` |
+| `mem_peek_u8(a, b)` | Runtime primitive. | — | `builtins/buffer.ts:162` |
+| `mem_poke_i16(a, b, c)` | Runtime primitive. | — | `builtins/buffer.ts:170` |
+| `mem_poke_i32(a, b, c)` | Runtime primitive. | — | `builtins/buffer.ts:186` |
+| `mem_poke_u8(a, b, c)` | Runtime primitive. | — | `builtins/buffer.ts:154` |
+| `pointer(a, b)` | Runtime primitive. | pointer() takes 2 arguments (buffer, offset); First argument must be a buffer | `builtins/buffer.ts:70` |
 
 #### `src/lang/builtins/host.ts` — Host bridge functions (`read_file`, `write_file`, `http_get`)
 
@@ -16978,444 +17536,409 @@ the module that installs it.
 
 #### `src/lang/builtins/misc.ts` — Utilities, randomness, debugging helpers
 
-62 builtins. Signatures are inferred from the implementation; "Rules" lists the constraints the runtime enforces at call time.
+66 builtins. Signatures are inferred from the implementation; "Rules" lists the constraints the runtime enforces at call time.
 
 | Call | What it does | Rules | Source |
 | --- | --- | --- | --- |
-| `__tryCatch(a, b)` | __tryCatch(tryFn, catchFn) - used by compiler for attempt/rescue. | __tryCatch requires 2 function arguments | `builtins/misc.ts:764` |
-| `abs(a)` | abs alias. | abs() takes 1 argument | `builtins/misc.ts:722` |
-| `appendFile(a, b)` | Convenience aliases. | appendFile() takes 2 arguments | `builtins/misc.ts:661` |
-| `ceil(a)` | Evaluates `Math.ceil(a)`. | — | `builtins/misc.ts:732` |
-| `chars(a)` | chars(s) - string to char list. | chars() takes 1 argument; Argument must be text | `builtins/misc.ts:40` |
-| `chunk(a, b)` | chunk(list, size) - split list into chunks. | chunk() takes 2 arguments (list, size); First argument must be a list | `builtins/misc.ts:451` |
-| `clone(a)` | clone(list) - deep copy. | clone() takes 1 argument | `builtins/misc.ts:127` |
-| `constrain(a, b, c)` | constrain(v, min, max) - alias for clamp. | constrain() takes 3 arguments (value, min, max); All arguments must be numbers | `builtins/misc.ts:198` |
-| `degrees(a)` | degrees(rad) - radians to degrees. | degrees() takes 1 argument; Argument must be a number | `builtins/misc.ts:234` |
-| `delay()` | delay(ms) - no-op in synchronous context. | — | `builtins/misc.ts:293` |
-| `deleteFile(a)` | Deletes a file from the host filesystem. | deleteFile() takes 1 argument | `builtins/misc.ts:678` |
-| `difference(a, b)` | difference(a, b) - set difference. | difference() takes 2 arguments; Arguments must be lists | `builtins/misc.ts:138` |
-| `dist(a, b, c, d)` | dist(x1, y1, x2, y2) - distance between two points. | dist() takes 4 arguments (x1, y1, x2, y2); All arguments must be numbers | `builtins/misc.ts:211` |
-| `ends(a, b)` | ends(s, suffix) - alias for endswith. | ends() takes 2 arguments; Arguments must be text | `builtins/misc.ts:19` |
-| `enumerate(a)` | enumerate(list) - [[index, item], ...]. | enumerate() takes 1 argument; Argument must be a list | `builtins/misc.ts:188` |
-| `every(a, b)` | every(list, predicate) - alias for all. | every() takes 2 arguments; First argument must be a list | `builtins/misc.ts:164` |
-| `exit(…)` | exit(code?) - terminate program. | Program exited with code ${code} | `builtins/misc.ts:364` |
-| `fileExists(a)` | True when the given host filesystem path exists. | fileExists() takes 1 argument | `builtins/misc.ts:670` |
-| `floor(a)` | floor/ceil/round aliases. | — | `builtins/misc.ts:731` |
-| `format(…)` | format(template, ...args) - string formatting with {} placeholders. | format() takes at least 1 argument; First argument must be text | `builtins/misc.ts:50` |
-| `freeze(a)` | freeze(obj) - make object immutable (shallow). | freeze() takes 1 argument | `builtins/misc.ts:413` |
-| `groupBy(a, b)` | groupBy(list, fn) - group list elements by function result. | groupBy() takes 2 arguments; First argument must be a list | `builtins/misc.ts:433` |
-| `hash(a)` | Deterministic hash of a value, returned as a number or hex string. | hash() takes 1 argument | `builtins/misc.ts:781` |
-| `input(…)` | input(prompt?) - uses browser prompt() for real input. | — | `builtins/misc.ts:273` |
-| `int(a)` | int / num aliases. | int() takes 1 argument; Cannot convert to integer: ${stringify(args[0])} | `builtins/misc.ts:743` |
-| `isFrozen(a)` | isFrozen(obj). | isFrozen() takes 1 argument | `builtins/misc.ts:423` |
-| `keys(a)` | keys(tome) - alias for inscriptions. | keys() takes 1 argument; Argument must be a tome | `builtins/misc.ts:393` |
-| `LinkedList(a)` | LinkedList() - doubly linked list. | Index out of bounds; LinkedList is empty | `builtins/misc.ts:626` |
-| `listDir()` | Lists the entries of a host directory. | — | `builtins/misc.ts:686` |
-| `locate(a, b)` | locate(s, sub) - find index of substring. | locate() takes 2 arguments; First argument must be text or list | `builtins/misc.ts:29` |
-| `Map(a, b)` | Map() - map data structure. | — | `builtins/misc.ts:572` |
-| `max(a)` | The largest of the supplied numbers (or of a list). | max() takes at least 1 argument | `builtins/misc.ts:712` |
-| `mean(a)` | mean(list) - alias for average. | mean() takes 1 argument; Argument must be a list | `builtins/misc.ts:258` |
-| `min(a)` | min/max aliases. | min() takes at least 1 argument | `builtins/misc.ts:703` |
-| `num(a)` | Converts a value to a number, or `void` when it cannot be parsed. | num() takes 1 argument; Cannot convert to number: ${stringify(args[0])} | `builtins/misc.ts:753` |
-| `padLeft(…)` | padLeft(s, width, char?) - alias PascalCase. | padLeft() takes 2-3 arguments; First argument must be text | `builtins/misc.ts:66` |
-| `padRight(…)` | padRight(s, width, char?) - alias PascalCase. | padRight() takes 2-3 arguments; First argument must be text | `builtins/misc.ts:78` |
-| `panic(…)` | panic(message) - fatal error. | PANIC: ${msg} | `builtins/misc.ts:373` |
-| `print(…)` | print() - alias for speak. | — | `builtins/misc.ts:307` |
-| `println(…)` | println() - print with newline (same as print in this context). | — | `builtins/misc.ts:317` |
-| `Queue(a)` | Queue() - FIFO queue. | Queue is empty | `builtins/misc.ts:592` |
-| `radians(a)` | radians(deg) - degrees to radians. | radians() takes 1 argument; Argument must be a number | `builtins/misc.ts:224` |
-| `random(a, b)` | random(min?, max?) - random with optional range. | random() takes 0 or 2 arguments | `builtins/misc.ts:244` |
-| `range(…)` | range() - alias for sequence. | range() takes 1-3 arguments; range() step cannot be 0 | `builtins/misc.ts:327` |
-| `round(a)` | Evaluates `Math.round(a)`. | — | `builtins/misc.ts:733` |
-| `seek(a, b)` | seek(list, predicate) - alias for find. | seek() takes 2 arguments (list, predicate); First argument must be a list | `builtins/misc.ts:149` |
-| `Set(a)` | Set() - set data structure. | — | `builtins/misc.ts:552` |
-| `sleep()` | sleep(ms) - alias for delay. | — | `builtins/misc.ts:299` |
-| `snatch(…)` | snatch(str_or_list, start, end?) - substring OR remove at index from list. | snatch() takes 2-3 arguments; Second argument must be a number | `builtins/misc.ts:90` |
-| `some(a, b)` | some(list, predicate) - alias for any. | some() takes 2 arguments; First argument must be a list | `builtins/misc.ts:176` |
-| `sortDesc(a)` | sortDesc(list) - sort descending. | sortDesc() takes 1 argument; Argument must be a list | `builtins/misc.ts:114` |
-| `spawn(a)` | spawn (run function, synchronous in browser). | spawn() requires a function | `builtins/misc.ts:692` |
-| `sqrt(a)` | Square root. | — | `builtins/misc.ts:734` |
-| `Stack(a)` | Stack() - LIFO stack. | Stack is empty | `builtins/misc.ts:609` |
-| `starts(a, b)` | starts(s, prefix) - alias for startswith. | starts() takes 2 arguments; Arguments must be text | `builtins/misc.ts:9` |
-| `str(a)` | str alias for morph to text. | — | `builtins/misc.ts:737` |
-| `tap(a, b)` | debounce - not useful in sync context, but included for API completeness tap(value, fn) - execute fn with value, return value (for debugging). | tap() takes 2 arguments (value, fn); Second argument must be a function | `builtins/misc.ts:468` |
-| `throw(…)` | throw(message) - throw error. | — | `builtins/misc.ts:382` |
-| `times(a, b)` | repeat(fn, n) - call function n times, return list of results. | times() takes 2 arguments (count, fn); First argument must be a number | `builtins/misc.ts:480` |
-| `typeof(a)` | typeof() - alias for gettype. | typeof() takes 1 argument | `builtins/misc.ts:344` |
-| `values(a)` | values(tome) - alias for contents. | values() takes 1 argument; Argument must be a tome | `builtins/misc.ts:403` |
-| `Vec2(a, b)` | Vec2(x, y) - 2D vector. | Vec2() takes 2 arguments (x, y) | `builtins/misc.ts:496` |
+| `__tryCatch(a, b)` | __tryCatch(tryFn, catchFn) - used by compiler for attempt/rescue. | __tryCatch requires 2 function arguments | `builtins/misc.ts:753` |
+| `abs(a)` | abs alias. | abs() takes 1 argument | `builtins/misc.ts:711` |
+| `appendFile(a, b)` | Convenience aliases. | appendFile() takes 2 arguments | `builtins/misc.ts:650` |
+| `assert(…)` | Hash operation. | assert() takes at least 1 argument | `builtins/misc.ts:820` |
+| `asserteq(a, b)` | Throws when the two values differ — the built-in test assertion. | asserteq() takes 2 arguments; Assertion failed: ${a} differs ${b} | `builtins/misc.ts:830` |
+| `ceil(a)` | Evaluates `Math.ceil(a)`. | — | `builtins/misc.ts:721` |
+| `chars(a)` | chars(s) - string to char list. | chars() takes 1 argument; Argument must be text | `builtins/misc.ts:58` |
+| `chunk(a, b)` | chunk(list, size) - split list into chunks. | chunk() takes 2 arguments (list, size); First argument must be a list | `builtins/misc.ts:453` |
+| `clone(a)` | clone(list) - deep copy. | clone() takes 1 argument | `builtins/misc.ts:145` |
+| `constrain(a, b, c)` | constrain(v, min, max) - alias for clamp. | constrain() takes 3 arguments (value, min, max); All arguments must be numbers | `builtins/misc.ts:214` |
+| `degrees(a)` | degrees(rad) - radians to degrees. | degrees() takes 1 argument; Argument must be a number | `builtins/misc.ts:250` |
+| `delay()` | delay(ms) - no-op in synchronous context. | — | `builtins/misc.ts:295` |
+| `deleteFile(a)` | Deletes a file from the host filesystem. | deleteFile() takes 1 argument | `builtins/misc.ts:667` |
+| `difference(a, b)` | difference(a, b) - set difference. | difference() takes 2 arguments; Arguments must be lists | `builtins/misc.ts:154` |
+| `dist(a, b, c, d)` | dist(x1, y1, x2, y2) - distance between two points. | dist() takes 4 arguments (x1, y1, x2, y2); All arguments must be numbers | `builtins/misc.ts:227` |
+| `ends(a, b)` | ends(s, suffix) - alias for endswith. | ends() takes 2 arguments; Arguments must be text | `builtins/misc.ts:37` |
+| `enumerate(a)` | enumerate(list) - [[index, item], ...]. | enumerate() takes 1 argument; Argument must be a list | `builtins/misc.ts:204` |
+| `every(a, b)` | every(list, predicate) - alias for all. | every() takes 2 arguments; First argument must be a list | `builtins/misc.ts:180` |
+| `exit(…)` | exit(code?) - terminate program. | Program exited with code ${code} | `builtins/misc.ts:366` |
+| `fileExists(a)` | True when the given host filesystem path exists. | fileExists() takes 1 argument | `builtins/misc.ts:659` |
+| `floor(a)` | floor/ceil/round aliases. | — | `builtins/misc.ts:720` |
+| `format(…)` | format(template, ...args) - string formatting with {} placeholders. | format() takes at least 1 argument; First argument must be text | `builtins/misc.ts:68` |
+| `freeze(a)` | freeze(obj) - make object immutable (shallow). | freeze() takes 1 argument | `builtins/misc.ts:415` |
+| `groupBy(a, b)` | groupBy(list, fn) - group list elements by function result. | groupBy() takes 2 arguments; First argument must be a list | `builtins/misc.ts:435` |
+| `hash(a)` | Deterministic hash of a value, returned as a number or hex string. | hash() takes 1 argument | `builtins/misc.ts:770` |
+| `input(…)` | input(prompt?) - uses browser prompt() for real input. | — | `builtins/misc.ts:275` |
+| `int(a)` | int / num aliases. | int() takes 1 argument; Cannot convert to integer: ${stringify(args[0])} | `builtins/misc.ts:732` |
+| `invoke(…)` | Hash operation. | invoke() takes at least 1 argument (url); Network error: ${e} | `builtins/misc.ts:785` |
+| `isFrozen(a)` | isFrozen(obj). | isFrozen() takes 1 argument | `builtins/misc.ts:425` |
+| `keys(a)` | keys(tome) - alias for inscriptions. | keys() takes 1 argument; Argument must be a tome | `builtins/misc.ts:395` |
+| `LinkedList(a)` | LinkedList() - doubly linked list. | Index out of bounds; LinkedList is empty | `builtins/misc.ts:615` |
+| `listDir()` | Lists the entries of a host directory. | — | `builtins/misc.ts:675` |
+| `locate(a, b)` | locate(s, sub) - find index of substring. | locate() takes 2 arguments; First argument must be text or list | `builtins/misc.ts:47` |
+| `Map(a, b)` | Map() - map data structure. | — | `builtins/misc.ts:561` |
+| `max(a)` | The largest of the supplied numbers (or of a list). | max() takes at least 1 argument | `builtins/misc.ts:701` |
+| `mean(a)` | mean(list) - alias for average. | mean() takes 1 argument; Argument must be a list | `builtins/misc.ts:260` |
+| `min(a)` | min/max aliases. | min() takes at least 1 argument | `builtins/misc.ts:692` |
+| `num(a)` | Converts a value to a number, or `void` when it cannot be parsed. | num() takes 1 argument; Cannot convert to number: ${stringify(args[0])} | `builtins/misc.ts:742` |
+| `padLeft(…)` | padLeft(s, width, char?) - alias PascalCase. | padLeft() takes 2-3 arguments; First argument must be text | `builtins/misc.ts:84` |
+| `padRight(…)` | padRight(s, width, char?) - alias PascalCase. | padRight() takes 2-3 arguments; First argument must be text | `builtins/misc.ts:96` |
+| `panic(…)` | panic(message) - fatal error. | PANIC: ${msg} | `builtins/misc.ts:375` |
+| `pause(a)` | Blocks or awaits for the given number of milliseconds. | pause() takes 1 argument (ms) | `builtins/misc.ts:812` |
+| `print(…)` | print() - alias for speak. | — | `builtins/misc.ts:309` |
+| `println(…)` | println() - print with newline (same as print in this context). | — | `builtins/misc.ts:319` |
+| `Queue(a)` | Queue() - FIFO queue. | Queue is empty | `builtins/misc.ts:581` |
+| `radians(a)` | radians(deg) - degrees to radians. | radians() takes 1 argument; Argument must be a number | `builtins/misc.ts:240` |
+| `range(…)` | range() - alias for sequence. | range() takes 1-3 arguments; range() step cannot be 0 | `builtins/misc.ts:329` |
+| `rec_times(a)` | Runtime primitive. | rec_times() takes the text of a .sdevrec recording | `builtins/misc.ts:15` |
+| `rec_values(a)` | Recorded serial sessions (.sdevrec text): readings for OCE modelling. Parity: public/sdev-interpreter.py rec_values / rec_times. | rec_values() takes the text of a .sdevrec recording | `builtins/misc.ts:8` |
+| `round(a)` | Evaluates `Math.round(a)`. | — | `builtins/misc.ts:722` |
+| `seek(a, b)` | seek(list, predicate) - alias for find. | seek() takes 2 arguments (list, predicate); First argument must be a list | `builtins/misc.ts:165` |
+| `Set(a)` | Set() - set data structure. | — | `builtins/misc.ts:541` |
+| `sleep()` | sleep(ms) - alias for delay. | — | `builtins/misc.ts:301` |
+| `snatch(…)` | snatch(str_or_list, start, end?) - substring OR remove at index from list. | snatch() takes 2-3 arguments; Second argument must be a number | `builtins/misc.ts:108` |
+| `some(a, b)` | some(list, predicate) - alias for any. | some() takes 2 arguments; First argument must be a list | `builtins/misc.ts:192` |
+| `sortDesc(a)` | sortDesc(list) - sort descending. | sortDesc() takes 1 argument; Argument must be a list | `builtins/misc.ts:132` |
+| `spawn(a)` | spawn (run function, synchronous in browser). | spawn() requires a function | `builtins/misc.ts:681` |
+| `sqrt(a)` | Square root. | — | `builtins/misc.ts:723` |
+| `Stack(a)` | Stack() - LIFO stack. | Stack is empty | `builtins/misc.ts:598` |
+| `starts(a, b)` | starts(s, prefix) - alias for startswith. | starts() takes 2 arguments; Arguments must be text | `builtins/misc.ts:27` |
+| `str(a)` | str alias for morph to text. | — | `builtins/misc.ts:726` |
+| `throw(…)` | throw(message) - throw error. | — | `builtins/misc.ts:384` |
+| `times(a, b)` | repeat(fn, n) - call function n times, return list of results. | times() takes 2 arguments (count, fn); First argument must be a number | `builtins/misc.ts:469` |
+| `typeof(a)` | typeof() - alias for gettype. | typeof() takes 1 argument | `builtins/misc.ts:346` |
+| `values(a)` | values(tome) - alias for contents. | values() takes 1 argument; Argument must be a tome | `builtins/misc.ts:405` |
+| `Vec2(a, b)` | Vec2(x, y) - 2D vector. | Vec2() takes 2 arguments (x, y) | `builtins/misc.ts:485` |
 
-#### `src/lang/advanced.ts` — Pro layer — file I/O, hashing, base64, JSON, async, OS glue, buffers, FFI bridge
-
-34 builtins. Signatures are inferred from the implementation; "Rules" lists the constraints the runtime enforces at call time.
-
-| Call | What it does | Rules | Source |
-| --- | --- | --- | --- |
-| `acos(a)` | Inverse cosine, in radians. | acos() takes 1 argument | `advanced.ts:175` |
-| `asin(a)` | Inverse sine, in radians. | asin() takes 1 argument | `advanced.ts:167` |
-| `assert(…)` | ============= Assertions (for testing) =============. | assert() takes at least 1 argument | `advanced.ts:361` |
-| `asserteq(a, b)` | Throws when the two values differ — the built-in test assertion. | asserteq() takes 2 arguments; Assertion failed: ${a} differs ${b} | `advanced.ts:374` |
-| `atan(a)` | Inverse tangent, in radians. | atan() takes 1 argument | `advanced.ts:183` |
-| `atan2(a, b)` | Angle in radians from the origin to the point (b, a), correct in all four quadrants. | atan2() takes 2 arguments (y, x) | `advanced.ts:191` |
-| `cos(a)` | Cosine of an angle in radians. | cos() takes 1 argument | `advanced.ts:151` |
-| `decipher(a)` | Parses a string back into a structured value (numbers, lists, tomes). | decipher() takes 1 argument (path); File not found: ${path} | `advanced.ts:45` |
-| `E()` | Euler's number, the base of the natural logarithm. | — | `advanced.ts:229` |
-| `erase(a, b)` | handles both tome key deletion and virtual file deletion. | erase() takes 1 argument (path) or 2 arguments (tome, key) | `advanced.ts:59` |
-| `etch(a)` | ============= JSON Operations =============. | etch() takes 1 argument | `advanced.ts:10` |
-| `exp(a)` | e raised to the given power. | exp() takes 1 argument | `advanced.ts:215` |
-| `find(a, b)` | Returns the index of the first matching element, or -1 when nothing matches. | find() takes 2 arguments (list, predicate); First argument must be a list | `advanced.ts:263` |
-| `inscribe(a, b)` | Formats values into a template string and returns the result. | inscribe() takes 2 arguments (path, content) | `advanced.ts:33` |
-| `intersect(a, b)` | The set intersection of two lists — values present in both. | intersect() takes 2 arguments; Arguments must be lists | `advanced.ts:311` |
-| `invoke(…)` | ============= HTTP/Networking (async simulation) =============. | invoke() takes at least 1 argument (url); Network error: ${e} | `advanced.ts:89` |
-| `log(a)` | Natural logarithm. | log() takes 1 argument | `advanced.ts:199` |
-| `log10(a)` | Base-10 logarithm. | log10() takes 1 argument | `advanced.ts:207` |
-| `now()` | ============= Time Operations =============. | — | `advanced.ts:123` |
-| `pause(a)` | Blocks or awaits for the given number of milliseconds. | pause() takes 1 argument (ms) | `advanced.ts:133` |
-| `PI()` | Constants. | — | `advanced.ts:224` |
-| `pick(a)` | Returns one element chosen at random from a list. | pick() takes 1 argument; Argument must be a list | `advanced.ts:334` |
-| `position(a, b)` | The index at which a value or substring first appears. | position() takes 2 arguments; First argument must be a list | `advanced.ts:277` |
-| `randint(a, b)` | ============= Random =============. | randint() takes 2 arguments (min, max) | `advanced.ts:324` |
-| `scroll()` | Scrolls the rendered output or a target element. | — | `advanced.ts:81` |
-| `shuffle(a)` | Returns the list in a random order (Fisher–Yates). | shuffle() takes 1 argument; Argument must be a list | `advanced.ts:345` |
-| `sin(a)` | ============= Advanced Math =============. | sin() takes 1 argument | `advanced.ts:143` |
-| `sort(…)` | ============= Sorting & Searching =============. | sort() takes at least 1 argument; First argument must be a list | `advanced.ts:240` |
-| `tan(a)` | Tangent of an angle in radians. | tan() takes 1 argument | `advanced.ts:159` |
-| `TAU()` | The constant τ — a full turn in radians, equal to 2π. | — | `advanced.ts:234` |
-| `timestamp()` | Current time in milliseconds since the Unix epoch. | — | `advanced.ts:128` |
-| `unetch(a)` | The inverse of `etch`: decodes an encoded string back to its original value. | unetch() takes 1 argument; Invalid JSON | `advanced.ts:18` |
-| `union(a, b)` | The set union of two lists — every distinct value from either side. | union() takes 2 arguments; Arguments must be lists | `advanced.ts:299` |
-| `unique(a)` | ============= Set Operations =============. | unique() takes 1 argument; Argument must be a list | `advanced.ts:289` |
-
-#### `src/lang/matrix.ts` — Matrix and linear algebra
+#### `src/lang/stdlib/matrix.ts` — Matrix and linear algebra
 
 13 builtins. Signatures are inferred from the implementation; "Rules" lists the constraints the runtime enforces at call time.
 
 | Call | What it does | Rules | Source |
 | --- | --- | --- | --- |
-| `dot(a, b)` | Dot product of two vectors. | dot() takes 2 arguments; Arguments must be lists | `matrix.ts:46` |
-| `flatten(a)` | Collapses nested lists into a single flat list. | flatten() takes 1 argument | `matrix.ts:113` |
-| `identity(a)` | Runtime primitive. | identity() takes 1 argument (size) | `matrix.ts:28` |
-| `matadd(a, b)` | Runtime primitive. | matadd() takes 2 arguments | `matrix.ts:76` |
-| `matmean(a)` | Mean of every element in a matrix. | matmean() takes 1 argument; Arguments must be 2D lists | `matrix.ts:151` |
-| `matmul(a, b)` | Runtime primitive. | matmul() takes 2 arguments; Arguments must be 2D lists | `matrix.ts:60` |
-| `matrix(…)` | Runtime primitive. | matrix() takes at least 2 arguments (rows, cols, fill?) | `matrix.ts:17` |
-| `matscale(a, b)` | Multiplies every element of a matrix by a scalar. | matscale() takes 2 arguments (matrix, scalar) | `matrix.ts:94` |
-| `matsub(a, b)` | Element-wise subtraction of two matrices of the same shape. | matsub() takes 2 arguments | `matrix.ts:85` |
-| `matsum(a)` | Runtime primitive. | matsum() takes 1 argument | `matrix.ts:138` |
-| `reshape(a, b, c)` | Runtime primitive. | reshape() takes 3 arguments (list, rows, cols); First argument must be a list | `matrix.ts:122` |
-| `shape(a)` | Runtime primitive. | shape() takes 1 argument | `matrix.ts:102` |
-| `transpose(a)` | Runtime primitive. | transpose() takes 1 argument; Argument must be a 2D list | `matrix.ts:36` |
+| `dot(a, b)` | Dot product of two vectors. | dot() takes 2 arguments; Arguments must be lists | `stdlib/matrix.ts:43` |
+| `flatten()` | Collapses nested lists into a single flat list. | — | `stdlib/matrix.ts:110` |
+| `identity(a)` | Runtime primitive. | identity() takes 1 argument (size) | `stdlib/matrix.ts:25` |
+| `matadd(a, b)` | Runtime primitive. | matadd() takes 2 arguments | `stdlib/matrix.ts:73` |
+| `matmean(a)` | Mean of every element in a matrix. | matmean() takes 1 argument; Arguments must be 2D lists | `stdlib/matrix.ts:141` |
+| `matmul(a, b)` | Runtime primitive. | matmul() takes 2 arguments; Arguments must be 2D lists | `stdlib/matrix.ts:57` |
+| `matrix(…)` | Runtime primitive. | matrix() takes at least 2 arguments (rows, cols, fill?) | `stdlib/matrix.ts:14` |
+| `matscale(a, b)` | Multiplies every element of a matrix by a scalar. | matscale() takes 2 arguments (matrix, scalar) | `stdlib/matrix.ts:91` |
+| `matsub(a, b)` | Element-wise subtraction of two matrices of the same shape. | matsub() takes 2 arguments | `stdlib/matrix.ts:82` |
+| `matsum(a)` | Runtime primitive. | matsum() takes 1 argument | `stdlib/matrix.ts:128` |
+| `reshape(a, b, c)` | Runtime primitive. | reshape() takes 3 arguments (list, rows, cols); First argument must be a list | `stdlib/matrix.ts:112` |
+| `shape(a)` | Runtime primitive. | shape() takes 1 argument | `stdlib/matrix.ts:99` |
+| `transpose(a)` | Runtime primitive. | transpose() takes 1 argument; Argument must be a 2D list | `stdlib/matrix.ts:33` |
 
-#### `src/lang/graphics.ts` — Canvas 2D drawing and turtle graphics
+#### `src/lang/stdlib/graphics.ts` — Canvas 2D drawing and turtle graphics
 
 75 builtins. Signatures are inferred from the implementation; "Rules" lists the constraints the runtime enforces at call time.
 
 | Call | What it does | Rules | Source |
 | --- | --- | --- | --- |
-| `alpha(a)` | Sets the global drawing opacity for subsequent canvas operations. | alpha() takes 1 argument (0-1) | `graphics.ts:145` |
-| `arc(…)` | Draws a circular arc from a start angle to an end angle. | arc() takes 5-6 arguments (x, y, radius, startAngle, endAngle, anticlockwise?) | `graphics.ts:205` |
-| `background(…)` | Fills the whole canvas with a colour, clearing what was drawn. | background() takes at least 1 argument | `graphics.ts:74` |
-| `backward(a)` | Moves the turtle backwards by the given distance, drawing if the pen is down. | backward() takes 1 argument (distance) | `graphics.ts:546` |
-| `beginPath()` | ========== Path Drawing ==========. | — | `graphics.ts:382` |
-| `bezierTo(a, b, c, d, e, f)` | Adds a cubic Bézier segment using two control points. | bezierTo() takes 6 arguments (cp1x, cp1y, cp2x, cp2y, x, y) | `graphics.ts:416` |
-| `canvas(a, b)` | ========== Canvas Setup ==========. | canvas() takes 2 arguments (width, height) | `graphics.ts:54` |
-| `circle(a, b, c)` | Draws a circle at a centre point with the given radius. | circle() takes 3 arguments (x, y, radius) | `graphics.ts:187` |
-| `clear(a)` | Erases the canvas contents. | — | `graphics.ts:65` |
-| `closePath()` | Closes the current path back to its starting point. | — | `graphics.ts:390` |
-| `constrain(a, b, c)` | Clamps a number into the inclusive range `[low, high]`. | constrain() takes 3 arguments (value, min, max) | `graphics.ts:792` |
-| `createSprite(…)` | ========== Sprite System ==========. | createSprite() takes 4-5 arguments (x, y, width, height, color?) | `graphics.ts:451` |
-| `degrees(a)` | Converts radians to degrees. | degrees() takes 1 argument (radians) | `graphics.ts:768` |
-| `dist(a, b, c, d)` | Euclidean distance between two points. | dist() takes 4 arguments (x1, y1, x2, y2) | `graphics.ts:800` |
-| `dot(a, b)` | Dot product of two vectors. | — | `graphics.ts:698` |
-| `drawSprite(a)` | Renders a sprite at its current position and frame. | drawSprite() takes 1 argument (sprite); Invalid sprite | `graphics.ts:475` |
-| `ellipse(…)` | Draws an ellipse with independent width and height radii. | ellipse() takes 4-5 arguments (x, y, rx, ry, rotation?) | `graphics.ts:196` |
-| `fill(a)` | ========== Drawing State ==========. | fill() takes 1 argument (color) | `graphics.ts:84` |
-| `fillPath()` | Fills the current path with the active fill colour. | — | `graphics.ts:434` |
-| `font(…)` | Sets the font family and size used by text drawing. | font() takes 1-2 arguments (fontFamily, style?) | `graphics.ts:299` |
-| `forward(a)` | Moves the turtle forwards by the given distance, drawing if the pen is down. | forward() takes 1 argument (distance) | `graphics.ts:531` |
-| `goto(a, b)` | Moves the turtle straight to an absolute canvas coordinate. | goto() takes 2 arguments (x, y) | `graphics.ts:620` |
-| `heading()` | The turtle's current facing angle in degrees. | — | `graphics.ts:661` |
-| `heart(a, b, c)` | Draws a heart shape at the given position and size. | heart() takes 3 arguments (x, y, size) | `graphics.ts:272` |
-| `home()` | Returns the turtle to the canvas centre facing its default direction. | — | `graphics.ts:636` |
-| `hsla(a, b, c, d)` | Builds a colour from hue, saturation, lightness, and alpha. | hsla() takes 4 arguments (h, s, l, a) | `graphics.ts:743` |
-| `hue(…)` | ========== Color Helpers ==========. | hue() takes 1-3 arguments (h, s?, l?) | `graphics.ts:719` |
-| `left(a)` | Turns the turtle counter-clockwise by the given angle. | left() takes 1 argument (degrees) | `graphics.ts:562` |
-| `lerp(a, b, c)` | Linear interpolation between two values by a factor in 0..1. | lerp() takes 3 arguments (a, b, t) | `graphics.ts:776` |
-| `line(a, b, c, d)` | Draws a straight line between two points. | line() takes 4 arguments (x1, y1, x2, y2) | `graphics.ts:220` |
-| `linearGradient(…)` | ========== Gradients ==========. | linearGradient() takes 5+ arguments (x1, y1, x2, y2, ...colorStops) | `graphics.ts:309` |
-| `lineCap(a)` | Sets how stroked line ends are drawn: `butt`, `round`, or `square`. | lineCap() takes 1 argument (round, square, butt) | `graphics.ts:127` |
-| `lineJoin(a)` | Sets how stroked corners join: `miter`, `round`, or `bevel`. | lineJoin() takes 1 argument (round, bevel, miter) | `graphics.ts:136` |
-| `lineTo(a, b)` | Adds a straight segment from the current path point to the given point. | lineTo() takes 2 arguments (x, y) | `graphics.ts:407` |
-| `lineWidth(a)` | Sets stroke thickness in pixels. | lineWidth() takes 1 argument | `graphics.ts:118` |
-| `mapRange(a, b, c, d, e)` | Re-maps a number from one numeric range into another, proportionally. | mapRange() takes 5 arguments (value, inMin, inMax, outMin, outMax) | `graphics.ts:784` |
-| `moveSprite(a, b, c)` | Moves a sprite to a new position. | moveSprite() takes 3 arguments (sprite, dx, dy); Invalid sprite | `graphics.ts:486` |
-| `moveTo(a, b)` | Starts a new path segment at the given point without drawing. | moveTo() takes 2 arguments (x, y) | `graphics.ts:398` |
-| `noFill()` | Turns off filling for subsequent shapes. | — | `graphics.ts:93` |
-| `noShadow()` | Clears any configured drop shadow. | — | `graphics.ts:169` |
-| `noStroke()` | Turns off outlining for subsequent shapes. | — | `graphics.ts:110` |
-| `pencolor(a)` | Sets the stroke colour used by the turtle and shape outlines. | pencolor() takes 1 argument (color) | `graphics.ts:602` |
-| `pendown()` | Lowers the pen so turtle movement draws. | — | `graphics.ts:594` |
-| `penup()` | Raises the pen so turtle movement does not draw. | — | `graphics.ts:586` |
-| `penwidth(a)` | Sets the stroke width in pixels. | penwidth() takes 1 argument (width) | `graphics.ts:611` |
-| `point(…)` | Draws a single pixel-sized dot. | point() takes 2-3 arguments (x, y, size?) | `graphics.ts:229` |
-| `polygon(…)` | Draws a regular polygon with the given number of sides. | polygon() takes points [[x,y], ...]; polygon() argument must be a list of points | `graphics.ts:247` |
-| `pos()` | The turtle's current `[x, y]` position. | — | `graphics.ts:669` |
-| `quadraticTo(a, b, c, d)` | Adds a quadratic Bézier segment using one control point. | quadraticTo() takes 4 arguments (cpx, cpy, x, y) | `graphics.ts:425` |
-| `radialGradient(…)` | Creates a radial gradient fill between two circles and colour stops. | radialGradient() takes 7+ arguments (x1, y1, r1, x2, y2, r2, ...colorStops) | `graphics.ts:319` |
-| `radians(a)` | ========== Math Utilities for Graphics ==========. | radians() takes 1 argument (degrees) | `graphics.ts:760` |
-| `randomColor()` | Returns a random colour value. | — | `graphics.ts:751` |
-| `rect(…)` | ========== Basic Shapes ==========. | rect() takes 4-5 arguments (x, y, w, h, radius?) | `graphics.ts:178` |
-| `resetTransform()` | Restores the canvas coordinate system to its identity state. | — | `graphics.ts:373` |
-| `restore()` | Pops the last saved canvas transform and style state. | — | `graphics.ts:365` |
-| `rgb(a, b, c)` | Builds an opaque colour from red, green, and blue channels. | rgb() takes 3 arguments (r, g, b) | `graphics.ts:727` |
-| `rgba(a, b, c, d)` | Builds a colour from red, green, blue, and alpha channels. | rgba() takes 4 arguments (r, g, b, a) | `graphics.ts:735` |
-| `right(a)` | Turns the turtle clockwise by the given angle. | right() takes 1 argument (degrees) | `graphics.ts:574` |
-| `rotate(a)` | Rotates the canvas coordinate system by an angle. | rotate() takes 1 argument (angle in radians) | `graphics.ts:339` |
-| `save()` | Pushes the current canvas transform and style state onto a stack. | — | `graphics.ts:357` |
-| `scale(…)` | Scales the canvas coordinate system on the x and y axes. | scale() takes 1-2 arguments (x, y?) | `graphics.ts:348` |
-| `setheading(a)` | Points the turtle at an absolute angle in degrees. | setheading() takes 1 argument (angle) | `graphics.ts:649` |
-| `shadow(…)` | Configures the drop shadow applied to subsequent drawing. | shadow() takes 3-4 arguments (color, blur, offsetX, offsetY?) | `graphics.ts:154` |
-| `spriteCollides(a, b)` | True when two sprites' bounding boxes overlap. | spriteCollides() takes 2 arguments (sprite1, sprite2); Invalid sprites | `graphics.ts:510` |
-| `stamp()` | Imprints the turtle's current shape onto the canvas without moving it. | — | `graphics.ts:709` |
-| `star(…)` | Draws a star with the given number of points. | star() takes 4-5 arguments (x, y, outerRadius, innerRadius, points?) | `graphics.ts:258` |
-| `stroke(…)` | Strokes the current path with the active pen colour and width. | stroke() takes 1-2 arguments (color, width?) | `graphics.ts:101` |
-| `strokePath()` | Strokes the current path outline with the active pen. | — | `graphics.ts:442` |
-| `text(…)` | Basic Shapes operation. | text() takes 3-4 arguments (str, x, y, size?) | `graphics.ts:281` |
-| `textAlign(…)` | Sets horizontal (and optionally vertical) alignment for drawn text. | textAlign() takes 1-2 arguments (horizontal, vertical?) | `graphics.ts:290` |
-| `translate(a, b)` | ========== Transformations ==========. | translate() takes 2 arguments (x, y) | `graphics.ts:330` |
-| `triangle(a, b, c, d, e, f)` | Draws a triangle through three points. | triangle() takes 6 arguments (x1, y1, x2, y2, x3, y3) | `graphics.ts:238` |
-| `turtle()` | ========== Turtle Graphics ==========. | — | `graphics.ts:522` |
-| `turtleCircle(…)` | Drives the turtle around a circle of the given radius, drawing as it goes. | turtleCircle() takes 1-2 arguments (radius, steps?) | `graphics.ts:677` |
-| `updateSprite(a)` | Advances a sprite's animation and physics by one step. | updateSprite() takes 1 argument (sprite); Invalid sprite | `graphics.ts:498` |
+| `alpha(a)` | Sets the global drawing opacity for subsequent canvas operations. | alpha() takes 1 argument (0-1) | `stdlib/graphics.ts:141` |
+| `arc(…)` | Draws a circular arc from a start angle to an end angle. | arc() takes 5-6 arguments (x, y, radius, startAngle, endAngle, anticlockwise?) | `stdlib/graphics.ts:201` |
+| `background(…)` | Fills the whole canvas with a colour, clearing what was drawn. | background() takes at least 1 argument | `stdlib/graphics.ts:70` |
+| `backward(a)` | Moves the turtle backwards by the given distance, drawing if the pen is down. | backward() takes 1 argument (distance) | `stdlib/graphics.ts:542` |
+| `beginPath()` | ========== Path Drawing ==========. | — | `stdlib/graphics.ts:378` |
+| `bezierTo(a, b, c, d, e, f)` | Adds a cubic Bézier segment using two control points. | bezierTo() takes 6 arguments (cp1x, cp1y, cp2x, cp2y, x, y) | `stdlib/graphics.ts:412` |
+| `canvas(a, b)` | ========== Canvas Setup ==========. | canvas() takes 2 arguments (width, height) | `stdlib/graphics.ts:50` |
+| `circle(a, b, c)` | Draws a circle at a centre point with the given radius. | circle() takes 3 arguments (x, y, radius) | `stdlib/graphics.ts:183` |
+| `clear(a)` | Erases the canvas contents. | — | `stdlib/graphics.ts:61` |
+| `closePath()` | Closes the current path back to its starting point. | — | `stdlib/graphics.ts:386` |
+| `constrain(a, b, c)` | Clamps a number into the inclusive range `[low, high]`. | constrain() takes 3 arguments (value, min, max) | `stdlib/graphics.ts:788` |
+| `createSprite(…)` | ========== Sprite System ==========. | createSprite() takes 4-5 arguments (x, y, width, height, color?) | `stdlib/graphics.ts:447` |
+| `degrees(a)` | Converts radians to degrees. | degrees() takes 1 argument (radians) | `stdlib/graphics.ts:764` |
+| `dist(a, b, c, d)` | Euclidean distance between two points. | dist() takes 4 arguments (x1, y1, x2, y2) | `stdlib/graphics.ts:796` |
+| `dot(a, b)` | Dot product of two vectors. | — | `stdlib/graphics.ts:694` |
+| `drawSprite(a)` | Renders a sprite at its current position and frame. | drawSprite() takes 1 argument (sprite); Invalid sprite | `stdlib/graphics.ts:471` |
+| `ellipse(…)` | Draws an ellipse with independent width and height radii. | ellipse() takes 4-5 arguments (x, y, rx, ry, rotation?) | `stdlib/graphics.ts:192` |
+| `fill(a)` | ========== Drawing State ==========. | fill() takes 1 argument (color) | `stdlib/graphics.ts:80` |
+| `fillPath()` | Fills the current path with the active fill colour. | — | `stdlib/graphics.ts:430` |
+| `font(…)` | Sets the font family and size used by text drawing. | font() takes 1-2 arguments (fontFamily, style?) | `stdlib/graphics.ts:295` |
+| `forward(a)` | Moves the turtle forwards by the given distance, drawing if the pen is down. | forward() takes 1 argument (distance) | `stdlib/graphics.ts:527` |
+| `goto(a, b)` | Moves the turtle straight to an absolute canvas coordinate. | goto() takes 2 arguments (x, y) | `stdlib/graphics.ts:616` |
+| `heading()` | Turtle Graphics operation. | — | `stdlib/graphics.ts:657` |
+| `heart(a, b, c)` | Draws a heart shape at the given position and size. | heart() takes 3 arguments (x, y, size) | `stdlib/graphics.ts:268` |
+| `home()` | Returns the turtle to the canvas centre facing its default direction. | — | `stdlib/graphics.ts:632` |
+| `hsla(a, b, c, d)` | Builds a colour from hue, saturation, lightness, and alpha. | hsla() takes 4 arguments (h, s, l, a) | `stdlib/graphics.ts:739` |
+| `hue(…)` | ========== Color Helpers ==========. | hue() takes 1-3 arguments (h, s?, l?) | `stdlib/graphics.ts:715` |
+| `left(a)` | Turns the turtle counter-clockwise by the given angle. | left() takes 1 argument (degrees) | `stdlib/graphics.ts:558` |
+| `lerp(a, b, c)` | Linear interpolation between two values by a factor in 0..1. | lerp() takes 3 arguments (a, b, t) | `stdlib/graphics.ts:772` |
+| `line(a, b, c, d)` | Draws a straight line between two points. | line() takes 4 arguments (x1, y1, x2, y2) | `stdlib/graphics.ts:216` |
+| `linearGradient(…)` | ========== Gradients ==========. | linearGradient() takes 5+ arguments (x1, y1, x2, y2, ...colorStops) | `stdlib/graphics.ts:305` |
+| `lineCap(a)` | Sets how stroked line ends are drawn: `butt`, `round`, or `square`. | lineCap() takes 1 argument (round, square, butt) | `stdlib/graphics.ts:123` |
+| `lineJoin(a)` | Sets how stroked corners join: `miter`, `round`, or `bevel`. | lineJoin() takes 1 argument (round, bevel, miter) | `stdlib/graphics.ts:132` |
+| `lineTo(a, b)` | Adds a straight segment from the current path point to the given point. | lineTo() takes 2 arguments (x, y) | `stdlib/graphics.ts:403` |
+| `lineWidth(a)` | Sets stroke thickness in pixels. | lineWidth() takes 1 argument | `stdlib/graphics.ts:114` |
+| `mapRange(a, b, c, d, e)` | Re-maps a number from one numeric range into another, proportionally. | mapRange() takes 5 arguments (value, inMin, inMax, outMin, outMax) | `stdlib/graphics.ts:780` |
+| `moveSprite(a, b, c)` | Moves a sprite to a new position. | moveSprite() takes 3 arguments (sprite, dx, dy); Invalid sprite | `stdlib/graphics.ts:482` |
+| `moveTo(a, b)` | Starts a new path segment at the given point without drawing. | moveTo() takes 2 arguments (x, y) | `stdlib/graphics.ts:394` |
+| `noFill()` | Turns off filling for subsequent shapes. | — | `stdlib/graphics.ts:89` |
+| `noShadow()` | Clears any configured drop shadow. | — | `stdlib/graphics.ts:165` |
+| `noStroke()` | Turns off outlining for subsequent shapes. | — | `stdlib/graphics.ts:106` |
+| `pencolor(a)` | Sets the stroke colour used by the turtle and shape outlines. | pencolor() takes 1 argument (color) | `stdlib/graphics.ts:598` |
+| `pendown()` | Lowers the pen so turtle movement draws. | — | `stdlib/graphics.ts:590` |
+| `penup()` | Raises the pen so turtle movement does not draw. | — | `stdlib/graphics.ts:582` |
+| `penwidth(a)` | Sets the stroke width in pixels. | penwidth() takes 1 argument (width) | `stdlib/graphics.ts:607` |
+| `point(…)` | Draws a single pixel-sized dot. | point() takes 2-3 arguments (x, y, size?) | `stdlib/graphics.ts:225` |
+| `polygon(…)` | Draws a regular polygon with the given number of sides. | polygon() takes points [[x,y], ...]; polygon() argument must be a list of points | `stdlib/graphics.ts:243` |
+| `pos()` | The turtle's current `[x, y]` position. | — | `stdlib/graphics.ts:665` |
+| `quadraticTo(a, b, c, d)` | Adds a quadratic Bézier segment using one control point. | quadraticTo() takes 4 arguments (cpx, cpy, x, y) | `stdlib/graphics.ts:421` |
+| `radialGradient(…)` | Creates a radial gradient fill between two circles and colour stops. | radialGradient() takes 7+ arguments (x1, y1, r1, x2, y2, r2, ...colorStops) | `stdlib/graphics.ts:315` |
+| `radians(a)` | ========== Math Utilities for Graphics ==========. | radians() takes 1 argument (degrees) | `stdlib/graphics.ts:756` |
+| `randomColor()` | Returns a random colour value. | — | `stdlib/graphics.ts:747` |
+| `rect(…)` | ========== Basic Shapes ==========. | rect() takes 4-5 arguments (x, y, w, h, radius?) | `stdlib/graphics.ts:174` |
+| `resetTransform()` | Restores the canvas coordinate system to its identity state. | — | `stdlib/graphics.ts:369` |
+| `restore()` | Pops the last saved canvas transform and style state. | — | `stdlib/graphics.ts:361` |
+| `rgb(a, b, c)` | Builds an opaque colour from red, green, and blue channels. | rgb() takes 3 arguments (r, g, b) | `stdlib/graphics.ts:723` |
+| `rgba(a, b, c, d)` | Builds a colour from red, green, blue, and alpha channels. | rgba() takes 4 arguments (r, g, b, a) | `stdlib/graphics.ts:731` |
+| `right(a)` | Turns the turtle clockwise by the given angle. | right() takes 1 argument (degrees) | `stdlib/graphics.ts:570` |
+| `rotate(a)` | Rotates the canvas coordinate system by an angle. | rotate() takes 1 argument (angle in radians) | `stdlib/graphics.ts:335` |
+| `save()` | Pushes the current canvas transform and style state onto a stack. | — | `stdlib/graphics.ts:353` |
+| `scale(…)` | Scales the canvas coordinate system on the x and y axes. | scale() takes 1-2 arguments (x, y?) | `stdlib/graphics.ts:344` |
+| `setheading(a)` | Points the turtle at an absolute angle in degrees. | setheading() takes 1 argument (angle) | `stdlib/graphics.ts:645` |
+| `shadow(…)` | Configures the drop shadow applied to subsequent drawing. | shadow() takes 3-4 arguments (color, blur, offsetX, offsetY?) | `stdlib/graphics.ts:150` |
+| `spriteCollides(a, b)` | True when two sprites' bounding boxes overlap. | spriteCollides() takes 2 arguments (sprite1, sprite2); Invalid sprites | `stdlib/graphics.ts:506` |
+| `stamp()` | Imprints the turtle's current shape onto the canvas without moving it. | — | `stdlib/graphics.ts:705` |
+| `star(…)` | Draws a star with the given number of points. | star() takes 4-5 arguments (x, y, outerRadius, innerRadius, points?) | `stdlib/graphics.ts:254` |
+| `stroke(…)` | Strokes the current path with the active pen colour and width. | stroke() takes 1-2 arguments (color, width?) | `stdlib/graphics.ts:97` |
+| `strokePath()` | Strokes the current path outline with the active pen. | — | `stdlib/graphics.ts:438` |
+| `text(…)` | Basic Shapes operation. | text() takes 3-4 arguments (str, x, y, size?) | `stdlib/graphics.ts:277` |
+| `textAlign(…)` | Sets horizontal (and optionally vertical) alignment for drawn text. | textAlign() takes 1-2 arguments (horizontal, vertical?) | `stdlib/graphics.ts:286` |
+| `translate(a, b)` | ========== Transformations ==========. | translate() takes 2 arguments (x, y) | `stdlib/graphics.ts:326` |
+| `triangle(a, b, c, d, e, f)` | Draws a triangle through three points. | triangle() takes 6 arguments (x1, y1, x2, y2, x3, y3) | `stdlib/graphics.ts:234` |
+| `turtle()` | ========== Turtle Graphics ==========. | — | `stdlib/graphics.ts:518` |
+| `turtleCircle(…)` | Drives the turtle around a circle of the given radius, drawing as it goes. | turtleCircle() takes 1-2 arguments (radius, steps?) | `stdlib/graphics.ts:673` |
+| `updateSprite(a)` | Advances a sprite's animation and physics by one step. | updateSprite() takes 1 argument (sprite); Invalid sprite | `stdlib/graphics.ts:494` |
 
-#### `src/lang/ui.ts` — App widget runtime used by the IDE App preview
+#### `src/lang/stdlib/ui.ts` — App widget runtime used by the IDE App preview
 
-33 builtins. Signatures are inferred from the implementation; "Rules" lists the constraints the runtime enforces at call time.
+35 builtins. Signatures are inferred from the implementation; "Rules" lists the constraints the runtime enforces at call time.
 
 | Call | What it does | Rules | Source |
 | --- | --- | --- | --- |
-| `alert(a)` | Programmatic dialog. | — | `ui.ts:322` |
-| `button(a, b, c)` | ───────────────────────── Interactive widgets ─────────────────────────. | — | `ui.ts:196` |
-| `checkbox(a, b)` | Adds a checkbox widget bound to a named state key. | — | `ui.ts:231` |
-| `column()` | Starts a vertical layout column; close it with `endcolumn`. | — | `ui.ts:118` |
-| `divider()` | Draws a horizontal separator line between widgets. | — | `ui.ts:177` |
-| `endcolumn()` | Closes the column opened by `column`. | — | `ui.ts:119` |
-| `endgroup()` | Closes the group opened by `group`. | — | `ui.ts:127` |
-| `endmenu()` | Closes the menu opened by `menu`. | — | `ui.ts:283` |
-| `endrow()` | Closes the row opened by `row`. | — | `ui.ts:117` |
-| `endtab()` | Closes the tab opened by `tab`. | — | `ui.ts:135` |
-| `endtabs()` | Closes the tab strip opened by `tabs`. | — | `ui.ts:130` |
-| `endwindow()` | Closes the window opened by `window`. | — | `ui.ts:114` |
-| `group(a)` | Starts a labelled group box; close it with `endgroup`. | — | `ui.ts:121` |
-| `heading(a, b)` | Renders a heading-styled text widget. | — | `ui.ts:150` |
-| `image(a, b, c, d)` | Renders an image widget from a URL or data URI. | — | `ui.ts:172` |
-| `input(a, b)` | Adds a single-line text input bound to a state key. | — | `ui.ts:207` |
-| `label(a)` | Renders a short static text label. | — | `ui.ts:158` |
-| `menu(a)` | ───────────────────────── Menu ─────────────────────────. | — | `ui.ts:279` |
-| `menuitem(a, b)` | Adds one clickable entry to the current menu. | — | `ui.ts:284` |
-| `paragraph(a)` | Renders a block of body text. | — | `ui.ts:165` |
-| `progress(a, b)` | Renders a progress bar for a value between 0 and 1. | — | `ui.ts:180` |
-| `row()` | Starts a horizontal layout row; close it with `endrow`. | — | `ui.ts:116` |
-| `select(a, b)` | Adds a drop-down list bound to a state key. | — | `ui.ts:257` |
-| `show()` | Show window (re-emit in case). | — | `ui.ts:319` |
-| `slider(a, b, c, d)` | Adds a numeric slider with a range bound to a state key. | — | `ui.ts:243` |
-| `spacer(a)` | Evaluates `{ const size = asNumber(a, 8); getUiRunner().call('ui_spacer', size); pushNode('spacer', { size }); return null; }`. | — | `ui.ts:178` |
-| `tab(a)` | Declares one tab inside a `tabs` container. | — | `ui.ts:131` |
-| `table(a, b)` | ───────────────────────── Tables ─────────────────────────. | — | `ui.ts:270` |
-| `tabs()` | Starts a tab strip; close it with `endtabs`. | — | `ui.ts:129` |
-| `textarea(a, b, c)` | Adds a multi-line text input bound to a state key. | — | `ui.ts:219` |
-| `uiget(a)` | ───────────────────────── Reactive value helpers ─────────────────────────. | — | `ui.ts:294` |
-| `uiset(a, b)` | Writes a value into the app widget state store, re-rendering the UI. | — | `ui.ts:302` |
-| `window(a, b, c)` | ───────────────────────── Containers ─────────────────────────. | — | `ui.ts:99` |
+| `alert(a)` | Programmatic dialog. | — | `stdlib/ui.ts:320` |
+| `button(a, b, c)` | ───────────────────────── Interactive widgets ─────────────────────────. | — | `stdlib/ui.ts:192` |
+| `checkbox(a, b)` | Adds a checkbox widget bound to a named state key. | — | `stdlib/ui.ts:227` |
+| `column()` | Starts a vertical layout column; close it with `endcolumn`. | — | `stdlib/ui.ts:114` |
+| `divider()` | Draws a horizontal separator line between widgets. | — | `stdlib/ui.ts:173` |
+| `endcolumn()` | Closes the column opened by `column`. | — | `stdlib/ui.ts:115` |
+| `endgroup()` | Closes the group opened by `group`. | — | `stdlib/ui.ts:123` |
+| `endmenu()` | Closes the menu opened by `menu`. | — | `stdlib/ui.ts:279` |
+| `endrow()` | Closes the row opened by `row`. | — | `stdlib/ui.ts:113` |
+| `endtab()` | Closes the tab opened by `tab`. | — | `stdlib/ui.ts:131` |
+| `endtabs()` | Closes the tab strip opened by `tabs`. | — | `stdlib/ui.ts:126` |
+| `endwindow()` | Closes the window opened by `window`. | — | `stdlib/ui.ts:110` |
+| `group(a)` | Starts a labelled group box; close it with `endgroup`. | — | `stdlib/ui.ts:117` |
+| `heading(a, b)` | Runtime primitive. | — | `stdlib/ui.ts:146` |
+| `image(a, b, c, d)` | Renders an image widget from a URL or data URI. | — | `stdlib/ui.ts:168` |
+| `input(a, b)` | Adds a single-line text input bound to a state key. | — | `stdlib/ui.ts:203` |
+| `label(a)` | Renders a short static text label. | — | `stdlib/ui.ts:154` |
+| `menu(a)` | ───────────────────────── Menu ─────────────────────────. | — | `stdlib/ui.ts:275` |
+| `menuitem(a, b)` | Adds one clickable entry to the current menu. | — | `stdlib/ui.ts:280` |
+| `paragraph(a)` | Renders a block of body text. | — | `stdlib/ui.ts:161` |
+| `progress(a, b)` | Renders a progress bar for a value between 0 and 1. | — | `stdlib/ui.ts:176` |
+| `row()` | Starts a horizontal layout row; close it with `endrow`. | — | `stdlib/ui.ts:112` |
+| `select(a, b)` | Adds a drop-down list bound to a state key. | — | `stdlib/ui.ts:253` |
+| `show()` | Show window (re-emit in case). | — | `stdlib/ui.ts:317` |
+| `slider(a, b, c, d)` | Adds a numeric slider with a range bound to a state key. | — | `stdlib/ui.ts:239` |
+| `spacer(a)` | Evaluates `{ const size = asNumber(a, 8); getUiRunner().call('ui_spacer', size); pushNode('spacer', { size }); return null; }`. | — | `stdlib/ui.ts:174` |
+| `tab(a)` | Declares one tab inside a `tabs` container. | — | `stdlib/ui.ts:127` |
+| `table(a, b)` | ───────────────────────── Tables ─────────────────────────. | — | `stdlib/ui.ts:266` |
+| `tabs()` | Starts a tab strip; close it with `endtabs`. | — | `stdlib/ui.ts:125` |
+| `textarea(a, b, c)` | Adds a multi-line text input bound to a state key. | — | `stdlib/ui.ts:215` |
+| `ui_get()` | Runtime primitive. | — | `stdlib/ui.ts:313` |
+| `ui_set()` | Runtime primitive. | — | `stdlib/ui.ts:314` |
+| `uiget(a)` | ───────────────────────── Reactive value helpers ─────────────────────────. | — | `stdlib/ui.ts:290` |
+| `uiset(a, b)` | Writes a value into the app widget state store, re-rendering the UI. | — | `stdlib/ui.ts:298` |
+| `window(a, b, c)` | ───────────────────────── Containers ─────────────────────────. | — | `stdlib/ui.ts:95` |
 
-#### `src/lang/web.ts` — Web DSL — HTML tags, CSS, JS hooks, raw passthrough
+#### `src/lang/stdlib/web.ts` — Web DSL — HTML tags, CSS, JS hooks, raw passthrough
 
 129 builtins. Signatures are inferred from the implementation; "Rules" lists the constraints the runtime enforces at call time.
 
 | Call | What it does | Rules | Source |
 | --- | --- | --- | --- |
-| `a_html(a, b, c)` | Runtime primitive. | — | `web.ts:1983` |
-| `a_link(a, b, c)` | Runtime primitive. | — | `web.ts:1988` |
-| `accordion(a)` | Runtime primitive. | — | `web.ts:1788` |
-| `bento_grid(a, b)` | Runtime primitive. | — | `web.ts:1673` |
-| `body_attr(…)` | Runtime primitive. | — | `web.ts:734` |
-| `body_class(a)` | Runtime primitive. | — | `web.ts:727` |
-| `br_el()` | Runtime primitive. | — | `web.ts:2057` |
-| `btn(…)` | Runtime primitive. | — | `web.ts:1998` |
-| `btn_html(…)` | Runtime primitive. | — | `web.ts:1993` |
-| `canvas_2d(a, b, c, d)` | Runtime primitive. | — | `web.ts:1433` |
-| `client_fn(…)` | Runtime primitive. | — | `web.ts:1149` |
-| `close()` | Closes an open handle (file, socket, page, or window) and releases it. | — | `web.ts:898` |
-| `code_card(a, b, c)` | Runtime primitive. | — | `web.ts:1745` |
-| `code_card_html(a, b)` | Runtime primitive. | — | `web.ts:1690` |
-| `code_el()` | Evaluates `emitElement('code', args)`. | — | `web.ts:2061` |
-| `comment_html(a)` | Runtime primitive. | — | `web.ts:873` |
-| `compiler_scene_3d()` | Runtime primitive. | — | `web.ts:1413` |
-| `count_up(a)` | Runtime primitive. | — | `web.ts:1375` |
-| `css_var(…)` | Runtime primitive. | — | `web.ts:1024` |
-| `css_vars(a, b)` | Runtime primitive. | — | `web.ts:1014` |
-| `data_table(a, b, c)` | Runtime primitive. | — | `web.ts:1832` |
-| `el(…)` | Runtime primitive. | — | `web.ts:858` |
-| `end_route()` | Runtime primitive. | — | `web.ts:1477` |
-| `endpage()` | Closes the document opened by `page`. | — | `web.ts:699` |
-| `external_script(a, b)` | Runtime primitive. | — | `web.ts:829` |
-| `favicon(a, b)` | Runtime primitive. | — | `web.ts:778` |
-| `feature_card(a, b, c, d, e)` | Runtime primitive. | — | `web.ts:1695` |
-| `feature_card_html(a, b, c, d, e)` | Runtime primitive. | — | `web.ts:1662` |
-| `font_face(a, b, c)` | Runtime primitive. | — | `web.ts:1065` |
-| `footer_el()` | Evaluates `emitElement('footer', args)`. | — | `web.ts:2059` |
-| `footer_section(a, b, c, d)` | Runtime primitive. | — | `web.ts:1874` |
-| `form_field(a, b, c, d)` | Runtime primitive. | — | `web.ts:1851` |
-| `get_body_html()` | Runtime primitive. | — | `web.ts:2072` |
-| `get_css()` | Runtime primitive. | — | `web.ts:2073` |
-| `get_html()` | Runtime primitive. | — | `web.ts:2071` |
-| `get_js()` | Runtime primitive. | — | `web.ts:2074` |
-| `google_font(a, b)` | Runtime primitive. | — | `web.ts:786` |
-| `head_raw(a)` | Runtime primitive. | — | `web.ts:845` |
-| `header_el()` | Evaluates `emitElement('header', args)`. | — | `web.ts:2058` |
-| `hero_demo_html()` | Runtime primitive. | — | `web.ts:1396` |
-| `hero_demo_widget()` | Runtime primitive. | — | `web.ts:1404` |
-| `hero_section(…)` | Runtime primitive. | — | `web.ts:1567` |
-| `hr_el()` | Runtime primitive. | — | `web.ts:2056` |
-| `html_lang(a, b)` | Runtime primitive. | — | `web.ts:720` |
-| `icon(…)` | Runtime primitive. | — | `web.ts:905` |
-| `img_el()` | Runtime primitive. | — | `web.ts:2003` |
-| `import_map(a)` | Runtime primitive. | — | `web.ts:837` |
-| `inline_icon(…)` | Runtime primitive. | — | `web.ts:915` |
-| `input_el(a, b, c)` | Runtime primitive. | — | `web.ts:2007` |
-| `keyframes(a, b)` | Emits a CSS `@keyframes` animation block. | — | `web.ts:1048` |
-| `label_el(a, b, c)` | Runtime primitive. | — | `web.ts:2020` |
-| `li_el(a, b)` | Runtime primitive. | — | `web.ts:2039` |
-| `li_html(a, b)` | Runtime primitive. | — | `web.ts:2034` |
-| `link(a, b)` | Emits a `<link>` tag — typically a stylesheet or icon. | — | `web.ts:765` |
-| `markdown(a, b)` | Runtime primitive. | — | `web.ts:879` |
-| `md_html(a)` | Runtime primitive. | — | `web.ts:888` |
-| `media(a, b)` | Runtime primitive. | — | `web.ts:1028` |
-| `media_style(a, b, c)` | Runtime primitive. | — | `web.ts:1922` |
-| `meta(…)` | Emits a `<meta>` tag into the document head. | — | `web.ts:751` |
-| `modal_dialog(a, b, c, d)` | Runtime primitive. | — | `web.ts:1812` |
-| `nav_el()` | Evaluates `emitElement('nav', args)`. | — | `web.ts:2060` |
-| `navbar(…)` | Runtime primitive. | — | `web.ts:1493` |
-| `ol_list(a, b)` | Runtime primitive. | — | `web.ts:2050` |
-| `on(a, b, c, d)` | Runtime primitive. | — | `web.ts:1183` |
-| `on_intersect(a, b)` | Runtime primitive. | — | `web.ts:1223` |
-| `on_keydown(a, b)` | Runtime primitive. | — | `web.ts:1254` |
-| `on_ready(a)` | Runtime primitive. | — | `web.ts:1199` |
-| `on_scroll(a)` | Runtime primitive. | — | `web.ts:1206` |
-| `onclick(a, b)` | Runtime primitive. | — | `web.ts:1175` |
-| `open(…)` | Runtime primitive. | — | `web.ts:892` |
-| `open_route(a)` | Runtime primitive. | — | `web.ts:1466` |
-| `option_el(a, b, c)` | Runtime primitive. | — | `web.ts:2027` |
-| `page(a, b)` | Opens an HTML document; close it with `endpage`. | — | `web.ts:665` |
-| `page_title(a)` | Runtime primitive. | — | `web.ts:714` |
-| `pointer_spotlight(a)` | Runtime primitive. | — | `web.ts:1385` |
-| `pre_el()` | Runtime primitive. | — | `web.ts:2062` |
-| `raw(a)` | Runtime primitive. | — | `web.ts:863` |
-| `raw_css(a)` | Evaluates `{ state.css.push(asStr(a)); mark(); return null; }`. | — | `web.ts:2067` |
-| `raw_html(a)` | Evaluates `{ push(asStr(a)); mark(); return null; }`. | — | `web.ts:2066` |
-| `raw_js(a)` | Injects raw JavaScript into the generated page untouched. | — | `web.ts:2068` |
-| `render_html()` | Runtime primitive. | — | `web.ts:2070` |
-| `route(a, b, c)` | Runtime primitive. | — | `web.ts:1452` |
-| `route_view(a, b, c)` | Runtime primitive. | — | `web.ts:1486` |
-| `router_link(a, b, c)` | Runtime primitive. | — | `web.ts:1479` |
-| `save_html(…)` | Runtime primitive. | — | `web.ts:2076` |
-| `script(a, b)` | Emits a `<script>` tag with the given source or URL. | — | `web.ts:1120` |
-| `script_module(a)` | Runtime primitive. | — | `web.ts:1140` |
-| `script_raw(a)` | Runtime primitive. | — | `web.ts:1931` |
-| `script_sdev(a)` | Runtime primitive. | — | `web.ts:1937` |
-| `scroll_driver()` | Runtime primitive. | — | `web.ts:1354` |
-| `scroll_reveal(a, b)` | Runtime primitive. | — | `web.ts:1362` |
-| `sdev_playground()` | Runtime primitive. | — | `web.ts:1424` |
-| `sdev_to_js(a)` | Runtime primitive. | — | `web.ts:1111` |
-| `seo(a, b)` | Runtime primitive. | — | `web.ts:799` |
-| `set_interval(a, b)` | Runtime primitive. | — | `web.ts:1274` |
-| `set_timeout(a, b)` | Runtime primitive. | — | `web.ts:1282` |
-| `stat_band(a)` | Runtime primitive. | — | `web.ts:1642` |
-| `stat_card_html(a, b, c)` | Runtime primitive. | — | `web.ts:1638` |
-| `state_get(…)` | Runtime primitive. | — | `web.ts:1305` |
-| `state_set(a, b)` | Runtime primitive. | — | `web.ts:1299` |
-| `style(a, b)` | Runtime primitive. | — | `web.ts:988` |
-| `style_nested(a, b, c)` | Runtime primitive. | — | `web.ts:1915` |
-| `styles(a)` | Runtime primitive. | — | `web.ts:1004` |
-| `stylesheet(a)` | Runtime primitive. | — | `web.ts:772` |
-| `svg_circle(a, b, c, d)` | Runtime primitive. | — | `web.ts:937` |
-| `svg_g()` | Runtime primitive. | — | `web.ts:982` |
-| `svg_line(a, b, c, d, e)` | Runtime primitive. | — | `web.ts:955` |
-| `svg_path(…)` | Runtime primitive. | — | `web.ts:928` |
-| `svg_polygon(a, b)` | Runtime primitive. | — | `web.ts:964` |
-| `svg_rect(a, b, c, d, e)` | Runtime primitive. | — | `web.ts:946` |
-| `svg_text(a, b, c, d)` | Runtime primitive. | — | `web.ts:973` |
-| `tabs_component(a, b)` | Runtime primitive. | — | `web.ts:1763` |
-| `tag(…)` | Runtime primitive. | — | `web.ts:853` |
-| `text_node(a)` | Runtime primitive. | — | `web.ts:867` |
-| `textarea_el(a, b)` | Runtime primitive. | — | `web.ts:2014` |
-| `theme(a, b)` | Runtime primitive. | — | `web.ts:1076` |
-| `three_scene()` | Runtime primitive. | — | `web.ts:1422` |
-| `title(a)` | Sets the document title in the generated page head. | — | `web.ts:705` |
-| `ul_list(a, b)` | Runtime primitive. | — | `web.ts:2044` |
-| `use_utilities()` | Runtime primitive. | — | `web.ts:1103` |
-| `web_el(a, b, c)` | Runtime primitive. | — | `web.ts:1957` |
-| `web_el_raw(a, b, c)` | Runtime primitive. | — | `web.ts:1963` |
-| `web_emit(a)` | Runtime primitive. | — | `web.ts:1951` |
-| `web_icon_svg(a, b)` | Runtime primitive. | — | `web.ts:922` |
-| `web_meta(a, b)` | Runtime primitive. | — | `web.ts:742` |
-| `web_state(a)` | Runtime primitive. | — | `web.ts:1292` |
-| `web_state_init(a, b)` | Runtime primitive. | — | `web.ts:1943` |
-| `web_tag_emmet(a, b, c)` | Runtime primitive. | — | `web.ts:1976` |
-| `web_void_el(a, b)` | Runtime primitive. | — | `web.ts:1970` |
+| `a_html(a, b, c)` | Runtime primitive. | — | `stdlib/web.ts:1984` |
+| `a_link(a, b, c)` | Runtime primitive. | — | `stdlib/web.ts:1989` |
+| `accordion(a)` | Runtime primitive. | — | `stdlib/web.ts:1789` |
+| `bento_grid(a, b)` | Runtime primitive. | — | `stdlib/web.ts:1674` |
+| `body_attr(…)` | Runtime primitive. | — | `stdlib/web.ts:735` |
+| `body_class(a)` | Runtime primitive. | — | `stdlib/web.ts:728` |
+| `br_el()` | Runtime primitive. | — | `stdlib/web.ts:2058` |
+| `btn(…)` | Runtime primitive. | — | `stdlib/web.ts:1999` |
+| `btn_html(…)` | Runtime primitive. | — | `stdlib/web.ts:1994` |
+| `canvas_2d(a, b, c, d)` | Runtime primitive. | — | `stdlib/web.ts:1434` |
+| `client_fn(…)` | Runtime primitive. | — | `stdlib/web.ts:1150` |
+| `close()` | Closes an open handle (file, socket, page, or window) and releases it. | — | `stdlib/web.ts:899` |
+| `code_card(a, b, c)` | Runtime primitive. | — | `stdlib/web.ts:1746` |
+| `code_card_html(a, b)` | Runtime primitive. | — | `stdlib/web.ts:1691` |
+| `code_el()` | Evaluates `emitElement('code', args)`. | — | `stdlib/web.ts:2062` |
+| `comment_html(a)` | Runtime primitive. | — | `stdlib/web.ts:874` |
+| `compiler_scene_3d()` | Runtime primitive. | — | `stdlib/web.ts:1414` |
+| `count_up(a)` | Runtime primitive. | — | `stdlib/web.ts:1376` |
+| `css_var(…)` | Runtime primitive. | — | `stdlib/web.ts:1025` |
+| `css_vars(a, b)` | Runtime primitive. | — | `stdlib/web.ts:1015` |
+| `data_table(a, b, c)` | Runtime primitive. | — | `stdlib/web.ts:1833` |
+| `el(…)` | Runtime primitive. | — | `stdlib/web.ts:859` |
+| `end_route()` | Runtime primitive. | — | `stdlib/web.ts:1478` |
+| `endpage()` | Closes the document opened by `page`. | — | `stdlib/web.ts:700` |
+| `external_script(a, b)` | Runtime primitive. | — | `stdlib/web.ts:830` |
+| `favicon(a, b)` | Runtime primitive. | — | `stdlib/web.ts:779` |
+| `feature_card(a, b, c, d, e)` | Runtime primitive. | — | `stdlib/web.ts:1696` |
+| `feature_card_html(a, b, c, d, e)` | Runtime primitive. | — | `stdlib/web.ts:1663` |
+| `font_face(a, b, c)` | Runtime primitive. | — | `stdlib/web.ts:1066` |
+| `footer_el()` | Evaluates `emitElement('footer', args)`. | — | `stdlib/web.ts:2060` |
+| `footer_section(a, b, c, d)` | Runtime primitive. | — | `stdlib/web.ts:1875` |
+| `form_field(a, b, c, d)` | Runtime primitive. | — | `stdlib/web.ts:1852` |
+| `get_body_html()` | Runtime primitive. | — | `stdlib/web.ts:2084` |
+| `get_css()` | Runtime primitive. | — | `stdlib/web.ts:2085` |
+| `get_html()` | Runtime primitive. | — | `stdlib/web.ts:2083` |
+| `get_js()` | Runtime primitive. | — | `stdlib/web.ts:2086` |
+| `google_font(a, b)` | Runtime primitive. | — | `stdlib/web.ts:787` |
+| `head_raw(a)` | Runtime primitive. | — | `stdlib/web.ts:846` |
+| `header_el()` | Evaluates `emitElement('header', args)`. | — | `stdlib/web.ts:2059` |
+| `hero_demo_html()` | Runtime primitive. | — | `stdlib/web.ts:1397` |
+| `hero_demo_widget()` | Runtime primitive. | — | `stdlib/web.ts:1405` |
+| `hero_section(…)` | Runtime primitive. | — | `stdlib/web.ts:1568` |
+| `hr_el()` | Runtime primitive. | — | `stdlib/web.ts:2057` |
+| `html_lang(a, b)` | Runtime primitive. | — | `stdlib/web.ts:721` |
+| `icon(…)` | Runtime primitive. | — | `stdlib/web.ts:906` |
+| `img_el()` | Runtime primitive. | — | `stdlib/web.ts:2004` |
+| `import_map(a)` | Runtime primitive. | — | `stdlib/web.ts:838` |
+| `inline_icon(…)` | Runtime primitive. | — | `stdlib/web.ts:916` |
+| `input_el(a, b, c)` | Runtime primitive. | — | `stdlib/web.ts:2008` |
+| `keyframes(a, b)` | Emits a CSS `@keyframes` animation block. | — | `stdlib/web.ts:1049` |
+| `label_el(a, b, c)` | Runtime primitive. | — | `stdlib/web.ts:2021` |
+| `li_el(a, b)` | Runtime primitive. | — | `stdlib/web.ts:2040` |
+| `li_html(a, b)` | Runtime primitive. | — | `stdlib/web.ts:2035` |
+| `link(a, b)` | Emits a `<link>` tag — typically a stylesheet or icon. | — | `stdlib/web.ts:766` |
+| `markdown(a, b)` | Runtime primitive. | — | `stdlib/web.ts:880` |
+| `md_html(a)` | Runtime primitive. | — | `stdlib/web.ts:889` |
+| `media(a, b)` | Runtime primitive. | — | `stdlib/web.ts:1029` |
+| `media_style(a, b, c)` | Runtime primitive. | — | `stdlib/web.ts:1923` |
+| `meta(…)` | Emits a `<meta>` tag into the document head. | — | `stdlib/web.ts:752` |
+| `modal_dialog(a, b, c, d)` | Runtime primitive. | — | `stdlib/web.ts:1813` |
+| `nav_el()` | Evaluates `emitElement('nav', args)`. | — | `stdlib/web.ts:2061` |
+| `navbar(…)` | Runtime primitive. | — | `stdlib/web.ts:1494` |
+| `ol_list(a, b)` | Runtime primitive. | — | `stdlib/web.ts:2051` |
+| `on(a, b, c, d)` | Runtime primitive. | — | `stdlib/web.ts:1184` |
+| `on_intersect(a, b)` | Runtime primitive. | — | `stdlib/web.ts:1224` |
+| `on_keydown(a, b)` | Runtime primitive. | — | `stdlib/web.ts:1255` |
+| `on_ready(a)` | Runtime primitive. | — | `stdlib/web.ts:1200` |
+| `on_scroll(a)` | Runtime primitive. | — | `stdlib/web.ts:1207` |
+| `onclick(a, b)` | Runtime primitive. | — | `stdlib/web.ts:1176` |
+| `open(…)` | Runtime primitive. | — | `stdlib/web.ts:893` |
+| `open_route(a)` | Runtime primitive. | — | `stdlib/web.ts:1467` |
+| `option_el(a, b, c)` | Runtime primitive. | — | `stdlib/web.ts:2028` |
+| `page(a, b)` | Opens an HTML document; close it with `endpage`. | — | `stdlib/web.ts:666` |
+| `page_title(a)` | Runtime primitive. | — | `stdlib/web.ts:715` |
+| `pointer_spotlight(a)` | Runtime primitive. | — | `stdlib/web.ts:1386` |
+| `pre_el()` | Runtime primitive. | — | `stdlib/web.ts:2063` |
+| `raw(a)` | Runtime primitive. | — | `stdlib/web.ts:864` |
+| `raw_css(a)` | Evaluates `{ state.css.push(asStr(a)); mark(); return null; }`. | — | `stdlib/web.ts:2079` |
+| `raw_html(a)` | Runtime primitive. | — | `stdlib/web.ts:2067` |
+| `raw_js(a)` | Injects raw JavaScript into the generated page untouched. | — | `stdlib/web.ts:2080` |
+| `render_html()` | Runtime primitive. | — | `stdlib/web.ts:2082` |
+| `route(a, b, c)` | Runtime primitive. | — | `stdlib/web.ts:1453` |
+| `route_view(a, b, c)` | Runtime primitive. | — | `stdlib/web.ts:1487` |
+| `router_link(a, b, c)` | Runtime primitive. | — | `stdlib/web.ts:1480` |
+| `save_html(…)` | Runtime primitive. | — | `stdlib/web.ts:2088` |
+| `script(a, b)` | Emits a `<script>` tag with the given source or URL. | — | `stdlib/web.ts:1121` |
+| `script_module(a)` | Runtime primitive. | — | `stdlib/web.ts:1141` |
+| `script_raw(a)` | Runtime primitive. | — | `stdlib/web.ts:1932` |
+| `script_sdev(a)` | Runtime primitive. | — | `stdlib/web.ts:1938` |
+| `scroll_driver()` | Runtime primitive. | — | `stdlib/web.ts:1355` |
+| `scroll_reveal(a, b)` | Runtime primitive. | — | `stdlib/web.ts:1363` |
+| `sdev_playground()` | Runtime primitive. | — | `stdlib/web.ts:1425` |
+| `sdev_to_js(a)` | Runtime primitive. | — | `stdlib/web.ts:1112` |
+| `seo(a, b)` | Runtime primitive. | — | `stdlib/web.ts:800` |
+| `set_interval(a, b)` | Runtime primitive. | — | `stdlib/web.ts:1275` |
+| `set_timeout(a, b)` | Runtime primitive. | — | `stdlib/web.ts:1283` |
+| `stat_band(a)` | Runtime primitive. | — | `stdlib/web.ts:1643` |
+| `stat_card_html(a, b, c)` | Runtime primitive. | — | `stdlib/web.ts:1639` |
+| `state_get(…)` | Runtime primitive. | — | `stdlib/web.ts:1306` |
+| `state_set(a, b)` | Runtime primitive. | — | `stdlib/web.ts:1300` |
+| `style(a, b)` | Runtime primitive. | — | `stdlib/web.ts:989` |
+| `style_nested(a, b, c)` | Runtime primitive. | — | `stdlib/web.ts:1916` |
+| `styles(a)` | Runtime primitive. | — | `stdlib/web.ts:1005` |
+| `stylesheet(a)` | Runtime primitive. | — | `stdlib/web.ts:773` |
+| `svg_circle(a, b, c, d)` | Runtime primitive. | — | `stdlib/web.ts:938` |
+| `svg_g()` | Runtime primitive. | — | `stdlib/web.ts:983` |
+| `svg_line(a, b, c, d, e)` | Runtime primitive. | — | `stdlib/web.ts:956` |
+| `svg_path(…)` | Runtime primitive. | — | `stdlib/web.ts:929` |
+| `svg_polygon(a, b)` | Runtime primitive. | — | `stdlib/web.ts:965` |
+| `svg_rect(a, b, c, d, e)` | Runtime primitive. | — | `stdlib/web.ts:947` |
+| `svg_text(a, b, c, d)` | Runtime primitive. | — | `stdlib/web.ts:974` |
+| `tabs_component(a, b)` | Runtime primitive. | — | `stdlib/web.ts:1764` |
+| `tag(…)` | Runtime primitive. | — | `stdlib/web.ts:854` |
+| `text_node(a)` | Runtime primitive. | — | `stdlib/web.ts:868` |
+| `textarea_el(a, b)` | Runtime primitive. | — | `stdlib/web.ts:2015` |
+| `theme(a, b)` | Runtime primitive. | — | `stdlib/web.ts:1077` |
+| `three_scene()` | Runtime primitive. | — | `stdlib/web.ts:1423` |
+| `title(a)` | Runtime primitive. | — | `stdlib/web.ts:706` |
+| `ul_list(a, b)` | Runtime primitive. | — | `stdlib/web.ts:2045` |
+| `use_utilities()` | Runtime primitive. | — | `stdlib/web.ts:1104` |
+| `web_el(a, b, c)` | Runtime primitive. | — | `stdlib/web.ts:1958` |
+| `web_el_raw(a, b, c)` | Runtime primitive. | — | `stdlib/web.ts:1964` |
+| `web_emit(a)` | Runtime primitive. | — | `stdlib/web.ts:1952` |
+| `web_icon_svg(a, b)` | Runtime primitive. | — | `stdlib/web.ts:923` |
+| `web_meta(a, b)` | Runtime primitive. | — | `stdlib/web.ts:743` |
+| `web_state(a)` | Runtime primitive. | — | `stdlib/web.ts:1293` |
+| `web_state_init(a, b)` | Runtime primitive. | — | `stdlib/web.ts:1944` |
+| `web_tag_emmet(a, b, c)` | Runtime primitive. | — | `stdlib/web.ts:1977` |
+| `web_void_el(a, b)` | Runtime primitive. | — | `stdlib/web.ts:1971` |
 
-#### `src/lang/kernel.ts` — Virtual kernel — tasks, syscalls, IPC, GC, process table
+#### `src/lang/stdlib/kernel.ts` — Virtual kernel — tasks, syscalls, IPC, GC, process table
 
 46 builtins. Signatures are inferred from the implementation; "Rules" lists the constraints the runtime enforces at call time.
 
 | Call | What it does | Rules | Source |
 | --- | --- | --- | --- |
-| `closeWindow(a)` | Closes a virtual window and frees its resources. | closeWindow() takes 1 argument | `kernel.ts:910` |
-| `createTask(a, b, c)` | Task shortcuts. | createTask() requires a function | `kernel.ts:819` |
-| `createWindow(a, b, c, d, e)` | Window manager. | — | `kernel.ts:899` |
-| `deviceList()` | HAL. | — | `kernel.ts:944` |
-| `deviceRead(a)` | Reads from a virtual device by name. | deviceRead() takes 1 argument; Device not found: ${args[0]} | `kernel.ts:949` |
-| `deviceStatus(a)` | Reports whether a virtual device is attached and ready. | deviceStatus() takes 1 argument; Device not found: ${args[0]} | `kernel.ts:970` |
-| `deviceWrite(a, b)` | Writes a value to a virtual device by name. | deviceWrite() takes 2 arguments; Device not found: ${args[0]} | `kernel.ts:959` |
-| `emitEvent(…)` | Fires a named kernel event, invoking every registered handler. | emitEvent() takes at least 1 argument | `kernel.ts:1067` |
-| `f32()` | FFI type tag: 32-bit float. | — | `kernel.ts:1048` |
-| `f64()` | FFI type tag: 64-bit float. | — | `kernel.ts:1049` |
-| `fsAppend(a, b)` | Appends text to the end of a virtual filesystem file. | fsAppend() takes 2 arguments | `kernel.ts:809` |
-| `fsDelete(a)` | Deletes a virtual filesystem entry. | fsDelete() takes 1 argument | `kernel.ts:785` |
-| `fsExists(a)` | True when the path exists in the virtual filesystem. | fsExists() takes 1 argument | `kernel.ts:793` |
-| `fsList(a)` | Lists the children of a virtual filesystem directory. | fsList() takes 1 argument | `kernel.ts:768` |
-| `fsMkdir(a)` | Creates a directory in the virtual filesystem. | fsMkdir() takes 1 argument | `kernel.ts:776` |
-| `fsRead(a)` | VFS shortcuts. | fsRead() takes 1 argument | `kernel.ts:751` |
-| `fsStat(a)` | Returns metadata (size, kind, timestamps) for a virtual filesystem entry. | fsStat() takes 1 argument | `kernel.ts:801` |
-| `fsWrite(a, b)` | Writes text to a path in the virtual filesystem, creating it if needed. | fsWrite() takes 2 arguments (path, content) | `kernel.ts:759` |
-| `gc()` | Runs the virtual kernel's mark-and-sweep collector immediately. | — | `kernel.ts:893` |
-| `getPrivilege()` | Privilege. | — | `kernel.ts:1003` |
-| `getTime()` | getTime. | — | `kernel.ts:1095` |
-| `heapAlloc(a)` | Heap. | heapAlloc() takes 1 argument (size) | `kernel.ts:854` |
-| `heapFree(a)` | Releases a kernel heap handle so the collector can reclaim it. | heapFree() takes 1 argument (address) | `kernel.ts:862` |
-| `heapLoad(a)` | Reads the value behind a kernel heap handle. | heapLoad() takes 1 argument (address) | `kernel.ts:871` |
-| `heapStats()` | Returns live/free counts and totals for the kernel heap. | — | `kernel.ts:888` |
-| `heapStore(a, b)` | Allocates a value on the kernel heap and returns its handle. | heapStore() takes 2 arguments (address, value) | `kernel.ts:879` |
-| `i16()` | FFI type tag: signed 16-bit integer. | — | `kernel.ts:1046` |
-| `i32()` | FFI type tag: signed 32-bit integer. | — | `kernel.ts:1047` |
-| `i8()` | FFI type tag: signed 8-bit integer. | — | `kernel.ts:1045` |
-| `kernelBoot()` | Boot. | — | `kernel.ts:745` |
-| `killTask(a)` | Terminates the task with the given id. | killTask() takes 1 argument | `kernel.ts:828` |
-| `loadModule(a)` | Module loader (simulated). | loadModule() takes 1 argument (path); Module not found: ${path} | `kernel.ts:1082` |
-| `moveWindow(a, b, c)` | Moves a virtual window to new coordinates. | moveWindow() takes 3 arguments (id, x, y) | `kernel.ts:918` |
-| `onEvent(a, b)` | Registers a handler to run when a named kernel event fires. | onEvent() takes 2 arguments (event, handler); Second argument must be a function | `kernel.ts:1054` |
-| `onInterrupt(a, b)` | Interrupt registration. | onInterrupt() takes 2 arguments (num, handler); Second argument must be a function | `kernel.ts:981` |
-| `resizeWindow(a, b, c)` | Resizes a virtual window. | resizeWindow() takes 3 arguments (id, w, h) | `kernel.ts:927` |
-| `runTasks()` | Runs the scheduler until every ready task has had a turn. | — | `kernel.ts:848` |
-| `setPrivilege(a)` | Sets the privilege ring of the current task. | Invalid privilege level; Permission denied | `kernel.ts:1008` |
-| `syscall(…)` | syscall(name, ...args). | syscall() requires at least 1 argument (name) | `kernel.ts:735` |
-| `taskList()` | Returns the process table as a list of task records. | — | `kernel.ts:841` |
-| `triggerInterrupt(a)` | Raises a virtual interrupt, invoking its registered handler. | triggerInterrupt() takes 1 argument | `kernel.ts:992` |
-| `u16()` | FFI type tag: unsigned 16-bit integer. | — | `kernel.ts:1043` |
-| `u32()` | FFI type tag: unsigned 32-bit integer. | — | `kernel.ts:1044` |
-| `u8()` | FFI type tag: unsigned 8-bit integer. | — | `kernel.ts:1042` |
-| `windowList()` | Lists the windows currently open in the virtual desktop. | — | `kernel.ts:936` |
-| `yieldTask()` | Voluntarily gives up the rest of the current task's time slice. | — | `kernel.ts:836` |
+| `closeWindow(a)` | Closes a virtual window and frees its resources. | closeWindow() takes 1 argument | `stdlib/kernel.ts:910` |
+| `createTask(a, b, c)` | Task shortcuts. | createTask() requires a function | `stdlib/kernel.ts:819` |
+| `createWindow(a, b, c, d, e)` | Window manager. | — | `stdlib/kernel.ts:899` |
+| `deviceList()` | HAL. | — | `stdlib/kernel.ts:944` |
+| `deviceRead(a)` | Reads from a virtual device by name. | deviceRead() takes 1 argument; Device not found: ${args[0]} | `stdlib/kernel.ts:949` |
+| `deviceStatus(a)` | Reports whether a virtual device is attached and ready. | deviceStatus() takes 1 argument; Device not found: ${args[0]} | `stdlib/kernel.ts:970` |
+| `deviceWrite(a, b)` | Writes a value to a virtual device by name. | deviceWrite() takes 2 arguments; Device not found: ${args[0]} | `stdlib/kernel.ts:959` |
+| `emitEvent(…)` | Fires a named kernel event, invoking every registered handler. | emitEvent() takes at least 1 argument | `stdlib/kernel.ts:1067` |
+| `f32()` | FFI type tag: 32-bit float. | — | `stdlib/kernel.ts:1048` |
+| `f64()` | FFI type tag: 64-bit float. | — | `stdlib/kernel.ts:1049` |
+| `fsAppend(a, b)` | Appends text to the end of a virtual filesystem file. | fsAppend() takes 2 arguments | `stdlib/kernel.ts:809` |
+| `fsDelete(a)` | Deletes a virtual filesystem entry. | fsDelete() takes 1 argument | `stdlib/kernel.ts:785` |
+| `fsExists(a)` | True when the path exists in the virtual filesystem. | fsExists() takes 1 argument | `stdlib/kernel.ts:793` |
+| `fsList(a)` | Lists the children of a virtual filesystem directory. | fsList() takes 1 argument | `stdlib/kernel.ts:768` |
+| `fsMkdir(a)` | Creates a directory in the virtual filesystem. | fsMkdir() takes 1 argument | `stdlib/kernel.ts:776` |
+| `fsRead(a)` | VFS shortcuts. | fsRead() takes 1 argument | `stdlib/kernel.ts:751` |
+| `fsStat(a)` | Returns metadata (size, kind, timestamps) for a virtual filesystem entry. | fsStat() takes 1 argument | `stdlib/kernel.ts:801` |
+| `fsWrite(a, b)` | Writes text to a path in the virtual filesystem, creating it if needed. | fsWrite() takes 2 arguments (path, content) | `stdlib/kernel.ts:759` |
+| `gc()` | Runs the virtual kernel's mark-and-sweep collector immediately. | — | `stdlib/kernel.ts:893` |
+| `getPrivilege()` | Privilege. | — | `stdlib/kernel.ts:1003` |
+| `getTime()` | getTime. | — | `stdlib/kernel.ts:1095` |
+| `heapAlloc(a)` | Heap. | heapAlloc() takes 1 argument (size) | `stdlib/kernel.ts:854` |
+| `heapFree(a)` | Releases a kernel heap handle so the collector can reclaim it. | heapFree() takes 1 argument (address) | `stdlib/kernel.ts:862` |
+| `heapLoad(a)` | Reads the value behind a kernel heap handle. | heapLoad() takes 1 argument (address) | `stdlib/kernel.ts:871` |
+| `heapStats()` | Returns live/free counts and totals for the kernel heap. | — | `stdlib/kernel.ts:888` |
+| `heapStore(a, b)` | Allocates a value on the kernel heap and returns its handle. | heapStore() takes 2 arguments (address, value) | `stdlib/kernel.ts:879` |
+| `i16()` | FFI type tag: signed 16-bit integer. | — | `stdlib/kernel.ts:1046` |
+| `i32()` | FFI type tag: signed 32-bit integer. | — | `stdlib/kernel.ts:1047` |
+| `i8()` | FFI type tag: signed 8-bit integer. | — | `stdlib/kernel.ts:1045` |
+| `kernelBoot()` | Boot. | — | `stdlib/kernel.ts:745` |
+| `killTask(a)` | Terminates the task with the given id. | killTask() takes 1 argument | `stdlib/kernel.ts:828` |
+| `loadModule(a)` | Module loader (simulated). | loadModule() takes 1 argument (path); Module not found: ${path} | `stdlib/kernel.ts:1082` |
+| `moveWindow(a, b, c)` | Moves a virtual window to new coordinates. | moveWindow() takes 3 arguments (id, x, y) | `stdlib/kernel.ts:918` |
+| `onEvent(a, b)` | Registers a handler to run when a named kernel event fires. | onEvent() takes 2 arguments (event, handler); Second argument must be a function | `stdlib/kernel.ts:1054` |
+| `onInterrupt(a, b)` | Interrupt registration. | onInterrupt() takes 2 arguments (num, handler); Second argument must be a function | `stdlib/kernel.ts:981` |
+| `resizeWindow(a, b, c)` | Resizes a virtual window. | resizeWindow() takes 3 arguments (id, w, h) | `stdlib/kernel.ts:927` |
+| `runTasks()` | Runs the scheduler until every ready task has had a turn. | — | `stdlib/kernel.ts:848` |
+| `setPrivilege(a)` | Sets the privilege ring of the current task. | Invalid privilege level; Permission denied | `stdlib/kernel.ts:1008` |
+| `syscall(…)` | syscall(name, ...args). | syscall() requires at least 1 argument (name) | `stdlib/kernel.ts:735` |
+| `taskList()` | Returns the process table as a list of task records. | — | `stdlib/kernel.ts:841` |
+| `triggerInterrupt(a)` | Raises a virtual interrupt, invoking its registered handler. | triggerInterrupt() takes 1 argument | `stdlib/kernel.ts:992` |
+| `u16()` | FFI type tag: unsigned 16-bit integer. | — | `stdlib/kernel.ts:1043` |
+| `u32()` | FFI type tag: unsigned 32-bit integer. | — | `stdlib/kernel.ts:1044` |
+| `u8()` | FFI type tag: unsigned 8-bit integer. | — | `stdlib/kernel.ts:1042` |
+| `windowList()` | Lists the windows currently open in the virtual desktop. | — | `stdlib/kernel.ts:936` |
+| `yieldTask()` | Voluntarily gives up the rest of the current task's time slice. | — | `stdlib/kernel.ts:836` |
 
 
 ### Keyword table — v1 lexer
@@ -17429,8 +17952,7 @@ the module that installs it.
 | `0x10000..0x13FFF` | global variable slots (256 slots × 4 bytes → rounded) |
 | `0x14000..0x17FFF` | operand stack (u32 cells; sp grows up) |
 | `0x18000..0x1BFFF` | call stack (frames of ret_ip, saved_fp, locals…) |
-| `0x1C000..0x2FFFF` | bytecode program (u8 stream, up to 80 KiB) |
-| `0x30000..0x1FFFFFF` | bump-pointer heap (lists, dynamic strings; ~31.8 MiB). |
+| `0x1C000..0xFFFFF` | bytecode program (u8 stream, up to 912 KiB; CALL's |
 
 
 ### Seed VM opcode table
@@ -17512,12 +18034,12 @@ follow the opcode byte directly in the bytecode stream.
 | `0xFF` | `HALT` | Seed VM instruction. |
 
 
-### sdev-written source index (112 files, 1520 functions)
+### sdev-written source index (199 files, 2297 functions)
 
 Every function defined in sdev itself — the self-hosted compiler, the parity
 agent, and the standard library.
 
-#### `lang\agent\ai-dialect.sdev`
+#### `lang/agent/ai-dialect.sdev`
 
 ai-dialect.sdev — "sdev:ai", the dialect written for AI models. Designed for how language models generate code: * every statement says what it is in its first token (v, f, r, p, ?, w, each) * blocks are always { … } — no indentation rules, no guessed closings * short, common tokens: fewer tokens -> faster, cheaper generation * the familiar operators models already know: == != && || ! A file starts with  !#ai  and is translated to canonical sdev before it runs. sdev_to_ai turns canonical sdev back into the AI form, so a model can be given any program to read in the dense form. v x = 5               forge x be 5 x = x + 1             x be x + 1 x += 2                x be x + (2) p(x)                  speak(x) f add(a, b) {         conjure add(a, b) :: r a + b               yield a + b ? x > 3 {             ponder x > 3 :: } :? x > 1 {          ;; otherwise ponder x > 1 :: } : {                 ;; otherwise :: w i < 3 {             cycle i < 3 :: each n in xs {        iterate n through xs :: try { … } catch e {   attempt :: … ;; rescue e :: brk / next            yeet / skip k N = 3               fixed N be 3 c Dog : Animal {      essence Dog extend Animal :: throw e               hurl e } finally {           ;; ensure :: }                     ;; == != && || !         equals differs also either isnt
 
@@ -17525,7 +18047,7 @@ ai-dialect.sdev — "sdev:ai", the dialect written for AI models. Designed for h
 
 | Function | Parameters | What it does | Returns | Line |
 | --- | --- | --- | --- | --- |
-| `ai_segments` | `line` | split a line into [code, text, code, text, …] so strings are never touched | `regex_find_all(line, "\"(?:\\\\.\|[^\"\\\\])*\"\|'[^']*'\|[^\"']+\|[\"']")` | 36 |
+| `ai_segments` | `line` | split a line into [code, text, code, text, …] so strings are never touched | `regex_find_all(line, "\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"\|'[^']*'\|[^\"']+\|[\"']")` | 36 |
 | `ai_ops_to_sdev` | `code` | Part of the != && \|\| !         equals differs also either isnt section of this module. | `c` | 40 |
 | `ai_ops_to_ai` | `code` | Part of the != && \|\| !         equals differs also either isnt section of this module. | `c` | 53 |
 | `ai_map_code` | `line, to_sdev` | Part of the != && \|\| !         equals differs also either isnt section of this module. | `out` | 66 |
@@ -17536,7 +18058,7 @@ ai-dialect.sdev — "sdev:ai", the dialect written for AI models. Designed for h
 | `sdev_line_to_ai` | `body, declared` | Computes and yields `english`. | `english` | 262 |
 | `sdev_to_ai` | `source` | Computes and yields `unlines(out)`. | `unlines(out)` | 343 |
 
-#### `lang\agent\blocks.sdev`
+#### `lang/agent/blocks.sdev`
 
 blocks.sdev — the code understander's block-closing rules, in sdev. People rarely write `end`, and AI models sometimes forget a `}`. These rules close what was left open, using indentation as the guide: * an indented body closes as soon as the code steps back out of it * a blank line followed by a shallower line closes it too * anything still open is closed at the end of the file Flat files that write their own `end` / `}` are left untouched.
 
@@ -17550,7 +18072,7 @@ blocks.sdev — the code understander's block-closing rules, in sdev. People rar
 | `close_ai_braces` | `source` | sdev:ai form: blocks are { … }; add any `}` a model forgot | `unlines(out)` | 86 |
 | `check_blocks` | `source` | structure report: [[line, message], …] for blocks that never close or close twice | `problems` | 119 |
 
-#### `lang\agent\brain.sdev`
+#### `lang/agent/brain.sdev`
 
 brain.sdev — Directives, LLM output sanitizer, JSON/code reply parser, Micro-Brain NL solver & speculative translator, WebLLM->online fallback rules, and IDE translation helpers, written in sdev.
 
@@ -17592,7 +18114,7 @@ brain.sdev — Directives, LLM output sanitizer, JSON/code reply parser, Micro-B
 | `embed_line_vector` | `line` | Part of the 13. Micro-Brain 64-dim Intent Classifier section of this module. | `br_norm_vec64(v)` | 1070 |
 | `classify_line_intent` | `line` | Returns [intent, score] | `[best_intent, round(best_score * 10000) / 10000]` | 1092 |
 
-#### `lang\agent\math.sdev`
+#### `lang/agent/math.sdev`
 
 math.sdev — Plain-words arithmetic solver, written in sdev.
 
@@ -17607,11 +18129,11 @@ math.sdev — Plain-words arithmetic solver, written in sdev.
 | `math_valid` | `expr, known_map` | Computes and yields `nope`. | `nope` | 109 |
 | `math_request` | `stmt, known_list` | Computes and yields `void`. | `void` | 156 |
 
-#### `lang\agent\memory.sdev`
+#### `lang/agent/memory.sdev`
 
 memory.sdev — Understander hashing, memory line application, program name learning, dialect promotion, and board unmasking, in sdev.
 
-8 functions.
+16 functions.
 
 | Function | Parameters | What it does | Returns | Line |
 | --- | --- | --- | --- | --- |
@@ -17623,8 +18145,16 @@ memory.sdev — Understander hashing, memory line application, program name lear
 | `memory_learn_names` | `canonical` | Computes and yields `found`. | `found` | 99 |
 | `memory_promote_words` | `pairs, canonical_map, rename` | pairs: [[word, intent], ...], canonical_map: { intent -> canonical_word } Returns [names_tome, synonyms_tome] | `[names_out, syns_out]` | 122 |
 | `boards_unmask` | `source, block_line_counts, texts` | Computes and yields `source`. | `source` | 174 |
+| `promote_tokens` | `s` | the non-space tokens of a line | `out` | 244 |
+| `promote_is_keyword` | `t` | Computes and yields `yep`. | `yep` | 254 |
+| `promote_is_value` | `t` | a value a slot may hold: a name, a number or a string (keywords never) | `nope` | 264 |
+| `promote_occurs` | `seq, toks` | does seq (list of tokens) occur contiguously in toks? | `yep` | 272 |
+| `promote_span_ok` | `seq, ctoks` | a span may be a slot: it occurs in the canonical line, holds a value, and holds no keyword | `nope` | 294 |
+| `promote_generalize` | `original, canonical` | [pattern, template] for one rewrite, or void when it cannot be generalized | `void` | 314 |
+| `promote_join` | `toks` | join tokens with single spaces, but not inside calls, indexes or before commas | `s` | 387 |
+| `memory_promote_lines` | `entries, min_hits` | entries: [[original, canonical, hits], ...] Returns [[pattern, template, hits, example_original, example_canonical], ...] for every pattern seen at least min_hits times that never disagreed. | `out` | 404 |
 
-#### `lang\agent\parser_eval.sdev`
+#### `lang/agent/parser_eval.sdev`
 
 parser_eval.sdev — self-hosted canonical SDEV tokenizer, recursive- descent parser, syntax validator, and tree-walking interpreter. Written 100% in SDEV. Supports both v2 canonical forms (`say`, `set ... to`, `if ... else ... end`, `while ... end`, `for each ... in ... end`, `to name with params ... end`, `return`) and v1 forms (`speak`, `forge ... be`, `ponder ... otherwise`, `cycle`, `iterate ... through`, `conjure`, `yield`), plus expressions, lists, tomes, indexing, member access, calls, and built-ins. Entry points: sdev_parse_program(source)        -> [ok_bool, ast_nodes, errors] sdev_validate_syntax(source)      -> [valid_bool, diagnostics_list] sdev_eval_program(source, inputs) -> [ok_bool, output_lines, error_msg]
 
@@ -17674,7 +18204,7 @@ parser_eval.sdev — self-hosted canonical SDEV tokenizer, recursive- descent pa
 | `pe_exec_stmt` | `st, stmt` | Computes and yields `void`. | `void` | 1691 |
 | `sdev_eval_program` | `source, inputs` | Computes and yields `[nope, [], "Line " + str(first_err[0]) + ": " + first_err[1]]`. | `[nope, [], "Line " + str(first_err[0]) + ": " + first_err[1]]` | 1811 |
 
-#### `lang\agent\pipeline.sdev`
+#### `lang/agent/pipeline.sdev`
 
 SDEV Understander Agent — Full Pipeline, Directives, Repair & Promotion (sdev-zero/lang/agent/pipeline.sdev) 100% Pure SDEV v2 port of directives.ts, boards.ts, repair.ts, vocabulary.ts, sense.ts, promote.ts, ai-dialect, understander & index.ts
 
@@ -17693,7 +18223,7 @@ SDEV Understander Agent — Full Pipeline, Directives, Repair & Promotion (sdev-
 | `agent_understand_pipeline` | `source` | Computes and yields `{`. | `{` | 248 |
 | `agent_promote_to_dialect` | `name slug learned_pairs` | Computes and yields `spec`. | `spec` | 303 |
 
-#### `lang\agent\project.sdev`
+#### `lang/agent/project.sdev`
 
 project.sdev — the project index of the code understander, in sdev. Collects every name a file defines (variables, functions, kinds, parameters, loop names, lambda parameters) so the understander can tell a reference to another file apart from plain words. defined_names(source)   -> list of names one file defines project_names(sources)  -> names defined across many files, no repeats
 
@@ -17708,7 +18238,7 @@ project.sdev — the project index of the code understander, in sdev. Collects e
 | `defined_names` | `source` | Computes and yields `defined_names_into(source, seen, [])`. | `defined_names_into(source, seen, [])` | 73 |
 | `project_names` | `sources` | Computes and yields `out`. | `out` | 79 |
 
-#### `lang\agent\tasks.sdev`
+#### `lang/agent/tasks.sdev`
 
 tasks.sdev — Everyday plain-sentence requests, written in sdev.
 
@@ -17723,7 +18253,7 @@ tasks.sdev — Everyday plain-sentence requests, written in sdev.
 | `task_subject` | `w, known_map` | Computes and yields `tw`. | `tw` | 66 |
 | `task_request` | `stmt, known_list` | Computes and yields `void`. | `void` | 74 |
 
-#### `lang\agent\understander.sdev`
+#### `lang/agent/understander.sdev`
 
 understander.sdev — the code understander, written in sdev. Reads a whole file line by line, works out what the author meant and returns canonical sdev. The TypeScript understander (src/lang/agent) stays behind it as the fallback: any line this engine is not sure about makes the whole answer "unsure" and the fallback takes over. understand_source(source, known_names) -> [source, sure, notes] known_names: names defined elsewhere in the project (other files, memory), so cross-file references are never mistaken for typos.
 
@@ -17747,10 +18277,10 @@ understander.sdev — the code understander, written in sdev. Reads a whole file
 | `number_list` | `t` | Part of the everyday tasks (reverse, upper/lower, length, dice, sort …) section of this module. | `""` | 183 |
 | `task_line` | `b, names` | returns the canonical text, or "" when this is not an everyday task | `"say pick([\"heads\", \"tails\"])"` | 195 |
 | `understand_line` | `body, names` | Part of the one line section of this module. | `[task, yep]` | 286 |
-| `close_block` | `open` | an open block is [indent, counter]; a counted block bumps it before "end" | `[open[0] + "  set " + open[1] + " to " + open[1] + " + 1", open[0] + "end"]` | 483 |
-| `understand_source` | `source, known, words` | Part of the the whole file section of this module. | _no explicit yield_ | 493 |
+| `close_block` | `open` | an open block is [indent, counter]; a counted block bumps it before "end" | `[open[0] + "  set " + open[1] + " to " + open[1] + " + 1", open[0] + "end"]` | 494 |
+| `understand_source` | `source, known, words` | Part of the the whole file section of this module. | _no explicit yield_ | 504 |
 
-#### `lang\bootstrap\bootstrap.sdev`
+#### `lang/bootstrap/bootstrap.sdev`
 
 Stage-0 Bootstrap Compiler — authored in SDEV. A minimal, self-contained bootstrap compiler written in SDEV that compiles core expressions, assignments, conditionals, loops, functions, and `say` statements directly into SDEV seed VM bytecode.
 
@@ -17761,7 +18291,7 @@ Stage-0 Bootstrap Compiler — authored in SDEV. A minimal, self-contained boots
 | `boot_compile_say_int` | `val` | Computes and yields `bc`. | `bc` | 9 |
 | `boot_compile_say_str` | `pool_offset` | Computes and yields `bc`. | `bc` | 21 |
 
-#### `lang\bootstrap\seed_vm.sdev`
+#### `lang/bootstrap/seed_vm.sdev`
 
 SDEV WebAssembly Seed VM Specification & Binary Emitter — authored in SDEV. Defines the canonical binary layout and opcode tables of the SDEV Seed VM, and provides binary WebAssembly (.wasm) emission helpers (LEB128, section builders) written in 100% pure SDEV.
 
@@ -17818,7 +18348,7 @@ SDEV WebAssembly Seed VM Specification & Binary Emitter — authored in SDEV. De
 | `wasm_magic_bytes` | _none_ | Part of the WebAssembly Binary Header & LEB128 Encoding section of this module. | `out` | 203 |
 | `leb128_encode_u32` | `val` | Encodes an unsigned integer into unsigned LEB128 byte sequence | `res` | 217 |
 
-#### `lang\bridge\self_bridge.sdev`
+#### `lang/bridge/self_bridge.sdev`
 
 SDEV Language Bridge — Pure-SDEV Self-Compiler Bridge & Oracle Runner (sdev-zero/lang/bridge/self_bridge.sdev) 100% Pure SDEV replacement for self-host.mjs, compile-self.mjs, driver-artifact.mjs, oracle/compile.mjs & oracle/v2.js
 
@@ -17833,7 +18363,7 @@ SDEV Language Bridge — Pure-SDEV Self-Compiler Bridge & Oracle Runner (sdev-ze
 | `bridge_verify_driver_fixed_point` | _none_ | Computes and yields `{`. | `{` | 27 |
 | `bridge_execute_on_pure_vm` | `driver_stream` | Computes and yields `{`. | `{` | 48 |
 
-#### `lang\bridge\wasm_seed_emitter.sdev`
+#### `lang/bridge/wasm_seed_emitter.sdev`
 
 SDEV Language Bridge — Pure-SDEV WebAssembly (.wasm & .wat) Seed Emitter (sdev-zero/lang/bridge/wasm_seed_emitter.sdev) 100% Pure SDEV replacement for seed.wat, seed.wasm & wasm-runtime.ts
 
@@ -17850,7 +18380,7 @@ SDEV Language Bridge — Pure-SDEV WebAssembly (.wasm & .wat) Seed Emitter (sdev
 | `wasm_write_seed_binary` | `output_path` | Computes and yields `write_file("sdev:write_hex:" + output_path, hex_str)`. | `write_file("sdev:write_hex:" + output_path, hex_str)` | 74 |
 | `wasm_emit_seed_wat_source` | _none_ | Computes and yields `wat`. | `wat` | 80 |
 
-#### `lang\builtins\functional_list.sdev`
+#### `lang/builtins/functional_list.sdev`
 
 SDEV Builtins Subsystem — Higher-Order List, Functional & Regex Guard (sdev-zero/lang/builtins/functional_list.sdev) 100% Pure SDEV port of functional.ts, list.ts, string.ts & regex-guard.ts
 
@@ -17867,7 +18397,7 @@ SDEV Builtins Subsystem — Higher-Order List, Functional & Regex Guard (sdev-ze
 | `builtin_reduce_sum` | `xs initial_val` | Computes and yields `acc`. | `acc` | 91 |
 | `regex_is_safe_pattern` | `pattern` | Computes and yields `0`. | `0` | 102 |
 
-#### `lang\builtins\json_dict.sdev`
+#### `lang/builtins/json_dict.sdev`
 
 SDEV Builtins Subsystem — JSON Serializer/Parser & Dict Operations (sdev-zero/lang/builtins/json_dict.sdev) 100% Pure SDEV port of src/lang/builtins/json.ts & dict.ts
 
@@ -17886,7 +18416,7 @@ SDEV Builtins Subsystem — JSON Serializer/Parser & Dict Operations (sdev-zero/
 | `dict_values` | `d` | Computes and yields `values(d)`. | `values(d)` | 86 |
 | `dict_size` | `d` | Computes and yields `length(keys(d))`. | `length(keys(d))` | 90 |
 
-#### `lang\builtins\time_io_host.sdev`
+#### `lang/builtins/time_io_host.sdev`
 
 SDEV Builtins Subsystem — Time, Type Introspection, Math & Host I/O (sdev-zero/lang/builtins/time_io_host.sdev) 100% Pure SDEV port of time.ts, types.ts, math.ts, io.ts, host.ts & utils.ts
 
@@ -17900,11 +18430,11 @@ SDEV Builtins Subsystem — Time, Type Introspection, Math & Host I/O (sdev-zero
 | `builtin_typeof_str` | `raw_repr` | Computes and yields `"boolean"`. | `"boolean"` | 38 |
 | `host_file_exists` | `path` | Computes and yields `1`. | `1` | 58 |
 
-#### `lang\compiler\codegen.sdev`
+#### `lang/compiler/codegen.sdev`
 
 SDEV self-hosted codegen (Milestone 5g). Compiles SDEV source to real seed-VM bytecode, entirely in SDEV. Emits the byte stream to a global buffer `bc` whose cell 0 holds the current byte count and cells 1..count hold the bytes. The scripts/test-self- codegen.mjs driver harvests the buffer via `say`, reconstructs it as a Uint8Array, feeds it into a fresh seed WASM instance, and verifies the executed output matches the JS bootstrap compiler's output. Grammar this milestone covers: program := stmt* stmt    := 'say' expr | 'set' IDENT 'to' expr | 'if' expr NL block ('else' NL block)? 'end' | 'while' expr NL block 'end' | 'to' IDENT ('with' IDENT*)? NL block 'end' | 'return' expr? block   := stmt*                              (until 'else' or 'end') expr    := cmp cmp     := add ( ('is' | 'is' 'not' | '<' | '>' | '<=' | '>=') add )? add     := mul (('+'|'-') mul)* mul     := atom (('*'|'/') atom)* atom    := INT | IDENT                              (variable load) | IDENT '(' args? ')'                (function call / builtin) | '(' expr ')' Restriction: functions must be defined before their call sites — the self-hosted compiler emits function bodies inline, bracketed by a JMP that skips over them, and records each body's byte offset in a global table. Forward references / mutual recursion land in a later milestone.
 
-49 functions.
+51 functions.
 
 | Function | Parameters | What it does | Returns | Line |
 | --- | --- | --- | --- | --- |
@@ -17914,57 +18444,59 @@ SDEV self-hosted codegen (Milestone 5g). Compiles SDEV source to real seed-VM by
 | `slice` | `src i j` | Extracts the substring between two byte offsets, byte by byte. | `out` | 73 |
 | `both_float` | `a b` | Milestone 5q: expression types are 0 = int, 1 = str, 2 = float. Float arithmetic only kicks in when BOTH operands are floats (mixed arithmetic requires an explicit i2f), matching the bootstrap oracle exactly. | `1` | 85 |
 | `str_eq` | `a b` | Byte-exact string comparison, used instead of host equality so both tracks agree. | `0` | 94 |
-| `prelink_source` | `s` | Part of the Milestone 5z: modules (`use "path"`) section of this module. | `out` | 120 |
-| `emit_byte` | `b` | Appends one byte to the bytecode buffer being built. | `0` | 168 |
-| `intern_str` | `s` | Interns a string literal into the pool and returns its handle, reusing duplicates. | `0` | 188 |
-| `emit_i32` | `v` | Appends a little-endian 32-bit operand to the bytecode buffer. | `0` | 223 |
-| `placeholder16` | _none_ | Reserve a two-byte i16 placeholder and return the byte offset at which it starts (0-indexed, list cell = pos + 1). | `p` | 236 |
-| `patch_i16` | `pos target` | Patch a two-byte i16 at byte offset `pos` so a JZ/JMP jumps to byte offset `target`. Offsets are relative to the end of the instruction (pos + 2). Negative offsets get two's-complement 16-bit encoding. | `0` | 246 |
-| `intern_name` | `name` | Interns an identifier and returns its global slot index, allocating on first sight. | `k - 1` | 272 |
-| `find_local` | `name` | Looks up a local variable in the current frame, returning its slot or -1. | `k - 1` | 293 |
-| `add_local` | `name` | Allocates a new local slot in the current function frame. | `loc_names[0] - 1` | 305 |
-| `find_fn` | `name` | Looks up a declared function by name, returning its index or -1. | `k - 1` | 320 |
-| `emit_load_ident` | `name` | Emits `LOAD_LOC` for a local or `LOAD` for a global, whichever the name resolves to. | `0` | 339 |
-| `emit_store_ident` | `name` | Emits `STORE_LOC` or `STORE` for an assignment target. | `0` | 356 |
-| `set_ident_type` | `name t` | Milestone 5t: retype an existing variable without emitting anything — used when `set t[k] to "s"` promotes a tome from int-valued to string-valued so later reads pick SAY_STR. | `0` | 378 |
-| `check_arity` | `name got want` | Part of the call emission (built-ins first, then user functions) section of this module. | `0` | 399 |
-| `emit_call` | `name nargs` | Emits the argument pushes plus the `CALL` instruction for a function call. | `0` | 408 |
-| `emit_ref` | `name` | Milestone 5w: `ref NAME` pushes a function value — the callee's code offset as a plain i32. Unknown offsets reuse the pending-call table; the resolver tells the two site shapes apart by looking at the opcode byte that precedes the patch position (0x60 CALL → u16 target, otherwise 0x01 PUSH_I32 → i32 target). | `0` | 748 |
-| `resolve_pending_calls` | _none_ | Back-patch every deferred CALL now that all function offsets are known. | `0` | 777 |
-| `patch_breaks` | `target` | Part of the Milestone 5s: loop-exit patch tables section of this module. | `0` | 805 |
-| `patch_conts` | `target` | Part of the Milestone 5s: loop-exit patch tables section of this module. | `0` | 832 |
-| `blank_tok` | `i` | Part of the Milestone 5y: kinds (classes) section of this module. | `0` | 869 |
-| `prev_word_is` | `j w` | Part of the Milestone 5y: kinds (classes) section of this module. | `0` | 874 |
-| `is_kind_opener` | `j` | Part of the Milestone 5y: kinds (classes) section of this module. | `0` | 894 |
-| `desugar_kinds` | _none_ | Part of the Milestone 5y: kinds (classes) section of this module. | _no explicit yield_ | 947 |
-| `emit_new` | `cname` | `new NAME` — TNEW sized to the method count, then one PUSH_STR / function value / TSET triple per method, in declaration order. | `0` | 1116 |
-| `method_ret_type` | `name` | A method call is string-typed when ANY kind declares a method of that name returning a string — mirrors the bootstrap oracle's name-based rule. | `1` | 1161 |
-| `emit_member_key` | `name` | Emit PUSH_STR for a member name (shared by field reads, writes and calls). | `0` | 1179 |
-| `is_op_c` | `pos c` | True when the character can begin an operator token. | `0` | 1190 |
-| `is_ident_word` | `pos w` | True when the token text is a plain identifier rather than a keyword. | `0` | 1202 |
-| `parse_atom` | `pos` | Parses the tightest-binding expression: literal, identifier, call, index, or parenthesised group. | `pos + 1` | 1219 |
-| `parse_postfix` | `pos` | Postfix indexing: after an atom, chain any number of `[ EXPR ]` reads, each emitting an LGET. | _no explicit yield_ | 1618 |
-| `parse_unary` | `pos` | Milestone 5r: unary layer. `-x` compiles exactly like the bootstrap oracle does — PUSH_I32 0, the operand, then SUB — so byte identity is preserved. Postfix indexing binds tighter than the unary minus. | `pos` | 1693 |
-| `parse_mul` | `pos` | Parses the multiplication / division / modulo precedence level. | `pos` | 1707 |
-| `is_list_lit_span` | `s e` | 1 when tokens s .. e-1 are exactly one list literal `[ ... ]`. | `0` | 1751 |
-| `parse_add` | `pos` | Parses the addition / subtraction precedence level. | _no explicit yield_ | 1775 |
-| `parse_cmp` | `pos` | Comparisons: `is`, `is not`, `<`, `>`, `<=`, `>=`. Two-char `<=` / `>=` are pre-folded by the driver's lexer into sentinel punctuation codes 300 / 301. Every comparison yields an int (0 / 1). When both operands are floats, `is`, `<` and `>` use the FEQ / FLT / FGT opcodes. | `pos` | 1854 |
-| `parse_not` | `pos` | Part of the and  := not ('and' not) section of this module. | `pos` | 1962 |
-| `parse_and` | `pos` | Part of the and  := not ('and' not) section of this module. | `pos` | 1972 |
-| `parse_or` | `pos` | Part of the and  := not ('and' not) section of this module. | `pos` | 1998 |
-| `parse_expr` | `pos` | Part of the and  := not ('and' not) section of this module. | `parse_or(pos)` | 2023 |
-| `skip_nl` | `pos` | Advances the cursor past newline tokens so statements may be separated freely. | `pos` | 2029 |
-| `parse_block` | `pos` | Parse a sequence of statements until `else`, `rescue`, `end`, or EOF. | `pos` | 2046 |
-| `parse_params` | `pos` | Parse the parameter list of a `to NAME with p1 p2 ...` declaration and push each param into loc_names. Returns (new_pos, n_params) packed into a two-cell scratch list. Since SDEV functions can only return one value, we return new_pos and stash n_params in a global scratch cell. | `pos` | 2081 |
-| `parse_stmt` | `pos` | Parses one statement and emits its bytecode: binding, assignment, control flow, or expression. | `pos` | 2103 |
+| `prelink_source` | `s` | Part of the Milestone 5z: modules (`use "path"`) section of this module. | `join(pieces, "")` | 120 |
+| `emit_byte` | `b` | Appends one byte to the bytecode buffer being built. | `0` | 182 |
+| `intern_str` | `s` | Interns a string literal into the pool and returns its handle, reusing duplicates. | `0` | 202 |
+| `emit_i32` | `v` | Appends a little-endian 32-bit operand to the bytecode buffer. | `0` | 240 |
+| `placeholder16` | _none_ | Reserve a two-byte i16 placeholder and return the byte offset at which it starts (0-indexed, list cell = pos + 1). | `p` | 253 |
+| `patch_i16` | `pos target` | Patch a two-byte i16 at byte offset `pos` so a JZ/JMP jumps to byte offset `target`. Offsets are relative to the end of the instruction (pos + 2). Negative offsets get two's-complement 16-bit encoding. | `0` | 263 |
+| `intern_name` | `name` | Interns an identifier and returns its global slot index, allocating on first sight. | `k - 1` | 295 |
+| `find_local` | `name` | Looks up a local variable in the current frame, returning its slot or -1. | `k - 1` | 316 |
+| `add_local` | `name` | Allocates a new local slot in the current function frame. | `loc_names[0] - 1` | 328 |
+| `find_fn` | `name` | Looks up a declared function by name, returning its index or -1. | `k - 1` | 343 |
+| `emit_load_ident` | `name` | Emits `LOAD_LOC` for a local or `LOAD` for a global, whichever the name resolves to. | `0` | 362 |
+| `emit_store_ident` | `name` | Emits `STORE_LOC` or `STORE` for an assignment target. | `0` | 379 |
+| `set_ident_type` | `name t` | Milestone 5t: retype an existing variable without emitting anything — used when `set t[k] to "s"` promotes a tome from int-valued to string-valued so later reads pick SAY_STR. | `0` | 401 |
+| `check_arity` | `name got want` | Part of the call emission (built-ins first, then user functions) section of this module. | `0` | 422 |
+| `emit_call` | `name nargs` | Emits the argument pushes plus the `CALL` instruction for a function call. | `0` | 431 |
+| `add_pending` | `name patch_pos` | Record a call or ref site whose target is patched once every offset is known. | `0` | 786 |
+| `emit_ref` | `name` | Milestone 5w: `ref NAME` pushes a function value — the callee's code offset as a plain i32. Unknown offsets reuse the pending-call table; the resolver tells the two site shapes apart by looking at the opcode byte that precedes the patch position (0x60 CALL → u16 target, otherwise 0x01 PUSH_I32 → i32 target). | `0` | 804 |
+| `check_target16` | `target` | CALL and CLOSURE carry an unsigned 16-bit code offset in the seed VM. | `0` | 828 |
+| `resolve_pending_calls` | _none_ | Back-patch every deferred CALL now that all function offsets are known. | `0` | 836 |
+| `patch_breaks` | `target` | Part of the Milestone 5s: loop-exit patch tables section of this module. | `0` | 867 |
+| `patch_conts` | `target` | Part of the Milestone 5s: loop-exit patch tables section of this module. | `0` | 894 |
+| `blank_tok` | `i` | Part of the Milestone 5y: kinds (classes) section of this module. | `0` | 931 |
+| `prev_word_is` | `j w` | Part of the Milestone 5y: kinds (classes) section of this module. | `0` | 936 |
+| `is_kind_opener` | `j` | Part of the Milestone 5y: kinds (classes) section of this module. | `0` | 956 |
+| `desugar_kinds` | _none_ | Part of the Milestone 5y: kinds (classes) section of this module. | _no explicit yield_ | 1009 |
+| `emit_new` | `cname` | `new NAME` — TNEW sized to the method count, then one PUSH_STR / function value / TSET triple per method, in declaration order. | `0` | 1178 |
+| `method_ret_type` | `name` | A method call is string-typed when ANY kind declares a method of that name returning a string — mirrors the bootstrap oracle's name-based rule. | `1` | 1223 |
+| `emit_member_key` | `name` | Emit PUSH_STR for a member name (shared by field reads, writes and calls). | `0` | 1241 |
+| `is_op_c` | `pos c` | True when the character can begin an operator token. | `0` | 1252 |
+| `is_ident_word` | `pos w` | True when the token text is a plain identifier rather than a keyword. | `0` | 1264 |
+| `parse_atom` | `pos` | Parses the tightest-binding expression: literal, identifier, call, index, or parenthesised group. | `pos + 1` | 1281 |
+| `parse_postfix` | `pos` | Postfix indexing: after an atom, chain any number of `[ EXPR ]` reads, each emitting an LGET. | _no explicit yield_ | 1681 |
+| `parse_unary` | `pos` | Milestone 5r: unary layer. `-x` compiles exactly like the bootstrap oracle does — PUSH_I32 0, the operand, then SUB — so byte identity is preserved. Postfix indexing binds tighter than the unary minus. | `pos` | 1756 |
+| `parse_mul` | `pos` | Parses the multiplication / division / modulo precedence level. | `pos` | 1770 |
+| `is_list_lit_span` | `s e` | 1 when tokens s .. e-1 are exactly one list literal `[ ... ]`. | `0` | 1814 |
+| `parse_add` | `pos` | Parses the addition / subtraction precedence level. | _no explicit yield_ | 1838 |
+| `parse_cmp` | `pos` | Comparisons: `is`, `is not`, `<`, `>`, `<=`, `>=`. Two-char `<=` / `>=` are pre-folded by the driver's lexer into sentinel punctuation codes 300 / 301. Every comparison yields an int (0 / 1). When both operands are floats, `is`, `<` and `>` use the FEQ / FLT / FGT opcodes. | `pos` | 1917 |
+| `parse_not` | `pos` | Part of the and  := not ('and' not) section of this module. | `pos` | 2025 |
+| `parse_and` | `pos` | Part of the and  := not ('and' not) section of this module. | `pos` | 2035 |
+| `parse_or` | `pos` | Part of the and  := not ('and' not) section of this module. | `pos` | 2061 |
+| `parse_expr` | `pos` | Part of the and  := not ('and' not) section of this module. | `parse_or(pos)` | 2086 |
+| `skip_nl` | `pos` | Advances the cursor past newline tokens so statements may be separated freely. | `pos` | 2092 |
+| `parse_block` | `pos` | Parse a sequence of statements until `else`, `rescue`, `end`, or EOF. | `pos` | 2109 |
+| `parse_params` | `pos` | Parse the parameter list of a `to NAME with p1 p2 ...` declaration and push each param into loc_names. Returns (new_pos, n_params) packed into a two-cell scratch list. Since SDEV functions can only return one value, we return new_pos and stash n_params in a global scratch cell. | `pos` | 2144 |
+| `parse_stmt` | `pos` | Parses one statement and emits its bytecode: binding, assignment, control flow, or expression. | `pos` | 2166 |
 
-#### `lang\compiler\driver.sdev`
+#### `lang/compiler/driver.sdev`
 
 The self-hosted SDEV compiler driver — written in SDEV. This file IS the compiler that ships: the self-hosted compiler compiles this program (with codegen.sdev pulled in by `use`) to the bytecode that the browser IDE, the CLI and every test run on the seed VM. It is source-independent: the program being compiled arrives through read_file("<stdin>"), which the host answers from memory. Modules named by `use "path"` inside that program are fetched through read_file(path). Output protocol (one value per `say`): <bytecode length> <byte>... <pool length> <byte>... Rebuild + verify (no JavaScript compiler involved): node bin/sdevhost.mjs scripts/bake-driver.sdev node bin/sdevhost.mjs scripts/test-driver-artifact.sdev
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang\compiler\lexer.sdev`
+#### `lang/compiler/lexer.sdev`
 
 SDEV lexer, written in SDEV. This is the first piece of the Milestone-5 self-hosted compiler. The bootstrap JS compiler (lang/bootstrap/compile.mjs) still compiles this file to bytecode for now; once the parser + codegen are also ported, the JS compiler is deleted. The lexer streams tokens straight to stdout via `say`, one per line, in a stable text format: N=<int>      integer literal I=<ident>    identifier or keyword S=<text>     string literal (contents only, no quotes) P=<char>     single-char punctuation NL           newline EOF          end of source The `scripts/test-self-lexer.mjs` driver splices a `set src to "..."` stub in front of this file and diffs the output against a JS reference lexer built from the same rules.
 
@@ -17978,7 +18510,7 @@ SDEV lexer, written in SDEV. This is the first piece of the Milestone-5 self-hos
 | `slice` | `src i j` | Extracts the substring between two byte offsets, byte by byte. | `out` | 61 |
 | `lex` | `src` | Turns source text into the token stream: kinds, lexemes, and line numbers. | _no explicit yield_ | 70 |
 
-#### `lang\compiler\parser.sdev`
+#### `lang/compiler/parser.sdev`
 
 SDEV expression parser, written in SDEV. This is the second slice of Milestone 5 (self-hosted compiler). It sits on top of the lexer (lang/compiler/lexer.sdev) and, for now, handles arithmetic expressions with correct precedence: expr  := add add   := mul (('+' | '-') mul)* mul   := atom (('*' | '/') atom)* atom  := NUM | '(' expr ')' The parser reads tokens from globals populated by an inlined top-level lex loop (see scripts/test-self-parser.mjs for the harness). It streams the parse in reverse-Polish form via `say`, one atom or operator per line — that's easy to diff against a JS reference implementation. The full statement parser lands next; this file exercises recursion, global-buffer reads, and function-return threading of the cursor.
 
@@ -17991,124 +18523,250 @@ SDEV expression parser, written in SDEV. This is the second slice of Milestone 5
 | `parse_mul` | `pos` | Parses the multiplication / division / modulo precedence level. | `pos` | 54 |
 | `parse_add` | `pos` | Parses the addition / subtraction precedence level. | `pos` | 73 |
 
-#### `lang\compiler\v1_codegen.sdev`
+#### `lang/compiler/typecheck.sdev`
 
-SDEV v1 Self-Hosted Bytecode Codegen — authored in pure SDEV. Compiles SDEV v1 source code into Seed VM bytecode & string pool (< 28 KB hoisted bytecode so Seed VM drivers compile cleanly on Seed VM).
+SDEV Static Type Checker, Bidirectional Inference & Type Erasure Engine (lang/compiler/typecheck.sdev) Authored in 100% pure SDEV v2 — compiles and runs natively on the Seed VM. Brings TypeScript-grade optional static types, generics, unions, interfaces (`shape`), component prop contracts (`component`), and control-flow narrowing (`if x is not nothing`, `if typeof(x) is "text"`) to SDEV while keeping unannotated Prism v2 and Classic v1 programs 100% valid. Diagnostic codes: TC001 — Variable assignment / initialization type mismatch TC002 — Arithmetic / operator operand type error TC003 — Function call argument count mismatch TC004 — Function call argument type mismatch TC005 — Return value type mismatch vs declared `-> ReturnType` TC006 — Missing required field or wrong field type on shape / tome / component TC007 — Invalid indexing target or non-integer/non-text index type TC008 — Unknown type name in type annotation
 
-102 functions.
+101 functions.
 
 | Function | Parameters | What it does | Returns | Line |
 | --- | --- | --- | --- | --- |
-| `cg_is_digit` | `c` | Part of the Character & String Helpers section of this module. | `1` | 72 |
-| `cg_hex_val` | `c` | Part of the Character & String Helpers section of this module. | `c - 48` | 79 |
-| `cg_is_alpha` | `c` | Part of the Character & String Helpers section of this module. | `1` | 92 |
-| `cg_is_quote` | `c` | Part of the Character & String Helpers section of this module. | `1` | 99 |
-| `cg_str_eq` | `a b` | Part of the Character & String Helpers section of this module. | `1` | 106 |
-| `cg_in` | `pat w` | Part of the Character & String Helpers section of this module. | `1` | 113 |
-| `cg_both_float` | `a b` | Part of the Character & String Helpers section of this module. | `1` | 120 |
-| `cg_prelink_source` | `s` | Part of the Prelinker (use / summon / link) section of this module. | `out` | 129 |
-| `cg_push_tok` | `kind num num2 txt` | Part of the Tokenizer (with f-string desugaring) section of this module. | `0` | 162 |
-| `cg_two_op` | `c nx` | Part of the Tokenizer (with f-string desugaring) section of this module. | `0` | 175 |
-| `cg_scan_string` | `src start_j quote is_raw` | Part of the Tokenizer (with f-string desugaring) section of this module. | `j + 1` | 187 |
-| `cg_scan_digits` | `src i base` | Part of the Tokenizer (with f-string desugaring) section of this module. | `i` | 219 |
-| `cg_emit_fstr_tokens` | `content` | Part of the Tokenizer (with f-string desugaring) section of this module. | `0` | 243 |
-| `cg_tokenize_into` | `src` | Part of the Tokenizer (with f-string desugaring) section of this module. | _no explicit yield_ | 297 |
-| `cg_emit_byte` | `b` | Part of the Bytecode & String Pool Emission section of this module. | `0` | 387 |
-| `cg_emit2` | `a b` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 398 |
-| `cg_op_t` | `b t` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 403 |
-| `cg_intern_str` | `s` | Part of the Bytecode & String Pool Emission section of this module. | `0` | 408 |
-| `cg_emit_u16` | `v` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 443 |
-| `cg_emit_i32` | `v` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 447 |
-| `cg_emit_push_str` | `s` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 452 |
-| `cg_emit_push_i32` | `v` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 458 |
-| `cg_emit_push_f64` | `fval` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 463 |
-| `cg_emit_jmp` | `op` | Part of the Bytecode & String Pool Emission section of this module. | `p` | 472 |
-| `cg_patch_i16` | `pos target` | Part of the Bytecode & String Pool Emission section of this module. | `0` | 479 |
-| `cg_emit_back` | `target` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 491 |
-| `cg_find_in_tbl` | `tbl_names tbl_count name` | Part of the Symbol & Type Tables section of this module. | `k - 1` | 498 |
-| `cg_intern_name` | `name` | Part of the Symbol & Type Tables section of this module. | `k` | 510 |
-| `cg_add_local` | `name` | Part of the Symbol & Type Tables section of this module. | `n - 1` | 526 |
-| `cg_emit_load_ident` | `name` | Part of the Symbol & Type Tables section of this module. | `0` | 538 |
-| `cg_emit_store_ident` | `name` | Part of the Symbol & Type Tables section of this module. | `0` | 552 |
-| `cg_set_ident_type` | `name t` | Part of the Symbol & Type Tables section of this module. | `0` | 568 |
-| `cg_record_field_type` | `name t` | Part of the Symbol & Type Tables section of this module. | `0` | 580 |
-| `cg_record_param_type` | `fn_idx arg_i t` | Part of the Symbol & Type Tables section of this module. | `0` | 596 |
-| `cg_apply_param_types` | `fn_idx n_params` | Part of the Symbol & Type Tables section of this module. | _no explicit yield_ | 613 |
-| `cg_is_op_c` | `pos c` | Part of the Token Classifiers section of this module. | `1` | 629 |
-| `cg_is_word` | `pos w` | Part of the Token Classifiers section of this module. | `cg_str_eq(cg_tk_txt[pos], w)` | 636 |
-| `cg_word_in` | `pos pat` | Part of the Token Classifiers section of this module. | `cg_in(pat, cg_tk_txt[pos])` | 643 |
-| `cg_skip_nl` | `pos` | Part of the Token Classifiers section of this module. | `pos` | 650 |
-| `cg_opt_c` | `pos c` | Part of the Token Classifiers section of this module. | `pos + 1` | 657 |
-| `cg_eat_end` | `pos` | Part of the Token Classifiers section of this module. | `pos + 1` | 664 |
-| `cg_eat_rparen` | `pos` | Part of the Token Classifiers section of this module. | `cg_opt_c(cg_skip_nl(pos), 41)` | 671 |
-| `cg_patch_list` | `pos_arr dep_arr target` | Part of the Token Classifiers section of this module. | `0` | 675 |
-| `cg_add_mth` | `ci mkey mfn sup` | Part of the Essence / Class Desugaring section of this module. | `0` | 695 |
-| `cg_is_stmt_start` | `j` | Part of the Essence / Class Desugaring section of this module. | `1` | 705 |
-| `cg_is_essence_opener` | `j` | Part of the Essence / Class Desugaring section of this module. | `0` | 712 |
-| `cg_desugar_essences` | _none_ | Part of the Essence / Class Desugaring section of this module. | _no explicit yield_ | 745 |
-| `cg_find_method_fn` | `cidx key` | Part of the Essence / Class Desugaring section of this module. | `cg_mth_fn[m]` | 825 |
-| `cg_method_ret_type` | `name` | Part of the Essence / Class Desugaring section of this module. | `1` | 837 |
-| `cg_check_arity` | `name got want` | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 854 |
-| `cg_add_pend` | `name patch_pos` | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 860 |
-| `cg_emit_ref` | `name` | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 869 |
-| `cg_emit_new` | `cname` | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 889 |
-| `cg_resolve_pending_calls` | _none_ | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 918 |
-| `cg_lookup_bi` | `tbl name` | Part of the Calls & Builtins section of this module. | `0` | 937 |
-| `cg_emit_fn_call` | `name nargs ret_t` | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 965 |
-| `cg_tmp` | `pfx` | Part of the Calls & Builtins section of this module. | `concat(pfx, str(cg_tmp_depth[0]))` | 992 |
-| `cg_lookup_hlp` | `name nargs` | Part of the Calls & Builtins section of this module. | `0` | 996 |
-| `cg_emit_call` | `name nargs arg0k lastk` | Part of the Calls & Builtins section of this module. | `0` | 1014 |
-| `cg_parse_arg_list` | `pos rec_name rec_off` | Part of the Shared Arg-List & Inline Builtin Helpers section of this module. | `pos + 1` | 1183 |
-| `cg_emit_append_or_pop` | `pos` | Part of the Shared Arg-List & Inline Builtin Helpers section of this module. | `ap + 1` | 1218 |
-| `cg_step_depth` | `pos d` | Part of the Closures & Lambdas (make / spell / arrow) section of this module. | `d + 1` | 1270 |
-| `cg_find_expr_end` | `pos` | Part of the Closures & Lambdas (make / spell / arrow) section of this module. | `p` | 1284 |
-| `cg_collect_auto_caps` | `start_p end_p` | Part of the Closures & Lambdas (make / spell / arrow) section of this module. | `0` | 1302 |
-| `cg_emit_closure` | `body_pos is_expr_body has_explicit_caps` | Part of the Closures & Lambdas (make / spell / arrow) section of this module. | _no explicit yield_ | 1322 |
-| `cg_emit_list_comprehension` | `elt_pos` | Part of the Expressions section of this module. | `0 - 1` | 1437 |
-| `cg_collect_lam_words` | `pos end_c arr` | Part of the Expressions section of this module. | `pos + 1` | 1485 |
-| `cg_parse_lambda` | `pos is_paren` | Part of the Expressions section of this module. | `cg_emit_closure(lpos + 1, 1, 0)` | 1503 |
-| `cg_parse_seq_lit` | `pos close_c start_n` | Part of the Expressions section of this module. | `pos + 1` | 1532 |
-| `cg_parse_atom` | `pos` | Part of the Expressions section of this module. | `pos` | 1573 |
-| `cg_is_slice_span` | `pos` | Computes and yields `0`. | `0` | 1804 |
-| `cg_parse_postfix` | `pos` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 1822 |
-| `cg_parse_unary` | `pos` | Computes and yields `pos`. | `pos` | 1888 |
-| `cg_parse_mul` | `pos` | Computes and yields `pos`. | `pos` | 1928 |
-| `cg_emit_str_concat_coerce` | `lk rk` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 1948 |
-| `cg_parse_add` | `pos` | Computes and yields `pos`. | `pos` | 1962 |
-| `cg_parse_cmp` | `pos` | Computes and yields `pos`. | `pos` | 1988 |
-| `cg_parse_not` | `pos` | Computes and yields `pos`. | `pos` | 2049 |
-| `cg_parse_and` | `pos` | Computes and yields `pos`. | `pos` | 2058 |
-| `cg_parse_or` | `pos` | Computes and yields `pos`. | `pos` | 2073 |
-| `cg_parse_ternary` | `pos` | Computes and yields `pos`. | `pos` | 2088 |
-| `cg_parse_expr` | `pos` | Computes and yields `pos`. | `pos` | 2107 |
-| `cg_parse_block` | `pos` | Part of the Statements section of this module. | `pos` | 2139 |
-| `cg_emit_coerce_to_str` | `k` | Part of the Statements section of this module. | `0` | 2154 |
-| `cg_stmt_speak` | `pos mode` | Part of the Statements section of this module. | `pos + 1` | 2170 |
-| `cg_stmt_forge` | `pos` | Part of the Statements section of this module. | `pos` | 2229 |
-| `cg_aug_op` | `pos` | Part of the Statements section of this module. | `cg_tk_num[pos]` | 2279 |
-| `cg_skip_assign_kw` | `pos` | Part of the Statements section of this module. | `pos + 1` | 2286 |
-| `cg_stmt_target_assign` | `pos skip_lead` | Part of the Statements section of this module. | `pos` | 2293 |
-| `cg_peek_bare_assign` | `pos` | Computes and yields `0`. | `0` | 2378 |
-| `cg_stmt_if` | `pos` | Computes and yields `pos + 1`. | `pos + 1` | 2404 |
-| `cg_stmt_while` | `pos` | Computes and yields `cg_eat_end(pos)`. | `cg_eat_end(pos)` | 2437 |
-| `cg_stmt_for` | `pos` | Computes and yields `cg_eat_end(pos)`. | `cg_eat_end(pos)` | 2451 |
-| `cg_stmt_attempt` | `pos` | Computes and yields `cg_eat_end(cg_parse_block(cg_opt_c(look2 + 1, 302)))`. | `cg_eat_end(cg_parse_block(cg_opt_c(look2 + 1, 302)))` | 2500 |
-| `cg_emit_pat_opt` | `pos subj_t` | Computes and yields `pos + 1`. | `pos + 1` | 2549 |
-| `cg_stmt_discern` | `pos` | Computes and yields `pos`. | `pos` | 2574 |
-| `cg_parse_params` | `pos` | Computes and yields `cg_opt_c(pos, 302)`. | `cg_opt_c(pos, 302)` | 2618 |
-| `cg_stmt_func` | `pos` | Computes and yields `cg_eat_end(pos)`. | `cg_eat_end(pos)` | 2661 |
-| `cg_push_loop_jp` | `arr_p arr_d jp` | Computes and yields `0`. | `0` | 2709 |
-| `cg_parse_stmt` | `pos` | Computes and yields `pos`. | `pos` | 2717 |
-| `cg_run_pass` | `skip_defs` | Part of the Top-Level Compilation Driver section of this module. | `pos` | 2836 |
-| `v1_compile_source` | `src` | Part of the Top-Level Compilation Driver section of this module. | _no explicit yield_ | 2860 |
+| `str_eq` | `a b` | Byte-exact string comparison, used instead of host equality so both tracks agree. | `1` | 24 |
+| `_tc_in_words` | `pat w` | Part of the 1. Character, Text & List Helpers (Zero External Imports) section of this module. | `1` | 31 |
+| `text_starts_with` | `s prefix` | Part of the 1. Character, Text & List Helpers (Zero External Imports) section of this module. | `0` | 38 |
+| `text_ends_with` | `s suffix` | Part of the 1. Character, Text & List Helpers (Zero External Imports) section of this module. | `0` | 49 |
+| `list_append` | `xs item` | Part of the 1. Character, Text & List Helpers (Zero External Imports) section of this module. | `out` | 61 |
+| `list_clone` | `xs` | Part of the 1. Character, Text & List Helpers (Zero External Imports) section of this module. | `out` | 73 |
+| `_tc_is_digit` | `c` | Part of the 1. Character, Text & List Helpers (Zero External Imports) section of this module. | `1` | 84 |
+| `_tc_is_alpha` | `c` | Part of the 1. Character, Text & List Helpers (Zero External Imports) section of this module. | `1` | 91 |
+| `_tc_is_alnum` | `c` | Part of the 1. Character, Text & List Helpers (Zero External Imports) section of this module. | `1` | 107 |
+| `_tc_only_newlines` | `src a b` | Part of the 1. Character, Text & List Helpers (Zero External Imports) section of this module. | `concat(out, "")` | 114 |
+| `_tc_lex` | `src` | Part of the 2. Position-Tracking Lexer section of this module. | _no explicit yield_ | 141 |
+| `_tc_idx` | `st offset` | Part of the 3. Token Stream & State Accessors section of this module. | `toks[0] - 1` | 323 |
+| `_tc_tk_at` | `st offset` | Part of the 3. Token Stream & State Accessors section of this module. | `st[0][1][_tc_idx(st, offset)]` | 332 |
+| `_tc_tt_at` | `st offset` | Part of the 3. Token Stream & State Accessors section of this module. | `concat(st[0][2][_tc_idx(st, offset)], "")` | 336 |
+| `_tc_tl_at` | `st offset` | Part of the 3. Token Stream & State Accessors section of this module. | `st[0][3][_tc_idx(st, offset)]` | 340 |
+| `_tc_ts_at` | `st offset` | Part of the 3. Token Stream & State Accessors section of this module. | `st[0][4][_tc_idx(st, offset)]` | 344 |
+| `_tc_te_at` | `st offset` | Part of the 3. Token Stream & State Accessors section of this module. | `st[0][5][_tc_idx(st, offset)]` | 348 |
+| `_tc_adv` | `st` | Part of the 3. Token Stream & State Accessors section of this module. | `0` | 352 |
+| `_tc_is_id` | `st offset word` | Part of the 3. Token Stream & State Accessors section of this module. | `0` | 360 |
+| `_tc_is_op` | `st offset sym` | Part of the 3. Token Stream & State Accessors section of this module. | `0` | 367 |
+| `_tc_skip_nl` | `st` | Part of the 3. Token Stream & State Accessors section of this module. | `0` | 374 |
+| `_tc_add_diag` | `st line code msg` | Part of the 3. Token Stream & State Accessors section of this module. | `0` | 381 |
+| `_tc_add_span` | `st start_i end_i rep` | Part of the 3. Token Stream & State Accessors section of this module. | `0` | 390 |
+| `_tc_trim_left_ws` | `src pos` | Back up start_i across horizontal spaces/tabs on the same line for tidy erasure | `p` | 403 |
+| `_tc_split_top` | `s sep_code` | Part of the 4. Type String Algebra & Registries section of this module. | `parts` | 418 |
+| `_tc_list_has_str` | `xs s` | Part of the 4. Type String Algebra & Registries section of this module. | `1` | 459 |
+| `_tc_make_union` | `raw_parts` | Part of the 4. Type String Algebra & Registries section of this module. | `"any"` | 471 |
+| `_tc_join_two_types` | `a b` | Part of the 4. Type String Algebra & Registries section of this module. | `concat(a, "")` | 504 |
+| `_tc_generic_inner1` | `t prefix` | Part of the 4. Type String Algebra & Registries section of this module. | `concat(trim(substr(t, plen, length(t) - plen - 1)), "")` | 511 |
+| `_tc_result_parts` | `t` | Part of the 4. Type String Algebra & Registries section of this module. | `ps` | 519 |
+| `_tc_fn_type_parts` | `t` | Part of the 4. Type String Algebra & Registries section of this module. | `mklist(0)` | 536 |
+| `_tc_tome_struct_fields` | `t` | Part of the 4. Type String Algebra & Registries section of this module. | `mklist(0)` | 579 |
+| `_tc_find_by_name` | `xs name` | Part of the 4. Type String Algebra & Registries section of this module. | `item` | 607 |
+| `_tc_find_shape` | `st sname` | Computes and yields `_tc_find_by_name(st[4], sname)`. | `_tc_find_by_name(st[4], sname)` | 619 |
+| `_tc_find_comp` | `st cname` | Computes and yields `_tc_find_by_name(st[5], cname)`. | `_tc_find_by_name(st[5], cname)` | 623 |
+| `_tc_find_func` | `st fname` | Computes and yields `_tc_find_by_name(st[6], fname)`. | `_tc_find_by_name(st[6], fname)` | 627 |
+| `_tc_has_kind` | `st kname` | Computes and yields `_tc_list_has_str(st[7], kname)`. | `_tc_list_has_str(st[7], kname)` | 631 |
+| `_tc_is_known_custom_type` | `st tname` | Computes and yields `1`. | `1` | 635 |
+| `_tc_is_numeric` | `t` | Computes and yields `_tc_in_words("\\|int\\|float\\|", t)`. | `_tc_in_words("\|int\|float\|", t)` | 642 |
+| `_tc_shape_field` | `sh fname` | Computes and yields `_tc_find_by_name(sh[1], fname)`. | `_tc_find_by_name(sh[1], fname)` | 646 |
+| `_tc_tome_lookup` | `sfields fname` | Computes and yields `concat(sf[1], "")`. | `concat(sf[1], "")` | 650 |
+| `_tc_is_assignable` | `src_t dst_t st` | Computes and yields `1`. | `1` | 662 |
+| `_tc_check_tome_vs_target` | `st src_t dst_t line` | Computes and yields `0`. | `0` | 829 |
+| `_tc_parse_atom_type` | `st emit_err` | Part of the 5. Type Expression Parser section of this module. | `concat("fn(", concat(join(ptypes, ", "), concat(") -> ", rtype)))` | 884 |
+| `_tc_parse_type` | `st emit_err` | Part of the 5. Type Expression Parser section of this module. | `_tc_make_union(parts)` | 991 |
+| `_tc_scope_new` | `parent` | Part of the 6. Lexical Scopes & Narrowing Engine section of this module. | `sc` | 1005 |
+| `_tc_scope_clone` | `sc` | Part of the 6. Lexical Scopes & Narrowing Engine section of this module. | `out` | 1014 |
+| `_tc_scope_lookup` | `sc name` | Returns [found_flag, type_str, is_explicit, scope_level (0=local, 1=parent)] | `r` | 1024 |
+| `_tc_scope_get` | `sc name` | Part of the 6. Lexical Scopes & Narrowing Engine section of this module. | `concat(info[1], "")` | 1056 |
+| `_tc_scope_bind` | `sc name typ is_exp` | Part of the 6. Lexical Scopes & Narrowing Engine section of this module. | `0` | 1061 |
+| `_tc_scope_narrow` | `sc name narrowed_t` | Part of the 6. Lexical Scopes & Narrowing Engine section of this module. | `0` | 1082 |
+| `_tc_remove_from_type` | `cur_t rem_t` | Part of the 6. Lexical Scopes & Narrowing Engine section of this module. | `concat(opt_inner, "")` | 1089 |
+| `_tc_typeof_tag_to_type` | `tag cur_t` | Part of the 6. Lexical Scopes & Narrowing Engine section of this module. | `"text\|text"` | 1126 |
+| `_tc_push_nar` | `out vname th_t el_t is_compound` | Part of the 6. Lexical Scopes & Narrowing Engine section of this module. | `list_append(out, tr)` | 1182 |
+| `_tc_extract_narrowings` | `st s_idx e_idx sc` | Part of the 6. Lexical Scopes & Narrowing Engine section of this module. | _no explicit yield_ | 1193 |
+| `_tc_apply_narrowings` | `sc nars branch_idx` | Computes and yields `0`. | `0` | 1294 |
+| `_tc_pass0_names` | `st` | Part of the 7. Pass 0 & Pass 1: Shape, Component & Function Collectors section of this module. | `0` | 1310 |
+| `_tc_parse_one_param` | `st emit_err record_spans eat_comma` | Parses parameter list for `to`, `conjure`, `component`, or `make`. Supports both `(p1: T1, p2?: T2)` and `with p1: T1 p2?: T2`! Returns list of [pname, ptype, is_opt, has_ann] | `pe` | 1335 |
+| `_tc_parse_param_list` | `st emit_err record_spans` | Part of the 7. Pass 0 & Pass 1: Shape, Component & Function Collectors section of this module. | `params` | 1380 |
+| `_tc_build_fn_sig_type` | `params ret_type` | Part of the 7. Pass 0 & Pass 1: Shape, Component & Function Collectors section of this module. | `concat("fn(", concat(join(pts, ", "), concat(") -> ", ret_type)))` | 1412 |
+| `_tc_update_shape_fields` | `st sname fields` | Part of the 7. Pass 0 & Pass 1: Shape, Component & Function Collectors section of this module. | `0` | 1427 |
+| `_tc_update_comp_props` | `st cname props line` | Part of the 7. Pass 0 & Pass 1: Shape, Component & Function Collectors section of this module. | `0` | 1435 |
+| `_tc_parse_ret_ann` | `st record_spans` | Part of the 7. Pass 0 & Pass 1: Shape, Component & Function Collectors section of this module. | `[0, "any"]` | 1444 |
+| `_tc_eat_end` | `st` | Part of the 7. Pass 0 & Pass 1: Shape, Component & Function Collectors section of this module. | `0` | 1457 |
+| `_tc_pass1_collect` | `st` | Part of the 7. Pass 0 & Pass 1: Shape, Component & Function Collectors section of this module. | _no explicit yield_ | 1464 |
+| `_tc_builtin_fixed_table` | _none_ | Part of the 8. Built-in Function Signatures & Call Verification section of this module. | `t1 + t2 + t3 + t4 + t5 + t6` | 1564 |
+| `_tc_is_builtin` | `name` | Part of the 8. Built-in Function Signatures & Call Verification section of this module. | `1` | 1574 |
+| `_tc_expect_arg` | `st fn_name idx actual_t expected_t line` | Part of the 8. Built-in Function Signatures & Call Verification section of this module. | `0` | 1584 |
+| `_tc_expect_arity` | `st fn_name argc want line` | Part of the 8. Built-in Function Signatures & Call Verification section of this module. | `0` | 1591 |
+| `_tc_check_builtin_call` | `st name arg_types line` | Part of the 8. Built-in Function Signatures & Call Verification section of this module. | `"option<any>"` | 1599 |
+| `_tc_verify_prop_map` | `st cname props pairs line` | Part of the 8. Built-in Function Signatures & Call Verification section of this module. | `"text"` | 1698 |
+| `_tc_check_comp_props_call` | `st comp arg_types named_pairs line` | Part of the 8. Built-in Function Signatures & Call Verification section of this module. | `_tc_verify_prop_map(st, cname, props, named_pairs, line)` | 1735 |
+| `_tc_check_user_fn_call` | `st fn_rec arg_types line` | Computes and yields `concat(ret_t, "")`. | `concat(ret_t, "")` | 1763 |
+| `_tc_check_fn_value_call` | `st label fn_t arg_types line` | Computes and yields `"any"`. | `"any"` | 1806 |
+| `_tc_dispatch_call` | `st name arg_types named_pairs line` | Computes and yields `_tc_check_comp_props_call(st, comp, arg_types, named_pairs, line)`. | `_tc_check_comp_props_call(st, comp, arg_types, named_pairs, line)` | 1830 |
+| `_tc_can_start_with_arg` | `st` | Part of the 9. Recursive-Descent Expression Type Checker section of this module. | `1` | 1875 |
+| `_tc_index_access_type` | `st target_t idx_t idx_lit_key has_lit_key line` | Helper pointer cell for checking lambda bodies (wired after statement checker) | `"any"` | 1897 |
+| `_tc_field_access_type` | `st target_t fname line` | Part of the 9. Recursive-Descent Expression Type Checker section of this module. | `"any"` | 1954 |
+| `_tc_check_bin_arith` | `st op lt rt line` | Part of the 9. Recursive-Descent Expression Type Checker section of this module. | `"any"` | 1988 |
+| `_tc_check_rel_cmp` | `st op lt rt line` | Part of the 9. Recursive-Descent Expression Type Checker section of this module. | `"bool"` | 2031 |
+| `_tc_parse_paren_exprs` | `st` | Part of the 9. Recursive-Descent Expression Type Checker section of this module. | `out` | 2045 |
+| `_tc_expr_prec` | `st prec` | Computes and yields `concat(lt, "")`. | `concat(lt, "")` | 2070 |
+| `_tc_parse_expr` | `st` | Computes and yields `_tc_expr_prec(st, 0)`. | `_tc_expr_prec(st, 0)` | 2504 |
+| `_tc_at_block_terminator` | `st` | Part of the 10. Statement & Block Type Checker (Pass 2) section of this module. | `1` | 2510 |
+| `_tc_assign_var` | `st vname has_ann ann_t rhs_t line` | Part of the 10. Statement & Block Type Checker (Pass 2) section of this module. | `0` | 2524 |
+| `_tc_merge_branch_scopes` | `dst_sc s1 s2 strict_mode` | Merge inferred bindings from two branches back into parent scope | `0` | 2576 |
+| `_tc_check_block` | `st` | `_tc_check_block` checks statements until a block terminator and returns 1 if the block definitely returns/throws on all paths, else 0. | `def_ret` | 2607 |
+| `_tc_check_if_chain` | `st` | Part of the 10. Statement & Block Type Checker (Pass 2) section of this module. | `0` | 2622 |
+| `_tc_check_stmt` | `st` | Part of the 10. Statement & Block Type Checker (Pass 2) section of this module. | `0` | 2697 |
+| `_tc_format_shape_sig` | `sh` | Part of the 11. Core Runner, Environment Builder & Span Erasure section of this module. | `concat("shape{", concat(join(parts, ", "), "}"))` | 3112 |
+| `_tc_build_env_summary` | `st` | Part of the 11. Core Runner, Environment Builder & Span Erasure section of this module. | `env` | 3128 |
+| `_tc_new_state` | `source strict_mode` | Part of the 11. Core Runner, Environment Builder & Span Erasure section of this module. | `[_tc_lex(source), 0, strict_mode, mklist(0), mklist(0), mklist(0), mklist(0), mklist(0), g` | 3151 |
+| `_tc_run_engine` | `source strict_mode` | Part of the 11. Core Runner, Environment Builder & Span Erasure section of this module. | `st` | 3156 |
+| `_tc_sort_spans` | `spans` | Part of the 11. Core Runner, Environment Builder & Span Erasure section of this module. | `arr` | 3173 |
+| `_tc_check_mode` | `source strict_mode` | Part of the 12. Public APIs section of this module. | `[ok, st[3], _tc_build_env_summary(st)]` | 3192 |
+| `tc_check` | `source` | Part of the 12. Public APIs section of this module. | `_tc_check_mode(source, 0)` | 3201 |
+| `tc_check_strict` | `source` | Part of the 12. Public APIs section of this module. | `_tc_check_mode(source, 1)` | 3205 |
+| `tc_format_diagnostics` | `diags` | tc_format_diagnostics(diags) -> human-readable multi-line report string | `"No type errors found (0 diagnostics)."` | 3210 |
+| `tc_strip_types` | `source` | tc_strip_types(source) -> canonical untyped SDEV source string (preserving line numbers) | `concat(source, "")` | 3226 |
+| `tc_env_get` | `env name` | Convenience helper to read a symbol's inferred/declared type from `res[2]` | `concat(vs[i], "")` | 3257 |
+| `tc_format_env` | `env` | Part of the 12. Public APIs section of this module. | `""` | 3271 |
 
-#### `lang\compiler\v1_driver.sdev`
+#### `lang/compiler/typecheck_cli.sdev`
+
+SDEV Static Type Checker & Type Erasure CLI Driver (lang/compiler/typecheck_cli.sdev) — Gap 1 Authored in 100% pure SDEV v2 — runs on Seed VM and native binaries. Usage: sdev-vm lang/compiler/typecheck_cli.sdev [--strict] [--env] <file.sdev> sdev-vm lang/compiler/typecheck_cli.sdev --emit-erased [-o out.sdev] <file.sdev>
+
+1 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `tc_cli_usage` | _none_ | Computes and yields `0`. | `0` | 14 |
+
+#### `lang/compiler/v1_codegen.sdev`
+
+SDEV v1 Self-Hosted Bytecode Codegen — authored in pure SDEV. Compiles SDEV v1 source code into Seed VM bytecode & string pool (< 28 KB hoisted bytecode so Seed VM drivers compile cleanly on Seed VM).
+
+108 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `cg_is_digit` | `c` | Part of the Character & String Helpers section of this module. | `1` | 75 |
+| `cg_hex_val` | `c` | Part of the Character & String Helpers section of this module. | `c - 48` | 82 |
+| `cg_is_alpha` | `c` | Part of the Character & String Helpers section of this module. | `1` | 95 |
+| `cg_is_quote` | `c` | Part of the Character & String Helpers section of this module. | `1` | 102 |
+| `cg_str_eq` | `a b` | Part of the Character & String Helpers section of this module. | `1` | 109 |
+| `cg_in` | `pat w` | Part of the Character & String Helpers section of this module. | `1` | 116 |
+| `cg_num_pair` | `lk rk` | Operands of a numeric op are on the stack (left below right). When one is a float and the other an int, convert the int (I2F) and answer 1: the caller emits the float opcode. | `1` | 130 |
+| `cg_elem_t` | `k` | Part of the Floats section of this module. | `1` | 151 |
+| `cg_dec_f64` | `digits sc` | Decimal literal digits + digits after the point -> f64: one correctly rounded division, exact while the digits fit in 2^53. | `acc / p` | 163 |
+| `cg_flt_key` | `is_loc name` | A variable that is ever assigned a float (and never a text, list or tome) is a float everywhere in its scope: stores convert ints, loads read it as a float. The sets fill during the pass-1 iterations, before emission. Locals walked outside a known function (pass 2 skipping bodies) are left alone: their keys would mix every function's names. | `concat("\|", concat(str(cg_cur_fn[0]), concat(":", concat(name, "\|"))))` | 184 |
+| `cg_flt_sticky` | `is_loc name` | Part of the Floats section of this module. | `0` | 191 |
+| `cg_flt_note` | `is_loc name t` | Part of the Floats section of this module. | `0` | 202 |
+| `cg_prelink_source` | `s` | Part of the Prelinker (use / summon / link) section of this module. | `out` | 220 |
+| `cg_push_tok` | `kind num num2 txt` | Part of the Tokenizer (with f-string desugaring) section of this module. | `0` | 253 |
+| `cg_two_op` | `c nx` | Part of the Tokenizer (with f-string desugaring) section of this module. | `0` | 266 |
+| `cg_scan_string` | `src start_j quote is_raw` | Part of the Tokenizer (with f-string desugaring) section of this module. | `j + 1` | 278 |
+| `cg_scan_digits` | `src i base` | Part of the Tokenizer (with f-string desugaring) section of this module. | `i` | 310 |
+| `cg_emit_fstr_tokens` | `content` | Part of the Tokenizer (with f-string desugaring) section of this module. | `0` | 334 |
+| `cg_tokenize_into` | `src` | Part of the Tokenizer (with f-string desugaring) section of this module. | _no explicit yield_ | 388 |
+| `cg_emit_byte` | `b` | Part of the Bytecode & String Pool Emission section of this module. | `0` | 472 |
+| `cg_emit2` | `a b` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 483 |
+| `cg_op_t` | `b t` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 488 |
+| `cg_intern_str` | `s` | Part of the Bytecode & String Pool Emission section of this module. | `0` | 493 |
+| `cg_emit_u16` | `v` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 528 |
+| `cg_emit_i32` | `v` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 532 |
+| `cg_emit_push_str` | `s` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 537 |
+| `cg_emit_push_i32` | `v` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 543 |
+| `cg_emit_push_f64` | `fval` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 548 |
+| `cg_emit_jmp` | `op` | Part of the Bytecode & String Pool Emission section of this module. | `p` | 557 |
+| `cg_patch_i16` | `pos target` | Part of the Bytecode & String Pool Emission section of this module. | `0` | 564 |
+| `cg_emit_back` | `target` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 576 |
+| `cg_find_in_tbl` | `tbl_names tbl_count name` | Part of the Symbol & Type Tables section of this module. | `k - 1` | 583 |
+| `cg_intern_name` | `name` | Part of the Symbol & Type Tables section of this module. | `k` | 595 |
+| `cg_add_local` | `name` | Part of the Symbol & Type Tables section of this module. | `n - 1` | 611 |
+| `cg_emit_load_ident` | `name` | Part of the Symbol & Type Tables section of this module. | `0` | 623 |
+| `cg_emit_store_ident` | `name` | Part of the Symbol & Type Tables section of this module. | `0` | 643 |
+| `cg_set_ident_type` | `name t` | Part of the Symbol & Type Tables section of this module. | `0` | 669 |
+| `cg_record_field_type` | `name t` | Part of the Symbol & Type Tables section of this module. | `0` | 681 |
+| `cg_record_param_type` | `fn_idx arg_i t` | Part of the Symbol & Type Tables section of this module. | `0` | 697 |
+| `cg_apply_param_types` | `fn_idx n_params` | Part of the Symbol & Type Tables section of this module. | _no explicit yield_ | 719 |
+| `cg_is_op_c` | `pos c` | Part of the Token Classifiers section of this module. | `1` | 735 |
+| `cg_is_word` | `pos w` | Part of the Token Classifiers section of this module. | `cg_str_eq(cg_tk_txt[pos], w)` | 742 |
+| `cg_word_in` | `pos pat` | Part of the Token Classifiers section of this module. | `cg_in(pat, cg_tk_txt[pos])` | 749 |
+| `cg_skip_nl` | `pos` | Part of the Token Classifiers section of this module. | `pos` | 756 |
+| `cg_opt_c` | `pos c` | Part of the Token Classifiers section of this module. | `pos + 1` | 763 |
+| `cg_eat_end` | `pos` | Part of the Token Classifiers section of this module. | `pos + 1` | 770 |
+| `cg_eat_rparen` | `pos` | Part of the Token Classifiers section of this module. | `cg_opt_c(cg_skip_nl(pos), 41)` | 777 |
+| `cg_patch_list` | `pos_arr dep_arr target` | Part of the Token Classifiers section of this module. | `0` | 781 |
+| `cg_add_mth` | `ci mkey mfn sup` | Part of the Essence / Class Desugaring section of this module. | `0` | 801 |
+| `cg_is_stmt_start` | `j` | Part of the Essence / Class Desugaring section of this module. | `1` | 811 |
+| `cg_is_essence_opener` | `j` | Part of the Essence / Class Desugaring section of this module. | `0` | 818 |
+| `cg_desugar_essences` | _none_ | Part of the Essence / Class Desugaring section of this module. | _no explicit yield_ | 851 |
+| `cg_find_method_fn` | `cidx key` | Part of the Essence / Class Desugaring section of this module. | `cg_mth_fn[m]` | 931 |
+| `cg_method_ret_type` | `name` | Part of the Essence / Class Desugaring section of this module. | `1` | 943 |
+| `cg_check_arity` | `name got want` | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 960 |
+| `cg_add_pend` | `name patch_pos` | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 966 |
+| `cg_emit_ref` | `name` | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 975 |
+| `cg_emit_new` | `cname` | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 995 |
+| `cg_resolve_pending_calls` | _none_ | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 1024 |
+| `cg_lookup_bi` | `tbl name` | Part of the Calls & Builtins section of this module. | `0` | 1043 |
+| `cg_emit_fn_call` | `name nargs ret_t` | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 1071 |
+| `cg_tmp` | `pfx` | Part of the Calls & Builtins section of this module. | `concat(pfx, str(cg_tmp_depth[0]))` | 1098 |
+| `cg_lookup_hlp` | `name nargs` | Part of the Calls & Builtins section of this module. | `0` | 1102 |
+| `cg_emit_call` | `name nargs arg0k lastk` | Part of the Calls & Builtins section of this module. | `0` | 1120 |
+| `cg_parse_arg_list` | `pos rec_name rec_off` | Part of the Shared Arg-List & Inline Builtin Helpers section of this module. | `pos + 1` | 1295 |
+| `cg_emit_append_or_pop` | `pos` | Part of the Shared Arg-List & Inline Builtin Helpers section of this module. | `ap + 1` | 1342 |
+| `cg_step_depth` | `pos d` | Part of the Closures & Lambdas (make / spell / arrow) section of this module. | `d + 1` | 1393 |
+| `cg_find_expr_end` | `pos` | Part of the Closures & Lambdas (make / spell / arrow) section of this module. | `p` | 1407 |
+| `cg_collect_auto_caps` | `start_p end_p` | Part of the Closures & Lambdas (make / spell / arrow) section of this module. | `0` | 1425 |
+| `cg_emit_closure` | `body_pos is_expr_body has_explicit_caps` | Part of the Closures & Lambdas (make / spell / arrow) section of this module. | _no explicit yield_ | 1445 |
+| `cg_emit_list_comprehension` | `elt_pos` | Part of the Expressions section of this module. | `0 - 1` | 1560 |
+| `cg_collect_lam_words` | `pos end_c arr` | Part of the Expressions section of this module. | `pos + 1` | 1608 |
+| `cg_parse_lambda` | `pos is_paren` | Part of the Expressions section of this module. | `cg_emit_closure(lpos + 1, 1, 0)` | 1626 |
+| `cg_parse_seq_lit` | `pos close_c start_n` | Part of the Expressions section of this module. | `pos + 1` | 1655 |
+| `cg_seq_items` | `pos close_c to_flt` | Items of a list literal; cg_seq_info = [all text, any float, all numbers, count]. With to_flt, int items are converted to floats. | `cg_opt_c(pos, close_c)` | 1686 |
+| `cg_parse_atom` | `pos` | Part of the Expressions section of this module. | `pos` | 1728 |
+| `cg_is_slice_span` | `pos` | Computes and yields `0`. | `0` | 1953 |
+| `cg_parse_postfix` | `pos` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 1971 |
+| `cg_parse_unary` | `pos` | Computes and yields `pos`. | `pos` | 2040 |
+| `cg_parse_mul` | `pos` | Computes and yields `pos`. | `pos` | 2080 |
+| `cg_emit_str_concat_coerce` | `lk rk` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 2104 |
+| `cg_parse_add` | `pos` | Computes and yields `pos`. | `pos` | 2118 |
+| `cg_parse_cmp` | `pos` | Computes and yields `pos`. | `pos` | 2146 |
+| `cg_parse_not` | `pos` | Computes and yields `pos`. | `pos` | 2207 |
+| `cg_parse_and` | `pos` | Computes and yields `pos`. | `pos` | 2216 |
+| `cg_parse_or` | `pos` | Computes and yields `pos`. | `pos` | 2231 |
+| `cg_parse_ternary` | `pos` | Computes and yields `pos`. | `pos` | 2246 |
+| `cg_parse_expr` | `pos` | Computes and yields `pos`. | `pos` | 2265 |
+| `cg_parse_block` | `pos` | Part of the Statements section of this module. | `pos` | 2297 |
+| `cg_emit_coerce_to_str` | `k` | Part of the Statements section of this module. | `0` | 2312 |
+| `cg_stmt_speak` | `pos mode` | Part of the Statements section of this module. | `pos + 1` | 2332 |
+| `cg_stmt_forge` | `pos` | Part of the Statements section of this module. | `pos` | 2391 |
+| `cg_aug_op` | `pos` | Part of the Statements section of this module. | `cg_tk_num[pos]` | 2441 |
+| `cg_skip_assign_kw` | `pos` | Part of the Statements section of this module. | `pos + 1` | 2448 |
+| `cg_stmt_target_assign` | `pos skip_lead` | Part of the Statements section of this module. | `pos` | 2455 |
+| `cg_peek_bare_assign` | `pos` | Computes and yields `0`. | `0` | 2547 |
+| `cg_stmt_if` | `pos` | Computes and yields `pos + 1`. | `pos + 1` | 2573 |
+| `cg_stmt_while` | `pos` | Computes and yields `cg_eat_end(pos)`. | `cg_eat_end(pos)` | 2606 |
+| `cg_stmt_for` | `pos` | Computes and yields `cg_eat_end(pos)`. | `cg_eat_end(pos)` | 2620 |
+| `cg_stmt_attempt` | `pos` | Computes and yields `cg_eat_end(cg_parse_block(cg_opt_c(look2 + 1, 302)))`. | `cg_eat_end(cg_parse_block(cg_opt_c(look2 + 1, 302)))` | 2669 |
+| `cg_emit_pat_opt` | `pos subj_t` | Computes and yields `pos + 1`. | `pos + 1` | 2718 |
+| `cg_stmt_discern` | `pos` | Computes and yields `pos`. | `pos` | 2743 |
+| `cg_parse_params` | `pos` | Computes and yields `cg_opt_c(pos, 302)`. | `cg_opt_c(pos, 302)` | 2787 |
+| `cg_stmt_func` | `pos` | Computes and yields `cg_eat_end(pos)`. | `cg_eat_end(pos)` | 2830 |
+| `cg_push_loop_jp` | `arr_p arr_d jp` | Computes and yields `0`. | `0` | 2878 |
+| `cg_parse_stmt` | `pos` | Computes and yields `pos`. | `pos` | 2886 |
+| `cg_run_pass` | `skip_defs` | Part of the Top-Level Compilation Driver section of this module. | `pos` | 3005 |
+| `v1_compile_source` | `src` | Part of the Top-Level Compilation Driver section of this module. | _no explicit yield_ | 3029 |
+
+#### `lang/compiler/v1_driver.sdev`
 
 SDEV v1 Self-Hosted Compiler Driver — authored in SDEV v2. Reads SDEV v1 source from virtual <stdin>, compiles it to Seed VM bytecode and string pool via v1_compile_source, and writes: <bc_len> <bc_bytes...> <pool_len> <pool_bytes...>
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang\compiler\v1_ir.sdev`
+#### `lang/compiler/v1_ir.sdev`
 
 SDEV v1 High-Level Stack IR Compiler, Disassembler & VM — authored in pure SDEV. Targets the SDEV v1 high-level IR opcode set: PUSH_NUM, PUSH_STR, PUSH_BOOL, PUSH_NULL, LOAD, STORE, DEFINE, ADD, SUB, MUL, DIV, MOD, POW, NEG, EQ, NEQ, LT, GT, LTE, GTE, AND, OR, NOT, JUMP, JUMP_IF_FALSE, JUMP_IF_TRUE, MAKE_FUNC, CALL, RETURN, MAKE_LIST, MAKE_DICT, INDEX_GET, INDEX_SET, MEMBER_GET, MEMBER_SET, POP, DUP, SWAP, HALT
 
@@ -18142,7 +18800,7 @@ SDEV v1 High-Level Stack IR Compiler, Disassembler & VM — authored in pure SDE
 | `ir_mkval` | `tag payload extra` | Part of the IR Stack VM Runner section of this module. | `box` | 766 |
 | `v1_ir_run` | `chunk` | Part of the IR Stack VM Runner section of this module. | _no explicit yield_ | 774 |
 
-#### `lang\compiler\v1_lexer.sdev`
+#### `lang/compiler/v1_lexer.sdev`
 
 SDEV v1 Lexer — authored in pure SDEV. Tokenizes SDEV v1 source code into a list of typed token records and can stream them via `say`: N=<int>             integer literal (decimal, 0x hex, 0b bin, 0o oct) F=<mantissa>:<sc>   floating-point literal (value = mantissa / 10^sc) I=<ident>           identifier or v1 keyword S=<text>            string literal (contents only, escapes decoded) FS=<text>           format string literal (f"..." / f'...') P=<op>              single- or multi-char punctuation / operator NL                  newline EOF                 end of source
 
@@ -18161,7 +18819,7 @@ SDEV v1 Lexer — authored in pure SDEV. Tokenizes SDEV v1 source code into a li
 | `v1_lex_list` | `src` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 170 |
 | `v1_lex` | `src` | Computes and yields `toks`. | `toks` | 395 |
 
-#### `lang\compiler\v1_parser.sdev`
+#### `lang/compiler/v1_parser.sdev`
 
 SDEV v1 Recursive-Descent Parser — authored in pure SDEV. Reads tokens from the global token arrays (`tk_kind`, `tk_num`, `tk_num2`, `tk_txt`, `tk_count`) and emits canonical Reverse Polish Notation (RPN) nodes into `rpn_out` (and optionally to stdout via `say`). Token kinds expected: 1 = INT (tk_num) 2 = IDENT / keyword (tk_txt) 3 = STRING (tk_txt) 4 = OP / punct (tk_num: ASCII or multi-char codes 300..320) 5 = NL 6 = FLOAT (tk_num = mantissa, tk_num2 = scale) 7 = FSTRING (tk_txt)
 
@@ -18193,118 +18851,124 @@ SDEV v1 Recursive-Descent Parser — authored in pure SDEV. Reads tokens from th
 | `v1_rpn_block` | `pos` | Part of the Statement parser (RPN) section of this module. | `pos` | 559 |
 | `v1_parse_rpn_stmt` | `pos` | Part of the Statement parser (RPN) section of this module. | `pos` | 579 |
 
-#### `lang\compiler\v1_self.sdev`
+#### `lang/compiler/v1_self.sdev`
 
 SDEV v1 Self-Hosted Compiler — authored 100% in SDEV v1 syntax. Self-compiling SDEV v1 -> Seed VM bytecode compiler + driver. Reads SDEV v1 source from virtual <stdin>, compiles via v1_compile_source, and writes: <bc_len> <bc_bytes...> <pool_len> <pool_bytes...>
 
-102 functions.
+108 functions.
 
 | Function | Parameters | What it does | Returns | Line |
 | --- | --- | --- | --- | --- |
-| `cg_is_digit` | `c` | Part of the Character & String Helpers section of this module. | `1` | 74 |
-| `cg_hex_val` | `c` | Part of the Character & String Helpers section of this module. | `c - 48` | 81 |
-| `cg_is_alpha` | `c` | Part of the Character & String Helpers section of this module. | `1` | 94 |
-| `cg_is_quote` | `c` | Part of the Character & String Helpers section of this module. | `1` | 101 |
-| `cg_str_eq` | `a, b` | Part of the Character & String Helpers section of this module. | `1` | 108 |
-| `cg_in` | `pat, w` | Part of the Character & String Helpers section of this module. | `1` | 115 |
-| `cg_both_float` | `a, b` | Part of the Character & String Helpers section of this module. | `1` | 122 |
-| `cg_prelink_source` | `s` | Part of the Prelinker (use / summon / link) section of this module. | `out` | 131 |
-| `cg_push_tok` | `kind, num, num2, txt` | Part of the Tokenizer (with f-string desugaring) section of this module. | `0` | 164 |
-| `cg_two_op` | `c, nx` | Part of the Tokenizer (with f-string desugaring) section of this module. | `0` | 177 |
-| `cg_scan_string` | `src, start_j, quote, is_raw` | Part of the Tokenizer (with f-string desugaring) section of this module. | `j + 1` | 189 |
-| `cg_scan_digits` | `src, i, base` | Part of the Tokenizer (with f-string desugaring) section of this module. | `i` | 221 |
-| `cg_emit_fstr_tokens` | `content` | Part of the Tokenizer (with f-string desugaring) section of this module. | `0` | 245 |
-| `cg_tokenize_into` | `src` | Part of the Tokenizer (with f-string desugaring) section of this module. | _no explicit yield_ | 299 |
-| `cg_emit_byte` | `b` | Part of the Bytecode & String Pool Emission section of this module. | `0` | 389 |
-| `cg_emit2` | `a, b` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 400 |
-| `cg_op_t` | `b, t` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 405 |
-| `cg_intern_str` | `s` | Part of the Bytecode & String Pool Emission section of this module. | `0` | 410 |
-| `cg_emit_u16` | `v` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 445 |
-| `cg_emit_i32` | `v` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 449 |
-| `cg_emit_push_str` | `s` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 454 |
-| `cg_emit_push_i32` | `v` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 460 |
-| `cg_emit_push_f64` | `fval` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 465 |
-| `cg_emit_jmp` | `op` | Part of the Bytecode & String Pool Emission section of this module. | `p` | 474 |
-| `cg_patch_i16` | `pos, target` | Part of the Bytecode & String Pool Emission section of this module. | `0` | 481 |
-| `cg_emit_back` | `target` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 493 |
-| `cg_find_in_tbl` | `tbl_names, tbl_count, name` | Part of the Symbol & Type Tables section of this module. | `k - 1` | 500 |
-| `cg_intern_name` | `name` | Part of the Symbol & Type Tables section of this module. | `k` | 512 |
-| `cg_add_local` | `name` | Part of the Symbol & Type Tables section of this module. | `n - 1` | 528 |
-| `cg_emit_load_ident` | `name` | Part of the Symbol & Type Tables section of this module. | `0` | 540 |
-| `cg_emit_store_ident` | `name` | Part of the Symbol & Type Tables section of this module. | `0` | 554 |
-| `cg_set_ident_type` | `name, t` | Part of the Symbol & Type Tables section of this module. | `0` | 570 |
-| `cg_record_field_type` | `name, t` | Part of the Symbol & Type Tables section of this module. | `0` | 582 |
-| `cg_record_param_type` | `fn_idx, arg_i, t` | Part of the Symbol & Type Tables section of this module. | `0` | 598 |
-| `cg_apply_param_types` | `fn_idx, n_params` | Part of the Symbol & Type Tables section of this module. | _no explicit yield_ | 615 |
-| `cg_is_op_c` | `pos, c` | Part of the Token Classifiers section of this module. | `1` | 631 |
-| `cg_is_word` | `pos, w` | Part of the Token Classifiers section of this module. | `cg_str_eq(cg_tk_txt[pos], w)` | 638 |
-| `cg_word_in` | `pos, pat` | Part of the Token Classifiers section of this module. | `cg_in(pat, cg_tk_txt[pos])` | 645 |
-| `cg_skip_nl` | `pos` | Part of the Token Classifiers section of this module. | `pos` | 652 |
-| `cg_opt_c` | `pos, c` | Part of the Token Classifiers section of this module. | `pos + 1` | 659 |
-| `cg_eat_end` | `pos` | Part of the Token Classifiers section of this module. | `pos + 1` | 666 |
-| `cg_eat_rparen` | `pos` | Part of the Token Classifiers section of this module. | `cg_opt_c(cg_skip_nl(pos), 41)` | 673 |
-| `cg_patch_list` | `pos_arr, dep_arr, target` | Part of the Token Classifiers section of this module. | `0` | 677 |
-| `cg_add_mth` | `ci, mkey, mfn, sup` | Part of the Essence / Class Desugaring section of this module. | `0` | 697 |
-| `cg_is_stmt_start` | `j` | Part of the Essence / Class Desugaring section of this module. | `1` | 707 |
-| `cg_is_essence_opener` | `j` | Part of the Essence / Class Desugaring section of this module. | `0` | 714 |
-| `cg_desugar_essences` | _none_ | Part of the Essence / Class Desugaring section of this module. | _no explicit yield_ | 747 |
-| `cg_find_method_fn` | `cidx, key` | Part of the Essence / Class Desugaring section of this module. | `cg_mth_fn[m]` | 827 |
-| `cg_method_ret_type` | `name` | Part of the Essence / Class Desugaring section of this module. | `1` | 839 |
-| `cg_check_arity` | `name, got, want` | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 856 |
-| `cg_add_pend` | `name, patch_pos` | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 862 |
-| `cg_emit_ref` | `name` | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 871 |
-| `cg_emit_new` | `cname` | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 891 |
-| `cg_resolve_pending_calls` | _none_ | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 920 |
-| `cg_lookup_bi` | `tbl, name` | Part of the Calls & Builtins section of this module. | `0` | 939 |
-| `cg_emit_fn_call` | `name, nargs, ret_t` | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 967 |
-| `cg_tmp` | `pfx` | Part of the Calls & Builtins section of this module. | `concat(pfx, str(cg_tmp_depth[0]))` | 994 |
-| `cg_lookup_hlp` | `name, nargs` | Part of the Calls & Builtins section of this module. | `0` | 998 |
-| `cg_emit_call` | `name, nargs, arg0k, lastk` | Part of the Calls & Builtins section of this module. | `0` | 1016 |
-| `cg_parse_arg_list` | `pos, rec_name, rec_off` | Part of the Shared Arg-List & Inline Builtin Helpers section of this module. | `pos + 1` | 1185 |
-| `cg_emit_append_or_pop` | `pos` | Part of the Shared Arg-List & Inline Builtin Helpers section of this module. | `ap + 1` | 1220 |
-| `cg_step_depth` | `pos, d` | Part of the Closures & Lambdas (make / spell / arrow) section of this module. | `d + 1` | 1272 |
-| `cg_find_expr_end` | `pos` | Part of the Closures & Lambdas (make / spell / arrow) section of this module. | `p` | 1286 |
-| `cg_collect_auto_caps` | `start_p, end_p` | Part of the Closures & Lambdas (make / spell / arrow) section of this module. | `0` | 1304 |
-| `cg_emit_closure` | `body_pos, is_expr_body, has_explicit_caps` | Part of the Closures & Lambdas (make / spell / arrow) section of this module. | _no explicit yield_ | 1324 |
-| `cg_emit_list_comprehension` | `elt_pos` | Part of the Expressions section of this module. | `0 - 1` | 1439 |
-| `cg_collect_lam_words` | `pos, end_c, arr` | Part of the Expressions section of this module. | `pos + 1` | 1487 |
-| `cg_parse_lambda` | `pos, is_paren` | Part of the Expressions section of this module. | `cg_emit_closure(lpos + 1, 1, 0)` | 1505 |
-| `cg_parse_seq_lit` | `pos, close_c, start_n` | Part of the Expressions section of this module. | `pos + 1` | 1534 |
-| `cg_parse_atom` | `pos` | Part of the Expressions section of this module. | `pos` | 1575 |
-| `cg_is_slice_span` | `pos` | Computes and yields `0`. | `0` | 1806 |
-| `cg_parse_postfix` | `pos` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 1824 |
-| `cg_parse_unary` | `pos` | Computes and yields `pos`. | `pos` | 1890 |
-| `cg_parse_mul` | `pos` | Computes and yields `pos`. | `pos` | 1930 |
-| `cg_emit_str_concat_coerce` | `lk, rk` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 1950 |
-| `cg_parse_add` | `pos` | Computes and yields `pos`. | `pos` | 1964 |
-| `cg_parse_cmp` | `pos` | Computes and yields `pos`. | `pos` | 1990 |
-| `cg_parse_not` | `pos` | Computes and yields `pos`. | `pos` | 2051 |
-| `cg_parse_and` | `pos` | Computes and yields `pos`. | `pos` | 2060 |
-| `cg_parse_or` | `pos` | Computes and yields `pos`. | `pos` | 2075 |
-| `cg_parse_ternary` | `pos` | Computes and yields `pos`. | `pos` | 2090 |
-| `cg_parse_expr` | `pos` | Computes and yields `pos`. | `pos` | 2109 |
-| `cg_parse_block` | `pos` | Part of the Statements section of this module. | `pos` | 2141 |
-| `cg_emit_coerce_to_str` | `k` | Part of the Statements section of this module. | `0` | 2156 |
-| `cg_stmt_speak` | `pos, mode` | Part of the Statements section of this module. | `pos + 1` | 2172 |
-| `cg_stmt_forge` | `pos` | Part of the Statements section of this module. | `pos` | 2231 |
-| `cg_aug_op` | `pos` | Part of the Statements section of this module. | `cg_tk_num[pos]` | 2281 |
-| `cg_skip_assign_kw` | `pos` | Part of the Statements section of this module. | `pos + 1` | 2288 |
-| `cg_stmt_target_assign` | `pos, skip_lead` | Part of the Statements section of this module. | `pos` | 2295 |
-| `cg_peek_bare_assign` | `pos` | Computes and yields `0`. | `0` | 2380 |
-| `cg_stmt_if` | `pos` | Computes and yields `pos + 1`. | `pos + 1` | 2406 |
-| `cg_stmt_while` | `pos` | Computes and yields `cg_eat_end(pos)`. | `cg_eat_end(pos)` | 2439 |
-| `cg_stmt_for` | `pos` | Computes and yields `cg_eat_end(pos)`. | `cg_eat_end(pos)` | 2453 |
-| `cg_stmt_attempt` | `pos` | Computes and yields `cg_eat_end(cg_parse_block(cg_opt_c(look2 + 1, 302)))`. | `cg_eat_end(cg_parse_block(cg_opt_c(look2 + 1, 302)))` | 2502 |
-| `cg_emit_pat_opt` | `pos, subj_t` | Computes and yields `pos + 1`. | `pos + 1` | 2551 |
-| `cg_stmt_discern` | `pos` | Computes and yields `pos`. | `pos` | 2576 |
-| `cg_parse_params` | `pos` | Computes and yields `cg_opt_c(pos, 302)`. | `cg_opt_c(pos, 302)` | 2620 |
-| `cg_stmt_func` | `pos` | Computes and yields `cg_eat_end(pos)`. | `cg_eat_end(pos)` | 2663 |
-| `cg_push_loop_jp` | `arr_p, arr_d, jp` | Computes and yields `0`. | `0` | 2711 |
-| `cg_parse_stmt` | `pos` | Computes and yields `pos`. | `pos` | 2719 |
-| `cg_run_pass` | `skip_defs` | Part of the Top-Level Compilation Driver section of this module. | `pos` | 2838 |
-| `v1_compile_source` | `src` | Part of the Top-Level Compilation Driver section of this module. | _no explicit yield_ | 2862 |
+| `cg_is_digit` | `c` | Part of the Character & String Helpers section of this module. | `1` | 77 |
+| `cg_hex_val` | `c` | Part of the Character & String Helpers section of this module. | `c - 48` | 84 |
+| `cg_is_alpha` | `c` | Part of the Character & String Helpers section of this module. | `1` | 97 |
+| `cg_is_quote` | `c` | Part of the Character & String Helpers section of this module. | `1` | 104 |
+| `cg_str_eq` | `a, b` | Part of the Character & String Helpers section of this module. | `1` | 111 |
+| `cg_in` | `pat, w` | Part of the Character & String Helpers section of this module. | `1` | 118 |
+| `cg_num_pair` | `lk, rk` | Operands of a numeric op are on the stack (left below right). When one is a float and the other an int, convert the int (I2F) and answer 1: the caller emits the float opcode. | `1` | 132 |
+| `cg_elem_t` | `k` | Part of the Floats section of this module. | `1` | 153 |
+| `cg_dec_f64` | `digits, sc` | Decimal literal digits + digits after the point -> f64: one correctly rounded division, exact while the digits fit in 2^53. | `acc / p` | 165 |
+| `cg_flt_key` | `is_loc, name` | A variable that is ever assigned a float (and never a text, list or tome) is a float everywhere in its scope: stores convert ints, loads read it as a float. The sets fill during the pass-1 iterations, before emission. Locals walked outside a known function (pass 2 skipping bodies) are left alone: their keys would mix every function's names. | `concat("\|", concat(str(cg_cur_fn[0]), concat(":", concat(name, "\|"))))` | 186 |
+| `cg_flt_sticky` | `is_loc, name` | Part of the Floats section of this module. | `0` | 193 |
+| `cg_flt_note` | `is_loc, name, t` | Part of the Floats section of this module. | `0` | 204 |
+| `cg_prelink_source` | `s` | Part of the Prelinker (use / summon / link) section of this module. | `out` | 222 |
+| `cg_push_tok` | `kind, num, num2, txt` | Part of the Tokenizer (with f-string desugaring) section of this module. | `0` | 255 |
+| `cg_two_op` | `c, nx` | Part of the Tokenizer (with f-string desugaring) section of this module. | `0` | 268 |
+| `cg_scan_string` | `src, start_j, quote, is_raw` | Part of the Tokenizer (with f-string desugaring) section of this module. | `j + 1` | 280 |
+| `cg_scan_digits` | `src, i, base` | Part of the Tokenizer (with f-string desugaring) section of this module. | `i` | 312 |
+| `cg_emit_fstr_tokens` | `content` | Part of the Tokenizer (with f-string desugaring) section of this module. | `0` | 336 |
+| `cg_tokenize_into` | `src` | Part of the Tokenizer (with f-string desugaring) section of this module. | _no explicit yield_ | 390 |
+| `cg_emit_byte` | `b` | Part of the Bytecode & String Pool Emission section of this module. | `0` | 474 |
+| `cg_emit2` | `a, b` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 485 |
+| `cg_op_t` | `b, t` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 490 |
+| `cg_intern_str` | `s` | Part of the Bytecode & String Pool Emission section of this module. | `0` | 495 |
+| `cg_emit_u16` | `v` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 530 |
+| `cg_emit_i32` | `v` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 534 |
+| `cg_emit_push_str` | `s` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 539 |
+| `cg_emit_push_i32` | `v` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 545 |
+| `cg_emit_push_f64` | `fval` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 550 |
+| `cg_emit_jmp` | `op` | Part of the Bytecode & String Pool Emission section of this module. | `p` | 559 |
+| `cg_patch_i16` | `pos, target` | Part of the Bytecode & String Pool Emission section of this module. | `0` | 566 |
+| `cg_emit_back` | `target` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 578 |
+| `cg_find_in_tbl` | `tbl_names, tbl_count, name` | Part of the Symbol & Type Tables section of this module. | `k - 1` | 585 |
+| `cg_intern_name` | `name` | Part of the Symbol & Type Tables section of this module. | `k` | 597 |
+| `cg_add_local` | `name` | Part of the Symbol & Type Tables section of this module. | `n - 1` | 613 |
+| `cg_emit_load_ident` | `name` | Part of the Symbol & Type Tables section of this module. | `0` | 625 |
+| `cg_emit_store_ident` | `name` | Part of the Symbol & Type Tables section of this module. | `0` | 645 |
+| `cg_set_ident_type` | `name, t` | Part of the Symbol & Type Tables section of this module. | `0` | 671 |
+| `cg_record_field_type` | `name, t` | Part of the Symbol & Type Tables section of this module. | `0` | 683 |
+| `cg_record_param_type` | `fn_idx, arg_i, t` | Part of the Symbol & Type Tables section of this module. | `0` | 699 |
+| `cg_apply_param_types` | `fn_idx, n_params` | Part of the Symbol & Type Tables section of this module. | _no explicit yield_ | 721 |
+| `cg_is_op_c` | `pos, c` | Part of the Token Classifiers section of this module. | `1` | 737 |
+| `cg_is_word` | `pos, w` | Part of the Token Classifiers section of this module. | `cg_str_eq(cg_tk_txt[pos], w)` | 744 |
+| `cg_word_in` | `pos, pat` | Part of the Token Classifiers section of this module. | `cg_in(pat, cg_tk_txt[pos])` | 751 |
+| `cg_skip_nl` | `pos` | Part of the Token Classifiers section of this module. | `pos` | 758 |
+| `cg_opt_c` | `pos, c` | Part of the Token Classifiers section of this module. | `pos + 1` | 765 |
+| `cg_eat_end` | `pos` | Part of the Token Classifiers section of this module. | `pos + 1` | 772 |
+| `cg_eat_rparen` | `pos` | Part of the Token Classifiers section of this module. | `cg_opt_c(cg_skip_nl(pos), 41)` | 779 |
+| `cg_patch_list` | `pos_arr, dep_arr, target` | Part of the Token Classifiers section of this module. | `0` | 783 |
+| `cg_add_mth` | `ci, mkey, mfn, sup` | Part of the Essence / Class Desugaring section of this module. | `0` | 803 |
+| `cg_is_stmt_start` | `j` | Part of the Essence / Class Desugaring section of this module. | `1` | 813 |
+| `cg_is_essence_opener` | `j` | Part of the Essence / Class Desugaring section of this module. | `0` | 820 |
+| `cg_desugar_essences` | _none_ | Part of the Essence / Class Desugaring section of this module. | _no explicit yield_ | 853 |
+| `cg_find_method_fn` | `cidx, key` | Part of the Essence / Class Desugaring section of this module. | `cg_mth_fn[m]` | 933 |
+| `cg_method_ret_type` | `name` | Part of the Essence / Class Desugaring section of this module. | `1` | 945 |
+| `cg_check_arity` | `name, got, want` | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 962 |
+| `cg_add_pend` | `name, patch_pos` | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 968 |
+| `cg_emit_ref` | `name` | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 977 |
+| `cg_emit_new` | `cname` | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 997 |
+| `cg_resolve_pending_calls` | _none_ | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 1026 |
+| `cg_lookup_bi` | `tbl, name` | Part of the Calls & Builtins section of this module. | `0` | 1045 |
+| `cg_emit_fn_call` | `name, nargs, ret_t` | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 1073 |
+| `cg_tmp` | `pfx` | Part of the Calls & Builtins section of this module. | `concat(pfx, str(cg_tmp_depth[0]))` | 1100 |
+| `cg_lookup_hlp` | `name, nargs` | Part of the Calls & Builtins section of this module. | `0` | 1104 |
+| `cg_emit_call` | `name, nargs, arg0k, lastk` | Part of the Calls & Builtins section of this module. | `0` | 1122 |
+| `cg_parse_arg_list` | `pos, rec_name, rec_off` | Part of the Shared Arg-List & Inline Builtin Helpers section of this module. | `pos + 1` | 1297 |
+| `cg_emit_append_or_pop` | `pos` | Part of the Shared Arg-List & Inline Builtin Helpers section of this module. | `ap + 1` | 1344 |
+| `cg_step_depth` | `pos, d` | Part of the Closures & Lambdas (make / spell / arrow) section of this module. | `d + 1` | 1395 |
+| `cg_find_expr_end` | `pos` | Part of the Closures & Lambdas (make / spell / arrow) section of this module. | `p` | 1409 |
+| `cg_collect_auto_caps` | `start_p, end_p` | Part of the Closures & Lambdas (make / spell / arrow) section of this module. | `0` | 1427 |
+| `cg_emit_closure` | `body_pos, is_expr_body, has_explicit_caps` | Part of the Closures & Lambdas (make / spell / arrow) section of this module. | _no explicit yield_ | 1447 |
+| `cg_emit_list_comprehension` | `elt_pos` | Part of the Expressions section of this module. | `0 - 1` | 1562 |
+| `cg_collect_lam_words` | `pos, end_c, arr` | Part of the Expressions section of this module. | `pos + 1` | 1610 |
+| `cg_parse_lambda` | `pos, is_paren` | Part of the Expressions section of this module. | `cg_emit_closure(lpos + 1, 1, 0)` | 1628 |
+| `cg_parse_seq_lit` | `pos, close_c, start_n` | Part of the Expressions section of this module. | `pos + 1` | 1657 |
+| `cg_seq_items` | `pos, close_c, to_flt` | Items of a list literal; cg_seq_info = [all text, any float, all numbers, count]. With to_flt, int items are converted to floats. | `cg_opt_c(pos, close_c)` | 1688 |
+| `cg_parse_atom` | `pos` | Part of the Expressions section of this module. | `pos` | 1730 |
+| `cg_is_slice_span` | `pos` | Computes and yields `0`. | `0` | 1955 |
+| `cg_parse_postfix` | `pos` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 1973 |
+| `cg_parse_unary` | `pos` | Computes and yields `pos`. | `pos` | 2042 |
+| `cg_parse_mul` | `pos` | Computes and yields `pos`. | `pos` | 2082 |
+| `cg_emit_str_concat_coerce` | `lk, rk` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 2106 |
+| `cg_parse_add` | `pos` | Computes and yields `pos`. | `pos` | 2120 |
+| `cg_parse_cmp` | `pos` | Computes and yields `pos`. | `pos` | 2148 |
+| `cg_parse_not` | `pos` | Computes and yields `pos`. | `pos` | 2209 |
+| `cg_parse_and` | `pos` | Computes and yields `pos`. | `pos` | 2218 |
+| `cg_parse_or` | `pos` | Computes and yields `pos`. | `pos` | 2233 |
+| `cg_parse_ternary` | `pos` | Computes and yields `pos`. | `pos` | 2248 |
+| `cg_parse_expr` | `pos` | Computes and yields `pos`. | `pos` | 2267 |
+| `cg_parse_block` | `pos` | Part of the Statements section of this module. | `pos` | 2299 |
+| `cg_emit_coerce_to_str` | `k` | Part of the Statements section of this module. | `0` | 2314 |
+| `cg_stmt_speak` | `pos, mode` | Part of the Statements section of this module. | `pos + 1` | 2334 |
+| `cg_stmt_forge` | `pos` | Part of the Statements section of this module. | `pos` | 2393 |
+| `cg_aug_op` | `pos` | Part of the Statements section of this module. | `cg_tk_num[pos]` | 2443 |
+| `cg_skip_assign_kw` | `pos` | Part of the Statements section of this module. | `pos + 1` | 2450 |
+| `cg_stmt_target_assign` | `pos, skip_lead` | Part of the Statements section of this module. | `pos` | 2457 |
+| `cg_peek_bare_assign` | `pos` | Computes and yields `0`. | `0` | 2549 |
+| `cg_stmt_if` | `pos` | Computes and yields `pos + 1`. | `pos + 1` | 2575 |
+| `cg_stmt_while` | `pos` | Computes and yields `cg_eat_end(pos)`. | `cg_eat_end(pos)` | 2608 |
+| `cg_stmt_for` | `pos` | Computes and yields `cg_eat_end(pos)`. | `cg_eat_end(pos)` | 2622 |
+| `cg_stmt_attempt` | `pos` | Computes and yields `cg_eat_end(cg_parse_block(cg_opt_c(look2 + 1, 302)))`. | `cg_eat_end(cg_parse_block(cg_opt_c(look2 + 1, 302)))` | 2671 |
+| `cg_emit_pat_opt` | `pos, subj_t` | Computes and yields `pos + 1`. | `pos + 1` | 2720 |
+| `cg_stmt_discern` | `pos` | Computes and yields `pos`. | `pos` | 2745 |
+| `cg_parse_params` | `pos` | Computes and yields `cg_opt_c(pos, 302)`. | `cg_opt_c(pos, 302)` | 2789 |
+| `cg_stmt_func` | `pos` | Computes and yields `cg_eat_end(pos)`. | `cg_eat_end(pos)` | 2832 |
+| `cg_push_loop_jp` | `arr_p, arr_d, jp` | Computes and yields `0`. | `0` | 2880 |
+| `cg_parse_stmt` | `pos` | Computes and yields `pos`. | `pos` | 2888 |
+| `cg_run_pass` | `skip_defs` | Part of the Top-Level Compilation Driver section of this module. | `pos` | 3007 |
+| `v1_compile_source` | `src` | Part of the Top-Level Compilation Driver section of this module. | _no explicit yield_ | 3031 |
 
-#### `lang\core\collab_room.sdev`
+#### `lang/core/collab_room.sdev`
 
 SDEV Core Engine — Multiplayer Classroom & Lamport CRDT Room (sdev-zero/lang/core/collab_room.sdev) 100% Pure SDEV port of src/lang/collab/live-room.ts
 
@@ -18318,7 +18982,7 @@ SDEV Core Engine — Multiplayer Classroom & Lamport CRDT Room (sdev-zero/lang/c
 | `collab_apply_crdt_snapshot` | `room remote_clock remote_peer_id new_content is_teacher_broadcast` | Computes and yields `room`. | `room` | 54 |
 | `collab_share_execution` | `room peer_id output_lines` | Computes and yields `room`. | `room` | 79 |
 
-#### `lang\core\interpreter_live.sdev`
+#### `lang/core/interpreter_live.sdev`
 
 SDEV Core Engine — Scoped Environment, Tree-Walker & Live Scratchpad (sdev-zero/lang/core/interpreter_live.sdev) 100% Pure SDEV port of environment.ts, runtime-values.ts, interpreter.ts, executor.ts & eval-live.ts
 
@@ -18333,7 +18997,7 @@ SDEV Core Engine — Scoped Environment, Tree-Walker & Live Scratchpad (sdev-zer
 | `live_eval_expr` | `env expr_str` | Computes and yields `substr(e, 1, length(e) - 2)`. | `substr(e, 1, length(e) - 2)` | 49 |
 | `evaluate_live_scratchpad` | `code max_instructions` | Computes and yields `{`. | `{` | 79 |
 
-#### `lang\core\keywords_ast.sdev`
+#### `lang/core/keywords_ast.sdev`
 
 SDEV Core Engine — Keywords, Tokens, AST Nodes & Structured Errors (sdev-zero/lang/core/keywords_ast.sdev) 100% Pure SDEV port of keywords.ts, tokens.ts, ast.ts & errors.ts
 
@@ -18349,7 +19013,7 @@ SDEV Core Engine — Keywords, Tokens, AST Nodes & Structured Errors (sdev-zero/
 | `core_ast_node` | `tag value children line` | Computes and yields `{`. | `{` | 52 |
 | `core_format_error` | `phase message line col source_line` | Computes and yields `header`. | `header` | 61 |
 
-#### `lang\core\linker_bench.sdev`
+#### `lang/core/linker_bench.sdev`
 
 SDEV Core Engine — Multi-File Linker, Module Runner & Benchmarks (sdev-zero/lang/core/linker_bench.sdev) 100% Pure SDEV port of linker.ts, sdev-module.ts, advanced.ts & benchmark.ts
 
@@ -18362,7 +19026,819 @@ SDEV Core Engine — Multi-File Linker, Module Runner & Benchmarks (sdev-zero/la
 | `bench_sieve_count` | `limit` | Computes and yields `count`. | `count` | 54 |
 | `run_core_benchmark_suite` | _none_ | Computes and yields `{`. | `{` | 83 |
 
-#### `lang\dialect\dialect.sdev`
+#### `lang/cortex/bad/arm-after-wild.sdev`
+
+!sdev cortex expect: C0215
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/assign-let.sdev`
+
+!sdev cortex expect: C0212
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/block-same-line.sdev`
+
+!sdev cortex expect: C0510
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/break-outside-loop.sdev`
+
+!sdev cortex expect: C0214
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/builtin-as-value.sdev`
+
+!sdev cortex expect: C0217
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/builtin-name.sdev`
+
+!sdev cortex expect: C0105
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/callee-effects.sdev`
+
+!sdev cortex expect: C0301
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/chained-compare.sdev`
+
+!sdev cortex expect: C0502
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/compare-lists.sdev`
+
+!sdev cortex expect: C0201
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/const-effects.sdev`
+
+!sdev cortex expect: C0301
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/double-underscore.sdev`
+
+!sdev cortex expect: C0505
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/duplicate-item.sdev`
+
+!sdev cortex expect: C0104
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/effect-outside-folder.sdev`
+
+!sdev cortex expect: C0301
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/effectful-fn-value.sdev`
+
+!sdev cortex expect: C0201
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/empty-list.sdev`
+
+!sdev cortex expect: C0204
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/import-cycle.sdev`
+
+!sdev cortex expect: C0603
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/interp-call.sdev`
+
+!sdev cortex expect: C0503
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/interp-record.sdev`
+
+!sdev cortex expect: C0209
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/main-signature.sdev`
+
+!sdev cortex expect: C0211
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/missing-field.sdev`
+
+!sdev cortex expect: C0218
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/missing-module.sdev`
+
+!sdev cortex expect: C0604
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/missing-return.sdev`
+
+!sdev cortex expect: C0205
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/no-marker.sdev`
+
+expect: C0506
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/nonexhaustive.sdev`
+
+!sdev cortex expect: C0206
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/optional-scalar.sdev`
+
+!sdev cortex expect: C0210
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/path-escape.sdev`
+
+!sdev cortex expect: C0304
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/print-as-value.sdev`
+
+!sdev cortex expect: C0219
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/private-member.sdev`
+
+!sdev cortex expect: C0107
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/prompt-phase-2.sdev`
+
+!sdev cortex expect: C0901
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/return-value-from-none.sdev`
+
+!sdev cortex expect: C0216
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/shadow-same-block.sdev`
+
+!sdev cortex expect: C0103
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/std-later-phase.sdev`
+
+!sdev cortex expect: C0604
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/std-no-version.sdev`
+
+!sdev cortex expect: C0601
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/text-plus-int.sdev`
+
+!sdev cortex expect: C0201
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/top-level-statement.sdev`
+
+!sdev cortex expect: C0504
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/truthiness.sdev`
+
+!sdev cortex expect: C0203
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/try-in-and.sdev`
+
+!sdev cortex expect: C0207
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/try-outside-result.sdev`
+
+!sdev cortex expect: C0213
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/type-mismatch.sdev`
+
+!sdev cortex expect: C0201
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/unclosed-text.sdev`
+
+!sdev cortex expect: C0508
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/undeclared-effect.sdev`
+
+!sdev cortex expect: C0301
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/unknown-effect.sdev`
+
+!sdev cortex expect: C0303
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/unknown-field.sdev`
+
+!sdev cortex expect: C0106
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/unknown-fs-fn.sdev`
+
+!sdev cortex expect: C0102
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/unknown-name.sdev`
+
+!sdev cortex expect: C0102
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/unknown-type.sdev`
+
+!sdev cortex expect: C0101
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/upper-fn-name.sdev`
+
+!sdev cortex expect: C0501
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/util/cycle_a.sdev`
+
+!sdev cortex
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/util/cycle_b.sdev`
+
+!sdev cortex
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/util/helpers.sdev`
+
+!sdev cortex
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/bad/wrong-arity.sdev`
+
+!sdev cortex expect: C0202
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/compiler/checker.sdev`
+
+!sdev cortex
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/compiler/common.sdev`
+
+!sdev cortex
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/compiler/cortexc.sdev`
+
+!sdev cortex
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/compiler/cortexc.v2.sdev`
+
+!sdev v2 Generated from cortexc.sdev by the sdev Cortex compiler. Do not edit.
+
+340 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `cx__text_eq` | `a b` | Computes and yields `false`. | `false` | 4 |
+| `cx__slice` | `s a b` | Computes and yields `substr(s, a, b - a)`. | `substr(s, a, b - a)` | 19 |
+| `cx__bool_str` | `b` | Computes and yields `"true"`. | `"true"` | 23 |
+| `cx__append` | `xs item` | Computes and yields `out`. | `out` | 30 |
+| `cx__list_copy` | `xs` | Computes and yields `out`. | `out` | 42 |
+| `cx__unwrap_or` | `r d` | Computes and yields `r["value"]`. | `r["value"]` | 53 |
+| `cx__err` | `code message` | Computes and yields `{ "ok": false, "error": { "code": code, "message": message } }`. | `{ "ok": false, "error": { "code": code, "message": message } }` | 60 |
+| `cx__starts` | `s0 pre0` | Computes and yields `false`. | `false` | 64 |
+| `cx__path_ok` | `p0 dirs` | Computes and yields `true`. | `true` | 73 |
+| `cx__fs_read` | `p dirs` | Computes and yields `cx__err("E_EFFECT", concat("reading outside the granted folders: ", p))`. | `cx__err("E_EFFECT", concat("reading outside the granted folders: ", p))` | 94 |
+| `cx__fs_write` | `p body dirs` | Computes and yields `cx__err("E_EFFECT", concat("writing outside the granted folders: ", p))`. | `cx__err("E_EFFECT", concat("writing outside the granted folders: ", p))` | 105 |
+| `cx__resize` | `xs n fill` | Computes and yields `out`. | `out` | 116 |
+| `cx__args` | _none_ | Computes and yields `out`. | `out` | 131 |
+| `common__new_node` | `kind__u id line col len__u` | Computes and yields `{ "id": id, "kind": kind__u, "name": "", "extra": "", "raw": "", "num": 0, "flag": false, `. | `{ "id": id, "kind": kind__u, "name": "", "extra": "", "raw": "", "num": 0, "flag": false, ` | 150 |
+| `common__new_token` | `kind__u value line col width end_line` | Computes and yields `{ "kind": kind__u, "value": value, "line": line, "col": col, "len": width, "end_line": end`. | `{ "kind": kind__u, "value": value, "line": line, "col": col, "len": width, "end_line": end` | 158 |
+| `common__new_comment` | `line body trailing` | Computes and yields `{ "line": line, "body": body, "trailing": trailing }`. | `{ "line": line, "body": body, "trailing": trailing }` | 163 |
+| `common__new_hole` | `file b line col width expected` | Computes and yields `{ "file": file, "item": b["item"], "has_item": b["has_item"], "line": line, "col": col, "l`. | `{ "file": file, "item": b["item"], "has_item": b["has_item"], "line": line, "col": col, "l` | 167 |
+| `common__new_part` | _none_ | Computes and yields `{ "is_lit": true, "lit": "", "path": none_texts, "line": 0, "col": 0, "len": 0, "res": "",`. | `{ "is_lit": true, "lit": "", "path": none_texts, "line": 0, "col": 0, "len": 0, "res": "",` | 171 |
+| `common__mk_ty` | `k` | Computes and yields `{ "k": k, "el": none_tys, "name": "", "fnames": none_texts, "ftys": none_tys, "effs": none`. | `{ "k": k, "el": none_tys, "name": "", "fnames": none_texts, "ftys": none_tys, "effs": none` | 176 |
+| `common__unknown_ty` | _none_ | Computes and yields `common__mk_ty("unknown")`. | `common__mk_ty("unknown")` | 183 |
+| `common__wrap_ty` | `k inner` | Computes and yields `t`. | `t` | 187 |
+| `common__error_ty` | _none_ | Computes and yields `t`. | `t` | 193 |
+| `common__new_effect` | `kind__u` | Computes and yields `{ "kind": kind__u, "arg": "", "has_arg": false, "dynamic": false }`. | `{ "kind": kind__u, "arg": "", "has_arg": false, "dynamic": false }` | 201 |
+| `common__effect_with` | `kind__u arg` | Computes and yields `{ "kind": kind__u, "arg": arg, "has_arg": true, "dynamic": false }`. | `{ "kind": kind__u, "arg": arg, "has_arg": true, "dynamic": false }` | 205 |
+| `common__dynamic_effect` | `kind__u` | Computes and yields `{ "kind": kind__u, "arg": "", "has_arg": false, "dynamic": true }`. | `{ "kind": kind__u, "arg": "", "has_arg": false, "dynamic": true }` | 209 |
+| `common__new_bag` | `file` | Computes and yields `{ "file": file, "item": "", "has_item": false, "list": empty, "n": 0 }`. | `{ "file": file, "item": "", "has_item": false, "list": empty, "n": 0 }` | 213 |
+| `common__plain_diag` | `b code line col len__u message` | Computes and yields `{ "code": code, "severity": severity, "message": message, "file": b["file"], "line": line,`. | `{ "code": code, "severity": severity, "message": message, "file": b["file"], "line": line,` | 218 |
+| `common__push_diag` | `b d` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 226 |
+| `common__add` | `b code line col len__u message` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 235 |
+| `common__add_fix` | `b code line col len__u message fix` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 239 |
+| `common__add_expected` | `b code line col len__u message expected` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 246 |
+| `common__diags_of` | `b` | Computes and yields `cx__resize(b["list"], b["n"], common__plain_diag(b, "", 0, 0, 0, ""))`. | `cx__resize(b["list"], b["n"], common__plain_diag(b, "", 0, 0, 0, ""))` | 253 |
+| `common__has_errors` | `b` | Computes and yields `true`. | `true` | 257 |
+| `common__set_item` | `b item` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 269 |
+| `common__clear_item` | `b` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 274 |
+| `common__is_digit` | `c` | Computes and yields `((c >= 48) and (c <= 57))`. | `((c >= 48) and (c <= 57))` | 279 |
+| `common__is_upper` | `c` | Computes and yields `((c >= 65) and (c <= 90))`. | `((c >= 65) and (c <= 90))` | 283 |
+| `common__is_lower` | `c` | Computes and yields `((c >= 97) and (c <= 122))`. | `((c >= 97) and (c <= 122))` | 287 |
+| `common__is_ident_start` | `c` | Computes and yields `((common__is_upper(c) or common__is_lower(c)) or (c is 95))`. | `((common__is_upper(c) or common__is_lower(c)) or (c is 95))` | 291 |
+| `common__is_ident_char` | `c` | Computes and yields `(common__is_ident_start(c) or common__is_digit(c))`. | `(common__is_ident_start(c) or common__is_digit(c))` | 295 |
+| `common__starts_with` | `s prefix` | Computes and yields `false`. | `false` | 299 |
+| `common__ends_with` | `s suffix` | Computes and yields `false`. | `false` | 306 |
+| `common__rest_from` | `s start` | Computes and yields `substr(s, start, (length(s)) - start)`. | `substr(s, start, (length(s)) - start)` | 313 |
+| `common__find_from` | `s sub from` | Computes and yields `from`. | `from` | 317 |
+| `common__repeat_text` | `s n` | Computes and yields `join(parts, "")`. | `join(parts, "")` | 343 |
+| `common__trim_end_ws` | `s` | Computes and yields `substr(s, 0, (n) - 0)`. | `substr(s, 0, (n) - 0)` | 351 |
+| `common__indent_of` | `s` | Computes and yields `n`. | `n` | 359 |
+| `common__is_blank` | `s` | Computes and yields `(common__indent_of(s) is length(s))`. | `(common__indent_of(s) is length(s))` | 367 |
+| `common__trim_ws` | `s` | Computes and yields `substr(s, a, (b) - a)`. | `substr(s, a, (b) - a)` | 371 |
+| `common__width` | `s` | Computes and yields `n`. | `n` | 383 |
+| `common__is_space` | `c` | Computes and yields `((((c is 32) or (c is 9)) or (c is 10)) or (c is 13))`. | `((((c is 32) or (c is 9)) or (c is 10)) or (c is 13))` | 399 |
+| `common__split_keep` | `s sep` | Computes and yields `split(s, sep)`. | `split(s, sep)` | 403 |
+| `common__join_texts` | `xs sep` | Computes and yields `out`. | `out` | 407 |
+| `common__contains_text` | `xs x` | Computes and yields `true`. | `true` | 421 |
+| `common__replace_all` | `s target with_text` | Computes and yields `replace(s, target, with_text)`. | `replace(s, target, with_text)` | 430 |
+| `common__json_text` | `s` | Computes and yields `common__buf_text(out)`. | `common__buf_text(out)` | 434 |
+| `common__hex2` | `n` | Computes and yields `concat(substr(digits, hi, ((hi + 1)) - hi), substr(digits, lo, ((lo + 1)) - lo))`. | `concat(substr(digits, hi, ((hi + 1)) - hi), substr(digits, lo, ((lo + 1)) - lo))` | 471 |
+| `common__new_buf` | _none_ | Computes and yields `{ "items": empty, "n": 0 }`. | `{ "items": empty, "n": 0 }` | 478 |
+| `common__put` | `b piece` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 483 |
+| `common__buf_text` | `b` | Computes and yields `join(cx__resize(b["items"], b["n"], ""), "")`. | `join(cx__resize(b["items"], b["n"], ""), "")` | 492 |
+| `common__buf_lines` | `b` | Computes and yields `cx__resize(b["items"], b["n"], "")`. | `cx__resize(b["items"], b["n"], "")` | 496 |
+| `common__edit_distance` | `a b` | Computes and yields `d[((m * w) + n)]`. | `d[((m * w) + n)]` | 500 |
+| `common__closest` | `name candidates` | Computes and yields `best`. | `best` | 549 |
+| `common__did_you_mean` | `hint` | Computes and yields `""`. | `""` | 569 |
+| `fmt__comment` | `body indent` | Computes and yields `concat(indent, "//")`. | `concat(indent, "//")` | 576 |
+| `fmt__with_trail` | `l n` | Computes and yields `concat(concat(l, " "), fmt__comment(n["trail"], ""))`. | `concat(concat(l, " "), fmt__comment(n["trail"], ""))` | 583 |
+| `fmt__doc_line` | `d` | Computes and yields `"///"`. | `"///"` | 590 |
+| `fmt__push_all` | `out ls` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 597 |
+| `fmt__print_type` | `t` | Computes and yields `t["name"]`. | `t["name"]` | 603 |
+| `fmt__flat_list` | `es` | Computes and yields `join(out, ", ")`. | `join(out, ", ")` | 648 |
+| `fmt__flat_fields` | `fs` | Computes and yields `join(out, ", ")`. | `join(out, ", ")` | 656 |
+| `fmt__flat_expr` | `e` | Computes and yields `e["raw"]`. | `e["raw"]` | 664 |
+| `fmt__wrap` | `flat open items close indent` | Computes and yields `flat`. | `flat` | 735 |
+| `fmt__wrap_fields` | `fs inner` | Computes and yields `items`. | `items` | 747 |
+| `fmt__print_expr` | `e indent col` | Computes and yields `flat`. | `flat` | 755 |
+| `fmt__print_block` | `b indent out` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 788 |
+| `fmt__line_of` | `indent head e tail` | Computes and yields `concat(concat(concat(indent, head), fmt__print_expr(e, indent, (length(indent) + length(he`. | `concat(concat(concat(indent, head), fmt__print_expr(e, indent, (length(indent) + length(he` | 798 |
+| `fmt__print_stmt` | `s indent out` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 802 |
+| `fmt__print_pattern` | `p` | Computes and yields `concat(concat("Ok(", p["name"]), ")")`. | `concat(concat("Ok(", p["name"]), ")")` | 872 |
+| `fmt__print_arm` | `arm indent out` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 895 |
+| `fmt__print_effects` | `effs` | Computes and yields `concat(concat("effects [", join(out, ", ")), "]")`. | `concat(concat("effects [", join(out, ", ")), "]")` | 909 |
+| `fmt__print_params` | `ps` | Computes and yields `concat(concat("(", join(out, ", ")), ")")`. | `concat(concat("(", join(out, ", ")), ")")` | 923 |
+| `fmt__print_limit` | `l` | Computes and yields `concat(concat(concat("in ", fmt__flat_expr(l["a"][0])), ".."), fmt__flat_expr(l["a"][1]))`. | `concat(concat(concat("in ", fmt__flat_expr(l["a"][0])), ".."), fmt__flat_expr(l["a"][1]))` | 931 |
+| `fmt__print_limits` | `ls` | Computes and yields `join(out, " ")`. | `join(out, " ")` | 941 |
+| `fmt__field_line` | `f` | Computes and yields `l`. | `l` | 949 |
+| `fmt__item_header` | `it` | Computes and yields `s`. | `s` | 958 |
+| `fmt__print_item` | `it out` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 1014 |
+| `fmt__import_key` | `it` | Computes and yields `join(it["strs"], ".")`. | `join(it["strs"], ".")` | 1076 |
+| `fmt__print_file` | `file` | Computes and yields `concat(join(common__buf_lines(out), "\n"), "\n")`. | `concat(join(common__buf_lines(out), "\n"), "\n")` | 1080 |
+| `fmt__text_less` | `a b` | Computes and yields `(x < y)`. | `(x < y)` | 1116 |
+| `lexer__is_keyword` | `w` | Computes and yields `(find(lexer__keywords, concat(concat("\\|", w), "\\|")) >= 0)`. | `(find(lexer__keywords, concat(concat("\|", w), "\|")) >= 0)` | 1129 |
+| `lexer__is_continuation` | `op` | Computes and yields `common__contains_text(lexer__continues, op)`. | `common__contains_text(lexer__continues, op)` | 1133 |
+| `lexer__new_token` | `kind__u value line col width end_line` | Computes and yields `common__new_token(kind__u, value, line, col, width, end_line)`. | `common__new_token(kind__u, value, line, col, width, end_line)` | 1137 |
+| `lexer__push` | `st t` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 1141 |
+| `lexer__push_code` | `st t` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 1151 |
+| `lexer__last_kind` | `st` | Computes and yields `""`. | `""` | 1156 |
+| `lexer__last_value` | `st` | Computes and yields `""`. | `""` | 1163 |
+| `lexer__col_now` | `st` | Computes and yields `(common__width(cx__slice(st["src"], st["line_start"], st["i"])) + 1)`. | `(common__width(cx__slice(st["src"], st["line_start"], st["i"])) + 1)` | 1170 |
+| `lexer__ch` | `st k` | Computes and yields `(0 - 1)`. | `(0 - 1)` | 1174 |
+| `lexer__eof_token` | `line` | Computes and yields `lexer__new_token("eof", "", line, 1, 0, line)`. | `lexer__new_token("eof", "", line, 1, 0, line)` | 1181 |
+| `lexer__lex` | `source bag` | Computes and yields `out`. | `out` | 1185 |
+| `lexer__step` | `st` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 1227 |
+| `lexer__drop_one_space` | `s` | Computes and yields `common__rest_from(s, 1)`. | `common__rest_from(s, 1)` | 1315 |
+| `lexer__lex_number` | `st start_col` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 1322 |
+| `lexer__lex_text` | `st start_line start_col` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 1360 |
+| `lexer__dedent` | `body` | Computes and yields `common__join_texts(out, "\n")`. | `common__join_texts(out, "\n")` | 1420 |
+| `lexer__drop_first` | `xs` | Computes and yields `out`. | `out` | 1451 |
+| `lexer__is_interp_path` | `s` | Computes and yields `false`. | `false` | 1461 |
+| `lexer__parse_text_body` | `st body line col` | Computes and yields `parts`. | `parts` | 1491 |
+| `lexer__lit_part` | `s` | Computes and yields `p`. | `p` | 1570 |
+| `parser__parse` | `source bag` | Computes and yields `{ "ok": false, "file": common__new_node("file", 0, 1, 1, 0) }`. | `{ "ok": false, "file": common__new_node("file", 0, 1, 1, 0) }` | 1576 |
+| `parser__tok` | `p` | Computes and yields `p["toks"][p["pos"]]`. | `p["toks"][p["pos"]]` | 1586 |
+| `parser__peek` | `p k` | Computes and yields `p["toks"][at]`. | `p["toks"][at]` | 1590 |
+| `parser__kind_now` | `p` | Computes and yields `p["toks"][p["pos"]]["kind"]`. | `p["toks"][p["pos"]]["kind"]` | 1598 |
+| `parser__is_op` | `p v` | Computes and yields `(cx__text_eq(t["kind"], "op") and cx__text_eq(t["value"], v))`. | `(cx__text_eq(t["kind"], "op") and cx__text_eq(t["value"], v))` | 1602 |
+| `parser__tok_is_op` | `t v` | Computes and yields `(cx__text_eq(t["kind"], "op") and cx__text_eq(t["value"], v))`. | `(cx__text_eq(t["kind"], "op") and cx__text_eq(t["value"], v))` | 1607 |
+| `parser__is_kw` | `p v` | Computes and yields `(cx__text_eq(t["kind"], "kw") and cx__text_eq(t["value"], v))`. | `(cx__text_eq(t["kind"], "kw") and cx__text_eq(t["value"], v))` | 1611 |
+| `parser__is_ident` | `p v` | Computes and yields `(cx__text_eq(t["kind"], "ident") and cx__text_eq(t["value"], v))`. | `(cx__text_eq(t["kind"], "ident") and cx__text_eq(t["value"], v))` | 1616 |
+| `parser__next` | `p` | Computes and yields `t`. | `t` | 1621 |
+| `parser__fail` | `p code t message` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 1630 |
+| `parser__fail_at` | `p code line col width message` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 1634 |
+| `parser__describe` | `t` | Computes and yields `"end of line"`. | `"end of line"` | 1643 |
+| `parser__expect_op` | `p v` | Computes and yields `parser__next(p)`. | `parser__next(p)` | 1656 |
+| `parser__expect_kw` | `p v` | Computes and yields `parser__next(p)`. | `parser__next(p)` | 1663 |
+| `parser__expect_ident` | `p what` | Computes and yields `t`. | `t` | 1670 |
+| `parser__expect_type` | `p what` | Computes and yields `t`. | `t` | 1684 |
+| `parser__check_name` | `p t` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 1698 |
+| `parser__expect_nl` | `p` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 1705 |
+| `parser__skip_nl` | `p` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 1715 |
+| `parser__node_at` | `kind__u t` | Computes and yields `common__new_node(kind__u, 0, t["line"], t["col"], t["len"])`. | `common__new_node(kind__u, 0, t["line"], t["col"], t["len"])` | 1721 |
+| `parser__node_like` | `kind__u x` | Computes and yields `common__new_node(kind__u, 0, x["line"], x["col"], x["len"])`. | `common__new_node(kind__u, 0, x["line"], x["col"], x["len"])` | 1725 |
+| `parser__named` | `n t` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 1729 |
+| `parser__leading` | `p before_line` | Computes and yields `out`. | `out` | 1736 |
+| `parser__leading_all` | `p` | Computes and yields `out`. | `out` | 1745 |
+| `parser__trailing` | `p n line` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 1754 |
+| `parser__blank_before` | `line prev_end comment_lines` | Computes and yields `(((line - comment_lines) - prev_end) > 1)`. | `(((line - comment_lines) - prev_end) > 1)` | 1765 |
+| `parser__comment_lines_between` | `p from before_line after` | Computes and yields `n`. | `n` | 1769 |
+| `parser__file_node` | `p` | Computes and yields `f`. | `f` | 1785 |
+| `parser__item_fail` | `p suffix` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 1805 |
+| `parser__item` | `p comments blank` | Computes and yields `parser__node_at("i_bad", start)`. | `parser__node_at("i_bad", start)` | 1809 |
+| `parser__limits` | `p` | Computes and yields `out`. | `out` | 2102 |
+| `parser__params` | `p` | Computes and yields `out`. | `out` | 2152 |
+| `parser__effect_list` | `p` | Computes and yields `out`. | `out` | 2177 |
+| `parser__type_node` | `p` | Computes and yields `o`. | `o` | 2215 |
+| `parser__base_type` | `p` | Computes and yields `n`. | `n` | 2226 |
+| `parser__block` | `p` | Computes and yields `b`. | `b` | 2355 |
+| `parser__stmt` | `p comments blank` | Computes and yields `parser__done(p, s, line)`. | `parser__done(p, s, line)` | 2391 |
+| `parser__meta` | `s comments blank` | Computes and yields `s`. | `s` | 2519 |
+| `parser__done` | `p s line` | Computes and yields `s`. | `s` | 2525 |
+| `parser__match_stmt` | `p s` | Computes and yields `s`. | `s` | 2532 |
+| `parser__pattern` | `p` | Computes and yields `n`. | `n` | 2567 |
+| `parser__expr` | `p` | Computes and yields `parser__or_expr(p)`. | `parser__or_expr(p)` | 2611 |
+| `parser__bin` | `op l r` | Computes and yields `n`. | `n` | 2615 |
+| `parser__or_expr` | `p` | Computes and yields `l`. | `l` | 2622 |
+| `parser__and_expr` | `p` | Computes and yields `l`. | `l` | 2631 |
+| `parser__cmp_expr` | `p` | Computes and yields `parser__bin(op, l, r)`. | `parser__bin(op, l, r)` | 2640 |
+| `parser__additive` | `p` | Computes and yields `l`. | `l` | 2655 |
+| `parser__mul` | `p` | Computes and yields `l`. | `l` | 2664 |
+| `parser__unary` | `p` | Computes and yields `n`. | `n` | 2673 |
+| `parser__postfix` | `p` | Computes and yields `x`. | `x` | 2684 |
+| `parser__record_ahead` | `p` | Computes and yields `false`. | `false` | 2738 |
+| `parser__primary` | `p` | Computes and yields `n`. | `n` | 2752 |
+| `parser__record_lit` | `p` | Computes and yields `n`. | `n` | 2872 |
+| `types__ty` | `k` | Computes and yields `common__mk_ty(k)`. | `common__mk_ty(k)` | 2899 |
+| `types__no_want` | _none_ | Computes and yields `common__mk_ty("")`. | `common__mk_ty("")` | 2903 |
+| `types__list_of` | `el` | Computes and yields `common__wrap_ty("list", el)`. | `common__wrap_ty("list", el)` | 2907 |
+| `types__map_of` | `el` | Computes and yields `common__wrap_ty("map", el)`. | `common__wrap_ty("map", el)` | 2911 |
+| `types__result_of` | `ok` | Computes and yields `common__wrap_ty("result", ok)`. | `common__wrap_ty("result", ok)` | 2915 |
+| `types__opt_of` | `inner` | Computes and yields `common__wrap_ty("opt", inner)`. | `common__wrap_ty("opt", inner)` | 2919 |
+| `types__fn_ty` | `params ret effs` | Computes and yields `t`. | `t` | 2923 |
+| `types__enum_ty` | `name cases` | Computes and yields `t`. | `t` | 2931 |
+| `types__record_ty` | `name` | Computes and yields `t`. | `t` | 2938 |
+| `types__inner` | `t` | Computes and yields `common__unknown_ty()`. | `common__unknown_ty()` | 2944 |
+| `types__ret_of` | `t` | Computes and yields `common__unknown_ty()`. | `common__unknown_ty()` | 2951 |
+| `types__field_index` | `t name` | Computes and yields `i`. | `i` | 2958 |
+| `types__add_field` | `t name ft` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 2969 |
+| `types__is_numeric` | `t` | Computes and yields `(cx__text_eq(t["k"], "int") or cx__text_eq(t["k"], "num"))`. | `(cx__text_eq(t["k"], "int") or cx__text_eq(t["k"], "num"))` | 2980 |
+| `types__is_scalar` | `t` | Computes and yields `((((cx__text_eq(t["k"], "int") or cx__text_eq(t["k"], "num")) or cx__text_eq(t["k"], "bool`. | `((((cx__text_eq(t["k"], "int") or cx__text_eq(t["k"], "num")) or cx__text_eq(t["k"], "bool` | 2984 |
+| `types__show` | `t` | Computes and yields `concat(concat("list[", types__show(types__inner(t))), "]")`. | `concat(concat("list[", types__show(types__inner(t))), "]")` | 2988 |
+| `types__text_lt` | `a b` | Computes and yields `(x < y)`. | `(x < y)` | 3038 |
+| `types__sort_texts` | `xs` | Computes and yields `out`. | `out` | 3052 |
+| `types__effect_key` | `es` | Computes and yields `common__join_texts(types__sort_texts(xs), ",")`. | `common__join_texts(types__sort_texts(xs), ",")` | 3068 |
+| `types__same` | `a b` | Computes and yields `true`. | `true` | 3076 |
+| `types__assignable` | `from to__u` | Computes and yields `true`. | `true` | 3129 |
+| `types__has_unknown` | `t` | Computes and yields `true`. | `true` | 3168 |
+| `types__effect_arg` | `e dflt` | Computes and yields `e["arg"]`. | `e["arg"]` | 3178 |
+| `types__show_effect` | `e` | Computes and yields `concat(concat(concat(e["kind"], "("), common__json_text(types__effect_arg(e, "."))), ")")`. | `concat(concat(concat(e["kind"], "("), common__json_text(types__effect_arg(e, "."))), ")")` | 3185 |
+| `types__within` | `path dir` | Computes and yields `true`. | `true` | 3201 |
+| `types__covers` | `d u` | Computes and yields `false`. | `false` | 3211 |
+| `types__normalize_path` | `p` | Computes and yields `"*"`. | `"*"` | 3236 |
+| `types__host_of` | `url` | Computes and yields `""`. | `""` | 3264 |
+| `checker__namespace_members` | `ns` | Computes and yields `["read_text", "write_text"]`. | `["read_text", "write_text"]` | 3287 |
+| `checker__phase_of` | `kind__u` | Computes and yields `2`. | `2` | 3297 |
+| `checker__arity` | `name` | Computes and yields `2`. | `2` | 3307 |
+| `checker__new_ann` | _none_ | Computes and yields `{ "bind_names": names, "n_binds": 1, "holes": holes }`. | `{ "bind_names": names, "n_binds": 1, "holes": holes }` | 3320 |
+| `checker__new_binding` | `ann name` | Computes and yields `id`. | `id` | 3326 |
+| `checker__new_mod` | `path file ast bag` | Computes and yields `{ "path": path, "file": file, "ast": ast, "prefix": prefix, "imports": imports, "fns": fns`. | `{ "path": path, "file": file, "ast": ast, "prefix": prefix, "imports": imports, "fns": fns` | 3337 |
+| `checker__item_id` | `item` | Computes and yields `concat(concat(common__rest_from(item["kind"], 2), " "), item["name"])`. | `concat(concat(common__rest_from(item["kind"], 2), " "), item["name"])` | 3350 |
+| `checker__new_scope` | _none_ | Computes and yields `{ "vars": vars, "parent": none_parent }`. | `{ "vars": vars, "parent": none_parent }` | 3354 |
+| `checker__child_scope` | `parent` | Computes and yields `{ "vars": vars, "parent": [parent] }`. | `{ "vars": vars, "parent": [parent] }` | 3360 |
+| `checker__has_binding` | `s name` | Computes and yields `true`. | `true` | 3365 |
+| `checker__lookup` | `s name` | Computes and yields `s["vars"][name]`. | `s["vars"][name]` | 3375 |
+| `checker__scope_names` | `s` | Computes and yields `out`. | `out` | 3382 |
+| `checker__new_ctx` | `ret in_fn` | Computes and yields `{ "ret": ret, "used": used, "loops": 0, "in_fn": in_fn }`. | `{ "ret": ret, "used": used, "loops": 0, "in_fn": in_fn }` | 3392 |
+| `checker__concat_texts` | `a b` | Computes and yields `out`. | `out` | 3397 |
+| `checker__err` | `ck code n message` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 3405 |
+| `checker__err_expected` | `ck code n message expected` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 3409 |
+| `checker__err_hint` | `bag code line col width message hint` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 3413 |
+| `checker__check_modules` | `mods entry ann` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 3421 |
+| `checker__collect_types` | `m` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 3433 |
+| `checker__collect_values` | `m` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 3484 |
+| `checker__single_lit` | `n` | Computes and yields `{ "ok": true, "value": n["parts"][0]["lit"] }`. | `{ "ok": true, "value": n["parts"][0]["lit"] }` | 3525 |
+| `checker__literal_text` | `n` | Computes and yields `{ "ok": false, "value": "" }`. | `{ "ok": false, "value": "" }` | 3532 |
+| `checker__resolve_effects` | `nodes bag` | Computes and yields `out`. | `out` | 3546 |
+| `checker__resolve` | `m n in_schema` | Computes and yields `types__ty(name)`. | `types__ty(name)` | 3596 |
+| `checker__run_module` | `m ann is_entry` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 3680 |
+| `checker__check_const` | `ck item` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 3703 |
+| `checker__check_fn` | `ck item` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 3719 |
+| `checker__use_effect` | `ck e n` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 3784 |
+| `checker__block` | `ck b fresh pre_name pre` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 3789 |
+| `checker__declare` | `ck name at ty kind__u owner` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 3804 |
+| `checker__stmt` | `ck s` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 3814 |
+| `checker__narrowed` | `nb` | Computes and yields `empty`. | `empty` | 3934 |
+| `checker__narrowing` | `ck e op` | Computes and yields `nope__u`. | `nope__u` | 3942 |
+| `checker__cond` | `ck e` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 3966 |
+| `checker__assign` | `ck s` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 3974 |
+| `checker__match_stmt` | `ck s` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 4019 |
+| `checker__pb_seen` | `p st` | Computes and yields `empty`. | `empty` | 4068 |
+| `checker__pattern` | `ck p st` | Computes and yields `{ "has": true, "name": p["name"], "ty": common__unknown_ty(), "id": 0, "kind": "" }`. | `{ "has": true, "name": p["name"], "ty": common__unknown_ty(), "id": 0, "kind": "" }` | 4103 |
+| `checker__check_arm` | `ck arm pb` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 4170 |
+| `checker__returns` | `ck b` | Computes and yields `false`. | `false` | 4195 |
+| `checker__match_covers` | `s` | Computes and yields `(common__contains_text(names, "Ok") and common__contains_text(names, "Err"))`. | `(common__contains_text(names, "Ok") and common__contains_text(names, "Err"))` | 4245 |
+| `checker__is_panic` | `ck e` | Computes and yields `(((cx__text_eq(e["kind"], "call") and cx__text_eq(e["a"][0]["kind"], "name")) and cx__text`. | `(((cx__text_eq(e["kind"], "call") and cx__text_eq(e["a"][0]["kind"], "name")) and cx__text` | 4285 |
+| `checker__against` | `ck e want what` | Computes and yields `et`. | `et` | 4289 |
+| `checker__expr` | `ck e want stmt_level` | Computes and yields `et`. | `et` | 4304 |
+| `checker__expr_inner` | `ck e want stmt_level` | Computes and yields `types__ty(k)`. | `types__ty(k)` | 4310 |
+| `checker__text_part` | `ck part` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 4493 |
+| `checker__set_global` | `n mod name what` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 4539 |
+| `checker__note_const_read` | `ck mod name` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 4546 |
+| `checker__sig_ty` | `f` | Computes and yields `types__fn_ty(f["params"], f["ret"], f["effs"])`. | `types__fn_ty(f["params"], f["ret"], f["effs"])` | 4556 |
+| `checker__name_ty` | `ck e` | Computes and yields `b["ty"]`. | `b["ty"]` | 4560 |
+| `checker__unknown_name` | `ck name at` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 4590 |
+| `checker__enum_ref` | `ck mod name member e` | Computes and yields `common__unknown_ty()`. | `common__unknown_ty()` | 4599 |
+| `checker__tname` | `ck e` | Computes and yields `checker__enum_ref(ck, ck["m"], name, e["extra"], e)`. | `checker__enum_ref(ck, ck["m"], name, e["extra"], e)` | 4619 |
+| `checker__construct` | `ck e` | Computes and yields `common__unknown_ty()`. | `common__unknown_ty()` | 4645 |
+| `checker__record_against` | `ck fields rt at named` | Computes and yields `rt`. | `rt` | 4667 |
+| `checker__starts_upper` | `s` | Computes and yields `((length(s) > 0) and common__is_upper(ord(s, 0)))`. | `((length(s) > 0) and common__is_upper(ord(s, 0)))` | 4703 |
+| `checker__field` | `ck e` | Computes and yields `checker__module_member(ck, ck["m"]["imports"][obj["name"]], name, e)`. | `checker__module_member(ck, ck["m"]["imports"][obj["name"]], name, e)` | 4707 |
+| `checker__module_member` | `ck mod name e` | Computes and yields `common__unknown_ty()`. | `common__unknown_ty()` | 4751 |
+| `checker__contains_try` | `e` | Computes and yields `true`. | `true` | 4771 |
+| `checker__bad` | `ck e lt rt why` | Computes and yields `common__unknown_ty()`. | `common__unknown_ty()` | 4801 |
+| `checker__widen_ints` | `e lt rt` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 4809 |
+| `checker__binary` | `ck e` | Computes and yields `types__ty("bool")`. | `types__ty("bool")` | 4820 |
+| `checker__plural` | `n` | Computes and yields `""`. | `""` | 4918 |
+| `checker__check_args_only` | `ck e` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 4925 |
+| `checker__call` | `ck e want stmt_level` | Computes and yields `common__unknown_ty()`. | `common__unknown_ty()` | 4931 |
+| `checker__find_mod` | `ck path` | Computes and yields `ck["m"]`. | `ck["m"]` | 5065 |
+| `checker__sig_text` | `ck callee` | Computes and yields `concat(concat(concat(concat(concat("fn ", fname), "("), common__join_texts(ps, ", ")), ") `. | `concat(concat(concat(concat(concat("fn ", fname), "("), common__join_texts(ps, ", ")), ") ` | 5078 |
+| `checker__need` | `ck name a pred what` | Computes and yields `at`. | `at` | 5090 |
+| `checker__builtin` | `ck name e want stmt_level` | Computes and yields `common__unknown_ty()`. | `common__unknown_ty()` | 5116 |
+| `front__is_cortex` | `source` | Computes and yields `cx__text_eq(common__trim_ws(substr(s, 0, (nl) - 0)), front__marker)`. | `cx__text_eq(common__trim_ws(substr(s, 0, (nl) - 0)), front__marker)` | 5367 |
+| `front__read_project` | `root rel` | Computes and yields `cx__unwrap_or(cx__fs_read(front__join_path(root, rel), ["*"]), "")`. | `cx__unwrap_or(cx__fs_read(front__join_path(root, rel), ["*"]), "")` | 5379 |
+| `front__join_path` | `root rel` | Computes and yields `rel`. | `rel` | 5383 |
+| `front__load` | `ld mod_path file source` | Computes and yields `m`. | `m` | 5390 |
+| `front__check` | `root file source` | Computes and yields `{ "ok": false, "has_entry": false, "mods": empty_mods, "entry": entry, "ann": ann, "diags"`. | `{ "ok": false, "has_entry": false, "mods": empty_mods, "entry": entry, "ann": ann, "diags"` | 5406 |
+| `front__has_error` | `ds` | Computes and yields `true`. | `true` | 5431 |
+| `front__resolve_imports` | `ld m` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 5440 |
+| `front__text_cmp` | `a b` | Computes and yields `(x - y)`. | `(x - y)` | 5498 |
+| `front__diag_before` | `a b` | Computes and yields `(f < 0)`. | `(f < 0)` | 5512 |
+| `front__sort_diags` | `xs` | Computes and yields `out`. | `out` | 5526 |
+| `front__format_diag` | `d` | Computes and yields `concat(concat(concat(concat(concat(concat(concat(concat(concat(concat(concat(f, ":"), str(`. | `concat(concat(concat(concat(concat(concat(concat(concat(concat(concat(concat(f, ":"), str(` | 5542 |
+| `front__span_json` | `ind line col width` | Computes and yields `concat(concat(concat(concat(concat(concat(concat(concat("{\n", ind), concat(concat("  \"li`. | `concat(concat(concat(concat(concat(concat(concat(concat("{\n", ind), concat(concat("  \"li` | 5551 |
+| `front__diag_json` | `d ind` | Computes and yields `concat(concat(concat(out, "\n"), ind), "}")`. | `concat(concat(concat(out, "\n"), ind), "}")` | 5555 |
+| `front__report_json` | `ds ok` | Computes and yields `concat(out, "\n}\n")`. | `concat(out, "\n}\n")` | 5575 |
+| `front__holes_json` | `hs` | Computes and yields `concat(out, "[]\n}\n")`. | `concat(out, "[]\n}\n")` | 5589 |
+| `front__is_absolute` | `p` | Computes and yields `true`. | `true` | 5607 |
+| `front__resolve_path` | `cwd p0` | Computes and yields `concat(head, common__join_texts(segs, "/"))`. | `concat(head, common__join_texts(segs, "/"))` | 5614 |
+| `front__dirname` | `p` | Computes and yields `"."`. | `"."` | 5645 |
+| `front__project_root` | `abs_file` | Computes and yields `dir`. | `dir` | 5662 |
+| `front__join_dir` | `dir name` | Computes and yields `concat(dir, name)`. | `concat(dir, name)` | 5679 |
+| `front__relative` | `root abs__u` | Computes and yields `common__join_texts(parts, "/")`. | `common__join_texts(parts, "/")` | 5686 |
+| `grammar__gbnf` | _none_ | Computes and yields `gbnf__source`. | `gbnf__source` | 5709 |
+| `grammar__rule_name` | `l` | Computes and yields `""`. | `""` | 5713 |
+| `grammar__grammar_json` | _none_ | Computes and yields `common__buf_text(out)`. | `common__buf_text(out)` | 5731 |
+| `prelude__deps` | `name` | Computes and yields `"cx__starts,cx__text_eq"`. | `"cx__starts,cx__text_eq"` | 5762 |
+| `prelude__source` | `name` | Computes and yields `"to cx__text_eq with a b\n  set n to length(a)\n  if not (n is length(b))\n    return fals`. | `"to cx__text_eq with a b\n  set n to length(a)\n  if not (n is length(b))\n    return fals` | 5781 |
+| `lower__new_out` | _none_ | Computes and yields `{ "lines": common__new_buf(), "indent": 0 }`. | `{ "lines": common__new_buf(), "indent": 0 }` | 5851 |
+| `lower__line` | `o s` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 5855 |
+| `lower__lines` | `o ls` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 5859 |
+| `lower__indent_in` | `o` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 5865 |
+| `lower__indent_out` | `o` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 5869 |
+| `lower__v2_string` | `s` | Computes and yields `concat(concat("\"", replace(e, cr, "")), "\"")`. | `concat(concat("\"", replace(e, cr, "")), "\"")` | 5873 |
+| `lower__plain` | `code` | Computes and yields `{ "pre": empty, "code": code }`. | `{ "pre": empty, "code": code }` | 5882 |
+| `lower__with_pre` | `pre code` | Computes and yields `{ "pre": pre, "code": code }`. | `{ "pre": pre, "code": code }` | 5887 |
+| `lower__concat_texts` | `a b` | Computes and yields `a`. | `a` | 5891 |
+| `lower__is_word` | `s` | Computes and yields `false`. | `false` | 5902 |
+| `lower__is_word_or_digits` | `s` | Computes and yields `false`. | `false` | 5920 |
+| `lower__num_literal` | `raw` | Computes and yields `concat(concat(whole, "."), frac)`. | `concat(concat(whole, "."), frac)` | 5935 |
+| `lower__int_literal` | `raw` | Computes and yields `common__rest_from(s, z)`. | `common__rest_from(s, z)` | 5989 |
+| `lower__prefix_of` | `path` | Computes and yields `""`. | `""` | 5998 |
+| `lower__global_name_in` | `prefix name` | Computes and yields `concat(n, "__u")`. | `concat(n, "__u")` | 6005 |
+| `lower__global_name` | `m name` | Computes and yields `lower__global_name_in(m["prefix"], name)`. | `lower__global_name_in(m["prefix"], name)` | 6013 |
+| `lower__res_global` | `n` | Computes and yields `lower__global_name_in(lower__prefix_of(n["res_mod"]), n["res_name"])`. | `lower__global_name_in(lower__prefix_of(n["res_mod"]), n["res_name"])` | 6017 |
+| `lower__need` | `lw h` | Computes and yields `h`. | `h` | 6021 |
+| `lower__local` | `lw id` | Computes and yields `lw["locals"][key]`. | `lw["locals"][key]` | 6034 |
+| `lower__temp` | `lw kind__u` | Computes and yields `concat(concat(kind__u, "__"), str(lw["tmp"]))`. | `concat(concat(kind__u, "__"), str(lw["tmp"]))` | 6056 |
+| `lower__reset_fn` | `lw` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 6061 |
+| `lower__lower_program` | `mods entry ann source_name` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 6068 |
+| `lower__tidy` | `s` | Computes and yields `concat(join(cx__resize(kept, n, ""), "\n"), "\n")`. | `concat(join(cx__resize(kept, n, ""), "\n"), "\n")` | 6145 |
+| `lower__const_key` | `cr` | Computes and yields `concat(concat(cr["m"]["path"], "\\|"), cr["item"]["name"])`. | `concat(concat(cr["m"]["path"], "\|"), cr["item"]["name"])` | 6168 |
+| `lower__visit_const` | `lw cr consts done stack top_out` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 6172 |
+| `lower__lower_fn` | `lw m item o` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 6193 |
+| `lower__block` | `lw b o` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 6228 |
+| `lower__stmt` | `lw s o` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 6234 |
+| `lower__expr_stmt` | `lw e o` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 6297 |
+| `lower__assign` | `lw s o` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 6338 |
+| `lower__if_stmt` | `lw conds bodies from els o` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 6367 |
+| `lower__for_stmt` | `lw s o` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 6400 |
+| `lower__match_stmt` | `lw s o` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 6432 |
+| `lower__pattern_cond` | `lw arm m st` | Computes and yields `concat(m, "[\"ok\"]")`. | `concat(m, "[\"ok\"]")` | 6473 |
+| `lower__arm_body` | `lw arm m st o` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 6506 |
+| `lower__is_trivial` | `e` | Computes and yields `true`. | `true` | 6530 |
+| `lower__seq` | `lw es` | Computes and yields `{ "pre": pre, "codes": codes }`. | `{ "pre": pre, "codes": codes }` | 6546 |
+| `lower__expr` | `lw e` | Computes and yields `{ "pre": r["pre"], "code": code }`. | `{ "pre": r["pre"], "code": code }` | 6576 |
+| `lower__name_code` | `lw e` | Computes and yields `lower__local(lw, e["res_id"])`. | `lower__local(lw, e["res_id"])` | 6593 |
+| `lower__to_text` | `lw code ty` | Computes and yields `concat(concat("str(", code), ")")`. | `concat(concat("str(", code), ")")` | 6600 |
+| `lower__text_code` | `lw parts` | Computes and yields `"\"\""`. | `"\"\""` | 6613 |
+| `lower__record_code` | `lw fields ty` | Computes and yields `lower__with_pre(s["pre"], "{}")`. | `lower__with_pre(s["pre"], "{}")` | 6647 |
+| `lower__expr_inner` | `lw e` | Computes and yields `lower__plain(lower__int_literal(e["raw"]))`. | `lower__plain(lower__int_literal(e["raw"]))` | 6683 |
+| `lower__show_ty` | `ty` | Computes and yields `concat(concat("list[", lower__show_ty(types__inner(ty))), "]")`. | `concat(concat("list[", lower__show_ty(types__inner(ty))), "]")` | 6769 |
+| `lower__binary` | `lw e` | Computes and yields `lower__with_pre(s["pre"], concat(concat(concat(concat("(", l), " and "), r), ")"))`. | `lower__with_pre(s["pre"], concat(concat(concat(concat("(", l), " and "), r), ")"))` | 6792 |
+| `lower__call` | `lw e` | Computes and yields `lower__with_pre(v["pre"], concat(concat("{ \"ok\": true, \"value\": ", v["code"]), " }"))`. | `lower__with_pre(v["pre"], concat(concat("{ \"ok\": true, \"value\": ", v["code"]), " }"))` | 6835 |
+| `lower__text_list` | `xs` | Computes and yields `concat(concat("[", join(out, ", ")), "]")`. | `concat(concat("[", join(out, ", ")), "]")` | 6888 |
+| `lower__builtin` | `lw name e` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 6896 |
+| `sig__signatures` | `file name` | Computes and yields `concat(join(common__buf_lines(out), "\n"), "\n")`. | `concat(join(common__buf_lines(out), "\n"), "\n")` | 6996 |
+| `usage` | _none_ | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 7039 |
+| `report` | `ds json ok` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 7044 |
+| `print_raw` | `s` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 7054 |
+| `parse_only` | `name source` | Computes and yields `r`. | `r` | 7062 |
+| `main` | _none_ | Computes and yields `{ "ok": true, "value": nothing }`. | `{ "ok": true, "value": nothing }` | 7072 |
+
+#### `lang/cortex/compiler/fmt.sdev`
+
+!sdev cortex
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/compiler/front.sdev`
+
+!sdev cortex
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/compiler/gbnf.sdev`
+
+!sdev cortex
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/compiler/grammar.sdev`
+
+!sdev cortex
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/compiler/lexer.sdev`
+
+!sdev cortex
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/compiler/lower.sdev`
+
+!sdev cortex
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/compiler/parser.sdev`
+
+!sdev cortex
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/compiler/prelude.sdev`
+
+!sdev cortex
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/compiler/sig.sdev`
+
+!sdev cortex
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/compiler/types.sdev`
+
+!sdev cortex
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/examples/control.sdev`
+
+!sdev cortex
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/examples/control.v2.sdev`
+
+!sdev v2 Hand-written v2 twin of control.sdev: both must print the same thing.
+
+1 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `grade` | `score` | Computes and yields `"A"`. | `"A"` | 4 |
+
+#### `lang/cortex/examples/files.sdev`
+
+!sdev cortex
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/examples/funcs.sdev`
+
+!sdev cortex
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/examples/hello.sdev`
+
+!sdev cortex
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/examples/numbers.sdev`
+
+!sdev cortex
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/examples/records.sdev`
+
+!sdev cortex
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/examples/results.sdev`
+
+!sdev cortex
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/examples/results.v2.sdev`
+
+!sdev v2 Hand-written v2 twin of results.sdev, using attempt / rescue.
+
+6 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `is_digits` | `s0` | Computes and yields `false`. | `false` | 4 |
+| `parse_score` | `s` | Computes and yields `int(s)`. | `int(s)` | 18 |
+| `total` | `xs` | Computes and yields `sum`. | `sum` | 25 |
+| `ratio` | `a b` | Computes and yields `i2f(top) / i2f(bottom)`. | `i2f(top) / i2f(bottom)` | 33 |
+| `show` | `xs` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 42 |
+| `works` | `xs` | Computes and yields `true`. | `true` | 51 |
+
+#### `lang/cortex/examples/text.sdev`
+
+!sdev cortex
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/cortex/examples/util/mathx.sdev`
+
+!sdev cortex
+
+_No top-level functions — this file is a script or data module._
+
+#### `lang/dialect/dialect.sdev`
 
 SDEV Self-Hosted Dialect Engine: Canonicalizer, Address Codec & Presets (lang/dialect/dialect.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -18398,7 +19874,7 @@ SDEV Self-Hosted Dialect Engine: Canonicalizer, Address Codec & Presets (lang/di
 | `dialect_is_share_code` | `raw_input` | Computes and yields `0`. | `0` | 433 |
 | `dialect_preset_bg_data` | _none_ | Computes and yields `[names, syns, sample]`. | `[names, syns, sample]` | 453 |
 
-#### `lang\dialect\docs.sdev`
+#### `lang/dialect/docs.sdev`
 
 SDEV Dialect Subsystem — Markdown Documentation Generator (docs.sdev) 100% Pure SDEV port of src/lang/dialect/docs.ts
 
@@ -18409,7 +19885,7 @@ SDEV Dialect Subsystem — Markdown Documentation Generator (docs.sdev) 100% Pur
 | `generate_dialect_docs` | `spec sample_src` | Computes and yields `out`. | `out` | 9 |
 | `dialect_doc_freshness` | `spec doc_markdown` | Computes and yields `"stale"`. | `"stale"` | 39 |
 
-#### `lang\dialect\extensions_registry.sdev`
+#### `lang/dialect/extensions_registry.sdev`
 
 SDEV Dialect Subsystem — Extensions, Offline Cache & Registry (extensions_registry.sdev) 100% Pure SDEV port of extensions.ts, library-cache.ts & registry.ts
 
@@ -18423,7 +19899,7 @@ SDEV Dialect Subsystem — Extensions, Offline Cache & Registry (extensions_regi
 | `cache_get_library` | `cache address` | Computes and yields `{ found: 0, address: address, version: "", source: "", checksum: "" }`. | `{ found: 0, address: address, version: "", source: "", checksum: "" }` | 41 |
 | `resolve_cached_imports` | `source cache` | Computes and yields `source`. | `source` | 56 |
 
-#### `lang\dialect\presets.sdev`
+#### `lang/dialect/presets.sdev`
 
 SDEV Dialect Subsystem — Ready-Made Presets & Samples (presets.sdev) 100% Pure SDEV port of src/lang/dialect/presets.ts & sample.ts
 
@@ -18437,7 +19913,7 @@ SDEV Dialect Subsystem — Ready-Made Presets & Samples (presets.sdev) 100% Pure
 | `preset_sample_program` | `slug` | Computes and yields `"нека x бъде 42\nкажи x"`. | `"нека x бъде 42\nкажи x"` | 45 |
 | `find_dialect_preset` | `slug` | Computes and yields `{ found: 1, spec: preset_bulgarian_spec(), sample: preset_sample_program("sdev-bg") }`. | `{ found: 1, spec: preset_bulgarian_spec(), sample: preset_sample_program("sdev-bg") }` | 58 |
 
-#### `lang\dialect\signature.sdev`
+#### `lang/dialect/signature.sdev`
 
 SDEV Dialect Subsystem — Invisible File Signature & Address Codec (signature.sdev) 100% Pure SDEV port of src/lang/dialect/signature.ts & address.ts
 
@@ -18451,7 +19927,7 @@ SDEV Dialect Subsystem — Invisible File Signature & Address Codec (signature.s
 | `read_file_signature` | `source` | Computes and yields `{`. | `{` | 39 |
 | `repair_file_signature` | `source` | Computes and yields `write_file_signature(source, "v2", "canonical", "")`. | `write_file_signature(source, "v2", "canonical", "")` | 96 |
 
-#### `lang\dialect\spec_catalog.sdev`
+#### `lang/dialect/spec_catalog.sdev`
 
 SDEV Dialect Subsystem — Catalog, Spec Validator & Translator (spec_catalog.sdev) 100% Pure SDEV port of catalog.ts, spec.ts & canonicalize.ts
 
@@ -18470,7 +19946,7 @@ SDEV Dialect Subsystem — Catalog, Spec Validator & Translator (spec_catalog.sd
 | `dialectize_source` | `canonical_src spec` | Computes and yields `out`. | `out` | 139 |
 | `translate_between_dialects` | `src from_spec to_spec` | Computes and yields `dialectize_source(canon, to_spec)`. | `dialectize_source(canon, to_spec)` | 156 |
 
-#### `lang\formatter\formatter.sdev`
+#### `lang/formatter/formatter.sdev`
 
 SDEV Self-Hosted Code Formatter — authored in SDEV. Formats SDEV source code: - Reindents based on `::` opens and `;;` closes - Configurable indentation size - Trims trailing whitespace - Normalizes excessive blank lines - String and comment safe
 
@@ -18485,7 +19961,7 @@ SDEV Self-Hosted Code Formatter — authored in SDEV. Formats SDEV source code: 
 | `slice_list` | `xs count` | Part of the String and comment safe section of this module. | `out` | 94 |
 | `sdev_format` | `code indent_size` | Part of the String and comment safe section of this module. | `join(final_list, "\n")` | 104 |
 
-#### `lang\hardware\arduino_api.sdev`
+#### `lang/hardware/arduino_api.sdev`
 
 SDEV Hardware Subsystem — Arduino API Catalogue (arduino_api.sdev) 100% Pure SDEV port of src/lang/hardware/arduino-api.ts
 
@@ -18498,7 +19974,7 @@ SDEV Hardware Subsystem — Arduino API Catalogue (arduino_api.sdev) 100% Pure S
 | `find_arduino_library` | `raw_name` | Computes and yields `{`. | `{` | 16 |
 | `is_arduino_function` | `fn_name` | Computes and yields `1`. | `1` | 99 |
 
-#### `lang\hardware\board_db.sdev`
+#### `lang/hardware/board_db.sdev`
 
 SDEV Hardware Subsystem — Board Database (board_db.sdev) 100% Pure SDEV port of src/lang/hardware/board-db.ts
 
@@ -18510,7 +19986,7 @@ SDEV Hardware Subsystem — Board Database (board_db.sdev) 100% Pure SDEV port o
 | `find_board_by_id` | `raw_id` | Computes and yields `{`. | `{` | 12 |
 | `find_board_by_usb` | `vid pid` | Computes and yields `find_board_by_id("uno")`. | `find_board_by_id("uno")` | 210 |
 
-#### `lang\hardware\serial_cloud.sdev`
+#### `lang/hardware/serial_cloud.sdev`
 
 SDEV Hardware Subsystem — STK500v1, Intel HEX & Cloud Compile (serial_cloud.sdev) 100% Pure SDEV port of src/lang/hardware/web-serial.ts & cloud-compile.ts
 
@@ -18527,7 +20003,7 @@ SDEV Hardware Subsystem — STK500v1, Intel HEX & Cloud Compile (serial_cloud.sd
 | `ihex_eof_record` | _none_ | Computes and yields `":00000001FF"`. | `":00000001FF"` | 62 |
 | `cloud_compile_request` | `board_id sdev_source` | Computes and yields `{`. | `{` | 66 |
 
-#### `lang\hardware\simulator.sdev`
+#### `lang/hardware/simulator.sdev`
 
 SDEV Hardware Subsystem — Virtual MCU & Breadboard Simulator (simulator.sdev) 100% Pure SDEV port of src/lang/hardware/simulator.ts
 
@@ -18543,7 +20019,7 @@ SDEV Hardware Subsystem — Virtual MCU & Breadboard Simulator (simulator.sdev) 
 | `sim_exec_line` | `sim raw_line` | Computes and yields `sim`. | `sim` | 69 |
 | `sim_run_sketch` | `source max_cycles` | Computes and yields `sim_create("uno")`. | `sim_create("uno")` | 149 |
 
-#### `lang\hardware\strip.sdev`
+#### `lang/hardware/strip.sdev`
 
 SDEV Hardware Subsystem — Board Block Finder & Stripper (strip.sdev) 100% Pure SDEV port of src/lang/hardware/strip.ts & block spans
 
@@ -18554,7 +20030,7 @@ SDEV Hardware Subsystem — Board Block Finder & Stripper (strip.sdev) 100% Pure
 | `extract_board_block` | `source` | Computes and yields `{ found: 0, board_id: "", body: "", start_idx: 0, end_idx: 0 }`. | `{ found: 0, board_id: "", body: "", start_idx: 0, end_idx: 0 }` | 8 |
 | `strip_board_blocks` | `source` | Computes and yields `source`. | `source` | 103 |
 
-#### `lang\hardware\transpile.sdev`
+#### `lang/hardware/transpile.sdev`
 
 SDEV Hardware Subsystem — Arduino C++ (.ino) Transpiler (transpile.sdev) 100% Pure SDEV port of src/lang/hardware/transpile.ts
 
@@ -18565,7 +20041,7 @@ SDEV Hardware Subsystem — Arduino C++ (.ino) Transpiler (transpile.sdev) 100% 
 | `transpile_board_body` | `board_id raw_body` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 12 |
 | `transpile_board_source` | `source` | Computes and yields `""`. | `""` | 135 |
 
-#### `lang\hardware\understand.sdev`
+#### `lang/hardware/understand.sdev`
 
 SDEV Hardware Subsystem — Natural-English Hardware Reader (understand.sdev) 100% Pure SDEV port of src/lang/hardware/understand.ts
 
@@ -18577,7 +20053,24 @@ SDEV Hardware Subsystem — Natural-English Hardware Reader (understand.sdev) 10
 | `hw_understand_line` | `raw_line` | Computes and yields `""`. | `""` | 31 |
 | `hw_understand_body` | `body_src` | Computes and yields `join(out, "\n")`. | `join(out, "\n")` | 119 |
 
-#### `lang\ide\intelligence.sdev`
+#### `lang/ide/concepts.sdev`
+
+SDEV IDE Intelligence — Concept map & "what to learn next" (lang/ide/concepts.sdev, used by intelligence.sdev) The bridge (src/lang/tools/concepts.ts) reads a file with the parser and hands over its facts, one string each: AST node types ("IfStatement"), called names ("call:speak"), operators ("op:*") and token kinds ("tok:PIPE"). A v2 file, which the v1 parser does not read, arrives with no facts and is read line by line here instead; so is a v1 file that does not parse yet (lines are trimmed, so comments never start with a keyword).
+
+8 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `concept_ids` | _none_ | The concepts in teaching order. | `["output", "variables", "math", "text", "conditions", "loops", "lists", "functions", "retu` | 16 |
+| `concept_has` | `items x` | Computes and yields `1`. | `1` | 20 |
+| `concept_used` | `id facts lines` | Does the file use concept `id`? facts: list of strings; lines: trimmed source lines. | `1` | 33 |
+| `concept_line_starts` | `lines prefix` | Computes and yields `1`. | `1` | 124 |
+| `concept_line_has` | `lines part` | Computes and yields `1`. | `1` | 136 |
+| `ide_concepts` | `facts source` | The concepts a file uses, in teaching order. | `out` | 152 |
+| `ide_concept_next` | `known` | The first concept in teaching order that `known` does not hold yet ("" when all are known). | `ids[i]` | 178 |
+| `ide_concept_info` | `id` | [label, one line on why it matters, a short v1 example] | `["Output", "Show a value with speak.", "speak(\"Hello!\")"]` | 191 |
+
+#### `lang/ide/intelligence.sdev`
 
 SDEV IDE Intelligence — Autocomplete, Symbol Outline, Search & Problems (sdev-zero/lang/ide/intelligence.sdev) 100% Pure SDEV port of languageData.ts, IdeAutocomplete.tsx, IdeOutline.tsx, IdeSearchPanel.tsx, IdeCommandPalette.tsx & IdeProblems.tsx
 
@@ -18585,13 +20078,13 @@ SDEV IDE Intelligence — Autocomplete, Symbol Outline, Search & Problems (sdev-
 
 | Function | Parameters | What it does | Returns | Line |
 | --- | --- | --- | --- | --- |
-| `ide_default_keywords` | _none_ | Computes and yields `["set", "to", "with", "return", "end", "if", "else", "elif", "while", "for", "each", "in",`. | `["set", "to", "with", "return", "end", "if", "else", "elif", "while", "for", "each", "in",` | 11 |
-| `ide_autocomplete` | `prefix_str` | Computes and yields `[]`. | `[]` | 15 |
-| `ide_extract_outline` | `source` | Computes and yields `symbols`. | `symbols` | 34 |
-| `ide_collect_problems` | `source` | Computes and yields `problems`. | `problems` | 77 |
-| `ide_search_in_source` | `file_name source query` | Computes and yields `hits`. | `hits` | 92 |
+| `ide_default_keywords` | _none_ | Computes and yields `["set", "to", "with", "return", "end", "if", "else", "elif", "while", "for", "each", "in",`. | `["set", "to", "with", "return", "end", "if", "else", "elif", "while", "for", "each", "in",` | 12 |
+| `ide_autocomplete` | `prefix_str` | Computes and yields `[]`. | `[]` | 16 |
+| `ide_extract_outline` | `source` | Computes and yields `symbols`. | `symbols` | 35 |
+| `ide_collect_problems` | `source` | Computes and yields `problems`. | `problems` | 78 |
+| `ide_search_in_source` | `file_name source query` | Computes and yields `hits`. | `hits` | 93 |
 
-#### `lang\ide\scene_router.sdev`
+#### `lang/ide/scene_router.sdev`
 
 SDEV IDE & Homepage Engine — App Router, 3D Scene Math & Launch Gate (sdev-zero/lang/ide/scene_router.sdev) 100% Pure SDEV port of src/lib/app-router.ts, launchGate.ts, inviteCode.ts, countdownI18n.ts, googleCalendar.ts & compilerScene.ts
 
@@ -18605,24 +20098,25 @@ SDEV IDE & Homepage Engine — App Router, 3D Scene Math & Launch Gate (sdev-zer
 | `launch_verify_invite_code` | `raw_code` | Computes and yields `1`. | `1` | 50 |
 | `google_calendar_event_url` | `title details iso_start iso_end` | Computes and yields `base + "&text=" + t + "&details=" + d + "&dates=" + iso_start + "/" + iso_end`. | `base + "&text=" + t + "&details=" + d + "&dates=" + iso_start + "/" + iso_end` | 58 |
 
-#### `lang\legacy\v1_frontend.sdev`
+#### `lang/legacy/v1_frontend.sdev`
 
 SDEV v1-to-v2 Frontend Transpiler — authored in SDEV. Translates SDEV v1 syntax (`forge`/`be`, `conjure`, `essence`, `ponder`/ `otherwise`, `cycle`/`iterate`, `attempt`/`rescue`/`hurl`, `speak`, `yield`, `yeet`/`skip`, `::`/`;;`, v1 operators & builtins) into canonical SDEV v2.
 
-8 functions.
+9 functions.
 
 | Function | Parameters | What it does | Returns | Line |
 | --- | --- | --- | --- | --- |
 | `v1_fe_is_alnum` | `ch` | Computes and yields `ch is 95 or (ch >= 65 and ch <= 90) or (ch >= 97 and ch <= 122) or (ch >= 48 and ch <= 57)`. | `ch is 95 or (ch >= 65 and ch <= 90) or (ch >= 97 and ch <= 122) or (ch >= 48 and ch <= 57)` | 9 |
 | `v1_fe_word_map` | `w` | Computes and yields `"is"`. | `"is"` | 13 |
-| `v1_transpile_expr` | `expr` | Computes and yields `out`. | `out` | 80 |
-| `v1_fe_find_top_be` | `s` | Computes and yields `i`. | `i` | 135 |
-| `v1_fe_split_params` | `pstr` | Computes and yields `out`. | `out` | 167 |
-| `v1_fe_strip_colon` | `s` | Computes and yields `trim(substr(t, 0, length(t) - 2))`. | `trim(substr(t, 0, length(t) - 2))` | 189 |
-| `v1_transpile_line` | `line` | Computes and yields `line`. | `line` | 197 |
-| `v1_to_v2_source` | `src` | Part of the Compound assignments += -= *= / section of this module. | `out` | 402 |
+| `v1_fe_morph` | `expr open_at` | `morph(x, "text")` is v2's `str(x)` and `morph(x, "integer")` its `int(x)`. open_at is the index of "(" after morph. Returns "<index after )>\|<v2 call>", or "" for any other morph, which is left as written. | `""` | 83 |
+| `v1_transpile_expr` | `expr` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 130 |
+| `v1_fe_find_top_be` | `s` | Computes and yields `i`. | `i` | 196 |
+| `v1_fe_split_params` | `pstr` | Computes and yields `out`. | `out` | 228 |
+| `v1_fe_strip_colon` | `s` | Computes and yields `trim(substr(t, 0, length(t) - 2))`. | `trim(substr(t, 0, length(t) - 2))` | 250 |
+| `v1_transpile_line` | `line` | Computes and yields `line`. | `line` | 258 |
+| `v1_to_v2_source` | `src` | Part of the Compound assignments += -= *= / section of this module. | `out` | 467 |
 
-#### `lang\linter\linter.sdev`
+#### `lang/linter/linter.sdev`
 
 SDEV Static Linter & Diagnostic Engine — authored in SDEV. Inspects SDEV source code for unbalanced blocks, unclosed strings, common foreign keyword typos (console.log, print, def, var), and emits structured diagnostics with SDEV codes (SDEV001..SDEV015) in pure SDEV.
 
@@ -18635,7 +20129,7 @@ SDEV Static Linter & Diagnostic Engine — authored in SDEV. Inspects SDEV sourc
 | `sdev_lint_line` | `line line_no` | Computes and yields `""`. | `""` | 61 |
 | `sdev_strip_line_comment` | `line` | Computes and yields `substr(line, 0, i)`. | `substr(line, 0, i)` | 88 |
 
-#### `lang\mcp\mcp_server.sdev`
+#### `lang/mcp/mcp_server.sdev`
 
 SDEV MCP Subsystem — Model Context Protocol (MCP) JSON-RPC 2.0 Server (sdev-zero/lang/mcp/mcp_server.sdev) 100% Pure SDEV port of src/lib/mcp/index.ts, tools/files.ts, tools/community.ts & supabase/functions/mcp/index.ts
 
@@ -18648,7 +20142,7 @@ SDEV MCP Subsystem — Model Context Protocol (MCP) JSON-RPC 2.0 Server (sdev-ze
 | `mcp_create_workspace` | _none_ | Computes and yields `{`. | `{` | 23 |
 | `mcp_call_tool` | `ws tool_name arg1 arg2` | Computes and yields `{ ok: 1, tool: "list_files", result: join(f, ",") }`. | `{ ok: 1, tool: "list_files", result: join(f, ",") }` | 36 |
 
-#### `lang\native\build.sdev`
+#### `lang/native/build.sdev`
 
 SDEV native build driver — 100% SDEV, runs on the zero-host VM. sdev-vm lang/native/build.sdev <program.sdev> [-o out] [--asm-only] 1. compiles <program.sdev> with the self-hosted compiler (host key sdev:compile:self:<path>, answered natively by sdev-vm), 2. translates the bytecode to x86-64 assembly with codegen_x64.sdev, 3. assembles + links it against bin/runtime.s into a static Linux ELF. No Node.js, no JavaScript compiler takes part.
 
@@ -18659,7 +20153,7 @@ SDEV native build driver — 100% SDEV, runs on the zero-host VM. sdev-vm lang/n
 | `hex_nibble` | `c` | Computes and yields `c - 87`. | `c - 87` | 15 |
 | `hex_to_list` | `h` | "<hex bytes>" -> list of ints | `out` | 23 |
 
-#### `lang\native\codegen_x64.sdev`
+#### `lang/native/codegen_x64.sdev`
 
 SDEV x86-64 Native Assembly Codegen — authored in SDEV. Emits System V AMD64 GNU Assembler (GAS/AT&T syntax) assembly for standalone Linux ELF binaries without libc. Supports integers, floats, strings, lists, tomes, functions, recursion, control flow, error handling, and host syscalls.
 
@@ -18678,7 +20172,7 @@ SDEV x86-64 Native Assembly Codegen — authored in SDEV. Emits System V AMD64 G
 | `x64_extra_op` | `bc pc` | Floats are raw IEEE-754 bits in a 64-bit stack cell on the native track. | `"    subq $8, %r15\n    movq (%r15), %rcx\n    subq $8, %r15\n    movq (%r15), %rax\n    c` | 188 |
 | `x64_compile_bytecode` | `bc pool` | Part of the Pure-SDEV Bytecode -> x86-64 Native Assembly Compiler section of this module. | _no explicit yield_ | 296 |
 
-#### `lang\native\link.sdev`
+#### `lang/native/link.sdev`
 
 SDEV Native ELF Linker Driver — authored in SDEV. Automates invoking the GNU Assembler (`as`) and Linker (`ld`) via host execution to assemble `.s` files and link them into static Linux ELF binaries.
 
@@ -18689,7 +20183,7 @@ SDEV Native ELF Linker Driver — authored in SDEV. Automates invoking the GNU A
 | `link_build_command` | `asm_path obj_path out_bin` | Computes and yields `cmd`. | `cmd` | 6 |
 | `link_assemble_and_link` | `asm_path obj_path out_bin` | Computes and yields `res`. | `res` | 11 |
 
-#### `lang\native\pe_x64.sdev`
+#### `lang/native/pe_x64.sdev`
 
 SDEV Native Backend: Windows x86-64 PE/COFF (.exe) Emitter (lang/native/pe_x64.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -18710,7 +20204,7 @@ SDEV Native Backend: Windows x86-64 PE/COFF (.exe) Emitter (lang/native/pe_x64.s
 | `pe_to_hex` | `buf` | Computes and yields `join(parts, "")`. | `join(parts, "")` | 293 |
 | `pe_write_exe` | `path msg_text exit_code` | Computes and yields `buf[0]`. | `buf[0]` | 308 |
 
-#### `lang\native\runtime_x64.sdev`
+#### `lang/native/runtime_x64.sdev`
 
 SDEV Linux x86-64 Runtime Generator — authored in SDEV. Generates the System V AMD64 assembly routines for startup, string output, integer decimal printing, heap allocation, and Linux syscall wrappers (sys_write, sys_read, sys_open, sys_exit) in pure SDEV.
 
@@ -18720,7 +20214,7 @@ SDEV Linux x86-64 Runtime Generator — authored in SDEV. Generates the System V
 | --- | --- | --- | --- | --- |
 | `x64_generate_runtime_asm` | _none_ | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 7 |
 
-#### `lang\paradigms\data.sdev`
+#### `lang/paradigms/data.sdev`
 
 SDEV Paradigms: Relational Tables & DataFrames — authored in SDEV.
 
@@ -18734,7 +20228,7 @@ SDEV Paradigms: Relational Tables & DataFrames — authored in SDEV.
 | `table_to_csv` | `tbl` | Computes and yields `out`. | `out` | 24 |
 | `table_to_markdown` | `tbl` | Computes and yields `out`. | `out` | 60 |
 
-#### `lang\paradigms\feature.sdev`
+#### `lang/paradigms/feature.sdev`
 
 SDEV Feature-Oriented Programming (FOP) Runtime & SPL Module (v2) — authored in pure SDEV. Provides composable feature objects, field/method registration, Software Product Line feature models (mandatory/optional/requires/excludes), and dynamic feature registries.
 
@@ -18760,7 +20254,7 @@ SDEV Feature-Oriented Programming (FOP) Runtime & SPL Module (v2) — authored i
 | `feature_disable_in` | `reg f_name` | Computes and yields `0`. | `0` | 265 |
 | `feature_is_enabled_in` | `reg f_name` | Computes and yields `_feat_list_has(reg["active"], f_name)`. | `_feat_list_has(reg["active"], f_name)` | 279 |
 
-#### `lang\paradigms\functional.sdev`
+#### `lang/paradigms/functional.sdev`
 
 SDEV Paradigms: Functional Programming & Algebraic Types — authored in SDEV.
 
@@ -18789,7 +20283,7 @@ SDEV Paradigms: Functional Programming & Algebraic Types — authored in SDEV.
 | `func_pipe3` | `x f g h` | Part of the Pattern Matching Helper section of this module. | `call h(r2)` | 109 |
 | `func_compose2` | `f g x` | Part of the Pattern Matching Helper section of this module. | `call f(r1)` | 115 |
 
-#### `lang\paradigms\hardware.sdev`
+#### `lang/paradigms/hardware.sdev`
 
 SDEV Paradigms: Hardware & Embedded Transpiler — authored in SDEV. Transpiles SDEV embedded code (board blocks, pin definitions, hardware loops) directly into canonical Arduino C++ (.ino) code in 100% pure SDEV.
 
@@ -18800,7 +20294,7 @@ SDEV Paradigms: Hardware & Embedded Transpiler — authored in SDEV. Transpiles 
 | `hw_transpile_board` | `board_id sdev_code` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 8 |
 | `hw_strip_spans` | `source spans_list` | Computes and yields `source`. | `source` | 78 |
 
-#### `lang\paradigms\systems.sdev`
+#### `lang/paradigms/systems.sdev`
 
 SDEV Paradigms: Systems Programming & Memory Arenas — authored in SDEV.
 
@@ -18822,7 +20316,7 @@ SDEV Paradigms: Systems Programming & Memory Arenas — authored in SDEV.
 | `struct_define` | `name size_bytes` | Computes and yields `{ name: name, size: size_bytes }`. | `{ name: name, size: size_bytes }` | 92 |
 | `struct_sizeof` | `s` | Computes and yields `s["size"]`. | `s["size"]` | 96 |
 
-#### `lang\parity\agent.sdev`
+#### `lang/parity/agent.sdev`
 
 sdev Parity Agent — written in sdev, runs on sdev Phase 0/1 of the v1 <-> v2 parity plan. The agent is the machine that keeps every sdev track honest: 1. loads the canonical registry (lang/parity/features.json), 2. loads the source of every track listed in that registry, 3. probes each track for each feature, 4. prints a gap report and writes lang/parity/report.json, 5. regenerates the parity matrix inside the documentation, between <!-- PARITY:BEGIN --> / <!-- PARITY:END --> markers, 6. reports how many `must` features are missing so CI can fail. Adding a track = one entry in the registry. The agent needs no change. Host builtins used: read_file, write_file.
 
@@ -18843,7 +20337,7 @@ sdev Parity Agent — written in sdev, runs on sdev Phase 0/1 of the v1 <-> v2 p
 | `sync_doc` | `path, block` | Rewrites the parity matrix block inside the parity documentation in place. | `0` | 266 |
 | `run_parity_agent` | `registry_path, doc_paths` | Entry point: audit, then write both the JSON report and the documentation. | `measure(report.must_missing)` | 283 |
 
-#### `lang\registry\registry.sdev`
+#### `lang/registry/registry.sdev`
 
 SDEV Self-Hosted Canonical API Registry & Diagnostic Catalogue (lang/registry/registry.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -18856,7 +20350,135 @@ SDEV Self-Hosted Canonical API Registry & Diagnostic Catalogue (lang/registry/re
 | `registry_explain_diagnostic` | `code_str` | Computes and yields `"SDEV001: Unbalanced or unclosed block delimiter (:: / ;; or if / end)."`. | `"SDEV001: Unbalanced or unclosed block delimiter (:: / ;; or if / end)."` | 58 |
 | `registry_damerau_levenshtein` | `a b` | Computes and yields `0`. | `0` | 109 |
 
-#### `lang\runtime\kernel.sdev`
+#### `lang/runtime/interp_cli.sdev`
+
+SDEV Zero-Host Self-Hosted Interpreter CLI & REPL Entry Point (lang/runtime/interp_cli.sdev) — Gap 8 Written in 100% pure SDEV v2. Compiles to Seed VM bytecode or standalone native x86-64 / PE binary so SDEV can directly interpret `.sdev` source files, one-liners, and stateful REPL sessions without any JS or Python host. Usage: sdev-vm lang/runtime/interp_cli.sdev <program.sdev> sdev-vm lang/runtime/interp_cli.sdev run <program.sdev> sdev-vm lang/runtime/interp_cli.sdev eval "set x to 6 * 7\nsay x" sdev-vm lang/runtime/interp_cli.sdev --trace <program.sdev> sdev-vm lang/runtime/interp_cli.sdev --max-steps 50000 <program.sdev> sdev-vm lang/runtime/interp_cli.sdev --repl [session.sdev]
+
+3 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `cli_unescape_eval` | `raw_code` | Computes and yields `s`. | `s` | 20 |
+| `cli_print_usage` | _none_ | Computes and yields `0`. | `0` | 69 |
+| `cli_run_repl_session` | `env session_src` | Computes and yields `0`. | `0` | 80 |
+
+#### `lang/runtime/interpreter.sdev`
+
+SDEV Zero-Host Self-Hosted AST Interpreter & Stateful REPL Engine Written in 100% pure SDEV v2 — compiles cleanly on Seed VM and x86-64 native. Supports both Prism v2 and Classic v1 surfaces: - v2: set/to, say, if/else if/else/end, while/end, for each/in/end, to/with/end, return, break, continue, kind/extends/new/self, attempt/rescue/end, throw, make with ... end, pipe |> - v1: forge/be, x be v, speak, ponder/::/;;/otherwise, cycle/::/;;, iterate/through/::/;;, conjure/::/;;, yield, yeet, skip, yep/nope/void, essence/::/;;, me
+
+107 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `ip_str_eq` | `a b` | Part of the Core String & Character Helpers section of this module. | `1` | 14 |
+| `ip_in_words` | `pat w` | Part of the Core String & Character Helpers section of this module. | `1` | 21 |
+| `ip_is_digit` | `c` | Part of the Core String & Character Helpers section of this module. | `1` | 28 |
+| `ip_is_alpha` | `c` | Part of the Core String & Character Helpers section of this module. | `1` | 35 |
+| `ip_is_alnum` | `c` | Part of the Core String & Character Helpers section of this module. | `1` | 48 |
+| `ip_parse_int` | `s` | Part of the Core String & Character Helpers section of this module. | `0` | 55 |
+| `ip_dec_to_f` | `digits sc` | Decimal literal digits (no point) and digits-after-point -> f64. Exact (one correctly rounded division) while the digits fit in 2^53. | `acc / p` | 94 |
+| `ip_parse_float` | `s` | Text -> f64 for num(): optional sign, digits, optional fraction. | `fneg(f)` | 112 |
+| `ip_fmod` | `ab bb` | Exact fmod (JavaScript `%`): subtract the largest doubling of \|b\| that fits; each step is exact, so the remainder is too. Sign follows a. | `zero / zero` | 149 |
+| `ip_bn_new` | `cap` | Little-endian decimal bignums for the float printer: b[0] = digit count, b[1..] = digits (b[1] least significant). Sized by the caller. | `b` | 177 |
+| `ip_bn_set` | `b v` | Part of the Decimal Floats section of this module. | `b` | 183 |
+| `ip_bn_copy` | `dst src` | Part of the Decimal Floats section of this module. | `dst` | 194 |
+| `ip_bn_mul` | `b k` | b *= k in place (0 <= k < 2^27, so digit * k + carry stays in i32) | `b` | 206 |
+| `ip_bn_add` | `dst src` | Part of the Decimal Floats section of this module. | `dst` | 228 |
+| `ip_bn_sub` | `dst src` | dst -= src (requires dst >= src) | `dst` | 258 |
+| `ip_bn_cmp` | `a b` | Part of the Decimal Floats section of this module. | `1` | 284 |
+| `ip_fmt_float` | `x` | Shortest round-trip text for an f64 box, exactly as JavaScript's Number.prototype.toString prints it (the v1 TypeScript interpreter's output). The value M * 2^E and its rounding interval are computed exactly as decimal bignums scaled by 10^sc; the first digit count whose rounded-down or rounded-up candidate lies inside the interval wins, nearest first. | `"NaN"` | 309 |
+| `ip_fmt_digits` | `s n` | Lay out significant digits s with decimal exponent n (value = 0.s * 10^n) the way JavaScript's Number::toString does. | `out` | 491 |
+| `ip_vec_new` | `cap` | Part of the Growable Vector [arr, count] section of this module. | `v` | 529 |
+| `ip_vec_push` | `v item` | Part of the Growable Vector [arr, count] section of this module. | `v` | 539 |
+| `ip_vec_to_list` | `v` | Part of the Growable Vector [arr, count] section of this module. | `out` | 559 |
+| `ip_map_new` | _none_ | Part of the Ordered Tome Data [keys_vec, vals_vec] section of this module. | `m` | 573 |
+| `ip_map_find` | `m key` | Part of the Ordered Tome Data [keys_vec, vals_vec] section of this module. | `i` | 580 |
+| `ip_map_set` | `m key val` | Part of the Ordered Tome Data [keys_vec, vals_vec] section of this module. | `0` | 594 |
+| `ip_map_get` | `m key` | Part of the Ordered Tome Data [keys_vec, vals_vec] section of this module. | `0` | 607 |
+| `ip_val_nil` | _none_ | Part of the Runtime Tagged Values [tag, payload] section of this module. | `v` | 621 |
+| `ip_val_int` | `n` | Part of the Runtime Tagged Values [tag, payload] section of this module. | `v` | 628 |
+| `ip_val_float` | `f` | Part of the Runtime Tagged Values [tag, payload] section of this module. | `v` | 635 |
+| `ip_is_num` | `v` | Part of the Runtime Tagged Values [tag, payload] section of this module. | `1` | 642 |
+| `ip_num_box` | `v` | The f64 box behind a number value (ints are converted). | `v[1]` | 650 |
+| `ip_num_lt` | `a b` | Number-value helpers for builtins (int stays int unless a float is involved) | `a[1] < b[1]` | 658 |
+| `ip_num_add` | `a b` | Part of the Runtime Tagged Values [tag, payload] section of this module. | `ip_val_int(a[1] + b[1])` | 665 |
+| `ip_val_str` | `s` | Part of the Runtime Tagged Values [tag, payload] section of this module. | `v` | 672 |
+| `ip_val_bool` | `b` | Part of the Runtime Tagged Values [tag, payload] section of this module. | `v` | 679 |
+| `ip_val_list` | `vec` | Part of the Runtime Tagged Values [tag, payload] section of this module. | `v` | 690 |
+| `ip_val_tome` | `mp` | Part of the Runtime Tagged Values [tag, payload] section of this module. | `v` | 697 |
+| `ip_truthy` | `v` | Part of the Runtime Tagged Values [tag, payload] section of this module. | `0` | 704 |
+| `ip_typeof_str` | `v` | Part of the Runtime Tagged Values [tag, payload] section of this module. | `"nothing"` | 741 |
+| `ip_val_str_repr` | `v in_col` | Part of the Runtime Tagged Values [tag, payload] section of this module. | `"nothing"` | 773 |
+| `ip_stringify` | `v` | Computes and yields `ip_val_str_repr(v, 0)`. | `ip_val_str_repr(v, 0)` | 847 |
+| `ip_val_eq` | `a b` | Computes and yields `1`. | `1` | 851 |
+| `ip_scope_new` | `parent is_global` | Part of the Lexical Scope Chain [map, parent_or_0, is_global] section of this module. | `sc` | 900 |
+| `ip_scope_define` | `sc name val` | Part of the Lexical Scope Chain [map, parent_or_0, is_global] section of this module. | `0` | 908 |
+| `ip_scope_assign` | `sc name val mode` | mode 0 = v2 `set`: update in current or enclosing non-global closure scope, else define in sc mode 1 = v1 `forge`: define/update in current scope sc mode 2 = v1 `be` / aug: update in any enclosing scope (including global), else define in sc | `0` | 916 |
+| `ip_scope_lookup` | `sc name` | Part of the Lexical Scope Chain [map, parent_or_0, is_global] section of this module. | `got` | 940 |
+| `ip_mk_tok` | `kind txt num line` | Part of the Lexer section of this module. | `t` | 956 |
+| `ip_two_char_op` | `c1 c2` | Part of the Lexer section of this module. | `s` | 965 |
+| `ip_lex` | `src err_box` | Part of the Lexer section of this module. | _no explicit yield_ | 979 |
+| `ip_p_cur` | `p` | Part of the Parser State & Helpers section of this module. | `arr[p[1] - 1]` | 1122 |
+| `ip_p_peek` | `p off` | Part of the Parser State & Helpers section of this module. | `arr[p[1] - 1]` | 1131 |
+| `ip_p_err` | `p msg` | Part of the Parser State & Helpers section of this module. | `0` | 1140 |
+| `ip_p_skip_nl` | `p` | Part of the Parser State & Helpers section of this module. | `0` | 1148 |
+| `ip_p_is_word` | `p w` | Part of the Parser State & Helpers section of this module. | `1` | 1160 |
+| `ip_p_word_in` | `p pat` | Part of the Parser State & Helpers section of this module. | `1` | 1168 |
+| `ip_p_is_op` | `p op` | Part of the Parser State & Helpers section of this module. | `1` | 1176 |
+| `ip_p_eat_block_open` | `p` | Part of the Parser State & Helpers section of this module. | `0` | 1184 |
+| `ip_p_expect_end` | `p` | Part of the Parser State & Helpers section of this module. | `1` | 1192 |
+| `ip_nd2` | `kind line a` | Part of the Parser State & Helpers section of this module. | `nd` | 1202 |
+| `ip_nd3` | `kind line a b` | Part of the Parser State & Helpers section of this module. | `nd` | 1211 |
+| `ip_nd4` | `kind line a b c` | Part of the Parser State & Helpers section of this module. | `nd` | 1221 |
+| `ip_norm_self` | `name` | Part of the Parser State & Helpers section of this module. | `"self"` | 1231 |
+| `ip_parse_arg_list` | `p` | Part of the Expression Parser section of this module. | `ip_vec_to_list(args)` | 1240 |
+| `ip_parse_params_decl` | `p` | Part of the Expression Parser section of this module. | `ip_vec_to_list(params)` | 1270 |
+| `ip_parse_primary` | `p` | Part of the Expression Parser section of this module. | `ip_nd2(1, ln, t[2])` | 1321 |
+| `ip_vec_to_list_node` | `ln items` | Computes and yields `ip_nd2(6, ln, ip_vec_to_list(items))`. | `ip_nd2(6, ln, ip_vec_to_list(items))` | 1509 |
+| `ip_parse_postfix` | `p` | Computes and yields `expr`. | `expr` | 1513 |
+| `ip_parse_unary` | `p` | Computes and yields `ip_nd3(8, t[3], "-", ip_parse_unary(p))`. | `ip_nd3(8, t[3], "-", ip_parse_unary(p))` | 1548 |
+| `ip_parse_mul` | `p` | Computes and yields `left`. | `left` | 1561 |
+| `ip_parse_add` | `p` | Computes and yields `left`. | `left` | 1578 |
+| `ip_parse_cmp` | `p` | Computes and yields `left`. | `left` | 1595 |
+| `ip_parse_not` | `p` | Computes and yields `ip_nd3(8, t[3], "not", ip_parse_not(p))`. | `ip_nd3(8, t[3], "not", ip_parse_not(p))` | 1632 |
+| `ip_parse_and` | `p` | Computes and yields `left`. | `left` | 1641 |
+| `ip_parse_or` | `p` | Computes and yields `left`. | `left` | 1657 |
+| `ip_parse_expr` | `p` | Computes and yields `left`. | `left` | 1673 |
+| `ip_is_block_stop` | `p` | Part of the Statement & Block Parser section of this module. | `1` | 1694 |
+| `ip_parse_block` | `p` | Part of the Statement & Block Parser section of this module. | `ip_nd2(20, start_ln, ip_vec_to_list(stmts))` | 1708 |
+| `ip_make_assign_node` | `ln lhs rhs mode p` | Part of the Statement & Block Parser section of this module. | `ip_nd4(21, ln, lhs[2], rhs, mode)` | 1726 |
+| `ip_parse_if_chain` | `p` | Part of the Statement & Block Parser section of this module. | `ip_nd4(25, ln, cond, then_blk, else_nd)` | 1741 |
+| `ip_parse_else_tail` | `p` | Part of the Statement & Block Parser section of this module. | `ip_parse_if_chain(p)` | 1775 |
+| `ip_parse_fn_decl` | `p` | Part of the Statement & Block Parser section of this module. | `ip_nd2(4, ln, 0)` | 1789 |
+| `ip_parse_class_decl` | `p` | Part of the Statement & Block Parser section of this module. | `ip_nd2(4, ln, 0)` | 1806 |
+| `ip_parse_stmt` | `p` | Part of the Statement & Block Parser section of this module. | `ip_make_assign_node(ln, lhs, rhs, 0, p)` | 1854 |
+| `ip_parse_program` | `src err_box` | Computes and yields `0`. | `0` | 2021 |
+| `interp_new_env` | _none_ | Part of the Runtime Environment & Step/Trace Engine section of this module. | `env` | 2069 |
+| `interp_set_max_steps` | `env limit` | Part of the Runtime Environment & Step/Trace Engine section of this module. | `0` | 2084 |
+| `interp_get_steps` | `env` | Part of the Runtime Environment & Step/Trace Engine section of this module. | `env[3]` | 2089 |
+| `ip_raise` | `env msg line` | Part of the Runtime Environment & Step/Trace Engine section of this module. | `ip_val_nil()` | 2093 |
+| `ip_tick` | `env line` | Part of the Runtime Environment & Step/Trace Engine section of this module. | `0` | 2103 |
+| `ip_trace_log` | `env line text` | Part of the Runtime Environment & Step/Trace Engine section of this module. | `0` | 2119 |
+| `ip_emit_out` | `env text` | Part of the Runtime Environment & Step/Trace Engine section of this module. | `0` | 2127 |
+| `ip_is_builtin_name` | `name` | Part of the Standard Built-in Functions section of this module. | `ip_in_words(tbl, name)` | 2134 |
+| `ip_call_builtin` | `env name args line` | Part of the Standard Built-in Functions section of this module. | `ip_val_nil()` | 2139 |
+| `ip_concat_lists` | `la lb` | Computes and yields `ip_val_list(out_v)`. | `ip_val_list(out_v)` | 2612 |
+| `ip_class_find_method` | `cls_val mname` | Part of the Class Method Lookup & Invocation section of this module. | `fn_v` | 2633 |
+| `ip_invoke_fn` | `env fn_val self_or_0 args line` | Part of the Class Method Lookup & Invocation section of this module. | `ret_v` | 2647 |
+| `ip_instantiate` | `env cls_val args line` | Part of the Class Method Lookup & Invocation section of this module. | `inst_v` | 2692 |
+| `ip_call_value` | `env callee args line` | Part of the Class Method Lookup & Invocation section of this module. | `ip_val_nil()` | 2710 |
+| `ip_eval_args` | `env sc arg_nodes` | Part of the Tree-Walking Expression Evaluator section of this module. | `out` | 2733 |
+| `ip_eval_binary` | `env sc op lnode rnode line` | Part of the Tree-Walking Expression Evaluator section of this module. | `ip_val_bool(0)` | 2747 |
+| `ip_float_binop` | `env op lv rv line` | Arithmetic and comparison with at least one float operand (the other may be an int). na/nb hold -a/-b so the v2 compiler emits float opcodes: a+b = -(na+nb), a-b = -(na-nb), a*b = na*nb, a/b = na/nb, a<b = nb<na. | `ip_val_float(fneg(na + nb))` | 2882 |
+| `ip_str_cmp` | `a b` | Part of the Tree-Walking Expression Evaluator section of this module. | `0 - 1` | 2927 |
+| `ip_eval` | `env sc nd` | Computes and yields `ip_val_nil()`. | `ip_val_nil()` | 2955 |
+| `ip_exec_block` | `env sc blk_nd` | Part of the Tree-Walking Statement Executor section of this module. | `0` | 3242 |
+| `ip_exec_stmt` | `env sc nd` | Part of the Tree-Walking Statement Executor section of this module. | `0` | 3256 |
+| `interp_eval_in` | `env source` | Part of the Public Interpreter & REPL APIs section of this module. | `res_err` | 3592 |
+| `interp_run` | `source` | Part of the Public Interpreter & REPL APIs section of this module. | `interp_eval_in(env, source)` | 3639 |
+| `interp_trace` | `source` | Part of the Public Interpreter & REPL APIs section of this module. | `tres` | 3644 |
+
+#### `lang/runtime/kernel.sdev`
 
 SDEV Virtual OS Kernel — authored in SDEV. Provides an in-memory Virtual Filesystem (VFS), process table and scheduler, inter-process pipes, environment store, and unified system call dispatcher in 100% pure SDEV.
 
@@ -18879,7 +20501,7 @@ SDEV Virtual OS Kernel — authored in SDEV. Provides an in-memory Virtual Files
 | `kernel_getenv` | `k key` | Part of the Environment Variables section of this module. | `env[key]` | 154 |
 | `kernel_syscall` | `k sysno arg1 arg2` | Part of the Unified System Call Dispatcher section of this module. | `vfs_read(k, arg1)` | 173 |
 
-#### `lang\runtime\notebook.sdev`
+#### `lang/runtime/notebook.sdev`
 
 SDEV Runtime: Interactive Notebook, Benchmark & Live Collab Engine (lang/runtime/notebook.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -18901,7 +20523,7 @@ SDEV Runtime: Interactive Notebook, Benchmark & Live Collab Engine (lang/runtime
 | `crdt_str_gt` | `a b` | Computes and yields `1`. | `1` | 263 |
 | `crdt_should_accept` | `local_clock local_peer local_content rem_clock rem_peer rem_content force_accept` | Computes and yields `[1, next_clock + 1]`. | `[1, next_clock + 1]` | 288 |
 
-#### `lang\runtime\vm.sdev`
+#### `lang/runtime/vm.sdev`
 
 SDEV Bytecode Virtual Machine — authored in SDEV. A complete stack-based bytecode Virtual Machine and disassembler written in 100% pure SDEV. Implements the SDEV seed VM instruction set with operand stack, call frames, globals, and string pool lookup.
 
@@ -18922,7 +20544,7 @@ SDEV Bytecode Virtual Machine — authored in SDEV. A complete stack-based bytec
 | `vm_run` | `vm max_steps` | Part of the Run Until Termination section of this module. | `vm["output"]` | 566 |
 | `vm_from_driver_stream` | `stream_text` | Parse the integer-per-line stream produced by lang/compiler/driver.sdev (`<bc_len>\n<byte>...\n<pool_len>\n<byte>...`) into a ready-to-run VM. | `vm_create(mklist(0), mklist(0))` | 581 |
 
-#### `lang\runtime\wasi.sdev`
+#### `lang/runtime/wasi.sdev`
 
 SDEV Runtime: WASI Component Model Binary Emitter (lang/runtime/wasi.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -18941,7 +20563,7 @@ SDEV Runtime: WASI Component Model Binary Emitter (lang/runtime/wasi.sdev) Autho
 | `wasi_binding_rust` | `sample_fn sample_args rust_param_types` | Computes and yields `out`. | `out` | 156 |
 | `wasi_binding_go` | `world_name sample_fn sample_args` | Computes and yields `out`. | `out` | 173 |
 
-#### `lang\server\edge_functions.sdev`
+#### `lang/server/edge_functions.sdev`
 
 SDEV Cloud Edge Functions & AI Provider Router (sdev-zero/lang/server/edge_functions.sdev) 100% Pure SDEV port of supabase/functions/_shared/ai.ts, auth.ts, sdev-agent, sdev-fix, sdev-chat, draft-dialect, translate-code & compile-firmware
 
@@ -18954,7 +20576,7 @@ SDEV Cloud Edge Functions & AI Provider Router (sdev-zero/lang/server/edge_funct
 | `edge_sdev_fix_handler` | `broken_code` | Computes and yields `{`. | `{` | 50 |
 | `edge_compile_firmware_handler` | `board_id sdev_code` | Computes and yields `{`. | `{` | 59 |
 
-#### `lang\stdlib\ffi.sdev`
+#### `lang/stdlib/ffi.sdev`
 
 sdev Stdlib — Foreign Function Interface (Milestone 9) Call into native shared libraries (.so / .dylib / .dll) from sdev. This is the bridge that lets the ML stdlib reach BLAS, libcudart, cuBLAS, cuDNN, and any other C ABI library the host system exposes. Requires host builtins provided by the native runtime: ffi_open(path)                  -> lib handle (int)   or void on error ffi_sym(lib, name)              -> fn handle (int)    or void on error ffi_call(fn, ret_kind, args)    -> result (kind-typed) ffi_close(lib)                  -> yep/nope ffi_buf(size)                   -> raw byte buffer addr (int) ffi_read_f64(buf, i) / ffi_write_f64(buf, i, x) ffi_read_i32(buf, i) / ffi_write_i32(buf, i, n) The browser WASM runtime stubs these to void — FFI only runs on the native/Node track. The interpreter's `advanced.ts` wires the Node side via `koffi` when installed. Type kinds are small ints so the host can dispatch fast: 0 void   1 i32   2 i64   3 f32   4 f64 5 ptr    6 cstr  7 buf   8 bool
 
@@ -18974,7 +20596,7 @@ sdev Stdlib — Foreign Function Interface (Milestone 9) Call into native shared
 | `open_cuda` | `cudart_path, cublas_path` | CUDA fast path Open libcudart + libcublas and expose the handful of symbols the ML stdlib needs for GPU-accelerated training. | `{` | 145 |
 | `cuda_ok` | `cuda` | True when a CUDA runtime and device are reachable from this host. | `yep` | 167 |
 
-#### `lang\stdlib\ml\auto_evolve.sdev`
+#### `lang/stdlib/ml/auto_evolve.sdev`
 
 sdev ML Stdlib — Autonomous Evolution Loop (Milestone 12) Wires the ML stack into sdev's own source tree. A trained sdev model reads demand signals, drafts patches to the language, runs them through a review hook, and — on approval — commits them to disk. The same loop can also fine-tune the model on fresh distilled data or teacher outputs. Nothing here writes to disk unless `set_review_hook(...)` has been called with a function that returns `yep`. That is the single gate protecting the entire pipeline.
 
@@ -18993,7 +20615,7 @@ sdev ML Stdlib — Autonomous Evolution Loop (Milestone 12) Wires the ML stack i
 | `prompt_pool` | `demand` | Builds the prompt set handed to the teacher model for the next round. | `out` | 145 |
 | `evolve_forever` | `model, sources, teacher_url, teacher_key, ticks` | long-running driver | _no explicit yield_ | 160 |
 
-#### `lang\stdlib\ml\autograd.sdev`
+#### `lang/stdlib/ml/autograd.sdev`
 
 sdev ML Stdlib — Autograd Tape (Milestone 8b) Reverse-mode automatic differentiation implemented as a global operation tape. Each recorded op stores its inputs, output, and a "kind" tag; `backward(out)` walks the tape in reverse and accumulates gradients into each tensor's `grad` list.
 
@@ -19022,7 +20644,7 @@ sdev ML Stdlib — Autograd Tape (Milestone 8b) Reverse-mode automatic different
 | `adam_new` | `params` | Adam | `{ m: m, v: v, t: 0, b1: 0.9, b2: 0.999, eps: 0.00000001 }` | 279 |
 | `adam_step` | `opt, params, lr` | Applies one Adam optimiser update using the stored moment estimates. | _no explicit yield_ | 296 |
 
-#### `lang\stdlib\ml\cuda.sdev`
+#### `lang/stdlib/ml/cuda.sdev`
 
 sdev ML Stdlib — CUDA Fast Path (Milestone 11) Thin sdev-native layer over the FFI cuBLAS/cudart bindings in ffi.sdev. Gives the ML stack a real GPU matmul + training loop when the process is on a CUDA-capable box, and transparently falls back to the pure-sdev tensor ops otherwise so the same program keeps running in the browser IDE. Everything here is sdev source that runs on both interpreter tracks. The native/Node runtime wires the FFI symbols; the browser stubs them to void, which forces `cuda_ok(...)` to nope and every helper below to take the CPU path.
 
@@ -19042,7 +20664,7 @@ sdev ML Stdlib — CUDA Fast Path (Milestone 11) Thin sdev-native layer over the
 | `cuda_forward_linear` | `dev, x, w, bias` | training-loop hook Drop-in replacement for nn.fit's inner matmul step. The rest of the training loop (loss, autograd tape, optimizer) stays pure sdev — only the hot kernel moves to the GPU. | `t_add(y, bias)` | 125 |
 | `cuda_report` | `dev` | diagnostics | `"CUDA: unavailable (running on CPU fallback)"` | 131 |
 
-#### `lang\stdlib\ml\data.sdev`
+#### `lang/stdlib/ml/data.sdev`
 
 sdev ML Stdlib — Data & Web (Milestone 8e) Dataset loaders, web scraping, and LLM-distillation utilities. Uses host builtins: read_file, write_file, http_get.
 
@@ -19061,7 +20683,7 @@ sdev ML Stdlib — Data & Web (Milestone 8e) Dataset loaders, web scraping, and 
 | `distill_batch` | `endpoint, key, prompts` | Queries a teacher model for a batch of examples so a smaller model can learn from them. | `pairs` | 79 |
 | `save_model` | `path, model` | checkpointing | _no explicit yield_ | 91 |
 
-#### `lang\stdlib\ml\nn.sdev`
+#### `lang/stdlib/ml/nn.sdev`
 
 sdev ML Stdlib — Neural Network Layers (Milestone 8c + M15) High-level layer builders, accelerated matmul dispatch, and batched forward passes. Each layer returns a tome exposing { params: [tensors...], w, b, forward: conjure(x) }.
 
@@ -19085,7 +20707,7 @@ sdev ML Stdlib — Neural Network Layers (Milestone 8c + M15) High-level layer b
 | `train_step` | `model, x, y, lr` | training loop | `loss.data[0]` | 197 |
 | `fit` | `model, xs, ys, epochs, lr` | Trains a model over a dataset for the given epochs, reporting loss per epoch. | _no explicit yield_ | 206 |
 
-#### `lang\stdlib\ml\self_modify.sdev`
+#### `lang/stdlib/ml/self_modify.sdev`
 
 sdev ML Stdlib — Self-Modification (Milestone 8f) GATED: enables an sdev-trained model to read the sdev source tree, propose edits, and rewrite its own weights or the language runtime itself. All mutations pass through a review hook so users can gate every change. Requires host builtins: read_file, write_file, http_get.
 
@@ -19101,7 +20723,7 @@ sdev ML Stdlib — Self-Modification (Milestone 8f) GATED: enables an sdev-train
 | `update_docs` | `section, body` | documentation sync | _no explicit yield_ | 69 |
 | `rewrite_weights` | `model, transform` | weight rewriting The model can rewrite its own weights outside of gradient descent (e.g. surgery, LoRA-style adapters). Guarded so it only fires when review hook approves. | `yep` | 79 |
 
-#### `lang\stdlib\ml\tensor.sdev`
+#### `lang/stdlib/ml/tensor.sdev`
 
 sdev ML Stdlib — Tensor Core (Milestone 8) A tensor is a tome: { data: [f64...], shape: [int...], grad: [f64...] | void, requires_grad: bool } All ops are pure by default; autograd tape is opt-in per tensor. Fully written in sdev — runs on both the WASM and Native ASM tracks.
 
@@ -19126,7 +20748,7 @@ sdev ML Stdlib — Tensor Core (Milestone 8) A tensor is a tome: { data: [f64...
 | `mse` | `pred, target` | losses | `s / n` | 170 |
 | `cross_entropy` | `pred, target` | Mean cross-entropy loss between predicted probabilities and target labels. | `s` | 182 |
 
-#### `lang\stdlib\ml\train.sdev`
+#### `lang/stdlib/ml/train.sdev`
 
 sdev ML Stdlib — Language-Model Training (Milestone 14 + M15) End-to-end training for the decoder-only model in transformer.sdev: batching, next-token cross-entropy, Adam + gradient clipping, temperature / top-k sampling, text/JSON & binary ("SDEVML01") checkpoint save + load, and an evaluation loop. Written entirely in sdev.
 
@@ -19157,7 +20779,7 @@ sdev ML Stdlib — Language-Model Training (Milestone 14 + M15) End-to-end train
 | `load_checkpoint_bin` | `path, model` | Part of the binary checkpoints (M15: "SDEVML01") section of this module. | `{ ok: nope, err: "truncated binary checkpoint", magic: "", version: 0, step: 0, loss: 0.0,` | 318 |
 | `split_text` | `s, sep` | Small split helper so checkpoints need no host support beyond file I/O. | `out` | 362 |
 
-#### `lang\stdlib\ml\transformer.sdev`
+#### `lang/stdlib/ml/transformer.sdev`
 
 sdev ML Stdlib — Transformer / LLM Blocks (Milestone 8d + M15) Minimal decoder-only transformer written in sdev. Uses accelerated matmul dispatch (accel_matmul) and supports single-sequence and batched GPT forward passes.
 
@@ -19180,7 +20802,7 @@ sdev ML Stdlib — Transformer / LLM Blocks (Milestone 8d + M15) Minimal decoder
 | `sample_next` | `logits` | sampling | `n - 1` | 265 |
 | `generate` | `model, prompt_ids, max_new` | Samples tokens autoregressively from the model until the length limit. | `out` | 279 |
 
-#### `lang\stdlib\testkit.sdev`
+#### `lang/stdlib/testkit.sdev`
 
 testkit — assertions and host helpers for SDEV-authored build scripts. use "lang/stdlib/testkit.sdev" Scripts written against this module run under the SDEV host: node bin/sdevhost.mjs scripts/<name>.sdev
 
@@ -19195,7 +20817,7 @@ testkit — assertions and host helpers for SDEV-authored build scripts. use "la
 | `host_args` | _none_ | Part of the Host helpers section of this module. | `read_file("sdev:args")` | 62 |
 | `shell` | `cmd` | Part of the Host helpers section of this module. | `read_file(concat("sdev:exec:", cmd))` | 66 |
 
-#### `lang\stdlib\v2\bits.sdev`
+#### `lang/stdlib/v2/bits.sdev`
 
 SDEV Standard Library: Bits & Binary Operations (v2) — authored in SDEV.
 
@@ -19219,7 +20841,7 @@ SDEV Standard Library: Bits & Binary Operations (v2) — authored in SDEV.
 | `wrap_u16` | `v` | Part of the Bitwise logic on non-negative integers (added for OCE / systems code) section of this module. | `floor_mod(v, 65536)` | 163 |
 | `wrap_i16` | `v` | Part of the Bitwise logic on non-negative integers (added for OCE / systems code) section of this module. | `u - 65536` | 167 |
 
-#### `lang\stdlib\v2\buffer.sdev`
+#### `lang/stdlib/v2/buffer.sdev`
 
 SDEV Standard Library: Byte Buffers, Hex, Base64 & Hashing (lang/stdlib/v2/buffer.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -19254,7 +20876,7 @@ SDEV Standard Library: Byte Buffers, Hex, Base64 & Hashing (lang/stdlib/v2/buffe
 | `mem_arena_fill` | `bytes ptr n val` | Computes and yields `0`. | `0` | 309 |
 | `mem_arena_copy` | `bytes dst src n` | Computes and yields `0`. | `0` | 319 |
 
-#### `lang\stdlib\v2\func.sdev`
+#### `lang/stdlib/v2/func.sdev`
 
 SDEV Standard Library: Functional Combinators (v2) — authored in SDEV.
 
@@ -19278,7 +20900,7 @@ SDEV Standard Library: Functional Combinators (v2) — authored in SDEV.
 | `func_every` | `xs pred` | Computes and yields `0`. | `0` | 174 |
 | `func_some` | `xs pred` | Computes and yields `1`. | `1` | 186 |
 
-#### `lang\stdlib\v2\graphics.sdev`
+#### `lang/stdlib/v2/graphics.sdev`
 
 SDEV Standard Library: 2D Canvas Graphics Engine (lang/stdlib/v2/graphics.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -19324,7 +20946,7 @@ SDEV Standard Library: 2D Canvas Graphics Engine (lang/stdlib/v2/graphics.sdev) 
 | `gfx_dist` | `x1 y1 x2 y2` | Computes and yields `fsqrt((dx * dx) + (dy * dy))`. | `fsqrt((dx * dx) + (dy * dy))` | 240 |
 | `gfx_sprite_collides` | `ax ay aw ah bx by bw bh` | Computes and yields `1`. | `1` | 246 |
 
-#### `lang\stdlib\v2\json.sdev`
+#### `lang/stdlib/v2/json.sdev`
 
 SDEV Standard Library: JSON Serialization & Parsing (v2) — authored in SDEV.
 
@@ -19336,7 +20958,7 @@ SDEV Standard Library: JSON Serialization & Parsing (v2) — authored in SDEV.
 | `json_encode_int` | `n` | Computes and yields `str(n)`. | `str(n)` | 32 |
 | `json_encode_list` | `xs` | Computes and yields `out`. | `out` | 36 |
 
-#### `lang\stdlib\v2\list.sdev`
+#### `lang/stdlib/v2/list.sdev`
 
 SDEV Standard Library: Lists & Sequences (v2) — authored in SDEV.
 
@@ -19357,7 +20979,7 @@ SDEV Standard Library: Lists & Sequences (v2) — authored in SDEV.
 | `pluck` | `xs item` | Computes and yields `list_append(xs, item)`. | `list_append(xs, item)` | 126 |
 | `invert` | `xs` | Computes and yields `list_reverse_new(xs)`. | `list_reverse_new(xs)` | 130 |
 
-#### `lang\stdlib\v2\math.sdev`
+#### `lang/stdlib/v2/math.sdev`
 
 SDEV Standard Library: Mathematics & Numerics (v2) — authored in SDEV.
 
@@ -19380,7 +21002,7 @@ SDEV Standard Library: Mathematics & Numerics (v2) — authored in SDEV.
 | `math_is_prime` | `n` | Computes and yields `0`. | `0` | 100 |
 | `math_mean` | `xs` | Computes and yields `0.0`. | `0.0` | 120 |
 
-#### `lang\stdlib\v2\matrix.sdev`
+#### `lang/stdlib/v2/matrix.sdev`
 
 SDEV Standard Library: Matrix & Linear Algebra (lang/stdlib/v2/matrix.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler. A Matrix is represented as a flat list: cell 0 = rows cell 1 = cols cells 2..(2 + rows*cols - 1) = row-major elements
 
@@ -19417,7 +21039,7 @@ SDEV Standard Library: Matrix & Linear Algebra (lang/stdlib/v2/matrix.sdev) Auth
 | `mat2d_sum` | `m` | Computes and yields `s`. | `s` | 401 |
 | `mat2d_reshape` | `flat rows cols` | Computes and yields `out`. | `out` | 418 |
 
-#### `lang\stdlib\v2\mem.sdev`
+#### `lang/stdlib/v2/mem.sdev`
 
 SDEV Standard Library: Byte Memory, Packed Fields & Ring Buffers (v2)
 
@@ -19443,7 +21065,7 @@ SDEV Standard Library: Byte Memory, Packed Fields & Ring Buffers (v2)
 | `ring_get` | `r i` | 0 is the oldest item still held. | `r[((r[1] + i) % r[0]) + 3]` | 151 |
 | `ring_pop_oldest` | `r` | Part of the Ring buffer of integers section of this module. | `v` | 155 |
 
-#### `lang\stdlib\v2\oce.sdev`
+#### `lang/stdlib/v2/oce.sdev`
 
 SDEV Standard Library: Ontological Causal Engine (OCE) — authored in SDEV.
 
@@ -19517,7 +21139,7 @@ SDEV Standard Library: Ontological Causal Engine (OCE) — authored in SDEV.
 | `oce_ca_rule` | `rows` | Elementary cellular automaton: infer the Wolfram rule number from rows of 0/1 cells (wrap-around). Returns -1 if the rows contradict each other. | `0 - 1` | 964 |
 | `oce_ca_step` | `row rule` | Part of the Generator discovery (Phase II) section of this module. | `out` | 995 |
 
-#### `lang\stdlib\v2\pyparity.sdev`
+#### `lang/stdlib/v2/pyparity.sdev`
 
 SDEV Standard Library: Python-Parity Builtins, Itertools & Collections (lang/stdlib/v2/pyparity.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -19553,7 +21175,7 @@ SDEV Standard Library: Python-Parity Builtins, Itertools & Collections (lang/std
 | `py_factorial` | `n` | Computes and yields `acc`. | `acc` | 329 |
 | `py_str_hash` | `s` | Computes and yields `h`. | `h` | 339 |
 
-#### `lang\stdlib\v2\random.sdev`
+#### `lang/stdlib/v2/random.sdev`
 
 SDEV Standard Library: Random & Pseudo-RNG (v2) — authored in SDEV.
 
@@ -19566,7 +21188,7 @@ SDEV Standard Library: Random & Pseudo-RNG (v2) — authored in SDEV.
 | `rng_int_range` | `rng min_val max_val` | Computes and yields `min_val`. | `min_val` | 21 |
 | `rng_choice` | `rng xs` | Computes and yields `0`. | `0` | 30 |
 
-#### `lang\stdlib\v2\regex.sdev`
+#### `lang/stdlib/v2/regex.sdev`
 
 SDEV Standard Library: Regular Expression & Glob Engine (lang/stdlib/v2/regex.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -19589,7 +21211,7 @@ SDEV Standard Library: Regular Expression & Glob Engine (lang/stdlib/v2/regex.sd
 | `re_find_all` | `pat text` | Part of the Greedy section of this module. | `tmp` | 286 |
 | `re_replace_all` | `text pat repl` | Part of the Greedy section of this module. | `concat(out, "")` | 321 |
 
-#### `lang\stdlib\v2\sql.sdev`
+#### `lang/stdlib/v2/sql.sdev`
 
 SDEV Standard Library: Relational SQL Primitives — authored in pure SDEV.
 
@@ -19608,7 +21230,7 @@ SDEV Standard Library: Relational SQL Primitives — authored in pure SDEV.
 | `sql_distinct` | `rows col` | Computes and yields `out`. | `out` | 116 |
 | `sql_join` | `left right left_key right_key` | Computes and yields `out`. | `out` | 133 |
 
-#### `lang\stdlib\v2\test.sdev`
+#### `lang/stdlib/v2/test.sdev`
 
 SDEV Standard Library: Test Runner Harness (v2) — authored in SDEV.
 
@@ -19622,7 +21244,7 @@ SDEV Standard Library: Test Runner Harness (v2) — authored in SDEV.
 | `assert_true` | `ts cond msg` | Computes and yields `ts`. | `ts` | 21 |
 | `test_summary` | `ts` | Computes and yields `tk_report(concat(ts, ""))`. | `tk_report(concat(ts, ""))` | 26 |
 
-#### `lang\stdlib\v2\text.sdev`
+#### `lang/stdlib/v2/text.sdev`
 
 SDEV Standard Library: Text & Strings (v2) — authored in SDEV.
 
@@ -19649,7 +21271,7 @@ SDEV Standard Library: Text & Strings (v2) — authored in SDEV.
 | `shatter` | `s delim` | Computes and yields `text_split(s, delim)`. | `text_split(s, delim)` | 109 |
 | `weave` | `list delim` | Computes and yields `text_join(list, delim)`. | `text_join(list, delim)` | 113 |
 
-#### `lang\stdlib\v2\time.sdev`
+#### `lang/stdlib/v2/time.sdev`
 
 SDEV Standard Library: Time & Calendar (v2) — authored in SDEV.
 
@@ -19661,7 +21283,7 @@ SDEV Standard Library: Time & Calendar (v2) — authored in SDEV.
 | `time_days_in_month` | `year month` | Computes and yields `29`. | `29` | 16 |
 | `time_format_duration_ms` | `ms` | Computes and yields `h_str + ":" + m_str + ":" + s_str`. | `h_str + ":" + m_str + ":" + s_str` | 38 |
 
-#### `lang\stdlib\v2\tome.sdev`
+#### `lang/stdlib/v2/tome.sdev`
 
 SDEV Standard Library: Tomes & Mappings (v2) — authored in SDEV.
 
@@ -19680,7 +21302,7 @@ SDEV Standard Library: Tomes & Mappings (v2) — authored in SDEV.
 | `inscribe` | `t key val` | SDEV v1 Compatibility Aliases | `tome_put_kv(t, key, val)` | 71 |
 | `unscroll` | `t key` | Computes and yields `tome_get_or(t, key, "")`. | `tome_get_or(t, key, "")` | 75 |
 
-#### `lang\stdlib\v2\turtle.sdev`
+#### `lang/stdlib/v2/turtle.sdev`
 
 SDEV Standard Library: Turtle Vector Graphics Engine (lang/stdlib/v2/turtle.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -19711,7 +21333,7 @@ SDEV Standard Library: Turtle Vector Graphics Engine (lang/stdlib/v2/turtle.sdev
 | `turtle_step_pos` | `x y angle_deg dist` | Computes and yields `[nx, ny]`. | `[nx, ny]` | 161 |
 | `turtle_circle_steps` | `x y angle_deg radius steps` | Computes and yields `[cx, cy, ca, segs]`. | `[cx, cy, ca, segs]` | 168 |
 
-#### `lang\stdlib\v2\types.sdev`
+#### `lang/stdlib/v2/types.sdev`
 
 SDEV Standard Library: Types & Coercions (v2) — authored in SDEV.
 
@@ -19724,7 +21346,7 @@ SDEV Standard Library: Types & Coercions (v2) — authored in SDEV.
 | `types_to_int_or` | `s fallback` | Computes and yields `fallback`. | `fallback` | 17 |
 | `types_to_bool` | `v` | Computes and yields `0`. | `0` | 46 |
 
-#### `lang\stdlib\v2\ui.sdev`
+#### `lang/stdlib/v2/ui.sdev`
 
 SDEV Standard Library: Declarative UI & Window Toolkit (lang/stdlib/v2/ui.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -19759,19 +21381,19 @@ SDEV Standard Library: Declarative UI & Window Toolkit (lang/stdlib/v2/ui.sdev) 
 | `ui_has_key` | `key_str` | Computes and yields `1`. | `1` | 176 |
 | `ui_resolve_bind` | `raw_str` | Computes and yields `[1, k, ui_get(k)]`. | `[1, k, ui_get(k)]` | 189 |
 
-#### `lang\stdlib\v2\web.sdev`
+#### `lang/stdlib/v2/web.sdev`
 
 SDEV Standard Library: Website Building Toolkit (lang/stdlib/v2/web.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang\stdlib\webgpu.sdev`
+#### `lang/stdlib/webgpu.sdev`
 
 lang/stdlib/webgpu.sdev Milestone 10 — WebGPU acceleration for the browser IDE Provides a thin, sdev-native wrapper over the host's WebGPU bindings. The runtime exposes a handful of host calls (`__wgpu_*`) that the browser build implements through `navigator.gpu`. On Node/native builds without a GPU adapter, every entry point falls back to the pure-sdev CPU tensor kernels so user code stays portable. This module is written entirely in sdev and is compiled by the self-hosted compiler like the rest of the stdlib.
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang\studio\time_travel.sdev`
+#### `lang/studio/time_travel.sdev`
 
 SDEV Studio Engine — Time-Travel Chrono Debugger & Live Lens Tracer (sdev-zero/lang/studio/time_travel.sdev) 100% Pure SDEV port of src/studio/runner.ts, src/studio/store.ts & TimeTravelDebugger.tsx
 
@@ -19784,7 +21406,7 @@ SDEV Studio Engine — Time-Travel Chrono Debugger & Live Lens Tracer (sdev-zero
 | `studio_run_traced` | `source max_steps` | Computes and yields `sess`. | `sess` | 46 |
 | `studio_seek_step` | `sess target_idx` | Computes and yields `{ index: 0, line: 0, node_type: "Empty", code: "", summary: "", result_value: "" }`. | `{ index: 0, line: 0, node_type: "Empty", code: "", summary: "", result_value: "" }` | 106 |
 
-#### `lang\tools\mirror_1to1.sdev`
+#### `lang/tools/mirror_1to1.sdev`
 
 SDEV 1:1 Repository Mirror & Source-to-SDEV Transpiler Engine (sdev-zero/lang/tools/mirror_1to1.sdev) Authored in 100% Pure SDEV
 
@@ -19796,7 +21418,7 @@ SDEV 1:1 Repository Mirror & Source-to-SDEV Transpiler Engine (sdev-zero/lang/to
 | `mirror_transpile_declaration` | `line_str` | Computes and yields `"to " + fname`. | `"to " + fname` | 35 |
 | `mirror_file_present` | `sdev_rel_path` | Computes and yields `1`. | `1` | 70 |
 
-#### `lang\tools\release_docs.sdev`
+#### `lang/tools/release_docs.sdev`
 
 SDEV Release Pipeline, Book Builder & Hardware Reference Generator (sdev-zero/lang/tools/release_docs.sdev) 100% Pure SDEV port of scripts/release.mjs, scripts/build-book.ts, scripts/gen-hardware-docs.ts & scripts/build-ultimate-docs.mjs
 
@@ -19808,7 +21430,7 @@ SDEV Release Pipeline, Book Builder & Hardware Reference Generator (sdev-zero/la
 | `generate_hardware_reference_md` | _none_ | Computes and yields `out`. | `out` | 27 |
 | `build_sdev_book_markdown` | `version_str` | Computes and yields `book`. | `book` | 43 |
 
-#### `lang\translator\translator.sdev`
+#### `lang/translator/translator.sdev`
 
 SDEV Multilingual 26-Language Keyword Translator — authored in SDEV. Recognises script families (Cyrillic, Greek, Arabic, Hebrew, Devanagari, CJK, Hangul, Thai) and translates localized keywords into canonical SDEV.
 
@@ -19824,7 +21446,74 @@ SDEV Multilingual 26-Language Keyword Translator — authored in SDEV. Recognise
 | `translator_segment_source` | `source` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 156 |
 | `translator_levenshtein` | `a b` | Computes and yields `0`. | `0` | 221 |
 
-#### `lang\web\components.sdev`
+#### `lang/web/browser.sdev`
+
+SDEV Self-Hosted Web Toolkit: Browser Web-API Stdlib & WASM UI Host Protocol (lang/web/browser.sdev) — Gap 4 & Gap 6 Authored in 100% pure SDEV v2 — compiled by the self-hosted SDEV compiler.
+
+34 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `_br_esc_attr` | `s` | Computes and yields `concat(out, "")`. | `concat(out, "")` | 17 |
+| `wasm_ui_json_escape` | `raw_s` | Computes and yields `concat(s, "")`. | `concat(s, "")` | 25 |
+| `_web_signal_push_js` | `sig_name val_expr` | Computes and yields `concat(out, "")`. | `concat(out, "")` | 37 |
+| `web_fetch_json` | `url target_signal` | Computes and yields `concat(js, "")`. | `concat(js, "")` | 43 |
+| `web_post_json` | `url body_json target_signal` | Computes and yields `concat(js, "")`. | `concat(js, "")` | 50 |
+| `web_sse_open` | `url event_name target_signal` | Computes and yields `concat(js, "")`. | `concat(js, "")` | 57 |
+| `web_ws_connect` | `channel_id url incoming_signal` | Computes and yields `concat(js, "")`. | `concat(js, "")` | 68 |
+| `_web_storage_obj` | `kind` | Computes and yields `concat("sessionStorage", "")`. | `concat("sessionStorage", "")` | 78 |
+| `web_storage_get` | `kind key fallback` | Computes and yields `concat(js, "")`. | `concat(js, "")` | 86 |
+| `web_storage_set` | `kind key val_expr` | Computes and yields `concat(js, "")`. | `concat(js, "")` | 94 |
+| `web_idb_store` | `db_name store_name` | Computes and yields `concat(res, "")`. | `concat(res, "")` | 101 |
+| `web_broadcast_channel` | `channel_name target_signal` | Computes and yields `concat(js, "")`. | `concat(js, "")` | 110 |
+| `web_download_blob` | `filename content_expr mime_type` | Computes and yields `concat(js, "")`. | `concat(js, "")` | 119 |
+| `web_file_picker` | `accept_ext target_signal` | Computes and yields `concat(js, "")`. | `concat(js, "")` | 129 |
+| `web_on_shortcut` | `combo action_js` | Computes and yields `concat(js, "")`. | `concat(js, "")` | 136 |
+| `web_prefers_reduced_motion` | _none_ | Computes and yields `concat("(typeof window!==\"undefined\"&&!!window.matchMedia&&window.matchMedia(\"(prefers-`. | `concat("(typeof window!==\"undefined\"&&!!window.matchMedia&&window.matchMedia(\"(prefers-` | 175 |
+| `web_intersection_reveal` | `selector visible_class threshold_str` | Computes and yields `concat(js, "")`. | `concat(js, "")` | 179 |
+| `web_raf_loop` | `loop_id step_js` | Computes and yields `concat(js, "")`. | `concat(js, "")` | 190 |
+| `web_canvas_2d` | `canvas_id width height` | Computes and yields `chr(1) + html + chr(2)`. | `chr(1) + html + chr(2)` | 198 |
+| `web_gpu_probe` | `target_signal` | Computes and yields `concat(js, "")`. | `concat(js, "")` | 203 |
+| `web_serial_open` | `baud_rate rx_signal` | Computes and yields `concat(js, "")`. | `concat(js, "")` | 209 |
+| `web_usb_open` | `vendor_id rx_signal` | Computes and yields `concat(js, "")`. | `concat(js, "")` | 215 |
+| `web_worker_spawn` | `worker_id wasm_url rpc_signal` | Computes and yields `concat(js, "")`. | `concat(js, "")` | 221 |
+| `wasm_ui_buf_new` | _none_ | Computes and yields `buf`. | `buf` | 233 |
+| `_wasm_ui_push_cmd` | `buf cmd_json` | Computes and yields `0`. | `0` | 242 |
+| `wasm_ui_create_el` | `buf parent_id tag_name` | Computes and yields `nid`. | `nid` | 254 |
+| `wasm_ui_set_text` | `buf node_id text_val` | Computes and yields `node_id`. | `node_id` | 263 |
+| `wasm_ui_set_attr` | `buf node_id attr_name attr_val` | Computes and yields `node_id`. | `node_id` | 270 |
+| `wasm_ui_patch_keyed` | `buf parent_id tag_name keys_list texts_list` | Computes and yields `parent_id`. | `parent_id` | 278 |
+| `wasm_ui_on` | `buf node_id event_name handler_id` | Computes and yields `node_id`. | `node_id` | 298 |
+| `wasm_ui_canvas_cmd` | `buf node_id draw_op x y w h color_str` | Computes and yields `node_id`. | `node_id` | 306 |
+| `wasm_ui_cmd_count` | `buf` | Computes and yields `buf[1]`. | `buf[1]` | 314 |
+| `wasm_ui_flush` | `buf` | Computes and yields `concat(packet, "")`. | `concat(packet, "")` | 318 |
+| `wasm_ui_host_driver_js` | _none_ | Computes and yields `concat(res, "")`. | `concat(res, "")` | 327 |
+
+#### `lang/web/bundler.sdev`
+
+SDEV Self-Hosted Web Bundler, Lazy Chunk Splitter, CSS Tree-Shaker & HMR (lang/web/bundler.sdev) — Gap 7 of the Pure-SDEV Web Self-Hosting Plan. Authored in 100% pure SDEV v2 — compiles and runs on the Seed VM & native x64.
+
+15 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `bundler_hex_digit` | `n` | Part of the Deterministic FNV-1a 24-bit positive content hash (8-hex-char digest) section of this module. | `chr(48 + n)` | 12 |
+| `bundler_to_hex6` | `val` | Part of the Deterministic FNV-1a 24-bit positive content hash (8-hex-char digest) section of this module. | `concat(out, "")` | 19 |
+| `bundler_hash_hex` | `content` | Part of the Deterministic FNV-1a 24-bit positive content hash (8-hex-char digest) section of this module. | `bundler_to_hex6(h)` | 35 |
+| `bundler_pop_last` | `xs` | Part of the Helper: check if a list of strings already contains `item` section of this module. | `[]` | 49 |
+| `bundler_list_has_str` | `xs item` | Part of the Helper: check if a list of strings already contains `item` section of this module. | `1` | 63 |
+| `bundler_extract_quoted` | `line start_idx` | Part of the Extract quoted string literal starting at or after `start_idx` section of this module. | `concat(out, "")` | 77 |
+| `bundler_scan_imports` | `source` | Part of the Scan a single module's source for eager `use`, `lazy_import`, `extern js` section of this module. | `[eager, lazy, externs]` | 105 |
+| `bundler_lookup_source` | `paths sources target` | Part of the Lookup virtual/in-memory module table `[paths_list, sources_list]` section of this module. | `concat(sources[i], "")` | 145 |
+| `bundler_resolve_graph` | `entry_path mod_paths mod_sources` | Part of the Build Dependency Graph & Separate Initial Entry Bundle vs Lazy Chunks section of this module. | `[0, [], [], [], err_box[0]]` | 161 |
+| `bundler_extract_css_class` | `rule_str` | Part of the CSS Utility Tree-Shaker section of this module. | `""` | 260 |
+| `bundler_shake_css` | `used_markup css_rules` | Part of the CSS Utility Tree-Shaker section of this module. | `join(kept, "\n")` | 284 |
+| `bundler_check_budget` | `initial_paths mod_paths mod_sources max_bytes forbidden_substrings` | Part of the Startup Budget Verifier (`test:web-loading` gate) section of this module. | `[0, total, "Forbidden heavy module in startup bundle: " + p]` | 305 |
+| `bundler_emit_importmap` | `pkg_names pkg_urls` | Part of the Emit Irreducible HTML Shell + Import Map + HMR Client (`sdev web dev`) section of this module. | `"<script type=\"importmap\">\n{\n  \"imports\": {\n" + join(entries, ",\n") + "\n  }\n}\n<` | 329 |
+| `bundler_hmr_client_js` | `ws_port` | Part of the Emit Irreducible HTML Shell + Import Map + HMR Client (`sdev web dev`) section of this module. | `p1 + p2 + p3 + p4` | 340 |
+| `bundler_emit_app_shell` | `title css_file entry_js_file importmap_html include_hmr hmr_port` | Part of the Emit Irreducible HTML Shell + Import Map + HMR Client (`sdev web dev`) section of this module. | `h1 + h2 + h3 + "</body>\n</html>"` | 348 |
+
+#### `lang/web/components.sdev`
 
 SDEV Self-Hosted Web Toolkit: High-Level Components, Motion & 3D Scene (lang/web/components.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -19859,7 +21548,7 @@ SDEV Self-Hosted Web Toolkit: High-Level Components, Motion & 3D Scene (lang/web
 | `compiler_scene_3d` | _none_ | Computes and yields `0`. | `0` | 448 |
 | `sdev_playground` | _none_ | Computes and yields `0`. | `0` | 461 |
 
-#### `lang\web\css.sdev`
+#### `lang/web/css.sdev`
 
 SDEV Self-Hosted Web Toolkit: CSS3 Engine (lang/web/css.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -19886,11 +21575,11 @@ SDEV Self-Hosted Web Toolkit: CSS3 Engine (lang/web/css.sdev) Authored in 100% p
 | `web_css_vars_for` | `vars_tome selector_str` | Computes and yields `selector_str + " {\n" + decls + "\n}"`. | `selector_str + " {\n" + decls + "\n}"` | 292 |
 | `web_css_var` | `name fallback` | Computes and yields `"var(" + vname + ", " + fallback + ")"`. | `"var(" + vname + ", " + fallback + ")"` | 314 |
 
-#### `lang\web\html.sdev`
+#### `lang/web/html.sdev`
 
 SDEV Self-Hosted Web Toolkit: HTML5 & SVG Document Builder (lang/web/html.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
-92 functions.
+94 functions.
 
 | Function | Parameters | What it does | Returns | Line |
 | --- | --- | --- | --- | --- |
@@ -19911,83 +21600,107 @@ SDEV Self-Hosted Web Toolkit: HTML5 & SVG Document Builder (lang/web/html.sdev) 
 | `raw_html` | `html_str` | Computes and yields `web_emit(html_str)`. | `web_emit(html_str)` | 240 |
 | `web_add_css` | `rule_str` | Computes and yields `0`. | `0` | 244 |
 | `web_add_js` | `js_str` | Computes and yields `0`. | `0` | 254 |
-| `style` | `selector style_tome` | Computes and yields `web_add_css(web_style_rule(selector, style_tome))`. | `web_add_css(web_style_rule(selector, style_tome))` | 264 |
-| `style_nested` | `parent_sel child_sel style_tome` | Computes and yields `web_add_css(web_nested_rule(parent_sel, child_sel, style_tome))`. | `web_add_css(web_nested_rule(parent_sel, child_sel, style_tome))` | 268 |
-| `media_style` | `bp selector style_tome` | Computes and yields `web_add_css(web_media_rule(bp, web_style_rule(selector, style_tome)))`. | `web_add_css(web_media_rule(bp, web_style_rule(selector, style_tome)))` | 272 |
-| `keyframes` | `name from_tome to_tome` | Computes and yields `web_add_css(web_keyframes_rule(name, from_tome, to_tome))`. | `web_add_css(web_keyframes_rule(name, from_tome, to_tome))` | 276 |
-| `css_vars` | `vars_tome` | Computes and yields `web_add_css(web_css_vars_rule(vars_tome))`. | `web_add_css(web_css_vars_rule(vars_tome))` | 280 |
-| `css_var` | `name fallback` | Computes and yields `web_css_var(name, fallback)`. | `web_css_var(name, fallback)` | 284 |
-| `script_raw` | `js_code` | Computes and yields `web_add_js(js_code)`. | `web_add_js(js_code)` | 288 |
-| `script_sdev` | `sdev_code` | Computes and yields `web_add_js(sdev_to_js(sdev_code))`. | `web_add_js(sdev_to_js(sdev_code))` | 292 |
-| `client_fn` | `name params sdev_body` | Computes and yields `web_add_js(web_client_fn_js(name, params, sdev_body))`. | `web_add_js(web_client_fn_js(name, params, sdev_body))` | 296 |
-| `on_ready` | `sdev_body` | Computes and yields `web_add_js(web_on_ready_js(sdev_body))`. | `web_add_js(web_on_ready_js(sdev_body))` | 300 |
-| `web_state_init` | `key val_json` | Computes and yields `0`. | `0` | 304 |
-| `open_tag` | `tag_name attrs_tome` | Computes and yields `web_emit("<" + tag_name + a_str + ">")`. | `web_emit("<" + tag_name + a_str + ">")` | 317 |
-| `close_tag` | `tag_name` | Computes and yields `web_emit("</" + tag_name + ">")`. | `web_emit("</" + tag_name + ">")` | 322 |
-| `open_main` | `attrs_tome` | Computes and yields `open_tag("main", attrs_tome)`. | `open_tag("main", attrs_tome)` | 326 |
-| `end_main` | _none_ | Computes and yields `close_tag("main")`. | `close_tag("main")` | 329 |
-| `open_header` | `attrs_tome` | Computes and yields `open_tag("header", attrs_tome)`. | `open_tag("header", attrs_tome)` | 333 |
-| `end_header` | _none_ | Computes and yields `close_tag("header")`. | `close_tag("header")` | 336 |
-| `open_footer` | `attrs_tome` | Computes and yields `open_tag("footer", attrs_tome)`. | `open_tag("footer", attrs_tome)` | 340 |
-| `end_footer` | _none_ | Computes and yields `close_tag("footer")`. | `close_tag("footer")` | 343 |
-| `open_nav` | `attrs_tome` | Computes and yields `open_tag("nav", attrs_tome)`. | `open_tag("nav", attrs_tome)` | 347 |
-| `end_nav` | _none_ | Computes and yields `close_tag("nav")`. | `close_tag("nav")` | 350 |
-| `open_section` | `attrs_tome` | Computes and yields `open_tag("section", attrs_tome)`. | `open_tag("section", attrs_tome)` | 354 |
-| `end_section` | _none_ | Computes and yields `close_tag("section")`. | `close_tag("section")` | 357 |
-| `open_div` | `attrs_tome` | Computes and yields `open_tag("div", attrs_tome)`. | `open_tag("div", attrs_tome)` | 361 |
-| `end_div` | _none_ | Computes and yields `close_tag("div")`. | `close_tag("div")` | 364 |
-| `open_form` | `attrs_tome` | Computes and yields `open_tag("form", attrs_tome)`. | `open_tag("form", attrs_tome)` | 368 |
-| `end_form` | _none_ | Computes and yields `close_tag("form")`. | `close_tag("form")` | 371 |
-| `open_ul` | `attrs_tome` | Computes and yields `open_tag("ul", attrs_tome)`. | `open_tag("ul", attrs_tome)` | 375 |
-| `end_ul` | _none_ | Computes and yields `close_tag("ul")`. | `close_tag("ul")` | 378 |
-| `open_ol` | `attrs_tome` | Computes and yields `open_tag("ol", attrs_tome)`. | `open_tag("ol", attrs_tome)` | 382 |
-| `end_ol` | _none_ | Computes and yields `close_tag("ol")`. | `close_tag("ol")` | 385 |
-| `open_article` | `attrs_tome` | Computes and yields `open_tag("article", attrs_tome)`. | `open_tag("article", attrs_tome)` | 389 |
-| `end_article` | _none_ | Computes and yields `close_tag("article")`. | `close_tag("article")` | 392 |
-| `open_aside` | `attrs_tome` | Computes and yields `open_tag("aside", attrs_tome)`. | `open_tag("aside", attrs_tome)` | 396 |
-| `end_aside` | _none_ | Computes and yields `close_tag("aside")`. | `close_tag("aside")` | 399 |
-| `div` | `content attrs_tome` | Computes and yields `f`. | `f` | 405 |
-| `section` | `content attrs_tome` | Computes and yields `f`. | `f` | 411 |
-| `header_el` | `content attrs_tome` | Computes and yields `f`. | `f` | 417 |
-| `footer_el` | `content attrs_tome` | Computes and yields `f`. | `f` | 423 |
-| `nav_el` | `content attrs_tome` | Computes and yields `f`. | `f` | 429 |
-| `article` | `content attrs_tome` | Computes and yields `f`. | `f` | 435 |
-| `aside` | `content attrs_tome` | Computes and yields `f`. | `f` | 441 |
-| `h1` | `text attrs_tome` | Computes and yields `f`. | `f` | 447 |
-| `h2` | `text attrs_tome` | Computes and yields `f`. | `f` | 453 |
-| `h3` | `text attrs_tome` | Computes and yields `f`. | `f` | 459 |
-| `h4` | `text attrs_tome` | Computes and yields `f`. | `f` | 465 |
-| `h5` | `text attrs_tome` | Computes and yields `f`. | `f` | 471 |
-| `h6` | `text attrs_tome` | Computes and yields `f`. | `f` | 477 |
-| `p` | `text attrs_tome` | Computes and yields `f`. | `f` | 483 |
-| `span` | `text attrs_tome` | Computes and yields `f`. | `f` | 489 |
-| `small` | `text attrs_tome` | Computes and yields `f`. | `f` | 495 |
-| `strong` | `text attrs_tome` | Computes and yields `f`. | `f` | 501 |
-| `em` | `text attrs_tome` | Computes and yields `f`. | `f` | 507 |
-| `code_el` | `text attrs_tome` | Computes and yields `f`. | `f` | 513 |
-| `pre_el` | `text attrs_tome` | Computes and yields `f`. | `f` | 519 |
-| `a_html` | `text href attrs_tome` | Computes and yields `raw("<a href=\"" + web_escape_attr(href) + "\"" + a_str + ">" + inner + "</a>")`. | `raw("<a href=\"" + web_escape_attr(href) + "\"" + a_str + ">" + inner + "</a>")` | 525 |
-| `a_link` | `text href attrs_tome` | Computes and yields `f`. | `f` | 531 |
-| `btn_html` | `text attrs_tome` | Computes and yields `raw("<button type=\"button\"" + a_str + ">" + inner + "</button>")`. | `raw("<button type=\"button\"" + a_str + ">" + inner + "</button>")` | 537 |
-| `btn` | `text attrs_tome` | Computes and yields `f`. | `f` | 543 |
-| `img_el` | `src alt attrs_tome` | Computes and yields `f`. | `f` | 549 |
-| `input_el` | `input_type placeholder attrs_tome` | Computes and yields `f`. | `f` | 556 |
-| `textarea_el` | `placeholder attrs_tome` | Computes and yields `f`. | `f` | 567 |
-| `label_el` | `text for_id attrs_tome` | Computes and yields `f`. | `f` | 578 |
-| `option_el` | `text val selected_flag` | Computes and yields `f`. | `f` | 589 |
-| `li_html` | `text attrs_tome` | Computes and yields `web_el("li", text, attrs_tome)`. | `web_el("li", text, attrs_tome)` | 599 |
-| `li_el` | `text attrs_tome` | Computes and yields `f`. | `f` | 603 |
-| `ul_list` | `items_list attrs_tome` | Computes and yields `f`. | `f` | 609 |
-| `ol_list` | `items_list attrs_tome` | Computes and yields `f`. | `f` | 628 |
-| `hr_el` | _none_ | Computes and yields `f`. | `f` | 647 |
-| `br_el` | _none_ | Computes and yields `raw("<br>")`. | `raw("<br>")` | 653 |
-| `inline_icon` | `name cls` | Computes and yields `raw(web_icon_svg(name, cls))`. | `raw(web_icon_svg(name, cls))` | 657 |
-| `icon` | `name cls` | Computes and yields `raw(svg)`. | `raw(svg)` | 661 |
-| `render_html` | _none_ | Computes and yields `concat(doc, "")`. | `concat(doc, "")` | 667 |
-| `save_html` | `path` | Computes and yields `html`. | `html` | 692 |
-| `endpage` | _none_ | Computes and yields `render_html()`. | `render_html()` | 698 |
+| `raw_css` | `rule_str` | Computes and yields `web_add_css(rule_str)`. | `web_add_css(rule_str)` | 264 |
+| `raw_js` | `js_str` | Computes and yields `web_add_js(js_str)`. | `web_add_js(js_str)` | 268 |
+| `style` | `selector style_tome` | Computes and yields `web_add_css(web_style_rule(selector, style_tome))`. | `web_add_css(web_style_rule(selector, style_tome))` | 272 |
+| `style_nested` | `parent_sel child_sel style_tome` | Computes and yields `web_add_css(web_nested_rule(parent_sel, child_sel, style_tome))`. | `web_add_css(web_nested_rule(parent_sel, child_sel, style_tome))` | 276 |
+| `media_style` | `bp selector style_tome` | Computes and yields `web_add_css(web_media_rule(bp, web_style_rule(selector, style_tome)))`. | `web_add_css(web_media_rule(bp, web_style_rule(selector, style_tome)))` | 280 |
+| `keyframes` | `name from_tome to_tome` | Computes and yields `web_add_css(web_keyframes_rule(name, from_tome, to_tome))`. | `web_add_css(web_keyframes_rule(name, from_tome, to_tome))` | 284 |
+| `css_vars` | `vars_tome` | Computes and yields `web_add_css(web_css_vars_rule(vars_tome))`. | `web_add_css(web_css_vars_rule(vars_tome))` | 288 |
+| `css_var` | `name fallback` | Computes and yields `web_css_var(name, fallback)`. | `web_css_var(name, fallback)` | 292 |
+| `script_raw` | `js_code` | Computes and yields `web_add_js(js_code)`. | `web_add_js(js_code)` | 296 |
+| `script_sdev` | `sdev_code` | Computes and yields `web_add_js(sdev_to_js(sdev_code))`. | `web_add_js(sdev_to_js(sdev_code))` | 300 |
+| `client_fn` | `name params sdev_body` | Computes and yields `web_add_js(web_client_fn_js(name, params, sdev_body))`. | `web_add_js(web_client_fn_js(name, params, sdev_body))` | 304 |
+| `on_ready` | `sdev_body` | Computes and yields `web_add_js(web_on_ready_js(sdev_body))`. | `web_add_js(web_on_ready_js(sdev_body))` | 308 |
+| `web_state_init` | `key val_json` | Computes and yields `0`. | `0` | 312 |
+| `open_tag` | `tag_name attrs_tome` | Computes and yields `web_emit("<" + tag_name + a_str + ">")`. | `web_emit("<" + tag_name + a_str + ">")` | 325 |
+| `close_tag` | `tag_name` | Computes and yields `web_emit("</" + tag_name + ">")`. | `web_emit("</" + tag_name + ">")` | 330 |
+| `open_main` | `attrs_tome` | Computes and yields `open_tag("main", attrs_tome)`. | `open_tag("main", attrs_tome)` | 334 |
+| `end_main` | _none_ | Computes and yields `close_tag("main")`. | `close_tag("main")` | 337 |
+| `open_header` | `attrs_tome` | Computes and yields `open_tag("header", attrs_tome)`. | `open_tag("header", attrs_tome)` | 341 |
+| `end_header` | _none_ | Computes and yields `close_tag("header")`. | `close_tag("header")` | 344 |
+| `open_footer` | `attrs_tome` | Computes and yields `open_tag("footer", attrs_tome)`. | `open_tag("footer", attrs_tome)` | 348 |
+| `end_footer` | _none_ | Computes and yields `close_tag("footer")`. | `close_tag("footer")` | 351 |
+| `open_nav` | `attrs_tome` | Computes and yields `open_tag("nav", attrs_tome)`. | `open_tag("nav", attrs_tome)` | 355 |
+| `end_nav` | _none_ | Computes and yields `close_tag("nav")`. | `close_tag("nav")` | 358 |
+| `open_section` | `attrs_tome` | Computes and yields `open_tag("section", attrs_tome)`. | `open_tag("section", attrs_tome)` | 362 |
+| `end_section` | _none_ | Computes and yields `close_tag("section")`. | `close_tag("section")` | 365 |
+| `open_div` | `attrs_tome` | Computes and yields `open_tag("div", attrs_tome)`. | `open_tag("div", attrs_tome)` | 369 |
+| `end_div` | _none_ | Computes and yields `close_tag("div")`. | `close_tag("div")` | 372 |
+| `open_form` | `attrs_tome` | Computes and yields `open_tag("form", attrs_tome)`. | `open_tag("form", attrs_tome)` | 376 |
+| `end_form` | _none_ | Computes and yields `close_tag("form")`. | `close_tag("form")` | 379 |
+| `open_ul` | `attrs_tome` | Computes and yields `open_tag("ul", attrs_tome)`. | `open_tag("ul", attrs_tome)` | 383 |
+| `end_ul` | _none_ | Computes and yields `close_tag("ul")`. | `close_tag("ul")` | 386 |
+| `open_ol` | `attrs_tome` | Computes and yields `open_tag("ol", attrs_tome)`. | `open_tag("ol", attrs_tome)` | 390 |
+| `end_ol` | _none_ | Computes and yields `close_tag("ol")`. | `close_tag("ol")` | 393 |
+| `open_article` | `attrs_tome` | Computes and yields `open_tag("article", attrs_tome)`. | `open_tag("article", attrs_tome)` | 397 |
+| `end_article` | _none_ | Computes and yields `close_tag("article")`. | `close_tag("article")` | 400 |
+| `open_aside` | `attrs_tome` | Computes and yields `open_tag("aside", attrs_tome)`. | `open_tag("aside", attrs_tome)` | 404 |
+| `end_aside` | _none_ | Computes and yields `close_tag("aside")`. | `close_tag("aside")` | 407 |
+| `div` | `content attrs_tome` | Computes and yields `f`. | `f` | 413 |
+| `section` | `content attrs_tome` | Computes and yields `f`. | `f` | 419 |
+| `header_el` | `content attrs_tome` | Computes and yields `f`. | `f` | 425 |
+| `footer_el` | `content attrs_tome` | Computes and yields `f`. | `f` | 431 |
+| `nav_el` | `content attrs_tome` | Computes and yields `f`. | `f` | 437 |
+| `article` | `content attrs_tome` | Computes and yields `f`. | `f` | 443 |
+| `aside` | `content attrs_tome` | Computes and yields `f`. | `f` | 449 |
+| `h1` | `text attrs_tome` | Computes and yields `f`. | `f` | 455 |
+| `h2` | `text attrs_tome` | Computes and yields `f`. | `f` | 461 |
+| `h3` | `text attrs_tome` | Computes and yields `f`. | `f` | 467 |
+| `h4` | `text attrs_tome` | Computes and yields `f`. | `f` | 473 |
+| `h5` | `text attrs_tome` | Computes and yields `f`. | `f` | 479 |
+| `h6` | `text attrs_tome` | Computes and yields `f`. | `f` | 485 |
+| `p` | `text attrs_tome` | Computes and yields `f`. | `f` | 491 |
+| `span` | `text attrs_tome` | Computes and yields `f`. | `f` | 497 |
+| `small` | `text attrs_tome` | Computes and yields `f`. | `f` | 503 |
+| `strong` | `text attrs_tome` | Computes and yields `f`. | `f` | 509 |
+| `em` | `text attrs_tome` | Computes and yields `f`. | `f` | 515 |
+| `code_el` | `text attrs_tome` | Computes and yields `f`. | `f` | 521 |
+| `pre_el` | `text attrs_tome` | Computes and yields `f`. | `f` | 527 |
+| `a_html` | `text href attrs_tome` | Computes and yields `raw("<a href=\"" + web_escape_attr(href) + "\"" + a_str + ">" + inner + "</a>")`. | `raw("<a href=\"" + web_escape_attr(href) + "\"" + a_str + ">" + inner + "</a>")` | 533 |
+| `a_link` | `text href attrs_tome` | Computes and yields `f`. | `f` | 539 |
+| `btn_html` | `text attrs_tome` | Computes and yields `raw("<button type=\"button\"" + a_str + ">" + inner + "</button>")`. | `raw("<button type=\"button\"" + a_str + ">" + inner + "</button>")` | 545 |
+| `btn` | `text attrs_tome` | Computes and yields `f`. | `f` | 551 |
+| `img_el` | `src alt attrs_tome` | Computes and yields `f`. | `f` | 557 |
+| `input_el` | `input_type placeholder attrs_tome` | Computes and yields `f`. | `f` | 564 |
+| `textarea_el` | `placeholder attrs_tome` | Computes and yields `f`. | `f` | 575 |
+| `label_el` | `text for_id attrs_tome` | Computes and yields `f`. | `f` | 586 |
+| `option_el` | `text val selected_flag` | Computes and yields `f`. | `f` | 597 |
+| `li_html` | `text attrs_tome` | Computes and yields `web_el("li", text, attrs_tome)`. | `web_el("li", text, attrs_tome)` | 607 |
+| `li_el` | `text attrs_tome` | Computes and yields `f`. | `f` | 611 |
+| `ul_list` | `items_list attrs_tome` | Computes and yields `f`. | `f` | 617 |
+| `ol_list` | `items_list attrs_tome` | Computes and yields `f`. | `f` | 636 |
+| `hr_el` | _none_ | Computes and yields `f`. | `f` | 655 |
+| `br_el` | _none_ | Computes and yields `raw("<br>")`. | `raw("<br>")` | 661 |
+| `inline_icon` | `name cls` | Computes and yields `raw(web_icon_svg(name, cls))`. | `raw(web_icon_svg(name, cls))` | 665 |
+| `icon` | `name cls` | Computes and yields `raw(svg)`. | `raw(svg)` | 669 |
+| `render_html` | _none_ | Computes and yields `concat(doc, "")`. | `concat(doc, "")` | 675 |
+| `save_html` | `path` | Computes and yields `html`. | `html` | 700 |
+| `endpage` | _none_ | Computes and yields `full_doc`. | `full_doc` | 706 |
 
-#### `lang\web\icons.sdev`
+#### `lang/web/i18n.sdev`
+
+SDEV Self-Hosted Web Toolkit: Paper & Ink Themes + Multi-Language Site i18n (lang/web/i18n.sdev) — Gap 5 Authored in 100% pure SDEV v2 — compiled by the self-hosted SDEV compiler.
+
+13 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `_i18n_esc_attr` | `s` | Computes and yields `concat(out, "")`. | `concat(out, "")` | 9 |
+| `web_paper_ink_theme_css` | _none_ | Computes and yields `concat(res, "")`. | `concat(res, "")` | 19 |
+| `web_theme_toggle_js` | _none_ | Computes and yields `concat(res, "")`. | `concat(res, "")` | 27 |
+| `i18n_supported_langs` | _none_ | Computes and yields `["en", "bg", "es", "fr", "de"]`. | `["en", "bg", "es", "fr", "de"]` | 36 |
+| `i18n_is_supported` | `lang` | Computes and yields `1`. | `1` | 40 |
+| `i18n_register` | `cat lang key val` | Computes and yields `i`. | `i` | 48 |
+| `_i18n_seed_lang` | `cat lang docs_v dialects_v libs_v sign_in_v open_ide_v hero_v try_v theme_v light_v dark_v free_v self_v` | Computes and yields `0`. | `0` | 71 |
+| `i18n_create` | _none_ | Computes and yields `cat`. | `cat` | 87 |
+| `i18n_t` | `cat lang key` | Computes and yields `concat(vals_arr[i], "")`. | `concat(vals_arr[i], "")` | 101 |
+| `i18n_t_var` | `cat lang key var_name var_val` | Computes and yields `concat(res, "")`. | `concat(res, "")` | 127 |
+| `i18n_span` | `cat lang key cls` | Computes and yields `chr(1) + out + chr(2)`. | `chr(1) + out + chr(2)` | 133 |
+| `_i18n_js_esc` | `s` | Computes and yields `concat(out, "")`. | `concat(out, "")` | 143 |
+| `i18n_client_js` | `cat` | Computes and yields `concat(res, "")`. | `concat(res, "")` | 151 |
+
+#### `lang/web/icons.sdev`
 
 SDEV Self-Hosted Web Toolkit: Vector SVG Icon Library (lang/web/icons.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -19998,13 +21711,163 @@ SDEV Self-Hosted Web Toolkit: Vector SVG Icon Library (lang/web/icons.sdev) Auth
 | `web_icon_inner` | `name` | Computes and yields `"<path d=\"M5 12h14\"/><path d=\"m12 5 7 7-7 7\"/>"`. | `"<path d=\"M5 12h14\"/><path d=\"m12 5 7 7-7 7\"/>"` | 8 |
 | `web_icon_svg` | `name cls` | Computes and yields `concat(out, "")`. | `concat(out, "")` | 112 |
 
-#### `lang\web\sdev-website.sdev`
+#### `lang/web/js_codegen.sdev`
 
-SDEV Official Website — Authored in 100% Self-Hosted SDEV (lang/web/sdev-website.sdev) Compiles and runs directly on the Self-Hosted SDEV Compiler (Seed VM): node bin/sdevhost.mjs lang/web/sdev-website.sdev And in the Browser IDE / CLI Web Builder: node bin/sdev.mjs build-web lang/web/sdev-website.sdev -o index.html
+SDEV Self-Hosted Web Toolkit: AST-Based SDEV -> ES Module JS Compiler (lang/web/js_codegen.sdev) Full lexical analyzer + recursive-descent AST parser + scope-aware ES module code generator authored in 100% pure SDEV v2. Supports both Prism (v2) and Classic (v1) syntax, closures, pipes (|>), multi-line arrays/tomes, classes (kind/essence), async/await, attempt/rescue, ES module imports/exports, extern js FFI (Gap 6), and lazy_import chunks.
+
+81 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `jc_str` | `s` | Part of the String & Character Primitives section of this module. | `concat(s, "")` | 17 |
+| `jc_is_digit` | `c` | Part of the String & Character Primitives section of this module. | `1` | 21 |
+| `jc_is_hex` | `c` | Part of the String & Character Primitives section of this module. | `1` | 28 |
+| `jc_is_ident_start` | `c` | Part of the String & Character Primitives section of this module. | `1` | 41 |
+| `jc_is_ident_part` | `c` | Part of the String & Character Primitives section of this module. | `1` | 54 |
+| `jc_vec_new` | _none_ | Part of the Growable O(1) Vector ([len, cap, backing_list]) section of this module. | `box` | 66 |
+| `jc_vec_push` | `v item` | Part of the Growable O(1) Vector ([len, cap, backing_list]) section of this module. | `0` | 74 |
+| `jc_vec_len` | `v` | Part of the Growable O(1) Vector ([len, cap, backing_list]) section of this module. | `v[0]` | 95 |
+| `jc_vec_get` | `v idx` | Part of the Growable O(1) Vector ([len, cap, backing_list]) section of this module. | `arr[idx]` | 99 |
+| `jc_vec_has_str` | `v target` | Part of the Growable O(1) Vector ([len, cap, backing_list]) section of this module. | `1` | 104 |
+| `jc_vec_to_list` | `v` | Part of the Growable O(1) Vector ([len, cap, backing_list]) section of this module. | `out` | 117 |
+| `jc_vec_join_str` | `v sep` | Part of the Growable O(1) Vector ([len, cap, backing_list]) section of this module. | `concat(out, "")` | 129 |
+| `jc_state_new` | `opt_sourcemap opt_script` | Part of the Compiler State & Scope Management section of this module. | `st` | 159 |
+| `jc_error` | `st line msg` | Part of the Compiler State & Scope Management section of this module. | `0` | 177 |
+| `jc_scope_push` | `st` | Part of the Compiler State & Scope Management section of this module. | `0` | 184 |
+| `jc_scope_pop` | `st` | Part of the Compiler State & Scope Management section of this module. | `0` | 190 |
+| `jc_scope_declare` | `st name` | Part of the Compiler State & Scope Management section of this module. | `0` | 199 |
+| `jc_scope_has_current` | `st name` | Part of the Compiler State & Scope Management section of this module. | `0` | 213 |
+| `jc_scope_has_any` | `st name` | Part of the Compiler State & Scope Management section of this module. | `1` | 223 |
+| `jc_use_rt` | `st helper` | Part of the Compiler State & Scope Management section of this module. | `0` | 236 |
+| `jc_push_tok` | `st kind val line` | Part of the Lexical Analyzer section of this module. | `0` | 246 |
+| `jc_tokenize` | `st src` | Part of the Lexical Analyzer section of this module. | _no explicit yield_ | 256 |
+| `jc_peek_kind` | `st off` | Part of the Token Stream Navigation Helpers section of this module. | `0` | 449 |
+| `jc_peek_val` | `st off` | Part of the Token Stream Navigation Helpers section of this module. | `""` | 458 |
+| `jc_peek_line` | `st off` | Part of the Token Stream Navigation Helpers section of this module. | `1` | 467 |
+| `jc_skip_nl` | `st` | Part of the Token Stream Navigation Helpers section of this module. | `0` | 476 |
+| `jc_at_word` | `st off word` | Part of the Token Stream Navigation Helpers section of this module. | `1` | 483 |
+| `jc_at_op` | `st off sym` | Part of the Token Stream Navigation Helpers section of this module. | `1` | 490 |
+| `jc_eat_word` | `st word` | Part of the Token Stream Navigation Helpers section of this module. | `1` | 497 |
+| `jc_eat_op` | `st sym` | Part of the Token Stream Navigation Helpers section of this module. | `1` | 505 |
+| `jc_expect_ident` | `st what` | Part of the Token Stream Navigation Helpers section of this module. | `concat(v, "")` | 513 |
+| `jc_expect_op` | `st sym` | Part of the Token Stream Navigation Helpers section of this module. | `1` | 523 |
+| `jc_node` | `kind line a b c d` | Part of the AST Node Constructors section of this module. | `nd` | 541 |
+| `jc_rewrite_sdev_spec` | `quoted_str` | Part of the Path & Specifier Helpers for ES Modules section of this module. | `concat(substr(quoted_str, 0, n - 6), concat(".mjs", chr(34)))` | 554 |
+| `jc_derive_ns_from_spec` | `quoted_str` | Part of the Path & Specifier Helpers for ES Modules section of this module. | `"mod"` | 564 |
+| `jc_is_arrow_ahead` | `st start_off` | Part of the Recursive-Descent Expression Parser section of this module. | `0` | 607 |
+| `jc_is_prefix_kw` | `w` | Part of the Recursive-Descent Expression Parser section of this module. | `1` | 655 |
+| `jc_parse_expr` | `st` | Part of the Recursive-Descent Expression Parser section of this module. | `jc_node(14, ln, pvec, body, 2, 0)` | 662 |
+| `jc_parse_paren_lambda` | `st ln flags` | Part of the Recursive-Descent Expression Parser section of this module. | `jc_node(14, ln, pvec, body, flags, 0)` | 702 |
+| `jc_next_non_nl_off` | `st` | Part of the Recursive-Descent Expression Parser section of this module. | `off` | 722 |
+| `jc_parse_pipe` | `st` | Part of the Recursive-Descent Expression Parser section of this module. | `left` | 730 |
+| `jc_parse_or` | `st` | Part of the Recursive-Descent Expression Parser section of this module. | `left` | 748 |
+| `jc_parse_and` | `st` | Part of the Recursive-Descent Expression Parser section of this module. | `left` | 760 |
+| `jc_parse_not` | `st` | Part of the Recursive-Descent Expression Parser section of this module. | `jc_node(6, ln, "!", operand, 0, 0)` | 772 |
+| `jc_parse_cmp` | `st` | Part of the Recursive-Descent Expression Parser section of this module. | `left` | 782 |
+| `jc_parse_add` | `st` | Computes and yields `left`. | `left` | 823 |
+| `jc_parse_mul` | `st` | Computes and yields `left`. | `left` | 836 |
+| `jc_parse_unary` | `st` | Computes and yields `jc_node(6, ln, "-", jc_parse_unary(st), 0, 0)`. | `jc_node(6, ln, "-", jc_parse_unary(st), 0, 0)` | 849 |
+| `jc_parse_arg_list` | `st` | Computes and yields `args`. | `args` | 866 |
+| `jc_parse_postfix` | `st` | Computes and yields `cur`. | `cur` | 885 |
+| `jc_parse_primary` | `st` | Computes and yields `jc_node(1, ln, v, 0, 0, 0)`. | `jc_node(1, ln, v, 0, 0, 0)` | 916 |
+| `jc_parse_make_closure` | `st` | Computes and yields `jc_node(14, ln, pvec, body_stmts, 1, 0)`. | `jc_node(14, ln, pvec, body_stmts, 1, 0)` | 1043 |
+| `jc_at_block_stop` | `st mode` | Part of the Recursive-Descent Statement & Module Parser section of this module. | `1` | 1075 |
+| `jc_parse_block_until` | `st mode` | Part of the Recursive-Descent Statement & Module Parser section of this module. | `stmts` | 1099 |
+| `jc_parse_func_params` | `st` | Part of the Recursive-Descent Statement & Module Parser section of this module. | `pvec` | 1114 |
+| `jc_parse_func_decl` | `st ln flags` | Part of the Recursive-Descent Statement & Module Parser section of this module. | `jc_node(35, ln, fname, pvec, body, flags)` | 1136 |
+| `jc_parse_kind_decl` | `st ln is_exp` | Part of the Recursive-Descent Statement & Module Parser section of this module. | `jc_node(36, ln, cname, parent_name, methods, is_exp)` | 1156 |
+| `jc_parse_if_stmt` | `st` | Part of the Recursive-Descent Statement & Module Parser section of this module. | `jc_node(32, ln, cond, then_vec, 0, elif_nd)` | 1191 |
+| `jc_parse_set_stmt` | `st ln flags` | Part of the Recursive-Descent Statement & Module Parser section of this module. | `jc_node(31, ln, lhs, rhs, 0, 0)` | 1236 |
+| `jc_parse_use_stmt` | `st ln` | Computes and yields `jc_node(43, ln, jc_rewrite_sdev_spec(raw_spec), names, ns, 0)`. | `jc_node(43, ln, jc_rewrite_sdev_spec(raw_spec), names, ns, 0)` | 1273 |
+| `jc_parse_extern_js` | `st ln` | Computes and yields `jc_node(44, ln, concat(chr(34), chr(34)), names, "mod", 1)`. | `jc_node(44, ln, concat(chr(34), chr(34)), names, "mod", 1)` | 1321 |
+| `jc_parse_stmt` | `st` | Computes and yields `jc_parse_use_stmt(st, ln)`. | `jc_parse_use_stmt(st, ln)` | 1388 |
+| `jc_parse_module` | `st` | Computes and yields `stmts`. | `stmts` | 1572 |
+| `jc_indent` | `depth` | Part of the Scoped ES Module JavaScript Emitter section of this module. | `text_repeat("  ", depth)` | 1594 |
+| `jc_line_prefix` | `st depth line_no` | Part of the Scoped ES Module JavaScript Emitter section of this module. | `concat(pad, concat("/*@L", concat(str(line_no), "*/ ")))` | 1598 |
+| `jc_dom_builtin_js` | `fname` | Part of the Scoped ES Module JavaScript Emitter section of this module. | `"window.$sdev.get"` | 1606 |
+| `jc_emit_args_joined` | `st args_vec` | Part of the Scoped ES Module JavaScript Emitter section of this module. | `concat(out, "")` | 1661 |
+| `jc_emit_call` | `st callee_nd args_vec` | Part of the Scoped ES Module JavaScript Emitter section of this module. | `concat("super(", concat(jc_emit_args_joined(st, args_vec), ")"))` | 1675 |
+| `jc_emit_pipe` | `st left_nd right_nd` | Computes and yields `jc_emit_call(st, orig_callee, combined)`. | `jc_emit_call(st, orig_callee, combined)` | 1815 |
+| `jc_op_prec` | `op_s` | Computes and yields `1`. | `1` | 1837 |
+| `jc_emit_expr` | `st nd` | Computes and yields `jc_str(nd[2])`. | `jc_str(nd[2])` | 1853 |
+| `jc_register_import_binding` | `st spec_entry` | Part of the Statement & Declaration Emitter section of this module. | `0` | 2022 |
+| `jc_emit_if` | `st nd depth is_elif` | Part of the Statement & Declaration Emitter section of this module. | `concat(out, jc_emit_if(st, elif_nd, depth, 1))` | 2034 |
+| `jc_emit_func` | `st nd depth is_method` | Part of the Statement & Declaration Emitter section of this module. | _no explicit yield_ | 2076 |
+| `jc_emit_stmt` | `st nd depth` | Part of the Statement & Declaration Emitter section of this module. | `concat(pfx, concat("export let ", concat(vname, concat(" = ", concat(rhs_js, ";")))))` | 2147 |
+| `jc_emit_stmts` | `st stmts_vec depth` | Computes and yields `jc_vec_join_str(lines_out, "\n")`. | `jc_vec_join_str(lines_out, "\n")` | 2361 |
+| `jc_emit_prelude` | `st depth` | Computes and yields `""`. | `""` | 2375 |
+| `jc_predeclare_toplevel` | `st stmts_vec` | Computes and yields `0`. | `0` | 2409 |
+| `jc_extract_sourcemap_opt` | `opts` | Part of the Public Compiler Entry Points section of this module. | `0` | 2424 |
+| `js_compile_module` | `source opts_tome_or_flags` | Part of the Public Compiler Entry Points section of this module. | `res_err` | 2448 |
+| `js_compile_script` | `source` | Part of the Public Compiler Entry Points section of this module. | `concat("throw new Error(", concat(chr(34), concat("SDEV compile error", concat(chr(34), ")` | 2503 |
+
+#### `lang/web/reactive.sdev`
+
+SDEV Self-Hosted Web Toolkit: Fine-Grained Signals, Keyed Lists & Context (lang/web/reactive.sdev) — Gap 3 Authored in 100% pure SDEV v2 — compiled by the self-hosted SDEV compiler.
+
+29 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `_rx_esc_attr` | `s` | Computes and yields `concat(out, "")`. | `concat(out, "")` | 9 |
+| `_rx_esc_html` | `s` | Computes and yields `concat(replace(replace(raw_s, chr(1), ""), chr(2), ""), "")`. | `concat(replace(replace(raw_s, chr(1), ""), chr(2), ""), "")` | 17 |
+| `_rx_raw` | `html_str` | Computes and yields `chr(1) + html_str + chr(2)`. | `chr(1) + html_str + chr(2)` | 25 |
+| `rx_store_create` | _none_ | Computes and yields `store`. | `store` | 31 |
+| `rx_signal` | `store initial` | Computes and yields `id`. | `id` | 50 |
+| `rx_signal_str` | `store initial_str` | Computes and yields `id`. | `id` | 60 |
+| `rx_get` | `store sig_id` | Computes and yields `vals[sig_id]`. | `vals[sig_id]` | 70 |
+| `rx_get_str` | `store sig_id` | Computes and yields `concat(vals[sig_id], "")`. | `concat(vals[sig_id], "")` | 75 |
+| `_rx_recompute_all` | `store` | Computes and yields `0`. | `0` | 80 |
+| `_rx_flush_dirty` | `store` | Computes and yields `0`. | `0` | 117 |
+| `rx_set` | `store sig_id val` | Computes and yields `val`. | `val` | 150 |
+| `rx_set_str` | `store sig_id val_str` | Computes and yields `concat(clean_v, "")`. | `concat(clean_v, "")` | 164 |
+| `rx_computed_sum` | `store dep_sig_ids` | Computes and yields `cid`. | `cid` | 179 |
+| `rx_subscriber_new` | _none_ | Computes and yields `box`. | `box` | 199 |
+| `rx_sub_count` | `sub_box` | Computes and yields `sub_box[0]`. | `sub_box[0]` | 206 |
+| `rx_sub_last` | `sub_box` | Computes and yields `sub_box[1]`. | `sub_box[1]` | 210 |
+| `rx_subscribe` | `store sig_id sub_box` | Computes and yields `idx`. | `idx` | 214 |
+| `rx_subscribe_fn` | `store sig_id fn_val` | Computes and yields `idx`. | `idx` | 226 |
+| `rx_batch_begin` | `store` | Computes and yields `next_d`. | `next_d` | 238 |
+| `rx_batch_end` | `store` | Computes and yields `0`. | `0` | 244 |
+| `_rx_clean_html` | `html_str` | Computes and yields `concat(s, "")`. | `concat(s, "")` | 256 |
+| `rx_component` | `name props_list body_html` | Computes and yields `_rx_raw(out)`. | `_rx_raw(out)` | 263 |
+| `rx_provide_context` | `ctx_name initial_json` | Computes and yields `_rx_raw(out)`. | `_rx_raw(out)` | 280 |
+| `rx_bind_context` | `ctx_name prop_key` | Computes and yields `_rx_raw(out)`. | `_rx_raw(out)` | 285 |
+| `rx_show_when` | `signal_name truthy_html fallback_html` | Computes and yields `_rx_raw(out)`. | `_rx_raw(out)` | 290 |
+| `rx_for_each_keyed` | `list_signal item_var key_field template_html` | Computes and yields `_rx_raw(out)`. | `_rx_raw(out)` | 297 |
+| `rx_on` | `event_name action_id payload_expr` | Computes and yields `concat(res, "")`. | `concat(res, "")` | 303 |
+| `rx_button` | `label_txt event_name action_id payload_expr cls` | Computes and yields `_rx_raw(out)`. | `_rx_raw(out)` | 311 |
+| `reactive_client_runtime_js` | _none_ | Computes and yields `concat(res, "")`. | `concat(res, "")` | 323 |
+
+#### `lang/web/router.sdev`
+
+SDEV Self-Hosted Web Toolkit: SPA History + File-Hash Router & Lazy Chunks (lang/web/router.sdev) — Gap 5 Honours AGENTS.md: hash routing ONLY on file: desktop protocol; browser routing on http:/https: hosted entries so index.html#/ide opens the IDE. Authored in 100% pure SDEV v2 — compiled by the self-hosted SDEV compiler.
+
+13 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `router_mode_for_protocol` | `proto` | Computes and yields `concat("hash", "")`. | `concat("hash", "")` | 12 |
+| `router_clean_path` | `raw_url` | Computes and yields `concat("/", "")`. | `concat("/", "")` | 20 |
+| `_router_segments` | `clean_p` | Computes and yields `mklist(0)`. | `mklist(0)` | 42 |
+| `router_match` | `pattern path` | Returns [matched_flag, params_keys, params_vals] | `[1, ["*"], [clean_p]]` | 51 |
+| `router_matched` | `match_res` | Computes and yields `match_res[0]`. | `match_res[0]` | 103 |
+| `router_param` | `match_res key` | Computes and yields `concat("", "")`. | `concat("", "")` | 107 |
+| `_router_hex_val` | `ch_code` | Computes and yields `ch_code - 48`. | `ch_code - 48` | 124 |
+| `router_url_decode` | `raw_s` | Computes and yields `concat(out, "")`. | `concat(out, "")` | 137 |
+| `router_parse_query` | `query_str` | Computes and yields `out`. | `out` | 162 |
+| `router_query_get` | `q_tome key fallback` | Computes and yields `concat(vs[i], "")`. | `concat(vs[i], "")` | 201 |
+| `router_define_lazy` | `path chunk_url fallback_html` | Computes and yields `[concat(path, ""), concat(chunk_url, ""), concat(clean_fb, "")]`. | `[concat(path, ""), concat(chunk_url, ""), concat(clean_fb, "")]` | 217 |
+| `_router_js_esc` | `s` | Computes and yields `concat(out, "")`. | `concat(out, "")` | 222 |
+| `router_client_js` | `routes_spec` | Computes and yields `concat(res, "")`. | `concat(res, "")` | 230 |
+
+#### `lang/web/sdev-website.sdev`
+
+!sdev v2 SDEV Official Website — Authored in 100% Self-Hosted SDEV (lang/web/sdev-website.sdev) Compiles and runs directly on the Self-Hosted SDEV Compiler (Seed VM): node bin/sdevhost.mjs lang/web/sdev-website.sdev And in the Browser IDE / CLI Web Builder: node bin/sdev.mjs build-web lang/web/sdev-website.sdev -o index.html
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang\web\themes.sdev`
+#### `lang/web/themes.sdev`
 
 SDEV Self-Hosted Web Toolkit: Themes, Utilities & Browser Runtime (lang/web/themes.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -20016,7 +21879,7 @@ SDEV Self-Hosted Web Toolkit: Themes, Utilities & Browser Runtime (lang/web/them
 | `web_utilities_css` | _none_ | Computes and yields `p1 + p2 + p3 + p4 + p5 + p6 + p7 + p8 + p9 + p10 + p11 + p12`. | `p1 + p2 + p3 + p4 + p5 + p6 + p7 + p8 + p9 + p10 + p11 + p12` | 23 |
 | `web_browser_runtime_js` | _none_ | Computes and yields `j1 + j2 + j3`. | `j1 + j2 + j3` | 39 |
 
-#### `lang\web\transpiler.sdev`
+#### `lang/web/transpiler.sdev`
 
 SDEV Self-Hosted Web Toolkit: SDEV-to-JavaScript Client Transpiler (lang/web/transpiler.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -20252,454 +22115,593 @@ Registry: **209 features** across **3 tracks**.
 
 #### `lang/bootstrap/` — Stage-0 bootstrap & Seed VM encoder
 
-- `lang\bootstrap\bootstrap.sdev`
-- `lang\bootstrap\seed_vm.sdev`
+- `lang/bootstrap/README.md`
+- `lang/bootstrap/bootstrap.sdev`
+- `lang/bootstrap/seed_vm.sdev`
 
 #### `lang/compiler/` — Self-hosted v2 & v1 compilers written in sdev
 
-- `lang\compiler\codegen.sdev`
-- `lang\compiler\driver.sdev`
-- `lang\compiler\lexer.sdev`
-- `lang\compiler\parser.sdev`
-- `lang\compiler\v1_codegen.sdev`
-- `lang\compiler\v1_driver.sdev`
-- `lang\compiler\v1_ir.sdev`
-- `lang\compiler\v1_lexer.sdev`
-- `lang\compiler\v1_parser.sdev`
-- `lang\compiler\v1_self.sdev`
+- `lang/compiler/README.md`
+- `lang/compiler/codegen.sdev`
+- `lang/compiler/driver.sdev`
+- `lang/compiler/lexer.sdev`
+- `lang/compiler/parser.sdev`
+- `lang/compiler/typecheck.sdev`
+- `lang/compiler/typecheck_cli.sdev`
+- `lang/compiler/v1_codegen.sdev`
+- `lang/compiler/v1_driver.sdev`
+- `lang/compiler/v1_ir.sdev`
+- `lang/compiler/v1_lexer.sdev`
+- `lang/compiler/v1_parser.sdev`
+- `lang/compiler/v1_self.sdev`
 
 #### `lang/native/` — x86-64 GAS backend, ELF linker, zero-host build driver & Windows PE emitter
 
-- `lang\native\README.md`
-- `lang\native\build.sdev`
-- `lang\native\codegen_x64.sdev`
-- `lang\native\link.sdev`
-- `lang\native\pe_x64.sdev`
-- `lang\native\runtime_x64.sdev`
+- `lang/native/README.md`
+- `lang/native/build.sdev`
+- `lang/native/codegen_x64.sdev`
+- `lang/native/link.sdev`
+- `lang/native/pe_x64.sdev`
+- `lang/native/runtime_x64.sdev`
 
 #### `lang/runtime/` — Pure-SDEV bytecode VM, virtual OS kernel, notebooks & WASI 0.2 helpers
 
-- `lang\runtime\kernel.sdev`
-- `lang\runtime\notebook.sdev`
-- `lang\runtime\vm.sdev`
-- `lang\runtime\wasi.sdev`
+- `lang/runtime/README.md`
+- `lang/runtime/interp_cli.sdev`
+- `lang/runtime/interpreter.sdev`
+- `lang/runtime/kernel.sdev`
+- `lang/runtime/notebook.sdev`
+- `lang/runtime/vm.sdev`
+- `lang/runtime/wasi.sdev`
 
 #### `lang/stdlib/` — Standard library written in sdev (v2 core, OCE, ML/LLM, FFI, WebGPU, CUDA)
 
-- `lang\stdlib\ffi.sdev`
-- `lang\stdlib\ml\auto_evolve.sdev`
-- `lang\stdlib\ml\autograd.sdev`
-- `lang\stdlib\ml\cuda.sdev`
-- `lang\stdlib\ml\data.sdev`
-- `lang\stdlib\ml\nn.sdev`
-- `lang\stdlib\ml\self_modify.sdev`
-- `lang\stdlib\ml\tensor.sdev`
-- `lang\stdlib\ml\train.sdev`
-- `lang\stdlib\ml\transformer.sdev`
-- `lang\stdlib\testkit.sdev`
-- `lang\stdlib\v2\bits.sdev`
-- `lang\stdlib\v2\buffer.sdev`
-- `lang\stdlib\v2\func.sdev`
-- `lang\stdlib\v2\graphics.sdev`
-- `lang\stdlib\v2\json.sdev`
-- `lang\stdlib\v2\list.sdev`
-- `lang\stdlib\v2\math.sdev`
-- `lang\stdlib\v2\matrix.sdev`
-- `lang\stdlib\v2\mem.sdev`
-- `lang\stdlib\v2\oce.sdev`
-- `lang\stdlib\v2\pyparity.sdev`
-- `lang\stdlib\v2\random.sdev`
-- `lang\stdlib\v2\regex.sdev`
-- `lang\stdlib\v2\sql.sdev`
-- `lang\stdlib\v2\test.sdev`
-- `lang\stdlib\v2\text.sdev`
-- `lang\stdlib\v2\time.sdev`
-- `lang\stdlib\v2\tome.sdev`
-- `lang\stdlib\v2\turtle.sdev`
-- `lang\stdlib\v2\types.sdev`
-- `lang\stdlib\v2\ui.sdev`
-- `lang\stdlib\v2\web.sdev`
-- `lang\stdlib\webgpu.sdev`
+- `lang/stdlib/README.md`
+- `lang/stdlib/ffi.sdev`
+- `lang/stdlib/ml/README.md`
+- `lang/stdlib/ml/auto_evolve.sdev`
+- `lang/stdlib/ml/autograd.sdev`
+- `lang/stdlib/ml/cuda.sdev`
+- `lang/stdlib/ml/data.sdev`
+- `lang/stdlib/ml/nn.sdev`
+- `lang/stdlib/ml/self_modify.sdev`
+- `lang/stdlib/ml/tensor.sdev`
+- `lang/stdlib/ml/train.sdev`
+- `lang/stdlib/ml/transformer.sdev`
+- `lang/stdlib/testkit.sdev`
+- `lang/stdlib/v2/README.md`
+- `lang/stdlib/v2/bits.sdev`
+- `lang/stdlib/v2/buffer.sdev`
+- `lang/stdlib/v2/func.sdev`
+- `lang/stdlib/v2/graphics.sdev`
+- `lang/stdlib/v2/json.sdev`
+- `lang/stdlib/v2/list.sdev`
+- `lang/stdlib/v2/math.sdev`
+- `lang/stdlib/v2/matrix.sdev`
+- `lang/stdlib/v2/mem.sdev`
+- `lang/stdlib/v2/oce.sdev`
+- `lang/stdlib/v2/pyparity.sdev`
+- `lang/stdlib/v2/random.sdev`
+- `lang/stdlib/v2/regex.sdev`
+- `lang/stdlib/v2/sql.sdev`
+- `lang/stdlib/v2/test.sdev`
+- `lang/stdlib/v2/text.sdev`
+- `lang/stdlib/v2/time.sdev`
+- `lang/stdlib/v2/tome.sdev`
+- `lang/stdlib/v2/turtle.sdev`
+- `lang/stdlib/v2/types.sdev`
+- `lang/stdlib/v2/ui.sdev`
+- `lang/stdlib/v2/web.sdev`
+- `lang/stdlib/webgpu.sdev`
 
 #### `lang/web/` — Self-hosted website builder, HTML/CSS/theming/icons & components
 
-- `lang\web\components.sdev`
-- `lang\web\css.sdev`
-- `lang\web\html.sdev`
-- `lang\web\icons.sdev`
-- `lang\web\sdev-website.sdev`
-- `lang\web\themes.sdev`
-- `lang\web\transpiler.sdev`
+- `lang/web/README.md`
+- `lang/web/browser.sdev`
+- `lang/web/bundler.sdev`
+- `lang/web/components.sdev`
+- `lang/web/css.sdev`
+- `lang/web/html.sdev`
+- `lang/web/i18n.sdev`
+- `lang/web/icons.sdev`
+- `lang/web/js_codegen.sdev`
+- `lang/web/reactive.sdev`
+- `lang/web/router.sdev`
+- `lang/web/sdev-website.sdev`
+- `lang/web/themes.sdev`
+- `lang/web/transpiler.sdev`
 
 #### `lang/dialect/` — Personal SDEV dialect rules and canonicalizers
 
-- `lang\dialect\dialect.sdev`
-- `lang\dialect\docs.sdev`
-- `lang\dialect\extensions_registry.sdev`
-- `lang\dialect\presets.sdev`
-- `lang\dialect\signature.sdev`
-- `lang\dialect\spec_catalog.sdev`
+- `lang/dialect/README.md`
+- `lang/dialect/dialect.sdev`
+- `lang/dialect/docs.sdev`
+- `lang/dialect/extensions_registry.sdev`
+- `lang/dialect/presets.sdev`
+- `lang/dialect/signature.sdev`
+- `lang/dialect/spec_catalog.sdev`
 
 #### `lang/formatter/` — Pure-SDEV canonical code formatter
 
-- `lang\formatter\formatter.sdev`
+- `lang/formatter/README.md`
+- `lang/formatter/formatter.sdev`
 
 #### `lang/linter/` — Pure-SDEV static linter & spelling diagnostics
 
-- `lang\linter\linter.sdev`
+- `lang/linter/README.md`
+- `lang/linter/linter.sdev`
 
 #### `lang/registry/` — Pure-SDEV API registry index
 
-- `lang\registry\registry.sdev`
+- `lang/registry/README.md`
+- `lang/registry/registry.sdev`
 
 #### `lang/legacy/` — v1-to-v2 compatibility frontend transpiler
 
-- `lang\legacy\v1_frontend.sdev`
+- `lang/legacy/README.md`
+- `lang/legacy/v1_frontend.sdev`
 
 #### `lang/translator/` — 26-language natural keyword translator
 
-- `lang\translator\translator.sdev`
+- `lang/translator/README.md`
+- `lang/translator/translator.sdev`
 
 #### `lang/paradigms/` — Multi-paradigm extensions (functional ADTs, systems, data, hardware)
 
-- `lang\paradigms\data.sdev`
-- `lang\paradigms\feature.sdev`
-- `lang\paradigms\functional.sdev`
-- `lang\paradigms\hardware.sdev`
-- `lang\paradigms\systems.sdev`
+- `lang/paradigms/README.md`
+- `lang/paradigms/data.sdev`
+- `lang/paradigms/feature.sdev`
+- `lang/paradigms/functional.sdev`
+- `lang/paradigms/hardware.sdev`
+- `lang/paradigms/systems.sdev`
 
 #### `lang/agent/` — Code understander, !#ai dialect & local brain agents
 
-- `lang\agent\ai-dialect.sdev`
-- `lang\agent\blocks.sdev`
-- `lang\agent\brain.sdev`
-- `lang\agent\math.sdev`
-- `lang\agent\memory.sdev`
-- `lang\agent\parser_eval.sdev`
-- `lang\agent\pipeline.sdev`
-- `lang\agent\project.sdev`
-- `lang\agent\tasks.sdev`
-- `lang\agent\understander.sdev`
+- `lang/agent/README.md`
+- `lang/agent/ai-dialect.sdev`
+- `lang/agent/blocks.sdev`
+- `lang/agent/brain.sdev`
+- `lang/agent/math.sdev`
+- `lang/agent/memory.sdev`
+- `lang/agent/parser_eval.sdev`
+- `lang/agent/pipeline.sdev`
+- `lang/agent/project.sdev`
+- `lang/agent/tasks.sdev`
+- `lang/agent/understander.sdev`
 
 #### `lang/parity/` — Feature registry, parity agent, generated report
 
-- `lang\parity\agent.sdev`
-- `lang\parity\features.json`
-- `lang\parity\report.json`
+- `lang/parity/README.md`
+- `lang/parity/agent.sdev`
+- `lang/parity/features.json`
+- `lang/parity/report.json`
 
 #### `src/lang/` — TypeScript interpreter, modular builtins, hardware transpiler/simulator, registry, linter, WASI
 
-- `src\lang\advanced.ts`
-- `src\lang\agent\boards.ts`
-- `src\lang\agent\brain-prompt.ts`
-- `src\lang\agent\brain.ts`
-- `src\lang\agent\browser-brain.ts`
-- `src\lang\agent\directives.ts`
-- `src\lang\agent\index.ts`
-- `src\lang\agent\math.ts`
-- `src\lang\agent\memory.ts`
-- `src\lang\agent\micro-brain.ts`
-- `src\lang\agent\promote.ts`
-- `src\lang\agent\repair.ts`
-- `src\lang\agent\sdev-engine.ts`
-- `src\lang\agent\sense.ts`
-- `src\lang\agent\tasks.ts`
-- `src\lang\agent\tests\sense.test.ts`
-- `src\lang\agent\types.ts`
-- `src\lang\agent\vocabulary.ts`
-- `src\lang\ast.ts`
-- `src\lang\benchmark.ts`
-- `src\lang\builtins.ts`
-- `src\lang\builtins\buffer.ts`
-- `src\lang\builtins\dict.ts`
-- `src\lang\builtins\fop.ts`
-- `src\lang\builtins\functional.ts`
-- `src\lang\builtins\host.ts`
-- `src\lang\builtins\io.ts`
-- `src\lang\builtins\json.ts`
-- `src\lang\builtins\list.ts`
-- `src\lang\builtins\math.ts`
-- `src\lang\builtins\misc.ts`
-- `src\lang\builtins\oce.ts`
-- `src\lang\builtins\regex-guard.ts`
-- `src\lang\builtins\regex.ts`
-- `src\lang\builtins\sql.ts`
-- `src\lang\builtins\string.ts`
-- `src\lang\builtins\text.ts`
-- `src\lang\builtins\time.ts`
-- `src\lang\builtins\types.ts`
-- `src\lang\builtins\utils.ts`
-- `src\lang\bytecode.ts`
-- `src\lang\collab\live-room.ts`
-- `src\lang\compiler.ts`
-- `src\lang\dialect\address.ts`
-- `src\lang\dialect\canonicalize.ts`
-- `src\lang\dialect\catalog.ts`
-- `src\lang\dialect\dialect-runner.ts`
-- `src\lang\dialect\docs.ts`
-- `src\lang\dialect\extensions.ts`
-- `src\lang\dialect\index.ts`
-- `src\lang\dialect\library-cache.ts`
-- `src\lang\dialect\presets.ts`
-- `src\lang\dialect\registry.ts`
-- `src\lang\dialect\resolve.ts`
-- `src\lang\dialect\sample.ts`
-- `src\lang\dialect\sdev-format.ts`
-- `src\lang\dialect\signature.ts`
-- `src\lang\dialect\spec.ts`
-- `src\lang\environment.ts`
-- `src\lang\errors.ts`
-- `src\lang\eval-live.ts`
-- `src\lang\executor.ts`
-- `src\lang\graphics.ts`
-- `src\lang\hardware\arduino-api.ts`
-- `src\lang\hardware\board-db.test.ts`
-- `src\lang\hardware\board-db.ts`
-- `src\lang\hardware\cloud-compile.ts`
-- `src\lang\hardware\simulator.ts`
-- `src\lang\hardware\strip.ts`
-- `src\lang\hardware\transpile.ts`
-- `src\lang\hardware\understand.ts`
-- `src\lang\hardware\web-serial.ts`
-- `src\lang\index.ts`
-- `src\lang\interpreter.ts`
-- `src\lang\kernel.ts`
-- `src\lang\keywords.ts`
-- `src\lang\lexer.ts`
-- `src\lang\linker.ts`
-- `src\lang\linter.ts`
-- `src\lang\matrix.ts`
-- `src\lang\notebook.ts`
-- `src\lang\parser.ts`
-- `src\lang\pyparity.ts`
-- `src\lang\registry\api-registry.ts`
-- `src\lang\runtime-values.ts`
-- `src\lang\sdev-module.ts`
-- `src\lang\tests\vm.test.ts`
-- `src\lang\tokens.ts`
-- `src\lang\translator-v2.ts`
-- `src\lang\translator.ts`
-- `src\lang\ui.ts`
-- `src\lang\vm.ts`
-- `src\lang\wasi-component.ts`
-- `src\lang\web.ts`
+- `src/lang/README.md`
+- `src/lang/agent/README.md`
+- `src/lang/agent/boards.ts`
+- `src/lang/agent/brain-prompt.ts`
+- `src/lang/agent/brain.ts`
+- `src/lang/agent/browser-brain.ts`
+- `src/lang/agent/browser-brain.worker.ts`
+- `src/lang/agent/directives.ts`
+- `src/lang/agent/index.ts`
+- `src/lang/agent/memory.ts`
+- `src/lang/agent/micro-brain.ts`
+- `src/lang/agent/promote.ts`
+- `src/lang/agent/repair.ts`
+- `src/lang/agent/sdev-engine.ts`
+- `src/lang/agent/sense.ts`
+- `src/lang/agent/types.ts`
+- `src/lang/agent/vocabulary.ts`
+- `src/lang/builtins/README.md`
+- `src/lang/builtins/buffer.ts`
+- `src/lang/builtins/core.ts`
+- `src/lang/builtins/dict.ts`
+- `src/lang/builtins/fop.ts`
+- `src/lang/builtins/functional.ts`
+- `src/lang/builtins/host.ts`
+- `src/lang/builtins/index.ts`
+- `src/lang/builtins/io.ts`
+- `src/lang/builtins/json.ts`
+- `src/lang/builtins/list.ts`
+- `src/lang/builtins/math.ts`
+- `src/lang/builtins/misc.ts`
+- `src/lang/builtins/oce.ts`
+- `src/lang/builtins/regex-guard.ts`
+- `src/lang/builtins/regex.ts`
+- `src/lang/builtins/sql.ts`
+- `src/lang/builtins/stats.ts`
+- `src/lang/builtins/string.ts`
+- `src/lang/builtins/text.ts`
+- `src/lang/builtins/time.ts`
+- `src/lang/builtins/types.ts`
+- `src/lang/builtins/utils.ts`
+- `src/lang/collab/README.md`
+- `src/lang/collab/live-room.ts`
+- `src/lang/core/README.md`
+- `src/lang/core/ast.ts`
+- `src/lang/core/environment.ts`
+- `src/lang/core/errors.ts`
+- `src/lang/core/format.ts`
+- `src/lang/core/keywords.ts`
+- `src/lang/core/lexer.ts`
+- `src/lang/core/parser.ts`
+- `src/lang/core/runtime-values.ts`
+- `src/lang/core/tokens.ts`
+- `src/lang/cortex/ast.ts`
+- `src/lang/cortex/checker.ts`
+- `src/lang/cortex/cli-main.ts`
+- `src/lang/cortex/cli.ts`
+- `src/lang/cortex/diagnostics.ts`
+- `src/lang/cortex/format.ts`
+- `src/lang/cortex/gbnf.ts`
+- `src/lang/cortex/grammar.ts`
+- `src/lang/cortex/index.ts`
+- `src/lang/cortex/lexer.ts`
+- `src/lang/cortex/lower.ts`
+- `src/lang/cortex/parser.ts`
+- `src/lang/cortex/sig.ts`
+- `src/lang/cortex/types.ts`
+- `src/lang/diagnostics/messages.ts`
+- `src/lang/dialect/README.md`
+- `src/lang/dialect/address.ts`
+- `src/lang/dialect/canonicalize.ts`
+- `src/lang/dialect/catalog.ts`
+- `src/lang/dialect/dialect-runner.ts`
+- `src/lang/dialect/docs.ts`
+- `src/lang/dialect/extensions.ts`
+- `src/lang/dialect/library-cache.ts`
+- `src/lang/dialect/lockfile.ts`
+- `src/lang/dialect/patterns.ts`
+- `src/lang/dialect/presets.ts`
+- `src/lang/dialect/registry.ts`
+- `src/lang/dialect/resolve.ts`
+- `src/lang/dialect/sample.ts`
+- `src/lang/dialect/sdev-format.ts`
+- `src/lang/dialect/signature.ts`
+- `src/lang/dialect/spec.ts`
+- `src/lang/hardware/README.md`
+- `src/lang/hardware/arduino-api.ts`
+- `src/lang/hardware/board-db.ts`
+- `src/lang/hardware/cloud-compile.ts`
+- `src/lang/hardware/recording.ts`
+- `src/lang/hardware/simulator.ts`
+- `src/lang/hardware/strip.ts`
+- `src/lang/hardware/transpile.ts`
+- `src/lang/hardware/understand.ts`
+- `src/lang/hardware/web-serial.ts`
+- `src/lang/index.ts`
+- `src/lang/permissions.ts`
+- `src/lang/registry/README.md`
+- `src/lang/registry/api-registry.ts`
+- `src/lang/registry/builtin-docs.ts`
+- `src/lang/runtime/README.md`
+- `src/lang/runtime/bytecode.ts`
+- `src/lang/runtime/compiler.ts`
+- `src/lang/runtime/executor.ts`
+- `src/lang/runtime/interpreter-core.ts`
+- `src/lang/runtime/interpreter.ts`
+- `src/lang/runtime/sdev-module.ts`
+- `src/lang/runtime/vm.ts`
+- `src/lang/runtime/wasi-component.ts`
+- `src/lang/stdlib/README.md`
+- `src/lang/stdlib/graphics.ts`
+- `src/lang/stdlib/kernel.ts`
+- `src/lang/stdlib/matrix.ts`
+- `src/lang/stdlib/pyparity.ts`
+- `src/lang/stdlib/ui.ts`
+- `src/lang/stdlib/web.ts`
+- `src/lang/tools/README.md`
+- `src/lang/tools/benchmark.ts`
+- `src/lang/tools/book.ts`
+- `src/lang/tools/concepts.ts`
+- `src/lang/tools/examples.ts`
+- `src/lang/tools/formatter.ts`
+- `src/lang/tools/linker.ts`
+- `src/lang/tools/linter.ts`
+- `src/lang/tools/lsp.ts`
+- `src/lang/tools/notebook.ts`
+- `src/lang/tools/symbols.ts`
+- `src/lang/tools/translator-v2.ts`
+- `src/lang/tools/translator.ts`
 
 #### `src/lang-bridge/` — Seed VM WAT/WASM, driver artifact, oracle compiler, zero-host C VM & Windows PE emitter
 
-- `src\lang-bridge\compile-self.d.ts`
-- `src\lang-bridge\compile-self.mjs`
-- `src\lang-bridge\driver-artifact.mjs`
-- `src\lang-bridge\native\codegen-x64.mjs`
-- `src\lang-bridge\native\driver-embedded.h`
-- `src\lang-bridge\native\link.mjs`
-- `src\lang-bridge\native\pe.mjs`
-- `src\lang-bridge\native\runtime.s`
-- `src\lang-bridge\native\sdev-vm.c`
-- `src\lang-bridge\oracle\compile.mjs`
-- `src\lang-bridge\oracle\v2.js`
-- `src\lang-bridge\seed\seed.wat`
-- `src\lang-bridge\wasm-runtime.ts`
+- `src/lang-bridge/README.md`
+- `src/lang-bridge/compile-self.d.ts`
+- `src/lang-bridge/compile-self.mjs`
+- `src/lang-bridge/cortex-self.ts`
+- `src/lang-bridge/driver-artifact.mjs`
+- `src/lang-bridge/native/README.md`
+- `src/lang-bridge/native/codegen-x64.mjs`
+- `src/lang-bridge/native/driver-embedded.h`
+- `src/lang-bridge/native/link.mjs`
+- `src/lang-bridge/native/pe.mjs`
+- `src/lang-bridge/native/runtime.s`
+- `src/lang-bridge/native/sdev-vm.c`
+- `src/lang-bridge/oracle/README.md`
+- `src/lang-bridge/oracle/compile.mjs`
+- `src/lang-bridge/prelink.mjs`
+- `src/lang-bridge/seed-vm.d.ts`
+- `src/lang-bridge/seed-vm.mjs`
+- `src/lang-bridge/seed/README.md`
+- `src/lang-bridge/seed/seed.wat`
+- `src/lang-bridge/self-engines.ts`
+- `src/lang-bridge/v2-lexer.mjs`
+- `src/lang-bridge/v2-parser.mjs`
+- `src/lang-bridge/v2-types.mjs`
+- `src/lang-bridge/wasm-runtime.ts`
 
 #### `cli/` — Unified CLI (`sdev`), REPL, `sdev edit` terminal editor & local store
 
-- `cli\README.md`
-- `cli\auth.ts`
-- `cli\cloud.ts`
-- `cli\editor.ts`
-- `cli\env.ts`
-- `cli\index.ts`
-- `cli\pipeline.ts`
-- `cli\prompt.ts`
-- `cli\store.ts`
-- `cli\update.ts`
-- `cli\version.ts`
+- `cli/README.md`
+- `cli/args.ts`
+- `cli/auth.ts`
+- `cli/cloud.ts`
+- `cli/commands/README.md`
+- `cli/commands/agent.ts`
+- `cli/commands/cloud.ts`
+- `cli/commands/cortex.ts`
+- `cli/commands/dialect.ts`
+- `cli/commands/lsp.ts`
+- `cli/commands/run.ts`
+- `cli/commands/tools.ts`
+- `cli/editor.ts`
+- `cli/env.ts`
+- `cli/index.ts`
+- `cli/pipeline.ts`
+- `cli/prompt.ts`
+- `cli/store.ts`
+- `cli/update.ts`
+- `cli/version.ts`
 
 #### `electron/` — Desktop IDE shell with native ELF & Windows PE build/run IPC
 
-- `electron\README.md`
-- `electron\main.cjs`
-- `electron\preload.cjs`
+- `electron/README.md`
+- `electron/main.cjs`
+- `electron/preload.cjs`
 
 #### `extension/` — Official VS Code extension (`SDEV-language`)
 
-- `extension\.vscodeignore`
-- `extension\CHANGELOG.md`
-- `extension\LICENSE.txt`
-- `extension\README.md`
-- `extension\extension.js`
-- `extension\icon.png`
-- `extension\interpreter\runtime.s`
-- `extension\interpreter\sdev-cli.mjs`
-- `extension\interpreter\sdev-interpreter.js`
-- `extension\interpreter\sdev-interpreter.py`
-- `extension\interpreter\sdev-native.cjs`
-- `extension\interpreter\sdev-seed.wasm`
-- `extension\interpreter\sdev-v2.cjs`
-- `extension\language-configuration.json`
-- `extension\package.json`
-- `extension\snippets\sdev.json`
-- `extension\syntaxes\sdev.tmLanguage.json`
+- `extension/.vscodeignore`
+- `extension/CHANGELOG.md`
+- `extension/LICENSE.txt`
+- `extension/README.md`
+- `extension/extension.js`
+- `extension/icon.png`
+- `extension/interpreter/README.md`
+- `extension/interpreter/runtime.s`
+- `extension/interpreter/sdev-cli.mjs`
+- `extension/interpreter/sdev-interpreter.py`
+- `extension/interpreter/sdev-seed.wasm`
+- `extension/language-configuration.json`
+- `extension/package.json`
+- `extension/snippets/README.md`
+- `extension/snippets/sdev.json`
+- `extension/syntaxes/README.md`
+- `extension/syntaxes/sdev.tmLanguage.json`
+- `extension/vsix-meta/README.md`
+- `extension/vsix-meta/[Content_Types].xml`
+- `extension/vsix-meta/extension.vsixmanifest`
 
 #### `scripts/` — Build drivers, doc generators, release packager & test gates
 
-- `scripts\_compiler-entry.ts`
-- `scripts\_ext-v2-cli.mjs`
-- `scripts\build-arduino-library-index.py`
-- `scripts\build-book-content.py`
-- `scripts\build-book-pdf.py`
-- `scripts\build-book.ts`
-- `scripts\build-cli.mjs`
-- `scripts\build-compiler.ts`
-- `scripts\build-driver.mjs`
-- `scripts\build-seed-wasm.mjs`
-- `scripts\build-ultimate-docs.mjs`
-- `scripts\gen-hardware-docs.ts`
-- `scripts\probe-self-codegen.sdev`
-- `scripts\probe-self-lexer.sdev`
-- `scripts\release.mjs`
-- `scripts\run-ts.mjs`
-- `scripts\sdev-native.mjs`
-- `scripts\sdev-runtime-launcher.ts`
-- `scripts\test-agent-fallback.sdev`
-- `scripts\test-agent.ts`
-- `scripts\test-all.mjs`
-- `scripts\test-all.sdev`
-- `scripts\test-beginner.ts`
-- `scripts\test-bg.ts`
-- `scripts\test-brain-sanitizer.ts`
-- `scripts\test-brain.ts`
-- `scripts\test-compiler-features.ts`
-- `scripts\test-dialect.ts`
-- `scripts\test-driver-artifact.sdev`
-- `scripts\test-expansion-features.ts`
-- `scripts\test-fop-fp.ts`
-- `scripts\test-formatter.sdev`
-- `scripts\test-formatter.ts`
-- `scripts\test-ide-loading.ts`
-- `scripts\test-linker.ts`
-- `scripts\test-local-brain.ts`
-- `scripts\test-math.ts`
-- `scripts\test-matrix.ts`
-- `scripts\test-mcp-deployment.mjs`
-- `scripts\test-micro-brain-benchmarks.ts`
-- `scripts\test-ml-stdlib.ts`
-- `scripts\test-multi-language-features.sdev`
-- `scripts\test-multi-language-features.ts`
-- `scripts\test-native-pe.ts`
-- `scripts\test-native.mjs`
-- `scripts\test-new-features-tdd.ts`
-- `scripts\test-oce-classic.sdev`
-- `scripts\test-oce-parity.ts`
-- `scripts\test-oce.sdev`
-- `scripts\test-parity.sdev`
-- `scripts\test-parity.ts`
-- `scripts\test-parser-literals.sdev`
-- `scripts\test-parser-literals.ts`
-- `scripts\test-preset-dialect.ts`
-- `scripts\test-registry.ts`
-- `scripts\test-sdev-engine.ts`
-- `scripts\test-self-codegen.sdev`
-- `scripts\test-self-lexer.sdev`
-- `scripts\test-self-parser.sdev`
-- `scripts\test-self-toolchain.sdev`
-- `scripts\test-self-v1-compiler.sdev`
-- `scripts\test-selfhosted-features.sdev`
-- `scripts\test-selfhosted-stdlib.sdev`
-- `scripts\test-selfhosted-stdlib.ts`
-- `scripts\test-selfhosted-subsystems.sdev`
-- `scripts\test-selfhosted-web.sdev`
-- `scripts\test-shim-fixed-point.sdev`
-- `scripts\test-strip.ts`
-- `scripts\test-tasks.ts`
-- `scripts\test-translator.ts`
-- `scripts\test-transpile.ts`
-- `scripts\test-ui.ts`
-- `scripts\test-understander-docs.ts`
-- `scripts\test-v2-diagnostics.mjs`
-- `scripts\test-wasm-runtime.mjs`
-- `scripts\test-web.ts`
+- `scripts/README.md`
+- `scripts/build-arduino-library-index.py`
+- `scripts/build-book-content.py`
+- `scripts/build-book-pdf.py`
+- `scripts/build-book.ts`
+- `scripts/build-cli.mjs`
+- `scripts/build-compiler.ts`
+- `scripts/build-driver.mjs`
+- `scripts/build-presentation.py`
+- `scripts/build-seed-wasm.mjs`
+- `scripts/build-ultimate-docs.mjs`
+- `scripts/cortex/build-seed.sdev`
+- `scripts/cortex/build-seed.ts`
+- `scripts/cortex/gen-tables.ts`
+- `scripts/docs-cells-baseline.json`
+- `scripts/embed-ai-dialect.mjs`
+- `scripts/gen-hardware-docs.ts`
+- `scripts/probe-self-codegen.sdev`
+- `scripts/probe-self-lexer.sdev`
+- `scripts/release.mjs`
+- `scripts/run-ts.mjs`
+- `scripts/sdev-native.mjs`
+- `scripts/sdev-runtime-launcher.ts`
+- `scripts/test-ad-conversions.ts`
+- `scripts/test-agent-fallback.sdev`
+- `scripts/test-agent.ts`
+- `scripts/test-all.sdev`
+- `scripts/test-beginner.ts`
+- `scripts/test-bg.ts`
+- `scripts/test-board-db.ts`
+- `scripts/test-brain-sanitizer.ts`
+- `scripts/test-brain.ts`
+- `scripts/test-compiler-features.ts`
+- `scripts/test-concepts.ts`
+- `scripts/test-cortex-integration.ts`
+- `scripts/test-cortex-self.ts`
+- `scripts/test-cortex.ts`
+- `scripts/test-dialect.ts`
+- `scripts/test-docs-cells.ts`
+- `scripts/test-driver-artifact.sdev`
+- `scripts/test-example-lines.ts`
+- `scripts/test-examples.ts`
+- `scripts/test-expansion-features.ts`
+- `scripts/test-fop-fp.ts`
+- `scripts/test-formatter.sdev`
+- `scripts/test-formatter.ts`
+- `scripts/test-ide-loading.ts`
+- `scripts/test-js-codegen.sdev`
+- `scripts/test-linker.ts`
+- `scripts/test-local-brain.ts`
+- `scripts/test-lockfile.ts`
+- `scripts/test-lsp.ts`
+- `scripts/test-math.ts`
+- `scripts/test-matrix.ts`
+- `scripts/test-mcp-deployment.mjs`
+- `scripts/test-messages.ts`
+- `scripts/test-micro-brain-benchmarks.ts`
+- `scripts/test-ml-stdlib.ts`
+- `scripts/test-multi-language-features.sdev`
+- `scripts/test-multi-language-features.ts`
+- `scripts/test-native-pe.ts`
+- `scripts/test-native.mjs`
+- `scripts/test-new-features-tdd.ts`
+- `scripts/test-oce-classic.sdev`
+- `scripts/test-oce-parity.ts`
+- `scripts/test-oce.sdev`
+- `scripts/test-parity.ts`
+- `scripts/test-parser-literals.ts`
+- `scripts/test-permissions.ts`
+- `scripts/test-preset-dialect.ts`
+- `scripts/test-promote-lines.ts`
+- `scripts/test-python-parity.ts`
+- `scripts/test-recording.ts`
+- `scripts/test-regex-guard.ts`
+- `scripts/test-registry.ts`
+- `scripts/test-sdev-engine.ts`
+- `scripts/test-self-codegen.sdev`
+- `scripts/test-self-interpreter.sdev`
+- `scripts/test-self-lexer.sdev`
+- `scripts/test-self-parser.sdev`
+- `scripts/test-self-toolchain.sdev`
+- `scripts/test-self-v1-compiler.sdev`
+- `scripts/test-selfhosted-features-2.sdev`
+- `scripts/test-selfhosted-features.sdev`
+- `scripts/test-selfhosted-stdlib.sdev`
+- `scripts/test-selfhosted-subsystems.sdev`
+- `scripts/test-selfhosted-web.sdev`
+- `scripts/test-shim-fixed-point.sdev`
+- `scripts/test-sim-coverage.ts`
+- `scripts/test-stats-parity.ts`
+- `scripts/test-stats.sdev`
+- `scripts/test-strip.ts`
+- `scripts/test-tasks.ts`
+- `scripts/test-translator.ts`
+- `scripts/test-transpile.ts`
+- `scripts/test-typecheck.sdev`
+- `scripts/test-ui.ts`
+- `scripts/test-understander-docs.ts`
+- `scripts/test-v2-diagnostics.mjs`
+- `scripts/test-vm.ts`
+- `scripts/test-wasm-runtime.mjs`
+- `scripts/test-web-bundler.sdev`
+- `scripts/test-web-reactive.sdev`
+- `scripts/test-web.ts`
+- `scripts/test-why.ts`
 
 
 ### Toolchain and test gates
 
 | Command | Purpose |
 | --- | --- |
-| `node scripts/run-ts.mjs scripts\_compiler-entry.ts` |  |
-| `node scripts\_ext-v2-cli.mjs` | Entry point bundled into extension/interpreter/sdev-v2.cjs. |
-| `node scripts\build-arduino-library-index.py` | !/usr/bin/env python3 |
-| `node scripts\build-book-content.py` | !/usr/bin/env python3 |
-| `node scripts\build-book-pdf.py` | !/usr/bin/env python3 |
-| `node scripts/run-ts.mjs scripts\build-book.ts` | Generates the giant sdev Book in English and Bulgarian. |
-| `node scripts\build-cli.mjs` | !/usr/bin/env node |
-| `node scripts/run-ts.mjs scripts\build-compiler.ts` | Bundles the sdev compiler + VM + interpreter into a single Node.js CLI. |
-| `node scripts\build-driver.mjs` | Bake the self-hosted driver bytecode. |
-| `node scripts\build-seed-wasm.mjs` | Build the seed VM: lang/bootstrap/seed.wat → public/wasm/sdev-seed.wasm |
-| `node scripts\build-ultimate-docs.mjs` | !/usr/bin/env node |
-| `node scripts/run-ts.mjs scripts\gen-hardware-docs.ts` | ============================================================ |
-| `node bin/sdevhost.mjs scripts\probe-self-codegen.sdev` | Probe — compile lang/compiler/codegen.sdev through the self-hosted shim and |
-| `node bin/sdevhost.mjs scripts\probe-self-lexer.sdev` | Probe — compile a toolchain source through the self-hosted shim and the |
-| `node scripts\release.mjs` | !/usr/bin/env node |
-| `node scripts\run-ts.mjs` | !/usr/bin/env node |
-| `node scripts\sdev-native.mjs` | !/usr/bin/env node |
-| `node scripts/run-ts.mjs scripts\sdev-runtime-launcher.ts` |  |
-| `node bin/sdevhost.mjs scripts\test-agent-fallback.sdev` | ===================================================================== |
-| `node scripts/run-ts.mjs scripts\test-agent.ts` | ---- the user's own example ----------------------------------------- |
-| `node scripts\test-all.mjs` | ───────────────────────────────────────────────────────────────────────── |
-| `node bin/sdevhost.mjs scripts\test-all.sdev` | ================================================================ |
-| `node scripts/run-ts.mjs scripts\test-beginner.ts` |  |
-| `node scripts/run-ts.mjs scripts\test-bg.ts` |  |
-| `node scripts/run-ts.mjs scripts\test-brain-sanitizer.ts` | 1. Missing !#ai header restoration |
-| `node scripts/run-ts.mjs scripts\test-brain.ts` | Quick connectivity check: verify the online brain is reachable before running full suite |
-| `node scripts/run-ts.mjs scripts\test-compiler-features.ts` | 1. AugAssignStatement |
-| `node scripts/run-ts.mjs scripts\test-dialect.ts` | ---- a Bulgarian dialect with braces and `=` assignment ------------------- |
-| `node bin/sdevhost.mjs scripts\test-driver-artifact.sdev` | The checked-in driver artifact must stay honest — authored in SDEV. |
-| `node scripts/run-ts.mjs scripts\test-expansion-features.ts` | Calculate factorial and print |
-| `node scripts/run-ts.mjs scripts\test-fop-fp.ts` | ── 1. Preserving existing identifiers & syntax ───────────────────────────── |
-| `node bin/sdevhost.mjs scripts\test-formatter.sdev` | SDEV Formal Formatter Test Suite — authored in SDEV. |
-| `node scripts/run-ts.mjs scripts\test-formatter.ts` | 1. Basic indentation |
-| `node scripts/run-ts.mjs scripts\test-ide-loading.ts` | Follow real static dependencies, not comments or dynamic imports. A new |
-| `node scripts/run-ts.mjs scripts\test-linker.ts` | Test data |
-| `node scripts/run-ts.mjs scripts\test-local-brain.ts` | 1. LM Studio endpoint normalization |
-| `node scripts/run-ts.mjs scripts\test-math.ts` |  |
-| `node scripts/run-ts.mjs scripts\test-matrix.ts` | matrix |
-| `node scripts\test-mcp-deployment.mjs` |  |
-| `node scripts/run-ts.mjs scripts\test-micro-brain-benchmarks.ts` |  |
-| `node scripts/run-ts.mjs scripts\test-ml-stdlib.ts` | ---- Node host bindings consumed by src/lang/builtins.ts ---- |
-| `node bin/sdevhost.mjs scripts\test-multi-language-features.sdev` | Multi-Language Parity Suite — authored in SDEV. |
-| `node scripts/run-ts.mjs scripts\test-multi-language-features.ts` | ── 1. String Interpolation (Phase 2, Item 10) ─────────────────────────────── |
-| `node scripts/run-ts.mjs scripts\test-native-pe.ts` | 1. Binary structure verification |
-| `node scripts\test-native.mjs` | !/usr/bin/env node |
-| `node scripts/run-ts.mjs scripts\test-new-features-tdd.ts` | Interactive Notebook |
-| `node bin/sdevhost.mjs scripts\test-oce-classic.sdev` | OCE regression suite — classic sdev, for the browser and Python runtimes. |
-| `node scripts/run-ts.mjs scripts\test-oce-parity.ts` | OCE parity gate: the causal engine must give the same answers everywhere. |
-| `node bin/sdevhost.mjs scripts\test-oce.sdev` | OCE regression suite — authored in SDEV. |
-| `node bin/sdevhost.mjs scripts\test-parity.sdev` | Parity gate — authored in SDEV. |
-| `node scripts/run-ts.mjs scripts\test-parity.ts` | The agent parses the registry line-by-line. Validate the same file with a |
-| `node bin/sdevhost.mjs scripts\test-parser-literals.sdev` | Parser rules for words and strings that must stay as written — authored in SDEV. |
-| `node scripts/run-ts.mjs scripts\test-parser-literals.ts` | `val` and `const` stay usable as ordinary names. |
-| `node scripts/run-ts.mjs scripts\test-preset-dialect.ts` |  |
-| `node scripts/run-ts.mjs scripts\test-registry.ts` |  |
-| `node scripts/run-ts.mjs scripts\test-sdev-engine.ts` | unsure lines fall back to the TypeScript engine |
-| `node bin/sdevhost.mjs scripts\test-self-codegen.sdev` | Self-hosted codegen end-to-end test — authored in SDEV. |
-| `node bin/sdevhost.mjs scripts\test-self-lexer.sdev` | Self-hosted lexer test — authored in SDEV. |
-| `node bin/sdevhost.mjs scripts\test-self-parser.sdev` | Self-hosted expression parser test — authored in SDEV. |
-| `node bin/sdevhost.mjs scripts\test-self-toolchain.sdev` | Self-hosted toolchain round-trip — authored in SDEV. |
-| `node bin/sdevhost.mjs scripts\test-self-v1-compiler.sdev` | Self-hosted SDEV v1 compiler & toolchain verification — authored in SDEV. |
-| `node bin/sdevhost.mjs scripts\test-selfhosted-features.sdev` | ============================================================================= |
-| `node bin/sdevhost.mjs scripts\test-selfhosted-stdlib.sdev` | SDEV Self-Hosted Stdlib Test Suite — authored in SDEV. |
-| `node scripts/run-ts.mjs scripts\test-selfhosted-stdlib.ts` | 1. Test Seed VM & VM step/run |
-| `node bin/sdevhost.mjs scripts\test-selfhosted-subsystems.sdev` | SDEV Self-Hosted Subsystems Test Suite — authored in SDEV. |
-| `node bin/sdevhost.mjs scripts\test-selfhosted-web.sdev` | ============================================================================= |
-| `node bin/sdevhost.mjs scripts\test-shim-fixed-point.sdev` | Milestone 5l / Milestone A+B gate — shim fixed-point verification in SDEV. |
-| `node scripts/run-ts.mjs scripts\test-strip.ts` |  |
-| `node scripts/run-ts.mjs scripts\test-tasks.ts` |  |
-| `node scripts/run-ts.mjs scripts\test-translator.ts` | A Bulgarian dialect: `кажи` means say, `нека` means set. Those words are the |
-| `node scripts/run-ts.mjs scripts\test-transpile.ts` | Basic case |
-| `node scripts/run-ts.mjs scripts\test-ui.ts` | Helper to call built-ins |
-| `node scripts/run-ts.mjs scripts\test-understander-docs.ts` |  |
-| `node scripts\test-v2-diagnostics.mjs` | SDEV v2 compiler rules added for the OCE work. |
-| `node scripts\test-wasm-runtime.mjs` | Standalone Node harness: compile + run via the seed WASM. No browser. |
-| `node scripts/run-ts.mjs scripts\test-web.ts` |  |
+| `node scripts/build-arduino-library-index.py` | !/usr/bin/env python3 |
+| `node scripts/build-book-content.py` | !/usr/bin/env python3 |
+| `node scripts/build-book-pdf.py` | !/usr/bin/env python3 |
+| `node scripts/run-ts.mjs scripts/build-book.ts` | Generates the giant sdev Book in English and Bulgarian. |
+| `node scripts/build-cli.mjs` | !/usr/bin/env node |
+| `node scripts/run-ts.mjs scripts/build-compiler.ts` | Bundles the sdev compiler + VM + interpreter into a single Node.js CLI. |
+| `node scripts/build-driver.mjs` | Bake the self-hosted driver bytecode. |
+| `node scripts/build-presentation.py` | Slide geometry (16:9 widescreen) |
+| `node scripts/build-seed-wasm.mjs` | Build the seed VM: lang/bootstrap/seed.wat → public/wasm/sdev-seed.wasm |
+| `node scripts/build-ultimate-docs.mjs` | Builds docs/01-overview/ultimate-reference.md — the single, complete sdev |
+| `node bin/sdevhost.mjs scripts/cortex/build-seed.sdev` | Pure-SDEV self-hosted seed builder for sdev Cortex. |
+| `node scripts/run-ts.mjs scripts/cortex/build-seed.ts` | Rebuild the self-hosted Cortex compiler's seed: |
+| `node scripts/run-ts.mjs scripts/cortex/gen-tables.ts` | Writes the two tables the self-hosted Cortex compiler shares with the |
+| `node scripts/embed-ai-dialect.mjs` | !/usr/bin/env node |
+| `node scripts/run-ts.mjs scripts/gen-hardware-docs.ts` | ============================================================ |
+| `node bin/sdevhost.mjs scripts/probe-self-codegen.sdev` | Probe — compile lang/compiler/codegen.sdev through the self-hosted shim and |
+| `node bin/sdevhost.mjs scripts/probe-self-lexer.sdev` | Probe — compile a toolchain source through the self-hosted shim and the |
+| `node scripts/release.mjs` | !/usr/bin/env node |
+| `node scripts/run-ts.mjs` | !/usr/bin/env node |
+| `node scripts/sdev-native.mjs` | SDEV native compiler CLI. |
+| `node scripts/run-ts.mjs scripts/sdev-runtime-launcher.ts` |  |
+| `node scripts/run-ts.mjs scripts/test-ad-conversions.ts` | A sign-up counts only for an account created within the last 24 hours. |
+| `node bin/sdevhost.mjs scripts/test-agent-fallback.sdev` | ===================================================================== |
+| `node scripts/run-ts.mjs scripts/test-agent.ts` | ---- the user's own example ----------------------------------------- |
+| `node bin/sdevhost.mjs scripts/test-all.sdev` | ================================================================ |
+| `node scripts/run-ts.mjs scripts/test-beginner.ts` |  |
+| `node scripts/run-ts.mjs scripts/test-bg.ts` |  |
+| `node scripts/run-ts.mjs scripts/test-board-db.ts` |  |
+| `node scripts/run-ts.mjs scripts/test-brain-sanitizer.ts` | 1. Missing !#ai header restoration |
+| `node scripts/run-ts.mjs scripts/test-brain.ts` | Quick connectivity check: verify the online brain is reachable before running full suite |
+| `node scripts/run-ts.mjs scripts/test-compiler-features.ts` | 1. AugAssignStatement |
+| `node scripts/run-ts.mjs scripts/test-concepts.ts` | 1. Every concept's own example teaches that concept, and runs. |
+| `node scripts/run-ts.mjs scripts/test-cortex-integration.ts` | End-to-end platform integration gate for sdev Cortex: |
+| `node scripts/run-ts.mjs scripts/test-cortex-self.ts` | The self-hosted Cortex compiler gate (cortex-spec.md §16, Phase 5). |
+| `node scripts/run-ts.mjs scripts/test-cortex.ts` | Phase 1 gate for sdev Cortex (docs/02-language/cortex-spec.md §16). |
+| `node scripts/run-ts.mjs scripts/test-dialect.ts` | ---- a Bulgarian dialect with braces and `=` assignment ------------------- |
+| `node scripts/run-ts.mjs scripts/test-docs-cells.ts` | The seed VM is served from public/ on the website; nothing else is reachable here. |
+| `node bin/sdevhost.mjs scripts/test-driver-artifact.sdev` | The checked-in driver artifact must stay honest — authored in SDEV. |
+| `node scripts/run-ts.mjs scripts/test-example-lines.ts` | parsing |
+| `node scripts/run-ts.mjs scripts/test-examples.ts` | Mock fetch for `/wasm/sdev-seed.wasm` in Node |
+| `node scripts/run-ts.mjs scripts/test-expansion-features.ts` | Calculate factorial and print |
+| `node scripts/run-ts.mjs scripts/test-fop-fp.ts` | ── 1. Preserving existing identifiers & syntax ───────────────────────────── |
+| `node bin/sdevhost.mjs scripts/test-formatter.sdev` | SDEV Formal Formatter Test Suite — authored in SDEV. |
+| `node scripts/run-ts.mjs scripts/test-formatter.ts` | 1. Basic indentation |
+| `node scripts/run-ts.mjs scripts/test-ide-loading.ts` | Follow real static dependencies, not comments or dynamic imports. A new |
+| `node bin/sdevhost.mjs scripts/test-js-codegen.sdev` | ============================================================================= |
+| `node scripts/run-ts.mjs scripts/test-linker.ts` | Test data |
+| `node scripts/run-ts.mjs scripts/test-local-brain.ts` | 1. LM Studio endpoint normalization |
+| `node scripts/run-ts.mjs scripts/test-lockfile.ts` |  |
+| `node scripts/run-ts.mjs scripts/test-lsp.ts` | v1 file with problems: unclosed block, `=` instead of `be`, unclosed paren |
+| `node scripts/run-ts.mjs scripts/test-math.ts` |  |
+| `node scripts/run-ts.mjs scripts/test-matrix.ts` | matrix |
+| `node scripts/test-mcp-deployment.mjs` |  |
+| `node scripts/run-ts.mjs scripts/test-messages.ts` | @ts-expect-error plain JS module |
+| `node scripts/run-ts.mjs scripts/test-micro-brain-benchmarks.ts` |  |
+| `node scripts/run-ts.mjs scripts/test-ml-stdlib.ts` | ---- Node host bindings consumed by src/lang/builtins.ts ---- |
+| `node bin/sdevhost.mjs scripts/test-multi-language-features.sdev` | Multi-Language Parity Suite — authored in SDEV. |
+| `node scripts/run-ts.mjs scripts/test-multi-language-features.ts` | ── 1. String Interpolation (Phase 2, Item 10) ─────────────────────────────── |
+| `node scripts/run-ts.mjs scripts/test-native-pe.ts` | 1. Binary structure verification |
+| `node scripts/test-native.mjs` | Regression suite for the native x86-64 backend. |
+| `node scripts/run-ts.mjs scripts/test-new-features-tdd.ts` | Interactive Notebook |
+| `node bin/sdevhost.mjs scripts/test-oce-classic.sdev` | OCE regression suite — classic sdev, for the browser and Python runtimes. |
+| `node scripts/run-ts.mjs scripts/test-oce-parity.ts` | OCE parity gate: the causal engine must give the same answers everywhere. |
+| `node bin/sdevhost.mjs scripts/test-oce.sdev` | OCE regression suite — authored in SDEV. |
+| `node scripts/run-ts.mjs scripts/test-parity.ts` | The agent parses the registry line-by-line. Validate the same file with a |
+| `node scripts/run-ts.mjs scripts/test-parser-literals.ts` | `val` and `const` stay usable as ordinary names. |
+| `node scripts/run-ts.mjs scripts/test-permissions.ts` | ── the header ── |
+| `node scripts/run-ts.mjs scripts/test-preset-dialect.ts` |  |
+| `node scripts/run-ts.mjs scripts/test-promote-lines.ts` | Day 1: a file in the user's own words; the AI read each line (as index.ts records it). |
+| `node scripts/run-ts.mjs scripts/test-python-parity.ts` | sdev:ai (`!#ai`) files: Python runs the raw file through its embedded copy of |
+| `node scripts/run-ts.mjs scripts/test-recording.ts` | ── recorder: lines are stamped when their newline arrives, whatever the chunking ── |
+| `node scripts/run-ts.mjs scripts/test-regex-guard.ts` | Catastrophic backtracking must stay blocked. |
+| `node scripts/run-ts.mjs scripts/test-registry.ts` |  |
+| `node scripts/run-ts.mjs scripts/test-sdev-engine.ts` | unsure lines fall back to the TypeScript engine |
+| `node bin/sdevhost.mjs scripts/test-self-codegen.sdev` | Self-hosted codegen end-to-end test — authored in SDEV. |
+| `node bin/sdevhost.mjs scripts/test-self-interpreter.sdev` | ============================================================================= |
+| `node bin/sdevhost.mjs scripts/test-self-lexer.sdev` | Self-hosted lexer test — authored in SDEV. |
+| `node bin/sdevhost.mjs scripts/test-self-parser.sdev` | Self-hosted expression parser test — authored in SDEV. |
+| `node bin/sdevhost.mjs scripts/test-self-toolchain.sdev` | Self-hosted toolchain round-trip — authored in SDEV. |
+| `node bin/sdevhost.mjs scripts/test-self-v1-compiler.sdev` | Self-hosted SDEV v1 compiler & toolchain verification — authored in SDEV. |
+| `node bin/sdevhost.mjs scripts/test-selfhosted-features-2.sdev` | ============================================================================= |
+| `node bin/sdevhost.mjs scripts/test-selfhosted-features.sdev` | ============================================================================= |
+| `node bin/sdevhost.mjs scripts/test-selfhosted-stdlib.sdev` | SDEV Self-Hosted Stdlib Test Suite — authored in SDEV. |
+| `node bin/sdevhost.mjs scripts/test-selfhosted-subsystems.sdev` | SDEV Self-Hosted Subsystems Test Suite — authored in SDEV. |
+| `node bin/sdevhost.mjs scripts/test-selfhosted-web.sdev` | ============================================================================= |
+| `node bin/sdevhost.mjs scripts/test-shim-fixed-point.sdev` | Milestone 5l / Milestone A+B gate — shim fixed-point verification in SDEV. |
+| `node scripts/run-ts.mjs scripts/test-sim-coverage.ts` | Regressions: C++ `} else {` must not gain a stray `}` from the hardware reader, |
+| `node scripts/run-ts.mjs scripts/test-stats-parity.ts` | Statistics parity gate: the R-style data-science library must print the same |
+| `node bin/sdevhost.mjs scripts/test-stats.sdev` | Statistics & data-science suite — classic sdev, for the browser and Python runtimes. |
+| `node scripts/run-ts.mjs scripts/test-strip.ts` |  |
+| `node scripts/run-ts.mjs scripts/test-tasks.ts` |  |
+| `node scripts/run-ts.mjs scripts/test-translator.ts` | A Bulgarian dialect: `кажи` means say, `нека` means set. Those words are the |
+| `node scripts/run-ts.mjs scripts/test-transpile.ts` | Basic case |
+| `node bin/sdevhost.mjs scripts/test-typecheck.sdev` | ============================================================================= |
+| `node scripts/run-ts.mjs scripts/test-ui.ts` | Helper to call built-ins |
+| `node scripts/run-ts.mjs scripts/test-understander-docs.ts` |  |
+| `node scripts/test-v2-diagnostics.mjs` | SDEV v2 compiler rules added for the OCE work. |
+| `node scripts/run-ts.mjs scripts/test-vm.ts` |  |
+| `node scripts/test-wasm-runtime.mjs` | Standalone Node harness: compile + run via the seed WASM. No browser. |
+| `node bin/sdevhost.mjs scripts/test-web-bundler.sdev` | ============================================================================= |
+| `node bin/sdevhost.mjs scripts/test-web-reactive.sdev` | ============================================================================= |
+| `node scripts/run-ts.mjs scripts/test-web.ts` |  |
+| `node scripts/run-ts.mjs scripts/test-why.ts` | 1. A small program: the chain is exactly the lines that fed the value. |
 
 
 ---

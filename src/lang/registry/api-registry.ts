@@ -15,6 +15,7 @@ import { createWebBuiltins } from '../stdlib/web';
 import { createKernelBuiltins } from '../stdlib/kernel';
 import { ARDUINO_FUNCTIONS } from '../hardware/arduino-api';
 import { SDEV_BUILTINS } from './builtin-docs';
+import { permissionOf, type Permission } from '../permissions';
 
 export type ApiModule =
   | 'core'
@@ -106,6 +107,8 @@ export interface ApiEntry {
   deprecated?: ApiDeprecation;
   targets: ApiTarget[];
   status: ApiStatus;
+  /** Host group a shared program must declare (`// needs …`) to call this. */
+  needs?: Permission;
 }
 
 export interface DiagnosticCatalogueEntry {
@@ -1399,6 +1402,10 @@ function buildRegistry(): ApiEntry[] {
     upsert(seed.name, seed.module ?? 'core', seed);
   }
 
+  for (const entry of byName.values()) {
+    const needs = permissionOf(entry.name);
+    if (needs) entry.needs = needs;
+  }
   return Array.from(byName.values()).sort((a, b) => a.name.localeCompare(b.name));
 }
 

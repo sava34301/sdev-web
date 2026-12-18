@@ -72,10 +72,13 @@ export function cmdDoctor(): void {
     const codegenPath = resolve(repoRoot, 'src/lang-bridge/native/codegen-x64.mjs');
     const runtimeAsmPath = resolve(repoRoot, 'src/lang-bridge/native/runtime.s');
     const hasNative = existsSync(codegenPath) && existsSync(runtimeAsmPath);
+    const arm64Paths = ['arm64.mjs', 'runtime-arm64.s'].map((f) => resolve(repoRoot, 'src/lang-bridge/native', f));
+    const hasArm64 = arm64Paths.every((f) => existsSync(f));
     const arduinoIndexPath = resolve(repoRoot, 'public/arduino/library-index.json');
     const hasArduinoIndex = existsSync(arduinoIndexPath);
     checks.push(
       { label: 'Native x86-64 Codegen', ok: hasNative, detail: hasNative ? 'src/lang-bridge/native/codegen-x64.mjs + runtime.s' : 'missing' },
+      { label: 'Native AArch64 Backend', ok: hasArm64, detail: hasArm64 ? 'src/lang-bridge/native/arm64.mjs + runtime-arm64.s' : 'missing' },
       { label: 'Arduino Library Index', ok: hasArduinoIndex, detail: hasArduinoIndex ? arduinoIndexPath : 'missing (public/arduino/library-index.json)' },
     );
   } else {

@@ -77,6 +77,56 @@ to v1_fe_word_map with w
   return w
 end
 
+# `morph(x, "text")` is v2's `str(x)` and `morph(x, "integer")` its `int(x)`.
+# open_at is the index of "(" after morph. Returns "<index after )>|<v2 call>",
+# or "" for any other morph, which is left as written.
+to v1_fe_morph with expr open_at
+  set n to length(expr)
+  set depth to 0
+  set k to open_at
+  set comma to -1
+  set close to -1
+  while k < n and close < 0
+    set ch to ord(expr, k)
+    if ch is 34 or ch is 39
+      set q to ch
+      set k to k + 1
+      while k < n and ord(expr, k) is not q
+        if ord(expr, k) is 92
+          set k to k + 1
+        end
+        set k to k + 1
+      end
+    else if ch is 40 or ch is 91 or ch is 123
+      set depth to depth + 1
+    else if ch is 41 or ch is 93 or ch is 125
+      set depth to depth - 1
+      if depth is 0
+        set close to k
+      end
+    else if ch is 44 and depth is 1
+      set comma to k
+    end
+    set k to k + 1
+  end
+  if close < 0 or comma < 0
+    return ""
+  end
+  set arg to trim(substr(expr, open_at + 1, comma - open_at - 1))
+  set kind to trim(substr(expr, comma + 1, close - comma - 1))
+  set fn to ""
+  if kind is "\"text\"" or kind is "'text'"
+    set fn to "str"
+  end
+  if kind is "\"integer\"" or kind is "'integer'"
+    set fn to "int"
+  end
+  if length(fn) is 0
+    return ""
+  end
+  return concat(str(close + 1), concat("|", concat(fn, concat("(", concat(v1_transpile_expr(arg), ")")))))
+end
+
 to v1_transpile_expr with expr
   set n to length(expr)
   set i to 0
@@ -103,8 +153,19 @@ to v1_transpile_expr with expr
         set j to j + 1
       end
       set w to substr(expr, i, j - i)
-      set out to concat(out, v1_fe_word_map(w))
-      set i to j
+      set conv to ""
+      if w is "morph" and j < n and ord(expr, j) is 40
+        set conv to v1_fe_morph(expr, j)
+      end
+      if length(conv) > 0
+        # conv is "<end index>|<v2 call>"
+        set bar to find(conv, "|")
+        set out to concat(out, substr(conv, bar + 1, length(conv) - bar - 1))
+        set i to int(substr(conv, 0, bar))
+      else
+        set out to concat(out, v1_fe_word_map(w))
+        set i to j
+      end
     else if i + 1 < n
       set c2 to ord(expr, i + 1)
       set two to concat(chr(c), chr(c2))
@@ -215,6 +276,10 @@ to v1_transpile_line with line
 
   if t is ";;"
     return concat(ind, "end")
+  end
+  # `;; otherwise ::`, `;; rescue err ::`, `;; ensure ::` close one block and open the next
+  if text_starts_with(t, ";; ")
+    return v1_transpile_line(concat(ind, trim(substr(t, 3, length(t) - 3))))
   end
 
   # Inline single-line ponder: `ponder cond :: stmt ;;`

@@ -13,15 +13,20 @@ import {
   RefreshCw,
   Eye,
   AlertCircle,
+  HelpCircle,
+  FlaskConical,
+  X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   runStudioCode,
+  runWhatIf,
   type StudioRunResult,
   type ChronoStep,
   type PrismNode,
 } from '@/studio/runner';
 import type { GraphicsCommand } from '@/lang/stdlib/graphics';
+import { explainWhy, explainWhyOutput, type WhyAnswer, type WhatIfReport } from '@/studio/why';
 
 function AstTreeNode({
   node,
@@ -73,6 +78,8 @@ export interface TimeTravelDebuggerProps {
   runtime?: 'v1' | 'v2';
   onJumpToLine?: (line: number) => void;
   onSyncCanvas?: (commands: GraphicsCommand[]) => void;
+  /** mark the lines of a "Why?" chain in the editor ([] clears) */
+  onHighlightLines?: (lines: number[]) => void;
 }
 
 /** step-by-step tracing runs on the v1 interpreter; `#!sdev v2` files compile to the seed VM */
@@ -90,6 +97,7 @@ export function TimeTravelDebugger({
   runtime = 'v1',
   onJumpToLine,
   onSyncCanvas,
+  onHighlightLines,
 }: TimeTravelDebuggerProps) {
   const [traceResult, setTraceResult] = useState<StudioRunResult>(() =>
     runStudioCode(isV2File(source) ? '' : source, { runtime, maxChronoSteps: 600 })
@@ -98,6 +106,11 @@ export function TimeTravelDebugger({
   const [isPlaying, setIsPlaying] = useState(false);
   const [speedMs, setSpeedMs] = useState(350);
   const [viewMode, setViewMode] = useState<'variables' | 'lens' | 'prism'>('variables');
+  const [why, setWhy] = useState<WhyAnswer | null>(null);
+  const [whatIfName, setWhatIfName] = useState('');
+  const [whatIfValue, setWhatIfValue] = useState('');
+  const [whatIf, setWhatIf] = useState<WhatIfReport | null>(null);
+  const [whatIfBusy, setWhatIfBusy] = useState(false);
 
   const recomputeTrace = useCallback(() => {
     setIsPlaying(false);
@@ -108,6 +121,9 @@ export function TimeTravelDebugger({
 
   // Re-run trace when source changes
   useEffect(() => {
+    setWhy(null);
+    setWhatIf(null);
+    onHighlightLines?.([]);
     const res = runStudioCode(isV2File(source) ? '' : source, { runtime, maxChronoSteps: 600 });
     setTraceResult(res);
     setStepIdx(res.chrono.length > 0 ? res.chrono.length - 1 : 0);
@@ -119,6 +135,63 @@ export function TimeTravelDebugger({
     () => (steps.length > 0 ? steps[Math.min(stepIdx, steps.length - 1)] : null),
     [steps, stepIdx]
   );
+
+  // Variables the program writes, in the order it first writes them ("What if?" choices)
+  const writtenNames = useMemo(() => {
+    const names: string[] = [];
+    for (const ev of traceResult.why?.events ?? []) {
+      if (ev.kind === 'write' && ev.name && !names.includes(ev.name)) names.push(ev.name);
+    }
+    return names;
+  }, [traceResult]);
+
+  const showWhy = useCallback(
+    (answer: WhyAnswer) => {
+      setWhy(answer);
+      setWhatIf(null);
+      onHighlightLines?.(answer.highlight);
+    },
+    [onHighlightLines]
+  );
+
+  const askWhy = useCallback(
+    (name: string) => {
+      if (!traceResult.why) return;
+      showWhy(explainWhy(traceResult.why, name, activeStep?.eventCount));
+    },
+    [traceResult, activeStep, showWhy]
+  );
+
+  const askWhyOutput = useCallback(
+    (index: number) => {
+      if (!traceResult.why) return;
+      showWhy(explainWhyOutput(traceResult.why, index));
+    },
+    [traceResult, showWhy]
+  );
+
+  const askWhatIf = useCallback(() => {
+    const name = whatIfName || writtenNames[0];
+    if (!name || whatIfValue.trim() === '' || isV2File(source)) return;
+    setWhatIfBusy(true);
+    // let the button show its busy state before the two runs
+    window.setTimeout(() => {
+      try {
+        const { report } = runWhatIf(source, name, whatIfValue, { runtime });
+        setWhatIf(report);
+        setWhy(null);
+        onHighlightLines?.(report.affectedLines);
+      } finally {
+        setWhatIfBusy(false);
+      }
+    }, 0);
+  }, [whatIfName, whatIfValue, writtenNames, source, runtime, onHighlightLines]);
+
+  const closeExplanation = () => {
+    setWhy(null);
+    setWhatIf(null);
+    onHighlightLines?.([]);
+  };
 
   // Sync editor cursor & canvas snapshot when user scrubs
   const selectStep = useCallback(
@@ -328,6 +401,103 @@ export function TimeTravelDebugger({
         </div>
       )}
 
+      {/* What if? */}
+      {!isV2File(source) && writtenNames.length > 0 && (
+        <form
+          className="flex flex-wrap items-center gap-1.5 px-3 py-1 border-b border-border/40 bg-muted/10 font-mono text-[11px] shrink-0"
+          onSubmit={(e) => {
+            e.preventDefault();
+            askWhatIf();
+          }}
+        >
+          <FlaskConical className="w-3.5 h-3.5 text-primary shrink-0" />
+          <span className="text-muted-foreground">What if</span>
+          <select
+            value={whatIfName || writtenNames[0]}
+            onChange={(e) => setWhatIfName(e.target.value)}
+            className="h-6 rounded border border-border/50 bg-background px-1 outline-none"
+            aria-label="Variable to change"
+            data-testid="whatif-name"
+          >
+            {writtenNames.map((n) => (
+              <option key={n} value={n}>
+                {n}
+              </option>
+            ))}
+          </select>
+          <span className="text-muted-foreground">started as</span>
+          <input
+            value={whatIfValue}
+            onChange={(e) => setWhatIfValue(e.target.value)}
+            placeholder='5, "text", [1, 2]'
+            className="h-6 w-32 rounded border border-border/50 bg-background px-1.5 outline-none"
+            aria-label="Value to try"
+            data-testid="whatif-value"
+          />
+          <Button
+            type="submit"
+            size="sm"
+            variant="outline"
+            className="h-6 px-2 text-[11px]"
+            disabled={whatIfBusy || whatIfValue.trim() === ''}
+            data-testid="whatif-run"
+          >
+            {whatIfBusy ? 'Running both…' : 'Run both & compare'}
+          </Button>
+        </form>
+      )}
+
+      {(why || whatIf) && (
+        <div
+          className="flex items-start gap-2 px-3 py-1.5 border-b border-primary/30 bg-primary/5 text-[11px] shrink-0 max-h-40 overflow-y-auto"
+          data-testid="why-answer"
+        >
+          {why ? (
+            <HelpCircle className="w-3.5 h-3.5 mt-0.5 text-primary shrink-0" />
+          ) : (
+            <FlaskConical className="w-3.5 h-3.5 mt-0.5 text-primary shrink-0" />
+          )}
+          <div className="flex-1 min-w-0 space-y-1">
+            <div className="text-foreground">{why ? why.text : whatIf?.text}</div>
+            {why && why.lines.length > 0 && (
+              <div className="flex flex-wrap gap-1 font-mono text-[10px]">
+                {why.lines.map((l) => (
+                  <button
+                    key={l.line}
+                    type="button"
+                    onClick={() => onJumpToLine?.(l.line)}
+                    title={l.what}
+                    className="px-1.5 py-0.5 rounded border border-primary/30 bg-background hover:border-primary text-foreground"
+                  >
+                    L{l.line}
+                    {l.times > 1 ? ` ×${l.times}` : ''}
+                  </button>
+                ))}
+              </div>
+            )}
+            {whatIf && whatIf.outputChanges.length > 0 && (
+              <div className="font-mono text-[10px] space-y-0.5">
+                {whatIf.outputChanges.slice(0, 8).map((c) => (
+                  <div key={c.index} className="flex gap-2">
+                    <span className="text-muted-foreground w-8 shrink-0">#{c.index + 1}</span>
+                    <span className="text-destructive line-through truncate">{c.before ?? '—'}</span>
+                    <span className="text-emerald-400 truncate">{c.after ?? '—'}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={closeExplanation}
+            className="text-muted-foreground hover:text-foreground"
+            aria-label="Close explanation"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Main Body */}
       <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-border/40 overflow-hidden">
         {/* Column 1: Active Step Summary & Call Stack */}
@@ -424,9 +594,20 @@ export function TimeTravelDebugger({
                           </span>
                         )}
                       </div>
-                      <span className="text-primary truncate max-w-[140px]" title={v.value}>
-                        {v.value}
-                      </span>
+                      <div className="flex items-center gap-1 min-w-0">
+                        <span className="text-primary truncate max-w-[140px]" title={v.value}>
+                          {v.value}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => askWhy(v.name)}
+                          className="text-[9px] px-1 rounded border border-border/50 text-muted-foreground hover:text-primary hover:border-primary/50"
+                          title={`Why is ${v.name} ${v.value}?`}
+                          data-testid={`why-${v.name}`}
+                        >
+                          Why?
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -504,16 +685,19 @@ export function TimeTravelDebugger({
           <div className="flex-1 font-mono text-[11px] space-y-0.5">
             {activeStep && activeStep.outputSnapshot.length > 0 ? (
               activeStep.outputSnapshot.map((line, idx) => (
-                <div
+                <button
                   key={idx}
-                  className={`px-1.5 py-0.5 rounded ${
+                  type="button"
+                  onClick={() => askWhyOutput(idx)}
+                  title="Why was this printed?"
+                  className={`block w-full text-left px-1.5 py-0.5 rounded hover:ring-1 hover:ring-primary/40 ${
                     idx === activeStep.outputSnapshot.length - 1
                       ? 'bg-emerald-500/10 text-emerald-300 font-semibold'
                       : 'text-foreground/80'
                   }`}
                 >
                   {line}
-                </div>
+                </button>
               ))
             ) : (
               <div className="text-muted-foreground/40 italic py-4 text-center">

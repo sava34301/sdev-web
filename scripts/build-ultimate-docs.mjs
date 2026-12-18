@@ -1088,7 +1088,7 @@ for (const [partTitle, docs] of GUIDES) {
     const body = verbatim(read(file));
     // Drop the guide's own H1 — the section heading replaces it.
     const withoutH1 = body.replace(/^#\s+.*\n/, '');
-    push(`\n### ${title}\n\n_Source: \`${file}\`_\n\n${shiftHeadings(rewriteRelLinks(withoutH1, file), 2)}\n\n---\n`);
+    push(`\n### ${title}\n\n_Source: \`${file}\`_\n\n<!-- sdevbook: v1 -->\n\n${shiftHeadings(rewriteRelLinks(withoutH1, file), 2)}\n\n---\n`);
   }
 }
 

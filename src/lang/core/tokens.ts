@@ -128,7 +128,8 @@ export interface Token {
  * spellings map to ESSENCE_KW.
  */
 export const KEYWORDS: Record<string, TokenType> = (() => {
-  const map: Record<string, TokenType> = {};
+  // No prototype: `toString`, `constructor`, … are ordinary names, not keywords.
+  const map: Record<string, TokenType> = Object.create(null);
   for (const [word, token] of Object.entries(KEYWORD_TOKEN_BY_WORD)) {
     // Contextual for backwards compatibility: `essence(x)` is a builtin and
     // `kind` is a common variable name in existing sdev sources. Both are

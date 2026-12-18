@@ -3,6 +3,7 @@
  *   strip signature -> resolve `#!dialect` / active dialect -> apply extensions
  *   -> resolve `use` libraries -> execute on v1 or v2 (WASM seed VM).
  */
+import { guardEnvironment, type Permission } from '@/lang/permissions';
 import './env';
 import { readFileSync, existsSync } from 'node:fs';
 import { resolve, dirname, isAbsolute, relative } from 'node:path';
@@ -23,7 +24,8 @@ import { checkLock, LOCK_FILE, lockPins, parseLock, type LockFile } from '@/lang
 import { resolveDialectSource } from '@/lang/dialect/resolve';
 import { extractDialectDirective, isDialectSdevFile, parseDialectFromSdev } from '@/lang/dialect/sdev-format';
 import { readSignature, stripSignature, type FileSignature } from '@/lang/dialect/signature';
-import type { DialectSpec } from '@/lang/dialect/spec';
+import { preludeSource, type DialectSpec } from '@/lang/dialect/spec';
+import { authorLine, chooseMessageLanguage, localizeError, wantsLocalizedErrors } from '@/lang/diagnostics/messages';
 import { definedNames } from '@/lang/agent/sense';
 import { senseFile, understand, understandAsync, wordsNeedReading, type AgentMode, type BrainMode, type UnderstandResult } from '@/lang/agent';
 import {
@@ -46,6 +48,8 @@ export interface PrepareOptions {
   file?: string | null;
   /** fail instead of warning when libraries or the dialect differ from sdev.lock */
   frozen?: boolean;
+  /** run as someone else's shared program, allowed only these host groups (its `// needs` header) */
+  permissions?: readonly Permission[];
 }
 
 /** The `sdev.lock` that governs a file: next to it, else in the CWD. */
@@ -334,6 +338,8 @@ export function localLinkFiles(entryPath: string | null, source: string): Linkab
 export interface RunOutcome {
   success: boolean;
   error?: string;
+  /** the line the compiler named, in `prepared.code` (dialect prelude included) */
+  errorLine?: number;
   webState?: WebState | null;
   webHtml?: string | null;
 }
@@ -384,14 +390,16 @@ export async function runPrepared(
         sourceLanguage: prepared.surface === 'cortex' ? 'English' : (opts.lang ?? 'auto'),
         dialect: prepared.dialect,
         cwd: (targetCwd ?? prevCwd).replace(/\\/g, '/'),
+        permissions: opts.permissions,
       });
       for (const line of r.output) say(line);
-      return { success: r.success, error: r.error ?? undefined };
+      return { success: r.success, error: r.error ?? undefined, errorLine: r.errorLine };
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       return {
         success: false,
         error: e instanceof WasmSubsetError ? `the self-hosted sdev compiler cannot compile this yet: ${msg}` : msg,
+        errorLine: e instanceof WasmSubsetError ? e.line : undefined,
       };
     } finally {
       if (targetCwd && process.cwd() !== prevCwd) {
@@ -430,6 +438,7 @@ export async function runPrepared(
       () => turtle,
       (state) => { turtle = { ...turtle, ...state }; },
     ).forEach((fn, name) => interpreter.getGlobalEnv().define(name, fn));
+    if (opts.permissions) guardEnvironment(interpreter.getGlobalEnv(), opts.permissions);
     interpreter.interpret(ast);
     const note = (msg: string) => process.stderr.write(process.stderr.isTTY ? `\x1b[2m${msg}\x1b[0m\n` : `${msg}\n`);
     if (drawn > 0) {
@@ -446,6 +455,27 @@ export async function runPrepared(
   } catch (e) {
     return { success: false, error: e instanceof Error ? e.message : String(e) };
   }
+}
+
+/**
+ * A failed run's message in the reader's language, with keywords spelled the
+ * way the program's dialect spells them (`--messages <lang>` or SDEV_LANG pick
+ * the language; a dialect in one of our languages picks its own). Plain
+ * English canonical programs keep the tools' own wording.
+ */
+export function runErrorMessage(prepared: Pick<Prepared, 'dialect' | 'code'>, outcome: RunOutcome, explicit?: string | null): string {
+  const error = outcome.error ?? 'program failed';
+  const lang = chooseMessageLanguage({ dialect: prepared.dialect, explicit: explicit ?? process.env.SDEV_LANG ?? null });
+  if (!wantsLocalizedErrors(lang, prepared.dialect)) return error;
+  const prelude = prepared.dialect ? preludeSource(prepared.dialect) : '';
+  const offset = prelude ? prelude.split('\n').length : 0;
+  return localizeError(error, {
+    lang,
+    dialect: prepared.dialect,
+    line: authorLine(outcome.errorLine, offset),
+    source: prepared.code,
+    lineOffset: offset,
+  });
 }
 
 export function readSource(file: string): string {

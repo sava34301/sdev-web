@@ -12,12 +12,27 @@
  */
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore — plain JS module
+import { PermissionDenied, type Permission } from '@/lang/permissions';
 import { compile as selfCompile, setSeedLoader } from './compile-self.mjs';
 import { applyFmath, writeBlobToMemory, readSliceFromMemory } from './seed-vm.mjs';
 import { translateSource, type TranslatorDialect } from '@/lang/tools/translator';
 import type { WebState } from '@/lang/stdlib/web';
 
-export class WasmSubsetError extends Error {}
+export class WasmSubsetError extends Error {
+  /** the line the reference compiler named, in the source given to runWasm */
+  line?: number;
+  constructor(message: string, line?: number) {
+    super(message);
+    if (line) this.line = line;
+  }
+}
+
+/** `[sdev v2] line N: …` → N (0 when the compiler did not know the line) */
+function compilerLine(e: unknown): number | undefined {
+  const m = /^\[sdev v2\] line (\d+): /.exec(e instanceof Error ? e.message : String(e));
+  const n = m ? Number(m[1]) : 0;
+  return n > 0 ? n : undefined;
+}
 
 export function webStateFromRawDocument(doc: string): WebState {
   const titleMatch = doc.match(/<title>([\s\S]*?)<\/title>/i);
@@ -142,13 +157,19 @@ export interface RunWasmOptions {
   args?: string[];
   /** Optional working directory returned by read_file("sdev:cwd") / sys.cwd(). */
   cwd?: string;
+  /**
+   * Set for someone else's shared program: the host groups it declared
+   * (`// needs …`). Files and network calls outside them are refused.
+   * Omit for your own programs.
+   */
+  permissions?: readonly Permission[];
 }
 
 export async function runWasm(
   source: string,
   modules?: Record<string, string>,
   options: RunWasmOptions = {},
-): Promise<{ success: boolean; output: string[]; error: string | null; webHtml?: string | null; webState?: WebState | null }> {
+): Promise<{ success: boolean; output: string[]; error: string | null; errorLine?: number; webHtml?: string | null; webState?: WebState | null }> {
   const output: string[] = [];
   let webHtml: string | null = null;
 
@@ -192,9 +213,9 @@ export async function runWasm(
     } catch (e) {
       const msg = (e instanceof Error ? e.message : String(e)).replace(/^\[sdev v2\] line \d+: /, '');
       if (isDiagnosticError(msg)) {
-        return { success: false, output: [], error: msg };
+        return { success: false, output: [], error: msg, errorLine: compilerLine(e) };
       }
-      throw new WasmSubsetError(msg);
+      throw new WasmSubsetError(msg, compilerLine(e));
     }
 
     try {
@@ -203,10 +224,10 @@ export async function runWasm(
     } catch (e) {
       const msg = (e instanceof Error ? e.message : String(e)).replace(/^\[sdev v2\] line \d+: /, '');
       if (isDiagnosticError(msg)) {
-        return { success: false, output: [], error: msg };
+        return { success: false, output: [], error: msg, errorLine: compilerLine(e) };
       }
       // Signal "not in stage-0 subset" so the dispatcher can fall back to the understander.
-      throw new WasmSubsetError(msg);
+      throw new WasmSubsetError(msg, compilerLine(e));
     }
 
     if (compiledProgramCache.size >= COMPILED_CACHE_MAX) {
@@ -266,6 +287,7 @@ export async function runWasm(
         if (path.startsWith('sdev:')) {
           return writeBlobToMemory(mem, allocStr, new Uint8Array(0));
         }
+        if (options.permissions && !options.permissions.includes('files')) throw new PermissionDenied('read_file', 'files');
         const norm = normVfsPath(path);
         if (memVfs.has(norm)) {
           return writeBlobToMemory(mem, allocStr, encoder.encode(memVfs.get(norm)!));
@@ -289,6 +311,7 @@ export async function runWasm(
           return 0;
         }
         if (path.startsWith('sdev:web:')) return 0;
+        if (options.permissions && !options.permissions.includes('files')) throw new PermissionDenied('write_file', 'files');
         const norm = normVfsPath(path);
         const decoded = decoder.decode(data);
         memVfs.set(norm, decoded);
@@ -300,6 +323,7 @@ export async function runWasm(
       // async; the seed VM is synchronous, so we degrade to an empty blob
       // and log a hint. Programs that need HTTP should run under Node.
       host_http_get: (_ptr: number, _len: number): number => {
+        if (options.permissions && !options.permissions.includes('net')) throw new PermissionDenied('http_get', 'net');
         console.warn('[sdev] http_get is unavailable in the browser runtime; use the Node CLI.');
         return writeBlobToMemory(mem, allocStr, new Uint8Array(0));
       },

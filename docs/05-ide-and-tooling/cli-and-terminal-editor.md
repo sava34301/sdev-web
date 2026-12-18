@@ -54,7 +54,7 @@ When running `sdev run` without a file argument inside a project root, the CLI a
 
 | Command | Description |
 | --- | --- |
-| `sdev run [file]` | Execute a program (supports `--runtime v1\|v2`, `--dialect`, `--lang`, `--no-ext`, `--agent`, `--brain`, `--no-agent`, `--explain`). |
+| `sdev run [file]` | Execute a program (supports `--runtime v1\|v2`, `--dialect`, `--lang`, `--messages en\|bg\|es\|fr\|de` for error messages, `--no-ext`, `--agent`, `--brain`, `--no-agent`, `--explain`). |
 | `sdev edit <file>` (alias `ide`) | Open the built-in full-screen terminal editor. |
 | `sdev repl` | Start an interactive SDEV session. |
 | `sdev check <file>` | Parse source and report syntax errors without running. |
@@ -65,6 +65,43 @@ When running `sdev run` without a file argument inside a project root, the CLI a
 | `sdev ast <file>` | Print the parsed AST as JSON. |
 | `sdev fmt <file> [-w]` | Format SDEV source (`-w` writes in place). |
 | `sdev watch <file>` | Re-run automatically when the file changes on disk. |
+| `sdev test <file>` | Run the file's `# example: expr is expected` lines. |
+| `sdev run <book.sdevbook>` | Run a markdown notebook cell by cell: each cell alone, or after the earlier cells when a name is missing (`--book` for a `.md` file, `--json` for results; exit 1 if a cell fails). |
+| `sdev lock [file]` | Pin `use`d libraries and the active dialect to `sdev.lock`; `sdev run --frozen` fails on any change. |
+| `sdev lsp` | Language server over stdio, for editors other than the sdev IDE (see below). |
+
+#### Using sdev in other editors (`sdev lsp`)
+
+`sdev lsp` speaks the Language Server Protocol over stdio. It gives the same
+diagnostics as the IDE's Problems panel (it runs the same `lintEditorFile`), the
+IDE hover text (including a function's `# example:` lines), the outline,
+go-to-definition across open files, and formatting (the same as `sdev fmt`).
+
+Neovim (0.9+):
+
+```lua
+vim.filetype.add({ extension = { sdev = 'sdev' } })
+vim.api.nvim_create_autocmd('FileType', {
+  pattern = 'sdev',
+  callback = function()
+    vim.lsp.start({ name = 'sdev', cmd = { 'sdev', 'lsp' }, root_dir = vim.fn.getcwd() })
+  end,
+})
+```
+
+Helix (`languages.toml`):
+
+```toml
+[language-server.sdev]
+command = "sdev"
+args = ["lsp"]
+
+[[language]]
+name = "sdev"
+scope = "source.sdev"
+file-types = ["sdev"]
+language-servers = ["sdev"]
+```
 
 ### Building & Native Compilation
 
@@ -73,7 +110,7 @@ When running `sdev run` without a file argument inside a project root, the CLI a
 | `sdev compile <file> [-o out]` | Compile source to an `SDEVC4` bytecode container (`.sdevc`). |
 | `sdev run-bc <file.sdevc>` | Execute a compiled `.sdevc` container on the Seed VM. |
 | `sdev disasm <file>` | Disassemble bytecode into human-readable instructions. |
-| `sdev native <file> [-o out]` | Compile to a standalone native binary (`--emit-asm` emits `.s` assembly; supports `--target windows` / `--format pe` via `scripts/sdev-native.mjs`). |
+| `sdev native <file> [-o out]` | Compile to a standalone native Linux binary for this machine, or another with `--target x64` / `--target arm64` (AArch64; uses the `aarch64-linux-gnu-` binutils on x86-64 hosts). `--emit-asm` writes the `.s` for that target; Windows `.exe` output is `scripts/sdev-native.mjs --target windows`. |
 
 ### Files, Dialects, Extensions & Libraries
 
