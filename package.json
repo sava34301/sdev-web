@@ -44,6 +44,7 @@
     "test:features": "node bin/sdevhost.mjs scripts/test-multi-language-features.sdev",
     "test:wasm-runtime": "node scripts/test-wasm-runtime.mjs",
     "test:native": "wsl node scripts/test-native.mjs",
+    "test:native-aarch64": "node scripts/test-native-aarch64.mjs",
     "test:native-arm64": "node scripts/test-native.mjs --target arm64 && node scripts/test-native-arm64-sdev.mjs && node scripts/build-runtime-arm64.mjs --check",
     "desktop:package": "SDEV_ELECTRON=1 vite build && electron-packager . SDEV --platform=linux --arch=x64 --out=electron-release --overwrite --ignore=^/src --ignore=^/public --ignore=^/electron-release",
     "sdev:host": "node bin/sdevhost.mjs",
