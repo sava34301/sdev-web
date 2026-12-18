@@ -26,6 +26,7 @@
 | `README.md` | Folder documentation and complete inventory of files and subfolders in this directory. |
 | `regex.sdev` | SDEV Standard Library: Regular Expression & Glob Engine (lang/stdlib/v2/regex.sdev) |
 | `sql.sdev` | SDEV Standard Library: Relational SQL Primitives — authored in pure SDEV. |
+| `tasks.sdev` | SDEV Standard Library: Tasks (v2) — task_spawn/yield/join, preemption; run-to-completion on hosted runtimes, real preemptive round-robin on bare metal. |
 | `test.sdev` | SDEV Standard Library: Test Runner Harness (v2) — authored in SDEV. |
 | `text.sdev` | SDEV Standard Library: Text & Strings (v2) — authored in SDEV. |
 | `time.sdev` | SDEV Standard Library: Time & Calendar (v2) — authored in SDEV. |

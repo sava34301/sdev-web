@@ -138,12 +138,33 @@ const CASES = [
   },
 ];
 
+const TASKS = 'use "lang/stdlib/v2/tasks.sdev"\n';
+CASES.push(
+  {
+    name: 'tasks-cooperative',
+    src: TASKS + "to sum_to with n\n  set total to 0\n  set i to 1\n  while i <= n\n    set total to total + i\n    if i % 10 is 0\n      set _ to task_yield()\n    end\n    set i to i + 1\n  end\n  return total * 10 + task_id()\nend\n\nset a to task_spawn(ref sum_to, 100)\nset b to task_spawn(ref sum_to, 50)\nsay a\nsay b\nsay task_done(a)\nsay task_join(b)\nsay task_join(a)\nsay task_done(a)\nsay task_join(99)\nset f to ref sum_to\nsay call f(4)\n",
+    out: '1\n2\n0\n12752\n50501\n1\n-1\n100\n',
+    hosted: true,
+  },
+  {
+    name: 'tasks-limit',
+    src: TASKS + 'to one with x\n  return x\nend\nset i to 0\nset last to 0\nwhile i < 8\n  set last to task_spawn(ref one, i)\n  set i to i + 1\nend\nsay last\nsay task_join(7)',
+    out: '-1\n6\n',
+    hosted: true,
+  },
+  // Two tasks that never yield: only the timer can give the main program the CPU back.
+  { name: 'tasks-preempt', src: HW + IRQ + TASKS + "set stop to 0x4400_0000\nset counts to 0x4400_0010\n\n# Never yields: only a timer interrupt can take the CPU away from it.\nto spin with slot\n  set n to 0\n  while peek32(stop) is 0\n    set n to n + 1\n    set _ to poke32(counts + slot * 4, n)\n  end\n  return slot\nend\n\nset _ to poke32(stop, 0)\nset _ to poke32(counts, 0)\nset _ to poke32(counts + 4, 0)\nset _ to tasks_preempt(timer_freq() / 1000)\nset a to task_spawn(ref spin, 0)\nset b to task_spawn(ref spin, 1)\nwhile peek32(counts) is 0 or peek32(counts + 4) is 0\n  set _ to task_yield()\nend\nsay \"both spinners ran, main still runs\"\nset _ to poke32(stop, 1)\nsay task_join(a) + task_join(b)\nset _ to tasks_preempt(0)\nsay \"done\"\n", out: 'both spinners ran, main still runs\n1\ndone\n' },
+  { name: 'tasks-preempt-from-el2', src: HW + IRQ + TASKS + "set stop to 0x4400_0000\nset counts to 0x4400_0010\n\n# Never yields: only a timer interrupt can take the CPU away from it.\nto spin with slot\n  set n to 0\n  while peek32(stop) is 0\n    set n to n + 1\n    set _ to poke32(counts + slot * 4, n)\n  end\n  return slot\nend\n\nset _ to poke32(stop, 0)\nset _ to poke32(counts, 0)\nset _ to poke32(counts + 4, 0)\nset _ to tasks_preempt(timer_freq() / 1000)\nset a to task_spawn(ref spin, 0)\nset b to task_spawn(ref spin, 1)\nwhile peek32(counts) is 0 or peek32(counts + 4) is 0\n  set _ to task_yield()\nend\nsay \"both spinners ran, main still runs\"\nset _ to poke32(stop, 1)\nsay task_join(a) + task_join(b)\nset _ to tasks_preempt(0)\nsay \"done\"\n", out: 'both spinners ran, main still runs\n1\ndone\n', machine: 'virt,virtualization=on' },
+);
+
 const ERRORS = [
   { name: 'no-floats', src: 'say 1.5', match: /floating point is not supported/ },
   { name: 'no-lists', src: 'set xs to [1, 2]', match: /lists is not supported/ },
   { name: 'asm-literal', src: 'set c to "nop"\nset _ to asm(c)', match: /asm\(\) needs a text literal/ },
   { name: 'unknown-fn', src: 'say mystery(1)', match: /calling mystery\(\)/ },
   { name: 'handler-arity', src: 'to on_interrupt\n  return 0\nend', match: /on_interrupt must take exactly one parameter/ },
+  { name: 'spawn-arity', src: 'to two with a b\n  return a\nend\nset t to task_spawn(ref two, 1)', match: /task_spawn runs two with one argument/ },
+  { name: 'no-closures', src: 'set f to make with x\n  return x\nend', match: /closures/ },
   { name: 'text-outside-say', src: 'set s to "a" + 1', match: /joining text with \+ works directly in say/ },
 ];
 

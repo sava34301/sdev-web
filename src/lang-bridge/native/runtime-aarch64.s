@@ -10,10 +10,15 @@
 //   sdev_halt         stop the machine with an exit code
 //   sdev_irq          IRQ entry: acknowledge at the GIC, call on_interrupt(id)
 //   sdev_irq_enable / sdev_irq_disable / sdev_irq_trigger   GICv2 control
+//   sdev_task_spawn / join / done, sdev_tasks_preempt   tasks: round-robin,
+//                     switched by `svc #0` (task_yield) or the timer interrupt
 //
 // The serial port is a PL011 UART at __uart_base (set by the linker script).
 // If __semihost is non-zero, sdev_halt asks the debugger/emulator to exit via
 // Arm semihosting (QEMU: -semihosting); otherwise the core sleeps forever.
+
+    .equ SDEV_MAX_TASKS, 8             // a power of two: the scheduler masks with it
+    .equ SDEV_TASK_STACK, 16384
 
     .section .text.boot, "ax"
     .globl _start
@@ -67,6 +72,9 @@ _start:
     str xzr, [x0], #8
     b .Lzero
 .Lzeroed:
+    ldr x0, =sdev_task_state
+    mov x1, #1
+    str x1, [x0]                       // the main program is task 0, ready
     bl sdev_main
     mov x0, #0
     bl sdev_halt
@@ -199,8 +207,11 @@ sdev_fault:
 // acknowledge), signals end-of-interrupt and returns to the interrupted code.
 
     .weak sdev_fn_on_interrupt
-    .globl sdev_irq
-sdev_irq:
+
+// Every exception saves the whole register file as a 272-byte frame on the
+// current stack: x0..x30, ELR, SPSR. Switching task = saving the frame's
+// address for this task and restoring another task's frame.
+.macro SAVE_FRAME
     sub sp, sp, #272
     stp x0, x1, [sp, #0]
     stp x2, x3, [sp, #16]
@@ -221,21 +232,70 @@ sdev_irq:
     mrs x1, spsr_el1
     stp x30, x0, [sp, #240]
     str x1, [sp, #256]
+.endm
 
+    .globl sdev_irq
+sdev_irq:
+    SAVE_FRAME
     movz x19, #:abs_g1:__gicc_base
     movk x19, #:abs_g0_nc:__gicc_base
     ldr w20, [x19, #0x0c]              // GICC_IAR: acknowledge
     and x0, x20, #0x3ff
     cmp x0, #1020
-    b.hs .Lirq_out                     // 1020..1023: spurious, nothing to do
-    ldr x1, =sdev_fn_on_interrupt
-    cbz x1, .Lirq_eoi
+    b.hs sdev_exc_return               // 1020..1023: spurious, nothing to do
+    // With preemption on, the timer belongs to the scheduler.
+    cmp x0, #30
+    b.ne 1f
+    ldr x1, =sdev_slice
+    ldr x1, [x1]
+    cbz x1, 1f
+    msr cntp_tval_el0, x1              // next time slice
+    str w20, [x19, #0x10]              // GICC_EOIR
+    b sdev_switch
+1:  ldr x1, =sdev_fn_on_interrupt
+    cbz x1, 2f
     str x0, [sp, #-16]!                // our convention: argument on the stack
     blr x1
     add sp, sp, #16
-.Lirq_eoi:
-    str w20, [x19, #0x10]              // GICC_EOIR
-.Lirq_out:
+2:  str w20, [x19, #0x10]              // GICC_EOIR
+    b sdev_exc_return
+
+// Synchronous exceptions: `svc #0` is task_yield; anything else is a fault.
+    .globl sdev_sync
+sdev_sync:
+    SAVE_FRAME
+    mrs x0, esr_el1
+    lsr x1, x0, #26
+    cmp x1, #0x15                      // EC: SVC from AArch64
+    b.ne sdev_fault
+    b sdev_switch
+
+// Round-robin: save this task's frame, resume the next ready task.
+sdev_switch:
+    ldr x1, =sdev_task_cur
+    ldr x2, [x1]
+    ldr x3, =sdev_task_sp
+    mov x4, sp
+    str x4, [x3, x2, lsl #3]
+    ldr x5, =sdev_task_state
+    mov x6, #1
+3:  add x7, x2, x6
+    and x7, x7, #(SDEV_MAX_TASKS - 1)
+    ldr x8, [x5, x7, lsl #3]
+    cmp x8, #1
+    b.eq 4f
+    add x6, x6, #1
+    cmp x6, #SDEV_MAX_TASKS
+    b.ls 3b
+    ldr x0, =.Lstuck_msg               // nothing is ready: every task finished or waits
+    bl sdev_say_str
+    mov x0, #71
+    bl sdev_halt
+4:  str x7, [x1]
+    ldr x4, [x3, x7, lsl #3]
+    mov sp, x4
+
+sdev_exc_return:
     ldr x1, [sp, #256]
     ldp x30, x0, [sp, #240]
     msr elr_el1, x0
@@ -257,6 +317,112 @@ sdev_irq:
     ldp x0, x1, [sp, #0]
     add sp, sp, #272
     eret
+
+// ---- tasks -----------------------------------------------------------------
+//
+// Up to SDEV_MAX_TASKS tasks (task 0 is the main program), each with its own
+// SDEV_TASK_STACK-byte stack. States: 0 free, 1 ready, 2 finished.
+
+// x0 = function address, x1 = argument. Returns the new task id, or -1.
+    .globl sdev_task_spawn
+sdev_task_spawn:
+    ldr x2, =sdev_task_state
+    mov x3, #1
+1:  ldr x4, [x2, x3, lsl #3]
+    cbz x4, 2f
+    add x3, x3, #1
+    cmp x3, #SDEV_MAX_TASKS
+    b.lo 1b
+    mov x0, #-1
+    ret
+2:  ldr x5, =sdev_task_stacks          // top of this task's stack
+    add x6, x3, #1
+    mov x7, #SDEV_TASK_STACK
+    madd x5, x6, x7, x5
+    sub x5, x5, #272                   // a frame that "returns" into sdev_task_entry
+    stp x1, x0, [x5, #0]               // x0 = argument, x1 = function
+    stp xzr, xzr, [x5, #224]           // x28, x29
+    adr x6, sdev_task_entry
+    stp xzr, x6, [x5, #240]            // x30, ELR
+    mrs x6, daif
+    mov x7, #5                         // EL1h, with the spawner's interrupt mask
+    orr x6, x6, x7
+    str x6, [x5, #256]
+    ldr x6, =sdev_task_sp
+    str x5, [x6, x3, lsl #3]
+    mov x6, #1
+    str x6, [x2, x3, lsl #3]           // ready
+    mov x0, x3
+    ret
+
+sdev_task_entry:
+    str x0, [sp, #-16]!
+    blr x1
+    add sp, sp, #16
+    ldr x1, =sdev_task_cur
+    ldr x2, [x1]
+    ldr x3, =sdev_task_result
+    str x0, [x3, x2, lsl #3]
+    ldr x3, =sdev_task_state
+    mov x4, #2
+    str x4, [x3, x2, lsl #3]           // finished: never scheduled again
+    svc #0
+    b .
+
+// x0 = task id. Waits (yielding) until it finishes; returns its result.
+    .globl sdev_task_join
+sdev_task_join:
+    cmp x0, #SDEV_MAX_TASKS
+    b.hs 2f                            // also catches negative ids
+    ldr x2, =sdev_task_state
+1:  ldr x3, [x2, x0, lsl #3]
+    cbz x3, 2f
+    cmp x3, #2
+    b.eq 3f
+    svc #0
+    b 1b
+2:  mov x0, #-1
+    ret
+3:  ldr x2, =sdev_task_result
+    ldr x0, [x2, x0, lsl #3]
+    ret
+
+// x0 = task id. 1 if it has finished, else 0.
+    .globl sdev_task_done
+sdev_task_done:
+    mov x1, x0
+    mov x0, #0
+    cmp x1, #SDEV_MAX_TASKS
+    b.hs 1f
+    ldr x2, =sdev_task_state
+    ldr x3, [x2, x1, lsl #3]
+    cmp x3, #2
+    cset x0, eq
+1:  ret
+
+// x0 = ticks per time slice, or 0 to stop preempting.
+    .globl sdev_tasks_preempt
+sdev_tasks_preempt:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    str x19, [sp, #16]
+    mov x19, x0
+    ldr x1, =sdev_slice
+    str x0, [x1]
+    cbz x0, 1f
+    mov x0, #30
+    bl sdev_irq_enable
+    msr cntp_tval_el0, x19
+    mov x0, #1
+    msr cntp_ctl_el0, x0
+    msr daifclr, #2
+    b 2f
+1:  msr cntp_ctl_el0, xzr
+2:  isb
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    mov x0, #0
+    ret
 
 // Turn the GIC distributor and this core's CPU interface on, once.
 sdev_gic_init:
@@ -337,12 +503,30 @@ sdev_irq_trigger:
     .p2align 3
 sdev_gic_ready:
     .quad 0
+sdev_slice:
+    .quad 0
+    .globl sdev_task_cur
+sdev_task_cur:
+    .quad 0
+sdev_task_state:
+    .space 8 * SDEV_MAX_TASKS
+sdev_task_sp:
+    .space 8 * SDEV_MAX_TASKS
+sdev_task_result:
+    .space 8 * SDEV_MAX_TASKS
+    .p2align 4
+sdev_task_stacks:
+    .space SDEV_TASK_STACK * SDEV_MAX_TASKS
 
     .section .rodata
     .p2align 3
 .Lfault_msg:
     .quad 19
     .ascii "sdev: cpu exception"
+    .p2align 3
+.Lstuck_msg:
+    .quad 36
+    .ascii "sdev: no task can run (all finished)"
 
     .text
     .p2align 11
@@ -352,7 +536,7 @@ sdev_vectors:
     // AArch64, lower EL AArch32) of four entries: sync, IRQ, FIQ, SError.
     .rept 4
     .p2align 7
-    b sdev_fault
+    b sdev_sync
     .p2align 7
     b sdev_irq
     .p2align 7

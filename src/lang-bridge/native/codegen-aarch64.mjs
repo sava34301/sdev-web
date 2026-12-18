@@ -27,10 +27,23 @@
 //   timer_start(ticks)          fire the timer interrupt in `ticks` counts
 //   timer_stop()                stop it (and clear a pending tick)
 //   timer_now()                 counter value; timer_freq(): counts per second
+//
+// Tasks (same names as lang/stdlib/v2/tasks.sdev):
+//   task_spawn(ref worker, arg) start `to worker with arg` as a task → id
+//   task_yield()                let another ready task run
+//   task_join(id)               wait for a task to finish → its result
+//   task_done(id)               1 once it has finished; task_id(): who am I
+//   tasks_preempt(ticks)        switch tasks every `ticks` timer counts
+//                               (0: only when they yield); the scheduler then
+//                               owns the timer interrupt
+// Up to 7 tasks besides the main program, 16 KiB of stack each.
+//
 // A program receives interrupts by defining `to on_interrupt with id`; the
 // runtime acknowledges each one at the GIC, calls it, then returns to the
 // interrupted code. A timer keeps interrupting until the handler restarts or
 // stops it, as on the hardware.
+//
+// Function values: `ref f` is f's code address and `call v(args)` calls it.
 //
 // Calling convention (our own, mirrors the x86-64 backend): arguments are
 // pushed right→left in 16-byte slots, so argument i lives at [x29, #16+16*i]
@@ -50,6 +63,7 @@ export const HW_INTRINSICS = new Set([
   'interrupts_on', 'interrupts_off', 'wait_for_interrupt',
   'irq_enable', 'irq_disable', 'irq_trigger',
   'timer_irq', 'timer_start', 'timer_stop', 'timer_now', 'timer_freq',
+  'task_spawn', 'task_yield', 'task_join', 'task_done', 'task_id', 'tasks_preempt',
 ]);
 
 // Intrinsics that are a fixed instruction sequence: [arity, lines].
@@ -62,11 +76,16 @@ const FIXED = {
   timer_stop: [0, ['msr cntp_ctl_el0, xzr', 'isb', 'mov x0, #0']],
   timer_now: [0, ['isb', 'mrs x0, cntpct_el0']],
   timer_freq: [0, ['mrs x0, cntfrq_el0']],
+  task_yield: [0, ['svc #0', 'mov x0, #0']],
+  task_id: [0, ['adrp x1, sdev_task_cur', 'add x1, x1, :lo12:sdev_task_cur', 'ldr x0, [x1]']],
 };
 // Intrinsics implemented by a runtime routine taking x0.
-const RUNTIME_CALL = { irq_enable: 'sdev_irq_enable', irq_disable: 'sdev_irq_disable', irq_trigger: 'sdev_irq_trigger' };
+const RUNTIME_CALL = {
+  irq_enable: 'sdev_irq_enable', irq_disable: 'sdev_irq_disable', irq_trigger: 'sdev_irq_trigger',
+  task_join: 'sdev_task_join', task_done: 'sdev_task_done', tasks_preempt: 'sdev_tasks_preempt',
+};
 
-const HW_LIBRARY = /(^|[\\/])lang[\\/]stdlib[\\/]v2[\\/](hw|irq)\.sdev$/;
+const HW_LIBRARY = /(^|[\\/])lang[\\/]stdlib[\\/]v2[\\/](hw|irq|tasks)\.sdev$/;
 
 const LOAD = { peek8: 'ldrb w0', peek16: 'ldrh w0', peek32: 'ldr w0', peek64: 'ldr x0' };
 const STORE = { poke8: 'strb w0', poke16: 'strh w0', poke32: 'str w0', poke64: 'str x0' };
@@ -202,6 +221,24 @@ function emitExpr(e, em, locals, tys) {
       if (e.args.length) em.L(`    add sp, sp, #${16 * e.args.length}`);
       return;
     }
+    case 'ref': {
+      // A function value is the function's code address (no closures yet).
+      const info = em.functions.get(e.name);
+      if (!info) throw unsupported(`ref ${e.name} (not a function in this program)`, e.line);
+      em.addr('x0', info.label);
+      return;
+    }
+    case 'callv': {
+      for (let i = e.args.length - 1; i >= 0; i--) {
+        emitExpr(e.args[i], em, locals, tys);
+        em.push();
+      }
+      emitExpr(e.target, em, locals, tys);
+      em.L('    mov x16, x0');
+      em.L('    blr x16');
+      if (e.args.length) em.L(`    add sp, sp, #${16 * e.args.length}`);
+      return;
+    }
     default:
       throw unsupported(describe(e), e.line);
   }
@@ -209,8 +246,8 @@ function emitExpr(e, em, locals, tys) {
 
 function describe(e) {
   return ({
-    list: 'lists', tome: 'tomes', index: 'indexing', lambda: 'function values', ref: 'function values',
-    callv: 'calling a function value', new: 'objects', field: 'fields', mcall: 'method calls',
+    list: 'lists', tome: 'tomes', index: 'indexing', lambda: 'closures (`make` … `end`)',
+    new: 'objects', field: 'fields', mcall: 'method calls',
   })[e.k] || `the expression kind "${e.k}"`;
 }
 
@@ -250,6 +287,23 @@ function emitIntrinsic(e, em, locals, tys) {
       if (t) em.L(`    ${t}`);
     }
     em.L('    mov x0, #0');
+    return;
+  }
+  if (e.name === 'task_spawn') {
+    arity(e, 2);
+    const fn = e.args[0];
+    if (fn.k === 'ref') {
+      const info = em.functions.get(fn.name);
+      if (info && info.arity !== 1) {
+        throw new Error(`native aarch64: task_spawn runs ${fn.name} with one argument, but it takes ${info.arity} (write: to ${fn.name} with arg)`);
+      }
+    }
+    emitExpr(fn, em, locals, tys);
+    em.push();
+    emitExpr(e.args[1], em, locals, tys);
+    em.L('    mov x1, x0');
+    em.pop('x0');
+    em.L('    bl sdev_task_spawn');
     return;
   }
   if (FIXED[e.name]) {
