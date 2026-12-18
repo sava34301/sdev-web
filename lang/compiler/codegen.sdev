@@ -359,6 +359,221 @@ end
 # per-variable types live in two parallel tables (`sym_types` /
 # `loc_types`) that mirror `sym_names` / `loc_names`.
 
+# ---- definite integers -----------------------------------------------------
+#
+# Kind 6 is an int the compiler can prove: a number literal, true / false /
+# nothing, an integer `+ - * / %` or unary minus, len / length. Every other
+# kind-0 value may hold a text handle (a parameter, a list item), so
+# `"p" + id` turns `id` into text with I2S only when `id` is kind 6.
+#
+# A name is kind 6 only when EVERY store to that name in the program is kind
+# 6 ("marked" names had some other store), so a loop's back edge never
+# carries text into a slot the compiler believes is an int. A parameter is
+# kind 6 when every direct call passes a kind-6 argument at its position and
+# the function is never used as a value (`ref`, a kind's method). Marks are
+# strings in the hash set `ikt`: a name, `f#k` (a call passed something else
+# as argument k), `f#r` (used as a value, or never called), `f#c` (called)
+# and `f#ret` (some return was not kind 6; a call is kind 6 otherwise).
+#
+# The driver's silent passes learn the marks and repeat until one adds
+# nothing. Every mark is forced by marks already made, so the set reached is
+# the least fixed point whatever order the program is walked in, and the
+# reference compiler, walking functions before main, gets the same marks.
+# The emitting pass only reads them.
+#
+#   ikt[0] learning (1) or emitting (0)   ikt[1] current generation
+#   ikt[2] this pass added a mark          ikt[3] live entries
+#   ikt[4] kind-6 argument mask for the next user call
+#   ikt[5] generation base (entries at or below it are stale)
+#   ikt[6] this pass joined text with a kind-6 value
+#   ikt[8 ..]          keys        ikt[8 + cap ..]   generation of each key
+
+to ik_cap
+  return (length(ikt) - 8) / 2
+end
+
+# Start a compile: forget the previous compile's marks without clearing.
+to ik_reset
+  if ikt[1] > ikt[5]
+    set ikt[5] to ikt[1]
+  end
+  set ikt[1] to ikt[5]
+  set ikt[0] to 1
+  set ikt[2] to 0
+  set ikt[3] to 0
+  set ikt[4] to 0
+  return 0
+end
+
+to ik_pass_start with iter
+  set ikt[0] to 1
+  set ikt[1] to ikt[5] + iter + 1
+  set ikt[2] to 0
+  set ikt[6] to 0
+  return 0
+end
+
+# Ends a silent pass; returns 1 when another pass is needed. Pass 0 and 1
+# always run (pass 1 also has every function's return kind). Kind 6 only
+# changes code where text joins a kind-6 value; when a pass met none, more
+# marks cannot make one, so the remaining passes would change nothing.
+to ik_pass_end with iter
+  set k to 1
+  set stop to fn_names[0] + 1
+  while k < stop
+    if ik_gen(fn_names[k] + "#c") is 0
+      ik_note(fn_names[k] + "#r", 1)
+    end
+    set k to k + 1
+  end
+  if iter < 1
+    return 1
+  end
+  if ikt[6] is 0
+    return 0
+  end
+  return ikt[2]
+end
+
+to ik_freeze
+  set ikt[0] to 0
+  return 0
+end
+
+# Slot of `key` in the hash set: where it is, or the free slot it would take.
+to ik_slot with key
+  set cap to ik_cap()
+  set h to 0
+  set n to length(key)
+  set i to 0
+  while i < n
+    set h to (h * 31 + ord(key, i)) % 1000003
+    set i to i + 1
+  end
+  set s to h % cap
+  set probes to 0
+  while probes < cap
+    if ikt[8 + cap + s] <= ikt[5]
+      return s
+    end
+    if str_eq(ikt[8 + s], key)
+      return s
+    end
+    set s to (s + 1) % cap
+    set probes to probes + 1
+  end
+  throw "too many names for the integer analysis"
+end
+
+# Generation that added `key`, or 0 when it is absent.
+to ik_gen with key
+  set s to ik_slot(key)
+  set g to ikt[8 + ik_cap() + s]
+  if g <= ikt[5]
+    return 0
+  end
+  return g
+end
+
+# 1 when `key` is marked.
+to ik_marked with key
+  if ik_gen(key) is 0
+    return 0
+  end
+  return 1
+end
+
+# Add `key` while learning; `counts` says whether it can change a kind.
+to ik_note with key counts
+  if ikt[0] is not 1
+    return 0
+  end
+  set s to ik_slot(key)
+  set cap to ik_cap()
+  if ikt[8 + cap + s] <= ikt[5]
+    if ikt[3] * 4 >= cap * 3
+      throw "too many names for the integer analysis"
+    end
+    set ikt[8 + s] to key
+    set ikt[8 + cap + s] to ikt[1]
+    set ikt[3] to ikt[3] + 1
+    if counts is 1
+      set ikt[2] to 1
+    end
+  end
+  return 0
+end
+
+# The kind a store of kind `t` gives `name`.
+to ik_store_kind with name t
+  if t is 6
+    if ik_marked(name)
+      return 0
+    end
+    return 6
+  end
+  ik_note(name, 1)
+  return t
+end
+
+# A direct call of user function `name`; bit k of `mask` is set when
+# argument k is kind 6.
+to ik_call with name nargs mask
+  if ikt[0] is not 1
+    return 0
+  end
+  ik_note(name + "#c", 0)
+  set k to 0
+  while k < nargs
+    if k >= 30
+      ik_note(name + "#" + str(k), 1)
+    else
+      if mask % 2 is 0
+        ik_note(name + "#" + str(k), 1)
+      end
+      set mask to mask / 2
+    end
+    set k to k + 1
+  end
+  return 0
+end
+
+# The kind of a call of user function `name` whose return kind is `t`.
+to ik_ret_kind with name t
+  if t is 0
+    if ik_marked(name + "#ret") is 0
+      return 6
+    end
+  end
+  return t
+end
+
+# Entering function `fname`'s body: kind-6 slots left over from a previous
+# walk start fresh, then each parameter every call gives an int is kind 6.
+to ik_enter with fname nparams
+  set k to 1
+  set stop to loc_names[0] + 1
+  while k < stop
+    if loc_types[k] is 6
+      set loc_types[k] to 0
+    end
+    set k to k + 1
+  end
+  if ik_marked(fname + "#r")
+    return 0
+  end
+  set k to 0
+  while k < nparams
+    if ik_marked(fname + "#" + str(k)) is 0
+      if ik_marked(loc_names[k + 1]) is 0
+        set loc_types[k + 1] to 6
+      end
+    end
+    set k to k + 1
+  end
+  return 0
+end
+
 to emit_load_ident with name
   if in_func[0] is 1
     set slot to find_local(name)
@@ -373,11 +588,18 @@ to emit_load_ident with name
   emit_byte(3)
   emit_byte(slot)
   set expr_type[0] to sym_types[slot + 1]
+  # Inside a function a global's kind is not followed (the emitting pass
+  # compiles function bodies before main), so it is never a proven int.
+  if in_func[0] is 1
+    if expr_type[0] is 6
+      set expr_type[0] to 0
+    end
+  end
   return 0
 end
 
 to emit_store_ident with name
-  set t to expr_type[0]
+  set t to ik_store_kind(name, expr_type[0])
   if in_func[0] is 1
     set slot to find_local(name)
     if slot < 0
@@ -399,6 +621,7 @@ end
 # used when `set t[k] to "s"` promotes a tome from int-valued to
 # string-valued so later reads pick SAY_STR.
 to set_ident_type with name t
+  set t to ik_store_kind(name, t)
   if in_func[0] is 1
     set slot to find_local(name)
     if slot >= 0
@@ -458,7 +681,7 @@ to emit_call with name nargs
   if str_eq(name, "length") or str_eq(name, "len")
     check_arity(name, nargs, 1)
     emit_byte(131)
-    set expr_type[0] to 0
+    set expr_type[0] to 6
     return 0
   end
   if str_eq(name, "concat")
@@ -724,6 +947,7 @@ to emit_call with name nargs
   # body that gets emitted before its callee (e.g. mutually recursive
   # `is_even ↔ is_odd`). We always record a patch site in that case and
   # let `resolve_pending_calls` write the final u16 target.
+  ik_call(name, nargs, ikt[4])
   set idx to find_fn(name)
   if emit_enabled[0] is 1
     if idx < 0
@@ -748,7 +972,7 @@ to emit_call with name nargs
       end
       emit_byte(196)
       emit_byte(nargs)
-      set expr_type[0] to fn_ret_types[idx + 1]
+      set expr_type[0] to ik_ret_kind(name, fn_ret_types[idx + 1])
       return 0
     end
   end
@@ -761,9 +985,11 @@ to emit_call with name nargs
     if target > 0
       set known to 1
     end
-    set expr_type[0] to fn_ret_types[idx + 1]
+    set expr_type[0] to ik_ret_kind(name, fn_ret_types[idx + 1])
   else
-    set expr_type[0] to 0
+    # Not registered yet (only in the first silent pass): assume the best,
+    # so that pass never marks more than the full analysis would.
+    set expr_type[0] to ik_ret_kind(name, 0)
   end
   if known is 1
     # A target beyond 64 KiB is left unpatched here: the driver marks that
@@ -802,6 +1028,7 @@ end
 # that precedes the patch position (0x60 CALL → u16 target, otherwise
 # 0x01 PUSH_I32 → i32 target).
 to emit_ref with name
+  ik_note(name + "#r", 1)
   emit_byte(1)
   set patch_pos to bc[0]
   set idx to find_fn(name)
@@ -1282,7 +1509,7 @@ to parse_atom with pos
   if tk_kind[pos] is 1
     emit_byte(1)
     emit_i32(tk_num[pos])
-    set expr_type[0] to 0
+    set expr_type[0] to 6
     return pos + 1
   end
   # Float literal (Milestone 5q). The lexer hands us the mantissa as an
@@ -1325,19 +1552,19 @@ to parse_atom with pos
   if is_ident_word(pos, "true")
     emit_byte(1)
     emit_i32(1)
-    set expr_type[0] to 0
+    set expr_type[0] to 6
     return pos + 1
   end
   if is_ident_word(pos, "false")
     emit_byte(1)
     emit_i32(0)
-    set expr_type[0] to 0
+    set expr_type[0] to 6
     return pos + 1
   end
   if is_ident_word(pos, "nothing")
     emit_byte(1)
     emit_i32(0)
-    set expr_type[0] to 0
+    set expr_type[0] to 6
     return pos + 1
   end
   if tk_kind[pos] is 2
@@ -1528,19 +1755,31 @@ to parse_atom with pos
       if is_op_c(pos + 1, 40)
         set pos to pos + 2
         set nargs to 0
+        set amask to 0
+        set abit to 1
         if is_op_c(pos, 41)
           set pos to pos + 1
         else
           set pos to parse_expr(pos)
+          if expr_type[0] is 6
+            set amask to 1
+          end
           set nargs to 1
           while is_op_c(pos, 44)
             set pos to parse_expr(pos + 1)
+            if nargs < 30
+              set abit to abit * 2
+              if expr_type[0] is 6
+                set amask to amask + abit
+              end
+            end
             set nargs to nargs + 1
           end
           if is_op_c(pos, 41)
             set pos to pos + 1
           end
         end
+        set ikt[4] to amask
         emit_call(name, nargs)
         return pos
       end
@@ -1549,6 +1788,8 @@ to parse_atom with pos
     if is_ident_word(pos + 1, "with")
       set pos to pos + 2
       set nargs to 0
+      set amask to 0
+      set abit to 1
       set collecting to 1
       while collecting
         if pos >= tk_count
@@ -1561,6 +1802,12 @@ to parse_atom with pos
               set collecting to 0
             else
               set pos to next_pos
+              if nargs < 30
+                if expr_type[0] is 6
+                  set amask to amask + abit
+                end
+                set abit to abit * 2
+              end
               set nargs to nargs + 1
             end
           else
@@ -1568,6 +1815,7 @@ to parse_atom with pos
           end
         end
       end
+      set ikt[4] to amask
       emit_call(name, nargs)
       return pos
     end
@@ -1759,7 +2007,7 @@ to parse_unary with pos
     emit_i32(0)
     set pos to parse_unary(pos + 1)
     emit_byte(17)
-    set expr_type[0] to 0
+    set expr_type[0] to 6
     return pos
   end
   set pos to parse_atom(pos)
@@ -1780,7 +2028,7 @@ to parse_mul with pos
         set expr_type[0] to 2
       else
         emit_byte(18)
-        set expr_type[0] to 0
+        set expr_type[0] to 6
       end
     else
       if is_op_c(pos, 47)
@@ -1792,13 +2040,13 @@ to parse_mul with pos
           set expr_type[0] to 2
         else
           emit_byte(19)
-          set expr_type[0] to 0
+          set expr_type[0] to 6
         end
       else
         if is_op_c(pos, 37)
           set pos to parse_unary(pos + 1)
           emit_byte(20)
-          set expr_type[0] to 0
+          set expr_type[0] to 6
         else
           set going to 0
         end
@@ -1862,6 +2110,13 @@ to parse_add with pos
             throw "joining lists with + needs use \"lang/stdlib/v2/list.sdev\""
           end
         end
+        set ikt[4] to 0
+        if lk is 6
+          set ikt[4] to 1
+        end
+        if rk is 6
+          set ikt[4] to ikt[4] + 2
+        end
         emit_call("list_concat_two", 2)
         set lk to 7
         set rk to 7
@@ -1877,6 +2132,21 @@ to parse_add with pos
         set expr_type[0] to 0
       else
         if promote is 1
+          # A proven int joins text as its decimal digits. The left one is
+          # under the text, so the text waits in the hidden global `#cat`.
+          if rk is 6
+            set ikt[6] to 1
+            emit_byte(135)
+          end
+          if lk is 6
+            set ikt[6] to 1
+            set cslot to intern_name("#cat")
+            emit_byte(4)
+            emit_byte(cslot)
+            emit_byte(135)
+            emit_byte(3)
+            emit_byte(cslot)
+          end
           emit_byte(145)
           set expr_type[0] to 1
         else
@@ -1885,7 +2155,7 @@ to parse_add with pos
             set expr_type[0] to 2
           else
             emit_byte(16)
-            set expr_type[0] to 0
+            set expr_type[0] to 6
           end
         end
       end
@@ -1900,7 +2170,7 @@ to parse_add with pos
           set expr_type[0] to 2
         else
           emit_byte(17)
-          set expr_type[0] to 0
+          set expr_type[0] to 6
         end
       else
         set going to 0
@@ -2258,7 +2528,7 @@ to parse_stmt with pos
     else
       emit_byte(1)
       emit_i32(0)
-      set expr_type[0] to 0
+      set expr_type[0] to 6
     end
     # Record this return's type against the currently-parsing function.
     # `cur_fn[0]` is a 1-indexed slot into fn_ret_types (0 = "none"). Any
@@ -2269,6 +2539,12 @@ to parse_stmt with pos
       if expr_type[0] is 1
         if cur_fn[0] > 0
           set fn_ret_types[cur_fn[0]] to 1
+        end
+      end
+      # A function returns a proven int only when every return does.
+      if expr_type[0] is not 6
+        if cur_fn[0] > 0
+          ik_note(fn_names[cur_fn[0]] + "#ret", 1)
         end
       end
     end
@@ -2524,6 +2800,7 @@ to parse_stmt with pos
       set idx to fn_names[0] - 1
     end
     set cur_fn[0] to idx + 1
+    ik_enter(fname, n_params)
     # Milestone 6c: pre-register every name the body assigns, in source
     # order, before walking it for real. Without this a load that appears
     # ahead of the name's first `set` inside the same function resolves to
@@ -2541,6 +2818,7 @@ to parse_stmt with pos
     set sym_names[0] to pre_syms
     set sym_types[0] to pre_syms
     set pos to pre_pos
+    ik_enter(fname, n_params)
     set in_func[0] to 1
     set pos to parse_block(pos)
 
