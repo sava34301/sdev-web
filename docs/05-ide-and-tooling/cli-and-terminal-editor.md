@@ -110,7 +110,7 @@ language-servers = ["sdev"]
 | `sdev compile <file> [-o out]` | Compile source to an `SDEVC4` bytecode container (`.sdevc`). |
 | `sdev run-bc <file.sdevc>` | Execute a compiled `.sdevc` container on the Seed VM. |
 | `sdev disasm <file>` | Disassemble bytecode into human-readable instructions. |
-| `sdev native <file> [-o out]` | Compile to a standalone native binary (`--emit-asm` emits `.s` assembly; supports `--target windows` / `--format pe` via `scripts/sdev-native.mjs`). |
+| `sdev native <file> [-o out]` | Compile to a standalone native Linux binary for this machine, or another with `--target x64` / `--target arm64` (AArch64; uses the `aarch64-linux-gnu-` binutils on x86-64 hosts). `--emit-asm` writes the `.s` for that target; Windows `.exe` output is `scripts/sdev-native.mjs --target windows`. |
 
 ### Files, Dialects, Extensions & Libraries
 

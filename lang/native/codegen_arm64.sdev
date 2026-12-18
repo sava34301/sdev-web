@@ -1,0 +1,756 @@
+#!sdev v2
+# SDEV AArch64 (ARM64) native codegen — authored in SDEV.
+#
+# The native backend has one code generator; its x86-64 output is a small,
+# fixed set of instruction shapes (an accumulator machine over a value
+# stack). This file translates that output line by line into AArch64 GAS
+# assembly for Linux (Apple Silicon under Linux, Raspberry Pi, ARM servers),
+# to be linked against runtime-arm64.s.
+#
+# It is the SDEV twin of src/lang-bridge/native/arm64.mjs and must print the
+# same bytes for the same input: scripts/test-native-arm64-sdev.mjs checks
+# every program of the native suite through both.
+#
+#   arm64_translate(x64_asm) -> AArch64 assembly text
+#                               (a line starting "!error " when a line has no
+#                                translation)
+#
+# Register model (x86-64 -> AArch64):
+#   rax -> x9 (accumulator)   rdi rsi rdx rcx r8 r9 -> x0..x5
+#   r10 -> x13 (closure)      rbp -> x29 (frame)    rsp -> x28 (value stack)
+#   xmm0/xmm1 -> d0/d1        x16, x17 scratch
+# SDEV integers are 32-bit, so 64-bit constants are split into 16-bit
+# chunks with decimal long division (a64_chunks).
+
+to a64_regs
+  return { rax: "x9", rdi: "x0", rsi: "x1", rdx: "x2", rcx: "x3", r8: "x4", r9: "x5", r10: "x13", rbp: "x29", rsp: "x28" }
+end
+
+to a64_fregs
+  return { xmm0: "d0", xmm1: "d1" }
+end
+
+to a64_int_conds
+  return { e: "eq", ne: "ne", l: "lt", g: "gt", le: "le", ge: "ge", z: "eq", nz: "ne" }
+end
+
+# After ucomisd, the AArch64 conditions that agree with x86-64's flags.
+to a64_float_conds
+  return { e: "eq", ne: "ne", b: "lt", a: "gt", be: "le", ae: "ge" }
+end
+
+# ---- small string helpers ---------------------------------------------------
+
+to a64_starts with s p
+  if length(p) > length(s)
+    return 0
+  end
+  return substr(s, 0, length(p)) is p
+end
+
+to a64_ends with s p
+  if length(p) > length(s)
+    return 0
+  end
+  return substr(s, length(s) - length(p), length(p)) is p
+end
+
+to a64_tail with s n
+  return substr(s, n, length(s) - n)
+end
+
+to a64_is_word_char with c
+  if c >= 48 and c <= 57
+    return 1
+  end
+  if c >= 65 and c <= 90
+    return 1
+  end
+  if c >= 97 and c <= 122
+    return 1
+  end
+  return c is 95
+end
+
+to a64_is_digits with s
+  if length(s) is 0
+    return 0
+  end
+  set i to 0
+  while i < length(s)
+    set c to ord(s, i)
+    if c < 48 or c > 57
+      return 0
+    end
+    set i to i + 1
+  end
+  return 1
+end
+
+# "-12" -> -12 (fits in 32 bits)
+to a64_int with s
+  if length(s) is 0
+    return 0
+  end
+  set neg to 0
+  set i to 0
+  if ord(s, 0) is 45
+    set neg to 1
+    set i to 1
+  end
+  set v to 0
+  while i < length(s)
+    set v to v * 10 + (ord(s, i) - 48)
+    set i to i + 1
+  end
+  if neg is 1
+    return 0 - v
+  end
+  return v
+end
+
+# Drop a "#" comment (at the start or after a space) outside a string.
+to a64_strip_comment with line
+  set quoted to 0
+  set i to 0
+  while i < length(line)
+    set c to ord(line, i)
+    if quoted is 1
+      if c is 92
+        set i to i + 1
+      else
+        if c is 34
+          set quoted to 0
+        end
+      end
+    else
+      if c is 34
+        set quoted to 1
+      else
+        if c is 35
+          if i is 0
+            return ""
+          end
+          set p to ord(line, i - 1)
+          if p is 32 or p is 9
+            return substr(line, 0, i)
+          end
+        end
+      end
+    end
+    set i to i + 1
+  end
+  return line
+end
+
+# Split "a, b(c,d), e" on top-level commas; returns [count, op1, op2, ...].
+to a64_operands with s
+  set out to mklist(8)
+  set n to 0
+  set depth to 0
+  set start to 0
+  set i to 0
+  while i < length(s)
+    set c to ord(s, i)
+    if c is 40
+      set depth to depth + 1
+    end
+    if c is 41
+      set depth to depth - 1
+    end
+    if c is 44 and depth is 0
+      if n < 7
+        set out[n + 1] to trim(substr(s, start, i - start))
+        set n to n + 1
+      end
+      set start to i + 1
+    end
+    set i to i + 1
+  end
+  set last to trim(substr(s, start, length(s) - start))
+  if length(last) > 0 and n < 7
+    set out[n + 1] to last
+    set n to n + 1
+  end
+  set out[0] to n
+  return out
+end
+
+# ---- operands ---------------------------------------------------------------
+
+# "%rax" -> "x9"; "" when the register has no AArch64 home
+to a64_reg with r
+  set name to r
+  if a64_starts(r, "%")
+    set name to a64_tail(r, 1)
+  end
+  set m to a64_regs()
+  if has(m, name)
+    return m[name]
+  end
+  return ""
+end
+
+to a64_freg with r
+  set m to a64_fregs()
+  set name to a64_tail(r, 1)
+  if has(m, name)
+    return m[name]
+  end
+  return ""
+end
+
+to a64_is_freg with r
+  if length(r) < 2
+    return 0
+  end
+  return length(a64_freg(r)) > 0
+end
+
+to a64_is_reg with r
+  if length(r) < 2
+    return 0
+  end
+  if not a64_starts(r, "%")
+    return 0
+  end
+  set i to 1
+  while i < length(r)
+    if not a64_is_word_char(ord(r, i))
+      return 0
+    end
+    set i to i + 1
+  end
+  return 1
+end
+
+to a64_is_imm with r
+  if not a64_starts(r, "$")
+    return 0
+  end
+  set v to a64_tail(r, 1)
+  if a64_starts(v, "-")
+    set v to a64_tail(v, 1)
+  end
+  return a64_is_digits(v)
+end
+
+# "label(%rip)" -> "label", else ""
+to a64_rip with r
+  if not a64_ends(r, "(%rip)")
+    return ""
+  end
+  set l to substr(r, 0, length(r) - 6)
+  if length(l) is 0
+    return ""
+  end
+  set i to 0
+  while i < length(l)
+    set c to ord(l, i)
+    if not a64_is_word_char(c) and c is not 46
+      return ""
+    end
+    set i to i + 1
+  end
+  return l
+end
+
+# "off(%base)" -> [1, off, "base"]; [0] when not that shape
+to a64_mem with r
+  set out to mklist(3)
+  set p to find(r, "(")
+  if p < 0 or not a64_ends(r, ")")
+    return out
+  end
+  set off to substr(r, 0, p)
+  set inner to substr(r, p + 1, length(r) - p - 2)
+  if contains(inner, ",") or not a64_is_reg(inner)
+    return out
+  end
+  set offd to off
+  if a64_starts(offd, "-")
+    set offd to a64_tail(offd, 1)
+  end
+  if length(offd) > 0 and not a64_is_digits(offd)
+    return out
+  end
+  set out[0] to 1
+  set out[1] to a64_int(off)
+  set out[2] to a64_tail(inner, 1)
+  return out
+end
+
+# "off(%base,%index,scale)" or "off(,%index,scale)"
+#   -> [1, off, "%base" or "", "index", shift]
+to a64_idx with r
+  set out to mklist(5)
+  set p to find(r, "(")
+  if p < 0 or not a64_ends(r, ")")
+    return out
+  end
+  set off to substr(r, 0, p)
+  set parts to split(substr(r, p + 1, length(r) - p - 2), ",")
+  if length(parts) is not 3
+    return out
+  end
+  if length(parts[0]) > 0 and not a64_is_reg(parts[0])
+    return out
+  end
+  if not a64_is_reg(parts[1])
+    return out
+  end
+  set scale to a64_int(parts[2])
+  set shift to 0
+  if scale is 2
+    set shift to 1
+  end
+  if scale is 4
+    set shift to 2
+  end
+  if scale is 8
+    set shift to 3
+  end
+  set out[0] to 1
+  set out[1] to a64_int(off)
+  set out[2] to parts[0]
+  set out[3] to a64_tail(parts[1], 1)
+  set out[4] to shift
+  return out
+end
+
+# ---- constants ----------------------------------------------------------------
+
+# decimal text of any 64-bit value -> its four 16-bit chunks, low first
+to a64_chunks with dec
+  set neg to 0
+  set digits to dec
+  if a64_starts(dec, "-")
+    set neg to 1
+    set digits to a64_tail(dec, 1)
+  end
+  set n to length(digits)
+  set d to mklist(n)
+  set i to 0
+  while i < n
+    set d[i] to ord(digits, i) - 48
+    set i to i + 1
+  end
+  set ch to mklist(4)
+  set k to 0
+  while k < 4
+    set rem to 0
+    set i to 0
+    while i < n
+      set cur to rem * 10 + d[i]
+      set d[i] to cur / 65536
+      set rem to cur % 65536
+      set i to i + 1
+    end
+    set ch[k] to rem
+    set k to k + 1
+  end
+  if neg is 1
+    set carry to 1
+    set k to 0
+    while k < 4
+      set v to 65535 - ch[k] + carry
+      if v >= 65536
+        set ch[k] to v - 65536
+        set carry to 1
+      else
+        set ch[k] to v
+        set carry to 0
+      end
+      set k to k + 1
+    end
+  end
+  return ch
+end
+
+to a64_mov_imm with dst dec
+  set ch to a64_chunks(dec)
+  if ch[0] is 0 and ch[1] is 0 and ch[2] is 0 and ch[3] is 0
+    return "    mov " + dst + ", #0\n"
+  end
+  if ch[1] is 65535 and ch[2] is 65535 and ch[3] is 65535
+    return "    movn " + dst + ", #" + str(65535 - ch[0]) + "\n"
+  end
+  set out to ""
+  set k to 0
+  while k < 4
+    if ch[k] is not 0
+      if length(out) is 0
+        set out to out + "    movz " + dst + ", #" + str(ch[k]) + ", lsl #" + str(k * 16) + "\n"
+      else
+        set out to out + "    movk " + dst + ", #" + str(ch[k]) + ", lsl #" + str(k * 16) + "\n"
+      end
+    end
+    set k to k + 1
+  end
+  return out
+end
+
+to a64_add_imm with dst src n
+  if n is 0
+    if dst is src
+      return ""
+    end
+    return "    mov " + dst + ", " + src + "\n"
+  end
+  set op to "add"
+  set a to n
+  if n < 0
+    set op to "sub"
+    set a to 0 - n
+  end
+  if a < 4096
+    return "    " + op + " " + dst + ", " + src + ", #" + str(a) + "\n"
+  end
+  return a64_mov_imm("x17", str(a)) + "    " + op + " " + dst + ", " + src + ", x17\n"
+end
+
+# load ("ldr") or store ("str") at base+off
+to a64_mem_op with op rt base off
+  if off >= -256 and off <= 255
+    if op is "ldr"
+      return "    ldur " + rt + ", [" + base + ", #" + str(off) + "]\n"
+    end
+    return "    stur " + rt + ", [" + base + ", #" + str(off) + "]\n"
+  end
+  if off > 0 and off % 8 is 0 and off < 32760
+    return "    " + op + " " + rt + ", [" + base + ", #" + str(off) + "]\n"
+  end
+  return a64_mov_imm("x17", str(off)) + "    " + op + " " + rt + ", [" + base + ", x17]\n"
+end
+
+to a64_label_addr with dst label
+  return "    adrp " + dst + ", " + label + "\n    add " + dst + ", " + dst + ", :lo12:" + label + "\n"
+end
+
+to a64_is_runtime_call with name
+  if not a64_starts(name, "sdev_")
+    return 0
+  end
+  if a64_starts(name, "sdev_fn_") or a64_starts(name, "sdev_lam_")
+    return 0
+  end
+  return name is not "sdev_main"
+end
+
+to a64_is_label with line
+  if not a64_ends(line, ":") or length(line) < 2
+    return 0
+  end
+  set i to 0
+  while i < length(line) - 1
+    set c to ord(line, i)
+    if not a64_is_word_char(c) and c is not 46
+      return 0
+    end
+    set i to i + 1
+  end
+  return 1
+end
+
+# ---- one instruction ------------------------------------------------------------
+# st = [section, float_cmp, pending_div]; i = the line's index (labels).
+
+to a64_movq with a b
+  if a64_is_freg(a) and a64_is_reg(b)
+    return "    fmov " + a64_reg(b) + ", " + a64_freg(a) + "\n"
+  end
+  if a64_is_freg(b) and a64_is_reg(a)
+    return "    fmov " + a64_freg(b) + ", " + a64_reg(a) + "\n"
+  end
+  if a64_is_reg(a) and a64_is_reg(b)
+    return "    mov " + a64_reg(b) + ", " + a64_reg(a) + "\n"
+  end
+  if a64_is_imm(a) and a64_is_reg(b)
+    return a64_mov_imm(a64_reg(b), a64_tail(a, 1))
+  end
+  if a64_is_imm(a)
+    set d to a64_mem(b)
+    if d[0] is 0
+      return ""
+    end
+    return a64_mov_imm("x16", a64_tail(a, 1)) + a64_mem_op("str", "x16", a64_reg(d[2]), d[1])
+  end
+  set la to a64_rip(a)
+  if length(la) > 0 and a64_is_reg(b)
+    return "    adrp x16, " + la + "\n    ldr " + a64_reg(b) + ", [x16, :lo12:" + la + "]\n"
+  end
+  set lb to a64_rip(b)
+  if a64_is_reg(a) and length(lb) > 0
+    return "    adrp x16, " + lb + "\n    str " + a64_reg(a) + ", [x16, :lo12:" + lb + "]\n"
+  end
+  set ma to a64_mem(a)
+  if ma[0] is 1 and a64_is_reg(b)
+    return a64_mem_op("ldr", a64_reg(b), a64_reg(ma[2]), ma[1])
+  end
+  set mb to a64_mem(b)
+  if a64_is_reg(a) and mb[0] is 1
+    return a64_mem_op("str", a64_reg(a), a64_reg(mb[2]), mb[1])
+  end
+  set xa to a64_idx(a)
+  if xa[0] is 1 and a64_is_reg(b)
+    return "    add x16, " + a64_reg(xa[2]) + ", " + a64_reg(xa[3]) + ", lsl #" + str(xa[4]) + "\n" + a64_mem_op("ldr", a64_reg(b), "x16", xa[1])
+  end
+  set xb to a64_idx(b)
+  if a64_is_reg(a) and xb[0] is 1
+    return "    add x16, " + a64_reg(xb[2]) + ", " + a64_reg(xb[3]) + ", lsl #" + str(xb[4]) + "\n" + a64_mem_op("str", a64_reg(a), "x16", xb[1])
+  end
+  return ""
+end
+
+to a64_insn with op a b st i
+  if op is "pushq"
+    if a is "%rbp"
+      return "    stp x29, x30, [x28, #-16]!\n"
+    end
+    if a64_is_reg(a)
+      return "    str " + a64_reg(a) + ", [x28, #-8]!\n"
+    end
+    return ""
+  end
+  if op is "popq"
+    if a is "%rbp"
+      return "    ldp x29, x30, [x28], #16\n"
+    end
+    if a64_is_reg(a)
+      return "    ldr " + a64_reg(a) + ", [x28], #8\n"
+    end
+    return ""
+  end
+  if op is "ret"
+    return "    ret\n"
+  end
+  if op is "call"
+    if a is "*%rax"
+      return "    blr x9\n"
+    end
+    if a64_is_runtime_call(a)
+      return "    bl " + a + "\n    mov x9, x0\n"
+    end
+    return "    bl " + a + "\n"
+  end
+  if op is "jmp"
+    return "    b " + a + "\n"
+  end
+  set conds to a64_int_conds()
+  if a64_starts(op, "j")
+    set cc to a64_tail(op, 1)
+    if has(conds, cc)
+      return "    b." + conds[cc] + " " + a + "\n"
+    end
+    return ""
+  end
+  if op is "movq" or op is "movabsq"
+    return a64_movq(a, b)
+  end
+  if op is "movzbq"
+    if a is "%al"
+      return "-"
+    end
+    set x to a64_idx(a)
+    if x[0] is 0
+      return ""
+    end
+    set base to "xzr"
+    if length(x[2]) > 0
+      set base to a64_reg(x[2])
+    end
+    set out to "    add x16, " + base + ", " + a64_reg(x[3]) + ", lsl #" + str(x[4]) + "\n"
+    set w to "w" + a64_tail(a64_reg(b), 1)
+    if x[1] >= 0 and x[1] < 4096
+      return out + "    ldrb " + w + ", [x16, #" + str(x[1]) + "]\n"
+    end
+    return out + a64_add_imm("x16", "x16", x[1]) + "    ldrb " + w + ", [x16]\n"
+  end
+  if op is "leaq"
+    set l to a64_rip(a)
+    if length(l) > 0
+      return a64_label_addr(a64_reg(b), l)
+    end
+    set x to a64_idx(a)
+    if x[0] is 1 and length(x[2]) is 0
+      return "    lsl " + a64_reg(b) + ", " + a64_reg(x[3]) + ", #" + str(x[4]) + "\n" + a64_add_imm(a64_reg(b), a64_reg(b), x[1])
+    end
+    set m to a64_mem(a)
+    if m[0] is 1
+      return a64_add_imm(a64_reg(b), a64_reg(m[2]), m[1])
+    end
+    return ""
+  end
+  if op is "addq" or op is "subq"
+    if a64_is_imm(a)
+      set n to a64_int(a64_tail(a, 1))
+      if op is "subq"
+        set n to 0 - n
+      end
+      return a64_add_imm(a64_reg(b), a64_reg(b), n)
+    end
+    set mn to "sub"
+    if op is "addq"
+      set mn to "add"
+    end
+    return "    " + mn + " " + a64_reg(b) + ", " + a64_reg(b) + ", " + a64_reg(a) + "\n"
+  end
+  if op is "imulq"
+    return "    mul " + a64_reg(b) + ", " + a64_reg(b) + ", " + a64_reg(a) + "\n"
+  end
+  if op is "xorq"
+    if ("" + a) is ("" + b)
+      return "    mov " + a64_reg(b) + ", #0\n"
+    end
+    return "    eor " + a64_reg(b) + ", " + a64_reg(b) + ", " + a64_reg(a) + "\n"
+  end
+  if op is "negq"
+    return "    neg " + a64_reg(a) + ", " + a64_reg(a) + "\n"
+  end
+  if op is "sarq"
+    return "    asr " + a64_reg(b) + ", " + a64_reg(b) + ", #" + a64_tail(a, 1) + "\n"
+  end
+  if op is "cqto"
+    set st[2] to 1
+    return "-"
+  end
+  if op is "idivq"
+    if st[2] is 0
+      return ""
+    end
+    set st[2] to 0
+    set d to a64_reg(a)
+    set ok to ".Ldivok" + str(i)
+    return "    cbnz " + d + ", " + ok + "\n    bl sdev_div_zero\n" + ok + ":\n    sdiv x16, x9, " + d + "\n    msub x2, x16, " + d + ", x9\n    mov x9, x16\n"
+  end
+  if op is "cmpq"
+    set st[1] to 0
+    return "    cmp " + a64_reg(b) + ", " + a64_reg(a) + "\n"
+  end
+  if op is "testq"
+    set st[1] to 0
+    if ("" + a) is not ("" + b)
+      return ""
+    end
+    return "    cmp " + a64_reg(a) + ", #0\n"
+  end
+  if op is "ucomisd"
+    set st[1] to 1
+    return "    fcmp " + a64_freg(b) + ", " + a64_freg(a) + "\n"
+  end
+  if op is "cmovlq"
+    return "    csel " + a64_reg(b) + ", " + a64_reg(a) + ", " + a64_reg(b) + ", lt\n"
+  end
+  if op is "cmovgq"
+    return "    csel " + a64_reg(b) + ", " + a64_reg(a) + ", " + a64_reg(b) + ", gt\n"
+  end
+  set fops to { addsd: "fadd", subsd: "fsub", mulsd: "fmul", divsd: "fdiv" }
+  if has(fops, op)
+    set d to a64_freg(b)
+    return "    " + fops[op] + " " + d + ", " + d + ", " + a64_freg(a) + "\n"
+  end
+  if op is "cvtsi2sdq"
+    return "    scvtf " + a64_freg(b) + ", " + a64_reg(a) + "\n"
+  end
+  if op is "cvttsd2si" or op is "cvttsd2siq"
+    return "    fcvtzs " + a64_reg(b) + ", " + a64_freg(a) + "\n"
+  end
+  if a64_starts(op, "set") and a is "%al"
+    set cc to a64_tail(op, 3)
+    set fc to conds
+    if st[1] is 1
+      set fc to a64_float_conds()
+    end
+    if has(fc, cc)
+      return "    cset x9, " + fc[cc] + "\n"
+    end
+  end
+  return ""
+end
+
+# ---- the whole file -----------------------------------------------------------
+
+to arm64_translate with x64
+  set lines to split(x64, "\n")
+  set n to length(lines)
+  set parts to mklist(n + 2)
+  set np to 0
+  set parts[0] to "// Generated by lang/native/arm64.mjs from the x86-64 output — do not edit by hand.\n"
+  set np to 1
+  # st = [section ("text" | "rodata" | "bss" | "other"), float_cmp, pending_div]
+  set st to mklist(3)
+  set st[0] to "text"
+  set i to 0
+  while i < n
+    set line to trim(a64_strip_comment(lines[i]))
+    if length(line) > 0
+      if a64_is_label(line)
+        if st[0] is "rodata"
+          set parts[np] to "    .balign 8\n" + line + "\n"
+        else
+          set parts[np] to line + "\n"
+        end
+        set np to np + 1
+      else
+        set sp to find(line, " ")
+        set tb to find(line, chr(9))
+        if tb >= 0 and (sp < 0 or tb < sp)
+          set sp to tb
+        end
+        set op to line
+        set rest to ""
+        if sp >= 0
+          set op to substr(line, 0, sp)
+          set rest to trim(a64_tail(line, sp))
+        end
+        set ops to a64_operands(rest)
+        set a to ""
+        set b to ""
+        if ops[0] >= 1
+          set a to ops[1]
+        end
+        if ops[0] >= 2
+          set b to ops[2]
+        end
+        if a64_starts(op, ".")
+          if op is ".text"
+            set st[0] to "text"
+          end
+          if op is ".bss"
+            set st[0] to "bss"
+          end
+          if op is ".section"
+            if a is ".rodata"
+              set st[0] to "rodata"
+            else
+              set st[0] to "other"
+            end
+          end
+          if op is ".align"
+            set parts[np] to "    .balign " + a + "\n"
+          else
+            set parts[np] to "    " + line + "\n"
+          end
+          set np to np + 1
+        else
+          set t to a64_insn(op, a, b, st, i)
+          if length(t) is 0
+            return "!error arm64: cannot translate `" + line + "` (line " + str(i + 1) + ")\n"
+          end
+          if t is not "-"
+            set parts[np] to t
+            set np to np + 1
+          end
+        end
+      end
+    end
+    set i to i + 1
+  end
+  set out to mklist(np)
+  set i to 0
+  while i < np
+    set out[i] to parts[i]
+    set i to i + 1
+  end
+  return join(out, "")
+end

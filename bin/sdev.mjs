@@ -2123,13 +2123,13 @@ function applyFmath(op, a, b) {
   const fn2 = FMATH_OPS[op];
   return fn2 ? fn2(a, b) : NaN;
 }
-function writeBlobToMemory(mem, allocStr, bytes) {
+function writeBlobToMemory(mem2, allocStr, bytes) {
   const dst = allocStr(bytes.length);
-  new Uint8Array(mem.buffer, dst + 4, bytes.length).set(bytes);
+  new Uint8Array(mem2.buffer, dst + 4, bytes.length).set(bytes);
   return dst;
 }
-function readSliceFromMemory(mem, ptr, len) {
-  return new Uint8Array(mem.buffer, ptr, len);
+function readSliceFromMemory(mem2, ptr, len) {
+  return new Uint8Array(mem2.buffer, ptr, len);
 }
 var FMATH_OPS;
 var init_seed_vm = __esm({
@@ -2201,13 +2201,13 @@ async function compileWith(driver, userSrc, modules = null) {
   const srcBytes = encoder.encode(userSrc);
   const dumped = [];
   let compilerErr = null;
-  let mem;
+  let mem2;
   let allocStr;
   const inst = await WebAssembly.instantiate(wasmModule, {
     env: {
       host_say_i32: (n) => dumped.push(n),
       host_say_str: (ptr, len) => {
-        const msg = decoder.decode(readSliceFromMemory(mem, ptr, len));
+        const msg = decoder.decode(readSliceFromMemory(mem2, ptr, len));
         compilerErr = compilerErr ? `${compilerErr}
 ${msg}` : msg;
       },
@@ -2215,7 +2215,7 @@ ${msg}` : msg;
       },
       host_fmath: (op, a, b) => applyFmath(op, a, b),
       host_read_file: (ptr, len) => {
-        const path = decoder.decode(readSliceFromMemory(mem, ptr, len));
+        const path = decoder.decode(readSliceFromMemory(mem2, ptr, len));
         let bytes = srcBytes;
         if (path !== "<stdin>") {
           let text2 = modules && Object.prototype.hasOwnProperty.call(modules, path) ? modules[path] : null;
@@ -2228,19 +2228,19 @@ ${msg}` : msg;
           }
           bytes = encoder.encode(text2 ?? "");
         }
-        return writeBlobToMemory(mem, allocStr, bytes);
+        return writeBlobToMemory(mem2, allocStr, bytes);
       },
       host_write_file: () => -1,
       host_http_get: () => 0
     }
   });
-  mem = inst.exports.memory;
+  mem2 = inst.exports.memory;
   allocStr = inst.exports.alloc_str;
   if (driver.stringPool.length > 65536) throw new Error("driver string pool exceeds 64 KiB seed VM limit");
   if (driver.bytecode.length > CODE_MAX) throw new Error("driver bytecode exceeds the seed VM code area");
-  new Uint8Array(mem.buffer).set(driver.stringPool, 0);
+  new Uint8Array(mem2.buffer).set(driver.stringPool, 0);
   const codeBase = inst.exports.code_base();
-  new Uint8Array(mem.buffer).set(driver.bytecode, codeBase);
+  new Uint8Array(mem2.buffer).set(driver.bytecode, codeBase);
   inst.exports.set_prog_len(driver.bytecode.length);
   inst.exports.run();
   if (compilerErr !== null) {
@@ -4313,7 +4313,7 @@ async function runWasm(source, modules, options = {}) {
     compiledProgramCache.set(cacheKey, program);
   }
   const module = await loadSeed();
-  let mem;
+  let mem2;
   let allocStr;
   const decoder3 = new TextDecoder();
   const encoder3 = new TextEncoder();
@@ -4344,32 +4344,32 @@ async function runWasm(source, modules, options = {}) {
     env: {
       host_say_i32: (n) => output.push(String(n)),
       host_say_str: (ptr, len) => {
-        output.push(decoder3.decode(readSliceFromMemory(mem, ptr, len)));
+        output.push(decoder3.decode(readSliceFromMemory(mem2, ptr, len)));
       },
       host_say_f64: (x) => output.push(String(x)),
       host_fmath: (op, a, b) => applyFmath(op, a, b),
       host_read_file: (ptr, len) => {
-        const path = decoder3.decode(readSliceFromMemory(mem, ptr, len));
+        const path = decoder3.decode(readSliceFromMemory(mem2, ptr, len));
         if (path === "sdev:args") {
-          return writeBlobToMemory(mem, allocStr, encoder3.encode((options.args ?? []).join("\n")));
+          return writeBlobToMemory(mem2, allocStr, encoder3.encode((options.args ?? []).join("\n")));
         }
         if (path === "sdev:cwd") {
-          return writeBlobToMemory(mem, allocStr, encoder3.encode(options.cwd ?? "."));
+          return writeBlobToMemory(mem2, allocStr, encoder3.encode(options.cwd ?? "."));
         }
         if (path.startsWith("sdev:")) {
-          return writeBlobToMemory(mem, allocStr, new Uint8Array(0));
+          return writeBlobToMemory(mem2, allocStr, new Uint8Array(0));
         }
         if (options.permissions && !options.permissions.includes("files")) throw new PermissionDenied("read_file", "files");
         const norm2 = normVfsPath(path);
         if (memVfs.has(norm2)) {
-          return writeBlobToMemory(mem, allocStr, encoder3.encode(memVfs.get(norm2)));
+          return writeBlobToMemory(mem2, allocStr, encoder3.encode(memVfs.get(norm2)));
         }
         const bytes = readVfs(path) ?? (norm2 !== path ? readVfs(norm2) : null) ?? new Uint8Array(0);
-        return writeBlobToMemory(mem, allocStr, bytes);
+        return writeBlobToMemory(mem2, allocStr, bytes);
       },
       host_write_file: (pPtr, pLen, dPtr, dLen) => {
-        const path = decoder3.decode(readSliceFromMemory(mem, pPtr, pLen));
-        const data = readSliceFromMemory(mem, dPtr, dLen).slice();
+        const path = decoder3.decode(readSliceFromMemory(mem2, pPtr, pLen));
+        const data = readSliceFromMemory(mem2, dPtr, dLen).slice();
         if (path.startsWith("sdev:exit:")) {
           exitCode = Number(path.slice(10)) | 0;
           return 0;
@@ -4397,14 +4397,14 @@ async function runWasm(source, modules, options = {}) {
       host_http_get: (_ptr, _len) => {
         if (options.permissions && !options.permissions.includes("net")) throw new PermissionDenied("http_get", "net");
         console.warn("[sdev] http_get is unavailable in the browser runtime; use the Node CLI.");
-        return writeBlobToMemory(mem, allocStr, new Uint8Array(0));
+        return writeBlobToMemory(mem2, allocStr, new Uint8Array(0));
       }
     }
   });
   const exports = instance.exports;
-  mem = exports.memory;
+  mem2 = exports.memory;
   allocStr = exports.alloc_str;
-  const memU8 = new Uint8Array(mem.buffer);
+  const memU8 = new Uint8Array(mem2.buffer);
   memU8.set(program.stringPool, 0);
   const codeBase = exports.code_base();
   if (codeBase + program.bytecode.length > memU8.length) {
@@ -11808,9 +11808,9 @@ function runCortexSeedSync(ready, args, io = {}) {
   let out = "";
   let err = "";
   let code = 0;
-  let mem;
+  let mem2;
   let allocStr;
-  const readText = (ptr, len) => decoder2.decode(readSliceFromMemory(mem, ptr, len));
+  const readText = (ptr, len) => decoder2.decode(readSliceFromMemory(mem2, ptr, len));
   const hostRead = (rawPath) => {
     if (rawPath === "sdev:args") return args.join("\n");
     if (rawPath === "sdev:cwd") return cwd;
@@ -11843,7 +11843,7 @@ function runCortexSeedSync(ready, args, io = {}) {
 `;
       },
       host_fmath: (op, a, b) => applyFmath(op, a, b),
-      host_read_file: (ptr, len) => writeBlobToMemory(mem, allocStr, encoder2.encode(hostRead(readText(ptr, len)))),
+      host_read_file: (ptr, len) => writeBlobToMemory(mem2, allocStr, encoder2.encode(hostRead(readText(ptr, len)))),
       host_write_file: (pPtr, pLen, dPtr, dLen) => {
         const p = readText(pPtr, pLen);
         if (p.startsWith("sdev:exit:")) {
@@ -11864,9 +11864,9 @@ function runCortexSeedSync(ready, args, io = {}) {
     }
   });
   const ex = inst.exports;
-  mem = ex.memory;
+  mem2 = ex.memory;
   allocStr = ex.alloc_str;
-  const bytes = new Uint8Array(mem.buffer);
+  const bytes = new Uint8Array(mem2.buffer);
   bytes.set(ready.program.stringPool, 0);
   bytes.set(ready.program.bytecode, ex.code_base());
   ex.set_prog_len(ready.program.bytecode.length);
@@ -52668,16 +52668,377 @@ var init_codegen_x64 = __esm({
   }
 });
 
+// src/lang-bridge/native/arm64.mjs
+var arm64_exports = {};
+__export(arm64_exports, {
+  translateToArm64: () => translateToArm64
+});
+function isRuntimeCall(name) {
+  return name.startsWith("sdev_") && !name.startsWith("sdev_fn_") && !name.startsWith("sdev_lam_") && name !== "sdev_main";
+}
+function reg(r) {
+  const x = REG[r.replace(/^%/, "")];
+  if (!x) throw new Error(`arm64: no register for ${r}`);
+  return x;
+}
+function movImm(dst, value2) {
+  let v = BigInt.asUintN(64, BigInt(value2));
+  if (v === 0n) return [`    mov ${dst}, #0`];
+  const inv = BigInt.asUintN(64, ~v);
+  if (inv < 0x10000n) return [`    movn ${dst}, #${inv}`];
+  const out = [];
+  for (let shift = 0n; shift < 64n; shift += 16n) {
+    const part = v >> shift & 0xffffn;
+    if (part === 0n) continue;
+    out.push(out.length === 0 ? `    movz ${dst}, #${part}, lsl #${shift}` : `    movk ${dst}, #${part}, lsl #${shift}`);
+  }
+  return out;
+}
+function addImm(dst, src, n) {
+  if (n === 0) return dst === src ? [] : [`    mov ${dst}, ${src}`];
+  const op = n < 0 ? "sub" : "add";
+  const a = Math.abs(n);
+  if (a < 4096) return [`    ${op} ${dst}, ${src}, #${a}`];
+  return [...movImm("x17", a), `    ${op} ${dst}, ${src}, x17`];
+}
+function mem(op, rt, base, off) {
+  if (off >= -256 && off <= 255) return [`    ${op === "ldr" ? "ldur" : "stur"} ${rt}, [${base}, #${off}]`];
+  if (off > 0 && off % 8 === 0 && off < 32760) return [`    ${op} ${rt}, [${base}, #${off}]`];
+  return [...movImm("x17", off), `    ${op} ${rt}, [${base}, x17]`];
+}
+function labelAddr(dst, label) {
+  return [`    adrp ${dst}, ${label}`, `    add ${dst}, ${dst}, :lo12:${label}`];
+}
+function stripComment(line) {
+  let quoted = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quoted) {
+      if (ch === "\\") i++;
+      else if (ch === '"') quoted = false;
+    } else if (ch === '"') quoted = true;
+    else if (ch === "#" && (i === 0 || line[i - 1] === " " || line[i - 1] === "	")) return line.slice(0, i);
+  }
+  return line;
+}
+function splitOperands(s) {
+  const out = [];
+  let depth = 0, cur = "";
+  for (const ch of s) {
+    if (ch === "(") depth++;
+    if (ch === ")") depth--;
+    if (ch === "," && depth === 0) {
+      out.push(cur.trim());
+      cur = "";
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+function translateToArm64(x64) {
+  const out = ["// Generated by lang/native/arm64.mjs from the x86-64 output \u2014 do not edit by hand."];
+  let section = "text";
+  let floatCmp = false;
+  let pendingDiv = false;
+  const lines = x64.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const line = stripComment(raw).trim();
+    if (!line) continue;
+    if (/^[.\w]+:$/.test(line)) {
+      if (section === "rodata") out.push("    .balign 8");
+      out.push(line);
+      continue;
+    }
+    const m2 = /^(\S+)\s*(.*)$/.exec(line);
+    const op = m2[1];
+    const args = splitOperands(m2[2]);
+    if (op.startsWith(".")) {
+      if (op === ".text") section = "text";
+      else if (op === ".bss") section = "bss";
+      else if (op === ".section") section = args[0] === ".rodata" ? "rodata" : "other";
+      if (op === ".align") {
+        out.push(`    .balign ${args[0]}`);
+        continue;
+      }
+      out.push(`    ${line}`);
+      continue;
+    }
+    const emit3 = (...xs) => {
+      for (const x of xs.flat()) out.push(x);
+    };
+    const bad = () => {
+      throw new Error(`arm64: cannot translate \`${line}\` (line ${i + 1})`);
+    };
+    const [a, b] = args;
+    switch (op) {
+      case "pushq":
+        if (a === "%rbp") emit3("    stp x29, x30, [x28, #-16]!");
+        else if (RE_REG.test(a)) emit3(`    str ${reg(a)}, [x28, #-8]!`);
+        else bad();
+        break;
+      case "popq":
+        if (a === "%rbp") emit3("    ldp x29, x30, [x28], #16");
+        else if (RE_REG.test(a)) emit3(`    ldr ${reg(a)}, [x28], #8`);
+        else bad();
+        break;
+      case "ret":
+        emit3("    ret");
+        break;
+      case "call": {
+        if (a === "*%rax") {
+          emit3("    blr x9");
+          break;
+        }
+        emit3(`    bl ${a}`);
+        if (isRuntimeCall(a)) emit3("    mov x9, x0");
+        break;
+      }
+      case "jmp":
+        emit3(`    b ${a}`);
+        break;
+      case "jz":
+      case "jnz":
+      case "je":
+      case "jne":
+      case "jl":
+      case "jg":
+      case "jle":
+      case "jge":
+        emit3(`    b.${INT_COND[op.slice(1)]} ${a}`);
+        break;
+      case "movq":
+      case "movabsq": {
+        if (FREG[a.slice(1)] && RE_REG.test(b)) {
+          emit3(`    fmov ${reg(b)}, ${FREG[a.slice(1)]}`);
+          break;
+        }
+        if (FREG[b.slice(1)] && RE_REG.test(a)) {
+          emit3(`    fmov ${FREG[b.slice(1)]}, ${reg(a)}`);
+          break;
+        }
+        let mm;
+        if (RE_REG.test(a) && RE_REG.test(b)) {
+          emit3(`    mov ${reg(b)}, ${reg(a)}`);
+          break;
+        }
+        if ((mm = RE_IMM.exec(a)) && RE_REG.test(b)) {
+          emit3(movImm(reg(b), mm[1]));
+          break;
+        }
+        if (mm = RE_IMM.exec(a)) {
+          const d = RE_MEM.exec(b);
+          if (!d) bad();
+          emit3(movImm("x16", mm[1]), mem("str", "x16", reg(d[2]), Number(d[1] || 0)));
+          break;
+        }
+        if ((mm = RE_RIP.exec(a)) && RE_REG.test(b)) {
+          emit3(`    adrp x16, ${mm[1]}`, `    ldr ${reg(b)}, [x16, :lo12:${mm[1]}]`);
+          break;
+        }
+        if (RE_REG.test(a) && (mm = RE_RIP.exec(b))) {
+          emit3(`    adrp x16, ${mm[1]}`, `    str ${reg(a)}, [x16, :lo12:${mm[1]}]`);
+          break;
+        }
+        if ((mm = RE_MEM.exec(a)) && RE_REG.test(b)) {
+          emit3(mem("ldr", reg(b), reg(mm[2]), Number(mm[1] || 0)));
+          break;
+        }
+        if (RE_REG.test(a) && (mm = RE_MEM.exec(b))) {
+          emit3(mem("str", reg(a), reg(mm[2]), Number(mm[1] || 0)));
+          break;
+        }
+        if ((mm = RE_IDX.exec(a)) && RE_REG.test(b)) {
+          emit3(`    add x16, ${reg(mm[2])}, ${reg(mm[3])}, lsl #${Math.log2(Number(mm[4]))}`, mem("ldr", reg(b), "x16", Number(mm[1] || 0)));
+          break;
+        }
+        if (RE_REG.test(a) && (mm = RE_IDX.exec(b))) {
+          emit3(`    add x16, ${reg(mm[2])}, ${reg(mm[3])}, lsl #${Math.log2(Number(mm[4]))}`, mem("str", reg(a), "x16", Number(mm[1] || 0)));
+          break;
+        }
+        bad();
+        break;
+      }
+      case "movzbq": {
+        if (a === "%al") break;
+        const mm = RE_IDX.exec(a);
+        if (!mm) bad();
+        const base = mm[2] ? reg(mm[2]) : "xzr";
+        emit3(`    add x16, ${base}, ${reg(mm[3])}, lsl #${Math.log2(Number(mm[4]))}`);
+        const off = Number(mm[1] || 0);
+        if (off >= 0 && off < 4096) emit3(`    ldrb w${reg(b).slice(1)}, [x16, #${off}]`);
+        else emit3(...addImm("x16", "x16", off), `    ldrb w${reg(b).slice(1)}, [x16]`);
+        break;
+      }
+      case "leaq": {
+        let mm;
+        if (mm = RE_RIP.exec(a)) {
+          emit3(labelAddr(reg(b), mm[1]));
+          break;
+        }
+        if ((mm = RE_IDX.exec(a)) && !mm[2]) {
+          emit3(`    lsl ${reg(b)}, ${reg(mm[3])}, #${Math.log2(Number(mm[4]))}`, addImm(reg(b), reg(b), Number(mm[1] || 0)));
+          break;
+        }
+        if (mm = RE_MEM.exec(a)) {
+          emit3(addImm(reg(b), reg(mm[2]), Number(mm[1] || 0)));
+          break;
+        }
+        bad();
+        break;
+      }
+      case "addq":
+      case "subq": {
+        const imm = RE_IMM.exec(a);
+        if (imm) {
+          emit3(addImm(reg(b), reg(b), (op === "addq" ? 1 : -1) * Number(imm[1])));
+          break;
+        }
+        emit3(`    ${op === "addq" ? "add" : "sub"} ${reg(b)}, ${reg(b)}, ${reg(a)}`);
+        break;
+      }
+      case "imulq":
+        emit3(`    mul ${reg(b)}, ${reg(b)}, ${reg(a)}`);
+        break;
+      case "xorq":
+        if (a === b) emit3(`    mov ${reg(b)}, #0`);
+        else emit3(`    eor ${reg(b)}, ${reg(b)}, ${reg(a)}`);
+        break;
+      case "negq":
+        emit3(`    neg ${reg(a)}, ${reg(a)}`);
+        break;
+      case "sarq":
+        emit3(`    asr ${reg(b)}, ${reg(b)}, #${RE_IMM.exec(a)[1]}`);
+        break;
+      case "cqto":
+        pendingDiv = true;
+        break;
+      case "idivq": {
+        if (!pendingDiv) bad();
+        pendingDiv = false;
+        const d = reg(a);
+        const ok = `.Ldivok${i}`;
+        emit3(
+          `    cbnz ${d}, ${ok}`,
+          "    bl sdev_div_zero",
+          `${ok}:`,
+          `    sdiv x16, x9, ${d}`,
+          `    msub x2, x16, ${d}, x9`,
+          "    mov x9, x16"
+        );
+        break;
+      }
+      case "cmpq":
+        floatCmp = false;
+        emit3(`    cmp ${reg(b)}, ${reg(a)}`);
+        break;
+      case "testq":
+        floatCmp = false;
+        if (a !== b) bad();
+        emit3(`    cmp ${reg(a)}, #0`);
+        break;
+      case "ucomisd":
+        floatCmp = true;
+        emit3(`    fcmp ${FREG[b.slice(1)]}, ${FREG[a.slice(1)]}`);
+        break;
+      case "cmovlq":
+      case "cmovgq":
+        emit3(`    csel ${reg(b)}, ${reg(a)}, ${reg(b)}, ${op === "cmovlq" ? "lt" : "gt"}`);
+        break;
+      case "addsd":
+      case "subsd":
+      case "mulsd":
+      case "divsd": {
+        const f3 = { addsd: "fadd", subsd: "fsub", mulsd: "fmul", divsd: "fdiv" }[op];
+        const d = FREG[b.slice(1)], s = FREG[a.slice(1)];
+        emit3(`    ${f3} ${d}, ${d}, ${s}`);
+        break;
+      }
+      case "cvtsi2sdq":
+        emit3(`    scvtf ${FREG[b.slice(1)]}, ${reg(a)}`);
+        break;
+      case "cvttsd2si":
+      case "cvttsd2siq":
+        emit3(`    fcvtzs ${reg(b)}, ${FREG[a.slice(1)]}`);
+        break;
+      default: {
+        const set2 = /^set(\w+)$/.exec(op);
+        if (set2 && a === "%al") {
+          const cond = (floatCmp ? FLOAT_COND : INT_COND)[set2[1]];
+          if (!cond) bad();
+          emit3(`    cset x9, ${cond}`);
+          break;
+        }
+        bad();
+      }
+    }
+  }
+  return out.join("\n") + "\n";
+}
+var REG, FREG, INT_COND, FLOAT_COND, RE_REG, RE_IMM, RE_RIP, RE_MEM, RE_IDX;
+var init_arm64 = __esm({
+  "src/lang-bridge/native/arm64.mjs"() {
+    REG = {
+      rax: "x9",
+      rdi: "x0",
+      rsi: "x1",
+      rdx: "x2",
+      rcx: "x3",
+      r8: "x4",
+      r9: "x5",
+      r10: "x13",
+      rbp: "x29",
+      rsp: "x28"
+    };
+    FREG = { xmm0: "d0", xmm1: "d1" };
+    INT_COND = { e: "eq", ne: "ne", l: "lt", g: "gt", le: "le", ge: "ge", z: "eq", nz: "ne" };
+    FLOAT_COND = { e: "eq", ne: "ne", b: "lt", a: "gt", be: "le", ae: "ge" };
+    RE_REG = /^%(\w+)$/;
+    RE_IMM = /^\$(-?\d+)$/;
+    RE_RIP = /^([.\w]+)\(%rip\)$/;
+    RE_MEM = /^(-?\d*)\(%(\w+)\)$/;
+    RE_IDX = /^(-?\d*)\((%\w+)?,%(\w+),(\d)\)$/;
+  }
+});
+
 // src/lang-bridge/native/link.mjs
 var link_exports = {};
 __export(link_exports, {
-  link: () => link
+  NATIVE_TARGETS: () => NATIVE_TARGETS,
+  defaultTools: () => defaultTools,
+  hostTarget: () => hostTarget,
+  link: () => link,
+  nativeTarget: () => nativeTarget
 });
 import { spawnSync } from "node:child_process";
 import { writeFileSync as writeFileSync7, mkdirSync as mkdirSync4, mkdtempSync, rmSync as rmSync2 } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, arch } from "node:os";
 import { dirname as dirname4, resolve as resolve7 } from "node:path";
 import { fileURLToPath } from "node:url";
+function runtimePath(file, envName) {
+  if (process.env[envName]) return resolve7(process.env[envName]);
+  try {
+    const u = import.meta.url;
+    if (u) return resolve7(dirname4(fileURLToPath(u)), file);
+  } catch {
+  }
+  return resolve7(typeof __dirname !== "undefined" ? __dirname : ".", file);
+}
+function nativeTarget(name) {
+  const n = String(name || "").toLowerCase();
+  if (["x64", "x86_64", "x86-64", "amd64"].includes(n)) return "x64";
+  if (["arm64", "aarch64"].includes(n)) return "arm64";
+  return null;
+}
+function hostTarget() {
+  return arch() === "arm64" ? "arm64" : "x64";
+}
+function defaultTools(target) {
+  if (target === "arm64" && hostTarget() !== "arm64") return { as: "aarch64-linux-gnu-as", ld: "aarch64-linux-gnu-ld" };
+  return { as: "as", ld: "ld" };
+}
 function run(cmd, args, opts = {}) {
   const r = spawnSync(cmd, args, { encoding: "utf8", ...opts });
   if (r.status !== 0) {
@@ -52688,8 +53049,10 @@ ${r.stderr || r.stdout}`;
   return r.stdout;
 }
 function link(asmText, outPath, opts = {}) {
-  const as = opts.as || "as";
-  const ld = opts.ld || "ld";
+  const target = opts.target || "x64";
+  const tools = defaultTools(target);
+  const as = opts.as || tools.as;
+  const ld = opts.ld || tools.ld;
   const ownTmp = !opts.tmpDir;
   const tmp = opts.tmpDir || mkdtempSync(resolve7(tmpdir(), "sdev-link-"));
   mkdirSync4(tmp, { recursive: true });
@@ -52698,27 +53061,28 @@ function link(asmText, outPath, opts = {}) {
   const progO = resolve7(tmp, "_sdev_prog.o");
   const rtO = resolve7(tmp, "_sdev_runtime.o");
   try {
-    writeFileSync7(progS, asmText);
-    run(as, ["--64", "-o", progO, progS]);
-    run(as, ["--64", "-o", rtO, RUNTIME_S]);
+    if (target === "arm64") {
+      writeFileSync7(progS, translateToArm64(asmText));
+      run(as, ["-o", progO, progS]);
+      run(as, ["-o", rtO, RUNTIME_ARM64_S]);
+    } else {
+      writeFileSync7(progS, asmText);
+      run(as, ["--64", "-o", progO, progS]);
+      run(as, ["--64", "-o", rtO, RUNTIME_S]);
+    }
     run(ld, ["-o", outPath, rtO, progO]);
   } finally {
     if (ownTmp) rmSync2(tmp, { recursive: true, force: true });
   }
   return outPath;
 }
-var RUNTIME_S;
+var RUNTIME_S, RUNTIME_ARM64_S, NATIVE_TARGETS;
 var init_link = __esm({
   "src/lang-bridge/native/link.mjs"() {
-    RUNTIME_S = (() => {
-      if (process.env.SDEV_RUNTIME_S) return resolve7(process.env.SDEV_RUNTIME_S);
-      try {
-        const u = import.meta.url;
-        if (u) return resolve7(dirname4(fileURLToPath(u)), "runtime.s");
-      } catch {
-      }
-      return resolve7(typeof __dirname !== "undefined" ? __dirname : ".", "runtime.s");
-    })();
+    init_arm64();
+    RUNTIME_S = runtimePath("runtime.s", "SDEV_RUNTIME_S");
+    RUNTIME_ARM64_S = runtimePath("runtime-arm64.s", "SDEV_RUNTIME_ARM64_S");
+    NATIVE_TARGETS = ["x64", "arm64"];
   }
 });
 
@@ -53066,7 +53430,7 @@ BUILDING
   compile <file> [-o]     Build a .sdevc container
   run-bc <file.sdevc>     Run a container
   disasm <file>           Disassemble to bytecode text
-  native <file> [-o]      Compile to a native x86-64 binary (--emit-asm for .s)
+  native <file> [-o]      Compile to a native Linux binary (--target x64|arm64, --emit-asm for .s)
 
 FILES
   info <file>             Show everything recorded about a file
@@ -59095,7 +59459,10 @@ async function cmdDisasm(file) {
 }
 async function cmdNative(file) {
   const { generateAsm: generateAsm2 } = await Promise.resolve().then(() => (init_codegen_x64(), codegen_x64_exports));
-  const { link: link2 } = await Promise.resolve().then(() => (init_link(), link_exports));
+  const { link: link2, nativeTarget: nativeTarget2, hostTarget: hostTarget2 } = await Promise.resolve().then(() => (init_link(), link_exports));
+  const wanted = value("--target");
+  const target = wanted ? nativeTarget2(wanted) : hostTarget2();
+  if (!target) die(`unknown native target "${wanted}" \u2014 use x64 (x86-64) or arm64 (AArch64)`);
   const prepared = prepare(readSource(file), { ...runOptions(), file });
   if (prepared.runtime !== "v2") {
     die(`native builds compile sdev v2 ("Prism") \u2014 ${basename3(file)} is a v1 file. Add \`#!sdev v2\` as its first line and write it in v2, or run it with \`sdev run\` / package it with \`sdev compile\`.`);
@@ -59109,13 +59476,14 @@ async function cmdNative(file) {
   });
   const outBin = value("-o", "--out") ?? resolve8(dirname5(resolve8(file)), basename3(file).replace(/\.sdev$/, ""));
   if (flag("--emit-asm")) {
+    const { translateToArm64: translateToArm642 } = await Promise.resolve().then(() => (init_arm64(), arm64_exports));
     const asmPath = outBin + ".s";
-    writeFileSync8(asmPath, asm);
+    writeFileSync8(asmPath, target === "arm64" ? translateToArm642(asm) : asm);
     console.log("wrote", asmPath);
     return;
   }
-  link2(asm, outBin, { as: value("--as"), ld: value("--ld") });
-  console.log("wrote", outBin);
+  link2(asm, outBin, { as: value("--as"), ld: value("--ld"), target });
+  console.log("wrote", outBin, `(Linux ${target === "arm64" ? "AArch64" : "x86-64"})`);
 }
 async function cmdEdit(file) {
   if (!file) die("sdev edit <file.sdev>");
@@ -64865,10 +65233,13 @@ function cmdDoctor() {
     const codegenPath = resolve11(repoRoot, "src/lang-bridge/native/codegen-x64.mjs");
     const runtimeAsmPath = resolve11(repoRoot, "src/lang-bridge/native/runtime.s");
     const hasNative = existsSync7(codegenPath) && existsSync7(runtimeAsmPath);
+    const arm64Paths = ["arm64.mjs", "runtime-arm64.s"].map((f3) => resolve11(repoRoot, "src/lang-bridge/native", f3));
+    const hasArm64 = arm64Paths.every((f3) => existsSync7(f3));
     const arduinoIndexPath = resolve11(repoRoot, "public/arduino/library-index.json");
     const hasArduinoIndex = existsSync7(arduinoIndexPath);
     checks.push(
       { label: "Native x86-64 Codegen", ok: hasNative, detail: hasNative ? "src/lang-bridge/native/codegen-x64.mjs + runtime.s" : "missing" },
+      { label: "Native AArch64 Backend", ok: hasArm64, detail: hasArm64 ? "src/lang-bridge/native/arm64.mjs + runtime-arm64.s" : "missing" },
       { label: "Arduino Library Index", ok: hasArduinoIndex, detail: hasArduinoIndex ? arduinoIndexPath : "missing (public/arduino/library-index.json)" }
     );
   } else {
@@ -65285,6 +65656,7 @@ async function runUpdate(force = false) {
     const extras = [];
     if (r.cli.wasm) extras.push(["sdev-seed.wasm", await get2(r.cli.wasm)]);
     if (r.cli.runtime) extras.push(["runtime.s", await get2(r.cli.runtime)]);
+    if (r.cli.runtimeArm64) extras.push(["runtime-arm64.s", await get2(r.cli.runtimeArm64)]);
     const tmp = self2 + ".new";
     writeFileSync12(tmp, cli);
     chmodSync2(tmp, 493);

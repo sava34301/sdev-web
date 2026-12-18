@@ -317,7 +317,10 @@ export async function cmdNative(file: string): Promise<void> {
   const { generateAsm } = await import('../../src/lang-bridge/native/codegen-x64.mjs');
   // eslint-disable-next-line @typescript-eslint/ban-ts-comment
   // @ts-ignore
-  const { link } = await import('../../src/lang-bridge/native/link.mjs');
+  const { link, nativeTarget, hostTarget } = await import('../../src/lang-bridge/native/link.mjs');
+  const wanted = value('--target');
+  const target = wanted ? nativeTarget(wanted) : hostTarget();
+  if (!target) die(`unknown native target "${wanted}" — use x64 (x86-64) or arm64 (AArch64)`);
   const prepared = prepare(readSource(file), { ...runOptions(), file });
   if (prepared.runtime !== 'v2') {
     die(`native builds compile sdev v2 ("Prism") — ${basename(file)} is a v1 file. Add \`#!sdev v2\` as its first line and write it in v2, or run it with \`sdev run\` / package it with \`sdev compile\`.`);
@@ -331,13 +334,16 @@ export async function cmdNative(file: string): Promise<void> {
   });
   const outBin = value('-o', '--out') ?? resolve(dirname(resolve(file)), basename(file).replace(/\.sdev$/, ''));
   if (flag('--emit-asm')) {
+    // eslint-disable-next-line @typescript-eslint/ban-ts-comment
+    // @ts-ignore — plain JS module
+    const { translateToArm64 } = await import('../../src/lang-bridge/native/arm64.mjs');
     const asmPath = outBin + '.s';
-    writeFileSync(asmPath, asm);
+    writeFileSync(asmPath, target === 'arm64' ? translateToArm64(asm) : asm);
     console.log('wrote', asmPath);
     return;
   }
-  link(asm, outBin, { as: value('--as'), ld: value('--ld') });
-  console.log('wrote', outBin);
+  link(asm, outBin, { as: value('--as'), ld: value('--ld'), target });
+  console.log('wrote', outBin, `(Linux ${target === 'arm64' ? 'AArch64' : 'x86-64'})`);
 }
 
 export async function cmdEdit(file: string | undefined): Promise<void> {

@@ -68,6 +68,29 @@ True C++-style zero-host: SDEV's own compiler and native backend compiled to sta
 
 ---
 
+## Linux AArch64 (ARM64)
+
+`sdev native prog.sdev --target arm64` builds the same program for ARM64
+Linux. The x86-64 codegen's output is translated instruction by instruction
+([src/lang-bridge/native/arm64.mjs](../../src/lang-bridge/native/arm64.mjs),
+and in SDEV [lang/native/codegen_arm64.sdev](../../lang/native/codegen_arm64.sdev))
+and linked against [runtime-arm64.s](../../src/lang-bridge/native/runtime-arm64.s),
+built from [runtime-arm64.c](../../src/lang-bridge/native/runtime-arm64.c): the
+same helpers, heap layouts, float formatting and `sdev:` host protocol as
+`runtime.s`, over raw AArch64 syscalls with no libc. Generated code keeps its
+value stack in `x28` and its frame in `x29`; the real `sp` belongs to the
+runtime.
+
+```bash
+sdev native prog.sdev --target arm64 -o prog      # aarch64-linux-gnu-as/ld on x86-64 hosts
+qemu-aarch64 ./prog                               # or run ./prog on the ARM64 machine
+npm run test:native-arm64                         # the native suite as ARM64 binaries
+```
+
+The zero-host `sdev-vm native` path below still emits x86-64 only.
+
+---
+
 ## Path C — Zero-Cost Windows x86-64 PE/COFF (`.exe`) Emitter
 
 On Windows, SDEV generates standalone 64-bit console executables (`PE32+`) directly from raw machine code without Visual Studio, MSVC, MinGW/GCC, or paid EV/OV signing certificates:

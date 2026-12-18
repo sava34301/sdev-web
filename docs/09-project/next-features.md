@@ -151,6 +151,14 @@ everywhere; the VS Code extension can switch to it later.
 after; Mach-O output for macOS. Same gate as x64: native output equals VM
 output on the native test suite.
 **Done when:** the native suite passes on an ARM64 Linux machine.
+**Status (2026-12-18):** ARM64 done. `src/lang-bridge/native/arm64.mjs`
+translates the x64 codegen's output (one code generator, two machines);
+`lang/native/codegen_arm64.sdev` is the same translator written in SDEV and
+prints the same bytes for every suite program; `runtime-arm64.s` is built from
+`runtime-arm64.c`. The suite (90 programs) passes under qemu-aarch64:
+`npm run test:native-arm64`. Not done yet: RISC-V, Mach-O, and the zero-host
+`sdev-vm native` driver, whose bytecode-threaded codegen (`codegen_x64.sdev`)
+uses shapes the translator does not cover.
 
 ### 14. Python runtime for `!#ai` files — M
 Already on the roadmap. `public/sdev-interpreter.py` gains the

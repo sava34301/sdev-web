@@ -17,7 +17,7 @@ code that browsers, Node and Electron require in order to start SDEV at all.
 - [x] 10. `needs …` permissions for shared programs
 - [x] 11. `sdev lock` writes SHA-256-pinned `sdev.lock`; `sdev run` pins and checks it, `--frozen` fails on change (`test:lockfile`)
 - [x] 12. `sdev lsp` language server
-- [ ] 13. ARM64 (then RISC-V) native backend
+- [x] 13. ARM64 native backend — the x86-64 codegen's output is translated line by line to AArch64 (`src/lang-bridge/native/arm64.mjs`, and its SDEV twin `lang/native/codegen_arm64.sdev`, byte-identical on the whole suite) and linked against `runtime-arm64.s` (freestanding C port of every runtime helper, raw AArch64 syscalls, no libc); `sdev native --target arm64`; the native suite passes under qemu-aarch64 (`test:native-arm64`). Still open: RISC-V, Mach-O for macOS, and an AArch64 path for the zero-host `sdev-vm native` driver
 - [x] 14. Python runtime for `!#ai` files
 - [ ] 15. One program, every view (text / dialect / visual)
 
