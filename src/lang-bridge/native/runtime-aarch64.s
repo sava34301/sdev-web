@@ -10,6 +10,8 @@
 //   sdev_halt         stop the machine with an exit code
 //   sdev_irq          IRQ entry: acknowledge at the GIC, call on_interrupt(id)
 //   sdev_irq_enable / sdev_irq_disable / sdev_irq_trigger   GICv2 control
+//   sdev_lock_acquire / try / release   spin locks that yield while waiting
+//   sdev_mmu_on       identity map: RAM cached, everything else device
 //   sdev_task_spawn / join / done, sdev_tasks_preempt   tasks: round-robin,
 //                     switched by `svc #0` (task_yield) or the timer interrupt
 //
@@ -72,6 +74,10 @@ _start:
     str xzr, [x0], #8
     b .Lzero
 .Lzeroed:
+    ldr x0, =__mmu
+    cbz x0, .Lmmu_done
+    bl sdev_mmu_on
+.Lmmu_done:
     ldr x0, =sdev_task_state
     mov x1, #1
     str x1, [x0]                       // the main program is task 0, ready
@@ -84,6 +90,47 @@ _start:
 
     .text
     .p2align 2
+
+// Identity-map the address space in 1 GiB blocks: the blocks holding
+// [__ram_start, __ram_end) as normal write-back cached memory, every other
+// block as device memory. Then turn on the MMU and both caches. Atomics need
+// this: exclusive loads/stores are only dependable on normal memory.
+sdev_mmu_on:
+    ldr x0, =sdev_page_table
+    ldr x1, =__ram_start
+    lsr x1, x1, #30                    // first RAM block
+    ldr x2, =__ram_end
+    sub x2, x2, #1
+    lsr x2, x2, #30                    // last RAM block
+    mov x3, #0                         // block index
+    ldr x5, =0x0000000000000705        // normal: AttrIndx 1, inner shareable, AF
+    ldr x6, =0x0060000000000401        // device: AttrIndx 0, AF, never execute
+1:  lsl x4, x3, #30
+    cmp x3, x1
+    b.lo 2f
+    cmp x3, x2
+    b.hi 2f
+    orr x4, x4, x5
+    b 3f
+2:  orr x4, x4, x6
+3:  str x4, [x0, x3, lsl #3]
+    add x3, x3, #1
+    cmp x3, #512
+    b.lo 1b
+
+    ldr x1, =0xff00                    // MAIR: attr0 Device-nGnRnE, attr1 normal WB
+    msr mair_el1, x1
+    ldr x1, =0x100803519               // TCR: T0SZ=25 (39-bit VA, starts at level 1), 4K
+    msr tcr_el1, x1                    //   granule, WB inner/outer, inner shareable,
+    msr ttbr0_el1, x0                  //   no TTBR1 walks, 36-bit physical
+    isb
+    tlbi vmalle1
+    dsb ish
+    isb
+    ldr x1, =0x30d01805                // SCTLR: RES1 bits + M (MMU), C, I (caches)
+    msr sctlr_el1, x1
+    isb
+    ret
 
 // x0 = byte
     .globl sdev_putc
@@ -257,7 +304,10 @@ sdev_irq:
     str x0, [sp, #-16]!                // our convention: argument on the stack
     blr x1
     add sp, sp, #16
-2:  str w20, [x19, #0x10]              // GICC_EOIR
+    b 3f
+2:  bl sdev_irq_disable                // nobody handles it: switch it off, or a
+                                       // level interrupt would fire forever
+3:  str w20, [x19, #0x10]              // GICC_EOIR
     b sdev_exc_return
 
 // Synchronous exceptions: `svc #0` is task_yield; anything else is a fault.
@@ -272,6 +322,7 @@ sdev_sync:
 
 // Round-robin: save this task's frame, resume the next ready task.
 sdev_switch:
+    clrex                              // a half-done ldxr/stxr pair must retry
     ldr x1, =sdev_task_cur
     ldr x2, [x1]
     ldr x3, =sdev_task_sp
@@ -400,6 +451,47 @@ sdev_task_done:
     cset x0, eq
 1:  ret
 
+// ---- locks ------------------------------------------------------------------
+//
+// A lock is a 32-bit word: 0 free, 1 held. Acquire uses an exclusive load with
+// acquire ordering; release is a store with release ordering, so everything
+// done while holding the lock is visible to the next holder.
+
+// x0 = lock address. Waits (yielding to other tasks) until it is ours.
+    .globl sdev_lock_acquire
+sdev_lock_acquire:
+1:  ldaxr w1, [x0]
+    cbnz w1, 2f
+    mov w2, #1
+    stxr w3, w2, [x0]
+    cbnz w3, 1b                        // lost the reservation: try again
+    mov x0, #0
+    ret
+2:  clrex
+    svc #0                             // held: let the holder run
+    b 1b
+
+// x0 = lock address. 1 if we took it, 0 if someone holds it.
+    .globl sdev_lock_try
+sdev_lock_try:
+1:  ldaxr w1, [x0]
+    cbnz w1, 2f
+    mov w2, #1
+    stxr w3, w2, [x0]
+    cbnz w3, 1b
+    mov x0, #1
+    ret
+2:  clrex
+    mov x0, #0
+    ret
+
+// x0 = lock address.
+    .globl sdev_lock_release
+sdev_lock_release:
+    stlr wzr, [x0]
+    mov x0, #0
+    ret
+
 // x0 = ticks per time slice, or 0 to stop preempting.
     .globl sdev_tasks_preempt
 sdev_tasks_preempt:
@@ -407,6 +499,10 @@ sdev_tasks_preempt:
     mov x29, sp
     str x19, [sp, #16]
     mov x19, x0
+    // Stop the timer before giving the timer interrupt back: a tick that
+    // arrived with the slice already 0 would find nobody to re-arm it.
+    msr cntp_ctl_el0, xzr
+    isb
     ldr x1, =sdev_slice
     str x0, [x1]
     cbz x0, 1f
@@ -500,6 +596,9 @@ sdev_irq_trigger:
     .ltorg
 
     .bss
+    .p2align 12
+sdev_page_table:
+    .space 4096
     .p2align 3
 sdev_gic_ready:
     .quad 0

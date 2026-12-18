@@ -38,10 +38,18 @@
 //                               owns the timer interrupt
 // Up to 7 tasks besides the main program, 16 KiB of stack each.
 //
+// Atomics and locks on 32-bit words (same names as lang/stdlib/v2/atomic.sdev):
+//   atomic_load(addr)  atomic_store(addr, v)      acquire / release ordering
+//   atomic_add(addr, n) → the new value   atomic_swap(addr, v) → the old value
+//   atomic_cas(addr, expected, new) → 1 if it was `expected` and is now `new`
+//   lock_acquire(addr) (yields while held)  lock_try(addr) → 1/0  lock_release(addr)
+// Values read back are zero-extended, like peek32.
+//
 // A program receives interrupts by defining `to on_interrupt with id`; the
 // runtime acknowledges each one at the GIC, calls it, then returns to the
 // interrupted code. A timer keeps interrupting until the handler restarts or
-// stops it, as on the hardware.
+// stops it, as on the hardware. A program without on_interrupt has each
+// interrupt that arrives switched off at the GIC instead.
 //
 // Function values: `ref f` is f's code address and `call v(args)` calls it.
 //
@@ -64,7 +72,22 @@ export const HW_INTRINSICS = new Set([
   'irq_enable', 'irq_disable', 'irq_trigger',
   'timer_irq', 'timer_start', 'timer_stop', 'timer_now', 'timer_freq',
   'task_spawn', 'task_yield', 'task_join', 'task_done', 'task_id', 'tasks_preempt',
+  'atomic_load', 'atomic_store', 'atomic_add', 'atomic_swap', 'atomic_cas',
+  'lock_acquire', 'lock_release', 'lock_try',
 ]);
+
+// Atomic read-modify-write on a 32-bit word: [arity, body]. On entry x1 is
+// the address, x2 / x4 the other arguments; `retry` reruns the exclusive pair.
+const ATOMIC = {
+  atomic_load: [1, () => ['ldar w0, [x1]']],
+  atomic_store: [2, () => ['stlr w2, [x1]', 'mov x0, #0']],
+  atomic_add: [2, (retry) => [`${retry}:`, 'ldaxr w0, [x1]', 'add w0, w0, w2', 'stlxr w3, w0, [x1]', `cbnz w3, ${retry}`]],
+  atomic_swap: [2, (retry) => [`${retry}:`, 'ldaxr w0, [x1]', 'stlxr w3, w2, [x1]', `cbnz w3, ${retry}`]],
+  atomic_cas: [3, (retry, fail, done) => [
+    `${retry}:`, 'ldaxr w0, [x1]', 'cmp w0, w2', `b.ne ${fail}`, 'stlxr w3, w4, [x1]', `cbnz w3, ${retry}`,
+    'mov x0, #1', `b ${done}`, `${fail}:`, 'clrex', 'mov x0, #0', `${done}:`,
+  ]],
+};
 
 // Intrinsics that are a fixed instruction sequence: [arity, lines].
 const FIXED = {
@@ -83,9 +106,10 @@ const FIXED = {
 const RUNTIME_CALL = {
   irq_enable: 'sdev_irq_enable', irq_disable: 'sdev_irq_disable', irq_trigger: 'sdev_irq_trigger',
   task_join: 'sdev_task_join', task_done: 'sdev_task_done', tasks_preempt: 'sdev_tasks_preempt',
+  lock_acquire: 'sdev_lock_acquire', lock_release: 'sdev_lock_release', lock_try: 'sdev_lock_try',
 };
 
-const HW_LIBRARY = /(^|[\\/])lang[\\/]stdlib[\\/]v2[\\/](hw|irq|tasks)\.sdev$/;
+const HW_LIBRARY = /(^|[\\/])lang[\\/]stdlib[\\/]v2[\\/](hw|irq|tasks|atomic)\.sdev$/;
 
 const LOAD = { peek8: 'ldrb w0', peek16: 'ldrh w0', peek32: 'ldr w0', peek64: 'ldr x0' };
 const STORE = { poke8: 'strb w0', poke16: 'strh w0', poke32: 'str w0', poke64: 'str x0' };
@@ -304,6 +328,18 @@ function emitIntrinsic(e, em, locals, tys) {
     em.L('    mov x1, x0');
     em.pop('x0');
     em.L('    bl sdev_task_spawn');
+    return;
+  }
+  if (ATOMIC[e.name]) {
+    const [n, body] = ATOMIC[e.name];
+    arity(e, n);
+    e.args.forEach((a) => { emitExpr(a, em, locals, tys); em.push(); });
+    if (n === 3) em.pop('x4');
+    if (n >= 2) em.pop('x2');
+    em.pop('x1');
+    for (const l of body(em.gensym('aretry'), em.gensym('afail'), em.gensym('adone'))) {
+      em.L(l.endsWith(':') ? l : `    ${l}`);
+    }
     return;
   }
   if (FIXED[e.name]) {

@@ -123,10 +123,13 @@ const CASES = [
   { name: 'timer-ticks-from-el2', src: TICKS, out: 'irq 5\ntick 1\ntick 2\ntick 3\n1\ndone\n', machine: 'virt,virtualization=on' },
   {
     name: 'timer-irq-disable',
-    src: IRQ + 'to on_interrupt with id\n  say "tick"\n  set _ to timer_start(timer_freq() / 50)\n  return 0\nend\n' +
-      'set _ to irq_enable(timer_irq())\nset _ to interrupts_on()\nset _ to timer_start(1000)\nset _ to wait_for_interrupt()\n' +
-      'set _ to irq_disable(timer_irq())\nset t to timer_now()\nwhile timer_now() - t < timer_freq() / 10\n  set _ to 0\nend\nsay "quiet"',
-    out: 'tick\nquiet\n',
+    // The timer expires while its interrupt is disabled at the GIC: nothing
+    // arrives. Enabling it lets the waiting (level) interrupt through once.
+    src: IRQ + 'to on_interrupt with id\n  say "tick"\n  set _ to timer_stop()\n  return 0\nend\n' +
+      'to spin with ticks\n  set t to timer_now()\n  while timer_now() - t < ticks\n    set _ to 0\n  end\n  return 0\nend\n' +
+      'set _ to irq_enable(timer_irq())\nset _ to irq_disable(timer_irq())\nset _ to interrupts_on()\nset _ to timer_start(1000)\n' +
+      'set _ to spin(100000)\nsay "quiet"\nset _ to irq_enable(timer_irq())\nset _ to spin(100000)\nsay "done"',
+    out: 'quiet\ntick\ndone\n',
   },
   {
     name: 'timer-masked-wfi',
@@ -157,6 +160,20 @@ CASES.push(
   { name: 'tasks-preempt-from-el2', src: HW + IRQ + TASKS + "set stop to 0x4400_0000\nset counts to 0x4400_0010\n\n# Never yields: only a timer interrupt can take the CPU away from it.\nto spin with slot\n  set n to 0\n  while peek32(stop) is 0\n    set n to n + 1\n    set _ to poke32(counts + slot * 4, n)\n  end\n  return slot\nend\n\nset _ to poke32(stop, 0)\nset _ to poke32(counts, 0)\nset _ to poke32(counts + 4, 0)\nset _ to tasks_preempt(timer_freq() / 1000)\nset a to task_spawn(ref spin, 0)\nset b to task_spawn(ref spin, 1)\nwhile peek32(counts) is 0 or peek32(counts + 4) is 0\n  set _ to task_yield()\nend\nsay \"both spinners ran, main still runs\"\nset _ to poke32(stop, 1)\nsay task_join(a) + task_join(b)\nset _ to tasks_preempt(0)\nsay \"done\"\n", out: 'both spinners ran, main still runs\n1\ndone\n', machine: 'virt,virtualization=on' },
 );
 
+const ATOMIC = 'use "lang/stdlib/v2/atomic.sdev"\n';
+CASES.push(
+  { name: 'atomics-basic', src: ATOMIC + "set c to 0x4400_0100\nset _ to atomic_store(c, 5)\nsay atomic_add(c, 3)\nsay atomic_swap(c, 20)\nsay atomic_load(c)\nsay atomic_cas(c, 7, 1)\nsay atomic_cas(c, 20, 1)\nsay atomic_load(c)\nset l to 0x4400_0200\nset _ to atomic_store(l, 0)\nsay lock_try(l)\nsay lock_try(l)\nset _ to lock_release(l)\nset _ to lock_acquire(l)\nsay lock_try(l)\nset _ to lock_release(l)\nsay \"ok\"\n", out: '8\n8\n20\n0\n1\n1\n1\n0\n0\nok\n', hosted: true },
+  // Two preempted tasks, 20000 rounds each: the plain peek/poke counter loses
+  // thousands of updates, the atomic and the lock-guarded ones lose none.
+  { name: 'atomics-race', src: ATOMIC + IRQ + TASKS + "set racy to 0x4400_0000\nset counted to 0x4400_0010\nset guarded to 0x4400_0020\nset lock to 0x4400_0030\n\nto bump with rounds\n  set i to 0\n  while i < rounds\n    set seen to peek32(racy)\n    set d to 0\n    while d < 20\n      set d to d + 1\n    end\n    set _ to poke32(racy, seen + 1)\n    set _ to atomic_add(counted, 1)\n    set _ to lock_acquire(lock)\n    set seen to peek32(guarded)\n    set d to 0\n    while d < 20\n      set d to d + 1\n    end\n    set _ to poke32(guarded, seen + 1)\n    set _ to lock_release(lock)\n    set i to i + 1\n  end\n  return 0\nend\n\nset _ to atomic_store(racy, 0)\nset _ to atomic_store(counted, 0)\nset _ to atomic_store(guarded, 0)\nset _ to atomic_store(lock, 0)\nset _ to tasks_preempt(timer_freq() / 20000)\nset a to task_spawn(ref bump, 20000)\nset b to task_spawn(ref bump, 20000)\nset _ to task_join(a) + task_join(b)\nset _ to tasks_preempt(0)\nsay atomic_load(counted)\nsay atomic_load(guarded)\nsay atomic_load(racy) < 40000\n", out: '40000\n40000\n1\n' },
+  {
+    name: 'mmu-on',
+    // SCTLR_EL1: M (MMU), C (data cache) and I (instruction cache) are set.
+    src: HW + 'set _ to asm("mrs x1, sctlr_el1; movz x2, #0x4400, lsl #16; str x1, [x2]")\nset v to peek64(0x4400_0000)\nsay v % 2\nsay (v / 4) % 2\nsay (v / 4096) % 2',
+    out: '1\n1\n1\n',
+  },
+);
+
 const ERRORS = [
   { name: 'no-floats', src: 'say 1.5', match: /floating point is not supported/ },
   { name: 'no-lists', src: 'set xs to [1, 2]', match: /lists is not supported/ },
@@ -165,6 +182,7 @@ const ERRORS = [
   { name: 'handler-arity', src: 'to on_interrupt\n  return 0\nend', match: /on_interrupt must take exactly one parameter/ },
   { name: 'spawn-arity', src: 'to two with a b\n  return a\nend\nset t to task_spawn(ref two, 1)', match: /task_spawn runs two with one argument/ },
   { name: 'no-closures', src: 'set f to make with x\n  return x\nend', match: /closures/ },
+  { name: 'atomic-arity', src: 'say atomic_cas(1, 2)', match: /atomic_cas takes 3 argument/ },
   { name: 'text-outside-say', src: 'set s to "a" + 1', match: /joining text with \+ works directly in say/ },
 ];
 
@@ -235,6 +253,11 @@ try {
   const h = spawnSync(process.execPath, [join(ROOT, 'bin/sdevhost.mjs'), stuck], { encoding: 'utf8', cwd: ROOT, timeout: 60000 });
   if (/would sleep forever/.test(h.stdout + h.stderr)) ok('hosted wait_for_interrupt with nothing to wake it');
   else bad('hosted wait_for_interrupt with nothing to wake it', `  exit ${h.status}: ${(h.stdout + h.stderr).trim()}`);
+  const held = join(dir, 'held.sdev');
+  writeFileSync(held, '#!sdev v2\n' + ATOMIC + 'set _ to lock_acquire(0x100)\nset _ to lock_acquire(0x100)\n');
+  const hh = spawnSync(process.execPath, [join(ROOT, 'bin/sdevhost.mjs'), held], { encoding: 'utf8', cwd: ROOT, timeout: 60000 });
+  if (/already held and nothing else can run/.test(hh.stdout + hh.stderr)) ok('hosted lock_acquire on a held lock');
+  else bad('hosted lock_acquire on a held lock', `  exit ${hh.status}: ${(hh.stdout + hh.stderr).trim()}`);
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

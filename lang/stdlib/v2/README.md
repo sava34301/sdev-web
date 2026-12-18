@@ -9,6 +9,7 @@
 
 | File | Purpose |
 | :--- | :--- |
+| `atomic.sdev` | SDEV Standard Library: Atomics & Locks (v2) — atomic_load/store/add/swap/cas, lock_acquire/try/release on 32-bit words; simulated on hosted runtimes, exclusive load/store on bare metal. |
 | `bits.sdev` | SDEV Standard Library: Bits & Binary Operations (v2) — authored in SDEV. |
 | `buffer.sdev` | SDEV Standard Library: Byte Buffers, Hex, Base64 & Hashing |
 | `func.sdev` | SDEV Standard Library: Functional Combinators (v2) — authored in SDEV. |
