@@ -27,6 +27,22 @@ export function tokenize(src) {
     if (c === '#') { while (i < src.length && src[i] !== '\n') i++; continue; }
     if (c === '/' && src[i + 1] === '/') { while (i < src.length && src[i] !== '\n') i++; continue; }
 
+    // Radix literals: 0x / 0b / 0o, underscores allowed as separators
+    // (0x0900_0000). Mirrored by the lexer in lang/compiler/driver.sdev.
+    if (c === '0' && /[xXbBoO]/.test(src[i + 1] || '')) {
+      const base = { x: 16, b: 2, o: 8 }[src[i + 1].toLowerCase()];
+      const digit = base === 16 ? /[0-9a-fA-F_]/ : base === 8 ? /[0-7_]/ : /[01_]/;
+      let j = i + 2;
+      let s = '';
+      while (j < src.length && digit.test(src[j])) { if (src[j] !== '_') s += src[j]; j++; }
+      if (s.length) {
+        col += j - i;
+        i = j;
+        tokens.push({ type: 'NUM', value: parseInt(s, base), line, col, isFloat: false });
+        continue;
+      }
+    }
+
     if (/[0-9]/.test(c)) {
       let s = '';
       while (i < src.length && /[0-9.]/.test(src[i])) { s += src[i++]; col++; }

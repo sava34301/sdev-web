@@ -13,6 +13,7 @@
 | `buffer.sdev` | SDEV Standard Library: Byte Buffers, Hex, Base64 & Hashing |
 | `func.sdev` | SDEV Standard Library: Functional Combinators (v2) — authored in SDEV. |
 | `graphics.sdev` | SDEV Standard Library: 2D Canvas Graphics Engine (lang/stdlib/v2/graphics.sdev) |
+| `hw.sdev` | SDEV Standard Library: Hardware Access (v2) — peek/poke MMIO, barrier, asm; simulated on hosted runtimes, real instructions on bare metal. |
 | `json.sdev` | SDEV Standard Library: JSON Serialization & Parsing (v2) — authored in SDEV. |
 | `list.sdev` | SDEV Standard Library: Lists & Sequences (v2) — authored in SDEV. |
 | `math.sdev` | SDEV Standard Library: Mathematics & Numerics (v2) — authored in SDEV. |

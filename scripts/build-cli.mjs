@@ -71,6 +71,8 @@ chmodSync(resolve(outDir, 'sdev.mjs'), 0o755);
 for (const [from, to] of [
   ['public/wasm/sdev-seed.wasm', 'sdev-seed.wasm'],
   ['src/lang-bridge/native/runtime.s', 'runtime.s'],
+  ['src/lang-bridge/native/runtime-aarch64.s', 'runtime-aarch64.s'],
+  ['src/lang-bridge/native/aarch64-virt.ld', 'aarch64-virt.ld'],
 ]) {
   const src = resolve(root, from);
   if (existsSync(src)) copyFileSync(src, resolve(outDir, to));
