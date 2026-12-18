@@ -97,6 +97,7 @@ const RuntimeExplorerPanel = lazy(() => import('@/components/ide/RuntimeExplorer
 const TimeTravelDebugger = lazy(() => import('@/components/ide/TimeTravelDebugger').then(m => ({ default: m.TimeTravelDebugger })));
 const LiveClassroomPanel = lazy(() => import('@/components/ide/LiveClassroomPanel').then(m => ({ default: m.LiveClassroomPanel })));
 const ConceptMapPanel = lazy(() => import('@/components/ide/ConceptMapPanel').then(m => ({ default: m.ConceptMapPanel })));
+const ProgramViewsPanel = lazy(() => import('@/components/ide/ProgramViewsPanel').then(m => ({ default: m.ProgramViewsPanel })));
 const LiveScratchpadPanel = lazy(() => import('@/components/ide/LiveScratchpadPanel').then(m => ({ default: m.LiveScratchpadPanel })));
 const WasiComponentDialog = lazy(() => import('@/components/ide/WasiComponentDialog').then(m => ({ default: m.WasiComponentDialog })));
 const GitHubPushDialog = lazy(() => import('@/components/ide/GitHubPushDialog').then(m => ({ default: m.GitHubPushDialog })));
@@ -1872,6 +1873,15 @@ export default function IDEPage() {
           userId={user?.id}
           onInsertCode={(snippet, label) => insertOrCreateCode(snippet, label)}
           onOpenAsFile={(name, code) => openExampleAsFile(name, code)}
+        />
+      )}
+      {sidePanel === 'views' && (
+        <ProgramViewsPanel
+          code={activeFile?.content ?? ''}
+          onChange={(next) => {
+            if (activeFile) updateActiveContent(next);
+            else newFile(null, next, 'main.sdev');
+          }}
         />
       )}
       {sidePanel === 'runtime' && (

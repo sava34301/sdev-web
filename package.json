@@ -98,7 +98,8 @@
     "test:tdd-features": "node scripts/run-ts.mjs scripts/test-new-features-tdd.ts",
     "security:scan": "npx ecc-agentshield scan --path remotion-pitch --format terminal",
     "test:why": "node scripts/run-ts.mjs scripts/test-why.ts",
-    "test:messages": "node scripts/run-ts.mjs scripts/test-messages.ts"
+    "test:messages": "node scripts/run-ts.mjs scripts/test-messages.ts",
+    "test:views": "node scripts/run-ts.mjs scripts/test-views.ts"
   },
   "main": "electron/main.cjs",
   "dependencies": {

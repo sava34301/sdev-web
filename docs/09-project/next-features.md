@@ -175,6 +175,14 @@ read and write the same canonical v2. An edit in any view updates the others;
 anything the visual view can't show stays as an editable text island.
 **Done when:** a program round-trips text → visual → text byte-identically
 when nothing was changed.
+**Status (2026-12-18):** the design-independent part is done.
+`src/lang/views/blocks.ts` is a lossless block model of canonical v2. Anything
+it cannot print back exactly stays a text island. `sync.ts` merges dialect
+edits line by line. The IDE's **Views** panel edits one program as blocks or
+in your dialect. `npm run test:views` round-trips every repository program
+(2,200+) text → blocks → text and text → Сдев → text byte for byte. More than
+99% of v2 lines show as blocks. Still open: choosing the visual design
+(Inside the app or Comic) and building that look on this model.
 
 ---
 

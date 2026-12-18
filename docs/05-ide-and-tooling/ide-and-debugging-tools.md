@@ -40,6 +40,7 @@ When the understanding agent or human-language translator rewrites a file:
 | **Hardware** (`HardwarePanel`) | Activity Bar | Board picker (30 MCUs), Arduino Library Manager search (10,232 libraries), cloud/CLI compile, Web Serial / WebUSB flashing, and **In-Browser Hardware Simulator**. |
 | **Runtime & API Explorer** | `F1` on symbol | Searchable browser for all 881 canonical APIs across 16 modules, target badges (`v1`, `WASM`, `x64`, `WEB`, `CLI`, `MCU`), and `SDEV001`–`SDEV015` diagnostic reference. |
 | **Live Classroom & Pair Rooms** | Activity Bar | Real-time collaborative editing and shared execution output (`LiveClassroomPanel`). |
+| **Views** (`ProgramViewsPanel`) | Activity Bar | The open program as editable blocks and in your personal dialect; every edit writes canonical sdev v2 back to the editor (see [One program, every view](#one-program-every-view-srclangviews)). |
 | **Personal sdev** | Activity Bar | Switch active dialect, install `@user/lib` packages, toggle extensions, and export dialect docs (`PersonalPanel`). |
 | **Settings** (`IdeSettingsPanel`) | Activity Bar | Font size/family, tab size, word wrap, auto-save, 5 IDE themes (`Sky Dark`, `Midnight`, `Open Sky`, `Sunset`, `Cloud`), AI Brain settings, and runtime toggle. |
 
@@ -133,6 +134,40 @@ Open it from the graduation-cap button in the activity bar, or from **Open Conce
 - comments and strings never count as concepts;
 - progress is kept per user;
 - the translated v2 programs print exactly what the v1 originals print.
+
+### One program, every view (`src/lang/views/`)
+
+Text, your personal dialect and the block view are three ways to read and
+edit **one** program: its canonical sdev v2 text. Open **Views** in the
+activity bar (the blocks icon). It loads only when you open it.
+
+- **Blocks** shows each statement as a block with editable slots: the
+  condition of an `if`, the target and value of a `set`, a function's name and
+  parameters, and so on. `else if` branches, `else`, `attempt … rescue`,
+  `kind` bodies and list or tome literals that span several lines are all
+  blocks too. You can add, remove and move blocks. Each edit prints the
+  program again as canonical v2 and puts it in the editor. Lines you did not
+  touch stay exactly as they were, including their spacing and their
+  `# comments`.
+- Anything the blocks cannot show stays as a **text island**, editable as text.
+  That covers `make … end` lambdas, lines with unusual spacing, unbalanced
+  blocks and lines from other editions. A line only becomes a block when
+  printing the block gives back that exact line.
+- **Your dialect** (the tab is named after it) shows the same program in your
+  active personal dialect. **Apply** turns your changes back into canonical
+  sdev. Lines whose dialect text you did not change keep their canonical text
+  byte for byte. Only new or edited lines are translated.
+
+`readBlocks`/`printBlocks` (`blocks.ts`) and `dialectView`/`fromDialectEdit`
+(`sync.ts`) are pure functions that any visual design can build on. The panel
+is deliberately plain until the visual design is chosen.
+
+`npm run test:views` is the gate. It reads every `.sdev` file in the
+repository and every ```` ```sdev ```` docs cell (more than 2,200 programs).
+Each must round-trip text → blocks → text byte for byte. Each v2 program must
+also round-trip text → Сдев → text. Edits must change only what they touch,
+and edited programs must still parse. More than 99% of the lines in v2
+programs show as blocks rather than text islands.
 
 ### `.sdevbook` notebooks and runnable docs (`src/lang/tools/book.ts`)
 
