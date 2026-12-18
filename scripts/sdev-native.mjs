@@ -12,9 +12,14 @@ import { resolve, basename, dirname, isAbsolute } from 'node:path';
 import { generateAsm } from '../src/lang-bridge/native/codegen-x64.mjs';
 import { link } from '../src/lang-bridge/native/link.mjs';
 import { linkPe } from '../src/lang-bridge/native/pe.mjs';
+import { generateAsmAarch64 } from '../src/lang-bridge/native/codegen-aarch64.mjs';
+import { linkAarch64 } from '../src/lang-bridge/native/link-aarch64.mjs';
+
+const AARCH64_TARGETS = new Set(['aarch64-none', 'aarch64', 'arm64', 'aarch64-virt']);
 
 function usage() {
-  console.error('usage: sdev-native <file.sdev> [-o out] [--emit-asm] [--target windows|linux] [--format pe|elf] [--as PATH] [--ld PATH]');
+  console.error('usage: sdev-native <file.sdev> [-o out] [--emit-asm] [--target windows|linux|aarch64-none] [--format pe|elf] [--as PATH] [--ld PATH]\n' +
+    '       aarch64-none (bare metal): [--linker-script FILE] [--bin FILE] [--no-semihost]');
   process.exit(2);
 }
 
@@ -38,7 +43,7 @@ function extractSayMessages(source) {
 function main() {
   const argv = process.argv.slice(2);
   if (argv.length === 0) usage();
-  let src = null, out = null, emitAsm = false, asBin, ldBin;
+  let src = null, out = null, emitAsm = false, asBin, ldBin, linkerScript, binOut, semihost = true;
   let target = process.platform === 'win32' ? 'windows' : 'linux';
 
   for (let i = 0; i < argv.length; i++) {
@@ -49,6 +54,9 @@ function main() {
     else if (a === '--format') target = argv[++i] === 'pe' ? 'windows' : 'linux';
     else if (a === '--as') asBin = argv[++i];
     else if (a === '--ld') ldBin = argv[++i];
+    else if (a === '--linker-script') linkerScript = argv[++i];
+    else if (a === '--bin') binOut = argv[++i];
+    else if (a === '--no-semihost') semihost = false;
     else if (a.startsWith('-')) usage();
     else src = a;
   }
@@ -67,6 +75,20 @@ function main() {
 
   if (target === 'windows' && !outBin.endsWith('.exe')) {
     outBin += '.exe';
+  }
+
+  if (AARCH64_TARGETS.has(target)) {
+    const asm = generateAsmAarch64(source, { readModule });
+    if (emitAsm) {
+      writeFileSync(outBin + '.s', asm);
+      console.log(`wrote ${outBin}.s`);
+      return;
+    }
+    const elf = outBin.endsWith('.elf') ? outBin : outBin + '.elf';
+    linkAarch64(asm, elf, { as: asBin, ld: ldBin, linkerScript, semihost, bin: binOut });
+    console.log(`wrote ${elf} (AArch64 bare-metal ELF)${binOut ? ` and ${binOut} (flat binary)` : ''}`);
+    console.log(`run it: qemu-system-aarch64 -M virt -cpu cortex-a53 -nographic${semihost ? ' -semihosting' : ''} -kernel ${elf}`);
+    return;
   }
 
   if (emitAsm) {

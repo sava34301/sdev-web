@@ -17,6 +17,24 @@
 
 set src to read_file("<stdin>")
 use "lang/compiler/codegen.sdev"
+
+# Value of one digit of a 0x / 0b / 0o literal, or -1 if c is not a digit.
+to radix_digit with c
+  if is_digit(c)
+    return c - 48
+  end
+  if c >= 97
+    if c <= 102
+      return c - 87
+    end
+  end
+  if c >= 65
+    if c <= 70
+      return c - 55
+    end
+  end
+  return 0 - 1
+end
 set src to prelink_source(src)
 
 # ---- lexer: fills tk_kind / tk_num / tk_num2 / tk_txt / tk_count ----------
@@ -64,6 +82,55 @@ while _i < _srclen
             end
           else
           if is_digit(_c)
+            # Radix literals 0x / 0b / 0o with optional _ separators,
+            # mirroring src/lang-bridge/v2-lexer.mjs.
+            set _radix to 0
+            if _c is 48
+              if _i + 1 < _srclen
+                set _rc to ord(src, _i + 1)
+                if _rc is 120 or _rc is 88
+                  set _radix to 16
+                end
+                if _rc is 98 or _rc is 66
+                  set _radix to 2
+                end
+                if _rc is 111 or _rc is 79
+                  set _radix to 8
+                end
+              end
+            end
+            set _nd to 0
+            if _radix > 0
+              set _j to _i + 2
+              set _v to 0
+              set _going to 1
+              while _going
+                if _j >= _srclen
+                  set _going to 0
+                else
+                  set _rc to ord(src, _j)
+                  set _d to radix_digit(_rc)
+                  if _rc is 95
+                    set _j to _j + 1
+                  else
+                    if _d >= 0 and _d < _radix
+                      set _v to _v * _radix + _d
+                      set _nd to _nd + 1
+                      set _j to _j + 1
+                    else
+                      set _going to 0
+                    end
+                  end
+                end
+              end
+            end
+            if _nd > 0
+              set tk_kind[tk_count] to 1
+              set tk_num[tk_count] to _v
+              set tk_num2[tk_count] to 0
+              set tk_count to tk_count + 1
+              set _i to _j
+            else
             set _j to _i
             set _going to 1
             while _going
@@ -118,6 +185,7 @@ while _i < _srclen
             set tk_num2[tk_count] to _scale
             set tk_count to tk_count + 1
             set _i to _j
+            end
 
           else
             if _c is 34
