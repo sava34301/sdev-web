@@ -73,6 +73,7 @@ for (const [from, to] of [
   ['src/lang-bridge/native/runtime.s', 'runtime.s'],
   ['src/lang-bridge/native/runtime-aarch64.s', 'runtime-aarch64.s'],
   ['src/lang-bridge/native/aarch64-virt.ld', 'aarch64-virt.ld'],
+  ['src/lang-bridge/native/prelude-aarch64.sdev', 'prelude-aarch64.sdev'],
 ]) {
   const src = resolve(root, from);
   if (existsSync(src)) copyFileSync(src, resolve(outDir, to));

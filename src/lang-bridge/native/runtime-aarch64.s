@@ -10,6 +10,7 @@
 //   sdev_halt         stop the machine with an exit code
 //   sdev_irq          IRQ entry: acknowledge at the GIC, call on_interrupt(id)
 //   sdev_irq_enable / sdev_irq_disable / sdev_irq_trigger   GICv2 control
+//   sdev_alloc        zeroed bump allocation for text and lists (never freed)
 //   sdev_lock_acquire / try / release   spin locks that yield while waiting
 //   sdev_mmu_on       identity map: RAM cached, everything else device
 //   sdev_task_spawn / join / done, sdev_tasks_preempt   tasks: round-robin,
@@ -130,6 +131,36 @@ sdev_mmu_on:
     ldr x1, =0x30d01805                // SCTLR: RES1 bits + M (MMU), C, I (caches)
     msr sctlr_el1, x1
     isb
+    ret
+
+// x0 = bytes → x0 = address of that many zeroed bytes, 8-byte aligned.
+// A bump allocator over [__heap_start, __heap_end): nothing is ever freed.
+// The bump is atomic, so tasks may allocate concurrently.
+    .globl sdev_alloc
+sdev_alloc:
+    add x0, x0, #7
+    and x0, x0, #~7
+    ldr x1, =sdev_heap_next
+1:  ldaxr x2, [x1]
+    cbnz x2, 2f
+    ldr x2, =__heap_start              // first allocation
+2:  add x3, x2, x0
+    ldr x4, =__heap_end
+    cmp x3, x4
+    b.hi 4f
+    stlxr w5, x3, [x1]
+    cbnz w5, 1b
+    mov x4, x2                         // zero the block
+3:  cmp x4, x3
+    b.hs 5f
+    str xzr, [x4], #8
+    b 3b
+4:  clrex
+    ldr x0, =.Loom_msg
+    bl sdev_say_str
+    mov x0, #75
+    bl sdev_halt
+5:  mov x0, x2
     ret
 
 // x0 = byte
@@ -604,6 +635,8 @@ sdev_gic_ready:
     .quad 0
 sdev_slice:
     .quad 0
+sdev_heap_next:
+    .quad 0
     .globl sdev_task_cur
 sdev_task_cur:
     .quad 0
@@ -622,6 +655,10 @@ sdev_task_stacks:
 .Lfault_msg:
     .quad 19
     .ascii "sdev: cpu exception"
+    .p2align 3
+.Loom_msg:
+    .quad 19
+    .ascii "sdev: out of memory"
     .p2align 3
 .Lstuck_msg:
     .quad 36

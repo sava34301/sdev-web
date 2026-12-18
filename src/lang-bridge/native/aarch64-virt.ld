@@ -48,5 +48,9 @@ SECTIONS
   . = . + 64K;
   __stack_top = .;
 
+  /* Text and lists are allocated from here to the end of RAM. */
+  __heap_start = ALIGN(16);
+  __heap_end = __ram_end;
+
   /DISCARD/ : { *(.comment) *(.note*) }
 }

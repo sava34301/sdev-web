@@ -174,16 +174,45 @@ CASES.push(
   },
 );
 
+// Text and list builtins, checked against the hosted seed VM line by line.
+CASES.push(
+  { name: 'text-builtins', src: "say substr(\"hello world\", 2, 5)\nsay substr(\"hello\", 3, 10)\nsay substr(\"hello\", 0 - 2, 2)\nsay find(\"hello\", \"ll\")\nsay find(\"hello\", \"z\")\nsay contains(\"hello\", \"ell\")\nsay upper(\"Hi there 9\")\nsay lower(\"Hi THERE\")\nsay \"[\" + trim(\"  a b  \") + \"]\"\nsay replace(\"a-b-c\", \"-\", \"+\")\nsay replace(\"aaa\", \"a\", \"bb\")\nset parts to split(\"a,b,,c\", \",\")\nsay length(parts)\nsay parts[2]\nsay join(parts, \"|\")\nsay join(split(\"abc\", \"\"), \".\")\nsay sum(range(5))\nsay length(range(0))\nsay chr(72) + chr(105)\nsay ord(\"AB\", 1)\nsay str(0 - 123) + \"x\"\nsay int(\"42\") + 1\nsay int(\"-7\") + 1\nsay \"ab\" is \"ab\"\nsay \"ab\" is \"abc\"\nsay \"ab\" is not \"ab\"\nset xs to [1, 2, 3]\nsay length(\"\")\nsay min(3, 9)\nsay max(3, 9)\nsay abs(0 - 4)\n", out: "llo w\nlo\nhe\n2\n-1\n1\nHI THERE 9\nhi there\n[a b]\na+b+c\nbbbbbb\n4\n\na|b||c\na.b.c\n10\n0\nHi\n66\n-123x\n43\n-6\n1\n0\n0\n0\n3\n9\n4\n", hosted: true },
+  { name: 'lists', src: "use \"lang/stdlib/v2/list.sdev\"\nset xs to [3, 1, 2]\nset xs to xs + [4]\nsay length(xs)\nsay xs[3]\nset xs[0] to 30\nsay sum(xs)\nset names to [\"ada\", \"bo\"]\nset names to names + [\"cy\"]\nsay join(names, \", \")\nset total to 0\nfor each n in xs\n  if n is 2\n    continue\n  end\n  set total to total + n\nend\nsay total\nfor each w in split(\"x y z\", \" \")\n  say upper(w) + \"!\"\nend\nset grid to [[1, 2], [3, 4]]\nset row to grid[1]\nsay row[0]\nto greet with who\n  return \"hi \" + who\nend\nsay greet(\"sam\")\nset s to \"\"\nset i to 0\nwhile i < 5\n  set s to s + str(i)\n  set i to i + 1\nend\nsay s\nset m to mklist(3)\nset m[2] to 9\nsay m[2] + m[0]\nsay find(\"banana\", \"nan\")\n", out: "4\n4\n37\nada, bo, cy\n35\nX!\nY!\nZ!\n3\nhi sam\n01234\n9\n2\n", hosted: true },
+  // The seed VM mis-prints text + number without str() (known bug), so native only.
+  { name: 'text-plus-number', src: 'set n to 7\nset s to "abc" + n\nsay s\nsay "x" + 1 + 2\nsay 1 + 2 + "x"', out: 'abc7\nx12\n3x\n' },
+  {
+    name: 'heap-many-allocations',
+    // 20000 short texts built and checked in a loop: nothing overlaps.
+    src: 'set ok to 1\nset i to 0\nwhile i < 20000\n  set t to "n" + str(i)\n  if t is not "n" + str(i)\n    set ok to 0\n  end\n  set i to i + 1\nend\nsay ok\nsay t',
+    out: '1\nn19999\n',
+    hosted: true,
+  },
+  {
+    name: 'heap-in-tasks',
+    // Four preempted tasks allocate at the same time; the bump is atomic.
+    src: IRQ + TASKS + 'to on_interrupt with id\n  return 0\nend\nto build with k\n  set s to ""\n  set i to 0\n  while i < 300\n    set s to s + chr(97 + k)\n    set i to i + 1\n  end\n  return length(s) * 10 + k\nend\n' +
+      'set _ to tasks_preempt(timer_freq() / 20000)\nset ids to [task_spawn(ref build, 0), task_spawn(ref build, 1), task_spawn(ref build, 2), task_spawn(ref build, 3)]\n' +
+      'set total to 0\nfor each id in ids\n  set total to total + task_join(id)\nend\nset _ to tasks_preempt(0)\nsay total',
+    out: '12006\n',
+    hosted: true,
+  },
+  { name: 'index-out-of-range', src: 'set xs to [1, 2, 3]\nsay xs[2]\nsay xs[3]\nsay "never"', out: '3\nsdev: index 3 is out of range\n', exit: 74 },
+  { name: 'negative-index', src: 'set xs to [1, 2, 3]\nset xs[0 - 1] to 5', out: 'sdev: index -1 is out of range\n', exit: 74 },
+  { name: 'out-of-memory', src: 'set xs to mklist(100000000)\nsay "never"', out: 'sdev: out of memory\n', exit: 75 },
+);
+
 const ERRORS = [
   { name: 'no-floats', src: 'say 1.5', match: /floating point is not supported/ },
-  { name: 'no-lists', src: 'set xs to [1, 2]', match: /lists is not supported/ },
+  { name: 'no-tomes', src: 'set t to {}', match: /tomes is not supported/ },
+  { name: 'say-list', src: 'set xs to [1, 2]\nsay xs', match: /say of a list/ },
+  { name: 'index-text', src: 'set s to "ab"\nsay s[0]', match: /indexing text/ },
+  { name: 'unknown-name', src: 'say nobody + 1', match: /unknown name nobody/ },
   { name: 'asm-literal', src: 'set c to "nop"\nset _ to asm(c)', match: /asm\(\) needs a text literal/ },
   { name: 'unknown-fn', src: 'say mystery(1)', match: /calling mystery\(\)/ },
   { name: 'handler-arity', src: 'to on_interrupt\n  return 0\nend', match: /on_interrupt must take exactly one parameter/ },
   { name: 'spawn-arity', src: 'to two with a b\n  return a\nend\nset t to task_spawn(ref two, 1)', match: /task_spawn runs two with one argument/ },
   { name: 'no-closures', src: 'set f to make with x\n  return x\nend', match: /closures/ },
   { name: 'atomic-arity', src: 'say atomic_cas(1, 2)', match: /atomic_cas takes 3 argument/ },
-  { name: 'text-outside-say', src: 'set s to "a" + 1', match: /joining text with \+ works directly in say/ },
 ];
 
 const allowSkip = process.argv.includes('--allow-skip');
