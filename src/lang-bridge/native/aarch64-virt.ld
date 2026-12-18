@@ -1,0 +1,42 @@
+/* Default memory map for sdev bare-metal AArch64 programs: QEMU `virt` board.
+ *
+ *   RAM     0x40000000  (QEMU loads the ELF here with -kernel)
+ *   PL011   0x09000000  serial port used by `say`
+ *
+ * Copy this file and pass it with `--linker-script` to target another board:
+ * keep the symbols below (__stack_top, __bss_start, __bss_end, __uart_base,
+ * __semihost) and change the addresses. */
+
+ENTRY(_start)
+
+PROVIDE(__uart_base = 0x09000000);
+PROVIDE(__semihost = 1);
+
+MEMORY
+{
+  RAM (rwx) : ORIGIN = 0x40000000, LENGTH = 128M
+}
+
+SECTIONS
+{
+  .text : {
+    KEEP(*(.text.boot))
+    *(.text .text.*)
+  } > RAM
+
+  .rodata : ALIGN(8) { *(.rodata .rodata.*) } > RAM
+  .data   : ALIGN(8) { *(.data .data.*) } > RAM
+
+  .bss (NOLOAD) : ALIGN(16) {
+    __bss_start = .;
+    *(.bss .bss.* COMMON)
+    . = ALIGN(16);
+    __bss_end = .;
+  } > RAM
+
+  . = ALIGN(16);
+  . = . + 64K;
+  __stack_top = .;
+
+  /DISCARD/ : { *(.comment) *(.note*) }
+}

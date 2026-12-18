@@ -1,0 +1,95 @@
+# SDEV Standard Library: Hardware Access (v2) — authored in SDEV.
+#
+#   use "lang/stdlib/v2/hw.sdev"
+#
+# Memory-mapped I/O for firmware and kernels:
+#
+#   peek8(addr)  peek16(addr)  peek32(addr)  peek64(addr)     read
+#   poke8(addr, v)  poke16(addr, v)  poke32(addr, v)  poke64(addr, v)
+#   barrier()    order every earlier memory access before later ones
+#   asm("wfi")   run machine instructions as written
+#
+# The bare-metal native backend (sdev native --target aarch64-none) turns
+# these calls into real load/store/barrier instructions and ignores the
+# definitions below. Everywhere else — the browser IDE, the CLI, tests —
+# they act on a simulated byte-addressed little-endian memory, so the same
+# driver code can be written and unit-tested before it touches a board.
+# asm() has nothing to run without a CPU and does nothing here.
+#
+# Reads are zero-extended, as the hardware loads are, and memory nobody wrote
+# reads as 0. Native programs compute with 64-bit integers; the hosted seed VM
+# with 32-bit ones, so there a value of 2^31 or more (peek32 of 0xFFFFFFFF,
+# any peek64) wraps exactly like the VM's other arithmetic.
+
+use "lang/stdlib/v2/bits.sdev"
+
+set hw_memory to {}
+
+to hw_byte_at with addr
+  set k to str(addr)
+  if has(hw_memory, k)
+    return hw_memory[k]
+  end
+  return 0
+end
+
+to hw_read_unsigned with addr count
+  set v to 0
+  set i to count - 1
+  while i >= 0
+    set v to v * 256 + hw_byte_at(addr + i)
+    set i to i - 1
+  end
+  return v
+end
+
+to hw_write with addr v count
+  set i to 0
+  set rest to v
+  while i < count
+    set hw_memory[str(addr + i)] to floor_mod(rest, 256)
+    set rest to floor_div(rest, 256)
+    set i to i + 1
+  end
+  return 0
+end
+
+to peek8 with addr
+  return hw_byte_at(addr)
+end
+
+to peek16 with addr
+  return hw_read_unsigned(addr, 2)
+end
+
+to peek32 with addr
+  return hw_read_unsigned(addr, 4)
+end
+
+to peek64 with addr
+  return hw_read_unsigned(addr, 8)
+end
+
+to poke8 with addr v
+  return hw_write(addr, v, 1)
+end
+
+to poke16 with addr v
+  return hw_write(addr, v, 2)
+end
+
+to poke32 with addr v
+  return hw_write(addr, v, 4)
+end
+
+to poke64 with addr v
+  return hw_write(addr, v, 8)
+end
+
+to barrier
+  return 0
+end
+
+to asm with code
+  return 0
+end

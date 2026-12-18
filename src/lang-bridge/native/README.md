@@ -1,6 +1,6 @@
 # `src/lang-bridge/native/`
 
-Native executable backends: x86-64 GAS assembly codegen (`codegen-x64.mjs`), System V AMD64 syscall runtime (`runtime.s`), binutils ELF linker (`link.mjs`), zero-dependency Windows PE32+ `.exe` generator (`pe.mjs`), standalone C Seed VM (`sdev-vm.c`), and baked C driver header (`driver-embedded.h`).
+Native executable backends: bare-metal AArch64 codegen (`codegen-aarch64.mjs` + `runtime-aarch64.s` + `aarch64-virt.ld`, linked by `link-aarch64.mjs`; `sdev native --target aarch64-none`, tested on QEMU `virt` by `npm run test:native-aarch64`), x86-64 GAS assembly codegen (`codegen-x64.mjs`), System V AMD64 syscall runtime (`runtime.s`), binutils ELF linker (`link.mjs`), zero-dependency Windows PE32+ `.exe` generator (`pe.mjs`), standalone C Seed VM (`sdev-vm.c`), and baked C driver header (`driver-embedded.h`).
 
 <!-- FOLDER_INVENTORY_START -->
 ## Folder Contents
@@ -9,12 +9,16 @@ Native executable backends: x86-64 GAS assembly codegen (`codegen-x64.mjs`), Sys
 
 | File | Purpose |
 | :--- | :--- |
+| `aarch64-virt.ld` | Default bare-metal memory map (QEMU virt: RAM 0x40000000, PL011 0x09000000); copy it for other boards. |
+| `codegen-aarch64.mjs` | SDEV → AArch64 assembly for freestanding targets: integer subset + peek/poke/barrier/asm intrinsics. |
 | `codegen-x64.mjs` | SDEV → x86-64 GAS assembly (AT&T syntax, Linux SysV ABI). |
 | `driver-embedded.h` | Auto-generated from driver-artifact.mjs. |
 | `link.mjs` | Assemble + link a generated .s into a Linux x86-64 static ELF. |
+| `link-aarch64.mjs` | Assemble + link AArch64 with LLVM (llvm-mc, ld.lld) or aarch64 binutils; optional flat binary. |
 | `pe.mjs` | SDEV Native Windows PE/COFF (.exe) Generator. |
 | `README.md` | Folder documentation and complete inventory of files and subfolders in this directory. |
 | `runtime.s` | SDEV native runtime — hand-written x86-64 assembly (Linux SysV). |
+| `runtime-aarch64.s` | Bare-metal AArch64 runtime: boot, stack, .bss, exception vectors, PL011 `say`, semihosting halt. |
 | `sdev-vm.c` | sdev-vm — Standalone Zero-Host Native SDEV Virtual Machine & Compiler Host. |
 
 <!-- FOLDER_INVENTORY_END -->

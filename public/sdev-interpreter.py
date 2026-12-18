@@ -1034,6 +1034,20 @@ class Lexer:
         self.add_token(TokenType.STRING, value, start_column)
     
     def scan_number(self, first: str, start_column: int):
+        # Radix literals: 0x / 0b / 0o, underscores allowed as separators
+        # (matches the TypeScript lexer and the v2 lexers).
+        if first == '0' and self.peek() in 'xXbBoO':
+            base = {'x': 16, 'b': 2, 'o': 8}[self.peek().lower()]
+            digits = '0123456789abcdef'[:base]
+            if self.peek_next().lower() in digits:
+                self.advance()
+                text = ''
+                while self.peek().lower() in digits or self.peek() == '_':
+                    ch = self.advance()
+                    if ch != '_':
+                        text += ch
+                self.add_token(TokenType.NUMBER, str(int(text, base)), start_column)
+                return
         value = first
         while self.peek().isdigit():
             value += self.advance()
