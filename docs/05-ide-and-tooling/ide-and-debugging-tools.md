@@ -40,7 +40,7 @@ When the understanding agent or human-language translator rewrites a file:
 | **Hardware** (`HardwarePanel`) | Activity Bar | Board picker (30 MCUs), Arduino Library Manager search (10,232 libraries), cloud/CLI compile, Web Serial / WebUSB flashing, and **In-Browser Hardware Simulator**. |
 | **Runtime & API Explorer** | `F1` on symbol | Searchable browser for all 881 canonical APIs across 16 modules, target badges (`v1`, `WASM`, `x64`, `WEB`, `CLI`, `MCU`), and `SDEV001`–`SDEV015` diagnostic reference. |
 | **Live Classroom & Pair Rooms** | Activity Bar | Real-time collaborative editing and shared execution output (`LiveClassroomPanel`). |
-| **Views** (`ProgramViewsPanel`) | Activity Bar | The open program as editable blocks and in your personal dialect; every edit writes canonical sdev v2 back to the editor (see [One program, every view](#one-program-every-view-srclangviews)). |
+| **Views** (`ProgramViewsPanel`) | Activity Bar | The open program as the parts of an app (**Inside the app**, with live values from **Look inside**) and in your personal dialect; every edit writes canonical sdev v2 back to the editor (see [One program, every view](#one-program-every-view-srclangviews)). |
 | **Personal sdev** | Activity Bar | Switch active dialect, install `@user/lib` packages, toggle extensions, and export dialect docs (`PersonalPanel`). |
 | **Settings** (`IdeSettingsPanel`) | Activity Bar | Font size/family, tab size, word wrap, auto-save, 5 IDE themes (`Sky Dark`, `Midnight`, `Open Sky`, `Sunset`, `Cloud`), AI Brain settings, and runtime toggle. |
 
@@ -141,14 +141,33 @@ Text, your personal dialect and the block view are three ways to read and
 edit **one** program: its canonical sdev v2 text. Open **Views** in the
 activity bar (the blocks icon). It loads only when you open it.
 
-- **Blocks** shows each statement as a block with editable slots: the
-  condition of an `if`, the target and value of a `set`, a function's name and
-  parameters, and so on. `else if` branches, `else`, `attempt … rescue`,
-  `kind` bodies and list or tome literals that span several lines are all
-  blocks too. You can add, remove and move blocks. Each edit prints the
-  program again as canonical v2 and puts it in the editor. Lines you did not
-  touch stay exactly as they were, including their spacing and their
-  `# comments`.
+- **Inside the app** shows the program as the inside of the app it makes.
+  Each statement is a part with editable slots:
+  - a `set` is a **box** with the name on its tab and what it holds;
+  - a `say` is a **screen**;
+  - an `if` is a **fork** with *yes*, *or else, is* and *otherwise* lanes
+    (**+ otherwise** adds an `else`);
+  - `for each` and `repeat while` are **loops**;
+  - a function is a **machine** that *takes* its parameters;
+  - a `kind` is a **blueprint** and `attempt … rescue` is a **safety net**;
+  - comments are **notes**.
+
+  You can add, remove and move parts. Each edit prints the program again as
+  canonical v2 and puts it in the editor. Lines you did not touch stay exactly
+  as they were, including their spacing and their `# comments`.
+- **Look inside** runs the program once in the v2 engine and puts what
+  happened on the parts:
+  - the app's screen output, or where it stopped;
+  - the values each box held (a list or tome shows its size);
+  - the lines each screen showed;
+  - how many times each fork lane was taken;
+  - each loop's turns and items;
+  - how many times each machine was used.
+
+  After you edit, the old values stay faded until you look again. The program
+  is not changed: `inside.ts` runs an instrumented copy that adds marker
+  `say` lines, and `npm run test:inside` checks that this copy prints exactly
+  what the program prints.
 - Anything the blocks cannot show stays as a **text island**, editable as text.
   That covers `make … end` lambdas, lines with unusual spacing, unbalanced
   blocks and lines from other editions. A line only becomes a block when
@@ -160,7 +179,8 @@ activity bar (the blocks icon). It loads only when you open it.
 
 `readBlocks`/`printBlocks` (`blocks.ts`) and `dialectView`/`fromDialectEdit`
 (`sync.ts`) are pure functions that any visual design can build on. The panel
-is deliberately plain until the visual design is chosen.
+the **Inside the app** look is one design built on them;
+`lookInside` (`inside.ts`) adds the live values.
 
 `npm run test:views` is the gate. It reads every `.sdev` file in the
 repository and every ```` ```sdev ```` docs cell (more than 2,200 programs).

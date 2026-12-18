@@ -181,8 +181,11 @@ it cannot print back exactly stays a text island. `sync.ts` merges dialect
 edits line by line. The IDE's **Views** panel edits one program as blocks or
 in your dialect. `npm run test:views` round-trips every repository program
 (2,200+) text → blocks → text and text → Сдев → text byte for byte. More than
-99% of v2 lines show as blocks. Still open: choosing the visual design
-(Inside the app or Comic) and building that look on this model.
+99% of v2 lines show as blocks. The visual design is **Inside the app**:
+`ProgramViewsPanel` shows boxes, screens, forks, loops and machines, and
+**Look inside** (`src/lang/views/inside.ts`) runs an instrumented copy in the v2
+engine to put live values, outputs, lane counts and turns on each part.
+`npm run test:inside` checks that the copy prints what the program prints.
 
 ---
 

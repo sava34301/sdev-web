@@ -99,7 +99,8 @@
     "security:scan": "npx ecc-agentshield scan --path remotion-pitch --format terminal",
     "test:why": "node scripts/run-ts.mjs scripts/test-why.ts",
     "test:messages": "node scripts/run-ts.mjs scripts/test-messages.ts",
-    "test:views": "node scripts/run-ts.mjs scripts/test-views.ts"
+    "test:views": "node scripts/run-ts.mjs scripts/test-views.ts",
+    "test:inside": "node scripts/run-ts.mjs scripts/test-inside.ts"
   },
   "main": "electron/main.cjs",
   "dependencies": {
