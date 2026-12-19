@@ -15,10 +15,16 @@ export function value(name: string, short?: string): string | undefined {
   return i >= 0 && i + 1 < argv.length ? argv[i + 1] : undefined;
 }
 
+/** Every value given for a repeatable option (`--link a.c --link b.o`). */
+export function values(name: string): string[] {
+  return argv.flatMap((a, i) => (a === name && i + 1 < argv.length ? [argv[i + 1]] : []));
+}
+
 const FLAGS_WITH_VALUES = new Set([
   '--dialect', '--lang', '--to', '--from', '-o', '--out', '--as', '--ld',
   '--runtime', '--name', '--about', '--agent', '--brain', '--target',
   '--module', '--template', '-t', '--password', '--symbol',
+  '--linker-script', '--bin', '--link', '--cc',
 ]);
 
 /** Positional arguments, in order, skipping flags and their values. */
@@ -113,6 +119,8 @@ BUILDING
                           (--linker-script, --bin <flat.bin>, --no-semihost)
   native <file> --target riscv64-none
                           Bare-metal RISC-V (RV64, machine mode) ELF, same options
+                          --link <file.c|.o|.a> (repeatable) links C code for
+                          c_fn / c_call / c_export (lang/stdlib/v2/ffi.sdev)
 
 FILES
   info <file>             Show everything recorded about a file

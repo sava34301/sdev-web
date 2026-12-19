@@ -348,3 +348,22 @@ to __rt_index_fault with i
   set _ to __halt(74)
   return 0
 end
+
+# C strings for the FFI (c_string / c_text, as in lang/stdlib/v2/ffi.sdev):
+# a NUL-terminated copy of a text on the heap, and a text read back from C.
+to __rt_c_string with s
+  set n to peek64(s)
+  set p to __alloc(n + 1)
+  set _ to __rt_copy(p, s + 8, n)
+  return p
+end
+
+to __rt_c_text with p
+  set n to 0
+  while peek8(p + n) is not 0
+    set n to n + 1
+  end
+  set r to __rt_text(n)
+  set _ to __rt_copy(r + 8, p, n)
+  return r
+end

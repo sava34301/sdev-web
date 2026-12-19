@@ -71,13 +71,22 @@ export const HW_INTRINSICS = new Set([
   'task_spawn', 'task_yield', 'task_join', 'task_done', 'task_id', 'tasks_preempt',
   'atomic_load', 'atomic_store', 'atomic_add', 'atomic_swap', 'atomic_cas',
   'lock_acquire', 'lock_release', 'lock_try',
+  'c_fn', 'c_call', 'c_export', 'c_mock', 'c_string', 'c_text',
   '__alloc', '__halt',
 ]);
+
+// C functions (same names as lang/stdlib/v2/ffi.sdev, which stands in for C
+// on hosted runtimes). Handled here, for every architecture, through the
+// arch's cCall/cEntry: both machines' C ABIs pass up to 8 integer or pointer
+// arguments in registers and return one in the first.
+const C_FFI = new Set(['c_fn', 'c_call', 'c_export', 'c_mock', 'c_string', 'c_text']);
+const C_MAX_ARGS = 8;
+const C_SYMBOL = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 // The hosted simulation libraries define the intrinsics in SDEV over
 // simulated hardware; natively the real instructions replace them, so these
 // modules link in as nothing.
-const HW_LIBRARY = /(^|[\\/])lang[\\/]stdlib[\\/]v2[\\/](hw|irq|tasks|atomic)\.sdev$/;
+const HW_LIBRARY = /(^|[\\/])lang[\\/]stdlib[\\/]v2[\\/](hw|irq|tasks|atomic|ffi)\.sdev$/;
 
 const LOCAL_SLOTS = 32;
 
@@ -351,6 +360,7 @@ function arity(e, n) {
 // R1, R2, R3 (left to right). The arch's `intrinsic` emits the rest.
 function emitIntrinsic(e, em, locals, tys) {
   const n = A.INTRINSICS[e.name];
+  if (C_FFI.has(e.name)) return emitCFfi(e, em, locals, tys);
   if (n === undefined) {
     const why = A.MISSING && A.MISSING[e.name];
     throw new Unsupported(`native ${A.name}: ${e.name}() is not supported on the ${A.name} target yet` +
@@ -381,6 +391,64 @@ function emitIntrinsic(e, em, locals, tys) {
     for (let r = n; r >= 1; r--) em.pop(r);
   }
   A.intrinsic(em, e.name);
+}
+
+function emitCFfi(e, em, locals, tys) {
+  const a = e.args;
+  const line = e.line ? ` (line ${e.line})` : '';
+  switch (e.name) {
+    case 'c_fn': {
+      arity(e, 1);
+      if (a[0].k !== 'str' || !C_SYMBOL.test(a[0].v)) {
+        throw fail(`c_fn() needs the C function's name as a text literal, e.g. c_fn("strlen")${line}`);
+      }
+      em.externs.add(a[0].v);
+      A.addr(em, 0, a[0].v);
+      return;
+    }
+    case 'c_mock':
+      // The real C function is linked in; the hosted stand-in is not needed.
+      arity(e, 2);
+      em.imm(0);
+      return;
+    case 'c_call': {
+      arity(e, 2);
+      if (a[1].k !== 'list') throw fail(`c_call() needs its arguments as a list literal, e.g. c_call(f, [a, b])${line}`);
+      const items = a[1].items;
+      if (items.length > C_MAX_ARGS) throw fail(`c_call() passes at most ${C_MAX_ARGS} arguments to C, got ${items.length}${line}`);
+      for (const it of items) {
+        const k = kind(it, tys);
+        if (k === 'str') throw fail(`c_call(): pass text to C as c_string(s), a NUL-terminated copy${line}`);
+        if (k === 'float') throw unsupported('floating point', e.line);
+      }
+      emitExpr(a[0], em, locals, tys);
+      em.push();
+      for (const it of items) { emitExpr(it, em, locals, tys); em.push(); }
+      A.cCall(em, items.length);         // pops the arguments, then the function
+      return;
+    }
+    case 'c_export': {
+      arity(e, 1);
+      const f = a[0];
+      const info = f.k === 'ref' && em.functions.get(f.name);
+      if (!info || f.name.startsWith('__rt_')) {
+        throw fail(`c_export() needs a function of this program, e.g. c_export(ref on_event)${line}`);
+      }
+      if (info.arity > C_MAX_ARGS) throw fail(`c_export(): C passes at most ${C_MAX_ARGS} arguments, but ${f.name} takes ${info.arity}${line}`);
+      if (/^(sdev_|_start$|__)/.test(f.name)) throw fail(`c_export(): ${f.name} would clash with the runtime's own symbols; rename it${line}`);
+      em.exports.set(f.name, info);
+      A.addr(em, 0, f.name);
+      return;
+    }
+    case 'c_string':
+      arity(e, 1);
+      emitCallWith(em, rtLabel(em, '__rt_c_string'), [() => emitStrExpr(a[0], em, locals, tys)]);
+      return;
+    case 'c_text':
+      arity(e, 1);
+      emitCallWith(em, rtLabel(em, '__rt_c_text'), [() => emitExpr(a[0], em, locals, tys)]);
+      return;
+  }
 }
 
 function emitStore(em, locals, name) {
@@ -535,6 +603,9 @@ export function generateAsmBaremetal(source, arch, opts = {}) {
   const main = ast.filter((s) => s.k !== 'func');
   if (classes && classes.size) throw unsupported('objects (`kind`)', null);
   FN_TYPES = inferFnTypes(userFuncs, main, classes);
+  FN_TYPES.set('c_text', 'str');         // a C string read back as text
+  em.externs = new Set();
+  em.exports = new Map();
   em.knownGlobals = new Map();
   collectSets(main, em.knownGlobals);
   const funcs = [...userFuncs, ...prelude()];
@@ -595,6 +666,16 @@ export function generateAsmBaremetal(source, arch, opts = {}) {
   em.label('.Lmain_ret');
   em.imm(0);
   A.unframe(em);
+
+  // C entry points: `to f with a b` exported by c_export(ref f) is callable
+  // from C as `long f(long a, long b)` under the plain name f.
+  for (const [name, info] of em.exports) {
+    // (emitted after main: c_export calls are found while compiling it)
+    em.I(`.globl ${name}`);
+    em.I(A.align);
+    em.label(name);
+    A.cEntry(em, info.label, info.arity);
+  }
 
   em.I('.section .rodata');
   for (const [lit, lbl] of em.strings) {

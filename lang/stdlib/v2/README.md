@@ -12,6 +12,7 @@
 | `atomic.sdev` | SDEV Standard Library: Atomics & Locks (v2) — atomic_load/store/add/swap/cas, lock_acquire/try/release on 32-bit words; simulated on hosted runtimes, exclusive load/store on bare metal. |
 | `bits.sdev` | SDEV Standard Library: Bits & Binary Operations (v2) — authored in SDEV. |
 | `buffer.sdev` | SDEV Standard Library: Byte Buffers, Hex, Base64 & Hashing |
+| `ffi.sdev` | SDEV Standard Library: C functions (v2) — c_fn, c_call, c_export, c_string, c_text; the C calling convention on bare metal (C linked with `--link`), `c_mock` stand-ins over simulated memory on hosted runtimes. |
 | `func.sdev` | SDEV Standard Library: Functional Combinators (v2) — authored in SDEV. |
 | `graphics.sdev` | SDEV Standard Library: 2D Canvas Graphics Engine (lang/stdlib/v2/graphics.sdev) |
 | `hw.sdev` | SDEV Standard Library: Hardware Access (v2) — peek/poke MMIO, barrier, asm; simulated on hosted runtimes, real instructions on bare metal. |

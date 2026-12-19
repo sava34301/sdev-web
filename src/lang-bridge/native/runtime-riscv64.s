@@ -640,6 +640,62 @@ sdev_lock_release:
     li a0, 0
     ret
 
+# ---- C support -----------------------------------------------------------
+#
+# Compilers call these even in freestanding C. Weak: a linked C library's
+# own versions win.
+
+    .weak memcpy
+    .weak memmove
+    .weak memset
+    .weak memcmp
+memcpy:
+    mv t0, a0
+1:  beqz a2, 2f
+    lbu t1, 0(a1)
+    sb t1, 0(t0)
+    addi a1, a1, 1
+    addi t0, t0, 1
+    addi a2, a2, -1
+    j 1b
+2:  ret
+
+memmove:
+    bleu a0, a1, memcpy                # dst below src: copy forwards
+    add t0, a0, a2
+    add a1, a1, a2
+1:  beqz a2, 2f
+    addi a1, a1, -1
+    addi t0, t0, -1
+    lbu t1, 0(a1)
+    sb t1, 0(t0)
+    addi a2, a2, -1
+    j 1b
+2:  ret
+
+memset:
+    mv t0, a0
+1:  beqz a2, 2f
+    sb a1, 0(t0)
+    addi t0, t0, 1
+    addi a2, a2, -1
+    j 1b
+2:  ret
+
+memcmp:
+1:  beqz a2, 2f
+    lbu t0, 0(a0)
+    lbu t1, 0(a1)
+    sub t2, t0, t1
+    bnez t2, 3f
+    addi a0, a0, 1
+    addi a1, a1, 1
+    addi a2, a2, -1
+    j 1b
+2:  li t2, 0
+3:  mv a0, t2
+    ret
+
     .section .rodata
     .p2align 3
 .Lc_stack_top:  .quad __stack_top

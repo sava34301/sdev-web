@@ -22,6 +22,7 @@
 
     .equ SDEV_MAX_TASKS, 8             // a power of two: the scheduler masks with it
     .equ SDEV_TASK_STACK, 16384
+    .equ SDEV_FRAME, 800
 
     .section .text.boot, "ax"
     .globl _start
@@ -43,6 +44,8 @@ _start:
     orr x0, x0, #3                     // EL1 may use the physical counter + timer
     msr cnthctl_el2, x0
     msr cntvoff_el2, xzr
+    mov x0, #0x33ff                    // CPTR_EL2: RES1 bits only, so EL1 may use FP/SIMD
+    msr cptr_el2, x0
     mov x0, #0x3c5                     // EL1h with D, A, I, F masked
     msr spsr_el2, x0
     adr x0, .Lat_el1
@@ -51,6 +54,10 @@ _start:
 .Lat_el1:
     ldr x0, =__stack_top
     mov sp, x0
+    // FP/SIMD on: linked C code may use it (exception frames save it).
+    mov x0, #(3 << 20)                 // CPACR_EL1.FPEN: no traps
+    msr cpacr_el1, x0
+    isb
 
     // Exception vectors for whichever level we run in (EL1, or EL3 on the
     // rare board that starts there).
@@ -286,11 +293,13 @@ sdev_fault:
 
     .weak sdev_fn_on_interrupt
 
-// Every exception saves the whole register file as a 272-byte frame on the
-// current stack: x0..x30, ELR, SPSR. Switching task = saving the frame's
+// Every exception saves the whole register file as an 800-byte frame on the
+// current stack: x0..x30, ELR, SPSR (bytes 0..263), then q0..q31, FPCR and
+// FPSR (bytes 272..799) for C code that uses floating point or SIMD.
+// Switching task = saving the frame's
 // address for this task and restoring another task's frame.
 .macro SAVE_FRAME
-    sub sp, sp, #272
+    sub sp, sp, #SDEV_FRAME
     stp x0, x1, [sp, #0]
     stp x2, x3, [sp, #16]
     stp x4, x5, [sp, #32]
@@ -310,6 +319,27 @@ sdev_fault:
     mrs x1, spsr_el1
     stp x30, x0, [sp, #240]
     str x1, [sp, #256]
+    add x0, sp, #272
+    stp q0, q1, [x0, #0]
+    stp q2, q3, [x0, #32]
+    stp q4, q5, [x0, #64]
+    stp q6, q7, [x0, #96]
+    stp q8, q9, [x0, #128]
+    stp q10, q11, [x0, #160]
+    stp q12, q13, [x0, #192]
+    stp q14, q15, [x0, #224]
+    stp q16, q17, [x0, #256]
+    stp q18, q19, [x0, #288]
+    stp q20, q21, [x0, #320]
+    stp q22, q23, [x0, #352]
+    stp q24, q25, [x0, #384]
+    stp q26, q27, [x0, #416]
+    stp q28, q29, [x0, #448]
+    stp q30, q31, [x0, #480]
+    mrs x1, fpcr
+    mrs x2, fpsr
+    str x1, [x0, #512]
+    str x2, [x0, #520]
 .endm
 
     .globl sdev_irq
@@ -378,6 +408,27 @@ sdev_switch:
     mov sp, x4
 
 sdev_exc_return:
+    add x0, sp, #272
+    ldr x1, [x0, #512]
+    ldr x2, [x0, #520]
+    msr fpcr, x1
+    msr fpsr, x2
+    ldp q0, q1, [x0, #0]
+    ldp q2, q3, [x0, #32]
+    ldp q4, q5, [x0, #64]
+    ldp q6, q7, [x0, #96]
+    ldp q8, q9, [x0, #128]
+    ldp q10, q11, [x0, #160]
+    ldp q12, q13, [x0, #192]
+    ldp q14, q15, [x0, #224]
+    ldp q16, q17, [x0, #256]
+    ldp q18, q19, [x0, #288]
+    ldp q20, q21, [x0, #320]
+    ldp q22, q23, [x0, #352]
+    ldp q24, q25, [x0, #384]
+    ldp q26, q27, [x0, #416]
+    ldp q28, q29, [x0, #448]
+    ldp q30, q31, [x0, #480]
     ldr x1, [sp, #256]
     ldp x30, x0, [sp, #240]
     msr elr_el1, x0
@@ -397,7 +448,7 @@ sdev_exc_return:
     ldp x4, x5, [sp, #32]
     ldp x2, x3, [sp, #16]
     ldp x0, x1, [sp, #0]
-    add sp, sp, #272
+    add sp, sp, #SDEV_FRAME
     eret
 
 // ---- tasks -----------------------------------------------------------------
@@ -421,7 +472,7 @@ sdev_task_spawn:
     add x6, x3, #1
     mov x7, #SDEV_TASK_STACK
     madd x5, x6, x7, x5
-    sub x5, x5, #272                   // a frame that "returns" into sdev_task_entry
+    sub x5, x5, #SDEV_FRAME            // a frame that "returns" into sdev_task_entry
     stp x1, x0, [x5, #0]               // x0 = argument, x1 = function
     stp xzr, xzr, [x5, #224]           // x28, x29
     adr x6, sdev_task_entry
@@ -623,6 +674,56 @@ sdev_irq_trigger:
     dsb sy
     mov x0, #0
     ret x9
+
+// ---- C support -----------------------------------------------------------
+//
+// Compilers call these even in freestanding C. Weak: a linked C library's
+// own versions win.
+
+    .weak memcpy
+    .weak memmove
+    .weak memset
+    .weak memcmp
+memcpy:
+    mov x3, x0
+1:  cbz x2, 2f
+    ldrb w4, [x1], #1
+    strb w4, [x3], #1
+    sub x2, x2, #1
+    b 1b
+2:  ret
+
+memmove:
+    cmp x0, x1
+    b.ls memcpy                        // dst below src: copy forwards
+    add x3, x0, x2
+    add x1, x1, x2
+1:  cbz x2, 2f
+    ldrb w4, [x1, #-1]!
+    strb w4, [x3, #-1]!
+    sub x2, x2, #1
+    b 1b
+2:  ret
+
+memset:
+    mov x3, x0
+1:  cbz x2, 2f
+    strb w1, [x3], #1
+    sub x2, x2, #1
+    b 1b
+2:  ret
+
+memcmp:
+1:  cbz x2, 2f
+    ldrb w3, [x0], #1
+    ldrb w4, [x1], #1
+    subs w3, w3, w4
+    b.ne 3f
+    sub x2, x2, #1
+    b 1b
+2:  mov w3, #0
+3:  mov w0, w3
+    ret
 
     .ltorg
 

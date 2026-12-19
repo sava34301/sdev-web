@@ -209,6 +209,23 @@ export const AARCH64 = {
     em.I('ldp x29, x30, [sp], #16');
     em.I('ret');
   },
+  // C call (AAPCS64): arguments in x0..x7, result in x0. The C code keeps
+  // x19..x29 and sp; our values all live on the stack, so nothing else to save.
+  cCall(em, n) {
+    for (let i = n - 1; i >= 0; i--) em.I(`ldr x${i}, [sp], #16`);
+    em.I('ldr x9, [sp], #16');
+    em.I('blr x9');
+  },
+  // C entry: take x0..x7 and call the SDEV function with them on the stack.
+  cEntry(em, target, n) {
+    em.I('stp x29, x30, [sp, #-16]!');
+    em.I('mov x29, sp');
+    for (let i = n - 1; i >= 0; i--) em.I(`str x${i}, [sp, #-16]!`);
+    em.I(`bl ${target}`);
+    em.I('mov sp, x29');
+    em.I('ldp x29, x30, [sp], #16');
+    em.I('ret');
+  },
   intrinsic(em, name) {
     if (LOAD[name]) {
       em.I(`${LOAD[name]} ${name === 'peek64' ? 'x0' : 'w0'}, [x0]`);

@@ -24,6 +24,7 @@ Native executable backends: bare-metal AArch64 and RISC-V codegen sharing one fr
 | `runtime-aarch64.s` | Bare-metal AArch64 runtime: boot (EL2→EL1 drop, MMU + caches on), stack, .bss, exception vectors, GICv2 IRQ entry calling `on_interrupt`, preemptive round-robin task scheduler, yielding spin locks, zeroed bump heap, PL011 `say`, semihosting halt. |
 | `riscv64-virt.ld` | Default RISC-V memory map (QEMU virt with `-bios none`: RAM 0x80000000, 16550 UART 0x10000000, SiFive test device 0x100000, 10 MHz timer); copy it for other boards. |
 | `runtime-riscv64.s` | Bare-metal RISC-V runtime (machine mode): boot on hart 0, stack, .bss, trap entry calling `on_interrupt` (CLINT software/timer, PLIC devices), round-robin task scheduler on `ecall`/timer, yielding spin locks, zeroed bump heap, 16550 `say`, exit through the SiFive test device. |
+| `sdev.h` | C header for code linked into bare-metal programs with `--link`: sdev_putc, sdev_print_int, sdev_alloc, sdev_halt, mem* functions. |
 | `sdev-vm.c` | sdev-vm — Standalone Zero-Host Native SDEV Virtual Machine & Compiler Host. |
 
 <!-- FOLDER_INVENTORY_END -->

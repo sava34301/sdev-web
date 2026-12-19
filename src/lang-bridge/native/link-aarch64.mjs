@@ -15,18 +15,24 @@ export const RUNTIME_AARCH64 = join(HERE, 'runtime-aarch64.s');
 export const DEFAULT_LINKER_SCRIPT = join(HERE, 'aarch64-virt.ld');
 export const RUNTIME_RISCV64 = join(HERE, 'runtime-riscv64.s');
 export const RISCV64_LINKER_SCRIPT = join(HERE, 'riscv64-virt.ld');
+/** The C header for code linked with --link: sdev_putc, sdev_alloc, … */
+export const SDEV_C_HEADER_DIR = HERE;
 
 // Per-architecture toolchain details.
 const ARCH = {
   aarch64: {
     triple: ['-triple=aarch64-none-elf'], gnu: ['aarch64-none-elf-', 'aarch64-elf-', 'aarch64-linux-gnu-'],
     gnuAs: [], runtime: RUNTIME_AARCH64, script: DEFAULT_LINKER_SCRIPT, tmp: 'sdev-a64-',
+    clang: ['--target=aarch64-none-elf'], gcc: [],
     install: 'binutils-aarch64-linux-gnu',
   },
   riscv64: {
     triple: ['-triple=riscv64-none-elf', '-mattr=+m,+a,-c,-relax'], gnu: ['riscv64-unknown-elf-', 'riscv64-elf-', 'riscv64-linux-gnu-'],
     gnuAs: ['-march=rv64ima_zicsr_zifencei', '-mabi=lp64', '-mno-relax'], runtime: RUNTIME_RISCV64, script: RISCV64_LINKER_SCRIPT,
     tmp: 'sdev-rv64-', install: 'binutils-riscv64-linux-gnu',
+    // medany: RAM sits at 0x8000_0000, out of reach of absolute addressing.
+    clang: ['--target=riscv64-none-elf', '-march=rv64ima_zicsr_zifencei', '-mabi=lp64', '-mcmodel=medany', '-mno-relax'],
+    gcc: ['-march=rv64ima_zicsr_zifencei', '-mabi=lp64', '-mcmodel=medany', '-mno-relax'],
   },
 };
 
@@ -51,6 +57,32 @@ function run(cmd, args) {
   if (r.status !== 0) throw new Error(`${cmd} failed:\n${r.stderr || r.stdout}`);
 }
 
+// The C compiler for linked .c/.S files: clang (any target) or the GNU
+// cross gcc that matches the binutils.
+function findCompiler(name, opts) {
+  if (opts.cc) return { kind: opts.cc.includes('clang') ? 'clang' : 'gcc', cc: opts.cc };
+  if (has('clang')) return { kind: 'clang', cc: 'clang' };
+  for (const p of ARCH[name].gnu) if (has(`${p}gcc`)) return { kind: 'gcc', cc: `${p}gcc` };
+  return null;
+}
+
+// Turn each --link file into an object: .c / .S / .s are compiled, .o / .a
+// are used as they are.
+function linkInputs(name, files, dir, opts) {
+  const arch = ARCH[name];
+  return files.map((f, i) => {
+    if (!existsSync(f)) throw new Error(`native ${name}: --link file not found: ${f}`);
+    if (/\.(o|a)$/i.test(f)) return f;
+    if (!/\.(c|s|S)$/.test(f)) throw new Error(`native ${name}: --link takes .c, .S, .s, .o or .a files, not ${f}`);
+    const cc = findCompiler(name, opts);
+    if (!cc) throw new Error(`native ${name}: compiling ${f} needs clang or a ${name} gcc`);
+    const obj = join(dir, `link${i}.o`);
+    run(cc.cc, [...(cc.kind === 'clang' ? arch.clang : arch.gcc), '-ffreestanding', '-fno-stack-protector',
+      '-fno-pic', '-O2', '-I', SDEV_C_HEADER_DIR, ...(opts.cflags || []), '-c', f, '-o', obj]);
+    return obj;
+  });
+}
+
 function assemble(tc, arch, src, obj) {
   if (tc.kind === 'llvm') run(tc.as, [...arch.triple, '-filetype=obj', src, '-o', obj]);
   else run(tc.as, [...arch.gnuAs, src, '-o', obj]);
@@ -62,6 +94,9 @@ function assemble(tc, arch, src, obj) {
  *   semihost      false → sdev_halt sleeps instead of asking the host to exit
  *   bin           also write a flat binary to this path (needs objcopy)
  *   as, ld, objcopy  explicit tool paths
+ *   link          C sources (.c/.S/.s, compiled with clang or gcc) and objects
+ *                 (.o/.a) to link in: the functions c_fn("name") calls
+ *   cc, cflags    explicit C compiler, extra flags for it
  */
 export function linkAarch64(asm, outPath, opts = {}) {
   return linkBaremetal('aarch64', asm, outPath, opts);
@@ -87,9 +122,27 @@ function linkBaremetal(name, asm, outPath, opts) {
     writeFileSync(progS, asm);
     assemble(tc, arch, progS, join(dir, 'prog.o'));
     assemble(tc, arch, arch.runtime, join(dir, 'rt.o'));
-    const ldArgs = ['-T', script, '-o', outPath, join(dir, 'rt.o'), join(dir, 'prog.o')];
+    const extra = linkInputs(name, opts.link || [], dir, opts);
+    const ldArgs = ['-T', script, '-o', outPath, join(dir, 'rt.o'), join(dir, 'prog.o'), ...extra];
     if (opts.semihost === false) ldArgs.unshift('--defsym=__semihost=0');
-    run(tc.ld, ldArgs);
+    try {
+      run(tc.ld, ldArgs);
+    } catch (e) {
+      const missing = [...e.message.matchAll(/undefined (?:symbol|reference to)[: `']*([A-Za-z_][A-Za-z0-9_]*)/g)].map((m) => m[1]);
+      const names = [...new Set(missing)];
+      const helpers = names.filter((m) => m.startsWith('__'));
+      const own = names.filter((m) => !m.startsWith('__'));
+      if (own.length) {
+        throw new Error(`native ${name}: no C function ${own.join(', ')} — ` +
+          'pass the C file or object that defines it with --link\n' + e.message);
+      }
+      if (helpers.length) {
+        throw new Error(`native ${name}: the linked C code needs the compiler's runtime helpers ${helpers.join(', ')}` +
+          `${name === 'riscv64' ? ' (riscv64 is RV64IMA: floating point is done in software)' : ''} — ` +
+          'link libgcc or compiler-rt for this target with --link, or avoid what needs them\n' + e.message);
+      }
+      throw e;
+    }
     if (opts.bin) {
       if (!tc.objcopy) throw new Error(`native ${name}: a flat binary needs llvm-objcopy or ${name} objcopy`);
       run(tc.objcopy, ['-O', 'binary', outPath, opts.bin]);

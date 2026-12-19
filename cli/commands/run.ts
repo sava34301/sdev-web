@@ -9,7 +9,7 @@ import { Interpreter } from '@/lang/runtime/interpreter';
 import { SdevError } from '@/lang/core/errors';
 import { stripSignature } from '@/lang/dialect/signature';
 import { definedNames } from '@/lang/agent/sense';
-import { die, flag, runOptions, SDEVC_MAGIC, value } from '../args';
+import { die, flag, runOptions, SDEVC_MAGIC, value, values } from '../args';
 import { runEditor } from '../editor';
 import { explainAgent, localModules, prepare, prepareAsync, readSource, runPrepared, type PrepareOptions } from '../pipeline';
 import { activeDialect, activeSlug, runtimePreference, setActiveSlug, setRuntimePreference } from '../store';
@@ -263,7 +263,8 @@ export async function cmdNative(file: string): Promise<void> {
     const elf = outBin.endsWith('.elf') ? outBin : outBin + '.elf';
     (bare === 'aarch64' ? linkAarch64 : linkRiscv64)(asm, elf, {
       as: value('--as'), ld: value('--ld'), linkerScript: value('--linker-script'),
-      semihost: !flag('--no-semihost'), bin: value('--bin'),
+      semihost: !flag('--no-semihost'), bin: value('--bin'), cc: value('--cc'),
+      link: values('--link').map((f) => resolve(f)),
     });
     console.log('wrote', elf);
     return;

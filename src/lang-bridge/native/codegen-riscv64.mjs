@@ -188,6 +188,21 @@ export const RISCV64 = {
     em.I('addi sp, sp, 16');
     em.I('ret');
   },
+  // C call (LP64): arguments in a0..a7, result in a0. The C code keeps
+  // s0..s11 and sp; our values all live on the stack, so nothing else to save.
+  cCall(em, n) {
+    for (let i = n - 1; i >= 0; i--) { em.I(`ld a${i}, 0(sp)`); em.I('addi sp, sp, 16'); }
+    em.I('ld t1, 0(sp)');
+    em.I('addi sp, sp, 16');
+    em.I('jalr t1');
+  },
+  // C entry: take a0..a7 and call the SDEV function with them on the stack.
+  cEntry(em, target, n) {
+    this.frame(em, 0);
+    for (let i = n - 1; i >= 0; i--) { em.I('addi sp, sp, -16'); em.I(`sd a${i}, 0(sp)`); }
+    em.I(`call ${target}`);
+    this.unframe(em);
+  },
   intrinsic(em, name) {
     if (LOAD[name]) { em.I(`${LOAD[name]} a0, 0(a0)`); return; }
     if (STORE[name]) { em.I(`${STORE[name]} a2, 0(a1)`); em.I('li a0, 0'); return; }

@@ -274,6 +274,55 @@ CASES.push(
   { name: 'div-by-zero', src: 'set z to 0\nsay 17 / z\nsay 17 % z\nsay (0 - 17) / z', out: '0\n17\n0\n' },
 );
 
+// C functions through the FFI. Each case's `c` source is compiled with the
+// target's C compiler and linked in; the hosted run uses ffi.sdev's c_mock
+// stand-ins and must print the same.
+const FFI = 'use "lang/stdlib/v2/ffi.sdev"\n';
+const FFI_C = "#include \"sdev.h\"\nlong add3(long a, long b, long c) { return a + b + c; }\nlong apply(long (*f)(long), long x) { return f(x) * 2; }\nvoid shout(char *s) { for (; *s; s++) if (*s >= 'a' && *s <= 'z') *s -= 32; }\nconst char *greeting(void) { return \"hello from C\"; }\nextern long twice(long);\nlong call_twice(long x) { return twice(x) + 1; }\n";
+CASES.push(
+  { name: 'ffi-calls', src: FFI + "use \"lang/stdlib/v2/ffi.sdev\"\nto twice with n\n  return n * 2\nend\nto square with n\n  return n * n\nend\nto fake_add3 with a b c\n  return a + b + c\nend\nto fake_apply with f x\n  return call f(x) * 2\nend\nto fake_shout with p\n  set i to 0\n  while peek8(p + i) is not 0\n    set b to peek8(p + i)\n    if b >= 97 and b <= 122\n      set _ to poke8(p + i, b - 32)\n    end\n    set i to i + 1\n  end\n  return 0\nend\nto fake_greeting\n  return c_string(\"hello from C\")\nend\nto fake_call_twice with x\n  return twice(x) + 1\nend\nset _ to c_mock(\"add3\", ref fake_add3)\nset _ to c_mock(\"apply\", ref fake_apply)\nset _ to c_mock(\"shout\", ref fake_shout)\nset _ to c_mock(\"greeting\", ref fake_greeting)\nset _ to c_mock(\"call_twice\", ref fake_call_twice)\nsay c_call(c_fn(\"add3\"), [1, 2, 3])\nsay c_call(c_fn(\"apply\"), [c_export(ref square), 7])\nset _ to c_export(ref twice)\nsay c_call(c_fn(\"call_twice\"), [20])\nset p to c_string(\"make me loud\")\nset _ to c_call(c_fn(\"shout\"), [p])\nsay c_text(p)\nsay c_text(c_call(c_fn(\"greeting\"), []))\n", c: FFI_C, out: '6\n98\n41\nMAKE ME LOUD\nhello from C\n', hosted: true },
+  {
+    name: 'ffi-runtime-services',
+    // C uses the runtime: the heap, the serial port, memset/memmove/memcmp.
+    src: FFI + 'say c_text(c_call(c_fn("fill"), [5]))\nsay c_call(c_fn("mem_check"), [])\nsay c_call(c_fn("eight"), [1, 2, 3, 4, 5, 6, 7, 8])',
+    c: '#include "sdev.h"\n' +
+      'char *fill(long n) { char *b = sdev_alloc(n + 1); memset(b, 120, n); sdev_putc(91); sdev_print_int(n); sdev_putc(93); sdev_putc(10); return b; }\n' +
+      'long mem_check(void) { char b[8] = "abcdef"; memmove(b + 1, b, 5); return memcmp(b, "aabcde", 6) == 0 && memcmp("a", "b", 1) < 0; }\n' +
+      'long eight(long a, long b, long c, long d, long e, long f, long g, long h) { return a + 2*b + 3*c + 4*d + 5*e + 6*f + 7*g + 8*h; }\n',
+    out: '[5]\nxxxxx\n1\n204\n',
+  },
+  {
+    name: 'ffi-callback-from-c',
+    // C calls an exported SDEV function that itself calls C, and keeps its
+    // own callee-saved registers across it.
+    src: FFI + 'to visit with x\n  return c_call(c_fn("leaf"), [x]) + 1\nend\nset v to c_export(ref visit)\nsay c_call(c_fn("walk"), [v, 10])',
+    c: 'long leaf(long x) { return x * 3; }\n' +
+      'long walk(long (*f)(long), long n) { long acc = 0; for (long i = 0; i < n; i++) acc += f(i) ^ i; return acc; }\n',
+    out: '126\n',
+  },
+  {
+    name: 'ffi-fp-in-tasks',
+    only: 'aarch64',
+    // Two preempted tasks run floating-point C at the same time: the task
+    // switch saves the FP/SIMD registers, so each gets its single-run answer.
+    src: FFI + IRQ + TASKS + 'to on_interrupt with id\n  return 0\nend\nto work with seed\n  return c_call(c_fn("fp_work"), [seed])\nend\n' +
+      'set a1 to work(1)\nset b1 to work(1000)\nset _ to tasks_preempt(timer_freq() / 20000)\n' +
+      'set a to task_spawn(ref work, 1)\nset b to task_spawn(ref work, 1000)\nset ra to task_join(a)\nset rb to task_join(b)\nset _ to tasks_preempt(0)\n' +
+      'say ra is a1\nsay rb is b1\nsay a1 is not b1',
+    c: 'long fp_work(long seed) { double a = seed, b = 1.0 / (seed + 1); for (int i = 0; i < 300000; i++) { a = a * 1.0000001 + b; b = b * 0.9999999 + 0.25; } return (long)(a * 1000 + b); }\n',
+    out: '1\n1\n1\n',
+  },
+  { name: 'ffi-missing-symbol', src: FFI + 'say c_call(c_fn("nothere"), [1])', linkError: /no C function nothere/ },
+);
+ERRORS.push(
+  { name: 'ffi-args-literal', src: 'set xs to [1]\nsay c_call(c_fn("f"), xs)', match: /c_call\(\) needs its arguments as a list literal/ },
+  { name: 'ffi-too-many', src: 'say c_call(c_fn("f"), [1, 2, 3, 4, 5, 6, 7, 8, 9])', match: /at most 8 arguments/ },
+  { name: 'ffi-fn-literal', src: 'set n to "f"\nsay c_fn(n)', match: /c_fn\(\) needs the C function's name as a text literal/ },
+  { name: 'ffi-text-arg', src: 'say c_call(c_fn("puts"), ["hi"])', match: /pass text to C as c_string/ },
+  { name: 'ffi-export-ref', src: 'say c_export(5)', match: /c_export\(\) needs a function of this program/ },
+  { name: 'ffi-export-clash', src: 'to sdev_x with a\n  return a\nend\nsay c_export(ref sdev_x)', match: /clash with the runtime/ },
+);
+
 const ARCHES = {
   aarch64: {
     generate: generateAsmAarch64,
@@ -343,12 +392,20 @@ try {
       continue;
     }
     const elf = join(dir, `${c.name}.elf`);
+    const link = [];
+    if (c.c) {
+      const cfile = join(dir, `${c.name}.c`);
+      writeFileSync(cfile, c.c);
+      link.push(cfile);
+    }
     try {
-      T.link(asm, elf);
+      T.link(asm, elf, { link });
     } catch (e) {
-      bad(c.name, `  link: ${e.message}`);
+      if (c.linkError && c.linkError.test(e.message)) ok(c.name);
+      else bad(c.name, `  link: ${e.message}`);
       continue;
     }
+    if (c.linkError) { bad(c.name, '  linked, but should have failed'); continue; }
     const r = spawnSync(T.qemu, T.args(c, elf), { encoding: 'utf8', timeout: 20000 });
     const out = (r.stdout || '').replace(/\r\n/g, '\n');
     const wantExit = c.exit ?? 0;
@@ -373,6 +430,11 @@ try {
     const h = spawnSync(process.execPath, [join(ROOT, 'bin/sdevhost.mjs'), stuck], { encoding: 'utf8', cwd: ROOT, timeout: 60000 });
     if (/would sleep forever/.test(h.stdout + h.stderr)) ok('hosted wait_for_interrupt with nothing to wake it');
     else bad('hosted wait_for_interrupt with nothing to wake it', `  exit ${h.status}: ${(h.stdout + h.stderr).trim()}`);
+    const nomock = join(dir, 'nomock.sdev');
+    writeFileSync(nomock, '#!sdev v2\n' + FFI + 'say c_call(c_fn("strlen"), [c_string("x")])\n');
+    const hn = spawnSync(process.execPath, [join(ROOT, 'bin/sdevhost.mjs'), nomock], { encoding: 'utf8', cwd: ROOT, timeout: 60000 });
+    if (/no C function strlen on this runtime/.test(hn.stdout + hn.stderr)) ok('hosted c_fn without a stand-in');
+    else bad('hosted c_fn without a stand-in', `  exit ${hn.status}: ${(hn.stdout + hn.stderr).trim()}`);
     const held = join(dir, 'held.sdev');
     writeFileSync(held, '#!sdev v2\n' + ATOMIC + 'set _ to lock_acquire(0x100)\nset _ to lock_acquire(0x100)\n');
     const hh = spawnSync(process.execPath, [join(ROOT, 'bin/sdevhost.mjs'), held], { encoding: 'utf8', cwd: ROOT, timeout: 60000 });
