@@ -111,7 +111,7 @@ const RUNTIME_CALL = {
   irq_enable: 'sdev_irq_enable', irq_disable: 'sdev_irq_disable', irq_trigger: 'sdev_irq_trigger',
   task_join: 'sdev_task_join', task_done: 'sdev_task_done', tasks_preempt: 'sdev_tasks_preempt',
   lock_acquire: 'sdev_lock_acquire', lock_release: 'sdev_lock_release', lock_try: 'sdev_lock_try',
-  __alloc: 'sdev_alloc', __halt: 'sdev_halt',
+  ram_take: 'sdev_alloc', __alloc: 'sdev_alloc', __halt: 'sdev_halt',
 };
 
 const INTRINSICS = {
@@ -123,7 +123,7 @@ const INTRINSICS = {
   task_spawn: 2, task_yield: 0, task_join: 1, task_done: 1, task_id: 0, tasks_preempt: 1,
   atomic_load: 1, atomic_store: 2, atomic_add: 2, atomic_swap: 2, atomic_cas: 3,
   lock_acquire: 1, lock_release: 1, lock_try: 1,
-  __alloc: 1, __halt: 1,
+  ram_take: 1, __alloc: 1, __halt: 1,
 };
 
 export const AARCH64 = {

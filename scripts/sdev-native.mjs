@@ -47,7 +47,7 @@ function main() {
   const argv = process.argv.slice(2);
   if (argv.length === 0) usage();
   let src = null, out = null, emitAsm = false, asBin, ldBin, linkerScript, binOut, cc, semihost = true;
-  const link = [];
+  const linkFiles = [];
   let target = process.platform === 'win32' ? 'windows' : 'linux';
 
   for (let i = 0; i < argv.length; i++) {
@@ -60,7 +60,7 @@ function main() {
     else if (a === '--ld') ldBin = argv[++i];
     else if (a === '--linker-script') linkerScript = argv[++i];
     else if (a === '--bin') binOut = argv[++i];
-    else if (a === '--link') link.push(argv[++i]);
+    else if (a === '--link') linkFiles.push(argv[++i]);
     else if (a === '--cc') cc = argv[++i];
     else if (a === '--no-semihost') semihost = false;
     else if (a.startsWith('-')) usage();
@@ -91,7 +91,7 @@ function main() {
       return;
     }
     const elf = outBin.endsWith('.elf') ? outBin : outBin + '.elf';
-    linkAarch64(asm, elf, { as: asBin, ld: ldBin, linkerScript, semihost, bin: binOut, link, cc });
+    linkAarch64(asm, elf, { as: asBin, ld: ldBin, linkerScript, semihost, bin: binOut, link: linkFiles, cc });
     console.log(`wrote ${elf} (AArch64 bare-metal ELF)${binOut ? ` and ${binOut} (flat binary)` : ''}`);
     console.log(`run it: qemu-system-aarch64 -M virt -cpu cortex-a53 -nographic${semihost ? ' -semihosting' : ''} -kernel ${elf}`);
     return;
@@ -105,7 +105,7 @@ function main() {
       return;
     }
     const elf = outBin.endsWith('.elf') ? outBin : outBin + '.elf';
-    linkRiscv64(asm, elf, { as: asBin, ld: ldBin, linkerScript, semihost, bin: binOut, link, cc });
+    linkRiscv64(asm, elf, { as: asBin, ld: ldBin, linkerScript, semihost, bin: binOut, link: linkFiles, cc });
     console.log(`wrote ${elf} (RISC-V RV64 bare-metal ELF, machine mode)${binOut ? ` and ${binOut} (flat binary)` : ''}`);
     console.log(`run it: qemu-system-riscv64 -M virt -bios none -nographic -kernel ${elf}`);
     return;

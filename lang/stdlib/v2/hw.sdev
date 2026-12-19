@@ -8,6 +8,8 @@
 #   poke8(addr, v)  poke16(addr, v)  poke32(addr, v)  poke64(addr, v)
 #   barrier()    order every earlier memory access before later ones
 #   asm("wfi")   run machine instructions as written
+#   ram_take(n)  n fresh zeroed bytes of RAM, 8-byte aligned, never given back
+#                (natively the runtime's heap; out of memory stops the program)
 #
 # The bare-metal native backends (sdev native --target aarch64-none or
 # riscv64-none) turn these calls into real load/store/barrier instructions
@@ -92,4 +94,13 @@ end
 
 to asm with code
   return 0
+end
+
+# Hosted RAM is the simulated memory above: hand out addresses from 256 MiB up.
+set hw_ram_next to 0x1000_0000
+
+to ram_take with n
+  set at to hw_ram_next
+  set hw_ram_next to hw_ram_next + floor_div(n + 7, 8) * 8
+  return at
 end

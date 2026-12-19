@@ -72,7 +72,7 @@ export const HW_INTRINSICS = new Set([
   'atomic_load', 'atomic_store', 'atomic_add', 'atomic_swap', 'atomic_cas',
   'lock_acquire', 'lock_release', 'lock_try',
   'c_fn', 'c_call', 'c_export', 'c_mock', 'c_string', 'c_text',
-  '__alloc', '__halt',
+  'ram_take', '__alloc', '__halt',
 ]);
 
 // C functions (same names as lang/stdlib/v2/ffi.sdev, which stands in for C
