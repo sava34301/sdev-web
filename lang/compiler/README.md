@@ -13,6 +13,7 @@ Self-hosted SDEV v2 compiler (`lexer.sdev`, `parser.sdev`, `codegen.sdev`, `driv
 | `driver.sdev` | The self-hosted SDEV compiler driver — written in SDEV. |
 | `lexer.sdev` | SDEV lexer, written in SDEV. |
 | `parser.sdev` | SDEV expression parser, written in SDEV. |
+| `shapes.sdev` | `shape` layouts desugared to peek/poke address arithmetic — a line-for-line mirror of `src/lang-bridge/shapes.mjs`, run by `driver.sdev` between two `prelink_source` passes. |
 | `README.md` | Folder documentation and complete inventory of files and subfolders in this directory. |
 | `v1_codegen.sdev` | SDEV v1 Self-Hosted Bytecode Codegen — authored in pure SDEV. |
 | `v1_driver.sdev` | SDEV v1 Self-Hosted Compiler Driver — authored in SDEV v2. |

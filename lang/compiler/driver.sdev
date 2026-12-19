@@ -17,6 +17,7 @@
 
 set src to read_file("<stdin>")
 use "lang/compiler/codegen.sdev"
+use "lang/compiler/shapes.sdev"
 
 # Value of one digit of a 0x / 0b / 0o literal, or -1 if c is not a digit.
 to radix_digit with c
@@ -36,6 +37,11 @@ to radix_digit with c
   return 0 - 1
 end
 set src to prelink_source(src)
+# Shapes (lang/compiler/shapes.sdev), then a second prelink for the hardware
+# library they may need — the same steps as the JavaScript prelinkV2.
+if shapes_present(src)
+  set src to prelink_source(shapes_desugar(src))
+end
 
 # ---- lexer: fills tk_kind / tk_num / tk_num2 / tk_txt / tk_count ----------
 #

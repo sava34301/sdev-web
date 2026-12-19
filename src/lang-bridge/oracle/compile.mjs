@@ -21,6 +21,7 @@
 
 import { tokenize, SdevError } from '../v2-lexer.mjs';
 import { setModuleReader, defaultReadModule, prelink } from '../prelink.mjs';
+import { prelinkV2 } from '../shapes.mjs';
 import { desugarKinds, parse, parseWithKinds, parseProgram } from '../v2-parser.mjs';
 import { collectSets as collectSetNames, resolveMethodReturnType } from '../v2-types.mjs';
 
@@ -771,7 +772,7 @@ function emitStmt(s, em, locals) {
 }
 
 export function compile(source, opts = {}) {
-  const src = prelink(source, opts.readModule ?? defaultReadModule);
+  const src = prelinkV2(source, opts.readModule ?? defaultReadModule);
   const tokens = tokenize(src);
   const classes = desugarKinds(tokens);
   const ast = parseProgram(tokens);

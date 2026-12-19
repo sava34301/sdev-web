@@ -46,6 +46,7 @@
     "test:native": "wsl node scripts/test-native.mjs",
     "test:native-aarch64": "node scripts/test-native-baremetal.mjs",
     "test:native-riscv64": "node scripts/test-native-baremetal.mjs --arch riscv64",
+    "test:shapes": "node scripts/test-shapes.mjs",
     "desktop:package": "SDEV_ELECTRON=1 vite build && electron-packager . SDEV --platform=linux --arch=x64 --out=electron-release --overwrite --ignore=^/src --ignore=^/public --ignore=^/electron-release",
     "sdev:host": "node bin/sdevhost.mjs",
     "test:toolchain": "node bin/sdevhost.mjs scripts/test-self-toolchain.sdev",

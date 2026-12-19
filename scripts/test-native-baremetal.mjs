@@ -323,6 +323,57 @@ ERRORS.push(
   { name: 'ffi-export-clash', src: 'to sdev_x with a\n  return a\nend\nsay c_export(ref sdev_x)', match: /clash with the runtime/ },
 );
 
+// Shapes: sized memory layouts (src/lang-bridge/shapes.mjs) over real memory.
+const SHAPES = `shape Point
+  x i32
+  y i32
+end
+shape Dev
+  ctrl    u8
+  status  u16
+  pos     Point
+  data    [4] u32
+  temp    i8 at 0x20
+  pts     [3] Point
+  wide    u64
+end
+`;
+CASES.push(
+  {
+    name: 'shape-uart',
+    // The PL011 as a shape: DR at 0, FR at 0x18 (bit 5: transmit FIFO full).
+    src: 'shape Pl011\n  dr u32\n  fr u32 at 0x18\nend\nset uart to Pl011 at 0x0900_0000\nto send with c\n  while uart.fr % 64 >= 32\n    set _ to 0\n  end\n' +
+      '  set uart.dr to c\n  return 0\nend\nset _ to send(79)\nset _ to send(75)\nset _ to send(10)\nsay size_of(Pl011)',
+    out: 'OK\n28\n',
+  },
+  {
+    name: 'shape-layout',
+    src: SHAPES + 'set d to Dev at 0x4100_0000\nset d.ctrl to 7\nset d.status to 0xbeef\nset d.pos.x to 0 - 5\nset d.pos.y to 9\nset i to 0\nwhile i < 4\n  set d.data[i] to i * 100\n  set i to i + 1\nend\n' +
+      'set d.temp to 200\nset d.wide to 77\nsay size_of(Point)\nsay size_of(Dev)\nsay d.ctrl\nsay d.status\nsay d.pos.x + d.pos.y\nsay d.data[3] + d.data[1]\nsay d.temp\nsay d.wide\nsay d.pts - d\nsay peek16(0x4100_0002)\n',
+    out: '8\n72\n7\n48879\n4\n400\n-56\n77\n36\n48879\n',
+    hosted: true,
+  },
+  {
+    name: 'shape-views-in-functions',
+    src: SHAPES + 'set dev to Dev at 0x4100_0100\nto total with p\n  set p to Dev at p\n  set t to 0\n  set i to 0\n  while i < 4\n    set t to t + p.data[i]\n    set i to i + 1\n  end\n  return t\nend\n' +
+      'to sum_points with q\n  set q to Dev at q\n  set s to 0\n  set k to 0\n  while k < 3\n    set pt to Point at q.pts[k]\n    set s to s + pt.x * pt.y\n    set k to k + 1\n  end\n  return s\nend\n' +
+      'set j to 0\nwhile j < 4\n  set dev.data[j] to j + 1\n  set j to j + 1\nend\nset k to 0\nwhile k < 3\n  set dev.pts[k].x to k + 1\n  set dev.pts[k].y to 0 - 2\n  set k to k + 1\nend\nsay total(dev)\nsay sum_points(dev)\n',
+    out: '10\n-12\n',
+    hosted: true,
+  },
+);
+ERRORS.push(
+  { name: 'shape-unknown-field', src: SHAPES + 'set d to Dev at 0\nsay d.nope', match: /shape Dev has no field nope/ },
+  { name: 'shape-not-a-view', src: SHAPES + 'to f with d\n  return d.ctrl\nend\nsay f(0)', match: /d is not a shape view here/ },
+  { name: 'shape-bad-type', src: 'shape A\n  x f32\nend', match: /x needs a type/ },
+);
+CASES.find((c) => c.name === 'shape-uart').riscv64 = {
+  // The 16550 as a shape: THR at 0, LSR at 5 (bit 5: transmitter has room).
+  src: 'shape Ns16550\n  thr u8\n  lsr u8 at 5\nend\nset uart to Ns16550 at 0x1000_0000\nto send with c\n  while uart.lsr % 64 < 32\n    set _ to 0\n  end\n' +
+    '  set uart.thr to c\n  return 0\nend\nset _ to send(79)\nset _ to send(75)\nset _ to send(10)\nsay size_of(Ns16550)',
+  out: 'OK\n6\n',
+};
+
 const ARCHES = {
   aarch64: {
     generate: generateAsmAarch64,
