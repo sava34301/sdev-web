@@ -51,11 +51,13 @@ Build, release, documentation-generation, and verification test scripts for the 
 | `test-ml-stdlib.ts` | Milestone 13 & 15 — ML stdlib execution harness. |
 | `test-multi-language-features.sdev` | Multi-Language Parity Suite — authored in SDEV. |
 | `test-multi-language-features.ts` | Comprehensive Multi-Language Parity & Roadmap Test Suite. |
+| `test-native-baremetal.mjs` | Bare-metal ARM64 / RISC-V suite: boots every case on QEMU `virt` and checks hosted parity (`--arch riscv64`). |
 | `test-native-pe.ts` | Test Suite for Native Windows PE/COFF (.exe) Generator. |
 | `test-native.mjs` | Regression suite for the native x86-64 backend. |
 | `test-new-features-tdd.ts` | TypeScript module (`test-new-features-tdd.ts`). |
 | `test-oce-classic.sdev` | OCE regression suite — classic sdev, for the browser and Python runtimes. |
 | `test-regex-guard.ts` | ReDoS guard: rejects catastrophic-backtracking patterns, allows safe ones used by the stdlib. |
+| `test-shapes.mjs` | Shapes: the JavaScript and self-hosted desugars give identical text, shape programs run hosted, mistakes are reported. |
 | `test-stats-parity.ts` | Statistics parity gate: the R-style data-science library prints identical text in the browser and Python runtimes. |
 | `test-stats.sdev` | 85 classic-sdev checks for NA, vectors, factors, data frames, formulas, S3/S4/R6, ggplot-style SVG, knit and apps. |
 | `test-oce-parity.ts` | OCE parity gate: the causal engine must give the same answers everywhere. |
