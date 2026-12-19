@@ -41,7 +41,6 @@
 import { generateAsmBaremetal } from './codegen-baremetal.mjs';
 
 const R = ['a0', 'a1', 'a2', 'a3', 'a4', 'a5'];
-const slotOff = (slot) => -8 * (slot + 1);
 const fits12 = (n) => n >= -2048 && n <= 2047;
 
 const LOAD = { peek8: 'lbu', peek16: 'lhu', peek32: 'lwu', peek64: 'ld' };
@@ -102,6 +101,14 @@ function mem(em, op, reg, off, base) {
   em.I(`${op} ${reg}, 0(t0)`);
 }
 
+// op → the branch taken when it holds: [instruction, first, second] with 0 = a0
+// and 1 = the other operand.
+const BRANCH = {
+  is: ['beq', 0, 1], isnot: ['bne', 0, 1], '<': ['blt', 0, 1], '>=': ['bge', 0, 1],
+  '>': ['blt', 1, 0], '<=': ['bge', 1, 0],
+};
+const INV_OP = { is: 'isnot', isnot: 'is', '<': '>=', '>=': '<', '>': '<=', '<=': '>' };
+
 export const RISCV64 = {
   name: 'riscv64',
   comment: '#',
@@ -111,12 +118,34 @@ export const RISCV64 = {
   push(em, r) { em.I('addi sp, sp, -16'); em.I(`sd ${R[r]}, 0(sp)`); },
   pop(em, r) { em.I(`ld ${R[r]}, 0(sp)`); em.I('addi sp, sp, 16'); },
   mov(em, d, s) { em.I(`mv ${R[d]}, ${R[s]}`); },
-  imm(em, v) { em.I(`li a0, ${BigInt.asIntN(64, BigInt(v))}`); },
+  imm(em, v, r = 0) { em.I(`li ${R[r]}, ${BigInt.asIntN(64, BigInt(v))}`); },
   addr(em, r, label) { em.I(`lla ${R[r]}, ${label}`); },
-  loadLocal(em, slot) { mem(em, 'ld', 'a0', slotOff(slot), 's0'); },
-  storeLocal(em, slot) { mem(em, 'sd', 'a0', slotOff(slot), 's0'); },
-  loadArg(em, i) { mem(em, 'ld', 'a0', 16 + 16 * i, 's0'); },
-  loadGlobal(em, label) { em.I(`lla a1, ${label}`); em.I('ld a0, 0(a1)'); },
+  // Locals and arguments live at s0 + off (the frontend picks off).
+  // A variable's home is a frame offset or a callee-saved register.
+  R,
+  CALLEE_SAVED: ['s1', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9', 's10', 's11'],
+  loadLocal(em, home, r = 0) {
+    if (typeof home === 'string') { if (home !== R[r]) em.I(`mv ${R[r]}, ${home}`); return; }
+    mem(em, 'ld', R[r], home, 's0');
+  },
+  storeLocal(em, home, r = 0) {
+    if (typeof home === 'string') { if (home !== R[r]) em.I(`mv ${home}, ${R[r]}`); return; }
+    mem(em, 'sd', R[r], home, 's0');
+  },
+  zero(em, home) {
+    if (typeof home === 'string') em.I(`li ${home}, 0`);
+    else mem(em, 'sd', 'zero', home, 's0');
+  },
+  // Make the last instruction, if it only computes a0, compute `reg` instead.
+  retarget(em, reg) {
+    const last = em.lines[em.lines.length - 1];
+    if (!/^    (add|addi|sub|mul|div|rem|and|xori|slt|slti|seqz|snez|neg|ld|lbu|lhu|lwu|li|mv|lla) a0, /.test(last)) return false;
+    em.lines[em.lines.length - 1] = last.replace(' a0, ', ` ${reg}, `);
+    return true;
+  },
+  saveReg(em, reg, off) { mem(em, 'sd', reg, off, 's0'); },
+  restoreReg(em, reg, off) { mem(em, 'ld', reg, off, 's0'); },
+  loadGlobal(em, label, r = 0) { em.I(`lla ${R[r]}, ${label}`); em.I(`ld ${R[r]}, 0(${R[r]})`); },
   storeGlobal(em, label) { em.I(`lla a1, ${label}`); em.I('sd a0, 0(a1)'); },
   load(em) { em.I('ld a0, 0(a0)'); },
   storeTo(em, v, a) { em.I(`sd ${R[v]}, 0(${R[a]})`); },
@@ -145,35 +174,80 @@ export const RISCV64 = {
     em.I('mv a0, a1');
     em.label(s);
   },
-  binop(em, op) {
+  // R0 = R0 op v without loading v, when the instruction can hold it.
+  immOk(op, v) {
     switch (op) {
-      case '+': em.I('add a0, a0, a1'); return true;
-      case '-': em.I('sub a0, a0, a1'); return true;
-      case '*': em.I('mul a0, a0, a1'); return true;
-      // x / 0 is 0 as on ARM64 (RISC-V's div gives -1); x % 0 is x on both.
-      case '/': em.I('div a0, a0, a1'); em.I('seqz t0, a1'); em.I('addi t0, t0, -1'); em.I('and a0, a0, t0'); return true;
-      case '%': em.I('rem a0, a0, a1'); return true;
-      case 'is': em.I('sub a0, a0, a1'); em.I('seqz a0, a0'); return true;
-      case 'isnot': em.I('sub a0, a0, a1'); em.I('snez a0, a0'); return true;
-      case '<': em.I('slt a0, a0, a1'); return true;
-      case '>': em.I('slt a0, a1, a0'); return true;
-      case '<=': em.I('slt a0, a1, a0'); em.I('xori a0, a0, 1'); return true;
-      case '>=': em.I('slt a0, a0, a1'); em.I('xori a0, a0, 1'); return true;
+      case '+': case '<': return fits12(v);
+      case '-': case 'is': case 'isnot': return fits12(-v);
+      case '>': case '<=': case '>=': return fits12(v + 1) && fits12(v);
     }
     return false;
   },
-  elementAddr(em, faultLabel) {
+  binopImm(em, op, v, a = 'a0') {
+    switch (op) {
+      case '+': em.I(`addi a0, ${a}, ${v}`); return;
+      case '-': em.I(`addi a0, ${a}, ${-v}`); return;
+      case 'is': em.I(`addi a0, ${a}, ${-v}`); em.I('seqz a0, a0'); return;
+      case 'isnot': em.I(`addi a0, ${a}, ${-v}`); em.I('snez a0, a0'); return;
+      case '<': em.I(`slti a0, ${a}, ${v}`); return;
+      case '>=': em.I(`slti a0, ${a}, ${v}`); em.I('xori a0, a0, 1'); return;
+      case '<=': em.I(`slti a0, ${a}, ${v + 1}`); return;
+      case '>': em.I(`slti a0, ${a}, ${v + 1}`); em.I('xori a0, a0, 1'); return;
+    }
+  },
+  // Jump to `label` when (R0 op R1) — or (R0 op 0) — is `ifTrue`. A
+  // conditional branch reaches only ±4 KiB, so branch over a `j` instead.
+  branchImmOk(op, v) { return v === 0; },
+  branch(em, op, label, ifTrue, v, a = 'a0', b = 'a1') {
+    if (v !== undefined) b = 'zero';
+    const [ins, x, y] = BRANCH[ifTrue ? INV_OP[op] : op];
+    const skip = em.gensym('br');
+    em.I(`${ins} ${x === 0 ? a : b}, ${y === 0 ? a : b}, ${skip}`);
+    em.I(`j ${label}`);
+    em.label(skip);
+  },
+  // R0 = a op b (a and b default to R0 and R1).
+  binop(em, op, a = 'a0', b = 'a1') {
+    switch (op) {
+      case '+': em.I(`add a0, ${a}, ${b}`); return true;
+      case '-': em.I(`sub a0, ${a}, ${b}`); return true;
+      case '*': em.I(`mul a0, ${a}, ${b}`); return true;
+      // x / 0 is 0 as on ARM64 (RISC-V's div gives -1); x % 0 is x on both.
+      case '/': em.I(`seqz t0, ${b}`); em.I(`div a0, ${a}, ${b}`); em.I('addi t0, t0, -1'); em.I('and a0, a0, t0'); return true;
+      case '%': em.I(`rem a0, ${a}, ${b}`); return true;
+      case 'is': em.I(`sub a0, ${a}, ${b}`); em.I('seqz a0, a0'); return true;
+      case 'isnot': em.I(`sub a0, ${a}, ${b}`); em.I('snez a0, a0'); return true;
+      case '<': em.I(`slt a0, ${a}, ${b}`); return true;
+      case '>': em.I(`slt a0, ${b}, ${a}`); return true;
+      case '<=': em.I(`slt a0, ${b}, ${a}`); em.I('xori a0, a0, 1'); return true;
+      case '>=': em.I(`slt a0, ${a}, ${b}`); em.I('xori a0, a0, 1'); return true;
+    }
+    return false;
+  },
+  // List a, index b (registers; default R0, R1): bounds check, then R0 = the
+  // element's address (elementAddr) or its value (loadElement).
+  boundsCheck(em, faultLabel, a, b) {
     const ok = em.gensym('inrange');
-    em.I('ld a2, 0(a0)');
-    em.I(`bltu a1, a2, ${ok}`);         // unsigned: negative indexes fail too
+    em.I(`ld a2, 0(${a})`);
+    em.I(`bltu ${b}, a2, ${ok}`);       // unsigned: negative indexes fail too
     em.I('addi sp, sp, -16');
-    em.I('sd a1, 0(sp)');
+    em.I(`sd ${b}, 0(sp)`);
     em.I(`call ${faultLabel}`);
     em.label(ok);
-    em.I('addi a0, a0, 8');
-    em.I('slli a1, a1, 3');
-    em.I('add a0, a0, a1');
   },
+  elementAddr(em, faultLabel, a = 'a0', b = 'a1') {
+    this.boundsCheck(em, faultLabel, a, b);
+    em.I(`slli t0, ${b}, 3`);
+    em.I(`add a0, ${a}, t0`);
+    em.I('addi a0, a0, 8');
+  },
+  loadElement(em, faultLabel, a = 'a0', b = 'a1') {
+    this.boundsCheck(em, faultLabel, a, b);
+    em.I(`slli t0, ${b}, 3`);
+    em.I(`add a0, ${a}, t0`);
+    em.I('ld a0, 8(a0)');
+  },
+  pushReg(em, reg) { em.I('addi sp, sp, -16'); em.I(`sd ${reg}, 0(sp)`); },
   frame(em, slots) {
     em.I('addi sp, sp, -16');
     em.I('sd ra, 8(sp)');

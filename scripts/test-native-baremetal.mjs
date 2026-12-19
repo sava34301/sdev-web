@@ -3,6 +3,7 @@
 //
 //   node scripts/test-native-baremetal.mjs                  # aarch64 (default)
 //   node scripts/test-native-baremetal.mjs --arch riscv64
+//   node scripts/test-native-baremetal.mjs --only atomics-race   # one case
 //
 // Every case is compiled to a freestanding ELF, booted on QEMU's `virt` board
 // (no operating system, no firmware) and its serial output compared with the
@@ -173,7 +174,7 @@ CASES.push(
   { name: 'atomics-basic', src: ATOMIC + "set c to 0x4400_0100\nset _ to atomic_store(c, 5)\nsay atomic_add(c, 3)\nsay atomic_swap(c, 20)\nsay atomic_load(c)\nsay atomic_cas(c, 7, 1)\nsay atomic_cas(c, 20, 1)\nsay atomic_load(c)\nset l to 0x4400_0200\nset _ to atomic_store(l, 0)\nsay lock_try(l)\nsay lock_try(l)\nset _ to lock_release(l)\nset _ to lock_acquire(l)\nsay lock_try(l)\nset _ to lock_release(l)\nsay \"ok\"\n", out: '8\n8\n20\n0\n1\n1\n1\n0\n0\nok\n', hosted: true },
   // Two preempted tasks, 20000 rounds each: the plain peek/poke counter loses
   // thousands of updates, the atomic and the lock-guarded ones lose none.
-  { name: 'atomics-race', src: ATOMIC + IRQ + TASKS + "set racy to 0x4400_0000\nset counted to 0x4400_0010\nset guarded to 0x4400_0020\nset lock to 0x4400_0030\n\nto bump with rounds\n  set i to 0\n  while i < rounds\n    set seen to peek32(racy)\n    set d to 0\n    while d < 20\n      set d to d + 1\n    end\n    set _ to poke32(racy, seen + 1)\n    set _ to atomic_add(counted, 1)\n    set _ to lock_acquire(lock)\n    set seen to peek32(guarded)\n    set d to 0\n    while d < 20\n      set d to d + 1\n    end\n    set _ to poke32(guarded, seen + 1)\n    set _ to lock_release(lock)\n    set i to i + 1\n  end\n  return 0\nend\n\nset _ to atomic_store(racy, 0)\nset _ to atomic_store(counted, 0)\nset _ to atomic_store(guarded, 0)\nset _ to atomic_store(lock, 0)\nset _ to tasks_preempt(timer_freq() / 20000)\nset a to task_spawn(ref bump, 20000)\nset b to task_spawn(ref bump, 20000)\nset _ to task_join(a) + task_join(b)\nset _ to tasks_preempt(0)\nsay atomic_load(counted)\nsay atomic_load(guarded)\nsay atomic_load(racy) < 40000\n", out: '40000\n40000\n1\n' },
+  { name: 'atomics-race', src: ATOMIC + IRQ + TASKS + "set racy to 0x4400_0000\nset counted to 0x4400_0010\nset guarded to 0x4400_0020\nset lock to 0x4400_0030\n\nto bump with rounds\n  set i to 0\n  while i < rounds\n    set seen to peek32(racy)\n    set d to 0\n    while d < 100\n      set d to d + 1\n    end\n    set _ to poke32(racy, seen + 1)\n    set _ to atomic_add(counted, 1)\n    set _ to lock_acquire(lock)\n    set seen to peek32(guarded)\n    set d to 0\n    while d < 20\n      set d to d + 1\n    end\n    set _ to poke32(guarded, seen + 1)\n    set _ to lock_release(lock)\n    set i to i + 1\n  end\n  return 0\nend\n\nset _ to atomic_store(racy, 0)\nset _ to atomic_store(counted, 0)\nset _ to atomic_store(guarded, 0)\nset _ to atomic_store(lock, 0)\nset _ to tasks_preempt(timer_freq() / 20000)\nset a to task_spawn(ref bump, 20000)\nset b to task_spawn(ref bump, 20000)\nset _ to task_join(a) + task_join(b)\nset _ to tasks_preempt(0)\nsay atomic_load(counted)\nsay atomic_load(guarded)\nsay atomic_load(racy) < 40000\n", out: '40000\n40000\n1\n' },
   {
     name: 'mmu-on',
     // SCTLR_EL1: M (MMU), C (data cache) and I (instruction cache) are set.
@@ -367,6 +368,22 @@ ERRORS.push(
   { name: 'shape-not-a-view', src: SHAPES + 'to f with d\n  return d.ctrl\nend\nsay f(0)', match: /d is not a shape view here/ },
   { name: 'shape-bad-type', src: 'shape A\n  x f32\nend', match: /x needs a type/ },
 );
+// Code generation corners: variables kept in registers, computed indexes,
+// operands in every position, conditions compiled to branches.
+CASES.push(
+  {
+    name: 'codegen-registers',
+    src: 'to shift_up with xs n\n  set j to n - 1\n  while j >= 0 and xs[j] > 5\n    set xs[j + 1] to xs[j]\n    set j to j - 1\n  end\n  return j\nend\n' +
+      'to pick with xs i\n  return xs[i + 1] + xs[i - 1] * 10 + xs[length(xs) - 1 - i] * 100\nend\n' +
+      'set xs to [1, 9, 8, 7, 0]\nsay shift_up(xs, 4)\nsay join([str(xs[0]), str(xs[1]), str(xs[2]), str(xs[3]), str(xs[4])], ",")\n' +
+      'say pick(xs, 2)\nset a to 7\nset b to 3\nset t to 0\nset k to 0\nwhile k < 20\n  set t to t + a % b - b / a + (a - k) * (k - b)\n' +
+      '  if not (k < 5 or k > 15) and k % 2 is 1\n    set t to t + 1000\n  end\n  set k to k + 1\nend\nsay t\nsay min(a, b) * 10 + max(b - 10, 0 - 20)\n' +
+      'say 0 - 4611686018427387904 - 4611686018427387904 < 0\nsay 5 - 0 - 70000 > 0 - 70000\nsay 4096 + 4095 - 4096 is 4095\nsay 5 > 0 - 7\nsay a - 10 <= 0 - 3\n',
+    out: '0\n1,9,9,8,7\n998\n5030\n23\n1\n1\n1\n1\n1\n',
+    hosted: false,
+  },
+);
+
 // Arenas and pools (lang/stdlib/v2/alloc.sdev): plain SDEV over peek/poke and ram_take.
 CASES.push(
   // An arena and a pool in use together, many times over (scripts/bench-native/alloc.sdev).
@@ -406,7 +423,10 @@ if (!T) {
   console.error(`unknown --arch ${ARCH_NAME} (aarch64 or riscv64)`);
   process.exit(2);
 }
-const forArch = (c) => !c.only || c.only === ARCH_NAME;
+// --only NAME runs just that case (and its hosted checks), e.g. to stress it.
+const onlyArg = process.argv.indexOf('--only');
+const ONLY = onlyArg >= 0 ? process.argv[onlyArg + 1] : null;
+const forArch = (c) => (!c.only || c.only === ARCH_NAME) && (!ONLY || c.name === ONLY);
 const caseFor = (c) => {
   const o = { ...c, ...(c[ARCH_NAME] || {}) };
   if (T.fix) o.src = T.fix(o.src);

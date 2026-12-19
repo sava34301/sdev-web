@@ -66,6 +66,11 @@
 // pushed right→left in 16-byte slots, so argument i lives at [x29, #16+16*i]
 // once the callee has pushed its frame record. The result is returned in x0.
 // The caller pops the arguments. sp stays 16-byte aligned at all times.
+// A callee reads and writes its parameters in those slots; its busiest
+// variables (and the main program's, when no function reads them) live in
+// x19..x28, which it saves in its frame like C code does, so calls, C code and
+// task switches all keep them. scripts/bench-native-baremetal.mjs measures the
+// result.
 
 //
 // The lowering itself is shared with the RISC-V backend (codegen-baremetal.mjs);
@@ -77,7 +82,16 @@ export { HW_INTRINSICS };
 
 const R = ['x0', 'x1', 'x2', 'x3', 'x4', 'x5'];
 const CMP = { is: 'eq', isnot: 'ne', '<': 'lt', '>': 'gt', '<=': 'le', '>=': 'ge' };
-const slotOff = (slot) => -8 * (slot + 1);
+const INV = { eq: 'ne', ne: 'eq', lt: 'ge', ge: 'lt', gt: 'le', le: 'gt' };
+// add/sub/cmp/cmn take a 12-bit unsigned immediate.
+const imm12 = (v) => Number.isInteger(v) && v > -4096 && v < 4096;
+
+// A frame slot at x29 + off: ldur/stur reach -256..255, ldr/str (scaled)
+// positive multiples of 8 up to 32760 — far enough for any argument.
+function frameMem(em, op, reg, off) {
+  if (off >= -256 && off < 256) em.I(`${op === 'ldr' ? 'ldur' : 'stur'} ${reg}, [x29, #${off}]`);
+  else em.I(`${op} ${reg}, [x29, #${off}]`);
+}
 
 // Intrinsic bodies. Arguments arrive as the frontend places them: one in x0,
 // several in x1, x2, x3. Each body leaves the result in x0.
@@ -136,14 +150,15 @@ export const AARCH64 = {
   pop(em, r) { em.I(`ldr ${R[r]}, [sp], #16`); },
   mov(em, d, s) { em.I(`mov ${R[d]}, ${R[s]}`); },
   // Any 64-bit constant with movz/movk (no literal pools).
-  imm(em, v) {
+  imm(em, v, r = 0) {
     const u = BigInt.asUintN(64, BigInt(v));
-    if (u === 0n) { em.I('mov x0, #0'); return; }
+    if (u === 0n) { em.I(`mov ${R[r]}, #0`); return; }
+    if (u >= 0xffff_ffff_ffff_0000n) { em.I(`movn ${R[r]}, #${Number(~u & 0xffffn)}`); return; }
     let first = true;
     for (let sh = 0; sh < 64; sh += 16) {
       const part = Number((u >> BigInt(sh)) & 0xffffn);
       if (part === 0) continue;
-      em.I(`${first ? 'movz' : 'movk'} x0, #${part}, lsl #${sh}`);
+      em.I(`${first ? 'movz' : 'movk'} ${R[r]}, #${part}, lsl #${sh}`);
       first = false;
     }
   },
@@ -151,11 +166,34 @@ export const AARCH64 = {
     em.I(`adrp ${R[r]}, ${label}`);
     em.I(`add ${R[r]}, ${R[r]}, :lo12:${label}`);
   },
-  // ldur/stur reach 256 bytes below x29: 32 eight-byte slots.
-  loadLocal(em, slot) { em.I(`ldur x0, [x29, #${slotOff(slot)}]`); },
-  storeLocal(em, slot) { em.I(`stur x0, [x29, #${slotOff(slot)}]`); },
-  loadArg(em, i) { em.I(`ldr x0, [x29, #${16 + 16 * i}]`); },
-  loadGlobal(em, label) { this.addr(em, 1, label); em.I('ldr x0, [x1]'); },
+  // Locals and arguments live at x29 + off (the frontend picks off).
+  // A variable's home is a frame offset or a callee-saved register.
+  R,
+  CALLEE_SAVED: ['x19', 'x20', 'x21', 'x22', 'x23', 'x24', 'x25', 'x26', 'x27', 'x28'],
+  loadLocal(em, home, r = 0) {
+    if (typeof home === 'string') { if (home !== R[r]) em.I(`mov ${R[r]}, ${home}`); return; }
+    frameMem(em, 'ldr', R[r], home);
+  },
+  storeLocal(em, home, r = 0) {
+    if (typeof home === 'string') { if (home !== R[r]) em.I(`mov ${home}, ${R[r]}`); return; }
+    frameMem(em, 'str', R[r], home);
+  },
+  zero(em, home) {
+    if (typeof home === 'string') em.I(`mov ${home}, #0`);
+    else frameMem(em, 'str', 'xzr', home);
+  },
+  // Make the last instruction, if it only computes x0, compute `reg` instead.
+  retarget(em, reg) {
+    const last = em.lines[em.lines.length - 1];
+    const m = /^    (add|sub|mul|sdiv|msub|neg|cset|csel|cneg|eor|ldr|ldur|ldrb|ldrh|mov|movz|movn) ([xw])0, /.exec(last);
+    if (!m) return false;
+    if (m[1] === 'movz' && /^    movz x0, /.test(em.lines[em.lines.length - 2] || '')) return false;
+    em.lines[em.lines.length - 1] = last.replace(`${m[2]}0, `, `${m[2]}${reg.slice(1)}, `);
+    return true;
+  },
+  saveReg(em, reg, off) { frameMem(em, 'str', reg, off); },
+  restoreReg(em, reg, off) { frameMem(em, 'ldr', reg, off); },
+  loadGlobal(em, label, r = 0) { this.addr(em, r, label); em.I(`ldr ${R[r]}, [${R[r]}]`); },
   storeGlobal(em, label) { this.addr(em, 1, label); em.I('str x0, [x1]'); },
   load(em) { em.I('ldr x0, [x0]'); },
   storeTo(em, v, a) { em.I(`str ${R[v]}, [${R[a]}]`); },
@@ -175,30 +213,62 @@ export const AARCH64 = {
   xor1(em) { em.I('eor x0, x0, #1'); },
   abs(em) { em.I('cmp x0, #0'); em.I('cneg x0, x0, lt'); },
   minmax(em, isMin) { em.I('cmp x1, x0'); em.I(`csel x0, x1, x0, ${isMin ? 'lt' : 'gt'}`); },
-  binop(em, op) {
+  // R0 = R0 op v without loading v, when the instruction can hold it.
+  immOk(op, v) {
+    return imm12(v) && (op === '+' || op === '-' || CMP[op] !== undefined);
+  },
+  binopImm(em, op, v, a = 'x0') {
+    if (op === '+' || op === '-') {
+      const add = (op === '+') === (v >= 0);
+      em.I(`${add ? 'add' : 'sub'} x0, ${a}, #${Math.abs(v)}`);
+      return;
+    }
+    em.I(v >= 0 ? `cmp ${a}, #${v}` : `cmn ${a}, #${-v}`);
+    em.I(`cset x0, ${CMP[op]}`);
+  },
+  // Jump to `label` when (R0 op R1) — or (R0 op v) — is `ifTrue`.
+  branchImmOk(op, v) { return imm12(v); },
+  branch(em, op, label, ifTrue, v, a = 'x0', b = 'x1') {
+    if (v === undefined) em.I(`cmp ${a}, ${b}`);
+    else em.I(v >= 0 ? `cmp ${a}, #${v}` : `cmn ${a}, #${-v}`);
+    em.I(`b.${ifTrue ? CMP[op] : INV[CMP[op]]} ${label}`);
+  },
+  // R0 = a op b (a and b default to R0 and R1).
+  binop(em, op, a = 'x0', b = 'x1') {
     switch (op) {
-      case '+': em.I('add x0, x0, x1'); return true;
-      case '-': em.I('sub x0, x0, x1'); return true;
-      case '*': em.I('mul x0, x0, x1'); return true;
-      case '/': em.I('sdiv x0, x0, x1'); return true;
-      case '%': em.I('sdiv x2, x0, x1'); em.I('msub x0, x2, x1, x0'); return true;
+      case '+': em.I(`add x0, ${a}, ${b}`); return true;
+      case '-': em.I(`sub x0, ${a}, ${b}`); return true;
+      case '*': em.I(`mul x0, ${a}, ${b}`); return true;
+      case '/': em.I(`sdiv x0, ${a}, ${b}`); return true;
+      case '%': em.I(`sdiv x2, ${a}, ${b}`); em.I(`msub x0, x2, ${b}, ${a}`); return true;
     }
     if (!CMP[op]) return false;
-    em.I('cmp x0, x1');
+    em.I(`cmp ${a}, ${b}`);
     em.I(`cset x0, ${CMP[op]}`);
     return true;
   },
-  elementAddr(em, faultLabel) {
+  // List a, index b (registers; default R0, R1): bounds check, then R0 = the
+  // element's address (elementAddr) or its value (loadElement).
+  boundsCheck(em, faultLabel, a, b) {
     const ok = em.gensym('inrange');
-    em.I('ldr x2, [x0]');
-    em.I('cmp x1, x2');
+    em.I(`ldr x2, [${a}]`);
+    em.I(`cmp ${b}, x2`);
     em.I(`b.lo ${ok}`);                 // unsigned: negative indexes fail too
-    em.I('str x1, [sp, #-16]!');
+    em.I(`str ${b}, [sp, #-16]!`);
     em.I(`bl ${faultLabel}`);
     em.label(ok);
-    em.I('add x0, x0, #8');
-    em.I('add x0, x0, x1, lsl #3');
   },
+  elementAddr(em, faultLabel, a = 'x0', b = 'x1') {
+    this.boundsCheck(em, faultLabel, a, b);
+    em.I(`add x2, ${a}, #8`);           // (b may be x0)
+    em.I(`add x0, x2, ${b}, lsl #3`);
+  },
+  loadElement(em, faultLabel, a = 'x0', b = 'x1') {
+    this.boundsCheck(em, faultLabel, a, b);
+    em.I(`add x2, ${a}, #8`);           // (b may be x0)
+    em.I(`ldr x0, [x2, ${b}, lsl #3]`);
+  },
+  pushReg(em, reg) { em.I(`str ${reg}, [sp, #-16]!`); },
   frame(em, slots) {
     em.I('stp x29, x30, [sp, #-16]!');
     em.I('mov x29, sp');

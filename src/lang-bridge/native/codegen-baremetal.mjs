@@ -149,10 +149,13 @@ function joinPieces(e, tys) {
 
 // Call a function compiled from SDEV (user or prelude) with already-built
 // argument emitters, pushed right to left like every other call.
+// An emitter that returns a register name has nothing to compute: that
+// register is pushed as it is.
 function emitCallWith(em, label, argEmitters) {
   for (let i = argEmitters.length - 1; i >= 0; i--) {
-    argEmitters[i]();
-    em.push();
+    const reg = argEmitters[i]();
+    if (typeof reg === 'string') A.pushReg(em, reg);
+    else em.push();
   }
   em.call(label);
   if (argEmitters.length) A.drop(em, argEmitters.length);
@@ -205,11 +208,8 @@ function emitBuiltin(e, em, locals, tys) {
       return true;
     case 'min': case 'max':
       need(2);
-      emitExpr(a[0], em, locals, tys);
-      em.push();
-      emitExpr(a[1], em, locals, tys);
-      em.pop(1);
-      A.minmax(em, n === 'min');       // R0 = min/max(R1, R0)
+      emitPair(a[0], a[1], em, locals, tys);
+      A.minmax(em, n === 'min');       // R0 = min/max of R0 and R1 (either order)
       return true;
   }
   const rt = RT_BUILTINS[n];
@@ -226,6 +226,116 @@ function emitElementAddr(em) {
   A.elementAddr(em, rtLabel(em, '__rt_index_fault'));
 }
 
+// ---- operand placement ------------------------------------------------------
+// A simple operand (a whole number, a text literal or a variable) can be loaded
+// straight into any register; anything else is computed into R0.
+function isSimple(e, em, locals) {
+  if (e.k === 'num') return Number.isInteger(e.v);
+  if (e.k === 'str') return true;
+  return e.k === 'ident' && ((locals && locals.has(e.name)) || em.knownGlobals.has(e.name));
+}
+
+function emitSimple(e, r, em, locals) {
+  if (e.k === 'num') A.imm(em, e.v, r);
+  else if (e.k === 'str') A.addr(em, r, em.strLabel(e.v));
+  else if (locals && locals.has(e.name)) A.loadLocal(em, locals.get(e.name), r);
+  else A.loadGlobal(em, em.globalLabel(e.name), r);
+}
+
+// R0 = l, R1 = r, evaluated left to right; through the stack only when both
+// sides are computed.
+function emitPair(l, r, em, locals, tys) {
+  if (isSimple(r, em, locals)) {
+    emitExpr(l, em, locals, tys);
+    emitSimple(r, 1, em, locals);
+  } else if (isSimple(l, em, locals)) {
+    emitExpr(r, em, locals, tys);
+    A.mov(em, 1, 0);
+    emitSimple(l, 0, em, locals);
+  } else {
+    emitExpr(l, em, locals, tys);
+    em.push();
+    emitExpr(r, em, locals, tys);
+    A.mov(em, 1, 0);
+    em.pop(0);
+  }
+}
+
+// A variable kept in a register: its register name, else null.
+function regHome(e, locals) {
+  if (e.k !== 'ident' || !locals || !locals.has(e.name)) return null;
+  const home = locals.get(e.name);
+  return typeof home === 'string' ? home : null;
+}
+
+// The two operands of an operator, left to right, in registers: a variable kept
+// in a register is used where it is; otherwise as emitPair (R0 and R1).
+function emitOperands(l, r, em, locals, tys) {
+  const lr = regHome(l, locals);
+  const rr = regHome(r, locals);
+  if (rr) {
+    if (!lr) emitExpr(l, em, locals, tys);
+    return [lr || A.R[0], rr];
+  }
+  if (lr) {
+    if (isSimple(r, em, locals)) emitSimple(r, 1, em, locals);
+    else emitExpr(r, em, locals, tys);
+    return [lr, isSimple(r, em, locals) ? A.R[1] : A.R[0]];
+  }
+  emitPair(l, r, em, locals, tys);
+  return [A.R[0], A.R[1]];
+}
+
+const CMP_OPS = new Set(['is', 'isnot', '<', '>', '<=', '>=']);
+const wholeNumber = (e) => e.k === 'num' && Number.isInteger(e.v);
+
+// The checks every integer operator makes on its operands.
+function checkNumeric(e, tys) {
+  for (const side of [e.l, e.r]) {
+    const k = kind(side, tys);
+    if (k === 'float') throw unsupported('floating point', e.line);
+    if (k === 'list' && e.op !== 'is' && e.op !== 'isnot') throw unsupported(`operator ${e.op} on lists`, e.line);
+  }
+}
+
+// A comparison of numbers (or addresses): not text, which compares by content.
+function isPlainCompare(e, tys) {
+  return e.k === 'bin' && CMP_OPS.has(e.op) && !isStr(e.l, tys) && !isStr(e.r, tys);
+}
+
+// Jump to `label` when the condition's truth is `ifTrue`, without building a
+// 0/1 value where the machine can compare and branch directly.
+function emitCondJump(e, label, ifTrue, em, locals, tys) {
+  if (e.k === 'un' && e.op === 'not') return emitCondJump(e.x, label, !ifTrue, em, locals, tys);
+  if (e.k === 'bin' && (e.op === 'and' || e.op === 'or')) {
+    if ((e.op === 'and') !== ifTrue) {
+      // `and` jumping when false, `or` jumping when true: either side decides.
+      emitCondJump(e.l, label, ifTrue, em, locals, tys);
+      emitCondJump(e.r, label, ifTrue, em, locals, tys);
+    } else {
+      const skip = em.gensym('cond');
+      emitCondJump(e.l, skip, !ifTrue, em, locals, tys);
+      emitCondJump(e.r, label, ifTrue, em, locals, tys);
+      em.label(skip);
+    }
+    return;
+  }
+  if (isPlainCompare(e, tys)) {
+    checkNumeric(e, tys);
+    if (wholeNumber(e.r) && A.branchImmOk(e.op, e.r.v)) {
+      const lr = regHome(e.l, locals);
+      if (!lr) emitExpr(e.l, em, locals, tys);
+      A.branch(em, e.op, label, ifTrue, e.r.v, lr || A.R[0]);
+    } else {
+      const [a, b] = emitOperands(e.l, e.r, em, locals, tys);
+      A.branch(em, e.op, label, ifTrue, undefined, a, b);
+    }
+    return;
+  }
+  emitExpr(e, em, locals, tys);
+  (ifTrue ? A.bnez : A.beqz)(em, label);
+}
+
 function emitExpr(e, em, locals, tys) {
   switch (e.k) {
     case 'num':
@@ -238,7 +348,7 @@ function emitExpr(e, em, locals, tys) {
       return;
     case 'ident':
       if (locals && locals.has(e.name)) {
-        A.loadLocal(em, locals.get(e.name));
+        A.loadLocal(em, locals.get(e.name), 0);
       } else {
         if (!em.knownGlobals.has(e.name)) {
           throw fail(`unknown name ${e.name}${e.line ? ` (line ${e.line})` : ''} — it is never set`);
@@ -269,11 +379,7 @@ function emitExpr(e, em, locals, tys) {
         if (e.op === 'isnot') A.xor1(em);
         return;
       }
-      for (const side of [e.l, e.r]) {
-        const k = kind(side, tys);
-        if (k === 'float') throw unsupported('floating point', e.line);
-        if (k === 'list' && e.op !== 'is' && e.op !== 'isnot') throw unsupported(`operator ${e.op} on lists`, e.line);
-      }
+      checkNumeric(e, tys);
       if (e.op === 'and' || e.op === 'or') {
         const short = em.gensym(e.op);
         emitExpr(e.l, em, locals, tys);
@@ -283,12 +389,14 @@ function emitExpr(e, em, locals, tys) {
         A.bool(em);
         return;
       }
-      emitExpr(e.l, em, locals, tys);
-      em.push();
-      emitExpr(e.r, em, locals, tys);
-      A.mov(em, 1, 0);
-      em.pop(0); // R0 = L, R1 = R
-      if (!A.binop(em, e.op)) throw unsupported(`operator ${e.op}`, e.line);
+      if (wholeNumber(e.r) && A.immOk(e.op, e.r.v)) {
+        const lr = regHome(e.l, locals);
+        if (!lr) emitExpr(e.l, em, locals, tys);
+        A.binopImm(em, e.op, e.r.v, lr || A.R[0]);
+        return;
+      }
+      const [a, b] = emitOperands(e.l, e.r, em, locals, tys);
+      if (!A.binop(em, e.op, a, b)) throw unsupported(`operator ${e.op}`, e.line);
       return;
     }
     case 'list': {
@@ -303,13 +411,8 @@ function emitExpr(e, em, locals, tys) {
     }
     case 'index': {
       checkIndexable(e.target, tys, e.line);
-      emitExpr(e.target, em, locals, tys);
-      em.push();
-      emitExpr(e.idx, em, locals, tys);
-      A.mov(em, 1, 0);
-      em.pop(0);
-      emitElementAddr(em);
-      A.load(em);
+      const [a, b] = emitOperands(e.target, e.idx, em, locals, tys);
+      A.loadElement(em, rtLabel(em, '__rt_index_fault'), a, b);
       return;
     }
     case 'call': {
@@ -320,7 +423,7 @@ function emitExpr(e, em, locals, tys) {
       if (e.args.length !== info.arity) {
         throw fail(`${e.name} takes ${info.arity} argument(s), got ${e.args.length}`);
       }
-      emitCallWith(em, info.label, e.args.map((a) => () => emitExpr(a, em, locals, tys)));
+      emitCallWith(em, info.label, e.args.map((a) => () => regHome(a, locals) || emitExpr(a, em, locals, tys)));
       return;
     }
     case 'ref': {
@@ -387,8 +490,17 @@ function emitIntrinsic(e, em, locals, tys) {
   }
   if (n === 1) emitExpr(e.args[0], em, locals, tys);
   else if (n > 1) {
-    e.args.forEach((a) => { emitExpr(a, em, locals, tys); em.push(); });
-    for (let r = n; r >= 1; r--) em.pop(r);
+    // Computed arguments first (left to right, through the stack when there
+    // are several), then the simple ones straight into their registers.
+    const computed = e.args.map((a, i) => i).filter((i) => !isSimple(e.args[i], em, locals));
+    if (computed.length === 1) {
+      emitExpr(e.args[computed[0]], em, locals, tys);
+      A.mov(em, computed[0] + 1, 0);
+    } else {
+      computed.forEach((i) => { emitExpr(e.args[i], em, locals, tys); em.push(); });
+      for (let k = computed.length - 1; k >= 0; k--) em.pop(computed[k] + 1);
+    }
+    e.args.forEach((a, i) => { if (!computed.includes(i)) emitSimple(a, i + 1, em, locals); });
   }
   A.intrinsic(em, e.name);
 }
@@ -452,7 +564,13 @@ function emitCFfi(e, em, locals, tys) {
 }
 
 function emitStore(em, locals, name) {
-  if (locals && locals.has(name)) A.storeLocal(em, locals.get(name));
+  if (name === '_' && !em.reads.has('_')) return;   // `set _ to …` keeps nothing
+  if (locals && locals.has(name)) {
+    const home = locals.get(name);
+    // A value just computed into R0 goes straight into its register instead.
+    if (typeof home === 'string' && A.retarget(em, home)) return;
+    A.storeLocal(em, home, 0);
+  }
   else A.storeGlobal(em, em.globalLabel(name));
 }
 
@@ -498,15 +616,27 @@ function emitStmt(s, em, locals, ctx) {
       const vt = kind(s.expr, tys);
       if (s.idx && s.idx.k === 'num' && s.idx.v === 0) tys.set(`@elem0:${s.name}`, vt);
       else if (vt !== 'int') tys.set(`@elem:${s.name}`, vt);
-      emitExpr(target, em, locals, tys);
-      em.push();
-      emitExpr(s.idx, em, locals, tys);
-      em.push();
-      emitExpr(s.expr, em, locals, tys);
-      A.mov(em, 3, 0);
-      em.pop(1);
-      em.pop(0);
-      em.push(3);                        // keep the value across the check
+      if (isSimple(target, em, locals) && isSimple(s.idx, em, locals)) {
+        // The value first, kept in R3 (the bounds check uses only R0..R2),
+        // then the list and index, in place if they live in registers.
+        emitExpr(s.expr, em, locals, tys);
+        A.mov(em, 3, 0);
+        const a = regHome(target, locals) || (emitSimple(target, 0, em, locals), A.R[0]);
+        const b = regHome(s.idx, locals) || (emitSimple(s.idx, 1, em, locals), A.R[1]);
+        A.elementAddr(em, rtLabel(em, '__rt_index_fault'), a, b);
+        A.storeTo(em, 3, 0);             // [R0] = R3
+        return;
+      } else {
+        emitExpr(target, em, locals, tys);
+        em.push();
+        emitExpr(s.idx, em, locals, tys);
+        em.push();
+        emitExpr(s.expr, em, locals, tys);
+        A.mov(em, 3, 0);
+        em.pop(1);
+        em.pop(0);
+        em.push(3);                      // keep the value across the check
+      }
       emitElementAddr(em);
       em.pop(3);
       A.storeTo(em, 3, 0);               // [R0] = R3
@@ -526,9 +656,8 @@ function emitStmt(s, em, locals, ctx) {
       const cont = em.gensym('fecont');
       const end = em.gensym('feend');
       em.label(top);
-      emitExpr({ k: 'bin', op: '<', l: { k: 'ident', name: idxName },
-        r: { k: 'call', name: 'length', args: [{ k: 'ident', name: seqName }] } }, em, locals, tys);
-      A.beqz(em, end);
+      emitCondJump({ k: 'bin', op: '<', l: { k: 'ident', name: idxName },
+        r: { k: 'call', name: 'length', args: [{ k: 'ident', name: seqName }] } }, end, false, em, locals, tys);
       emitStmt({ k: 'set', name: s.name,
         expr: { k: 'index', target: { k: 'ident', name: seqName }, idx: { k: 'ident', name: idxName } } }, em, locals, ctx);
       ctx.loops.push({ brk: end, cont });
@@ -544,21 +673,21 @@ function emitStmt(s, em, locals, ctx) {
     case 'if': {
       const elseL = em.gensym('else');
       const endL = em.gensym('endif');
-      emitExpr(s.cond, em, locals, tys);
-      A.beqz(em, elseL);
+      emitCondJump(s.cond, elseL, false, em, locals, tys);
       s.then_.forEach((x) => emitStmt(x, em, locals, ctx));
-      A.jump(em, endL);
-      em.label(elseL);
-      if (s.else_) s.else_.forEach((x) => emitStmt(x, em, locals, ctx));
-      em.label(endL);
+      if (s.else_ && s.else_.length) {
+        A.jump(em, endL);
+        em.label(elseL);
+        s.else_.forEach((x) => emitStmt(x, em, locals, ctx));
+        em.label(endL);
+      } else em.label(elseL);
       return;
     }
     case 'while': {
       const top = em.gensym('wtop');
       const end = em.gensym('wend');
       em.label(top);
-      emitExpr(s.cond, em, locals, tys);
-      A.beqz(em, end);
+      emitCondJump(s.cond, end, false, em, locals, tys);
       ctx.loops.push({ brk: end, cont: top });
       s.body.forEach((x) => emitStmt(x, em, locals, ctx));
       ctx.loops.pop();
@@ -587,6 +716,85 @@ function emitStmt(s, em, locals, ctx) {
         attempt: '`attempt`/`rescue`', throw: '`throw`',
       })[s.k] || `the statement "${s.k}"`, s.line);
   }
+}
+
+// Frame offsets from the frame pointer: argument i (pushed by the caller in a
+// 16-byte slot above the saved frame record) and local slot n.
+const argOffset = (i) => 16 + 16 * i;
+const localOffset = (slot) => -8 * (slot + 1);
+
+// Where each variable of a function (or, with f null, of the main program)
+// lives. The busiest — used more than once — get callee-saved registers, which
+// the frame saves first; the rest get frame slots, and parameters not in a
+// register stay where the caller pushed them. Main's variables that do not fit
+// in the frame stay globals (left out of the homes). `_` that nothing reads
+// needs no home: its stores are dropped.
+function placeVariables(vars, weight, em, f) {
+  vars = vars.filter((v) => v.name !== '_' || em.reads.has('_'));
+  const w = (v) => weight.get(v.name) || 0;
+  // A register costs a save and a restore (and a load for a parameter): worth
+  // it for a variable used in a loop or more than four times.
+  let inRegs = [...vars].sort((a, b) => w(b) - w(a)).filter((v) => w(v) > 4).slice(0, A.CALLEE_SAVED.length);
+  const memCount = () => inRegs.length + vars.filter((v) => v.arg === undefined && !inRegs.includes(v)).length;
+  // Register-kept parameters cost a save slot each: give them up if needed.
+  while (f && memCount() > LOCAL_SLOTS && inRegs.some((v) => v.arg !== undefined)) {
+    const i = inRegs.map((v) => v.arg !== undefined).lastIndexOf(true);
+    inRegs.splice(i, 1);
+  }
+  if (f && memCount() > LOCAL_SLOTS) throw unsupported(`more than ${LOCAL_SLOTS} locals in ${f.name}`, f.line);
+  const homes = new Map();
+  const saved = [];
+  const argLoads = [];
+  const zeroed = [];
+  inRegs.forEach((v, i) => {
+    const reg = A.CALLEE_SAVED[i];
+    saved.push([reg, localOffset(i)]);
+    homes.set(v.name, reg);
+    if (v.arg !== undefined) argLoads.push([reg, argOffset(v.arg)]);
+    else zeroed.push(reg);
+  });
+  let next = inRegs.length;
+  for (const v of vars) {
+    if (homes.has(v.name)) continue;
+    if (v.arg !== undefined) { homes.set(v.name, argOffset(v.arg)); continue; }
+    if (next >= LOCAL_SLOTS) continue;   // (main only) stays a global
+    homes.set(v.name, localOffset(next++));
+    zeroed.push(homes.get(v.name));
+  }
+  return { homes, saved, argLoads, zeroed, frameSlots: next };
+}
+
+function enterFrame(em, place) {
+  for (const [reg, off] of place.saved) A.saveReg(em, reg, off);
+  for (const [reg, off] of place.argLoads) A.restoreReg(em, reg, off);
+  for (const home of place.zeroed) A.zero(em, home);
+}
+
+function leaveFrame(em, place) {
+  for (const [reg, off] of place.saved) A.restoreReg(em, reg, off);
+}
+
+// Every variable name an AST reads (identifiers, and lists stored into).
+function readNames(node, out = new Set()) {
+  if (Array.isArray(node)) { node.forEach((x) => readNames(x, out)); return out; }
+  if (!node || typeof node !== 'object') return out;
+  if (node.k === 'ident') out.add(node.name);
+  if (node.k === 'setIndex') out.add(node.name);
+  if (node.k === 'foreach') { out.add(`@fe_i${node.d}`); out.add(`@fe_s${node.d}`); }
+  for (const v of Object.values(node)) if (v && typeof v === 'object') readNames(v, out);
+  return out;
+}
+
+// How busy each variable is: uses, counted 8 times over per enclosing loop.
+function useWeights(node, depth = 0, out = new Map()) {
+  if (Array.isArray(node)) { node.forEach((x) => useWeights(x, depth, out)); return out; }
+  if (!node || typeof node !== 'object') return out;
+  const add = (n) => out.set(n, (out.get(n) || 0) + 8 ** Math.min(depth, 6));
+  if (node.k === 'ident' || node.k === 'set' || node.k === 'setIndex') add(node.name);
+  const inner = node.k === 'while' || node.k === 'foreach' ? depth + 1 : depth;
+  if (node.k === 'foreach') { add(`@fe_i${node.d}`); add(`@fe_s${node.d}`); add(node.name); }
+  for (const v of Object.values(node)) if (v && typeof v === 'object') useWeights(v, inner, out);
+  return out;
 }
 
 const collectSets = (body, locals) =>
@@ -619,22 +827,34 @@ export function generateAsmBaremetal(source, arch, opts = {}) {
   em.I('.text');
   em.I('.globl sdev_main');
 
+  // Names a function reads that are not its own: they must stay globals.
+  // Every other variable of the main program lives in main's frame.
+  const sharedNames = new Set();
+  em.reads = new Set();
+  const funcLocals = new Map();
   for (const f of funcs) {
-    const locals = new Map();
-    f.params.forEach((p, i) => locals.set(p, i));
-    collectSets(f.body, locals);
-    if (locals.size > LOCAL_SLOTS) throw unsupported(`more than ${LOCAL_SLOTS} locals in ${f.name}`, f.line);
+    const slots = new Map();
+    f.params.forEach((p, i) => slots.set(p, i));
+    collectSets(f.body, slots);
+    funcLocals.set(f, slots);
+    for (const name of readNames(f.body)) {
+      em.reads.add(name);
+      if (!slots.has(name)) sharedNames.add(name);
+    }
+  }
+  for (const name of readNames(main)) em.reads.add(name);
+
+  for (const f of funcs) {
+    const slots = funcLocals.get(f);
+    const vars = [...slots].map(([name, slot]) => ({ name, arg: slot < f.params.length ? slot : undefined }));
+    const place = placeVariables(vars, useWeights(f.body), em, f);
+    const locals = place.homes;
     em.I(A.align);
     // The runtime's interrupt entry finds the handler through a weak reference.
     if (f.name === 'on_interrupt') em.I(`.globl ${em.functions.get(f.name).label}`);
     em.label(em.functions.get(f.name).label);
     A.frame(em, LOCAL_SLOTS);
-    em.imm(0);
-    for (let si = f.params.length; si < locals.size; si++) A.storeLocal(em, si);
-    f.params.forEach((_p, i) => {
-      A.loadArg(em, i);
-      A.storeLocal(em, i);
-    });
+    enterFrame(em, place);
     // Parameter kinds come from the call sites, as in the x86-64 backend.
     // (The prelude is all numbers and addresses: it never sees the program's
     // global kinds.)
@@ -644,10 +864,10 @@ export function generateAsmBaremetal(source, arch, opts = {}) {
       if (t) ptys.set(p, t); else ptys.delete(p);
     });
     // A text local read before it is set is the empty text, not address 0.
-    for (const [lname, slot] of locals) {
-      if (slot >= f.params.length && ptys.get(lname) === 'str') {
+    for (const [lname, slot] of slots) {
+      if (slot >= f.params.length && locals.has(lname) && ptys.get(lname) === 'str') {
         A.addr(em, 0, em.strLabel(''));
-        A.storeLocal(em, slot);
+        A.storeLocal(em, locals.get(lname), 0);
       }
     }
     const epilogue = em.gensym('ret');
@@ -655,16 +875,25 @@ export function generateAsmBaremetal(source, arch, opts = {}) {
     f.body.forEach((s) => emitStmt(s, em, locals, ctx));
     em.imm(0);
     em.label(epilogue);
+    leaveFrame(em, place);
     A.unframe(em);
   }
 
+  // The main program's variables that no function reads live in main's frame
+  // or registers (zeroed, as globals are); the rest stay global memory.
+  const weight = useWeights(main);
+  const mainVars = [...em.knownGlobals.keys()].filter((n) => !sharedNames.has(n))
+    .sort((a, b) => (weight.get(b) || 0) - (weight.get(a) || 0)).map((name) => ({ name }));
+  const mainPlace = placeVariables(mainVars, weight, em, null);
   em.I(A.align);
   em.label('sdev_main');
-  A.frame(em, 2);
+  A.frame(em, Math.max(2, mainPlace.frameSlots));
+  enterFrame(em, mainPlace);
   const mainCtx = { epilogue: '.Lmain_ret', tys: new Map(FN_TYPES._globals || []), loops: [] };
-  main.forEach((s) => emitStmt(s, em, null, mainCtx));
+  main.forEach((s) => emitStmt(s, em, mainPlace.homes, mainCtx));
   em.label('.Lmain_ret');
   em.imm(0);
+  leaveFrame(em, mainPlace);
   A.unframe(em);
 
   // C entry points: `to f with a b` exported by c_export(ref f) is callable

@@ -1,61 +1,61 @@
 {
   "aarch64": {
     "alloc": {
-      "insns": 2221536,
+      "insns": 962912,
       "out": "236010\n0\n"
     },
     "fib": {
-      "insns": 1045120,
+      "insns": 620080,
       "out": "10946\n"
     },
     "loops": {
-      "insns": 4607072,
+      "insns": 940896,
       "out": "143066246\n"
     },
     "mmio": {
-      "insns": 358624,
+      "insns": 106528,
       "out": "1576320\n264\n"
     },
     "sieve": {
-      "insns": 2957536,
+      "insns": 1116736,
       "out": "3245\n"
     },
     "sort": {
-      "insns": 2793376,
+      "insns": 1283568,
       "out": "1\n9890\n"
     },
     "text": {
-      "insns": 510656,
+      "insns": 268432,
       "out": "9264\nA-B-C\n"
     }
   },
   "riscv64": {
     "alloc": {
-      "insns": 2899600,
+      "insns": 1172400,
       "out": "236010\n0\n"
     },
     "fib": {
-      "insns": 1417000,
+      "insns": 885800,
       "out": "10946\n"
     },
     "loops": {
-      "insns": 5437800,
+      "insns": 832000,
       "out": "143066246\n"
     },
     "mmio": {
-      "insns": 441700,
+      "insns": 127000,
       "out": "1576320\n264\n"
     },
     "sieve": {
-      "insns": 3791600,
+      "insns": 1029200,
       "out": "3245\n"
     },
     "sort": {
-      "insns": 3458600,
+      "insns": 1447800,
       "out": "1\n9890\n"
     },
     "text": {
-      "insns": 662600,
+      "insns": 322200,
       "out": "9264\nA-B-C\n"
     }
   }
