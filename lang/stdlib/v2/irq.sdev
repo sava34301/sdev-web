@@ -15,8 +15,9 @@
 #   timer_start(ticks)  timer_stop()      arm / stop the timer
 #   timer_now()  timer_freq()             counter value, counts per second
 #
-# The bare-metal native backend (sdev native --target aarch64-none) turns
-# these into the real GIC and Arm generic timer and ignores this file. Here
+# The bare-metal native backends turn these into the real hardware and
+# ignore this file: the GIC and Arm generic timer (--target aarch64-none), or
+# the CLINT and PLIC with the same ids (--target riscv64-none). Here
 # they drive a simulated interrupt controller and timer, so interrupt-driven
 # code runs and can be tested anywhere:
 #

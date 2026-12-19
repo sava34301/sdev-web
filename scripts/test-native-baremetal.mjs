@@ -223,9 +223,9 @@ const ERRORS = [
   { name: 'atomic-arity', src: 'say atomic_cas(1, 2)', match: /atomic_cas takes 3 argument/ },
 ];
 
-// Interrupts and tasks are ARM64-only so far; so is reading an ARM system register.
+// ARM system registers and exception levels exist only on ARM64.
 for (const c of CASES) {
-  if (c.src.includes(IRQ) || c.src.includes(TASKS) || c.name === 'mmu-on') c.only ??= 'aarch64';
+  if (c.name === 'mmu-on' || c.machine) c.only ??= 'aarch64';
 }
 const RISCV_OVERRIDES = {
   'uart-driver': {
@@ -254,13 +254,24 @@ CASES.push(
       'say peek64(0x8400_0000)\nsay peek64(0x8400_0008) > 0x8000_0000',
     out: '0\n1\n',
   },
+  {
+    name: 'rv-plic-uart',
+    only: 'riscv64',
+    // A device interrupt through the PLIC: the 16550 raises "transmitter
+    // empty" (source 10, id 42) as soon as IER asks for it; the handler turns
+    // it off again at the UART.
+    src: HW + IRQ + 'set uart to 0x1000_0000\nto on_interrupt with id\n  say "irq " + str(id)\n  set _ to poke8(uart + 1, 0)\n  return 0\nend\n' +
+      'set _ to irq_enable(42)\nset _ to poke8(uart + 1, 2)\nset _ to wait_for_interrupt()\nsay "woke"\nset _ to interrupts_on()\nsay "done"',
+    out: 'woke\nirq 42\ndone\n',
+  },
+  {
+    name: 'rv-unhandled-device',
+    only: 'riscv64',
+    // Without on_interrupt a device interrupt is switched off at the PLIC.
+    src: HW + IRQ + 'set _ to irq_enable(42)\nset _ to interrupts_on()\nset _ to poke8(0x1000_0001, 2)\nset i to 0\nwhile i < 1000\n  set i to i + 1\nend\nsay "still running"',
+    out: 'still running\n',
+  },
   { name: 'div-by-zero', src: 'set z to 0\nsay 17 / z\nsay 17 % z\nsay (0 - 17) / z', out: '0\n17\n0\n' },
-);
-ERRORS.find((e) => e.name === 'spawn-arity').only = 'aarch64';
-ERRORS.push(
-  { name: 'rv-no-irq', only: 'riscv64', src: 'set _ to irq_enable(1)', match: /irq_enable\(\) is not supported on the riscv64 target yet/ },
-  { name: 'rv-no-tasks', only: 'riscv64', src: 'to w with x\n  return x\nend\nset t to task_spawn(ref w, 1)', match: /task_spawn\(\) is not supported on the riscv64 target yet/ },
-  { name: 'rv-no-wfi', only: 'riscv64', src: 'set _ to wait_for_interrupt()', match: /wait_for_interrupt\(\) is not supported/ },
 );
 
 const ARCHES = {

@@ -19,9 +19,20 @@
 //   timer_now() / timer_freq()  the `time` counter (rdtime) and its rate
 //   atomic_load/store/add/swap/cas, lock_acquire/try/release  on 32-bit
 //                               words: AMOs and lr.w/sc.w, results zero-extended
-// Interrupts (on_interrupt, irq_*, timer_start/stop/irq, wait_for_interrupt)
-// and tasks are not on this target yet: using them is a compile error that
-// names them.
+//
+// Interrupts and the timer (same names and ids as the ARM64 target and
+// lang/stdlib/v2/irq.sdev; see runtime-riscv64.s):
+//   interrupts_on() / interrupts_off()   mstatus.MIE
+//   wait_for_interrupt()        wfi
+//   irq_enable(id) / irq_disable(id)     0..15 always on, 30 the timer (mie.MTIE),
+//                               32 + n PLIC source n
+//   irq_trigger(id)             software interrupt id 0..15
+//   timer_irq() → 30, timer_start(ticks), timer_stop()   CLINT mtimecmp
+// A program receives them by defining `to on_interrupt with id`.
+//
+// Tasks (same names as lang/stdlib/v2/tasks.sdev): task_spawn, task_yield
+// (ecall), task_join, task_done, task_id, tasks_preempt — the runtime's
+// round-robin scheduler, up to 7 tasks besides the main program.
 //
 // Registers: a0 is the accumulator, a1..a5 and t0..t2 scratch, s0 the frame
 // pointer, ra the return address (saved in every frame). Arguments, locals
@@ -54,26 +65,33 @@ const BODY = {
     `${fail}:`, 'li a0, 0', `${done}:`,
   ],
 };
+BODY.interrupts_on = () => ['csrsi mstatus, 8', 'li a0, 0'];
+BODY.interrupts_off = () => ['csrci mstatus, 8', 'li a0, 0'];
+BODY.wait_for_interrupt = () => ['wfi', 'li a0, 0'];
+BODY.timer_irq = () => ['li a0, 30'];
+BODY.task_yield = () => ['ecall', 'li a0, 0'];
+BODY.task_id = () => ['lla a1, sdev_task_cur', 'ld a0, 0(a1)'];
+BODY.task_spawn = () => ['mv a0, a1', 'mv a1, a2', 'call sdev_task_spawn'];
+
+// Intrinsics implemented by a runtime routine taking a0.
 const RUNTIME_CALL = {
+  irq_enable: 'sdev_irq_enable', irq_disable: 'sdev_irq_disable', irq_trigger: 'sdev_irq_trigger',
+  timer_start: 'sdev_timer_start', timer_stop: 'sdev_timer_stop',
+  task_join: 'sdev_task_join', task_done: 'sdev_task_done', tasks_preempt: 'sdev_tasks_preempt',
   lock_acquire: 'sdev_lock_acquire', lock_release: 'sdev_lock_release', lock_try: 'sdev_lock_try',
   __alloc: 'sdev_alloc', __halt: 'sdev_halt',
 };
 
 const INTRINSICS = {
   peek8: 1, peek16: 1, peek32: 1, peek64: 1, poke8: 2, poke16: 2, poke32: 2, poke64: 2,
-  barrier: 0, asm: 1, timer_now: 0, timer_freq: 0,
+  barrier: 0, asm: 1,
+  interrupts_on: 0, interrupts_off: 0, wait_for_interrupt: 0,
+  irq_enable: 1, irq_disable: 1, irq_trigger: 1,
+  timer_irq: 0, timer_start: 1, timer_stop: 0, timer_now: 0, timer_freq: 0,
+  task_spawn: 2, task_yield: 0, task_join: 1, task_done: 1, task_id: 0, tasks_preempt: 1,
   atomic_load: 1, atomic_store: 2, atomic_add: 2, atomic_swap: 2, atomic_cas: 3,
   lock_acquire: 1, lock_release: 1, lock_try: 1,
   __alloc: 1, __halt: 1,
-};
-const LATER_IRQ = 'interrupts are only on the aarch64 target so far';
-const LATER_TASKS = 'tasks are only on the aarch64 target so far';
-const MISSING = {
-  interrupts_on: LATER_IRQ, interrupts_off: LATER_IRQ, wait_for_interrupt: LATER_IRQ,
-  irq_enable: LATER_IRQ, irq_disable: LATER_IRQ, irq_trigger: LATER_IRQ,
-  timer_irq: LATER_IRQ, timer_start: LATER_IRQ, timer_stop: LATER_IRQ,
-  task_spawn: LATER_TASKS, task_yield: LATER_TASKS, task_join: LATER_TASKS,
-  task_done: LATER_TASKS, task_id: LATER_TASKS, tasks_preempt: LATER_TASKS,
 };
 
 // Memory access at base + off, for offsets beyond the 12-bit immediate too.
@@ -90,7 +108,6 @@ export const RISCV64 = {
   align: '.p2align 2',
   asmExample: 'wfi',
   INTRINSICS,
-  MISSING,
   push(em, r) { em.I('addi sp, sp, -16'); em.I(`sd ${R[r]}, 0(sp)`); },
   pop(em, r) { em.I(`ld ${R[r]}, 0(sp)`); em.I('addi sp, sp, 16'); },
   mov(em, d, s) { em.I(`mv ${R[d]}, ${R[s]}`); },

@@ -14,7 +14,7 @@
 #   task_id()             the running task (the main program is 0)
 #   tasks_preempt(ticks)  switch tasks on a timer, every `ticks` counts
 #
-# On bare metal (sdev native --target aarch64-none) tasks are real: each has
+# On bare metal (sdev native --target aarch64-none or riscv64-none) tasks are real: each has
 # its own stack, task_yield and the timer switch between them round-robin,
 # and with tasks_preempt a task that never yields is still interrupted. The
 # native backend ignores this file.

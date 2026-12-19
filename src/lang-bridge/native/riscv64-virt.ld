@@ -4,17 +4,21 @@
  *   RAM          0x80000000  (QEMU loads the ELF here with -kernel)
  *   16550 UART   0x10000000  serial port used by `say`
  *   SiFive test  0x00100000  writing to it ends the emulation (exit codes)
+ *   CLINT        0x02000000  timer (mtime/mtimecmp) and software interrupts
+ *   PLIC         0x0c000000  device interrupts (the UART is source 10)
  *   timer        10 MHz      rdtime / timer_now() counts per second
  *
  * Copy this file and pass it with `--linker-script` to target another board:
  * keep the symbols below (__stack_top, __bss_start, __bss_end, __heap_start,
- * __heap_end, __uart_base, __test_base, __semihost, __timer_freq) and change
- * the values. */
+ * __heap_end, __uart_base, __test_base, __clint_base, __plic_base,
+ * __semihost, __timer_freq) and change the values. */
 
 ENTRY(_start)
 
 PROVIDE(__uart_base = 0x10000000);
 PROVIDE(__test_base = 0x00100000);
+PROVIDE(__clint_base = 0x02000000);
+PROVIDE(__plic_base = 0x0c000000);
 PROVIDE(__semihost = 1);      /* 0: sdev_halt sleeps instead of ending the emulation */
 PROVIDE(__timer_freq = 10000000);
 
