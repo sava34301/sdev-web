@@ -97,10 +97,11 @@ to asm with code
 end
 
 # Hosted RAM is the simulated memory above: hand out addresses from 256 MiB up.
-set hw_ram_next to 0x1000_0000
+# (A one-item list, because a function's `set` of a name makes a local.)
+set hw_ram_next to [0x1000_0000]
 
 to ram_take with n
-  set at to hw_ram_next
-  set hw_ram_next to hw_ram_next + floor_div(n + 7, 8) * 8
+  set at to hw_ram_next[0]
+  set hw_ram_next[0] to at + floor_div(n + 7, 8) * 8
   return at
 end

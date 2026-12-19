@@ -1,0 +1,35 @@
+# Insertion sort: locals, comparisons and list stores.
+to sort with xs
+  set n to length(xs)
+  set i to 1
+  while i < n
+    set v to xs[i]
+    set j to i - 1
+    while j >= 0 and xs[j] > v
+      set xs[j + 1] to xs[j]
+      set j to j - 1
+    end
+    set xs[j + 1] to v
+    set i to i + 1
+  end
+  return xs
+end
+set xs to mklist(400)
+set seed to 12345
+set i to 0
+while i < 400
+  set seed to (seed * 1103515245 + 12345) % 2147483648
+  set xs[i] to seed % 10000
+  set i to i + 1
+end
+set xs to sort(xs)
+set ok to 1
+set k to 1
+while k < 400
+  if xs[k - 1] > xs[k]
+    set ok to 0
+  end
+  set k to k + 1
+end
+say ok
+say xs[0] + xs[399]

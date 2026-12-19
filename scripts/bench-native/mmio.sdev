@@ -1,0 +1,29 @@
+# Driver-style memory access through a shape: fill and checksum a buffer.
+use "lang/stdlib/v2/hw.sdev"
+shape Packet
+  kind  u8
+  len   u16
+  seq   u32
+  data  [64] u32
+end
+set pk to Packet at 0x4100_0000
+set sum to 0
+set round to 0
+while round < 40
+  set pk.kind to round % 4
+  set pk.len to 64
+  set pk.seq to round
+  set i to 0
+  while i < pk.len
+    set pk.data[i] to i * round + pk.kind
+    set i to i + 1
+  end
+  set i to 0
+  while i < pk.len
+    set sum to sum + pk.data[i]
+    set i to i + 1
+  end
+  set round to round + 1
+end
+say sum
+say size_of(Packet)

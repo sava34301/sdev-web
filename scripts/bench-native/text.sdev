@@ -1,0 +1,12 @@
+# Text builtins from the prelude: building, searching and converting.
+set count to 0
+set i to 0
+while i < 300
+  set s to "item-" + str(i)
+  if contains(s, "7")
+    set count to count + int(substr(s, 5, length(s) - 5))
+  end
+  set i to i + 1
+end
+say count
+say upper(join(split("a,b,c", ","), "-"))

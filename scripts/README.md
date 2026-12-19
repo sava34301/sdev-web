@@ -13,6 +13,8 @@ Build, release, documentation-generation, and verification test scripts for the 
 | `build-book-content.py` | UI Toolkit deep dive (windows, buttons, inputs, layout, customization). |
 | `build-book-pdf.py` | Python script (`build-book-pdf.py`). |
 | `build-book.ts` | Generates the giant sdev Book in English and Bulgarian. |
+| `bench-native/` | Benchmark programs for the bare-metal backends and their recorded instruction counts (`baseline.json`). |
+| `bench-native-baremetal.mjs` | Deterministic speed of the bare-metal backends: boots each benchmark on QEMU with `-icount` and compares instruction counts and output with the baseline (`--check`, `--update`). |
 | `build-cli.mjs` | Bundle the sdev CLI into bin/sdev.mjs. |
 | `build-compiler.ts` | Bundles the sdev compiler + VM + interpreter into a single Node.js CLI. |
 | `build-driver.mjs` | Bake the self-hosted driver bytecode. |
