@@ -13,13 +13,15 @@ import { generateAsm } from '../src/lang-bridge/native/codegen-x64.mjs';
 import { link } from '../src/lang-bridge/native/link.mjs';
 import { linkPe } from '../src/lang-bridge/native/pe.mjs';
 import { generateAsmAarch64 } from '../src/lang-bridge/native/codegen-aarch64.mjs';
-import { linkAarch64 } from '../src/lang-bridge/native/link-aarch64.mjs';
+import { generateAsmRiscv64 } from '../src/lang-bridge/native/codegen-riscv64.mjs';
+import { linkAarch64, linkRiscv64 } from '../src/lang-bridge/native/link-aarch64.mjs';
 
 const AARCH64_TARGETS = new Set(['aarch64-none', 'aarch64', 'arm64', 'aarch64-virt']);
+const RISCV64_TARGETS = new Set(['riscv64-none', 'riscv64', 'rv64', 'riscv64-virt']);
 
 function usage() {
-  console.error('usage: sdev-native <file.sdev> [-o out] [--emit-asm] [--target windows|linux|aarch64-none] [--format pe|elf] [--as PATH] [--ld PATH]\n' +
-    '       aarch64-none (bare metal): [--linker-script FILE] [--bin FILE] [--no-semihost]');
+  console.error('usage: sdev-native <file.sdev> [-o out] [--emit-asm] [--target windows|linux|aarch64-none|riscv64-none] [--format pe|elf] [--as PATH] [--ld PATH]\n' +
+    '       aarch64-none / riscv64-none (bare metal): [--linker-script FILE] [--bin FILE] [--no-semihost]');
   process.exit(2);
 }
 
@@ -88,6 +90,20 @@ function main() {
     linkAarch64(asm, elf, { as: asBin, ld: ldBin, linkerScript, semihost, bin: binOut });
     console.log(`wrote ${elf} (AArch64 bare-metal ELF)${binOut ? ` and ${binOut} (flat binary)` : ''}`);
     console.log(`run it: qemu-system-aarch64 -M virt -cpu cortex-a53 -nographic${semihost ? ' -semihosting' : ''} -kernel ${elf}`);
+    return;
+  }
+
+  if (RISCV64_TARGETS.has(target)) {
+    const asm = generateAsmRiscv64(source, { readModule });
+    if (emitAsm) {
+      writeFileSync(outBin + '.s', asm);
+      console.log(`wrote ${outBin}.s`);
+      return;
+    }
+    const elf = outBin.endsWith('.elf') ? outBin : outBin + '.elf';
+    linkRiscv64(asm, elf, { as: asBin, ld: ldBin, linkerScript, semihost, bin: binOut });
+    console.log(`wrote ${elf} (RISC-V RV64 bare-metal ELF, machine mode)${binOut ? ` and ${binOut} (flat binary)` : ''}`);
+    console.log(`run it: qemu-system-riscv64 -M virt -bios none -nographic -kernel ${elf}`);
     return;
   }
 

@@ -241,29 +241,34 @@ export async function cmdNative(file: string): Promise<void> {
   };
   const outBin = value('-o', '--out') ?? resolve(dirname(resolve(file)), basename(file).replace(/\.sdev$/, ''));
   const target = value('--target');
-  if (target && ['aarch64-none', 'aarch64', 'arm64', 'aarch64-virt'].includes(target)) {
-    // Bare-metal ARM64: no OS, no libc; `say` goes to the board's serial port.
+  const bare = target && ['aarch64-none', 'aarch64', 'arm64', 'aarch64-virt'].includes(target) ? 'aarch64'
+    : target && ['riscv64-none', 'riscv64', 'rv64', 'riscv64-virt'].includes(target) ? 'riscv64' : null;
+  if (bare) {
+    // Bare metal (ARM64 or RISC-V): no OS, no libc; `say` goes to the board's serial port.
     // eslint-disable-next-line @typescript-eslint/ban-ts-comment
     // @ts-ignore — plain JS modules
     const { generateAsmAarch64 } = await import('../../src/lang-bridge/native/codegen-aarch64.mjs');
     // eslint-disable-next-line @typescript-eslint/ban-ts-comment
     // @ts-ignore
-    const { linkAarch64 } = await import('../../src/lang-bridge/native/link-aarch64.mjs');
-    const asm = generateAsmAarch64(prepared.code, { readModule });
+    const { generateAsmRiscv64 } = await import('../../src/lang-bridge/native/codegen-riscv64.mjs');
+    // eslint-disable-next-line @typescript-eslint/ban-ts-comment
+    // @ts-ignore
+    const { linkAarch64, linkRiscv64 } = await import('../../src/lang-bridge/native/link-aarch64.mjs');
+    const asm = (bare === 'aarch64' ? generateAsmAarch64 : generateAsmRiscv64)(prepared.code, { readModule });
     if (flag('--emit-asm')) {
       writeFileSync(outBin + '.s', asm);
       console.log('wrote', outBin + '.s');
       return;
     }
     const elf = outBin.endsWith('.elf') ? outBin : outBin + '.elf';
-    linkAarch64(asm, elf, {
+    (bare === 'aarch64' ? linkAarch64 : linkRiscv64)(asm, elf, {
       as: value('--as'), ld: value('--ld'), linkerScript: value('--linker-script'),
       semihost: !flag('--no-semihost'), bin: value('--bin'),
     });
     console.log('wrote', elf);
     return;
   }
-  if (target && target !== 'linux' && target !== 'x86_64') die(`unknown native target "${target}" — use linux (x86-64) or aarch64-none`);
+  if (target && target !== 'linux' && target !== 'x86_64') die(`unknown native target "${target}" — use linux (x86-64), aarch64-none or riscv64-none`);
   const asm = generateAsm(prepared.code, { readModule });
   if (flag('--emit-asm')) {
     const asmPath = outBin + '.s';

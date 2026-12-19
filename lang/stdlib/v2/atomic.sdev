@@ -25,7 +25,9 @@
 # On bare metal (sdev native --target aarch64-none) these are the CPU's
 # exclusive load/store and acquire/release instructions; a task waiting for
 # a lock yields so the holder can finish. Don't call lock_acquire inside
-# on_interrupt (use lock_try): an interrupt cannot wait for a task.
+# on_interrupt (use lock_try): an interrupt cannot wait for a task. On
+# riscv64-none they are AMOs and lr.w/sc.w; with no tasks there yet, a lock
+# the program already holds is never released.
 #
 # Here, on hosted runtimes, they act on lang/stdlib/v2/hw.sdev's simulated
 # memory. Only one task runs at a time here, so every operation is atomic;

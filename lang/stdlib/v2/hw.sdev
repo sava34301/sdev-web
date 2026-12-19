@@ -9,9 +9,9 @@
 #   barrier()    order every earlier memory access before later ones
 #   asm("wfi")   run machine instructions as written
 #
-# The bare-metal native backend (sdev native --target aarch64-none) turns
-# these calls into real load/store/barrier instructions and ignores the
-# definitions below. Everywhere else — the browser IDE, the CLI, tests —
+# The bare-metal native backends (sdev native --target aarch64-none or
+# riscv64-none) turn these calls into real load/store/barrier instructions
+# and ignore the definitions below. Everywhere else — the browser IDE, the CLI, tests —
 # they act on a simulated byte-addressed little-endian memory, so the same
 # driver code can be written and unit-tested before it touches a board.
 # asm() has nothing to run without a CPU and does nothing here.

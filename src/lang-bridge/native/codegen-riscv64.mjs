@@ -1,0 +1,189 @@
+// SDEV → RISC-V (RV64IMA) assembly for freestanding / bare-metal targets.
+//
+// Emits a GNU-syntax `.s` file that, assembled together with
+// `runtime-riscv64.s` and linked with a linker script (default:
+// `riscv64-virt.ld`, QEMU's `virt` board), boots in machine mode with no
+// firmware, no operating system and no C library. `say` writes to the
+// board's 16550 serial port.
+//
+// The language covered is the ARM64 backend's (the lowering is shared:
+// codegen-baremetal.mjs): integers, text, lists, functions, recursion,
+// function values, loops, and the bounds-checked heap the SDEV prelude
+// (prelude-aarch64.sdev) builds text and lists on.
+//
+// Hardware intrinsics (same names as lang/stdlib/v2/hw.sdev and atomic.sdev):
+//   peek8/16/32/64(addr)        volatile load (lbu/lhu/lwu/ld)
+//   poke8/16/32/64(addr, v)     volatile store (sb/sh/sw/sd)
+//   barrier()                   fence iorw, iorw
+//   asm("instr; instr")         instructions copied verbatim
+//   timer_now() / timer_freq()  the `time` counter (rdtime) and its rate
+//   atomic_load/store/add/swap/cas, lock_acquire/try/release  on 32-bit
+//                               words: AMOs and lr.w/sc.w, results zero-extended
+// Interrupts (on_interrupt, irq_*, timer_start/stop/irq, wait_for_interrupt)
+// and tasks are not on this target yet: using them is a compile error that
+// names them.
+//
+// Registers: a0 is the accumulator, a1..a5 and t0..t2 scratch, s0 the frame
+// pointer, ra the return address (saved in every frame). Arguments, locals
+// and results follow the shared convention described in codegen-baremetal.mjs.
+
+import { generateAsmBaremetal } from './codegen-baremetal.mjs';
+
+const R = ['a0', 'a1', 'a2', 'a3', 'a4', 'a5'];
+const slotOff = (slot) => -8 * (slot + 1);
+const fits12 = (n) => n >= -2048 && n <= 2047;
+
+const LOAD = { peek8: 'lbu', peek16: 'lhu', peek32: 'lwu', peek64: 'ld' };
+const STORE = { poke8: 'sb', poke16: 'sh', poke32: 'sw', poke64: 'sd' };
+const ZEXT32 = ['slli a0, a0, 32', 'srli a0, a0, 32'];
+// Intrinsic bodies. Arguments arrive as the frontend places them: one in a0,
+// several in a1, a2, a3. Each body leaves the result in a0.
+const BODY = {
+  barrier: () => ['fence iorw, iorw', 'li a0, 0'],
+  timer_now: () => ['rdtime a0'],
+  timer_freq: () => ['lla a0, sdev_timer_hz', 'ld a0, 0(a0)'],
+  atomic_load: () => ['fence rw, rw', 'lwu a0, 0(a0)', 'fence r, rw'],
+  atomic_store: () => ['fence rw, w', 'sw a2, 0(a1)', 'li a0, 0'],
+  atomic_add: () => ['amoadd.w.aqrl a0, a2, (a1)', 'addw a0, a0, a2', ...ZEXT32],
+  atomic_swap: () => ['amoswap.w.aqrl a0, a2, (a1)', ...ZEXT32],
+  // lr.w sign-extends what it reads, so compare against the sign-extended
+  // low word of `expected` (the ARM64 backend compares w registers).
+  atomic_cas: (retry, fail, done) => [
+    'sext.w a2, a2', `${retry}:`, 'lr.w.aqrl a0, (a1)', `bne a0, a2, ${fail}`,
+    'sc.w.aqrl a4, a3, (a1)', `bnez a4, ${retry}`, 'li a0, 1', `j ${done}`,
+    `${fail}:`, 'li a0, 0', `${done}:`,
+  ],
+};
+const RUNTIME_CALL = {
+  lock_acquire: 'sdev_lock_acquire', lock_release: 'sdev_lock_release', lock_try: 'sdev_lock_try',
+  __alloc: 'sdev_alloc', __halt: 'sdev_halt',
+};
+
+const INTRINSICS = {
+  peek8: 1, peek16: 1, peek32: 1, peek64: 1, poke8: 2, poke16: 2, poke32: 2, poke64: 2,
+  barrier: 0, asm: 1, timer_now: 0, timer_freq: 0,
+  atomic_load: 1, atomic_store: 2, atomic_add: 2, atomic_swap: 2, atomic_cas: 3,
+  lock_acquire: 1, lock_release: 1, lock_try: 1,
+  __alloc: 1, __halt: 1,
+};
+const LATER_IRQ = 'interrupts are only on the aarch64 target so far';
+const LATER_TASKS = 'tasks are only on the aarch64 target so far';
+const MISSING = {
+  interrupts_on: LATER_IRQ, interrupts_off: LATER_IRQ, wait_for_interrupt: LATER_IRQ,
+  irq_enable: LATER_IRQ, irq_disable: LATER_IRQ, irq_trigger: LATER_IRQ,
+  timer_irq: LATER_IRQ, timer_start: LATER_IRQ, timer_stop: LATER_IRQ,
+  task_spawn: LATER_TASKS, task_yield: LATER_TASKS, task_join: LATER_TASKS,
+  task_done: LATER_TASKS, task_id: LATER_TASKS, tasks_preempt: LATER_TASKS,
+};
+
+// Memory access at base + off, for offsets beyond the 12-bit immediate too.
+function mem(em, op, reg, off, base) {
+  if (fits12(off)) { em.I(`${op} ${reg}, ${off}(${base})`); return; }
+  em.I(`li t0, ${off}`);
+  em.I(`add t0, t0, ${base}`);
+  em.I(`${op} ${reg}, 0(t0)`);
+}
+
+export const RISCV64 = {
+  name: 'riscv64',
+  comment: '#',
+  align: '.p2align 2',
+  asmExample: 'wfi',
+  INTRINSICS,
+  MISSING,
+  push(em, r) { em.I('addi sp, sp, -16'); em.I(`sd ${R[r]}, 0(sp)`); },
+  pop(em, r) { em.I(`ld ${R[r]}, 0(sp)`); em.I('addi sp, sp, 16'); },
+  mov(em, d, s) { em.I(`mv ${R[d]}, ${R[s]}`); },
+  imm(em, v) { em.I(`li a0, ${BigInt.asIntN(64, BigInt(v))}`); },
+  addr(em, r, label) { em.I(`lla ${R[r]}, ${label}`); },
+  loadLocal(em, slot) { mem(em, 'ld', 'a0', slotOff(slot), 's0'); },
+  storeLocal(em, slot) { mem(em, 'sd', 'a0', slotOff(slot), 's0'); },
+  loadArg(em, i) { mem(em, 'ld', 'a0', 16 + 16 * i, 's0'); },
+  loadGlobal(em, label) { em.I(`lla a1, ${label}`); em.I('ld a0, 0(a1)'); },
+  storeGlobal(em, label) { em.I(`lla a1, ${label}`); em.I('sd a0, 0(a1)'); },
+  load(em) { em.I('ld a0, 0(a0)'); },
+  storeTo(em, v, a) { em.I(`sd ${R[v]}, 0(${R[a]})`); },
+  storeListItem(em, i) {
+    em.I('ld a1, 0(sp)');
+    mem(em, 'sd', 'a0', 8 + 8 * i, 'a1');
+  },
+  call(em, label) { em.I(`call ${label}`); },
+  callR0(em) { em.I('mv t1, a0'); em.I('jalr t1'); },
+  drop(em, n) {
+    if (fits12(16 * n)) em.I(`addi sp, sp, ${16 * n}`);
+    else { em.I(`li t0, ${16 * n}`); em.I('add sp, sp, t0'); }
+  },
+  jump(em, l) { em.I(`j ${l}`); },
+  // Conditional branches reach only ±4 KiB: hop over an unconditional jump.
+  beqz(em, l) { const s = em.gensym('nz'); em.I(`bnez a0, ${s}`); em.I(`j ${l}`); em.label(s); },
+  bnez(em, l) { const s = em.gensym('z'); em.I(`beqz a0, ${s}`); em.I(`j ${l}`); em.label(s); },
+  neg(em) { em.I('neg a0, a0'); },
+  not(em) { em.I('seqz a0, a0'); },
+  bool(em) { em.I('snez a0, a0'); },
+  xor1(em) { em.I('xori a0, a0, 1'); },
+  abs(em) { em.I('srai t0, a0, 63'); em.I('xor a0, a0, t0'); em.I('sub a0, a0, t0'); },
+  minmax(em, isMin) {
+    const s = em.gensym('mm');
+    em.I(isMin ? `bge a1, a0, ${s}` : `bge a0, a1, ${s}`);
+    em.I('mv a0, a1');
+    em.label(s);
+  },
+  binop(em, op) {
+    switch (op) {
+      case '+': em.I('add a0, a0, a1'); return true;
+      case '-': em.I('sub a0, a0, a1'); return true;
+      case '*': em.I('mul a0, a0, a1'); return true;
+      // x / 0 is 0 as on ARM64 (RISC-V's div gives -1); x % 0 is x on both.
+      case '/': em.I('div a0, a0, a1'); em.I('seqz t0, a1'); em.I('addi t0, t0, -1'); em.I('and a0, a0, t0'); return true;
+      case '%': em.I('rem a0, a0, a1'); return true;
+      case 'is': em.I('sub a0, a0, a1'); em.I('seqz a0, a0'); return true;
+      case 'isnot': em.I('sub a0, a0, a1'); em.I('snez a0, a0'); return true;
+      case '<': em.I('slt a0, a0, a1'); return true;
+      case '>': em.I('slt a0, a1, a0'); return true;
+      case '<=': em.I('slt a0, a1, a0'); em.I('xori a0, a0, 1'); return true;
+      case '>=': em.I('slt a0, a0, a1'); em.I('xori a0, a0, 1'); return true;
+    }
+    return false;
+  },
+  elementAddr(em, faultLabel) {
+    const ok = em.gensym('inrange');
+    em.I('ld a2, 0(a0)');
+    em.I(`bltu a1, a2, ${ok}`);         // unsigned: negative indexes fail too
+    em.I('addi sp, sp, -16');
+    em.I('sd a1, 0(sp)');
+    em.I(`call ${faultLabel}`);
+    em.label(ok);
+    em.I('addi a0, a0, 8');
+    em.I('slli a1, a1, 3');
+    em.I('add a0, a0, a1');
+  },
+  frame(em, slots) {
+    em.I('addi sp, sp, -16');
+    em.I('sd ra, 8(sp)');
+    em.I('sd s0, 0(sp)');
+    em.I('mv s0, sp');
+    em.I(`addi sp, sp, -${(8 * slots + 15) & ~15}`);
+  },
+  unframe(em) {
+    em.I('mv sp, s0');
+    em.I('ld s0, 0(sp)');
+    em.I('ld ra, 8(sp)');
+    em.I('addi sp, sp, 16');
+    em.I('ret');
+  },
+  intrinsic(em, name) {
+    if (LOAD[name]) { em.I(`${LOAD[name]} a0, 0(a0)`); return; }
+    if (STORE[name]) { em.I(`${STORE[name]} a2, 0(a1)`); em.I('li a0, 0'); return; }
+    if (RUNTIME_CALL[name]) { em.I(`call ${RUNTIME_CALL[name]}`); return; }
+    const body = BODY[name];
+    if (!body) throw new Error(`native riscv64: unknown intrinsic ${name}`);
+    for (const l of body(em.gensym('aretry'), em.gensym('afail'), em.gensym('adone'))) {
+      if (l.endsWith(':')) em.L(l); else em.I(l);
+    }
+  },
+};
+
+/** Compile v2 source to RISC-V (RV64IMA) assembly for a freestanding target. */
+export function generateAsmRiscv64(source, opts = {}) {
+  return generateAsmBaremetal(source, RISCV64, opts);
+}

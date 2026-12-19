@@ -111,6 +111,8 @@ BUILDING
   native <file> --target aarch64-none
                           Bare-metal ARM64 ELF for QEMU virt or a board
                           (--linker-script, --bin <flat.bin>, --no-semihost)
+  native <file> --target riscv64-none
+                          Bare-metal RISC-V (RV64, machine mode) ELF, same options
 
 FILES
   info <file>             Show everything recorded about a file

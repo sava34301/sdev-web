@@ -1,6 +1,7 @@
-# Text and list runtime for the bare-metal AArch64 target — written in SDEV.
+# Text and list runtime for the bare-metal targets (AArch64 and RISC-V) —
+# written in SDEV, so it serves every architecture unchanged.
 #
-# codegen-aarch64.mjs compiles this file together with every program and
+# codegen-baremetal.mjs compiles this file together with every program and
 # calls these functions for the v2 builtins (concat, str, substr, split, …).
 # It only uses what the bare-metal backend compiles directly: integers,
 # peek/poke and __alloc(bytes), the runtime's zeroed bump allocator.
@@ -9,7 +10,7 @@
 #   text = [u64 byte length][bytes]
 #   list = [u64 element count][u64 elements]
 # A value is the address of its header. Each function matches the hosted
-# seed VM's builtin of the same name (scripts/test-native-aarch64.mjs checks).
+# seed VM's builtin of the same name (scripts/test-native-baremetal.mjs checks).
 
 to __rt_text with n
   set s to __alloc(8 + n)

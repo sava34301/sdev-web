@@ -1,17 +1,24 @@
 #!/usr/bin/env node
-// Regression suite for the bare-metal AArch64 backend.
+// Regression suite for the bare-metal backends (ARM64 and RISC-V).
 //
-//   node scripts/test-native-aarch64.mjs
+//   node scripts/test-native-baremetal.mjs                  # aarch64 (default)
+//   node scripts/test-native-baremetal.mjs --arch riscv64
 //
-// Every case is compiled to a freestanding ARM64 ELF, booted on QEMU's `virt`
-// board (no operating system) and its serial output compared with the
+// Every case is compiled to a freestanding ELF, booted on QEMU's `virt` board
+// (no operating system, no firmware) and its serial output compared with the
 // expected text. Cases marked `hosted` also run on the hosted seed VM
 // (bin/sdevhost.mjs), which must print the same thing — the hardware
-// intrinsics there act on lang/stdlib/v2/hw.sdev's simulated memory.
+// intrinsics there act on lang/stdlib/v2/hw.sdev's simulated memory. (That
+// check does not depend on the architecture, so only the aarch64 run does it.)
 //
-// Needs an AArch64 toolchain (LLVM llvm-mc + ld.lld, or aarch64 binutils) and
-// qemu-system-aarch64. Without them the suite says what is missing and fails,
-// unless --allow-skip is given.
+// A case marked `only: 'aarch64'` uses something the other target lacks
+// (interrupts, tasks, ARM instructions); `riscv64: { … }` overrides fields for
+// the RISC-V run. On RISC-V the scratch RAM addresses 0x41xx_xxxx/0x44xx_xxxx
+// move to 0x81xx_xxxx/0x84xx_xxxx (its RAM starts at 0x8000_0000).
+//
+// Needs a toolchain for the architecture (LLVM llvm-mc + ld.lld, or GNU
+// binutils) and qemu-system-aarch64 / qemu-system-riscv64. Without them the
+// suite says what is missing and fails, unless --allow-skip is given.
 
 import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -19,7 +26,8 @@ import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { generateAsmAarch64 } from '../src/lang-bridge/native/codegen-aarch64.mjs';
-import { linkAarch64, findToolchain } from '../src/lang-bridge/native/link-aarch64.mjs';
+import { generateAsmRiscv64 } from '../src/lang-bridge/native/codegen-riscv64.mjs';
+import { linkAarch64, linkRiscv64, findToolchain } from '../src/lang-bridge/native/link-aarch64.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const HW = 'use "lang/stdlib/v2/hw.sdev"\n';
@@ -215,19 +223,91 @@ const ERRORS = [
   { name: 'atomic-arity', src: 'say atomic_cas(1, 2)', match: /atomic_cas takes 3 argument/ },
 ];
 
+// Interrupts and tasks are ARM64-only so far; so is reading an ARM system register.
+for (const c of CASES) {
+  if (c.src.includes(IRQ) || c.src.includes(TASKS) || c.name === 'mmu-on') c.only ??= 'aarch64';
+}
+const RISCV_OVERRIDES = {
+  'uart-driver': {
+    // QEMU virt's 16550: LSR (offset 5) bit 5 says the transmitter has room.
+    src: HW + 'set uart to 0x1000_0000\nto send with c\n  while peek8(uart + 5) % 64 < 32\n    set _ to 0\n  end\n' +
+      '  set _ to poke8(uart, c)\n  return 0\nend\nset _ to send(79)\nset _ to send(75)\nset _ to send(10)',
+  },
+  'inline-asm': { src: HW + 'set _ to asm("nop; nop")\nset _ to asm("fence.i")\nsay 1' },
+  // An illegal instruction traps to the runtime's machine-mode handler.
+  'cpu-exception': { src: HW + 'say 1\nset _ to asm("unimp")\nsay 2' },
+};
+for (const c of CASES) if (RISCV_OVERRIDES[c.name]) c.riscv64 = RISCV_OVERRIDES[c.name];
+CASES.push(
+  {
+    name: 'rv-timer',
+    only: 'riscv64',
+    // rdtime counts at the linker script's __timer_freq (10 MHz on QEMU virt).
+    src: HW + 'say timer_freq()\nset t to timer_now()\nset i to 0\nwhile i < 100000\n  set i to i + 1\nend\nsay timer_now() > t',
+    out: '10000000\n1\n',
+  },
+  {
+    name: 'rv-csr',
+    only: 'riscv64',
+    // Machine mode: mhartid is 0 and mtvec points at the runtime's trap handler.
+    src: HW + 'set _ to asm("csrr t0, mhartid; li t1, 0x84000000; sd t0, 0(t1); csrr t0, mtvec; sd t0, 8(t1)")\n' +
+      'say peek64(0x8400_0000)\nsay peek64(0x8400_0008) > 0x8000_0000',
+    out: '0\n1\n',
+  },
+  { name: 'div-by-zero', src: 'set z to 0\nsay 17 / z\nsay 17 % z\nsay (0 - 17) / z', out: '0\n17\n0\n' },
+);
+ERRORS.find((e) => e.name === 'spawn-arity').only = 'aarch64';
+ERRORS.push(
+  { name: 'rv-no-irq', only: 'riscv64', src: 'set _ to irq_enable(1)', match: /irq_enable\(\) is not supported on the riscv64 target yet/ },
+  { name: 'rv-no-tasks', only: 'riscv64', src: 'to w with x\n  return x\nend\nset t to task_spawn(ref w, 1)', match: /task_spawn\(\) is not supported on the riscv64 target yet/ },
+  { name: 'rv-no-wfi', only: 'riscv64', src: 'set _ to wait_for_interrupt()', match: /wait_for_interrupt\(\) is not supported/ },
+);
+
+const ARCHES = {
+  aarch64: {
+    generate: generateAsmAarch64,
+    link: linkAarch64,
+    qemu: 'qemu-system-aarch64',
+    args: (c, elf) => ['-M', c.machine || 'virt', '-cpu', 'cortex-a53', '-nographic', '-semihosting', '-monitor', 'none', '-kernel', elf],
+    hosted: true,
+  },
+  riscv64: {
+    generate: generateAsmRiscv64,
+    link: linkRiscv64,
+    qemu: 'qemu-system-riscv64',
+    args: (c, elf) => ['-M', c.machine || 'virt', '-bios', 'none', '-nographic', '-monitor', 'none', '-kernel', elf],
+    hosted: false,
+    // RAM starts at 0x8000_0000 instead of 0x4000_0000.
+    fix: (src) => src.replace(/0x4([14])([0-9a-f]{2})_/g, '0x8$1$2_'),
+  },
+};
+const archArg = process.argv.indexOf('--arch');
+const ARCH_NAME = archArg >= 0 ? process.argv[archArg + 1] : 'aarch64';
+const T = ARCHES[ARCH_NAME];
+if (!T) {
+  console.error(`unknown --arch ${ARCH_NAME} (aarch64 or riscv64)`);
+  process.exit(2);
+}
+const forArch = (c) => !c.only || c.only === ARCH_NAME;
+const caseFor = (c) => {
+  const o = { ...c, ...(c[ARCH_NAME] || {}) };
+  if (T.fix) o.src = T.fix(o.src);
+  return o;
+};
+
 const allowSkip = process.argv.includes('--allow-skip');
-const qemuOk = spawnSync('qemu-system-aarch64', ['--version'], { stdio: 'ignore' }).status === 0;
-const tc = findToolchain();
-const missing = [!tc && 'an AArch64 toolchain (llvm-mc + ld.lld, or aarch64 binutils)', !qemuOk && 'qemu-system-aarch64'].filter(Boolean);
+const qemuOk = spawnSync(T.qemu, ['--version'], { stdio: 'ignore' }).status === 0;
+const tc = findToolchain({ arch: ARCH_NAME });
+const missing = [!tc && `a ${ARCH_NAME} toolchain (llvm-mc + ld.lld, or ${ARCH_NAME} binutils)`, !qemuOk && T.qemu].filter(Boolean);
 
 let pass = 0;
 let fail = 0;
 const ok = (name) => { pass++; console.log(`ok   ${name}`); };
 const bad = (name, why) => { fail++; console.log(`FAIL ${name}\n${why}`); };
 
-for (const c of ERRORS) {
+for (const c of ERRORS.filter(forArch)) {
   try {
-    generateAsmAarch64(c.src);
+    T.generate(c.src);
     bad(`error:${c.name}`, '  compiled, but should have been rejected');
   } catch (e) {
     if (c.match.test(e.message)) ok(`error:${c.name}`);
@@ -236,31 +316,29 @@ for (const c of ERRORS) {
 }
 
 if (missing.length) {
-  console.log(`\nnative aarch64: cannot boot programs — missing ${missing.join(' and ')}.`);
-  console.log(`aarch64: ${pass} passed, ${fail} failed, ${CASES.length} not run`);
+  console.log(`\nnative ${ARCH_NAME}: cannot boot programs — missing ${missing.join(' and ')}.`);
+  console.log(`${ARCH_NAME}: ${pass} passed, ${fail} failed, ${CASES.filter(forArch).length} not run`);
   process.exit(fail || !allowSkip ? 1 : 0);
 }
 
-const dir = mkdtempSync(join(tmpdir(), 'sdev-a64-test-'));
+const dir = mkdtempSync(join(tmpdir(), `sdev-${ARCH_NAME}-test-`));
 try {
-  for (const c of CASES) {
+  for (const c of CASES.filter(forArch).map(caseFor)) {
     let asm;
     try {
-      asm = generateAsmAarch64(c.src, { readModule: (p) => readFileSync(resolve(ROOT, p), 'utf8') });
+      asm = T.generate(c.src, { readModule: (p) => readFileSync(resolve(ROOT, p), 'utf8') });
     } catch (e) {
       bad(c.name, `  codegen: ${e.message}`);
       continue;
     }
     const elf = join(dir, `${c.name}.elf`);
     try {
-      linkAarch64(asm, elf);
+      T.link(asm, elf);
     } catch (e) {
       bad(c.name, `  link: ${e.message}`);
       continue;
     }
-    const r = spawnSync('qemu-system-aarch64',
-      ['-M', c.machine || 'virt', '-cpu', 'cortex-a53', '-nographic', '-semihosting', '-monitor', 'none', '-kernel', elf],
-      { encoding: 'utf8', timeout: 20000 });
+    const r = spawnSync(T.qemu, T.args(c, elf), { encoding: 'utf8', timeout: 20000 });
     const out = (r.stdout || '').replace(/\r\n/g, '\n');
     const wantExit = c.exit ?? 0;
     if (r.error) bad(c.name, `  qemu: ${r.error.message}`);
@@ -268,7 +346,7 @@ try {
       bad(c.name, `  expected ${JSON.stringify(c.out)} (exit ${wantExit})\n  got      ${JSON.stringify(out)} (exit ${r.status})`);
     } else ok(c.name);
 
-    if (c.hosted) {
+    if (c.hosted && T.hosted) {
       const file = join(dir, `${c.name}.sdev`);
       writeFileSync(file, '#!sdev v2\n' + c.src + '\n');
       const h = spawnSync(process.execPath, [join(ROOT, 'bin/sdevhost.mjs'), file], { encoding: 'utf8', cwd: ROOT, timeout: 60000 });
@@ -276,20 +354,23 @@ try {
       else ok(`${c.name} (hosted parity)`);
     }
   }
-  // The hosted simulation refuses to sleep when nothing could wake it.
-  const stuck = join(dir, 'stuck.sdev');
-  writeFileSync(stuck, '#!sdev v2\n' + IRQ + 'to on_interrupt with id\n  return 0\nend\nset _ to wait_for_interrupt()\n');
-  const h = spawnSync(process.execPath, [join(ROOT, 'bin/sdevhost.mjs'), stuck], { encoding: 'utf8', cwd: ROOT, timeout: 60000 });
-  if (/would sleep forever/.test(h.stdout + h.stderr)) ok('hosted wait_for_interrupt with nothing to wake it');
-  else bad('hosted wait_for_interrupt with nothing to wake it', `  exit ${h.status}: ${(h.stdout + h.stderr).trim()}`);
-  const held = join(dir, 'held.sdev');
-  writeFileSync(held, '#!sdev v2\n' + ATOMIC + 'set _ to lock_acquire(0x100)\nset _ to lock_acquire(0x100)\n');
-  const hh = spawnSync(process.execPath, [join(ROOT, 'bin/sdevhost.mjs'), held], { encoding: 'utf8', cwd: ROOT, timeout: 60000 });
-  if (/already held and nothing else can run/.test(hh.stdout + hh.stderr)) ok('hosted lock_acquire on a held lock');
-  else bad('hosted lock_acquire on a held lock', `  exit ${hh.status}: ${(hh.stdout + hh.stderr).trim()}`);
+  // These hosted checks do not depend on the target, so the aarch64 run does them.
+  if (T.hosted) {
+    // The hosted simulation refuses to sleep when nothing could wake it.
+    const stuck = join(dir, 'stuck.sdev');
+    writeFileSync(stuck, '#!sdev v2\n' + IRQ + 'to on_interrupt with id\n  return 0\nend\nset _ to wait_for_interrupt()\n');
+    const h = spawnSync(process.execPath, [join(ROOT, 'bin/sdevhost.mjs'), stuck], { encoding: 'utf8', cwd: ROOT, timeout: 60000 });
+    if (/would sleep forever/.test(h.stdout + h.stderr)) ok('hosted wait_for_interrupt with nothing to wake it');
+    else bad('hosted wait_for_interrupt with nothing to wake it', `  exit ${h.status}: ${(h.stdout + h.stderr).trim()}`);
+    const held = join(dir, 'held.sdev');
+    writeFileSync(held, '#!sdev v2\n' + ATOMIC + 'set _ to lock_acquire(0x100)\nset _ to lock_acquire(0x100)\n');
+    const hh = spawnSync(process.execPath, [join(ROOT, 'bin/sdevhost.mjs'), held], { encoding: 'utf8', cwd: ROOT, timeout: 60000 });
+    if (/already held and nothing else can run/.test(hh.stdout + hh.stderr)) ok('hosted lock_acquire on a held lock');
+    else bad('hosted lock_acquire on a held lock', `  exit ${hh.status}: ${(hh.stdout + hh.stderr).trim()}`);
+  }
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }
 
-console.log(`\naarch64: ${pass} passed, ${fail} failed`);
+console.log(`\n${ARCH_NAME}: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
