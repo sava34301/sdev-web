@@ -366,6 +366,8 @@ CASES.push(
 ERRORS.push(
   { name: 'shape-unknown-field', src: SHAPES + 'set d to Dev at 0\nsay d.nope', match: /shape Dev has no field nope/ },
   { name: 'shape-not-a-view', src: SHAPES + 'to f with d\n  return d.ctrl\nend\nsay f(0)', match: /d is not a shape view here/ },
+  { name: 'sysreg-name-literal', src: 'set r to "daif"\nsay sysreg_read(r)', match: /sysreg_read\(\) needs the register's name as a text literal/ },
+  { name: 'link-addr-name-literal', src: 'say link_addr(3)', match: /link_addr\(\) needs the symbol's name as a text literal/ },
   { name: 'shape-bad-type', src: 'shape A\n  x f32\nend', match: /x needs a type/ },
 );
 // Code generation corners: variables kept in registers, computed indexes,
@@ -390,6 +392,29 @@ CASES.push(
   { name: 'alloc-churn', src: readFileSync(join(ROOT, 'scripts/bench-native/alloc.sdev'), 'utf8'), out: '236010\n0\n', hosted: true },
   { name: 'alloc-arena-pool', src: "use \"lang/stdlib/v2/alloc.sdev\"\nshape Node\n  value i64\n  next  u64\nend\nset ar to arena_new(256)\nset x to arena_alloc(ar, 10)\nset y to arena_alloc(ar, 3)\nsay y - x\nsay arena_used(ar)\nset m to arena_mark(ar)\nset z to arena_alloc_aligned(ar, 8, 64)\nsay z % 64\nsay arena_alloc(ar, 1000)\nsay arena_rewind(ar, m)\nsay arena_used(ar)\nset _ to arena_reset(ar)\nsay arena_left(ar)\n\nset nodes to pool_new(size_of(Node), 4)\nsay pool_block_size(nodes)\nset head to 0\nset i to 1\nwhile i <= 5\n  set b to pool_alloc(nodes)\n  if b is 0\n    say \"pool full\"\n  else\n    set n to Node at b\n    set n.value to i * 10\n    set n.next to head\n    set head to b\n  end\n  set i to i + 1\nend\nsay pool_used(nodes)\nset total to 0\nset p to head\nwhile p is not 0\n  set q to Node at p\n  set total to total + q.value\n  set p to q.next\nend\nsay total\nsay pool_free(nodes, head)\nsay pool_free(nodes, head)\nsay pool_free(nodes, head + 4)\nsay pool_left(nodes)\nset again to pool_alloc(nodes)\nsay again is head\nset r to Node at again\nsay r.value\n\nset buf to arena_alloc(ar, 16)\nset _ to bytes_fill(buf, 65, 6)\nset _ to bytes_copy(buf + 2, buf, 4)\nsay bytes_equal(buf, buf + 1, 5)\nset _ to poke8(buf + 1, 66)\nset _ to bytes_copy(buf + 2, buf, 4)\nsay peek8(buf + 3)\nsay bytes_equal(buf, buf + 2, 2)\n", out: "16\n24\n0\n0\n1\n24\n256\n16\npool full\n4\n100\n1\n0\n0\n1\n1\n0\n1\n66\n1\n", hosted: true },
   { name: 'alloc-at-and-ram', src: "use \"lang/stdlib/v2/alloc.sdev\"\nshape Pair\n  a u32\n  b u32\nend\nsay arena_at(0x4100_0000, 16)\nset ar to arena_at(0x4100_0000, 64)\nsay ar is 0x4100_0000\nsay arena_left(ar)\nset p to pool_at(0x4100_1000, 200, size_of(Pair))\nsay pool_left(p)\nset q to pool_at(0x4100_2000, 50, 8)\nsay q\nset seen to 0\nset k to pool_alloc(p)\nwhile k is not 0\n  set v to Pair at k\n  set v.a to 3\n  set v.b to 4\n  set seen to seen + v.a * v.b\n  set k to pool_alloc(p)\nend\nsay seen\nset big to ram_take(100000)\nset _ to poke64(big + 99992, 7)\nsay peek64(big + 99992) + peek8(big + 50)\nset r1 to ram_take(5)\nset r2 to ram_take(8)\nsay r2 - r1\n", out: "0\n1\n40\n16\n0\n192\n7\n8\n", hosted: true },
+);
+// Phase 4 intrinsics: the runtime's own SDEV half is written with these.
+CASES.push(
+  {
+    name: 'bit-ops',
+    src: HW + 'say bit_and(0xff0, 0x0ff)\nsay bit_or(0xf00f, 0x0f0f)\nsay bit_xor(0xf0f, 0xfff)\nsay bit_not(5)\nsay bit_shr(0x12340, 4)\n' +
+      'say bit_and(0 - 13, 0 - 1)\nsay bit_shl(1, 0)\nsay bit_and(0 - 1, 0 - 8)\nsay bit_shl(3, 4)\nsay bit_shr(0x1234, 4)\n' +
+      'say bit_or(0 - 16, 0)\nsay bit_xor(0x1ffff, 0x10000)\nsay bit_shr(0xfffff, 0)\nsay bit_and(100 + 7, 0 - 8) - 12\nsay bit_xor(7, 7)\nsay bit_and(bit_shl(1, 20), bit_shl(3, 19)) > 0\n',
+    out: '240\n65295\n240\n-6\n4660\n-13\n1\n-8\n48\n291\n-16\n65535\n1048575\n92\n0\n1\n',
+    hosted: true,
+  },
+  {
+    // Small functions inlined (a reassigned parameter, a returned local, `_`,
+    // a global read), loops tested at the bottom (continue, break) and
+    // peek/poke at base + offset with the zero register.
+    name: 'codegen-inline-loops',
+    src: HW + "set scale to 3\nto twice with a\n  set a to a * 2\n  return a\nend\nto scaled with v\n  set r to v * scale\n  return r\nend\nto store_pair with p x y\n  set _ to poke32(p + 4, y)\n  set _ to poke32(p, x)\n  return x + y\nend\nto wrap with n\n  set n to twice(n) + 1\n  return n\nend\nset buf to ram_take(64)\nset total to 0\nset i to 0\nwhile i < 10\n  set i to i + 1\n  if i % 3 is 0\n    continue\n  end\n  set t to twice(i)\n  set total to total + t + scaled(i)\n  set _ to store_pair(buf + 8, i, total)\nend\nsay total\nsay peek32(buf + 8) + peek32(buf + 12)\nsay wrap(20)\nset k to 0\nset seen to 0\nwhile k < 5\n  set k to k + 1\n  set seen to seen + scaled(k)\n  if seen > 20\n    break\n  end\nend\nsay seen\nsay k\nset _ to poke16(buf + 2, 0)\nset _ to poke64(buf + 16, 0 - 1)\nsay peek8(buf + 16)\nsay peek16(buf + 2)\n",
+    out: '185\n195\n41\n30\n4\n255\n0\n',
+    hosted: true,
+  },
+  { name: 'sysreg-read', only: 'aarch64', src: 'say sysreg_read("cntfrq_el0")\nset _ to sysreg_write("tpidr_el1", 1234)\nsay sysreg_read("tpidr_el1")\n', out: '62500000\n1234\n' },
+  { name: 'csr-read', only: 'riscv64', src: 'say sysreg_read("mhartid")\nset _ to sysreg_write("mscratch", 4321)\nsay sysreg_read("mscratch")\n', out: '0\n4321\n' },
+  { name: 'link-addr', src: 'say link_addr("__uart_base") is 0x0900_0000\nsay link_addr("SDEV_MAX_TASKS")\n', out: '1\n8\n', riscv64: { src: 'say link_addr("__uart_base") is 0x1000_0000\nsay link_addr("SDEV_MAX_TASKS")\n' } },
 );
 CASES.find((c) => c.name === 'shape-uart').riscv64 = {
   // The 16550 as a shape: THR at 0, LSR at 5 (bit 5: transmitter has room).

@@ -2,7 +2,9 @@
 //
 // Lowers a v2 program, plus the text/list prelude written in SDEV
 // (prelude-aarch64.sdev, which uses only intrinsics and so serves every
-// architecture), to assembly for one machine. The machine itself is an
+// architecture) and the runtime's services written in SDEV
+// (runtime-common.sdev and the machine's runtime-<arch>.sdev), to assembly
+// for one machine. The machine itself is an
 // "arch" object: codegen-aarch64.mjs (ARM64) and codegen-riscv64.mjs
 // (RV64IMA) each supply one. It has a handful of registers R[0..5], an
 // accumulator R[0] that every expression leaves its value in, and small emit
@@ -27,12 +29,27 @@ import { defaultReadModule } from '../prelink.mjs';
 import { collectSets as collectSetNames } from '../v2-types.mjs';
 import { typeOf, elemTypeOf, inferFnTypes } from './codegen-x64.mjs';
 
-const PRELUDE_PATH = join(dirname(fileURLToPath(import.meta.url)), 'prelude-aarch64.sdev');
-let preludeAst = null;
+const HERE = dirname(fileURLToPath(import.meta.url));
+const preludeAsts = new Map();
+// The functions compiled with every program for this machine: the text/list
+// prelude, the shared runtime and the machine's runtime.
 function prelude() {
-  if (!preludeAst) preludeAst = parseWithKinds(readFileSync(PRELUDE_PATH, 'utf8')).ast;
-  return preludeAst;
+  if (!preludeAsts.has(A.name)) {
+    const files = ['prelude-aarch64.sdev', 'runtime-common.sdev', A.RUNTIME_SDEV];
+    const asts = files.flatMap((f) => parseWithKinds(readFileSync(join(HERE, f), 'utf8')).ast);
+    foldConstants(asts);
+    preludeAsts.set(A.name, asts);
+  }
+  return preludeAsts.get(A.name);
 }
+
+// Runtime functions written in SDEV that assembly and C code call under the
+// runtime's C names (sdev.h): each gets a C-ABI entry, as c_export makes.
+const RUNTIME_EXPORTS = {
+  sdev_putc: '__rt_putc', sdev_print_int: '__rt_print_int', sdev_say_int: '__rt_say_int',
+  sdev_print_str: '__rt_print_str', sdev_say_str: '__rt_say_str', sdev_alloc: '__rt_alloc',
+  sdev_irq_disable: '__rt_irq_disable', sdev_task_finish: '__rt_task_finish',
+};
 
 // v2 builtins on the heap: name → [arity, prelude function, argument kinds]
 // ('s' converts the argument to text first, as the hosted VM does; 'v' passes
@@ -73,6 +90,8 @@ export const HW_INTRINSICS = new Set([
   'lock_acquire', 'lock_release', 'lock_try',
   'c_fn', 'c_call', 'c_export', 'c_mock', 'c_string', 'c_text',
   'ram_take', '__alloc', '__halt',
+  'bit_and', 'bit_or', 'bit_xor', 'bit_not', 'bit_shl', 'bit_shr',
+  'sysreg_read', 'sysreg_write', 'link_addr',
 ]);
 
 // C functions (same names as lang/stdlib/v2/ffi.sdev, which stands in for C
@@ -163,6 +182,11 @@ function emitCallWith(em, label, argEmitters) {
 
 function rtLabel(em, name) {
   return em.functions.get(name).label;
+}
+
+// Call a one-argument runtime function with the value already in R0.
+function callRuntime(em, name) {
+  emitCallWith(em, rtLabel(em, name), [() => {}]);
 }
 
 // Evaluate e as text: numbers become their decimal text, as with str().
@@ -470,15 +494,6 @@ function emitIntrinsic(e, em, locals, tys) {
       `${why ? ` (${why})` : ''}${e.line ? ` (line ${e.line})` : ''}`);
   }
   arity(e, n);
-  if (e.name === 'asm') {
-    if (e.args[0].k !== 'str') throw fail(`asm() needs a text literal, e.g. asm("${A.asmExample}")`);
-    for (const ins of e.args[0].v.split(/[;\n]/)) {
-      const t = ins.trim();
-      if (t) em.I(t);
-    }
-    em.imm(0);
-    return;
-  }
   if (e.name === 'task_spawn') {
     const fn = e.args[0];
     if (fn.k === 'ref') {
@@ -488,6 +503,40 @@ function emitIntrinsic(e, em, locals, tys) {
       }
     }
   }
+  // System registers (ARM64) / CSRs (RISC-V) and linker-script symbols are
+  // named by a text literal, written into the instruction.
+  if (e.name === 'sysreg_read' || e.name === 'sysreg_write' || e.name === 'link_addr') {
+    const lit = e.args[0];
+    const what = e.name === 'link_addr' ? 'symbol' : 'register';
+    if (lit.k !== 'str' || !/^[A-Za-z_][A-Za-z0-9_.]*$/.test(lit.v)) {
+      throw fail(`${e.name}() needs the ${what}'s name as a text literal, e.g. ${e.name}("${e.name === 'link_addr' ? '__uart_base' : A.sysregExample}"${e.name === 'sysreg_write' ? ', v' : ''})`);
+    }
+    if (e.name === 'link_addr') {
+      if (!em.symbols.has(lit.v)) em.symbols.set(lit.v, `.Lsym_${em.symbols.size}`);
+      A.linkAddr(em, em.symbols.get(lit.v));
+    } else if (e.name === 'sysreg_read') A.sysregRead(em, lit.v);
+    else {
+      emitExpr(e.args[1], em, locals, tys);
+      A.sysregWrite(em, lit.v);
+    }
+    return;
+  }
+  // Runtime services written in SDEV (runtime-common.sdev and the arch's
+  // runtime-<arch>.sdev), called like any SDEV function.
+  if (A.SDEV_CALL[e.name]) {
+    emitCallWith(em, rtLabel(em, A.SDEV_CALL[e.name]), e.args.map((a) => () => regHome(a, locals) || emitExpr(a, em, locals, tys)));
+    return;
+  }
+  if (e.name === 'asm') {
+    if (e.args[0].k !== 'str') throw fail(`asm() needs a text literal, e.g. asm("${A.asmExample}")`);
+    for (const ins of e.args[0].v.split(/[;\n]/)) {
+      const t = ins.trim();
+      if (t) em.I(t);
+    }
+    em.imm(0);
+    return;
+  }
+  if (MEMORY_OPS.has(e.name)) return emitMemory(e, em, locals, tys);
   if (n === 1) emitExpr(e.args[0], em, locals, tys);
   else if (n > 1) {
     // Computed arguments first (left to right, through the stack when there
@@ -503,6 +552,34 @@ function emitIntrinsic(e, em, locals, tys) {
     e.args.forEach((a, i) => { if (!computed.includes(i)) emitSimple(a, i + 1, em, locals); });
   }
   A.intrinsic(em, e.name);
+}
+
+// peek/poke: an address `base + constant` uses the instruction's offset,
+// variables kept in registers are used where they are, and poke(…, 0) stores
+// the zero register.
+const MEMORY_OPS = new Set(['peek8', 'peek16', 'peek32', 'peek64', 'poke8', 'poke16', 'poke32', 'poke64']);
+function emitMemory(e, em, locals, tys) {
+  const store = e.name.startsWith('poke');
+  let base = e.args[0];
+  let off = 0;
+  if (base.k === 'bin' && (base.op === '+' || base.op === '-') && wholeNumber(base.r)) {
+    const o = base.op === '+' ? base.r.v : -base.r.v;
+    if (A.memOffsetOk(e.name, o)) { off = o; base = base.l; }
+  }
+  if (!store) {
+    const br = regHome(base, locals);
+    if (!br) emitExpr(base, em, locals, tys);
+    A.loadAt(em, e.name, br || A.R[0], off);
+    return;
+  }
+  const val = e.args[1];
+  let br = regHome(base, locals);
+  let vr = val.k === 'num' && val.v === 0 ? A.ZERO : regHome(val, locals);
+  if (br && !vr) { emitExpr(val, em, locals, tys); vr = A.R[0]; }
+  else if (!br && vr) { emitExpr(base, em, locals, tys); br = A.R[0]; }
+  else if (!br && !vr) { emitPair(base, val, em, locals, tys); br = A.R[0]; vr = A.R[1]; }
+  A.storeAt(em, e.name, br, off, vr);
+  em.imm(0);
 }
 
 function emitCFfi(e, em, locals, tys) {
@@ -564,7 +641,11 @@ function emitCFfi(e, em, locals, tys) {
 }
 
 function emitStore(em, locals, name) {
-  if (name === '_' && !em.reads.has('_')) return;   // `set _ to …` keeps nothing
+  if (name === '_' && !em.reads.has('_')) {         // `set _ to …` keeps nothing
+    // …so a bare `R0 = 0` result (poke, barrier, …) need not be made either.
+    if (em.lines[em.lines.length - 1] === `    ${A.ZERO_RESULT}`) em.lines.pop();
+    return;
+  }
   if (locals && locals.has(name)) {
     const home = locals.get(name);
     // A value just computed into R0 goes straight into its register instead.
@@ -589,15 +670,15 @@ function emitStmt(s, em, locals, ctx) {
           // str(n) of a number prints the number.
           if (piece.k === 'call' && piece.name === 'str' && piece.args.length === 1 && !isStr(piece.args[0], tys)) piece = piece.args[0];
           emitExpr(piece, em, locals, tys);
-          em.call(isStr(piece, tys) ? 'sdev_print_str' : 'sdev_print_int');
+          callRuntime(em, isStr(piece, tys) ? '__rt_print_str' : '__rt_print_int');
         }
         em.imm(10);
-        em.call('sdev_putc');
+        callRuntime(em, '__rt_putc');
         return;
       }
       if (kind(s.expr, tys) === 'float') throw unsupported('floating point', s.line);
       emitExpr(s.expr, em, locals, tys);
-      em.call(isStr(s.expr, tys) ? 'sdev_say_str' : 'sdev_say_int');
+      callRuntime(em, isStr(s.expr, tys) ? '__rt_say_str' : '__rt_say_int');
       return;
     case 'set': {
       // Remember the value's kind (and a list's element kind) the way the
@@ -684,14 +765,17 @@ function emitStmt(s, em, locals, ctx) {
       return;
     }
     case 'while': {
+      // Tested once on the way in, then at the bottom: one branch a round.
       const top = em.gensym('wtop');
+      const test = em.gensym('wtest');
       const end = em.gensym('wend');
-      em.label(top);
       emitCondJump(s.cond, end, false, em, locals, tys);
-      ctx.loops.push({ brk: end, cont: top });
+      em.label(top);
+      ctx.loops.push({ brk: end, cont: test });
       s.body.forEach((x) => emitStmt(x, em, locals, ctx));
       ctx.loops.pop();
-      A.jump(em, top);
+      em.label(test);
+      emitCondJump(s.cond, top, true, em, locals, tys);
       em.label(end);
       return;
     }
@@ -801,23 +885,153 @@ const collectSets = (body, locals) =>
   collectSetNames(body, locals, (s) => [s.name, `@fe_i${s.d}`, `@fe_s${s.d}`]);
 
 /** Compile v2 source to assembly for the bare-metal machine `arch`. */
+// Whole-number literal arithmetic (`0 - 8`, `4 * 1024`) becomes one literal, so
+// it can be an immediate. Only + - * on exact integers: nothing that rounds or
+// traps, and nothing whose result a JS number could not hold exactly.
+const FOLD = { '+': (a, b) => a + b, '-': (a, b) => a - b, '*': (a, b) => a * b };
+function foldConstants(node) {
+  if (Array.isArray(node)) { node.forEach(foldConstants); return; }
+  if (!node || typeof node !== 'object') return;
+  for (const key of Object.keys(node)) {
+    const v = node[key];
+    if (v && typeof v === 'object') foldConstants(v);
+  }
+  if (node.k === 'bin' && FOLD[node.op] && wholeNumber(node.l) && wholeNumber(node.r)) {
+    const v = FOLD[node.op](node.l.v, node.r.v);
+    if (Number.isSafeInteger(v)) {
+      for (const key of ['l', 'r', 'op']) delete node[key];
+      node.k = 'num';
+      node.v = v;
+    }
+  }
+}
+
+// Small straight-line functions (`set` statements and a final `return`, calling
+// no SDEV function) are inlined where a call is the whole value of a `set` or
+// a `return`: their variables are renamed apart and parameters given plain
+// arguments directly. The definitions stay, for `ref`, exports and handlers.
+const INLINE_MAX_STATEMENTS = 4;
+const INLINE_MAX_NODES = 40;
+const INLINE_MAX_CALLER_LOCALS = 24;
+function countNodes(node) {
+  if (Array.isArray(node)) return node.reduce((n, x) => n + countNodes(x), 0);
+  if (!node || typeof node !== 'object') return 0;
+  return 1 + Object.values(node).reduce((n, v) => n + (v && typeof v === 'object' ? countNodes(v) : 0), 0);
+}
+function callsIn(node, out = new Set()) {
+  if (Array.isArray(node)) { node.forEach((x) => callsIn(x, out)); return out; }
+  if (!node || typeof node !== 'object') return out;
+  if (node.k === 'call' || node.k === 'ref' || node.k === 'callv') out.add(node.name || '?');
+  for (const v of Object.values(node)) if (v && typeof v === 'object') callsIn(v, out);
+  return out;
+}
+function inlinable(f, names) {
+  const body = f.body;
+  if (!body.length || body.length > INLINE_MAX_STATEMENTS || countNodes(body) > INLINE_MAX_NODES) return false;
+  if (body.some((st, i) => (i === body.length - 1 ? st.k !== 'return' || !st.expr : st.k !== 'set'))) return false;
+  for (const c of callsIn(body)) if (names.has(c) || c === '?') return false;
+  // Every variable is a parameter or set before it is read.
+  const known = new Set(f.params);
+  const sets = new Set(f.params);
+  body.forEach((st) => { if (st.k === 'set') sets.add(st.name); });
+  for (const st of body) {
+    for (const r of readNames(st.expr)) if (sets.has(r) && !known.has(r)) return false;
+    if (st.k === 'set') known.add(st.name);
+  }
+  return true;
+}
+function renameIdents(node, map) {
+  if (Array.isArray(node)) return node.map((x) => renameIdents(x, map));
+  if (!node || typeof node !== 'object') return node;
+  if (node.k === 'ident' && map.has(node.name)) return structuredClone(map.get(node.name));
+  const out = {};
+  for (const [key, v] of Object.entries(node)) out[key] = v && typeof v === 'object' ? renameIdents(v, map) : v;
+  return out;
+}
+function inlineSmallFunctions(funcs, main) {
+  const names = new Set(funcs.map((f) => f.name));
+  const small = new Map(funcs.filter((f) => inlinable(f, names)).map((f) => [f.name, f]));
+  if (!small.size) return;
+  const underscoreRead = readNames(funcs.map((f) => f.body)).has('_') || readNames(main).has('_');
+  let n = 0;
+  const expand = (stmts, caller) => {
+    const out = [];
+    for (const st of stmts) {
+      for (const key of ['body', 'then_', 'else_']) if (Array.isArray(st[key])) st[key] = expand(st[key], caller);
+      const call = st.expr;
+      const f = (st.k === 'set' || st.k === 'return' || st.k === 'exprStmt') && call && call.k === 'call' && small.get(call.name);
+      if (!f || f === caller.f || call.args.length !== f.params.length || callsIn(call.args).size) { out.push(st); continue; }
+      const sets = new Set();
+      f.body.forEach((b) => { if (b.k === 'set') sets.add(b.name); });
+      if (caller.f && caller.count + f.params.length + sets.size > INLINE_MAX_CALLER_LOCALS) { out.push(st); continue; }
+      const id = n++;
+      const map = new Map();
+      const head = [];
+      f.params.forEach((p, i) => {
+        const a = call.args[i];
+        if (!sets.has(p) && (a.k === 'num' || a.k === 'str' || a.k === 'ident')) map.set(p, a);
+        else {
+          map.set(p, { k: 'ident', name: `__inl${id}_${p}` });
+          head.push({ k: 'set', name: `__inl${id}_${p}`, expr: a, line: st.line });
+        }
+      });
+      // `return v` of a local set once: v is the caller's own variable.
+      const ret = f.body[f.body.length - 1].expr;
+      const into = st.k === 'set' && st.name !== '_' && ret.k === 'ident' && sets.has(ret.name) && ret.name !== '_' &&
+        !f.params.includes(ret.name) && f.body.filter((b) => b.k === 'set' && b.name === ret.name).length === 1 &&
+        !readNames(f.body).has(st.name) && !readNames(call.args).has(st.name) ? ret.name : null;
+      for (const v of sets) {
+        if (v === '_' && !underscoreRead) continue;   // discarded, as in the callee
+        if (v === into) map.set(v, { k: 'ident', name: st.name });
+        else if (!map.has(v) || f.params.includes(v)) map.set(v, { k: 'ident', name: `__inl${id}_${v}` });
+      }
+      const body = f.body.map((b) => {
+        const r = renameIdents(b, map);
+        if (r.k === 'set' && map.has(b.name)) r.name = map.get(b.name).name;
+        r.line = st.line;
+        return r;
+      });
+      const last = body.pop();
+      if (caller.f) caller.count += head.length + sets.size;
+      out.push(...head, ...body);
+      if (!into) out.push({ ...st, expr: last.expr });
+    }
+    return out;
+  };
+  for (const f of funcs) {
+    const slots = new Map();
+    f.params.forEach((p, i) => slots.set(p, i));
+    collectSets(f.body, slots);
+    f.body = expand(f.body, { f, count: slots.size });
+  }
+  const top = expand(main, { f: null, count: 0 });
+  main.splice(0, main.length, ...top);
+}
+
 export function generateAsmBaremetal(source, arch, opts = {}) {
   A = arch;
   const read = opts.readModule || defaultReadModule;
   const readModule = (p) => (HW_LIBRARY.test(p) ? '' : read(p));
   const { ast, classes } = parseWithKinds(source, readModule);
+  foldConstants(ast);
   const em = new Emitter();
   const userFuncs = ast.filter((s) => s.k === 'func' && !HW_INTRINSICS.has(s.name));
   const main = ast.filter((s) => s.k !== 'func');
   if (classes && classes.size) throw unsupported('objects (`kind`)', null);
+  const preludeFuncs = structuredClone(prelude());
+  inlineSmallFunctions([...userFuncs, ...preludeFuncs], main);
   FN_TYPES = inferFnTypes(userFuncs, main, classes);
   FN_TYPES.set('c_text', 'str');         // a C string read back as text
   em.externs = new Set();
+  em.symbols = new Map();
   em.exports = new Map();
   em.knownGlobals = new Map();
   collectSets(main, em.knownGlobals);
-  const funcs = [...userFuncs, ...prelude()];
+  const funcs = [...userFuncs, ...preludeFuncs];
   for (const f of funcs) em.functions.set(f.name, { arity: f.params.length, label: `sdev_fn_${f.name}` });
+  for (const [sym, fn] of Object.entries({ ...RUNTIME_EXPORTS, ...(A.RUNTIME_EXPORTS || {}) })) {
+    em.exports.set(sym, em.functions.get(fn));
+  }
   const handler = funcs.find((f) => f.name === 'on_interrupt');
   if (handler && handler.params.length !== 1) {
     throw fail('on_interrupt must take exactly one parameter, the interrupt id (to on_interrupt with id)');
@@ -907,6 +1121,12 @@ export function generateAsmBaremetal(source, arch, opts = {}) {
   }
 
   em.I('.section .rodata');
+  // link_addr: each symbol's address, so it can lie anywhere in 64 bits.
+  em.I('.p2align 3');
+  for (const [sym, lbl] of em.symbols) {
+    em.label(lbl);
+    em.I(`.quad ${sym}`);
+  }
   for (const [lit, lbl] of em.strings) {
     const bytes = Buffer.from(lit, 'utf8');
     em.I('.p2align 3');

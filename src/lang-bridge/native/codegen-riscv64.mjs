@@ -64,22 +64,22 @@ const BODY = {
     `${fail}:`, 'li a0, 0', `${done}:`,
   ],
 };
+// Two's-complement bit operations on the 64-bit value (shift counts 0..63).
+BODY.bit_and = () => ['and a0, a1, a2'];
+BODY.bit_or = () => ['or a0, a1, a2'];
+BODY.bit_xor = () => ['xor a0, a1, a2'];
+BODY.bit_not = () => ['not a0, a0'];
+BODY.bit_shl = () => ['sll a0, a1, a2'];
+BODY.bit_shr = () => ['srl a0, a1, a2'];
 BODY.interrupts_on = () => ['csrsi mstatus, 8', 'li a0, 0'];
 BODY.interrupts_off = () => ['csrci mstatus, 8', 'li a0, 0'];
 BODY.wait_for_interrupt = () => ['wfi', 'li a0, 0'];
 BODY.timer_irq = () => ['li a0, 30'];
 BODY.task_yield = () => ['ecall', 'li a0, 0'];
 BODY.task_id = () => ['lla a1, sdev_task_cur', 'ld a0, 0(a1)'];
-BODY.task_spawn = () => ['mv a0, a1', 'mv a1, a2', 'call sdev_task_spawn'];
 
 // Intrinsics implemented by a runtime routine taking a0.
-const RUNTIME_CALL = {
-  irq_enable: 'sdev_irq_enable', irq_disable: 'sdev_irq_disable', irq_trigger: 'sdev_irq_trigger',
-  timer_start: 'sdev_timer_start', timer_stop: 'sdev_timer_stop',
-  task_join: 'sdev_task_join', task_done: 'sdev_task_done', tasks_preempt: 'sdev_tasks_preempt',
-  lock_acquire: 'sdev_lock_acquire', lock_release: 'sdev_lock_release', lock_try: 'sdev_lock_try',
-  ram_take: 'sdev_alloc', __alloc: 'sdev_alloc', __halt: 'sdev_halt',
-};
+const RUNTIME_CALL = { __halt: 'sdev_halt' };
 
 const INTRINSICS = {
   peek8: 1, peek16: 1, peek32: 1, peek64: 1, poke8: 2, poke16: 2, poke32: 2, poke64: 2,
@@ -91,6 +91,18 @@ const INTRINSICS = {
   atomic_load: 1, atomic_store: 2, atomic_add: 2, atomic_swap: 2, atomic_cas: 3,
   lock_acquire: 1, lock_release: 1, lock_try: 1,
   ram_take: 1, __alloc: 1, __halt: 1,
+  bit_and: 2, bit_or: 2, bit_xor: 2, bit_not: 1, bit_shl: 2, bit_shr: 2,
+  sysreg_read: 1, sysreg_write: 2, link_addr: 1,
+};
+
+// Intrinsics served by the runtime written in SDEV: name → its function.
+const SDEV_CALL = {
+  irq_enable: '__rt_irq_enable', irq_disable: '__rt_irq_disable', irq_trigger: '__rt_irq_trigger',
+  timer_start: '__rt_timer_start', timer_stop: '__rt_timer_stop',
+  task_spawn: '__rt_task_spawn', task_join: '__rt_task_join', task_done: '__rt_task_done',
+  tasks_preempt: '__rt_tasks_preempt',
+  lock_acquire: '__rt_lock_acquire', lock_release: '__rt_lock_release', lock_try: '__rt_lock_try',
+  ram_take: '__rt_alloc', __alloc: '__rt_alloc',
 };
 
 // Memory access at base + off, for offsets beyond the 12-bit immediate too.
@@ -114,10 +126,24 @@ export const RISCV64 = {
   comment: '#',
   align: '.p2align 2',
   asmExample: 'wfi',
+  sysregExample: 'mstatus',
   INTRINSICS,
+  SDEV_CALL,
+  RUNTIME_SDEV: 'runtime-riscv64.sdev',
+  // The trap entry restarts the timer for the next time slice.
+  RUNTIME_EXPORTS: { sdev_timer_start: '__rt_timer_start' },
+  sysregRead(em, name) { em.I(`csrr a0, ${name}`); },
+  sysregWrite(em, name) { em.I(`csrw ${name}, a0`); em.I('li a0, 0'); },
+  linkAddr(em, label) { em.I(`lla a0, ${label}`); em.I('ld a0, 0(a0)'); },
   push(em, r) { em.I('addi sp, sp, -16'); em.I(`sd ${R[r]}, 0(sp)`); },
   pop(em, r) { em.I(`ld ${R[r]}, 0(sp)`); em.I('addi sp, sp, 16'); },
   mov(em, d, s) { em.I(`mv ${R[d]}, ${R[s]}`); },
+  ZERO: 'zero',
+  ZERO_RESULT: 'li a0, 0',
+  // Loads and stores take a signed 12-bit offset.
+  memOffsetOk(name, off) { return off >= -2048 && off < 2048; },
+  loadAt(em, name, base, off) { em.I(`${LOAD[name]} a0, ${off}(${base})`); },
+  storeAt(em, name, base, off, val) { em.I(`${STORE[name]} ${val}, ${off}(${base})`); },
   imm(em, v, r = 0) { em.I(`li ${R[r]}, ${BigInt.asIntN(64, BigInt(v))}`); },
   addr(em, r, label) { em.I(`lla ${R[r]}, ${label}`); },
   // Locals and arguments live at s0 + off (the frontend picks off).
@@ -195,16 +221,14 @@ export const RISCV64 = {
       case '>': em.I(`slti a0, ${a}, ${v + 1}`); em.I('xori a0, a0, 1'); return;
     }
   },
-  // Jump to `label` when (R0 op R1) — or (R0 op 0) — is `ifTrue`. A
-  // conditional branch reaches only ±4 KiB, so branch over a `j` instead.
+  // Jump to `label` when (R0 op R1) — or (R0 op 0) — is `ifTrue`.
   branchImmOk(op, v) { return v === 0; },
   branch(em, op, label, ifTrue, v, a = 'a0', b = 'a1') {
     if (v !== undefined) b = 'zero';
-    const [ins, x, y] = BRANCH[ifTrue ? INV_OP[op] : op];
-    const skip = em.gensym('br');
-    em.I(`${ins} ${x === 0 ? a : b}, ${y === 0 ? a : b}, ${skip}`);
-    em.I(`j ${label}`);
-    em.label(skip);
+    // A direct branch: the assembler (LLVM and GNU alike) turns one that
+    // cannot reach into the inverted branch over a `j` by itself.
+    const [ins, x, y] = BRANCH[ifTrue ? op : INV_OP[op]];
+    em.I(`${ins} ${x === 0 ? a : b}, ${y === 0 ? a : b}, ${label}`);
   },
   // R0 = a op b (a and b default to R0 and R1).
   binop(em, op, a = 'a0', b = 'a1') {

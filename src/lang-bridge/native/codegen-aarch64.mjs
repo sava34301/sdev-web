@@ -96,6 +96,7 @@ function frameMem(em, op, reg, off) {
 // Intrinsic bodies. Arguments arrive as the frontend places them: one in x0,
 // several in x1, x2, x3. Each body leaves the result in x0.
 const LOAD = { peek8: 'ldrb', peek16: 'ldrh', peek32: 'ldr', peek64: 'ldr' };
+const MEM_SIZE = { 8: 1, 16: 2, 32: 4, 64: 8 };
 const STORE = { poke8: 'strb', poke16: 'strh', poke32: 'str', poke64: 'str' };
 const BODY = {
   barrier: () => ['dsb sy', 'isb', 'mov x0, #0'],
@@ -116,17 +117,18 @@ const BODY = {
   timer_stop: () => ['msr cntp_ctl_el0, xzr', 'isb', 'mov x0, #0'],
   timer_now: () => ['isb', 'mrs x0, cntpct_el0'],
   timer_freq: () => ['mrs x0, cntfrq_el0'],
+  // Two's-complement bit operations on the 64-bit value (shift counts 0..63).
+  bit_and: () => ['and x0, x1, x2'],
+  bit_or: () => ['orr x0, x1, x2'],
+  bit_xor: () => ['eor x0, x1, x2'],
+  bit_not: () => ['mvn x0, x0'],
+  bit_shl: () => ['lsl x0, x1, x2'],
+  bit_shr: () => ['lsr x0, x1, x2'],
   task_yield: () => ['svc #0', 'mov x0, #0'],
   task_id: () => ['adrp x1, sdev_task_cur', 'add x1, x1, :lo12:sdev_task_cur', 'ldr x0, [x1]'],
-  task_spawn: () => ['mov x0, x1', 'mov x1, x2', 'bl sdev_task_spawn'],
 };
 // Intrinsics implemented by a runtime routine taking x0.
-const RUNTIME_CALL = {
-  irq_enable: 'sdev_irq_enable', irq_disable: 'sdev_irq_disable', irq_trigger: 'sdev_irq_trigger',
-  task_join: 'sdev_task_join', task_done: 'sdev_task_done', tasks_preempt: 'sdev_tasks_preempt',
-  lock_acquire: 'sdev_lock_acquire', lock_release: 'sdev_lock_release', lock_try: 'sdev_lock_try',
-  ram_take: 'sdev_alloc', __alloc: 'sdev_alloc', __halt: 'sdev_halt',
-};
+const RUNTIME_CALL = { __halt: 'sdev_halt' };
 
 const INTRINSICS = {
   peek8: 1, peek16: 1, peek32: 1, peek64: 1, poke8: 2, poke16: 2, poke32: 2, poke64: 2,
@@ -138,6 +140,17 @@ const INTRINSICS = {
   atomic_load: 1, atomic_store: 2, atomic_add: 2, atomic_swap: 2, atomic_cas: 3,
   lock_acquire: 1, lock_release: 1, lock_try: 1,
   ram_take: 1, __alloc: 1, __halt: 1,
+  bit_and: 2, bit_or: 2, bit_xor: 2, bit_not: 1, bit_shl: 2, bit_shr: 2,
+  sysreg_read: 1, sysreg_write: 2, link_addr: 1,
+};
+
+// Intrinsics served by the runtime written in SDEV: name → its function.
+const SDEV_CALL = {
+  irq_enable: '__rt_irq_enable', irq_disable: '__rt_irq_disable', irq_trigger: '__rt_irq_trigger',
+  task_spawn: '__rt_task_spawn', task_join: '__rt_task_join', task_done: '__rt_task_done',
+  tasks_preempt: '__rt_tasks_preempt',
+  lock_acquire: '__rt_lock_acquire', lock_release: '__rt_lock_release', lock_try: '__rt_lock_try',
+  ram_take: '__rt_alloc', __alloc: '__rt_alloc',
 };
 
 export const AARCH64 = {
@@ -145,7 +158,13 @@ export const AARCH64 = {
   comment: '//',
   align: '.p2align 2',
   asmExample: 'wfi',
+  sysregExample: 'cntfrq_el0',
   INTRINSICS,
+  SDEV_CALL,
+  RUNTIME_SDEV: 'runtime-aarch64.sdev',
+  sysregRead(em, name) { em.I(`mrs x0, ${name}`); },
+  sysregWrite(em, name) { em.I(`msr ${name}, x0`); em.I('isb'); em.I('mov x0, #0'); },
+  linkAddr(em, label) { em.I(`adrp x0, ${label}`); em.I(`ldr x0, [x0, :lo12:${label}]`); },
   push(em, r) { em.I(`str ${R[r]}, [sp, #-16]!`); },
   pop(em, r) { em.I(`ldr ${R[r]}, [sp], #16`); },
   mov(em, d, s) { em.I(`mov ${R[d]}, ${R[s]}`); },
@@ -295,6 +314,20 @@ export const AARCH64 = {
     em.I('mov sp, x29');
     em.I('ldp x29, x30, [sp], #16');
     em.I('ret');
+  },
+  ZERO: 'xzr',
+  ZERO_RESULT: 'mov x0, #0',
+  // ldr/str take an unsigned offset scaled by the access size.
+  memOffsetOk(name, off) {
+    const size = MEM_SIZE[name.slice(4)];
+    return off >= 0 && off % size === 0 && off / size < 4096;
+  },
+  loadAt(em, name, base, off) {
+    em.I(`${LOAD[name]} ${name === 'peek64' ? 'x0' : 'w0'}, [${base}${off ? `, #${off}` : ''}]`);
+  },
+  storeAt(em, name, base, off, val) {
+    const v = name === 'poke64' ? val : val.replace(/^x/, 'w');
+    em.I(`${STORE[name]} ${v}, [${base}${off ? `, #${off}` : ''}]`);
   },
   intrinsic(em, name) {
     if (LOAD[name]) {

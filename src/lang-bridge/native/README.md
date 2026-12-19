@@ -1,6 +1,6 @@
 # `src/lang-bridge/native/`
 
-Native executable backends: bare-metal AArch64 and RISC-V codegen sharing one frontend (`codegen-baremetal.mjs`; `codegen-aarch64.mjs` + `runtime-aarch64.s` + `aarch64-virt.ld`, `codegen-riscv64.mjs` + `runtime-riscv64.s` + `riscv64-virt.ld`, both linked by `link-aarch64.mjs`; `sdev native --target aarch64-none|riscv64-none`, tested on QEMU `virt` by `npm run test:native-aarch64` / `test:native-riscv64`), x86-64 GAS assembly codegen (`codegen-x64.mjs`), System V AMD64 syscall runtime (`runtime.s`), binutils ELF linker (`link.mjs`), zero-dependency Windows PE32+ `.exe` generator (`pe.mjs`), standalone C Seed VM (`sdev-vm.c`), and baked C driver header (`driver-embedded.h`).
+Native executable backends: bare-metal AArch64 and RISC-V codegen sharing one frontend (`codegen-baremetal.mjs`; `codegen-aarch64.mjs` + `runtime-aarch64.s`/`.sdev` + `aarch64-virt.ld`, `codegen-riscv64.mjs` + `runtime-riscv64.s`/`.sdev` + `riscv64-virt.ld`, with `runtime-common.sdev` shared, both linked by `link-aarch64.mjs`; `sdev native --target aarch64-none|riscv64-none`, tested on QEMU `virt` by `npm run test:native-aarch64` / `test:native-riscv64`), x86-64 GAS assembly codegen (`codegen-x64.mjs`), System V AMD64 syscall runtime (`runtime.s`), binutils ELF linker (`link.mjs`), zero-dependency Windows PE32+ `.exe` generator (`pe.mjs`), standalone C Seed VM (`sdev-vm.c`), and baked C driver header (`driver-embedded.h`).
 
 <!-- FOLDER_INVENTORY_START -->
 ## Folder Contents
@@ -21,9 +21,12 @@ Native executable backends: bare-metal AArch64 and RISC-V codegen sharing one fr
 | `pe.mjs` | SDEV Native Windows PE/COFF (.exe) Generator. |
 | `README.md` | Folder documentation and complete inventory of files and subfolders in this directory. |
 | `runtime.s` | SDEV native runtime — hand-written x86-64 assembly (Linux SysV). |
-| `runtime-aarch64.s` | Bare-metal AArch64 runtime: boot (EL2→EL1 drop, MMU + caches on), stack, .bss, exception vectors, GICv2 IRQ entry calling `on_interrupt`, preemptive round-robin task scheduler, yielding spin locks, zeroed bump heap, PL011 `say`, semihosting halt. |
+| `runtime-aarch64.s` | Bare-metal AArch64 runtime, the assembly half: boot (EL2→EL1 drop, MMU + caches on), stack, .bss, exception vectors, GICv2 IRQ entry calling `on_interrupt`, the task switch, semihosting halt, weak mem*, and the runtime's tables. |
+| `runtime-aarch64.sdev` | Bare-metal AArch64 runtime, the SDEV half: PL011 output, interrupt masking, GICv2 enable/disable/trigger, preemption on the Arm timer, a new task's register frame. |
+| `runtime-common.sdev` | Bare-metal runtime services in SDEV for both targets: the zeroed bump heap (`sdev_alloc`), number and text printing, yielding spin locks, task spawn/finish/join/done. |
 | `riscv64-virt.ld` | Default RISC-V memory map (QEMU virt with `-bios none`: RAM 0x80000000, 16550 UART 0x10000000, SiFive test device 0x100000, 10 MHz timer); copy it for other boards. |
-| `runtime-riscv64.s` | Bare-metal RISC-V runtime (machine mode): boot on hart 0, stack, .bss, trap entry calling `on_interrupt` (CLINT software/timer, PLIC devices), round-robin task scheduler on `ecall`/timer, yielding spin locks, zeroed bump heap, 16550 `say`, exit through the SiFive test device. |
+| `runtime-riscv64.s` | Bare-metal RISC-V runtime (machine mode), the assembly half: boot on hart 0, stack, .bss, trap entry calling `on_interrupt` (CLINT software/timer, PLIC devices), the task switch on `ecall`/timer, exit through the SiFive test device, weak mem*, and the runtime's tables. |
+| `runtime-riscv64.sdev` | Bare-metal RISC-V runtime, the SDEV half: 16550 output, interrupt masking, CLINT/PLIC enable/disable/trigger, the CLINT timer, preemption, a new task's register frame. |
 | `sdev.h` | C header for code linked into bare-metal programs with `--link`: sdev_putc, sdev_print_int, sdev_alloc, sdev_halt, mem* functions. |
 | `sdev-vm.c` | sdev-vm — Standalone Zero-Host Native SDEV Virtual Machine & Compiler Host. |
 

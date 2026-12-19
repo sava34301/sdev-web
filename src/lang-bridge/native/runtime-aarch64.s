@@ -1,20 +1,20 @@
 // SDEV bare-metal runtime — hand-written AArch64 assembly.
 //
-// Linked under every program built by codegen-aarch64.mjs. Provides:
-//   _start            boot: park secondary cores, set up the stack, the
-//                     exception vectors and a zeroed .bss, then sdev_main
-//   sdev_say_int      print a signed 64-bit integer and a newline
-//   sdev_say_str      print an sdev text ([u64 len][bytes]) and a newline
-//   sdev_print_int / sdev_print_str   the same without the newline
-//   sdev_putc         write one byte to the serial port
+// Linked under every program built by codegen-aarch64.mjs. Only what SDEV
+// cannot say lives here; the rest of the runtime (serial output, printing,
+// the heap, GIC control, tasks and locks) is SDEV in runtime-common.sdev and
+// runtime-aarch64.sdev, compiled with every program. Provides:
+//   _start            boot: park secondary cores, drop to EL1, set up the
+//                     stack, FP/SIMD, the exception vectors and a zeroed .bss,
+//                     then sdev_main
 //   sdev_halt         stop the machine with an exit code
 //   sdev_irq          IRQ entry: acknowledge at the GIC, call on_interrupt(id)
-//   sdev_irq_enable / sdev_irq_disable / sdev_irq_trigger   GICv2 control
-//   sdev_alloc        zeroed bump allocation for text and lists (never freed)
-//   sdev_lock_acquire / try / release   spin locks that yield while waiting
 //   sdev_mmu_on       identity map: RAM cached, everything else device
-//   sdev_task_spawn / join / done, sdev_tasks_preempt   tasks: round-robin,
-//                     switched by `svc #0` (task_yield) or the timer interrupt
+//   sdev_task_entry   first code a new task runs: fn(arg), then finish
+//   the task switch (svc #0 / timer IRQ), the vectors and the weak
+//   memcpy/memset/memmove/memcmp for linked C
+//   the tables (task state/sp/result/stacks, heap pointer, timer slice),
+//                     made global for link_addr
 //
 // The serial port is a PL011 UART at __uart_base (set by the linker script).
 // If __semihost is non-zero, sdev_halt asks the debugger/emulator to exit via
@@ -23,6 +23,8 @@
     .equ SDEV_MAX_TASKS, 8             // a power of two: the scheduler masks with it
     .equ SDEV_TASK_STACK, 16384
     .equ SDEV_FRAME, 800
+    // The SDEV half of the runtime reads these with link_addr.
+    .globl SDEV_MAX_TASKS, SDEV_TASK_STACK, SDEV_FRAME
 
     .section .text.boot, "ax"
     .globl _start
@@ -138,126 +140,6 @@ sdev_mmu_on:
     ldr x1, =0x30d01805                // SCTLR: RES1 bits + M (MMU), C, I (caches)
     msr sctlr_el1, x1
     isb
-    ret
-
-// x0 = bytes → x0 = address of that many zeroed bytes, 8-byte aligned.
-// A bump allocator over [__heap_start, __heap_end): nothing is ever freed.
-// The bump is atomic, so tasks may allocate concurrently.
-    .globl sdev_alloc
-sdev_alloc:
-    add x0, x0, #7
-    and x0, x0, #~7
-    ldr x1, =sdev_heap_next
-1:  ldaxr x2, [x1]
-    cbnz x2, 2f
-    ldr x2, =__heap_start              // first allocation
-2:  add x3, x2, x0
-    ldr x4, =__heap_end
-    cmp x3, x4
-    b.hi 4f
-    stlxr w5, x3, [x1]
-    cbnz w5, 1b
-    mov x4, x2                         // zero the block
-3:  cmp x4, x3
-    b.hs 5f
-    str xzr, [x4], #8
-    b 3b
-4:  clrex
-    ldr x0, =.Loom_msg
-    bl sdev_say_str
-    mov x0, #75
-    bl sdev_halt
-5:  mov x0, x2
-    ret
-
-// x0 = byte
-    .globl sdev_putc
-sdev_putc:
-    movz x1, #:abs_g1:__uart_base
-    movk x1, #:abs_g0_nc:__uart_base
-.Lputc_wait:
-    ldr w2, [x1, #0x18]                // UARTFR
-    tbnz w2, #5, .Lputc_wait           // TXFF: transmit FIFO full
-    strb w0, [x1]                      // UARTDR
-    ret
-
-// x0 = pointer to [u64 len][bytes]; prints it and a newline.
-    .globl sdev_say_str
-sdev_say_str:
-    stp x29, x30, [sp, #-16]!
-    mov x29, sp
-    bl sdev_print_str
-    mov x0, #10
-    bl sdev_putc
-    ldp x29, x30, [sp], #16
-    mov x0, #0
-    ret
-
-// x0 = signed 64-bit integer; prints it and a newline.
-    .globl sdev_say_int
-sdev_say_int:
-    stp x29, x30, [sp, #-16]!
-    mov x29, sp
-    bl sdev_print_int
-    mov x0, #10
-    bl sdev_putc
-    ldp x29, x30, [sp], #16
-    mov x0, #0
-    ret
-
-// x0 = pointer to [u64 len][bytes]
-    .globl sdev_print_str
-sdev_print_str:
-    stp x29, x30, [sp, #-32]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    ldr x20, [x0]
-    add x19, x0, #8
-.Lstr_loop:
-    cbz x20, .Lstr_done
-    ldrb w0, [x19], #1
-    bl sdev_putc
-    sub x20, x20, #1
-    b .Lstr_loop
-.Lstr_done:
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #32
-    mov x0, #0
-    ret
-
-// x0 = signed 64-bit integer
-    .globl sdev_print_int
-sdev_print_int:
-    stp x29, x30, [sp, #-64]!
-    mov x29, sp
-    stp x19, x20, [sp, #16]
-    add x19, sp, #56                   // digits are written backwards from here
-    mov x20, x0
-    cmp x20, #0
-    b.ge .Lint_abs
-    mov x0, #'-'
-    bl sdev_putc
-    neg x20, x20                       // INT64_MIN stays itself; udiv below treats it as 2^63
-.Lint_abs:
-    mov x2, #10
-.Lint_digit:
-    udiv x3, x20, x2
-    msub x4, x3, x2, x20
-    add x4, x4, #'0'
-    strb w4, [x19, #-1]!
-    mov x20, x3
-    cbnz x20, .Lint_digit
-    add x20, sp, #56
-.Lint_out:
-    cmp x19, x20
-    b.hs .Lint_done
-    ldrb w0, [x19], #1
-    bl sdev_putc
-    b .Lint_out
-.Lint_done:
-    ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #64
-    mov x0, #0
     ret
 
 // x0 = exit code. Never returns.
@@ -454,226 +336,20 @@ sdev_exc_return:
 // ---- tasks -----------------------------------------------------------------
 //
 // Up to SDEV_MAX_TASKS tasks (task 0 is the main program), each with its own
-// SDEV_TASK_STACK-byte stack. States: 0 free, 1 ready, 2 finished.
+// SDEV_TASK_STACK-byte stack. States: 0 free, 1 ready, 2 finished. Spawning,
+// joining and finishing are runtime-common.sdev; switching is sdev_switch.
 
-// x0 = function address, x1 = argument. Returns the new task id, or -1.
-    .globl sdev_task_spawn
-sdev_task_spawn:
-    ldr x2, =sdev_task_state
-    mov x3, #1
-1:  ldr x4, [x2, x3, lsl #3]
-    cbz x4, 2f
-    add x3, x3, #1
-    cmp x3, #SDEV_MAX_TASKS
-    b.lo 1b
-    mov x0, #-1
-    ret
-2:  ldr x5, =sdev_task_stacks          // top of this task's stack
-    add x6, x3, #1
-    mov x7, #SDEV_TASK_STACK
-    madd x5, x6, x7, x5
-    sub x5, x5, #SDEV_FRAME            // a frame that "returns" into sdev_task_entry
-    stp x1, x0, [x5, #0]               // x0 = argument, x1 = function
-    stp xzr, xzr, [x5, #224]           // x28, x29
-    adr x6, sdev_task_entry
-    stp xzr, x6, [x5, #240]            // x30, ELR
-    mrs x6, daif
-    mov x7, #5                         // EL1h, with the spawner's interrupt mask
-    orr x6, x6, x7
-    str x6, [x5, #256]
-    ldr x6, =sdev_task_sp
-    str x5, [x6, x3, lsl #3]
-    mov x6, #1
-    str x6, [x2, x3, lsl #3]           // ready
-    mov x0, x3
-    ret
-
+// A new task's first frame returns here (runtime-common.sdev __rt_task_spawn
+// builds it) with x0 = argument, x1 = function.
+    .globl sdev_task_entry
 sdev_task_entry:
     str x0, [sp, #-16]!
     blr x1
     add sp, sp, #16
-    ldr x1, =sdev_task_cur
-    ldr x2, [x1]
-    ldr x3, =sdev_task_result
-    str x0, [x3, x2, lsl #3]
-    ldr x3, =sdev_task_state
-    mov x4, #2
-    str x4, [x3, x2, lsl #3]           // finished: never scheduled again
+    bl sdev_task_finish                // record the result: finished, never scheduled again
     svc #0
     b .
 
-// x0 = task id. Waits (yielding) until it finishes; returns its result.
-    .globl sdev_task_join
-sdev_task_join:
-    cmp x0, #SDEV_MAX_TASKS
-    b.hs 2f                            // also catches negative ids
-    ldr x2, =sdev_task_state
-1:  ldr x3, [x2, x0, lsl #3]
-    cbz x3, 2f
-    cmp x3, #2
-    b.eq 3f
-    svc #0
-    b 1b
-2:  mov x0, #-1
-    ret
-3:  ldr x2, =sdev_task_result
-    ldr x0, [x2, x0, lsl #3]
-    ret
-
-// x0 = task id. 1 if it has finished, else 0.
-    .globl sdev_task_done
-sdev_task_done:
-    mov x1, x0
-    mov x0, #0
-    cmp x1, #SDEV_MAX_TASKS
-    b.hs 1f
-    ldr x2, =sdev_task_state
-    ldr x3, [x2, x1, lsl #3]
-    cmp x3, #2
-    cset x0, eq
-1:  ret
-
-// ---- locks ------------------------------------------------------------------
-//
-// A lock is a 32-bit word: 0 free, 1 held. Acquire uses an exclusive load with
-// acquire ordering; release is a store with release ordering, so everything
-// done while holding the lock is visible to the next holder.
-
-// x0 = lock address. Waits (yielding to other tasks) until it is ours.
-    .globl sdev_lock_acquire
-sdev_lock_acquire:
-1:  ldaxr w1, [x0]
-    cbnz w1, 2f
-    mov w2, #1
-    stxr w3, w2, [x0]
-    cbnz w3, 1b                        // lost the reservation: try again
-    mov x0, #0
-    ret
-2:  clrex
-    svc #0                             // held: let the holder run
-    b 1b
-
-// x0 = lock address. 1 if we took it, 0 if someone holds it.
-    .globl sdev_lock_try
-sdev_lock_try:
-1:  ldaxr w1, [x0]
-    cbnz w1, 2f
-    mov w2, #1
-    stxr w3, w2, [x0]
-    cbnz w3, 1b
-    mov x0, #1
-    ret
-2:  clrex
-    mov x0, #0
-    ret
-
-// x0 = lock address.
-    .globl sdev_lock_release
-sdev_lock_release:
-    stlr wzr, [x0]
-    mov x0, #0
-    ret
-
-// x0 = ticks per time slice, or 0 to stop preempting.
-    .globl sdev_tasks_preempt
-sdev_tasks_preempt:
-    stp x29, x30, [sp, #-32]!
-    mov x29, sp
-    str x19, [sp, #16]
-    mov x19, x0
-    // Stop the timer before giving the timer interrupt back: a tick that
-    // arrived with the slice already 0 would find nobody to re-arm it.
-    msr cntp_ctl_el0, xzr
-    isb
-    ldr x1, =sdev_slice
-    str x0, [x1]
-    cbz x0, 1f
-    mov x0, #30
-    bl sdev_irq_enable
-    msr cntp_tval_el0, x19
-    mov x0, #1
-    msr cntp_ctl_el0, x0
-    msr daifclr, #2
-    b 2f
-1:  msr cntp_ctl_el0, xzr
-2:  isb
-    ldr x19, [sp, #16]
-    ldp x29, x30, [sp], #32
-    mov x0, #0
-    ret
-
-// Turn the GIC distributor and this core's CPU interface on, once.
-sdev_gic_init:
-    ldr x1, =sdev_gic_ready
-    ldr x2, [x1]
-    cbnz x2, 1f
-    mov x2, #1
-    str x2, [x1]
-    movz x1, #:abs_g1:__gicd_base
-    movk x1, #:abs_g0_nc:__gicd_base
-    mov w2, #1
-    str w2, [x1]                       // GICD_CTLR: forward interrupts
-    movz x1, #:abs_g1:__gicc_base
-    movk x1, #:abs_g0_nc:__gicc_base
-    mov w2, #0xff
-    str w2, [x1, #0x04]                // GICC_PMR: let every priority through
-    mov w2, #1
-    str w2, [x1]                       // GICC_CTLR: signal interrupts to the core
-1:  ret
-
-// x0 = interrupt id. Enable it, priority 0xa0, routed to core 0.
-    .globl sdev_irq_enable
-sdev_irq_enable:
-    mov x9, x30
-    mov x8, x0
-    bl sdev_gic_init
-    movz x1, #:abs_g1:__gicd_base
-    movk x1, #:abs_g0_nc:__gicd_base
-    add x2, x1, #0x400
-    mov w3, #0xa0
-    strb w3, [x2, x8]                  // GICD_IPRIORITYR
-    cmp x8, #32
-    b.lo 1f                            // SGIs/PPIs are always routed to their own core
-    add x2, x1, #0x800
-    mov w3, #1
-    strb w3, [x2, x8]                  // GICD_ITARGETSR: core 0
-1:  lsr x2, x8, #5
-    add x2, x1, x2, lsl #2
-    and x3, x8, #31
-    mov w4, #1
-    lsl w4, w4, w3
-    str w4, [x2, #0x100]               // GICD_ISENABLER
-    mov x0, #0
-    ret x9
-
-// x0 = interrupt id.
-    .globl sdev_irq_disable
-sdev_irq_disable:
-    movz x1, #:abs_g1:__gicd_base
-    movk x1, #:abs_g0_nc:__gicd_base
-    lsr x2, x0, #5
-    add x2, x1, x2, lsl #2
-    and x3, x0, #31
-    mov w4, #1
-    lsl w4, w4, w3
-    str w4, [x2, #0x180]               // GICD_ICENABLER
-    mov x0, #0
-    ret
-
-// x0 = software interrupt id 0..15, sent to this core.
-    .globl sdev_irq_trigger
-sdev_irq_trigger:
-    mov x9, x30
-    mov x8, x0
-    bl sdev_gic_init
-    movz x1, #:abs_g1:__gicd_base
-    movk x1, #:abs_g0_nc:__gicd_base
-    and x2, x8, #15
-    orr x2, x2, #(1 << 16)             // CPU target list: core 0
-    str w2, [x1, #0xf00]               // GICD_SGIR
-    dsb sy
-    mov x0, #0
-    ret x9
 
 // ---- C support -----------------------------------------------------------
 //
@@ -732,6 +408,9 @@ memcmp:
 sdev_page_table:
     .space 4096
     .p2align 3
+    // Shared with the SDEV half of the runtime (link_addr).
+    .globl sdev_gic_ready, sdev_slice, sdev_heap_next
+    .globl sdev_task_state, sdev_task_sp, sdev_task_result, sdev_task_stacks
 sdev_gic_ready:
     .quad 0
 sdev_slice:
@@ -756,10 +435,6 @@ sdev_task_stacks:
 .Lfault_msg:
     .quad 19
     .ascii "sdev: cpu exception"
-    .p2align 3
-.Loom_msg:
-    .quad 19
-    .ascii "sdev: out of memory"
     .p2align 3
 .Lstuck_msg:
     .quad 36
