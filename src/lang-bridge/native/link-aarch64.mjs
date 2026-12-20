@@ -7,28 +7,23 @@
 import { writeFileSync, mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { nativePath, nativeIncludeDir } from './native-files.mjs';
 
-const HERE = dirname(fileURLToPath(import.meta.url));
-export const RUNTIME_AARCH64 = join(HERE, 'runtime-aarch64.s');
-export const DEFAULT_LINKER_SCRIPT = join(HERE, 'aarch64-virt.ld');
-export const RUNTIME_RISCV64 = join(HERE, 'runtime-riscv64.s');
-export const RISCV64_LINKER_SCRIPT = join(HERE, 'riscv64-virt.ld');
-/** The C header for code linked with --link: sdev_putc, sdev_alloc, … */
-export const SDEV_C_HEADER_DIR = HERE;
+// The runtime, linker script and sdev.h are found when a build runs (native-files.mjs),
+// so loading this module writes nothing.
 
 // Per-architecture toolchain details.
 const ARCH = {
   aarch64: {
     triple: ['-triple=aarch64-none-elf'], gnu: ['aarch64-none-elf-', 'aarch64-elf-', 'aarch64-linux-gnu-'],
-    gnuAs: [], runtime: RUNTIME_AARCH64, script: DEFAULT_LINKER_SCRIPT, tmp: 'sdev-a64-',
+    gnuAs: [], runtime: 'runtime-aarch64.s', script: 'aarch64-virt.ld', tmp: 'sdev-a64-',
     clang: ['--target=aarch64-none-elf'], gcc: [],
     install: 'binutils-aarch64-linux-gnu',
   },
   riscv64: {
     triple: ['-triple=riscv64-none-elf', '-mattr=+m,+a,+f,+d,-c,-relax', '-target-abi=lp64'], gnu: ['riscv64-unknown-elf-', 'riscv64-elf-', 'riscv64-linux-gnu-'],
-    gnuAs: ['-march=rv64imafd_zicsr_zifencei', '-mabi=lp64', '-mno-relax'], runtime: RUNTIME_RISCV64, script: RISCV64_LINKER_SCRIPT,
+    gnuAs: ['-march=rv64imafd_zicsr_zifencei', '-mabi=lp64', '-mno-relax'], runtime: 'runtime-riscv64.s', script: 'riscv64-virt.ld',
     tmp: 'sdev-rv64-', install: 'binutils-riscv64-linux-gnu',
     // medany: RAM sits at 0x8000_0000, out of reach of absolute addressing.
     clang: ['--target=riscv64-none-elf', '-march=rv64imafd_zicsr_zifencei', '-mabi=lp64', '-mcmodel=medany', '-mno-relax'],
@@ -78,7 +73,7 @@ function linkInputs(name, files, dir, opts) {
     if (!cc) throw new Error(`native ${name}: compiling ${f} needs clang or a ${name} gcc`);
     const obj = join(dir, `link${i}.o`);
     run(cc.cc, [...(cc.kind === 'clang' ? arch.clang : arch.gcc), '-ffreestanding', '-fno-stack-protector',
-      '-fno-pic', '-O2', '-I', SDEV_C_HEADER_DIR, ...(opts.cflags || []), '-c', f, '-o', obj]);
+      '-fno-pic', '-O2', '-I', nativeIncludeDir(), ...(opts.cflags || []), '-c', f, '-o', obj]);
     return obj;
   });
 }
@@ -114,14 +109,14 @@ function linkBaremetal(name, asm, outPath, opts) {
     throw new Error(`native ${name}: no ${name} toolchain found. Install LLVM (llvm-mc and ld.lld) ` +
       `or GNU binutils for ${name} (e.g. apt install ${arch.install}).`);
   }
-  const script = opts.linkerScript || arch.script;
+  const script = opts.linkerScript || nativePath(arch.script);
   if (!existsSync(script)) throw new Error(`native ${name}: linker script not found: ${script}`);
   const dir = mkdtempSync(join(opts.tmpDir || tmpdir(), arch.tmp));
   try {
     const progS = join(dir, 'prog.s');
     writeFileSync(progS, asm);
     assemble(tc, arch, progS, join(dir, 'prog.o'));
-    assemble(tc, arch, arch.runtime, join(dir, 'rt.o'));
+    assemble(tc, arch, nativePath(arch.runtime), join(dir, 'rt.o'));
     const extra = linkInputs(name, opts.link || [], dir, opts);
     const ldArgs = ['-T', script, '-o', outPath, join(dir, 'rt.o'), join(dir, 'prog.o'), ...extra];
     if (opts.semihost === false) ldArgs.unshift('--defsym=__semihost=0');

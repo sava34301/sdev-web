@@ -7,10 +7,13 @@ import { writeFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { nativePath } from './native-files.mjs';
 
 // Resolve runtime.s next to this module; CJS extension bundles fall back to __dirname.
 const RUNTIME_S = (() => {
   if (process.env.SDEV_RUNTIME_S) return resolve(process.env.SDEV_RUNTIME_S);
+  // the bundled CLI carries its own runtime (see native-files.mjs)
+  if (globalThis.__SDEV_NATIVE_FILES__?.['runtime.s']) return nativePath('runtime.s');
   try {
     const u = import.meta.url;
     if (u) return resolve(dirname(fileURLToPath(u)), 'runtime.s');

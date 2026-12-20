@@ -48,6 +48,7 @@ const MODULES: { value: ApiModule | 'all'; label: string }[] = [
   { value: 'web', label: 'Web DSL' },
   { value: 'hardware', label: 'Hardware' },
   { value: 'ml', label: 'ML / Tensors' },
+  { value: 'lowlevel', label: 'Low-level & bare metal' },
   { value: 'ffi', label: 'Native FFI' },
   { value: 'webgpu', label: 'WebGPU' },
   { value: 'kernel', label: 'OS Kernel' },
@@ -62,6 +63,7 @@ const TARGETS: { value: ApiTarget | 'all'; label: string; short: string }[] = [
   { value: 'browser', label: 'Browser IDE', short: 'WEB' },
   { value: 'cli', label: 'Node CLI', short: 'CLI' },
   { value: 'hardware', label: 'MCU / Arduino', short: 'MCU' },
+  { value: 'bare-metal', label: 'Bare metal (ARM64 / RISC-V)', short: 'METAL' },
 ];
 
 const STATUS_BADGE: Record<
@@ -92,6 +94,7 @@ const TARGET_BADGE_STYLE: Record<ApiTarget, string> = {
   browser: 'bg-primary/10 text-foreground border-border',
   cli: 'bg-muted text-foreground border-border',
   hardware: 'bg-orange-500/15 text-orange-400 border-orange-500/30',
+  'bare-metal': 'bg-rose-500/15 text-rose-400 border-rose-500/30',
 };
 
 export function RuntimeExplorerPanel({

@@ -160,6 +160,19 @@
     "keyword": {
       "patterns": [
         {
+          "comment": "memory layouts: shape Name :: / shape Name / s Name {, and Shape at addr",
+          "match": "\\b(shape|s)\\s+([A-Z_a-z][A-Za-z0-9_]*)(?=\\s*(?:::|\\{|$))",
+          "captures": { "1": { "name": "keyword.declaration.shape.sdev" }, "2": { "name": "entity.name.type.shape.sdev" } }
+        },
+        {
+          "match": "\\b([A-Z][A-Za-z0-9_]*)\\s+(at)\\b",
+          "captures": { "1": { "name": "entity.name.type.shape.sdev" }, "2": { "name": "keyword.operator.word.sdev" } }
+        },
+        {
+          "name": "storage.type.field.sdev",
+          "match": "\\b[ui](?:8|16|32|64)\\b"
+        },
+        {
           "name": "keyword.control.sdev",
           "match": "\\b(ponder|otherwise|cycle|iterate|through|within|yeet|skip|yield|attempt|rescue|await|spawn)\\b"
         },
@@ -195,6 +208,11 @@
           "comment": "v2 & Cortex core builtins",
           "name": "support.function.builtin.v2.sdev",
           "match": "\\b(len|length|concat|ord|chr|str|to_int|to_num|div|copy|is_digits|rand|code_at|from_code|index_of|resize|panic|unwrap_or|is_ok|is_err|read_text|write_text|mklist|keys|values|has|contains|i2f|f2i|fneg|fabs|fsqrt|fsin|fcos|ftan|fexp|flog|fpow|fbyte|read_file|write_file|http_get)\\b"
+        },
+        {
+          "comment": "Low-level: memory, interrupts, tasks, atomics, arenas and pools, C interop, floats (every version)",
+          "name": "support.function.lowlevel.sdev",
+          "match": "\\b(size_of|ram_take|peek(?:8|16|32|64)|poke(?:8|16|32|64)|barrier|asm|bit_(?:and|or|xor|not|shl|shr)|sysreg_read|sysreg_write|link_addr|on_interrupt|interrupts_on|interrupts_off|irq_enable|irq_disable|irq_trigger|wait_for_interrupt|timer_(?:irq|freq|now|start|stop)|task_(?:spawn|yield|join|done|id)|tasks_preempt|atomic_(?:load|store|add|swap|cas)|lock_(?:try|acquire|release)|arena_(?:new|at|alloc|alloc_aligned|mark|rewind|reset|used|left)|pool_(?:new|at|alloc|free|owns|used|left|block_size)|bytes_(?:copy|fill|equal)|c_(?:fn|call|export|mock|string|text)|fceil|ffloor|fround)\\b"
         },
         {
           "comment": "ML / LLM stdlib",

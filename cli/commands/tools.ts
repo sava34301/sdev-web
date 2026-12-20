@@ -1,4 +1,7 @@
 import { spawnSync } from 'node:child_process';
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore — plain JS module
+import { findToolchain } from '../../src/lang-bridge/native/link-aarch64.mjs';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import {
@@ -84,6 +87,16 @@ export function cmdDoctor(): void {
       ok: existsSync(bundledRuntimeS),
       detail: existsSync(bundledRuntimeS) ? bundledRuntimeS : 'bundled runtime.s unavailable in CWD',
     });
+  }
+
+  // Bare metal: the runtimes travel with the CLI; the cross toolchain is the user's.
+  try {
+    for (const [arch, label, pkg] of [['aarch64', 'Bare-metal ARM64 Toolchain', 'binutils-aarch64-linux-gnu'], ['riscv64', 'Bare-metal RISC-V Toolchain', 'binutils-riscv64-linux-gnu']] as const) {
+      const tc = findToolchain({ arch });
+      checks.push({ label, ok: Boolean(tc), detail: tc ? `${tc.as} + ${tc.ld} (sdev native --target ${arch}-none)` : `not found — install llvm (llvm-mc + ld.lld) or ${pkg}` });
+    }
+  } catch (e) {
+    checks.push({ label: 'Bare-metal Backends', ok: false, detail: e instanceof Error ? e.message : String(e) });
   }
 
   const width = Math.max(...checks.map((c) => c.label.length));

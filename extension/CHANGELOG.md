@@ -1,5 +1,17 @@
 # Changelog
 
+## 5.2.0 — Low-level sdev in every version
+
+- **One language, three ways to write it**: classic, v2, `!#ai` and personal dialects all have shapes,
+  `peek`/`poke`, interrupts and the timer, tasks, atomics and locks, arenas and pools, C interop and exact
+  floats. Hosted runtimes simulate memory; native builds make them real instructions.
+- **Highlighting** for shapes (`shape Uart ::`, `shape Uart`, `s Uart {`), `Shape at addr` views,
+  `u8`…`i64` field types and every low-level built-in.
+- **Build Native Executable** now builds bare-metal ARM64 and RISC-V ELFs as well as x86-64
+  (`sdev.native.target`, or **Build Native Executable for…**), for classic and `!#ai` files too; C files
+  from `sdev.native.link` are linked in. The bundled CLI carries the bare-metal runtimes itself.
+- **New snippets**: `shape`, `shape-v2`, `view`, `on_interrupt`, `task`, `arena`, `c_call`.
+
 ## 5.1.0 — Unified CLI integration, Personal SDEV & structured docs
 
 - **Unified release pipeline (`release.json`)**: version synced across Web IDE, CLI (`bin/sdev.mjs`), Electron desktop shell, and VS Code extension via `node scripts/release.mjs`.

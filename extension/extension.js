@@ -138,8 +138,14 @@ async function runV2(context, file) {
   await runCliOnFile(context, 'run', file, extra);
 }
 
-/** Compile a file to a native x86-64 executable with the bundled backend. */
-async function buildNative(context, file) {
+const NATIVE_TARGETS = [
+  { label: 'x86-64', description: 'Linux executable' },
+  { label: 'aarch64-none', description: 'bare-metal ARM64 ELF (QEMU virt or a board)' },
+  { label: 'riscv64-none', description: 'bare-metal RISC-V ELF (RV64, machine mode)' },
+];
+
+/** Compile a file natively with the bundled backend: x86-64, or bare-metal ARM64 / RISC-V. */
+async function buildNative(context, file, chosenTarget) {
   const cfg = getConfig();
   const out = getOutput();
   out.show(true);
@@ -151,8 +157,19 @@ async function buildNative(context, file) {
     return;
   }
   const outDir = cfg.get('native.outputDir', '') || path.dirname(file);
-  const target = path.join(outDir, path.basename(file).replace(/\.(sdev|sdv)$/, ''));
-  const args = [cli, 'native', file, '-o', target, '--as', cfg.get('native.assembler', 'as'), '--ld', cfg.get('native.linker', 'ld')];
+  const arch = chosenTarget || cfg.get('native.target', 'x86-64');
+  const base = path.join(outDir, path.basename(file).replace(/\.(sdev|sdv)$/, ''));
+  let target = base;
+  let args;
+  if (arch === 'x86-64') {
+    args = [cli, 'native', file, '-o', target, '--as', cfg.get('native.assembler', 'as'), '--ld', cfg.get('native.linker', 'ld')];
+  } else {
+    // bare metal finds its own cross toolchain (LLVM or the arch's binutils)
+    target = base + '.elf';
+    args = [cli, 'native', file, '--target', arch, '-o', target];
+    for (const c of cfg.get('native.link', [])) args.push('--link', path.resolve(path.dirname(file), c));
+  }
+  out.appendLine(`target: ${arch}`);
   const env = cliEnv(context.extensionPath);
   const child = spawn(node, args, { shell: false, env });
   child.stdout.on('data', (c) => out.append(c.toString()));
@@ -231,6 +248,18 @@ function activate(context) {
       }
       if (editor.document.isDirty) await editor.document.save();
       await buildNative(context, editor.document.fileName);
+    }),
+
+    vscode.commands.registerCommand('sdev.buildNativeFor', async () => {
+      const editor = vscode.window.activeTextEditor;
+      if (!editor || editor.document.languageId !== 'sdev') {
+        vscode.window.showWarningMessage('Open an .sdev file to build it.');
+        return;
+      }
+      const pick = await vscode.window.showQuickPick(NATIVE_TARGETS, { placeHolder: 'Build for which machine?' });
+      if (!pick) return;
+      if (editor.document.isDirty) await editor.document.save();
+      await buildNative(context, editor.document.fileName, pick.label);
     }),
 
     vscode.commands.registerCommand('sdev.runSelection', async () => {

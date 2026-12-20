@@ -102,9 +102,10 @@ RUNNING & CORTEX
   holes <file> [--json]   List typed todo holes and in-scope bindings (#!sdev cortex)
   lower <file> [-o]       Lower #!sdev cortex to canonical #!sdev v2
   grammar [--gbnf|--json] Print the sdev Cortex grammar for constrained decoding
-  api [query]             Search canonical API registry (--module <m>, --target <t>)
+  api [query]             Search canonical API registry (--module <m>, --target <t>;
+                          low-level built-ins: --module lowlevel, --target bare-metal)
   explain <CODE|name>     Explain a diagnostic code (SDEV001..015, C01xx..W0xxx) or API
-  doctor                  Check SDEV toolchain, runtimes, and API registry health
+  doctor                  Check SDEV toolchain, runtimes, cross toolchains and API registry
   ast <file>              Print the syntax tree as JSON
   fmt <file> [-w|--check] Format source (-w writes in place, --check exits 1 if unformatted)
   watch <file>            Re-run on every save
@@ -118,7 +119,9 @@ BUILDING
                           the v2 a classic file becomes)
   native <file> --target aarch64-none
                           Bare-metal ARM64 ELF for QEMU virt or a board
-                          (--linker-script, --bin <flat.bin>, --no-semihost)
+                          (--linker-script, --bin <flat.bin>, --no-semihost);
+                          the runtimes ship inside this CLI, the cross toolchain
+                          is llvm-mc + ld.lld or the arch's binutils
   native <file> --target riscv64-none
                           Bare-metal RISC-V (RV64, machine mode) ELF, same options
                           --link <file.c|.o|.a> (repeatable) links C code for

@@ -32,7 +32,8 @@ export type ApiModule =
   | 'hardware'
   | 'ml'
   | 'ffi'
-  | 'webgpu';
+  | 'webgpu'
+  | 'lowlevel';
 
 import { lazyModuleRunner } from '../runtime/sdev-module';
 import SDEV_TEXT_SRC from '../../../lang/stdlib/v2/text.sdev?raw';
@@ -47,7 +48,8 @@ export type ApiTarget =
   | 'native-x64'
   | 'browser'
   | 'cli'
-  | 'hardware';
+  | 'hardware'
+  | 'bare-metal';
 
 export type ApiStatus = 'implemented' | 'partial' | 'planned';
 
@@ -68,6 +70,7 @@ export const API_MODULES: ApiModule[] = [
   'ml',
   'ffi',
   'webgpu',
+  'lowlevel',
 ];
 
 export const API_TARGETS: ApiTarget[] = [
@@ -77,6 +80,7 @@ export const API_TARGETS: ApiTarget[] = [
   'browser',
   'cli',
   'hardware',
+  'bare-metal',
 ];
 
 export interface ApiParam {
@@ -1368,11 +1372,21 @@ function buildRegistry(): ApiEntry[] {
       sys: 'core',
       type: 'core',
       web: 'web',
+      lowlevel: 'lowlevel',
     };
     upsert(b.name, modMap[b.category] ?? 'core', {
       signature: b.signature,
       description: b.doc,
     });
+    // Low-level built-ins are the same in every version and also compile to bare metal.
+    if (b.category === 'lowlevel') {
+      const entry = byName.get(b.name);
+      if (entry) {
+        entry.module = 'lowlevel';
+        entry.targets = ['v1', 'v2-wasm', 'native-x64', 'browser', 'cli', 'bare-metal'];
+        entry.status = 'implemented';
+      }
+    }
   }
 
   // 9. Harvest Arduino Hardware API (ARDUINO_FUNCTIONS)
