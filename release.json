@@ -1,5 +1,5 @@
 {
-  "version": "5.1.0",
+  "version": "5.2.0",
   "site": "https://web.sdev.codes",
-  "notes": "One version for the IDE, CLI, VS Code extension and desktop app. Everything now runs the same language code, including the code understander and sdev:ai."
+  "notes": "Low-level sdev in every version: classic, v2, !#ai and personal dialects all have shapes, peek/poke, interrupts and the timer, tasks, atomics and locks, arenas and pools, C interop and exact floats. sdev native builds classic and !#ai files too, and a downloaded CLI builds bare-metal ARM64 and RISC-V by itself. The IDE and VS Code extension highlight, complete and explain all of it."
 }
