@@ -189,4 +189,57 @@ speak(ffloor(-1.2))
 speak(fround(2.5))
 speak(fround(3.5))
 speak(fneg(1.5))
+// -- shapes
+shape Point ::
+  x i32
+  y i32
+;;
+shape Packet ::
+  tag   u8
+  len   u16
+  temp  i16   // signed
+  where Point
+  data  [4] u8
+  wide  u64 at 0x20
+;;
+speak(size_of(Point))
+speak(size_of(Packet))
+forge pk be Packet at ram_take(size_of(Packet))
+pk.tag be 7
+pk.len be 513
+pk.temp be -5
+pk.where.x be -100
+pk.where.y be 42
+forge i be 0
+cycle i < 4 ::
+  pk.data[i] be i * 10 + 1
+  i be i + 1
+;;
+pk.wide be 123456
+speak(pk.tag)
+speak(pk.len)
+speak(pk.temp)
+speak(pk.where.x + pk.where.y)
+speak(pk.data[3])
+speak(pk.wide)
+speak(pk.where - pk)
+speak(pk.data - pk)
+conjure total(p) ::
+  p be Packet at p
+  forge s be 0
+  forge i be 0
+  cycle i < 4 ::
+    s be s + p.data[i]
+    i be i + 1
+  ;;
+  yield s + p.len
+;;
+speak(total(pk))
+conjure bump() ::
+  pk.tag be pk.tag + 1
+  yield pk.tag
+;;
+speak(bump())
+ponder pk.tag > 7 :: pk.len be 1 ;;
+speak(pk.len)
 speak("done")

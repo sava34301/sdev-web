@@ -8,6 +8,8 @@
 // - classic sdev on the browser runtime and the Python runtime
 //   (scripts/test-lowlevel-classic.sdev, src/lang/builtins/lowlevel.ts and
 //   public/sdev-interpreter.py's _register_lowlevel)
+// - classic shapes (src/lang/core/shapes.ts, desugar_classic_shapes in Python)
+//   lay memory out exactly like v2 shapes
 // - the same failures stop each runtime with the same message
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
@@ -64,6 +66,13 @@ try {
       'lock_acquire(268435456): the lock is already held and nothing else can run to release it'],
     ['an unknown C function', 'use "lang/stdlib/v2/ffi.sdev"\nset f to c_fn("puts")\n', 'forge f be c_fn("puts")\n',
       'c_fn: there is no C function puts on this runtime; register an SDEV stand-in first with c_mock'],
+    ['a missing shape field', 'shape P\n  x u8\nend\nset p to P at ram_take(8)\nsay p.y\n',
+      'shape P ::\n  x u8\n;;\nforge p be P at ram_take(8)\nspeak(p.y)\n', 'shape P has no field y'],
+    ['a name used two ways', 'shape P\n  x u8\nend\nset p to P at ram_take(8)\nset p to 3\n',
+      'shape P ::\n  x u8\n;;\nforge p be P at ram_take(8)\np be 3\n',
+      'p is set both as a P view and as a plain value; use another name'],
+    ['a field without a type', 'shape P\n  x\nend\n', 'shape P ::\n  x\n;;\n',
+      'shape P: x needs a type (u8 u16 u32 u64 i8 i16 i32 i64 or an earlier shape), got nothing'],
   ];
   for (const [name, v2src, classicSrc, message] of failures) {
     const v2file = join(dir, 'v2.sdev'), cfile = join(dir, 'classic.sdev');

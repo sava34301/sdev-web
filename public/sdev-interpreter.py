@@ -848,8 +848,380 @@ def translate_source(source, source_language='auto'):
 
 # ============= Lexer =============
 
+# ============================================================
+# Classic sdev shapes: sized memory layouts, desugared to peek/poke.
+# Line-for-line port of src/lang/core/shapes.ts — keep the two in step
+# (scripts/test-lowlevel-parity.ts). Runs in the Lexer, before anything
+# else reads the source.
+#   shape Uart ::            forge uart be Uart at 0x0900_0000
+#     dr u32 at 0x00         speak(uart.fr)   → speak(peek32(uart + 24))
+#     fr u32 at 0x18         uart.dr be 65    → poke32(uart + 0, 65)
+#     buf [16] u8            size_of(Uart)    → 44
+#   ;;
+# ============================================================
+_SHAPE_SCALARS = {
+    'u8': (1, 'u'), 'u16': (2, 'u'), 'u32': (4, 'u'), 'u64': (8, 'u'),
+    'i8': (1, 'i'), 'i16': (2, 'i'), 'i32': (4, 'i'), 'i64': (8, 'i'),
+}
+
+def _sh_is_digit(c):
+    return '0' <= c <= '9'
+
+def _sh_is_id_start(c):
+    return c == '_' or 'A' <= c <= 'Z' or 'a' <= c <= 'z' or ord(c) >= 128
+
+def _sh_is_id_char(c):
+    return _sh_is_id_start(c) or _sh_is_digit(c)
+
+def _sh_comment_at(line):
+    cuts = [x for x in (line.find('//'), line.find('#')) if x >= 0]
+    return min(cuts) if cuts else len(line)
+
+def _sh_words(line):
+    return [w for w in re.split(r'[ \t\r]+', line[:_sh_comment_at(line)].strip()) if w]
+
+def _sh_is_head(w):
+    return len(w) == 3 and w[0] == 'shape' and _sh_is_id_start(w[1][0]) and w[2] == '::'
+
+def has_classic_shapes(src):
+    if 'shape' not in src:
+        return False
+    return any(_sh_is_head(_sh_words(line)) for line in src.split('\n'))
+
+def _sh_lex(text):
+    toks = []
+    i = 0
+    n = len(text)
+    cut = n
+    while i < n:
+        c = text[i]
+        if c in ' \t\r':
+            i += 1
+            continue
+        if c == '#' or (c == '/' and text[i + 1:i + 2] == '/'):
+            cut = i
+            break
+        if c in '"\'':
+            j = i + 1
+            while j < n and text[j] != c:
+                j += 2 if text[j] == '\\' else 1
+            j = min(j + 1, n)
+            toks.append(('str', text[i:j], i, j))
+            i = j
+            continue
+        if _sh_is_digit(c):
+            j = i
+            while j < n and (_sh_is_id_char(text[j]) or text[j] == '.'):
+                j += 1
+            toks.append(('num', text[i:j], i, j))
+            i = j
+            continue
+        if _sh_is_id_start(c):
+            j = i
+            while j < n and _sh_is_id_char(text[j]):
+                j += 1
+            toks.append(('id', text[i:j], i, j))
+            i = j
+            continue
+        toks.append(('p', c, i, i + 1))
+        i += 1
+    return toks, cut
+
+def _sh_parse_num(s):
+    base = 10
+    i = 0
+    if len(s) > 2 and s[0] == '0' and s[1] in 'xXbBoO':
+        base = {'x': 16, 'b': 2, 'o': 8}[s[1].lower()]
+        i = 2
+    v = 0
+    any_ = False
+    while i < len(s):
+        if s[i] != '_':
+            try:
+                d = int(s[i], 16)
+            except ValueError:
+                return -1
+            if d >= base:
+                return -1
+            v = v * base + d
+            any_ = True
+        i += 1
+    return v if any_ else -1
+
+def _sh_align_up(v, a):
+    return -(-v // a) * a
+
+def _sh_pair_at(toks, k, ch):
+    return (0 <= k and k + 1 < len(toks) and toks[k][1] == ch and toks[k + 1][1] == ch
+            and toks[k][3] == toks[k + 1][2])
+
+def _sh_tok(toks, k):
+    return toks[k] if 0 <= k < len(toks) else ('', None, 0, 0)
+
+def desugar_classic_shapes(src):
+    if not has_classic_shapes(src):
+        return src
+    lines = src.split('\n')
+    shapes = {}
+    def err(msg, li):
+        return SdevError(msg, li + 1)
+
+    # ---- 1. shape blocks → layouts, and blank lines
+    li = 0
+    while li < len(lines):
+        w = _sh_words(lines[li])
+        if not _sh_is_head(w):
+            li += 1
+            continue
+        name = w[1]
+        if name in shapes or name in _SHAPE_SCALARS:
+            raise err(f'shape {name} is declared twice', li)
+        sh = {'name': name, 'size': 0, 'align': 1, 'fields': {}}
+        cursor = 0
+        lines[li] = ''
+        lj = li + 1
+        while True:
+            if lj >= len(lines):
+                raise err(f'shape {name} has no `;;`', li)
+            fw = _sh_words(lines[lj])
+            lines[lj] = ''
+            if len(fw) == 1 and fw[0] == ';;':
+                break
+            if fw:
+                k = 0
+                fname = fw[k]
+                k += 1
+                if not _sh_is_id_start(fname[0]):
+                    raise err(f'shape {name}: "{fname}" is not a field name', lj)
+                if fname in sh['fields']:
+                    raise err(f'shape {name} has two fields called {fname}', lj)
+                count = 0
+                if k < len(fw) and fw[k][0] == '[':
+                    m = re.match(r'^\[(.+)\]$', fw[k])
+                    count = _sh_parse_num(m.group(1)) if m else -1
+                    if count <= 0:
+                        raise err(f'shape {name}: {fname} needs a whole number of elements, like [16] u8', lj)
+                    k += 1
+                typ = fw[k] if k < len(fw) else None
+                k += 1
+                sub = None
+                if typ and typ in _SHAPE_SCALARS:
+                    esz, kind = _SHAPE_SCALARS[typ]
+                    ealign = esz
+                elif typ and typ in shapes:
+                    sub = shapes[typ]
+                    esz = sub['size']
+                    ealign = sub['align']
+                    kind = 's'
+                else:
+                    raise err(f"shape {name}: {fname} needs a type (u8 u16 u32 u64 i8 i16 i32 i64 or an earlier shape), got {typ if typ is not None else 'nothing'}", lj)
+                if k < len(fw) and fw[k] == 'at':
+                    off = _sh_parse_num(fw[k + 1]) if k + 1 < len(fw) else -1
+                    if off < 0:
+                        raise err(f'shape {name}: {fname} at needs a whole-number offset', lj)
+                    k += 2
+                else:
+                    off = _sh_align_up(cursor, ealign)
+                if k != len(fw):
+                    raise err(f'shape {name}: cannot read the field line "{" ".join(fw)}"', lj)
+                cursor = max(cursor, off + esz * (count or 1))
+                sh['align'] = max(sh['align'], ealign)
+                sh['fields'][fname] = {'off': off, 'esz': esz, 'kind': kind, 'sub': sub, 'count': count}
+            lj += 1
+        sh['size'] = _sh_align_up(cursor, sh['align'])
+        shapes[name] = sh
+        li = lj + 1
+
+    # ---- 2. scopes: which names are views of which shape
+    scope_of = [0] * len(lines)
+    views = [{}]
+    params = [set()]
+    depth = 0
+    scope = 0
+    for li in range(len(lines)):
+        toks, _ = _sh_lex(lines[li])
+        if toks and toks[0][1] == 'conjure' and toks[0][0] == 'id' and depth == 0:
+            scope = len(views)
+            views.append({})
+            params.append(set())
+            k = 1
+            while k < len(toks) and toks[k][1] != '(':
+                k += 1
+            k += 1
+            while k < len(toks) and toks[k][1] != ')':
+                if toks[k][0] == 'id':
+                    params[scope].add(toks[k][1])
+                k += 1
+        scope_of[li] = scope
+        for k in range(len(toks)):
+            start = k == 0 or _sh_pair_at(toks, k - 2, ':') or _sh_pair_at(toks, k - 2, ';')
+            if not start:
+                continue
+            p = k
+            if toks[p][1] == 'forge' and toks[p][0] == 'id':
+                p += 1
+            if not (_sh_tok(toks, p)[0] == 'id' and _sh_tok(toks, p + 1)[1] == 'be'):
+                continue
+            x = toks[p][1]
+            is_view = _sh_tok(toks, p + 2)[0] == 'id' and _sh_tok(toks, p + 2)[1] in shapes and _sh_tok(toks, p + 3)[1] == 'at'
+            v = toks[p + 2][1] if is_view else None
+            m = views[scope]
+            if x in m and m[x] != v:
+                was = f'a {m[x]} view' if m[x] else 'a plain value'
+                now = f'a {v} view' if v else 'a plain value'
+                raise err(f'{x} is set both as {was} and as {now}; use another name', li)
+            m[x] = v
+        k = 0
+        while k < len(toks):
+            if _sh_pair_at(toks, k, ':'):
+                depth += 1
+                k += 1
+            elif _sh_pair_at(toks, k, ';'):
+                depth -= 1
+                k += 1
+            k += 1
+        if depth <= 0:
+            depth = 0
+            scope = 0
+
+    def view_of(scope, x):
+        if scope > 0:
+            if x in views[scope]:
+                return views[scope][x]
+            if x in params[scope]:
+                return None
+        return views[0].get(x)
+
+    # ---- 3. rewrite field access
+    ARRAY = {'array': True}
+    def chain(text, toks, p, sh, scope, li):
+        addr = toks[p][1]
+        q = p + 1
+        f = None
+        while _sh_tok(toks, q)[1] == '.' and _sh_tok(toks, q + 1)[0] == 'id':
+            if not sh:
+                break
+            fname = toks[q + 1][1]
+            field = sh['fields'].get(fname)
+            if not field:
+                raise err(f"shape {sh['name']} has no field {fname}", li)
+            f = field
+            if field['off']:
+                addr += f" + {field['off']}"
+            q += 2
+            sh = None
+            if field['count']:
+                if _sh_tok(toks, q)[1] != '[':
+                    f = ARRAY
+                    break
+                d = 0
+                r = q
+                while r < len(toks):
+                    if toks[r][1] == '[':
+                        d += 1
+                    if toks[r][1] == ']':
+                        d -= 1
+                        if d == 0:
+                            break
+                    r += 1
+                if r >= len(toks):
+                    raise err('missing ] after an index', li)
+                inner = rewrite_text(text[toks[q][3]:toks[r][2]], scope, li)
+                addr += f" + ({inner.strip()})" + (f" * {field['esz']}" if field['esz'] > 1 else '')
+                q = r + 1
+            if field['kind'] == 's':
+                sh = field['sub']
+                f = None
+            else:
+                break
+        return q, addr, f
+
+    def load_of(f, addr):
+        peek = f"peek{f['esz'] * 8}({addr})"
+        return f"__shape_i{f['esz'] * 8}({peek})" if f['kind'] == 'i' else peek
+
+    def is_scalar(f):
+        return f is not None and f is not ARRAY
+
+    def rewrite_text(text, scope, li):
+        toks, cut = _sh_lex(text)
+        out = ''
+        last = 0
+        p = 0
+        while p < len(toks):
+            t = toks[p]
+            if t[0] == 'id' and t[1] in shapes and _sh_tok(toks, p + 1)[1] == 'at':
+                out += text[last:t[2]]
+                last = toks[p + 1][3]
+                p += 2
+                continue
+            if (t[1] == 'size_of' and _sh_tok(toks, p + 1)[1] == '(' and _sh_tok(toks, p + 2)[1] in shapes
+                    and _sh_tok(toks, p + 3)[1] == ')'):
+                out += text[last:t[2]] + str(shapes[toks[p + 2][1]]['size'])
+                last = toks[p + 3][3]
+                p += 4
+                continue
+            if (t[0] == 'id' and _sh_tok(toks, p + 1)[1] == '.' and _sh_tok(toks, p + 2)[0] == 'id'
+                    and (p == 0 or toks[p - 1][1] != '.')):
+                v = view_of(scope, t[1])
+                if v:
+                    q, addr, f = chain(text, toks, p, shapes[v], scope, li)
+                    out += text[last:t[2]] + (load_of(f, addr) if is_scalar(f) else f'({addr})')
+                    last = toks[q - 1][3]
+                    p = q
+                    continue
+            p += 1
+        return out + text[last:cut] + text[cut:]
+
+    for li in range(len(lines)):
+        text = lines[li]
+        if not text:
+            continue
+        scope = scope_of[li]
+        toks, cut = _sh_lex(text)
+        out = ''
+        last = 0
+        k = 0
+        while k < len(toks):
+            start = k == 0 or _sh_pair_at(toks, k - 2, ':') or _sh_pair_at(toks, k - 2, ';')
+            if not (start and toks[k][0] == 'id' and _sh_tok(toks, k + 1)[1] == '.' and _sh_tok(toks, k + 2)[0] == 'id'):
+                k += 1
+                continue
+            v = view_of(scope, toks[k][1])
+            if not v:
+                k += 1
+                continue
+            q, addr, f = chain(text, toks, k, shapes[v], scope, li)
+            if _sh_tok(toks, q)[1] != 'be':
+                k += 1
+                continue
+            if not is_scalar(f):
+                raise err(f'{toks[k][1]}.… be: only a number field (u8 … i64) can be set', li)
+            e = q + 1
+            d = 0
+            while e < len(toks):
+                s = toks[e][1]
+                if s in '([':
+                    d += 1
+                if s in ')]':
+                    d -= 1
+                if d == 0 and _sh_pair_at(toks, e, ';'):
+                    break
+                e += 1
+            value_end = toks[e][2] if e < len(toks) else cut
+            value = rewrite_text(text[toks[q][3]:value_end], scope, li).strip()
+            out += rewrite_text(text[last:toks[k][2]], scope, li) + f"poke{f['esz'] * 8}({addr}, {value})"
+            last = value_end
+            if e < len(toks):
+                out += ' '
+            k = e
+        lines[li] = out + rewrite_text(text[last:], scope, li)
+    return '\n'.join(lines)
+
 class Lexer:
     def __init__(self, source: str, source_language: str = 'auto', translate: bool = True):
+        # Classic shapes become peek/poke before anything else reads the source.
+        source = desugar_classic_shapes(source)
         if translate and source_language != 'English' and source_language is not None:
             translated, detected = translate_source(source, source_language)
             self.source = translated
@@ -3266,6 +3638,7 @@ LOWLEVEL_BUILTIN_NAMES = [
     'arena_used', 'arena_left', 'pool_new', 'pool_at', 'pool_alloc', 'pool_owns', 'pool_free', 'pool_used',
     'pool_left', 'pool_block_size', 'bytes_copy', 'bytes_fill', 'bytes_equal',
     'c_mock', 'c_fn', 'c_call', 'c_export', 'c_string', 'c_text',
+    '__shape_i8', '__shape_i16', '__shape_i32', '__shape_i64',
     'i2f', 'f2i', 'fneg', 'fabs', 'fsqrt', 'fsin', 'fcos', 'ftan', 'fexp', 'flog', 'fpow', 'fceil', 'ffloor', 'fround',
 ]
 
@@ -3657,6 +4030,10 @@ def _register_lowlevel(builtins, interp):
         'c_mock': ('rr', lambda nm, f: (ffi.__setitem__('fn:' + text(nm), f), 0)[1]),
         'c_fn': ('rL', lambda nm, line: c_fn(text(nm), line)), 'c_call': ('rrL', c_call), 'c_export': ('r', lambda f: f),
         'c_string': ('r', lambda s: c_string(text(s))), 'c_text': ('n', c_text),
+        '__shape_i8': ('n', lambda v: v - 256 if v >= 128 else v),
+        '__shape_i16': ('n', lambda v: v - 65536 if v >= 32768 else v),
+        '__shape_i32': ('n', lambda v: v - 0x1_0000_0000 if v >= 0x8000_0000 else v),
+        '__shape_i64': ('n', lambda v: v - (1 << 64) if v >= (1 << 63) else v),
         'i2f': ('f', lambda x: whole(x)), 'f2i': ('f', f2i), 'fneg': ('f', lambda x: whole(-x)),
         'fabs': ('f', lambda x: whole(abs(x))), 'fsqrt': ('f', safe(lambda x: whole(math.sqrt(x)))),
         'fsin': ('f', safe(lambda x: whole(math.sin(x)))), 'fcos': ('f', safe(lambda x: whole(math.cos(x)))),

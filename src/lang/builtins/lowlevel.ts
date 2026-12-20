@@ -378,6 +378,12 @@ export function registerLowLevel(builtins: Map<string, SdevFunction>): void {
       return s;
     }],
 
+    // Signed shape fields (src/lang/core/shapes.ts reads them through these).
+    ['__shape_i8', 1, (a) => { const v = n(a, 0); return v >= 128 ? v - 256 : v; }],
+    ['__shape_i16', 1, (a) => { const v = n(a, 0); return v >= 32768 ? v - 65536 : v; }],
+    ['__shape_i32', 1, (a) => { const v = n(a, 0); return v >= 0x8000_0000 ? v - 0x1_0000_0000 : v; }],
+    ['__shape_i64', 1, (a) => { const v = n(a, 0); return v >= 2 ** 63 ? Number(BigInt(v) - (1n << 64n)) : v; }],
+
     ['i2f', 1, (a) => f(a, 0)],
     ['f2i', 1, (a) => { const x = f(a, 0); return Number.isNaN(x) ? 0 : Math.trunc(x); }],
     ['fneg', 1, (a) => -f(a, 0)],
@@ -423,5 +429,6 @@ export const LOWLEVEL_BUILTIN_NAMES = [
   'arena_used', 'arena_left', 'pool_new', 'pool_at', 'pool_alloc', 'pool_owns', 'pool_free', 'pool_used',
   'pool_left', 'pool_block_size', 'bytes_copy', 'bytes_fill', 'bytes_equal',
   'c_mock', 'c_fn', 'c_call', 'c_export', 'c_string', 'c_text',
+  '__shape_i8', '__shape_i16', '__shape_i32', '__shape_i64',
   'i2f', 'f2i', 'fneg', 'fabs', 'fsqrt', 'fsin', 'fcos', 'ftan', 'fexp', 'flog', 'fpow', 'fceil', 'ffloor', 'fround',
 ];

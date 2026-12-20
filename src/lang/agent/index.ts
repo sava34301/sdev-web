@@ -10,6 +10,7 @@
  * Turn it off per file with `!#agent:off`, choose where the AI runs with
  * `!#agent:local` / `!#agent:online`.
  */
+import { hasClassicShapes, desugarClassicShapes } from '@/lang/core/shapes';
 import { scanDirectives, type AgentMode, type BrainMode } from './directives';
 import { repair, closeBlocks } from './repair';
 import { senseFile, parses, unknownNames, parseError, isCortexSource } from './sense';
@@ -87,6 +88,16 @@ function begin(source: string, opts: UnderstandOptions): Prepared {
     }
   }
   return { mode, brain, learn, stripped, memory, boards, original };
+}
+
+/**
+ * Shapes are deliberate memory layouts: when the shapes themselves are wrong
+ * (a missing field, a bad type, a name used two ways), the author must see
+ * that message, so the file is left as written rather than "repaired".
+ */
+function shapeMistake(source: string): boolean {
+  if (!hasClassicShapes(source)) return false;
+  try { desugarClassicShapes(source); return false; } catch { return true; }
 }
 
 function skip(source: string, mode: AgentMode): UnderstandResult {
@@ -204,6 +215,7 @@ export function understand(source: string, opts: UnderstandOptions = {}): Unders
   if (isCortexSource(source)) return skip(source, 'off');
   const prep = begin(source, opts);
   if (prep.mode === 'off') return skip(prep.original, 'off');
+  if (shapeMistake(prep.original)) return skip(prep.original, prep.mode);
 
   const rules = runRules(prep, opts);
   finish(prep, rules.source, rules.learned);
@@ -230,6 +242,7 @@ export async function understandAsync(source: string, opts: UnderstandOptions = 
   if (isCortexSource(source)) return skip(source, 'off');
   const prep = begin(source, opts);
   if (prep.mode === 'off') return skip(prep.original, 'off');
+  if (shapeMistake(prep.original)) return skip(prep.original, prep.mode);
 
   // Already understood this exact file before? Reuse it — no thinking twice.
   const key = understandKey(source, JSON.stringify([AGENT_VERSION, opts.dialect ?? null, opts.projectNames ?? [], prep.mode, prep.brain]));

@@ -190,4 +190,59 @@ say ffloor(0.0 - 1.2)
 say fround(2.5)
 say fround(3.5)
 say fneg(1.5)
+# -- shapes
+shape Point
+  x i32
+  y i32
+end
+shape Packet
+  tag   u8
+  len   u16
+  temp  i16
+  where Point
+  data  [4] u8
+  wide  u64 at 0x20
+end
+say size_of(Point)
+say size_of(Packet)
+set pk to Packet at ram_take(size_of(Packet))
+set pk.tag to 7
+set pk.len to 513
+set pk.temp to 0 - 5
+set pk.where.x to 0 - 100
+set pk.where.y to 42
+set i to 0
+while i < 4
+  set pk.data[i] to i * 10 + 1
+  set i to i + 1
+end
+set pk.wide to 123456
+say pk.tag
+say pk.len
+say pk.temp
+say pk.where.x + pk.where.y
+say pk.data[3]
+say pk.wide
+say pk.where - pk
+say pk.data - pk
+to total with p
+  set p to Packet at p
+  set s to 0
+  set i to 0
+  while i < 4
+    set s to s + p.data[i]
+    set i to i + 1
+  end
+  return s + p.len
+end
+say total(pk)
+to bump
+  set pk.tag to pk.tag + 1
+  return pk.tag
+end
+say bump()
+if pk.tag > 7
+  set pk.len to 1
+end
+say pk.len
 say "done"
