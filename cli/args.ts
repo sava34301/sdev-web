@@ -114,6 +114,8 @@ BUILDING
   run-bc <file.sdevc>     Run a container
   disasm <file>           Disassemble to bytecode text
   native <file> [-o]      Compile to a native x86-64 binary (--emit-asm for .s)
+                          v2, classic and !#ai files alike (--emit-v2 writes
+                          the v2 a classic file becomes)
   native <file> --target aarch64-none
                           Bare-metal ARM64 ELF for QEMU virt or a board
                           (--linker-script, --bin <flat.bin>, --no-semihost)

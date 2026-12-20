@@ -1,3 +1,4 @@
+import { classicToV2, classicNativeLimit, LOWLEVEL_MODULES } from '../../src/lang/tools/classic-to-v2';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { basename, dirname, extname, resolve } from 'node:path';
@@ -231,10 +232,20 @@ export async function cmdNative(file: string): Promise<void> {
   // @ts-ignore
   const { link } = await import('../../src/lang-bridge/native/link.mjs');
   const prepared = prepare(readSource(file), { ...runOptions(), file });
+  // Classic and !#ai files (already canonical classic here) become v2 first:
+  // the versions differ in how they are written, not in what they compile to.
+  let code = prepared.code;
   if (prepared.runtime !== 'v2') {
-    die(`native builds compile sdev v2 ("Prism") — ${basename(file)} is a v1 file. Add \`#!sdev v2\` as its first line and write it in v2, or run it with \`sdev run\` / package it with \`sdev compile\`.`);
+    const limit = classicNativeLimit(code);
+    if (limit) die(`${basename(file)} ${limit}`);
+    code = classicToV2(code);
+    if (flag('--emit-v2')) {
+      const v2Path = resolve(dirname(resolve(file)), basename(file).replace(/\.sdev$/, '') + '.v2.sdev');
+      writeFileSync(v2Path, code);
+      console.log('wrote', v2Path);
+    }
   }
-  const modules = localModules(file, prepared.code);
+  const modules = { ...LOWLEVEL_MODULES, ...localModules(file, code) };
   const readModule = (p: string) => {
     if (modules[p]) return modules[p];
     throw new Error(`cannot resolve module "${p}"`);
@@ -254,7 +265,7 @@ export async function cmdNative(file: string): Promise<void> {
     // eslint-disable-next-line @typescript-eslint/ban-ts-comment
     // @ts-ignore
     const { linkAarch64, linkRiscv64 } = await import('../../src/lang-bridge/native/link-aarch64.mjs');
-    const asm = (bare === 'aarch64' ? generateAsmAarch64 : generateAsmRiscv64)(prepared.code, { readModule });
+    const asm = (bare === 'aarch64' ? generateAsmAarch64 : generateAsmRiscv64)(code, { readModule });
     if (flag('--emit-asm')) {
       writeFileSync(outBin + '.s', asm);
       console.log('wrote', outBin + '.s');
@@ -270,7 +281,7 @@ export async function cmdNative(file: string): Promise<void> {
     return;
   }
   if (target && target !== 'linux' && target !== 'x86_64') die(`unknown native target "${target}" — use linux (x86-64), aarch64-none or riscv64-none`);
-  const asm = generateAsm(prepared.code, { readModule });
+  const asm = generateAsm(code, { readModule });
   if (flag('--emit-asm')) {
     const asmPath = outBin + '.s';
     writeFileSync(asmPath, asm);

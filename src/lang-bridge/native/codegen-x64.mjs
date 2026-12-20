@@ -272,7 +272,9 @@ function emitExpr(e, em, locals, tys = new Map(), fnTypes = new Map()) {
   // Every expression leaves its value in %rax.
   switch (e.k) {
     case 'num':
-      em.L(`    movq $${e.v|0}, %rax`);
+      // Words are 64 bits: literals past 32 bits (0x8000_0000) need movabsq.
+      if (e.v === (e.v | 0)) em.L(`    movq $${e.v}, %rax`);
+      else em.L(`    movabsq $${BigInt.asIntN(64, BigInt(Math.trunc(e.v)))}, %rax`);
       return;
     case 'fnum':
       em.L(`    movabsq $${f64bits(e.v)}, %rax`);

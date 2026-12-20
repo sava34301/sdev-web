@@ -8,15 +8,18 @@
 // - classic sdev on the browser runtime and the Python runtime
 //   (scripts/test-lowlevel-classic.sdev, src/lang/builtins/lowlevel.ts and
 //   public/sdev-interpreter.py's _register_lowlevel)
+// - the classic suite translated to v2 the way `sdev native` does it
+//   (src/lang/tools/classic-to-v2.ts) on the seed VM and as an x86-64 binary
 // - classic shapes (src/lang/core/shapes.ts, desugar_classic_shapes in Python)
 //   lay memory out exactly like v2 shapes
 // - the same failures stop each runtime with the same message
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execute } from '../src/lang/index';
 import { LOWLEVEL_BUILTIN_NAMES } from '../src/lang/builtins/lowlevel';
+import { classicToV2 } from '../src/lang/tools/classic-to-v2';
 
 let pass = 0, fail = 0;
 const check = (name: string, ok: boolean, detail = '') => {
@@ -49,6 +52,34 @@ const ts = lines(classic(readFileSync('scripts/test-lowlevel-classic.sdev', 'utf
 check('classic (browser runtime) = v2', ts === v2, diff(v2, ts));
 const py = lines(run(pythonBin, ['public/sdev-interpreter.py', 'scripts/test-lowlevel-classic.sdev']));
 check('classic (Python runtime) = v2', py === v2, diff(v2, py));
+
+// `sdev native` compiles classic files through v1_to_v2_program: the
+// translated suite must print the same on the seed VM and as an x86-64 binary.
+{
+  const dir = mkdtempSync(join(tmpdir(), 'lowlevel-v2-'));
+  try {
+    const v2file = join(dir, 'classic.v2.sdev');
+    writeFileSync(v2file, '#!sdev v2\n' + classicToV2(readFileSync('scripts/test-lowlevel-classic.sdev', 'utf8')));
+    const translated = lines(run('node', ['bin/sdevhost.mjs', v2file]));
+    check('classic translated to v2 (seed VM) = v2', translated === v2, diff(v2, translated));
+    let hasBinutils = false;
+    try { execFileSync('as', ['--version'], { stdio: 'ignore' }); hasBinutils = true; } catch { /* none */ }
+    if (hasBinutils) {
+      const exe = join(dir, 'classic');
+      run('node', ['scripts/sdev-native.mjs', v2file, '-o', exe]);
+      // The x86-64 backend prints floats with at most 6 fraction digits (for
+      // v2 files too; the bare-metal targets print them exactly), so lines
+      // that are numbers are compared to four decimal places.
+      const nat = existsSync(exe) ? lines(run(exe, [])) : '(no binary)';
+      const fuzz = (t: string) => t.split('\n').map((l) => (/^-?\d+(\.\d+)?$/.test(l) ? Number(l).toFixed(4) : l)).join('\n');
+      check('classic translated to v2 (x86-64 binary) = v2', fuzz(nat) === fuzz(v2), diff(fuzz(v2), fuzz(nat)));
+    } else {
+      console.log('skip x86-64 build (no assembler on this machine)');
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 // The Python runtime registers exactly the same names.
 const pyNames = run(pythonBin, ['-c', 'import importlib.util,sys\nspec=importlib.util.spec_from_file_location("i","public/sdev-interpreter.py")\nm=importlib.util.module_from_spec(spec)\nsys.modules["i"]=m\nsys.argv=["x"]\nspec.loader.exec_module(m)\nprint(",".join(m.LOWLEVEL_BUILTIN_NAMES))']).trim().split('\n').pop() ?? '';

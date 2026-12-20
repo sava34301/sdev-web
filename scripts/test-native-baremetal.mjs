@@ -436,6 +436,136 @@ CASES.find((c) => c.name === 'shape-uart').riscv64 = {
   out: 'OK\n6\n',
 };
 
+// Classic (v1) programs: `sdev native` translates them to v2
+// (src/lang/tools/classic-to-v2.ts, lang/legacy/v1_frontend.sdev) and boots
+// that; the classic runtime itself must print the same text.
+const CLASSIC_TICKS = `forge ticks be ram_take(8)
+
+conjure on_interrupt(id) ::
+  ponder id == timer_irq() ::
+    forge n be peek32(ticks) + 1
+    poke32(ticks, n)
+    speak("tick " + str(n))
+    ponder n < 3 ::
+      timer_start(timer_freq() / 100)
+    ;; otherwise ::
+      timer_stop()
+    ;;
+  ;; otherwise ::
+    speak("irq " + str(id))
+  ;;
+  yield 0
+;;
+
+poke32(ticks, 0)
+irq_enable(timer_irq())
+irq_enable(5)
+interrupts_on()
+irq_trigger(5)
+forge t0 be timer_now()
+timer_start(timer_freq() / 100)
+cycle peek32(ticks) < 3 ::
+  wait_for_interrupt()
+;;
+ponder timer_now() - t0 >= timer_freq() / 100 * 3 :: speak("waited") ;;
+speak("done")
+`;
+CASES.push(
+  {
+    name: 'classic-memory',
+    classic: true,
+    src: `shape Point ::
+  x i32
+  y i32
+;;
+shape Packet ::
+  tag   u8
+  temp  i16   // signed
+  where Point
+  data  [4] u8
+;;
+forge pk be Packet at ram_take(size_of(Packet))
+pk.tag be 7
+pk.temp be -5
+pk.where.x be -100
+pk.where.y be 42
+forge i be 0
+cycle i < 4 ::
+  pk.data[i] be i * 10 + 1
+  i be i + 1
+;;
+speak(size_of(Packet))
+speak(pk.tag)
+speak(pk.temp)
+speak(pk.where.x + pk.where.y)
+conjure total(p) ::
+  p be Packet at p
+  forge s be 0
+  forge k be 0
+  cycle k < 4 ::
+    s be s + p.data[k]
+    k be k + 1
+  ;;
+  yield s
+;;
+speak(total(pk))
+speak(bit_and(12, 10))
+speak(bit_xor(bit_shl(1, 8), 255))
+speak(bit_shr(200, 3))
+forge w be ram_take(16)
+atomic_store(w, 5)
+speak(atomic_add(w, 3))
+speak(atomic_cas(w, 8, 1))
+speak(lock_try(w + 8))
+speak(lock_try(w + 8))
+forge ar be arena_new(64)
+forge x be arena_alloc(ar, 10)
+forge y be arena_alloc(ar, 3)
+speak(y - x)
+speak(arena_used(ar))
+forge pl be pool_new(12, 2)
+forge b1 be pool_alloc(pl)
+forge b2 be pool_alloc(pl)
+speak(pool_alloc(pl))
+speak(pool_free(pl, b1))
+speak(pool_left(pl))
+forge src be ram_take(8)
+bytes_fill(src, 9, 4)
+speak(peek32(src))
+ponder pk.tag > 6 :: speak("big tag") ;; otherwise :: speak("small tag") ;;
+speak(f2i(fsqrt(i2f(81))))
+speak(fsqrt(2.0))
+`,
+    out: '16\n7\n-5\n-58\n64\n8\n511\n25\n8\n1\n1\n0\n16\n24\n0\n1\n1\n151587081\nbig tag\n9\n1.4142135623730951\n',
+  },
+  {
+    name: 'classic-tasks',
+    classic: true,
+    src: `conjure sum_to(n) ::
+  forge total be 0
+  forge i be 1
+  cycle i <= n ::
+    total be total + i
+    ponder i % 10 == 0 :: task_yield() ;;
+    i be i + 1
+  ;;
+  yield total * 10 + task_id()
+;;
+forge a be task_spawn(sum_to, 100)
+forge b be task_spawn(sum_to, 50)
+speak(a)
+speak(b)
+speak(task_join(b))
+speak(task_join(a))
+speak(task_done(a))
+forge f be sum_to
+speak(f(4))
+`,
+    out: '1\n2\n12752\n50501\n1\n100\n',
+  },
+  { name: 'classic-timer', classic: true, src: CLASSIC_TICKS, out: 'irq 5\ntick 1\ntick 2\ntick 3\nwaited\ndone\n' },
+);
+
 const ARCHES = {
   aarch64: {
     generate: generateAsmAarch64,
@@ -497,9 +627,27 @@ if (missing.length) {
   process.exit(fail || !allowSkip ? 1 : 0);
 }
 
+// Classic cases: translate to v2 (and run on the classic runtime) in one go.
+const running = CASES.filter(forArch).map(caseFor);
+const classicCases = running.filter((c) => c.classic);
+if (classicCases.length) {
+  const h = spawnSync(process.execPath, [join(ROOT, 'scripts/run-ts.mjs'), join(ROOT, 'scripts/classic-native-helper.ts')], {
+    input: JSON.stringify(classicCases.map((c) => c.src)), encoding: 'utf8', cwd: ROOT, timeout: 120000, maxBuffer: 64 << 20,
+  });
+  if (h.status !== 0) { console.error(h.stderr); process.exit(1); }
+  JSON.parse(h.stdout).forEach((r, i) => {
+    const c = classicCases[i];
+    if (r.out === c.out) ok(`${c.name} (classic runtime)`);
+    else bad(`${c.name} (classic runtime)`, `  classic printed ${JSON.stringify(r.out)}`);
+    c.classicSrc = c.src;
+    c.src = r.v2;
+    c.hosted = T.hosted;
+  });
+}
+
 const dir = mkdtempSync(join(tmpdir(), `sdev-${ARCH_NAME}-test-`));
 try {
-  for (const c of CASES.filter(forArch).map(caseFor)) {
+  for (const c of running) {
     let asm;
     try {
       asm = T.generate(c.src, { readModule: (p) => readFileSync(resolve(ROOT, p), 'utf8') });
