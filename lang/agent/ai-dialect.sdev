@@ -26,6 +26,9 @@
 //   brk / next            yeet / skip
 //   k N = 3               fixed N be 3
 //   c Dog : Animal {      essence Dog extend Animal ::
+//   s Uart {              shape Uart ::      (a memory layout; field lines
+//     dr u32                dr u32            such as `fr u32 at 0x18` or
+//   }                     ;;                 `buf [16] u8` stay as written)
 //   throw e               hurl e
 //   } finally {           ;; ensure ::
 //   }                     ;;
@@ -111,6 +114,10 @@ conjure ai_line_to_sdev(body) ::
       yield "essence " + m[1] + " ::"
     ;;
     yield "essence " + m[1] + " extend " + m[2] + " ::"
+  ;;
+  m be regex_capture(body, "^s\\s+(" + AI_NAME + ")\\s*\\{$")
+  ponder m differs void ::
+    yield "shape " + m[1] + " ::"
   ;;
   m be regex_capture(body, "^throw\\s+(.+)$")
   ponder m differs void ::
@@ -212,6 +219,10 @@ conjure english_line_to_ai(body, AI_DECLARED) ::
   ponder body equals "end" ::
     yield "}"
   ;;
+  m be regex_capture(body, "^shape\\s+(" + AI_NAME + ")$")
+  ponder m differs void ::
+    yield "s " + m[1] + " {"
+  ;;
   m be regex_capture(body, "^while\\s+(.+)$")
   ponder m differs void ::
     yield "w " + ai_cond(m[1]) + " {"
@@ -284,6 +295,15 @@ conjure sdev_line_to_ai(body, declared) ::
   ponder regex_test(body, "^;;\\s*ensure\\s*::$") ::
     yield "} finally {"
   ;;
+  m be regex_capture(body, "^shape\\s+(" + AI_NAME + ")\\s*::$")
+  ponder m differs void ::
+    yield "s " + m[1] + " {"
+  ;;
+  // a one-line block: ponder c :: stmt ;;
+  m be regex_capture(body, "^ponder\\s+(.+?)\\s*::\\s*(.+?)\\s*;;$")
+  ponder m differs void ::
+    yield "? " + ai_map_code(m[1], nope) + " {\n  " + sdev_line_to_ai(m[2], declared) + "\n}"
+  ;;
   m be regex_capture(body, "^fixed\\s+(" + AI_NAME + ")\\s+be\\s+(.+)$")
   ponder m differs void ::
     yield "k " + m[1] + " = " + ai_map_code(m[2], nope)
@@ -350,7 +370,8 @@ conjure sdev_to_ai(source) ::
     ponder body equals "" either startswith(body, "//") ::
       out be out + [line]
     ;; otherwise ::
-      out be out + [indent + sdev_line_to_ai(body, declared)]
+      // a line that became several (a one-line block) keeps its indentation
+      out be out + [indent + replace(sdev_line_to_ai(body, declared), "\n", "\n" + indent)]
     ;;
   ;;
   yield unlines(out)

@@ -187,8 +187,10 @@ export function validateDialect(spec: DialectSpec): ValidationIssue[] {
   // ---- names -------------------------------------------------------
   const seen = new Map<string, string>();
   for (const entry of CATALOG) {
-    const word = spec.names[entry.word];
-    if (!word || !word.trim()) {
+    // A word a dialect does not mention keeps its canonical spelling (so
+    // dialects made before a word joined the catalog stay valid).
+    const word = spec.names[entry.word] ?? entry.word;
+    if (!word.trim()) {
       issues.push({ level: 'error', field: `names.${entry.word}`, message: `"${entry.word}" has no word in this dialect.` });
       continue;
     }

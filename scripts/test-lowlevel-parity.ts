@@ -5,6 +5,8 @@
 //   node scripts/run-ts.mjs scripts/test-lowlevel-parity.ts
 // - SDEV v2 on the self-hosted compiler + seed VM (scripts/test-lowlevel.sdev,
 //   over lang/stdlib/v2/{hw,irq,tasks,atomic,alloc,ffi}.sdev)
+// - the sdev:ai form (scripts/test-lowlevel-ai.sdev) on the browser runtime
+// - a personal dialect that renames the hardware words (canonicalized to v2)
 // - classic sdev on the browser runtime and the Python runtime
 //   (scripts/test-lowlevel-classic.sdev, src/lang/builtins/lowlevel.ts and
 //   public/sdev-interpreter.py's _register_lowlevel)
@@ -17,7 +19,11 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { execute } from '../src/lang/index';
+import { execute, executeAsync } from '../src/lang/index';
+import { sdevToAi } from '../src/lang/agent/index';
+import { emptyDialect, validateDialect } from '../src/lang/dialect/spec';
+import { canonicalize, dialectize } from '../src/lang/dialect/canonicalize';
+import { serializeDialectToSdev, parseDialectFromSdev } from '../src/lang/dialect/sdev-format';
 import { LOWLEVEL_BUILTIN_NAMES } from '../src/lang/builtins/lowlevel';
 import { classicToV2 } from '../src/lang/tools/classic-to-v2';
 
@@ -52,6 +58,41 @@ const ts = lines(classic(readFileSync('scripts/test-lowlevel-classic.sdev', 'utf
 check('classic (browser runtime) = v2', ts === v2, diff(v2, ts));
 const py = lines(run(pythonBin, ['public/sdev-interpreter.py', 'scripts/test-lowlevel-classic.sdev']));
 check('classic (Python runtime) = v2', py === v2, diff(v2, py));
+
+// The sdev:ai form (scripts/test-lowlevel-ai.sdev), translated by
+// lang/agent/ai-dialect.sdev — and that translator's way back from classic.
+{
+  const aiSrc = readFileSync('scripts/test-lowlevel-ai.sdev', 'utf8');
+  const r = await executeAsync(aiSrc, {} as never);
+  const ai = lines((r.success ? '' : `ERROR ${r.error}\n`) + (r.output ?? []).join('\n'));
+  check('!#ai (browser runtime) = v2', ai === v2, diff(v2, ai));
+  const back = sdevToAi(readFileSync('scripts/test-lowlevel-classic.sdev', 'utf8'));
+  const body = (t: string) => t.split('\n').filter((l) => l.trim() && !l.trim().startsWith('//')).join('\n');
+  check('classic → !#ai gives the !#ai suite', body(back) === body(aiSrc));
+}
+
+// A personal dialect (a .sdev dialect file) can rename the hardware words like
+// any others: the suite written in it canonicalizes back to v2 and runs the same.
+{
+  const spec = emptyDialect({ name: 'Metal', slug: 'metal' });
+  Object.assign(spec.names, {
+    shape: 'layout', at: 'located', size_of: 'bytes_of', say: 'show', end: 'done',
+    peek32: 'read32', poke32: 'write32', task_spawn: 'spawn', on_interrupt: 'when_interrupted', ram_take: 'grab',
+  });
+  const dialect = parseDialectFromSdev(serializeDialectToSdev(spec));
+  check('the dialect file is valid', validateDialect(dialect).filter((i) => i.level === 'error').length === 0);
+  const written = dialectize(readFileSync('scripts/test-lowlevel.sdev', 'utf8'), dialect);
+  check('the suite reads in the dialect', /^layout Packet$/m.test(written) && /located grab\(/.test(written) && written.includes('read32(') && written.includes('to when_interrupted with id'));
+  const dir = mkdtempSync(join(tmpdir(), 'lowlevel-dialect-'));
+  try {
+    const file = join(dir, 'metal.sdev');
+    writeFileSync(file, '#!sdev v2\n' + canonicalize(written, dialect).source);
+    const out = lines(run('node', ['bin/sdevhost.mjs', file]));
+    check('dialect → v2 (seed VM) = v2', out === v2, diff(v2, out));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 // `sdev native` compiles classic files through v1_to_v2_program: the
 // translated suite must print the same on the seed VM and as an x86-64 binary.
