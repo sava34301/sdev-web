@@ -1,6 +1,7 @@
 import { InterpreterCore, type InterpreterTraceHook } from './interpreter-core';
 import type { OutputCallback } from '../builtins/utils';
 import { createBuiltins } from '../builtins';
+import { attachLowLevelLookup } from '../builtins/lowlevel';
 import { createMatrixBuiltins } from '../stdlib/matrix';
 import { createParityBuiltins } from '../stdlib/pyparity';
 import { createWebBuiltins, bindWebBuiltinsToEnv, renderWebDocument, type WebState } from '../stdlib/web';
@@ -17,6 +18,8 @@ export class Interpreter extends InterpreterCore {
 
     const builtins = createBuiltins(output, this.fopRegistry);
     builtins.forEach((fn, name) => this.globalEnv.define(name, fn));
+    // on_interrupt(id) is a user function the interrupt simulator calls.
+    attachLowLevelLookup(builtins, (name) => (this.globalEnv.has(name) ? this.globalEnv.get(name, 0) : undefined));
 
     const matrix = createMatrixBuiltins();
     matrix.forEach((fn, name) => this.globalEnv.define(name, fn));

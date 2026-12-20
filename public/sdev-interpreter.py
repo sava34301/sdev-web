@@ -3247,6 +3247,443 @@ def _register_oce(builtins):
     builtins['mem_fill'] = SdevBuiltin('mem_fill', wrap('mem_fill', mem_fill_list), 4, 4)
     builtins['mem_copy'] = SdevBuiltin('mem_copy', wrap('mem_copy', mem_copy_list), 5, 5)
 
+# ============================================================
+# Low-level SDEV over simulated memory: peek/poke, bit_*, interrupts and the
+# timer, tasks, atomics and locks, arenas/pools/bytes, C stand-ins and the
+# float intrinsics. Line-for-line port of lang/stdlib/v2/{hw,irq,tasks,
+# atomic,alloc,ffi}.sdev, identical to src/lang/builtins/lowlevel.ts — keep
+# the three in step (scripts/test-lowlevel-parity.ts). Each interpreter gets
+# its own memory, interrupt controller and task table.
+# ============================================================
+LOWLEVEL_BUILTIN_NAMES = [
+    'peek8', 'peek16', 'peek32', 'peek64', 'poke8', 'poke16', 'poke32', 'poke64', 'barrier', 'asm', 'ram_take',
+    'bit_and', 'bit_or', 'bit_xor', 'bit_not', 'bit_shl', 'bit_shr', 'sysreg_read', 'sysreg_write', 'link_addr',
+    'interrupts_on', 'interrupts_off', 'irq_enable', 'irq_disable', 'irq_trigger', 'timer_irq', 'timer_freq',
+    'timer_now', 'timer_start', 'timer_stop', 'wait_for_interrupt',
+    'task_spawn', 'task_yield', 'task_join', 'task_done', 'task_id', 'tasks_preempt',
+    'atomic_load', 'atomic_store', 'atomic_add', 'atomic_swap', 'atomic_cas', 'lock_try', 'lock_acquire', 'lock_release',
+    'arena_at', 'arena_new', 'arena_alloc_aligned', 'arena_alloc', 'arena_mark', 'arena_rewind', 'arena_reset',
+    'arena_used', 'arena_left', 'pool_new', 'pool_at', 'pool_alloc', 'pool_owns', 'pool_free', 'pool_used',
+    'pool_left', 'pool_block_size', 'bytes_copy', 'bytes_fill', 'bytes_equal',
+    'c_mock', 'c_fn', 'c_call', 'c_export', 'c_string', 'c_text',
+    'i2f', 'f2i', 'fneg', 'fabs', 'fsqrt', 'fsin', 'fcos', 'ftan', 'fexp', 'flog', 'fpow', 'fceil', 'ffloor', 'fround',
+]
+
+def _register_lowlevel(builtins, interp):
+    WORD_BITS = 64
+    def num(v):
+        if isinstance(v, bool):
+            return 1 if v else 0
+        try:
+            x = float(v) if not isinstance(v, int) else v
+        except (TypeError, ValueError):
+            return 0
+        if isinstance(x, float):
+            if x != x or x in (float('inf'), float('-inf')):
+                return 0
+            return int(x)
+        return x
+    def flt(v):
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return 0.0
+    def callable_(v):
+        return isinstance(v, (SdevBuiltin, SdevUserFunc, SdevLambda, SdevBoundMethod))
+    def text(v):
+        return interp._stringify(v)
+
+    # ---------------- hw.sdev ----------------
+    memory = {}
+    st = {'ram': 0x1000_0000, 'ffi': 0x6000_0000}
+    sysregs = {}
+    links = {}
+    def byte_at(addr):
+        return memory.get(addr, 0)
+    def read_unsigned(addr, count):
+        v = 0
+        for i in range(count - 1, -1, -1):
+            v = v * 256 + byte_at(addr + i)
+        return v
+    def write(addr, v, count):
+        rest = v
+        for i in range(count):
+            memory[addr + i] = rest % 256
+            rest = rest // 256
+        return 0
+    def ram_take(n):
+        at = st['ram']
+        st['ram'] = at + ((n + 7) // 8) * 8
+        return at
+    def bit_shl(a, n):
+        return a if n <= 0 else a << n
+    def bit_shr(a, n):
+        if n <= 0:
+            return a
+        v = a >> n
+        if a >= 0:
+            return v
+        return v & ((1 << max(0, WORD_BITS - n)) - 1)
+    def link_addr(name):
+        if name not in links:
+            links[name] = ram_take(8)
+        return links[name]
+
+    # ---------------- irq.sdev ----------------
+    irq = {}
+    def irq_get(k):
+        return irq.get(k, 0)
+    def irq_put(k, v):
+        irq[k] = v
+        return 0
+    def timer_due():
+        if irq_get('armed') == 0:
+            return False
+        if irq_get('en:30') == 0:
+            return False
+        return irq_get('deadline') <= irq_get('now')
+    def run_handler(i, line):
+        handler = interp.global_env.get('on_interrupt', line) if interp.global_env.has('on_interrupt') else None
+        if not callable_(handler):
+            raise SdevError('an interrupt arrived but there is no on_interrupt(id) function to handle it', line)
+        irq_put('on', 0)
+        interp._call_function(handler, [i], line)
+        irq_put('on', 1)
+        return 0
+    def deliver(line):
+        going = True
+        while going:
+            going = False
+            if irq_get('on') == 1:
+                for i in range(16):
+                    if irq_get('pend:' + str(i)) == 1:
+                        irq_put('pend:' + str(i), 0)
+                        run_handler(i, line)
+                        going = True
+                        break
+                if not going and timer_due():
+                    run_handler(30, line)
+                    going = True
+        return 0
+    def interrupts_on(line):
+        irq_put('on', 1)
+        return deliver(line)
+    def irq_enable(i, line):
+        irq_put('en:' + str(i), 1)
+        return deliver(line)
+    def irq_trigger(i, line):
+        irq_put('pend:' + str(int(math.fmod(i, 16))), 1)  # % keeps the dividend's sign, as in v2
+        return deliver(line)
+    def timer_start(ticks):
+        irq_put('deadline', irq_get('now') + ticks)
+        irq_put('armed', 1)
+        return 0
+    def wait_for_interrupt(line):
+        deliver(line)
+        if irq_get('armed') == 1 and irq_get('en:30') == 1:
+            if irq_get('deadline') > irq_get('now'):
+                irq_put('now', irq_get('deadline'))
+            return deliver(line)
+        raise SdevError('wait_for_interrupt(): nothing can interrupt (no timer running with irq_enable(timer_irq())), so the core would sleep forever', line)
+
+    # ---------------- tasks.sdev ----------------
+    tasks = {}
+    def task_get(k):
+        return tasks.get(k, 0)
+    def task_run(i, line):
+        tasks['state:' + str(i)] = 3
+        caller = task_get('current')
+        tasks['current'] = i
+        result = interp._call_function(tasks['fn:' + str(i)], [tasks.get('arg:' + str(i))], line)
+        tasks['current'] = caller
+        tasks['result:' + str(i)] = result
+        tasks['state:' + str(i)] = 2
+        return 0
+    def task_spawn(fn, arg, line):
+        if not callable_(fn):
+            raise SdevError('task_spawn() needs a function as its first argument', line)
+        i = task_get('count') + 1
+        if i > 7:
+            return -1
+        tasks['count'] = i
+        tasks['fn:' + str(i)] = fn
+        tasks['arg:' + str(i)] = arg
+        tasks['state:' + str(i)] = 1
+        return i
+    def task_yield(line):
+        i = 1
+        while i <= task_get('count'):
+            if task_get('state:' + str(i)) == 1:
+                task_run(i, line)
+            i += 1
+        return 0
+    def task_join(i, line):
+        if i < 1 or i > task_get('count'):
+            return -1
+        if task_get('state:' + str(i)) == 1:
+            task_run(i, line)
+        if task_get('state:' + str(i)) == 3:
+            raise SdevError(f'task_join({i}): the task is waiting for itself or for a task that waits for it', line)
+        return tasks.get('result:' + str(i), 0)
+
+    # ---------------- atomic.sdev ----------------
+    def atomic_add(addr, n):
+        write(addr, read_unsigned(addr, 4) + n, 4)
+        return read_unsigned(addr, 4)
+    def atomic_swap(addr, v):
+        old = read_unsigned(addr, 4)
+        write(addr, v, 4)
+        return old
+    def atomic_cas(addr, expected, new):
+        if read_unsigned(addr, 4) == expected:
+            write(addr, new, 4)
+            return 1
+        return 0
+    def lock_try(addr):
+        if read_unsigned(addr, 4) == 0:
+            write(addr, 1, 4)
+            return 1
+        return 0
+    def lock_acquire(addr, line):
+        if lock_try(addr) == 0:
+            raise SdevError(f'lock_acquire({addr}): the lock is already held and nothing else can run to release it', line)
+        return 0
+
+    # ---------------- alloc.sdev ----------------
+    ARENA_HEAD = 24
+    POOL_HEAD = 48
+    def p64(a):
+        return read_unsigned(a, 8)
+    def w64(a, v):
+        return write(a, v, 8)
+    def tdiv(a, b):
+        q = abs(a) // abs(b)
+        return q if (a >= 0) == (b > 0) else -q
+    def round_up(n, align):
+        return tdiv(n + align - 1, align) * align
+    def zero(addr, n):
+        i = 0
+        while i < n:
+            w64(addr + i, 0)
+            i += 8
+        return 0
+    def arena_at(addr, size):
+        start = round_up(addr + ARENA_HEAD, 8)
+        if size < start - addr:
+            return 0
+        w64(addr, start); w64(addr + 8, addr + size); w64(addr + 16, start)
+        return addr
+    def arena_new(size):
+        n = round_up(size, 8) + ARENA_HEAD
+        return arena_at(ram_take(n), n)
+    def arena_alloc_aligned(a, n, align):
+        at = round_up(p64(a + 16), align)
+        end_at = round_up(at + n, 8)
+        if n < 0 or end_at > p64(a + 8):
+            return 0
+        w64(a + 16, end_at)
+        zero(at, end_at - at)
+        return at
+    def arena_rewind(a, mark):
+        if mark >= p64(a) and mark <= p64(a + 16):
+            w64(a + 16, mark)
+            return 1
+        return 0
+    def arena_reset(a):
+        w64(a + 16, p64(a))
+        return 0
+    def block_size(size):
+        return max(8, round_up(size, 8))
+    def pool_bytes_for(size, count):
+        return POOL_HEAD + round_up(count, 8) + count * block_size(size)
+    def pool_layout(addr, block, count):
+        w64(addr, block); w64(addr + 8, count)
+        marks = addr + POOL_HEAD
+        w64(addr + 16, marks)
+        data = round_up(marks + count, 8)
+        w64(addr + 24, data)
+        w64(addr + 40, 0); w64(addr + 32, 0)
+        for i in range(count - 1, -1, -1):
+            b = data + i * block
+            write(marks + i, 0, 1)
+            w64(b, p64(addr + 32))
+            w64(addr + 32, b)
+        return addr
+    def pool_new(size, count):
+        return pool_layout(ram_take(pool_bytes_for(size, count)), block_size(size), count)
+    def pool_at(addr, nbytes, size):
+        block = block_size(size)
+        count = tdiv(nbytes - POOL_HEAD - 8, block + 1)
+        while count > 0 and pool_bytes_for(block, count) > nbytes:
+            count -= 1
+        if count <= 0:
+            return 0
+        return pool_layout(addr, block, count)
+    def pool_alloc(p):
+        b = p64(p + 32)
+        if b == 0:
+            return 0
+        w64(p + 32, p64(b))
+        write(p64(p + 16) + tdiv(b - p64(p + 24), p64(p)), 1, 1)
+        w64(p + 40, p64(p + 40) + 1)
+        zero(b, p64(p))
+        return b
+    def pool_owns(p, addr):
+        block = p64(p)
+        off = addr - p64(p + 24)
+        if off < 0 or off >= p64(p + 8) * block or math.fmod(off, block) != 0:
+            return 0
+        return byte_at(p64(p + 16) + tdiv(off, block))
+    def pool_free(p, addr):
+        if pool_owns(p, addr) == 0:
+            return 0
+        write(p64(p + 16) + tdiv(addr - p64(p + 24), p64(p)), 0, 1)
+        w64(addr, p64(p + 32))
+        w64(p + 32, addr)
+        w64(p + 40, p64(p + 40) - 1)
+        return 1
+    def bytes_copy(dst, src, n):
+        if dst > src and dst < src + n:
+            for i in range(n - 1, -1, -1):
+                write(dst + i, byte_at(src + i), 1)
+            return dst
+        for i in range(n):
+            write(dst + i, byte_at(src + i), 1)
+        return dst
+    def bytes_fill(dst, v, n):
+        for i in range(n):
+            write(dst + i, v, 1)
+        return dst
+    def bytes_equal(a, b, n):
+        for i in range(n):
+            if byte_at(a + i) != byte_at(b + i):
+                return 0
+        return 1
+
+    # ---------------- ffi.sdev ----------------
+    ffi = {}
+    def c_fn(name, line):
+        key = 'fn:' + name
+        if key in ffi:
+            return ffi[key]
+        raise SdevError(f'c_fn: there is no C function {name} on this runtime; register an SDEV stand-in first with c_mock', line)
+    def c_call(fn, args, line):
+        if not callable_(fn):
+            raise SdevError('c_call() needs a function from c_fn as its first argument', line)
+        if not isinstance(args, list):
+            raise SdevError('c_call() needs a list of arguments', line)
+        if len(args) > 8:
+            raise SdevError('c_call: C takes at most 8 arguments', line)
+        return interp._call_function(fn, list(args), line)
+    def c_string(s):
+        n = len(s) + 1
+        p = st['ffi']
+        st['ffi'] = p + (n + 8) - (n + 8) % 8
+        for i, ch in enumerate(s):
+            write(p + i, ord(ch), 1)
+        write(p + len(s), 0, 1)
+        return p
+    def c_text(p):
+        out = []
+        i = 0
+        while byte_at(p + i) != 0:
+            out.append(chr(byte_at(p + i)))
+            i += 1
+        return ''.join(out)
+
+    # ---------------- floats ----------------
+    def whole(x):
+        # Whole floats stay floats only when they cannot be ints (inf/nan).
+        if isinstance(x, float) and x.is_integer():
+            return int(x)
+        return x
+    def f2i(x):
+        if x != x:
+            return 0
+        if x in (float('inf'), float('-inf')):
+            return 0
+        return int(x)
+    def fround(x):
+        if x != x or x in (float('inf'), float('-inf')):
+            return x
+        return round(x)  # halves to the even neighbour, like f64.nearest
+    def safe(fn):
+        def go(*a):
+            try:
+                return fn(*a)
+            except (ValueError, OverflowError, ZeroDivisionError):
+                return float('nan')
+        return go
+    def flog(x):
+        if x == 0:
+            return float('-inf')
+        if x < 0:
+            return float('nan')
+        return math.log(x)
+
+    # name: (arity, argument kinds, implementation). Kinds: n integer,
+    # f float, r raw value, line = pass the line number last.
+    table = {
+        'peek8': ('n', lambda a: read_unsigned(a, 1)), 'peek16': ('n', lambda a: read_unsigned(a, 2)),
+        'peek32': ('n', lambda a: read_unsigned(a, 4)), 'peek64': ('n', lambda a: read_unsigned(a, 8)),
+        'poke8': ('nn', lambda a, v: write(a, v, 1)), 'poke16': ('nn', lambda a, v: write(a, v, 2)),
+        'poke32': ('nn', lambda a, v: write(a, v, 4)), 'poke64': ('nn', lambda a, v: write(a, v, 8)),
+        'barrier': ('', lambda: 0), 'asm': ('r', lambda c: 0), 'ram_take': ('n', ram_take),
+        'bit_and': ('nn', lambda a, b: a & b), 'bit_or': ('nn', lambda a, b: a | b),
+        'bit_xor': ('nn', lambda a, b: a ^ b), 'bit_not': ('n', lambda a: -a - 1),
+        'bit_shl': ('nn', bit_shl), 'bit_shr': ('nn', bit_shr),
+        'sysreg_read': ('r', lambda nm: sysregs.get(text(nm), 0)),
+        'sysreg_write': ('rn', lambda nm, v: (sysregs.__setitem__(text(nm), v), 0)[1]),
+        'link_addr': ('r', lambda nm: link_addr(text(nm))),
+        'interrupts_on': ('L', interrupts_on), 'interrupts_off': ('', lambda: irq_put('on', 0)),
+        'irq_enable': ('nL', irq_enable), 'irq_disable': ('n', lambda i: irq_put('en:' + str(i), 0)),
+        'irq_trigger': ('nL', irq_trigger), 'timer_irq': ('', lambda: 30), 'timer_freq': ('', lambda: 62500000),
+        'timer_now': ('', lambda: irq_get('now')), 'timer_start': ('n', timer_start),
+        'timer_stop': ('', lambda: irq_put('armed', 0)), 'wait_for_interrupt': ('L', wait_for_interrupt),
+        'task_spawn': ('rrL', task_spawn), 'task_yield': ('L', task_yield), 'task_join': ('nL', task_join),
+        'task_done': ('n', lambda i: 1 if task_get('state:' + str(i)) == 2 else 0),
+        'task_id': ('', lambda: task_get('current')), 'tasks_preempt': ('n', lambda t: 0),
+        'atomic_load': ('n', lambda a: read_unsigned(a, 4)), 'atomic_store': ('nn', lambda a, v: write(a, v, 4)),
+        'atomic_add': ('nn', atomic_add), 'atomic_swap': ('nn', atomic_swap), 'atomic_cas': ('nnn', atomic_cas),
+        'lock_try': ('n', lock_try), 'lock_acquire': ('nL', lock_acquire), 'lock_release': ('n', lambda a: write(a, 0, 4)),
+        'arena_at': ('nn', arena_at), 'arena_new': ('n', arena_new), 'arena_alloc_aligned': ('nnn', arena_alloc_aligned),
+        'arena_alloc': ('nn', lambda a, n: arena_alloc_aligned(a, n, 8)), 'arena_mark': ('n', lambda a: p64(a + 16)),
+        'arena_rewind': ('nn', arena_rewind), 'arena_reset': ('n', arena_reset),
+        'arena_used': ('n', lambda a: p64(a + 16) - p64(a)), 'arena_left': ('n', lambda a: p64(a + 8) - p64(a + 16)),
+        'pool_new': ('nn', pool_new), 'pool_at': ('nnn', pool_at), 'pool_alloc': ('n', pool_alloc),
+        'pool_owns': ('nn', pool_owns), 'pool_free': ('nn', pool_free), 'pool_used': ('n', lambda p: p64(p + 40)),
+        'pool_left': ('n', lambda p: p64(p + 8) - p64(p + 40)), 'pool_block_size': ('n', lambda p: p64(p)),
+        'bytes_copy': ('nnn', bytes_copy), 'bytes_fill': ('nnn', bytes_fill), 'bytes_equal': ('nnn', bytes_equal),
+        'c_mock': ('rr', lambda nm, f: (ffi.__setitem__('fn:' + text(nm), f), 0)[1]),
+        'c_fn': ('rL', lambda nm, line: c_fn(text(nm), line)), 'c_call': ('rrL', c_call), 'c_export': ('r', lambda f: f),
+        'c_string': ('r', lambda s: c_string(text(s))), 'c_text': ('n', c_text),
+        'i2f': ('f', lambda x: whole(x)), 'f2i': ('f', f2i), 'fneg': ('f', lambda x: whole(-x)),
+        'fabs': ('f', lambda x: whole(abs(x))), 'fsqrt': ('f', safe(lambda x: whole(math.sqrt(x)))),
+        'fsin': ('f', safe(lambda x: whole(math.sin(x)))), 'fcos': ('f', safe(lambda x: whole(math.cos(x)))),
+        'ftan': ('f', safe(lambda x: whole(math.tan(x)))), 'fexp': ('f', safe(lambda x: whole(math.exp(x)))),
+        'flog': ('f', lambda x: whole(flog(x))), 'fpow': ('ff', safe(lambda x, y: whole(math.pow(x, y)))),
+        'fceil': ('f', lambda x: whole(float(math.ceil(x))) if math.isfinite(x) else x),
+        'ffloor': ('f', lambda x: whole(float(math.floor(x))) if math.isfinite(x) else x),
+        'fround': ('f', fround),
+    }
+
+    def wrap(name, kinds, impl):
+        arity = len(kinds.replace('L', ''))
+        def call(args, line=0):
+            if len(args) != arity:
+                raise SdevError(f"{name}() takes {arity} argument{'' if arity == 1 else 's'}, got {len(args)}", line)
+            conv = []
+            for k, v in zip(kinds.replace('L', ''), args):
+                conv.append(num(v) if k == 'n' else flt(v) if k == 'f' else v)
+            if 'L' in kinds:
+                conv.append(line)
+            return impl(*conv)
+        return SdevBuiltin(name, call, arity, arity)
+
+    for name in LOWLEVEL_BUILTIN_NAMES:
+        kinds, impl = table[name]
+        builtins[name] = wrap(name, kinds, impl)
+
 # ============= Statistics & data science (R-style) =============
 # Line-for-line port of src/lang/builtins/stats.ts — keep the two in step.
 # scripts/test-stats-parity.ts checks that both runtimes print the same text.
@@ -7405,6 +7842,7 @@ class Interpreter:
             return None
         builtins['alert'] = SdevBuiltin('alert', _alert, 1, 1)
         _register_oce(builtins)
+        _register_lowlevel(builtins, self)
         if 'str' not in builtins:
             # `str(x)` — text form of any value, as in the browser runtime.
             builtins['str'] = SdevBuiltin('str', lambda a, l: self._stringify(a[0]), 1, 1)

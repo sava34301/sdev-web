@@ -1,0 +1,192 @@
+// Low-level SDEV parity suite — classic sdev, for the browser and Python
+// runtimes. Mirrors scripts/test-lowlevel.sdev (SDEV v2) line for line;
+// all three must print the same text.
+//   node scripts/run-ts.mjs scripts/test-lowlevel-parity.ts
+
+conjure bool(x) ::
+  ponder x :: yield 1 ;;
+  yield 0
+;;
+
+// -- memory
+forge base be ram_take(64)
+speak(base)
+speak(ram_take(5) - base)
+poke32(base, 305419896)
+speak(peek32(base))
+speak(peek8(base))
+speak(peek16(base + 2))
+poke8(base + 8, 300)
+speak(peek8(base + 8))
+poke16(base + 10, -1)
+speak(peek16(base + 10))
+speak(peek64(base + 40))
+speak(barrier())
+speak(asm("nop"))
+
+// -- bits
+speak(bit_and(12, 10))
+speak(bit_or(12, 10))
+speak(bit_xor(12, 10))
+speak(bit_not(5))
+speak(bit_shl(3, 4))
+speak(bit_shr(200, 3))
+speak(bit_and(-8, 255))
+speak(bit_or(-16, 3))
+
+// -- system registers and link addresses
+speak(sysreg_read("mstatus"))
+sysreg_write("mstatus", 8)
+speak(sysreg_read("mstatus"))
+forge la be link_addr("__stack_top")
+speak(bool(la == link_addr("__stack_top")))
+speak(link_addr("other") - la)
+
+// -- interrupts and the timer
+forge hits be [0]
+conjure on_interrupt(id) ::
+  speak("irq " + str(id))
+  hits[0] be hits[0] + 1
+  ponder id == timer_irq() ::
+    timer_stop()
+  ;;
+  yield 0
+;;
+irq_trigger(3)
+speak(hits[0])
+interrupts_on()
+speak(hits[0])
+interrupts_off()
+irq_trigger(17)
+irq_trigger(2)
+interrupts_on()
+speak(timer_irq())
+speak(timer_freq())
+irq_enable(timer_irq())
+timer_start(1000)
+speak(timer_now())
+wait_for_interrupt()
+speak(timer_now())
+speak(hits[0])
+
+// -- tasks
+conjure sum_to(n) ::
+  forge total be 0
+  forge i be 1
+  cycle i <= n ::
+    total be total + i
+    ponder i % 10 == 0 ::
+      task_yield()
+    ;;
+    i be i + 1
+  ;;
+  yield total * 10 + task_id()
+;;
+forge a be task_spawn(sum_to, 100)
+forge b be task_spawn(sum_to, 50)
+speak(a)
+speak(b)
+speak(task_done(a))
+speak(task_join(b))
+speak(task_join(a))
+speak(task_done(a))
+speak(task_join(99))
+speak(task_id())
+speak(tasks_preempt(100))
+
+// -- atomics and locks
+forge w be ram_take(16)
+atomic_store(w, 5)
+speak(atomic_add(w, 3))
+speak(atomic_swap(w, 1))
+speak(atomic_load(w))
+speak(atomic_cas(w, 1, 9))
+speak(atomic_cas(w, 1, 7))
+speak(atomic_load(w))
+forge lk be w + 8
+speak(lock_try(lk))
+speak(lock_try(lk))
+lock_release(lk)
+lock_acquire(lk)
+speak(peek32(lk))
+
+// -- arenas, pools and bytes
+forge ar be arena_new(64)
+forge x be arena_alloc(ar, 10)
+forge y be arena_alloc(ar, 3)
+speak(y - x)
+speak(arena_used(ar))
+speak(arena_left(ar))
+forge mk be arena_mark(ar)
+arena_alloc_aligned(ar, 8, 32)
+speak(arena_used(ar))
+speak(arena_rewind(ar, mk))
+speak(arena_used(ar))
+speak(arena_alloc(ar, 100))
+arena_reset(ar)
+speak(arena_used(ar))
+forge small be ram_take(16)
+speak(arena_at(small, 16))
+forge p be pool_new(12, 3)
+speak(pool_block_size(p))
+forge b1 be pool_alloc(p)
+forge b2 be pool_alloc(p)
+forge b3 be pool_alloc(p)
+speak(b2 - b1)
+speak(pool_alloc(p))
+speak(pool_used(p))
+speak(pool_left(p))
+speak(pool_owns(p, b2))
+speak(pool_free(p, b2))
+speak(pool_free(p, b2))
+speak(pool_free(p, b1 + 1))
+speak(bool(pool_alloc(p) == b2))
+forge raw be ram_take(256)
+forge q be pool_at(raw, 256, 16)
+speak(pool_left(q))
+forge src be ram_take(16)
+bytes_fill(src, 7, 6)
+forge dst be ram_take(16)
+bytes_copy(dst, src, 6)
+speak(bytes_equal(dst, src, 6))
+poke8(dst + 2, 1)
+speak(bytes_equal(dst, src, 6))
+bytes_copy(src + 1, src, 4)
+speak(peek8(src + 4))
+
+// -- C stand-ins
+conjure fake_add3(a, b, c) ::
+  yield a + b + c
+;;
+conjure square(n) ::
+  yield n * n
+;;
+conjure fake_apply(f, v) ::
+  yield f(v) * 2
+;;
+c_mock("add3", fake_add3)
+c_mock("apply", fake_apply)
+speak(c_call(c_fn("add3"), [1, 2, 3]))
+speak(c_call(c_fn("apply"), [c_export(square), 7]))
+forge s be c_string("hello")
+speak(peek8(s))
+speak(c_text(s))
+speak(c_text(c_string("ok") + 1))
+
+// -- floats
+speak(i2f(3) / 2.0)
+speak(f2i(7.9))
+speak(f2i(-7.9))
+speak(fabs(-2.5))
+speak(fsqrt(2.0))
+speak(fsin(0.5))
+speak(fcos(0.5))
+speak(fexp(1.0))
+speak(flog(10.0))
+speak(fpow(2.0, 0.5))
+speak(fceil(1.2))
+speak(ffloor(-1.2))
+speak(fround(2.5))
+speak(fround(3.5))
+speak(fneg(1.5))
+speak("done")
