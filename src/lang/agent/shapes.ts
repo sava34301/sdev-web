@@ -27,6 +27,8 @@ export interface MaskedShapes {
   blocks: ShapeBlock[];
   /** shape names and their stand-in calls: names the reading must treat as defined */
   names: string[];
+  /** views: variable -> how the author began the line that made it (`forge r be `, `p be `, `set r to `) */
+  views: Map<string, string>;
 }
 
 function code(line: string): string {
@@ -41,7 +43,7 @@ const V2_HEAD = /^shape\s+([A-Za-z_]\w*)$/;
 
 /** Set every shape block and view aside. A file without shapes comes back unchanged. */
 export function maskShapes(source: string): MaskedShapes {
-  if (!source.includes('shape')) return { source, original: source, blocks: [], names: [] };
+  if (!source.includes('shape')) return { source, original: source, blocks: [], names: [], views: new Map() };
   const lines = source.split('\n');
   const blocks: ShapeBlock[] = [];
   const shapeNames: string[] = [];
@@ -60,14 +62,18 @@ export function maskShapes(source: string): MaskedShapes {
     for (let k = i + 1; k <= j; k++) lines[k] = '';
     i = j;
   }
-  if (!blocks.length) return { source, original: source, blocks: [], names: [] };
+  if (!blocks.length) return { source, original: source, blocks: [], names: [], views: new Map() };
   const alt = shapeNames.join('|');
   const view = new RegExp(`\\b(be|to)(\\s+)(${alt})\\s+at\\s+(.*?)(\\s*(?:\\/\\/.*|#.*)?)$`);
+  const viewLine = new RegExp(`^\\s*((?:forge\\s+)?([A-Za-z_]\\w*)\\s+be\\s+|set\\s+([A-Za-z_]\\w*)\\s+to\\s+)(?:${alt})\\s+at\\b`);
+  const views = new Map<string, string>();
   for (let i = 0; i < lines.length; i++) {
+    const v = viewLine.exec(lines[i]);
+    if (v && !views.has(v[2] ?? v[3])) views.set(v[2] ?? v[3], v[1]);
     lines[i] = lines[i].replace(view, (_m, verb, sp, name, addr, tail) => `${verb}${sp}${CALL}${name}(${addr})${tail}`);
   }
   // size_of exists only through the shapes desugar, so it is defined whenever shapes are
-  return { source: lines.join('\n'), original: source, blocks, names: ['size_of', ...shapeNames, ...shapeNames.map((n) => CALL + n)] };
+  return { source: lines.join('\n'), original: source, blocks, names: ['size_of', ...shapeNames, ...shapeNames.map((n) => CALL + n)], views };
 }
 
 function parsesClassic(source: string): boolean {
@@ -144,7 +150,7 @@ export function unmaskShapes(source: string, masked: MaskedShapes): string | nul
       const room = out.slice(at + 1, at + text.length).every((l) => l.trim() === '');
       out.splice(at, room ? text.length : 1, ...text);
     });
-    return out.join('\n');
+    return (classic ? classicViews(out, masked) : out).join('\n');
   };
   // The blocks keep the form they were written in whenever the file holds
   // together that way, and switch only when the reading needs the other form.
@@ -153,4 +159,25 @@ export function unmaskShapes(source: string, masked: MaskedShapes): string | nul
   if (parsesClassic(asWritten) || parsesV2(asWritten)) return asWritten;
   const other = build(!own);
   return parsesClassic(other) || parsesV2(other) ? other : null;
+}
+
+// A reading may spell assignments the v2 way (`set x to …`), which the classic
+// shape pass does not take: in classic form, a line that makes a view goes
+// back to the way its author began it, and a field write becomes `x.f be v`.
+function classicViews(lines: string[], masked: MaskedShapes): string[] {
+  if (!masked.views.size) return lines;
+  const names = masked.blocks.map((b) => (CLASSIC_HEAD.exec(code(b.lines[0])) ?? V2_HEAD.exec(code(b.lines[0])))![1]);
+  const make = new RegExp(`^(\\s*)set\\s+([A-Za-z_]\\w*)\\s+to\\s+(?=(?:${names.join('|')})\\s+at\\b)`);
+  const write = /^(\s*)set\s+([A-Za-z_]\w*)((?:\.[A-Za-z_]\w*|\[[^\]]*\])+)\s+to\s+/;
+  return lines.map((line) => {
+    const m = make.exec(line);
+    if (m && masked.views.has(m[2])) {
+      const own = masked.views.get(m[2])!;
+      const prefix = own.startsWith('set') ? `forge ${m[2]} be ` : own.trimStart();
+      return m[1] + prefix + line.slice(m[0].length);
+    }
+    const w = write.exec(line);
+    if (w && masked.views.has(w[2])) return `${w[1]}${w[2]}${w[3]} be ${line.slice(w[0].length)}`;
+    return line;
+  });
 }

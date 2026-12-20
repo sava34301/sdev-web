@@ -154,7 +154,9 @@ check('names from linked / project files count as defined (file left as written)
     understand(classic, { learn: false, fresh: true }).source, classic);
   const r = understand(classic.replace('speak(r.ctrl)', 'print r.ctrl'), { learn: false, fresh: true });
   check('shapes: a loose line is read; the block and its view keep their shape',
-    r.source, 'shape Reg ::\n  ctrl u32\n  data u32\n;;\nset base to ram_take(64)\nset r to Reg at base\nr.ctrl be 7\nsay r.ctrl\nspeak(size_of(Reg))\n');
+    r.source, 'shape Reg ::\n  ctrl u32\n  data u32\n;;\nset base to ram_take(64)\nforge r be Reg at base\nr.ctrl be 7\nsay r.ctrl\nspeak(size_of(Reg))\n');
+  const ran = execute(r.source, { agent: 'off' } as never) as { success: boolean; output?: string[]; error?: string };
+  check('shapes: that reading runs (views keep their classic spelling)', ran.success ? (ran.output ?? []).join('|') : `ERROR ${ran.error}`, '7|8');
   const v2 = 'shape Reg\n  ctrl u32 at 4\nend\nset r to Reg at ram_take(8)\nset r.ctrl to 7\nprint r.ctrl\nsay size_of(Reg)\n';
   check('shapes: v2 shape blocks and views survive a reading',
     understand(v2, { learn: false, fresh: true }).source, v2.replace('print r.ctrl', 'say r.ctrl'));
