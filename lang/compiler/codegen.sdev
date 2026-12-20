@@ -103,16 +103,19 @@ end
 #   and return kinds settle. A plain kind adds nothing when a function calls
 #   itself or passes the caller's own parameter straight on, so recursion
 #   cannot pin a kind down. Calls inside closures are not counted.
-#   glob_floats holds [name, kind] pairs for main-program variables that
-#   hold a float (2) or a float list (6), read as such inside functions.
-# Start a new program: no recorded float parameters or variables.
+#   glob_kinds holds [name, kind, seen] triples for main-program variables:
+#   seen collects 2^kind for each assignment this round, and at the round's
+#   end a variable whose assignments all agreed on one kind (text 1, float 2,
+#   tome 3 or 4, text list 5, float list 6) is read as that kind inside
+#   functions; one assigned both numbers and text keeps the plain kind.
+# Start a new program: no recorded parameter or variable kinds.
 to reset_float_kinds
   set i to 0
   while i < length(fn_param_types)
     set fn_param_types[i] to 0
     set i to i + 1
   end
-  set glob_floats[0] to 0
+  set glob_kinds[0] to 0
   return 0
 end
 
@@ -200,6 +203,27 @@ to settle_param_kinds
     end
     set i to i + 1
   end
+  # ...and each main-program variable's kind from its assignments.
+  set k to 1
+  while k <= glob_kinds[0]
+    set m to glob_kinds[k + 2]
+    set nk to 0
+    set kind to 1
+    set bit to 2
+    while kind <= 6
+      if m is bit
+        set nk to kind
+      end
+      set kind to kind + 1
+      set bit to bit * 2
+    end
+    if nk is not glob_kinds[k + 1]
+      note_kind_change()
+      set glob_kinds[k + 1] to nk
+    end
+    set glob_kinds[k + 2] to 0
+    set k to k + 3
+  end
   return 0
 end
 
@@ -215,31 +239,48 @@ to apply_param_kinds with fi n
   return 0
 end
 
-to glob_float_kind with name
+to glob_kind with name
   set k to 1
-  while k <= glob_floats[0]
-    if str_eq(glob_floats[k], name)
-      return glob_floats[k + 1]
+  while k <= glob_kinds[0]
+    if str_eq(glob_kinds[k], name)
+      return glob_kinds[k + 1]
     end
-    set k to k + 2
+    set k to k + 3
   end
   return 0
 end
 
-to note_glob_float with name t
-  if t is not 2 and t is not 6
-    return 0
+# A main-program assignment of kind t to name.
+to note_glob_store with name t
+  set k to 1
+  set found to 0
+  while k <= glob_kinds[0] and found is 0
+    if str_eq(glob_kinds[k], name)
+      set found to 1
+    else
+      set k to k + 3
+    end
   end
-  if glob_float_kind(name) is not 0
-    return 0
+  if found is 0
+    if glob_kinds[0] + 4 >= length(glob_kinds)
+      return 0
+    end
+    set k to glob_kinds[0] + 1
+    set glob_kinds[k] to name
+    set glob_kinds[k + 1] to 0
+    set glob_kinds[k + 2] to 0
+    set glob_kinds[0] to glob_kinds[0] + 3
   end
-  if glob_floats[0] + 3 >= length(glob_floats)
-    return 0
+  set bit to 1
+  set j to 0
+  while j < t and j < 8
+    set bit to bit * 2
+    set j to j + 1
   end
-  set glob_floats[glob_floats[0] + 1] to name
-  set glob_floats[glob_floats[0] + 2] to t
-  set glob_floats[0] to glob_floats[0] + 2
-  note_kind_change()
+  set m to glob_kinds[k + 2]
+  if (m / bit) % 2 is 0
+    set glob_kinds[k + 2] to m + bit
+  end
   return 0
 end
 
@@ -542,7 +583,7 @@ to emit_load_ident with name
   set expr_type[0] to sym_types[slot + 1]
   if in_func[0] is 1
     if expr_type[0] is 0
-      set expr_type[0] to glob_float_kind(name)
+      set expr_type[0] to glob_kind(name)
     end
   end
   return 0
@@ -565,7 +606,7 @@ to emit_store_ident with name
   emit_byte(slot)
   set sym_types[slot + 1] to t
   if in_func[0] is 0
-    note_glob_float(name, t)
+    note_glob_store(name, t)
   end
   return 0
 end

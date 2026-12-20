@@ -40,8 +40,8 @@ set fn_ret_types to mklist(256)
 set fn_ret_types[0] to 0
 set fn_param_types to mklist(4096)
 set fn_param_types[0] to 0
-set glob_floats to mklist(258)
-set glob_floats[0] to 0
+set glob_kinds to mklist(800)
+set glob_kinds[0] to 0
 set fn_extras to mklist(256)
 set fn_extras[0] to 0
 set fn_body_start to mklist(256)

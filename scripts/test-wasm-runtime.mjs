@@ -668,6 +668,17 @@ say αριθμός * 2`,
     src: "to show with s\n  say s\n  say s + \"!\"\nend\nto shout with s n\n  if n <= 0\n    return s\n  end\n  return shout(upper(s) + \"!\", n - 1)\nend\nto echo with s\n  if length(s) > 3\n    return s\n  end\n  return echo(s + s)\nend\nset _ to show(\"x\")\nsay shout(\"hi\", 2)\nsay echo(\"ab\")\nset greeting to \"hey\"\nset _ to show(greeting)\nsay length(echo(\"q\"))\nto any with x\n  return 1\nend\nset _ to any(5)\nset _ to any(\"text\")\n",
     expect: ["x", "x!", "HI!!", "abab", "hey", "hey!", "4"],
   },
+  {
+    name: 'main-program text, lists and tomes read inside functions',
+    src: "set name to \"Ada\"\nset parts to split(\"a,b,c\", \",\")\nset rate to 2.5\nto greet\n  say name\n  say \"hi \" + name\n  say parts[1]\n  say rate * 2.0\n  if name is \"Ada\"\n    say \"same\"\n  end\n  return name\nend\nsay greet()\nsay length(greet())\nset mixed to 0\nset mixed to \"text\"\nto peek\n  return mixed + 1\nend\nset _ to peek()\nset conf to {\"mode\": \"fast\"}\nto mode\n  return conf[\"mode\"]\nend\nsay mode()\n",
+    expect: ["Ada", "hi Ada", "b", "5", "same", "Ada", "Ada", "hi Ada", "b", "5", "same", "3", "fast"],
+  },
+  {
+    name: 'main-program text, lists and tomes read inside functions',
+    compiler: 'bootstrap',
+    src: "set name to \"Ada\"\nset parts to split(\"a,b,c\", \",\")\nset rate to 2.5\nto greet\n  say name\n  say \"hi \" + name\n  say parts[1]\n  say rate * 2.0\n  if name is \"Ada\"\n    say \"same\"\n  end\n  return name\nend\nsay greet()\nsay length(greet())\nset mixed to 0\nset mixed to \"text\"\nto peek\n  return mixed + 1\nend\nset _ to peek()\nset conf to {\"mode\": \"fast\"}\nto mode\n  return conf[\"mode\"]\nend\nsay mode()\n",
+    expect: ["Ada", "hi Ada", "b", "5", "same", "Ada", "Ada", "hi Ada", "b", "5", "same", "3", "fast"],
+  },
 ];
 
 // ---- Oversized programs: functions past the seed VM's 32 KiB jump reach ----

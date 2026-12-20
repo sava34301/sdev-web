@@ -321,6 +321,19 @@ function methodRetType(classes, functions, key) {
   return resolveMethodReturnType(classes, (fn) => functions.get(fn)?.retType, key);
 }
 
+// The kind of a variable here. Inside a function, a main-program variable
+// has the kind it was retyped to earlier, else the kind all its main-program
+// assignments agree on (lang/compiler/codegen.sdev reads sym_types, then
+// glob_kinds, the same way).
+function nameKind(name, em, locals) {
+  const t = scopeTypes(locals, em).get(name);
+  if (t) return t;
+  if (locals && !locals.has(name)) {
+    return em.globalTypes.get(name) || (em.globalKinds && em.globalKinds.get(name)) || 'int';
+  }
+  return 'int';
+}
+
 function emitLoadName(name, em, locals) {
   if (locals && locals.has(name)) { em.emit(OP.LOAD_LOC); em.emit(locals.get(name)); }
   else { em.emit(OP.LOAD); em.emit(em.globalSlot(name)); }
@@ -338,9 +351,7 @@ function emitExpr(e, em, locals) {
     case 'fnum':  em.emit(OP.PUSH_F64); em.emitF64(e.v); return 'float';
     case 'str':   em.emit(OP.PUSH_STR); { const off = em.intern(e.v); em.emit(off & 0xff); em.emit((off >> 8) & 0xff); } return 'str';
     case 'ident': {
-      // Inside a function, a main-program float (or float list) stays one.
-      const t = scopeTypes(locals, em).get(e.name)
-        || (locals && !locals.has(e.name) && em.globalKinds && em.globalKinds.get(e.name)) || 'int';
+      const t = nameKind(e.name, em, locals);
       if (locals && locals.has(e.name)) { em.emit(OP.LOAD_LOC); em.emit(locals.get(e.name)); return t; }
       em.emit(OP.LOAD); em.emit(em.globalSlot(e.name)); return t;
     }
@@ -556,8 +567,8 @@ function emitExpr(e, em, locals) {
 // i is text (or a float) when every call in a round passed text (or floats)
 // there — a plain kind adds nothing when a function calls itself or hands on
 // its own parameter, and calls inside closures are not counted; a main-program
-// variable that holds a float or float list is read as one inside
-// functions. Runs to a fixed point so (mutually) recursive functions
+// variable whose assignments all agree on one kind (text, float, tome, text
+// or float list) is read as that kind inside functions. Runs to a fixed point so (mutually) recursive functions
 // converge.
 
 function inferKinds(funcs, main, em) {
@@ -571,6 +582,7 @@ function inferKinds(funcs, main, em) {
     ctx.locals = null;
     ctx.params = null;
     ctx.fnName = null;
+    ctx.globalSeen = new Map();
     for (const f of funcs) fns.get(f.name).seen = f.params.map(() => 0);
     inferBody(main, new Map(), ctx);
     ctx.inMain = false;
@@ -596,15 +608,26 @@ function inferKinds(funcs, main, em) {
         if (k !== info.paramKinds[i]) { info.paramKinds[i] = k; ctx.changed = true; }
       });
     }
+    // ...and each main-program variable's kind from its assignments: one
+    // kind every time (text, float, tome, text list, float list) or plain.
+    for (const [name, m] of ctx.globalSeen) {
+      let k = 'int';
+      for (let c = 1; c <= 6; c++) if (m === (1 << c)) k = KIND_NAME[c];
+      if (k !== (ctx.globals.get(name) || 'int')) { ctx.changed = true; }
+      if (k === 'int') ctx.globals.delete(name); else ctx.globals.set(name, k);
+    }
     if (!ctx.changed && iter >= 1) break;
   }
 }
 const mergeRet = (a, b) => (a === 'str' || b === 'str') ? 'str' : (a === 'float' || b === 'float') ? 'float' : 'int';
+// Self-hosted kind numbers, for main-program variables' `seen` masks.
+const KIND_CODE = { int: 0, str: 1, float: 2, tome: 3, tomestr: 4, liststr: 5, listfloat: 6 };
+const KIND_NAME = ['int', 'str', 'float', 'tome', 'tomestr', 'liststr', 'listfloat'];
 function inferStore(name, kind, localTypes, ctx) {
   localTypes.set(name, kind);
-  if (ctx.inMain && (kind === 'float' || kind === 'listfloat') && !ctx.globals.has(name)) {
-    ctx.globals.set(name, kind);
-    ctx.changed = true;
+  if (ctx.inMain) {
+    const code = KIND_CODE[kind] ?? 0;
+    ctx.globalSeen.set(name, (ctx.globalSeen.get(name) || 0) | (1 << code));
   }
 }
 function inferBody(body, localTypes, ctx) {
@@ -631,6 +654,7 @@ function inferBody(body, localTypes, ctx) {
     else if (s.k === 'foreach') {
       const ik = inferExpr(s.iter, localTypes, ctx);
       inferStore(feList(s.d), ik, localTypes, ctx);
+      inferStore(feIdx(s.d), 'int', localTypes, ctx);
       inferStore(s.name, ik === 'liststr' ? 'str' : ik === 'listfloat' ? 'float' : 'int', localTypes, ctx);
       ret = mergeRet(ret, inferBody(s.body, localTypes, ctx));
     }
@@ -740,7 +764,7 @@ function emitStmt(s, em, locals) {
     }
     case 'setIndex': {
       // push arr, idx, val, then LSET (tomes: TSET, which leaves the tome).
-      const tk = scopeTypes(locals, em).get(s.name) || 'int';
+      const tk = nameKind(s.name, em, locals);
       if (locals && locals.has(s.name)) { em.emit(OP.LOAD_LOC); em.emit(locals.get(s.name)); }
       else { em.emit(OP.LOAD); em.emit(em.globalSlot(s.name)); }
       emitExpr(s.idx, em, locals);
@@ -749,7 +773,12 @@ function emitStmt(s, em, locals) {
         em.emit(OP.TSET);
         em.emit(OP.POP);
         // A string value promotes the variable's tome kind for later reads.
-        if (vk === 'str' && tk === 'tome') scopeTypes(locals, em).set(s.name, 'tomestr');
+        // A main-program tome retyped inside a function stays retyped for
+        // the code emitted after it, as in the self-hosted compiler.
+        if (vk === 'str' && tk === 'tome') {
+          if (locals && !locals.has(s.name)) em.globalTypes.set(s.name, 'tomestr');
+          else scopeTypes(locals, em).set(s.name, 'tomestr');
+        }
       } else {
         em.emit(OP.LSET);
       }

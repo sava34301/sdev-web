@@ -190,6 +190,8 @@ CASES.push(
   // The seed VM mis-prints text + number without str() (known bug), so native only.
   // Text parameters: every call passes text, recursion included.
   { name: 'text-params', src: "to show with s\n  say s\n  say s + \"!\"\nend\nto shout with s n\n  if n <= 0\n    return s\n  end\n  return shout(upper(s) + \"!\", n - 1)\nend\nto echo with s\n  if length(s) > 3\n    return s\n  end\n  return echo(s + s)\nend\nset _ to show(\"x\")\nsay shout(\"hi\", 2)\nsay echo(\"ab\")\nset greeting to \"hey\"\nset _ to show(greeting)\nsay length(echo(\"q\"))\n", out: "x\nx!\nHI!!\nabab\nhey\nhey!\n4\n", hosted: true },
+  // Main-program text, text lists and floats read inside a function.
+  { name: 'text-globals', src: "set name to \"Ada\"\nset parts to split(\"a,b,c\", \",\")\nset rate to 2.5\nto greet\n  say name\n  say \"hi \" + name\n  say parts[1]\n  say rate * 2.0\n  if name is \"Ada\"\n    say \"same\"\n  end\n  return name\nend\nsay greet()\nsay length(greet())\n", out: "Ada\nhi Ada\nb\n5\nsame\nAda\nAda\nhi Ada\nb\n5\nsame\n3\n", hosted: true },
   { name: 'text-plus-number', src: 'set n to 7\nset s to "abc" + n\nsay s\nsay "x" + 1 + 2\nsay 1 + 2 + "x"', out: 'abc7\nx12\n3x\n' },
   {
     name: 'heap-many-allocations',
