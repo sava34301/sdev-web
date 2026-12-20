@@ -13,6 +13,9 @@
 // cleans up. Return value in %rax. All values are 64-bit signed integers.
 // Local slot N lives at -8*(N+1)(%rbp). We reserve up to 16 locals per fn.
 
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseWithKinds } from '../v2-parser.mjs';
 import { collectSets as collectSetNames, resolveMethodReturnType } from '../v2-types.mjs';
 
@@ -249,6 +252,8 @@ class NativeEmitter {
     this.classes = new Map();   // Milestone 6f: kind name → methods
     this.lambdas = [];          // Milestone 6f: pending closure bodies
     this.labelSeq = 0;
+    this.rtUsed = new Set();    // runtime-float.sdev functions the program calls
+    this.inRuntime = false;
   }
 
   L(s = '') { this.lines.push(s); }
@@ -271,9 +276,13 @@ class NativeEmitter {
 function emitExpr(e, em, locals, tys = new Map(), fnTypes = new Map()) {
   // Every expression leaves its value in %rax.
   switch (e.k) {
-    case 'num':
-      em.L(`    movq $${e.v|0}, %rax`);
+    case 'num': {
+      // Any 64-bit integer: movq takes a sign-extended 32-bit immediate,
+      // movabsq the rest (0x1_0000_0000, 0xf_ffff_ffff_ffff, ...).
+      const v = BigInt.asIntN(64, BigInt(Math.trunc(e.v)));
+      em.L(v >= -0x8000_0000n && v <= 0x7fff_ffffn ? `    movq $${v}, %rax` : `    movabsq $${v}, %rax`);
       return;
+    }
     case 'fnum':
       em.L(`    movabsq $${f64bits(e.v)}, %rax`);
       return;
@@ -397,7 +406,10 @@ function emitExpr(e, em, locals, tys = new Map(), fnTypes = new Map()) {
         const lf = typeOf(e.l, tys, fnTypes) === 'float';
         const rf = typeOf(e.r, tys, fnTypes) === 'float';
         const FOPS = { '+': 'addsd', '-': 'subsd', '*': 'mulsd', '/': 'divsd' };
-        const FCMP = { 'is': 'sete', 'isnot': 'setne', '<': 'setb', '>': 'seta', '<=': 'setbe', '>=': 'setae' };
+        // After ucomisd, an unordered (NaN) pair sets ZF, PF and CF: `<` and
+        // `<=` compare the other way round with seta/setae, and `is` / `is not`
+        // also test PF, so every comparison with NaN is false except `is not`.
+        const FCMP = { 'is': 'sete', 'isnot': 'setne', '<': 'seta', '>': 'seta', '<=': 'setae', '>=': 'setae' };
         if ((lf || rf) && (FOPS[e.op] || FCMP[e.op])) {
           emitFloatExpr(e.l, em, locals, tys, fnTypes);
           em.L('    pushq %rax');
@@ -409,8 +421,10 @@ function emitExpr(e, em, locals, tys = new Map(), fnTypes = new Map()) {
             em.L(`    ${FOPS[e.op]} %xmm1, %xmm0`);
             em.L('    movq %xmm0, %rax');
           } else {
-            em.L('    ucomisd %xmm1, %xmm0');
+            em.L(e.op === '<' || e.op === '<=' ? '    ucomisd %xmm0, %xmm1' : '    ucomisd %xmm1, %xmm0');
             em.L(`    ${FCMP[e.op]} %al`);
+            if (e.op === 'is') { em.L('    setnp %cl'); em.L('    andb %cl, %al'); }
+            if (e.op === 'isnot') { em.L('    setp %cl'); em.L('    orb %cl, %al'); }
             em.L('    movzbq %al, %rax');
           }
           return;
@@ -450,6 +464,7 @@ function emitExpr(e, em, locals, tys = new Map(), fnTypes = new Map()) {
       break;
     }
     case 'call': {
+      if (em.inRuntime && emitRuntimeIntrinsic(e, em, locals, tys, fnTypes)) return;
       if (emitBuiltin(e, em, locals, tys, fnTypes)) return;
       const info = em.functions.get(e.name);
       if (!info) throw new Error(`native: unknown function ${e.name}`);
@@ -564,9 +579,11 @@ function emitExpr(e, em, locals, tys = new Map(), fnTypes = new Map()) {
 function emitStrExpr(e, em, locals, tys, fnTypes) {
   emitExpr(e, em, locals, tys, fnTypes);
   const t = typeOf(e, tys, fnTypes);
-  if (t !== 'str') {
+  if (t === 'float') {
+    callRuntimeFloat(em, '__rt_str_float');
+  } else if (t !== 'str') {
     em.L('    movq %rax, %rdi');
-    em.L(`    call ${t === 'float' ? 'sdev_str_float' : 'sdev_str_int'}`);
+    em.L('    call sdev_str_int');
   }
 }
 
@@ -577,6 +594,127 @@ function emitFloatExpr(e, em, locals, tys, fnTypes) {
     em.L('    cvtsi2sdq %rax, %xmm0');
     em.L('    movq %xmm0, %rax');
   }
+}
+
+// ---------------------------------------------------------------------------
+// Floats as the seed VM writes them.
+//
+// Printing (JavaScript's shortest round-trip Number::toString), num(text) and
+// fsin/fcos/ftan/fexp/flog/fpow come from runtime-float.sdev, the SDEV file
+// the bare-metal targets compile too. Its functions are compiled here, in
+// "runtime mode", only when a program uses them (and only the ones it reaches).
+// In runtime mode the hardware intrinsics it is written with are real loads,
+// stores and bit operations; in a user program those names keep meaning
+// whatever the program defines (lang/stdlib/v2/hw.sdev's simulated memory).
+// ---------------------------------------------------------------------------
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+let runtimeFloatAst = null;
+function runtimeFloat() {
+  if (!runtimeFloatAst) {
+    const funcs = parseWithKinds(readFileSync(join(HERE, 'runtime-float.sdev'), 'utf8')).ast
+      .filter((st) => st.k === 'func');
+    runtimeFloatAst = new Map(funcs.map((f) => [f.name, f]));
+  }
+  return runtimeFloatAst;
+}
+
+// The label of runtime-float.sdev's function `name`, which this program now needs.
+function runtimeFloatLabel(em, name) {
+  if (!runtimeFloat().has(name)) throw new Error(`native: runtime-float.sdev has no ${name}`);
+  em.rtUsed.add(name);
+  return `sdev_rt_${name}`;
+}
+
+// %rax = name(%rax), for a one-argument runtime-float.sdev function.
+function callRuntimeFloat(em, name) {
+  em.L('    pushq %rax');
+  em.L(`    call ${runtimeFloatLabel(em, name)}`);
+  em.L('    addq $8, %rsp');
+}
+
+// Every function a body calls by name.
+function calledNames(node, out = new Set()) {
+  if (Array.isArray(node)) { node.forEach((x) => calledNames(x, out)); return out; }
+  if (!node || typeof node !== 'object') return out;
+  if (node.k === 'call') out.add(node.name);
+  for (const v of Object.values(node)) if (v && typeof v === 'object') calledNames(v, out);
+  return out;
+}
+
+const RT_LOAD = { peek8: 'movzbq (%rax), %rax', peek16: 'movzwq (%rax), %rax', peek32: 'movl (%rax), %eax', peek64: 'movq (%rax), %rax' };
+const RT_STORE = { poke8: 'movb %al, (%rcx)', poke16: 'movw %ax, (%rcx)', poke32: 'movl %eax, (%rcx)', poke64: 'movq %rax, (%rcx)' };
+const RT_BITS = { bit_and: 'andq %rcx, %rax', bit_or: 'orq %rcx, %rax', bit_xor: 'xorq %rcx, %rax' };
+
+// The intrinsics runtime-float.sdev is written with, as the bare-metal lowering
+// (codegen-baremetal.mjs) gives them. Returns true when it handled the call.
+function emitRuntimeIntrinsic(e, em, locals, tys, fnTypes) {
+  const n = e.name;
+  const a = e.args;
+  const arg = (i) => emitExpr(a[i], em, locals, tys, fnTypes);
+  const pair = () => { arg(0); em.L('    pushq %rax'); arg(1); em.L('    movq %rax, %rcx'); em.L('    popq %rax'); };
+  if (RT_LOAD[n]) { arg(0); em.L(`    ${RT_LOAD[n]}`); return true; }
+  if (RT_STORE[n]) {
+    arg(0); em.L('    pushq %rax'); arg(1); em.L('    popq %rcx');
+    em.L(`    ${RT_STORE[n]}`);
+    em.L('    xorq %rax, %rax');
+    return true;
+  }
+  if (RT_BITS[n]) { pair(); em.L(`    ${RT_BITS[n]}`); return true; }
+  switch (n) {
+    case 'bit_not': arg(0); em.L('    notq %rax'); return true;
+    case 'bit_shl': pair(); em.L('    shlq %cl, %rax'); return true;
+    case 'bit_shr': pair(); em.L('    shrq %cl, %rax'); return true;
+    case '__as_float': case '__as_bits': arg(0); return true;   // the same word, read as a float or not
+    case '__f64': {                 // a double from its two IEEE words, at compile time
+      if (a.length !== 2 || a.some((x) => x.k !== 'num')) throw new Error('native: __f64() takes two whole-number literals');
+      em.L(`    movabsq $${BigInt.asIntN(64, (BigInt(a[0].v) << 32n) | BigInt(a[1].v))}, %rax`);
+      return true;
+    }
+    case 'link_addr':
+      if (a.length !== 1 || a[0].k !== 'str') throw new Error('native: link_addr() takes a symbol name in quotes');
+      em.L(`    leaq ${a[0].v}(%rip), %rax`);
+      return true;
+    // One process, one thread: nothing to mask.
+    case '__rt_irq_save': em.L('    xorq %rax, %rax'); return true;
+    case '__rt_irq_restore': arg(0); em.L('    xorq %rax, %rax'); return true;
+    case '__rt_alloc': arg(0); em.L('    movq %rax, %rdi'); em.L('    call sdev_alloc'); return true;
+  }
+  return false;
+}
+
+// Compile the runtime-float.sdev functions the program reached (and those they
+// call) in runtime mode, plus their scratch memory.
+function emitRuntimeFloat(em) {
+  if (!em.rtUsed.size) return;
+  const all = runtimeFloat();
+  const need = new Set();
+  const visit = (name) => {
+    if (need.has(name) || !all.has(name)) return;
+    need.add(name);
+    for (const c of calledNames(all.get(name).body)) visit(c);
+  };
+  for (const name of em.rtUsed) visit(name);
+  const funcs = [...need].map((name) => structuredClone(all.get(name)));
+  // As on bare metal: parameters are plain words, and only __rtf_* (with
+  // __as_float and __f64) give floats back.
+  const rtTypes = new Map([['__as_float', 'float'], ['__f64', 'float']]);
+  for (const f of funcs) if (f.name.startsWith('__rtf_')) rtTypes.set(f.name, 'float');
+  rtTypes._globals = new Map();
+  const userFunctions = em.functions;
+  em.functions = new Map(funcs.map((f) => [f.name, { arity: f.params.length, label: `sdev_rt_${f.name}` }]));
+  em.inRuntime = true;
+  em.L('# runtime-float.sdev, compiled for this program');
+  for (const f of funcs) emitFunction(f, em, em.functions.get(f.name).label, new Map(), rtTypes);
+  em.inRuntime = false;
+  em.functions = userFunctions;
+  em.L('    .bss');
+  em.L('    .align 16');
+  em.L('sdev_fscratch:');              // five bignums, the digits and an output text
+  em.L('    .space 2048');
+  em.L('sdev_fmath:');                 // fdlibm's work arrays and constant tables
+  em.L('    .space 1088');
+  em.L('    .text');
 }
 
 // Milestone 6c builtins. Returns true when it handled the call.
@@ -623,22 +761,28 @@ function emitBuiltin(e, em, locals, tys, fnTypes) {
       return true;
     // ---- Milestone 6e: floats ----
     case 'sqrt': case 'floor': case 'ceil': case 'round':
-    case 'sin': case 'cos': case 'exp': case 'log':
-    case 'fsqrt': case 'ffloor': case 'fceil': case 'fround':
-    case 'fsin': case 'fcos': case 'fexp': case 'flog': {
+    case 'fsqrt': case 'ffloor': case 'fceil': case 'fround': {
       emitFloatExpr(a[0], em, locals, tys, fnTypes);
       em.L('    movq %rax, %rdi');
       em.L(`    call sdev_${n.startsWith('f') && n !== 'floor' ? n : 'f' + n}`);
       return true;
     }
+    // sin, cos, tan, exp, log and pow are runtime-float.sdev's port of V8's
+    // fdlibm, the code the hosted VM's Math.* runs, so results match bit for bit.
+    case 'sin': case 'cos': case 'tan': case 'exp': case 'log':
+    case 'fsin': case 'fcos': case 'ftan': case 'fexp': case 'flog': {
+      emitFloatExpr(a[0], em, locals, tys, fnTypes);
+      callRuntimeFloat(em, `__rt_${n.startsWith('f') ? n : 'f' + n}`);
+      return true;
+    }
     case 'pow':
     case 'fpow': {
+      emitFloatExpr(a[1], em, locals, tys, fnTypes);
+      em.L('    pushq %rax');
       emitFloatExpr(a[0], em, locals, tys, fnTypes);
       em.L('    pushq %rax');
-      emitFloatExpr(a[1], em, locals, tys, fnTypes);
-      em.L('    movq %rax, %rsi');
-      em.L('    popq %rdi');
-      em.L('    call sdev_fpow');
+      em.L(`    call ${runtimeFloatLabel(em, '__rt_fpow')}`);
+      em.L('    addq $16, %rsp');
       return true;
     }
     case 'random':
@@ -668,13 +812,11 @@ function emitBuiltin(e, em, locals, tys, fnTypes) {
       em.L('    movq %rax, %rdi');
       em.L('    call sdev_i2f');
       return true;
-    case 'tan':
-    case 'ftan':
     case 'fabs':
     case 'fneg':
       emitFloatExpr(a[0], em, locals, tys, fnTypes);
       em.L('    movq %rax, %rdi');
-      em.L(`    call sdev_${n === 'tan' ? 'ftan' : n}`);
+      em.L(`    call sdev_${n}`);
       return true;
     case 'fbyte': {           // fbyte(x, i) -> i-th little-endian byte of x
       emitFloatExpr(a[0], em, locals, tys, fnTypes);
@@ -686,10 +828,9 @@ function emitBuiltin(e, em, locals, tys, fnTypes) {
       return true;
     }
 
-    case 'num':
+    case 'num':                     // the seed VM's $s2f, as runtime-float.sdev ports it
       emitStrExpr(a[0], em, locals, tys, fnTypes);
-      em.L('    movq %rax, %rdi');
-      em.L('    call sdev_num');
+      callRuntimeFloat(em, '__rt_num');
       return true;
     case 'int': {                   // int(f) or int(s) — truncate toward zero
       if (typeOf(a[0], tys, fnTypes) === 'str') {
@@ -875,8 +1016,9 @@ function emitStmt(s, em, locals, ctx) {
       // not just from "is this a literal".
       const st = typeOf(s.expr, tys, fnTypes);
       emitExpr(s.expr, em, locals, tys, fnTypes);
+      if (st === 'float') callRuntimeFloat(em, '__rt_str_float');
       em.L(`    movq %rax, %rdi`);
-      em.L(`    call ${st === 'str' ? 'sdev_say_str' : st === 'float' ? 'sdev_say_float' : 'sdev_say_int'}`);
+      em.L(`    call ${st === 'str' || st === 'float' ? 'sdev_say_str' : 'sdev_say_int'}`);
       return;
     }
     case 'setIndex': {
@@ -1079,6 +1221,46 @@ function emitStmt(s, em, locals, ctx) {
 const collectSets = (body, locals) =>
   collectSetNames(body, locals, (s) => [s.name, `@fe_i${s.d}`, `@fe_s${s.d}`]);
 
+// One function: a frame of zeroed local slots (text locals start as ""), its
+// parameters copied in from where the caller pushed them, then the body.
+// `ptys` holds the parameter kinds; `fnTypes` the kinds of everything it calls.
+function emitFunction(f, em, label, ptys, fnTypes) {
+  const locals = new Map();
+  f.params.forEach((p, i) => locals.set(p, i));
+  collectSets(f.body, locals);
+  const frameSlots = Math.max(LOCAL_SLOTS, ((locals.size + 1) & ~1));
+  em.L(`${label}:`);
+  em.L('    pushq %rbp');
+  em.L('    movq %rsp, %rbp');
+  em.L(`    subq $${8 * frameSlots}, %rsp`);
+  const emptyLbl = em.strLabel('');
+  em.L('    xorq %rax, %rax');
+  for (let si = f.params.length; si < locals.size; si++) {
+    em.L(`    movq %rax, -${8 * (si + 1)}(%rbp)`);
+  }
+  // Params: caller pushed right→left, then `call` pushed the return address,
+  // so arg[0] is at 16(%rbp), arg[1] at 24(%rbp), ...
+  f.params.forEach((_p, i) => {
+    em.L(`    movq ${16 + 8 * i}(%rbp), %rax`);
+    em.L(`    movq %rax, -${8 * (i + 1)}(%rbp)`);
+  });
+  for (const [lname, slot] of locals.entries()) {
+    if (slot >= f.params.length && ptys.get(lname) === 'str') {
+      em.L(`    leaq ${emptyLbl}(%rip), %rax`);
+      em.L(`    movq %rax, -${8 * (slot + 1)}(%rbp)`);
+    }
+  }
+  const epilogue = em.gensym('ret');
+  const ctx = { epilogue, tys: ptys, fnTypes };
+  f.body.forEach(s => emitStmt(s, em, locals, ctx));
+  // Implicit return 0
+  em.L('    xorq %rax, %rax');
+  em.L(`${epilogue}:`);
+  em.L('    movq %rbp, %rsp');
+  em.L('    popq %rbp');
+  em.L('    ret');
+}
+
 export function generateAsm(source, opts = {}) {
   // Milestone 6g: modules (`use "path"`) are prelinked by the shared pass;
   // a host may supply its own resolver (the CLI resolves relative to the
@@ -1104,50 +1286,13 @@ export function generateAsm(source, opts = {}) {
 
   // Function bodies
   for (const f of funcs) {
-    const info = em.functions.get(f.name);
-    const locals = new Map();
-    f.params.forEach((p, i) => locals.set(p, i));
-    collectSets(f.body, locals);
-    const frameSlots = Math.max(LOCAL_SLOTS, ((locals.size + 1) & ~1));
-    em.L(`${info.label}:`);
-    em.L('    pushq %rbp');
-    em.L('    movq %rsp, %rbp');
-    em.L(`    subq $${8 * frameSlots}, %rsp`);
-    // Zero-initialize all local slots so any read-before-write local is 0,
-    // and initialize string-typed non-param locals to an empty string literal.
-    const emptyLbl = em.strLabel('');
-    em.L('    xorq %rax, %rax');
-    for (let si = f.params.length; si < locals.size; si++) {
-      em.L(`    movq %rax, -${8 * (si + 1)}(%rbp)`);
-    }
-    // Params: caller pushed right→left, then `call` pushed return addr.
-    // So arg[0] is at 16(%rbp), arg[1] at 24(%rbp), ...
-    // Copy params from stack into local slots.
-    f.params.forEach((_p, i) => {
-      em.L(`    movq ${16 + 8 * i}(%rbp), %rax`);
-      em.L(`    movq %rax, -${8 * (i + 1)}(%rbp)`);
-    });
-    const epilogue = em.gensym('ret');
     const ptys = new Map(em.fnTypes._globals || []);
     f.params.forEach((p, i) => {
       const t = em.fnTypes.get(`@param:${f.name}:${i}`);
       if (t) ptys.set(p, t);
       else ptys.delete(p);
     });
-    for (const [lname, slot] of locals.entries()) {
-      if (slot >= f.params.length && ptys.get(lname) === 'str') {
-        em.L(`    leaq ${emptyLbl}(%rip), %rax`);
-        em.L(`    movq %rax, -${8 * (slot + 1)}(%rbp)`);
-      }
-    }
-    const ctx = { epilogue, tys: ptys, fnTypes: em.fnTypes };
-    f.body.forEach(s => emitStmt(s, em, locals, ctx));
-    // Implicit return 0
-    em.L('    xorq %rax, %rax');
-    em.L(`${epilogue}:`);
-    em.L('    movq %rbp, %rsp');
-    em.L('    popq %rbp');
-    em.L('    ret');
+    emitFunction(f, em, em.functions.get(f.name).label, ptys, em.fnTypes);
   }
 
   // sdev_main — entry point called by _start in runtime.s
@@ -1197,7 +1342,7 @@ export function generateAsm(source, opts = {}) {
     em.L('    ret');
   }
 
-
+  emitRuntimeFloat(em);
 
   // .rodata for string literals
   em.L('    .section .rodata');

@@ -11,6 +11,9 @@
 // - classic shapes (src/lang/core/shapes.ts, desugar_classic_shapes in Python)
 //   lay memory out exactly like v2 shapes
 // - the same failures stop each runtime with the same message
+// - the native x86-64 binary (codegen-x64.mjs + runtime.s, over the same v2
+//   libraries) prints exactly what the seed VM prints, every line, floats
+//   included (runtime-float.sdev prints and computes them as the seed does)
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -49,6 +52,24 @@ const ts = lines(classic(readFileSync('scripts/test-lowlevel-classic.sdev', 'utf
 check('classic (browser runtime) = v2', ts === v2, diff(v2, ts));
 const py = lines(run(pythonBin, ['public/sdev-interpreter.py', 'scripts/test-lowlevel-classic.sdev']));
 check('classic (Python runtime) = v2', py === v2, diff(v2, py));
+
+// Native x86-64: needs binutils (as, ld), like scripts/test-native.mjs.
+const hasBinutils = ['as', 'ld'].every((t) => {
+  try { execFileSync('which', [t], { stdio: 'ignore' }); return true; } catch { return false; }
+});
+if (hasBinutils) {
+  const nativeDir = mkdtempSync(join(tmpdir(), 'lowlevel-x64-'));
+  try {
+    const bin = join(nativeDir, 'lowlevel');
+    const built = run('node', ['scripts/sdev-native.mjs', 'scripts/test-lowlevel.sdev', '-o', bin]);
+    const x64 = built.includes('Linux static ELF') ? lines(run(bin, [])) : built;
+    check('native x86-64 = v2, every line', x64 === v2, diff(v2, x64));
+  } finally {
+    rmSync(nativeDir, { recursive: true, force: true });
+  }
+} else {
+  console.log('skip native x86-64 = v2 (as/ld not on PATH)');
+}
 
 // The Python runtime registers exactly the same names.
 const pyNames = run(pythonBin, ['-c', 'import importlib.util,sys\nspec=importlib.util.spec_from_file_location("i","public/sdev-interpreter.py")\nm=importlib.util.module_from_spec(spec)\nsys.modules["i"]=m\nsys.argv=["x"]\nspec.loader.exec_module(m)\nprint(",".join(m.LOWLEVEL_BUILTIN_NAMES))']).trim().split('\n').pop() ?? '';
