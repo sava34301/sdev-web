@@ -6,7 +6,7 @@
 // (runtime-common.sdev and the machine's runtime-<arch>.sdev), to assembly
 // for one machine. The machine itself is an
 // "arch" object: codegen-aarch64.mjs (ARM64) and codegen-riscv64.mjs
-// (RV64IMA) each supply one. It has a handful of registers R[0..5], an
+// (RV64IMAFD) each supply one. It has a handful of registers R[0..5], an
 // accumulator R[0] that every expression leaves its value in, and small emit
 // helpers (push/pop, loads and stores, compare, branch, call, frame).
 //
@@ -35,7 +35,7 @@ const preludeAsts = new Map();
 // prelude, the shared runtime and the machine's runtime.
 function prelude() {
   if (!preludeAsts.has(A.name)) {
-    const files = ['prelude-aarch64.sdev', 'runtime-common.sdev', A.RUNTIME_SDEV];
+    const files = ['prelude-aarch64.sdev', 'runtime-common.sdev', 'runtime-float.sdev', A.RUNTIME_SDEV];
     const asts = files.flatMap((f) => parseWithKinds(readFileSync(join(HERE, f), 'utf8')).ast);
     foldConstants(asts);
     preludeAsts.set(A.name, asts);
@@ -74,7 +74,7 @@ const RT_BUILTINS = {
 // Builtins the bare-metal targets have no meaning for (yet).
 const NO_BUILTIN = {
   keys: 'tomes', values: 'tomes', has: 'tomes', read_file: 'files', write_file: 'files',
-  http_get: 'networking', random: 'random numbers', num: 'floating point',
+  http_get: 'networking', random: 'random numbers',
 };
 
 /** Every hardware intrinsic name; each arch implements some of them. */
@@ -107,12 +107,54 @@ const C_SYMBOL = /^[A-Za-z_][A-Za-z0-9_]*$/;
 // modules link in as nothing.
 const HW_LIBRARY = /(^|[\\/])lang[\\/]stdlib[\\/]v2[\\/](hw|irq|tasks|atomic|ffi)\.sdev$/;
 
-const LOCAL_SLOTS = 32;
+// A function's frame holds what it needs, up to LOCAL_SLOTS slots; the main
+// program keeps the first MAIN_SLOTS of its variables in its frame.
+const LOCAL_SLOTS = 64;
+const MAIN_SLOTS = 32;
 
 // Per-compile state: the static function kinds and the target machine.
 let FN_TYPES = new Map();
 let A = null;
 const kind = (e, tys) => typeOf(e, tys, FN_TYPES);
+
+// ---- floats -----------------------------------------------------------------
+// A float is its IEEE-754 double bits in an ordinary 64-bit word, so variables,
+// parameters, lists and registers hold it like any number; each float
+// operation moves its operands into FP registers just for that instruction.
+// As in the v2 language, float arithmetic needs both sides to be floats:
+// mixing in an integer takes i2f().
+const FLOAT_UNARY = new Set(['fneg', 'fabs', 'fsqrt', 'ffloor', 'fceil', 'fround']);
+const FLOAT_CALLS = {                    // written in SDEV (runtime-float.sdev)
+  fsin: [1, '__rt_fsin'], fcos: [1, '__rt_fcos'], ftan: [1, '__rt_ftan'],
+  fexp: [1, '__rt_fexp'], flog: [1, '__rt_flog'], fpow: [2, '__rt_fpow'],
+};
+const F64 = new DataView(new ArrayBuffer(8));
+function f64bits(v) {
+  F64.setFloat64(0, v, true);
+  return F64.getBigUint64(0, true);
+}
+function noFloat(e, tys, what, line) {
+  if (kind(e, tys) === 'float') throw unsupported(what, line);
+}
+function emitFloatArg(e, em, locals, tys, fn) {
+  if (kind(e, tys) !== 'float') {
+    throw fail(`${fn}() takes a float${e.line ? ` (line ${e.line})` : ''}; turn an integer into one with i2f()`);
+  }
+  emitExpr(e, em, locals, tys);
+}
+// Both sides of an operator: floats together, or neither.
+function floatOperands(e, tys, em) {
+  const lf = kind(e.l, tys) === 'float';
+  const rf = kind(e.r, tys) === 'float';
+  if (lf !== rf) {
+    const line = e.line || em.line;
+    throw fail(`\`${e.op === 'isnot' ? 'is not' : e.op}\` between a float and an integer${line ? ` (line ${line})` : ''}: ` +
+      'turn the integer into a float with i2f() (or the float into an integer with f2i())');
+  }
+  if (lf && (e.op === '%' || e.op === 'and' || e.op === 'or')) throw unsupported(`operator ${e.op} on floats`, e.line);
+  return lf;
+}
+const FLOAT_OPS = new Set(['+', '-', '*', '/']);
 
 class Unsupported extends Error {}
 
@@ -193,9 +235,10 @@ function callRuntime(em, name) {
 function emitStrExpr(e, em, locals, tys) {
   const k = kind(e, tys);
   if (k === 'list') throw unsupported('turning a list into text (use join)', e.line);
-  if (k === 'float' || k === 'tome') throw unsupported(k === 'float' ? 'floating point' : 'tomes', e.line);
+  if (k === 'tome') throw unsupported('tomes', e.line);
   emitExpr(e, em, locals, tys);
-  if (k !== 'str') emitCallWith(em, rtLabel(em, '__rt_str_int'), [() => {}]);
+  if (k === 'float') callRuntime(em, '__rt_str_float');
+  else if (k !== 'str') emitCallWith(em, rtLabel(em, '__rt_str_int'), [() => {}]);
 }
 
 function checkIndexable(target, tys, line) {
@@ -223,17 +266,67 @@ function emitBuiltin(e, em, locals, tys) {
     case 'int':
       need(1);
       if (kind(a[0], tys) === 'str') emitCallWith(em, rtLabel(em, '__rt_int'), [() => emitExpr(a[0], em, locals, tys)]);
-      else emitExpr(a[0], em, locals, tys);
+      else {
+        emitExpr(a[0], em, locals, tys);
+        if (kind(a[0], tys) === 'float') A.fUnary(em, 'f2i');
+      }
       return true;
     case 'abs':
       need(1);
+      noFloat(a[0], tys, 'abs() of a float (use fabs)', e.line);
       emitExpr(a[0], em, locals, tys);
       A.abs(em);
       return true;
     case 'min': case 'max':
       need(2);
+      for (const x of a) noFloat(x, tys, `${n}() of floats`, e.line);
       emitPair(a[0], a[1], em, locals, tys);
       A.minmax(em, n === 'min');       // R0 = min/max of R0 and R1 (either order)
+      return true;
+  }
+  if (FLOAT_UNARY.has(n)) {
+    need(1);
+    emitFloatArg(a[0], em, locals, tys, n);
+    A.fUnary(em, n);
+    return true;
+  }
+  if (FLOAT_CALLS[n]) {
+    const [k, fn] = FLOAT_CALLS[n];
+    need(k);
+    emitCallWith(em, rtLabel(em, fn), a.map((arg) => () => emitFloatArg(arg, em, locals, tys, n)));
+    return true;
+  }
+  switch (n) {
+    case '__f64':                       // a double from its two IEEE words, at compile time
+      need(2);
+      if (!wholeNumber(a[0]) || !wholeNumber(a[1])) throw fail('__f64() takes two whole-number literals');
+      em.imm((BigInt(a[0].v) << 32n) | BigInt(a[1].v));
+      return true;
+    case '__as_float':                  // the same word, read as a float or not
+    case '__as_bits':
+      need(1);
+      emitExpr(a[0], em, locals, tys);
+      return true;
+    case 'i2f':
+      need(1);
+      if (kind(a[0], tys) === 'float') throw fail(`i2f() takes an integer, got a float${e.line ? ` (line ${e.line})` : ''}`);
+      emitExpr(a[0], em, locals, tys);
+      A.fUnary(em, 'i2f');
+      return true;
+    case 'f2i':
+      need(1);
+      emitFloatArg(a[0], em, locals, tys, n);
+      A.fUnary(em, 'f2i');
+      return true;
+    case 'fbyte':                       // i-th little-endian byte of the bits
+      need(2);
+      if (kind(a[0], tys) !== 'float') emitFloatArg(a[0], em, locals, tys, n);
+      emitPair(a[0], a[1], em, locals, tys);
+      A.fbyte(em);
+      return true;
+    case 'num':
+      need(1);
+      emitCallWith(em, rtLabel(em, '__rt_num'), [() => emitStrExpr(a[0], em, locals, tys)]);
       return true;
   }
   const rt = RT_BUILTINS[n];
@@ -255,12 +348,13 @@ function emitElementAddr(em) {
 // straight into any register; anything else is computed into R0.
 function isSimple(e, em, locals) {
   if (e.k === 'num') return Number.isInteger(e.v);
-  if (e.k === 'str') return true;
+  if (e.k === 'fnum' || e.k === 'str') return true;
   return e.k === 'ident' && ((locals && locals.has(e.name)) || em.knownGlobals.has(e.name));
 }
 
 function emitSimple(e, r, em, locals) {
   if (e.k === 'num') A.imm(em, e.v, r);
+  else if (e.k === 'fnum') A.imm(em, f64bits(e.v), r);
   else if (e.k === 'str') A.addr(em, r, em.strLabel(e.v));
   else if (locals && locals.has(e.name)) A.loadLocal(em, locals.get(e.name), r);
   else A.loadGlobal(em, em.globalLabel(e.name), r);
@@ -317,7 +411,6 @@ const wholeNumber = (e) => e.k === 'num' && Number.isInteger(e.v);
 function checkNumeric(e, tys) {
   for (const side of [e.l, e.r]) {
     const k = kind(side, tys);
-    if (k === 'float') throw unsupported('floating point', e.line);
     if (k === 'list' && e.op !== 'is' && e.op !== 'isnot') throw unsupported(`operator ${e.op} on lists`, e.line);
   }
 }
@@ -344,6 +437,11 @@ function emitCondJump(e, label, ifTrue, em, locals, tys) {
     }
     return;
   }
+  if (isPlainCompare(e, tys) && floatOperands(e, tys, em)) {
+    const [a, b] = emitOperands(e.l, e.r, em, locals, tys);
+    A.fbranch(em, e.op, label, ifTrue, a, b);
+    return;
+  }
   if (isPlainCompare(e, tys)) {
     checkNumeric(e, tys);
     if (wholeNumber(e.r) && A.branchImmOk(e.op, e.r.v)) {
@@ -366,7 +464,9 @@ function emitExpr(e, em, locals, tys) {
       if (!Number.isInteger(e.v)) throw unsupported('a fractional number', e.line);
       em.imm(e.v);
       return;
-    case 'fnum': throw unsupported('floating point', e.line);
+    case 'fnum':
+      em.imm(f64bits(e.v));
+      return;
     case 'str':
       A.addr(em, 0, em.strLabel(e.v));
       return;
@@ -382,6 +482,7 @@ function emitExpr(e, em, locals, tys) {
       return;
     case 'un':
       emitExpr(e.x, em, locals, tys);
+      if (e.op === '-' && kind(e.x, tys) === 'float') { A.fUnary(em, 'fneg'); return; }
       if (e.op === '-') { A.neg(em); return; }
       if (e.op === 'not') { A.not(em); return; }
       throw unsupported(`unary ${e.op}`, e.line);
@@ -401,6 +502,13 @@ function emitExpr(e, em, locals, tys) {
         const asText = (x) => () => (kind(x, tys) === 'int' ? emitExpr(x, em, locals, tys) : emitStrExpr(x, em, locals, tys));
         emitCallWith(em, rtLabel(em, '__rt_str_eq'), [asText(e.l), asText(e.r)]);
         if (e.op === 'isnot') A.xor1(em);
+        return;
+      }
+      if (floatOperands(e, tys, em)) {
+        const [a, b] = emitOperands(e.l, e.r, em, locals, tys);
+        if (FLOAT_OPS.has(e.op)) A.fbinop(em, e.op, a, b);
+        else if (CMP_OPS.has(e.op)) A.fcompare(em, e.op, a, b);
+        else throw unsupported(`operator ${e.op} on floats`, e.line);
         return;
       }
       checkNumeric(e, tys);
@@ -657,6 +765,7 @@ function emitStore(em, locals, name) {
 
 function emitStmt(s, em, locals, ctx) {
   const tys = ctx.tys;
+  if (s.line) em.line = s.line;           // for errors in expressions without one
   switch (s.k) {
     case 'say':
       if (s.expr.k === 'call' && s.expr.name === 'str' && s.expr.args.length === 1) {
@@ -670,15 +779,18 @@ function emitStmt(s, em, locals, ctx) {
           // str(n) of a number prints the number.
           if (piece.k === 'call' && piece.name === 'str' && piece.args.length === 1 && !isStr(piece.args[0], tys)) piece = piece.args[0];
           emitExpr(piece, em, locals, tys);
-          callRuntime(em, isStr(piece, tys) ? '__rt_print_str' : '__rt_print_int');
+          const pk = kind(piece, tys);
+          callRuntime(em, pk === 'str' ? '__rt_print_str' : pk === 'float' ? '__rt_print_float' : '__rt_print_int');
         }
         em.imm(10);
         callRuntime(em, '__rt_putc');
         return;
       }
-      if (kind(s.expr, tys) === 'float') throw unsupported('floating point', s.line);
       emitExpr(s.expr, em, locals, tys);
-      callRuntime(em, isStr(s.expr, tys) ? '__rt_say_str' : '__rt_say_int');
+      {
+        const sk = kind(s.expr, tys);
+        callRuntime(em, sk === 'str' ? '__rt_say_str' : sk === 'float' ? '__rt_say_float' : '__rt_say_int');
+      }
       return;
     case 'set': {
       // Remember the value's kind (and a list's element kind) the way the
@@ -841,7 +953,7 @@ function placeVariables(vars, weight, em, f) {
   for (const v of vars) {
     if (homes.has(v.name)) continue;
     if (v.arg !== undefined) { homes.set(v.name, argOffset(v.arg)); continue; }
-    if (next >= LOCAL_SLOTS) continue;   // (main only) stays a global
+    if (!f && next >= MAIN_SLOTS) continue;   // (main only) stays a global
     homes.set(v.name, localOffset(next++));
     zeroed.push(homes.get(v.name));
   }
@@ -1022,6 +1134,9 @@ export function generateAsmBaremetal(source, arch, opts = {}) {
   inlineSmallFunctions([...userFuncs, ...preludeFuncs], main);
   FN_TYPES = inferFnTypes(userFuncs, main, classes);
   FN_TYPES.set('c_text', 'str');         // a C string read back as text
+  FN_TYPES.set('__as_float', 'float');   // runtime-float.sdev: a word read as a float
+  FN_TYPES.set('__f64', 'float');
+  for (const f of preludeFuncs) if (f.name.startsWith('__rtf_')) FN_TYPES.set(f.name, 'float');
   em.externs = new Set();
   em.symbols = new Map();
   em.exports = new Map();
@@ -1067,7 +1182,7 @@ export function generateAsmBaremetal(source, arch, opts = {}) {
     // The runtime's interrupt entry finds the handler through a weak reference.
     if (f.name === 'on_interrupt') em.I(`.globl ${em.functions.get(f.name).label}`);
     em.label(em.functions.get(f.name).label);
-    A.frame(em, LOCAL_SLOTS);
+    A.frame(em, Math.max(2, place.frameSlots));
     enterFrame(em, place);
     // Parameter kinds come from the call sites, as in the x86-64 backend.
     // (The prelude is all numbers and addresses: it never sees the program's

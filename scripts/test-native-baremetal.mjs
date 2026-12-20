@@ -208,10 +208,20 @@ CASES.push(
   { name: 'index-out-of-range', src: 'set xs to [1, 2, 3]\nsay xs[2]\nsay xs[3]\nsay "never"', out: '3\nsdev: index 3 is out of range\n', exit: 74 },
   { name: 'negative-index', src: 'set xs to [1, 2, 3]\nset xs[0 - 1] to 5', out: 'sdev: index -1 is out of range\n', exit: 74 },
   { name: 'out-of-memory', src: 'set xs to mklist(100000000)\nsay "never"', out: 'sdev: out of memory\n', exit: 75 },
+  // Floats: IEEE-754 doubles kept as bits. The seed VM agrees on these (printing is JavaScript's).
+  { name: 'floats', src: "set a to 1.5\nset b to 2.0\nsay a + b\nsay a * b\nsay b / a\nsay a - b\nsay 0.1 + 0.2\nsay 0.0 - a\nsay 2.5 < 3.0\nsay 3.0 > 2.5\nsay a is 1.5\nsay a is 2.5\nsay fsqrt(2.0)\nsay fabs(0.0 - 4.25)\nsay fneg(a)\nsay ffloor(2.7)\nsay fceil(2.1)\nsay fround(2.5)\nsay fround(3.5)\nsay fround(0.0 - 2.5)\nsay f2i(3.99)\nsay f2i(0.0 - 3.99)\nsay i2f(7) / 2.0\nsay 1.0 / 0.0\nsay 0.0 - 1.0 / 0.0\nsay num(\"  -2.25xyz\")\nsay num(\"3.7\") * 2.0\nsay \"x = \" + str(f2i(2.0 * 21.0))\nsay 1.0 / 3.0\nsay 100.0 * 1000000.0 * 1000000.0\n", out: "3.5\n3\n1.3333333333333333\n-0.5\n0.30000000000000004\n-1.5\n1\n1\n1\n0\n1.4142135623730951\n4.25\n-1.5\n2\n3\n2\n4\n-2\n3\n-3\n3.5\nInfinity\n-Infinity\n-2.25\n7.4\nx = 42\n0.3333333333333333\n100000000000000\n", hosted: true },
+  // The seed VM compares float boxes for <=, >= and is not, and loses floats in lists and parameters: native only.
+  { name: 'floats-native', src: "set a to 1.5\nsay a <= 1.5\nsay a >= 2.0\nsay a is not 1.5\nset nan to 0.0 / 0.0\nsay nan is nan\nsay nan is not nan\nsay nan < 1.0\nsay nan >= 1.0\nsay \"pi ~ \" + str(3.14159)\nset xs to [0.5, 1.25, 2.0]\nset t to 0.0\nfor each x in xs\n  set t to t + x\nend\nsay t\nsay xs[1]\nsay fsin(1.0)\nsay fcos(1.0)\nsay ftan(0.5)\nsay fexp(1.0)\nsay flog(10.0)\nsay fpow(2.0, 0.5)\nsay fpow(2.0, 10.0)\nsay fsin(1000000000.0)\nsay fbyte(1.0, 7)\nsay 100000000000.0 * 1000000000000.0\n", out: "1\n0\n0\n0\n1\n0\n0\npi ~ 3.14159\n3.75\n1.25\n0.8414709848078965\n0.5403023058681398\n0.5463024898437905\n2.718281828459045\n2.302585092994046\n1.4142135623730951\n1024\n0.5458434494486996\n63\n1e+23\n" },
+  { name: 'float-functions', src: "to half with x\n  return x / 2.0\nend\nto area with r\n  set p to 3.141592653589793\n  return p * r * r\nend\nsay half(5.0)\nsay area(2.0)\nset s to 0.0\nset i to 0\nwhile i < 10\n  set s to s + 0.1\n  set i to i + 1\nend\nsay s\n", out: "2.5\n12.566370614359172\n0.9999999999999999\n" },
+  // Tasks preempted mid-float-loop: the trap frame keeps every FP register.
+  { name: 'floats-in-tasks', src: IRQ + TASKS + "to accumulate with step\n  set s to 0.0\n  set i to 0\n  while i < 20000\n    set s to s + i2f(step) * 0.125\n    set i to i + 1\n  end\n  return f2i(s)\nend\nset _ to tasks_preempt(timer_freq() / 20000)\nset a to task_spawn(ref accumulate, 1)\nset b to task_spawn(ref accumulate, 3)\nset m to 0.0\nset i to 0\nwhile i < 20000\n  set m to m + 0.5\n  set i to i + 1\nend\nsay task_join(a)\nsay task_join(b)\nsay f2i(m)\nset _ to tasks_preempt(0)\n", out: '2500\n7500\n10000\n' },
 );
 
 const ERRORS = [
-  { name: 'no-floats', src: 'say 1.5', match: /floating point is not supported/ },
+  { name: 'float-mixed', src: 'set x to 1.5\nsay x + 1', match: /`\+` between a float and an integer \(line 2\): turn the integer into a float with i2f\(\)/ },
+  { name: 'float-mixed-compare', src: 'say 2.5 < 3', match: /`<` between a float and an integer/ },
+  { name: 'float-arg', src: 'say fsqrt(2)', match: /fsqrt\(\) takes a float/ },
+  { name: 'float-mod', src: 'say 2.5 % 1.0', match: /operator % on floats is not supported/ },
   { name: 'no-tomes', src: 'set t to {}', match: /tomes is not supported/ },
   { name: 'say-list', src: 'set xs to [1, 2]\nsay xs', match: /say of a list/ },
   { name: 'index-text', src: 'set s to "ab"\nsay s[0]', match: /indexing text/ },

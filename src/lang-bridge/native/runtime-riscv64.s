@@ -1,4 +1,4 @@
-# SDEV bare-metal runtime — hand-written RISC-V (RV64IMA) assembly.
+# SDEV bare-metal runtime — hand-written RISC-V (RV64IMAFD) assembly.
 #
 # Linked under every program built by codegen-riscv64.mjs. Runs in machine
 # mode with no firmware (QEMU: -bios none). Only what SDEV cannot say lives
@@ -14,7 +14,8 @@
 #   sdev_task_entry   first code a new task runs: fn(arg), then finish
 #   the task switch and the weak memcpy/memset/memmove/memcmp for linked C
 #   the tables (task state/sp/result/stacks, heap pointer, timer slice, soft
-#                     interrupt mask), made global for link_addr
+#                     interrupt mask, sdev_fscratch/sdev_fmath for
+#                     runtime-float.sdev), made global for link_addr
 #
 # Interrupt ids are the ARM64 target's, so programs and the hosted simulation
 # (lang/stdlib/v2/irq.sdev) need no change:
@@ -33,7 +34,8 @@
 
     .equ SDEV_MAX_TASKS, 8             # a power of two: the scheduler masks with it
     .equ SDEV_TASK_STACK, 16384
-    .equ SDEV_FRAME, 272               # x1..x31 at 8*n, mepc at 256, mstatus at 264
+    .equ SDEV_FRAME, 544               # x1..x31 at 8*n, mepc 256, mstatus 264,
+                                       # f0..f31 at 272 + 8*n, fcsr 528
     # The SDEV half of the runtime reads these with link_addr.
     .globl SDEV_MAX_TASKS, SDEV_TASK_STACK, SDEV_FRAME
 
@@ -48,6 +50,9 @@ _start:
     csrw mtvec, t0                     # direct mode: every trap goes there
     li t0, 0x808                       # MSIE + MEIE: software and PLIC interrupts
     csrw mie, t0                       # (the timer's MTIE comes with irq_enable(30))
+    li t0, 0x2000                      # mstatus.FS = Initial: the F/D unit on
+    csrs mstatus, t0
+    csrw fcsr, zero                    # round to nearest, no flags
 
     # Zero .bss so every global starts at 0, as on the hosted runtimes.
     ld t0, .Lc_bss_start
@@ -94,8 +99,9 @@ sdev_halt:
 
 # ---- traps ------------------------------------------------------------------
 #
-# Every trap saves the whole register file as a 272-byte frame on the current
-# stack: x1, x3..x31, mepc, mstatus. Switching task = saving the frame's
+# Every trap saves the whole register file as a 544-byte frame on the current
+# stack: x1, x3..x31, mepc, mstatus, f0..f31, fcsr (floats and linked C may
+# have FP values live anywhere). Switching task = saving the frame's
 # address for this task and restoring another task's frame.
 
 .macro SAVE_FRAME
@@ -108,6 +114,11 @@ sdev_halt:
     sd t0, 256(sp)
     csrr t0, mstatus
     sd t0, 264(sp)
+    .irp n, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
+    fsd f\n, (272 + \n * 8)(sp)
+    .endr
+    frcsr t0
+    sd t0, 528(sp)
 .endm
 
     .weak sdev_fn_on_interrupt
@@ -237,6 +248,11 @@ sdev_trap_return:
     csrw mepc, t0
     ld t0, 264(sp)
     csrw mstatus, t0
+    ld t0, 528(sp)
+    fscsr t0
+    .irp n, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
+    fld f\n, (272 + \n * 8)(sp)
+    .endr
     ld x1, 8(sp)
     .irp n, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
     ld x\n, (\n * 8)(sp)
@@ -360,6 +376,16 @@ sdev_slice:
     .quad 0
 sdev_soft_pending:
     .quad 0
+    # Scratch for runtime-float.sdev: five bignums and the digits of the
+    # float being printed (used with interrupts masked).
+    .globl sdev_fscratch
+sdev_fscratch:
+    .space 2048
+    # Scratch for the math functions (results, fdlibm's work arrays, and
+    # pointers to their constant tables, built on first use).
+    .globl sdev_fmath
+sdev_fmath:
+    .space 1088
 sdev_resv:
     .quad 0
     .globl sdev_task_cur

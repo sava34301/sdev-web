@@ -83,6 +83,12 @@ export { HW_INTRINSICS };
 const R = ['x0', 'x1', 'x2', 'x3', 'x4', 'x5'];
 const CMP = { is: 'eq', isnot: 'ne', '<': 'lt', '>': 'gt', '<=': 'le', '>=': 'ge' };
 const INV = { eq: 'ne', ne: 'eq', lt: 'ge', ge: 'lt', gt: 'le', le: 'gt' };
+// After fcmp: true conditions, and their inverses, that treat an unordered
+// (NaN) comparison as false — except `is not`, which it makes true.
+const FCC = { '<': 'mi', '>': 'gt', '<=': 'ls', '>=': 'ge', is: 'eq', isnot: 'ne' };
+const FINV = { '<': 'pl', '>': 'le', '<=': 'hi', '>=': 'lt', is: 'ne', isnot: 'eq' };
+const FOP = { '+': 'fadd', '-': 'fsub', '*': 'fmul', '/': 'fdiv' };
+const FUN = { fneg: 'fneg', fabs: 'fabs', fsqrt: 'fsqrt', ffloor: 'frintm', fceil: 'frintp', fround: 'frintn' };
 // add/sub/cmp/cmn take a 12-bit unsigned immediate.
 const imm12 = (v) => Number.isInteger(v) && v > -4096 && v < 4096;
 
@@ -90,7 +96,11 @@ const imm12 = (v) => Number.isInteger(v) && v > -4096 && v < 4096;
 // positive multiples of 8 up to 32760 — far enough for any argument.
 function frameMem(em, op, reg, off) {
   if (off >= -256 && off < 256) em.I(`${op === 'ldr' ? 'ldur' : 'stur'} ${reg}, [x29, #${off}]`);
-  else em.I(`${op} ${reg}, [x29, #${off}]`);
+  else if (off > 0) em.I(`${op} ${reg}, [x29, #${off}]`);
+  else {                               // a deep local: through the scratch x17
+    em.I(`sub x17, x29, #${-off}`);
+    em.I(`${op} ${reg}, [x17]`);
+  }
 }
 
 // Intrinsic bodies. Arguments arrive as the frontend places them: one in x0,
@@ -314,6 +324,39 @@ export const AARCH64 = {
     em.I('mov sp, x29');
     em.I('ldp x29, x30, [sp], #16');
     em.I('ret');
+  },
+  // ---- floats: double bits in x registers, d0/d1 for one instruction ----
+  fbinop(em, op, a, b) {
+    em.I(`fmov d0, ${a}`);
+    em.I(`fmov d1, ${b}`);
+    em.I(`${FOP[op]} d0, d0, d1`);
+    em.I('fmov x0, d0');
+  },
+  fcompare(em, op, a, b) {
+    em.I(`fmov d0, ${a}`);
+    em.I(`fmov d1, ${b}`);
+    em.I('fcmp d0, d1');
+    em.I(`cset x0, ${FCC[op]}`);
+  },
+  fbranch(em, op, label, ifTrue, a, b) {
+    em.I(`fmov d0, ${a}`);
+    em.I(`fmov d1, ${b}`);
+    em.I('fcmp d0, d1');
+    em.I(`b.${(ifTrue ? FCC : FINV)[op]} ${label}`);
+  },
+  // R0 = f(R0): the float builtins that are one instruction, and conversions
+  // (f2i truncates toward zero and saturates; NaN gives 0).
+  fUnary(em, name) {
+    if (name === 'i2f') { em.I('scvtf d0, x0'); em.I('fmov x0, d0'); return; }
+    em.I('fmov d0, x0');
+    if (name === 'f2i') { em.I('fcvtzs x0, d0'); return; }
+    em.I(`${FUN[name]} d0, d0`);
+    em.I('fmov x0, d0');
+  },
+  fbyte(em) {                        // R0 = byte R1 of R0
+    em.I('lsl x1, x1, #3');
+    em.I('lsr x0, x0, x1');
+    em.I('and x0, x0, #255');
   },
   ZERO: 'xzr',
   ZERO_RESULT: 'mov x0, #0',

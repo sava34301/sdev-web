@@ -75,6 +75,7 @@ for (const [from, to] of [
   ['src/lang-bridge/native/aarch64-virt.ld', 'aarch64-virt.ld'],
   ['src/lang-bridge/native/prelude-aarch64.sdev', 'prelude-aarch64.sdev'],
   ['src/lang-bridge/native/runtime-common.sdev', 'runtime-common.sdev'],
+  ['src/lang-bridge/native/runtime-float.sdev', 'runtime-float.sdev'],
   ['src/lang-bridge/native/runtime-aarch64.sdev', 'runtime-aarch64.sdev'],
   ['src/lang-bridge/native/runtime-riscv64.sdev', 'runtime-riscv64.sdev'],
   ['src/lang-bridge/native/runtime-riscv64.s', 'runtime-riscv64.s'],

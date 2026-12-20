@@ -27,12 +27,12 @@ const ARCH = {
     install: 'binutils-aarch64-linux-gnu',
   },
   riscv64: {
-    triple: ['-triple=riscv64-none-elf', '-mattr=+m,+a,-c,-relax'], gnu: ['riscv64-unknown-elf-', 'riscv64-elf-', 'riscv64-linux-gnu-'],
-    gnuAs: ['-march=rv64ima_zicsr_zifencei', '-mabi=lp64', '-mno-relax'], runtime: RUNTIME_RISCV64, script: RISCV64_LINKER_SCRIPT,
+    triple: ['-triple=riscv64-none-elf', '-mattr=+m,+a,+f,+d,-c,-relax', '-target-abi=lp64'], gnu: ['riscv64-unknown-elf-', 'riscv64-elf-', 'riscv64-linux-gnu-'],
+    gnuAs: ['-march=rv64imafd_zicsr_zifencei', '-mabi=lp64', '-mno-relax'], runtime: RUNTIME_RISCV64, script: RISCV64_LINKER_SCRIPT,
     tmp: 'sdev-rv64-', install: 'binutils-riscv64-linux-gnu',
     // medany: RAM sits at 0x8000_0000, out of reach of absolute addressing.
-    clang: ['--target=riscv64-none-elf', '-march=rv64ima_zicsr_zifencei', '-mabi=lp64', '-mcmodel=medany', '-mno-relax'],
-    gcc: ['-march=rv64ima_zicsr_zifencei', '-mabi=lp64', '-mcmodel=medany', '-mno-relax'],
+    clang: ['--target=riscv64-none-elf', '-march=rv64imafd_zicsr_zifencei', '-mabi=lp64', '-mcmodel=medany', '-mno-relax'],
+    gcc: ['-march=rv64imafd_zicsr_zifencei', '-mabi=lp64', '-mcmodel=medany', '-mno-relax'],
   },
 };
 
@@ -102,7 +102,7 @@ export function linkAarch64(asm, outPath, opts = {}) {
   return linkBaremetal('aarch64', asm, outPath, opts);
 }
 
-/** linkAarch64 for RISC-V (RV64IMA): runtime-riscv64.s, default script riscv64-virt.ld. */
+/** linkAarch64 for RISC-V (RV64IMAFD): runtime-riscv64.s, default script riscv64-virt.ld. */
 export function linkRiscv64(asm, outPath, opts = {}) {
   return linkBaremetal('riscv64', asm, outPath, opts);
 }
@@ -138,7 +138,7 @@ function linkBaremetal(name, asm, outPath, opts) {
       }
       if (helpers.length) {
         throw new Error(`native ${name}: the linked C code needs the compiler's runtime helpers ${helpers.join(', ')}` +
-          `${name === 'riscv64' ? ' (riscv64 is RV64IMA: floating point is done in software)' : ''} — ` +
+          `${name === 'riscv64' ? ' (riscv64 C uses the lp64 ABI: doubles travel in integer registers)' : ''} — ` +
           'link libgcc or compiler-rt for this target with --link, or avoid what needs them\n' + e.message);
       }
       throw e;

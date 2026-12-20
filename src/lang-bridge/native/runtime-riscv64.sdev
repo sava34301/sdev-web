@@ -114,6 +114,7 @@ to __rt_task_frame with frame fn arg mie
   set _ to poke64(frame + 8, 0)                        # ra
   set _ to poke64(frame + 64, 0)                       # s0
   set _ to poke64(frame + 256, link_addr("sdev_task_entry"))    # mepc
-  # MPIE = that MIE, MPP = machine mode.
-  return poke64(frame + 264, bit_or(bit_shl(mie, 4), 0x1800))
+  set _ to poke64(frame + 528, 0)                      # fcsr: round to nearest
+  # MPIE = that MIE, MPP = machine mode, FS = Initial (floats on).
+  return poke64(frame + 264, bit_or(bit_shl(mie, 4), 0x3800))
 end

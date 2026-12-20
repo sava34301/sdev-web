@@ -1,0 +1,1470 @@
+# Floats on bare metal, written in SDEV: printing exactly as the hosted
+# runtimes print (JavaScript's Number::toString — the shortest digits that
+# read back as the same double, the closest such, ties to even), num(text),
+# and the math functions. Compiled with every bare-metal program, like
+# runtime-common.sdev.
+#
+# A float is its IEEE-754 bits in a 64-bit word. Parameters arrive as plain
+# words: __as_float(w) reads one as a float, __as_bits(x) goes back (neither
+# changes the word). Functions named __rtf_* return floats.
+#
+# Scratch memory (sdev_fscratch, 2 KiB in the assembly's .bss): five
+# bignums of 336 bytes, then the digits (1680) and an output text (1728).
+# Every user takes it with interrupts masked.
+
+# ---- bignums: [limb count][32-bit limbs, least significant first] -----------
+# Each holds up to 41 limbs: enough for 2^1076 · 10^17 and every step between.
+
+to __big_set with b v
+  if v is 0
+    return poke64(b, 0)
+  end
+  set _ to poke64(b + 8, bit_and(v, 0xffff_ffff))
+  set hi to bit_shr(v, 32)
+  if hi is 0
+    return poke64(b, 1)
+  end
+  set _ to poke64(b + 16, hi)
+  return poke64(b, 2)
+end
+
+to __big_copy with d a
+  set n to peek64(a)
+  set i to 0
+  while i <= n
+    set _ to poke64(d + i * 8, peek64(a + i * 8))
+    set i to i + 1
+  end
+  return 0
+end
+
+# b = b · m, for 0 < m < 2^31.
+to __big_mul with b m
+  set n to peek64(b)
+  set carry to 0
+  set p to b + 8
+  set stop to p + n * 8
+  while p < stop
+    set t to peek64(p) * m + carry
+    set _ to poke64(p, bit_and(t, 0xffff_ffff))
+    set carry to bit_shr(t, 32)
+    set p to p + 8
+  end
+  if carry is not 0
+    set _ to poke64(stop, carry)
+    set _ to poke64(b, n + 1)
+  end
+  return 0
+end
+
+# b = b · 10^k.
+to __big_pow10 with b k
+  while k >= 9
+    set _ to __big_mul(b, 1000000000)
+    set k to k - 9
+  end
+  set m to 1
+  while k > 0
+    set m to m * 10
+    set k to k - 1
+  end
+  if m > 1
+    set _ to __big_mul(b, m)
+  end
+  return 0
+end
+
+# b = b · 2^sh. Limbs move up from the top down, so none is overwritten
+# before it has been read.
+to __big_shl with b sh
+  set n to peek64(b)
+  if n is 0
+    return 0
+  end
+  set words to sh / 32
+  set bits to sh % 32
+  set i to n
+  while i >= 0
+    set lo to 0
+    if i > 0
+      set lo to bit_shr(peek64(b + i * 8), 32 - bits)
+    end
+    set hi to 0
+    if i < n
+      set hi to bit_shl(peek64(b + 8 + i * 8), bits)
+    end
+    set _ to poke64(b + 8 + (i + words) * 8, bit_and(bit_or(hi, lo), 0xffff_ffff))
+    set i to i - 1
+  end
+  set i to 0
+  while i < words
+    set _ to poke64(b + 8 + i * 8, 0)
+    set i to i + 1
+  end
+  set n to n + words + 1
+  if peek64(b + n * 8) is 0
+    set n to n - 1
+  end
+  return poke64(b, n)
+end
+
+# -1, 0 or 1 as a < b, a = b, a > b.
+to __big_cmp with a b
+  set n to peek64(a)
+  set m to peek64(b)
+  if n is not m
+    if n < m
+      return 0 - 1
+    end
+    return 1
+  end
+  set i to n
+  while i > 0
+    set x to peek64(a + i * 8)
+    set y to peek64(b + i * 8)
+    if x is not y
+      if x < y
+        return 0 - 1
+      end
+      return 1
+    end
+    set i to i - 1
+  end
+  return 0
+end
+
+# a = a - b, for a >= b.
+to __big_sub with a b
+  set n to peek64(a)
+  set m to peek64(b)
+  set borrow to 0
+  set i to 1
+  while i <= n
+    if i > m and borrow is 0
+      break
+    end
+    set y to 0
+    if i <= m
+      set y to peek64(b + i * 8)
+    end
+    set t to peek64(a + i * 8) - y - borrow
+    set borrow to 0
+    if t < 0
+      set t to t + 0x1_0000_0000
+      set borrow to 1
+    end
+    set _ to poke64(a + i * 8, t)
+    set i to i + 1
+  end
+  while n > 0 and peek64(a + n * 8) is 0
+    set n to n - 1
+  end
+  return poke64(a, n)
+end
+
+# d = a + b (d is neither a nor b).
+to __big_add with d a b
+  set n to peek64(a)
+  set m to peek64(b)
+  if m > n
+    set x to a
+    set a to b
+    set b to x
+    set x to n
+    set n to m
+    set m to x
+  end
+  set carry to 0
+  set i to 1
+  while i <= n
+    set t to peek64(a + i * 8) + carry
+    if i <= m
+      set t to t + peek64(b + i * 8)
+    end
+    set _ to poke64(d + i * 8, bit_and(t, 0xffff_ffff))
+    set carry to bit_shr(t, 32)
+    set i to i + 1
+  end
+  if carry is not 0
+    set _ to poke64(d + i * 8, carry)
+    set n to n + 1
+  end
+  return poke64(d, n)
+end
+
+# ---- shortest digits -------------------------------------------------------------
+
+# The digits of a positive, finite, non-zero double (Burger & Dybvig's
+# free-format algorithm, exact over bignums): written as bytes from
+# sdev_fscratch + 1680; returns how many, and leaves the decimal exponent k
+# (value = 0.DIGITS · 10^k) at sdev_fscratch + 1672.
+to __fp_digits with bits
+  set sc to link_addr("sdev_fscratch")
+  set r to sc
+  set s to sc + 336
+  set mp to sc + 672
+  set mm to sc + 1008
+  set t to sc + 1344
+  set eb to bit_and(bit_shr(bits, 52), 0x7ff)
+  set f to bit_and(bits, 0xf_ffff_ffff_ffff)
+  set e to 0 - 1074
+  if eb > 0
+    set f to f + 0x10_0000_0000_0000
+    set e to eb - 1075
+  end
+  # Round-trip boundaries count as inside when the mantissa is even.
+  set even to 1 - f % 2
+  # The first double of a binade has a nearer neighbour below.
+  set low to 0
+  if f is 0x10_0000_0000_0000 and eb > 1
+    set low to 1
+  end
+  # value = r / s, its neighbours are (r ± m) / s, all doubled to stay whole.
+  set _ to __big_set(r, f)
+  set _ to __big_set(mm, 1)
+  set _ to __big_set(mp, 1 + low)
+  if e >= 0
+    set _ to __big_shl(r, e + 1 + low)
+    set _ to __big_set(s, 2 + 2 * low)
+    set _ to __big_shl(mm, e)
+    set _ to __big_shl(mp, e)
+  else
+    set _ to __big_shl(r, 1 + low)
+    set _ to __big_set(s, 1)
+    set _ to __big_shl(s, 1 - e + low)
+  end
+  # k: the first power of ten above the value, estimated low by at most one.
+  set len to 0
+  set x to f
+  while x > 0
+    set len to len + 1
+    set x to bit_shr(x, 1)
+  end
+  set k to f2i(fceil(i2f(e + len - 1) * 0.30102999566398114 - 0.0000000001))
+  if k >= 0
+    set _ to __big_pow10(s, k)
+  else
+    set _ to __big_pow10(r, 0 - k)
+    set _ to __big_pow10(mp, 0 - k)
+    set _ to __big_pow10(mm, 0 - k)
+  end
+  set _ to __big_add(t, r, mp)
+  set c to __big_cmp(t, s)
+  if c > 0 or (c is 0 and even is 1)
+    set k to k + 1
+    set _ to __big_mul(s, 10)
+  end
+  set _ to poke64(sc + 1672, k)
+  set dg to sc + 1680
+  set count to 0
+  while 1
+    set _ to __big_mul(r, 10)
+    set _ to __big_mul(mp, 10)
+    set _ to __big_mul(mm, 10)
+    set d to 0
+    while __big_cmp(r, s) >= 0
+      set _ to __big_sub(r, s)
+      set d to d + 1
+    end
+    set lo to __big_cmp(r, mm)
+    set low_end to lo < 0 or (lo is 0 and even is 1)
+    set _ to __big_add(t, r, mp)
+    set hi to __big_cmp(t, s)
+    set high_end to hi > 0 or (hi is 0 and even is 1)
+    if low_end or high_end
+      if high_end and not low_end
+        set d to d + 1
+      end
+      if low_end and high_end
+        # Either last digit reads back: take the closer, ties to even.
+        set _ to __big_copy(t, r)
+        set _ to __big_mul(t, 2)
+        set c to __big_cmp(t, s)
+        if c > 0 or (c is 0 and d % 2 is 1)
+          set d to d + 1
+        end
+      end
+      set _ to poke8(dg + count, 48 + d)
+      return count + 1
+    end
+    set _ to poke8(dg + count, 48 + d)
+    set count to count + 1
+  end
+  return count
+end
+
+# ---- the text of a float ---------------------------------------------------------
+
+# Append byte c to the text at out ([length][bytes]).
+to __fp_put with out c
+  set n to peek64(out)
+  set _ to poke8(out + 8 + n, c)
+  return poke64(out, n + 1)
+end
+
+to __fp_put_int with out v
+  if v >= 10
+    set _ to __fp_put_int(out, v / 10)
+  end
+  return __fp_put(out, 48 + v % 10)
+end
+
+to __fp_put_zeros with out n
+  while n > 0
+    set _ to __fp_put(out, 48)
+    set n to n - 1
+  end
+  return 0
+end
+
+# out (room for 32 bytes) = the double `bits` as JavaScript writes it.
+to __fp_format with bits out
+  set _ to poke64(out, 0)
+  set mag to bit_shr(bit_shl(bits, 1), 1)          # without the sign
+  if bit_shr(mag, 52) is 0x7ff
+    if bit_and(mag, 0xf_ffff_ffff_ffff) is not 0
+      set _ to __fp_put(out, 78)
+      set _ to __fp_put(out, 97)
+      return __fp_put(out, 78)
+    end
+    if mag is not bits
+      set _ to __fp_put(out, 45)
+    end
+    set i to 0
+    set word to __as_bits("Infinity")             # its address, not text
+    while i < 8
+      set _ to __fp_put(out, peek8(word + 8 + i))
+      set i to i + 1
+    end
+    return 0
+  end
+  if mag is 0
+    return __fp_put(out, 48)
+  end
+  if mag is not bits
+    set _ to __fp_put(out, 45)
+  end
+  # Whole numbers below 2^53 are their integer digits.
+  set v to __as_float(mag)
+  if v < 9007199254740992.0
+    set w to f2i(v)
+    if i2f(w) is v
+      return __fp_put_int(out, w)
+    end
+  end
+  set sc to link_addr("sdev_fscratch")
+  set count to __fp_digits(mag)
+  set n to peek64(sc + 1672)
+  set dg to sc + 1680
+  if count <= n and n <= 21
+    set i to 0
+    while i < count
+      set _ to __fp_put(out, peek8(dg + i))
+      set i to i + 1
+    end
+    return __fp_put_zeros(out, n - count)
+  end
+  if 0 < n and n <= 21
+    set i to 0
+    while i < count
+      if i is n
+        set _ to __fp_put(out, 46)
+      end
+      set _ to __fp_put(out, peek8(dg + i))
+      set i to i + 1
+    end
+    return 0
+  end
+  if 0 - 6 < n and n <= 0
+    set _ to __fp_put(out, 48)
+    set _ to __fp_put(out, 46)
+    set _ to __fp_put_zeros(out, 0 - n)
+    set i to 0
+    while i < count
+      set _ to __fp_put(out, peek8(dg + i))
+      set i to i + 1
+    end
+    return 0
+  end
+  set _ to __fp_put(out, peek8(dg))
+  if count > 1
+    set _ to __fp_put(out, 46)
+    set i to 1
+    while i < count
+      set _ to __fp_put(out, peek8(dg + i))
+      set i to i + 1
+    end
+  end
+  set _ to __fp_put(out, 101)
+  set x to n - 1
+  if x >= 0
+    set _ to __fp_put(out, 43)
+  else
+    set _ to __fp_put(out, 45)
+    set x to 0 - x
+  end
+  return __fp_put_int(out, x)
+end
+
+to __rt_print_float with bits
+  set saved to __rt_irq_save()
+  set out to link_addr("sdev_fscratch") + 1728
+  set _ to __fp_format(bits, out)
+  set _ to __rt_print_str(out)
+  return __rt_irq_restore(saved)
+end
+
+to __rt_say_float with bits
+  set _ to __rt_print_float(bits)
+  return __rt_putc(10)
+end
+
+to __rt_str_float with bits
+  set text to __rt_alloc(40)
+  set saved to __rt_irq_save()
+  set _ to __fp_format(bits, text)
+  set _ to __rt_irq_restore(saved)
+  return text
+end
+
+# ---- num(text) -------------------------------------------------------------------
+# [spaces][+|-]digits[.digits], stopping at anything else, with the hosted seed
+# VM's own arithmetic (so the same text gives the same double everywhere).
+to __rt_num with s
+  set n to peek64(s)
+  set i to 0
+  while i < n
+    set c to peek8(s + 8 + i)
+    if c is not 32 and c is not 9 and c is not 10 and c is not 13
+      break
+    end
+    set i to i + 1
+  end
+  set sign to 1.0
+  if i < n
+    set c to peek8(s + 8 + i)
+    if c is 45
+      set sign to __f64(0xBFF00000, 0x00000000)
+      set i to i + 1
+    end
+    if c is 43
+      set i to i + 1
+    end
+  end
+  set acc to 0.0
+  while i < n
+    set c to peek8(s + 8 + i)
+    if c < 48 or c > 57
+      break
+    end
+    set acc to acc * 10.0 + i2f(c - 48)
+    set i to i + 1
+  end
+  if i < n
+    if peek8(s + 8 + i) is 46
+      set i to i + 1
+      set scale to 0.1
+      while i < n
+        set c to peek8(s + 8 + i)
+        if c < 48 or c > 57
+          break
+        end
+        set acc to acc + scale * i2f(c - 48)
+        set scale to scale * 0.1
+        set i to i + 1
+      end
+    end
+  end
+  return sign * acc
+end
+
+# ---- the math functions: V8's fdlibm (src/base/ieee754.cc), line for line -------
+# JavaScript's Math.sin and friends are these exact algorithms, so bare metal
+# gives the hosted runtimes' doubles bit for bit. Constants are their IEEE words.
+
+# The two 32-bit words of a double: the high one signed, as fdlibm's int32_t.
+to __fp_hi with x
+  set h to bit_shr(__as_bits(x), 32)
+  return h - bit_and(h, 0x8000_0000) * 2
+end
+
+to __fp_lo with x
+  return bit_and(__as_bits(x), 0xffff_ffff)
+end
+
+to __rtf_words with hi lo
+  return __as_float(bit_or(bit_shl(bit_and(hi, 0xffff_ffff), 32), lo))
+end
+
+to __rtf_set_hi with x hi
+  return __as_float(bit_or(bit_shl(bit_and(hi, 0xffff_ffff), 32), bit_and(__as_bits(x), 0xffff_ffff)))
+end
+
+to __rtf_set_lo with x lo
+  return __as_float(bit_or(bit_and(__as_bits(x), 0 - 0x1_0000_0000), lo))
+end
+
+# x · 2^n, rounded once (fdlibm's scalbn).
+to __rtf_scalbn with x n
+  set x to __as_float(x)
+  set hx to __fp_hi(x)
+  set k to bit_shr(bit_and(hx, 0x7ff00000), 20)
+  if k is 0
+    if bit_or(__fp_lo(x), bit_and(hx, 0x7fffffff)) is 0
+      return x
+    end
+    set x to x * __f64(0x43500000, 0x00000000)
+    set hx to __fp_hi(x)
+    set k to bit_shr(bit_and(hx, 0x7ff00000), 20) - 54
+    if n < 0 - 50000
+      return __f64(0x01A56E1F, 0xC2F8F359) * x
+    end
+  end
+  if k is 0x7ff
+    return x + x
+  end
+  set k to k + n
+  if k > 0x7fe or n > 50000
+    if hx < 0
+      return __f64(0xFE37E43C, 0x8800759C) * __f64(0x7E37E43C, 0x8800759C)
+    end
+    return __f64(0x7E37E43C, 0x8800759C) * __f64(0x7E37E43C, 0x8800759C)
+  end
+  if k > 0
+    return __rtf_set_hi(x, bit_or(bit_and(hx, 0x800fffff), k * 0x100000))
+  end
+  if k <= 0 - 54
+    if hx < 0
+      return __f64(0x81A56E1F, 0xC2F8F359) * __f64(0x01A56E1F, 0xC2F8F359)
+    end
+    return __f64(0x01A56E1F, 0xC2F8F359) * __f64(0x01A56E1F, 0xC2F8F359)
+  end
+  set k to k + 54
+  set x to __rtf_set_hi(x, bit_or(bit_and(hx, 0x800fffff), k * 0x100000))
+  return x * __f64(0x3C900000, 0x00000000)
+end
+
+to __rtf_exp with x
+  set x to __as_float(x)
+  set hx to __fp_hi(x)
+  set xsb to 0
+  if hx < 0
+    set xsb to 1
+  end
+  set hx to bit_and(hx, 0x7fffffff)
+  if hx >= 0x40862E42
+    if hx >= 0x7FF00000
+      if bit_or(bit_and(hx, 0xFFFFF), __fp_lo(x)) is not 0
+        return x + x
+      end
+      if xsb is 0
+        return x
+      end
+      return 0.0
+    end
+    if x > __f64(0x40862E42, 0xFEFA39EF)
+      return __f64(0x7E37E43C, 0x8800759C) * __f64(0x7E37E43C, 0x8800759C)
+    end
+    if x < __f64(0xC0874910, 0xD52D3051)
+      return __f64(0x01700000, 0x00000000) * __f64(0x01700000, 0x00000000)
+    end
+  end
+  set hi to 0.0
+  set lo to 0.0
+  set k to 0
+  if hx > 0x3FD62E42
+    if hx < 0x3FF0A2B2
+      if x is 1.0
+        return __f64(0x4005BF0A, 0x8B145769)
+      end
+      if xsb is 0
+        set hi to x - __f64(0x3FE62E42, 0xFEE00000)
+        set lo to __f64(0x3DEA39EF, 0x35793C76)
+      else
+        set hi to x - __f64(0xBFE62E42, 0xFEE00000)
+        set lo to __f64(0xBDEA39EF, 0x35793C76)
+      end
+      set k to 1 - xsb - xsb
+    else
+      set half to 0.5
+      if xsb is 1
+        set half to __f64(0xBFE00000, 0x00000000)
+      end
+      set k to f2i(__f64(0x3FF71547, 0x652B82FE) * x + half)
+      set t to i2f(k)
+      set hi to x - t * __f64(0x3FE62E42, 0xFEE00000)
+      set lo to t * __f64(0x3DEA39EF, 0x35793C76)
+    end
+    set x to hi - lo
+  else
+    if hx < 0x3E300000
+      if __f64(0x7E37E43C, 0x8800759C) + x > 1.0
+        return 1.0 + x
+      end
+    end
+  end
+  set t to x * x
+  if k >= 0 - 1021
+    set twopk to __rtf_words(0x3FF00000 + k * 0x100000, 0)
+  else
+    set twopk to __rtf_words(0x3FF00000 + (k + 1000) * 0x100000, 0)
+  end
+  set c to x - t * (__f64(0x3FC55555, 0x5555553E) + t * (__f64(0xBF66C16C, 0x16BEBD93) + t * (__f64(0x3F11566A, 0xAF25DE2C) + t * (__f64(0xBEBBBD41, 0xC5D26BF1) + t * __f64(0x3E663769, 0x72BEA4D0)))))
+  if k is 0
+    return 1.0 - ((x * c) / (c - 2.0) - x)
+  end
+  set y to 1.0 - ((lo - (x * c) / (2.0 - c)) - hi)
+  if k >= 0 - 1021
+    if k is 1024
+      return y * 2.0 * __f64(0x7FE00000, 0x00000000)
+    end
+    return y * twopk
+  end
+  return y * twopk * __f64(0x01700000, 0x00000000)
+end
+
+to __rtf_log with x
+  set x to __as_float(x)
+  set hx to __fp_hi(x)
+  set lx to __fp_lo(x)
+  set k to 0
+  if hx < 0x00100000
+    if bit_or(bit_and(hx, 0x7FFFFFFF), lx) is 0
+      return __rtf_words(0xFFF00000, 0)
+    end
+    if hx < 0
+      return __rtf_words(0x7FF40000, 0)
+    end
+    set k to k - 54
+    set x to x * __f64(0x43500000, 0x00000000)
+    set hx to __fp_hi(x)
+  end
+  if hx >= 0x7FF00000
+    return x + x
+  end
+  set k to k + bit_shr(hx, 20) - 1023
+  set hx to bit_and(hx, 0x000FFFFF)
+  set i to bit_and(hx + 0x95F64, 0x100000)
+  set x to __rtf_set_hi(x, bit_or(hx, bit_xor(i, 0x3FF00000)))
+  set k to k + bit_shr(i, 20)
+  set f to x - 1.0
+  if bit_and(0x000FFFFF, 2 + hx) < 3
+    if f is 0.0
+      if k is 0
+        return 0.0
+      end
+      set dk to i2f(k)
+      return dk * __f64(0x3FE62E42, 0xFEE00000) + dk * __f64(0x3DEA39EF, 0x35793C76)
+    end
+    set rr to f * f * (0.5 - 0.33333333333333333 * f)
+    if k is 0
+      return f - rr
+    end
+    set dk to i2f(k)
+    return dk * __f64(0x3FE62E42, 0xFEE00000) - ((rr - dk * __f64(0x3DEA39EF, 0x35793C76)) - f)
+  end
+  set s to f / (2.0 + f)
+  set dk to i2f(k)
+  set z to s * s
+  set i to hx - 0x6147A
+  set w to z * z
+  set j to 0x6B851 - hx
+  set t1 to w * (__f64(0x3FD99999, 0x9997FA04) + w * (__f64(0x3FCC71C5, 0x1D8E78AF) + w * __f64(0x3FC39A09, 0xD078C69F)))
+  set t2 to z * (__f64(0x3FE55555, 0x55555593) + w * (__f64(0x3FD24924, 0x94229359) + w * (__f64(0x3FC74664, 0x96CB03DE) + w * __f64(0x3FC2F112, 0xDF3E5244))))
+  set i to bit_or(i, j)
+  set rr to t2 + t1
+  if i > 0
+    set hfsq to 0.5 * f * f
+    if k is 0
+      return f - (hfsq - s * (hfsq + rr))
+    end
+    return dk * __f64(0x3FE62E42, 0xFEE00000) - ((hfsq - (s * (hfsq + rr) + dk * __f64(0x3DEA39EF, 0x35793C76))) - f)
+  end
+  if k is 0
+    return f - s * (f - rr)
+  end
+  return dk * __f64(0x3FE62E42, 0xFEE00000) - ((s * (f - rr) - dk * __f64(0x3DEA39EF, 0x35793C76)) - f)
+end
+
+# ---- trigonometry ----------------------------------------------------------------
+
+# fdlibm's constant tables, built once into the heap: 0 = 2/pi in 24-bit
+# pieces, 1 = high words of n·pi/2, 2 = pi/2 in 24-bit pieces.
+to __fp_table with which
+  set slot to link_addr("sdev_fmath") + 1024 + which * 8
+  set t to peek64(slot)
+  if t is 0
+    if which is 0
+      set t to __as_bits([0xA2F983, 0x6E4E44, 0x1529FC, 0x2757D1, 0xF534DD, 0xC0DB62, 0x95993C, 0x439041, 0xFE5163, 0xABDEBB, 0xC561B7, 0x246E3A, 0x424DD2, 0xE00649, 0x2EEA09, 0xD1921C, 0xFE1DEB, 0x1CB129, 0xA73EE8, 0x8235F5, 0x2EBB44, 0x84E99C, 0x7026B4, 0x5F7E41, 0x3991D6, 0x398353, 0x39F49C, 0x845F8B, 0xBDF928, 0x3B1FF8, 0x97FFDE, 0x05980F, 0xEF2F11, 0x8B5A0A, 0x6D1F6D, 0x367ECF, 0x27CB09, 0xB74F46, 0x3F669E, 0x5FEA2D, 0x7527BA, 0xC7EBE5, 0xF17B3D, 0x0739F7, 0x8A5292, 0xEA6BFB, 0x5FB11F, 0x8D5D08, 0x560330, 0x46FC7B, 0x6BABF0, 0xCFBC20, 0x9AF436, 0x1DA9E3, 0x91615E, 0xE61B08, 0x659985, 0x5F14A0, 0x68408D, 0xFFD880, 0x4D7327, 0x310606, 0x1556CA, 0x73A8C9, 0x60E27B, 0xC08C6B])
+    end
+    if which is 1
+      set t to __as_bits([0x3FF921FB, 0x400921FB, 0x4012D97C, 0x401921FB, 0x401F6A7A, 0x4022D97C, 0x4025FDBB, 0x402921FB, 0x402C463A, 0x402F6A7A, 0x4031475C, 0x4032D97C, 0x40346B9C, 0x4035FDBB, 0x40378FDB, 0x403921FB, 0x403AB41B, 0x403C463A, 0x403DD85A, 0x403F6A7A, 0x40407E4C, 0x4041475C, 0x4042106C, 0x4042D97C, 0x4043A28C, 0x40446B9C, 0x404534AC, 0x4045FDBB, 0x4046C6CB, 0x40478FDB, 0x404858EB, 0x404921FB])
+    end
+    if which is 2
+      set t to __as_bits([__f64(0x3FF921FB, 0x40000000), __f64(0x3E74442D, 0x00000000), __f64(0x3CF84698, 0x80000000), __f64(0x3B78CC51, 0x60000000), __f64(0x39F01B83, 0x80000000), __f64(0x387A2520, 0x40000000), __f64(0x36E38222, 0x80000000), __f64(0x3569F31D, 0x00000000)])
+    end
+    set _ to poke64(slot, t)
+  end
+  return t
+end
+
+to __rtf_ksin with x y iy
+  set x to __as_float(x)
+  set y to __as_float(y)
+  set ix to bit_and(__fp_hi(x), 0x7FFFFFFF)
+  if ix < 0x3E400000
+    if f2i(x) is 0
+      return x
+    end
+  end
+  set z to x * x
+  set v to z * x
+  set r to __f64(0x3F811111, 0x1110F8A6) + z * (__f64(0xBF2A01A0, 0x19C161D5) + z * (__f64(0x3EC71DE3, 0x57B1FE7D) + z * (__f64(0xBE5AE5E6, 0x8A2B9CEB) + z * __f64(0x3DE5D93A, 0x5ACFD57C))))
+  if iy is 0
+    return x + v * (__f64(0xBFC55555, 0x55555549) + z * r)
+  end
+  return x - ((z * (0.5 * y - v * r) - y) - v * __f64(0xBFC55555, 0x55555549))
+end
+
+to __rtf_kcos with x y
+  set x to __as_float(x)
+  set y to __as_float(y)
+  set ix to bit_and(__fp_hi(x), 0x7FFFFFFF)
+  if ix < 0x3E400000
+    if f2i(x) is 0
+      return 1.0
+    end
+  end
+  set z to x * x
+  set r to z * (__f64(0x3FA55555, 0x5555554C) + z * (__f64(0xBF56C16C, 0x16C15177) + z * (__f64(0x3EFA01A0, 0x19CB1590) + z * (__f64(0xBE927E4F, 0x809C52AD) + z * (__f64(0x3E21EE9E, 0xBDB4B1C4) + z * __f64(0xBDA8FAE9, 0xBE8838D4))))))
+  if ix < 0x3FD33333
+    return 1.0 - (0.5 * z - (z * r - x * y))
+  end
+  if ix > 0x3FE90000
+    set qx to 0.28125
+  else
+    set qx to __rtf_words(ix - 0x00200000, 0)
+  end
+  set iz to 0.5 * z - qx
+  set a to 1.0 - qx
+  return a - (iz - (z * r - x * y))
+end
+
+to __rtf_ktan with x y iy
+  set x to __as_float(x)
+  set y to __as_float(y)
+  set hx to __fp_hi(x)
+  set ix to bit_and(hx, 0x7FFFFFFF)
+  if ix < 0x3E300000
+    if f2i(x) is 0
+      if bit_or(bit_or(ix, __fp_lo(x)), iy + 1) is 0
+        return 1.0 / fabs(x)
+      end
+      if iy is 1
+        return x
+      end
+      set w to x + y
+      set z to __rtf_set_lo(w, 0)
+      set v to y - (z - x)
+      set a to __f64(0xBFF00000, 0x00000000) / w
+      set t to __rtf_set_lo(a, 0)
+      set s to 1.0 + t * z
+      return t + a * (s + t * v)
+    end
+  end
+  if ix >= 0x3FE59428
+    if hx < 0
+      set x to fneg(x)
+      set y to fneg(y)
+    end
+    set z to __f64(0x3FE921FB, 0x54442D18) - x
+    set w to __f64(0x3C81A626, 0x33145C07) - y
+    set x to z + w
+    set y to 0.0
+  end
+  set z to x * x
+  set w to z * z
+  set r to __f64(0x3FC11111, 0x1110FE7A) + w * (__f64(0x3F9664F4, 0x8406D637) + w * (__f64(0x3F6D6D22, 0xC9560328) + w * (__f64(0x3F4344D8, 0xF2F26501) + w * (__f64(0x3F147E88, 0xA03792A6) + w * __f64(0xBEF375CB, 0xDB605373)))))
+  set v to z * (__f64(0x3FABA1BA, 0x1BB341FE) + w * (__f64(0x3F8226E3, 0xE96E8493) + w * (__f64(0x3F57DBC8, 0xFEE08315) + w * (__f64(0x3F3026F7, 0x1A8D1068) + w * (__f64(0x3F12B80F, 0x32F0A7E9) + w * __f64(0x3EFB2A70, 0x74BF7AD4))))))
+  set s to z * x
+  set r to y + z * (s * (r + v) + y)
+  set r to r + __f64(0x3FD55555, 0x55555563) * s
+  set w to x + r
+  if ix >= 0x3FE59428
+    set v to i2f(iy)
+    set sign to 1.0
+    if hx < 0
+      set sign to __f64(0xBFF00000, 0x00000000)
+    end
+    return sign * (v - 2.0 * (x - (w * w / (w + v) - r)))
+  end
+  if iy is 1
+    return w
+  end
+  set z to __rtf_set_lo(w, 0)
+  set v to r - (z - x)
+  set a to __f64(0xBFF00000, 0x00000000) / w
+  set t to __rtf_set_lo(a, 0)
+  set s to 1.0 + t * z
+  return t + a * (s + t * v)
+end
+
+# x reduced by n·pi/2: returns n, with the remainder as two doubles at
+# sdev_fmath + 0 and + 8.
+to __fp_rem_pio2 with x
+  set x to __as_float(x)
+  set fm to link_addr("sdev_fmath")
+  set hx to __fp_hi(x)
+  set ix to bit_and(hx, 0x7FFFFFFF)
+  if ix <= 0x3FE921FB
+    set _ to poke64(fm, x)
+    set _ to poke64(fm + 8, 0)
+    return 0
+  end
+  if ix < 0x4002D97C
+    if hx > 0
+      set z to x - __f64(0x3FF921FB, 0x54400000)
+      if ix is not 0x3FF921FB
+        set y0 to z - __f64(0x3DD0B461, 0x1A626331)
+        set y1 to (z - y0) - __f64(0x3DD0B461, 0x1A626331)
+      else
+        set z to z - __f64(0x3DD0B461, 0x1A600000)
+        set y0 to z - __f64(0x3BA3198A, 0x2E037073)
+        set y1 to (z - y0) - __f64(0x3BA3198A, 0x2E037073)
+      end
+      set _ to poke64(fm, y0)
+      set _ to poke64(fm + 8, y1)
+      return 1
+    end
+    set z to x + __f64(0x3FF921FB, 0x54400000)
+    if ix is not 0x3FF921FB
+      set y0 to z + __f64(0x3DD0B461, 0x1A626331)
+      set y1 to (z - y0) + __f64(0x3DD0B461, 0x1A626331)
+    else
+      set z to z + __f64(0x3DD0B461, 0x1A600000)
+      set y0 to z + __f64(0x3BA3198A, 0x2E037073)
+      set y1 to (z - y0) + __f64(0x3BA3198A, 0x2E037073)
+    end
+    set _ to poke64(fm, y0)
+    set _ to poke64(fm + 8, y1)
+    return 0 - 1
+  end
+  if ix <= 0x413921FB
+    set t to fabs(x)
+    set n to f2i(t * __f64(0x3FE45F30, 0x6DC9C883) + 0.5)
+    set fnn to i2f(n)
+    set r to t - fnn * __f64(0x3FF921FB, 0x54400000)
+    set w to fnn * __f64(0x3DD0B461, 0x1A626331)
+    set quick to 0
+    if n < 32
+      if ix is not peek64(__fp_table(1) + 8 * n)
+        set quick to 1
+      end
+    end
+    set y0 to r - w
+    if quick is 0
+      set j to bit_shr(ix, 20)
+      set i to j - bit_and(bit_shr(__as_bits(y0), 52), 0x7FF)
+      if i > 16
+        set t to r
+        set w to fnn * __f64(0x3DD0B461, 0x1A600000)
+        set r to t - w
+        set w to fnn * __f64(0x3BA3198A, 0x2E037073) - ((t - r) - w)
+        set y0 to r - w
+        set i to j - bit_and(bit_shr(__as_bits(y0), 52), 0x7FF)
+        if i > 49
+          set t to r
+          set w to fnn * __f64(0x3BA3198A, 0x2E000000)
+          set r to t - w
+          set w to fnn * __f64(0x397B839A, 0x252049C1) - ((t - r) - w)
+          set y0 to r - w
+        end
+      end
+    end
+    set y1 to (r - y0) - w
+    if hx < 0
+      set _ to poke64(fm, fneg(y0))
+      set _ to poke64(fm + 8, fneg(y1))
+      return 0 - n
+    end
+    set _ to poke64(fm, y0)
+    set _ to poke64(fm + 8, y1)
+    return n
+  end
+  if ix >= 0x7FF00000
+    set _ to poke64(fm, x - x)
+    set _ to poke64(fm + 8, x - x)
+    return 0
+  end
+  # Large: |x| as three 24-bit pieces, then the general reduction.
+  set e0 to bit_shr(ix, 20) - 1046
+  set z to __rtf_words(ix - e0 * 0x100000, __fp_lo(x))
+  set tx to fm + 16
+  set i to 0
+  while i < 2
+    set piece to i2f(f2i(z))
+    set _ to poke64(tx + i * 8, piece)
+    set z to (z - piece) * __f64(0x41700000, 0x00000000)
+    set i to i + 1
+  end
+  set _ to poke64(tx + 16, z)
+  set nx to 3
+  while __as_float(peek64(tx + (nx - 1) * 8)) is 0.0
+    set nx to nx - 1
+  end
+  set n to __fp_kernel_rem_pio2(e0, nx)
+  if hx < 0
+    set _ to poke64(fm, fneg(__as_float(peek64(fm))))
+    set _ to poke64(fm + 8, fneg(__as_float(peek64(fm + 8))))
+    return 0 - n
+  end
+  return n
+end
+
+# fdlibm's __kernel_rem_pio2 with prec = 2, over sdev_fmath: x[] at 16,
+# iq[] at 64, f[] at 224, fq[] at 384, q[] at 544.
+to __fp_kernel_rem_pio2 with e0 nx
+  set fm to link_addr("sdev_fmath")
+  set xs to fm + 16
+  set iq to fm + 64
+  set fa to fm + 224
+  set fq to fm + 384
+  set q to fm + 544
+  set ipio2 to __fp_table(0) + 8
+  set pio2 to __fp_table(2) + 8
+  set jk to 4
+  set jp to jk
+  set jx to nx - 1
+  set jv to (e0 - 3) / 24
+  if jv < 0
+    set jv to 0
+  end
+  set q0 to e0 - 24 * (jv + 1)
+  set j to jv - jx
+  set m to jx + jk
+  set i to 0
+  while i <= m
+    if j < 0
+      set _ to poke64(fa + i * 8, 0.0)
+    else
+      set _ to poke64(fa + i * 8, i2f(peek64(ipio2 + j * 8)))
+    end
+    set i to i + 1
+    set j to j + 1
+  end
+  set i to 0
+  while i <= jk
+    set fw to 0.0
+    set j to 0
+    while j <= jx
+      set fw to fw + __as_float(peek64(xs + j * 8)) * __as_float(peek64(fa + (jx + i - j) * 8))
+      set j to j + 1
+    end
+    set _ to poke64(q + i * 8, fw)
+    set i to i + 1
+  end
+  set jz to jk
+  while 1
+    set i to 0
+    set j to jz
+    set z to __as_float(peek64(q + jz * 8))
+    while j > 0
+      set fw to i2f(f2i(__f64(0x3E700000, 0x00000000) * z))
+      set _ to poke64(iq + i * 8, f2i(z - __f64(0x41700000, 0x00000000) * fw))
+      set z to __as_float(peek64(q + (j - 1) * 8)) + fw
+      set i to i + 1
+      set j to j - 1
+    end
+    set z to __rtf_scalbn(z, q0)
+    set z to z - 8.0 * ffloor(z * 0.125)
+    set n to f2i(z)
+    set z to z - i2f(n)
+    set ih to 0
+    if q0 > 0
+      set i to bit_shr(peek64(iq + (jz - 1) * 8), 24 - q0)
+      set n to n + i
+      set _ to poke64(iq + (jz - 1) * 8, peek64(iq + (jz - 1) * 8) - bit_shl(i, 24 - q0))
+      set ih to bit_shr(peek64(iq + (jz - 1) * 8), 23 - q0)
+    else
+      if q0 is 0
+        set ih to bit_shr(peek64(iq + (jz - 1) * 8), 23)
+      else
+        if z >= 0.5
+          set ih to 2
+        end
+      end
+    end
+    if ih > 0
+      set n to n + 1
+      set carry to 0
+      set i to 0
+      while i < jz
+        set j to peek64(iq + i * 8)
+        if carry is 0
+          if j is not 0
+            set carry to 1
+            set _ to poke64(iq + i * 8, 0x1000000 - j)
+          end
+        else
+          set _ to poke64(iq + i * 8, 0xFFFFFF - j)
+        end
+        set i to i + 1
+      end
+      if q0 is 1
+        set _ to poke64(iq + (jz - 1) * 8, bit_and(peek64(iq + (jz - 1) * 8), 0x7FFFFF))
+      end
+      if q0 is 2
+        set _ to poke64(iq + (jz - 1) * 8, bit_and(peek64(iq + (jz - 1) * 8), 0x3FFFFF))
+      end
+      if ih is 2
+        set z to 1.0 - z
+        if carry is not 0
+          set z to z - __rtf_scalbn(1.0, q0)
+        end
+      end
+    end
+    set again to 0
+    if z is 0.0
+      set j to 0
+      set i to jz - 1
+      while i >= jk
+        set j to bit_or(j, peek64(iq + i * 8))
+        set i to i - 1
+      end
+      if j is 0
+        set k to 1
+        while jk >= k and peek64(iq + (jk - k) * 8) is 0
+          set k to k + 1
+        end
+        set i to jz + 1
+        while i <= jz + k
+          set _ to poke64(fa + (jx + i) * 8, i2f(peek64(ipio2 + (jv + i) * 8)))
+          set fw to 0.0
+          set j to 0
+          while j <= jx
+            set fw to fw + __as_float(peek64(xs + j * 8)) * __as_float(peek64(fa + (jx + i - j) * 8))
+            set j to j + 1
+          end
+          set _ to poke64(q + i * 8, fw)
+          set i to i + 1
+        end
+        set jz to jz + k
+        set again to 1
+      end
+    end
+    if again is 0
+      break
+    end
+  end
+  if z is 0.0
+    set jz to jz - 1
+    set q0 to q0 - 24
+    while peek64(iq + jz * 8) is 0
+      set jz to jz - 1
+      set q0 to q0 - 24
+    end
+  else
+    set z to __rtf_scalbn(z, 0 - q0)
+    if z >= __f64(0x41700000, 0x00000000)
+      set fw to i2f(f2i(__f64(0x3E700000, 0x00000000) * z))
+      set _ to poke64(iq + jz * 8, f2i(z - __f64(0x41700000, 0x00000000) * fw))
+      set jz to jz + 1
+      set q0 to q0 + 24
+      set _ to poke64(iq + jz * 8, f2i(fw))
+    else
+      set _ to poke64(iq + jz * 8, f2i(z))
+    end
+  end
+  set fw to __rtf_scalbn(1.0, q0)
+  set i to jz
+  while i >= 0
+    set _ to poke64(q + i * 8, fw * i2f(peek64(iq + i * 8)))
+    set fw to fw * __f64(0x3E700000, 0x00000000)
+    set i to i - 1
+  end
+  set i to jz
+  while i >= 0
+    set fw to 0.0
+    set k to 0
+    while k <= jp and k <= jz - i
+      set fw to fw + __as_float(peek64(pio2 + k * 8)) * __as_float(peek64(q + (i + k) * 8))
+      set k to k + 1
+    end
+    set _ to poke64(fq + (jz - i) * 8, fw)
+    set i to i - 1
+  end
+  set fw to 0.0
+  set i to jz
+  while i >= 0
+    set fw to fw + __as_float(peek64(fq + i * 8))
+    set i to i - 1
+  end
+  if ih is 0
+    set _ to poke64(fm, fw)
+  else
+    set _ to poke64(fm, fneg(fw))
+  end
+  set fw to __as_float(peek64(fq)) - fw
+  set i to 1
+  while i <= jz
+    set fw to fw + __as_float(peek64(fq + i * 8))
+    set i to i + 1
+  end
+  if ih is 0
+    set _ to poke64(fm + 8, fw)
+  else
+    set _ to poke64(fm + 8, fneg(fw))
+  end
+  return bit_and(n, 7)
+end
+
+to __rtf_sin with x
+  set x to __as_float(x)
+  set ix to bit_and(__fp_hi(x), 0x7FFFFFFF)
+  if ix <= 0x3FE921FB
+    return __rtf_ksin(x, 0.0, 0)
+  end
+  if ix >= 0x7FF00000
+    return x - x
+  end
+  set n to bit_and(__fp_rem_pio2(x), 3)
+  set fm to link_addr("sdev_fmath")
+  set y0 to __as_float(peek64(fm))
+  set y1 to __as_float(peek64(fm + 8))
+  if n is 0
+    return __rtf_ksin(y0, y1, 1)
+  end
+  if n is 1
+    return __rtf_kcos(y0, y1)
+  end
+  if n is 2
+    return fneg(__rtf_ksin(y0, y1, 1))
+  end
+  return fneg(__rtf_kcos(y0, y1))
+end
+
+to __rtf_cos with x
+  set x to __as_float(x)
+  set ix to bit_and(__fp_hi(x), 0x7FFFFFFF)
+  if ix <= 0x3FE921FB
+    return __rtf_kcos(x, 0.0)
+  end
+  if ix >= 0x7FF00000
+    return x - x
+  end
+  set n to bit_and(__fp_rem_pio2(x), 3)
+  set fm to link_addr("sdev_fmath")
+  set y0 to __as_float(peek64(fm))
+  set y1 to __as_float(peek64(fm + 8))
+  if n is 0
+    return __rtf_kcos(y0, y1)
+  end
+  if n is 1
+    return fneg(__rtf_ksin(y0, y1, 1))
+  end
+  if n is 2
+    return fneg(__rtf_kcos(y0, y1))
+  end
+  return __rtf_ksin(y0, y1, 1)
+end
+
+to __rtf_tan with x
+  set x to __as_float(x)
+  set ix to bit_and(__fp_hi(x), 0x7FFFFFFF)
+  if ix <= 0x3FE921FB
+    return __rtf_ktan(x, 0.0, 1)
+  end
+  if ix >= 0x7FF00000
+    return x - x
+  end
+  set n to __fp_rem_pio2(x)
+  set fm to link_addr("sdev_fmath")
+  return __rtf_ktan(__as_float(peek64(fm)), __as_float(peek64(fm + 8)), 1 - bit_and(n, 1) * 2)
+end
+
+# ---- pow -------------------------------------------------------------------------
+
+to __rtf_pow with x y
+  set x to __as_float(x)
+  set y to __as_float(y)
+  set hx to __fp_hi(x)
+  set lx to __fp_lo(x)
+  set hy to __fp_hi(y)
+  set ly to __fp_lo(y)
+  set ix to bit_and(hx, 0x7fffffff)
+  set iy to bit_and(hy, 0x7fffffff)
+  if bit_or(iy, ly) is 0
+    return 1.0
+  end
+  if ix > 0x7ff00000 or (ix is 0x7ff00000 and lx is not 0) or iy > 0x7ff00000 or (iy is 0x7ff00000 and ly is not 0)
+    return x + y
+  end
+  # yisint: 0 not an integer, 1 an odd integer, 2 an even one (x < 0 only)
+  set yisint to 0
+  if hx < 0
+    if iy >= 0x43400000
+      set yisint to 2
+    else
+      if iy >= 0x3ff00000
+        set k to bit_shr(iy, 20) - 0x3ff
+        if k > 20
+          set j to bit_shr(ly, 52 - k)
+          if bit_shl(j, 52 - k) is ly
+            set yisint to 2 - bit_and(j, 1)
+          end
+        else
+          if ly is 0
+            set j to bit_shr(iy, 20 - k)
+            if bit_shl(j, 20 - k) is iy
+              set yisint to 2 - bit_and(j, 1)
+            end
+          end
+        end
+      end
+    end
+  end
+  if ly is 0
+    if iy is 0x7ff00000
+      if bit_or(ix - 0x3ff00000, lx) is 0
+        return y - y
+      end
+      if ix >= 0x3ff00000
+        if hy >= 0
+          return y
+        end
+        return 0.0
+      end
+      if hy < 0
+        return fneg(y)
+      end
+      return 0.0
+    end
+    if iy is 0x3ff00000
+      if hy < 0
+        return 1.0 / x
+      end
+      return x
+    end
+    if hy is 0x40000000
+      return x * x
+    end
+    if hy is 0x3fe00000
+      if hx >= 0
+        return fsqrt(x)
+      end
+    end
+  end
+  set ax to fabs(x)
+  if lx is 0
+    if ix is 0x7ff00000 or ix is 0 or ix is 0x3ff00000
+      set z to ax
+      if hy < 0
+        set z to 1.0 / z
+      end
+      if hx < 0
+        if bit_or(ix - 0x3ff00000, yisint) is 0
+          set z to __rtf_words(0x7FF40000, 0)
+        else
+          if yisint is 1
+            set z to fneg(z)
+          end
+        end
+      end
+      return z
+    end
+  end
+  set n to 1
+  if hx < 0
+    set n to 0
+  end
+  if bit_or(n, yisint) is 0
+    return __rtf_words(0x7FF40000, 0)
+  end
+  set s to 1.0
+  if n is 0 and yisint is 1
+    set s to __f64(0xBFF00000, 0x00000000)
+  end
+  if iy > 0x41e00000
+    if iy > 0x43f00000
+      if ix <= 0x3fefffff
+        if hy < 0
+          return __f64(0x7E37E43C, 0x8800759C) * __f64(0x7E37E43C, 0x8800759C)
+        end
+        return __f64(0x01A56E1F, 0xC2F8F359) * __f64(0x01A56E1F, 0xC2F8F359)
+      end
+      if ix >= 0x3ff00000
+        if hy > 0
+          return __f64(0x7E37E43C, 0x8800759C) * __f64(0x7E37E43C, 0x8800759C)
+        end
+        return __f64(0x01A56E1F, 0xC2F8F359) * __f64(0x01A56E1F, 0xC2F8F359)
+      end
+    end
+    if ix < 0x3fefffff
+      if hy < 0
+        return s * __f64(0x7E37E43C, 0x8800759C) * __f64(0x7E37E43C, 0x8800759C)
+      end
+      return s * __f64(0x01A56E1F, 0xC2F8F359) * __f64(0x01A56E1F, 0xC2F8F359)
+    end
+    if ix > 0x3ff00000
+      if hy > 0
+        return s * __f64(0x7E37E43C, 0x8800759C) * __f64(0x7E37E43C, 0x8800759C)
+      end
+      return s * __f64(0x01A56E1F, 0xC2F8F359) * __f64(0x01A56E1F, 0xC2F8F359)
+    end
+    set t to ax - 1.0
+    set w to (t * t) * (0.5 - t * (0.3333333333333333333333 - t * 0.25))
+    set u to __f64(0x3FF71547, 0x60000000) * t
+    set v to t * __f64(0x3E54AE0B, 0xF85DDF44) - w * __f64(0x3FF71547, 0x652B82FE)
+    set t1 to __rtf_set_lo(u + v, 0)
+    set t2 to v - (t1 - u)
+  else
+    set t1 to __rtf_pow_log2(ax, ix)
+    set t2 to __as_float(peek64(link_addr("sdev_fmath") + 16))
+  end
+  # (y1 + y2) · (t1 + t2), then 2^that.
+  set y1 to __rtf_set_lo(y, 0)
+  set p_l to (y - y1) * t1 + y * t2
+  set p_h to y1 * t1
+  set z to p_l + p_h
+  set j to __fp_hi(z)
+  set i to __fp_lo(z)
+  if j >= 0x40900000
+    if bit_or(j - 0x40900000, i) is not 0
+      return s * __f64(0x7E37E43C, 0x8800759C) * __f64(0x7E37E43C, 0x8800759C)
+    end
+    if p_l + __f64(0x3C971547, 0x652B82FE) > z - p_h
+      return s * __f64(0x7E37E43C, 0x8800759C) * __f64(0x7E37E43C, 0x8800759C)
+    end
+  else
+    if bit_and(j, 0x7fffffff) >= 0x4090cc00
+      if bit_or(bit_and(j - 0xc090cc00, 0xffff_ffff), i) is not 0
+        return s * __f64(0x01A56E1F, 0xC2F8F359) * __f64(0x01A56E1F, 0xC2F8F359)
+      end
+      if p_l <= z - p_h
+        return s * __f64(0x01A56E1F, 0xC2F8F359) * __f64(0x01A56E1F, 0xC2F8F359)
+      end
+    end
+  end
+  set i to bit_and(j, 0x7fffffff)
+  set k to bit_shr(i, 20) - 0x3ff
+  set n to 0
+  if i > 0x3fe00000
+    set n to j + bit_shr(0x00100000, k + 1)
+    set k to bit_shr(bit_and(n, 0x7fffffff), 20) - 0x3ff
+    set t to __rtf_words(bit_and(n, bit_not(bit_shr(0x000fffff, k))), 0)
+    set n to bit_shr(bit_or(bit_and(n, 0x000fffff), 0x00100000), 20 - k)
+    if j < 0
+      set n to 0 - n
+    end
+    set p_h to p_h - t
+  end
+  set t to __rtf_set_lo(p_l + p_h, 0)
+  set u to t * __f64(0x3FE62E43, 0x00000000)
+  set v to (p_l - (t - p_h)) * __f64(0x3FE62E42, 0xFEFA39EF) + t * __f64(0xBE205C61, 0x0CA86C39)
+  set z to u + v
+  set w to v - (z - u)
+  set t to z * z
+  set t1 to z - t * (__f64(0x3FC55555, 0x5555553E) + t * (__f64(0xBF66C16C, 0x16BEBD93) + t * (__f64(0x3F11566A, 0xAF25DE2C) + t * (__f64(0xBEBBBD41, 0xC5D26BF1) + t * __f64(0x3E663769, 0x72BEA4D0)))))
+  set r to (z * t1) / ((t1 - 2.0) - (w + z * w))
+  set z to 1.0 - (r - z)
+  set j to __fp_hi(z) + n * 0x100000
+  if j < 0x100000
+    set z to __rtf_scalbn(z, n)
+  else
+    set z to __rtf_set_hi(z, __fp_hi(z) + n * 0x100000)
+  end
+  return s * z
+end
+
+# pow's log2(ax) = t1 + t2 for |y| <= 2^31: returns t1, leaves t2 at
+# sdev_fmath + 16. (ix is ax's high word.)
+to __rtf_pow_log2 with ax ix
+  set ax to __as_float(ax)
+  set n to 0
+  if ix < 0x00100000
+    set ax to ax * __f64(0x43400000, 0x00000000)
+    set n to n - 53
+    set ix to __fp_hi(ax)
+  end
+  set n to n + bit_shr(ix, 20) - 0x3ff
+  set j to bit_and(ix, 0x000fffff)
+  set ix to bit_or(j, 0x3ff00000)
+  set k to 0
+  if j > 0x3988E
+    if j < 0xBB67A
+      set k to 1
+    else
+      set n to n + 1
+      set ix to ix - 0x00100000
+    end
+  end
+  set ax to __rtf_set_hi(ax, ix)
+  set bp to 1.0
+  set dp_h to 0.0
+  set dp_l to 0.0
+  if k is 1
+    set bp to 1.5
+    set dp_h to __f64(0x3FE2B803, 0x40000000)
+    set dp_l to __f64(0x3E4CFDEB, 0x43CFD006)
+  end
+  set u to ax - bp
+  set v to 1.0 / (ax + bp)
+  set ss to u * v
+  set s_h to __rtf_set_lo(ss, 0)
+  set t_h to __rtf_words(bit_or(bit_shr(ix, 1), 0x20000000) + 0x00080000 + k * 0x40000, 0)
+  set t_l to ax - (t_h - bp)
+  set s_l to v * ((u - s_h * t_h) - s_h * t_l)
+  set s2 to ss * ss
+  set r to s2 * s2 * (__f64(0x3FE33333, 0x33333303) + s2 * (__f64(0x3FDB6DB6, 0xDB6FABFF) + s2 * (__f64(0x3FD55555, 0x518F264D) + s2 * (__f64(0x3FD17460, 0xA91D4101) + s2 * (__f64(0x3FCD864A, 0x93C9DB65) + s2 * __f64(0x3FCA7E28, 0x4A454EEF))))))
+  set r to r + s_l * (s_h + ss)
+  set s2 to s_h * s_h
+  set t_h to __rtf_set_lo(3.0 + s2 + r, 0)
+  set t_l to r - ((t_h - 3.0) - s2)
+  set u to s_h * t_h
+  set v to s_l * t_h + t_l * ss
+  set p_h to __rtf_set_lo(u + v, 0)
+  set p_l to v - (p_h - u)
+  set z_h to __f64(0x3FEEC709, 0xE0000000) * p_h
+  set z_l to __f64(0xBE3E2FE0, 0x145B01F5) * p_h + p_l * __f64(0x3FEEC709, 0xDC3A03FD) + dp_l
+  set t to i2f(n)
+  set t1 to __rtf_set_lo(((z_h + z_l) + dp_h) + t, 0)
+  set _ to poke64(link_addr("sdev_fmath") + 16, z_l - (((t1 - t) - dp_h) - z_h))
+  return t1
+end
+
+# The math builtins. sin, cos and tan share sdev_fmath, so interrupts wait.
+to __rt_fsin with x
+  set saved to __rt_irq_save()
+  set r to __rtf_sin(x)
+  set _ to __rt_irq_restore(saved)
+  return r
+end
+
+to __rt_fcos with x
+  set saved to __rt_irq_save()
+  set r to __rtf_cos(x)
+  set _ to __rt_irq_restore(saved)
+  return r
+end
+
+to __rt_ftan with x
+  set saved to __rt_irq_save()
+  set r to __rtf_tan(x)
+  set _ to __rt_irq_restore(saved)
+  return r
+end
+
+to __rt_fexp with x
+  return __rtf_exp(x)
+end
+
+to __rt_flog with x
+  return __rtf_log(x)
+end
+
+to __rt_fpow with x y
+  set saved to __rt_irq_save()
+  set r to __rtf_pow(x, y)
+  set _ to __rt_irq_restore(saved)
+  return r
+end

@@ -1,4 +1,4 @@
-// SDEV → RISC-V (RV64IMA) assembly for freestanding / bare-metal targets.
+// SDEV → RISC-V (RV64IMAFD) assembly for freestanding / bare-metal targets.
 //
 // Emits a GNU-syntax `.s` file that, assembled together with
 // `runtime-riscv64.s` and linked with a linker script (default:
@@ -44,6 +44,13 @@ const R = ['a0', 'a1', 'a2', 'a3', 'a4', 'a5'];
 const fits12 = (n) => n >= -2048 && n <= 2047;
 
 const LOAD = { peek8: 'lbu', peek16: 'lhu', peek32: 'lwu', peek64: 'ld' };
+const FOP = { '+': 'fadd.d', '-': 'fsub.d', '*': 'fmul.d', '/': 'fdiv.d' };
+const FCMP = {
+  '<': ['flt.d', 'ft0', 'ft1'], '>': ['flt.d', 'ft1', 'ft0'], '<=': ['fle.d', 'ft0', 'ft1'],
+  '>=': ['fle.d', 'ft1', 'ft0'], is: ['feq.d', 'ft0', 'ft1'], isnot: ['feq.d', 'ft0', 'ft1'],
+};
+const FUN = { fneg: 'fneg.d', fabs: 'fabs.d', fsqrt: 'fsqrt.d' };
+const ROUND = { ffloor: 'rdn', fceil: 'rup', fround: 'rne' };
 const STORE = { poke8: 'sb', poke16: 'sh', poke32: 'sw', poke64: 'sd' };
 const ZEXT32 = ['slli a0, a0, 32', 'srli a0, a0, 32'];
 // Intrinsic bodies. Arguments arrive as the frontend places them: one in a0,
@@ -138,6 +145,63 @@ export const RISCV64 = {
   push(em, r) { em.I('addi sp, sp, -16'); em.I(`sd ${R[r]}, 0(sp)`); },
   pop(em, r) { em.I(`ld ${R[r]}, 0(sp)`); em.I('addi sp, sp, 16'); },
   mov(em, d, s) { em.I(`mv ${R[d]}, ${R[s]}`); },
+  // ---- floats: double bits in x registers, ft0..ft2 for one operation ----
+  fbinop(em, op, a, b) {
+    em.I(`fmv.d.x ft0, ${a}`);
+    em.I(`fmv.d.x ft1, ${b}`);
+    em.I(`${FOP[op]} ft0, ft0, ft1`);
+    em.I('fmv.x.d a0, ft0');
+  },
+  // t0 = (a op b), false for NaN; `is not` comes back as feq, to invert.
+  fcmpTo(em, op, a, b) {
+    em.I(`fmv.d.x ft0, ${a}`);
+    em.I(`fmv.d.x ft1, ${b}`);
+    const [ins, x, y] = FCMP[op];
+    em.I(`${ins} t0, ${x}, ${y}`);
+  },
+  fcompare(em, op, a, b) {
+    this.fcmpTo(em, op, a, b);
+    em.I(op === 'isnot' ? 'xori a0, t0, 1' : 'mv a0, t0');
+  },
+  fbranch(em, op, label, ifTrue, a, b) {
+    this.fcmpTo(em, op, a, b);
+    em.I(`${ifTrue !== (op === 'isnot') ? 'bnez' : 'beqz'} t0, ${label}`);
+  },
+  // R0 = f(R0). f2i truncates toward zero and saturates, NaN gives 0 (as on
+  // ARM64). Without Zfa there is no round-to-integral: values below 2^52
+  // convert through an integer in the wanted rounding mode and keep their
+  // sign; larger ones, infinities and NaN are already whole.
+  fUnary(em, name) {
+    if (name === 'i2f') { em.I('fcvt.d.l ft0, a0'); em.I('fmv.x.d a0, ft0'); return; }
+    em.I('fmv.d.x ft0, a0');
+    if (name === 'f2i') {
+      em.I('fcvt.l.d a0, ft0, rtz');
+      em.I('feq.d t0, ft0, ft0');
+      em.I('neg t0, t0');
+      em.I('and a0, a0, t0');
+      return;
+    }
+    if (ROUND[name]) {
+      const skip = em.gensym('fround');
+      em.I('fabs.d ft1, ft0');
+      em.I('li t0, 0x4330000000000000');
+      em.I('fmv.d.x ft2, t0');
+      em.I('flt.d t0, ft1, ft2');
+      em.I(`beqz t0, ${skip}`);
+      em.I(`fcvt.l.d t0, ft0, ${ROUND[name]}`);
+      em.I('fcvt.d.l ft1, t0');
+      em.I('fsgnj.d ft0, ft1, ft0');
+      em.label(skip);
+    } else {
+      em.I(`${FUN[name]} ft0, ft0`);
+    }
+    em.I('fmv.x.d a0, ft0');
+  },
+  fbyte(em) {                        // R0 = byte R1 of R0
+    em.I('slli a1, a1, 3');
+    em.I('srl a0, a0, a1');
+    em.I('andi a0, a0, 255');
+  },
   ZERO: 'zero',
   ZERO_RESULT: 'li a0, 0',
   // Loads and stores take a signed 12-bit offset.
@@ -313,7 +377,7 @@ export const RISCV64 = {
   },
 };
 
-/** Compile v2 source to RISC-V (RV64IMA) assembly for a freestanding target. */
+/** Compile v2 source to RISC-V (RV64IMAFD) assembly for a freestanding target. */
 export function generateAsmRiscv64(source, opts = {}) {
   return generateAsmBaremetal(source, RISCV64, opts);
 }

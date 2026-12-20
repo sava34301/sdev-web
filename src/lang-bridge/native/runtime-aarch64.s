@@ -13,7 +13,8 @@
 //   sdev_task_entry   first code a new task runs: fn(arg), then finish
 //   the task switch (svc #0 / timer IRQ), the vectors and the weak
 //   memcpy/memset/memmove/memcmp for linked C
-//   the tables (task state/sp/result/stacks, heap pointer, timer slice),
+//   the tables (task state/sp/result/stacks, heap pointer, timer slice,
+//                     sdev_fscratch/sdev_fmath for runtime-float.sdev),
 //                     made global for link_addr
 //
 // The serial port is a PL011 UART at __uart_base (set by the linker script).
@@ -417,6 +418,16 @@ sdev_slice:
     .quad 0
 sdev_heap_next:
     .quad 0
+    // Scratch for runtime-float.sdev: five bignums and the digits of the
+    // float being printed (used with interrupts masked).
+    .globl sdev_fscratch
+sdev_fscratch:
+    .space 2048
+    // Scratch for the math functions (results, fdlibm's work arrays, and
+    // pointers to their constant tables, built on first use).
+    .globl sdev_fmath
+sdev_fmath:
+    .space 1088
     .globl sdev_task_cur
 sdev_task_cur:
     .quad 0

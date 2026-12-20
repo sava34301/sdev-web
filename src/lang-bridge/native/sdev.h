@@ -14,10 +14,11 @@
  *
  * C code may use the stack, globals and these runtime services. memcpy,
  * memmove, memset and memcmp are provided (a linked C library's own win).
- * On aarch64 C may use floating point and SIMD: interrupts and task switches
- * save those registers. The riscv64 target is RV64IMA: C is built without
- * F/D, and floating point needs the compiler's soft-float helpers (link
- * libgcc or compiler-rt with --link).
+ * C may use floating point (and SIMD on aarch64): interrupts and task
+ * switches save those registers. The riscv64 target is RV64IMAFD and C is
+ * built for the lp64 ABI: hardware FP instructions, with doubles passed in
+ * integer registers; a few operations may still want the compiler's runtime
+ * helpers (link libgcc or compiler-rt with --link).
  */
 #ifndef SDEV_H
 #define SDEV_H
