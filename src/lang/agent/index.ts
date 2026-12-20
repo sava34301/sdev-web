@@ -31,6 +31,7 @@ import {
   learnFromProgram, type AgentMemory, understandKey, recallResult, rememberResult,
 } from './memory';
 import type { UnderstandOptions, UnderstandResult } from './types';
+import { maskShapes, unmaskShapes, type MaskedShapes } from './shapes';
 import { maskBoardBlocks, unmaskBoardBlocks, withoutBoardBlocks, readBoardPieces, type BoardPiece } from './boards';
 import { BOARD_GUIDE, findBoardSpans, unknownBoardLines, readBoardBlock } from '../hardware/understand';
 import { CANONICAL as CANONICAL_WORDS, type Intent } from './vocabulary';
@@ -60,6 +61,8 @@ interface Prepared {
   memory: AgentMemory;
   /** hardware board blocks set aside while reading (see ./boards.ts) */
   boards: BoardPiece[];
+  /** shape blocks and views set aside while reading (see ./shapes.ts) */
+  shapes: MaskedShapes;
   /** the file as written, board blocks included */
   original: string;
 }
@@ -72,7 +75,10 @@ function begin(source: string, opts: UnderstandOptions): Prepared {
   // sdev:ai files are translated to canonical sdev before anything else reads them
   const original = isAiDialect(source) ? aiToSdev(source) : directives.source;
   // Board blocks are firmware for the hardware transpiler, not sdev to read.
-  const { source: stripped, blocks: boards } = maskBoardBlocks(original);
+  const { source: unboarded, blocks: boards } = maskBoardBlocks(original);
+  // Shape blocks are memory layouts: also set aside, so reading never touches them.
+  const shapes = maskShapes(unboarded);
+  const stripped = shapes.source;
   const memory = loadMemory();
   // Saved readings from an older understander may be wrong — start them over.
   if (memory.agent !== AGENT_VERSION) {
@@ -87,7 +93,7 @@ function begin(source: string, opts: UnderstandOptions): Prepared {
       if (k && memory.lines[k]) delete memory.lines[k];
     }
   }
-  return { mode, brain, learn, stripped, memory, boards, original };
+  return { mode, brain, learn, stripped, memory, boards, shapes, original };
 }
 
 /**
@@ -99,6 +105,20 @@ function shapeMistake(source: string): boolean {
   if (!hasClassicShapes(source)) return false;
   try { desugarClassicShapes(source); return false; } catch { return true; }
 }
+
+/** Shape names (and their stand-in calls) count as defined while the file is read. */
+function withShapeNames(opts: UnderstandOptions, prep: Prepared): UnderstandOptions {
+  if (!prep.shapes.names.length) return opts;
+  return { ...opts, projectNames: [...(opts.projectNames ?? []), ...prep.shapes.names] };
+}
+
+/** The reading with shapes and board blocks back; null when the shapes did not survive it. */
+function putBack(prep: Prepared, source: string, boardTexts?: string[]): string | null {
+  const shaped = unmaskShapes(source, prep.shapes);
+  return shaped === null ? null : unmaskBoardBlocks(shaped, prep.boards, boardTexts);
+}
+
+const SHAPES_KEPT = { line: 0, from: '', to: '', why: 'the reading did not keep the shapes intact — your file was kept as written', source: 'rules' as const };
 
 function skip(source: string, mode: AgentMode): UnderstandResult {
   return { source, changed: false, mode, notes: [], learned: {}, unresolved: [], brainUsed: 'none' };
@@ -126,7 +146,7 @@ function dialectWordMap(opts: UnderstandOptions): Map<string, Intent> {
 }
 
 /** Bumped whenever the understander changes how it reads files, so saved readings from older versions are never reused. */
-export const AGENT_VERSION = 'u8';
+export const AGENT_VERSION = 'u9';
 
 /** Which engine produced the last rule rewrite. */
 export let lastEngine: 'sdev' | 'ts' = 'ts';
@@ -216,12 +236,13 @@ export function understand(source: string, opts: UnderstandOptions = {}): Unders
   const prep = begin(source, opts);
   if (prep.mode === 'off') return skip(prep.original, 'off');
   if (shapeMistake(prep.original)) return skip(prep.original, prep.mode);
+  opts = withShapeNames(opts, prep);
 
   const rules = runRules(prep, opts);
-  finish(prep, rules.source, rules.learned);
-
   const hw = readBoardPieces(prep.boards);
-  const out = unmaskBoardBlocks(rules.source, prep.boards, hw.texts);
+  const out = putBack(prep, rules.source, hw.texts);
+  if (out === null) return { ...skip(prep.original, prep.mode), notes: [...rules.notes, SHAPES_KEPT] };
+  finish(prep, rules.source, rules.learned);
   return {
     source: out,
     changed: out !== prep.original,
@@ -243,6 +264,7 @@ export async function understandAsync(source: string, opts: UnderstandOptions = 
   const prep = begin(source, opts);
   if (prep.mode === 'off') return skip(prep.original, 'off');
   if (shapeMistake(prep.original)) return skip(prep.original, prep.mode);
+  opts = withShapeNames(opts, prep);
 
   // Already understood this exact file before? Reuse it — no thinking twice.
   const key = understandKey(source, JSON.stringify([AGENT_VERSION, opts.dialect ?? null, opts.projectNames ?? [], prep.mode, prep.brain]));
@@ -283,10 +305,15 @@ export async function understandAsync(source: string, opts: UnderstandOptions = 
     boardUnresolved = asked.unresolved;
     if (asked.used !== 'none') brainUsed = asked.used;
   }
-  const out = unmaskBoardBlocks(current, prep.boards, hw.texts);
+  const shaped = putBack(prep, current, hw.texts);
+  if (shaped === null) {
+    notes.push(SHAPES_KEPT);
+    current = prep.stripped;
+  }
+  const out = shaped ?? prep.original;
 
   // Only keep answers that hold together, so a bad reading is never frozen in.
-  if (parses(current) && boardUnresolved.length === 0 && (rules.done || brainUsed !== 'none' || unknownNames(current).length === 0)) rememberResult(prep.memory, key, out);
+  if (shaped !== null && parses(current) && boardUnresolved.length === 0 && (rules.done || brainUsed !== 'none' || unknownNames(current).length === 0)) rememberResult(prep.memory, key, out);
   finish(prep, current, rules.learned);
   lastUnderstood.set(source, current);
   if (lastUnderstood.size > 20) lastUnderstood.delete(lastUnderstood.keys().next().value as string);
@@ -455,6 +482,7 @@ export async function reconsider(source: string, error: string, opts: Understand
   if (isCortexSource(source)) return null;
   const prep = begin(source, opts);
   if (prep.mode === 'off' || prep.brain === 'none') return null;
+  opts = withShapeNames(opts, prep);
   const draft = (lastUnderstood.get(source) ?? prep.stripped);
   const nextBrain =
     sdevReconsiderBrainMode(prep.brain, lastUnderstoodBrain.get(source) ?? 'none', brainSettings().allowOnline, online()) ??
@@ -465,10 +493,12 @@ export async function reconsider(source: string, error: string, opts: Understand
   const notes: UnderstandResult['notes'] = [];
   const improved = await askBrain(effectivePrep, opts, draft, [], [`it failed when run: ${error}`], notes, true);
   if (!improved || improved.source.trim() === draft.trim()) return null;
+  const out = putBack(prep, improved.source, readBoardPieces(prep.boards).texts);
+  if (out === null) return null;
   finish(prep, improved.source, {});
   lastUnderstood.set(source, improved.source);
   lastUnderstoodBrain.set(source, improved.used);
-  return { source: unmaskBoardBlocks(improved.source, prep.boards, readBoardPieces(prep.boards).texts), changed: true, mode: prep.mode, notes, learned: {}, unresolved: [], brainUsed: improved.used };
+  return { source: out, changed: true, mode: prep.mode, notes, learned: {}, unresolved: [], brainUsed: improved.used };
 }
 
 const lastUnderstood = new Map<string, string>();
