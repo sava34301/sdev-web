@@ -273,7 +273,7 @@ function emit(stmts, em) {
     collectSets(f.body, locals);
     const extra = locals.size - f.params.length;
     if (extra > 0) { em.emit(OP.ENTER); em.emit(extra); }
-    f.params.forEach((p, i) => { if (info.paramKinds[i] === 'float') scopeTypes(locals, em).set(p, 'float'); });
+    f.params.forEach((p, i) => { if (info.paramKinds[i] !== 'int') scopeTypes(locals, em).set(p, info.paramKinds[i]); });
     for (const s of f.body) emitStmt(s, em, locals);
     // Fallthrough guard: implicit `return 0`.
     em.emit(OP.PUSH_I32); em.emitI32(0); em.emit(OP.RET);
@@ -553,9 +553,12 @@ function emitExpr(e, em, locals) {
 // Mirrors emitExpr's type rules without emitting code, and the self-hosted
 // compiler's first pass (lang/compiler/codegen.sdev): a function returns
 // 'str' when any return is text, else 'float' when any is a float; parameter
-// i is a float once any call passes a float there; a main-program variable
-// that holds a float or float list is read as one inside functions. Runs to
-// a fixed point so (mutually) recursive functions converge.
+// i is text (or a float) when every call in a round passed text (or floats)
+// there — a plain kind adds nothing when a function calls itself or hands on
+// its own parameter, and calls inside closures are not counted; a main-program
+// variable that holds a float or float list is read as one inside
+// functions. Runs to a fixed point so (mutually) recursive functions
+// converge.
 
 function inferKinds(funcs, main, em) {
   const fns = em.functions;
@@ -566,6 +569,9 @@ function inferKinds(funcs, main, em) {
     ctx.changed = false;
     ctx.inMain = true;
     ctx.locals = null;
+    ctx.params = null;
+    ctx.fnName = null;
+    for (const f of funcs) fns.get(f.name).seen = f.params.map(() => 0);
     inferBody(main, new Map(), ctx);
     ctx.inMain = false;
     for (const f of funcs) {
@@ -576,8 +582,19 @@ function inferKinds(funcs, main, em) {
       f.params.forEach((p, i) => names.set(p, i));
       collectSets(f.body, names);
       ctx.locals = names;
+      ctx.params = new Set(f.params);
+      ctx.fnName = f.name;
       const t = inferBody(f.body, localTypes, ctx);
       if (t !== info.retType) { info.retType = t; ctx.changed = true; }
+    }
+    // Each parameter's kind from this round's calls (seen: 1 other, 2 text, 4 float).
+    for (const f of funcs) {
+      const info = fns.get(f.name);
+      info.seen.forEach((m, i) => {
+        if (i >= 16) return;
+        const k = m === 2 ? 'str' : m === 4 ? 'float' : 'int';
+        if (k !== info.paramKinds[i]) { info.paramKinds[i] = k; ctx.changed = true; }
+      });
     }
     if (!ctx.changed && iter >= 1) break;
   }
@@ -684,10 +701,11 @@ function inferExpr(e, localTypes, ctx) {
       const info = fnTypes.get(e.name);
       if (!info) return 'int';
       kinds.forEach((k, i) => {
-        if (k === 'float' && i < 16 && info.paramKinds && info.paramKinds[i] === 'int') {
-          info.paramKinds[i] = 'float';
-          ctx.changed = true;
-        }
+        if (i >= 16 || !info.seen) return;
+        const a = e.args[i];
+        if (k === 'int' && a.k === 'ident' && ctx.params && ctx.params.has(a.name)) return;
+        if (k === 'int' && ctx.fnName === e.name) return;
+        info.seen[i] |= k === 'str' ? 2 : k === 'float' ? 4 : 1;
       });
       return info.retType || 'int';
     }

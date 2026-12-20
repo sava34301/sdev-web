@@ -94,9 +94,15 @@ end
 # Float kinds that reach past one expression (both mirrored by the reference
 # compiler's inference pass, src/lang-bridge/oracle/compile.mjs):
 #   6 = a list literal of floats; indexing it or `for each` over it gives 2.
-#   fn_param_types[(fn + 1) * 16 + i] is 2 once any call passes a float as
-#   argument i; fn_param_types[0] counts changes so the driver's first pass
-#   repeats until parameter and return kinds settle.
+#   fn_param_types[(fn + 1) * 16 + i] holds parameter i's kind (0, 1 = text,
+#   2 = float) plus 4 × the kinds its calls passed during this round of the
+#   first pass (1 = other, 2 = text, 4 = float). settle_param_kinds makes a
+#   parameter text or float when every call agreed — a helper called with
+#   numbers and text stays as it was — and counts changes in
+#   fn_param_types[0], so the driver's first pass repeats until parameter
+#   and return kinds settle. A plain kind adds nothing when a function calls
+#   itself or passes the caller's own parameter straight on, so recursion
+#   cannot pin a kind down. Calls inside closures are not counted.
 #   glob_floats holds [name, kind] pairs for main-program variables that
 #   hold a float (2) or a float list (6), read as such inside functions.
 # Start a new program: no recorded float parameters or variables.
@@ -115,21 +121,84 @@ to note_kind_change
   return 0
 end
 
-to note_arg with name i k
-  if k is not 2
+# Argument i of a call to `name` had kind k; `pass` is 1 when the argument
+# is just one of the caller's own parameters.
+to note_arg with name i k pass
+  if i >= 16
     return 0
   end
-  if i >= 16
+  if in_func[0] is 1 and cur_fn[0] is 0
+    return 0
+  end
+  if pass is 1 and k is 0
     return 0
   end
   set idx to find_fn(name)
   if idx < 0
     return 0
   end
+  # A function's calls to itself pass its parameters on in some form: a
+  # plain kind there says nothing new.
+  if k is 0 and cur_fn[0] is idx + 1
+    return 0
+  end
+  set bit to 1
+  if k is 1
+    set bit to 2
+  end
+  if k is 2
+    set bit to 4
+  end
   set slot to (idx + 1) * 16 + i
-  if fn_param_types[slot] is 0
-    set fn_param_types[slot] to 2
-    note_kind_change()
+  set v to fn_param_types[slot]
+  if (v / 4 / bit) % 2 is 0
+    set fn_param_types[slot] to v + 4 * bit
+  end
+  return 0
+end
+
+# 1 when tokens start .. stop-1 are one identifier naming a parameter of the
+# function being compiled.
+to is_own_param with start stop
+  if stop is not start + 1
+    return 0
+  end
+  if tk_kind[start] is not 2
+    return 0
+  end
+  if in_func[0] is 0 or cur_fn[0] is 0
+    return 0
+  end
+  set slot to find_local(tk_txt[start])
+  if slot >= 0 and slot < fn_arities[cur_fn[0]]
+    return 1
+  end
+  return 0
+end
+
+# End of a first-pass round: each parameter's kind from its calls.
+to settle_param_kinds
+  set stop to (fn_names[0] + 2) * 16
+  if stop > length(fn_param_types)
+    set stop to length(fn_param_types)
+  end
+  set i to 16
+  while i < stop
+    set v to fn_param_types[i]
+    if v is not 0
+      set nk to 0
+      if v / 4 is 2
+        set nk to 1
+      end
+      if v / 4 is 4
+        set nk to 2
+      end
+      if nk is not v % 4
+        note_kind_change()
+      end
+      set fn_param_types[i] to nk
+    end
+    set i to i + 1
   end
   return 0
 end
@@ -139,7 +208,7 @@ to apply_param_kinds with fi n
   set i to 0
   while i < n
     if i < 16
-      set loc_types[i + 1] to fn_param_types[fi * 16 + i]
+      set loc_types[i + 1] to fn_param_types[fi * 16 + i] % 4
     end
     set i to i + 1
   end
@@ -1735,6 +1804,10 @@ to parse_atom with pos
       set lsav_names[0] to lbase + lsn
       set lsav_types[0] to lbase + lsn
       set lsave_in to in_func[0]
+      # A closure body is no named function's: its returns and calls do not
+      # shape any function's kinds (the reference compiler skips it too).
+      set lsave_fn to cur_fn[0]
+      set cur_fn[0] to 0
       set loc_names[0] to 0
       set loc_types[0] to 0
       set lci to 1
@@ -1784,6 +1857,7 @@ to parse_atom with pos
       set lsav_names[0] to lbase
       set lsav_types[0] to lbase
       set in_func[0] to lsave_in
+      set cur_fn[0] to lsave_fn
       if is_ident_word(pos, "end")
         set pos to pos + 1
       end
@@ -1855,12 +1929,14 @@ to parse_atom with pos
         if is_op_c(pos, 41)
           set pos to pos + 1
         else
+          set astart to pos
           set pos to parse_expr(pos)
-          note_arg(name, 0, expr_type[0])
+          note_arg(name, 0, expr_type[0], is_own_param(astart, pos))
           set nargs to 1
           while is_op_c(pos, 44)
+            set astart to pos + 1
             set pos to parse_expr(pos + 1)
-            note_arg(name, nargs, expr_type[0])
+            note_arg(name, nargs, expr_type[0], is_own_param(astart, pos))
             set nargs to nargs + 1
           end
           if is_op_c(pos, 41)
@@ -1886,7 +1962,7 @@ to parse_atom with pos
             if next_pos <= pos
               set collecting to 0
             else
-              note_arg(name, nargs, expr_type[0])
+              note_arg(name, nargs, expr_type[0], is_own_param(pos, next_pos))
               set pos to next_pos
               set nargs to nargs + 1
             end

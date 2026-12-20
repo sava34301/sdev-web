@@ -601,6 +601,7 @@ while ci < length(case_names)
         set going to 0
       end
     end
+    settle_param_kinds()
     set _iter to _iter + 1
     if _iter >= 2
       if fn_param_types[0] is _kinds_seen
