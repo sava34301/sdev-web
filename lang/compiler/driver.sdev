@@ -156,6 +156,7 @@ while _i < _srclen
               set _v to _v * 10 + ord(src, _k) - 48
               set _k to _k + 1
             end
+            set _ie to _j
             set _scale to 0
             set _isf to 0
             if _j < _srclen
@@ -181,6 +182,10 @@ while _i < _srclen
                   end
                 end
               end
+            end
+            if _isf is 1
+              # Float literals keep their digits as text (codegen reads them exactly).
+              set tk_txt[tk_count] to concat(substr(src, _i, _ie - _i), substr(src, _ie + 1, _j - _ie - 1))
             end
             if _isf is 1
               set tk_kind[tk_count] to 6
@@ -310,6 +315,10 @@ set fn_arities to mklist(4096)
 set fn_arities[0] to 0
 set fn_ret_types to mklist(4096)
 set fn_ret_types[0] to 0
+set fn_param_types to mklist(65552)
+set fn_param_types[0] to 0
+set glob_floats to mklist(258)
+set glob_floats[0] to 0
 set fn_extras to mklist(4096)
 set fn_extras[0] to 0
 set fn_body_start to mklist(4096)
@@ -375,8 +384,12 @@ desugar_kinds()
 
 set emit_enabled[0] to 0
 set skip_fn_defs[0] to 0
+# The first pass repeats until parameter, return and variable kinds settle
+# (at least twice, at most 40 times).
 set _iter to 0
-while _iter < 2
+set _settled to 0
+while _settled is 0
+  set _kinds_seen to fn_param_types[0]
   set pos to 0
   set sym_names[0] to 0
   set sym_types[0] to 0
@@ -393,6 +406,14 @@ while _iter < 2
     end
   end
   set _iter to _iter + 1
+  if _iter >= 2
+    if fn_param_types[0] is _kinds_seen
+      set _settled to 1
+    end
+  end
+  if _iter >= 40
+    set _settled to 1
+  end
 end
 
 # Main sits after every function body. The leading JMP carries a signed
@@ -445,6 +466,7 @@ while _round < 2
     set loc_types[0] to 0
     set pos to fn_body_start[_i]
     set pos to parse_params(pos)
+    apply_param_kinds(_i, fn_arities[_i])
     set _extras to fn_extras[_i]
     if _extras > 0
       emit_byte(98)

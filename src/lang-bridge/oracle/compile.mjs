@@ -42,6 +42,7 @@ const OP = {
   PUSH_F64: 0xA0, FADD: 0xA1, FSUB: 0xA2, FMUL: 0xA3, FDIV: 0xA4,
   FLT: 0xA5, FGT: 0xA6, FEQ: 0xA7, I2F: 0xA8, F2I: 0xA9,
   FNEG: 0xAA, FABS: 0xAB, FSQRT: 0xAC, SAY_F64: 0xAD, FMATH: 0xAE,
+  FLE: 0xB9, FGE: 0xBA, F2S: 0xBB,
   // Milestone 7 — host-mediated file I/O + networking
   READFILE: 0xB0, WRITEFILE: 0xB1, HTTPGET: 0xB2,
   // Milestone 5q — float bit inspection (used by the self-hosted codegen)
@@ -240,19 +241,11 @@ function emit(stmts, em) {
     em.functions.set(f.name, { arity: f.params.length, offset: -1, patchSites: [], refSites: [], retType: 'int' });
   }
 
-  // Infer return types by fixed-point iteration BEFORE emitting bodies, so
-  // that `say fn()` and `str + fn()` pick SAY_STR / STRCAT correctly even
-  // when the callee is defined later or is (mutually) recursive.
-  let changed = true;
-  let guard = 0;
-  while (changed && guard++ < funcs.length + 2) {
-    changed = false;
-    for (const f of funcs) {
-      const info = em.functions.get(f.name);
-      const t = inferReturnTypeOf(f, em.functions);
-      if (t !== info.retType) { info.retType = t; changed = true; }
-    }
-  }
+  // Infer return, parameter and main-variable kinds by fixed-point iteration
+  // BEFORE emitting bodies, so that `say fn()` and `str + fn()` pick SAY_STR /
+  // STRCAT correctly even when the callee is defined later or is (mutually)
+  // recursive, and floats keep their kind through calls and globals.
+  inferKinds(funcs, main, em);
 
   // Leading JMP to main (patched later) — or CALL when main is out of reach,
   // or PUSH_I32 + CALLV when main starts beyond 64 KiB.
@@ -280,6 +273,7 @@ function emit(stmts, em) {
     collectSets(f.body, locals);
     const extra = locals.size - f.params.length;
     if (extra > 0) { em.emit(OP.ENTER); em.emit(extra); }
+    f.params.forEach((p, i) => { if (info.paramKinds[i] === 'float') scopeTypes(locals, em).set(p, 'float'); });
     for (const s of f.body) emitStmt(s, em, locals);
     // Fallthrough guard: implicit `return 0`.
     em.emit(OP.PUSH_I32); em.emitI32(0); em.emit(OP.RET);
@@ -344,12 +338,17 @@ function emitExpr(e, em, locals) {
     case 'fnum':  em.emit(OP.PUSH_F64); em.emitF64(e.v); return 'float';
     case 'str':   em.emit(OP.PUSH_STR); { const off = em.intern(e.v); em.emit(off & 0xff); em.emit((off >> 8) & 0xff); } return 'str';
     case 'ident': {
-      const t = scopeTypes(locals, em).get(e.name) || 'int';
+      // Inside a function, a main-program float (or float list) stays one.
+      const t = scopeTypes(locals, em).get(e.name)
+        || (locals && !locals.has(e.name) && em.globalKinds && em.globalKinds.get(e.name)) || 'int';
       if (locals && locals.has(e.name)) { em.emit(OP.LOAD_LOC); em.emit(locals.get(e.name)); return t; }
       em.emit(OP.LOAD); em.emit(em.globalSlot(e.name)); return t;
     }
     case 'un':
-      if (e.op === '-') { em.emit(OP.PUSH_I32); em.emitI32(0); emitExpr(e.x, em, locals); em.emit(OP.SUB); return 'int'; }
+      if (e.op === '-') {
+        if (dryKind(e.x, em, locals) === 'float') { emitExpr(e.x, em, locals); em.emit(OP.FNEG); return 'float'; }
+        em.emit(OP.PUSH_I32); em.emitI32(0); emitExpr(e.x, em, locals); em.emit(OP.SUB); return 'int';
+      }
       if (e.op === 'not') { emitExpr(e.x, em, locals); em.emit(OP.NOT); return 'int'; }
       break;
     case 'bin': {
@@ -363,8 +362,11 @@ function emitExpr(e, em, locals) {
         emitExpr({ k: 'call', name: 'list_concat_two', args: [e.l, e.r] }, em, locals);
         return 'int';
       }
-      const lk = emitExpr(e.l, em, locals);
-      const rk = emitExpr(e.r, em, locals);
+      let lk = emitExpr(e.l, em, locals);
+      // float + text: the float (on top of the stack now) becomes its text.
+      if (e.op === '+' && lk === 'float' && dryKind(e.r, em, locals) === 'str') { em.emit(OP.F2S); lk = 'str'; }
+      let rk = emitExpr(e.r, em, locals);
+      if (e.op === '+' && lk === 'str' && rk === 'float') { em.emit(OP.F2S); rk = 'str'; }
       // Promote `+` to STRCAT when either operand is a string literal.
       if (e.op === '+' && (lk === 'str' || rk === 'str')) { em.emit(OP.STRCAT); return 'str'; }
       if ((e.op === 'is' || e.op === 'isnot') && (lk === 'str' || rk === 'str')) {
@@ -382,7 +384,10 @@ function emitExpr(e, em, locals) {
           case '/': em.emit(OP.FDIV); return 'float';
           case '<':  em.emit(OP.FLT); return 'int';
           case '>':  em.emit(OP.FGT); return 'int';
+          case '<=': em.emit(OP.FLE); return 'int';
+          case '>=': em.emit(OP.FGE); return 'int';
           case 'is': em.emit(OP.FEQ); return 'int';
+          case 'isnot': em.emit(OP.FEQ); em.emit(OP.NOT); return 'int';
         }
       }
       switch (e.op) {
@@ -402,9 +407,10 @@ function emitExpr(e, em, locals) {
     }
     case 'list': {
       if (e.items.length > 0xffff) throw new SdevError('list literal too large', 0);
-      for (const it of e.items) emitExpr(it, em, locals);
+      let allFloat = e.items.length > 0;
+      for (const it of e.items) if (emitExpr(it, em, locals) !== 'float') allFloat = false;
       em.emit(OP.NEWLIST); em.emitU16(e.items.length);
-      return 'int';
+      return allFloat ? 'listfloat' : 'int';
     }
     case 'tome': {
       if (e.pairs.length > 0xffff) throw new SdevError('tome literal too large', 0);
@@ -426,7 +432,7 @@ function emitExpr(e, em, locals) {
         return tk === 'tomestr' ? 'str' : 'int';
       }
       em.emit(OP.LGET);
-      return tk === 'liststr' ? 'str' : 'int';
+      return tk === 'liststr' ? 'str' : tk === 'listfloat' ? 'float' : 'int';
     }
     // Milestone 5x: closure — captures are loaded in the *enclosing* scope,
     // the body is emitted inline behind a JMP, then CLOSURE boxes the pair.
@@ -513,7 +519,8 @@ function emitExpr(e, em, locals) {
         let argKind = 'int';
         for (const a of e.args) argKind = emitExpr(a, em, locals);
         // Strings already carry their text; do not format their numeric address.
-        if (!((e.name === 'str' || e.name === 'text') && argKind === 'str')) bi.emit(em);
+        if ((e.name === 'str' || e.name === 'text') && argKind === 'float') em.emit(OP.F2S);
+        else if (!((e.name === 'str' || e.name === 'text') && argKind === 'str')) bi.emit(em);
         // `values(t)` mirrors the tome's value kind onto the produced list.
         if (e.name === 'values') return argKind === 'tomestr' ? 'liststr' : 'int';
         return bi.ret;
@@ -542,85 +549,161 @@ function emitExpr(e, em, locals) {
   throw new SdevError(`bootstrap: cannot compile ${e.k}`, 0);
 }
 
-// ---- Return-type inference (pre-emit pass) --------------------------------
-// Mirrors emitExpr's type rules without emitting code. Runs to fixed point
-// so mutually-recursive string-returning functions converge.
+// ---- Kind inference (pre-emit pass) ---------------------------------------
+// Mirrors emitExpr's type rules without emitting code, and the self-hosted
+// compiler's first pass (lang/compiler/codegen.sdev): a function returns
+// 'str' when any return is text, else 'float' when any is a float; parameter
+// i is a float once any call passes a float there; a main-program variable
+// that holds a float or float list is read as one inside functions. Runs to
+// a fixed point so (mutually) recursive functions converge.
 
-function inferReturnTypeOf(func, fnTypes) {
-  const localTypes = new Map();
-  for (const p of func.params) localTypes.set(p, 'int');
-  return inferBody(func.body, localTypes, fnTypes);
+function inferKinds(funcs, main, em) {
+  const fns = em.functions;
+  for (const f of funcs) fns.get(f.name).paramKinds = f.params.map(() => 'int');
+  em.globalKinds = new Map();
+  const ctx = { fns, globals: em.globalKinds, changed: false, inMain: true, locals: null };
+  for (let iter = 0; iter < 40; iter++) {
+    ctx.changed = false;
+    ctx.inMain = true;
+    ctx.locals = null;
+    inferBody(main, new Map(), ctx);
+    ctx.inMain = false;
+    for (const f of funcs) {
+      const info = fns.get(f.name);
+      const localTypes = new Map();
+      f.params.forEach((p, i) => localTypes.set(p, info.paramKinds[i]));
+      const names = new Map();
+      f.params.forEach((p, i) => names.set(p, i));
+      collectSets(f.body, names);
+      ctx.locals = names;
+      const t = inferBody(f.body, localTypes, ctx);
+      if (t !== info.retType) { info.retType = t; ctx.changed = true; }
+    }
+    if (!ctx.changed && iter >= 1) break;
+  }
 }
-function inferBody(body, localTypes, fnTypes) {
+const mergeRet = (a, b) => (a === 'str' || b === 'str') ? 'str' : (a === 'float' || b === 'float') ? 'float' : 'int';
+function inferStore(name, kind, localTypes, ctx) {
+  localTypes.set(name, kind);
+  if (ctx.inMain && (kind === 'float' || kind === 'listfloat') && !ctx.globals.has(name)) {
+    ctx.globals.set(name, kind);
+    ctx.changed = true;
+  }
+}
+function inferBody(body, localTypes, ctx) {
   let ret = 'int';
   for (const s of body) {
-    if (s.k === 'set') localTypes.set(s.name, inferExpr(s.expr, localTypes, fnTypes));
-    else if (s.k === 'return' && s.expr) {
-      if (inferExpr(s.expr, localTypes, fnTypes) === 'str') ret = 'str';
+    if (s.k === 'set') inferStore(s.name, inferExpr(s.expr, localTypes, ctx), localTypes, ctx);
+    else if (s.k === 'return') {
+      if (s.expr) ret = mergeRet(ret, inferExpr(s.expr, localTypes, ctx));
     }
     else if (s.k === 'if') {
-      if (inferBody(s.then_, localTypes, fnTypes) === 'str') ret = 'str';
-      if (s.else_ && inferBody(s.else_, localTypes, fnTypes) === 'str') ret = 'str';
+      inferExpr(s.cond, localTypes, ctx);
+      ret = mergeRet(ret, inferBody(s.then_, localTypes, ctx));
+      if (s.else_) ret = mergeRet(ret, inferBody(s.else_, localTypes, ctx));
     }
     else if (s.k === 'while') {
-      if (inferBody(s.body, localTypes, fnTypes) === 'str') ret = 'str';
+      inferExpr(s.cond, localTypes, ctx);
+      ret = mergeRet(ret, inferBody(s.body, localTypes, ctx));
     }
     else if (s.k === 'attempt') {
-      if (inferBody(s.body, localTypes, fnTypes) === 'str') ret = 'str';
-      if (s.errName) localTypes.set(s.errName, 'str');
-      if (inferBody(s.rescue_, localTypes, fnTypes) === 'str') ret = 'str';
+      ret = mergeRet(ret, inferBody(s.body, localTypes, ctx));
+      if (s.errName) inferStore(s.errName, 'str', localTypes, ctx);
+      ret = mergeRet(ret, inferBody(s.rescue_, localTypes, ctx));
     }
-
     else if (s.k === 'foreach') {
-      const ik = inferExpr(s.iter, localTypes, fnTypes);
-      localTypes.set(s.name, ik === 'liststr' ? 'str' : 'int');
-      if (inferBody(s.body, localTypes, fnTypes) === 'str') ret = 'str';
+      const ik = inferExpr(s.iter, localTypes, ctx);
+      inferStore(feList(s.d), ik, localTypes, ctx);
+      inferStore(s.name, ik === 'liststr' ? 'str' : ik === 'listfloat' ? 'float' : 'int', localTypes, ctx);
+      ret = mergeRet(ret, inferBody(s.body, localTypes, ctx));
     }
-
+    else {
+      if (s.idx) inferExpr(s.idx, localTypes, ctx);
+      if (s.expr) inferExpr(s.expr, localTypes, ctx);
+    }
   }
   return ret;
 }
-function inferExpr(e, localTypes, fnTypes) {
+function inferExpr(e, localTypes, ctx) {
+  const fnTypes = ctx.fns;
   switch (e.k) {
     case 'num':   return 'int';
     case 'fnum':  return 'float';
     case 'str':   return 'str';
-    case 'ident': return localTypes.get(e.name) || 'int';
-    case 'un':    return 'int';
+    case 'ident': {
+      const t = localTypes.get(e.name);
+      if (t) return t;
+      if (!ctx.inMain && ctx.locals && !ctx.locals.has(e.name)) return ctx.globals.get(e.name) || 'int';
+      return 'int';
+    }
+    case 'un': {
+      const k = inferExpr(e.x, localTypes, ctx);
+      return (e.op === '-' && k === 'float') ? 'float' : 'int';
+    }
     case 'bin': {
-      const l = inferExpr(e.l, localTypes, fnTypes);
-      const r = inferExpr(e.r, localTypes, fnTypes);
+      const l = inferExpr(e.l, localTypes, ctx);
+      const r = inferExpr(e.r, localTypes, ctx);
       if (e.op === '+' && (l === 'str' || r === 'str')) return 'str';
       if (['+', '-', '*', '/'].includes(e.op) && l === 'float' && r === 'float') return 'float';
       return 'int';
     }
-    case 'list':  return 'int';
+    case 'list': {
+      let allFloat = e.items.length > 0;
+      for (const it of e.items) if (inferExpr(it, localTypes, ctx) !== 'float') allFloat = false;
+      return allFloat ? 'listfloat' : 'int';
+    }
     case 'new':   return 'tome';
-    case 'field': return 'int';
-    case 'mcall': return methodRetType(fnTypes._classes, fnTypes, e.m);
+    case 'field': inferExpr(e.target, localTypes, ctx); return 'int';
+    case 'mcall':
+      for (const a of e.args) inferExpr(a, localTypes, ctx);
+      return methodRetType(fnTypes._classes, fnTypes, e.m);
+    case 'callv':
+      for (const a of e.args) inferExpr(a, localTypes, ctx);
+      inferExpr(e.target, localTypes, ctx);
+      return 'int';
     case 'tome': {
+      let k = 'tome';
       for (const pr of e.pairs) {
-        if (inferExpr(pr.val, localTypes, fnTypes) === 'str') return 'tomestr';
+        inferExpr(pr.key, localTypes, ctx);
+        if (inferExpr(pr.val, localTypes, ctx) === 'str') k = 'tomestr';
       }
-      return 'tome';
+      return k;
     }
     case 'index': {
-      const tk = inferExpr(e.target, localTypes, fnTypes);
-      return (tk === 'tomestr' || tk === 'liststr') ? 'str' : 'int';
+      const tk = inferExpr(e.target, localTypes, ctx);
+      inferExpr(e.idx, localTypes, ctx);
+      return (tk === 'tomestr' || tk === 'liststr') ? 'str' : tk === 'listfloat' ? 'float' : 'int';
     }
     case 'call': {
+      const kinds = e.args.map((a) => inferExpr(a, localTypes, ctx));
       const bi = BUILTINS[e.name];
       if (bi) {
-        if (e.name === 'values') {
-          return inferExpr(e.args[0], localTypes, fnTypes) === 'tomestr' ? 'liststr' : 'int';
-        }
+        if (e.name === 'values') return kinds[0] === 'tomestr' ? 'liststr' : 'int';
         return bi.ret;
       }
       const info = fnTypes.get(e.name);
-      return info ? (info.retType || 'int') : 'int';
+      if (!info) return 'int';
+      kinds.forEach((k, i) => {
+        if (k === 'float' && i < 16 && info.paramKinds && info.paramKinds[i] === 'int') {
+          info.paramKinds[i] = 'float';
+          ctx.changed = true;
+        }
+      });
+      return info.retType || 'int';
     }
   }
   return 'int';
+}
+
+// The kind an expression would have, found by emitting it and taking the
+// code back out (the self-hosted compiler parses it with emission off).
+function dryKind(e, em, locals) {
+  const n = em.bytes.length;
+  const sites = [...em.functions.values()].map((i) => [i, i.patchSites.length, i.refSites.length]);
+  const k = emitExpr(e, em, locals);
+  em.bytes.length = n;
+  for (const [i, a, b] of sites) { i.patchSites.length = a; i.refSites.length = b; }
+  return k;
 }
 
 function emitStmt(s, em, locals) {
@@ -710,7 +793,7 @@ function emitStmt(s, em, locals) {
       emitLoadName(ln, em, locals);
       emitLoadName(iv, em, locals);
       em.emit(OP.LGET);
-      emitStoreName(s.name, em, locals, kind === 'liststr' ? 'str' : 'int');
+      emitStoreName(s.name, em, locals, kind === 'liststr' ? 'str' : kind === 'listfloat' ? 'float' : 'int');
       const ctx = { breaks: [], conts: [] };
       (em.loops ||= []).push(ctx);
       s.body.forEach(x => emitStmt(x, em, locals));

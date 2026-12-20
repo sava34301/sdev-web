@@ -1067,15 +1067,59 @@ static void host_say_str(Vm *vm, uint32_t ptr, uint32_t len) {
   fputc('\n', stdout);
 }
 
+/* A double as JavaScript's Number::toString writes it: the shortest digits
+ * that read back as the same double (the closest such), laid out by the
+ * ECMAScript rules. glibc's printf and strtod are exact, so the first
+ * precision whose %e text reads back gives those digits. Every runtime
+ * (seed.wat's F2S, runtime-float.sdev on bare metal) writes floats alike. */
+static int vm_format_f64(double x, char *out) {
+  int o = 0;
+  if (x != x) return sprintf(out, "NaN");
+  if (signbit(x) && x != 0) { out[o++] = '-'; x = -x; }
+  if (x == 0) { out[o++] = '0'; out[o] = 0; return o; }
+  if (isinf(x)) return o + sprintf(out + o, "Infinity");
+  if (x < 9007199254740992.0 && x == trunc(x)) return o + sprintf(out + o, "%llu", (unsigned long long)x);
+  char buf[40], digits[24];
+  int count = 0, n = 0;
+  for (int p = 1; p <= 17; p++) {
+    snprintf(buf, sizeof buf, "%.*e", p - 1, x);
+    if (strtod(buf, NULL) == x || p == 17) {
+      for (char *c = buf; *c && *c != 'e'; c++) if (*c >= '0' && *c <= '9') digits[count++] = *c;
+      n = atoi(strchr(buf, 'e') + 1) + 1;
+      break;
+    }
+  }
+  while (count > 1 && digits[count - 1] == '0') count--;
+  if (count <= n && n <= 21) {
+    memcpy(out + o, digits, count); o += count;
+    for (int i = count; i < n; i++) out[o++] = '0';
+  } else if (0 < n && n <= 21) {
+    for (int i = 0; i < count; i++) { if (i == n) out[o++] = '.'; out[o++] = digits[i]; }
+  } else if (-6 < n && n <= 0) {
+    out[o++] = '0'; out[o++] = '.';
+    for (int i = 0; i < -n; i++) out[o++] = '0';
+    memcpy(out + o, digits, count); o += count;
+  } else {
+    out[o++] = digits[0];
+    if (count > 1) { out[o++] = '.'; memcpy(out + o, digits + 1, count - 1); o += count - 1; }
+    o += sprintf(out + o, "e%c%d", n - 1 >= 0 ? '+' : '-', abs(n - 1));
+  }
+  out[o] = 0;
+  return o;
+}
+
 static void host_say_f64(Vm *vm, double x) {
   if (vm->is_compiler_mode) return;
   if (vm->capture_io) {
     char tmp[64];
-    int k = snprintf(tmp, sizeof(tmp), "%.15g\n", x);
-    if (k > 0) vm_append_buf(&vm->cap_out, &vm->cap_out_len, &vm->cap_out_cap, tmp, (size_t)k);
+    int k = vm_format_f64(x, tmp);
+    tmp[k++] = '\n';
+    vm_append_buf(&vm->cap_out, &vm->cap_out_len, &vm->cap_out_cap, tmp, (size_t)k);
     return;
   }
-  printf("%.15g\n", x);
+  char tmp[64];
+  vm_format_f64(x, tmp);
+  printf("%s\n", tmp);
 }
 
 static double host_fmath(int op, double a, double b) {
@@ -1486,10 +1530,11 @@ static void vm_run(Vm *vm) {
         sp += 4;
         break;
       }
-      case 0xA5: case 0xA6: case 0xA7: {
+      case 0xA5: case 0xA6: case 0xA7: case 0xB9: case 0xBA: {
         sp -= 4; double fb = load_f64(vm->mem, load_u32(vm->mem, sp));
         sp -= 4; double fa = load_f64(vm->mem, load_u32(vm->mem, sp));
-        int32_t r = (op == 0xA5) ? (fa < fb) : (op == 0xA6) ? (fa > fb) : (fa == fb);
+        int32_t r = (op == 0xA5) ? (fa < fb) : (op == 0xA6) ? (fa > fb) : (op == 0xA7) ? (fa == fb)
+                  : (op == 0xB9) ? (fa <= fb) : (fa >= fb);
         store_i32(vm->mem, sp, r);
         sp += 4;
         break;
@@ -1498,13 +1543,22 @@ static void vm_run(Vm *vm) {
         sp -= 4; store_i32(vm->mem, sp, (int32_t)vm_box_f(vm, (double)load_i32(vm->mem, sp))); sp += 4; break;
       }
       case 0xA9: { // F2I
-        sp -= 4; store_i32(vm->mem, sp, (int32_t)load_f64(vm->mem, load_u32(vm->mem, sp))); sp += 4; break;
+        // Saturating, NaN -> 0 (WebAssembly's i32.trunc_sat_f64_s).
+        double fa = load_f64(vm->mem, load_u32(vm->mem, sp - 4));
+        int32_t r = fa != fa ? 0 : fa >= 2147483647.0 ? INT32_MAX : fa <= -2147483648.0 ? INT32_MIN : (int32_t)fa;
+        sp -= 4; store_i32(vm->mem, sp, r); sp += 4; break;
       }
       case 0xAA: case 0xAB: case 0xAC: {
         sp -= 4; double fa = load_f64(vm->mem, load_u32(vm->mem, sp));
         double r = (op == 0xAA) ? -fa : (op == 0xAB) ? fabs(fa) : sqrt(fa);
         store_i32(vm->mem, sp, (int32_t)vm_box_f(vm, r));
         sp += 4;
+        break;
+      }
+      case 0xBB: { // F2S
+        char tmp[40];
+        int k = vm_format_f64(load_f64(vm->mem, load_u32(vm->mem, sp - 4)), tmp);
+        store_i32(vm->mem, sp - 4, (int32_t)vm_alloc_str(vm, tmp, (uint32_t)k));
         break;
       }
       case 0xAD: { // SAY_F64

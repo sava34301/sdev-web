@@ -646,6 +646,17 @@ say 名前
 say αριθμός * 2`,
     expect: ['sdev', '8'],
   },
+  {
+    name: 'floats: compares, negation, text, lists, parameters, globals, long literals',
+    src: "set a to 1.5\nsay a <= 1.5\nsay a >= 2.0\nsay a is not 1.5\nset nan to 0.0 / 0.0\nsay nan >= nan\nsay -a\nsay str(a) + \"!\"\nsay a + \" m\"\nsay \"pi ~ \" + 3.14159\nset xs to [0.5, 1.25]\nsay xs[1]\nset t to 0.0\nfor each x in xs\n  set t to t + x\nend\nsay t\nset rate to 2.5\nto scale with v\n  return v * rate\nend\nsay scale(4.0)\nsay 3.14159265358979323846\nsay 123456789012.5\nsay f2i(3000000000.0)\nsay 0.1 + 0.2",
+    expect: ["1", "0", "0", "0", "-1.5", "1.5!", "1.5 m", "pi ~ 3.14159", "1.25", "1.75", "10", "3.141592653589793", "123456789012.5", "2147483647", "0.30000000000000004"],
+  },
+  {
+    name: 'floats: compares, negation, text, lists, parameters, globals, long literals',
+    compiler: 'bootstrap',
+    src: "set a to 1.5\nsay a <= 1.5\nsay a >= 2.0\nsay a is not 1.5\nset nan to 0.0 / 0.0\nsay nan >= nan\nsay -a\nsay str(a) + \"!\"\nsay a + \" m\"\nsay \"pi ~ \" + 3.14159\nset xs to [0.5, 1.25]\nsay xs[1]\nset t to 0.0\nfor each x in xs\n  set t to t + x\nend\nsay t\nset rate to 2.5\nto scale with v\n  return v * rate\nend\nsay scale(4.0)\nsay 3.14159265358979323846\nsay 123456789012.5\nsay f2i(3000000000.0)\nsay 0.1 + 0.2",
+    expect: ["1", "0", "0", "0", "-1.5", "1.5!", "1.5 m", "pi ~ 3.14159", "1.25", "1.75", "10", "3.141592653589793", "123456789012.5", "2147483647", "0.30000000000000004"],
+  },
 ];
 
 // ---- Oversized programs: functions past the seed VM's 32 KiB jump reach ----

@@ -91,6 +91,104 @@ to both_float with a b
   return 0
 end
 
+# Float kinds that reach past one expression (both mirrored by the reference
+# compiler's inference pass, src/lang-bridge/oracle/compile.mjs):
+#   6 = a list literal of floats; indexing it or `for each` over it gives 2.
+#   fn_param_types[(fn + 1) * 16 + i] is 2 once any call passes a float as
+#   argument i; fn_param_types[0] counts changes so the driver's first pass
+#   repeats until parameter and return kinds settle.
+#   glob_floats holds [name, kind] pairs for main-program variables that
+#   hold a float (2) or a float list (6), read as such inside functions.
+# Start a new program: no recorded float parameters or variables.
+to reset_float_kinds
+  set i to 0
+  while i < length(fn_param_types)
+    set fn_param_types[i] to 0
+    set i to i + 1
+  end
+  set glob_floats[0] to 0
+  return 0
+end
+
+to note_kind_change
+  set fn_param_types[0] to fn_param_types[0] + 1
+  return 0
+end
+
+to note_arg with name i k
+  if k is not 2
+    return 0
+  end
+  if i >= 16
+    return 0
+  end
+  set idx to find_fn(name)
+  if idx < 0
+    return 0
+  end
+  set slot to (idx + 1) * 16 + i
+  if fn_param_types[slot] is 0
+    set fn_param_types[slot] to 2
+    note_kind_change()
+  end
+  return 0
+end
+
+# Give parameters 0..n-1 of function fi (1-based) their recorded kinds.
+to apply_param_kinds with fi n
+  set i to 0
+  while i < n
+    if i < 16
+      set loc_types[i + 1] to fn_param_types[fi * 16 + i]
+    end
+    set i to i + 1
+  end
+  return 0
+end
+
+to glob_float_kind with name
+  set k to 1
+  while k <= glob_floats[0]
+    if str_eq(glob_floats[k], name)
+      return glob_floats[k + 1]
+    end
+    set k to k + 2
+  end
+  return 0
+end
+
+to note_glob_float with name t
+  if t is not 2 and t is not 6
+    return 0
+  end
+  if glob_float_kind(name) is not 0
+    return 0
+  end
+  if glob_floats[0] + 3 >= length(glob_floats)
+    return 0
+  end
+  set glob_floats[glob_floats[0] + 1] to name
+  set glob_floats[glob_floats[0] + 2] to t
+  set glob_floats[0] to glob_floats[0] + 2
+  note_kind_change()
+  return 0
+end
+
+# The kind of the expression at pos, found by parsing it without emitting
+# anything (the real parse follows). `which` is 0 for parse_unary, 1 for
+# parse_mul.
+to peek_kind with pos which
+  set save to emit_enabled[0]
+  set emit_enabled[0] to 0
+  if which is 0
+    set _ to parse_unary(pos)
+  else
+    set _ to parse_mul(pos)
+  end
+  set emit_enabled[0] to save
+  return expr_type[0]
+end
+
 to str_eq with a b
 
   set la to length(a)
@@ -373,6 +471,11 @@ to emit_load_ident with name
   emit_byte(3)
   emit_byte(slot)
   set expr_type[0] to sym_types[slot + 1]
+  if in_func[0] is 1
+    if expr_type[0] is 0
+      set expr_type[0] to glob_float_kind(name)
+    end
+  end
   return 0
 end
 
@@ -392,6 +495,9 @@ to emit_store_ident with name
   emit_byte(4)
   emit_byte(slot)
   set sym_types[slot + 1] to t
+  if in_func[0] is 0
+    note_glob_float(name, t)
+  end
   return 0
 end
 
@@ -481,8 +587,12 @@ to emit_call with name nargs
   end
   if str_eq(name, "str") or str_eq(name, "text")
     check_arity(name, nargs, 1)
-    if argk is not 1
-      emit_byte(135)
+    if argk is 2
+      emit_byte(187)
+    else
+      if argk is not 1
+        emit_byte(135)
+      end
     end
     set expr_type[0] to 1
     return 0
@@ -1278,6 +1388,225 @@ end
 # SAY_I32 and SAY_STR; `+` uses it to promote to STRCAT when either
 # operand is a string.
 
+# ---- exact float literals ----------------------------------------------------
+# The double nearest digits / 10^scale (ties to even), exactly as JavaScript's
+# parser reads the literal. Up to 15 digits and 22 fractional places both
+# operands are exact doubles, so one division is correctly rounded; longer
+# literals divide big integers (16-bit limbs, least significant first, the
+# limb count in [0]) — the VM's integers are 32-bit.
+to float_literal with digits scale
+  set nd to length(digits)
+  if nd <= 15 and scale <= 22
+    set m to 0.0
+    set i to 0
+    while i < nd
+      set m to m * 10.0 + i2f(ord(digits, i) - 48)
+      set i to i + 1
+    end
+    set p to 1.0
+    set i to 0
+    while i < scale
+      set p to p * 10.0
+      set i to i + 1
+    end
+    return m / p
+  end
+  set cap to (nd + scale) / 4 + 16
+  set mm to fl_big(cap, 0)
+  set i to 0
+  while i < nd
+    fl_mul_add(mm, 10, ord(digits, i) - 48)
+    set i to i + 1
+  end
+  if mm[0] is 0
+    return 0.0
+  end
+  set pp to fl_big(cap, 1)
+  set i to 0
+  while i < scale
+    fl_mul_add(pp, 10, 0)
+    set i to i + 1
+  end
+  # value = (a / b) · 2^-k with 2^52 <= a / b < 2^53.
+  set k to 52 + fl_bitlen(pp) - fl_bitlen(mm)
+  if k >= 0
+    set a to fl_shl(mm, k, cap)
+    set b to fl_shl(pp, 0, cap)
+  else
+    set a to fl_shl(mm, 0, cap)
+    set b to fl_shl(pp, 0 - k, cap)
+  end
+  set tt to fl_shl(b, 52, cap)
+  if fl_cmp(a, tt) < 0
+    set a to fl_shl(a, 1, cap)
+    set k to k + 1
+  end
+  set q to 0.0
+  set odd to 0
+  set i to 52
+  while i >= 0
+    set q to q * 2.0
+    set odd to 0
+    if fl_cmp(a, tt) >= 0
+      fl_sub(a, tt)
+      set q to q + 1.0
+      set odd to 1
+    end
+    fl_shr1(tt)
+    set i to i - 1
+  end
+  set c to fl_cmp(fl_shl(a, 1, cap), b)
+  if c > 0 or (c is 0 and odd is 1)
+    set q to q + 1.0
+  end
+  while k > 0
+    set q to q * 0.5
+    set k to k - 1
+  end
+  while k < 0
+    set q to q * 2.0
+    set k to k + 1
+  end
+  return q
+end
+
+to fl_big with cap v
+  set b to mklist(cap + 2)
+  set b[0] to 0
+  if v > 0
+    set b[0] to 1
+    set b[1] to v
+  end
+  return b
+end
+
+# b = b · m + add, for m and add below 2^15.
+to fl_mul_add with b m add
+  set carry to add
+  set i to 1
+  while i <= b[0]
+    set v to b[i] * m + carry
+    set b[i] to v % 65536
+    set carry to v / 65536
+    set i to i + 1
+  end
+  if carry > 0
+    set b[0] to b[0] + 1
+    set b[b[0]] to carry
+  end
+  return 0
+end
+
+to fl_bitlen with b
+  if b[0] is 0
+    return 0
+  end
+  set top to b[b[0]]
+  set n to (b[0] - 1) * 16
+  while top > 0
+    set n to n + 1
+    set top to top / 2
+  end
+  return n
+end
+
+# A new big integer b · 2^sh.
+to fl_shl with b sh cap
+  set words to sh / 16
+  set bits to sh % 16
+  set r to mklist(cap + words + 4)
+  set i to 1
+  while i <= words
+    set r[i] to 0
+    set i to i + 1
+  end
+  set mul to 1
+  set j to 0
+  while j < bits
+    set mul to mul * 2
+    set j to j + 1
+  end
+  set carry to 0
+  set i to 1
+  while i <= b[0]
+    set v to b[i] * mul + carry
+    set r[i + words] to v % 65536
+    set carry to v / 65536
+    set i to i + 1
+  end
+  set n to b[0] + words
+  if carry > 0
+    set n to n + 1
+    set r[n] to carry
+  end
+  if b[0] is 0
+    set n to 0
+  end
+  set r[0] to n
+  return r
+end
+
+to fl_cmp with a b
+  if a[0] is not b[0]
+    if a[0] > b[0]
+      return 1
+    end
+    return 0 - 1
+  end
+  set i to a[0]
+  while i >= 1
+    if a[i] is not b[i]
+      if a[i] > b[i]
+        return 1
+      end
+      return 0 - 1
+    end
+    set i to i - 1
+  end
+  return 0
+end
+
+# a = a - b, for a >= b.
+to fl_sub with a b
+  set borrow to 0
+  set i to 1
+  while i <= a[0]
+    set v to a[i] - borrow
+    if i <= b[0]
+      set v to v - b[i]
+    end
+    if v < 0
+      set v to v + 65536
+      set borrow to 1
+    else
+      set borrow to 0
+    end
+    set a[i] to v
+    set i to i + 1
+  end
+  while a[0] > 0 and a[a[0]] is 0
+    set a[0] to a[0] - 1
+  end
+  return 0
+end
+
+# b = b / 2 (b is even wherever this is used).
+to fl_shr1 with b
+  set i to 1
+  while i <= b[0]
+    set v to b[i] / 2
+    if i < b[0]
+      set v to v + (b[i + 1] % 2) * 32768
+    end
+    set b[i] to v
+    set i to i + 1
+  end
+  while b[0] > 0 and b[b[0]] is 0
+    set b[0] to b[0] - 1
+  end
+  return 0
+end
+
 to parse_atom with pos
   if tk_kind[pos] is 1
     emit_byte(1)
@@ -1285,25 +1614,20 @@ to parse_atom with pos
     set expr_type[0] to 0
     return pos + 1
   end
-  # Float literal (Milestone 5q). The lexer hands us the mantissa as an
-  # integer plus the number of fractional digits, so the value is exactly
-  # mantissa / 10^scale. Both operands are exactly representable for the
-  # sizes we accept, so a single IEEE division is correctly rounded — the
-  # same double JS's parser produces. FBYTE then peels off the eight
-  # little-endian bytes for the PUSH_F64 operand.
+  # Float literal (Milestone 5q). The lexer hands us its digits as text
+  # (tk_txt, without the point) and the number of fractional digits
+  # (tk_num2); float_literal turns them into the same double JS's parser
+  # produces. FBYTE then peels off the eight little-endian bytes for the
+  # PUSH_F64 operand.
   if tk_kind[pos] is 6
-    set fscale to tk_num2[pos]
-    set fdiv to 1
-    while fscale > 0
-      set fdiv to fdiv * 10
-      set fscale to fscale - 1
-    end
-    set fval to i2f(tk_num[pos]) / i2f(fdiv)
     emit_byte(160)
-    set fb to 0
-    while fb < 8
-      emit_byte(fbyte(fval, fb))
-      set fb to fb + 1
+    if emit_enabled[0] is 1
+      set fval to float_literal(tk_txt[pos], tk_num2[pos])
+      set fb to 0
+      while fb < 8
+        emit_byte(fbyte(fval, fb))
+        set fb to fb + 1
+      end
     end
     set expr_type[0] to 2
     return pos + 1
@@ -1532,9 +1856,11 @@ to parse_atom with pos
           set pos to pos + 1
         else
           set pos to parse_expr(pos)
+          note_arg(name, 0, expr_type[0])
           set nargs to 1
           while is_op_c(pos, 44)
             set pos to parse_expr(pos + 1)
+            note_arg(name, nargs, expr_type[0])
             set nargs to nargs + 1
           end
           if is_op_c(pos, 41)
@@ -1560,6 +1886,7 @@ to parse_atom with pos
             if next_pos <= pos
               set collecting to 0
             else
+              note_arg(name, nargs, expr_type[0])
               set pos to next_pos
               set nargs to nargs + 1
             end
@@ -1586,13 +1913,21 @@ to parse_atom with pos
   if is_op_c(pos, 91)
     set pos to pos + 1
     set n to 0
+    set allf to 0
     if is_op_c(pos, 93)
       set pos to pos + 1
     else
       set pos to parse_expr(pos)
+      set allf to 0
+      if expr_type[0] is 2
+        set allf to 1
+      end
       set n to 1
       while is_op_c(pos, 44)
         set pos to parse_expr(pos + 1)
+        if expr_type[0] is not 2
+          set allf to 0
+        end
         set n to n + 1
       end
       if is_op_c(pos, 93)
@@ -1602,7 +1937,11 @@ to parse_atom with pos
     emit_byte(128)
     emit_byte(n % 256)
     emit_byte((n / 256) % 256)
-    set expr_type[0] to 0
+    if allf is 1
+      set expr_type[0] to 6
+    else
+      set expr_type[0] to 0
+    end
     return pos
   end
   # Milestone 5t — "tome_literal": { "k": v, name: v2 }
@@ -1703,7 +2042,11 @@ to parse_postfix with pos
           if tk is 5
             set expr_type[0] to 1
           else
-            set expr_type[0] to 0
+            if tk is 6
+              set expr_type[0] to 2
+            else
+              set expr_type[0] to 0
+            end
           end
         end
       end
@@ -1755,6 +2098,12 @@ end
 # preserved. Postfix indexing binds tighter than the unary minus.
 to parse_unary with pos
   if is_op_c(pos, 45)
+    if peek_kind(pos + 1, 0) is 2
+      set pos to parse_unary(pos + 1)
+      emit_byte(170)
+      set expr_type[0] to 2
+      return pos
+    end
     emit_byte(1)
     emit_i32(0)
     set pos to parse_unary(pos + 1)
@@ -1845,8 +2194,21 @@ to parse_add with pos
     if is_op_c(pos, 43)
       set lk to expr_type[0]
       set rstart to pos + 1
+      # float + text: the float (on top of the stack now) becomes its text.
+      if lk is 2
+        if peek_kind(pos + 1, 1) is 1
+          emit_byte(187)
+          set lk to 1
+        end
+      end
       set pos to parse_mul(pos + 1)
       set rk to expr_type[0]
+      if lk is 1
+        if rk is 2
+          emit_byte(187)
+          set rk to 1
+        end
+      end
       # `xs + [a, b]` / `[a] + xs` joins lists via list_concat_two
       # (lang/stdlib/v2/list.sdev), since the VM's ADD is integer-only.
       set lit to is_list_lit_span(rstart, pos)
@@ -1941,6 +2303,9 @@ to parse_cmp with pos
       end
     end
     if natcmp is not 0 - 1
+      if both_float(lk, rk)
+        set natcmp to natcmp + 149
+      end
       emit_byte(natcmp)
       set expr_type[0] to 0
       return pos
@@ -1960,11 +2325,14 @@ to parse_cmp with pos
       set expr_type[0] to 0
       return pos
     end
-    if neg
-      emit_byte(33)
+    if both_float(lk, rk)
+      emit_byte(167)
+      if neg
+        emit_byte(48)
+      end
     else
-      if both_float(lk, rk)
-        emit_byte(167)
+      if neg
+        emit_byte(33)
       else
         emit_byte(32)
       end
@@ -1998,14 +2366,24 @@ to parse_cmp with pos
   end
 
   if is_op_c(pos, 300)
+    set lk to expr_type[0]
     set pos to parse_add(pos + 1)
-    emit_byte(36)
+    if both_float(lk, expr_type[0])
+      emit_byte(185)
+    else
+      emit_byte(36)
+    end
     set expr_type[0] to 0
     return pos
   end
   if is_op_c(pos, 301)
+    set lk to expr_type[0]
     set pos to parse_add(pos + 1)
-    emit_byte(37)
+    if both_float(lk, expr_type[0])
+      emit_byte(186)
+    else
+      emit_byte(37)
+    end
     set expr_type[0] to 0
     return pos
   end
@@ -2266,9 +2644,18 @@ to parse_stmt with pos
     # value survives across pass 1 iterations and drives SAY_STR / STRCAT
     # selection on all call sites in pass 2.
     if in_func[0] is 1
-      if expr_type[0] is 1
-        if cur_fn[0] > 0
-          set fn_ret_types[cur_fn[0]] to 1
+      if cur_fn[0] > 0
+        if expr_type[0] is 1
+          if fn_ret_types[cur_fn[0]] is not 1
+            set fn_ret_types[cur_fn[0]] to 1
+            note_kind_change()
+          end
+        end
+        if expr_type[0] is 2
+          if fn_ret_types[cur_fn[0]] is 0
+            set fn_ret_types[cur_fn[0]] to 2
+            note_kind_change()
+          end
         end
       end
     end
@@ -2438,7 +2825,11 @@ to parse_stmt with pos
     if iter_kind is 5
       set expr_type[0] to 1
     else
-      set expr_type[0] to 0
+      if iter_kind is 6
+        set expr_type[0] to 2
+      else
+        set expr_type[0] to 0
+      end
     end
     emit_store_ident(vname)
     set loop_depth[0] to loop_depth[0] + 1
@@ -2524,6 +2915,7 @@ to parse_stmt with pos
       set idx to fn_names[0] - 1
     end
     set cur_fn[0] to idx + 1
+    apply_param_kinds(idx + 1, n_params)
     # Milestone 6c: pre-register every name the body assigns, in source
     # order, before walking it for real. Without this a load that appears
     # ahead of the name's first `set` inside the same function resolves to
