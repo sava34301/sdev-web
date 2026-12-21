@@ -364,6 +364,18 @@ export function desugarShapes(src) {
 export function prelinkV2(source, readModule = defaultReadModule) {
   const seen = new Set();
   const linked = prelink(source, readModule, seen);
-  if (!hasShapes(linked)) return linked;
-  return prelink(desugarShapes(linked), readModule, seen);
+  if (!hasShapes(linked)) return withInterruptHandler(linked);
+  return withInterruptHandler(prelink(desugarShapes(linked), readModule, seen));
+}
+
+/**
+ * `on_interrupt` is optional, as on bare metal (where the runtime's is weak):
+ * a program that uses the interrupt library (lang/stdlib/v2/irq.sdev) only for
+ * its timer gets a handler that does nothing. Mirrored by `irq_default_handler`
+ * in lang/compiler/shapes.sdev (run by driver.sdev).
+ */
+export function withInterruptHandler(src) {
+  if (!src.includes('\nto irq_run_handler ')) return src;
+  if (('\n' + src).includes('\nto on_interrupt ')) return src;
+  return src + '\nto on_interrupt with id\n  return 0\nend\n';
 }

@@ -11,8 +11,15 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 
+// A script bundled from the repo's sources (scripts/run-ts.mjs) runs from a
+// temporary folder, so when the files are not beside this module they are
+// looked for in the repo it was started from.
 const HERE = (() => {
-  try { return dirname(fileURLToPath(import.meta.url)); } catch { return '.'; }
+  let here = '.';
+  try { here = dirname(fileURLToPath(import.meta.url)); } catch { /* not a file URL */ }
+  if (existsSync(join(here, 'sdev.h'))) return here;
+  const repo = join(process.cwd(), 'src/lang-bridge/native');
+  return existsSync(join(repo, 'sdev.h')) ? repo : here;
 })();
 
 const embedded = () => globalThis.__SDEV_NATIVE_FILES__ ?? null;

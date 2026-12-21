@@ -31,6 +31,8 @@ Comments use `//`, exactly like canonical sdev, and blank lines are kept as they
 | `next` | `skip` | Jump to the next loop round |
 | `c Dog {` | `essence Dog ::` | Start a class |
 | `c Dog : Animal {` | `essence Dog extend Animal ::` | A class that builds on another class |
+| `s Reg {` | `shape Reg ::` | Start a shape: a memory layout, one `name type` field per line |
+| `v r = Reg at addr` | `forge r be Reg at addr` | View the memory at `addr` as a `Reg` |
 | `throw "message"` | `hurl "message"` | Raise an error |
 | `try {` | `attempt ::` | Start a protected block |
 | `} catch e {` | `;; rescue e ::` | Handle an error |
@@ -113,3 +115,24 @@ This prints `caught: cannot divide by zero` and then `done`.
 - On the website, `!#ai` files have all OCE (`oce_*`), `bits_*`, and `mem_*` functions built in (see `examples/oce/gravity-ai.sdev`). Note that the standalone Python interpreter requires classic syntax and does not execute `!#ai` files yet.
 - Plain-language requests in the IDE (such as `"make a window that is a calculator"`) are routed directly through the Understanding Agent (`lang/agent/ai-dialect.sdev` & `brain.sdev`) and converted into canonical SDEV.
 - Use **Edit → Open as sdev:ai** / **Open as plain sdev** in the Web IDE to convert files cleanly in either direction. See [Understanding Agent & Local AI Brain](../04-ai-and-causal-engine/understanding-agent-and-local-brain.md).
+
+## Low-level code
+
+`sdev:ai` has every low-level function of classic sdev built in (`ram_take`, `peek`/`poke`, interrupts, tasks, atomics, arenas, C calls, floats), and writes shapes as `s Name { … }`:
+
+```sdev
+!#ai
+s Counter {
+  hits u32
+  last u16
+  flags u8
+}
+
+v c = Counter at ram_take(size_of(Counter))
+c.hits = 41
+c.hits = c.hits + 1
+p(c.hits)
+p(size_of(Counter))
+```
+
+This prints `42` and `8`. **Edit → Open as sdev:ai** turns a classic file with shapes into this form, and back. See [Low-level SDEV](low-level-sdev.md), where every example is also written in `sdev:ai`.

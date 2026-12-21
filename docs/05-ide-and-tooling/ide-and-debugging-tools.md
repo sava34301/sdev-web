@@ -38,7 +38,7 @@ When the understanding agent or human-language translator rewrites a file:
 | **Problems** (`IdeProblems`) | `Ctrl+Shift+M` | Real-time static linter diagnostics (`SDEV001`–`SDEV015`) with line jump and quick fixes. |
 | **AI Doctor** (`IdeAssistantPanel`) | Activity Bar | Automated error diagnosis and repair routing through local LLM servers (`callLocalFix`), website AI (`sdev-fix`), or deterministic SDEV structural rules (`sdevUnderstand`, `sdevCloseBlocks`, `sdevCloseAiBraces`). |
 | **Hardware** (`HardwarePanel`) | Activity Bar | Board picker (30 MCUs), Arduino Library Manager search (10,232 libraries), cloud/CLI compile, Web Serial / WebUSB flashing, and **In-Browser Hardware Simulator**. |
-| **Runtime & API Explorer** | `F1` on symbol | Searchable browser for all 881 canonical APIs across 16 modules, target badges (`v1`, `WASM`, `x64`, `WEB`, `CLI`, `MCU`), and `SDEV001`–`SDEV015` diagnostic reference. |
+| **Runtime & API Explorer** | `F1` on symbol | Searchable browser for all 1149 canonical APIs across 17 modules, target badges (`v1`, `WASM`, `x64`, `WEB`, `CLI`, `MCU`), and `SDEV001`–`SDEV015` diagnostic reference. |
 | **Live Classroom & Pair Rooms** | Activity Bar | Real-time collaborative editing and shared execution output (`LiveClassroomPanel`). |
 | **Personal sdev** | Activity Bar | Switch active dialect, install `@user/lib` packages, toggle extensions, and export dialect docs (`PersonalPanel`). |
 | **Settings** (`IdeSettingsPanel`) | Activity Bar | Font size/family, tab size, word wrap, auto-save, 5 IDE themes (`Sky Dark`, `Midnight`, `Open Sky`, `Sunset`, `Cloud`), AI Brain settings, and runtime toggle. |

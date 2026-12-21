@@ -42,6 +42,8 @@ set src to prelink_source(src)
 if shapes_present(src)
   set src to prelink_source(shapes_desugar(src))
 end
+# a handler that does nothing when the interrupt library has none (shapes.sdev)
+set src to irq_default_handler(src)
 
 # ---- lexer: fills tk_kind / tk_num / tk_num2 / tk_txt / tk_count ----------
 #

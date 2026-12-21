@@ -52,7 +52,7 @@ _Пълно ръководство за програмния език sdev — �
 | **Онтологичен причинно-следствен двигател (OCE)** | Чист SDEV v2 модули `bits`, `mem`, `ring` и `oce` с побайтово идентично поведение във v1/AI/Python | [OCE справочник](../04-ai-and-causal-engine/oce-library-reference.md), [OCE ръководство](../04-ai-and-causal-engine/oce-developer-guide.md) |
 | **v2 Стандартна библиотека и Уеб инструментариум** | Чисти SDEV модули (`math`, `list`, `text`, `json`, `web` и др.) и `lang/web/` HTML/CSS/JS DSL | [v2 Stdlib & Website Toolkit](../03-standard-library/v2-stdlib-and-web-toolkit.md) |
 | **IDE, CLI, Desktop и MCP** | Time-Travel Debugger, Runtime Explorer, Live Classroom, вграден хардуерен симулатор (30 платки, 10 232 Arduino библиотеки), терминален редактор (`sdev edit`), Electron, VS Code и MCP сървър | [IDE & Debugging](../05-ide-and-tooling/ide-and-debugging-tools.md), [CLI](../05-ide-and-tooling/cli-and-terminal-editor.md), [Desktop, VS Code & MCP](../05-ide-and-tooling/desktop-vscode-and-mcp.md) |
-| **Регистър на API и линтер** | Каноничен `API_REGISTRY` (881 записа, 16 модула), диагностики `SDEV001`–`SDEV015` и форматер | [API Registry & Linter](../05-ide-and-tooling/api-registry-and-linter.md) |
+| **Регистър на API и линтер** | Каноничен `API_REGISTRY` (1149 записа, 17 модула), диагностики `SDEV001`–`SDEV015` и форматер | [API Registry & Linter](../05-ide-and-tooling/api-registry-and-linter.md) |
 
 ### Конвенции
 

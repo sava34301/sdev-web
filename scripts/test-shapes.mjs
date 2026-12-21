@@ -15,7 +15,7 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { desugarShapes } from '../src/lang-bridge/shapes.mjs';
+import { withInterruptHandler, desugarShapes } from '../src/lang-bridge/shapes.mjs';
 import { prelink } from '../src/lang-bridge/prelink.mjs';
 import { compile } from '../src/lang-bridge/oracle/compile.mjs';
 
@@ -204,6 +204,7 @@ use "lang/compiler/shapes.sdev"
 set names to split(trim(read_file("sdev:args")), "\\n")
 for each name in names
   set _ to write_file(name + ".self", shapes_desugar(read_file(name)))
+  set _ to write_file(name + ".irq", irq_default_handler(read_file(name)))
 end
 `);
   const files = CASES.map((c) => {
@@ -211,9 +212,31 @@ end
     writeFileSync(f, prelink('#!sdev v2\n' + c.src, readModule));
     return f;
   });
+  // A program using the interrupt library without a handler gets one that
+  // does nothing, the same text from both compilers (withInterruptHandler).
+  const IRQ_CASES = [
+    ['irq-no-handler', 'use "lang/stdlib/v2/irq.sdev"\nsay timer_freq()'],
+    ['irq-own-handler', 'use "lang/stdlib/v2/irq.sdev"\nto on_interrupt with id\n  say id\n  return 0\nend'],
+    ['no-irq', 'say 1'],
+  ];
+  const irqFiles = IRQ_CASES.map(([name, src]) => {
+    const f = join(dir, `${name}.sdev`);
+    writeFileSync(f, prelink('#!sdev v2\n' + src, readModule));
+    return f;
+  });
+  files.push(...irqFiles);
   const r = spawnSync(process.execPath, [join(ROOT, 'bin/sdevhost.mjs'), runner, ...files], { encoding: 'utf8', cwd: ROOT, timeout: 600000 });
   if (r.status !== 0) bad('self-hosted runner', `  exit ${r.status}\n${r.stdout}${r.stderr}`);
 
+  for (const [i, [name]] of IRQ_CASES.entries()) {
+    const text = readFileSync(irqFiles[i], 'utf8');
+    let self = null;
+    try { self = readFileSync(irqFiles[i] + '.irq', 'utf8'); } catch { /* reported below */ }
+    const js = withInterruptHandler(text);
+    const added = js !== text;
+    if (self === js && added === (name === 'irq-no-handler')) ok(`${name} (default handler, same text)`);
+    else bad(`${name} (default handler, same text)`, `  shapes.mjs added one: ${added}\n  shapes.sdev gave the same text: ${self === js}`);
+  }
   for (const [i, c] of CASES.entries()) {
     const js = desugarShapes(readFileSync(files[i], 'utf8'));
     let self = null;

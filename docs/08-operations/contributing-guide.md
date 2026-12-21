@@ -105,7 +105,7 @@ SDEV maintains extensive test coverage across the language parser, compiler, sta
 | **Web Toolkit** | `npm run test:self-web && npm run test:website && npm run test:web` | Tests self-hosted `lang/web/` HTML/CSS/transpiler, official site, and TS/Python parity. |
 | **OCE Parity** | `npm run test:oce && npm run test:oce-parity` | Tests 64 KB Ontological Causal Engine across v2, native, classic, and Python. |
 | **v2 Diagnostics** | `npm run test:v2-diagnostics` | Verifies v2 pre-flight error reporting, `list +`, contextual `kind`, and nested closures. |
-| **API & Linter** | `npm run test:registry` | Tests 881 APIs, `SDEV001`–`SDEV015`, Studio Chrono, and cloud sync (93 checks). |
+| **API & Linter** | `npm run test:registry` | Tests 1149 APIs, `SDEV001`–`SDEV015`, Studio Chrono, and cloud sync (93 checks). |
 | **TDD Features** | `npm run test:tdd-features` | Tests live scratchpad, micro-benchmarker, and literate notebooks. |
 | **AI Understander** | `npm run test:brain-benchmarks` | Benchmarks MicroBrain natural language translations & sanitizer. |
 | **Agent Docs** | `npm run test:understander-docs` | Verifies all documented code examples pass through understander. |
@@ -114,6 +114,10 @@ SDEV maintains extensive test coverage across the language parser, compiler, sta
 | **WASM Runtime** | `npm run test:wasm-runtime` | Tests WebAssembly compiler target execution. |
 | **Native Backend** | `npm run test:native` | Executes native x86-64 GNU assembler/linker tests in WSL/Linux. |
 | **MCP Deployment** | `node --test scripts/test-mcp-deployment.mjs` | Ensures `supabase/functions/mcp/index.ts` uses portable imports only. |
+| **Low-Level Parity** | `npm run test:lowlevel-parity` | Runs the low-level suite in v2 (seed VM, x86-64) and classic (browser, Python, `sdev native`'s v2 translation); output and error messages must match. Change `lang/stdlib/v2/hw\|irq\|tasks\|atomic\|alloc\|ffi.sdev`, `src/lang/builtins/lowlevel.ts` and `public/sdev-interpreter.py` together. |
+| **Low-Level Docs** | `npm run test:lowlevel-docs` | Runs every example in [Low-level SDEV](../02-language/low-level-sdev.md) and the [bare-metal guide](../06-compiler-and-internals/bare-metal-guide.md) on every runtime its version has (QEMU too, when a cross toolchain is installed), and checks the generated [function reference](../02-language/low-level-reference.md) is current (`npm run docs:lowlevel` rewrites it). |
+| **Shapes** | `npm run test:shapes` | The JavaScript and SDEV shape passes (`src/lang-bridge/shapes.mjs`, `lang/compiler/shapes.sdev`) must produce byte-identical text. |
+| **Bare Metal** | `npm run test:native-aarch64 && npm run test:native-riscv64` | Boots every case on QEMU `virt` and checks hosted parity; `npm run bench:native -- --check` guards code-generation speed. |
 | **Hardware** | `npm run test:board-db` | Validates 30 microcontroller definitions and pin mappings. |
 | **Machine Learning** | `npm run test:ml` | Tests matrix manipulation, tensors, M15 checkpoints, and training. |
 | **Self-Hosting** | `npm run test:toolchain` | Tests the self-hosted compiler toolchain pipeline. |

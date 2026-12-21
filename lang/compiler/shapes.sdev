@@ -663,3 +663,17 @@ to shapes_desugar with src
   end
   return out
 end
+
+# `on_interrupt` is optional, as on bare metal (where the runtime's is weak):
+# a program using lang/stdlib/v2/irq.sdev only for its timer gets a handler
+# that does nothing — withInterruptHandler in src/lang-bridge/shapes.mjs,
+# run by driver.sdev after the shapes, like prelinkV2.
+to irq_default_handler with s
+  if find(s, "\nto irq_run_handler ") < 0
+    return s
+  end
+  if find("\n" + s, "\nto on_interrupt ") >= 0
+    return s
+  end
+  return s + "\nto on_interrupt with id\n  return 0\nend\n"
+end
