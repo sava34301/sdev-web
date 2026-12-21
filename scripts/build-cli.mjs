@@ -46,7 +46,7 @@ const rawPlugin = {
 // CLI builds for x86-64, ARM64 and RISC-V with nothing beside it
 // (src/lang-bridge/native/native-files.mjs reads them).
 const NATIVE_FILES = [
-  'runtime.s', 'runtime-aarch64.s', 'runtime-riscv64.s', 'aarch64-virt.ld', 'riscv64-virt.ld',
+  'runtime.s', 'runtime-arm64.s', 'runtime-aarch64.s', 'runtime-riscv64.s', 'aarch64-virt.ld', 'riscv64-virt.ld',
   'prelude-aarch64.sdev', 'runtime-common.sdev', 'runtime-float.sdev', 'runtime-aarch64.sdev',
   'runtime-riscv64.sdev', 'sdev.h',
 ];
@@ -77,11 +77,12 @@ await build({
 
 chmodSync(resolve(outDir, 'sdev.mjs'), 0o755);
 
-// Ship the seed VM and the x86-64 runtime next to the bundle (the release
+// Ship the seed VM and the Linux runtimes next to the bundle (the release
 // also publishes them on their own; every native file is embedded as well).
 for (const [from, to] of [
   ['public/wasm/sdev-seed.wasm', 'sdev-seed.wasm'],
   ['src/lang-bridge/native/runtime.s', 'runtime.s'],
+  ['src/lang-bridge/native/runtime-arm64.s', 'runtime-arm64.s'],
 ]) {
   const src = resolve(root, from);
   if (existsSync(src)) copyFileSync(src, resolve(outDir, to));

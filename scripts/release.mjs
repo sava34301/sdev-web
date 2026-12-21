@@ -9,7 +9,7 @@
  *   -> extension/package.json + vsix manifest
  *   -> bin/sdev.mjs         CLI rebuilt from the same src/lang the IDE runs
  *   -> extension/interpreter/sdev-cli.mjs   the extension runs that same CLI
- *   -> public/downloads/    sdev.mjs, sdev-seed.wasm, runtime.s, sdev-language.vsix
+ *   -> public/downloads/    sdev.mjs, sdev-seed.wasm, runtime.s, runtime-arm64.s, sdev-language.vsix
  *   -> public/releases.json what every installed tool checks to update itself
  */
 import { readFileSync, writeFileSync, copyFileSync, mkdirSync, readdirSync, statSync, existsSync, unlinkSync } from 'node:fs';
@@ -43,11 +43,14 @@ writeFileSync(manPath, readFileSync(manPath, 'utf8').replace(/(Id="sdev-language
 // 2. CLI from the current language code
 execFileSync(process.execPath, [at('scripts/build-cli.mjs')], { stdio: 'inherit' });
 
-// 3. the extension ships that exact CLI and the current Python interpreter
+// 3. the Python interpreter carries the current !#ai translator; the extension
+//    ships that exact CLI and the current Python interpreter
+execFileSync(process.execPath, [at('scripts/embed-ai-dialect.mjs')], { stdio: 'inherit' });
 for (const [from, to] of [
   ['bin/sdev.mjs', 'sdev-cli.mjs'],
   ['bin/sdev-seed.wasm', 'sdev-seed.wasm'],
   ['bin/runtime.s', 'runtime.s'],
+  ['bin/runtime-arm64.s', 'runtime-arm64.s'],
   ['public/sdev-interpreter.py', 'sdev-interpreter.py'],
 ]) {
   if (existsSync(at(from))) copyFileSync(at(from), at('extension/interpreter', to));
@@ -55,7 +58,7 @@ for (const [from, to] of [
 
 // 4. downloads
 mkdirSync(at('public/downloads'), { recursive: true });
-for (const [from, to] of [['bin/sdev.mjs', 'sdev.mjs'], ['bin/sdev-seed.wasm', 'sdev-seed.wasm'], ['bin/runtime.s', 'runtime.s']]) {
+for (const [from, to] of [['bin/sdev.mjs', 'sdev.mjs'], ['bin/sdev-seed.wasm', 'sdev-seed.wasm'], ['bin/runtime.s', 'runtime.s'], ['bin/runtime-arm64.s', 'runtime-arm64.s']]) {
   if (existsSync(at(from))) copyFileSync(at(from), at('public/downloads', to));
 }
 
@@ -98,7 +101,7 @@ const manifest = {
   version: v,
   released: new Date().toISOString(),
   notes: rel.notes ?? '',
-  cli: { url: `${rel.site}/downloads/sdev.mjs`, wasm: `${rel.site}/downloads/sdev-seed.wasm`, runtime: `${rel.site}/downloads/runtime.s` },
+  cli: { url: `${rel.site}/downloads/sdev.mjs`, wasm: `${rel.site}/downloads/sdev-seed.wasm`, runtime: `${rel.site}/downloads/runtime.s`, runtimeArm64: `${rel.site}/downloads/runtime-arm64.s` },
   vscode: { url: `${rel.site}/downloads/sdev-language.vsix` },
   desktop: { app: `${rel.site}/ide`, page: `${rel.site}/#downloads` },
 };

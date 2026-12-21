@@ -70,12 +70,12 @@ shape Counter
   flags u8
 end
 
-set c to Counter at ram_take(size_of(Counter))
-set c.hits to 41
-set c.hits to c.hits + 1
-set c.last to 0xBEEF
-say c.hits
-say c.last
+set ctr to Counter at ram_take(size_of(Counter))
+set ctr.hits to 41
+set ctr.hits to ctr.hits + 1
+set ctr.last to 0xBEEF
+say ctr.hits
+say ctr.last
 say size_of(Counter)
 ```
 
@@ -88,12 +88,12 @@ shape Counter ::
   flags u8
 ;;
 
-forge c be Counter at ram_take(size_of(Counter))
-c.hits be 41
-c.hits be c.hits + 1
-c.last be 0xBEEF
-speak(c.hits)
-speak(c.last)
+forge ctr be Counter at ram_take(size_of(Counter))
+ctr.hits be 41
+ctr.hits be ctr.hits + 1
+ctr.last be 0xBEEF
+speak(ctr.hits)
+speak(ctr.last)
 speak(size_of(Counter))
 ```
 
@@ -107,12 +107,12 @@ s Counter {
   flags u8
 }
 
-v c = Counter at ram_take(size_of(Counter))
-c.hits = 41
-c.hits = c.hits + 1
-c.last = 0xBEEF
-p(c.hits)
-p(c.last)
+v ctr = Counter at ram_take(size_of(Counter))
+ctr.hits = 41
+ctr.hits = ctr.hits + 1
+ctr.last = 0xBEEF
+p(ctr.hits)
+p(ctr.last)
 p(size_of(Counter))
 ```
 
@@ -124,7 +124,7 @@ All three print:
 8
 ```
 
-`Counter at ram_take(size_of(Counter))` makes `c` a **view**: `c.hits` reads the 4 bytes at the start of that memory, `c.last` the 2 after them. `size_of(Counter)` is 8 because the layout is padded to its widest field, exactly as a C compiler would pad the same struct.
+`Counter at ram_take(size_of(Counter))` makes `ctr` a **view**: `ctr.hits` reads the 4 bytes at the start of that memory, `ctr.last` the 2 after them. `size_of(Counter)` is 8 because the layout is padded to its widest field, exactly as a C compiler would pad the same struct.
 
 ---
 

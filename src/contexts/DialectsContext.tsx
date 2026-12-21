@@ -5,6 +5,7 @@ import type { Json } from '@/integrations/supabase/types';
 import { useAuth } from '@/hooks/useAuth';
 import { emptyDialect, isPublishable, type DialectSpec } from '@/lang/dialect/spec';
 import { getStoredString, loadJson, saveJson, setStoredString } from '@/lib/storage';
+import { upsertInstalledDialect } from '@/lib/dialect-install';
 
 const LOCAL_KEY = 'sdev_dialects';
 const ACTIVE_KEY = 'sdev_active_dialect';
@@ -45,6 +46,7 @@ export interface DialectsContextValue {
   publish: (spec: DialectSpec) => Promise<DialectSpec>;
   remove: (slug: string) => Promise<void>;
   install: (reference: string) => Promise<DialectSpec>;
+  installLocal: (spec: DialectSpec) => void;
   activate: (slug: string | null) => void;
   refresh: () => Promise<void>;
 }
@@ -152,6 +154,10 @@ export function useStandaloneDialects(enabled = true): DialectsContextValue {
     }
   }, [user, persist]);
 
+  const installLocal = useCallback((spec: DialectSpec) => {
+    persist(upsertInstalledDialect(readLocalDialects(), spec));
+  }, [persist]);
+
   const install = useCallback(async (reference: string) => {
     const { parseReference } = await import('@/lang/dialect/address');
     const parsed = parseReference(reference);
@@ -168,9 +174,9 @@ export function useStandaloneDialects(enabled = true): DialectsContextValue {
     }
     const spec = rawSpec as unknown as DialectSpec | null;
     if (!spec) throw new Error('That dialect is not available.');
-    persist([...readLocalDialects().filter((d) => d.meta.slug !== spec.meta.slug), spec]);
+    installLocal(spec);
     return spec;
-  }, [persist]);
+  }, [installLocal]);
 
   const activate = useCallback((slug: string | null) => {
     setActiveDialectSlug(slug);
@@ -180,8 +186,8 @@ export function useStandaloneDialects(enabled = true): DialectsContextValue {
   const active = activeSlug ? dialects.find((d) => d.meta.slug === activeSlug) ?? null : null;
 
   return useMemo(
-    () => ({ dialects, active, activeSlug, syncing, create, save, publish, remove, install, activate, refresh }),
-    [dialects, active, activeSlug, syncing, create, save, publish, remove, install, activate, refresh],
+    () => ({ dialects, active, activeSlug, syncing, create, save, publish, remove, install, installLocal, activate, refresh }),
+    [dialects, active, activeSlug, syncing, create, save, publish, remove, install, installLocal, activate, refresh],
   );
 }
 

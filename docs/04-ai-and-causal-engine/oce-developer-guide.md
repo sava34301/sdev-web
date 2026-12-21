@@ -266,7 +266,7 @@ To look at nodes, use `oce_node_count(m)`, `oce_n_op/conf/a/b/out/delta(m, i)` a
 | It learned your hand-made change as a law | Call `oce_intervene` whenever **you** change something. |
 | Wrong entity numbers | Row 0 is the medium. The first `oce_entity` returns 1. |
 | A row has fewer than 8 numbers | Always give 8. Fill unused properties with 0. |
-| `!#ai` file fails in Python | The Python version doesn't read `!#ai` yet. Use classic syntax there. |
+| `!#ai` file fails in Python | Update `sdev-interpreter.py`: older copies don't read `!#ai`. Current ones carry the same translator as the browser. |
 
 ---
 

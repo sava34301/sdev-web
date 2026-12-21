@@ -1,7 +1,7 @@
 import {
   FolderOpen, Search, ListTree, AlertCircle, Sparkles,
   Usb, Cpu, Users, Languages, Settings, Eye, Maximize2, Minimize2,
-  BookOpen, Wand2,
+  BookOpen, Wand2, GraduationCap, Blocks,
 } from 'lucide-react';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import type { SidePanel } from '@/ide/types';
@@ -34,6 +34,8 @@ export function IdeActivityBar({
     ],
     [
       { id: 'examples',   icon: BookOpen, label: 'Examples Gallery & Language Cheat Sheet' },
+      { id: 'concepts',   icon: GraduationCap, label: 'Concept Map — what you use, what to learn next, level up to v2' },
+      { id: 'views',      icon: Blocks,   label: 'Views — the program as blocks and in your dialect, all editing the same sdev' },
       { id: 'translator', icon: Wand2,    label: 'Polyglot Code Translator (Python / JS / HTML → sdev)' },
       { id: 'assistant',  icon: Sparkles, label: 'SDev Doctor — Diagnose, Fix & Explain' },
       { id: 'runtime',    icon: Cpu,      label: 'Runtime & API Explorer (F1)' },

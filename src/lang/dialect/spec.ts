@@ -44,6 +44,14 @@ export interface DialectConstructOp {
   about?: string;
 }
 
+/** A whole-line rule: `make $a equal $b` -> `set $a to $b` (see patterns.ts). */
+export interface DialectLinePattern {
+  pattern: string;
+  /** canonical sdev v2 with the same $slots */
+  template: string;
+  about?: string;
+}
+
 export interface DialectMeta {
   name: string;
   slug: string;
@@ -101,6 +109,8 @@ export interface DialectSpec {
   attachedExtensions?: string[];
   /** Library addresses (e.g. "@user/lib@1.0.0") or slugs bundled into this dialect. */
   attachedLibraries?: string[];
+  /** Whole-line patterns, tried before the word mapping (often promoted from understander readings). */
+  patterns?: DialectLinePattern[];
 }
 
 export const DEFAULT_STYLE: DialectStyle = {
@@ -141,6 +151,7 @@ export function inherit(base: DialectSpec, child: DialectSpec): DialectSpec {
   const enabledFeatures = mergeUniqueLists(base.enabledFeatures, child.enabledFeatures);
   const attachedExtensions = mergeUniqueLists(base.attachedExtensions, child.attachedExtensions);
   const attachedLibraries = mergeUniqueLists(base.attachedLibraries, child.attachedLibraries);
+  const patterns = [...(child.patterns ?? []), ...(base.patterns ?? [])];
   return {
     ...child,
     names: { ...base.names, ...child.names },
@@ -154,6 +165,7 @@ export function inherit(base: DialectSpec, child: DialectSpec): DialectSpec {
     ...(enabledFeatures ? { enabledFeatures } : {}),
     ...(attachedExtensions ? { attachedExtensions } : {}),
     ...(attachedLibraries ? { attachedLibraries } : {}),
+    ...(patterns.length ? { patterns } : {}),
   };
 }
 
