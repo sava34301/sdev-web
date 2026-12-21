@@ -1,0 +1,179 @@
+# The bare-metal runtime's services, written in SDEV — shared by AArch64 and
+# RISC-V. codegen-baremetal.mjs compiles this file, the machine's own
+# runtime-<arch>.sdev and prelude-aarch64.sdev together with every program.
+#
+# What stays in assembly (runtime-<arch>.s) is only what cannot be SDEV: boot
+# before there is a stack, the MMU switch, the exception vectors, saving and
+# restoring a whole register file (trap entry, task switch), halting through
+# semihosting, and the C library's mem* routines. Everything here runs on an
+# ordinary SDEV stack frame and touches the machine only through intrinsics:
+# peek/poke, atomics, bit_*, sysreg_read/write and link_addr for the linker
+# script's addresses and the assembly's data.
+#
+# Values are plain numbers and addresses: no function here builds text with
+# `+`, and none allocates except __rt_alloc itself (which may not).
+#
+# The machine file provides:
+#   __rt_putc(byte)                  one byte to the serial port
+#   __rt_irq_save() / __rt_irq_restore(state)   mask interrupts / put the mask back
+#   __rt_task_frame(frame, fn, arg, mask)   a register frame that starts
+#                                    fn(arg) with the interrupt state `mask`
+#                                    (what __rt_irq_save returned)
+#
+# Called from assembly and C under the runtime's C names (sdev.h): see
+# RUNTIME_EXPORTS in codegen-baremetal.mjs.
+
+# ---- memory -------------------------------------------------------------------
+
+# n bytes → the address of n zeroed bytes, 8-byte aligned, from
+# [__heap_start, __heap_end). Nothing is ever freed. Interrupts are masked
+# while the pointer moves, so tasks and interrupt handlers may allocate too.
+to __rt_alloc with n
+  set size to bit_and(n + 7, 0 - 8)
+  set next_at to link_addr("sdev_heap_next")
+  set saved to __rt_irq_save()
+  set at to peek64(next_at)
+  if at is 0
+    set at to link_addr("__heap_start")
+  end
+  set stop to at + size
+  if stop > link_addr("__heap_end") or stop < at or size < 0
+    set _ to __rt_irq_restore(saved)
+    set _ to __rt_say_str("sdev: out of memory")
+    set _ to __halt(75)
+  end
+  set _ to poke64(next_at, stop)
+  set _ to __rt_irq_restore(saved)
+  set p to at
+  while p < stop
+    set _ to poke64(p, 0)
+    set p to p + 8
+  end
+  return at
+end
+
+# ---- the serial port ------------------------------------------------------------
+
+# Text is [u64 byte length][bytes].
+to __rt_print_str with s
+  set n to peek64(s)
+  set i to 0
+  while i < n
+    set _ to __rt_putc(peek8(s + 8 + i))
+    set i to i + 1
+  end
+  return 0
+end
+
+# n <= 0: its digits, most significant first. Negative numbers have one more
+# value than positive ones, so working below zero prints -2^63 too.
+to __rt_print_digits with n
+  if n <= 0 - 10
+    set _ to __rt_print_digits(n / 10)
+  end
+  return __rt_putc(48 - n % 10)
+end
+
+to __rt_print_int with v
+  if v < 0
+    set _ to __rt_putc(45)
+    return __rt_print_digits(v)
+  end
+  return __rt_print_digits(0 - v)
+end
+
+to __rt_say_str with s
+  set _ to __rt_print_str(s)
+  set _ to __rt_putc(10)
+  return 0
+end
+
+to __rt_say_int with v
+  set _ to __rt_print_int(v)
+  set _ to __rt_putc(10)
+  return 0
+end
+
+# ---- locks: a 32-bit word, 0 free and 1 held ------------------------------------
+
+# Waits — letting the holder run — until the lock is ours.
+to __rt_lock_acquire with lock
+  while atomic_cas(lock, 0, 1) is 0
+    set _ to task_yield()
+  end
+  return 0
+end
+
+to __rt_lock_try with lock
+  return atomic_cas(lock, 0, 1)
+end
+
+# A release store: everything done while holding the lock is visible to the
+# next holder.
+to __rt_lock_release with lock
+  return atomic_store(lock, 0)
+end
+
+# ---- tasks --------------------------------------------------------------------
+# Up to SDEV_MAX_TASKS tasks (task 0 is the main program), each with a
+# SDEV_TASK_STACK-byte stack in sdev_task_stacks. The assembly's scheduler
+# (sdev_switch) reads the same tables: per task a state (0 free, 1 ready,
+# 2 finished), a saved stack pointer and a result.
+
+# A new task running fn(arg) → its id, or -1 when every slot is taken.
+to __rt_task_spawn with fn arg
+  set saved to __rt_irq_save()
+  set id to 1
+  while id < link_addr("SDEV_MAX_TASKS")
+    if peek64(link_addr("sdev_task_state") + id * 8) is 0
+      # Its first frame "returns" into sdev_task_entry, which calls fn(arg).
+      set top to link_addr("sdev_task_stacks") + (id + 1) * link_addr("SDEV_TASK_STACK")
+      set frame to top - link_addr("SDEV_FRAME")
+      set _ to __rt_task_frame(frame, fn, arg, saved)   # the spawner's mask, as it was
+      set _ to poke64(link_addr("sdev_task_sp") + id * 8, frame)
+      set _ to poke64(link_addr("sdev_task_state") + id * 8, 1)
+      set _ to __rt_irq_restore(saved)
+      return id
+    end
+    set id to id + 1
+  end
+  set _ to __rt_irq_restore(saved)
+  return 0 - 1
+end
+
+# sdev_task_entry calls this with what the task's function returned.
+to __rt_task_finish with result
+  set id to peek64(link_addr("sdev_task_cur"))
+  set _ to poke64(link_addr("sdev_task_result") + id * 8, result)
+  set _ to poke64(link_addr("sdev_task_state") + id * 8, 2)
+  return 0
+end
+
+to __rt_task_known with id
+  return id >= 0 and id < link_addr("SDEV_MAX_TASKS")
+end
+
+# Waits (yielding) until task id finishes → its result; -1 for no such task.
+to __rt_task_join with id
+  if not __rt_task_known(id)
+    return 0 - 1
+  end
+  while 1
+    set state to peek64(link_addr("sdev_task_state") + id * 8)
+    if state is 0
+      return 0 - 1
+    end
+    if state is 2
+      return peek64(link_addr("sdev_task_result") + id * 8)
+    end
+    set _ to task_yield()
+  end
+  return 0
+end
+
+to __rt_task_done with id
+  if not __rt_task_known(id)
+    return 0
+  end
+  return peek64(link_addr("sdev_task_state") + id * 8) is 2
+end

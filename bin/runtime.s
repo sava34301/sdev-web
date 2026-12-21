@@ -894,6 +894,12 @@ sdev_tvals:
 # compiler knows statically which words are floats, so no runtime tag is
 # needed. Every helper below takes and returns those bit patterns in general
 # registers.
+#
+# codegen-x64.mjs prints floats, parses num() and computes sin, cos, tan, exp,
+# log and pow with runtime-float.sdev (compiled into each program that uses
+# them), exactly as the seed VM does. sdev_str_float, sdev_say_float, sdev_num
+# and the x87 sdev_fsin..sdev_fpow below stay for the self-hosted
+# lang/native/codegen_x64.sdev, which still calls them.
 # ===========================================================================
 
     .section .rodata
@@ -1011,8 +1017,17 @@ sdev_fsqrt:
     movq %xmm0, %rax
     ret
 
+# Exactly WebAssembly's f64.floor / f64.ceil / f64.nearest, which the seed VM
+# runs: values of 2^52 and up (and infinities and NaN) are already whole and
+# come back unchanged, and a zero result keeps the argument's sign
+# (ffloor(-0.0), fceil(-0.5) and fround(-0.4) are -0.0).
     .globl sdev_ffloor
 sdev_ffloor:
+    movq %rdi, %rax
+    btrq $63, %rax
+    movabsq $0x4330000000000000, %rcx   # 2^52
+    cmpq %rcx, %rax
+    jae 2f                      # (NaN bits are above it too)
     movq %rdi, %xmm0
     cvttsd2si %xmm0, %rax       # truncation is toward zero
     cvtsi2sdq %rax, %xmm1
@@ -1021,10 +1036,17 @@ sdev_ffloor:
     decq %rax
 1:  cvtsi2sdq %rax, %xmm0
     movq %xmm0, %rax
+    jmp sdev_fsign
+2:  movq %rdi, %rax
     ret
 
     .globl sdev_fceil
 sdev_fceil:
+    movq %rdi, %rax
+    btrq $63, %rax
+    movabsq $0x4330000000000000, %rcx
+    cmpq %rcx, %rax
+    jae 2f
     movq %rdi, %xmm0
     cvttsd2si %xmm0, %rax
     cvtsi2sdq %rax, %xmm1
@@ -1033,14 +1055,37 @@ sdev_fceil:
     incq %rax
 1:  cvtsi2sdq %rax, %xmm0
     movq %xmm0, %rax
+    jmp sdev_fsign
+2:  movq %rdi, %rax
     ret
 
+# Round half to even: under the default rounding mode, (|x| + 2^52) - 2^52 is
+# |x| rounded to the nearest whole number, ties to even.
     .globl sdev_fround
 sdev_fround:
-    movq %rdi, %xmm0
-    addsd .LFhalf(%rip), %xmm0
-    movq %xmm0, %rdi
-    jmp sdev_ffloor
+    movq %rdi, %rax
+    btrq $63, %rax
+    movabsq $0x4330000000000000, %rcx
+    cmpq %rcx, %rax
+    jae 2f
+    movq %rax, %xmm0
+    movq %rcx, %xmm1
+    addsd %xmm1, %xmm0
+    subsd %xmm1, %xmm0
+    movq %xmm0, %rax
+    jmp sdev_fsign
+2:  movq %rdi, %rax
+    ret
+
+# %rax = |%rax| with the sign of the argument in %rdi. Each result above has
+# that sign (fround's magnitude gets it back; a zero keeps -0.0).
+sdev_fsign:
+    btrq $63, %rax
+    movq %rdi, %rdx
+    shrq $63, %rdx
+    shlq $63, %rdx
+    orq %rdx, %rax
+    ret
 
 # ---- sdev_fsin / sdev_fcos / sdev_flog / sdev_fexp / sdev_fpow ----
     .globl sdev_fsin

@@ -44,6 +44,8 @@ class TokenType(Enum):
     OTHERWISE = auto()   # else
     CYCLE = auto()       # while loop
     WITHIN = auto()      # for-in loop
+    ITERATE = auto()     # for-each loop: iterate x through xs
+    THROUGH = auto()     # for-each keyword / membership operator
     YIELD = auto()       # return
     YEET = auto()        # break
     SKIP = auto()        # continue
@@ -76,6 +78,8 @@ class TokenType(Enum):
     SLASH = auto()
     PERCENT = auto()
     CARET = auto()
+    SHL = auto()
+    SHR = auto()
     
     # Comparison
     EQUALS = auto()
@@ -99,6 +103,7 @@ class TokenType(Enum):
     RBRACE = auto()
     COMMA = auto()
     ARROW = auto()
+    FATARROW = auto()
     PIPE = auto()
     DOUBLE_COLON = auto()
     DOUBLE_SEMI = auto()
@@ -116,6 +121,8 @@ KEYWORDS = {
     'otherwise': TokenType.OTHERWISE,
     'cycle': TokenType.CYCLE,
     'within': TokenType.WITHIN,
+    'iterate': TokenType.ITERATE,
+    'through': TokenType.THROUGH,
     'yield': TokenType.YIELD,
     'yeet': TokenType.YEET,
     'skip': TokenType.SKIP,
@@ -841,8 +848,380 @@ def translate_source(source, source_language='auto'):
 
 # ============= Lexer =============
 
+# ============================================================
+# Classic sdev shapes: sized memory layouts, desugared to peek/poke.
+# Line-for-line port of src/lang/core/shapes.ts — keep the two in step
+# (scripts/test-lowlevel-parity.ts). Runs in the Lexer, before anything
+# else reads the source.
+#   shape Uart ::            forge uart be Uart at 0x0900_0000
+#     dr u32 at 0x00         speak(uart.fr)   → speak(peek32(uart + 24))
+#     fr u32 at 0x18         uart.dr be 65    → poke32(uart + 0, 65)
+#     buf [16] u8            size_of(Uart)    → 44
+#   ;;
+# ============================================================
+_SHAPE_SCALARS = {
+    'u8': (1, 'u'), 'u16': (2, 'u'), 'u32': (4, 'u'), 'u64': (8, 'u'),
+    'i8': (1, 'i'), 'i16': (2, 'i'), 'i32': (4, 'i'), 'i64': (8, 'i'),
+}
+
+def _sh_is_digit(c):
+    return '0' <= c <= '9'
+
+def _sh_is_id_start(c):
+    return c == '_' or 'A' <= c <= 'Z' or 'a' <= c <= 'z' or ord(c) >= 128
+
+def _sh_is_id_char(c):
+    return _sh_is_id_start(c) or _sh_is_digit(c)
+
+def _sh_comment_at(line):
+    cuts = [x for x in (line.find('//'), line.find('#')) if x >= 0]
+    return min(cuts) if cuts else len(line)
+
+def _sh_words(line):
+    return [w for w in re.split(r'[ \t\r]+', line[:_sh_comment_at(line)].strip()) if w]
+
+def _sh_is_head(w):
+    return len(w) == 3 and w[0] == 'shape' and _sh_is_id_start(w[1][0]) and w[2] == '::'
+
+def has_classic_shapes(src):
+    if 'shape' not in src:
+        return False
+    return any(_sh_is_head(_sh_words(line)) for line in src.split('\n'))
+
+def _sh_lex(text):
+    toks = []
+    i = 0
+    n = len(text)
+    cut = n
+    while i < n:
+        c = text[i]
+        if c in ' \t\r':
+            i += 1
+            continue
+        if c == '#' or (c == '/' and text[i + 1:i + 2] == '/'):
+            cut = i
+            break
+        if c in '"\'':
+            j = i + 1
+            while j < n and text[j] != c:
+                j += 2 if text[j] == '\\' else 1
+            j = min(j + 1, n)
+            toks.append(('str', text[i:j], i, j))
+            i = j
+            continue
+        if _sh_is_digit(c):
+            j = i
+            while j < n and (_sh_is_id_char(text[j]) or text[j] == '.'):
+                j += 1
+            toks.append(('num', text[i:j], i, j))
+            i = j
+            continue
+        if _sh_is_id_start(c):
+            j = i
+            while j < n and _sh_is_id_char(text[j]):
+                j += 1
+            toks.append(('id', text[i:j], i, j))
+            i = j
+            continue
+        toks.append(('p', c, i, i + 1))
+        i += 1
+    return toks, cut
+
+def _sh_parse_num(s):
+    base = 10
+    i = 0
+    if len(s) > 2 and s[0] == '0' and s[1] in 'xXbBoO':
+        base = {'x': 16, 'b': 2, 'o': 8}[s[1].lower()]
+        i = 2
+    v = 0
+    any_ = False
+    while i < len(s):
+        if s[i] != '_':
+            try:
+                d = int(s[i], 16)
+            except ValueError:
+                return -1
+            if d >= base:
+                return -1
+            v = v * base + d
+            any_ = True
+        i += 1
+    return v if any_ else -1
+
+def _sh_align_up(v, a):
+    return -(-v // a) * a
+
+def _sh_pair_at(toks, k, ch):
+    return (0 <= k and k + 1 < len(toks) and toks[k][1] == ch and toks[k + 1][1] == ch
+            and toks[k][3] == toks[k + 1][2])
+
+def _sh_tok(toks, k):
+    return toks[k] if 0 <= k < len(toks) else ('', None, 0, 0)
+
+def desugar_classic_shapes(src):
+    if not has_classic_shapes(src):
+        return src
+    lines = src.split('\n')
+    shapes = {}
+    def err(msg, li):
+        return SdevError(msg, li + 1)
+
+    # ---- 1. shape blocks → layouts, and blank lines
+    li = 0
+    while li < len(lines):
+        w = _sh_words(lines[li])
+        if not _sh_is_head(w):
+            li += 1
+            continue
+        name = w[1]
+        if name in shapes or name in _SHAPE_SCALARS:
+            raise err(f'shape {name} is declared twice', li)
+        sh = {'name': name, 'size': 0, 'align': 1, 'fields': {}}
+        cursor = 0
+        lines[li] = ''
+        lj = li + 1
+        while True:
+            if lj >= len(lines):
+                raise err(f'shape {name} has no `;;`', li)
+            fw = _sh_words(lines[lj])
+            lines[lj] = ''
+            if len(fw) == 1 and fw[0] == ';;':
+                break
+            if fw:
+                k = 0
+                fname = fw[k]
+                k += 1
+                if not _sh_is_id_start(fname[0]):
+                    raise err(f'shape {name}: "{fname}" is not a field name', lj)
+                if fname in sh['fields']:
+                    raise err(f'shape {name} has two fields called {fname}', lj)
+                count = 0
+                if k < len(fw) and fw[k][0] == '[':
+                    m = re.match(r'^\[(.+)\]$', fw[k])
+                    count = _sh_parse_num(m.group(1)) if m else -1
+                    if count <= 0:
+                        raise err(f'shape {name}: {fname} needs a whole number of elements, like [16] u8', lj)
+                    k += 1
+                typ = fw[k] if k < len(fw) else None
+                k += 1
+                sub = None
+                if typ and typ in _SHAPE_SCALARS:
+                    esz, kind = _SHAPE_SCALARS[typ]
+                    ealign = esz
+                elif typ and typ in shapes:
+                    sub = shapes[typ]
+                    esz = sub['size']
+                    ealign = sub['align']
+                    kind = 's'
+                else:
+                    raise err(f"shape {name}: {fname} needs a type (u8 u16 u32 u64 i8 i16 i32 i64 or an earlier shape), got {typ if typ is not None else 'nothing'}", lj)
+                if k < len(fw) and fw[k] == 'at':
+                    off = _sh_parse_num(fw[k + 1]) if k + 1 < len(fw) else -1
+                    if off < 0:
+                        raise err(f'shape {name}: {fname} at needs a whole-number offset', lj)
+                    k += 2
+                else:
+                    off = _sh_align_up(cursor, ealign)
+                if k != len(fw):
+                    raise err(f'shape {name}: cannot read the field line "{" ".join(fw)}"', lj)
+                cursor = max(cursor, off + esz * (count or 1))
+                sh['align'] = max(sh['align'], ealign)
+                sh['fields'][fname] = {'off': off, 'esz': esz, 'kind': kind, 'sub': sub, 'count': count}
+            lj += 1
+        sh['size'] = _sh_align_up(cursor, sh['align'])
+        shapes[name] = sh
+        li = lj + 1
+
+    # ---- 2. scopes: which names are views of which shape
+    scope_of = [0] * len(lines)
+    views = [{}]
+    params = [set()]
+    depth = 0
+    scope = 0
+    for li in range(len(lines)):
+        toks, _ = _sh_lex(lines[li])
+        if toks and toks[0][1] == 'conjure' and toks[0][0] == 'id' and depth == 0:
+            scope = len(views)
+            views.append({})
+            params.append(set())
+            k = 1
+            while k < len(toks) and toks[k][1] != '(':
+                k += 1
+            k += 1
+            while k < len(toks) and toks[k][1] != ')':
+                if toks[k][0] == 'id':
+                    params[scope].add(toks[k][1])
+                k += 1
+        scope_of[li] = scope
+        for k in range(len(toks)):
+            start = k == 0 or _sh_pair_at(toks, k - 2, ':') or _sh_pair_at(toks, k - 2, ';')
+            if not start:
+                continue
+            p = k
+            if toks[p][1] == 'forge' and toks[p][0] == 'id':
+                p += 1
+            if not (_sh_tok(toks, p)[0] == 'id' and _sh_tok(toks, p + 1)[1] == 'be'):
+                continue
+            x = toks[p][1]
+            is_view = _sh_tok(toks, p + 2)[0] == 'id' and _sh_tok(toks, p + 2)[1] in shapes and _sh_tok(toks, p + 3)[1] == 'at'
+            v = toks[p + 2][1] if is_view else None
+            m = views[scope]
+            if x in m and m[x] != v:
+                was = f'a {m[x]} view' if m[x] else 'a plain value'
+                now = f'a {v} view' if v else 'a plain value'
+                raise err(f'{x} is set both as {was} and as {now}; use another name', li)
+            m[x] = v
+        k = 0
+        while k < len(toks):
+            if _sh_pair_at(toks, k, ':'):
+                depth += 1
+                k += 1
+            elif _sh_pair_at(toks, k, ';'):
+                depth -= 1
+                k += 1
+            k += 1
+        if depth <= 0:
+            depth = 0
+            scope = 0
+
+    def view_of(scope, x):
+        if scope > 0:
+            if x in views[scope]:
+                return views[scope][x]
+            if x in params[scope]:
+                return None
+        return views[0].get(x)
+
+    # ---- 3. rewrite field access
+    ARRAY = {'array': True}
+    def chain(text, toks, p, sh, scope, li):
+        addr = toks[p][1]
+        q = p + 1
+        f = None
+        while _sh_tok(toks, q)[1] == '.' and _sh_tok(toks, q + 1)[0] == 'id':
+            if not sh:
+                break
+            fname = toks[q + 1][1]
+            field = sh['fields'].get(fname)
+            if not field:
+                raise err(f"shape {sh['name']} has no field {fname}", li)
+            f = field
+            if field['off']:
+                addr += f" + {field['off']}"
+            q += 2
+            sh = None
+            if field['count']:
+                if _sh_tok(toks, q)[1] != '[':
+                    f = ARRAY
+                    break
+                d = 0
+                r = q
+                while r < len(toks):
+                    if toks[r][1] == '[':
+                        d += 1
+                    if toks[r][1] == ']':
+                        d -= 1
+                        if d == 0:
+                            break
+                    r += 1
+                if r >= len(toks):
+                    raise err('missing ] after an index', li)
+                inner = rewrite_text(text[toks[q][3]:toks[r][2]], scope, li)
+                addr += f" + ({inner.strip()})" + (f" * {field['esz']}" if field['esz'] > 1 else '')
+                q = r + 1
+            if field['kind'] == 's':
+                sh = field['sub']
+                f = None
+            else:
+                break
+        return q, addr, f
+
+    def load_of(f, addr):
+        peek = f"peek{f['esz'] * 8}({addr})"
+        return f"__shape_i{f['esz'] * 8}({peek})" if f['kind'] == 'i' else peek
+
+    def is_scalar(f):
+        return f is not None and f is not ARRAY
+
+    def rewrite_text(text, scope, li):
+        toks, cut = _sh_lex(text)
+        out = ''
+        last = 0
+        p = 0
+        while p < len(toks):
+            t = toks[p]
+            if t[0] == 'id' and t[1] in shapes and _sh_tok(toks, p + 1)[1] == 'at':
+                out += text[last:t[2]]
+                last = toks[p + 1][3]
+                p += 2
+                continue
+            if (t[1] == 'size_of' and _sh_tok(toks, p + 1)[1] == '(' and _sh_tok(toks, p + 2)[1] in shapes
+                    and _sh_tok(toks, p + 3)[1] == ')'):
+                out += text[last:t[2]] + str(shapes[toks[p + 2][1]]['size'])
+                last = toks[p + 3][3]
+                p += 4
+                continue
+            if (t[0] == 'id' and _sh_tok(toks, p + 1)[1] == '.' and _sh_tok(toks, p + 2)[0] == 'id'
+                    and (p == 0 or toks[p - 1][1] != '.')):
+                v = view_of(scope, t[1])
+                if v:
+                    q, addr, f = chain(text, toks, p, shapes[v], scope, li)
+                    out += text[last:t[2]] + (load_of(f, addr) if is_scalar(f) else f'({addr})')
+                    last = toks[q - 1][3]
+                    p = q
+                    continue
+            p += 1
+        return out + text[last:cut] + text[cut:]
+
+    for li in range(len(lines)):
+        text = lines[li]
+        if not text:
+            continue
+        scope = scope_of[li]
+        toks, cut = _sh_lex(text)
+        out = ''
+        last = 0
+        k = 0
+        while k < len(toks):
+            start = k == 0 or _sh_pair_at(toks, k - 2, ':') or _sh_pair_at(toks, k - 2, ';')
+            if not (start and toks[k][0] == 'id' and _sh_tok(toks, k + 1)[1] == '.' and _sh_tok(toks, k + 2)[0] == 'id'):
+                k += 1
+                continue
+            v = view_of(scope, toks[k][1])
+            if not v:
+                k += 1
+                continue
+            q, addr, f = chain(text, toks, k, shapes[v], scope, li)
+            if _sh_tok(toks, q)[1] != 'be':
+                k += 1
+                continue
+            if not is_scalar(f):
+                raise err(f'{toks[k][1]}.… be: only a number field (u8 … i64) can be set', li)
+            e = q + 1
+            d = 0
+            while e < len(toks):
+                s = toks[e][1]
+                if s in '([':
+                    d += 1
+                if s in ')]':
+                    d -= 1
+                if d == 0 and _sh_pair_at(toks, e, ';'):
+                    break
+                e += 1
+            value_end = toks[e][2] if e < len(toks) else cut
+            value = rewrite_text(text[toks[q][3]:value_end], scope, li).strip()
+            out += rewrite_text(text[last:toks[k][2]], scope, li) + f"poke{f['esz'] * 8}({addr}, {value})"
+            last = value_end
+            if e < len(toks):
+                out += ' '
+            k = e
+        lines[li] = out + rewrite_text(text[last:], scope, li)
+    return '\n'.join(lines)
+
 class Lexer:
     def __init__(self, source: str, source_language: str = 'auto', translate: bool = True):
+        # Classic shapes become peek/poke before anything else reads the source.
+        source = desugar_classic_shapes(source)
         if translate and source_language != 'English' and source_language is not None:
             translated, detected = translate_source(source, source_language)
             self.source = translated
@@ -937,11 +1316,14 @@ class Lexer:
                 self.advance()
             return
         
-        # `==` / `!=` — symbolic forms of `equals` / `differs`, as in the
-        # browser runtime.
+        # `==` / `=>` / `!=`
         if char == '=' and self.peek() == '=':
             self.advance()
             self.add_token(TokenType.EQUALS, '==', start_column)
+            return
+        if char == '=' and self.peek() == '>':
+            self.advance()
+            self.add_token(TokenType.FATARROW, '=>', start_column)
             return
         if char == '!' and self.peek() == '=':
             self.advance()
@@ -955,6 +1337,9 @@ class Lexer:
             elif self.peek() == '=':
                 self.advance()
                 self.add_token(TokenType.ATMOST, '<=', start_column)
+            elif self.peek() == '<':
+                self.advance()
+                self.add_token(TokenType.SHL, '<<', start_column)
             else:
                 self.add_token(TokenType.LESS, '<', start_column)
             return
@@ -963,6 +1348,9 @@ class Lexer:
             if self.peek() == '=':
                 self.advance()
                 self.add_token(TokenType.ATLEAST, '>=', start_column)
+            elif self.peek() == '>':
+                self.advance()
+                self.add_token(TokenType.SHR, '>>', start_column)
             else:
                 self.add_token(TokenType.MORE, '>', start_column)
             return
@@ -1010,6 +1398,20 @@ class Lexer:
         self.add_token(TokenType.STRING, value, start_column)
     
     def scan_number(self, first: str, start_column: int):
+        # Radix literals: 0x / 0b / 0o, underscores allowed as separators
+        # (matches the TypeScript lexer and the v2 lexers).
+        if first == '0' and self.peek() in 'xXbBoO':
+            base = {'x': 16, 'b': 2, 'o': 8}[self.peek().lower()]
+            digits = '0123456789abcdef'[:base]
+            if self.peek_next().lower() in digits:
+                self.advance()
+                text = ''
+                while self.peek().lower() in digits or self.peek() == '_':
+                    ch = self.advance()
+                    if ch != '_':
+                        text += ch
+                self.add_token(TokenType.NUMBER, str(int(text, base)), start_column)
+                return
         value = first
         while self.peek().isdigit():
             value += self.advance()
@@ -1173,6 +1575,9 @@ class ForInStatement(ASTNode):
     var_name: str
     iterable: ASTNode
     body: 'BlockStatement'
+    # `iterate a, b through pairs` binds several names; `otherwise ::` runs when the loop did not break
+    var_names: Optional[List[str]] = None
+    else_block: Optional['BlockStatement'] = None
 
 @dataclass
 class TryStatement(ASTNode):
@@ -1185,6 +1590,8 @@ class FuncDeclaration(ASTNode):
     name: str
     params: List[str]
     body: 'BlockStatement'
+    pattern_params: Optional[List[Any]] = None
+    guard: Optional[ASTNode] = None
 
 @dataclass
 class ReturnStatement(ASTNode):
@@ -1259,6 +1666,30 @@ class SpawnExpr(ASTNode):
     expressions: List[ASTNode]
 
 @dataclass
+class RefineDeclaration(ASTNode):
+    target_name: str
+    is_function_refine: bool
+    params: List[str]
+    methods: List['MethodDeclaration']
+    fields: List['LetStatement']
+    body: Optional['BlockStatement'] = None
+
+@dataclass
+class FeatureDeclaration(ASTNode):
+    name: str
+    requires: List[str]
+    excludes: List[str]
+    refinements: List[RefineDeclaration]
+    methods: List[FuncDeclaration]
+    fields: List['LetStatement']
+    statements: List[ASTNode]
+
+@dataclass
+class WithStatement(ASTNode):
+    items: List[Tuple[ASTNode, Optional[str]]]
+    body: 'BlockStatement'
+
+@dataclass
 class Program(ASTNode):
     statements: List[ASTNode]
 
@@ -1296,6 +1727,8 @@ class Parser:
             return self.parse_cycle_statement()
         if self.check(TokenType.WITHIN):
             return self.parse_within_statement()
+        if self.check(TokenType.ITERATE):
+            return self.parse_iterate_statement()
         if self.check(TokenType.YIELD):
             return self.parse_yield_statement()
         if self.check(TokenType.YEET):
@@ -1312,6 +1745,12 @@ class Parser:
                 self.advance()
             return ExpressionStatement(tok.line, NullLiteral(tok.line))
         tok = self.peek()
+        if self._is_contextual_feature_start():
+            return self.parse_feature_declaration()
+        if self._is_contextual_refine_start():
+            return self.parse_refine_declaration()
+        if tok.type == TokenType.IDENTIFIER and tok.value == 'with':
+            return self.parse_with_statement()
         if tok.type == TokenType.IDENTIFIER and tok.value == 'use':
             self.advance()
             if self.check(TokenType.STRING):
@@ -1354,6 +1793,70 @@ class Parser:
         value = self.parse_expression()
         return LetStatement(forge_token.line, name, value)
     
+    def _parse_func_param_pattern(self):
+        t = self.peek()
+        if t.type == TokenType.IDENTIFIER and t.value == '_':
+            self.advance()
+            return ('wild',)
+        if t.type in (TokenType.NUMBER, TokenType.STRING, TokenType.YEP, TokenType.NOPE, TokenType.VOID, TokenType.MINUS):
+            val = self.parse_unary()
+            return ('lit', val)
+        if self.match(TokenType.LBRACKET):
+            elems = []
+            rest_name = None
+            if not self.check(TokenType.RBRACKET):
+                while True:
+                    if self.check(TokenType.RBRACKET):
+                        break
+                    if self.match(TokenType.STAR):
+                        rest_name = self.consume(TokenType.IDENTIFIER, "Expected rest name").value
+                    else:
+                        elems.append(self._parse_func_param_pattern())
+                    if not self.match(TokenType.COMMA):
+                        break
+            self.consume(TokenType.RBRACKET, "Expected ']'")
+            return ('seq', elems, rest_name)
+        if self.match(TokenType.LBRACE):
+            entries = []
+            if not self.check(TokenType.RBRACE):
+                while True:
+                    if self.check(TokenType.RBRACE):
+                        break
+                    kt = self.peek()
+                    if kt.type == TokenType.IDENTIFIER and self.pos + 1 < len(self.tokens) and self.tokens[self.pos + 1].type == TokenType.COLON:
+                        self.advance()
+                        k_expr = StringLiteral(kt.line, kt.value)
+                    else:
+                        k_expr = self.parse_expression()
+                    self.consume(TokenType.COLON, "Expected ':' in mapping pattern")
+                    entries.append((k_expr, self._parse_func_param_pattern()))
+                    if not self.match(TokenType.COMMA):
+                        break
+            self.consume(TokenType.RBRACE, "Expected '}'")
+            return ('map', entries)
+        if t.type == TokenType.IDENTIFIER and self.pos + 1 < len(self.tokens) and self.tokens[self.pos + 1].type == TokenType.LPAREN:
+            cname = self.advance().value
+            self.advance() # '('
+            sub = []
+            if not self.check(TokenType.RPAREN):
+                sub.append(self._parse_func_param_pattern())
+                while self.match(TokenType.COMMA):
+                    sub.append(self._parse_func_param_pattern())
+            self.consume(TokenType.RPAREN, "Expected ')'")
+            return ('adt', cname, sub)
+        name = self.consume(TokenType.IDENTIFIER, "Expected parameter name").value
+        return ('cap', name)
+
+    def _is_pattern_param_start(self) -> bool:
+        t = self.peek()
+        if t.type in (TokenType.NUMBER, TokenType.STRING, TokenType.YEP, TokenType.NOPE, TokenType.VOID, TokenType.MINUS, TokenType.LBRACKET, TokenType.LBRACE):
+            return True
+        if t.type == TokenType.IDENTIFIER and t.value == '_':
+            return True
+        if t.type == TokenType.IDENTIFIER and self.pos + 1 < len(self.tokens) and self.tokens[self.pos + 1].type == TokenType.LPAREN:
+            return True
+        return False
+
     def parse_conjure_declaration(self) -> FuncDeclaration:
         if self.check(TokenType.FORGE):
             conjure_token = self.consume(TokenType.FORGE, "Expected 'forge'")
@@ -1363,14 +1866,37 @@ class Parser:
         self.consume(TokenType.LPAREN, "Expected '('")
         
         params = []
+        pattern_params = []
         if not self.check(TokenType.RPAREN):
-            params.append(self.consume(TokenType.IDENTIFIER, "Expected parameter name").value)
-            while self.match(TokenType.COMMA):
-                params.append(self.consume(TokenType.IDENTIFIER, "Expected parameter name").value)
+            while True:
+                if self.check(TokenType.RPAREN):
+                    break
+                if self._is_pattern_param_start():
+                    pat = self._parse_func_param_pattern()
+                    params.append(f'__pat_{len(params)}')
+                    pattern_params.append(pat)
+                else:
+                    if self.match(TokenType.SELF):
+                        params.append('self')
+                    else:
+                        params.append(self.consume(TokenType.IDENTIFIER, "Expected parameter name").value)
+                    pattern_params.append(None)
+                if not self.match(TokenType.COMMA):
+                    break
         self.consume(TokenType.RPAREN, "Expected ')'")
-        
-        body = self.parse_block_statement()
-        return FuncDeclaration(conjure_token.line, name, params, body)
+
+        guard = None
+        if self.check(TokenType.IDENTIFIER) and self.peek().value == 'when':
+            self.advance()
+            guard = self.parse_expression()
+
+        if self.match(TokenType.FATARROW):
+            expr = self.parse_expression()
+            body = BlockStatement(expr.line, [ReturnStatement(expr.line, expr)])
+        else:
+            body = self.parse_block_statement()
+        has_pats = any(p is not None for p in pattern_params)
+        return FuncDeclaration(conjure_token.line, name, params, body, pattern_params if has_pats else None, guard)
     
     def parse_ponder_statement(self) -> IfStatement:
         ponder_token = self.consume(TokenType.PONDER, "Expected 'ponder'")
@@ -1400,6 +1926,27 @@ class Parser:
         body = self.parse_block_statement()
         return ForInStatement(within_token.line, var_name, iterable, body)
     
+    # iterate item[, item2] through list :: body ;; [otherwise :: ;;]  (mirrors parser.ts)
+    def parse_iterate_statement(self) -> ForInStatement:
+        iterate_token = self.consume(TokenType.ITERATE, "Expected 'iterate'")
+        nxt = self.tokens[self.pos + 1] if self.pos + 1 < len(self.tokens) else None
+        if self.peek().value == 'each' and nxt is not None and nxt.type not in (TokenType.THROUGH, TokenType.WITHIN):
+            self.advance()
+        names = [self.consume(TokenType.IDENTIFIER, "Expected variable name").value]
+        while self.match(TokenType.COMMA):
+            names.append(self.consume(TokenType.IDENTIFIER, "Expected variable name").value)
+        if not self.match(TokenType.WITHIN):
+            self.consume(TokenType.THROUGH, "Expected 'through'")
+        iterable = self.parse_expression()
+        body = self.parse_block_statement()
+        else_block = None
+        nxt = self.tokens[self.pos + 1] if self.pos + 1 < len(self.tokens) else None
+        if self.check(TokenType.OTHERWISE) and nxt is not None and nxt.type == TokenType.DOUBLE_COLON:
+            self.advance()
+            else_block = self.parse_block_statement()
+        return ForInStatement(iterate_token.line, names[0], iterable, body,
+                              names if len(names) > 1 else None, else_block)
+
     def parse_yield_statement(self) -> ReturnStatement:
         yield_token = self.consume(TokenType.YIELD, "Expected 'yield'")
         value = None
@@ -1517,8 +2064,22 @@ class Parser:
         return left
     
     def parse_comparison(self) -> ASTNode:
+        left = self.parse_shift()
+        while True:
+            if self.match(TokenType.LESS, TokenType.MORE, TokenType.ATMOST, TokenType.ATLEAST):
+                operator = self.previous().value
+                right = self.parse_shift()
+                left = BinaryExpr(left.line, operator, left, right)
+            elif self.match(TokenType.THROUGH):
+                # `x through xs` — membership, as in parser.ts
+                right = self.parse_shift()
+                left = BinaryExpr(left.line, 'in', left, right)
+            else:
+                return left
+
+    def parse_shift(self) -> ASTNode:
         left = self.parse_term()
-        while self.match(TokenType.LESS, TokenType.MORE, TokenType.ATMOST, TokenType.ATLEAST):
+        while self.match(TokenType.SHL, TokenType.SHR):
             operator = self.previous().value
             right = self.parse_term()
             left = BinaryExpr(left.line, operator, left, right)
@@ -1601,13 +2162,34 @@ class Parser:
             self.consume(TokenType.RBRACKET, "Expected ']'")
             return IndexExpr(obj.line, obj, start)
     
-    def finish_call(self, callee: ASTNode) -> CallExpr:
+    def finish_call(self, callee: ASTNode) -> ASTNode:
         args = []
         if not self.check(TokenType.RPAREN):
             args.append(self.parse_expression())
             while self.match(TokenType.COMMA):
                 args.append(self.parse_expression())
         self.consume(TokenType.RPAREN, "Expected ')'")
+        is_partial = isinstance(callee, Identifier) and callee.name in ('partial', 'partial_right')
+        has_ph = any(isinstance(a, Identifier) and a.name == '_' for a in args)
+        if has_ph:
+            if is_partial:
+                mapped = []
+                for a in args:
+                    if isinstance(a, Identifier) and a.name == '_':
+                        mapped.append(DictLiteral(a.line, [(StringLiteral(a.line, '__sdev_placeholder__'), BooleanLiteral(a.line, True))]))
+                    else:
+                        mapped.append(a)
+                return CallExpr(callee.line, callee, mapped)
+            ph_params = []
+            bound_args = []
+            for a in args:
+                if isinstance(a, Identifier) and a.name == '_':
+                    pname = f'__p{len(ph_params)}'
+                    ph_params.append(pname)
+                    bound_args.append(Identifier(a.line, pname))
+                else:
+                    bound_args.append(a)
+            return LambdaExpr(callee.line, ph_params, CallExpr(callee.line, callee, bound_args))
         return CallExpr(callee.line, callee, args)
     
     def parse_primary(self) -> ASTNode:
@@ -1747,9 +2329,13 @@ class Parser:
                 
                 params = []
                 if not self.check(TokenType.RPAREN):
-                    params.append(self.consume(TokenType.IDENTIFIER, "Expected parameter").value)
+                    p = self.advance().value if self.check(TokenType.SELF) else self.consume(TokenType.IDENTIFIER, "Expected parameter").value
+                    if p != 'self':
+                        params.append(p)
                     while self.match(TokenType.COMMA):
-                        params.append(self.consume(TokenType.IDENTIFIER, "Expected parameter").value)
+                        p = self.advance().value if self.check(TokenType.SELF) else self.consume(TokenType.IDENTIFIER, "Expected parameter").value
+                        if p != 'self':
+                            params.append(p)
                 self.consume(TokenType.RPAREN, "Expected ')'")
                 
                 body = self.parse_block_statement()
@@ -1764,6 +2350,198 @@ class Parser:
         
         self.consume(TokenType.DOUBLE_SEMI, "Expected ';;'")
         return ClassDeclaration(essence_token.line, name, parent, methods, static_methods, constructor)
+
+    def _is_contextual_feature_start(self) -> bool:
+        t = self.peek()
+        if t.type != TokenType.IDENTIFIER or t.value not in ('feature', 'facet'):
+            return False
+        if self.pos + 1 >= len(self.tokens):
+            return False
+        nxt = self.tokens[self.pos + 1]
+        if nxt.type != TokenType.IDENTIFIER or nxt.line != t.line:
+            return False
+        if self.pos + 2 >= len(self.tokens):
+            return True
+        after = self.tokens[self.pos + 2]
+        if after.line != nxt.line:
+            return True
+        return after.type in (TokenType.DOUBLE_COLON, TokenType.EXTEND) or (
+            after.type == TokenType.IDENTIFIER and after.value in ('requires', 'excludes')
+        )
+
+    def parse_feature_declaration(self) -> FeatureDeclaration:
+        ftok = self.advance()
+        name = self.consume(TokenType.IDENTIFIER, "Expected feature name").value
+        requires = []
+        excludes = []
+
+        def parse_name_list():
+            names = []
+            if self.match(TokenType.LBRACKET):
+                if not self.check(TokenType.RBRACKET):
+                    names.append(self.consume(TokenType.IDENTIFIER, "Expected feature name").value)
+                    while self.match(TokenType.COMMA):
+                        if self.check(TokenType.RBRACKET):
+                            break
+                        names.append(self.consume(TokenType.IDENTIFIER, "Expected feature name").value)
+                self.consume(TokenType.RBRACKET, "Expected ']'")
+                return names
+            names.append(self.consume(TokenType.IDENTIFIER, "Expected feature name").value)
+            while self.match(TokenType.COMMA):
+                names.append(self.consume(TokenType.IDENTIFIER, "Expected feature name").value)
+            return names
+
+        while True:
+            if self.check(TokenType.IDENTIFIER) and self.peek().value == 'requires':
+                self.advance()
+                requires.extend(parse_name_list())
+            elif self.check(TokenType.IDENTIFIER) and self.peek().value == 'excludes':
+                self.advance()
+                excludes.extend(parse_name_list())
+            elif self.match(TokenType.EXTEND):
+                requires.extend(parse_name_list())
+            else:
+                break
+
+        refinements = []
+        methods = []
+        fields = []
+        statements = []
+
+        def push_member(st):
+            if isinstance(st, RefineDeclaration):
+                refinements.append(st)
+            elif isinstance(st, FuncDeclaration):
+                methods.append(st)
+            elif isinstance(st, LetStatement):
+                fields.append(st)
+            else:
+                statements.append(st)
+
+        if self.match(TokenType.DOUBLE_COLON):
+            while not self.check(TokenType.DOUBLE_SEMI) and not self.is_at_end():
+                push_member(self.parse_statement())
+            self.consume(TokenType.DOUBLE_SEMI, "Expected ';;'")
+        else:
+            while not self.is_at_end() and not (self.check(TokenType.IDENTIFIER) and self.peek().value == 'end') and not self.check(TokenType.DOUBLE_SEMI):
+                push_member(self.parse_statement())
+            if self.check(TokenType.IDENTIFIER) and self.peek().value == 'end':
+                self.advance()
+
+        return FeatureDeclaration(ftok.line, name, requires, excludes, refinements, methods, fields, statements)
+
+    def _is_contextual_refine_start(self) -> bool:
+        t = self.peek()
+        if t.type != TokenType.IDENTIFIER or t.value not in ('refine', 'augment'):
+            return False
+        if self.pos + 1 >= len(self.tokens):
+            return False
+        nxt = self.tokens[self.pos + 1]
+        if nxt.line != t.line:
+            return False
+        if nxt.type in (TokenType.CONJURE, TokenType.ESSENCE) or (nxt.type == TokenType.IDENTIFIER and nxt.value in ('essence', 'kind', 'class', 'to', 'func', 'def')):
+            return self.pos + 2 < len(self.tokens) and self.tokens[self.pos + 2].type == TokenType.IDENTIFIER and self.tokens[self.pos + 2].line == t.line
+        if nxt.type != TokenType.IDENTIFIER:
+            return False
+        if self.pos + 2 >= len(self.tokens):
+            return True
+        after = self.tokens[self.pos + 2]
+        if after.line != nxt.line:
+            return True
+        if after.type == TokenType.DOUBLE_COLON:
+            return True
+        if after.type == TokenType.IDENTIFIER and after.value == 'with':
+            return True
+        if after.type == TokenType.LPAREN:
+            depth = 1
+            idx = self.pos + 3
+            while idx < len(self.tokens) and depth > 0:
+                if self.tokens[idx].type == TokenType.LPAREN:
+                    depth += 1
+                elif self.tokens[idx].type == TokenType.RPAREN:
+                    depth -= 1
+                idx += 1
+            if idx >= len(self.tokens) or self.tokens[idx].line != t.line:
+                return True
+            return self.tokens[idx].type in (TokenType.DOUBLE_COLON, TokenType.ARROW, TokenType.FATARROW)
+        return False
+
+    def parse_refine_declaration(self) -> RefineDeclaration:
+        rtok = self.advance()
+        is_func_mod = False
+        is_class_mod = False
+        if self.match(TokenType.CONJURE) or (self.check(TokenType.IDENTIFIER) and self.peek().value in ('to', 'func', 'def')):
+            if self.previous().type != TokenType.CONJURE:
+                self.advance()
+            is_func_mod = True
+        elif self.match(TokenType.ESSENCE) or (self.check(TokenType.IDENTIFIER) and self.peek().value in ('essence', 'kind', 'class')):
+            if self.previous().type != TokenType.ESSENCE:
+                self.advance()
+            is_class_mod = True
+
+        target_name = self.consume(TokenType.IDENTIFIER, "Expected class or function name to refine").value
+        is_fn = is_func_mod or (not is_class_mod and (self.check(TokenType.LPAREN) or (self.check(TokenType.IDENTIFIER) and self.peek().value == 'with')))
+        if is_fn:
+            params = []
+            if self.match(TokenType.LPAREN):
+                if not self.check(TokenType.RPAREN):
+                    params.append(self.consume(TokenType.IDENTIFIER, "Expected parameter name").value)
+                    while self.match(TokenType.COMMA):
+                        params.append(self.consume(TokenType.IDENTIFIER, "Expected parameter name").value)
+                self.consume(TokenType.RPAREN, "Expected ')'")
+            elif self.check(TokenType.IDENTIFIER) and self.peek().value == 'with':
+                self.advance()
+                while self.check(TokenType.IDENTIFIER) and self.peek().line == rtok.line and not self.check(TokenType.FATARROW):
+                    params.append(self.advance().value)
+                    self.match(TokenType.COMMA)
+            if self.match(TokenType.FATARROW):
+                expr = self.parse_expression()
+                body = BlockStatement(expr.line, [ReturnStatement(expr.line, expr)])
+            else:
+                body = self.parse_block_statement()
+            return RefineDeclaration(rtok.line, target_name, True, params, [], [], body)
+
+        self.consume(TokenType.DOUBLE_COLON, "Expected '::'")
+        methods = []
+        fields = []
+        while not self.check(TokenType.DOUBLE_SEMI) and not self.is_at_end():
+            if self.check(TokenType.CONJURE):
+                self.advance()
+                mname = self.consume(TokenType.IDENTIFIER, "Expected method name").value
+                self.consume(TokenType.LPAREN, "Expected '('")
+                mparams = []
+                if not self.check(TokenType.RPAREN):
+                    p = self.advance().value if self.check(TokenType.SELF) else self.consume(TokenType.IDENTIFIER, "Expected parameter").value
+                    if p != 'self':
+                        mparams.append(p)
+                    while self.match(TokenType.COMMA):
+                        p = self.advance().value if self.check(TokenType.SELF) else self.consume(TokenType.IDENTIFIER, "Expected parameter").value
+                        if p != 'self':
+                            mparams.append(p)
+                self.consume(TokenType.RPAREN, "Expected ')'")
+                mbody = self.parse_block_statement()
+                methods.append(MethodDeclaration(rtok.line, mname, mparams, mbody, False))
+            elif self.check(TokenType.FORGE):
+                fields.append(self.parse_forge_statement())
+            else:
+                self.advance()
+        self.consume(TokenType.DOUBLE_SEMI, "Expected ';;'")
+        return RefineDeclaration(rtok.line, target_name, False, [], methods, fields, None)
+
+    def parse_with_statement(self) -> WithStatement:
+        wtok = self.advance() # 'with'
+        items = []
+        while True:
+            expr = self.parse_expression()
+            alias = None
+            if self.check(TokenType.IDENTIFIER) and self.peek().value in ('as', 'alias'):
+                self.advance()
+                alias = self.consume(TokenType.IDENTIFIER, "Expected alias name").value
+            items.append((expr, alias))
+            if not self.match(TokenType.COMMA):
+                break
+        body = self.parse_block_statement()
+        return WithStatement(wtok.line, items, body)
     
     def parse_async_declaration(self) -> AsyncFuncDeclaration:
         """Parse: async conjure name(params) :: body ;;"""
@@ -1928,6 +2706,8 @@ class SdevClass:
     methods: Dict[str, 'SdevMethod']
     static_methods: Dict[str, 'SdevMethod']
     constructor: Optional['SdevMethod']
+    feature_layers: List[Dict[str, Any]] = field(default_factory=list)
+    fields: Dict[str, Any] = field(default_factory=dict)
 
 @dataclass
 class SdevMethod:
@@ -2839,12 +3619,2581 @@ def _register_oce(builtins):
     builtins['mem_fill'] = SdevBuiltin('mem_fill', wrap('mem_fill', mem_fill_list), 4, 4)
     builtins['mem_copy'] = SdevBuiltin('mem_copy', wrap('mem_copy', mem_copy_list), 5, 5)
 
+# ============================================================
+# Low-level SDEV over simulated memory: peek/poke, bit_*, interrupts and the
+# timer, tasks, atomics and locks, arenas/pools/bytes, C stand-ins and the
+# float intrinsics. Line-for-line port of lang/stdlib/v2/{hw,irq,tasks,
+# atomic,alloc,ffi}.sdev, identical to src/lang/builtins/lowlevel.ts — keep
+# the three in step (scripts/test-lowlevel-parity.ts). Each interpreter gets
+# its own memory, interrupt controller and task table.
+# ============================================================
+LOWLEVEL_BUILTIN_NAMES = [
+    'peek8', 'peek16', 'peek32', 'peek64', 'poke8', 'poke16', 'poke32', 'poke64', 'barrier', 'asm', 'ram_take',
+    'bit_and', 'bit_or', 'bit_xor', 'bit_not', 'bit_shl', 'bit_shr', 'sysreg_read', 'sysreg_write', 'link_addr',
+    'interrupts_on', 'interrupts_off', 'irq_enable', 'irq_disable', 'irq_trigger', 'timer_irq', 'timer_freq',
+    'timer_now', 'timer_start', 'timer_stop', 'wait_for_interrupt',
+    'task_spawn', 'task_yield', 'task_join', 'task_done', 'task_id', 'tasks_preempt',
+    'atomic_load', 'atomic_store', 'atomic_add', 'atomic_swap', 'atomic_cas', 'lock_try', 'lock_acquire', 'lock_release',
+    'arena_at', 'arena_new', 'arena_alloc_aligned', 'arena_alloc', 'arena_mark', 'arena_rewind', 'arena_reset',
+    'arena_used', 'arena_left', 'pool_new', 'pool_at', 'pool_alloc', 'pool_owns', 'pool_free', 'pool_used',
+    'pool_left', 'pool_block_size', 'bytes_copy', 'bytes_fill', 'bytes_equal',
+    'c_mock', 'c_fn', 'c_call', 'c_export', 'c_string', 'c_text',
+    '__shape_i8', '__shape_i16', '__shape_i32', '__shape_i64',
+    'i2f', 'f2i', 'fneg', 'fabs', 'fsqrt', 'fsin', 'fcos', 'ftan', 'fexp', 'flog', 'fpow', 'fceil', 'ffloor', 'fround',
+]
+
+def _register_lowlevel(builtins, interp):
+    WORD_BITS = 64
+    def num(v):
+        if isinstance(v, bool):
+            return 1 if v else 0
+        try:
+            x = float(v) if not isinstance(v, int) else v
+        except (TypeError, ValueError):
+            return 0
+        if isinstance(x, float):
+            if x != x or x in (float('inf'), float('-inf')):
+                return 0
+            return int(x)
+        return x
+    def flt(v):
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return 0.0
+    def callable_(v):
+        return isinstance(v, (SdevBuiltin, SdevUserFunc, SdevLambda, SdevBoundMethod))
+    def text(v):
+        return interp._stringify(v)
+
+    # ---------------- hw.sdev ----------------
+    memory = {}
+    st = {'ram': 0x1000_0000, 'ffi': 0x6000_0000}
+    sysregs = {}
+    links = {}
+    def byte_at(addr):
+        return memory.get(addr, 0)
+    def read_unsigned(addr, count):
+        v = 0
+        for i in range(count - 1, -1, -1):
+            v = v * 256 + byte_at(addr + i)
+        return v
+    def write(addr, v, count):
+        rest = v
+        for i in range(count):
+            memory[addr + i] = rest % 256
+            rest = rest // 256
+        return 0
+    def ram_take(n):
+        at = st['ram']
+        st['ram'] = at + ((n + 7) // 8) * 8
+        return at
+    def bit_shl(a, n):
+        return a if n <= 0 else a << n
+    def bit_shr(a, n):
+        if n <= 0:
+            return a
+        v = a >> n
+        if a >= 0:
+            return v
+        return v & ((1 << max(0, WORD_BITS - n)) - 1)
+    def link_addr(name):
+        if name not in links:
+            links[name] = ram_take(8)
+        return links[name]
+
+    # ---------------- irq.sdev ----------------
+    irq = {}
+    def irq_get(k):
+        return irq.get(k, 0)
+    def irq_put(k, v):
+        irq[k] = v
+        return 0
+    def timer_due():
+        if irq_get('armed') == 0:
+            return False
+        if irq_get('en:30') == 0:
+            return False
+        return irq_get('deadline') <= irq_get('now')
+    def run_handler(i, line):
+        handler = interp.global_env.get('on_interrupt', line) if interp.global_env.has('on_interrupt') else None
+        if not callable_(handler):
+            raise SdevError('an interrupt arrived but there is no on_interrupt(id) function to handle it', line)
+        irq_put('on', 0)
+        interp._call_function(handler, [i], line)
+        irq_put('on', 1)
+        return 0
+    def deliver(line):
+        going = True
+        while going:
+            going = False
+            if irq_get('on') == 1:
+                for i in range(16):
+                    if irq_get('pend:' + str(i)) == 1:
+                        irq_put('pend:' + str(i), 0)
+                        run_handler(i, line)
+                        going = True
+                        break
+                if not going and timer_due():
+                    run_handler(30, line)
+                    going = True
+        return 0
+    def interrupts_on(line):
+        irq_put('on', 1)
+        return deliver(line)
+    def irq_enable(i, line):
+        irq_put('en:' + str(i), 1)
+        return deliver(line)
+    def irq_trigger(i, line):
+        irq_put('pend:' + str(int(math.fmod(i, 16))), 1)  # % keeps the dividend's sign, as in v2
+        return deliver(line)
+    def timer_start(ticks):
+        irq_put('deadline', irq_get('now') + ticks)
+        irq_put('armed', 1)
+        return 0
+    def wait_for_interrupt(line):
+        deliver(line)
+        if irq_get('armed') == 1 and irq_get('en:30') == 1:
+            if irq_get('deadline') > irq_get('now'):
+                irq_put('now', irq_get('deadline'))
+            return deliver(line)
+        raise SdevError('wait_for_interrupt(): nothing can interrupt (no timer running with irq_enable(timer_irq())), so the core would sleep forever', line)
+
+    # ---------------- tasks.sdev ----------------
+    tasks = {}
+    def task_get(k):
+        return tasks.get(k, 0)
+    def task_run(i, line):
+        tasks['state:' + str(i)] = 3
+        caller = task_get('current')
+        tasks['current'] = i
+        result = interp._call_function(tasks['fn:' + str(i)], [tasks.get('arg:' + str(i))], line)
+        tasks['current'] = caller
+        tasks['result:' + str(i)] = result
+        tasks['state:' + str(i)] = 2
+        return 0
+    def task_spawn(fn, arg, line):
+        if not callable_(fn):
+            raise SdevError('task_spawn() needs a function as its first argument', line)
+        i = task_get('count') + 1
+        if i > 7:
+            return -1
+        tasks['count'] = i
+        tasks['fn:' + str(i)] = fn
+        tasks['arg:' + str(i)] = arg
+        tasks['state:' + str(i)] = 1
+        return i
+    def task_yield(line):
+        i = 1
+        while i <= task_get('count'):
+            if task_get('state:' + str(i)) == 1:
+                task_run(i, line)
+            i += 1
+        return 0
+    def task_join(i, line):
+        if i < 1 or i > task_get('count'):
+            return -1
+        if task_get('state:' + str(i)) == 1:
+            task_run(i, line)
+        if task_get('state:' + str(i)) == 3:
+            raise SdevError(f'task_join({i}): the task is waiting for itself or for a task that waits for it', line)
+        return tasks.get('result:' + str(i), 0)
+
+    # ---------------- atomic.sdev ----------------
+    def atomic_add(addr, n):
+        write(addr, read_unsigned(addr, 4) + n, 4)
+        return read_unsigned(addr, 4)
+    def atomic_swap(addr, v):
+        old = read_unsigned(addr, 4)
+        write(addr, v, 4)
+        return old
+    def atomic_cas(addr, expected, new):
+        if read_unsigned(addr, 4) == expected:
+            write(addr, new, 4)
+            return 1
+        return 0
+    def lock_try(addr):
+        if read_unsigned(addr, 4) == 0:
+            write(addr, 1, 4)
+            return 1
+        return 0
+    def lock_acquire(addr, line):
+        if lock_try(addr) == 0:
+            raise SdevError(f'lock_acquire({addr}): the lock is already held and nothing else can run to release it', line)
+        return 0
+
+    # ---------------- alloc.sdev ----------------
+    ARENA_HEAD = 24
+    POOL_HEAD = 48
+    def p64(a):
+        return read_unsigned(a, 8)
+    def w64(a, v):
+        return write(a, v, 8)
+    def tdiv(a, b):
+        q = abs(a) // abs(b)
+        return q if (a >= 0) == (b > 0) else -q
+    def round_up(n, align):
+        return tdiv(n + align - 1, align) * align
+    def zero(addr, n):
+        i = 0
+        while i < n:
+            w64(addr + i, 0)
+            i += 8
+        return 0
+    def arena_at(addr, size):
+        start = round_up(addr + ARENA_HEAD, 8)
+        if size < start - addr:
+            return 0
+        w64(addr, start); w64(addr + 8, addr + size); w64(addr + 16, start)
+        return addr
+    def arena_new(size):
+        n = round_up(size, 8) + ARENA_HEAD
+        return arena_at(ram_take(n), n)
+    def arena_alloc_aligned(a, n, align):
+        at = round_up(p64(a + 16), align)
+        end_at = round_up(at + n, 8)
+        if n < 0 or end_at > p64(a + 8):
+            return 0
+        w64(a + 16, end_at)
+        zero(at, end_at - at)
+        return at
+    def arena_rewind(a, mark):
+        if mark >= p64(a) and mark <= p64(a + 16):
+            w64(a + 16, mark)
+            return 1
+        return 0
+    def arena_reset(a):
+        w64(a + 16, p64(a))
+        return 0
+    def block_size(size):
+        return max(8, round_up(size, 8))
+    def pool_bytes_for(size, count):
+        return POOL_HEAD + round_up(count, 8) + count * block_size(size)
+    def pool_layout(addr, block, count):
+        w64(addr, block); w64(addr + 8, count)
+        marks = addr + POOL_HEAD
+        w64(addr + 16, marks)
+        data = round_up(marks + count, 8)
+        w64(addr + 24, data)
+        w64(addr + 40, 0); w64(addr + 32, 0)
+        for i in range(count - 1, -1, -1):
+            b = data + i * block
+            write(marks + i, 0, 1)
+            w64(b, p64(addr + 32))
+            w64(addr + 32, b)
+        return addr
+    def pool_new(size, count):
+        return pool_layout(ram_take(pool_bytes_for(size, count)), block_size(size), count)
+    def pool_at(addr, nbytes, size):
+        block = block_size(size)
+        count = tdiv(nbytes - POOL_HEAD - 8, block + 1)
+        while count > 0 and pool_bytes_for(block, count) > nbytes:
+            count -= 1
+        if count <= 0:
+            return 0
+        return pool_layout(addr, block, count)
+    def pool_alloc(p):
+        b = p64(p + 32)
+        if b == 0:
+            return 0
+        w64(p + 32, p64(b))
+        write(p64(p + 16) + tdiv(b - p64(p + 24), p64(p)), 1, 1)
+        w64(p + 40, p64(p + 40) + 1)
+        zero(b, p64(p))
+        return b
+    def pool_owns(p, addr):
+        block = p64(p)
+        off = addr - p64(p + 24)
+        if off < 0 or off >= p64(p + 8) * block or math.fmod(off, block) != 0:
+            return 0
+        return byte_at(p64(p + 16) + tdiv(off, block))
+    def pool_free(p, addr):
+        if pool_owns(p, addr) == 0:
+            return 0
+        write(p64(p + 16) + tdiv(addr - p64(p + 24), p64(p)), 0, 1)
+        w64(addr, p64(p + 32))
+        w64(p + 32, addr)
+        w64(p + 40, p64(p + 40) - 1)
+        return 1
+    def bytes_copy(dst, src, n):
+        if dst > src and dst < src + n:
+            for i in range(n - 1, -1, -1):
+                write(dst + i, byte_at(src + i), 1)
+            return dst
+        for i in range(n):
+            write(dst + i, byte_at(src + i), 1)
+        return dst
+    def bytes_fill(dst, v, n):
+        for i in range(n):
+            write(dst + i, v, 1)
+        return dst
+    def bytes_equal(a, b, n):
+        for i in range(n):
+            if byte_at(a + i) != byte_at(b + i):
+                return 0
+        return 1
+
+    # ---------------- ffi.sdev ----------------
+    ffi = {}
+    def c_fn(name, line):
+        key = 'fn:' + name
+        if key in ffi:
+            return ffi[key]
+        raise SdevError(f'c_fn: there is no C function {name} on this runtime; register an SDEV stand-in first with c_mock', line)
+    def c_call(fn, args, line):
+        if not callable_(fn):
+            raise SdevError('c_call() needs a function from c_fn as its first argument', line)
+        if not isinstance(args, list):
+            raise SdevError('c_call() needs a list of arguments', line)
+        if len(args) > 8:
+            raise SdevError('c_call: C takes at most 8 arguments', line)
+        return interp._call_function(fn, list(args), line)
+    def c_string(s):
+        n = len(s) + 1
+        p = st['ffi']
+        st['ffi'] = p + (n + 8) - (n + 8) % 8
+        for i, ch in enumerate(s):
+            write(p + i, ord(ch), 1)
+        write(p + len(s), 0, 1)
+        return p
+    def c_text(p):
+        out = []
+        i = 0
+        while byte_at(p + i) != 0:
+            out.append(chr(byte_at(p + i)))
+            i += 1
+        return ''.join(out)
+
+    # ---------------- floats ----------------
+    def whole(x):
+        # Whole floats stay floats only when they cannot be ints (inf/nan).
+        if isinstance(x, float) and x.is_integer():
+            return int(x)
+        return x
+    def f2i(x):
+        if x != x:
+            return 0
+        if x in (float('inf'), float('-inf')):
+            return 0
+        return int(x)
+    def fround(x):
+        if x != x or x in (float('inf'), float('-inf')):
+            return x
+        return round(x)  # halves to the even neighbour, like f64.nearest
+    def safe(fn):
+        def go(*a):
+            try:
+                return fn(*a)
+            except (ValueError, OverflowError, ZeroDivisionError):
+                return float('nan')
+        return go
+    def flog(x):
+        if x == 0:
+            return float('-inf')
+        if x < 0:
+            return float('nan')
+        return math.log(x)
+
+    # name: (arity, argument kinds, implementation). Kinds: n integer,
+    # f float, r raw value, line = pass the line number last.
+    table = {
+        'peek8': ('n', lambda a: read_unsigned(a, 1)), 'peek16': ('n', lambda a: read_unsigned(a, 2)),
+        'peek32': ('n', lambda a: read_unsigned(a, 4)), 'peek64': ('n', lambda a: read_unsigned(a, 8)),
+        'poke8': ('nn', lambda a, v: write(a, v, 1)), 'poke16': ('nn', lambda a, v: write(a, v, 2)),
+        'poke32': ('nn', lambda a, v: write(a, v, 4)), 'poke64': ('nn', lambda a, v: write(a, v, 8)),
+        'barrier': ('', lambda: 0), 'asm': ('r', lambda c: 0), 'ram_take': ('n', ram_take),
+        'bit_and': ('nn', lambda a, b: a & b), 'bit_or': ('nn', lambda a, b: a | b),
+        'bit_xor': ('nn', lambda a, b: a ^ b), 'bit_not': ('n', lambda a: -a - 1),
+        'bit_shl': ('nn', bit_shl), 'bit_shr': ('nn', bit_shr),
+        'sysreg_read': ('r', lambda nm: sysregs.get(text(nm), 0)),
+        'sysreg_write': ('rn', lambda nm, v: (sysregs.__setitem__(text(nm), v), 0)[1]),
+        'link_addr': ('r', lambda nm: link_addr(text(nm))),
+        'interrupts_on': ('L', interrupts_on), 'interrupts_off': ('', lambda: irq_put('on', 0)),
+        'irq_enable': ('nL', irq_enable), 'irq_disable': ('n', lambda i: irq_put('en:' + str(i), 0)),
+        'irq_trigger': ('nL', irq_trigger), 'timer_irq': ('', lambda: 30), 'timer_freq': ('', lambda: 62500000),
+        'timer_now': ('', lambda: irq_get('now')), 'timer_start': ('n', timer_start),
+        'timer_stop': ('', lambda: irq_put('armed', 0)), 'wait_for_interrupt': ('L', wait_for_interrupt),
+        'task_spawn': ('rrL', task_spawn), 'task_yield': ('L', task_yield), 'task_join': ('nL', task_join),
+        'task_done': ('n', lambda i: 1 if task_get('state:' + str(i)) == 2 else 0),
+        'task_id': ('', lambda: task_get('current')), 'tasks_preempt': ('n', lambda t: 0),
+        'atomic_load': ('n', lambda a: read_unsigned(a, 4)), 'atomic_store': ('nn', lambda a, v: write(a, v, 4)),
+        'atomic_add': ('nn', atomic_add), 'atomic_swap': ('nn', atomic_swap), 'atomic_cas': ('nnn', atomic_cas),
+        'lock_try': ('n', lock_try), 'lock_acquire': ('nL', lock_acquire), 'lock_release': ('n', lambda a: write(a, 0, 4)),
+        'arena_at': ('nn', arena_at), 'arena_new': ('n', arena_new), 'arena_alloc_aligned': ('nnn', arena_alloc_aligned),
+        'arena_alloc': ('nn', lambda a, n: arena_alloc_aligned(a, n, 8)), 'arena_mark': ('n', lambda a: p64(a + 16)),
+        'arena_rewind': ('nn', arena_rewind), 'arena_reset': ('n', arena_reset),
+        'arena_used': ('n', lambda a: p64(a + 16) - p64(a)), 'arena_left': ('n', lambda a: p64(a + 8) - p64(a + 16)),
+        'pool_new': ('nn', pool_new), 'pool_at': ('nnn', pool_at), 'pool_alloc': ('n', pool_alloc),
+        'pool_owns': ('nn', pool_owns), 'pool_free': ('nn', pool_free), 'pool_used': ('n', lambda p: p64(p + 40)),
+        'pool_left': ('n', lambda p: p64(p + 8) - p64(p + 40)), 'pool_block_size': ('n', lambda p: p64(p)),
+        'bytes_copy': ('nnn', bytes_copy), 'bytes_fill': ('nnn', bytes_fill), 'bytes_equal': ('nnn', bytes_equal),
+        'c_mock': ('rr', lambda nm, f: (ffi.__setitem__('fn:' + text(nm), f), 0)[1]),
+        'c_fn': ('rL', lambda nm, line: c_fn(text(nm), line)), 'c_call': ('rrL', c_call), 'c_export': ('r', lambda f: f),
+        'c_string': ('r', lambda s: c_string(text(s))), 'c_text': ('n', c_text),
+        '__shape_i8': ('n', lambda v: v - 256 if v >= 128 else v),
+        '__shape_i16': ('n', lambda v: v - 65536 if v >= 32768 else v),
+        '__shape_i32': ('n', lambda v: v - 0x1_0000_0000 if v >= 0x8000_0000 else v),
+        '__shape_i64': ('n', lambda v: v - (1 << 64) if v >= (1 << 63) else v),
+        'i2f': ('f', lambda x: whole(x)), 'f2i': ('f', f2i), 'fneg': ('f', lambda x: whole(-x)),
+        'fabs': ('f', lambda x: whole(abs(x))), 'fsqrt': ('f', safe(lambda x: whole(math.sqrt(x)))),
+        'fsin': ('f', safe(lambda x: whole(math.sin(x)))), 'fcos': ('f', safe(lambda x: whole(math.cos(x)))),
+        'ftan': ('f', safe(lambda x: whole(math.tan(x)))), 'fexp': ('f', safe(lambda x: whole(math.exp(x)))),
+        'flog': ('f', lambda x: whole(flog(x))), 'fpow': ('ff', safe(lambda x, y: whole(math.pow(x, y)))),
+        'fceil': ('f', lambda x: whole(float(math.ceil(x))) if math.isfinite(x) else x),
+        'ffloor': ('f', lambda x: whole(float(math.floor(x))) if math.isfinite(x) else x),
+        'fround': ('f', fround),
+    }
+
+    def wrap(name, kinds, impl):
+        arity = len(kinds.replace('L', ''))
+        def call(args, line=0):
+            if len(args) != arity:
+                raise SdevError(f"{name}() takes {arity} argument{'' if arity == 1 else 's'}, got {len(args)}", line)
+            conv = []
+            for k, v in zip(kinds.replace('L', ''), args):
+                conv.append(num(v) if k == 'n' else flt(v) if k == 'f' else v)
+            if 'L' in kinds:
+                conv.append(line)
+            return impl(*conv)
+        return SdevBuiltin(name, call, arity, arity)
+
+    for name in LOWLEVEL_BUILTIN_NAMES:
+        kinds, impl = table[name]
+        builtins[name] = wrap(name, kinds, impl)
+
+# ============= Statistics & data science (R-style) =============
+# Line-for-line port of src/lang/builtins/stats.ts — keep the two in step.
+# scripts/test-stats-parity.ts checks that both runtimes print the same text.
+
+class _StatsError(Exception):
+    pass
+
+def _st_fail(msg):
+    raise _StatsError(msg)
+
+def _st_is_num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+def _st_is_na(v):
+    return v is None or (isinstance(v, float) and math.isnan(v))
+
+def _st_is_fn(v):
+    return isinstance(v, (SdevBuiltin, SdevUserFunc, SdevLambda, SdevBoundMethod))
+
+def _st_is_dict(v):
+    return isinstance(v, dict)
+
+def _st_same(a, b):
+    if isinstance(a, bool) != isinstance(b, bool):
+        return False
+    if _st_is_num(a) != _st_is_num(b):
+        return False
+    return a == b
+
+def _st_class_attr(v):
+    if not isinstance(v, dict):
+        return []
+    c = v.get('class')
+    if isinstance(c, str):
+        return [c]
+    if isinstance(c, list):
+        return [str(x) for x in c]
+    return []
+
+def _st_div(a, b):
+    if b == 0:
+        if a > 0: return math.inf
+        if a < 0: return -math.inf
+        return math.nan
+    return a / b
+
+def _st_pow(a, b):
+    if a < 0 and math.floor(b) != b:
+        return math.nan
+    if a == 0 and b < 0:
+        return math.inf
+    try:
+        return float(a) ** b
+    except OverflowError:
+        return math.inf
+
+def _st_mod(a, b):
+    if b == 0:
+        return math.nan
+    return a - math.floor(a / b) * b
+
+def fmt_num(x, digits=4):
+    if x is None:
+        return 'NA'
+    if isinstance(x, bool):
+        return 'TRUE' if x else 'FALSE'
+    if not _st_is_num(x):
+        return str(x)
+    if isinstance(x, float) and math.isnan(x):
+        return 'NaN'
+    if x == math.inf:
+        return 'Inf'
+    if x == -math.inf:
+        return '-Inf'
+    digits = int(digits)
+    p = 10 ** digits
+    r = math.floor(x * p + 0.5) / p
+    s = f'{r:.{digits}f}'
+    if '.' in s:
+        s = s.rstrip('0')
+        if s.endswith('.'):
+            s = s[:-1]
+    if s == '-0':
+        s = '0'
+    return s
+
+def fmt_p(p, digits):
+    if _st_is_num(p) and not (isinstance(p, float) and math.isnan(p)) and p < 10 ** -digits:
+        return '<' + fmt_num(10 ** -digits, digits)
+    return fmt_num(p, digits)
+
+def _st_as_vec(v):
+    if isinstance(v, list):
+        return v
+    if _st_is_factor(v):
+        return _st_factor_values(v)
+    return [v]
+
+def _st_type_name(x):
+    if x is None: return 'NA'
+    if isinstance(x, bool): return 'logical'
+    if _st_is_num(x): return 'number'
+    if isinstance(x, str): return 'text'
+    if isinstance(x, list): return 'list'
+    return 'tome'
+
+def _st_nums(v, na_rm):
+    out = []
+    for x in v:
+        if _st_is_na(x):
+            if na_rm: continue
+            return None
+        if isinstance(x, bool):
+            out.append(1 if x else 0); continue
+        if not _st_is_num(x):
+            _st_fail('expected numbers, got ' + _st_type_name(x))
+        out.append(x)
+    return out
+
+# ---------------- vectorized arithmetic with recycling ----------------
+def _st_recycle(a, b, f):
+    av, bv = isinstance(a, list), isinstance(b, list)
+    if not av and not bv:
+        return f(a, b)
+    A, B = _st_as_vec(a), _st_as_vec(b)
+    if len(A) == 0 or len(B) == 0:
+        return []
+    n = max(len(A), len(B))
+    return [f(A[i % len(A)], B[i % len(B)]) for i in range(n)]
+
+def _st_arith(op, x, y):
+    if _st_is_na(x) or _st_is_na(y):
+        if isinstance(x, float) and math.isnan(x): return math.nan
+        if isinstance(y, float) and math.isnan(y): return math.nan
+        return None
+    a = (1 if x else 0) if isinstance(x, bool) else x
+    b = (1 if y else 0) if isinstance(y, bool) else y
+    if op == '+' and (isinstance(a, str) or isinstance(b, str)):
+        return _st_text(a) + _st_text(b)
+    if not _st_is_num(a) or not _st_is_num(b):
+        _st_fail(f'cannot use {op} on {_st_type_name(a)} and {_st_type_name(b)}')
+    if op == '+': return a + b
+    if op == '-': return a - b
+    if op == '*': return a * b
+    if op == '/': return _st_div(a, b)
+    if op == '^': return _st_pow(a, b)
+    if op == '%': return _st_mod(a, b)
+    _st_fail('unknown operator ' + op)
+
+def _st_text(v):
+    if _st_is_num(v):
+        if isinstance(v, float) and v.is_integer():
+            return str(int(v))
+        return str(v)
+    return str(v)
+
+def _st_compare(op, x, y):
+    if _st_is_na(x) or _st_is_na(y):
+        return None
+    if op == '==': return _st_same(x, y)
+    if op == '!=': return not _st_same(x, y)
+    sx, sy = isinstance(x, str), isinstance(y, str)
+    if sx != sy:
+        _st_fail(f'cannot compare {_st_type_name(x)} with {_st_type_name(y)}')
+    if op == '<': return x < y
+    if op == '<=': return x <= y
+    if op == '>': return x > y
+    if op == '>=': return x >= y
+    _st_fail('unknown comparison ' + op)
+
+def _st_logic(op, x, y):
+    tx = None if _st_is_na(x) else bool(x)
+    ty = None if _st_is_na(y) else bool(y)
+    if op == 'and':
+        if tx is False or ty is False: return False
+        if tx is None or ty is None: return None
+        return True
+    if tx is True or ty is True: return True
+    if tx is None or ty is None: return None
+    return False
+
+def _st_log(x):
+    if x < 0: return math.nan
+    if x == 0: return -math.inf
+    return math.log(x)
+
+def _st_log10(x):
+    if x < 0: return math.nan
+    if x == 0: return -math.inf
+    return math.log10(x)
+
+def _st_exp(x):
+    try:
+        return math.exp(x)
+    except OverflowError:
+        return math.inf
+
+_ST_MATH1 = {
+    'abs': abs, 'sqrt': lambda x: math.nan if x < 0 else math.sqrt(x), 'exp': _st_exp,
+    'log': _st_log, 'log10': _st_log10,
+    'floor': lambda x: math.floor(x), 'ceiling': lambda x: math.ceil(x),
+    'sin': math.sin, 'cos': math.cos, 'tan': math.tan,
+}
+
+def _st_apply_math(name, v):
+    f = _ST_MATH1.get(name)
+    if f is None:
+        _st_fail('unknown math function ' + name)
+    def one(x):
+        if _st_is_na(x):
+            return math.nan if isinstance(x, float) else None
+        if not _st_is_num(x):
+            _st_fail(f'{name}() needs numbers, got {_st_type_name(x)}')
+        if isinstance(x, float) and math.isinf(x) and name in ('floor', 'ceiling'):
+            return x
+        return f(x)
+    return [one(x) for x in v] if isinstance(v, list) else one(v)
+
+def _st_round_to(x, d):
+    if _st_is_na(x):
+        return x
+    if not _st_is_num(x):
+        _st_fail('round needs numbers')
+    p = 10 ** int(d)
+    return math.floor(x * p + 0.5) / p
+
+# ---------------- basic statistics ----------------
+def stat_sum(v, na_rm):
+    xs = _st_nums(v, na_rm)
+    if xs is None: return None
+    s = 0
+    for x in xs: s += x
+    return s
+
+def stat_mean(v, na_rm):
+    xs = _st_nums(v, na_rm)
+    if xs is None: return None
+    if len(xs) == 0: return math.nan
+    s = 0
+    for x in xs: s += x
+    return s / len(xs)
+
+def stat_var(v, na_rm):
+    xs = _st_nums(v, na_rm)
+    if xs is None: return None
+    if len(xs) < 2: return None
+    m = 0
+    for x in xs: m += x
+    m /= len(xs)
+    ss = 0
+    for x in xs: ss += (x - m) * (x - m)
+    return ss / (len(xs) - 1)
+
+def stat_sd(v, na_rm):
+    s = stat_var(v, na_rm)
+    return None if s is None else math.sqrt(s)
+
+def stat_quantile(v, p, na_rm):
+    xs0 = _st_nums(v, na_rm)
+    if xs0 is None: return None
+    if len(xs0) == 0: return None
+    if p < 0 or p > 1:
+        _st_fail('quantile probability must be between 0 and 1')
+    xs = sorted(xs0)
+    h = (len(xs) - 1) * p
+    lo = math.floor(h)
+    if lo + 1 >= len(xs):
+        return xs[-1]
+    return xs[lo] + (h - lo) * (xs[lo + 1] - xs[lo])
+
+def stat_median(v, na_rm):
+    return stat_quantile(v, 0.5, na_rm)
+
+def stat_min(v, na_rm):
+    xs = _st_nums(v, na_rm)
+    if xs is None or len(xs) == 0: return None
+    m = xs[0]
+    for x in xs:
+        if x < m: m = x
+    return m
+
+def stat_max(v, na_rm):
+    xs = _st_nums(v, na_rm)
+    if xs is None or len(xs) == 0: return None
+    m = xs[0]
+    for x in xs:
+        if x > m: m = x
+    return m
+
+def stat_cor(x, y):
+    if len(x) != len(y):
+        _st_fail('cor() needs two lists of the same length')
+    a, b = [], []
+    for i in range(len(x)):
+        if _st_is_na(x[i]) or _st_is_na(y[i]):
+            return None
+        a.append(x[i]); b.append(y[i])
+    ma, mb = stat_mean(a, False), stat_mean(b, False)
+    sab = saa = sbb = 0
+    for i in range(len(a)):
+        sab += (a[i] - ma) * (b[i] - mb); saa += (a[i] - ma) ** 2; sbb += (b[i] - mb) ** 2
+    return sab / math.sqrt(saa * sbb)
+
+def _st_cumsum(v):
+    out = []
+    s = 0
+    for x in v:
+        if s is None or _st_is_na(x):
+            s = None; out.append(None); continue
+        s += x; out.append(s)
+    return out
+
+def _st_seq_by(frm, to, by):
+    if by == 0:
+        _st_fail('seq_by() step cannot be 0')
+    if (to - frm) * by < 0:
+        return []
+    n = math.floor((to - frm) / by + 1e-10)
+    return [frm + i * by for i in range(n + 1)]
+
+def _st_rep(x, times):
+    src = _st_as_vec(x)
+    out = []
+    for _ in range(int(times)):
+        out.extend(src)
+    return out
+
+# ---------------- sorting ----------------
+def _st_cmp(a, b):
+    na, nb = _st_is_na(a), _st_is_na(b)
+    if na and nb: return 0
+    if na: return 1
+    if nb: return -1
+    sa, sb = isinstance(a, str), isinstance(b, str)
+    if sa and not sb: return 1
+    if not sa and sb: return -1
+    if sa:
+        return -1 if a < b else (1 if a > b else 0)
+    x = (1 if a else 0) if isinstance(a, bool) else a
+    y = (1 if b else 0) if isinstance(b, bool) else b
+    return -1 if x < y else (1 if x > y else 0)
+
+def _st_order(v, desc):
+    idx = list(range(len(v)))
+    for i in range(1, len(idx)):
+        cur = idx[i]; j = i - 1
+        while j >= 0:
+            c = _st_cmp(v[idx[j]], v[cur])
+            if desc and not _st_is_na(v[idx[j]]) and not _st_is_na(v[cur]):
+                c = -c
+            if c <= 0: break
+            idx[j + 1] = idx[j]; j -= 1
+        idx[j + 1] = cur
+    return idx
+
+def _st_unique_sorted(v):
+    seen = []
+    for x in v:
+        if _st_is_na(x): continue
+        found = False
+        for s in seen:
+            if _st_same(s, x):
+                found = True; break
+        if not found: seen.append(x)
+    return [seen[i] for i in _st_order(seen, False)]
+
+# ---------------- factor ----------------
+def _st_is_factor(v):
+    ca = _st_class_attr(v)
+    return len(ca) > 0 and ca[0] == 'factor'
+
+def st_factor(values, levels):
+    lv = _st_unique_sorted(values) if levels is None else list(levels)
+    codes = []
+    for x in values:
+        if _st_is_na(x):
+            codes.append(None); continue
+        code = None
+        for i in range(len(lv)):
+            if _st_same(lv[i], x):
+                code = i + 1; break
+        codes.append(code)
+    return {'class': 'factor', 'levels': lv, 'codes': codes}
+
+def _st_factor_values(f):
+    lv = f['levels']
+    return [None if c is None else lv[int(c) - 1] for c in f['codes']]
+
+# ---------------- data frame ----------------
+def _st_is_df(v):
+    ca = _st_class_attr(v)
+    return len(ca) > 0 and ca[0] == 'data.frame'
+
+def _st_need_df(v, who):
+    if not _st_is_df(v):
+        _st_fail(f'{who}() needs a data frame (make one with data_frame)')
+    return v
+
+def _st_nrow(df):
+    return len(df['columns'][df['names'][0]]) if df['names'] else 0
+
+def st_data_frame(cols):
+    if not isinstance(cols, dict):
+        _st_fail('data_frame() takes a tome of columns, e.g. :: "x": [1, 2], "y": ["a", "b"] ;;')
+    names = list(cols.keys())
+    columns = {}
+    n = -1
+    for k in names:
+        v = _st_as_vec(cols[k])
+        if len(v) > n: n = len(v)
+    for k in names:
+        v = _st_as_vec(cols[k])
+        if len(v) != n and len(v) != 1:
+            _st_fail(f'column "{k}" has {len(v)} values but others have {n}')
+        columns[k] = list(v) if len(v) == n else _st_rep(v, n)
+    return {'class': 'data.frame', 'names': names, 'columns': columns}
+
+def _st_make_df(names, columns, groups=None):
+    df = {'class': 'data.frame', 'names': list(names), 'columns': columns}
+    if groups:
+        df['groups'] = list(groups)
+    return df
+
+def _st_column(df, name):
+    if name not in df['names']:
+        _st_fail(f'no column named "{name}" (columns: {", ".join(df["names"])})')
+    return df['columns'][name]
+
+def _st_take(df, rows):
+    cols = {}
+    for k in df['names']:
+        cols[k] = [df['columns'][k][i] for i in rows]
+    return _st_make_df(df['names'], cols, df.get('groups'))
+
+def _st_row(df, i):
+    return {k: df['columns'][k][i] for k in df['names']}
+
+_ST_NUM_RE = re.compile(r'^-?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$')
+
+def st_read_csv_text(text):
+    rows = []
+    field, row, q = '', [], False
+    i = 0
+    while i < len(text):
+        c = text[i]
+        if q:
+            if c == '"' and i + 1 < len(text) and text[i + 1] == '"':
+                field += '"'; i += 1
+            elif c == '"':
+                q = False
+            else:
+                field += c
+            i += 1
+            continue
+        if c == '"':
+            q = True
+        elif c == ',':
+            row.append(field); field = ''
+        elif c == '\n' or c == '\r':
+            if c == '\r' and i + 1 < len(text) and text[i + 1] == '\n':
+                i += 1
+            row.append(field); field = ''
+            if not (len(row) == 1 and row[0] == ''):
+                rows.append(row)
+            row = []
+        else:
+            field += c
+        i += 1
+    row.append(field)
+    if not (len(row) == 1 and row[0] == ''):
+        rows.append(row)
+    if len(rows) == 0:
+        _st_fail('read_csv_text(): no header row')
+    names = [s.strip() for s in rows[0]]
+    cols = {}
+    for j, nm in enumerate(names):
+        raw = [(r[j].strip() if j < len(r) else '') for r in rows[1:]]
+        all_num = all(s == '' or s == 'NA' or _ST_NUM_RE.match(s) for s in raw)
+        def conv(s):
+            if s == '' or s == 'NA': return None
+            if all_num:
+                f = float(s)
+                return int(f) if f.is_integer() and abs(f) < 2 ** 53 else f
+            return s
+        cols[nm] = [conv(s) for s in raw]
+    return _st_make_df(names, cols)
+
+def _st_cell(v):
+    if _st_is_na(v):
+        return 'NaN' if isinstance(v, float) else 'NA'
+    if isinstance(v, bool):
+        return 'TRUE' if v else 'FALSE'
+    if _st_is_num(v):
+        return fmt_num(v, 4)
+    return str(v)
+
+def _st_pad_l(s, w):
+    return ' ' * max(0, w - len(s)) + s
+
+def _st_pad_r(s, w):
+    return s + ' ' * max(0, w - len(s))
+
+def df_to_text(df, max_rows):
+    n = _st_nrow(df)
+    shown = min(n, int(max_rows))
+    idx_w = len(str(shown))
+    cols = []
+    for k in df['names']:
+        cells = [_st_cell(df['columns'][k][i]) for i in range(shown)]
+        w = len(k)
+        for c in cells:
+            if len(c) > w: w = len(c)
+        is_num = all(_st_is_na(v) or _st_is_num(v) for v in df['columns'][k])
+        cols.append((k, cells, w, is_num))
+    lines = []
+    lines.append(' ' * idx_w + ''.join(' ' + (_st_pad_l(k, w) if num else _st_pad_r(k, w)) for k, cells, w, num in cols))
+    for i in range(shown):
+        lines.append(_st_pad_l(str(i + 1), idx_w) + ''.join(' ' + (_st_pad_l(cells[i], w) if num else _st_pad_r(cells[i], w)) for k, cells, w, num in cols))
+    if n > shown:
+        lines.append(f'... {n - shown} more rows')
+    return '\n'.join(l.rstrip() for l in lines)
+
+# ---------------- column expressions (data masking) ----------------
+def _st_lex(src):
+    out = []
+    i = 0
+    n = len(src)
+    def at(k):
+        return src[k] if k < n else ''
+    while i < n:
+        c = src[i]
+        if c in ' \t\n':
+            i += 1; continue
+        if ('0' <= c <= '9') or (c == '.' and '0' <= at(i + 1) <= '9' and at(i + 1) != ''):
+            j = i
+            while j < n and (('0' <= src[j] <= '9') or src[j] == '.'):
+                j += 1
+            if at(j) in ('e', 'E') and at(j) != '':
+                j += 1
+                if at(j) in ('-', '+') and at(j) != '':
+                    j += 1
+                while j < n and '0' <= src[j] <= '9':
+                    j += 1
+            out.append(('num', src[i:j])); i = j; continue
+        if c == '"' or c == "'":
+            j = i + 1; s = ''
+            while j < n and src[j] != c:
+                if src[j] == '\\' and j + 1 < n:
+                    s += src[j + 1]; j += 2; continue
+                s += src[j]; j += 1
+            if j >= n:
+                _st_fail('unclosed text in expression: ' + src)
+            out.append(('str', s)); i = j + 1; continue
+        if c == '`':
+            j = src.find('`', i + 1)
+            if j < 0:
+                _st_fail('unclosed `name` in expression')
+            out.append(('id', src[i + 1:j])); i = j + 1; continue
+        if re.match(r'[A-Za-z_]', c):
+            j = i
+            while j < n and re.match(r'[A-Za-z0-9_.]', src[j]):
+                j += 1
+            w = src[i:j]
+            if w in ('and', 'or', 'not'): out.append(('op', w))
+            elif w in ('TRUE', 'yep'): out.append(('bool', '1'))
+            elif w in ('FALSE', 'nope'): out.append(('bool', '0'))
+            elif w in ('NA', 'void'): out.append(('na', ''))
+            else: out.append(('id', w))
+            i = j; continue
+        two = src[i:i + 2]
+        if two in ('==', '!=', '<=', '>=', '&&', '||'):
+            out.append(('op', 'and' if two == '&&' else ('or' if two == '||' else two))); i += 2; continue
+        if c in '+-*/^%<>!&|(),~:':
+            v = 'and' if c == '&' else ('or' if c == '|' else ('not' if c == '!' else c))
+            out.append(('op', v)); i += 1; continue
+        _st_fail(f'unexpected "{c}" in expression: {src}')
+    return out
+
+def _st_parse(src):
+    toks = _st_lex(src)
+    pos = [0]
+    def peek(v):
+        p = pos[0]
+        return p < len(toks) and toks[p][0] == 'op' and toks[p][1] == v
+    def take(v):
+        if not peek(v):
+            _st_fail(f'expected "{v}" in expression: {src}')
+        pos[0] += 1
+    def or_e():
+        a = and_e()
+        while peek('or'):
+            pos[0] += 1; a = {'k': 'logic', 'op': 'or', 'a': a, 'b': and_e()}
+        return a
+    def and_e():
+        a = not_e()
+        while peek('and'):
+            pos[0] += 1; a = {'k': 'logic', 'op': 'and', 'a': a, 'b': not_e()}
+        return a
+    def not_e():
+        if peek('not'):
+            pos[0] += 1; return {'k': 'not', 'a': not_e()}
+        return cmp_e()
+    def cmp_e():
+        a = add_e()
+        for op in ('==', '!=', '<=', '>=', '<', '>'):
+            if peek(op):
+                pos[0] += 1; return {'k': 'cmp', 'op': op, 'a': a, 'b': add_e()}
+        return a
+    def add_e():
+        a = mul_e()
+        while peek('+') or peek('-'):
+            op = toks[pos[0]][1]; pos[0] += 1; a = {'k': 'arith', 'op': op, 'a': a, 'b': mul_e()}
+        return a
+    def mul_e():
+        a = un_e()
+        while peek('*') or peek('/') or peek('%'):
+            op = toks[pos[0]][1]; pos[0] += 1; a = {'k': 'arith', 'op': op, 'a': a, 'b': un_e()}
+        return a
+    def un_e():
+        if peek('-'):
+            pos[0] += 1; return {'k': 'neg', 'a': un_e()}
+        return pow_e()
+    def pow_e():
+        a = prim()
+        if peek('^'):
+            pos[0] += 1; return {'k': 'arith', 'op': '^', 'a': a, 'b': un_e()}
+        return a
+    def prim():
+        if pos[0] >= len(toks):
+            _st_fail('expression ends too early: ' + src)
+        t = toks[pos[0]]; pos[0] += 1
+        if t[0] == 'num':
+            f = float(t[1])
+            return {'k': 'lit', 'v': int(f) if f.is_integer() and abs(f) < 2 ** 53 else f}
+        if t[0] == 'str': return {'k': 'lit', 'v': t[1]}
+        if t[0] == 'bool': return {'k': 'lit', 'v': t[1] == '1'}
+        if t[0] == 'na': return {'k': 'lit', 'v': None}
+        if t[0] == 'op' and t[1] == '(':
+            e = or_e(); take(')'); return e
+        if t[0] == 'id':
+            if peek('('):
+                pos[0] += 1
+                args = []
+                if not peek(')'):
+                    args.append(or_e())
+                    while peek(','):
+                        pos[0] += 1; args.append(or_e())
+                take(')')
+                return {'k': 'call', 'name': t[1], 'args': args}
+            return {'k': 'col', 'name': t[1]}
+        _st_fail(f'unexpected "{t[1]}" in expression: {src}')
+    e = or_e()
+    if pos[0] < len(toks):
+        _st_fail(f'unexpected "{toks[pos[0]][1]}" in expression: {src}')
+    return e
+
+_ST_AGGS = {
+    'mean': stat_mean, 'sum': stat_sum, 'sd': stat_sd, 'var': stat_var, 'median': stat_median,
+    'min': stat_min, 'max': stat_max,
+}
+
+def _st_eval_call(name, args, sc):
+    def ev(i):
+        return _st_eval(args[i], sc)
+    def need(k):
+        if len(args) != k:
+            _st_fail(f'{name}() takes {k} argument{"" if k == 1 else "s"} in an expression')
+    if name == 'n':
+        need(0); return sc['n']
+    if name in ('I', 'c'):
+        need(1); return ev(0)
+    if name in _ST_MATH1:
+        need(1); return _st_apply_math(name, ev(0))
+    if name == 'round':
+        v = ev(0); d = ev(1) if len(args) > 1 else 0
+        return [_st_round_to(x, d) for x in v] if isinstance(v, list) else _st_round_to(v, d)
+    if name == 'is_na':
+        need(1); v = ev(0)
+        return [_st_is_na(x) for x in v] if isinstance(v, list) else _st_is_na(v)
+    if name == 'ifelse':
+        need(3)
+        c, a, b = ev(0), ev(1), ev(2)
+        if not isinstance(c, list):
+            return None if _st_is_na(c) else (a if c else b)
+        av, bv = _st_as_vec(a), _st_as_vec(b)
+        return [None if _st_is_na(ci) else (av[i % len(av)] if ci else bv[i % len(bv)]) for i, ci in enumerate(c)]
+    if name in _ST_AGGS:
+        v = _st_as_vec(ev(0))
+        na_rm = bool(ev(1)) if len(args) > 1 else False
+        return _ST_AGGS[name](v, na_rm)
+    if name == 'length':
+        need(1); return len(_st_as_vec(ev(0)))
+    if name == 'n_distinct':
+        need(1); return len(_st_unique_sorted(_st_as_vec(ev(0))))
+    _st_fail(f'unknown function {name}() in expression')
+
+def _st_eval(nd, sc):
+    k = nd['k']
+    if k == 'lit':
+        return nd['v']
+    if k == 'col':
+        name = nd['name']
+        if name in sc['df']['names']:
+            return sc['df']['columns'][name]
+        if sc['env'] is not None and name in sc['env']:
+            return sc['env'][name]
+        _st_fail(f'unknown column "{name}" (columns: {", ".join(sc["df"]["names"])})')
+    if k == 'neg':
+        return _st_recycle(_st_eval(nd['a'], sc), -1, lambda x, y: _st_arith('*', x, y))
+    if k == 'not':
+        v = _st_eval(nd['a'], sc)
+        one = lambda x: None if _st_is_na(x) else (not x)
+        return [one(x) for x in v] if isinstance(v, list) else one(v)
+    if k == 'arith':
+        return _st_recycle(_st_eval(nd['a'], sc), _st_eval(nd['b'], sc), lambda x, y: _st_arith(nd['op'], x, y))
+    if k == 'cmp':
+        return _st_recycle(_st_eval(nd['a'], sc), _st_eval(nd['b'], sc), lambda x, y: _st_compare(nd['op'], x, y))
+    if k == 'logic':
+        return _st_recycle(_st_eval(nd['a'], sc), _st_eval(nd['b'], sc), lambda x, y: _st_logic(nd['op'], x, y))
+    if k == 'call':
+        return _st_eval_call(nd['name'], nd['args'], sc)
+    _st_fail('bad expression')
+
+def _st_eval_in(df, expr, env):
+    return _st_eval(_st_parse(expr), {'df': df, 'env': env, 'n': _st_nrow(df)})
+
+def _st_full(v, n):
+    vv = _st_as_vec(v)
+    if len(vv) == n:
+        return list(vv)
+    if len(vv) == 1:
+        return _st_rep(vv, n)
+    _st_fail(f'expression gave {len(vv)} values for {n} rows')
+
+# ---------------- data frame verbs ----------------
+def _st_row_mask(df, cond, call, env):
+    n = _st_nrow(df)
+    if _st_is_fn(cond):
+        return [call(cond, [_st_row(df, i)]) for i in range(n)]
+    if not isinstance(cond, str):
+        _st_fail('give a condition as text, e.g. "age > 30", or as a function row -> ...')
+    return _st_full(_st_eval_in(df, cond, env), n)
+
+def _st_group_keys(df):
+    by = df.get('groups') or []
+    n = _st_nrow(df)
+    keys, groups, vals = [], [], []
+    for i in range(n):
+        vs = [df['columns'][g][i] for g in by]
+        key = '\u0001'.join(_st_cell(v) for v in vs)
+        if key in keys:
+            gi = keys.index(key)
+        else:
+            keys.append(key); groups.append([]); vals.append(vs); gi = len(keys) - 1
+        groups[gi].append(i)
+    order = list(range(len(vals)))
+    for i in range(1, len(order)):
+        cur = order[i]; j = i - 1
+        while j >= 0:
+            c = 0
+            g = 0
+            while g < len(by) and c == 0:
+                c = _st_cmp(vals[order[j]][g], vals[cur][g]); g += 1
+            if c <= 0: break
+            order[j + 1] = order[j]; j -= 1
+        order[j + 1] = cur
+    return {'keys': [keys[i] for i in order], 'groups': [groups[i] for i in order], 'vals': [vals[i] for i in order]}
+
+def _st_summarise(df, specs, env, call):
+    by = df.get('groups') or []
+    if by:
+        g = _st_group_keys(df)
+    else:
+        g = {'groups': [list(range(_st_nrow(df)))], 'vals': [[]]}
+    names = list(by)
+    cols = {}
+    for bi, b in enumerate(by):
+        cols[b] = [v[bi] for v in g['vals']]
+    for name in specs.keys():
+        names.append(name)
+        out = []
+        for rows in g['groups']:
+            sub = _st_take(df, rows)
+            spec = specs[name]
+            v = call(spec, [sub]) if _st_is_fn(spec) else _st_eval_in(sub, _st_text(spec), env)
+            if isinstance(v, list):
+                if len(v) != 1:
+                    _st_fail(f'summary "{name}" must give one value per group')
+                v = v[0]
+            out.append(v)
+        cols[name] = out
+    return _st_make_df(names, cols)
+
+def _st_tabulate(v):
+    vals = _st_as_vec(v)
+    lv = v['levels'] if _st_is_factor(v) else _st_unique_sorted(vals)
+    counts = [len([x for x in vals if _st_same(x, l)]) for l in lv]
+    cols = {'value': list(lv), 'n': counts}
+    nas = len([x for x in vals if _st_is_na(x)])
+    if nas > 0:
+        cols['value'].append(None); cols['n'].append(nas)
+    return _st_make_df(['value', 'n'], cols)
+
+# ---------------- matrices & arrays ----------------
+def _st_mat_new(data, nrow, ncol, byrow):
+    if len(data) == 0:
+        _st_fail('mat_new() needs data')
+    nrow, ncol = int(nrow), int(ncol)
+    m = []
+    for i in range(nrow):
+        m.append([data[(i * ncol + j if byrow else j * nrow + i) % len(data)] for j in range(ncol)])
+    return m
+
+def _st_need_mat(v, who):
+    if not isinstance(v, list) or len(v) == 0 or not all(isinstance(r, list) for r in v):
+        _st_fail(f'{who}() needs a matrix (a list of rows)')
+    w = len(v[0])
+    if not all(len(r) == w for r in v):
+        _st_fail(f'{who}(): all rows must have the same length')
+    return v
+
+def _st_mat_t(a):
+    return [[a[i][j] for i in range(len(a))] for j in range(len(a[0]))]
+
+def _st_mat_mul(a, b):
+    if len(a[0]) != len(b):
+        _st_fail(f'mat_mul(): {len(a)}x{len(a[0])} times {len(b)}x{len(b[0])} does not fit')
+    out = []
+    for i in range(len(a)):
+        r = []
+        for j in range(len(b[0])):
+            s = 0
+            for k in range(len(b)):
+                s += a[i][k] * b[k][j]
+            r.append(s)
+        out.append(r)
+    return out
+
+def _st_mat_inv(a0):
+    n = len(a0)
+    if len(a0[0]) != n:
+        _st_fail('mat_inv() needs a square matrix')
+    a = [list(r) for r in a0]
+    inv = [[1 if i == j else 0 for j in range(n)] for i in range(n)]
+    scale = 0
+    for r in a:
+        for x in r:
+            if abs(x) > scale: scale = abs(x)
+    for c in range(n):
+        piv = c
+        for r in range(c + 1, n):
+            if abs(a[r][c]) > abs(a[piv][c]): piv = r
+        if abs(a[piv][c]) <= 1e-10 * (scale or 1):
+            _st_fail('matrix is singular (columns depend on each other)')
+        if piv != c:
+            a[c], a[piv] = a[piv], a[c]
+            inv[c], inv[piv] = inv[piv], inv[c]
+        d = a[c][c]
+        for j in range(n):
+            a[c][j] /= d; inv[c][j] /= d
+        for r in range(n):
+            if r == c: continue
+            f = a[r][c]
+            if f == 0: continue
+            for j in range(n):
+                a[r][j] -= f * a[c][j]; inv[r][j] -= f * inv[c][j]
+    return inv
+
+def _st_array_new(data, dims):
+    total = 1
+    for d in dims: total *= int(d)
+    out = [data[i % len(data)] if data else None for i in range(total)]
+    return {'class': 'array', 'dim': [int(d) for d in dims], 'data': out}
+
+def _st_array_index(a, idx):
+    dims = a['dim']
+    if len(idx) != len(dims):
+        _st_fail(f'array has {len(dims)} dimensions, got {len(idx)} indexes')
+    off, mul = 0, 1
+    for k in range(len(dims)):
+        if idx[k] < 1 or idx[k] > dims[k]:
+            _st_fail(f'index {_st_text(idx[k])} is outside 1..{dims[k]}')
+        off += (int(idx[k]) - 1) * mul; mul *= dims[k]
+    return off
+
+# ---------------- distributions ----------------
+def _st_lgamma(x):
+    g = [76.18009172947146, -86.50532032941678, 24.01409824083091, -1.231739572450155, 0.001208650973866179, -0.000005395239384953]
+    y = x
+    tmp0 = x + 5.5
+    tmp = tmp0 - (x + 0.5) * math.log(tmp0)
+    ser = 1.000000000190015
+    for j in range(6):
+        y += 1; ser += g[j] / y
+    return -tmp + math.log(2.5066282746310007 * ser / x)
+
+def _st_betacf(a, b, x):
+    qab, qap, qam = a + b, a + 1, a - 1
+    c = 1; d = 1 - qab * x / qap
+    if abs(d) < 1e-300: d = 1e-300
+    d = 1 / d; h = d
+    for m in range(1, 301):
+        m2 = 2 * m
+        aa = m * (b - m) * x / ((qam + m2) * (a + m2))
+        d = 1 + aa * d
+        if abs(d) < 1e-300: d = 1e-300
+        c = 1 + aa / c
+        if abs(c) < 1e-300: c = 1e-300
+        d = 1 / d; h *= d * c
+        aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2))
+        d = 1 + aa * d
+        if abs(d) < 1e-300: d = 1e-300
+        c = 1 + aa / c
+        if abs(c) < 1e-300: c = 1e-300
+        d = 1 / d; dl = d * c; h *= dl
+        if abs(dl - 1) < 3e-14: break
+    return h
+
+def _st_ibeta(a, b, x):
+    if x <= 0: return 0
+    if x >= 1: return 1
+    bt = math.exp(_st_lgamma(a + b) - _st_lgamma(a) - _st_lgamma(b) + a * math.log(x) + b * math.log(1 - x))
+    if x < (a + 1) / (a + b + 2):
+        return bt * _st_betacf(a, b, x) / a
+    return 1 - bt * _st_betacf(b, a, 1 - x) / b
+
+def _st_pt2(t, df):
+    if math.isinf(t) or math.isnan(t): return 0
+    return _st_ibeta(df / 2, 0.5, df / (df + t * t))
+
+def _st_pf(f, d1, d2):
+    if f <= 0: return 1
+    return _st_ibeta(d2 / 2, d1 / 2, d2 / (d2 + d1 * f))
+
+def _st_gamma_q(a, x):
+    if x <= 0: return 1
+    if x < a + 1:
+        s = 1 / a; dl = s; ap = a
+        for _ in range(500):
+            ap += 1; dl *= x / ap; s += dl
+            if abs(dl) < abs(s) * 3e-14: break
+        return 1 - s * math.exp(-x + a * math.log(x) - _st_lgamma(a))
+    b = x + 1 - a; c = 1e300; d = 1 / b; h = d
+    for i in range(1, 501):
+        an = -i * (i - a); b += 2
+        d = an * d + b
+        if abs(d) < 1e-300: d = 1e-300
+        c = b + an / c
+        if abs(c) < 1e-300: c = 1e-300
+        d = 1 / d; dl = d * c; h *= dl
+        if abs(dl - 1) < 3e-14: break
+    return math.exp(-x + a * math.log(x) - _st_lgamma(a)) * h
+
+# ---------------- formulas & linear models ----------------
+def _st_split_top(s, seps):
+    parts, signs = [], []
+    depth = 0; cur = ''; sign = '+'
+    for c in s:
+        if c == '(': depth += 1
+        if c == ')': depth -= 1
+        if depth == 0 and c in seps:
+            if cur.strip() != '' or len(parts) > 0:
+                parts.append(cur.strip()); signs.append(sign)
+            sign = c; cur = ''
+            continue
+        cur += c
+    parts.append(cur.strip()); signs.append(sign)
+    return parts, signs
+
+def st_formula_terms(rhs, df, response):
+    parts, signs = _st_split_top(rhs, '+-')
+    intercept = True
+    terms = []
+    drop = []
+    for i, p in enumerate(parts):
+        if p == '': continue
+        if p == '1':
+            intercept = intercept if signs[i] == '+' else False
+            continue
+        if p == '0':
+            intercept = False; continue
+        expanded = []
+        if p == '.':
+            expanded = [k for k in df['names'] if k != response]
+        else:
+            star = _st_split_top(p, '*')[0]
+            if len(star) > 1:
+                n = len(star)
+                for mask in range(1, 1 << n):
+                    expanded.append(':'.join(star[b] for b in range(n) if mask & (1 << b)))
+            else:
+                expanded.append(':'.join(_st_split_top(p, ':')[0]))
+        for t in expanded:
+            if signs[i] == '-':
+                drop.append(t)
+            elif t not in terms:
+                terms.append(t)
+    kept = [t for t in terms if t not in drop]
+    order = lambda t: len(_st_split_top(t, ':')[0])
+    srt = []
+    for k in range(1, 9):
+        for t in kept:
+            if order(t) == k: srt.append(t)
+    return srt, intercept
+
+def _st_term_columns(df, part, xlev, rows):
+    v = _st_full(_st_eval_in(df, part, None), _st_nrow(df))
+    vals = [v[i] for i in rows]
+    categorical = _st_is_factor(v) or any(isinstance(x, str) for x in vals) or any(isinstance(x, bool) for x in vals)
+    if not categorical:
+        return [part], [list(vals)]
+    norm = lambda x: ('TRUE' if x else 'FALSE') if isinstance(x, bool) else x
+    if part not in xlev:
+        xlev[part] = _st_unique_sorted([norm(x) for x in vals])
+    lv = xlev[part]
+    names, cols = [], []
+    for k in range(1, len(lv)):
+        names.append(part + _st_text(lv[k]))
+        cols.append([1 if _st_same(norm(x), lv[k]) else 0 for x in vals])
+    return names, cols
+
+def _st_design(formula, df, xlev_in, with_response, terms_in=None):
+    tilde = formula.find('~')
+    if tilde < 0:
+        _st_fail('a formula needs "~", e.g. "y ~ x1 + x2"')
+    y_name = formula[:tilde].strip()
+    rhs = formula[tilde + 1:].strip()
+    terms, intercept = terms_in if terms_in is not None else st_formula_terms(rhs, df, y_name)
+    n = _st_nrow(df)
+    used = []
+    if with_response:
+        used.append(_st_full(_st_eval_in(df, y_name, None), n))
+    parts = []
+    for t in terms:
+        for f in _st_split_top(t, ':')[0]:
+            if f not in parts: parts.append(f)
+    for f in parts:
+        used.append(_st_full(_st_eval_in(df, f, None), n))
+    rows = [i for i in range(n) if all(not _st_is_na(c[i]) for c in used)]
+    xlev = dict(xlev_in) if xlev_in else {}
+    names, cols = [], []
+    if intercept:
+        names.append('(Intercept)'); cols.append([1 for _ in rows])
+    for t in terms:
+        fs = _st_split_top(t, ':')[0]
+        acc_names, acc_cols = [''], [[1 for _ in rows]]
+        for f in fs:
+            tn, tc = _st_term_columns(df, f, xlev, rows)
+            nn, nc = [], []
+            for a in range(len(acc_names)):
+                for b in range(len(tn)):
+                    nn.append(tn[b] if acc_names[a] == '' else acc_names[a] + ':' + tn[b])
+                    nc.append([x * tc[b][i] for i, x in enumerate(acc_cols[a])])
+            acc_names, acc_cols = nn, nc
+        names.extend(acc_names); cols.extend(acc_cols)
+    X = [[c[i] for c in cols] for i in range(len(rows))]
+    y = None
+    if with_response:
+        yc = used[0]
+        y = [yc[i] for i in rows]
+        if any(not _st_is_num(v) for v in y):
+            _st_fail(f'the response "{y_name}" must be numeric')
+    return {'X': X, 'names': names, 'rows': rows, 'y': y, 'y_name': y_name, 'terms': terms, 'intercept': intercept, 'xlev': xlev}
+
+def st_lm(formula, df):
+    d = _st_design(formula, df, None, True)
+    n, p = len(d['X']), len(d['names'])
+    if p == 0:
+        _st_fail('the model has no terms')
+    if n <= p:
+        _st_fail(f'not enough complete rows ({n}) for {p} coefficients')
+    Xt = _st_mat_t(d['X'])
+    XtXi = _st_mat_inv(_st_mat_mul(Xt, d['X']))
+    Xty = _st_mat_mul(Xt, [[v] for v in d['y']])
+    beta = [r[0] for r in _st_mat_mul(XtXi, Xty)]
+    fitted = []
+    for row in d['X']:
+        s = 0
+        for j in range(p): s += row[j] * beta[j]
+        fitted.append(s)
+    resid = [v - fitted[i] for i, v in enumerate(d['y'])]
+    rss = 0
+    for r in resid: rss += r * r
+    df_res = n - p
+    sigma2 = rss / df_res
+    ym = stat_mean(d['y'], False)
+    tss = 0
+    for v in d['y']:
+        tss += (v - ym) * (v - ym) if d['intercept'] else v * v
+    r2 = 0 if tss == 0 else 1 - rss / tss
+    df_model = p - 1 if d['intercept'] else p
+    adj = 1 - (1 - r2) * ((n - (1 if d['intercept'] else 0)) / df_res)
+    se = [math.sqrt(sigma2 * XtXi[j][j]) for j in range(p)]
+    tv = [beta[j] / se[j] for j in range(p)]
+    pv = [_st_pt2(t, df_res) for t in tv]
+    fstat = ((tss - rss) / df_model) / sigma2 if df_model > 0 else None
+    return {
+        'class': 'lm', 'formula': formula, 'response': d['y_name'], 'terms': d['terms'], 'intercept': d['intercept'], 'xlevels': d['xlev'],
+        'coef_names': d['names'], 'coefficients': beta, 'std_errors': se, 't_values': tv, 'p_values': pv,
+        'fitted': fitted, 'residuals': resid, 'rows': [i + 1 for i in d['rows']], 'sigma': math.sqrt(sigma2), 'df_residual': df_res,
+        'r_squared': r2, 'adj_r_squared': adj, 'f_statistic': fstat, 'f_df': [df_model, df_res],
+        'f_p_value': None if fstat is None else _st_pf(fstat, df_model, df_res), 'n': n,
+    }
+
+def _st_need_model(m, who):
+    if 'lm' not in _st_class_attr(m):
+        _st_fail(f'{who}() needs a model made with lm()')
+    return m
+
+def st_predict(m, df):
+    formula = str(m['formula'])
+    tilde = formula.find('~')
+    d = _st_design('~' + formula[tilde + 1:], df, m['xlevels'], False, (m['terms'], bool(m['intercept'])))
+    names, beta = m['coef_names'], m['coefficients']
+    out = [None] * _st_nrow(df)
+    for k, ri in enumerate(d['rows']):
+        s = 0
+        for j in range(len(names)):
+            col = d['names'].index(names[j]) if names[j] in d['names'] else -1
+            s += (d['X'][k][col] if col >= 0 else 0) * beta[j]
+        out[ri] = s
+    return out
+
+def _st_stars(p):
+    if p < 0.001: return '***'
+    if p < 0.01: return '**'
+    if p < 0.05: return '*'
+    if p < 0.1: return '.'
+    return ''
+
+def _st_lm_summary(m):
+    names = m['coef_names']
+    rows = [[nm, fmt_num(m['coefficients'][j], 4), fmt_num(m['std_errors'][j], 4), fmt_num(m['t_values'][j], 3),
+             fmt_p(m['p_values'][j], 4) + ' ' + _st_stars(m['p_values'][j])] for j, nm in enumerate(names)]
+    head = ['', 'Estimate', 'Std. Error', 't value', 'Pr(>|t|)']
+    w = [max([len(h)] + [len(r[k]) for r in rows]) for k, h in enumerate(head)]
+    line = lambda r: '  '.join((_st_pad_r(c, w[k]) if k == 0 else _st_pad_l(c, w[k])) for k, c in enumerate(r)).rstrip()
+    resid = m['residuals']
+    out = [
+        f'Call: lm({m["formula"]})', '',
+        'Residuals:',
+        f'  Min {fmt_num(stat_min(resid, False), 4)}  1Q {fmt_num(stat_quantile(resid, 0.25, False), 4)}  Median {fmt_num(stat_median(resid, False), 4)}  3Q {fmt_num(stat_quantile(resid, 0.75, False), 4)}  Max {fmt_num(stat_max(resid, False), 4)}',
+        '', 'Coefficients:', line(head)] + [line(r) for r in rows] + [
+        "Signif. codes: 0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1",
+        '',
+        f'Residual standard error: {fmt_num(m["sigma"], 4)} on {m["df_residual"]} degrees of freedom',
+        f'Multiple R-squared: {fmt_num(m["r_squared"], 4)}, Adjusted R-squared: {fmt_num(m["adj_r_squared"], 4)}',
+    ]
+    if m['f_statistic'] is not None:
+        fd = m['f_df']
+        out.append(f'F-statistic: {fmt_num(m["f_statistic"], 3)} on {fd[0]} and {fd[1]} DF, p-value: {fmt_p(m["f_p_value"], 6)}')
+    return '\n'.join(out)
+
+def _st_numeric_summary(v):
+    xs = [x for x in v if not _st_is_na(x)]
+    nas = len(v) - len(xs)
+    parts = [('Min.', stat_min(xs, False)), ('1st Qu.', stat_quantile(xs, 0.25, False)), ('Median', stat_median(xs, False)),
+             ('Mean', stat_mean(xs, False)), ('3rd Qu.', stat_quantile(xs, 0.75, False)), ('Max.', stat_max(xs, False))]
+    if nas > 0:
+        parts.append(("NA's", nas))
+    cells = []
+    for k, v2 in parts:
+        s = fmt_num(v2, 4); w = max(len(k), len(s))
+        cells.append((_st_pad_l(k, w), _st_pad_l(s, w)))
+    return '  '.join(c[0] for c in cells) + '\n' + '  '.join(c[1] for c in cells)
+
+def _st_factor_summary(f):
+    t = _st_tabulate(f)
+    return '\n'.join(f'{_st_cell(l)}: {t["columns"]["n"][i]}' for i, l in enumerate(t['columns']['value']))
+
+def _st_df_summary(df):
+    blocks = []
+    for k in df['names']:
+        col = df['columns'][k]
+        if all(_st_is_na(x) or _st_is_num(x) for x in col):
+            body = _st_numeric_summary(col)
+        else:
+            t = _st_tabulate(col)
+            parts = [f'{_st_cell(l)}: {t["columns"]["n"][i]}' for i, l in enumerate(t['columns']['value'])]
+            body = '  '.join(parts[:6]) + (f'  (+{len(parts) - 6} more)' if len(parts) > 6 else '')
+        blocks.append(f'{k}\n{body}')
+    return f'data frame: {_st_nrow(df)} rows x {len(df["names"])} columns\n\n' + '\n\n'.join(blocks)
+
+# ---------------- hypothesis tests & domain packages ----------------
+def st_t_test(x, y, mu):
+    a = _st_nums(x, True)
+    if len(a) < 2:
+        _st_fail('t_test() needs at least 2 values')
+    if y is None:
+        m, s = stat_mean(a, False), stat_sd(a, False)
+        t = (m - mu) / (s / math.sqrt(len(a)))
+        df = len(a) - 1
+        return {'class': 'htest', 'method': 'One Sample t-test', 'statistic': t, 'df': df, 'p_value': _st_pt2(t, df), 'estimate': m}
+    b = _st_nums(y, True)
+    if len(b) < 2:
+        _st_fail('t_test() needs at least 2 values in each group')
+    ma, mb = stat_mean(a, False), stat_mean(b, False)
+    va, vb = stat_var(a, False) / len(a), stat_var(b, False) / len(b)
+    t = (ma - mb - mu) / math.sqrt(va + vb)
+    df = (va + vb) * (va + vb) / (va * va / (len(a) - 1) + vb * vb / (len(b) - 1))
+    return {'class': 'htest', 'method': 'Welch Two Sample t-test', 'statistic': t, 'df': df, 'p_value': _st_pt2(t, df), 'estimate': [ma, mb]}
+
+def st_chisq_test(table):
+    m = _st_need_mat(table, 'chisq_test')
+    R, C = len(m), len(m[0])
+    rs = [sum(r) for r in m]
+    cs = []
+    for j in range(C):
+        s = 0
+        for i in range(R): s += m[i][j]
+        cs.append(s)
+    tot = 0
+    for s in rs: tot += s
+    x2 = 0
+    for i in range(R):
+        for j in range(C):
+            e = rs[i] * cs[j] / tot
+            if e == 0:
+                _st_fail('chisq_test(): a row or column is all zero')
+            x2 += (m[i][j] - e) ** 2 / e
+    df = (R - 1) * (C - 1)
+    return {'class': 'htest', 'method': "Pearson's Chi-squared test", 'statistic': x2, 'df': df, 'p_value': _st_gamma_q(df / 2, x2 / 2)}
+
+def _st_htest_text(h):
+    out = [str(h['method']), f't = {fmt_num(h["statistic"], 4)}, df = {fmt_num(h["df"], 4)}, p-value = {fmt_p(h["p_value"], 6)}']
+    if 'Chi' in str(h['method']):
+        out[1] = f'X-squared = {fmt_num(h["statistic"], 4)}, df = {fmt_num(h["df"], 4)}, p-value = {fmt_p(h["p_value"], 6)}'
+    est = h.get('estimate', '__none__')
+    if isinstance(est, list):
+        out.append('means: ' + ' '.join(fmt_num(e, 4) for e in est))
+    elif est != '__none__':
+        out.append(f'mean: {fmt_num(est, 4)}')
+    return '\n'.join(out)
+
+def st_km_fit(times, events):
+    t, e = _st_nums(times, False), _st_nums(events, False)
+    if t is None or e is None:
+        _st_fail('km_fit(): times and events cannot have missing values')
+    if len(t) != len(e):
+        _st_fail('km_fit(): times and events must have the same length')
+    uniq = _st_unique_sorted(t)
+    out_t, risk, ev, surv = [], [], [], []
+    s = 1
+    for u in uniq:
+        at_risk = 0; d = 0
+        for i in range(len(t)):
+            if t[i] >= u: at_risk += 1
+            if t[i] == u and e[i] == 1: d += 1
+        if d == 0: continue
+        s = s * (1 - d / at_risk)
+        out_t.append(u); risk.append(at_risk); ev.append(d); surv.append(s)
+    return _st_make_df(['time', 'n_risk', 'n_event', 'survival'], {'time': out_t, 'n_risk': risk, 'n_event': ev, 'survival': surv})
+
+def st_haversine_km(lat1, lon1, lat2, lon2):
+    rad = math.pi / 180
+    d_lat, d_lon = (lat2 - lat1) * rad, (lon2 - lon1) * rad
+    a = math.sin(d_lat / 2) ** 2 + math.cos(lat1 * rad) * math.cos(lat2 * rad) * math.sin(d_lon / 2) ** 2
+    return 2 * 6371.0088 * math.asin(min(1, math.sqrt(a)))
+
+def st_gc_content(seq):
+    gc = n = 0
+    for c in seq.upper():
+        if c not in 'ACGTU': continue
+        n += 1
+        if c in ('G', 'C'): gc += 1
+    return math.nan if n == 0 else gc / n
+
+def st_reverse_complement(seq):
+    mp = {'A': 'T', 'T': 'A', 'G': 'C', 'C': 'G', 'a': 't', 't': 'a', 'g': 'c', 'c': 'g', 'N': 'N', 'n': 'n'}
+    return ''.join(mp.get(ch, ch) for ch in reversed(seq))
+
+def st_durbin_watson(m):
+    r = _st_need_model(m, 'durbin_watson')['residuals']
+    num = den = 0
+    for i in range(len(r)):
+        den += r[i] * r[i]
+        if i > 0: num += (r[i] - r[i - 1]) ** 2
+    return num / den
+
+def _st_lag(v, k):
+    k = int(k)
+    return [v[i - k] if 0 <= i - k < len(v) else None for i in range(len(v))]
+
+STATS_PACKAGES = {
+    'stats': ['mean_of', 'median', 'sd', 'variance', 'quantile', 'cor', 'lm', 'predict', 'coef', 'residuals', 't_test', 'chisq_test'],
+    'survival': ['km_fit'],
+    'clinical': ['t_test', 'chisq_test', 'km_fit'],
+    'econometrics': ['lm', 'durbin_watson', 'lag'],
+    'spatial': ['haversine_km'],
+    'bioinfo': ['gc_content', 'reverse_complement'],
+    'graphics': ['ggplot', 'aes', 'geom_point', 'geom_line', 'geom_col', 'geom_bar', 'geom_histogram', 'geom_smooth', 'labs', 'facet_wrap', 'gg_render', 'autoplot'],
+    'reports': ['knit', 'interactive_app', 'app_slider', 'app_select'],
+}
+
+# ---------------- grammar of graphics ----------------
+_ST_PALETTE = ['#1b9e77', '#d95f02', '#7570b3', '#e7298a', '#66a61e', '#e6ab02', '#a6761d', '#666666']
+
+def _st_esc(s):
+    return s.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;').replace('"', '&quot;')
+
+def _st_f2(x):
+    return fmt_num(x, 2)
+
+def _st_nice_ticks(lo, hi):
+    span = hi - lo
+    if span <= 0:
+        span = abs(hi) if abs(hi) > 0 else 1
+    raw = span / 5
+    mag = 1
+    while mag * 10 <= raw: mag *= 10
+    while mag > raw: mag /= 10
+    norm = raw / mag
+    step = (1 if norm < 1.5 else 2 if norm < 3 else 5 if norm < 7 else 10) * mag
+    ticks = []
+    k = math.ceil(lo / step - 1e-9)
+    while k * step <= hi + step * 1e-9 and len(ticks) < 50:
+        ticks.append(_st_round_to(k * step, 10)); k += 1
+    return ticks
+
+def _st_clone_spec(p):
+    ca = _st_class_attr(p)
+    if not ca or ca[0] != 'ggplot':
+        _st_fail('this needs a plot made with ggplot(df, aes(...))')
+    return {'class': 'ggplot', 'data': p['data'], 'aes': p['aes'], 'layers': list(p['layers']), 'labels': dict(p['labels']), 'facet': p['facet']}
+
+def _st_aes_from(args):
+    if len(args) == 1 and isinstance(args[0], dict):
+        return dict(args[0])
+    keys = ['x', 'y', 'color', 'size']
+    out = {}
+    for i, a in enumerate(args):
+        if i < len(keys) and not _st_is_na(a):
+            out[keys[i]] = _st_text(a)
+    return out
+
+def st_gg_render(spec, width, height):
+    df = spec['data']; aes = spec['aes']; layers = spec['layers']
+    if len(layers) == 0:
+        _st_fail('add a layer first, e.g. |> geom_point()')
+    n = _st_nrow(df)
+    def col(k):
+        return _st_full(_st_eval_in(df, _st_text(aes[k]), None), n) if aes.get(k) else None
+    xv = col('x')
+    if xv is None:
+        _st_fail('aes() needs an x column')
+    yv = col('y')
+    cv = col('color')
+    discrete_x = any(isinstance(v, (str, bool)) for v in xv)
+    x_levels = _st_unique_sorted(xv) if discrete_x else []
+    c_levels = _st_unique_sorted(cv) if cv else []
+    def lv_index(levels, v):
+        for i, l in enumerate(levels):
+            if _st_same(l, v): return i
+        return -1
+    def color_of(i):
+        return _ST_PALETTE[max(0, lv_index(c_levels, cv[i])) % len(_ST_PALETTE)] if cv else _ST_PALETTE[0]
+    panels = []
+    if spec['facet']:
+        fv = _st_full(_st_eval_in(df, _st_text(spec['facet']), None), n)
+        for lv in _st_unique_sorted(fv):
+            panels.append({'title': f'{spec["facet"]} = {_st_cell(lv)}', 'rows': [i for i in range(n) if _st_same(fv[i], lv)]})
+    else:
+        panels.append({'title': '', 'rows': list(range(n))})
+    def x_num(i):
+        return lv_index(x_levels, xv[i]) + 1 if discrete_x else xv[i]
+    def marks_for(rows):
+        marks = []
+        for L in layers:
+            g = _st_text(L['geom'])
+            ok = [i for i in rows if not _st_is_na(xv[i]) and (g in ('bar', 'histogram') or (yv and not _st_is_na(yv[i])))]
+            if g in ('point', 'line'):
+                groups = [[i for i in ok if _st_same(cv[i], lv)] for lv in c_levels] if cv else [ok]
+                for grp in groups:
+                    pts = [{'x': x_num(i), 'y': yv[i], 'i': i, 'c': color_of(i)} for i in grp]
+                    if g == 'line':
+                        pts = sorted(pts, key=lambda q: q['x'])
+                    marks.append({'kind': g, 'pts': pts})
+            elif g in ('col', 'bar'):
+                lvls = x_levels if discrete_x else _st_unique_sorted([xv[i] for i in ok])
+                pts = []
+                for lv in lvls:
+                    sel = [i for i in ok if _st_same(xv[i], lv)]
+                    h = len(sel)
+                    if g == 'col':
+                        h = 0
+                        for i in sel: h += yv[i]
+                    pts.append({'x': lv_index(x_levels, lv) + 1 if discrete_x else lv, 'y': h, 'i': sel[0] if sel else 0, 'c': _ST_PALETTE[0], 'w': 0.8})
+                marks.append({'kind': 'rect', 'pts': pts})
+            elif g == 'histogram':
+                if discrete_x:
+                    _st_fail('geom_histogram() needs a numeric x')
+                vals = [xv[i] for i in ok]
+                bins = max(1, math.floor(L['bins']))
+                lo, hi = stat_min(vals, False), stat_max(vals, False)
+                bw = (hi - lo) / bins if hi > lo else 1
+                counts = [0] * bins
+                for v in vals:
+                    b = math.floor((v - lo) / bw)
+                    if b >= bins: b = bins - 1
+                    counts[b] += 1
+                marks.append({'kind': 'rect', 'pts': [{'x': lo + (b + 0.5) * bw, 'y': c, 'i': 0, 'c': _ST_PALETTE[0], 'w': bw} for b, c in enumerate(counts)]})
+            elif g == 'smooth':
+                if discrete_x or not yv:
+                    _st_fail('geom_smooth() needs numeric x and y')
+                sub = _st_make_df(['x', 'y'], {'x': [xv[i] for i in ok], 'y': [yv[i] for i in ok]})
+                if len(ok) < 3: continue
+                m = st_lm('y ~ x', sub)
+                xs = [xv[i] for i in ok]
+                lo, hi = stat_min(xs, False), stat_max(xs, False)
+                b = m['coefficients']
+                marks.append({'kind': 'smooth', 'pts': [{'x': lo, 'y': b[0] + b[1] * lo, 'i': 0, 'c': '#3366ff'}, {'x': hi, 'y': b[0] + b[1] * hi, 'i': 0, 'c': '#3366ff'}]})
+            else:
+                _st_fail('unknown geom ' + g)
+        return marks
+    all_marks = [marks_for(p['rows']) for p in panels]
+    xmin, xmax, ymin, ymax = math.inf, -math.inf, math.inf, -math.inf
+    for ms in all_marks:
+        for m in ms:
+            for p in m['pts']:
+                hw = p.get('w', 0.8) / 2 if m['kind'] == 'rect' else 0
+                if p['x'] - hw < xmin: xmin = p['x'] - hw
+                if p['x'] + hw > xmax: xmax = p['x'] + hw
+                if p['y'] < ymin: ymin = p['y']
+                if p['y'] > ymax: ymax = p['y']
+                if m['kind'] == 'rect' and 0 < ymin: ymin = 0
+    if math.isinf(xmin):
+        xmin, xmax, ymin, ymax = 0, 1, 0, 1
+    if discrete_x:
+        xmin, xmax = 0.4, len(x_levels) + 0.6
+    yt = _st_nice_ticks(ymin, ymax)
+    if yt:
+        if yt[0] < ymin: ymin = yt[0]
+        if yt[-1] > ymax: ymax = yt[-1]
+    if ymax == ymin:
+        ymax = ymin + 1
+    xt = [] if discrete_x else _st_nice_ticks(xmin, xmax)
+    labels = spec['labels']
+    legend_w = 120 if cv else 0
+    top = 40 if labels.get('title') else 16
+    cols = min(len(panels), 3)
+    prow = math.ceil(len(panels) / cols)
+    left, bottom = 56, 46
+    pw, ph = (width - left - 16 - legend_w) / cols, (height - top - bottom) / prow
+    F = _st_f2
+    out = []
+    out.append(f'<svg xmlns="http://www.w3.org/2000/svg" width="{F(width)}" height="{F(height)}" viewBox="0 0 {F(width)} {F(height)}" font-family="sans-serif" font-size="11">')
+    out.append(f'<rect width="{F(width)}" height="{F(height)}" fill="#ffffff"/>')
+    if labels.get('title'):
+        out.append(f'<text x="{left}" y="24" font-size="15" font-weight="bold">{_st_esc(_st_text(labels["title"]))}</text>')
+    for pi, panel in enumerate(panels):
+        ox, oy = left + (pi % cols) * pw, top + (pi // cols) * ph
+        iw, ih = pw - 10, ph - (22 if panel['title'] else 8)
+        py0 = oy + (18 if panel['title'] else 4)
+        sx = lambda x, ox=ox, iw=iw: ox + ((x - xmin) / (xmax - xmin)) * iw
+        sy = lambda y, py0=py0, ih=ih: py0 + ih - ((y - ymin) / (ymax - ymin)) * ih
+        out.append(f'<rect x="{F(ox)}" y="{F(py0)}" width="{F(iw)}" height="{F(ih)}" fill="#ebebeb"/>')
+        if panel['title']:
+            out.append(f'<text x="{F(ox + iw / 2)}" y="{F(oy + 13)}" text-anchor="middle">{_st_esc(panel["title"])}</text>')
+        for t in yt:
+            out.append(f'<line x1="{F(ox)}" x2="{F(ox + iw)}" y1="{F(sy(t))}" y2="{F(sy(t))}" stroke="#ffffff"/>')
+        for t in xt:
+            out.append(f'<line x1="{F(sx(t))}" x2="{F(sx(t))}" y1="{F(py0)}" y2="{F(py0 + ih)}" stroke="#ffffff"/>')
+        if pi % cols == 0:
+            for t in yt:
+                out.append(f'<text x="{F(ox - 4)}" y="{F(sy(t) + 4)}" text-anchor="end">{_st_esc(fmt_num(t, 4))}</text>')
+        if pi // cols == prow - 1 or pi + cols >= len(panels):
+            if discrete_x:
+                for k, lv in enumerate(x_levels):
+                    out.append(f'<text x="{F(sx(k + 1))}" y="{F(py0 + ih + 14)}" text-anchor="middle">{_st_esc(_st_cell(lv))}</text>')
+            else:
+                for t in xt:
+                    out.append(f'<text x="{F(sx(t))}" y="{F(py0 + ih + 14)}" text-anchor="middle">{_st_esc(fmt_num(t, 4))}</text>')
+        for m in all_marks[pi]:
+            if m['kind'] == 'point':
+                for p in m['pts']:
+                    out.append(f'<circle cx="{F(sx(p["x"]))}" cy="{F(sy(p["y"]))}" r="3" fill="{p["c"]}"/>')
+            elif m['kind'] in ('line', 'smooth'):
+                if len(m['pts']) < 2: continue
+                d = ' '.join(f'{"L" if k else "M"}{F(sx(p["x"]))},{F(sy(p["y"]))}' for k, p in enumerate(m['pts']))
+                out.append(f'<path d="{d}" fill="none" stroke="{m["pts"][0]["c"]}" stroke-width="{2 if m["kind"] == "smooth" else 1.5}"/>')
+            elif m['kind'] == 'rect':
+                for p in m['pts']:
+                    w = p.get('w', 0.8)
+                    x0, x1 = sx(p['x'] - w / 2), sx(p['x'] + w / 2)
+                    y0, y1 = sy(max(p['y'], 0)), sy(min(p['y'], 0))
+                    out.append(f'<rect x="{F(x0)}" y="{F(y0)}" width="{F(x1 - x0)}" height="{F(y1 - y0)}" fill="{p["c"]}" stroke="#ffffff"/>')
+    xl = labels['x'] if 'x' in labels else aes.get('x')
+    yl = labels['y'] if 'y' in labels else aes.get('y', 'count')
+    out.append(f'<text x="{F(left + (width - left - legend_w) / 2)}" y="{F(height - 8)}" text-anchor="middle">{_st_esc(_st_text(xl))}</text>')
+    out.append(f'<text transform="translate(14,{F(top + (height - top - bottom) / 2)}) rotate(-90)" text-anchor="middle">{_st_esc(_st_text(yl))}</text>')
+    if cv:
+        lx = width - legend_w + 10
+        out.append(f'<text x="{F(lx)}" y="{F(top + 10)}" font-weight="bold">{_st_esc(_st_text(labels["color"] if "color" in labels else aes.get("color")))}</text>')
+        for k, lv in enumerate(c_levels):
+            out.append(f'<rect x="{F(lx)}" y="{F(top + 18 + k * 16)}" width="10" height="10" fill="{_ST_PALETTE[k % len(_ST_PALETTE)]}"/>')
+            out.append(f'<text x="{F(lx + 16)}" y="{F(top + 27 + k * 16)}">{_st_esc(_st_cell(lv))}</text>')
+    out.append('</svg>')
+    return '\n'.join(out)
+
+# ---------------- literate programming & interactive apps ----------------
+def _st_inline_md(s):
+    t = _st_esc(s)
+    t = re.sub(r'\*\*([^*]+)\*\*', r'<strong>\1</strong>', t)
+    t = re.sub(r'\*([^*]+)\*', r'<em>\1</em>', t)
+    t = re.sub(r'\$([^$]+)\$', r'<span class="math">\1</span>', t)
+    t = re.sub(r'`([^`]+)`', r'<code>\1</code>', t)
+    return t
+
+def _st_run_source(source):
+    lines = []
+    try:
+        execute(source, lambda s: lines.append(s))
+        ok, err = True, ''
+    except SdevError as e:
+        ok, err = False, str(e)
+    except Exception as e:
+        ok, err = False, str(e)
+    flat = '\n'.join(lines).split('\n')
+    if flat and flat[-1] == '':
+        flat.pop()
+    return ok, flat, err
+
+def st_knit(md):
+    lines = md.replace('\r\n', '\n').split('\n')
+    html = ['<article class="sdev-knit">']
+    state = {'code': '', 'printed': 0}
+    para, lst = [], []
+    def inline_eval(text):
+        parts = re.split(r'`sdev ([^`]+)`', text)
+        out = ''
+        for k, part in enumerate(parts):
+            if k % 2 == 0:
+                out += _st_inline_md(part); continue
+            ok, got, err = _st_run_source(state['code'] + '\nspeak(' + part + ')')
+            out += '<code class="value">' + _st_esc((got[-1] if got else '') if ok else 'error: ' + err) + '</code>'
+        return out
+    def flush():
+        nonlocal para, lst
+        if para:
+            html.append('<p>' + ' '.join(inline_eval(p) for p in para) + '</p>'); para = []
+        if lst:
+            html.append('<ul>' + ''.join('<li>' + inline_eval(l) + '</li>' for l in lst) + '</ul>'); lst = []
+    i = 0
+    while i < len(lines):
+        ln = lines[i]
+        if re.match(r'^```\s*sdev\s*$', ln.strip()):
+            flush()
+            chunk = []
+            i += 1
+            while i < len(lines) and lines[i].strip() != '```':
+                chunk.append(lines[i]); i += 1
+            src = '\n'.join(chunk)
+            html.append('<pre class="code"><code>' + _st_esc(src) + '</code></pre>')
+            ok, got, err = _st_run_source(state['code'] + '\n' + src)
+            fresh = got[state['printed']:]
+            if ok:
+                state['code'] += '\n' + src; state['printed'] = len(got)
+            text = []
+            def flush_text():
+                if text:
+                    html.append('<pre class="output">' + _st_esc('\n'.join(text)) + '</pre>')
+                    del text[:]
+            k = 0
+            while k < len(fresh):
+                if fresh[k].startswith('<svg'):
+                    flush_text()
+                    svg = []
+                    while k < len(fresh):
+                        svg.append(fresh[k])
+                        if fresh[k].startswith('</svg>'):
+                            k += 1; break
+                        k += 1
+                    html.append('<figure>' + '\n'.join(svg) + '</figure>')
+                    continue
+                text.append(fresh[k]); k += 1
+            flush_text()
+            if not ok:
+                html.append('<pre class="error">' + _st_esc(err) + '</pre>')
+            i += 1
+            continue
+        h = re.match(r'^(#{1,6})\s+(.*)$', ln)
+        if h:
+            flush()
+            html.append(f'<h{len(h.group(1))}>{inline_eval(h.group(2))}</h{len(h.group(1))}>')
+            i += 1; continue
+        li = re.match(r'^\s*[-*]\s+(.*)$', ln)
+        if li:
+            if para:
+                p = para; para = []
+                html.append('<p>' + ' '.join(inline_eval(x) for x in p) + '</p>')
+            lst.append(li.group(1)); i += 1; continue
+        if re.match(r'^\$\$.*\$\$$', ln.strip()):
+            flush()
+            html.append('<div class="math display">' + _st_esc(ln.strip()[2:-2]) + '</div>')
+            i += 1; continue
+        if ln.strip() == '':
+            flush(); i += 1; continue
+        if lst:
+            flush()
+        para.append(ln.strip())
+        i += 1
+    flush()
+    html.append('</article>')
+    return '\n'.join(html)
+
+def st_app_slider(label, mn, mx, step):
+    if step <= 0:
+        _st_fail('app_slider() step must be positive')
+    values = [_st_round_to(v, 10) for v in _st_seq_by(mn, mx, step)]
+    if len(values) > 201:
+        _st_fail('app_slider() allows at most 201 positions')
+    return {'class': 'app_input', 'kind': 'slider', 'label': label, 'values': values}
+
+def st_app_select(label, options):
+    if len(options) == 0 or len(options) > 201:
+        _st_fail('app_select() needs 1 to 201 options')
+    return {'class': 'app_input', 'kind': 'select', 'label': label, 'values': list(options)}
+
+def st_interactive_app(title, inp, render, call):
+    ca = _st_class_attr(inp)
+    if not ca or ca[0] != 'app_input':
+        _st_fail('interactive_app() needs an input from app_slider() or app_select()')
+    values = inp['values']
+    views = []
+    for v in values:
+        r = call(render, [v])
+        views.append(r if isinstance(r, str) else _st_cell(r))
+    out = ['<!DOCTYPE html>', '<html><head><meta charset="utf-8"><title>' + _st_esc(title) + '</title>',
+           '<style>body{font-family:sans-serif;margin:24px}label{display:block;margin:12px 0}.view{display:none}.view.on{display:block}</style></head><body>',
+           '<h1>' + _st_esc(title) + '</h1>']
+    mid = (len(values) - 1) // 2
+    if inp['kind'] == 'slider':
+        out.append(f'<label>{_st_esc(_st_text(inp["label"]))}: <output id="val">{_st_esc(_st_cell(values[mid]))}</output><br><input id="ctl" type="range" min="0" max="{len(values) - 1}" step="1" value="{mid}"></label>')
+    else:
+        out.append(f'<label>{_st_esc(_st_text(inp["label"]))} <select id="ctl">' + ''.join(f'<option value="{k}"{" selected" if k == mid else ""}>{_st_esc(_st_cell(v))}</option>' for k, v in enumerate(values)) + '</select></label>')
+    for k, v in enumerate(views):
+        out.append(f'<div class="view{" on" if k == mid else ""}" data-k="{k}">' + (v if v.startswith('<') else '<pre>' + _st_esc(v) + '</pre>') + '</div>')
+    out.append('<script>(function(){var c=document.getElementById("ctl"),o=document.getElementById("val"),vs=document.querySelectorAll(".view"),labels=' +
+               json.dumps([_st_cell(v) for v in values], ensure_ascii=False, separators=(',', ':')) +
+               ';function show(){var k=+c.value;for(var i=0;i<vs.length;i++)vs[i].className="view"+(i===k?" on":"");if(o)o.textContent=labels[k];}c.addEventListener("input",show);c.addEventListener("change",show);})();</script>')
+    out.append('</body></html>')
+    return '\n'.join(out)
+
+# ---------------- object systems ----------------
+_ST_BASE_TYPES = ['numeric', 'character', 'logical', 'list', 'tome', 'function', 'NULL', 'any']
+
+def _st_class_of(x):
+    c = _st_class_attr(x)
+    if c: return c
+    if _st_is_na(x): return ['numeric'] if isinstance(x, float) else ['NULL']
+    if isinstance(x, bool): return ['logical']
+    if _st_is_num(x): return ['numeric']
+    if isinstance(x, str): return ['character']
+    if _st_is_fn(x): return ['function']
+    if isinstance(x, list):
+        vals = [v for v in x if not _st_is_na(v)]
+        if vals and all(_st_is_num(v) for v in vals): return ['numeric']
+        if vals and all(isinstance(v, str) for v in vals): return ['character']
+        if vals and all(isinstance(v, bool) for v in vals): return ['logical']
+        return ['list']
+    return ['tome']
+
+def _st_type_matches(t, v):
+    if t == 'any': return True
+    if _st_is_na(v): return True
+    c = _st_class_of(v)
+    if t == 'numeric': return _st_is_num(v) or c[0] == 'numeric'
+    if t == 'character': return isinstance(v, str) or c[0] == 'character'
+    if t == 'logical': return isinstance(v, bool) or c[0] == 'logical'
+    if t == 'list': return isinstance(v, list)
+    return t in c
+
+STATS_BUILTIN_NAMES = []
+
+def _register_stats(builtins, interp, web_state):
+    methods = {}
+    class_defs = {}
+    def call_fn(fn, args):
+        return interp._call_function(fn, list(args), 0)
+
+    def define(name, mn, mx, impl):
+        if name not in STATS_BUILTIN_NAMES:
+            STATS_BUILTIN_NAMES.append(name)
+        def call(args, line=0):
+            args = list(args)
+            if len(args) < mn or (mx >= 0 and len(args) > mx):
+                want = f'{mn}' if mn == mx else (f'at least {mn}' if mx < 0 else f'{mn} to {mx}')
+                raise SdevError(f'{name}() takes {want} argument{"" if want == "1" else "s"}, got {len(args)}', line)
+            try:
+                return impl(args, line)
+            except SdevError:
+                raise
+            except _StatsError as e:
+                raise SdevError(f'{name}(): {e}', line)
+            except (ArithmeticError, ValueError, TypeError, KeyError, IndexError) as e:
+                raise SdevError(f'{name}(): {e}', line)
+        builtins[name] = SdevBuiltin(name, call, 0, -1)
+
+    def s_(v, who):
+        if not isinstance(v, str): _st_fail(f'{who} must be text')
+        return v
+    def n_(v, who):
+        if not _st_is_num(v): _st_fail(f'{who} must be a number')
+        return v
+    def l_(v, who):
+        if not isinstance(v, list) and not _st_is_factor(v): _st_fail(f'{who} must be a list')
+        return _st_as_vec(v)
+    def env_(a, k):
+        return a[k] if len(a) > k and isinstance(a[k], dict) else None
+    def na_rm(a, k):
+        return len(a) > k and bool(a[k]) and a[k] is not None
+
+    def vec_or(v, f):
+        return [f(x) for x in v] if isinstance(v, list) else f(v)
+
+    # missing values
+    define('na', 0, 0, lambda a, l: None)
+    define('nan', 0, 0, lambda a, l: math.nan)
+    define('inf', 0, 0, lambda a, l: math.inf)
+    define('is_na', 1, 1, lambda a, l: vec_or(a[0], _st_is_na))
+    define('is_nan', 1, 1, lambda a, l: vec_or(a[0], lambda x: isinstance(x, float) and math.isnan(x)))
+    define('is_inf', 1, 1, lambda a, l: vec_or(a[0], lambda x: _st_is_num(x) and math.isinf(x)))
+    define('na_omit', 1, 1, lambda a, l: [x for x in l_(a[0], 'na_omit()') if not _st_is_na(x)])
+    define('fmt_num', 1, 2, lambda a, l: fmt_num(a[0], n_(a[1], 'digits') if len(a) > 1 else 4))
+
+    # vectorized arithmetic with recycling
+    for name, op in (('v_add', '+'), ('v_sub', '-'), ('v_mul', '*'), ('v_div', '/'), ('v_pow', '^'), ('v_mod', '%')):
+        define(name, 2, 2, lambda a, l, op=op: _st_recycle(a[0], a[1], lambda x, y: _st_arith(op, x, y)))
+    define('v_cmp', 3, 3, lambda a, l: _st_recycle(a[0], a[2], lambda x, y: _st_compare(s_(a[1], 'the operator'), x, y)))
+    define('v_and', 2, 2, lambda a, l: _st_recycle(a[0], a[1], lambda x, y: _st_logic('and', x, y)))
+    define('v_or', 2, 2, lambda a, l: _st_recycle(a[0], a[1], lambda x, y: _st_logic('or', x, y)))
+    define('v_math', 2, 2, lambda a, l: _st_apply_math(s_(a[0], 'the function name'), a[1]))
+    define('v_round', 1, 2, lambda a, l: vec_or(a[0], lambda x: _st_round_to(x, n_(a[1], 'digits') if len(a) > 1 else 0)))
+    def _v_map(a, l):
+        if not _st_is_fn(a[1]): _st_fail('v_map() needs a function')
+        return [None if _st_is_na(x) else call_fn(a[1], [x]) for x in l_(a[0], 'v_map()')]
+    define('v_map', 2, 2, _v_map)
+    def _v_eval(a, l):
+        vs = a[1]
+        if not isinstance(vs, dict): _st_fail('v_eval() needs a tome of named values')
+        names = list(vs.keys())
+        empty = _st_make_df([], {})
+        return _st_eval(_st_parse(s_(a[0], 'the expression')), {'df': empty, 'env': vs, 'n': len(_st_as_vec(vs[names[0]])) if names else 1})
+    define('v_eval', 2, 3, _v_eval)
+    define('rep', 2, 2, lambda a, l: _st_rep(a[0], n_(a[1], 'times')))
+    define('seq_by', 3, 3, lambda a, l: _st_seq_by(n_(a[0], 'from'), n_(a[1], 'to'), n_(a[2], 'by')))
+    define('cumsum', 1, 1, lambda a, l: _st_cumsum(l_(a[0], 'cumsum()')))
+    define('which', 1, 1, lambda a, l: [i + 1 for i, x in enumerate(l_(a[0], 'which()')) if x is True])
+    define('order_of', 1, 2, lambda a, l: [i + 1 for i in _st_order(l_(a[0], 'order_of()'), na_rm(a, 1))])
+
+    # summary statistics
+    define('mean_of', 1, 2, lambda a, l: stat_mean(l_(a[0], 'mean_of()'), na_rm(a, 1)))
+    define('sum_of', 1, 2, lambda a, l: stat_sum(l_(a[0], 'sum_of()'), na_rm(a, 1)))
+    define('median', 1, 2, lambda a, l: stat_median(l_(a[0], 'median()'), na_rm(a, 1)))
+    define('variance', 1, 2, lambda a, l: stat_var(l_(a[0], 'variance()'), na_rm(a, 1)))
+    define('sd', 1, 2, lambda a, l: stat_sd(l_(a[0], 'sd()'), na_rm(a, 1)))
+    def _quantile(a, l):
+        v = l_(a[0], 'quantile()')
+        if isinstance(a[1], list):
+            return [stat_quantile(v, n_(p, 'probability'), na_rm(a, 2)) for p in a[1]]
+        return stat_quantile(v, n_(a[1], 'probability'), na_rm(a, 2))
+    define('quantile', 2, 3, _quantile)
+    define('cor', 2, 2, lambda a, l: stat_cor(l_(a[0], 'cor()'), l_(a[1], 'cor()')))
+    def _tabulate(a, l):
+        if not (isinstance(a[0], list) or _st_is_factor(a[0])): _st_fail('tabulate() needs a list or factor')
+        return _st_tabulate(a[0])
+    define('tabulate', 1, 1, _tabulate)
+
+    # factor
+    define('factor', 1, 2, lambda a, l: st_factor(l_(a[0], 'factor()'), l_(a[1], 'levels') if len(a) > 1 else None))
+    def _levels(a, l):
+        if not _st_is_factor(a[0]): _st_fail('levels() needs a factor')
+        return list(a[0]['levels'])
+    define('levels', 1, 1, _levels)
+    define('as_values', 1, 1, lambda a, l: _st_factor_values(a[0]) if _st_is_factor(a[0]) else list(l_(a[0], 'as_values()')))
+
+    # data frames
+    define('data_frame', 1, 1, lambda a, l: st_data_frame(a[0]))
+    define('read_csv_text', 1, 1, lambda a, l: st_read_csv_text(s_(a[0], 'the CSV')))
+    def _nrow(a, l):
+        if _st_is_df(a[0]): return _st_nrow(a[0])
+        if isinstance(a[0], list): return len(a[0])
+        _st_fail('nrow() needs a data frame or matrix')
+    define('nrow', 1, 1, _nrow)
+    define('ncol', 1, 1, lambda a, l: len(a[0]['names']) if _st_is_df(a[0]) else len(_st_need_mat(a[0], 'ncol')[0]))
+    define('col_names', 1, 1, lambda a, l: list(_st_need_df(a[0], 'col_names')['names']))
+    define('col', 2, 2, lambda a, l: list(_st_column(_st_need_df(a[0], 'col'), s_(a[1], 'the column name'))))
+    def _row_at(a, l):
+        df = _st_need_df(a[0], 'row_at'); i = n_(a[1], 'row')
+        if i < 1 or i > _st_nrow(df): _st_fail(f'row {_st_text(i)} is outside 1..{_st_nrow(df)}')
+        return _st_row(df, int(i) - 1)
+    define('row_at', 2, 2, _row_at)
+    define('df_rows', 1, 1, lambda a, l: [_st_row(_st_need_df(a[0], 'df_rows'), i) for i in range(_st_nrow(a[0]))])
+    def _df_head(a, l):
+        df = _st_need_df(a[0], 'df_head'); k = n_(a[1], 'n') if len(a) > 1 else 6
+        return _st_take(df, list(range(min(int(k), _st_nrow(df)))))
+    define('df_head', 1, 2, _df_head)
+    define('df_text', 1, 2, lambda a, l: df_to_text(_st_need_df(a[0], 'df_text'), n_(a[1], 'max rows') if len(a) > 1 else 20))
+    def _df_filter(a, l):
+        df = _st_need_df(a[0], 'df_filter')
+        mask = _st_row_mask(df, a[1], call_fn, env_(a, 2))
+        return _st_take(df, [i for i, m in enumerate(mask) if m is True])
+    define('df_filter', 2, 3, _df_filter)
+    def _split_cols(v, who):
+        if isinstance(v, list): return [_st_text(x) for x in v]
+        return [s.strip() for s in s_(v, who).split(',') if s.strip()]
+    def _df_select(a, l):
+        df = _st_need_df(a[0], 'df_select')
+        want = _split_cols(a[1], 'the columns')
+        drop = [w[1:] for w in want if w.startswith('-')]
+        keep = [k for k in df['names'] if k not in drop] if drop else want
+        cols = {k: list(_st_column(df, k)) for k in keep}
+        return _st_make_df(keep, cols)
+    define('df_select', 2, 2, _df_select)
+    def _df_mutate(a, l):
+        df = _st_need_df(a[0], 'df_mutate')
+        name = s_(a[1], 'the new column name')
+        n = _st_nrow(df)
+        if _st_is_fn(a[2]):
+            v = [call_fn(a[2], [_st_row(df, i)]) for i in range(n)]
+        elif isinstance(a[2], str):
+            if df.get('groups'):
+                v = [None] * n
+                for rows in _st_group_keys(df)['groups']:
+                    sub = _st_take(df, rows)
+                    gv = _st_full(_st_eval_in(sub, a[2], env_(a, 3)), len(rows))
+                    for k, r in enumerate(rows): v[r] = gv[k]
+            else:
+                v = _st_full(_st_eval_in(df, a[2], env_(a, 3)), n)
+        else:
+            v = _st_full(a[2], n)
+        names = list(df['names']) if name in df['names'] else df['names'] + [name]
+        cols = dict(df['columns']); cols[name] = v
+        return _st_make_df(names, cols, df.get('groups'))
+    define('df_mutate', 3, 4, _df_mutate)
+    def _df_arrange(a, l):
+        df = _st_need_df(a[0], 'df_arrange')
+        key = s_(a[1], 'the column')
+        desc = key.startswith('-') or na_rm(a, 2)
+        v = _st_full(_st_eval_in(df, key[1:] if key.startswith('-') else key, None), _st_nrow(df))
+        return _st_take(df, _st_order(v, desc))
+    define('df_arrange', 2, 3, _df_arrange)
+    def _df_group_by(a, l):
+        df = _st_need_df(a[0], 'df_group_by')
+        by = _split_cols(a[1], 'the columns')
+        for b in by: _st_column(df, b)
+        return _st_make_df(df['names'], dict(df['columns']), by)
+    define('df_group_by', 2, 2, _df_group_by)
+    define('df_ungroup', 1, 1, lambda a, l: _st_make_df(_st_need_df(a[0], 'df_ungroup')['names'], dict(a[0]['columns'])))
+    def _df_summarise(a, l):
+        if not isinstance(a[1], dict): _st_fail('df_summarise() needs a tome like :: "avg": "mean(x)" ;;')
+        return _st_summarise(_st_need_df(a[0], 'df_summarise'), a[1], env_(a, 2), call_fn)
+    define('df_summarise', 2, 3, _df_summarise)
+    define('with_df', 2, 3, lambda a, l: _st_eval_in(_st_need_df(a[0], 'with_df'), s_(a[1], 'the expression'), env_(a, 2)))
+    def _bind_rows(a, l):
+        x, y = _st_need_df(a[0], 'df_bind_rows'), _st_need_df(a[1], 'df_bind_rows')
+        names = list(x['names'])
+        for k in y['names']:
+            if k not in names: names.append(k)
+        cols = {}
+        for k in names:
+            cx = x['columns'][k] if k in x['names'] else [None] * _st_nrow(x)
+            cy = y['columns'][k] if k in y['names'] else [None] * _st_nrow(y)
+            cols[k] = list(cx) + list(cy)
+        return _st_make_df(names, cols)
+    define('df_bind_rows', 2, 2, _bind_rows)
+
+    # matrices & arrays
+    define('mat_new', 3, 4, lambda a, l: _st_mat_new(l_(a[0], 'mat_new() data'), n_(a[1], 'nrow'), n_(a[2], 'ncol'), na_rm(a, 3)))
+    define('mat_mul', 2, 2, lambda a, l: _st_mat_mul(_st_need_mat(a[0], 'mat_mul'), _st_need_mat(a[1], 'mat_mul')))
+    define('mat_t', 1, 1, lambda a, l: _st_mat_t(_st_need_mat(a[0], 'mat_t')))
+    define('mat_inv', 1, 1, lambda a, l: _st_mat_inv(_st_need_mat(a[0], 'mat_inv')))
+    define('mat_solve', 2, 2, lambda a, l: [r[0] for r in _st_mat_mul(_st_mat_inv(_st_need_mat(a[0], 'mat_solve')), [[v] for v in l_(a[1], 'mat_solve() right side')])])
+    define('array_new', 2, 2, lambda a, l: _st_array_new(l_(a[0], 'array_new() data'), [n_(d, 'a dimension') for d in l_(a[1], 'dims')]))
+    def _need_arr(v, who):
+        ca = _st_class_attr(v)
+        if not ca or ca[0] != 'array': _st_fail(f'{who}() needs an array')
+        return v
+    define('array_get', 2, 2, lambda a, l: _need_arr(a[0], 'array_get')['data'][_st_array_index(a[0], [n_(i, 'an index') for i in l_(a[1], 'index')])])
+    def _array_set(a, l):
+        arr = _need_arr(a[0], 'array_set')
+        arr['data'][_st_array_index(arr, [n_(i, 'an index') for i in l_(a[1], 'index')])] = a[2]
+        return arr
+    define('array_set', 3, 3, _array_set)
+    define('array_dim', 1, 1, lambda a, l: list(_need_arr(a[0], 'array_dim')['dim']))
+
+    # models
+    define('lm', 2, 2, lambda a, l: st_lm(s_(a[0], 'the formula'), _st_need_df(a[1], 'lm')))
+    def _model_matrix(a, l):
+        d = _st_design(s_(a[0], 'the formula'), _st_need_df(a[1], 'model_matrix'), None, False)
+        cols = {nm: [r[j] for r in d['X']] for j, nm in enumerate(d['names'])}
+        return _st_make_df(d['names'], cols)
+    define('model_matrix', 2, 2, _model_matrix)
+    def _formula_terms(a, l):
+        f = s_(a[0], 'the formula'); t = f.find('~')
+        df = _st_need_df(a[1], 'formula_terms') if len(a) > 1 else _st_make_df([], {})
+        terms, intercept = st_formula_terms(f[t + 1:] if t >= 0 else f, df, f[:t].strip() if t >= 0 else '')
+        return {'response': f[:t].strip() if t >= 0 else None, 'terms': terms, 'intercept': intercept}
+    define('formula_terms', 1, 2, _formula_terms)
+    define('predict', 2, 2, lambda a, l: st_predict(_st_need_model(a[0], 'predict'), _st_need_df(a[1], 'predict')))
+    def _coef(a, l):
+        m = _st_need_model(a[0], 'coef')
+        return {nm: m['coefficients'][j] for j, nm in enumerate(m['coef_names'])}
+    define('coef', 1, 1, _coef)
+    define('residuals', 1, 1, lambda a, l: list(_st_need_model(a[0], 'residuals')['residuals']))
+    define('fitted_values', 1, 1, lambda a, l: list(_st_need_model(a[0], 'fitted_values')['fitted']))
+    define('t_test', 1, 3, lambda a, l: st_t_test(l_(a[0], 't_test()'), l_(a[1], 't_test()') if len(a) > 1 and not _st_is_na(a[1]) else None, n_(a[2], 'mu') if len(a) > 2 else 0))
+    define('chisq_test', 1, 1, lambda a, l: st_chisq_test(a[0]))
+
+    # domain packages
+    define('km_fit', 2, 2, lambda a, l: st_km_fit(l_(a[0], 'times'), l_(a[1], 'events')))
+    define('haversine_km', 4, 4, lambda a, l: st_haversine_km(n_(a[0], 'lat1'), n_(a[1], 'lon1'), n_(a[2], 'lat2'), n_(a[3], 'lon2')))
+    define('gc_content', 1, 1, lambda a, l: st_gc_content(s_(a[0], 'the sequence')))
+    define('reverse_complement', 1, 1, lambda a, l: st_reverse_complement(s_(a[0], 'the sequence')))
+    define('durbin_watson', 1, 1, lambda a, l: st_durbin_watson(a[0]))
+    define('lag', 1, 2, lambda a, l: _st_lag(l_(a[0], 'lag()'), n_(a[1], 'k') if len(a) > 1 else 1))
+    def _library(a, l):
+        name = s_(a[0], 'the package name')
+        if name not in STATS_PACKAGES:
+            _st_fail(f'no package "{name}". Built-in packages: {", ".join(STATS_PACKAGES.keys())}. CRAN packages cannot be installed; share your own with @user/lib.')
+        return list(STATS_PACKAGES[name])
+    define('library', 1, 1, _library)
+    define('installed_packages', 0, 0, lambda a, l: list(STATS_PACKAGES.keys()))
+
+    # S3 generics
+    def _class_of(a, l):
+        c = _st_class_of(a[0])
+        return c[0] if len(c) == 1 else c
+    define('class_of', 1, 1, _class_of)
+    def _set_class(a, l):
+        if not isinstance(a[0], dict): _st_fail('set_class() needs a tome')
+        c = [_st_text(x) for x in a[1]] if isinstance(a[1], list) else s_(a[1], 'the class')
+        out = dict(a[0]); out['class'] = c
+        return out
+    define('set_class', 2, 2, _set_class)
+    define('inherits', 2, 2, lambda a, l: s_(a[1], 'the class') in _st_class_of(a[0]))
+    def _def_method(a, l):
+        g, c = s_(a[0], 'the generic'), s_(a[1], 'the class')
+        if not _st_is_fn(a[2]): _st_fail('def_method() needs a function')
+        methods.setdefault(g, {})[c] = a[2]
+        return None
+    define('def_method', 3, 3, _def_method)
+    def builtin_summary(x):
+        c = _st_class_of(x)[0]
+        if c == 'lm': return _st_lm_summary(x)
+        if c == 'data.frame': return _st_df_summary(x)
+        if c == 'factor': return _st_factor_summary(x)
+        if c == 'htest': return _st_htest_text(x)
+        if c in ('numeric', 'logical'): return _st_numeric_summary(_st_as_vec(x))
+        if c == 'character': return _st_df_summary(_st_make_df(['value'], {'value': _st_as_vec(x)}))
+        _st_fail(f'no summary() method for class "{c}" (add one with def_method("summary", "{c}", fn))')
+    def dispatch(generic, args, fallback):
+        table = methods.get(generic, {})
+        for c in _st_class_of(args[0]) + ['default']:
+            if c in table:
+                return call_fn(table[c], args)
+        if fallback:
+            return fallback(args[0], args[1:])
+        _st_fail(f'no method for {generic}() on class "{"/".join(_st_class_of(args[0]))}"')
+    define('use_method', 2, -1, lambda a, l: dispatch(s_(a[0], 'the generic'), a[1:], None))
+    define('summary', 1, -1, lambda a, l: dispatch('summary', a, lambda x, rest: builtin_summary(x)))
+    def describe_default(x, rest):
+        c = _st_class_of(x)[0]
+        if c == 'data.frame': return df_to_text(x, 20)
+        if c == 'factor': return 'factor: ' + ' '.join(_st_cell(v) for v in _st_factor_values(x)) + '\nlevels: ' + ' '.join(_st_cell(v) for v in x['levels'])
+        if c == 'lm': return f'lm({x["formula"]})\n' + ','.join(x['coef_names']) + '\n' + ' '.join(fmt_num(v, 4) for v in x['coefficients'])
+        if c == 'htest': return _st_htest_text(x)
+        if isinstance(x, list): return ' '.join(_st_cell(v) for v in x)
+        return _st_cell(x)
+    define('describe', 1, -1, lambda a, l: dispatch('describe', a, describe_default))
+
+    # S4-style formal classes
+    def _set_class_def(a, l):
+        name = s_(a[0], 'the class name')
+        if not isinstance(a[1], dict):
+            _st_fail('set_class_def() needs a tome of slots, e.g. :: "name": "character", "age": "numeric" ;;')
+        for k, t in a[1].items():
+            t = _st_text(t)
+            if t not in _ST_BASE_TYPES and t not in class_defs:
+                _st_fail(f'slot "{k}" has unknown type "{t}"')
+        if len(a) > 2 and not _st_is_fn(a[2]):
+            _st_fail('the validity check must be a function')
+        class_defs[name] = {'slots': a[1], 'validity': a[2] if len(a) > 2 else None}
+        return name
+    define('set_class_def', 2, 3, _set_class_def)
+    def _new_object(a, l):
+        name = s_(a[0], 'the class name')
+        d = class_defs.get(name)
+        if d is None: _st_fail(f'no class "{name}" (define it with set_class_def)')
+        if not isinstance(a[1], dict): _st_fail('new_object() needs a tome of slot values')
+        slots = d['slots']
+        obj = {'class': name}
+        for k in a[1].keys():
+            if k not in slots: _st_fail(f'class "{name}" has no slot "{k}"')
+        for k in slots.keys():
+            t = _st_text(slots[k])
+            v = a[1].get(k)
+            if not _st_type_matches(t, v):
+                _st_fail(f'slot "{k}" must be {t}, got {"/".join(_st_class_of(v))}')
+            obj[k] = v
+        if d['validity'] is not None:
+            r = call_fn(d['validity'], [obj])
+            if r is not True and r is not None:
+                _st_fail(f'invalid {name}: {r if isinstance(r, str) else "validity check failed"}')
+        return obj
+    define('new_object', 2, 2, _new_object)
+    def _validate(a, l):
+        ca = _st_class_attr(a[0])
+        d = class_defs.get(ca[0]) if ca else None
+        if d is None: _st_fail('validate_object() needs an object made with new_object')
+        for k, t in d['slots'].items():
+            if not _st_type_matches(_st_text(t), a[0].get(k)):
+                return f'slot "{k}" must be {_st_text(t)}'
+        if d['validity'] is not None:
+            r = call_fn(d['validity'], [a[0]])
+            if r is not True and r is not None:
+                return r if isinstance(r, str) else 'validity check failed'
+        return True
+    define('validate_object', 1, 1, _validate)
+
+    # R6-style reference classes
+    def _r6_class(a, l):
+        name = s_(a[0], 'the class name')
+        if not isinstance(a[1], dict) or not isinstance(a[2], dict):
+            _st_fail('r6_class(name, fields, methods) needs two tomes')
+        for k, v in a[2].items():
+            if not _st_is_fn(v): _st_fail(f'method "{k}" must be a function')
+        return {'class': 'R6ClassGenerator', 'name': name, 'fields': a[1], 'methods': a[2]}
+    define('r6_class', 3, 3, _r6_class)
+    def _r6_new(a, l):
+        g = a[0]
+        ca = _st_class_attr(g)
+        if not ca or ca[0] != 'R6ClassGenerator': _st_fail('r6_new() needs a generator made with r6_class')
+        obj = {'class': [_st_text(g['name']), 'R6']}
+        def copy(v):
+            if isinstance(v, list): return [copy(x) for x in v]
+            if isinstance(v, dict): return dict(v)
+            return v
+        for k, v in g['fields'].items():
+            obj[k] = copy(v)
+        for k, m in g['methods'].items():
+            obj[k] = SdevBuiltin(k, lambda args, line=0, m=m: interp._call_function(m, [obj] + list(args), line), 0, -1)
+        if 'initialize' in obj:
+            interp._call_function(obj['initialize'], list(a[1:]), 0)
+        return obj
+    define('r6_new', 1, -1, _r6_new)
+
+    # grammar of graphics
+    define('aes', 1, 4, lambda a, l: _st_aes_from(a))
+    def _ggplot(a, l):
+        df = _st_need_df(a[0], 'ggplot')
+        if not isinstance(a[1], dict): _st_fail('ggplot() needs aes(...)')
+        return {'class': 'ggplot', 'data': df, 'aes': dict(a[1]), 'layers': [], 'labels': {}, 'facet': None}
+    define('ggplot', 2, 2, _ggplot)
+    def layer(name, extra):
+        def impl(a, l):
+            s = _st_clone_spec(a[0])
+            lay = extra(a); lay['geom'] = name[5:]
+            s['layers'].append(lay)
+            return s
+        define(name, 1, 3, impl)
+    layer('geom_point', lambda a: {})
+    layer('geom_line', lambda a: {})
+    layer('geom_col', lambda a: {})
+    layer('geom_bar', lambda a: {})
+    layer('geom_histogram', lambda a: {'bins': n_(a[1], 'bins') if len(a) > 1 else 10})
+    layer('geom_smooth', lambda a: {})
+    def _labs(a, l):
+        s = _st_clone_spec(a[0]); lb = s['labels']
+        if not _st_is_na(a[1]): lb['title'] = a[1]
+        if len(a) > 2 and not _st_is_na(a[2]): lb['x'] = a[2]
+        if len(a) > 3 and not _st_is_na(a[3]): lb['y'] = a[3]
+        return s
+    define('labs', 2, 4, _labs)
+    def _facet(a, l):
+        s = _st_clone_spec(a[0]); s['facet'] = s_(a[1], 'the facet column')
+        return s
+    define('facet_wrap', 2, 2, _facet)
+    define('gg_render', 1, 3, lambda a, l: st_gg_render(_st_clone_spec(a[0]), n_(a[1], 'width') if len(a) > 1 else 640, n_(a[2], 'height') if len(a) > 2 else 400))
+    def autoplot_default(x, rest):
+        c = _st_class_of(x)[0]
+        if c == 'lm':
+            df = _st_make_df(['fitted', 'residuals'], {'fitted': list(x['fitted']), 'residuals': list(x['residuals'])})
+            return st_gg_render({'class': 'ggplot', 'data': df, 'aes': {'x': 'fitted', 'y': 'residuals'}, 'layers': [{'geom': 'point'}], 'labels': {'title': 'Residuals vs Fitted'}, 'facet': None}, 640, 400)
+        if c == 'numeric':
+            df = _st_make_df(['x'], {'x': _st_as_vec(x)})
+            return st_gg_render({'class': 'ggplot', 'data': df, 'aes': {'x': 'x'}, 'layers': [{'geom': 'histogram', 'bins': 10}], 'labels': {}, 'facet': None}, 640, 400)
+        if c == 'data.frame':
+            nums = [k for k in x['names'] if all(_st_is_na(v) or _st_is_num(v) for v in x['columns'][k])]
+            if len(nums) < 2: _st_fail('autoplot() needs two numeric columns')
+            return st_gg_render({'class': 'ggplot', 'data': x, 'aes': {'x': nums[0], 'y': nums[1]}, 'layers': [{'geom': 'point'}], 'labels': {}, 'facet': None}, 640, 400)
+        _st_fail(f'no autoplot() for class "{c}"')
+    define('autoplot', 1, -1, lambda a, l: dispatch('autoplot', a, autoplot_default))
+
+    # literate programming & interactive apps
+    define('knit', 1, 1, lambda a, l: st_knit(s_(a[0], 'the document')))
+    define('app_slider', 4, 4, lambda a, l: st_app_slider(s_(a[0], 'the label'), n_(a[1], 'min'), n_(a[2], 'max'), n_(a[3], 'step')))
+    define('app_select', 2, 2, lambda a, l: st_app_select(s_(a[0], 'the label'), l_(a[1], 'the options')))
+    def _app(a, l):
+        if not _st_is_fn(a[2]): _st_fail('interactive_app() needs a render function')
+        return st_interactive_app(s_(a[0], 'the title'), a[1], a[2], call_fn)
+    define('interactive_app', 3, 3, _app)
+
+    # `summary` / `col` are also HTML tags: statistics unless an HTML page is being
+    # built and the argument is not a statistics value (same rule as the browser runtime).
+    def is_stats_value(v):
+        return isinstance(v, list) or _st_is_num(v) or (isinstance(v, dict) and any(k in v for k in ('names', 'coef_names', 'codes', 'statistic')))
+    for nm in ('summary', 'col'):
+        stats_fn = builtins[nm]
+        tag_fn = builtins.get(f'html_{nm}')
+        if tag_fn is None:
+            continue
+        def make(sf, tf):
+            def disp(args, line=0):
+                if not web_state['produced'] or (len(args) >= 1 and is_stats_value(args[0])):
+                    return sf.func(args, line)
+                return tf.func(args, line)
+            return disp
+        builtins[nm] = SdevBuiltin(nm, make(stats_fn, tag_fn), 0, -1)
+
 
 class Interpreter:
     def __init__(self, output_callback: Callable[[str], None] = print):
         self.output = output_callback
         self.global_env = Environment()
         self.max_iterations = 1_000_000
+        self._fop = {
+            'features': {},
+            'active': [],
+            'requires': {},
+            'excludes': {},
+            'proceed_stack': [],
+        }
         self._register_builtins()
     
     def _register_builtins(self):
@@ -2905,6 +6254,154 @@ class Interpreter:
             raise SdevError('measure() argument must be text, list, or tome', line)
         builtins['measure'] = SdevBuiltin('measure', measure, 1, 1)
         builtins['length'] = builtins['measure']
+
+        # ========== Core aliases (ported from src/lang/builtins misc/string/list/math.ts) ==========
+        # Same names and results as the TypeScript runtime, so classic programs
+        # print identically in both (gated by scripts/test-python-parity.ts).
+        def _num(v, line, fname):
+            if isinstance(v, bool) or not isinstance(v, (int, float)):
+                raise SdevError(f'{fname}() needs a number', line)
+            return v
+        def _flatten_minmax(args):
+            return args[0] if len(args) == 1 and isinstance(args[0], list) else args
+        def b_len(args, line):
+            if len(args) != 1:
+                raise SdevError('len() takes 1 argument', line)
+            return measure(args, line)
+        builtins['len'] = SdevBuiltin('len', b_len, 1, 1)
+        def b_min(args, line):
+            if not args:
+                raise SdevError('min() takes at least 1 argument', line)
+            return min(_flatten_minmax(args))
+        builtins['min'] = SdevBuiltin('min', b_min, 1)
+        def b_max(args, line):
+            if not args:
+                raise SdevError('max() takes at least 1 argument', line)
+            return max(_flatten_minmax(args))
+        builtins['max'] = SdevBuiltin('max', b_max, 1)
+        builtins['abs'] = SdevBuiltin('abs', lambda a, l: abs(_num(a[0], l, 'abs')), 1, 1)
+        builtins['floor'] = SdevBuiltin('floor', lambda a, l: math.floor(_num(a[0], l, 'floor')), 1, 1)
+        builtins['ceil'] = SdevBuiltin('ceil', lambda a, l: math.ceil(_num(a[0], l, 'ceil')), 1, 1)
+        # JavaScript Math.round: halves round up (2.5 -> 3, -2.5 -> -2)
+        builtins['round'] = SdevBuiltin('round', lambda a, l: math.floor(_num(a[0], l, 'round') + 0.5), 1, 1)
+        def b_sqrt(args, line):
+            x = _num(args[0], line, 'sqrt')
+            return math.sqrt(x) if x >= 0 else float('nan')
+        builtins['sqrt'] = SdevBuiltin('sqrt', b_sqrt, 1, 1)
+        def b_pow(args, line):
+            if len(args) != 2:
+                raise SdevError('pow() takes 2 arguments (base, exponent)', line)
+            return _num(args[0], line, 'pow') ** _num(args[1], line, 'pow')
+        builtins['pow'] = SdevBuiltin('pow', b_pow, 2, 2)
+        def b_int(args, line):
+            v = args[0]
+            try:
+                if isinstance(v, str):
+                    m = re.match(r'\s*[+-]?\d+', v)
+                    if not m:
+                        raise ValueError
+                    return int(m.group(0))
+                return int(math.trunc(float(v)))
+            except (ValueError, TypeError, OverflowError):
+                raise SdevError(f'Cannot convert to integer: {self._stringify(v)}', line)
+        builtins['int'] = SdevBuiltin('int', b_int, 1, 1)
+        def b_num(args, line):
+            v = args[0]
+            try:
+                if isinstance(v, bool):
+                    return 1 if v else 0
+                if v is None:
+                    return 0
+                if isinstance(v, str):
+                    return 0 if v.strip() == '' else float(v) if not re.fullmatch(r'\s*[+-]?\d+\s*', v) else int(v)
+                return v if isinstance(v, (int, float)) else float(v)
+            except (ValueError, TypeError):
+                raise SdevError(f'Cannot convert to number: {self._stringify(v)}', line)
+        builtins['num'] = SdevBuiltin('num', b_num, 1, 1)
+        def b_range(args, line):
+            if len(args) < 1 or len(args) > 3:
+                raise SdevError('range() takes 1-3 arguments', line)
+            nums = [_num(x, line, 'range') for x in args]
+            start, end, step = (0, nums[0], 1) if len(nums) == 1 else (nums[0], nums[1], nums[2] if len(nums) == 3 else 1)
+            if step == 0:
+                raise SdevError('range() step cannot be 0', line)
+            out, i = [], start
+            while (i < end) if step > 0 else (i > end):
+                out.append(i)
+                i += step
+            return out
+        builtins['range'] = SdevBuiltin('range', b_range, 1, 3)
+        def b_typeof(args, line):
+            v = args[0]
+            if v is None:
+                return 'void'
+            if isinstance(v, bool):
+                return 'truth'
+            if isinstance(v, (int, float)):
+                return 'number'
+            if isinstance(v, str):
+                return 'text'
+            if isinstance(v, list):
+                return 'list'
+            if isinstance(v, (SdevBuiltin, SdevUserFunc, SdevLambda, SdevBoundMethod)):
+                return 'conjuration'
+            if isinstance(v, SdevClass):
+                return 'class'
+            return 'tome'
+        builtins['typeof'] = SdevBuiltin('typeof', b_typeof, 1, 1)
+        def _tome(args, line, fname):
+            if len(args) != 1:
+                raise SdevError(f'{fname}() takes 1 argument', line)
+            if not isinstance(args[0], dict):
+                raise SdevError('Argument must be a tome', line)
+            return args[0]
+        builtins['keys'] = SdevBuiltin('keys', lambda a, l: list(_tome(a, l, 'keys').keys()), 1, 1)
+        builtins['values'] = SdevBuiltin('values', lambda a, l: list(_tome(a, l, 'values').values()), 1, 1)
+        def _ends(fname, pick):
+            def f(args, line):
+                if len(args) != 1:
+                    raise SdevError(f'{fname}() takes 1 argument', line)
+                v = args[0]
+                if isinstance(v, list):
+                    return pick(v) if v else None
+                if isinstance(v, str):
+                    return pick(v) if v else ''
+                raise SdevError('Argument must be a list or text', line)
+            return f
+        builtins['first'] = SdevBuiltin('first', _ends('first', lambda v: v[0]), 1, 1)
+        builtins['last'] = SdevBuiltin('last', _ends('last', lambda v: v[-1]), 1, 1)
+        def _texts(args, line, fname):
+            if len(args) != 2:
+                raise SdevError(f'{fname}() takes 2 arguments', line)
+            if not isinstance(args[0], str) or not isinstance(args[1], str):
+                raise SdevError('Arguments must be text', line)
+            return args
+        builtins['startswith'] = SdevBuiltin('startswith', lambda a, l: (lambda t: t[0].startswith(t[1]))(_texts(a, l, 'startswith')), 2, 2)
+        builtins['endswith'] = SdevBuiltin('endswith', lambda a, l: (lambda t: t[0].endswith(t[1]))(_texts(a, l, 'endswith')), 2, 2)
+        def b_repeat(args, line):
+            if len(args) != 2:
+                raise SdevError('repeat() takes 2 arguments (text, count)', line)
+            if not isinstance(args[0], str):
+                raise SdevError('First argument must be text', line)
+            return args[0] * max(0, math.floor(_num(args[1], line, 'repeat')))
+        builtins['repeat'] = SdevBuiltin('repeat', b_repeat, 2, 2)
+        builtins['chr'] = SdevBuiltin('chr', lambda a, l: chr(int(_num(a[0], l, 'chr'))), 1, 1)
+        def b_ord(args, line):
+            if not isinstance(args[0], str) or not args[0]:
+                raise SdevError('Argument must be a non-empty string', line)
+            idx = int(args[1]) if len(args) == 2 else 0
+            return ord(args[0][idx]) if 0 <= idx < len(args[0]) else 0
+        builtins['ord'] = SdevBuiltin('ord', b_ord, 1, 2)
+        def _quantifier(fname, combine):
+            def f(args, line):
+                if len(args) != 2:
+                    raise SdevError(f'{fname}() takes 2 arguments (list, predicate)', line)
+                if not isinstance(args[0], list):
+                    raise SdevError('First argument must be a list', line)
+                return combine(self._is_truthy(self._call_function(args[1], [x], line)) for x in args[0])
+            return f
+        builtins['all'] = SdevBuiltin('all', _quantifier('all', all), 2, 2)
+        builtins['any'] = SdevBuiltin('any', _quantifier('any', any), 2, 2)
         
         def sequence(args, line):
             if len(args) < 1 or len(args) > 3:
@@ -4722,6 +8219,7 @@ class Interpreter:
             return None
         builtins['alert'] = SdevBuiltin('alert', _alert, 1, 1)
         _register_oce(builtins)
+        _register_lowlevel(builtins, self)
         if 'str' not in builtins:
             # `str(x)` — text form of any value, as in the browser runtime.
             builtins['str'] = SdevBuiltin('str', lambda a, l: self._stringify(a[0]), 1, 1)
@@ -5384,6 +8882,8 @@ class Interpreter:
                 return _disp
             builtins[_sh] = SdevBuiltin(_sh, _make_shared(_prev_ui, _web_fn), 0, 5)
 
+        _register_stats(builtins, self, web_state)
+
         orig_core_input = builtins.get('input')
         def _smart_input(args, line=0):
             if web_state['produced'] and not ui_active['root'] and (len(args) == 0 or isinstance(args[0], dict) or (len(args) > 1 and isinstance(args[1], dict))):
@@ -5395,7 +8895,1121 @@ class Interpreter:
             return ''
         builtins['input'] = SdevBuiltin('input', _smart_input, 0, 3)
 
+        self._register_fop_and_fp(builtins)
         return builtins
+
+    def _is_callable_val(self, v: Any) -> bool:
+        return isinstance(v, (SdevBuiltin, SdevUserFunc, SdevLambda, SdevBoundMethod, SdevAsyncFunc))
+
+    def _fop_resolve_name(self, feat_or_name: Any, line: int) -> str:
+        if isinstance(feat_or_name, str):
+            return feat_or_name
+        if isinstance(feat_or_name, dict) and isinstance(feat_or_name.get('name'), str):
+            return feat_or_name['name']
+        raise SdevError('Expected feature name or feature object', line)
+
+    def _fop_is_enabled(self, feat_or_name: Any) -> bool:
+        if isinstance(feat_or_name, str):
+            name = feat_or_name
+        elif isinstance(feat_or_name, dict) and feat_or_name.get('__feature__'):
+            name = str(feat_or_name.get('name', ''))
+        else:
+            return False
+        return bool(name and name in self._fop['active'])
+
+    def _fop_get_exclusions(self, name: str) -> List[str]:
+        out: List[str] = []
+        seen = set()
+        def _add(x: str):
+            if x not in seen:
+                seen.add(x)
+                out.append(x)
+        feat = self._fop['features'].get(name)
+        if feat:
+            for ex in feat.get('excludes', []):
+                _add(ex)
+        for ex in self._fop['excludes'].get(name, []):
+            _add(ex)
+        for active in self._fop['active']:
+            af = self._fop['features'].get(active)
+            if af and name in af.get('excludes', []):
+                _add(active)
+            if name in self._fop['excludes'].get(active, []):
+                _add(active)
+        return out
+
+    def _fop_get_requirements(self, name: str) -> List[str]:
+        out: List[str] = []
+        seen = set()
+        def _add(x: str):
+            if x not in seen:
+                seen.add(x)
+                out.append(x)
+        feat = self._fop['features'].get(name)
+        if feat:
+            for req in feat.get('requires', []):
+                _add(req)
+        for req in self._fop['requires'].get(name, []):
+            _add(req)
+        return out
+
+    def _fop_enable(self, feat_or_name: Any, line: int, visiting: Optional[set] = None) -> bool:
+        if visiting is None:
+            visiting = set()
+        if isinstance(feat_or_name, dict) and feat_or_name.get('__feature__'):
+            fname = feat_or_name.get('name')
+            if fname and fname not in self._fop['features']:
+                self._fop['features'][fname] = feat_or_name
+        name = self._fop_resolve_name(feat_or_name, line)
+        if self._fop_is_enabled(name):
+            return True
+        if name in visiting:
+            raise SdevError(f"Cyclic feature requirement involving '{name}'", line)
+        visiting.add(name)
+
+        for ex in self._fop_get_exclusions(name):
+            if self._fop_is_enabled(ex):
+                raise SdevError(f"Feature '{name}' excludes active feature '{ex}'", line)
+
+        for req in self._fop_get_requirements(name):
+            if not self._fop_is_enabled(req):
+                if req not in self._fop['features']:
+                    raise SdevError(f"Feature '{name}' requires unregistered feature '{req}'", line)
+                self._fop_enable(req, line, visiting)
+
+        feat = self._fop['features'].get(name)
+        if feat is not None:
+            feat['active'] = True
+        if name not in self._fop['active']:
+            self._fop['active'].append(name)
+        visiting.discard(name)
+        return True
+
+    def _fop_disable(self, feat_or_name: Any, line: int) -> bool:
+        name = self._fop_resolve_name(feat_or_name, line)
+        feat = self._fop['features'].get(name)
+        if feat is not None:
+            feat['active'] = False
+        self._fop['active'] = [n for n in self._fop['active'] if n != name]
+        return False
+
+    def _fop_toggle(self, feat_or_name: Any, line: int) -> bool:
+        name = self._fop_resolve_name(feat_or_name, line)
+        if self._fop_is_enabled(name):
+            self._fop_disable(name, line)
+            return False
+        self._fop_enable(name, line)
+        return True
+
+    def _fop_snapshot(self) -> dict:
+        return {
+            'active': list(self._fop['active']),
+            'states': {k: bool(v.get('active')) for k, v in self._fop['features'].items()},
+        }
+
+    def _fop_restore(self, snap: dict) -> None:
+        self._fop['active'] = list(snap['active'])
+        for k, feat in self._fop['features'].items():
+            prev = snap['states'].get(k)
+            feat['active'] = prev if prev is not None else (k in self._fop['active'])
+
+    def _fop_with_proceed(self, prev_fn: Any, body_cb: Callable[[], Any]) -> Any:
+        self._fop['proceed_stack'].append(prev_fn)
+        try:
+            return body_cb()
+        finally:
+            self._fop['proceed_stack'].pop()
+
+    def _fop_call_proceed(self, args: List[Any], line: int) -> Any:
+        if not self._fop['proceed_stack']:
+            raise SdevError('proceed() called outside of a feature refinement', line)
+        prev = self._fop['proceed_stack'].pop()
+        try:
+            return self._call_function(prev, args, line)
+        finally:
+            self._fop['proceed_stack'].append(prev)
+
+    def _fop_chain_method(self, prev_fn: Any, new_fn: Any) -> SdevBuiltin:
+        fallback = prev_fn if prev_fn is not None else SdevBuiltin('noop', lambda a, l: None)
+        def _chained(args, call_line):
+            return self._fop_with_proceed(fallback, lambda: self._call_function(new_fn, args, call_line))
+        return SdevBuiltin('fop_layered', _chained)
+
+    def _fop_validate_selection(self, selection: List[str], model: Optional[dict] = None) -> dict:
+        errors: List[str] = []
+        selected = set(selection)
+
+        if model is not None:
+            m_feats = model.get('features', [])
+            if m_feats:
+                for s in selection:
+                    if s not in m_feats and s not in errors:
+                        errors.append(f"Unknown feature '{s}' in model '{model.get('name', '')}'")
+            for m in model.get('mandatory', []):
+                if m not in selected:
+                    errors.append(f"Missing mandatory feature '{m}'")
+            for alt_group in model.get('alternatives', []):
+                cnt = sum(1 for f in alt_group if f in selected)
+                if cnt != 1:
+                    errors.append(f"Alternative group [{', '.join(alt_group)}] requires exactly 1 feature (got {cnt})")
+            for or_group in model.get('or_groups', []):
+                cnt = sum(1 for f in or_group if f in selected)
+                if cnt < 1:
+                    errors.append(f"OR group [{', '.join(or_group)}] requires at least 1 feature")
+
+        def req_sources(f: str) -> List[str]:
+            out = list(self._fop_get_requirements(f))
+            if model and f in model.get('requires', {}):
+                for r in model['requires'][f]:
+                    if r not in out:
+                        out.append(r)
+            return out
+
+        def ex_sources(f: str) -> List[str]:
+            out = list(self._fop_get_exclusions(f))
+            if model and f in model.get('excludes', {}):
+                for e in model['excludes'][f]:
+                    if e not in out:
+                        out.append(e)
+            return out
+
+        for f in selection:
+            for req in req_sources(f):
+                if req not in selected:
+                    errors.append(f"Feature '{f}' requires '{req}'")
+            for ex in ex_sources(f):
+                if ex in selected:
+                    pair = f"'{f}' excludes '{ex}'" if f < ex else f"'{ex}' excludes '{f}'"
+                    msg = f"Feature conflict: {pair}"
+                    if msg not in errors:
+                        errors.append(msg)
+
+        resolved: List[str] = []
+        seen = set()
+        def visit(f: str):
+            if f in seen:
+                return
+            seen.add(f)
+            for r in req_sources(f):
+                visit(r)
+            resolved.append(f)
+        if model:
+            for m in model.get('mandatory', []):
+                visit(m)
+        for f in selection:
+            visit(f)
+
+        return {'valid': len(errors) == 0, 'errors': errors, 'resolved': resolved}
+
+    def _build_feature_obj(self, name: str, requires=None, excludes=None, fields=None, methods=None, refinements=None, active: bool = False) -> dict:
+        reserved = {'__feature__', 'name', 'active', 'requires', 'excludes', 'fields', 'methods', 'refinements'}
+        fields_d = dict(fields or {})
+        methods_d = dict(methods or {})
+        feat = {
+            '__feature__': True,
+            'name': name,
+            'active': bool(active),
+            'requires': list(requires or []),
+            'excludes': list(excludes or []),
+            'fields': fields_d,
+            'methods': methods_d,
+            'refinements': list(refinements or []),
+        }
+        for k, v in fields_d.items():
+            if k not in reserved:
+                feat[k] = v
+        for k, v in methods_d.items():
+            if k not in reserved:
+                feat[k] = v
+        return feat
+
+    def _register_fop_and_fp(self, builtins: Dict[str, SdevBuiltin]) -> None:
+        reserved = {'__feature__', 'name', 'active', 'requires', 'excludes', 'fields', 'methods', 'refinements'}
+
+        def _as_fn(v: Any, msg: str, line: int):
+            if not self._is_callable_val(v):
+                raise SdevError(msg, line)
+            return v
+
+        def _is_ph(v: Any) -> bool:
+            return isinstance(v, dict) and bool(v.get('__sdev_placeholder__'))
+
+        def _resolve_feat_obj(arg: Any, line: int) -> dict:
+            if isinstance(arg, dict) and arg.get('__feature__'):
+                return arg
+            if isinstance(arg, str):
+                f = self._fop['features'].get(arg)
+                if not f:
+                    raise SdevError(f"Unknown feature '{arg}'", line)
+                return f
+            if isinstance(arg, dict):
+                fname = arg.get('name') if isinstance(arg.get('name'), str) else 'anonymous'
+                fields = dict(arg['fields']) if isinstance(arg.get('fields'), dict) else {}
+                methods = {}
+                if isinstance(arg.get('methods'), dict):
+                    for k, v in arg['methods'].items():
+                        if self._is_callable_val(v):
+                            methods[k] = v
+                for k, v in arg.items():
+                    if k in reserved:
+                        continue
+                    if self._is_callable_val(v):
+                        methods[k] = v
+                    else:
+                        fields[k] = v
+                return self._build_feature_obj(
+                    fname,
+                    [str(x) for x in arg.get('requires', [])] if isinstance(arg.get('requires'), list) else [],
+                    [str(x) for x in arg.get('excludes', [])] if isinstance(arg.get('excludes'), list) else [],
+                    fields,
+                    methods,
+                )
+            raise SdevError('Expected a feature object or name', line)
+
+        # ============= Function-Oriented Programming (FP) Builtins =============
+
+        def _compose(args, line):
+            if len(args) < 2:
+                raise SdevError('compose() takes at least 2 arguments', line)
+            fns = [_as_fn(a, 'All arguments must be functions', line) for a in args]
+            def _composed(inner, call_line):
+                res = self._call_function(fns[-1], inner, call_line)
+                for fn in reversed(fns[:-1]):
+                    res = self._call_function(fn, [res], call_line)
+                return res
+            return SdevBuiltin('composed', _composed)
+        builtins['compose'] = SdevBuiltin('compose', _compose)
+
+        def _pipe(args, line):
+            if len(args) < 2:
+                raise SdevError('pipe() takes at least 2 arguments (value, ...fns)', line)
+            res = args[0]
+            for fn in args[1:]:
+                _as_fn(fn, 'Arguments after first must be functions', line)
+                res = self._call_function(fn, [res], line)
+            return res
+        builtins['pipe'] = SdevBuiltin('pipe', _pipe)
+
+        def _curry(args, line):
+            if len(args) != 2:
+                raise SdevError('curry() takes 2 arguments (fn, arity)', line)
+            fn = _as_fn(args[0], 'First argument must be a function', line)
+            arity = int(args[1])
+            def _make_curried(collected):
+                def _step(inner, call_line):
+                    all_args = collected + inner
+                    if len(all_args) >= arity:
+                        return self._call_function(fn, all_args, call_line)
+                    return _make_curried(all_args)
+                return SdevBuiltin('curried', _step)
+            return _make_curried([])
+        builtins['curry'] = SdevBuiltin('curry', _curry, 2, 2)
+
+        def _memoize(args, line):
+            if len(args) != 1:
+                raise SdevError('memoize() takes 1 argument', line)
+            fn = _as_fn(args[0], 'Argument must be a function', line)
+            cache = {}
+            def _memo(inner, call_line):
+                try:
+                    key = json.dumps(inner, sort_keys=True, default=str)
+                except Exception:
+                    key = repr(inner)
+                if key in cache:
+                    return cache[key]
+                res = self._call_function(fn, inner, call_line)
+                cache[key] = res
+                return res
+            return SdevBuiltin('memoized', _memo)
+        builtins['memoize'] = SdevBuiltin('memoize', _memoize, 1, 1)
+
+        # Monadic Option & Result
+        builtins['Some'] = SdevBuiltin('Some', lambda a, l: {'is_some': True, 'is_none': False, 'val': a[0] if a else None}, 1, 1)
+        builtins['None'] = SdevBuiltin('None', lambda a, l: {'is_some': False, 'is_none': True, 'val': None}, 0, 0)
+        builtins['is_some'] = SdevBuiltin('is_some', lambda a, l: isinstance(a[0], dict) and bool(a[0].get('is_some')), 1, 1)
+        builtins['is_none'] = SdevBuiltin('is_none', lambda a, l: isinstance(a[0], dict) and bool(a[0].get('is_none')), 1, 1)
+
+        def _unwrap_or(args, line):
+            o = args[0] if args else None
+            fallback = args[1] if len(args) > 1 else None
+            if isinstance(o, dict) and (o.get('is_some') or o.get('is_ok')):
+                return o.get('val')
+            return fallback
+        builtins['unwrap_or'] = SdevBuiltin('unwrap_or', _unwrap_or, 2, 2)
+
+        def _map_some(args, line):
+            opt, fn = args[0], args[1]
+            if not isinstance(opt, dict) or not opt.get('is_some'):
+                return opt
+            _as_fn(fn, 'Second argument must be a function', line)
+            return {'is_some': True, 'is_none': False, 'val': self._call_function(fn, [opt.get('val')], line)}
+        builtins['map_some'] = SdevBuiltin('map_some', _map_some, 2, 2)
+
+        def _flat_map_some(args, line):
+            opt, fn = args[0], args[1]
+            if not isinstance(opt, dict) or not opt.get('is_some'):
+                return opt
+            _as_fn(fn, 'Second argument must be a function', line)
+            return self._call_function(fn, [opt.get('val')], line)
+        builtins['flat_map_some'] = SdevBuiltin('flat_map_some', _flat_map_some, 2, 2)
+
+        builtins['Ok'] = SdevBuiltin('Ok', lambda a, l: {'is_ok': True, 'is_err': False, 'val': a[0] if a else None, 'err': None}, 1, 1)
+        builtins['Err'] = SdevBuiltin('Err', lambda a, l: {'is_ok': False, 'is_err': True, 'val': None, 'err': a[0] if a else None}, 1, 1)
+        builtins['is_ok'] = SdevBuiltin('is_ok', lambda a, l: isinstance(a[0], dict) and bool(a[0].get('is_ok')), 1, 1)
+        builtins['is_err'] = SdevBuiltin('is_err', lambda a, l: isinstance(a[0], dict) and bool(a[0].get('is_err')), 1, 1)
+
+        def _result_unwrap_or(args, line):
+            r = args[0] if args else None
+            fallback = args[1] if len(args) > 1 else None
+            if isinstance(r, dict) and r.get('is_ok'):
+                return r.get('val')
+            return fallback
+        builtins['result_unwrap_or'] = SdevBuiltin('result_unwrap_or', _result_unwrap_or, 2, 2)
+
+        def _map_ok(args, line):
+            r, fn = args[0], args[1]
+            if not isinstance(r, dict) or not r.get('is_ok'):
+                return r
+            _as_fn(fn, 'Second argument must be a function', line)
+            return {'is_ok': True, 'is_err': False, 'val': self._call_function(fn, [r.get('val')], line), 'err': None}
+        builtins['map_ok'] = SdevBuiltin('map_ok', _map_ok, 2, 2)
+
+        def _flat_map_ok(args, line):
+            r, fn = args[0], args[1]
+            if not isinstance(r, dict) or not r.get('is_ok'):
+                return r
+            _as_fn(fn, 'Second argument must be a function', line)
+            return self._call_function(fn, [r.get('val')], line)
+        builtins['flat_map_ok'] = SdevBuiltin('flat_map_ok', _flat_map_ok, 2, 2)
+
+        # Combinators
+        def _partial(args, line):
+            if len(args) < 1:
+                raise SdevError('partial() takes at least 1 argument (fn, ...args)', line)
+            fn = _as_fn(args[0], 'First argument to partial() must be a function', line)
+            bound = args[1:]
+            def _applied(rest, call_line):
+                ri = 0
+                final_args = []
+                for b in bound:
+                    if _is_ph(b) and ri < len(rest):
+                        final_args.append(rest[ri])
+                        ri += 1
+                    else:
+                        final_args.append(b)
+                while ri < len(rest):
+                    final_args.append(rest[ri])
+                    ri += 1
+                return self._call_function(fn, final_args, call_line)
+            return SdevBuiltin('partial', _applied)
+        builtins['partial'] = SdevBuiltin('partial', _partial)
+
+        def _partial_right(args, line):
+            if len(args) < 1:
+                raise SdevError('partial_right() takes at least 1 argument (fn, ...args)', line)
+            fn = _as_fn(args[0], 'First argument to partial_right() must be a function', line)
+            bound = args[1:]
+            has_ph = any(_is_ph(b) for b in bound)
+            def _applied(rest, call_line):
+                if has_ph:
+                    ri = 0
+                    resolved = []
+                    for b in bound:
+                        if _is_ph(b) and ri < len(rest):
+                            resolved.append(rest[ri])
+                            ri += 1
+                        else:
+                            resolved.append(b)
+                    return self._call_function(fn, rest[ri:] + resolved, call_line)
+                return self._call_function(fn, list(rest) + list(bound), call_line)
+            return SdevBuiltin('partial_right', _applied)
+        builtins['partial_right'] = SdevBuiltin('partial_right', _partial_right)
+
+        def _flip(args, line):
+            if len(args) != 1:
+                raise SdevError('flip() takes 1 argument', line)
+            fn = _as_fn(args[0], 'Argument to flip() must be a function', line)
+            def _flipped(inner, call_line):
+                if len(inner) < 2:
+                    return self._call_function(fn, inner, call_line)
+                return self._call_function(fn, [inner[1], inner[0]] + list(inner[2:]), call_line)
+            return SdevBuiltin('flipped', _flipped)
+        builtins['flip'] = SdevBuiltin('flip', _flip, 1, 1)
+
+        id_comb = SdevBuiltin('identity_fn', lambda a, l: a[0] if a else None)
+        builtins['identity_fn'] = id_comb
+        builtins['id_fn'] = id_comb
+
+        const_comb = SdevBuiltin('constant', lambda a, l: SdevBuiltin('always_val', lambda _a, _l, _v=(a[0] if a else None): _v))
+        builtins['constant'] = const_comb
+        builtins['always'] = const_comb
+
+        def _juxt(args, line):
+            if len(args) == 0:
+                raise SdevError('juxt() requires at least 1 function', line)
+            raw = args[0] if (len(args) == 1 and isinstance(args[0], list)) else args
+            fns = [_as_fn(f, 'All arguments to juxt() must be functions', line) for f in raw]
+            return SdevBuiltin('juxt_fn', lambda inner, call_line: [self._call_function(f, inner, call_line) for f in fns])
+        builtins['juxt'] = SdevBuiltin('juxt', _juxt)
+
+        def _converge(args, line):
+            if len(args) != 2:
+                raise SdevError('converge() takes 2 arguments (afterFn, branchFns)', line)
+            after_fn = _as_fn(args[0], 'First argument to converge() must be a function', line)
+            if not isinstance(args[1], list):
+                raise SdevError('Second argument to converge() must be a list of functions', line)
+            branches = [_as_fn(f, 'All branch elements in converge() must be functions', line) for f in args[1]]
+            def _conv(inner, call_line):
+                vals = [self._call_function(bf, inner, call_line) for bf in branches]
+                return self._call_function(after_fn, vals, call_line)
+            return SdevBuiltin('converge_fn', _conv)
+        builtins['converge'] = SdevBuiltin('converge', _converge, 2, 2)
+
+        def _ap(args, line):
+            if len(args) != 2:
+                raise SdevError('ap() takes 2 arguments (fns, values)', line)
+            left, right = args[0], args[1]
+            if isinstance(left, list) and isinstance(right, list):
+                out = []
+                for f in left:
+                    _as_fn(f, 'ap() list elements on left must be functions', line)
+                    for v in right:
+                        out.append(self._call_function(f, [v], line))
+                return out
+            if isinstance(left, dict) and (left.get('is_some') or left.get('is_none')):
+                if not left.get('is_some') or not isinstance(right, dict) or not right.get('is_some'):
+                    return {'is_some': False, 'is_none': True, 'val': None}
+                fn = _as_fn(left.get('val'), 'Option ap() requires a function inside Some', line)
+                return {'is_some': True, 'is_none': False, 'val': self._call_function(fn, [right.get('val')], line)}
+            if isinstance(left, dict) and (left.get('is_ok') or left.get('is_err')):
+                if not left.get('is_ok'):
+                    return left
+                if not isinstance(right, dict) or not right.get('is_ok'):
+                    return right
+                fn = _as_fn(left.get('val'), 'Result ap() requires a function inside Ok', line)
+                return {'is_ok': True, 'is_err': False, 'val': self._call_function(fn, [right.get('val')], line), 'err': None}
+            raise SdevError('ap() requires lists, Options, or Results', line)
+        builtins['ap'] = SdevBuiltin('ap', _ap, 2, 2)
+
+        def _tap(args, line):
+            if len(args) == 1:
+                fn = _as_fn(args[0], 'tap(fn) expects a function', line)
+                def _tapped(inner, call_line):
+                    self._call_function(fn, inner, call_line)
+                    return inner[0] if inner else None
+                return SdevBuiltin('tap_fn', _tapped)
+            if len(args) == 2:
+                fn = _as_fn(args[1], 'Second argument to tap(val, fn) must be a function', line)
+                self._call_function(fn, [args[0]], line)
+                return args[0]
+            raise SdevError('tap() takes 1 or 2 arguments', line)
+        builtins['tap'] = SdevBuiltin('tap', _tap, 1, 2)
+
+        def _thru(args, line):
+            if len(args) != 2:
+                raise SdevError('thru() takes 2 arguments (value, fn)', line)
+            fn = _as_fn(args[1], 'Second argument to thru() must be a function', line)
+            return self._call_function(fn, [args[0]], line)
+        builtins['thru'] = SdevBuiltin('thru', _thru, 2, 2)
+
+        def _once(args, line):
+            if len(args) != 1:
+                raise SdevError('once() takes 1 argument', line)
+            fn = _as_fn(args[0], 'Argument to once() must be a function', line)
+            state = {'called': False, 'val': None}
+            def _onced(inner, call_line):
+                if not state['called']:
+                    state['called'] = True
+                    state['val'] = self._call_function(fn, inner, call_line)
+                return state['val']
+            return SdevBuiltin('once_fn', _onced)
+        builtins['once'] = SdevBuiltin('once', _once, 1, 1)
+
+        def _trampoline(args, line):
+            if len(args) < 1:
+                raise SdevError('trampoline() takes at least 1 argument', line)
+            fn = _as_fn(args[0], 'First argument to trampoline() must be a function', line)
+            def _run_tramp(init_args, call_line):
+                res = self._call_function(fn, init_args, call_line)
+                while self._is_callable_val(res):
+                    res = self._call_function(res, [], call_line)
+                return res
+            if len(args) > 1:
+                return _run_tramp(args[1:], line)
+            return SdevBuiltin('trampoline_fn', _run_tramp)
+        builtins['trampoline'] = SdevBuiltin('trampoline', _trampoline)
+
+        def _complement(args, line):
+            if len(args) != 1:
+                raise SdevError('complement() takes 1 argument', line)
+            pred = _as_fn(args[0], 'Argument to complement() must be a function', line)
+            return SdevBuiltin('complement_fn', lambda inner, call_line: not self._is_truthy(self._call_function(pred, inner, call_line)))
+        comp_b = SdevBuiltin('complement', _complement, 1, 1)
+        builtins['complement'] = comp_b
+        builtins['negate_fn'] = comp_b
+
+        def _both(args, line):
+            if len(args) != 2:
+                raise SdevError('both() takes 2 predicates', line)
+            p1 = _as_fn(args[0], 'First argument to both() must be a function', line)
+            p2 = _as_fn(args[1], 'Second argument to both() must be a function', line)
+            return SdevBuiltin('both_fn', lambda inner, cl: self._is_truthy(self._call_function(p1, inner, cl)) and self._is_truthy(self._call_function(p2, inner, cl)))
+        builtins['both'] = SdevBuiltin('both', _both, 2, 2)
+
+        def _either_fn(args, line):
+            if len(args) != 2:
+                raise SdevError('either_fn() takes 2 predicates', line)
+            p1 = _as_fn(args[0], 'First argument to either_fn() must be a function', line)
+            p2 = _as_fn(args[1], 'Second argument to either_fn() must be a function', line)
+            return SdevBuiltin('either_pred', lambda inner, cl: self._is_truthy(self._call_function(p1, inner, cl)) or self._is_truthy(self._call_function(p2, inner, cl)))
+        builtins['either_fn'] = SdevBuiltin('either_fn', _either_fn, 2, 2)
+
+        def _all_pass(args, line):
+            if len(args) != 1 or not isinstance(args[0], list):
+                raise SdevError('all_pass() takes a list of predicates', line)
+            preds = [_as_fn(p, 'all_pass() elements must be functions', line) for p in args[0]]
+            return SdevBuiltin('all_pass_fn', lambda inner, cl: all(self._is_truthy(self._call_function(p, inner, cl)) for p in preds))
+        builtins['all_pass'] = SdevBuiltin('all_pass', _all_pass, 1, 1)
+
+        def _any_pass(args, line):
+            if len(args) != 1 or not isinstance(args[0], list):
+                raise SdevError('any_pass() takes a list of predicates', line)
+            preds = [_as_fn(p, 'any_pass() elements must be functions', line) for p in args[0]]
+            return SdevBuiltin('any_pass_fn', lambda inner, cl: any(self._is_truthy(self._call_function(p, inner, cl)) for p in preds))
+        builtins['any_pass'] = SdevBuiltin('any_pass', _any_pass, 1, 1)
+
+        def _cond(args, line):
+            if len(args) != 1 or not isinstance(args[0], list):
+                raise SdevError('cond() takes a list of [predicate, transform] pairs', line)
+            pairs = []
+            for pair in args[0]:
+                if not isinstance(pair, list) or len(pair) < 2:
+                    raise SdevError('Each cond() branch must be a [predicate, fn] pair', line)
+                pairs.append((
+                    _as_fn(pair[0], 'cond() predicate must be a function', line),
+                    _as_fn(pair[1], 'cond() handler must be a function', line),
+                ))
+            def _run_cond(inner, cl):
+                for pred, fn in pairs:
+                    if self._is_truthy(self._call_function(pred, inner, cl)):
+                        return self._call_function(fn, inner, cl)
+                return None
+            return SdevBuiltin('cond_fn', _run_cond)
+        builtins['cond'] = SdevBuiltin('cond', _cond, 1, 1)
+
+        # Functional Lenses
+        def _make_prop_lens(key):
+            def _get(a, _l):
+                t = a[0]
+                if isinstance(t, list) and isinstance(key, (int, float)) and not isinstance(key, bool):
+                    idx = int(key)
+                    return t[idx] if 0 <= idx < len(t) else None
+                if isinstance(t, dict):
+                    return t.get(self._stringify(key))
+                return None
+            def _set(a, _l):
+                val, t = a[0], a[1]
+                if isinstance(t, list) and isinstance(key, (int, float)) and not isinstance(key, bool):
+                    copy = list(t)
+                    idx = int(key)
+                    while len(copy) <= idx:
+                        copy.append(None)
+                    copy[idx] = val
+                    return copy
+                base = dict(t) if isinstance(t, dict) else {}
+                base[self._stringify(key)] = val
+                return base
+            return {
+                '__lens__': True,
+                'get': SdevBuiltin('lens_get', _get, 1, 1),
+                'set': SdevBuiltin('lens_set', _set, 2, 2),
+            }
+
+        def _lens(args, line):
+            if len(args) != 2:
+                raise SdevError('lens() takes 2 arguments (getter, setter)', line)
+            g = _as_fn(args[0], 'lens() getter must be a function', line)
+            s = _as_fn(args[1], 'lens() setter must be a function', line)
+            return {'__lens__': True, 'get': g, 'set': s}
+        builtins['lens'] = SdevBuiltin('lens', _lens, 2, 2)
+
+        def _lens_prop(args, line):
+            if len(args) != 1:
+                raise SdevError('lens_prop() takes 1 argument (key)', line)
+            k = args[0] if (isinstance(args[0], (int, float)) and not isinstance(args[0], bool)) else self._stringify(args[0])
+            return _make_prop_lens(k)
+        builtins['lens_prop'] = SdevBuiltin('lens_prop', _lens_prop, 1, 1)
+
+        def _lens_path(args, line):
+            if len(args) != 1 or not isinstance(args[0], list):
+                raise SdevError('lens_path() takes 1 argument (list of keys/indices)', line)
+            path = list(args[0])
+            def _get_at(obj):
+                cur = obj
+                for seg in path:
+                    if cur is None:
+                        return None
+                    if isinstance(cur, list) and isinstance(seg, (int, float)) and not isinstance(seg, bool):
+                        idx = int(seg)
+                        cur = cur[idx] if 0 <= idx < len(cur) else None
+                    elif isinstance(cur, dict):
+                        cur = cur.get(self._stringify(seg))
+                    else:
+                        return None
+                return cur
+            def _set_at(obj, idx, val):
+                if idx >= len(path):
+                    return val
+                seg = path[idx]
+                if isinstance(obj, list) and isinstance(seg, (int, float)) and not isinstance(seg, bool):
+                    copy = list(obj)
+                    sidx = int(seg)
+                    while len(copy) <= sidx:
+                        copy.append(None)
+                    copy[sidx] = _set_at(copy[sidx], idx + 1, val)
+                    return copy
+                k = self._stringify(seg)
+                base = dict(obj) if isinstance(obj, dict) else {}
+                base[k] = _set_at(base.get(k), idx + 1, val)
+                return base
+            return {
+                '__lens__': True,
+                'get': SdevBuiltin('lens_path_get', lambda a, l: _get_at(a[0]), 1, 1),
+                'set': SdevBuiltin('lens_path_set', lambda a, l: _set_at(a[1], 0, a[0]), 2, 2),
+            }
+        builtins['lens_path'] = SdevBuiltin('lens_path', _lens_path, 1, 1)
+
+        def _view(args, line):
+            if len(args) != 2:
+                raise SdevError('view() takes 2 arguments (lens, target)', line)
+            l = args[0]
+            if not isinstance(l, dict) or not self._is_callable_val(l.get('get')):
+                raise SdevError('First argument to view() must be a lens', line)
+            return self._call_function(l['get'], [args[1]], line)
+        builtins['view'] = SdevBuiltin('view', _view, 2, 2)
+
+        def _set_over(args, line):
+            if len(args) != 3:
+                raise SdevError('set_over() takes 3 arguments (lens, value, target)', line)
+            l = args[0]
+            if not isinstance(l, dict) or not self._is_callable_val(l.get('set')):
+                raise SdevError('First argument to set_over() must be a lens', line)
+            return self._call_function(l['set'], [args[1], args[2]], line)
+        builtins['set_over'] = SdevBuiltin('set_over', _set_over, 3, 3)
+
+        def _over(args, line):
+            if len(args) != 3:
+                raise SdevError('over() takes 3 arguments (lensOrKey, fn, target)', line)
+            k = args[0]
+            l = _make_prop_lens(k) if isinstance(k, (str, int, float)) and not isinstance(k, bool) else k
+            if not isinstance(l, dict) or not self._is_callable_val(l.get('get')) or not self._is_callable_val(l.get('set')):
+                raise SdevError('First argument to over() must be a lens or property key', line)
+            fn = _as_fn(args[1], 'Second argument to over() must be a function', line)
+            cur = self._call_function(l['get'], [args[2]], line)
+            nxt = self._call_function(fn, [cur], line)
+            return self._call_function(l['set'], [nxt, args[2]], line)
+        builtins['over'] = SdevBuiltin('over', _over, 3, 3)
+
+        # Transducers
+        def _xf_map(args, line):
+            if len(args) != 1:
+                raise SdevError('xf_map() takes 1 argument (fn)', line)
+            fn = _as_fn(args[0], 'xf_map() argument must be a function', line)
+            def _xf(step_args, step_line):
+                step = _as_fn(step_args[0], 'Transducer expects a step reducer function', step_line)
+                return SdevBuiltin('xf_map_step', lambda ra, rl: self._call_function(step, [ra[0], self._call_function(fn, [ra[1]], rl)], rl))
+            return SdevBuiltin('xf_map_fn', _xf)
+        builtins['xf_map'] = SdevBuiltin('xf_map', _xf_map, 1, 1)
+
+        def _xf_filter(args, line):
+            if len(args) != 1:
+                raise SdevError('xf_filter() takes 1 argument (pred)', line)
+            pred = _as_fn(args[0], 'xf_filter() argument must be a function', line)
+            def _xf(step_args, step_line):
+                step = _as_fn(step_args[0], 'Transducer expects a step reducer function', step_line)
+                return SdevBuiltin('xf_filter_step', lambda ra, rl: self._call_function(step, [ra[0], ra[1]], rl) if self._is_truthy(self._call_function(pred, [ra[1]], rl)) else ra[0])
+            return SdevBuiltin('xf_filter_fn', _xf)
+        builtins['xf_filter'] = SdevBuiltin('xf_filter', _xf_filter, 1, 1)
+
+        def _xf_take(args, line):
+            if len(args) != 1:
+                raise SdevError('xf_take() takes 1 argument (n)', line)
+            if not isinstance(args[0], (int, float)) or isinstance(args[0], bool):
+                raise SdevError('xf_take() argument must be a number', line)
+            count = args[0]
+            def _xf(step_args, step_line):
+                step = _as_fn(step_args[0], 'Transducer expects a step reducer function', step_line)
+                state = {'rem': count}
+                def _step(ra, rl):
+                    if state['rem'] <= 0:
+                        return {'__reduced__': True, 'value': ra[0]}
+                    state['rem'] -= 1
+                    nxt = self._call_function(step, [ra[0], ra[1]], rl)
+                    if state['rem'] <= 0:
+                        return {'__reduced__': True, 'value': nxt}
+                    return nxt
+                return SdevBuiltin('xf_take_step', _step)
+            return SdevBuiltin('xf_take_fn', _xf)
+        builtins['xf_take'] = SdevBuiltin('xf_take', _xf_take, 1, 1)
+
+        def _transduce(args, line):
+            if len(args) != 4:
+                raise SdevError('transduce() takes 4 arguments (xform, reducer, init, collection)', line)
+            raw_xf = args[0]
+            reducer = _as_fn(args[1], 'transduce() reducer must be a function', line)
+            acc = args[2]
+            coll = args[3]
+            if not isinstance(coll, list):
+                raise SdevError('transduce() 4th argument must be a list', line)
+            step_fn = reducer
+            if isinstance(raw_xf, list):
+                for xf in reversed(raw_xf):
+                    _as_fn(xf, 'transduce() xform list must contain transducer functions', line)
+                    step_fn = _as_fn(self._call_function(xf, [step_fn], line), 'Transducer did not return a step function', line)
+            else:
+                _as_fn(raw_xf, 'transduce() xform must be a transducer function or list', line)
+                step_fn = _as_fn(self._call_function(raw_xf, [step_fn], line), 'Transducer did not return a step function', line)
+            for item in coll:
+                acc = self._call_function(step_fn, [acc, item], line)
+                if isinstance(acc, dict) and acc.get('__reduced__'):
+                    acc = acc.get('value')
+                    break
+            return acc
+        builtins['transduce'] = SdevBuiltin('transduce', _transduce, 4, 4)
+
+        def _attempt_result(args, line):
+            if len(args) < 1:
+                raise SdevError('attempt_result() takes at least 1 argument (fn, ...args)', line)
+            fn = _as_fn(args[0], 'First argument to attempt_result() must be a function', line)
+            try:
+                val = self._call_function(fn, args[1:], line)
+                return {'is_ok': True, 'is_err': False, 'val': val, 'err': None}
+            except Exception as e:
+                return {'is_ok': False, 'is_err': True, 'val': None, 'err': str(e)}
+        builtins['attempt_result'] = SdevBuiltin('attempt_result', _attempt_result)
+
+        def _try_catch_fn(args, line):
+            if len(args) != 2:
+                raise SdevError('try_catch_fn() takes 2 arguments (fn, onErr)', line)
+            fn = _as_fn(args[0], 'First argument to try_catch_fn() must be a function', line)
+            on_err = _as_fn(args[1], 'Second argument to try_catch_fn() must be a function', line)
+            def _wrapped(inner, cl):
+                try:
+                    return self._call_function(fn, inner, cl)
+                except Exception as e:
+                    return self._call_function(on_err, [str(e)] + list(inner), cl)
+            return SdevBuiltin('try_catch_fn', _wrapped)
+        builtins['try_catch_fn'] = SdevBuiltin('try_catch_fn', _try_catch_fn, 2, 2)
+
+        def _match_option(args, line):
+            if len(args) != 3:
+                raise SdevError('match_option() takes 3 arguments (opt, onSome, onNone)', line)
+            opt, on_some, on_none = args[0], args[1], args[2]
+            is_some = isinstance(opt, dict) and bool(opt.get('is_some') or opt.get('tag') == 'Some')
+            if is_some:
+                return self._call_function(on_some, [opt.get('val')], line) if self._is_callable_val(on_some) else on_some
+            return self._call_function(on_none, [], line) if self._is_callable_val(on_none) else on_none
+        builtins['match_option'] = SdevBuiltin('match_option', _match_option, 3, 3)
+
+        def _match_result(args, line):
+            if len(args) != 3:
+                raise SdevError('match_result() takes 3 arguments (res, onOk, onErr)', line)
+            res, on_ok, on_err = args[0], args[1], args[2]
+            is_ok = isinstance(res, dict) and bool(res.get('is_ok') or res.get('tag') == 'Ok')
+            if is_ok:
+                return self._call_function(on_ok, [res.get('val')], line) if self._is_callable_val(on_ok) else on_ok
+            err_val = res.get('err') if isinstance(res, dict) else None
+            return self._call_function(on_err, [err_val], line) if self._is_callable_val(on_err) else on_err
+        builtins['match_result'] = SdevBuiltin('match_result', _match_result, 3, 3)
+
+        # ============= Feature-Oriented Programming (FOP) Builtins =============
+
+        builtins['proceed'] = SdevBuiltin('proceed', lambda a, l: self._fop_call_proceed(a, l))
+        builtins['original'] = SdevBuiltin('original', lambda a, l: self._fop_call_proceed(a, l))
+
+        def _feature_define(args, line):
+            if len(args) < 1 or len(args) > 2:
+                raise SdevError('feature_define() takes 1-2 arguments (name, spec?)', line)
+            name = str(args[0])
+            spec = args[1] if (len(args) > 1 and isinstance(args[1], dict)) else {}
+            reqs = [str(x) for x in spec.get('requires', [])] if isinstance(spec.get('requires'), list) else []
+            excls = [str(x) for x in spec.get('excludes', [])] if isinstance(spec.get('excludes'), list) else []
+            fields = dict(spec['fields']) if isinstance(spec.get('fields'), dict) else {}
+            methods = {}
+            if isinstance(spec.get('methods'), dict):
+                for k, v in spec['methods'].items():
+                    if self._is_callable_val(v):
+                        methods[k] = v
+            for k, v in spec.items():
+                if k in reserved:
+                    continue
+                if self._is_callable_val(v):
+                    methods[k] = v
+                else:
+                    fields[k] = v
+            active = bool(spec.get('active'))
+            feat = self._build_feature_obj(name, reqs, excls, fields, methods, [], active)
+            self._fop['features'][name] = feat
+            if active and name not in self._fop['active']:
+                self._fop['active'].append(name)
+            return feat
+        builtins['feature_define'] = SdevBuiltin('feature_define', _feature_define, 1, 2)
+
+        en_b = SdevBuiltin('enable_feature', lambda a, l: self._fop_enable(a[0], l), 1, 1)
+        builtins['enable_feature'] = en_b
+        builtins['feature_enable'] = en_b
+
+        dis_b = SdevBuiltin('disable_feature', lambda a, l: self._fop_disable(a[0], l), 1, 1)
+        builtins['disable_feature'] = dis_b
+        builtins['feature_disable'] = dis_b
+
+        tog_b = SdevBuiltin('toggle_feature', lambda a, l: self._fop_toggle(a[0], l), 1, 1)
+        builtins['toggle_feature'] = tog_b
+        builtins['feature_toggle'] = tog_b
+
+        ise_b = SdevBuiltin('is_feature_enabled', lambda a, l: self._fop_is_enabled(a[0]), 1, 1)
+        builtins['is_feature_enabled'] = ise_b
+        builtins['feature_enabled'] = ise_b
+
+        builtins['active_features'] = SdevBuiltin('active_features', lambda a, l: list(self._fop['active']), 0, 0)
+
+        def _make_feature_context(feature_list, line):
+            state = {'snap': None}
+            def _on_enter(_a, _l):
+                state['snap'] = self._fop_snapshot()
+                try:
+                    for f in feature_list:
+                        self._fop_enable(f, line)
+                except Exception:
+                    if state['snap'] is not None:
+                        self._fop_restore(state['snap'])
+                    raise
+                return feature_list
+            def _on_exit(_a, _l):
+                if state['snap'] is not None:
+                    self._fop_restore(state['snap'])
+                    state['snap'] = None
+                return False
+            return {
+                '__feature_context__': True,
+                'features': feature_list,
+                'on_enter': SdevBuiltin('on_enter', _on_enter, 0, 0),
+                'on_exit': SdevBuiltin('on_exit', _on_exit, 0, 1),
+            }
+
+        def _with_features(args, line):
+            if len(args) < 1 or len(args) > 2:
+                raise SdevError('with_features() takes 1 or 2 arguments (features, fn?)', line)
+            flist = args[0] if isinstance(args[0], list) else [args[0]]
+            if len(args) == 1:
+                return _make_feature_context(flist, line)
+            fn = _as_fn(args[1], 'Second argument to with_features() must be a function', line)
+            snap = self._fop_snapshot()
+            try:
+                for f in flist:
+                    self._fop_enable(f, line)
+                return self._call_function(fn, [], line)
+            finally:
+                self._fop_restore(snap)
+        builtins['with_features'] = SdevBuiltin('with_features', _with_features, 1, 2)
+
+        def _feature_context(args, line):
+            flist = args[0] if (len(args) == 1 and isinstance(args[0], list)) else list(args)
+            return _make_feature_context(flist, line)
+        builtins['feature_context'] = SdevBuiltin('feature_context', _feature_context)
+
+        def _compose_features(args, line):
+            items = args[0] if (len(args) == 1 and isinstance(args[0], list)) else list(args)
+            if not items:
+                return self._build_feature_obj('empty')
+            feats = [_resolve_feat_obj(it, line) for it in items]
+            names: List[str] = []
+            reqs: List[str] = []
+            excls: List[str] = []
+            fields: Dict[str, Any] = {}
+            methods: Dict[str, Any] = {}
+            refinements: List[Any] = []
+            for f in feats:
+                names.append(f['name'])
+                for r in f.get('requires', []):
+                    if r not in reqs:
+                        reqs.append(r)
+                for e in f.get('excludes', []):
+                    if e not in excls:
+                        excls.append(e)
+                fields.update(f.get('fields', {}))
+                for mname, mfn in f.get('methods', {}).items():
+                    if not self._is_callable_val(mfn):
+                        continue
+                    prev = methods.get(mname)
+                    methods[mname] = self._fop_chain_method(prev, mfn)
+                refinements.extend(f.get('refinements', []))
+            reqs = [r for r in reqs if r not in names]
+            for ex in excls:
+                if ex in names:
+                    raise SdevError(f"Cannot compose mutually excluding features including '{ex}'", line)
+            return self._build_feature_obj('+'.join(names), reqs, excls, fields, methods, refinements, False)
+        builtins['compose_features'] = SdevBuiltin('compose_features', _compose_features)
+
+        def _apply_feature(args, line):
+            if len(args) != 2:
+                raise SdevError('apply_feature() takes 2 arguments (target, feature)', line)
+            target = args[0]
+            feat = _resolve_feat_obj(args[1], line)
+            if isinstance(target, SdevClass):
+                target.feature_layers.append({
+                    'feature_name': None,
+                    'methods': dict(feat.get('methods', {})),
+                    'attrs': dict(feat.get('fields', {})),
+                })
+                return target
+            if isinstance(target, dict):
+                target.update(feat.get('fields', {}))
+                for mname, mfn in feat.get('methods', {}).items():
+                    if not self._is_callable_val(mfn):
+                        continue
+                    prev = target.get(mname)
+                    prev_fn = prev if self._is_callable_val(prev) else None
+                    wrapped = self._fop_chain_method(prev_fn, mfn)
+                    def _bound_call(ca, cl, _w=wrapped, _m=mfn, _t=target):
+                        needs_self = not isinstance(_m, (SdevUserFunc, SdevLambda)) or (len(_m.params) > len(ca)) or (bool(_m.params) and _m.params[0] == 'self')
+                        pass_args = ca if (ca and ca[0] is _t) or not needs_self else [_t] + list(ca)
+                        return _w.func(pass_args, cl)
+                    target[mname] = SdevBuiltin(mname, _bound_call)
+                return target
+            raise SdevError('First argument to apply_feature() must be an object, instance, or class', line)
+        builtins['apply_feature'] = SdevBuiltin('apply_feature', _apply_feature, 2, 2)
+
+        def _refine_target(args, line):
+            if len(args) != 2:
+                raise SdevError('refine_target() takes 2 arguments (target, overrides)', line)
+            target, overrides = args[0], args[1]
+            if self._is_callable_val(target) and self._is_callable_val(overrides):
+                return self._fop_chain_method(target, overrides)
+            if isinstance(target, SdevClass) and isinstance(overrides, dict):
+                mm = {}
+                attrs = {}
+                for k, v in overrides.items():
+                    if self._is_callable_val(v):
+                        mm[k] = v
+                    else:
+                        attrs[k] = v
+                target.feature_layers.append({'feature_name': None, 'methods': mm, 'attrs': attrs})
+                return target
+            if isinstance(target, dict) and isinstance(overrides, dict):
+                clone = dict(target)
+                for k, v in overrides.items():
+                    if self._is_callable_val(v):
+                        prev = clone.get(k)
+                        prev_fn = prev if self._is_callable_val(prev) else None
+                        clone[k] = self._fop_chain_method(prev_fn, v)
+                    else:
+                        clone[k] = v
+                return clone
+            raise SdevError('refine_target() expects (fn, wrapper) or (object/class, overrides)', line)
+        builtins['refine_target'] = SdevBuiltin('refine_target', _refine_target, 2, 2)
+
+        def _feature_model(args, line):
+            if len(args) < 1 or len(args) > 2:
+                raise SdevError('feature_model() takes 1-2 arguments (name, config?)', line)
+            name = str(args[0])
+            cfg = args[1] if (len(args) > 1 and isinstance(args[1], dict)) else {}
+            model = {
+                '__feature_model__': True,
+                'name': name,
+                'features': [str(x) for x in cfg.get('features', [])] if isinstance(cfg.get('features'), list) else [],
+                'mandatory': [str(x) for x in cfg.get('mandatory', [])] if isinstance(cfg.get('mandatory'), list) else [],
+                'optional': [str(x) for x in cfg.get('optional', [])] if isinstance(cfg.get('optional'), list) else [],
+                'requires': {},
+                'excludes': {},
+                'alternatives': [([str(x) for x in g] if isinstance(g, list) else []) for g in cfg.get('alternatives', [])] if isinstance(cfg.get('alternatives'), list) else [],
+                'or_groups': [([str(x) for x in g] if isinstance(g, list) else []) for g in cfg.get('or_groups', [])] if isinstance(cfg.get('or_groups'), list) else [],
+            }
+            if isinstance(cfg.get('requires'), dict):
+                for k, v in cfg['requires'].items():
+                    model['requires'][str(k)] = [str(x) for x in v] if isinstance(v, list) else [str(v)]
+            if isinstance(cfg.get('excludes'), dict):
+                for k, v in cfg['excludes'].items():
+                    model['excludes'][str(k)] = [str(x) for x in v] if isinstance(v, list) else [str(v)]
+            if not model['features']:
+                seen = []
+                def _addf(x):
+                    if x not in seen:
+                        seen.append(x)
+                for f in model['mandatory'] + model['optional']:
+                    _addf(f)
+                for g in model['alternatives'] + model['or_groups']:
+                    for f in g:
+                        _addf(f)
+                for k, vs in model['requires'].items():
+                    _addf(k)
+                    for f in vs: _addf(f)
+                for k, vs in model['excludes'].items():
+                    _addf(k)
+                    for f in vs: _addf(f)
+                model['features'] = seen
+            return model
+        builtins['feature_model'] = SdevBuiltin('feature_model', _feature_model, 1, 2)
+
+        def _feature_require(args, line):
+            if len(args) != 2:
+                raise SdevError('feature_require() takes 2 arguments (featureA, featureB)', line)
+            a = self._fop_resolve_name(args[0], line)
+            b = self._fop_resolve_name(args[1], line)
+            lst = self._fop['requires'].setdefault(a, [])
+            if b not in lst:
+                lst.append(b)
+            return True
+        builtins['feature_require'] = SdevBuiltin('feature_require', _feature_require, 2, 2)
+
+        def _feature_exclude(args, line):
+            if len(args) != 2:
+                raise SdevError('feature_exclude() takes 2 arguments (featureA, featureB)', line)
+            a = self._fop_resolve_name(args[0], line)
+            b = self._fop_resolve_name(args[1], line)
+            la = self._fop['excludes'].setdefault(a, [])
+            if b not in la: la.append(b)
+            lb = self._fop['excludes'].setdefault(b, [])
+            if a not in lb: lb.append(a)
+            return True
+        builtins['feature_exclude'] = SdevBuiltin('feature_exclude', _feature_exclude, 2, 2)
+
+        def _validate_features(args, line):
+            if len(args) < 1 or len(args) > 2:
+                raise SdevError('validate_features() takes 1-2 arguments (modelOrSelection, selection?)', line)
+            if len(args) == 1:
+                if not isinstance(args[0], list):
+                    raise SdevError('validate_features(selection) expects a list of feature names', line)
+                sel = [x['name'] if isinstance(x, dict) and x.get('__feature__') else self._stringify(x) for x in args[0]]
+                return self._fop_validate_selection(sel, None)
+            if not isinstance(args[0], dict) or not args[0].get('__feature_model__'):
+                raise SdevError('First argument to validate_features(model, selection) must be a feature_model', line)
+            if not isinstance(args[1], list):
+                raise SdevError('Second argument to validate_features(model, selection) must be a list', line)
+            sel = [x['name'] if isinstance(x, dict) and x.get('__feature__') else self._stringify(x) for x in args[1]]
+            return self._fop_validate_selection(sel, args[0])
+        builtins['validate_features'] = SdevBuiltin('validate_features', _validate_features, 1, 2)
+
+        def _resolve_features(args, line):
+            if len(args) < 1 or len(args) > 2:
+                raise SdevError('resolve_features() takes 1-2 arguments (selection, model?)', line)
+            sel_raw = args[0]
+            model = None
+            if isinstance(args[0], dict) and args[0].get('__feature_model__') and len(args) > 1 and isinstance(args[1], list):
+                model = args[0]
+                sel_raw = args[1]
+            elif len(args) == 2 and isinstance(args[1], dict) and args[1].get('__feature_model__'):
+                model = args[1]
+            if not isinstance(sel_raw, list):
+                raise SdevError('resolve_features() expects a list of feature names', line)
+            sel = [x['name'] if isinstance(x, dict) and x.get('__feature__') else self._stringify(x) for x in sel_raw]
+            res = self._fop_validate_selection(sel, model)
+            checked = self._fop_validate_selection(res['resolved'], model)
+            conflicts = [e for e in checked['errors'] if e.startswith('Feature conflict:')]
+            if conflicts:
+                raise SdevError(conflicts[0], line)
+            return res['resolved']
+        builtins['resolve_features'] = SdevBuiltin('resolve_features', _resolve_features, 1, 2)
     
     def _get_type(self, value: Any) -> str:
         if value is None:
@@ -5612,6 +10226,13 @@ class Interpreter:
             return self._execute_for_in(node, env)
         if isinstance(node, TryStatement):
             return self._execute_try(node, env)
+        if isinstance(node, FeatureDeclaration):
+            return self._execute_feature_decl(node, env)
+        if isinstance(node, RefineDeclaration):
+            self._execute_refine_decl(node, env, None)
+            return None
+        if isinstance(node, WithStatement):
+            return self._execute_with_stmt(node, env)
         if isinstance(node, FuncDeclaration):
             return self._execute_func_decl(node, env)
         if isinstance(node, ReturnStatement):
@@ -5651,24 +10272,38 @@ class Interpreter:
         sdev_class = SdevClass(node.name, parent, methods, static_methods, constructor)
         env.define(node.name, sdev_class)
     
+    def _instantiate_class(self, sdev_class: SdevClass, args: List[Any], line: int) -> SdevInstance:
+        mro: List[SdevClass] = []
+        cur: Optional[SdevClass] = sdev_class
+        while cur is not None:
+            mro.append(cur)
+            cur = cur.parent
+        mro.reverse()
+
+        fields: Dict[str, Any] = {}
+        for c in mro:
+            for k, v in c.fields.items():
+                fields[k] = v
+            for layer in c.feature_layers:
+                fname = layer.get('feature_name')
+                if fname is None or self._fop_is_enabled(fname):
+                    for k, v in layer.get('attrs', {}).items():
+                        fields[k] = v
+
+        instance = SdevInstance(sdev_class, fields)
+        init_fn = self._resolve_active_method(sdev_class, instance, 'init')
+        if init_fn is None and sdev_class.constructor:
+            init_fn = SdevBoundMethod(instance, sdev_class.constructor)
+        if init_fn is not None:
+            self._call_function(init_fn, args, line)
+        return instance
+
     def _execute_new(self, node: NewExpr, env: Environment) -> SdevInstance:
         sdev_class = env.get(node.class_name, node.line)
         if not isinstance(sdev_class, SdevClass):
             raise SdevError(f"'{node.class_name}' is not a class", node.line)
-        
-        instance = SdevInstance(sdev_class, {})
-        
-        # Inherit parent fields
-        if sdev_class.parent and sdev_class.parent.constructor:
-            pass  # Parent init called via super
-        
-        # Call constructor
-        if sdev_class.constructor:
-            args = [self._execute(a, env) for a in node.args]
-            bound = SdevBoundMethod(instance, sdev_class.constructor)
-            self._call_bound_method(bound, args, node.line)
-        
-        return instance
+        args = [self._execute(a, env) for a in node.args]
+        return self._instantiate_class(sdev_class, args, node.line)
     
     def _execute_async_decl(self, node: AsyncFuncDeclaration, env: Environment) -> None:
         func = SdevAsyncFunc(node.name, node.params, node.body, env)
@@ -5691,6 +10326,12 @@ class Interpreter:
         right = self._execute(node.right, env)
         
         op = node.operator
+        if op == 'in':
+            if isinstance(right, str):
+                return self._stringify(left) in right
+            if isinstance(right, (list, dict)):
+                return left in right
+            raise SdevError("'through' needs a list, text, or tome on the right", node.line)
         if op == '+':
             if isinstance(left, (int, float)) and isinstance(right, (int, float)):
                 return left + right
@@ -5751,6 +10392,18 @@ class Interpreter:
             return self._is_equal(left, right)
         if op == 'differs' or op == '<>':
             return not self._is_equal(left, right)
+        if op == '<<':
+            if self._is_callable_val(left) or self._is_callable_val(right):
+                return SdevBuiltin('composed_rtl', lambda ca, cl: self._call_function(left, [self._call_function(right, ca, cl)], cl))
+            if isinstance(left, (int, float)) and isinstance(right, (int, float)):
+                return int(left) << int(right)
+            raise SdevError("Cannot use '<<' with these types", node.line)
+        if op == '>>':
+            if self._is_callable_val(left) or self._is_callable_val(right):
+                return SdevBuiltin('composed_ltr', lambda ca, cl: self._call_function(right, [self._call_function(left, ca, cl)], cl))
+            if isinstance(left, (int, float)) and isinstance(right, (int, float)):
+                return int(left) >> int(right)
+            raise SdevError("Cannot use '>>' with these types", node.line)
         
         raise SdevError(f"Unknown operator: {op}", node.line)
     
@@ -5782,11 +10435,7 @@ class Interpreter:
             return self._call_async_func(callee, args, node.line)
         if isinstance(callee, SdevClass):
             # Calling a class as a constructor (alternative to 'new')
-            instance = SdevInstance(callee, {})
-            if callee.constructor:
-                bound = SdevBoundMethod(instance, callee.constructor)
-                self._call_bound_method(bound, args, node.line)
-            return instance
+            return self._instantiate_class(callee, args, node.line)
         
         raise SdevError(f'Cannot call {self._get_type(callee)} as a function', node.line)
     
@@ -5840,10 +10489,19 @@ class Interpreter:
         if isinstance(obj, SdevInstance):
             if prop in obj.fields:
                 return obj.fields[prop]
-            # Look for method in class hierarchy
-            method = self._find_method(obj.sdev_class, prop)
-            if method:
-                return SdevBoundMethod(obj, method)
+            # Look for method in class hierarchy + active feature layers
+            method = self._resolve_active_method(obj.sdev_class, obj, prop)
+            if method is not None:
+                return method
+            # Check active feature layer attributes across MRO
+            cur_c: Optional[SdevClass] = obj.sdev_class
+            while cur_c is not None:
+                for layer in reversed(cur_c.feature_layers):
+                    fname = layer.get('feature_name')
+                    if fname is None or self._fop_is_enabled(fname):
+                        if prop in layer.get('attrs', {}):
+                            return layer['attrs'][prop]
+                cur_c = cur_c.parent
             raise SdevError(f"Instance has no property '{prop}'", node.line)
         
         if isinstance(obj, SdevClass):
@@ -6008,16 +10666,26 @@ class Interpreter:
         if isinstance(iterable, dict):
             items = list(iterable.keys())
         
+        broke = False
         for item in items:
             loop_env = Environment(env)
-            loop_env.define(node.var_name, item)
+            if node.var_names:
+                if not isinstance(item, (list, tuple)) or len(item) != len(node.var_names):
+                    raise SdevError(f'Cannot unpack {self._stringify(item)} into {len(node.var_names)} names', node.line)
+                for name, value in zip(node.var_names, item):
+                    loop_env.define(name, value)
+            else:
+                loop_env.define(node.var_name, item)
             try:
                 result = self._execute(node.body, loop_env)
             except BreakException:
+                broke = True
                 break
             except ContinueException:
                 continue
         
+        if not broke and node.else_block is not None:
+            self._execute(node.else_block, env)
         return result
     
     def _execute_try(self, node: TryStatement, env: Environment) -> Any:
@@ -6031,9 +10699,319 @@ class Interpreter:
                 return self._execute(node.catch_block, catch_env)
             return None
     
+    def _match_param_pattern(self, pat: Any, val: Any, env: Environment, line: int) -> bool:
+        if pat is None:
+            return True
+        kind = pat[0]
+        if kind == 'wild':
+            return True
+        if kind == 'cap':
+            env.define(pat[1], val)
+            return True
+        if kind == 'lit':
+            lit_val = self._execute(pat[1], env)
+            if isinstance(val, bool) != isinstance(lit_val, bool):
+                return False
+            return self._is_equal(val, lit_val)
+        if kind == 'seq':
+            elems, rest_name = pat[1], pat[2]
+            if not isinstance(val, list):
+                return False
+            if rest_name is not None:
+                if len(val) < len(elems):
+                    return False
+            else:
+                if len(val) != len(elems):
+                    return False
+            for i, sub_p in enumerate(elems):
+                if not self._match_param_pattern(sub_p, val[i], env, line):
+                    return False
+            if rest_name is not None:
+                env.define(rest_name, val[len(elems):])
+            return True
+        if kind == 'map':
+            entries = pat[1]
+            if not isinstance(val, dict):
+                return False
+            for k_expr, sub_p in entries:
+                k_val = self._execute(k_expr, env)
+                key = k_val if isinstance(k_val, str) else self._stringify(k_val)
+                if key not in val:
+                    return False
+                if not self._match_param_pattern(sub_p, val[key], env, line):
+                    return False
+            return True
+        if kind == 'adt':
+            cname, sub_pats = pat[1], pat[2]
+            if cname == 'Some':
+                if not isinstance(val, dict) or not (val.get('is_some') or val.get('tag') == 'Some'):
+                    return False
+                if len(sub_pats) > 0 and not self._match_param_pattern(sub_pats[0], val.get('val'), env, line):
+                    return False
+                return True
+            if cname == 'None':
+                if val is None and not sub_pats:
+                    return True
+                if isinstance(val, dict) and (val.get('is_none') or val.get('tag') == 'None') and not sub_pats:
+                    return True
+                return False
+            if cname == 'Ok':
+                if not isinstance(val, dict) or not (val.get('is_ok') or val.get('tag') == 'Ok'):
+                    return False
+                if len(sub_pats) > 0 and not self._match_param_pattern(sub_pats[0], val.get('val'), env, line):
+                    return False
+                return True
+            if cname == 'Err':
+                if not isinstance(val, dict) or not (val.get('is_err') or val.get('tag') == 'Err'):
+                    return False
+                if len(sub_pats) > 0 and not self._match_param_pattern(sub_pats[0], val.get('err'), env, line):
+                    return False
+                return True
+            if isinstance(val, dict) and (val.get('tag') == cname or val.get('type') == cname):
+                if not sub_pats:
+                    return True
+                if len(sub_pats) == 1:
+                    inner_v = val.get('val') if 'val' in val else val.get('value')
+                    return self._match_param_pattern(sub_pats[0], inner_v, env, line)
+                return False
+            return False
+        return False
+
     def _execute_func_decl(self, node: FuncDeclaration, env: Environment) -> None:
-        func = SdevUserFunc(node.name, node.params, node.body, env)
-        env.define(node.name, func)
+        has_patterns = bool(node.pattern_params and any(p is not None for p in node.pattern_params))
+        has_clause_spec = has_patterns or (node.guard is not None)
+        existing = env.values.get(node.name)
+        existing_clauses = getattr(existing, '_clauses', None) if isinstance(existing, SdevBuiltin) else None
+
+        if not has_clause_spec and existing_clauses is None:
+            func = SdevUserFunc(node.name, node.params, node.body, env)
+            env.define(node.name, func)
+            return None
+
+        def _clause_runner(args: List[Any], call_line: int):
+            if len(args) > len(node.params):
+                return (False, None)
+            clause_env = Environment(env)
+            for i, p_name in enumerate(node.params):
+                arg_val = args[i] if i < len(args) else None
+                pat = node.pattern_params[i] if (node.pattern_params and i < len(node.pattern_params)) else None
+                if pat is not None:
+                    if not self._match_param_pattern(pat, arg_val, clause_env, call_line):
+                        return (False, None)
+                else:
+                    clause_env.define(p_name, arg_val)
+            if node.guard is not None:
+                if not self._is_truthy(self._execute(node.guard, clause_env)):
+                    return (False, None)
+            try:
+                self._execute(node.body, clause_env)
+                return (True, None)
+            except ReturnException as e:
+                return (True, e.value)
+
+        if existing_clauses is not None:
+            existing_clauses.append(_clause_runner)
+            return None
+
+        clauses = [_clause_runner]
+        def _dispatch(args: List[Any], call_line: int):
+            for c in clauses:
+                matched, val = c(args, call_line)
+                if matched:
+                    return val
+            raise SdevError(f"No matching clause for function '{node.name}'", call_line)
+
+        dispatcher = SdevBuiltin(node.name, _dispatch)
+        dispatcher._clauses = clauses
+        env.define(node.name, dispatcher)
+        return None
+
+    def _execute_feature_decl(self, node: FeatureDeclaration, env: Environment) -> dict:
+        feat_env = Environment(env)
+        fields: Dict[str, Any] = {}
+        methods: Dict[str, Any] = {}
+        refinements: List[Any] = []
+
+        for field_stmt in node.fields:
+            val = self._execute(field_stmt.value, feat_env)
+            fields[field_stmt.name] = val
+            feat_env.define(field_stmt.name, val)
+
+        for method_decl in node.methods:
+            self._execute_func_decl(method_decl, feat_env)
+            fn_val = feat_env.get(method_decl.name, method_decl.line)
+            methods[method_decl.name] = fn_val
+
+        for stmt in node.statements:
+            self._execute(stmt, feat_env)
+
+        for ref in node.refinements:
+            refinements.append(self._execute_refine_decl(ref, feat_env, node.name))
+
+        feat = self._build_feature_obj(
+            node.name,
+            node.requires,
+            node.excludes,
+            fields,
+            methods,
+            refinements,
+            False,
+        )
+        self._fop['features'][node.name] = feat
+        env.define(node.name, feat)
+        return feat
+
+    def _execute_refine_decl(self, node: RefineDeclaration, env: Environment, owner_feature_name: Optional[str]) -> dict:
+        if node.is_function_refine:
+            existing = env.get(node.target_name, node.line) if env.has(node.target_name) else None
+            if existing is None or not self._is_callable_val(existing):
+                raise SdevError(f"Cannot refine unknown or non-function '{node.target_name}'", node.line)
+            layer_fn = SdevUserFunc(f"{node.target_name}#refine", node.params, node.body, env)
+            if not isinstance(existing, SdevBuiltin) or not hasattr(existing, '_fop_layers'):
+                base_fn = existing
+                layers: List[dict] = []
+                def _fop_dispatch(ca, cl, _base=base_fn, _layers=layers):
+                    active = [l for l in _layers if l['feature_name'] is None or self._fop_is_enabled(l['feature_name'])]
+                    if not active:
+                        return self._call_function(_base, ca, cl)
+                    runner = _base
+                    for l in active:
+                        runner = self._fop_chain_method(runner, l['fn'])
+                    return self._call_function(runner, ca, cl)
+                disp = SdevBuiltin(node.target_name, _fop_dispatch)
+                disp._fop_layers = layers
+                env.set(node.target_name, disp, node.line)
+                existing = disp
+            existing._fop_layers.append({'feature_name': owner_feature_name, 'fn': layer_fn})
+            return {
+                'target_name': node.target_name,
+                'is_function_refine': True,
+                'fields': {},
+                'methods': {},
+                'fn_wrapper': layer_fn,
+            }
+
+        klass_val = env.get(node.target_name, node.line) if env.has(node.target_name) else None
+        if not isinstance(klass_val, SdevClass):
+            raise SdevError(f"Cannot refine unknown or non-class '{node.target_name}'", node.line)
+        attrs: Dict[str, Any] = {}
+        for fstmt in node.fields:
+            attrs[fstmt.name] = self._execute(fstmt.value, env)
+        methods: Dict[str, SdevMethod] = {}
+        for m in node.methods:
+            methods[m.name] = SdevMethod(m.name, m.params, m.body, m.is_private, env)
+        klass_val.feature_layers.append({
+            'feature_name': owner_feature_name,
+            'methods': methods,
+            'attrs': attrs,
+        })
+        return {
+            'target_name': node.target_name,
+            'is_function_refine': False,
+            'fields': attrs,
+            'methods': methods,
+        }
+
+    def _execute_with_stmt(self, node: WithStatement, env: Environment) -> Any:
+        scope = Environment(env)
+        opened: List[Any] = []
+        def _get_enter(mgr: Any):
+            if isinstance(mgr, dict) and self._is_callable_val(mgr.get('on_enter')):
+                return mgr['on_enter']
+            if isinstance(mgr, SdevInstance):
+                return self._resolve_active_method(mgr.sdev_class, mgr, 'on_enter')
+            return None
+        def _get_exit(mgr: Any):
+            if isinstance(mgr, dict) and self._is_callable_val(mgr.get('on_exit')):
+                return mgr['on_exit']
+            if isinstance(mgr, SdevInstance):
+                return self._resolve_active_method(mgr.sdev_class, mgr, 'on_exit')
+            return None
+
+        try:
+            for expr, alias in node.items:
+                mgr = self._execute(expr, scope)
+                enter = _get_enter(mgr)
+                bound = self._call_function(enter, [], node.line) if enter else mgr
+                opened.append(mgr)
+                if alias:
+                    scope.define(alias, bound)
+            res = self._execute(node.body, scope)
+            for mgr in reversed(opened):
+                ex = _get_exit(mgr)
+                if ex:
+                    self._call_function(ex, [None], node.line)
+            opened.clear()
+            return res
+        except (ReturnException, BreakException, ContinueException):
+            for mgr in reversed(opened):
+                ex = _get_exit(mgr)
+                if ex:
+                    self._call_function(ex, [None], node.line)
+            opened.clear()
+            raise
+        except Exception as exc:
+            for mgr in reversed(opened):
+                ex = _get_exit(mgr)
+                if ex:
+                    suppressed = self._call_function(ex, [str(exc)], node.line)
+                    if self._is_truthy(suppressed):
+                        opened.clear()
+                        return None
+            opened.clear()
+            raise
+
+    def _resolve_active_method(self, sdev_class: SdevClass, instance: SdevInstance, name: str) -> Any:
+        chain: List[Any] = []
+        if name == 'init':
+            base = sdev_class.constructor
+        else:
+            base = self._find_method(sdev_class, name)
+        if base is not None:
+            chain.append(base)
+
+        mro: List[SdevClass] = []
+        cur: Optional[SdevClass] = sdev_class
+        while cur is not None:
+            mro.append(cur)
+            cur = cur.parent
+        mro.reverse()
+
+        for c in mro:
+            for layer in c.feature_layers:
+                fname = layer.get('feature_name')
+                if fname is None or self._fop_is_enabled(fname):
+                    m = layer.get('methods', {}).get(name)
+                    if m is not None:
+                        chain.append(m)
+
+        if not chain:
+            return None
+        if len(chain) == 1 and isinstance(chain[0], SdevMethod):
+            return SdevBoundMethod(instance, chain[0])
+
+        def _build_chain(idx: int) -> SdevBuiltin:
+            curr = chain[idx]
+            def _invoke_curr(call_args: List[Any], call_line: int):
+                if isinstance(curr, SdevMethod):
+                    return self._call_bound_method(SdevBoundMethod(instance, curr), call_args, call_line)
+                needs_self = not isinstance(curr, (SdevUserFunc, SdevLambda)) or (len(curr.params) > len(call_args)) or (bool(curr.params) and curr.params[0] == 'self')
+                pass_args = call_args if (call_args and call_args[0] is instance) or not needs_self else [instance] + list(call_args)
+                return self._call_function(curr, pass_args, call_line)
+
+            if idx == 0:
+                return SdevBuiltin(name, _invoke_curr)
+
+            prev_bound = _build_chain(idx - 1)
+            def _wrapped(call_args: List[Any], call_line: int):
+                def _prev_for_proceed(p_args: List[Any], p_line: int):
+                    norm = p_args[1:] if (p_args and p_args[0] is instance) else p_args
+                    return prev_bound.func(norm, p_line)
+                prev_proceed = SdevBuiltin('proceed', _prev_for_proceed)
+                return self._fop_with_proceed(prev_proceed, lambda: _invoke_curr(call_args, call_line))
+            return SdevBuiltin(name, _wrapped)
+
+        return _build_chain(len(chain) - 1)
     
     def _execute_block(self, node: BlockStatement, env: Environment) -> Any:
         block_env = Environment(env)
@@ -6080,6 +11058,10 @@ class Interpreter:
         if isinstance(value, bool):
             return 'yep' if value else 'nope'
         if isinstance(value, float):
+            if math.isnan(value):
+                return 'NaN'
+            if math.isinf(value):
+                return 'inf' if value > 0 else '-inf'
             if value == int(value):
                 return str(int(value))
             return str(value)
@@ -6185,6 +11167,15 @@ If no file is given, an interactive REPL is started.
 """.format(v=__version__, n=len(SUPPORTED_LANGUAGES)))
 
 if __name__ == '__main__':
+    # Windows consoles default to a legacy code page (cp1251 on Bulgarian systems), which
+    # cannot print characters such as ✓ or emoji and crashed programs with UnicodeEncodeError.
+    # newline='\n' keeps output identical to the TS runtime: Windows text mode would turn every
+    # line break into \r\n.
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(encoding='utf-8', errors='replace', newline='\n')
+        except (AttributeError, ValueError):
+            pass
     args = sys.argv[1:]
     lang = 'auto'
     translate_only = False
