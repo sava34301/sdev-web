@@ -58,6 +58,9 @@ await build({
     'import.meta.env.VITE_SUPABASE_URL': JSON.stringify(envValue('VITE_SUPABASE_URL') || 'https://ygzqjekxzvsrkhuqhqbp.supabase.co'),
     'import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY': JSON.stringify(envValue('VITE_SUPABASE_PUBLISHABLE_KEY') || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InlnenFqZWt4enZzcmtodXFocWJwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Njk4NzU1NDEsImV4cCI6MjA4NTQ1MTU0MX0.--CgBH0g9CJsHC_pRoaNp1nDDQ8cQ5m-gQ0w7zlnjiY'),
     'import.meta.env.VITE_SUPABASE_PROJECT_ID': JSON.stringify(envValue('VITE_SUPABASE_PROJECT_ID') || 'ygzqjekxzvsrkhuqhqbp'),
+    // x86-64 native floats (codegen-x64.mjs): runtime-float.sdev inside the
+    // bundle, so the downloaded and extension CLIs need no file beside them.
+    __SDEV_RUNTIME_FLOAT_SOURCE__: JSON.stringify(readFileSync(resolve(root, 'src/lang-bridge/native/runtime-float.sdev'), 'utf8')),
     'import.meta.env.MODE': '"production"',
     'import.meta.env.DEV': 'false',
     'import.meta.env.PROD': 'true',
