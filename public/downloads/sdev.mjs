@@ -55786,7 +55786,7 @@ async function grammarCortexSelf(asJson = false) {
 import { writeFileSync as writeFileSync2 } from "node:fs";
 
 // cli/version.ts
-var VERSION = "5.2.1";
+var VERSION = "5.2.2";
 var SITE = "https://web.sdev.codes";
 
 // cli/args.ts
@@ -56181,6 +56181,7 @@ var CATALOG = [
     ["c_text", "a C string as text"],
     ["i2f", "whole number to float"],
     ["f2i", "float to whole number"],
+    ["fneg", "negate a float"],
     ["fabs", "float absolute value"],
     ["fsqrt", "float square root"],
     ["fsin", "sine"],
@@ -62676,7 +62677,7 @@ var SAMPLE = [
 ].join("\n");
 
 // src/lang/dialect/docs.ts
-var TEMPLATE_VERSION = "1.0.0";
+var TEMPLATE_VERSION = "1.1.0";
 var GROUP_ORDER = ["core", "control", "functions", "errors", "objects", "modules", "literals", "operators", "builtins"];
 function generateDialectDocs(spec) {
   const w = (canonical) => spec.names[canonical] ?? canonical;

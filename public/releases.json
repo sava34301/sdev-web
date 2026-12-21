@@ -1,7 +1,7 @@
 {
-  "version": "5.2.1",
-  "released": "2026-12-21T19:16:02.229Z",
-  "notes": "Low-level docs: a guide with every example in classic, v2, sdev:ai and a dialect, a bare-metal guide for ARM64 and RISC-V, and a function reference, all tested on every runtime. v2 programs that use interrupts no longer need their own on_interrupt handler, the same as on bare metal.",
+  "version": "5.2.2",
+  "released": "2026-12-21T19:26:35.662Z",
+  "notes": "Personal dialects can rename every low-level word, fneg included, and dialect docs regenerate with the Hardware & memory group. Every low-level function is now checked on every runtime, suite and tool.",
   "cli": {
     "url": "https://web.sdev.codes/downloads/sdev.mjs",
     "wasm": "https://web.sdev.codes/downloads/sdev-seed.wasm",
