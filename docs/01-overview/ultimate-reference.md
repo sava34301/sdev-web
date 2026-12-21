@@ -2356,7 +2356,8 @@ All three print:
 ```
 
 - `poke8(buf + 4, 300)` keeps only the low 8 bits, so 44 is stored.
-- `bit_and`, `bit_or`, `bit_xor`, `bit_not`, `bit_shl` and `bit_shr` work on 64-bit words.
+- `bit_and`, `bit_or`, `bit_xor`, `bit_not`, `bit_shl` and `bit_shr` work on whole words.
+- **How big a number can be depends on where it runs**, not on the version: 64 bits on bare metal and in x86-64 programs, up to 2^53 in the browser and Python runtimes (classic and `sdev:ai`), and 32 bits on the seed VM that runs v2 in the IDE and in `sdev run`. A program that keeps its values, addresses and `poke64` data within 32 bits prints the same everywhere; `npm run test:lowlevel-parity` reports the difference for wider values.
 - `ram_take` memory is never freed. For memory you give back, build an [arena or pool](#arenas-and-pools) on top of it.
 - On bare metal, an address is a real address: `peek32(0x0900_0018)` reads the UART's flag register on QEMU's `virt` board. Hosted, any address works and starts as zero.
 - `barrier()` makes earlier reads and writes finish before later ones. `asm("…")`, `sysreg_read("name")`, `sysreg_write("name", v)` and `link_addr("symbol")` reach the processor directly; hosted runtimes simulate them so the same code runs (see the [reference](../02-language/low-level-reference.md)).
@@ -16702,7 +16703,7 @@ SDEV maintains extensive test coverage across the language parser, compiler, sta
 | **WASM Runtime** | `npm run test:wasm-runtime` | Tests WebAssembly compiler target execution. |
 | **Native Backend** | `npm run test:native` | Executes native x86-64 GNU assembler/linker tests in WSL/Linux. |
 | **MCP Deployment** | `node --test scripts/test-mcp-deployment.mjs` | Ensures `supabase/functions/mcp/index.ts` uses portable imports only. |
-| **Low-Level Parity** | `npm run test:lowlevel-parity` | Runs the low-level suite in v2 (seed VM, x86-64) and classic (browser, Python, `sdev native`'s v2 translation); output and error messages must match. Change `lang/stdlib/v2/hw\|irq\|tasks\|atomic\|alloc\|ffi.sdev`, `src/lang/builtins/lowlevel.ts` and `public/sdev-interpreter.py` together. |
+| **Low-Level Parity** | `npm run test:lowlevel-parity` | Runs the low-level suite in v2 (seed VM, x86-64), classic (browser, Python, `sdev native`'s v2 translation), `!#ai` and two personal dialects (one renames every hardware word); output and error messages must match. Also checks every low-level function is on every surface (runtimes, suites, bare-metal cases, dialect catalog, API registry, VS Code grammar) and reports the seed VM's 32-bit integers as a known difference. Change `lang/stdlib/v2/hw\|irq\|tasks\|atomic\|alloc\|ffi.sdev`, `src/lang/builtins/lowlevel.ts` and `public/sdev-interpreter.py` together. |
 | **Low-Level Docs** | `npm run test:lowlevel-docs` | Runs every example in [Low-level SDEV](../02-language/low-level-sdev.md) and the [bare-metal guide](../06-compiler-and-internals/bare-metal-guide.md) on every runtime its version has (QEMU too, when a cross toolchain is installed), and checks the generated [function reference](../02-language/low-level-reference.md) is current (`npm run docs:lowlevel` rewrites it). |
 | **Shapes** | `npm run test:shapes` | The JavaScript and SDEV shape passes (`src/lang-bridge/shapes.mjs`, `lang/compiler/shapes.sdev`) must produce byte-identical text. |
 | **Bare Metal** | `npm run test:native-aarch64 && npm run test:native-riscv64` | Boots every case on QEMU `virt` and checks hosted parity; `npm run bench:native -- --check` guards code-generation speed. |

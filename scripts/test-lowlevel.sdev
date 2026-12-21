@@ -22,6 +22,9 @@ say peek8(base + 8)
 set _ to poke16(base + 10, 0 - 1)
 say peek16(base + 10)
 say peek64(base + 40)
+set _ to poke64(base + 48, 0x7654_3210)
+say peek64(base + 48)
+say peek32(base + 52)
 say barrier()
 say asm("nop")
 
@@ -69,6 +72,7 @@ say timer_now()
 set _ to wait_for_interrupt()
 say timer_now()
 say hits[0]
+say irq_disable(timer_irq())
 
 # -- tasks
 to sum_to with n
@@ -181,6 +185,7 @@ say f2i(0.0 - 7.9)
 say fabs(0.0 - 2.5)
 say fsqrt(2.0)
 say fsin(0.5)
+say ftan(0.5)
 say fcos(0.5)
 say fexp(1.0)
 say flog(10.0)

@@ -158,8 +158,8 @@ export const CATALOG: CatalogEntry[] = [
     ['bytes_copy', 'copy bytes'], ['bytes_fill', 'fill bytes'], ['bytes_equal', 'compare bytes'],
     ['c_fn', 'a C function by name'], ['c_call', 'call a C function'], ['c_export', 'let C call a function'],
     ['c_mock', 'a stand-in for a C function on hosted runtimes'], ['c_string', 'text as a C string'], ['c_text', 'a C string as text'],
-    ['i2f', 'whole number to float'], ['f2i', 'float to whole number'], ['fabs', 'float absolute value'], ['fsqrt', 'float square root'],
-    ['fsin', 'sine'], ['fcos', 'cosine'], ['ftan', 'tangent'], ['fexp', 'e to a power'], ['flog', 'natural logarithm'],
+    ['i2f', 'whole number to float'], ['f2i', 'float to whole number'], ['fneg', 'negate a float'], ['fabs', 'float absolute value'],
+    ['fsqrt', 'float square root'], ['fsin', 'sine'], ['fcos', 'cosine'], ['ftan', 'tangent'], ['fexp', 'e to a power'], ['flog', 'natural logarithm'],
     ['fpow', 'float power'], ['fceil', 'float round up'], ['ffloor', 'float round down'], ['fround', 'float round to nearest'],
   ] as const).map(([word, about]): CatalogEntry => ({ word, about, group: 'hardware', kind: 'builtin' })),
 ];

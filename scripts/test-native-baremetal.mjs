@@ -409,6 +409,23 @@ CASES.push(
 // Phase 4 intrinsics: the runtime's own SDEV half is written with these.
 CASES.push(
   {
+    name: 'interrupts-off',
+    // interrupts_off holds a software interrupt back until interrupts_on.
+    src: IRQ + 'to on_interrupt with id\n  say "irq " + str(id)\n  return 0\nend\n' +
+      'set _ to interrupts_on()\nset _ to irq_trigger(2)\nsay "on"\nset _ to interrupts_off()\nset _ to irq_trigger(3)\nsay "held"\n' +
+      'set _ to interrupts_on()\nsay "end"',
+    out: 'irq 2\non\nheld\nirq 3\nend\n',
+    hosted: true,
+  },
+  {
+    name: 'pool-owns',
+    // pool_owns: a block this pool handed out and that is not free.
+    src: 'use "lang/stdlib/v2/alloc.sdev"\nset p to pool_new(16, 4)\nset a to pool_alloc(p)\nsay pool_owns(p, a)\nsay pool_owns(p, a + 1)\n' +
+      'say pool_owns(p, ram_take(16))\nsay pool_free(p, a)\nsay pool_owns(p, a)\nsay pool_block_size(p)\n',
+    out: '1\n0\n0\n1\n0\n16\n',
+    hosted: true,
+  },
+  {
     name: 'bit-ops',
     src: HW + 'say bit_and(0xff0, 0x0ff)\nsay bit_or(0xf00f, 0x0f0f)\nsay bit_xor(0xf0f, 0xfff)\nsay bit_not(5)\nsay bit_shr(0x12340, 4)\n' +
       'say bit_and(0 - 13, 0 - 1)\nsay bit_shl(1, 0)\nsay bit_and(0 - 1, 0 - 8)\nsay bit_shl(3, 4)\nsay bit_shr(0x1234, 4)\n' +
