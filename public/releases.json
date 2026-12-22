@@ -1,6 +1,6 @@
 {
   "version": "5.1.0",
-  "released": "2026-12-21T18:52:07.658Z",
+  "released": "2026-12-22T10:58:48.291Z",
   "notes": "One version for the IDE, CLI, VS Code extension and desktop app. Everything now runs the same language code, including the code understander and sdev:ai.",
   "cli": {
     "url": "https://web.sdev.codes/downloads/sdev.mjs",

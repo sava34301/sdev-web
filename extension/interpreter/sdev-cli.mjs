@@ -36,6 +36,2574 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 ));
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 
+// <define:__SDEV_NATIVE_FILES__>
+var define_SDEV_NATIVE_FILES_default;
+var init_define_SDEV_NATIVE_FILES = __esm({
+  "<define:__SDEV_NATIVE_FILES__>"() {
+    define_SDEV_NATIVE_FILES_default = { "prelude-aarch64.sdev": '# Text and list runtime for the bare-metal targets (AArch64 and RISC-V) \u2014\n# written in SDEV, so it serves every architecture unchanged.\n#\n# codegen-baremetal.mjs compiles this file together with every program and\n# calls these functions for the v2 builtins (concat, str, substr, split, \u2026).\n# It only uses what the bare-metal backend compiles directly: integers,\n# peek/poke and __alloc(bytes), the runtime\'s zeroed bump allocator.\n#\n# Heap values, as on every native backend:\n#   text = [u64 byte length][bytes]\n#   list = [u64 element count][u64 elements]\n# A value is the address of its header. Each function matches the hosted\n# seed VM\'s builtin of the same name (scripts/test-native-baremetal.mjs checks).\n\nto __rt_text with n\n  set s to __alloc(8 + n)\n  set _ to poke64(s, n)\n  return s\nend\n\nto __rt_list with n\n  set xs to __alloc(8 + 8 * n)\n  set _ to poke64(xs, n)\n  return xs\nend\n\nto __rt_copy with dst src n\n  set i to 0\n  while i < n\n    set _ to poke8(dst + i, peek8(src + i))\n    set i to i + 1\n  end\n  return 0\nend\n\nto __rt_concat with a b\n  set la to peek64(a)\n  set lb to peek64(b)\n  set r to __rt_text(la + lb)\n  set _ to __rt_copy(r + 8, a + 8, la)\n  set _ to __rt_copy(r + 8 + la, b + 8, lb)\n  return r\nend\n\nto __rt_str_int with v\n  set neg to 0\n  set u to v\n  if v < 0\n    set neg to 1\n    set u to 0 - v\n  end\n  set digits to 1\n  set t to u / 10\n  while t > 0\n    set digits to digits + 1\n    set t to t / 10\n  end\n  set r to __rt_text(digits + neg)\n  if neg is 1\n    set _ to poke8(r + 8, 45)\n  end\n  set i to digits + neg - 1\n  set t to u\n  while i >= neg\n    set _ to poke8(r + 8 + i, 48 + t % 10)\n    set t to t / 10\n    set i to i - 1\n  end\n  return r\nend\n\nto __rt_chr with c\n  set r to __rt_text(1)\n  set _ to poke8(r + 8, c)\n  return r\nend\n\nto __rt_ord with s i\n  if i < 0 or i >= peek64(s)\n    set _ to __rt_index_fault(i)\n  end\n  return peek8(s + 8 + i)\nend\n\nto __rt_str_eq with a b\n  set n to peek64(a)\n  if n is not peek64(b)\n    return 0\n  end\n  set i to 0\n  while i < n\n    if peek8(a + 8 + i) is not peek8(b + 8 + i)\n      return 0\n    end\n    set i to i + 1\n  end\n  return 1\nend\n\nto __rt_substr with s start len\n  set n to peek64(s)\n  if start < 0\n    set start to 0\n  end\n  if start > n\n    set start to n\n  end\n  if len < 0\n    set len to 0\n  end\n  if len > n - start\n    set len to n - start\n  end\n  set r to __rt_text(len)\n  set _ to __rt_copy(r + 8, s + 8 + start, len)\n  return r\nend\n\n# Does `needle` occur in `hay` at byte offset `at`?\nto __rt_match_at with hay at needle\n  set m to peek64(needle)\n  set j to 0\n  while j < m\n    if peek8(hay + 8 + at + j) is not peek8(needle + 8 + j)\n      return 0\n    end\n    set j to j + 1\n  end\n  return 1\nend\n\nto __rt_find with hay needle\n  set last to peek64(hay) - peek64(needle)\n  set i to 0\n  while i <= last\n    if __rt_match_at(hay, i, needle)\n      return i\n    end\n    set i to i + 1\n  end\n  return 0 - 1\nend\n\nto __rt_contains with hay needle\n  return __rt_find(hay, needle) >= 0\nend\n\nto __rt_case with s lo hi shift\n  set n to peek64(s)\n  set r to __rt_text(n)\n  set i to 0\n  while i < n\n    set c to peek8(s + 8 + i)\n    if c >= lo and c <= hi\n      set c to c + shift\n    end\n    set _ to poke8(r + 8 + i, c)\n    set i to i + 1\n  end\n  return r\nend\n\nto __rt_upper with s\n  return __rt_case(s, 97, 122, 0 - 32)\nend\n\nto __rt_lower with s\n  return __rt_case(s, 65, 90, 32)\nend\n\nto __rt_space with c\n  return c is 32 or c is 9 or c is 10 or c is 13\nend\n\nto __rt_trim with s\n  set a to 0\n  set b to peek64(s)\n  while a < b and __rt_space(peek8(s + 8 + a))\n    set a to a + 1\n  end\n  while b > a and __rt_space(peek8(s + 8 + b - 1))\n    set b to b - 1\n  end\n  return __rt_substr(s, a, b - a)\nend\n\nto __rt_replace with s from to_\n  set n to peek64(s)\n  set m to peek64(from)\n  if m is 0\n    return s\n  end\n  # First pass: how long is the result?\n  set count to 0\n  set i to 0\n  while i <= n - m\n    if __rt_match_at(s, i, from)\n      set count to count + 1\n      set i to i + m\n    else\n      set i to i + 1\n    end\n  end\n  set lt to peek64(to_)\n  set r to __rt_text(n + count * (lt - m))\n  set i to 0\n  set o to 0\n  while i < n\n    set hit to 0\n    if i <= n - m\n      set hit to __rt_match_at(s, i, from)\n    end\n    if hit\n      set _ to __rt_copy(r + 8 + o, to_ + 8, lt)\n      set o to o + lt\n      set i to i + m\n    else\n      set _ to poke8(r + 8 + o, peek8(s + 8 + i))\n      set o to o + 1\n      set i to i + 1\n    end\n  end\n  return r\nend\n\nto __rt_split with s sep\n  set n to peek64(s)\n  set m to peek64(sep)\n  if m is 0\n    set xs to __rt_list(n)\n    set i to 0\n    while i < n\n      set _ to poke64(xs + 8 + 8 * i, __rt_substr(s, i, 1))\n      set i to i + 1\n    end\n    return xs\n  end\n  set count to 1\n  set i to 0\n  while i <= n - m\n    if __rt_match_at(s, i, sep)\n      set count to count + 1\n      set i to i + m\n    else\n      set i to i + 1\n    end\n  end\n  set xs to __rt_list(count)\n  set k to 0\n  set start to 0\n  set i to 0\n  while i <= n - m\n    if __rt_match_at(s, i, sep)\n      set _ to poke64(xs + 8 + 8 * k, __rt_substr(s, start, i - start))\n      set k to k + 1\n      set i to i + m\n      set start to i\n    else\n      set i to i + 1\n    end\n  end\n  set _ to poke64(xs + 8 + 8 * k, __rt_substr(s, start, n - start))\n  return xs\nend\n\nto __rt_join with xs sep\n  set count to peek64(xs)\n  set m to peek64(sep)\n  set total to 0\n  set i to 0\n  while i < count\n    set total to total + peek64(peek64(xs + 8 + 8 * i))\n    set i to i + 1\n  end\n  if count > 0\n    set total to total + m * (count - 1)\n  end\n  set r to __rt_text(total)\n  set o to 0\n  set i to 0\n  while i < count\n    if i > 0\n      set _ to __rt_copy(r + 8 + o, sep + 8, m)\n      set o to o + m\n    end\n    set part to peek64(xs + 8 + 8 * i)\n    set _ to __rt_copy(r + 8 + o, part + 8, peek64(part))\n    set o to o + peek64(part)\n    set i to i + 1\n  end\n  return r\nend\n\nto __rt_int with s\n  set n to peek64(s)\n  set i to 0\n  while i < n and __rt_space(peek8(s + 8 + i))\n    set i to i + 1\n  end\n  set neg to 0\n  if i < n and peek8(s + 8 + i) is 45\n    set neg to 1\n    set i to i + 1\n  end\n  set v to 0\n  while i < n and peek8(s + 8 + i) >= 48 and peek8(s + 8 + i) <= 57\n    set v to v * 10 + peek8(s + 8 + i) - 48\n    set i to i + 1\n  end\n  if neg\n    return 0 - v\n  end\n  return v\nend\n\nto __rt_range with n\n  if n < 0\n    set n to 0\n  end\n  set xs to __rt_list(n)\n  set i to 0\n  while i < n\n    set _ to poke64(xs + 8 + 8 * i, i)\n    set i to i + 1\n  end\n  return xs\nend\n\nto __rt_sum with xs\n  set total to 0\n  set i to 0\n  while i < peek64(xs)\n    set total to total + peek64(xs + 8 + 8 * i)\n    set i to i + 1\n  end\n  return total\nend\n\nto __rt_mklist with n\n  if n < 0\n    set n to 0\n  end\n  return __rt_list(n)\nend\n\nto __rt_index_fault with i\n  say "sdev: index " + str(i) + " is out of range"\n  set _ to __halt(74)\n  return 0\nend\n\n# C strings for the FFI (c_string / c_text, as in lang/stdlib/v2/ffi.sdev):\n# a NUL-terminated copy of a text on the heap, and a text read back from C.\nto __rt_c_string with s\n  set n to peek64(s)\n  set p to __alloc(n + 1)\n  set _ to __rt_copy(p, s + 8, n)\n  return p\nend\n\nto __rt_c_text with p\n  set n to 0\n  while peek8(p + n) is not 0\n    set n to n + 1\n  end\n  set r to __rt_text(n)\n  set _ to __rt_copy(r + 8, p, n)\n  return r\nend\n', "runtime-common.sdev": `# The bare-metal runtime's services, written in SDEV \u2014 shared by AArch64 and
+# RISC-V. codegen-baremetal.mjs compiles this file, the machine's own
+# runtime-<arch>.sdev and prelude-aarch64.sdev together with every program.
+#
+# What stays in assembly (runtime-<arch>.s) is only what cannot be SDEV: boot
+# before there is a stack, the MMU switch, the exception vectors, saving and
+# restoring a whole register file (trap entry, task switch), halting through
+# semihosting, and the C library's mem* routines. Everything here runs on an
+# ordinary SDEV stack frame and touches the machine only through intrinsics:
+# peek/poke, atomics, bit_*, sysreg_read/write and link_addr for the linker
+# script's addresses and the assembly's data.
+#
+# Values are plain numbers and addresses: no function here builds text with
+# \`+\`, and none allocates except __rt_alloc itself (which may not).
+#
+# The machine file provides:
+#   __rt_putc(byte)                  one byte to the serial port
+#   __rt_irq_save() / __rt_irq_restore(state)   mask interrupts / put the mask back
+#   __rt_task_frame(frame, fn, arg, mask)   a register frame that starts
+#                                    fn(arg) with the interrupt state \`mask\`
+#                                    (what __rt_irq_save returned)
+#
+# Called from assembly and C under the runtime's C names (sdev.h): see
+# RUNTIME_EXPORTS in codegen-baremetal.mjs.
+
+# ---- memory -------------------------------------------------------------------
+
+# n bytes \u2192 the address of n zeroed bytes, 8-byte aligned, from
+# [__heap_start, __heap_end). Nothing is ever freed. Interrupts are masked
+# while the pointer moves, so tasks and interrupt handlers may allocate too.
+to __rt_alloc with n
+  set size to bit_and(n + 7, 0 - 8)
+  set next_at to link_addr("sdev_heap_next")
+  set saved to __rt_irq_save()
+  set at to peek64(next_at)
+  if at is 0
+    set at to link_addr("__heap_start")
+  end
+  set stop to at + size
+  if stop > link_addr("__heap_end") or stop < at or size < 0
+    set _ to __rt_irq_restore(saved)
+    set _ to __rt_say_str("sdev: out of memory")
+    set _ to __halt(75)
+  end
+  set _ to poke64(next_at, stop)
+  set _ to __rt_irq_restore(saved)
+  set p to at
+  while p < stop
+    set _ to poke64(p, 0)
+    set p to p + 8
+  end
+  return at
+end
+
+# ---- the serial port ------------------------------------------------------------
+
+# Text is [u64 byte length][bytes].
+to __rt_print_str with s
+  set n to peek64(s)
+  set i to 0
+  while i < n
+    set _ to __rt_putc(peek8(s + 8 + i))
+    set i to i + 1
+  end
+  return 0
+end
+
+# n <= 0: its digits, most significant first. Negative numbers have one more
+# value than positive ones, so working below zero prints -2^63 too.
+to __rt_print_digits with n
+  if n <= 0 - 10
+    set _ to __rt_print_digits(n / 10)
+  end
+  return __rt_putc(48 - n % 10)
+end
+
+to __rt_print_int with v
+  if v < 0
+    set _ to __rt_putc(45)
+    return __rt_print_digits(v)
+  end
+  return __rt_print_digits(0 - v)
+end
+
+to __rt_say_str with s
+  set _ to __rt_print_str(s)
+  set _ to __rt_putc(10)
+  return 0
+end
+
+to __rt_say_int with v
+  set _ to __rt_print_int(v)
+  set _ to __rt_putc(10)
+  return 0
+end
+
+# ---- locks: a 32-bit word, 0 free and 1 held ------------------------------------
+
+# Waits \u2014 letting the holder run \u2014 until the lock is ours.
+to __rt_lock_acquire with lock
+  while atomic_cas(lock, 0, 1) is 0
+    set _ to task_yield()
+  end
+  return 0
+end
+
+to __rt_lock_try with lock
+  return atomic_cas(lock, 0, 1)
+end
+
+# A release store: everything done while holding the lock is visible to the
+# next holder.
+to __rt_lock_release with lock
+  return atomic_store(lock, 0)
+end
+
+# ---- tasks --------------------------------------------------------------------
+# Up to SDEV_MAX_TASKS tasks (task 0 is the main program), each with a
+# SDEV_TASK_STACK-byte stack in sdev_task_stacks. The assembly's scheduler
+# (sdev_switch) reads the same tables: per task a state (0 free, 1 ready,
+# 2 finished), a saved stack pointer and a result.
+
+# A new task running fn(arg) \u2192 its id, or -1 when every slot is taken.
+to __rt_task_spawn with fn arg
+  set saved to __rt_irq_save()
+  set id to 1
+  while id < link_addr("SDEV_MAX_TASKS")
+    if peek64(link_addr("sdev_task_state") + id * 8) is 0
+      # Its first frame "returns" into sdev_task_entry, which calls fn(arg).
+      set top to link_addr("sdev_task_stacks") + (id + 1) * link_addr("SDEV_TASK_STACK")
+      set frame to top - link_addr("SDEV_FRAME")
+      set _ to __rt_task_frame(frame, fn, arg, saved)   # the spawner's mask, as it was
+      set _ to poke64(link_addr("sdev_task_sp") + id * 8, frame)
+      set _ to poke64(link_addr("sdev_task_state") + id * 8, 1)
+      set _ to __rt_irq_restore(saved)
+      return id
+    end
+    set id to id + 1
+  end
+  set _ to __rt_irq_restore(saved)
+  return 0 - 1
+end
+
+# sdev_task_entry calls this with what the task's function returned.
+to __rt_task_finish with result
+  set id to peek64(link_addr("sdev_task_cur"))
+  set _ to poke64(link_addr("sdev_task_result") + id * 8, result)
+  set _ to poke64(link_addr("sdev_task_state") + id * 8, 2)
+  return 0
+end
+
+to __rt_task_known with id
+  return id >= 0 and id < link_addr("SDEV_MAX_TASKS")
+end
+
+# Waits (yielding) until task id finishes \u2192 its result; -1 for no such task.
+to __rt_task_join with id
+  if not __rt_task_known(id)
+    return 0 - 1
+  end
+  while 1
+    set state to peek64(link_addr("sdev_task_state") + id * 8)
+    if state is 0
+      return 0 - 1
+    end
+    if state is 2
+      return peek64(link_addr("sdev_task_result") + id * 8)
+    end
+    set _ to task_yield()
+  end
+  return 0
+end
+
+to __rt_task_done with id
+  if not __rt_task_known(id)
+    return 0
+  end
+  return peek64(link_addr("sdev_task_state") + id * 8) is 2
+end
+`, "runtime-float.sdev": `# Floats on bare metal, written in SDEV: printing exactly as the hosted
+# runtimes print (JavaScript's Number::toString \u2014 the shortest digits that
+# read back as the same double, the closest such, ties to even), num(text),
+# and the math functions. Compiled with every bare-metal program, like
+# runtime-common.sdev.
+#
+# A float is its IEEE-754 bits in a 64-bit word. Parameters arrive as plain
+# words: __as_float(w) reads one as a float, __as_bits(x) goes back (neither
+# changes the word). Functions named __rtf_* return floats.
+#
+# Scratch memory (sdev_fscratch, 2 KiB in the assembly's .bss): five
+# bignums of 336 bytes, then the digits (1680) and an output text (1728).
+# Every user takes it with interrupts masked.
+
+# ---- bignums: [limb count][32-bit limbs, least significant first] -----------
+# Each holds up to 41 limbs: enough for 2^1076 \xB7 10^17 and every step between.
+
+to __big_set with b v
+  if v is 0
+    return poke64(b, 0)
+  end
+  set _ to poke64(b + 8, bit_and(v, 0xffff_ffff))
+  set hi to bit_shr(v, 32)
+  if hi is 0
+    return poke64(b, 1)
+  end
+  set _ to poke64(b + 16, hi)
+  return poke64(b, 2)
+end
+
+to __big_copy with d a
+  set n to peek64(a)
+  set i to 0
+  while i <= n
+    set _ to poke64(d + i * 8, peek64(a + i * 8))
+    set i to i + 1
+  end
+  return 0
+end
+
+# b = b \xB7 m, for 0 < m < 2^31.
+to __big_mul with b m
+  set n to peek64(b)
+  set carry to 0
+  set p to b + 8
+  set stop to p + n * 8
+  while p < stop
+    set t to peek64(p) * m + carry
+    set _ to poke64(p, bit_and(t, 0xffff_ffff))
+    set carry to bit_shr(t, 32)
+    set p to p + 8
+  end
+  if carry is not 0
+    set _ to poke64(stop, carry)
+    set _ to poke64(b, n + 1)
+  end
+  return 0
+end
+
+# b = b \xB7 10^k.
+to __big_pow10 with b k
+  while k >= 9
+    set _ to __big_mul(b, 1000000000)
+    set k to k - 9
+  end
+  set m to 1
+  while k > 0
+    set m to m * 10
+    set k to k - 1
+  end
+  if m > 1
+    set _ to __big_mul(b, m)
+  end
+  return 0
+end
+
+# b = b \xB7 2^sh. Limbs move up from the top down, so none is overwritten
+# before it has been read.
+to __big_shl with b sh
+  set n to peek64(b)
+  if n is 0
+    return 0
+  end
+  set words to sh / 32
+  set bits to sh % 32
+  set i to n
+  while i >= 0
+    set lo to 0
+    if i > 0
+      set lo to bit_shr(peek64(b + i * 8), 32 - bits)
+    end
+    set hi to 0
+    if i < n
+      set hi to bit_shl(peek64(b + 8 + i * 8), bits)
+    end
+    set _ to poke64(b + 8 + (i + words) * 8, bit_and(bit_or(hi, lo), 0xffff_ffff))
+    set i to i - 1
+  end
+  set i to 0
+  while i < words
+    set _ to poke64(b + 8 + i * 8, 0)
+    set i to i + 1
+  end
+  set n to n + words + 1
+  if peek64(b + n * 8) is 0
+    set n to n - 1
+  end
+  return poke64(b, n)
+end
+
+# -1, 0 or 1 as a < b, a = b, a > b.
+to __big_cmp with a b
+  set n to peek64(a)
+  set m to peek64(b)
+  if n is not m
+    if n < m
+      return 0 - 1
+    end
+    return 1
+  end
+  set i to n
+  while i > 0
+    set x to peek64(a + i * 8)
+    set y to peek64(b + i * 8)
+    if x is not y
+      if x < y
+        return 0 - 1
+      end
+      return 1
+    end
+    set i to i - 1
+  end
+  return 0
+end
+
+# a = a - b, for a >= b.
+to __big_sub with a b
+  set n to peek64(a)
+  set m to peek64(b)
+  set borrow to 0
+  set i to 1
+  while i <= n
+    if i > m and borrow is 0
+      break
+    end
+    set y to 0
+    if i <= m
+      set y to peek64(b + i * 8)
+    end
+    set t to peek64(a + i * 8) - y - borrow
+    set borrow to 0
+    if t < 0
+      set t to t + 0x1_0000_0000
+      set borrow to 1
+    end
+    set _ to poke64(a + i * 8, t)
+    set i to i + 1
+  end
+  while n > 0 and peek64(a + n * 8) is 0
+    set n to n - 1
+  end
+  return poke64(a, n)
+end
+
+# d = a + b (d is neither a nor b).
+to __big_add with d a b
+  set n to peek64(a)
+  set m to peek64(b)
+  if m > n
+    set x to a
+    set a to b
+    set b to x
+    set x to n
+    set n to m
+    set m to x
+  end
+  set carry to 0
+  set i to 1
+  while i <= n
+    set t to peek64(a + i * 8) + carry
+    if i <= m
+      set t to t + peek64(b + i * 8)
+    end
+    set _ to poke64(d + i * 8, bit_and(t, 0xffff_ffff))
+    set carry to bit_shr(t, 32)
+    set i to i + 1
+  end
+  if carry is not 0
+    set _ to poke64(d + i * 8, carry)
+    set n to n + 1
+  end
+  return poke64(d, n)
+end
+
+# ---- shortest digits -------------------------------------------------------------
+
+# The digits of a positive, finite, non-zero double (Burger & Dybvig's
+# free-format algorithm, exact over bignums): written as bytes from
+# sdev_fscratch + 1680; returns how many, and leaves the decimal exponent k
+# (value = 0.DIGITS \xB7 10^k) at sdev_fscratch + 1672.
+to __fp_digits with bits
+  set sc to link_addr("sdev_fscratch")
+  set r to sc
+  set s to sc + 336
+  set mp to sc + 672
+  set mm to sc + 1008
+  set t to sc + 1344
+  set eb to bit_and(bit_shr(bits, 52), 0x7ff)
+  set f to bit_and(bits, 0xf_ffff_ffff_ffff)
+  set e to 0 - 1074
+  if eb > 0
+    set f to f + 0x10_0000_0000_0000
+    set e to eb - 1075
+  end
+  # Round-trip boundaries count as inside when the mantissa is even.
+  set even to 1 - f % 2
+  # The first double of a binade has a nearer neighbour below.
+  set low to 0
+  if f is 0x10_0000_0000_0000 and eb > 1
+    set low to 1
+  end
+  # value = r / s, its neighbours are (r \xB1 m) / s, all doubled to stay whole.
+  set _ to __big_set(r, f)
+  set _ to __big_set(mm, 1)
+  set _ to __big_set(mp, 1 + low)
+  if e >= 0
+    set _ to __big_shl(r, e + 1 + low)
+    set _ to __big_set(s, 2 + 2 * low)
+    set _ to __big_shl(mm, e)
+    set _ to __big_shl(mp, e)
+  else
+    set _ to __big_shl(r, 1 + low)
+    set _ to __big_set(s, 1)
+    set _ to __big_shl(s, 1 - e + low)
+  end
+  # k: the first power of ten above the value, estimated low by at most one.
+  set len to 0
+  set x to f
+  while x > 0
+    set len to len + 1
+    set x to bit_shr(x, 1)
+  end
+  set k to f2i(fceil(i2f(e + len - 1) * 0.30102999566398114 - 0.0000000001))
+  if k >= 0
+    set _ to __big_pow10(s, k)
+  else
+    set _ to __big_pow10(r, 0 - k)
+    set _ to __big_pow10(mp, 0 - k)
+    set _ to __big_pow10(mm, 0 - k)
+  end
+  set _ to __big_add(t, r, mp)
+  set c to __big_cmp(t, s)
+  if c > 0 or (c is 0 and even is 1)
+    set k to k + 1
+    set _ to __big_mul(s, 10)
+  end
+  set _ to poke64(sc + 1672, k)
+  set dg to sc + 1680
+  set count to 0
+  while 1
+    set _ to __big_mul(r, 10)
+    set _ to __big_mul(mp, 10)
+    set _ to __big_mul(mm, 10)
+    set d to 0
+    while __big_cmp(r, s) >= 0
+      set _ to __big_sub(r, s)
+      set d to d + 1
+    end
+    set lo to __big_cmp(r, mm)
+    set low_end to lo < 0 or (lo is 0 and even is 1)
+    set _ to __big_add(t, r, mp)
+    set hi to __big_cmp(t, s)
+    set high_end to hi > 0 or (hi is 0 and even is 1)
+    if low_end or high_end
+      if high_end and not low_end
+        set d to d + 1
+      end
+      if low_end and high_end
+        # Either last digit reads back: take the closer, ties to even.
+        set _ to __big_copy(t, r)
+        set _ to __big_mul(t, 2)
+        set c to __big_cmp(t, s)
+        if c > 0 or (c is 0 and d % 2 is 1)
+          set d to d + 1
+        end
+      end
+      set _ to poke8(dg + count, 48 + d)
+      return count + 1
+    end
+    set _ to poke8(dg + count, 48 + d)
+    set count to count + 1
+  end
+  return count
+end
+
+# ---- the text of a float ---------------------------------------------------------
+
+# Append byte c to the text at out ([length][bytes]).
+to __fp_put with out c
+  set n to peek64(out)
+  set _ to poke8(out + 8 + n, c)
+  return poke64(out, n + 1)
+end
+
+to __fp_put_int with out v
+  if v >= 10
+    set _ to __fp_put_int(out, v / 10)
+  end
+  return __fp_put(out, 48 + v % 10)
+end
+
+to __fp_put_zeros with out n
+  while n > 0
+    set _ to __fp_put(out, 48)
+    set n to n - 1
+  end
+  return 0
+end
+
+# out (room for 32 bytes) = the double \`bits\` as JavaScript writes it.
+to __fp_format with bits out
+  set _ to poke64(out, 0)
+  set mag to bit_shr(bit_shl(bits, 1), 1)          # without the sign
+  if bit_shr(mag, 52) is 0x7ff
+    if bit_and(mag, 0xf_ffff_ffff_ffff) is not 0
+      set _ to __fp_put(out, 78)
+      set _ to __fp_put(out, 97)
+      return __fp_put(out, 78)
+    end
+    if mag is not bits
+      set _ to __fp_put(out, 45)
+    end
+    set i to 0
+    set word to __as_bits("Infinity")             # its address, not text
+    while i < 8
+      set _ to __fp_put(out, peek8(word + 8 + i))
+      set i to i + 1
+    end
+    return 0
+  end
+  if mag is 0
+    return __fp_put(out, 48)
+  end
+  if mag is not bits
+    set _ to __fp_put(out, 45)
+  end
+  # Whole numbers below 2^53 are their integer digits.
+  set v to __as_float(mag)
+  if v < 9007199254740992.0
+    set w to f2i(v)
+    if i2f(w) is v
+      return __fp_put_int(out, w)
+    end
+  end
+  set sc to link_addr("sdev_fscratch")
+  set count to __fp_digits(mag)
+  set n to peek64(sc + 1672)
+  set dg to sc + 1680
+  if count <= n and n <= 21
+    set i to 0
+    while i < count
+      set _ to __fp_put(out, peek8(dg + i))
+      set i to i + 1
+    end
+    return __fp_put_zeros(out, n - count)
+  end
+  if 0 < n and n <= 21
+    set i to 0
+    while i < count
+      if i is n
+        set _ to __fp_put(out, 46)
+      end
+      set _ to __fp_put(out, peek8(dg + i))
+      set i to i + 1
+    end
+    return 0
+  end
+  if 0 - 6 < n and n <= 0
+    set _ to __fp_put(out, 48)
+    set _ to __fp_put(out, 46)
+    set _ to __fp_put_zeros(out, 0 - n)
+    set i to 0
+    while i < count
+      set _ to __fp_put(out, peek8(dg + i))
+      set i to i + 1
+    end
+    return 0
+  end
+  set _ to __fp_put(out, peek8(dg))
+  if count > 1
+    set _ to __fp_put(out, 46)
+    set i to 1
+    while i < count
+      set _ to __fp_put(out, peek8(dg + i))
+      set i to i + 1
+    end
+  end
+  set _ to __fp_put(out, 101)
+  set x to n - 1
+  if x >= 0
+    set _ to __fp_put(out, 43)
+  else
+    set _ to __fp_put(out, 45)
+    set x to 0 - x
+  end
+  return __fp_put_int(out, x)
+end
+
+to __rt_print_float with bits
+  set saved to __rt_irq_save()
+  set out to link_addr("sdev_fscratch") + 1728
+  set _ to __fp_format(bits, out)
+  set _ to __rt_print_str(out)
+  return __rt_irq_restore(saved)
+end
+
+to __rt_say_float with bits
+  set _ to __rt_print_float(bits)
+  return __rt_putc(10)
+end
+
+to __rt_str_float with bits
+  set text to __rt_alloc(40)
+  set saved to __rt_irq_save()
+  set _ to __fp_format(bits, text)
+  set _ to __rt_irq_restore(saved)
+  return text
+end
+
+# ---- num(text) -------------------------------------------------------------------
+# [spaces][+|-]digits[.digits], stopping at anything else, with the hosted seed
+# VM's own arithmetic (so the same text gives the same double everywhere).
+to __rt_num with s
+  set n to peek64(s)
+  set i to 0
+  while i < n
+    set c to peek8(s + 8 + i)
+    if c is not 32 and c is not 9 and c is not 10 and c is not 13
+      break
+    end
+    set i to i + 1
+  end
+  set sign to 1.0
+  if i < n
+    set c to peek8(s + 8 + i)
+    if c is 45
+      set sign to __f64(0xBFF00000, 0x00000000)
+      set i to i + 1
+    end
+    if c is 43
+      set i to i + 1
+    end
+  end
+  set acc to 0.0
+  while i < n
+    set c to peek8(s + 8 + i)
+    if c < 48 or c > 57
+      break
+    end
+    set acc to acc * 10.0 + i2f(c - 48)
+    set i to i + 1
+  end
+  if i < n
+    if peek8(s + 8 + i) is 46
+      set i to i + 1
+      set scale to 0.1
+      while i < n
+        set c to peek8(s + 8 + i)
+        if c < 48 or c > 57
+          break
+        end
+        set acc to acc + scale * i2f(c - 48)
+        set scale to scale * 0.1
+        set i to i + 1
+      end
+    end
+  end
+  return sign * acc
+end
+
+# ---- the math functions: V8's fdlibm (src/base/ieee754.cc), line for line -------
+# JavaScript's Math.sin and friends are these exact algorithms, so bare metal
+# gives the hosted runtimes' doubles bit for bit. Constants are their IEEE words.
+
+# The two 32-bit words of a double: the high one signed, as fdlibm's int32_t.
+to __fp_hi with x
+  set h to bit_shr(__as_bits(x), 32)
+  return h - bit_and(h, 0x8000_0000) * 2
+end
+
+to __fp_lo with x
+  return bit_and(__as_bits(x), 0xffff_ffff)
+end
+
+to __rtf_words with hi lo
+  return __as_float(bit_or(bit_shl(bit_and(hi, 0xffff_ffff), 32), lo))
+end
+
+to __rtf_set_hi with x hi
+  return __as_float(bit_or(bit_shl(bit_and(hi, 0xffff_ffff), 32), bit_and(__as_bits(x), 0xffff_ffff)))
+end
+
+to __rtf_set_lo with x lo
+  return __as_float(bit_or(bit_and(__as_bits(x), 0 - 0x1_0000_0000), lo))
+end
+
+# x \xB7 2^n, rounded once (fdlibm's scalbn).
+to __rtf_scalbn with x n
+  set x to __as_float(x)
+  set hx to __fp_hi(x)
+  set k to bit_shr(bit_and(hx, 0x7ff00000), 20)
+  if k is 0
+    if bit_or(__fp_lo(x), bit_and(hx, 0x7fffffff)) is 0
+      return x
+    end
+    set x to x * __f64(0x43500000, 0x00000000)
+    set hx to __fp_hi(x)
+    set k to bit_shr(bit_and(hx, 0x7ff00000), 20) - 54
+    if n < 0 - 50000
+      return __f64(0x01A56E1F, 0xC2F8F359) * x
+    end
+  end
+  if k is 0x7ff
+    return x + x
+  end
+  set k to k + n
+  if k > 0x7fe or n > 50000
+    if hx < 0
+      return __f64(0xFE37E43C, 0x8800759C) * __f64(0x7E37E43C, 0x8800759C)
+    end
+    return __f64(0x7E37E43C, 0x8800759C) * __f64(0x7E37E43C, 0x8800759C)
+  end
+  if k > 0
+    return __rtf_set_hi(x, bit_or(bit_and(hx, 0x800fffff), k * 0x100000))
+  end
+  if k <= 0 - 54
+    if hx < 0
+      return __f64(0x81A56E1F, 0xC2F8F359) * __f64(0x01A56E1F, 0xC2F8F359)
+    end
+    return __f64(0x01A56E1F, 0xC2F8F359) * __f64(0x01A56E1F, 0xC2F8F359)
+  end
+  set k to k + 54
+  set x to __rtf_set_hi(x, bit_or(bit_and(hx, 0x800fffff), k * 0x100000))
+  return x * __f64(0x3C900000, 0x00000000)
+end
+
+to __rtf_exp with x
+  set x to __as_float(x)
+  set hx to __fp_hi(x)
+  set xsb to 0
+  if hx < 0
+    set xsb to 1
+  end
+  set hx to bit_and(hx, 0x7fffffff)
+  if hx >= 0x40862E42
+    if hx >= 0x7FF00000
+      if bit_or(bit_and(hx, 0xFFFFF), __fp_lo(x)) is not 0
+        return x + x
+      end
+      if xsb is 0
+        return x
+      end
+      return 0.0
+    end
+    if x > __f64(0x40862E42, 0xFEFA39EF)
+      return __f64(0x7E37E43C, 0x8800759C) * __f64(0x7E37E43C, 0x8800759C)
+    end
+    if x < __f64(0xC0874910, 0xD52D3051)
+      return __f64(0x01700000, 0x00000000) * __f64(0x01700000, 0x00000000)
+    end
+  end
+  set hi to 0.0
+  set lo to 0.0
+  set k to 0
+  if hx > 0x3FD62E42
+    if hx < 0x3FF0A2B2
+      if x is 1.0
+        return __f64(0x4005BF0A, 0x8B145769)
+      end
+      if xsb is 0
+        set hi to x - __f64(0x3FE62E42, 0xFEE00000)
+        set lo to __f64(0x3DEA39EF, 0x35793C76)
+      else
+        set hi to x - __f64(0xBFE62E42, 0xFEE00000)
+        set lo to __f64(0xBDEA39EF, 0x35793C76)
+      end
+      set k to 1 - xsb - xsb
+    else
+      set half to 0.5
+      if xsb is 1
+        set half to __f64(0xBFE00000, 0x00000000)
+      end
+      set k to f2i(__f64(0x3FF71547, 0x652B82FE) * x + half)
+      set t to i2f(k)
+      set hi to x - t * __f64(0x3FE62E42, 0xFEE00000)
+      set lo to t * __f64(0x3DEA39EF, 0x35793C76)
+    end
+    set x to hi - lo
+  else
+    if hx < 0x3E300000
+      if __f64(0x7E37E43C, 0x8800759C) + x > 1.0
+        return 1.0 + x
+      end
+    end
+  end
+  set t to x * x
+  if k >= 0 - 1021
+    set twopk to __rtf_words(0x3FF00000 + k * 0x100000, 0)
+  else
+    set twopk to __rtf_words(0x3FF00000 + (k + 1000) * 0x100000, 0)
+  end
+  set c to x - t * (__f64(0x3FC55555, 0x5555553E) + t * (__f64(0xBF66C16C, 0x16BEBD93) + t * (__f64(0x3F11566A, 0xAF25DE2C) + t * (__f64(0xBEBBBD41, 0xC5D26BF1) + t * __f64(0x3E663769, 0x72BEA4D0)))))
+  if k is 0
+    return 1.0 - ((x * c) / (c - 2.0) - x)
+  end
+  set y to 1.0 - ((lo - (x * c) / (2.0 - c)) - hi)
+  if k >= 0 - 1021
+    if k is 1024
+      return y * 2.0 * __f64(0x7FE00000, 0x00000000)
+    end
+    return y * twopk
+  end
+  return y * twopk * __f64(0x01700000, 0x00000000)
+end
+
+to __rtf_log with x
+  set x to __as_float(x)
+  set hx to __fp_hi(x)
+  set lx to __fp_lo(x)
+  set k to 0
+  if hx < 0x00100000
+    if bit_or(bit_and(hx, 0x7FFFFFFF), lx) is 0
+      return __rtf_words(0xFFF00000, 0)
+    end
+    if hx < 0
+      return __rtf_words(0x7FF40000, 0)
+    end
+    set k to k - 54
+    set x to x * __f64(0x43500000, 0x00000000)
+    set hx to __fp_hi(x)
+  end
+  if hx >= 0x7FF00000
+    return x + x
+  end
+  set k to k + bit_shr(hx, 20) - 1023
+  set hx to bit_and(hx, 0x000FFFFF)
+  set i to bit_and(hx + 0x95F64, 0x100000)
+  set x to __rtf_set_hi(x, bit_or(hx, bit_xor(i, 0x3FF00000)))
+  set k to k + bit_shr(i, 20)
+  set f to x - 1.0
+  if bit_and(0x000FFFFF, 2 + hx) < 3
+    if f is 0.0
+      if k is 0
+        return 0.0
+      end
+      set dk to i2f(k)
+      return dk * __f64(0x3FE62E42, 0xFEE00000) + dk * __f64(0x3DEA39EF, 0x35793C76)
+    end
+    set rr to f * f * (0.5 - 0.33333333333333333 * f)
+    if k is 0
+      return f - rr
+    end
+    set dk to i2f(k)
+    return dk * __f64(0x3FE62E42, 0xFEE00000) - ((rr - dk * __f64(0x3DEA39EF, 0x35793C76)) - f)
+  end
+  set s to f / (2.0 + f)
+  set dk to i2f(k)
+  set z to s * s
+  set i to hx - 0x6147A
+  set w to z * z
+  set j to 0x6B851 - hx
+  set t1 to w * (__f64(0x3FD99999, 0x9997FA04) + w * (__f64(0x3FCC71C5, 0x1D8E78AF) + w * __f64(0x3FC39A09, 0xD078C69F)))
+  set t2 to z * (__f64(0x3FE55555, 0x55555593) + w * (__f64(0x3FD24924, 0x94229359) + w * (__f64(0x3FC74664, 0x96CB03DE) + w * __f64(0x3FC2F112, 0xDF3E5244))))
+  set i to bit_or(i, j)
+  set rr to t2 + t1
+  if i > 0
+    set hfsq to 0.5 * f * f
+    if k is 0
+      return f - (hfsq - s * (hfsq + rr))
+    end
+    return dk * __f64(0x3FE62E42, 0xFEE00000) - ((hfsq - (s * (hfsq + rr) + dk * __f64(0x3DEA39EF, 0x35793C76))) - f)
+  end
+  if k is 0
+    return f - s * (f - rr)
+  end
+  return dk * __f64(0x3FE62E42, 0xFEE00000) - ((s * (f - rr) - dk * __f64(0x3DEA39EF, 0x35793C76)) - f)
+end
+
+# ---- trigonometry ----------------------------------------------------------------
+
+# fdlibm's constant tables, built once into the heap: 0 = 2/pi in 24-bit
+# pieces, 1 = high words of n\xB7pi/2, 2 = pi/2 in 24-bit pieces.
+to __fp_table with which
+  set slot to link_addr("sdev_fmath") + 1024 + which * 8
+  set t to peek64(slot)
+  if t is 0
+    if which is 0
+      set t to __as_bits([0xA2F983, 0x6E4E44, 0x1529FC, 0x2757D1, 0xF534DD, 0xC0DB62, 0x95993C, 0x439041, 0xFE5163, 0xABDEBB, 0xC561B7, 0x246E3A, 0x424DD2, 0xE00649, 0x2EEA09, 0xD1921C, 0xFE1DEB, 0x1CB129, 0xA73EE8, 0x8235F5, 0x2EBB44, 0x84E99C, 0x7026B4, 0x5F7E41, 0x3991D6, 0x398353, 0x39F49C, 0x845F8B, 0xBDF928, 0x3B1FF8, 0x97FFDE, 0x05980F, 0xEF2F11, 0x8B5A0A, 0x6D1F6D, 0x367ECF, 0x27CB09, 0xB74F46, 0x3F669E, 0x5FEA2D, 0x7527BA, 0xC7EBE5, 0xF17B3D, 0x0739F7, 0x8A5292, 0xEA6BFB, 0x5FB11F, 0x8D5D08, 0x560330, 0x46FC7B, 0x6BABF0, 0xCFBC20, 0x9AF436, 0x1DA9E3, 0x91615E, 0xE61B08, 0x659985, 0x5F14A0, 0x68408D, 0xFFD880, 0x4D7327, 0x310606, 0x1556CA, 0x73A8C9, 0x60E27B, 0xC08C6B])
+    end
+    if which is 1
+      set t to __as_bits([0x3FF921FB, 0x400921FB, 0x4012D97C, 0x401921FB, 0x401F6A7A, 0x4022D97C, 0x4025FDBB, 0x402921FB, 0x402C463A, 0x402F6A7A, 0x4031475C, 0x4032D97C, 0x40346B9C, 0x4035FDBB, 0x40378FDB, 0x403921FB, 0x403AB41B, 0x403C463A, 0x403DD85A, 0x403F6A7A, 0x40407E4C, 0x4041475C, 0x4042106C, 0x4042D97C, 0x4043A28C, 0x40446B9C, 0x404534AC, 0x4045FDBB, 0x4046C6CB, 0x40478FDB, 0x404858EB, 0x404921FB])
+    end
+    if which is 2
+      set t to __as_bits([__f64(0x3FF921FB, 0x40000000), __f64(0x3E74442D, 0x00000000), __f64(0x3CF84698, 0x80000000), __f64(0x3B78CC51, 0x60000000), __f64(0x39F01B83, 0x80000000), __f64(0x387A2520, 0x40000000), __f64(0x36E38222, 0x80000000), __f64(0x3569F31D, 0x00000000)])
+    end
+    set _ to poke64(slot, t)
+  end
+  return t
+end
+
+to __rtf_ksin with x y iy
+  set x to __as_float(x)
+  set y to __as_float(y)
+  set ix to bit_and(__fp_hi(x), 0x7FFFFFFF)
+  if ix < 0x3E400000
+    if f2i(x) is 0
+      return x
+    end
+  end
+  set z to x * x
+  set v to z * x
+  set r to __f64(0x3F811111, 0x1110F8A6) + z * (__f64(0xBF2A01A0, 0x19C161D5) + z * (__f64(0x3EC71DE3, 0x57B1FE7D) + z * (__f64(0xBE5AE5E6, 0x8A2B9CEB) + z * __f64(0x3DE5D93A, 0x5ACFD57C))))
+  if iy is 0
+    return x + v * (__f64(0xBFC55555, 0x55555549) + z * r)
+  end
+  return x - ((z * (0.5 * y - v * r) - y) - v * __f64(0xBFC55555, 0x55555549))
+end
+
+to __rtf_kcos with x y
+  set x to __as_float(x)
+  set y to __as_float(y)
+  set ix to bit_and(__fp_hi(x), 0x7FFFFFFF)
+  if ix < 0x3E400000
+    if f2i(x) is 0
+      return 1.0
+    end
+  end
+  set z to x * x
+  set r to z * (__f64(0x3FA55555, 0x5555554C) + z * (__f64(0xBF56C16C, 0x16C15177) + z * (__f64(0x3EFA01A0, 0x19CB1590) + z * (__f64(0xBE927E4F, 0x809C52AD) + z * (__f64(0x3E21EE9E, 0xBDB4B1C4) + z * __f64(0xBDA8FAE9, 0xBE8838D4))))))
+  if ix < 0x3FD33333
+    return 1.0 - (0.5 * z - (z * r - x * y))
+  end
+  if ix > 0x3FE90000
+    set qx to 0.28125
+  else
+    set qx to __rtf_words(ix - 0x00200000, 0)
+  end
+  set iz to 0.5 * z - qx
+  set a to 1.0 - qx
+  return a - (iz - (z * r - x * y))
+end
+
+to __rtf_ktan with x y iy
+  set x to __as_float(x)
+  set y to __as_float(y)
+  set hx to __fp_hi(x)
+  set ix to bit_and(hx, 0x7FFFFFFF)
+  if ix < 0x3E300000
+    if f2i(x) is 0
+      if bit_or(bit_or(ix, __fp_lo(x)), iy + 1) is 0
+        return 1.0 / fabs(x)
+      end
+      if iy is 1
+        return x
+      end
+      set w to x + y
+      set z to __rtf_set_lo(w, 0)
+      set v to y - (z - x)
+      set a to __f64(0xBFF00000, 0x00000000) / w
+      set t to __rtf_set_lo(a, 0)
+      set s to 1.0 + t * z
+      return t + a * (s + t * v)
+    end
+  end
+  if ix >= 0x3FE59428
+    if hx < 0
+      set x to fneg(x)
+      set y to fneg(y)
+    end
+    set z to __f64(0x3FE921FB, 0x54442D18) - x
+    set w to __f64(0x3C81A626, 0x33145C07) - y
+    set x to z + w
+    set y to 0.0
+  end
+  set z to x * x
+  set w to z * z
+  set r to __f64(0x3FC11111, 0x1110FE7A) + w * (__f64(0x3F9664F4, 0x8406D637) + w * (__f64(0x3F6D6D22, 0xC9560328) + w * (__f64(0x3F4344D8, 0xF2F26501) + w * (__f64(0x3F147E88, 0xA03792A6) + w * __f64(0xBEF375CB, 0xDB605373)))))
+  set v to z * (__f64(0x3FABA1BA, 0x1BB341FE) + w * (__f64(0x3F8226E3, 0xE96E8493) + w * (__f64(0x3F57DBC8, 0xFEE08315) + w * (__f64(0x3F3026F7, 0x1A8D1068) + w * (__f64(0x3F12B80F, 0x32F0A7E9) + w * __f64(0x3EFB2A70, 0x74BF7AD4))))))
+  set s to z * x
+  set r to y + z * (s * (r + v) + y)
+  set r to r + __f64(0x3FD55555, 0x55555563) * s
+  set w to x + r
+  if ix >= 0x3FE59428
+    set v to i2f(iy)
+    set sign to 1.0
+    if hx < 0
+      set sign to __f64(0xBFF00000, 0x00000000)
+    end
+    return sign * (v - 2.0 * (x - (w * w / (w + v) - r)))
+  end
+  if iy is 1
+    return w
+  end
+  set z to __rtf_set_lo(w, 0)
+  set v to r - (z - x)
+  set a to __f64(0xBFF00000, 0x00000000) / w
+  set t to __rtf_set_lo(a, 0)
+  set s to 1.0 + t * z
+  return t + a * (s + t * v)
+end
+
+# x reduced by n\xB7pi/2: returns n, with the remainder as two doubles at
+# sdev_fmath + 0 and + 8.
+to __fp_rem_pio2 with x
+  set x to __as_float(x)
+  set fm to link_addr("sdev_fmath")
+  set hx to __fp_hi(x)
+  set ix to bit_and(hx, 0x7FFFFFFF)
+  if ix <= 0x3FE921FB
+    set _ to poke64(fm, x)
+    set _ to poke64(fm + 8, 0)
+    return 0
+  end
+  if ix < 0x4002D97C
+    if hx > 0
+      set z to x - __f64(0x3FF921FB, 0x54400000)
+      if ix is not 0x3FF921FB
+        set y0 to z - __f64(0x3DD0B461, 0x1A626331)
+        set y1 to (z - y0) - __f64(0x3DD0B461, 0x1A626331)
+      else
+        set z to z - __f64(0x3DD0B461, 0x1A600000)
+        set y0 to z - __f64(0x3BA3198A, 0x2E037073)
+        set y1 to (z - y0) - __f64(0x3BA3198A, 0x2E037073)
+      end
+      set _ to poke64(fm, y0)
+      set _ to poke64(fm + 8, y1)
+      return 1
+    end
+    set z to x + __f64(0x3FF921FB, 0x54400000)
+    if ix is not 0x3FF921FB
+      set y0 to z + __f64(0x3DD0B461, 0x1A626331)
+      set y1 to (z - y0) + __f64(0x3DD0B461, 0x1A626331)
+    else
+      set z to z + __f64(0x3DD0B461, 0x1A600000)
+      set y0 to z + __f64(0x3BA3198A, 0x2E037073)
+      set y1 to (z - y0) + __f64(0x3BA3198A, 0x2E037073)
+    end
+    set _ to poke64(fm, y0)
+    set _ to poke64(fm + 8, y1)
+    return 0 - 1
+  end
+  if ix <= 0x413921FB
+    set t to fabs(x)
+    set n to f2i(t * __f64(0x3FE45F30, 0x6DC9C883) + 0.5)
+    set fnn to i2f(n)
+    set r to t - fnn * __f64(0x3FF921FB, 0x54400000)
+    set w to fnn * __f64(0x3DD0B461, 0x1A626331)
+    set quick to 0
+    if n < 32
+      if ix is not peek64(__fp_table(1) + 8 * n)
+        set quick to 1
+      end
+    end
+    set y0 to r - w
+    if quick is 0
+      set j to bit_shr(ix, 20)
+      set i to j - bit_and(bit_shr(__as_bits(y0), 52), 0x7FF)
+      if i > 16
+        set t to r
+        set w to fnn * __f64(0x3DD0B461, 0x1A600000)
+        set r to t - w
+        set w to fnn * __f64(0x3BA3198A, 0x2E037073) - ((t - r) - w)
+        set y0 to r - w
+        set i to j - bit_and(bit_shr(__as_bits(y0), 52), 0x7FF)
+        if i > 49
+          set t to r
+          set w to fnn * __f64(0x3BA3198A, 0x2E000000)
+          set r to t - w
+          set w to fnn * __f64(0x397B839A, 0x252049C1) - ((t - r) - w)
+          set y0 to r - w
+        end
+      end
+    end
+    set y1 to (r - y0) - w
+    if hx < 0
+      set _ to poke64(fm, fneg(y0))
+      set _ to poke64(fm + 8, fneg(y1))
+      return 0 - n
+    end
+    set _ to poke64(fm, y0)
+    set _ to poke64(fm + 8, y1)
+    return n
+  end
+  if ix >= 0x7FF00000
+    set _ to poke64(fm, x - x)
+    set _ to poke64(fm + 8, x - x)
+    return 0
+  end
+  # Large: |x| as three 24-bit pieces, then the general reduction.
+  set e0 to bit_shr(ix, 20) - 1046
+  set z to __rtf_words(ix - e0 * 0x100000, __fp_lo(x))
+  set tx to fm + 16
+  set i to 0
+  while i < 2
+    set piece to i2f(f2i(z))
+    set _ to poke64(tx + i * 8, piece)
+    set z to (z - piece) * __f64(0x41700000, 0x00000000)
+    set i to i + 1
+  end
+  set _ to poke64(tx + 16, z)
+  set nx to 3
+  while __as_float(peek64(tx + (nx - 1) * 8)) is 0.0
+    set nx to nx - 1
+  end
+  set n to __fp_kernel_rem_pio2(e0, nx)
+  if hx < 0
+    set _ to poke64(fm, fneg(__as_float(peek64(fm))))
+    set _ to poke64(fm + 8, fneg(__as_float(peek64(fm + 8))))
+    return 0 - n
+  end
+  return n
+end
+
+# fdlibm's __kernel_rem_pio2 with prec = 2, over sdev_fmath: x[] at 16,
+# iq[] at 64, f[] at 224, fq[] at 384, q[] at 544.
+to __fp_kernel_rem_pio2 with e0 nx
+  set fm to link_addr("sdev_fmath")
+  set xs to fm + 16
+  set iq to fm + 64
+  set fa to fm + 224
+  set fq to fm + 384
+  set q to fm + 544
+  set ipio2 to __fp_table(0) + 8
+  set pio2 to __fp_table(2) + 8
+  set jk to 4
+  set jp to jk
+  set jx to nx - 1
+  set jv to (e0 - 3) / 24
+  if jv < 0
+    set jv to 0
+  end
+  set q0 to e0 - 24 * (jv + 1)
+  set j to jv - jx
+  set m to jx + jk
+  set i to 0
+  while i <= m
+    if j < 0
+      set _ to poke64(fa + i * 8, 0.0)
+    else
+      set _ to poke64(fa + i * 8, i2f(peek64(ipio2 + j * 8)))
+    end
+    set i to i + 1
+    set j to j + 1
+  end
+  set i to 0
+  while i <= jk
+    set fw to 0.0
+    set j to 0
+    while j <= jx
+      set fw to fw + __as_float(peek64(xs + j * 8)) * __as_float(peek64(fa + (jx + i - j) * 8))
+      set j to j + 1
+    end
+    set _ to poke64(q + i * 8, fw)
+    set i to i + 1
+  end
+  set jz to jk
+  while 1
+    set i to 0
+    set j to jz
+    set z to __as_float(peek64(q + jz * 8))
+    while j > 0
+      set fw to i2f(f2i(__f64(0x3E700000, 0x00000000) * z))
+      set _ to poke64(iq + i * 8, f2i(z - __f64(0x41700000, 0x00000000) * fw))
+      set z to __as_float(peek64(q + (j - 1) * 8)) + fw
+      set i to i + 1
+      set j to j - 1
+    end
+    set z to __rtf_scalbn(z, q0)
+    set z to z - 8.0 * ffloor(z * 0.125)
+    set n to f2i(z)
+    set z to z - i2f(n)
+    set ih to 0
+    if q0 > 0
+      set i to bit_shr(peek64(iq + (jz - 1) * 8), 24 - q0)
+      set n to n + i
+      set _ to poke64(iq + (jz - 1) * 8, peek64(iq + (jz - 1) * 8) - bit_shl(i, 24 - q0))
+      set ih to bit_shr(peek64(iq + (jz - 1) * 8), 23 - q0)
+    else
+      if q0 is 0
+        set ih to bit_shr(peek64(iq + (jz - 1) * 8), 23)
+      else
+        if z >= 0.5
+          set ih to 2
+        end
+      end
+    end
+    if ih > 0
+      set n to n + 1
+      set carry to 0
+      set i to 0
+      while i < jz
+        set j to peek64(iq + i * 8)
+        if carry is 0
+          if j is not 0
+            set carry to 1
+            set _ to poke64(iq + i * 8, 0x1000000 - j)
+          end
+        else
+          set _ to poke64(iq + i * 8, 0xFFFFFF - j)
+        end
+        set i to i + 1
+      end
+      if q0 is 1
+        set _ to poke64(iq + (jz - 1) * 8, bit_and(peek64(iq + (jz - 1) * 8), 0x7FFFFF))
+      end
+      if q0 is 2
+        set _ to poke64(iq + (jz - 1) * 8, bit_and(peek64(iq + (jz - 1) * 8), 0x3FFFFF))
+      end
+      if ih is 2
+        set z to 1.0 - z
+        if carry is not 0
+          set z to z - __rtf_scalbn(1.0, q0)
+        end
+      end
+    end
+    set again to 0
+    if z is 0.0
+      set j to 0
+      set i to jz - 1
+      while i >= jk
+        set j to bit_or(j, peek64(iq + i * 8))
+        set i to i - 1
+      end
+      if j is 0
+        set k to 1
+        while jk >= k and peek64(iq + (jk - k) * 8) is 0
+          set k to k + 1
+        end
+        set i to jz + 1
+        while i <= jz + k
+          set _ to poke64(fa + (jx + i) * 8, i2f(peek64(ipio2 + (jv + i) * 8)))
+          set fw to 0.0
+          set j to 0
+          while j <= jx
+            set fw to fw + __as_float(peek64(xs + j * 8)) * __as_float(peek64(fa + (jx + i - j) * 8))
+            set j to j + 1
+          end
+          set _ to poke64(q + i * 8, fw)
+          set i to i + 1
+        end
+        set jz to jz + k
+        set again to 1
+      end
+    end
+    if again is 0
+      break
+    end
+  end
+  if z is 0.0
+    set jz to jz - 1
+    set q0 to q0 - 24
+    while peek64(iq + jz * 8) is 0
+      set jz to jz - 1
+      set q0 to q0 - 24
+    end
+  else
+    set z to __rtf_scalbn(z, 0 - q0)
+    if z >= __f64(0x41700000, 0x00000000)
+      set fw to i2f(f2i(__f64(0x3E700000, 0x00000000) * z))
+      set _ to poke64(iq + jz * 8, f2i(z - __f64(0x41700000, 0x00000000) * fw))
+      set jz to jz + 1
+      set q0 to q0 + 24
+      set _ to poke64(iq + jz * 8, f2i(fw))
+    else
+      set _ to poke64(iq + jz * 8, f2i(z))
+    end
+  end
+  set fw to __rtf_scalbn(1.0, q0)
+  set i to jz
+  while i >= 0
+    set _ to poke64(q + i * 8, fw * i2f(peek64(iq + i * 8)))
+    set fw to fw * __f64(0x3E700000, 0x00000000)
+    set i to i - 1
+  end
+  set i to jz
+  while i >= 0
+    set fw to 0.0
+    set k to 0
+    while k <= jp and k <= jz - i
+      set fw to fw + __as_float(peek64(pio2 + k * 8)) * __as_float(peek64(q + (i + k) * 8))
+      set k to k + 1
+    end
+    set _ to poke64(fq + (jz - i) * 8, fw)
+    set i to i - 1
+  end
+  set fw to 0.0
+  set i to jz
+  while i >= 0
+    set fw to fw + __as_float(peek64(fq + i * 8))
+    set i to i - 1
+  end
+  if ih is 0
+    set _ to poke64(fm, fw)
+  else
+    set _ to poke64(fm, fneg(fw))
+  end
+  set fw to __as_float(peek64(fq)) - fw
+  set i to 1
+  while i <= jz
+    set fw to fw + __as_float(peek64(fq + i * 8))
+    set i to i + 1
+  end
+  if ih is 0
+    set _ to poke64(fm + 8, fw)
+  else
+    set _ to poke64(fm + 8, fneg(fw))
+  end
+  return bit_and(n, 7)
+end
+
+to __rtf_sin with x
+  set x to __as_float(x)
+  set ix to bit_and(__fp_hi(x), 0x7FFFFFFF)
+  if ix <= 0x3FE921FB
+    return __rtf_ksin(x, 0.0, 0)
+  end
+  if ix >= 0x7FF00000
+    return x - x
+  end
+  set n to bit_and(__fp_rem_pio2(x), 3)
+  set fm to link_addr("sdev_fmath")
+  set y0 to __as_float(peek64(fm))
+  set y1 to __as_float(peek64(fm + 8))
+  if n is 0
+    return __rtf_ksin(y0, y1, 1)
+  end
+  if n is 1
+    return __rtf_kcos(y0, y1)
+  end
+  if n is 2
+    return fneg(__rtf_ksin(y0, y1, 1))
+  end
+  return fneg(__rtf_kcos(y0, y1))
+end
+
+to __rtf_cos with x
+  set x to __as_float(x)
+  set ix to bit_and(__fp_hi(x), 0x7FFFFFFF)
+  if ix <= 0x3FE921FB
+    return __rtf_kcos(x, 0.0)
+  end
+  if ix >= 0x7FF00000
+    return x - x
+  end
+  set n to bit_and(__fp_rem_pio2(x), 3)
+  set fm to link_addr("sdev_fmath")
+  set y0 to __as_float(peek64(fm))
+  set y1 to __as_float(peek64(fm + 8))
+  if n is 0
+    return __rtf_kcos(y0, y1)
+  end
+  if n is 1
+    return fneg(__rtf_ksin(y0, y1, 1))
+  end
+  if n is 2
+    return fneg(__rtf_kcos(y0, y1))
+  end
+  return __rtf_ksin(y0, y1, 1)
+end
+
+to __rtf_tan with x
+  set x to __as_float(x)
+  set ix to bit_and(__fp_hi(x), 0x7FFFFFFF)
+  if ix <= 0x3FE921FB
+    return __rtf_ktan(x, 0.0, 1)
+  end
+  if ix >= 0x7FF00000
+    return x - x
+  end
+  set n to __fp_rem_pio2(x)
+  set fm to link_addr("sdev_fmath")
+  return __rtf_ktan(__as_float(peek64(fm)), __as_float(peek64(fm + 8)), 1 - bit_and(n, 1) * 2)
+end
+
+# ---- pow -------------------------------------------------------------------------
+
+to __rtf_pow with x y
+  set x to __as_float(x)
+  set y to __as_float(y)
+  set hx to __fp_hi(x)
+  set lx to __fp_lo(x)
+  set hy to __fp_hi(y)
+  set ly to __fp_lo(y)
+  set ix to bit_and(hx, 0x7fffffff)
+  set iy to bit_and(hy, 0x7fffffff)
+  if bit_or(iy, ly) is 0
+    return 1.0
+  end
+  if ix > 0x7ff00000 or (ix is 0x7ff00000 and lx is not 0) or iy > 0x7ff00000 or (iy is 0x7ff00000 and ly is not 0)
+    return x + y
+  end
+  # yisint: 0 not an integer, 1 an odd integer, 2 an even one (x < 0 only)
+  set yisint to 0
+  if hx < 0
+    if iy >= 0x43400000
+      set yisint to 2
+    else
+      if iy >= 0x3ff00000
+        set k to bit_shr(iy, 20) - 0x3ff
+        if k > 20
+          set j to bit_shr(ly, 52 - k)
+          if bit_shl(j, 52 - k) is ly
+            set yisint to 2 - bit_and(j, 1)
+          end
+        else
+          if ly is 0
+            set j to bit_shr(iy, 20 - k)
+            if bit_shl(j, 20 - k) is iy
+              set yisint to 2 - bit_and(j, 1)
+            end
+          end
+        end
+      end
+    end
+  end
+  if ly is 0
+    if iy is 0x7ff00000
+      if bit_or(ix - 0x3ff00000, lx) is 0
+        return y - y
+      end
+      if ix >= 0x3ff00000
+        if hy >= 0
+          return y
+        end
+        return 0.0
+      end
+      if hy < 0
+        return fneg(y)
+      end
+      return 0.0
+    end
+    if iy is 0x3ff00000
+      if hy < 0
+        return 1.0 / x
+      end
+      return x
+    end
+    if hy is 0x40000000
+      return x * x
+    end
+    if hy is 0x3fe00000
+      if hx >= 0
+        return fsqrt(x)
+      end
+    end
+  end
+  set ax to fabs(x)
+  if lx is 0
+    if ix is 0x7ff00000 or ix is 0 or ix is 0x3ff00000
+      set z to ax
+      if hy < 0
+        set z to 1.0 / z
+      end
+      if hx < 0
+        if bit_or(ix - 0x3ff00000, yisint) is 0
+          set z to __rtf_words(0x7FF40000, 0)
+        else
+          if yisint is 1
+            set z to fneg(z)
+          end
+        end
+      end
+      return z
+    end
+  end
+  set n to 1
+  if hx < 0
+    set n to 0
+  end
+  if bit_or(n, yisint) is 0
+    return __rtf_words(0x7FF40000, 0)
+  end
+  set s to 1.0
+  if n is 0 and yisint is 1
+    set s to __f64(0xBFF00000, 0x00000000)
+  end
+  if iy > 0x41e00000
+    if iy > 0x43f00000
+      if ix <= 0x3fefffff
+        if hy < 0
+          return __f64(0x7E37E43C, 0x8800759C) * __f64(0x7E37E43C, 0x8800759C)
+        end
+        return __f64(0x01A56E1F, 0xC2F8F359) * __f64(0x01A56E1F, 0xC2F8F359)
+      end
+      if ix >= 0x3ff00000
+        if hy > 0
+          return __f64(0x7E37E43C, 0x8800759C) * __f64(0x7E37E43C, 0x8800759C)
+        end
+        return __f64(0x01A56E1F, 0xC2F8F359) * __f64(0x01A56E1F, 0xC2F8F359)
+      end
+    end
+    if ix < 0x3fefffff
+      if hy < 0
+        return s * __f64(0x7E37E43C, 0x8800759C) * __f64(0x7E37E43C, 0x8800759C)
+      end
+      return s * __f64(0x01A56E1F, 0xC2F8F359) * __f64(0x01A56E1F, 0xC2F8F359)
+    end
+    if ix > 0x3ff00000
+      if hy > 0
+        return s * __f64(0x7E37E43C, 0x8800759C) * __f64(0x7E37E43C, 0x8800759C)
+      end
+      return s * __f64(0x01A56E1F, 0xC2F8F359) * __f64(0x01A56E1F, 0xC2F8F359)
+    end
+    set t to ax - 1.0
+    set w to (t * t) * (0.5 - t * (0.3333333333333333333333 - t * 0.25))
+    set u to __f64(0x3FF71547, 0x60000000) * t
+    set v to t * __f64(0x3E54AE0B, 0xF85DDF44) - w * __f64(0x3FF71547, 0x652B82FE)
+    set t1 to __rtf_set_lo(u + v, 0)
+    set t2 to v - (t1 - u)
+  else
+    set t1 to __rtf_pow_log2(ax, ix)
+    set t2 to __as_float(peek64(link_addr("sdev_fmath") + 16))
+  end
+  # (y1 + y2) \xB7 (t1 + t2), then 2^that.
+  set y1 to __rtf_set_lo(y, 0)
+  set p_l to (y - y1) * t1 + y * t2
+  set p_h to y1 * t1
+  set z to p_l + p_h
+  set j to __fp_hi(z)
+  set i to __fp_lo(z)
+  if j >= 0x40900000
+    if bit_or(j - 0x40900000, i) is not 0
+      return s * __f64(0x7E37E43C, 0x8800759C) * __f64(0x7E37E43C, 0x8800759C)
+    end
+    if p_l + __f64(0x3C971547, 0x652B82FE) > z - p_h
+      return s * __f64(0x7E37E43C, 0x8800759C) * __f64(0x7E37E43C, 0x8800759C)
+    end
+  else
+    if bit_and(j, 0x7fffffff) >= 0x4090cc00
+      if bit_or(bit_and(j - 0xc090cc00, 0xffff_ffff), i) is not 0
+        return s * __f64(0x01A56E1F, 0xC2F8F359) * __f64(0x01A56E1F, 0xC2F8F359)
+      end
+      if p_l <= z - p_h
+        return s * __f64(0x01A56E1F, 0xC2F8F359) * __f64(0x01A56E1F, 0xC2F8F359)
+      end
+    end
+  end
+  set i to bit_and(j, 0x7fffffff)
+  set k to bit_shr(i, 20) - 0x3ff
+  set n to 0
+  if i > 0x3fe00000
+    set n to j + bit_shr(0x00100000, k + 1)
+    set k to bit_shr(bit_and(n, 0x7fffffff), 20) - 0x3ff
+    set t to __rtf_words(bit_and(n, bit_not(bit_shr(0x000fffff, k))), 0)
+    set n to bit_shr(bit_or(bit_and(n, 0x000fffff), 0x00100000), 20 - k)
+    if j < 0
+      set n to 0 - n
+    end
+    set p_h to p_h - t
+  end
+  set t to __rtf_set_lo(p_l + p_h, 0)
+  set u to t * __f64(0x3FE62E43, 0x00000000)
+  set v to (p_l - (t - p_h)) * __f64(0x3FE62E42, 0xFEFA39EF) + t * __f64(0xBE205C61, 0x0CA86C39)
+  set z to u + v
+  set w to v - (z - u)
+  set t to z * z
+  set t1 to z - t * (__f64(0x3FC55555, 0x5555553E) + t * (__f64(0xBF66C16C, 0x16BEBD93) + t * (__f64(0x3F11566A, 0xAF25DE2C) + t * (__f64(0xBEBBBD41, 0xC5D26BF1) + t * __f64(0x3E663769, 0x72BEA4D0)))))
+  set r to (z * t1) / ((t1 - 2.0) - (w + z * w))
+  set z to 1.0 - (r - z)
+  set j to __fp_hi(z) + n * 0x100000
+  if j < 0x100000
+    set z to __rtf_scalbn(z, n)
+  else
+    set z to __rtf_set_hi(z, __fp_hi(z) + n * 0x100000)
+  end
+  return s * z
+end
+
+# pow's log2(ax) = t1 + t2 for |y| <= 2^31: returns t1, leaves t2 at
+# sdev_fmath + 16. (ix is ax's high word.)
+to __rtf_pow_log2 with ax ix
+  set ax to __as_float(ax)
+  set n to 0
+  if ix < 0x00100000
+    set ax to ax * __f64(0x43400000, 0x00000000)
+    set n to n - 53
+    set ix to __fp_hi(ax)
+  end
+  set n to n + bit_shr(ix, 20) - 0x3ff
+  set j to bit_and(ix, 0x000fffff)
+  set ix to bit_or(j, 0x3ff00000)
+  set k to 0
+  if j > 0x3988E
+    if j < 0xBB67A
+      set k to 1
+    else
+      set n to n + 1
+      set ix to ix - 0x00100000
+    end
+  end
+  set ax to __rtf_set_hi(ax, ix)
+  set bp to 1.0
+  set dp_h to 0.0
+  set dp_l to 0.0
+  if k is 1
+    set bp to 1.5
+    set dp_h to __f64(0x3FE2B803, 0x40000000)
+    set dp_l to __f64(0x3E4CFDEB, 0x43CFD006)
+  end
+  set u to ax - bp
+  set v to 1.0 / (ax + bp)
+  set ss to u * v
+  set s_h to __rtf_set_lo(ss, 0)
+  set t_h to __rtf_words(bit_or(bit_shr(ix, 1), 0x20000000) + 0x00080000 + k * 0x40000, 0)
+  set t_l to ax - (t_h - bp)
+  set s_l to v * ((u - s_h * t_h) - s_h * t_l)
+  set s2 to ss * ss
+  set r to s2 * s2 * (__f64(0x3FE33333, 0x33333303) + s2 * (__f64(0x3FDB6DB6, 0xDB6FABFF) + s2 * (__f64(0x3FD55555, 0x518F264D) + s2 * (__f64(0x3FD17460, 0xA91D4101) + s2 * (__f64(0x3FCD864A, 0x93C9DB65) + s2 * __f64(0x3FCA7E28, 0x4A454EEF))))))
+  set r to r + s_l * (s_h + ss)
+  set s2 to s_h * s_h
+  set t_h to __rtf_set_lo(3.0 + s2 + r, 0)
+  set t_l to r - ((t_h - 3.0) - s2)
+  set u to s_h * t_h
+  set v to s_l * t_h + t_l * ss
+  set p_h to __rtf_set_lo(u + v, 0)
+  set p_l to v - (p_h - u)
+  set z_h to __f64(0x3FEEC709, 0xE0000000) * p_h
+  set z_l to __f64(0xBE3E2FE0, 0x145B01F5) * p_h + p_l * __f64(0x3FEEC709, 0xDC3A03FD) + dp_l
+  set t to i2f(n)
+  set t1 to __rtf_set_lo(((z_h + z_l) + dp_h) + t, 0)
+  set _ to poke64(link_addr("sdev_fmath") + 16, z_l - (((t1 - t) - dp_h) - z_h))
+  return t1
+end
+
+# The math builtins. sin, cos and tan share sdev_fmath, so interrupts wait.
+to __rt_fsin with x
+  set saved to __rt_irq_save()
+  set r to __rtf_sin(x)
+  set _ to __rt_irq_restore(saved)
+  return r
+end
+
+to __rt_fcos with x
+  set saved to __rt_irq_save()
+  set r to __rtf_cos(x)
+  set _ to __rt_irq_restore(saved)
+  return r
+end
+
+to __rt_ftan with x
+  set saved to __rt_irq_save()
+  set r to __rtf_tan(x)
+  set _ to __rt_irq_restore(saved)
+  return r
+end
+
+to __rt_fexp with x
+  return __rtf_exp(x)
+end
+
+to __rt_flog with x
+  return __rtf_log(x)
+end
+
+to __rt_fpow with x y
+  set saved to __rt_irq_save()
+  set r to __rtf_pow(x, y)
+  set _ to __rt_irq_restore(saved)
+  return r
+end
+`, "runtime-aarch64.sdev": '# The AArch64 machine for runtime-common.sdev, written in SDEV: the PL011\n# serial port, the GICv2 interrupt controller, the Arm timer\'s time slices and\n# the exception frame a new task starts from. runtime-aarch64.s keeps boot, the\n# vectors, the register-file save/restore and the scheduler\'s switch.\n\n# ---- serial port: PL011 at __uart_base -----------------------------------------\n\nto __rt_putc with c\n  set uart to link_addr("__uart_base")\n  while bit_and(peek32(uart + 0x18), 32) is not 0   # UARTFR.TXFF: FIFO full\n    set _ to 0\n  end\n  return poke8(uart, c)                               # UARTDR\nend\n\n# ---- interrupt mask ---------------------------------------------------------------\n\n# DAIF as it was, then IRQs masked.\nto __rt_irq_save\n  set daif to sysreg_read("daif")\n  set _ to interrupts_off()\n  return daif\nend\n\nto __rt_irq_restore with daif\n  return sysreg_write("daif", daif)\nend\n\n# ---- GICv2 --------------------------------------------------------------------------\n\n# The distributor and this core\'s CPU interface, turned on once.\nto __rt_gic_init\n  set ready to link_addr("sdev_gic_ready")\n  if peek64(ready) is 0\n    set _ to poke64(ready, 1)\n    set _ to poke32(link_addr("__gicd_base"), 1)          # GICD_CTLR: forward interrupts\n    set gicc to link_addr("__gicc_base")\n    set _ to poke32(gicc + 0x04, 0xff)                   # GICC_PMR: every priority\n    set _ to poke32(gicc, 1)                             # GICC_CTLR: signal the core\n  end\n  return 0\nend\n\n# Enable interrupt id: priority 0xa0, routed to core 0.\nto __rt_irq_enable with id\n  set _ to __rt_gic_init()\n  set gicd to link_addr("__gicd_base")\n  set _ to poke8(gicd + 0x400 + id, 0xa0)               # GICD_IPRIORITYR\n  if id >= 32                                          # SGIs/PPIs: always their own core\n    set _ to poke8(gicd + 0x800 + id, 1)                # GICD_ITARGETSR: core 0\n  end\n  return poke32(gicd + 0x100 + bit_shr(id, 5) * 4, bit_shl(1, bit_and(id, 31)))   # GICD_ISENABLER\nend\n\nto __rt_irq_disable with id\n  set gicd to link_addr("__gicd_base")\n  return poke32(gicd + 0x180 + bit_shr(id, 5) * 4, bit_shl(1, bit_and(id, 31)))   # GICD_ICENABLER\nend\n\n# Software interrupt id 0..15, sent to this core.\nto __rt_irq_trigger with id\n  set _ to __rt_gic_init()\n  set _ to poke32(link_addr("__gicd_base") + 0xf00, bit_or(bit_and(id, 15), 0x10000))   # GICD_SGIR \u2192 core 0\n  return barrier()\nend\n\n# ---- tasks ----------------------------------------------------------------------------\n\n# Switch tasks every `ticks` timer counts (0: only when they yield).\nto __rt_tasks_preempt with ticks\n  # Stop the timer before giving the timer interrupt back: a tick arriving with\n  # the slice already 0 would find nobody to re-arm it.\n  set _ to sysreg_write("cntp_ctl_el0", 0)\n  set _ to poke64(link_addr("sdev_slice"), ticks)\n  if ticks is 0\n    return 0\n  end\n  set _ to __rt_irq_enable(30)\n  set _ to sysreg_write("cntp_tval_el0", ticks)\n  set _ to sysreg_write("cntp_ctl_el0", 1)\n  return interrupts_on()\nend\n\n# The 800-byte exception frame (runtime-aarch64.s SAVE_FRAME) that "returns"\n# into sdev_task_entry with x0 = arg and x1 = fn, at EL1h with interrupt mask\n# `daif` (the spawner\'s, from __rt_irq_save).\nto __rt_task_frame with frame fn arg daif\n  set _ to poke64(frame, arg)                          # x0\n  set _ to poke64(frame + 8, fn)                       # x1\n  set _ to poke64(frame + 224, 0)                      # x28\n  set _ to poke64(frame + 232, 0)                      # x29\n  set _ to poke64(frame + 240, 0)                      # x30\n  set _ to poke64(frame + 248, link_addr("sdev_task_entry"))   # ELR\n  return poke64(frame + 256, bit_or(daif, 5))          # SPSR: EL1h\nend\n', "runtime-riscv64.sdev": '# The RISC-V (machine mode) machine for runtime-common.sdev, written in SDEV:\n# the 16550 serial port, interrupts (software ids 0..15 as a pending mask over\n# the CLINT software interrupt, the timer as id 30, PLIC source n as 32 + n \u2014\n# the ARM64 ids), the CLINT timer and the trap frame a new task starts from.\n# runtime-riscv64.s keeps boot, the trap entry, the register-file save/restore\n# and the scheduler\'s switch.\n\n# ---- serial port: 16550 at __uart_base ------------------------------------------\n\nto __rt_putc with c\n  set uart to link_addr("__uart_base")\n  while bit_and(peek8(uart + 5), 0x20) is 0          # LSR.THRE: room to send\n    set _ to 0\n  end\n  return poke8(uart, c)                              # THR\nend\n\n# ---- interrupt mask ----------------------------------------------------------------\n\n# mstatus.MIE as it was (8 or 0), then interrupts masked.\nto __rt_irq_save\n  set mie to bit_and(sysreg_read("mstatus"), 8)\n  set _ to interrupts_off()\n  return mie\nend\n\nto __rt_irq_restore with mie\n  if mie is not 0\n    return interrupts_on()\n  end\n  return 0\nend\n\n# ---- interrupts ------------------------------------------------------------------\n\n# Software ids are always enabled; 30 is the timer (mie.MTIE); 32 + n is PLIC\n# source n: priority 1, enabled for hart 0\'s machine-mode context.\nto __rt_irq_enable with id\n  set saved to __rt_irq_save()\n  if id is 30\n    set _ to sysreg_write("mie", bit_or(sysreg_read("mie"), 0x80))\n  end\n  if id >= 32\n    set src to id - 32\n    set plic to link_addr("__plic_base")\n    set _ to poke32(plic + src * 4, 1)                         # priority\n    set _ to poke32(plic + 0x200000, 0)                        # context 0 threshold\n    set word to plic + 0x2000 + bit_shr(src, 5) * 4            # context 0 enables\n    set _ to poke32(word, bit_or(peek32(word), bit_shl(1, bit_and(src, 31))))\n  end\n  return __rt_irq_restore(saved)\nend\n\nto __rt_irq_disable with id\n  set saved to __rt_irq_save()\n  if id is 30\n    set _ to sysreg_write("mie", bit_and(sysreg_read("mie"), bit_not(0x80)))\n  end\n  if id >= 32\n    set src to id - 32\n    set word to link_addr("__plic_base") + 0x2000 + bit_shr(src, 5) * 4\n    set _ to poke32(word, bit_and(peek32(word), bit_not(bit_shl(1, bit_and(src, 31)))))\n  end\n  return __rt_irq_restore(saved)\nend\n\n# Software interrupt id 0..15 on this hart: mark it pending (the trap entry\n# delivers the lowest first) and raise the CLINT software interrupt.\nto __rt_irq_trigger with id\n  set saved to __rt_irq_save()\n  set pending to link_addr("sdev_soft_pending")\n  set _ to poke64(pending, bit_or(peek64(pending), bit_shl(1, bit_and(id, 15))))\n  set _ to __rt_irq_restore(saved)\n  return poke32(link_addr("__clint_base"), 1)                  # msip\nend\n\n# ---- the CLINT timer ----------------------------------------------------------------\n\n# Fire the timer interrupt `ticks` counts from now; it stays raised until\n# restarted or stopped.\nto __rt_timer_start with ticks\n  set clint to link_addr("__clint_base")\n  return poke64(clint + 0x4000, peek64(clint + 0xbff8) + ticks)   # mtimecmp = mtime + ticks\nend\n\n# Never: also clears a pending tick.\nto __rt_timer_stop\n  return poke64(link_addr("__clint_base") + 0x4000, 0 - 1)\nend\n\n# ---- tasks ------------------------------------------------------------------------------\n\n# Switch tasks every `ticks` timer counts (0: only when they yield).\nto __rt_tasks_preempt with ticks\n  # Stop the timer before giving the timer interrupt back: a tick arriving with\n  # the slice already 0 would find nobody to re-arm it.\n  set _ to __rt_timer_stop()\n  set _ to poke64(link_addr("sdev_slice"), ticks)\n  if ticks is 0\n    return 0\n  end\n  set _ to sysreg_write("mie", bit_or(sysreg_read("mie"), 0x80))\n  set _ to __rt_timer_start(ticks)\n  return interrupts_on()\nend\n\n# The 272-byte trap frame (runtime-riscv64.s SAVE_FRAME: register n at 8n,\n# mepc at 256, mstatus at 264) that "returns" into sdev_task_entry with\n# a0 = arg and a1 = fn, in machine mode with interrupts enabled if `mie` (the\n# spawner\'s mstatus.MIE, from __rt_irq_save) is set.\nto __rt_task_frame with frame fn arg mie\n  set _ to poke64(frame + 80, arg)                     # a0 (x10)\n  set _ to poke64(frame + 88, fn)                      # a1 (x11)\n  set _ to poke64(frame + 8, 0)                        # ra\n  set _ to poke64(frame + 64, 0)                       # s0\n  set _ to poke64(frame + 256, link_addr("sdev_task_entry"))    # mepc\n  set _ to poke64(frame + 528, 0)                      # fcsr: round to nearest\n  # MPIE = that MIE, MPP = machine mode, FS = Initial (floats on).\n  return poke64(frame + 264, bit_or(bit_shl(mie, 4), 0x3800))\nend\n', "runtime-aarch64.s": `// SDEV bare-metal runtime \u2014 hand-written AArch64 assembly.
+//
+// Linked under every program built by codegen-aarch64.mjs. Only what SDEV
+// cannot say lives here; the rest of the runtime (serial output, printing,
+// the heap, GIC control, tasks and locks) is SDEV in runtime-common.sdev and
+// runtime-aarch64.sdev, compiled with every program. Provides:
+//   _start            boot: park secondary cores, drop to EL1, set up the
+//                     stack, FP/SIMD, the exception vectors and a zeroed .bss,
+//                     then sdev_main
+//   sdev_halt         stop the machine with an exit code
+//   sdev_irq          IRQ entry: acknowledge at the GIC, call on_interrupt(id)
+//   sdev_mmu_on       identity map: RAM cached, everything else device
+//   sdev_task_entry   first code a new task runs: fn(arg), then finish
+//   the task switch (svc #0 / timer IRQ), the vectors and the weak
+//   memcpy/memset/memmove/memcmp for linked C
+//   the tables (task state/sp/result/stacks, heap pointer, timer slice,
+//                     sdev_fscratch/sdev_fmath for runtime-float.sdev),
+//                     made global for link_addr
+//
+// The serial port is a PL011 UART at __uart_base (set by the linker script).
+// If __semihost is non-zero, sdev_halt asks the debugger/emulator to exit via
+// Arm semihosting (QEMU: -semihosting); otherwise the core sleeps forever.
+
+    .equ SDEV_MAX_TASKS, 8             // a power of two: the scheduler masks with it
+    .equ SDEV_TASK_STACK, 16384
+    .equ SDEV_FRAME, 800
+    // The SDEV half of the runtime reads these with link_addr.
+    .globl SDEV_MAX_TASKS, SDEV_TASK_STACK, SDEV_FRAME
+
+    .section .text.boot, "ax"
+    .globl _start
+_start:
+    mrs x0, mpidr_el1
+    and x0, x0, #0xff
+    cbnz x0, .Lpark                    // only core 0 runs the program
+
+    // Firmware and hypervisor-capable boards (Raspberry Pi, QEMU with
+    // virtualization=on) start us in EL2: drop to EL1 so interrupts, the
+    // timer and the vectors below work the same everywhere.
+    mrs x0, CurrentEL
+    lsr x0, x0, #2
+    cmp x0, #2
+    b.ne .Lat_el1
+    mov x0, #(1 << 31)                 // HCR_EL2.RW: EL1 runs AArch64
+    msr hcr_el2, x0
+    mrs x0, cnthctl_el2
+    orr x0, x0, #3                     // EL1 may use the physical counter + timer
+    msr cnthctl_el2, x0
+    msr cntvoff_el2, xzr
+    mov x0, #0x33ff                    // CPTR_EL2: RES1 bits only, so EL1 may use FP/SIMD
+    msr cptr_el2, x0
+    mov x0, #0x3c5                     // EL1h with D, A, I, F masked
+    msr spsr_el2, x0
+    adr x0, .Lat_el1
+    msr elr_el2, x0
+    eret
+.Lat_el1:
+    ldr x0, =__stack_top
+    mov sp, x0
+    // FP/SIMD on: linked C code may use it (exception frames save it).
+    mov x0, #(3 << 20)                 // CPACR_EL1.FPEN: no traps
+    msr cpacr_el1, x0
+    isb
+
+    // Exception vectors for whichever level we run in (EL1, or EL3 on the
+    // rare board that starts there).
+    adr x0, sdev_vectors
+    mrs x1, CurrentEL
+    lsr x1, x1, #2
+    cmp x1, #3
+    b.eq .Lel3
+    msr vbar_el1, x0
+    b .Lvec_done
+.Lel3:
+    msr vbar_el3, x0
+.Lvec_done:
+    isb
+
+    // Zero .bss so every global starts at 0, as on the hosted runtimes.
+    ldr x0, =__bss_start
+    ldr x1, =__bss_end
+.Lzero:
+    cmp x0, x1
+    b.hs .Lzeroed
+    str xzr, [x0], #8
+    b .Lzero
+.Lzeroed:
+    ldr x0, =__mmu
+    cbz x0, .Lmmu_done
+    bl sdev_mmu_on
+.Lmmu_done:
+    ldr x0, =sdev_task_state
+    mov x1, #1
+    str x1, [x0]                       // the main program is task 0, ready
+    bl sdev_main
+    mov x0, #0
+    bl sdev_halt
+.Lpark:
+    wfe
+    b .Lpark
+
+    .text
+    .p2align 2
+
+// Identity-map the address space in 1 GiB blocks: the blocks holding
+// [__ram_start, __ram_end) as normal write-back cached memory, every other
+// block as device memory. Then turn on the MMU and both caches. Atomics need
+// this: exclusive loads/stores are only dependable on normal memory.
+sdev_mmu_on:
+    ldr x0, =sdev_page_table
+    ldr x1, =__ram_start
+    lsr x1, x1, #30                    // first RAM block
+    ldr x2, =__ram_end
+    sub x2, x2, #1
+    lsr x2, x2, #30                    // last RAM block
+    mov x3, #0                         // block index
+    ldr x5, =0x0000000000000705        // normal: AttrIndx 1, inner shareable, AF
+    ldr x6, =0x0060000000000401        // device: AttrIndx 0, AF, never execute
+1:  lsl x4, x3, #30
+    cmp x3, x1
+    b.lo 2f
+    cmp x3, x2
+    b.hi 2f
+    orr x4, x4, x5
+    b 3f
+2:  orr x4, x4, x6
+3:  str x4, [x0, x3, lsl #3]
+    add x3, x3, #1
+    cmp x3, #512
+    b.lo 1b
+
+    ldr x1, =0xff00                    // MAIR: attr0 Device-nGnRnE, attr1 normal WB
+    msr mair_el1, x1
+    ldr x1, =0x100803519               // TCR: T0SZ=25 (39-bit VA, starts at level 1), 4K
+    msr tcr_el1, x1                    //   granule, WB inner/outer, inner shareable,
+    msr ttbr0_el1, x0                  //   no TTBR1 walks, 36-bit physical
+    isb
+    tlbi vmalle1
+    dsb ish
+    isb
+    ldr x1, =0x30d01805                // SCTLR: RES1 bits + M (MMU), C, I (caches)
+    msr sctlr_el1, x1
+    isb
+    ret
+
+// x0 = exit code. Never returns.
+    .globl sdev_halt
+sdev_halt:
+    ldr x1, =__semihost
+    cbz x1, .Lhalt_sleep
+    sub sp, sp, #16
+    movz x2, #0x0026
+    movk x2, #0x2, lsl #16             // ADP_Stopped_ApplicationExit
+    stp x2, x0, [sp]
+    mov x1, sp
+    mov w0, #0x18                      // SYS_EXIT
+    hlt #0xf000
+.Lhalt_sleep:
+    wfe
+    b .Lhalt_sleep
+
+// Any CPU exception prints "sdev: cpu exception" and stops with code 70.
+    .globl sdev_fault
+sdev_fault:
+    ldr x0, =.Lfault_msg
+    bl sdev_say_str
+    mov x0, #70
+    bl sdev_halt
+
+// ---- interrupts (GICv2) ---------------------------------------------------
+//
+// sdev_irq is entered from the vector table with IRQs masked. It saves every
+// general register, asks the GIC which interrupt fired, calls the program's
+// \`to on_interrupt with id\` (a weak symbol: programs without one just
+// acknowledge), signals end-of-interrupt and returns to the interrupted code.
+
+    .weak sdev_fn_on_interrupt
+
+// Every exception saves the whole register file as an 800-byte frame on the
+// current stack: x0..x30, ELR, SPSR (bytes 0..263), then q0..q31, FPCR and
+// FPSR (bytes 272..799) for C code that uses floating point or SIMD.
+// Switching task = saving the frame's
+// address for this task and restoring another task's frame.
+.macro SAVE_FRAME
+    sub sp, sp, #SDEV_FRAME
+    stp x0, x1, [sp, #0]
+    stp x2, x3, [sp, #16]
+    stp x4, x5, [sp, #32]
+    stp x6, x7, [sp, #48]
+    stp x8, x9, [sp, #64]
+    stp x10, x11, [sp, #80]
+    stp x12, x13, [sp, #96]
+    stp x14, x15, [sp, #112]
+    stp x16, x17, [sp, #128]
+    stp x18, x19, [sp, #144]
+    stp x20, x21, [sp, #160]
+    stp x22, x23, [sp, #176]
+    stp x24, x25, [sp, #192]
+    stp x26, x27, [sp, #208]
+    stp x28, x29, [sp, #224]
+    mrs x0, elr_el1
+    mrs x1, spsr_el1
+    stp x30, x0, [sp, #240]
+    str x1, [sp, #256]
+    add x0, sp, #272
+    stp q0, q1, [x0, #0]
+    stp q2, q3, [x0, #32]
+    stp q4, q5, [x0, #64]
+    stp q6, q7, [x0, #96]
+    stp q8, q9, [x0, #128]
+    stp q10, q11, [x0, #160]
+    stp q12, q13, [x0, #192]
+    stp q14, q15, [x0, #224]
+    stp q16, q17, [x0, #256]
+    stp q18, q19, [x0, #288]
+    stp q20, q21, [x0, #320]
+    stp q22, q23, [x0, #352]
+    stp q24, q25, [x0, #384]
+    stp q26, q27, [x0, #416]
+    stp q28, q29, [x0, #448]
+    stp q30, q31, [x0, #480]
+    mrs x1, fpcr
+    mrs x2, fpsr
+    str x1, [x0, #512]
+    str x2, [x0, #520]
+.endm
+
+    .globl sdev_irq
+sdev_irq:
+    SAVE_FRAME
+    movz x19, #:abs_g1:__gicc_base
+    movk x19, #:abs_g0_nc:__gicc_base
+    ldr w20, [x19, #0x0c]              // GICC_IAR: acknowledge
+    and x0, x20, #0x3ff
+    cmp x0, #1020
+    b.hs sdev_exc_return               // 1020..1023: spurious, nothing to do
+    // With preemption on, the timer belongs to the scheduler.
+    cmp x0, #30
+    b.ne 1f
+    ldr x1, =sdev_slice
+    ldr x1, [x1]
+    cbz x1, 1f
+    msr cntp_tval_el0, x1              // next time slice
+    str w20, [x19, #0x10]              // GICC_EOIR
+    b sdev_switch
+1:  ldr x1, =sdev_fn_on_interrupt
+    cbz x1, 2f
+    str x0, [sp, #-16]!                // our convention: argument on the stack
+    blr x1
+    add sp, sp, #16
+    b 3f
+2:  bl sdev_irq_disable                // nobody handles it: switch it off, or a
+                                       // level interrupt would fire forever
+3:  str w20, [x19, #0x10]              // GICC_EOIR
+    b sdev_exc_return
+
+// Synchronous exceptions: \`svc #0\` is task_yield; anything else is a fault.
+    .globl sdev_sync
+sdev_sync:
+    SAVE_FRAME
+    mrs x0, esr_el1
+    lsr x1, x0, #26
+    cmp x1, #0x15                      // EC: SVC from AArch64
+    b.ne sdev_fault
+    b sdev_switch
+
+// Round-robin: save this task's frame, resume the next ready task.
+sdev_switch:
+    clrex                              // a half-done ldxr/stxr pair must retry
+    ldr x1, =sdev_task_cur
+    ldr x2, [x1]
+    ldr x3, =sdev_task_sp
+    mov x4, sp
+    str x4, [x3, x2, lsl #3]
+    ldr x5, =sdev_task_state
+    mov x6, #1
+3:  add x7, x2, x6
+    and x7, x7, #(SDEV_MAX_TASKS - 1)
+    ldr x8, [x5, x7, lsl #3]
+    cmp x8, #1
+    b.eq 4f
+    add x6, x6, #1
+    cmp x6, #SDEV_MAX_TASKS
+    b.ls 3b
+    ldr x0, =.Lstuck_msg               // nothing is ready: every task finished or waits
+    bl sdev_say_str
+    mov x0, #71
+    bl sdev_halt
+4:  str x7, [x1]
+    ldr x4, [x3, x7, lsl #3]
+    mov sp, x4
+
+sdev_exc_return:
+    add x0, sp, #272
+    ldr x1, [x0, #512]
+    ldr x2, [x0, #520]
+    msr fpcr, x1
+    msr fpsr, x2
+    ldp q0, q1, [x0, #0]
+    ldp q2, q3, [x0, #32]
+    ldp q4, q5, [x0, #64]
+    ldp q6, q7, [x0, #96]
+    ldp q8, q9, [x0, #128]
+    ldp q10, q11, [x0, #160]
+    ldp q12, q13, [x0, #192]
+    ldp q14, q15, [x0, #224]
+    ldp q16, q17, [x0, #256]
+    ldp q18, q19, [x0, #288]
+    ldp q20, q21, [x0, #320]
+    ldp q22, q23, [x0, #352]
+    ldp q24, q25, [x0, #384]
+    ldp q26, q27, [x0, #416]
+    ldp q28, q29, [x0, #448]
+    ldp q30, q31, [x0, #480]
+    ldr x1, [sp, #256]
+    ldp x30, x0, [sp, #240]
+    msr elr_el1, x0
+    msr spsr_el1, x1
+    ldp x28, x29, [sp, #224]
+    ldp x26, x27, [sp, #208]
+    ldp x24, x25, [sp, #192]
+    ldp x22, x23, [sp, #176]
+    ldp x20, x21, [sp, #160]
+    ldp x18, x19, [sp, #144]
+    ldp x16, x17, [sp, #128]
+    ldp x14, x15, [sp, #112]
+    ldp x12, x13, [sp, #96]
+    ldp x10, x11, [sp, #80]
+    ldp x8, x9, [sp, #64]
+    ldp x6, x7, [sp, #48]
+    ldp x4, x5, [sp, #32]
+    ldp x2, x3, [sp, #16]
+    ldp x0, x1, [sp, #0]
+    add sp, sp, #SDEV_FRAME
+    eret
+
+// ---- tasks -----------------------------------------------------------------
+//
+// Up to SDEV_MAX_TASKS tasks (task 0 is the main program), each with its own
+// SDEV_TASK_STACK-byte stack. States: 0 free, 1 ready, 2 finished. Spawning,
+// joining and finishing are runtime-common.sdev; switching is sdev_switch.
+
+// A new task's first frame returns here (runtime-common.sdev __rt_task_spawn
+// builds it) with x0 = argument, x1 = function.
+    .globl sdev_task_entry
+sdev_task_entry:
+    str x0, [sp, #-16]!
+    blr x1
+    add sp, sp, #16
+    bl sdev_task_finish                // record the result: finished, never scheduled again
+    svc #0
+    b .
+
+
+// ---- C support -----------------------------------------------------------
+//
+// Compilers call these even in freestanding C. Weak: a linked C library's
+// own versions win.
+
+    .weak memcpy
+    .weak memmove
+    .weak memset
+    .weak memcmp
+memcpy:
+    mov x3, x0
+1:  cbz x2, 2f
+    ldrb w4, [x1], #1
+    strb w4, [x3], #1
+    sub x2, x2, #1
+    b 1b
+2:  ret
+
+memmove:
+    cmp x0, x1
+    b.ls memcpy                        // dst below src: copy forwards
+    add x3, x0, x2
+    add x1, x1, x2
+1:  cbz x2, 2f
+    ldrb w4, [x1, #-1]!
+    strb w4, [x3, #-1]!
+    sub x2, x2, #1
+    b 1b
+2:  ret
+
+memset:
+    mov x3, x0
+1:  cbz x2, 2f
+    strb w1, [x3], #1
+    sub x2, x2, #1
+    b 1b
+2:  ret
+
+memcmp:
+1:  cbz x2, 2f
+    ldrb w3, [x0], #1
+    ldrb w4, [x1], #1
+    subs w3, w3, w4
+    b.ne 3f
+    sub x2, x2, #1
+    b 1b
+2:  mov w3, #0
+3:  mov w0, w3
+    ret
+
+    .ltorg
+
+    .bss
+    .p2align 12
+sdev_page_table:
+    .space 4096
+    .p2align 3
+    // Shared with the SDEV half of the runtime (link_addr).
+    .globl sdev_gic_ready, sdev_slice, sdev_heap_next
+    .globl sdev_task_state, sdev_task_sp, sdev_task_result, sdev_task_stacks
+sdev_gic_ready:
+    .quad 0
+sdev_slice:
+    .quad 0
+sdev_heap_next:
+    .quad 0
+    // Scratch for runtime-float.sdev: five bignums and the digits of the
+    // float being printed (used with interrupts masked).
+    .globl sdev_fscratch
+sdev_fscratch:
+    .space 2048
+    // Scratch for the math functions (results, fdlibm's work arrays, and
+    // pointers to their constant tables, built on first use).
+    .globl sdev_fmath
+sdev_fmath:
+    .space 1088
+    .globl sdev_task_cur
+sdev_task_cur:
+    .quad 0
+sdev_task_state:
+    .space 8 * SDEV_MAX_TASKS
+sdev_task_sp:
+    .space 8 * SDEV_MAX_TASKS
+sdev_task_result:
+    .space 8 * SDEV_MAX_TASKS
+    .p2align 4
+sdev_task_stacks:
+    .space SDEV_TASK_STACK * SDEV_MAX_TASKS
+
+    .section .rodata
+    .p2align 3
+.Lfault_msg:
+    .quad 19
+    .ascii "sdev: cpu exception"
+    .p2align 3
+.Lstuck_msg:
+    .quad 36
+    .ascii "sdev: no task can run (all finished)"
+
+    .text
+    .p2align 11
+    .globl sdev_vectors
+sdev_vectors:
+    // Four groups (current EL with SP0, current EL with SPx, lower EL
+    // AArch64, lower EL AArch32) of four entries: sync, IRQ, FIQ, SError.
+    .rept 4
+    .p2align 7
+    b sdev_sync
+    .p2align 7
+    b sdev_irq
+    .p2align 7
+    b sdev_fault
+    .p2align 7
+    b sdev_fault
+    .endr
+`, "runtime-riscv64.s": `# SDEV bare-metal runtime \u2014 hand-written RISC-V (RV64IMAFD) assembly.
+#
+# Linked under every program built by codegen-riscv64.mjs. Runs in machine
+# mode with no firmware (QEMU: -bios none). Only what SDEV cannot say lives
+# here; the rest of the runtime (serial output, printing, the heap, interrupt
+# control, the timer, tasks and locks) is SDEV in runtime-common.sdev and
+# runtime-riscv64.sdev, compiled with every program. Provides:
+#   _start            boot: park every hart but hart 0, set up the stack, the
+#                     trap vector and a zeroed .bss, then sdev_main
+#   sdev_halt         stop the machine with an exit code
+#   sdev_trap         trap entry: interrupts call on_interrupt(id), \`ecall\` is
+#                     task_yield, anything else prints "sdev: cpu exception"
+#                     and stops (70)
+#   sdev_task_entry   first code a new task runs: fn(arg), then finish
+#   the task switch and the weak memcpy/memset/memmove/memcmp for linked C
+#   the tables (task state/sp/result/stacks, heap pointer, timer slice, soft
+#                     interrupt mask, sdev_fscratch/sdev_fmath for
+#                     runtime-float.sdev), made global for link_addr
+#
+# Interrupt ids are the ARM64 target's, so programs and the hosted simulation
+# (lang/stdlib/v2/irq.sdev) need no change:
+#   0..15   software interrupts (irq_trigger), always enabled; one CLINT
+#           software interrupt plus a pending mask, delivered lowest id first
+#   30      the machine timer (CLINT mtimecmp), timer_irq()
+#   32 + n  PLIC source n (QEMU virt: the UART is source 10, id 42)
+#
+# The serial port is a 16550 UART at __uart_base (set by the linker script).
+# If __semihost is non-zero, sdev_halt writes the exit code to the SiFive
+# test device at __test_base (QEMU \`virt\`: the emulator exits with that
+# code); otherwise the hart sleeps forever.
+#
+# Every address the linker script decides is read from the constant table at
+# the end, so boards may put RAM and devices anywhere in the 64-bit space.
+
+    .equ SDEV_MAX_TASKS, 8             # a power of two: the scheduler masks with it
+    .equ SDEV_TASK_STACK, 16384
+    .equ SDEV_FRAME, 544               # x1..x31 at 8*n, mepc 256, mstatus 264,
+                                       # f0..f31 at 272 + 8*n, fcsr 528
+    # The SDEV half of the runtime reads these with link_addr.
+    .globl SDEV_MAX_TASKS, SDEV_TASK_STACK, SDEV_FRAME
+
+    .option norvc
+    .section .text.boot, "ax"
+    .globl _start
+_start:
+    csrr t0, mhartid
+    bnez t0, .Lpark                    # only hart 0 runs the program
+    ld sp, .Lc_stack_top
+    lla t0, sdev_trap
+    csrw mtvec, t0                     # direct mode: every trap goes there
+    li t0, 0x808                       # MSIE + MEIE: software and PLIC interrupts
+    csrw mie, t0                       # (the timer's MTIE comes with irq_enable(30))
+    li t0, 0x2000                      # mstatus.FS = Initial: the F/D unit on
+    csrs mstatus, t0
+    csrw fcsr, zero                    # round to nearest, no flags
+
+    # Zero .bss so every global starts at 0, as on the hosted runtimes.
+    ld t0, .Lc_bss_start
+    ld t1, .Lc_bss_end
+.Lzero:
+    bgeu t0, t1, .Lzeroed
+    sd zero, 0(t0)
+    addi t0, t0, 8
+    j .Lzero
+.Lzeroed:
+    ld t0, .Lc_clint
+    li t1, 0x4000
+    add t0, t0, t1
+    li t1, -1
+    sd t1, 0(t0)                       # mtimecmp: no timer tick until timer_start
+    lla t0, sdev_task_state
+    li t1, 1
+    sd t1, 0(t0)                       # the main program is task 0, ready
+    call sdev_main
+    li a0, 0
+    call sdev_halt
+.Lpark:
+    wfi
+    j .Lpark
+
+    .text
+    .p2align 2
+
+# a0 = exit code. Never returns.
+    .globl sdev_halt
+sdev_halt:
+    ld t0, .Lc_semihost
+    beqz t0, .Lhalt_sleep
+    ld t0, .Lc_test
+    li t1, 0x5555                      # FINISHER_PASS: exit code 0
+    beqz a0, 1f
+    slli t1, a0, 16
+    li t2, 0x3333                      # FINISHER_FAIL with the code above it
+    or t1, t1, t2
+1:  sw t1, 0(t0)
+.Lhalt_sleep:
+    wfi
+    j .Lhalt_sleep
+
+# ---- traps ------------------------------------------------------------------
+#
+# Every trap saves the whole register file as a 544-byte frame on the current
+# stack: x1, x3..x31, mepc, mstatus, f0..f31, fcsr (floats and linked C may
+# have FP values live anywhere). Switching task = saving the frame's
+# address for this task and restoring another task's frame.
+
+.macro SAVE_FRAME
+    addi sp, sp, -SDEV_FRAME
+    sd x1, 8(sp)
+    .irp n, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
+    sd x\\n, (\\n * 8)(sp)
+    .endr
+    csrr t0, mepc
+    sd t0, 256(sp)
+    csrr t0, mstatus
+    sd t0, 264(sp)
+    .irp n, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
+    fsd f\\n, (272 + \\n * 8)(sp)
+    .endr
+    frcsr t0
+    sd t0, 528(sp)
+.endm
+
+    .weak sdev_fn_on_interrupt
+
+    .p2align 2
+    .globl sdev_trap
+sdev_trap:
+    SAVE_FRAME
+    csrr t0, mcause
+    bltz t0, .Lirq                     # top bit: an interrupt
+    li t1, 11                          # environment call from machine mode
+    bne t0, t1, sdev_fault
+    ld t1, 256(sp)
+    addi t1, t1, 4                     # resume after the ecall
+    sd t1, 256(sp)
+    j sdev_switch
+
+.Lirq:
+    slli t0, t0, 1
+    srli t0, t0, 1
+    li t1, 3
+    beq t0, t1, .Lirq_soft
+    li t1, 7
+    beq t0, t1, .Lirq_timer
+    li t1, 11
+    beq t0, t1, .Lirq_ext
+    j sdev_trap_return
+
+    # Software interrupts: the lowest pending id, one per trap. Interrupts
+    # stay masked while we run, so the pending mask is ours to change.
+.Lirq_soft:
+    ld t2, .Lc_clint
+    sw zero, 0(t2)                     # msip: acknowledge
+    lla t3, sdev_soft_pending
+    ld t4, 0(t3)
+    beqz t4, sdev_trap_return
+    neg t5, t4
+    and t5, t4, t5                     # lowest set bit
+    li a0, 0
+    mv t6, t5
+1:  srli t6, t6, 1
+    beqz t6, 2f
+    addi a0, a0, 1
+    j 1b
+2:  xor t4, t4, t5
+    sd t4, 0(t3)
+    beqz t4, 3f
+    li t6, 1
+    sw t6, 0(t2)                       # more pending: come back for the next
+3:  call .Ldeliver
+    j sdev_trap_return
+
+    # With preemption on, the timer belongs to the scheduler.
+.Lirq_timer:
+    ld t1, sdev_slice
+    beqz t1, 1f
+    mv a0, t1
+    call sdev_timer_start              # next time slice
+    j sdev_switch
+1:  li a0, 30
+    call .Ldeliver
+    j sdev_trap_return
+
+    # Device interrupts: claim at the PLIC, handle, complete.
+.Lirq_ext:
+    ld s1, .Lc_plic
+    li t1, 0x200004                    # context 0 (hart 0, machine mode): claim
+    add s1, s1, t1
+    lw s2, 0(s1)
+    beqz s2, sdev_trap_return
+    addi a0, s2, 32
+    call .Ldeliver
+    sw s2, 0(s1)                       # complete
+    j sdev_trap_return
+
+# a0 = interrupt id: call the program's \`to on_interrupt with id\` (a weak
+# symbol), or switch the interrupt off if there is none \u2014 a level interrupt
+# nobody handles would fire forever.
+.Ldeliver:
+    addi sp, sp, -16
+    sd ra, 8(sp)
+    sd a0, 0(sp)
+    ld t0, .Lc_handler
+    beqz t0, 1f
+    addi sp, sp, -16
+    sd a0, 0(sp)                       # our convention: argument on the stack
+    jalr t0
+    addi sp, sp, 16
+    j 2f
+1:  call sdev_irq_disable
+2:  ld ra, 8(sp)
+    addi sp, sp, 16
+    ret
+
+# Round-robin: save this task's frame, resume the next ready task.
+sdev_switch:
+    lla t0, sdev_resv
+    sc.w zero, zero, (t0)              # a half-done lr/sc pair must retry
+    lla t1, sdev_task_cur
+    ld t2, 0(t1)
+    lla t3, sdev_task_sp
+    slli t4, t2, 3
+    add t4, t3, t4
+    sd sp, 0(t4)
+    lla t5, sdev_task_state
+    li t6, 1
+1:  add a1, t2, t6
+    andi a1, a1, SDEV_MAX_TASKS - 1
+    slli a2, a1, 3
+    add a3, t5, a2
+    ld a4, 0(a3)
+    li a5, 1
+    beq a4, a5, 2f
+    addi t6, t6, 1
+    li a5, SDEV_MAX_TASKS
+    bleu t6, a5, 1b
+    lla a0, .Lstuck_msg                # nothing is ready: every task finished or waits
+    call sdev_say_str
+    li a0, 71
+    call sdev_halt
+2:  sd a1, 0(t1)
+    add a3, t3, a2
+    ld sp, 0(a3)
+
+sdev_trap_return:
+    ld t0, 256(sp)
+    csrw mepc, t0
+    ld t0, 264(sp)
+    csrw mstatus, t0
+    ld t0, 528(sp)
+    fscsr t0
+    .irp n, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
+    fld f\\n, (272 + \\n * 8)(sp)
+    .endr
+    ld x1, 8(sp)
+    .irp n, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
+    ld x\\n, (\\n * 8)(sp)
+    .endr
+    addi sp, sp, SDEV_FRAME
+    mret
+
+# Any other trap (illegal instruction, access fault, misaligned access, \u2026)
+# prints "sdev: cpu exception" and stops with code 70.
+sdev_fault:
+    ld sp, .Lc_stack_top               # whatever went wrong, print from a good stack
+    lla a0, .Lfault_msg
+    call sdev_say_str
+    li a0, 70
+    call sdev_halt
+
+# ---- tasks -----------------------------------------------------------------
+#
+# Up to SDEV_MAX_TASKS tasks (task 0 is the main program), each with its own
+# SDEV_TASK_STACK-byte stack. States: 0 free, 1 ready, 2 finished. Spawning,
+# joining and finishing are runtime-common.sdev; switching is sdev_switch.
+
+# A new task's first frame returns here (runtime-common.sdev __rt_task_spawn
+# builds it) with a0 = argument, a1 = function.
+    .globl sdev_task_entry
+sdev_task_entry:
+    addi sp, sp, -16
+    sd a0, 0(sp)
+    jalr a1
+    addi sp, sp, 16
+    call sdev_task_finish              # record the result: finished, never scheduled again
+    ecall
+    j .
+
+
+# ---- C support -----------------------------------------------------------
+#
+# Compilers call these even in freestanding C. Weak: a linked C library's
+# own versions win.
+
+    .weak memcpy
+    .weak memmove
+    .weak memset
+    .weak memcmp
+memcpy:
+    mv t0, a0
+1:  beqz a2, 2f
+    lbu t1, 0(a1)
+    sb t1, 0(t0)
+    addi a1, a1, 1
+    addi t0, t0, 1
+    addi a2, a2, -1
+    j 1b
+2:  ret
+
+memmove:
+    bleu a0, a1, memcpy                # dst below src: copy forwards
+    add t0, a0, a2
+    add a1, a1, a2
+1:  beqz a2, 2f
+    addi a1, a1, -1
+    addi t0, t0, -1
+    lbu t1, 0(a1)
+    sb t1, 0(t0)
+    addi a2, a2, -1
+    j 1b
+2:  ret
+
+memset:
+    mv t0, a0
+1:  beqz a2, 2f
+    sb a1, 0(t0)
+    addi t0, t0, 1
+    addi a2, a2, -1
+    j 1b
+2:  ret
+
+memcmp:
+1:  beqz a2, 2f
+    lbu t0, 0(a0)
+    lbu t1, 0(a1)
+    sub t2, t0, t1
+    bnez t2, 3f
+    addi a0, a0, 1
+    addi a1, a1, 1
+    addi a2, a2, -1
+    j 1b
+2:  li t2, 0
+3:  mv a0, t2
+    ret
+
+    .section .rodata
+    .p2align 3
+.Lc_stack_top:  .quad __stack_top
+.Lc_bss_start:  .quad __bss_start
+.Lc_bss_end:    .quad __bss_end
+.Lc_test:       .quad __test_base
+.Lc_semihost:   .quad __semihost
+.Lc_clint:      .quad __clint_base
+.Lc_plic:       .quad __plic_base
+.Lc_handler:    .quad sdev_fn_on_interrupt
+    .globl sdev_timer_hz
+sdev_timer_hz:  .quad __timer_freq
+
+.Lfault_msg:
+    .quad 19
+    .ascii "sdev: cpu exception"
+    .p2align 3
+.Lstuck_msg:
+    .quad 36
+    .ascii "sdev: no task can run (all finished)"
+
+    .bss
+    .p2align 3
+    # Shared with the SDEV half of the runtime (link_addr).
+    .globl sdev_heap_next, sdev_slice, sdev_soft_pending
+    .globl sdev_task_state, sdev_task_sp, sdev_task_result, sdev_task_stacks
+sdev_heap_next:
+    .quad 0
+sdev_slice:
+    .quad 0
+sdev_soft_pending:
+    .quad 0
+    # Scratch for runtime-float.sdev: five bignums and the digits of the
+    # float being printed (used with interrupts masked).
+    .globl sdev_fscratch
+sdev_fscratch:
+    .space 2048
+    # Scratch for the math functions (results, fdlibm's work arrays, and
+    # pointers to their constant tables, built on first use).
+    .globl sdev_fmath
+sdev_fmath:
+    .space 1088
+sdev_resv:
+    .quad 0
+    .globl sdev_task_cur
+sdev_task_cur:
+    .quad 0
+sdev_task_state:
+    .space 8 * SDEV_MAX_TASKS
+sdev_task_sp:
+    .space 8 * SDEV_MAX_TASKS
+sdev_task_result:
+    .space 8 * SDEV_MAX_TASKS
+    .p2align 4
+sdev_task_stacks:
+    .space SDEV_TASK_STACK * SDEV_MAX_TASKS
+`, "aarch64-virt.ld": "/* Default memory map for sdev bare-metal AArch64 programs: QEMU `virt` board.\n *\n *   RAM     0x40000000  (QEMU loads the ELF here with -kernel)\n *   PL011   0x09000000  serial port used by `say`\n *   GICv2   0x08000000  distributor, 0x08010000 CPU interface (interrupts)\n *\n * Copy this file and pass it with `--linker-script` to target another board:\n * keep the symbols below (__stack_top, __bss_start, __bss_end, __uart_base,\n * __gicd_base, __gicc_base, __semihost, __mmu, __ram_start, __ram_end) and\n * change the addresses. */\n\nENTRY(_start)\n\nPROVIDE(__uart_base = 0x09000000);\nPROVIDE(__gicd_base = 0x08000000);\nPROVIDE(__gicc_base = 0x08010000);\nPROVIDE(__semihost = 1);\nPROVIDE(__mmu = 1);           /* 0: leave the MMU and caches off */\n\nMEMORY\n{\n  RAM (rwx) : ORIGIN = 0x40000000, LENGTH = 128M\n}\n\n/* The runtime maps the 1 GiB blocks that hold RAM as cached memory and the\n * rest as device memory, so keep RAM and devices in different blocks. */\nPROVIDE(__ram_start = ORIGIN(RAM));\nPROVIDE(__ram_end = ORIGIN(RAM) + LENGTH(RAM));\n\nSECTIONS\n{\n  .text : {\n    KEEP(*(.text.boot))\n    *(.text .text.*)\n  } > RAM\n\n  .rodata : ALIGN(8) { *(.rodata .rodata.*) } > RAM\n  .data   : ALIGN(8) { *(.data .data.*) } > RAM\n\n  .bss (NOLOAD) : ALIGN(16) {\n    __bss_start = .;\n    *(.bss .bss.* COMMON)\n    . = ALIGN(16);\n    __bss_end = .;\n  } > RAM\n\n  . = ALIGN(16);\n  . = . + 64K;\n  __stack_top = .;\n\n  /* Text and lists are allocated from here to the end of RAM. */\n  __heap_start = ALIGN(16);\n  __heap_end = __ram_end;\n\n  /DISCARD/ : { *(.comment) *(.note*) }\n}\n", "riscv64-virt.ld": "/* Default memory map for sdev bare-metal RISC-V (RV64) programs: QEMU `virt`\n * board, machine mode, no firmware (qemu-system-riscv64 -M virt -bios none).\n *\n *   RAM          0x80000000  (QEMU loads the ELF here with -kernel)\n *   16550 UART   0x10000000  serial port used by `say`\n *   SiFive test  0x00100000  writing to it ends the emulation (exit codes)\n *   CLINT        0x02000000  timer (mtime/mtimecmp) and software interrupts\n *   PLIC         0x0c000000  device interrupts (the UART is source 10)\n *   timer        10 MHz      rdtime / timer_now() counts per second\n *\n * Copy this file and pass it with `--linker-script` to target another board:\n * keep the symbols below (__stack_top, __bss_start, __bss_end, __heap_start,\n * __heap_end, __uart_base, __test_base, __clint_base, __plic_base,\n * __semihost, __timer_freq) and change the values. */\n\nENTRY(_start)\n\nPROVIDE(__uart_base = 0x10000000);\nPROVIDE(__test_base = 0x00100000);\nPROVIDE(__clint_base = 0x02000000);\nPROVIDE(__plic_base = 0x0c000000);\nPROVIDE(__semihost = 1);      /* 0: sdev_halt sleeps instead of ending the emulation */\nPROVIDE(__timer_freq = 10000000);\n\nMEMORY\n{\n  RAM (rwx) : ORIGIN = 0x80000000, LENGTH = 128M\n}\n\nPROVIDE(__ram_start = ORIGIN(RAM));\nPROVIDE(__ram_end = ORIGIN(RAM) + LENGTH(RAM));\n\nSECTIONS\n{\n  .text : {\n    KEEP(*(.text.boot))\n    *(.text .text.*)\n  } > RAM\n\n  .rodata : ALIGN(8) { *(.rodata .rodata.* .srodata .srodata.*) } > RAM\n  .data   : ALIGN(8) { *(.data .data.* .sdata .sdata.*) } > RAM\n\n  .bss (NOLOAD) : ALIGN(16) {\n    __bss_start = .;\n    *(.bss .bss.* .sbss .sbss.* COMMON)\n    . = ALIGN(16);\n    __bss_end = .;\n  } > RAM\n\n  . = ALIGN(16);\n  . = . + 64K;\n  __stack_top = .;\n\n  /* Text and lists are allocated from here to the end of RAM. */\n  __heap_start = ALIGN(16);\n  __heap_end = __ram_end;\n\n  /DISCARD/ : { *(.comment) *(.note*) *(.riscv.attributes) }\n}\n", "sdev.h": `/* sdev.h \u2014 the C side of SDEV's bare-metal FFI (sdev native --target
+ * aarch64-none / riscv64-none, C files passed with --link).
+ *
+ * From SDEV:
+ *   use "lang/stdlib/v2/ffi.sdev"
+ *   set n to c_call(c_fn("my_c_function"), [1, 2])   # long my_c_function(long, long)
+ *   set p to c_string("text")    # a NUL-terminated copy for C (char *)
+ *   say c_text(p)                # a C string read back as text
+ *   set cb to c_export(ref f)    # f as a C function pointer, and as symbol f
+ *
+ * Every argument and result is a 64-bit integer or a pointer (long, int,
+ * char, pointers\u2026); floating-point arguments are not supported. A function
+ * exported with c_export(ref f) takes and returns long.
+ *
+ * C code may use the stack, globals and these runtime services. memcpy,
+ * memmove, memset and memcmp are provided (a linked C library's own win).
+ * C may use floating point (and SIMD on aarch64): interrupts and task
+ * switches save those registers. The riscv64 target is RV64IMAFD and C is
+ * built for the lp64 ABI: hardware FP instructions, with doubles passed in
+ * integer registers; a few operations may still want the compiler's runtime
+ * helpers (link libgcc or compiler-rt with --link).
+ */
+#ifndef SDEV_H
+#define SDEV_H
+
+#include <stddef.h>
+
+void sdev_putc(int c);                  /* one byte to the serial port */
+void sdev_print_int(long v);            /* a signed number, no newline */
+void sdev_say_int(long v);              /* a signed number and a newline */
+void *sdev_alloc(size_t bytes);         /* zeroed heap memory, never freed */
+void sdev_halt(int code) __attribute__((noreturn));   /* stop the machine */
+
+/* Provided by the runtime (freestanding C has no <string.h>). */
+void *memcpy(void *dst, const void *src, size_t n);
+void *memmove(void *dst, const void *src, size_t n);
+void *memset(void *dst, int c, size_t n);
+int memcmp(const void *a, const void *b, size_t n);
+
+#endif
+` };
+  }
+});
+
 // cli/env.ts
 var env_exports = {};
 __export(env_exports, {
@@ -65,6 +2633,7 @@ function seedWasmPath() {
 var SDEV_HOME, STORE_PATH, FILE_NS, FileStorage, nativeFetch;
 var init_env = __esm({
   "cli/env.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     SDEV_HOME = process.env.SDEV_HOME || join(homedir(), ".sdev");
     mkdirSync(SDEV_HOME, { recursive: true });
     STORE_PATH = join(SDEV_HOME, "store.json");
@@ -140,6 +2709,7 @@ var init_env = __esm({
 var V1_TO_V2, V2_EXTRA, TAG_TO_LANGUAGE;
 var init_translator_v2 = __esm({
   "src/lang/tools/translator-v2.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     V1_TO_V2 = {
       forge: "set",
       be: "to",
@@ -666,6 +3236,7 @@ function compileFuzzyReplacer(lang, target = "v1") {
 var KEYWORD_TABLES, SUPPORTED_LANGUAGES, EFFECTIVE_TABLES, PHRASE_NORMALIZATIONS, COMPILED_REPLACERS, NON_ASCII_RE, DETECT_TABLES, ENGLISH_SIGNAL_RE, WORD_TOKEN_RE, FUZZY_REPLACERS;
 var init_translator = __esm({
   "src/lang/tools/translator.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_translator_v2();
     KEYWORD_TABLES = {
       Spanish: {
@@ -2113,6 +4684,7 @@ var init_translator = __esm({
 var DRIVER_BYTECODE_HEX, DRIVER_POOL_HEX;
 var init_driver_artifact = __esm({
   "src/lang-bridge/driver-artifact.mjs"() {
+    init_define_SDEV_NATIVE_FILES();
     DRIVER_BYTECODE_HEX = "400f72630001300000002241060001000000006163000139000000234106000100000000610101000000610100000000616300015f00000020410600010100000061630001800000002541060001010000006163000141000000254111006300015a0000002441060001010000006163000161000000254111006300017a000000244106000101000000610100000000610100000000616300600300014106000101000000616300603100016101000000006162010200006403630163022241180063036300630184889164036301010100000010640140e0ff63036101000000006163000102000000204111006301010200000020410600010100000061010000000061010000000061620101000000006400630003008322411700030063000100000000826300010100000010640040e0ff03010100000000010000000082010000000061010000000061030001000000000300010000000081010100000010820100000000610100000000616204630101100000002541060001000000006103020100000000810101000000204113000303010000000081010000000020303040050001000000004106000100000000616303010100000020410d00630201000000002030304005000100000000410600010000000061630060700d016404630401000000002241060001000000006163020100000000204116000303010000000081630401010000001020303040050001000000004106000100000000610101000000640563020101000000204107000102000000640563020102000000204107000104000000640563040101000000100110000000126301106406030063068164076307010400000013630513010200000014010000000020411000030063066307010400000063051210820100000000610100000000616201630163000101000000102141060001000000006103046300810102000000214106000100000000610302010000000081010000000020410800010100000040100003030100000000810100000000203030410600010000000061030563008160950c01640263020100000000254113006302030603030100000000818122303040050001000000004106000101000000610100000000610100000000616208030701000000008101020000001001100000001264006300030083234105000300836400011000000064016301630022417000030063018164026302010000000021415100010000000064036302010400000013010200000020410700010100000064036302010400000013010400000020410700010200000064036303630201040000001421410500604d01000503006301630382630101010000001064014088ff010100000064046304030101000000008124419000030163040102000000108164050100000000640301010000006406010200000064076306010600000024412300630563072041040063066403630601010000001064066307010200000012640740d2ff6303030163040101000000108121411200604d0100050301630401010000001063038203016304010200000010010000000082630401030000001064044062ff01000000006101000000006162010100000000640263026301224137006302011000000022411f00030863020101000000100300630001100000001263021081010400000014826302010100000010640240c1ff01000000006101000000006162010101000000640163010301010000000081244127000301630181630060ca0602410c000301630101010000001081616301010300000010640140cbff010000000061010000000061620501010000006402010000000064036302030101000000008124410d006303010000000020303040050001000000004125000301630281630060ca0602410a0001010000006403400a006302010300000010640240b8ff6303010000000020416800030101000000008101040000001003018325410600010000000061030101000000008101010000001064020301630263008203016302010100000010010000000082030163020102000000100100000000820301010000000003010100000000810103000000108201010000006404010000000064056305630122410d00630501080000002230304005000100000000411700630401020000001264046305010100000010640540ccff03016302010200000010816406630663041301020000001401000000002041100003016302010200000010630663041082010000000061010000000061620203090100000000816402030901000000000100000000826301010000000020410b006300605b41016403400800630060004201640303090100000000630282030a010000000081610100000000616202630083640263026301832141060001000000006101000000006403630363022241210063006303846301630384214106000100000000616303010100000010640340d7ff010100000061010000000061620d6300836401010100000064020100000000640363036301224125006300630384010a00000020410a00630201010000001064026303010100000010640340d3ff630289640401000000006405010000000064066306630101010000001022411a01630664076307630122411e006300630784010a00000020410300400d006307010100000010640740daff63006306630760b30003640863089464090100000000640a6309830105000000234155006309010000000001030000009502040060ca0602413e006309010300000084012000000020412d006309010400000084012200000020411c006309630983010100000011840122000000204107000101000000640a630a4150006309010500000063098301060000001195640b020b00640c630d021000630b910210009196010000000022411800630d630b9102100091640d630bb0601c0701020b0091640c63046305630c82400b00630463056308020b009182630501010000001064056307010100000010640640d8fe630402000098610100000000610309010000000081010000000020410600010000000061030b010000000081010100000010030b8325410400021500c2030b030b010000000081010100000010630082030b0100000000030b0100000000810101000000108201000000006101000000006162050309010000000081010000000020410600010000000061030c0100000000816401010100000064026302630124412100030c630281630060ca0602410600030d630281616302010100000010640240d7ff6301010200000010030c8325411300023100030c83010200000011879102500091c2030e010000000081640363008364046303010400000010630410030e8325410400025900c2030e6303010100000010630401000100001482030e6303010200000010630401000100001301000100001482030e6303010300000010630401000001001301000100001482030e6303010400000010630401000000011301000100001482030e0100000000630301040000001082010000000064056305630422413900030e030e010000000081010100000010630063058482030e0100000000030e010000000081010100000010826305010100000010640540bfff030c6301010100000010630082030d6301010100000010630382030c0100000000630101010000001082030d0100000000630101010000001082630361010000000061630001000100001460a608010563000100010000136400630001000100001460a608010563000100010000136400630001000100001460a608010563000100010000136400630001000100001460a60801050100000000610100000000616201030b0100000000816400010000000060a6080105010000000060a60801056300610100000000616201030901000000008101000000002041060001000000006163016300010200000010116402630201ff7f000023410c000271006302879102a00091c26302010000000001008000001122410c000271006302879102a00091c26302010000000022410a0063020100000100106402030b6300010100000010630201000100001482030b6300010200000010630201000100001301000100001482010000000061010000000061620201010000006401030f01000000008101010000001064026301630222412400030f630181630060ca06024109006301010100000011616301010100000010640140d4ff0309010000000081010100000020411500030f01000000008101000100002541040002c300c2030f030f010000000081010100000010630082030f0100000000030f010000000081010100000010820310030f01000000008101000000008203100100000000030f01000000008182030f010000000081010100000011610100000000616202010100000064010311010000000081010100000010640263016302224124000311630181630060ca06024109006301010100000011616301010100000010640140d4ff0100000000010100000011610100000000610309010000000081010100000020411500031101000000008101000100002541040002e100c2031103110100000000810101000000106300820311010000000003110100000000810101000000108203080311010000000081010000000082030801000000000311010000000081820311010000000081010100000011610100000000616202010100000064010307010000000081010100000010640263016302224124000307630181630060ca06024109006301010100000011616301010100000010640140d4ff01000000000101000000116101000000006162010302010000000081010100000020413d00630060950c0164016301010000000025412a00016300000060a6080105630160a6080105030a0100000000030863010101000000108182010000000061630060cc0b016401010300000060a6080105630160a6080105030a01000000000310630101010000001081820302010000000081010100000020411f00030a010000000081010000000020410e00030a0100000000630060e60401820100000000610100000000616202030a01000000008164010302010000000081010100000020413f00630060950c0164026302010000000022410800630060ec0c016402016400000060a6080105630260a608010503086302010100000010630182010000000061630060cc0b016402010400000060a6080105630260a608010503106302010100000010630182030201000000008101000000002041090063006301603005020501000000006101000000006162010302010000000081010100000020412600630060950c016402630201000000002541130003086302010100000010630182010000000061630060cc0b016402031063020101000000106301820100000000610100000000610309010000000081010100000020411b006301630221411300630002fe009163028791020d019163018791c20100000000610100000000616205030a01000000008164026300021c0160ca0602412b0063006301010100000060810f0305018e00000060a6080105030a0100000000010500000082010000000061630002240160ca060241460063006301010100000060810f0305018f00000060a60801056302010400000020411000030a0100000000010500000082400d00030a01000000000100000000820100000000616300022e0160ca0602412b0063006301010200000060810f0305018d00000060a6080105030a0100000000010000000082010000000061630002350160ca06024108000101000000400b006300023f0160ca06023030412b0063006301010100000060810f0305018300000060a6080105030a0100000000010000000082010000000061630002460160ca0602412b0063006301010200000060810f0305019100000060a6080105030a0100000000010100000082010000000061630002500160ca0602412b0063006301010200000060810f0305018400000060a6080105030a0100000000010000000082010000000061630002570160ca0602412b0063006301010100000060810f0305018800000060a6080105030a01000000000101000000820100000000616300025e0160ca06024108000101000000400b00630002650160ca06023030414e0063006301010100000060810f03056302010200000020410d0001bb00000060a60801054015006302010100000021410a00018700000060a6080105030a01000000000101000000820100000000616300026d0160ca0602412b0063006301010100000060810f0305018900000060a6080105030a0100000000010000000082010000000061630002770160ca0602412b0063006301010100000060810f030501a800000060a6080105030a01000000000102000000820100000000616300027e0160ca0602412b0063006301010100000060810f030501a900000060a6080105030a0100000000010000000082010000000061630002850160ca0602412b0063006301010100000060810f030501aa00000060a6080105030a01000000000102000000820100000000616300028d0160ca0602412b0063006301010100000060810f030501ab00000060a6080105030a0100000000010200000082010000000061630002950160ca0602412b0063006301010100000060810f030501ac00000060a6080105030a01000000000102000000820100000000616300029e0160ca060241350063006301010100000060810f030501ae00000060a6080105010000000060a6080105030a0100000000010200000082010000000061630002a60160ca060241350063006301010100000060810f030501ae00000060a6080105010100000060a6080105030a0100000000010200000082010000000061630002ae0160ca060241350063006301010100000060810f030501ae00000060a6080105010200000060a6080105030a0100000000010200000082010000000061630002b60160ca060241350063006301010100000060810f030501ae00000060a6080105010300000060a6080105030a0100000000010200000082010000000061630002be0160ca060241350063006301010100000060810f030501ae00000060a6080105010400000060a6080105030a0100000000010200000082010000000061630002c60160ca060241350063006301010200000060810f030501ae00000060a6080105010500000060a6080105030a0100000000010200000082010000000061630002ce0160ca0602412b0063006301010200000060810f030501b400000060a6080105030a0100000000010000000082010000000061630002d70160ca0602412b0063006301010100000060810f030501c300000060a6080105030a0100000000010200000082010000000061630002de0160ca0602412b0063006301010100000060810f030501b000000060a6080105030a0100000000010100000082010000000061630002eb0160ca0602412b0063006301010200000060810f030501b100000060a6080105030a0100000000010000000082010000000061630002f90160ca0602412b0063006301010100000060810f030501b200000060a6080105030a0100000000010100000082010000000061630002050260ca0602412b0063006301010100000060810f0305019200000060a6080105030a01000000000101000000820100000000616300020e0260ca0602412b0063006301010100000060810f0305019300000060a6080105030a0100000000010100000082010000000061630002170260ca0602412b0063006301010100000060810f0305019400000060a6080105030a01000000000101000000820100000000616300021f0260ca0602412b0063006301010300000060810f0305019500000060a6080105030a0100000000010100000082010000000061630002290260ca0602412b0063006301010200000060810f0305019600000060a6080105030a0100000000010000000082010000000061630002310260ca060241490063006301010200000060810f0305019600000060a6080105010100000060a60801050100000000609e0a0105012500000060a6080105030a01000000000100000000820100000000616300023d0260ca0602412b0063006301010200000060810f0305019700000060a6080105030a0100000000010500000082010000000061630002460260ca0602412b0063006301010200000060810f0305019800000060a6080105030a01000000000101000000820100000000616300024e0260ca0602412b0063006301010300000060810f0305019900000060a6080105030a0100000000010100000082010000000061630002590260ca0602412b0063006301010100000060810f0305019a00000060a6080105030a0100000000010000000082010000000061630002600260ca0602412b0063006301010100000060810f0305019b00000060a6080105030a0100000000010000000082010000000061630002670260ca0602412b0063006301010200000060810f0305019c00000060a6080105030a01000000000100000000820100000000616300026e0260ca0602412b0063006301010200000060810f0305019d00000060a6080105030a0100000000010000000082010000000061630002750260ca0602412b0063006301010100000060810f0305019e00000060a6080105030a01000000000100000000820100000000616300027e0260ca0602412b0063006301010100000060810f0305019f00000060a6080105030a0100000000010000000082010000000061630002850260ca0602412b0063006301010100000060810f030501b800000060a6080105030a01000000000100000000820100000000616300028f0260ca0602412b0063006301010100000060810f030501b500000060a6080105030a0100000000010200000082010000000061630002980260ca0602412b0063006301010100000060810f030501b600000060a6080105030a0100000000010200000082010000000061630002a20260ca0602412b0063006301010100000060810f030501b700000060a6080105030a0100000000010200000082010000000061630060700d0164030309010000000081010100000020413f00630301000000002241070002ac02630091c20306630301010000001081630121411c00630002fe009103066303010100000010818791020d019163018791c263030100000000254187000312630301010000001081010100000020417300010100000060a6080105030b0100000000816404031363030101000000108164056305010000000023410a006305609e0a01054013000100000000609e0a01056300630460c61b020501c400000060a6080105630160a6080105030a0100000000031463030101000000108182010000000061016000000060a6080105030b01000000008164040100000000640501000000006406630301000000002541350003136303010100000010816405630501000000002341070001010000006406030a0100000000031463030101000000108182400d00030a01000000000100000000826306010100000020413500630501ffff00002341070001000000006405630501000100001460a6080105630501000100001301000100001460a6080105401d00010000000060a6080105010000000060a60801056300630460c61b0205630160a60801050100000000610100000000610309010000000081010100000020417a0003150100000000810102000000100315832541130002c102031583010200000011879102500091c2031503150100000000810101000000106300820316031501000000008101010000001063018203150100000000031501000000008101010000001082031601000000000316010000000081010100000010820100000000610100000000616203010100000060a6080105030b0100000000816401630060700d0164020309010000000081010100000020411200630201000000002241070002ac02630091c2010000000064036302010000000025410d00031363020101000000108164036303010000000023410a006303609e0a01054013000100000000609e0a01056300630160c61b0205030a0100000000010000000082010000000061010000000061630001ffff000023410c0002dd026300879102100391c201000000006101000000006162050101000000640003150100000000810101000000106401630063012241b800031563008160700d01640263020100000000254195000313630201010000001081640303166300816404030b630481016000000020410700630360fe1c0105030b6304010100000010630301000100001482030b6304010200000010630301000100001301000100001482030b630481016000000021413200030b6304010300000010630301000001001301000100001482030b6304010400000010630301000000011301000100001482630001010000001064004040ff010000000061010000000061620403170100000000816401010100000064020318010000000081010100000010640363026303224134000319630281630120411c000318630281630060250b0205031963020100000000010100000011826302010100000010640240c4ff010100000064046304416e0003180100000000810100000000234153000319031801000000008181010000000001010000001120412f0003180100000000031801000000008101010000001182031901000000000319010000000081010100000011824007000100000000640440070001000000006404408dff01000000006101000000006162040317010000000081640101010000006402031a01000000008101010000001064036302630322413400031b630281630120411c00031a630281630060250b0205031b63020100000000010100000011826302010100000010640240c4ff010100000064046304416e00031a010000000081010000000023415300031b031a01000000008181010000000001010000001120412f00031a0100000000031a01000000008101010000001182031b0100000000031b010000000081010100000011824007000100000000640440070001000000006404408dff01000000006101000000006103046300010500000082010000000061010000000061620263000101000000116402010100000064036303413a006302010000000022410a00010000000064034022000304630281010500000020410d00630201010000001164024007000100000000640340c1ff63020100000000224106000100000000616302630160652a02610100000000616201030463008101020000002141060001000000006103056300816401630102250360ca0602413100630001000000002041060001010000006103046300010100000011810105000000204106000101000000610100000000616301022b0360ca0602410600010100000061630102340360ca06024106000101000000616301023b0360ca0602410600010100000061630102460360ca06024106000101000000616301024e0360ca06024153006300010000000023411a0003046300010100000011810105000000214106000100000000616300010100000010031c22411a000304630001010000001081010200000020410600010100000061010000000061630102560360ca06024118006300025c0360e61f024106000100000000610101000000610100000000610100000000616216010000000064006300031c22416906010000000064016300024e0360652a02414f006300010100000010031c22411b000304630001010000001081010200000020410700010100000064016300010000000023411b00030463000101000000118101050000002141070001000000006401630101010000002041ef0503056300010100000010816402031d031d010000000081010100000010630282031d0100000000031d01000000008101010000001082031d0100000000816403630060d01f0105630001010000001060d01f01050100000000640463000102000000106405630001020000001002640360652a024191006300010300000010031c224183000304630001030000001081010200000020416f000305630001030000001081640601010000006407031d01000000008101010000001064086307630822411f00031d630781630660ca0602410400630764046307010100000010640740d9ff630001020000001060d01f0105630001030000001060d01f010563000104000000106405010000000064090101000000640a630a41fc016305031c25410a000100000000640a40e7010100000000640b6305026f0360652a02413d006305010100000010012e000000602c2a024129006305010200000010031c22411b0003046305010200000010810102000000204107000101000000640b630b010100000020413600030563050278038203056305010200000010028003630291028a039103056305010200000010819182630501030000001064054056016305028f0360652a02413d006309010000000020411b00630560d01f0105630501010000001064050100000000640a4014006309010100000011640963050101000000106405400d0163056058200141fa00630901000000002041d800630502250360652a0241cc000305630501010000001081640c6302028a0391630c91640d03056305010100000010630d82031e031e010000000081010100000010630382031f031f010000000081010100000010630c8203200320010000000081010100000010630d8203210321010000000081010100000010010000000082031e0100000000031e01000000008101010000001082031f0100000000031f0100000000810101000000108203200100000000032001000000008101010000001082032101000000000321010000000081010100000010826309010100000010640963050101000000106405400a006305010100000010640540fffd630401000000002341c602031e010000000081640e0101000000640f031e0100000000810101000000106410630f631022419d02031e630f81630420418502031f630f8164110320630f8164120321630f8101010000002041aa00031e031e010000000081010100000010630382031f031f0100000000810101000000106311820320032001000000008101010000001063128203210321010000000081010100000010010100000082031e0100000000031e01000000008101010000001082031f0100000000031f01000000008101010000001082032001000000000320010000000081010100000010820321010000000003210100000000810101000000108240bf010100000000641301010000006414630e01010000001064156314631522413b00031e6314816303204123000321631481010000000020411500031f631481631160ca0602410700010100000064136314010100000010641440bdff631301000000002041a700031e031e010000000081010100000010630382031f031f0100000000810101000000106311820320032001000000008101010000001063128203210321010000000081010100000010010000000082031e0100000000031e01000000008101010000001082031f0100000000031f010000000081010100000010820320010000000003200100000000810101000000108203210100000000032101000000008101010000001082031e031e010000000081010100000010630382031f031f010000000081010100000010028003630291028a0391631191820320032001000000008101010000001063128203210321010000000081010100000010010100000082031e0100000000031e01000000008101010000001082031f0100000000031f010000000081010100000010820320010000000003200100000000810101000000108203210100000000032101000000008101010000001082630f010100000010640f405bfd63056400400a0063000101000000106400408ff901000000006101000000006162070100000000640101010000006402031d01000000008101010000001064036302630322411f00031d630281630060ca0602410400630264016302010100000010640240d9ff03090100000000810101000000204112006301010000000020410700029603630091c20100000000640401010000006405031e01000000008101010000001064066305630622412200031e630581630120410a00630401010000001064046305010100000010640540d6ff018a00000060a6080105630401000100001460a6080105630401000100001301000100001460a6080105010100000064056305630622416100031e630581630120414900031f630581600b09016407010200000060a6080105630701000100001460a6080105630701000100001301000100001460a60801050320630581605d1c0105018b00000060a6080105630501010000001064054097ff030a0100000000010300000082010000000061010000000061620301010000006401031f01000000008101010000001064026301630222414b00031f630181630060ca0602413000032063018160700d0164036303010000000025411a0003146303010100000010810101000000204106000101000000616301010100000010640140adff01000000006101000000006162016300600b09016401010200000060a6080105630101000100001460a6080105630101000100001301000100001460a60801050100000000610100000000616300031c25410600010000000061030463008101040000002041110003226300816301204106000101000000610100000000610100000000616300031c2541060001000000006103046300810102000000214106000100000000610305630081630160ca060261010000000061620e63008364026302010f00000024410d00630101160000002430304005000100000000417d00a0000000000000000064030100000000640463046302224128006303a00000000000002440a36300630484013000000011a8a164036304010100000010640440d0ffa0000000000000f03f6405010000000064046304630122411b006305a00000000000002440a364056304010100000010640440ddff63036305a461630263011001040000001301100000001064066306010000000060a62d0264070100000000640463046302224124006307010a000000630063048401300000001160eb2d03056304010100000010640440d4ff6307010000000081010000000020410a00a00000000000000000616306010100000060a62d026408010000000064046304630122411e006308010a000000010000000060eb2d03056304010100000010640440daff0134000000630860712e0110630760712e011164096309010000000025411e0063076309630660d82e03640a63080100000000630660d82e03640b40210063070100000000630660d82e03640a63080100000000630911630660d82e03640b630b0134000000630660d82e03640c630a630c60f32f02010000000022411900630a0101000000630660d82e03640a63090101000000106409a00000000000000000640d0100000000640e013400000064046304010000000025415800630da00000000000000040a3640d0100000000640e630a630c60f32f02010000000025411e00630a630c608b300205630da0000000000000f03fa1640d0101000000640e630c605931010563040101000000116404409dff630a0101000000630660d82e03630b60f32f02640f630f0100000000234108000101000000401f00630f010000000020410d00630e010100000020303040050001000000003030410e00630da0000000000000f03fa1640d6309010000000023411b00630da0000000000000e03fa3640d6309010100000011640940daff6309010000000022411b00630da00000000000000040a3640d6309010100000010640940daff630d610100000000616201630001020000001089640263020100000000010000000082630101000000002341170063020100000000010100000082630201010000006301826302610100000000616203630264030101000000640463046300010000000081244131006300630481630112630310640563006304630501000001001482630501000001001364036304010100000010640440c1ff630301000000002341230063000100000000630001000000008101010000001082630063000100000000816303820100000000610100000000616202630001000000008101000000002041060001000000006163006300010000000081816401630001000000008101010000001101100000001264026301010000000023411700630201010000001064026301010200000013640140deff630261010000000061620963010110000000136403630101100000001464046302630310010400000010896405010100000064066306630324411700630563060100000000826306010100000010640640e1ff01010000006407010000000064086308630422411700630701020000001264076308010100000010640840e1ff010000000064090101000000640663066300010000000081244134006300630681630712630910640a63056306630310630a01000001001482630a01000001001364096306010100000010640640beff6300010000000081630310640b6309010000000023411100630b010100000010640b6305630b63098263000100000000810100000000204107000100000000640b63050100000000630b82630561010000000061620163000100000000816301010000000081214126006300010000000081630101000000008123410600010100000061010000000001010000001161630001000000008164026302010100000025413b00630063028163016302812141200063006302816301630281234106000101000000610100000000010100000011616302010100000011640240baff010000000061010000000061620301000000006402010100000064036303630001000000008124415c00630063038163021164046303630101000000008124410a0063046301630381116404630401000000002241140063040100000100106404010100000064024007000100000000640263006303630482630301010000001064034096ff63000100000000810100000000234116006300630001000000008181010000000020303040050001000000004119006300010000000063000100000000810101000000118240b8ff0100000000610100000000616202010100000064016301630001000000008124414b00630063018101020000001364026301630001000000008122411c0063026300630101010000001081010200000014010080000012106402630063016302826301010100000010640140a7ff63000100000000810100000000234116006300630001000000008181010000000020303040050001000000004119006300010000000063000100000000810101000000118240b8ff01000000006101000000006162250304630081010100000020412a00010100000060a60801050322630081609e0a0105030a01000000000100000000826300010100000010610304630081010600000020416a0001a000000060a608010503090100000000810101000000204139000305630081032363008160992a02640101000000006402630201080000002241170063016302b460a60801056302010100000010640240deff030a01000000000102000000826300010100000010610304630081010300000020414f00030563008164036303600b09016404010200000060a6080105630401000100001460a6080105630401000100001301000100001460a6080105030a0100000000010100000082630001010000001061630002a70360652a02412a00010100000060a60801050101000000609e0a0105030a0100000000010000000082630001010000001061630002af0360652a02412a00010100000060a60801050100000000609e0a0105030a0100000000010000000082630001010000001061630002b80360652a02412a00010100000060a60801050100000000609e0a0105030a01000000000100000000826300010100000010610304630081010200000020410f0803056300816405630502460360ca0602412004630001010000001064060324010000000001000000008203250100000000010000000082630602c30360652a0241920063060101000000106406010100000064076307417c006306031c25410a00010000000064074067000304630681010200000020415200030563068102cb0360ca0602410a000100000000640740360003240324010000000081010100000010030563068182032401000000000324010000000081010100000010826306010100000010640640070001000000006407407fff03240100000000816408630602cb0360652a02417900630601010000001064060101000000640763074163006306031c25410a0001000000006407404e000304630681010200000020413900032503250100000000810101000000100305630681820325010000000003250100000000810101000000108263060101000000106406400700010000000064074098ff032501000000008164090101000000640a630a6309244117000325630a8160c70d0105630a010100000010640a40e1ff014000000060a608010560fc0a00640b030b010000000081640c0326010000000081640d0311010000000081640e0101000000640f630f630e244127000326630d630f100311630f81820327630d630f100308630f8182630f010100000010640f40d1ff03260100000000630d630e108203270100000000630d630e108203020100000000816410030301000000008164110303010000000001000000008203110100000000010000000082030801000000000100000000820101000000640a630a6308244117000324630a8160ec0c0105630a010100000010640a40e1ff0101000000640a630a6309244117000325630a8160ec0c0105630a010100000010640a40e1ff031101000000008164126306641303090100000000816414030f01000000008164150309010000000001000000008203020100000000010100000082631360984b0164160311010000000081631211641703090100000000631482030f010000000063158203100100000000631582031101000000006312826317010000000023411100016200000060a6080105631760a6080105631360984b016400010100000060a60801050100000000609e0a0105016100000060a6080105630b030b01000000008160250b020501c500000060a6080105630c60fe1c0105630c01000100001460a6080105630c01000100001301000100001460a6080105630960a608010503110100000000630e8203080100000000630e820101000000640f630f630e244127000311630f0326630d630f1081820308630f0327630d630f108182630f010100000010640f40d1ff03260100000000630d8203270100000000630d8203020100000000631082030301000000006311826300028f0360652a02410a0063000101000000106400030a0100000000010000000082630061630502d60360ca06024173006300010100000010031c224165000304630001010000001081010200000020415100030563000101000000108164186300010200000010640063000128000000602c2a024122006300010100000010640063000129000000602c2a02410a00630001010000001064006318600f280105630061630502dd0360ca0602413b006300010100000010031c22412d0003046300010100000010810102000000204119000305630001010000001081605d1c0105630001020000001061630502e40360ca060241e7006300010100000010031c2241d900030463000101000000108101020000002041c5000305630001010000001081641963000102000000100128000000602c2a0241a400630001030000001064000100000000641a63000129000000602c2a02410d00630001010000001064004050006300603d4b0164000101000000641a6300012c000000602c2a02411b006300010100000010603d4b016400631a010100000010641a40d7ff63000129000000602c2a02410a0063000101000000106400631960c70d010501c400000060a6080105631a60a6080105030a01000000000100000000826300616300010100000010031c2241df0063000101000000100128000000602c2a0241cb00630001020000001064000100000000641a63000129000000602c2a02410d00630001010000001064004093006300641b6300603d4b01640063050100000000030a010000000081631b6300609d0202606f0104050101000000641a6300012c000000602c2a02413e006300010100000010641b6300010100000010603d4b0164006305631a030a010000000081631b6300609d0202606f010405631a010100000010641a40b4ff63000129000000602c2a02410a00630001010000001064006305631a60b90f0205630061630001010000001002c30360652a02410a01630001020000001064000100000000641a0101000000641c631c41e1006300031c25410a000100000000641c40cc000304630081641d631d0101000000204108000101000000400a00631d01020000002030304108000101000000400a00631d01030000002030304108000101000000400a00631d01060000002030304108000101000000400d0063000128000000602c2a0230304108000101000000400d006300015b000000602c2a0230304144006300600f3201641e631e630024410a000100000000641c4027006305631a030a0100000000816300631e609d0202606f010405631e6400631a010100000010641a4007000100000000641c401aff6305631a60b90f020563006103280100000000630582630560c70d010563000101000000106163000128000000602c2a024128006300010100000010603d4b01640063000129000000602c2a024109006300010100000010616300616300015b000000602c2a02410f01630001010000001064000100000000641f010000000064206300015d000000602c2a02410d00630001010000001064004087006300603d4b01640001000000006420030a010000000081010200000020410700010100000064200101000000641f6300012c000000602c2a024133006300010100000010603d4b016400030a01000000008101020000002141070001000000006420631f010100000010641f40bfff6300015d000000602c2a02410a0063000101000000106400018000000060a6080105631f01000100001460a6080105631f01000100001301000100001460a60801056320010100000020411000030a0100000000010600000082400d00030a01000000000100000000826300616300017b000000602c2a0241f70163000101000000106400018a00000060a6080105030b0100000000816421010000000060a6080105010000000060a60801050100000000641f010000000064226300604a4b016400010100000064236300017d000000602c2a024107000100000000642363234106016300604a4b016400010000000064240304630081010200000020411b006300010100000010013a000000602c2a024107000101000000642463240101000000204142000305630081600b09016425010200000060a6080105632501000100001460a6080105632501000100001301000100001460a6080105630001010000001064004008006300603d4b0164006300013a000000602c2a02410a00630001010000001064006300603d4b016400030a01000000008101010000002041070001010000006422018b00000060a6080105631f010100000010641f6300604a4b0164006300012c000000602c2a02410d00630001010000001064004007000100000000642340f5fe6300604a4b0164006300017d000000602c2a02410a00630001010000001064000309010000000081010100000020412c00030b6321010100000010631f01000100001482030b6321010200000010631f010001000013010001000014826322010100000020411000030a0100000000010400000082400d00030a010000000001030000008263006163006101000000006162050101000000640163014106026300015b000000602c2a0241ce00030a0100000000816402630001010000001064006300603d4b0164006300015d000000602c2a02410a00630001010000001064006302010300000020411a00018c00000060a6080105030a01000000000100000000824072006302010400000020411a00018c00000060a6080105030a0100000000010100000082404d00018100000060a60801056302010500000020411000030a01000000000101000000824028006302010600000020411000030a0100000000010200000082400d00030a01000000000100000000824027016300012e000000602c2a02411201030563000101000000108164030328010000000081640463000102000000100128000000602c2a0241bc00630001030000001064000100000000640563000129000000602c2a02410d00630001010000001064004050006300603d4b016400010100000064056300012c000000602c2a02411b006300010100000010603d4b0164006305010100000010640540d7ff63000129000000602c2a02410a0063000101000000106400630460c70d0105630360ec290105018c00000060a608010501c400000060a6080105630501010000001060a6080105030a010000000063036074290182402800630360ec290105018c00000060a6080105030a0100000000010000000082630001020000001064004007000100000000640140f5fd6300610100000000616300012d000000602c2a02417e0063000101000000100100000000607a06020102000000204128006300010100000010605b4101640001aa00000060a6080105030a0100000000010200000082630061010100000060a60801050100000000609e0a01056300010100000010605b41016400011100000060a6080105030a01000000000100000000826300616300600f320164006300603e3f01640063006101000000006162036300605b41016400010100000064016301411e016300012a000000602c2a02416100030a01000000008164026300010100000010605b41016400030a01000000008164036302630360e30002411a0001a300000060a6080105030a0100000000010200000082401700011200000060a6080105030a010000000001000000008240ac006300012f000000602c2a02416100030a01000000008164026300010100000010605b41016400030a01000000008164036302630360e30002411a0001a400000060a6080105030a0100000000010200000082401700011300000060a6080105030a0100000000010000000082403d0063000125000000602c2a024128006300010100000010605b41016400011400000060a6080105030a01000000000100000000824007000100000000640140ddfe63006101000000006162026300015b000000602c2a02010000000020410600010000000061010000000064026300640363036301224162006303015b000000602c2a02410a00630201010000001064026303015d000000602c2a02412f00630201010000001164026302010000000020411a006303630101010000001120410600010100000061010000000061630301010000001064034096ff01000000006101000000006162096300640163006000420164006300640201010000006403010100000064046304413a026300012b000000602c2a0241ac01030a0100000000816405630001010000001064066305010200000020412b0063000101000000100101000000607a060201010000002041110001bb00000060a6080105010100000064056300010100000010600042016400030a01000000008164076305010100000020411c00630701020000002041110001bb00000060a60801050101000000640763066300603d43026408630301010000002041120063016302603d430241070001010000006408010000000064036308010100000020414000030901000000008101010000002041140002ec0360700d0101000000002241040002ff03c202ec03010200000060b90f02050107000000640501070000006407010000000064096305010100000020410700010100000064096307010100000020410700010100000064096308010100000020411000030a01000000000100000000824061006309010100000020411a00019100000060a6080105030a0100000000010100000082403c006305630760e30002411a0001a100000060a6080105030a0100000000010200000082401700011000000060a6080105030a0100000000010000000082407d00010000000064036300012d000000602c2a02416100030a01000000008164056300010100000010600042016400030a01000000008164076305630760e30002411a0001a200000060a6080105030a0100000000010200000082401700011100000060a6080105030a01000000000100000000824007000100000000640440c1fd6300610100000000616205630060da430164006300023c0460652a0241a901030a01000000008164016300010100000010640001000000006402630002420460652a024111000101000000640263000101000000106400630060da43016400030a010000000081640301000000000101000000116404630002490460652a024157006300010100000010024f0460652a0241110001250000006404630001020000001064006304010000000001010000001120412300630001010000001002570460652a0241110001240000006404630001020000001064006304010000000001010000001121412c006301630360e30002410a0063040195000000106404630460a6080105030a0100000000010000000082630061010000000064056301010100000020410700010100000064056303010100000020410700010100000064056305010100000020412900019000000060a60801056302410a00013000000060a6080105030a01000000000100000000826300616301630360e30002411c0001a700000060a60801056302410a00013000000060a6080105401c006302410d00012100000060a6080105400a00012000000060a6080105030a01000000000100000000826300616300013c000000602c2a02415400030a0100000000816401630001010000001060da43016400030a01000000008164036301630360e30002410d0001a500000060a6080105400a00012200000060a6080105030a01000000000100000000826300616300013e000000602c2a02415400030a0100000000816401630001010000001060da43016400030a01000000008164036301630360e30002410d0001a600000060a6080105400a00012300000060a6080105030a01000000000100000000826300616300012c010000602c2a02415000030a0100000000816401630001010000001060da430164006301030a01000000008160e30002410d0001b900000060a6080105400a00012400000060a6080105030a01000000000100000000826300616300012d010000602c2a02415000030a0100000000816401630001010000001060da430164006301030a01000000008160e30002410d0001ba00000060a6080105400a00012500000060a6080105030a0100000000010000000082630061630061010000000061630002420460652a024128006300010100000010608a49016400013000000060a6080105030a01000000000100000000826300616300604246016101000000006162036300608a49016400010100000064016301419a006300025f0460652a02418400014100000060a608010560fc0a0064026300010100000010608a49016400013000000060a6080105013000000060a6080105014000000060a608010560fc0a0064036302030b01000000008160250b0205010100000060a60801050100000000609e0a01056303030b01000000008160250b0205030a0100000000010000000082400700010000000064014061ff6300610100000000616203630060cb49016400010100000064016301419a00630002490460652a02418400014100000060a608010560fc0a006402010100000060a60801050101000000609e0a0105014000000060a608010560fc0a0064036302030b01000000008160250b0205630001010000001060cb49016400013000000060a6080105013000000060a60801056303030b01000000008160250b0205030a0100000000010000000082400700010000000064014061ff630061010000000061630060844a016101000000006162010101000000640163014137006300031c25410a00010000000064014022000304630081010500000020410d00630001010000001064004007000100000000640140c4ff6300610100000000616202010100000064016301417d006300604a4b0164006300031c25410a00010000000064014060006300025c0360652a02410a0001000000006401404a00630002660460652a02410a00010000000064014034006300028f0360652a02410a0001000000006401401e00630060bd4c0164026302630020410a000100000000640140040063026400407eff630061010000000061620103290100000000010000000082630002c30360652a02416d00630001010000001064000101000000640163014157006300031c25410a00010000000064014042000304630081010200000020412d00030563008160ec0c010503290100000000032901000000008101010000001082630001010000001064004007000100000000640140a4ff630061010000000061621c6300604a4b0164006300031c25410300630061630002700460652a024157006300010100000010603d4b016400030a010000000081010100000020410d00015100000060a6080105402800030a010000000081010200000020410d0001ad00000060a6080105400a00015000000060a6080105630061630002770460652a0241ae016300010100000010640003056300816401630001010000001064006300012e000000602c2a02416300630160c70d0105030563000101000000108160ec29010563000102000000106400630002250360652a02410a00630001010000001064006300603d4b016400018b00000060a6080105010500000060a6080105030a01000000000100000000826300616300015b000000602c2a0241ec00630160c70d0105030a0100000000816402630001010000001064006300603d4b0164006300015d000000602c2a02410a0063000101000000106400630002250360652a02410a00630001010000001064006300603d4b016400030a0100000000816403010000000064046302010300000020410700010100000064046302010400000020410700010100000064046304010100000020413900018b00000060a6080105010500000060a608010563030101000000204117006302010300000020410c006301010400000060270f0205400a00018200000060a6080105030a0100000000010000000082630061630002250360652a02410a00630001010000001064006300603d4b0164006301607f0e01056300616300027e0460652a0241080163000101000000106400010000000064056300031c224115000304630081010500000021410700010100000064056305010100000020410b006300603d4b016400402100010100000060a60801050100000000609e0a0105030a010000000001000000008203020100000000810101000000204185000303010000000081010000000023417400030a010000000081010100000020412900031403030100000000818101010000002141150003140303010000000081010100000082604d010005030a010000000081010200000020412900031403030100000000818101000000002041150003140303010000000081010200000082604d010005016100000060a6080105630061630002880460652a0241970003090100000000810101000000204115000317010000000081010000000020410400029104c2014000000060a608010560fc0a00640603180318010000000081010100000010630682031903180100000000810101000000100317010000000081820318010000000003180100000000810101000000108203190100000000031901000000008101010000001082630001010000001061630002ac0460652a024197000309010000000081010100000020411500031701000000008101000000002041040002b804c2014000000060a608010560fc0a006407031a031a010000000081010100000010630782031b031a010000000081010100000010031701000000008182031a0100000000031a01000000008101010000001082031b0100000000031b01000000008101010000001082630001010000001061630002d60460652a02411b006300010100000010603d4b01640001c200000060a60801056300616300023b0360652a0241f7006300010100000010640001c000000060a608010560fc0a006408630060984b01640001c100000060a6080105014000000060a608010560fc0a0064096308030b01000000008160250b0205630002660460652a02416e0063000101000000106400020000640a6300031c22411f0003046300810102000000204111000305630081640a63000101000000106400630a83010000000023411700030a0100000000010100000082630a607f0e0105400a00010500000060a6080105630060984b016400400a00010500000060a60801056309030b01000000008160250b02056300028f0360652a02410a0063000101000000106400630061630002560360652a0241db006300010100000010603d4b016400014100000060a608010560fc0a00640b630060984b0164006300025c0360652a02418100630001010000001064000100000000640c630002560360652a024107000101000000640c014000000060a608010560fc0a00640d630b030b01000000008160250b0205630c010100000020410b00630060bd4c016400400800630060984b016400630d030b01000000008160250b0205630c010100000020410300630061400f00630b030b01000000008160250b02056300028f0360652a02410a00630001010000001064006300616300022b0360652a0241b100030b010000000081640e6300010100000010603d4b016400014100000060a608010560fc0a00640b03170100000000031701000000008101010000001082630060984b016400630e60eb1e0105014000000060a608010560fc0a00640f630f630e60250b0205630b030b01000000008160250b0205030b01000000008160061e0105031701000000000317010000000081010100000011826300028f0360652a02410a0063000101000000106400630061630002340360652a0241380263000101000000106400630002df0460652a02410a00630001010000001064000305630081641063000101000000106400630002e70460652a02410a0063000101000000106400032a0100000000032a0100000000810101000000108202ed04032a0100000000818791641102f604032a010000000081879164126300603d4b016400030a01000000008164136311607f0e0105010100000060a60801050100000000609e0a0105030a01000000000100000000826312607f0e0105030b010000000081640e631260c70d0105631160c70d0105018300000060a6080105012200000060a6080105014100000060a608010560fc0a00640b631160c70d0105631260c70d0105018100000060a60801056313010500000020411000030a01000000000101000000824028006313010600000020411000030a0100000000010200000082400d00030a01000000000100000000826310607f0e010503170100000000031701000000008101010000001082630060984b016400030b01000000008160eb1e0105631260c70d0105010100000060a60801050101000000609e0a0105011000000060a6080105030a01000000000100000000826312607f0e0105014000000060a608010560fc0a00640f630f630e60250b0205630b030b01000000008160250b0205030b01000000008160061e010503170100000000031701000000008101010000001182032a0100000000032a010000000081010100000011826300028f0360652a02410a0063000101000000106400630061630002250360652a0241f1026300010100000010640003056300816414630001010000001064006300641503110100000000010000000082030801000000000100000000826300602c4c01640003290100000000816416032b010000000081010100000020415c00030901000000008164170309010000000001000000008203020100000000010100000082630060984b01640003020100000000010000000082030901000000006317826300028f0360652a02410a0063000101000000106400630061631460700d0164186318010000000022414d0103070100000000810102000000100307832541130002ff04030783010200000011879102500091c20307030701000000008101010000001063148203120307010000000081010100000010010000000082031303070100000000810101000000100100000000820306030701000000008101010000001063168203140307010000000081010100000010010000000082032c0307010000000081010100000010010000000082032d030701000000008101010000001063158203070100000000030701000000008101010000001082031301000000000313010000000081010100000010820306010000000003060100000000810101000000108203140100000000031401000000008101010000001082032c0100000000032c01000000008101010000001082032d0100000000032d010000000081010100000010820307010000000081010100000011641803030100000000631801010000001082631801010000001063166092040205630064190309010000000081641a030f010000000081641b0309010000000001000000008203020100000000010100000082630060984b01641c03090100000000631a82030f0100000000631b8203100100000000631b826319640003020100000000010100000082630060984b016400032c631801010000001003110100000000816316118203020100000000010000000082030301000000000100000000826300028f0360652a02410a006300010100000010640063006103046300810102000000204122006300603d4b016400010500000060a6080105030a0100000000010000000082630061630061010000000061630001200000002041060001010000006163000109000000204106000101000000616300010d00000020410600010100000061010000000061010000000061620663000217059664016301010000000022410500630083640101000000006402010000000064036303630122416c006303630122410e0063006303846091590130304005000100000000410d006303010100000010640340d5ff6303630122413600630201010000001064026303630122410f006300630384609159013030304005000100000000410d006303010100000010640340d4ff408cff6302896404010000000064050100000000640363036301224183006303630122410e0063006303846091590130304005000100000000410d006303010100000010640340d5ff6303630122414d00630364066306630122410f006300630684609159013030304005000100000000410d006306010100000010640640d4ff63046305630063036306630311958263050101000000106405630664034075ff630461010000000061630083010200000020412d006300010000000081021c0560ca0602411b0063000101000000810100000000846031000141060001010000006101000000006101000000006162046300021c05960100000000224106000100000000616300020b00976401630164020100000000640363036302832241270063026303816404630460d0590160135b014106000101000000616303010100000010640340d0ff0100000000610100000000616207010a000000640101000000006402630083640363030102000000234113006300010000000084013000000020303040050001000000004194006300010100000084640463040178000000204108000101000000400a0063040158000000203030410e00011000000064010102000000640263040162000000204108000101000000400a0063040142000000203030410e0001020000006401010200000064026304016f000000204108000101000000400a006304014f000000203030410e0001080000006401010200000064020100000000640501000000006406630263032241cd00630063028464046304015f0000002141ae0001000000000101000000116407630460030001410a00630401300000001164076304016100000025410d00630401660000002430304005000100000000410a00630401570000001164076304014100000025410d00630401460000002430304005000100000000410a00630401370000001164076307010000000022410800010100000040070063076301253030410c00010000000001010000001161630563011263071064050101000000640663020101000000106402402bff6306410300630561010000000001010000001161010000000061630063011001010000001163011363011261010000000061620d63008364016301010100000010896402630101010000001089640363010101000000108964046301010100000010896405010000000064066301640701000000006408010100000064096309410a0063086301223030400500010000000041f5016300630884640a6308640b0100000000640c630a60915901410d006308010100000010640840ca010100000000640d630a012f00000020411000630801010000001063012230304005000100000000411b006300630801010000001084012f000000204107000101000000640d630a0123000000204108000101000000400400630d3030410e006308640701000000006409405d01630a0122000000204108000101000000400a00630a01270000002030304166006308010100000010640b630b630122410d006300630b84630a21303040050001000000004128006300630b84015c00000020410d00630b010200000010640b400a00630b010100000010640b40bbff630b01010000001063019c640b0103000000640c40a500630a60030001414d00630b6301224126006300630b84609700014108000101000000400d006300630b84012e00000020303030304005000100000000410d00630b010100000010640b40bdff0102000000640c404f00630a60310001413500630b630122410e006300630b846097000130304005000100000000410d00630b010100000010640b40d5ff0101000000640c4011006308010100000010640b0104000000640c63026306630c826303630663006308630b63081195826304630663088263056306630b8263060101000000106406630b640840f4fd63066307630263036304630580060061010000000061620163016300010000000081224110006300010300000081640263026301816102000061010000000061620163016300010000000081224110006300010200000081640263026301816101000000006101000000006162016300010400000081640263026301816101000000006162016300010500000081640263026301816101000000006163000225056301918d610100000000616300022c0560ca06024108000101000000400b00630002320560ca06023030410600010100000061630002380560ca06024108000101000000400b006300023f0560ca06023030410600010200000061630002460560ca06024108000101000000400b006300024d0560ca06023030410600010400000061630002540560ca06024108000101000000400b006300025b0560ca060230304106000108000000610100000000610100000000616301010000000023413e00630002620563018791026805916302918d4112006300026205630187910268059163029181616300026d0563018791026805916302918d4104000200006163000273056302918d410a006300027305630291816102000061010000000061620e630263036010600264066303010100000010640701000000006408010000000064090100000000640a0101000000640b630b4114006302630760106002027b0560ca06023030400500010000000041190063026307010100000010603a600201010000002030304005000100000000410c02630483010000000020410a000100000000640b40f3016302630701010000001060106002640c6304027b0591630c91640d6300028005630d918d30410e0002860563049102900591630c91c2630002a205630d9181640e630e010000000021410c00630602aa0591630e87916406630701020000001064070200006404630002b105630d91816409630002b905630d9181640a010100000064080100000000640f630002c205630d9181010000000023412001630263076010600202cc0560ca06024100010100000000641063076411010000000064126312010000000020411000631163020100000000812230304005000100000000416200630263116010600202cc0560ca0602410a0063100101000000106410630263116010600202d10560ca0602411c00631001010000001164106310010000000020410700010100000064126312010000000020410a0063110101000000106411407bff631201000000002041040002d605c26300630163026307607e6002630263116066600263026307607e60021195630560cd64036413630602f205916313949102fa059164066309010100000023410c00630602ff059163098791640663110101000000106407400e00010200000064080101000000640f630f410a000100000000640b402700630a0103000000204115006300020606630d91816404010000000064084007000100000000640b40b2fd6307630663086309630a8005006101000000006162016300020e06010100000082021b06630101080000001287910223069163039102fa059164046302010200000020410d00630101080000002230304005000100000000412e00630002280663010108000000128791010100000082023206630101080000001287910223069163049102fa059161630461010000000061620b630160a25d01640363030100000000816404020000640501000000006406010000000064076307630422411503630363076010600264080100000000640963036307603a6002010100000020410d00630063086096600230304005000100000000411a006303630701010000001060106002023f0660ca06023030400500010000000041360063056301630663036307606660026306119591640563036307010100000010607e6002640663070102000000106407010100000064096309010000000020410e00630802450660ca060230304005000100000000411a00630363070101000000106010600202230660ca060230304005000100000000411900630063036307010200000010601060026096600230304005000100000000411a00630363070103000000106010600202fa0560ca060230304005000100000000414d00630563016306630363076066600263061195916300025006630363070102000000106010600291818791640563036307010300000010607e600264066307010400000010640701010000006409630901000000002041130063036307603a600201010000002030304005000100000000411a006303630701010000001060106002027b0560ca06023030400500010000000041190063036307010200000010603a6002010100000020303040050001000000004132010101000000640a6307010000000023411f006303630701010000001160106002027b0560ca06024107000100000000640a630a41fc0063006302630860526103640b630b830100000000234197006300630163036307630b630260bb6106640c022306630c0101000000819102fa0591640d630c0102000000810101000000204120006300630c010300000081630c010400000081630c010100000081604f6404640d63056301630663036307606660026306119591630d9164056303630c010000000081010100000011607e60026406630c010000000081640701010000006409404d0063000259066303630701020000001060106002918d410c0063000263068d30303040050001000000004121006308027b0591630363070102000000106010600291026c069163089102720691c26309010000000020410a006307010100000010640740e3fc6305630163066301836306119591610100000000616229630060585b01304103006300616300020b0097640163018364028a0000640301000000006404630463022241a803630163048160d059016405630560135b014187036305010100000081640663036306609660024108000101000000400e00630660a660010100000000233030410b00028605630691028f0691c2630302a5068d30410900630302a50663048b0501000000006407010100000064086301630402000082630401010000001064090101000000640a630a41db026309630225410b0002860563069102ae0691c26301630981640b630b02170596640c630c010000000025410c00630b0100000000630c95640b630b60d05901640d6301630902000082630d83640e630e010100000020411400630d010000000081028f0360ca060230304005000100000000410a000100000000640a404f02630e0100000000234144020100000000640f630d01000000008164100101000000640f6306027b0591631091641163030280056311918d410e0002860563069102bd0691631091c201000000006412630f630e22415c00630d630f81010000000084015b00000020414800630d630f810101000000630d630f8183010200000011956413631360be5b0164126312010000000024411200028605630691026c069163109102d80691c2630f010100000010640f0200006414630f630e22410700630d630f816414630f010100000010640f631460a66001641563156416010100000064176315010000000023411b006314010000000084016900000020410700010200000064174049006303631460966002412c0063030250066314918c6415630302fd066314918c641601030000006417630302060663119163148b05401200028605630691026c069163109102070791c263076316608a5d026418630f630e22416200630d630f81023f0660ca060241530001000000000101000000116418630f010100000010630e22411100630d630f0101000000108160be5b0164186318010000000022411200028605630691026c069163109102180791c2630f010200000010640f630f630e21410b00028605630691023b0791c263156419631201000000002341070063156312126419630763186319109d6407630863169d6408630302800563119101010000008b05630302a20563119163188b05630302b10563119163158b05630302b90563119163178b05630302c20563119163128b05630302590663109101010000008b05630901010000001064094020fd630302250563069101010000008b05630302500663069163076308608a5d028b05630302fd0663069163088b0563096404400a00630401010000001064044050fc630289641a0101000000641b0100000000641c0100000000641d010000000064046304630222413d03630163048160a25d01641e631e010000000081010000000023410d03631e010000000060106002641f631f02250360ca0602411600631e0100000000603a600201010000002030304005000100000000410d00631c01000000002030304005000100000000415e00631b641d631b010100000010641b0103000000640f630f631e01000000008122413b00631e630f603a6002010100000020411d006303026d05631d879102680591631e630f601060029101010000008b05630f010100000010640f40b7ff631a6304631d82631f024e0360ca0602411600631e0101000000603a600201010000002030304005000100000000410c00630302630601010000008b05631f02770460ca0602411300631e01000000008101030000002330304005000100000000411600631e0101000000603a600201010000002030304005000100000000411700631e01020000006010600202250360ca06023030400500010000000041a600631e01010000006010600264200200006421631e0103000000603a60020101000000204116006303631e0103000000601060026096600230304005000100000000411700631e010400000060106002023f0660ca060230304005000100000000410d00631e0103000000601060026421026205631d8791026805916320916422630363228d411600630363228c632160ca060230410700632002590791c26303632263218b05631e0100000000603a6002010100000020418400631f02250360ca06024108000101000000400b00631f022b0360ca060230304108000101000000400b00631f02340360ca060230304108000101000000400b00631f02560360ca060230304108000101000000400b00631f023b0360ca060230304108000101000000400b00631f024e0360ca06023030410a00631c010100000010641c0100000000640f630f631e01000000008122414400631e630f603a6002010100000020411400631e630f6010600202460360ca060230304005000100000000410a00631c010100000010641c630f010100000010640f40aeff631f028f0360ca0602410a00631c010100000011641c631c0100000000204107000100000000641d400700631a6304631d826304010100000010640440bbfc01000000006404630463022241e4016301630481642363238301000000002341c401631a630481641d632360a25d01641e631e010100000081642401000000006425631e010000000081010300000023411700631e01000000006010600202770460ca060230304005000100000000411600631e0101000000603a600201010000002030304005000100000000411700631e010200000060106002027b0560ca060230304005000100000000411d016303631d631e01010000006010600260526103642163218301000000002341fc0063036323631e01010000006321631d60bb610664266326010200000081010100000021411400029b07631e0101000000601060029102a30791c2631e63260100000000816010600202250360ca06023041040002d807c26303020e0601010000008b0563036323631e6326010000000081607e60026324631e6326010000000081607e60021195631d60cd640394642763230100000000631e0100000000606660029502f5079163260103000000810108000000128791022306916326010100000081910206089163279102fa059164286324632383224114006328020c0891632363246323836324119591642863016304632882010100000064256325010000000020410f006301630463036323631d60cd640382630401010000001064044014fe6303020e068d410c006301630302a5068c021108826301020b0098642963030231088d4108006329023c089164296303028c088d4108006329029808916429630302ed088d410800632902f9089164296329610100000000616300600300014109006300013000000011616300016100000025411400630001660000002441090063000157000000116163000141000000254114006300014600000024410900630001370000001161010000000001010000001161010000000061025c09b0042e021000042f032e601c0701042e032e60585b01410c00032e60266801601c0701042e01801a060089040401801a060089042201801a060089042301801a06008904050100000000041c032e830430010000000004310331033022413806032e03318404320332012000000020410d00033101010000001004314016060332010900000020410d000331010100000010043140fe050332010d00000020410d000331010100000010043140e6050332010a000000204121000304031c010500000082031c010100000010041c0331010100000010043140ba0503320123000000204146000101000000043303334137000331033025410a0001000000000433402200032e033184010a00000020410a0001000000000433400a000331010100000010043140c4ff4069050332600300014130030100000000043403320130000000204190000331010100000010033022418200032e033101010000001084043503350178000000204108000101000000400a00033501580000002030304107000110000000043403350162000000204108000101000000400a0003350142000000203030410700010200000004340335016f000000204108000101000000400a000335014f00000020303041070001080000000434010000000004360334010000000023419e0003310102000000100437010000000004380101000000043303334181000337033025410a0001000000000433406c00032e0337840435033560b0710104390335015f00000020410d00033701010000001004374045000339010000000025410a0003390334223030400500010000000041210003380334120339100438033601010000001004360337010100000010043740070001000000000433407aff0336010000000023412c000304031c0101000000820322031c0338820323031c010000000082031c010100000010041c0337043140a401033104370101000000043303334135000337033025410a0001000000000433402000032e03378460030001410d00033701010000001004374007000100000000043340c6ff010000000004380331043a033a0337224123000338010a00000012032e033a84100130000000110438033a010100000010043a40d5ff0337043b0100000000043c0100000000043d033703302241a000032e033784012e000000204192000337010100000010033022418400032e033701010000001084600300014172000101000000043d033701010000001004370101000000043303334155000337033025410a0001000000000433404000032e03378460030001412d000338010a00000012032e033784100130000000110438033c010100000010043c033701010000001004374007000100000000043340a6ff033d0101000000204126000305031c032e0331033b03311195032e033b0101000000100337033b11010100000011959182033d010100000020410d000304031c010600000082400a000304031c0101000000820322031c0338820323031c033c82031c010100000010041c03370431403002033201220000002041080103310101000000100437020000043e0101000000043f033f41c5000337033025410a000100000000043f40b000032e03378404400340012200000020410a000100000000043f4094000340015c000000204177000337010100000010033022415400032e03370101000000108404410341016e00000020410e00033e010a0000008891043e4021000341017400000020410e00033e01090000008891043e400800033e03418891043e03370102000000100437401200033e03408891043e03370101000000100437401200033e03408891043e033701010000001004374036ff0304031c0103000000820305031c033e82031c010100000010041c03370101000000100431401d01033260310001416f00033104370101000000043303334135000337033025410a0001000000000433402000032e03378460970001410d00033701010000001004374007000100000000043340c6ff0304031c0102000000820305031c032e0331033760b3000382031c010100000010041c0337043140a500033204420332013c000000204133000331010100000010033022412500032e033101010000001084013d00000020411100012c0100000442033101010000001004310332013e000000204133000331010100000010033022412500032e033101010000001084013d00000020411100012d0100000442033101010000001004310304031c0104000000820322031c034282031c010100000010041c0331010100000010043140c0f9031c01801a060025410400026709c20101400e0089040b030b0100000000010000000082010004000089040f030f0100000000010000000082010004000089041003100100000000010000000082010002000089041103110100000000010000000082010002000089040803080100000000010000000082010010000089040703070100000000010000000082010010000089041303130100000000010000000082010010000089040603060100000000010000000082010010000089041403140100000000010000000082011000010089040003000100000000010000000082012003000089040103010100000000010000000082010010000089042c032c0100000000010000000082010010000089042d032d0100000000010000000082010010000089041203120100000000010000000082018000000089042403240100000000010000000082018000000089042503250100000000010000000082010002000089042603260100000000010000000082010002000089042703270100000000010000000082010200000089040303030100000000010000000082010040000089041503150100000000010000000082010040000089041603160100000000010000000082010200000089040203020100000000010000000082010200000089040a030a0100000000010000000082010400000089042903290100000000010000000082010200000089040903090100000000010000000082010200000089042b032b0100000000010000000082010000010089040e030e0100000000010000000082010020000089040c030c0100000000010000000082010020000089040d030d0100000000010000000082010002000089041803180100000000010000000082010002000089041903190100000000010000000082010002000089041a031a0100000000010000000082010002000089041b031b0100000000010000000082010200000089041703170100000000010000000082010200000089042a032a0100000000010000000082010001000089041d031d0100000000010000000082010004000089041e031e0100000000010000000082010004000089041f031f010000000001000000008201000400008904200320010000000001000000008201000400008904210321010000000001000000008201020000008904280328010000000002000082608921000503090100000000010000000082032b01000000000100000000820100000000044301000000000444034401000000002041ab000300010000000081044501000000000446030f010000000001000000008203100100000000010000000082010100000004470347413000034660bd4c0104480348034620410a0001000000000447400400034804460346031c254107000100000000044740cbff603c030005034301010000001004430343010200000025411500030001000000008103452041070001010000000444034301280000002541070001010000000444404aff010000000004490100000000044a034a01020000002241c803030f0100000000010000000082031001000000000100000000820315010000000001000000008203160100000000010000000082030b0100000000010000000082030901000000000101000000820349010200000020413500010100000060a6080105030b010000000081044b0100000000609e0a010501c400000060a6080105010000000060a6080105403d000349010100000020410d00016000000060a6080105400a00014000000060a608010560fc0a00044b0349010100000020410a00010000000060a6080105010100000004310307010000000081010100000010044c0331034c22411700031303310100000000820331010100000010043140e1ff010100000004310331034c22411e0103130331030b010000000081820311010000000001000000008203080100000000010000000082032d03318104460346602c4c010446033103060331816092040205032c033181044d034d010000000023411100016200000060a6080105034d60a6080105030301000000000331820346044e030f010000000081044f0309010000000001000000008203020100000000010100000082034660984b01045003090100000000010100000082030f0100000000034f8203100100000000034f82034e044603020100000000010100000082034660984b010446010100000060a60801050100000000609e0a0105016100000060a608010503020100000000010000000082030301000000000100000000820331010100000010043140dafe01000000000451010100000004310331034c22413a00031303318101ffff000023411f00031203318101000000002041110003120331010100000082010100000004510331010100000010043140beff0351010100000020410a000101000000044a4032010349010200000020417a00030b0100000000810452030b034b01010000001003520100010000148203520100010000130452030b034b01020000001003520100010000148203520100010000130452030b034b010300000010035201000100001482030b034b0104000000100352010001000013010001000014820102000000044a40ad000349010100000020416400030b01000000008101ffff000023411100010200000004490101000000044a403f00030b034b010100000010030b01000000008101000100001482030b034b010200000010030b010000000081010001000013010001000014820102000000044a403e00030b01000000008101030000001101ff7f000023411100010100000004490101000000044a401600034b030b01000000008160250b02050102000000044a402dfc032b010000000001010000008201000000000446010100000004470347413000034660bd4c0104480348034620410a0001000000000447400400034804460346031c254107000100000000044740cbff0346604a4b0104460346031c22410800028d0903468791c201ff00000060a608010560211d0005030b0100000000815001010000000453030b01000000008101010000001004540353035422411300030b035381500353010100000010045340e5ff030e0100000000815001010000000453030e01000000008101010000001004540353035422411300030e035381500353010100000010045340e5ffff";
     DRIVER_POOL_HEX = "0000000003000000757365010000000a010000007c1800000062797465636f646520627566666572206f766572666c6f771b000000746f6f206d616e792064697374696e637420737472696e6773202805000000206d61782914000000737472696e6720706f6f6c206f766572666c6f772b00000070726f6772616d20746f6f206c6172676520666f7220746865207365656420564d3a206a756d70206f66201f0000002062797465732065786365656473207468652031362d6269742072616e67651a000000746f6f206d616e7920676c6f62616c732028323536206d61782919000000746f6f206d616e79206c6f63616c732028323536206d6178290b0000003a206578706563746564200b00000020617267732c20676f7420040000006b6579730600000076616c75657303000000686173060000006c656e677468030000006c656e06000000636f6e636174030000006f726403000000636872030000007374720400000074657874060000006d6b6c697374030000006932660300000066326904000000666e65670400000066616273050000006673717274040000006673696e0400000066636f73040000006674616e040000006665787004000000666c6f670400000066706f77050000006662797465030000006e756d09000000726561645f66696c650a00000077726974655f66696c6508000000687474705f676574050000007570706572050000006c6f776572040000007472696d060000007375627374720400000066696e6408000000636f6e7461696e730500000073706c6974040000006a6f696e070000007265706c61636503000000696e7403000000616273030000006d696e030000006d61780500000072616e67650300000073756d0600000072616e646f6d05000000666365696c0600000066666c6f6f720600000066726f756e6411000000756e6b6e6f776e2066756e6374696f6e2018000000746f6f206d616e7920666f72776172642063616c6c7320282f00000070726f6772616d20746f6f206c6172676520666f7220746865207365656420564d3a20636f6465206f66667365742011000000206973206265796f6e64203634204b694202000000746f050000007768696c6503000000666f7207000000617474656d7074040000006d616b65040000006b696e6402000000696604000000656c736507000000657874656e64730500000073757065720400000073656c660600000073757065725f010000005f03000000656e640d000000756e6b6e6f776e206b696e642004000000747275650500000066616c7365070000006e6f7468696e6704000000776974680700000063617074757265030000006e6577030000007265660400000063616c6c0f0000006c6973745f636f6e6361745f74776f390000006a6f696e696e67206c697374732077697468202b206e656564732075736520226c616e672f7374646c69622f76322f6c6973742e7364657622020000006973030000006e6f74020000006f72040000006d6f7265040000006c65737303000000616e640600000072657363756503000000736179030000007365740600000072657475726e05000000627265616b17000000627265616b206f757473696465206f662061206c6f6f7008000000636f6e74696e75651a000000636f6e74696e7565206f757473696465206f662061206c6f6f70050000007468726f77040000006561636802000000696e050000005f66655f6c050000005f66655f6914000000746f6f206d616e792066756e6374696f6e73202801000000230500000073686170650300000073683a02000000753802000000693803000000753136030000006931360300000075333203000000693332030000007536340300000069363402000000763a010000003a02000000703a04000000763a303a010000002e02000000663a060000007368617065200e00000020686173206e6f206669656c6420040000006f66663a03000000202b200400000065737a3a050000006b696e643a06000000636f756e743a010000005b010000005d180000006d697373696e67205d20616674657220616e20696e64657804000000202b2028010000002903000000202a20040000007375623a09000000757365645f7065656b040000007065656b010000002806000000757365645f69090000005f5f73686170655f690200000061740700000073697a655f6f660500000073697a653a06000000666e616d653a050000006b696e6473020000003a2019000000206973206e6f7420612073686170652076696577206865726512000000206973206465636c617265642074776963650500000066697273740b00000020686173206e6f20656e6417000000206861732074776f206669656c64732063616c6c65642021000000206e6565647320612077686f6c65206e756d626572206f6620656c656d656e747306000000616c69676e3a0d000000206e65656473206120747970651f000000206174206e6565647320612077686f6c652d6e756d626572206f66667365741a0000003a2063616e6e6f7420726561642061206669656c64206c696e653e0000002069732073657420626f74682061732061207669657720616e6420617320736f6d657468696e6720656c73653b2075736520616e6f74686572206e616d650400000073657420310000002ee280a63a206f6e6c792061206e756d626572206669656c642028753820e280a620693634292063616e2062652073657419000000657870656374656420746f2061667465722061206669656c640d000000736574205f20746f20706f6b65020000002c2001000000201c00000075736520226c616e672f7374646c69622f76322f68772e736465762207000000757365645f69384c0000000a746f205f5f73686170655f6938207769746820760a202069662076203e3d203132380a2020202072657475726e2076202d203235360a2020656e640a202072657475726e20760a656e640a08000000757365645f693136510000000a746f205f5f73686170655f693136207769746820760a202069662076203e3d2033323736380a2020202072657475726e2076202d2036353533360a2020656e640a202072657475726e20760a656e640a08000000757365645f6933325f0000000a746f205f5f73686170655f693332207769746820760a202069662076203e3d203078383030305f303030300a2020202072657475726e2076202d203078315f303030305f303030300a2020656e640a202072657475726e20760a656e640a070000003c737464696e3e22000000746f6b656e20627566666572206f766572666c6f772028343030303030206d6178291d000000756e657870656374656420746f6b656e20617420706f736974696f6e20";
   }
@@ -2134,6 +4706,7 @@ function readSliceFromMemory(mem2, ptr, len) {
 var FMATH_OPS;
 var init_seed_vm = __esm({
   "src/lang-bridge/seed-vm.mjs"() {
+    init_define_SDEV_NATIVE_FILES();
     FMATH_OPS = [
       Math.sin,
       Math.cos,
@@ -2266,6 +4839,7 @@ async function compile(userSrc, modules = null) {
 var decoder, encoder, nodeFs, cachedModule, seedLoader, CODE_MAX, SEED_ASSET_PATH, baked, compile_self_default;
 var init_compile_self = __esm({
   "src/lang-bridge/compile-self.mjs"() {
+    init_define_SDEV_NATIVE_FILES();
     init_driver_artifact();
     init_seed_vm();
     decoder = new TextDecoder();
@@ -2406,6 +4980,7 @@ function tokenize(src) {
 var KEYWORDS, SdevError;
 var init_v2_lexer = __esm({
   "src/lang-bridge/v2-lexer.mjs"() {
+    init_define_SDEV_NATIVE_FILES();
     KEYWORDS = /* @__PURE__ */ new Set([
       "say",
       "ask",
@@ -2491,6 +5066,7 @@ function prelink(source, readModule = defaultReadModule, seen = /* @__PURE__ */ 
 var moduleReader, nodeFs2;
 var init_prelink = __esm({
   "src/lang-bridge/prelink.mjs"() {
+    init_define_SDEV_NATIVE_FILES();
     moduleReader = null;
     nodeFs2 = null;
     ensureNodeFs2();
@@ -2813,6 +5389,7 @@ function prelinkV2(source, readModule = defaultReadModule) {
 var SCALARS, isDigit, isIdStart, isIdChar, alignUp;
 var init_shapes = __esm({
   "src/lang-bridge/shapes.mjs"() {
+    init_define_SDEV_NATIVE_FILES();
     init_v2_lexer();
     init_prelink();
     SCALARS = {
@@ -3371,6 +5948,7 @@ function parseProgram(tokens) {
 }
 var init_v2_parser = __esm({
   "src/lang-bridge/v2-parser.mjs"() {
+    init_define_SDEV_NATIVE_FILES();
     init_v2_lexer();
     init_prelink();
     init_shapes();
@@ -3412,6 +5990,7 @@ function resolveMethodReturnType(classes, getFnType, key) {
 }
 var init_v2_types = __esm({
   "src/lang-bridge/v2-types.mjs"() {
+    init_define_SDEV_NATIVE_FILES();
   }
 });
 
@@ -4241,6 +6820,7 @@ function compile2(source, opts = {}) {
 var OP, FMATH_OP, BUILTINS, Emitter, _scopeTypes, JMP_REACH, CALL_REACH, FarMain, FarMainWide, FarFns, MAX_CODE, collectSets2, feList, feIdx, mergeRet, KIND_CODE, KIND_NAME;
 var init_compile = __esm({
   "src/lang-bridge/oracle/compile.mjs"() {
+    init_define_SDEV_NATIVE_FILES();
     init_v2_lexer();
     init_prelink();
     init_shapes();
@@ -4832,6 +7412,7 @@ function prewarmV2() {
 var WasmSubsetError, STDLIB, USE_RE, cached, cachedBytes, cachedOracleCompile, compiledProgramCache, COMPILED_CACHE_MAX, prewarmed;
 var init_wasm_runtime = __esm({
   "src/lang-bridge/wasm-runtime.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_compile_self();
     init_seed_vm();
     init_translator();
@@ -4865,6 +7446,7 @@ var init_wasm_runtime = __esm({
 var SdevError2, ReturnException;
 var init_errors = __esm({
   "src/lang/core/errors.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     SdevError2 = class extends Error {
       line;
       column;
@@ -5195,6 +7777,7 @@ function desugarClassicShapes(src) {
 var SCALARS2, isDigit2, isIdStart2, isIdChar2, isShapeHead, alignUp2, pairAt;
 var init_shapes2 = __esm({
   "src/lang/core/shapes.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_errors();
     SCALARS2 = {
       u8: [1, "u"],
@@ -8686,6 +11269,7 @@ var init_memory = __esm({
 var KEYWORD_SPECS, KEYWORD_TOKEN_BY_WORD, WORDS_BY_TOKEN;
 var init_keywords = __esm({
   "src/lang/core/keywords.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     KEYWORD_SPECS = [
       // ---- declarations -------------------------------------------------
       { token: "FORGE", mystic: "forge", plain: "let", aliases: ["var"], about: "variable declaration" },
@@ -8772,6 +11356,7 @@ var init_keywords = __esm({
 var TokenType, KEYWORDS2;
 var init_tokens = __esm({
   "src/lang/core/tokens.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_keywords();
     init_keywords();
     TokenType = /* @__PURE__ */ ((TokenType2) => {
@@ -8889,6 +11474,7 @@ var init_tokens = __esm({
 var Lexer;
 var init_lexer = __esm({
   "src/lang/core/lexer.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_tokens();
     init_errors();
     init_translator();
@@ -9330,6 +11916,7 @@ var init_lexer = __esm({
 var FIXED_WORDS, Parser;
 var init_parser = __esm({
   "src/lang/core/parser.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_tokens();
     init_lexer();
     init_errors();
@@ -11332,6 +13919,7 @@ var init_parser = __esm({
 var Environment;
 var init_environment = __esm({
   "src/lang/core/environment.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_errors();
     Environment = class {
       values = /* @__PURE__ */ new Map();
@@ -11484,6 +14072,7 @@ function toNumber(value2, line) {
 var SDEV_TEXT_HOOK, SDEV_REPR_HOOK;
 var init_utils = __esm({
   "src/lang/builtins/utils.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_errors();
     SDEV_TEXT_HOOK = Symbol.for("sdev.textHook");
     SDEV_REPR_HOOK = Symbol.for("sdev.reprHook");
@@ -12040,6 +14629,7 @@ function registerFop(builtins, _output, registry = new FopRegistry()) {
 var RESERVED_FEATURE_KEYS, FopRegistry;
 var init_fop = __esm({
   "src/lang/builtins/fop.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_utils();
     init_errors();
     RESERVED_FEATURE_KEYS = /* @__PURE__ */ new Set([
@@ -12339,6 +14929,7 @@ function dunderAlias(name) {
 var SdevRaise, SdevSet, TUPLE, PROTOCOL_SLOTS, REFLECTED_SLOTS, DUNDER_TO_SLOT, SLOT_TO_DUNDER;
 var init_runtime_values = __esm({
   "src/lang/core/runtime-values.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_utils();
     SdevRaise = class extends Error {
       value;
@@ -12620,6 +15211,7 @@ function displayText(value2) {
 }
 var init_format = __esm({
   "src/lang/core/format.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_utils();
     init_runtime_values();
   }
@@ -12700,6 +15292,7 @@ function blockNeedsScope(block) {
 var BreakSignal, ContinueSignal, MAX_ITERATIONS, blockScopeCache, InterpreterCore;
 var init_interpreter_core = __esm({
   "src/lang/runtime/interpreter-core.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_environment();
     init_errors();
     init_utils();
@@ -15203,6 +17796,7 @@ function registerIo(builtins, output) {
 }
 var init_io = __esm({
   "src/lang/builtins/io.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_utils();
     init_errors();
   }
@@ -15557,6 +18151,7 @@ function registerMath(builtins) {
 }
 var init_math2 = __esm({
   "src/lang/builtins/math.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_utils();
     init_errors();
   }
@@ -15678,6 +18273,7 @@ function registerDict(builtins) {
 }
 var init_dict = __esm({
   "src/lang/builtins/dict.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_errors();
   }
 });
@@ -16016,6 +18612,7 @@ function registerString(builtins) {
 }
 var init_string = __esm({
   "src/lang/builtins/string.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_errors();
   }
 });
@@ -16043,6 +18640,7 @@ function registerJson(builtins) {
 }
 var init_json = __esm({
   "src/lang/builtins/json.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_errors();
   }
 });
@@ -16325,6 +18923,7 @@ function registerList(builtins) {
 var flattenBuiltin;
 var init_list = __esm({
   "src/lang/builtins/list.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_utils();
     init_errors();
     flattenBuiltin = {
@@ -16397,6 +18996,7 @@ function registerTypes(builtins) {
 }
 var init_types = __esm({
   "src/lang/builtins/types.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_errors();
   }
 });
@@ -16440,6 +19040,7 @@ function registerTime(builtins) {
 }
 var init_time = __esm({
   "src/lang/builtins/time.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_errors();
   }
 });
@@ -17205,6 +19806,7 @@ function registerMisc(builtins, output) {
 }
 var init_misc = __esm({
   "src/lang/builtins/misc.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_utils();
     init_errors();
   }
@@ -17269,14 +19871,14 @@ function registerFunctional(builtins) {
       if (args.length !== 1) throw new SdevError2("memoize() takes 1 argument", line);
       const fn2 = args[0];
       if (!fn2 || typeof fn2 !== "object" || !("call" in fn2)) throw new SdevError2("Argument must be a function", line);
-      const cache2 = /* @__PURE__ */ new Map();
+      const cache3 = /* @__PURE__ */ new Map();
       return {
         type: "builtin",
         call: (innerArgs, innerLine) => {
           const key = JSON.stringify(innerArgs);
-          if (cache2.has(key)) return cache2.get(key);
+          if (cache3.has(key)) return cache3.get(key);
           const result = fn2.call(innerArgs, innerLine);
-          cache2.set(key, result);
+          cache3.set(key, result);
           return result;
         }
       };
@@ -17941,6 +20543,7 @@ function registerFunctional(builtins) {
 }
 var init_functional = __esm({
   "src/lang/builtins/functional.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_utils();
     init_errors();
   }
@@ -18074,6 +20677,7 @@ function registerHost(builtins) {
 }
 var init_host = __esm({
   "src/lang/builtins/host.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_utils();
     init_errors();
   }
@@ -18224,6 +20828,7 @@ function regexProblem(pattern, text2) {
 var MAX_REGEX_PATTERN, MAX_REGEX_TEXT, NESTED_QUANTIFIER, QUANTIFIED_ALTERNATION;
 var init_regex_guard = __esm({
   "src/lang/builtins/regex-guard.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     MAX_REGEX_PATTERN = 1e3;
     MAX_REGEX_TEXT = 2e5;
     NESTED_QUANTIFIER = /\((?:\?:)?(?:\\.|\[[^\]]*\]|[^()\\])[+*]\)(?:[+*]|\{\d+,\d*\})/;
@@ -18378,6 +20983,7 @@ function registerText(builtins, _output) {
 var cache;
 var init_text = __esm({
   "src/lang/builtins/text.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_errors();
     init_regex_guard();
     cache = /* @__PURE__ */ new Map();
@@ -18682,6 +21288,7 @@ function registerSql(builtins) {
 }
 var init_sql = __esm({
   "src/lang/builtins/sql.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_utils();
     init_errors();
   }
@@ -19336,6 +21943,7 @@ function registerOce(builtins) {
 var NONE, OSG, FIRED, LOG, SANDBOX, tdiv, tmod, int, bits_and, bits_or, bits_xor, floor_mod, wrap_u8, wrap_u16, mem_arena, mem_get_u8, mem_get_u16, mem_put_i16, mem_clone, ring_len, ring_get, OP_NAMES, oce_op_name, oce_node_count, oce_entity_count, oce_tick, oce_contradictions, oce_repairs, oce_osg_base, oce_slot_base, oce_prop_addr, oce_get, oce_set, oce_medium, oce_node_addr, nOp, nConf, nA, nB, nOut, nDelta, oce_mdl_bits, rhsOf, oce_predict, oce_predicted, oce_log_count, oce_imagined, oce_ext_create, pname, TABLE, OCE_BUILTIN_NAMES, norm;
 var init_oce = __esm({
   "src/lang/builtins/oce.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_errors();
     NONE = 65535;
     OSG = 49152;
@@ -19921,6 +22529,7 @@ function registerLowLevel(builtins) {
 var lookups, int2, floorDiv, floorMod, WORD_BITS;
 var init_lowlevel = __esm({
   "src/lang/builtins/lowlevel.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_utils();
     init_errors();
     lookups = /* @__PURE__ */ new WeakMap();
@@ -22061,6 +24670,7 @@ function registerStats(builtins) {
 var sourceRunner, isNA, isNum, isFn, isDict, classAttr, fail, asVec, MATH1, padL, padR, PACKAGES, PALETTE, esc, f2, BASE_TYPES, STATS_BUILTIN_NAMES;
 var init_stats = __esm({
   "src/lang/builtins/stats.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_errors();
     sourceRunner = null;
     isNA = (v) => v === null || v === void 0 || typeof v === "number" && Number.isNaN(v);
@@ -22138,6 +24748,7 @@ function createCoreBuiltins(output, fopRegistry) {
 }
 var init_core = __esm({
   "src/lang/builtins/core.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_io();
     init_math2();
     init_dict();
@@ -22254,6 +24865,7 @@ function lazyModuleRunner(...rawSources) {
 }
 var init_sdev_module = __esm({
   "src/lang/runtime/sdev-module.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_lexer();
     init_parser();
     init_interpreter_core();
@@ -22346,6 +24958,7 @@ function registerRegex(builtins) {
 var getRegexRunner;
 var init_regex2 = __esm({
   "src/lang/builtins/regex.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_errors();
     init_sdev_module();
     init_text2();
@@ -22575,6 +25188,7 @@ function registerBuffer(builtins) {
 var getBufRunner;
 var init_buffer2 = __esm({
   "src/lang/builtins/buffer.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_utils();
     init_errors();
     init_sdev_module();
@@ -22594,6 +25208,7 @@ function createBuiltins(output, fopRegistry) {
 }
 var init_builtins = __esm({
   "src/lang/builtins/index.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_core();
     init_regex2();
     init_buffer2();
@@ -22754,6 +25369,7 @@ function assertSameDims(a, b, line) {
 var getMatrixRunner;
 var init_matrix2 = __esm({
   "src/lang/stdlib/matrix.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_errors();
     init_list();
     init_sdev_module();
@@ -23539,6 +26155,7 @@ function createParityBuiltins(output, host) {
 var getPyRunner, fn;
 var init_pyparity2 = __esm({
   "src/lang/stdlib/pyparity.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_utils();
     init_errors();
     init_regex_guard();
@@ -26333,6 +28950,7 @@ function bindWebBuiltinsToEnv(env2, webBuiltins, opts = {}) {
 var getWebRunner, SAFE_START, SAFE_END, VOID_TAGS, ELEMENT_TAGS;
 var init_web = __esm({
   "src/lang/stdlib/web.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_utils();
     init_runtime_values();
     init_sdev_module();
@@ -26493,6 +29111,7 @@ var init_web = __esm({
 var Interpreter;
 var init_interpreter = __esm({
   "src/lang/runtime/interpreter.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_interpreter_core();
     init_builtins();
     init_lowlevel();
@@ -26938,6 +29557,7 @@ function sdevClassifyLineIntent(line) {
 var engine, engineError, namesCache;
 var init_sdev_engine = __esm({
   "src/lang/agent/sdev-engine.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_understander();
     init_ai_dialect();
     init_project();
@@ -26967,6 +29587,7 @@ function baseWordMap() {
 var VOCABULARY, CANONICAL, ASSIGN_PHRASES, NUMBER_WORDS, COMPARISONS;
 var init_vocabulary = __esm({
   "src/lang/agent/vocabulary.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     VOCABULARY = {
       say: [
         "say",
@@ -27123,6 +29744,7 @@ var init_vocabulary = __esm({
 var f, dio, aio, adv, time, math, trig, chr, rnd, bits, ext, irq, util, ARDUINO_FUNCTIONS, STRING_METHODS, STRING_SUMMARY, lib, m, ARDUINO_LIBRARIES, LIB_BY_NAME, LIB_BY_HEADER;
 var init_arduino_api = __esm({
   "src/lang/hardware/arduino-api.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     f = (category) => (name, signature, returns, summary, sdev, boards) => ({ name, signature, returns, summary, category, ...sdev ? { sdev } : {}, ...boards ? { boards } : {} });
     dio = f("Digital I/O");
     aio = f("Analog I/O");
@@ -28270,6 +30892,7 @@ function formatSerialPrintArgs(indent, rawArgs, comment) {
 var SDEV_TYPE_MAP;
 var init_transpile = __esm({
   "src/lang/hardware/transpile.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_arduino_api();
     SDEV_TYPE_MAP = {
       bool: "bool",
@@ -28312,6 +30935,7 @@ function findBoardById(id) {
 var BOARDS;
 var init_board_db = __esm({
   "src/lang/hardware/board-db.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     BOARDS = [
       {
         id: "uno",
@@ -29174,6 +31798,7 @@ function unknownBoardLines(blockText) {
 var HEADER_RE, NUMBER_WORDS2, PIN, DELIM, strip, RULES, RECOGNISED_ONLY, C_TYPES, FINE_AS_IS, GLOBAL_LINE, FUNCTION_LINE, BOARD_GUIDE;
 var init_understand = __esm({
   "src/lang/hardware/understand.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_transpile();
     init_board_db();
     HEADER_RE = /^([ \t]*)board\s+(?:"([^"\n]+)"|'([^'\n]+)'|([A-Za-z][\w-]*(?:[ \t]+[A-Za-z0-9][\w-]*)*?))[ \t]*(::|:|\{)?[ \t]*$/;
@@ -29500,6 +32125,7 @@ function withoutBoardBlocks(source) {
 var MARK;
 var init_boards = __esm({
   "src/lang/agent/boards.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_understand();
     init_sdev_engine();
     MARK = "# sdev:board-block ";
@@ -30211,6 +32837,7 @@ function createGraphicsBuiltins(emit3, getTurtle, setTurtle) {
 var getGfxRunner;
 var init_graphics2 = __esm({
   "src/lang/stdlib/graphics.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_errors();
     init_utils();
     init_sdev_module();
@@ -30408,6 +33035,7 @@ function wordsNeedReading(source) {
 var builtinCache, runtimeCache, WEB_CONTEXT_ONLY_NAMES, NAME, NON_CANONICAL_HEAD, STYLE_ONLY;
 var init_sense = __esm({
   "src/lang/agent/sense.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_boards();
     init_lexer();
     init_parser();
@@ -30458,6 +33086,7 @@ function brainInput(req) {
 }
 var init_brain_prompt = __esm({
   "src/lang/agent/brain-prompt.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_sdev_engine();
   }
 });
@@ -30902,6 +33531,7 @@ function __rewriteRelativeImportExtension(path, preserveJsx) {
 var extendStatics, __assign, __createBinding, __setModuleDefault, ownKeys, _SuppressedError, tslib_es6_default;
 var init_tslib_es6 = __esm({
   "node_modules/tslib/tslib.es6.mjs"() {
+    init_define_SDEV_NATIVE_FILES();
     extendStatics = function(d, b) {
       extendStatics = Object.setPrototypeOf || { __proto__: [] } instanceof Array && function(d2, b2) {
         d2.__proto__ = b2;
@@ -30991,6 +33621,7 @@ var init_tslib_es6 = __esm({
 var require_helper = __commonJS({
   "node_modules/@supabase/functions-js/dist/main/helper.js"(exports) {
     "use strict";
+    init_define_SDEV_NATIVE_FILES();
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.resolveFetch = void 0;
     var resolveFetch3 = (customFetch) => {
@@ -31007,6 +33638,7 @@ var require_helper = __commonJS({
 var require_types = __commonJS({
   "node_modules/@supabase/functions-js/dist/main/types.js"(exports) {
     "use strict";
+    init_define_SDEV_NATIVE_FILES();
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.FunctionRegion = exports.FunctionsHttpError = exports.FunctionsRelayError = exports.FunctionsFetchError = exports.FunctionsError = void 0;
     var FunctionsError2 = class extends Error {
@@ -31060,6 +33692,7 @@ var require_types = __commonJS({
 var require_FunctionsClient = __commonJS({
   "node_modules/@supabase/functions-js/dist/main/FunctionsClient.js"(exports) {
     "use strict";
+    init_define_SDEV_NATIVE_FILES();
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.FunctionsClient = void 0;
     var tslib_1 = (init_tslib_es6(), __toCommonJS(tslib_es6_exports));
@@ -31211,6 +33844,7 @@ var require_FunctionsClient = __commonJS({
 var require_main = __commonJS({
   "node_modules/@supabase/functions-js/dist/main/index.js"(exports) {
     "use strict";
+    init_define_SDEV_NATIVE_FILES();
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.FunctionRegion = exports.FunctionsRelayError = exports.FunctionsHttpError = exports.FunctionsFetchError = exports.FunctionsError = exports.FunctionsClient = void 0;
     var FunctionsClient_1 = require_FunctionsClient();
@@ -31240,6 +33874,7 @@ var require_main = __commonJS({
 var PostgrestError, PostgrestBuilder, PostgrestTransformBuilder, PostgrestReservedCharsRegexp, PostgrestFilterBuilder, PostgrestQueryBuilder, PostgrestClient;
 var init_dist = __esm({
   "node_modules/@supabase/postgrest-js/dist/index.mjs"() {
+    init_define_SDEV_NATIVE_FILES();
     PostgrestError = class extends Error {
       /**
       * @example
@@ -32458,6 +35093,7 @@ ${cause.stack}`;
 var require_websocket_factory = __commonJS({
   "node_modules/@supabase/realtime-js/dist/main/lib/websocket-factory.js"(exports) {
     "use strict";
+    init_define_SDEV_NATIVE_FILES();
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.WebSocketFactory = void 0;
     var WebSocketFactory = class {
@@ -32582,6 +35218,7 @@ Suggested solution: ${env2.workaround}`;
 var require_version = __commonJS({
   "node_modules/@supabase/realtime-js/dist/main/lib/version.js"(exports) {
     "use strict";
+    init_define_SDEV_NATIVE_FILES();
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.version = void 0;
     exports.version = "2.93.3";
@@ -32592,6 +35229,7 @@ var require_version = __commonJS({
 var require_constants = __commonJS({
   "node_modules/@supabase/realtime-js/dist/main/lib/constants.js"(exports) {
     "use strict";
+    init_define_SDEV_NATIVE_FILES();
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.CONNECTION_STATE = exports.TRANSPORTS = exports.CHANNEL_EVENTS = exports.CHANNEL_STATES = exports.SOCKET_STATES = exports.MAX_PUSH_BUFFER_SIZE = exports.WS_CLOSE_NORMAL = exports.DEFAULT_TIMEOUT = exports.VERSION = exports.DEFAULT_VSN = exports.VSN_2_0_0 = exports.VSN_1_0_0 = exports.DEFAULT_VERSION = void 0;
     var version_1 = require_version();
@@ -32645,6 +35283,7 @@ var require_constants = __commonJS({
 var require_serializer = __commonJS({
   "node_modules/@supabase/realtime-js/dist/main/lib/serializer.js"(exports) {
     "use strict";
+    init_define_SDEV_NATIVE_FILES();
     Object.defineProperty(exports, "__esModule", { value: true });
     var Serializer = class {
       constructor(allowedMetadataKeys) {
@@ -32792,6 +35431,7 @@ var require_serializer = __commonJS({
 var require_timer = __commonJS({
   "node_modules/@supabase/realtime-js/dist/main/lib/timer.js"(exports) {
     "use strict";
+    init_define_SDEV_NATIVE_FILES();
     Object.defineProperty(exports, "__esModule", { value: true });
     var Timer = class {
       constructor(callback, timerCalc) {
@@ -32824,6 +35464,7 @@ var require_timer = __commonJS({
 var require_transformers = __commonJS({
   "node_modules/@supabase/realtime-js/dist/main/lib/transformers.js"(exports) {
     "use strict";
+    init_define_SDEV_NATIVE_FILES();
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.httpEndpointURL = exports.toTimestampString = exports.toArray = exports.toJson = exports.toNumber = exports.toBoolean = exports.convertCell = exports.convertColumn = exports.convertChangeData = exports.PostgresTypes = void 0;
     var PostgresTypes;
@@ -32996,6 +35637,7 @@ var require_transformers = __commonJS({
 var require_push = __commonJS({
   "node_modules/@supabase/realtime-js/dist/main/lib/push.js"(exports) {
     "use strict";
+    init_define_SDEV_NATIVE_FILES();
     Object.defineProperty(exports, "__esModule", { value: true });
     var constants_1 = require_constants();
     var Push = class {
@@ -33103,6 +35745,7 @@ var require_push = __commonJS({
 var require_RealtimePresence = __commonJS({
   "node_modules/@supabase/realtime-js/dist/main/RealtimePresence.js"(exports) {
     "use strict";
+    init_define_SDEV_NATIVE_FILES();
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.REALTIME_PRESENCE_LISTEN_EVENTS = void 0;
     var REALTIME_PRESENCE_LISTEN_EVENTS;
@@ -33343,6 +35986,7 @@ var require_RealtimePresence = __commonJS({
 var require_RealtimeChannel = __commonJS({
   "node_modules/@supabase/realtime-js/dist/main/RealtimeChannel.js"(exports) {
     "use strict";
+    init_define_SDEV_NATIVE_FILES();
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.REALTIME_CHANNEL_STATES = exports.REALTIME_SUBSCRIBE_STATES = exports.REALTIME_LISTEN_TYPES = exports.REALTIME_POSTGRES_CHANGES_LISTEN_EVENT = void 0;
     var tslib_1 = (init_tslib_es6(), __toCommonJS(tslib_es6_exports));
@@ -33776,8 +36420,8 @@ var require_RealtimeChannel = __commonJS({
       _trigger(type, payload, ref) {
         var _a, _b;
         const typeLower = type.toLocaleLowerCase();
-        const { close, error, leave, join: join7 } = constants_1.CHANNEL_EVENTS;
-        const events = [close, error, leave, join7];
+        const { close, error, leave, join: join6 } = constants_1.CHANNEL_EVENTS;
+        const events = [close, error, leave, join6];
         if (ref && events.indexOf(typeLower) >= 0 && ref !== this._joinRef()) {
           return;
         }
@@ -33955,6 +36599,7 @@ var require_RealtimeChannel = __commonJS({
 var require_RealtimeClient = __commonJS({
   "node_modules/@supabase/realtime-js/dist/main/RealtimeClient.js"(exports) {
     "use strict";
+    init_define_SDEV_NATIVE_FILES();
     Object.defineProperty(exports, "__esModule", { value: true });
     var tslib_1 = (init_tslib_es6(), __toCommonJS(tslib_es6_exports));
     var websocket_factory_1 = tslib_1.__importDefault(require_websocket_factory());
@@ -34727,6 +37372,7 @@ Option 2: Install and provide the "ws" package:
 var require_main2 = __commonJS({
   "node_modules/@supabase/realtime-js/dist/main/index.js"(exports) {
     "use strict";
+    init_define_SDEV_NATIVE_FILES();
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.WebSocketFactory = exports.REALTIME_CHANNEL_STATES = exports.REALTIME_SUBSCRIBE_STATES = exports.REALTIME_PRESENCE_LISTEN_EVENTS = exports.REALTIME_POSTGRES_CHANGES_LISTEN_EVENT = exports.REALTIME_LISTEN_TYPES = exports.RealtimeClient = exports.RealtimeChannel = exports.RealtimePresence = void 0;
     var tslib_1 = (init_tslib_es6(), __toCommonJS(tslib_es6_exports));
@@ -34833,6 +37479,7 @@ function namespaceToPath2(namespace) {
 var IcebergError, NamespaceOperations, TableOperations, IcebergRestCatalog;
 var init_dist2 = __esm({
   "node_modules/iceberg-js/dist/index.mjs"() {
+    init_define_SDEV_NATIVE_FILES();
     IcebergError = class extends Error {
       constructor(message, opts) {
         super(message);
@@ -35385,6 +38032,7 @@ function createFetchApi(namespace = "storage") {
 var StorageError, StorageApiError, StorageUnknownError, resolveFetch, isPlainObject2, recursiveToCamel, isValidBucketName, _getErrorMessage, handleError, _getRequestParams, defaultApi, get, post, put, head, remove, vectorsApi, BaseApiClient, StreamDownloadBuilder, _Symbol$toStringTag, BlobDownloadBuilder, DEFAULT_SEARCH_OPTIONS, DEFAULT_FILE_OPTIONS, StorageFileApi, version, DEFAULT_HEADERS, StorageBucketApi, StorageAnalyticsClient, VectorIndexApi, VectorDataApi, VectorBucketApi, StorageVectorsClient, VectorBucketScope, VectorIndexScope, StorageClient;
 var init_dist3 = __esm({
   "node_modules/@supabase/storage-js/dist/index.mjs"() {
+    init_define_SDEV_NATIVE_FILES();
     init_dist2();
     StorageError = class extends Error {
       constructor(message, namespace = "storage", status2, statusCode) {
@@ -37624,6 +40272,7 @@ var init_dist3 = __esm({
 var require_version2 = __commonJS({
   "node_modules/@supabase/auth-js/dist/main/lib/version.js"(exports) {
     "use strict";
+    init_define_SDEV_NATIVE_FILES();
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.version = void 0;
     exports.version = "2.93.3";
@@ -37634,6 +40283,7 @@ var require_version2 = __commonJS({
 var require_constants2 = __commonJS({
   "node_modules/@supabase/auth-js/dist/main/lib/constants.js"(exports) {
     "use strict";
+    init_define_SDEV_NATIVE_FILES();
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.JWKS_TTL = exports.BASE64URL_REGEX = exports.API_VERSIONS = exports.API_VERSION_HEADER_NAME = exports.NETWORK_FAILURE = exports.DEFAULT_HEADERS = exports.AUDIENCE = exports.STORAGE_KEY = exports.GOTRUE_URL = exports.EXPIRY_MARGIN_MS = exports.AUTO_REFRESH_TICK_THRESHOLD = exports.AUTO_REFRESH_TICK_DURATION_MS = void 0;
     var version_1 = require_version2();
@@ -37665,6 +40315,7 @@ var require_constants2 = __commonJS({
 var require_errors = __commonJS({
   "node_modules/@supabase/auth-js/dist/main/lib/errors.js"(exports) {
     "use strict";
+    init_define_SDEV_NATIVE_FILES();
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.AuthInvalidJwtError = exports.AuthWeakPasswordError = exports.AuthRetryableFetchError = exports.AuthPKCECodeVerifierMissingError = exports.AuthPKCEGrantCodeExchangeError = exports.AuthImplicitGrantRedirectError = exports.AuthInvalidCredentialsError = exports.AuthInvalidTokenResponseError = exports.AuthSessionMissingError = exports.CustomAuthError = exports.AuthUnknownError = exports.AuthApiError = exports.AuthError = void 0;
     exports.isAuthError = isAuthError;
@@ -37812,6 +40463,7 @@ var require_errors = __commonJS({
 var require_base64url = __commonJS({
   "node_modules/@supabase/auth-js/dist/main/lib/base64url.js"(exports) {
     "use strict";
+    init_define_SDEV_NATIVE_FILES();
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.byteToBase64URL = byteToBase64URL;
     exports.byteFromBase64URL = byteFromBase64URL;
@@ -38002,6 +40654,7 @@ var require_base64url = __commonJS({
 var require_helpers = __commonJS({
   "node_modules/@supabase/auth-js/dist/main/lib/helpers.js"(exports) {
     "use strict";
+    init_define_SDEV_NATIVE_FILES();
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.Deferred = exports.removeItemAsync = exports.getItemAsync = exports.setItemAsync = exports.looksLikeFetchResponse = exports.resolveFetch = exports.supportsLocalStorage = exports.isBrowser = void 0;
     exports.expiresAt = expiresAt;
@@ -38318,6 +40971,7 @@ var require_helpers = __commonJS({
 var require_fetch = __commonJS({
   "node_modules/@supabase/auth-js/dist/main/lib/fetch.js"(exports) {
     "use strict";
+    init_define_SDEV_NATIVE_FILES();
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.handleError = handleError2;
     exports._request = _request;
@@ -38473,6 +41127,7 @@ var require_fetch = __commonJS({
 var require_types2 = __commonJS({
   "node_modules/@supabase/auth-js/dist/main/lib/types.js"(exports) {
     "use strict";
+    init_define_SDEV_NATIVE_FILES();
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.SIGN_OUT_SCOPES = void 0;
     exports.SIGN_OUT_SCOPES = ["global", "local", "others"];
@@ -38483,6 +41138,7 @@ var require_types2 = __commonJS({
 var require_GoTrueAdminApi = __commonJS({
   "node_modules/@supabase/auth-js/dist/main/GoTrueAdminApi.js"(exports) {
     "use strict";
+    init_define_SDEV_NATIVE_FILES();
     Object.defineProperty(exports, "__esModule", { value: true });
     var tslib_1 = (init_tslib_es6(), __toCommonJS(tslib_es6_exports));
     var fetch_1 = require_fetch();
@@ -38912,6 +41568,7 @@ var require_GoTrueAdminApi = __commonJS({
 var require_local_storage = __commonJS({
   "node_modules/@supabase/auth-js/dist/main/lib/local-storage.js"(exports) {
     "use strict";
+    init_define_SDEV_NATIVE_FILES();
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.memoryLocalStorageAdapter = memoryLocalStorageAdapter;
     function memoryLocalStorageAdapter(store = {}) {
@@ -38934,6 +41591,7 @@ var require_local_storage = __commonJS({
 var require_locks = __commonJS({
   "node_modules/@supabase/auth-js/dist/main/lib/locks.js"(exports) {
     "use strict";
+    init_define_SDEV_NATIVE_FILES();
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.ProcessLockAcquireTimeoutError = exports.NavigatorLockAcquireTimeoutError = exports.LockAcquireTimeoutError = exports.internals = void 0;
     exports.navigatorLock = navigatorLock;
@@ -39048,6 +41706,7 @@ var require_locks = __commonJS({
 var require_polyfills = __commonJS({
   "node_modules/@supabase/auth-js/dist/main/lib/polyfills.js"(exports) {
     "use strict";
+    init_define_SDEV_NATIVE_FILES();
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.polyfillGlobalThis = polyfillGlobalThis;
     function polyfillGlobalThis() {
@@ -39075,6 +41734,7 @@ var require_polyfills = __commonJS({
 var require_ethereum = __commonJS({
   "node_modules/@supabase/auth-js/dist/main/lib/web3/ethereum.js"(exports) {
     "use strict";
+    init_define_SDEV_NATIVE_FILES();
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.getAddress = getAddress;
     exports.fromHex = fromHex;
@@ -39153,6 +41813,7 @@ ${suffix}`;
 var require_webauthn_errors = __commonJS({
   "node_modules/@supabase/auth-js/dist/main/lib/webauthn.errors.js"(exports) {
     "use strict";
+    init_define_SDEV_NATIVE_FILES();
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.WebAuthnUnknownError = exports.WebAuthnError = void 0;
     exports.isWebAuthnError = isWebAuthnError;
@@ -39337,6 +41998,7 @@ var require_webauthn_errors = __commonJS({
 var require_webauthn = __commonJS({
   "node_modules/@supabase/auth-js/dist/main/lib/webauthn.js"(exports) {
     "use strict";
+    init_define_SDEV_NATIVE_FILES();
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.WebAuthnApi = exports.DEFAULT_REQUEST_OPTIONS = exports.DEFAULT_CREATION_OPTIONS = exports.webAuthnAbortService = exports.WebAuthnAbortService = exports.identifyAuthenticationError = exports.identifyRegistrationError = exports.isWebAuthnError = exports.WebAuthnError = void 0;
     exports.deserializeCredentialCreationOptions = deserializeCredentialCreationOptions;
@@ -39895,6 +42557,7 @@ var require_webauthn = __commonJS({
 var require_GoTrueClient = __commonJS({
   "node_modules/@supabase/auth-js/dist/main/GoTrueClient.js"(exports) {
     "use strict";
+    init_define_SDEV_NATIVE_FILES();
     Object.defineProperty(exports, "__esModule", { value: true });
     var tslib_1 = (init_tslib_es6(), __toCommonJS(tslib_es6_exports));
     var GoTrueAdminApi_1 = tslib_1.__importDefault(require_GoTrueAdminApi());
@@ -42466,6 +45129,7 @@ var require_GoTrueClient = __commonJS({
 var require_AuthAdminApi = __commonJS({
   "node_modules/@supabase/auth-js/dist/main/AuthAdminApi.js"(exports) {
     "use strict";
+    init_define_SDEV_NATIVE_FILES();
     Object.defineProperty(exports, "__esModule", { value: true });
     var tslib_1 = (init_tslib_es6(), __toCommonJS(tslib_es6_exports));
     var GoTrueAdminApi_1 = tslib_1.__importDefault(require_GoTrueAdminApi());
@@ -42478,6 +45142,7 @@ var require_AuthAdminApi = __commonJS({
 var require_AuthClient = __commonJS({
   "node_modules/@supabase/auth-js/dist/main/AuthClient.js"(exports) {
     "use strict";
+    init_define_SDEV_NATIVE_FILES();
     Object.defineProperty(exports, "__esModule", { value: true });
     var tslib_1 = (init_tslib_es6(), __toCommonJS(tslib_es6_exports));
     var GoTrueClient_1 = tslib_1.__importDefault(require_GoTrueClient());
@@ -42490,6 +45155,7 @@ var require_AuthClient = __commonJS({
 var require_main3 = __commonJS({
   "node_modules/@supabase/auth-js/dist/main/index.js"(exports) {
     "use strict";
+    init_define_SDEV_NATIVE_FILES();
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.processLock = exports.lockInternals = exports.NavigatorLockAcquireTimeoutError = exports.navigatorLock = exports.AuthClient = exports.AuthAdminApi = exports.GoTrueClient = exports.GoTrueAdminApi = void 0;
     var tslib_1 = (init_tslib_es6(), __toCommonJS(tslib_es6_exports));
@@ -42624,6 +45290,7 @@ function shouldShowDeprecationWarning() {
 var import_functions_js, import_realtime_js, import_auth_js, version2, JS_ENV, DEFAULT_HEADERS2, DEFAULT_GLOBAL_OPTIONS, DEFAULT_DB_OPTIONS, DEFAULT_AUTH_OPTIONS, DEFAULT_REALTIME_OPTIONS, resolveFetch2, resolveHeadersConstructor, fetchWithAuth, SupabaseAuthClient, SupabaseClient, createClient;
 var init_dist4 = __esm({
   "node_modules/@supabase/supabase-js/dist/index.mjs"() {
+    init_define_SDEV_NATIVE_FILES();
     import_functions_js = __toESM(require_main(), 1);
     init_dist();
     import_realtime_js = __toESM(require_main2(), 1);
@@ -43005,6 +45672,7 @@ function brokeredPreviewStorage() {
 var RESULT;
 var init_previewAuthStorage = __esm({
   "src/integrations/supabase/previewAuthStorage.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     RESULT = "lovable-preview-auth:result";
   }
 });
@@ -43017,6 +45685,7 @@ __export(client_exports, {
 var SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, supabase;
 var init_client = __esm({
   "src/integrations/supabase/client.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_dist4();
     init_previewAuthStorage();
     SUPABASE_URL = "https://ygzqjekxzvsrkhuqhqbp.supabase.co";
@@ -43047,9 +45716,9 @@ __export(micro_brain_exports, {
 async function initMicroBrainCache() {
   if (typeof window !== "undefined" && "caches" in window) {
     try {
-      const cache2 = await window.caches.open(MICRO_BRAIN_CACHE_KEY);
-      if (!await cache2.match("/__sdev_micro_brain_weights.bin")) {
-        await cache2.put(
+      const cache3 = await window.caches.open(MICRO_BRAIN_CACHE_KEY);
+      if (!await cache3.match("/__sdev_micro_brain_weights.bin")) {
+        await cache3.put(
           "/__sdev_micro_brain_weights.bin",
           new Response(new Blob([new Float32Array(12 * 64).buffer], { type: "application/octet-stream" }), {
             headers: { "Content-Type": "application/octet-stream", "X-Sdev-Micro-Brain": MICRO_BRAIN_VERSION }
@@ -43119,6 +45788,7 @@ async function callMicroBrain(req) {
 var MICRO_BRAIN_CACHE_KEY, MICRO_BRAIN_VERSION, WEIGHT_BYTES, cachedInStorage, webgpuAccelerated, translationsCompleted, lastLatencyMs;
 var init_micro_brain = __esm({
   "src/lang/agent/micro-brain.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_sense();
     init_sdev_engine();
     MICRO_BRAIN_CACHE_KEY = "sdev-micro-brain-v1";
@@ -43291,6 +45961,7 @@ async function callBrowser(req, parse2, opts = {}) {
 var BROWSER_MODEL, BROWSER_MODEL_F32, ANSWER_TIMEOUT_MS, status, listeners, enginePromise, worker;
 var init_browser_brain = __esm({
   "src/lang/agent/browser-brain.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_sdev_engine();
     BROWSER_MODEL = "Qwen2.5-Coder-1.5B-Instruct-q4f16_1-MLC";
     BROWSER_MODEL_F32 = "Qwen2.5-Coder-1.5B-Instruct-q4f32_1-MLC";
@@ -43354,6 +46025,7 @@ function disassemble(fn2, indent = "") {
 var OpCode, BYTECODE_VERSION, BYTECODE_MAGIC;
 var init_bytecode = __esm({
   "src/lang/runtime/bytecode.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     OpCode = /* @__PURE__ */ ((OpCode2) => {
       OpCode2["PUSH_NUM"] = "PUSH_NUM";
       OpCode2["PUSH_STR"] = "PUSH_STR";
@@ -43427,6 +46099,7 @@ __export(compiler_exports, {
 var FunctionCompiler, Compiler;
 var init_compiler = __esm({
   "src/lang/runtime/compiler.ts"() {
+    init_define_SDEV_NATIVE_FILES();
     init_bytecode();
     init_errors();
     FunctionCompiler = class {
@@ -44357,6 +47030,38 @@ var init_compiler = __esm({
   }
 });
 
+// src/lang-bridge/native/native-files.mjs
+import { readFileSync as readFileSync5 } from "node:fs";
+import { dirname as dirname4, join as join3 } from "node:path";
+import { fileURLToPath } from "node:url";
+function nativeFile(name) {
+  if (!NATIVE_FILES.includes(name)) throw new Error(`native: ${name} is not one of the native runtime files`);
+  if (!cache2.has(name)) {
+    const text2 = typeof define_SDEV_NATIVE_FILES_default === "object" && define_SDEV_NATIVE_FILES_default && typeof define_SDEV_NATIVE_FILES_default[name] === "string" ? define_SDEV_NATIVE_FILES_default[name] : readFileSync5(join3(dirname4(fileURLToPath(import.meta.url)), name), "utf8");
+    cache2.set(name, text2);
+  }
+  return cache2.get(name);
+}
+var NATIVE_FILES, cache2;
+var init_native_files = __esm({
+  "src/lang-bridge/native/native-files.mjs"() {
+    init_define_SDEV_NATIVE_FILES();
+    NATIVE_FILES = [
+      "prelude-aarch64.sdev",
+      "runtime-common.sdev",
+      "runtime-float.sdev",
+      "runtime-aarch64.sdev",
+      "runtime-riscv64.sdev",
+      "runtime-aarch64.s",
+      "runtime-riscv64.s",
+      "aarch64-virt.ld",
+      "riscv64-virt.ld",
+      "sdev.h"
+    ];
+    cache2 = /* @__PURE__ */ new Map();
+  }
+});
+
 // src/lang-bridge/native/codegen-x64.mjs
 var codegen_x64_exports = {};
 __export(codegen_x64_exports, {
@@ -44366,9 +47071,6 @@ __export(codegen_x64_exports, {
   tomeValKey: () => tomeValKey,
   typeOf: () => typeOf
 });
-import { readFileSync as readFileSync5 } from "node:fs";
-import { dirname as dirname4, join as join3 } from "node:path";
-import { fileURLToPath } from "node:url";
 function f64bits(v) {
   const b = new DataView(new ArrayBuffer(8));
   b.setFloat64(0, v, true);
@@ -44863,1483 +47565,9 @@ function emitFloatExpr(e, em, locals, tys, fnTypes) {
     em.L("    movq %xmm0, %rax");
   }
 }
-function runtimeFloatSource() {
-  if (true) return `# Floats on bare metal, written in SDEV: printing exactly as the hosted
-# runtimes print (JavaScript's Number::toString \u2014 the shortest digits that
-# read back as the same double, the closest such, ties to even), num(text),
-# and the math functions. Compiled with every bare-metal program, like
-# runtime-common.sdev.
-#
-# A float is its IEEE-754 bits in a 64-bit word. Parameters arrive as plain
-# words: __as_float(w) reads one as a float, __as_bits(x) goes back (neither
-# changes the word). Functions named __rtf_* return floats.
-#
-# Scratch memory (sdev_fscratch, 2 KiB in the assembly's .bss): five
-# bignums of 336 bytes, then the digits (1680) and an output text (1728).
-# Every user takes it with interrupts masked.
-
-# ---- bignums: [limb count][32-bit limbs, least significant first] -----------
-# Each holds up to 41 limbs: enough for 2^1076 \xB7 10^17 and every step between.
-
-to __big_set with b v
-  if v is 0
-    return poke64(b, 0)
-  end
-  set _ to poke64(b + 8, bit_and(v, 0xffff_ffff))
-  set hi to bit_shr(v, 32)
-  if hi is 0
-    return poke64(b, 1)
-  end
-  set _ to poke64(b + 16, hi)
-  return poke64(b, 2)
-end
-
-to __big_copy with d a
-  set n to peek64(a)
-  set i to 0
-  while i <= n
-    set _ to poke64(d + i * 8, peek64(a + i * 8))
-    set i to i + 1
-  end
-  return 0
-end
-
-# b = b \xB7 m, for 0 < m < 2^31.
-to __big_mul with b m
-  set n to peek64(b)
-  set carry to 0
-  set p to b + 8
-  set stop to p + n * 8
-  while p < stop
-    set t to peek64(p) * m + carry
-    set _ to poke64(p, bit_and(t, 0xffff_ffff))
-    set carry to bit_shr(t, 32)
-    set p to p + 8
-  end
-  if carry is not 0
-    set _ to poke64(stop, carry)
-    set _ to poke64(b, n + 1)
-  end
-  return 0
-end
-
-# b = b \xB7 10^k.
-to __big_pow10 with b k
-  while k >= 9
-    set _ to __big_mul(b, 1000000000)
-    set k to k - 9
-  end
-  set m to 1
-  while k > 0
-    set m to m * 10
-    set k to k - 1
-  end
-  if m > 1
-    set _ to __big_mul(b, m)
-  end
-  return 0
-end
-
-# b = b \xB7 2^sh. Limbs move up from the top down, so none is overwritten
-# before it has been read.
-to __big_shl with b sh
-  set n to peek64(b)
-  if n is 0
-    return 0
-  end
-  set words to sh / 32
-  set bits to sh % 32
-  set i to n
-  while i >= 0
-    set lo to 0
-    if i > 0
-      set lo to bit_shr(peek64(b + i * 8), 32 - bits)
-    end
-    set hi to 0
-    if i < n
-      set hi to bit_shl(peek64(b + 8 + i * 8), bits)
-    end
-    set _ to poke64(b + 8 + (i + words) * 8, bit_and(bit_or(hi, lo), 0xffff_ffff))
-    set i to i - 1
-  end
-  set i to 0
-  while i < words
-    set _ to poke64(b + 8 + i * 8, 0)
-    set i to i + 1
-  end
-  set n to n + words + 1
-  if peek64(b + n * 8) is 0
-    set n to n - 1
-  end
-  return poke64(b, n)
-end
-
-# -1, 0 or 1 as a < b, a = b, a > b.
-to __big_cmp with a b
-  set n to peek64(a)
-  set m to peek64(b)
-  if n is not m
-    if n < m
-      return 0 - 1
-    end
-    return 1
-  end
-  set i to n
-  while i > 0
-    set x to peek64(a + i * 8)
-    set y to peek64(b + i * 8)
-    if x is not y
-      if x < y
-        return 0 - 1
-      end
-      return 1
-    end
-    set i to i - 1
-  end
-  return 0
-end
-
-# a = a - b, for a >= b.
-to __big_sub with a b
-  set n to peek64(a)
-  set m to peek64(b)
-  set borrow to 0
-  set i to 1
-  while i <= n
-    if i > m and borrow is 0
-      break
-    end
-    set y to 0
-    if i <= m
-      set y to peek64(b + i * 8)
-    end
-    set t to peek64(a + i * 8) - y - borrow
-    set borrow to 0
-    if t < 0
-      set t to t + 0x1_0000_0000
-      set borrow to 1
-    end
-    set _ to poke64(a + i * 8, t)
-    set i to i + 1
-  end
-  while n > 0 and peek64(a + n * 8) is 0
-    set n to n - 1
-  end
-  return poke64(a, n)
-end
-
-# d = a + b (d is neither a nor b).
-to __big_add with d a b
-  set n to peek64(a)
-  set m to peek64(b)
-  if m > n
-    set x to a
-    set a to b
-    set b to x
-    set x to n
-    set n to m
-    set m to x
-  end
-  set carry to 0
-  set i to 1
-  while i <= n
-    set t to peek64(a + i * 8) + carry
-    if i <= m
-      set t to t + peek64(b + i * 8)
-    end
-    set _ to poke64(d + i * 8, bit_and(t, 0xffff_ffff))
-    set carry to bit_shr(t, 32)
-    set i to i + 1
-  end
-  if carry is not 0
-    set _ to poke64(d + i * 8, carry)
-    set n to n + 1
-  end
-  return poke64(d, n)
-end
-
-# ---- shortest digits -------------------------------------------------------------
-
-# The digits of a positive, finite, non-zero double (Burger & Dybvig's
-# free-format algorithm, exact over bignums): written as bytes from
-# sdev_fscratch + 1680; returns how many, and leaves the decimal exponent k
-# (value = 0.DIGITS \xB7 10^k) at sdev_fscratch + 1672.
-to __fp_digits with bits
-  set sc to link_addr("sdev_fscratch")
-  set r to sc
-  set s to sc + 336
-  set mp to sc + 672
-  set mm to sc + 1008
-  set t to sc + 1344
-  set eb to bit_and(bit_shr(bits, 52), 0x7ff)
-  set f to bit_and(bits, 0xf_ffff_ffff_ffff)
-  set e to 0 - 1074
-  if eb > 0
-    set f to f + 0x10_0000_0000_0000
-    set e to eb - 1075
-  end
-  # Round-trip boundaries count as inside when the mantissa is even.
-  set even to 1 - f % 2
-  # The first double of a binade has a nearer neighbour below.
-  set low to 0
-  if f is 0x10_0000_0000_0000 and eb > 1
-    set low to 1
-  end
-  # value = r / s, its neighbours are (r \xB1 m) / s, all doubled to stay whole.
-  set _ to __big_set(r, f)
-  set _ to __big_set(mm, 1)
-  set _ to __big_set(mp, 1 + low)
-  if e >= 0
-    set _ to __big_shl(r, e + 1 + low)
-    set _ to __big_set(s, 2 + 2 * low)
-    set _ to __big_shl(mm, e)
-    set _ to __big_shl(mp, e)
-  else
-    set _ to __big_shl(r, 1 + low)
-    set _ to __big_set(s, 1)
-    set _ to __big_shl(s, 1 - e + low)
-  end
-  # k: the first power of ten above the value, estimated low by at most one.
-  set len to 0
-  set x to f
-  while x > 0
-    set len to len + 1
-    set x to bit_shr(x, 1)
-  end
-  set k to f2i(fceil(i2f(e + len - 1) * 0.30102999566398114 - 0.0000000001))
-  if k >= 0
-    set _ to __big_pow10(s, k)
-  else
-    set _ to __big_pow10(r, 0 - k)
-    set _ to __big_pow10(mp, 0 - k)
-    set _ to __big_pow10(mm, 0 - k)
-  end
-  set _ to __big_add(t, r, mp)
-  set c to __big_cmp(t, s)
-  if c > 0 or (c is 0 and even is 1)
-    set k to k + 1
-    set _ to __big_mul(s, 10)
-  end
-  set _ to poke64(sc + 1672, k)
-  set dg to sc + 1680
-  set count to 0
-  while 1
-    set _ to __big_mul(r, 10)
-    set _ to __big_mul(mp, 10)
-    set _ to __big_mul(mm, 10)
-    set d to 0
-    while __big_cmp(r, s) >= 0
-      set _ to __big_sub(r, s)
-      set d to d + 1
-    end
-    set lo to __big_cmp(r, mm)
-    set low_end to lo < 0 or (lo is 0 and even is 1)
-    set _ to __big_add(t, r, mp)
-    set hi to __big_cmp(t, s)
-    set high_end to hi > 0 or (hi is 0 and even is 1)
-    if low_end or high_end
-      if high_end and not low_end
-        set d to d + 1
-      end
-      if low_end and high_end
-        # Either last digit reads back: take the closer, ties to even.
-        set _ to __big_copy(t, r)
-        set _ to __big_mul(t, 2)
-        set c to __big_cmp(t, s)
-        if c > 0 or (c is 0 and d % 2 is 1)
-          set d to d + 1
-        end
-      end
-      set _ to poke8(dg + count, 48 + d)
-      return count + 1
-    end
-    set _ to poke8(dg + count, 48 + d)
-    set count to count + 1
-  end
-  return count
-end
-
-# ---- the text of a float ---------------------------------------------------------
-
-# Append byte c to the text at out ([length][bytes]).
-to __fp_put with out c
-  set n to peek64(out)
-  set _ to poke8(out + 8 + n, c)
-  return poke64(out, n + 1)
-end
-
-to __fp_put_int with out v
-  if v >= 10
-    set _ to __fp_put_int(out, v / 10)
-  end
-  return __fp_put(out, 48 + v % 10)
-end
-
-to __fp_put_zeros with out n
-  while n > 0
-    set _ to __fp_put(out, 48)
-    set n to n - 1
-  end
-  return 0
-end
-
-# out (room for 32 bytes) = the double \`bits\` as JavaScript writes it.
-to __fp_format with bits out
-  set _ to poke64(out, 0)
-  set mag to bit_shr(bit_shl(bits, 1), 1)          # without the sign
-  if bit_shr(mag, 52) is 0x7ff
-    if bit_and(mag, 0xf_ffff_ffff_ffff) is not 0
-      set _ to __fp_put(out, 78)
-      set _ to __fp_put(out, 97)
-      return __fp_put(out, 78)
-    end
-    if mag is not bits
-      set _ to __fp_put(out, 45)
-    end
-    set i to 0
-    set word to __as_bits("Infinity")             # its address, not text
-    while i < 8
-      set _ to __fp_put(out, peek8(word + 8 + i))
-      set i to i + 1
-    end
-    return 0
-  end
-  if mag is 0
-    return __fp_put(out, 48)
-  end
-  if mag is not bits
-    set _ to __fp_put(out, 45)
-  end
-  # Whole numbers below 2^53 are their integer digits.
-  set v to __as_float(mag)
-  if v < 9007199254740992.0
-    set w to f2i(v)
-    if i2f(w) is v
-      return __fp_put_int(out, w)
-    end
-  end
-  set sc to link_addr("sdev_fscratch")
-  set count to __fp_digits(mag)
-  set n to peek64(sc + 1672)
-  set dg to sc + 1680
-  if count <= n and n <= 21
-    set i to 0
-    while i < count
-      set _ to __fp_put(out, peek8(dg + i))
-      set i to i + 1
-    end
-    return __fp_put_zeros(out, n - count)
-  end
-  if 0 < n and n <= 21
-    set i to 0
-    while i < count
-      if i is n
-        set _ to __fp_put(out, 46)
-      end
-      set _ to __fp_put(out, peek8(dg + i))
-      set i to i + 1
-    end
-    return 0
-  end
-  if 0 - 6 < n and n <= 0
-    set _ to __fp_put(out, 48)
-    set _ to __fp_put(out, 46)
-    set _ to __fp_put_zeros(out, 0 - n)
-    set i to 0
-    while i < count
-      set _ to __fp_put(out, peek8(dg + i))
-      set i to i + 1
-    end
-    return 0
-  end
-  set _ to __fp_put(out, peek8(dg))
-  if count > 1
-    set _ to __fp_put(out, 46)
-    set i to 1
-    while i < count
-      set _ to __fp_put(out, peek8(dg + i))
-      set i to i + 1
-    end
-  end
-  set _ to __fp_put(out, 101)
-  set x to n - 1
-  if x >= 0
-    set _ to __fp_put(out, 43)
-  else
-    set _ to __fp_put(out, 45)
-    set x to 0 - x
-  end
-  return __fp_put_int(out, x)
-end
-
-to __rt_print_float with bits
-  set saved to __rt_irq_save()
-  set out to link_addr("sdev_fscratch") + 1728
-  set _ to __fp_format(bits, out)
-  set _ to __rt_print_str(out)
-  return __rt_irq_restore(saved)
-end
-
-to __rt_say_float with bits
-  set _ to __rt_print_float(bits)
-  return __rt_putc(10)
-end
-
-to __rt_str_float with bits
-  set text to __rt_alloc(40)
-  set saved to __rt_irq_save()
-  set _ to __fp_format(bits, text)
-  set _ to __rt_irq_restore(saved)
-  return text
-end
-
-# ---- num(text) -------------------------------------------------------------------
-# [spaces][+|-]digits[.digits], stopping at anything else, with the hosted seed
-# VM's own arithmetic (so the same text gives the same double everywhere).
-to __rt_num with s
-  set n to peek64(s)
-  set i to 0
-  while i < n
-    set c to peek8(s + 8 + i)
-    if c is not 32 and c is not 9 and c is not 10 and c is not 13
-      break
-    end
-    set i to i + 1
-  end
-  set sign to 1.0
-  if i < n
-    set c to peek8(s + 8 + i)
-    if c is 45
-      set sign to __f64(0xBFF00000, 0x00000000)
-      set i to i + 1
-    end
-    if c is 43
-      set i to i + 1
-    end
-  end
-  set acc to 0.0
-  while i < n
-    set c to peek8(s + 8 + i)
-    if c < 48 or c > 57
-      break
-    end
-    set acc to acc * 10.0 + i2f(c - 48)
-    set i to i + 1
-  end
-  if i < n
-    if peek8(s + 8 + i) is 46
-      set i to i + 1
-      set scale to 0.1
-      while i < n
-        set c to peek8(s + 8 + i)
-        if c < 48 or c > 57
-          break
-        end
-        set acc to acc + scale * i2f(c - 48)
-        set scale to scale * 0.1
-        set i to i + 1
-      end
-    end
-  end
-  return sign * acc
-end
-
-# ---- the math functions: V8's fdlibm (src/base/ieee754.cc), line for line -------
-# JavaScript's Math.sin and friends are these exact algorithms, so bare metal
-# gives the hosted runtimes' doubles bit for bit. Constants are their IEEE words.
-
-# The two 32-bit words of a double: the high one signed, as fdlibm's int32_t.
-to __fp_hi with x
-  set h to bit_shr(__as_bits(x), 32)
-  return h - bit_and(h, 0x8000_0000) * 2
-end
-
-to __fp_lo with x
-  return bit_and(__as_bits(x), 0xffff_ffff)
-end
-
-to __rtf_words with hi lo
-  return __as_float(bit_or(bit_shl(bit_and(hi, 0xffff_ffff), 32), lo))
-end
-
-to __rtf_set_hi with x hi
-  return __as_float(bit_or(bit_shl(bit_and(hi, 0xffff_ffff), 32), bit_and(__as_bits(x), 0xffff_ffff)))
-end
-
-to __rtf_set_lo with x lo
-  return __as_float(bit_or(bit_and(__as_bits(x), 0 - 0x1_0000_0000), lo))
-end
-
-# x \xB7 2^n, rounded once (fdlibm's scalbn).
-to __rtf_scalbn with x n
-  set x to __as_float(x)
-  set hx to __fp_hi(x)
-  set k to bit_shr(bit_and(hx, 0x7ff00000), 20)
-  if k is 0
-    if bit_or(__fp_lo(x), bit_and(hx, 0x7fffffff)) is 0
-      return x
-    end
-    set x to x * __f64(0x43500000, 0x00000000)
-    set hx to __fp_hi(x)
-    set k to bit_shr(bit_and(hx, 0x7ff00000), 20) - 54
-    if n < 0 - 50000
-      return __f64(0x01A56E1F, 0xC2F8F359) * x
-    end
-  end
-  if k is 0x7ff
-    return x + x
-  end
-  set k to k + n
-  if k > 0x7fe or n > 50000
-    if hx < 0
-      return __f64(0xFE37E43C, 0x8800759C) * __f64(0x7E37E43C, 0x8800759C)
-    end
-    return __f64(0x7E37E43C, 0x8800759C) * __f64(0x7E37E43C, 0x8800759C)
-  end
-  if k > 0
-    return __rtf_set_hi(x, bit_or(bit_and(hx, 0x800fffff), k * 0x100000))
-  end
-  if k <= 0 - 54
-    if hx < 0
-      return __f64(0x81A56E1F, 0xC2F8F359) * __f64(0x01A56E1F, 0xC2F8F359)
-    end
-    return __f64(0x01A56E1F, 0xC2F8F359) * __f64(0x01A56E1F, 0xC2F8F359)
-  end
-  set k to k + 54
-  set x to __rtf_set_hi(x, bit_or(bit_and(hx, 0x800fffff), k * 0x100000))
-  return x * __f64(0x3C900000, 0x00000000)
-end
-
-to __rtf_exp with x
-  set x to __as_float(x)
-  set hx to __fp_hi(x)
-  set xsb to 0
-  if hx < 0
-    set xsb to 1
-  end
-  set hx to bit_and(hx, 0x7fffffff)
-  if hx >= 0x40862E42
-    if hx >= 0x7FF00000
-      if bit_or(bit_and(hx, 0xFFFFF), __fp_lo(x)) is not 0
-        return x + x
-      end
-      if xsb is 0
-        return x
-      end
-      return 0.0
-    end
-    if x > __f64(0x40862E42, 0xFEFA39EF)
-      return __f64(0x7E37E43C, 0x8800759C) * __f64(0x7E37E43C, 0x8800759C)
-    end
-    if x < __f64(0xC0874910, 0xD52D3051)
-      return __f64(0x01700000, 0x00000000) * __f64(0x01700000, 0x00000000)
-    end
-  end
-  set hi to 0.0
-  set lo to 0.0
-  set k to 0
-  if hx > 0x3FD62E42
-    if hx < 0x3FF0A2B2
-      if x is 1.0
-        return __f64(0x4005BF0A, 0x8B145769)
-      end
-      if xsb is 0
-        set hi to x - __f64(0x3FE62E42, 0xFEE00000)
-        set lo to __f64(0x3DEA39EF, 0x35793C76)
-      else
-        set hi to x - __f64(0xBFE62E42, 0xFEE00000)
-        set lo to __f64(0xBDEA39EF, 0x35793C76)
-      end
-      set k to 1 - xsb - xsb
-    else
-      set half to 0.5
-      if xsb is 1
-        set half to __f64(0xBFE00000, 0x00000000)
-      end
-      set k to f2i(__f64(0x3FF71547, 0x652B82FE) * x + half)
-      set t to i2f(k)
-      set hi to x - t * __f64(0x3FE62E42, 0xFEE00000)
-      set lo to t * __f64(0x3DEA39EF, 0x35793C76)
-    end
-    set x to hi - lo
-  else
-    if hx < 0x3E300000
-      if __f64(0x7E37E43C, 0x8800759C) + x > 1.0
-        return 1.0 + x
-      end
-    end
-  end
-  set t to x * x
-  if k >= 0 - 1021
-    set twopk to __rtf_words(0x3FF00000 + k * 0x100000, 0)
-  else
-    set twopk to __rtf_words(0x3FF00000 + (k + 1000) * 0x100000, 0)
-  end
-  set c to x - t * (__f64(0x3FC55555, 0x5555553E) + t * (__f64(0xBF66C16C, 0x16BEBD93) + t * (__f64(0x3F11566A, 0xAF25DE2C) + t * (__f64(0xBEBBBD41, 0xC5D26BF1) + t * __f64(0x3E663769, 0x72BEA4D0)))))
-  if k is 0
-    return 1.0 - ((x * c) / (c - 2.0) - x)
-  end
-  set y to 1.0 - ((lo - (x * c) / (2.0 - c)) - hi)
-  if k >= 0 - 1021
-    if k is 1024
-      return y * 2.0 * __f64(0x7FE00000, 0x00000000)
-    end
-    return y * twopk
-  end
-  return y * twopk * __f64(0x01700000, 0x00000000)
-end
-
-to __rtf_log with x
-  set x to __as_float(x)
-  set hx to __fp_hi(x)
-  set lx to __fp_lo(x)
-  set k to 0
-  if hx < 0x00100000
-    if bit_or(bit_and(hx, 0x7FFFFFFF), lx) is 0
-      return __rtf_words(0xFFF00000, 0)
-    end
-    if hx < 0
-      return __rtf_words(0x7FF40000, 0)
-    end
-    set k to k - 54
-    set x to x * __f64(0x43500000, 0x00000000)
-    set hx to __fp_hi(x)
-  end
-  if hx >= 0x7FF00000
-    return x + x
-  end
-  set k to k + bit_shr(hx, 20) - 1023
-  set hx to bit_and(hx, 0x000FFFFF)
-  set i to bit_and(hx + 0x95F64, 0x100000)
-  set x to __rtf_set_hi(x, bit_or(hx, bit_xor(i, 0x3FF00000)))
-  set k to k + bit_shr(i, 20)
-  set f to x - 1.0
-  if bit_and(0x000FFFFF, 2 + hx) < 3
-    if f is 0.0
-      if k is 0
-        return 0.0
-      end
-      set dk to i2f(k)
-      return dk * __f64(0x3FE62E42, 0xFEE00000) + dk * __f64(0x3DEA39EF, 0x35793C76)
-    end
-    set rr to f * f * (0.5 - 0.33333333333333333 * f)
-    if k is 0
-      return f - rr
-    end
-    set dk to i2f(k)
-    return dk * __f64(0x3FE62E42, 0xFEE00000) - ((rr - dk * __f64(0x3DEA39EF, 0x35793C76)) - f)
-  end
-  set s to f / (2.0 + f)
-  set dk to i2f(k)
-  set z to s * s
-  set i to hx - 0x6147A
-  set w to z * z
-  set j to 0x6B851 - hx
-  set t1 to w * (__f64(0x3FD99999, 0x9997FA04) + w * (__f64(0x3FCC71C5, 0x1D8E78AF) + w * __f64(0x3FC39A09, 0xD078C69F)))
-  set t2 to z * (__f64(0x3FE55555, 0x55555593) + w * (__f64(0x3FD24924, 0x94229359) + w * (__f64(0x3FC74664, 0x96CB03DE) + w * __f64(0x3FC2F112, 0xDF3E5244))))
-  set i to bit_or(i, j)
-  set rr to t2 + t1
-  if i > 0
-    set hfsq to 0.5 * f * f
-    if k is 0
-      return f - (hfsq - s * (hfsq + rr))
-    end
-    return dk * __f64(0x3FE62E42, 0xFEE00000) - ((hfsq - (s * (hfsq + rr) + dk * __f64(0x3DEA39EF, 0x35793C76))) - f)
-  end
-  if k is 0
-    return f - s * (f - rr)
-  end
-  return dk * __f64(0x3FE62E42, 0xFEE00000) - ((s * (f - rr) - dk * __f64(0x3DEA39EF, 0x35793C76)) - f)
-end
-
-# ---- trigonometry ----------------------------------------------------------------
-
-# fdlibm's constant tables, built once into the heap: 0 = 2/pi in 24-bit
-# pieces, 1 = high words of n\xB7pi/2, 2 = pi/2 in 24-bit pieces.
-to __fp_table with which
-  set slot to link_addr("sdev_fmath") + 1024 + which * 8
-  set t to peek64(slot)
-  if t is 0
-    if which is 0
-      set t to __as_bits([0xA2F983, 0x6E4E44, 0x1529FC, 0x2757D1, 0xF534DD, 0xC0DB62, 0x95993C, 0x439041, 0xFE5163, 0xABDEBB, 0xC561B7, 0x246E3A, 0x424DD2, 0xE00649, 0x2EEA09, 0xD1921C, 0xFE1DEB, 0x1CB129, 0xA73EE8, 0x8235F5, 0x2EBB44, 0x84E99C, 0x7026B4, 0x5F7E41, 0x3991D6, 0x398353, 0x39F49C, 0x845F8B, 0xBDF928, 0x3B1FF8, 0x97FFDE, 0x05980F, 0xEF2F11, 0x8B5A0A, 0x6D1F6D, 0x367ECF, 0x27CB09, 0xB74F46, 0x3F669E, 0x5FEA2D, 0x7527BA, 0xC7EBE5, 0xF17B3D, 0x0739F7, 0x8A5292, 0xEA6BFB, 0x5FB11F, 0x8D5D08, 0x560330, 0x46FC7B, 0x6BABF0, 0xCFBC20, 0x9AF436, 0x1DA9E3, 0x91615E, 0xE61B08, 0x659985, 0x5F14A0, 0x68408D, 0xFFD880, 0x4D7327, 0x310606, 0x1556CA, 0x73A8C9, 0x60E27B, 0xC08C6B])
-    end
-    if which is 1
-      set t to __as_bits([0x3FF921FB, 0x400921FB, 0x4012D97C, 0x401921FB, 0x401F6A7A, 0x4022D97C, 0x4025FDBB, 0x402921FB, 0x402C463A, 0x402F6A7A, 0x4031475C, 0x4032D97C, 0x40346B9C, 0x4035FDBB, 0x40378FDB, 0x403921FB, 0x403AB41B, 0x403C463A, 0x403DD85A, 0x403F6A7A, 0x40407E4C, 0x4041475C, 0x4042106C, 0x4042D97C, 0x4043A28C, 0x40446B9C, 0x404534AC, 0x4045FDBB, 0x4046C6CB, 0x40478FDB, 0x404858EB, 0x404921FB])
-    end
-    if which is 2
-      set t to __as_bits([__f64(0x3FF921FB, 0x40000000), __f64(0x3E74442D, 0x00000000), __f64(0x3CF84698, 0x80000000), __f64(0x3B78CC51, 0x60000000), __f64(0x39F01B83, 0x80000000), __f64(0x387A2520, 0x40000000), __f64(0x36E38222, 0x80000000), __f64(0x3569F31D, 0x00000000)])
-    end
-    set _ to poke64(slot, t)
-  end
-  return t
-end
-
-to __rtf_ksin with x y iy
-  set x to __as_float(x)
-  set y to __as_float(y)
-  set ix to bit_and(__fp_hi(x), 0x7FFFFFFF)
-  if ix < 0x3E400000
-    if f2i(x) is 0
-      return x
-    end
-  end
-  set z to x * x
-  set v to z * x
-  set r to __f64(0x3F811111, 0x1110F8A6) + z * (__f64(0xBF2A01A0, 0x19C161D5) + z * (__f64(0x3EC71DE3, 0x57B1FE7D) + z * (__f64(0xBE5AE5E6, 0x8A2B9CEB) + z * __f64(0x3DE5D93A, 0x5ACFD57C))))
-  if iy is 0
-    return x + v * (__f64(0xBFC55555, 0x55555549) + z * r)
-  end
-  return x - ((z * (0.5 * y - v * r) - y) - v * __f64(0xBFC55555, 0x55555549))
-end
-
-to __rtf_kcos with x y
-  set x to __as_float(x)
-  set y to __as_float(y)
-  set ix to bit_and(__fp_hi(x), 0x7FFFFFFF)
-  if ix < 0x3E400000
-    if f2i(x) is 0
-      return 1.0
-    end
-  end
-  set z to x * x
-  set r to z * (__f64(0x3FA55555, 0x5555554C) + z * (__f64(0xBF56C16C, 0x16C15177) + z * (__f64(0x3EFA01A0, 0x19CB1590) + z * (__f64(0xBE927E4F, 0x809C52AD) + z * (__f64(0x3E21EE9E, 0xBDB4B1C4) + z * __f64(0xBDA8FAE9, 0xBE8838D4))))))
-  if ix < 0x3FD33333
-    return 1.0 - (0.5 * z - (z * r - x * y))
-  end
-  if ix > 0x3FE90000
-    set qx to 0.28125
-  else
-    set qx to __rtf_words(ix - 0x00200000, 0)
-  end
-  set iz to 0.5 * z - qx
-  set a to 1.0 - qx
-  return a - (iz - (z * r - x * y))
-end
-
-to __rtf_ktan with x y iy
-  set x to __as_float(x)
-  set y to __as_float(y)
-  set hx to __fp_hi(x)
-  set ix to bit_and(hx, 0x7FFFFFFF)
-  if ix < 0x3E300000
-    if f2i(x) is 0
-      if bit_or(bit_or(ix, __fp_lo(x)), iy + 1) is 0
-        return 1.0 / fabs(x)
-      end
-      if iy is 1
-        return x
-      end
-      set w to x + y
-      set z to __rtf_set_lo(w, 0)
-      set v to y - (z - x)
-      set a to __f64(0xBFF00000, 0x00000000) / w
-      set t to __rtf_set_lo(a, 0)
-      set s to 1.0 + t * z
-      return t + a * (s + t * v)
-    end
-  end
-  if ix >= 0x3FE59428
-    if hx < 0
-      set x to fneg(x)
-      set y to fneg(y)
-    end
-    set z to __f64(0x3FE921FB, 0x54442D18) - x
-    set w to __f64(0x3C81A626, 0x33145C07) - y
-    set x to z + w
-    set y to 0.0
-  end
-  set z to x * x
-  set w to z * z
-  set r to __f64(0x3FC11111, 0x1110FE7A) + w * (__f64(0x3F9664F4, 0x8406D637) + w * (__f64(0x3F6D6D22, 0xC9560328) + w * (__f64(0x3F4344D8, 0xF2F26501) + w * (__f64(0x3F147E88, 0xA03792A6) + w * __f64(0xBEF375CB, 0xDB605373)))))
-  set v to z * (__f64(0x3FABA1BA, 0x1BB341FE) + w * (__f64(0x3F8226E3, 0xE96E8493) + w * (__f64(0x3F57DBC8, 0xFEE08315) + w * (__f64(0x3F3026F7, 0x1A8D1068) + w * (__f64(0x3F12B80F, 0x32F0A7E9) + w * __f64(0x3EFB2A70, 0x74BF7AD4))))))
-  set s to z * x
-  set r to y + z * (s * (r + v) + y)
-  set r to r + __f64(0x3FD55555, 0x55555563) * s
-  set w to x + r
-  if ix >= 0x3FE59428
-    set v to i2f(iy)
-    set sign to 1.0
-    if hx < 0
-      set sign to __f64(0xBFF00000, 0x00000000)
-    end
-    return sign * (v - 2.0 * (x - (w * w / (w + v) - r)))
-  end
-  if iy is 1
-    return w
-  end
-  set z to __rtf_set_lo(w, 0)
-  set v to r - (z - x)
-  set a to __f64(0xBFF00000, 0x00000000) / w
-  set t to __rtf_set_lo(a, 0)
-  set s to 1.0 + t * z
-  return t + a * (s + t * v)
-end
-
-# x reduced by n\xB7pi/2: returns n, with the remainder as two doubles at
-# sdev_fmath + 0 and + 8.
-to __fp_rem_pio2 with x
-  set x to __as_float(x)
-  set fm to link_addr("sdev_fmath")
-  set hx to __fp_hi(x)
-  set ix to bit_and(hx, 0x7FFFFFFF)
-  if ix <= 0x3FE921FB
-    set _ to poke64(fm, x)
-    set _ to poke64(fm + 8, 0)
-    return 0
-  end
-  if ix < 0x4002D97C
-    if hx > 0
-      set z to x - __f64(0x3FF921FB, 0x54400000)
-      if ix is not 0x3FF921FB
-        set y0 to z - __f64(0x3DD0B461, 0x1A626331)
-        set y1 to (z - y0) - __f64(0x3DD0B461, 0x1A626331)
-      else
-        set z to z - __f64(0x3DD0B461, 0x1A600000)
-        set y0 to z - __f64(0x3BA3198A, 0x2E037073)
-        set y1 to (z - y0) - __f64(0x3BA3198A, 0x2E037073)
-      end
-      set _ to poke64(fm, y0)
-      set _ to poke64(fm + 8, y1)
-      return 1
-    end
-    set z to x + __f64(0x3FF921FB, 0x54400000)
-    if ix is not 0x3FF921FB
-      set y0 to z + __f64(0x3DD0B461, 0x1A626331)
-      set y1 to (z - y0) + __f64(0x3DD0B461, 0x1A626331)
-    else
-      set z to z + __f64(0x3DD0B461, 0x1A600000)
-      set y0 to z + __f64(0x3BA3198A, 0x2E037073)
-      set y1 to (z - y0) + __f64(0x3BA3198A, 0x2E037073)
-    end
-    set _ to poke64(fm, y0)
-    set _ to poke64(fm + 8, y1)
-    return 0 - 1
-  end
-  if ix <= 0x413921FB
-    set t to fabs(x)
-    set n to f2i(t * __f64(0x3FE45F30, 0x6DC9C883) + 0.5)
-    set fnn to i2f(n)
-    set r to t - fnn * __f64(0x3FF921FB, 0x54400000)
-    set w to fnn * __f64(0x3DD0B461, 0x1A626331)
-    set quick to 0
-    if n < 32
-      if ix is not peek64(__fp_table(1) + 8 * n)
-        set quick to 1
-      end
-    end
-    set y0 to r - w
-    if quick is 0
-      set j to bit_shr(ix, 20)
-      set i to j - bit_and(bit_shr(__as_bits(y0), 52), 0x7FF)
-      if i > 16
-        set t to r
-        set w to fnn * __f64(0x3DD0B461, 0x1A600000)
-        set r to t - w
-        set w to fnn * __f64(0x3BA3198A, 0x2E037073) - ((t - r) - w)
-        set y0 to r - w
-        set i to j - bit_and(bit_shr(__as_bits(y0), 52), 0x7FF)
-        if i > 49
-          set t to r
-          set w to fnn * __f64(0x3BA3198A, 0x2E000000)
-          set r to t - w
-          set w to fnn * __f64(0x397B839A, 0x252049C1) - ((t - r) - w)
-          set y0 to r - w
-        end
-      end
-    end
-    set y1 to (r - y0) - w
-    if hx < 0
-      set _ to poke64(fm, fneg(y0))
-      set _ to poke64(fm + 8, fneg(y1))
-      return 0 - n
-    end
-    set _ to poke64(fm, y0)
-    set _ to poke64(fm + 8, y1)
-    return n
-  end
-  if ix >= 0x7FF00000
-    set _ to poke64(fm, x - x)
-    set _ to poke64(fm + 8, x - x)
-    return 0
-  end
-  # Large: |x| as three 24-bit pieces, then the general reduction.
-  set e0 to bit_shr(ix, 20) - 1046
-  set z to __rtf_words(ix - e0 * 0x100000, __fp_lo(x))
-  set tx to fm + 16
-  set i to 0
-  while i < 2
-    set piece to i2f(f2i(z))
-    set _ to poke64(tx + i * 8, piece)
-    set z to (z - piece) * __f64(0x41700000, 0x00000000)
-    set i to i + 1
-  end
-  set _ to poke64(tx + 16, z)
-  set nx to 3
-  while __as_float(peek64(tx + (nx - 1) * 8)) is 0.0
-    set nx to nx - 1
-  end
-  set n to __fp_kernel_rem_pio2(e0, nx)
-  if hx < 0
-    set _ to poke64(fm, fneg(__as_float(peek64(fm))))
-    set _ to poke64(fm + 8, fneg(__as_float(peek64(fm + 8))))
-    return 0 - n
-  end
-  return n
-end
-
-# fdlibm's __kernel_rem_pio2 with prec = 2, over sdev_fmath: x[] at 16,
-# iq[] at 64, f[] at 224, fq[] at 384, q[] at 544.
-to __fp_kernel_rem_pio2 with e0 nx
-  set fm to link_addr("sdev_fmath")
-  set xs to fm + 16
-  set iq to fm + 64
-  set fa to fm + 224
-  set fq to fm + 384
-  set q to fm + 544
-  set ipio2 to __fp_table(0) + 8
-  set pio2 to __fp_table(2) + 8
-  set jk to 4
-  set jp to jk
-  set jx to nx - 1
-  set jv to (e0 - 3) / 24
-  if jv < 0
-    set jv to 0
-  end
-  set q0 to e0 - 24 * (jv + 1)
-  set j to jv - jx
-  set m to jx + jk
-  set i to 0
-  while i <= m
-    if j < 0
-      set _ to poke64(fa + i * 8, 0.0)
-    else
-      set _ to poke64(fa + i * 8, i2f(peek64(ipio2 + j * 8)))
-    end
-    set i to i + 1
-    set j to j + 1
-  end
-  set i to 0
-  while i <= jk
-    set fw to 0.0
-    set j to 0
-    while j <= jx
-      set fw to fw + __as_float(peek64(xs + j * 8)) * __as_float(peek64(fa + (jx + i - j) * 8))
-      set j to j + 1
-    end
-    set _ to poke64(q + i * 8, fw)
-    set i to i + 1
-  end
-  set jz to jk
-  while 1
-    set i to 0
-    set j to jz
-    set z to __as_float(peek64(q + jz * 8))
-    while j > 0
-      set fw to i2f(f2i(__f64(0x3E700000, 0x00000000) * z))
-      set _ to poke64(iq + i * 8, f2i(z - __f64(0x41700000, 0x00000000) * fw))
-      set z to __as_float(peek64(q + (j - 1) * 8)) + fw
-      set i to i + 1
-      set j to j - 1
-    end
-    set z to __rtf_scalbn(z, q0)
-    set z to z - 8.0 * ffloor(z * 0.125)
-    set n to f2i(z)
-    set z to z - i2f(n)
-    set ih to 0
-    if q0 > 0
-      set i to bit_shr(peek64(iq + (jz - 1) * 8), 24 - q0)
-      set n to n + i
-      set _ to poke64(iq + (jz - 1) * 8, peek64(iq + (jz - 1) * 8) - bit_shl(i, 24 - q0))
-      set ih to bit_shr(peek64(iq + (jz - 1) * 8), 23 - q0)
-    else
-      if q0 is 0
-        set ih to bit_shr(peek64(iq + (jz - 1) * 8), 23)
-      else
-        if z >= 0.5
-          set ih to 2
-        end
-      end
-    end
-    if ih > 0
-      set n to n + 1
-      set carry to 0
-      set i to 0
-      while i < jz
-        set j to peek64(iq + i * 8)
-        if carry is 0
-          if j is not 0
-            set carry to 1
-            set _ to poke64(iq + i * 8, 0x1000000 - j)
-          end
-        else
-          set _ to poke64(iq + i * 8, 0xFFFFFF - j)
-        end
-        set i to i + 1
-      end
-      if q0 is 1
-        set _ to poke64(iq + (jz - 1) * 8, bit_and(peek64(iq + (jz - 1) * 8), 0x7FFFFF))
-      end
-      if q0 is 2
-        set _ to poke64(iq + (jz - 1) * 8, bit_and(peek64(iq + (jz - 1) * 8), 0x3FFFFF))
-      end
-      if ih is 2
-        set z to 1.0 - z
-        if carry is not 0
-          set z to z - __rtf_scalbn(1.0, q0)
-        end
-      end
-    end
-    set again to 0
-    if z is 0.0
-      set j to 0
-      set i to jz - 1
-      while i >= jk
-        set j to bit_or(j, peek64(iq + i * 8))
-        set i to i - 1
-      end
-      if j is 0
-        set k to 1
-        while jk >= k and peek64(iq + (jk - k) * 8) is 0
-          set k to k + 1
-        end
-        set i to jz + 1
-        while i <= jz + k
-          set _ to poke64(fa + (jx + i) * 8, i2f(peek64(ipio2 + (jv + i) * 8)))
-          set fw to 0.0
-          set j to 0
-          while j <= jx
-            set fw to fw + __as_float(peek64(xs + j * 8)) * __as_float(peek64(fa + (jx + i - j) * 8))
-            set j to j + 1
-          end
-          set _ to poke64(q + i * 8, fw)
-          set i to i + 1
-        end
-        set jz to jz + k
-        set again to 1
-      end
-    end
-    if again is 0
-      break
-    end
-  end
-  if z is 0.0
-    set jz to jz - 1
-    set q0 to q0 - 24
-    while peek64(iq + jz * 8) is 0
-      set jz to jz - 1
-      set q0 to q0 - 24
-    end
-  else
-    set z to __rtf_scalbn(z, 0 - q0)
-    if z >= __f64(0x41700000, 0x00000000)
-      set fw to i2f(f2i(__f64(0x3E700000, 0x00000000) * z))
-      set _ to poke64(iq + jz * 8, f2i(z - __f64(0x41700000, 0x00000000) * fw))
-      set jz to jz + 1
-      set q0 to q0 + 24
-      set _ to poke64(iq + jz * 8, f2i(fw))
-    else
-      set _ to poke64(iq + jz * 8, f2i(z))
-    end
-  end
-  set fw to __rtf_scalbn(1.0, q0)
-  set i to jz
-  while i >= 0
-    set _ to poke64(q + i * 8, fw * i2f(peek64(iq + i * 8)))
-    set fw to fw * __f64(0x3E700000, 0x00000000)
-    set i to i - 1
-  end
-  set i to jz
-  while i >= 0
-    set fw to 0.0
-    set k to 0
-    while k <= jp and k <= jz - i
-      set fw to fw + __as_float(peek64(pio2 + k * 8)) * __as_float(peek64(q + (i + k) * 8))
-      set k to k + 1
-    end
-    set _ to poke64(fq + (jz - i) * 8, fw)
-    set i to i - 1
-  end
-  set fw to 0.0
-  set i to jz
-  while i >= 0
-    set fw to fw + __as_float(peek64(fq + i * 8))
-    set i to i - 1
-  end
-  if ih is 0
-    set _ to poke64(fm, fw)
-  else
-    set _ to poke64(fm, fneg(fw))
-  end
-  set fw to __as_float(peek64(fq)) - fw
-  set i to 1
-  while i <= jz
-    set fw to fw + __as_float(peek64(fq + i * 8))
-    set i to i + 1
-  end
-  if ih is 0
-    set _ to poke64(fm + 8, fw)
-  else
-    set _ to poke64(fm + 8, fneg(fw))
-  end
-  return bit_and(n, 7)
-end
-
-to __rtf_sin with x
-  set x to __as_float(x)
-  set ix to bit_and(__fp_hi(x), 0x7FFFFFFF)
-  if ix <= 0x3FE921FB
-    return __rtf_ksin(x, 0.0, 0)
-  end
-  if ix >= 0x7FF00000
-    return x - x
-  end
-  set n to bit_and(__fp_rem_pio2(x), 3)
-  set fm to link_addr("sdev_fmath")
-  set y0 to __as_float(peek64(fm))
-  set y1 to __as_float(peek64(fm + 8))
-  if n is 0
-    return __rtf_ksin(y0, y1, 1)
-  end
-  if n is 1
-    return __rtf_kcos(y0, y1)
-  end
-  if n is 2
-    return fneg(__rtf_ksin(y0, y1, 1))
-  end
-  return fneg(__rtf_kcos(y0, y1))
-end
-
-to __rtf_cos with x
-  set x to __as_float(x)
-  set ix to bit_and(__fp_hi(x), 0x7FFFFFFF)
-  if ix <= 0x3FE921FB
-    return __rtf_kcos(x, 0.0)
-  end
-  if ix >= 0x7FF00000
-    return x - x
-  end
-  set n to bit_and(__fp_rem_pio2(x), 3)
-  set fm to link_addr("sdev_fmath")
-  set y0 to __as_float(peek64(fm))
-  set y1 to __as_float(peek64(fm + 8))
-  if n is 0
-    return __rtf_kcos(y0, y1)
-  end
-  if n is 1
-    return fneg(__rtf_ksin(y0, y1, 1))
-  end
-  if n is 2
-    return fneg(__rtf_kcos(y0, y1))
-  end
-  return __rtf_ksin(y0, y1, 1)
-end
-
-to __rtf_tan with x
-  set x to __as_float(x)
-  set ix to bit_and(__fp_hi(x), 0x7FFFFFFF)
-  if ix <= 0x3FE921FB
-    return __rtf_ktan(x, 0.0, 1)
-  end
-  if ix >= 0x7FF00000
-    return x - x
-  end
-  set n to __fp_rem_pio2(x)
-  set fm to link_addr("sdev_fmath")
-  return __rtf_ktan(__as_float(peek64(fm)), __as_float(peek64(fm + 8)), 1 - bit_and(n, 1) * 2)
-end
-
-# ---- pow -------------------------------------------------------------------------
-
-to __rtf_pow with x y
-  set x to __as_float(x)
-  set y to __as_float(y)
-  set hx to __fp_hi(x)
-  set lx to __fp_lo(x)
-  set hy to __fp_hi(y)
-  set ly to __fp_lo(y)
-  set ix to bit_and(hx, 0x7fffffff)
-  set iy to bit_and(hy, 0x7fffffff)
-  if bit_or(iy, ly) is 0
-    return 1.0
-  end
-  if ix > 0x7ff00000 or (ix is 0x7ff00000 and lx is not 0) or iy > 0x7ff00000 or (iy is 0x7ff00000 and ly is not 0)
-    return x + y
-  end
-  # yisint: 0 not an integer, 1 an odd integer, 2 an even one (x < 0 only)
-  set yisint to 0
-  if hx < 0
-    if iy >= 0x43400000
-      set yisint to 2
-    else
-      if iy >= 0x3ff00000
-        set k to bit_shr(iy, 20) - 0x3ff
-        if k > 20
-          set j to bit_shr(ly, 52 - k)
-          if bit_shl(j, 52 - k) is ly
-            set yisint to 2 - bit_and(j, 1)
-          end
-        else
-          if ly is 0
-            set j to bit_shr(iy, 20 - k)
-            if bit_shl(j, 20 - k) is iy
-              set yisint to 2 - bit_and(j, 1)
-            end
-          end
-        end
-      end
-    end
-  end
-  if ly is 0
-    if iy is 0x7ff00000
-      if bit_or(ix - 0x3ff00000, lx) is 0
-        return y - y
-      end
-      if ix >= 0x3ff00000
-        if hy >= 0
-          return y
-        end
-        return 0.0
-      end
-      if hy < 0
-        return fneg(y)
-      end
-      return 0.0
-    end
-    if iy is 0x3ff00000
-      if hy < 0
-        return 1.0 / x
-      end
-      return x
-    end
-    if hy is 0x40000000
-      return x * x
-    end
-    if hy is 0x3fe00000
-      if hx >= 0
-        return fsqrt(x)
-      end
-    end
-  end
-  set ax to fabs(x)
-  if lx is 0
-    if ix is 0x7ff00000 or ix is 0 or ix is 0x3ff00000
-      set z to ax
-      if hy < 0
-        set z to 1.0 / z
-      end
-      if hx < 0
-        if bit_or(ix - 0x3ff00000, yisint) is 0
-          set z to __rtf_words(0x7FF40000, 0)
-        else
-          if yisint is 1
-            set z to fneg(z)
-          end
-        end
-      end
-      return z
-    end
-  end
-  set n to 1
-  if hx < 0
-    set n to 0
-  end
-  if bit_or(n, yisint) is 0
-    return __rtf_words(0x7FF40000, 0)
-  end
-  set s to 1.0
-  if n is 0 and yisint is 1
-    set s to __f64(0xBFF00000, 0x00000000)
-  end
-  if iy > 0x41e00000
-    if iy > 0x43f00000
-      if ix <= 0x3fefffff
-        if hy < 0
-          return __f64(0x7E37E43C, 0x8800759C) * __f64(0x7E37E43C, 0x8800759C)
-        end
-        return __f64(0x01A56E1F, 0xC2F8F359) * __f64(0x01A56E1F, 0xC2F8F359)
-      end
-      if ix >= 0x3ff00000
-        if hy > 0
-          return __f64(0x7E37E43C, 0x8800759C) * __f64(0x7E37E43C, 0x8800759C)
-        end
-        return __f64(0x01A56E1F, 0xC2F8F359) * __f64(0x01A56E1F, 0xC2F8F359)
-      end
-    end
-    if ix < 0x3fefffff
-      if hy < 0
-        return s * __f64(0x7E37E43C, 0x8800759C) * __f64(0x7E37E43C, 0x8800759C)
-      end
-      return s * __f64(0x01A56E1F, 0xC2F8F359) * __f64(0x01A56E1F, 0xC2F8F359)
-    end
-    if ix > 0x3ff00000
-      if hy > 0
-        return s * __f64(0x7E37E43C, 0x8800759C) * __f64(0x7E37E43C, 0x8800759C)
-      end
-      return s * __f64(0x01A56E1F, 0xC2F8F359) * __f64(0x01A56E1F, 0xC2F8F359)
-    end
-    set t to ax - 1.0
-    set w to (t * t) * (0.5 - t * (0.3333333333333333333333 - t * 0.25))
-    set u to __f64(0x3FF71547, 0x60000000) * t
-    set v to t * __f64(0x3E54AE0B, 0xF85DDF44) - w * __f64(0x3FF71547, 0x652B82FE)
-    set t1 to __rtf_set_lo(u + v, 0)
-    set t2 to v - (t1 - u)
-  else
-    set t1 to __rtf_pow_log2(ax, ix)
-    set t2 to __as_float(peek64(link_addr("sdev_fmath") + 16))
-  end
-  # (y1 + y2) \xB7 (t1 + t2), then 2^that.
-  set y1 to __rtf_set_lo(y, 0)
-  set p_l to (y - y1) * t1 + y * t2
-  set p_h to y1 * t1
-  set z to p_l + p_h
-  set j to __fp_hi(z)
-  set i to __fp_lo(z)
-  if j >= 0x40900000
-    if bit_or(j - 0x40900000, i) is not 0
-      return s * __f64(0x7E37E43C, 0x8800759C) * __f64(0x7E37E43C, 0x8800759C)
-    end
-    if p_l + __f64(0x3C971547, 0x652B82FE) > z - p_h
-      return s * __f64(0x7E37E43C, 0x8800759C) * __f64(0x7E37E43C, 0x8800759C)
-    end
-  else
-    if bit_and(j, 0x7fffffff) >= 0x4090cc00
-      if bit_or(bit_and(j - 0xc090cc00, 0xffff_ffff), i) is not 0
-        return s * __f64(0x01A56E1F, 0xC2F8F359) * __f64(0x01A56E1F, 0xC2F8F359)
-      end
-      if p_l <= z - p_h
-        return s * __f64(0x01A56E1F, 0xC2F8F359) * __f64(0x01A56E1F, 0xC2F8F359)
-      end
-    end
-  end
-  set i to bit_and(j, 0x7fffffff)
-  set k to bit_shr(i, 20) - 0x3ff
-  set n to 0
-  if i > 0x3fe00000
-    set n to j + bit_shr(0x00100000, k + 1)
-    set k to bit_shr(bit_and(n, 0x7fffffff), 20) - 0x3ff
-    set t to __rtf_words(bit_and(n, bit_not(bit_shr(0x000fffff, k))), 0)
-    set n to bit_shr(bit_or(bit_and(n, 0x000fffff), 0x00100000), 20 - k)
-    if j < 0
-      set n to 0 - n
-    end
-    set p_h to p_h - t
-  end
-  set t to __rtf_set_lo(p_l + p_h, 0)
-  set u to t * __f64(0x3FE62E43, 0x00000000)
-  set v to (p_l - (t - p_h)) * __f64(0x3FE62E42, 0xFEFA39EF) + t * __f64(0xBE205C61, 0x0CA86C39)
-  set z to u + v
-  set w to v - (z - u)
-  set t to z * z
-  set t1 to z - t * (__f64(0x3FC55555, 0x5555553E) + t * (__f64(0xBF66C16C, 0x16BEBD93) + t * (__f64(0x3F11566A, 0xAF25DE2C) + t * (__f64(0xBEBBBD41, 0xC5D26BF1) + t * __f64(0x3E663769, 0x72BEA4D0)))))
-  set r to (z * t1) / ((t1 - 2.0) - (w + z * w))
-  set z to 1.0 - (r - z)
-  set j to __fp_hi(z) + n * 0x100000
-  if j < 0x100000
-    set z to __rtf_scalbn(z, n)
-  else
-    set z to __rtf_set_hi(z, __fp_hi(z) + n * 0x100000)
-  end
-  return s * z
-end
-
-# pow's log2(ax) = t1 + t2 for |y| <= 2^31: returns t1, leaves t2 at
-# sdev_fmath + 16. (ix is ax's high word.)
-to __rtf_pow_log2 with ax ix
-  set ax to __as_float(ax)
-  set n to 0
-  if ix < 0x00100000
-    set ax to ax * __f64(0x43400000, 0x00000000)
-    set n to n - 53
-    set ix to __fp_hi(ax)
-  end
-  set n to n + bit_shr(ix, 20) - 0x3ff
-  set j to bit_and(ix, 0x000fffff)
-  set ix to bit_or(j, 0x3ff00000)
-  set k to 0
-  if j > 0x3988E
-    if j < 0xBB67A
-      set k to 1
-    else
-      set n to n + 1
-      set ix to ix - 0x00100000
-    end
-  end
-  set ax to __rtf_set_hi(ax, ix)
-  set bp to 1.0
-  set dp_h to 0.0
-  set dp_l to 0.0
-  if k is 1
-    set bp to 1.5
-    set dp_h to __f64(0x3FE2B803, 0x40000000)
-    set dp_l to __f64(0x3E4CFDEB, 0x43CFD006)
-  end
-  set u to ax - bp
-  set v to 1.0 / (ax + bp)
-  set ss to u * v
-  set s_h to __rtf_set_lo(ss, 0)
-  set t_h to __rtf_words(bit_or(bit_shr(ix, 1), 0x20000000) + 0x00080000 + k * 0x40000, 0)
-  set t_l to ax - (t_h - bp)
-  set s_l to v * ((u - s_h * t_h) - s_h * t_l)
-  set s2 to ss * ss
-  set r to s2 * s2 * (__f64(0x3FE33333, 0x33333303) + s2 * (__f64(0x3FDB6DB6, 0xDB6FABFF) + s2 * (__f64(0x3FD55555, 0x518F264D) + s2 * (__f64(0x3FD17460, 0xA91D4101) + s2 * (__f64(0x3FCD864A, 0x93C9DB65) + s2 * __f64(0x3FCA7E28, 0x4A454EEF))))))
-  set r to r + s_l * (s_h + ss)
-  set s2 to s_h * s_h
-  set t_h to __rtf_set_lo(3.0 + s2 + r, 0)
-  set t_l to r - ((t_h - 3.0) - s2)
-  set u to s_h * t_h
-  set v to s_l * t_h + t_l * ss
-  set p_h to __rtf_set_lo(u + v, 0)
-  set p_l to v - (p_h - u)
-  set z_h to __f64(0x3FEEC709, 0xE0000000) * p_h
-  set z_l to __f64(0xBE3E2FE0, 0x145B01F5) * p_h + p_l * __f64(0x3FEEC709, 0xDC3A03FD) + dp_l
-  set t to i2f(n)
-  set t1 to __rtf_set_lo(((z_h + z_l) + dp_h) + t, 0)
-  set _ to poke64(link_addr("sdev_fmath") + 16, z_l - (((t1 - t) - dp_h) - z_h))
-  return t1
-end
-
-# The math builtins. sin, cos and tan share sdev_fmath, so interrupts wait.
-to __rt_fsin with x
-  set saved to __rt_irq_save()
-  set r to __rtf_sin(x)
-  set _ to __rt_irq_restore(saved)
-  return r
-end
-
-to __rt_fcos with x
-  set saved to __rt_irq_save()
-  set r to __rtf_cos(x)
-  set _ to __rt_irq_restore(saved)
-  return r
-end
-
-to __rt_ftan with x
-  set saved to __rt_irq_save()
-  set r to __rtf_tan(x)
-  set _ to __rt_irq_restore(saved)
-  return r
-end
-
-to __rt_fexp with x
-  return __rtf_exp(x)
-end
-
-to __rt_flog with x
-  return __rtf_log(x)
-end
-
-to __rt_fpow with x y
-  set saved to __rt_irq_save()
-  set r to __rtf_pow(x, y)
-  set _ to __rt_irq_restore(saved)
-  return r
-end
-`;
-  return readFileSync5(join3(dirname4(fileURLToPath(import.meta.url)), "runtime-float.sdev"), "utf8");
-}
 function runtimeFloat() {
   if (!runtimeFloatAst) {
-    const funcs = parseWithKinds(runtimeFloatSource()).ast.filter((st) => st.k === "func");
+    const funcs = parseWithKinds(nativeFile("runtime-float.sdev")).ast.filter((st) => st.k === "func");
     runtimeFloatAst = new Map(funcs.map((f3) => [f3.name, f3]));
   }
   return runtimeFloatAst;
@@ -47070,6 +48298,8 @@ function generateAsm(source, opts = {}) {
 var LOCAL_SLOTS, STR_BUILTINS, INT_BUILTINS, LIST_BUILTINS, TOME_BUILTINS, FLOAT_BUILTINS, NativeEmitter, runtimeFloatAst, RT_LOAD, RT_STORE, RT_BITS, collectSets3;
 var init_codegen_x64 = __esm({
   "src/lang-bridge/native/codegen-x64.mjs"() {
+    init_define_SDEV_NATIVE_FILES();
+    init_native_files();
     init_v2_parser();
     init_v2_types();
     LOCAL_SLOTS = 32;
@@ -47223,6 +48453,7 @@ function link(asmText, outPath, opts = {}) {
 var RUNTIME_S;
 var init_link = __esm({
   "src/lang-bridge/native/link.mjs"() {
+    init_define_SDEV_NATIVE_FILES();
     RUNTIME_S = (() => {
       if (process.env.SDEV_RUNTIME_S) return resolve7(process.env.SDEV_RUNTIME_S);
       try {
@@ -47236,13 +48467,10 @@ var init_link = __esm({
 });
 
 // src/lang-bridge/native/codegen-baremetal.mjs
-import { readFileSync as readFileSync6 } from "node:fs";
-import { dirname as dirname6, join as join4 } from "node:path";
-import { fileURLToPath as fileURLToPath3 } from "node:url";
 function prelude() {
   if (!preludeAsts.has(A.name)) {
     const files = ["prelude-aarch64.sdev", "runtime-common.sdev", "runtime-float.sdev", A.RUNTIME_SDEV];
-    const asts = files.flatMap((f3) => parseWithKinds(readFileSync6(join4(HERE, f3), "utf8")).ast);
+    const asts = files.flatMap((f3) => parseWithKinds(nativeFile(f3)).ast);
     foldConstants(asts);
     preludeAsts.set(A.name, asts);
   }
@@ -48280,14 +49508,15 @@ function generateAsmBaremetal(source, arch, opts = {}) {
   }
   return em.lines.join("\n") + "\n";
 }
-var HERE, preludeAsts, RUNTIME_EXPORTS, RT_BUILTINS, NO_BUILTIN, HW_INTRINSICS, C_FFI, C_MAX_ARGS, C_SYMBOL, HW_LIBRARY, LOCAL_SLOTS2, MAIN_SLOTS, FN_TYPES, A, kind, FLOAT_UNARY, FLOAT_CALLS, F64, FLOAT_OPS, Unsupported, Emitter2, CMP_OPS, wholeNumber, MEMORY_OPS, argOffset, localOffset, collectSets4, FOLD, INLINE_MAX_STATEMENTS, INLINE_MAX_NODES, INLINE_MAX_CALLER_LOCALS;
+var preludeAsts, RUNTIME_EXPORTS, RT_BUILTINS, NO_BUILTIN, HW_INTRINSICS, C_FFI, C_MAX_ARGS, C_SYMBOL, HW_LIBRARY, LOCAL_SLOTS2, MAIN_SLOTS, FN_TYPES, A, kind, FLOAT_UNARY, FLOAT_CALLS, F64, FLOAT_OPS, Unsupported, Emitter2, CMP_OPS, wholeNumber, MEMORY_OPS, argOffset, localOffset, collectSets4, FOLD, INLINE_MAX_STATEMENTS, INLINE_MAX_NODES, INLINE_MAX_CALLER_LOCALS;
 var init_codegen_baremetal = __esm({
   "src/lang-bridge/native/codegen-baremetal.mjs"() {
+    init_define_SDEV_NATIVE_FILES();
+    init_native_files();
     init_v2_parser();
     init_prelink();
     init_v2_types();
     init_codegen_x64();
-    HERE = dirname6(fileURLToPath3(import.meta.url));
     preludeAsts = /* @__PURE__ */ new Map();
     RUNTIME_EXPORTS = {
       sdev_putc: "__rt_putc",
@@ -48479,6 +49708,7 @@ function generateAsmAarch64(source, opts = {}) {
 var R, CMP, INV, FCC, FINV, FOP, FUN, imm12, LOAD, MEM_SIZE, STORE, BODY, RUNTIME_CALL, INTRINSICS, SDEV_CALL, AARCH64;
 var init_codegen_aarch64 = __esm({
   "src/lang-bridge/native/codegen-aarch64.mjs"() {
+    init_define_SDEV_NATIVE_FILES();
     init_codegen_baremetal();
     R = ["x0", "x1", "x2", "x3", "x4", "x5"];
     CMP = { is: "eq", isnot: "ne", "<": "lt", ">": "gt", "<=": "le", ">=": "ge" };
@@ -48941,6 +50171,7 @@ function generateAsmRiscv64(source, opts = {}) {
 var R2, fits12, LOAD2, FOP2, FCMP, FUN2, ROUND, STORE2, ZEXT32, BODY2, RUNTIME_CALL2, INTRINSICS2, SDEV_CALL2, BRANCH, INV_OP, RISCV64;
 var init_codegen_riscv64 = __esm({
   "src/lang-bridge/native/codegen-riscv64.mjs"() {
+    init_define_SDEV_NATIVE_FILES();
     init_codegen_baremetal();
     R2 = ["a0", "a1", "a2", "a3", "a4", "a5"];
     fits12 = (n) => n >= -2048 && n <= 2047;
@@ -49481,11 +50712,6 @@ var init_codegen_riscv64 = __esm({
 // src/lang-bridge/native/link-aarch64.mjs
 var link_aarch64_exports = {};
 __export(link_aarch64_exports, {
-  DEFAULT_LINKER_SCRIPT: () => DEFAULT_LINKER_SCRIPT,
-  RISCV64_LINKER_SCRIPT: () => RISCV64_LINKER_SCRIPT,
-  RUNTIME_AARCH64: () => RUNTIME_AARCH64,
-  RUNTIME_RISCV64: () => RUNTIME_RISCV64,
-  SDEV_C_HEADER_DIR: () => SDEV_C_HEADER_DIR,
   findToolchain: () => findToolchain,
   linkAarch64: () => linkAarch64,
   linkRiscv64: () => linkRiscv64
@@ -49493,8 +50719,7 @@ __export(link_aarch64_exports, {
 import { writeFileSync as writeFileSync8, mkdtempSync as mkdtempSync2, rmSync as rmSync3, existsSync as existsSync5 } from "node:fs";
 import { spawnSync as spawnSync2 } from "node:child_process";
 import { tmpdir as tmpdir2 } from "node:os";
-import { join as join5, dirname as dirname7 } from "node:path";
-import { fileURLToPath as fileURLToPath4 } from "node:url";
+import { join as join4 } from "node:path";
 function findToolchain(opts = {}) {
   const arch = ARCH[opts.arch || "aarch64"];
   if (opts.as && opts.ld) return { kind: opts.as.includes("llvm-mc") ? "llvm" : "gnu", as: opts.as, ld: opts.ld, objcopy: opts.objcopy };
@@ -49526,7 +50751,7 @@ function linkInputs(name, files, dir, opts) {
     if (!/\.(c|s|S)$/.test(f3)) throw new Error(`native ${name}: --link takes .c, .S, .s, .o or .a files, not ${f3}`);
     const cc = findCompiler(name, opts);
     if (!cc) throw new Error(`native ${name}: compiling ${f3} needs clang or a ${name} gcc`);
-    const obj = join5(dir, `link${i}.o`);
+    const obj = join4(dir, `link${i}.o`);
     run2(cc.cc, [
       ...cc.kind === "clang" ? arch.clang : arch.gcc,
       "-ffreestanding",
@@ -49534,7 +50759,7 @@ function linkInputs(name, files, dir, opts) {
       "-fno-pic",
       "-O2",
       "-I",
-      SDEV_C_HEADER_DIR,
+      dir,
       ...opts.cflags || [],
       "-c",
       f3,
@@ -49560,16 +50785,19 @@ function linkBaremetal(name, asm, outPath, opts) {
   if (!tc) {
     throw new Error(`native ${name}: no ${name} toolchain found. Install LLVM (llvm-mc and ld.lld) or GNU binutils for ${name} (e.g. apt install ${arch.install}).`);
   }
-  const script = opts.linkerScript || arch.script;
-  if (!existsSync5(script)) throw new Error(`native ${name}: linker script not found: ${script}`);
-  const dir = mkdtempSync2(join5(opts.tmpDir || tmpdir2(), arch.tmp));
+  if (opts.linkerScript && !existsSync5(opts.linkerScript)) {
+    throw new Error(`native ${name}: linker script not found: ${opts.linkerScript}`);
+  }
+  const dir = mkdtempSync2(join4(opts.tmpDir || tmpdir2(), arch.tmp));
   try {
-    const progS = join5(dir, "prog.s");
+    for (const f3 of [arch.runtime, arch.script, "sdev.h"]) writeFileSync8(join4(dir, f3), nativeFile(f3));
+    const script = opts.linkerScript || join4(dir, arch.script);
+    const progS = join4(dir, "prog.s");
     writeFileSync8(progS, asm);
-    assemble(tc, arch, progS, join5(dir, "prog.o"));
-    assemble(tc, arch, arch.runtime, join5(dir, "rt.o"));
+    assemble(tc, arch, progS, join4(dir, "prog.o"));
+    assemble(tc, arch, join4(dir, arch.runtime), join4(dir, "rt.o"));
     const extra = linkInputs(name, opts.link || [], dir, opts);
-    const ldArgs = ["-T", script, "-o", outPath, join5(dir, "rt.o"), join5(dir, "prog.o"), ...extra];
+    const ldArgs = ["-T", script, "-o", outPath, join4(dir, "rt.o"), join4(dir, "prog.o"), ...extra];
     if (opts.semihost === false) ldArgs.unshift("--defsym=__semihost=0");
     try {
       run2(tc.ld, ldArgs);
@@ -49597,22 +50825,18 @@ function linkBaremetal(name, asm, outPath, opts) {
   }
   return outPath;
 }
-var HERE2, RUNTIME_AARCH64, DEFAULT_LINKER_SCRIPT, RUNTIME_RISCV64, RISCV64_LINKER_SCRIPT, SDEV_C_HEADER_DIR, ARCH, has;
+var ARCH, has;
 var init_link_aarch64 = __esm({
   "src/lang-bridge/native/link-aarch64.mjs"() {
-    HERE2 = dirname7(fileURLToPath4(import.meta.url));
-    RUNTIME_AARCH64 = join5(HERE2, "runtime-aarch64.s");
-    DEFAULT_LINKER_SCRIPT = join5(HERE2, "aarch64-virt.ld");
-    RUNTIME_RISCV64 = join5(HERE2, "runtime-riscv64.s");
-    RISCV64_LINKER_SCRIPT = join5(HERE2, "riscv64-virt.ld");
-    SDEV_C_HEADER_DIR = HERE2;
+    init_define_SDEV_NATIVE_FILES();
+    init_native_files();
     ARCH = {
       aarch64: {
         triple: ["-triple=aarch64-none-elf"],
         gnu: ["aarch64-none-elf-", "aarch64-elf-", "aarch64-linux-gnu-"],
         gnuAs: [],
-        runtime: RUNTIME_AARCH64,
-        script: DEFAULT_LINKER_SCRIPT,
+        runtime: "runtime-aarch64.s",
+        script: "aarch64-virt.ld",
         tmp: "sdev-a64-",
         clang: ["--target=aarch64-none-elf"],
         gcc: [],
@@ -49622,8 +50846,8 @@ var init_link_aarch64 = __esm({
         triple: ["-triple=riscv64-none-elf", "-mattr=+m,+a,+f,+d,-c,-relax", "-target-abi=lp64"],
         gnu: ["riscv64-unknown-elf-", "riscv64-elf-", "riscv64-linux-gnu-"],
         gnuAs: ["-march=rv64imafd_zicsr_zifencei", "-mabi=lp64", "-mno-relax"],
-        runtime: RUNTIME_RISCV64,
-        script: RISCV64_LINKER_SCRIPT,
+        runtime: "runtime-riscv64.s",
+        script: "riscv64-virt.ld",
         tmp: "sdev-rv64-",
         install: "binutils-riscv64-linux-gnu",
         // medany: RAM sits at 0x8000_0000, out of reach of absolute addressing.
@@ -49636,6 +50860,7 @@ var init_link_aarch64 = __esm({
 });
 
 // cli/index.ts
+init_define_SDEV_NATIVE_FILES();
 init_env();
 init_env();
 init_translator();
@@ -49643,6 +50868,7 @@ import { existsSync as existsSync10, writeFileSync as writeFileSync14 } from "no
 import { basename as basename7, resolve as resolve13 } from "node:path";
 
 // src/lang/tools/formatter.ts
+init_define_SDEV_NATIVE_FILES();
 function formatSdev(code, indentSize = 2) {
   const lines = code.split("\n");
   const indentUnit = " ".repeat(indentSize);
@@ -49689,6 +50915,7 @@ function formatSdev(code, indentSize = 2) {
 }
 
 // src/lang/dialect/signature.ts
+init_define_SDEV_NATIVE_FILES();
 var SIGNATURE_PREFIX = "#\u27E8sdev\u27E9 ";
 function toBase64Url(text2) {
   const bytes = new TextEncoder().encode(text2);
@@ -49865,6 +51092,7 @@ function repairSignature(source) {
 }
 
 // src/lang-bridge/cortex-self.ts
+init_define_SDEV_NATIVE_FILES();
 init_compile_self();
 init_seed_vm();
 init_wasm_runtime();
@@ -57347,9 +58575,11 @@ async function grammarCortexSelf(asJson = false) {
 }
 
 // cli/args.ts
+init_define_SDEV_NATIVE_FILES();
 import { writeFileSync as writeFileSync2 } from "node:fs";
 
 // cli/version.ts
+init_define_SDEV_NATIVE_FILES();
 var VERSION = "5.1.0";
 var SITE = "https://web.sdev.codes";
 
@@ -57547,13 +58777,16 @@ OPTIONS
 }
 
 // cli/commands/agent.ts
+init_define_SDEV_NATIVE_FILES();
 import { writeFileSync as writeFileSync3 } from "node:fs";
 import { resolve as resolve4 } from "node:path";
 
 // src/lang/agent/index.ts
+init_define_SDEV_NATIVE_FILES();
 init_shapes2();
 
 // src/lang/agent/directives.ts
+init_define_SDEV_NATIVE_FILES();
 init_sdev_engine();
 function scanDirectives(source) {
   if (!source.includes("!#")) {
@@ -57569,10 +58802,18 @@ function scanDirectives(source) {
 }
 
 // src/lang/agent/repair.ts
+init_define_SDEV_NATIVE_FILES();
 init_vocabulary();
 init_sdev_engine();
 
+// src/lang/dialect/canonicalize.ts
+init_define_SDEV_NATIVE_FILES();
+
+// src/lang/dialect/spec.ts
+init_define_SDEV_NATIVE_FILES();
+
 // src/lang/dialect/catalog.ts
+init_define_SDEV_NATIVE_FILES();
 var CATALOG = [
   // ---- core ---------------------------------------------------------
   { word: "say", group: "core", kind: "keyword", about: "print a value" },
@@ -57878,6 +59119,7 @@ function preludeSource(spec) {
 }
 
 // src/lang/dialect/dialect-runner.ts
+init_define_SDEV_NATIVE_FILES();
 init_sdev_module();
 init_text2();
 init_bits();
@@ -58353,6 +59595,7 @@ var getDialectRunner = lazyModuleRunner(
 );
 
 // src/lang/dialect/sdev-format.ts
+init_define_SDEV_NATIVE_FILES();
 var RESERVED_DIALECT_FNS = /* @__PURE__ */ new Set([
   "dialect_meta",
   "dialect_style",
@@ -59656,6 +60899,7 @@ function closeBlocks(source) {
 init_sense();
 
 // src/lang/agent/brain.ts
+init_define_SDEV_NATIVE_FILES();
 init_brain_prompt();
 init_sdev_engine();
 var DEFAULT_LOCAL_URL = "http://127.0.0.1:11434/v1/chat/completions";
@@ -59820,6 +61064,7 @@ async function think(req, mode, localUrl) {
 init_sdev_engine();
 
 // src/lang/agent/memory.ts
+init_define_SDEV_NATIVE_FILES();
 init_sdev_engine();
 init_keywords();
 var isKeyword = (word) => Object.prototype.hasOwnProperty.call(KEYWORD_TOKEN_BY_WORD, word);
@@ -59920,6 +61165,18 @@ function rememberResult(memory, key, source) {
 init_boards();
 init_understand();
 init_vocabulary();
+
+// src/lang/agent/types.ts
+init_define_SDEV_NATIVE_FILES();
+
+// src/lang/agent/promote.ts
+init_define_SDEV_NATIVE_FILES();
+
+// src/lib/utils.ts
+init_define_SDEV_NATIVE_FILES();
+
+// node_modules/clsx/dist/clsx.mjs
+init_define_SDEV_NATIVE_FILES();
 
 // src/lib/utils.ts
 function slugify(text2, fallback = "sdev") {
@@ -60253,6 +61510,7 @@ var lastUnderstood = /* @__PURE__ */ new Map();
 var lastUnderstoodBrain = /* @__PURE__ */ new Map();
 
 // cli/pipeline.ts
+init_define_SDEV_NATIVE_FILES();
 init_env();
 init_lexer();
 init_parser();
@@ -60261,6 +61519,7 @@ import { readFileSync as readFileSync2, existsSync as existsSync2 } from "node:f
 import { resolve as resolve3, dirname as dirname2, isAbsolute as isAbsolute2, relative } from "node:path";
 
 // src/lang/hardware/strip.ts
+init_define_SDEV_NATIVE_FILES();
 init_understand();
 init_sdev_module();
 init_text2();
@@ -60285,6 +61544,7 @@ init_transpile();
 init_graphics2();
 
 // src/lang/tools/linker.ts
+init_define_SDEV_NATIVE_FILES();
 var LINK_RE = /^[ \t]*link\b[^\n"']*["']([^"'\n]+)["'](?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?[ \t]*;?[ \t]*$/gm;
 function findFile(files, target) {
   const exact = files.find((f3) => f3.name === target);
@@ -60345,6 +61605,7 @@ ${body}
 }
 
 // src/lang/dialect/extensions.ts
+init_define_SDEV_NATIVE_FILES();
 init_client();
 var CACHE_KEY = "sdev_extensions_cache";
 var ENABLED_KEY = "sdev_extensions_enabled";
@@ -61342,9 +62603,11 @@ function applyExtensions(source) {
 }
 
 // src/lang/dialect/registry.ts
+init_define_SDEV_NATIVE_FILES();
 init_client();
 
 // src/lang/dialect/address.ts
+init_define_SDEV_NATIVE_FILES();
 function parseAddress(input) {
   const res = getDialectRunner().call("dialect_parse_address", input);
   if (!res || res.length === 0) return null;
@@ -61365,6 +62628,7 @@ function parseReference(input) {
 }
 
 // src/lang/dialect/library-cache.ts
+init_define_SDEV_NATIVE_FILES();
 var CACHE_KEY2 = "sdev_library_cache";
 function readCache() {
   if (typeof localStorage === "undefined") return {};
@@ -61374,22 +62638,22 @@ function readCache() {
     return {};
   }
 }
-function writeCache(cache2) {
+function writeCache(cache3) {
   if (typeof localStorage === "undefined") return;
-  localStorage.setItem(CACHE_KEY2, JSON.stringify(cache2));
+  localStorage.setItem(CACHE_KEY2, JSON.stringify(cache3));
 }
 function cachedLibraries() {
   return Object.values(readCache());
 }
 function cacheBundle(bundle) {
-  const cache2 = readCache();
-  cache2[bundle.address] = bundle;
-  writeCache(cache2);
+  const cache3 = readCache();
+  cache3[bundle.address] = bundle;
+  writeCache(cache3);
 }
 function forgetBundle(address) {
-  const cache2 = readCache();
-  delete cache2[address];
-  writeCache(cache2);
+  const cache3 = readCache();
+  delete cache3[address];
+  writeCache(cache3);
 }
 
 // src/lang/dialect/registry.ts
@@ -61406,7 +62670,7 @@ function libraryReferences(source) {
 }
 async function fetchLibrary(address) {
   const key = formatAddress(address);
-  const cache2 = readCache();
+  const cache3 = readCache();
   try {
     const { data: owner } = await db2.from("usernames").select("user_id").eq("username", address.username).maybeSingle();
     if (!owner) throw new Error(`No user named @${address.username}.`);
@@ -61419,7 +62683,7 @@ async function fetchLibrary(address) {
     cacheBundle(bundle);
     return bundle;
   } catch (e) {
-    const offline = cache2[key] ?? cache2[formatAddress({ ...address, version: null })];
+    const offline = cache3[key] ?? cache3[formatAddress({ ...address, version: null })];
     if (offline) return offline;
     throw e instanceof Error ? e : new Error(`Could not resolve ${key}.`);
   }
@@ -61457,6 +62721,7 @@ function importOfflineBundle(json) {
 }
 
 // src/lang/dialect/lockfile.ts
+init_define_SDEV_NATIVE_FILES();
 var LOCK_FILE = "sdev.lock";
 function stableJson(value2) {
   if (Array.isArray(value2)) return `[${value2.map(stableJson).join(",")}]`;
@@ -61543,6 +62808,7 @@ async function checkLock(lock, bundles, dialect) {
 }
 
 // src/lang/dialect/resolve.ts
+init_define_SDEV_NATIVE_FILES();
 function resolveDialectSource(source, active2, files, findLocal) {
   const directive = extractDialectDirective(source);
   if (directive) {
@@ -61567,6 +62833,7 @@ function resolveDialectSource(source, active2, files, findLocal) {
 init_sense();
 
 // cli/store.ts
+init_define_SDEV_NATIVE_FILES();
 init_env();
 var DIALECTS_KEY = "sdev_dialects";
 var ACTIVE_KEY = "sdev_active_dialect";
@@ -62012,10 +63279,12 @@ async function cmdAgent(sub, rest) {
 }
 
 // cli/commands/cloud.ts
+init_define_SDEV_NATIVE_FILES();
 import { mkdirSync as mkdirSync2, writeFileSync as writeFileSync5 } from "node:fs";
 import { basename, resolve as resolve5 } from "node:path";
 
 // cli/auth.ts
+init_define_SDEV_NATIVE_FILES();
 init_env();
 init_env();
 init_client();
@@ -62180,6 +63449,7 @@ function storedSummary() {
 }
 
 // cli/cloud.ts
+init_define_SDEV_NATIVE_FILES();
 init_env();
 init_client();
 var db3 = supabase;
@@ -62190,6 +63460,7 @@ async function myUsername(userId) {
 }
 
 // cli/prompt.ts
+init_define_SDEV_NATIVE_FILES();
 import { createInterface } from "node:readline";
 function ask2(question) {
   return new Promise((res) => {
@@ -62397,22 +63668,25 @@ async function cmdCloud(sub, rest) {
 }
 
 // cli/commands/cortex.ts
-import { existsSync as existsSync7, readFileSync as readFileSync8, writeFileSync as writeFileSync10 } from "node:fs";
-import { basename as basename4, dirname as dirname9, isAbsolute as isAbsolute3, relative as relative2, resolve as resolve9 } from "node:path";
+init_define_SDEV_NATIVE_FILES();
+import { existsSync as existsSync7, readFileSync as readFileSync7, writeFileSync as writeFileSync10 } from "node:fs";
+import { basename as basename4, dirname as dirname7, isAbsolute as isAbsolute3, relative as relative2, resolve as resolve9 } from "node:path";
 
 // cli/commands/run.ts
+init_define_SDEV_NATIVE_FILES();
 init_lexer();
 init_parser();
 init_interpreter();
 init_errors();
-import { existsSync as existsSync6, mkdirSync as mkdirSync5, readFileSync as readFileSync7, writeFileSync as writeFileSync9 } from "node:fs";
+import { existsSync as existsSync6, mkdirSync as mkdirSync5, readFileSync as readFileSync6, writeFileSync as writeFileSync9 } from "node:fs";
 import { spawnSync as spawnSync3 } from "node:child_process";
-import { basename as basename3, dirname as dirname8, extname, resolve as resolve8 } from "node:path";
-import { fileURLToPath as fileURLToPath5 } from "node:url";
+import { basename as basename3, dirname as dirname6, extname, resolve as resolve8 } from "node:path";
+import { fileURLToPath as fileURLToPath3 } from "node:url";
 import { createInterface as createInterface2 } from "node:readline";
 init_sense();
 
 // cli/editor.ts
+init_define_SDEV_NATIVE_FILES();
 init_env();
 init_keywords();
 import { readFileSync as readFileSync4, writeFileSync as writeFileSync6, existsSync as existsSync4, mkdirSync as mkdirSync3 } from "node:fs";
@@ -62766,6 +64040,7 @@ async function runEditor(opts) {
 }
 
 // src/lang/tools/examples.ts
+init_define_SDEV_NATIVE_FILES();
 var EXAMPLE_LINE = /^\s*(?:#|\/\/)\s*example\s*:\s*(.+?)\s*$/i;
 var MARK2 = "\u27E6sdev-example\u27E7";
 function splitAtIs(body) {
@@ -62845,7 +64120,7 @@ async function cmdRun(file) {
     const manifestPath = resolve8(process.cwd(), "sdev.json");
     if (existsSync6(manifestPath)) {
       try {
-        const manifest = JSON.parse(readFileSync7(manifestPath, "utf8"));
+        const manifest = JSON.parse(readFileSync6(manifestPath, "utf8"));
         if (manifest.entry && existsSync6(resolve8(process.cwd(), manifest.entry))) {
           targetFile = manifest.entry;
         }
@@ -62878,7 +64153,7 @@ async function cmdBuildWeb(file) {
   }
   const out = value("-o", "--out") ?? basename3(file).replace(/\.sdev$/, "") + ".html";
   const resolvedOut = resolve8(process.cwd(), out);
-  mkdirSync5(dirname8(resolvedOut), { recursive: true });
+  mkdirSync5(dirname6(resolvedOut), { recursive: true });
   writeFileSync9(resolvedOut, outcome.webHtml);
   console.log(`\u2713 built web document -> ${out} (${(outcome.webHtml.length / 1024).toFixed(2)} KB)`);
 }
@@ -63050,7 +64325,7 @@ async function cmdDisasm(file) {
   if (prepared.runtime === "v2") {
     const { compile: compile3, setSeedLoader: setSeedLoader2 } = await Promise.resolve().then(() => (init_compile_self(), compile_self_exports));
     const { seedWasmPath: seedWasmPath2 } = await Promise.resolve().then(() => (init_env(), env_exports));
-    setSeedLoader2(async () => readFileSync7(seedWasmPath2()));
+    setSeedLoader2(async () => readFileSync6(seedWasmPath2()));
     const program = await compile3(prepared.code, localModules(file, prepared.code));
     text2 = hexdump(program.bytecode);
   } else {
@@ -63077,7 +64352,7 @@ async function cmdNative(file) {
     if (modules[p]) return modules[p];
     throw new Error(`cannot resolve module "${p}"`);
   };
-  const outBin = value("-o", "--out") ?? resolve8(dirname8(resolve8(file)), basename3(file).replace(/\.sdev$/, ""));
+  const outBin = value("-o", "--out") ?? resolve8(dirname6(resolve8(file)), basename3(file).replace(/\.sdev$/, ""));
   const target = value("--target");
   const bare = target && ["aarch64-none", "aarch64", "arm64", "aarch64-virt"].includes(target) ? "aarch64" : target && ["riscv64-none", "riscv64", "rv64", "riscv64-virt"].includes(target) ? "riscv64" : null;
   if (bare) {
@@ -63119,7 +64394,7 @@ async function cmdEdit(file) {
   await runEditor({ ...runOptions(), path: file });
 }
 function runSelfHostedTool(toolRelPath, toolArgs) {
-  const here = dirname8(fileURLToPath5(import.meta.url));
+  const here = dirname6(fileURLToPath3(import.meta.url));
   const candidates2 = [resolve8(process.cwd()), resolve8(here, "../.."), resolve8(here, "..")];
   const root = candidates2.find((c) => existsSync6(resolve8(c, "bin/sdevhost.mjs")) && existsSync6(resolve8(c, toolRelPath)));
   if (!root) {
@@ -63195,7 +64470,7 @@ async function cmdLock(file) {
     die(`could not resolve: ${unresolved.map((r) => `@${r.username}/${r.slug}${r.version ? "@" + r.version : ""}`).join(", ")} \u2014 nothing written`);
   }
   const lock = await buildLock(bundles, prepared.dialect);
-  const out = resolve8(dirname8(resolve8(target)), LOCK_FILE);
+  const out = resolve8(dirname6(resolve8(target)), LOCK_FILE);
   writeFileSync9(out, formatLock(lock));
   console.log(`wrote ${out}`);
   for (const l of lock.libraries) console.log(`  ${l.address}@${l.version}  ${l.hash.slice(0, 19)}\u2026`);
@@ -63208,11 +64483,11 @@ function isCortexFileSource(raw) {
   return isCortex(stripSignature(raw));
 }
 function cortexProjectRoot(file) {
-  let dir = dirname9(resolve9(file));
+  let dir = dirname7(resolve9(file));
   for (; ; ) {
     if (existsSync7(resolve9(dir, "cortex.json"))) return dir;
-    const up = dirname9(dir);
-    if (up === dir) return dirname9(resolve9(file));
+    const up = dirname7(dir);
+    if (up === dir) return dirname7(resolve9(file));
     dir = up;
   }
 }
@@ -63225,7 +64500,7 @@ async function compileCortexFile(file, rawOverride) {
   const name = cortexRelName(root, file);
   const readFile = (p) => {
     try {
-      return stripSignature(readFileSync8(resolve9(root, p), "utf8"));
+      return stripSignature(readFileSync7(resolve9(root, p), "utf8"));
     } catch {
       return null;
     }
@@ -63343,7 +64618,7 @@ async function cmdCortexHoles(file) {
   const name = cortexRelName(root, file);
   const readFile = (p) => {
     try {
-      return stripSignature(readFileSync8(resolve9(root, p), "utf8"));
+      return stripSignature(readFileSync7(resolve9(root, p), "utf8"));
     } catch {
       return null;
     }
@@ -63392,7 +64667,7 @@ async function cmdCortexSubcommand(argv2) {
     readFallback: (p) => {
       try {
         const disk = isAbsolute3(p) ? p : resolve9(process.cwd(), p);
-        return stripSignature(readFileSync8(disk, "utf8"));
+        return stripSignature(readFileSync7(disk, "utf8"));
       } catch {
         return null;
       }
@@ -63461,10 +64736,12 @@ var CORTEX_DIAGNOSTIC_DOCS = {
 };
 
 // cli/commands/dialect.ts
+init_define_SDEV_NATIVE_FILES();
 import { writeFileSync as writeFileSync11 } from "node:fs";
 import { basename as basename5, resolve as resolve10 } from "node:path";
 
 // src/lang/dialect/presets.ts
+init_define_SDEV_NATIVE_FILES();
 function bulgarianPreset() {
   const [namePairs, synPairs, sample] = getDialectRunner().call("dialect_preset_bg_data");
   const spec = emptyDialect({
@@ -63499,7 +64776,11 @@ function findPreset(slug) {
   return DIALECT_PRESETS[slug] ?? null;
 }
 
+// src/lang/dialect/docs.ts
+init_define_SDEV_NATIVE_FILES();
+
 // src/lang/dialect/sample.ts
+init_define_SDEV_NATIVE_FILES();
 var SAMPLE = [
   "# a small tour of sdev",
   'set name to "world"',
@@ -64037,16 +65318,19 @@ async function cmdLib(sub, rest) {
 }
 
 // cli/commands/tools.ts
+init_define_SDEV_NATIVE_FILES();
 import { spawnSync as spawnSync4 } from "node:child_process";
 import { existsSync as existsSync8, mkdirSync as mkdirSync6, writeFileSync as writeFileSync12 } from "node:fs";
-import { basename as basename6, dirname as dirname10, resolve as resolve11 } from "node:path";
+import { basename as basename6, dirname as dirname8, resolve as resolve11 } from "node:path";
 
 // src/lang/registry/api-registry.ts
+init_define_SDEV_NATIVE_FILES();
 init_builtins();
 init_matrix2();
 init_graphics2();
 
 // src/lang/stdlib/ui.ts
+init_define_SDEV_NATIVE_FILES();
 init_utils();
 init_sdev_module();
 init_text2();
@@ -64356,6 +65640,7 @@ function createUiBuiltins(emit3, registerHandler) {
 init_web();
 
 // src/lang/stdlib/kernel.ts
+init_define_SDEV_NATIVE_FILES();
 init_errors();
 init_utils();
 var VirtualFileSystem = class {
@@ -65327,6 +66612,7 @@ function createKernelBuiltins(output) {
 init_arduino_api();
 
 // src/lang/registry/builtin-docs.ts
+init_define_SDEV_NATIVE_FILES();
 var SDEV_BUILTINS = [
   // I/O
   { name: "speak", signature: "speak(...args)", doc: "Print values to the output, separated by spaces.", category: "io" },
@@ -67520,6 +68806,7 @@ function findDiagnostic(code) {
 }
 
 // src/lang/tools/linter.ts
+init_define_SDEV_NATIVE_FILES();
 init_lexer();
 init_parser();
 init_errors();
@@ -68222,7 +69509,7 @@ init_env();
 function cmdDoctor() {
   console.log(`sdev doctor \u2014 toolchain & environment check (v${VERSION})
 `);
-  const cliDir = dirname10(resolve11(process.argv[1] ?? "."));
+  const cliDir = dirname8(resolve11(process.argv[1] ?? "."));
   const candidateRoot = resolve11(cliDir, "..");
   const repoRoot = existsSync8(resolve11(process.cwd(), "src/lang-bridge")) ? process.cwd() : existsSync8(resolve11(candidateRoot, "src/lang-bridge")) ? candidateRoot : null;
   let wasmPath = "";
@@ -68613,9 +69900,10 @@ function cmdInit() {
 }
 
 // cli/update.ts
-import { existsSync as existsSync9, readFileSync as readFileSync9, writeFileSync as writeFileSync13, renameSync, chmodSync as chmodSync2, mkdirSync as mkdirSync7 } from "node:fs";
-import { dirname as dirname11, join as join6, resolve as resolve12 } from "node:path";
-import { fileURLToPath as fileURLToPath6 } from "node:url";
+init_define_SDEV_NATIVE_FILES();
+import { existsSync as existsSync9, readFileSync as readFileSync8, writeFileSync as writeFileSync13, renameSync, chmodSync as chmodSync2, mkdirSync as mkdirSync7 } from "node:fs";
+import { dirname as dirname9, join as join5, resolve as resolve12 } from "node:path";
+import { fileURLToPath as fileURLToPath4 } from "node:url";
 init_env();
 function newer(a, b) {
   const pa = a.split(".").map(Number), pb = b.split(".").map(Number);
@@ -68632,12 +69920,12 @@ async function fetchReleases() {
     return null;
   }
 }
-var stampFile = () => join6(SDEV_HOME, "update-check.json");
+var stampFile = () => join5(SDEV_HOME, "update-check.json");
 async function maybeNotifyUpdate() {
   if (process.env.SDEV_NO_UPDATE_CHECK === "1" || !process.stdout.isTTY) return;
   try {
     const f3 = stampFile();
-    const last = existsSync9(f3) ? JSON.parse(readFileSync9(f3, "utf8")) : null;
+    const last = existsSync9(f3) ? JSON.parse(readFileSync8(f3, "utf8")) : null;
     if (last?.latest && newer(last.latest, VERSION)) {
       process.stderr.write(`
 sdev ${last.latest} is available (you have ${VERSION}). Run: sdev update
@@ -68652,7 +69940,7 @@ sdev ${last.latest} is available (you have ${VERSION}). Run: sdev update
 }
 function selfPath() {
   try {
-    return fileURLToPath6(import.meta.url);
+    return fileURLToPath4(import.meta.url);
   } catch {
     return resolve12(process.argv[1]);
   }
@@ -68669,7 +69957,7 @@ async function runUpdate(force = false) {
     return;
   }
   const self2 = selfPath();
-  const dir = dirname11(self2);
+  const dir = dirname9(self2);
   console.log(`Updating sdev ${VERSION} -> ${r.version}\u2026`);
   const get2 = async (url) => {
     const res = await fetch(url);
@@ -68684,7 +69972,7 @@ async function runUpdate(force = false) {
     const tmp = self2 + ".new";
     writeFileSync13(tmp, cli);
     chmodSync2(tmp, 493);
-    for (const [name, bytes] of extras) writeFileSync13(join6(dir, name), bytes);
+    for (const [name, bytes] of extras) writeFileSync13(join5(dir, name), bytes);
     renameSync(tmp, self2);
     writeFileSync13(stampFile(), JSON.stringify({ at: Date.now(), latest: r.version }));
     console.log(`sdev is now ${r.version}.${r.notes ? "\n" + r.notes : ""}`);
