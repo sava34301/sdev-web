@@ -26,11 +26,14 @@
 #define MEM_MAX_CAPACITY  (1024U * 1024U * 1024U)
 #define VAR_BASE     0x10000U
 #define HANDLER_BASE 0x13000U
-#define STACK_BASE   0x14000U
-#define CALL_BASE    0x18000U
 #define CODE_BASE    0x1C000U
-#define HEAP_BASE    0x100000U
-#define CODE_MAX     (HEAP_BASE - CODE_BASE)
+#define STACK_BASE   0x100000U
+#define CALL_BASE    0x140000U
+#define HEAP_BASE    0x200000U
+#define CODE_MAX     (STACK_BASE - CODE_BASE)
+// Cells (operand stack, globals, locals, list items, tome values, closure
+// captures) are 8 bytes: 64-bit integers, with string/list/float addresses in
+// the low 32 bits — the same layout as seed.wat.
 
 #define TOME_MAGIC   0x7FED10E5
 #define CLOS_MAGIC   0x7FC105E5
@@ -107,6 +110,21 @@ static inline void store_f64(uint8_t *mem, uint32_t addr, double v) {
   memcpy(mem + addr, &v, 8);
 }
 
+static inline int64_t load_cell(const uint8_t *mem, uint32_t addr) {
+  int64_t v;
+  memcpy(&v, mem + addr, 8);
+  return v;
+}
+
+static inline void store_cell(uint8_t *mem, uint32_t addr, int64_t v) {
+  memcpy(mem + addr, &v, 8);
+}
+
+// An address kept in a cell: its low 32 bits.
+static inline uint32_t load_addr(const uint8_t *mem, uint32_t addr) {
+  return (uint32_t)(uint64_t)load_cell(mem, addr);
+}
+
 static uint32_t vm_alloc(Vm *vm, uint32_t n) {
   uint32_t ret = vm->hp;
   uint32_t aligned = (n + 3U) & ~3U;
@@ -166,7 +184,7 @@ static uint32_t vm_tnew(Vm *vm, int32_t cap) {
   store_i32(vm->mem, t, TOME_MAGIC);
   store_i32(vm->mem, t + 4U, 0);
   store_i32(vm->mem, t + 8U, cap);
-  store_i32(vm->mem, t + 12U, (int32_t)vm_alloc(vm, (uint32_t)cap * 8U));
+  store_i32(vm->mem, t + 12U, (int32_t)vm_alloc(vm, (uint32_t)cap * 16U));
   return t;
 }
 
@@ -174,41 +192,41 @@ static int32_t vm_tfind(Vm *vm, uint32_t t, uint32_t k) {
   int32_t n = load_i32(vm->mem, t + 4U);
   uint32_t e = load_u32(vm->mem, t + 12U);
   for (int32_t i = 0; i < n; i++) {
-    uint32_t ki = load_u32(vm->mem, e + (uint32_t)i * 8U);
+    uint32_t ki = load_addr(vm->mem, e + (uint32_t)i * 16U);
     if (vm_streq(vm, ki, k)) return i;
   }
   return -1;
 }
 
-static void vm_tset(Vm *vm, uint32_t t, uint32_t k, int32_t v) {
+static void vm_tset(Vm *vm, uint32_t t, uint32_t k, int64_t v) {
   int32_t idx = vm_tfind(vm, t, k);
   if (idx >= 0) {
     uint32_t e = load_u32(vm->mem, t + 12U);
-    store_i32(vm->mem, e + (uint32_t)idx * 8U + 4U, v);
+    store_cell(vm->mem, e + (uint32_t)idx * 16U + 8U, v);
     return;
   }
   int32_t n = load_i32(vm->mem, t + 4U);
   int32_t cap = load_i32(vm->mem, t + 8U);
   if (n >= cap) {
     uint32_t e = load_u32(vm->mem, t + 12U);
-    uint32_t ne = vm_alloc(vm, (uint32_t)cap * 16U);
-    memcpy(vm->mem + ne, vm->mem + e, (size_t)cap * 8U);
+    uint32_t ne = vm_alloc(vm, (uint32_t)cap * 32U);
+    memcpy(vm->mem + ne, vm->mem + e, (size_t)cap * 16U);
     store_i32(vm->mem, t + 8U, cap * 2);
     store_i32(vm->mem, t + 12U, (int32_t)ne);
   }
   uint32_t e = load_u32(vm->mem, t + 12U);
-  store_i32(vm->mem, e + (uint32_t)n * 8U, (int32_t)k);
-  store_i32(vm->mem, e + (uint32_t)n * 8U + 4U, v);
+  store_cell(vm->mem, e + (uint32_t)n * 16U, (int64_t)k);
+  store_cell(vm->mem, e + (uint32_t)n * 16U + 8U, v);
   store_i32(vm->mem, t + 4U, n + 1);
 }
 
 static uint32_t vm_tcollect(Vm *vm, uint32_t t, uint32_t off) {
   int32_t n = load_i32(vm->mem, t + 4U);
   uint32_t e = load_u32(vm->mem, t + 12U);
-  uint32_t out = vm_alloc(vm, 4U + (uint32_t)n * 4U);
+  uint32_t out = vm_alloc(vm, 4U + (uint32_t)n * 8U);
   store_i32(vm->mem, out, n);
   for (int32_t i = 0; i < n; i++) {
-    store_i32(vm->mem, out + 4U + (uint32_t)i * 4U, load_i32(vm->mem, e + (uint32_t)i * 8U + off));
+    store_cell(vm->mem, out + 4U + (uint32_t)i * 8U, load_cell(vm->mem, e + (uint32_t)i * 16U + off));
   }
   return out;
 }
@@ -264,10 +282,10 @@ static uint32_t vm_split(Vm *vm, uint32_t s, uint32_t sep) {
   int32_t n = load_i32(vm->mem, s);
   int32_t sn = load_i32(vm->mem, sep);
   if (sn == 0) {
-    uint32_t out = vm_alloc(vm, 4U + (uint32_t)n * 4U);
+    uint32_t out = vm_alloc(vm, 4U + (uint32_t)n * 8U);
     store_i32(vm->mem, out, n);
     for (int32_t i = 0; i < n; i++) {
-      store_i32(vm->mem, out + 4U + (uint32_t)i * 4U, (int32_t)vm_substr(vm, s, i, 1));
+      store_cell(vm->mem, out + 4U + (uint32_t)i * 8U, (int64_t)vm_substr(vm, s, i, 1));
     }
     return out;
   }
@@ -280,16 +298,16 @@ static uint32_t vm_split(Vm *vm, uint32_t s, uint32_t sep) {
       i++;
     }
   }
-  uint32_t out = vm_alloc(vm, 4U + (uint32_t)count * 4U);
+  uint32_t out = vm_alloc(vm, 4U + (uint32_t)count * 8U);
   store_i32(vm->mem, out, count);
   int32_t hit = 0, start = 0, i = 0;
   while (1) {
     if (i + sn > n) {
-      store_i32(vm->mem, out + 4U + (uint32_t)hit * 4U, (int32_t)vm_substr(vm, s, start, n - start));
+      store_cell(vm->mem, out + 4U + (uint32_t)hit * 8U, (int64_t)vm_substr(vm, s, start, n - start));
       break;
     }
     if (memcmp(vm->mem + s + 4U + i, vm->mem + sep + 4U, (size_t)sn) == 0) {
-      store_i32(vm->mem, out + 4U + (uint32_t)hit * 4U, (int32_t)vm_substr(vm, s, start, i - start));
+      store_cell(vm->mem, out + 4U + (uint32_t)hit * 8U, (int64_t)vm_substr(vm, s, start, i - start));
       hit++;
       i += sn;
       start = i;
@@ -305,7 +323,7 @@ static uint32_t vm_join(Vm *vm, uint32_t list, uint32_t sep) {
   int32_t sep_len = load_i32(vm->mem, sep);
   int32_t total = 0;
   for (int32_t i = 0; i < n; i++) {
-    uint32_t item = load_u32(vm->mem, list + 4U + (uint32_t)i * 4U);
+    uint32_t item = load_addr(vm->mem, list + 4U + (uint32_t)i * 8U);
     total += load_i32(vm->mem, item);
   }
   if (n > 0) total += (n - 1) * sep_len;
@@ -317,7 +335,7 @@ static uint32_t vm_join(Vm *vm, uint32_t list, uint32_t sep) {
       memcpy(vm->mem + p, vm->mem + sep + 4U, (size_t)sep_len);
       p += (uint32_t)sep_len;
     }
-    uint32_t item = load_u32(vm->mem, list + 4U + (uint32_t)i * 4U);
+    uint32_t item = load_addr(vm->mem, list + 4U + (uint32_t)i * 8U);
     int32_t ilen = load_i32(vm->mem, item);
     if (ilen > 0) {
       memcpy(vm->mem + p, vm->mem + item + 4U, (size_t)ilen);
@@ -332,9 +350,11 @@ static uint32_t vm_replace(Vm *vm, uint32_t s, uint32_t old_s, uint32_t new_s) {
   return vm_join(vm, vm_split(vm, s, old_s), new_s);
 }
 
-static int32_t vm_s2i(Vm *vm, uint32_t s) {
+static int64_t vm_s2i(Vm *vm, uint32_t s) {
   int32_t n = load_i32(vm->mem, s);
-  int32_t i = 0, sign = 1, acc = 0;
+  int32_t i = 0;
+  int sign = 1;
+  uint64_t acc = 0;
   while (i < n && is_space_byte(vm->mem[s + 4U + i])) i++;
   if (i < n && vm->mem[s + 4U + i] == '-') {
     sign = -1;
@@ -343,10 +363,10 @@ static int32_t vm_s2i(Vm *vm, uint32_t s) {
   while (i < n) {
     uint8_t c = vm->mem[s + 4U + i];
     if (c < '0' || c > '9') break;
-    acc = acc * 10 + (c - '0');
+    acc = acc * 10U + (uint64_t)(c - '0');
     i++;
   }
-  return acc * sign;
+  return (int64_t)(sign < 0 ? 0U - acc : acc);
 }
 
 static double vm_s2f(Vm *vm, uint32_t s) {
@@ -1031,22 +1051,22 @@ static int32_t host_write_file(Vm *vm, const char *p_raw, uint32_t p_len, const 
   return 0;
 }
 
-static void host_say_i32(Vm *vm, int32_t n) {
+static void host_say_i64(Vm *vm, int64_t n) {
   if (vm->is_compiler_mode) {
     if (vm->dumped_len >= vm->dumped_cap) {
       vm->dumped_cap = vm->dumped_cap ? vm->dumped_cap * 2 : 65536;
       vm->dumped = (int32_t *)realloc(vm->dumped, vm->dumped_cap * sizeof(int32_t));
     }
-    vm->dumped[vm->dumped_len++] = n;
+    vm->dumped[vm->dumped_len++] = (int32_t)n;
     return;
   }
   if (vm->capture_io) {
     char tmp[32];
-    int k = snprintf(tmp, sizeof(tmp), "%d\n", n);
+    int k = snprintf(tmp, sizeof(tmp), "%lld\n", (long long)n);
     if (k > 0) vm_append_buf(&vm->cap_out, &vm->cap_out_len, &vm->cap_out_cap, tmp, (size_t)k);
     return;
   }
-  printf("%d\n", n);
+  printf("%lld\n", (long long)n);
 }
 
 static void host_say_str(Vm *vm, uint32_t ptr, uint32_t len) {
@@ -1151,64 +1171,73 @@ static void vm_run(Vm *vm) {
       case 0x01: { // PUSH_I32
         int32_t v = load_i32(vm->mem, CODE_BASE + ip);
         ip += 4;
-        store_i32(vm->mem, sp, v);
-        sp += 4;
+        store_cell(vm->mem, sp, v);
+        sp += 8;
+        break;
+      }
+      case 0x06: { // PUSH_I64
+        int64_t v = load_cell(vm->mem, CODE_BASE + ip);
+        ip += 8;
+        store_cell(vm->mem, sp, v);
+        sp += 8;
         break;
       }
       case 0x02: { // PUSH_STR
         uint16_t off = load_u16(vm->mem, CODE_BASE + ip);
         ip += 2;
-        store_i32(vm->mem, sp, (int32_t)off);
-        sp += 4;
+        store_cell(vm->mem, sp, (int32_t)off);
+        sp += 8;
         break;
       }
       case 0x03: { // LOAD
         uint8_t slot = vm->mem[CODE_BASE + ip++];
-        store_i32(vm->mem, sp, load_i32(vm->mem, VAR_BASE + (uint32_t)slot * 4U));
-        sp += 4;
+        store_cell(vm->mem, sp, load_cell(vm->mem, VAR_BASE + (uint32_t)slot * 8U));
+        sp += 8;
         break;
       }
       case 0x04: { // STORE
         uint8_t slot = vm->mem[CODE_BASE + ip++];
-        sp -= 4;
-        store_i32(vm->mem, VAR_BASE + (uint32_t)slot * 4U, load_i32(vm->mem, sp));
+        sp -= 8;
+        store_cell(vm->mem, VAR_BASE + (uint32_t)slot * 8U, load_cell(vm->mem, sp));
         break;
       }
       case 0x05: { // POP
-        sp -= 4;
+        sp -= 8;
         break;
       }
       case 0x10: case 0x11: case 0x12: case 0x13: case 0x14: {
-        sp -= 4; int32_t b = load_i32(vm->mem, sp);
-        sp -= 4; int32_t a = load_i32(vm->mem, sp);
-        int32_t r = 0;
-        if (op == 0x10) r = a + b;
-        else if (op == 0x11) r = a - b;
-        else if (op == 0x12) r = a * b;
-        else if (op == 0x13) r = b != 0 ? a / b : 0;
-        else if (op == 0x14) r = b != 0 ? a % b : 0;
-        store_i32(vm->mem, sp, r);
-        sp += 4;
+        // Unsigned arithmetic wraps at 64 bits like WebAssembly's i64 ops
+        // (signed overflow would be undefined behaviour in C).
+        sp -= 8; int64_t b = load_cell(vm->mem, sp);
+        sp -= 8; int64_t a = load_cell(vm->mem, sp);
+        int64_t r = 0;
+        if (op == 0x10) r = (int64_t)((uint64_t)a + (uint64_t)b);
+        else if (op == 0x11) r = (int64_t)((uint64_t)a - (uint64_t)b);
+        else if (op == 0x12) r = (int64_t)((uint64_t)a * (uint64_t)b);
+        else if (op == 0x13) r = b == 0 ? 0 : (b == -1 ? (int64_t)(0U - (uint64_t)a) : a / b);
+        else if (op == 0x14) r = (b == 0 || b == -1) ? 0 : a % b;
+        store_cell(vm->mem, sp, r);
+        sp += 8;
         break;
       }
       case 0x20: case 0x21: case 0x22: case 0x23: case 0x24: case 0x25: {
-        sp -= 4; int32_t b = load_i32(vm->mem, sp);
-        sp -= 4; int32_t a = load_i32(vm->mem, sp);
-        int32_t r = 0;
+        sp -= 8; int64_t b = load_cell(vm->mem, sp);
+        sp -= 8; int64_t a = load_cell(vm->mem, sp);
+        int64_t r = 0;
         if (op == 0x20) r = (a == b);
         else if (op == 0x21) r = (a != b);
         else if (op == 0x22) r = (a < b);
         else if (op == 0x23) r = (a > b);
         else if (op == 0x24) r = (a <= b);
         else if (op == 0x25) r = (a >= b);
-        store_i32(vm->mem, sp, r);
-        sp += 4;
+        store_cell(vm->mem, sp, r);
+        sp += 8;
         break;
       }
       case 0x30: { // NOT
-        sp -= 4;
-        store_i32(vm->mem, sp, load_i32(vm->mem, sp) == 0 ? 1 : 0);
-        sp += 4;
+        sp -= 8;
+        store_cell(vm->mem, sp, load_cell(vm->mem, sp) == 0 ? 1 : 0);
+        sp += 8;
         break;
       }
       case 0x40: { // JMP
@@ -1217,21 +1246,21 @@ static void vm_run(Vm *vm) {
         break;
       }
       case 0x41: { // JZ
-        sp -= 4;
-        int32_t a = load_i32(vm->mem, sp);
+        sp -= 8;
+        int64_t a = load_cell(vm->mem, sp);
         int16_t off = load_i16(vm->mem, CODE_BASE + ip);
         ip += 2;
         if (a == 0) ip = (uint32_t)((int32_t)ip + off);
         break;
       }
       case 0x50: { // SAY_I32
-        sp -= 4;
-        host_say_i32(vm, load_i32(vm->mem, sp));
+        sp -= 8;
+        host_say_i64(vm, load_cell(vm->mem, sp));
         break;
       }
       case 0x51: { // SAY_STR
-        sp -= 4;
-        uint32_t addr = load_u32(vm->mem, sp);
+        sp -= 8;
+        uint32_t addr = load_addr(vm->mem, sp);
         host_say_str(vm, addr + 4U, load_u32(vm->mem, addr));
         break;
       }
@@ -1239,389 +1268,393 @@ static void vm_run(Vm *vm) {
         uint16_t target = load_u16(vm->mem, CODE_BASE + ip);
         uint8_t n_args = vm->mem[CODE_BASE + ip + 2U];
         ip += 3;
+        // Frame: ret_ip @+0, saved_fp @+4 (32-bit words), 8-byte locals @+8.
         store_i32(vm->mem, vm->csp, (int32_t)ip);
         store_i32(vm->mem, vm->csp + 4U, (int32_t)vm->fp);
         vm->fp = vm->csp;
         vm->csp += 8U;
-        uint32_t addr = sp - (uint32_t)n_args * 4U;
+        uint32_t addr = sp - (uint32_t)n_args * 8U;
         for (uint8_t i = 0; i < n_args; i++) {
-          store_i32(vm->mem, vm->csp, load_i32(vm->mem, addr));
-          vm->csp += 4U;
-          addr += 4U;
+          store_cell(vm->mem, vm->csp, load_cell(vm->mem, addr));
+          vm->csp += 8U;
+          addr += 8U;
         }
-        sp -= (uint32_t)n_args * 4U;
+        sp -= (uint32_t)n_args * 8U;
         ip = target;
         break;
       }
       case 0x61: { // RET
-        sp -= 4;
-        int32_t retval = load_i32(vm->mem, sp);
+        sp -= 8;
+        int64_t retval = load_cell(vm->mem, sp);
         ip = load_u32(vm->mem, vm->fp);
         uint32_t saved_fp = load_u32(vm->mem, vm->fp + 4U);
         vm->csp = vm->fp;
         vm->fp = saved_fp;
-        store_i32(vm->mem, sp, retval);
-        sp += 4;
+        store_cell(vm->mem, sp, retval);
+        sp += 8;
         break;
       }
       case 0x62: { // ENTER
         uint8_t n_locals = vm->mem[CODE_BASE + ip++];
-        memset(vm->mem + vm->csp, 0, (size_t)n_locals * 4U);
-        vm->csp += (uint32_t)n_locals * 4U;
+        memset(vm->mem + vm->csp, 0, (size_t)n_locals * 8U);
+        vm->csp += (uint32_t)n_locals * 8U;
         break;
       }
       case 0x63: { // LOAD_LOC
         uint8_t slot = vm->mem[CODE_BASE + ip++];
-        store_i32(vm->mem, sp, load_i32(vm->mem, vm->fp + 8U + (uint32_t)slot * 4U));
-        sp += 4;
+        store_cell(vm->mem, sp, load_cell(vm->mem, vm->fp + 8U + (uint32_t)slot * 8U));
+        sp += 8;
         break;
       }
       case 0x64: { // STORE_LOC
         uint8_t slot = vm->mem[CODE_BASE + ip++];
-        sp -= 4;
-        store_i32(vm->mem, vm->fp + 8U + (uint32_t)slot * 4U, load_i32(vm->mem, sp));
+        sp -= 8;
+        store_cell(vm->mem, vm->fp + 8U + (uint32_t)slot * 8U, load_cell(vm->mem, sp));
         break;
       }
       case 0x70: { // ALLOC
-        sp -= 4;
-        uint32_t sz = load_u32(vm->mem, sp);
-        store_i32(vm->mem, sp, (int32_t)vm_alloc(vm, sz));
-        sp += 4;
+        sp -= 8;
+        uint32_t sz = load_addr(vm->mem, sp);
+        store_cell(vm->mem, sp, (int32_t)vm_alloc(vm, sz));
+        sp += 8;
         break;
       }
       case 0x80: { // NEWLIST
         uint16_t n = load_u16(vm->mem, CODE_BASE + ip);
         ip += 2;
-        uint32_t addr = vm_alloc(vm, 4U + (uint32_t)n * 4U);
+        uint32_t addr = vm_alloc(vm, 4U + (uint32_t)n * 8U);
         store_i32(vm->mem, addr, n);
-        uint32_t src = sp - (uint32_t)n * 4U;
-        memcpy(vm->mem + addr + 4U, vm->mem + src, (size_t)n * 4U);
+        uint32_t src = sp - (uint32_t)n * 8U;
+        memcpy(vm->mem + addr + 4U, vm->mem + src, (size_t)n * 8U);
         sp = src;
-        store_i32(vm->mem, sp, (int32_t)addr);
-        sp += 4;
+        store_cell(vm->mem, sp, (int64_t)addr);
+        sp += 8;
         break;
       }
       case 0x81: { // LGET
-        sp -= 4; int32_t idx = load_i32(vm->mem, sp);
-        sp -= 4; uint32_t arr = load_u32(vm->mem, sp);
+        sp -= 8; int32_t idx = (int32_t)load_cell(vm->mem, sp);
+        sp -= 8; uint32_t arr = load_addr(vm->mem, sp);
         if (vm_is_tome(vm, arr)) {
           int32_t ti = vm_tfind(vm, arr, (uint32_t)idx);
-          int32_t val = 0;
+          int64_t val = 0;
           if (ti >= 0) {
             uint32_t e = load_u32(vm->mem, arr + 12U);
-            val = load_i32(vm->mem, e + (uint32_t)ti * 8U + 4U);
+            val = load_cell(vm->mem, e + (uint32_t)ti * 16U + 8U);
           }
-          store_i32(vm->mem, sp, val);
+          store_cell(vm->mem, sp, val);
         } else {
-          store_i32(vm->mem, sp, load_i32(vm->mem, arr + 4U + (uint32_t)idx * 4U));
+          store_cell(vm->mem, sp, load_cell(vm->mem, arr + 4U + (uint32_t)idx * 8U));
         }
-        sp += 4;
+        sp += 8;
         break;
       }
       case 0x82: { // LSET
-        sp -= 4; int32_t val = load_i32(vm->mem, sp);
-        sp -= 4; int32_t idx = load_i32(vm->mem, sp);
-        sp -= 4; uint32_t arr = load_u32(vm->mem, sp);
+        sp -= 8; int64_t val = load_cell(vm->mem, sp);
+        sp -= 8; int32_t idx = (int32_t)load_cell(vm->mem, sp);
+        sp -= 8; uint32_t arr = load_addr(vm->mem, sp);
         if (vm_is_tome(vm, arr)) {
           vm_tset(vm, arr, (uint32_t)idx, val);
         } else {
-          store_i32(vm->mem, arr + 4U + (uint32_t)idx * 4U, val);
+          store_cell(vm->mem, arr + 4U + (uint32_t)idx * 8U, val);
         }
         break;
       }
       case 0x83: { // LEN
-        sp -= 4; uint32_t a = load_u32(vm->mem, sp);
-        store_i32(vm->mem, sp, vm_is_tome(vm, a) ? load_i32(vm->mem, a + 4U) : load_i32(vm->mem, a));
-        sp += 4;
+        sp -= 8; uint32_t a = load_addr(vm->mem, sp);
+        store_cell(vm->mem, sp, vm_is_tome(vm, a) ? load_i32(vm->mem, a + 4U) : load_i32(vm->mem, a));
+        sp += 8;
         break;
       }
       case 0x84: { // SGET
-        sp -= 4; int32_t idx = load_i32(vm->mem, sp);
-        sp -= 4; uint32_t s = load_u32(vm->mem, sp);
-        store_i32(vm->mem, sp, (int32_t)vm->mem[s + 4U + (uint32_t)idx]);
-        sp += 4;
+        sp -= 8; int32_t idx = (int32_t)load_cell(vm->mem, sp);
+        sp -= 8; uint32_t s = load_addr(vm->mem, sp);
+        store_cell(vm->mem, sp, (int32_t)vm->mem[s + 4U + (uint32_t)idx]);
+        sp += 8;
         break;
       }
       case 0x87: { // I2S
-        sp -= 4; int32_t v = load_i32(vm->mem, sp);
+        sp -= 8; int64_t v = load_cell(vm->mem, sp);
         char buf[32];
-        int len = snprintf(buf, sizeof(buf), "%d", v);
-        store_i32(vm->mem, sp, (int32_t)vm_alloc_str(vm, buf, (uint32_t)len));
-        sp += 4;
+        int len = snprintf(buf, sizeof(buf), "%lld", (long long)v);
+        store_cell(vm->mem, sp, (int64_t)vm_alloc_str(vm, buf, (uint32_t)len));
+        sp += 8;
         break;
       }
       case 0x88: { // CHR
-        sp -= 4; uint8_t c = (uint8_t)load_i32(vm->mem, sp);
+        sp -= 8; uint8_t c = (uint8_t)load_cell(vm->mem, sp);
         uint32_t dst = vm_alloc(vm, 5U);
         store_i32(vm->mem, dst, 1);
         vm->mem[dst + 4U] = c;
-        store_i32(vm->mem, sp, (int32_t)dst);
-        sp += 4;
+        store_cell(vm->mem, sp, (int32_t)dst);
+        sp += 8;
         break;
       }
       case 0x89: { // LNEW
-        sp -= 4; int32_t n = load_i32(vm->mem, sp);
+        sp -= 8; int32_t n = (int32_t)load_cell(vm->mem, sp);
         if (n < 0) n = 0;
-        uint32_t dst = vm_alloc(vm, 4U + (uint32_t)n * 4U);
+        uint32_t dst = vm_alloc(vm, 4U + (uint32_t)n * 8U);
         store_i32(vm->mem, dst, n);
-        memset(vm->mem + dst + 4U, 0, (size_t)n * 4U);
-        store_i32(vm->mem, sp, (int32_t)dst);
-        sp += 4;
+        memset(vm->mem + dst + 4U, 0, (size_t)n * 8U);
+        store_cell(vm->mem, sp, (int64_t)dst);
+        sp += 8;
         break;
       }
       case 0x8A: { // TNEW
         uint16_t cap = load_u16(vm->mem, CODE_BASE + ip);
         ip += 2;
-        store_i32(vm->mem, sp, (int32_t)vm_tnew(vm, cap));
-        sp += 4;
+        store_cell(vm->mem, sp, (int32_t)vm_tnew(vm, cap));
+        sp += 8;
         break;
       }
       case 0x8B: { // TSET
-        sp -= 4; int32_t val = load_i32(vm->mem, sp);
-        sp -= 4; uint32_t key = load_u32(vm->mem, sp);
-        uint32_t t = load_u32(vm->mem, sp - 4U);
+        sp -= 8; int64_t val = load_cell(vm->mem, sp);
+        sp -= 8; uint32_t key = load_addr(vm->mem, sp);
+        uint32_t t = load_addr(vm->mem, sp - 8U);
         vm_tset(vm, t, key, val);
         break;
       }
       case 0x8C: { // TGET
-        sp -= 4; uint32_t key = load_u32(vm->mem, sp);
-        sp -= 4; uint32_t t = load_u32(vm->mem, sp);
+        sp -= 8; uint32_t key = load_addr(vm->mem, sp);
+        sp -= 8; uint32_t t = load_addr(vm->mem, sp);
         int32_t ti = vm_tfind(vm, t, key);
-        int32_t val = 0;
+        int64_t val = 0;
         if (ti >= 0) {
           uint32_t e = load_u32(vm->mem, t + 12U);
-          val = load_i32(vm->mem, e + (uint32_t)ti * 8U + 4U);
+          val = load_cell(vm->mem, e + (uint32_t)ti * 16U + 8U);
         }
-        store_i32(vm->mem, sp, val);
-        sp += 4;
+        store_cell(vm->mem, sp, val);
+        sp += 8;
         break;
       }
       case 0x8D: { // THAS
-        sp -= 4; uint32_t key = load_u32(vm->mem, sp);
-        sp -= 4; uint32_t t = load_u32(vm->mem, sp);
-        store_i32(vm->mem, sp, vm_tfind(vm, t, key) >= 0 ? 1 : 0);
-        sp += 4;
+        sp -= 8; uint32_t key = load_addr(vm->mem, sp);
+        sp -= 8; uint32_t t = load_addr(vm->mem, sp);
+        store_cell(vm->mem, sp, vm_tfind(vm, t, key) >= 0 ? 1 : 0);
+        sp += 8;
         break;
       }
       case 0x8E: { // TKEYS
-        sp -= 4; uint32_t t = load_u32(vm->mem, sp);
-        store_i32(vm->mem, sp, (int32_t)vm_tcollect(vm, t, 0));
-        sp += 4;
+        sp -= 8; uint32_t t = load_addr(vm->mem, sp);
+        store_cell(vm->mem, sp, (int32_t)vm_tcollect(vm, t, 0));
+        sp += 8;
         break;
       }
       case 0x8F: { // TVALS
-        sp -= 4; uint32_t t = load_u32(vm->mem, sp);
-        store_i32(vm->mem, sp, (int32_t)vm_tcollect(vm, t, 4));
-        sp += 4;
+        sp -= 8; uint32_t t = load_addr(vm->mem, sp);
+        store_cell(vm->mem, sp, (int64_t)vm_tcollect(vm, t, 8));
+        sp += 8;
         break;
       }
       case 0x90: { // STREQ
-        sp -= 4; uint32_t b = load_u32(vm->mem, sp);
-        sp -= 4; uint32_t a = load_u32(vm->mem, sp);
-        store_i32(vm->mem, sp, vm_streq(vm, a, b));
-        sp += 4;
+        sp -= 8; uint32_t b = load_addr(vm->mem, sp);
+        sp -= 8; uint32_t a = load_addr(vm->mem, sp);
+        store_cell(vm->mem, sp, vm_streq(vm, a, b));
+        sp += 8;
         break;
       }
       case 0x91: { // STRCAT
-        sp -= 4; uint32_t b = load_u32(vm->mem, sp);
-        sp -= 4; uint32_t a = load_u32(vm->mem, sp);
+        sp -= 8; uint32_t b = load_addr(vm->mem, sp);
+        sp -= 8; uint32_t a = load_addr(vm->mem, sp);
         uint32_t na = load_u32(vm->mem, a);
         uint32_t nb = load_u32(vm->mem, b);
         uint32_t dst = vm_alloc(vm, na + nb + 4U);
         store_i32(vm->mem, dst, (int32_t)(na + nb));
         if (na > 0) memcpy(vm->mem + dst + 4U, vm->mem + a + 4U, na);
         if (nb > 0) memcpy(vm->mem + dst + 4U + na, vm->mem + b + 4U, nb);
-        store_i32(vm->mem, sp, (int32_t)dst);
-        sp += 4;
+        store_cell(vm->mem, sp, (int32_t)dst);
+        sp += 8;
         break;
       }
       case 0x92: { // UPPER
-        sp -= 4; store_i32(vm->mem, sp, (int32_t)vm_case_fold(vm, load_u32(vm->mem, sp), 1)); sp += 4; break;
+        sp -= 8; store_cell(vm->mem, sp, (int32_t)vm_case_fold(vm, load_addr(vm->mem, sp), 1)); sp += 8; break;
       }
       case 0x93: { // LOWER
-        sp -= 4; store_i32(vm->mem, sp, (int32_t)vm_case_fold(vm, load_u32(vm->mem, sp), 0)); sp += 4; break;
+        sp -= 8; store_cell(vm->mem, sp, (int32_t)vm_case_fold(vm, load_addr(vm->mem, sp), 0)); sp += 8; break;
       }
       case 0x94: { // TRIM
-        sp -= 4; store_i32(vm->mem, sp, (int32_t)vm_trim(vm, load_u32(vm->mem, sp))); sp += 4; break;
+        sp -= 8; store_cell(vm->mem, sp, (int32_t)vm_trim(vm, load_addr(vm->mem, sp))); sp += 8; break;
       }
       case 0x95: { // SUBSTR
-        sp -= 4; int32_t len = load_i32(vm->mem, sp);
-        sp -= 4; int32_t st = load_i32(vm->mem, sp);
-        sp -= 4; uint32_t s = load_u32(vm->mem, sp);
-        store_i32(vm->mem, sp, (int32_t)vm_substr(vm, s, st, len));
-        sp += 4;
+        sp -= 8; int32_t len = (int32_t)load_cell(vm->mem, sp);
+        sp -= 8; int32_t st = (int32_t)load_cell(vm->mem, sp);
+        sp -= 8; uint32_t s = load_addr(vm->mem, sp);
+        store_cell(vm->mem, sp, (int32_t)vm_substr(vm, s, st, len));
+        sp += 8;
         break;
       }
       case 0x96: { // FIND
-        sp -= 4; uint32_t needle = load_u32(vm->mem, sp);
-        sp -= 4; uint32_t hay = load_u32(vm->mem, sp);
-        store_i32(vm->mem, sp, vm_find(vm, hay, needle));
-        sp += 4;
+        sp -= 8; uint32_t needle = load_addr(vm->mem, sp);
+        sp -= 8; uint32_t hay = load_addr(vm->mem, sp);
+        store_cell(vm->mem, sp, vm_find(vm, hay, needle));
+        sp += 8;
         break;
       }
       case 0x97: { // SPLIT
-        sp -= 4; uint32_t sep = load_u32(vm->mem, sp);
-        sp -= 4; uint32_t s = load_u32(vm->mem, sp);
-        store_i32(vm->mem, sp, (int32_t)vm_split(vm, s, sep));
-        sp += 4;
+        sp -= 8; uint32_t sep = load_addr(vm->mem, sp);
+        sp -= 8; uint32_t s = load_addr(vm->mem, sp);
+        store_cell(vm->mem, sp, (int32_t)vm_split(vm, s, sep));
+        sp += 8;
         break;
       }
       case 0x98: { // JOIN
-        sp -= 4; uint32_t sep = load_u32(vm->mem, sp);
-        sp -= 4; uint32_t list = load_u32(vm->mem, sp);
-        store_i32(vm->mem, sp, (int32_t)vm_join(vm, list, sep));
-        sp += 4;
+        sp -= 8; uint32_t sep = load_addr(vm->mem, sp);
+        sp -= 8; uint32_t list = load_addr(vm->mem, sp);
+        store_cell(vm->mem, sp, (int32_t)vm_join(vm, list, sep));
+        sp += 8;
         break;
       }
       case 0x99: { // REPLACE
-        sp -= 4; uint32_t new_s = load_u32(vm->mem, sp);
-        sp -= 4; uint32_t old_s = load_u32(vm->mem, sp);
-        sp -= 4; uint32_t s = load_u32(vm->mem, sp);
-        store_i32(vm->mem, sp, (int32_t)vm_replace(vm, s, old_s, new_s));
-        sp += 4;
+        sp -= 8; uint32_t new_s = load_addr(vm->mem, sp);
+        sp -= 8; uint32_t old_s = load_addr(vm->mem, sp);
+        sp -= 8; uint32_t s = load_addr(vm->mem, sp);
+        store_cell(vm->mem, sp, (int32_t)vm_replace(vm, s, old_s, new_s));
+        sp += 8;
         break;
       }
       case 0x9A: { // S2I
-        sp -= 4; store_i32(vm->mem, sp, vm_s2i(vm, load_u32(vm->mem, sp))); sp += 4; break;
+        sp -= 8; store_cell(vm->mem, sp, vm_s2i(vm, load_addr(vm->mem, sp))); sp += 8; break;
       }
       case 0x9B: { // IABS
-        sp -= 4; int32_t a = load_i32(vm->mem, sp); store_i32(vm->mem, sp, a < 0 ? -a : a); sp += 4; break;
+        sp -= 8; int64_t a = load_cell(vm->mem, sp);
+        store_cell(vm->mem, sp, a < 0 ? (int64_t)(0U - (uint64_t)a) : a); sp += 8; break;
       }
       case 0x9C: { // IMIN
-        sp -= 4; int32_t b = load_i32(vm->mem, sp);
-        sp -= 4; int32_t a = load_i32(vm->mem, sp);
-        store_i32(vm->mem, sp, a < b ? a : b); sp += 4; break;
+        sp -= 8; int64_t b = load_cell(vm->mem, sp);
+        sp -= 8; int64_t a = load_cell(vm->mem, sp);
+        store_cell(vm->mem, sp, a < b ? a : b); sp += 8; break;
       }
       case 0x9D: { // IMAX
-        sp -= 4; int32_t b = load_i32(vm->mem, sp);
-        sp -= 4; int32_t a = load_i32(vm->mem, sp);
-        store_i32(vm->mem, sp, a > b ? a : b); sp += 4; break;
+        sp -= 8; int64_t b = load_cell(vm->mem, sp);
+        sp -= 8; int64_t a = load_cell(vm->mem, sp);
+        store_cell(vm->mem, sp, a > b ? a : b); sp += 8; break;
       }
       case 0x9E: { // RANGE
-        sp -= 4; int32_t n = load_i32(vm->mem, sp);
+        sp -= 8; int32_t n = (int32_t)load_cell(vm->mem, sp);
         if (n < 0) n = 0;
-        uint32_t out = vm_alloc(vm, 4U + (uint32_t)n * 4U);
+        uint32_t out = vm_alloc(vm, 4U + (uint32_t)n * 8U);
         store_i32(vm->mem, out, n);
-        for (int32_t i = 0; i < n; i++) store_i32(vm->mem, out + 4U + (uint32_t)i * 4U, i);
-        store_i32(vm->mem, sp, (int32_t)out);
-        sp += 4;
+        for (int32_t i = 0; i < n; i++) store_cell(vm->mem, out + 4U + (uint32_t)i * 8U, i);
+        store_cell(vm->mem, sp, (int64_t)out);
+        sp += 8;
         break;
       }
       case 0x9F: { // SUM
-        sp -= 4; uint32_t list = load_u32(vm->mem, sp);
-        int32_t n = load_i32(vm->mem, list), acc = 0;
-        for (int32_t i = 0; i < n; i++) acc += load_i32(vm->mem, list + 4U + (uint32_t)i * 4U);
-        store_i32(vm->mem, sp, acc);
-        sp += 4;
+        sp -= 8; uint32_t list = load_addr(vm->mem, sp);
+        int32_t n = load_i32(vm->mem, list);
+        uint64_t acc = 0;
+        for (int32_t i = 0; i < n; i++) acc += (uint64_t)load_cell(vm->mem, list + 4U + (uint32_t)i * 8U);
+        store_cell(vm->mem, sp, (int64_t)acc);
+        sp += 8;
         break;
       }
       case 0xA0: { // PUSH_F64
         double f = load_f64(vm->mem, CODE_BASE + ip);
         ip += 8;
-        store_i32(vm->mem, sp, (int32_t)vm_box_f(vm, f));
-        sp += 4;
+        store_cell(vm->mem, sp, (int32_t)vm_box_f(vm, f));
+        sp += 8;
         break;
       }
       case 0xA1: case 0xA2: case 0xA3: case 0xA4: {
-        sp -= 4; double fb = load_f64(vm->mem, load_u32(vm->mem, sp));
-        sp -= 4; double fa = load_f64(vm->mem, load_u32(vm->mem, sp));
+        sp -= 8; double fb = load_f64(vm->mem, load_addr(vm->mem, sp));
+        sp -= 8; double fa = load_f64(vm->mem, load_addr(vm->mem, sp));
         double r = (op == 0xA1) ? fa + fb : (op == 0xA2) ? fa - fb : (op == 0xA3) ? fa * fb : fa / fb;
-        store_i32(vm->mem, sp, (int32_t)vm_box_f(vm, r));
-        sp += 4;
+        store_cell(vm->mem, sp, (int32_t)vm_box_f(vm, r));
+        sp += 8;
         break;
       }
       case 0xA5: case 0xA6: case 0xA7: case 0xB9: case 0xBA: {
-        sp -= 4; double fb = load_f64(vm->mem, load_u32(vm->mem, sp));
-        sp -= 4; double fa = load_f64(vm->mem, load_u32(vm->mem, sp));
+        sp -= 8; double fb = load_f64(vm->mem, load_addr(vm->mem, sp));
+        sp -= 8; double fa = load_f64(vm->mem, load_addr(vm->mem, sp));
         int32_t r = (op == 0xA5) ? (fa < fb) : (op == 0xA6) ? (fa > fb) : (op == 0xA7) ? (fa == fb)
                   : (op == 0xB9) ? (fa <= fb) : (fa >= fb);
-        store_i32(vm->mem, sp, r);
-        sp += 4;
+        store_cell(vm->mem, sp, r);
+        sp += 8;
         break;
       }
       case 0xA8: { // I2F
-        sp -= 4; store_i32(vm->mem, sp, (int32_t)vm_box_f(vm, (double)load_i32(vm->mem, sp))); sp += 4; break;
+        sp -= 8; store_cell(vm->mem, sp, (int64_t)vm_box_f(vm, (double)load_cell(vm->mem, sp))); sp += 8; break;
       }
       case 0xA9: { // F2I
-        // Saturating, NaN -> 0 (WebAssembly's i32.trunc_sat_f64_s).
-        double fa = load_f64(vm->mem, load_u32(vm->mem, sp - 4));
-        int32_t r = fa != fa ? 0 : fa >= 2147483647.0 ? INT32_MAX : fa <= -2147483648.0 ? INT32_MIN : (int32_t)fa;
-        sp -= 4; store_i32(vm->mem, sp, r); sp += 4; break;
+        // Saturating, NaN -> 0 (WebAssembly's i64.trunc_sat_f64_s).
+        double fa = load_f64(vm->mem, load_addr(vm->mem, sp - 8));
+        int64_t r = fa != fa ? 0 : fa >= 9223372036854775808.0 ? INT64_MAX
+                  : fa < -9223372036854775808.0 ? INT64_MIN : (int64_t)fa;
+        sp -= 8; store_cell(vm->mem, sp, r); sp += 8; break;
       }
       case 0xAA: case 0xAB: case 0xAC: {
-        sp -= 4; double fa = load_f64(vm->mem, load_u32(vm->mem, sp));
+        sp -= 8; double fa = load_f64(vm->mem, load_addr(vm->mem, sp));
         double r = (op == 0xAA) ? -fa : (op == 0xAB) ? fabs(fa) : sqrt(fa);
-        store_i32(vm->mem, sp, (int32_t)vm_box_f(vm, r));
-        sp += 4;
+        store_cell(vm->mem, sp, (int32_t)vm_box_f(vm, r));
+        sp += 8;
         break;
       }
       case 0xBB: { // F2S
         char tmp[40];
-        int k = vm_format_f64(load_f64(vm->mem, load_u32(vm->mem, sp - 4)), tmp);
-        store_i32(vm->mem, sp - 4, (int32_t)vm_alloc_str(vm, tmp, (uint32_t)k));
+        int k = vm_format_f64(load_f64(vm->mem, load_addr(vm->mem, sp - 8)), tmp);
+        store_cell(vm->mem, sp - 8, (int32_t)vm_alloc_str(vm, tmp, (uint32_t)k));
         break;
       }
       case 0xAD: { // SAY_F64
-        sp -= 4; host_say_f64(vm, load_f64(vm->mem, load_u32(vm->mem, sp))); break;
+        sp -= 8; host_say_f64(vm, load_f64(vm->mem, load_addr(vm->mem, sp))); break;
       }
       case 0xAE: { // FMATH
         uint8_t mop = vm->mem[CODE_BASE + ip++];
         if (mop == 5) {
-          sp -= 4; double fb = load_f64(vm->mem, load_u32(vm->mem, sp));
-          sp -= 4; double fa = load_f64(vm->mem, load_u32(vm->mem, sp));
-          store_i32(vm->mem, sp, (int32_t)vm_box_f(vm, host_fmath(mop, fa, fb)));
-          sp += 4;
+          sp -= 8; double fb = load_f64(vm->mem, load_addr(vm->mem, sp));
+          sp -= 8; double fa = load_f64(vm->mem, load_addr(vm->mem, sp));
+          store_cell(vm->mem, sp, (int32_t)vm_box_f(vm, host_fmath(mop, fa, fb)));
+          sp += 8;
         } else {
-          sp -= 4; double fa = load_f64(vm->mem, load_u32(vm->mem, sp));
-          store_i32(vm->mem, sp, (int32_t)vm_box_f(vm, host_fmath(mop, fa, 0.0)));
-          sp += 4;
+          sp -= 8; double fa = load_f64(vm->mem, load_addr(vm->mem, sp));
+          store_cell(vm->mem, sp, (int32_t)vm_box_f(vm, host_fmath(mop, fa, 0.0)));
+          sp += 8;
         }
         break;
       }
       case 0xB0: { // READFILE
-        sp -= 4; uint32_t a = load_u32(vm->mem, sp);
+        sp -= 8; uint32_t a = load_addr(vm->mem, sp);
         uint32_t res = host_read_file(vm, (const char *)(vm->mem + a + 4U), load_u32(vm->mem, a));
-        store_i32(vm->mem, sp, (int32_t)res);
-        sp += 4;
+        store_cell(vm->mem, sp, (int32_t)res);
+        sp += 8;
         break;
       }
       case 0xB1: { // WRITEFILE
-        sp -= 4; uint32_t b = load_u32(vm->mem, sp);
-        sp -= 4; uint32_t a = load_u32(vm->mem, sp);
+        sp -= 8; uint32_t b = load_addr(vm->mem, sp);
+        sp -= 8; uint32_t a = load_addr(vm->mem, sp);
         int32_t st = host_write_file(
           vm,
           (const char *)(vm->mem + a + 4U), load_u32(vm->mem, a),
           (const char *)(vm->mem + b + 4U), load_u32(vm->mem, b)
         );
-        store_i32(vm->mem, sp, st);
-        sp += 4;
+        store_cell(vm->mem, sp, st);
+        sp += 8;
         break;
       }
       case 0xB2: { // HTTPGET
-        sp -= 4;
-        store_i32(vm->mem, sp, (int32_t)vm_alloc_str(vm, "", 0));
-        sp += 4;
+        sp -= 8;
+        store_cell(vm->mem, sp, (int32_t)vm_alloc_str(vm, "", 0));
+        sp += 8;
         break;
       }
       case 0xB4: { // FBYTE
-        sp -= 4; int32_t idx = load_i32(vm->mem, sp);
-        sp -= 4; uint32_t faddr = load_u32(vm->mem, sp);
+        sp -= 8; int32_t idx = (int32_t)load_cell(vm->mem, sp);
+        sp -= 8; uint32_t faddr = load_addr(vm->mem, sp);
         int32_t byte_val = (idx >= 0 && idx < 8) ? (int32_t)vm->mem[faddr + (uint32_t)idx] : 0;
-        store_i32(vm->mem, sp, byte_val);
-        sp += 4;
+        store_cell(vm->mem, sp, byte_val);
+        sp += 8;
         break;
       }
       case 0xB5: case 0xB6: case 0xB7: {
-        sp -= 4; double fa = load_f64(vm->mem, load_u32(vm->mem, sp));
+        sp -= 8; double fa = load_f64(vm->mem, load_addr(vm->mem, sp));
         double r = (op == 0xB5) ? ceil(fa) : (op == 0xB6) ? floor(fa) : nearbyint(fa);
-        store_i32(vm->mem, sp, (int32_t)vm_box_f(vm, r));
-        sp += 4;
+        store_cell(vm->mem, sp, (int32_t)vm_box_f(vm, r));
+        sp += 8;
         break;
       }
       case 0xB8: { // RANDINT
-        sp -= 4; int32_t a = load_i32(vm->mem, sp);
-        store_i32(vm->mem, sp, a <= 0 ? 0 : (vm_rand_next(vm) % a));
-        sp += 4;
+        sp -= 8; int64_t a = load_cell(vm->mem, sp);
+        store_cell(vm->mem, sp, a <= 0 ? 0 : ((int64_t)vm_rand_next(vm) % a));
+        sp += 8;
         break;
       }
       case 0xC0: { // TRY
@@ -1639,7 +1672,7 @@ static void vm_run(Vm *vm) {
         break;
       }
       case 0xC2: { // THROW
-        sp -= 4; uint32_t addr = load_u32(vm->mem, sp);
+        sp -= 8; uint32_t addr = load_addr(vm->mem, sp);
         if (vm->hsp <= HANDLER_BASE) {
           host_say_str(vm, addr + 4U, load_u32(vm->mem, addr));
           return;
@@ -1649,34 +1682,34 @@ static void vm_run(Vm *vm) {
         sp      = load_u32(vm->mem, vm->hsp + 4U);
         vm->fp  = load_u32(vm->mem, vm->hsp + 8U);
         vm->csp = load_u32(vm->mem, vm->hsp + 12U);
-        store_i32(vm->mem, sp, (int32_t)addr);
-        sp += 4;
+        store_cell(vm->mem, sp, (int32_t)addr);
+        sp += 8;
         break;
       }
       case 0xC3: { // S2F
-        sp -= 4; store_i32(vm->mem, sp, (int32_t)vm_box_f(vm, vm_s2f(vm, load_u32(vm->mem, sp)))); sp += 4; break;
+        sp -= 8; store_cell(vm->mem, sp, (int32_t)vm_box_f(vm, vm_s2f(vm, load_addr(vm->mem, sp)))); sp += 8; break;
       }
       case 0xC4: { // CALLV
         uint8_t n = vm->mem[CODE_BASE + ip++];
-        sp -= 4; uint32_t target = load_u32(vm->mem, sp);
+        sp -= 8; uint32_t target = load_addr(vm->mem, sp);
         store_i32(vm->mem, vm->csp, (int32_t)ip);
         store_i32(vm->mem, vm->csp + 4U, (int32_t)vm->fp);
         vm->fp = vm->csp;
         vm->csp += 8U;
-        uint32_t addr = sp - (uint32_t)n * 4U;
+        uint32_t addr = sp - (uint32_t)n * 8U;
         for (uint8_t i = 0; i < n; i++) {
-          store_i32(vm->mem, vm->csp, load_i32(vm->mem, addr));
-          vm->csp += 4U;
-          addr += 4U;
+          store_cell(vm->mem, vm->csp, load_cell(vm->mem, addr));
+          vm->csp += 8U;
+          addr += 8U;
         }
-        sp -= (uint32_t)n * 4U;
+        sp -= (uint32_t)n * 8U;
         if (vm_is_closure(vm, target)) {
           int32_t ncaps = load_i32(vm->mem, target + 8U);
           uint32_t caddr = target + 12U;
           for (int32_t i = 0; i < ncaps; i++) {
-            store_i32(vm->mem, vm->csp, load_i32(vm->mem, caddr));
-            vm->csp += 4U;
-            caddr += 4U;
+            store_cell(vm->mem, vm->csp, load_cell(vm->mem, caddr));
+            vm->csp += 8U;
+            caddr += 8U;
           }
           target = load_u32(vm->mem, target + 4U);
         }
@@ -1687,15 +1720,15 @@ static void vm_run(Vm *vm) {
         uint16_t target = load_u16(vm->mem, CODE_BASE + ip);
         uint8_t ncaps = vm->mem[CODE_BASE + ip + 2U];
         ip += 3;
-        uint32_t obj = vm_alloc(vm, 12U + (uint32_t)ncaps * 4U);
+        uint32_t obj = vm_alloc(vm, 12U + (uint32_t)ncaps * 8U);
         store_i32(vm->mem, obj, CLOS_MAGIC);
         store_i32(vm->mem, obj + 4U, target);
         store_i32(vm->mem, obj + 8U, ncaps);
-        uint32_t addr = sp - (uint32_t)ncaps * 4U;
+        uint32_t addr = sp - (uint32_t)ncaps * 8U;
         sp = addr;
-        memcpy(vm->mem + obj + 12U, vm->mem + addr, (size_t)ncaps * 4U);
-        store_i32(vm->mem, sp, (int32_t)obj);
-        sp += 4;
+        memcpy(vm->mem + obj + 12U, vm->mem + addr, (size_t)ncaps * 8U);
+        store_cell(vm->mem, sp, (int64_t)obj);
+        sp += 8;
         break;
       }
       default:
