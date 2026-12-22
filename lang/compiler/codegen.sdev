@@ -456,6 +456,33 @@ to emit_i32 with v
   return 0
 end
 
+# An integer literal: PUSH_I32 when it fits in 32 bits, otherwise PUSH_I64
+# with all eight little-endian bytes (the lexer's value already wrapped to
+# 64 bits, as the reference compiler's BigInt.asIntN(64) does).
+to emit_int with v
+  if v >= 0 - 2147483647 - 1 and v <= 2147483647
+    emit_byte(1)
+    return emit_le(v, 4)
+  end
+  emit_byte(6)
+  return emit_le(v, 8)
+end
+
+# The low `n` bytes of `v`, little-endian, two's complement for negatives.
+to emit_le with v n
+  set i to 0
+  while i < n
+    set b to v % 256
+    if b < 0
+      set b to b + 256
+    end
+    emit_byte(b)
+    set v to (v - b) / 256
+    set i to i + 1
+  end
+  return 0
+end
+
 # Reserve a two-byte i16 placeholder and return the byte offset at which
 # it starts (0-indexed, list cell = pos + 1).
 to placeholder16
@@ -1719,8 +1746,7 @@ end
 
 to parse_atom with pos
   if tk_kind[pos] is 1
-    emit_byte(1)
-    emit_i32(tk_num[pos])
+    emit_int(tk_num[pos])
     set expr_type[0] to 0
     return pos + 1
   end

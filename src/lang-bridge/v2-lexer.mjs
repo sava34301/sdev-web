@@ -38,7 +38,8 @@ export function tokenize(src) {
       if (s.length) {
         col += j - i;
         i = j;
-        tokens.push({ type: 'NUM', value: parseInt(s, base), line, col, isFloat: false });
+        const big = BigInt({ 16: '0x', 8: '0o', 2: '0b' }[base] + s);
+        tokens.push({ type: 'NUM', value: parseInt(s, base), big, line, col, isFloat: false });
         continue;
       }
     }
@@ -46,7 +47,10 @@ export function tokenize(src) {
     if (/[0-9]/.test(c)) {
       let s = '';
       while (i < src.length && /[0-9.]/.test(src[i])) { s += src[i++]; col++; }
-      tokens.push({ type: 'NUM', value: parseFloat(s), line, col, isFloat: s.includes('.') });
+      const isFloat = s.includes('.');
+      // Integers also keep their exact value: the seed VM holds 64-bit words.
+      const big = !isFloat && /^[0-9]+$/.test(s) ? BigInt(s) : undefined;
+      tokens.push({ type: 'NUM', value: parseFloat(s), big, line, col, isFloat });
       continue;
     }
 

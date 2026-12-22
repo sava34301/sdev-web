@@ -274,7 +274,7 @@ function emitExpr(e, em, locals, tys = new Map(), fnTypes = new Map()) {
     case 'num':
       // Words are 64 bits: literals past 32 bits (0x8000_0000) need movabsq.
       if (e.v === (e.v | 0)) em.L(`    movq $${e.v}, %rax`);
-      else em.L(`    movabsq $${BigInt.asIntN(64, BigInt(Math.trunc(e.v)))}, %rax`);
+      else em.L(`    movabsq $${BigInt.asIntN(64, e.big ?? BigInt(Math.trunc(e.v)))}, %rax`);
       return;
     case 'fnum':
       em.L(`    movabsq $${f64bits(e.v)}, %rax`);
