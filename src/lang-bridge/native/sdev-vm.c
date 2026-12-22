@@ -983,6 +983,11 @@ static int32_t host_write_file(Vm *vm, const char *p_raw, uint32_t p_len, const 
     free(path);
     return 0;
   }
+  if (strncmp(path, "sdev:web:", 9) == 0) {
+    /* Web/component output channels: the Node host ignores these too. */
+    free(path);
+    return 0;
+  }
   if (strcmp(path, "sdev:err") == 0) {
     if (vm->capture_io) {
       vm_append_buf(&vm->cap_err, &vm->cap_err_len, &vm->cap_err_cap, d_raw, d_len);
