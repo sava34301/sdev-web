@@ -327,6 +327,8 @@ set pend_pos[0] to 0
 set in_func to mklist(2)
 set in_func[0] to 0
 set expr_type to mklist(2)
+# Definite-int analysis marks (see ik_* in codegen.sdev).
+set ikt to mklist(65544)
 set expr_type[0] to 0
 set scratch to mklist(4)
 set scratch[0] to 0
@@ -369,8 +371,11 @@ desugar_kinds()
 
 set emit_enabled[0] to 0
 set skip_fn_defs[0] to 0
+ik_reset()
 set _iter to 0
-while _iter < 2
+set _more to 1
+while _more
+  ik_pass_start(_iter)
   set pos to 0
   set sym_names[0] to 0
   set sym_types[0] to 0
@@ -386,8 +391,10 @@ while _iter < 2
       set going to 0
     end
   end
+  set _more to ik_pass_end(_iter)
   set _iter to _iter + 1
 end
+ik_freeze()
 
 # Main sits after every function body. The leading JMP carries a signed
 # 16-bit offset, so when the bodies outgrow 32 KiB the function region is
@@ -439,6 +446,8 @@ while _round < 2
     set loc_types[0] to 0
     set pos to fn_body_start[_i]
     set pos to parse_params(pos)
+    set _np to scratch[0]
+    ik_enter(fn_names[_i], _np)
     set _extras to fn_extras[_i]
     if _extras > 0
       emit_byte(98)
@@ -457,6 +466,7 @@ while _round < 2
     set sym_names[0] to _psyms
     set sym_types[0] to _psyms
     set pos to _ppos
+    ik_enter(fn_names[_i], _np)
     set in_func[0] to 1
     set pos to parse_block(pos)
     emit_byte(1)

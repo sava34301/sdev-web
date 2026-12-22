@@ -66,8 +66,8 @@ const FMATH_OP = { sin: 0, cos: 1, tan: 2, exp: 3, log: 4, pow: 5 };
 // sequence emitted inline. Arity is checked at compile time.
 // `ret` is the compile-time result type used by scope typing.
 const BUILTINS = {
-  length:  { arity: 1, ret: 'int', emit: (em) => em.emit(OP.LEN) },
-  len:     { arity: 1, ret: 'int', emit: (em) => em.emit(OP.LEN) },
+  length:  { arity: 1, ret: 'num', emit: (em) => em.emit(OP.LEN) },
+  len:     { arity: 1, ret: 'num', emit: (em) => em.emit(OP.LEN) },
   concat:  { arity: 2, ret: 'str', emit: (em) => em.emit(OP.STRCAT) },
   ord:     { arity: 2, ret: 'int', emit: (em) => em.emit(OP.SGET) },
   chr:     { arity: 1, ret: 'str', emit: (em) => em.emit(OP.CHR) },
@@ -190,6 +190,42 @@ class Emitter {
   }
 }
 
+// Definite integers — mirrors the ik_* analysis in lang/compiler/codegen.sdev.
+// Kind 'num' is an int the compiler can prove (a number literal, true /
+// false / nothing, integer + - * / %, unary minus, len / length); every
+// other 'int' may hold a text handle, so `"p" + id` formats `id` with I2S
+// only when it is 'num'. A name stays 'num' only when every store to that
+// name in the program is 'num'; a parameter is 'num' when every direct call
+// passes a 'num' argument there and the function is never used as a value.
+// Marks: a name, `f#k` (argument k was something else), `f#r` (used as a
+// value, or never called), `f#c` (called), `f#ret` (some return was not
+// 'num'). Learning passes repeat until one adds nothing: every mark is forced
+// by marks already made, so the result is the least fixed point whatever the
+// walk order, and the final emission only reads it.
+class IntMarks {
+  constructor() { this.gen = new Map(); this.learn = true; this.pass = 1; this.changed = false; }
+  marked(key) { return this.gen.has(key); }
+  note(key, counts) {
+    if (!this.learn || this.gen.has(key)) return;
+    this.gen.set(key, this.pass);
+    if (counts) this.changed = true;
+  }
+  // The kind a store of `kind` gives `name`.
+  storeKind(name, kind) {
+    if (kind === 'num') return this.marked(name) ? 'int' : 'num';
+    this.note(name, true);
+    return kind;
+  }
+  // The kind of a call of `name` whose return kind is `kind`.
+  retKind(name, kind) {
+    return kind === 'int' && !this.marked(`${name}#ret`) ? 'num' : kind;
+  }
+  call(name, kinds) {
+    this.note(`${name}#c`, false);
+    kinds.forEach((k, i) => { if (i >= 30 || k !== 'num') this.note(`${name}#${i}`, true); });
+  }
+}
+
 // Per-scope type tracking. Keyed by the locals Map identity; null → globals.
 const _scopeTypes = new WeakMap();
 function scopeTypes(locals, em) {
@@ -272,11 +308,18 @@ function emit(stmts, em) {
   for (const f of funcs) {
     const info = em.functions.get(f.name);
     info.offset = em.here();
+    em.curFn = f.name;
     // Local slot table: params first, then locals in declaration order.
     const locals = new Map();
     f.params.forEach((p, i) => locals.set(p, i));
     // Scan for `set` and function params to determine extra locals.
     collectSets(f.body, locals);
+    // A parameter every direct call gives a proven int starts as one.
+    if (!em.ik.marked(`${f.name}#r`)) {
+      f.params.forEach((p, i) => {
+        if (!em.ik.marked(`${f.name}#${i}`) && !em.ik.marked(p)) scopeTypes(locals, em).set(p, 'num');
+      });
+    }
     const extra = locals.size - f.params.length;
     if (extra > 0) { em.emit(OP.ENTER); em.emit(extra); }
     for (const s of f.body) emitStmt(s, em, locals);
@@ -289,10 +332,11 @@ function emit(stmts, em) {
   for (const [name, info] of em.functions) {
     if (info.offset > CALL_REACH && !em.farFns.has(name)) newlyFar.push(name);
   }
-  if (newlyFar.length) throw new FarFns(newlyFar);
+  if (newlyFar.length && !em.ik.learn) throw new FarFns(newlyFar);
 
-  // Patch the leading JMP to point at main
-  if (em.farMain === 'wide') em.patchI32(jmpToMainPos, em.here());
+  // Patch the leading JMP to point at main (a learning pass only needs kinds)
+  if (em.ik.learn) { /* placement is settled by the final emission */ }
+  else if (em.farMain === 'wide') em.patchI32(jmpToMainPos, em.here());
   else if (em.farMain) {
     if (em.here() > CALL_REACH) throw new FarMainWide();
     em.patchU16(jmpToMainPos, em.here());
@@ -300,15 +344,16 @@ function emit(stmts, em) {
   else em.patchI16(jmpToMainPos, em.here() - afterJmpToMain);
 
   // Emit main
+  em.curFn = null;
   for (const s of main) emitStmt(s, em, null); // null → globals
   em.emit(OP.HALT);
 
   // Patch all CALL sites now that function offsets are known.
-  for (const info of em.functions.values()) {
+  if (!em.ik.learn) for (const info of em.functions.values()) {
     for (const site of info.patchSites) em.patchU16(site, info.offset);
     for (const site of info.refSites)   em.patchI32(site, info.offset);
   }
-  if (em.bytes.length > MAX_CODE) {
+  if (em.bytes.length > MAX_CODE && !em.ik.learn) {
     throw new SdevError(`program too large for the seed VM: ${em.bytes.length} bytes of bytecode (max ${MAX_CODE})`, 0);
   }
 }
@@ -331,7 +376,7 @@ function emitLoadName(name, em, locals) {
   else { em.emit(OP.LOAD); em.emit(em.globalSlot(name)); }
 }
 function emitStoreName(name, em, locals, kind) {
-  scopeTypes(locals, em).set(name, kind);
+  scopeTypes(locals, em).set(name, em.ik.storeKind(name, kind));
   if (locals && locals.has(name)) { em.emit(OP.STORE_LOC); em.emit(locals.get(name)); }
   else { em.emit(OP.STORE); em.emit(em.globalSlot(name)); }
 }
@@ -339,7 +384,7 @@ function emitStoreName(name, em, locals, kind) {
 
 function emitExpr(e, em, locals) {
   switch (e.k) {
-    case 'num':   em.emit(OP.PUSH_I32); em.emitI32(e.v); return 'int';
+    case 'num':   em.emit(OP.PUSH_I32); em.emitI32(e.v); return 'num';
     case 'fnum':  em.emit(OP.PUSH_F64); em.emitF64(e.v); return 'float';
     case 'str':   em.emit(OP.PUSH_STR); { const off = em.intern(e.v); em.emit(off & 0xff); em.emit((off >> 8) & 0xff); } return 'str';
     case 'ident': {
@@ -348,7 +393,7 @@ function emitExpr(e, em, locals) {
       em.emit(OP.LOAD); em.emit(em.globalSlot(e.name)); return t;
     }
     case 'un':
-      if (e.op === '-') { em.emit(OP.PUSH_I32); em.emitI32(0); emitExpr(e.x, em, locals); em.emit(OP.SUB); return 'int'; }
+      if (e.op === '-') { em.emit(OP.PUSH_I32); em.emitI32(0); emitExpr(e.x, em, locals); em.emit(OP.SUB); return 'num'; }
       if (e.op === 'not') { emitExpr(e.x, em, locals); em.emit(OP.NOT); return 'int'; }
       break;
     case 'bin': {
@@ -364,8 +409,20 @@ function emitExpr(e, em, locals) {
       }
       const lk = emitExpr(e.l, em, locals);
       const rk = emitExpr(e.r, em, locals);
-      // Promote `+` to STRCAT when either operand is a string literal.
-      if (e.op === '+' && (lk === 'str' || rk === 'str')) { em.emit(OP.STRCAT); return 'str'; }
+      // Promote `+` to STRCAT when either operand is a string. A proven int
+      // joins as its decimal digits; the left one sits under the text, so
+      // the text waits in the hidden global `#cat` while I2S converts it.
+      if (e.op === '+' && (lk === 'str' || rk === 'str')) {
+        if (rk === 'num') em.emit(OP.I2S);
+        if (lk === 'num') {
+          const slot = em.globalSlot('#cat');
+          em.emit(OP.STORE); em.emit(slot);
+          em.emit(OP.I2S);
+          em.emit(OP.LOAD); em.emit(slot);
+        }
+        em.emit(OP.STRCAT);
+        return 'str';
+      }
       if ((e.op === 'is' || e.op === 'isnot') && (lk === 'str' || rk === 'str')) {
         em.emit(OP.STREQ);
         if (e.op === 'isnot') em.emit(OP.NOT);
@@ -385,11 +442,11 @@ function emitExpr(e, em, locals) {
         }
       }
       switch (e.op) {
-        case '+': em.emit(OP.ADD); return 'int';
-        case '-': em.emit(OP.SUB); return 'int';
-        case '*': em.emit(OP.MUL); return 'int';
-        case '/': em.emit(OP.DIV); return 'int';
-        case '%': em.emit(OP.MOD); return 'int';
+        case '+': em.emit(OP.ADD); return 'num';
+        case '-': em.emit(OP.SUB); return 'num';
+        case '*': em.emit(OP.MUL); return 'num';
+        case '/': em.emit(OP.DIV); return 'num';
+        case '%': em.emit(OP.MOD); return 'num';
         case 'is':    em.emit(OP.EQ); return 'int';
         case 'isnot': em.emit(OP.NE); return 'int';
         case '<':  em.emit(OP.LT); return 'int';
@@ -458,6 +515,7 @@ function emitExpr(e, em, locals) {
         em.emit(off & 0xff); em.emit((off >> 8) & 0xff);
         const info = em.functions.get(mm.fn);
         if (!info) throw new SdevError(`kind ${e.cls}: missing method ${mm.key}`, e.line);
+        em.ik.note(`${mm.fn}#r`, true);
         em.emit(OP.PUSH_I32);
         const site = em.here();
         em.emitI32(0);
@@ -490,6 +548,7 @@ function emitExpr(e, em, locals) {
     }
     // Milestone 5w: function value — PUSH_I32 with the callee's code offset.
     case 'ref': {
+      em.ik.note(`${e.name}#r`, true);
       const info = em.functions.get(e.name);
       if (!info) throw new SdevError(`unknown function ${e.name}`, 0);
       em.emit(OP.PUSH_I32);
@@ -520,7 +579,7 @@ function emitExpr(e, em, locals) {
       const info = em.functions.get(e.name);
       if (!info) throw new SdevError(`unknown function ${e.name}`, e.line ?? 0);
       if (e.args.length !== info.arity) throw new SdevError(`${e.name}: expected ${info.arity} args, got ${e.args.length}`, e.line ?? 0);
-      for (const a of e.args) emitExpr(a, em, locals);
+      em.ik.call(e.name, e.args.map(a => emitExpr(a, em, locals)));
       if (em.farFns.has(e.name)) {
         // Beyond CALL's 16-bit reach: push the target and call indirectly.
         em.emit(OP.PUSH_I32);
@@ -528,14 +587,14 @@ function emitExpr(e, em, locals) {
         em.emitI32(0);
         em.emit(OP.CALLV);
         em.emit(e.args.length);
-        return info.retType || 'int';
+        return em.ik.retKind(e.name, info.retType || 'int');
       }
       em.emit(OP.CALL);
       const site = em.here();
       em.emitU16(0);            // target placeholder — patched at end
       em.emit(e.args.length);
       info.patchSites.push(site);
-      return info.retType || 'int';
+      return em.ik.retKind(e.name, info.retType || 'int');
     }
   }
   throw new SdevError(`bootstrap: cannot compile ${e.k}`, 0);
@@ -631,7 +690,7 @@ function emitStmt(s, em, locals) {
     }
     case 'set': {
       const kind = emitExpr(s.expr, em, locals);
-      scopeTypes(locals, em).set(s.name, kind);
+      scopeTypes(locals, em).set(s.name, em.ik.storeKind(s.name, kind));
       if (locals && locals.has(s.name)) { em.emit(OP.STORE_LOC); em.emit(locals.get(s.name)); }
       else { em.emit(OP.STORE); em.emit(em.globalSlot(s.name)); }
       return;
@@ -647,7 +706,7 @@ function emitStmt(s, em, locals) {
         em.emit(OP.TSET);
         em.emit(OP.POP);
         // A string value promotes the variable's tome kind for later reads.
-        if (vk === 'str' && tk === 'tome') scopeTypes(locals, em).set(s.name, 'tomestr');
+        if (vk === 'str' && tk === 'tome') scopeTypes(locals, em).set(s.name, em.ik.storeKind(s.name, 'tomestr'));
       } else {
         em.emit(OP.LSET);
       }
@@ -756,8 +815,11 @@ function emitStmt(s, em, locals) {
     }
 
     case 'return': {
-      if (s.expr) emitExpr(s.expr, em, locals);
+      let kind = 'num';
+      if (s.expr) kind = emitExpr(s.expr, em, locals);
       else { em.emit(OP.PUSH_I32); em.emitI32(0); }
+      // A function returns a proven int only when every return does.
+      if (kind !== 'num' && em.curFn) em.ik.note(`${em.curFn}#ret`, true);
       em.emit(OP.RET);
       return;
     }
@@ -775,15 +837,27 @@ export function compile(source, opts = {}) {
   const tokens = tokenize(src);
   const classes = desugarKinds(tokens);
   const ast = parseProgram(tokens);
+  const ik = new IntMarks();
   const run = (farMain, farFns) => {
     const em = new Emitter();
     em.farMain = farMain;
     em.farFns = farFns;
     em.classes = classes;
     em.functions._classes = classes;   // read by the inference pass
+    em.ik = ik;
     emit(ast, em);
     return em;
   };
+  // Learn the definite-int marks: repeat silent emissions until one adds none.
+  for (ik.pass = 1; ; ik.pass++) {
+    ik.changed = false;
+    const dry = run(false, new Set());
+    for (const name of dry.functions.keys()) {
+      if (!ik.gen.has(`${name}#c`)) ik.note(`${name}#r`, true);
+    }
+    if (!ik.changed) break;
+  }
+  ik.learn = false;
   let em = null;
   let farMain = false;
   const farFns = new Set();
