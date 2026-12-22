@@ -13,9 +13,7 @@
 // cleans up. Return value in %rax. All values are 64-bit signed integers.
 // Local slot N lives at -8*(N+1)(%rbp). We reserve up to 16 locals per fn.
 
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { nativeFile } from './native-files.mjs';
 import { parseWithKinds } from '../v2-parser.mjs';
 import { collectSets as collectSetNames, resolveMethodReturnType } from '../v2-types.mjs';
 
@@ -608,18 +606,10 @@ function emitFloatExpr(e, em, locals, tys, fnTypes) {
 // whatever the program defines (lang/stdlib/v2/hw.sdev's simulated memory).
 // ---------------------------------------------------------------------------
 
-// The bundled CLI (scripts/build-cli.mjs) carries the file's text in
-// __SDEV_RUNTIME_FLOAT_SOURCE__, so a downloaded sdev.mjs needs nothing beside
-// it; run from the repository, it is read from this folder.
-/* global __SDEV_RUNTIME_FLOAT_SOURCE__ */
-function runtimeFloatSource() {
-  if (typeof __SDEV_RUNTIME_FLOAT_SOURCE__ === 'string') return __SDEV_RUNTIME_FLOAT_SOURCE__;
-  return readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'runtime-float.sdev'), 'utf8');
-}
 let runtimeFloatAst = null;
 function runtimeFloat() {
   if (!runtimeFloatAst) {
-    const funcs = parseWithKinds(runtimeFloatSource()).ast
+    const funcs = parseWithKinds(nativeFile('runtime-float.sdev')).ast
       .filter((st) => st.k === 'func');
     runtimeFloatAst = new Map(funcs.map((f) => [f.name, f]));
   }

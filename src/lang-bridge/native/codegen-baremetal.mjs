@@ -21,22 +21,19 @@
 // program the same way. A construct a target cannot run is a compile error
 // that names it, never a silent difference.
 
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { nativeFile } from './native-files.mjs';
 import { parseWithKinds } from '../v2-parser.mjs';
 import { defaultReadModule } from '../prelink.mjs';
 import { collectSets as collectSetNames } from '../v2-types.mjs';
 import { typeOf, elemTypeOf, inferFnTypes } from './codegen-x64.mjs';
 
-const HERE = dirname(fileURLToPath(import.meta.url));
 const preludeAsts = new Map();
 // The functions compiled with every program for this machine: the text/list
 // prelude, the shared runtime and the machine's runtime.
 function prelude() {
   if (!preludeAsts.has(A.name)) {
     const files = ['prelude-aarch64.sdev', 'runtime-common.sdev', 'runtime-float.sdev', A.RUNTIME_SDEV];
-    const asts = files.flatMap((f) => parseWithKinds(readFileSync(join(HERE, f), 'utf8')).ast);
+    const asts = files.flatMap((f) => parseWithKinds(nativeFile(f)).ast);
     foldConstants(asts);
     preludeAsts.set(A.name, asts);
   }

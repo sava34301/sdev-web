@@ -18,6 +18,7 @@ Native executable backends: bare-metal AArch64 and RISC-V codegen sharing one fr
 | `link.mjs` | Assemble + link a generated .s into a Linux x86-64 static ELF. |
 | `prelude-aarch64.sdev` | Text and list builtins for both bare-metal targets, written in SDEV and compiled with every program (matches the hosted seed VM). |
 | `link-aarch64.mjs` | Assemble + link AArch64 (`linkAarch64`) or RISC-V (`linkRiscv64`) with LLVM (llvm-mc, ld.lld) or GNU binutils; optional flat binary. |
+| `native-files.mjs` | The text files the native backends read (SDEV runtimes and prelude, bare-metal `.s` runtimes, linker scripts, `sdev.h`): from this folder in the repository, from `__SDEV_NATIVE_FILES__` in the bundled CLI, so a downloaded `sdev.mjs` builds every target alone. |
 | `pe.mjs` | SDEV Native Windows PE/COFF (.exe) Generator. |
 | `README.md` | Folder documentation and complete inventory of files and subfolders in this directory. |
 | `runtime.s` | SDEV native runtime — hand-written x86-64 assembly (Linux SysV); `ffloor`/`fceil`/`fround` match WebAssembly's `f64.floor`/`ceil`/`nearest`. |

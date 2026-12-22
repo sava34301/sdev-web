@@ -10,6 +10,7 @@ import { build } from 'esbuild';
 import { mkdirSync, copyFileSync, readFileSync, chmodSync, existsSync } from 'node:fs';
 import { resolve, dirname, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { NATIVE_FILES } from '../src/lang-bridge/native/native-files.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const outDir = resolve(root, 'bin');
@@ -58,9 +59,12 @@ await build({
     'import.meta.env.VITE_SUPABASE_URL': JSON.stringify(envValue('VITE_SUPABASE_URL') || 'https://ygzqjekxzvsrkhuqhqbp.supabase.co'),
     'import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY': JSON.stringify(envValue('VITE_SUPABASE_PUBLISHABLE_KEY') || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InlnenFqZWt4enZzcmtodXFocWJwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Njk4NzU1NDEsImV4cCI6MjA4NTQ1MTU0MX0.--CgBH0g9CJsHC_pRoaNp1nDDQ8cQ5m-gQ0w7zlnjiY'),
     'import.meta.env.VITE_SUPABASE_PROJECT_ID': JSON.stringify(envValue('VITE_SUPABASE_PROJECT_ID') || 'ygzqjekxzvsrkhuqhqbp'),
-    // x86-64 native floats (codegen-x64.mjs): runtime-float.sdev inside the
-    // bundle, so the downloaded and extension CLIs need no file beside them.
-    __SDEV_RUNTIME_FLOAT_SOURCE__: JSON.stringify(readFileSync(resolve(root, 'src/lang-bridge/native/runtime-float.sdev'), 'utf8')),
+    // The native backends' runtimes, prelude, linker scripts and C header
+    // (src/lang-bridge/native/native-files.mjs) inside the bundle, so the
+    // downloaded and extension CLIs build x86-64 floats and both bare-metal
+    // targets with no file beside them.
+    __SDEV_NATIVE_FILES__: JSON.stringify(Object.fromEntries(NATIVE_FILES.map((f) =>
+      [f, readFileSync(resolve(root, 'src/lang-bridge/native', f), 'utf8')]))),
     'import.meta.env.MODE': '"production"',
     'import.meta.env.DEV': 'false',
     'import.meta.env.PROD': 'true',
