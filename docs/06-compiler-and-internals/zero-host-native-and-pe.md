@@ -22,7 +22,7 @@ SDEV runs **zero-host** on native OS processes without Node.js, V8, or a WebAsse
 ./bin/sdev-vm program.sdev [args...]
 ./bin/sdev-vm run program.sdev [args...]
 
-# Compile to an SDEVC4 bytecode container and execute it
+# Compile to an SDEVC5 bytecode container (SDEVC4 files still run) and execute it
 ./bin/sdev-vm compile program.sdev -o program.sdevc
 ./bin/sdev-vm run-bc program.sdevc [args...]
 
@@ -103,8 +103,8 @@ Verified by `node scripts/run-ts.mjs tests/ts/test-native-pe.ts` and `npm run te
 ./bin/sdev eval [--v1|--cortex] "<code>"  # Evaluate an inline v2/v1/Cortex snippet
 ./bin/sdev native [--v1|--cortex] p.sdev  # Compile v2, v1, or Cortex to a static Linux x86-64 ELF binary
 ./bin/sdev-cortexc lower lang/cortex/compiler/cortexc.sdev # Bare-metal zero-libc ELF Cortex compiler
-./bin/sdev compile [--v1] p.sdev -o a.sdevc # Compile v2 or v1 to an SDEVC4 bytecode container
-./bin/sdev run-bc a.sdevc                 # Execute an SDEVC4 bytecode container
+./bin/sdev compile [--v1] p.sdev -o a.sdevc # Compile v2 or v1 to an SDEVC5 bytecode container
+./bin/sdev run-bc a.sdevc                 # Execute an SDEVC5 (or SDEVC4) bytecode container
 ./bin/sdev pe app.exe 0                   # Emit a standalone Windows x86-64 PE32+ (.exe)
 ./bin/sdev check [--v1] program.sdev      # Validate syntax, arity, and symbols
 ./bin/sdev disasm [--v1] program.sdev     # Disassemble compiled v2/v1 bytecode

@@ -1824,8 +1824,8 @@ static void print_usage(void) {
     "USAGE\n"
     "  sdev-vm [--v1|--cortex] <program.sdev> [args...]         Compile and run an SDEV v2, v1, or Cortex program\n"
     "  sdev-vm run [--v1|--cortex] <program.sdev> [args...]     Compile and run an SDEV v2, v1, or Cortex program\n"
-    "  sdev-vm compile [--v1|--cortex] <program.sdev> [-o out]  Compile to an SDEVC4 bytecode container\n"
-    "  sdev-vm run-bc <program.sdevc> [args...]                 Execute an SDEVC4 bytecode container\n"
+    "  sdev-vm compile [--v1|--cortex] <program.sdev> [-o out]  Compile to an SDEVC5 bytecode container\n"
+    "  sdev-vm run-bc <program.sdevc> [args...]                 Execute an SDEVC5 bytecode container\n"
     "  sdev-vm native [--v1|--cortex] <program.sdev> [-o out]   Compile to a standalone native ELF via pure SDEV\n"
     "  sdev-vm --version | --help\n"
   );
@@ -2011,7 +2011,9 @@ int main(int argc, char **argv) {
       fprintf(stderr, "sdev-vm: cannot write %s\n", out_path);
       return 1;
     }
-    fwrite("SDEVC4", 1, 6, f);
+    // SDEVC5: bytecode for 64-bit cells (it may hold PUSH_I64). SDEVC4 files
+    // still run: their opcodes mean the same on the 64-bit VM.
+    fwrite("SDEVC5", 1, 6, f);
     fwrite(&bc_len, 4, 1, f);
     fwrite(&pool_len, 4, 1, f);
     fwrite(bc, 1, bc_len, f);
@@ -2031,8 +2033,8 @@ int main(int argc, char **argv) {
     }
     size_t flen = 0;
     uint8_t *buf = (uint8_t *)read_disk_file(argv[2], &flen);
-    if (!buf || flen < 14 || memcmp(buf, "SDEVC4", 6) != 0) {
-      fprintf(stderr, "sdev-vm: %s is not a valid SDEVC4 container\n", argv[2]);
+    if (!buf || flen < 14 || (memcmp(buf, "SDEVC5", 6) != 0 && memcmp(buf, "SDEVC4", 6) != 0)) {
+      fprintf(stderr, "sdev-vm: %s is not a valid SDEVC5 (or SDEVC4) container\n", argv[2]);
       free(buf);
       return 1;
     }

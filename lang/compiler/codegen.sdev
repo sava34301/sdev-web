@@ -1530,7 +1530,7 @@ end
 # parser reads the literal. Up to 15 digits and 22 fractional places both
 # operands are exact doubles, so one division is correctly rounded; longer
 # literals divide big integers (16-bit limbs, least significant first, the
-# limb count in [0]) — the VM's integers are 32-bit.
+# limb count in [0]), whose products stay exact at any integer width.
 to float_literal with digits scale
   set nd to length(digits)
   if nd <= 15 and scale <= 22

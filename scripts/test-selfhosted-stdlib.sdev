@@ -29,6 +29,11 @@ set bc[6] to 255
 set vm to vm_create(bc, mklist(0))
 set out to vm_run(vm, 10)
 set _ to check("VM executed bytecode output 42", out[0] is "42")
+# PUSH_I64 (0x06): 2^32 + 2 needs all eight bytes, and -2 wraps to the right sign.
+set bc to [6, 2, 0, 0, 0, 1, 0, 0, 0, 80, 6, 254, 255, 255, 255, 255, 255, 255, 255, 80, 255]
+set vm to vm_create(bc, mklist(0))
+set out to vm_run(vm, 10)
+set _ to check("VM runs 64-bit literals (PUSH_I64)", out[0] is "4294967298" and out[1] is "-2")
 
 # 2. Test Kernel & VFS & Syscalls
 set k to kernel_boot()
