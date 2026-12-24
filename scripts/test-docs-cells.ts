@@ -51,7 +51,7 @@ async function runCell(code: string, cell: BookCell): Promise<CellOutcome> {
   memory = emptyMemory();
   // The docs reader's own runner: canvas, web toolkit, v2 on the seed VM, Cortex.
   const r = await runSdevAsync(code);
-  return { success: !r.error, output: r.lines, error: r.error ?? null };
+  return { success: !r.error, output: r.lines, error: r.error ?? null, source: r.understoodSource };
 }
 
 type Baseline = Record<string, Record<string, string>>;
@@ -71,6 +71,11 @@ for (const page of pages) {
       passed++;
       if (run.usedContext) viaContext++;
       if (known_[h]) nowPass.push(`${page}:${cell.line}`);
+      continue;
+    }
+    // an example that shows a mistake: its documented message is its result
+    if (cell.expectError && !run.usedContext && (run.error ?? '').includes(cell.expectError)) {
+      passed++;
       continue;
     }
     const why = (run.error ?? 'failed').split('\n')[0].slice(0, 160);

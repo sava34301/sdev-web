@@ -9,6 +9,7 @@ Deep-dive technical specifications for the self-hosted v2 & v1 compilers, Seed V
 
 | File | Purpose |
 | :--- | :--- |
+| `bare-metal-guide.md` | Bare-metal SDEV — building for ARM64 and RISC-V boards with no operating system |
 | `compiler-and-vm-internals.md` | SDEV Internals — the self-hosted compiler |
 | `README.md` | Folder documentation and complete inventory of files and subfolders in this directory. |
 | `track-parity-matrix.md` | sdev Track Parity Matrix |

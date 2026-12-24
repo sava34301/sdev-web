@@ -31,6 +31,11 @@ export interface BookCell {
   kind: BookCellKind | null;
   /** Why a sdev cell is not run. */
   skip?: string;
+  /**
+   * The message a ```` ```text error ```` block right after the cell documents:
+   * the example shows a mistake, so failing with this message is its result.
+   */
+  expectError?: string;
 }
 
 const SDEV_LANGS = new Set(['sdev', 'sd', 'cortex', 'sdev-v2', 'sdev:ai']);
@@ -45,6 +50,12 @@ export function classifyCell(info: string, code: string, bareIsSdev = false, edi
   if (!lang && !bareIsSdev) return { kind: null };
   if (lang && !SDEV_LANGS.has(lang)) return { kind: null };
   if (words.slice(1).some((w) => /^(norun|no-run|illustration)$/i.test(w))) return { kind: null, skip: 'norun' };
+  // The low-level docs tag each example with its version (`sdev v2`, `sdev ai`,
+  // `sdev classic`, `sdev dialect`, `sdev mine`) and where it runs (`aarch64`,
+  // `riscv64`, `nohost`, `link`); see scripts/test-lowlevel-docs.ts.
+  const tags = lang === 'sdev' ? words.slice(1).map((w) => w.toLowerCase()) : [];
+  if (tags.includes('nohost')) return { kind: null, skip: 'bare-metal' };
+  if (tags.includes('dialect') || tags.includes('mine')) return { kind: null, skip: 'dialect' };
   const head = code.trimStart();
   if (head.startsWith('#!dialect')) return { kind: null, skip: 'dialect' };
   if (/^\s*board\s+(?:"|'|\w+\s*(?:::|:|\{))/m.test(code)) return { kind: null, skip: 'board' };
@@ -53,9 +64,9 @@ export function classifyCell(info: string, code: string, bareIsSdev = false, edi
     if (!/\bfn\s+main\s*\(/.test(code)) return { kind: null, skip: 'cortex-fragment' };
     return { kind: 'cortex' };
   }
-  if (head.startsWith('#!sdev v2') || lang === 'sdev-v2') return { kind: 'v2' };
-  if (head.startsWith('!#ai') || lang === 'sdev:ai') return { kind: 'ai' };
-  if (head.startsWith('#!sdev v1')) return { kind: 'v1' };
+  if (head.startsWith('#!sdev v2') || lang === 'sdev-v2' || tags.includes('v2')) return { kind: 'v2' };
+  if (head.startsWith('!#ai') || lang === 'sdev:ai' || tags.includes('ai')) return { kind: 'ai' };
+  if (head.startsWith('#!sdev v1') || tags.includes('classic')) return { kind: 'v1' };
   return { kind: edition };
 }
 
@@ -87,6 +98,19 @@ export interface BookOptions {
   edition?: 'v1' | 'v2';
 }
 
+/** The text of a ```` ```text error ```` block starting at `from` (after blank lines), if there is one. */
+function documentedError(lines: string[], from: number): string | null {
+  let i = from;
+  while (i < lines.length && !lines[i].trim()) i++;
+  const m = /^\s*(`{3,}|~{3,})\s*text\s+error\s*$/.exec(lines[i] ?? '');
+  if (!m) return null;
+  const close = new RegExp(`^\\s*${m[1][0] === '`' ? '`' : '~'}{${m[1].length},}\\s*$`);
+  const body: string[] = [];
+  for (i++; i < lines.length && !close.test(lines[i]); i++) body.push(lines[i]);
+  const text = body.join('\n').trim();
+  return text || null;
+}
+
 /** The code cells of a book, in order. */
 export function bookCells(markdown: string, opts: BookOptions = {}): BookCell[] {
   const out: BookCell[] = [];
@@ -109,7 +133,8 @@ export function bookCells(markdown: string, opts: BookOptions = {}): BookCell[] 
       const c = edition === 'norun'
         ? (classifyCell(open.info, code, opts.bareIsSdev).kind ? { kind: null, skip: 'norun' } : { kind: null })
         : classifyCell(open.info, code, opts.bareIsSdev, edition);
-      out.push({ index: out.length, info: open.info, code, source: cellSource(c.kind, code), line: open.start, kind: c.kind, ...(c.skip ? { skip: c.skip } : {}) });
+      const expectError = c.kind ? documentedError(lines, i + 1) : null;
+      out.push({ index: out.length, info: open.info, code, source: cellSource(c.kind, code), line: open.start, kind: c.kind, ...(c.skip ? { skip: c.skip } : {}), ...(expectError ? { expectError } : {}) });
       open = null;
     } else open.buf.push(line);
   }
@@ -122,6 +147,12 @@ export interface CellOutcome<R = unknown> {
   error: string | null;
   /** Whatever else the runner returns (canvas commands, web state, …). */
   result?: R;
+  /**
+   * The canonical text the cell ran as, when the runner read it first (the
+   * understander). Later cells that need this one are joined to it, not to
+   * its loose lines, which would not parse beside other code.
+   */
+  source?: string;
 }
 
 export interface BookCellRun<R = unknown> extends CellOutcome<R> {
@@ -168,13 +199,18 @@ export class BookSession<R = unknown> {
     const shares = cell.kind === 'v1' || cell.kind === 'v2';
     if (alone.success || !shares || !needsEarlierCells(alone.error)) return { ...alone, usedContext: false, contextOutputs: 0 };
     // v2 cells share one `#!sdev v2` header; v1 cells are joined as they are.
-    const body = (c: BookCell) => (c.kind === 'v2' ? c.source.replace(/^\s*#!sdev v2[^\n]*\n?/, '') : c.source);
+    const isV2 = (code: string) => code.trimStart().startsWith('#!sdev v2');
+    const body = (c: BookCell, ran?: BookCellRun<R>) => {
+      // a cell that ran alone is joined as the runner read it (same edition only)
+      const code = ran && !ran.usedContext && ran.source && isV2(ran.source) === (c.kind === 'v2') ? ran.source : c.source;
+      return c.kind === 'v2' ? code.replace(/^\s*#!sdev v2[^\n]*\n?/, '') : code;
+    };
     const whole = (parts: string[]) => (cell.kind === 'v2' ? `#!sdev v2\n${parts.join('\n\n')}` : parts.join('\n\n'));
     const earlier: string[] = [];
     for (let i = 0; i < index; i++) {
       if (this.cells[i].kind !== cell.kind) continue;
       const r = await this.runCell(i);
-      if (r.success) earlier.push(body(this.cells[i]));
+      if (r.success) earlier.push(body(this.cells[i], r));
     }
     if (!earlier.length) return { ...alone, usedContext: false, contextOutputs: 0 };
     const ctxCode = whole(earlier);

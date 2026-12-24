@@ -3260,3 +3260,39 @@ See [OCE Library Reference](../04-ai-and-causal-engine/oce-library-reference.md)
 ### Safe Arithmetic Evaluation — `evaluate()`
 
 `evaluate(expr)` safely evaluates arithmetic expressions stored in text strings (e.g. `"7 + 8 * 2"` → `23`), useful for calculator apps and interactive tools across both JavaScript and Python runtimes.
+
+---
+
+## 30. Low-Level SDEV: Memory, Shapes, Interrupts, Tasks and C
+
+Classic sdev has every low-level feature of SDEV v2 built in, with no `use` line: `ram_take`, `peek8`…`peek64`, `poke8`…`poke64` and `bit_*` over memory; shapes for memory layouts; `on_interrupt` and the timer; tasks; atomics and locks; arenas and pools; C calls; and exact floats. Hosted runtimes (the IDE, `sdev run`, Python) simulate memory and interrupts. `sdev native file.sdev --target aarch64-none` (or `riscv64-none`) builds the same file for a board with no operating system.
+
+How classic writes them:
+
+| | Classic |
+| --- | --- |
+| A shape | `shape Reg ::` … `;;`, one `name type` field per line (`u8`–`u64`, `i8`–`i64`, an earlier shape, `[N] type`, `… at OFF`) |
+| A view | `forge r be Reg at addr` |
+| A field | `r.ctrl` to read, `r.ctrl be 7` to write |
+| An interrupt handler | `conjure on_interrupt(id) :: … yield 0 ;;` |
+| A function as a value | `task_spawn(work, 10)`, `c_mock("add3", fake_add3)` (no `ref`) |
+
+```sdev
+shape Counter ::
+  hits u32
+  last u16
+  flags u8
+;;
+
+forge c be Counter at ram_take(size_of(Counter))
+c.hits be 41
+c.hits be c.hits + 1
+c.last be 0xBEEF
+speak(c.hits)
+speak(c.last)
+speak(size_of(Counter))
+```
+
+This prints `42`, `48879` and `8`, exactly as the v2 and `sdev:ai` versions of the same program do.
+
+Read [Low-level SDEV](low-level-sdev.md) for the guide (every example in classic, v2 and `sdev:ai`), the [low-level function reference](low-level-reference.md) for every function, and the [bare-metal guide](../06-compiler-and-internals/bare-metal-guide.md) for building for boards.

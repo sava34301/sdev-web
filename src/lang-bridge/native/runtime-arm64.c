@@ -435,7 +435,13 @@ u64 sdev_fceil(u64 b) {
   return B((double)t);
 }
 
-u64 sdev_fround(u64 b) { return sdev_ffloor(B(F(b) + 0.5)); }
+/* Halves go to the even neighbour (f64.nearest), like the seed VM, the
+   x86-64 runtime and the bare-metal targets. */
+u64 sdev_fround(u64 b) {
+  double r;
+  __asm__("frintn %d0, %d1" : "=w"(r) : "w"(F(b)));
+  return B(r);
+}
 
 /* --- elementary functions (x87 does these in hardware on x86-64) --- */
 

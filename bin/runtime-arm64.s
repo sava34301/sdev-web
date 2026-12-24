@@ -2380,19 +2380,11 @@ sdev_fround:
 .LFB42:
 	.cfi_startproc
 	fmov	d0, x0
-	fmov	d1, 5.0e-1
-	fadd	d1, d1, d0
-	fcvtzs	d2, d1
-	scvtf	d0, d2
-	fcmpe	d1, d0
-	bmi	.L385
-	fmov	x0, d0
-	ret
-	.p2align 2,,3
-.L385:
-	fmov	x0, d2
-	sub	x0, x0, #1
-	scvtf	d0, x0
+#APP
+// 442 "/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c" 1
+	frintn d0, d0
+// 0 "" 2
+#NO_APP
 	fmov	x0, d0
 	ret
 	.cfi_endproc
@@ -2407,7 +2399,7 @@ sdev_fsqrt:
 	.cfi_startproc
 	fmov	d0, x0
 #APP
-// 444 "/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c" 1
+// 450 "/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c" 1
 	fsqrt d0, d0
 // 0 "" 2
 #NO_APP
@@ -2499,17 +2491,17 @@ sdev_flog:
 	.cfi_startproc
 	fmov	d0, x0
 	fcmp	d0, d0
-	bne	.L395
+	bne	.L392
 	fcmpe	d0, #0.0
 	mov	x0, 9221120237041090560
-	bmi	.L400
+	bmi	.L397
 	fcmp	d0, #0.0
 	mov	x0, -4503599627370496
-	beq	.L400
+	beq	.L397
 	mov	x0, 9218868437227405312
 	fmov	d1, x0
 	fcmp	d0, d1
-	beq	.L400
+	beq	.L397
 	stp	x29, x30, [sp, -16]!
 	.cfi_def_cfa_offset 16
 	.cfi_offset 29, -16
@@ -2523,10 +2515,10 @@ sdev_flog:
 	.cfi_def_cfa_offset 0
 	ret
 	.p2align 2,,3
-.L400:
+.L397:
 	ret
 	.p2align 2,,3
-.L395:
+.L392:
 	mov	x0, 9221120237041090560
 	ret
 	.cfi_endproc
@@ -2541,17 +2533,17 @@ sdev_fexp:
 	.cfi_startproc
 	fmov	d0, x0
 	fcmp	d0, d0
-	bne	.L409
+	bne	.L406
 	adrp	x0, .LC10
 	ldr	d1, [x0, #:lo12:.LC10]
 	mov	x0, 9218868437227405312
 	fcmpe	d0, d1
-	bgt	.L409
+	bgt	.L406
 	adrp	x0, .LC11
 	ldr	d1, [x0, #:lo12:.LC11]
 	mov	x0, 0
 	fcmpe	d0, d1
-	bmi	.L409
+	bmi	.L406
 	stp	x29, x30, [sp, -16]!
 	.cfi_def_cfa_offset 16
 	.cfi_offset 29, -16
@@ -2565,7 +2557,7 @@ sdev_fexp:
 	.cfi_def_cfa_offset 0
 	ret
 	.p2align 2,,3
-.L409:
+.L406:
 	ret
 	.cfi_endproc
 .LFE58:
@@ -2579,113 +2571,113 @@ sdev_fpow:
 	.cfi_startproc
 	fmov	d5, x1
 	fcmp	d5, #0.0
-	beq	.L432
+	beq	.L429
 	fmov	d2, 5.0e-1
 	fmov	d1, x0
 	fcmp	d5, d2
 	fmov	d0, d1
-	beq	.L452
+	beq	.L449
 	fcmpe	d5, #0.0
 	fneg	d1, d5
 	mov	x0, 4634204016564240384
 	fmov	d2, x0
 	fcsel	d1, d1, d5, mi
 	fcmpe	d1, d2
-	bls	.L440
-.L419:
+	bls	.L437
+.L416:
 	fcmp	d0, d0
-	bne	.L426
+	bne	.L423
 	fcmpe	d0, #0.0
-	bmi	.L426
+	bmi	.L423
 	fcmp	d0, #0.0
 	stp	x29, x30, [sp, -16]!
 	.cfi_def_cfa_offset 16
 	.cfi_offset 29, -16
 	.cfi_offset 30, -8
 	mov	x29, sp
-	beq	.L435
+	beq	.L432
 	mov	x0, 9218868437227405312
 	fmov	d1, x0
 	fcmp	d0, d1
-	beq	.L430
+	beq	.L427
 	bl	dlog.part.0
-.L430:
+.L427:
 	fmul	d0, d5, d0
 	fcmp	d0, d0
-	bne	.L451
+	bne	.L448
 	adrp	x0, .LC10
 	ldr	d1, [x0, #:lo12:.LC10]
 	mov	x0, 9218868437227405312
 	fcmpe	d0, d1
-	bgt	.L412
+	bgt	.L409
 	adrp	x0, .LC11
 	ldr	d1, [x0, #:lo12:.LC11]
 	mov	x0, 0
 	fcmpe	d0, d1
-	bmi	.L412
+	bmi	.L409
 	bl	dexp.part.0
-.L451:
+.L448:
 	fmov	x0, d0
-.L412:
+.L409:
 	ldp	x29, x30, [sp], 16
 	.cfi_restore 30
 	.cfi_restore 29
 	.cfi_def_cfa_offset 0
 	ret
 	.p2align 2,,3
-.L452:
+.L449:
 	fcmpe	d1, #0.0
-	bge	.L438
-.L426:
+	bge	.L435
+.L423:
 	mov	x0, 9221120237041090560
 	fmov	d1, x0
 	fmul	d0, d5, d1
 	fmov	x0, d0
 	ret
 	.p2align 2,,3
-.L432:
+.L429:
 	mov	x0, 4607182418800017408
 	ret
 	.p2align 2,,3
-.L438:
+.L435:
 #APP
-// 444 "/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c" 1
+// 450 "/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c" 1
 	fsqrt d1, d1
 // 0 "" 2
 #NO_APP
 	fmov	x0, d1
 	ret
 	.p2align 2,,3
-.L440:
+.L437:
 	fcvtzs	x0, d1
 	scvtf	d2, x0
 	fcmp	d1, d2
-	bne	.L419
+	bne	.L416
 	fmov	d1, 1.0e+0
-	cbz	x0, .L421
+	cbz	x0, .L418
 	.p2align 3,,7
-.L423:
-	tbz	x0, 0, .L422
+.L420:
+	tbz	x0, 0, .L419
 	fmul	d1, d1, d0
-.L422:
+.L419:
 	fmul	d0, d0, d0
 	asr	x0, x0, 1
-	cbnz	x0, .L423
-.L421:
+	cbnz	x0, .L420
+.L418:
 	fcmpe	d5, #0.0
-	bmi	.L424
+	bmi	.L421
 	fmov	x0, d1
 	ret
 	.p2align 2,,3
-.L435:
+.L432:
 	.cfi_def_cfa_offset 16
 	.cfi_offset 29, -16
 	.cfi_offset 30, -8
 	mov	x0, -4503599627370496
 	fmov	d0, x0
-	b	.L430
+	b	.L427
 	.p2align 2,,3
-.L424:
+.L421:
 	.cfi_def_cfa_offset 0
 	.cfi_restore 29
 	.cfi_restore 30
@@ -2773,7 +2765,7 @@ sdev_random:
 	adrp	x2, .LANCHOR0
 	add	x2, x2, :lo12:.LANCHOR0
 	ldr	w0, [x2, 16]
-	cbz	w0, .L462
+	cbz	w0, .L459
 	eor	w1, w0, w0, lsl 13
 	eor	w1, w1, w1, lsr 17
 	eor	w1, w1, w1, lsl 5
@@ -2782,7 +2774,7 @@ sdev_random:
 	fmov	x0, d0
 	ret
 	.p2align 2,,3
-.L462:
+.L459:
 	mov	x0, 2977955840
 	mov	w1, 19811
 	movk	x0, 0x8fa6, lsl 32
@@ -2801,79 +2793,79 @@ sdev_num:
 .LFB66:
 	.cfi_startproc
 	ldr	x5, [x0]
-	cbz	x5, .L476
+	cbz	x5, .L473
 	ldrb	w1, [x0, 8]
 	cmp	w1, 45
-	beq	.L481
+	beq	.L478
 	cmp	x5, 0
-	ble	.L476
+	ble	.L473
 	mov	w7, 0
 	mov	x1, 0
-.L469:
+.L466:
 	movi	d0, #0
 	add	x6, x0, 8
 	fmov	d2, 1.0e+1
-	b	.L467
+	b	.L464
 	.p2align 2,,3
-.L472:
+.L469:
 	scvtf	d1, w2
 	add	x1, x1, 1
 	fmadd	d0, d0, d2, d1
 	cmp	x5, x1
-	ble	.L468
-.L467:
+	ble	.L465
+.L464:
 	ldrb	w3, [x6, x1]
 	sub	w2, w3, #48
 	and	w4, w2, 255
 	cmp	w4, 9
-	bls	.L472
+	bls	.L469
 	cmp	x5, x1
-	ble	.L468
+	ble	.L465
 	cmp	w3, 46
-	beq	.L482
-.L468:
+	beq	.L479
+.L465:
 	fmov	x0, d0
-	cbz	w7, .L463
+	cbz	w7, .L460
 	movi	d1, #0
 	fsub	d0, d1, d0
 	fmov	x0, d0
-.L463:
+.L460:
 	ret
 	.p2align 2,,3
-.L481:
+.L478:
 	mov	w7, 1
 	mov	x1, 1
 	cmp	x5, x1
-	bgt	.L469
-.L476:
+	bgt	.L466
+.L473:
 	mov	x0, 0
 	ret
 	.p2align 2,,3
-.L482:
+.L479:
 	add	x2, x1, 1
 	cmp	x5, x2
-	ble	.L468
+	ble	.L465
 	add	x1, x1, 9
 	add	x6, x6, x5
 	add	x0, x0, x1
 	fmov	d1, 1.0e+0
 	fmov	d3, 1.0e+1
-	b	.L473
+	b	.L470
 	.p2align 2,,3
-.L474:
+.L471:
 	fdiv	d1, d1, d3
 	scvtf	d2, w1
 	fmadd	d0, d2, d1, d0
 	cmp	x6, x0
-	beq	.L468
-.L473:
+	beq	.L465
+.L470:
 	ldrb	w1, [x0]
 	add	x0, x0, 1
 	sub	w1, w1, #48
 	and	w2, w1, 255
 	cmp	w2, 9
-	bls	.L474
-	b	.L468
+	bls	.L471
+	b	.L465
 	.cfi_endproc
 .LFE66:
 	.size	sdev_num, .-sdev_num
@@ -2897,16 +2889,16 @@ sdev_range:
 	bl	sdev_alloc
 	str	x12, [x0]
 	cmp	x13, 0
-	ble	.L483
+	ble	.L480
 	mov	x1, 0
 	.p2align 3,,7
-.L485:
+.L482:
 	mov	x2, x1
 	add	x1, x1, 1
 	str	x2, [x0, x1, lsl 3]
 	cmp	x1, x12
-	blt	.L485
-.L483:
+	blt	.L482
+.L480:
 	ldp	x29, x30, [sp], 16
 	.cfi_restore 30
 	.cfi_restore 29
@@ -2926,15 +2918,15 @@ sdev_sum:
 	mov	x0, 0
 	ldr	x3, [x1]
 	cmp	x3, 0
-	ble	.L488
+	ble	.L485
 	add	x3, x1, x3, lsl 3
 	.p2align 3,,7
-.L490:
+.L487:
 	ldr	x2, [x1, 8]!
 	add	x0, x0, x2
 	cmp	x1, x3
-	bne	.L490
-.L488:
+	bne	.L487
+.L485:
 	ret
 	.cfi_endproc
 .LFE68:
@@ -2950,7 +2942,7 @@ sdev_try_push:
 	add	x3, x3, :lo12:.LANCHOR0
 	ldr	x4, [x3, 24]
 	cmp	x4, 63
-	bgt	.L493
+	bgt	.L490
 	add	x6, x4, x4, lsl 1
 	add	x5, x3, 32
 	add	x8, x6, 1
@@ -2960,7 +2952,7 @@ sdev_try_push:
 	str	x0, [x5, x6, lsl 3]
 	str	x1, [x5, x8, lsl 3]
 	str	x2, [x5, x7, lsl 3]
-.L493:
+.L490:
 	ret
 	.cfi_endproc
 .LFE69:
@@ -2976,10 +2968,10 @@ sdev_try_pop:
 	add	x0, x0, :lo12:.LANCHOR0
 	ldr	x1, [x0, 24]
 	cmp	x1, 0
-	ble	.L495
+	ble	.L492
 	sub	x1, x1, #1
 	str	x1, [x0, 24]
-.L495:
+.L492:
 	ret
 	.cfi_endproc
 .LFE70:
@@ -3001,18 +2993,18 @@ sdev_uncaught:
 	add	x0, x2, 16
 	mov	x29, sp
 	bl	sdev_concat
-	cbz	x0, .L498
+	cbz	x0, .L495
 	mov	x1, x0
 	ldr	x2, [x1], 8
 	cmp	x2, 0
-	bgt	.L499
-	b	.L498
+	bgt	.L496
+	b	.L495
 	.p2align 2,,3
-.L508:
+.L505:
 	add	x1, x1, x0
 	cmp	x2, 0
-	ble	.L498
-.L499:
+	ble	.L495
+.L496:
 	mov	x8, 64
 	mov	x0, 1
 	mov	x3, 0
@@ -3025,18 +3017,18 @@ sdev_uncaught:
 #NO_APP
 	sub	x2, x2, x0
 	cmp	x0, 0
-	bgt	.L508
-.L498:
+	bgt	.L505
+.L495:
 	adrp	x1, .LC8
 	mov	x2, 1
 	add	x1, x1, :lo12:.LC8
-	b	.L501
+	b	.L498
 	.p2align 2,,3
-.L509:
+.L506:
 	add	x1, x1, x0
 	cmp	x2, 0
-	ble	.L500
-.L501:
+	ble	.L497
+.L498:
 	mov	x8, 64
 	mov	x0, 1
 	mov	x3, 0
@@ -3049,8 +3041,8 @@ sdev_uncaught:
 #NO_APP
 	sub	x2, x2, x0
 	cmp	x0, 0
-	bgt	.L509
-.L500:
+	bgt	.L506
+.L497:
 	mov	x8, 93
 	mov	x0, 1
 	mov	x1, 0
@@ -3121,25 +3113,25 @@ sdev_cstr:
 	.cfi_offset 29, -16
 	.cfi_offset 30, -8
 	mov	x29, sp
-	cbz	x0, .L512
+	cbz	x0, .L509
 	mov	x12, x0
 	ldr	x0, [x0]
 	add	x0, x0, 1
 	bl	sdev_alloc
 	ldr	x2, [x12]
 	cmp	x2, 0
-	ble	.L513
+	ble	.L510
 	add	x3, x12, 8
 	mov	x1, 0
 	.p2align 3,,7
-.L514:
+.L511:
 	ldrb	w2, [x3, x1]
 	strb	w2, [x0, x1]
 	add	x1, x1, 1
 	ldr	x2, [x12]
 	cmp	x2, x1
-	bgt	.L514
-.L513:
+	bgt	.L511
+.L510:
 	add	x2, x0, x2
 	strb	wzr, [x2]
 	ldp	x29, x30, [sp], 16
@@ -3149,7 +3141,7 @@ sdev_cstr:
 	.cfi_def_cfa_offset 0
 	ret
 	.p2align 2,,3
-.L512:
+.L509:
 	.cfi_restore_state
 	mov	x0, 1
 	bl	sdev_alloc
@@ -3177,26 +3169,26 @@ sdev_from_cstr:
 	mov	x14, x0
 	mov	x29, sp
 	ldrb	w0, [x0]
-	cbz	w0, .L520
+	cbz	w0, .L517
 	mov	x12, 0
 	.p2align 3,,7
-.L521:
+.L518:
 	mov	x13, x12
 	add	x12, x12, 1
 	ldrb	w0, [x14, x12]
-	cbnz	w0, .L521
+	cbnz	w0, .L518
 	add	x0, x13, 9
 	bl	sdev_alloc
 	mov	x4, x0
 	mov	x1, 0
 	str	x12, [x4], 8
 	.p2align 3,,7
-.L524:
+.L521:
 	ldrb	w3, [x14, x1]
 	cmp	x13, x1
 	strb	w3, [x4, x1]
 	add	x1, x1, 1
-	bne	.L524
+	bne	.L521
 	ldp	x29, x30, [sp], 16
 	.cfi_remember_state
 	.cfi_restore 30
@@ -3204,7 +3196,7 @@ sdev_from_cstr:
 	.cfi_def_cfa_offset 0
 	ret
 	.p2align 2,,3
-.L520:
+.L517:
 	.cfi_restore_state
 	mov	x0, 8
 	bl	sdev_alloc
@@ -3243,38 +3235,38 @@ sdev_args:
 	str	x19, [x0]
 	mov	x18, x0
 	cmp	x12, 1
-	ble	.L529
+	ble	.L526
 	mov	x15, 0
 	.p2align 3,,7
-.L536:
+.L533:
 	ldr	x0, [x20, 1576]
 	add	x15, x15, 1
 	ldr	x14, [x0, x15, lsl 3]
 	ldrb	w0, [x14]
-	cbz	w0, .L531
+	cbz	w0, .L528
 	mov	x12, 0
 	.p2align 3,,7
-.L532:
+.L529:
 	mov	x13, x12
 	add	x12, x12, 1
 	ldrb	w1, [x14, x12]
-	cbnz	w1, .L532
+	cbnz	w1, .L529
 	add	x0, x13, 9
 	bl	sdev_alloc
 	mov	x4, x0
 	mov	x1, 0
 	str	x12, [x4], 8
 	.p2align 3,,7
-.L535:
+.L532:
 	ldrb	w3, [x14, x1]
 	cmp	x13, x1
 	strb	w3, [x4, x1]
 	add	x1, x1, 1
-	bne	.L535
+	bne	.L532
 	str	x0, [x18, x15, lsl 3]
 	cmp	x15, x19
-	blt	.L536
-.L529:
+	blt	.L533
+.L526:
 	ldp	x19, x20, [sp, 16]
 	mov	x0, x18
 	ldp	x29, x30, [sp], 32
@@ -3286,15 +3278,15 @@ sdev_args:
 	.cfi_def_cfa_offset 0
 	ret
 	.p2align 2,,3
-.L531:
+.L528:
 	.cfi_restore_state
 	mov	x0, 8
 	bl	sdev_alloc
 	str	xzr, [x0]
 	str	x0, [x18, x15, lsl 3]
 	cmp	x15, x19
-	blt	.L536
-	b	.L529
+	blt	.L533
+	b	.L526
 	.cfi_endproc
 .LFE79:
 	.size	sdev_args, .-sdev_args
@@ -3347,9 +3339,9 @@ sdev_write_file:
 .LFB87:
 	.cfi_startproc
 	mov	x15, x1
-	cbz	x0, .L570
+	cbz	x0, .L567
 	ldr	x2, [x0]
-.L547:
+.L544:
 	cmp	x15, 0
 	adrp	x1, .LANCHOR1
 	add	x1, x1, :lo12:.LANCHOR1
@@ -3358,14 +3350,14 @@ sdev_write_file:
 	add	x5, x5, :lo12:.LC12
 	mov	x4, 0
 	.p2align 3,,7
-.L549:
+.L546:
 	add	x4, x4, 1
 	ldrb	w3, [x5, x4]
-	cbnz	w3, .L549
+	cbnz	w3, .L546
 	mov	x3, 0
 	cmp	x4, x2
-	beq	.L551
-.L550:
+	beq	.L548
+.L547:
 	adrp	x1, .LC13
 	add	x1, x1, :lo12:.LC13
 	stp	x29, x30, [sp, -16]!
@@ -3374,86 +3366,86 @@ sdev_write_file:
 	.cfi_offset 30, -8
 	mov	x29, sp
 	.p2align 3,,7
-.L557:
+.L554:
 	mov	x5, x3
 	add	x3, x3, 1
 	ldrb	w4, [x1, x3]
-	cbnz	w4, .L557
+	cbnz	w4, .L554
 	cmp	x2, x3
-	blt	.L576
+	blt	.L573
 	add	x6, x5, 2
 	adrp	x7, .LC13-1
 	add	x5, x0, 7
 	add	x7, x7, :lo12:.LC13-1
 	mov	x3, 1
-	b	.L559
+	b	.L556
 	.p2align 2,,3
-.L599:
+.L596:
 	cmp	x6, x3
-	beq	.L598
-.L559:
+	beq	.L595
+.L556:
 	ldrb	w1, [x5, x3]
 	ldrb	w4, [x7, x3]
 	add	x3, x3, 1
 	cmp	w1, w4
-	beq	.L599
-.L576:
+	beq	.L596
+.L573:
 	adrp	x5, .LC14
 	add	x5, x5, :lo12:.LC14
 	mov	x3, 0
 	.p2align 3,,7
-.L562:
+.L559:
 	mov	x4, x3
 	add	x3, x3, 1
 	ldrb	w1, [x5, x3]
-	cbnz	w1, .L562
+	cbnz	w1, .L559
 	cmp	x2, x3
-	blt	.L578
+	blt	.L575
 	adrp	x7, .LC14-1
 	add	x1, x4, 2
 	add	x5, x0, 7
 	add	x7, x7, :lo12:.LC14-1
 	mov	x3, 1
-	b	.L564
+	b	.L561
 	.p2align 2,,3
-.L601:
+.L598:
 	cmp	x1, x3
-	beq	.L600
-.L564:
+	beq	.L597
+.L561:
 	ldrb	w6, [x5, x3]
 	ldrb	w4, [x7, x3]
 	add	x3, x3, 1
 	cmp	w6, w4
-	beq	.L601
-.L578:
+	beq	.L598
+.L575:
 	adrp	x5, .LC15
 	add	x5, x5, :lo12:.LC15
 	mov	x3, 0
 	.p2align 3,,7
-.L566:
+.L563:
 	mov	x4, x3
 	add	x3, x3, 1
 	ldrb	w1, [x5, x3]
-	cbnz	w1, .L566
+	cbnz	w1, .L563
 	cmp	x2, x3
-	blt	.L567
+	blt	.L564
 	adrp	x7, .LC15-1
 	add	x1, x4, 2
 	add	x5, x0, 7
 	add	x7, x7, :lo12:.LC15-1
 	mov	x3, 1
-	b	.L568
+	b	.L565
 	.p2align 2,,3
-.L603:
+.L600:
 	cmp	x1, x3
-	beq	.L602
-.L568:
+	beq	.L599
+.L565:
 	ldrb	w6, [x5, x3]
 	ldrb	w4, [x7, x3]
 	add	x3, x3, 1
 	cmp	w6, w4
-	beq	.L603
-.L567:
+	beq	.L600
+.L564:
 	bl	sdev_cstr
 	ldp	x29, x30, [sp], 16
 	.cfi_restore 30
@@ -3463,53 +3455,53 @@ sdev_write_file:
 	mov	x1, 577
 	b	write_to
 	.p2align 2,,3
-.L551:
+.L548:
 	mov	x4, x3
 	add	x3, x3, 1
 	ldrb	w1, [x5, x3]
-	cbnz	w1, .L551
+	cbnz	w1, .L548
 	cmp	x3, x2
-	bgt	.L574
+	bgt	.L571
 	adrp	x7, .LC12-1
 	add	x4, x4, 2
 	add	x5, x0, 7
 	add	x7, x7, :lo12:.LC12-1
 	mov	x1, 1
-	b	.L552
+	b	.L549
 	.p2align 2,,3
-.L605:
+.L602:
 	cmp	x1, x4
-	beq	.L604
-.L552:
+	beq	.L601
+.L549:
 	ldrb	w6, [x5, x1]
 	ldrb	w3, [x7, x1]
 	add	x1, x1, 1
 	cmp	w6, w3
-	beq	.L605
-.L574:
+	beq	.L602
+.L571:
 	mov	x3, 0
-	b	.L550
+	b	.L547
 	.p2align 2,,3
-.L570:
+.L567:
 	adrp	x0, .LANCHOR1
 	mov	x2, 0
 	add	x0, x0, :lo12:.LANCHOR1
-	b	.L547
+	b	.L544
 	.p2align 2,,3
-.L604:
+.L601:
 	mov	x1, x15
 	ldr	x2, [x1], 8
 	cmp	x2, 0
-	bgt	.L556
-.L596:
+	bgt	.L553
+.L593:
 	mov	x0, 1
 	ret
 	.p2align 2,,3
-.L606:
+.L603:
 	add	x1, x1, x0
 	cmp	x2, 0
-	ble	.L596
-.L556:
+	ble	.L593
+.L553:
 	mov	x8, 64
 	mov	x0, 2
 	mov	x3, 0
@@ -3522,10 +3514,10 @@ sdev_write_file:
 #NO_APP
 	sub	x2, x2, x0
 	cmp	x0, 0
-	bgt	.L606
-	b	.L596
+	bgt	.L603
+	b	.L593
 	.p2align 2,,3
-.L598:
+.L595:
 	.cfi_def_cfa_offset 16
 	.cfi_offset 29, -16
 	.cfi_offset 30, -8
@@ -3545,7 +3537,7 @@ sdev_write_file:
 	mov	x0, 1
 	ret
 	.p2align 2,,3
-.L602:
+.L599:
 	.cfi_restore_state
 	sub	x2, x2, #8
 	mov	x1, 8
@@ -3571,7 +3563,7 @@ sdev_write_file:
 	.cfi_def_cfa_offset 0
 	ret
 	.p2align 2,,3
-.L600:
+.L597:
 	.cfi_restore_state
 	sub	x2, x2, #12
 	mov	x1, 12
@@ -3620,21 +3612,21 @@ sdev_write_file:
 sdev_read_file:
 .LFB84:
 	.cfi_startproc
-	cbz	x0, .L660
+	cbz	x0, .L657
 	ldr	x2, [x0]
-.L608:
+.L605:
 	adrp	x4, .LC16
 	add	x4, x4, :lo12:.LC16
 	mov	x1, 0
 	.p2align 3,,7
-.L609:
+.L606:
 	add	x1, x1, 1
 	ldrb	w3, [x4, x1]
-	cbnz	w3, .L609
+	cbnz	w3, .L606
 	mov	x3, 0
 	cmp	x1, x2
-	beq	.L719
-.L610:
+	beq	.L716
+.L607:
 	adrp	x4, .LC17
 	add	x4, x4, :lo12:.LC17
 	stp	x29, x30, [sp, -128]!
@@ -3643,108 +3635,108 @@ sdev_read_file:
 	.cfi_offset 30, -120
 	mov	x29, sp
 	.p2align 3,,7
-.L614:
+.L611:
 	add	x3, x3, 1
 	ldrb	w1, [x4, x3]
-	cbnz	w1, .L614
+	cbnz	w1, .L611
 	mov	x1, 0
 	cmp	x3, x2
-	beq	.L616
-.L615:
+	beq	.L613
+.L612:
 	adrp	x4, .LC18
 	add	x4, x4, :lo12:.LC18
 	.p2align 3,,7
-.L619:
+.L616:
 	add	x1, x1, 1
 	ldrb	w3, [x4, x1]
-	cbnz	w3, .L619
+	cbnz	w3, .L616
 	mov	x3, 0
 	cmp	x1, x2
-	beq	.L720
-.L620:
+	beq	.L717
+.L617:
 	adrp	x5, .LC19
 	add	x5, x5, :lo12:.LC19
 	.p2align 3,,7
-.L625:
+.L622:
 	mov	x4, x3
 	add	x3, x3, 1
 	ldrb	w1, [x5, x3]
-	cbnz	w1, .L625
+	cbnz	w1, .L622
 	cmp	x3, x2
-	bgt	.L671
+	bgt	.L668
 	adrp	x7, .LC19-1
 	add	x4, x4, 2
 	add	x6, x0, 7
 	add	x7, x7, :lo12:.LC19-1
 	mov	x1, 1
-	b	.L627
+	b	.L624
 	.p2align 2,,3
-.L722:
+.L719:
 	cmp	x4, x1
-	beq	.L721
-.L627:
+	beq	.L718
+.L624:
 	ldrb	w5, [x6, x1]
 	ldrb	w3, [x7, x1]
 	add	x1, x1, 1
 	cmp	w5, w3
-	beq	.L722
-.L671:
+	beq	.L719
+.L668:
 	adrp	x5, .LC22
 	add	x5, x5, :lo12:.LC22
 	mov	x1, 0
 	.p2align 3,,7
-.L633:
+.L630:
 	mov	x4, x1
 	add	x1, x1, 1
 	ldrb	w3, [x5, x1]
-	cbnz	w3, .L633
+	cbnz	w3, .L630
 	cmp	x1, x2
-	bgt	.L673
+	bgt	.L670
 	adrp	x7, .LC22-1
 	add	x4, x4, 2
 	add	x6, x0, 7
 	add	x7, x7, :lo12:.LC22-1
 	mov	x1, 1
-	b	.L635
+	b	.L632
 	.p2align 2,,3
-.L724:
+.L721:
 	cmp	x4, x1
-	beq	.L723
-.L635:
+	beq	.L720
+.L632:
 	ldrb	w5, [x6, x1]
 	ldrb	w3, [x7, x1]
 	add	x1, x1, 1
 	cmp	w5, w3
-	beq	.L724
-.L673:
+	beq	.L721
+.L670:
 	adrp	x5, .LC23
 	add	x5, x5, :lo12:.LC23
 	mov	x1, 0
 	.p2align 3,,7
-.L640:
+.L637:
 	mov	x4, x1
 	add	x1, x1, 1
 	ldrb	w3, [x5, x1]
-	cbnz	w3, .L640
+	cbnz	w3, .L637
 	cmp	x1, x2
-	bgt	.L641
+	bgt	.L638
 	adrp	x7, .LC23-1
 	add	x4, x4, 2
 	add	x6, x0, 7
 	add	x7, x7, :lo12:.LC23-1
 	mov	x1, 1
-	b	.L642
+	b	.L639
 	.p2align 2,,3
-.L726:
+.L723:
 	cmp	x4, x1
-	beq	.L725
-.L642:
+	beq	.L722
+.L639:
 	ldrb	w5, [x6, x1]
 	ldrb	w3, [x7, x1]
 	add	x1, x1, 1
 	cmp	w5, w3
-	beq	.L726
-.L641:
+	beq	.L723
+.L638:
 	bl	sdev_cstr
 	ldp	x29, x30, [sp], 128
 	.cfi_remember_state
@@ -3753,121 +3745,121 @@ sdev_read_file:
 	.cfi_def_cfa_offset 0
 	b	read_regular
 	.p2align 2,,3
-.L616:
+.L613:
 	.cfi_restore_state
 	mov	x5, x1
 	add	x1, x1, 1
 	ldrb	w3, [x4, x1]
-	cbnz	w3, .L616
+	cbnz	w3, .L613
 	cmp	x1, x2
-	bgt	.L666
+	bgt	.L663
 	adrp	x7, .LC17-1
 	add	x5, x5, 2
 	add	x6, x0, 7
 	add	x7, x7, :lo12:.LC17-1
 	mov	x1, 1
-	b	.L617
+	b	.L614
 	.p2align 2,,3
-.L728:
+.L725:
 	cmp	x5, x1
-	beq	.L727
-.L617:
+	beq	.L724
+.L614:
 	ldrb	w4, [x6, x1]
 	ldrb	w3, [x7, x1]
 	add	x1, x1, 1
 	cmp	w4, w3
-	beq	.L728
-.L666:
+	beq	.L725
+.L663:
 	mov	x1, 0
-	b	.L615
+	b	.L612
 	.p2align 2,,3
-.L719:
+.L716:
 	.cfi_def_cfa_offset 0
 	.cfi_restore 29
 	.cfi_restore 30
 	mov	x1, 0
 	.p2align 3,,7
-.L611:
+.L608:
 	mov	x5, x1
 	add	x1, x1, 1
 	ldrb	w3, [x4, x1]
-	cbnz	w3, .L611
+	cbnz	w3, .L608
 	cmp	x1, x2
-	bgt	.L663
+	bgt	.L660
 	adrp	x7, .LC16-1
 	add	x5, x5, 2
 	add	x6, x0, 7
 	add	x7, x7, :lo12:.LC16-1
 	mov	x1, 1
-	b	.L612
+	b	.L609
 	.p2align 2,,3
-.L730:
+.L727:
 	cmp	x5, x1
-	beq	.L729
-.L612:
+	beq	.L726
+.L609:
 	ldrb	w4, [x6, x1]
 	ldrb	w3, [x7, x1]
 	add	x1, x1, 1
 	cmp	w4, w3
-	beq	.L730
-.L663:
+	beq	.L727
+.L660:
 	mov	x3, 0
-	b	.L610
+	b	.L607
 	.p2align 2,,3
-.L729:
+.L726:
 	adrp	x0, .LANCHOR0
 	add	x0, x0, :lo12:.LANCHOR0
 	ldr	x1, [x0, 1568]
 	cmp	x1, 1
-	ble	.L731
+	ble	.L728
 	ldr	x0, [x0, 1576]
 	ldr	x0, [x0, 8]
 	b	read_regular
 	.p2align 2,,3
-.L660:
+.L657:
 	adrp	x0, .LANCHOR1
 	mov	x2, 0
 	add	x0, x0, :lo12:.LANCHOR1
-	b	.L608
+	b	.L605
 	.p2align 2,,3
-.L731:
+.L728:
 	mov	x1, 4194304
 	mov	w0, 0
 	b	read_fd_all
 	.p2align 2,,3
-.L720:
+.L717:
 	.cfi_def_cfa_offset 128
 	.cfi_offset 29, -128
 	.cfi_offset 30, -120
 	mov	x1, 0
 	.p2align 3,,7
-.L621:
+.L618:
 	mov	x5, x1
 	add	x1, x1, 1
 	ldrb	w3, [x4, x1]
-	cbnz	w3, .L621
+	cbnz	w3, .L618
 	cmp	x1, x2
-	bgt	.L669
+	bgt	.L666
 	adrp	x7, .LC18-1
 	add	x5, x5, 2
 	add	x6, x0, 7
 	add	x7, x7, :lo12:.LC18-1
 	mov	x1, 1
-	b	.L622
+	b	.L619
 	.p2align 2,,3
-.L733:
+.L730:
 	cmp	x5, x1
-	beq	.L732
-.L622:
+	beq	.L729
+.L619:
 	ldrb	w4, [x6, x1]
 	ldrb	w3, [x7, x1]
 	add	x1, x1, 1
 	cmp	w4, w3
-	beq	.L733
-.L669:
+	beq	.L730
+.L666:
 	mov	x3, 0
-	b	.L620
-.L732:
+	b	.L617
+.L729:
 	mov	x0, 4096
 	bl	sdev_alloc
 	mov	x8, 17
@@ -3882,7 +3874,7 @@ sdev_read_file:
 	svc #0
 // 0 "" 2
 #NO_APP
-	tbnz	x0, #63, .L717
+	tbnz	x0, #63, .L714
 	ldp	x29, x30, [sp], 128
 	.cfi_remember_state
 	.cfi_restore 30
@@ -3890,7 +3882,7 @@ sdev_read_file:
 	.cfi_def_cfa_offset 0
 	mov	x0, x6
 	b	sdev_from_cstr
-.L727:
+.L724:
 	.cfi_restore_state
 	bl	sdev_args
 	ldp	x29, x30, [sp], 128
@@ -3902,7 +3894,7 @@ sdev_read_file:
 	add	x1, x1, :lo12:.LANCHOR1
 	add	x1, x1, 328
 	b	sdev_join
-.L721:
+.L718:
 	.cfi_restore_state
 	sub	x2, x2, #9
 	mov	x1, 9
@@ -3916,7 +3908,7 @@ sdev_read_file:
 	mov	x15, x0
 	bl	sdev_index_of
 	mov	x19, x0
-	tbnz	x0, #63, .L734
+	tbnz	x0, #63, .L731
 	mov	x2, x19
 	mov	x1, 0
 	mov	x0, x15
@@ -3930,7 +3922,7 @@ sdev_read_file:
 	sub	x2, x2, #1
 	bl	sdev_substr
 	mov	x15, x0
-.L629:
+.L626:
 	mov	x8, 172
 	mov	x0, 0
 	mov	x1, 0
@@ -3952,7 +3944,7 @@ sdev_read_file:
 	mov	x1, x15
 	mov	x19, x0
 	bl	sdev_write_file
-	cbz	x0, .L718
+	cbz	x0, .L715
 	mov	x0, x19
 	bl	sdev_cstr
 	mov	x8, 220
@@ -3970,9 +3962,9 @@ sdev_read_file:
 #NO_APP
 	mov	x6, x0
 	cmp	x0, 0
-	blt	.L718
+	blt	.L715
 	add	x14, sp, 72
-	bne	.L632
+	bne	.L629
 	adrp	x2, .LANCHOR0
 	add	x2, x2, :lo12:.LANCHOR0
 	add	x18, x18, 96
@@ -4003,7 +3995,7 @@ sdev_read_file:
 	svc #0
 // 0 "" 2
 #NO_APP
-.L632:
+.L629:
 	mov	x0, x6
 	mov	x1, x14
 	mov	x8, 260
@@ -4026,7 +4018,7 @@ sdev_read_file:
 	.cfi_restore 29
 	.cfi_def_cfa_offset 0
 	b	sdev_str_int
-.L723:
+.L720:
 	.cfi_def_cfa_offset 128
 	.cfi_offset 29, -128
 	.cfi_offset 30, -120
@@ -4047,13 +4039,13 @@ sdev_read_file:
 	svc #0
 // 0 "" 2
 #NO_APP
-	tbz	x0, #63, .L709
-.L717:
+	tbz	x0, #63, .L706
+.L714:
 	mov	x0, 8
 	bl	sdev_alloc
 	mov	x18, x0
 	str	xzr, [x0]
-.L607:
+.L604:
 	mov	x0, x18
 	ldp	x29, x30, [sp], 128
 	.cfi_remember_state
@@ -4061,7 +4053,7 @@ sdev_read_file:
 	.cfi_restore 29
 	.cfi_def_cfa_offset 0
 	ret
-.L709:
+.L706:
 	.cfi_restore_state
 	mov	x8, 220
 	mov	x0, 17
@@ -4072,9 +4064,9 @@ sdev_read_file:
 #NO_APP
 	mov	x15, x0
 	cmp	x0, 0
-	blt	.L717
+	blt	.L714
 	add	x14, sp, 72
-	bne	.L639
+	bne	.L636
 	mov	x8, 57
 	ldrsw	x0, [sp, 64]
 #APP
@@ -4130,7 +4122,7 @@ sdev_read_file:
 	svc #0
 // 0 "" 2
 #NO_APP
-.L639:
+.L636:
 	ldrsw	x0, [sp, 68]
 	mov	x8, 57
 	mov	x1, 0
@@ -4177,16 +4169,16 @@ sdev_read_file:
 	mov	x1, x18
 	bl	sdev_concat
 	mov	x18, x0
-	b	.L607
-.L734:
+	b	.L604
+.L731:
 	.cfi_offset 19, -112
 	.cfi_offset 20, -104
 	mov	x0, 1
 	bl	sdev_alloc
 	mov	x20, x0
 	strb	wzr, [x0]
-	b	.L629
-.L718:
+	b	.L626
+.L715:
 	ldp	x19, x20, [sp, 16]
 	.cfi_restore 20
 	.cfi_restore 19
@@ -4196,7 +4188,7 @@ sdev_read_file:
 	.cfi_restore 29
 	.cfi_def_cfa_offset 0
 	b	sdev_str_int
-.L725:
+.L722:
 	.cfi_def_cfa_offset 128
 	.cfi_offset 29, -128
 	.cfi_offset 30, -120
@@ -4220,7 +4212,7 @@ sdev_read_file:
 // 0 "" 2
 #NO_APP
 	mov	x22, x0
-	tbnz	x0, #63, .L735
+	tbnz	x0, #63, .L732
 	mov	x0, 32768
 	stp	x19, x20, [sp, 16]
 	.cfi_offset 20, -104
@@ -4245,27 +4237,27 @@ sdev_read_file:
 #NO_APP
 	mov	x20, x0
 	cmp	x0, 0
-	ble	.L644
+	ble	.L641
 	adrp	x21, .LANCHOR1
 	add	x21, x21, :lo12:.LANCHOR1
 	add	x21, x21, 328
 	str	x23, [sp, 48]
 	.cfi_offset 23, -80
 	.p2align 3,,7
-.L649:
+.L646:
 	mov	x15, 0
-	b	.L648
+	b	.L645
 	.p2align 2,,3
-.L647:
+.L644:
 	mov	x0, x18
 	mov	x1, x14
 	bl	sdev_concat
 	mov	x18, x0
-.L646:
+.L643:
 	add	x15, x15, x23
 	cmp	x15, x20
-	bge	.L736
-.L648:
+	bge	.L733
+.L645:
 	add	x1, x15, 19
 	add	x2, x19, x15
 	add	x3, x19, x1
@@ -4273,23 +4265,23 @@ sdev_read_file:
 	ldrb	w4, [x19, x1]
 	ldrh	w23, [x2, 16]
 	cmp	w4, 46
-	bne	.L645
+	bne	.L642
 	ldrb	w1, [x3, 1]
-	cbz	w1, .L646
+	cbz	w1, .L643
 	cmp	w1, 46
-	beq	.L737
-.L645:
+	beq	.L734
+.L642:
 	bl	sdev_from_cstr
 	mov	x14, x0
 	ldr	x1, [x18]
-	cbz	x1, .L647
+	cbz	x1, .L644
 	mov	x0, x18
 	mov	x1, x21
 	bl	sdev_concat
 	mov	x18, x0
-	b	.L647
+	b	.L644
 	.p2align 2,,3
-.L736:
+.L733:
 	mov	x0, x22
 	mov	x1, x19
 	mov	x8, 61
@@ -4304,10 +4296,10 @@ sdev_read_file:
 #NO_APP
 	mov	x20, x0
 	cmp	x0, 0
-	bgt	.L649
+	bgt	.L646
 	ldr	x23, [sp, 48]
 	.cfi_restore 23
-.L644:
+.L641:
 	mov	x0, x22
 	mov	x8, 57
 	mov	x1, 0
@@ -4326,18 +4318,18 @@ sdev_read_file:
 	ldp	x21, x22, [sp, 32]
 	.cfi_restore 22
 	.cfi_restore 21
-	b	.L607
+	b	.L604
 	.p2align 2,,3
-.L737:
+.L734:
 	.cfi_offset 19, -112
 	.cfi_offset 20, -104
 	.cfi_offset 21, -96
 	.cfi_offset 22, -88
 	.cfi_offset 23, -80
 	ldrb	w1, [x3, 2]
-	cbz	w1, .L646
-	b	.L645
-.L735:
+	cbz	w1, .L643
+	b	.L642
+.L732:
 	.cfi_restore 19
 	.cfi_restore 20
 	.cfi_restore 23
@@ -4348,7 +4340,7 @@ sdev_read_file:
 	.cfi_restore 21
 	mov	x18, x0
 	str	xzr, [x0]
-	b	.L607
+	b	.L604
 	.cfi_endproc
 .LFE84:
 	.size	sdev_read_file, .-sdev_read_file
@@ -4404,17 +4396,17 @@ sdev_input:
 	mov	x7, x0
 	add	x1, x0, 8
 	mov	x6, 0
-	b	.L742
+	b	.L739
 	.p2align 2,,3
-.L748:
+.L745:
 	ldrb	w2, [x1]
 	add	x1, x1, 1
 	cmp	w2, 10
-	beq	.L741
+	beq	.L738
 	add	x6, x6, 1
 	cmp	x6, 4088
-	beq	.L741
-.L742:
+	beq	.L738
+.L739:
 	mov	x8, 63
 	mov	x0, 0
 	mov	x2, 1
@@ -4427,8 +4419,8 @@ sdev_input:
 // 0 "" 2
 #NO_APP
 	cmp	x0, x2
-	beq	.L748
-.L741:
+	beq	.L745
+.L738:
 	str	x6, [x7]
 	mov	x0, x7
 	ldp	x29, x30, [sp], 16
@@ -4455,27 +4447,27 @@ sdev_env:
 	adrp	x1, .LANCHOR0+1592
 	ldr	x6, [x1, #:lo12:.LANCHOR0+1592]
 	ldr	x5, [x6]
-	cbz	x5, .L750
+	cbz	x5, .L747
 	ldrb	w7, [x0]
-	cbz	w7, .L759
+	cbz	w7, .L756
 	.p2align 3,,7
-.L758:
+.L755:
 	mov	w3, w7
 	mov	x1, 0
-	b	.L757
+	b	.L754
 	.p2align 2,,3
-.L753:
+.L750:
 	ldrb	w3, [x0, x2]
-	cbz	w3, .L752
-.L757:
+	cbz	w3, .L749
+.L754:
 	ldrb	w4, [x5, x1]
 	add	x2, x1, 1
 	mov	x1, x2
 	cmp	w4, w3
-	beq	.L753
+	beq	.L750
 	ldr	x5, [x6, 8]!
-	cbnz	x5, .L758
-.L750:
+	cbnz	x5, .L755
+.L747:
 	mov	x0, 8
 	bl	sdev_alloc
 	str	xzr, [x0]
@@ -4486,23 +4478,23 @@ sdev_env:
 	.cfi_def_cfa_offset 0
 	ret
 	.p2align 2,,3
-.L752:
+.L749:
 	.cfi_restore_state
 	add	x1, x5, x2
 	ldrb	w1, [x1]
 	cmp	w1, 61
-	beq	.L770
-.L755:
+	beq	.L767
+.L752:
 	ldr	x5, [x6, 8]!
-	cbz	x5, .L750
-	cbnz	w7, .L758
-.L759:
+	cbz	x5, .L747
+	cbnz	w7, .L755
+.L756:
 	mov	x1, x5
 	mov	x2, 0
 	ldrb	w1, [x1]
 	cmp	w1, 61
-	bne	.L755
-.L770:
+	bne	.L752
+.L767:
 	ldp	x29, x30, [sp], 16
 	.cfi_restore 30
 	.cfi_restore 29
@@ -4531,8 +4523,8 @@ sdev_exit:
 	svc #0
 // 0 "" 2
 #NO_APP
-.L772:
-	b	.L772
+.L769:
+	b	.L769
 	.cfi_endproc
 .LFE91:
 	.size	sdev_exit, .-sdev_exit
@@ -4584,7 +4576,7 @@ sdev_sleep_ms:
 .LFB93:
 	.cfi_startproc
 	cmp	x0, 0
-	ble	.L778
+	ble	.L775
 	mov	x6, 63439
 	mov	x9, x0
 	movk	x6, 0xe353, lsl 16
@@ -4620,7 +4612,7 @@ sdev_sleep_ms:
 	.cfi_def_cfa_offset 0
 	ret
 	.p2align 2,,3
-.L778:
+.L775:
 	ret
 	.cfi_endproc
 .LFE93:
@@ -4655,12 +4647,12 @@ sdev_init:
 #NO_APP
 	mov	x6, x0
 	cmn	x0, #4095
-	bcs	.L783
+	bcs	.L780
 	mov	x0, 67108864
 	add	x0, x6, x0
 	ret
 	.p2align 2,,3
-.L783:
+.L780:
 	mov	x8, 93
 	mov	x0, 1
 	mov	x1, 0
@@ -4698,8 +4690,8 @@ sdev_finish:
 	svc #0
 // 0 "" 2
 #NO_APP
-.L785:
-	b	.L785
+.L782:
+	b	.L782
 	.cfi_endproc
 .LFE95:
 	.size	sdev_finish, .-sdev_finish

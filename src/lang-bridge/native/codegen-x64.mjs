@@ -52,7 +52,7 @@ function f64bits(v) {
   return b.getBigUint64(0, true).toString();
 }
 
-function typeOf(e, tys, fnTypes) {
+export function typeOf(e, tys, fnTypes) {
   switch (e.k) {
     case 'fnum': return 'float';
     case 'str': return 'str';
@@ -109,7 +109,7 @@ function methodRetType(fnTypes, key) {
 
 // The kind of the elements a list-valued expression holds, as far as the
 // compiler can tell statically.
-function elemTypeOf(e, tys, fnTypes) {
+export function elemTypeOf(e, tys, fnTypes) {
   if (e.k === 'list') return e.items.length ? typeOf(e.items[0], tys, fnTypes) : 'int';
   if (e.k === 'call' && (e.name === 'split' || e.name === 'keys' || e.name === 'args')) return 'str';
   if (e.k === 'ident') return tys.get(`@elem:${e.name}`) || 'int';
@@ -118,7 +118,7 @@ function elemTypeOf(e, tys, fnTypes) {
 
 // Key under which the value kind of `t["k"]` is remembered, so
 // `set t["name"] to "ada"` followed by `say t["name"]` prints text.
-function tomeValKey(e) {
+export function tomeValKey(e) {
   const base = e.target.k === 'ident' ? e.target.name : '?';
   const k = e.idx && e.idx.k === 'str' ? e.idx.v : '?';
   return `@tome:${base}:${k}`;
@@ -127,7 +127,7 @@ function tomeValKey(e) {
 
 // Return type of each user function: the join of its `return` expressions,
 // evaluated with the types known for its own assignments. Params are ints.
-function inferFnTypes(funcs, mainBody = [], classes = null) {
+export function inferFnTypes(funcs, mainBody = [], classes = null) {
   const fnTypes = new Map();
   const globalTys = new Map();
   fnTypes._classes = classes;
@@ -272,7 +272,9 @@ function emitExpr(e, em, locals, tys = new Map(), fnTypes = new Map()) {
   // Every expression leaves its value in %rax.
   switch (e.k) {
     case 'num':
-      em.L(`    movq $${e.v|0}, %rax`);
+      // Words are 64 bits: literals past 32 bits (0x8000_0000) need movabsq.
+      if (e.v === (e.v | 0)) em.L(`    movq $${e.v}, %rax`);
+      else em.L(`    movabsq $${BigInt.asIntN(64, BigInt(Math.trunc(e.v)))}, %rax`);
       return;
     case 'fnum':
       em.L(`    movabsq $${f64bits(e.v)}, %rax`);

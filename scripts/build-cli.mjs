@@ -42,6 +42,16 @@ const rawPlugin = {
   },
 };
 
+// The native backends' own files travel inside the bundle, so a downloaded
+// CLI builds for x86-64, ARM64 and RISC-V with nothing beside it
+// (src/lang-bridge/native/native-files.mjs reads them).
+const NATIVE_FILES = [
+  'runtime.s', 'runtime-arm64.s', 'runtime-aarch64.s', 'runtime-riscv64.s', 'aarch64-virt.ld', 'riscv64-virt.ld',
+  'prelude-aarch64.sdev', 'runtime-common.sdev', 'runtime-float.sdev', 'runtime-aarch64.sdev',
+  'runtime-riscv64.sdev', 'sdev.h',
+];
+const nativeFiles = Object.fromEntries(NATIVE_FILES.map((f) => [f, readFileSync(resolve(root, 'src/lang-bridge/native', f), 'utf8')]));
+
 await build({
   plugins: [rawPlugin],
   // the in-browser AI only runs in the website
@@ -52,7 +62,7 @@ await build({
   platform: 'node',
   target: 'node18',
   format: 'esm',
-  banner: { js: '#!/usr/bin/env node\nimport { createRequire as __cr } from "node:module";\nconst require = __cr(import.meta.url);' },
+  banner: { js: '#!/usr/bin/env node\nimport { createRequire as __cr } from "node:module";\nconst require = __cr(import.meta.url);\nglobalThis.__SDEV_NATIVE_FILES__ = ' + JSON.stringify(nativeFiles) + ';' },
   alias: { '@': resolve(root, 'src') },
   define: {
     'import.meta.env.VITE_SUPABASE_URL': JSON.stringify(envValue('VITE_SUPABASE_URL') || 'https://ygzqjekxzvsrkhuqhqbp.supabase.co'),
@@ -67,12 +77,12 @@ await build({
 
 chmodSync(resolve(outDir, 'sdev.mjs'), 0o755);
 
-// Ship the seed VM and the native runtime next to the bundle.
+// Ship the seed VM and the Linux runtimes next to the bundle (the release
+// also publishes them on their own; every native file is embedded as well).
 for (const [from, to] of [
   ['public/wasm/sdev-seed.wasm', 'sdev-seed.wasm'],
   ['src/lang-bridge/native/runtime.s', 'runtime.s'],
-  ['src/lang-bridge/native/runtime-aarch64.s', 'runtime-aarch64.s'],
-  ['src/lang-bridge/native/aarch64-virt.ld', 'aarch64-virt.ld'],
+  ['src/lang-bridge/native/runtime-arm64.s', 'runtime-arm64.s'],
 ]) {
   const src = resolve(root, from);
   if (existsSync(src)) copyFileSync(src, resolve(outDir, to));

@@ -1,0 +1,288 @@
+# SDEV Standard Library: Arenas, Pools & Raw Bytes (v2) — authored in SDEV.
+#
+#   use "lang/stdlib/v2/alloc.sdev"
+#
+# Memory you control, written in plain SDEV over real addresses — no C, no
+# garbage collector. Pair it with shapes to lay structures out in it:
+#
+#   shape Node
+#     value i64
+#     next  u64
+#   end
+#   set nodes to pool_new(size_of(Node), 100)
+#   set n to Node at pool_alloc(nodes)
+#   set n.value to 42
+#   set _ to pool_free(nodes, n)
+#
+# Arenas hand out memory by bumping a pointer and take it all back at once:
+#
+#   arena_new(size)            an arena with `size` bytes of room (from ram_take)
+#   arena_at(addr, size)       an arena over memory you already have; 0 if too small
+#   arena_alloc(a, n)          n zeroed bytes, 8-byte aligned; 0 when it is full
+#   arena_alloc_aligned(a, n, align)   the same at a power-of-two alignment
+#   arena_mark(a)              remember how full it is ...
+#   arena_rewind(a, mark)      ... and give back everything allocated since
+#   arena_reset(a)             give everything back
+#   arena_used(a)  arena_left(a)
+#
+# Pools hand out blocks of one size and take them back one at a time:
+#
+#   pool_new(size, count)      count blocks of `size` bytes (rounded up to 8)
+#   pool_at(addr, bytes, size) a pool laid out in memory you already have
+#   pool_alloc(p)              a zeroed block; 0 when every block is in use
+#   pool_free(p, addr)         1, or 0 (nothing changes) when addr is not a
+#                              block of this pool or is already free
+#   pool_owns(p, addr)         1 if addr is a block of this pool in use
+#   pool_used(p)  pool_left(p)  pool_block_size(p)
+#
+# Neither is safe to share between tasks without a lock (lock_acquire).
+#
+# Raw bytes:
+#
+#   bytes_copy(dst, src, n)    overlapping ranges are fine
+#   bytes_fill(dst, byte, n)
+#   bytes_equal(a, b, n)       1 or 0
+#
+# On the bare-metal targets every peek/poke here is one load or store and
+# ram_take is the runtime's heap; on hosted runtimes they act on the hardware
+# library's simulated memory, so the same programs run (and are tested) there.
+# Nothing is ever given back to ram_take: an arena or pool is reused, not freed.
+
+use "lang/stdlib/v2/hw.sdev"
+
+shape ArenaHead
+  start u64
+  limit u64
+  top   u64
+end
+
+shape PoolHead
+  block u64
+  count u64
+  marks u64
+  data  u64
+  free  u64
+  used  u64
+end
+
+to alloc_round_up with n align
+  return ((n + align - 1) / align) * align
+end
+
+# Zero n bytes at addr (8-byte aligned, n a multiple of 8).
+to alloc_zero with addr n
+  set i to 0
+  while i < n
+    set _ to poke64(addr + i, 0)
+    set i to i + 8
+  end
+  return 0
+end
+
+# ---- arenas -----------------------------------------------------------------
+
+to arena_at with addr size
+  set head to size_of(ArenaHead)
+  set start to alloc_round_up(addr + head, 8)
+  if size < start - addr
+    return 0
+  end
+  set a to ArenaHead at addr
+  set a.start to start
+  set a.limit to addr + size
+  set a.top to start
+  return addr
+end
+
+to arena_new with size
+  set n to alloc_round_up(size, 8) + size_of(ArenaHead)
+  return arena_at(ram_take(n), n)
+end
+
+to arena_alloc_aligned with a n align
+  set a to ArenaHead at a
+  set at to alloc_round_up(a.top, align)
+  set end_at to alloc_round_up(at + n, 8)
+  if n < 0 or end_at > a.limit
+    return 0
+  end
+  set a.top to end_at
+  set _ to alloc_zero(at, end_at - at)
+  return at
+end
+
+to arena_alloc with a n
+  return arena_alloc_aligned(a, n, 8)
+end
+
+to arena_mark with a
+  set a to ArenaHead at a
+  return a.top
+end
+
+to arena_rewind with a mark
+  set a to ArenaHead at a
+  if mark >= a.start and mark <= a.top
+    set a.top to mark
+    return 1
+  end
+  return 0
+end
+
+to arena_reset with a
+  set a to ArenaHead at a
+  set a.top to a.start
+  return 0
+end
+
+to arena_used with a
+  set a to ArenaHead at a
+  return a.top - a.start
+end
+
+to arena_left with a
+  set a to ArenaHead at a
+  return a.limit - a.top
+end
+
+# ---- pools ------------------------------------------------------------------
+
+# Layout: the header, one mark byte per block (1 = in use), then the blocks.
+# A free block holds the address of the next free block in its first 8 bytes.
+to pool_layout with addr block count
+  set p to PoolHead at addr
+  set p.block to block
+  set p.count to count
+  set p.marks to addr + size_of(PoolHead)
+  set p.data to alloc_round_up(p.marks + count, 8)
+  set p.used to 0
+  set p.free to 0
+  set i to count - 1
+  while i >= 0
+    set b to p.data + i * block
+    set _ to poke8(p.marks + i, 0)
+    set _ to poke64(b, p.free)
+    set p.free to b
+    set i to i - 1
+  end
+  return addr
+end
+
+to pool_bytes_for with size count
+  set block to alloc_round_up(size, 8)
+  if block < 8
+    set block to 8
+  end
+  return size_of(PoolHead) + alloc_round_up(count, 8) + count * block
+end
+
+to pool_new with size count
+  set block to alloc_round_up(size, 8)
+  if block < 8
+    set block to 8
+  end
+  return pool_layout(ram_take(pool_bytes_for(size, count)), block, count)
+end
+
+to pool_at with addr bytes size
+  set block to alloc_round_up(size, 8)
+  if block < 8
+    set block to 8
+  end
+  set count to (bytes - size_of(PoolHead) - 8) / (block + 1)
+  while count > 0 and pool_bytes_for(block, count) > bytes
+    set count to count - 1
+  end
+  if count <= 0
+    return 0
+  end
+  return pool_layout(addr, block, count)
+end
+
+to pool_alloc with p
+  set p to PoolHead at p
+  set b to p.free
+  if b is 0
+    return 0
+  end
+  set p.free to peek64(b)
+  set _ to poke8(p.marks + (b - p.data) / p.block, 1)
+  set p.used to p.used + 1
+  set _ to alloc_zero(b, p.block)
+  return b
+end
+
+to pool_owns with p addr
+  set p to PoolHead at p
+  set off to addr - p.data
+  if off < 0 or off >= p.count * p.block or off % p.block is not 0
+    return 0
+  end
+  return peek8(p.marks + off / p.block)
+end
+
+to pool_free with p addr
+  if pool_owns(p, addr) is 0
+    return 0
+  end
+  set p to PoolHead at p
+  set _ to poke8(p.marks + (addr - p.data) / p.block, 0)
+  set _ to poke64(addr, p.free)
+  set p.free to addr
+  set p.used to p.used - 1
+  return 1
+end
+
+to pool_used with p
+  set p to PoolHead at p
+  return p.used
+end
+
+to pool_left with p
+  set p to PoolHead at p
+  return p.count - p.used
+end
+
+to pool_block_size with p
+  set p to PoolHead at p
+  return p.block
+end
+
+# ---- raw bytes --------------------------------------------------------------
+
+to bytes_copy with dst src n
+  if dst > src and dst < src + n
+    set i to n - 1
+    while i >= 0
+      set _ to poke8(dst + i, peek8(src + i))
+      set i to i - 1
+    end
+    return dst
+  end
+  set i to 0
+  while i < n
+    set _ to poke8(dst + i, peek8(src + i))
+    set i to i + 1
+  end
+  return dst
+end
+
+to bytes_fill with dst v n
+  set i to 0
+  while i < n
+    set _ to poke8(dst + i, v)
+    set i to i + 1
+  end
+  return dst
+end
+
+to bytes_equal with a b n
+  set i to 0
+  while i < n
+    if peek8(a + i) is not peek8(b + i)
+      return 0
+    end
+    set i to i + 1
+  end
+  return 1
+end

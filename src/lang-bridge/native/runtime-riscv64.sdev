@@ -1,0 +1,120 @@
+# The RISC-V (machine mode) machine for runtime-common.sdev, written in SDEV:
+# the 16550 serial port, interrupts (software ids 0..15 as a pending mask over
+# the CLINT software interrupt, the timer as id 30, PLIC source n as 32 + n —
+# the ARM64 ids), the CLINT timer and the trap frame a new task starts from.
+# runtime-riscv64.s keeps boot, the trap entry, the register-file save/restore
+# and the scheduler's switch.
+
+# ---- serial port: 16550 at __uart_base ------------------------------------------
+
+to __rt_putc with c
+  set uart to link_addr("__uart_base")
+  while bit_and(peek8(uart + 5), 0x20) is 0          # LSR.THRE: room to send
+    set _ to 0
+  end
+  return poke8(uart, c)                              # THR
+end
+
+# ---- interrupt mask ----------------------------------------------------------------
+
+# mstatus.MIE as it was (8 or 0), then interrupts masked.
+to __rt_irq_save
+  set mie to bit_and(sysreg_read("mstatus"), 8)
+  set _ to interrupts_off()
+  return mie
+end
+
+to __rt_irq_restore with mie
+  if mie is not 0
+    return interrupts_on()
+  end
+  return 0
+end
+
+# ---- interrupts ------------------------------------------------------------------
+
+# Software ids are always enabled; 30 is the timer (mie.MTIE); 32 + n is PLIC
+# source n: priority 1, enabled for hart 0's machine-mode context.
+to __rt_irq_enable with id
+  set saved to __rt_irq_save()
+  if id is 30
+    set _ to sysreg_write("mie", bit_or(sysreg_read("mie"), 0x80))
+  end
+  if id >= 32
+    set src to id - 32
+    set plic to link_addr("__plic_base")
+    set _ to poke32(plic + src * 4, 1)                         # priority
+    set _ to poke32(plic + 0x200000, 0)                        # context 0 threshold
+    set word to plic + 0x2000 + bit_shr(src, 5) * 4            # context 0 enables
+    set _ to poke32(word, bit_or(peek32(word), bit_shl(1, bit_and(src, 31))))
+  end
+  return __rt_irq_restore(saved)
+end
+
+to __rt_irq_disable with id
+  set saved to __rt_irq_save()
+  if id is 30
+    set _ to sysreg_write("mie", bit_and(sysreg_read("mie"), bit_not(0x80)))
+  end
+  if id >= 32
+    set src to id - 32
+    set word to link_addr("__plic_base") + 0x2000 + bit_shr(src, 5) * 4
+    set _ to poke32(word, bit_and(peek32(word), bit_not(bit_shl(1, bit_and(src, 31)))))
+  end
+  return __rt_irq_restore(saved)
+end
+
+# Software interrupt id 0..15 on this hart: mark it pending (the trap entry
+# delivers the lowest first) and raise the CLINT software interrupt.
+to __rt_irq_trigger with id
+  set saved to __rt_irq_save()
+  set pending to link_addr("sdev_soft_pending")
+  set _ to poke64(pending, bit_or(peek64(pending), bit_shl(1, bit_and(id, 15))))
+  set _ to __rt_irq_restore(saved)
+  return poke32(link_addr("__clint_base"), 1)                  # msip
+end
+
+# ---- the CLINT timer ----------------------------------------------------------------
+
+# Fire the timer interrupt `ticks` counts from now; it stays raised until
+# restarted or stopped.
+to __rt_timer_start with ticks
+  set clint to link_addr("__clint_base")
+  return poke64(clint + 0x4000, peek64(clint + 0xbff8) + ticks)   # mtimecmp = mtime + ticks
+end
+
+# Never: also clears a pending tick.
+to __rt_timer_stop
+  return poke64(link_addr("__clint_base") + 0x4000, 0 - 1)
+end
+
+# ---- tasks ------------------------------------------------------------------------------
+
+# Switch tasks every `ticks` timer counts (0: only when they yield).
+to __rt_tasks_preempt with ticks
+  # Stop the timer before giving the timer interrupt back: a tick arriving with
+  # the slice already 0 would find nobody to re-arm it.
+  set _ to __rt_timer_stop()
+  set _ to poke64(link_addr("sdev_slice"), ticks)
+  if ticks is 0
+    return 0
+  end
+  set _ to sysreg_write("mie", bit_or(sysreg_read("mie"), 0x80))
+  set _ to __rt_timer_start(ticks)
+  return interrupts_on()
+end
+
+# The 272-byte trap frame (runtime-riscv64.s SAVE_FRAME: register n at 8n,
+# mepc at 256, mstatus at 264) that "returns" into sdev_task_entry with
+# a0 = arg and a1 = fn, in machine mode with interrupts enabled if `mie` (the
+# spawner's mstatus.MIE, from __rt_irq_save) is set.
+to __rt_task_frame with frame fn arg mie
+  set _ to poke64(frame + 80, arg)                     # a0 (x10)
+  set _ to poke64(frame + 88, fn)                      # a1 (x11)
+  set _ to poke64(frame + 8, 0)                        # ra
+  set _ to poke64(frame + 64, 0)                       # s0
+  set _ to poke64(frame + 256, link_addr("sdev_task_entry"))    # mepc
+  set _ to poke64(frame + 528, 0)                      # fcsr: round to nearest
+  # MPIE = that MIE, MPP = machine mode, FS = Initial (floats on).
+  return poke64(frame + 264, bit_or(bit_shl(mie, 4), 0x3800))
+end

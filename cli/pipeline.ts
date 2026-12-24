@@ -10,6 +10,7 @@ import { resolve, dirname, isAbsolute, relative } from 'node:path';
 import { Lexer } from '@/lang/core/lexer';
 import { Parser } from '@/lang/core/parser';
 import { Interpreter } from '@/lang/runtime/interpreter';
+import { LOWLEVEL_MODULES } from '@/lang/tools/classic-to-v2';
 import type { WebState } from '@/lang/stdlib/web';
 import { stripBoardBlocks } from '@/lang/hardware/strip';
 import { extractBoardBlock } from '@/lang/hardware/transpile';
@@ -374,6 +375,9 @@ export async function runPrepared(
     const { runWasm, WasmSubsetError } = await import('@/lang-bridge/wasm-runtime');
     const used: LibraryBundle[] = [];
     const modules = {
+      // The low-level libraries ship with the CLI (shapes add a `use` for
+      // hw.sdev after the program's own modules are collected).
+      ...LOWLEVEL_MODULES,
       ...(entryPath ? localModules(entryPath, prepared.code) : {}),
       ...(await resolveLibraries(prepared.code, {
         pins: locked ? lockPins(locked.lock) : undefined,

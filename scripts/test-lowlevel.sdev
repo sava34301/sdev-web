@@ -1,0 +1,253 @@
+# Low-level SDEV parity suite — SDEV v2 over the hosted libraries.
+# scripts/test-lowlevel-classic.sdev says the same in classic sdev; the
+# browser and Python runtimes must print exactly what this prints.
+#   node scripts/run-ts.mjs scripts/test-lowlevel-parity.ts
+use "lang/stdlib/v2/hw.sdev"
+use "lang/stdlib/v2/irq.sdev"
+use "lang/stdlib/v2/tasks.sdev"
+use "lang/stdlib/v2/atomic.sdev"
+use "lang/stdlib/v2/alloc.sdev"
+use "lang/stdlib/v2/ffi.sdev"
+
+# -- memory
+set base to ram_take(64)
+say base
+say ram_take(5) - base
+set _ to poke32(base, 0x1234_5678)
+say peek32(base)
+say peek8(base)
+say peek16(base + 2)
+set _ to poke8(base + 8, 300)
+say peek8(base + 8)
+set _ to poke16(base + 10, 0 - 1)
+say peek16(base + 10)
+say peek64(base + 40)
+set _ to poke64(base + 48, 0x7654_3210)
+say peek64(base + 48)
+say peek32(base + 52)
+say barrier()
+say asm("nop")
+
+# -- bits
+say bit_and(12, 10)
+say bit_or(12, 10)
+say bit_xor(12, 10)
+say bit_not(5)
+say bit_shl(3, 4)
+say bit_shr(200, 3)
+say bit_and(0 - 8, 255)
+say bit_or(0 - 16, 3)
+
+# -- system registers and link addresses
+say sysreg_read("mstatus")
+set _ to sysreg_write("mstatus", 8)
+say sysreg_read("mstatus")
+set la to link_addr("__stack_top")
+say la is link_addr("__stack_top")
+say link_addr("other") - la
+
+# -- interrupts and the timer
+set hits to [0]
+to on_interrupt with id
+  say "irq " + str(id)
+  set hits[0] to hits[0] + 1
+  if id is timer_irq()
+    set _ to timer_stop()
+  end
+  return 0
+end
+set _ to irq_trigger(3)
+say hits[0]
+set _ to interrupts_on()
+say hits[0]
+set _ to interrupts_off()
+set _ to irq_trigger(17)
+set _ to irq_trigger(2)
+set _ to interrupts_on()
+say timer_irq()
+say timer_freq()
+set _ to irq_enable(timer_irq())
+set _ to timer_start(1000)
+say timer_now()
+set _ to wait_for_interrupt()
+say timer_now()
+say hits[0]
+say irq_disable(timer_irq())
+
+# -- tasks
+to sum_to with n
+  set total to 0
+  set i to 1
+  while i <= n
+    set total to total + i
+    if i % 10 is 0
+      set _ to task_yield()
+    end
+    set i to i + 1
+  end
+  return total * 10 + task_id()
+end
+set a to task_spawn(ref sum_to, 100)
+set b to task_spawn(ref sum_to, 50)
+say a
+say b
+say task_done(a)
+say task_join(b)
+say task_join(a)
+say task_done(a)
+say task_join(99)
+say task_id()
+say tasks_preempt(100)
+
+# -- atomics and locks
+set w to ram_take(16)
+set _ to atomic_store(w, 5)
+say atomic_add(w, 3)
+say atomic_swap(w, 1)
+say atomic_load(w)
+say atomic_cas(w, 1, 9)
+say atomic_cas(w, 1, 7)
+say atomic_load(w)
+set lk to w + 8
+say lock_try(lk)
+say lock_try(lk)
+set _ to lock_release(lk)
+set _ to lock_acquire(lk)
+say peek32(lk)
+
+# -- arenas, pools and bytes
+set ar to arena_new(64)
+set x to arena_alloc(ar, 10)
+set y to arena_alloc(ar, 3)
+say y - x
+say arena_used(ar)
+say arena_left(ar)
+set mk to arena_mark(ar)
+set _ to arena_alloc_aligned(ar, 8, 32)
+say arena_used(ar)
+say arena_rewind(ar, mk)
+say arena_used(ar)
+say arena_alloc(ar, 100)
+set _ to arena_reset(ar)
+say arena_used(ar)
+set small to ram_take(16)
+say arena_at(small, 16)
+set p to pool_new(12, 3)
+say pool_block_size(p)
+set b1 to pool_alloc(p)
+set b2 to pool_alloc(p)
+set b3 to pool_alloc(p)
+say b2 - b1
+say pool_alloc(p)
+say pool_used(p)
+say pool_left(p)
+say pool_owns(p, b2)
+say pool_free(p, b2)
+say pool_free(p, b2)
+say pool_free(p, b1 + 1)
+say pool_alloc(p) is b2
+set raw to ram_take(256)
+set q to pool_at(raw, 256, 16)
+say pool_left(q)
+set src to ram_take(16)
+set _ to bytes_fill(src, 7, 6)
+set dst to ram_take(16)
+set _ to bytes_copy(dst, src, 6)
+say bytes_equal(dst, src, 6)
+set _ to poke8(dst + 2, 1)
+say bytes_equal(dst, src, 6)
+set _ to bytes_copy(src + 1, src, 4)
+say peek8(src + 4)
+
+# -- C stand-ins
+to fake_add3 with a b c
+  return a + b + c
+end
+to square with n
+  return n * n
+end
+to fake_apply with f v
+  return call f(v) * 2
+end
+set _ to c_mock("add3", ref fake_add3)
+set _ to c_mock("apply", ref fake_apply)
+say c_call(c_fn("add3"), [1, 2, 3])
+say c_call(c_fn("apply"), [c_export(ref square), 7])
+set s to c_string("hello")
+say peek8(s)
+say c_text(s)
+say c_text(c_string("ok") + 1)
+
+# -- floats
+say i2f(3) / 2.0
+say f2i(7.9)
+say f2i(0.0 - 7.9)
+say fabs(0.0 - 2.5)
+say fsqrt(2.0)
+say fsin(0.5)
+say ftan(0.5)
+say fcos(0.5)
+say fexp(1.0)
+say flog(10.0)
+say fpow(2.0, 0.5)
+say fceil(1.2)
+say ffloor(0.0 - 1.2)
+say fround(2.5)
+say fround(3.5)
+say fneg(1.5)
+# -- shapes
+shape Point
+  x i32
+  y i32
+end
+shape Packet
+  tag   u8
+  len   u16
+  temp  i16
+  where Point
+  data  [4] u8
+  wide  u64 at 0x20
+end
+say size_of(Point)
+say size_of(Packet)
+set pk to Packet at ram_take(size_of(Packet))
+set pk.tag to 7
+set pk.len to 513
+set pk.temp to 0 - 5
+set pk.where.x to 0 - 100
+set pk.where.y to 42
+set i to 0
+while i < 4
+  set pk.data[i] to i * 10 + 1
+  set i to i + 1
+end
+set pk.wide to 123456
+say pk.tag
+say pk.len
+say pk.temp
+say pk.where.x + pk.where.y
+say pk.data[3]
+say pk.wide
+say pk.where - pk
+say pk.data - pk
+to total with p
+  set p to Packet at p
+  set s to 0
+  set i to 0
+  while i < 4
+    set s to s + p.data[i]
+    set i to i + 1
+  end
+  return s + p.len
+end
+say total(pk)
+to bump
+  set pk.tag to pk.tag + 1
+  return pk.tag
+end
+say bump()
+if pk.tag > 7
+  set pk.len to 1
+end
+say pk.len
+say "done"

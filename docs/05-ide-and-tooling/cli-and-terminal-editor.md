@@ -57,11 +57,11 @@ When running `sdev run` without a file argument inside a project root, the CLI a
 | `sdev run [file]` | Execute a program (supports `--runtime v1\|v2`, `--dialect`, `--lang`, `--messages en\|bg\|es\|fr\|de` for error messages, `--no-ext`, `--agent`, `--brain`, `--no-agent`, `--explain`). |
 | `sdev edit <file>` (alias `ide`) | Open the built-in full-screen terminal editor. |
 | `sdev repl` | Start an interactive SDEV session. |
-| `sdev check <file>` | Parse source and report syntax errors without running. |
+| `sdev check <file>` | Parse source and report syntax errors without running, shape mistakes included (classic and v2). |
 | `sdev lint <file> [--target <t>]` | Run the target-aware static linter (`v1 \| v2-wasm \| native-x64 \| arduino-cpp \| web`). |
-| `sdev api [query]` | Search the 881-entry Canonical API Registry (`--module <m>`, `--target <t>`). |
+| `sdev api [query]` | Search the 1149-entry Canonical API Registry (`--module <m>`, `--target <t>`; low-level built-ins: `--module lowlevel`, `--target bare-metal`). |
 | `sdev explain <CODE\|name>` | Explain a diagnostic code (`SDEV001`–`SDEV015`) or API signature. |
-| `sdev doctor` | Verify SDEV home, runtime assets, seed VM, local toolchain, and API registry health. |
+| `sdev doctor` | Verify SDEV home, runtime assets, seed VM, local toolchain (the ARM64 and RISC-V cross toolchains too), and API registry health. |
 | `sdev ast <file>` | Print the parsed AST as JSON. |
 | `sdev fmt <file> [-w]` | Format SDEV source (`-w` writes in place). |
 | `sdev watch <file>` | Re-run automatically when the file changes on disk. |
@@ -111,6 +111,10 @@ language-servers = ["sdev"]
 | `sdev run-bc <file.sdevc>` | Execute a compiled `.sdevc` container on the Seed VM. |
 | `sdev disasm <file>` | Disassemble bytecode into human-readable instructions. |
 | `sdev native <file> [-o out]` | Compile to a standalone native Linux binary for this machine, or another with `--target x64` / `--target arm64` (AArch64; uses the `aarch64-linux-gnu-` binutils on x86-64 hosts). `--emit-asm` writes the `.s` for that target; Windows `.exe` output is `scripts/sdev-native.mjs --target windows`. |
+| `sdev native <file> --target aarch64-none` | Bare-metal ARM64 ELF for QEMU `virt` or a board (`--linker-script <file.ld>`, `--bin <flat.bin>`, `--no-semihost`). The runtimes ship inside the CLI; the cross toolchain is LLVM (`llvm-mc`, `ld.lld`) or the architecture's binutils. See the [bare-metal guide](../06-compiler-and-internals/bare-metal-guide.md). |
+| `sdev native <file> --target riscv64-none` | Bare-metal RISC-V (RV64, machine mode) ELF, same options. |
+| `sdev native <file> --link <file.c\|.o\|.a>` | Link C code for `c_fn` / `c_call` / `c_export` on bare metal (repeatable; `--cc` picks the C compiler). |
+| `sdev native <file> --emit-v2` | `sdev native` builds classic and `!#ai` files by translating them to v2; this writes the translation as `<file>.v2.sdev`. |
 
 ### Files, Dialects, Extensions & Libraries
 

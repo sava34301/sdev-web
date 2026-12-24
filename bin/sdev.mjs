@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { createRequire as __cr } from "node:module";
 const require = __cr(import.meta.url);
+globalThis.__SDEV_NATIVE_FILES__ = {"runtime.s":"# SDEV native runtime — hand-written x86-64 assembly (Linux SysV).\n#\n# Provides:\n#   _start          — ELF entry, calls sdev_main, then exits(0).\n#   sdev_say_int    — prints an int64 in %rdi as decimal + newline.\n#   sdev_say_str    — prints a length-prefixed UTF-8 string.\n#                     %rdi points at [i64 length][bytes...].\n#   sdev_alloc      — bump allocator over one anonymous mmap region.\n#   sdev_concat     — joins two length-prefixed strings into a fresh one.\n#   sdev_chr        — one-byte string from a code point (0..255).\n#   sdev_str_int    — decimal text for an int64, as a heap string.\n#\n# Heap values (Milestone 6c):\n#   string = [i64 byte-length][bytes...]\n#   list   = [i64 element-count][i64 elements...]\n# Both are just a length word followed by payload, so `length(x)` is a\n# single load regardless of which one you hand it.\n#\n# No libc. All syscalls direct.\n\n    .text\n    .globl _start\n\n_start:\n    movq (%rsp), %rax               # argc\n    movq %rax, sdev_argc(%rip)\n    leaq 8(%rsp), %rcx              # argv\n    movq %rcx, sdev_argv(%rip)\n    incq %rax                       # skip argv[0..argc-1] + NULL\n    leaq (%rcx,%rax,8), %rcx\n    movq %rcx, sdev_envp(%rip)\n    call sdev_main\n    movq $60, %rax          # sys_exit\n    movq sdev_exit_code(%rip), %rdi\n    syscall\n\n# ---- sdev_say_str(struct { i64 len; char bytes[len]; } *) ----\n# %rdi = ptr to length-prefixed string\n    .globl sdev_say_str\nsdev_say_str:\n    movq (%rdi), %rdx       # length\n    leaq 8(%rdi), %rsi      # bytes\n    movq $1, %rax           # sys_write\n    movq $1, %rdi           # fd = stdout\n    syscall\n    # newline\n    movq $1, %rax\n    movq $1, %rdi\n    leaq nl(%rip), %rsi\n    movq $1, %rdx\n    syscall\n    ret\n\n# ---- sdev_say_int(i64) ----\n# %rdi = value; writes decimal + newline to stdout.\n    .globl sdev_say_int\nsdev_say_int:\n    pushq %rbp\n    movq %rsp, %rbp\n    subq $32, %rsp                  # buffer[24] + slack\n    movq %rdi, %rax\n    leaq -1(%rbp), %rsi             # end of buffer, we write backwards\n    movb $10, (%rsi)                # trailing newline\n    decq %rsi\n\n    xorl %r8d, %r8d                 # negative flag\n    testq %rax, %rax\n    jns .Ldigits\n    negq %rax\n    movl $1, %r8d\n\n.Ldigits:\n    movq $10, %rcx\n.Ldigit_loop:\n    xorq %rdx, %rdx\n    divq %rcx                       # %rdx = digit, %rax = quotient\n    addb $'0', %dl\n    movb %dl, (%rsi)\n    decq %rsi\n    testq %rax, %rax\n    jnz .Ldigit_loop\n\n    testl %r8d, %r8d\n    jz .Lno_sign\n    movb $'-', (%rsi)\n    decq %rsi\n\n.Lno_sign:\n    incq %rsi                       # now points at first byte to write\n    leaq -1(%rbp), %rdx\n    subq %rsi, %rdx\n    incq %rdx                       # length = end - start + 1\n\n    movq $1, %rax                   # sys_write\n    movq $1, %rdi\n    # %rsi already points at start\n    syscall\n\n    movq %rbp, %rsp\n    popq %rbp\n    ret\n\n# ---- sdev_alloc(i64 size) -> ptr ----\n# Bump allocator. The first call mmaps a 64 MiB anonymous RW region; there\n# is no free — native SDEV programs are short-lived compiler runs.\n    .globl sdev_alloc\nsdev_alloc:\n    pushq %rbp\n    movq %rsp, %rbp\n    testq %rdi, %rdi\n    jnz 1f\n    movq $8, %rdi\n1:  addq $7, %rdi\n    andq $-8, %rdi\n    movq sdev_heap_ptr(%rip), %rax\n    leaq (%rax,%rdi,1), %rcx\n    cmpq sdev_heap_end(%rip), %rcx\n    jbe .Lalloc_fit\n    pushq %rdi\n    movq $268435456, %rsi           # 256 MiB slab\n    cmpq %rsi, %rdi\n    cmovaq %rdi, %rsi\n    pushq %rsi\n    movq $9, %rax                   # sys_mmap\n    xorq %rdi, %rdi                 # addr = NULL\n    movq $3, %rdx                   # PROT_READ|PROT_WRITE\n    movq $16418, %r10               # MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE\n    movq $-1, %r8\n    xorq %r9, %r9\n    syscall\n    popq %rcx\n    popq %rdi\n    leaq (%rax,%rcx,1), %rdx\n    movq %rdx, sdev_heap_end(%rip)\n    leaq (%rax,%rdi,1), %rcx\n.Lalloc_fit:\n    movq %rcx, sdev_heap_ptr(%rip)\n    popq %rbp\n    ret\n\n# ---- sdev_concat(ptr a, ptr b) -> ptr ----\n    .globl sdev_concat\nsdev_concat:\n    testq %rdi, %rdi\n    jnz .Lcat_rdi_ok\n    leaq .Lstr_empty(%rip), %rdi\n.Lcat_rdi_ok:\n    testq %rsi, %rsi\n    jnz .Lcat_rsi_ok\n    leaq .Lstr_empty(%rip), %rsi\n.Lcat_rsi_ok:\n    pushq %rbp\n    movq %rsp, %rbp\n    pushq %rbx\n    pushq %r12\n    pushq %r13\n    pushq %r14\n    movq %rdi, %r12\n    movq %rsi, %r13\n    movq (%r12), %rbx\n    addq (%r13), %rbx\n    leaq 8(%rbx), %rdi\n    call sdev_alloc\n    movq %rax, %r14\n    movq %rbx, (%r14)\n    leaq 8(%r14), %rdi\n    movq (%r12), %rcx\n    leaq 8(%r12), %rsi\n    testq %rcx, %rcx\n    jz .Lcat_b\n.Lcat_a_loop:\n    movb (%rsi), %dl\n    movb %dl, (%rdi)\n    incq %rsi\n    incq %rdi\n    decq %rcx\n    jnz .Lcat_a_loop\n.Lcat_b:\n    movq (%r13), %rcx\n    leaq 8(%r13), %rsi\n    testq %rcx, %rcx\n    jz .Lcat_done\n.Lcat_b_loop:\n    movb (%rsi), %dl\n    movb %dl, (%rdi)\n    incq %rsi\n    incq %rdi\n    decq %rcx\n    jnz .Lcat_b_loop\n.Lcat_done:\n    movq %r14, %rax\n    popq %r14\n    popq %r13\n    popq %r12\n    popq %rbx\n    popq %rbp\n    ret\n\n# ---- sdev_chr(i64 code) -> ptr ----\n    .globl sdev_chr\nsdev_chr:\n    pushq %rbp\n    movq %rsp, %rbp\n    pushq %rbx\n    movq %rdi, %rbx\n    movq $9, %rdi\n    call sdev_alloc\n    movq $1, (%rax)\n    movb %bl, 8(%rax)\n    popq %rbx\n    popq %rbp\n    ret\n\n# ---- sdev_str_int(i64) -> ptr ----\n    .globl sdev_str_int\nsdev_str_int:\n    pushq %rbp\n    movq %rsp, %rbp\n    subq $48, %rsp\n    pushq %rbx\n    pushq %r12\n    movq %rdi, %rax\n    leaq -8(%rbp), %rsi             # write digits backwards\n    xorl %r9d, %r9d\n    testq %rax, %rax\n    jns .Lsi_digits\n    negq %rax\n    movl $1, %r9d\n.Lsi_digits:\n    xorq %r8, %r8                   # digit count\n    movq $10, %rcx\n.Lsi_loop:\n    xorq %rdx, %rdx\n    divq %rcx\n    addb $'0', %dl\n    movb %dl, (%rsi)\n    decq %rsi\n    incq %r8\n    testq %rax, %rax\n    jnz .Lsi_loop\n    testl %r9d, %r9d\n    jz .Lsi_nosign\n    movb $'-', (%rsi)\n    decq %rsi\n    incq %r8\n.Lsi_nosign:\n    incq %rsi\n    movq %rsi, %rbx                 # first byte\n    movq %r8, %r12                  # length\n    movq %r12, %rdi\n    addq $8, %rdi\n    call sdev_alloc\n    movq %r12, (%rax)\n    leaq 8(%rax), %rdi\n    movq %rbx, %rsi\n    movq %r12, %rcx\n.Lsi_copy:\n    movb (%rsi), %dl\n    movb %dl, (%rdi)\n    incq %rsi\n    incq %rdi\n    decq %rcx\n    jnz .Lsi_copy\n    popq %r12\n    popq %rbx\n    movq %rbp, %rsp\n    popq %rbp\n    ret\n\n\n# ===========================================================================\n# Milestone 6d — string library and tomes.\n#\n#   tome = [i64 count][i64 cap][cap * (i64 key-ptr, i64 value)]\n# `length(t)` therefore still reads the header word, like strings and lists.\n# ===========================================================================\n\n# ---- sdev_empty() -> ptr (zero-length string) ----\n    .globl sdev_empty\nsdev_empty:\n    pushq %rbp\n    movq %rsp, %rbp\n    movq $8, %rdi\n    call sdev_alloc\n    movq $0, (%rax)\n    popq %rbp\n    ret\n\n# ---- sdev_str_eq(a, b) -> 0/1 ----\n    .globl sdev_str_eq\nsdev_str_eq:\n    testq %rdi, %rdi\n    jnz .Lseq_rdi_ok\n    leaq .Lstr_empty(%rip), %rdi\n.Lseq_rdi_ok:\n    testq %rsi, %rsi\n    jnz .Lseq_rsi_ok\n    leaq .Lstr_empty(%rip), %rsi\n.Lseq_rsi_ok:\n    movq (%rdi), %rcx\n    cmpq (%rsi), %rcx\n    jne 2f\n    leaq 8(%rdi), %r8\n    leaq 8(%rsi), %r9\n1:  testq %rcx, %rcx\n    jz 3f\n    movb (%r8), %al\n    cmpb (%r9), %al\n    jne 2f\n    incq %r8\n    incq %r9\n    decq %rcx\n    jmp 1b\n2:  xorq %rax, %rax\n    ret\n3:  movq $1, %rax\n    ret\n\n# ---- sdev_index_of(hay, needle) -> index or -1 ----\n    .globl sdev_index_of\nsdev_index_of:\n    testq %rdi, %rdi\n    jnz .Lidx_rdi_ok\n    leaq .Lstr_empty(%rip), %rdi\n.Lidx_rdi_ok:\n    testq %rsi, %rsi\n    jnz .Lidx_rsi_ok\n    leaq .Lstr_empty(%rip), %rsi\n.Lidx_rsi_ok:\n    pushq %rbx\n    movq (%rdi), %r10\n    movq (%rsi), %r11\n    leaq 8(%rdi), %r8\n    leaq 8(%rsi), %r9\n    xorq %rax, %rax\n1:  movq %rax, %rcx\n    addq %r11, %rcx\n    cmpq %r10, %rcx\n    jg 4f\n    xorq %rdx, %rdx\n2:  cmpq %r11, %rdx\n    jge 3f\n    movq %rax, %rcx\n    addq %rdx, %rcx\n    movb (%r8,%rcx,1), %bl\n    cmpb (%r9,%rdx,1), %bl\n    jne 5f\n    incq %rdx\n    jmp 2b\n3:  popq %rbx\n    ret\n5:  incq %rax\n    jmp 1b\n4:  movq $-1, %rax\n    popq %rbx\n    ret\n\n# ---- sdev_contains(hay, needle) -> 0/1 ----\n    .globl sdev_contains\nsdev_contains:\n    pushq %rbp\n    movq %rsp, %rbp\n    call sdev_index_of\n    xorq %rcx, %rcx\n    testq %rax, %rax\n    setns %cl\n    movq %rcx, %rax\n    popq %rbp\n    ret\n\n# ---- sdev_substr(s, start, len) -> ptr ----\n    .globl sdev_substr\nsdev_substr:\n    testq %rdi, %rdi\n    jnz .Lsub_rdi_ok\n    leaq .Lstr_empty(%rip), %rdi\n.Lsub_rdi_ok:\n    pushq %rbp\n    movq %rsp, %rbp\n    pushq %rbx\n    pushq %r12\n    pushq %r13\n    pushq %r14\n    movq %rdi, %r12\n    movq %rsi, %r13\n    movq %rdx, %r14\n    movq (%r12), %rbx\n    testq %r13, %r13\n    jns 1f\n    xorq %r13, %r13\n1:  cmpq %rbx, %r13\n    jle 2f\n    movq %rbx, %r13\n2:  testq %r14, %r14\n    jns 3f\n    xorq %r14, %r14\n3:  movq %rbx, %rax\n    subq %r13, %rax\n    cmpq %rax, %r14\n    jle 4f\n    movq %rax, %r14\n4:  leaq 8(%r14), %rdi\n    call sdev_alloc\n    movq %r14, (%rax)\n    pushq %rax\n    leaq 8(%rax), %rdi\n    leaq 8(%r12), %rsi\n    addq %r13, %rsi\n    movq %r14, %rcx\n    testq %rcx, %rcx\n    jz 6f\n5:  movb (%rsi), %dl\n    movb %dl, (%rdi)\n    incq %rsi\n    incq %rdi\n    decq %rcx\n    jnz 5b\n6:  popq %rax\n    popq %r14\n    popq %r13\n    popq %r12\n    popq %rbx\n    popq %rbp\n    ret\n\n# ---- sdev_upper(s) / sdev_lower(s) ----\n    .globl sdev_upper\nsdev_upper:\n    pushq %rbp\n    movq %rsp, %rbp\n    pushq %r12\n    movq %rdi, %r12\n    movq (%r12), %rdi\n    addq $8, %rdi\n    call sdev_alloc\n    movq (%r12), %rcx\n    movq %rcx, (%rax)\n    pushq %rax\n    leaq 8(%rax), %rdi\n    leaq 8(%r12), %rsi\n    testq %rcx, %rcx\n    jz 2f\n1:  movb (%rsi), %dl\n    cmpb $'a', %dl\n    jb 3f\n    cmpb $'z', %dl\n    ja 3f\n    subb $32, %dl\n3:  movb %dl, (%rdi)\n    incq %rsi\n    incq %rdi\n    decq %rcx\n    jnz 1b\n2:  popq %rax\n    popq %r12\n    popq %rbp\n    ret\n\n    .globl sdev_lower\nsdev_lower:\n    pushq %rbp\n    movq %rsp, %rbp\n    pushq %r12\n    movq %rdi, %r12\n    movq (%r12), %rdi\n    addq $8, %rdi\n    call sdev_alloc\n    movq (%r12), %rcx\n    movq %rcx, (%rax)\n    pushq %rax\n    leaq 8(%rax), %rdi\n    leaq 8(%r12), %rsi\n    testq %rcx, %rcx\n    jz 2f\n1:  movb (%rsi), %dl\n    cmpb $'A', %dl\n    jb 3f\n    cmpb $'Z', %dl\n    ja 3f\n    addb $32, %dl\n3:  movb %dl, (%rdi)\n    incq %rsi\n    incq %rdi\n    decq %rcx\n    jnz 1b\n2:  popq %rax\n    popq %r12\n    popq %rbp\n    ret\n\n# ---- sdev_trim(s) -> ptr ----\n    .globl sdev_trim\nsdev_trim:\n    pushq %rbp\n    movq %rsp, %rbp\n    pushq %r12\n    pushq %r13\n    movq %rdi, %r12\n    movq (%r12), %r13\n    xorq %rax, %rax\n1:  cmpq %r13, %rax\n    jge 2f\n    movzbq 8(%r12,%rax,1), %rcx\n    cmpq $32, %rcx\n    ja 2f\n    incq %rax\n    jmp 1b\n2:  movq %r13, %rdx\n3:  cmpq %rax, %rdx\n    jle 4f\n    movzbq 7(%r12,%rdx,1), %rcx\n    cmpq $32, %rcx\n    ja 4f\n    decq %rdx\n    jmp 3b\n4:  subq %rax, %rdx\n    movq %rax, %rsi\n    movq %r12, %rdi\n    call sdev_substr\n    popq %r13\n    popq %r12\n    popq %rbp\n    ret\n\n# ---- sdev_replace(s, from, to) -> ptr ----\n    .globl sdev_replace\nsdev_replace:\n    pushq %rbp\n    movq %rsp, %rbp\n    pushq %rbx\n    pushq %r12\n    pushq %r13\n    pushq %r14\n    pushq %r15\n    movq %rdi, %r12\n    movq %rsi, %r13\n    movq %rdx, %r14\n    call sdev_empty\n    movq %rax, %r15\n    xorq %rbx, %rbx\n    cmpq $0, (%r13)\n    je 9f\n1:  movq (%r12), %rdx\n    subq %rbx, %rdx\n    movq %r12, %rdi\n    movq %rbx, %rsi\n    call sdev_substr\n    pushq %rax\n    movq %rax, %rdi\n    movq %r13, %rsi\n    call sdev_index_of\n    testq %rax, %rax\n    js 8f\n    movq %rax, %rcx\n    movq (%rsp), %rdi\n    xorq %rsi, %rsi\n    movq %rcx, %rdx\n    pushq %rcx\n    call sdev_substr\n    movq %r15, %rdi\n    movq %rax, %rsi\n    call sdev_concat\n    movq %rax, %r15\n    movq %r15, %rdi\n    movq %r14, %rsi\n    call sdev_concat\n    movq %rax, %r15\n    popq %rcx\n    popq %rdx\n    addq %rcx, %rbx\n    addq (%r13), %rbx\n    jmp 1b\n8:  popq %rsi\n    movq %r15, %rdi\n    call sdev_concat\n    movq %rax, %r15\n    jmp 10f\n9:  movq %r12, %r15\n10: movq %r15, %rax\n    popq %r15\n    popq %r14\n    popq %r13\n    popq %r12\n    popq %rbx\n    popq %rbp\n    ret\n\n# ---- sdev_split(s, sep) -> list of strings ----\n    .globl sdev_split\nsdev_split:\n    pushq %rbp\n    movq %rsp, %rbp\n    pushq %rbx\n    pushq %r12\n    pushq %r13\n    pushq %r14\n    pushq %r15\n    movq %rdi, %r12\n    movq %rsi, %r13\n    movq (%r12), %rdi\n    addq $2, %rdi\n    shlq $3, %rdi\n    call sdev_alloc\n    movq %rax, %r15\n    xorq %rbx, %rbx\n    xorq %r14, %r14\n    cmpq $0, (%r13)\n    je 8f\n1:  movq (%r12), %rdx\n    subq %rbx, %rdx\n    movq %r12, %rdi\n    movq %rbx, %rsi\n    call sdev_substr\n    pushq %rax\n    movq %rax, %rdi\n    movq %r13, %rsi\n    call sdev_index_of\n    testq %rax, %rax\n    js 7f\n    movq %rax, %rcx\n    movq (%rsp), %rdi\n    xorq %rsi, %rsi\n    movq %rcx, %rdx\n    pushq %rcx\n    call sdev_substr\n    popq %rcx\n    movq %rax, 8(%r15,%r14,8)\n    incq %r14\n    popq %rdx\n    addq %rcx, %rbx\n    addq (%r13), %rbx\n    jmp 1b\n7:  popq %rsi\n    movq %rsi, 8(%r15,%r14,8)\n    incq %r14\n    jmp 9f\n8:  movq %r12, 8(%r15)\n    movq $1, %r14\n9:  movq %r14, (%r15)\n    movq %r15, %rax\n    popq %r15\n    popq %r14\n    popq %r13\n    popq %r12\n    popq %rbx\n    popq %rbp\n    ret\n\n# ---- sdev_join(list, sep) -> str ----\n    .globl sdev_join\nsdev_join:\n    pushq %rbp\n    movq %rsp, %rbp\n    pushq %rbx\n    pushq %r12\n    pushq %r13\n    pushq %r15\n    movq %rdi, %r12\n    movq %rsi, %r13\n    call sdev_empty\n    movq %rax, %r15\n    xorq %rbx, %rbx\n1:  cmpq (%r12), %rbx\n    jge 3f\n    testq %rbx, %rbx\n    jz 2f\n    movq %r15, %rdi\n    movq %r13, %rsi\n    call sdev_concat\n    movq %rax, %r15\n2:  movq %r15, %rdi\n    movq 8(%r12,%rbx,8), %rsi\n    call sdev_concat\n    movq %rax, %r15\n    incq %rbx\n    jmp 1b\n3:  movq %r15, %rax\n    popq %r15\n    popq %r13\n    popq %r12\n    popq %rbx\n    popq %rbp\n    ret\n\n# ---- sdev_tnew() -> tome (32-byte header [count][magic][cap][pairs_ptr], grows 2x) ----\n    .globl sdev_tnew\nsdev_tnew:\n    pushq %rbp\n    movq %rsp, %rbp\n    movq $160, %rdi\n    call sdev_alloc\n    movq $0, (%rax)\n    movabsq $0x53444556544F4D45, %rcx\n    movq %rcx, 8(%rax)\n    movq $8, 16(%rax)\n    leaq 32(%rax), %rcx\n    movq %rcx, 24(%rax)\n    popq %rbp\n    ret\n\n# ---- sdev_lget / sdev_lset (polymorphic list + tome index access) ----\n    .globl sdev_lget\nsdev_lget:\n    movabsq $0x53444556544F4D45, %rcx\n    cmpq %rcx, 8(%rdi)\n    je sdev_tget\n    movq 8(%rdi,%rsi,8), %rax\n    ret\n\n    .globl sdev_lset\nsdev_lset:\n    movabsq $0x53444556544F4D45, %rcx\n    cmpq %rcx, 8(%rdi)\n    je sdev_tset\n    movq %rdx, 8(%rdi,%rsi,8)\n    ret\n\n# ---- sdev_tfind(t, k) -> pair index or -1 ----\n    .globl sdev_tfind\nsdev_tfind:\n    pushq %rbp\n    movq %rsp, %rbp\n    pushq %rbx\n    pushq %r12\n    pushq %r13\n    movq %rdi, %r12\n    movq %rsi, %r13\n    xorq %rbx, %rbx\n1:  cmpq (%r12), %rbx\n    jge 2f\n    movq 24(%r12), %rcx\n    movq %rbx, %rax\n    shlq $4, %rax\n    movq (%rcx,%rax,1), %rdi\n    movq %r13, %rsi\n    call sdev_str_eq\n    testq %rax, %rax\n    jnz 3f\n    incq %rbx\n    jmp 1b\n2:  movq $-1, %rax\n    jmp 4f\n3:  movq %rbx, %rax\n4:  popq %r13\n    popq %r12\n    popq %rbx\n    popq %rbp\n    ret\n\n# ---- sdev_tset(t, k, v) -> t ----\n    .globl sdev_tset\nsdev_tset:\n    pushq %rbp\n    movq %rsp, %rbp\n    pushq %rbx\n    pushq %r12\n    pushq %r13\n    pushq %r14\n    movq %rdi, %r12\n    movq %rsi, %r13\n    movq %rdx, %r14\n    call sdev_tfind\n    testq %rax, %rax\n    jns 1f\n    movq (%r12), %rax\n    cmpq 16(%r12), %rax\n    jl .Ltset_put\n    movq 16(%r12), %rbx\n    shlq $1, %rbx\n    movq %rbx, %rdi\n    shlq $4, %rdi\n    call sdev_alloc\n    movq 24(%r12), %rsi\n    movq %rax, %rdi\n    movq (%r12), %rcx\n    shlq $1, %rcx\n    rep movsq\n    movq %rbx, 16(%r12)\n    movq %rax, 24(%r12)\n.Ltset_put:\n    movq (%r12), %rax\n    leaq 1(%rax), %rdx\n    movq %rdx, (%r12)\n    shlq $4, %rax\n    movq 24(%r12), %rcx\n    movq %r13, (%rcx,%rax,1)\n    movq %r14, 8(%rcx,%rax,1)\n    jmp 2f\n1:  shlq $4, %rax\n    movq 24(%r12), %rcx\n    movq %r14, 8(%rcx,%rax,1)\n2:  movq %r12, %rax\n    popq %r14\n    popq %r13\n    popq %r12\n    popq %rbx\n    popq %rbp\n    ret\n\n# ---- sdev_tget(t, k) -> value (0 when absent) ----\n    .globl sdev_tget\nsdev_tget:\n    pushq %rbp\n    movq %rsp, %rbp\n    pushq %r12\n    movq %rdi, %r12\n    call sdev_tfind\n    testq %rax, %rax\n    js 1f\n    shlq $4, %rax\n    movq 24(%r12), %rcx\n    movq 8(%rcx,%rax,1), %rax\n    jmp 2f\n1:  xorq %rax, %rax\n2:  popq %r12\n    popq %rbp\n    ret\n\n# ---- sdev_thas(t, k) -> 0/1 ----\n    .globl sdev_thas\nsdev_thas:\n    pushq %rbp\n    movq %rsp, %rbp\n    call sdev_tfind\n    xorq %rcx, %rcx\n    testq %rax, %rax\n    setns %cl\n    movq %rcx, %rax\n    popq %rbp\n    ret\n\n# ---- sdev_tkeys(t) / sdev_tvals(t) -> list ----\n    .globl sdev_tkeys\nsdev_tkeys:\n    pushq %rbp\n    movq %rsp, %rbp\n    pushq %rbx\n    pushq %r12\n    pushq %r13\n    movq %rdi, %r12\n    movq (%r12), %r13\n    leaq 8(,%r13,8), %rdi\n    call sdev_alloc\n    movq %r13, (%rax)\n    movq 24(%r12), %rsi\n    xorq %rbx, %rbx\n1:  cmpq %r13, %rbx\n    jge 2f\n    movq %rbx, %rcx\n    shlq $4, %rcx\n    movq (%rsi,%rcx,1), %rdx\n    movq %rdx, 8(%rax,%rbx,8)\n    incq %rbx\n    jmp 1b\n2:  popq %r13\n    popq %r12\n    popq %rbx\n    popq %rbp\n    ret\n\n    .globl sdev_tvals\nsdev_tvals:\n    pushq %rbp\n    movq %rsp, %rbp\n    pushq %rbx\n    pushq %r12\n    pushq %r13\n    movq %rdi, %r12\n    movq (%r12), %r13\n    leaq 8(,%r13,8), %rdi\n    call sdev_alloc\n    movq %r13, (%rax)\n    movq 24(%r12), %rsi\n    xorq %rbx, %rbx\n1:  cmpq %r13, %rbx\n    jge 2f\n    movq %rbx, %rcx\n    shlq $4, %rcx\n    movq 8(%rsi,%rcx,1), %rdx\n    movq %rdx, 8(%rax,%rbx,8)\n    incq %rbx\n    jmp 1b\n2:  popq %r13\n    popq %r12\n    popq %rbx\n    popq %rbp\n    ret\n\n\n# ===========================================================================\n# Milestone 6e — floats.\n#\n# A float value is simply the raw IEEE-754 bit pattern in a 64-bit word; the\n# compiler knows statically which words are floats, so no runtime tag is\n# needed. Every helper below takes and returns those bit patterns in general\n# registers.\n# ===========================================================================\n\n    .section .rodata\n    .align 8\n.LFhalf:  .double 0.5\n.LF1:     .double 1.0\n.LF10:    .double 10.0\n.LF1e6:   .double 1000000.0\n.LF2p32:  .double 4294967296.0\n    .text\n\n# ---- sdev_str_float(bits) -> string, 1..6 fraction digits ----\n    .globl sdev_str_float\nsdev_str_float:\n    pushq %rbp\n    movq %rsp, %rbp\n    pushq %rbx\n    pushq %r12\n    pushq %r13\n    pushq %r14\n    pushq %r15\n    subq $32, %rsp\n    movq %rdi, %xmm0\n    xorq %r12, %r12\n    xorpd %xmm1, %xmm1\n    ucomisd %xmm0, %xmm1        # flags: 0 ? x\n    jbe 1f\n    movq $1, %r12\n    subsd %xmm0, %xmm1\n    movapd %xmm1, %xmm0\n1:  cvttsd2si %xmm0, %rbx       # integer part\n    cvtsi2sdq %rbx, %xmm2\n    subsd %xmm2, %xmm0          # fraction\n    mulsd .LF1e6(%rip), %xmm0\n    addsd .LFhalf(%rip), %xmm0\n    cvttsd2si %xmm0, %r13\n    cmpq $1000000, %r13\n    jl 3f\n    xorq %r13, %r13\n    incq %rbx\n3:  movq %r13, %rax\n    movq $5, %rcx\n    movq $10, %r8\n4:  xorq %rdx, %rdx\n    divq %r8\n    addb $'0', %dl\n    movb %dl, (%rsp,%rcx,1)\n    decq %rcx\n    jns 4b\n    movq $6, %r14\n5:  cmpq $1, %r14\n    jle 6f\n    movq %r14, %rcx\n    decq %rcx\n    cmpb $'0', (%rsp,%rcx,1)\n    jne 6f\n    decq %r14\n    jmp 5b\n6:  leaq 9(%r14), %rdi\n    call sdev_alloc\n    movq %rax, %r15\n    movq %r14, %rcx\n    incq %rcx\n    movq %rcx, (%r15)\n    movb $'.', 8(%r15)\n    leaq 9(%r15), %rdi\n    movq %rsp, %rsi\n    movq %r14, %rcx\n7:  movb (%rsi), %dl\n    movb %dl, (%rdi)\n    incq %rsi\n    incq %rdi\n    decq %rcx\n    jnz 7b\n    movq %rbx, %rdi\n    call sdev_str_int\n    movq %rax, %rdi\n    movq %r15, %rsi\n    call sdev_concat\n    movq %rax, %r15\n    testq %r12, %r12\n    jz 8f\n    movq $45, %rdi\n    call sdev_chr\n    movq %rax, %rdi\n    movq %r15, %rsi\n    call sdev_concat\n    movq %rax, %r15\n8:  movq %r15, %rax\n    addq $32, %rsp\n    popq %r15\n    popq %r14\n    popq %r13\n    popq %r12\n    popq %rbx\n    popq %rbp\n    ret\n\n# ---- sdev_say_float(bits) ----\n    .globl sdev_say_float\nsdev_say_float:\n    pushq %rbp\n    movq %rsp, %rbp\n    call sdev_str_float\n    movq %rax, %rdi\n    call sdev_say_str\n    popq %rbp\n    ret\n\n# ---- sdev_fsqrt / sdev_ffloor / sdev_fceil / sdev_fround ----\n    .globl sdev_fsqrt\nsdev_fsqrt:\n    movq %rdi, %xmm0\n    sqrtsd %xmm0, %xmm0\n    movq %xmm0, %rax\n    ret\n\n    .globl sdev_ffloor\nsdev_ffloor:\n    movq %rdi, %xmm0\n    cvttsd2si %xmm0, %rax       # truncation is toward zero\n    cvtsi2sdq %rax, %xmm1\n    ucomisd %xmm0, %xmm1        # trunc ? x\n    jbe 1f\n    decq %rax\n1:  cvtsi2sdq %rax, %xmm0\n    movq %xmm0, %rax\n    ret\n\n    .globl sdev_fceil\nsdev_fceil:\n    movq %rdi, %xmm0\n    cvttsd2si %xmm0, %rax\n    cvtsi2sdq %rax, %xmm1\n    ucomisd %xmm1, %xmm0        # x ? trunc\n    jbe 1f\n    incq %rax\n1:  cvtsi2sdq %rax, %xmm0\n    movq %xmm0, %rax\n    ret\n\n    # Halves go to the even neighbour (f64.nearest), like the seed VM and the\n    # bare-metal targets: adding and taking away 2^52 rounds |x| in the\n    # default rounding mode. |x| >= 2^52, infinities and NaN are returned as is.\n    .globl sdev_fround\nsdev_fround:\n    movq %rdi, %rax\n    btrq $63, %rax\n    movabsq $0x4330000000000000, %rcx\n    cmpq %rcx, %rax\n    jae 1f\n    movq %rax, %xmm0\n    movq %rcx, %xmm1\n    addsd %xmm1, %xmm0\n    subsd %xmm1, %xmm0\n    movq %xmm0, %rax\n    movq %rdi, %rdx\n    shrq $63, %rdx\n    shlq $63, %rdx\n    orq %rdx, %rax\n    ret\n1:  movq %rdi, %rax\n    ret\n\n# ---- sdev_fsin / sdev_fcos / sdev_flog / sdev_fexp / sdev_fpow ----\n    .globl sdev_fsin\nsdev_fsin:\n    pushq %rdi\n    fldl (%rsp)\n    fsin\n    fstpl (%rsp)\n    popq %rax\n    ret\n\n    .globl sdev_fcos\nsdev_fcos:\n    pushq %rdi\n    fldl (%rsp)\n    fcos\n    fstpl (%rsp)\n    popq %rax\n    ret\n\n    .globl sdev_flog\nsdev_flog:\n    pushq %rdi\n    fldln2\n    fldl (%rsp)\n    fyl2x                       # ln2 * log2(x) = ln x\n    fstpl (%rsp)\n    popq %rax\n    ret\n\n    .globl sdev_fexp\nsdev_fexp:\n    pushq %rdi\n    fldl (%rsp)\n    fldl2e\n    fmulp %st, %st(1)           # y = x * log2(e)\n    fld %st(0)\n    frndint                     # i\n    fxch %st(1)\n    fsub %st(1), %st            # f = y - i, |f| <= 0.5\n    f2xm1\n    fld1\n    faddp %st, %st(1)           # 2^f\n    fscale                      # 2^f * 2^i\n    fstp %st(1)\n    fstpl (%rsp)\n    popq %rax\n    ret\n\n    .globl sdev_fpow\nsdev_fpow:\n    pushq %rsi                  # exponent\n    pushq %rdi                  # base\n    fldl 8(%rsp)\n    fldl (%rsp)\n    fyl2x                       # y * log2(x)\n    fld %st(0)\n    frndint\n    fxch %st(1)\n    fsub %st(1), %st\n    f2xm1\n    fld1\n    faddp %st, %st(1)\n    fscale\n    fstp %st(1)\n    fstpl (%rsp)\n    popq %rax\n    addq $8, %rsp\n    ret\n\n# ---- sdev_random() -> float in [0, 1) — xorshift32, matching the seed VM ----\n    .globl sdev_random\nsdev_random:\n    movl sdev_rng(%rip), %eax\n    testl %eax, %eax\n    jnz 1f\n    movl $2463534242, %eax\n1:  movl %eax, %ecx\n    shll $13, %ecx\n    xorl %ecx, %eax\n    movl %eax, %ecx\n    shrl $17, %ecx\n    xorl %ecx, %eax\n    movl %eax, %ecx\n    shll $5, %ecx\n    xorl %ecx, %eax\n    movl %eax, sdev_rng(%rip)\n    movl %eax, %ecx\n    cvtsi2sdq %rcx, %xmm0\n    divsd .LF2p32(%rip), %xmm0\n    movq %xmm0, %rax\n    ret\n\n# ---- sdev_num(str) -> float bits ----\n    .globl sdev_num\nsdev_num:\n    movq (%rdi), %rcx\n    leaq 8(%rdi), %rsi\n    xorq %r8, %r8\n    xorq %r9, %r9\n    pxor %xmm0, %xmm0\n    testq %rcx, %rcx\n    jz 7f\n    movzbq (%rsi), %rax\n    cmpq $45, %rax\n    jne 1f\n    movq $1, %r9\n    incq %r8\n1:  cmpq %rcx, %r8\n    jge 3f\n    movzbq (%rsi,%r8,1), %rax\n    cmpq $48, %rax\n    jb 3f\n    cmpq $57, %rax\n    ja 3f\n    subq $48, %rax\n    mulsd .LF10(%rip), %xmm0\n    cvtsi2sdq %rax, %xmm1\n    addsd %xmm1, %xmm0\n    incq %r8\n    jmp 1b\n3:  cmpq %rcx, %r8\n    jge 6f\n    movzbq (%rsi,%r8,1), %rax\n    cmpq $46, %rax\n    jne 6f\n    incq %r8\n    movsd .LF1(%rip), %xmm4\n4:  cmpq %rcx, %r8\n    jge 6f\n    movzbq (%rsi,%r8,1), %rax\n    cmpq $48, %rax\n    jb 6f\n    cmpq $57, %rax\n    ja 6f\n    subq $48, %rax\n    divsd .LF10(%rip), %xmm4\n    cvtsi2sdq %rax, %xmm1\n    mulsd %xmm4, %xmm1\n    addsd %xmm1, %xmm0\n    incq %r8\n    jmp 4b\n6:  testq %r9, %r9\n    jz 7f\n    pxor %xmm1, %xmm1\n    subsd %xmm0, %xmm1\n    movapd %xmm1, %xmm0\n7:  movq %xmm0, %rax\n    ret\n\n# ---- Milestone 6f: error handling ------------------------------------------\n# A handler stack of (handler label, saved %rsp, saved %rbp) triples, pushed\n# by `attempt` and popped on normal exit. `throw` unwinds to the innermost\n# entry by restoring the saved stack registers and jumping to the handler\n# with the message pointer in %rax.\n\n# ---- sdev_try_push(handler, rsp, rbp) ----\n    .globl sdev_try_push\nsdev_try_push:\n    movq sdev_hdepth(%rip), %rax\n    cmpq $64, %rax\n    jge 1f\n    leaq sdev_hstack(%rip), %rcx\n    imulq $24, %rax, %r8\n    addq %r8, %rcx\n    movq %rdi, (%rcx)\n    movq %rsi, 8(%rcx)\n    movq %rdx, 16(%rcx)\n    incq %rax\n    movq %rax, sdev_hdepth(%rip)\n1:  ret\n\n# ---- sdev_try_pop() ----\n    .globl sdev_try_pop\nsdev_try_pop:\n    movq sdev_hdepth(%rip), %rax\n    testq %rax, %rax\n    jle 1f\n    decq %rax\n    movq %rax, sdev_hdepth(%rip)\n1:  ret\n\n# ---- sdev_throw(msg) ----\n    .globl sdev_throw\nsdev_throw:\n    movq sdev_hdepth(%rip), %rax\n    testq %rax, %rax\n    jle 2f\n    decq %rax\n    movq %rax, sdev_hdepth(%rip)\n    leaq sdev_hstack(%rip), %rcx\n    imulq $24, %rax, %r8\n    addq %r8, %rcx\n    movq %rdi, %rax             # message lands in %rax for the handler\n    movq 8(%rcx), %rsp\n    movq 16(%rcx), %rbp\n    jmpq *(%rcx)\n2:  # uncaught: print \"uncaught: <msg>\" and exit(1)\n    movq %rdi, %rsi\n    leaq .Luncaught(%rip), %rdi\n    call sdev_concat\n    movq %rax, %rdi\n    call sdev_say_str\n    movq $60, %rax\n    movq $1, %rdi\n    syscall\n\n# ===========================================================================\n# Milestone 6g — host file I/O on the native track.\n#\n#   sdev_cstr(str)              -> null-terminated copy of a heap string\n#   sdev_read_file(path)        -> heap string with the file's bytes (\"\" on error)\n#   sdev_write_file(path, data) -> 1 on success, 0 on error\n#   sdev_file_exists(path)      -> 1/0 (access(F_OK))\n#   sdev_input()                -> one line from stdin, newline stripped\n#\n# All paths go through sdev_cstr because Linux syscalls want NUL-terminated\n# strings while SDEV strings are length-prefixed.\n# ===========================================================================\n\n# ---- sdev_cstr(ptr) -> ptr (NUL-terminated bytes, no length header) ----\n    .globl sdev_cstr\nsdev_cstr:\n    pushq %rbx\n    movq %rdi, %rbx\n    movq (%rbx), %rdi\n    incq %rdi\n    call sdev_alloc\n    movq (%rbx), %rcx\n    xorq %rdx, %rdx\n.Lcstr_loop:\n    cmpq %rcx, %rdx\n    jge .Lcstr_done\n    movzbq 8(%rbx,%rdx,1), %r8\n    movb %r8b, (%rax,%rdx,1)\n    incq %rdx\n    jmp .Lcstr_loop\n.Lcstr_done:\n    movb $0, (%rax,%rdx,1)\n    popq %rbx\n    ret\n\n# ---- sdev_read_file(path) -> str ----\n    .globl sdev_read_file\nsdev_read_file:\n    pushq %rbx\n    pushq %r12\n    pushq %r13\n    pushq %r14\n    movq %rdi, %r12\n    # Check for \"<stdin>\"\n    leaq .Lstr_stdin(%rip), %rsi\n    call sdev_str_eq\n    testq %rax, %rax\n    jnz .Lrf_stdin\n    # Check for \"sdev:args\"\n    movq %r12, %rdi\n    leaq .Lstr_sdev_args(%rip), %rsi\n    call sdev_str_eq\n    testq %rax, %rax\n    jnz .Lrf_sdev_args\n    # Check for \"sdev:cwd\"\n    movq %r12, %rdi\n    leaq .Lstr_sdev_cwd(%rip), %rsi\n    call sdev_str_eq\n    testq %rax, %rax\n    jnz .Lrf_sdev_cwd\n    # Check for \"sdev:run:\" prefix\n    movq %r12, %rdi\n    leaq .Lstr_sdev_run(%rip), %rsi\n    call sdev_index_of\n    testq %rax, %rax\n    jz .Lrf_sdev_run\n    # Check for \"sdev:exec:\" prefix\n    movq %r12, %rdi\n    leaq .Lstr_sdev_exec(%rip), %rsi\n    call sdev_index_of\n    testq %rax, %rax\n    jz .Lrf_sdev_exec\n    # Check for \"sdev:ls:\" prefix\n    movq %r12, %rdi\n    leaq .Lstr_sdev_ls(%rip), %rsi\n    call sdev_index_of\n    testq %rax, %rax\n    jz .Lrf_sdev_ls\n    movq %r12, %rdi\n    call sdev_cstr\n    movq %rax, %rbx\n    jmp .Lrf_open\n\n.Lrf_sdev_args:\n    call sdev_args\n    movq %rax, %rdi\n    leaq .Lstr_nl(%rip), %rsi\n    call sdev_join\n    jmp .Lrf_ret\n\n.Lrf_sdev_cwd:\n    movq $4096, %rdi\n    call sdev_alloc\n    movq %rax, %rbx\n    movq $79, %rax                  # sys_getcwd(buf, 4096)\n    movq %rbx, %rdi\n    movq $4096, %rsi\n    syscall\n    testq %rax, %rax\n    js .Lrf_fail\n    movq %rbx, %rdi\n    call sdev_from_cstr\n    jmp .Lrf_ret\n\n.Lrf_sdev_run:\n    movq %r12, %rdi\n    movq $9, %rsi\n    movq (%r12), %rdx\n    subq $9, %rdx\n    call sdev_substr\n    movq %rax, %r12                 # spec = \"<dir>\\n<prog>\"\n    movq %r12, %rdi\n    leaq .Lstr_nl(%rip), %rsi\n    call sdev_index_of\n    testq %rax, %rax\n    js .Lrf_run_no_nl\n    movq %rax, %r13                 # nl_idx\n    movq %r12, %rdi\n    xorq %rsi, %rsi\n    movq %r13, %rdx\n    call sdev_substr\n    movq %rax, %rdi\n    call sdev_cstr\n    movq %rax, %r14                 # dir_cstr\n    movq %r12, %rdi\n    leaq 1(%r13), %rsi\n    movq (%r12), %rdx\n    subq %rsi, %rdx\n    call sdev_substr\n    movq %rax, %r12                 # prog str\n    jmp .Lrf_run_have_parts\n.Lrf_run_no_nl:\n    leaq .Lstr_empty(%rip), %rdi\n    call sdev_cstr\n    movq %rax, %r14                 # dir_cstr = \"\"\n.Lrf_run_have_parts:\n    movq $39, %rax                  # sys_getpid\n    syscall\n    movq %rax, %rdi\n    call sdev_str_int\n    movq %rax, %rsi\n    leaq .Lstr_tmp_run_pre(%rip), %rdi\n    call sdev_concat\n    movq %rax, %rdi\n    leaq .Lstr_tmp_run_suf(%rip), %rsi\n    call sdev_concat\n    movq %rax, %r13                 # tmp_path str\n    movq %r13, %rdi\n    movq %r12, %rsi\n    call sdev_write_file\n    testq %rax, %rax\n    jz .Lrf_run_err\n    movq %r13, %rdi\n    call sdev_cstr\n    movq %rax, %rbx                 # tmp_cstr\n    movq $57, %rax                  # sys_fork\n    syscall\n    testq %rax, %rax\n    js .Lrf_run_err\n    jz .Lrf_run_child\n    movq %rax, %r12                 # child pid\n    subq $16, %rsp\n    movl $0, (%rsp)\n    movq $61, %rax                  # sys_wait4(pid, &wstatus, 0, NULL)\n    movq %r12, %rdi\n    movq %rsp, %rsi\n    xorq %rdx, %rdx\n    xorq %r10, %r10\n    syscall\n    movl (%rsp), %edi\n    shrl $8, %edi\n    andl $255, %edi\n    addq $16, %rsp\n    call sdev_str_int\n    jmp .Lrf_ret\n.Lrf_run_child:\n    subq $64, %rsp\n    leaq .Lcstr_bin_sh(%rip), %rax\n    movq %rax, (%rsp)\n    leaq .Lcstr_dash_c(%rip), %rax\n    movq %rax, 8(%rsp)\n    leaq .Lcstr_run_sh(%rip), %rax\n    movq %rax, 16(%rsp)\n    movq sdev_argv(%rip), %rcx\n    movq (%rcx), %rax               # argv[0]\n    movq %rax, 24(%rsp)\n    movq %r14, 32(%rsp)             # dir_cstr ($1)\n    movq %rbx, 40(%rsp)             # tmp_cstr ($2)\n    movq $0, 48(%rsp)\n    movq $59, %rax                  # sys_execve(\"/bin/sh\", argv, envp)\n    leaq .Lcstr_bin_sh(%rip), %rdi\n    movq %rsp, %rsi\n    movq sdev_envp(%rip), %rdx\n    syscall\n    movq $60, %rax\n    movq $127, %rdi\n    syscall\n.Lrf_run_err:\n    movq $1, %rdi\n    call sdev_str_int\n    jmp .Lrf_ret\n\n.Lrf_sdev_exec:\n    movq %r12, %rdi\n    movq $10, %rsi\n    movq (%r12), %rdx\n    subq $10, %rdx\n    call sdev_substr\n    movq %rax, %rdi\n    call sdev_cstr\n    movq %rax, %rbx                 # cmd_cstr\n    subq $48, %rsp                  # [0..7]=pipefds, [8..15]=wstatus, [16..47]=argv[4]\n    leaq (%rsp), %rdi\n    movq $22, %rax                  # sys_pipe\n    syscall\n    testq %rax, %rax\n    js .Lrf_exec_fail\n    movq $57, %rax                  # sys_fork\n    syscall\n    testq %rax, %rax\n    js .Lrf_exec_fail\n    jz .Lrf_exec_child\n    # Parent: %rax = child pid\n    movq %rax, %r12\n    movl 4(%rsp), %edi              # close write_fd\n    movq $3, %rax\n    syscall\n    movq $1048576, %r13             # 1 MiB output buffer\n    leaq 8(%r13), %rdi\n    call sdev_alloc\n    movq %rax, %r14                 # out_str\n    xorq %rbx, %rbx                 # bytes read\n.Lrf_exec_read:\n    cmpq %r13, %rbx\n    jge .Lrf_exec_read_done\n    movq $0, %rax                   # sys_read(read_fd, ...)\n    movl (%rsp), %edi\n    leaq 8(%r14,%rbx,1), %rsi\n    movq %r13, %rdx\n    subq %rbx, %rdx\n    syscall\n    testq %rax, %rax\n    jle .Lrf_exec_read_done\n    addq %rax, %rbx\n    jmp .Lrf_exec_read\n.Lrf_exec_read_done:\n    movq %rbx, (%r14)\n    movl (%rsp), %edi               # close read_fd\n    movq $3, %rax\n    syscall\n    movl $0, 8(%rsp)\n    movq $61, %rax                  # sys_wait4(pid, &wstatus, 0, NULL)\n    movq %r12, %rdi\n    leaq 8(%rsp), %rsi\n    xorq %rdx, %rdx\n    xorq %r10, %r10\n    syscall\n    movl 8(%rsp), %edi\n    shrl $8, %edi\n    andl $255, %edi\n    addq $48, %rsp\n    call sdev_str_int\n    movq %rax, %rdi\n    leaq .Lstr_nl(%rip), %rsi\n    call sdev_concat\n    movq %rax, %rdi\n    movq %r14, %rsi\n    call sdev_concat\n    jmp .Lrf_ret\n\n.Lrf_exec_child:\n    movl (%rsp), %edi               # close read_fd\n    movq $3, %rax\n    syscall\n    movl 4(%rsp), %edi              # dup2(write_fd, 1)\n    movq $1, %rsi\n    movq $33, %rax\n    syscall\n    movl 4(%rsp), %edi              # dup2(write_fd, 2)\n    movq $2, %rsi\n    movq $33, %rax\n    syscall\n    movl 4(%rsp), %edi              # close write_fd\n    movq $3, %rax\n    syscall\n    leaq .Lcstr_bin_sh(%rip), %rax\n    movq %rax, 16(%rsp)\n    leaq .Lcstr_dash_c(%rip), %rax\n    movq %rax, 24(%rsp)\n    movq %rbx, 32(%rsp)\n    movq $0, 40(%rsp)\n    movq $59, %rax                  # sys_execve(\"/bin/sh\", argv, envp)\n    leaq .Lcstr_bin_sh(%rip), %rdi\n    leaq 16(%rsp), %rsi\n    movq sdev_envp(%rip), %rdx\n    syscall\n    movq $60, %rax                  # sys_exit(127)\n    movq $127, %rdi\n    syscall\n\n.Lrf_exec_fail:\n    addq $48, %rsp\n    jmp .Lrf_fail\n\n.Lrf_sdev_ls:\n    movq %r12, %rdi\n    movq $8, %rsi\n    movq (%r12), %rdx\n    subq $8, %rdx\n    call sdev_substr\n    movq %rax, %rdi\n    call sdev_cstr\n    movq %rax, %rdi\n    movq $2, %rax                   # sys_open(dir, O_RDONLY, 0)\n    xorq %rsi, %rsi\n    xorq %rdx, %rdx\n    syscall\n    testq %rax, %rax\n    js .Lrf_fail\n    movq %rax, %r12                 # dir fd\n    movq $32768, %rdi\n    call sdev_alloc\n    movq %rax, %r13                 # dirent buffer\n    call sdev_empty\n    movq %rax, %r14                 # accumulated result string\n.Lrf_ls_read:\n    movq $217, %rax                 # sys_getdents64(fd, buf, 32768)\n    movq %r12, %rdi\n    movq %r13, %rsi\n    movq $32768, %rdx\n    syscall\n    testq %rax, %rax\n    jle .Lrf_ls_done\n    movq %rax, %rbx                 # nread\n    pushq %r15\n    xorq %r15, %r15                 # offset in buffer\n.Lrf_ls_entry:\n    cmpq %rbx, %r15\n    jge .Lrf_ls_next_batch\n    leaq 19(%r13,%r15,1), %rdi      # d_name\n    # Skip \".\" and \"..\"\n    cmpb $46, (%rdi)\n    jne .Lrf_ls_keep\n    cmpb $0, 1(%rdi)\n    je .Lrf_ls_step\n    cmpb $46, 1(%rdi)\n    jne .Lrf_ls_keep\n    cmpb $0, 2(%rdi)\n    je .Lrf_ls_step\n.Lrf_ls_keep:\n    call sdev_from_cstr\n    pushq %rax\n    cmpq $0, (%r14)\n    je .Lrf_ls_first\n    movq %r14, %rdi\n    leaq .Lstr_nl(%rip), %rsi\n    call sdev_concat\n    movq %rax, %r14\n.Lrf_ls_first:\n    movq %r14, %rdi\n    popq %rsi\n    call sdev_concat\n    movq %rax, %r14\n.Lrf_ls_step:\n    movzwq 16(%r13,%r15,1), %rax    # d_reclen\n    addq %rax, %r15\n    jmp .Lrf_ls_entry\n.Lrf_ls_next_batch:\n    popq %r15\n    jmp .Lrf_ls_read\n.Lrf_ls_done:\n    movq $3, %rax                   # sys_close(dir_fd)\n    movq %r12, %rdi\n    syscall\n    movq %r14, %rax\n    jmp .Lrf_ret\n\n.Lrf_stdin:\n    # If argv[1] was provided, read that file; otherwise read fd 0 until EOF.\n    cmpq $2, sdev_argc(%rip)\n    jl .Lrf_stdin_fd0\n    movq sdev_argv(%rip), %rax\n    movq 8(%rax), %rbx              # argv[1] is already a NUL-terminated C string\n    jmp .Lrf_open\n\n.Lrf_stdin_fd0:\n    movq $4194304, %r13             # 4 MiB buffer for stdin stream\n    leaq 8(%r13), %rdi\n    call sdev_alloc\n    movq %rax, %rbx\n    xorq %r14, %r14\n.Lrf_stdin_loop:\n    cmpq %r13, %r14\n    jge .Lrf_stdin_done\n    movq $0, %rax                   # sys_read(0, ...)\n    xorq %rdi, %rdi\n    leaq 8(%rbx,%r14,1), %rsi\n    movq %r13, %rdx\n    subq %r14, %rdx\n    syscall\n    testq %rax, %rax\n    jle .Lrf_stdin_done\n    addq %rax, %r14\n    jmp .Lrf_stdin_loop\n.Lrf_stdin_done:\n    movq %r14, (%rbx)\n    movq %rbx, %rax\n    jmp .Lrf_ret\n\n.Lrf_open:\n    movq $2, %rax                   # sys_open\n    movq %rbx, %rdi\n    xorq %rsi, %rsi                 # O_RDONLY\n    xorq %rdx, %rdx\n    syscall\n    testq %rax, %rax\n    js .Lrf_fail\n    movq %rax, %r12                 # fd\n    movq $8, %rax                   # sys_lseek(fd, 0, SEEK_END)\n    movq %r12, %rdi\n    xorq %rsi, %rsi\n    movq $2, %rdx\n    syscall\n    testq %rax, %rax\n    js .Lrf_close_fail\n    movq %rax, %r13                 # size\n    movq $8, %rax                   # rewind\n    movq %r12, %rdi\n    xorq %rsi, %rsi\n    xorq %rdx, %rdx\n    syscall\n    leaq 8(%r13), %rdi\n    call sdev_alloc\n    movq %rax, %rbx\n    movq %r13, (%rbx)\n    xorq %r14, %r14\n.Lrf_loop:\n    cmpq %r13, %r14\n    jge .Lrf_done\n    movq $0, %rax                   # sys_read\n    movq %r12, %rdi\n    leaq 8(%rbx,%r14,1), %rsi\n    movq %r13, %rdx\n    subq %r14, %rdx\n    syscall\n    testq %rax, %rax\n    jle .Lrf_done\n    addq %rax, %r14\n    jmp .Lrf_loop\n.Lrf_done:\n    movq %r14, (%rbx)\n    movq $3, %rax                   # sys_close\n    movq %r12, %rdi\n    syscall\n    movq %rbx, %rax\n    jmp .Lrf_ret\n.Lrf_close_fail:\n    movq $3, %rax\n    movq %r12, %rdi\n    syscall\n.Lrf_fail:\n    call sdev_empty\n.Lrf_ret:\n    popq %r14\n    popq %r13\n    popq %r12\n    popq %rbx\n    ret\n\n# ---- sdev_write_file(path, data) -> 1/0 ----\n    .globl sdev_write_file\nsdev_write_file:\n    pushq %rbx\n    pushq %r12\n    pushq %r13\n    pushq %r14\n    movq %rdi, %r12                 # path\n    movq %rsi, %r13                 # data\n    # Check for \"sdev:err\"\n    leaq .Lstr_sdev_err(%rip), %rsi\n    call sdev_str_eq\n    testq %rax, %rax\n    jnz .Lwf_sdev_err\n    # Check for \"sdev:exit:\" prefix\n    movq %r12, %rdi\n    leaq .Lstr_sdev_exit(%rip), %rsi\n    call sdev_index_of\n    testq %rax, %rax\n    jz .Lwf_sdev_exit\n    # Check for \"sdev:append:\" prefix\n    movq %r12, %rdi\n    leaq .Lstr_sdev_append(%rip), %rsi\n    call sdev_index_of\n    testq %rax, %rax\n    jz .Lwf_sdev_append\n    # Check for \"sdev:rm:\" prefix\n    movq %r12, %rdi\n    leaq .Lstr_sdev_rm(%rip), %rsi\n    call sdev_index_of\n    testq %rax, %rax\n    jz .Lwf_sdev_rm\n    movq %r12, %rdi\n    call sdev_cstr                  # %rdi = path\n    movq %rax, %rbx\n    jmp .Lwf_open\n\n.Lwf_sdev_rm:\n    movq %r12, %rdi\n    movq $8, %rsi\n    movq (%r12), %rdx\n    subq $8, %rdx\n    call sdev_substr\n    movq %rax, %rdi\n    call sdev_cstr\n    movq %rax, %rdi\n    movq $87, %rax                  # sys_unlink(path)\n    syscall\n    movq $1, %rax\n    jmp .Lwf_ret\n\n.Lwf_sdev_append:\n    movq %r12, %rdi\n    movq $12, %rsi\n    movq (%r12), %rdx\n    subq $12, %rdx\n    call sdev_substr\n    movq %rax, %rdi\n    movq %r13, %rsi\n    call sdev_append_file\n    jmp .Lwf_ret\n\n.Lwf_sdev_err:\n    movq $1, %rax                   # sys_write(2, data+8, data.len)\n    movq $2, %rdi\n    leaq 8(%r13), %rsi\n    movq (%r13), %rdx\n    syscall\n    movq $1, %rax\n    jmp .Lwf_ret\n\n.Lwf_sdev_exit:\n    movq %r12, %rdi\n    movq $10, %rsi\n    movq (%r12), %rdx\n    subq $10, %rdx\n    call sdev_substr\n    movq %rax, %rdi\n    call sdev_num\n    movq %rax, %xmm0\n    cvttsd2siq %xmm0, %rax\n    movq %rax, sdev_exit_code(%rip)\n    movq $1, %rax\n    jmp .Lwf_ret\n\n.Lwf_open:\n    movq $2, %rax                   # sys_open\n    movq %rbx, %rdi\n    movq $577, %rsi                 # O_WRONLY|O_CREAT|O_TRUNC\n    movq $420, %rdx                 # 0644\n    syscall\n    testq %rax, %rax\n    js .Lwf_fail\n    movq %rax, %r12                 # fd\n    xorq %r14, %r14\n.Lwf_loop:\n    cmpq (%r13), %r14\n    jge .Lwf_done\n    movq $1, %rax                   # sys_write\n    movq %r12, %rdi\n    leaq 8(%r13,%r14,1), %rsi\n    movq (%r13), %rdx\n    subq %r14, %rdx\n    syscall\n    testq %rax, %rax\n    jle .Lwf_done\n    addq %rax, %r14\n    jmp .Lwf_loop\n.Lwf_done:\n    movq $3, %rax                   # sys_close\n    movq %r12, %rdi\n    syscall\n    movq $1, %rax\n    jmp .Lwf_ret\n.Lwf_fail:\n    xorq %rax, %rax\n.Lwf_ret:\n    popq %r14\n    popq %r13\n    popq %r12\n    popq %rbx\n    ret\n\n# ---- sdev_file_exists(path) -> 1/0 ----\n    .globl sdev_file_exists\nsdev_file_exists:\n    pushq %rbx\n    call sdev_cstr\n    movq %rax, %rdi\n    movq $21, %rax                  # sys_access\n    xorq %rsi, %rsi                 # F_OK\n    syscall\n    xorq %rcx, %rcx\n    testq %rax, %rax\n    sete %cl\n    movq %rcx, %rax\n    popq %rbx\n    ret\n\n# ---- sdev_input() -> str (one line from stdin, newline stripped) ----\n    .globl sdev_input\nsdev_input:\n    pushq %rbx\n    pushq %r12\n    movq $4096, %rdi\n    call sdev_alloc\n    movq %rax, %rbx\n    xorq %r12, %r12\n.Lin_loop:\n    cmpq $4088, %r12\n    jge .Lin_done\n    movq $0, %rax                   # sys_read(stdin, buf+8+n, 1)\n    xorq %rdi, %rdi\n    leaq 8(%rbx,%r12,1), %rsi\n    movq $1, %rdx\n    syscall\n    cmpq $1, %rax\n    jne .Lin_done\n    movzbq 8(%rbx,%r12,1), %rcx\n    cmpq $10, %rcx\n    je .Lin_done\n    incq %r12\n    jmp .Lin_loop\n.Lin_done:\n    movq %r12, (%rbx)\n    movq %rbx, %rax\n    popq %r12\n    popq %rbx\n    ret\n\n\n# ================= Milestone 6h: process / OS layer =================\n\n# ---- sdev_from_cstr(char *) -> str ----\n    .globl sdev_from_cstr\nsdev_from_cstr:\n    pushq %rbx\n    pushq %r12\n    movq %rdi, %rbx\n    xorq %r12, %r12\n.Lfc_len:\n    cmpb $0, (%rbx,%r12,1)\n    je .Lfc_have\n    incq %r12\n    jmp .Lfc_len\n.Lfc_have:\n    leaq 8(%r12), %rdi\n    call sdev_alloc\n    movq %r12, (%rax)\n    xorq %rcx, %rcx\n.Lfc_copy:\n    cmpq %r12, %rcx\n    jge .Lfc_done\n    movzbq (%rbx,%rcx,1), %rdx\n    movb %dl, 8(%rax,%rcx,1)\n    incq %rcx\n    jmp .Lfc_copy\n.Lfc_done:\n    popq %r12\n    popq %rbx\n    ret\n\n# ---- sdev_args() -> list of strings (argv[1..]) ----\n    .globl sdev_args\nsdev_args:\n    pushq %rbx\n    pushq %r12\n    pushq %r13\n    movq sdev_argc(%rip), %r13\n    decq %r13\n    testq %r13, %r13\n    jns .Largs_ok\n    xorq %r13, %r13\n.Largs_ok:\n    movq %r13, %rdi\n    shlq $3, %rdi\n    addq $8, %rdi\n    call sdev_alloc\n    movq %rax, %rbx\n    movq %r13, (%rbx)\n    xorq %r12, %r12\n.Largs_loop:\n    cmpq %r13, %r12\n    jge .Largs_done\n    movq sdev_argv(%rip), %rcx\n    movq 8(%rcx,%r12,8), %rdi       # argv[i+1]\n    call sdev_from_cstr\n    movq %rax, 8(%rbx,%r12,8)\n    incq %r12\n    jmp .Largs_loop\n.Largs_done:\n    movq %rbx, %rax\n    popq %r13\n    popq %r12\n    popq %rbx\n    ret\n\n# ---- sdev_env(str name) -> str value (\"\" when unset) ----\n    .globl sdev_env\nsdev_env:\n    pushq %rbx\n    pushq %r12\n    pushq %r13\n    pushq %r14\n    call sdev_cstr\n    movq %rax, %rbx                 # name as C string\n    movq sdev_envp(%rip), %r12\n.Lenv_next:\n    movq (%r12), %r13               # entry\n    testq %r13, %r13\n    jz .Lenv_miss\n    xorq %r14, %r14\n.Lenv_cmp:\n    movzbq (%rbx,%r14,1), %rax\n    testq %rax, %rax\n    jz .Lenv_name_end\n    movzbq (%r13,%r14,1), %rcx\n    cmpq %rcx, %rax\n    jne .Lenv_advance\n    incq %r14\n    jmp .Lenv_cmp\n.Lenv_name_end:\n    cmpb $61, (%r13,%r14,1)         # '='\n    jne .Lenv_advance\n    leaq 1(%r13,%r14,1), %rdi\n    call sdev_from_cstr\n    jmp .Lenv_ret\n.Lenv_advance:\n    addq $8, %r12\n    jmp .Lenv_next\n.Lenv_miss:\n    call sdev_empty\n.Lenv_ret:\n    popq %r14\n    popq %r13\n    popq %r12\n    popq %rbx\n    ret\n\n# ---- sdev_exit(i64 code) — never returns ----\n    .globl sdev_exit\nsdev_exit:\n    movq $60, %rax\n    syscall\n    hlt\n\n# ---- sdev_now_ms() -> i64 milliseconds since the epoch ----\n    .globl sdev_now_ms\nsdev_now_ms:\n    pushq %rbp\n    movq %rsp, %rbp\n    subq $32, %rsp\n    movq $228, %rax                 # sys_clock_gettime\n    xorq %rdi, %rdi                 # CLOCK_REALTIME\n    leaq -16(%rbp), %rsi\n    syscall\n    movq -16(%rbp), %rax            # seconds\n    movq $1000, %rcx\n    imulq %rcx, %rax\n    movq -8(%rbp), %rdx             # nanoseconds\n    pushq %rax\n    movq %rdx, %rax\n    xorq %rdx, %rdx\n    movq $1000000, %rcx\n    divq %rcx\n    movq %rax, %rcx\n    popq %rax\n    addq %rcx, %rax\n    movq %rbp, %rsp\n    popq %rbp\n    ret\n\n# ---- sdev_sleep_ms(i64 ms) ----\n    .globl sdev_sleep_ms\nsdev_sleep_ms:\n    pushq %rbp\n    movq %rsp, %rbp\n    subq $32, %rsp\n    movq %rdi, %rax\n    testq %rax, %rax\n    jle .Lsleep_done\n    xorq %rdx, %rdx\n    movq $1000, %rcx\n    divq %rcx                       # rax = seconds, rdx = remainder ms\n    movq %rax, -16(%rbp)\n    movq $1000000, %rcx\n    imulq %rcx, %rdx\n    movq %rdx, -8(%rbp)\n    movq $35, %rax                  # sys_nanosleep\n    leaq -16(%rbp), %rdi\n    xorq %rsi, %rsi\n    syscall\n.Lsleep_done:\n    movq %rbp, %rsp\n    popq %rbp\n    ret\n\n# ---- sdev_append_file(path, data) -> 1/0 ----\n    .globl sdev_append_file\nsdev_append_file:\n    pushq %rbx\n    pushq %r12\n    pushq %r13\n    pushq %r14\n    movq %rsi, %r13\n    call sdev_cstr\n    movq %rax, %rbx\n    movq $2, %rax                   # sys_open\n    movq %rbx, %rdi\n    movq $1089, %rsi                # O_WRONLY|O_CREAT|O_APPEND\n    movq $420, %rdx\n    syscall\n    testq %rax, %rax\n    js .Laf_fail\n    movq %rax, %r12\n    xorq %r14, %r14\n.Laf_loop:\n    cmpq (%r13), %r14\n    jge .Laf_done\n    movq $1, %rax\n    movq %r12, %rdi\n    leaq 8(%r13,%r14,1), %rsi\n    movq (%r13), %rdx\n    subq %r14, %rdx\n    syscall\n    testq %rax, %rax\n    jle .Laf_done\n    addq %rax, %r14\n    jmp .Laf_loop\n.Laf_done:\n    movq $3, %rax\n    movq %r12, %rdi\n    syscall\n    movq $1, %rax\n    jmp .Laf_ret\n.Laf_fail:\n    xorq %rax, %rax\n.Laf_ret:\n    popq %r14\n    popq %r13\n    popq %r12\n    popq %rbx\n    ret\n\n# ---- sdev_say_err(str) — write to stderr with newline ----\n    .globl sdev_say_err\nsdev_say_err:\n    movq (%rdi), %rdx\n    leaq 8(%rdi), %rsi\n    movq $1, %rax\n    movq $2, %rdi\n    syscall\n    movq $1, %rax\n    movq $2, %rdi\n    leaq nl(%rip), %rsi\n    movq $1, %rdx\n    syscall\n    ret\n\n# ---- Milestone 6i: sequence + numeric library ----\n\n# ---- sdev_range(int n) -> list [0, 1, ... n-1] ----\n    .globl sdev_range\nsdev_range:\n    pushq %rbx\n    pushq %r12\n    pushq %r13\n    movq %rdi, %r13\n    testq %r13, %r13\n    jns .Lrange_ok\n    xorq %r13, %r13\n.Lrange_ok:\n    movq %r13, %rdi\n    shlq $3, %rdi\n    addq $8, %rdi\n    call sdev_alloc\n    movq %rax, %rbx\n    movq %r13, (%rbx)\n    xorq %r12, %r12\n.Lrange_loop:\n    cmpq %r13, %r12\n    jge .Lrange_done\n    movq %r12, 8(%rbx,%r12,8)\n    incq %r12\n    jmp .Lrange_loop\n.Lrange_done:\n    movq %rbx, %rax\n    popq %r13\n    popq %r12\n    popq %rbx\n    ret\n\n# ---- sdev_sum(list) -> int ----\n    .globl sdev_sum\nsdev_sum:\n    movq (%rdi), %rcx\n    xorq %rax, %rax\n    xorq %rdx, %rdx\n.Lsum_loop:\n    cmpq %rcx, %rdx\n    jge .Lsum_done\n    addq 8(%rdi,%rdx,8), %rax\n    incq %rdx\n    jmp .Lsum_loop\n.Lsum_done:\n    ret\n\n# ---- sdev_ftan(double bits) -> double bits ----\n    .globl sdev_ftan\nsdev_ftan:\n    pushq %rdi\n    fldl (%rsp)\n    fptan\n    fstp %st(0)                 # discard the 1.0 fptan pushes\n    fstpl (%rsp)\n    popq %rax\n    ret\n\n# ---- sdev_fabs / sdev_fneg — sign-bit maths on the raw double word ----\n    .globl sdev_fabs\nsdev_fabs:\n    movq %rdi, %rax\n    btrq $63, %rax\n    ret\n\n    .globl sdev_fneg\nsdev_fneg:\n    movq %rdi, %rax\n    btcq $63, %rax\n    ret\n\n# ---- sdev_i2f(int) -> double bits ----\n    .globl sdev_i2f\nsdev_i2f:\n    cvtsi2sdq %rdi, %xmm0\n    movq %xmm0, %rax\n    ret\n\n# ---- sdev_f2i(double bits) -> int (truncate toward zero) ----\n    .globl sdev_f2i\nsdev_f2i:\n    movq %rdi, %xmm0\n    cvttsd2si %xmm0, %rax\n    ret\n\n# ---- sdev_fbyte(double bits, int i) -> the i-th little-endian byte ----\n    .globl sdev_fbyte\nsdev_fbyte:\n    xorq %rax, %rax\n    cmpq $0, %rsi\n    jl 1f\n    cmpq $7, %rsi\n    jg 1f\n    movq %rsi, %rcx\n    shlq $3, %rcx\n    shrq %cl, %rdi\n    movzbq %dil, %rax\n1:  ret\n\n\n\n\n    .bss\n    .align 8\nsdev_heap_ptr:\n    .quad 0\nsdev_heap_end:\n    .quad 0\nsdev_argc:\n    .quad 0\nsdev_argv:\n    .quad 0\nsdev_envp:\n    .quad 0\nsdev_hdepth:\n    .quad 0\nsdev_hstack:\n    .space 1536\nsdev_rng:\n    .long 0\n    .align 8\nsdev_exit_code:\n    .quad 0\n\n    .section .rodata\nnl: .byte 10\n.Luncaught:\n    .quad 10\n    .ascii \"uncaught: \"\n    .byte 0\n.Lstr_stdin:\n    .quad 7\n    .ascii \"<stdin>\"\n    .byte 0\n.Lstr_sdev_args:\n    .quad 9\n    .ascii \"sdev:args\"\n    .byte 0\n.Lstr_sdev_cwd:\n    .quad 8\n    .ascii \"sdev:cwd\"\n    .byte 0\n.Lstr_sdev_run:\n    .quad 9\n    .ascii \"sdev:run:\"\n    .byte 0\n.Lstr_sdev_rm:\n    .quad 8\n    .ascii \"sdev:rm:\"\n    .byte 0\n.Lstr_tmp_run_pre:\n    .quad 17\n    .ascii \"/tmp/sdev-cx-run-\"\n    .byte 0\n.Lstr_tmp_run_suf:\n    .quad 5\n    .ascii \".sdev\"\n    .byte 0\n.Lcstr_run_sh:\n    .ascii \"d=$(dirname \\\"$0\\\"); if [ -x \\\"$d/sdev-vm\\\" ]; then v=\\\"$d/sdev-vm\\\"; elif [ -x \\\"$d/sdev\\\" ]; then v=\\\"$d/sdev\\\"; else v=sdev-vm; fi; case \\\"$v\\\" in /*) ;; *) v=\\\"$PWD/$v\\\" ;; esac; [ -n \\\"$1\\\" ] && cd \\\"$1\\\"; \\\"$v\\\" \\\"$2\\\"; r=$?; rm -f \\\"$2\\\"; exit $r\"\n    .byte 0\n.Lstr_sdev_err:\n    .quad 8\n    .ascii \"sdev:err\"\n    .byte 0\n.Lstr_sdev_exit:\n    .quad 10\n    .ascii \"sdev:exit:\"\n    .byte 0\n.Lstr_sdev_append:\n    .quad 12\n    .ascii \"sdev:append:\"\n    .byte 0\n.Lstr_sdev_exec:\n    .quad 10\n    .ascii \"sdev:exec:\"\n    .byte 0\n.Lstr_sdev_ls:\n    .quad 8\n    .ascii \"sdev:ls:\"\n    .byte 0\n.Lcstr_bin_sh:\n    .ascii \"/bin/sh\"\n    .byte 0\n.Lcstr_dash_c:\n    .ascii \"-c\"\n    .byte 0\n.Lstr_nl:\n    .quad 1\n    .byte 10\n    .byte 0\n.Lstr_empty:\n    .quad 0\n    .byte 0\n\n","runtime-arm64.s":"// Generated from runtime-arm64.c by scripts/build-runtime-arm64.mjs — do not edit by hand.\n\t.arch armv8-a\n\t.text\n#APP\n\t    .text\n    .globl _start\n_start:\n    mov x0, sp\n    bl sdev_init\n    mov x28, x0\n    mov x29, #0\n    bl sdev_main\n    bl sdev_finish\n\n    .globl sdev_throw\nsdev_throw:\n    adrp x1, sdev_hdepth\n    ldr x2, [x1, :lo12:sdev_hdepth]\n    cmp x2, #0\n    b.le 1f\n    sub x2, x2, #1\n    str x2, [x1, :lo12:sdev_hdepth]\n    adrp x3, sdev_hstack\n    add x3, x3, :lo12:sdev_hstack\n    mov x4, #24\n    madd x3, x2, x4, x3\n    mov x9, x0\n    ldr x28, [x3, #8]\n    ldr x29, [x3, #16]\n    ldr x5, [x3]\n    br x5\n1:  b sdev_uncaught\n\n#NO_APP\n\t.align\t2\n\t.p2align 4,,11\n\t.type\tdexp.part.0, %function\ndexp.part.0:\n.LFB96:\n\t.cfi_startproc\n\tadrp\tx0, .LC0\n\tldr\td1, [x0, #:lo12:.LC0]\n\tfmul\td1, d0, d1\n\tfcmpe\td1, #0.0\n\tbmi\t.L10\n\tfmov\td2, 5.0e-1\n\tfadd\td1, d1, d2\n\tfcvtzs\tx1, d1\n.L4:\n\tadrp\tx0, .LC1\n\tscvtf\td1, x1\n\tfmov\td2, 1.0e+0\n\tldr\td5, [x0, #:lo12:.LC1]\n\tadrp\tx0, .LC2\n\tfmov\td3, d2\n\tldr\td4, [x0, #:lo12:.LC2]\n\tmov\tw0, 1\n\tfmsub\td0, d1, d5, d0\n\tfmsub\td0, d1, d4, d0\n\t.p2align 3,,7\n.L5:\n\tscvtf\td1, w0\n\tadd\tw0, w0, 1\n\tfdiv\td1, d0, d1\n\tfmul\td3, d3, d1\n\tfadd\td2, d2, d3\n\tcmp\tw0, 22\n\tbne\t.L5\n\tcmp\tx1, 1000\n\tble\t.L6\n\tmov\tx0, 9214364837600034816\n\tfmov\td0, x0\n\t.p2align 3,,7\n.L7:\n\tsub\tx1, x1, #1023\n\tfmul\td2, d2, d0\n\tcmp\tx1, 1000\n\tbgt\t.L7\n.L8:\n\tadd\tx1, x1, 1023\n\tfmov\td0, x1\n\tshl\td0, d0, 52\n\tfmul\td0, d2, d0\n\tret\n.L6:\n\tcmn\tx1, #1000\n\tbge\t.L8\n\tmov\tx0, 4503599627370496\n\tfmov\td0, x0\n\t.p2align 3,,7\n.L9:\n\tadd\tx1, x1, 1022\n\tfmul\td2, d2, d0\n\tcmn\tx1, #1000\n\tblt\t.L9\n\tadd\tx1, x1, 1023\n\tfmov\td0, x1\n\tshl\td0, d0, 52\n\tfmul\td0, d2, d0\n\tret\n\t.p2align 2,,3\n.L10:\n\tfmov\td2, 5.0e-1\n\tfsub\td1, d1, d2\n\tfcvtzs\tx1, d1\n\tb\t.L4\n\t.cfi_endproc\n.LFE96:\n\t.size\tdexp.part.0, .-dexp.part.0\n\t.align\t2\n\t.p2align 4,,11\n\t.type\tdlog.part.0, %function\ndlog.part.0:\n.LFB97:\n\t.cfi_startproc\n\tfmov\tx0, d0\n\tubfx\tx1, x0, 52, 11\n\tcbnz\tx1, .L18\n\tmov\tx0, 4850376798678024192\n\tfmov\td1, x0\n\tfmul\td0, d0, d1\n\tfmov\tx0, d0\n\tubfx\tx1, x0, 52, 11\n\tsub\tx1, x1, #54\n.L18:\n\tadrp\tx2, .LC3\n\tand\tx0, x0, 4503599627370495\n\torr\tx0, x0, 4607182418800017408\n\tfmov\td0, x0\n\tldr\td1, [x2, #:lo12:.LC3]\n\tfcmpe\td0, d1\n\tbgt\t.L19\n\tsub\tx1, x1, #1023\n.L20:\n\tfmov\td3, 1.0e+0\n\tmovi\td2, #0\n\tmov\tw0, 1\n\tfsub\td1, d0, d3\n\tfadd\td0, d0, d3\n\tfdiv\td1, d1, d0\n\tfmul\td3, d1, d1\n\t.p2align 3,,7\n.L21:\n\tscvtf\td0, w0\n\tadd\tw0, w0, 2\n\tfdiv\td0, d1, d0\n\tfmul\td1, d1, d3\n\tfadd\td2, d2, d0\n\tcmp\tw0, 61\n\tbne\t.L21\n\tadrp\tx0, .LC1\n\tscvtf\td1, x1\n\tfmov\td4, 2.0e+0\n\tldr\td0, [x0, #:lo12:.LC1]\n\tadrp\tx0, .LC2\n\tldr\td3, [x0, #:lo12:.LC2]\n\tfmul\td0, d1, d0\n\tfmadd\td0, d2, d4, d0\n\tfmadd\td0, d1, d3, d0\n\tret\n\t.p2align 2,,3\n.L19:\n\tfmov\td1, 5.0e-1\n\tsub\tx1, x1, #1022\n\tfmul\td0, d0, d1\n\tb\t.L20\n\t.cfi_endproc\n.LFE97:\n\t.size\tdlog.part.0, .-dlog.part.0\n\t.align\t2\n\t.p2align 4,,11\n\t.type\tdcos, %function\ndcos:\n.LFB52:\n\t.cfi_startproc\n\tadrp\tx0, .LC4\n\tldr\td1, [x0, #:lo12:.LC4]\n\tfmul\td1, d0, d1\n\tfcmpe\td1, #0.0\n\tbmi\t.L35\n\tfmov\td2, 5.0e-1\n\tfadd\td1, d1, d2\n\tfcvtzs\tx0, d1\n.L26:\n\tadrp\tx1, .LC5\n\tscvtf\td2, x0\n\tand\tx0, x0, 3\n\tldr\td1, [x1, #:lo12:.LC5]\n\tadrp\tx1, .LC6\n\tldr\td4, [x1, #:lo12:.LC6]\n\tadrp\tx1, .LC7\n\tfmsub\td1, d2, d1, d0\n\tldr\td3, [x1, #:lo12:.LC7]\n\tfmsub\td1, d2, d4, d1\n\tfmsub\td1, d2, d3, d1\n\tfnmul\td2, d1, d1\n\tcmp\tx0, 1\n\tbeq\t.L32\n\tcmp\tx0, 2\n\tbeq\t.L33\n\tcbnz\tx0, .L34\n\tfmov\td0, 1.0e+0\n\tmov\tw2, 1\n\tmov\tw0, w2\n\tfmov\td3, d0\n\t.p2align 3,,7\n.L30:\n\tmul\tw1, w2, w0\n\tadd\tw0, w0, 1\n\tadd\tw2, w2, 2\n\tlsl\tw1, w1, 1\n\tscvtf\td1, w1\n\tfdiv\td1, d2, d1\n\tfmul\td3, d3, d1\n\tfadd\td0, d0, d3\n\tcmp\tw0, 12\n\tbne\t.L30\n\tret\n\t.p2align 2,,3\n.L33:\n\tfmov\td0, 1.0e+0\n\tmov\tw2, 1\n\tmov\tw0, w2\n\tfmov\td3, d0\n\t.p2align 3,,7\n.L28:\n\tmul\tw1, w2, w0\n\tadd\tw0, w0, 1\n\tadd\tw2, w2, 2\n\tlsl\tw1, w1, 1\n\tscvtf\td1, w1\n\tfdiv\td1, d2, d1\n\tfmul\td3, d3, d1\n\tfadd\td0, d0, d3\n\tcmp\tw0, 12\n\tbne\t.L28\n\tfneg\td0, d0\n.L42:\n\tret\n\t.p2align 2,,3\n.L35:\n\tfmov\td2, 5.0e-1\n\tfsub\td1, d1, d2\n\tfcvtzs\tx0, d1\n\tb\t.L26\n\t.p2align 2,,3\n.L34:\n\tfmov\td0, d1\n\tmov\tw2, 3\n\tmov\tw0, 1\n\t.p2align 3,,7\n.L29:\n\tmul\tw1, w2, w0\n\tadd\tw0, w0, 1\n\tadd\tw2, w2, 2\n\tlsl\tw1, w1, 1\n\tscvtf\td3, w1\n\tfdiv\td3, d2, d3\n\tfmul\td1, d1, d3\n\tfadd\td0, d0, d1\n\tcmp\tw0, 12\n\tbne\t.L29\n\tret\n\t.p2align 2,,3\n.L32:\n\tfmov\td0, d1\n\tmov\tw2, 3\n\t.p2align 3,,7\n.L27:\n\tmul\tw1, w2, w0\n\tadd\tw0, w0, 1\n\tadd\tw2, w2, 2\n\tlsl\tw1, w1, 1\n\tscvtf\td3, w1\n\tfdiv\td3, d2, d3\n\tfmul\td1, d1, d3\n\tfadd\td0, d0, d1\n\tcmp\tw0, 12\n\tbne\t.L27\n\tfneg\td0, d0\n\tb\t.L42\n\t.cfi_endproc\n.LFE52:\n\t.size\tdcos, .-dcos\n\t.align\t2\n\t.p2align 4,,11\n\t.type\tdsin, %function\ndsin:\n.LFB51:\n\t.cfi_startproc\n\tadrp\tx0, .LC4\n\tldr\td1, [x0, #:lo12:.LC4]\n\tfmul\td1, d0, d1\n\tfcmpe\td1, #0.0\n\tbmi\t.L55\n\tfmov\td2, 5.0e-1\n\tfadd\td1, d1, d2\n\tfcvtzs\tx0, d1\n.L46:\n\tadrp\tx1, .LC5\n\tscvtf\td2, x0\n\tand\tx0, x0, 3\n\tldr\td1, [x1, #:lo12:.LC5]\n\tadrp\tx1, .LC6\n\tldr\td4, [x1, #:lo12:.LC6]\n\tadrp\tx1, .LC7\n\tfmsub\td1, d2, d1, d0\n\tldr\td3, [x1, #:lo12:.LC7]\n\tfmsub\td1, d2, d4, d1\n\tfmsub\td1, d2, d3, d1\n\tfnmul\td2, d1, d1\n\tcmp\tx0, 1\n\tbeq\t.L52\n\tcmp\tx0, 2\n\tbeq\t.L53\n\tcbnz\tx0, .L54\n\tfmov\td0, d1\n\tmov\tw2, 3\n\tmov\tw0, 1\n\t.p2align 3,,7\n.L50:\n\tmul\tw1, w2, w0\n\tadd\tw0, w0, 1\n\tadd\tw2, w2, 2\n\tlsl\tw1, w1, 1\n\tscvtf\td3, w1\n\tfdiv\td3, d2, d3\n\tfmul\td1, d1, d3\n\tfadd\td0, d0, d1\n\tcmp\tw0, 12\n\tbne\t.L50\n\tret\n\t.p2align 2,,3\n.L53:\n\tfmov\td0, d1\n\tmov\tw2, 3\n\tmov\tw0, 1\n\t.p2align 3,,7\n.L48:\n\tmul\tw1, w2, w0\n\tadd\tw0, w0, 1\n\tadd\tw2, w2, 2\n\tlsl\tw1, w1, 1\n\tscvtf\td3, w1\n\tfdiv\td3, d2, d3\n\tfmul\td1, d1, d3\n\tfadd\td0, d0, d1\n\tcmp\tw0, 12\n\tbne\t.L48\n\tfneg\td0, d0\n.L62:\n\tret\n\t.p2align 2,,3\n.L55:\n\tfmov\td2, 5.0e-1\n\tfsub\td1, d1, d2\n\tfcvtzs\tx0, d1\n\tb\t.L46\n\t.p2align 2,,3\n.L54:\n\tfmov\td0, 1.0e+0\n\tmov\tw2, 1\n\tmov\tw0, w2\n\tfmov\td3, d0\n\t.p2align 3,,7\n.L49:\n\tmul\tw1, w2, w0\n\tadd\tw0, w0, 1\n\tadd\tw2, w2, 2\n\tlsl\tw1, w1, 1\n\tscvtf\td1, w1\n\tfdiv\td1, d2, d1\n\tfmul\td3, d3, d1\n\tfadd\td0, d0, d3\n\tcmp\tw0, 12\n\tbne\t.L49\n\tfneg\td0, d0\n\tb\t.L62\n\t.p2align 2,,3\n.L52:\n\tfmov\td0, 1.0e+0\n\tmov\tw2, w0\n\tfmov\td3, d0\n\t.p2align 3,,7\n.L47:\n\tmul\tw1, w2, w0\n\tadd\tw0, w0, 1\n\tadd\tw2, w2, 2\n\tlsl\tw1, w1, 1\n\tscvtf\td1, w1\n\tfdiv\td1, d2, d1\n\tfmul\td3, d3, d1\n\tfadd\td0, d0, d3\n\tcmp\tw0, 12\n\tbne\t.L47\n\tret\n\t.cfi_endproc\n.LFE51:\n\t.size\tdsin, .-dsin\n\t.align\t2\n\t.p2align 4,,11\n\t.type\twrite_to, %function\nwrite_to:\n.LFB85:\n\t.cfi_startproc\n\tmov\tx3, x1\n\tmov\tx6, x2\n\tmov\tx1, x0\n\tmov\tx2, x3\n\tmov\tx8, 56\n\tmov\tx0, -100\n\tmov\tx3, 420\n\tmov\tx4, 0\n\tmov\tx5, 0\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tmov\tx7, x0\n\tmov\tx0, 0\n\ttbnz\tx7, #63, .L63\n\tmov\tx1, x6\n\tsxtw\tx6, w7\n\tldr\tx2, [x1], 8\n\tcmp\tx2, 0\n\tbgt\t.L67\n\tb\t.L66\n\t.p2align 2,,3\n.L71:\n\tadd\tx1, x1, x0\n\tcmp\tx2, 0\n\tble\t.L66\n.L67:\n\tmov\tx0, x6\n\tmov\tx8, 64\n\tmov\tx3, 0\n\tmov\tx4, 0\n\tmov\tx5, 0\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tsub\tx2, x2, x0\n\tcmp\tx0, 0\n\tbgt\t.L71\n.L66:\n\tmov\tx0, x7\n\tmov\tx8, 57\n\tmov\tx1, 0\n\tmov\tx2, 0\n\tmov\tx3, 0\n\tmov\tx4, 0\n\tmov\tx5, 0\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tmov\tx0, 1\n.L63:\n\tret\n\t.cfi_endproc\n.LFE85:\n\t.size\twrite_to, .-write_to\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tmemcpy\n\t.type\tmemcpy, %function\nmemcpy:\n.LFB1:\n\t.cfi_startproc\n\tcbz\tx2, .L73\n\tmov\tx3, 0\n\t.p2align 3,,7\n.L74:\n\tldrb\tw4, [x1, x3]\n\tstrb\tw4, [x0, x3]\n\tadd\tx3, x3, 1\n\tcmp\tx3, x2\n\tbne\t.L74\n.L73:\n\tret\n\t.cfi_endproc\n.LFE1:\n\t.size\tmemcpy, .-memcpy\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tmemset\n\t.type\tmemset, %function\nmemset:\n.LFB2:\n\t.cfi_startproc\n\tadd\tx4, x0, x2\n\tand\tw1, w1, 255\n\tmov\tx3, x0\n\tcbz\tx2, .L85\n\t.p2align 3,,7\n.L81:\n\tstrb\tw1, [x3], 1\n\tcmp\tx4, x3\n\tbne\t.L81\n.L85:\n\tret\n\t.cfi_endproc\n.LFE2:\n\t.size\tmemset, .-memset\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_alloc\n\t.type\tsdev_alloc, %function\nsdev_alloc:\n.LFB5:\n\t.cfi_startproc\n\tcbz\tx0, .L90\n\tadd\tx0, x0, 7\n\tand\tx1, x0, -8\n\tmov\tx10, x1\n.L87:\n\tadrp\tx9, .LANCHOR0\n\tadd\tx11, x9, :lo12:.LANCHOR0\n\tldr\tx7, [x9, #:lo12:.LANCHOR0]\n\tldr\tx2, [x11, 8]\n\tadd\tx0, x7, x10\n\tcmp\tx0, x2\n\tbls\t.L88\n\tmov\tx0, 268435456\n\tcmp\tx1, x0\n\tcsel\tx6, x1, x0, ge\n\tmov\tx8, 222\n\tmov\tx1, x6\n\tmov\tx0, 0\n\tmov\tx2, 3\n\tmov\tx3, 16418\n\tmov\tx4, -1\n\tmov\tx5, 0\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tmov\tx7, x0\n\tcmn\tx0, #4095\n\tbcs\t.L91\n.L89:\n\tadd\tx0, x7, x10\n\tadd\tx1, x6, x7\n\tstr\tx1, [x11, 8]\n.L88:\n\tstr\tx0, [x9, #:lo12:.LANCHOR0]\n\tmov\tx0, x7\n\tret\n\t.p2align 2,,3\n.L90:\n\tmov\tx10, 8\n\tmov\tx1, x10\n\tb\t.L87\n\t.p2align 2,,3\n.L91:\n\tmov\tx8, 93\n\tmov\tx0, 1\n\tmov\tx1, 0\n\tmov\tx2, 0\n\tmov\tx3, 0\n\tmov\tx4, 0\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tb\t.L89\n\t.cfi_endproc\n.LFE5:\n\t.size\tsdev_alloc, .-sdev_alloc\n\t.align\t2\n\t.p2align 4,,11\n\t.type\ttome_column, %function\ntome_column:\n.LFB31:\n\t.cfi_startproc\n\tstp\tx29, x30, [sp, -16]!\n\t.cfi_def_cfa_offset 16\n\t.cfi_offset 29, -16\n\t.cfi_offset 30, -8\n\tmov\tx13, x0\n\tmov\tw12, w1\n\tmov\tx29, sp\n\tldr\tx0, [x0]\n\tadd\tx0, x0, 1\n\tlsl\tx0, x0, 3\n\tbl\tsdev_alloc\n\tldr\tx3, [x13]\n\tstr\tx3, [x0]\n\tcmp\tx3, 0\n\tble\t.L92\n\tsbfiz\tx2, x12, 3, 32\n\tmov\tx1, 0\n\t.p2align 3,,7\n.L94:\n\tldr\tx3, [x13, 24]\n\tadd\tx1, x1, 1\n\tldr\tx3, [x3, x2]\n\tstr\tx3, [x0, x1, lsl 3]\n\tadd\tx2, x2, 16\n\tldr\tx3, [x13]\n\tcmp\tx1, x3\n\tblt\t.L94\n.L92:\n\tldp\tx29, x30, [sp], 16\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tret\n\t.cfi_endproc\n.LFE31:\n\t.size\ttome_column, .-tome_column\n\t.align\t2\n\t.p2align 4,,11\n\t.type\tread_fd_all, %function\nread_fd_all:\n.LFB80:\n\t.cfi_startproc\n\tstp\tx29, x30, [sp, -16]!\n\t.cfi_def_cfa_offset 16\n\t.cfi_offset 29, -16\n\t.cfi_offset 30, -8\n\tmov\tx12, x1\n\tsxtw\tx13, w0\n\tmov\tx29, sp\n\tadd\tx0, x1, 8\n\tbl\tsdev_alloc\n\tmov\tx6, 0\n\tmov\tx7, x0\n\tcmp\tx12, 0\n\tbgt\t.L101\n\tb\t.L100\n\t.p2align 2,,3\n.L105:\n\tadd\tx6, x6, x0\n\tcmp\tx12, x6\n\tble\t.L100\n.L101:\n\tadd\tx1, x6, 8\n\tmov\tx0, x13\n\tadd\tx1, x7, x1\n\tsub\tx2, x12, x6\n\tmov\tx8, 63\n\tmov\tx3, 0\n\tmov\tx4, 0\n\tmov\tx5, 0\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tcmp\tx0, 0\n\tbgt\t.L105\n.L100:\n\tstr\tx6, [x7]\n\tmov\tx0, x7\n\tldp\tx29, x30, [sp], 16\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tret\n\t.cfi_endproc\n.LFE80:\n\t.size\tread_fd_all, .-read_fd_all\n\t.align\t2\n\t.p2align 4,,11\n\t.type\tread_regular, %function\nread_regular:\n.LFB83:\n\t.cfi_startproc\n\tstp\tx29, x30, [sp, -16]!\n\t.cfi_def_cfa_offset 16\n\t.cfi_offset 29, -16\n\t.cfi_offset 30, -8\n\tmov\tx1, x0\n\tmov\tx8, 56\n\tmov\tx29, sp\n\tmov\tx0, -100\n\tmov\tx2, 0\n\tmov\tx3, 0\n\tmov\tx4, 0\n\tmov\tx5, 0\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\ttbnz\tx0, #63, .L111\n\tmov\tx14, x0\n\tmov\tx8, 62\n\tmov\tx1, 0\n\tmov\tx2, 2\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tmov\tx6, x0\n\tmov\tx0, x14\n\ttbnz\tx6, #63, .L112\n\tmov\tx2, 0\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tmov\tx1, x6\n\tmov\tw0, w14\n\tbl\tread_fd_all\n\tmov\tx6, x0\n\tmov\tx8, 57\n\tmov\tx0, x14\n\tmov\tx1, 0\n\tmov\tx2, 0\n\tmov\tx3, 0\n\tmov\tx4, 0\n\tmov\tx5, 0\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tmov\tx0, x6\n\tldp\tx29, x30, [sp], 16\n\t.cfi_remember_state\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tret\n\t.p2align 2,,3\n.L112:\n\t.cfi_restore_state\n\tmov\tx8, 57\n\tmov\tx2, 0\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n.L111:\n\tmov\tx0, 8\n\tbl\tsdev_alloc\n\tstr\txzr, [x0]\n\tmov\tx6, x0\n\tmov\tx0, x6\n\tldp\tx29, x30, [sp], 16\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tret\n\t.cfi_endproc\n.LFE83:\n\t.size\tread_regular, .-read_regular\n\t.section\t.rodata.str1.8,\"aMS\",@progbits,1\n\t.align\t3\n.LC8:\n\t.string\t\"\\n\"\n\t.text\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_say_str\n\t.type\tsdev_say_str, %function\nsdev_say_str:\n.LFB7:\n\t.cfi_startproc\n\tmov\tx1, x0\n\tcbz\tx0, .L114\n\tldr\tx2, [x1], 8\n\tcmp\tx2, 0\n\tbgt\t.L115\n\tb\t.L114\n\t.p2align 2,,3\n.L123:\n\tadd\tx1, x1, x0\n\tcmp\tx2, 0\n\tble\t.L114\n.L115:\n\tmov\tx8, 64\n\tmov\tx0, 1\n\tmov\tx3, 0\n\tmov\tx4, 0\n\tmov\tx5, 0\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tsub\tx2, x2, x0\n\tcmp\tx0, 0\n\tbgt\t.L123\n.L114:\n\tadrp\tx1, .LC8\n\tmov\tx2, 1\n\tadd\tx1, x1, :lo12:.LC8\n\tb\t.L117\n\t.p2align 2,,3\n.L124:\n\tadd\tx1, x1, x0\n\tcmp\tx2, 0\n\tble\t.L113\n.L117:\n\tmov\tx8, 64\n\tmov\tx0, 1\n\tmov\tx3, 0\n\tmov\tx4, 0\n\tmov\tx5, 0\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tsub\tx2, x2, x0\n\tcmp\tx0, 0\n\tbgt\t.L124\n.L113:\n\tret\n\t.cfi_endproc\n.LFE7:\n\t.size\tsdev_say_str, .-sdev_say_str\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_say_err\n\t.type\tsdev_say_err, %function\nsdev_say_err:\n.LFB8:\n\t.cfi_startproc\n\tmov\tx1, x0\n\tcbz\tx0, .L126\n\tldr\tx2, [x1], 8\n\tcmp\tx2, 0\n\tbgt\t.L127\n\tb\t.L126\n\t.p2align 2,,3\n.L135:\n\tadd\tx1, x1, x0\n\tcmp\tx2, 0\n\tble\t.L126\n.L127:\n\tmov\tx8, 64\n\tmov\tx0, 2\n\tmov\tx3, 0\n\tmov\tx4, 0\n\tmov\tx5, 0\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tsub\tx2, x2, x0\n\tcmp\tx0, 0\n\tbgt\t.L135\n.L126:\n\tadrp\tx1, .LC8\n\tmov\tx2, 1\n\tadd\tx1, x1, :lo12:.LC8\n\tb\t.L129\n\t.p2align 2,,3\n.L136:\n\tadd\tx1, x1, x0\n\tcmp\tx2, 0\n\tble\t.L125\n.L129:\n\tmov\tx8, 64\n\tmov\tx0, 2\n\tmov\tx3, 0\n\tmov\tx4, 0\n\tmov\tx5, 0\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tsub\tx2, x2, x0\n\tcmp\tx0, 0\n\tbgt\t.L136\n.L125:\n\tret\n\t.cfi_endproc\n.LFE8:\n\t.size\tsdev_say_err, .-sdev_say_err\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_say_int\n\t.type\tsdev_say_int, %function\nsdev_say_int:\n.LFB10:\n\t.cfi_startproc\n\tsub\tsp, sp, #32\n\t.cfi_def_cfa_offset 32\n\tcmp\tx0, 0\n\tmov\tx6, -3689348814741910324\n\tadd\tx1, sp, 31\n\tcsneg\tx4, x0, x0, ge\n\tmov\tw2, 10\n\tmovk\tx6, 0xcccd, lsl 0\n\tstrb\tw2, [sp, 31]\n\t.p2align 3,,7\n.L139:\n\tumulh\tx3, x4, x6\n\tmov\tx5, x4\n\tmov\tx7, x1\n\tlsr\tx3, x3, 3\n\tadd\tx2, x3, x3, lsl 2\n\tsub\tx2, x4, x2, lsl 1\n\tmov\tx4, x3\n\tadd\tw2, w2, 48\n\tstrb\tw2, [x1, -1]!\n\tcmp\tx5, 9\n\tbhi\t.L139\n\ttbz\tx0, #63, .L140\n\tmov\tw0, 45\n\tstrb\tw0, [x1, -1]\n\tsub\tx1, x7, #2\n.L140:\n\tadd\tx0, sp, 32\n\tsub\tx2, x0, x1\n\tcmp\tx2, 0\n\tbgt\t.L141\n\tb\t.L137\n\t.p2align 2,,3\n.L147:\n\tadd\tx1, x1, x0\n\tcmp\tx2, 0\n\tble\t.L137\n.L141:\n\tmov\tx8, 64\n\tmov\tx0, 1\n\tmov\tx3, 0\n\tmov\tx4, 0\n\tmov\tx5, 0\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tsub\tx2, x2, x0\n\tcmp\tx0, 0\n\tbgt\t.L147\n.L137:\n\tadd\tsp, sp, 32\n\t.cfi_def_cfa_offset 0\n\tret\n\t.cfi_endproc\n.LFE10:\n\t.size\tsdev_say_int, .-sdev_say_int\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_empty\n\t.type\tsdev_empty, %function\nsdev_empty:\n.LFB11:\n\t.cfi_startproc\n\tstp\tx29, x30, [sp, -16]!\n\t.cfi_def_cfa_offset 16\n\t.cfi_offset 29, -16\n\t.cfi_offset 30, -8\n\tmov\tx0, 8\n\tmov\tx29, sp\n\tbl\tsdev_alloc\n\tstr\txzr, [x0]\n\tldp\tx29, x30, [sp], 16\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tret\n\t.cfi_endproc\n.LFE11:\n\t.size\tsdev_empty, .-sdev_empty\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_concat\n\t.type\tsdev_concat, %function\nsdev_concat:\n.LFB13:\n\t.cfi_startproc\n\tstp\tx29, x30, [sp, -16]!\n\t.cfi_def_cfa_offset 16\n\t.cfi_offset 29, -16\n\t.cfi_offset 30, -8\n\tmov\tx13, x1\n\tmov\tx29, sp\n\tcbz\tx0, .L151\n\tmov\tx12, x0\n\tldr\tx0, [x0]\n\tadd\tx0, x0, 8\n\tcbz\tx1, .L160\n\tldr\tx1, [x1]\n\tadd\tx0, x0, x1\n.L152:\n\tbl\tsdev_alloc\n\tldr\tx1, [x12]\n\tldr\tx2, [x13]\n\tadd\tx1, x1, x2\n\tstr\tx1, [x0]\n\tldr\tx1, [x12]\n\tcmp\tx1, 0\n\tble\t.L157\n\tadd\tx4, x12, 8\n\tadd\tx1, x0, 8\n\tmov\tx2, 0\n\t.p2align 3,,7\n.L154:\n\tldrb\tw3, [x4, x2]\n\tstrb\tw3, [x1, x2]\n\tadd\tx2, x2, 1\n\tldr\tx3, [x12]\n\tcmp\tx3, x2\n\tbgt\t.L154\n.L157:\n\tmov\tx1, x13\n\tmov\tx2, 0\n\tldr\tx3, [x1], 8\n\tcmp\tx3, 0\n\tble\t.L150\n\t.p2align 3,,7\n.L155:\n\tldr\tx5, [x12]\n\tadd\tx3, x0, x2\n\tldrb\tw4, [x1, x2]\n\tadd\tx2, x2, 1\n\tadd\tx3, x3, x5\n\tstrb\tw4, [x3, 8]\n\tldr\tx3, [x13]\n\tcmp\tx3, x2\n\tbgt\t.L155\n.L150:\n\tldp\tx29, x30, [sp], 16\n\t.cfi_remember_state\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tret\n\t.p2align 2,,3\n.L151:\n\t.cfi_restore_state\n\tcbnz\tx1, .L158\n\tadrp\tx12, .LANCHOR1\n\tadd\tx12, x12, :lo12:.LANCHOR1\n\tmov\tx0, 8\n\tmov\tx13, x12\n\tbl\tsdev_alloc\n\tstr\txzr, [x0]\n\tb\t.L157\n\t.p2align 2,,3\n.L158:\n\tldr\tx0, [x13]\n\tadrp\tx12, .LANCHOR1\n\tadd\tx12, x12, :lo12:.LANCHOR1\n\tadd\tx0, x0, 8\n\tbl\tsdev_alloc\n\tldr\tx1, [x13]\n\tstr\tx1, [x0]\n\tb\t.L157\n\t.p2align 2,,3\n.L160:\n\tadrp\tx13, .LANCHOR1\n\tadd\tx13, x13, :lo12:.LANCHOR1\n\tb\t.L152\n\t.cfi_endproc\n.LFE13:\n\t.size\tsdev_concat, .-sdev_concat\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_chr\n\t.type\tsdev_chr, %function\nsdev_chr:\n.LFB14:\n\t.cfi_startproc\n\tstp\tx29, x30, [sp, -16]!\n\t.cfi_def_cfa_offset 16\n\t.cfi_offset 29, -16\n\t.cfi_offset 30, -8\n\tmov\tx12, x0\n\tmov\tx0, 9\n\tmov\tx29, sp\n\tbl\tsdev_alloc\n\tstrb\tw12, [x0, 8]\n\tmov\tx2, 1\n\tstr\tx2, [x0]\n\tldp\tx29, x30, [sp], 16\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tret\n\t.cfi_endproc\n.LFE14:\n\t.size\tsdev_chr, .-sdev_chr\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_str_int\n\t.type\tsdev_str_int, %function\nsdev_str_int:\n.LFB15:\n\t.cfi_startproc\n\tstp\tx29, x30, [sp, -48]!\n\t.cfi_def_cfa_offset 48\n\t.cfi_offset 29, -48\n\t.cfi_offset 30, -40\n\tcmp\tx0, 0\n\tmov\tx5, -3689348814741910324\n\tadd\tx12, sp, 48\n\tcsneg\tx3, x0, x0, ge\n\tmovk\tx5, 0xcccd, lsl 0\n\tmov\tx29, sp\n\t.p2align 3,,7\n.L170:\n\tumulh\tx2, x3, x5\n\tmov\tx4, x3\n\tmov\tx6, x12\n\tlsr\tx2, x2, 3\n\tadd\tx1, x2, x2, lsl 2\n\tsub\tx1, x3, x1, lsl 1\n\tmov\tx3, x2\n\tadd\tw1, w1, 48\n\tstrb\tw1, [x12, -1]!\n\tcmp\tx4, 9\n\tbhi\t.L170\n\ttbz\tx0, #63, .L171\n\tmov\tw0, 45\n\tstrb\tw0, [x12, -1]\n\tsub\tx12, x6, #2\n.L171:\n\tadd\tx0, sp, 48\n\tsub\tx13, x0, x12\n\tadd\tx0, x13, 8\n\tbl\tsdev_alloc\n\tmov\tx3, x0\n\tmov\tx1, 0\n\tstr\tx13, [x3], 8\n\tcmp\tx13, 0\n\tble\t.L168\n\t.p2align 3,,7\n.L172:\n\tldrb\tw2, [x12, x1]\n\tstrb\tw2, [x3, x1]\n\tadd\tx1, x1, 1\n\tcmp\tx13, x1\n\tbne\t.L172\n.L168:\n\tldp\tx29, x30, [sp], 48\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tret\n\t.cfi_endproc\n.LFE15:\n\t.size\tsdev_str_int, .-sdev_str_int\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_str_eq\n\t.type\tsdev_str_eq, %function\nsdev_str_eq:\n.LFB16:\n\t.cfi_startproc\n\tmov\tx3, x0\n\tcbz\tx0, .L180\n\tldr\tx2, [x0]\n\tcmp\tx2, 0\n\tcset\tx0, eq\n\tcbz\tx1, .L179\n\tldr\tx5, [x1]\n\tmov\tx0, 0\n\tcmp\tx5, x2\n\tbne\t.L179\n\tcmp\tx5, 0\n\tble\t.L185\n\tadd\tx5, x5, 8\n\tmov\tx2, 8\n\tb\t.L183\n\t.p2align 2,,3\n.L190:\n\tcmp\tx5, x2\n\tbeq\t.L185\n.L183:\n\tldrb\tw4, [x3, x2]\n\tldrb\tw0, [x1, x2]\n\tadd\tx2, x2, 1\n\tcmp\tw4, w0\n\tbeq\t.L190\n\tmov\tx0, 0\n.L179:\n\tret\n\t.p2align 2,,3\n.L180:\n\tmov\tx0, 1\n\tcbz\tx1, .L179\n\tldr\tx0, [x1]\n\tcmp\tx0, 0\n\tcset\tx0, eq\n\tret\n\t.p2align 2,,3\n.L185:\n\tmov\tx0, 1\n\tret\n\t.cfi_endproc\n.LFE16:\n\t.size\tsdev_str_eq, .-sdev_str_eq\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_index_of\n\t.type\tsdev_index_of, %function\nsdev_index_of:\n.LFB17:\n\t.cfi_startproc\n\tcbz\tx0, .L207\n\tldr\tx7, [x0]\n\tcbz\tx1, .L208\n.L193:\n\tldr\tx5, [x1]\n.L195:\n\tcmp\tx7, x5\n\tblt\t.L204\n.L194:\n\tadd\tx6, x1, 8\n\tadd\tx4, x0, 8\n\tmov\tx0, 0\n\t.p2align 3,,7\n.L197:\n\tmov\tx1, 0\n\tcmp\tx5, 0\n\tbgt\t.L199\n\tb\t.L200\n\t.p2align 2,,3\n.L198:\n\tadd\tx1, x1, 1\n\tcmp\tx1, x5\n\tbeq\t.L191\n.L199:\n\tldrb\tw3, [x4, x1]\n\tldrb\tw2, [x6, x1]\n\tcmp\tw3, w2\n\tbeq\t.L198\n.L200:\n\tcmp\tx5, x1\n\tbeq\t.L191\n\tadd\tx0, x0, 1\n\tadd\tx4, x4, 1\n\tadd\tx1, x0, x5\n\tcmp\tx7, x1\n\tbge\t.L197\n.L204:\n\tmov\tx0, -1\n.L191:\n\tret\n.L208:\n\tadrp\tx1, .LANCHOR1\n\tmov\tx5, 0\n\tadd\tx1, x1, :lo12:.LANCHOR1\n\tb\t.L195\n.L207:\n\tcbz\tx1, .L209\n\tadrp\tx0, .LANCHOR1\n\tmov\tx7, 0\n\tadd\tx0, x0, :lo12:.LANCHOR1\n\tb\t.L193\n.L209:\n\tadrp\tx1, .LANCHOR1\n\tadd\tx1, x1, :lo12:.LANCHOR1\n\tmov\tx0, x1\n\tmov\tx5, 0\n\tmov\tx7, 0\n\tb\t.L194\n\t.cfi_endproc\n.LFE17:\n\t.size\tsdev_index_of, .-sdev_index_of\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_contains\n\t.type\tsdev_contains, %function\nsdev_contains:\n.LFB18:\n\t.cfi_startproc\n\tstp\tx29, x30, [sp, -16]!\n\t.cfi_def_cfa_offset 16\n\t.cfi_offset 29, -16\n\t.cfi_offset 30, -8\n\tmov\tx29, sp\n\tbl\tsdev_index_of\n\tmvn\tx0, x0\n\tldp\tx29, x30, [sp], 16\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tlsr\tx0, x0, 63\n\tret\n\t.cfi_endproc\n.LFE18:\n\t.size\tsdev_contains, .-sdev_contains\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_substr\n\t.type\tsdev_substr, %function\nsdev_substr:\n.LFB19:\n\t.cfi_startproc\n\tstp\tx29, x30, [sp, -16]!\n\t.cfi_def_cfa_offset 16\n\t.cfi_offset 29, -16\n\t.cfi_offset 30, -8\n\tmov\tx29, sp\n\tcbz\tx0, .L221\n\tldr\tx12, [x0]\n\tcmp\tx1, 0\n\tcsel\tx1, x1, xzr, ge\n\tmov\tx13, x0\n\tcmp\tx1, x12\n\tcsel\tx1, x1, x12, le\n\tcmp\tx2, 0\n\tsub\tx12, x12, x1\n\tcsel\tx2, x2, xzr, ge\n\tcmp\tx12, x2\n\tadd\tx14, x1, 8\n\tcsel\tx12, x12, x2, le\n\tadd\tx0, x12, 8\n\tbl\tsdev_alloc\n\tmov\tx4, x0\n\tadd\tx3, x13, x14\n\tmov\tx1, 0\n\tstr\tx12, [x4], 8\n\tcmp\tx12, 0\n\tble\t.L212\n\t.p2align 3,,7\n.L215:\n\tldrb\tw2, [x3, x1]\n\tstrb\tw2, [x4, x1]\n\tadd\tx1, x1, 1\n\tcmp\tx1, x12\n\tbne\t.L215\n.L212:\n\tldp\tx29, x30, [sp], 16\n\t.cfi_remember_state\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tret\n\t.p2align 2,,3\n.L221:\n\t.cfi_restore_state\n\tmov\tx0, 8\n\tbl\tsdev_alloc\n\tstr\txzr, [x0]\n\tldp\tx29, x30, [sp], 16\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tret\n\t.cfi_endproc\n.LFE19:\n\t.size\tsdev_substr, .-sdev_substr\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_upper\n\t.type\tsdev_upper, %function\nsdev_upper:\n.LFB20:\n\t.cfi_startproc\n\tstp\tx29, x30, [sp, -16]!\n\t.cfi_def_cfa_offset 16\n\t.cfi_offset 29, -16\n\t.cfi_offset 30, -8\n\tmov\tx29, sp\n\tcbz\tx0, .L223\n\tldr\tx14, [x0]\n\tmov\tx12, x0\n\tadd\tx13, x14, 8\n\tmov\tx0, x13\n\tbl\tsdev_alloc\n\tstr\tx14, [x0]\n\tcmp\tx14, 0\n\tble\t.L222\n\tmov\tx1, 8\n\t.p2align 3,,7\n.L225:\n\tldrb\tw2, [x12, x1]\n\tstrb\tw2, [x0, x1]\n\tadd\tx1, x1, 1\n\tcmp\tx1, x13\n\tbne\t.L225\n\tldr\tx4, [x0]\n\tcmp\tx4, 0\n\tble\t.L222\n\tadd\tx5, x0, 8\n\tmov\tx1, 0\n\tb\t.L228\n\t.p2align 2,,3\n.L227:\n\tadd\tx1, x1, 1\n\tcmp\tx4, x1\n\tble\t.L222\n.L228:\n\tldrb\tw3, [x5, x1]\n\tsub\tw2, w3, #97\n\tand\tw2, w2, 255\n\tcmp\tw2, 25\n\tbhi\t.L227\n\tsub\tw3, w3, #32\n\tstrb\tw3, [x5, x1]\n\tadd\tx1, x1, 1\n\tldr\tx4, [x0]\n\tcmp\tx4, x1\n\tbgt\t.L228\n.L222:\n\tldp\tx29, x30, [sp], 16\n\t.cfi_remember_state\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tret\n\t.p2align 2,,3\n.L223:\n\t.cfi_restore_state\n\tmov\tx0, 8\n\tbl\tsdev_alloc\n\tstr\txzr, [x0]\n\tldp\tx29, x30, [sp], 16\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tret\n\t.cfi_endproc\n.LFE20:\n\t.size\tsdev_upper, .-sdev_upper\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_lower\n\t.type\tsdev_lower, %function\nsdev_lower:\n.LFB21:\n\t.cfi_startproc\n\tstp\tx29, x30, [sp, -16]!\n\t.cfi_def_cfa_offset 16\n\t.cfi_offset 29, -16\n\t.cfi_offset 30, -8\n\tmov\tx29, sp\n\tcbz\tx0, .L234\n\tldr\tx14, [x0]\n\tmov\tx12, x0\n\tadd\tx13, x14, 8\n\tmov\tx0, x13\n\tbl\tsdev_alloc\n\tstr\tx14, [x0]\n\tcmp\tx14, 0\n\tble\t.L233\n\tmov\tx1, 8\n\t.p2align 3,,7\n.L236:\n\tldrb\tw2, [x12, x1]\n\tstrb\tw2, [x0, x1]\n\tadd\tx1, x1, 1\n\tcmp\tx1, x13\n\tbne\t.L236\n\tldr\tx4, [x0]\n\tcmp\tx4, 0\n\tble\t.L233\n\tadd\tx5, x0, 8\n\tmov\tx1, 0\n\tb\t.L239\n\t.p2align 2,,3\n.L238:\n\tadd\tx1, x1, 1\n\tcmp\tx4, x1\n\tble\t.L233\n.L239:\n\tldrb\tw3, [x5, x1]\n\tsub\tw2, w3, #65\n\tand\tw2, w2, 255\n\tcmp\tw2, 25\n\tbhi\t.L238\n\tadd\tw3, w3, 32\n\tstrb\tw3, [x5, x1]\n\tadd\tx1, x1, 1\n\tldr\tx4, [x0]\n\tcmp\tx4, x1\n\tbgt\t.L239\n.L233:\n\tldp\tx29, x30, [sp], 16\n\t.cfi_remember_state\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tret\n\t.p2align 2,,3\n.L234:\n\t.cfi_restore_state\n\tmov\tx0, 8\n\tbl\tsdev_alloc\n\tstr\txzr, [x0]\n\tldp\tx29, x30, [sp], 16\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tret\n\t.cfi_endproc\n.LFE21:\n\t.size\tsdev_lower, .-sdev_lower\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_trim\n\t.type\tsdev_trim, %function\nsdev_trim:\n.LFB22:\n\t.cfi_startproc\n\tcbz\tx0, .L253\n\tldr\tx2, [x0]\n\tcmp\tx2, 0\n\tble\t.L245\n\tadd\tx4, x0, 8\n\tmov\tx1, 0\n\tb\t.L246\n\t.p2align 2,,3\n.L250:\n\tadd\tx1, x1, 1\n\tcmp\tx2, x1\n\tbeq\t.L260\n.L246:\n\tldrb\tw3, [x4, x1]\n\tcmp\tw3, 32\n\tbls\t.L250\n\tadd\tx4, x0, 7\n\tcmp\tx2, x1\n\tbgt\t.L249\n\tb\t.L260\n\t.p2align 2,,3\n.L252:\n\tsub\tx2, x2, #1\n\tcmp\tx2, x1\n\tbeq\t.L255\n.L249:\n\tldrb\tw3, [x4, x2]\n\tcmp\tw3, 32\n\tbls\t.L252\n.L260:\n\tsub\tx2, x2, x1\n\tb\tsdev_substr\n\t.p2align 2,,3\n.L255:\n\tmov\tx2, 0\n\tb\tsdev_substr\n\t.p2align 2,,3\n.L253:\n\tadrp\tx0, .LANCHOR1\n\tadd\tx0, x0, :lo12:.LANCHOR1\n\tmov\tx2, 0\n.L245:\n\tmov\tx1, 0\n\tb\tsdev_substr\n\t.cfi_endproc\n.LFE22:\n\t.size\tsdev_trim, .-sdev_trim\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_replace\n\t.type\tsdev_replace, %function\nsdev_replace:\n.LFB23:\n\t.cfi_startproc\n\tstp\tx29, x30, [sp, -64]!\n\t.cfi_def_cfa_offset 64\n\t.cfi_offset 29, -64\n\t.cfi_offset 30, -56\n\tmov\tx29, sp\n\tstp\tx21, x22, [sp, 32]\n\t.cfi_offset 21, -32\n\t.cfi_offset 22, -24\n\tmov\tx21, x0\n\tcbz\tx1, .L262\n\tldr\tx0, [x1]\n\tstp\tx19, x20, [sp, 16]\n\t.cfi_offset 20, -40\n\t.cfi_offset 19, -48\n\tmov\tx20, x1\n\tcbnz\tx0, .L273\n\tldp\tx19, x20, [sp, 16]\n\t.cfi_restore 20\n\t.cfi_restore 19\n.L262:\n\tmov\tx0, x21\n\tldp\tx21, x22, [sp, 32]\n\tldp\tx29, x30, [sp], 64\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_restore 21\n\t.cfi_restore 22\n\t.cfi_def_cfa_offset 0\n\tret\n\t.p2align 2,,3\n.L273:\n\t.cfi_def_cfa_offset 64\n\t.cfi_offset 19, -48\n\t.cfi_offset 20, -40\n\t.cfi_offset 21, -32\n\t.cfi_offset 22, -24\n\t.cfi_offset 29, -64\n\t.cfi_offset 30, -56\n\tmov\tx22, x2\n\tmov\tx0, 8\n\tstr\tx23, [sp, 48]\n\t.cfi_offset 23, -16\n\tbl\tsdev_alloc\n\tcmp\tx21, 0\n\tadrp\tx23, .LANCHOR1\n\tadd\tx23, x23, :lo12:.LANCHOR1\n\tmov\tx18, x0\n\tcsel\tx23, x21, x23, ne\n\tmov\tx19, 0\n\tstr\txzr, [x0]\n\tb\t.L264\n\t.p2align 2,,3\n.L263:\n\tbl\tsdev_substr\n\tmov\tx1, x0\n\tmov\tx0, x18\n\tbl\tsdev_concat\n\tmov\tx1, x22\n\tbl\tsdev_concat\n\tldr\tx1, [x20]\n\tmov\tx18, x0\n\tadd\tx15, x15, x1\n\tadd\tx19, x19, x15\n.L264:\n\tldr\tx2, [x23]\n\tmov\tx1, x19\n\tmov\tx0, x21\n\tsub\tx2, x2, x19\n\tbl\tsdev_substr\n\tmov\tx1, x20\n\tmov\tx8, x0\n\tbl\tsdev_index_of\n\tmov\tx15, x0\n\tmov\tx2, x15\n\tmov\tx0, x8\n\tmov\tx1, 0\n\ttbz\tx15, #63, .L263\n\tldp\tx19, x20, [sp, 16]\n\t.cfi_restore 20\n\t.cfi_restore 19\n\tmov\tx1, x8\n\tldp\tx21, x22, [sp, 32]\n\tmov\tx0, x18\n\tldr\tx23, [sp, 48]\n\t.cfi_restore 23\n\tldp\tx29, x30, [sp], 64\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_restore 21\n\t.cfi_restore 22\n\t.cfi_def_cfa_offset 0\n\tb\tsdev_concat\n\t.cfi_endproc\n.LFE23:\n\t.size\tsdev_replace, .-sdev_replace\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_split\n\t.type\tsdev_split, %function\nsdev_split:\n.LFB24:\n\t.cfi_startproc\n\tstp\tx29, x30, [sp, -64]!\n\t.cfi_def_cfa_offset 64\n\t.cfi_offset 29, -64\n\t.cfi_offset 30, -56\n\tmov\tx29, sp\n\tstp\tx19, x20, [sp, 16]\n\t.cfi_offset 19, -48\n\t.cfi_offset 20, -40\n\tmov\tx20, x1\n\tstp\tx21, x22, [sp, 32]\n\tstr\tx23, [sp, 48]\n\t.cfi_offset 21, -32\n\t.cfi_offset 22, -24\n\t.cfi_offset 23, -16\n\tcbz\tx0, .L280\n\tmov\tx19, x0\n\tldr\tx0, [x0]\n\tadd\tx0, x0, 2\n\tlsl\tx0, x0, 3\n.L275:\n\tbl\tsdev_alloc\n\tmov\tx23, x0\n\tcbz\tx20, .L276\n\tldr\tx0, [x20]\n\tcbz\tx0, .L276\n\tadd\tx22, x23, 8\n\tmov\tx18, 0\n\tmov\tx21, 0\n\tb\t.L277\n\t.p2align 2,,3\n.L279:\n\tmov\tx2, x15\n\tbl\tsdev_substr\n\tstr\tx0, [x22], 8\n\tldr\tx0, [x20]\n\tadd\tx15, x15, x0\n\tadd\tx18, x18, x15\n.L277:\n\tldr\tx2, [x19]\n\tmov\tx1, x18\n\tmov\tx0, x19\n\tadd\tx21, x21, 1\n\tsub\tx2, x2, x18\n\tbl\tsdev_substr\n\tmov\tx1, x20\n\tmov\tx8, x0\n\tbl\tsdev_index_of\n\tmov\tx15, x0\n\tmov\tx1, 0\n\tmov\tx0, x8\n\ttbz\tx15, #63, .L279\n\tstr\tx8, [x22]\n\tmov\tx0, x23\n\tldp\tx19, x20, [sp, 16]\n\tstr\tx21, [x23]\n\tldp\tx21, x22, [sp, 32]\n\tldr\tx23, [sp, 48]\n\tldp\tx29, x30, [sp], 64\n\t.cfi_remember_state\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_restore 23\n\t.cfi_restore 21\n\t.cfi_restore 22\n\t.cfi_restore 19\n\t.cfi_restore 20\n\t.cfi_def_cfa_offset 0\n\tret\n\t.p2align 2,,3\n.L276:\n\t.cfi_restore_state\n\tmov\tx21, 1\n\tstr\tx19, [x23, 8]\n\tldp\tx19, x20, [sp, 16]\n\tstr\tx21, [x23]\n\tldp\tx21, x22, [sp, 32]\n\tmov\tx0, x23\n\tldr\tx23, [sp, 48]\n\tldp\tx29, x30, [sp], 64\n\t.cfi_remember_state\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_restore 23\n\t.cfi_restore 21\n\t.cfi_restore 22\n\t.cfi_restore 19\n\t.cfi_restore 20\n\t.cfi_def_cfa_offset 0\n\tret\n\t.p2align 2,,3\n.L280:\n\t.cfi_restore_state\n\tadrp\tx19, .LANCHOR1\n\tmov\tx0, 16\n\tadd\tx19, x19, :lo12:.LANCHOR1\n\tb\t.L275\n\t.cfi_endproc\n.LFE24:\n\t.size\tsdev_split, .-sdev_split\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_join\n\t.type\tsdev_join, %function\nsdev_join:\n.LFB25:\n\t.cfi_startproc\n\tstp\tx29, x30, [sp, -16]!\n\t.cfi_def_cfa_offset 16\n\t.cfi_offset 29, -16\n\t.cfi_offset 30, -8\n\tmov\tx15, x0\n\tmov\tx18, x1\n\tmov\tx29, sp\n\tmov\tx0, 8\n\tbl\tsdev_alloc\n\tstr\txzr, [x0]\n\tmov\tx2, x0\n\tldr\tx0, [x15]\n\tcmp\tx0, 0\n\tble\t.L288\n\tmov\tx14, 0\n\tb\t.L290\n\t.p2align 2,,3\n.L292:\n\tbl\tsdev_concat\n\tmov\tx2, x0\n.L290:\n\tadd\tx14, x14, 1\n\tmov\tx0, x2\n\tldr\tx1, [x15, x14, lsl 3]\n\tbl\tsdev_concat\n\tmov\tx2, x0\n\tldr\tx3, [x15]\n\tmov\tx1, x18\n\tcmp\tx14, x3\n\tblt\t.L292\n.L288:\n\tmov\tx0, x2\n\tldp\tx29, x30, [sp], 16\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tret\n\t.cfi_endproc\n.LFE25:\n\t.size\tsdev_join, .-sdev_join\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_tnew\n\t.type\tsdev_tnew, %function\nsdev_tnew:\n.LFB26:\n\t.cfi_startproc\n\tstp\tx29, x30, [sp, -16]!\n\t.cfi_def_cfa_offset 16\n\t.cfi_offset 29, -16\n\t.cfi_offset 30, -8\n\tmov\tx0, 160\n\tmov\tx29, sp\n\tbl\tsdev_alloc\n\tadd\tx2, x0, 32\n\tadrp\tx1, .LC9\n\tmov\tx3, 8\n\tstp\tx3, x2, [x0, 16]\n\tldr\tq0, [x1, #:lo12:.LC9]\n\tstr\tq0, [x0]\n\tldp\tx29, x30, [sp], 16\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tret\n\t.cfi_endproc\n.LFE26:\n\t.size\tsdev_tnew, .-sdev_tnew\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_tfind\n\t.type\tsdev_tfind, %function\nsdev_tfind:\n.LFB27:\n\t.cfi_startproc\n\tldr\tx8, [x0]\n\tldr\tx7, [x0, 24]\n\tcmp\tx8, 0\n\tble\t.L302\n\tmov\tx0, 0\n\t.p2align 3,,7\n.L301:\n\tldr\tx5, [x7]\n\tcbz\tx5, .L297\n\tldr\tx2, [x5]\n\tcbz\tx1, .L308\n\tldr\tx6, [x1]\n\tcmp\tx6, x2\n\tbne\t.L299\n\tcmp\tx6, 0\n\tble\t.L295\n\tadd\tx6, x6, 8\n\tmov\tx2, 8\n\tb\t.L300\n\t.p2align 2,,3\n.L310:\n\tcmp\tx6, x2\n\tbeq\t.L295\n.L300:\n\tldrb\tw4, [x5, x2]\n\tldrb\tw3, [x1, x2]\n\tadd\tx2, x2, 1\n\tcmp\tw4, w3\n\tbeq\t.L310\n.L299:\n\tadd\tx0, x0, 1\n\tadd\tx7, x7, 16\n\tcmp\tx8, x0\n\tbne\t.L301\n.L302:\n\tmov\tx0, -1\n.L295:\n\tret\n\t.p2align 2,,3\n.L297:\n\tcbz\tx1, .L295\n\tldr\tx2, [x1]\n.L308:\n\tcbz\tx2, .L295\n\tadd\tx0, x0, 1\n\tadd\tx7, x7, 16\n\tcmp\tx8, x0\n\tbne\t.L301\n\tb\t.L302\n\t.cfi_endproc\n.LFE27:\n\t.size\tsdev_tfind, .-sdev_tfind\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_tset\n\t.type\tsdev_tset, %function\nsdev_tset:\n.LFB28:\n\t.cfi_startproc\n\tstp\tx29, x30, [sp, -16]!\n\t.cfi_def_cfa_offset 16\n\t.cfi_offset 29, -16\n\t.cfi_offset 30, -8\n\tmov\tx13, x2\n\tmov\tx12, x0\n\tmov\tx29, sp\n\tbl\tsdev_tfind\n\ttbz\tx0, #63, .L320\n\tldr\tx3, [x12]\n\tmov\tx14, x1\n\tldr\tx0, [x12, 16]\n\tcmp\tx3, x0\n\tbge\t.L314\n\tldr\tx0, [x12, 24]\n.L315:\n\tlsl\tx3, x3, 4\n\tstr\tx14, [x0, x3]\n\tldr\tx1, [x12]\n\tadd\tx0, x0, x1, lsl 4\n\tstr\tx13, [x0, 8]\n\tldr\tx0, [x12]\n\tadd\tx0, x0, 1\n\tstr\tx0, [x12]\n\tmov\tx0, x12\n\tldp\tx29, x30, [sp], 16\n\t.cfi_remember_state\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tret\n\t.p2align 2,,3\n.L320:\n\t.cfi_restore_state\n\tldr\tx1, [x12, 24]\n\tadd\tx0, x1, x0, lsl 4\n\tstr\tx13, [x0, 8]\n\tmov\tx0, x12\n\tldp\tx29, x30, [sp], 16\n\t.cfi_remember_state\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tret\n\t.p2align 2,,3\n.L314:\n\t.cfi_restore_state\n\tlsl\tx15, x0, 1\n\tlsl\tx0, x0, 5\n\tbl\tsdev_alloc\n\tldr\tx3, [x12]\n\tldr\tx2, [x12, 24]\n\tcmp\tx3, 0\n\tble\t.L316\n\tmov\tx4, 0\n\t.p2align 3,,7\n.L317:\n\tldr\tx3, [x2], 8\n\tstr\tx3, [x0, x4, lsl 3]\n\tadd\tx4, x4, 1\n\tldr\tx3, [x12]\n\tcmp\tx4, x3, lsl 1\n\tblt\t.L317\n.L316:\n\tstp\tx15, x0, [x12, 16]\n\tb\t.L315\n\t.cfi_endproc\n.LFE28:\n\t.size\tsdev_tset, .-sdev_tset\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_tget\n\t.type\tsdev_tget, %function\nsdev_tget:\n.LFB29:\n\t.cfi_startproc\n\tstp\tx29, x30, [sp, -16]!\n\t.cfi_def_cfa_offset 16\n\t.cfi_offset 29, -16\n\t.cfi_offset 30, -8\n\tmov\tx9, x0\n\tmov\tx29, sp\n\tbl\tsdev_tfind\n\ttbnz\tx0, #63, .L323\n\tldr\tx1, [x9, 24]\n\tldp\tx29, x30, [sp], 16\n\t.cfi_remember_state\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tadd\tx0, x1, x0, lsl 4\n\tldr\tx0, [x0, 8]\n\tret\n\t.p2align 2,,3\n.L323:\n\t.cfi_restore_state\n\tmov\tx0, 0\n\tldp\tx29, x30, [sp], 16\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tret\n\t.cfi_endproc\n.LFE29:\n\t.size\tsdev_tget, .-sdev_tget\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_thas\n\t.type\tsdev_thas, %function\nsdev_thas:\n.LFB30:\n\t.cfi_startproc\n\tstp\tx29, x30, [sp, -16]!\n\t.cfi_def_cfa_offset 16\n\t.cfi_offset 29, -16\n\t.cfi_offset 30, -8\n\tmov\tx29, sp\n\tbl\tsdev_tfind\n\tmvn\tx0, x0\n\tldp\tx29, x30, [sp], 16\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tlsr\tx0, x0, 63\n\tret\n\t.cfi_endproc\n.LFE30:\n\t.size\tsdev_thas, .-sdev_thas\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_tkeys\n\t.type\tsdev_tkeys, %function\nsdev_tkeys:\n.LFB32:\n\t.cfi_startproc\n\tmov\tw1, 0\n\tb\ttome_column\n\t.cfi_endproc\n.LFE32:\n\t.size\tsdev_tkeys, .-sdev_tkeys\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_tvals\n\t.type\tsdev_tvals, %function\nsdev_tvals:\n.LFB33:\n\t.cfi_startproc\n\tmov\tw1, 1\n\tb\ttome_column\n\t.cfi_endproc\n.LFE33:\n\t.size\tsdev_tvals, .-sdev_tvals\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_lget\n\t.type\tsdev_lget, %function\nsdev_lget:\n.LFB34:\n\t.cfi_startproc\n\tldr\tx4, [x0, 8]\n\tmov\tx3, 19781\n\tmovk\tx3, 0x544f, lsl 16\n\tmov\tx9, x0\n\tmovk\tx3, 0x4556, lsl 32\n\tmovk\tx3, 0x5344, lsl 48\n\tcmp\tx4, x3\n\tbeq\t.L337\n\tadd\tx1, x1, 1\n\tldr\tx0, [x0, x1, lsl 3]\n\tret\n\t.p2align 2,,3\n.L337:\n\tstp\tx29, x30, [sp, -16]!\n\t.cfi_def_cfa_offset 16\n\t.cfi_offset 29, -16\n\t.cfi_offset 30, -8\n\tmov\tx29, sp\n\tbl\tsdev_tfind\n\tmov\tx1, x0\n\tmov\tx0, 0\n\ttbnz\tx1, #63, .L329\n\tldr\tx0, [x9, 24]\n\tadd\tx1, x0, x1, lsl 4\n\tldr\tx0, [x1, 8]\n.L329:\n\tldp\tx29, x30, [sp], 16\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tret\n\t.cfi_endproc\n.LFE34:\n\t.size\tsdev_lget, .-sdev_lget\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_lset\n\t.type\tsdev_lset, %function\nsdev_lset:\n.LFB35:\n\t.cfi_startproc\n\tldr\tx7, [x0, 8]\n\tmov\tx6, 19781\n\tmovk\tx6, 0x544f, lsl 16\n\tmovk\tx6, 0x4556, lsl 32\n\tmovk\tx6, 0x5344, lsl 48\n\tcmp\tx7, x6\n\tbeq\t.L340\n\tadd\tx1, x1, 1\n\tstr\tx2, [x0, x1, lsl 3]\n\tret\n\t.p2align 2,,3\n.L340:\n\tb\tsdev_tset\n\t.cfi_endproc\n.LFE35:\n\t.size\tsdev_lset, .-sdev_lset\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_str_float\n\t.type\tsdev_str_float, %function\nsdev_str_float:\n.LFB38:\n\t.cfi_startproc\n\tfmov\td1, x0\n\tstp\tx29, x30, [sp, -48]!\n\t.cfi_def_cfa_offset 48\n\t.cfi_offset 29, -48\n\t.cfi_offset 30, -40\n\tfcmpe\td1, #0.0\n\tmov\tx29, sp\n\tstr\tx19, [sp, 16]\n\t.cfi_offset 19, -32\n\tbmi\t.L353\n\tmov\tw14, 0\n.L342:\n\tfcvtzs\tx18, d1\n\tmov\tx0, 145685290680320\n\tmovk\tx0, 0x412e, lsl 48\n\tfmov\td2, x0\n\tfmov\td0, 5.0e-1\n\tmov\tx0, 16959\n\tmovk\tx0, 0xf, lsl 16\n\tscvtf\td3, x18\n\tfsub\td1, d1, d3\n\tfmadd\td0, d1, d2, d0\n\tfcvtzs\tx2, d0\n\tcmp\tx2, x0\n\tble\t.L344\n\tadd\tx18, x18, 1\n\tmov\tx2, 0\n.L344:\n\tadd\tx13, sp, 40\n\tmov\tx4, 7378697629483820646\n\tadd\tx5, sp, 34\n\tmov\tx3, x13\n\tmovk\tx4, 0x6667, lsl 0\n\t.p2align 3,,7\n.L345:\n\tsmulh\tx0, x2, x4\n\tsub\tx3, x3, #1\n\tasr\tx0, x0, 2\n\tsub\tx0, x0, x2, asr 63\n\tadd\tx1, x0, x0, lsl 2\n\tsub\tx1, x2, x1, lsl 1\n\tmov\tx2, x0\n\tadd\tw0, w1, 48\n\tstrb\tw0, [x3, 6]\n\tcmp\tx3, x5\n\tbne\t.L345\n\tmov\tx0, 6\n\tsubs\tx1, x0, 1\n\tbeq\t.L351\n\t.p2align 3,,7\n.L359:\n\tldrb\tw2, [x13, x1]\n\tcmp\tw2, 48\n\tbne\t.L358\n\tmov\tx0, x1\n\tsubs\tx1, x0, 1\n\tbne\t.L359\n.L351:\n\tmov\tw12, w0\n\tmov\tx19, 2\n\tmov\tx0, 10\n.L346:\n\tbl\tsdev_alloc\n\tmov\tx15, x0\n\tadd\tw3, w12, 1\n\tmov\tx5, x15\n\tmov\tw0, 46\n\tmov\tx2, 1\n\tsxtw\tx3, w3\n\tstr\tx19, [x15]\n\tstrb\tw0, [x5, 8]!\n\t.p2align 3,,7\n.L348:\n\tadd\tx4, x13, x2\n\tldrb\tw4, [x4, -1]\n\tstrb\tw4, [x5, x2]\n\tadd\tx2, x2, 1\n\tcmp\tx3, x2\n\tbne\t.L348\n\tmov\tx0, x18\n\tbl\tsdev_str_int\n\tmov\tx1, x15\n\tbl\tsdev_concat\n\tmov\tx12, x0\n\tcbnz\tw14, .L360\n\tldr\tx19, [sp, 16]\n\tldp\tx29, x30, [sp], 48\n\t.cfi_remember_state\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_restore 19\n\t.cfi_def_cfa_offset 0\n\tret\n\t.p2align 2,,3\n.L353:\n\t.cfi_restore_state\n\tmovi\td0, #0\n\tmov\tw14, 1\n\tfsub\td1, d0, d1\n\tb\t.L342\n\t.p2align 2,,3\n.L360:\n\tmov\tx0, 9\n\tbl\tsdev_alloc\n\tmov\tw3, 45\n\tstrb\tw3, [x0, 8]\n\tmov\tx4, 1\n\tmov\tx1, x12\n\tldr\tx19, [sp, 16]\n\tstr\tx4, [x0]\n\tldp\tx29, x30, [sp], 48\n\t.cfi_remember_state\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_restore 19\n\t.cfi_def_cfa_offset 0\n\tb\tsdev_concat\n\t.p2align 2,,3\n.L358:\n\t.cfi_restore_state\n\tadd\tw19, w0, 1\n\tadd\tw1, w0, 9\n\tmov\tw12, w0\n\tsxtw\tx19, w19\n\tsxtw\tx0, w1\n\tb\t.L346\n\t.cfi_endproc\n.LFE38:\n\t.size\tsdev_str_float, .-sdev_str_float\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_say_float\n\t.type\tsdev_say_float, %function\nsdev_say_float:\n.LFB39:\n\t.cfi_startproc\n\tstp\tx29, x30, [sp, -16]!\n\t.cfi_def_cfa_offset 16\n\t.cfi_offset 29, -16\n\t.cfi_offset 30, -8\n\tmov\tx29, sp\n\tbl\tsdev_str_float\n\tcbz\tx0, .L362\n\tmov\tx1, x0\n\tldr\tx2, [x1], 8\n\tcmp\tx2, 0\n\tbgt\t.L363\n\tb\t.L362\n\t.p2align 2,,3\n.L372:\n\tadd\tx1, x1, x0\n\tcmp\tx2, 0\n\tble\t.L362\n.L363:\n\tmov\tx8, 64\n\tmov\tx0, 1\n\tmov\tx3, 0\n\tmov\tx4, 0\n\tmov\tx5, 0\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tsub\tx2, x2, x0\n\tcmp\tx0, 0\n\tbgt\t.L372\n.L362:\n\tadrp\tx1, .LC8\n\tmov\tx2, 1\n\tadd\tx1, x1, :lo12:.LC8\n\tb\t.L365\n\t.p2align 2,,3\n.L373:\n\tadd\tx1, x1, x0\n\tcmp\tx2, 0\n\tble\t.L361\n.L365:\n\tmov\tx8, 64\n\tmov\tx0, 1\n\tmov\tx3, 0\n\tmov\tx4, 0\n\tmov\tx5, 0\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tsub\tx2, x2, x0\n\tcmp\tx0, 0\n\tbgt\t.L373\n.L361:\n\tldp\tx29, x30, [sp], 16\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tret\n\t.cfi_endproc\n.LFE39:\n\t.size\tsdev_say_float, .-sdev_say_float\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_ffloor\n\t.type\tsdev_ffloor, %function\nsdev_ffloor:\n.LFB40:\n\t.cfi_startproc\n\tfmov\td1, x0\n\tfcvtzs\td2, d1\n\tscvtf\td0, d2\n\tfcmpe\td0, d1\n\tbgt\t.L377\n\tfmov\tx0, d0\n\tret\n\t.p2align 2,,3\n.L377:\n\tfmov\tx0, d2\n\tsub\tx0, x0, #1\n\tscvtf\td0, x0\n\tfmov\tx0, d0\n\tret\n\t.cfi_endproc\n.LFE40:\n\t.size\tsdev_ffloor, .-sdev_ffloor\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_fceil\n\t.type\tsdev_fceil, %function\nsdev_fceil:\n.LFB41:\n\t.cfi_startproc\n\tfmov\td1, x0\n\tfcvtzs\td2, d1\n\tscvtf\td0, d2\n\tfcmpe\td0, d1\n\tbmi\t.L381\n\tfmov\tx0, d0\n\tret\n\t.p2align 2,,3\n.L381:\n\tfmov\tx0, d2\n\tadd\tx0, x0, 1\n\tscvtf\td0, x0\n\tfmov\tx0, d0\n\tret\n\t.cfi_endproc\n.LFE41:\n\t.size\tsdev_fceil, .-sdev_fceil\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_fround\n\t.type\tsdev_fround, %function\nsdev_fround:\n.LFB42:\n\t.cfi_startproc\n\tfmov\td0, x0\n#APP\n// 442 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tfrintn d0, d0\n// 0 \"\" 2\n#NO_APP\n\tfmov\tx0, d0\n\tret\n\t.cfi_endproc\n.LFE42:\n\t.size\tsdev_fround, .-sdev_fround\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_fsqrt\n\t.type\tsdev_fsqrt, %function\nsdev_fsqrt:\n.LFB53:\n\t.cfi_startproc\n\tfmov\td0, x0\n#APP\n// 450 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tfsqrt d0, d0\n// 0 \"\" 2\n#NO_APP\n\tfmov\tx0, d0\n\tret\n\t.cfi_endproc\n.LFE53:\n\t.size\tsdev_fsqrt, .-sdev_fsqrt\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_fsin\n\t.type\tsdev_fsin, %function\nsdev_fsin:\n.LFB54:\n\t.cfi_startproc\n\tstp\tx29, x30, [sp, -16]!\n\t.cfi_def_cfa_offset 16\n\t.cfi_offset 29, -16\n\t.cfi_offset 30, -8\n\tfmov\td0, x0\n\tmov\tx29, sp\n\tbl\tdsin\n\tfmov\tx0, d0\n\tldp\tx29, x30, [sp], 16\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tret\n\t.cfi_endproc\n.LFE54:\n\t.size\tsdev_fsin, .-sdev_fsin\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_fcos\n\t.type\tsdev_fcos, %function\nsdev_fcos:\n.LFB55:\n\t.cfi_startproc\n\tstp\tx29, x30, [sp, -16]!\n\t.cfi_def_cfa_offset 16\n\t.cfi_offset 29, -16\n\t.cfi_offset 30, -8\n\tfmov\td0, x0\n\tmov\tx29, sp\n\tbl\tdcos\n\tfmov\tx0, d0\n\tldp\tx29, x30, [sp], 16\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tret\n\t.cfi_endproc\n.LFE55:\n\t.size\tsdev_fcos, .-sdev_fcos\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_ftan\n\t.type\tsdev_ftan, %function\nsdev_ftan:\n.LFB56:\n\t.cfi_startproc\n\tfmov\td6, x0\n\tstp\tx29, x30, [sp, -16]!\n\t.cfi_def_cfa_offset 16\n\t.cfi_offset 29, -16\n\t.cfi_offset 30, -8\n\tfmov\td0, d6\n\tmov\tx29, sp\n\tbl\tdsin\n\tfmov\td5, d0\n\tfmov\td0, d6\n\tbl\tdcos\n\tfdiv\td5, d5, d0\n\tldp\tx29, x30, [sp], 16\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tfmov\tx0, d5\n\tret\n\t.cfi_endproc\n.LFE56:\n\t.size\tsdev_ftan, .-sdev_ftan\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_flog\n\t.type\tsdev_flog, %function\nsdev_flog:\n.LFB57:\n\t.cfi_startproc\n\tfmov\td0, x0\n\tfcmp\td0, d0\n\tbne\t.L392\n\tfcmpe\td0, #0.0\n\tmov\tx0, 9221120237041090560\n\tbmi\t.L397\n\tfcmp\td0, #0.0\n\tmov\tx0, -4503599627370496\n\tbeq\t.L397\n\tmov\tx0, 9218868437227405312\n\tfmov\td1, x0\n\tfcmp\td0, d1\n\tbeq\t.L397\n\tstp\tx29, x30, [sp, -16]!\n\t.cfi_def_cfa_offset 16\n\t.cfi_offset 29, -16\n\t.cfi_offset 30, -8\n\tmov\tx29, sp\n\tbl\tdlog.part.0\n\tfmov\tx0, d0\n\tldp\tx29, x30, [sp], 16\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tret\n\t.p2align 2,,3\n.L397:\n\tret\n\t.p2align 2,,3\n.L392:\n\tmov\tx0, 9221120237041090560\n\tret\n\t.cfi_endproc\n.LFE57:\n\t.size\tsdev_flog, .-sdev_flog\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_fexp\n\t.type\tsdev_fexp, %function\nsdev_fexp:\n.LFB58:\n\t.cfi_startproc\n\tfmov\td0, x0\n\tfcmp\td0, d0\n\tbne\t.L406\n\tadrp\tx0, .LC10\n\tldr\td1, [x0, #:lo12:.LC10]\n\tmov\tx0, 9218868437227405312\n\tfcmpe\td0, d1\n\tbgt\t.L406\n\tadrp\tx0, .LC11\n\tldr\td1, [x0, #:lo12:.LC11]\n\tmov\tx0, 0\n\tfcmpe\td0, d1\n\tbmi\t.L406\n\tstp\tx29, x30, [sp, -16]!\n\t.cfi_def_cfa_offset 16\n\t.cfi_offset 29, -16\n\t.cfi_offset 30, -8\n\tmov\tx29, sp\n\tbl\tdexp.part.0\n\tfmov\tx0, d0\n\tldp\tx29, x30, [sp], 16\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tret\n\t.p2align 2,,3\n.L406:\n\tret\n\t.cfi_endproc\n.LFE58:\n\t.size\tsdev_fexp, .-sdev_fexp\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_fpow\n\t.type\tsdev_fpow, %function\nsdev_fpow:\n.LFB59:\n\t.cfi_startproc\n\tfmov\td5, x1\n\tfcmp\td5, #0.0\n\tbeq\t.L429\n\tfmov\td2, 5.0e-1\n\tfmov\td1, x0\n\tfcmp\td5, d2\n\tfmov\td0, d1\n\tbeq\t.L449\n\tfcmpe\td5, #0.0\n\tfneg\td1, d5\n\tmov\tx0, 4634204016564240384\n\tfmov\td2, x0\n\tfcsel\td1, d1, d5, mi\n\tfcmpe\td1, d2\n\tbls\t.L437\n.L416:\n\tfcmp\td0, d0\n\tbne\t.L423\n\tfcmpe\td0, #0.0\n\tbmi\t.L423\n\tfcmp\td0, #0.0\n\tstp\tx29, x30, [sp, -16]!\n\t.cfi_def_cfa_offset 16\n\t.cfi_offset 29, -16\n\t.cfi_offset 30, -8\n\tmov\tx29, sp\n\tbeq\t.L432\n\tmov\tx0, 9218868437227405312\n\tfmov\td1, x0\n\tfcmp\td0, d1\n\tbeq\t.L427\n\tbl\tdlog.part.0\n.L427:\n\tfmul\td0, d5, d0\n\tfcmp\td0, d0\n\tbne\t.L448\n\tadrp\tx0, .LC10\n\tldr\td1, [x0, #:lo12:.LC10]\n\tmov\tx0, 9218868437227405312\n\tfcmpe\td0, d1\n\tbgt\t.L409\n\tadrp\tx0, .LC11\n\tldr\td1, [x0, #:lo12:.LC11]\n\tmov\tx0, 0\n\tfcmpe\td0, d1\n\tbmi\t.L409\n\tbl\tdexp.part.0\n.L448:\n\tfmov\tx0, d0\n.L409:\n\tldp\tx29, x30, [sp], 16\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tret\n\t.p2align 2,,3\n.L449:\n\tfcmpe\td1, #0.0\n\tbge\t.L435\n.L423:\n\tmov\tx0, 9221120237041090560\n\tfmov\td1, x0\n\tfmul\td0, d5, d1\n\tfmov\tx0, d0\n\tret\n\t.p2align 2,,3\n.L429:\n\tmov\tx0, 4607182418800017408\n\tret\n\t.p2align 2,,3\n.L435:\n#APP\n// 450 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tfsqrt d1, d1\n// 0 \"\" 2\n#NO_APP\n\tfmov\tx0, d1\n\tret\n\t.p2align 2,,3\n.L437:\n\tfcvtzs\tx0, d1\n\tscvtf\td2, x0\n\tfcmp\td1, d2\n\tbne\t.L416\n\tfmov\td1, 1.0e+0\n\tcbz\tx0, .L418\n\t.p2align 3,,7\n.L420:\n\ttbz\tx0, 0, .L419\n\tfmul\td1, d1, d0\n.L419:\n\tfmul\td0, d0, d0\n\tasr\tx0, x0, 1\n\tcbnz\tx0, .L420\n.L418:\n\tfcmpe\td5, #0.0\n\tbmi\t.L421\n\tfmov\tx0, d1\n\tret\n\t.p2align 2,,3\n.L432:\n\t.cfi_def_cfa_offset 16\n\t.cfi_offset 29, -16\n\t.cfi_offset 30, -8\n\tmov\tx0, -4503599627370496\n\tfmov\td0, x0\n\tb\t.L427\n\t.p2align 2,,3\n.L421:\n\t.cfi_def_cfa_offset 0\n\t.cfi_restore 29\n\t.cfi_restore 30\n\tfmov\td0, 1.0e+0\n\tfdiv\td0, d0, d1\n\tfmov\tx0, d0\n\tret\n\t.cfi_endproc\n.LFE59:\n\t.size\tsdev_fpow, .-sdev_fpow\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_fabs\n\t.type\tsdev_fabs, %function\nsdev_fabs:\n.LFB60:\n\t.cfi_startproc\n\tand\tx0, x0, 9223372036854775807\n\tret\n\t.cfi_endproc\n.LFE60:\n\t.size\tsdev_fabs, .-sdev_fabs\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_fneg\n\t.type\tsdev_fneg, %function\nsdev_fneg:\n.LFB61:\n\t.cfi_startproc\n\tmov\tx1, -9223372036854775808\n\tadd\tx0, x0, x1\n\tret\n\t.cfi_endproc\n.LFE61:\n\t.size\tsdev_fneg, .-sdev_fneg\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_i2f\n\t.type\tsdev_i2f, %function\nsdev_i2f:\n.LFB62:\n\t.cfi_startproc\n\tscvtf\td0, x0\n\tfmov\tx0, d0\n\tret\n\t.cfi_endproc\n.LFE62:\n\t.size\tsdev_i2f, .-sdev_i2f\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_f2i\n\t.type\tsdev_f2i, %function\nsdev_f2i:\n.LFB63:\n\t.cfi_startproc\n\tfmov\td0, x0\n\tfcvtzs\tx0, d0\n\tret\n\t.cfi_endproc\n.LFE63:\n\t.size\tsdev_f2i, .-sdev_f2i\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_fbyte\n\t.type\tsdev_fbyte, %function\nsdev_fbyte:\n.LFB64:\n\t.cfi_startproc\n\tcmp\tx1, 8\n\tlsl\tw1, w1, 3\n\tlsr\tx0, x0, x1\n\tand\tx0, x0, 255\n\tcsel\tx0, x0, xzr, cc\n\tret\n\t.cfi_endproc\n.LFE64:\n\t.size\tsdev_fbyte, .-sdev_fbyte\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_random\n\t.type\tsdev_random, %function\nsdev_random:\n.LFB65:\n\t.cfi_startproc\n\tadrp\tx2, .LANCHOR0\n\tadd\tx2, x2, :lo12:.LANCHOR0\n\tldr\tw0, [x2, 16]\n\tcbz\tw0, .L459\n\teor\tw1, w0, w0, lsl 13\n\teor\tw1, w1, w1, lsr 17\n\teor\tw1, w1, w1, lsl 5\n\tstr\tw1, [x2, 16]\n\tucvtf\td0, w1, #32\n\tfmov\tx0, d0\n\tret\n\t.p2align 2,,3\n.L459:\n\tmov\tx0, 2977955840\n\tmov\tw1, 19811\n\tmovk\tx0, 0x8fa6, lsl 32\n\tmovk\tw1, 0x2b1f, lsl 16\n\tmovk\tx0, 0x3fc5, lsl 48\n\tstr\tw1, [x2, 16]\n\tret\n\t.cfi_endproc\n.LFE65:\n\t.size\tsdev_random, .-sdev_random\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_num\n\t.type\tsdev_num, %function\nsdev_num:\n.LFB66:\n\t.cfi_startproc\n\tldr\tx5, [x0]\n\tcbz\tx5, .L473\n\tldrb\tw1, [x0, 8]\n\tcmp\tw1, 45\n\tbeq\t.L478\n\tcmp\tx5, 0\n\tble\t.L473\n\tmov\tw7, 0\n\tmov\tx1, 0\n.L466:\n\tmovi\td0, #0\n\tadd\tx6, x0, 8\n\tfmov\td2, 1.0e+1\n\tb\t.L464\n\t.p2align 2,,3\n.L469:\n\tscvtf\td1, w2\n\tadd\tx1, x1, 1\n\tfmadd\td0, d0, d2, d1\n\tcmp\tx5, x1\n\tble\t.L465\n.L464:\n\tldrb\tw3, [x6, x1]\n\tsub\tw2, w3, #48\n\tand\tw4, w2, 255\n\tcmp\tw4, 9\n\tbls\t.L469\n\tcmp\tx5, x1\n\tble\t.L465\n\tcmp\tw3, 46\n\tbeq\t.L479\n.L465:\n\tfmov\tx0, d0\n\tcbz\tw7, .L460\n\tmovi\td1, #0\n\tfsub\td0, d1, d0\n\tfmov\tx0, d0\n.L460:\n\tret\n\t.p2align 2,,3\n.L478:\n\tmov\tw7, 1\n\tmov\tx1, 1\n\tcmp\tx5, x1\n\tbgt\t.L466\n.L473:\n\tmov\tx0, 0\n\tret\n\t.p2align 2,,3\n.L479:\n\tadd\tx2, x1, 1\n\tcmp\tx5, x2\n\tble\t.L465\n\tadd\tx1, x1, 9\n\tadd\tx6, x6, x5\n\tadd\tx0, x0, x1\n\tfmov\td1, 1.0e+0\n\tfmov\td3, 1.0e+1\n\tb\t.L470\n\t.p2align 2,,3\n.L471:\n\tfdiv\td1, d1, d3\n\tscvtf\td2, w1\n\tfmadd\td0, d2, d1, d0\n\tcmp\tx6, x0\n\tbeq\t.L465\n.L470:\n\tldrb\tw1, [x0]\n\tadd\tx0, x0, 1\n\tsub\tw1, w1, #48\n\tand\tw2, w1, 255\n\tcmp\tw2, 9\n\tbls\t.L471\n\tb\t.L465\n\t.cfi_endproc\n.LFE66:\n\t.size\tsdev_num, .-sdev_num\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_range\n\t.type\tsdev_range, %function\nsdev_range:\n.LFB67:\n\t.cfi_startproc\n\tcmp\tx0, 0\n\tstp\tx29, x30, [sp, -16]!\n\t.cfi_def_cfa_offset 16\n\t.cfi_offset 29, -16\n\t.cfi_offset 30, -8\n\tcsel\tx12, x0, xzr, ge\n\tmov\tx13, x0\n\tadd\tx0, x12, 1\n\tmov\tx29, sp\n\tlsl\tx0, x0, 3\n\tbl\tsdev_alloc\n\tstr\tx12, [x0]\n\tcmp\tx13, 0\n\tble\t.L480\n\tmov\tx1, 0\n\t.p2align 3,,7\n.L482:\n\tmov\tx2, x1\n\tadd\tx1, x1, 1\n\tstr\tx2, [x0, x1, lsl 3]\n\tcmp\tx1, x12\n\tblt\t.L482\n.L480:\n\tldp\tx29, x30, [sp], 16\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tret\n\t.cfi_endproc\n.LFE67:\n\t.size\tsdev_range, .-sdev_range\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_sum\n\t.type\tsdev_sum, %function\nsdev_sum:\n.LFB68:\n\t.cfi_startproc\n\tmov\tx1, x0\n\tmov\tx0, 0\n\tldr\tx3, [x1]\n\tcmp\tx3, 0\n\tble\t.L485\n\tadd\tx3, x1, x3, lsl 3\n\t.p2align 3,,7\n.L487:\n\tldr\tx2, [x1, 8]!\n\tadd\tx0, x0, x2\n\tcmp\tx1, x3\n\tbne\t.L487\n.L485:\n\tret\n\t.cfi_endproc\n.LFE68:\n\t.size\tsdev_sum, .-sdev_sum\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_try_push\n\t.type\tsdev_try_push, %function\nsdev_try_push:\n.LFB69:\n\t.cfi_startproc\n\tadrp\tx3, .LANCHOR0\n\tadd\tx3, x3, :lo12:.LANCHOR0\n\tldr\tx4, [x3, 24]\n\tcmp\tx4, 63\n\tbgt\t.L490\n\tadd\tx6, x4, x4, lsl 1\n\tadd\tx5, x3, 32\n\tadd\tx8, x6, 1\n\tadd\tx7, x6, 2\n\tadd\tx4, x4, 1\n\tstr\tx4, [x3, 24]\n\tstr\tx0, [x5, x6, lsl 3]\n\tstr\tx1, [x5, x8, lsl 3]\n\tstr\tx2, [x5, x7, lsl 3]\n.L490:\n\tret\n\t.cfi_endproc\n.LFE69:\n\t.size\tsdev_try_push, .-sdev_try_push\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_try_pop\n\t.type\tsdev_try_pop, %function\nsdev_try_pop:\n.LFB70:\n\t.cfi_startproc\n\tadrp\tx0, .LANCHOR0\n\tadd\tx0, x0, :lo12:.LANCHOR0\n\tldr\tx1, [x0, 24]\n\tcmp\tx1, 0\n\tble\t.L492\n\tsub\tx1, x1, #1\n\tstr\tx1, [x0, 24]\n.L492:\n\tret\n\t.cfi_endproc\n.LFE70:\n\t.size\tsdev_try_pop, .-sdev_try_pop\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_uncaught\n\t.type\tsdev_uncaught, %function\nsdev_uncaught:\n.LFB71:\n\t.cfi_startproc\n\tadrp\tx2, .LANCHOR1\n\tadd\tx2, x2, :lo12:.LANCHOR1\n\tstp\tx29, x30, [sp, -16]!\n\t.cfi_def_cfa_offset 16\n\t.cfi_offset 29, -16\n\t.cfi_offset 30, -8\n\tmov\tx1, x0\n\tadd\tx0, x2, 16\n\tmov\tx29, sp\n\tbl\tsdev_concat\n\tcbz\tx0, .L495\n\tmov\tx1, x0\n\tldr\tx2, [x1], 8\n\tcmp\tx2, 0\n\tbgt\t.L496\n\tb\t.L495\n\t.p2align 2,,3\n.L505:\n\tadd\tx1, x1, x0\n\tcmp\tx2, 0\n\tble\t.L495\n.L496:\n\tmov\tx8, 64\n\tmov\tx0, 1\n\tmov\tx3, 0\n\tmov\tx4, 0\n\tmov\tx5, 0\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tsub\tx2, x2, x0\n\tcmp\tx0, 0\n\tbgt\t.L505\n.L495:\n\tadrp\tx1, .LC8\n\tmov\tx2, 1\n\tadd\tx1, x1, :lo12:.LC8\n\tb\t.L498\n\t.p2align 2,,3\n.L506:\n\tadd\tx1, x1, x0\n\tcmp\tx2, 0\n\tble\t.L497\n.L498:\n\tmov\tx8, 64\n\tmov\tx0, 1\n\tmov\tx3, 0\n\tmov\tx4, 0\n\tmov\tx5, 0\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tsub\tx2, x2, x0\n\tcmp\tx0, 0\n\tbgt\t.L506\n.L497:\n\tmov\tx8, 93\n\tmov\tx0, 1\n\tmov\tx1, 0\n\tmov\tx2, 0\n\tmov\tx3, 0\n\tmov\tx4, 0\n\tmov\tx5, 0\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tldp\tx29, x30, [sp], 16\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tret\n\t.cfi_endproc\n.LFE71:\n\t.size\tsdev_uncaught, .-sdev_uncaught\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_div_zero\n\t.type\tsdev_div_zero, %function\nsdev_div_zero:\n.LFB73:\n\t.cfi_startproc\n\tmov\tx8, 172\n\tmov\tx0, 0\n\tmov\tx1, 0\n\tmov\tx2, 0\n\tmov\tx3, 0\n\tmov\tx4, 0\n\tmov\tx5, 0\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tmov\tx8, 129\n\tmov\tx1, 8\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tmov\tx8, 93\n\tmov\tx0, 136\n\tmov\tx1, 0\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tret\n\t.cfi_endproc\n.LFE73:\n\t.size\tsdev_div_zero, .-sdev_div_zero\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_cstr\n\t.type\tsdev_cstr, %function\nsdev_cstr:\n.LFB74:\n\t.cfi_startproc\n\tstp\tx29, x30, [sp, -16]!\n\t.cfi_def_cfa_offset 16\n\t.cfi_offset 29, -16\n\t.cfi_offset 30, -8\n\tmov\tx29, sp\n\tcbz\tx0, .L509\n\tmov\tx12, x0\n\tldr\tx0, [x0]\n\tadd\tx0, x0, 1\n\tbl\tsdev_alloc\n\tldr\tx2, [x12]\n\tcmp\tx2, 0\n\tble\t.L510\n\tadd\tx3, x12, 8\n\tmov\tx1, 0\n\t.p2align 3,,7\n.L511:\n\tldrb\tw2, [x3, x1]\n\tstrb\tw2, [x0, x1]\n\tadd\tx1, x1, 1\n\tldr\tx2, [x12]\n\tcmp\tx2, x1\n\tbgt\t.L511\n.L510:\n\tadd\tx2, x0, x2\n\tstrb\twzr, [x2]\n\tldp\tx29, x30, [sp], 16\n\t.cfi_remember_state\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tret\n\t.p2align 2,,3\n.L509:\n\t.cfi_restore_state\n\tmov\tx0, 1\n\tbl\tsdev_alloc\n\tmov\tx2, x0\n\tstrb\twzr, [x2]\n\tldp\tx29, x30, [sp], 16\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tret\n\t.cfi_endproc\n.LFE74:\n\t.size\tsdev_cstr, .-sdev_cstr\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_from_cstr\n\t.type\tsdev_from_cstr, %function\nsdev_from_cstr:\n.LFB75:\n\t.cfi_startproc\n\tstp\tx29, x30, [sp, -16]!\n\t.cfi_def_cfa_offset 16\n\t.cfi_offset 29, -16\n\t.cfi_offset 30, -8\n\tmov\tx14, x0\n\tmov\tx29, sp\n\tldrb\tw0, [x0]\n\tcbz\tw0, .L517\n\tmov\tx12, 0\n\t.p2align 3,,7\n.L518:\n\tmov\tx13, x12\n\tadd\tx12, x12, 1\n\tldrb\tw0, [x14, x12]\n\tcbnz\tw0, .L518\n\tadd\tx0, x13, 9\n\tbl\tsdev_alloc\n\tmov\tx4, x0\n\tmov\tx1, 0\n\tstr\tx12, [x4], 8\n\t.p2align 3,,7\n.L521:\n\tldrb\tw3, [x14, x1]\n\tcmp\tx13, x1\n\tstrb\tw3, [x4, x1]\n\tadd\tx1, x1, 1\n\tbne\t.L521\n\tldp\tx29, x30, [sp], 16\n\t.cfi_remember_state\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tret\n\t.p2align 2,,3\n.L517:\n\t.cfi_restore_state\n\tmov\tx0, 8\n\tbl\tsdev_alloc\n\tstr\txzr, [x0]\n\tldp\tx29, x30, [sp], 16\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tret\n\t.cfi_endproc\n.LFE75:\n\t.size\tsdev_from_cstr, .-sdev_from_cstr\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_args\n\t.type\tsdev_args, %function\nsdev_args:\n.LFB79:\n\t.cfi_startproc\n\tstp\tx29, x30, [sp, -32]!\n\t.cfi_def_cfa_offset 32\n\t.cfi_offset 29, -32\n\t.cfi_offset 30, -24\n\tmov\tx29, sp\n\tstp\tx19, x20, [sp, 16]\n\t.cfi_offset 19, -16\n\t.cfi_offset 20, -8\n\tadrp\tx20, .LANCHOR0\n\tadd\tx20, x20, :lo12:.LANCHOR0\n\tldr\tx12, [x20, 1568]\n\tsubs\tx19, x12, #1\n\tcsel\tx19, x19, xzr, pl\n\tadd\tx0, x19, 1\n\tlsl\tx0, x0, 3\n\tbl\tsdev_alloc\n\tstr\tx19, [x0]\n\tmov\tx18, x0\n\tcmp\tx12, 1\n\tble\t.L526\n\tmov\tx15, 0\n\t.p2align 3,,7\n.L533:\n\tldr\tx0, [x20, 1576]\n\tadd\tx15, x15, 1\n\tldr\tx14, [x0, x15, lsl 3]\n\tldrb\tw0, [x14]\n\tcbz\tw0, .L528\n\tmov\tx12, 0\n\t.p2align 3,,7\n.L529:\n\tmov\tx13, x12\n\tadd\tx12, x12, 1\n\tldrb\tw1, [x14, x12]\n\tcbnz\tw1, .L529\n\tadd\tx0, x13, 9\n\tbl\tsdev_alloc\n\tmov\tx4, x0\n\tmov\tx1, 0\n\tstr\tx12, [x4], 8\n\t.p2align 3,,7\n.L532:\n\tldrb\tw3, [x14, x1]\n\tcmp\tx13, x1\n\tstrb\tw3, [x4, x1]\n\tadd\tx1, x1, 1\n\tbne\t.L532\n\tstr\tx0, [x18, x15, lsl 3]\n\tcmp\tx15, x19\n\tblt\t.L533\n.L526:\n\tldp\tx19, x20, [sp, 16]\n\tmov\tx0, x18\n\tldp\tx29, x30, [sp], 32\n\t.cfi_remember_state\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_restore 19\n\t.cfi_restore 20\n\t.cfi_def_cfa_offset 0\n\tret\n\t.p2align 2,,3\n.L528:\n\t.cfi_restore_state\n\tmov\tx0, 8\n\tbl\tsdev_alloc\n\tstr\txzr, [x0]\n\tstr\tx0, [x18, x15, lsl 3]\n\tcmp\tx15, x19\n\tblt\t.L533\n\tb\t.L526\n\t.cfi_endproc\n.LFE79:\n\t.size\tsdev_args, .-sdev_args\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_append_file\n\t.type\tsdev_append_file, %function\nsdev_append_file:\n.LFB86:\n\t.cfi_startproc\n\tstp\tx29, x30, [sp, -16]!\n\t.cfi_def_cfa_offset 16\n\t.cfi_offset 29, -16\n\t.cfi_offset 30, -8\n\tmov\tx13, x1\n\tmov\tx29, sp\n\tbl\tsdev_cstr\n\tldp\tx29, x30, [sp], 16\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tcmp\tx13, 0\n\tadrp\tx2, .LANCHOR1\n\tadd\tx2, x2, :lo12:.LANCHOR1\n\tcsel\tx2, x2, x13, eq\n\tmov\tx1, 1089\n\tb\twrite_to\n\t.cfi_endproc\n.LFE86:\n\t.size\tsdev_append_file, .-sdev_append_file\n\t.section\t.rodata.str1.8\n\t.align\t3\n.LC12:\n\t.string\t\"sdev:err\"\n\t.align\t3\n.LC13:\n\t.string\t\"sdev:exit:\"\n\t.align\t3\n.LC14:\n\t.string\t\"sdev:append:\"\n\t.align\t3\n.LC15:\n\t.string\t\"sdev:rm:\"\n\t.text\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_write_file\n\t.type\tsdev_write_file, %function\nsdev_write_file:\n.LFB87:\n\t.cfi_startproc\n\tmov\tx15, x1\n\tcbz\tx0, .L567\n\tldr\tx2, [x0]\n.L544:\n\tcmp\tx15, 0\n\tadrp\tx1, .LANCHOR1\n\tadd\tx1, x1, :lo12:.LANCHOR1\n\tadrp\tx5, .LC12\n\tcsel\tx15, x1, x15, eq\n\tadd\tx5, x5, :lo12:.LC12\n\tmov\tx4, 0\n\t.p2align 3,,7\n.L546:\n\tadd\tx4, x4, 1\n\tldrb\tw3, [x5, x4]\n\tcbnz\tw3, .L546\n\tmov\tx3, 0\n\tcmp\tx4, x2\n\tbeq\t.L548\n.L547:\n\tadrp\tx1, .LC13\n\tadd\tx1, x1, :lo12:.LC13\n\tstp\tx29, x30, [sp, -16]!\n\t.cfi_def_cfa_offset 16\n\t.cfi_offset 29, -16\n\t.cfi_offset 30, -8\n\tmov\tx29, sp\n\t.p2align 3,,7\n.L554:\n\tmov\tx5, x3\n\tadd\tx3, x3, 1\n\tldrb\tw4, [x1, x3]\n\tcbnz\tw4, .L554\n\tcmp\tx2, x3\n\tblt\t.L573\n\tadd\tx6, x5, 2\n\tadrp\tx7, .LC13-1\n\tadd\tx5, x0, 7\n\tadd\tx7, x7, :lo12:.LC13-1\n\tmov\tx3, 1\n\tb\t.L556\n\t.p2align 2,,3\n.L596:\n\tcmp\tx6, x3\n\tbeq\t.L595\n.L556:\n\tldrb\tw1, [x5, x3]\n\tldrb\tw4, [x7, x3]\n\tadd\tx3, x3, 1\n\tcmp\tw1, w4\n\tbeq\t.L596\n.L573:\n\tadrp\tx5, .LC14\n\tadd\tx5, x5, :lo12:.LC14\n\tmov\tx3, 0\n\t.p2align 3,,7\n.L559:\n\tmov\tx4, x3\n\tadd\tx3, x3, 1\n\tldrb\tw1, [x5, x3]\n\tcbnz\tw1, .L559\n\tcmp\tx2, x3\n\tblt\t.L575\n\tadrp\tx7, .LC14-1\n\tadd\tx1, x4, 2\n\tadd\tx5, x0, 7\n\tadd\tx7, x7, :lo12:.LC14-1\n\tmov\tx3, 1\n\tb\t.L561\n\t.p2align 2,,3\n.L598:\n\tcmp\tx1, x3\n\tbeq\t.L597\n.L561:\n\tldrb\tw6, [x5, x3]\n\tldrb\tw4, [x7, x3]\n\tadd\tx3, x3, 1\n\tcmp\tw6, w4\n\tbeq\t.L598\n.L575:\n\tadrp\tx5, .LC15\n\tadd\tx5, x5, :lo12:.LC15\n\tmov\tx3, 0\n\t.p2align 3,,7\n.L563:\n\tmov\tx4, x3\n\tadd\tx3, x3, 1\n\tldrb\tw1, [x5, x3]\n\tcbnz\tw1, .L563\n\tcmp\tx2, x3\n\tblt\t.L564\n\tadrp\tx7, .LC15-1\n\tadd\tx1, x4, 2\n\tadd\tx5, x0, 7\n\tadd\tx7, x7, :lo12:.LC15-1\n\tmov\tx3, 1\n\tb\t.L565\n\t.p2align 2,,3\n.L600:\n\tcmp\tx1, x3\n\tbeq\t.L599\n.L565:\n\tldrb\tw6, [x5, x3]\n\tldrb\tw4, [x7, x3]\n\tadd\tx3, x3, 1\n\tcmp\tw6, w4\n\tbeq\t.L600\n.L564:\n\tbl\tsdev_cstr\n\tldp\tx29, x30, [sp], 16\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tmov\tx2, x15\n\tmov\tx1, 577\n\tb\twrite_to\n\t.p2align 2,,3\n.L548:\n\tmov\tx4, x3\n\tadd\tx3, x3, 1\n\tldrb\tw1, [x5, x3]\n\tcbnz\tw1, .L548\n\tcmp\tx3, x2\n\tbgt\t.L571\n\tadrp\tx7, .LC12-1\n\tadd\tx4, x4, 2\n\tadd\tx5, x0, 7\n\tadd\tx7, x7, :lo12:.LC12-1\n\tmov\tx1, 1\n\tb\t.L549\n\t.p2align 2,,3\n.L602:\n\tcmp\tx1, x4\n\tbeq\t.L601\n.L549:\n\tldrb\tw6, [x5, x1]\n\tldrb\tw3, [x7, x1]\n\tadd\tx1, x1, 1\n\tcmp\tw6, w3\n\tbeq\t.L602\n.L571:\n\tmov\tx3, 0\n\tb\t.L547\n\t.p2align 2,,3\n.L567:\n\tadrp\tx0, .LANCHOR1\n\tmov\tx2, 0\n\tadd\tx0, x0, :lo12:.LANCHOR1\n\tb\t.L544\n\t.p2align 2,,3\n.L601:\n\tmov\tx1, x15\n\tldr\tx2, [x1], 8\n\tcmp\tx2, 0\n\tbgt\t.L553\n.L593:\n\tmov\tx0, 1\n\tret\n\t.p2align 2,,3\n.L603:\n\tadd\tx1, x1, x0\n\tcmp\tx2, 0\n\tble\t.L593\n.L553:\n\tmov\tx8, 64\n\tmov\tx0, 2\n\tmov\tx3, 0\n\tmov\tx4, 0\n\tmov\tx5, 0\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tsub\tx2, x2, x0\n\tcmp\tx0, 0\n\tbgt\t.L603\n\tb\t.L593\n\t.p2align 2,,3\n.L595:\n\t.cfi_def_cfa_offset 16\n\t.cfi_offset 29, -16\n\t.cfi_offset 30, -8\n\tsub\tx2, x2, #10\n\tmov\tx1, 10\n\tbl\tsdev_substr\n\tbl\tsdev_num\n\tfmov\td0, x0\n\tadrp\tx0, .LANCHOR0+1584\n\tfcvtzs\td0, d0\n\tldp\tx29, x30, [sp], 16\n\t.cfi_remember_state\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tstr\td0, [x0, #:lo12:.LANCHOR0+1584]\n\tmov\tx0, 1\n\tret\n\t.p2align 2,,3\n.L599:\n\t.cfi_restore_state\n\tsub\tx2, x2, #8\n\tmov\tx1, 8\n\tbl\tsdev_substr\n\tbl\tsdev_cstr\n\tmov\tx1, x0\n\tmov\tx8, 35\n\tmov\tx0, -100\n\tmov\tx2, 0\n\tmov\tx3, 0\n\tmov\tx4, 0\n\tmov\tx5, 0\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tmov\tx0, 1\n\tldp\tx29, x30, [sp], 16\n\t.cfi_remember_state\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tret\n\t.p2align 2,,3\n.L597:\n\t.cfi_restore_state\n\tsub\tx2, x2, #12\n\tmov\tx1, 12\n\tbl\tsdev_substr\n\tbl\tsdev_cstr\n\tldp\tx29, x30, [sp], 16\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tmov\tx2, x15\n\tmov\tx1, 1089\n\tb\twrite_to\n\t.cfi_endproc\n.LFE87:\n\t.size\tsdev_write_file, .-sdev_write_file\n\t.section\t.rodata.str1.8\n\t.align\t3\n.LC16:\n\t.string\t\"<stdin>\"\n\t.align\t3\n.LC17:\n\t.string\t\"sdev:args\"\n\t.align\t3\n.LC18:\n\t.string\t\"sdev:cwd\"\n\t.align\t3\n.LC19:\n\t.string\t\"sdev:run:\"\n\t.align\t3\n.LC20:\n\t.string\t\"/bin/sh\"\n\t.align\t3\n.LC21:\n\t.string\t\"-c\"\n\t.align\t3\n.LC22:\n\t.string\t\"sdev:exec:\"\n\t.align\t3\n.LC23:\n\t.string\t\"sdev:ls:\"\n\t.text\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_read_file\n\t.type\tsdev_read_file, %function\nsdev_read_file:\n.LFB84:\n\t.cfi_startproc\n\tcbz\tx0, .L657\n\tldr\tx2, [x0]\n.L605:\n\tadrp\tx4, .LC16\n\tadd\tx4, x4, :lo12:.LC16\n\tmov\tx1, 0\n\t.p2align 3,,7\n.L606:\n\tadd\tx1, x1, 1\n\tldrb\tw3, [x4, x1]\n\tcbnz\tw3, .L606\n\tmov\tx3, 0\n\tcmp\tx1, x2\n\tbeq\t.L716\n.L607:\n\tadrp\tx4, .LC17\n\tadd\tx4, x4, :lo12:.LC17\n\tstp\tx29, x30, [sp, -128]!\n\t.cfi_def_cfa_offset 128\n\t.cfi_offset 29, -128\n\t.cfi_offset 30, -120\n\tmov\tx29, sp\n\t.p2align 3,,7\n.L611:\n\tadd\tx3, x3, 1\n\tldrb\tw1, [x4, x3]\n\tcbnz\tw1, .L611\n\tmov\tx1, 0\n\tcmp\tx3, x2\n\tbeq\t.L613\n.L612:\n\tadrp\tx4, .LC18\n\tadd\tx4, x4, :lo12:.LC18\n\t.p2align 3,,7\n.L616:\n\tadd\tx1, x1, 1\n\tldrb\tw3, [x4, x1]\n\tcbnz\tw3, .L616\n\tmov\tx3, 0\n\tcmp\tx1, x2\n\tbeq\t.L717\n.L617:\n\tadrp\tx5, .LC19\n\tadd\tx5, x5, :lo12:.LC19\n\t.p2align 3,,7\n.L622:\n\tmov\tx4, x3\n\tadd\tx3, x3, 1\n\tldrb\tw1, [x5, x3]\n\tcbnz\tw1, .L622\n\tcmp\tx3, x2\n\tbgt\t.L668\n\tadrp\tx7, .LC19-1\n\tadd\tx4, x4, 2\n\tadd\tx6, x0, 7\n\tadd\tx7, x7, :lo12:.LC19-1\n\tmov\tx1, 1\n\tb\t.L624\n\t.p2align 2,,3\n.L719:\n\tcmp\tx4, x1\n\tbeq\t.L718\n.L624:\n\tldrb\tw5, [x6, x1]\n\tldrb\tw3, [x7, x1]\n\tadd\tx1, x1, 1\n\tcmp\tw5, w3\n\tbeq\t.L719\n.L668:\n\tadrp\tx5, .LC22\n\tadd\tx5, x5, :lo12:.LC22\n\tmov\tx1, 0\n\t.p2align 3,,7\n.L630:\n\tmov\tx4, x1\n\tadd\tx1, x1, 1\n\tldrb\tw3, [x5, x1]\n\tcbnz\tw3, .L630\n\tcmp\tx1, x2\n\tbgt\t.L670\n\tadrp\tx7, .LC22-1\n\tadd\tx4, x4, 2\n\tadd\tx6, x0, 7\n\tadd\tx7, x7, :lo12:.LC22-1\n\tmov\tx1, 1\n\tb\t.L632\n\t.p2align 2,,3\n.L721:\n\tcmp\tx4, x1\n\tbeq\t.L720\n.L632:\n\tldrb\tw5, [x6, x1]\n\tldrb\tw3, [x7, x1]\n\tadd\tx1, x1, 1\n\tcmp\tw5, w3\n\tbeq\t.L721\n.L670:\n\tadrp\tx5, .LC23\n\tadd\tx5, x5, :lo12:.LC23\n\tmov\tx1, 0\n\t.p2align 3,,7\n.L637:\n\tmov\tx4, x1\n\tadd\tx1, x1, 1\n\tldrb\tw3, [x5, x1]\n\tcbnz\tw3, .L637\n\tcmp\tx1, x2\n\tbgt\t.L638\n\tadrp\tx7, .LC23-1\n\tadd\tx4, x4, 2\n\tadd\tx6, x0, 7\n\tadd\tx7, x7, :lo12:.LC23-1\n\tmov\tx1, 1\n\tb\t.L639\n\t.p2align 2,,3\n.L723:\n\tcmp\tx4, x1\n\tbeq\t.L722\n.L639:\n\tldrb\tw5, [x6, x1]\n\tldrb\tw3, [x7, x1]\n\tadd\tx1, x1, 1\n\tcmp\tw5, w3\n\tbeq\t.L723\n.L638:\n\tbl\tsdev_cstr\n\tldp\tx29, x30, [sp], 128\n\t.cfi_remember_state\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tb\tread_regular\n\t.p2align 2,,3\n.L613:\n\t.cfi_restore_state\n\tmov\tx5, x1\n\tadd\tx1, x1, 1\n\tldrb\tw3, [x4, x1]\n\tcbnz\tw3, .L613\n\tcmp\tx1, x2\n\tbgt\t.L663\n\tadrp\tx7, .LC17-1\n\tadd\tx5, x5, 2\n\tadd\tx6, x0, 7\n\tadd\tx7, x7, :lo12:.LC17-1\n\tmov\tx1, 1\n\tb\t.L614\n\t.p2align 2,,3\n.L725:\n\tcmp\tx5, x1\n\tbeq\t.L724\n.L614:\n\tldrb\tw4, [x6, x1]\n\tldrb\tw3, [x7, x1]\n\tadd\tx1, x1, 1\n\tcmp\tw4, w3\n\tbeq\t.L725\n.L663:\n\tmov\tx1, 0\n\tb\t.L612\n\t.p2align 2,,3\n.L716:\n\t.cfi_def_cfa_offset 0\n\t.cfi_restore 29\n\t.cfi_restore 30\n\tmov\tx1, 0\n\t.p2align 3,,7\n.L608:\n\tmov\tx5, x1\n\tadd\tx1, x1, 1\n\tldrb\tw3, [x4, x1]\n\tcbnz\tw3, .L608\n\tcmp\tx1, x2\n\tbgt\t.L660\n\tadrp\tx7, .LC16-1\n\tadd\tx5, x5, 2\n\tadd\tx6, x0, 7\n\tadd\tx7, x7, :lo12:.LC16-1\n\tmov\tx1, 1\n\tb\t.L609\n\t.p2align 2,,3\n.L727:\n\tcmp\tx5, x1\n\tbeq\t.L726\n.L609:\n\tldrb\tw4, [x6, x1]\n\tldrb\tw3, [x7, x1]\n\tadd\tx1, x1, 1\n\tcmp\tw4, w3\n\tbeq\t.L727\n.L660:\n\tmov\tx3, 0\n\tb\t.L607\n\t.p2align 2,,3\n.L726:\n\tadrp\tx0, .LANCHOR0\n\tadd\tx0, x0, :lo12:.LANCHOR0\n\tldr\tx1, [x0, 1568]\n\tcmp\tx1, 1\n\tble\t.L728\n\tldr\tx0, [x0, 1576]\n\tldr\tx0, [x0, 8]\n\tb\tread_regular\n\t.p2align 2,,3\n.L657:\n\tadrp\tx0, .LANCHOR1\n\tmov\tx2, 0\n\tadd\tx0, x0, :lo12:.LANCHOR1\n\tb\t.L605\n\t.p2align 2,,3\n.L728:\n\tmov\tx1, 4194304\n\tmov\tw0, 0\n\tb\tread_fd_all\n\t.p2align 2,,3\n.L717:\n\t.cfi_def_cfa_offset 128\n\t.cfi_offset 29, -128\n\t.cfi_offset 30, -120\n\tmov\tx1, 0\n\t.p2align 3,,7\n.L618:\n\tmov\tx5, x1\n\tadd\tx1, x1, 1\n\tldrb\tw3, [x4, x1]\n\tcbnz\tw3, .L618\n\tcmp\tx1, x2\n\tbgt\t.L666\n\tadrp\tx7, .LC18-1\n\tadd\tx5, x5, 2\n\tadd\tx6, x0, 7\n\tadd\tx7, x7, :lo12:.LC18-1\n\tmov\tx1, 1\n\tb\t.L619\n\t.p2align 2,,3\n.L730:\n\tcmp\tx5, x1\n\tbeq\t.L729\n.L619:\n\tldrb\tw4, [x6, x1]\n\tldrb\tw3, [x7, x1]\n\tadd\tx1, x1, 1\n\tcmp\tw4, w3\n\tbeq\t.L730\n.L666:\n\tmov\tx3, 0\n\tb\t.L617\n.L729:\n\tmov\tx0, 4096\n\tbl\tsdev_alloc\n\tmov\tx8, 17\n\tmov\tx6, x0\n\tmov\tx1, 4096\n\tmov\tx2, 0\n\tmov\tx3, 0\n\tmov\tx4, 0\n\tmov\tx5, 0\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\ttbnz\tx0, #63, .L714\n\tldp\tx29, x30, [sp], 128\n\t.cfi_remember_state\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tmov\tx0, x6\n\tb\tsdev_from_cstr\n.L724:\n\t.cfi_restore_state\n\tbl\tsdev_args\n\tldp\tx29, x30, [sp], 128\n\t.cfi_remember_state\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tadrp\tx1, .LANCHOR1\n\tadd\tx1, x1, :lo12:.LANCHOR1\n\tadd\tx1, x1, 328\n\tb\tsdev_join\n.L718:\n\t.cfi_restore_state\n\tsub\tx2, x2, #9\n\tmov\tx1, 9\n\tadrp\tx18, .LANCHOR1\n\tadd\tx18, x18, :lo12:.LANCHOR1\n\tstp\tx19, x20, [sp, 16]\n\t.cfi_offset 20, -104\n\t.cfi_offset 19, -112\n\tbl\tsdev_substr\n\tadd\tx1, x18, 328\n\tmov\tx15, x0\n\tbl\tsdev_index_of\n\tmov\tx19, x0\n\ttbnz\tx0, #63, .L731\n\tmov\tx2, x19\n\tmov\tx1, 0\n\tmov\tx0, x15\n\tbl\tsdev_substr\n\tbl\tsdev_cstr\n\tmov\tx20, x0\n\tldr\tx2, [x15]\n\tmov\tx0, x15\n\tadd\tx1, x19, 1\n\tsub\tx2, x2, x19\n\tsub\tx2, x2, #1\n\tbl\tsdev_substr\n\tmov\tx15, x0\n.L626:\n\tmov\tx8, 172\n\tmov\tx0, 0\n\tmov\tx1, 0\n\tmov\tx2, 0\n\tmov\tx3, 0\n\tmov\tx4, 0\n\tmov\tx5, 0\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tbl\tsdev_str_int\n\tmov\tx1, x0\n\tadd\tx0, x18, 40\n\tbl\tsdev_concat\n\tadd\tx1, x18, 72\n\tbl\tsdev_concat\n\tmov\tx1, x15\n\tmov\tx19, x0\n\tbl\tsdev_write_file\n\tcbz\tx0, .L715\n\tmov\tx0, x19\n\tbl\tsdev_cstr\n\tmov\tx8, 220\n\tmov\tx7, x0\n\tmov\tx1, 0\n\tmov\tx0, 17\n\tmov\tx2, 0\n\tmov\tx3, 0\n\tmov\tx4, 0\n\tmov\tx5, 0\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tmov\tx6, x0\n\tcmp\tx0, 0\n\tblt\t.L715\n\tadd\tx14, sp, 72\n\tbne\t.L629\n\tadrp\tx2, .LANCHOR0\n\tadd\tx2, x2, :lo12:.LANCHOR0\n\tadd\tx18, x18, 96\n\tadrp\tx0, .LC20\n\tadrp\tx1, .LC21\n\tadd\tx0, x0, :lo12:.LC20\n\tldr\tx9, [x2, 1576]\n\tadd\tx1, x1, :lo12:.LC21\n\tstp\tx0, x1, [sp, 72]\n\tmov\tx8, 221\n\tmov\tx1, x14\n\tstr\tx18, [sp, 88]\n\tldr\tx2, [x2, 1592]\n\tldr\tx9, [x9]\n\tstp\tx9, x20, [sp, 96]\n\tstp\tx7, xzr, [sp, 112]\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tmov\tx8, 93\n\tmov\tx0, 127\n\tmov\tx1, 0\n\tmov\tx2, 0\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n.L629:\n\tmov\tx0, x6\n\tmov\tx1, x14\n\tmov\tx8, 260\n\tmov\tx2, 0\n\tmov\tx3, 0\n\tmov\tx4, 0\n\tmov\tx5, 0\n\tstr\twzr, [sp, 72]\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tldp\tx19, x20, [sp, 16]\n\t.cfi_restore 20\n\t.cfi_restore 19\n\tldrb\tw0, [sp, 73]\n\tldp\tx29, x30, [sp], 128\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tb\tsdev_str_int\n.L720:\n\t.cfi_def_cfa_offset 128\n\t.cfi_offset 29, -128\n\t.cfi_offset 30, -120\n\tsub\tx2, x2, #10\n\tmov\tx1, 10\n\tbl\tsdev_substr\n\tbl\tsdev_cstr\n\tmov\tx6, x0\n\tmov\tx8, 59\n\tadd\tx0, sp, 64\n\tmov\tx1, 0\n\tmov\tx2, 0\n\tmov\tx3, 0\n\tmov\tx4, 0\n\tmov\tx5, 0\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\ttbz\tx0, #63, .L706\n.L714:\n\tmov\tx0, 8\n\tbl\tsdev_alloc\n\tmov\tx18, x0\n\tstr\txzr, [x0]\n.L604:\n\tmov\tx0, x18\n\tldp\tx29, x30, [sp], 128\n\t.cfi_remember_state\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tret\n.L706:\n\t.cfi_restore_state\n\tmov\tx8, 220\n\tmov\tx0, 17\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tmov\tx15, x0\n\tcmp\tx0, 0\n\tblt\t.L714\n\tadd\tx14, sp, 72\n\tbne\t.L636\n\tmov\tx8, 57\n\tldrsw\tx0, [sp, 64]\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tmov\tx8, 24\n\tmov\tx1, 1\n\tldrsw\tx0, [sp, 68]\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tmov\tx1, 2\n\tldrsw\tx0, [sp, 68]\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tmov\tx8, 57\n\tmov\tx1, 0\n\tldrsw\tx0, [sp, 68]\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tadrp\tx2, .LANCHOR0+1592\n\tadrp\tx0, .LC20\n\tadd\tx0, x0, :lo12:.LC20\n\tstr\tx0, [sp, 72]\n\tadrp\tx7, .LC21\n\tmov\tx1, x14\n\tadd\tx7, x7, :lo12:.LC21\n\tmov\tx8, 221\n\tldr\tx2, [x2, #:lo12:.LANCHOR0+1592]\n\tstp\tx7, x6, [x14, 8]\n\tstr\txzr, [x14, 24]\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tmov\tx8, 93\n\tmov\tx0, 127\n\tmov\tx1, 0\n\tmov\tx2, 0\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n.L636:\n\tldrsw\tx0, [sp, 68]\n\tmov\tx8, 57\n\tmov\tx1, 0\n\tmov\tx2, 0\n\tmov\tx3, 0\n\tmov\tx4, 0\n\tmov\tx5, 0\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tldr\tw0, [sp, 64]\n\tmov\tx1, 1048576\n\tbl\tread_fd_all\n\tmov\tx18, x0\n\tmov\tx8, 57\n\tldrsw\tx0, [sp, 64]\n\tmov\tx1, 0\n\tmov\tx2, 0\n\tmov\tx3, 0\n\tmov\tx4, 0\n\tmov\tx5, 0\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tmov\tx8, 260\n\tmov\tx0, x15\n\tmov\tx1, x14\n\tstr\twzr, [sp, 72]\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tldrb\tw0, [sp, 73]\n\tbl\tsdev_str_int\n\tadrp\tx1, .LANCHOR1\n\tadd\tx1, x1, :lo12:.LANCHOR1\n\tadd\tx1, x1, 328\n\tbl\tsdev_concat\n\tmov\tx1, x18\n\tbl\tsdev_concat\n\tmov\tx18, x0\n\tb\t.L604\n.L731:\n\t.cfi_offset 19, -112\n\t.cfi_offset 20, -104\n\tmov\tx0, 1\n\tbl\tsdev_alloc\n\tmov\tx20, x0\n\tstrb\twzr, [x0]\n\tb\t.L626\n.L715:\n\tldp\tx19, x20, [sp, 16]\n\t.cfi_restore 20\n\t.cfi_restore 19\n\tmov\tx0, 1\n\tldp\tx29, x30, [sp], 128\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tb\tsdev_str_int\n.L722:\n\t.cfi_def_cfa_offset 128\n\t.cfi_offset 29, -128\n\t.cfi_offset 30, -120\n\tsub\tx2, x2, #8\n\tmov\tx1, 8\n\tstp\tx21, x22, [sp, 32]\n\t.cfi_offset 22, -88\n\t.cfi_offset 21, -96\n\tbl\tsdev_substr\n\tbl\tsdev_cstr\n\tmov\tx1, x0\n\tmov\tx8, 56\n\tmov\tx0, -100\n\tmov\tx2, 0\n\tmov\tx3, 0\n\tmov\tx4, 0\n\tmov\tx5, 0\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tmov\tx22, x0\n\ttbnz\tx0, #63, .L732\n\tmov\tx0, 32768\n\tstp\tx19, x20, [sp, 16]\n\t.cfi_offset 20, -104\n\t.cfi_offset 19, -112\n\tbl\tsdev_alloc\n\tmov\tx19, x0\n\tmov\tx0, 8\n\tbl\tsdev_alloc\n\tmov\tx18, x0\n\tmov\tx1, x19\n\tmov\tx0, x22\n\tmov\tx8, 61\n\tmov\tx2, 32768\n\tmov\tx3, 0\n\tmov\tx4, 0\n\tmov\tx5, 0\n\tstr\txzr, [x18]\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tmov\tx20, x0\n\tcmp\tx0, 0\n\tble\t.L641\n\tadrp\tx21, .LANCHOR1\n\tadd\tx21, x21, :lo12:.LANCHOR1\n\tadd\tx21, x21, 328\n\tstr\tx23, [sp, 48]\n\t.cfi_offset 23, -80\n\t.p2align 3,,7\n.L646:\n\tmov\tx15, 0\n\tb\t.L645\n\t.p2align 2,,3\n.L644:\n\tmov\tx0, x18\n\tmov\tx1, x14\n\tbl\tsdev_concat\n\tmov\tx18, x0\n.L643:\n\tadd\tx15, x15, x23\n\tcmp\tx15, x20\n\tbge\t.L733\n.L645:\n\tadd\tx1, x15, 19\n\tadd\tx2, x19, x15\n\tadd\tx3, x19, x1\n\tmov\tx0, x3\n\tldrb\tw4, [x19, x1]\n\tldrh\tw23, [x2, 16]\n\tcmp\tw4, 46\n\tbne\t.L642\n\tldrb\tw1, [x3, 1]\n\tcbz\tw1, .L643\n\tcmp\tw1, 46\n\tbeq\t.L734\n.L642:\n\tbl\tsdev_from_cstr\n\tmov\tx14, x0\n\tldr\tx1, [x18]\n\tcbz\tx1, .L644\n\tmov\tx0, x18\n\tmov\tx1, x21\n\tbl\tsdev_concat\n\tmov\tx18, x0\n\tb\t.L644\n\t.p2align 2,,3\n.L733:\n\tmov\tx0, x22\n\tmov\tx1, x19\n\tmov\tx8, 61\n\tmov\tx2, 32768\n\tmov\tx3, 0\n\tmov\tx4, 0\n\tmov\tx5, 0\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tmov\tx20, x0\n\tcmp\tx0, 0\n\tbgt\t.L646\n\tldr\tx23, [sp, 48]\n\t.cfi_restore 23\n.L641:\n\tmov\tx0, x22\n\tmov\tx8, 57\n\tmov\tx1, 0\n\tmov\tx2, 0\n\tmov\tx3, 0\n\tmov\tx4, 0\n\tmov\tx5, 0\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tldp\tx19, x20, [sp, 16]\n\t.cfi_restore 20\n\t.cfi_restore 19\n\tldp\tx21, x22, [sp, 32]\n\t.cfi_restore 22\n\t.cfi_restore 21\n\tb\t.L604\n\t.p2align 2,,3\n.L734:\n\t.cfi_offset 19, -112\n\t.cfi_offset 20, -104\n\t.cfi_offset 21, -96\n\t.cfi_offset 22, -88\n\t.cfi_offset 23, -80\n\tldrb\tw1, [x3, 2]\n\tcbz\tw1, .L643\n\tb\t.L642\n.L732:\n\t.cfi_restore 19\n\t.cfi_restore 20\n\t.cfi_restore 23\n\tmov\tx0, 8\n\tbl\tsdev_alloc\n\tldp\tx21, x22, [sp, 32]\n\t.cfi_restore 22\n\t.cfi_restore 21\n\tmov\tx18, x0\n\tstr\txzr, [x0]\n\tb\t.L604\n\t.cfi_endproc\n.LFE84:\n\t.size\tsdev_read_file, .-sdev_read_file\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_file_exists\n\t.type\tsdev_file_exists, %function\nsdev_file_exists:\n.LFB88:\n\t.cfi_startproc\n\tstp\tx29, x30, [sp, -16]!\n\t.cfi_def_cfa_offset 16\n\t.cfi_offset 29, -16\n\t.cfi_offset 30, -8\n\tmov\tx29, sp\n\tbl\tsdev_cstr\n\tmov\tx1, x0\n\tmov\tx8, 48\n\tmov\tx0, -100\n\tmov\tx2, 0\n\tmov\tx3, 0\n\tmov\tx4, 0\n\tmov\tx5, 0\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tcmp\tx0, 0\n\tcset\tx0, eq\n\tldp\tx29, x30, [sp], 16\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tret\n\t.cfi_endproc\n.LFE88:\n\t.size\tsdev_file_exists, .-sdev_file_exists\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_input\n\t.type\tsdev_input, %function\nsdev_input:\n.LFB89:\n\t.cfi_startproc\n\tstp\tx29, x30, [sp, -16]!\n\t.cfi_def_cfa_offset 16\n\t.cfi_offset 29, -16\n\t.cfi_offset 30, -8\n\tmov\tx0, 4096\n\tmov\tx29, sp\n\tbl\tsdev_alloc\n\tmov\tx7, x0\n\tadd\tx1, x0, 8\n\tmov\tx6, 0\n\tb\t.L739\n\t.p2align 2,,3\n.L745:\n\tldrb\tw2, [x1]\n\tadd\tx1, x1, 1\n\tcmp\tw2, 10\n\tbeq\t.L738\n\tadd\tx6, x6, 1\n\tcmp\tx6, 4088\n\tbeq\t.L738\n.L739:\n\tmov\tx8, 63\n\tmov\tx0, 0\n\tmov\tx2, 1\n\tmov\tx3, 0\n\tmov\tx4, 0\n\tmov\tx5, 0\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tcmp\tx0, x2\n\tbeq\t.L745\n.L738:\n\tstr\tx6, [x7]\n\tmov\tx0, x7\n\tldp\tx29, x30, [sp], 16\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tret\n\t.cfi_endproc\n.LFE89:\n\t.size\tsdev_input, .-sdev_input\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_env\n\t.type\tsdev_env, %function\nsdev_env:\n.LFB90:\n\t.cfi_startproc\n\tstp\tx29, x30, [sp, -16]!\n\t.cfi_def_cfa_offset 16\n\t.cfi_offset 29, -16\n\t.cfi_offset 30, -8\n\tmov\tx29, sp\n\tbl\tsdev_cstr\n\tadrp\tx1, .LANCHOR0+1592\n\tldr\tx6, [x1, #:lo12:.LANCHOR0+1592]\n\tldr\tx5, [x6]\n\tcbz\tx5, .L747\n\tldrb\tw7, [x0]\n\tcbz\tw7, .L756\n\t.p2align 3,,7\n.L755:\n\tmov\tw3, w7\n\tmov\tx1, 0\n\tb\t.L754\n\t.p2align 2,,3\n.L750:\n\tldrb\tw3, [x0, x2]\n\tcbz\tw3, .L749\n.L754:\n\tldrb\tw4, [x5, x1]\n\tadd\tx2, x1, 1\n\tmov\tx1, x2\n\tcmp\tw4, w3\n\tbeq\t.L750\n\tldr\tx5, [x6, 8]!\n\tcbnz\tx5, .L755\n.L747:\n\tmov\tx0, 8\n\tbl\tsdev_alloc\n\tstr\txzr, [x0]\n\tldp\tx29, x30, [sp], 16\n\t.cfi_remember_state\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tret\n\t.p2align 2,,3\n.L749:\n\t.cfi_restore_state\n\tadd\tx1, x5, x2\n\tldrb\tw1, [x1]\n\tcmp\tw1, 61\n\tbeq\t.L767\n.L752:\n\tldr\tx5, [x6, 8]!\n\tcbz\tx5, .L747\n\tcbnz\tw7, .L755\n.L756:\n\tmov\tx1, x5\n\tmov\tx2, 0\n\tldrb\tw1, [x1]\n\tcmp\tw1, 61\n\tbne\t.L752\n.L767:\n\tldp\tx29, x30, [sp], 16\n\t.cfi_restore 30\n\t.cfi_restore 29\n\t.cfi_def_cfa_offset 0\n\tadd\tx2, x2, 1\n\tadd\tx0, x5, x2\n\tb\tsdev_from_cstr\n\t.cfi_endproc\n.LFE90:\n\t.size\tsdev_env, .-sdev_env\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_exit\n\t.type\tsdev_exit, %function\nsdev_exit:\n.LFB91:\n\t.cfi_startproc\n\tmov\tx8, 93\n\tmov\tx1, 0\n\tmov\tx2, 0\n\tmov\tx3, 0\n\tmov\tx4, 0\n\tmov\tx5, 0\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n.L769:\n\tb\t.L769\n\t.cfi_endproc\n.LFE91:\n\t.size\tsdev_exit, .-sdev_exit\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_now_ms\n\t.type\tsdev_now_ms, %function\nsdev_now_ms:\n.LFB92:\n\t.cfi_startproc\n\tsub\tsp, sp, #16\n\t.cfi_def_cfa_offset 16\n\tmov\tx8, 113\n\tmov\tx0, 0\n\tmov\tx1, sp\n\tmov\tx2, 0\n\tmov\tx3, 0\n\tmov\tx4, 0\n\tmov\tx5, 0\n\tstp\txzr, xzr, [sp]\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tldp\tx3, x0, [sp]\n\tmov\tx2, 13531\n\tmovk\tx2, 0xd7b6, lsl 16\n\tadd\tsp, sp, 16\n\t.cfi_def_cfa_offset 0\n\tmovk\tx2, 0xde82, lsl 32\n\tmovk\tx2, 0x431b, lsl 48\n\tlsl\tx1, x3, 5\n\tsmulh\tx2, x0, x2\n\tsub\tx1, x1, x3\n\tasr\tx2, x2, 18\n\tadd\tx1, x3, x1, lsl 2\n\tsub\tx0, x2, x0, asr 63\n\tadd\tx0, x0, x1, lsl 3\n\tret\n\t.cfi_endproc\n.LFE92:\n\t.size\tsdev_now_ms, .-sdev_now_ms\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_sleep_ms\n\t.type\tsdev_sleep_ms, %function\nsdev_sleep_ms:\n.LFB93:\n\t.cfi_startproc\n\tcmp\tx0, 0\n\tble\t.L775\n\tmov\tx6, 63439\n\tmov\tx9, x0\n\tmovk\tx6, 0xe353, lsl 16\n\tsub\tsp, sp, #16\n\t.cfi_def_cfa_offset 16\n\tmovk\tx6, 0x9ba5, lsl 32\n\tmov\tx10, 16960\n\tmovk\tx6, 0x20c4, lsl 48\n\tmovk\tx10, 0xf, lsl 16\n\tmov\tx8, 101\n\tmov\tx0, sp\n\tsmulh\tx6, x9, x6\n\tmov\tx1, 0\n\tmov\tx2, 0\n\tmov\tx3, 0\n\tmov\tx4, 0\n\tmov\tx5, 0\n\tasr\tx6, x6, 7\n\tsub\tx6, x6, x9, asr 63\n\tstr\tx6, [sp]\n\tlsl\tx7, x6, 5\n\tsub\tx7, x7, x6\n\tadd\tx6, x6, x7, lsl 2\n\tsub\tx6, x9, x6, lsl 3\n\tmul\tx6, x6, x10\n\tstr\tx6, [sp, 8]\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tadd\tsp, sp, 16\n\t.cfi_def_cfa_offset 0\n\tret\n\t.p2align 2,,3\n.L775:\n\tret\n\t.cfi_endproc\n.LFE93:\n\t.size\tsdev_sleep_ms, .-sdev_sleep_ms\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_init\n\t.type\tsdev_init, %function\nsdev_init:\n.LFB94:\n\t.cfi_startproc\n\tmov\tx6, x0\n\tadrp\tx7, .LANCHOR0\n\tadd\tx7, x7, :lo12:.LANCHOR0\n\tmov\tx8, 222\n\tmov\tx0, 0\n\tmov\tx1, 67108864\n\tldr\tx10, [x6], 8\n\tmov\tx2, 3\n\tmov\tx3, 16418\n\tmov\tx4, -1\n\tadd\tx9, x10, 1\n\tmov\tx5, 0\n\tstr\tx10, [x7, 1568]\n\tstr\tx6, [x7, 1576]\n\tadd\tx6, x6, x9, lsl 3\n\tstr\tx6, [x7, 1592]\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tmov\tx6, x0\n\tcmn\tx0, #4095\n\tbcs\t.L780\n\tmov\tx0, 67108864\n\tadd\tx0, x6, x0\n\tret\n\t.p2align 2,,3\n.L780:\n\tmov\tx8, 93\n\tmov\tx0, 1\n\tmov\tx1, 0\n\tmov\tx2, 0\n\tmov\tx3, 0\n\tmov\tx4, 0\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n\tmov\tx0, 67108864\n\tadd\tx0, x6, x0\n\tret\n\t.cfi_endproc\n.LFE94:\n\t.size\tsdev_init, .-sdev_init\n\t.align\t2\n\t.p2align 4,,11\n\t.global\tsdev_finish\n\t.type\tsdev_finish, %function\nsdev_finish:\n.LFB95:\n\t.cfi_startproc\n\tadrp\tx0, .LANCHOR0+1584\n\tmov\tx8, 93\n\tmov\tx1, 0\n\tmov\tx2, 0\n\tldr\tx0, [x0, #:lo12:.LANCHOR0+1584]\n\tmov\tx3, 0\n\tmov\tx4, 0\n\tmov\tx5, 0\n#APP\n// 64 \"/home/user/sdev-web/src/lang-bridge/native/runtime-arm64.c\" 1\n\tsvc #0\n// 0 \"\" 2\n#NO_APP\n.L782:\n\tb\t.L782\n\t.cfi_endproc\n.LFE95:\n\t.size\tsdev_finish, .-sdev_finish\n\t.global\tsdev_exit_code\n\t.global\tsdev_rng\n\t.global\tsdev_hstack\n\t.global\tsdev_hdepth\n\t.global\tsdev_envp\n\t.global\tsdev_argv\n\t.global\tsdev_argc\n\t.global\tsdev_heap_end\n\t.global\tsdev_heap_ptr\n\t.section\t.rodata.cst8,\"aM\",@progbits,8\n\t.align\t3\n.LC0:\n\t.word\t1697350398\n\t.word\t1073157447\n\t.align\t3\n.LC1:\n\t.word\t-18874368\n\t.word\t1072049730\n\t.align\t3\n.LC2:\n\t.word\t897137782\n\t.word\t1038760431\n\t.align\t3\n.LC3:\n\t.word\t1719614413\n\t.word\t1073127582\n\t.align\t3\n.LC4:\n\t.word\t1841940611\n\t.word\t1071931184\n\t.align\t3\n.LC5:\n\t.word\t1413480448\n\t.word\t1073291771\n\t.align\t3\n.LC6:\n\t.word\t442655537\n\t.word\t1037087841\n\t.align\t3\n.LC7:\n\t.word\t771977331\n\t.word\t1000544650\n\t.section\t.rodata.cst16,\"aM\",@progbits,16\n\t.align\t4\n.LC9:\n\t.xword\t0\n\t.xword\t5999996840648330565\n\t.section\t.rodata.cst8\n\t.align\t3\n.LC10:\n\t.word\t1717986918\n\t.word\t1082535526\n\t.align\t3\n.LC11:\n\t.word\t-1717986918\n\t.word\t-1064875623\n\t.section\t.rodata\n\t.align\t4\n\t.set\t.LANCHOR1,. + 0\n\t.type\tEMPTY, %object\n\t.size\tEMPTY, 16\nEMPTY:\n\t.zero\t16\n\t.type\tUNCAUGHT, %object\n\t.size\tUNCAUGHT, 24\nUNCAUGHT:\n\t.xword\t10\n\t.string\t\"uncaught: \"\n\t.zero\t5\n\t.type\tPRE.1, %object\n\t.size\tPRE.1, 32\nPRE.1:\n\t.xword\t17\n\t.string\t\"/tmp/sdev-cx-run-\"\n\t.zero\t6\n\t.type\tSUF.0, %object\n\t.size\tSUF.0, 16\nSUF.0:\n\t.xword\t5\n\t.string\t\".sdev\"\n\t.zero\t2\n\t.zero\t8\n\t.type\tRUN_SH, %object\n\t.size\tRUN_SH, 230\nRUN_SH:\n\t.string\t\"d=$(dirname \\\"$0\\\"); if [ -x \\\"$d/sdev-vm\\\" ]; then v=\\\"$d/sdev-vm\\\"; elif [ -x \\\"$d/sdev\\\" ]; then v=\\\"$d/sdev\\\"; else v=sdev-vm; fi; case \\\"$v\\\" in /*) ;; *) v=\\\"$PWD/$v\\\" ;; esac; [ -n \\\"$1\\\" ] && cd \\\"$1\\\"; \\\"$v\\\" \\\"$2\\\"; r=$?; rm -f \\\"$2\\\"; exit $r\"\n\t.zero\t2\n\t.type\tNL, %object\n\t.size\tNL, 16\nNL:\n\t.xword\t1\n\t.string\t\"\\n\"\n\t.zero\t6\n\t.bss\n\t.align\t4\n\t.set\t.LANCHOR0,. + 0\n\t.type\tsdev_heap_ptr, %object\n\t.size\tsdev_heap_ptr, 8\nsdev_heap_ptr:\n\t.zero\t8\n\t.type\tsdev_heap_end, %object\n\t.size\tsdev_heap_end, 8\nsdev_heap_end:\n\t.zero\t8\n\t.type\tsdev_rng, %object\n\t.size\tsdev_rng, 4\nsdev_rng:\n\t.zero\t4\n\t.zero\t4\n\t.type\tsdev_hdepth, %object\n\t.size\tsdev_hdepth, 8\nsdev_hdepth:\n\t.zero\t8\n\t.type\tsdev_hstack, %object\n\t.size\tsdev_hstack, 1536\nsdev_hstack:\n\t.zero\t1536\n\t.type\tsdev_argc, %object\n\t.size\tsdev_argc, 8\nsdev_argc:\n\t.zero\t8\n\t.type\tsdev_argv, %object\n\t.size\tsdev_argv, 8\nsdev_argv:\n\t.zero\t8\n\t.type\tsdev_exit_code, %object\n\t.size\tsdev_exit_code, 8\nsdev_exit_code:\n\t.zero\t8\n\t.type\tsdev_envp, %object\n\t.size\tsdev_envp, 8\nsdev_envp:\n\t.zero\t8\n\t.section\t.note.GNU-stack,\"\",@progbits\n","runtime-aarch64.s":"// SDEV bare-metal runtime — hand-written AArch64 assembly.\n//\n// Linked under every program built by codegen-aarch64.mjs. Only what SDEV\n// cannot say lives here; the rest of the runtime (serial output, printing,\n// the heap, GIC control, tasks and locks) is SDEV in runtime-common.sdev and\n// runtime-aarch64.sdev, compiled with every program. Provides:\n//   _start            boot: park secondary cores, drop to EL1, set up the\n//                     stack, FP/SIMD, the exception vectors and a zeroed .bss,\n//                     then sdev_main\n//   sdev_halt         stop the machine with an exit code\n//   sdev_irq          IRQ entry: acknowledge at the GIC, call on_interrupt(id)\n//   sdev_mmu_on       identity map: RAM cached, everything else device\n//   sdev_task_entry   first code a new task runs: fn(arg), then finish\n//   the task switch (svc #0 / timer IRQ), the vectors and the weak\n//   memcpy/memset/memmove/memcmp for linked C\n//   the tables (task state/sp/result/stacks, heap pointer, timer slice,\n//                     sdev_fscratch/sdev_fmath for runtime-float.sdev),\n//                     made global for link_addr\n//\n// The serial port is a PL011 UART at __uart_base (set by the linker script).\n// If __semihost is non-zero, sdev_halt asks the debugger/emulator to exit via\n// Arm semihosting (QEMU: -semihosting); otherwise the core sleeps forever.\n\n    .equ SDEV_MAX_TASKS, 8             // a power of two: the scheduler masks with it\n    .equ SDEV_TASK_STACK, 16384\n    .equ SDEV_FRAME, 800\n    // The SDEV half of the runtime reads these with link_addr.\n    .globl SDEV_MAX_TASKS, SDEV_TASK_STACK, SDEV_FRAME\n\n    .section .text.boot, \"ax\"\n    .globl _start\n_start:\n    mrs x0, mpidr_el1\n    and x0, x0, #0xff\n    cbnz x0, .Lpark                    // only core 0 runs the program\n\n    // Firmware and hypervisor-capable boards (Raspberry Pi, QEMU with\n    // virtualization=on) start us in EL2: drop to EL1 so interrupts, the\n    // timer and the vectors below work the same everywhere.\n    mrs x0, CurrentEL\n    lsr x0, x0, #2\n    cmp x0, #2\n    b.ne .Lat_el1\n    mov x0, #(1 << 31)                 // HCR_EL2.RW: EL1 runs AArch64\n    msr hcr_el2, x0\n    mrs x0, cnthctl_el2\n    orr x0, x0, #3                     // EL1 may use the physical counter + timer\n    msr cnthctl_el2, x0\n    msr cntvoff_el2, xzr\n    mov x0, #0x33ff                    // CPTR_EL2: RES1 bits only, so EL1 may use FP/SIMD\n    msr cptr_el2, x0\n    mov x0, #0x3c5                     // EL1h with D, A, I, F masked\n    msr spsr_el2, x0\n    adr x0, .Lat_el1\n    msr elr_el2, x0\n    eret\n.Lat_el1:\n    ldr x0, =__stack_top\n    mov sp, x0\n    // FP/SIMD on: linked C code may use it (exception frames save it).\n    mov x0, #(3 << 20)                 // CPACR_EL1.FPEN: no traps\n    msr cpacr_el1, x0\n    isb\n\n    // Exception vectors for whichever level we run in (EL1, or EL3 on the\n    // rare board that starts there).\n    adr x0, sdev_vectors\n    mrs x1, CurrentEL\n    lsr x1, x1, #2\n    cmp x1, #3\n    b.eq .Lel3\n    msr vbar_el1, x0\n    b .Lvec_done\n.Lel3:\n    msr vbar_el3, x0\n.Lvec_done:\n    isb\n\n    // Zero .bss so every global starts at 0, as on the hosted runtimes.\n    ldr x0, =__bss_start\n    ldr x1, =__bss_end\n.Lzero:\n    cmp x0, x1\n    b.hs .Lzeroed\n    str xzr, [x0], #8\n    b .Lzero\n.Lzeroed:\n    ldr x0, =__mmu\n    cbz x0, .Lmmu_done\n    bl sdev_mmu_on\n.Lmmu_done:\n    ldr x0, =sdev_task_state\n    mov x1, #1\n    str x1, [x0]                       // the main program is task 0, ready\n    bl sdev_main\n    mov x0, #0\n    bl sdev_halt\n.Lpark:\n    wfe\n    b .Lpark\n\n    .text\n    .p2align 2\n\n// Identity-map the address space in 1 GiB blocks: the blocks holding\n// [__ram_start, __ram_end) as normal write-back cached memory, every other\n// block as device memory. Then turn on the MMU and both caches. Atomics need\n// this: exclusive loads/stores are only dependable on normal memory.\nsdev_mmu_on:\n    ldr x0, =sdev_page_table\n    ldr x1, =__ram_start\n    lsr x1, x1, #30                    // first RAM block\n    ldr x2, =__ram_end\n    sub x2, x2, #1\n    lsr x2, x2, #30                    // last RAM block\n    mov x3, #0                         // block index\n    ldr x5, =0x0000000000000705        // normal: AttrIndx 1, inner shareable, AF\n    ldr x6, =0x0060000000000401        // device: AttrIndx 0, AF, never execute\n1:  lsl x4, x3, #30\n    cmp x3, x1\n    b.lo 2f\n    cmp x3, x2\n    b.hi 2f\n    orr x4, x4, x5\n    b 3f\n2:  orr x4, x4, x6\n3:  str x4, [x0, x3, lsl #3]\n    add x3, x3, #1\n    cmp x3, #512\n    b.lo 1b\n\n    ldr x1, =0xff00                    // MAIR: attr0 Device-nGnRnE, attr1 normal WB\n    msr mair_el1, x1\n    ldr x1, =0x100803519               // TCR: T0SZ=25 (39-bit VA, starts at level 1), 4K\n    msr tcr_el1, x1                    //   granule, WB inner/outer, inner shareable,\n    msr ttbr0_el1, x0                  //   no TTBR1 walks, 36-bit physical\n    isb\n    tlbi vmalle1\n    dsb ish\n    isb\n    ldr x1, =0x30d01805                // SCTLR: RES1 bits + M (MMU), C, I (caches)\n    msr sctlr_el1, x1\n    isb\n    ret\n\n// x0 = exit code. Never returns.\n    .globl sdev_halt\nsdev_halt:\n    ldr x1, =__semihost\n    cbz x1, .Lhalt_sleep\n    sub sp, sp, #16\n    movz x2, #0x0026\n    movk x2, #0x2, lsl #16             // ADP_Stopped_ApplicationExit\n    stp x2, x0, [sp]\n    mov x1, sp\n    mov w0, #0x18                      // SYS_EXIT\n    hlt #0xf000\n.Lhalt_sleep:\n    wfe\n    b .Lhalt_sleep\n\n// Any CPU exception prints \"sdev: cpu exception\" and stops with code 70.\n    .globl sdev_fault\nsdev_fault:\n    ldr x0, =.Lfault_msg\n    bl sdev_say_str\n    mov x0, #70\n    bl sdev_halt\n\n// ---- interrupts (GICv2) ---------------------------------------------------\n//\n// sdev_irq is entered from the vector table with IRQs masked. It saves every\n// general register, asks the GIC which interrupt fired, calls the program's\n// `to on_interrupt with id` (a weak symbol: programs without one just\n// acknowledge), signals end-of-interrupt and returns to the interrupted code.\n\n    .weak sdev_fn_on_interrupt\n\n// Every exception saves the whole register file as an 800-byte frame on the\n// current stack: x0..x30, ELR, SPSR (bytes 0..263), then q0..q31, FPCR and\n// FPSR (bytes 272..799) for C code that uses floating point or SIMD.\n// Switching task = saving the frame's\n// address for this task and restoring another task's frame.\n.macro SAVE_FRAME\n    sub sp, sp, #SDEV_FRAME\n    stp x0, x1, [sp, #0]\n    stp x2, x3, [sp, #16]\n    stp x4, x5, [sp, #32]\n    stp x6, x7, [sp, #48]\n    stp x8, x9, [sp, #64]\n    stp x10, x11, [sp, #80]\n    stp x12, x13, [sp, #96]\n    stp x14, x15, [sp, #112]\n    stp x16, x17, [sp, #128]\n    stp x18, x19, [sp, #144]\n    stp x20, x21, [sp, #160]\n    stp x22, x23, [sp, #176]\n    stp x24, x25, [sp, #192]\n    stp x26, x27, [sp, #208]\n    stp x28, x29, [sp, #224]\n    mrs x0, elr_el1\n    mrs x1, spsr_el1\n    stp x30, x0, [sp, #240]\n    str x1, [sp, #256]\n    add x0, sp, #272\n    stp q0, q1, [x0, #0]\n    stp q2, q3, [x0, #32]\n    stp q4, q5, [x0, #64]\n    stp q6, q7, [x0, #96]\n    stp q8, q9, [x0, #128]\n    stp q10, q11, [x0, #160]\n    stp q12, q13, [x0, #192]\n    stp q14, q15, [x0, #224]\n    stp q16, q17, [x0, #256]\n    stp q18, q19, [x0, #288]\n    stp q20, q21, [x0, #320]\n    stp q22, q23, [x0, #352]\n    stp q24, q25, [x0, #384]\n    stp q26, q27, [x0, #416]\n    stp q28, q29, [x0, #448]\n    stp q30, q31, [x0, #480]\n    mrs x1, fpcr\n    mrs x2, fpsr\n    str x1, [x0, #512]\n    str x2, [x0, #520]\n.endm\n\n    .globl sdev_irq\nsdev_irq:\n    SAVE_FRAME\n    movz x19, #:abs_g1:__gicc_base\n    movk x19, #:abs_g0_nc:__gicc_base\n    ldr w20, [x19, #0x0c]              // GICC_IAR: acknowledge\n    and x0, x20, #0x3ff\n    cmp x0, #1020\n    b.hs sdev_exc_return               // 1020..1023: spurious, nothing to do\n    // With preemption on, the timer belongs to the scheduler.\n    cmp x0, #30\n    b.ne 1f\n    ldr x1, =sdev_slice\n    ldr x1, [x1]\n    cbz x1, 1f\n    msr cntp_tval_el0, x1              // next time slice\n    str w20, [x19, #0x10]              // GICC_EOIR\n    b sdev_switch\n1:  ldr x1, =sdev_fn_on_interrupt\n    cbz x1, 2f\n    str x0, [sp, #-16]!                // our convention: argument on the stack\n    blr x1\n    add sp, sp, #16\n    b 3f\n2:  bl sdev_irq_disable                // nobody handles it: switch it off, or a\n                                       // level interrupt would fire forever\n3:  str w20, [x19, #0x10]              // GICC_EOIR\n    b sdev_exc_return\n\n// Synchronous exceptions: `svc #0` is task_yield; anything else is a fault.\n    .globl sdev_sync\nsdev_sync:\n    SAVE_FRAME\n    mrs x0, esr_el1\n    lsr x1, x0, #26\n    cmp x1, #0x15                      // EC: SVC from AArch64\n    b.ne sdev_fault\n    b sdev_switch\n\n// Round-robin: save this task's frame, resume the next ready task.\nsdev_switch:\n    clrex                              // a half-done ldxr/stxr pair must retry\n    ldr x1, =sdev_task_cur\n    ldr x2, [x1]\n    ldr x3, =sdev_task_sp\n    mov x4, sp\n    str x4, [x3, x2, lsl #3]\n    ldr x5, =sdev_task_state\n    mov x6, #1\n3:  add x7, x2, x6\n    and x7, x7, #(SDEV_MAX_TASKS - 1)\n    ldr x8, [x5, x7, lsl #3]\n    cmp x8, #1\n    b.eq 4f\n    add x6, x6, #1\n    cmp x6, #SDEV_MAX_TASKS\n    b.ls 3b\n    ldr x0, =.Lstuck_msg               // nothing is ready: every task finished or waits\n    bl sdev_say_str\n    mov x0, #71\n    bl sdev_halt\n4:  str x7, [x1]\n    ldr x4, [x3, x7, lsl #3]\n    mov sp, x4\n\nsdev_exc_return:\n    add x0, sp, #272\n    ldr x1, [x0, #512]\n    ldr x2, [x0, #520]\n    msr fpcr, x1\n    msr fpsr, x2\n    ldp q0, q1, [x0, #0]\n    ldp q2, q3, [x0, #32]\n    ldp q4, q5, [x0, #64]\n    ldp q6, q7, [x0, #96]\n    ldp q8, q9, [x0, #128]\n    ldp q10, q11, [x0, #160]\n    ldp q12, q13, [x0, #192]\n    ldp q14, q15, [x0, #224]\n    ldp q16, q17, [x0, #256]\n    ldp q18, q19, [x0, #288]\n    ldp q20, q21, [x0, #320]\n    ldp q22, q23, [x0, #352]\n    ldp q24, q25, [x0, #384]\n    ldp q26, q27, [x0, #416]\n    ldp q28, q29, [x0, #448]\n    ldp q30, q31, [x0, #480]\n    ldr x1, [sp, #256]\n    ldp x30, x0, [sp, #240]\n    msr elr_el1, x0\n    msr spsr_el1, x1\n    ldp x28, x29, [sp, #224]\n    ldp x26, x27, [sp, #208]\n    ldp x24, x25, [sp, #192]\n    ldp x22, x23, [sp, #176]\n    ldp x20, x21, [sp, #160]\n    ldp x18, x19, [sp, #144]\n    ldp x16, x17, [sp, #128]\n    ldp x14, x15, [sp, #112]\n    ldp x12, x13, [sp, #96]\n    ldp x10, x11, [sp, #80]\n    ldp x8, x9, [sp, #64]\n    ldp x6, x7, [sp, #48]\n    ldp x4, x5, [sp, #32]\n    ldp x2, x3, [sp, #16]\n    ldp x0, x1, [sp, #0]\n    add sp, sp, #SDEV_FRAME\n    eret\n\n// ---- tasks -----------------------------------------------------------------\n//\n// Up to SDEV_MAX_TASKS tasks (task 0 is the main program), each with its own\n// SDEV_TASK_STACK-byte stack. States: 0 free, 1 ready, 2 finished. Spawning,\n// joining and finishing are runtime-common.sdev; switching is sdev_switch.\n\n// A new task's first frame returns here (runtime-common.sdev __rt_task_spawn\n// builds it) with x0 = argument, x1 = function.\n    .globl sdev_task_entry\nsdev_task_entry:\n    str x0, [sp, #-16]!\n    blr x1\n    add sp, sp, #16\n    bl sdev_task_finish                // record the result: finished, never scheduled again\n    svc #0\n    b .\n\n\n// ---- C support -----------------------------------------------------------\n//\n// Compilers call these even in freestanding C. Weak: a linked C library's\n// own versions win.\n\n    .weak memcpy\n    .weak memmove\n    .weak memset\n    .weak memcmp\nmemcpy:\n    mov x3, x0\n1:  cbz x2, 2f\n    ldrb w4, [x1], #1\n    strb w4, [x3], #1\n    sub x2, x2, #1\n    b 1b\n2:  ret\n\nmemmove:\n    cmp x0, x1\n    b.ls memcpy                        // dst below src: copy forwards\n    add x3, x0, x2\n    add x1, x1, x2\n1:  cbz x2, 2f\n    ldrb w4, [x1, #-1]!\n    strb w4, [x3, #-1]!\n    sub x2, x2, #1\n    b 1b\n2:  ret\n\nmemset:\n    mov x3, x0\n1:  cbz x2, 2f\n    strb w1, [x3], #1\n    sub x2, x2, #1\n    b 1b\n2:  ret\n\nmemcmp:\n1:  cbz x2, 2f\n    ldrb w3, [x0], #1\n    ldrb w4, [x1], #1\n    subs w3, w3, w4\n    b.ne 3f\n    sub x2, x2, #1\n    b 1b\n2:  mov w3, #0\n3:  mov w0, w3\n    ret\n\n    .ltorg\n\n    .bss\n    .p2align 12\nsdev_page_table:\n    .space 4096\n    .p2align 3\n    // Shared with the SDEV half of the runtime (link_addr).\n    .globl sdev_gic_ready, sdev_slice, sdev_heap_next\n    .globl sdev_task_state, sdev_task_sp, sdev_task_result, sdev_task_stacks\nsdev_gic_ready:\n    .quad 0\nsdev_slice:\n    .quad 0\nsdev_heap_next:\n    .quad 0\n    // Scratch for runtime-float.sdev: five bignums and the digits of the\n    // float being printed (used with interrupts masked).\n    .globl sdev_fscratch\nsdev_fscratch:\n    .space 2048\n    // Scratch for the math functions (results, fdlibm's work arrays, and\n    // pointers to their constant tables, built on first use).\n    .globl sdev_fmath\nsdev_fmath:\n    .space 1088\n    .globl sdev_task_cur\nsdev_task_cur:\n    .quad 0\nsdev_task_state:\n    .space 8 * SDEV_MAX_TASKS\nsdev_task_sp:\n    .space 8 * SDEV_MAX_TASKS\nsdev_task_result:\n    .space 8 * SDEV_MAX_TASKS\n    .p2align 4\nsdev_task_stacks:\n    .space SDEV_TASK_STACK * SDEV_MAX_TASKS\n\n    .section .rodata\n    .p2align 3\n.Lfault_msg:\n    .quad 19\n    .ascii \"sdev: cpu exception\"\n    .p2align 3\n.Lstuck_msg:\n    .quad 36\n    .ascii \"sdev: no task can run (all finished)\"\n\n    .text\n    .p2align 11\n    .globl sdev_vectors\nsdev_vectors:\n    // Four groups (current EL with SP0, current EL with SPx, lower EL\n    // AArch64, lower EL AArch32) of four entries: sync, IRQ, FIQ, SError.\n    .rept 4\n    .p2align 7\n    b sdev_sync\n    .p2align 7\n    b sdev_irq\n    .p2align 7\n    b sdev_fault\n    .p2align 7\n    b sdev_fault\n    .endr\n","runtime-riscv64.s":"# SDEV bare-metal runtime — hand-written RISC-V (RV64IMAFD) assembly.\n#\n# Linked under every program built by codegen-riscv64.mjs. Runs in machine\n# mode with no firmware (QEMU: -bios none). Only what SDEV cannot say lives\n# here; the rest of the runtime (serial output, printing, the heap, interrupt\n# control, the timer, tasks and locks) is SDEV in runtime-common.sdev and\n# runtime-riscv64.sdev, compiled with every program. Provides:\n#   _start            boot: park every hart but hart 0, set up the stack, the\n#                     trap vector and a zeroed .bss, then sdev_main\n#   sdev_halt         stop the machine with an exit code\n#   sdev_trap         trap entry: interrupts call on_interrupt(id), `ecall` is\n#                     task_yield, anything else prints \"sdev: cpu exception\"\n#                     and stops (70)\n#   sdev_task_entry   first code a new task runs: fn(arg), then finish\n#   the task switch and the weak memcpy/memset/memmove/memcmp for linked C\n#   the tables (task state/sp/result/stacks, heap pointer, timer slice, soft\n#                     interrupt mask, sdev_fscratch/sdev_fmath for\n#                     runtime-float.sdev), made global for link_addr\n#\n# Interrupt ids are the ARM64 target's, so programs and the hosted simulation\n# (lang/stdlib/v2/irq.sdev) need no change:\n#   0..15   software interrupts (irq_trigger), always enabled; one CLINT\n#           software interrupt plus a pending mask, delivered lowest id first\n#   30      the machine timer (CLINT mtimecmp), timer_irq()\n#   32 + n  PLIC source n (QEMU virt: the UART is source 10, id 42)\n#\n# The serial port is a 16550 UART at __uart_base (set by the linker script).\n# If __semihost is non-zero, sdev_halt writes the exit code to the SiFive\n# test device at __test_base (QEMU `virt`: the emulator exits with that\n# code); otherwise the hart sleeps forever.\n#\n# Every address the linker script decides is read from the constant table at\n# the end, so boards may put RAM and devices anywhere in the 64-bit space.\n\n    .equ SDEV_MAX_TASKS, 8             # a power of two: the scheduler masks with it\n    .equ SDEV_TASK_STACK, 16384\n    .equ SDEV_FRAME, 544               # x1..x31 at 8*n, mepc 256, mstatus 264,\n                                       # f0..f31 at 272 + 8*n, fcsr 528\n    # The SDEV half of the runtime reads these with link_addr.\n    .globl SDEV_MAX_TASKS, SDEV_TASK_STACK, SDEV_FRAME\n\n    .option norvc\n    .section .text.boot, \"ax\"\n    .globl _start\n_start:\n    csrr t0, mhartid\n    bnez t0, .Lpark                    # only hart 0 runs the program\n    ld sp, .Lc_stack_top\n    lla t0, sdev_trap\n    csrw mtvec, t0                     # direct mode: every trap goes there\n    li t0, 0x808                       # MSIE + MEIE: software and PLIC interrupts\n    csrw mie, t0                       # (the timer's MTIE comes with irq_enable(30))\n    li t0, 0x2000                      # mstatus.FS = Initial: the F/D unit on\n    csrs mstatus, t0\n    csrw fcsr, zero                    # round to nearest, no flags\n\n    # Zero .bss so every global starts at 0, as on the hosted runtimes.\n    ld t0, .Lc_bss_start\n    ld t1, .Lc_bss_end\n.Lzero:\n    bgeu t0, t1, .Lzeroed\n    sd zero, 0(t0)\n    addi t0, t0, 8\n    j .Lzero\n.Lzeroed:\n    ld t0, .Lc_clint\n    li t1, 0x4000\n    add t0, t0, t1\n    li t1, -1\n    sd t1, 0(t0)                       # mtimecmp: no timer tick until timer_start\n    lla t0, sdev_task_state\n    li t1, 1\n    sd t1, 0(t0)                       # the main program is task 0, ready\n    call sdev_main\n    li a0, 0\n    call sdev_halt\n.Lpark:\n    wfi\n    j .Lpark\n\n    .text\n    .p2align 2\n\n# a0 = exit code. Never returns.\n    .globl sdev_halt\nsdev_halt:\n    ld t0, .Lc_semihost\n    beqz t0, .Lhalt_sleep\n    ld t0, .Lc_test\n    li t1, 0x5555                      # FINISHER_PASS: exit code 0\n    beqz a0, 1f\n    slli t1, a0, 16\n    li t2, 0x3333                      # FINISHER_FAIL with the code above it\n    or t1, t1, t2\n1:  sw t1, 0(t0)\n.Lhalt_sleep:\n    wfi\n    j .Lhalt_sleep\n\n# ---- traps ------------------------------------------------------------------\n#\n# Every trap saves the whole register file as a 544-byte frame on the current\n# stack: x1, x3..x31, mepc, mstatus, f0..f31, fcsr (floats and linked C may\n# have FP values live anywhere). Switching task = saving the frame's\n# address for this task and restoring another task's frame.\n\n.macro SAVE_FRAME\n    addi sp, sp, -SDEV_FRAME\n    sd x1, 8(sp)\n    .irp n, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31\n    sd x\\n, (\\n * 8)(sp)\n    .endr\n    csrr t0, mepc\n    sd t0, 256(sp)\n    csrr t0, mstatus\n    sd t0, 264(sp)\n    .irp n, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31\n    fsd f\\n, (272 + \\n * 8)(sp)\n    .endr\n    frcsr t0\n    sd t0, 528(sp)\n.endm\n\n    .weak sdev_fn_on_interrupt\n\n    .p2align 2\n    .globl sdev_trap\nsdev_trap:\n    SAVE_FRAME\n    csrr t0, mcause\n    bltz t0, .Lirq                     # top bit: an interrupt\n    li t1, 11                          # environment call from machine mode\n    bne t0, t1, sdev_fault\n    ld t1, 256(sp)\n    addi t1, t1, 4                     # resume after the ecall\n    sd t1, 256(sp)\n    j sdev_switch\n\n.Lirq:\n    slli t0, t0, 1\n    srli t0, t0, 1\n    li t1, 3\n    beq t0, t1, .Lirq_soft\n    li t1, 7\n    beq t0, t1, .Lirq_timer\n    li t1, 11\n    beq t0, t1, .Lirq_ext\n    j sdev_trap_return\n\n    # Software interrupts: the lowest pending id, one per trap. Interrupts\n    # stay masked while we run, so the pending mask is ours to change.\n.Lirq_soft:\n    ld t2, .Lc_clint\n    sw zero, 0(t2)                     # msip: acknowledge\n    lla t3, sdev_soft_pending\n    ld t4, 0(t3)\n    beqz t4, sdev_trap_return\n    neg t5, t4\n    and t5, t4, t5                     # lowest set bit\n    li a0, 0\n    mv t6, t5\n1:  srli t6, t6, 1\n    beqz t6, 2f\n    addi a0, a0, 1\n    j 1b\n2:  xor t4, t4, t5\n    sd t4, 0(t3)\n    beqz t4, 3f\n    li t6, 1\n    sw t6, 0(t2)                       # more pending: come back for the next\n3:  call .Ldeliver\n    j sdev_trap_return\n\n    # With preemption on, the timer belongs to the scheduler.\n.Lirq_timer:\n    ld t1, sdev_slice\n    beqz t1, 1f\n    mv a0, t1\n    call sdev_timer_start              # next time slice\n    j sdev_switch\n1:  li a0, 30\n    call .Ldeliver\n    j sdev_trap_return\n\n    # Device interrupts: claim at the PLIC, handle, complete.\n.Lirq_ext:\n    ld s1, .Lc_plic\n    li t1, 0x200004                    # context 0 (hart 0, machine mode): claim\n    add s1, s1, t1\n    lw s2, 0(s1)\n    beqz s2, sdev_trap_return\n    addi a0, s2, 32\n    call .Ldeliver\n    sw s2, 0(s1)                       # complete\n    j sdev_trap_return\n\n# a0 = interrupt id: call the program's `to on_interrupt with id` (a weak\n# symbol), or switch the interrupt off if there is none — a level interrupt\n# nobody handles would fire forever.\n.Ldeliver:\n    addi sp, sp, -16\n    sd ra, 8(sp)\n    sd a0, 0(sp)\n    ld t0, .Lc_handler\n    beqz t0, 1f\n    addi sp, sp, -16\n    sd a0, 0(sp)                       # our convention: argument on the stack\n    jalr t0\n    addi sp, sp, 16\n    j 2f\n1:  call sdev_irq_disable\n2:  ld ra, 8(sp)\n    addi sp, sp, 16\n    ret\n\n# Round-robin: save this task's frame, resume the next ready task.\nsdev_switch:\n    lla t0, sdev_resv\n    sc.w zero, zero, (t0)              # a half-done lr/sc pair must retry\n    lla t1, sdev_task_cur\n    ld t2, 0(t1)\n    lla t3, sdev_task_sp\n    slli t4, t2, 3\n    add t4, t3, t4\n    sd sp, 0(t4)\n    lla t5, sdev_task_state\n    li t6, 1\n1:  add a1, t2, t6\n    andi a1, a1, SDEV_MAX_TASKS - 1\n    slli a2, a1, 3\n    add a3, t5, a2\n    ld a4, 0(a3)\n    li a5, 1\n    beq a4, a5, 2f\n    addi t6, t6, 1\n    li a5, SDEV_MAX_TASKS\n    bleu t6, a5, 1b\n    lla a0, .Lstuck_msg                # nothing is ready: every task finished or waits\n    call sdev_say_str\n    li a0, 71\n    call sdev_halt\n2:  sd a1, 0(t1)\n    add a3, t3, a2\n    ld sp, 0(a3)\n\nsdev_trap_return:\n    ld t0, 256(sp)\n    csrw mepc, t0\n    ld t0, 264(sp)\n    csrw mstatus, t0\n    ld t0, 528(sp)\n    fscsr t0\n    .irp n, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31\n    fld f\\n, (272 + \\n * 8)(sp)\n    .endr\n    ld x1, 8(sp)\n    .irp n, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31\n    ld x\\n, (\\n * 8)(sp)\n    .endr\n    addi sp, sp, SDEV_FRAME\n    mret\n\n# Any other trap (illegal instruction, access fault, misaligned access, …)\n# prints \"sdev: cpu exception\" and stops with code 70.\nsdev_fault:\n    ld sp, .Lc_stack_top               # whatever went wrong, print from a good stack\n    lla a0, .Lfault_msg\n    call sdev_say_str\n    li a0, 70\n    call sdev_halt\n\n# ---- tasks -----------------------------------------------------------------\n#\n# Up to SDEV_MAX_TASKS tasks (task 0 is the main program), each with its own\n# SDEV_TASK_STACK-byte stack. States: 0 free, 1 ready, 2 finished. Spawning,\n# joining and finishing are runtime-common.sdev; switching is sdev_switch.\n\n# A new task's first frame returns here (runtime-common.sdev __rt_task_spawn\n# builds it) with a0 = argument, a1 = function.\n    .globl sdev_task_entry\nsdev_task_entry:\n    addi sp, sp, -16\n    sd a0, 0(sp)\n    jalr a1\n    addi sp, sp, 16\n    call sdev_task_finish              # record the result: finished, never scheduled again\n    ecall\n    j .\n\n\n# ---- C support -----------------------------------------------------------\n#\n# Compilers call these even in freestanding C. Weak: a linked C library's\n# own versions win.\n\n    .weak memcpy\n    .weak memmove\n    .weak memset\n    .weak memcmp\nmemcpy:\n    mv t0, a0\n1:  beqz a2, 2f\n    lbu t1, 0(a1)\n    sb t1, 0(t0)\n    addi a1, a1, 1\n    addi t0, t0, 1\n    addi a2, a2, -1\n    j 1b\n2:  ret\n\nmemmove:\n    bleu a0, a1, memcpy                # dst below src: copy forwards\n    add t0, a0, a2\n    add a1, a1, a2\n1:  beqz a2, 2f\n    addi a1, a1, -1\n    addi t0, t0, -1\n    lbu t1, 0(a1)\n    sb t1, 0(t0)\n    addi a2, a2, -1\n    j 1b\n2:  ret\n\nmemset:\n    mv t0, a0\n1:  beqz a2, 2f\n    sb a1, 0(t0)\n    addi t0, t0, 1\n    addi a2, a2, -1\n    j 1b\n2:  ret\n\nmemcmp:\n1:  beqz a2, 2f\n    lbu t0, 0(a0)\n    lbu t1, 0(a1)\n    sub t2, t0, t1\n    bnez t2, 3f\n    addi a0, a0, 1\n    addi a1, a1, 1\n    addi a2, a2, -1\n    j 1b\n2:  li t2, 0\n3:  mv a0, t2\n    ret\n\n    .section .rodata\n    .p2align 3\n.Lc_stack_top:  .quad __stack_top\n.Lc_bss_start:  .quad __bss_start\n.Lc_bss_end:    .quad __bss_end\n.Lc_test:       .quad __test_base\n.Lc_semihost:   .quad __semihost\n.Lc_clint:      .quad __clint_base\n.Lc_plic:       .quad __plic_base\n.Lc_handler:    .quad sdev_fn_on_interrupt\n    .globl sdev_timer_hz\nsdev_timer_hz:  .quad __timer_freq\n\n.Lfault_msg:\n    .quad 19\n    .ascii \"sdev: cpu exception\"\n    .p2align 3\n.Lstuck_msg:\n    .quad 36\n    .ascii \"sdev: no task can run (all finished)\"\n\n    .bss\n    .p2align 3\n    # Shared with the SDEV half of the runtime (link_addr).\n    .globl sdev_heap_next, sdev_slice, sdev_soft_pending\n    .globl sdev_task_state, sdev_task_sp, sdev_task_result, sdev_task_stacks\nsdev_heap_next:\n    .quad 0\nsdev_slice:\n    .quad 0\nsdev_soft_pending:\n    .quad 0\n    # Scratch for runtime-float.sdev: five bignums and the digits of the\n    # float being printed (used with interrupts masked).\n    .globl sdev_fscratch\nsdev_fscratch:\n    .space 2048\n    # Scratch for the math functions (results, fdlibm's work arrays, and\n    # pointers to their constant tables, built on first use).\n    .globl sdev_fmath\nsdev_fmath:\n    .space 1088\nsdev_resv:\n    .quad 0\n    .globl sdev_task_cur\nsdev_task_cur:\n    .quad 0\nsdev_task_state:\n    .space 8 * SDEV_MAX_TASKS\nsdev_task_sp:\n    .space 8 * SDEV_MAX_TASKS\nsdev_task_result:\n    .space 8 * SDEV_MAX_TASKS\n    .p2align 4\nsdev_task_stacks:\n    .space SDEV_TASK_STACK * SDEV_MAX_TASKS\n","aarch64-virt.ld":"/* Default memory map for sdev bare-metal AArch64 programs: QEMU `virt` board.\n *\n *   RAM     0x40000000  (QEMU loads the ELF here with -kernel)\n *   PL011   0x09000000  serial port used by `say`\n *   GICv2   0x08000000  distributor, 0x08010000 CPU interface (interrupts)\n *\n * Copy this file and pass it with `--linker-script` to target another board:\n * keep the symbols below (__stack_top, __bss_start, __bss_end, __uart_base,\n * __gicd_base, __gicc_base, __semihost, __mmu, __ram_start, __ram_end) and\n * change the addresses. */\n\nENTRY(_start)\n\nPROVIDE(__uart_base = 0x09000000);\nPROVIDE(__gicd_base = 0x08000000);\nPROVIDE(__gicc_base = 0x08010000);\nPROVIDE(__semihost = 1);\nPROVIDE(__mmu = 1);           /* 0: leave the MMU and caches off */\n\nMEMORY\n{\n  RAM (rwx) : ORIGIN = 0x40000000, LENGTH = 128M\n}\n\n/* The runtime maps the 1 GiB blocks that hold RAM as cached memory and the\n * rest as device memory, so keep RAM and devices in different blocks. */\nPROVIDE(__ram_start = ORIGIN(RAM));\nPROVIDE(__ram_end = ORIGIN(RAM) + LENGTH(RAM));\n\nSECTIONS\n{\n  .text : {\n    KEEP(*(.text.boot))\n    *(.text .text.*)\n  } > RAM\n\n  .rodata : ALIGN(8) { *(.rodata .rodata.*) } > RAM\n  .data   : ALIGN(8) { *(.data .data.*) } > RAM\n\n  .bss (NOLOAD) : ALIGN(16) {\n    __bss_start = .;\n    *(.bss .bss.* COMMON)\n    . = ALIGN(16);\n    __bss_end = .;\n  } > RAM\n\n  . = ALIGN(16);\n  . = . + 64K;\n  __stack_top = .;\n\n  /* Text and lists are allocated from here to the end of RAM. */\n  __heap_start = ALIGN(16);\n  __heap_end = __ram_end;\n\n  /DISCARD/ : { *(.comment) *(.note*) }\n}\n","riscv64-virt.ld":"/* Default memory map for sdev bare-metal RISC-V (RV64) programs: QEMU `virt`\n * board, machine mode, no firmware (qemu-system-riscv64 -M virt -bios none).\n *\n *   RAM          0x80000000  (QEMU loads the ELF here with -kernel)\n *   16550 UART   0x10000000  serial port used by `say`\n *   SiFive test  0x00100000  writing to it ends the emulation (exit codes)\n *   CLINT        0x02000000  timer (mtime/mtimecmp) and software interrupts\n *   PLIC         0x0c000000  device interrupts (the UART is source 10)\n *   timer        10 MHz      rdtime / timer_now() counts per second\n *\n * Copy this file and pass it with `--linker-script` to target another board:\n * keep the symbols below (__stack_top, __bss_start, __bss_end, __heap_start,\n * __heap_end, __uart_base, __test_base, __clint_base, __plic_base,\n * __semihost, __timer_freq) and change the values. */\n\nENTRY(_start)\n\nPROVIDE(__uart_base = 0x10000000);\nPROVIDE(__test_base = 0x00100000);\nPROVIDE(__clint_base = 0x02000000);\nPROVIDE(__plic_base = 0x0c000000);\nPROVIDE(__semihost = 1);      /* 0: sdev_halt sleeps instead of ending the emulation */\nPROVIDE(__timer_freq = 10000000);\n\nMEMORY\n{\n  RAM (rwx) : ORIGIN = 0x80000000, LENGTH = 128M\n}\n\nPROVIDE(__ram_start = ORIGIN(RAM));\nPROVIDE(__ram_end = ORIGIN(RAM) + LENGTH(RAM));\n\nSECTIONS\n{\n  .text : {\n    KEEP(*(.text.boot))\n    *(.text .text.*)\n  } > RAM\n\n  .rodata : ALIGN(8) { *(.rodata .rodata.* .srodata .srodata.*) } > RAM\n  .data   : ALIGN(8) { *(.data .data.* .sdata .sdata.*) } > RAM\n\n  .bss (NOLOAD) : ALIGN(16) {\n    __bss_start = .;\n    *(.bss .bss.* .sbss .sbss.* COMMON)\n    . = ALIGN(16);\n    __bss_end = .;\n  } > RAM\n\n  . = ALIGN(16);\n  . = . + 64K;\n  __stack_top = .;\n\n  /* Text and lists are allocated from here to the end of RAM. */\n  __heap_start = ALIGN(16);\n  __heap_end = __ram_end;\n\n  /DISCARD/ : { *(.comment) *(.note*) *(.riscv.attributes) }\n}\n","prelude-aarch64.sdev":"# Text and list runtime for the bare-metal targets (AArch64 and RISC-V) —\n# written in SDEV, so it serves every architecture unchanged.\n#\n# codegen-baremetal.mjs compiles this file together with every program and\n# calls these functions for the v2 builtins (concat, str, substr, split, …).\n# It only uses what the bare-metal backend compiles directly: integers,\n# peek/poke and __alloc(bytes), the runtime's zeroed bump allocator.\n#\n# Heap values, as on every native backend:\n#   text = [u64 byte length][bytes]\n#   list = [u64 element count][u64 elements]\n# A value is the address of its header. Each function matches the hosted\n# seed VM's builtin of the same name (scripts/test-native-baremetal.mjs checks).\n\nto __rt_text with n\n  set s to __alloc(8 + n)\n  set _ to poke64(s, n)\n  return s\nend\n\nto __rt_list with n\n  set xs to __alloc(8 + 8 * n)\n  set _ to poke64(xs, n)\n  return xs\nend\n\nto __rt_copy with dst src n\n  set i to 0\n  while i < n\n    set _ to poke8(dst + i, peek8(src + i))\n    set i to i + 1\n  end\n  return 0\nend\n\nto __rt_concat with a b\n  set la to peek64(a)\n  set lb to peek64(b)\n  set r to __rt_text(la + lb)\n  set _ to __rt_copy(r + 8, a + 8, la)\n  set _ to __rt_copy(r + 8 + la, b + 8, lb)\n  return r\nend\n\nto __rt_str_int with v\n  set neg to 0\n  set u to v\n  if v < 0\n    set neg to 1\n    set u to 0 - v\n  end\n  set digits to 1\n  set t to u / 10\n  while t > 0\n    set digits to digits + 1\n    set t to t / 10\n  end\n  set r to __rt_text(digits + neg)\n  if neg is 1\n    set _ to poke8(r + 8, 45)\n  end\n  set i to digits + neg - 1\n  set t to u\n  while i >= neg\n    set _ to poke8(r + 8 + i, 48 + t % 10)\n    set t to t / 10\n    set i to i - 1\n  end\n  return r\nend\n\nto __rt_chr with c\n  set r to __rt_text(1)\n  set _ to poke8(r + 8, c)\n  return r\nend\n\nto __rt_ord with s i\n  if i < 0 or i >= peek64(s)\n    set _ to __rt_index_fault(i)\n  end\n  return peek8(s + 8 + i)\nend\n\nto __rt_str_eq with a b\n  set n to peek64(a)\n  if n is not peek64(b)\n    return 0\n  end\n  set i to 0\n  while i < n\n    if peek8(a + 8 + i) is not peek8(b + 8 + i)\n      return 0\n    end\n    set i to i + 1\n  end\n  return 1\nend\n\nto __rt_substr with s start len\n  set n to peek64(s)\n  if start < 0\n    set start to 0\n  end\n  if start > n\n    set start to n\n  end\n  if len < 0\n    set len to 0\n  end\n  if len > n - start\n    set len to n - start\n  end\n  set r to __rt_text(len)\n  set _ to __rt_copy(r + 8, s + 8 + start, len)\n  return r\nend\n\n# Does `needle` occur in `hay` at byte offset `at`?\nto __rt_match_at with hay at needle\n  set m to peek64(needle)\n  set j to 0\n  while j < m\n    if peek8(hay + 8 + at + j) is not peek8(needle + 8 + j)\n      return 0\n    end\n    set j to j + 1\n  end\n  return 1\nend\n\nto __rt_find with hay needle\n  set last to peek64(hay) - peek64(needle)\n  set i to 0\n  while i <= last\n    if __rt_match_at(hay, i, needle)\n      return i\n    end\n    set i to i + 1\n  end\n  return 0 - 1\nend\n\nto __rt_contains with hay needle\n  return __rt_find(hay, needle) >= 0\nend\n\nto __rt_case with s lo hi shift\n  set n to peek64(s)\n  set r to __rt_text(n)\n  set i to 0\n  while i < n\n    set c to peek8(s + 8 + i)\n    if c >= lo and c <= hi\n      set c to c + shift\n    end\n    set _ to poke8(r + 8 + i, c)\n    set i to i + 1\n  end\n  return r\nend\n\nto __rt_upper with s\n  return __rt_case(s, 97, 122, 0 - 32)\nend\n\nto __rt_lower with s\n  return __rt_case(s, 65, 90, 32)\nend\n\nto __rt_space with c\n  return c is 32 or c is 9 or c is 10 or c is 13\nend\n\nto __rt_trim with s\n  set a to 0\n  set b to peek64(s)\n  while a < b and __rt_space(peek8(s + 8 + a))\n    set a to a + 1\n  end\n  while b > a and __rt_space(peek8(s + 8 + b - 1))\n    set b to b - 1\n  end\n  return __rt_substr(s, a, b - a)\nend\n\nto __rt_replace with s from to_\n  set n to peek64(s)\n  set m to peek64(from)\n  if m is 0\n    return s\n  end\n  # First pass: how long is the result?\n  set count to 0\n  set i to 0\n  while i <= n - m\n    if __rt_match_at(s, i, from)\n      set count to count + 1\n      set i to i + m\n    else\n      set i to i + 1\n    end\n  end\n  set lt to peek64(to_)\n  set r to __rt_text(n + count * (lt - m))\n  set i to 0\n  set o to 0\n  while i < n\n    set hit to 0\n    if i <= n - m\n      set hit to __rt_match_at(s, i, from)\n    end\n    if hit\n      set _ to __rt_copy(r + 8 + o, to_ + 8, lt)\n      set o to o + lt\n      set i to i + m\n    else\n      set _ to poke8(r + 8 + o, peek8(s + 8 + i))\n      set o to o + 1\n      set i to i + 1\n    end\n  end\n  return r\nend\n\nto __rt_split with s sep\n  set n to peek64(s)\n  set m to peek64(sep)\n  if m is 0\n    set xs to __rt_list(n)\n    set i to 0\n    while i < n\n      set _ to poke64(xs + 8 + 8 * i, __rt_substr(s, i, 1))\n      set i to i + 1\n    end\n    return xs\n  end\n  set count to 1\n  set i to 0\n  while i <= n - m\n    if __rt_match_at(s, i, sep)\n      set count to count + 1\n      set i to i + m\n    else\n      set i to i + 1\n    end\n  end\n  set xs to __rt_list(count)\n  set k to 0\n  set start to 0\n  set i to 0\n  while i <= n - m\n    if __rt_match_at(s, i, sep)\n      set _ to poke64(xs + 8 + 8 * k, __rt_substr(s, start, i - start))\n      set k to k + 1\n      set i to i + m\n      set start to i\n    else\n      set i to i + 1\n    end\n  end\n  set _ to poke64(xs + 8 + 8 * k, __rt_substr(s, start, n - start))\n  return xs\nend\n\nto __rt_join with xs sep\n  set count to peek64(xs)\n  set m to peek64(sep)\n  set total to 0\n  set i to 0\n  while i < count\n    set total to total + peek64(peek64(xs + 8 + 8 * i))\n    set i to i + 1\n  end\n  if count > 0\n    set total to total + m * (count - 1)\n  end\n  set r to __rt_text(total)\n  set o to 0\n  set i to 0\n  while i < count\n    if i > 0\n      set _ to __rt_copy(r + 8 + o, sep + 8, m)\n      set o to o + m\n    end\n    set part to peek64(xs + 8 + 8 * i)\n    set _ to __rt_copy(r + 8 + o, part + 8, peek64(part))\n    set o to o + peek64(part)\n    set i to i + 1\n  end\n  return r\nend\n\nto __rt_int with s\n  set n to peek64(s)\n  set i to 0\n  while i < n and __rt_space(peek8(s + 8 + i))\n    set i to i + 1\n  end\n  set neg to 0\n  if i < n and peek8(s + 8 + i) is 45\n    set neg to 1\n    set i to i + 1\n  end\n  set v to 0\n  while i < n and peek8(s + 8 + i) >= 48 and peek8(s + 8 + i) <= 57\n    set v to v * 10 + peek8(s + 8 + i) - 48\n    set i to i + 1\n  end\n  if neg\n    return 0 - v\n  end\n  return v\nend\n\nto __rt_range with n\n  if n < 0\n    set n to 0\n  end\n  set xs to __rt_list(n)\n  set i to 0\n  while i < n\n    set _ to poke64(xs + 8 + 8 * i, i)\n    set i to i + 1\n  end\n  return xs\nend\n\nto __rt_sum with xs\n  set total to 0\n  set i to 0\n  while i < peek64(xs)\n    set total to total + peek64(xs + 8 + 8 * i)\n    set i to i + 1\n  end\n  return total\nend\n\nto __rt_mklist with n\n  if n < 0\n    set n to 0\n  end\n  return __rt_list(n)\nend\n\nto __rt_index_fault with i\n  say \"sdev: index \" + str(i) + \" is out of range\"\n  set _ to __halt(74)\n  return 0\nend\n\n# C strings for the FFI (c_string / c_text, as in lang/stdlib/v2/ffi.sdev):\n# a NUL-terminated copy of a text on the heap, and a text read back from C.\nto __rt_c_string with s\n  set n to peek64(s)\n  set p to __alloc(n + 1)\n  set _ to __rt_copy(p, s + 8, n)\n  return p\nend\n\nto __rt_c_text with p\n  set n to 0\n  while peek8(p + n) is not 0\n    set n to n + 1\n  end\n  set r to __rt_text(n)\n  set _ to __rt_copy(r + 8, p, n)\n  return r\nend\n","runtime-common.sdev":"# The bare-metal runtime's services, written in SDEV — shared by AArch64 and\n# RISC-V. codegen-baremetal.mjs compiles this file, the machine's own\n# runtime-<arch>.sdev and prelude-aarch64.sdev together with every program.\n#\n# What stays in assembly (runtime-<arch>.s) is only what cannot be SDEV: boot\n# before there is a stack, the MMU switch, the exception vectors, saving and\n# restoring a whole register file (trap entry, task switch), halting through\n# semihosting, and the C library's mem* routines. Everything here runs on an\n# ordinary SDEV stack frame and touches the machine only through intrinsics:\n# peek/poke, atomics, bit_*, sysreg_read/write and link_addr for the linker\n# script's addresses and the assembly's data.\n#\n# Values are plain numbers and addresses: no function here builds text with\n# `+`, and none allocates except __rt_alloc itself (which may not).\n#\n# The machine file provides:\n#   __rt_putc(byte)                  one byte to the serial port\n#   __rt_irq_save() / __rt_irq_restore(state)   mask interrupts / put the mask back\n#   __rt_task_frame(frame, fn, arg, mask)   a register frame that starts\n#                                    fn(arg) with the interrupt state `mask`\n#                                    (what __rt_irq_save returned)\n#\n# Called from assembly and C under the runtime's C names (sdev.h): see\n# RUNTIME_EXPORTS in codegen-baremetal.mjs.\n\n# ---- memory -------------------------------------------------------------------\n\n# n bytes → the address of n zeroed bytes, 8-byte aligned, from\n# [__heap_start, __heap_end). Nothing is ever freed. Interrupts are masked\n# while the pointer moves, so tasks and interrupt handlers may allocate too.\nto __rt_alloc with n\n  set size to bit_and(n + 7, 0 - 8)\n  set next_at to link_addr(\"sdev_heap_next\")\n  set saved to __rt_irq_save()\n  set at to peek64(next_at)\n  if at is 0\n    set at to link_addr(\"__heap_start\")\n  end\n  set stop to at + size\n  if stop > link_addr(\"__heap_end\") or stop < at or size < 0\n    set _ to __rt_irq_restore(saved)\n    set _ to __rt_say_str(\"sdev: out of memory\")\n    set _ to __halt(75)\n  end\n  set _ to poke64(next_at, stop)\n  set _ to __rt_irq_restore(saved)\n  set p to at\n  while p < stop\n    set _ to poke64(p, 0)\n    set p to p + 8\n  end\n  return at\nend\n\n# ---- the serial port ------------------------------------------------------------\n\n# Text is [u64 byte length][bytes].\nto __rt_print_str with s\n  set n to peek64(s)\n  set i to 0\n  while i < n\n    set _ to __rt_putc(peek8(s + 8 + i))\n    set i to i + 1\n  end\n  return 0\nend\n\n# n <= 0: its digits, most significant first. Negative numbers have one more\n# value than positive ones, so working below zero prints -2^63 too.\nto __rt_print_digits with n\n  if n <= 0 - 10\n    set _ to __rt_print_digits(n / 10)\n  end\n  return __rt_putc(48 - n % 10)\nend\n\nto __rt_print_int with v\n  if v < 0\n    set _ to __rt_putc(45)\n    return __rt_print_digits(v)\n  end\n  return __rt_print_digits(0 - v)\nend\n\nto __rt_say_str with s\n  set _ to __rt_print_str(s)\n  set _ to __rt_putc(10)\n  return 0\nend\n\nto __rt_say_int with v\n  set _ to __rt_print_int(v)\n  set _ to __rt_putc(10)\n  return 0\nend\n\n# ---- locks: a 32-bit word, 0 free and 1 held ------------------------------------\n\n# Waits — letting the holder run — until the lock is ours.\nto __rt_lock_acquire with lock\n  while atomic_cas(lock, 0, 1) is 0\n    set _ to task_yield()\n  end\n  return 0\nend\n\nto __rt_lock_try with lock\n  return atomic_cas(lock, 0, 1)\nend\n\n# A release store: everything done while holding the lock is visible to the\n# next holder.\nto __rt_lock_release with lock\n  return atomic_store(lock, 0)\nend\n\n# ---- tasks --------------------------------------------------------------------\n# Up to SDEV_MAX_TASKS tasks (task 0 is the main program), each with a\n# SDEV_TASK_STACK-byte stack in sdev_task_stacks. The assembly's scheduler\n# (sdev_switch) reads the same tables: per task a state (0 free, 1 ready,\n# 2 finished), a saved stack pointer and a result.\n\n# A new task running fn(arg) → its id, or -1 when every slot is taken.\nto __rt_task_spawn with fn arg\n  set saved to __rt_irq_save()\n  set id to 1\n  while id < link_addr(\"SDEV_MAX_TASKS\")\n    if peek64(link_addr(\"sdev_task_state\") + id * 8) is 0\n      # Its first frame \"returns\" into sdev_task_entry, which calls fn(arg).\n      set top to link_addr(\"sdev_task_stacks\") + (id + 1) * link_addr(\"SDEV_TASK_STACK\")\n      set frame to top - link_addr(\"SDEV_FRAME\")\n      set _ to __rt_task_frame(frame, fn, arg, saved)   # the spawner's mask, as it was\n      set _ to poke64(link_addr(\"sdev_task_sp\") + id * 8, frame)\n      set _ to poke64(link_addr(\"sdev_task_state\") + id * 8, 1)\n      set _ to __rt_irq_restore(saved)\n      return id\n    end\n    set id to id + 1\n  end\n  set _ to __rt_irq_restore(saved)\n  return 0 - 1\nend\n\n# sdev_task_entry calls this with what the task's function returned.\nto __rt_task_finish with result\n  set id to peek64(link_addr(\"sdev_task_cur\"))\n  set _ to poke64(link_addr(\"sdev_task_result\") + id * 8, result)\n  set _ to poke64(link_addr(\"sdev_task_state\") + id * 8, 2)\n  return 0\nend\n\nto __rt_task_known with id\n  return id >= 0 and id < link_addr(\"SDEV_MAX_TASKS\")\nend\n\n# Waits (yielding) until task id finishes → its result; -1 for no such task.\nto __rt_task_join with id\n  if not __rt_task_known(id)\n    return 0 - 1\n  end\n  while 1\n    set state to peek64(link_addr(\"sdev_task_state\") + id * 8)\n    if state is 0\n      return 0 - 1\n    end\n    if state is 2\n      return peek64(link_addr(\"sdev_task_result\") + id * 8)\n    end\n    set _ to task_yield()\n  end\n  return 0\nend\n\nto __rt_task_done with id\n  if not __rt_task_known(id)\n    return 0\n  end\n  return peek64(link_addr(\"sdev_task_state\") + id * 8) is 2\nend\n","runtime-float.sdev":"# Floats on bare metal, written in SDEV: printing exactly as the hosted\n# runtimes print (JavaScript's Number::toString — the shortest digits that\n# read back as the same double, the closest such, ties to even), num(text),\n# and the math functions. Compiled with every bare-metal program, like\n# runtime-common.sdev.\n#\n# A float is its IEEE-754 bits in a 64-bit word. Parameters arrive as plain\n# words: __as_float(w) reads one as a float, __as_bits(x) goes back (neither\n# changes the word). Functions named __rtf_* return floats.\n#\n# Scratch memory (sdev_fscratch, 2 KiB in the assembly's .bss): five\n# bignums of 336 bytes, then the digits (1680) and an output text (1728).\n# Every user takes it with interrupts masked.\n\n# ---- bignums: [limb count][32-bit limbs, least significant first] -----------\n# Each holds up to 41 limbs: enough for 2^1076 · 10^17 and every step between.\n\nto __big_set with b v\n  if v is 0\n    return poke64(b, 0)\n  end\n  set _ to poke64(b + 8, bit_and(v, 0xffff_ffff))\n  set hi to bit_shr(v, 32)\n  if hi is 0\n    return poke64(b, 1)\n  end\n  set _ to poke64(b + 16, hi)\n  return poke64(b, 2)\nend\n\nto __big_copy with d a\n  set n to peek64(a)\n  set i to 0\n  while i <= n\n    set _ to poke64(d + i * 8, peek64(a + i * 8))\n    set i to i + 1\n  end\n  return 0\nend\n\n# b = b · m, for 0 < m < 2^31.\nto __big_mul with b m\n  set n to peek64(b)\n  set carry to 0\n  set p to b + 8\n  set stop to p + n * 8\n  while p < stop\n    set t to peek64(p) * m + carry\n    set _ to poke64(p, bit_and(t, 0xffff_ffff))\n    set carry to bit_shr(t, 32)\n    set p to p + 8\n  end\n  if carry is not 0\n    set _ to poke64(stop, carry)\n    set _ to poke64(b, n + 1)\n  end\n  return 0\nend\n\n# b = b · 10^k.\nto __big_pow10 with b k\n  while k >= 9\n    set _ to __big_mul(b, 1000000000)\n    set k to k - 9\n  end\n  set m to 1\n  while k > 0\n    set m to m * 10\n    set k to k - 1\n  end\n  if m > 1\n    set _ to __big_mul(b, m)\n  end\n  return 0\nend\n\n# b = b · 2^sh. Limbs move up from the top down, so none is overwritten\n# before it has been read.\nto __big_shl with b sh\n  set n to peek64(b)\n  if n is 0\n    return 0\n  end\n  set words to sh / 32\n  set bits to sh % 32\n  set i to n\n  while i >= 0\n    set lo to 0\n    if i > 0\n      set lo to bit_shr(peek64(b + i * 8), 32 - bits)\n    end\n    set hi to 0\n    if i < n\n      set hi to bit_shl(peek64(b + 8 + i * 8), bits)\n    end\n    set _ to poke64(b + 8 + (i + words) * 8, bit_and(bit_or(hi, lo), 0xffff_ffff))\n    set i to i - 1\n  end\n  set i to 0\n  while i < words\n    set _ to poke64(b + 8 + i * 8, 0)\n    set i to i + 1\n  end\n  set n to n + words + 1\n  if peek64(b + n * 8) is 0\n    set n to n - 1\n  end\n  return poke64(b, n)\nend\n\n# -1, 0 or 1 as a < b, a = b, a > b.\nto __big_cmp with a b\n  set n to peek64(a)\n  set m to peek64(b)\n  if n is not m\n    if n < m\n      return 0 - 1\n    end\n    return 1\n  end\n  set i to n\n  while i > 0\n    set x to peek64(a + i * 8)\n    set y to peek64(b + i * 8)\n    if x is not y\n      if x < y\n        return 0 - 1\n      end\n      return 1\n    end\n    set i to i - 1\n  end\n  return 0\nend\n\n# a = a - b, for a >= b.\nto __big_sub with a b\n  set n to peek64(a)\n  set m to peek64(b)\n  set borrow to 0\n  set i to 1\n  while i <= n\n    if i > m and borrow is 0\n      break\n    end\n    set y to 0\n    if i <= m\n      set y to peek64(b + i * 8)\n    end\n    set t to peek64(a + i * 8) - y - borrow\n    set borrow to 0\n    if t < 0\n      set t to t + 0x1_0000_0000\n      set borrow to 1\n    end\n    set _ to poke64(a + i * 8, t)\n    set i to i + 1\n  end\n  while n > 0 and peek64(a + n * 8) is 0\n    set n to n - 1\n  end\n  return poke64(a, n)\nend\n\n# d = a + b (d is neither a nor b).\nto __big_add with d a b\n  set n to peek64(a)\n  set m to peek64(b)\n  if m > n\n    set x to a\n    set a to b\n    set b to x\n    set x to n\n    set n to m\n    set m to x\n  end\n  set carry to 0\n  set i to 1\n  while i <= n\n    set t to peek64(a + i * 8) + carry\n    if i <= m\n      set t to t + peek64(b + i * 8)\n    end\n    set _ to poke64(d + i * 8, bit_and(t, 0xffff_ffff))\n    set carry to bit_shr(t, 32)\n    set i to i + 1\n  end\n  if carry is not 0\n    set _ to poke64(d + i * 8, carry)\n    set n to n + 1\n  end\n  return poke64(d, n)\nend\n\n# ---- shortest digits -------------------------------------------------------------\n\n# The digits of a positive, finite, non-zero double (Burger & Dybvig's\n# free-format algorithm, exact over bignums): written as bytes from\n# sdev_fscratch + 1680; returns how many, and leaves the decimal exponent k\n# (value = 0.DIGITS · 10^k) at sdev_fscratch + 1672.\nto __fp_digits with bits\n  set sc to link_addr(\"sdev_fscratch\")\n  set r to sc\n  set s to sc + 336\n  set mp to sc + 672\n  set mm to sc + 1008\n  set t to sc + 1344\n  set eb to bit_and(bit_shr(bits, 52), 0x7ff)\n  set f to bit_and(bits, 0xf_ffff_ffff_ffff)\n  set e to 0 - 1074\n  if eb > 0\n    set f to f + 0x10_0000_0000_0000\n    set e to eb - 1075\n  end\n  # Round-trip boundaries count as inside when the mantissa is even.\n  set even to 1 - f % 2\n  # The first double of a binade has a nearer neighbour below.\n  set low to 0\n  if f is 0x10_0000_0000_0000 and eb > 1\n    set low to 1\n  end\n  # value = r / s, its neighbours are (r ± m) / s, all doubled to stay whole.\n  set _ to __big_set(r, f)\n  set _ to __big_set(mm, 1)\n  set _ to __big_set(mp, 1 + low)\n  if e >= 0\n    set _ to __big_shl(r, e + 1 + low)\n    set _ to __big_set(s, 2 + 2 * low)\n    set _ to __big_shl(mm, e)\n    set _ to __big_shl(mp, e)\n  else\n    set _ to __big_shl(r, 1 + low)\n    set _ to __big_set(s, 1)\n    set _ to __big_shl(s, 1 - e + low)\n  end\n  # k: the first power of ten above the value, estimated low by at most one.\n  set len to 0\n  set x to f\n  while x > 0\n    set len to len + 1\n    set x to bit_shr(x, 1)\n  end\n  set k to f2i(fceil(i2f(e + len - 1) * 0.30102999566398114 - 0.0000000001))\n  if k >= 0\n    set _ to __big_pow10(s, k)\n  else\n    set _ to __big_pow10(r, 0 - k)\n    set _ to __big_pow10(mp, 0 - k)\n    set _ to __big_pow10(mm, 0 - k)\n  end\n  set _ to __big_add(t, r, mp)\n  set c to __big_cmp(t, s)\n  if c > 0 or (c is 0 and even is 1)\n    set k to k + 1\n    set _ to __big_mul(s, 10)\n  end\n  set _ to poke64(sc + 1672, k)\n  set dg to sc + 1680\n  set count to 0\n  while 1\n    set _ to __big_mul(r, 10)\n    set _ to __big_mul(mp, 10)\n    set _ to __big_mul(mm, 10)\n    set d to 0\n    while __big_cmp(r, s) >= 0\n      set _ to __big_sub(r, s)\n      set d to d + 1\n    end\n    set lo to __big_cmp(r, mm)\n    set low_end to lo < 0 or (lo is 0 and even is 1)\n    set _ to __big_add(t, r, mp)\n    set hi to __big_cmp(t, s)\n    set high_end to hi > 0 or (hi is 0 and even is 1)\n    if low_end or high_end\n      if high_end and not low_end\n        set d to d + 1\n      end\n      if low_end and high_end\n        # Either last digit reads back: take the closer, ties to even.\n        set _ to __big_copy(t, r)\n        set _ to __big_mul(t, 2)\n        set c to __big_cmp(t, s)\n        if c > 0 or (c is 0 and d % 2 is 1)\n          set d to d + 1\n        end\n      end\n      set _ to poke8(dg + count, 48 + d)\n      return count + 1\n    end\n    set _ to poke8(dg + count, 48 + d)\n    set count to count + 1\n  end\n  return count\nend\n\n# ---- the text of a float ---------------------------------------------------------\n\n# Append byte c to the text at out ([length][bytes]).\nto __fp_put with out c\n  set n to peek64(out)\n  set _ to poke8(out + 8 + n, c)\n  return poke64(out, n + 1)\nend\n\nto __fp_put_int with out v\n  if v >= 10\n    set _ to __fp_put_int(out, v / 10)\n  end\n  return __fp_put(out, 48 + v % 10)\nend\n\nto __fp_put_zeros with out n\n  while n > 0\n    set _ to __fp_put(out, 48)\n    set n to n - 1\n  end\n  return 0\nend\n\n# out (room for 32 bytes) = the double `bits` as JavaScript writes it.\nto __fp_format with bits out\n  set _ to poke64(out, 0)\n  set mag to bit_shr(bit_shl(bits, 1), 1)          # without the sign\n  if bit_shr(mag, 52) is 0x7ff\n    if bit_and(mag, 0xf_ffff_ffff_ffff) is not 0\n      set _ to __fp_put(out, 78)\n      set _ to __fp_put(out, 97)\n      return __fp_put(out, 78)\n    end\n    if mag is not bits\n      set _ to __fp_put(out, 45)\n    end\n    set i to 0\n    set word to __as_bits(\"Infinity\")             # its address, not text\n    while i < 8\n      set _ to __fp_put(out, peek8(word + 8 + i))\n      set i to i + 1\n    end\n    return 0\n  end\n  if mag is 0\n    return __fp_put(out, 48)\n  end\n  if mag is not bits\n    set _ to __fp_put(out, 45)\n  end\n  # Whole numbers below 2^53 are their integer digits.\n  set v to __as_float(mag)\n  if v < 9007199254740992.0\n    set w to f2i(v)\n    if i2f(w) is v\n      return __fp_put_int(out, w)\n    end\n  end\n  set sc to link_addr(\"sdev_fscratch\")\n  set count to __fp_digits(mag)\n  set n to peek64(sc + 1672)\n  set dg to sc + 1680\n  if count <= n and n <= 21\n    set i to 0\n    while i < count\n      set _ to __fp_put(out, peek8(dg + i))\n      set i to i + 1\n    end\n    return __fp_put_zeros(out, n - count)\n  end\n  if 0 < n and n <= 21\n    set i to 0\n    while i < count\n      if i is n\n        set _ to __fp_put(out, 46)\n      end\n      set _ to __fp_put(out, peek8(dg + i))\n      set i to i + 1\n    end\n    return 0\n  end\n  if 0 - 6 < n and n <= 0\n    set _ to __fp_put(out, 48)\n    set _ to __fp_put(out, 46)\n    set _ to __fp_put_zeros(out, 0 - n)\n    set i to 0\n    while i < count\n      set _ to __fp_put(out, peek8(dg + i))\n      set i to i + 1\n    end\n    return 0\n  end\n  set _ to __fp_put(out, peek8(dg))\n  if count > 1\n    set _ to __fp_put(out, 46)\n    set i to 1\n    while i < count\n      set _ to __fp_put(out, peek8(dg + i))\n      set i to i + 1\n    end\n  end\n  set _ to __fp_put(out, 101)\n  set x to n - 1\n  if x >= 0\n    set _ to __fp_put(out, 43)\n  else\n    set _ to __fp_put(out, 45)\n    set x to 0 - x\n  end\n  return __fp_put_int(out, x)\nend\n\nto __rt_print_float with bits\n  set saved to __rt_irq_save()\n  set out to link_addr(\"sdev_fscratch\") + 1728\n  set _ to __fp_format(bits, out)\n  set _ to __rt_print_str(out)\n  return __rt_irq_restore(saved)\nend\n\nto __rt_say_float with bits\n  set _ to __rt_print_float(bits)\n  return __rt_putc(10)\nend\n\nto __rt_str_float with bits\n  set text to __rt_alloc(40)\n  set saved to __rt_irq_save()\n  set _ to __fp_format(bits, text)\n  set _ to __rt_irq_restore(saved)\n  return text\nend\n\n# ---- num(text) -------------------------------------------------------------------\n# [spaces][+|-]digits[.digits], stopping at anything else, with the hosted seed\n# VM's own arithmetic (so the same text gives the same double everywhere).\nto __rt_num with s\n  set n to peek64(s)\n  set i to 0\n  while i < n\n    set c to peek8(s + 8 + i)\n    if c is not 32 and c is not 9 and c is not 10 and c is not 13\n      break\n    end\n    set i to i + 1\n  end\n  set sign to 1.0\n  if i < n\n    set c to peek8(s + 8 + i)\n    if c is 45\n      set sign to __f64(0xBFF00000, 0x00000000)\n      set i to i + 1\n    end\n    if c is 43\n      set i to i + 1\n    end\n  end\n  set acc to 0.0\n  while i < n\n    set c to peek8(s + 8 + i)\n    if c < 48 or c > 57\n      break\n    end\n    set acc to acc * 10.0 + i2f(c - 48)\n    set i to i + 1\n  end\n  if i < n\n    if peek8(s + 8 + i) is 46\n      set i to i + 1\n      set scale to 0.1\n      while i < n\n        set c to peek8(s + 8 + i)\n        if c < 48 or c > 57\n          break\n        end\n        set acc to acc + scale * i2f(c - 48)\n        set scale to scale * 0.1\n        set i to i + 1\n      end\n    end\n  end\n  return sign * acc\nend\n\n# ---- the math functions: V8's fdlibm (src/base/ieee754.cc), line for line -------\n# JavaScript's Math.sin and friends are these exact algorithms, so bare metal\n# gives the hosted runtimes' doubles bit for bit. Constants are their IEEE words.\n\n# The two 32-bit words of a double: the high one signed, as fdlibm's int32_t.\nto __fp_hi with x\n  set h to bit_shr(__as_bits(x), 32)\n  return h - bit_and(h, 0x8000_0000) * 2\nend\n\nto __fp_lo with x\n  return bit_and(__as_bits(x), 0xffff_ffff)\nend\n\nto __rtf_words with hi lo\n  return __as_float(bit_or(bit_shl(bit_and(hi, 0xffff_ffff), 32), lo))\nend\n\nto __rtf_set_hi with x hi\n  return __as_float(bit_or(bit_shl(bit_and(hi, 0xffff_ffff), 32), bit_and(__as_bits(x), 0xffff_ffff)))\nend\n\nto __rtf_set_lo with x lo\n  return __as_float(bit_or(bit_and(__as_bits(x), 0 - 0x1_0000_0000), lo))\nend\n\n# x · 2^n, rounded once (fdlibm's scalbn).\nto __rtf_scalbn with x n\n  set x to __as_float(x)\n  set hx to __fp_hi(x)\n  set k to bit_shr(bit_and(hx, 0x7ff00000), 20)\n  if k is 0\n    if bit_or(__fp_lo(x), bit_and(hx, 0x7fffffff)) is 0\n      return x\n    end\n    set x to x * __f64(0x43500000, 0x00000000)\n    set hx to __fp_hi(x)\n    set k to bit_shr(bit_and(hx, 0x7ff00000), 20) - 54\n    if n < 0 - 50000\n      return __f64(0x01A56E1F, 0xC2F8F359) * x\n    end\n  end\n  if k is 0x7ff\n    return x + x\n  end\n  set k to k + n\n  if k > 0x7fe or n > 50000\n    if hx < 0\n      return __f64(0xFE37E43C, 0x8800759C) * __f64(0x7E37E43C, 0x8800759C)\n    end\n    return __f64(0x7E37E43C, 0x8800759C) * __f64(0x7E37E43C, 0x8800759C)\n  end\n  if k > 0\n    return __rtf_set_hi(x, bit_or(bit_and(hx, 0x800fffff), k * 0x100000))\n  end\n  if k <= 0 - 54\n    if hx < 0\n      return __f64(0x81A56E1F, 0xC2F8F359) * __f64(0x01A56E1F, 0xC2F8F359)\n    end\n    return __f64(0x01A56E1F, 0xC2F8F359) * __f64(0x01A56E1F, 0xC2F8F359)\n  end\n  set k to k + 54\n  set x to __rtf_set_hi(x, bit_or(bit_and(hx, 0x800fffff), k * 0x100000))\n  return x * __f64(0x3C900000, 0x00000000)\nend\n\nto __rtf_exp with x\n  set x to __as_float(x)\n  set hx to __fp_hi(x)\n  set xsb to 0\n  if hx < 0\n    set xsb to 1\n  end\n  set hx to bit_and(hx, 0x7fffffff)\n  if hx >= 0x40862E42\n    if hx >= 0x7FF00000\n      if bit_or(bit_and(hx, 0xFFFFF), __fp_lo(x)) is not 0\n        return x + x\n      end\n      if xsb is 0\n        return x\n      end\n      return 0.0\n    end\n    if x > __f64(0x40862E42, 0xFEFA39EF)\n      return __f64(0x7E37E43C, 0x8800759C) * __f64(0x7E37E43C, 0x8800759C)\n    end\n    if x < __f64(0xC0874910, 0xD52D3051)\n      return __f64(0x01700000, 0x00000000) * __f64(0x01700000, 0x00000000)\n    end\n  end\n  set hi to 0.0\n  set lo to 0.0\n  set k to 0\n  if hx > 0x3FD62E42\n    if hx < 0x3FF0A2B2\n      if x is 1.0\n        return __f64(0x4005BF0A, 0x8B145769)\n      end\n      if xsb is 0\n        set hi to x - __f64(0x3FE62E42, 0xFEE00000)\n        set lo to __f64(0x3DEA39EF, 0x35793C76)\n      else\n        set hi to x - __f64(0xBFE62E42, 0xFEE00000)\n        set lo to __f64(0xBDEA39EF, 0x35793C76)\n      end\n      set k to 1 - xsb - xsb\n    else\n      set half to 0.5\n      if xsb is 1\n        set half to __f64(0xBFE00000, 0x00000000)\n      end\n      set k to f2i(__f64(0x3FF71547, 0x652B82FE) * x + half)\n      set t to i2f(k)\n      set hi to x - t * __f64(0x3FE62E42, 0xFEE00000)\n      set lo to t * __f64(0x3DEA39EF, 0x35793C76)\n    end\n    set x to hi - lo\n  else\n    if hx < 0x3E300000\n      if __f64(0x7E37E43C, 0x8800759C) + x > 1.0\n        return 1.0 + x\n      end\n    end\n  end\n  set t to x * x\n  if k >= 0 - 1021\n    set twopk to __rtf_words(0x3FF00000 + k * 0x100000, 0)\n  else\n    set twopk to __rtf_words(0x3FF00000 + (k + 1000) * 0x100000, 0)\n  end\n  set c to x - t * (__f64(0x3FC55555, 0x5555553E) + t * (__f64(0xBF66C16C, 0x16BEBD93) + t * (__f64(0x3F11566A, 0xAF25DE2C) + t * (__f64(0xBEBBBD41, 0xC5D26BF1) + t * __f64(0x3E663769, 0x72BEA4D0)))))\n  if k is 0\n    return 1.0 - ((x * c) / (c - 2.0) - x)\n  end\n  set y to 1.0 - ((lo - (x * c) / (2.0 - c)) - hi)\n  if k >= 0 - 1021\n    if k is 1024\n      return y * 2.0 * __f64(0x7FE00000, 0x00000000)\n    end\n    return y * twopk\n  end\n  return y * twopk * __f64(0x01700000, 0x00000000)\nend\n\nto __rtf_log with x\n  set x to __as_float(x)\n  set hx to __fp_hi(x)\n  set lx to __fp_lo(x)\n  set k to 0\n  if hx < 0x00100000\n    if bit_or(bit_and(hx, 0x7FFFFFFF), lx) is 0\n      return __rtf_words(0xFFF00000, 0)\n    end\n    if hx < 0\n      return __rtf_words(0x7FF40000, 0)\n    end\n    set k to k - 54\n    set x to x * __f64(0x43500000, 0x00000000)\n    set hx to __fp_hi(x)\n  end\n  if hx >= 0x7FF00000\n    return x + x\n  end\n  set k to k + bit_shr(hx, 20) - 1023\n  set hx to bit_and(hx, 0x000FFFFF)\n  set i to bit_and(hx + 0x95F64, 0x100000)\n  set x to __rtf_set_hi(x, bit_or(hx, bit_xor(i, 0x3FF00000)))\n  set k to k + bit_shr(i, 20)\n  set f to x - 1.0\n  if bit_and(0x000FFFFF, 2 + hx) < 3\n    if f is 0.0\n      if k is 0\n        return 0.0\n      end\n      set dk to i2f(k)\n      return dk * __f64(0x3FE62E42, 0xFEE00000) + dk * __f64(0x3DEA39EF, 0x35793C76)\n    end\n    set rr to f * f * (0.5 - 0.33333333333333333 * f)\n    if k is 0\n      return f - rr\n    end\n    set dk to i2f(k)\n    return dk * __f64(0x3FE62E42, 0xFEE00000) - ((rr - dk * __f64(0x3DEA39EF, 0x35793C76)) - f)\n  end\n  set s to f / (2.0 + f)\n  set dk to i2f(k)\n  set z to s * s\n  set i to hx - 0x6147A\n  set w to z * z\n  set j to 0x6B851 - hx\n  set t1 to w * (__f64(0x3FD99999, 0x9997FA04) + w * (__f64(0x3FCC71C5, 0x1D8E78AF) + w * __f64(0x3FC39A09, 0xD078C69F)))\n  set t2 to z * (__f64(0x3FE55555, 0x55555593) + w * (__f64(0x3FD24924, 0x94229359) + w * (__f64(0x3FC74664, 0x96CB03DE) + w * __f64(0x3FC2F112, 0xDF3E5244))))\n  set i to bit_or(i, j)\n  set rr to t2 + t1\n  if i > 0\n    set hfsq to 0.5 * f * f\n    if k is 0\n      return f - (hfsq - s * (hfsq + rr))\n    end\n    return dk * __f64(0x3FE62E42, 0xFEE00000) - ((hfsq - (s * (hfsq + rr) + dk * __f64(0x3DEA39EF, 0x35793C76))) - f)\n  end\n  if k is 0\n    return f - s * (f - rr)\n  end\n  return dk * __f64(0x3FE62E42, 0xFEE00000) - ((s * (f - rr) - dk * __f64(0x3DEA39EF, 0x35793C76)) - f)\nend\n\n# ---- trigonometry ----------------------------------------------------------------\n\n# fdlibm's constant tables, built once into the heap: 0 = 2/pi in 24-bit\n# pieces, 1 = high words of n·pi/2, 2 = pi/2 in 24-bit pieces.\nto __fp_table with which\n  set slot to link_addr(\"sdev_fmath\") + 1024 + which * 8\n  set t to peek64(slot)\n  if t is 0\n    if which is 0\n      set t to __as_bits([0xA2F983, 0x6E4E44, 0x1529FC, 0x2757D1, 0xF534DD, 0xC0DB62, 0x95993C, 0x439041, 0xFE5163, 0xABDEBB, 0xC561B7, 0x246E3A, 0x424DD2, 0xE00649, 0x2EEA09, 0xD1921C, 0xFE1DEB, 0x1CB129, 0xA73EE8, 0x8235F5, 0x2EBB44, 0x84E99C, 0x7026B4, 0x5F7E41, 0x3991D6, 0x398353, 0x39F49C, 0x845F8B, 0xBDF928, 0x3B1FF8, 0x97FFDE, 0x05980F, 0xEF2F11, 0x8B5A0A, 0x6D1F6D, 0x367ECF, 0x27CB09, 0xB74F46, 0x3F669E, 0x5FEA2D, 0x7527BA, 0xC7EBE5, 0xF17B3D, 0x0739F7, 0x8A5292, 0xEA6BFB, 0x5FB11F, 0x8D5D08, 0x560330, 0x46FC7B, 0x6BABF0, 0xCFBC20, 0x9AF436, 0x1DA9E3, 0x91615E, 0xE61B08, 0x659985, 0x5F14A0, 0x68408D, 0xFFD880, 0x4D7327, 0x310606, 0x1556CA, 0x73A8C9, 0x60E27B, 0xC08C6B])\n    end\n    if which is 1\n      set t to __as_bits([0x3FF921FB, 0x400921FB, 0x4012D97C, 0x401921FB, 0x401F6A7A, 0x4022D97C, 0x4025FDBB, 0x402921FB, 0x402C463A, 0x402F6A7A, 0x4031475C, 0x4032D97C, 0x40346B9C, 0x4035FDBB, 0x40378FDB, 0x403921FB, 0x403AB41B, 0x403C463A, 0x403DD85A, 0x403F6A7A, 0x40407E4C, 0x4041475C, 0x4042106C, 0x4042D97C, 0x4043A28C, 0x40446B9C, 0x404534AC, 0x4045FDBB, 0x4046C6CB, 0x40478FDB, 0x404858EB, 0x404921FB])\n    end\n    if which is 2\n      set t to __as_bits([__f64(0x3FF921FB, 0x40000000), __f64(0x3E74442D, 0x00000000), __f64(0x3CF84698, 0x80000000), __f64(0x3B78CC51, 0x60000000), __f64(0x39F01B83, 0x80000000), __f64(0x387A2520, 0x40000000), __f64(0x36E38222, 0x80000000), __f64(0x3569F31D, 0x00000000)])\n    end\n    set _ to poke64(slot, t)\n  end\n  return t\nend\n\nto __rtf_ksin with x y iy\n  set x to __as_float(x)\n  set y to __as_float(y)\n  set ix to bit_and(__fp_hi(x), 0x7FFFFFFF)\n  if ix < 0x3E400000\n    if f2i(x) is 0\n      return x\n    end\n  end\n  set z to x * x\n  set v to z * x\n  set r to __f64(0x3F811111, 0x1110F8A6) + z * (__f64(0xBF2A01A0, 0x19C161D5) + z * (__f64(0x3EC71DE3, 0x57B1FE7D) + z * (__f64(0xBE5AE5E6, 0x8A2B9CEB) + z * __f64(0x3DE5D93A, 0x5ACFD57C))))\n  if iy is 0\n    return x + v * (__f64(0xBFC55555, 0x55555549) + z * r)\n  end\n  return x - ((z * (0.5 * y - v * r) - y) - v * __f64(0xBFC55555, 0x55555549))\nend\n\nto __rtf_kcos with x y\n  set x to __as_float(x)\n  set y to __as_float(y)\n  set ix to bit_and(__fp_hi(x), 0x7FFFFFFF)\n  if ix < 0x3E400000\n    if f2i(x) is 0\n      return 1.0\n    end\n  end\n  set z to x * x\n  set r to z * (__f64(0x3FA55555, 0x5555554C) + z * (__f64(0xBF56C16C, 0x16C15177) + z * (__f64(0x3EFA01A0, 0x19CB1590) + z * (__f64(0xBE927E4F, 0x809C52AD) + z * (__f64(0x3E21EE9E, 0xBDB4B1C4) + z * __f64(0xBDA8FAE9, 0xBE8838D4))))))\n  if ix < 0x3FD33333\n    return 1.0 - (0.5 * z - (z * r - x * y))\n  end\n  if ix > 0x3FE90000\n    set qx to 0.28125\n  else\n    set qx to __rtf_words(ix - 0x00200000, 0)\n  end\n  set iz to 0.5 * z - qx\n  set a to 1.0 - qx\n  return a - (iz - (z * r - x * y))\nend\n\nto __rtf_ktan with x y iy\n  set x to __as_float(x)\n  set y to __as_float(y)\n  set hx to __fp_hi(x)\n  set ix to bit_and(hx, 0x7FFFFFFF)\n  if ix < 0x3E300000\n    if f2i(x) is 0\n      if bit_or(bit_or(ix, __fp_lo(x)), iy + 1) is 0\n        return 1.0 / fabs(x)\n      end\n      if iy is 1\n        return x\n      end\n      set w to x + y\n      set z to __rtf_set_lo(w, 0)\n      set v to y - (z - x)\n      set a to __f64(0xBFF00000, 0x00000000) / w\n      set t to __rtf_set_lo(a, 0)\n      set s to 1.0 + t * z\n      return t + a * (s + t * v)\n    end\n  end\n  if ix >= 0x3FE59428\n    if hx < 0\n      set x to fneg(x)\n      set y to fneg(y)\n    end\n    set z to __f64(0x3FE921FB, 0x54442D18) - x\n    set w to __f64(0x3C81A626, 0x33145C07) - y\n    set x to z + w\n    set y to 0.0\n  end\n  set z to x * x\n  set w to z * z\n  set r to __f64(0x3FC11111, 0x1110FE7A) + w * (__f64(0x3F9664F4, 0x8406D637) + w * (__f64(0x3F6D6D22, 0xC9560328) + w * (__f64(0x3F4344D8, 0xF2F26501) + w * (__f64(0x3F147E88, 0xA03792A6) + w * __f64(0xBEF375CB, 0xDB605373)))))\n  set v to z * (__f64(0x3FABA1BA, 0x1BB341FE) + w * (__f64(0x3F8226E3, 0xE96E8493) + w * (__f64(0x3F57DBC8, 0xFEE08315) + w * (__f64(0x3F3026F7, 0x1A8D1068) + w * (__f64(0x3F12B80F, 0x32F0A7E9) + w * __f64(0x3EFB2A70, 0x74BF7AD4))))))\n  set s to z * x\n  set r to y + z * (s * (r + v) + y)\n  set r to r + __f64(0x3FD55555, 0x55555563) * s\n  set w to x + r\n  if ix >= 0x3FE59428\n    set v to i2f(iy)\n    set sign to 1.0\n    if hx < 0\n      set sign to __f64(0xBFF00000, 0x00000000)\n    end\n    return sign * (v - 2.0 * (x - (w * w / (w + v) - r)))\n  end\n  if iy is 1\n    return w\n  end\n  set z to __rtf_set_lo(w, 0)\n  set v to r - (z - x)\n  set a to __f64(0xBFF00000, 0x00000000) / w\n  set t to __rtf_set_lo(a, 0)\n  set s to 1.0 + t * z\n  return t + a * (s + t * v)\nend\n\n# x reduced by n·pi/2: returns n, with the remainder as two doubles at\n# sdev_fmath + 0 and + 8.\nto __fp_rem_pio2 with x\n  set x to __as_float(x)\n  set fm to link_addr(\"sdev_fmath\")\n  set hx to __fp_hi(x)\n  set ix to bit_and(hx, 0x7FFFFFFF)\n  if ix <= 0x3FE921FB\n    set _ to poke64(fm, x)\n    set _ to poke64(fm + 8, 0)\n    return 0\n  end\n  if ix < 0x4002D97C\n    if hx > 0\n      set z to x - __f64(0x3FF921FB, 0x54400000)\n      if ix is not 0x3FF921FB\n        set y0 to z - __f64(0x3DD0B461, 0x1A626331)\n        set y1 to (z - y0) - __f64(0x3DD0B461, 0x1A626331)\n      else\n        set z to z - __f64(0x3DD0B461, 0x1A600000)\n        set y0 to z - __f64(0x3BA3198A, 0x2E037073)\n        set y1 to (z - y0) - __f64(0x3BA3198A, 0x2E037073)\n      end\n      set _ to poke64(fm, y0)\n      set _ to poke64(fm + 8, y1)\n      return 1\n    end\n    set z to x + __f64(0x3FF921FB, 0x54400000)\n    if ix is not 0x3FF921FB\n      set y0 to z + __f64(0x3DD0B461, 0x1A626331)\n      set y1 to (z - y0) + __f64(0x3DD0B461, 0x1A626331)\n    else\n      set z to z + __f64(0x3DD0B461, 0x1A600000)\n      set y0 to z + __f64(0x3BA3198A, 0x2E037073)\n      set y1 to (z - y0) + __f64(0x3BA3198A, 0x2E037073)\n    end\n    set _ to poke64(fm, y0)\n    set _ to poke64(fm + 8, y1)\n    return 0 - 1\n  end\n  if ix <= 0x413921FB\n    set t to fabs(x)\n    set n to f2i(t * __f64(0x3FE45F30, 0x6DC9C883) + 0.5)\n    set fnn to i2f(n)\n    set r to t - fnn * __f64(0x3FF921FB, 0x54400000)\n    set w to fnn * __f64(0x3DD0B461, 0x1A626331)\n    set quick to 0\n    if n < 32\n      if ix is not peek64(__fp_table(1) + 8 * n)\n        set quick to 1\n      end\n    end\n    set y0 to r - w\n    if quick is 0\n      set j to bit_shr(ix, 20)\n      set i to j - bit_and(bit_shr(__as_bits(y0), 52), 0x7FF)\n      if i > 16\n        set t to r\n        set w to fnn * __f64(0x3DD0B461, 0x1A600000)\n        set r to t - w\n        set w to fnn * __f64(0x3BA3198A, 0x2E037073) - ((t - r) - w)\n        set y0 to r - w\n        set i to j - bit_and(bit_shr(__as_bits(y0), 52), 0x7FF)\n        if i > 49\n          set t to r\n          set w to fnn * __f64(0x3BA3198A, 0x2E000000)\n          set r to t - w\n          set w to fnn * __f64(0x397B839A, 0x252049C1) - ((t - r) - w)\n          set y0 to r - w\n        end\n      end\n    end\n    set y1 to (r - y0) - w\n    if hx < 0\n      set _ to poke64(fm, fneg(y0))\n      set _ to poke64(fm + 8, fneg(y1))\n      return 0 - n\n    end\n    set _ to poke64(fm, y0)\n    set _ to poke64(fm + 8, y1)\n    return n\n  end\n  if ix >= 0x7FF00000\n    set _ to poke64(fm, x - x)\n    set _ to poke64(fm + 8, x - x)\n    return 0\n  end\n  # Large: |x| as three 24-bit pieces, then the general reduction.\n  set e0 to bit_shr(ix, 20) - 1046\n  set z to __rtf_words(ix - e0 * 0x100000, __fp_lo(x))\n  set tx to fm + 16\n  set i to 0\n  while i < 2\n    set piece to i2f(f2i(z))\n    set _ to poke64(tx + i * 8, piece)\n    set z to (z - piece) * __f64(0x41700000, 0x00000000)\n    set i to i + 1\n  end\n  set _ to poke64(tx + 16, z)\n  set nx to 3\n  while __as_float(peek64(tx + (nx - 1) * 8)) is 0.0\n    set nx to nx - 1\n  end\n  set n to __fp_kernel_rem_pio2(e0, nx)\n  if hx < 0\n    set _ to poke64(fm, fneg(__as_float(peek64(fm))))\n    set _ to poke64(fm + 8, fneg(__as_float(peek64(fm + 8))))\n    return 0 - n\n  end\n  return n\nend\n\n# fdlibm's __kernel_rem_pio2 with prec = 2, over sdev_fmath: x[] at 16,\n# iq[] at 64, f[] at 224, fq[] at 384, q[] at 544.\nto __fp_kernel_rem_pio2 with e0 nx\n  set fm to link_addr(\"sdev_fmath\")\n  set xs to fm + 16\n  set iq to fm + 64\n  set fa to fm + 224\n  set fq to fm + 384\n  set q to fm + 544\n  set ipio2 to __fp_table(0) + 8\n  set pio2 to __fp_table(2) + 8\n  set jk to 4\n  set jp to jk\n  set jx to nx - 1\n  set jv to (e0 - 3) / 24\n  if jv < 0\n    set jv to 0\n  end\n  set q0 to e0 - 24 * (jv + 1)\n  set j to jv - jx\n  set m to jx + jk\n  set i to 0\n  while i <= m\n    if j < 0\n      set _ to poke64(fa + i * 8, 0.0)\n    else\n      set _ to poke64(fa + i * 8, i2f(peek64(ipio2 + j * 8)))\n    end\n    set i to i + 1\n    set j to j + 1\n  end\n  set i to 0\n  while i <= jk\n    set fw to 0.0\n    set j to 0\n    while j <= jx\n      set fw to fw + __as_float(peek64(xs + j * 8)) * __as_float(peek64(fa + (jx + i - j) * 8))\n      set j to j + 1\n    end\n    set _ to poke64(q + i * 8, fw)\n    set i to i + 1\n  end\n  set jz to jk\n  while 1\n    set i to 0\n    set j to jz\n    set z to __as_float(peek64(q + jz * 8))\n    while j > 0\n      set fw to i2f(f2i(__f64(0x3E700000, 0x00000000) * z))\n      set _ to poke64(iq + i * 8, f2i(z - __f64(0x41700000, 0x00000000) * fw))\n      set z to __as_float(peek64(q + (j - 1) * 8)) + fw\n      set i to i + 1\n      set j to j - 1\n    end\n    set z to __rtf_scalbn(z, q0)\n    set z to z - 8.0 * ffloor(z * 0.125)\n    set n to f2i(z)\n    set z to z - i2f(n)\n    set ih to 0\n    if q0 > 0\n      set i to bit_shr(peek64(iq + (jz - 1) * 8), 24 - q0)\n      set n to n + i\n      set _ to poke64(iq + (jz - 1) * 8, peek64(iq + (jz - 1) * 8) - bit_shl(i, 24 - q0))\n      set ih to bit_shr(peek64(iq + (jz - 1) * 8), 23 - q0)\n    else\n      if q0 is 0\n        set ih to bit_shr(peek64(iq + (jz - 1) * 8), 23)\n      else\n        if z >= 0.5\n          set ih to 2\n        end\n      end\n    end\n    if ih > 0\n      set n to n + 1\n      set carry to 0\n      set i to 0\n      while i < jz\n        set j to peek64(iq + i * 8)\n        if carry is 0\n          if j is not 0\n            set carry to 1\n            set _ to poke64(iq + i * 8, 0x1000000 - j)\n          end\n        else\n          set _ to poke64(iq + i * 8, 0xFFFFFF - j)\n        end\n        set i to i + 1\n      end\n      if q0 is 1\n        set _ to poke64(iq + (jz - 1) * 8, bit_and(peek64(iq + (jz - 1) * 8), 0x7FFFFF))\n      end\n      if q0 is 2\n        set _ to poke64(iq + (jz - 1) * 8, bit_and(peek64(iq + (jz - 1) * 8), 0x3FFFFF))\n      end\n      if ih is 2\n        set z to 1.0 - z\n        if carry is not 0\n          set z to z - __rtf_scalbn(1.0, q0)\n        end\n      end\n    end\n    set again to 0\n    if z is 0.0\n      set j to 0\n      set i to jz - 1\n      while i >= jk\n        set j to bit_or(j, peek64(iq + i * 8))\n        set i to i - 1\n      end\n      if j is 0\n        set k to 1\n        while jk >= k and peek64(iq + (jk - k) * 8) is 0\n          set k to k + 1\n        end\n        set i to jz + 1\n        while i <= jz + k\n          set _ to poke64(fa + (jx + i) * 8, i2f(peek64(ipio2 + (jv + i) * 8)))\n          set fw to 0.0\n          set j to 0\n          while j <= jx\n            set fw to fw + __as_float(peek64(xs + j * 8)) * __as_float(peek64(fa + (jx + i - j) * 8))\n            set j to j + 1\n          end\n          set _ to poke64(q + i * 8, fw)\n          set i to i + 1\n        end\n        set jz to jz + k\n        set again to 1\n      end\n    end\n    if again is 0\n      break\n    end\n  end\n  if z is 0.0\n    set jz to jz - 1\n    set q0 to q0 - 24\n    while peek64(iq + jz * 8) is 0\n      set jz to jz - 1\n      set q0 to q0 - 24\n    end\n  else\n    set z to __rtf_scalbn(z, 0 - q0)\n    if z >= __f64(0x41700000, 0x00000000)\n      set fw to i2f(f2i(__f64(0x3E700000, 0x00000000) * z))\n      set _ to poke64(iq + jz * 8, f2i(z - __f64(0x41700000, 0x00000000) * fw))\n      set jz to jz + 1\n      set q0 to q0 + 24\n      set _ to poke64(iq + jz * 8, f2i(fw))\n    else\n      set _ to poke64(iq + jz * 8, f2i(z))\n    end\n  end\n  set fw to __rtf_scalbn(1.0, q0)\n  set i to jz\n  while i >= 0\n    set _ to poke64(q + i * 8, fw * i2f(peek64(iq + i * 8)))\n    set fw to fw * __f64(0x3E700000, 0x00000000)\n    set i to i - 1\n  end\n  set i to jz\n  while i >= 0\n    set fw to 0.0\n    set k to 0\n    while k <= jp and k <= jz - i\n      set fw to fw + __as_float(peek64(pio2 + k * 8)) * __as_float(peek64(q + (i + k) * 8))\n      set k to k + 1\n    end\n    set _ to poke64(fq + (jz - i) * 8, fw)\n    set i to i - 1\n  end\n  set fw to 0.0\n  set i to jz\n  while i >= 0\n    set fw to fw + __as_float(peek64(fq + i * 8))\n    set i to i - 1\n  end\n  if ih is 0\n    set _ to poke64(fm, fw)\n  else\n    set _ to poke64(fm, fneg(fw))\n  end\n  set fw to __as_float(peek64(fq)) - fw\n  set i to 1\n  while i <= jz\n    set fw to fw + __as_float(peek64(fq + i * 8))\n    set i to i + 1\n  end\n  if ih is 0\n    set _ to poke64(fm + 8, fw)\n  else\n    set _ to poke64(fm + 8, fneg(fw))\n  end\n  return bit_and(n, 7)\nend\n\nto __rtf_sin with x\n  set x to __as_float(x)\n  set ix to bit_and(__fp_hi(x), 0x7FFFFFFF)\n  if ix <= 0x3FE921FB\n    return __rtf_ksin(x, 0.0, 0)\n  end\n  if ix >= 0x7FF00000\n    return x - x\n  end\n  set n to bit_and(__fp_rem_pio2(x), 3)\n  set fm to link_addr(\"sdev_fmath\")\n  set y0 to __as_float(peek64(fm))\n  set y1 to __as_float(peek64(fm + 8))\n  if n is 0\n    return __rtf_ksin(y0, y1, 1)\n  end\n  if n is 1\n    return __rtf_kcos(y0, y1)\n  end\n  if n is 2\n    return fneg(__rtf_ksin(y0, y1, 1))\n  end\n  return fneg(__rtf_kcos(y0, y1))\nend\n\nto __rtf_cos with x\n  set x to __as_float(x)\n  set ix to bit_and(__fp_hi(x), 0x7FFFFFFF)\n  if ix <= 0x3FE921FB\n    return __rtf_kcos(x, 0.0)\n  end\n  if ix >= 0x7FF00000\n    return x - x\n  end\n  set n to bit_and(__fp_rem_pio2(x), 3)\n  set fm to link_addr(\"sdev_fmath\")\n  set y0 to __as_float(peek64(fm))\n  set y1 to __as_float(peek64(fm + 8))\n  if n is 0\n    return __rtf_kcos(y0, y1)\n  end\n  if n is 1\n    return fneg(__rtf_ksin(y0, y1, 1))\n  end\n  if n is 2\n    return fneg(__rtf_kcos(y0, y1))\n  end\n  return __rtf_ksin(y0, y1, 1)\nend\n\nto __rtf_tan with x\n  set x to __as_float(x)\n  set ix to bit_and(__fp_hi(x), 0x7FFFFFFF)\n  if ix <= 0x3FE921FB\n    return __rtf_ktan(x, 0.0, 1)\n  end\n  if ix >= 0x7FF00000\n    return x - x\n  end\n  set n to __fp_rem_pio2(x)\n  set fm to link_addr(\"sdev_fmath\")\n  return __rtf_ktan(__as_float(peek64(fm)), __as_float(peek64(fm + 8)), 1 - bit_and(n, 1) * 2)\nend\n\n# ---- pow -------------------------------------------------------------------------\n\nto __rtf_pow with x y\n  set x to __as_float(x)\n  set y to __as_float(y)\n  set hx to __fp_hi(x)\n  set lx to __fp_lo(x)\n  set hy to __fp_hi(y)\n  set ly to __fp_lo(y)\n  set ix to bit_and(hx, 0x7fffffff)\n  set iy to bit_and(hy, 0x7fffffff)\n  if bit_or(iy, ly) is 0\n    return 1.0\n  end\n  if ix > 0x7ff00000 or (ix is 0x7ff00000 and lx is not 0) or iy > 0x7ff00000 or (iy is 0x7ff00000 and ly is not 0)\n    return x + y\n  end\n  # yisint: 0 not an integer, 1 an odd integer, 2 an even one (x < 0 only)\n  set yisint to 0\n  if hx < 0\n    if iy >= 0x43400000\n      set yisint to 2\n    else\n      if iy >= 0x3ff00000\n        set k to bit_shr(iy, 20) - 0x3ff\n        if k > 20\n          set j to bit_shr(ly, 52 - k)\n          if bit_shl(j, 52 - k) is ly\n            set yisint to 2 - bit_and(j, 1)\n          end\n        else\n          if ly is 0\n            set j to bit_shr(iy, 20 - k)\n            if bit_shl(j, 20 - k) is iy\n              set yisint to 2 - bit_and(j, 1)\n            end\n          end\n        end\n      end\n    end\n  end\n  if ly is 0\n    if iy is 0x7ff00000\n      if bit_or(ix - 0x3ff00000, lx) is 0\n        return y - y\n      end\n      if ix >= 0x3ff00000\n        if hy >= 0\n          return y\n        end\n        return 0.0\n      end\n      if hy < 0\n        return fneg(y)\n      end\n      return 0.0\n    end\n    if iy is 0x3ff00000\n      if hy < 0\n        return 1.0 / x\n      end\n      return x\n    end\n    if hy is 0x40000000\n      return x * x\n    end\n    if hy is 0x3fe00000\n      if hx >= 0\n        return fsqrt(x)\n      end\n    end\n  end\n  set ax to fabs(x)\n  if lx is 0\n    if ix is 0x7ff00000 or ix is 0 or ix is 0x3ff00000\n      set z to ax\n      if hy < 0\n        set z to 1.0 / z\n      end\n      if hx < 0\n        if bit_or(ix - 0x3ff00000, yisint) is 0\n          set z to __rtf_words(0x7FF40000, 0)\n        else\n          if yisint is 1\n            set z to fneg(z)\n          end\n        end\n      end\n      return z\n    end\n  end\n  set n to 1\n  if hx < 0\n    set n to 0\n  end\n  if bit_or(n, yisint) is 0\n    return __rtf_words(0x7FF40000, 0)\n  end\n  set s to 1.0\n  if n is 0 and yisint is 1\n    set s to __f64(0xBFF00000, 0x00000000)\n  end\n  if iy > 0x41e00000\n    if iy > 0x43f00000\n      if ix <= 0x3fefffff\n        if hy < 0\n          return __f64(0x7E37E43C, 0x8800759C) * __f64(0x7E37E43C, 0x8800759C)\n        end\n        return __f64(0x01A56E1F, 0xC2F8F359) * __f64(0x01A56E1F, 0xC2F8F359)\n      end\n      if ix >= 0x3ff00000\n        if hy > 0\n          return __f64(0x7E37E43C, 0x8800759C) * __f64(0x7E37E43C, 0x8800759C)\n        end\n        return __f64(0x01A56E1F, 0xC2F8F359) * __f64(0x01A56E1F, 0xC2F8F359)\n      end\n    end\n    if ix < 0x3fefffff\n      if hy < 0\n        return s * __f64(0x7E37E43C, 0x8800759C) * __f64(0x7E37E43C, 0x8800759C)\n      end\n      return s * __f64(0x01A56E1F, 0xC2F8F359) * __f64(0x01A56E1F, 0xC2F8F359)\n    end\n    if ix > 0x3ff00000\n      if hy > 0\n        return s * __f64(0x7E37E43C, 0x8800759C) * __f64(0x7E37E43C, 0x8800759C)\n      end\n      return s * __f64(0x01A56E1F, 0xC2F8F359) * __f64(0x01A56E1F, 0xC2F8F359)\n    end\n    set t to ax - 1.0\n    set w to (t * t) * (0.5 - t * (0.3333333333333333333333 - t * 0.25))\n    set u to __f64(0x3FF71547, 0x60000000) * t\n    set v to t * __f64(0x3E54AE0B, 0xF85DDF44) - w * __f64(0x3FF71547, 0x652B82FE)\n    set t1 to __rtf_set_lo(u + v, 0)\n    set t2 to v - (t1 - u)\n  else\n    set t1 to __rtf_pow_log2(ax, ix)\n    set t2 to __as_float(peek64(link_addr(\"sdev_fmath\") + 16))\n  end\n  # (y1 + y2) · (t1 + t2), then 2^that.\n  set y1 to __rtf_set_lo(y, 0)\n  set p_l to (y - y1) * t1 + y * t2\n  set p_h to y1 * t1\n  set z to p_l + p_h\n  set j to __fp_hi(z)\n  set i to __fp_lo(z)\n  if j >= 0x40900000\n    if bit_or(j - 0x40900000, i) is not 0\n      return s * __f64(0x7E37E43C, 0x8800759C) * __f64(0x7E37E43C, 0x8800759C)\n    end\n    if p_l + __f64(0x3C971547, 0x652B82FE) > z - p_h\n      return s * __f64(0x7E37E43C, 0x8800759C) * __f64(0x7E37E43C, 0x8800759C)\n    end\n  else\n    if bit_and(j, 0x7fffffff) >= 0x4090cc00\n      if bit_or(bit_and(j - 0xc090cc00, 0xffff_ffff), i) is not 0\n        return s * __f64(0x01A56E1F, 0xC2F8F359) * __f64(0x01A56E1F, 0xC2F8F359)\n      end\n      if p_l <= z - p_h\n        return s * __f64(0x01A56E1F, 0xC2F8F359) * __f64(0x01A56E1F, 0xC2F8F359)\n      end\n    end\n  end\n  set i to bit_and(j, 0x7fffffff)\n  set k to bit_shr(i, 20) - 0x3ff\n  set n to 0\n  if i > 0x3fe00000\n    set n to j + bit_shr(0x00100000, k + 1)\n    set k to bit_shr(bit_and(n, 0x7fffffff), 20) - 0x3ff\n    set t to __rtf_words(bit_and(n, bit_not(bit_shr(0x000fffff, k))), 0)\n    set n to bit_shr(bit_or(bit_and(n, 0x000fffff), 0x00100000), 20 - k)\n    if j < 0\n      set n to 0 - n\n    end\n    set p_h to p_h - t\n  end\n  set t to __rtf_set_lo(p_l + p_h, 0)\n  set u to t * __f64(0x3FE62E43, 0x00000000)\n  set v to (p_l - (t - p_h)) * __f64(0x3FE62E42, 0xFEFA39EF) + t * __f64(0xBE205C61, 0x0CA86C39)\n  set z to u + v\n  set w to v - (z - u)\n  set t to z * z\n  set t1 to z - t * (__f64(0x3FC55555, 0x5555553E) + t * (__f64(0xBF66C16C, 0x16BEBD93) + t * (__f64(0x3F11566A, 0xAF25DE2C) + t * (__f64(0xBEBBBD41, 0xC5D26BF1) + t * __f64(0x3E663769, 0x72BEA4D0)))))\n  set r to (z * t1) / ((t1 - 2.0) - (w + z * w))\n  set z to 1.0 - (r - z)\n  set j to __fp_hi(z) + n * 0x100000\n  if j < 0x100000\n    set z to __rtf_scalbn(z, n)\n  else\n    set z to __rtf_set_hi(z, __fp_hi(z) + n * 0x100000)\n  end\n  return s * z\nend\n\n# pow's log2(ax) = t1 + t2 for |y| <= 2^31: returns t1, leaves t2 at\n# sdev_fmath + 16. (ix is ax's high word.)\nto __rtf_pow_log2 with ax ix\n  set ax to __as_float(ax)\n  set n to 0\n  if ix < 0x00100000\n    set ax to ax * __f64(0x43400000, 0x00000000)\n    set n to n - 53\n    set ix to __fp_hi(ax)\n  end\n  set n to n + bit_shr(ix, 20) - 0x3ff\n  set j to bit_and(ix, 0x000fffff)\n  set ix to bit_or(j, 0x3ff00000)\n  set k to 0\n  if j > 0x3988E\n    if j < 0xBB67A\n      set k to 1\n    else\n      set n to n + 1\n      set ix to ix - 0x00100000\n    end\n  end\n  set ax to __rtf_set_hi(ax, ix)\n  set bp to 1.0\n  set dp_h to 0.0\n  set dp_l to 0.0\n  if k is 1\n    set bp to 1.5\n    set dp_h to __f64(0x3FE2B803, 0x40000000)\n    set dp_l to __f64(0x3E4CFDEB, 0x43CFD006)\n  end\n  set u to ax - bp\n  set v to 1.0 / (ax + bp)\n  set ss to u * v\n  set s_h to __rtf_set_lo(ss, 0)\n  set t_h to __rtf_words(bit_or(bit_shr(ix, 1), 0x20000000) + 0x00080000 + k * 0x40000, 0)\n  set t_l to ax - (t_h - bp)\n  set s_l to v * ((u - s_h * t_h) - s_h * t_l)\n  set s2 to ss * ss\n  set r to s2 * s2 * (__f64(0x3FE33333, 0x33333303) + s2 * (__f64(0x3FDB6DB6, 0xDB6FABFF) + s2 * (__f64(0x3FD55555, 0x518F264D) + s2 * (__f64(0x3FD17460, 0xA91D4101) + s2 * (__f64(0x3FCD864A, 0x93C9DB65) + s2 * __f64(0x3FCA7E28, 0x4A454EEF))))))\n  set r to r + s_l * (s_h + ss)\n  set s2 to s_h * s_h\n  set t_h to __rtf_set_lo(3.0 + s2 + r, 0)\n  set t_l to r - ((t_h - 3.0) - s2)\n  set u to s_h * t_h\n  set v to s_l * t_h + t_l * ss\n  set p_h to __rtf_set_lo(u + v, 0)\n  set p_l to v - (p_h - u)\n  set z_h to __f64(0x3FEEC709, 0xE0000000) * p_h\n  set z_l to __f64(0xBE3E2FE0, 0x145B01F5) * p_h + p_l * __f64(0x3FEEC709, 0xDC3A03FD) + dp_l\n  set t to i2f(n)\n  set t1 to __rtf_set_lo(((z_h + z_l) + dp_h) + t, 0)\n  set _ to poke64(link_addr(\"sdev_fmath\") + 16, z_l - (((t1 - t) - dp_h) - z_h))\n  return t1\nend\n\n# The math builtins. sin, cos and tan share sdev_fmath, so interrupts wait.\nto __rt_fsin with x\n  set saved to __rt_irq_save()\n  set r to __rtf_sin(x)\n  set _ to __rt_irq_restore(saved)\n  return r\nend\n\nto __rt_fcos with x\n  set saved to __rt_irq_save()\n  set r to __rtf_cos(x)\n  set _ to __rt_irq_restore(saved)\n  return r\nend\n\nto __rt_ftan with x\n  set saved to __rt_irq_save()\n  set r to __rtf_tan(x)\n  set _ to __rt_irq_restore(saved)\n  return r\nend\n\nto __rt_fexp with x\n  return __rtf_exp(x)\nend\n\nto __rt_flog with x\n  return __rtf_log(x)\nend\n\nto __rt_fpow with x y\n  set saved to __rt_irq_save()\n  set r to __rtf_pow(x, y)\n  set _ to __rt_irq_restore(saved)\n  return r\nend\n","runtime-aarch64.sdev":"# The AArch64 machine for runtime-common.sdev, written in SDEV: the PL011\n# serial port, the GICv2 interrupt controller, the Arm timer's time slices and\n# the exception frame a new task starts from. runtime-aarch64.s keeps boot, the\n# vectors, the register-file save/restore and the scheduler's switch.\n\n# ---- serial port: PL011 at __uart_base -----------------------------------------\n\nto __rt_putc with c\n  set uart to link_addr(\"__uart_base\")\n  while bit_and(peek32(uart + 0x18), 32) is not 0   # UARTFR.TXFF: FIFO full\n    set _ to 0\n  end\n  return poke8(uart, c)                               # UARTDR\nend\n\n# ---- interrupt mask ---------------------------------------------------------------\n\n# DAIF as it was, then IRQs masked.\nto __rt_irq_save\n  set daif to sysreg_read(\"daif\")\n  set _ to interrupts_off()\n  return daif\nend\n\nto __rt_irq_restore with daif\n  return sysreg_write(\"daif\", daif)\nend\n\n# ---- GICv2 --------------------------------------------------------------------------\n\n# The distributor and this core's CPU interface, turned on once.\nto __rt_gic_init\n  set ready to link_addr(\"sdev_gic_ready\")\n  if peek64(ready) is 0\n    set _ to poke64(ready, 1)\n    set _ to poke32(link_addr(\"__gicd_base\"), 1)          # GICD_CTLR: forward interrupts\n    set gicc to link_addr(\"__gicc_base\")\n    set _ to poke32(gicc + 0x04, 0xff)                   # GICC_PMR: every priority\n    set _ to poke32(gicc, 1)                             # GICC_CTLR: signal the core\n  end\n  return 0\nend\n\n# Enable interrupt id: priority 0xa0, routed to core 0.\nto __rt_irq_enable with id\n  set _ to __rt_gic_init()\n  set gicd to link_addr(\"__gicd_base\")\n  set _ to poke8(gicd + 0x400 + id, 0xa0)               # GICD_IPRIORITYR\n  if id >= 32                                          # SGIs/PPIs: always their own core\n    set _ to poke8(gicd + 0x800 + id, 1)                # GICD_ITARGETSR: core 0\n  end\n  return poke32(gicd + 0x100 + bit_shr(id, 5) * 4, bit_shl(1, bit_and(id, 31)))   # GICD_ISENABLER\nend\n\nto __rt_irq_disable with id\n  set gicd to link_addr(\"__gicd_base\")\n  return poke32(gicd + 0x180 + bit_shr(id, 5) * 4, bit_shl(1, bit_and(id, 31)))   # GICD_ICENABLER\nend\n\n# Software interrupt id 0..15, sent to this core.\nto __rt_irq_trigger with id\n  set _ to __rt_gic_init()\n  set _ to poke32(link_addr(\"__gicd_base\") + 0xf00, bit_or(bit_and(id, 15), 0x10000))   # GICD_SGIR → core 0\n  return barrier()\nend\n\n# ---- tasks ----------------------------------------------------------------------------\n\n# Switch tasks every `ticks` timer counts (0: only when they yield).\nto __rt_tasks_preempt with ticks\n  # Stop the timer before giving the timer interrupt back: a tick arriving with\n  # the slice already 0 would find nobody to re-arm it.\n  set _ to sysreg_write(\"cntp_ctl_el0\", 0)\n  set _ to poke64(link_addr(\"sdev_slice\"), ticks)\n  if ticks is 0\n    return 0\n  end\n  set _ to __rt_irq_enable(30)\n  set _ to sysreg_write(\"cntp_tval_el0\", ticks)\n  set _ to sysreg_write(\"cntp_ctl_el0\", 1)\n  return interrupts_on()\nend\n\n# The 800-byte exception frame (runtime-aarch64.s SAVE_FRAME) that \"returns\"\n# into sdev_task_entry with x0 = arg and x1 = fn, at EL1h with interrupt mask\n# `daif` (the spawner's, from __rt_irq_save).\nto __rt_task_frame with frame fn arg daif\n  set _ to poke64(frame, arg)                          # x0\n  set _ to poke64(frame + 8, fn)                       # x1\n  set _ to poke64(frame + 224, 0)                      # x28\n  set _ to poke64(frame + 232, 0)                      # x29\n  set _ to poke64(frame + 240, 0)                      # x30\n  set _ to poke64(frame + 248, link_addr(\"sdev_task_entry\"))   # ELR\n  return poke64(frame + 256, bit_or(daif, 5))          # SPSR: EL1h\nend\n","runtime-riscv64.sdev":"# The RISC-V (machine mode) machine for runtime-common.sdev, written in SDEV:\n# the 16550 serial port, interrupts (software ids 0..15 as a pending mask over\n# the CLINT software interrupt, the timer as id 30, PLIC source n as 32 + n —\n# the ARM64 ids), the CLINT timer and the trap frame a new task starts from.\n# runtime-riscv64.s keeps boot, the trap entry, the register-file save/restore\n# and the scheduler's switch.\n\n# ---- serial port: 16550 at __uart_base ------------------------------------------\n\nto __rt_putc with c\n  set uart to link_addr(\"__uart_base\")\n  while bit_and(peek8(uart + 5), 0x20) is 0          # LSR.THRE: room to send\n    set _ to 0\n  end\n  return poke8(uart, c)                              # THR\nend\n\n# ---- interrupt mask ----------------------------------------------------------------\n\n# mstatus.MIE as it was (8 or 0), then interrupts masked.\nto __rt_irq_save\n  set mie to bit_and(sysreg_read(\"mstatus\"), 8)\n  set _ to interrupts_off()\n  return mie\nend\n\nto __rt_irq_restore with mie\n  if mie is not 0\n    return interrupts_on()\n  end\n  return 0\nend\n\n# ---- interrupts ------------------------------------------------------------------\n\n# Software ids are always enabled; 30 is the timer (mie.MTIE); 32 + n is PLIC\n# source n: priority 1, enabled for hart 0's machine-mode context.\nto __rt_irq_enable with id\n  set saved to __rt_irq_save()\n  if id is 30\n    set _ to sysreg_write(\"mie\", bit_or(sysreg_read(\"mie\"), 0x80))\n  end\n  if id >= 32\n    set src to id - 32\n    set plic to link_addr(\"__plic_base\")\n    set _ to poke32(plic + src * 4, 1)                         # priority\n    set _ to poke32(plic + 0x200000, 0)                        # context 0 threshold\n    set word to plic + 0x2000 + bit_shr(src, 5) * 4            # context 0 enables\n    set _ to poke32(word, bit_or(peek32(word), bit_shl(1, bit_and(src, 31))))\n  end\n  return __rt_irq_restore(saved)\nend\n\nto __rt_irq_disable with id\n  set saved to __rt_irq_save()\n  if id is 30\n    set _ to sysreg_write(\"mie\", bit_and(sysreg_read(\"mie\"), bit_not(0x80)))\n  end\n  if id >= 32\n    set src to id - 32\n    set word to link_addr(\"__plic_base\") + 0x2000 + bit_shr(src, 5) * 4\n    set _ to poke32(word, bit_and(peek32(word), bit_not(bit_shl(1, bit_and(src, 31)))))\n  end\n  return __rt_irq_restore(saved)\nend\n\n# Software interrupt id 0..15 on this hart: mark it pending (the trap entry\n# delivers the lowest first) and raise the CLINT software interrupt.\nto __rt_irq_trigger with id\n  set saved to __rt_irq_save()\n  set pending to link_addr(\"sdev_soft_pending\")\n  set _ to poke64(pending, bit_or(peek64(pending), bit_shl(1, bit_and(id, 15))))\n  set _ to __rt_irq_restore(saved)\n  return poke32(link_addr(\"__clint_base\"), 1)                  # msip\nend\n\n# ---- the CLINT timer ----------------------------------------------------------------\n\n# Fire the timer interrupt `ticks` counts from now; it stays raised until\n# restarted or stopped.\nto __rt_timer_start with ticks\n  set clint to link_addr(\"__clint_base\")\n  return poke64(clint + 0x4000, peek64(clint + 0xbff8) + ticks)   # mtimecmp = mtime + ticks\nend\n\n# Never: also clears a pending tick.\nto __rt_timer_stop\n  return poke64(link_addr(\"__clint_base\") + 0x4000, 0 - 1)\nend\n\n# ---- tasks ------------------------------------------------------------------------------\n\n# Switch tasks every `ticks` timer counts (0: only when they yield).\nto __rt_tasks_preempt with ticks\n  # Stop the timer before giving the timer interrupt back: a tick arriving with\n  # the slice already 0 would find nobody to re-arm it.\n  set _ to __rt_timer_stop()\n  set _ to poke64(link_addr(\"sdev_slice\"), ticks)\n  if ticks is 0\n    return 0\n  end\n  set _ to sysreg_write(\"mie\", bit_or(sysreg_read(\"mie\"), 0x80))\n  set _ to __rt_timer_start(ticks)\n  return interrupts_on()\nend\n\n# The 272-byte trap frame (runtime-riscv64.s SAVE_FRAME: register n at 8n,\n# mepc at 256, mstatus at 264) that \"returns\" into sdev_task_entry with\n# a0 = arg and a1 = fn, in machine mode with interrupts enabled if `mie` (the\n# spawner's mstatus.MIE, from __rt_irq_save) is set.\nto __rt_task_frame with frame fn arg mie\n  set _ to poke64(frame + 80, arg)                     # a0 (x10)\n  set _ to poke64(frame + 88, fn)                      # a1 (x11)\n  set _ to poke64(frame + 8, 0)                        # ra\n  set _ to poke64(frame + 64, 0)                       # s0\n  set _ to poke64(frame + 256, link_addr(\"sdev_task_entry\"))    # mepc\n  set _ to poke64(frame + 528, 0)                      # fcsr: round to nearest\n  # MPIE = that MIE, MPP = machine mode, FS = Initial (floats on).\n  return poke64(frame + 264, bit_or(bit_shl(mie, 4), 0x3800))\nend\n","sdev.h":"/* sdev.h — the C side of SDEV's bare-metal FFI (sdev native --target\n * aarch64-none / riscv64-none, C files passed with --link).\n *\n * From SDEV:\n *   use \"lang/stdlib/v2/ffi.sdev\"\n *   set n to c_call(c_fn(\"my_c_function\"), [1, 2])   # long my_c_function(long, long)\n *   set p to c_string(\"text\")    # a NUL-terminated copy for C (char *)\n *   say c_text(p)                # a C string read back as text\n *   set cb to c_export(ref f)    # f as a C function pointer, and as symbol f\n *\n * Every argument and result is a 64-bit integer or a pointer (long, int,\n * char, pointers…); floating-point arguments are not supported. A function\n * exported with c_export(ref f) takes and returns long.\n *\n * C code may use the stack, globals and these runtime services. memcpy,\n * memmove, memset and memcmp are provided (a linked C library's own win).\n * C may use floating point (and SIMD on aarch64): interrupts and task\n * switches save those registers. The riscv64 target is RV64IMAFD and C is\n * built for the lp64 ABI: hardware FP instructions, with doubles passed in\n * integer registers; a few operations may still want the compiler's runtime\n * helpers (link libgcc or compiler-rt with --link).\n */\n#ifndef SDEV_H\n#define SDEV_H\n\n#include <stddef.h>\n\nvoid sdev_putc(int c);                  /* one byte to the serial port */\nvoid sdev_print_int(long v);            /* a signed number, no newline */\nvoid sdev_say_int(long v);              /* a signed number and a newline */\nvoid *sdev_alloc(size_t bytes);         /* zeroed heap memory, never freed */\nvoid sdev_halt(int code) __attribute__((noreturn));   /* stop the machine */\n\n/* Provided by the runtime (freestanding C has no <string.h>). */\nvoid *memcpy(void *dst, const void *src, size_t n);\nvoid *memmove(void *dst, const void *src, size_t n);\nvoid *memset(void *dst, int c, size_t n);\nint memcmp(const void *a, const void *b, size_t n);\n\n#endif\n"};
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -35,6 +36,563 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
   mod
 ));
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
+
+// src/lang-bridge/v2-lexer.mjs
+function tokenize(src) {
+  const tokens = [];
+  let i = 0, line = 1, col = 1;
+  const push = (type, value2) => tokens.push({ type, value: value2, line, col });
+  while (i < src.length) {
+    const c = src[i];
+    if (c === "\n") {
+      push("NL", "\n");
+      i++;
+      line++;
+      col = 1;
+      continue;
+    }
+    if (c === " " || c === "	" || c === "\r") {
+      i++;
+      col++;
+      continue;
+    }
+    if (c === "#") {
+      while (i < src.length && src[i] !== "\n") i++;
+      continue;
+    }
+    if (c === "/" && src[i + 1] === "/") {
+      while (i < src.length && src[i] !== "\n") i++;
+      continue;
+    }
+    if (c === "0" && /[xXbBoO]/.test(src[i + 1] || "")) {
+      const base = { x: 16, b: 2, o: 8 }[src[i + 1].toLowerCase()];
+      const digit = base === 16 ? /[0-9a-fA-F_]/ : base === 8 ? /[0-7_]/ : /[01_]/;
+      let j = i + 2;
+      let s = "";
+      while (j < src.length && digit.test(src[j])) {
+        if (src[j] !== "_") s += src[j];
+        j++;
+      }
+      if (s.length) {
+        col += j - i;
+        i = j;
+        tokens.push({ type: "NUM", value: parseInt(s, base), line, col, isFloat: false });
+        continue;
+      }
+    }
+    if (/[0-9]/.test(c)) {
+      let s = "";
+      while (i < src.length && /[0-9.]/.test(src[i])) {
+        s += src[i++];
+        col++;
+      }
+      tokens.push({ type: "NUM", value: parseFloat(s), line, col, isFloat: s.includes(".") });
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      const quote = c;
+      i++;
+      col++;
+      let s = "";
+      while (i < src.length && src[i] !== quote) {
+        if (src[i] === "\\" && i + 1 < src.length) {
+          const n = src[i + 1];
+          s += n === "n" ? "\n" : n === "t" ? "	" : n === "\\" ? "\\" : n === quote ? quote : n;
+          i += 2;
+          col += 2;
+        } else {
+          if (src[i] === "\n") {
+            line++;
+            col = 0;
+          }
+          s += src[i++];
+          col++;
+        }
+      }
+      i++;
+      col++;
+      push("STR", s);
+      continue;
+    }
+    if (/[\p{L}_]/u.test(c)) {
+      let s = "";
+      while (i < src.length && /[\p{L}\p{N}_]/u.test(src[i])) {
+        s += src[i++];
+        col++;
+      }
+      if (KEYWORDS.has(s)) push("KW", s);
+      else if (s === "yep" || s === "nope") push("KW", s === "yep" ? "true" : "false");
+      else push("IDENT", s);
+      continue;
+    }
+    if (c === "|" && src[i + 1] === ">") {
+      push("OP", "|>");
+      i += 2;
+      col += 2;
+      continue;
+    }
+    if (c === "<" && src[i + 1] === "=") {
+      push("OP", "<=");
+      i += 2;
+      col += 2;
+      continue;
+    }
+    if (c === ">" && src[i + 1] === "=") {
+      push("OP", ">=");
+      i += 2;
+      col += 2;
+      continue;
+    }
+    if (c === "-" && src[i + 1] === ">") {
+      push("OP", "->");
+      i += 2;
+      col += 2;
+      continue;
+    }
+    if ("+-*/%(),[]{}:.<>|".includes(c)) {
+      push("OP", c);
+      i++;
+      col++;
+      continue;
+    }
+    throw new SdevError(`Unexpected character '${c}'`, line);
+  }
+  push("EOF", null);
+  return tokens;
+}
+var KEYWORDS, SdevError;
+var init_v2_lexer = __esm({
+  "src/lang-bridge/v2-lexer.mjs"() {
+    KEYWORDS = /* @__PURE__ */ new Set([
+      "say",
+      "ask",
+      "set",
+      "to",
+      "if",
+      "else",
+      "end",
+      "for",
+      "each",
+      "in",
+      "while",
+      "return",
+      "with",
+      "true",
+      "false",
+      "nothing",
+      "is",
+      "not",
+      "and",
+      "or",
+      "more",
+      "less",
+      "match"
+    ]);
+    SdevError = class extends Error {
+      constructor(msg, line) {
+        super(`[sdev v2] line ${line ?? "?"}: ${msg}`);
+        this.line = line;
+      }
+    };
+  }
+});
+
+// src/lang-bridge/prelink.mjs
+async function ensureNodeFs() {
+  if (nodeFs) return nodeFs;
+  if (typeof process !== "undefined" && process.versions?.node) {
+    nodeFs = (await import(
+      /* @vite-ignore */
+      "node:fs"
+    )).default;
+  }
+  return nodeFs;
+}
+function setModuleReader(fn2) {
+  moduleReader = fn2;
+}
+function defaultReadModule(path) {
+  if (moduleReader) return moduleReader(path) ?? "";
+  if (!nodeFs) {
+    try {
+      nodeFs = globalThis.process?.getBuiltinModule?.("fs") ?? null;
+    } catch {
+    }
+  }
+  if (nodeFs) {
+    try {
+      return nodeFs.readFileSync(path, "utf8");
+    } catch {
+      return "";
+    }
+  }
+  return "";
+}
+function prelink(source, readModule = defaultReadModule, seen = /* @__PURE__ */ new Set()) {
+  let out = "";
+  for (const line of source.split("\n")) {
+    const t = line.trim();
+    if (t.length > 5 && t.startsWith('use "') && t.endsWith('"')) {
+      const path = t.slice(5, -1);
+      if (!seen.has(path)) {
+        seen.add(path);
+        out += prelink(readModule(path) ?? "", readModule, seen);
+      }
+      out += "\n";
+      continue;
+    }
+    out += line + "\n";
+  }
+  return out;
+}
+var moduleReader, nodeFs;
+var init_prelink = __esm({
+  "src/lang-bridge/prelink.mjs"() {
+    moduleReader = null;
+    nodeFs = null;
+    ensureNodeFs();
+  }
+});
+
+// src/lang-bridge/shapes.mjs
+function hasShapes(src) {
+  for (const line of src.split("\n")) {
+    const w = words(line);
+    if (w.length === 2 && w[0] === "shape" && isIdStart(w[1].charCodeAt(0))) return true;
+  }
+  return false;
+}
+function words(line) {
+  const hash = line.indexOf("#");
+  if (hash >= 0) line = line.slice(0, hash);
+  return line.trim().split(/[ \t\r]+/).filter((x) => x.length);
+}
+function lex(text2) {
+  const toks = [];
+  let i = 0;
+  const n = text2.length;
+  let cut = n;
+  while (i < n) {
+    const c = text2.charCodeAt(i);
+    if (c === 32 || c === 9 || c === 13) {
+      i++;
+      continue;
+    }
+    if (c === 35 || c === 47 && text2.charCodeAt(i + 1) === 47) {
+      cut = i;
+      break;
+    }
+    if (c === 34 || c === 39) {
+      let j = i + 1;
+      while (j < n && text2.charCodeAt(j) !== c) j += text2.charCodeAt(j) === 92 ? 2 : 1;
+      j = Math.min(j + 1, n);
+      toks.push({ t: "str", s: text2.slice(i, j), a: i, b: j });
+      i = j;
+      continue;
+    }
+    if (isDigit(c)) {
+      let j = i;
+      while (j < n && (isIdChar(text2.charCodeAt(j)) || text2.charCodeAt(j) === 46)) j++;
+      toks.push({ t: "num", s: text2.slice(i, j), a: i, b: j });
+      i = j;
+      continue;
+    }
+    if (isIdStart(c)) {
+      let j = i;
+      while (j < n && isIdChar(text2.charCodeAt(j))) j++;
+      toks.push({ t: "id", s: text2.slice(i, j), a: i, b: j });
+      i = j;
+      continue;
+    }
+    toks.push({ t: "p", s: text2[i], a: i, b: i + 1 });
+    i++;
+  }
+  return { toks, cut };
+}
+function parseNum(s) {
+  let base = 10;
+  let i = 0;
+  if (s.length > 2 && s[0] === "0" && /[xXbBoO]/.test(s[1])) {
+    base = { x: 16, b: 2, o: 8 }[s[1].toLowerCase()];
+    i = 2;
+  }
+  let v = 0;
+  let any = false;
+  for (; i < s.length; i++) {
+    if (s[i] === "_") continue;
+    const d = parseInt(s[i], 16);
+    if (Number.isNaN(d) || d >= base) return -1;
+    v = v * base + d;
+    any = true;
+  }
+  return any ? v : -1;
+}
+function desugarShapes(src) {
+  if (!hasShapes(src)) return src;
+  const lines = src.split("\n");
+  const shapes = /* @__PURE__ */ new Map();
+  const fieldNames = /* @__PURE__ */ new Set();
+  const err = (msg, li) => new SdevError(msg, li + 1);
+  let firstShape = -1;
+  for (let li = 0; li < lines.length; li++) {
+    const w = words(lines[li]);
+    if (!(w.length === 2 && w[0] === "shape" && isIdStart(w[1].charCodeAt(0)))) continue;
+    const name = w[1];
+    if (shapes.has(name) || SCALARS[name]) throw err(`shape ${name} is declared twice`, li);
+    const sh = { name, size: 0, align: 1, fields: /* @__PURE__ */ new Map() };
+    if (firstShape < 0) firstShape = li;
+    let cursor = 0;
+    lines[li] = "";
+    let lj = li + 1;
+    for (; ; ) {
+      if (lj >= lines.length) throw err(`shape ${name} has no \`end\``, li);
+      const raw = lines[lj];
+      const hash = raw.indexOf("#");
+      const fw = words(hash >= 0 ? raw.slice(0, hash) : raw);
+      lines[lj] = "";
+      if (fw.length === 1 && fw[0] === "end") break;
+      if (fw.length) {
+        let k = 0;
+        const fname = fw[k++];
+        if (!isIdStart(fname.charCodeAt(0))) throw err(`shape ${name}: "${fname}" is not a field name`, lj);
+        if (sh.fields.has(fname)) throw err(`shape ${name} has two fields called ${fname}`, lj);
+        let count = 0;
+        if (fw[k] && fw[k][0] === "[") {
+          const m2 = /^\[(.+)\]$/.exec(fw[k]);
+          count = m2 ? parseNum(m2[1]) : -1;
+          if (count <= 0) throw err(`shape ${name}: ${fname} needs a whole number of elements, like [16] u8`, lj);
+          k++;
+        }
+        const type = fw[k++];
+        let esz;
+        let ealign;
+        let kind2;
+        let sub = null;
+        if (type && SCALARS[type]) {
+          [esz, kind2] = SCALARS[type];
+          ealign = esz;
+        } else if (type && shapes.has(type)) {
+          sub = shapes.get(type);
+          esz = sub.size;
+          ealign = sub.align;
+          kind2 = "s";
+        } else {
+          throw err(`shape ${name}: ${fname} needs a type (u8 u16 u32 u64 i8 i16 i32 i64 or an earlier shape), got ${type ?? "nothing"}`, lj);
+        }
+        let off;
+        if (fw[k] === "at") {
+          off = fw[k + 1] !== void 0 ? parseNum(fw[k + 1]) : -1;
+          if (off < 0) throw err(`shape ${name}: ${fname} at needs a whole-number offset`, lj);
+          k += 2;
+        } else {
+          off = alignUp(cursor, ealign);
+        }
+        if (k !== fw.length) throw err(`shape ${name}: cannot read the field line "${fw.join(" ")}"`, lj);
+        cursor = Math.max(cursor, off + esz * (count || 1));
+        sh.align = Math.max(sh.align, ealign);
+        sh.fields.set(fname, { off, esz, kind: kind2, sub, count, type });
+        fieldNames.add(fname);
+      }
+      lj++;
+    }
+    sh.size = alignUp(cursor, sh.align);
+    shapes.set(name, sh);
+    li = lj;
+  }
+  const scopeOf = new Array(lines.length).fill(0);
+  const views = [/* @__PURE__ */ new Map()];
+  const params = [/* @__PURE__ */ new Set()];
+  let hasKinds = false;
+  {
+    let depth = 0;
+    let scope = 0;
+    for (let li = 0; li < lines.length; li++) {
+      const { toks } = lex(lines[li]);
+      if (!toks.length) {
+        scopeOf[li] = scope;
+        continue;
+      }
+      const w0 = toks[0].s;
+      if (w0 === "to" && toks[0].t === "id" && depth === 0) {
+        scope = views.length;
+        views.push(/* @__PURE__ */ new Map());
+        params.push(/* @__PURE__ */ new Set());
+        for (let k = 3; k < toks.length; k++) if (toks[k].t === "id") params[scope].add(toks[k].s);
+      }
+      scopeOf[li] = scope;
+      if (w0 === "kind" && toks.length > 1 && toks[1].t === "id") hasKinds = true;
+      if (w0 === "set" && toks.length > 3 && toks[1].t === "id" && toks[2].s === "to") {
+        const x = toks[1].s;
+        const isView = toks[3].t === "id" && shapes.has(toks[3].s) && toks[4] && toks[4].s === "at";
+        const v = isView ? toks[3].s : null;
+        const m2 = views[scope];
+        if (m2.has(x) && m2.get(x) !== v) {
+          throw err(`${x} is set both as ${m2.get(x) ? `a ${m2.get(x)} view` : "a plain value"} and as ${v ? `a ${v} view` : "a plain value"}; use another name`, li);
+        }
+        m2.set(x, v);
+      }
+      if (toks[0].t === "id" && ["to", "while", "for", "if", "attempt", "kind"].includes(w0)) depth++;
+      for (const t of toks) if (t.t === "id" && t.s === "make") depth++;
+      if (w0 === "end") depth--;
+      if (depth === 0) scope = 0;
+    }
+  }
+  const viewOf = (scope, x) => {
+    if (scope > 0) {
+      if (views[scope].has(x)) return views[scope].get(x);
+      if (params[scope].has(x)) return null;
+    }
+    return views[0].get(x) ?? null;
+  };
+  const used = { peek: false, i8: false, i16: false, i32: false };
+  const chain = (text2, toks, p, sh, scope, li) => {
+    let addr = toks[p].s;
+    let q = p + 1;
+    let f3 = null;
+    while (toks[q] && toks[q].s === "." && toks[q + 1] && toks[q + 1].t === "id") {
+      if (!sh) break;
+      const fname = toks[q + 1].s;
+      f3 = sh.fields.get(fname);
+      if (!f3) throw err(`shape ${sh.name} has no field ${fname}`, li);
+      if (f3.off) addr += ` + ${f3.off}`;
+      q += 2;
+      sh = null;
+      if (f3.count) {
+        if (!(toks[q] && toks[q].s === "[")) {
+          f3 = { array: true };
+          break;
+        }
+        let depth = 0;
+        let r = q;
+        for (; r < toks.length; r++) {
+          if (toks[r].s === "[") depth++;
+          if (toks[r].s === "]") {
+            depth--;
+            if (depth === 0) break;
+          }
+        }
+        if (r >= toks.length) throw err("missing ] after an index", li);
+        const inner = rewriteText(text2.slice(toks[q].b, toks[r].a), scope, li);
+        addr += ` + (${inner.trim()})${f3.esz > 1 ? ` * ${f3.esz}` : ""}`;
+        q = r + 1;
+      }
+      if (f3.kind === "s") {
+        sh = f3.sub;
+        f3 = null;
+      } else break;
+    }
+    return { q, addr, f: f3, sh };
+  };
+  const loadOf = (f3, addr) => {
+    used.peek = true;
+    const peek = `peek${f3.esz * 8}(${addr})`;
+    if (f3.kind === "i" && f3.esz < 8) {
+      used[`i${f3.esz * 8}`] = true;
+      return `__shape_i${f3.esz * 8}(${peek})`;
+    }
+    return peek;
+  };
+  function rewriteText(text2, scope, li) {
+    const { toks, cut } = lex(text2);
+    let out2 = "";
+    let last = 0;
+    for (let p = 0; p < toks.length; ) {
+      const t = toks[p];
+      if (t.t === "id" && shapes.has(t.s) && toks[p + 1] && toks[p + 1].s === "at") {
+        out2 += text2.slice(last, t.a);
+        last = toks[p + 1].b;
+        p += 2;
+        continue;
+      }
+      if (t.s === "size_of" && toks[p + 1] && toks[p + 1].s === "(" && toks[p + 2] && shapes.has(toks[p + 2].s) && toks[p + 3] && toks[p + 3].s === ")") {
+        out2 += text2.slice(last, t.a) + String(shapes.get(toks[p + 2].s).size);
+        last = toks[p + 3].b;
+        p += 4;
+        continue;
+      }
+      if (t.t === "id" && toks[p + 1] && toks[p + 1].s === "." && toks[p + 2] && toks[p + 2].t === "id" && (p === 0 || toks[p - 1].s !== ".")) {
+        const v = viewOf(scope, t.s);
+        if (v) {
+          const c = chain(text2, toks, p, shapes.get(v), scope, li);
+          out2 += text2.slice(last, t.a) + (c.f && !c.f.array ? loadOf(c.f, c.addr) : `(${c.addr})`);
+          last = toks[c.q - 1].b;
+          p = c.q;
+          continue;
+        }
+        if (fieldNames.has(toks[p + 2].s) && !hasKinds) {
+          throw err(`${t.s}.${toks[p + 2].s}: ${t.s} is not a shape view here \u2014 write \`set ${t.s} to <Shape> at ${t.s}\` first`, li);
+        }
+      }
+      p++;
+    }
+    return out2 + text2.slice(last, cut) + text2.slice(cut);
+  }
+  for (let li = 0; li < lines.length; li++) {
+    const text2 = lines[li];
+    if (!text2.length) continue;
+    const scope = scopeOf[li];
+    const { toks, cut } = lex(text2);
+    if (toks.length > 3 && toks[0].s === "set" && toks[1].t === "id" && toks[2].s === ".") {
+      const v = viewOf(scope, toks[1].s);
+      if (v) {
+        const c = chain(text2, toks, 1, shapes.get(v), scope, li);
+        if (!(c.f && !c.f.array)) throw err(`set ${toks[1].s}.\u2026: only a number field (u8 \u2026 i64) can be set`, li);
+        if (!(toks[c.q] && toks[c.q].s === "to")) throw err(`expected \`to\` after ${text2.slice(toks[1].a, toks[c.q - 1].b)}`, li);
+        used.peek = true;
+        const value2 = rewriteText(text2.slice(toks[c.q].b, cut), scope, li).trim();
+        lines[li] = `${text2.slice(0, toks[0].a)}set _ to poke${c.f.esz * 8}(${c.addr}, ${value2})${cut < text2.length ? ` ${text2.slice(cut)}` : ""}`;
+        continue;
+      }
+    }
+    lines[li] = rewriteText(text2, scope, li);
+  }
+  if (used.peek) lines[firstShape] = 'use "lang/stdlib/v2/hw.sdev"';
+  let out = lines.join("\n");
+  const SX = { i8: [128, 256], i16: [32768, 65536], i32: ["0x8000_0000", "0x1_0000_0000"] };
+  for (const k of ["i8", "i16", "i32"]) {
+    if (used[k]) out += `
+to __shape_${k} with v
+  if v >= ${SX[k][0]}
+    return v - ${SX[k][1]}
+  end
+  return v
+end
+`;
+  }
+  return out;
+}
+function prelinkV2(source, readModule = defaultReadModule) {
+  const seen = /* @__PURE__ */ new Set();
+  const linked = prelink(source, readModule, seen);
+  if (!hasShapes(linked)) return withInterruptHandler(linked);
+  return withInterruptHandler(prelink(desugarShapes(linked), readModule, seen));
+}
+function withInterruptHandler(src) {
+  if (!src.includes("\nto irq_run_handler ")) return src;
+  if (("\n" + src).includes("\nto on_interrupt ")) return src;
+  return src + "\nto on_interrupt with id\n  return 0\nend\n";
+}
+var SCALARS, isDigit, isIdStart, isIdChar, alignUp;
+var init_shapes = __esm({
+  "src/lang-bridge/shapes.mjs"() {
+    init_v2_lexer();
+    init_prelink();
+    SCALARS = {
+      u8: [1, "u"],
+      u16: [2, "u"],
+      u32: [4, "u"],
+      u64: [8, "u"],
+      i8: [1, "i"],
+      i16: [2, "i"],
+      i32: [4, "i"],
+      i64: [8, "i"]
+    };
+    isDigit = (c) => c >= 48 && c <= 57;
+    isIdStart = (c) => c === 95 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || c >= 128;
+    isIdChar = (c) => isIdStart(c) || isDigit(c);
+    alignUp = (v, a) => Math.ceil(v / a) * a;
+  }
+});
 
 // cli/env.ts
 var env_exports = {};
@@ -449,25 +1007,25 @@ function getDetectTables() {
 function detectLanguage(source, protect) {
   const codeOnly2 = segmentSource(source).filter((s) => s.code).map((s) => s.text).join("\n");
   const englishHits = (codeOnly2.match(ENGLISH_SIGNAL_RE) || []).length;
-  const words = /* @__PURE__ */ new Set();
+  const words3 = /* @__PURE__ */ new Set();
   const matches = codeOnly2.match(WORD_TOKEN_RE);
   if (matches) {
-    for (let i = 0; i < matches.length; i++) words.add(matches[i]);
+    for (let i = 0; i < matches.length; i++) words3.add(matches[i]);
   }
-  if (words.size === 0) return null;
+  if (words3.size === 0) return null;
   let bestLang = null;
   let bestScore = 0;
   for (const { lang, singles, phrases } of getDetectTables()) {
     let score = 0;
     for (let i = 0; i < singles.length; i++) {
       const [word, weight] = singles[i];
-      if (words.has(word) && !protect?.has(word)) {
+      if (words3.has(word) && !protect?.has(word)) {
         score += weight;
       }
     }
     for (let i = 0; i < phrases.length; i++) {
       const [word, first, re2, weight] = phrases[i];
-      if (!protect?.has(word) && (words.has(word) || words.has(first)) && re2.test(codeOnly2)) {
+      if (!protect?.has(word) && (words3.has(word) || words3.has(first)) && re2.test(codeOnly2)) {
         score += weight;
       }
     }
@@ -480,12 +1038,12 @@ function detectLanguage(source, protect) {
   return null;
 }
 function dialectWords(spec) {
-  const words = /* @__PURE__ */ new Set();
-  if (!spec) return words;
-  for (const w of Object.values(spec.names ?? {})) words.add(w);
-  for (const list of Object.values(spec.synonyms ?? {})) for (const w of list) words.add(w);
-  for (const fn2 of spec.constructs?.functions ?? []) words.add(fn2.name);
-  return words;
+  const words3 = /* @__PURE__ */ new Set();
+  if (!spec) return words3;
+  for (const w of Object.values(spec.names ?? {})) words3.add(w);
+  for (const list of Object.values(spec.synonyms ?? {})) for (const w of list) words3.add(w);
+  for (const fn2 of spec.constructs?.functions ?? []) words3.add(fn2.name);
+  return words3;
 }
 function dialectLanguageHint(spec) {
   for (const tag of spec?.meta?.languages ?? []) {
@@ -2113,8 +2671,8 @@ var init_translator = __esm({
 var DRIVER_BYTECODE_HEX, DRIVER_POOL_HEX;
 var init_driver_artifact = __esm({
   "src/lang-bridge/driver-artifact.mjs"() {
-    DRIVER_BYTECODE_HEX = "409149630001300000002241060001000000006163000139000000234106000100000000610101000000610100000000616300015f00000020410600010100000061630001800000002541060001010000006163000141000000254111006300015a0000002441060001010000006163000161000000254111006300017a000000244106000101000000610100000000610100000000616300600300014106000101000000616300603100016101000000006162010200006403630163022241180063036300630184889164036301010100000010640140e0ff630361010000000061630001020000002041110063010102000000204106000101000000610100000000610100000000616202630083640263026301832141060001000000006101000000006403630363022241210063006303846301630384214106000100000000616303010100000010640340d7ff010100000061010000000061620d6300836401010100000064020100000000640363036301224125006300630384010a00000020410a00630201010000001064026303010100000010640340d3ff630289640401000000006405010000000064066306630101010000001022411a01630664076307630122411e006300630784010a00000020410300400d006307010100000010640740daff63006306630760b30003640863089464090100000000640a63098301050000002341550063090100000000010300000095020400600b0102413e006309010300000084012000000020412d006309010400000084012200000020411c006309630983010100000011840122000000204107000101000000640a630a4150006309010500000063098301060000001195640b020b00640c630d021000630b910210009196010000000022411800630d630b9102100091640d630bb0605d0101020b0091640c63046305630c82400b00630463056308020b009182630501010000001064056307010100000010640640d8fe630402000098610100000000610300010000000081010000000020410600010000000061030101000000008101010000001003018325410400021500c20301030101000000008101010000001063008203010100000000030101000000008101010000001082010000000061010000000061620503000100000000810100000000204106000100000000610302010000000081640101010000006402630263012441210003026302816300600b01024106000303630281616302010100000010640240d7ff630101020000001003028325411300023100030283010200000011879102500091c2030401000000008164036300836404630301040000001063041003048325410400025900c2030463030101000000106304010001000014820304630301020000001063040100010000130100010000148203046303010300000010630401000001001301000100001482030463030104000000106304010000000113010001000014820304010000000063030104000000108201000000006405630563042241390003040304010000000081010100000010630063058482030401000000000304010000000081010100000010826305010100000010640540bfff03026301010100000010630082030363010101000000106303820302010000000063010101000000108203030100000000630101010000001082630361010000000061630001000100001460e702010563000100010000136400630001000100001460e702010563000100010000136400630001000100001460e702010563000100010000136400630001000100001460e7020105010000000061010000000061620103010100000000816400010000000060e7020105010000000060e70201056300610100000000616201030001000000008101000000002041060001000000006163016300010200000010116402630201ff7f000023410c000271006302879102a00091c26302010000000001008000001122410c000271006302879102a00091c26302010000000022410a0063020100000100106402030163000101000000106302010001000014820301630001020000001063020100010000130100010000148201000000006101000000006162020101000000640103050100000000810101000000106402630163022241240003056301816300600b01024109006301010100000011616301010100000010640140d4ff0300010000000081010100000020411500030501000000008101000100002541040002c300c20305030501000000008101010000001063008203050100000000030501000000008101010000001082030603050100000000810100000000820306010000000003050100000000818203050100000000810101000000116101000000006162020101000000640103070100000000810101000000106402630163022241240003076301816300600b01024109006301010100000011616301010100000010640140d4ff0100000000010100000011610100000000610300010000000081010100000020411500030701000000008101000100002541040002e100c20307030701000000008101010000001063008203070100000000030701000000008101010000001082030803070100000000810100000000820308010000000003070100000000818203070100000000810101000000116101000000006162020101000000640103090100000000810101000000106402630163022241240003096301816300600b01024109006301010100000011616301010100000010640140d4ff0100000000010100000011610100000000616201030a010000000081010100000020413d00630060d6060164016301010000000025412a00016300000060e7020105630160e7020105030b01000000000308630101010000001081820100000000616300600d06016401010300000060e7020105630160e7020105030b01000000000306630101010000001081820100000000610100000000616202030b0100000000816401030a010000000081010100000020413f00630060d60601640263020100000000224108006300602d07016402016400000060e7020105630260e7020105030863020101000000106301820100000000616300600d06016402010400000060e7020105630260e7020105030663020101000000106301820100000000610100000000616201030a010000000081010100000020412600630060d6060164026302010000000025411300030863020101000000106301820100000000616300600d06016402030663020101000000106301820100000000610100000000610300010000000081010100000020411b006301630221411300630002fe009163028791020d019163018791c20100000000610100000000616205030b01000000008164026300021c01600b0102412b006300630101010000006078090305018e00000060e7020105030b01000000000105000000820100000000616300022401600b01024146006300630101010000006078090305018f00000060e70201056302010400000020411000030b0100000000010500000082400d00030b01000000000100000000820100000000616300022e01600b0102412b006300630101020000006078090305018d00000060e7020105030b01000000000100000000820100000000616300023501600b01024108000101000000400b006300023f01600b01023030412b006300630101010000006078090305018300000060e7020105030b01000000000100000000820100000000616300024601600b0102412b006300630101020000006078090305019100000060e7020105030b01000000000101000000820100000000616300025001600b0102412b006300630101020000006078090305018400000060e7020105030b01000000000100000000820100000000616300025701600b0102412b006300630101010000006078090305018800000060e7020105030b01000000000101000000820100000000616300025e01600b01024108000101000000400b006300026501600b0102303041360063006301010100000060780903056302010100000021410a00018700000060e7020105030b01000000000101000000820100000000616300026d01600b0102412b006300630101010000006078090305018900000060e7020105030b01000000000100000000820100000000616300027701600b0102412b00630063010101000000607809030501a800000060e7020105030b01000000000102000000820100000000616300027e01600b0102412b00630063010101000000607809030501a900000060e7020105030b01000000000100000000820100000000616300028501600b0102412b00630063010101000000607809030501aa00000060e7020105030b01000000000102000000820100000000616300028d01600b0102412b00630063010101000000607809030501ab00000060e7020105030b01000000000102000000820100000000616300029501600b0102412b00630063010101000000607809030501ac00000060e7020105030b01000000000102000000820100000000616300029e01600b0102413500630063010101000000607809030501ae00000060e7020105010000000060e7020105030b0100000000010200000082010000000061630002a601600b0102413500630063010101000000607809030501ae00000060e7020105010100000060e7020105030b0100000000010200000082010000000061630002ae01600b0102413500630063010101000000607809030501ae00000060e7020105010200000060e7020105030b0100000000010200000082010000000061630002b601600b0102413500630063010101000000607809030501ae00000060e7020105010300000060e7020105030b0100000000010200000082010000000061630002be01600b0102413500630063010101000000607809030501ae00000060e7020105010400000060e7020105030b0100000000010200000082010000000061630002c601600b0102413500630063010102000000607809030501ae00000060e7020105010500000060e7020105030b0100000000010200000082010000000061630002ce01600b0102412b00630063010102000000607809030501b400000060e7020105030b0100000000010000000082010000000061630002d701600b0102412b00630063010101000000607809030501c300000060e7020105030b0100000000010200000082010000000061630002de01600b0102412b00630063010101000000607809030501b000000060e7020105030b0100000000010100000082010000000061630002eb01600b0102412b00630063010102000000607809030501b100000060e7020105030b0100000000010000000082010000000061630002f901600b0102412b00630063010101000000607809030501b200000060e7020105030b01000000000101000000820100000000616300020502600b0102412b006300630101010000006078090305019200000060e7020105030b01000000000101000000820100000000616300020e02600b0102412b006300630101010000006078090305019300000060e7020105030b01000000000101000000820100000000616300021702600b0102412b006300630101010000006078090305019400000060e7020105030b01000000000101000000820100000000616300021f02600b0102412b006300630101030000006078090305019500000060e7020105030b01000000000101000000820100000000616300022902600b0102412b006300630101020000006078090305019600000060e7020105030b01000000000100000000820100000000616300023102600b01024149006300630101020000006078090305019600000060e7020105010100000060e7020105010000000060df040105012500000060e7020105030b01000000000100000000820100000000616300023d02600b0102412b006300630101020000006078090305019700000060e7020105030b01000000000105000000820100000000616300024602600b0102412b006300630101020000006078090305019800000060e7020105030b01000000000101000000820100000000616300024e02600b0102412b006300630101030000006078090305019900000060e7020105030b01000000000101000000820100000000616300025902600b0102412b006300630101010000006078090305019a00000060e7020105030b01000000000100000000820100000000616300026002600b0102412b006300630101010000006078090305019b00000060e7020105030b01000000000100000000820100000000616300026702600b0102412b006300630101020000006078090305019c00000060e7020105030b01000000000100000000820100000000616300026e02600b0102412b006300630101020000006078090305019d00000060e7020105030b01000000000100000000820100000000616300027502600b0102412b006300630101010000006078090305019e00000060e7020105030b01000000000100000000820100000000616300027e02600b0102412b006300630101010000006078090305019f00000060e7020105030b01000000000100000000820100000000616300028502600b0102412b00630063010101000000607809030501b800000060e7020105030b01000000000100000000820100000000616300028f02600b0102412b00630063010101000000607809030501b500000060e7020105030b01000000000102000000820100000000616300029802600b0102412b00630063010101000000607809030501b600000060e7020105030b0100000000010200000082010000000061630002a202600b0102412b00630063010101000000607809030501b700000060e7020105030b0100000000010200000082010000000061630060b1070164030300010000000081010100000020413f00630301000000002241070002ac02630091c2030c630301010000001081630121411c00630002fe0091030c6303010100000010818791020d019163018791c26303010000000025418700030d630301010000001081010100000020417300010100000060e702010503010100000000816404030e63030101000000108164056305010000000023410a00630560df040105401300010000000060df0401056300630460a515020501c400000060e7020105630160e7020105030b0100000000030f63030101000000108182010000000061016000000060e70201050301010000000081640401000000006405010000000064066303010000000025413500030e6303010100000010816405630501000000002341070001010000006406030b0100000000030f63030101000000108182400d00030b01000000000100000000826306010100000020413500630501ffff00002341070001000000006405630501000100001460e7020105630501000100001301000100001460e7020105401d00010000000060e7020105010000000060e70201056300630460a5150205630160e70201050100000000610100000000610300010000000081010100000020417a0003100100000000810102000000100310832541130002c102031083010200000011879102500091c2031003100100000000810101000000106300820311031001000000008101010000001063018203100100000000031001000000008101010000001082031101000000000311010000000081010100000010820100000000610100000000616203010100000060e702010503010100000000816401630060b1070164020300010000000081010100000020411200630201000000002241070002ac02630091c2010000000064036302010000000025410d00030e63020101000000108164036303010000000023410a00630360df040105401300010000000060df0401056300630160a5150205030b0100000000010000000082010000000061010000000061630001ffff000023410c0002dd026300879102100391c201000000006101000000006162050101000000640003100100000000810101000000106401630063012241b800031063008160b1070164026302010000000025419500030e6302010100000010816403031163008164040301630481016000000020410700630360dd160105030163040101000000106303010001000014820301630401020000001063030100010000130100010000148203016304810160000000214132000301630401030000001063030100000100130100010000148203016304010400000010630301000000011301000100001482630001010000001064004040ff010000000061010000000061620403120100000000816401010100000064020313010000000081010100000010640363026303224134000314630281630120411c00031363028163006066050205031463020100000000010100000011826302010100000010640240c4ff010100000064046304416e0003130100000000810100000000234153000314031301000000008181010000000001010000001120412f0003130100000000031301000000008101010000001182031401000000000314010000000081010100000011824007000100000000640440070001000000006404408dff010000000061010000000061620403120100000000816401010100000064020315010000000081010100000010640363026303224134000316630281630120411c00031563028163006066050205031663020100000000010100000011826302010100000010640240c4ff010100000064046304416e0003150100000000810100000000234153000316031501000000008181010000000001010000001120412f0003150100000000031501000000008101010000001182031601000000000316010000000081010100000011824007000100000000640440070001000000006404408dff01000000006101000000006103176300010500000082010000000061010000000061620263000101000000116402010100000064036303413a006302010000000022410a00010000000064034022000317630281010500000020410d00630201010000001164024007000100000000640340c1ff630201000000002241060001000000006163026301604424026101000000006162010317630081010200000021410600010000000061031863008164016301022503600b0102413100630001000000002041060001010000006103176300010100000011810105000000204106000101000000610100000000616301022b03600b01024106000101000000616301023403600b01024106000101000000616301023b03600b01024106000101000000616301024603600b01024106000101000000616301024e03600b01024153006300010000000023411a0003176300010100000011810105000000214106000100000000616300010100000010031922411a0003176300010100000010810102000000204106000101000000610100000000616301025603600b01024118006300025c0360c519024106000100000000610101000000610100000000610100000000616216010000000064006300031922416906010000000064016300024e0360442402414f006300010100000010031922411b000317630001010000001081010200000020410700010100000064016300010000000023411b00031763000101000000118101050000002141070001000000006401630101010000002041ef0503186300010100000010816402031a031a010000000081010100000010630282031a0100000000031a01000000008101010000001082031a0100000000816403630060af190105630001010000001060af190105010000000064046300010200000010640563000102000000100264036044240241910063000103000000100319224183000317630001030000001081010200000020416f000318630001030000001081640601010000006407031a01000000008101010000001064086307630822411f00031a6307816306600b0102410400630764046307010100000010640740d9ff630001020000001060af190105630001030000001060af19010563000104000000106405010000000064090101000000640a630a41fc016305031925410a000100000000640a40e7010100000000640b6305026f0360442402413d006305010100000010012e000000600b24024129006305010200000010031922411b0003176305010200000010810102000000204107000101000000640b630b010100000020413600031863050278038203186305010200000010028003630291028a039103186305010200000010819182630501030000001064054056016305028f0360442402413d006309010000000020411b00630560af190105630501010000001064050100000000640a4014006309010100000011640963050101000000106405400d01630560371a0141fa00630901000000002041d80063050225036044240241cc000318630501010000001081640c6302028a0391630c91640d03186305010100000010630d82031b031b010000000081010100000010630382031c031c010000000081010100000010630c82031d031d010000000081010100000010630d82031e031e010000000081010100000010010000000082031b0100000000031b01000000008101010000001082031c0100000000031c01000000008101010000001082031d0100000000031d01000000008101010000001082031e0100000000031e010000000081010100000010826309010100000010640963050101000000106405400a006305010100000010640540fffd630401000000002341c602031b010000000081640e0101000000640f031b0100000000810101000000106410630f631022419d02031b630f81630420418502031c630f816411031d630f816412031e630f8101010000002041aa00031b031b010000000081010100000010630382031c031c010000000081010100000010631182031d031d010000000081010100000010631282031e031e010000000081010100000010010100000082031b0100000000031b01000000008101010000001082031c0100000000031c01000000008101010000001082031d0100000000031d01000000008101010000001082031e0100000000031e0100000000810101000000108240bf010100000000641301010000006414630e01010000001064156314631522413b00031b631481630320412300031e631481010000000020411500031c6314816311600b0102410700010100000064136314010100000010641440bdff631301000000002041a700031b031b010000000081010100000010630382031c031c010000000081010100000010631182031d031d010000000081010100000010631282031e031e010000000081010100000010010000000082031b0100000000031b01000000008101010000001082031c0100000000031c01000000008101010000001082031d0100000000031d01000000008101010000001082031e0100000000031e01000000008101010000001082031b031b010000000081010100000010630382031c031c010000000081010100000010028003630291028a039163119182031d031d010000000081010100000010631282031e031e010000000081010100000010010100000082031b0100000000031b01000000008101010000001082031c0100000000031c01000000008101010000001082031d0100000000031d01000000008101010000001082031e0100000000031e01000000008101010000001082630f010100000010640f405bfd63056400400a0063000101000000106400408ff901000000006101000000006162070100000000640101010000006402031a01000000008101010000001064036302630322411f00031a6302816300600b0102410400630264016302010100000010640240d9ff03000100000000810101000000204112006301010000000020410700029603630091c20100000000640401010000006405031b01000000008101010000001064066305630622412200031b630581630120410a00630401010000001064046305010100000010640540d6ff018a00000060e7020105630401000100001460e7020105630401000100001301000100001460e7020105010100000064056305630622416100031b630581630120414900031c630581604c03016407010200000060e7020105630701000100001460e7020105630701000100001301000100001460e7020105031d630581603c160105018b00000060e7020105630501010000001064054097ff030b0100000000010300000082010000000061010000000061620301010000006401031c01000000008101010000001064026301630222414b00031c6301816300600b0102413000031d63018160b1070164036303010000000025411a00030f6303010100000010810101000000204106000101000000616301010100000010640140adff01000000006101000000006162016300604c03016401010200000060e7020105630101000100001460e7020105630101000100001301000100001460e702010501000000006101000000006163000319254106000100000000610317630081010400000020411100031f6300816301204106000101000000610100000000610100000000616300031925410600010000000061031763008101020000002141060001000000006103186300816301600b01026101000000006162240317630081010100000020412a00010100000060e7020105031f63008160df040105030b01000000000100000000826300010100000010610317630081010600000020418500032063008164010101000000640263010100000000234117006302010a0000001264026301010100000011640140deff031f630081a86302a8a4640301a000000060e702010501000000006404630401080000002241170063036304b460e70201056304010100000010640440deff030b01000000000102000000826300010100000010610317630081010300000020414f00031863008164056305604c03016406010200000060e7020105630601000100001460e7020105630601000100001301000100001460e7020105030b0100000000010100000082630001010000001061630002a70360442402412a00010100000060e7020105010100000060df040105030b0100000000010000000082630001010000001061630002af0360442402412a00010100000060e7020105010000000060df040105030b0100000000010000000082630001010000001061630002b80360442402412a00010100000060e7020105010000000060df040105030b01000000000100000000826300010100000010610317630081010200000020419207031863008164076307024603600b010241ff03630001010000001064080321010000000001000000008203220100000000010000000082630802c3036044240241920063080101000000106408010100000064096309417c006308031925410a00010000000064094067000317630881010200000020415200031863088102cb03600b0102410a000100000000640940360003210321010000000081010100000010031863088182032101000000000321010000000081010100000010826308010100000010640840070001000000006409407fff0321010000000081640a630802cb0360442402417900630801010000001064080101000000640963094163006308031925410a0001000000006409404e000317630881010200000020413900032203220100000000810101000000100318630881820322010000000003220100000000810101000000108263080101000000106408400700010000000064094098ff0322010000000081640b0101000000640c630c630b244117000322630c816008080105630c010100000010640c40e1ff014000000060e7020105603d0500640d0301010000000081640e0323010000000081640f030701000000008164100101000000641163116310244127000323630f6311100307631181820324630f6311100308631181826311010100000010641140d1ff03230100000000630f6310108203240100000000630f63101082030a010000000081641203070100000000010000000082030801000000000100000000820101000000640c630c630a244117000321630c81602d070105630c010100000010640c40e1ff0101000000640c630c630b244117000322630c81602d070105630c010100000010640c40e1ff0307010000000081641363086414030001000000008164150305010000000081641603000100000000010000000082030a0100000000010100000082631460183c01641703070100000000816313116418030001000000006315820305010000000063168203060100000000631682030701000000006313826318010000000023411100016200000060e7020105631860e7020105631460183c016400010100000060e7020105010000000060df040105016100000060e7020105630d0301010000000081606605020501c500000060e7020105630e60dd160105630e01000100001460e7020105630e01000100001301000100001460e7020105630b60e70201050307010000000063108203080100000000631082010100000064116311631024412700030763110323630f6311108182030863110324630f63111081826311010100000010641140d1ff03230100000000630f8203240100000000630f82030a01000000006312826300028f0360442402410a0063000101000000106400030b0100000000010000000082630061630702d603600b010241730063000101000000100319224165000317630001010000001081010200000020415100031863000101000000108164196300010200000010640063000128000000600b24024122006300010100000010640063000129000000600b2402410a0063000101000000106400631960ee210105630061630702dd03600b0102413b006300010100000010031922412d0003176300010100000010810102000000204119000318630001010000001081603c160105630001020000001061630702e403600b010241e700630001010000001003192241d900031763000101000000108101020000002041c5000318630001010000001081641a63000102000000100128000000600b240241a400630001030000001064000100000000641b63000129000000600b2402410d0063000101000000106400405000630060bd3b0164000101000000641b6300012c000000600b2402411b00630001010000001060bd3b016400631b010100000010641b40d7ff63000129000000600b2402410a0063000101000000106400631a600808010501c400000060e7020105631b60e7020105030b01000000000100000000826300616300010100000010031922419c0063000101000000100128000000600b2402418800630001020000001064000100000000641b63000129000000600b2402410d0063000101000000106400405000630060bd3b0164000101000000641b6300012c000000600b2402411b00630001010000001060bd3b016400631b010100000010641b40d7ff63000129000000600b2402410a00630001010000001064006307631b60b0090205630061630001010000001002c3036044240241f100630001020000001064000100000000641b0101000000641c631c41c8006300031925410a000100000000641c40b3000317630081641d631d0101000000204108000101000000400a00631d01020000002030304108000101000000400a00631d01030000002030304108000101000000400a00631d01060000002030304108000101000000400d0063000128000000600b240230304108000101000000400d006300015b000000600b24023030412b00630060782401641e631e630024410a000100000000641c400e00631e6400631b010100000010641b4007000100000000641c4033ff6307631b60b0090205630061032501000000006307826307600808010563000101000000106163000128000000600b2402412800630001010000001060bd3b01640063000129000000600b24024109006300010100000010616300616300015b000000600b240241b600630001010000001064000100000000641f6300015d000000600b2402410d0063000101000000106400405000630060bd3b0164000101000000641f6300012c000000600b2402411b00630001010000001060bd3b016400631f010100000010641f40d7ff6300015d000000600b2402410a0063000101000000106400018000000060e7020105631f01000100001460e7020105631f01000100001301000100001460e7020105030b01000000000100000000826300616300017b000000600b240241f70163000101000000106400018a00000060e702010503010100000000816420010000000060e7020105010000000060e70201050100000000641f01000000006421630060ca3b016400010100000064226300017d000000600b2402410700010000000064226322410601630060ca3b016400010000000064230317630081010200000020411b006300010100000010013a000000600b24024107000101000000642363230101000000204142000318630081604c03016424010200000060e7020105632401000100001460e7020105632401000100001301000100001460e702010563000101000000106400400800630060bd3b0164006300013a000000600b2402410a0063000101000000106400630060bd3b016400030b01000000008101010000002041070001010000006421018b00000060e7020105631f010100000010641f630060ca3b0164006300012c000000600b2402410d00630001010000001064004007000100000000642240f5fe630060ca3b0164006300017d000000600b2402410a00630001010000001064000300010000000081010100000020412c0003016320010100000010631f0100010000148203016320010200000010631f010001000013010001000014826321010100000020411000030b0100000000010400000082400d00030b0100000000010300000082630061630061010000000061620501010000006401630141eb016300015b000000600b240241b300030b010000000081640263000101000000106400630060bd3b0164006300015d000000600b2402410a00630001010000001064006302010300000020411a00018c00000060e7020105030b01000000000100000000824057006302010400000020411a00018c00000060e7020105030b0100000000010100000082403200018100000060e70201056302010500000020411000030b0100000000010100000082400d00030b01000000000100000000824027016300012e000000600b2402411201031863000101000000108164030325010000000081640463000102000000100128000000600b240241bc00630001030000001064000100000000640563000129000000600b2402410d0063000101000000106400405000630060bd3b016400010100000064056300012c000000600b2402411b00630001010000001060bd3b0164006305010100000010640540d7ff63000129000000600b2402410a006300010100000010640063046008080105630360cb230105018c00000060e702010501c400000060e7020105630501010000001060e7020105030b010000000063036053230182402800630360cb230105018c00000060e7020105030b010000000001000000008263000102000000106400400700010000000064014010fe6300610100000000616300012d000000600b2402413c00010100000060e7020105010000000060df040105630001010000001060ee32016400011100000060e7020105030b01000000000100000000826300616300607824016400630060ec300164006300610100000000616203630060ee32016400010100000064016301411e016300012a000000600b2402416100030b0100000000816402630001010000001060ee32016400030b01000000008164036302630360e30002411a0001a300000060e7020105030b0100000000010200000082401700011200000060e7020105030b010000000001000000008240ac006300012f000000600b2402416100030b0100000000816402630001010000001060ee32016400030b01000000008164036302630360e30002411a0001a400000060e7020105030b0100000000010200000082401700011300000060e7020105030b0100000000010000000082403d0063000125000000600b2402412800630001010000001060ee32016400011400000060e7020105030b01000000000100000000824007000100000000640140ddfe63006101000000006162026300015b000000600b2402010000000020410600010000000061010000000064026300640363036301224162006303015b000000600b2402410a00630201010000001064026303015d000000600b2402412f00630201010000001164026302010000000020411a006303630101010000001120410600010100000061010000000061630301010000001064034096ff0100000000610100000000616209630064016300605133016400630064020101000000640301010000006404630441dd016300012b000000600b2402414f01030b0100000000816405630001010000001064066300010100000010605133016400030b010000000081640763066300608e34026408630301010000002041120063016302608e340241070001010000006408010000000064036308010100000020414000030001000000008101010000002041140002ec0360b1070101000000002241040002ff03c202ec03010200000060b00902050107000000640501070000006407010000000064096305010100000020410700010100000064096307010100000020410700010100000064096308010100000020411000030b01000000000100000000824061006309010100000020411a00019100000060e7020105030b0100000000010100000082403c006305630760e30002411a0001a100000060e7020105030b0100000000010200000082401700011000000060e7020105030b0100000000010000000082407d00010000000064036300012d000000600b2402416100030b01000000008164056300010100000010605133016400030b01000000008164076305630760e30002411a0001a200000060e7020105030b0100000000010200000082401700011100000060e7020105030b010000000001000000008240070001000000006404401efe63006101000000006162056300602b350164006300023c0460442402418501030b0100000000816401630001010000001064000100000000640263000242046044240241110001010000006402630001010000001064006300602b35016400030b0100000000816403010000000001010000001164046300024904604424024157006300010100000010024f04604424024111000125000000640463000102000000106400630401000000000101000000112041230063000101000000100257046044240241110001240000006404630001020000001064006304010000000001010000001121411700630460e7020105030b0100000000010000000082630061010000000064056301010100000020410700010100000064056303010100000020410700010100000064056305010100000020412900019000000060e70201056302410a00013000000060e7020105030b01000000000100000000826300616302410d00012100000060e70201054022006301630360e30002410d0001a700000060e7020105400a00012000000060e7020105030b01000000000100000000826300616300013c000000600b2402415400030b01000000008164016300010100000010602b35016400030b01000000008164036301630360e30002410d0001a500000060e7020105400a00012200000060e7020105030b01000000000100000000826300616300013e000000600b2402415400030b01000000008164016300010100000010602b35016400030b01000000008164036301630360e30002410d0001a600000060e7020105400a00012300000060e7020105030b01000000000100000000826300616300012c010000600b24024128006300010100000010602b35016400012400000060e7020105030b01000000000100000000826300616300012d010000600b24024128006300010100000010602b35016400012500000060e7020105030b01000000000100000000826300616300610100000000616300024204604424024128006300010100000010600a3a016400013000000060e7020105030b01000000000100000000826300616300603637016101000000006162036300600a3a016400010100000064016301419a006300025f0460442402418400014100000060e7020105603d050064026300010100000010600a3a016400013000000060e7020105013000000060e7020105014000000060e7020105603d05006403630203010100000000816066050205010100000060e7020105010000000060df040105630303010100000000816066050205030b0100000000010000000082400700010000000064014061ff63006101000000006162036300604b3a016400010100000064016301419a00630002490460442402418400014100000060e7020105603d05006402010100000060e7020105010100000060df040105014000000060e7020105603d050064036302030101000000008160660502056300010100000010604b3a016400013000000060e7020105013000000060e7020105630303010100000000816066050205030b0100000000010000000082400700010000000064014061ff630061010000000061630060043b016101000000006162010101000000640163014137006300031925410a00010000000064014022000317630081010500000020410d00630001010000001064004007000100000000640140c4ff6300610100000000616202010100000064016301417d00630060ca3b0164006300031925410a00010000000064014060006300025c0360442402410a0001000000006401404a00630002660460442402410a00010000000064014034006300028f0360442402410a0001000000006401401e006300603d3d0164026302630020410a000100000000640140040063026400407eff630061010000000061620103260100000000010000000082630002c30360442402416d00630001010000001064000101000000640163014157006300031925410a00010000000064014042000317630081010200000020412d000318630081602d07010503260100000000032601000000008101010000001082630001010000001064004007000100000000640140a4ff630061010000000061621c630060ca3b0164006300031925410300630061630002700460442402415700630001010000001060bd3b016400030b010000000081010100000020410d00015100000060e7020105402800030b010000000081010200000020410d0001ad00000060e7020105400a00015000000060e702010563006163000277046044240241ae016300010100000010640003186300816401630001010000001064006300012e000000600b240241630063016008080105031863000101000000108160cb23010563000102000000106400630002250360442402410a0063000101000000106400630060bd3b016400018b00000060e7020105010500000060e7020105030b01000000000100000000826300616300015b000000600b240241ec0063016008080105030b010000000081640263000101000000106400630060bd3b0164006300015d000000600b2402410a0063000101000000106400630002250360442402410a0063000101000000106400630060bd3b016400030b0100000000816403010000000064046302010300000020410700010100000064046302010400000020410700010100000064046304010100000020413900018b00000060e7020105010500000060e702010563030101000000204117006302010300000020410c0063010104000000601e090205400a00018200000060e7020105030b0100000000010000000082630061630002250360442402410a0063000101000000106400630060bd3b016400630160900801056300616300027e046044240241b500630001010000001064000100000000640563000319224115000317630081010500000021410700010100000064056305010100000020410b00630060bd3b016400402100010100000060e7020105010000000060df040105030b0100000000010000000082030a010000000081010100000020413200030b0100000000810101000000204121000327010000000081010000000023411000030f0327010000000081010100000082016100000060e702010563006163000288046044240241970003000100000000810101000000204115000312010000000081010000000020410400029104c2014000000060e7020105603d0500640603130313010000000081010100000010630682031403130100000000810101000000100312010000000081820313010000000003130100000000810101000000108203140100000000031401000000008101010000001082630001010000001061630002ac04604424024197000300010000000081010100000020411500031201000000008101000000002041040002b804c2014000000060e7020105603d0500640703150315010000000081010100000010630782031603150100000000810101000000100312010000000081820315010000000003150100000000810101000000108203160100000000031601000000008101010000001082630001010000001061630002d60460442402411b00630001010000001060bd3b01640001c200000060e70201056300616300023b036044240241f7006300010100000010640001c000000060e7020105603d05006408630060183c01640001c100000060e7020105014000000060e7020105603d05006409630803010100000000816066050205630002660460442402416e0063000101000000106400020000640a6300031922411f0003176300810102000000204111000318630081640a63000101000000106400630a83010000000023411700030b0100000000010100000082630a6090080105400a00010500000060e7020105630060183c016400400a00010500000060e70201056309030101000000008160660502056300028f0360442402410a006300010100000010640063006163000256036044240241db00630001010000001060bd3b016400014100000060e7020105603d0500640b630060183c0164006300025c0360442402418100630001010000001064000100000000640c6300025603604424024107000101000000640c014000000060e7020105603d0500640d630b03010100000000816066050205630c010100000020410b006300603d3d016400400800630060183c016400630d03010100000000816066050205630c010100000020410300630061400f00630b030101000000008160660502056300028f0360442402410a00630001010000001064006300616300022b036044240241b1000301010000000081640e630001010000001060bd3b016400014100000060e7020105603d0500640b03120100000000031201000000008101010000001082630060183c016400630e60ca180105014000000060e7020105603d0500640f630f630e6066050205630b03010100000000816066050205030101000000008160e5170105031201000000000312010000000081010100000011826300028f0360442402410a0063000101000000106400630061630002340360442402411d0263000101000000106400630002df0460442402410a00630001010000001064000318630081641063000101000000106400630002e70460442402410a00630001010000001064000328010000000003280100000000810101000000108202ed0403280100000000818791641102f604032801000000008187916412630060bd3b016400030b010000000081641363116090080105010100000060e7020105010000000060df040105030b0100000000010000000082631260900801050301010000000081640e6312600808010563116008080105018300000060e7020105012200000060e7020105014100000060e7020105603d0500640b6311600808010563126008080105018100000060e70201056313010500000020411000030b0100000000010100000082400d00030b01000000000100000000826310609008010503120100000000031201000000008101010000001082630060183c016400030101000000008160ca18010563126008080105010100000060e7020105010100000060df040105011000000060e7020105030b010000000001000000008263126090080105014000000060e7020105603d0500640f630f630e6066050205630b03010100000000816066050205030101000000008160e517010503120100000000031201000000008101010000001182032801000000000328010000000081010100000011826300028f0360442402410a006300010100000010640063006163000225036044240241e202630001010000001064000318630081641463000101000000106400630064150307010000000001000000008203080100000000010000000082630060ac3c016400032601000000008164160329010000000081010100000020415c000300010000000081641703000100000000010000000082030a0100000000010100000082630060183c016400030a0100000000010000000082030001000000006317826300028f0360442402410a0063000101000000106400630061631460b1070164186318010000000022414d0103090100000000810102000000100309832541130002ff04030983010200000011879102500091c203090309010000000081010100000010631482030d0309010000000081010100000010010000000082030e0309010000000081010100000010010000000082030c0309010000000081010100000010631682030f0309010000000081010100000010010000000082032a0309010000000081010100000010010000000082032b030901000000008101010000001063158203090100000000030901000000008101010000001082030e0100000000030e01000000008101010000001082030c0100000000030c01000000008101010000001082030f0100000000030f01000000008101010000001082032a0100000000032a01000000008101010000001082032b0100000000032b010000000081010100000010820309010000000081010100000011641803270100000000631801010000001082630064190300010000000081641a0305010000000081641b03000100000000010000000082030a0100000000010100000082630060183c01641c03000100000000631a8203050100000000631b8203060100000000631b8263196400030a0100000000010100000082630060183c016400032a6318010100000010030701000000008163161182030a0100000000010000000082032701000000000100000000826300028f0360442402410a00630001010000001064006300610317630081010200000020412200630060bd3b016400010500000060e7020105030b0100000000010000000082630061630061010000000061021705b0042c021000042d032c605d0101042c01801a060089041701801a060089041f01801a060089042001801a060089041801000000000419032c83042e0100000000042f032f032e22417a04032c032f8404300330012000000020410d00032f010100000010042f4058040330010900000020410d00032f010100000010042f4040040330010d00000020410d00032f010100000010042f4028040330010a000000204121000317031901050000008203190101000000100419032f010100000010042f40fc030330012300000020414600010100000004310331413700032f032e25410a0001000000000431402200032c032f84010a00000020410a0001000000000431400a00032f010100000010042f40c4ff40ab03033060030001417201032f04320101000000043103314135000332032e25410a0001000000000431402000032c03328460030001410d00033201010000001004324007000100000000043140c6ff01000000000433032f043403340332224123000333010a00000012032c0334841001300000001104330334010100000010043440d5ff01000000000435010000000004360332032e2241a000032c033284012e000000204192000332010100000010032e22418400032c0332010100000010846003000141720001010000000436033201010000001004320101000000043103314155000332032e25410a0001000000000431404000032c03328460030001412d000333010a00000012032c03328410013000000011043303350101000000100435033201010000001004324007000100000000043140a6ff0336010100000020410d0003170319010600000082400a0003170319010100000082031f031903338203200319033582031901010000001004190332042f4030020330012200000020410801032f0101000000100432020000043701010000000438033841c5000332032e25410a000100000000043840b000032c03328404390339012200000020410a00010000000004384094000339015c000000204177000332010100000010032e22415400032c033201010000001084043a033a016e00000020410e000337010a00000088910437402100033a017400000020410e0003370109000000889104374008000337033a88910437033201020000001004324012000337033988910437033201010000001004324012000337033988910437033201010000001004324036ff0317031901030000008203180319033782031901010000001004190332010100000010042f401d01033060310001416f00032f04320101000000043103314135000332032e25410a0001000000000431402000032c03328460970001410d00033201010000001004324007000100000000043140c6ff0317031901020000008203180319032c032f033260b3000382031901010000001004190332042f40a5000330043b0330013c00000020413300032f010100000010032e22412500032c032f01010000001084013d00000020411100012c010000043b032f010100000010042f0330013e00000020413300032f010100000010032e22412500032c032f01010000001084013d00000020411100012d010000043b032f010100000010042f03170319010400000082031f0319033b8203190101000000100419032f010100000010042f407efb031901801a060025410400022205c20101400e0089040103010100000000010000000082010004000089040503050100000000010000000082010004000089040603060100000000010000000082010002000089040703070100000000010000000082010002000089040803080100000000010000000082010010000089040903090100000000010000000082010010000089040e030e0100000000010000000082010010000089040c030c0100000000010000000082010010000089040f030f0100000000010000000082010010000089042a032a0100000000010000000082010010000089042b032b0100000000010000000082010010000089040d030d0100000000010000000082018000000089042103210100000000010000000082018000000089042203220100000000010000000082010002000089042303230100000000010000000082010002000089042403240100000000010000000082010200000089042703270100000000010000000082010040000089041003100100000000010000000082010040000089041103110100000000010000000082010200000089040a030a0100000000010000000082010200000089040b030b0100000000010000000082010400000089042603260100000000010000000082010200000089040003000100000000010000000082010200000089042903290100000000010000000082010000010089040403040100000000010000000082010020000089040203020100000000010000000082010020000089040303030100000000010000000082010002000089041303130100000000010000000082010002000089041403140100000000010000000082010002000089041503150100000000010000000082010002000089041603160100000000010000000082010200000089041203120100000000010000000082010200000089042803280100000000010000000082010001000089041a031a0100000000010000000082010004000089041b031b0100000000010000000082010004000089041c031c0100000000010000000082010004000089041d031d0100000000010000000082010004000089041e031e01000000000100000000820102000000890425032501000000000200008260681b000503000100000000010000000082032901000000000100000000820100000000043c033c010200000022416a000100000000043d03050100000000010000000082030601000000000100000000820101000000043e033e413000033d603d3d01043f033f033d20410a000100000000043e400400033f043d033d0319254107000100000000043e40cbff033c010100000010043c408bff0100000000044001000000000441034101020000002241bc030305010000000001000000008203060100000000010000000082031001000000000100000000820311010000000001000000008203010100000000010000000082030001000000000101000000820340010200000020413500010100000060e702010503010100000000810442010000000060df04010501c400000060e7020105010000000060e7020105403d000340010100000020410d00016000000060e7020105400a00014000000060e7020105603d050004420340010100000020410a00010000000060e70201050101000000042f03090100000000810101000000100443032f034322411700030e032f010000000082032f010100000010042f40e1ff0101000000042f032f034322411201030e032f0301010000000081820307010000000001000000008203080100000000010000000082032b032f81043d033d60ac3c01043d032a032f8104440344010000000023411100016200000060e7020105034460e702010503270100000000032f82033d04450305010000000081044603000100000000010000000082030a0100000000010100000082033d60183c0104470300010000000001010000008203050100000000034682030601000000000346820345043d030a0100000000010100000082033d60183c01043d010100000060e7020105010000000060df040105016100000060e7020105030a010000000001000000008203270100000000010000000082032f010100000010042f40e6fe010000000004480101000000042f032f034322413a00030e032f8101ffff000023411f00030d032f81010000000020411100030d032f01010000008201010000000448032f010100000010042f40beff0348010100000020410a00010100000004414032010340010200000020417a00030101000000008104490301034201010000001003490100010000148203490100010000130449030103420102000000100349010001000014820349010001000013044903010342010300000010034901000100001482030103420104000000100349010001000013010001000014820102000000044140ad000340010100000020416400030101000000008101ffff0000234111000102000000044001010000000441403f00030103420101000000100301010000000081010001000014820301034201020000001003010100000000810100010000130100010000148201020000000441403e00030101000000008101030000001101ff7f0000234111000101000000044001010000000441401600034203010100000000816066050205010200000004414039fc032901000000000101000000820100000000043d0101000000043e033e413000033d603d3d01043f033f033d20410a000100000000043e400400033f043d033d0319254107000100000000043e40cbff033d60ca3b01043d033d031922410800024805033d8791c201ff00000060e702010560001700050301010000000081500101000000044a0301010000000081010100000010044b034a034b224113000301034a8150034a010100000010044a40e5ff0304010000000081500101000000044a0304010000000081010100000010044b034a034b224113000304034a8150034a010100000010044a40e5ffff";
-    DRIVER_POOL_HEX = "0000000003000000757365010000000a010000007c1800000062797465636f646520627566666572206f766572666c6f771b000000746f6f206d616e792064697374696e637420737472696e6773202805000000206d61782914000000737472696e6720706f6f6c206f766572666c6f772b00000070726f6772616d20746f6f206c6172676520666f7220746865207365656420564d3a206a756d70206f66201f0000002062797465732065786365656473207468652031362d6269742072616e67651a000000746f6f206d616e7920676c6f62616c732028323536206d61782919000000746f6f206d616e79206c6f63616c732028323536206d6178290b0000003a206578706563746564200b00000020617267732c20676f7420040000006b6579730600000076616c75657303000000686173060000006c656e677468030000006c656e06000000636f6e636174030000006f726403000000636872030000007374720400000074657874060000006d6b6c697374030000006932660300000066326904000000666e65670400000066616273050000006673717274040000006673696e0400000066636f73040000006674616e040000006665787004000000666c6f670400000066706f77050000006662797465030000006e756d09000000726561645f66696c650a00000077726974655f66696c6508000000687474705f676574050000007570706572050000006c6f776572040000007472696d060000007375627374720400000066696e6408000000636f6e7461696e730500000073706c6974040000006a6f696e070000007265706c61636503000000696e7403000000616273030000006d696e030000006d61780500000072616e67650300000073756d0600000072616e646f6d05000000666365696c0600000066666c6f6f720600000066726f756e6411000000756e6b6e6f776e2066756e6374696f6e2018000000746f6f206d616e7920666f72776172642063616c6c7320282f00000070726f6772616d20746f6f206c6172676520666f7220746865207365656420564d3a20636f6465206f66667365742011000000206973206265796f6e64203634204b694202000000746f050000007768696c6503000000666f7207000000617474656d7074040000006d616b65040000006b696e6402000000696604000000656c736507000000657874656e64730500000073757065720400000073656c660600000073757065725f010000005f03000000656e640d000000756e6b6e6f776e206b696e642004000000747275650500000066616c7365070000006e6f7468696e6704000000776974680700000063617074757265030000006e6577030000007265660400000063616c6c0f0000006c6973745f636f6e6361745f74776f390000006a6f696e696e67206c697374732077697468202b206e656564732075736520226c616e672f7374646c69622f76322f6c6973742e7364657622020000006973030000006e6f74020000006f72040000006d6f7265040000006c65737303000000616e640600000072657363756503000000736179030000007365740600000072657475726e05000000627265616b17000000627265616b206f757473696465206f662061206c6f6f7008000000636f6e74696e75651a000000636f6e74696e7565206f757473696465206f662061206c6f6f70050000007468726f77040000006561636802000000696e050000005f66655f6c050000005f66655f6914000000746f6f206d616e792066756e6374696f6e732028070000003c737464696e3e22000000746f6b656e20627566666572206f766572666c6f772028343030303030206d6178291d000000756e657870656374656420746f6b656e20617420706f736974696f6e20";
+    DRIVER_BYTECODE_HEX = "404472630001300000002241060001000000006163000139000000234106000100000000610101000000610100000000616300015f00000020410600010100000061630001800000002541060001010000006163000141000000254111006300015a0000002441060001010000006163000161000000254111006300017a000000244106000101000000610100000000610100000000616300600300014106000101000000616300603100016101000000006162010200006403630163022241180063036300630184889164036301010100000010640140e0ff63036101000000006163000102000000204111006301010200000020410600010100000061010000000061010000000061620101000000006400630003008322411700030063000100000000826300010100000010640040e0ff03010100000000010000000082010000000061010000000061030001000000000300010000000081010100000010820100000000610100000000616204630101100000002541060001000000006103020100000000810101000000204113000303010000000081010000000020303040050001000000004106000100000000616303010100000020410d00630201000000002030304005000100000000410600010000000061630060700d016404630401000000002241060001000000006163020100000000204116000303010000000081630401010000001020303040050001000000004106000100000000610101000000640563020101000000204107000102000000640563020102000000204107000104000000640563040101000000100110000000126301106406030063068164076307010400000013630513010200000014010000000020411000030063066307010400000063051210820100000000610100000000616201630163000101000000102141060001000000006103046300810102000000214106000100000000610302010000000081010000000020410800010100000040100003030100000000810100000000203030410600010000000061030563008160950c01640263020100000000254113006302030603030100000000818122303040050001000000004106000101000000610100000000610100000000616208030701000000008101020000001001100000001264006300030083234105000300836400011000000064016301630022417000030063018164026302010000000021415100010000000064036302010400000013010200000020410700010100000064036302010400000013010400000020410700010200000064036303630201040000001421410500604d01000503006301630382630101010000001064014088ff010100000064046304030101000000008124419000030163040102000000108164050100000000640301010000006406010200000064076306010600000024412300630563072041040063066403630601010000001064066307010200000012640740d2ff6303030163040101000000108121411200604d0100050301630401010000001063038203016304010200000010010000000082630401030000001064044062ff01000000006101000000006162010100000000640263026301224137006302011000000022411f00030863020101000000100300630001100000001263021081010400000014826302010100000010640240c1ff01000000006101000000006162010101000000640163010301010000000081244127000301630181630060ca0602410c000301630101010000001081616301010300000010640140cbff010000000061010000000061620501010000006402010000000064036302030101000000008124410d006303010000000020303040050001000000004125000301630281630060ca0602410a0001010000006403400a006302010300000010640240b8ff6303010000000020416800030101000000008101040000001003018325410600010000000061030101000000008101010000001064020301630263008203016302010100000010010000000082030163020102000000100100000000820301010000000003010100000000810103000000108201010000006404010000000064056305630122410d00630501080000002230304005000100000000411700630401020000001264046305010100000010640540ccff03016302010200000010816406630663041301020000001401000000002041100003016302010200000010630663041082010000000061010000000061620203090100000000816402030901000000000100000000826301010000000020410b006300605b41016403400800630060004201640303090100000000630282030a010000000081610100000000616202630083640263026301832141060001000000006101000000006403630363022241210063006303846301630384214106000100000000616303010100000010640340d7ff010100000061010000000061620d6300836401010100000064020100000000640363036301224125006300630384010a00000020410a00630201010000001064026303010100000010640340d3ff630289640401000000006405010000000064066306630101010000001022411a01630664076307630122411e006300630784010a00000020410300400d006307010100000010640740daff63006306630760b30003640863089464090100000000640a6309830105000000234155006309010000000001030000009502040060ca0602413e006309010300000084012000000020412d006309010400000084012200000020411c006309630983010100000011840122000000204107000101000000640a630a4150006309010500000063098301060000001195640b020b00640c630d021000630b910210009196010000000022411800630d630b9102100091640d630bb0601c0701020b0091640c63046305630c82400b00630463056308020b009182630501010000001064056307010100000010640640d8fe630402000098610100000000610309010000000081010000000020410600010000000061030b010000000081010100000010030b8325410400021500c2030b030b010000000081010100000010630082030b0100000000030b0100000000810101000000108201000000006101000000006162050309010000000081010000000020410600010000000061030c0100000000816401010100000064026302630124412100030c630281630060ca0602410600030d630281616302010100000010640240d7ff6301010200000010030c8325411300023100030c83010200000011879102500091c2030e010000000081640363008364046303010400000010630410030e8325410400025900c2030e6303010100000010630401000100001482030e6303010200000010630401000100001301000100001482030e6303010300000010630401000001001301000100001482030e6303010400000010630401000000011301000100001482030e0100000000630301040000001082010000000064056305630422413900030e030e010000000081010100000010630063058482030e0100000000030e010000000081010100000010826305010100000010640540bfff030c6301010100000010630082030d6301010100000010630382030c0100000000630101010000001082030d0100000000630101010000001082630361010000000061630001000100001460a608010563000100010000136400630001000100001460a608010563000100010000136400630001000100001460a608010563000100010000136400630001000100001460a60801050100000000610100000000616201030b0100000000816400010000000060a6080105010000000060a60801056300610100000000616201030901000000008101000000002041060001000000006163016300010200000010116402630201ff7f000023410c000271006302879102a00091c26302010000000001008000001122410c000271006302879102a00091c26302010000000022410a0063020100000100106402030b6300010100000010630201000100001482030b6300010200000010630201000100001301000100001482010000000061010000000061620201010000006401030f01000000008101010000001064026301630222412400030f630181630060ca06024109006301010100000011616301010100000010640140d4ff0309010000000081010100000020411500030f01000000008101000100002541040002c300c2030f030f010000000081010100000010630082030f0100000000030f010000000081010100000010820310030f01000000008101000000008203100100000000030f01000000008182030f010000000081010100000011610100000000616202010100000064010311010000000081010100000010640263016302224124000311630181630060ca06024109006301010100000011616301010100000010640140d4ff0100000000010100000011610100000000610309010000000081010100000020411500031101000000008101000100002541040002e100c2031103110100000000810101000000106300820311010000000003110100000000810101000000108203080311010000000081010000000082030801000000000311010000000081820311010000000081010100000011610100000000616202010100000064010307010000000081010100000010640263016302224124000307630181630060ca06024109006301010100000011616301010100000010640140d4ff01000000000101000000116101000000006162010302010000000081010100000020413d00630060950c0164016301010000000025412a00016300000060a6080105630160a6080105030a0100000000030863010101000000108182010000000061630060cc0b016401010300000060a6080105630160a6080105030a01000000000310630101010000001081820302010000000081010100000020411f00030a010000000081010000000020410e00030a0100000000630060e60401820100000000610100000000616202030a01000000008164010302010000000081010100000020413f00630060950c0164026302010000000022410800630060ec0c016402016400000060a6080105630260a608010503086302010100000010630182010000000061630060cc0b016402010400000060a6080105630260a608010503106302010100000010630182030201000000008101000000002041090063006301603005020501000000006101000000006162010302010000000081010100000020412600630060950c016402630201000000002541130003086302010100000010630182010000000061630060cc0b016402031063020101000000106301820100000000610100000000610309010000000081010100000020411b006301630221411300630002fe009163028791020d019163018791c20100000000610100000000616205030a01000000008164026300021c0160ca0602412b0063006301010100000060810f0305018e00000060a6080105030a0100000000010500000082010000000061630002240160ca060241460063006301010100000060810f0305018f00000060a60801056302010400000020411000030a0100000000010500000082400d00030a01000000000100000000820100000000616300022e0160ca0602412b0063006301010200000060810f0305018d00000060a6080105030a0100000000010000000082010000000061630002350160ca06024108000101000000400b006300023f0160ca06023030412b0063006301010100000060810f0305018300000060a6080105030a0100000000010000000082010000000061630002460160ca0602412b0063006301010200000060810f0305019100000060a6080105030a0100000000010100000082010000000061630002500160ca0602412b0063006301010200000060810f0305018400000060a6080105030a0100000000010000000082010000000061630002570160ca0602412b0063006301010100000060810f0305018800000060a6080105030a01000000000101000000820100000000616300025e0160ca06024108000101000000400b00630002650160ca06023030414e0063006301010100000060810f03056302010200000020410d0001bb00000060a60801054015006302010100000021410a00018700000060a6080105030a01000000000101000000820100000000616300026d0160ca0602412b0063006301010100000060810f0305018900000060a6080105030a0100000000010000000082010000000061630002770160ca0602412b0063006301010100000060810f030501a800000060a6080105030a01000000000102000000820100000000616300027e0160ca0602412b0063006301010100000060810f030501a900000060a6080105030a0100000000010000000082010000000061630002850160ca0602412b0063006301010100000060810f030501aa00000060a6080105030a01000000000102000000820100000000616300028d0160ca0602412b0063006301010100000060810f030501ab00000060a6080105030a0100000000010200000082010000000061630002950160ca0602412b0063006301010100000060810f030501ac00000060a6080105030a01000000000102000000820100000000616300029e0160ca060241350063006301010100000060810f030501ae00000060a6080105010000000060a6080105030a0100000000010200000082010000000061630002a60160ca060241350063006301010100000060810f030501ae00000060a6080105010100000060a6080105030a0100000000010200000082010000000061630002ae0160ca060241350063006301010100000060810f030501ae00000060a6080105010200000060a6080105030a0100000000010200000082010000000061630002b60160ca060241350063006301010100000060810f030501ae00000060a6080105010300000060a6080105030a0100000000010200000082010000000061630002be0160ca060241350063006301010100000060810f030501ae00000060a6080105010400000060a6080105030a0100000000010200000082010000000061630002c60160ca060241350063006301010200000060810f030501ae00000060a6080105010500000060a6080105030a0100000000010200000082010000000061630002ce0160ca0602412b0063006301010200000060810f030501b400000060a6080105030a0100000000010000000082010000000061630002d70160ca0602412b0063006301010100000060810f030501c300000060a6080105030a0100000000010200000082010000000061630002de0160ca0602412b0063006301010100000060810f030501b000000060a6080105030a0100000000010100000082010000000061630002eb0160ca0602412b0063006301010200000060810f030501b100000060a6080105030a0100000000010000000082010000000061630002f90160ca0602412b0063006301010100000060810f030501b200000060a6080105030a0100000000010100000082010000000061630002050260ca0602412b0063006301010100000060810f0305019200000060a6080105030a01000000000101000000820100000000616300020e0260ca0602412b0063006301010100000060810f0305019300000060a6080105030a0100000000010100000082010000000061630002170260ca0602412b0063006301010100000060810f0305019400000060a6080105030a01000000000101000000820100000000616300021f0260ca0602412b0063006301010300000060810f0305019500000060a6080105030a0100000000010100000082010000000061630002290260ca0602412b0063006301010200000060810f0305019600000060a6080105030a0100000000010000000082010000000061630002310260ca060241490063006301010200000060810f0305019600000060a6080105010100000060a60801050100000000609e0a0105012500000060a6080105030a01000000000100000000820100000000616300023d0260ca0602412b0063006301010200000060810f0305019700000060a6080105030a0100000000010500000082010000000061630002460260ca0602412b0063006301010200000060810f0305019800000060a6080105030a01000000000101000000820100000000616300024e0260ca0602412b0063006301010300000060810f0305019900000060a6080105030a0100000000010100000082010000000061630002590260ca0602412b0063006301010100000060810f0305019a00000060a6080105030a0100000000010000000082010000000061630002600260ca0602412b0063006301010100000060810f0305019b00000060a6080105030a0100000000010000000082010000000061630002670260ca0602412b0063006301010200000060810f0305019c00000060a6080105030a01000000000100000000820100000000616300026e0260ca0602412b0063006301010200000060810f0305019d00000060a6080105030a0100000000010000000082010000000061630002750260ca0602412b0063006301010100000060810f0305019e00000060a6080105030a01000000000100000000820100000000616300027e0260ca0602412b0063006301010100000060810f0305019f00000060a6080105030a0100000000010000000082010000000061630002850260ca0602412b0063006301010100000060810f030501b800000060a6080105030a01000000000100000000820100000000616300028f0260ca0602412b0063006301010100000060810f030501b500000060a6080105030a0100000000010200000082010000000061630002980260ca0602412b0063006301010100000060810f030501b600000060a6080105030a0100000000010200000082010000000061630002a20260ca0602412b0063006301010100000060810f030501b700000060a6080105030a0100000000010200000082010000000061630060700d0164030309010000000081010100000020413f00630301000000002241070002ac02630091c20306630301010000001081630121411c00630002fe009103066303010100000010818791020d019163018791c263030100000000254187000312630301010000001081010100000020417300010100000060a6080105030b0100000000816404031363030101000000108164056305010000000023410a006305609e0a01054013000100000000609e0a01056300630460c61b020501c400000060a6080105630160a6080105030a0100000000031463030101000000108182010000000061016000000060a6080105030b01000000008164040100000000640501000000006406630301000000002541350003136303010100000010816405630501000000002341070001010000006406030a0100000000031463030101000000108182400d00030a01000000000100000000826306010100000020413500630501ffff00002341070001000000006405630501000100001460a6080105630501000100001301000100001460a6080105401d00010000000060a6080105010000000060a60801056300630460c61b0205630160a60801050100000000610100000000610309010000000081010100000020417a0003150100000000810102000000100315832541130002c102031583010200000011879102500091c2031503150100000000810101000000106300820316031501000000008101010000001063018203150100000000031501000000008101010000001082031601000000000316010000000081010100000010820100000000610100000000616203010100000060a6080105030b0100000000816401630060700d0164020309010000000081010100000020411200630201000000002241070002ac02630091c2010000000064036302010000000025410d00031363020101000000108164036303010000000023410a006303609e0a01054013000100000000609e0a01056300630160c61b0205030a0100000000010000000082010000000061010000000061630001ffff000023410c0002dd026300879102100391c201000000006101000000006162050101000000640003150100000000810101000000106401630063012241b800031563008160700d01640263020100000000254195000313630201010000001081640303166300816404030b630481016000000020410700630360fe1c0105030b6304010100000010630301000100001482030b6304010200000010630301000100001301000100001482030b630481016000000021413200030b6304010300000010630301000001001301000100001482030b6304010400000010630301000000011301000100001482630001010000001064004040ff010000000061010000000061620403170100000000816401010100000064020318010000000081010100000010640363026303224134000319630281630120411c000318630281630060250b0205031963020100000000010100000011826302010100000010640240c4ff010100000064046304416e0003180100000000810100000000234153000319031801000000008181010000000001010000001120412f0003180100000000031801000000008101010000001182031901000000000319010000000081010100000011824007000100000000640440070001000000006404408dff01000000006101000000006162040317010000000081640101010000006402031a01000000008101010000001064036302630322413400031b630281630120411c00031a630281630060250b0205031b63020100000000010100000011826302010100000010640240c4ff010100000064046304416e00031a010000000081010000000023415300031b031a01000000008181010000000001010000001120412f00031a0100000000031a01000000008101010000001182031b0100000000031b010000000081010100000011824007000100000000640440070001000000006404408dff01000000006101000000006103046300010500000082010000000061010000000061620263000101000000116402010100000064036303413a006302010000000022410a00010000000064034022000304630281010500000020410d00630201010000001164024007000100000000640340c1ff63020100000000224106000100000000616302630160652a02610100000000616201030463008101020000002141060001000000006103056300816401630102250360ca0602413100630001000000002041060001010000006103046300010100000011810105000000204106000101000000610100000000616301022b0360ca0602410600010100000061630102340360ca06024106000101000000616301023b0360ca0602410600010100000061630102460360ca06024106000101000000616301024e0360ca06024153006300010000000023411a0003046300010100000011810105000000214106000100000000616300010100000010031c22411a000304630001010000001081010200000020410600010100000061010000000061630102560360ca06024118006300025c0360e61f024106000100000000610101000000610100000000610100000000616216010000000064006300031c22416906010000000064016300024e0360652a02414f006300010100000010031c22411b000304630001010000001081010200000020410700010100000064016300010000000023411b00030463000101000000118101050000002141070001000000006401630101010000002041ef0503056300010100000010816402031d031d010000000081010100000010630282031d0100000000031d01000000008101010000001082031d0100000000816403630060d01f0105630001010000001060d01f01050100000000640463000102000000106405630001020000001002640360652a024191006300010300000010031c224183000304630001030000001081010200000020416f000305630001030000001081640601010000006407031d01000000008101010000001064086307630822411f00031d630781630660ca0602410400630764046307010100000010640740d9ff630001020000001060d01f0105630001030000001060d01f010563000104000000106405010000000064090101000000640a630a41fc016305031c25410a000100000000640a40e7010100000000640b6305026f0360652a02413d006305010100000010012e000000602c2a024129006305010200000010031c22411b0003046305010200000010810102000000204107000101000000640b630b010100000020413600030563050278038203056305010200000010028003630291028a039103056305010200000010819182630501030000001064054056016305028f0360652a02413d006309010000000020411b00630560d01f0105630501010000001064050100000000640a4014006309010100000011640963050101000000106405400d0163056058200141fa00630901000000002041d800630502250360652a0241cc000305630501010000001081640c6302028a0391630c91640d03056305010100000010630d82031e031e010000000081010100000010630382031f031f010000000081010100000010630c8203200320010000000081010100000010630d8203210321010000000081010100000010010000000082031e0100000000031e01000000008101010000001082031f0100000000031f0100000000810101000000108203200100000000032001000000008101010000001082032101000000000321010000000081010100000010826309010100000010640963050101000000106405400a006305010100000010640540fffd630401000000002341c602031e010000000081640e0101000000640f031e0100000000810101000000106410630f631022419d02031e630f81630420418502031f630f8164110320630f8164120321630f8101010000002041aa00031e031e010000000081010100000010630382031f031f0100000000810101000000106311820320032001000000008101010000001063128203210321010000000081010100000010010100000082031e0100000000031e01000000008101010000001082031f0100000000031f01000000008101010000001082032001000000000320010000000081010100000010820321010000000003210100000000810101000000108240bf010100000000641301010000006414630e01010000001064156314631522413b00031e6314816303204123000321631481010000000020411500031f631481631160ca0602410700010100000064136314010100000010641440bdff631301000000002041a700031e031e010000000081010100000010630382031f031f0100000000810101000000106311820320032001000000008101010000001063128203210321010000000081010100000010010000000082031e0100000000031e01000000008101010000001082031f0100000000031f010000000081010100000010820320010000000003200100000000810101000000108203210100000000032101000000008101010000001082031e031e010000000081010100000010630382031f031f010000000081010100000010028003630291028a0391631191820320032001000000008101010000001063128203210321010000000081010100000010010100000082031e0100000000031e01000000008101010000001082031f0100000000031f010000000081010100000010820320010000000003200100000000810101000000108203210100000000032101000000008101010000001082630f010100000010640f405bfd63056400400a0063000101000000106400408ff901000000006101000000006162070100000000640101010000006402031d01000000008101010000001064036302630322411f00031d630281630060ca0602410400630264016302010100000010640240d9ff03090100000000810101000000204112006301010000000020410700029603630091c20100000000640401010000006405031e01000000008101010000001064066305630622412200031e630581630120410a00630401010000001064046305010100000010640540d6ff018a00000060a6080105630401000100001460a6080105630401000100001301000100001460a6080105010100000064056305630622416100031e630581630120414900031f630581600b09016407010200000060a6080105630701000100001460a6080105630701000100001301000100001460a60801050320630581605d1c0105018b00000060a6080105630501010000001064054097ff030a0100000000010300000082010000000061010000000061620301010000006401031f01000000008101010000001064026301630222414b00031f630181630060ca0602413000032063018160700d0164036303010000000025411a0003146303010100000010810101000000204106000101000000616301010100000010640140adff01000000006101000000006162016300600b09016401010200000060a6080105630101000100001460a6080105630101000100001301000100001460a60801050100000000610100000000616300031c25410600010000000061030463008101040000002041110003226300816301204106000101000000610100000000610100000000616300031c2541060001000000006103046300810102000000214106000100000000610305630081630160ca060261010000000061620e63008364026302010f00000024410d00630101160000002430304005000100000000417d00a0000000000000000064030100000000640463046302224128006303a00000000000002440a36300630484013000000011a8a164036304010100000010640440d0ffa0000000000000f03f6405010000000064046304630122411b006305a00000000000002440a364056304010100000010640440ddff63036305a461630263011001040000001301100000001064066306010000000060a62d0264070100000000640463046302224124006307010a000000630063048401300000001160eb2d03056304010100000010640440d4ff6307010000000081010000000020410a00a00000000000000000616306010100000060a62d026408010000000064046304630122411e006308010a000000010000000060eb2d03056304010100000010640440daff0134000000630860712e0110630760712e011164096309010000000025411e0063076309630660d82e03640a63080100000000630660d82e03640b40210063070100000000630660d82e03640a63080100000000630911630660d82e03640b630b0134000000630660d82e03640c630a630c60f32f02010000000022411900630a0101000000630660d82e03640a63090101000000106409a00000000000000000640d0100000000640e013400000064046304010000000025415800630da00000000000000040a3640d0100000000640e630a630c60f32f02010000000025411e00630a630c608b300205630da0000000000000f03fa1640d0101000000640e630c605931010563040101000000116404409dff630a0101000000630660d82e03630b60f32f02640f630f0100000000234108000101000000401f00630f010000000020410d00630e010100000020303040050001000000003030410e00630da0000000000000f03fa1640d6309010000000023411b00630da0000000000000e03fa3640d6309010100000011640940daff6309010000000022411b00630da00000000000000040a3640d6309010100000010640940daff630d610100000000616201630001020000001089640263020100000000010000000082630101000000002341170063020100000000010100000082630201010000006301826302610100000000616203630264030101000000640463046300010000000081244131006300630481630112630310640563006304630501000001001482630501000001001364036304010100000010640440c1ff630301000000002341230063000100000000630001000000008101010000001082630063000100000000816303820100000000610100000000616202630001000000008101000000002041060001000000006163006300010000000081816401630001000000008101010000001101100000001264026301010000000023411700630201010000001064026301010200000013640140deff630261010000000061620963010110000000136403630101100000001464046302630310010400000010896405010100000064066306630324411700630563060100000000826306010100000010640640e1ff01010000006407010000000064086308630422411700630701020000001264076308010100000010640840e1ff010000000064090101000000640663066300010000000081244134006300630681630712630910640a63056306630310630a01000001001482630a01000001001364096306010100000010640640beff6300010000000081630310640b6309010000000023411100630b010100000010640b6305630b63098263000100000000810100000000204107000100000000640b63050100000000630b82630561010000000061620163000100000000816301010000000081214126006300010000000081630101000000008123410600010100000061010000000001010000001161630001000000008164026302010100000025413b00630063028163016302812141200063006302816301630281234106000101000000610100000000010100000011616302010100000011640240baff010000000061010000000061620301000000006402010100000064036303630001000000008124415c00630063038163021164046303630101000000008124410a0063046301630381116404630401000000002241140063040100000100106404010100000064024007000100000000640263006303630482630301010000001064034096ff63000100000000810100000000234116006300630001000000008181010000000020303040050001000000004119006300010000000063000100000000810101000000118240b8ff0100000000610100000000616202010100000064016301630001000000008124414b00630063018101020000001364026301630001000000008122411c0063026300630101010000001081010200000014010080000012106402630063016302826301010100000010640140a7ff63000100000000810100000000234116006300630001000000008181010000000020303040050001000000004119006300010000000063000100000000810101000000118240b8ff01000000006101000000006162250304630081010100000020412a00010100000060a60801050322630081609e0a0105030a01000000000100000000826300010100000010610304630081010600000020416a0001a000000060a608010503090100000000810101000000204139000305630081032363008160992a02640101000000006402630201080000002241170063016302b460a60801056302010100000010640240deff030a01000000000102000000826300010100000010610304630081010300000020414f00030563008164036303600b09016404010200000060a6080105630401000100001460a6080105630401000100001301000100001460a6080105030a0100000000010100000082630001010000001061630002a70360652a02412a00010100000060a60801050101000000609e0a0105030a0100000000010000000082630001010000001061630002af0360652a02412a00010100000060a60801050100000000609e0a0105030a0100000000010000000082630001010000001061630002b80360652a02412a00010100000060a60801050100000000609e0a0105030a01000000000100000000826300010100000010610304630081010200000020410f0803056300816405630502460360ca0602412004630001010000001064060324010000000001000000008203250100000000010000000082630602c30360652a0241920063060101000000106406010100000064076307417c006306031c25410a00010000000064074067000304630681010200000020415200030563068102cb0360ca0602410a000100000000640740360003240324010000000081010100000010030563068182032401000000000324010000000081010100000010826306010100000010640640070001000000006407407fff03240100000000816408630602cb0360652a02417900630601010000001064060101000000640763074163006306031c25410a0001000000006407404e000304630681010200000020413900032503250100000000810101000000100305630681820325010000000003250100000000810101000000108263060101000000106406400700010000000064074098ff032501000000008164090101000000640a630a6309244117000325630a8160c70d0105630a010100000010640a40e1ff014000000060a608010560fc0a00640b030b010000000081640c0326010000000081640d0311010000000081640e0101000000640f630f630e244127000326630d630f100311630f81820327630d630f100308630f8182630f010100000010640f40d1ff03260100000000630d630e108203270100000000630d630e108203020100000000816410030301000000008164110303010000000001000000008203110100000000010000000082030801000000000100000000820101000000640a630a6308244117000324630a8160ec0c0105630a010100000010640a40e1ff0101000000640a630a6309244117000325630a8160ec0c0105630a010100000010640a40e1ff031101000000008164126306641303090100000000816414030f01000000008164150309010000000001000000008203020100000000010100000082631360984b0164160311010000000081631211641703090100000000631482030f010000000063158203100100000000631582031101000000006312826317010000000023411100016200000060a6080105631760a6080105631360984b016400010100000060a60801050100000000609e0a0105016100000060a6080105630b030b01000000008160250b020501c500000060a6080105630c60fe1c0105630c01000100001460a6080105630c01000100001301000100001460a6080105630960a608010503110100000000630e8203080100000000630e820101000000640f630f630e244127000311630f0326630d630f1081820308630f0327630d630f108182630f010100000010640f40d1ff03260100000000630d8203270100000000630d8203020100000000631082030301000000006311826300028f0360652a02410a0063000101000000106400030a0100000000010000000082630061630502d60360ca06024173006300010100000010031c224165000304630001010000001081010200000020415100030563000101000000108164186300010200000010640063000128000000602c2a024122006300010100000010640063000129000000602c2a02410a00630001010000001064006318600f280105630061630502dd0360ca0602413b006300010100000010031c22412d0003046300010100000010810102000000204119000305630001010000001081605d1c0105630001020000001061630502e40360ca060241e7006300010100000010031c2241d900030463000101000000108101020000002041c5000305630001010000001081641963000102000000100128000000602c2a0241a400630001030000001064000100000000641a63000129000000602c2a02410d00630001010000001064004050006300603d4b0164000101000000641a6300012c000000602c2a02411b006300010100000010603d4b016400631a010100000010641a40d7ff63000129000000602c2a02410a0063000101000000106400631960c70d010501c400000060a6080105631a60a6080105030a01000000000100000000826300616300010100000010031c2241df0063000101000000100128000000602c2a0241cb00630001020000001064000100000000641a63000129000000602c2a02410d00630001010000001064004093006300641b6300603d4b01640063050100000000030a010000000081631b6300609d0202606f0104050101000000641a6300012c000000602c2a02413e006300010100000010641b6300010100000010603d4b0164006305631a030a010000000081631b6300609d0202606f010405631a010100000010641a40b4ff63000129000000602c2a02410a00630001010000001064006305631a60b90f0205630061630001010000001002c30360652a02410a01630001020000001064000100000000641a0101000000641c631c41e1006300031c25410a000100000000641c40cc000304630081641d631d0101000000204108000101000000400a00631d01020000002030304108000101000000400a00631d01030000002030304108000101000000400a00631d01060000002030304108000101000000400d0063000128000000602c2a0230304108000101000000400d006300015b000000602c2a0230304144006300600f3201641e631e630024410a000100000000641c4027006305631a030a0100000000816300631e609d0202606f010405631e6400631a010100000010641a4007000100000000641c401aff6305631a60b90f020563006103280100000000630582630560c70d010563000101000000106163000128000000602c2a024128006300010100000010603d4b01640063000129000000602c2a024109006300010100000010616300616300015b000000602c2a02410f01630001010000001064000100000000641f010000000064206300015d000000602c2a02410d00630001010000001064004087006300603d4b01640001000000006420030a010000000081010200000020410700010100000064200101000000641f6300012c000000602c2a024133006300010100000010603d4b016400030a01000000008101020000002141070001000000006420631f010100000010641f40bfff6300015d000000602c2a02410a0063000101000000106400018000000060a6080105631f01000100001460a6080105631f01000100001301000100001460a60801056320010100000020411000030a0100000000010600000082400d00030a01000000000100000000826300616300017b000000602c2a0241f70163000101000000106400018a00000060a6080105030b0100000000816421010000000060a6080105010000000060a60801050100000000641f010000000064226300604a4b016400010100000064236300017d000000602c2a024107000100000000642363234106016300604a4b016400010000000064240304630081010200000020411b006300010100000010013a000000602c2a024107000101000000642463240101000000204142000305630081600b09016425010200000060a6080105632501000100001460a6080105632501000100001301000100001460a6080105630001010000001064004008006300603d4b0164006300013a000000602c2a02410a00630001010000001064006300603d4b016400030a01000000008101010000002041070001010000006422018b00000060a6080105631f010100000010641f6300604a4b0164006300012c000000602c2a02410d00630001010000001064004007000100000000642340f5fe6300604a4b0164006300017d000000602c2a02410a00630001010000001064000309010000000081010100000020412c00030b6321010100000010631f01000100001482030b6321010200000010631f010001000013010001000014826322010100000020411000030a0100000000010400000082400d00030a010000000001030000008263006163006101000000006162050101000000640163014106026300015b000000602c2a0241ce00030a0100000000816402630001010000001064006300603d4b0164006300015d000000602c2a02410a00630001010000001064006302010300000020411a00018c00000060a6080105030a01000000000100000000824072006302010400000020411a00018c00000060a6080105030a0100000000010100000082404d00018100000060a60801056302010500000020411000030a01000000000101000000824028006302010600000020411000030a0100000000010200000082400d00030a01000000000100000000824027016300012e000000602c2a02411201030563000101000000108164030328010000000081640463000102000000100128000000602c2a0241bc00630001030000001064000100000000640563000129000000602c2a02410d00630001010000001064004050006300603d4b016400010100000064056300012c000000602c2a02411b006300010100000010603d4b0164006305010100000010640540d7ff63000129000000602c2a02410a0063000101000000106400630460c70d0105630360ec290105018c00000060a608010501c400000060a6080105630501010000001060a6080105030a010000000063036074290182402800630360ec290105018c00000060a6080105030a0100000000010000000082630001020000001064004007000100000000640140f5fd6300610100000000616300012d000000602c2a02417e0063000101000000100100000000607a06020102000000204128006300010100000010605b4101640001aa00000060a6080105030a0100000000010200000082630061010100000060a60801050100000000609e0a01056300010100000010605b41016400011100000060a6080105030a01000000000100000000826300616300600f320164006300603e3f01640063006101000000006162036300605b41016400010100000064016301411e016300012a000000602c2a02416100030a01000000008164026300010100000010605b41016400030a01000000008164036302630360e30002411a0001a300000060a6080105030a0100000000010200000082401700011200000060a6080105030a010000000001000000008240ac006300012f000000602c2a02416100030a01000000008164026300010100000010605b41016400030a01000000008164036302630360e30002411a0001a400000060a6080105030a0100000000010200000082401700011300000060a6080105030a0100000000010000000082403d0063000125000000602c2a024128006300010100000010605b41016400011400000060a6080105030a01000000000100000000824007000100000000640140ddfe63006101000000006162026300015b000000602c2a02010000000020410600010000000061010000000064026300640363036301224162006303015b000000602c2a02410a00630201010000001064026303015d000000602c2a02412f00630201010000001164026302010000000020411a006303630101010000001120410600010100000061010000000061630301010000001064034096ff01000000006101000000006162096300640163006000420164006300640201010000006403010100000064046304413a026300012b000000602c2a0241ac01030a0100000000816405630001010000001064066305010200000020412b0063000101000000100101000000607a060201010000002041110001bb00000060a6080105010100000064056300010100000010600042016400030a01000000008164076305010100000020411c00630701020000002041110001bb00000060a60801050101000000640763066300603d43026408630301010000002041120063016302603d430241070001010000006408010000000064036308010100000020414000030901000000008101010000002041140002ec0360700d0101000000002241040002ff03c202ec03010200000060b90f02050107000000640501070000006407010000000064096305010100000020410700010100000064096307010100000020410700010100000064096308010100000020411000030a01000000000100000000824061006309010100000020411a00019100000060a6080105030a0100000000010100000082403c006305630760e30002411a0001a100000060a6080105030a0100000000010200000082401700011000000060a6080105030a0100000000010000000082407d00010000000064036300012d000000602c2a02416100030a01000000008164056300010100000010600042016400030a01000000008164076305630760e30002411a0001a200000060a6080105030a0100000000010200000082401700011100000060a6080105030a01000000000100000000824007000100000000640440c1fd6300610100000000616205630060da430164006300023c0460652a0241a901030a01000000008164016300010100000010640001000000006402630002420460652a024111000101000000640263000101000000106400630060da43016400030a010000000081640301000000000101000000116404630002490460652a024157006300010100000010024f0460652a0241110001250000006404630001020000001064006304010000000001010000001120412300630001010000001002570460652a0241110001240000006404630001020000001064006304010000000001010000001121412c006301630360e30002410a0063040195000000106404630460a6080105030a0100000000010000000082630061010000000064056301010100000020410700010100000064056303010100000020410700010100000064056305010100000020412900019000000060a60801056302410a00013000000060a6080105030a01000000000100000000826300616301630360e30002411c0001a700000060a60801056302410a00013000000060a6080105401c006302410d00012100000060a6080105400a00012000000060a6080105030a01000000000100000000826300616300013c000000602c2a02415400030a0100000000816401630001010000001060da43016400030a01000000008164036301630360e30002410d0001a500000060a6080105400a00012200000060a6080105030a01000000000100000000826300616300013e000000602c2a02415400030a0100000000816401630001010000001060da43016400030a01000000008164036301630360e30002410d0001a600000060a6080105400a00012300000060a6080105030a01000000000100000000826300616300012c010000602c2a02415000030a0100000000816401630001010000001060da430164006301030a01000000008160e30002410d0001b900000060a6080105400a00012400000060a6080105030a01000000000100000000826300616300012d010000602c2a02415000030a0100000000816401630001010000001060da430164006301030a01000000008160e30002410d0001ba00000060a6080105400a00012500000060a6080105030a0100000000010000000082630061630061010000000061630002420460652a024128006300010100000010608a49016400013000000060a6080105030a01000000000100000000826300616300604246016101000000006162036300608a49016400010100000064016301419a006300025f0460652a02418400014100000060a608010560fc0a0064026300010100000010608a49016400013000000060a6080105013000000060a6080105014000000060a608010560fc0a0064036302030b01000000008160250b0205010100000060a60801050100000000609e0a01056303030b01000000008160250b0205030a0100000000010000000082400700010000000064014061ff6300610100000000616203630060cb49016400010100000064016301419a00630002490460652a02418400014100000060a608010560fc0a006402010100000060a60801050101000000609e0a0105014000000060a608010560fc0a0064036302030b01000000008160250b0205630001010000001060cb49016400013000000060a6080105013000000060a60801056303030b01000000008160250b0205030a0100000000010000000082400700010000000064014061ff630061010000000061630060844a016101000000006162010101000000640163014137006300031c25410a00010000000064014022000304630081010500000020410d00630001010000001064004007000100000000640140c4ff6300610100000000616202010100000064016301417d006300604a4b0164006300031c25410a00010000000064014060006300025c0360652a02410a0001000000006401404a00630002660460652a02410a00010000000064014034006300028f0360652a02410a0001000000006401401e00630060bd4c0164026302630020410a000100000000640140040063026400407eff630061010000000061620103290100000000010000000082630002c30360652a02416d00630001010000001064000101000000640163014157006300031c25410a00010000000064014042000304630081010200000020412d00030563008160ec0c010503290100000000032901000000008101010000001082630001010000001064004007000100000000640140a4ff630061010000000061621c6300604a4b0164006300031c25410300630061630002700460652a024157006300010100000010603d4b016400030a010000000081010100000020410d00015100000060a6080105402800030a010000000081010200000020410d0001ad00000060a6080105400a00015000000060a6080105630061630002770460652a0241ae016300010100000010640003056300816401630001010000001064006300012e000000602c2a02416300630160c70d0105030563000101000000108160ec29010563000102000000106400630002250360652a02410a00630001010000001064006300603d4b016400018b00000060a6080105010500000060a6080105030a01000000000100000000826300616300015b000000602c2a0241ec00630160c70d0105030a0100000000816402630001010000001064006300603d4b0164006300015d000000602c2a02410a0063000101000000106400630002250360652a02410a00630001010000001064006300603d4b016400030a0100000000816403010000000064046302010300000020410700010100000064046302010400000020410700010100000064046304010100000020413900018b00000060a6080105010500000060a608010563030101000000204117006302010300000020410c006301010400000060270f0205400a00018200000060a6080105030a0100000000010000000082630061630002250360652a02410a00630001010000001064006300603d4b0164006301607f0e01056300616300027e0460652a0241080163000101000000106400010000000064056300031c224115000304630081010500000021410700010100000064056305010100000020410b006300603d4b016400402100010100000060a60801050100000000609e0a0105030a010000000001000000008203020100000000810101000000204185000303010000000081010000000023417400030a010000000081010100000020412900031403030100000000818101010000002141150003140303010000000081010100000082604d010005030a010000000081010200000020412900031403030100000000818101000000002041150003140303010000000081010200000082604d010005016100000060a6080105630061630002880460652a0241970003090100000000810101000000204115000317010000000081010000000020410400029104c2014000000060a608010560fc0a00640603180318010000000081010100000010630682031903180100000000810101000000100317010000000081820318010000000003180100000000810101000000108203190100000000031901000000008101010000001082630001010000001061630002ac0460652a024197000309010000000081010100000020411500031701000000008101000000002041040002b804c2014000000060a608010560fc0a006407031a031a010000000081010100000010630782031b031a010000000081010100000010031701000000008182031a0100000000031a01000000008101010000001082031b0100000000031b01000000008101010000001082630001010000001061630002d60460652a02411b006300010100000010603d4b01640001c200000060a60801056300616300023b0360652a0241f7006300010100000010640001c000000060a608010560fc0a006408630060984b01640001c100000060a6080105014000000060a608010560fc0a0064096308030b01000000008160250b0205630002660460652a02416e0063000101000000106400020000640a6300031c22411f0003046300810102000000204111000305630081640a63000101000000106400630a83010000000023411700030a0100000000010100000082630a607f0e0105400a00010500000060a6080105630060984b016400400a00010500000060a60801056309030b01000000008160250b02056300028f0360652a02410a0063000101000000106400630061630002560360652a0241db006300010100000010603d4b016400014100000060a608010560fc0a00640b630060984b0164006300025c0360652a02418100630001010000001064000100000000640c630002560360652a024107000101000000640c014000000060a608010560fc0a00640d630b030b01000000008160250b0205630c010100000020410b00630060bd4c016400400800630060984b016400630d030b01000000008160250b0205630c010100000020410300630061400f00630b030b01000000008160250b02056300028f0360652a02410a00630001010000001064006300616300022b0360652a0241b100030b010000000081640e6300010100000010603d4b016400014100000060a608010560fc0a00640b03170100000000031701000000008101010000001082630060984b016400630e60eb1e0105014000000060a608010560fc0a00640f630f630e60250b0205630b030b01000000008160250b0205030b01000000008160061e0105031701000000000317010000000081010100000011826300028f0360652a02410a0063000101000000106400630061630002340360652a0241380263000101000000106400630002df0460652a02410a00630001010000001064000305630081641063000101000000106400630002e70460652a02410a0063000101000000106400032a0100000000032a0100000000810101000000108202ed04032a0100000000818791641102f604032a010000000081879164126300603d4b016400030a01000000008164136311607f0e0105010100000060a60801050100000000609e0a0105030a01000000000100000000826312607f0e0105030b010000000081640e631260c70d0105631160c70d0105018300000060a6080105012200000060a6080105014100000060a608010560fc0a00640b631160c70d0105631260c70d0105018100000060a60801056313010500000020411000030a01000000000101000000824028006313010600000020411000030a0100000000010200000082400d00030a01000000000100000000826310607f0e010503170100000000031701000000008101010000001082630060984b016400030b01000000008160eb1e0105631260c70d0105010100000060a60801050101000000609e0a0105011000000060a6080105030a01000000000100000000826312607f0e0105014000000060a608010560fc0a00640f630f630e60250b0205630b030b01000000008160250b0205030b01000000008160061e010503170100000000031701000000008101010000001182032a0100000000032a010000000081010100000011826300028f0360652a02410a0063000101000000106400630061630002250360652a0241f1026300010100000010640003056300816414630001010000001064006300641503110100000000010000000082030801000000000100000000826300602c4c01640003290100000000816416032b010000000081010100000020415c00030901000000008164170309010000000001000000008203020100000000010100000082630060984b01640003020100000000010000000082030901000000006317826300028f0360652a02410a0063000101000000106400630061631460700d0164186318010000000022414d0103070100000000810102000000100307832541130002ff04030783010200000011879102500091c20307030701000000008101010000001063148203120307010000000081010100000010010000000082031303070100000000810101000000100100000000820306030701000000008101010000001063168203140307010000000081010100000010010000000082032c0307010000000081010100000010010000000082032d030701000000008101010000001063158203070100000000030701000000008101010000001082031301000000000313010000000081010100000010820306010000000003060100000000810101000000108203140100000000031401000000008101010000001082032c0100000000032c01000000008101010000001082032d0100000000032d010000000081010100000010820307010000000081010100000011641803030100000000631801010000001082631801010000001063166092040205630064190309010000000081641a030f010000000081641b0309010000000001000000008203020100000000010100000082630060984b01641c03090100000000631a82030f0100000000631b8203100100000000631b826319640003020100000000010100000082630060984b016400032c631801010000001003110100000000816316118203020100000000010000000082030301000000000100000000826300028f0360652a02410a006300010100000010640063006103046300810102000000204122006300603d4b016400010500000060a6080105030a0100000000010000000082630061630061010000000061630001200000002041060001010000006163000109000000204106000101000000616300010d00000020410600010100000061010000000061010000000061620663000217059664016301010000000022410500630083640101000000006402010000000064036303630122416c006303630122410e0063006303846091590130304005000100000000410d006303010100000010640340d5ff6303630122413600630201010000001064026303630122410f006300630384609159013030304005000100000000410d006303010100000010640340d4ff408cff6302896404010000000064050100000000640363036301224183006303630122410e0063006303846091590130304005000100000000410d006303010100000010640340d5ff6303630122414d00630364066306630122410f006300630684609159013030304005000100000000410d006306010100000010640640d4ff63046305630063036306630311958263050101000000106405630664034075ff630461010000000061630083010200000020412d006300010000000081021c0560ca0602411b0063000101000000810100000000846031000141060001010000006101000000006101000000006162046300021c05960100000000224106000100000000616300020b00976401630164020100000000640363036302832241270063026303816404630460d0590160135b014106000101000000616303010100000010640340d0ff0100000000610100000000616207010a000000640101000000006402630083640363030102000000234113006300010000000084013000000020303040050001000000004194006300010100000084640463040178000000204108000101000000400a0063040158000000203030410e00011000000064010102000000640263040162000000204108000101000000400a0063040142000000203030410e0001020000006401010200000064026304016f000000204108000101000000400a006304014f000000203030410e0001080000006401010200000064020100000000640501000000006406630263032241cd00630063028464046304015f0000002141ae0001000000000101000000116407630460030001410a00630401300000001164076304016100000025410d00630401660000002430304005000100000000410a00630401570000001164076304014100000025410d00630401460000002430304005000100000000410a00630401370000001164076307010000000022410800010100000040070063076301253030410c00010000000001010000001161630563011263071064050101000000640663020101000000106402402bff6306410300630561010000000001010000001161010000000061630063011001010000001163011363011261010000000061620d63008364016301010100000010896402630101010000001089640363010101000000108964046301010100000010896405010000000064066301640701000000006408010100000064096309410a0063086301223030400500010000000041f5016300630884640a6308640b0100000000640c630a60915901410d006308010100000010640840ca010100000000640d630a012f00000020411000630801010000001063012230304005000100000000411b006300630801010000001084012f000000204107000101000000640d630a0123000000204108000101000000400400630d3030410e006308640701000000006409405d01630a0122000000204108000101000000400a00630a01270000002030304166006308010100000010640b630b630122410d006300630b84630a21303040050001000000004128006300630b84015c00000020410d00630b010200000010640b400a00630b010100000010640b40bbff630b01010000001063019c640b0103000000640c40a500630a60030001414d00630b6301224126006300630b84609700014108000101000000400d006300630b84012e00000020303030304005000100000000410d00630b010100000010640b40bdff0102000000640c404f00630a60310001413500630b630122410e006300630b846097000130304005000100000000410d00630b010100000010640b40d5ff0101000000640c4011006308010100000010640b0104000000640c63026306630c826303630663006308630b63081195826304630663088263056306630b8263060101000000106406630b640840f4fd63066307630263036304630580060061010000000061620163016300010000000081224110006300010300000081640263026301816102000061010000000061620163016300010000000081224110006300010200000081640263026301816101000000006101000000006162016300010400000081640263026301816101000000006162016300010500000081640263026301816101000000006163000225056301918d610100000000616300022c0560ca06024108000101000000400b00630002320560ca06023030410600010100000061630002380560ca06024108000101000000400b006300023f0560ca06023030410600010200000061630002460560ca06024108000101000000400b006300024d0560ca06023030410600010400000061630002540560ca06024108000101000000400b006300025b0560ca060230304106000108000000610100000000610100000000616301010000000023413e00630002620563018791026805916302918d4112006300026205630187910268059163029181616300026d0563018791026805916302918d4104000200006163000273056302918d410a006300027305630291816102000061010000000061620e630263036010600264066303010100000010640701000000006408010000000064090100000000640a0101000000640b630b4114006302630760106002027b0560ca06023030400500010000000041190063026307010100000010603a600201010000002030304005000100000000410c02630483010000000020410a000100000000640b40f3016302630701010000001060106002640c6304027b0591630c91640d6300028005630d918d30410e0002860563049102900591630c91c2630002a205630d9181640e630e010000000021410c00630602aa0591630e87916406630701020000001064070200006404630002b105630d91816409630002b905630d9181640a010100000064080100000000640f630002c205630d9181010000000023412001630263076010600202cc0560ca06024100010100000000641063076411010000000064126312010000000020411000631163020100000000812230304005000100000000416200630263116010600202cc0560ca0602410a0063100101000000106410630263116010600202d10560ca0602411c00631001010000001164106310010000000020410700010100000064126312010000000020410a0063110101000000106411407bff631201000000002041040002d605c26300630163026307607e6002630263116066600263026307607e60021195630560cd64036413630602f205916313949102fa059164066309010100000023410c00630602ff059163098791640663110101000000106407400e00010200000064080101000000640f630f410a000100000000640b402700630a0103000000204115006300020606630d91816404010000000064084007000100000000640b40b2fd6307630663086309630a8005006101000000006162016300020e06010100000082021b06630101080000001287910223069163039102fa059164046302010200000020410d00630101080000002230304005000100000000412e00630002280663010108000000128791010100000082023206630101080000001287910223069163049102fa059161630461010000000061620b630160a25d01640363030100000000816404020000640501000000006406010000000064076307630422411503630363076010600264080100000000640963036307603a6002010100000020410d00630063086096600230304005000100000000411a006303630701010000001060106002023f0660ca06023030400500010000000041360063056301630663036307606660026306119591640563036307010100000010607e6002640663070102000000106407010100000064096309010000000020410e00630802450660ca060230304005000100000000411a00630363070101000000106010600202230660ca060230304005000100000000411900630063036307010200000010601060026096600230304005000100000000411a00630363070103000000106010600202fa0560ca060230304005000100000000414d00630563016306630363076066600263061195916300025006630363070102000000106010600291818791640563036307010300000010607e600264066307010400000010640701010000006409630901000000002041130063036307603a600201010000002030304005000100000000411a006303630701010000001060106002027b0560ca06023030400500010000000041190063036307010200000010603a6002010100000020303040050001000000004132010101000000640a6307010000000023411f006303630701010000001160106002027b0560ca06024107000100000000640a630a41fc0063006302630860526103640b630b830100000000234197006300630163036307630b630260bb6106640c022306630c0101000000819102fa0591640d630c0102000000810101000000204120006300630c010300000081630c010400000081630c010100000081604f6404640d63056301630663036307606660026306119591630d9164056303630c010000000081010100000011607e60026406630c010000000081640701010000006409404d0063000259066303630701020000001060106002918d410c0063000263068d30303040050001000000004121006308027b0591630363070102000000106010600291026c069163089102720691c26309010000000020410a006307010100000010640740e3fc6305630163066301836306119591610100000000616229630060585b01304103006300616300020b0097640163018364028a0000640301000000006404630463022241a803630163048160d059016405630560135b014187036305010100000081640663036306609660024108000101000000400e00630660a660010100000000233030410b00028605630691028f0691c2630302a5068d30410900630302a50663048b0501000000006407010100000064086301630402000082630401010000001064090101000000640a630a41db026309630225410b0002860563069102ae0691c26301630981640b630b02170596640c630c010000000025410c00630b0100000000630c95640b630b60d05901640d6301630902000082630d83640e630e010100000020411400630d010000000081028f0360ca060230304005000100000000410a000100000000640a404f02630e0100000000234144020100000000640f630d01000000008164100101000000640f6306027b0591631091641163030280056311918d410e0002860563069102bd0691631091c201000000006412630f630e22415c00630d630f81010000000084015b00000020414800630d630f810101000000630d630f8183010200000011956413631360be5b0164126312010000000024411200028605630691026c069163109102d80691c2630f010100000010640f0200006414630f630e22410700630d630f816414630f010100000010640f631460a66001641563156416010100000064176315010000000023411b006314010000000084016900000020410700010200000064174049006303631460966002412c0063030250066314918c6415630302fd066314918c641601030000006417630302060663119163148b05401200028605630691026c069163109102070791c263076316608a5d026418630f630e22416200630d630f81023f0660ca060241530001000000000101000000116418630f010100000010630e22411100630d630f0101000000108160be5b0164186318010000000022411200028605630691026c069163109102180791c2630f010200000010640f630f630e21410b00028605630691023b0791c263156419631201000000002341070063156312126419630763186319109d6407630863169d6408630302800563119101010000008b05630302a20563119163188b05630302b10563119163158b05630302b90563119163178b05630302c20563119163128b05630302590663109101010000008b05630901010000001064094020fd630302250563069101010000008b05630302500663069163076308608a5d028b05630302fd0663069163088b0563096404400a00630401010000001064044050fc630289641a0101000000641b0100000000641c0100000000641d010000000064046304630222413d03630163048160a25d01641e631e010000000081010000000023410d03631e010000000060106002641f631f02250360ca0602411600631e0100000000603a600201010000002030304005000100000000410d00631c01000000002030304005000100000000415e00631b641d631b010100000010641b0103000000640f630f631e01000000008122413b00631e630f603a6002010100000020411d006303026d05631d879102680591631e630f601060029101010000008b05630f010100000010640f40b7ff631a6304631d82631f024e0360ca0602411600631e0101000000603a600201010000002030304005000100000000410c00630302630601010000008b05631f02770460ca0602411300631e01000000008101030000002330304005000100000000411600631e0101000000603a600201010000002030304005000100000000411700631e01020000006010600202250360ca06023030400500010000000041a600631e01010000006010600264200200006421631e0103000000603a60020101000000204116006303631e0103000000601060026096600230304005000100000000411700631e010400000060106002023f0660ca060230304005000100000000410d00631e0103000000601060026421026205631d8791026805916320916422630363228d411600630363228c632160ca060230410700632002590791c26303632263218b05631e0100000000603a6002010100000020418400631f02250360ca06024108000101000000400b00631f022b0360ca060230304108000101000000400b00631f02340360ca060230304108000101000000400b00631f02560360ca060230304108000101000000400b00631f023b0360ca060230304108000101000000400b00631f024e0360ca06023030410a00631c010100000010641c0100000000640f630f631e01000000008122414400631e630f603a6002010100000020411400631e630f6010600202460360ca060230304005000100000000410a00631c010100000010641c630f010100000010640f40aeff631f028f0360ca0602410a00631c010100000011641c631c0100000000204107000100000000641d400700631a6304631d826304010100000010640440bbfc01000000006404630463022241e4016301630481642363238301000000002341c401631a630481641d632360a25d01641e631e010100000081642401000000006425631e010000000081010300000023411700631e01000000006010600202770460ca060230304005000100000000411600631e0101000000603a600201010000002030304005000100000000411700631e010200000060106002027b0560ca060230304005000100000000411d016303631d631e01010000006010600260526103642163218301000000002341fc0063036323631e01010000006321631d60bb610664266326010200000081010100000021411400029b07631e0101000000601060029102a30791c2631e63260100000000816010600202250360ca06023041040002d807c26303020e0601010000008b0563036323631e6326010000000081607e60026324631e6326010000000081607e60021195631d60cd640394642763230100000000631e0100000000606660029502f5079163260103000000810108000000128791022306916326010100000081910206089163279102fa059164286324632383224114006328020c0891632363246323836324119591642863016304632882010100000064256325010000000020410f006301630463036323631d60cd640382630401010000001064044014fe6303020e068d410c006301630302a5068c021108826301020b0098642963030231088d4108006329023c089164296303028c088d4108006329029808916429630302ed088d410800632902f9089164296329610100000000616300025c0996010000000022410300630061020b006300910274099601000000002541030063006163000289099161010000000061630060030001410900630001300000001161630001610000002541140063000166000000244109006300015700000011616300014100000025411400630001460000002441090063000137000000116101000000000101000000116101000000006102b509b0042e021000042f032e601c0701042e032e60585b01410c00032e60266801601c0701042e032e60b07101042e01801a060089040401801a060089042201801a060089042301801a06008904050100000000041c032e830430010000000004310331033022413806032e03318404320332012000000020410d00033101010000001004314016060332010900000020410d000331010100000010043140fe050332010d00000020410d000331010100000010043140e6050332010a000000204121000304031c010500000082031c010100000010041c0331010100000010043140ba0503320123000000204146000101000000043303334137000331033025410a0001000000000433402200032e033184010a00000020410a0001000000000433400a000331010100000010043140c4ff4069050332600300014130030100000000043403320130000000204190000331010100000010033022418200032e033101010000001084043503350178000000204108000101000000400a00033501580000002030304107000110000000043403350162000000204108000101000000400a0003350142000000203030410700010200000004340335016f000000204108000101000000400a000335014f00000020303041070001080000000434010000000004360334010000000023419e0003310102000000100437010000000004380101000000043303334181000337033025410a0001000000000433406c00032e0337840435033560e5710104390335015f00000020410d00033701010000001004374045000339010000000025410a0003390334223030400500010000000041210003380334120339100438033601010000001004360337010100000010043740070001000000000433407aff0336010000000023412c000304031c0101000000820322031c0338820323031c010000000082031c010100000010041c0337043140a401033104370101000000043303334135000337033025410a0001000000000433402000032e03378460030001410d00033701010000001004374007000100000000043340c6ff010000000004380331043a033a0337224123000338010a00000012032e033a84100130000000110438033a010100000010043a40d5ff0337043b0100000000043c0100000000043d033703302241a000032e033784012e000000204192000337010100000010033022418400032e033701010000001084600300014172000101000000043d033701010000001004370101000000043303334155000337033025410a0001000000000433404000032e03378460030001412d000338010a00000012032e033784100130000000110438033c010100000010043c033701010000001004374007000100000000043340a6ff033d0101000000204126000305031c032e0331033b03311195032e033b0101000000100337033b11010100000011959182033d010100000020410d000304031c010600000082400a000304031c0101000000820322031c0338820323031c033c82031c010100000010041c03370431403002033201220000002041080103310101000000100437020000043e0101000000043f033f41c5000337033025410a000100000000043f40b000032e03378404400340012200000020410a000100000000043f4094000340015c000000204177000337010100000010033022415400032e03370101000000108404410341016e00000020410e00033e010a0000008891043e4021000341017400000020410e00033e01090000008891043e400800033e03418891043e03370102000000100437401200033e03408891043e03370101000000100437401200033e03408891043e033701010000001004374036ff0304031c0103000000820305031c033e82031c010100000010041c03370101000000100431401d01033260310001416f00033104370101000000043303334135000337033025410a0001000000000433402000032e03378460970001410d00033701010000001004374007000100000000043340c6ff0304031c0102000000820305031c032e0331033760b3000382031c010100000010041c0337043140a500033204420332013c000000204133000331010100000010033022412500032e033101010000001084013d00000020411100012c0100000442033101010000001004310332013e000000204133000331010100000010033022412500032e033101010000001084013d00000020411100012d0100000442033101010000001004310304031c0104000000820322031c034282031c010100000010041c0331010100000010043140c0f9031c01801a06002541040002c009c20101400e0089040b030b0100000000010000000082010004000089040f030f0100000000010000000082010004000089041003100100000000010000000082010002000089041103110100000000010000000082010002000089040803080100000000010000000082010010000089040703070100000000010000000082010010000089041303130100000000010000000082010010000089040603060100000000010000000082010010000089041403140100000000010000000082011000010089040003000100000000010000000082012003000089040103010100000000010000000082010010000089042c032c0100000000010000000082010010000089042d032d0100000000010000000082010010000089041203120100000000010000000082018000000089042403240100000000010000000082018000000089042503250100000000010000000082010002000089042603260100000000010000000082010002000089042703270100000000010000000082010200000089040303030100000000010000000082010040000089041503150100000000010000000082010040000089041603160100000000010000000082010200000089040203020100000000010000000082010200000089040a030a0100000000010000000082010400000089042903290100000000010000000082010200000089040903090100000000010000000082010200000089042b032b0100000000010000000082010000010089040e030e0100000000010000000082010020000089040c030c0100000000010000000082010020000089040d030d0100000000010000000082010002000089041803180100000000010000000082010002000089041903190100000000010000000082010002000089041a031a0100000000010000000082010002000089041b031b0100000000010000000082010200000089041703170100000000010000000082010200000089042a032a0100000000010000000082010001000089041d031d0100000000010000000082010004000089041e031e0100000000010000000082010004000089041f031f010000000001000000008201000400008904200320010000000001000000008201000400008904210321010000000001000000008201020000008904280328010000000002000082608921000503090100000000010000000082032b01000000000100000000820100000000044301000000000444034401000000002041ab000300010000000081044501000000000446030f010000000001000000008203100100000000010000000082010100000004470347413000034660bd4c0104480348034620410a0001000000000447400400034804460346031c254107000100000000044740cbff603c030005034301010000001004430343010200000025411500030001000000008103452041070001010000000444034301280000002541070001010000000444404aff010000000004490100000000044a034a01020000002241c803030f0100000000010000000082031001000000000100000000820315010000000001000000008203160100000000010000000082030b0100000000010000000082030901000000000101000000820349010200000020413500010100000060a6080105030b010000000081044b0100000000609e0a010501c400000060a6080105010000000060a6080105403d000349010100000020410d00016000000060a6080105400a00014000000060a608010560fc0a00044b0349010100000020410a00010000000060a6080105010100000004310307010000000081010100000010044c0331034c22411700031303310100000000820331010100000010043140e1ff010100000004310331034c22411e0103130331030b010000000081820311010000000001000000008203080100000000010000000082032d03318104460346602c4c010446033103060331816092040205032c033181044d034d010000000023411100016200000060a6080105034d60a6080105030301000000000331820346044e030f010000000081044f0309010000000001000000008203020100000000010100000082034660984b01045003090100000000010100000082030f0100000000034f8203100100000000034f82034e044603020100000000010100000082034660984b010446010100000060a60801050100000000609e0a0105016100000060a608010503020100000000010000000082030301000000000100000000820331010100000010043140dafe01000000000451010100000004310331034c22413a00031303318101ffff000023411f00031203318101000000002041110003120331010100000082010100000004510331010100000010043140beff0351010100000020410a000101000000044a4032010349010200000020417a00030b0100000000810452030b034b01010000001003520100010000148203520100010000130452030b034b01020000001003520100010000148203520100010000130452030b034b010300000010035201000100001482030b034b0104000000100352010001000013010001000014820102000000044a40ad000349010100000020416400030b01000000008101ffff000023411100010200000004490101000000044a403f00030b034b010100000010030b01000000008101000100001482030b034b010200000010030b010000000081010001000013010001000014820102000000044a403e00030b01000000008101030000001101ff7f000023411100010100000004490101000000044a401600034b030b01000000008160250b02050102000000044a402dfc032b010000000001010000008201000000000446010100000004470347413000034660bd4c0104480348034620410a0001000000000447400400034804460346031c254107000100000000044740cbff0346604a4b0104460346031c2241080002e60903468791c201ff00000060a608010560211d0005030b0100000000815001010000000453030b01000000008101010000001004540353035422411300030b035381500353010100000010045340e5ff030e0100000000815001010000000453030e01000000008101010000001004540353035422411300030e035381500353010100000010045340e5ffff";
+    DRIVER_POOL_HEX = "0000000003000000757365010000000a010000007c1800000062797465636f646520627566666572206f766572666c6f771b000000746f6f206d616e792064697374696e637420737472696e6773202805000000206d61782914000000737472696e6720706f6f6c206f766572666c6f772b00000070726f6772616d20746f6f206c6172676520666f7220746865207365656420564d3a206a756d70206f66201f0000002062797465732065786365656473207468652031362d6269742072616e67651a000000746f6f206d616e7920676c6f62616c732028323536206d61782919000000746f6f206d616e79206c6f63616c732028323536206d6178290b0000003a206578706563746564200b00000020617267732c20676f7420040000006b6579730600000076616c75657303000000686173060000006c656e677468030000006c656e06000000636f6e636174030000006f726403000000636872030000007374720400000074657874060000006d6b6c697374030000006932660300000066326904000000666e65670400000066616273050000006673717274040000006673696e0400000066636f73040000006674616e040000006665787004000000666c6f670400000066706f77050000006662797465030000006e756d09000000726561645f66696c650a00000077726974655f66696c6508000000687474705f676574050000007570706572050000006c6f776572040000007472696d060000007375627374720400000066696e6408000000636f6e7461696e730500000073706c6974040000006a6f696e070000007265706c61636503000000696e7403000000616273030000006d696e030000006d61780500000072616e67650300000073756d0600000072616e646f6d05000000666365696c0600000066666c6f6f720600000066726f756e6411000000756e6b6e6f776e2066756e6374696f6e2018000000746f6f206d616e7920666f72776172642063616c6c7320282f00000070726f6772616d20746f6f206c6172676520666f7220746865207365656420564d3a20636f6465206f66667365742011000000206973206265796f6e64203634204b694202000000746f050000007768696c6503000000666f7207000000617474656d7074040000006d616b65040000006b696e6402000000696604000000656c736507000000657874656e64730500000073757065720400000073656c660600000073757065725f010000005f03000000656e640d000000756e6b6e6f776e206b696e642004000000747275650500000066616c7365070000006e6f7468696e6704000000776974680700000063617074757265030000006e6577030000007265660400000063616c6c0f0000006c6973745f636f6e6361745f74776f390000006a6f696e696e67206c697374732077697468202b206e656564732075736520226c616e672f7374646c69622f76322f6c6973742e7364657622020000006973030000006e6f74020000006f72040000006d6f7265040000006c65737303000000616e640600000072657363756503000000736179030000007365740600000072657475726e05000000627265616b17000000627265616b206f757473696465206f662061206c6f6f7008000000636f6e74696e75651a000000636f6e74696e7565206f757473696465206f662061206c6f6f70050000007468726f77040000006561636802000000696e050000005f66655f6c050000005f66655f6914000000746f6f206d616e792066756e6374696f6e73202801000000230500000073686170650300000073683a02000000753802000000693803000000753136030000006931360300000075333203000000693332030000007536340300000069363402000000763a010000003a02000000703a04000000763a303a010000002e02000000663a060000007368617065200e00000020686173206e6f206669656c6420040000006f66663a03000000202b200400000065737a3a050000006b696e643a06000000636f756e743a010000005b010000005d180000006d697373696e67205d20616674657220616e20696e64657804000000202b2028010000002903000000202a20040000007375623a09000000757365645f7065656b040000007065656b010000002806000000757365645f69090000005f5f73686170655f690200000061740700000073697a655f6f660500000073697a653a06000000666e616d653a050000006b696e6473020000003a2019000000206973206e6f7420612073686170652076696577206865726512000000206973206465636c617265642074776963650500000066697273740b00000020686173206e6f20656e6417000000206861732074776f206669656c64732063616c6c65642021000000206e6565647320612077686f6c65206e756d626572206f6620656c656d656e747306000000616c69676e3a0d000000206e65656473206120747970651f000000206174206e6565647320612077686f6c652d6e756d626572206f66667365741a0000003a2063616e6e6f7420726561642061206669656c64206c696e653e0000002069732073657420626f74682061732061207669657720616e6420617320736f6d657468696e6720656c73653b2075736520616e6f74686572206e616d650400000073657420310000002ee280a63a206f6e6c792061206e756d626572206669656c642028753820e280a620693634292063616e2062652073657419000000657870656374656420746f2061667465722061206669656c640d000000736574205f20746f20706f6b65020000002c2001000000201c00000075736520226c616e672f7374646c69622f76322f68772e736465762207000000757365645f69384c0000000a746f205f5f73686170655f6938207769746820760a202069662076203e3d203132380a2020202072657475726e2076202d203235360a2020656e640a202072657475726e20760a656e640a08000000757365645f693136510000000a746f205f5f73686170655f693136207769746820760a202069662076203e3d2033323736380a2020202072657475726e2076202d2036353533360a2020656e640a202072657475726e20760a656e640a08000000757365645f6933325f0000000a746f205f5f73686170655f693332207769746820760a202069662076203e3d203078383030305f303030300a2020202072657475726e2076202d203078315f303030305f303030300a2020656e640a202072657475726e20760a656e640a140000000a746f206972715f72756e5f68616e646c657220110000000a746f206f6e5f696e7465727275707420280000000a746f206f6e5f696e7465727275707420776974682069640a202072657475726e20300a656e640a070000003c737464696e3e22000000746f6b656e20627566666572206f766572666c6f772028343030303030206d6178291d000000756e657870656374656420746f6b656e20617420706f736974696f6e20";
   }
 });
 
@@ -2123,13 +2681,13 @@ function applyFmath(op, a, b) {
   const fn2 = FMATH_OPS[op];
   return fn2 ? fn2(a, b) : NaN;
 }
-function writeBlobToMemory(mem2, allocStr, bytes) {
+function writeBlobToMemory(mem3, allocStr, bytes) {
   const dst = allocStr(bytes.length);
-  new Uint8Array(mem2.buffer, dst + 4, bytes.length).set(bytes);
+  new Uint8Array(mem3.buffer, dst + 4, bytes.length).set(bytes);
   return dst;
 }
-function readSliceFromMemory(mem2, ptr, len) {
-  return new Uint8Array(mem2.buffer, ptr, len);
+function readSliceFromMemory(mem3, ptr, len) {
+  return new Uint8Array(mem3.buffer, ptr, len);
 }
 var FMATH_OPS;
 var init_seed_vm = __esm({
@@ -2154,15 +2712,15 @@ __export(compile_self_exports, {
   default: () => compile_self_default,
   setSeedLoader: () => setSeedLoader
 });
-async function ensureNodeFs() {
-  if (nodeFs) return nodeFs;
+async function ensureNodeFs2() {
+  if (nodeFs2) return nodeFs2;
   if (typeof process !== "undefined" && process.versions?.node) {
-    nodeFs = (await import(
+    nodeFs2 = (await import(
       /* @vite-ignore */
       "node:fs"
     )).default;
   }
-  return nodeFs;
+  return nodeFs2;
 }
 function hexToBytes(hex) {
   const out = new Uint8Array(hex.length >> 1);
@@ -2176,7 +2734,7 @@ function setSeedLoader(fn2) {
 }
 async function defaultSeedBytes() {
   if (typeof process !== "undefined" && process.versions?.node) {
-    const fs = await ensureNodeFs();
+    const fs = await ensureNodeFs2();
     const seedPath = "../../public" + SEED_ASSET_PATH;
     return fs.promises.readFile(new URL(seedPath, import.meta.url));
   }
@@ -2196,18 +2754,18 @@ function bakedDriver() {
   return baked;
 }
 async function compileWith(driver, userSrc, modules = null) {
-  await ensureNodeFs();
+  await ensureNodeFs2();
   const wasmModule = await seedModule();
   const srcBytes = encoder.encode(userSrc);
   const dumped = [];
   let compilerErr = null;
-  let mem2;
+  let mem3;
   let allocStr;
   const inst = await WebAssembly.instantiate(wasmModule, {
     env: {
       host_say_i32: (n) => dumped.push(n),
       host_say_str: (ptr, len) => {
-        const msg = decoder.decode(readSliceFromMemory(mem2, ptr, len));
+        const msg = decoder.decode(readSliceFromMemory(mem3, ptr, len));
         compilerErr = compilerErr ? `${compilerErr}
 ${msg}` : msg;
       },
@@ -2215,32 +2773,32 @@ ${msg}` : msg;
       },
       host_fmath: (op, a, b) => applyFmath(op, a, b),
       host_read_file: (ptr, len) => {
-        const path = decoder.decode(readSliceFromMemory(mem2, ptr, len));
+        const path = decoder.decode(readSliceFromMemory(mem3, ptr, len));
         let bytes = srcBytes;
         if (path !== "<stdin>") {
           let text2 = modules && Object.prototype.hasOwnProperty.call(modules, path) ? modules[path] : null;
-          if (text2 == null && nodeFs) {
+          if (text2 == null && nodeFs2) {
             try {
-              text2 = nodeFs.readFileSync(path, "utf8");
+              text2 = nodeFs2.readFileSync(path, "utf8");
             } catch {
               text2 = "";
             }
           }
           bytes = encoder.encode(text2 ?? "");
         }
-        return writeBlobToMemory(mem2, allocStr, bytes);
+        return writeBlobToMemory(mem3, allocStr, bytes);
       },
       host_write_file: () => -1,
       host_http_get: () => 0
     }
   });
-  mem2 = inst.exports.memory;
+  mem3 = inst.exports.memory;
   allocStr = inst.exports.alloc_str;
   if (driver.stringPool.length > 65536) throw new Error("driver string pool exceeds 64 KiB seed VM limit");
   if (driver.bytecode.length > CODE_MAX) throw new Error("driver bytecode exceeds the seed VM code area");
-  new Uint8Array(mem2.buffer).set(driver.stringPool, 0);
+  new Uint8Array(mem3.buffer).set(driver.stringPool, 0);
   const codeBase = inst.exports.code_base();
-  new Uint8Array(mem2.buffer).set(driver.bytecode, codeBase);
+  new Uint8Array(mem3.buffer).set(driver.bytecode, codeBase);
   inst.exports.set_prog_len(driver.bytecode.length);
   inst.exports.run();
   if (compilerErr !== null) {
@@ -2263,14 +2821,14 @@ ${msg}` : msg;
 async function compile(userSrc, modules = null) {
   return compileWith(bakedDriver(), userSrc, modules);
 }
-var decoder, encoder, nodeFs, cachedModule, seedLoader, CODE_MAX, SEED_ASSET_PATH, baked, compile_self_default;
+var decoder, encoder, nodeFs2, cachedModule, seedLoader, CODE_MAX, SEED_ASSET_PATH, baked, compile_self_default;
 var init_compile_self = __esm({
   "src/lang-bridge/compile-self.mjs"() {
     init_driver_artifact();
     init_seed_vm();
     decoder = new TextDecoder();
     encoder = new TextEncoder();
-    nodeFs = null;
+    nodeFs2 = null;
     cachedModule = null;
     seedLoader = null;
     CODE_MAX = 1048576 - 114688;
@@ -2290,9 +2848,9 @@ function readNeeds(source) {
     const raw = lines[i];
     const m2 = NEEDS_LINE.exec(raw);
     if (m2) {
-      const words = m2[1].split(/[\s,]+/).map((w) => w.toLowerCase()).filter(Boolean);
-      const needs = PERMISSIONS.filter((p) => words.includes(p));
-      const unknown = words.filter((w) => !PERMISSIONS.includes(w));
+      const words3 = m2[1].split(/[\s,]+/).map((w) => w.toLowerCase()).filter(Boolean);
+      const needs = PERMISSIONS.filter((p) => words3.includes(p));
+      const unknown = words3.filter((w) => !PERMISSIONS.includes(w));
       return { needs, line: i + 1, unknown };
     }
     const t = raw.trim();
@@ -2334,12 +2892,12 @@ function scanUses(source) {
     const line = i + 1;
     const t = raw.trim();
     if (/^!#agent\s*:\s*online\b/i.test(t)) uses.push({ permission: "ai", what: "!#agent:online", line });
-    const code = codeOf(raw);
-    const board = /^\s*board\s+["']/.test(code) ? /^\s*board\s+["']([^"']+)["']/.exec(raw) : null;
+    const code2 = codeOf(raw);
+    const board = /^\s*board\s+["']/.test(code2) ? /^\s*board\s+["']([^"']+)["']/.exec(raw) : null;
     if (board) uses.push({ permission: "serial", what: `board "${board[1]}"`, line });
-    const link2 = /^\s*link\b/.test(code) ? /^\s*link\b[^"']*["']([^"']+)["']/.exec(raw) : null;
+    const link2 = /^\s*link\b/.test(code2) ? /^\s*link\b[^"']*["']([^"']+)["']/.exec(raw) : null;
     if (link2) uses.push({ permission: "files", what: `link "${link2[1]}"`, line });
-    for (const m2 of code.matchAll(CALL)) {
+    for (const m2 of code2.matchAll(CALL)) {
       const p = permissionOf(m2[1]);
       if (p) uses.push({ permission: p, what: m2[1], line });
     }
@@ -2409,207 +2967,6 @@ var init_permissions = __esm({
         this.name = "PermissionDenied";
       }
     };
-  }
-});
-
-// src/lang-bridge/v2-lexer.mjs
-function tokenize(src) {
-  const tokens = [];
-  let i = 0, line = 1, col = 1;
-  const push = (type, value2) => tokens.push({ type, value: value2, line, col });
-  while (i < src.length) {
-    const c = src[i];
-    if (c === "\n") {
-      push("NL", "\n");
-      i++;
-      line++;
-      col = 1;
-      continue;
-    }
-    if (c === " " || c === "	" || c === "\r") {
-      i++;
-      col++;
-      continue;
-    }
-    if (c === "#") {
-      while (i < src.length && src[i] !== "\n") i++;
-      continue;
-    }
-    if (c === "/" && src[i + 1] === "/") {
-      while (i < src.length && src[i] !== "\n") i++;
-      continue;
-    }
-    if (/[0-9]/.test(c)) {
-      let s = "";
-      while (i < src.length && /[0-9.]/.test(src[i])) {
-        s += src[i++];
-        col++;
-      }
-      tokens.push({ type: "NUM", value: parseFloat(s), line, col, isFloat: s.includes(".") });
-      continue;
-    }
-    if (c === '"' || c === "'") {
-      const quote = c;
-      i++;
-      col++;
-      let s = "";
-      while (i < src.length && src[i] !== quote) {
-        if (src[i] === "\\" && i + 1 < src.length) {
-          const n = src[i + 1];
-          s += n === "n" ? "\n" : n === "t" ? "	" : n === "\\" ? "\\" : n === quote ? quote : n;
-          i += 2;
-          col += 2;
-        } else {
-          if (src[i] === "\n") {
-            line++;
-            col = 0;
-          }
-          s += src[i++];
-          col++;
-        }
-      }
-      i++;
-      col++;
-      push("STR", s);
-      continue;
-    }
-    if (/[\p{L}_]/u.test(c)) {
-      let s = "";
-      while (i < src.length && /[\p{L}\p{N}_]/u.test(src[i])) {
-        s += src[i++];
-        col++;
-      }
-      if (KEYWORDS.has(s)) push("KW", s);
-      else if (s === "yep" || s === "nope") push("KW", s === "yep" ? "true" : "false");
-      else push("IDENT", s);
-      continue;
-    }
-    if (c === "|" && src[i + 1] === ">") {
-      push("OP", "|>");
-      i += 2;
-      col += 2;
-      continue;
-    }
-    if (c === "<" && src[i + 1] === "=") {
-      push("OP", "<=");
-      i += 2;
-      col += 2;
-      continue;
-    }
-    if (c === ">" && src[i + 1] === "=") {
-      push("OP", ">=");
-      i += 2;
-      col += 2;
-      continue;
-    }
-    if (c === "-" && src[i + 1] === ">") {
-      push("OP", "->");
-      i += 2;
-      col += 2;
-      continue;
-    }
-    if ("+-*/%(),[]{}:.<>|".includes(c)) {
-      push("OP", c);
-      i++;
-      col++;
-      continue;
-    }
-    throw new SdevError(`Unexpected character '${c}'`, line);
-  }
-  push("EOF", null);
-  return tokens;
-}
-var KEYWORDS, SdevError;
-var init_v2_lexer = __esm({
-  "src/lang-bridge/v2-lexer.mjs"() {
-    KEYWORDS = /* @__PURE__ */ new Set([
-      "say",
-      "ask",
-      "set",
-      "to",
-      "if",
-      "else",
-      "end",
-      "for",
-      "each",
-      "in",
-      "while",
-      "return",
-      "with",
-      "true",
-      "false",
-      "nothing",
-      "is",
-      "not",
-      "and",
-      "or",
-      "more",
-      "less",
-      "match"
-    ]);
-    SdevError = class extends Error {
-      constructor(msg, line) {
-        super(`[sdev v2] line ${line ?? "?"}: ${msg}`);
-        this.line = line;
-      }
-    };
-  }
-});
-
-// src/lang-bridge/prelink.mjs
-async function ensureNodeFs2() {
-  if (nodeFs2) return nodeFs2;
-  if (typeof process !== "undefined" && process.versions?.node) {
-    nodeFs2 = (await import(
-      /* @vite-ignore */
-      "node:fs"
-    )).default;
-  }
-  return nodeFs2;
-}
-function setModuleReader(fn2) {
-  moduleReader = fn2;
-}
-function defaultReadModule(path) {
-  if (moduleReader) return moduleReader(path) ?? "";
-  if (!nodeFs2) {
-    try {
-      nodeFs2 = globalThis.process?.getBuiltinModule?.("fs") ?? null;
-    } catch {
-    }
-  }
-  if (nodeFs2) {
-    try {
-      return nodeFs2.readFileSync(path, "utf8");
-    } catch {
-      return "";
-    }
-  }
-  return "";
-}
-function prelink(source, readModule = defaultReadModule, seen = /* @__PURE__ */ new Set()) {
-  let out = "";
-  for (const line of source.split("\n")) {
-    const t = line.trim();
-    if (t.length > 5 && t.startsWith('use "') && t.endsWith('"')) {
-      const path = t.slice(5, -1);
-      if (!seen.has(path)) {
-        seen.add(path);
-        out += prelink(readModule(path) ?? "", readModule, seen);
-      }
-      out += "\n";
-      continue;
-    }
-    out += line + "\n";
-  }
-  return out;
-}
-var moduleReader, nodeFs2;
-var init_prelink = __esm({
-  "src/lang-bridge/prelink.mjs"() {
-    moduleReader = null;
-    nodeFs2 = null;
-    ensureNodeFs2();
   }
 });
 
@@ -2704,12 +3061,12 @@ function desugarKinds(tokens) {
   return classes;
 }
 function parse(source) {
-  const t = tokenize(prelink(source));
+  const t = tokenize(prelinkV2(source));
   desugarKinds(t);
   return parseProgram(t);
 }
 function parseWithKinds(source, readModule = defaultReadModule) {
-  const t = tokenize(prelink(source, readModule));
+  const t = tokenize(prelinkV2(source, readModule));
   const classes = desugarKinds(t);
   return { ast: parseProgram(t), classes };
 }
@@ -3154,6 +3511,7 @@ var init_v2_parser = __esm({
   "src/lang-bridge/v2-parser.mjs"() {
     init_v2_lexer();
     init_prelink();
+    init_shapes();
   }
 });
 
@@ -3221,19 +3579,7 @@ function emit(stmts, em) {
     if (em.functions.has(f3.name)) throw new SdevError(`duplicate function ${f3.name}`, f3.line);
     em.functions.set(f3.name, { arity: f3.params.length, offset: -1, patchSites: [], refSites: [], retType: "int" });
   }
-  let changed = true;
-  let guard2 = 0;
-  while (changed && guard2++ < funcs.length + 2) {
-    changed = false;
-    for (const f3 of funcs) {
-      const info = em.functions.get(f3.name);
-      const t = inferReturnTypeOf(f3, em.functions);
-      if (t !== info.retType) {
-        info.retType = t;
-        changed = true;
-      }
-    }
-  }
+  inferKinds(funcs, main2, em);
   let jmpToMainPos;
   if (em.farMain === "wide") {
     em.emit(OP.PUSH_I32);
@@ -3258,6 +3604,9 @@ function emit(stmts, em) {
       em.emit(OP.ENTER);
       em.emit(extra);
     }
+    f3.params.forEach((p, i) => {
+      if (info.paramKinds[i] !== "int") scopeTypes(locals, em).set(p, info.paramKinds[i]);
+    });
     for (const s of f3.body) emitStmt(s, em, locals);
     em.emit(OP.PUSH_I32);
     em.emitI32(0);
@@ -3287,6 +3636,14 @@ function emit(stmts, em) {
 function methodRetType(classes, functions, key) {
   return resolveMethodReturnType(classes, (fn2) => functions.get(fn2)?.retType, key);
 }
+function nameKind(name, em, locals) {
+  const t = scopeTypes(locals, em).get(name);
+  if (t) return t;
+  if (locals && !locals.has(name)) {
+    return em.globalTypes.get(name) || em.globalKinds && em.globalKinds.get(name) || "int";
+  }
+  return "int";
+}
 function emitLoadName(name, em, locals) {
   if (locals && locals.has(name)) {
     em.emit(OP.LOAD_LOC);
@@ -3296,8 +3653,8 @@ function emitLoadName(name, em, locals) {
     em.emit(em.globalSlot(name));
   }
 }
-function emitStoreName(name, em, locals, kind) {
-  scopeTypes(locals, em).set(name, kind);
+function emitStoreName(name, em, locals, kind2) {
+  scopeTypes(locals, em).set(name, kind2);
   if (locals && locals.has(name)) {
     em.emit(OP.STORE_LOC);
     em.emit(locals.get(name));
@@ -3325,7 +3682,7 @@ function emitExpr(e, em, locals) {
       }
       return "str";
     case "ident": {
-      const t = scopeTypes(locals, em).get(e.name) || "int";
+      const t = nameKind(e.name, em, locals);
       if (locals && locals.has(e.name)) {
         em.emit(OP.LOAD_LOC);
         em.emit(locals.get(e.name));
@@ -3337,6 +3694,11 @@ function emitExpr(e, em, locals) {
     }
     case "un":
       if (e.op === "-") {
+        if (dryKind(e.x, em, locals) === "float") {
+          emitExpr(e.x, em, locals);
+          em.emit(OP.FNEG);
+          return "float";
+        }
         em.emit(OP.PUSH_I32);
         em.emitI32(0);
         emitExpr(e.x, em, locals);
@@ -3389,8 +3751,16 @@ function emitExpr(e, em, locals) {
         emitExpr({ k: "call", name: "list_concat_two", args: [e.l, e.r] }, em, locals);
         return "int";
       }
-      const lk = emitExpr(e.l, em, locals);
-      const rk = emitExpr(e.r, em, locals);
+      let lk = emitExpr(e.l, em, locals);
+      if (e.op === "+" && lk === "float" && dryKind(e.r, em, locals) === "str") {
+        em.emit(OP.F2S);
+        lk = "str";
+      }
+      let rk = emitExpr(e.r, em, locals);
+      if (e.op === "+" && lk === "str" && rk === "float") {
+        em.emit(OP.F2S);
+        rk = "str";
+      }
       if (e.op === "+" && (lk === "str" || rk === "str")) {
         em.emit(OP.STRCAT);
         return "str";
@@ -3420,8 +3790,18 @@ function emitExpr(e, em, locals) {
           case ">":
             em.emit(OP.FGT);
             return "int";
+          case "<=":
+            em.emit(OP.FLE);
+            return "int";
+          case ">=":
+            em.emit(OP.FGE);
+            return "int";
           case "is":
             em.emit(OP.FEQ);
+            return "int";
+          case "isnot":
+            em.emit(OP.FEQ);
+            em.emit(OP.NOT);
             return "int";
         }
       }
@@ -3464,10 +3844,11 @@ function emitExpr(e, em, locals) {
     }
     case "list": {
       if (e.items.length > 65535) throw new SdevError("list literal too large", 0);
-      for (const it of e.items) emitExpr(it, em, locals);
+      let allFloat = e.items.length > 0;
+      for (const it of e.items) if (emitExpr(it, em, locals) !== "float") allFloat = false;
       em.emit(OP.NEWLIST);
       em.emitU16(e.items.length);
-      return "int";
+      return allFloat ? "listfloat" : "int";
     }
     case "tome": {
       if (e.pairs.length > 65535) throw new SdevError("tome literal too large", 0);
@@ -3490,7 +3871,7 @@ function emitExpr(e, em, locals) {
         return tk === "tomestr" ? "str" : "int";
       }
       em.emit(OP.LGET);
-      return tk === "liststr" ? "str" : "int";
+      return tk === "liststr" ? "str" : tk === "listfloat" ? "float" : "int";
     }
     case "lambda": {
       for (const c of e.caps) emitLoadName(c, em, locals);
@@ -3582,7 +3963,8 @@ function emitExpr(e, em, locals) {
         if (e.args.length !== bi.arity) throw new SdevError(`${e.name}: expected ${bi.arity} args, got ${e.args.length}`, e.line ?? 0);
         let argKind = "int";
         for (const a of e.args) argKind = emitExpr(a, em, locals);
-        if (!((e.name === "str" || e.name === "text") && argKind === "str")) bi.emit(em);
+        if ((e.name === "str" || e.name === "text") && argKind === "float") em.emit(OP.F2S);
+        else if (!((e.name === "str" || e.name === "text") && argKind === "str")) bi.emit(em);
         if (e.name === "values") return argKind === "tomestr" ? "liststr" : "int";
         return bi.ret;
       }
@@ -3608,35 +3990,99 @@ function emitExpr(e, em, locals) {
   }
   throw new SdevError(`bootstrap: cannot compile ${e.k}`, 0);
 }
-function inferReturnTypeOf(func, fnTypes) {
-  const localTypes = /* @__PURE__ */ new Map();
-  for (const p of func.params) localTypes.set(p, "int");
-  return inferBody(func.body, localTypes, fnTypes);
+function inferKinds(funcs, main2, em) {
+  const fns = em.functions;
+  for (const f3 of funcs) fns.get(f3.name).paramKinds = f3.params.map(() => "int");
+  em.globalKinds = /* @__PURE__ */ new Map();
+  const ctx = { fns, globals: em.globalKinds, changed: false, inMain: true, locals: null };
+  for (let iter = 0; iter < 40; iter++) {
+    ctx.changed = false;
+    ctx.inMain = true;
+    ctx.locals = null;
+    ctx.params = null;
+    ctx.fnName = null;
+    ctx.globalSeen = /* @__PURE__ */ new Map();
+    for (const f3 of funcs) fns.get(f3.name).seen = f3.params.map(() => 0);
+    inferBody(main2, /* @__PURE__ */ new Map(), ctx);
+    ctx.inMain = false;
+    for (const f3 of funcs) {
+      const info = fns.get(f3.name);
+      const localTypes = /* @__PURE__ */ new Map();
+      f3.params.forEach((p, i) => localTypes.set(p, info.paramKinds[i]));
+      const names = /* @__PURE__ */ new Map();
+      f3.params.forEach((p, i) => names.set(p, i));
+      collectSets2(f3.body, names);
+      ctx.locals = names;
+      ctx.params = new Set(f3.params);
+      ctx.fnName = f3.name;
+      const t = inferBody(f3.body, localTypes, ctx);
+      if (t !== info.retType) {
+        info.retType = t;
+        ctx.changed = true;
+      }
+    }
+    for (const f3 of funcs) {
+      const info = fns.get(f3.name);
+      info.seen.forEach((m2, i) => {
+        if (i >= 16) return;
+        const k = m2 === 2 ? "str" : m2 === 4 ? "float" : "int";
+        if (k !== info.paramKinds[i]) {
+          info.paramKinds[i] = k;
+          ctx.changed = true;
+        }
+      });
+    }
+    for (const [name, m2] of ctx.globalSeen) {
+      let k = "int";
+      for (let c = 1; c <= 6; c++) if (m2 === 1 << c) k = KIND_NAME[c];
+      if (k !== (ctx.globals.get(name) || "int")) {
+        ctx.changed = true;
+      }
+      if (k === "int") ctx.globals.delete(name);
+      else ctx.globals.set(name, k);
+    }
+    if (!ctx.changed && iter >= 1) break;
+  }
 }
-function inferBody(body, localTypes, fnTypes) {
+function inferStore(name, kind2, localTypes, ctx) {
+  localTypes.set(name, kind2);
+  if (ctx.inMain) {
+    const code2 = KIND_CODE[kind2] ?? 0;
+    ctx.globalSeen.set(name, (ctx.globalSeen.get(name) || 0) | 1 << code2);
+  }
+}
+function inferBody(body, localTypes, ctx) {
   let ret = "int";
   for (const s of body) {
-    if (s.k === "set") localTypes.set(s.name, inferExpr(s.expr, localTypes, fnTypes));
-    else if (s.k === "return" && s.expr) {
-      if (inferExpr(s.expr, localTypes, fnTypes) === "str") ret = "str";
+    if (s.k === "set") inferStore(s.name, inferExpr(s.expr, localTypes, ctx), localTypes, ctx);
+    else if (s.k === "return") {
+      if (s.expr) ret = mergeRet(ret, inferExpr(s.expr, localTypes, ctx));
     } else if (s.k === "if") {
-      if (inferBody(s.then_, localTypes, fnTypes) === "str") ret = "str";
-      if (s.else_ && inferBody(s.else_, localTypes, fnTypes) === "str") ret = "str";
+      inferExpr(s.cond, localTypes, ctx);
+      ret = mergeRet(ret, inferBody(s.then_, localTypes, ctx));
+      if (s.else_) ret = mergeRet(ret, inferBody(s.else_, localTypes, ctx));
     } else if (s.k === "while") {
-      if (inferBody(s.body, localTypes, fnTypes) === "str") ret = "str";
+      inferExpr(s.cond, localTypes, ctx);
+      ret = mergeRet(ret, inferBody(s.body, localTypes, ctx));
     } else if (s.k === "attempt") {
-      if (inferBody(s.body, localTypes, fnTypes) === "str") ret = "str";
-      if (s.errName) localTypes.set(s.errName, "str");
-      if (inferBody(s.rescue_, localTypes, fnTypes) === "str") ret = "str";
+      ret = mergeRet(ret, inferBody(s.body, localTypes, ctx));
+      if (s.errName) inferStore(s.errName, "str", localTypes, ctx);
+      ret = mergeRet(ret, inferBody(s.rescue_, localTypes, ctx));
     } else if (s.k === "foreach") {
-      const ik = inferExpr(s.iter, localTypes, fnTypes);
-      localTypes.set(s.name, ik === "liststr" ? "str" : "int");
-      if (inferBody(s.body, localTypes, fnTypes) === "str") ret = "str";
+      const ik = inferExpr(s.iter, localTypes, ctx);
+      inferStore(feList(s.d), ik, localTypes, ctx);
+      inferStore(feIdx(s.d), "int", localTypes, ctx);
+      inferStore(s.name, ik === "liststr" ? "str" : ik === "listfloat" ? "float" : "int", localTypes, ctx);
+      ret = mergeRet(ret, inferBody(s.body, localTypes, ctx));
+    } else {
+      if (s.idx) inferExpr(s.idx, localTypes, ctx);
+      if (s.expr) inferExpr(s.expr, localTypes, ctx);
     }
   }
   return ret;
 }
-function inferExpr(e, localTypes, fnTypes) {
+function inferExpr(e, localTypes, ctx) {
+  const fnTypes = ctx.fns;
   switch (e.k) {
     case "num":
       return "int";
@@ -3644,59 +4090,95 @@ function inferExpr(e, localTypes, fnTypes) {
       return "float";
     case "str":
       return "str";
-    case "ident":
-      return localTypes.get(e.name) || "int";
-    case "un":
+    case "ident": {
+      const t = localTypes.get(e.name);
+      if (t) return t;
+      if (!ctx.inMain && ctx.locals && !ctx.locals.has(e.name)) return ctx.globals.get(e.name) || "int";
       return "int";
+    }
+    case "un": {
+      const k = inferExpr(e.x, localTypes, ctx);
+      return e.op === "-" && k === "float" ? "float" : "int";
+    }
     case "bin": {
-      const l = inferExpr(e.l, localTypes, fnTypes);
-      const r = inferExpr(e.r, localTypes, fnTypes);
+      const l = inferExpr(e.l, localTypes, ctx);
+      const r = inferExpr(e.r, localTypes, ctx);
       if (e.op === "+" && (l === "str" || r === "str")) return "str";
       if (["+", "-", "*", "/"].includes(e.op) && l === "float" && r === "float") return "float";
       return "int";
     }
-    case "list":
-      return "int";
+    case "list": {
+      let allFloat = e.items.length > 0;
+      for (const it of e.items) if (inferExpr(it, localTypes, ctx) !== "float") allFloat = false;
+      return allFloat ? "listfloat" : "int";
+    }
     case "new":
       return "tome";
     case "field":
+      inferExpr(e.target, localTypes, ctx);
       return "int";
     case "mcall":
+      for (const a of e.args) inferExpr(a, localTypes, ctx);
       return methodRetType(fnTypes._classes, fnTypes, e.m);
+    case "callv":
+      for (const a of e.args) inferExpr(a, localTypes, ctx);
+      inferExpr(e.target, localTypes, ctx);
+      return "int";
     case "tome": {
+      let k = "tome";
       for (const pr of e.pairs) {
-        if (inferExpr(pr.val, localTypes, fnTypes) === "str") return "tomestr";
+        inferExpr(pr.key, localTypes, ctx);
+        if (inferExpr(pr.val, localTypes, ctx) === "str") k = "tomestr";
       }
-      return "tome";
+      return k;
     }
     case "index": {
-      const tk = inferExpr(e.target, localTypes, fnTypes);
-      return tk === "tomestr" || tk === "liststr" ? "str" : "int";
+      const tk = inferExpr(e.target, localTypes, ctx);
+      inferExpr(e.idx, localTypes, ctx);
+      return tk === "tomestr" || tk === "liststr" ? "str" : tk === "listfloat" ? "float" : "int";
     }
     case "call": {
+      const kinds = e.args.map((a) => inferExpr(a, localTypes, ctx));
       const bi = BUILTINS[e.name];
       if (bi) {
-        if (e.name === "values") {
-          return inferExpr(e.args[0], localTypes, fnTypes) === "tomestr" ? "liststr" : "int";
-        }
+        if (e.name === "values") return kinds[0] === "tomestr" ? "liststr" : "int";
         return bi.ret;
       }
       const info = fnTypes.get(e.name);
-      return info ? info.retType || "int" : "int";
+      if (!info) return "int";
+      kinds.forEach((k, i) => {
+        if (i >= 16 || !info.seen) return;
+        const a = e.args[i];
+        if (k === "int" && a.k === "ident" && ctx.params && ctx.params.has(a.name)) return;
+        if (k === "int" && ctx.fnName === e.name) return;
+        info.seen[i] |= k === "str" ? 2 : k === "float" ? 4 : 1;
+      });
+      return info.retType || "int";
     }
   }
   return "int";
 }
+function dryKind(e, em, locals) {
+  const n = em.bytes.length;
+  const sites = [...em.functions.values()].map((i) => [i, i.patchSites.length, i.refSites.length]);
+  const k = emitExpr(e, em, locals);
+  em.bytes.length = n;
+  for (const [i, a, b] of sites) {
+    i.patchSites.length = a;
+    i.refSites.length = b;
+  }
+  return k;
+}
 function emitStmt(s, em, locals) {
   switch (s.k) {
     case "say": {
-      const kind = emitExpr(s.expr, em, locals);
-      em.emit(kind === "str" ? OP.SAY_STR : kind === "float" ? OP.SAY_F64 : OP.SAY_I32);
+      const kind2 = emitExpr(s.expr, em, locals);
+      em.emit(kind2 === "str" ? OP.SAY_STR : kind2 === "float" ? OP.SAY_F64 : OP.SAY_I32);
       return;
     }
     case "set": {
-      const kind = emitExpr(s.expr, em, locals);
-      scopeTypes(locals, em).set(s.name, kind);
+      const kind2 = emitExpr(s.expr, em, locals);
+      scopeTypes(locals, em).set(s.name, kind2);
       if (locals && locals.has(s.name)) {
         em.emit(OP.STORE_LOC);
         em.emit(locals.get(s.name));
@@ -3707,7 +4189,7 @@ function emitStmt(s, em, locals) {
       return;
     }
     case "setIndex": {
-      const tk = scopeTypes(locals, em).get(s.name) || "int";
+      const tk = nameKind(s.name, em, locals);
       if (locals && locals.has(s.name)) {
         em.emit(OP.LOAD_LOC);
         em.emit(locals.get(s.name));
@@ -3720,7 +4202,10 @@ function emitStmt(s, em, locals) {
       if (tk === "tome" || tk === "tomestr") {
         em.emit(OP.TSET);
         em.emit(OP.POP);
-        if (vk === "str" && tk === "tome") scopeTypes(locals, em).set(s.name, "tomestr");
+        if (vk === "str" && tk === "tome") {
+          if (locals && !locals.has(s.name)) em.globalTypes.set(s.name, "tomestr");
+          else scopeTypes(locals, em).set(s.name, "tomestr");
+        }
       } else {
         em.emit(OP.LSET);
       }
@@ -3776,8 +4261,8 @@ function emitStmt(s, em, locals) {
     }
     case "foreach": {
       const ln = feList(s.d), iv = feIdx(s.d);
-      const kind = emitExpr(s.iter, em, locals);
-      emitStoreName(ln, em, locals, kind);
+      const kind2 = emitExpr(s.iter, em, locals);
+      emitStoreName(ln, em, locals, kind2);
       em.emit(OP.PUSH_I32);
       em.emitI32(0);
       emitStoreName(iv, em, locals, "int");
@@ -3792,7 +4277,7 @@ function emitStmt(s, em, locals) {
       emitLoadName(ln, em, locals);
       emitLoadName(iv, em, locals);
       em.emit(OP.LGET);
-      emitStoreName(s.name, em, locals, kind === "liststr" ? "str" : "int");
+      emitStoreName(s.name, em, locals, kind2 === "liststr" ? "str" : kind2 === "listfloat" ? "float" : "int");
       const ctx = { breaks: [], conts: [] };
       (em.loops ||= []).push(ctx);
       s.body.forEach((x) => emitStmt(x, em, locals));
@@ -3860,11 +4345,11 @@ function emitStmt(s, em, locals) {
   }
 }
 function compile2(source, opts = {}) {
-  const src = prelink(source, opts.readModule ?? defaultReadModule);
+  const src = prelinkV2(source, opts.readModule ?? defaultReadModule);
   const tokens = tokenize(src);
   const classes = desugarKinds(tokens);
   const ast = parseProgram(tokens);
-  const run2 = (farMain2, farFns2) => {
+  const run3 = (farMain2, farFns2) => {
     const em2 = new Emitter();
     em2.farMain = farMain2;
     em2.farFns = farFns2;
@@ -3878,7 +4363,7 @@ function compile2(source, opts = {}) {
   const farFns = /* @__PURE__ */ new Set();
   while (!em) {
     try {
-      em = run2(farMain, farFns);
+      em = run3(farMain, farFns);
     } catch (e) {
       if (e instanceof FarMain) farMain = true;
       else if (e instanceof FarMainWide) farMain = "wide";
@@ -3891,11 +4376,12 @@ function compile2(source, opts = {}) {
     stringPool: em.stringPool.slice(0, em.poolNext)
   };
 }
-var OP, FMATH_OP, BUILTINS, Emitter, _scopeTypes, JMP_REACH, CALL_REACH, FarMain, FarMainWide, FarFns, MAX_CODE, collectSets2, feList, feIdx;
+var OP, FMATH_OP, BUILTINS, Emitter, _scopeTypes, JMP_REACH, CALL_REACH, FarMain, FarMainWide, FarFns, MAX_CODE, collectSets2, feList, feIdx, mergeRet, KIND_CODE, KIND_NAME;
 var init_compile = __esm({
   "src/lang-bridge/oracle/compile.mjs"() {
     init_v2_lexer();
     init_prelink();
+    init_shapes();
     init_v2_parser();
     init_v2_types();
     OP = {
@@ -3960,6 +4446,9 @@ var init_compile = __esm({
       FSQRT: 172,
       SAY_F64: 173,
       FMATH: 174,
+      FLE: 185,
+      FGE: 186,
+      F2S: 187,
       // Milestone 7 — host-mediated file I/O + networking
       READFILE: 176,
       WRITEFILE: 177,
@@ -4175,6 +4664,9 @@ var init_compile = __esm({
     collectSets2 = (body, locals) => collectSets(body, locals, (s) => [feList(s.d), feIdx(s.d), s.name]);
     feList = (d) => `_fe_l${d}`;
     feIdx = (d) => `_fe_i${d}`;
+    mergeRet = (a, b) => a === "str" || b === "str" ? "str" : a === "float" || b === "float" ? "float" : "int";
+    KIND_CODE = { int: 0, str: 1, float: 2, tome: 3, tomestr: 4, liststr: 5, listfloat: 6 };
+    KIND_NAME = ["int", "str", "float", "tome", "tomestr", "liststr", "listfloat"];
   }
 });
 
@@ -4313,7 +4805,7 @@ async function runWasm(source, modules, options = {}) {
     compiledProgramCache.set(cacheKey, program);
   }
   const module = await loadSeed();
-  let mem2;
+  let mem3;
   let allocStr;
   const decoder3 = new TextDecoder();
   const encoder3 = new TextEncoder();
@@ -4344,32 +4836,32 @@ async function runWasm(source, modules, options = {}) {
     env: {
       host_say_i32: (n) => output.push(String(n)),
       host_say_str: (ptr, len) => {
-        output.push(decoder3.decode(readSliceFromMemory(mem2, ptr, len)));
+        output.push(decoder3.decode(readSliceFromMemory(mem3, ptr, len)));
       },
       host_say_f64: (x) => output.push(String(x)),
       host_fmath: (op, a, b) => applyFmath(op, a, b),
       host_read_file: (ptr, len) => {
-        const path = decoder3.decode(readSliceFromMemory(mem2, ptr, len));
+        const path = decoder3.decode(readSliceFromMemory(mem3, ptr, len));
         if (path === "sdev:args") {
-          return writeBlobToMemory(mem2, allocStr, encoder3.encode((options.args ?? []).join("\n")));
+          return writeBlobToMemory(mem3, allocStr, encoder3.encode((options.args ?? []).join("\n")));
         }
         if (path === "sdev:cwd") {
-          return writeBlobToMemory(mem2, allocStr, encoder3.encode(options.cwd ?? "."));
+          return writeBlobToMemory(mem3, allocStr, encoder3.encode(options.cwd ?? "."));
         }
         if (path.startsWith("sdev:")) {
-          return writeBlobToMemory(mem2, allocStr, new Uint8Array(0));
+          return writeBlobToMemory(mem3, allocStr, new Uint8Array(0));
         }
         if (options.permissions && !options.permissions.includes("files")) throw new PermissionDenied("read_file", "files");
         const norm2 = normVfsPath(path);
         if (memVfs.has(norm2)) {
-          return writeBlobToMemory(mem2, allocStr, encoder3.encode(memVfs.get(norm2)));
+          return writeBlobToMemory(mem3, allocStr, encoder3.encode(memVfs.get(norm2)));
         }
         const bytes = readVfs(path) ?? (norm2 !== path ? readVfs(norm2) : null) ?? new Uint8Array(0);
-        return writeBlobToMemory(mem2, allocStr, bytes);
+        return writeBlobToMemory(mem3, allocStr, bytes);
       },
       host_write_file: (pPtr, pLen, dPtr, dLen) => {
-        const path = decoder3.decode(readSliceFromMemory(mem2, pPtr, pLen));
-        const data = readSliceFromMemory(mem2, dPtr, dLen).slice();
+        const path = decoder3.decode(readSliceFromMemory(mem3, pPtr, pLen));
+        const data = readSliceFromMemory(mem3, dPtr, dLen).slice();
         if (path.startsWith("sdev:exit:")) {
           exitCode = Number(path.slice(10)) | 0;
           return 0;
@@ -4397,14 +4889,14 @@ async function runWasm(source, modules, options = {}) {
       host_http_get: (_ptr, _len) => {
         if (options.permissions && !options.permissions.includes("net")) throw new PermissionDenied("http_get", "net");
         console.warn("[sdev] http_get is unavailable in the browser runtime; use the Node CLI.");
-        return writeBlobToMemory(mem2, allocStr, new Uint8Array(0));
+        return writeBlobToMemory(mem3, allocStr, new Uint8Array(0));
       }
     }
   });
   const exports = instance.exports;
-  mem2 = exports.memory;
+  mem3 = exports.memory;
   allocStr = exports.alloc_str;
-  const memU8 = new Uint8Array(mem2.buffer);
+  const memU8 = new Uint8Array(mem3.buffer);
   memU8.set(program.stringPool, 0);
   const codeBase = exports.code_base();
   if (codeBase + program.bytecode.length > memU8.length) {
@@ -11807,10 +12299,10 @@ function runCortexSeedSync(ready, args, io = {}) {
   }
   let out = "";
   let err = "";
-  let code = 0;
-  let mem2;
+  let code2 = 0;
+  let mem3;
   let allocStr;
-  const readText = (ptr, len) => decoder2.decode(readSliceFromMemory(mem2, ptr, len));
+  const readText = (ptr, len) => decoder2.decode(readSliceFromMemory(mem3, ptr, len));
   const hostRead = (rawPath) => {
     if (rawPath === "sdev:args") return args.join("\n");
     if (rawPath === "sdev:cwd") return cwd;
@@ -11843,11 +12335,11 @@ function runCortexSeedSync(ready, args, io = {}) {
 `;
       },
       host_fmath: (op, a, b) => applyFmath(op, a, b),
-      host_read_file: (ptr, len) => writeBlobToMemory(mem2, allocStr, encoder2.encode(hostRead(readText(ptr, len)))),
+      host_read_file: (ptr, len) => writeBlobToMemory(mem3, allocStr, encoder2.encode(hostRead(readText(ptr, len)))),
       host_write_file: (pPtr, pLen, dPtr, dLen) => {
         const p = readText(pPtr, pLen);
         if (p.startsWith("sdev:exit:")) {
-          code = Number(p.slice(10)) | 0;
+          code2 = Number(p.slice(10)) | 0;
           return 0;
         }
         if (p === "sdev:err") {
@@ -11864,19 +12356,19 @@ function runCortexSeedSync(ready, args, io = {}) {
     }
   });
   const ex = inst.exports;
-  mem2 = ex.memory;
+  mem3 = ex.memory;
   allocStr = ex.alloc_str;
-  const bytes = new Uint8Array(mem2.buffer);
+  const bytes = new Uint8Array(mem3.buffer);
   bytes.set(ready.program.stringPool, 0);
   bytes.set(ready.program.bytecode, ex.code_base());
   ex.set_prog_len(ready.program.bytecode.length);
   try {
     ex.run();
   } catch (e) {
-    if (code === 0) code = 1;
+    if (code2 === 0) code2 = 1;
     err += e instanceof Error ? e.message : String(e);
   }
-  return { out, err, code };
+  return { out, err, code: code2 };
 }
 async function runCortexSelfCli(args, io = {}) {
   const ready = await warmCortexSelf();
@@ -12044,8 +12536,362 @@ var init_cortex_self = __esm({
 var VERSION, SITE;
 var init_version = __esm({
   "cli/version.ts"() {
-    VERSION = "5.1.0";
+    VERSION = "5.2.2";
     SITE = "https://web.sdev.codes";
+  }
+});
+
+// src/lang/core/errors.ts
+var SdevError2, ReturnException;
+var init_errors = __esm({
+  "src/lang/core/errors.ts"() {
+    SdevError2 = class extends Error {
+      line;
+      column;
+      constructor(message, line, column) {
+        const location2 = column ? `[line ${line}, col ${column}]` : `[line ${line}]`;
+        super(`${location2} ${message}`);
+        this.name = "SdevError";
+        this.line = line;
+        this.column = column;
+      }
+    };
+    ReturnException = class {
+      value;
+      constructor(value2) {
+        this.value = value2;
+      }
+    };
+  }
+});
+
+// src/lang/core/shapes.ts
+function words2(line) {
+  const cut = commentAt(line);
+  return line.slice(0, cut).trim().split(/[ \t\r]+/).filter((x) => x.length);
+}
+function commentAt(line) {
+  const a = line.indexOf("//");
+  const b = line.indexOf("#");
+  const cuts = [a, b].filter((x) => x >= 0);
+  return cuts.length ? Math.min(...cuts) : line.length;
+}
+function hasClassicShapes(src) {
+  if (!src.includes("shape")) return false;
+  for (const line of src.split("\n")) if (isShapeHead(words2(line))) return true;
+  return false;
+}
+function lex2(text2) {
+  const toks = [];
+  let i = 0;
+  const n = text2.length;
+  let cut = n;
+  while (i < n) {
+    const c = text2.charCodeAt(i);
+    if (c === 32 || c === 9 || c === 13) {
+      i++;
+      continue;
+    }
+    if (c === 35 || c === 47 && text2.charCodeAt(i + 1) === 47) {
+      cut = i;
+      break;
+    }
+    if (c === 34 || c === 39) {
+      let j = i + 1;
+      while (j < n && text2.charCodeAt(j) !== c) j += text2.charCodeAt(j) === 92 ? 2 : 1;
+      j = Math.min(j + 1, n);
+      toks.push({ t: "str", s: text2.slice(i, j), a: i, b: j });
+      i = j;
+      continue;
+    }
+    if (isDigit2(c)) {
+      let j = i;
+      while (j < n && (isIdChar2(text2.charCodeAt(j)) || text2.charCodeAt(j) === 46)) j++;
+      toks.push({ t: "num", s: text2.slice(i, j), a: i, b: j });
+      i = j;
+      continue;
+    }
+    if (isIdStart2(c)) {
+      let j = i;
+      while (j < n && isIdChar2(text2.charCodeAt(j))) j++;
+      toks.push({ t: "id", s: text2.slice(i, j), a: i, b: j });
+      i = j;
+      continue;
+    }
+    toks.push({ t: "p", s: text2[i], a: i, b: i + 1 });
+    i++;
+  }
+  return { toks, cut };
+}
+function parseNum2(s) {
+  let base = 10;
+  let i = 0;
+  if (s.length > 2 && s[0] === "0" && /[xXbBoO]/.test(s[1])) {
+    base = { x: 16, b: 2, o: 8 }[s[1].toLowerCase()];
+    i = 2;
+  }
+  let v = 0;
+  let any = false;
+  for (; i < s.length; i++) {
+    if (s[i] === "_") continue;
+    const d = parseInt(s[i], 16);
+    if (Number.isNaN(d) || d >= base) return -1;
+    v = v * base + d;
+    any = true;
+  }
+  return any ? v : -1;
+}
+function desugarClassicShapes(src) {
+  if (!hasClassicShapes(src)) return src;
+  const lines = src.split("\n");
+  const shapes = /* @__PURE__ */ new Map();
+  const err = (msg, li) => new SdevError2(msg, li + 1);
+  for (let li = 0; li < lines.length; li++) {
+    const w = words2(lines[li]);
+    if (!isShapeHead(w)) continue;
+    const name = w[1];
+    if (shapes.has(name) || SCALARS2[name]) throw err(`shape ${name} is declared twice`, li);
+    const sh = { name, size: 0, align: 1, fields: /* @__PURE__ */ new Map() };
+    let cursor = 0;
+    lines[li] = "";
+    let lj = li + 1;
+    for (; ; ) {
+      if (lj >= lines.length) throw err(`shape ${name} has no \`;;\``, li);
+      const fw = words2(lines[lj]);
+      lines[lj] = "";
+      if (fw.length === 1 && fw[0] === ";;") break;
+      if (fw.length) {
+        let k = 0;
+        const fname = fw[k++];
+        if (!isIdStart2(fname.charCodeAt(0))) throw err(`shape ${name}: "${fname}" is not a field name`, lj);
+        if (sh.fields.has(fname)) throw err(`shape ${name} has two fields called ${fname}`, lj);
+        let count = 0;
+        if (fw[k] && fw[k][0] === "[") {
+          const m2 = /^\[(.+)\]$/.exec(fw[k]);
+          count = m2 ? parseNum2(m2[1]) : -1;
+          if (count <= 0) throw err(`shape ${name}: ${fname} needs a whole number of elements, like [16] u8`, lj);
+          k++;
+        }
+        const type = fw[k++];
+        let esz;
+        let ealign;
+        let kind2;
+        let sub = null;
+        if (type && SCALARS2[type]) {
+          [esz, kind2] = SCALARS2[type];
+          ealign = esz;
+        } else if (type && shapes.has(type)) {
+          sub = shapes.get(type);
+          esz = sub.size;
+          ealign = sub.align;
+          kind2 = "s";
+        } else {
+          throw err(`shape ${name}: ${fname} needs a type (u8 u16 u32 u64 i8 i16 i32 i64 or an earlier shape), got ${type ?? "nothing"}`, lj);
+        }
+        let off;
+        if (fw[k] === "at") {
+          off = fw[k + 1] !== void 0 ? parseNum2(fw[k + 1]) : -1;
+          if (off < 0) throw err(`shape ${name}: ${fname} at needs a whole-number offset`, lj);
+          k += 2;
+        } else {
+          off = alignUp2(cursor, ealign);
+        }
+        if (k !== fw.length) throw err(`shape ${name}: cannot read the field line "${fw.join(" ")}"`, lj);
+        cursor = Math.max(cursor, off + esz * (count || 1));
+        sh.align = Math.max(sh.align, ealign);
+        sh.fields.set(fname, { off, esz, kind: kind2, sub, count });
+      }
+      lj++;
+    }
+    sh.size = alignUp2(cursor, sh.align);
+    shapes.set(name, sh);
+    li = lj;
+  }
+  const scopeOf = new Array(lines.length).fill(0);
+  const views = [/* @__PURE__ */ new Map()];
+  const params = [/* @__PURE__ */ new Set()];
+  {
+    let depth = 0;
+    let scope = 0;
+    for (let li = 0; li < lines.length; li++) {
+      const { toks } = lex2(lines[li]);
+      if (toks.length && toks[0].s === "conjure" && toks[0].t === "id" && depth === 0) {
+        scope = views.length;
+        views.push(/* @__PURE__ */ new Map());
+        params.push(/* @__PURE__ */ new Set());
+        let k = 1;
+        while (k < toks.length && toks[k].s !== "(") k++;
+        for (k++; k < toks.length && toks[k].s !== ")"; k++) if (toks[k].t === "id") params[scope].add(toks[k].s);
+      }
+      scopeOf[li] = scope;
+      for (let k = 0; k < toks.length; k++) {
+        const start = k === 0 || pairAt(toks, k - 2, ":") || pairAt(toks, k - 2, ";");
+        if (!start) continue;
+        let p = k;
+        if (toks[p].s === "forge" && toks[p].t === "id") p++;
+        if (!(toks[p] && toks[p].t === "id" && toks[p + 1] && toks[p + 1].s === "be")) continue;
+        const x = toks[p].s;
+        const isView = !!toks[p + 2] && toks[p + 2].t === "id" && shapes.has(toks[p + 2].s) && !!toks[p + 3] && toks[p + 3].s === "at";
+        const v = isView ? toks[p + 2].s : null;
+        const m2 = views[scope];
+        if (m2.has(x) && m2.get(x) !== v) {
+          throw err(`${x} is set both as ${m2.get(x) ? `a ${m2.get(x)} view` : "a plain value"} and as ${v ? `a ${v} view` : "a plain value"}; use another name`, li);
+        }
+        m2.set(x, v);
+      }
+      for (let k = 0; k < toks.length; k++) {
+        if (pairAt(toks, k, ":")) {
+          depth++;
+          k++;
+        } else if (pairAt(toks, k, ";")) {
+          depth--;
+          k++;
+        }
+      }
+      if (depth <= 0) {
+        depth = 0;
+        scope = 0;
+      }
+    }
+  }
+  const viewOf = (scope, x) => {
+    if (scope > 0) {
+      if (views[scope].has(x)) return views[scope].get(x);
+      if (params[scope].has(x)) return null;
+    }
+    return views[0].get(x) ?? null;
+  };
+  const chain = (text2, toks, p, start, scope, li) => {
+    let sh = start;
+    let addr = toks[p].s;
+    let q = p + 1;
+    let f3 = null;
+    while (toks[q] && toks[q].s === "." && toks[q + 1] && toks[q + 1].t === "id") {
+      if (!sh) break;
+      const fname = toks[q + 1].s;
+      const field = sh.fields.get(fname);
+      if (!field) throw err(`shape ${sh.name} has no field ${fname}`, li);
+      f3 = field;
+      if (field.off) addr += ` + ${field.off}`;
+      q += 2;
+      sh = null;
+      if (field.count) {
+        if (!(toks[q] && toks[q].s === "[")) {
+          f3 = { array: true };
+          break;
+        }
+        let depth = 0;
+        let r = q;
+        for (; r < toks.length; r++) {
+          if (toks[r].s === "[") depth++;
+          if (toks[r].s === "]") {
+            depth--;
+            if (depth === 0) break;
+          }
+        }
+        if (r >= toks.length) throw err("missing ] after an index", li);
+        const inner = rewriteText(text2.slice(toks[q].b, toks[r].a), scope, li);
+        addr += ` + (${inner.trim()})${field.esz > 1 ? ` * ${field.esz}` : ""}`;
+        q = r + 1;
+      }
+      if (field.kind === "s") {
+        sh = field.sub;
+        f3 = null;
+      } else break;
+    }
+    return { q, addr, f: f3, sh };
+  };
+  const loadOf = (f3, addr) => {
+    const peek = `peek${f3.esz * 8}(${addr})`;
+    return f3.kind === "i" ? `__shape_i${f3.esz * 8}(${peek})` : peek;
+  };
+  const isScalar = (f3) => !!f3 && !("array" in f3);
+  function rewriteText(text2, scope, li) {
+    const { toks, cut } = lex2(text2);
+    let out = "";
+    let last = 0;
+    for (let p = 0; p < toks.length; ) {
+      const t = toks[p];
+      if (t.t === "id" && shapes.has(t.s) && toks[p + 1] && toks[p + 1].s === "at") {
+        out += text2.slice(last, t.a);
+        last = toks[p + 1].b;
+        p += 2;
+        continue;
+      }
+      if (t.s === "size_of" && toks[p + 1]?.s === "(" && toks[p + 2] && shapes.has(toks[p + 2].s) && toks[p + 3]?.s === ")") {
+        out += text2.slice(last, t.a) + String(shapes.get(toks[p + 2].s).size);
+        last = toks[p + 3].b;
+        p += 4;
+        continue;
+      }
+      if (t.t === "id" && toks[p + 1]?.s === "." && toks[p + 2]?.t === "id" && (p === 0 || toks[p - 1].s !== ".")) {
+        const v = viewOf(scope, t.s);
+        if (v) {
+          const c = chain(text2, toks, p, shapes.get(v), scope, li);
+          out += text2.slice(last, t.a) + (isScalar(c.f) ? loadOf(c.f, c.addr) : `(${c.addr})`);
+          last = toks[c.q - 1].b;
+          p = c.q;
+          continue;
+        }
+      }
+      p++;
+    }
+    return out + text2.slice(last, cut) + text2.slice(cut);
+  }
+  for (let li = 0; li < lines.length; li++) {
+    const text2 = lines[li];
+    if (!text2.length) continue;
+    const scope = scopeOf[li];
+    const { toks, cut } = lex2(text2);
+    let out = "";
+    let last = 0;
+    for (let k = 0; k < toks.length; k++) {
+      const start = k === 0 || pairAt(toks, k - 2, ":") || pairAt(toks, k - 2, ";");
+      if (!(start && toks[k].t === "id" && toks[k + 1]?.s === "." && toks[k + 2]?.t === "id")) continue;
+      const v = viewOf(scope, toks[k].s);
+      if (!v) continue;
+      const c = chain(text2, toks, k, shapes.get(v), scope, li);
+      if (toks[c.q]?.s !== "be") continue;
+      if (!isScalar(c.f)) throw err(`${toks[k].s}.\u2026 be: only a number field (u8 \u2026 i64) can be set`, li);
+      let e = c.q + 1;
+      let depth = 0;
+      for (; e < toks.length; e++) {
+        const s = toks[e].s;
+        if (s === "(" || s === "[") depth++;
+        if (s === ")" || s === "]") depth--;
+        if (depth === 0 && pairAt(toks, e, ";")) break;
+      }
+      const valueEnd = e < toks.length ? toks[e].a : cut;
+      const value2 = rewriteText(text2.slice(toks[c.q].b, valueEnd), scope, li).trim();
+      out += rewriteText(text2.slice(last, toks[k].a), scope, li) + `poke${c.f.esz * 8}(${c.addr}, ${value2})`;
+      last = valueEnd;
+      if (e < toks.length) out += " ";
+      k = e - 1;
+    }
+    lines[li] = out + rewriteText(text2.slice(last), scope, li);
+  }
+  return lines.join("\n");
+}
+var SCALARS2, isDigit2, isIdStart2, isIdChar2, isShapeHead, alignUp2, pairAt;
+var init_shapes2 = __esm({
+  "src/lang/core/shapes.ts"() {
+    init_errors();
+    SCALARS2 = {
+      u8: [1, "u"],
+      u16: [2, "u"],
+      u32: [4, "u"],
+      u64: [8, "u"],
+      i8: [1, "i"],
+      i16: [2, "i"],
+      i32: [4, "i"],
+      i64: [8, "i"]
+    };
+    isDigit2 = (c) => c >= 48 && c <= 57;
+    isIdStart2 = (c) => c === 95 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || c >= 128;
+    isIdChar2 = (c) => isIdStart2(c) || isDigit2(c);
+    isShapeHead = (w) => w.length === 3 && w[0] === "shape" && isIdStart2(w[1].charCodeAt(0)) && w[2] === "::";
+    alignUp2 = (v, a) => Math.ceil(v / a) * a;
+    pairAt = (toks, k, ch) => !!toks[k] && toks[k].s === ch && !!toks[k + 1] && toks[k + 1].s === ch && toks[k].b === toks[k + 1].a;
   }
 });
 
@@ -12767,6 +13613,9 @@ var init_ai_dialect = __esm({
 //   brk / next            yeet / skip
 //   k N = 3               fixed N be 3
 //   c Dog : Animal {      essence Dog extend Animal ::
+//   s Uart {              shape Uart ::      (a memory layout; field lines
+//     dr u32                dr u32            such as \`fr u32 at 0x18\` or
+//   }                     ;;                 \`buf [16] u8\` stay as written)
 //   throw e               hurl e
 //   } finally {           ;; ensure ::
 //   }                     ;;
@@ -12852,6 +13701,10 @@ conjure ai_line_to_sdev(body) ::
       yield "essence " + m[1] + " ::"
     ;;
     yield "essence " + m[1] + " extend " + m[2] + " ::"
+  ;;
+  m be regex_capture(body, "^s\\\\s+(" + AI_NAME + ")\\\\s*\\\\{$")
+  ponder m differs void ::
+    yield "shape " + m[1] + " ::"
   ;;
   m be regex_capture(body, "^throw\\\\s+(.+)$")
   ponder m differs void ::
@@ -12953,6 +13806,10 @@ conjure english_line_to_ai(body, AI_DECLARED) ::
   ponder body equals "end" ::
     yield "}"
   ;;
+  m be regex_capture(body, "^shape\\\\s+(" + AI_NAME + ")$")
+  ponder m differs void ::
+    yield "s " + m[1] + " {"
+  ;;
   m be regex_capture(body, "^while\\\\s+(.+)$")
   ponder m differs void ::
     yield "w " + ai_cond(m[1]) + " {"
@@ -13025,6 +13882,15 @@ conjure sdev_line_to_ai(body, declared) ::
   ponder regex_test(body, "^;;\\\\s*ensure\\\\s*::$") ::
     yield "} finally {"
   ;;
+  m be regex_capture(body, "^shape\\\\s+(" + AI_NAME + ")\\\\s*::$")
+  ponder m differs void ::
+    yield "s " + m[1] + " {"
+  ;;
+  // a one-line block: ponder c :: stmt ;;
+  m be regex_capture(body, "^ponder\\\\s+(.+?)\\\\s*::\\\\s*(.+?)\\\\s*;;$")
+  ponder m differs void ::
+    yield "? " + ai_map_code(m[1], nope) + " {\\n  " + sdev_line_to_ai(m[2], declared) + "\\n}"
+  ;;
   m be regex_capture(body, "^fixed\\\\s+(" + AI_NAME + ")\\\\s+be\\\\s+(.+)$")
   ponder m differs void ::
     yield "k " + m[1] + " = " + ai_map_code(m[2], nope)
@@ -13091,7 +13957,8 @@ conjure sdev_to_ai(source) ::
     ponder body equals "" either startswith(body, "//") ::
       out be out + [line]
     ;; otherwise ::
-      out be out + [indent + sdev_line_to_ai(body, declared)]
+      // a line that became several (a one-line block) keeps its indentation
+      out be out + [indent + replace(sdev_line_to_ai(body, declared), "\\n", "\\n" + indent)]
     ;;
   ;;
   yield unlines(out)
@@ -16152,30 +17019,6 @@ var init_tokens = __esm({
   }
 });
 
-// src/lang/core/errors.ts
-var SdevError2, ReturnException;
-var init_errors = __esm({
-  "src/lang/core/errors.ts"() {
-    SdevError2 = class extends Error {
-      line;
-      column;
-      constructor(message, line, column) {
-        const location2 = column ? `[line ${line}, col ${column}]` : `[line ${line}]`;
-        super(`${location2} ${message}`);
-        this.name = "SdevError";
-        this.line = line;
-        this.column = column;
-      }
-    };
-    ReturnException = class {
-      value;
-      constructor(value2) {
-        this.value = value2;
-      }
-    };
-  }
-});
-
 // src/lang/core/lexer.ts
 var Lexer;
 var init_lexer = __esm({
@@ -16183,6 +17026,7 @@ var init_lexer = __esm({
     init_tokens();
     init_errors();
     init_translator();
+    init_shapes2();
     Lexer = class {
       source;
       pos = 0;
@@ -16193,6 +17037,7 @@ var init_lexer = __esm({
       detectedLanguage;
       constructor(source, options = {}) {
         const { sourceLanguage = "auto", translate = true, dialect = null } = options;
+        source = desugarClassicShapes(source);
         if (translate && sourceLanguage !== "English" && sourceLanguage !== null) {
           const result = translateSource(source, sourceLanguage, { target: "v1", dialect });
           this.source = result.translated;
@@ -16994,10 +17839,10 @@ var init_parser = __esm({
               patternParams.push(pat);
               continue;
             }
-            let kind = kwOnly ? "kwonly" : "normal";
-            if (this.match("STARSTAR" /* STARSTAR */)) kind = "named";
+            let kind2 = kwOnly ? "kwonly" : "normal";
+            if (this.match("STARSTAR" /* STARSTAR */)) kind2 = "named";
             else if (this.match("STAR" /* STAR */)) {
-              kind = "rest";
+              kind2 = "rest";
               kwOnly = true;
             }
             let name;
@@ -17009,7 +17854,7 @@ var init_parser = __esm({
             if (this.match("COLON" /* COLON */)) annotation = this.parseTypeExpr();
             let def;
             if (this.match("BE" /* BE */)) def = this.parseExpression();
-            params.push({ name, kind, annotation, default: def });
+            params.push({ name, kind: kind2, annotation, default: def });
             patternParams.push(null);
           } while (this.match("COMMA" /* COMMA */));
         }
@@ -17829,13 +18674,13 @@ var init_parser = __esm({
           const t = this.advance();
           const params = [];
           while (!this.check("COLON" /* COLON */) && !this.check("DOUBLE_COLON" /* DOUBLE_COLON */) && !this.isAtEnd()) {
-            let kind = "normal";
-            if (this.match("STARSTAR" /* STARSTAR */)) kind = "named";
-            else if (this.match("STAR" /* STAR */)) kind = "rest";
+            let kind2 = "normal";
+            if (this.match("STARSTAR" /* STARSTAR */)) kind2 = "named";
+            else if (this.match("STAR" /* STAR */)) kind2 = "rest";
             const name = this.consumeName("Expected lambda parameter");
             let def;
             if (this.match("BE" /* BE */)) def = this.parseExpression();
-            params.push({ name, kind, default: def });
+            params.push({ name, kind: kind2, default: def });
             if (!this.match("COMMA" /* COMMA */)) break;
           }
           let body;
@@ -19643,8 +20488,8 @@ var init_runtime_values = __esm({
     SdevSet = class _SdevSet {
       entries = /* @__PURE__ */ new Map();
       frozen = false;
-      constructor(values = [], frozen = false) {
-        for (const v of values) this.entries.set(keyOf(v), v);
+      constructor(values2 = [], frozen = false) {
+        for (const v of values2) this.entries.set(keyOf(v), v);
         this.frozen = frozen;
       }
       get size() {
@@ -19818,12 +20663,12 @@ function formatValue(value2, spec, conv) {
   if (!spec) return text2;
   const m2 = /^(?:(.)?([<>^]))?([+\- ])?(#)?(0)?(\d+)?(,)?(?:\.(\d+))?([bcdeEfFgGnosxX%])?$/.exec(spec);
   if (!m2) return text2;
-  const [, fillRaw, align, sign, alt, zero, widthRaw, comma, precRaw, kind] = m2;
+  const [, fillRaw, align, sign, alt, zero, widthRaw, comma, precRaw, kind2] = m2;
   const width = widthRaw ? parseInt(widthRaw, 10) : 0;
   const prec = precRaw ? parseInt(precRaw, 10) : void 0;
-  if (kind && "bcdeEfFgGnosxX%".includes(kind) && kind !== "s") {
+  if (kind2 && "bcdeEfFgGnosxX%".includes(kind2) && kind2 !== "s") {
     const num = Number(value2);
-    switch (kind) {
+    switch (kind2) {
       case "b":
         text2 = (num >>> 0).toString(2);
         break;
@@ -19861,9 +20706,9 @@ function formatValue(value2, spec, conv) {
         text2 = (num * 100).toFixed(prec ?? 6) + "%";
         break;
     }
-    if (alt && kind === "x") text2 = "0x" + text2;
-    if (alt && kind === "b") text2 = "0b" + text2;
-    if (alt && kind === "o") text2 = "0o" + text2;
+    if (alt && kind2 === "x") text2 = "0x" + text2;
+    if (alt && kind2 === "b") text2 = "0b" + text2;
+    if (alt && kind2 === "o") text2 = "0o" + text2;
   } else if (prec !== void 0 && typeof value2 === "number") {
     text2 = value2.toFixed(prec);
   } else if (prec !== void 0 && typeof value2 === "string") {
@@ -24079,8 +24924,8 @@ function registerMisc(builtins, output) {
   builtins.set("exit", {
     type: "builtin",
     call: (args) => {
-      const code = args.length > 0 ? Number(args[0]) : 0;
-      throw new SdevError2(`Program exited with code ${code}`, 0);
+      const code2 = args.length > 0 ? Number(args[0]) : 0;
+      throw new SdevError2(`Program exited with code ${code2}`, 0);
     }
   });
   builtins.set("panic", {
@@ -24591,13 +25436,13 @@ function registerFunctional(builtins) {
     call: (args, line) => {
       if (args.length !== 2) throw new SdevError2("curry() takes 2 arguments (fn, arity)", line);
       const fn2 = args[0];
-      const arity = args[1];
+      const arity2 = args[1];
       if (!fn2 || typeof fn2 !== "object" || !("call" in fn2)) throw new SdevError2("First argument must be a function", line);
       const curried = (collected) => ({
         type: "builtin",
         call: (innerArgs, innerLine) => {
           const all = [...collected, ...innerArgs];
-          if (all.length >= arity) return fn2.call(all, innerLine);
+          if (all.length >= arity2) return fn2.call(all, innerLine);
           return curried(all);
         }
       });
@@ -24610,14 +25455,14 @@ function registerFunctional(builtins) {
       if (args.length !== 1) throw new SdevError2("memoize() takes 1 argument", line);
       const fn2 = args[0];
       if (!fn2 || typeof fn2 !== "object" || !("call" in fn2)) throw new SdevError2("Argument must be a function", line);
-      const cache3 = /* @__PURE__ */ new Map();
+      const cache4 = /* @__PURE__ */ new Map();
       return {
         type: "builtin",
         call: (innerArgs, innerLine) => {
           const key = JSON.stringify(innerArgs);
-          if (cache3.has(key)) return cache3.get(key);
+          if (cache4.has(key)) return cache4.get(key);
           const result = fn2.call(innerArgs, innerLine);
-          cache3.set(key, result);
+          cache4.set(key, result);
           return result;
         }
       };
@@ -25537,9 +26382,9 @@ function mayOverlap(a, b) {
   if (ta.kind === "class" && tb.kind === "class") return true;
   const ch = ta.kind === "char" ? ta : tb;
   const cls = ta.kind === "class" ? ta : tb;
-  const has = classHas(cls.body, ch.ch);
-  if (has === null) return true;
-  return cls.negated ? !has : has;
+  const has2 = classHas(cls.body, ch.ch);
+  if (has2 === null) return true;
+  return cls.negated ? !has2 : has2;
 }
 function hasAmbiguousRepeatedAlternation(pattern) {
   QUANTIFIED_ALTERNATION.lastIndex = 0;
@@ -25643,7 +26488,7 @@ function registerText(builtins, _output) {
       while (src[i] === " ") i++;
       return src[i];
     };
-    const fail2 = () => {
+    const fail3 = () => {
       throw new SdevError2(`evaluate(): cannot read "${src}"`, l);
     };
     const atom = () => {
@@ -25651,7 +26496,7 @@ function registerText(builtins, _output) {
       if (c === "(") {
         i++;
         const v3 = sum();
-        if (peek() !== ")") fail2();
+        if (peek() !== ")") fail3();
         i++;
         return v3;
       }
@@ -25664,7 +26509,7 @@ function registerText(builtins, _output) {
         return atom();
       }
       const m2 = /^(\d+\.?\d*|\.\d+)(e[+-]?\d+)?/i.exec(src.slice(i));
-      if (!m2) fail2();
+      if (!m2) fail3();
       i += m2[0].length;
       let v2 = Number(m2[0]);
       if (peek() === "%") {
@@ -25711,7 +26556,7 @@ function registerText(builtins, _output) {
       }
     };
     const v = sum();
-    if (peek() !== void 0) fail2();
+    if (peek() !== void 0) fail3();
     return Math.round(v * 1e12) / 1e12;
   });
   def("quote_text", (a, l) => JSON.stringify(text(a[0], "quote_text", l)));
@@ -26261,10 +27106,10 @@ function oce_step(m2, src, dst, record) {
   }
   return dst;
 }
-function log(m2, kind, p, h, e, residual, src) {
+function log(m2, kind2, p, h, e, residual, src) {
   const head2 = mem_get_u16(m2, 6);
   const at = LOG + head2 * 64;
-  m2[at] = kind;
+  m2[at] = kind2;
   m2[at + 1] = p;
   mem_put_u16(m2, at + 2, h);
   mem_put_u16(m2, at + 4, e);
@@ -26639,11 +27484,11 @@ function oce_ca_step(row, rule) {
   return out;
 }
 function registerOce(builtins) {
-  for (const [name, impl, arity] of TABLE) {
+  for (const [name, impl, arity2] of TABLE) {
     builtins.set(name, {
       type: "builtin",
       call: (args, line) => {
-        if (args.length !== arity) throw new SdevError2(`${name}() takes ${arity} argument${arity === 1 ? "" : "s"}, got ${args.length}`, line);
+        if (args.length !== arity2) throw new SdevError2(`${name}() takes ${arity2} argument${arity2 === 1 ? "" : "s"}, got ${args.length}`, line);
         try {
           return impl(...args.map(norm));
         } catch (e) {
@@ -26824,6 +27669,458 @@ var init_oce = __esm({
   }
 });
 
+// src/lang/builtins/lowlevel.ts
+function attachLowLevelLookup(builtins, find) {
+  const slot = lookups.get(builtins);
+  if (slot) slot.find = find;
+}
+function isCallable2(v) {
+  return !!v && typeof v === "object" && typeof v.call === "function";
+}
+function registerLowLevel(builtins) {
+  const slot = { find: null };
+  lookups.set(builtins, slot);
+  const memory = /* @__PURE__ */ new Map();
+  let ramNext = 268435456;
+  const sysregs = /* @__PURE__ */ new Map();
+  const links = /* @__PURE__ */ new Map();
+  const byteAt = (addr) => memory.get(addr) ?? 0;
+  const readUnsigned = (addr, count) => {
+    let v = 0;
+    for (let i = count - 1; i >= 0; i--) v = v * 256 + byteAt(addr + i);
+    return v;
+  };
+  const write = (addr, v, count) => {
+    let rest = v;
+    for (let i = 0; i < count; i++) {
+      memory.set(addr + i, floorMod(rest, 256));
+      rest = floorDiv(rest, 256);
+    }
+    return 0;
+  };
+  const peek = (n2) => (addr) => readUnsigned(addr, n2);
+  const poke = (n2) => (addr, v) => write(addr, v, n2);
+  const ramTake = (n2) => {
+    const at = ramNext;
+    ramNext = at + floorDiv(n2 + 7, 8) * 8;
+    return at;
+  };
+  const big = (n2) => BigInt(Math.trunc(n2));
+  const bitAnd = (a, b) => Number(big(a) & big(b));
+  const bitOr = (a, b) => Number(big(a) | big(b));
+  const bitXor = (a, b) => Number(big(a) ^ big(b));
+  const bitShl = (a, n2) => n2 <= 0 ? a : Number(big(a) << BigInt(n2));
+  const bitShr = (a, n2) => {
+    if (n2 <= 0) return a;
+    const v = big(a) >> BigInt(n2);
+    if (a >= 0) return Number(v);
+    return Number(v & (1n << BigInt(Math.max(0, WORD_BITS - n2))) - 1n);
+  };
+  const irq2 = /* @__PURE__ */ new Map();
+  const irqGet = (k) => irq2.get(k) ?? 0;
+  const irqPut = (k, v) => {
+    irq2.set(k, v);
+    return 0;
+  };
+  const timerDue = () => {
+    if (irqGet("armed") === 0) return false;
+    if (irqGet("en:30") === 0) return false;
+    return irqGet("deadline") <= irqGet("now");
+  };
+  const runHandler = (id, line) => {
+    const handler = slot.find ? slot.find("on_interrupt") : void 0;
+    if (!isCallable2(handler)) {
+      throw new SdevError2("an interrupt arrived but there is no on_interrupt(id) function to handle it", line);
+    }
+    irqPut("on", 0);
+    handler.call([id], line);
+    irqPut("on", 1);
+    return 0;
+  };
+  const deliver = (line) => {
+    let going = true;
+    while (going) {
+      going = false;
+      if (irqGet("on") === 1) {
+        for (let id = 0; id < 16; id++) {
+          if (irqGet("pend:" + id) === 1) {
+            irqPut("pend:" + id, 0);
+            runHandler(id, line);
+            going = true;
+            break;
+          }
+        }
+        if (!going && timerDue()) {
+          runHandler(30, line);
+          going = true;
+        }
+      }
+    }
+    return 0;
+  };
+  const tasks = /* @__PURE__ */ new Map();
+  const taskGet = (k) => tasks.has(k) ? tasks.get(k) : 0;
+  const taskRun = (id, line) => {
+    tasks.set("state:" + id, 3);
+    const caller = taskGet("current");
+    tasks.set("current", id);
+    const fn2 = tasks.get("fn:" + id);
+    const result = fn2.call([tasks.get("arg:" + id)], line);
+    tasks.set("current", caller);
+    tasks.set("result:" + id, result);
+    tasks.set("state:" + id, 2);
+    return 0;
+  };
+  const ARENA_HEAD = 24;
+  const POOL_HEAD = 48;
+  const p64 = peek(8);
+  const w64 = poke(8);
+  const roundUp = (n2, align) => Math.trunc((n2 + align - 1) / align) * align;
+  const zero = (addr, n2) => {
+    for (let i = 0; i < n2; i += 8) w64(addr + i, 0);
+    return 0;
+  };
+  const arenaAt = (addr, size) => {
+    const start = roundUp(addr + ARENA_HEAD, 8);
+    if (size < start - addr) return 0;
+    w64(addr, start);
+    w64(addr + 8, addr + size);
+    w64(addr + 16, start);
+    return addr;
+  };
+  const arenaAllocAligned = (a, n2, align) => {
+    const at = roundUp(p64(a + 16), align);
+    const endAt = roundUp(at + n2, 8);
+    if (n2 < 0 || endAt > p64(a + 8)) return 0;
+    w64(a + 16, endAt);
+    zero(at, endAt - at);
+    return at;
+  };
+  const poolLayout = (addr, block, count) => {
+    w64(addr, block);
+    w64(addr + 8, count);
+    const marks = addr + POOL_HEAD;
+    w64(addr + 16, marks);
+    const data = roundUp(marks + count, 8);
+    w64(addr + 24, data);
+    w64(addr + 40, 0);
+    w64(addr + 32, 0);
+    for (let i = count - 1; i >= 0; i--) {
+      const b = data + i * block;
+      write(marks + i, 0, 1);
+      w64(b, p64(addr + 32));
+      w64(addr + 32, b);
+    }
+    return addr;
+  };
+  const blockSize = (size) => Math.max(8, roundUp(size, 8));
+  const poolBytesFor = (size, count) => POOL_HEAD + roundUp(count, 8) + count * blockSize(size);
+  const poolOwns = (p, addr) => {
+    const block = p64(p), off = addr - p64(p + 24);
+    if (off < 0 || off >= p64(p + 8) * block || off % block !== 0) return 0;
+    return byteAt(p64(p + 16) + Math.trunc(off / block));
+  };
+  const ffi = /* @__PURE__ */ new Map();
+  let ffiNext = 1610612736;
+  const n = (a, i) => int2(a[i]);
+  const f3 = (a, i) => Number(a[i] ?? 0);
+  const TABLE2 = [
+    ["peek8", 1, (a) => peek(1)(n(a, 0))],
+    ["peek16", 1, (a) => peek(2)(n(a, 0))],
+    ["peek32", 1, (a) => peek(4)(n(a, 0))],
+    ["peek64", 1, (a) => peek(8)(n(a, 0))],
+    ["poke8", 2, (a) => poke(1)(n(a, 0), n(a, 1))],
+    ["poke16", 2, (a) => poke(2)(n(a, 0), n(a, 1))],
+    ["poke32", 2, (a) => poke(4)(n(a, 0), n(a, 1))],
+    ["poke64", 2, (a) => poke(8)(n(a, 0), n(a, 1))],
+    ["barrier", 0, () => 0],
+    ["asm", 1, () => 0],
+    ["ram_take", 1, (a) => ramTake(n(a, 0))],
+    ["bit_and", 2, (a) => bitAnd(n(a, 0), n(a, 1))],
+    ["bit_or", 2, (a) => bitOr(n(a, 0), n(a, 1))],
+    ["bit_xor", 2, (a) => bitXor(n(a, 0), n(a, 1))],
+    ["bit_not", 1, (a) => -n(a, 0) - 1],
+    ["bit_shl", 2, (a) => bitShl(n(a, 0), n(a, 1))],
+    ["bit_shr", 2, (a) => bitShr(n(a, 0), n(a, 1))],
+    ["sysreg_read", 1, (a) => sysregs.get(String(a[0])) ?? 0],
+    ["sysreg_write", 2, (a) => {
+      sysregs.set(String(a[0]), n(a, 1));
+      return 0;
+    }],
+    ["link_addr", 1, (a) => {
+      const name = String(a[0]);
+      if (!links.has(name)) links.set(name, ramTake(8));
+      return links.get(name);
+    }],
+    ["interrupts_on", 0, (_a, line) => {
+      irqPut("on", 1);
+      return deliver(line);
+    }],
+    ["interrupts_off", 0, () => irqPut("on", 0)],
+    ["irq_enable", 1, (a, line) => {
+      irqPut("en:" + n(a, 0), 1);
+      return deliver(line);
+    }],
+    ["irq_disable", 1, (a) => irqPut("en:" + n(a, 0), 0)],
+    ["irq_trigger", 1, (a, line) => {
+      irqPut("pend:" + n(a, 0) % 16, 1);
+      return deliver(line);
+    }],
+    ["timer_irq", 0, () => 30],
+    ["timer_freq", 0, () => 625e5],
+    ["timer_now", 0, () => irqGet("now")],
+    ["timer_start", 1, (a) => {
+      irqPut("deadline", irqGet("now") + n(a, 0));
+      irqPut("armed", 1);
+      return 0;
+    }],
+    ["timer_stop", 0, () => irqPut("armed", 0)],
+    ["wait_for_interrupt", 0, (_a, line) => {
+      deliver(line);
+      if (irqGet("armed") === 1 && irqGet("en:30") === 1) {
+        if (irqGet("deadline") > irqGet("now")) irqPut("now", irqGet("deadline"));
+        return deliver(line);
+      }
+      throw new SdevError2("wait_for_interrupt(): nothing can interrupt (no timer running with irq_enable(timer_irq())), so the core would sleep forever", line);
+    }],
+    ["task_spawn", 2, (a, line) => {
+      if (!isCallable2(a[0])) throw new SdevError2("task_spawn() needs a function as its first argument", line);
+      const id = taskGet("count") + 1;
+      if (id > 7) return -1;
+      tasks.set("count", id);
+      tasks.set("fn:" + id, a[0]);
+      tasks.set("arg:" + id, a[1]);
+      tasks.set("state:" + id, 1);
+      return id;
+    }],
+    ["task_yield", 0, (_a, line) => {
+      for (let id = 1; id <= taskGet("count"); id++) if (taskGet("state:" + id) === 1) taskRun(id, line);
+      return 0;
+    }],
+    ["task_join", 1, (a, line) => {
+      const id = n(a, 0);
+      if (id < 1 || id > taskGet("count")) return -1;
+      if (taskGet("state:" + id) === 1) taskRun(id, line);
+      if (taskGet("state:" + id) === 3) {
+        throw new SdevError2(`task_join(${id}): the task is waiting for itself or for a task that waits for it`, line);
+      }
+      return tasks.has("result:" + id) ? tasks.get("result:" + id) : 0;
+    }],
+    ["task_done", 1, (a) => taskGet("state:" + n(a, 0)) === 2 ? 1 : 0],
+    ["task_id", 0, () => taskGet("current")],
+    ["tasks_preempt", 1, () => 0],
+    ["atomic_load", 1, (a) => peek(4)(n(a, 0))],
+    ["atomic_store", 2, (a) => poke(4)(n(a, 0), n(a, 1))],
+    ["atomic_add", 2, (a) => {
+      const addr = n(a, 0);
+      poke(4)(addr, peek(4)(addr) + n(a, 1));
+      return peek(4)(addr);
+    }],
+    ["atomic_swap", 2, (a) => {
+      const addr = n(a, 0);
+      const old = peek(4)(addr);
+      poke(4)(addr, n(a, 1));
+      return old;
+    }],
+    ["atomic_cas", 3, (a) => {
+      const addr = n(a, 0);
+      if (peek(4)(addr) === n(a, 1)) {
+        poke(4)(addr, n(a, 2));
+        return 1;
+      }
+      return 0;
+    }],
+    ["lock_try", 1, (a) => {
+      const addr = n(a, 0);
+      if (peek(4)(addr) === 0) {
+        poke(4)(addr, 1);
+        return 1;
+      }
+      return 0;
+    }],
+    ["lock_acquire", 1, (a, line) => {
+      const addr = n(a, 0);
+      if (peek(4)(addr) === 0) {
+        poke(4)(addr, 1);
+        return 0;
+      }
+      throw new SdevError2(`lock_acquire(${addr}): the lock is already held and nothing else can run to release it`, line);
+    }],
+    ["lock_release", 1, (a) => poke(4)(n(a, 0), 0)],
+    ["arena_at", 2, (a) => arenaAt(n(a, 0), n(a, 1))],
+    ["arena_new", 1, (a) => {
+      const size = roundUp(n(a, 0), 8) + ARENA_HEAD;
+      return arenaAt(ramTake(size), size);
+    }],
+    ["arena_alloc_aligned", 3, (a) => arenaAllocAligned(n(a, 0), n(a, 1), n(a, 2))],
+    ["arena_alloc", 2, (a) => arenaAllocAligned(n(a, 0), n(a, 1), 8)],
+    ["arena_mark", 1, (a) => p64(n(a, 0) + 16)],
+    ["arena_rewind", 2, (a) => {
+      const ar = n(a, 0), mark = n(a, 1);
+      if (mark >= p64(ar) && mark <= p64(ar + 16)) {
+        w64(ar + 16, mark);
+        return 1;
+      }
+      return 0;
+    }],
+    ["arena_reset", 1, (a) => {
+      const ar = n(a, 0);
+      w64(ar + 16, p64(ar));
+      return 0;
+    }],
+    ["arena_used", 1, (a) => p64(n(a, 0) + 16) - p64(n(a, 0))],
+    ["arena_left", 1, (a) => p64(n(a, 0) + 8) - p64(n(a, 0) + 16)],
+    ["pool_new", 2, (a) => {
+      const size = n(a, 0), count = n(a, 1);
+      return poolLayout(ramTake(poolBytesFor(size, count)), blockSize(size), count);
+    }],
+    ["pool_at", 3, (a) => {
+      const addr = n(a, 0), bytes = n(a, 1), block = blockSize(n(a, 2));
+      let count = Math.trunc((bytes - POOL_HEAD - 8) / (block + 1));
+      while (count > 0 && poolBytesFor(block, count) > bytes) count--;
+      if (count <= 0) return 0;
+      return poolLayout(addr, block, count);
+    }],
+    ["pool_alloc", 1, (a) => {
+      const p = n(a, 0), b = p64(p + 32);
+      if (b === 0) return 0;
+      w64(p + 32, p64(b));
+      write(p64(p + 16) + Math.trunc((b - p64(p + 24)) / p64(p)), 1, 1);
+      w64(p + 40, p64(p + 40) + 1);
+      zero(b, p64(p));
+      return b;
+    }],
+    ["pool_owns", 2, (a) => poolOwns(n(a, 0), n(a, 1))],
+    ["pool_free", 2, (a) => {
+      const p = n(a, 0), addr = n(a, 1);
+      if (poolOwns(p, addr) === 0) return 0;
+      write(p64(p + 16) + Math.trunc((addr - p64(p + 24)) / p64(p)), 0, 1);
+      w64(addr, p64(p + 32));
+      w64(p + 32, addr);
+      w64(p + 40, p64(p + 40) - 1);
+      return 1;
+    }],
+    ["pool_used", 1, (a) => p64(n(a, 0) + 40)],
+    ["pool_left", 1, (a) => p64(n(a, 0) + 8) - p64(n(a, 0) + 40)],
+    ["pool_block_size", 1, (a) => p64(n(a, 0))],
+    ["bytes_copy", 3, (a) => {
+      const dst = n(a, 0), src = n(a, 1), cnt = n(a, 2);
+      if (dst > src && dst < src + cnt) {
+        for (let i = cnt - 1; i >= 0; i--) write(dst + i, byteAt(src + i), 1);
+      } else {
+        for (let i = 0; i < cnt; i++) write(dst + i, byteAt(src + i), 1);
+      }
+      return dst;
+    }],
+    ["bytes_fill", 3, (a) => {
+      const dst = n(a, 0);
+      for (let i = 0; i < n(a, 2); i++) write(dst + i, n(a, 1), 1);
+      return dst;
+    }],
+    ["bytes_equal", 3, (a) => {
+      for (let i = 0; i < n(a, 2); i++) if (byteAt(n(a, 0) + i) !== byteAt(n(a, 1) + i)) return 0;
+      return 1;
+    }],
+    ["c_mock", 2, (a) => {
+      ffi.set("fn:" + String(a[0]), a[1]);
+      return 0;
+    }],
+    ["c_fn", 1, (a, line) => {
+      const key = "fn:" + String(a[0]);
+      if (ffi.has(key)) return ffi.get(key);
+      throw new SdevError2(`c_fn: there is no C function ${String(a[0])} on this runtime; register an SDEV stand-in first with c_mock`, line);
+    }],
+    ["c_call", 2, (a, line) => {
+      const fn2 = a[0], args = a[1];
+      if (!isCallable2(fn2)) throw new SdevError2("c_call() needs a function from c_fn as its first argument", line);
+      if (!Array.isArray(args)) throw new SdevError2("c_call() needs a list of arguments", line);
+      if (args.length > 8) throw new SdevError2("c_call: C takes at most 8 arguments", line);
+      return fn2.call(args, line);
+    }],
+    ["c_export", 1, (a) => a[0]],
+    ["c_string", 1, (a) => {
+      const s = stringify(a[0]);
+      const len = s.length;
+      const p = ffiNext;
+      ffiNext = p + (len + 1 + 8) - (len + 1 + 8) % 8;
+      for (let i = 0; i < len; i++) write(p + i, s.charCodeAt(i), 1);
+      write(p + len, 0, 1);
+      return p;
+    }],
+    ["c_text", 1, (a) => {
+      const p = n(a, 0);
+      let s = "";
+      for (let i = 0; byteAt(p + i) !== 0; i++) s += String.fromCharCode(byteAt(p + i));
+      return s;
+    }],
+    // Signed shape fields (src/lang/core/shapes.ts reads them through these).
+    ["__shape_i8", 1, (a) => {
+      const v = n(a, 0);
+      return v >= 128 ? v - 256 : v;
+    }],
+    ["__shape_i16", 1, (a) => {
+      const v = n(a, 0);
+      return v >= 32768 ? v - 65536 : v;
+    }],
+    ["__shape_i32", 1, (a) => {
+      const v = n(a, 0);
+      return v >= 2147483648 ? v - 4294967296 : v;
+    }],
+    ["__shape_i64", 1, (a) => {
+      const v = n(a, 0);
+      return v >= 2 ** 63 ? Number(BigInt(v) - (1n << 64n)) : v;
+    }],
+    ["i2f", 1, (a) => f3(a, 0)],
+    ["f2i", 1, (a) => {
+      const x = f3(a, 0);
+      return Number.isNaN(x) ? 0 : Math.trunc(x);
+    }],
+    ["fneg", 1, (a) => -f3(a, 0)],
+    ["fabs", 1, (a) => Math.abs(f3(a, 0))],
+    ["fsqrt", 1, (a) => Math.sqrt(f3(a, 0))],
+    ["fsin", 1, (a) => Math.sin(f3(a, 0))],
+    ["fcos", 1, (a) => Math.cos(f3(a, 0))],
+    ["ftan", 1, (a) => Math.tan(f3(a, 0))],
+    ["fexp", 1, (a) => Math.exp(f3(a, 0))],
+    ["flog", 1, (a) => Math.log(f3(a, 0))],
+    ["fpow", 2, (a) => Math.pow(f3(a, 0), f3(a, 1))],
+    ["fceil", 1, (a) => Math.ceil(f3(a, 0))],
+    ["ffloor", 1, (a) => Math.floor(f3(a, 0))],
+    // f64.nearest: halves round to the even neighbour, like the seed VM.
+    ["fround", 1, (a) => {
+      const x = f3(a, 0);
+      if (!Number.isFinite(x)) return x;
+      const r = Math.round(x);
+      return r - x === 0.5 && r % 2 !== 0 ? r - 1 : r;
+    }]
+  ];
+  for (const [name, arity2, impl] of TABLE2) {
+    builtins.set(name, {
+      type: "builtin",
+      call: (args, line) => {
+        if (args.length !== arity2) throw new SdevError2(`${name}() takes ${arity2} argument${arity2 === 1 ? "" : "s"}, got ${args.length}`, line);
+        return impl(args, line);
+      }
+    });
+  }
+}
+var lookups, int2, floorDiv, floorMod, WORD_BITS;
+var init_lowlevel = __esm({
+  "src/lang/builtins/lowlevel.ts"() {
+    init_utils();
+    init_errors();
+    lookups = /* @__PURE__ */ new WeakMap();
+    int2 = (v) => {
+      if (typeof v === "boolean") return v ? 1 : 0;
+      const n = Number(v);
+      return Number.isFinite(n) ? Math.trunc(n) : 0;
+    };
+    floorDiv = (a, b) => Math.floor(a / b);
+    floorMod = (a, b) => a - Math.floor(a / b) * b;
+    WORD_BITS = 64;
+  }
+});
+
 // src/lang/builtins/stats.ts
 function numDiv(a, b) {
   if (b === 0) {
@@ -26891,11 +28188,11 @@ function typeName(x) {
 function recycle(a, b, f3) {
   const av = Array.isArray(a), bv = Array.isArray(b);
   if (!av && !bv) return f3(a, b);
-  const A = asVec(a), B = asVec(b);
-  if (A.length === 0 || B.length === 0) return [];
-  const n = Math.max(A.length, B.length);
+  const A2 = asVec(a), B = asVec(b);
+  if (A2.length === 0 || B.length === 0) return [];
+  const n = Math.max(A2.length, B.length);
   const out = [];
-  for (let i = 0; i < n; i++) out.push(f3(A[i % A.length], B[i % B.length]));
+  for (let i = 0; i < n; i++) out.push(f3(A2[i % A2.length], B[i % B.length]));
   return out;
 }
 function arith(op, x, y) {
@@ -27108,9 +28405,9 @@ function uniqueSorted(v) {
 function isFactor(v) {
   return classAttr(v)[0] === "factor";
 }
-function factor(values, levels) {
-  const lv = levels === null ? uniqueSorted(values) : levels.slice();
-  const codes = values.map((x) => {
+function factor(values2, levels) {
+  const lv = levels === null ? uniqueSorted(values2) : levels.slice();
+  const codes = values2.map((x) => {
     if (isNA(x)) return null;
     for (let i = 0; i < lv.length; i++) if (lv[i] === x) return i + 1;
     return null;
@@ -28061,23 +29358,23 @@ function t_test(x, y, mu) {
 }
 function chisq_test(table) {
   const m2 = needMat(table, "chisq_test");
-  const R = m2.length, C2 = m2[0].length;
+  const R3 = m2.length, C2 = m2[0].length;
   const rs = m2.map((r) => r.reduce((s, x) => s + x, 0));
   const cs = [];
   for (let j = 0; j < C2; j++) {
     let s = 0;
-    for (let i = 0; i < R; i++) s += m2[i][j];
+    for (let i = 0; i < R3; i++) s += m2[i][j];
     cs.push(s);
   }
   let tot = 0;
   for (const s of rs) tot += s;
   let x2 = 0;
-  for (let i = 0; i < R; i++) for (let j = 0; j < C2; j++) {
+  for (let i = 0; i < R3; i++) for (let j = 0; j < C2; j++) {
     const e = rs[i] * cs[j] / tot;
     if (e === 0) fail("chisq_test(): a row or column is all zero");
     x2 += (m2[i][j] - e) ** 2 / e;
   }
-  const df = (R - 1) * (C2 - 1);
+  const df = (R3 - 1) * (C2 - 1);
   return { class: "htest", method: "Pearson's Chi-squared test", statistic: x2, df, p_value: pchisq_upper(x2, df) };
 }
 function htestText(h) {
@@ -28346,7 +29643,7 @@ function knit(md) {
   if (!sourceRunner) fail("knit() is not available in this runtime");
   const lines = md.replace(/\r\n/g, "\n").split("\n");
   const html = ['<article class="sdev-knit">'];
-  let code = "";
+  let code2 = "";
   let printed = 0;
   let para = [];
   let list = [];
@@ -28360,7 +29657,7 @@ function knit(md) {
       list = [];
     }
   };
-  const run2 = (src) => {
+  const run3 = (src) => {
     const r = sourceRunner(src);
     return r;
   };
@@ -28372,7 +29669,7 @@ function knit(md) {
         out += inlineMd(parts[k]);
         continue;
       }
-      const r = run2(code + "\nspeak(" + parts[k] + ")");
+      const r = run3(code2 + "\nspeak(" + parts[k] + ")");
       out += '<code class="value">' + esc(r.ok ? r.lines[r.lines.length - 1] ?? "" : "error: " + r.error) + "</code>";
     }
     return out;
@@ -28389,10 +29686,10 @@ function knit(md) {
       }
       const src = chunk.join("\n");
       html.push('<pre class="code"><code>' + esc(src) + "</code></pre>");
-      const r = run2(code + "\n" + src);
+      const r = run3(code2 + "\n" + src);
       const fresh = r.lines.slice(printed);
       if (r.ok) {
-        code += "\n" + src;
+        code2 += "\n" + src;
         printed = r.lines.length;
       }
       const text2 = [];
@@ -28459,9 +29756,9 @@ function knit(md) {
 }
 function app_slider(label, min, max, step) {
   if (step <= 0) fail("app_slider() step must be positive");
-  const values = seqBy(min, max, step).map((v) => roundTo(v, 10));
-  if (values.length > 201) fail("app_slider() allows at most 201 positions");
-  return { class: "app_input", kind: "slider", label, values };
+  const values2 = seqBy(min, max, step).map((v) => roundTo(v, 10));
+  if (values2.length > 201) fail("app_slider() allows at most 201 positions");
+  return { class: "app_input", kind: "slider", label, values: values2 };
 }
 function app_select(label, options) {
   if (options.length === 0 || options.length > 201) fail("app_select() needs 1 to 201 options");
@@ -28469,8 +29766,8 @@ function app_select(label, options) {
 }
 function interactive_app(title, input, render, call) {
   if (classAttr(input)[0] !== "app_input") fail("interactive_app() needs an input from app_slider() or app_select()");
-  const values = input.values;
-  const views = values.map((v) => {
+  const values2 = input.values;
+  const views = values2.map((v) => {
     const r = call(render, [v]);
     return typeof r === "string" ? r : cellText(r);
   });
@@ -28481,15 +29778,15 @@ function interactive_app(title, input, render, call) {
     "<style>body{font-family:sans-serif;margin:24px}label{display:block;margin:12px 0}.view{display:none}.view.on{display:block}</style></head><body>",
     "<h1>" + esc(title) + "</h1>"
   );
-  const mid = Math.floor((values.length - 1) / 2);
+  const mid = Math.floor((values2.length - 1) / 2);
   if (input.kind === "slider") {
-    out.push(`<label>${esc(String(input.label))}: <output id="val">${esc(cellText(values[mid]))}</output><br><input id="ctl" type="range" min="0" max="${values.length - 1}" step="1" value="${mid}"></label>`);
+    out.push(`<label>${esc(String(input.label))}: <output id="val">${esc(cellText(values2[mid]))}</output><br><input id="ctl" type="range" min="0" max="${values2.length - 1}" step="1" value="${mid}"></label>`);
   } else {
-    out.push(`<label>${esc(String(input.label))} <select id="ctl">` + values.map((v, k) => `<option value="${k}"${k === mid ? " selected" : ""}>${esc(cellText(v))}</option>`).join("") + "</select></label>");
+    out.push(`<label>${esc(String(input.label))} <select id="ctl">` + values2.map((v, k) => `<option value="${k}"${k === mid ? " selected" : ""}>${esc(cellText(v))}</option>`).join("") + "</select></label>");
   }
   views.forEach((v, k) => out.push(`<div class="view${k === mid ? " on" : ""}" data-k="${k}">${v.startsWith("<") ? v : "<pre>" + esc(v) + "</pre>"}</div>`));
   out.push(
-    '<script>(function(){var c=document.getElementById("ctl"),o=document.getElementById("val"),vs=document.querySelectorAll(".view"),labels=' + JSON.stringify(values.map(cellText)) + ';function show(){var k=+c.value;for(var i=0;i<vs.length;i++)vs[i].className="view"+(i===k?" on":"");if(o)o.textContent=labels[k];}c.addEventListener("input",show);c.addEventListener("change",show);})();</script>',
+    '<script>(function(){var c=document.getElementById("ctl"),o=document.getElementById("val"),vs=document.querySelectorAll(".view"),labels=' + JSON.stringify(values2.map(cellText)) + ';function show(){var k=+c.value;for(var i=0;i<vs.length;i++)vs[i].className="view"+(i===k?" on":"");if(o)o.textContent=labels[k];}c.addEventListener("input",show);c.addEventListener("change",show);})();</script>',
     "</body></html>"
   );
   return out.join("\n");
@@ -29020,6 +30317,7 @@ function createCoreBuiltins(output, fopRegistry) {
   registerText(builtins, output);
   registerSql(builtins);
   registerOce(builtins);
+  registerLowLevel(builtins);
   registerStats(builtins);
   registerFop(builtins, output, fopRegistry);
   return builtins;
@@ -29040,6 +30338,7 @@ var init_core = __esm({
     init_text();
     init_sql();
     init_oce();
+    init_lowlevel();
     init_stats();
     init_fop();
   }
@@ -29377,9 +30676,12 @@ function registerBuffer(builtins) {
       return { bytes: raw[0], cap: raw[1], offset: raw[2], _sdevArena: raw };
     }
   });
+  const addressAlloc = builtins.get("arena_alloc");
+  const addressReset = builtins.get("arena_reset");
   builtins.set("arena_alloc", {
     type: "builtin",
     call: (args, line) => {
+      if (typeof args[0] === "number" && addressAlloc) return addressAlloc.call(args, line);
       const a = args[0];
       const n = toNumber(args[1], line);
       if (!a || typeof a !== "object") throw new SdevError2("First argument must be an arena", line);
@@ -29391,6 +30693,7 @@ function registerBuffer(builtins) {
   builtins.set("arena_reset", {
     type: "builtin",
     call: (args, line) => {
+      if (typeof args[0] === "number" && addressReset) return addressReset.call(args, line);
       const a = args[0];
       if (!a || typeof a !== "object") throw new SdevError2("First argument must be an arena", line);
       getBufRunner().call("mem_arena_reset", a._sdevArena);
@@ -30150,10 +31453,10 @@ function createParityBuiltins(output, host) {
   });
   add("namedtuple", (args, line) => {
     const fields = typeof args[1] === "string" ? String(args[1]).split(/[\s,]+/) : list(args[1], line).map(String);
-    return fn(String(args[0]), (values) => {
+    return fn(String(args[0]), (values2) => {
       const out = {};
       fields.forEach((f3, i) => {
-        out[f3] = values[i] ?? null;
+        out[f3] = values2[i] ?? null;
       });
       return out;
     });
@@ -32119,18 +33422,18 @@ ${payload}
   builtins.set("script", { type: "builtin", call: (args) => {
     const arg0 = args[0];
     const attrs = isPlainObject(args[1]) ? args[1] : {};
-    let code = "";
+    let code2 = "";
     if (isFunction(arg0)) {
       const res = sdevFuncToJs(arg0);
-      code = res ? res.body : compileHandlerCode(arg0, []);
+      code2 = res ? res.body : compileHandlerCode(arg0, []);
     } else {
-      code = asStr(arg0);
+      code2 = asStr(arg0);
     }
     if (attrs.type === "module") {
       state.moduleJs = state.moduleJs ?? [];
-      state.moduleJs.push(code);
+      state.moduleJs.push(code2);
     } else {
-      state.js.push(code);
+      state.js.push(code2);
     }
     mark();
     return null;
@@ -32138,8 +33441,8 @@ ${payload}
   builtins.set("script_module", { type: "builtin", call: (args) => {
     state.moduleJs = state.moduleJs ?? [];
     const arg0 = args[0];
-    const code = isFunction(arg0) ? sdevFuncToJs(arg0)?.body ?? "" : asStr(arg0);
-    state.moduleJs.push(code);
+    const code2 = isFunction(arg0) ? sdevFuncToJs(arg0)?.body ?? "" : asStr(arg0);
+    state.moduleJs.push(code2);
     mark();
     return null;
   } });
@@ -32173,41 +33476,41 @@ window.${name} = ${name};`);
   } });
   builtins.set("onclick", { type: "builtin", call: (args) => {
     const sel = asStr(args[0]);
-    const code = compileHandlerCode(args[1], ["event", "el"]);
-    state.js.push(`document.querySelectorAll(${JSON.stringify(sel)}).forEach(el => el.addEventListener('click', (event) => { ${code} }));`);
+    const code2 = compileHandlerCode(args[1], ["event", "el"]);
+    state.js.push(`document.querySelectorAll(${JSON.stringify(sel)}).forEach(el => el.addEventListener('click', (event) => { ${code2} }));`);
     mark();
     return null;
   } });
   builtins.set("on", { type: "builtin", call: (args) => {
     const evt = asStr(args[0]);
     const sel = asStr(args[1]);
-    const code = compileHandlerCode(args[2], ["event", "el"]);
+    const code2 = compileHandlerCode(args[2], ["event", "el"]);
     const opts = isPlainObject(args[3]) ? `, ${JSON.stringify(args[3])}` : "";
     if (sel === "window") {
-      state.js.push(`window.addEventListener(${JSON.stringify(evt)}, (event) => { const el = window; ${code} }${opts});`);
+      state.js.push(`window.addEventListener(${JSON.stringify(evt)}, (event) => { const el = window; ${code2} }${opts});`);
     } else if (sel === "document") {
-      state.js.push(`document.addEventListener(${JSON.stringify(evt)}, (event) => { const el = document; ${code} }${opts});`);
+      state.js.push(`document.addEventListener(${JSON.stringify(evt)}, (event) => { const el = document; ${code2} }${opts});`);
     } else {
-      state.js.push(`document.querySelectorAll(${JSON.stringify(sel)}).forEach(el => el.addEventListener(${JSON.stringify(evt)}, (event) => { ${code} }${opts}));`);
+      state.js.push(`document.querySelectorAll(${JSON.stringify(sel)}).forEach(el => el.addEventListener(${JSON.stringify(evt)}, (event) => { ${code2} }${opts}));`);
     }
     mark();
     return null;
   } });
   builtins.set("on_ready", { type: "builtin", call: (args) => {
-    const code = compileHandlerCode(args[0], []);
-    state.js.push(`if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', () => { ${code} }); } else { ${code} }`);
+    const code2 = compileHandlerCode(args[0], []);
+    state.js.push(`if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', () => { ${code2} }); } else { ${code2} }`);
     mark();
     return null;
   } });
   builtins.set("on_scroll", { type: "builtin", call: (args) => {
-    const code = compileHandlerCode(args[0], ["scrollY", "progress"]);
+    const code2 = compileHandlerCode(args[0], ["scrollY", "progress"]);
     state.js.push(`(function() {
   let raf = 0;
   const run = () => {
     const scrollY = window.scrollY;
     const max = Math.max(document.documentElement.scrollHeight - window.innerHeight, 1);
     const progress = Math.min(Math.max(scrollY / max, 0), 1);
-    ${code}
+    ${code2}
   };
   window.addEventListener('scroll', () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(run); }, { passive: true });
   run();
@@ -32226,7 +33529,7 @@ window.${name} = ${name};`);
       if (cls !== "is-visible") js = js.replace("'is-visible'", JSON.stringify(cls));
       state.js.push(js);
     } else {
-      const code = compileHandlerCode(handler, ["el", "entry"]);
+      const code2 = compileHandlerCode(handler, ["el", "entry"]);
       state.js.push(`(function() {
   const els = document.querySelectorAll(${JSON.stringify(sel)});
   if (!els.length || typeof IntersectionObserver === 'undefined') return;
@@ -32234,7 +33537,7 @@ window.${name} = ${name};`);
     entries.forEach((entry) => {
       if (entry.isIntersecting) {
         const el = entry.target;
-        ${code}
+        ${code2}
         io.unobserve(el);
       }
     });
@@ -32247,34 +33550,34 @@ window.${name} = ${name};`);
   } });
   builtins.set("on_keydown", { type: "builtin", call: (args) => {
     if (args.length === 1) {
-      const code = compileHandlerCode(args[0], ["event"]);
-      state.js.push(`window.addEventListener('keydown', (event) => { ${code} });`);
+      const code2 = compileHandlerCode(args[0], ["event"]);
+      state.js.push(`window.addEventListener('keydown', (event) => { ${code2} });`);
     } else {
       const combo = asStr(args[0]).toLowerCase();
-      const code = compileHandlerCode(args[1], ["event"]);
+      const code2 = compileHandlerCode(args[1], ["event"]);
       state.js.push(`window.addEventListener('keydown', (event) => {
   if (event.repeat || event.isComposing) return;
   const wantCtrl = ${combo.includes("ctrl+") || combo.includes("cmd+") || combo.includes("meta+")};
   const key = ${JSON.stringify(combo.split("+").pop() || "")};
   if (wantCtrl && !(event.ctrlKey || event.metaKey)) return;
   if (key && event.key.toLowerCase() !== key) return;
-  ${code}
+  ${code2}
 });`);
     }
     mark();
     return null;
   } });
   builtins.set("set_interval", { type: "builtin", call: (args) => {
-    const code = compileHandlerCode(args[0], []);
+    const code2 = compileHandlerCode(args[0], []);
     const ms = Number(args[1] ?? 1e3);
-    state.js.push(`setInterval(() => { ${code} }, ${ms});`);
+    state.js.push(`setInterval(() => { ${code2} }, ${ms});`);
     mark();
     return null;
   } });
   builtins.set("set_timeout", { type: "builtin", call: (args) => {
-    const code = compileHandlerCode(args[0], []);
+    const code2 = compileHandlerCode(args[0], []);
     const ms = Number(args[1] ?? 500);
-    state.js.push(`setTimeout(() => { ${code} }, ${ms});`);
+    state.js.push(`setTimeout(() => { ${code2} }, ${ms});`);
     mark();
     return null;
   } });
@@ -32674,15 +33977,15 @@ window.${name} = ${name};`);
   builtins.set("code_card", { type: "builtin", call: (args) => {
     enableDesignSystem();
     const title = asStr(args[0], "program.sdev");
-    const code = asStr(args[1], "");
+    const code2 = asStr(args[1], "");
     const attrs = isPlainObject(args[2]) ? args[2] : {};
     if (Object.keys(attrs).length === 0) {
-      const r2 = callSdevWebWithDoc("code_card", [title, code]);
+      const r2 = callSdevWebWithDoc("code_card", [title, code2]);
       push(r2.html);
       mark();
       return markSafeHtml(r2.html);
     }
-    const r = callSdevWebWithDoc("code_card", [title, code]);
+    const r = callSdevWebWithDoc("code_card", [title, code2]);
     const html = r.html.replace("<div ", `<div${renderAttrs(attrs)} `);
     push(html);
     mark();
@@ -33378,6 +34681,7 @@ var init_interpreter = __esm({
   "src/lang/runtime/interpreter.ts"() {
     init_interpreter_core();
     init_builtins();
+    init_lowlevel();
     init_matrix2();
     init_pyparity2();
     init_web();
@@ -33388,6 +34692,7 @@ var init_interpreter = __esm({
         super(output, { traceHook: options?.traceHook });
         const builtins = createBuiltins(output, this.fopRegistry);
         builtins.forEach((fn2, name) => this.globalEnv.define(name, fn2));
+        attachLowLevelLookup(builtins, (name) => this.globalEnv.has(name) ? this.globalEnv.get(name, 0) : void 0);
         const matrix = createMatrixBuiltins();
         matrix.forEach((fn2, name) => this.globalEnv.define(name, fn2));
         const parity = createParityBuiltins(output, {
@@ -33482,11 +34787,11 @@ function load() {
   }
   return engine;
 }
-function sdevUnderstand(source, known, words = []) {
+function sdevUnderstand(source, known, words3 = []) {
   const e = load();
   if (!e) return null;
   try {
-    const r = e.understand.call([source, [...known], words], 0);
+    const r = e.understand.call([source, [...known], words3], 0);
     if (!Array.isArray(r) || typeof r[0] !== "string") return null;
     return {
       source: r[0],
@@ -33610,11 +34915,11 @@ function sdevNormalizeLocalEndpoints(rawInput = "") {
     return null;
   }
 }
-function sdevSanitizeBrainOutput(code, format) {
+function sdevSanitizeBrainOutput(code2, format) {
   const e = load();
   if (!e) return null;
   try {
-    return String(e.sanitizeBrainOutput.call([code, format ?? "canonical"], 0) ?? "");
+    return String(e.sanitizeBrainOutput.call([code2, format ?? "canonical"], 0) ?? "");
   } catch (err) {
     engineError = err instanceof Error ? err.message : String(err);
     return null;
@@ -33851,8 +35156,8 @@ var init_sdev_engine = __esm({
 // src/lang/agent/vocabulary.ts
 function baseWordMap() {
   const map = /* @__PURE__ */ new Map();
-  for (const [intent, words] of Object.entries(VOCABULARY)) {
-    for (const w of words) map.set(w.toLowerCase(), intent);
+  for (const [intent, words3] of Object.entries(VOCABULARY)) {
+    for (const w of words3) map.set(w.toLowerCase(), intent);
   }
   return map;
 }
@@ -35771,14 +37076,14 @@ function splitComment(body) {
   }
   return { code: body, comment: "" };
 }
-function splitStatements2(code) {
+function splitStatements2(code2) {
   const out = [];
   let cur = "";
   let inStr = false;
-  for (let i = 0; i < code.length; i++) {
-    const ch = code[i];
-    if (ch === '"' && code[i - 1] !== "\\") inStr = !inStr;
-    if (!inStr && ch === ";" && code[i + 1] !== ";") {
+  for (let i = 0; i < code2.length; i++) {
+    const ch = code2[i];
+    if (ch === '"' && code2[i - 1] !== "\\") inStr = !inStr;
+    if (!inStr && ch === ";" && code2[i + 1] !== ";") {
       if (cur.trim()) out.push(cur.trim());
       cur = "";
       continue;
@@ -35792,22 +37097,22 @@ function isComment(t) {
   return t.startsWith("//") || t.startsWith("/*") || t.startsWith("*") || t.startsWith("#") && !/^#\s*(include|define|if|ifdef|ifndef|endif|pragma|undef|else|elif)\b/.test(t);
 }
 function reallyRecognised(line) {
-  const kind = boardLineKind(line);
-  if (kind !== "passthrough") return kind === "known";
+  const kind2 = boardLineKind(line);
+  if (kind2 !== "passthrough") return kind2 === "known";
   const body = splitComment(line.trim()).code.trim();
   if (/(?:::|\{|;)$/.test(body) || body === "otherwise" || body === "else") return true;
   if (/^(?:if|while|for|switch|do)\b/.test(body) && !/^(?:(?:if|while|for|switch)\s*\(.*\)\s*\{?|do)$/.test(body)) return false;
-  const code = body.replace(/"(?:[^"\\]|\\.)*"/g, '""');
-  if (/^[A-Za-z_][\w.:<>]*\s*\(/.test(code) || C_TYPES.test(code)) return true;
-  return !/\b[A-Za-z_]\w*\s+[A-Za-z_]\w*\s+[A-Za-z_]\w*\b/.test(code);
+  const code2 = body.replace(/"(?:[^"\\]|\\.)*"/g, '""');
+  if (/^[A-Za-z_][\w.:<>]*\s*\(/.test(code2) || C_TYPES.test(code2)) return true;
+  return !/\b[A-Za-z_]\w*\s+[A-Za-z_]\w*\s+[A-Za-z_]\w*\b/.test(code2);
 }
 function readLine(line, ctx) {
   const indent = /^[ \t]*/.exec(line)[0];
   const rest = line.slice(indent.length);
   const t = rest.trim();
   if (!t || isComment(t) || FINE_AS_IS.test(t)) return { lines: [line], rule: null, resolved: true };
-  const { code, comment } = splitComment(rest);
-  const body = strip(code.replace(/;\s*$/, (s) => /^\w+\s*\(.*\)\s*;$/.test(code) ? s : ""));
+  const { code: code2, comment } = splitComment(rest);
+  const body = strip(code2.replace(/;\s*$/, (s) => /^\w+\s*\(.*\)\s*;$/.test(code2) ? s : ""));
   const recognised = reallyRecognised(line);
   if (!recognised && /;\s*\S/.test(body) && !/^for\s*\(/.test(body)) {
     const parts = splitStatements2(body);
@@ -35826,8 +37131,8 @@ function readLine(line, ctx) {
   return { lines: [line], rule: null, resolved: recognised };
 }
 function opens(t) {
-  const { code } = splitComment(t);
-  const c = code.trim();
+  const { code: code2 } = splitComment(t);
+  const c = code2.trim();
   if (/(?<![\w])::$/.test(c) || c === "::") return "::";
   if (c.endsWith("{") && !/^cpp\s*\{$/.test(c)) return "{";
   return null;
@@ -35910,9 +37215,9 @@ function closeByIndent(lines) {
   return out;
 }
 function ensureSetupLoop(lines, useBrace) {
-  const code = lines.map((l) => l.trim());
-  const hasSetup = code.some((t) => /^(?:conjure\s+setup\s*\(|to\s+setup\b|void\s+setup\s*\()/.test(t));
-  const hasLoop = code.some((t) => /^(?:conjure\s+loop\s*\(|to\s+loop\b|void\s+loop\s*\()/.test(t));
+  const code2 = lines.map((l) => l.trim());
+  const hasSetup = code2.some((t) => /^(?:conjure\s+setup\s*\(|to\s+setup\b|void\s+setup\s*\()/.test(t));
+  const hasLoop = code2.some((t) => /^(?:conjure\s+loop\s*\(|to\s+loop\b|void\s+loop\s*\()/.test(t));
   if (hasSetup && hasLoop) return { lines, changed: false };
   const loose = [];
   const kept = [];
@@ -37429,7 +38734,7 @@ function __esDecorate(ctor, descriptorIn, decorators, contextIn, initializers, e
     if (f3 !== void 0 && typeof f3 !== "function") throw new TypeError("Function expected");
     return f3;
   }
-  var kind = contextIn.kind, key = kind === "getter" ? "get" : kind === "setter" ? "set" : "value";
+  var kind2 = contextIn.kind, key = kind2 === "getter" ? "get" : kind2 === "setter" ? "set" : "value";
   var target = !descriptorIn && ctor ? contextIn["static"] ? ctor : ctor.prototype : null;
   var descriptor = descriptorIn || (target ? Object.getOwnPropertyDescriptor(target, contextIn.name) : {});
   var _, done = false;
@@ -37441,15 +38746,15 @@ function __esDecorate(ctor, descriptorIn, decorators, contextIn, initializers, e
       if (done) throw new TypeError("Cannot add initializers after decoration has completed");
       extraInitializers.push(accept(f3 || null));
     };
-    var result = (0, decorators[i])(kind === "accessor" ? { get: descriptor.get, set: descriptor.set } : descriptor[key], context);
-    if (kind === "accessor") {
+    var result = (0, decorators[i])(kind2 === "accessor" ? { get: descriptor.get, set: descriptor.set } : descriptor[key], context);
+    if (kind2 === "accessor") {
       if (result === void 0) continue;
       if (result === null || typeof result !== "object") throw new TypeError("Object expected");
       if (_ = accept(result.get)) descriptor.get = _;
       if (_ = accept(result.set)) descriptor.set = _;
       if (_ = accept(result.init)) initializers.unshift(_);
     } else if (_ = accept(result)) {
-      if (kind === "field") initializers.unshift(_);
+      if (kind2 === "field") initializers.unshift(_);
       else descriptor[key] = _;
     }
   }
@@ -37717,16 +39022,16 @@ function __importStar(mod) {
 function __importDefault(mod) {
   return mod && mod.__esModule ? mod : { default: mod };
 }
-function __classPrivateFieldGet(receiver, state, kind, f3) {
-  if (kind === "a" && !f3) throw new TypeError("Private accessor was defined without a getter");
+function __classPrivateFieldGet(receiver, state, kind2, f3) {
+  if (kind2 === "a" && !f3) throw new TypeError("Private accessor was defined without a getter");
   if (typeof state === "function" ? receiver !== state || !f3 : !state.has(receiver)) throw new TypeError("Cannot read private member from an object whose class did not declare it");
-  return kind === "m" ? f3 : kind === "a" ? f3.call(receiver) : f3 ? f3.value : state.get(receiver);
+  return kind2 === "m" ? f3 : kind2 === "a" ? f3.call(receiver) : f3 ? f3.value : state.get(receiver);
 }
-function __classPrivateFieldSet(receiver, state, value2, kind, f3) {
-  if (kind === "m") throw new TypeError("Private method is not writable");
-  if (kind === "a" && !f3) throw new TypeError("Private accessor was defined without a setter");
+function __classPrivateFieldSet(receiver, state, value2, kind2, f3) {
+  if (kind2 === "m") throw new TypeError("Private method is not writable");
+  if (kind2 === "a" && !f3) throw new TypeError("Private accessor was defined without a setter");
   if (typeof state === "function" ? receiver !== state || !f3 : !state.has(receiver)) throw new TypeError("Cannot write private member to an object whose class did not declare it");
-  return kind === "a" ? f3.call(receiver, value2) : f3 ? f3.value = value2 : state.set(receiver, value2), value2;
+  return kind2 === "a" ? f3.call(receiver, value2) : f3 ? f3.value = value2 : state.set(receiver, value2), value2;
 }
 function __classPrivateFieldIn(state, receiver) {
   if (receiver === null || typeof receiver !== "object" && typeof receiver !== "function") throw new TypeError("Cannot use 'in' operator on non-object");
@@ -37760,7 +39065,7 @@ function __addDisposableResource(env2, value2, async) {
   return value2;
 }
 function __disposeResources(env2) {
-  function fail2(e) {
+  function fail3(e) {
     env2.error = env2.hasError ? new _SuppressedError(e, env2.error, "An error was suppressed during disposal.") : e;
     env2.hasError = true;
   }
@@ -37772,12 +39077,12 @@ function __disposeResources(env2) {
         if (r.dispose) {
           var result = r.dispose.call(r.value);
           if (r.async) return s |= 2, Promise.resolve(result).then(next, function(e) {
-            fail2(e);
+            fail3(e);
             return next();
           });
         } else s |= 1;
       } catch (e) {
-        fail2(e);
+        fail3(e);
       }
     }
     if (s === 1) return env2.hasError ? Promise.reject(env2.error) : Promise.resolve();
@@ -38725,8 +40030,8 @@ ${cause.stack}`;
       * @param column - The column to filter on
       * @param values - The values array to filter with
       */
-      in(column, values) {
-        const cleanedValues = Array.from(new Set(values)).map((s) => {
+      in(column, values2) {
+        const cleanedValues = Array.from(new Set(values2)).map((s) => {
           if (typeof s === "string" && PostgrestReservedCharsRegexp.test(s)) return `"${s}"`;
           else return `${s}`;
         }).join(",");
@@ -38739,8 +40044,8 @@ ${cause.stack}`;
       * @param column - The column to filter on
       * @param values - The values array to filter with
       */
-      notIn(column, values) {
-        const cleanedValues = Array.from(new Set(values)).map((s) => {
+      notIn(column, values2) {
+        const cleanedValues = Array.from(new Set(values2)).map((s) => {
           if (typeof s === "string" && PostgrestReservedCharsRegexp.test(s)) return `"${s}"`;
           else return `${s}`;
         }).join(",");
@@ -39030,14 +40335,14 @@ ${cause.stack}`;
       * Otherwise, use the default value for the column. Only applies for bulk
       * inserts.
       */
-      insert(values, { count, defaultToNull = true } = {}) {
+      insert(values2, { count, defaultToNull = true } = {}) {
         var _this$fetch;
         const method = "POST";
         const { url, headers } = this.cloneRequestState();
         if (count) headers.append("Prefer", `count=${count}`);
         if (!defaultToNull) headers.append("Prefer", `missing=default`);
-        if (Array.isArray(values)) {
-          const columns = values.reduce((acc, x) => acc.concat(Object.keys(x)), []);
+        if (Array.isArray(values2)) {
+          const columns = values2.reduce((acc, x) => acc.concat(Object.keys(x)), []);
           if (columns.length > 0) {
             const uniqueColumns = [...new Set(columns)].map((column) => `"${column}"`);
             url.searchParams.set("columns", uniqueColumns.join(","));
@@ -39048,7 +40353,7 @@ ${cause.stack}`;
           url,
           headers,
           schema: this.schema,
-          body: values,
+          body: values2,
           fetch: (_this$fetch = this.fetch) !== null && _this$fetch !== void 0 ? _this$fetch : fetch
         });
       }
@@ -39137,7 +40442,7 @@ ${cause.stack}`;
       * // }
       * ```
       */
-      upsert(values, { onConflict, ignoreDuplicates = false, count, defaultToNull = true } = {}) {
+      upsert(values2, { onConflict, ignoreDuplicates = false, count, defaultToNull = true } = {}) {
         var _this$fetch2;
         const method = "POST";
         const { url, headers } = this.cloneRequestState();
@@ -39145,8 +40450,8 @@ ${cause.stack}`;
         if (onConflict !== void 0) url.searchParams.set("on_conflict", onConflict);
         if (count) headers.append("Prefer", `count=${count}`);
         if (!defaultToNull) headers.append("Prefer", "missing=default");
-        if (Array.isArray(values)) {
-          const columns = values.reduce((acc, x) => acc.concat(Object.keys(x)), []);
+        if (Array.isArray(values2)) {
+          const columns = values2.reduce((acc, x) => acc.concat(Object.keys(x)), []);
           if (columns.length > 0) {
             const uniqueColumns = [...new Set(columns)].map((column) => `"${column}"`);
             url.searchParams.set("columns", uniqueColumns.join(","));
@@ -39157,7 +40462,7 @@ ${cause.stack}`;
           url,
           headers,
           schema: this.schema,
-          body: values,
+          body: values2,
           fetch: (_this$fetch2 = this.fetch) !== null && _this$fetch2 !== void 0 ? _this$fetch2 : fetch
         });
       }
@@ -39182,7 +40487,7 @@ ${cause.stack}`;
       * `"estimated"`: Uses exact count for low numbers and planned count for high
       * numbers.
       */
-      update(values, { count } = {}) {
+      update(values2, { count } = {}) {
         var _this$fetch3;
         const method = "PATCH";
         const { url, headers } = this.cloneRequestState();
@@ -39192,7 +40497,7 @@ ${cause.stack}`;
           url,
           headers,
           schema: this.schema,
-          body: values,
+          body: values2,
           fetch: (_this$fetch3 = this.fetch) !== null && _this$fetch3 !== void 0 ? _this$fetch3 : fetch
         });
       }
@@ -39636,9 +40941,9 @@ var require_serializer = __commonJS({
       }
       _binaryDecode(buffer) {
         const view = new DataView(buffer);
-        const kind = view.getUint8(0);
+        const kind2 = view.getUint8(0);
         const decoder3 = new TextDecoder();
-        switch (kind) {
+        switch (kind2) {
           case this.KINDS.userBroadcast:
             return this._decodeUserBroadcast(buffer, view, decoder3);
         }
@@ -40670,8 +41975,8 @@ var require_RealtimeChannel = __commonJS({
       _trigger(type, payload, ref) {
         var _a, _b;
         const typeLower = type.toLocaleLowerCase();
-        const { close, error, leave, join: join5 } = constants_1.CHANNEL_EVENTS;
-        const events = [close, error, leave, join5];
+        const { close, error, leave, join: join7 } = constants_1.CHANNEL_EVENTS;
+        const events = [close, error, leave, join7];
         if (ref && events.indexOf(typeLower) >= 0 && ref !== this._joinRef()) {
           return;
         }
@@ -41005,7 +42310,7 @@ Option 2: Install and provide the "ws" package:
        * @param code A numeric status code to send on disconnect.
        * @param reason A custom reason for the disconnect.
        */
-      disconnect(code, reason) {
+      disconnect(code2, reason) {
         if (this.isDisconnecting()) {
           return;
         }
@@ -41019,8 +42324,8 @@ Option 2: Install and provide the "ws" package:
             this._setConnectionState("disconnected");
           };
           if (typeof this.conn.close === "function") {
-            if (code) {
-              this.conn.close(code, reason !== null && reason !== void 0 ? reason : "");
+            if (code2) {
+              this.conn.close(code2, reason !== null && reason !== void 0 ? reason : "");
             } else {
               this.conn.close();
             }
@@ -41061,8 +42366,8 @@ Option 2: Install and provide the "ws" package:
        *
        * For customized logging, `this.logger` can be overridden.
        */
-      log(kind, msg, data) {
-        this.logger(kind, msg, data);
+      log(kind2, msg, data) {
+        this.logger(kind2, msg, data);
       }
       /**
        * Returns the current state of the socket.
@@ -44569,12 +45874,12 @@ var require_errors = __commonJS({
     exports.isAuthRetryableFetchError = isAuthRetryableFetchError;
     exports.isAuthWeakPasswordError = isAuthWeakPasswordError;
     var AuthError = class extends Error {
-      constructor(message, status2, code) {
+      constructor(message, status2, code2) {
         super(message);
         this.__isAuthError = true;
         this.name = "AuthError";
         this.status = status2;
-        this.code = code;
+        this.code = code2;
       }
     };
     exports.AuthError = AuthError;
@@ -44582,11 +45887,11 @@ var require_errors = __commonJS({
       return typeof error === "object" && error !== null && "__isAuthError" in error;
     }
     var AuthApiError = class extends AuthError {
-      constructor(message, status2, code) {
-        super(message, status2, code);
+      constructor(message, status2, code2) {
+        super(message, status2, code2);
         this.name = "AuthApiError";
         this.status = status2;
-        this.code = code;
+        this.code = code2;
       }
     };
     exports.AuthApiError = AuthApiError;
@@ -44602,8 +45907,8 @@ var require_errors = __commonJS({
     };
     exports.AuthUnknownError = AuthUnknownError;
     var CustomAuthError = class extends AuthError {
-      constructor(message, name, status2, code) {
-        super(message, status2, code);
+      constructor(message, name, status2, code2) {
+        super(message, status2, code2);
         this.name = name;
         this.status = status2;
       }
@@ -46054,12 +47359,12 @@ var require_webauthn_errors = __commonJS({
     exports.identifyAuthenticationError = identifyAuthenticationError;
     var webauthn_1 = require_webauthn();
     var WebAuthnError = class extends Error {
-      constructor({ message, code, cause, name }) {
+      constructor({ message, code: code2, cause, name }) {
         var _a;
         super(message, { cause });
         this.__isWebAuthnError = true;
         this.name = (_a = name !== null && name !== void 0 ? name : cause instanceof Error ? cause.name : void 0) !== null && _a !== void 0 ? _a : "Unknown Error";
-        this.code = code;
+        this.code = code2;
       }
     };
     exports.WebAuthnError = WebAuthnError;
@@ -49941,9 +51246,9 @@ __export(micro_brain_exports, {
 async function initMicroBrainCache() {
   if (typeof window !== "undefined" && "caches" in window) {
     try {
-      const cache3 = await window.caches.open(MICRO_BRAIN_CACHE_KEY);
-      if (!await cache3.match("/__sdev_micro_brain_weights.bin")) {
-        await cache3.put(
+      const cache4 = await window.caches.open(MICRO_BRAIN_CACHE_KEY);
+      if (!await cache4.match("/__sdev_micro_brain_weights.bin")) {
+        await cache4.put(
           "/__sdev_micro_brain_weights.bin",
           new Response(new Blob([new Float32Array(12 * 64).buffer], { type: "application/octet-stream" }), {
             headers: { "Content-Type": "application/octet-stream", "X-Sdev-Micro-Brain": MICRO_BRAIN_VERSION }
@@ -50349,10 +51654,10 @@ async function sendEmailCode(email, allowCreate) {
   });
   if (error) throw new Error(explain(error.message));
 }
-async function verifyEmailCode(email, code) {
+async function verifyEmailCode(email, code2) {
   const { data, error } = await supabase.auth.verifyOtp({
     email: email.trim(),
-    token: code.trim(),
+    token: code2.trim(),
     type: "email"
   });
   if (error) throw new Error(explain(error.message));
@@ -51481,7 +52786,11 @@ var init_compiler = __esm({
 // src/lang-bridge/native/codegen-x64.mjs
 var codegen_x64_exports = {};
 __export(codegen_x64_exports, {
-  generateAsm: () => generateAsm
+  elemTypeOf: () => elemTypeOf,
+  generateAsm: () => generateAsm,
+  inferFnTypes: () => inferFnTypes,
+  tomeValKey: () => tomeValKey,
+  typeOf: () => typeOf
 });
 function f64bits(v) {
   const b = new DataView(new ArrayBuffer(8));
@@ -51667,7 +52976,8 @@ function inferFnTypes(funcs, mainBody = [], classes = null) {
 function emitExpr2(e, em, locals, tys = /* @__PURE__ */ new Map(), fnTypes = /* @__PURE__ */ new Map()) {
   switch (e.k) {
     case "num":
-      em.L(`    movq $${e.v | 0}, %rax`);
+      if (e.v === (e.v | 0)) em.L(`    movq $${e.v}, %rax`);
+      else em.L(`    movabsq $${BigInt.asIntN(64, BigInt(Math.trunc(e.v)))}, %rax`);
       return;
     case "fnum":
       em.L(`    movabsq $${f64bits(e.v)}, %rax`);
@@ -51779,8 +53089,8 @@ function emitExpr2(e, em, locals, tys = /* @__PURE__ */ new Map(), fnTypes = /* 
         const lf = typeOf(e.l, tys, fnTypes) === "float";
         const rf = typeOf(e.r, tys, fnTypes) === "float";
         const FOPS = { "+": "addsd", "-": "subsd", "*": "mulsd", "/": "divsd" };
-        const FCMP = { "is": "sete", "isnot": "setne", "<": "setb", ">": "seta", "<=": "setbe", ">=": "setae" };
-        if ((lf || rf) && (FOPS[e.op] || FCMP[e.op])) {
+        const FCMP2 = { "is": "sete", "isnot": "setne", "<": "setb", ">": "seta", "<=": "setbe", ">=": "setae" };
+        if ((lf || rf) && (FOPS[e.op] || FCMP2[e.op])) {
           emitFloatExpr(e.l, em, locals, tys, fnTypes);
           em.L("    pushq %rax");
           emitFloatExpr(e.r, em, locals, tys, fnTypes);
@@ -51792,7 +53102,7 @@ function emitExpr2(e, em, locals, tys = /* @__PURE__ */ new Map(), fnTypes = /* 
             em.L("    movq %xmm0, %rax");
           } else {
             em.L("    ucomisd %xmm1, %xmm0");
-            em.L(`    ${FCMP[e.op]} %al`);
+            em.L(`    ${FCMP2[e.op]} %al`);
             em.L("    movzbq %al, %rax");
           }
           return;
@@ -52668,6 +53978,55 @@ var init_codegen_x64 = __esm({
   }
 });
 
+// src/lang-bridge/native/native-files.mjs
+import { readFileSync as readFileSync5, existsSync as existsSync5, mkdirSync as mkdirSync4, writeFileSync as writeFileSync7 } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname as dirname4, join as join3 } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createHash } from "node:crypto";
+function nativeText(name) {
+  const files = embedded();
+  if (files && typeof files[name] === "string") return files[name];
+  return readFileSync5(join3(HERE, name), "utf8");
+}
+function cache3() {
+  if (cacheDir) return cacheDir;
+  const files = embedded();
+  const hash = createHash("sha256").update(JSON.stringify(files)).digest("hex").slice(0, 16);
+  cacheDir = join3(tmpdir(), `sdev-native-${hash}`);
+  mkdirSync4(cacheDir, { recursive: true });
+  for (const [name, text2] of Object.entries(files)) {
+    const p = join3(cacheDir, name);
+    if (!existsSync5(p) || readFileSync5(p, "utf8") !== text2) writeFileSync7(p, text2);
+  }
+  return cacheDir;
+}
+function nativePath(name) {
+  const files = embedded();
+  if (files && typeof files[name] === "string") return join3(cache3(), name);
+  return join3(HERE, name);
+}
+function nativeIncludeDir() {
+  return dirname4(nativePath("sdev.h"));
+}
+var HERE, embedded, cacheDir;
+var init_native_files = __esm({
+  "src/lang-bridge/native/native-files.mjs"() {
+    HERE = (() => {
+      let here = ".";
+      try {
+        here = dirname4(fileURLToPath(import.meta.url));
+      } catch {
+      }
+      if (existsSync5(join3(here, "sdev.h"))) return here;
+      const repo = join3(process.cwd(), "src/lang-bridge/native");
+      return existsSync5(join3(repo, "sdev.h")) ? repo : here;
+    })();
+    embedded = () => globalThis.__SDEV_NATIVE_FILES__ ?? null;
+    cacheDir = null;
+  }
+});
+
 // src/lang-bridge/native/arm64.mjs
 var arm64_exports = {};
 __export(arm64_exports, {
@@ -53013,15 +54372,16 @@ __export(link_exports, {
   nativeTarget: () => nativeTarget
 });
 import { spawnSync } from "node:child_process";
-import { writeFileSync as writeFileSync7, mkdirSync as mkdirSync4, mkdtempSync, rmSync as rmSync2 } from "node:fs";
-import { tmpdir, arch } from "node:os";
-import { dirname as dirname4, resolve as resolve7 } from "node:path";
-import { fileURLToPath } from "node:url";
+import { writeFileSync as writeFileSync8, mkdirSync as mkdirSync5, mkdtempSync, rmSync as rmSync2 } from "node:fs";
+import { tmpdir as tmpdir2, arch } from "node:os";
+import { dirname as dirname5, resolve as resolve7 } from "node:path";
+import { fileURLToPath as fileURLToPath2 } from "node:url";
 function runtimePath(file, envName) {
   if (process.env[envName]) return resolve7(process.env[envName]);
+  if (globalThis.__SDEV_NATIVE_FILES__?.[file]) return nativePath(file);
   try {
     const u = import.meta.url;
-    if (u) return resolve7(dirname4(fileURLToPath(u)), file);
+    if (u) return resolve7(dirname5(fileURLToPath2(u)), file);
   } catch {
   }
   return resolve7(typeof __dirname !== "undefined" ? __dirname : ".", file);
@@ -53054,19 +54414,19 @@ function link(asmText, outPath, opts = {}) {
   const as = opts.as || tools.as;
   const ld = opts.ld || tools.ld;
   const ownTmp = !opts.tmpDir;
-  const tmp = opts.tmpDir || mkdtempSync(resolve7(tmpdir(), "sdev-link-"));
-  mkdirSync4(tmp, { recursive: true });
-  mkdirSync4(dirname4(resolve7(outPath)), { recursive: true });
+  const tmp = opts.tmpDir || mkdtempSync(resolve7(tmpdir2(), "sdev-link-"));
+  mkdirSync5(tmp, { recursive: true });
+  mkdirSync5(dirname5(resolve7(outPath)), { recursive: true });
   const progS = resolve7(tmp, "_sdev_prog.s");
   const progO = resolve7(tmp, "_sdev_prog.o");
   const rtO = resolve7(tmp, "_sdev_runtime.o");
   try {
     if (target === "arm64") {
-      writeFileSync7(progS, translateToArm64(asmText));
+      writeFileSync8(progS, translateToArm64(asmText));
       run(as, ["-o", progO, progS]);
       run(as, ["-o", rtO, RUNTIME_ARM64_S]);
     } else {
-      writeFileSync7(progS, asmText);
+      writeFileSync8(progS, asmText);
       run(as, ["--64", "-o", progO, progS]);
       run(as, ["--64", "-o", rtO, RUNTIME_S]);
     }
@@ -53079,6 +54439,7 @@ function link(asmText, outPath, opts = {}) {
 var RUNTIME_S, RUNTIME_ARM64_S, NATIVE_TARGETS;
 var init_link = __esm({
   "src/lang-bridge/native/link.mjs"() {
+    init_native_files();
     init_arm64();
     RUNTIME_S = runtimePath("runtime.s", "SDEV_RUNTIME_S");
     RUNTIME_ARM64_S = runtimePath("runtime-arm64.s", "SDEV_RUNTIME_ARM64_S");
@@ -53086,16 +54447,2403 @@ var init_link = __esm({
   }
 });
 
+// src/lang-bridge/native/codegen-baremetal.mjs
+function prelude() {
+  if (!preludeAsts.has(A.name)) {
+    const files = ["prelude-aarch64.sdev", "runtime-common.sdev", "runtime-float.sdev", A.RUNTIME_SDEV];
+    const asts = files.flatMap((f3) => parseWithKinds(nativeText(f3)).ast);
+    foldConstants(asts);
+    preludeAsts.set(A.name, asts);
+  }
+  return preludeAsts.get(A.name);
+}
+function f64bits2(v) {
+  F64.setFloat64(0, v, true);
+  return F64.getBigUint64(0, true);
+}
+function noFloat(e, tys, what, line) {
+  if (kind(e, tys) === "float") throw unsupported(what, line);
+}
+function emitFloatArg(e, em, locals, tys, fn2) {
+  if (kind(e, tys) !== "float") {
+    throw fail2(`${fn2}() takes a float${e.line ? ` (line ${e.line})` : ""}; turn an integer into one with i2f()`);
+  }
+  emitExpr3(e, em, locals, tys);
+}
+function floatOperands(e, tys, em) {
+  const lf = kind(e.l, tys) === "float";
+  const rf = kind(e.r, tys) === "float";
+  if (lf !== rf) {
+    const line = e.line || em.line;
+    throw fail2(`\`${e.op === "isnot" ? "is not" : e.op}\` between a float and an integer${line ? ` (line ${line})` : ""}: turn the integer into a float with i2f() (or the float into an integer with f2i())`);
+  }
+  if (lf && (e.op === "%" || e.op === "and" || e.op === "or")) throw unsupported(`operator ${e.op} on floats`, e.line);
+  return lf;
+}
+function unsupported(what, line) {
+  const at = line ? ` (line ${line})` : "";
+  return new Unsupported(`native ${A.name}: ${what} is not supported on the bare-metal target yet${at}`);
+}
+function fail2(msg) {
+  return new Error(`native ${A.name}: ${msg}`);
+}
+function isStr(e, tys) {
+  return kind(e, tys) === "str";
+}
+function isJoin(e, tys) {
+  return e.k === "bin" && e.op === "+" && (isStr(e.l, tys) || isStr(e.r, tys) || isJoin(e.l, tys) || isJoin(e.r, tys));
+}
+function joinPieces(e, tys) {
+  return isJoin(e, tys) ? [...joinPieces(e.l, tys), ...joinPieces(e.r, tys)] : [e];
+}
+function emitCallWith(em, label, argEmitters) {
+  for (let i = argEmitters.length - 1; i >= 0; i--) {
+    const reg2 = argEmitters[i]();
+    if (typeof reg2 === "string") A.pushReg(em, reg2);
+    else em.push();
+  }
+  em.call(label);
+  if (argEmitters.length) A.drop(em, argEmitters.length);
+}
+function rtLabel(em, name) {
+  return em.functions.get(name).label;
+}
+function callRuntime(em, name) {
+  emitCallWith(em, rtLabel(em, name), [() => {
+  }]);
+}
+function emitStrExpr2(e, em, locals, tys) {
+  const k = kind(e, tys);
+  if (k === "list") throw unsupported("turning a list into text (use join)", e.line);
+  if (k === "tome") throw unsupported("tomes", e.line);
+  emitExpr3(e, em, locals, tys);
+  if (k === "float") callRuntime(em, "__rt_str_float");
+  else if (k !== "str") emitCallWith(em, rtLabel(em, "__rt_str_int"), [() => {
+  }]);
+}
+function checkIndexable(target, tys, line) {
+  const k = kind(target, tys);
+  if (k === "tome") throw unsupported("tomes", line);
+  if (k === "str") throw unsupported("indexing text (use ord(s, i) or substr(s, i, 1))", line);
+}
+function emitBuiltin2(e, em, locals, tys) {
+  const a = e.args;
+  const n = e.name;
+  if (NO_BUILTIN[n]) throw unsupported(NO_BUILTIN[n], e.line);
+  const need = (k2) => {
+    if (a.length !== k2) throw fail2(`${n} takes ${k2} argument(s), got ${a.length}`);
+  };
+  switch (n) {
+    case "length":
+    case "len":
+      need(1);
+      if (kind(a[0], tys) === "tome") throw unsupported("tomes", e.line);
+      emitExpr3(a[0], em, locals, tys);
+      A.load(em);
+      return true;
+    case "str":
+    case "text":
+      need(1);
+      emitStrExpr2(a[0], em, locals, tys);
+      return true;
+    case "int":
+      need(1);
+      if (kind(a[0], tys) === "str") emitCallWith(em, rtLabel(em, "__rt_int"), [() => emitExpr3(a[0], em, locals, tys)]);
+      else {
+        emitExpr3(a[0], em, locals, tys);
+        if (kind(a[0], tys) === "float") A.fUnary(em, "f2i");
+      }
+      return true;
+    case "abs":
+      need(1);
+      noFloat(a[0], tys, "abs() of a float (use fabs)", e.line);
+      emitExpr3(a[0], em, locals, tys);
+      A.abs(em);
+      return true;
+    case "min":
+    case "max":
+      need(2);
+      for (const x of a) noFloat(x, tys, `${n}() of floats`, e.line);
+      emitPair(a[0], a[1], em, locals, tys);
+      A.minmax(em, n === "min");
+      return true;
+  }
+  if (FLOAT_UNARY.has(n)) {
+    need(1);
+    emitFloatArg(a[0], em, locals, tys, n);
+    A.fUnary(em, n);
+    return true;
+  }
+  if (FLOAT_CALLS[n]) {
+    const [k2, fn3] = FLOAT_CALLS[n];
+    need(k2);
+    emitCallWith(em, rtLabel(em, fn3), a.map((arg) => () => emitFloatArg(arg, em, locals, tys, n)));
+    return true;
+  }
+  switch (n) {
+    case "__f64":
+      need(2);
+      if (!wholeNumber(a[0]) || !wholeNumber(a[1])) throw fail2("__f64() takes two whole-number literals");
+      em.imm(BigInt(a[0].v) << 32n | BigInt(a[1].v));
+      return true;
+    case "__as_float":
+    case "__as_bits":
+      need(1);
+      emitExpr3(a[0], em, locals, tys);
+      return true;
+    case "i2f":
+      need(1);
+      if (kind(a[0], tys) === "float") throw fail2(`i2f() takes an integer, got a float${e.line ? ` (line ${e.line})` : ""}`);
+      emitExpr3(a[0], em, locals, tys);
+      A.fUnary(em, "i2f");
+      return true;
+    case "f2i":
+      need(1);
+      emitFloatArg(a[0], em, locals, tys, n);
+      A.fUnary(em, "f2i");
+      return true;
+    case "fbyte":
+      need(2);
+      if (kind(a[0], tys) !== "float") emitFloatArg(a[0], em, locals, tys, n);
+      emitPair(a[0], a[1], em, locals, tys);
+      A.fbyte(em);
+      return true;
+    case "num":
+      need(1);
+      emitCallWith(em, rtLabel(em, "__rt_num"), [() => emitStrExpr2(a[0], em, locals, tys)]);
+      return true;
+  }
+  const rt = RT_BUILTINS[n];
+  if (!rt) return false;
+  const [k, fn2, kinds] = rt;
+  need(k);
+  emitCallWith(em, rtLabel(em, fn2), a.map((arg, i) => () => kinds[i] === "s" ? emitStrExpr2(arg, em, locals, tys) : emitExpr3(arg, em, locals, tys)));
+  return true;
+}
+function emitElementAddr(em) {
+  A.elementAddr(em, rtLabel(em, "__rt_index_fault"));
+}
+function isSimple(e, em, locals) {
+  if (e.k === "num") return Number.isInteger(e.v);
+  if (e.k === "fnum" || e.k === "str") return true;
+  return e.k === "ident" && (locals && locals.has(e.name) || em.knownGlobals.has(e.name));
+}
+function emitSimple(e, r, em, locals) {
+  if (e.k === "num") A.imm(em, e.v, r);
+  else if (e.k === "fnum") A.imm(em, f64bits2(e.v), r);
+  else if (e.k === "str") A.addr(em, r, em.strLabel(e.v));
+  else if (locals && locals.has(e.name)) A.loadLocal(em, locals.get(e.name), r);
+  else A.loadGlobal(em, em.globalLabel(e.name), r);
+}
+function emitPair(l, r, em, locals, tys) {
+  if (isSimple(r, em, locals)) {
+    emitExpr3(l, em, locals, tys);
+    emitSimple(r, 1, em, locals);
+  } else if (isSimple(l, em, locals)) {
+    emitExpr3(r, em, locals, tys);
+    A.mov(em, 1, 0);
+    emitSimple(l, 0, em, locals);
+  } else {
+    emitExpr3(l, em, locals, tys);
+    em.push();
+    emitExpr3(r, em, locals, tys);
+    A.mov(em, 1, 0);
+    em.pop(0);
+  }
+}
+function regHome(e, locals) {
+  if (e.k !== "ident" || !locals || !locals.has(e.name)) return null;
+  const home = locals.get(e.name);
+  return typeof home === "string" ? home : null;
+}
+function emitOperands(l, r, em, locals, tys) {
+  const lr = regHome(l, locals);
+  const rr = regHome(r, locals);
+  if (rr) {
+    if (!lr) emitExpr3(l, em, locals, tys);
+    return [lr || A.R[0], rr];
+  }
+  if (lr) {
+    if (isSimple(r, em, locals)) emitSimple(r, 1, em, locals);
+    else emitExpr3(r, em, locals, tys);
+    return [lr, isSimple(r, em, locals) ? A.R[1] : A.R[0]];
+  }
+  emitPair(l, r, em, locals, tys);
+  return [A.R[0], A.R[1]];
+}
+function checkNumeric(e, tys) {
+  for (const side of [e.l, e.r]) {
+    const k = kind(side, tys);
+    if (k === "list" && e.op !== "is" && e.op !== "isnot") throw unsupported(`operator ${e.op} on lists`, e.line);
+  }
+}
+function isPlainCompare(e, tys) {
+  return e.k === "bin" && CMP_OPS.has(e.op) && !isStr(e.l, tys) && !isStr(e.r, tys);
+}
+function emitCondJump(e, label, ifTrue, em, locals, tys) {
+  if (e.k === "un" && e.op === "not") return emitCondJump(e.x, label, !ifTrue, em, locals, tys);
+  if (e.k === "bin" && (e.op === "and" || e.op === "or")) {
+    if (e.op === "and" !== ifTrue) {
+      emitCondJump(e.l, label, ifTrue, em, locals, tys);
+      emitCondJump(e.r, label, ifTrue, em, locals, tys);
+    } else {
+      const skip2 = em.gensym("cond");
+      emitCondJump(e.l, skip2, !ifTrue, em, locals, tys);
+      emitCondJump(e.r, label, ifTrue, em, locals, tys);
+      em.label(skip2);
+    }
+    return;
+  }
+  if (isPlainCompare(e, tys) && floatOperands(e, tys, em)) {
+    const [a, b] = emitOperands(e.l, e.r, em, locals, tys);
+    A.fbranch(em, e.op, label, ifTrue, a, b);
+    return;
+  }
+  if (isPlainCompare(e, tys)) {
+    checkNumeric(e, tys);
+    if (wholeNumber(e.r) && A.branchImmOk(e.op, e.r.v)) {
+      const lr = regHome(e.l, locals);
+      if (!lr) emitExpr3(e.l, em, locals, tys);
+      A.branch(em, e.op, label, ifTrue, e.r.v, lr || A.R[0]);
+    } else {
+      const [a, b] = emitOperands(e.l, e.r, em, locals, tys);
+      A.branch(em, e.op, label, ifTrue, void 0, a, b);
+    }
+    return;
+  }
+  emitExpr3(e, em, locals, tys);
+  (ifTrue ? A.bnez : A.beqz)(em, label);
+}
+function emitExpr3(e, em, locals, tys) {
+  switch (e.k) {
+    case "num":
+      if (!Number.isInteger(e.v)) throw unsupported("a fractional number", e.line);
+      em.imm(e.v);
+      return;
+    case "fnum":
+      em.imm(f64bits2(e.v));
+      return;
+    case "str":
+      A.addr(em, 0, em.strLabel(e.v));
+      return;
+    case "ident":
+      if (locals && locals.has(e.name)) {
+        A.loadLocal(em, locals.get(e.name), 0);
+      } else {
+        if (!em.knownGlobals.has(e.name)) {
+          throw fail2(`unknown name ${e.name}${e.line ? ` (line ${e.line})` : ""} \u2014 it is never set`);
+        }
+        A.loadGlobal(em, em.globalLabel(e.name));
+      }
+      return;
+    case "un":
+      emitExpr3(e.x, em, locals, tys);
+      if (e.op === "-" && kind(e.x, tys) === "float") {
+        A.fUnary(em, "fneg");
+        return;
+      }
+      if (e.op === "-") {
+        A.neg(em);
+        return;
+      }
+      if (e.op === "not") {
+        A.not(em);
+        return;
+      }
+      throw unsupported(`unary ${e.op}`, e.line);
+    case "bin": {
+      if (e.op === "+" && (e.l.k === "list" || e.r.k === "list")) {
+        return emitExpr3({ k: "call", name: "list_concat_two", args: [e.l, e.r], line: e.line }, em, locals, tys);
+      }
+      if (e.op === "+" && kind(e, tys) === "str") {
+        emitCallWith(em, rtLabel(em, "__rt_concat"), [
+          () => emitStrExpr2(e.l, em, locals, tys),
+          () => emitStrExpr2(e.r, em, locals, tys)
+        ]);
+        return;
+      }
+      if ((e.op === "is" || e.op === "isnot") && (isStr(e.l, tys) || isStr(e.r, tys))) {
+        const asText = (x) => () => kind(x, tys) === "int" ? emitExpr3(x, em, locals, tys) : emitStrExpr2(x, em, locals, tys);
+        emitCallWith(em, rtLabel(em, "__rt_str_eq"), [asText(e.l), asText(e.r)]);
+        if (e.op === "isnot") A.xor1(em);
+        return;
+      }
+      if (floatOperands(e, tys, em)) {
+        const [a2, b2] = emitOperands(e.l, e.r, em, locals, tys);
+        if (FLOAT_OPS.has(e.op)) A.fbinop(em, e.op, a2, b2);
+        else if (CMP_OPS.has(e.op)) A.fcompare(em, e.op, a2, b2);
+        else throw unsupported(`operator ${e.op} on floats`, e.line);
+        return;
+      }
+      checkNumeric(e, tys);
+      if (e.op === "and" || e.op === "or") {
+        const short = em.gensym(e.op);
+        emitExpr3(e.l, em, locals, tys);
+        (e.op === "and" ? A.beqz : A.bnez)(em, short);
+        emitExpr3(e.r, em, locals, tys);
+        em.label(short);
+        A.bool(em);
+        return;
+      }
+      if (wholeNumber(e.r) && A.immOk(e.op, e.r.v)) {
+        const lr = regHome(e.l, locals);
+        if (!lr) emitExpr3(e.l, em, locals, tys);
+        A.binopImm(em, e.op, e.r.v, lr || A.R[0]);
+        return;
+      }
+      const [a, b] = emitOperands(e.l, e.r, em, locals, tys);
+      if (!A.binop(em, e.op, a, b)) throw unsupported(`operator ${e.op}`, e.line);
+      return;
+    }
+    case "list": {
+      emitCallWith(em, rtLabel(em, "__rt_list"), [() => em.imm(e.items.length)]);
+      em.push();
+      e.items.forEach((it, i) => {
+        emitExpr3(it, em, locals, tys);
+        A.storeListItem(em, i);
+      });
+      em.pop(0);
+      return;
+    }
+    case "index": {
+      checkIndexable(e.target, tys, e.line);
+      const [a, b] = emitOperands(e.target, e.idx, em, locals, tys);
+      A.loadElement(em, rtLabel(em, "__rt_index_fault"), a, b);
+      return;
+    }
+    case "call": {
+      if (HW_INTRINSICS.has(e.name)) return emitIntrinsic(e, em, locals, tys);
+      if (emitBuiltin2(e, em, locals, tys)) return;
+      const info = em.functions.get(e.name);
+      if (!info) throw unsupported(`calling ${e.name}() (not a function in this program or a hardware intrinsic)`, e.line);
+      if (e.args.length !== info.arity) {
+        throw fail2(`${e.name} takes ${info.arity} argument(s), got ${e.args.length}`);
+      }
+      emitCallWith(em, info.label, e.args.map((a) => () => regHome(a, locals) || emitExpr3(a, em, locals, tys)));
+      return;
+    }
+    case "ref": {
+      const info = em.functions.get(e.name);
+      if (!info) throw unsupported(`ref ${e.name} (not a function in this program)`, e.line);
+      A.addr(em, 0, info.label);
+      return;
+    }
+    case "callv": {
+      for (let i = e.args.length - 1; i >= 0; i--) {
+        emitExpr3(e.args[i], em, locals, tys);
+        em.push();
+      }
+      emitExpr3(e.target, em, locals, tys);
+      A.callR0(em);
+      if (e.args.length) A.drop(em, e.args.length);
+      return;
+    }
+    default:
+      throw unsupported(describe(e), e.line);
+  }
+}
+function describe(e) {
+  return {
+    tome: "tomes",
+    lambda: "closures (`make` \u2026 `end`)",
+    new: "objects",
+    field: "fields",
+    mcall: "method calls"
+  }[e.k] || `the expression kind "${e.k}"`;
+}
+function arity(e, n) {
+  if (e.args.length !== n) throw fail2(`${e.name} takes ${n} argument(s), got ${e.args.length}`);
+}
+function emitIntrinsic(e, em, locals, tys) {
+  const n = A.INTRINSICS[e.name];
+  if (C_FFI.has(e.name)) return emitCFfi(e, em, locals, tys);
+  if (n === void 0) {
+    const why = A.MISSING && A.MISSING[e.name];
+    throw new Unsupported(`native ${A.name}: ${e.name}() is not supported on the ${A.name} target yet${why ? ` (${why})` : ""}${e.line ? ` (line ${e.line})` : ""}`);
+  }
+  arity(e, n);
+  if (e.name === "task_spawn") {
+    const fn2 = e.args[0];
+    if (fn2.k === "ref") {
+      const info = em.functions.get(fn2.name);
+      if (info && info.arity !== 1) {
+        throw fail2(`task_spawn runs ${fn2.name} with one argument, but it takes ${info.arity} (write: to ${fn2.name} with arg)`);
+      }
+    }
+  }
+  if (e.name === "sysreg_read" || e.name === "sysreg_write" || e.name === "link_addr") {
+    const lit = e.args[0];
+    const what = e.name === "link_addr" ? "symbol" : "register";
+    if (lit.k !== "str" || !/^[A-Za-z_][A-Za-z0-9_.]*$/.test(lit.v)) {
+      throw fail2(`${e.name}() needs the ${what}'s name as a text literal, e.g. ${e.name}("${e.name === "link_addr" ? "__uart_base" : A.sysregExample}"${e.name === "sysreg_write" ? ", v" : ""})`);
+    }
+    if (e.name === "link_addr") {
+      if (!em.symbols.has(lit.v)) em.symbols.set(lit.v, `.Lsym_${em.symbols.size}`);
+      A.linkAddr(em, em.symbols.get(lit.v));
+    } else if (e.name === "sysreg_read") A.sysregRead(em, lit.v);
+    else {
+      emitExpr3(e.args[1], em, locals, tys);
+      A.sysregWrite(em, lit.v);
+    }
+    return;
+  }
+  if (A.SDEV_CALL[e.name]) {
+    emitCallWith(em, rtLabel(em, A.SDEV_CALL[e.name]), e.args.map((a) => () => regHome(a, locals) || emitExpr3(a, em, locals, tys)));
+    return;
+  }
+  if (e.name === "asm") {
+    if (e.args[0].k !== "str") throw fail2(`asm() needs a text literal, e.g. asm("${A.asmExample}")`);
+    for (const ins of e.args[0].v.split(/[;\n]/)) {
+      const t = ins.trim();
+      if (t) em.I(t);
+    }
+    em.imm(0);
+    return;
+  }
+  if (MEMORY_OPS.has(e.name)) return emitMemory(e, em, locals, tys);
+  if (n === 1) emitExpr3(e.args[0], em, locals, tys);
+  else if (n > 1) {
+    const computed = e.args.map((a, i) => i).filter((i) => !isSimple(e.args[i], em, locals));
+    if (computed.length === 1) {
+      emitExpr3(e.args[computed[0]], em, locals, tys);
+      A.mov(em, computed[0] + 1, 0);
+    } else {
+      computed.forEach((i) => {
+        emitExpr3(e.args[i], em, locals, tys);
+        em.push();
+      });
+      for (let k = computed.length - 1; k >= 0; k--) em.pop(computed[k] + 1);
+    }
+    e.args.forEach((a, i) => {
+      if (!computed.includes(i)) emitSimple(a, i + 1, em, locals);
+    });
+  }
+  A.intrinsic(em, e.name);
+}
+function emitMemory(e, em, locals, tys) {
+  const store = e.name.startsWith("poke");
+  let base = e.args[0];
+  let off = 0;
+  if (base.k === "bin" && (base.op === "+" || base.op === "-") && wholeNumber(base.r)) {
+    const o = base.op === "+" ? base.r.v : -base.r.v;
+    if (A.memOffsetOk(e.name, o)) {
+      off = o;
+      base = base.l;
+    }
+  }
+  if (!store) {
+    const br2 = regHome(base, locals);
+    if (!br2) emitExpr3(base, em, locals, tys);
+    A.loadAt(em, e.name, br2 || A.R[0], off);
+    return;
+  }
+  const val = e.args[1];
+  let br = regHome(base, locals);
+  let vr = val.k === "num" && val.v === 0 ? A.ZERO : regHome(val, locals);
+  if (br && !vr) {
+    emitExpr3(val, em, locals, tys);
+    vr = A.R[0];
+  } else if (!br && vr) {
+    emitExpr3(base, em, locals, tys);
+    br = A.R[0];
+  } else if (!br && !vr) {
+    emitPair(base, val, em, locals, tys);
+    br = A.R[0];
+    vr = A.R[1];
+  }
+  A.storeAt(em, e.name, br, off, vr);
+  em.imm(0);
+}
+function emitCFfi(e, em, locals, tys) {
+  const a = e.args;
+  const line = e.line ? ` (line ${e.line})` : "";
+  switch (e.name) {
+    case "c_fn": {
+      arity(e, 1);
+      if (a[0].k !== "str" || !C_SYMBOL.test(a[0].v)) {
+        throw fail2(`c_fn() needs the C function's name as a text literal, e.g. c_fn("strlen")${line}`);
+      }
+      em.externs.add(a[0].v);
+      A.addr(em, 0, a[0].v);
+      return;
+    }
+    case "c_mock":
+      arity(e, 2);
+      em.imm(0);
+      return;
+    case "c_call": {
+      arity(e, 2);
+      if (a[1].k !== "list") throw fail2(`c_call() needs its arguments as a list literal, e.g. c_call(f, [a, b])${line}`);
+      const items = a[1].items;
+      if (items.length > C_MAX_ARGS) throw fail2(`c_call() passes at most ${C_MAX_ARGS} arguments to C, got ${items.length}${line}`);
+      for (const it of items) {
+        const k = kind(it, tys);
+        if (k === "str") throw fail2(`c_call(): pass text to C as c_string(s), a NUL-terminated copy${line}`);
+        if (k === "float") throw unsupported("floating point", e.line);
+      }
+      emitExpr3(a[0], em, locals, tys);
+      em.push();
+      for (const it of items) {
+        emitExpr3(it, em, locals, tys);
+        em.push();
+      }
+      A.cCall(em, items.length);
+      return;
+    }
+    case "c_export": {
+      arity(e, 1);
+      const f3 = a[0];
+      const info = f3.k === "ref" && em.functions.get(f3.name);
+      if (!info || f3.name.startsWith("__rt_")) {
+        throw fail2(`c_export() needs a function of this program, e.g. c_export(ref on_event)${line}`);
+      }
+      if (info.arity > C_MAX_ARGS) throw fail2(`c_export(): C passes at most ${C_MAX_ARGS} arguments, but ${f3.name} takes ${info.arity}${line}`);
+      if (/^(sdev_|_start$|__)/.test(f3.name)) throw fail2(`c_export(): ${f3.name} would clash with the runtime's own symbols; rename it${line}`);
+      em.exports.set(f3.name, info);
+      A.addr(em, 0, f3.name);
+      return;
+    }
+    case "c_string":
+      arity(e, 1);
+      emitCallWith(em, rtLabel(em, "__rt_c_string"), [() => emitStrExpr2(a[0], em, locals, tys)]);
+      return;
+    case "c_text":
+      arity(e, 1);
+      emitCallWith(em, rtLabel(em, "__rt_c_text"), [() => emitExpr3(a[0], em, locals, tys)]);
+      return;
+  }
+}
+function emitStore(em, locals, name) {
+  if (name === "_" && !em.reads.has("_")) {
+    if (em.lines[em.lines.length - 1] === `    ${A.ZERO_RESULT}`) em.lines.pop();
+    return;
+  }
+  if (locals && locals.has(name)) {
+    const home = locals.get(name);
+    if (typeof home === "string" && A.retarget(em, home)) return;
+    A.storeLocal(em, home, 0);
+  } else A.storeGlobal(em, em.globalLabel(name));
+}
+function emitStmt3(s, em, locals, ctx) {
+  const tys = ctx.tys;
+  if (s.line) em.line = s.line;
+  switch (s.k) {
+    case "say":
+      if (s.expr.k === "call" && s.expr.name === "str" && s.expr.args.length === 1) {
+        return emitStmt3({ ...s, expr: s.expr.args[0] }, em, locals, ctx);
+      }
+      if (kind(s.expr, tys) === "list") throw unsupported('say of a list (say join(xs, ", ") instead)', s.line);
+      if (isJoin(s.expr, tys)) {
+        for (let piece of joinPieces(s.expr, tys)) {
+          if (piece.k === "call" && piece.name === "str" && piece.args.length === 1 && !isStr(piece.args[0], tys)) piece = piece.args[0];
+          emitExpr3(piece, em, locals, tys);
+          const pk = kind(piece, tys);
+          callRuntime(em, pk === "str" ? "__rt_print_str" : pk === "float" ? "__rt_print_float" : "__rt_print_int");
+        }
+        em.imm(10);
+        callRuntime(em, "__rt_putc");
+        return;
+      }
+      emitExpr3(s.expr, em, locals, tys);
+      {
+        const sk = kind(s.expr, tys);
+        callRuntime(em, sk === "str" ? "__rt_say_str" : sk === "float" ? "__rt_say_float" : "__rt_say_int");
+      }
+      return;
+    case "set": {
+      if (s.expr.k === "ref") tys.set(`@fnval:${s.name}`, FN_TYPES.get(s.expr.name) || "int");
+      const k = kind(s.expr, tys);
+      tys.set(s.name, k);
+      if (k === "list") tys.set(`@elem:${s.name}`, elemTypeOf(s.expr, tys, FN_TYPES));
+      emitExpr3(s.expr, em, locals, tys);
+      emitStore(em, locals, s.name);
+      return;
+    }
+    case "setIndex": {
+      const target = { k: "ident", name: s.name };
+      checkIndexable(target, tys, s.line);
+      const vt = kind(s.expr, tys);
+      if (s.idx && s.idx.k === "num" && s.idx.v === 0) tys.set(`@elem0:${s.name}`, vt);
+      else if (vt !== "int") tys.set(`@elem:${s.name}`, vt);
+      if (isSimple(target, em, locals) && isSimple(s.idx, em, locals)) {
+        emitExpr3(s.expr, em, locals, tys);
+        A.mov(em, 3, 0);
+        const a = regHome(target, locals) || (emitSimple(target, 0, em, locals), A.R[0]);
+        const b = regHome(s.idx, locals) || (emitSimple(s.idx, 1, em, locals), A.R[1]);
+        A.elementAddr(em, rtLabel(em, "__rt_index_fault"), a, b);
+        A.storeTo(em, 3, 0);
+        return;
+      } else {
+        emitExpr3(target, em, locals, tys);
+        em.push();
+        emitExpr3(s.idx, em, locals, tys);
+        em.push();
+        emitExpr3(s.expr, em, locals, tys);
+        A.mov(em, 3, 0);
+        em.pop(1);
+        em.pop(0);
+        em.push(3);
+      }
+      emitElementAddr(em);
+      em.pop(3);
+      A.storeTo(em, 3, 0);
+      return;
+    }
+    case "foreach": {
+      const it = kind(s.iter, tys);
+      if (it === "tome") throw unsupported("tomes", s.line);
+      if (it === "str") throw unsupported('`for each` over text (use split(s, "") first)', s.line);
+      const idxName = `@fe_i${s.d}`;
+      const seqName = `@fe_s${s.d}`;
+      emitStmt3({ k: "set", name: seqName, expr: s.iter }, em, locals, ctx);
+      emitStmt3({ k: "set", name: idxName, expr: { k: "num", v: 0 } }, em, locals, ctx);
+      const top = em.gensym("fetop");
+      const cont = em.gensym("fecont");
+      const end = em.gensym("feend");
+      em.label(top);
+      emitCondJump({
+        k: "bin",
+        op: "<",
+        l: { k: "ident", name: idxName },
+        r: { k: "call", name: "length", args: [{ k: "ident", name: seqName }] }
+      }, end, false, em, locals, tys);
+      emitStmt3({
+        k: "set",
+        name: s.name,
+        expr: { k: "index", target: { k: "ident", name: seqName }, idx: { k: "ident", name: idxName } }
+      }, em, locals, ctx);
+      ctx.loops.push({ brk: end, cont });
+      s.body.forEach((x) => emitStmt3(x, em, locals, ctx));
+      ctx.loops.pop();
+      em.label(cont);
+      emitStmt3({
+        k: "set",
+        name: idxName,
+        expr: { k: "bin", op: "+", l: { k: "ident", name: idxName }, r: { k: "num", v: 1 } }
+      }, em, locals, ctx);
+      A.jump(em, top);
+      em.label(end);
+      return;
+    }
+    case "if": {
+      const elseL = em.gensym("else");
+      const endL = em.gensym("endif");
+      emitCondJump(s.cond, elseL, false, em, locals, tys);
+      s.then_.forEach((x) => emitStmt3(x, em, locals, ctx));
+      if (s.else_ && s.else_.length) {
+        A.jump(em, endL);
+        em.label(elseL);
+        s.else_.forEach((x) => emitStmt3(x, em, locals, ctx));
+        em.label(endL);
+      } else em.label(elseL);
+      return;
+    }
+    case "while": {
+      const top = em.gensym("wtop");
+      const test = em.gensym("wtest");
+      const end = em.gensym("wend");
+      emitCondJump(s.cond, end, false, em, locals, tys);
+      em.label(top);
+      ctx.loops.push({ brk: end, cont: test });
+      s.body.forEach((x) => emitStmt3(x, em, locals, ctx));
+      ctx.loops.pop();
+      em.label(test);
+      emitCondJump(s.cond, top, true, em, locals, tys);
+      em.label(end);
+      return;
+    }
+    case "break":
+    case "continue": {
+      const loop = ctx.loops[ctx.loops.length - 1];
+      if (!loop) throw fail2(`${s.k} outside of a loop`);
+      A.jump(em, s.k === "break" ? loop.brk : loop.cont);
+      return;
+    }
+    case "return":
+      if (s.expr) emitExpr3(s.expr, em, locals, tys);
+      else em.imm(0);
+      A.jump(em, ctx.epilogue);
+      return;
+    case "exprStmt":
+      emitExpr3(s.expr, em, locals, tys);
+      return;
+    default:
+      throw unsupported({
+        setField: "field assignment",
+        attempt: "`attempt`/`rescue`",
+        throw: "`throw`"
+      }[s.k] || `the statement "${s.k}"`, s.line);
+  }
+}
+function placeVariables(vars, weight, em, f3) {
+  vars = vars.filter((v) => v.name !== "_" || em.reads.has("_"));
+  const w = (v) => weight.get(v.name) || 0;
+  let inRegs = [...vars].sort((a, b) => w(b) - w(a)).filter((v) => w(v) > 4).slice(0, A.CALLEE_SAVED.length);
+  const memCount = () => inRegs.length + vars.filter((v) => v.arg === void 0 && !inRegs.includes(v)).length;
+  while (f3 && memCount() > LOCAL_SLOTS2 && inRegs.some((v) => v.arg !== void 0)) {
+    const i = inRegs.map((v) => v.arg !== void 0).lastIndexOf(true);
+    inRegs.splice(i, 1);
+  }
+  if (f3 && memCount() > LOCAL_SLOTS2) throw unsupported(`more than ${LOCAL_SLOTS2} locals in ${f3.name}`, f3.line);
+  const homes = /* @__PURE__ */ new Map();
+  const saved = [];
+  const argLoads = [];
+  const zeroed = [];
+  inRegs.forEach((v, i) => {
+    const reg2 = A.CALLEE_SAVED[i];
+    saved.push([reg2, localOffset(i)]);
+    homes.set(v.name, reg2);
+    if (v.arg !== void 0) argLoads.push([reg2, argOffset(v.arg)]);
+    else zeroed.push(reg2);
+  });
+  let next = inRegs.length;
+  for (const v of vars) {
+    if (homes.has(v.name)) continue;
+    if (v.arg !== void 0) {
+      homes.set(v.name, argOffset(v.arg));
+      continue;
+    }
+    if (!f3 && next >= MAIN_SLOTS) continue;
+    homes.set(v.name, localOffset(next++));
+    zeroed.push(homes.get(v.name));
+  }
+  return { homes, saved, argLoads, zeroed, frameSlots: next };
+}
+function enterFrame(em, place) {
+  for (const [reg2, off] of place.saved) A.saveReg(em, reg2, off);
+  for (const [reg2, off] of place.argLoads) A.restoreReg(em, reg2, off);
+  for (const home of place.zeroed) A.zero(em, home);
+}
+function leaveFrame(em, place) {
+  for (const [reg2, off] of place.saved) A.restoreReg(em, reg2, off);
+}
+function readNames(node, out = /* @__PURE__ */ new Set()) {
+  if (Array.isArray(node)) {
+    node.forEach((x) => readNames(x, out));
+    return out;
+  }
+  if (!node || typeof node !== "object") return out;
+  if (node.k === "ident") out.add(node.name);
+  if (node.k === "setIndex") out.add(node.name);
+  if (node.k === "foreach") {
+    out.add(`@fe_i${node.d}`);
+    out.add(`@fe_s${node.d}`);
+  }
+  for (const v of Object.values(node)) if (v && typeof v === "object") readNames(v, out);
+  return out;
+}
+function useWeights(node, depth = 0, out = /* @__PURE__ */ new Map()) {
+  if (Array.isArray(node)) {
+    node.forEach((x) => useWeights(x, depth, out));
+    return out;
+  }
+  if (!node || typeof node !== "object") return out;
+  const add = (n) => out.set(n, (out.get(n) || 0) + 8 ** Math.min(depth, 6));
+  if (node.k === "ident" || node.k === "set" || node.k === "setIndex") add(node.name);
+  const inner = node.k === "while" || node.k === "foreach" ? depth + 1 : depth;
+  if (node.k === "foreach") {
+    add(`@fe_i${node.d}`);
+    add(`@fe_s${node.d}`);
+    add(node.name);
+  }
+  for (const v of Object.values(node)) if (v && typeof v === "object") useWeights(v, inner, out);
+  return out;
+}
+function foldConstants(node) {
+  if (Array.isArray(node)) {
+    node.forEach(foldConstants);
+    return;
+  }
+  if (!node || typeof node !== "object") return;
+  for (const key of Object.keys(node)) {
+    const v = node[key];
+    if (v && typeof v === "object") foldConstants(v);
+  }
+  if (node.k === "bin" && FOLD[node.op] && wholeNumber(node.l) && wholeNumber(node.r)) {
+    const v = FOLD[node.op](node.l.v, node.r.v);
+    if (Number.isSafeInteger(v)) {
+      for (const key of ["l", "r", "op"]) delete node[key];
+      node.k = "num";
+      node.v = v;
+    }
+  }
+}
+function countNodes(node) {
+  if (Array.isArray(node)) return node.reduce((n, x) => n + countNodes(x), 0);
+  if (!node || typeof node !== "object") return 0;
+  return 1 + Object.values(node).reduce((n, v) => n + (v && typeof v === "object" ? countNodes(v) : 0), 0);
+}
+function callsIn(node, out = /* @__PURE__ */ new Set()) {
+  if (Array.isArray(node)) {
+    node.forEach((x) => callsIn(x, out));
+    return out;
+  }
+  if (!node || typeof node !== "object") return out;
+  if (node.k === "call" || node.k === "ref" || node.k === "callv") out.add(node.name || "?");
+  for (const v of Object.values(node)) if (v && typeof v === "object") callsIn(v, out);
+  return out;
+}
+function inlinable(f3, names) {
+  const body = f3.body;
+  if (!body.length || body.length > INLINE_MAX_STATEMENTS || countNodes(body) > INLINE_MAX_NODES) return false;
+  if (body.some((st, i) => i === body.length - 1 ? st.k !== "return" || !st.expr : st.k !== "set")) return false;
+  for (const c of callsIn(body)) if (names.has(c) || c === "?") return false;
+  const known = new Set(f3.params);
+  const sets = new Set(f3.params);
+  body.forEach((st) => {
+    if (st.k === "set") sets.add(st.name);
+  });
+  for (const st of body) {
+    for (const r of readNames(st.expr)) if (sets.has(r) && !known.has(r)) return false;
+    if (st.k === "set") known.add(st.name);
+  }
+  return true;
+}
+function renameIdents(node, map) {
+  if (Array.isArray(node)) return node.map((x) => renameIdents(x, map));
+  if (!node || typeof node !== "object") return node;
+  if (node.k === "ident" && map.has(node.name)) return structuredClone(map.get(node.name));
+  const out = {};
+  for (const [key, v] of Object.entries(node)) out[key] = v && typeof v === "object" ? renameIdents(v, map) : v;
+  return out;
+}
+function inlineSmallFunctions(funcs, main2) {
+  const names = new Set(funcs.map((f3) => f3.name));
+  const small = new Map(funcs.filter((f3) => inlinable(f3, names)).map((f3) => [f3.name, f3]));
+  if (!small.size) return;
+  const underscoreRead = readNames(funcs.map((f3) => f3.body)).has("_") || readNames(main2).has("_");
+  let n = 0;
+  const expand = (stmts, caller) => {
+    const out = [];
+    for (const st of stmts) {
+      for (const key of ["body", "then_", "else_"]) if (Array.isArray(st[key])) st[key] = expand(st[key], caller);
+      const call = st.expr;
+      const f3 = (st.k === "set" || st.k === "return" || st.k === "exprStmt") && call && call.k === "call" && small.get(call.name);
+      if (!f3 || f3 === caller.f || call.args.length !== f3.params.length || callsIn(call.args).size) {
+        out.push(st);
+        continue;
+      }
+      const sets = /* @__PURE__ */ new Set();
+      f3.body.forEach((b) => {
+        if (b.k === "set") sets.add(b.name);
+      });
+      if (caller.f && caller.count + f3.params.length + sets.size > INLINE_MAX_CALLER_LOCALS) {
+        out.push(st);
+        continue;
+      }
+      const id = n++;
+      const map = /* @__PURE__ */ new Map();
+      const head2 = [];
+      f3.params.forEach((p, i) => {
+        const a = call.args[i];
+        if (!sets.has(p) && (a.k === "num" || a.k === "str" || a.k === "ident")) map.set(p, a);
+        else {
+          map.set(p, { k: "ident", name: `__inl${id}_${p}` });
+          head2.push({ k: "set", name: `__inl${id}_${p}`, expr: a, line: st.line });
+        }
+      });
+      const ret = f3.body[f3.body.length - 1].expr;
+      const into = st.k === "set" && st.name !== "_" && ret.k === "ident" && sets.has(ret.name) && ret.name !== "_" && !f3.params.includes(ret.name) && f3.body.filter((b) => b.k === "set" && b.name === ret.name).length === 1 && !readNames(f3.body).has(st.name) && !readNames(call.args).has(st.name) ? ret.name : null;
+      for (const v of sets) {
+        if (v === "_" && !underscoreRead) continue;
+        if (v === into) map.set(v, { k: "ident", name: st.name });
+        else if (!map.has(v) || f3.params.includes(v)) map.set(v, { k: "ident", name: `__inl${id}_${v}` });
+      }
+      const body = f3.body.map((b) => {
+        const r = renameIdents(b, map);
+        if (r.k === "set" && map.has(b.name)) r.name = map.get(b.name).name;
+        r.line = st.line;
+        return r;
+      });
+      const last = body.pop();
+      if (caller.f) caller.count += head2.length + sets.size;
+      out.push(...head2, ...body);
+      if (!into) out.push({ ...st, expr: last.expr });
+    }
+    return out;
+  };
+  for (const f3 of funcs) {
+    const slots = /* @__PURE__ */ new Map();
+    f3.params.forEach((p, i) => slots.set(p, i));
+    collectSets4(f3.body, slots);
+    f3.body = expand(f3.body, { f: f3, count: slots.size });
+  }
+  const top = expand(main2, { f: null, count: 0 });
+  main2.splice(0, main2.length, ...top);
+}
+function generateAsmBaremetal(source, arch2, opts = {}) {
+  A = arch2;
+  const read = opts.readModule || defaultReadModule;
+  const readModule = (p) => HW_LIBRARY.test(p) ? "" : read(p);
+  const { ast, classes } = parseWithKinds(source, readModule);
+  foldConstants(ast);
+  const em = new Emitter2();
+  const userFuncs = ast.filter((s) => s.k === "func" && !HW_INTRINSICS.has(s.name));
+  const main2 = ast.filter((s) => s.k !== "func");
+  if (classes && classes.size) throw unsupported("objects (`kind`)", null);
+  const preludeFuncs = structuredClone(prelude());
+  inlineSmallFunctions([...userFuncs, ...preludeFuncs], main2);
+  FN_TYPES = inferFnTypes(userFuncs, main2, classes);
+  FN_TYPES.set("c_text", "str");
+  FN_TYPES.set("__as_float", "float");
+  FN_TYPES.set("__f64", "float");
+  for (const f3 of preludeFuncs) if (f3.name.startsWith("__rtf_")) FN_TYPES.set(f3.name, "float");
+  em.externs = /* @__PURE__ */ new Set();
+  em.symbols = /* @__PURE__ */ new Map();
+  em.exports = /* @__PURE__ */ new Map();
+  em.knownGlobals = /* @__PURE__ */ new Map();
+  collectSets4(main2, em.knownGlobals);
+  const funcs = [...userFuncs, ...preludeFuncs];
+  for (const f3 of funcs) em.functions.set(f3.name, { arity: f3.params.length, label: `sdev_fn_${f3.name}` });
+  for (const [sym, fn2] of Object.entries({ ...RUNTIME_EXPORTS, ...A.RUNTIME_EXPORTS || {} })) {
+    em.exports.set(sym, em.functions.get(fn2));
+  }
+  const handler = funcs.find((f3) => f3.name === "on_interrupt");
+  if (handler && handler.params.length !== 1) {
+    throw fail2("on_interrupt must take exactly one parameter, the interrupt id (to on_interrupt with id)");
+  }
+  em.L(`${A.comment} Generated by src/lang-bridge/native/codegen-${A.name}.mjs \u2014 do not edit by hand.`);
+  em.I(".text");
+  em.I(".globl sdev_main");
+  const sharedNames = /* @__PURE__ */ new Set();
+  em.reads = /* @__PURE__ */ new Set();
+  const funcLocals = /* @__PURE__ */ new Map();
+  for (const f3 of funcs) {
+    const slots = /* @__PURE__ */ new Map();
+    f3.params.forEach((p, i) => slots.set(p, i));
+    collectSets4(f3.body, slots);
+    funcLocals.set(f3, slots);
+    for (const name of readNames(f3.body)) {
+      em.reads.add(name);
+      if (!slots.has(name)) sharedNames.add(name);
+    }
+  }
+  for (const name of readNames(main2)) em.reads.add(name);
+  for (const f3 of funcs) {
+    const slots = funcLocals.get(f3);
+    const vars = [...slots].map(([name, slot]) => ({ name, arg: slot < f3.params.length ? slot : void 0 }));
+    const place = placeVariables(vars, useWeights(f3.body), em, f3);
+    const locals = place.homes;
+    em.I(A.align);
+    if (f3.name === "on_interrupt") em.I(`.globl ${em.functions.get(f3.name).label}`);
+    em.label(em.functions.get(f3.name).label);
+    A.frame(em, Math.max(2, place.frameSlots));
+    enterFrame(em, place);
+    const ptys = new Map(f3.name.startsWith("__rt_") ? [] : FN_TYPES._globals || []);
+    f3.params.forEach((p, i) => {
+      const t = FN_TYPES.get(`@param:${f3.name}:${i}`);
+      if (t) ptys.set(p, t);
+      else ptys.delete(p);
+    });
+    for (const [lname, slot] of slots) {
+      if (slot >= f3.params.length && locals.has(lname) && ptys.get(lname) === "str") {
+        A.addr(em, 0, em.strLabel(""));
+        A.storeLocal(em, locals.get(lname), 0);
+      }
+    }
+    const epilogue = em.gensym("ret");
+    const ctx = { epilogue, tys: ptys, loops: [] };
+    f3.body.forEach((s) => emitStmt3(s, em, locals, ctx));
+    em.imm(0);
+    em.label(epilogue);
+    leaveFrame(em, place);
+    A.unframe(em);
+  }
+  const weight = useWeights(main2);
+  const mainVars = [...em.knownGlobals.keys()].filter((n) => !sharedNames.has(n)).sort((a, b) => (weight.get(b) || 0) - (weight.get(a) || 0)).map((name) => ({ name }));
+  const mainPlace = placeVariables(mainVars, weight, em, null);
+  em.I(A.align);
+  em.label("sdev_main");
+  A.frame(em, Math.max(2, mainPlace.frameSlots));
+  enterFrame(em, mainPlace);
+  const mainCtx = { epilogue: ".Lmain_ret", tys: new Map(FN_TYPES._globals || []), loops: [] };
+  main2.forEach((s) => emitStmt3(s, em, mainPlace.homes, mainCtx));
+  em.label(".Lmain_ret");
+  em.imm(0);
+  leaveFrame(em, mainPlace);
+  A.unframe(em);
+  for (const [name, info] of em.exports) {
+    em.I(`.globl ${name}`);
+    em.I(A.align);
+    em.label(name);
+    A.cEntry(em, info.label, info.arity);
+  }
+  em.I(".section .rodata");
+  em.I(".p2align 3");
+  for (const [sym, lbl] of em.symbols) {
+    em.label(lbl);
+    em.I(`.quad ${sym}`);
+  }
+  for (const [lit, lbl] of em.strings) {
+    const bytes = Buffer.from(lit, "utf8");
+    em.I(".p2align 3");
+    em.label(lbl);
+    em.I(`.quad ${bytes.length}`);
+    if (bytes.length) em.I(`.byte ${[...bytes].join(", ")}`);
+  }
+  em.I(".bss");
+  em.I(".p2align 3");
+  for (const [, lbl] of em.globals) {
+    em.label(lbl);
+    em.I(".quad 0");
+  }
+  return em.lines.join("\n") + "\n";
+}
+var preludeAsts, RUNTIME_EXPORTS, RT_BUILTINS, NO_BUILTIN, HW_INTRINSICS, C_FFI, C_MAX_ARGS, C_SYMBOL, HW_LIBRARY, LOCAL_SLOTS2, MAIN_SLOTS, FN_TYPES, A, kind, FLOAT_UNARY, FLOAT_CALLS, F64, FLOAT_OPS, Unsupported, Emitter2, CMP_OPS, wholeNumber, MEMORY_OPS, argOffset, localOffset, collectSets4, FOLD, INLINE_MAX_STATEMENTS, INLINE_MAX_NODES, INLINE_MAX_CALLER_LOCALS;
+var init_codegen_baremetal = __esm({
+  "src/lang-bridge/native/codegen-baremetal.mjs"() {
+    init_native_files();
+    init_v2_parser();
+    init_prelink();
+    init_v2_types();
+    init_codegen_x64();
+    preludeAsts = /* @__PURE__ */ new Map();
+    RUNTIME_EXPORTS = {
+      sdev_putc: "__rt_putc",
+      sdev_print_int: "__rt_print_int",
+      sdev_say_int: "__rt_say_int",
+      sdev_print_str: "__rt_print_str",
+      sdev_say_str: "__rt_say_str",
+      sdev_alloc: "__rt_alloc",
+      sdev_irq_disable: "__rt_irq_disable",
+      sdev_task_finish: "__rt_task_finish"
+    };
+    RT_BUILTINS = {
+      concat: [2, "__rt_concat", "ss"],
+      ord: [2, "__rt_ord", "sv"],
+      chr: [1, "__rt_chr", "v"],
+      mklist: [1, "__rt_mklist", "v"],
+      upper: [1, "__rt_upper", "s"],
+      lower: [1, "__rt_lower", "s"],
+      trim: [1, "__rt_trim", "s"],
+      substr: [3, "__rt_substr", "svv"],
+      find: [2, "__rt_find", "ss"],
+      contains: [2, "__rt_contains", "ss"],
+      split: [2, "__rt_split", "ss"],
+      join: [2, "__rt_join", "vs"],
+      replace: [3, "__rt_replace", "sss"],
+      range: [1, "__rt_range", "v"],
+      sum: [1, "__rt_sum", "v"]
+    };
+    NO_BUILTIN = {
+      keys: "tomes",
+      values: "tomes",
+      has: "tomes",
+      read_file: "files",
+      write_file: "files",
+      http_get: "networking",
+      random: "random numbers"
+    };
+    HW_INTRINSICS = /* @__PURE__ */ new Set([
+      "peek8",
+      "peek16",
+      "peek32",
+      "peek64",
+      "poke8",
+      "poke16",
+      "poke32",
+      "poke64",
+      "barrier",
+      "asm",
+      "interrupts_on",
+      "interrupts_off",
+      "wait_for_interrupt",
+      "irq_enable",
+      "irq_disable",
+      "irq_trigger",
+      "timer_irq",
+      "timer_start",
+      "timer_stop",
+      "timer_now",
+      "timer_freq",
+      "task_spawn",
+      "task_yield",
+      "task_join",
+      "task_done",
+      "task_id",
+      "tasks_preempt",
+      "atomic_load",
+      "atomic_store",
+      "atomic_add",
+      "atomic_swap",
+      "atomic_cas",
+      "lock_acquire",
+      "lock_release",
+      "lock_try",
+      "c_fn",
+      "c_call",
+      "c_export",
+      "c_mock",
+      "c_string",
+      "c_text",
+      "ram_take",
+      "__alloc",
+      "__halt",
+      "bit_and",
+      "bit_or",
+      "bit_xor",
+      "bit_not",
+      "bit_shl",
+      "bit_shr",
+      "sysreg_read",
+      "sysreg_write",
+      "link_addr"
+    ]);
+    C_FFI = /* @__PURE__ */ new Set(["c_fn", "c_call", "c_export", "c_mock", "c_string", "c_text"]);
+    C_MAX_ARGS = 8;
+    C_SYMBOL = /^[A-Za-z_][A-Za-z0-9_]*$/;
+    HW_LIBRARY = /(^|[\\/])lang[\\/]stdlib[\\/]v2[\\/](hw|irq|tasks|atomic|ffi)\.sdev$/;
+    LOCAL_SLOTS2 = 64;
+    MAIN_SLOTS = 32;
+    FN_TYPES = /* @__PURE__ */ new Map();
+    A = null;
+    kind = (e, tys) => typeOf(e, tys, FN_TYPES);
+    FLOAT_UNARY = /* @__PURE__ */ new Set(["fneg", "fabs", "fsqrt", "ffloor", "fceil", "fround"]);
+    FLOAT_CALLS = {
+      // written in SDEV (runtime-float.sdev)
+      fsin: [1, "__rt_fsin"],
+      fcos: [1, "__rt_fcos"],
+      ftan: [1, "__rt_ftan"],
+      fexp: [1, "__rt_fexp"],
+      flog: [1, "__rt_flog"],
+      fpow: [2, "__rt_fpow"]
+    };
+    F64 = new DataView(new ArrayBuffer(8));
+    FLOAT_OPS = /* @__PURE__ */ new Set(["+", "-", "*", "/"]);
+    Unsupported = class extends Error {
+    };
+    Emitter2 = class {
+      constructor() {
+        this.lines = [];
+        this.strings = /* @__PURE__ */ new Map();
+        this.globals = /* @__PURE__ */ new Map();
+        this.functions = /* @__PURE__ */ new Map();
+        this.n = 0;
+      }
+      L(s) {
+        this.lines.push(s);
+      }
+      I(s) {
+        this.lines.push(`    ${s}`);
+      }
+      label(l) {
+        this.lines.push(`${l}:`);
+      }
+      gensym(p) {
+        return `.L${p}_${this.n++}`;
+      }
+      strLabel(v) {
+        if (!this.strings.has(v)) this.strings.set(v, `.Lstr_${this.strings.size}`);
+        return this.strings.get(v);
+      }
+      globalLabel(name) {
+        if (!this.globals.has(name)) this.globals.set(name, `sdev_g_${name.replace(/[^A-Za-z0-9_]/g, "_")}`);
+        return this.globals.get(name);
+      }
+      // Shorthands for the arch's emit helpers.
+      push(r = 0) {
+        A.push(this, r);
+      }
+      pop(r) {
+        A.pop(this, r);
+      }
+      imm(v) {
+        A.imm(this, v);
+      }
+      call(label) {
+        A.call(this, label);
+      }
+    };
+    CMP_OPS = /* @__PURE__ */ new Set(["is", "isnot", "<", ">", "<=", ">="]);
+    wholeNumber = (e) => e.k === "num" && Number.isInteger(e.v);
+    MEMORY_OPS = /* @__PURE__ */ new Set(["peek8", "peek16", "peek32", "peek64", "poke8", "poke16", "poke32", "poke64"]);
+    argOffset = (i) => 16 + 16 * i;
+    localOffset = (slot) => -8 * (slot + 1);
+    collectSets4 = (body, locals) => collectSets(body, locals, (s) => [s.name, `@fe_i${s.d}`, `@fe_s${s.d}`]);
+    FOLD = { "+": (a, b) => a + b, "-": (a, b) => a - b, "*": (a, b) => a * b };
+    INLINE_MAX_STATEMENTS = 4;
+    INLINE_MAX_NODES = 40;
+    INLINE_MAX_CALLER_LOCALS = 24;
+  }
+});
+
+// src/lang-bridge/native/codegen-aarch64.mjs
+var codegen_aarch64_exports = {};
+__export(codegen_aarch64_exports, {
+  AARCH64: () => AARCH64,
+  HW_INTRINSICS: () => HW_INTRINSICS,
+  generateAsmAarch64: () => generateAsmAarch64
+});
+function frameMem(em, op, reg2, off) {
+  if (off >= -256 && off < 256) em.I(`${op === "ldr" ? "ldur" : "stur"} ${reg2}, [x29, #${off}]`);
+  else if (off > 0) em.I(`${op} ${reg2}, [x29, #${off}]`);
+  else {
+    em.I(`sub x17, x29, #${-off}`);
+    em.I(`${op} ${reg2}, [x17]`);
+  }
+}
+function generateAsmAarch64(source, opts = {}) {
+  return generateAsmBaremetal(source, AARCH64, opts);
+}
+var R, CMP, INV, FCC, FINV, FOP, FUN, imm12, LOAD, MEM_SIZE, STORE, BODY, RUNTIME_CALL, INTRINSICS, SDEV_CALL, AARCH64;
+var init_codegen_aarch64 = __esm({
+  "src/lang-bridge/native/codegen-aarch64.mjs"() {
+    init_codegen_baremetal();
+    R = ["x0", "x1", "x2", "x3", "x4", "x5"];
+    CMP = { is: "eq", isnot: "ne", "<": "lt", ">": "gt", "<=": "le", ">=": "ge" };
+    INV = { eq: "ne", ne: "eq", lt: "ge", ge: "lt", gt: "le", le: "gt" };
+    FCC = { "<": "mi", ">": "gt", "<=": "ls", ">=": "ge", is: "eq", isnot: "ne" };
+    FINV = { "<": "pl", ">": "le", "<=": "hi", ">=": "lt", is: "ne", isnot: "eq" };
+    FOP = { "+": "fadd", "-": "fsub", "*": "fmul", "/": "fdiv" };
+    FUN = { fneg: "fneg", fabs: "fabs", fsqrt: "fsqrt", ffloor: "frintm", fceil: "frintp", fround: "frintn" };
+    imm12 = (v) => Number.isInteger(v) && v > -4096 && v < 4096;
+    LOAD = { peek8: "ldrb", peek16: "ldrh", peek32: "ldr", peek64: "ldr" };
+    MEM_SIZE = { 8: 1, 16: 2, 32: 4, 64: 8 };
+    STORE = { poke8: "strb", poke16: "strh", poke32: "str", poke64: "str" };
+    BODY = {
+      barrier: () => ["dsb sy", "isb", "mov x0, #0"],
+      // Atomic read-modify-write on a 32-bit word; `retry` reruns the exclusive pair.
+      atomic_load: () => ["ldar w0, [x0]"],
+      atomic_store: () => ["stlr w2, [x1]", "mov x0, #0"],
+      atomic_add: (retry) => [`${retry}:`, "ldaxr w0, [x1]", "add w0, w0, w2", "stlxr w3, w0, [x1]", `cbnz w3, ${retry}`],
+      atomic_swap: (retry) => [`${retry}:`, "ldaxr w0, [x1]", "stlxr w3, w2, [x1]", `cbnz w3, ${retry}`],
+      atomic_cas: (retry, fail3, done) => [
+        `${retry}:`,
+        "ldaxr w0, [x1]",
+        "cmp w0, w2",
+        `b.ne ${fail3}`,
+        "stlxr w5, w3, [x1]",
+        `cbnz w5, ${retry}`,
+        "mov x0, #1",
+        `b ${done}`,
+        `${fail3}:`,
+        "clrex",
+        "mov x0, #0",
+        `${done}:`
+      ],
+      interrupts_on: () => ["msr daifclr, #2", "isb", "mov x0, #0"],
+      interrupts_off: () => ["msr daifset, #2", "isb", "mov x0, #0"],
+      wait_for_interrupt: () => ["wfi", "mov x0, #0"],
+      timer_irq: () => ["mov x0, #30"],
+      timer_start: () => ["msr cntp_tval_el0, x0", "mov x0, #1", "msr cntp_ctl_el0, x0", "isb", "mov x0, #0"],
+      timer_stop: () => ["msr cntp_ctl_el0, xzr", "isb", "mov x0, #0"],
+      timer_now: () => ["isb", "mrs x0, cntpct_el0"],
+      timer_freq: () => ["mrs x0, cntfrq_el0"],
+      // Two's-complement bit operations on the 64-bit value (shift counts 0..63).
+      bit_and: () => ["and x0, x1, x2"],
+      bit_or: () => ["orr x0, x1, x2"],
+      bit_xor: () => ["eor x0, x1, x2"],
+      bit_not: () => ["mvn x0, x0"],
+      bit_shl: () => ["lsl x0, x1, x2"],
+      bit_shr: () => ["lsr x0, x1, x2"],
+      task_yield: () => ["svc #0", "mov x0, #0"],
+      task_id: () => ["adrp x1, sdev_task_cur", "add x1, x1, :lo12:sdev_task_cur", "ldr x0, [x1]"]
+    };
+    RUNTIME_CALL = { __halt: "sdev_halt" };
+    INTRINSICS = {
+      peek8: 1,
+      peek16: 1,
+      peek32: 1,
+      peek64: 1,
+      poke8: 2,
+      poke16: 2,
+      poke32: 2,
+      poke64: 2,
+      barrier: 0,
+      asm: 1,
+      interrupts_on: 0,
+      interrupts_off: 0,
+      wait_for_interrupt: 0,
+      irq_enable: 1,
+      irq_disable: 1,
+      irq_trigger: 1,
+      timer_irq: 0,
+      timer_start: 1,
+      timer_stop: 0,
+      timer_now: 0,
+      timer_freq: 0,
+      task_spawn: 2,
+      task_yield: 0,
+      task_join: 1,
+      task_done: 1,
+      task_id: 0,
+      tasks_preempt: 1,
+      atomic_load: 1,
+      atomic_store: 2,
+      atomic_add: 2,
+      atomic_swap: 2,
+      atomic_cas: 3,
+      lock_acquire: 1,
+      lock_release: 1,
+      lock_try: 1,
+      ram_take: 1,
+      __alloc: 1,
+      __halt: 1,
+      bit_and: 2,
+      bit_or: 2,
+      bit_xor: 2,
+      bit_not: 1,
+      bit_shl: 2,
+      bit_shr: 2,
+      sysreg_read: 1,
+      sysreg_write: 2,
+      link_addr: 1
+    };
+    SDEV_CALL = {
+      irq_enable: "__rt_irq_enable",
+      irq_disable: "__rt_irq_disable",
+      irq_trigger: "__rt_irq_trigger",
+      task_spawn: "__rt_task_spawn",
+      task_join: "__rt_task_join",
+      task_done: "__rt_task_done",
+      tasks_preempt: "__rt_tasks_preempt",
+      lock_acquire: "__rt_lock_acquire",
+      lock_release: "__rt_lock_release",
+      lock_try: "__rt_lock_try",
+      ram_take: "__rt_alloc",
+      __alloc: "__rt_alloc"
+    };
+    AARCH64 = {
+      name: "aarch64",
+      comment: "//",
+      align: ".p2align 2",
+      asmExample: "wfi",
+      sysregExample: "cntfrq_el0",
+      INTRINSICS,
+      SDEV_CALL,
+      RUNTIME_SDEV: "runtime-aarch64.sdev",
+      sysregRead(em, name) {
+        em.I(`mrs x0, ${name}`);
+      },
+      sysregWrite(em, name) {
+        em.I(`msr ${name}, x0`);
+        em.I("isb");
+        em.I("mov x0, #0");
+      },
+      linkAddr(em, label) {
+        em.I(`adrp x0, ${label}`);
+        em.I(`ldr x0, [x0, :lo12:${label}]`);
+      },
+      push(em, r) {
+        em.I(`str ${R[r]}, [sp, #-16]!`);
+      },
+      pop(em, r) {
+        em.I(`ldr ${R[r]}, [sp], #16`);
+      },
+      mov(em, d, s) {
+        em.I(`mov ${R[d]}, ${R[s]}`);
+      },
+      // Any 64-bit constant with movz/movk (no literal pools).
+      imm(em, v, r = 0) {
+        const u = BigInt.asUintN(64, BigInt(v));
+        if (u === 0n) {
+          em.I(`mov ${R[r]}, #0`);
+          return;
+        }
+        if (u >= 0xffffffffffff0000n) {
+          em.I(`movn ${R[r]}, #${Number(~u & 0xffffn)}`);
+          return;
+        }
+        let first = true;
+        for (let sh = 0; sh < 64; sh += 16) {
+          const part = Number(u >> BigInt(sh) & 0xffffn);
+          if (part === 0) continue;
+          em.I(`${first ? "movz" : "movk"} ${R[r]}, #${part}, lsl #${sh}`);
+          first = false;
+        }
+      },
+      addr(em, r, label) {
+        em.I(`adrp ${R[r]}, ${label}`);
+        em.I(`add ${R[r]}, ${R[r]}, :lo12:${label}`);
+      },
+      // Locals and arguments live at x29 + off (the frontend picks off).
+      // A variable's home is a frame offset or a callee-saved register.
+      R,
+      CALLEE_SAVED: ["x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28"],
+      loadLocal(em, home, r = 0) {
+        if (typeof home === "string") {
+          if (home !== R[r]) em.I(`mov ${R[r]}, ${home}`);
+          return;
+        }
+        frameMem(em, "ldr", R[r], home);
+      },
+      storeLocal(em, home, r = 0) {
+        if (typeof home === "string") {
+          if (home !== R[r]) em.I(`mov ${home}, ${R[r]}`);
+          return;
+        }
+        frameMem(em, "str", R[r], home);
+      },
+      zero(em, home) {
+        if (typeof home === "string") em.I(`mov ${home}, #0`);
+        else frameMem(em, "str", "xzr", home);
+      },
+      // Make the last instruction, if it only computes x0, compute `reg` instead.
+      retarget(em, reg2) {
+        const last = em.lines[em.lines.length - 1];
+        const m2 = /^    (add|sub|mul|sdiv|msub|neg|cset|csel|cneg|eor|ldr|ldur|ldrb|ldrh|mov|movz|movn) ([xw])0, /.exec(last);
+        if (!m2) return false;
+        if (m2[1] === "movz" && /^    movz x0, /.test(em.lines[em.lines.length - 2] || "")) return false;
+        em.lines[em.lines.length - 1] = last.replace(`${m2[2]}0, `, `${m2[2]}${reg2.slice(1)}, `);
+        return true;
+      },
+      saveReg(em, reg2, off) {
+        frameMem(em, "str", reg2, off);
+      },
+      restoreReg(em, reg2, off) {
+        frameMem(em, "ldr", reg2, off);
+      },
+      loadGlobal(em, label, r = 0) {
+        this.addr(em, r, label);
+        em.I(`ldr ${R[r]}, [${R[r]}]`);
+      },
+      storeGlobal(em, label) {
+        this.addr(em, 1, label);
+        em.I("str x0, [x1]");
+      },
+      load(em) {
+        em.I("ldr x0, [x0]");
+      },
+      storeTo(em, v, a) {
+        em.I(`str ${R[v]}, [${R[a]}]`);
+      },
+      storeListItem(em, i) {
+        em.I("ldr x1, [sp]");
+        em.I(`str x0, [x1, #${8 + 8 * i}]`);
+      },
+      call(em, label) {
+        em.I(`bl ${label}`);
+      },
+      callR0(em) {
+        em.I("mov x16, x0");
+        em.I("blr x16");
+      },
+      drop(em, n) {
+        em.I(`add sp, sp, #${16 * n}`);
+      },
+      jump(em, l) {
+        em.I(`b ${l}`);
+      },
+      beqz(em, l) {
+        em.I(`cbz x0, ${l}`);
+      },
+      bnez(em, l) {
+        em.I(`cbnz x0, ${l}`);
+      },
+      neg(em) {
+        em.I("neg x0, x0");
+      },
+      not(em) {
+        em.I("cmp x0, #0");
+        em.I("cset x0, eq");
+      },
+      bool(em) {
+        em.I("cmp x0, #0");
+        em.I("cset x0, ne");
+      },
+      xor1(em) {
+        em.I("eor x0, x0, #1");
+      },
+      abs(em) {
+        em.I("cmp x0, #0");
+        em.I("cneg x0, x0, lt");
+      },
+      minmax(em, isMin) {
+        em.I("cmp x1, x0");
+        em.I(`csel x0, x1, x0, ${isMin ? "lt" : "gt"}`);
+      },
+      // R0 = R0 op v without loading v, when the instruction can hold it.
+      immOk(op, v) {
+        return imm12(v) && (op === "+" || op === "-" || CMP[op] !== void 0);
+      },
+      binopImm(em, op, v, a = "x0") {
+        if (op === "+" || op === "-") {
+          const add = op === "+" === v >= 0;
+          em.I(`${add ? "add" : "sub"} x0, ${a}, #${Math.abs(v)}`);
+          return;
+        }
+        em.I(v >= 0 ? `cmp ${a}, #${v}` : `cmn ${a}, #${-v}`);
+        em.I(`cset x0, ${CMP[op]}`);
+      },
+      // Jump to `label` when (R0 op R1) — or (R0 op v) — is `ifTrue`.
+      branchImmOk(op, v) {
+        return imm12(v);
+      },
+      branch(em, op, label, ifTrue, v, a = "x0", b = "x1") {
+        if (v === void 0) em.I(`cmp ${a}, ${b}`);
+        else em.I(v >= 0 ? `cmp ${a}, #${v}` : `cmn ${a}, #${-v}`);
+        em.I(`b.${ifTrue ? CMP[op] : INV[CMP[op]]} ${label}`);
+      },
+      // R0 = a op b (a and b default to R0 and R1).
+      binop(em, op, a = "x0", b = "x1") {
+        switch (op) {
+          case "+":
+            em.I(`add x0, ${a}, ${b}`);
+            return true;
+          case "-":
+            em.I(`sub x0, ${a}, ${b}`);
+            return true;
+          case "*":
+            em.I(`mul x0, ${a}, ${b}`);
+            return true;
+          case "/":
+            em.I(`sdiv x0, ${a}, ${b}`);
+            return true;
+          case "%":
+            em.I(`sdiv x2, ${a}, ${b}`);
+            em.I(`msub x0, x2, ${b}, ${a}`);
+            return true;
+        }
+        if (!CMP[op]) return false;
+        em.I(`cmp ${a}, ${b}`);
+        em.I(`cset x0, ${CMP[op]}`);
+        return true;
+      },
+      // List a, index b (registers; default R0, R1): bounds check, then R0 = the
+      // element's address (elementAddr) or its value (loadElement).
+      boundsCheck(em, faultLabel, a, b) {
+        const ok = em.gensym("inrange");
+        em.I(`ldr x2, [${a}]`);
+        em.I(`cmp ${b}, x2`);
+        em.I(`b.lo ${ok}`);
+        em.I(`str ${b}, [sp, #-16]!`);
+        em.I(`bl ${faultLabel}`);
+        em.label(ok);
+      },
+      elementAddr(em, faultLabel, a = "x0", b = "x1") {
+        this.boundsCheck(em, faultLabel, a, b);
+        em.I(`add x2, ${a}, #8`);
+        em.I(`add x0, x2, ${b}, lsl #3`);
+      },
+      loadElement(em, faultLabel, a = "x0", b = "x1") {
+        this.boundsCheck(em, faultLabel, a, b);
+        em.I(`add x2, ${a}, #8`);
+        em.I(`ldr x0, [x2, ${b}, lsl #3]`);
+      },
+      pushReg(em, reg2) {
+        em.I(`str ${reg2}, [sp, #-16]!`);
+      },
+      frame(em, slots) {
+        em.I("stp x29, x30, [sp, #-16]!");
+        em.I("mov x29, sp");
+        em.I(`sub sp, sp, #${8 * slots + 15 & ~15}`);
+      },
+      unframe(em) {
+        em.I("mov sp, x29");
+        em.I("ldp x29, x30, [sp], #16");
+        em.I("ret");
+      },
+      // C call (AAPCS64): arguments in x0..x7, result in x0. The C code keeps
+      // x19..x29 and sp; our values all live on the stack, so nothing else to save.
+      cCall(em, n) {
+        for (let i = n - 1; i >= 0; i--) em.I(`ldr x${i}, [sp], #16`);
+        em.I("ldr x9, [sp], #16");
+        em.I("blr x9");
+      },
+      // C entry: take x0..x7 and call the SDEV function with them on the stack.
+      cEntry(em, target, n) {
+        em.I("stp x29, x30, [sp, #-16]!");
+        em.I("mov x29, sp");
+        for (let i = n - 1; i >= 0; i--) em.I(`str x${i}, [sp, #-16]!`);
+        em.I(`bl ${target}`);
+        em.I("mov sp, x29");
+        em.I("ldp x29, x30, [sp], #16");
+        em.I("ret");
+      },
+      // ---- floats: double bits in x registers, d0/d1 for one instruction ----
+      fbinop(em, op, a, b) {
+        em.I(`fmov d0, ${a}`);
+        em.I(`fmov d1, ${b}`);
+        em.I(`${FOP[op]} d0, d0, d1`);
+        em.I("fmov x0, d0");
+      },
+      fcompare(em, op, a, b) {
+        em.I(`fmov d0, ${a}`);
+        em.I(`fmov d1, ${b}`);
+        em.I("fcmp d0, d1");
+        em.I(`cset x0, ${FCC[op]}`);
+      },
+      fbranch(em, op, label, ifTrue, a, b) {
+        em.I(`fmov d0, ${a}`);
+        em.I(`fmov d1, ${b}`);
+        em.I("fcmp d0, d1");
+        em.I(`b.${(ifTrue ? FCC : FINV)[op]} ${label}`);
+      },
+      // R0 = f(R0): the float builtins that are one instruction, and conversions
+      // (f2i truncates toward zero and saturates; NaN gives 0).
+      fUnary(em, name) {
+        if (name === "i2f") {
+          em.I("scvtf d0, x0");
+          em.I("fmov x0, d0");
+          return;
+        }
+        em.I("fmov d0, x0");
+        if (name === "f2i") {
+          em.I("fcvtzs x0, d0");
+          return;
+        }
+        em.I(`${FUN[name]} d0, d0`);
+        em.I("fmov x0, d0");
+      },
+      fbyte(em) {
+        em.I("lsl x1, x1, #3");
+        em.I("lsr x0, x0, x1");
+        em.I("and x0, x0, #255");
+      },
+      ZERO: "xzr",
+      ZERO_RESULT: "mov x0, #0",
+      // ldr/str take an unsigned offset scaled by the access size.
+      memOffsetOk(name, off) {
+        const size = MEM_SIZE[name.slice(4)];
+        return off >= 0 && off % size === 0 && off / size < 4096;
+      },
+      loadAt(em, name, base, off) {
+        em.I(`${LOAD[name]} ${name === "peek64" ? "x0" : "w0"}, [${base}${off ? `, #${off}` : ""}]`);
+      },
+      storeAt(em, name, base, off, val) {
+        const v = name === "poke64" ? val : val.replace(/^x/, "w");
+        em.I(`${STORE[name]} ${v}, [${base}${off ? `, #${off}` : ""}]`);
+      },
+      intrinsic(em, name) {
+        if (LOAD[name]) {
+          em.I(`${LOAD[name]} ${name === "peek64" ? "x0" : "w0"}, [x0]`);
+          return;
+        }
+        if (STORE[name]) {
+          em.I(`${STORE[name]} ${name === "poke64" ? "x2" : "w2"}, [x1]`);
+          em.I("mov x0, #0");
+          return;
+        }
+        if (RUNTIME_CALL[name]) {
+          em.I(`bl ${RUNTIME_CALL[name]}`);
+          return;
+        }
+        const body = BODY[name];
+        if (!body) throw new Error(`native aarch64: unknown intrinsic ${name}`);
+        for (const l of body(em.gensym("aretry"), em.gensym("afail"), em.gensym("adone"))) {
+          if (l.endsWith(":")) em.L(l);
+          else em.I(l);
+        }
+      }
+    };
+  }
+});
+
+// src/lang-bridge/native/codegen-riscv64.mjs
+var codegen_riscv64_exports = {};
+__export(codegen_riscv64_exports, {
+  RISCV64: () => RISCV64,
+  generateAsmRiscv64: () => generateAsmRiscv64
+});
+function mem2(em, op, reg2, off, base) {
+  if (fits12(off)) {
+    em.I(`${op} ${reg2}, ${off}(${base})`);
+    return;
+  }
+  em.I(`li t0, ${off}`);
+  em.I(`add t0, t0, ${base}`);
+  em.I(`${op} ${reg2}, 0(t0)`);
+}
+function generateAsmRiscv64(source, opts = {}) {
+  return generateAsmBaremetal(source, RISCV64, opts);
+}
+var R2, fits12, LOAD2, FOP2, FCMP, FUN2, ROUND, STORE2, ZEXT32, BODY2, RUNTIME_CALL2, INTRINSICS2, SDEV_CALL2, BRANCH, INV_OP, RISCV64;
+var init_codegen_riscv64 = __esm({
+  "src/lang-bridge/native/codegen-riscv64.mjs"() {
+    init_codegen_baremetal();
+    R2 = ["a0", "a1", "a2", "a3", "a4", "a5"];
+    fits12 = (n) => n >= -2048 && n <= 2047;
+    LOAD2 = { peek8: "lbu", peek16: "lhu", peek32: "lwu", peek64: "ld" };
+    FOP2 = { "+": "fadd.d", "-": "fsub.d", "*": "fmul.d", "/": "fdiv.d" };
+    FCMP = {
+      "<": ["flt.d", "ft0", "ft1"],
+      ">": ["flt.d", "ft1", "ft0"],
+      "<=": ["fle.d", "ft0", "ft1"],
+      ">=": ["fle.d", "ft1", "ft0"],
+      is: ["feq.d", "ft0", "ft1"],
+      isnot: ["feq.d", "ft0", "ft1"]
+    };
+    FUN2 = { fneg: "fneg.d", fabs: "fabs.d", fsqrt: "fsqrt.d" };
+    ROUND = { ffloor: "rdn", fceil: "rup", fround: "rne" };
+    STORE2 = { poke8: "sb", poke16: "sh", poke32: "sw", poke64: "sd" };
+    ZEXT32 = ["slli a0, a0, 32", "srli a0, a0, 32"];
+    BODY2 = {
+      barrier: () => ["fence iorw, iorw", "li a0, 0"],
+      timer_now: () => ["rdtime a0"],
+      timer_freq: () => ["lla a0, sdev_timer_hz", "ld a0, 0(a0)"],
+      atomic_load: () => ["fence rw, rw", "lwu a0, 0(a0)", "fence r, rw"],
+      atomic_store: () => ["fence rw, w", "sw a2, 0(a1)", "li a0, 0"],
+      atomic_add: () => ["amoadd.w.aqrl a0, a2, (a1)", "addw a0, a0, a2", ...ZEXT32],
+      atomic_swap: () => ["amoswap.w.aqrl a0, a2, (a1)", ...ZEXT32],
+      // lr.w sign-extends what it reads, so compare against the sign-extended
+      // low word of `expected` (the ARM64 backend compares w registers).
+      atomic_cas: (retry, fail3, done) => [
+        "sext.w a2, a2",
+        `${retry}:`,
+        "lr.w.aqrl a0, (a1)",
+        `bne a0, a2, ${fail3}`,
+        "sc.w.aqrl a4, a3, (a1)",
+        `bnez a4, ${retry}`,
+        "li a0, 1",
+        `j ${done}`,
+        `${fail3}:`,
+        "li a0, 0",
+        `${done}:`
+      ]
+    };
+    BODY2.bit_and = () => ["and a0, a1, a2"];
+    BODY2.bit_or = () => ["or a0, a1, a2"];
+    BODY2.bit_xor = () => ["xor a0, a1, a2"];
+    BODY2.bit_not = () => ["not a0, a0"];
+    BODY2.bit_shl = () => ["sll a0, a1, a2"];
+    BODY2.bit_shr = () => ["srl a0, a1, a2"];
+    BODY2.interrupts_on = () => ["csrsi mstatus, 8", "li a0, 0"];
+    BODY2.interrupts_off = () => ["csrci mstatus, 8", "li a0, 0"];
+    BODY2.wait_for_interrupt = () => ["wfi", "li a0, 0"];
+    BODY2.timer_irq = () => ["li a0, 30"];
+    BODY2.task_yield = () => ["ecall", "li a0, 0"];
+    BODY2.task_id = () => ["lla a1, sdev_task_cur", "ld a0, 0(a1)"];
+    RUNTIME_CALL2 = { __halt: "sdev_halt" };
+    INTRINSICS2 = {
+      peek8: 1,
+      peek16: 1,
+      peek32: 1,
+      peek64: 1,
+      poke8: 2,
+      poke16: 2,
+      poke32: 2,
+      poke64: 2,
+      barrier: 0,
+      asm: 1,
+      interrupts_on: 0,
+      interrupts_off: 0,
+      wait_for_interrupt: 0,
+      irq_enable: 1,
+      irq_disable: 1,
+      irq_trigger: 1,
+      timer_irq: 0,
+      timer_start: 1,
+      timer_stop: 0,
+      timer_now: 0,
+      timer_freq: 0,
+      task_spawn: 2,
+      task_yield: 0,
+      task_join: 1,
+      task_done: 1,
+      task_id: 0,
+      tasks_preempt: 1,
+      atomic_load: 1,
+      atomic_store: 2,
+      atomic_add: 2,
+      atomic_swap: 2,
+      atomic_cas: 3,
+      lock_acquire: 1,
+      lock_release: 1,
+      lock_try: 1,
+      ram_take: 1,
+      __alloc: 1,
+      __halt: 1,
+      bit_and: 2,
+      bit_or: 2,
+      bit_xor: 2,
+      bit_not: 1,
+      bit_shl: 2,
+      bit_shr: 2,
+      sysreg_read: 1,
+      sysreg_write: 2,
+      link_addr: 1
+    };
+    SDEV_CALL2 = {
+      irq_enable: "__rt_irq_enable",
+      irq_disable: "__rt_irq_disable",
+      irq_trigger: "__rt_irq_trigger",
+      timer_start: "__rt_timer_start",
+      timer_stop: "__rt_timer_stop",
+      task_spawn: "__rt_task_spawn",
+      task_join: "__rt_task_join",
+      task_done: "__rt_task_done",
+      tasks_preempt: "__rt_tasks_preempt",
+      lock_acquire: "__rt_lock_acquire",
+      lock_release: "__rt_lock_release",
+      lock_try: "__rt_lock_try",
+      ram_take: "__rt_alloc",
+      __alloc: "__rt_alloc"
+    };
+    BRANCH = {
+      is: ["beq", 0, 1],
+      isnot: ["bne", 0, 1],
+      "<": ["blt", 0, 1],
+      ">=": ["bge", 0, 1],
+      ">": ["blt", 1, 0],
+      "<=": ["bge", 1, 0]
+    };
+    INV_OP = { is: "isnot", isnot: "is", "<": ">=", ">=": "<", ">": "<=", "<=": ">" };
+    RISCV64 = {
+      name: "riscv64",
+      comment: "#",
+      align: ".p2align 2",
+      asmExample: "wfi",
+      sysregExample: "mstatus",
+      INTRINSICS: INTRINSICS2,
+      SDEV_CALL: SDEV_CALL2,
+      RUNTIME_SDEV: "runtime-riscv64.sdev",
+      // The trap entry restarts the timer for the next time slice.
+      RUNTIME_EXPORTS: { sdev_timer_start: "__rt_timer_start" },
+      sysregRead(em, name) {
+        em.I(`csrr a0, ${name}`);
+      },
+      sysregWrite(em, name) {
+        em.I(`csrw ${name}, a0`);
+        em.I("li a0, 0");
+      },
+      linkAddr(em, label) {
+        em.I(`lla a0, ${label}`);
+        em.I("ld a0, 0(a0)");
+      },
+      push(em, r) {
+        em.I("addi sp, sp, -16");
+        em.I(`sd ${R2[r]}, 0(sp)`);
+      },
+      pop(em, r) {
+        em.I(`ld ${R2[r]}, 0(sp)`);
+        em.I("addi sp, sp, 16");
+      },
+      mov(em, d, s) {
+        em.I(`mv ${R2[d]}, ${R2[s]}`);
+      },
+      // ---- floats: double bits in x registers, ft0..ft2 for one operation ----
+      fbinop(em, op, a, b) {
+        em.I(`fmv.d.x ft0, ${a}`);
+        em.I(`fmv.d.x ft1, ${b}`);
+        em.I(`${FOP2[op]} ft0, ft0, ft1`);
+        em.I("fmv.x.d a0, ft0");
+      },
+      // t0 = (a op b), false for NaN; `is not` comes back as feq, to invert.
+      fcmpTo(em, op, a, b) {
+        em.I(`fmv.d.x ft0, ${a}`);
+        em.I(`fmv.d.x ft1, ${b}`);
+        const [ins, x, y] = FCMP[op];
+        em.I(`${ins} t0, ${x}, ${y}`);
+      },
+      fcompare(em, op, a, b) {
+        this.fcmpTo(em, op, a, b);
+        em.I(op === "isnot" ? "xori a0, t0, 1" : "mv a0, t0");
+      },
+      fbranch(em, op, label, ifTrue, a, b) {
+        this.fcmpTo(em, op, a, b);
+        em.I(`${ifTrue !== (op === "isnot") ? "bnez" : "beqz"} t0, ${label}`);
+      },
+      // R0 = f(R0). f2i truncates toward zero and saturates, NaN gives 0 (as on
+      // ARM64). Without Zfa there is no round-to-integral: values below 2^52
+      // convert through an integer in the wanted rounding mode and keep their
+      // sign; larger ones, infinities and NaN are already whole.
+      fUnary(em, name) {
+        if (name === "i2f") {
+          em.I("fcvt.d.l ft0, a0");
+          em.I("fmv.x.d a0, ft0");
+          return;
+        }
+        em.I("fmv.d.x ft0, a0");
+        if (name === "f2i") {
+          em.I("fcvt.l.d a0, ft0, rtz");
+          em.I("feq.d t0, ft0, ft0");
+          em.I("neg t0, t0");
+          em.I("and a0, a0, t0");
+          return;
+        }
+        if (ROUND[name]) {
+          const skip2 = em.gensym("fround");
+          em.I("fabs.d ft1, ft0");
+          em.I("li t0, 0x4330000000000000");
+          em.I("fmv.d.x ft2, t0");
+          em.I("flt.d t0, ft1, ft2");
+          em.I(`beqz t0, ${skip2}`);
+          em.I(`fcvt.l.d t0, ft0, ${ROUND[name]}`);
+          em.I("fcvt.d.l ft1, t0");
+          em.I("fsgnj.d ft0, ft1, ft0");
+          em.label(skip2);
+        } else {
+          em.I(`${FUN2[name]} ft0, ft0`);
+        }
+        em.I("fmv.x.d a0, ft0");
+      },
+      fbyte(em) {
+        em.I("slli a1, a1, 3");
+        em.I("srl a0, a0, a1");
+        em.I("andi a0, a0, 255");
+      },
+      ZERO: "zero",
+      ZERO_RESULT: "li a0, 0",
+      // Loads and stores take a signed 12-bit offset.
+      memOffsetOk(name, off) {
+        return off >= -2048 && off < 2048;
+      },
+      loadAt(em, name, base, off) {
+        em.I(`${LOAD2[name]} a0, ${off}(${base})`);
+      },
+      storeAt(em, name, base, off, val) {
+        em.I(`${STORE2[name]} ${val}, ${off}(${base})`);
+      },
+      imm(em, v, r = 0) {
+        em.I(`li ${R2[r]}, ${BigInt.asIntN(64, BigInt(v))}`);
+      },
+      addr(em, r, label) {
+        em.I(`lla ${R2[r]}, ${label}`);
+      },
+      // Locals and arguments live at s0 + off (the frontend picks off).
+      // A variable's home is a frame offset or a callee-saved register.
+      R: R2,
+      CALLEE_SAVED: ["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11"],
+      loadLocal(em, home, r = 0) {
+        if (typeof home === "string") {
+          if (home !== R2[r]) em.I(`mv ${R2[r]}, ${home}`);
+          return;
+        }
+        mem2(em, "ld", R2[r], home, "s0");
+      },
+      storeLocal(em, home, r = 0) {
+        if (typeof home === "string") {
+          if (home !== R2[r]) em.I(`mv ${home}, ${R2[r]}`);
+          return;
+        }
+        mem2(em, "sd", R2[r], home, "s0");
+      },
+      zero(em, home) {
+        if (typeof home === "string") em.I(`li ${home}, 0`);
+        else mem2(em, "sd", "zero", home, "s0");
+      },
+      // Make the last instruction, if it only computes a0, compute `reg` instead.
+      retarget(em, reg2) {
+        const last = em.lines[em.lines.length - 1];
+        if (!/^    (add|addi|sub|mul|div|rem|and|xori|slt|slti|seqz|snez|neg|ld|lbu|lhu|lwu|li|mv|lla) a0, /.test(last)) return false;
+        em.lines[em.lines.length - 1] = last.replace(" a0, ", ` ${reg2}, `);
+        return true;
+      },
+      saveReg(em, reg2, off) {
+        mem2(em, "sd", reg2, off, "s0");
+      },
+      restoreReg(em, reg2, off) {
+        mem2(em, "ld", reg2, off, "s0");
+      },
+      loadGlobal(em, label, r = 0) {
+        em.I(`lla ${R2[r]}, ${label}`);
+        em.I(`ld ${R2[r]}, 0(${R2[r]})`);
+      },
+      storeGlobal(em, label) {
+        em.I(`lla a1, ${label}`);
+        em.I("sd a0, 0(a1)");
+      },
+      load(em) {
+        em.I("ld a0, 0(a0)");
+      },
+      storeTo(em, v, a) {
+        em.I(`sd ${R2[v]}, 0(${R2[a]})`);
+      },
+      storeListItem(em, i) {
+        em.I("ld a1, 0(sp)");
+        mem2(em, "sd", "a0", 8 + 8 * i, "a1");
+      },
+      call(em, label) {
+        em.I(`call ${label}`);
+      },
+      callR0(em) {
+        em.I("mv t1, a0");
+        em.I("jalr t1");
+      },
+      drop(em, n) {
+        if (fits12(16 * n)) em.I(`addi sp, sp, ${16 * n}`);
+        else {
+          em.I(`li t0, ${16 * n}`);
+          em.I("add sp, sp, t0");
+        }
+      },
+      jump(em, l) {
+        em.I(`j ${l}`);
+      },
+      // Conditional branches reach only ±4 KiB: hop over an unconditional jump.
+      beqz(em, l) {
+        const s = em.gensym("nz");
+        em.I(`bnez a0, ${s}`);
+        em.I(`j ${l}`);
+        em.label(s);
+      },
+      bnez(em, l) {
+        const s = em.gensym("z");
+        em.I(`beqz a0, ${s}`);
+        em.I(`j ${l}`);
+        em.label(s);
+      },
+      neg(em) {
+        em.I("neg a0, a0");
+      },
+      not(em) {
+        em.I("seqz a0, a0");
+      },
+      bool(em) {
+        em.I("snez a0, a0");
+      },
+      xor1(em) {
+        em.I("xori a0, a0, 1");
+      },
+      abs(em) {
+        em.I("srai t0, a0, 63");
+        em.I("xor a0, a0, t0");
+        em.I("sub a0, a0, t0");
+      },
+      minmax(em, isMin) {
+        const s = em.gensym("mm");
+        em.I(isMin ? `bge a1, a0, ${s}` : `bge a0, a1, ${s}`);
+        em.I("mv a0, a1");
+        em.label(s);
+      },
+      // R0 = R0 op v without loading v, when the instruction can hold it.
+      immOk(op, v) {
+        switch (op) {
+          case "+":
+          case "<":
+            return fits12(v);
+          case "-":
+          case "is":
+          case "isnot":
+            return fits12(-v);
+          case ">":
+          case "<=":
+          case ">=":
+            return fits12(v + 1) && fits12(v);
+        }
+        return false;
+      },
+      binopImm(em, op, v, a = "a0") {
+        switch (op) {
+          case "+":
+            em.I(`addi a0, ${a}, ${v}`);
+            return;
+          case "-":
+            em.I(`addi a0, ${a}, ${-v}`);
+            return;
+          case "is":
+            em.I(`addi a0, ${a}, ${-v}`);
+            em.I("seqz a0, a0");
+            return;
+          case "isnot":
+            em.I(`addi a0, ${a}, ${-v}`);
+            em.I("snez a0, a0");
+            return;
+          case "<":
+            em.I(`slti a0, ${a}, ${v}`);
+            return;
+          case ">=":
+            em.I(`slti a0, ${a}, ${v}`);
+            em.I("xori a0, a0, 1");
+            return;
+          case "<=":
+            em.I(`slti a0, ${a}, ${v + 1}`);
+            return;
+          case ">":
+            em.I(`slti a0, ${a}, ${v + 1}`);
+            em.I("xori a0, a0, 1");
+            return;
+        }
+      },
+      // Jump to `label` when (R0 op R1) — or (R0 op 0) — is `ifTrue`.
+      branchImmOk(op, v) {
+        return v === 0;
+      },
+      branch(em, op, label, ifTrue, v, a = "a0", b = "a1") {
+        if (v !== void 0) b = "zero";
+        const [ins, x, y] = BRANCH[ifTrue ? op : INV_OP[op]];
+        em.I(`${ins} ${x === 0 ? a : b}, ${y === 0 ? a : b}, ${label}`);
+      },
+      // R0 = a op b (a and b default to R0 and R1).
+      binop(em, op, a = "a0", b = "a1") {
+        switch (op) {
+          case "+":
+            em.I(`add a0, ${a}, ${b}`);
+            return true;
+          case "-":
+            em.I(`sub a0, ${a}, ${b}`);
+            return true;
+          case "*":
+            em.I(`mul a0, ${a}, ${b}`);
+            return true;
+          case "/":
+            em.I(`seqz t0, ${b}`);
+            em.I(`div a0, ${a}, ${b}`);
+            em.I("addi t0, t0, -1");
+            em.I("and a0, a0, t0");
+            return true;
+          case "%":
+            em.I(`rem a0, ${a}, ${b}`);
+            return true;
+          case "is":
+            em.I(`sub a0, ${a}, ${b}`);
+            em.I("seqz a0, a0");
+            return true;
+          case "isnot":
+            em.I(`sub a0, ${a}, ${b}`);
+            em.I("snez a0, a0");
+            return true;
+          case "<":
+            em.I(`slt a0, ${a}, ${b}`);
+            return true;
+          case ">":
+            em.I(`slt a0, ${b}, ${a}`);
+            return true;
+          case "<=":
+            em.I(`slt a0, ${b}, ${a}`);
+            em.I("xori a0, a0, 1");
+            return true;
+          case ">=":
+            em.I(`slt a0, ${a}, ${b}`);
+            em.I("xori a0, a0, 1");
+            return true;
+        }
+        return false;
+      },
+      // List a, index b (registers; default R0, R1): bounds check, then R0 = the
+      // element's address (elementAddr) or its value (loadElement).
+      boundsCheck(em, faultLabel, a, b) {
+        const ok = em.gensym("inrange");
+        em.I(`ld a2, 0(${a})`);
+        em.I(`bltu ${b}, a2, ${ok}`);
+        em.I("addi sp, sp, -16");
+        em.I(`sd ${b}, 0(sp)`);
+        em.I(`call ${faultLabel}`);
+        em.label(ok);
+      },
+      elementAddr(em, faultLabel, a = "a0", b = "a1") {
+        this.boundsCheck(em, faultLabel, a, b);
+        em.I(`slli t0, ${b}, 3`);
+        em.I(`add a0, ${a}, t0`);
+        em.I("addi a0, a0, 8");
+      },
+      loadElement(em, faultLabel, a = "a0", b = "a1") {
+        this.boundsCheck(em, faultLabel, a, b);
+        em.I(`slli t0, ${b}, 3`);
+        em.I(`add a0, ${a}, t0`);
+        em.I("ld a0, 8(a0)");
+      },
+      pushReg(em, reg2) {
+        em.I("addi sp, sp, -16");
+        em.I(`sd ${reg2}, 0(sp)`);
+      },
+      frame(em, slots) {
+        em.I("addi sp, sp, -16");
+        em.I("sd ra, 8(sp)");
+        em.I("sd s0, 0(sp)");
+        em.I("mv s0, sp");
+        em.I(`addi sp, sp, -${8 * slots + 15 & ~15}`);
+      },
+      unframe(em) {
+        em.I("mv sp, s0");
+        em.I("ld s0, 0(sp)");
+        em.I("ld ra, 8(sp)");
+        em.I("addi sp, sp, 16");
+        em.I("ret");
+      },
+      // C call (LP64): arguments in a0..a7, result in a0. The C code keeps
+      // s0..s11 and sp; our values all live on the stack, so nothing else to save.
+      cCall(em, n) {
+        for (let i = n - 1; i >= 0; i--) {
+          em.I(`ld a${i}, 0(sp)`);
+          em.I("addi sp, sp, 16");
+        }
+        em.I("ld t1, 0(sp)");
+        em.I("addi sp, sp, 16");
+        em.I("jalr t1");
+      },
+      // C entry: take a0..a7 and call the SDEV function with them on the stack.
+      cEntry(em, target, n) {
+        this.frame(em, 0);
+        for (let i = n - 1; i >= 0; i--) {
+          em.I("addi sp, sp, -16");
+          em.I(`sd a${i}, 0(sp)`);
+        }
+        em.I(`call ${target}`);
+        this.unframe(em);
+      },
+      intrinsic(em, name) {
+        if (LOAD2[name]) {
+          em.I(`${LOAD2[name]} a0, 0(a0)`);
+          return;
+        }
+        if (STORE2[name]) {
+          em.I(`${STORE2[name]} a2, 0(a1)`);
+          em.I("li a0, 0");
+          return;
+        }
+        if (RUNTIME_CALL2[name]) {
+          em.I(`call ${RUNTIME_CALL2[name]}`);
+          return;
+        }
+        const body = BODY2[name];
+        if (!body) throw new Error(`native riscv64: unknown intrinsic ${name}`);
+        for (const l of body(em.gensym("aretry"), em.gensym("afail"), em.gensym("adone"))) {
+          if (l.endsWith(":")) em.L(l);
+          else em.I(l);
+        }
+      }
+    };
+  }
+});
+
+// src/lang-bridge/native/link-aarch64.mjs
+var link_aarch64_exports = {};
+__export(link_aarch64_exports, {
+  findToolchain: () => findToolchain,
+  linkAarch64: () => linkAarch64,
+  linkRiscv64: () => linkRiscv64
+});
+import { writeFileSync as writeFileSync9, mkdtempSync as mkdtempSync2, rmSync as rmSync3, existsSync as existsSync6 } from "node:fs";
+import { spawnSync as spawnSync2 } from "node:child_process";
+import { tmpdir as tmpdir3 } from "node:os";
+import { join as join4 } from "node:path";
+function findToolchain(opts = {}) {
+  const arch2 = ARCH[opts.arch || "aarch64"];
+  if (opts.as && opts.ld) return { kind: opts.as.includes("llvm-mc") ? "llvm" : "gnu", as: opts.as, ld: opts.ld, objcopy: opts.objcopy };
+  if (has("llvm-mc") && has("ld.lld")) {
+    return { kind: "llvm", as: "llvm-mc", ld: "ld.lld", objcopy: has("llvm-objcopy") ? "llvm-objcopy" : null };
+  }
+  for (const p of arch2.gnu) {
+    if (has(`${p}as`) && has(`${p}ld`)) return { kind: "gnu", as: `${p}as`, ld: `${p}ld`, objcopy: has(`${p}objcopy`) ? `${p}objcopy` : null };
+  }
+  return null;
+}
+function run2(cmd, args) {
+  const r = spawnSync2(cmd, args, { encoding: "utf8" });
+  if (r.error) throw new Error(`${cmd}: ${r.error.message}`);
+  if (r.status !== 0) throw new Error(`${cmd} failed:
+${r.stderr || r.stdout}`);
+}
+function findCompiler(name, opts) {
+  if (opts.cc) return { kind: opts.cc.includes("clang") ? "clang" : "gcc", cc: opts.cc };
+  if (has("clang")) return { kind: "clang", cc: "clang" };
+  for (const p of ARCH[name].gnu) if (has(`${p}gcc`)) return { kind: "gcc", cc: `${p}gcc` };
+  return null;
+}
+function linkInputs(name, files, dir, opts) {
+  const arch2 = ARCH[name];
+  return files.map((f3, i) => {
+    if (!existsSync6(f3)) throw new Error(`native ${name}: --link file not found: ${f3}`);
+    if (/\.(o|a)$/i.test(f3)) return f3;
+    if (!/\.(c|s|S)$/.test(f3)) throw new Error(`native ${name}: --link takes .c, .S, .s, .o or .a files, not ${f3}`);
+    const cc = findCompiler(name, opts);
+    if (!cc) throw new Error(`native ${name}: compiling ${f3} needs clang or a ${name} gcc`);
+    const obj = join4(dir, `link${i}.o`);
+    run2(cc.cc, [
+      ...cc.kind === "clang" ? arch2.clang : arch2.gcc,
+      "-ffreestanding",
+      "-fno-stack-protector",
+      "-fno-pic",
+      "-O2",
+      "-I",
+      nativeIncludeDir(),
+      ...opts.cflags || [],
+      "-c",
+      f3,
+      "-o",
+      obj
+    ]);
+    return obj;
+  });
+}
+function assemble(tc, arch2, src, obj) {
+  if (tc.kind === "llvm") run2(tc.as, [...arch2.triple, "-filetype=obj", src, "-o", obj]);
+  else run2(tc.as, [...arch2.gnuAs, src, "-o", obj]);
+}
+function linkAarch64(asm, outPath, opts = {}) {
+  return linkBaremetal("aarch64", asm, outPath, opts);
+}
+function linkRiscv64(asm, outPath, opts = {}) {
+  return linkBaremetal("riscv64", asm, outPath, opts);
+}
+function linkBaremetal(name, asm, outPath, opts) {
+  const arch2 = ARCH[name];
+  const tc = findToolchain({ ...opts, arch: name });
+  if (!tc) {
+    throw new Error(`native ${name}: no ${name} toolchain found. Install LLVM (llvm-mc and ld.lld) or GNU binutils for ${name} (e.g. apt install ${arch2.install}).`);
+  }
+  const script = opts.linkerScript || nativePath(arch2.script);
+  if (!existsSync6(script)) throw new Error(`native ${name}: linker script not found: ${script}`);
+  const dir = mkdtempSync2(join4(opts.tmpDir || tmpdir3(), arch2.tmp));
+  try {
+    const progS = join4(dir, "prog.s");
+    writeFileSync9(progS, asm);
+    assemble(tc, arch2, progS, join4(dir, "prog.o"));
+    assemble(tc, arch2, nativePath(arch2.runtime), join4(dir, "rt.o"));
+    const extra = linkInputs(name, opts.link || [], dir, opts);
+    const ldArgs = ["-T", script, "-o", outPath, join4(dir, "rt.o"), join4(dir, "prog.o"), ...extra];
+    if (opts.semihost === false) ldArgs.unshift("--defsym=__semihost=0");
+    try {
+      run2(tc.ld, ldArgs);
+    } catch (e) {
+      const missing = [...e.message.matchAll(/undefined (?:symbol|reference to)[: `']*([A-Za-z_][A-Za-z0-9_]*)/g)].map((m2) => m2[1]);
+      const names = [...new Set(missing)];
+      const helpers = names.filter((m2) => m2.startsWith("__"));
+      const own = names.filter((m2) => !m2.startsWith("__"));
+      if (own.length) {
+        throw new Error(`native ${name}: no C function ${own.join(", ")} \u2014 pass the C file or object that defines it with --link
+` + e.message);
+      }
+      if (helpers.length) {
+        throw new Error(`native ${name}: the linked C code needs the compiler's runtime helpers ${helpers.join(", ")}${name === "riscv64" ? " (riscv64 C uses the lp64 ABI: doubles travel in integer registers)" : ""} \u2014 link libgcc or compiler-rt for this target with --link, or avoid what needs them
+` + e.message);
+      }
+      throw e;
+    }
+    if (opts.bin) {
+      if (!tc.objcopy) throw new Error(`native ${name}: a flat binary needs llvm-objcopy or ${name} objcopy`);
+      run2(tc.objcopy, ["-O", "binary", outPath, opts.bin]);
+    }
+  } finally {
+    rmSync3(dir, { recursive: true, force: true });
+  }
+  return outPath;
+}
+var ARCH, has;
+var init_link_aarch64 = __esm({
+  "src/lang-bridge/native/link-aarch64.mjs"() {
+    init_native_files();
+    ARCH = {
+      aarch64: {
+        triple: ["-triple=aarch64-none-elf"],
+        gnu: ["aarch64-none-elf-", "aarch64-elf-", "aarch64-linux-gnu-"],
+        gnuAs: [],
+        runtime: "runtime-aarch64.s",
+        script: "aarch64-virt.ld",
+        tmp: "sdev-a64-",
+        clang: ["--target=aarch64-none-elf"],
+        gcc: [],
+        install: "binutils-aarch64-linux-gnu"
+      },
+      riscv64: {
+        triple: ["-triple=riscv64-none-elf", "-mattr=+m,+a,+f,+d,-c,-relax", "-target-abi=lp64"],
+        gnu: ["riscv64-unknown-elf-", "riscv64-elf-", "riscv64-linux-gnu-"],
+        gnuAs: ["-march=rv64imafd_zicsr_zifencei", "-mabi=lp64", "-mno-relax"],
+        runtime: "runtime-riscv64.s",
+        script: "riscv64-virt.ld",
+        tmp: "sdev-rv64-",
+        install: "binutils-riscv64-linux-gnu",
+        // medany: RAM sits at 0x8000_0000, out of reach of absolute addressing.
+        clang: ["--target=riscv64-none-elf", "-march=rv64imafd_zicsr_zifencei", "-mabi=lp64", "-mcmodel=medany", "-mno-relax"],
+        gcc: ["-march=rv64imafd_zicsr_zifencei", "-mabi=lp64", "-mcmodel=medany", "-mno-relax"]
+      }
+    };
+    has = (cmd) => spawnSync2(cmd, ["--version"], { stdio: "ignore" }).status === 0;
+  }
+});
+
 // cli/index.ts
+init_shapes();
 init_env();
 init_env();
 init_translator();
-import { existsSync as existsSync9, writeFileSync as writeFileSync13 } from "node:fs";
+import { existsSync as existsSync11, writeFileSync as writeFileSync15 } from "node:fs";
 import { basename as basename7, resolve as resolve13 } from "node:path";
 
 // src/lang/tools/formatter.ts
-function formatSdev(code, indentSize = 2) {
-  const lines = code.split("\n");
+function formatSdev(code2, indentSize = 2) {
+  const lines = code2.split("\n");
   const indentUnit = " ".repeat(indentSize);
   let depth = 0;
   const out = [];
@@ -53330,6 +57078,9 @@ function value(name, short) {
   const i = argv.findIndex((a) => a === name || short && a === short);
   return i >= 0 && i + 1 < argv.length ? argv[i + 1] : void 0;
 }
+function values(name) {
+  return argv.flatMap((a, i) => a === name && i + 1 < argv.length ? [argv[i + 1]] : []);
+}
 var FLAGS_WITH_VALUES = /* @__PURE__ */ new Set([
   "--dialect",
   "--lang",
@@ -53350,7 +57101,11 @@ var FLAGS_WITH_VALUES = /* @__PURE__ */ new Set([
   "--template",
   "-t",
   "--password",
-  "--symbol"
+  "--symbol",
+  "--linker-script",
+  "--bin",
+  "--link",
+  "--cc"
 ]);
 function positionals() {
   const out = [];
@@ -53419,9 +57174,10 @@ RUNNING & CORTEX
   holes <file> [--json]   List typed todo holes and in-scope bindings (#!sdev cortex)
   lower <file> [-o]       Lower #!sdev cortex to canonical #!sdev v2
   grammar [--gbnf|--json] Print the sdev Cortex grammar for constrained decoding
-  api [query]             Search canonical API registry (--module <m>, --target <t>)
+  api [query]             Search canonical API registry (--module <m>, --target <t>;
+                          low-level built-ins: --module lowlevel, --target bare-metal)
   explain <CODE|name>     Explain a diagnostic code (SDEV001..015, C01xx..W0xxx) or API
-  doctor                  Check SDEV toolchain, runtimes, and API registry health
+  doctor                  Check SDEV toolchain, runtimes, cross toolchains and API registry
   ast <file>              Print the syntax tree as JSON
   fmt <file> [-w|--check] Format source (-w writes in place, --check exits 1 if unformatted)
   watch <file>            Re-run on every save
@@ -53430,7 +57186,19 @@ BUILDING
   compile <file> [-o]     Build a .sdevc container
   run-bc <file.sdevc>     Run a container
   disasm <file>           Disassemble to bytecode text
-  native <file> [-o]      Compile to a native Linux binary (--target x64|arm64, --emit-asm for .s)
+  native <file> [-o]      Compile to a native Linux binary for this machine, or
+                          --target x64 / arm64 (AArch64) (--emit-asm for .s)
+                          v2, classic and !#ai files alike (--emit-v2 writes
+                          the v2 a classic file becomes)
+  native <file> --target aarch64-none
+                          Bare-metal ARM64 ELF for QEMU virt or a board
+                          (--linker-script, --bin <flat.bin>, --no-semihost);
+                          the runtimes ship inside this CLI, the cross toolchain
+                          is llvm-mc + ld.lld or the arch's binutils
+  native <file> --target riscv64-none
+                          Bare-metal RISC-V (RV64, machine mode) ELF, same options
+                          --link <file.c|.o|.a> (repeatable) links C code for
+                          c_fn / c_call / c_export (lang/stdlib/v2/ffi.sdev)
 
 FILES
   info <file>             Show everything recorded about a file
@@ -53508,6 +57276,9 @@ OPTIONS
 // cli/commands/agent.ts
 import { writeFileSync as writeFileSync3 } from "node:fs";
 import { resolve as resolve4 } from "node:path";
+
+// src/lang/agent/index.ts
+init_shapes2();
 
 // src/lang/agent/directives.ts
 init_sdev_engine();
@@ -53616,7 +57387,99 @@ var CATALOG = [
     ["now_ms", "milliseconds since the epoch"],
     ["sleep_ms", "pause execution"],
     ["say_err", "print to standard error"]
-  ].map(([word, about]) => ({ word, about, group: "builtins", kind: "builtin" }))
+  ].map(([word, about]) => ({ word, about, group: "builtins", kind: "builtin" })),
+  // ---- hardware & memory (the same in every version: v2, classic, !#ai) ----
+  { word: "shape", group: "hardware", kind: "keyword", about: "a memory layout: fields of u8 \u2026 u64, i8 \u2026 i64, arrays, nested shapes" },
+  { word: "at", group: "hardware", kind: "keyword", about: "a view of a shape at an address / a field at an offset" },
+  ...[
+    ["size_of", "bytes a shape takes"],
+    ["peek8", "read a byte"],
+    ["peek16", "read 16 bits"],
+    ["peek32", "read 32 bits"],
+    ["peek64", "read 64 bits"],
+    ["poke8", "write a byte"],
+    ["poke16", "write 16 bits"],
+    ["poke32", "write 32 bits"],
+    ["poke64", "write 64 bits"],
+    ["barrier", "order memory accesses"],
+    ["asm", "inline machine instructions"],
+    ["ram_take", "zeroed memory from the heap"],
+    ["bit_and", "bitwise and"],
+    ["bit_or", "bitwise or"],
+    ["bit_xor", "bitwise exclusive or"],
+    ["bit_not", "flip every bit"],
+    ["bit_shl", "shift bits left"],
+    ["bit_shr", "shift bits right"],
+    ["sysreg_read", "read a system register"],
+    ["sysreg_write", "write a system register"],
+    ["link_addr", "address of a linker or runtime symbol"],
+    ["on_interrupt", "the function that handles interrupts"],
+    ["interrupts_on", "let interrupts in"],
+    ["interrupts_off", "keep interrupts out"],
+    ["wait_for_interrupt", "sleep until an interrupt"],
+    ["irq_enable", "unmask an interrupt"],
+    ["irq_disable", "mask an interrupt"],
+    ["irq_trigger", "raise a software interrupt"],
+    ["timer_irq", "the timer interrupt id"],
+    ["timer_freq", "timer ticks per second"],
+    ["timer_now", "the time in ticks"],
+    ["timer_start", "interrupt after some ticks"],
+    ["timer_stop", "stop the timer"],
+    ["task_spawn", "start a task"],
+    ["task_yield", "let other tasks run"],
+    ["task_join", "wait for a task and take its result"],
+    ["task_done", "has a task finished"],
+    ["task_id", "the running task"],
+    ["tasks_preempt", "switch tasks on a timer"],
+    ["atomic_load", "read a word atomically"],
+    ["atomic_store", "write a word atomically"],
+    ["atomic_add", "add to a word atomically"],
+    ["atomic_swap", "swap a word atomically"],
+    ["atomic_cas", "compare and swap a word"],
+    ["lock_try", "take a lock if it is free"],
+    ["lock_acquire", "take a lock"],
+    ["lock_release", "give a lock back"],
+    ["arena_new", "a bump arena"],
+    ["arena_at", "an arena over memory you have"],
+    ["arena_alloc", "bytes from an arena"],
+    ["arena_alloc_aligned", "aligned bytes from an arena"],
+    ["arena_mark", "remember how full an arena is"],
+    ["arena_rewind", "give back everything since a mark"],
+    ["arena_reset", "empty an arena"],
+    ["arena_used", "bytes an arena has handed out"],
+    ["arena_left", "bytes an arena has left"],
+    ["pool_new", "a pool of same-sized blocks"],
+    ["pool_at", "a pool over memory you have"],
+    ["pool_alloc", "a block from a pool"],
+    ["pool_free", "give a block back"],
+    ["pool_owns", "is a block from this pool"],
+    ["pool_used", "blocks in use"],
+    ["pool_left", "blocks free"],
+    ["pool_block_size", "bytes per block"],
+    ["bytes_copy", "copy bytes"],
+    ["bytes_fill", "fill bytes"],
+    ["bytes_equal", "compare bytes"],
+    ["c_fn", "a C function by name"],
+    ["c_call", "call a C function"],
+    ["c_export", "let C call a function"],
+    ["c_mock", "a stand-in for a C function on hosted runtimes"],
+    ["c_string", "text as a C string"],
+    ["c_text", "a C string as text"],
+    ["i2f", "whole number to float"],
+    ["f2i", "float to whole number"],
+    ["fneg", "negate a float"],
+    ["fabs", "float absolute value"],
+    ["fsqrt", "float square root"],
+    ["fsin", "sine"],
+    ["fcos", "cosine"],
+    ["ftan", "tangent"],
+    ["fexp", "e to a power"],
+    ["flog", "natural logarithm"],
+    ["fpow", "float power"],
+    ["fceil", "float round up"],
+    ["ffloor", "float round down"],
+    ["fround", "float round to nearest"]
+  ].map(([word, about]) => ({ word, about, group: "hardware", kind: "builtin" }))
 ];
 var CATALOG_WORDS = CATALOG.map((e) => e.word);
 var CATALOG_BY_WORD = Object.fromEntries(
@@ -53631,7 +57494,8 @@ var GROUP_LABELS = {
   modules: "Modules",
   literals: "Literals",
   operators: "Word operators",
-  builtins: "Builtins"
+  builtins: "Builtins",
+  hardware: "Hardware & memory"
 };
 
 // src/lang/dialect/spec.ts
@@ -53719,8 +57583,8 @@ function validateDialect(spec) {
   }
   const seen = /* @__PURE__ */ new Map();
   for (const entry of CATALOG) {
-    const word = spec.names[entry.word];
-    if (!word || !word.trim()) {
+    const word = spec.names[entry.word] ?? entry.word;
+    if (!word.trim()) {
       issues.push({ level: "error", field: `names.${entry.word}`, message: `"${entry.word}" has no word in this dialect.` });
       continue;
     }
@@ -53880,8 +57744,8 @@ function compileLinePattern(rule) {
     return null;
   }
 }
-function applyLinePatterns(code, compiled) {
-  const text2 = code.trim();
+function applyLinePatterns(code2, compiled) {
+  const text2 = code2.trim();
   if (!text2) return null;
   for (const c of compiled) {
     const m2 = c.re.exec(text2);
@@ -54749,12 +58613,12 @@ function extractDialectDirective(source) {
 // src/lang/dialect/canonicalize.ts
 function splitLine(line, commentMarker) {
   const raw = getDialectRunner().call("dialect_split_line", line, commentMarker);
-  return raw.map(([kind, text2]) => ({ kind, text: text2 }));
+  return raw.map(([kind2, text2]) => ({ kind: kind2, text: text2 }));
 }
-function mapWords(code, dict) {
+function mapWords(code2, dict) {
   const dictObj = {};
   for (const [k, v] of dict) dictObj[k] = v;
-  return getDialectRunner().callStr("dialect_map_words", code, dictObj);
+  return getDialectRunner().callStr("dialect_map_words", code2, dictObj);
 }
 function forwardDict(spec) {
   const dict = /* @__PURE__ */ new Map();
@@ -54776,8 +58640,8 @@ function reverseDict(spec) {
 function escapeRe2(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
-function desugarOperators(code, spec) {
-  let out = code;
+function desugarOperators(code2, spec) {
+  let out = code2;
   const ops = [...spec.constructs.operators].sort((a, b) => b.symbol.length - a.symbol.length);
   const atom = String.raw`(?:[\p{L}\p{N}_]+(?:\([^()]*\))?|"[^"]*")`;
   for (const op of ops) {
@@ -54790,30 +58654,30 @@ function desugarOperators(code, spec) {
   }
   return out;
 }
-function rewriteAssignmentForward(code, spec) {
+function rewriteAssignmentForward(code2, spec) {
   const form = spec.style.assignment;
   if (form === "equals") {
-    return code.replace(
+    return code2.replace(
       /^(\s*)([\p{L}\p{N}_]+)\s*=\s*(?!=)(.+)$/u,
       (_m, ws, name, rhs) => `${ws}set ${name} to ${rhs}`
     );
   }
   if (form === "arrow") {
-    return code.replace(
+    return code2.replace(
       /^(\s*)(.+?)\s*->\s*([\p{L}\p{N}_]+)\s*$/u,
       (_m, ws, rhs, name) => `${ws}set ${name} to ${rhs}`
     );
   }
-  return code;
+  return code2;
 }
-function rewriteAssignmentReverse(code, spec) {
+function rewriteAssignmentReverse(code2, spec) {
   const form = spec.style.assignment;
-  const m2 = code.match(/^(\s*)set\s+([\p{L}\p{N}_]+)\s+to\s+(.+)$/u);
-  if (!m2) return code;
+  const m2 = code2.match(/^(\s*)set\s+([\p{L}\p{N}_]+)\s+to\s+(.+)$/u);
+  if (!m2) return code2;
   const [, ws, name, rhs] = m2;
   if (form === "equals") return `${ws}${name} = ${rhs}`;
   if (form === "arrow") return `${ws}${rhs} -> ${name}`;
-  return code;
+  return code2;
 }
 var PLACEHOLDER = "\0";
 function mask(segs) {
@@ -54891,8 +58755,8 @@ function detectDisabledOnLine(maskedCode, unmaskedCode, disabled, spec, lineNumb
   }
   return found;
 }
-function rewriteUnitSuffixes(code) {
-  return code.replace(
+function rewriteUnitSuffixes(code2) {
+  return code2.replace(
     /(^|[^\p{L}\p{N}_])(\d+(?:\.\d+)?)(ms|px|rem|em|deg|rad|hz|kg|km|cm|mm|mb|kb)\b/gu,
     "$1$2"
   );
@@ -54908,8 +58772,8 @@ function canonicalize(source, spec, opts = {}) {
   const lines = source.split("\n").map((raw, idx) => {
     const segs = splitLine(raw, marker);
     if (patterns.length) {
-      const code2 = segs.filter((s) => s.kind !== "comment").map((s) => s.text).join("");
-      const hit = applyLinePatterns(code2, patterns);
+      const code3 = segs.filter((s) => s.kind !== "comment").map((s) => s.text).join("");
+      const hit = applyLinePatterns(code3, patterns);
       if (hit !== null) {
         const comment = segs.find((s) => s.kind === "comment");
         const indent = /^\s*/.exec(raw)[0];
@@ -54925,16 +58789,16 @@ function canonicalize(source, spec, opts = {}) {
       line = foreign.code;
       commentBody = foreign.body + (masked.comment ?? "");
     }
-    let code = mapWords(line, dict);
-    if (unitSuffixes) code = rewriteUnitSuffixes(code);
-    if (spec.constructs.operators.length) code = desugarOperators(code, spec);
+    let code2 = mapWords(line, dict);
+    if (unitSuffixes) code2 = rewriteUnitSuffixes(code2);
+    if (spec.constructs.operators.length) code2 = desugarOperators(code2, spec);
     if (braces) {
-      code = code.replace(/^(\s*)\}\s*(else|rescue)\b/, "$1$2");
-      code = code.replace(/\s*\{\s*$/, "").replace(/^(\s*)\}\s*$/, "$1end");
+      code2 = code2.replace(/^(\s*)\}\s*(else|rescue)\b/, "$1$2");
+      code2 = code2.replace(/\s*\{\s*$/, "").replace(/^(\s*)\}\s*$/, "$1end");
     }
-    code = rewriteAssignmentForward(code, spec);
-    const unmaskedCode = unmask(code, strings);
-    const lineDiags = detectDisabledOnLine(code, unmaskedCode, disabled, spec, idx + 1);
+    code2 = rewriteAssignmentForward(code2, spec);
+    const unmaskedCode = unmask(code2, strings);
+    const lineDiags = detectDisabledOnLine(code2, unmaskedCode, disabled, spec, idx + 1);
     if (lineDiags.length > 0) diagnostics.push(...lineDiags);
     let canonicalComment = commentBody === null ? "" : "#" + commentBody;
     if (lineDiags.length > 0 && !opts.strict) {
@@ -54946,12 +58810,12 @@ function canonicalize(source, spec, opts = {}) {
   if (opts.strict && diagnostics.length > 0) {
     throw new Error(diagnostics.map((d) => d.message).join(" "));
   }
-  const prelude = opts.withPrelude === false ? "" : preludeSource(spec);
+  const prelude2 = opts.withPrelude === false ? "" : preludeSource(spec);
   const body = lines.join("\n");
   return {
-    source: prelude ? `${prelude}
+    source: prelude2 ? `${prelude2}
 ${body}` : body,
-    prelude,
+    prelude: prelude2,
     ...diagnostics.length > 0 ? { diagnostics } : {}
   };
 }
@@ -54969,14 +58833,14 @@ function dialectize(source, spec) {
       line = foreign.code;
       commentBody = foreign.body + (masked.comment ?? "");
     }
-    let code = rewriteAssignmentReverse(line, spec);
+    let code2 = rewriteAssignmentReverse(line, spec);
     if (braces) {
-      if (/^\s*end\s*$/.test(code)) code = code.replace(/^(\s*)end\s*$/, "$1}");
-      else if (BLOCK_OPENERS.test(code)) code = `${code.replace(/\s+$/, "")} {`;
+      if (/^\s*end\s*$/.test(code2)) code2 = code2.replace(/^(\s*)end\s*$/, "$1}");
+      else if (BLOCK_OPENERS.test(code2)) code2 = `${code2.replace(/\s+$/, "")} {`;
     }
-    code = mapWords(code, dict);
+    code2 = mapWords(code2, dict);
     const dialectComment = commentBody === null ? "" : marker + commentBody;
-    return (unmask(code, strings) + dialectComment).replace(/\s+$/, "");
+    return (unmask(code2, strings) + dialectComment).replace(/\s+$/, "");
   }).join("\n");
 }
 function translateDialect(source, from, to) {
@@ -55272,7 +59136,7 @@ function parseAsk(rest) {
   if (m2) return { name: m2[1], prompt: null };
   return null;
 }
-function scanAsks(lines, words) {
+function scanAsks(lines, words3) {
   const asks = /* @__PURE__ */ new Map();
   const masked = [];
   for (const raw of lines) {
@@ -55283,7 +59147,7 @@ function scanAsks(lines, words) {
       const stmt = stmt0.replace(FILLER_HEAD, "").trim();
       const toks = wordsOf(stmt);
       if (!toks.length) continue;
-      if (words.get(toks[0].toLowerCase()) === "ask") {
+      if (words3.get(toks[0].toLowerCase()) === "ask") {
         const f3 = parseAsk(stmt.slice(toks[0].length));
         if (f3) asks.set(f3.name, text2(f3.prompt));
         continue;
@@ -55291,7 +59155,7 @@ function scanAsks(lines, words) {
       const m2 = stmt.match(ASSIGN_SYMBOL_RE) ?? stmt.match(ASSIGN_RE);
       if (m2) {
         const rt = wordsOf(m2[2]);
-        if (rt[0] && words.get(rt[0].toLowerCase().replace(/\($/, "")) === "ask") asks.set(m2[1], text2(rt[1]));
+        if (rt[0] && words3.get(rt[0].toLowerCase().replace(/\($/, "")) === "ask") asks.set(m2[1], text2(rt[1]));
       }
     }
   }
@@ -55352,10 +59216,10 @@ function counting(stmt) {
   if (m2) return { name: m2[1], op: m2[2], by: m2[3] };
   return null;
 }
-function collectNames(lines, words, seed) {
+function collectNames(lines, words3, seed) {
   const names = new Set(seed ?? []);
   const nameable = (w) => {
-    const i = words.get(w.toLowerCase());
+    const i = words3.get(w.toLowerCase());
     return !i || NAMEABLE_INTENTS.has(i);
   };
   for (const raw of lines) {
@@ -55363,7 +59227,7 @@ function collectNames(lines, words, seed) {
     for (const stmt of splitStatements(line)) {
       const toks = wordsOf(stmt);
       if (!toks.length) continue;
-      const head2 = words.get(toks[0].toLowerCase());
+      const head2 = words3.get(toks[0].toLowerCase());
       if (/^(?:rescue|catch|except|iterate)$/i.test(toks[0]) && toks[1]) {
         names.add(toks[1].replace(/[^\p{L}\p{N}_]/gu, ""));
         continue;
@@ -55379,11 +59243,11 @@ function collectNames(lines, words, seed) {
       }
       if (head2 === "function" && toks[1]) {
         names.add(toks[1].replace(/[^\p{L}\p{N}_]/gu, ""));
-        for (const p of toks.slice(2)) if (!words.has(p.toLowerCase()) && p !== "with") names.add(p);
+        for (const p of toks.slice(2)) if (!words3.has(p.toLowerCase()) && p !== "with") names.add(p);
         continue;
       }
       if (head2 === "for") {
-        const each = toks.findIndex((t) => words.get(t.toLowerCase()) === "in");
+        const each = toks.findIndex((t) => words3.get(t.toLowerCase()) === "in");
         if (each > 1) names.add(toks[each - 1]);
         continue;
       }
@@ -55394,15 +59258,15 @@ function collectNames(lines, words, seed) {
   return names;
 }
 function repair(source, ctx = {}) {
-  const words = baseWordMap();
+  const words3 = baseWordMap();
   const ownWords = /* @__PURE__ */ new Set();
   for (const [w, i] of ctx.extraWords ?? []) {
-    words.set(w.toLowerCase(), i);
+    words3.set(w.toLowerCase(), i);
     ownWords.add(w.toLowerCase());
   }
   const rawLines = source.split("\n").map((l) => l.replace(/^(\s*)(what|that|it|how|who|where)'s\b/i, "$1$2 is"));
-  const known = collectNames(rawLines, words, ctx.knownNames);
-  const { asks, numeric } = scanAsks(rawLines, words);
+  const known = collectNames(rawLines, words3, ctx.knownNames);
+  const { asks, numeric } = scanAsks(rawLines, words3);
   for (const name of asks.keys()) known.add(name);
   const textAsks = new Set([...asks.keys()].filter((n) => !numeric.has(n)));
   const askValue = (name, prompt) => {
@@ -55411,13 +59275,13 @@ function repair(source, ctx = {}) {
   };
   const askRhs = (rhs) => {
     const t = wordsOf(rhs);
-    if (!t.length || words.get(t[0].toLowerCase().replace(/\($/, "")) !== "ask") return void 0;
+    if (!t.length || words3.get(t[0].toLowerCase().replace(/\($/, "")) !== "ask") return void 0;
     const tail = unwrap(t.slice(1).join(" "));
     if (!tail) return null;
     return isMaskedString(tail) ? tail : void 0;
   };
   const nameable = (w) => {
-    const intent = words.get(w.toLowerCase());
+    const intent = words3.get(w.toLowerCase());
     return !intent || NAMEABLE_INTENTS.has(intent);
   };
   const nextIndented = (index) => {
@@ -55472,7 +59336,7 @@ function repair(source, ctx = {}) {
       if (!toks.length) continue;
       const head2 = toks[0];
       const headKey = head2.toLowerCase().replace(/[(:]$/, "");
-      let intent = words.get(headKey);
+      let intent = words3.get(headKey);
       const rest = unwrap(stmt.slice(stmt.indexOf(head2) + head2.length));
       const counted = counting(stmt);
       if (counted) {
@@ -55576,8 +59440,8 @@ function repair(source, ctx = {}) {
           continue;
         case "for": {
           learn(headKey, "for");
-          const parts = wordsOf(rest).filter((t) => words.get(t.toLowerCase()) !== "for");
-          const at = parts.findIndex((t) => words.get(t.toLowerCase()) === "in");
+          const parts = wordsOf(rest).filter((t) => words3.get(t.toLowerCase()) !== "for");
+          const at = parts.findIndex((t) => words3.get(t.toLowerCase()) === "in");
           if (at > 0) {
             const name = parts[at - 1];
             known.add(name);
@@ -55615,7 +59479,7 @@ function repair(source, ctx = {}) {
           const name = safeName(rawName);
           if (name !== rawName) renames.set(rawName, name);
           const inParens = parts[0].includes("(") ? [parts[0].slice(parts[0].indexOf("("))] : [];
-          const params = [...inParens, ...parts.slice(1)].join(" ").replace(/^\(([^()]*)\)$/, "$1").replace(/,/g, " ").split(/\s+/).filter((p) => p && words.get(p.toLowerCase()) !== "in" && p !== "with").map((p) => {
+          const params = [...inParens, ...parts.slice(1)].join(" ").replace(/^\(([^()]*)\)$/, "$1").replace(/,/g, " ").split(/\s+/).filter((p) => p && words3.get(p.toLowerCase()) !== "in" && p !== "with").map((p) => {
             const safe = safeName(p);
             if (safe !== p) renames.set(p, safe);
             return safe;
@@ -55969,6 +59833,148 @@ function rememberResult(memory, key, source) {
   }
 }
 
+// src/lang/agent/shapes.ts
+init_lexer();
+init_parser();
+init_sdev_engine();
+var MARK2 = "# sdev:shape-block ";
+var CALL2 = "__shape_at_";
+function code(line) {
+  const a = line.indexOf("//");
+  const b = line.indexOf("#");
+  const cuts = [a, b].filter((x) => x >= 0);
+  return (cuts.length ? line.slice(0, Math.min(...cuts)) : line).trim();
+}
+var CLASSIC_HEAD = /^shape\s+([A-Za-z_]\w*)\s*::$/;
+var V2_HEAD = /^shape\s+([A-Za-z_]\w*)$/;
+function maskShapes(source) {
+  if (!source.includes("shape")) return { source, original: source, blocks: [], names: [], views: /* @__PURE__ */ new Map() };
+  const lines = source.split("\n");
+  const blocks = [];
+  const shapeNames = [];
+  for (let i = 0; i < lines.length; i++) {
+    const head2 = code(lines[i]);
+    const classic = CLASSIC_HEAD.exec(head2);
+    const v2 = classic ? null : V2_HEAD.exec(head2);
+    if (!classic && !v2) continue;
+    const close = classic ? ";;" : "end";
+    let j = i + 1;
+    while (j < lines.length && code(lines[j]) !== close) j++;
+    if (j >= lines.length) continue;
+    blocks.push({ lines: lines.slice(i, j + 1), classic: !!classic });
+    shapeNames.push((classic ?? v2)[1]);
+    lines[i] = MARK2 + (blocks.length - 1);
+    for (let k = i + 1; k <= j; k++) lines[k] = "";
+    i = j;
+  }
+  if (!blocks.length) return { source, original: source, blocks: [], names: [], views: /* @__PURE__ */ new Map() };
+  const alt = shapeNames.join("|");
+  const view = new RegExp(`\\b(be|to)(\\s+)(${alt})\\s+at\\s+(.*?)(\\s*(?:\\/\\/.*|#.*)?)$`);
+  const viewLine = new RegExp(`^\\s*((?:forge\\s+)?([A-Za-z_]\\w*)\\s+be\\s+|set\\s+([A-Za-z_]\\w*)\\s+to\\s+)(?:${alt})\\s+at\\b`);
+  const views = /* @__PURE__ */ new Map();
+  for (let i = 0; i < lines.length; i++) {
+    const v = viewLine.exec(lines[i]);
+    if (v && !views.has(v[2] ?? v[3])) views.set(v[2] ?? v[3], v[1]);
+    lines[i] = lines[i].replace(view, (_m, verb, sp, name, addr, tail) => `${verb}${sp}${CALL2}${name}(${addr})${tail}`);
+  }
+  return { source: lines.join("\n"), original: source, blocks, names: ["size_of", ...shapeNames, ...shapeNames.map((n) => CALL2 + n)], views };
+}
+function parsesClassic(source) {
+  try {
+    new Parser(new Lexer(source).tokenize()).parse();
+    return true;
+  } catch {
+    return false;
+  }
+}
+function parsesV2(source) {
+  const r = sdevValidateSyntax(maskShapes(source).source);
+  return r !== null && r.valid;
+}
+function inForm(block, classic) {
+  if (block.classic === classic) return block.lines;
+  const last = block.lines.length - 1;
+  return block.lines.map((line, k) => {
+    if (k === 0) return classic ? line.replace(/^(\s*shape\s+[A-Za-z_]\w*)/, "$1 ::") : line.replace(/^(\s*shape\s+[A-Za-z_]\w*)\s*::/, "$1");
+    if (k === last) return classic ? line.replace(/\bend\b/, ";;") : line.replace(";;", "end");
+    return line;
+  });
+}
+function restoreViews(source) {
+  let out = "";
+  let at = 0;
+  for (; ; ) {
+    const i = source.indexOf(CALL2, at);
+    if (i < 0) return out + source.slice(at);
+    const open = source.indexOf("(", i);
+    const name = source.slice(i + CALL2.length, open);
+    if (open < 0 || !/^[A-Za-z_]\w*$/.test(name)) return null;
+    let depth = 0;
+    let j = open;
+    let quote = "";
+    for (; j < source.length; j++) {
+      const c = source[j];
+      if (quote) {
+        if (c === "\\") j++;
+        else if (c === quote) quote = "";
+        continue;
+      }
+      if (c === '"' || c === "'") quote = c;
+      else if (c === "(") depth++;
+      else if (c === ")" && --depth === 0) break;
+      else if (c === "\n") return null;
+    }
+    if (j >= source.length) return null;
+    out += source.slice(at, i) + name + " at " + source.slice(open + 1, j).trim();
+    at = j + 1;
+  }
+}
+function unmaskShapes(source, masked) {
+  if (!masked.blocks.length) return source;
+  if (source === masked.source) return masked.original;
+  const views = restoreViews(source);
+  if (views === null) return null;
+  const lines = views.split("\n");
+  const where = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m2 = /^\s*(?:#|\/\/)\s*sdev:shape-block (\d+)\s*$/.exec(lines[i]);
+    if (m2) where[Number(m2[1])] = i;
+  }
+  if (masked.blocks.some((_, k) => where[k] === void 0)) return null;
+  const build = (classic) => {
+    const out = [...lines];
+    masked.blocks.forEach((b, k) => {
+      const text2 = inForm(b, classic);
+      const at = where[k];
+      const room = out.slice(at + 1, at + text2.length).every((l) => l.trim() === "");
+      out.splice(at, room ? text2.length : 1, ...text2);
+    });
+    return (classic ? classicViews(out, masked) : out).join("\n");
+  };
+  const own = masked.blocks[0].classic;
+  const asWritten = build(own);
+  if (parsesClassic(asWritten) || parsesV2(asWritten)) return asWritten;
+  const other = build(!own);
+  return parsesClassic(other) || parsesV2(other) ? other : null;
+}
+function classicViews(lines, masked) {
+  if (!masked.views.size) return lines;
+  const names = masked.blocks.map((b) => (CLASSIC_HEAD.exec(code(b.lines[0])) ?? V2_HEAD.exec(code(b.lines[0])))[1]);
+  const make = new RegExp(`^(\\s*)set\\s+([A-Za-z_]\\w*)\\s+to\\s+(?=(?:${names.join("|")})\\s+at\\b)`);
+  const write = /^(\s*)set\s+([A-Za-z_]\w*)((?:\.[A-Za-z_]\w*|\[[^\]]*\])+)\s+to\s+/;
+  return lines.map((line) => {
+    const m2 = make.exec(line);
+    if (m2 && masked.views.has(m2[2])) {
+      const own = masked.views.get(m2[2]);
+      const prefix = own.startsWith("set") ? `forge ${m2[2]} be ` : own.trimStart();
+      return m2[1] + prefix + line.slice(m2[0].length);
+    }
+    const w = write.exec(line);
+    if (w && masked.views.has(w[2])) return `${w[1]}${w[2]}${w[3]} be ${line.slice(w[0].length)}`;
+    return line;
+  });
+}
+
 // src/lang/agent/index.ts
 init_boards();
 init_understand();
@@ -56057,7 +60063,9 @@ function begin(source, opts) {
   const brain = directives.brain ?? opts.brain ?? "auto";
   const learn = directives.learn ?? opts.learn ?? true;
   const original = isAiDialect(source) ? aiToSdev(source) : directives.source;
-  const { source: stripped, blocks: boards } = maskBoardBlocks(original);
+  const { source: unboarded, blocks: boards } = maskBoardBlocks(original);
+  const shapes = maskShapes(unboarded);
+  const stripped = shapes.source;
   const memory = loadMemory();
   if (memory.agent !== AGENT_VERSION) {
     memory.lines = {};
@@ -56071,8 +60079,26 @@ function begin(source, opts) {
       if (k && memory.lines[k]) delete memory.lines[k];
     }
   }
-  return { mode, brain, learn, stripped, memory, boards, original };
+  return { mode, brain, learn, stripped, memory, boards, shapes, original };
 }
+function shapeMistake(source) {
+  if (!hasClassicShapes(source)) return false;
+  try {
+    desugarClassicShapes(source);
+    return false;
+  } catch {
+    return true;
+  }
+}
+function withShapeNames(opts, prep) {
+  if (!prep.shapes.names.length) return opts;
+  return { ...opts, projectNames: [...opts.projectNames ?? [], ...prep.shapes.names] };
+}
+function putBack(prep, source, boardTexts) {
+  const shaped = unmaskShapes(source, prep.shapes);
+  return shaped === null ? null : unmaskBoardBlocks(shaped, prep.boards, boardTexts);
+}
+var SHAPES_KEPT = { line: 0, from: "", to: "", why: "the reading did not keep the shapes intact \u2014 your file was kept as written", source: "rules" };
 function skip(source, mode) {
   return { source, changed: false, mode, notes: [], learned: {}, unresolved: [], brainUsed: "none" };
 }
@@ -56095,7 +60121,7 @@ function dialectWordMap(opts) {
   }
   return map;
 }
-var AGENT_VERSION = "u8";
+var AGENT_VERSION = "u9";
 var lastEngine = "ts";
 function isRequest(source) {
   return sdevIsRequest(source) ?? false;
@@ -56123,8 +60149,8 @@ function runRules(prep, opts) {
   }
   if (opts.engine !== "ts") {
     const known = /* @__PURE__ */ new Set([...knownNames(prep.memory), ...opts.projectNames ?? []]);
-    const words = [...extraWords].map(([w, intent]) => [w, CANONICAL[intent] ?? w]);
-    const s = sdevUnderstand(remembered, known, words);
+    const words3 = [...extraWords].map(([w, intent]) => [w, CANONICAL[intent] ?? w]);
+    const s = sdevUnderstand(remembered, known, words3);
     if (s && s.sure && s.source !== remembered && parses(s.source) && unknownNames(s.source, projectNames).length === 0) {
       lastEngine = "sdev";
       return { done: true, source: s.source, sense, learned: {}, notes: s.notes, unresolved: [] };
@@ -56162,10 +60188,13 @@ function understand(source, opts = {}) {
   if (isCortexSource(source)) return skip(source, "off");
   const prep = begin(source, opts);
   if (prep.mode === "off") return skip(prep.original, "off");
+  if (shapeMistake(prep.original)) return skip(prep.original, prep.mode);
+  opts = withShapeNames(opts, prep);
   const rules = runRules(prep, opts);
-  finish(prep, rules.source, rules.learned);
   const hw = readBoardPieces(prep.boards);
-  const out = unmaskBoardBlocks(rules.source, prep.boards, hw.texts);
+  const out = putBack(prep, rules.source, hw.texts);
+  if (out === null) return { ...skip(prep.original, prep.mode), notes: [...rules.notes, SHAPES_KEPT] };
+  finish(prep, rules.source, rules.learned);
   return {
     source: out,
     changed: out !== prep.original,
@@ -56180,6 +60209,8 @@ async function understandAsync(source, opts = {}) {
   if (isCortexSource(source)) return skip(source, "off");
   const prep = begin(source, opts);
   if (prep.mode === "off") return skip(prep.original, "off");
+  if (shapeMistake(prep.original)) return skip(prep.original, prep.mode);
+  opts = withShapeNames(opts, prep);
   const key = understandKey(source, JSON.stringify([AGENT_VERSION, opts.dialect ?? null, opts.projectNames ?? [], prep.mode, prep.brain]));
   if (opts.fresh) {
     if (prep.memory.results?.[key]) delete prep.memory.results[key];
@@ -56213,8 +60244,13 @@ async function understandAsync(source, opts = {}) {
     boardUnresolved = asked.unresolved;
     if (asked.used !== "none") brainUsed = asked.used;
   }
-  const out = unmaskBoardBlocks(current, prep.boards, hw.texts);
-  if (parses(current) && boardUnresolved.length === 0 && (rules.done || brainUsed !== "none" || unknownNames(current).length === 0)) rememberResult(prep.memory, key, out);
+  const shaped = putBack(prep, current, hw.texts);
+  if (shaped === null) {
+    notes.push(SHAPES_KEPT);
+    current = prep.stripped;
+  }
+  const out = shaped ?? prep.original;
+  if (shaped !== null && parses(current) && boardUnresolved.length === 0 && (rules.done || brainUsed !== "none" || unknownNames(current).length === 0)) rememberResult(prep.memory, key, out);
   finish(prep, current, rules.learned);
   lastUnderstood.set(source, current);
   if (lastUnderstood.size > 20) lastUnderstood.delete(lastUnderstood.keys().next().value);
@@ -56343,11 +60379,458 @@ init_env();
 init_lexer();
 init_parser();
 init_interpreter();
+import { readFileSync as readFileSync2, existsSync as existsSync2 } from "node:fs";
+import { resolve as resolve3, dirname as dirname2, isAbsolute as isAbsolute2, relative } from "node:path";
+
+// src/lang/tools/classic-to-v2.ts
+init_sdev_module();
+init_text2();
+init_list2();
+
+// raw:lang/legacy/v1_frontend.sdev
+var v1_frontend_default = '# SDEV v1-to-v2 Frontend Transpiler \u2014 authored in SDEV.\n#\n# Translates SDEV v1 syntax (`forge`/`be`, `conjure`, `essence`, `ponder`/\n# `otherwise`, `cycle`/`iterate`, `attempt`/`rescue`/`hurl`, `speak`, `yield`,\n# `yeet`/`skip`, `::`/`;;`, v1 operators & builtins) into canonical SDEV v2.\n#\n# v1_to_v2_program(src) is the whole-file form `sdev native` uses for classic\n# files: on top of the line rules it turns classic shapes into v2 shapes,\n# function values into `ref f` / `call f(...)`, and adds the `use` lines for\n# the low-level libraries a program calls (hw, irq, tasks, atomic, alloc,\n# ffi), so the result runs on the hosted seed VM and on the native targets.\n\nuse "lang/stdlib/v2/text.sdev"\nuse "lang/stdlib/v2/list.sdev"\n\n# Names the whole-file pass knows: functions the program defines (a bare name\n# is a function value, `ref f`) and names that hold values (a call through one\n# is `call f(...)`).\nset v1_fe_names to {}\n\nto v1_fe_is_alnum with ch\n  return ch is 95 or (ch >= 65 and ch <= 90) or (ch >= 97 and ch <= 122) or (ch >= 48 and ch <= 57)\nend\n\nto v1_fe_word_map with w\n  if w is "equals" or w is "same"\n    return "is"\n  end\n  if w is "differs"\n    return "is not"\n  end\n  if w is "also"\n    return "and"\n  end\n  if w is "either"\n    return "or"\n  end\n  if w is "isnt"\n    return "not"\n  end\n  if w is "yep"\n    return "true"\n  end\n  if w is "nope"\n    return "false"\n  end\n  if w is "void" or w is "nothing" or w is "none"\n    return "null"\n  end\n  if w is "me"\n    return "self"\n  end\n  if w is "ancestor"\n    return "super"\n  end\n  if w is "etch"\n    return "ord"\n  end\n  if w is "measure"\n    return "len"\n  end\n  if w is "shatter"\n    return "split"\n  end\n  if w is "weave"\n    return "join"\n  end\n  if w is "gather"\n    return "append"\n  end\n  if w is "pluck"\n    return "pop"\n  end\n  if w is "least"\n    return "min"\n  end\n  if w is "greatest"\n    return "max"\n  end\n  if w is "sequence"\n    return "range"\n  end\n  if w is "inscriptions"\n    return "keys"\n  end\n  if w is "contents"\n    return "values"\n  end\n  return w\nend\n\n# 1: a function the program defines, 2: a name that holds a value, 3: both,\n# 0: other.\nto v1_fe_role with w\n  if has(v1_fe_names, w)\n    return v1_fe_names[w]\n  end\n  return 0\nend\n\n# The code part and the `//` comment of a line (outside strings).\nto v1_fe_comment_at with t\n  set n to length(t)\n  set i to 0\n  while i < n\n    set c to ord(t, i)\n    if c is 34 or c is 39\n      set q to c\n      set i to i + 1\n      while i < n\n        set ch to ord(t, i)\n        set i to i + 1\n        if ch is 92 and i < n\n          set i to i + 1\n        else if ch is q\n          break\n        end\n      end\n    else if c is 47 and i + 1 < n and ord(t, i + 1) is 47\n      return i\n    else\n      set i to i + 1\n    end\n  end\n  return 0 - 1\nend\n\n# `morph(x, "text")` is v2\'s `str(x)` and `morph(x, "integer")` its `int(x)`.\n# open_at is the index of "(" after morph. Returns "<index after )>|<v2 call>",\n# or "" for any other morph, which is left as written.\nto v1_fe_morph with expr open_at\n  set n to length(expr)\n  set depth to 0\n  set k to open_at\n  set comma to -1\n  set close to -1\n  while k < n and close < 0\n    set ch to ord(expr, k)\n    if ch is 34 or ch is 39\n      set q to ch\n      set k to k + 1\n      while k < n and ord(expr, k) is not q\n        if ord(expr, k) is 92\n          set k to k + 1\n        end\n        set k to k + 1\n      end\n    else if ch is 40 or ch is 91 or ch is 123\n      set depth to depth + 1\n    else if ch is 41 or ch is 93 or ch is 125\n      set depth to depth - 1\n      if depth is 0\n        set close to k\n      end\n    else if ch is 44 and depth is 1\n      set comma to k\n    end\n    set k to k + 1\n  end\n  if close < 0 or comma < 0\n    return ""\n  end\n  set arg to trim(substr(expr, open_at + 1, comma - open_at - 1))\n  set kind to trim(substr(expr, comma + 1, close - comma - 1))\n  set fn to ""\n  if kind is "\\"text\\"" or kind is "\'text\'"\n    set fn to "str"\n  end\n  if kind is "\\"integer\\"" or kind is "\'integer\'"\n    set fn to "int"\n  end\n  if length(fn) is 0\n    return ""\n  end\n  return concat(str(close + 1), concat("|", concat(fn, concat("(", concat(v1_transpile_expr(arg), ")")))))\nend\n\nto v1_transpile_expr with expr\n  set n to length(expr)\n  set i to 0\n  set out to ""\n  while i < n\n    set c to ord(expr, i)\n    if c is 34 or c is 39\n      set q to c\n      set start to i\n      set i to i + 1\n      while i < n\n        set ch to ord(expr, i)\n        set i to i + 1\n        if ch is 92 and i < n\n          set i to i + 1\n        else if ch is q\n          break\n        end\n      end\n      set out to concat(out, substr(expr, start, i - start))\n    else if c is 95 or (c >= 65 and c <= 90) or (c >= 97 and c <= 122)\n      set j to i\n      while j < n and v1_fe_is_alnum(ord(expr, j))\n        set j to j + 1\n      end\n      set w to substr(expr, i, j - i)\n      set conv to ""\n      if w is "morph" and j < n and ord(expr, j) is 40\n        set conv to v1_fe_morph(expr, j)\n      end\n      if length(conv) > 0\n        # conv is "<end index>|<v2 call>"\n        set bar to find(conv, "|")\n        set out to concat(out, substr(conv, bar + 1, length(conv) - bar - 1))\n        set i to int(substr(conv, 0, bar))\n      else\n        set role to v1_fe_role(w)\n        set k to j\n        while k < n and ord(expr, k) is 32\n          set k to k + 1\n        end\n        set called to k < n and ord(expr, k) is 40\n        set after_dot to length(out) > 0 and ord(out, length(out) - 1) is 46\n        if role is 1 and not called and not after_dot\n          set out to concat(out, concat("ref ", w))\n        else if role is 2 and called and not after_dot\n          set out to concat(out, concat("call ", w))\n        else\n          set out to concat(out, v1_fe_word_map(w))\n        end\n        set i to j\n      end\n    else if i + 1 < n\n      set c2 to ord(expr, i + 1)\n      set two to concat(chr(c), chr(c2))\n      if two is "=="\n        set out to concat(out, "is")\n        set i to i + 2\n      else if two is "!=" or two is "<>"\n        set out to concat(out, "is not")\n        set i to i + 2\n      else if two is "&&"\n        set out to concat(out, "and")\n        set i to i + 2\n      else if two is "||"\n        set out to concat(out, "or")\n        set i to i + 2\n      else\n        set out to concat(out, chr(c))\n        set i to i + 1\n      end\n    else\n      set out to concat(out, chr(c))\n      set i to i + 1\n    end\n  end\n  return out\nend\n\nto v1_fe_find_top_be with s\n  set n to length(s)\n  set i to 0\n  set depth to 0\n  while i < n\n    set c to ord(s, i)\n    if c is 34 or c is 39\n      set q to c\n      set i to i + 1\n      while i < n\n        set ch to ord(s, i)\n        set i to i + 1\n        if ch is 92 and i < n\n          set i to i + 1\n        else if ch is q\n          break\n        end\n      end\n    else\n      if c is 40 or c is 91 or c is 123\n        set depth to depth + 1\n      else if (c is 41 or c is 93 or c is 125) and depth > 0\n        set depth to depth - 1\n      else if depth is 0 and i + 4 <= n and substr(s, i, 4) is " be "\n        return i\n      end\n      set i to i + 1\n    end\n  end\n  return 0 - 1\nend\n\nto v1_fe_split_params with pstr\n  set parts to split(trim(pstr), ",")\n  set out to ""\n  set i to 0\n  set n to length(parts)\n  while i < n\n    set p to trim(parts[i])\n    if p is "me" and i is 0\n      set p to ""\n    end\n    if length(p) > 0\n      if length(out) > 0\n        set out to concat(out, concat(" ", p))\n      else\n        set out to p\n      end\n    end\n    set i to i + 1\n  end\n  return out\nend\n\nto v1_fe_strip_colon with s\n  set t to trim(s)\n  if text_ends_with(t, "::")\n    return trim(substr(t, 0, length(t) - 2))\n  end\n  return t\nend\n\n# `set a[i][j] to v`: v2 sets one index at a time, and lists are shared, so\n# the inner list goes through a temporary.\nto v1_fe_set with ind lhs rhs\n  set n to length(lhs)\n  if n > 0 and ord(lhs, n - 1) is 93\n    set depth to 0\n    set k to n - 1\n    while k >= 0\n      set c to ord(lhs, k)\n      if c is 93\n        set depth to depth + 1\n      else if c is 91\n        set depth to depth - 1\n        if depth is 0\n          break\n        end\n      end\n      set k to k - 1\n    end\n    set base to substr(lhs, 0, k)\n    if k > 0 and ord(base, length(base) - 1) is 93\n      set last to substr(lhs, k, n - k)\n      return concat(ind, concat("set v1_inner to ", concat(base, concat("\\n", concat(ind, concat("set v1_inner", concat(last, concat(" to ", rhs))))))))\n    end\n  end\n  return concat(ind, concat("set ", concat(lhs, concat(" to ", rhs))))\nend\n\nto v1_transpile_line with line\n  set t to trim(line)\n  if length(t) is 0\n    return line\n  end\n  set nline to length(line)\n  set ind_n to 0\n  while ind_n < nline and (ord(line, ind_n) is 32 or ord(line, ind_n) is 9)\n    set ind_n to ind_n + 1\n  end\n  set ind to substr(line, 0, ind_n)\n\n  if text_starts_with(t, "#")\n    return line\n  end\n  if text_starts_with(t, "//")\n    return concat(ind, concat("#", substr(t, 2, length(t) - 2)))\n  end\n\n  # A trailing `// comment` becomes `# comment` after the translated code.\n  set cpos to v1_fe_comment_at(t)\n  if cpos > 0\n    set code to trim(substr(t, 0, cpos))\n    set note to substr(t, cpos + 2, length(t) - cpos - 2)\n    return concat(v1_transpile_line(concat(ind, code)), concat("  #", note))\n  end\n\n  if t is ";;"\n    return concat(ind, "end")\n  end\n  # `;; otherwise ::`, `;; rescue err ::`, `;; ensure ::` close one block and open the next\n  if text_starts_with(t, ";; ")\n    return v1_transpile_line(concat(ind, trim(substr(t, 3, length(t) - 3))))\n  end\n\n  # Inline single-line ponder: `ponder cond :: stmt ;;`\n  if (text_starts_with(t, "ponder ") or text_starts_with(t, "either ")) and text_ends_with(t, ";;")\n    set dcol to find(t, "::")\n    if dcol > 7\n      set cond to trim(substr(t, 7, dcol - 7))\n      set body to trim(substr(t, dcol + 2, length(t) - dcol - 4))\n      return concat(ind, concat("if ", concat(v1_transpile_expr(cond), concat("\\n", concat(v1_transpile_line(concat(ind, concat("  ", body))), concat("\\n", concat(ind, "end")))))))\n    end\n  end\n\n  if t is "otherwise ::"\n    return concat(ind, "else")\n  end\n  if text_starts_with(t, "otherwise ponder ")\n    set cond to v1_fe_strip_colon(substr(t, 17, length(t) - 17))\n    return concat(ind, concat("else if ", v1_transpile_expr(cond)))\n  end\n  if text_starts_with(t, "elsewise ")\n    set cond to v1_fe_strip_colon(substr(t, 9, length(t) - 9))\n    return concat(ind, concat("else if ", v1_transpile_expr(cond)))\n  end\n  if text_starts_with(t, "elif ")\n    set cond to v1_fe_strip_colon(substr(t, 5, length(t) - 5))\n    return concat(ind, concat("else if ", v1_transpile_expr(cond)))\n  end\n  if text_starts_with(t, "ponder ") or text_starts_with(t, "either ")\n    set cond to v1_fe_strip_colon(substr(t, 7, length(t) - 7))\n    return concat(ind, concat("if ", v1_transpile_expr(cond)))\n  end\n  if text_starts_with(t, "cycle ")\n    set cond to v1_fe_strip_colon(substr(t, 6, length(t) - 6))\n    return concat(ind, concat("while ", v1_transpile_expr(cond)))\n  end\n\n  # iterate / for loops\n  if text_starts_with(t, "iterate ")\n    set hdr to v1_fe_strip_colon(substr(t, 8, length(t) - 8))\n    if text_starts_with(hdr, "each ")\n      set hdr to trim(substr(hdr, 5, length(hdr) - 5))\n    end\n    set sp to find(hdr, " through ")\n    set klen to 9\n    if sp < 0\n      set sp to find(hdr, " in ")\n      set klen to 4\n    end\n    if sp < 0\n      set sp to find(hdr, " be ")\n      set klen to 4\n    end\n    if sp > 0\n      set vn to trim(substr(hdr, 0, sp))\n      set seq to trim(substr(hdr, sp + klen, length(hdr) - sp - klen))\n      return concat(ind, concat("for each ", concat(vn, concat(" in ", v1_transpile_expr(seq)))))\n    end\n  end\n\n  # conjure / essence / attempt / rescue / ensure / summon / hurl\n  if text_starts_with(t, "conjure ")\n    set hdr to v1_fe_strip_colon(substr(t, 8, length(t) - 8))\n    set lp to find(hdr, "(")\n    set rp to find(hdr, ")")\n    if lp > 0 and rp > lp\n      set fnm to trim(substr(hdr, 0, lp))\n      set plist to v1_fe_split_params(substr(hdr, lp + 1, rp - lp - 1))\n      if length(plist) > 0\n        return concat(ind, concat("to ", concat(fnm, concat(" with ", plist))))\n      end\n      return concat(ind, concat("to ", fnm))\n    end\n    return concat(ind, concat("to ", hdr))\n  end\n\n  if text_starts_with(t, "essence ")\n    set hdr to v1_fe_strip_colon(substr(t, 8, length(t) - 8))\n    set ep to find(hdr, " extend ")\n    if ep > 0\n      set cn to trim(substr(hdr, 0, ep))\n      set pn to trim(substr(hdr, ep + 8, length(hdr) - ep - 8))\n      return concat(ind, concat("kind ", concat(cn, concat(" extends ", pn))))\n    end\n    return concat(ind, concat("kind ", hdr))\n  end\n\n  if t is "attempt ::" or t is "attempt"\n    return concat(ind, "try")\n  end\n  if t is "ensure ::" or t is "ensure"\n    return concat(ind, "finally")\n  end\n  if text_starts_with(t, "rescue ")\n    set ev to v1_fe_strip_colon(substr(t, 7, length(t) - 7))\n    if length(ev) > 0\n      return concat(ind, concat("catch ", ev))\n    end\n    return concat(ind, "catch")\n  end\n  if t is "rescue ::"\n    return concat(ind, "catch")\n  end\n  if text_starts_with(t, "hurl ")\n    return concat(ind, concat("throw ", v1_transpile_expr(substr(t, 5, length(t) - 5))))\n  end\n  if text_starts_with(t, "summon ")\n    return concat(ind, concat("use ", trim(substr(t, 7, length(t) - 7))))\n  end\n\n  # speak(x) / shout(x) / whisper(x)\n  if text_starts_with(t, "speak(") and text_ends_with(t, ")")\n    return concat(ind, concat("say ", v1_transpile_expr(substr(t, 6, length(t) - 7))))\n  end\n  if text_starts_with(t, "shout(") and text_ends_with(t, ")")\n    return concat(ind, concat("say upper(", concat(v1_transpile_expr(substr(t, 6, length(t) - 7)), ")")))\n  end\n  if text_starts_with(t, "whisper(") and text_ends_with(t, ")")\n    return concat(ind, concat("say lower(", concat(v1_transpile_expr(substr(t, 8, length(t) - 9)), ")")))\n  end\n  if text_starts_with(t, "yield ")\n    return concat(ind, concat("return ", v1_transpile_expr(substr(t, 6, length(t) - 6))))\n  end\n  if t is "yield"\n    return concat(ind, "return")\n  end\n  if t is "yeet"\n    return concat(ind, "break")\n  end\n  if t is "skip"\n    return concat(ind, "continue")\n  end\n\n  # forge x be v / fixed x be v / be x be v\n  if text_starts_with(t, "forge ") or text_starts_with(t, "fixed ")\n    set rest to substr(t, 6, length(t) - 6)\n    set bp to v1_fe_find_top_be(rest)\n    if bp > 0\n      set lhs to v1_transpile_expr(trim(substr(rest, 0, bp)))\n      set rhs to v1_transpile_expr(trim(substr(rest, bp + 4, length(rest) - bp - 4)))\n      return v1_fe_set(ind, lhs, rhs)\n    end\n  end\n  if text_starts_with(t, "be ")\n    set rest to substr(t, 3, length(t) - 3)\n    set bp to v1_fe_find_top_be(rest)\n    if bp > 0\n      set lhs to v1_transpile_expr(trim(substr(rest, 0, bp)))\n      set rhs to v1_transpile_expr(trim(substr(rest, bp + 4, length(rest) - bp - 4)))\n      return v1_fe_set(ind, lhs, rhs)\n    end\n  end\n\n  # Compound assignments += -= *= /=\n  set aop_idx to find(t, " += ")\n  set aop_ch to "+"\n  if aop_idx < 0\n    set aop_idx to find(t, " -= ")\n    set aop_ch to "-"\n  end\n  if aop_idx < 0\n    set aop_idx to find(t, " *= ")\n    set aop_ch to "*"\n  end\n  if aop_idx < 0\n    set aop_idx to find(t, " /= ")\n    set aop_ch to "/"\n  end\n  if aop_idx > 0\n    set lhs to v1_transpile_expr(trim(substr(t, 0, aop_idx)))\n    set rhs to v1_transpile_expr(trim(substr(t, aop_idx + 4, length(t) - aop_idx - 4)))\n    return v1_fe_set(ind, lhs, concat(lhs, concat(" ", concat(aop_ch, concat(" (", concat(rhs, ")"))))))\n  end\n\n  # Bare `x be expr` assignment\n  set bpos to v1_fe_find_top_be(t)\n  if bpos > 0\n    set lhs to v1_transpile_expr(trim(substr(t, 0, bpos)))\n    set rhs to v1_transpile_expr(trim(substr(t, bpos + 4, length(t) - bpos - 4)))\n    return v1_fe_set(ind, lhs, rhs)\n  end\n\n  return concat(ind, v1_transpile_expr(t))\nend\n\nto v1_to_v2_source with src\n  set lines to split(src, "\\n")\n  set n to length(lines)\n  set out to ""\n  set i to 0\n  while i < n\n    set ln to lines[i]\n    if i is 0 and trim(ln) is "#!sdev v1"\n      set out to concat(out, "# v1 -> v2\\n")\n    else\n      set out to concat(out, concat(v1_transpile_line(ln), "\\n"))\n    end\n    set i to i + 1\n  end\n  return out\nend\n\n# Words that mean a program needs one of the hosted low-level libraries.\nto v1_fe_lib_for with w\n  if w is "peek8" or w is "peek16" or w is "peek32" or w is "peek64" or w is "poke8" or w is "poke16" or w is "poke32" or w is "poke64"\n    return "hw"\n  end\n  if w is "barrier" or w is "asm" or w is "ram_take" or w is "sysreg_read" or w is "sysreg_write" or w is "link_addr" or w is "size_of"\n    return "hw"\n  end\n  if text_starts_with(w, "bit_")\n    return "hw"\n  end\n  if w is "on_interrupt" or w is "interrupts_on" or w is "interrupts_off" or w is "wait_for_interrupt" or text_starts_with(w, "irq_") or text_starts_with(w, "timer_")\n    return "irq"\n  end\n  if text_starts_with(w, "task_") or w is "tasks_preempt"\n    return "tasks"\n  end\n  if text_starts_with(w, "atomic_") or text_starts_with(w, "lock_")\n    return "atomic"\n  end\n  if text_starts_with(w, "arena_") or text_starts_with(w, "pool_") or text_starts_with(w, "bytes_")\n    return "alloc"\n  end\n  if w is "c_mock" or w is "c_fn" or w is "c_call" or w is "c_export" or w is "c_string" or w is "c_text"\n    return "ffi"\n  end\n  if text_starts_with(w, "bits_") or text_starts_with(w, "wrap_") or w is "floor_div" or w is "floor_mod"\n    return "bits"\n  end\n  if text_starts_with(w, "mem_") or text_starts_with(w, "ring_")\n    return "mem"\n  end\n  if text_starts_with(w, "oce_")\n    return "oce"\n  end\n  if text_starts_with(w, "list_")\n    return "list"\n  end\n  return ""\nend\n\n# Note every function the program defines (role 1), and every parameter and\n# assigned name (role 2).\nto v1_fe_collect with lines\n  set n to length(lines)\n  set i to 0\n  while i < n\n    set t to trim(lines[i])\n    if text_starts_with(t, "conjure ")\n      set lp to find(t, "(")\n      set rp to find(t, ")")\n      if lp > 8 and rp > lp\n        set _ to v1_fe_note(trim(substr(t, 8, lp - 8)), 1)\n        set ps to split(substr(t, lp + 1, rp - lp - 1), ",")\n        set k to 0\n        while k < length(ps)\n          set _ to v1_fe_note(trim(ps[k]), 2)\n          set k to k + 1\n        end\n      end\n    else\n      set r to t\n      if text_starts_with(r, "forge ") or text_starts_with(r, "fixed ")\n        set r to trim(substr(r, 6, length(r) - 6))\n      end\n      set bp to v1_fe_find_top_be(r)\n      if bp > 0\n        set _ to v1_fe_note(trim(substr(r, 0, bp)), 2)\n      end\n    end\n    set i to i + 1\n  end\n  return 0\nend\n\nto v1_fe_note with name role\n  if length(name) is 0\n    return 0\n  end\n  set j to 0\n  while j < length(name)\n    if not v1_fe_is_alnum(ord(name, j))\n      return 0\n    end\n    set j to j + 1\n  end\n  # A name that is both a function and a variable (3) is read as written:\n  # bare, it is the variable; called, it is the function.\n  if has(v1_fe_names, name)\n    if v1_fe_names[name] is not role\n      set v1_fe_names[name] to 3\n    end\n    return 0\n  end\n  set v1_fe_names[name] to role\n  return 0\nend\n\n# Which hosted libraries the translated text calls, in a fixed order.\nto v1_fe_uses with text\n  set seen to {}\n  set n to length(text)\n  set i to 0\n  while i < n\n    set c to ord(text, i)\n    if c is 34 or c is 39\n      set q to c\n      set i to i + 1\n      while i < n\n        set ch to ord(text, i)\n        set i to i + 1\n        if ch is 92 and i < n\n          set i to i + 1\n        else if ch is q\n          break\n        end\n      end\n    else if c is 35\n      while i < n and ord(text, i) is not 10\n        set i to i + 1\n      end\n    else if c is 95 or (c >= 65 and c <= 90) or (c >= 97 and c <= 122)\n      set j to i\n      while j < n and v1_fe_is_alnum(ord(text, j))\n        set j to j + 1\n      end\n      set lib to v1_fe_lib_for(substr(text, i, j - i))\n      if length(lib) > 0\n        set seen[lib] to 1\n      end\n      set i to j\n    else\n      set i to i + 1\n    end\n  end\n  set out to ""\n  set libs to ["list", "bits", "hw", "irq", "tasks", "atomic", "alloc", "ffi", "mem", "oce"]\n  set k to 0\n  while k < length(libs)\n    if has(seen, libs[k])\n      set out to concat(out, concat("use \\"lang/stdlib/v2/", concat(libs[k], ".sdev\\"\\n")))\n    end\n    set k to k + 1\n  end\n  return out\nend\n\n# A classic shape block: `shape Name ::`, field lines, `;;`.\nto v1_fe_shape_head with t\n  if not text_starts_with(t, "shape ")\n    return ""\n  end\n  if not text_ends_with(t, "::")\n    return ""\n  end\n  set name to trim(substr(t, 6, length(t) - 8))\n  if length(name) is 0 or find(name, " ") >= 0\n    return ""\n  end\n  return name\nend\n\nto v1_fe_is_header with t\n  set heads to ["ponder ", "either ", "cycle ", "iterate ", "conjure ", "otherwise", "elsewise ", "elif ", "attempt", "rescue", "ensure", "essence "]\n  set k to 0\n  while k < length(heads)\n    if text_starts_with(t, heads[k])\n      return 1\n    end\n    set k to k + 1\n  end\n  return 0\nend\n\n# One-line blocks (`ponder c :: stmt ;; otherwise :: stmt ;;`) become one\n# line per piece. A `::` opens a block only after a block header; any other\n# `::` starts a record literal, whose `;;` stays on the line.\nto v1_fe_expand with ln\n  set t to trim(ln)\n  if not (v1_fe_is_header(t) or text_starts_with(t, ";;"))\n    return ln\n  end\n  set n to length(t)\n  set out to ""\n  set piece_start to 0\n  set stack to mklist(64)\n  set sp to 0\n  set depth to 0\n  set i to 0\n  while i < n\n    set c to ord(t, i)\n    if c is 34 or c is 39\n      set q to c\n      set i to i + 1\n      while i < n\n        set ch to ord(t, i)\n        set i to i + 1\n        if ch is 92 and i < n\n          set i to i + 1\n        else if ch is q\n          break\n        end\n      end\n    else if c is 40 or c is 91 or c is 123\n      set depth to depth + 1\n      set i to i + 1\n    else if c is 41 or c is 93 or c is 125\n      set depth to depth - 1\n      set i to i + 1\n    else if c is 47 and i + 1 < n and ord(t, i + 1) is 47\n      break\n    else if depth is 0 and c is 58 and i + 1 < n and ord(t, i + 1) is 58\n      set piece to trim(substr(t, piece_start, i - piece_start))\n      if v1_fe_is_header(piece)\n        set out to concat(out, concat(piece, " ::\\n"))\n        set piece_start to i + 2\n        set stack[sp] to 1\n      else\n        set stack[sp] to 2\n      end\n      set sp to sp + 1\n      set i to i + 2\n    else if depth is 0 and c is 59 and i + 1 < n and ord(t, i + 1) is 59\n      set kind to 1\n      if sp > 0\n        set sp to sp - 1\n        set kind to stack[sp]\n      end\n      if kind is 1\n        set piece to trim(substr(t, piece_start, i - piece_start))\n        if length(piece) > 0\n          set out to concat(out, concat(piece, "\\n"))\n        end\n        set out to concat(out, ";;\\n")\n        set piece_start to i + 2\n      end\n      set i to i + 2\n    else\n      set i to i + 1\n    end\n  end\n  set rest to trim(substr(t, piece_start, n - piece_start))\n  if length(rest) > 0\n    set out to concat(out, concat(rest, "\\n"))\n  end\n  if length(out) > 0\n    return substr(out, 0, length(out) - 1)\n  end\n  return ln\nend\n\nto v1_to_v2_program with src\n  set raw to split(src, "\\n")\n  set lines to []\n  set r to 0\n  while r < length(raw)\n    set pieces to split(v1_fe_expand(raw[r]), "\\n")\n    set k to 0\n    while k < length(pieces)\n      set lines to list_append(lines, pieces[k])\n      set k to k + 1\n    end\n    set r to r + 1\n  end\n  # `;;` then `otherwise \u2026` is one branch closing and the next opening: else.\n  set merged to []\n  set k to 0\n  while k < length(lines)\n    set t to trim(lines[k])\n    if t is ";;" and k + 1 < length(lines)\n      set nx to trim(lines[k + 1])\n      if text_starts_with(nx, "otherwise") or text_starts_with(nx, "elsewise ") or text_starts_with(nx, "elif ")\n        set merged to list_append(merged, concat(";; ", nx))\n        set k to k + 2\n        continue\n      end\n    end\n    set merged to list_append(merged, lines[k])\n    set k to k + 1\n  end\n  set lines to merged\n  set _ to v1_fe_collect(lines)\n  set n to length(lines)\n  set out to ""\n  set in_shape to 0\n  set i to 0\n  while i < n\n    set ln to lines[i]\n    set t to trim(ln)\n    if in_shape\n      set cpos to v1_fe_comment_at(t)\n      if cpos >= 0\n        set t to trim(substr(t, 0, cpos))\n      end\n      if t is ";;"\n        set out to concat(out, "end\\n")\n        set in_shape to 0\n      else\n        set out to concat(out, concat(t, "\\n"))\n      end\n    else if length(v1_fe_shape_head(t)) > 0\n      set out to concat(out, concat("shape ", concat(v1_fe_shape_head(t), "\\n")))\n      set in_shape to 1\n    else if i is 0 and t is "#!sdev v1"\n      set out to concat(out, "# v1 -> v2\\n")\n    else\n      set out to concat(out, concat(v1_transpile_line(ln), "\\n"))\n    end\n    set i to i + 1\n  end\n  return concat(v1_fe_uses(out), out)\nend\n';
+
+// src/lang/tools/classic-to-v2.ts
+init_bits();
+
+// raw:lang/stdlib/v2/hw.sdev
+var hw_default = `# SDEV Standard Library: Hardware Access (v2) \u2014 authored in SDEV.
+#
+#   use "lang/stdlib/v2/hw.sdev"
+#
+# Memory-mapped I/O for firmware and kernels:
+#
+#   peek8(addr)  peek16(addr)  peek32(addr)  peek64(addr)     read
+#   poke8(addr, v)  poke16(addr, v)  poke32(addr, v)  poke64(addr, v)
+#   barrier()    order every earlier memory access before later ones
+#   asm("wfi")   run machine instructions as written
+#   ram_take(n)  n fresh zeroed bytes of RAM, 8-byte aligned, never given back
+#                (natively the runtime's heap; out of memory stops the program)
+#   bit_and(a, b)  bit_or(a, b)  bit_xor(a, b)  bit_not(a)
+#   bit_shl(a, n)  bit_shr(a, n)   two's-complement bits of the machine word;
+#                bit_shr is logical (zeros come in). Shift counts are 0..63.
+#   sysreg_read("name")  sysreg_write("name", v)   a system register (ARM64
+#                mrs/msr) or CSR (RISC-V csrr/csrw); simulated here, reading 0
+#                until written
+#   link_addr("symbol")  an address the linker script decides (__uart_base, \u2026);
+#                here each name gets 8 bytes of simulated memory of its own
+#
+# The bare-metal native backends (sdev native --target aarch64-none or
+# riscv64-none) turn these calls into real load/store/barrier instructions
+# and ignore the definitions below. Everywhere else \u2014 the browser IDE, the CLI, tests \u2014
+# they act on a simulated byte-addressed little-endian memory, so the same
+# driver code can be written and unit-tested before it touches a board.
+# asm() has nothing to run without a CPU and does nothing here.
+#
+# Reads are zero-extended, as the hardware loads are, and memory nobody wrote
+# reads as 0. Native programs compute with 64-bit integers; the hosted seed VM
+# with 32-bit ones, so there a value of 2^31 or more (peek32 of 0xFFFFFFFF,
+# any peek64) wraps exactly like the VM's other arithmetic.
+
+use "lang/stdlib/v2/bits.sdev"
+
+set hw_memory to {}
+
+to hw_byte_at with addr
+  set k to str(addr)
+  if has(hw_memory, k)
+    return hw_memory[k]
+  end
+  return 0
+end
+
+to hw_read_unsigned with addr count
+  set v to 0
+  set i to count - 1
+  while i >= 0
+    set v to v * 256 + hw_byte_at(addr + i)
+    set i to i - 1
+  end
+  return v
+end
+
+to hw_write with addr v count
+  set i to 0
+  set rest to v
+  while i < count
+    set hw_memory[str(addr + i)] to floor_mod(rest, 256)
+    set rest to floor_div(rest, 256)
+    set i to i + 1
+  end
+  return 0
+end
+
+to peek8 with addr
+  return hw_byte_at(addr)
+end
+
+to peek16 with addr
+  return hw_read_unsigned(addr, 2)
+end
+
+to peek32 with addr
+  return hw_read_unsigned(addr, 4)
+end
+
+to peek64 with addr
+  return hw_read_unsigned(addr, 8)
+end
+
+to poke8 with addr v
+  return hw_write(addr, v, 1)
+end
+
+to poke16 with addr v
+  return hw_write(addr, v, 2)
+end
+
+to poke32 with addr v
+  return hw_write(addr, v, 4)
+end
+
+to poke64 with addr v
+  return hw_write(addr, v, 8)
+end
+
+to barrier
+  return 0
+end
+
+to asm with code
+  return 0
+end
+
+# Hosted RAM is the simulated memory above: hand out addresses from 256 MiB up.
+# (A one-item list, because a function's \`set\` of a name makes a local.)
+set hw_ram_next to [0x1000_0000]
+
+to ram_take with n
+  set at to hw_ram_next[0]
+  set hw_ram_next[0] to at + floor_div(n + 7, 8) * 8
+  return at
+end
+
+# ---- bits ---------------------------------------------------------------------
+# Bit by bit with floor division, until both values are all zeros or all ones
+# (0 or -1): the bits above are copies of the signs. That gives the same
+# answer as the machine instruction at any word size \u2014 32 bits on the seed VM,
+# 64 on x86-64.
+
+to hw_bit_of with x y op
+  if op is 1
+    return x * y
+  end
+  if op is 2
+    return x + y - x * y
+  end
+  return (x + y) % 2
+end
+
+to hw_bits with a b op
+  set x to a
+  set y to b
+  set out to 0
+  set place to 1
+  while not ((x is 0 or x is 0 - 1) and (y is 0 or y is 0 - 1))
+    if hw_bit_of(floor_mod(x, 2), floor_mod(y, 2), op) is 1
+      set out to out + place
+    end
+    set x to floor_div(x, 2)
+    set y to floor_div(y, 2)
+    set place to place * 2
+  end
+  if hw_bit_of(floor_mod(x, 2), floor_mod(y, 2), op) is 1
+    set out to out - place
+  end
+  return out
+end
+
+to bit_and with a b
+  return hw_bits(a, b, 1)
+end
+
+to bit_or with a b
+  return hw_bits(a, b, 2)
+end
+
+to bit_xor with a b
+  return hw_bits(a, b, 3)
+end
+
+to bit_not with a
+  return 0 - a - 1
+end
+
+to bit_shl with a n
+  set v to a
+  set i to 0
+  while i < n
+    set v to v * 2
+    set i to i + 1
+  end
+  return v
+end
+
+# The runtime's word size in bits (32 on the seed VM, 64 on x86-64), found once.
+set hw_word to [0]
+
+to hw_word_bits
+  if hw_word[0] is 0
+    set p to 1
+    set k to 1
+    while p > 0
+      set p to p * 2
+      set k to k + 1
+    end
+    set hw_word[0] to k
+  end
+  return hw_word[0]
+end
+
+to bit_shr with a n
+  if n <= 0
+    return a
+  end
+  set v to a
+  set i to 0
+  while i < n
+    set v to floor_div(v, 2)
+    set i to i + 1
+  end
+  if a >= 0
+    return v
+  end
+  # a was negative: the sign copies shifted in become zeros.
+  return bit_and(v, bit_shl(1, hw_word_bits() - n) - 1)
+end
+
+# ---- system registers and linker symbols ----------------------------------------
+
+set hw_sysregs to {}
+
+to sysreg_read with name
+  if has(hw_sysregs, name)
+    return hw_sysregs[name]
+  end
+  return 0
+end
+
+to sysreg_write with name v
+  set hw_sysregs[name] to v
+  return 0
+end
+
+set hw_links to {}
+
+to link_addr with name
+  if not has(hw_links, name)
+    set hw_links[name] to ram_take(8)
+  end
+  return hw_links[name]
+end
+
+`;
+
+// raw:lang/stdlib/v2/irq.sdev
+var irq_default = `# SDEV Standard Library: Interrupts & Timer (v2) \u2014 authored in SDEV.
+#
+#   use "lang/stdlib/v2/irq.sdev"
+#
+#   to on_interrupt with id      your handler: called once per interrupt
+#     say "irq " + str(id)       (a parameter joined to text needs str())
+#   end
+#
+#   interrupts_on()  interrupts_off()     unmask / mask interrupts
+#   wait_for_interrupt()                  sleep until one arrives
+#   irq_enable(id)  irq_disable(id)       let an interrupt through or not
+#   irq_trigger(id)                       raise software interrupt id 0..15
+#                                         (always enabled, as on GICv2)
+#   timer_irq()                           the timer's interrupt id (30)
+#   timer_start(ticks)  timer_stop()      arm / stop the timer
+#   timer_now()  timer_freq()             counter value, counts per second
+#
+# The bare-metal native backends turn these into the real hardware and
+# ignore this file: the GIC and Arm generic timer (--target aarch64-none), or
+# the CLINT and PLIC with the same ids (--target riscv64-none). Here
+# they drive a simulated interrupt controller and timer, so interrupt-driven
+# code runs and can be tested anywhere:
+#
+# - Simulated time only moves while the program sleeps in
+#   wait_for_interrupt(), which jumps straight to the timer's deadline.
+# - Interrupts are delivered when they are raised or unmasked
+#   (irq_trigger, irq_enable, interrupts_on) and at wait_for_interrupt(), in
+#   the hardware's order: lowest id first. Code that sleeps in
+#   wait_for_interrupt() between events behaves exactly as on the board.
+# - The handler runs with interrupts masked. A timer keeps interrupting
+#   until the handler restarts it (timer_start) or stops it (timer_stop).
+# - wait_for_interrupt() with nothing that could ever interrupt is an error
+#   here; the board would sleep forever.
+
+set irq_state to {}
+
+to irq_get with key
+  if has(irq_state, key)
+    return irq_state[key]
+  end
+  return 0
+end
+
+to irq_put with key v
+  set irq_state[key] to v
+  return 0
+end
+
+to irq_timer_due
+  if irq_get("armed") is 0
+    return 0
+  end
+  if irq_get("en:30") is 0
+    return 0
+  end
+  return irq_get("deadline") <= irq_get("now")
+end
+
+to irq_run_handler with id
+  set _ to irq_put("on", 0)
+  set _ to on_interrupt(id)
+  set _ to irq_put("on", 1)
+  return 0
+end
+
+# Deliver everything that is pending and allowed through, lowest id first.
+to irq_deliver
+  set going to 1
+  while going
+    set going to 0
+    if irq_get("on") is 1
+      set id to 0
+      while id < 16
+        if irq_get("pend:" + str(id)) is 1
+          set _ to irq_put("pend:" + str(id), 0)
+          set _ to irq_run_handler(id)
+          set going to 1
+          break
+        end
+        set id to id + 1
+      end
+      if going is 0
+        if irq_timer_due()
+          set _ to irq_run_handler(30)
+          set going to 1
+        end
+      end
+    end
+  end
+  return 0
+end
+
+to interrupts_on
+  set _ to irq_put("on", 1)
+  return irq_deliver()
+end
+
+to interrupts_off
+  return irq_put("on", 0)
+end
+
+to irq_enable with id
+  set _ to irq_put("en:" + str(id), 1)
+  return irq_deliver()
+end
+
+to irq_disable with id
+  return irq_put("en:" + str(id), 0)
+end
+
+to irq_trigger with id
+  set _ to irq_put("pend:" + str(id % 16), 1)
+  return irq_deliver()
+end
+
+to timer_irq
+  return 30
+end
+
+to timer_freq
+  return 62500000
+end
+
+to timer_now
+  return irq_get("now")
+end
+
+to timer_start with ticks
+  set _ to irq_put("deadline", irq_get("now") + ticks)
+  set _ to irq_put("armed", 1)
+  return 0
+end
+
+to timer_stop
+  return irq_put("armed", 0)
+end
+
+to wait_for_interrupt
+  set _ to irq_deliver()
+  if irq_get("armed") is 1
+    if irq_get("en:30") is 1
+      if irq_get("deadline") > irq_get("now")
+        set _ to irq_put("now", irq_get("deadline"))
+      end
+      return irq_deliver()
+    end
+  end
+  throw "wait_for_interrupt(): nothing can interrupt (no timer running with irq_enable(timer_irq())), so the core would sleep forever"
+end
+`;
+
+// raw:lang/stdlib/v2/tasks.sdev
+var tasks_default2 = '# SDEV Standard Library: Tasks (v2) \u2014 authored in SDEV.\n#\n#   use "lang/stdlib/v2/tasks.sdev"\n#\n#   to worker with n                    a task: one argument, one result\n#     return n * n\n#   end\n#\n#   set id to task_spawn(ref worker, 7)  start it \u2192 task id (-1 if full)\n#   say task_join(id)                    wait for it \u2192 49\n#\n#   task_yield()          let another ready task run\n#   task_done(id)         1 once the task has finished\n#   task_id()             the running task (the main program is 0)\n#   tasks_preempt(ticks)  switch tasks on a timer, every `ticks` counts\n#\n# On bare metal (sdev native --target aarch64-none or riscv64-none) tasks are real: each has\n# its own stack, task_yield and the timer switch between them round-robin,\n# and with tasks_preempt a task that never yields is still interrupted. The\n# native backend ignores this file.\n#\n# Hosted runtimes cannot switch stacks, so here a task runs from start to\n# finish the first time anyone yields to it or joins it, oldest task first.\n# Programs whose tasks only wait for tasks started before them (workers and\n# a main program that joins them, a pipeline) give the same results as on the\n# board. Tasks that wait on each other in both directions need the board.\n# tasks_preempt does nothing here.\n\nset task_table to {}\n\nto task_get with key\n  if has(task_table, key)\n    return task_table[key]\n  end\n  return 0\nend\n\nto task_put with key v\n  set task_table[key] to v\n  return 0\nend\n\nto task_spawn with fn arg\n  set id to task_get("count") + 1\n  if id > 7\n    return 0 - 1\n  end\n  set _ to task_put("count", id)\n  set task_table["fn:" + str(id)] to fn\n  set _ to task_put("arg:" + str(id), arg)\n  set _ to task_put("state:" + str(id), 1)\n  return id\nend\n\nto task_run with id\n  set _ to task_put("state:" + str(id), 3)\n  set caller to task_get("current")\n  set _ to task_put("current", id)\n  set fn to task_table["fn:" + str(id)]\n  set result to call fn(task_get("arg:" + str(id)))\n  set _ to task_put("current", caller)\n  set _ to task_put("result:" + str(id), result)\n  set _ to task_put("state:" + str(id), 2)\n  return 0\nend\n\n# Run every task that is ready and has not started yet, oldest first.\nto task_yield\n  set id to 1\n  while id <= task_get("count")\n    if task_get("state:" + str(id)) is 1\n      set _ to task_run(id)\n    end\n    set id to id + 1\n  end\n  return 0\nend\n\nto task_join with id\n  if id < 1\n    return 0 - 1\n  end\n  if id > task_get("count")\n    return 0 - 1\n  end\n  if task_get("state:" + str(id)) is 1\n    set _ to task_run(id)\n  end\n  if task_get("state:" + str(id)) is 3\n    throw "task_join(" + str(id) + "): the task is waiting for itself or for a task that waits for it"\n  end\n  return task_get("result:" + str(id))\nend\n\nto task_done with id\n  return task_get("state:" + str(id)) is 2\nend\n\nto task_id\n  return task_get("current")\nend\n\nto tasks_preempt with ticks\n  return 0\nend\n';
+
+// raw:lang/stdlib/v2/atomic.sdev
+var atomic_default = '# SDEV Standard Library: Atomics & Locks (v2) \u2014 authored in SDEV.\n#\n#   use "lang/stdlib/v2/atomic.sdev"\n#\n# Shared 32-bit words that several tasks (or a task and an interrupt\n# handler) can update without losing changes:\n#\n#   atomic_load(addr)               read, seeing every write published before\n#   atomic_store(addr, v)           write, publishing every earlier write\n#   atomic_add(addr, n)             add in one step \u2192 the new value\n#   atomic_swap(addr, v)            replace in one step \u2192 the old value\n#   atomic_cas(addr, expected, new) if it holds `expected`, store `new` \u2192 1,\n#                                   else change nothing \u2192 0\n#\n#   lock_acquire(addr)              take the lock, waiting while it is held\n#   lock_try(addr)                  take it if free \u2192 1, else \u2192 0\n#   lock_release(addr)              give it back\n#\n# A lock is a word that starts at 0. Typical use:\n#\n#   set _ to lock_acquire(lock)\n#   set _ to poke32(total, peek32(total) + 1)   # nobody else is in here\n#   set _ to lock_release(lock)\n#\n# On bare metal (sdev native --target aarch64-none) these are the CPU\'s\n# exclusive load/store and acquire/release instructions; a task waiting for\n# a lock yields so the holder can finish. Don\'t call lock_acquire inside\n# on_interrupt (use lock_try): an interrupt cannot wait for a task. On\n# riscv64-none they are AMOs and lr.w/sc.w, with the same yielding locks.\n#\n# Here, on hosted runtimes, they act on lang/stdlib/v2/hw.sdev\'s simulated\n# memory. Only one task runs at a time here, so every operation is atomic;\n# lock_acquire on a held lock is an error, because nothing could release it.\n\nuse "lang/stdlib/v2/hw.sdev"\n\nto atomic_load with addr\n  return peek32(addr)\nend\n\nto atomic_store with addr v\n  return poke32(addr, v)\nend\n\nto atomic_add with addr n\n  set _ to poke32(addr, peek32(addr) + n)\n  return peek32(addr)\nend\n\nto atomic_swap with addr v\n  set old to peek32(addr)\n  set _ to poke32(addr, v)\n  return old\nend\n\nto atomic_cas with addr expected new\n  if peek32(addr) is expected\n    set _ to poke32(addr, new)\n    return 1\n  end\n  return 0\nend\n\nto lock_try with addr\n  if peek32(addr) is 0\n    set _ to poke32(addr, 1)\n    return 1\n  end\n  return 0\nend\n\nto lock_acquire with addr\n  if lock_try(addr) is 0\n    throw "lock_acquire(" + str(addr) + "): the lock is already held and nothing else can run to release it"\n  end\n  return 0\nend\n\nto lock_release with addr\n  return poke32(addr, 0)\nend\n';
+
+// raw:lang/stdlib/v2/alloc.sdev
+var alloc_default = '# SDEV Standard Library: Arenas, Pools & Raw Bytes (v2) \u2014 authored in SDEV.\n#\n#   use "lang/stdlib/v2/alloc.sdev"\n#\n# Memory you control, written in plain SDEV over real addresses \u2014 no C, no\n# garbage collector. Pair it with shapes to lay structures out in it:\n#\n#   shape Node\n#     value i64\n#     next  u64\n#   end\n#   set nodes to pool_new(size_of(Node), 100)\n#   set n to Node at pool_alloc(nodes)\n#   set n.value to 42\n#   set _ to pool_free(nodes, n)\n#\n# Arenas hand out memory by bumping a pointer and take it all back at once:\n#\n#   arena_new(size)            an arena with `size` bytes of room (from ram_take)\n#   arena_at(addr, size)       an arena over memory you already have; 0 if too small\n#   arena_alloc(a, n)          n zeroed bytes, 8-byte aligned; 0 when it is full\n#   arena_alloc_aligned(a, n, align)   the same at a power-of-two alignment\n#   arena_mark(a)              remember how full it is ...\n#   arena_rewind(a, mark)      ... and give back everything allocated since\n#   arena_reset(a)             give everything back\n#   arena_used(a)  arena_left(a)\n#\n# Pools hand out blocks of one size and take them back one at a time:\n#\n#   pool_new(size, count)      count blocks of `size` bytes (rounded up to 8)\n#   pool_at(addr, bytes, size) a pool laid out in memory you already have\n#   pool_alloc(p)              a zeroed block; 0 when every block is in use\n#   pool_free(p, addr)         1, or 0 (nothing changes) when addr is not a\n#                              block of this pool or is already free\n#   pool_owns(p, addr)         1 if addr is a block of this pool in use\n#   pool_used(p)  pool_left(p)  pool_block_size(p)\n#\n# Neither is safe to share between tasks without a lock (lock_acquire).\n#\n# Raw bytes:\n#\n#   bytes_copy(dst, src, n)    overlapping ranges are fine\n#   bytes_fill(dst, byte, n)\n#   bytes_equal(a, b, n)       1 or 0\n#\n# On the bare-metal targets every peek/poke here is one load or store and\n# ram_take is the runtime\'s heap; on hosted runtimes they act on the hardware\n# library\'s simulated memory, so the same programs run (and are tested) there.\n# Nothing is ever given back to ram_take: an arena or pool is reused, not freed.\n\nuse "lang/stdlib/v2/hw.sdev"\n\nshape ArenaHead\n  start u64\n  limit u64\n  top   u64\nend\n\nshape PoolHead\n  block u64\n  count u64\n  marks u64\n  data  u64\n  free  u64\n  used  u64\nend\n\nto alloc_round_up with n align\n  return ((n + align - 1) / align) * align\nend\n\n# Zero n bytes at addr (8-byte aligned, n a multiple of 8).\nto alloc_zero with addr n\n  set i to 0\n  while i < n\n    set _ to poke64(addr + i, 0)\n    set i to i + 8\n  end\n  return 0\nend\n\n# ---- arenas -----------------------------------------------------------------\n\nto arena_at with addr size\n  set head to size_of(ArenaHead)\n  set start to alloc_round_up(addr + head, 8)\n  if size < start - addr\n    return 0\n  end\n  set a to ArenaHead at addr\n  set a.start to start\n  set a.limit to addr + size\n  set a.top to start\n  return addr\nend\n\nto arena_new with size\n  set n to alloc_round_up(size, 8) + size_of(ArenaHead)\n  return arena_at(ram_take(n), n)\nend\n\nto arena_alloc_aligned with a n align\n  set a to ArenaHead at a\n  set at to alloc_round_up(a.top, align)\n  set end_at to alloc_round_up(at + n, 8)\n  if n < 0 or end_at > a.limit\n    return 0\n  end\n  set a.top to end_at\n  set _ to alloc_zero(at, end_at - at)\n  return at\nend\n\nto arena_alloc with a n\n  return arena_alloc_aligned(a, n, 8)\nend\n\nto arena_mark with a\n  set a to ArenaHead at a\n  return a.top\nend\n\nto arena_rewind with a mark\n  set a to ArenaHead at a\n  if mark >= a.start and mark <= a.top\n    set a.top to mark\n    return 1\n  end\n  return 0\nend\n\nto arena_reset with a\n  set a to ArenaHead at a\n  set a.top to a.start\n  return 0\nend\n\nto arena_used with a\n  set a to ArenaHead at a\n  return a.top - a.start\nend\n\nto arena_left with a\n  set a to ArenaHead at a\n  return a.limit - a.top\nend\n\n# ---- pools ------------------------------------------------------------------\n\n# Layout: the header, one mark byte per block (1 = in use), then the blocks.\n# A free block holds the address of the next free block in its first 8 bytes.\nto pool_layout with addr block count\n  set p to PoolHead at addr\n  set p.block to block\n  set p.count to count\n  set p.marks to addr + size_of(PoolHead)\n  set p.data to alloc_round_up(p.marks + count, 8)\n  set p.used to 0\n  set p.free to 0\n  set i to count - 1\n  while i >= 0\n    set b to p.data + i * block\n    set _ to poke8(p.marks + i, 0)\n    set _ to poke64(b, p.free)\n    set p.free to b\n    set i to i - 1\n  end\n  return addr\nend\n\nto pool_bytes_for with size count\n  set block to alloc_round_up(size, 8)\n  if block < 8\n    set block to 8\n  end\n  return size_of(PoolHead) + alloc_round_up(count, 8) + count * block\nend\n\nto pool_new with size count\n  set block to alloc_round_up(size, 8)\n  if block < 8\n    set block to 8\n  end\n  return pool_layout(ram_take(pool_bytes_for(size, count)), block, count)\nend\n\nto pool_at with addr bytes size\n  set block to alloc_round_up(size, 8)\n  if block < 8\n    set block to 8\n  end\n  set count to (bytes - size_of(PoolHead) - 8) / (block + 1)\n  while count > 0 and pool_bytes_for(block, count) > bytes\n    set count to count - 1\n  end\n  if count <= 0\n    return 0\n  end\n  return pool_layout(addr, block, count)\nend\n\nto pool_alloc with p\n  set p to PoolHead at p\n  set b to p.free\n  if b is 0\n    return 0\n  end\n  set p.free to peek64(b)\n  set _ to poke8(p.marks + (b - p.data) / p.block, 1)\n  set p.used to p.used + 1\n  set _ to alloc_zero(b, p.block)\n  return b\nend\n\nto pool_owns with p addr\n  set p to PoolHead at p\n  set off to addr - p.data\n  if off < 0 or off >= p.count * p.block or off % p.block is not 0\n    return 0\n  end\n  return peek8(p.marks + off / p.block)\nend\n\nto pool_free with p addr\n  if pool_owns(p, addr) is 0\n    return 0\n  end\n  set p to PoolHead at p\n  set _ to poke8(p.marks + (addr - p.data) / p.block, 0)\n  set _ to poke64(addr, p.free)\n  set p.free to addr\n  set p.used to p.used - 1\n  return 1\nend\n\nto pool_used with p\n  set p to PoolHead at p\n  return p.used\nend\n\nto pool_left with p\n  set p to PoolHead at p\n  return p.count - p.used\nend\n\nto pool_block_size with p\n  set p to PoolHead at p\n  return p.block\nend\n\n# ---- raw bytes --------------------------------------------------------------\n\nto bytes_copy with dst src n\n  if dst > src and dst < src + n\n    set i to n - 1\n    while i >= 0\n      set _ to poke8(dst + i, peek8(src + i))\n      set i to i - 1\n    end\n    return dst\n  end\n  set i to 0\n  while i < n\n    set _ to poke8(dst + i, peek8(src + i))\n    set i to i + 1\n  end\n  return dst\nend\n\nto bytes_fill with dst v n\n  set i to 0\n  while i < n\n    set _ to poke8(dst + i, v)\n    set i to i + 1\n  end\n  return dst\nend\n\nto bytes_equal with a b n\n  set i to 0\n  while i < n\n    if peek8(a + i) is not peek8(b + i)\n      return 0\n    end\n    set i to i + 1\n  end\n  return 1\nend\n';
+
+// raw:lang/stdlib/v2/ffi.sdev
+var ffi_default = '# SDEV Standard Library: C functions (v2) \u2014 authored in SDEV.\n#\n#   use "lang/stdlib/v2/ffi.sdev"\n#\n# Call C, and let C call SDEV, on the bare-metal targets\n# (sdev native --target aarch64-none or riscv64-none, with the C code\n# passed as --link file.c or file.o):\n#\n#   c_fn("name")             the C function `name` (its address)\n#   c_call(f, [a, b])        call it with up to 8 integer/pointer arguments\n#                            \u2192 its integer/pointer result\n#   c_export(ref f)          `to f with \u2026` as a C function pointer; C code can\n#                            also call it by name: long f(long, \u2026)\n#   c_string(s)              a NUL-terminated copy of the text s for C\n#   c_text(p)                the C string at p, read back as text\n#   c_mock("name", ref f)    a stand-in for C here (see below)\n#\n# On bare metal these are the machine\'s own C calling convention\n# (AAPCS64 / RISC-V LP64), and c_mock does nothing: the real C is linked in.\n# The C side includes "sdev.h" for the runtime\'s services (sdev_putc, \u2026).\n#\n# Hosted runtimes cannot run C, so here a program registers an SDEV stand-in\n# for each C function it uses, and the same program runs \u2014 and can be tested\n# \u2014 everywhere:\n#\n#   to fake_strlen with p\n#     set n to 0\n#     while peek8(p + n) is not 0\n#       set n to n + 1\n#     end\n#     return n\n#   end\n#   set _ to c_mock("strlen", ref fake_strlen)\n#   say c_call(c_fn("strlen"), [c_string("hello")])     # 5 here and on the board\n#\n# C strings here live in lang/stdlib/v2/hw.sdev\'s simulated memory, so\n# stand-ins read and write them with peek8/poke8 like C would.\n\nuse "lang/stdlib/v2/hw.sdev"\n\nset ffi_table to {}\n\nto c_mock with name f\n  set ffi_table["fn:" + name] to f\n  return 0\nend\n\nto c_fn with name\n  if has(ffi_table, "fn:" + name)\n    return ffi_table["fn:" + name]\n  end\n  throw "c_fn: there is no C function " + name + " on this runtime; register an SDEV stand-in first with c_mock"\nend\n\nto c_call with f args\n  set n to length(args)\n  if n is 0\n    return call f()\n  end\n  if n is 1\n    return call f(args[0])\n  end\n  if n is 2\n    return call f(args[0], args[1])\n  end\n  if n is 3\n    return call f(args[0], args[1], args[2])\n  end\n  if n is 4\n    return call f(args[0], args[1], args[2], args[3])\n  end\n  if n is 5\n    return call f(args[0], args[1], args[2], args[3], args[4])\n  end\n  if n is 6\n    return call f(args[0], args[1], args[2], args[3], args[4], args[5])\n  end\n  if n is 7\n    return call f(args[0], args[1], args[2], args[3], args[4], args[5], args[6])\n  end\n  if n is 8\n    return call f(args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7])\n  end\n  throw "c_call: C takes at most 8 arguments"\nend\n\nto c_export with f\n  return f\nend\n\n# A bump allocator for C strings in simulated memory (nothing is freed, as\n# on the board\'s heap).\nto ffi_alloc with n\n  if not has(ffi_table, "next")\n    set ffi_table["next"] to 0x6000_0000\n  end\n  set p to ffi_table["next"]\n  set ffi_table["next"] to p + (n + 8) - (n + 8) % 8\n  return p\nend\n\nto c_string with s\n  set n to length(s)\n  set p to ffi_alloc(n + 1)\n  set i to 0\n  while i < n\n    set _ to poke8(p + i, ord(s, i))\n    set i to i + 1\n  end\n  set _ to poke8(p + n, 0)\n  return p\nend\n\nto c_text with p\n  set s to ""\n  set i to 0\n  while peek8(p + i) is not 0\n    set s to s + chr(peek8(p + i))\n    set i to i + 1\n  end\n  return s\nend\n';
+
+// raw:lang/stdlib/v2/mem.sdev
+var mem_default = '# SDEV Standard Library: Byte Memory, Packed Fields & Ring Buffers (v2)\nuse "lang/stdlib/v2/bits.sdev"\n# \u2014 authored in SDEV.\n#\n#   use "lang/stdlib/v2/bits.sdev"\n#   use "lang/stdlib/v2/mem.sdev"\n#\n# A memory arena is a plain list of bytes (0..255). Multi-byte fields are\n# little-endian, like x86-64 and ARM. This is what lets SDEV programs lay out\n# C-style packed structs (for example the OCE\'s 12-byte node) byte for byte.\n\nto mem_arena with size\n  set m to mklist(size)\n  set i to 0\n  while i < size\n    set m[i] to 0\n    set i to i + 1\n  end\n  return m\nend\n\nto mem_put_u8 with m addr v\n  set m[addr] to wrap_u8(v)\n  return 0\nend\n\nto mem_get_u8 with m addr\n  return m[addr]\nend\n\nto mem_put_u16 with m addr v\n  set u to wrap_u16(v)\n  set m[addr] to u % 256\n  set m[addr + 1] to u / 256\n  return 0\nend\n\nto mem_get_u16 with m addr\n  return m[addr] + m[addr + 1] * 256\nend\n\nto mem_put_i16 with m addr v\n  return mem_put_u16(m, addr, wrap_i16(v))\nend\n\nto mem_get_i16 with m addr\n  set u to m[addr] + m[addr + 1] * 256\n  if u >= 32768\n    return u - 65536\n  end\n  return u\nend\n\nto mem_fill with m addr count v\n  set i to 0\n  while i < count\n    set m[addr + i] to wrap_u8(v)\n    set i to i + 1\n  end\n  return 0\nend\n\n# Copy `count` bytes inside one arena or between two (memmove-safe).\nto mem_copy with dst dst_addr src src_addr count\n  if dst_addr > src_addr\n    set i to count - 1\n    while i >= 0\n      set dst[dst_addr + i] to src[src_addr + i]\n      set i to i - 1\n    end\n  else\n    set i to 0\n    while i < count\n      set dst[dst_addr + i] to src[src_addr + i]\n      set i to i + 1\n    end\n  end\n  return 0\nend\n\nto mem_equal with a a_addr b b_addr count\n  set i to 0\n  while i < count\n    if a[a_addr + i] is not b[b_addr + i]\n      return 0\n    end\n    set i to i + 1\n  end\n  return 1\nend\n\nto mem_clone with m\n  set n to length(m)\n  set out to mklist(n)\n  set i to 0\n  while i < n\n    set out[i] to m[i]\n    set i to i + 1\n  end\n  return out\nend\n\nto mem_hex with m addr count\n  set out to ""\n  set hex to "0123456789abcdef"\n  set i to 0\n  while i < count\n    set b to m[addr + i]\n    set out to out + chr(ord(hex, b / 16)) + chr(ord(hex, b % 16))\n    if i < count - 1\n      set out to out + " "\n    end\n    set i to i + 1\n  end\n  return out\nend\n\n# ---- Ring buffer of integers -----------------------------------------------\n# Layout: [capacity, head, count, item0, item1, ...]\n\nto ring_create with capacity\n  set r to mklist(capacity + 3)\n  set r[0] to capacity\n  set r[1] to 0\n  set r[2] to 0\n  set i to 0\n  while i < capacity\n    set r[i + 3] to 0\n    set i to i + 1\n  end\n  return r\nend\n\nto ring_push with r v\n  set cap to r[0]\n  set slot to (r[1] + r[2]) % cap\n  if r[2] < cap\n    set r[2] to r[2] + 1\n  else\n    set r[1] to (r[1] + 1) % cap\n  end\n  set r[slot + 3] to v\n  return 0\nend\n\nto ring_len with r\n  return r[2]\nend\n\n# 0 is the oldest item still held.\nto ring_get with r i\n  return r[((r[1] + i) % r[0]) + 3]\nend\n\nto ring_pop_oldest with r\n  set v to r[r[1] + 3]\n  set r[1] to (r[1] + 1) % r[0]\n  set r[2] to r[2] - 1\n  return v\nend\n';
+
+// raw:lang/stdlib/v2/oce.sdev
+var oce_default = '# SDEV Standard Library: Ontological Causal Engine (OCE) \u2014 authored in SDEV.\nuse "lang/stdlib/v2/list.sdev"\nuse "lang/stdlib/v2/bits.sdev"\nuse "lang/stdlib/v2/mem.sdev"\n#\n#   use "lang/stdlib/v2/list.sdev"\n#   use "lang/stdlib/v2/bits.sdev"\n#   use "lang/stdlib/v2/mem.sdev"\n#   use "lang/stdlib/v2/oce.sdev"\n#\n# A weightless, token-free causal learner after "Ontological Causal Engine\n# (OCE)" (Nov 2026). No weights, no gradients, no tokens: the whole engine is\n# ONE 64 KB byte arena (a list of 65,536 bytes) laid out exactly like the paper:\n#\n#   0x0000-0x3FFF  core: header, fired-axiom table, I/O ring buffer\n#   0x4000-0xBFFF  Causal Transition Axiom table: 2,730 packed 12-byte nodes\n#   0xC000-0xDFFF  Ontological State Graph: entities x 16 int16 properties\n#   0xE000-0xF7FF  Mental Sandbox: six 1 KB counterfactual slots\n#   0xF800-0xFFFF  Episodic Contradiction Log: 32 x 64-byte snapshots\n#\n# Node (12 bytes, little-endian):\n#   0-1 node_id  2 opcode  3 confidence  4-5 source_a  6-7 source_b\n#   8-9 target_out  10-11 delta_immediate (int16)\n#\n# How axioms are stored (documented choice, the paper leaves it open):\n#   CAUSAL_IMPLIES head: a = first guard (65535 none), b = 1 if specialized,\n#                        out = mutation node, delta = target property\n#   guard (PROP_EQ/GT/LT): a = property, b = medium property (65535 = 0),\n#                          delta = constant, out = next guard\n#   MUTATE_ADD: target = a + b + delta, with a/b property slots\n#               (b = 65535 means nothing) \u2014 b is the SDEV extension that lets\n#               one node express kinematics (pos += vel)\n#   EXCEPTION_UNLESS: a = parent head, b = guard node, out = specialized head\n#\n# Entities: up to 32 (each sandbox slot is 1 KB = 32 x 32 bytes). Entity 0 is\n# the medium (air, world constants). Properties 0..7 are observed, 8..15 are\n# latent registers the engine invents itself (SPAWN_LATENT).\n\n# ---- Opcodes ---------------------------------------------------------------\nto oce_op_name with op\n  set names to ["NOP_FREE", "PROP_EQ", "PROP_GT", "PROP_LT", "BIT_AND", "LOGIC_XOR", "TEMPORAL_SEQ", "MUTATE_ADD", "MUTATE_SET", "MUTATE_MUL_SHIFT", "CAUSAL_IMPLIES", "EXCEPTION_UNLESS", "SANDBOX_FORK", "DIFF_INTERRUPT", "SPAWN_LATENT", "EXT_QUERY_PTR"]\n  if op < 0 or op > 15\n    return "?"\n  end\n  return names[op]\nend\n\n# ---- Arena & header --------------------------------------------------------\nto oce_create\n  set m to mem_arena(65536)\n  set _ to mem_put_u16(m, 0, 3297)\n  set _ to mem_put_u16(m, 2, 0)\n  set _ to mem_put_u16(m, 4, 1)\n  set _ to mem_put_u16(m, 10, 0)\n  set _ to mem_put_u8(m, 12, 8)\n  set _ to mem_put_u8(m, 14, 8)\n  return m\nend\n\nto oce_node_count with m\n  return mem_get_u16(m, 2)\nend\n\nto oce_entity_count with m\n  return mem_get_u16(m, 4)\nend\n\nto oce_tick with m\n  return mem_get_u16(m, 10)\nend\n\nto oce_contradictions with m\n  return mem_get_u16(m, 18)\nend\n\nto oce_repairs with m\n  return mem_get_u16(m, 20)\nend\n\nto oce_osg_base\n  return 49152\nend\n\nto oce_slot_base with slot\n  return 57344 + slot * 1024\nend\n\nto oce_prop_addr with base e p\n  return base + e * 32 + p * 2\nend\n\nto oce_get with m e p\n  return mem_get_i16(m, oce_prop_addr(49152, e, p))\nend\n\nto oce_set with m e p v\n  return mem_put_i16(m, oce_prop_addr(49152, e, p), v)\nend\n\nto oce_entity with m\n  set n to mem_get_u16(m, 4)\n  if n >= 32\n    return 0 - 1\n  end\n  set _ to mem_put_u16(m, 4, n + 1)\n  return n\nend\n\nto oce_medium with m p v\n  return oce_set(m, 0, p, v)\nend\n\n# ---- Nodes -----------------------------------------------------------------\nto oce_node_addr with i\n  return 16384 + i * 12\nend\n\nto oce_n_op with m i\n  return m[16384 + i * 12 + 2]\nend\n\nto oce_n_conf with m i\n  return m[16384 + i * 12 + 3]\nend\n\nto oce_n_a with m i\n  return mem_get_u16(m, 16384 + i * 12 + 4)\nend\n\nto oce_n_b with m i\n  return mem_get_u16(m, 16384 + i * 12 + 6)\nend\n\nto oce_n_out with m i\n  return mem_get_u16(m, 16384 + i * 12 + 8)\nend\n\nto oce_n_delta with m i\n  return mem_get_i16(m, 16384 + i * 12 + 10)\nend\n\nto oce_set_conf with m i c\n  set v to c\n  if v < 0\n    set v to 0\n  end\n  if v > 255\n    set v to 255\n  end\n  set m[16384 + i * 12 + 3] to v\n  return v\nend\n\n# Allocate a node: reuse the first NOP_FREE slot, else grow (max 2,730).\nto oce_alloc with m op conf a b out delta\n  set n to mem_get_u16(m, 2)\n  set i to 0\n  set found to 0 - 1\n  while i < n and found < 0\n    if m[16384 + i * 12 + 2] is 0\n      set found to i\n    end\n    set i to i + 1\n  end\n  if found < 0\n    if n >= 2730\n      return 0 - 1\n    end\n    set found to n\n    set _ to mem_put_u16(m, 2, n + 1)\n  end\n  set at to 16384 + found * 12\n  set _ to mem_put_u16(m, at, at)\n  set m[at + 2] to op\n  set m[at + 3] to conf\n  set _ to mem_put_u16(m, at + 4, a)\n  set _ to mem_put_u16(m, at + 6, b)\n  set _ to mem_put_u16(m, at + 8, out)\n  set _ to mem_put_i16(m, at + 10, delta)\n  return found\nend\n\nto oce_free with m i\n  set _ to mem_fill(m, 16384 + i * 12, 12, 0)\n  return 0\nend\n\nto oce_live_nodes with m\n  set n to mem_get_u16(m, 2)\n  set c to 0\n  set i to 0\n  while i < n\n    if m[16384 + i * 12 + 2] is not 0\n      set c to c + 1\n    end\n    set i to i + 1\n  end\n  return c\nend\n\n# Minimum Description Length of the learned model, in bits.\nto oce_mdl_bits with m\n  return oce_live_nodes(m) * 96\nend\n\n# ---- Axioms ----------------------------------------------------------------\n# guard = [op, prop, medium_prop or 65535, const] or [] for "always".\nto oce_add_axiom with m guard target a b delta specialized conf\n  set g to 65535\n  if length(guard) > 0\n    set g to oce_alloc(m, guard[0], 255, guard[1], guard[2], 65535, guard[3])\n  end\n  set mu to oce_alloc(m, 7, 255, a, b, target, delta)\n  return oce_alloc(m, 10, conf, g, specialized, mu, target)\nend\n\nto oce_add_exception with m parent guard special\n  set g to oce_alloc(m, guard[0], 255, guard[1], guard[2], 65535, guard[3])\n  return oce_alloc(m, 11, 255, parent, g, special, 0)\nend\n\nto oce_rhs with m base b\n  if b is 65535\n    return 0\n  end\n  return mem_get_i16(m, base + b * 2)\nend\n\n# Does guard chain starting at node g hold for entity e in state `base`?\nto oce_guard_holds with m base e g\n  set cur to g\n  while cur is not 65535\n    set op to oce_n_op(m, cur)\n    set lhs to mem_get_i16(m, base + e * 32 + oce_n_a(m, cur) * 2)\n    set rhs to oce_rhs(m, base, oce_n_b(m, cur)) + oce_n_delta(m, cur)\n    if op is 1 and lhs is not rhs\n      return 0\n    end\n    if op is 2 and not (lhs > rhs)\n      return 0\n    end\n    if op is 3 and not (lhs < rhs)\n      return 0\n    end\n    if op is 4 and bits_and(wrap_u16(lhs), wrap_u16(rhs)) is 0\n      return 0\n    end\n    if op is 5 and lhs is rhs\n      return 0\n    end\n    set cur to oce_n_out(m, cur)\n  end\n  return 1\nend\n\n# Contribution of head h\'s mutation to entity e: (a + b + delta) - target.\nto oce_contribution with m base e h\n  set mu to oce_n_out(m, h)\n  set row to base + e * 32\n  set tgt to oce_n_out(m, mu)\n  set v to mem_get_i16(m, row + oce_n_a(m, mu) * 2) + oce_n_delta(m, mu)\n  if oce_n_b(m, mu) is not 65535\n    set v to v + mem_get_i16(m, row + oce_n_b(m, mu) * 2)\n  end\n  return v - mem_get_i16(m, row + tgt * 2)\nend\n\n# Which head actually governs e: h itself or a specialized exception override.\nto oce_resolve with m base e h\n  set n to mem_get_u16(m, 2)\n  set i to 0\n  while i < n\n    if oce_n_op(m, i) is 11 and oce_n_a(m, i) is h\n      if oce_guard_holds(m, base, e, oce_n_b(m, i))\n        return oce_n_out(m, i)\n      end\n    end\n    set i to i + 1\n  end\n  return h\nend\n\n# ---- Prediction (Mental Sandbox) -------------------------------------------\n# Copies state src -> dst and applies every matching axiom once (one tick).\n# record = 1 writes the fired-axiom table used for learning.\nto oce_step with m src dst record\n  set ents to mem_get_u16(m, 4)\n  set _ to mem_copy(m, dst, m, src, ents * 32)\n  if record\n    set _ to mem_fill(m, 4096, 1024, 0)\n  end\n  set n to mem_get_u16(m, 2)\n  set e to 1\n  while e < ents\n    set h to 0\n    while h < n\n      if oce_n_op(m, h) is 10 and oce_n_b(m, h) is 0\n        if oce_guard_holds(m, src, e, oce_n_a(m, h))\n          set use to oce_resolve(m, src, e, h)\n          set tgt to oce_n_delta(m, use)\n          set at to dst + e * 32 + tgt * 2\n          set _ to mem_put_i16(m, at, mem_get_i16(m, at) + oce_contribution(m, src, e, use))\n          if record\n            set _ to mem_put_u16(m, 4096 + e * 32 + tgt * 2, use + 1)\n          end\n        end\n      end\n      set h to h + 1\n    end\n    set e to e + 1\n  end\n  return dst\nend\n\nto oce_predict with m\n  return oce_step(m, 49152, 57344, 1)\nend\n\nto oce_predicted with m e p\n  return mem_get_i16(m, oce_prop_addr(57344, e, p))\nend\n\n# ---- Episodic Contradiction Log -------------------------------------------\n# entry: 0 kind (1 success, 2 contradiction), 1 prop, 2-3 head, 4-5 entity,\n#        6-7 residual, 8-39 entity snapshot (16 x int16)\nto oce_log with m entry_kind p h e residual src\n  set head to mem_get_u16(m, 6)\n  set at to 63488 + head * 64\n  set m[at] to entry_kind\n  set m[at + 1] to p\n  set _ to mem_put_u16(m, at + 2, h)\n  set _ to mem_put_u16(m, at + 4, e)\n  set _ to mem_put_i16(m, at + 6, residual)\n  set _ to mem_copy(m, at + 8, m, src + e * 32, 32)\n  set _ to mem_put_u16(m, 6, (head + 1) % 32)\n  if mem_get_u16(m, 8) < 32\n    set _ to mem_put_u16(m, 8, mem_get_u16(m, 8) + 1)\n  end\n  return at\nend\n\nto oce_log_count with m\n  return mem_get_u16(m, 8)\nend\n\n# ---- Guard synthesis (Operator 1 core) -------------------------------------\n# pos / neg: lists of row addresses (32-byte property rows). medium: row of\n# entity 0. Tries medium-relative comparisons first (they generalise), then an\n# exact value. Returns [] when nothing separates.\nto oce_find_guard with m pos neg medium\n  set s to 0\n  while s < 16\n    set mv to mem_get_i16(m, medium + s * 2)\n    set op to 3\n    while op >= 2\n      set ok to 1\n      set i to 0\n      while i < length(pos) and ok\n        set v to mem_get_i16(m, pos[i] + s * 2)\n        if op is 3 and not (v < mv)\n          set ok to 0\n        end\n        if op is 2 and not (v > mv)\n          set ok to 0\n        end\n        set i to i + 1\n      end\n      set i to 0\n      while i < length(neg) and ok\n        set v to mem_get_i16(m, neg[i] + s * 2)\n        if op is 3 and v < mv\n          set ok to 0\n        end\n        if op is 2 and v > mv\n          set ok to 0\n        end\n        set i to i + 1\n      end\n      if ok and mv is not 0\n        return [op, s, s, 0]\n      end\n      set op to op - 1\n    end\n    set s to s + 1\n  end\n  set s to 0\n  while s < 16\n    set want to mem_get_i16(m, pos[0] + s * 2)\n    set ok to 1\n    set i to 0\n    while i < length(pos) and ok\n      if mem_get_i16(m, pos[i] + s * 2) is not want\n        set ok to 0\n      end\n      set i to i + 1\n    end\n    set i to 0\n    while i < length(neg) and ok\n      if mem_get_i16(m, neg[i] + s * 2) is want\n        set ok to 0\n      end\n      set i to i + 1\n    end\n    if ok\n      return [1, s, 65535, want]\n    end\n    set s to s + 1\n  end\n  return []\nend\n\n# Operator 2: invent a hidden register and mark the positives.\nto oce_spawn_latent with m pos_entities\n  set slot to m[12]\n  if slot > 15\n    return []\n  end\n  set m[12] to slot + 1\n  set _ to oce_alloc(m, 14, 255, slot, 65535, 65535, 0)\n  set i to 0\n  while i < length(pos_entities)\n    set _ to oce_set(m, pos_entities[i], slot, 1)\n    set i to i + 1\n  end\n  return [1, slot, 65535, 1]\nend\n\n# Candidate mutations for "property p changes by d" in row: [a, b, delta].\n# A link to an existing property (pos += vel) is preferred over a constant.\nto oce_candidates with m row p d\n  set out to []\n  set q to 0\n  while q < 16\n    if q is not p and d is not 0 and mem_get_i16(m, row + q * 2) is d\n      set out to list_append(out, [p, q, 0])\n    end\n    set q to q + 1\n  end\n  set out to list_append(out, [p, 65535, d])\n  return out\nend\n\nto oce_cand_value with m row cand\n  set v to mem_get_i16(m, row + cand[0] * 2) + cand[2]\n  if cand[1] is not 65535\n    set v to v + mem_get_i16(m, row + cand[1] * 2)\n  end\n  return v - mem_get_i16(m, row + cand[0] * 2)\nend\n\n# ---- Repair (Abductive Hypothesis Synthesizer) ----------------------------\n# obs: list of observed rows (visible values per entity). Returns 1 if a rule\n# was added.\n# Operator 1 (guard specialisation) and Operator 2 (latent) for a law that\n# fired and was wrong.\nto oce_repair_fired with m obs e p h residual\n  set src to 49152\n  set ents to mem_get_u16(m, 4)\n  set change to obs[e][p] - oce_get(m, e, p)\n  set _ to oce_log(m, 2, p, h, e, residual, src)\n  set result to 0\n  if oce_n_b(m, h) is 1\n    set _ to oce_set_conf(m, h, oce_n_conf(m, h) - 4)\n  else\n    set pos to [src + e * 32]\n    set pos_e to [e]\n    set neg to []\n    set f to 1\n    while f < ents\n      set fired_f to mem_get_u16(m, 4096 + f * 32 + p * 2)\n      if f is not e and fired_f is h + 1\n        set right to obs[f][p] is oce_predicted(m, f, p)\n        if right\n          set neg to list_append(neg, src + f * 32)\n        end\n        if not right and obs[f][p] - oce_get(m, f, p) is change\n          set pos to list_append(pos, src + f * 32)\n          set pos_e to list_append(pos_e, f)\n        end\n      end\n      set f to f + 1\n    end\n    set neg to oce_log_successes(m, h, neg)\n    set guard to oce_find_guard(m, pos, neg, src)\n    if length(guard) is 0\n      set guard to oce_spawn_latent(m, pos_e)\n    end\n    if length(guard) is 0\n      set _ to oce_set_conf(m, h, oce_n_conf(m, h) - 4)\n    else\n      set cands to oce_candidates(m, src + e * 32, p, change)\n      set c to cands[0]\n      set sp to oce_add_axiom(m, [], p, c[0], c[1], c[2], 1, 8)\n      set _ to oce_add_exception(m, h, guard, sp)\n      set _ to mem_put_u16(m, 20, mem_get_u16(m, 20) + 1)\n      set result to 1\n    end\n  end\n  return result\nend\n\n# Snapshots of entities this law explained correctly, from the episodic log.\nto oce_log_successes with m h neg\n  set out to neg\n  set k to 0\n  while k < mem_get_u16(m, 8)\n    set at to 63488 + k * 64\n    if m[at] is 1 and mem_get_u16(m, at + 2) is h\n      set out to list_append(out, at + 8)\n    end\n    set k to k + 1\n  end\n  return out\nend\n\n# Entities (row addresses) split by whether candidate c explains them.\nto oce_split with m obs p c want_pos\n  set src to 49152\n  set ents to mem_get_u16(m, 4)\n  set out to []\n  set f to 1\n  while f < ents\n    set need to obs[f][p] - oce_predicted(m, f, p)\n    set hit to oce_cand_value(m, src + f * 32, c) is need\n    if hit is want_pos\n      set out to list_append(out, src + f * 32)\n    end\n    set f to f + 1\n  end\n  return out\nend\n\n# Operator 3 (algebraic delta fitting), falling back to Operator 2.\nto oce_repair_new with m obs e p residual\n  set src to 49152\n  set ents to mem_get_u16(m, 4)\n  set _ to oce_log(m, 2, p, 65535, e, residual, src)\n  set cands to oce_candidates(m, src + e * 32, p, residual)\n  set found to 0\n  set best_guard to []\n  set best to cands[length(cands) - 1]\n  set ci to 0\n  while ci < length(cands) and found is 0\n    set c to cands[ci]\n    set pos to oce_split(m, obs, p, c, 1)\n    set neg to oce_split(m, obs, p, c, 0)\n    if length(neg) is 0\n      set found to 1\n      set best_guard to []\n      set best to c\n    else\n      set g to oce_find_guard(m, pos, neg, src)\n      if length(g) > 0\n        set found to 1\n        set best_guard to g\n        set best to c\n      end\n    end\n    set ci to ci + 1\n  end\n  if found is 0\n    set pos_e to [e]\n    set f to 1\n    while f < ents\n      set need to obs[f][p] - oce_predicted(m, f, p)\n      if f is not e and need is not 0 and oce_cand_value(m, src + f * 32, best) is need\n        set pos_e to list_append(pos_e, f)\n      end\n      set f to f + 1\n    end\n    set best_guard to oce_spawn_latent(m, pos_e)\n    if length(best_guard) > 0\n      set found to 1\n    end\n  end\n  if found is 0\n    return 0\n  end\n  set _ to oce_add_axiom(m, best_guard, p, best[0], best[1], best[2], 0, 8)\n  set _ to mem_put_u16(m, 20, mem_get_u16(m, 20) + 1)\n  return 1\nend\n\nto oce_repair with m obs e p\n  set actual to obs[e][p]\n  set residual to actual - oce_predicted(m, e, p)\n  set fired to mem_get_u16(m, 4096 + e * 32 + p * 2)\n  set _ to mem_put_u16(m, 18, mem_get_u16(m, 18) + 1)\n  if fired is 0\n    return oce_repair_new(m, obs, e, p, residual)\n  end\n  return oce_repair_fired(m, obs, e, p, fired - 1, residual)\nend\n\n# ---- Garbage collection (synaptic pruning) ---------------------------------\nto oce_prune with m\n  set n to mem_get_u16(m, 2)\n  set freed to 0\n  set h to 0\n  while h < n\n    if oce_n_op(m, h) is 10 and oce_n_conf(m, h) is 0\n      set g to oce_n_a(m, h)\n      while g is not 65535\n        set nxt to oce_n_out(m, g)\n        set _ to oce_free(m, g)\n        set freed to freed + 1\n        set g to nxt\n      end\n      set _ to oce_free(m, oce_n_out(m, h))\n      set _ to oce_free(m, h)\n      set freed to freed + 2\n      set i to 0\n      while i < n\n        if oce_n_op(m, i) is 11 and (oce_n_a(m, i) is h or oce_n_out(m, i) is h)\n          set _ to oce_free(m, oce_n_b(m, i))\n          set _ to oce_free(m, i)\n          set freed to freed + 2\n        end\n        set i to i + 1\n      end\n    end\n    set h to h + 1\n  end\n  return freed\nend\n\n# ---- The cognitive cycle ---------------------------------------------------\n# obs: one list per entity (entity 0 included, it is ignored) holding the\n# visible properties 0..7. Returns the number of contradictions this tick.\nto oce_observe with m obs\n  set ents to mem_get_u16(m, 4)\n  set vis to m[14]\n  set errors to 0\n  if mem_get_u16(m, 10) > 0\n    set rounds to 0\n    set again to 1\n    while again and rounds < 12\n      set again to 0\n      set _ to oce_predict(m)\n      set e to 1\n      while e < ents and again is 0\n        set p to 0\n        while p < vis and again is 0\n          if obs[e][p] is not oce_predicted(m, e, p)\n            set errors to errors + 1\n            set _ to oce_repair(m, obs, e, p)\n            set again to 1\n          end\n          set p to p + 1\n        end\n        set e to e + 1\n      end\n      set rounds to rounds + 1\n    end\n    # Case A: consolidate every law that predicted correctly.\n    set e to 1\n    while e < ents\n      set p to 0\n      while p < vis\n        set fired to mem_get_u16(m, 4096 + e * 32 + p * 2)\n        if fired is not 0 and obs[e][p] is oce_predicted(m, e, p)\n          set _ to oce_set_conf(m, fired - 1, oce_n_conf(m, fired - 1) + 1)\n          if mem_get_u16(m, 10) % 4 is 0\n            set _ to oce_log(m, 1, p, fired - 1, e, 0, 49152)\n          end\n        end\n        set p to p + 1\n      end\n      set e to e + 1\n    end\n    set _ to oce_prune(m)\n  end\n  set e to 1\n  while e < ents\n    set p to 0\n    while p < vis\n      set _ to oce_set(m, e, p, obs[e][p])\n      set p to p + 1\n    end\n    set e to e + 1\n  end\n  set _ to mem_put_u16(m, 10, mem_get_u16(m, 10) + 1)\n  set _ to mem_put_u16(m, 16, errors)\n  set _ to oce_predict(m)\n  return errors\nend\n\n# do(X = x): an intervention from outside. It is applied, never learned.\nto oce_intervene with m e p v\n  set _ to oce_set(m, e, p, v)\n  set _ to oce_predict(m)\n  return v\nend\n\n# ---- Counterfactual imagination (SANDBOX_FORK) -----------------------------\n# Fork the world into sandbox slot 1, apply do(e.p = v), run `ticks` steps.\n# Read results with oce_imagined. Nothing is learned and the OSG is untouched.\nto oce_imagine with m e p v ticks\n  set ents to mem_get_u16(m, 4)\n  set a to oce_slot_base(1)\n  set b to oce_slot_base(2)\n  set _ to mem_copy(m, a, m, 49152, ents * 32)\n  set _ to mem_put_i16(m, oce_prop_addr(a, e, p), v)\n  set t to 0\n  while t < ticks\n    set _ to oce_step(m, a, b, 0)\n    set _ to mem_copy(m, a, m, b, ents * 32)\n    set t to t + 1\n  end\n  return a\nend\n\nto oce_imagined with m e p\n  return mem_get_i16(m, oce_prop_addr(57344 + 1024, e, p))\nend\n\n# ---- External knowledge (EXT_QUERY_PTR) ------------------------------------\n# Facts live outside the 64 KB arena, in a tome keyed "sector:offset".\nto oce_ext_create\n  return {}\nend\n\nto oce_ext_store with ext sector offset v\n  set ext[str(sector) + ":" + str(offset)] to v\n  return v\nend\n\nto oce_ext_query with ext sector offset fallback\n  set k to str(sector) + ":" + str(offset)\n  if has(ext, k)\n    return ext[k]\n  end\n  return fallback\nend\n\n# Load an external fact into a property register for the current tick.\nto oce_ext_load with m ext sector offset e p\n  set v to oce_ext_query(ext, sector, offset, 0)\n  set _ to oce_alloc(m, 15, 1, sector, offset, e * 16 + p, 0)\n  set _ to oce_set(m, e, p, v)\n  return v\nend\n\n# ---- Readable model --------------------------------------------------------\nto oce_pname with names p\n  if p is 65535\n    return "0"\n  end\n  if p < length(names)\n    return names[p]\n  end\n  return "latent_" + str(p - 7)\nend\n\nto oce_guard_text with m names g\n  if g is 65535\n    return "always"\n  end\n  set out to ""\n  set cur to g\n  while cur is not 65535\n    set op to oce_n_op(m, cur)\n    set sym to " == "\n    if op is 2\n      set sym to " > "\n    end\n    if op is 3\n      set sym to " < "\n    end\n    set rhs to str(oce_n_delta(m, cur))\n    if oce_n_b(m, cur) is not 65535\n      set rhs to "medium." + oce_pname(names, oce_n_b(m, cur))\n    end\n    if length(out) > 0\n      set out to out + " and "\n    end\n    set out to out + oce_pname(names, oce_n_a(m, cur)) + sym + rhs\n    set cur to oce_n_out(m, cur)\n  end\n  return out\nend\n\nto oce_mut_text with m names h\n  set mu to oce_n_out(m, h)\n  set t to oce_pname(names, oce_n_out(m, mu))\n  if oce_n_b(m, mu) is not 65535\n    return t + " += " + oce_pname(names, oce_n_b(m, mu))\n  end\n  return t + " += " + str(oce_n_delta(m, mu))\nend\n\nto oce_describe with m names\n  set out to ""\n  set n to mem_get_u16(m, 2)\n  set h to 0\n  while h < n\n    if oce_n_op(m, h) is 10 and oce_n_b(m, h) is 0\n      set out to out + "law " + str(h) + " [confidence " + str(oce_n_conf(m, h)) + "]: if " + oce_guard_text(m, names, oce_n_a(m, h)) + " then " + oce_mut_text(m, names, h) + "\\n"\n      set i to 0\n      while i < n\n        if oce_n_op(m, i) is 11 and oce_n_a(m, i) is h\n          set sp to oce_n_out(m, i)\n          set out to out + "  unless " + oce_guard_text(m, names, oce_n_b(m, i)) + " then " + oce_mut_text(m, names, sp) + "\\n"\n        end\n        set i to i + 1\n      end\n    end\n    set h to h + 1\n  end\n  return out\nend\n\n# ---- Zero-token ingestion: online motif folding ----------------------------\n# Repeatedly replaces the most frequent adjacent pair (count >= threshold)\n# with a new symbol 256, 257, ... Returns [sequence, rules] where rules is a\n# flat list [sym, left, right, ...]. Works on raw bytes, no vocabulary.\nto oce_motifs with text threshold\n  set seq to []\n  set i to 0\n  while i < length(text)\n    set seq to list_append(seq, ord(text, i))\n    set i to i + 1\n  end\n  set rules to []\n  set next to 256\n  set going to 1\n  while going\n    set counts to {}\n    set best_k to ""\n    set best_n to 0\n    set i to 0\n    while i < length(seq) - 1\n      set k to str(seq[i]) + "," + str(seq[i + 1])\n      set c to 1\n      if has(counts, k)\n        set c to counts[k] + 1\n      end\n      set counts[k] to c\n      if c > best_n\n        set best_n to c\n        set best_k to k\n        set ba to seq[i]\n        set bb to seq[i + 1]\n      end\n      set i to i + 1\n    end\n    if best_n < threshold\n      set going to 0\n    else\n      set out to []\n      set i to 0\n      while i < length(seq)\n        if i < length(seq) - 1 and seq[i] is ba and seq[i + 1] is bb\n          set out to list_append(out, next)\n          set i to i + 2\n        else\n          set out to list_append(out, seq[i])\n          set i to i + 1\n        end\n      end\n      set rules to list_append(list_append(list_append(rules, next), ba), bb)\n      set seq to out\n      set next to next + 1\n    end\n  end\n  return [seq, rules]\nend\n\n# Expand a motif symbol back to bytes.\nto oce_motif_expand with rules sym\n  if sym < 256\n    return chr(sym)\n  end\n  set i to 0\n  while i < length(rules)\n    if rules[i] is sym\n      return oce_motif_expand(rules, rules[i + 1]) + oce_motif_expand(rules, rules[i + 2])\n    end\n    set i to i + 3\n  end\n  return ""\nend\n\n# ---- Generator discovery (Phase II) ----------------------------------------\n# Finds the shortest rule that produces xs: ["const", c], ["add", d],\n# ["mul", r], ["fib"], or ["none"]. Predicts beyond the data, never memorises.\nto oce_sequence_rule with xs\n  set n to length(xs)\n  if n < 2\n    return ["none"]\n  end\n  set ok to 1\n  set i to 1\n  while i < n\n    if xs[i] is not xs[0]\n      set ok to 0\n    end\n    set i to i + 1\n  end\n  if ok\n    return ["const", xs[0]]\n  end\n  set d to xs[1] - xs[0]\n  set ok to 1\n  set i to 2\n  while i < n\n    if xs[i] - xs[i - 1] is not d\n      set ok to 0\n    end\n    set i to i + 1\n  end\n  if ok\n    return ["add", d]\n  end\n  if xs[0] is not 0\n    set r to xs[1] / xs[0]\n    set ok to 1\n    set i to 1\n    while i < n\n      if xs[i] is not xs[i - 1] * r\n        set ok to 0\n      end\n      set i to i + 1\n    end\n    if ok\n      return ["mul", r]\n    end\n  end\n  if n >= 3\n    set ok to 1\n    set i to 2\n    while i < n\n      if xs[i] is not xs[i - 1] + xs[i - 2]\n        set ok to 0\n      end\n      set i to i + 1\n    end\n    if ok\n      return ["fib"]\n    end\n  end\n  return ["none"]\nend\n\nto oce_sequence_next with xs rule\n  set n to length(xs)\n  if rule[0] is "const"\n    return rule[1]\n  end\n  if rule[0] is "add"\n    return xs[n - 1] + rule[1]\n  end\n  if rule[0] is "mul"\n    return xs[n - 1] * rule[1]\n  end\n  if rule[0] is "fib"\n    return xs[n - 1] + xs[n - 2]\n  end\n  return 0\nend\n\n# Elementary cellular automaton: infer the Wolfram rule number from rows of\n# 0/1 cells (wrap-around). Returns -1 if the rows contradict each other.\nto oce_ca_rule with rows\n  set table to [0 - 1, 0 - 1, 0 - 1, 0 - 1, 0 - 1, 0 - 1, 0 - 1, 0 - 1]\n  set r to 0\n  while r < length(rows) - 1\n    set a to rows[r]\n    set b to rows[r + 1]\n    set w to length(a)\n    set i to 0\n    while i < w\n      set k to a[(i + w - 1) % w] * 4 + a[i] * 2 + a[(i + 1) % w]\n      if table[k] >= 0 and table[k] is not b[i]\n        return 0 - 1\n      end\n      set table[k] to b[i]\n      set i to i + 1\n    end\n    set r to r + 1\n  end\n  set rule to 0\n  set k to 7\n  while k >= 0\n    set bit to table[k]\n    if bit < 0\n      set bit to 0\n    end\n    set rule to rule * 2 + bit\n    set k to k - 1\n  end\n  return rule\nend\n\nto oce_ca_step with row rule\n  set w to length(row)\n  set out to mklist(w)\n  set i to 0\n  while i < w\n    set k to row[(i + w - 1) % w] * 4 + row[i] * 2 + row[(i + 1) % w]\n    set out[i] to bits_test(rule, k)\n    set i to i + 1\n  end\n  return out\nend\n';
+
+// src/lang/tools/classic-to-v2.ts
+var LOWLEVEL_MODULES = {
+  "lang/stdlib/v2/bits.sdev": bits_default,
+  "lang/stdlib/v2/hw.sdev": hw_default,
+  "lang/stdlib/v2/irq.sdev": irq_default,
+  "lang/stdlib/v2/tasks.sdev": tasks_default2,
+  "lang/stdlib/v2/atomic.sdev": atomic_default,
+  "lang/stdlib/v2/alloc.sdev": alloc_default,
+  "lang/stdlib/v2/ffi.sdev": ffi_default,
+  "lang/stdlib/v2/list.sdev": list_default,
+  "lang/stdlib/v2/mem.sdev": mem_default,
+  "lang/stdlib/v2/oce.sdev": oce_default
+};
+function classicToV2(source) {
+  const runner = createSdevModuleRunner(text_default, list_default, v1_frontend_default);
+  return runner.callStr("v1_to_v2_program", source);
+}
+function classicNativeLimit(source) {
+  const lines = source.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const t = lines[i].trim();
+    if (/^essence\s/.test(t)) return `line ${i + 1}: classes (essence) are not supported by native builds \u2014 use functions and lists, or run the file with \`sdev run\``;
+  }
+  return null;
+}
+
+// cli/pipeline.ts
 init_strip();
 init_transpile();
 init_graphics2();
-import { readFileSync as readFileSync2, existsSync as existsSync2 } from "node:fs";
-import { resolve as resolve3, dirname as dirname2, isAbsolute as isAbsolute2, relative } from "node:path";
 
 // src/lang/tools/linker.ts
 var LINK_RE = /^[ \t]*link\b[^\n"']*["']([^"'\n]+)["'](?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?[ \t]*;?[ \t]*$/gm;
@@ -56375,8 +60858,8 @@ function applyNamespacePrefix(source, prefix) {
 function resolveLinks(source, files, options = {}) {
   const visiting = /* @__PURE__ */ new Set();
   const resolved = /* @__PURE__ */ new Set();
-  const expand = (code, fromName) => {
-    return code.replace(LINK_RE, (raw, target, alias) => {
+  const expand = (code2, fromName) => {
+    return code2.replace(LINK_RE, (raw, target, alias) => {
       const file = findFile(files, target);
       if (!file) {
         return `
@@ -56418,9 +60901,9 @@ var db = supabase;
 function escapeRe3(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
-function normalizeExtensionKind(kind) {
-  if (kind === "operator") return "operator";
-  if (kind === "construct" || kind === "syntax") return "construct";
+function normalizeExtensionKind(kind2) {
+  if (kind2 === "operator") return "operator";
+  if (kind2 === "construct" || kind2 === "syntax") return "construct";
   return "function";
 }
 function clampPrecedence(value2, fallback = 5) {
@@ -56456,13 +60939,13 @@ function hydrateExtension(raw) {
     bodyLines.push(line);
   }
   const cleanedSource = bodyLines.join("\n").replace(/^\s*#\s*\(compiler rewrite — no helper body\)\s*$/gm, "").trim();
-  const kind = meta?.kind ?? raw.kind ?? "function";
+  const kind2 = meta?.kind ?? raw.kind ?? "function";
   const fixity = meta?.fixity ?? raw.fixity ?? "infix";
   const defaultPrec = fixity === "prefix" ? 9 : raw.symbol === "|>" ? 1 : raw.symbol === "??" ? 4 : 5;
-  const precedence = kind === "operator" ? clampPrecedence(raw.precedence ?? meta?.precedence ?? defaultPrec, defaultPrec) : raw.precedence ?? meta?.precedence ?? null;
+  const precedence = kind2 === "operator" ? clampPrecedence(raw.precedence ?? meta?.precedence ?? defaultPrec, defaultPrec) : raw.precedence ?? meta?.precedence ?? null;
   return {
     ...raw,
-    kind,
+    kind: kind2,
     symbol: raw.symbol ?? null,
     about: raw.about ?? null,
     source: cleanedSource,
@@ -56561,7 +61044,7 @@ function extensionPrelude(exts = activeExtensions(), skipNames) {
 }
 function maskLineStringsAndComment(line) {
   const strings = [];
-  let code = "";
+  let code2 = "";
   let comment = "";
   let i = 0;
   while (i < line.length) {
@@ -56583,7 +61066,7 @@ function maskLineStringsAndComment(line) {
       const literal = line.slice(i, j);
       const token = `\0S${strings.length}\0`;
       strings.push(literal);
-      code += token;
+      code2 += token;
       i = j;
       continue;
     }
@@ -56591,10 +61074,10 @@ function maskLineStringsAndComment(line) {
       comment = line.slice(i);
       break;
     }
-    code += ch;
+    code2 += ch;
     i++;
   }
-  return { code, strings, comment };
+  return { code: code2, strings, comment };
 }
 function unmaskStrings(text2, strings) {
   return text2.replace(/\u0000S(\d+)\u0000/g, (_m, idx) => strings[Number(idx)] ?? "");
@@ -56747,7 +61230,7 @@ function desugarExtensionConstructs(source, exts = activeExtensions()) {
   if (!rules.length) return { source, steps: [] };
   const counts = /* @__PURE__ */ new Map();
   let uniqueSeq = 0;
-  const isCustomBlockStart = (code) => rules.some((r) => r.isBlock && r.headerRe.test(code));
+  const isCustomBlockStart = (code2) => rules.some((r) => r.isBlock && r.headerRe.test(code2));
   const expandLines = (lines2, boardFlags2) => {
     const out = [];
     let i = 0;
@@ -56758,11 +61241,11 @@ function desugarExtensionConstructs(source, exts = activeExtensions()) {
         continue;
       }
       const raw = lines2[i];
-      const { code, strings, comment } = maskLineStringsAndComment(raw);
+      const { code: code2, strings, comment } = maskLineStringsAndComment(raw);
       let matchedBlock = null;
       for (const rule of rules) {
         if (!rule.isBlock) continue;
-        const m2 = code.match(rule.headerRe);
+        const m2 = code2.match(rule.headerRe);
         if (m2) {
           matchedBlock = { rule, m: m2 };
           break;
@@ -56834,7 +61317,7 @@ function desugarExtensionConstructs(source, exts = activeExtensions()) {
       let lineExpanded = false;
       for (const rule of rules) {
         if (rule.isBlock) continue;
-        const m2 = code.match(rule.headerRe);
+        const m2 = code2.match(rule.headerRe);
         if (!m2) continue;
         const baseIndent = m2[1] ?? "";
         const bindings = {};
@@ -56931,49 +61414,49 @@ var HARD_STOP_WORDS = /* @__PURE__ */ new Set([
 var LOGICAL_BIN_WORDS = /* @__PURE__ */ new Set(["and", "or", "also", "either"]);
 var COMPARE_BIN_WORDS = /* @__PURE__ */ new Set(["is", "equals", "differs"]);
 var PREFIX_UNARY_WORDS = /* @__PURE__ */ new Set(["not", "isnt", "ref"]);
-function tokenizeCodeLine(code, opSymbols) {
+function tokenizeCodeLine(code2, opSymbols) {
   const tokens = [];
   const multiOps = [.../* @__PURE__ */ new Set([...opSymbols.filter((s) => s.length > 1 && !/^[\p{L}_]/u.test(s)), ...BUILTIN_MULTI_OPS])].sort((a, b) => b.length - a.length);
   const singleCustomOps = new Set(opSymbols.filter((s) => s.length === 1 && !/^[\p{L}_]/u.test(s)));
   let i = 0;
-  while (i < code.length) {
-    const ch = code[i];
+  while (i < code2.length) {
+    const ch = code2[i];
     if (ch === " " || ch === "	" || ch === "\r") {
       i++;
       continue;
     }
     if (ch === "\0") {
-      const end = code.indexOf("\0", i + 1);
+      const end = code2.indexOf("\0", i + 1);
       if (end !== -1) {
-        tokens.push({ kind: "str", text: code.slice(i, end + 1) });
+        tokens.push({ kind: "str", text: code2.slice(i, end + 1) });
         i = end + 1;
         continue;
       }
     }
     if (/[0-9]/.test(ch)) {
       let j = i;
-      while (j < code.length && /[0-9.]/.test(code[j])) j++;
-      tokens.push({ kind: "num", text: code.slice(i, j) });
+      while (j < code2.length && /[0-9.]/.test(code2[j])) j++;
+      tokens.push({ kind: "num", text: code2.slice(i, j) });
       i = j;
       continue;
     }
     if (/[\p{L}_]/u.test(ch)) {
       let j = i;
-      while (j < code.length && /[\p{L}\p{N}_]/u.test(code[j])) j++;
-      tokens.push({ kind: "ident", text: code.slice(i, j) });
+      while (j < code2.length && /[\p{L}\p{N}_]/u.test(code2[j])) j++;
+      tokens.push({ kind: "ident", text: code2.slice(i, j) });
       i = j;
       continue;
     }
     let matchedMulti = null;
     for (const sym of multiOps) {
-      if (code.startsWith(sym, i)) {
+      if (code2.startsWith(sym, i)) {
         matchedMulti = sym;
         break;
       }
     }
     if (matchedMulti) {
-      const kind = matchedMulti === "::" || matchedMulti === ";;" || matchedMulti === "->" || matchedMulti === "=>" ? "punct" : "op";
-      tokens.push({ kind, text: matchedMulti });
+      const kind2 = matchedMulti === "::" || matchedMulti === ";;" || matchedMulti === "->" || matchedMulti === "=>" ? "punct" : "op";
+      tokens.push({ kind: kind2, text: matchedMulti });
       i += matchedMulti.length;
       continue;
     }
@@ -57326,16 +61809,16 @@ function desugarOperatorsInternal(source, exts) {
   const counts = /* @__PURE__ */ new Map();
   const rewritten = lines.map((line, idx) => {
     if (boardFlags[idx] || /^\s*(?:#|\/\/)/.test(line)) return line;
-    const { code, strings, comment } = maskLineStringsAndComment(line);
-    if (!code.trim()) return line;
-    if (/^\s*(?:to|conjure|func|def)\s+[\p{L}\p{N}_]+/u.test(code) && !code.includes("=>")) return line;
+    const { code: code2, strings, comment } = maskLineStringsAndComment(line);
+    if (!code2.trim()) return line;
+    if (/^\s*(?:to|conjure|func|def)\s+[\p{L}\p{N}_]+/u.test(code2) && !code2.includes("=>")) return line;
     const hasAnyOp = ops.some(
-      (o) => o.isWord ? new RegExp(`\\b${escapeRe3(o.symbol)}\\b`, "u").test(code) : code.includes(o.symbol)
+      (o) => o.isWord ? new RegExp(`\\b${escapeRe3(o.symbol)}\\b`, "u").test(code2) : code2.includes(o.symbol)
     );
     if (!hasAnyOp) return line;
     const indent = line.slice(0, line.length - line.trimStart().length);
     const beforeCount = [...counts.values()].reduce((a, b) => a + b, 0);
-    const tokens = tokenizeCodeLine(code, opSymbols);
+    const tokens = tokenizeCodeLine(code2, opSymbols);
     const expanded = expandOperatorTokens(tokens, ops, counts);
     const afterCount = [...counts.values()].reduce((a, b) => a + b, 0);
     if (afterCount === beforeCount) return line;
@@ -57366,13 +61849,13 @@ function expandWithExtensions(source, exts) {
   const constructPass = desugarExtensionConstructs(rawBody, hydrated);
   const opPass = desugarOperatorsInternal(constructPass.source, hydrated);
   const existingFns = declaredFunctionNames(opPass.source);
-  const prelude = extensionPrelude(hydrated, existingFns);
+  const prelude2 = extensionPrelude(hydrated, existingFns);
   const steps = [
     ...constructPass.steps,
     ...opPass.steps
   ];
-  if (prelude.trim()) {
-    const injectedFns = declaredFunctionNames(prelude);
+  if (prelude2.trim()) {
+    const injectedFns = declaredFunctionNames(prelude2);
     for (const ext2 of hydrated) {
       const body = ext2.source.trim();
       if (!body) continue;
@@ -57390,12 +61873,12 @@ function expandWithExtensions(source, exts) {
   }
   const parts = [];
   if (header) parts.push(header);
-  if (prelude.trim()) parts.push(prelude.trimEnd());
+  if (prelude2.trim()) parts.push(prelude2.trimEnd());
   if (opPass.source.trim().length > 0 || parts.length === 0) parts.push(opPass.source);
   return {
     source: parts.join("\n\n").replace(/^\n+/, ""),
     header,
-    prelude: prelude.trimEnd(),
+    prelude: prelude2.trimEnd(),
     body: opPass.source,
     steps
   };
@@ -57439,22 +61922,22 @@ function readCache() {
     return {};
   }
 }
-function writeCache(cache3) {
+function writeCache(cache4) {
   if (typeof localStorage === "undefined") return;
-  localStorage.setItem(CACHE_KEY2, JSON.stringify(cache3));
+  localStorage.setItem(CACHE_KEY2, JSON.stringify(cache4));
 }
 function cachedLibraries() {
   return Object.values(readCache());
 }
 function cacheBundle(bundle) {
-  const cache3 = readCache();
-  cache3[bundle.address] = bundle;
-  writeCache(cache3);
+  const cache4 = readCache();
+  cache4[bundle.address] = bundle;
+  writeCache(cache4);
 }
 function forgetBundle(address) {
-  const cache3 = readCache();
-  delete cache3[address];
-  writeCache(cache3);
+  const cache4 = readCache();
+  delete cache4[address];
+  writeCache(cache4);
 }
 
 // src/lang/dialect/registry.ts
@@ -57471,7 +61954,7 @@ function libraryReferences(source) {
 }
 async function fetchLibrary(address) {
   const key = formatAddress(address);
-  const cache3 = readCache();
+  const cache4 = readCache();
   try {
     const { data: owner } = await db2.from("usernames").select("user_id").eq("username", address.username).maybeSingle();
     if (!owner) throw new Error(`No user named @${address.username}.`);
@@ -57484,7 +61967,7 @@ async function fetchLibrary(address) {
     cacheBundle(bundle);
     return bundle;
   } catch (e) {
-    const offline = cache3[key] ?? cache3[formatAddress({ ...address, version: null })];
+    const offline = cache4[key] ?? cache4[formatAddress({ ...address, version: null })];
     if (offline) return offline;
     throw e instanceof Error ? e : new Error(`Could not resolve ${key}.`);
   }
@@ -57497,9 +61980,9 @@ async function resolveLibraries(source, opts = {}) {
       const ref = !ref0.version && opts.pins?.[bare] ? { ...ref0, version: opts.pins[bare] } : ref0;
       const bundle = await fetchLibrary(ref);
       opts.onBundle?.(bundle);
-      for (const [path, code] of Object.entries(bundle.modules)) {
-        map[path] = code;
-        map[`${bare}/${path}`] = code;
+      for (const [path, code2] of Object.entries(bundle.modules)) {
+        map[path] = code2;
+        map[`${bare}/${path}`] = code2;
       }
       const entry = bundle.modules["main.sdev"] ?? Object.values(bundle.modules)[0];
       if (entry) {
@@ -57855,9 +62338,9 @@ function isMessageLang(value2) {
 function renderMessage(id, args = {}, opts = {}) {
   const lang = opts.lang ?? "en";
   const template = CATALOG2[id][lang] ?? CATALOG2[id].en;
-  return template.replace(/\{(kw|word):?([A-Za-z_]*)\}|\{([A-Za-z_]+)\}/g, (_all, kind, key, plain) => {
-    if (kind === "kw") return dialectWord(opts.dialect, key);
-    if (kind === "word") return dialectWord(opts.dialect, String(args[key] ?? ""));
+  return template.replace(/\{(kw|word):?([A-Za-z_]*)\}|\{([A-Za-z_]+)\}/g, (_all, kind2, key, plain) => {
+    if (kind2 === "kw") return dialectWord(opts.dialect, key);
+    if (kind2 === "word") return dialectWord(opts.dialect, String(args[key] ?? ""));
     return String(args[plain] ?? "");
   });
 }
@@ -57869,8 +62352,8 @@ function findCallLine(source, fn2, offset) {
   const call = new RegExp(`(^|[^\\p{L}\\p{N}_])${esc2}\\s*\\(`, "u");
   const lines = source.split("\n");
   for (let i = offset; i < lines.length; i++) {
-    const code = lines[i].replace(/(^|\s)(#|\/\/).*$/, "");
-    if (call.test(code) && !/^\s*(to|conjure|fn|def|function)\s/.test(code)) return i + 1 - offset;
+    const code2 = lines[i].replace(/(^|\s)(#|\/\/).*$/, "");
+    if (call.test(code2) && !/^\s*(to|conjure|fn|def|function)\s/.test(code2)) return i + 1 - offset;
   }
   return null;
 }
@@ -58032,12 +62515,12 @@ function resolveDialect(sig, opt) {
   }
   return activeDialect();
 }
-function shouldSkipUnderstander(code, dialect, runtime, agentMode) {
+function shouldSkipUnderstander(code2, dialect, runtime, agentMode) {
   if (agentMode === "off") return true;
   if (agentMode === "on") return false;
   if (dialect) return true;
-  if (runtime === "v2" && !wordsNeedReading(code)) return true;
-  const quick = senseFile(code);
+  if (runtime === "v2" && !wordsNeedReading(code2)) return true;
+  const quick = senseFile(code2);
   return !quick.suspicious && quick.parses;
 }
 function findCortexRoot(file) {
@@ -58086,13 +62569,13 @@ function prepareStage(rawSource, opts) {
   }
   const body = stripBoardBlocks(plainSource);
   const fallbackDialect = resolveDialect(signature, opts.dialect);
-  let code;
+  let code2;
   let dialect;
   if (opts.dialect) {
     const directive = extractDialectDirective(body);
     const cleaned = directive ? directive.stripped : body;
     const resolved = opts.dialect === "none" ? { source: cleaned, dialect: null } : resolveDialectSource(cleaned, fallbackDialect, [], findDialect);
-    code = resolved.source;
+    code2 = resolved.source;
     dialect = resolved.dialect;
   } else {
     const directive = extractDialectDirective(body);
@@ -58104,19 +62587,19 @@ function prepareStage(rawSource, opts) {
       }
     }
     const resolved = resolveDialectSource(body, fallbackDialect, directiveFiles, (target) => findDialect(target));
-    code = resolved.source;
+    code2 = resolved.source;
     dialect = resolved.dialect;
   }
   const runtime = (opts.runtime === "v1" || opts.runtime === "v2" ? opts.runtime : null) ?? shebangRuntime(body) ?? (signature?.rt === "v2" ? "v2" : null) ?? (dialect ? "v2" : null) ?? runtimePreference();
-  const needsUnderstand = !shouldSkipUnderstander(code, dialect, runtime, opts.agent);
+  const needsUnderstand = !shouldSkipUnderstander(code2, dialect, runtime, opts.agent);
   const hasBoard = extractBoardBlock(stripSignature(rawSource)) !== null;
-  return { signature, dialect, runtime, surface: runtime, projectRoot: null, code, needsUnderstand, hasBoard };
+  return { signature, dialect, runtime, surface: runtime, projectRoot: null, code: code2, needsUnderstand, hasBoard };
 }
 function finishPrepare(stage, opts, agent) {
-  let code = agent ? agent.source : stage.code;
-  if (!opts.noExt && stage.surface !== "cortex") code = applyExtensions(code);
+  let code2 = agent ? agent.source : stage.code;
+  if (!opts.noExt && stage.surface !== "cortex") code2 = applyExtensions(code2);
   return {
-    code,
+    code: code2,
     signature: stage.signature,
     dialect: stage.dialect,
     runtime: stage.runtime,
@@ -58207,6 +62690,9 @@ async function runPrepared(prepared, entryPath, opts = {}, sink) {
     const { runWasm: runWasm2, WasmSubsetError: WasmSubsetError2 } = await Promise.resolve().then(() => (init_wasm_runtime(), wasm_runtime_exports));
     const used = [];
     const modules = {
+      // The low-level libraries ship with the CLI (shapes add a `use` for
+      // hw.sdev after the program's own modules are collected).
+      ...LOWLEVEL_MODULES,
       ...entryPath ? localModules(entryPath, prepared.code) : {},
       ...await resolveLibraries(prepared.code, {
         pins: locked ? lockPins(locked.lock) : void 0,
@@ -58302,8 +62788,8 @@ function runErrorMessage(prepared, outcome, explicit) {
   const error = outcome.error ?? "program failed";
   const lang = chooseMessageLanguage({ dialect: prepared.dialect, explicit: explicit ?? process.env.SDEV_LANG ?? null });
   if (!wantsLocalizedErrors(lang, prepared.dialect)) return error;
-  const prelude = prepared.dialect ? preludeSource(prepared.dialect) : "";
-  const offset = prelude ? prelude.split("\n").length : 0;
+  const prelude2 = prepared.dialect ? preludeSource(prepared.dialect) : "";
+  const offset = prelude2 ? prelude2.split("\n").length : 0;
   return localizeError(error, {
     lang,
     dialect: prepared.dialect,
@@ -58324,13 +62810,13 @@ async function cmdAgent(sub, rest) {
   switch (sub ?? "status") {
     case "status": {
       const usable = memoryWordMap(memory);
-      const words = Object.entries(memory.words).filter(([w]) => usable.has(w));
+      const words3 = Object.entries(memory.words).filter(([w]) => usable.has(w));
       console.log(`programs learned from : ${memory.programs}`);
-      console.log(`words learned         : ${words.length}`);
+      console.log(`words learned         : ${words3.length}`);
       console.log(`line rewrites cached  : ${Object.keys(memory.lines).length}`);
-      if (words.length) {
+      if (words3.length) {
         console.log("\nyour words:");
-        for (const [word, e] of words.sort((a, b) => b[1].hits - a[1].hits).slice(0, 40)) {
+        for (const [word, e] of words3.sort((a, b) => b[1].hits - a[1].hits).slice(0, 40)) {
           console.log(`  ${word.padEnd(16)} -> ${e.intent}  (${e.hits})`);
         }
       }
@@ -58358,9 +62844,9 @@ async function cmdAgent(sub, rest) {
     }
     case "promote": {
       const name = rest.join(" ") || "My way of writing";
-      const words = promoteToDialect({ name, memory, rename: flag("--rename") });
+      const words3 = promoteToDialect({ name, memory, rename: flag("--rename") });
       const minHits = Number(value("--min-hits") ?? 2) || 2;
-      const lines = promoteLines({ memory, base: words, minHits });
+      const lines = promoteLines({ memory, base: words3, minHits });
       const spec = lines.spec;
       saveDialect(spec);
       const learned = Object.keys(spec.synonyms).length;
@@ -58467,9 +62953,9 @@ async function cmdAuth(sub, rest) {
       if (!email) die("sdev auth code <email>");
       await sendEmailCode(email, flag("--new"));
       console.log(`a one-time code is on its way to ${email}`);
-      const code = rest[1] ?? await ask2("code: ");
-      if (!code) return console.log(`when it arrives, run: sdev auth code ${email} <code>`);
-      const user = await verifyEmailCode(email, code);
+      const code2 = rest[1] ?? await ask2("code: ");
+      if (!code2) return console.log(`when it arrives, run: sdev auth code ${email} <code>`);
+      const user = await verifyEmailCode(email, code2);
       console.log("signed in as", user.email);
       return;
     }
@@ -58596,18 +63082,18 @@ async function cmdCloud(sub, rest) {
 
 // cli/commands/cortex.ts
 init_cortex_self();
-import { existsSync as existsSync6, readFileSync as readFileSync6, writeFileSync as writeFileSync9 } from "node:fs";
-import { basename as basename4, dirname as dirname6, isAbsolute as isAbsolute3, relative as relative2, resolve as resolve9 } from "node:path";
+import { existsSync as existsSync8, readFileSync as readFileSync7, writeFileSync as writeFileSync11 } from "node:fs";
+import { basename as basename4, dirname as dirname7, isAbsolute as isAbsolute3, relative as relative2, resolve as resolve9 } from "node:path";
 
 // cli/commands/run.ts
 init_lexer();
 init_parser();
 init_interpreter();
 init_errors();
-import { existsSync as existsSync5, mkdirSync as mkdirSync5, readFileSync as readFileSync5, writeFileSync as writeFileSync8 } from "node:fs";
-import { spawnSync as spawnSync2 } from "node:child_process";
-import { basename as basename3, dirname as dirname5, extname, resolve as resolve8 } from "node:path";
-import { fileURLToPath as fileURLToPath2 } from "node:url";
+import { existsSync as existsSync7, mkdirSync as mkdirSync6, readFileSync as readFileSync6, writeFileSync as writeFileSync10 } from "node:fs";
+import { spawnSync as spawnSync3 } from "node:child_process";
+import { basename as basename3, dirname as dirname6, extname, resolve as resolve8 } from "node:path";
+import { fileURLToPath as fileURLToPath3 } from "node:url";
 import { createInterface as createInterface2 } from "node:readline";
 init_sense();
 
@@ -58778,7 +63264,7 @@ async function runEditor(opts) {
     }
     return false;
   };
-  const run2 = async () => {
+  const run3 = async () => {
     leave();
     stdout.write("\x1B[2J\x1B[H" + C.accent + `running ${basename2(path)}` + C.reset + "\n\n");
     const started = Date.now();
@@ -58864,7 +63350,7 @@ async function runEditor(opts) {
           case "":
             if (dirty) save();
             stdin.removeListener("data", onData);
-            await run2();
+            await run3();
             stdin.on("data", onData);
             message = "";
             break;
@@ -58970,7 +63456,7 @@ init_permissions();
 
 // src/lang/tools/examples.ts
 var EXAMPLE_LINE = /^\s*(?:#|\/\/)\s*example\s*:\s*(.+?)\s*$/i;
-var MARK2 = "\u27E6sdev-example\u27E7";
+var MARK3 = "\u27E6sdev-example\u27E7";
 function splitAtIs(body) {
   let depth = 0;
   let quote = null;
@@ -59007,12 +63493,12 @@ function findExamples(source) {
 function examplesFor(source, name) {
   return findExamples(source).filter((e) => e.fn === name);
 }
-function withExampleRunner(code, examples) {
-  const lines = [code.replace(/\s+$/, ""), ""];
+function withExampleRunner(code2, examples) {
+  const lines = [code2.replace(/\s+$/, ""), ""];
   examples.forEach((e, i) => {
-    lines.push(`say "${MARK2}${i}"`, `say ${e.expr}`, `say ${e.expected}`);
+    lines.push(`say "${MARK3}${i}"`, `say ${e.expr}`, `say ${e.expected}`);
   });
-  lines.push(`say "${MARK2}end"`);
+  lines.push(`say "${MARK3}end"`);
   return lines.join("\n") + "\n";
 }
 function readExampleResults(output, examples, error) {
@@ -59020,16 +63506,16 @@ function readExampleResults(output, examples, error) {
   let lastStarted = -1;
   for (let k = 0; k < output.length; k++) {
     const line = output[k];
-    if (!line.startsWith(MARK2)) continue;
-    const id = line.slice(MARK2.length);
+    if (!line.startsWith(MARK3)) continue;
+    const id = line.slice(MARK3.length);
     if (id === "end") break;
     const i = Number(id);
     if (!Number.isInteger(i) || !results[i]) continue;
     lastStarted = i;
     const actual = output[k + 1];
     const wanted = output[k + 2];
-    if (actual !== void 0 && !actual.startsWith(MARK2)) results[i].actual = actual;
-    if (wanted !== void 0 && !wanted.startsWith(MARK2)) results[i].wanted = wanted;
+    if (actual !== void 0 && !actual.startsWith(MARK3)) results[i].actual = actual;
+    if (wanted !== void 0 && !wanted.startsWith(MARK3)) results[i].wanted = wanted;
     results[i].ok = results[i].actual !== void 0 && results[i].actual === results[i].wanted;
   }
   for (let i = 0; i < results.length; i++) {
@@ -59040,42 +63526,56 @@ function readExampleResults(output, examples, error) {
   return results;
 }
 function programOutput(output) {
-  const k = output.findIndex((l) => l.startsWith(MARK2));
+  const k = output.findIndex((l) => l.startsWith(MARK3));
   return k < 0 ? output : output.slice(0, k);
 }
 
 // src/lang/tools/book.ts
 var BOOK_EXTENSION = ".sdevbook";
 var SDEV_LANGS = /* @__PURE__ */ new Set(["sdev", "sd", "cortex", "sdev-v2", "sdev:ai"]);
-function classifyCell(info, code, bareIsSdev = false, edition = "v1") {
-  const words = info.trim().split(/\s+/).filter(Boolean);
-  const lang = (words[0] ?? "").toLowerCase();
+function classifyCell(info, code2, bareIsSdev = false, edition = "v1") {
+  const words3 = info.trim().split(/\s+/).filter(Boolean);
+  const lang = (words3[0] ?? "").toLowerCase();
   if (!lang && !bareIsSdev) return { kind: null };
   if (lang && !SDEV_LANGS.has(lang)) return { kind: null };
-  if (words.slice(1).some((w) => /^(norun|no-run|illustration)$/i.test(w))) return { kind: null, skip: "norun" };
-  const head2 = code.trimStart();
+  if (words3.slice(1).some((w) => /^(norun|no-run|illustration)$/i.test(w))) return { kind: null, skip: "norun" };
+  const tags = lang === "sdev" ? words3.slice(1).map((w) => w.toLowerCase()) : [];
+  if (tags.includes("nohost")) return { kind: null, skip: "bare-metal" };
+  if (tags.includes("dialect") || tags.includes("mine")) return { kind: null, skip: "dialect" };
+  const head2 = code2.trimStart();
   if (head2.startsWith("#!dialect")) return { kind: null, skip: "dialect" };
-  if (/^\s*board\s+(?:"|'|\w+\s*(?:::|:|\{))/m.test(code)) return { kind: null, skip: "board" };
+  if (/^\s*board\s+(?:"|'|\w+\s*(?:::|:|\{))/m.test(code2)) return { kind: null, skip: "board" };
   if (lang === "cortex" || head2.startsWith("#!sdev cortex")) {
-    if (/\b(import\s+std\.|model\s+\w+\s*=|prompt\s+\w+|agent\s+\w+|dataset\s+\w+|eval\s+\w+|net\s+\w+|train\s+\w+)/.test(code)) return { kind: null, skip: "cortex-phase-2" };
-    if (!/\bfn\s+main\s*\(/.test(code)) return { kind: null, skip: "cortex-fragment" };
+    if (/\b(import\s+std\.|model\s+\w+\s*=|prompt\s+\w+|agent\s+\w+|dataset\s+\w+|eval\s+\w+|net\s+\w+|train\s+\w+)/.test(code2)) return { kind: null, skip: "cortex-phase-2" };
+    if (!/\bfn\s+main\s*\(/.test(code2)) return { kind: null, skip: "cortex-fragment" };
     return { kind: "cortex" };
   }
-  if (head2.startsWith("#!sdev v2") || lang === "sdev-v2") return { kind: "v2" };
-  if (head2.startsWith("!#ai") || lang === "sdev:ai") return { kind: "ai" };
-  if (head2.startsWith("#!sdev v1")) return { kind: "v1" };
+  if (head2.startsWith("#!sdev v2") || lang === "sdev-v2" || tags.includes("v2")) return { kind: "v2" };
+  if (head2.startsWith("!#ai") || lang === "sdev:ai" || tags.includes("ai")) return { kind: "ai" };
+  if (head2.startsWith("#!sdev v1") || tags.includes("classic")) return { kind: "v1" };
   return { kind: edition };
 }
-function cellSource(kind, code) {
-  const head2 = code.trimStart();
-  if (kind === "v2" && !head2.startsWith("#!sdev v2")) return `#!sdev v2
-${code}`;
-  if (kind === "cortex" && !head2.startsWith("#!sdev cortex")) return `#!sdev cortex
+function cellSource(kind2, code2) {
+  const head2 = code2.trimStart();
+  if (kind2 === "v2" && !head2.startsWith("#!sdev v2")) return `#!sdev v2
+${code2}`;
+  if (kind2 === "cortex" && !head2.startsWith("#!sdev cortex")) return `#!sdev cortex
 
-${code}`;
-  return code;
+${code2}`;
+  return code2;
 }
 var EDITION_MARK = /^\s*<!--\s*sdevbook:\s*(v1|v2|norun)\b.*-->\s*$/;
+function documentedError(lines, from) {
+  let i = from;
+  while (i < lines.length && !lines[i].trim()) i++;
+  const m2 = /^\s*(`{3,}|~{3,})\s*text\s+error\s*$/.exec(lines[i] ?? "");
+  if (!m2) return null;
+  const close = new RegExp(`^\\s*${m2[1][0] === "`" ? "`" : "~"}{${m2[1].length},}\\s*$`);
+  const body = [];
+  for (i++; i < lines.length && !close.test(lines[i]); i++) body.push(lines[i]);
+  const text2 = body.join("\n").trim();
+  return text2 || null;
+}
 function bookCells(markdown, opts = {}) {
   const out = [];
   const lines = markdown.replace(/\r\n/g, "\n").split("\n");
@@ -59096,9 +63596,10 @@ function bookCells(markdown, opts = {}) {
     const close = new RegExp(`^\\s*${open.fence[0] === "`" ? "`" : "~"}{${open.fence.length},}\\s*$`);
     if (close.test(line)) {
       const indent = Math.min(...open.buf.filter((l) => l.trim()).map((l) => /^\s*/.exec(l)[0].length), Infinity);
-      const code = open.buf.map((l) => Number.isFinite(indent) ? l.slice(indent) : l).join("\n").replace(/\s+$/, "");
-      const c = edition === "norun" ? classifyCell(open.info, code, opts.bareIsSdev).kind ? { kind: null, skip: "norun" } : { kind: null } : classifyCell(open.info, code, opts.bareIsSdev, edition);
-      out.push({ index: out.length, info: open.info, code, source: cellSource(c.kind, code), line: open.start, kind: c.kind, ...c.skip ? { skip: c.skip } : {} });
+      const code2 = open.buf.map((l) => Number.isFinite(indent) ? l.slice(indent) : l).join("\n").replace(/\s+$/, "");
+      const c = edition === "norun" ? classifyCell(open.info, code2, opts.bareIsSdev).kind ? { kind: null, skip: "norun" } : { kind: null } : classifyCell(open.info, code2, opts.bareIsSdev, edition);
+      const expectError = c.kind ? documentedError(lines, i + 1) : null;
+      out.push({ index: out.length, info: open.info, code: code2, source: cellSource(c.kind, code2), line: open.start, kind: c.kind, ...c.skip ? { skip: c.skip } : {}, ...expectError ? { expectError } : {} });
       open = null;
     } else open.buf.push(line);
   }
@@ -59106,9 +63607,9 @@ function bookCells(markdown, opts = {}) {
 }
 var needsEarlierCells = (error) => !!error && /undefined (variable|function|name)|cannot call non-function|is not defined|not a function|unknown (function|variable|name)|no (function|variable) named/i.test(error);
 var BookSession = class {
-  constructor(cells, run2) {
+  constructor(cells, run3) {
     this.cells = cells;
-    this.run = run2;
+    this.run = run3;
   }
   results = /* @__PURE__ */ new Map();
   contexts = /* @__PURE__ */ new Map();
@@ -59119,9 +63620,9 @@ var BookSession = class {
     this.results.set(index, p);
     return p;
   }
-  async safeRun(code, cell) {
+  async safeRun(code2, cell) {
     try {
-      return await this.run(code, cell);
+      return await this.run(code2, cell);
     } catch (e) {
       return { success: false, output: [], error: e instanceof Error ? e.message : String(e) };
     }
@@ -59132,14 +63633,18 @@ var BookSession = class {
     const alone = await this.safeRun(cell.source, cell);
     const shares = cell.kind === "v1" || cell.kind === "v2";
     if (alone.success || !shares || !needsEarlierCells(alone.error)) return { ...alone, usedContext: false, contextOutputs: 0 };
-    const body = (c) => c.kind === "v2" ? c.source.replace(/^\s*#!sdev v2[^\n]*\n?/, "") : c.source;
+    const isV2 = (code2) => code2.trimStart().startsWith("#!sdev v2");
+    const body = (c, ran) => {
+      const code2 = ran && !ran.usedContext && ran.source && isV2(ran.source) === (c.kind === "v2") ? ran.source : c.source;
+      return c.kind === "v2" ? code2.replace(/^\s*#!sdev v2[^\n]*\n?/, "") : code2;
+    };
     const whole = (parts) => cell.kind === "v2" ? `#!sdev v2
 ${parts.join("\n\n")}` : parts.join("\n\n");
     const earlier = [];
     for (let i = 0; i < index; i++) {
       if (this.cells[i].kind !== cell.kind) continue;
       const r = await this.runCell(i);
-      if (r.success) earlier.push(body(this.cells[i]));
+      if (r.success) earlier.push(body(this.cells[i], r));
     }
     if (!earlier.length) return { ...alone, usedContext: false, contextOutputs: 0 };
     const ctxCode = whole(earlier);
@@ -59151,9 +63656,9 @@ ${parts.join("\n\n")}` : parts.join("\n\n");
     return { ...joined, output: joined.output.slice(ctx.output.length), usedContext: true, contextOutputs: ctx.output.length, contextResult: ctx.result };
   }
 };
-async function runBook(markdown, run2, opts = {}) {
+async function runBook(markdown, run3, opts = {}) {
   const cells = bookCells(markdown, opts);
-  const session = new BookSession(cells, run2);
+  const session = new BookSession(cells, run3);
   const out = [];
   for (const cell of cells) if (cell.kind) out.push({ cell, run: await session.runCell(cell.index) });
   return out;
@@ -59164,21 +63669,21 @@ async function cmdRun(file) {
   let targetFile = file;
   if (!targetFile) {
     const manifestPath = resolve8(process.cwd(), "sdev.json");
-    if (existsSync5(manifestPath)) {
+    if (existsSync7(manifestPath)) {
       try {
-        const manifest = JSON.parse(readFileSync5(manifestPath, "utf8"));
-        if (manifest.entry && existsSync5(resolve8(process.cwd(), manifest.entry))) {
+        const manifest = JSON.parse(readFileSync6(manifestPath, "utf8"));
+        if (manifest.entry && existsSync7(resolve8(process.cwd(), manifest.entry))) {
           targetFile = manifest.entry;
         }
       } catch {
       }
     }
   }
-  if (!targetFile && existsSync5(resolve8(process.cwd(), "main.sdev"))) {
+  if (!targetFile && existsSync7(resolve8(process.cwd(), "main.sdev"))) {
     targetFile = "main.sdev";
   }
   if (!targetFile) die("sdev run <file> (or run inside an sdev project directory)");
-  const share = !existsSync5(resolve8(process.cwd(), targetFile)) ? SHARE_LINK.exec(targetFile.trim()) : null;
+  const share = !existsSync7(resolve8(process.cwd(), targetFile)) ? SHARE_LINK.exec(targetFile.trim()) : null;
   if (share || flag("--shared")) return runShared(targetFile, share?.[1] ?? null);
   if (targetFile.endsWith(BOOK_EXTENSION) || flag("--book")) return runBookFile(targetFile);
   const opts = runOptions();
@@ -59188,18 +63693,18 @@ async function cmdRun(file) {
   if (!outcome.success) die(runErrorMessage(prepared, outcome, value("--messages")));
   const outPath = value("-o", "--out");
   if (outPath && outcome.webHtml) {
-    writeFileSync8(resolve8(process.cwd(), outPath), outcome.webHtml);
+    writeFileSync10(resolve8(process.cwd(), outPath), outcome.webHtml);
     console.log(`wrote web document -> ${outPath} (${(outcome.webHtml.length / 1024).toFixed(2)} KB)`);
   }
 }
 async function runBookFile(file) {
   const path = resolve8(process.cwd(), file);
-  if (!existsSync5(path)) die(`no such book: ${file}`);
+  if (!existsSync7(path)) die(`no such book: ${file}`);
   const opts = runOptions();
   const json = flag("--json");
-  const results = await runBook(readFileSync5(path, "utf8"), async (code) => {
+  const results = await runBook(readFileSync6(path, "utf8"), async (code2) => {
     const output = [];
-    const prepared = await prepareAsync(code, { ...opts, file });
+    const prepared = await prepareAsync(code2, { ...opts, file });
     const outcome = await runPrepared(prepared, file, opts, (line) => output.push(line));
     return { success: outcome.success, output, error: outcome.success ? null : outcome.error ?? "cell failed" };
   });
@@ -59207,16 +63712,16 @@ async function runBookFile(file) {
   if (json) {
     console.log(JSON.stringify({
       file,
-      cells: results.map(({ cell, run: run2 }) => ({ line: cell.line, kind: cell.kind, success: run2.success, usedContext: run2.usedContext, output: run2.output, error: run2.error })),
+      cells: results.map(({ cell, run: run3 }) => ({ line: cell.line, kind: cell.kind, success: run3.success, usedContext: run3.usedContext, output: run3.output, error: run3.error })),
       passed: results.length - failed.length,
       failed: failed.length
     }, null, 2));
   } else {
-    for (const { cell, run: run2 } of results) {
-      const note = run2.usedContext ? " (after earlier cells)" : "";
+    for (const { cell, run: run3 } of results) {
+      const note = run3.usedContext ? " (after earlier cells)" : "";
       console.log(`\u2500\u2500 cell ${cell.index + 1} \xB7 line ${cell.line}${note}`);
-      for (const l of run2.output) console.log(l);
-      if (!run2.success) console.log(`\u2717 ${run2.error}`);
+      for (const l of run3.output) console.log(l);
+      if (!run3.success) console.log(`\u2717 ${run3.error}`);
     }
     console.log(`
 ${results.length - failed.length} of ${results.length} cells ran${failed.length ? `, ${failed.length} failed` : ""}`);
@@ -59270,8 +63775,8 @@ async function cmdBuildWeb(file) {
   }
   const out = value("-o", "--out") ?? basename3(file).replace(/\.sdev$/, "") + ".html";
   const resolvedOut = resolve8(process.cwd(), out);
-  mkdirSync5(dirname5(resolvedOut), { recursive: true });
-  writeFileSync8(resolvedOut, outcome.webHtml);
+  mkdirSync6(dirname6(resolvedOut), { recursive: true });
+  writeFileSync10(resolvedOut, outcome.webHtml);
   console.log(`\u2713 built web document -> ${out} (${(outcome.webHtml.length / 1024).toFixed(2)} KB)`);
 }
 function parseFile(file, opts) {
@@ -59406,7 +63911,7 @@ function cmdCompile(file) {
   };
   const out = value("-o", "--out") ?? file.replace(/\.sdev$/, "") + ".sdevc";
   const json = JSON.stringify(container);
-  writeFileSync8(out, json);
+  writeFileSync10(out, json);
   console.log(`compiled -> ${out} (${(json.length / 1024).toFixed(2)} KB, ${detected}, runtime ${prepared.runtime})`);
 }
 function loadContainer(file) {
@@ -59442,7 +63947,7 @@ async function cmdDisasm(file) {
   if (prepared.runtime === "v2") {
     const { compile: compile3, setSeedLoader: setSeedLoader2 } = await Promise.resolve().then(() => (init_compile_self(), compile_self_exports));
     const { seedWasmPath: seedWasmPath2 } = await Promise.resolve().then(() => (init_env(), env_exports));
-    setSeedLoader2(async () => readFileSync5(seedWasmPath2()));
+    setSeedLoader2(async () => readFileSync6(seedWasmPath2()));
     const program = await compile3(prepared.code, localModules(file, prepared.code));
     text2 = hexdump(program.bytecode);
   } else {
@@ -59453,7 +63958,7 @@ async function cmdDisasm(file) {
   }
   const out = value("-o", "--out");
   if (out) {
-    writeFileSync8(out, text2);
+    writeFileSync10(out, text2);
     console.log("wrote", out);
   } else console.log(text2);
 }
@@ -59461,24 +63966,55 @@ async function cmdNative(file) {
   const { generateAsm: generateAsm2 } = await Promise.resolve().then(() => (init_codegen_x64(), codegen_x64_exports));
   const { link: link2, nativeTarget: nativeTarget2, hostTarget: hostTarget2 } = await Promise.resolve().then(() => (init_link(), link_exports));
   const wanted = value("--target");
-  const target = wanted ? nativeTarget2(wanted) : hostTarget2();
-  if (!target) die(`unknown native target "${wanted}" \u2014 use x64 (x86-64) or arm64 (AArch64)`);
+  const bare = wanted && ["aarch64-none", "aarch64-virt"].includes(wanted) ? "aarch64" : wanted && ["riscv64-none", "riscv64", "rv64", "riscv64-virt"].includes(wanted) ? "riscv64" : null;
+  const target = bare ? null : !wanted ? hostTarget2() : wanted === "linux" ? "x64" : nativeTarget2(wanted);
+  if (!bare && !target) die(`unknown native target "${wanted}" \u2014 use x64 (Linux x86-64), arm64 (Linux AArch64), aarch64-none or riscv64-none (bare metal)`);
   const prepared = prepare(readSource(file), { ...runOptions(), file });
+  let code2 = prepared.code;
   if (prepared.runtime !== "v2") {
-    die(`native builds compile sdev v2 ("Prism") \u2014 ${basename3(file)} is a v1 file. Add \`#!sdev v2\` as its first line and write it in v2, or run it with \`sdev run\` / package it with \`sdev compile\`.`);
-  }
-  const modules = localModules(file, prepared.code);
-  const asm = generateAsm2(prepared.code, {
-    readModule: (p) => {
-      if (modules[p]) return modules[p];
-      throw new Error(`cannot resolve module "${p}"`);
+    const limit = classicNativeLimit(code2);
+    if (limit) die(`${basename3(file)} ${limit}`);
+    code2 = classicToV2(code2);
+    if (flag("--emit-v2")) {
+      const v2Path = resolve8(dirname6(resolve8(file)), basename3(file).replace(/\.sdev$/, "") + ".v2.sdev");
+      writeFileSync10(v2Path, code2);
+      console.log("wrote", v2Path);
     }
-  });
-  const outBin = value("-o", "--out") ?? resolve8(dirname5(resolve8(file)), basename3(file).replace(/\.sdev$/, ""));
+  }
+  const modules = { ...LOWLEVEL_MODULES, ...localModules(file, code2) };
+  const readModule = (p) => {
+    if (modules[p]) return modules[p];
+    throw new Error(`cannot resolve module "${p}"`);
+  };
+  const outBin = value("-o", "--out") ?? resolve8(dirname6(resolve8(file)), basename3(file).replace(/\.sdev$/, ""));
+  if (bare) {
+    const { generateAsmAarch64: generateAsmAarch642 } = await Promise.resolve().then(() => (init_codegen_aarch64(), codegen_aarch64_exports));
+    const { generateAsmRiscv64: generateAsmRiscv642 } = await Promise.resolve().then(() => (init_codegen_riscv64(), codegen_riscv64_exports));
+    const { linkAarch64: linkAarch642, linkRiscv64: linkRiscv642 } = await Promise.resolve().then(() => (init_link_aarch64(), link_aarch64_exports));
+    const asm2 = (bare === "aarch64" ? generateAsmAarch642 : generateAsmRiscv642)(code2, { readModule });
+    if (flag("--emit-asm")) {
+      writeFileSync10(outBin + ".s", asm2);
+      console.log("wrote", outBin + ".s");
+      return;
+    }
+    const elf = outBin.endsWith(".elf") ? outBin : outBin + ".elf";
+    (bare === "aarch64" ? linkAarch642 : linkRiscv642)(asm2, elf, {
+      as: value("--as"),
+      ld: value("--ld"),
+      linkerScript: value("--linker-script"),
+      semihost: !flag("--no-semihost"),
+      bin: value("--bin"),
+      cc: value("--cc"),
+      link: values("--link").map((f3) => resolve8(f3))
+    });
+    console.log("wrote", elf);
+    return;
+  }
+  const asm = generateAsm2(code2, { readModule });
   if (flag("--emit-asm")) {
     const { translateToArm64: translateToArm642 } = await Promise.resolve().then(() => (init_arm64(), arm64_exports));
     const asmPath = outBin + ".s";
-    writeFileSync8(asmPath, target === "arm64" ? translateToArm642(asm) : asm);
+    writeFileSync10(asmPath, target === "arm64" ? translateToArm642(asm) : asm);
     console.log("wrote", asmPath);
     return;
   }
@@ -59490,9 +64026,9 @@ async function cmdEdit(file) {
   await runEditor({ ...runOptions(), path: file });
 }
 function runSelfHostedTool(toolRelPath, toolArgs) {
-  const here = dirname5(fileURLToPath2(import.meta.url));
+  const here = dirname6(fileURLToPath3(import.meta.url));
   const candidates2 = [resolve8(process.cwd()), resolve8(here, "../.."), resolve8(here, "..")];
-  const root = candidates2.find((c) => existsSync5(resolve8(c, "bin/sdevhost.mjs")) && existsSync5(resolve8(c, toolRelPath)));
+  const root = candidates2.find((c) => existsSync7(resolve8(c, "bin/sdevhost.mjs")) && existsSync7(resolve8(c, toolRelPath)));
   if (!root) {
     die(`this command runs the self-hosted tool ${toolRelPath}, which ships with the sdev source, not the standalone CLI download.
 Run it from a checkout of the sdev repository (or any folder inside one).`);
@@ -59501,9 +64037,9 @@ Run it from a checkout of the sdev repository (or any folder inside one).`);
     if (arg.startsWith("-")) return arg;
     const afterOut = i > 0 && (toolArgs[i - 1] === "-o" || toolArgs[i - 1] === "--out");
     const abs = resolve8(process.cwd(), arg);
-    return afterOut || existsSync5(abs) ? abs : arg;
+    return afterOut || existsSync7(abs) ? abs : arg;
   });
-  const res = spawnSync2(process.execPath, [resolve8(root, "bin/sdevhost.mjs"), resolve8(root, toolRelPath), ...userArgs], {
+  const res = spawnSync3(process.execPath, [resolve8(root, "bin/sdevhost.mjs"), resolve8(root, toolRelPath), ...userArgs], {
     stdio: "inherit",
     cwd: root
   });
@@ -59553,7 +64089,7 @@ ${results.length - failed} passed, ${failed} failed`);
   if (results.some((r) => !r.ok)) process.exitCode = 1;
 }
 async function cmdLock(file) {
-  const target = file ?? (existsSync5(resolve8(process.cwd(), "main.sdev")) ? "main.sdev" : void 0);
+  const target = file ?? (existsSync7(resolve8(process.cwd(), "main.sdev")) ? "main.sdev" : void 0);
   if (!target) die("sdev lock <file> (or run inside a directory with main.sdev)");
   const opts = runOptions();
   const prepared = await prepareAsync(readSource(target), { ...opts, file: target });
@@ -59566,8 +64102,8 @@ async function cmdLock(file) {
     die(`could not resolve: ${unresolved.map((r) => `@${r.username}/${r.slug}${r.version ? "@" + r.version : ""}`).join(", ")} \u2014 nothing written`);
   }
   const lock = await buildLock(bundles, prepared.dialect);
-  const out = resolve8(dirname5(resolve8(target)), LOCK_FILE);
-  writeFileSync8(out, formatLock(lock));
+  const out = resolve8(dirname6(resolve8(target)), LOCK_FILE);
+  writeFileSync10(out, formatLock(lock));
   console.log(`wrote ${out}`);
   for (const l of lock.libraries) console.log(`  ${l.address}@${l.version}  ${l.hash.slice(0, 19)}\u2026`);
   if (lock.dialect) console.log(`  dialect ${lock.dialect.slug}${lock.dialect.version ? "@" + lock.dialect.version : ""}  ${lock.dialect.hash.slice(0, 19)}\u2026`);
@@ -59579,11 +64115,11 @@ function isCortexFileSource(raw) {
   return isCortex(stripSignature(raw));
 }
 function cortexProjectRoot(file) {
-  let dir = dirname6(resolve9(file));
+  let dir = dirname7(resolve9(file));
   for (; ; ) {
-    if (existsSync6(resolve9(dir, "cortex.json"))) return dir;
-    const up = dirname6(dir);
-    if (up === dir) return dirname6(resolve9(file));
+    if (existsSync8(resolve9(dir, "cortex.json"))) return dir;
+    const up = dirname7(dir);
+    if (up === dir) return dirname7(resolve9(file));
     dir = up;
   }
 }
@@ -59596,7 +64132,7 @@ async function compileCortexFile(file, rawOverride) {
   const name = cortexRelName(root, file);
   const readFile = (p) => {
     try {
-      return stripSignature(readFileSync6(resolve9(root, p), "utf8"));
+      return stripSignature(readFileSync7(resolve9(root, p), "utf8"));
     } catch {
       return null;
     }
@@ -59655,7 +64191,7 @@ async function cmdCortexFmt(file) {
       console.log(basename4(file), "is already formatted");
       return;
     }
-    writeFileSync9(resolve9(process.cwd(), file), r.text);
+    writeFileSync11(resolve9(process.cwd(), file), r.text);
     console.log("formatted", basename4(file));
     return;
   }
@@ -59714,7 +64250,7 @@ async function cmdCortexHoles(file) {
   const name = cortexRelName(root, file);
   const readFile = (p) => {
     try {
-      return stripSignature(readFileSync6(resolve9(root, p), "utf8"));
+      return stripSignature(readFileSync7(resolve9(root, p), "utf8"));
     } catch {
       return null;
     }
@@ -59763,7 +64299,7 @@ async function cmdCortexSubcommand(argv2) {
     readFallback: (p) => {
       try {
         const disk = isAbsolute3(p) ? p : resolve9(process.cwd(), p);
-        return stripSignature(readFileSync6(disk, "utf8"));
+        return stripSignature(readFileSync7(disk, "utf8"));
       } catch {
         return null;
       }
@@ -59771,7 +64307,7 @@ async function cmdCortexSubcommand(argv2) {
     onWrite: (p, content) => {
       try {
         const disk = isAbsolute3(p) ? p : resolve9(process.cwd(), p);
-        writeFileSync9(disk, content);
+        writeFileSync11(disk, content);
         return true;
       } catch {
         return false;
@@ -59832,7 +64368,7 @@ var CORTEX_DIAGNOSTIC_DOCS = {
 };
 
 // cli/commands/dialect.ts
-import { writeFileSync as writeFileSync10 } from "node:fs";
+import { writeFileSync as writeFileSync12 } from "node:fs";
 import { basename as basename5, resolve as resolve10 } from "node:path";
 
 // src/lang/dialect/presets.ts
@@ -59897,7 +64433,7 @@ var SAMPLE = [
 ].join("\n");
 
 // src/lang/dialect/docs.ts
-var TEMPLATE_VERSION = "1.0.0";
+var TEMPLATE_VERSION = "1.1.0";
 var GROUP_ORDER = ["core", "control", "functions", "errors", "objects", "modules", "literals", "operators", "builtins"];
 function generateDialectDocs(spec) {
   const w = (canonical) => spec.names[canonical] ?? canonical;
@@ -60003,7 +64539,7 @@ function cmdSign(sub, file) {
     return;
   }
   if (sub === "strip") {
-    writeFileSync10(path, stripSignature(raw));
+    writeFileSync12(path, stripSignature(raw));
     console.log("signature removed");
     return;
   }
@@ -60023,7 +64559,7 @@ function cmdSign(sub, file) {
       libs: libraryReferences(body).map(formatAddress),
       origin: previous?.origin ?? null
     });
-    writeFileSync10(path, signed);
+    writeFileSync12(path, signed);
     console.log("stamped", basename5(path));
     return;
   }
@@ -60100,9 +64636,9 @@ async function cmdDialect(sub, rest) {
       console.log(`${spec.meta.name} (${spec.meta.slug}) v${spec.meta.version} \xB7 ${spec.meta.visibility}`);
       console.log(`languages: ${spec.meta.languages.join(", ")}`);
       console.log(`style: blocks ${spec.style.blockStyle}, assignment ${spec.style.assignment}, comments "${spec.style.commentMarker}"`);
-      const words = Object.entries(spec.names);
-      console.log(words.length ? "\nwords:" : "\nno renamed words yet");
-      for (const [k, v] of words) console.log(`  ${k.padEnd(16)} ${v}`);
+      const words3 = Object.entries(spec.names);
+      console.log(words3.length ? "\nwords:" : "\nno renamed words yet");
+      for (const [k, v] of words3) console.log(`  ${k.padEnd(16)} ${v}`);
       if (spec.constructs.functions.length) {
         console.log("\nadded functions:");
         for (const f3 of spec.constructs.functions) console.log(`  ${f3.name}`);
@@ -60126,7 +64662,7 @@ async function cmdDialect(sub, rest) {
       const text2 = generateDialectDocs(spec);
       const out = value("-o", "--out");
       if (out) {
-        writeFileSync10(out, text2);
+        writeFileSync12(out, text2);
         console.log("wrote", out, `(template v${TEMPLATE_VERSION})`);
       } else console.log(text2);
       return;
@@ -60217,7 +64753,7 @@ ${GROUP_LABELS[entry.group]}`);
       const specs = targetSlug ? [requireLocalDialect(targetSlug)] : listDialects();
       const defaultOut = targetSlug ? `${targetSlug}.dialect.sdev` : "sdev-dialects.sdev";
       const out = value("-o", "--out") ?? (!targetSlug && rest[0] ? rest[0] : defaultOut);
-      writeFileSync10(out, serializeDialectCollectionToSdev(specs));
+      writeFileSync12(out, serializeDialectCollectionToSdev(specs));
       console.log("wrote", out);
       return;
     }
@@ -60239,7 +64775,7 @@ ${GROUP_LABELS[entry.group]}`);
       setActiveSlug(preset.spec.meta.slug);
       const out = value("-o", "--out");
       if (out) {
-        writeFileSync10(out, preset.sample + "\n");
+        writeFileSync12(out, preset.sample + "\n");
         console.log("wrote sample to", out);
       }
       console.log(`installed and using ${preset.spec.meta.name}`);
@@ -60396,7 +64932,7 @@ async function cmdLib(sub, rest) {
     }
     case "export": {
       const out = value("-o", "--out") ?? rest[0] ?? "sdev-libraries.json";
-      writeFileSync10(out, exportOfflineBundle());
+      writeFileSync12(out, exportOfflineBundle());
       console.log("wrote", out);
       return;
     }
@@ -60409,22 +64945,24 @@ async function cmdLib(sub, rest) {
 }
 
 // cli/commands/lsp.ts
-import { readdirSync, readFileSync as readFileSync7, statSync } from "node:fs";
-import { dirname as dirname7, join as join3, relative as relative3, sep } from "node:path";
-import { fileURLToPath as fileURLToPath3 } from "node:url";
+import { readdirSync, readFileSync as readFileSync8, statSync } from "node:fs";
+import { dirname as dirname8, join as join5, relative as relative3, sep } from "node:path";
+import { fileURLToPath as fileURLToPath4 } from "node:url";
 
 // src/components/ide/lintSdev.ts
-function isCortexHeader(code) {
-  const first = code.replace(/^\uFEFF/, "").split(/\r?\n/, 1)[0]?.trim() ?? "";
+init_shapes2();
+init_shapes();
+function isCortexHeader(code2) {
+  const first = code2.replace(/^\uFEFF/, "").split(/\r?\n/, 1)[0]?.trim() ?? "";
   return first === "#!sdev cortex";
 }
-function lintEditorSource(code, opts = {}) {
-  if (isCortexHeader(code)) return [];
-  if (/^\s*(\/\/[^\n]*\n\s*)*!#ai\b/.test(code)) return lintCanonical(code, opts).filter((p) => p.severity === "error");
-  return lintCanonical(code, opts);
+function lintEditorSource(code2, opts = {}) {
+  if (isCortexHeader(code2)) return [];
+  if (/^\s*(\/\/[^\n]*\n\s*)*!#ai\b/.test(code2)) return lintCanonical(code2, opts).filter((p) => p.severity === "error");
+  return lintCanonical(code2, opts);
 }
-async function lintEditorFile(code, opts = {}) {
-  if (isCortexHeader(code)) {
+async function lintEditorFile(code2, opts = {}) {
+  if (isCortexHeader(code2)) {
     const { compileCortexSelf: compileCortexSelf2, formatCortexSelf: formatCortexSelf2 } = await Promise.resolve().then(() => (init_cortex_self(), cortex_self_exports));
     const file = opts.fileName || "main.sdev";
     const ws = opts.workspaceFiles ?? {};
@@ -60432,7 +64970,7 @@ async function lintEditorFile(code, opts = {}) {
       const norm2 = relPath.replace(/\\/g, "/").replace(/^\.\//, "");
       return ws[norm2] ?? ws[relPath] ?? null;
     };
-    const res = await compileCortexSelf2({ file, source: code, vfsFiles: ws, readFile });
+    const res = await compileCortexSelf2({ file, source: code2, vfsFiles: ws, readFile });
     const problems = res.diagnostics.map((d) => ({
       severity: d.severity === "warning" ? "warning" : "error",
       line: d.span.line,
@@ -60441,8 +64979,8 @@ async function lintEditorFile(code, opts = {}) {
       message: `[${d.code}] ${d.message}${d.fix ? ` (fix: '${d.fix.text}')` : ""}`
     }));
     if (res.ok) {
-      const fmt = await formatCortexSelf2(code, file);
-      if (fmt.ok && fmt.text !== code.replace(/\r\n?/g, "\n")) {
+      const fmt = await formatCortexSelf2(code2, file);
+      if (fmt.ok && fmt.text !== code2.replace(/\r\n?/g, "\n")) {
         problems.push({
           severity: "info",
           line: 1,
@@ -60454,11 +64992,11 @@ async function lintEditorFile(code, opts = {}) {
     }
     return problems;
   }
-  if (/^[ \t]*board\s+/m.test(code)) {
+  if (/^[ \t]*board\s+/m.test(code2)) {
     const { stripBoardBlocks: stripBoardBlocks2 } = await Promise.resolve().then(() => (init_strip(), strip_exports));
-    code = stripBoardBlocks2(code);
+    code2 = stripBoardBlocks2(code2);
   }
-  return lintEditorSource(code, opts);
+  return lintEditorSource(code2, opts);
 }
 function stripLineComment(line) {
   let quote = null;
@@ -60484,10 +65022,10 @@ function stripLineComment(line) {
 function caught(severity, line, messageId, messageArgs) {
   return { severity, line, message: catalogMessage(messageId, messageArgs), messageId, messageArgs };
 }
-function lintCanonical(code, opts = {}) {
+function lintCanonical(code2, opts = {}) {
   const problems = [];
-  const lines = code.split("\n");
-  const isV2OrDialect = Boolean(opts.dialectActive) || /^\s*#!sdev\s+v2\b/m.test(code) || /^\s*#!dialect\b/m.test(code) || /^\s*(set\s+\S+\s+to|to\s+\S+|say\s+)/m.test(code) && !/::|;;/.test(code);
+  const lines = code2.split("\n");
+  const isV2OrDialect = Boolean(opts.dialectActive) || /^\s*#!sdev\s+v2\b/m.test(code2) || /^\s*#!dialect\b/m.test(code2) || /^\s*(set\s+\S+\s+to|to\s+\S+|say\s+)/m.test(code2) && !/::|;;/.test(code2);
   let openBlocks = 0;
   let openParens = 0;
   let openBrackets = 0;
@@ -60496,12 +65034,12 @@ function lintCanonical(code, opts = {}) {
   lines.forEach((rawLine, idx) => {
     const lineNo = idx + 1;
     const line = rawLine;
-    const code2 = stripLineComment(line);
+    const code3 = stripLineComment(line);
     if (line.includes("	")) {
       problems.push({ severity: "info", line: lineNo, message: "Tab character found \u2014 sdev recommends 2 spaces." });
     }
-    for (let i = 0; i < code2.length; i++) {
-      const ch = code2[i];
+    for (let i = 0; i < code3.length; i++) {
+      const ch = code3[i];
       if (openString) {
         if (ch === "\\") {
           i++;
@@ -60525,16 +65063,16 @@ function lintCanonical(code, opts = {}) {
       openString = null;
     }
     if (!isV2OrDialect) {
-      const opens2 = (code2.match(/::/g) || []).length;
-      const closes2 = (code2.match(/;;/g) || []).length;
+      const opens2 = (code3.match(/::/g) || []).length;
+      const closes2 = (code3.match(/;;/g) || []).length;
       openBlocks += opens2 - closes2;
-      if (/^\s*forge\s+\w+\s*$/.test(code2) && !/=\s*/.test(code2)) {
+      if (/^\s*forge\s+\w+\s*$/.test(code3) && !/=\s*/.test(code3)) {
         problems.push({ severity: "warning", line: lineNo, message: '"forge" declaration appears to be missing "be <value>".' });
       }
-      if (/^\s*(def|function|var|let|const)\s+/.test(code2)) {
+      if (/^\s*(def|function|var|let|const)\s+/.test(code3)) {
         problems.push({ severity: "error", line: lineNo, message: 'Use "conjure" for functions and "forge \u2026 be \u2026" for variables in sdev.' });
       }
-      if (/[A-Za-z_]\w*\s*=\s*[^=]/.test(code2) && !/equals|differs|<=|>=|!=/.test(code2)) {
+      if (/[A-Za-z_]\w*\s*=\s*[^=]/.test(code3) && !/equals|differs|<=|>=|!=/.test(code3)) {
         problems.push({ severity: "warning", line: lineNo, message: 'Use "be" for assignment in sdev (e.g. `x be 5`), not `=`.' });
       }
     }
@@ -60550,7 +65088,21 @@ function lintCanonical(code, opts = {}) {
   if (openBrackets !== 0) {
     problems.push(openBrackets > 0 ? caught("error", lines.length, "unclosed-brackets", { count: openBrackets }) : caught("error", lines.length, "extra-brackets", { count: -openBrackets }));
   }
+  if (!opts.dialectActive) problems.push(...shapeProblems(code2));
   return problems.slice(0, 100);
+}
+function shapeProblems(code2) {
+  const head2 = /^[ \t]*shape[ \t]+[A-Za-z_]\w*[ \t]*(::)?[ \t]*(?:(?:#|\/\/).*)?$/m.exec(code2);
+  if (!head2) return [];
+  try {
+    if (head2[1]) desugarClassicShapes(code2);
+    else desugarShapes(code2);
+    return [];
+  } catch (e) {
+    const line = typeof e.line === "number" ? e.line : 1;
+    const message = (e instanceof Error ? e.message : String(e)).replace(/^\[line \d+(?:, col \d+)?\] /, "").replace(/^\[sdev v2\] line \d+: /, "");
+    return [{ severity: "error", line, message }];
+  }
 }
 
 // src/lang/registry/builtin-docs.ts
@@ -60654,7 +65206,10 @@ var SDEV_KEYWORDS = [
   "human",
   "on",
   "from_json",
-  "schema_json"
+  "schema_json",
+  // Low-level (every version): memory layouts
+  "shape",
+  "at"
 ];
 var SDEV_BUILTINS = [
   // I/O
@@ -60901,7 +65456,96 @@ var SDEV_BUILTINS = [
   { name: "panic", signature: "panic(message: text) -> never", doc: "Cortex: abort execution immediately on an unrecoverable invariant failure.", category: "sys" },
   { name: "unwrap_or", signature: "r.unwrap_or(fallback: T) -> T", doc: "Cortex Result method: unwrap Ok(v) or return fallback on Err.", category: "type" },
   { name: "is_ok", signature: "r.is_ok() -> bool", doc: "Cortex Result method: true when Result is Ok(_).", category: "type" },
-  { name: "is_err", signature: "r.is_err() -> bool", doc: "Cortex Result method: true when Result is Err(_).", category: "type" }
+  { name: "is_err", signature: "r.is_err() -> bool", doc: "Cortex Result method: true when Result is Err(_).", category: "type" },
+  // Low-level (every version: v1, v2, !#ai, dialects). Hosted runtimes simulate memory;
+  // `sdev native --target aarch64-none|riscv64-none` makes them real instructions.
+  { name: "size_of", signature: "size_of(Shape) -> int", doc: "Bytes a shape takes, padding included (a constant; needs a `shape` in the file).", category: "lowlevel" },
+  { name: "ram_take", signature: "ram_take(n) -> addr", doc: "Take n zeroed bytes of RAM and return their address. Never freed: build arenas and pools on top.", category: "lowlevel" },
+  { name: "peek8", signature: "peek8(addr) -> int", doc: "Read the 1-byte unsigned value at addr (little-endian). Hosted runtimes simulate it; on bare metal it is the real instruction.", category: "lowlevel" },
+  { name: "poke8", signature: "poke8(addr, v)", doc: "Write the low 8 bits of v to the 1 bytes at addr. Hosted runtimes simulate it; on bare metal it is the real instruction.", category: "lowlevel" },
+  { name: "peek16", signature: "peek16(addr) -> int", doc: "Read the 2-byte unsigned value at addr (little-endian). Hosted runtimes simulate it; on bare metal it is the real instruction.", category: "lowlevel" },
+  { name: "poke16", signature: "poke16(addr, v)", doc: "Write the low 16 bits of v to the 2 bytes at addr. Hosted runtimes simulate it; on bare metal it is the real instruction.", category: "lowlevel" },
+  { name: "peek32", signature: "peek32(addr) -> int", doc: "Read the 4-byte unsigned value at addr (little-endian). Hosted runtimes simulate it; on bare metal it is the real instruction.", category: "lowlevel" },
+  { name: "poke32", signature: "poke32(addr, v)", doc: "Write the low 32 bits of v to the 4 bytes at addr. Hosted runtimes simulate it; on bare metal it is the real instruction.", category: "lowlevel" },
+  { name: "peek64", signature: "peek64(addr) -> int", doc: "Read the 8-byte unsigned value at addr (little-endian). Hosted runtimes simulate it; on bare metal it is the real instruction.", category: "lowlevel" },
+  { name: "poke64", signature: "poke64(addr, v)", doc: "Write the low 64 bits of v to the 8 bytes at addr. Hosted runtimes simulate it; on bare metal it is the real instruction.", category: "lowlevel" },
+  { name: "barrier", signature: "barrier()", doc: "Memory barrier: earlier reads and writes finish before later ones (`dmb sy` / `fence`).", category: "lowlevel" },
+  { name: "asm", signature: 'asm("instruction")', doc: "Emit one literal assembly instruction on bare metal; ignored by hosted runtimes.", category: "lowlevel" },
+  { name: "bit_and", signature: "bit_and(a, b) -> int", doc: "Bitwise AND of two 64-bit words.", category: "lowlevel" },
+  { name: "bit_or", signature: "bit_or(a, b) -> int", doc: "Bitwise OR of two 64-bit words.", category: "lowlevel" },
+  { name: "bit_xor", signature: "bit_xor(a, b) -> int", doc: "Bitwise XOR of two 64-bit words.", category: "lowlevel" },
+  { name: "bit_not", signature: "bit_not(a) -> int", doc: "Bitwise NOT of a 64-bit word.", category: "lowlevel" },
+  { name: "bit_shl", signature: "bit_shl(a, n) -> int", doc: "Shift a left by n bits.", category: "lowlevel" },
+  { name: "bit_shr", signature: "bit_shr(a, n) -> int", doc: "Logical shift a right by n bits.", category: "lowlevel" },
+  { name: "sysreg_read", signature: 'sysreg_read("name") -> int', doc: "Read a system register by literal name (`mrs` on ARM64, `csrr` on RISC-V).", category: "lowlevel" },
+  { name: "sysreg_write", signature: 'sysreg_write("name", v)', doc: "Write a system register by literal name (`msr` / `csrw`).", category: "lowlevel" },
+  { name: "link_addr", signature: 'link_addr("symbol") -> addr', doc: "Address of a linker-script or runtime symbol (literal name).", category: "lowlevel" },
+  { name: "on_interrupt", signature: "on_interrupt(id)", doc: "Define a function with this name to handle interrupts: it is called with the interrupt id (the timer is timer_irq()).", category: "lowlevel" },
+  { name: "interrupts_on", signature: "interrupts_on()", doc: "Let interrupts in (unmask IRQs).", category: "lowlevel" },
+  { name: "interrupts_off", signature: "interrupts_off()", doc: "Hold interrupts back (mask IRQs).", category: "lowlevel" },
+  { name: "irq_enable", signature: "irq_enable(id)", doc: "Enable interrupt id at the controller (GICv2 / PLIC / CLINT).", category: "lowlevel" },
+  { name: "irq_disable", signature: "irq_disable(id)", doc: "Disable interrupt id at the controller.", category: "lowlevel" },
+  { name: "irq_trigger", signature: "irq_trigger(id)", doc: "Raise software interrupt id (0-15).", category: "lowlevel" },
+  { name: "wait_for_interrupt", signature: "wait_for_interrupt()", doc: "Sleep until an interrupt arrives (`wfi`).", category: "lowlevel" },
+  { name: "timer_irq", signature: "timer_irq() -> int", doc: "The timer interrupt id (30).", category: "lowlevel" },
+  { name: "timer_freq", signature: "timer_freq() -> int", doc: "Timer ticks per second.", category: "lowlevel" },
+  { name: "timer_now", signature: "timer_now() -> int", doc: "The current timer count.", category: "lowlevel" },
+  { name: "timer_start", signature: "timer_start(ticks)", doc: "Fire the timer interrupt after `ticks` ticks.", category: "lowlevel" },
+  { name: "timer_stop", signature: "timer_stop()", doc: "Stop the timer.", category: "lowlevel" },
+  { name: "task_spawn", signature: "task_spawn(ref f, arg) -> id", doc: "Start a task running f(arg). Classic files pass f without `ref`.", category: "lowlevel" },
+  { name: "task_yield", signature: "task_yield()", doc: "Let the next ready task run.", category: "lowlevel" },
+  { name: "task_join", signature: "task_join(id) -> value", doc: "Wait for a task to finish and return what it returned.", category: "lowlevel" },
+  { name: "task_done", signature: "task_done(id) -> bool", doc: "True once the task has finished.", category: "lowlevel" },
+  { name: "task_id", signature: "task_id() -> int", doc: "The running task id (0 is the main program).", category: "lowlevel" },
+  { name: "tasks_preempt", signature: "tasks_preempt(ticks)", doc: "Switch tasks on the timer every `ticks` ticks (0 turns it off).", category: "lowlevel" },
+  { name: "atomic_load", signature: "atomic_load(addr) -> int", doc: "Read the 32-bit word at addr atomically.", category: "lowlevel" },
+  { name: "atomic_store", signature: "atomic_store(addr, v)", doc: "Write the 32-bit word at addr atomically.", category: "lowlevel" },
+  { name: "atomic_add", signature: "atomic_add(addr, n) -> int", doc: "Add n to the word at addr atomically; returns the old value.", category: "lowlevel" },
+  { name: "atomic_swap", signature: "atomic_swap(addr, v) -> int", doc: "Store v at addr atomically; returns the old value.", category: "lowlevel" },
+  { name: "atomic_cas", signature: "atomic_cas(addr, expected, new) -> bool", doc: "If the word at addr equals expected, store new. True when it did.", category: "lowlevel" },
+  { name: "lock_try", signature: "lock_try(addr) -> bool", doc: "Take the lock word at addr if it is free.", category: "lowlevel" },
+  { name: "lock_acquire", signature: "lock_acquire(addr)", doc: "Take the lock word at addr, yielding to other tasks while it is held.", category: "lowlevel" },
+  { name: "lock_release", signature: "lock_release(addr)", doc: "Release the lock word at addr.", category: "lowlevel" },
+  { name: "arena_new", signature: "arena_new(size) -> arena", doc: "A bump allocator over `size` fresh bytes.", category: "lowlevel" },
+  { name: "arena_at", signature: "arena_at(addr, size) -> arena", doc: "A bump allocator over memory you already have.", category: "lowlevel" },
+  { name: "arena_alloc", signature: "arena_alloc(a, n) -> addr", doc: "Take n zeroed bytes (8-byte aligned); 0 when the arena is full.", category: "lowlevel" },
+  { name: "arena_alloc_aligned", signature: "arena_alloc_aligned(a, n, align) -> addr", doc: "Take n zeroed bytes at a power-of-two alignment; 0 when full.", category: "lowlevel" },
+  { name: "arena_mark", signature: "arena_mark(a) -> mark", doc: "Remember how full the arena is.", category: "lowlevel" },
+  { name: "arena_rewind", signature: "arena_rewind(a, mark)", doc: "Free everything taken since the mark.", category: "lowlevel" },
+  { name: "arena_reset", signature: "arena_reset(a)", doc: "Free everything in the arena.", category: "lowlevel" },
+  { name: "arena_used", signature: "arena_used(a) -> int", doc: "Bytes taken.", category: "lowlevel" },
+  { name: "arena_left", signature: "arena_left(a) -> int", doc: "Bytes still free.", category: "lowlevel" },
+  { name: "pool_new", signature: "pool_new(size, count) -> pool", doc: "A pool of `count` fixed-size blocks.", category: "lowlevel" },
+  { name: "pool_at", signature: "pool_at(addr, bytes, size) -> pool", doc: "A pool of `size`-byte blocks in memory you already have.", category: "lowlevel" },
+  { name: "pool_alloc", signature: "pool_alloc(p) -> addr", doc: "Take a zeroed block; 0 when the pool is empty.", category: "lowlevel" },
+  { name: "pool_free", signature: "pool_free(p, addr) -> int", doc: "Give a block back; 0 for a foreign or already-free block.", category: "lowlevel" },
+  { name: "pool_owns", signature: "pool_owns(p, addr) -> bool", doc: "True when addr is one of the pool blocks.", category: "lowlevel" },
+  { name: "pool_used", signature: "pool_used(p) -> int", doc: "Blocks taken.", category: "lowlevel" },
+  { name: "pool_left", signature: "pool_left(p) -> int", doc: "Blocks free.", category: "lowlevel" },
+  { name: "pool_block_size", signature: "pool_block_size(p) -> int", doc: "Bytes per block.", category: "lowlevel" },
+  { name: "bytes_copy", signature: "bytes_copy(dst, src, n)", doc: "Copy n bytes.", category: "lowlevel" },
+  { name: "bytes_fill", signature: "bytes_fill(dst, v, n)", doc: "Set n bytes to v.", category: "lowlevel" },
+  { name: "bytes_equal", signature: "bytes_equal(a, b, n) -> bool", doc: "True when the n bytes at a and b match.", category: "lowlevel" },
+  { name: "c_fn", signature: 'c_fn("symbol") -> fn', doc: "A C function by name (link C files with `sdev native --link`).", category: "lowlevel" },
+  { name: "c_call", signature: "c_call(f, [args]) -> int", doc: "Call a C function with up to 8 integer or pointer arguments.", category: "lowlevel" },
+  { name: "c_export", signature: "c_export(ref f)", doc: "Give C an entry point named after f.", category: "lowlevel" },
+  { name: "c_mock", signature: 'c_mock("symbol", ref f)', doc: "Hosted runtimes: stand in for a C function with an sdev one. Classic files pass f without `ref`.", category: "lowlevel" },
+  { name: "c_string", signature: "c_string(text) -> addr", doc: "Copy text into memory as a NUL-terminated C string.", category: "lowlevel" },
+  { name: "c_text", signature: "c_text(addr) -> text", doc: "Read a NUL-terminated C string back as text.", category: "lowlevel" },
+  { name: "i2f", signature: "i2f(n) -> float", doc: "Integer to float.", category: "lowlevel" },
+  { name: "f2i", signature: "f2i(x) -> int", doc: "Float to integer (toward zero, saturating).", category: "lowlevel" },
+  { name: "fneg", signature: "fneg(x) -> float", doc: "Negate a float.", category: "lowlevel" },
+  { name: "fabs", signature: "fabs(x) -> float", doc: "Absolute value of a float.", category: "lowlevel" },
+  { name: "fsqrt", signature: "fsqrt(x) -> float", doc: "Square root.", category: "lowlevel" },
+  { name: "fsin", signature: "fsin(x) -> float", doc: "Sine (bit-identical on every runtime).", category: "lowlevel" },
+  { name: "fcos", signature: "fcos(x) -> float", doc: "Cosine (bit-identical on every runtime).", category: "lowlevel" },
+  { name: "ftan", signature: "ftan(x) -> float", doc: "Tangent (bit-identical on every runtime).", category: "lowlevel" },
+  { name: "fexp", signature: "fexp(x) -> float", doc: "e to the x.", category: "lowlevel" },
+  { name: "flog", signature: "flog(x) -> float", doc: "Natural logarithm.", category: "lowlevel" },
+  { name: "fpow", signature: "fpow(x, y) -> float", doc: "x to the y.", category: "lowlevel" },
+  { name: "fceil", signature: "fceil(x) -> float", doc: "Round up.", category: "lowlevel" },
+  { name: "ffloor", signature: "ffloor(x) -> float", doc: "Round down.", category: "lowlevel" },
+  { name: "fround", signature: "fround(x) -> float", doc: "Round to nearest, halves to even.", category: "lowlevel" }
 ];
 var SDEV_CONSTANTS = ["PI", "TAU", "E", "INFINITY", "yep", "nope", "void", "true", "false", "none", "nothing", "Ok", "Err"];
 function getHoverDoc(word) {
@@ -60913,9 +65557,9 @@ function getHoverDoc(word) {
 }
 
 // src/lang/tools/symbols.ts
-function extractSymbols(code) {
+function extractSymbols(code2) {
   const out = [];
-  const lines = code.split("\n");
+  const lines = code2.split("\n");
   let inClass = null;
   let classIndent = -1;
   lines.forEach((line, i) => {
@@ -61013,7 +65657,7 @@ function createLspServer(host) {
   const pending = /* @__PURE__ */ new Map();
   let shutdown = false;
   const reply = (id, result) => host.send({ jsonrpc: "2.0", id: id ?? null, result });
-  const fail2 = (id, code, message) => host.send({ jsonrpc: "2.0", id: id ?? null, error: { code, message } });
+  const fail3 = (id, code2, message) => host.send({ jsonrpc: "2.0", id: id ?? null, error: { code: code2, message } });
   async function diagnose(uri) {
     const doc = docs.get(uri);
     if (!doc) return;
@@ -61067,7 +65711,7 @@ function createLspServer(host) {
     if (!method) return;
     const isRequest2 = id !== void 0;
     if (shutdown && method !== "exit") {
-      if (isRequest2) fail2(id, -32600, "server is shut down");
+      if (isRequest2) fail3(id, -32600, "server is shut down");
       return;
     }
     try {
@@ -61152,10 +65796,10 @@ function createLspServer(host) {
           }]);
         }
         default:
-          if (isRequest2) fail2(id, -32601, `sdev lsp does not handle ${method}`);
+          if (isRequest2) fail3(id, -32601, `sdev lsp does not handle ${method}`);
       }
     } catch (e) {
-      if (isRequest2) fail2(id, -32603, e.message);
+      if (isRequest2) fail3(id, -32603, e.message);
     }
   }
   return { handle, docs };
@@ -61195,7 +65839,7 @@ ${body}`;
 function workspaceFiles(uri) {
   const out = {};
   if (!uri.startsWith("file:")) return out;
-  const root = dirname7(fileURLToPath3(uri));
+  const root = dirname8(fileURLToPath4(uri));
   let budget = 300;
   const walk = (dir, depth) => {
     let entries;
@@ -61206,7 +65850,7 @@ function workspaceFiles(uri) {
     }
     for (const name of entries) {
       if (budget <= 0 || name.startsWith(".") || name === "node_modules") continue;
-      const full = join3(dir, name);
+      const full = join5(dir, name);
       let st;
       try {
         st = statSync(full);
@@ -61218,7 +65862,7 @@ function workspaceFiles(uri) {
       } else if (name.endsWith(".sdev") && st.size < 1e6) {
         budget--;
         try {
-          out[relative3(root, full).split(sep).join("/")] = readFileSync7(full, "utf8");
+          out[relative3(root, full).split(sep).join("/")] = readFileSync8(full, "utf8");
         } catch {
         }
       }
@@ -61232,9 +65876,9 @@ function cmdLsp() {
     const server = createLspServer({
       send: (msg) => process.stdout.write(frame(msg)),
       workspaceFiles,
-      exit: (code) => {
+      exit: (code2) => {
         resolveDone();
-        process.exit(code);
+        process.exit(code2);
       }
     });
     console.log = (...a) => process.stderr.write(a.map(String).join(" ") + "\n");
@@ -61249,9 +65893,10 @@ function cmdLsp() {
 }
 
 // cli/commands/tools.ts
-import { spawnSync as spawnSync3 } from "node:child_process";
-import { existsSync as existsSync7, mkdirSync as mkdirSync6, writeFileSync as writeFileSync11 } from "node:fs";
-import { basename as basename6, dirname as dirname8, resolve as resolve11 } from "node:path";
+init_link_aarch64();
+import { spawnSync as spawnSync4 } from "node:child_process";
+import { existsSync as existsSync9, mkdirSync as mkdirSync7, writeFileSync as writeFileSync13 } from "node:fs";
+import { basename as basename6, dirname as dirname9, resolve as resolve11 } from "node:path";
 
 // src/lang/registry/api-registry.ts
 init_builtins();
@@ -64162,12 +68807,21 @@ function buildRegistry() {
       oop: "tome",
       sys: "core",
       type: "core",
-      web: "web"
+      web: "web",
+      lowlevel: "lowlevel"
     };
     upsert(b.name, modMap[b.category] ?? "core", {
       signature: b.signature,
       description: b.doc
     });
+    if (b.category === "lowlevel") {
+      const entry = byName.get(b.name);
+      if (entry) {
+        entry.module = "lowlevel";
+        entry.targets = ["v1", "v2-wasm", "native-x64", "browser", "cli", "bare-metal"];
+        entry.status = "implemented";
+      }
+    }
   }
   for (const fn2 of ARDUINO_FUNCTIONS) {
     if (byName.has(fn2.name)) {
@@ -64482,9 +69136,9 @@ var DIAGNOSTIC_CATALOGUE = {
   }
 };
 var DIAGNOSTIC_LIST = Object.values(DIAGNOSTIC_CATALOGUE);
-function findDiagnostic(code) {
-  if (!code) return void 0;
-  return DIAGNOSTIC_CATALOGUE[code.trim().toUpperCase()];
+function findDiagnostic(code2) {
+  if (!code2) return void 0;
+  return DIAGNOSTIC_CATALOGUE[code2.trim().toUpperCase()];
 }
 
 // src/lang/tools/linter.ts
@@ -64596,12 +69250,12 @@ function lintSdevSource(source, options = {}) {
   let openBrackets = 0;
   rawLines.forEach((rawLine, idx) => {
     const lineNo = idx + 1;
-    const code = stripLineComment2(rawLine);
-    const trimmed = code.trim();
+    const code2 = stripLineComment2(rawLine);
+    const trimmed = code2.trim();
     if (!trimmed || trimmed.startsWith("!#") || trimmed.startsWith("#!")) return;
     let openQuote = null;
-    for (let i = 0; i < code.length; i++) {
-      const ch = code[i];
+    for (let i = 0; i < code2.length; i++) {
+      const ch = code2[i];
       if (openQuote) {
         if (ch === "\\") {
           i++;
@@ -64628,7 +69282,7 @@ function lintSdevSource(source, options = {}) {
         line: lineNo
       });
     }
-    const codeWithoutStrings = code.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '""');
+    const codeWithoutStrings = code2.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '""');
     const opens2 = (codeWithoutStrings.match(/::/g) || []).length;
     const closes2 = (codeWithoutStrings.match(/;;/g) || []).length;
     if (opens2 > 0) lastOpenBlockLine = lineNo;
@@ -65011,16 +69665,16 @@ function lintSdevSource(source, options = {}) {
         line: callNode.line
       });
     }
-    const arity = STRICT_ARITY_RULES[api.name];
-    if (arity) {
+    const arity2 = STRICT_ARITY_RULES[api.name];
+    if (arity2) {
       const argc = callNode.args.length;
-      if (argc < arity.min || argc > arity.max) {
-        const expected = arity.min === arity.max ? `${arity.min}` : `${arity.min}\u2013${arity.max}`;
+      if (argc < arity2.min || argc > arity2.max) {
+        const expected = arity2.min === arity2.max ? `${arity2.min}` : `${arity2.min}\u2013${arity2.max}`;
         pushDiag({
           code: "SDEV011",
           title: DIAGNOSTIC_CATALOGUE.SDEV011.title,
           severity: "error",
-          message: `'${api.name}()' expects ${expected} argument${arity.max === 1 ? "" : "s"}, but got ${argc}. Signature: ${api.signature}`,
+          message: `'${api.name}()' expects ${expected} argument${arity2.max === 1 ? "" : "s"}, but got ${argc}. Signature: ${api.signature}`,
           line: callNode.line
         });
       }
@@ -65193,20 +69847,20 @@ init_version();
 function cmdDoctor() {
   console.log(`sdev doctor \u2014 toolchain & environment check (v${VERSION})
 `);
-  const cliDir = dirname8(resolve11(process.argv[1] ?? "."));
+  const cliDir = dirname9(resolve11(process.argv[1] ?? "."));
   const candidateRoot = resolve11(cliDir, "..");
-  const repoRoot = existsSync7(resolve11(process.cwd(), "src/lang-bridge")) ? process.cwd() : existsSync7(resolve11(candidateRoot, "src/lang-bridge")) ? candidateRoot : null;
+  const repoRoot = existsSync9(resolve11(process.cwd(), "src/lang-bridge")) ? process.cwd() : existsSync9(resolve11(candidateRoot, "src/lang-bridge")) ? candidateRoot : null;
   let wasmPath = "";
   try {
     wasmPath = seedWasmPath();
   } catch {
     wasmPath = repoRoot ? resolve11(repoRoot, "public/wasm/sdev-seed.wasm") : "";
   }
-  const hasWasm = Boolean(wasmPath && existsSync7(wasmPath));
+  const hasWasm = Boolean(wasmPath && existsSync9(wasmPath));
   let pythonVersion = "not found";
   for (const bin of ["python", "python3"]) {
     try {
-      const res = spawnSync3(bin, ["--version"], { encoding: "utf8", timeout: 2500 });
+      const res = spawnSync4(bin, ["--version"], { encoding: "utf8", timeout: 2500 });
       const out = ((res.stdout || "") + (res.stderr || "")).trim();
       if (res.status === 0 && /^Python\s+\d/i.test(out)) {
         pythonVersion = out.split(/\r?\n/)[0];
@@ -65226,17 +69880,17 @@ function cmdDoctor() {
       detail: "lang/cortex/compiler/cortexc.sdev (seed VM fixed point)"
     },
     { label: "Canonical API Registry", ok: API_REGISTRY.length > 0, detail: `${API_REGISTRY.length} canonical APIs \xB7 ${DIAGNOSTIC_LIST.length} diagnostic codes` },
-    { label: "Local SDEV Home", ok: existsSync7(SDEV_HOME), detail: SDEV_HOME }
+    { label: "Local SDEV Home", ok: existsSync9(SDEV_HOME), detail: SDEV_HOME }
   ];
   const bundledRuntimeS = resolve11(cliDir, "runtime.s");
   if (repoRoot) {
     const codegenPath = resolve11(repoRoot, "src/lang-bridge/native/codegen-x64.mjs");
     const runtimeAsmPath = resolve11(repoRoot, "src/lang-bridge/native/runtime.s");
-    const hasNative = existsSync7(codegenPath) && existsSync7(runtimeAsmPath);
+    const hasNative = existsSync9(codegenPath) && existsSync9(runtimeAsmPath);
     const arm64Paths = ["arm64.mjs", "runtime-arm64.s"].map((f3) => resolve11(repoRoot, "src/lang-bridge/native", f3));
-    const hasArm64 = arm64Paths.every((f3) => existsSync7(f3));
+    const hasArm64 = arm64Paths.every((f3) => existsSync9(f3));
     const arduinoIndexPath = resolve11(repoRoot, "public/arduino/library-index.json");
-    const hasArduinoIndex = existsSync7(arduinoIndexPath);
+    const hasArduinoIndex = existsSync9(arduinoIndexPath);
     checks.push(
       { label: "Native x86-64 Codegen", ok: hasNative, detail: hasNative ? "src/lang-bridge/native/codegen-x64.mjs + runtime.s" : "missing" },
       { label: "Native AArch64 Backend", ok: hasArm64, detail: hasArm64 ? "src/lang-bridge/native/arm64.mjs + runtime-arm64.s" : "missing" },
@@ -65245,9 +69899,17 @@ function cmdDoctor() {
   } else {
     checks.push({
       label: "Native Runtime Assembly",
-      ok: existsSync7(bundledRuntimeS),
-      detail: existsSync7(bundledRuntimeS) ? bundledRuntimeS : "bundled runtime.s unavailable in CWD"
+      ok: existsSync9(bundledRuntimeS),
+      detail: existsSync9(bundledRuntimeS) ? bundledRuntimeS : "bundled runtime.s unavailable in CWD"
     });
+  }
+  try {
+    for (const [arch2, label, pkg] of [["aarch64", "Bare-metal ARM64 Toolchain", "binutils-aarch64-linux-gnu"], ["riscv64", "Bare-metal RISC-V Toolchain", "binutils-riscv64-linux-gnu"]]) {
+      const tc = findToolchain({ arch: arch2 });
+      checks.push({ label, ok: Boolean(tc), detail: tc ? `${tc.as} + ${tc.ld} (sdev native --target ${arch2}-none)` : `not found \u2014 install llvm (llvm-mc + ld.lld) or ${pkg}` });
+    }
+  } catch (e) {
+    checks.push({ label: "Bare-metal Backends", ok: false, detail: e instanceof Error ? e.message : String(e) });
   }
   const width = Math.max(...checks.map((c) => c.label.length));
   for (const c of checks) {
@@ -65265,8 +69927,8 @@ function cmdDoctor() {
 function cmdExplain(codeOrName) {
   const cortexDoc = CORTEX_DIAGNOSTIC_DOCS[codeOrName.toUpperCase()];
   if (cortexDoc) {
-    const code = codeOrName.toUpperCase();
-    console.log(`${code} \u2014 ${cortexDoc.title} [${cortexDoc.severity.toUpperCase()} \xB7 sdev Cortex]`);
+    const code2 = codeOrName.toUpperCase();
+    console.log(`${code2} \u2014 ${cortexDoc.title} [${cortexDoc.severity.toUpperCase()} \xB7 sdev Cortex]`);
     console.log(`
 EXPLANATION
   ${cortexDoc.explanation}`);
@@ -65516,9 +70178,9 @@ function createProjectFiles(targetDir, name, templateKey, isInit = false) {
   if (!(templateKey in PROJECT_TEMPLATES)) {
     console.warn(`Template "${templateKey}" not found. Falling back to "console" (options: console, cortex, web, game, hardware, ml).`);
   }
-  mkdirSync6(targetDir, { recursive: true });
+  mkdirSync7(targetDir, { recursive: true });
   const manifestPath = resolve11(targetDir, "sdev.json");
-  if (existsSync7(manifestPath)) die(`sdev.json already exists in ${targetDir}`);
+  if (existsSync9(manifestPath)) die(`sdev.json already exists in ${targetDir}`);
   const manifest = {
     name,
     version: "0.1.0",
@@ -65529,18 +70191,18 @@ function createProjectFiles(targetDir, name, templateKey, isInit = false) {
     libraries: [],
     dialects: []
   };
-  writeFileSync11(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
+  writeFileSync13(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
   const mainPath = resolve11(targetDir, "main.sdev");
-  if (!existsSync7(mainPath)) writeFileSync11(mainPath, tmpl.code.replace(/\{name\}/g, name));
+  if (!existsSync9(mainPath)) writeFileSync13(mainPath, tmpl.code.replace(/\{name\}/g, name));
   if (tmpl.cortexJson) {
     const cortexConfigPath = resolve11(targetDir, "cortex.json");
-    if (!existsSync7(cortexConfigPath)) {
-      writeFileSync11(cortexConfigPath, JSON.stringify(tmpl.cortexJson, null, 2) + "\n");
+    if (!existsSync9(cortexConfigPath)) {
+      writeFileSync13(cortexConfigPath, JSON.stringify(tmpl.cortexJson, null, 2) + "\n");
     }
   }
   const readmePath = resolve11(targetDir, "README.md");
-  if (!existsSync7(readmePath)) {
-    writeFileSync11(readmePath, `# ${name}
+  if (!existsSync9(readmePath)) {
+    writeFileSync13(readmePath, `# ${name}
 
 ${tmpl.description}
 
@@ -65578,7 +70240,7 @@ sdev lint main.sdev
 function cmdNew(name) {
   if (!name) die("sdev new <project-name> [--template console|game|hardware|ml]");
   const targetDir = resolve11(process.cwd(), name);
-  if (existsSync7(targetDir)) die(`directory "${name}" already exists`);
+  if (existsSync9(targetDir)) die(`directory "${name}" already exists`);
   createProjectFiles(targetDir, name, value("--template", "-t") ?? "console", false);
 }
 function cmdInit() {
@@ -65589,9 +70251,9 @@ function cmdInit() {
 // cli/update.ts
 init_version();
 init_env();
-import { existsSync as existsSync8, readFileSync as readFileSync8, writeFileSync as writeFileSync12, renameSync, chmodSync as chmodSync2, mkdirSync as mkdirSync7 } from "node:fs";
-import { dirname as dirname9, join as join4, resolve as resolve12 } from "node:path";
-import { fileURLToPath as fileURLToPath4 } from "node:url";
+import { existsSync as existsSync10, readFileSync as readFileSync9, writeFileSync as writeFileSync14, renameSync, chmodSync as chmodSync2, mkdirSync as mkdirSync8 } from "node:fs";
+import { dirname as dirname10, join as join6, resolve as resolve12 } from "node:path";
+import { fileURLToPath as fileURLToPath5 } from "node:url";
 function newer(a, b) {
   const pa = a.split(".").map(Number), pb = b.split(".").map(Number);
   for (let i = 0; i < 3; i++) if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) > (pb[i] ?? 0);
@@ -65607,12 +70269,12 @@ async function fetchReleases() {
     return null;
   }
 }
-var stampFile = () => join4(SDEV_HOME, "update-check.json");
+var stampFile = () => join6(SDEV_HOME, "update-check.json");
 async function maybeNotifyUpdate() {
   if (process.env.SDEV_NO_UPDATE_CHECK === "1" || !process.stdout.isTTY) return;
   try {
     const f3 = stampFile();
-    const last = existsSync8(f3) ? JSON.parse(readFileSync8(f3, "utf8")) : null;
+    const last = existsSync10(f3) ? JSON.parse(readFileSync9(f3, "utf8")) : null;
     if (last?.latest && newer(last.latest, VERSION)) {
       process.stderr.write(`
 sdev ${last.latest} is available (you have ${VERSION}). Run: sdev update
@@ -65620,14 +70282,14 @@ sdev ${last.latest} is available (you have ${VERSION}). Run: sdev update
     }
     if (last && Date.now() - last.at < 24 * 3600 * 1e3) return;
     const r = await fetchReleases();
-    mkdirSync7(SDEV_HOME, { recursive: true });
-    writeFileSync12(f3, JSON.stringify({ at: Date.now(), latest: r?.version ?? last?.latest }));
+    mkdirSync8(SDEV_HOME, { recursive: true });
+    writeFileSync14(f3, JSON.stringify({ at: Date.now(), latest: r?.version ?? last?.latest }));
   } catch {
   }
 }
 function selfPath() {
   try {
-    return fileURLToPath4(import.meta.url);
+    return fileURLToPath5(import.meta.url);
   } catch {
     return resolve12(process.argv[1]);
   }
@@ -65644,7 +70306,7 @@ async function runUpdate(force = false) {
     return;
   }
   const self2 = selfPath();
-  const dir = dirname9(self2);
+  const dir = dirname10(self2);
   console.log(`Updating sdev ${VERSION} -> ${r.version}\u2026`);
   const get2 = async (url) => {
     const res = await fetch(url);
@@ -65658,11 +70320,11 @@ async function runUpdate(force = false) {
     if (r.cli.runtime) extras.push(["runtime.s", await get2(r.cli.runtime)]);
     if (r.cli.runtimeArm64) extras.push(["runtime-arm64.s", await get2(r.cli.runtimeArm64)]);
     const tmp = self2 + ".new";
-    writeFileSync12(tmp, cli);
+    writeFileSync14(tmp, cli);
     chmodSync2(tmp, 493);
-    for (const [name, bytes] of extras) writeFileSync12(join4(dir, name), bytes);
+    for (const [name, bytes] of extras) writeFileSync14(join6(dir, name), bytes);
     renameSync(tmp, self2);
-    writeFileSync12(stampFile(), JSON.stringify({ at: Date.now(), latest: r.version }));
+    writeFileSync14(stampFile(), JSON.stringify({ at: Date.now(), latest: r.version }));
     console.log(`sdev is now ${r.version}.${r.notes ? "\n" + r.notes : ""}`);
   } catch (e) {
     console.error(`Update failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -65679,7 +70341,7 @@ async function main() {
   if (!cmd || flag("--help", "-h")) return help();
   if (flag("--version", "-v")) return console.log("sdev v" + VERSION);
   if (cmd !== "update") void maybeNotifyUpdate();
-  const needsCortexWarm = ["cortex", "sig", "holes", "lower", "grammar", "doctor"].includes(cmd) || value("--runtime") === "cortex" || Boolean(pos[1] && existsSync9(resolve13(process.cwd(), pos[1])) && isCortexFileSource(readSource(pos[1])));
+  const needsCortexWarm = ["cortex", "sig", "holes", "lower", "grammar", "doctor"].includes(cmd) || value("--runtime") === "cortex" || Boolean(pos[1] && existsSync11(resolve13(process.cwd(), pos[1])) && isCortexFileSource(readSource(pos[1])));
   if (needsCortexWarm) {
     await warmCortexSelf();
   }
@@ -65704,7 +70366,8 @@ async function main() {
         await cmdCortexCheck(file);
         return;
       }
-      parseFile(file, runOptions());
+      const { prepared } = parseFile(file, runOptions());
+      if (/^[ \t]*shape[ \t]+[A-Za-z_]\w*[ \t]*$/m.test(prepared.code)) desugarShapes(prepared.code);
       console.log("OK \u2014 no syntax errors");
       return;
     }
@@ -65758,7 +70421,7 @@ async function main() {
           console.log(basename7(file), "is already formatted");
           return;
         }
-        writeFileSync13(resolve13(process.cwd(), file), next);
+        writeFileSync15(resolve13(process.cwd(), file), next);
         console.log("formatted", basename7(file));
       } else process.stdout.write(formatted.endsWith("\n") ? formatted : formatted + "\n");
       return;
@@ -65856,7 +70519,7 @@ async function main() {
     case "help":
       return help();
     default: {
-      if (existsSync9(resolve13(process.cwd(), cmd))) return cmdRun(cmd);
+      if (existsSync11(resolve13(process.cwd(), cmd))) return cmdRun(cmd);
       console.error(`unknown command "${cmd}"`);
       help();
       process.exit(1);

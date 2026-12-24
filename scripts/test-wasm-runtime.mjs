@@ -646,6 +646,39 @@ say 名前
 say αριθμός * 2`,
     expect: ['sdev', '8'],
   },
+  {
+    name: 'floats: compares, negation, text, lists, parameters, globals, long literals',
+    src: "set a to 1.5\nsay a <= 1.5\nsay a >= 2.0\nsay a is not 1.5\nset nan to 0.0 / 0.0\nsay nan >= nan\nsay -a\nsay str(a) + \"!\"\nsay a + \" m\"\nsay \"pi ~ \" + 3.14159\nset xs to [0.5, 1.25]\nsay xs[1]\nset t to 0.0\nfor each x in xs\n  set t to t + x\nend\nsay t\nset rate to 2.5\nto scale with v\n  return v * rate\nend\nsay scale(4.0)\nsay 3.14159265358979323846\nsay 123456789012.5\nsay f2i(3000000000.0)\nsay 0.1 + 0.2",
+    expect: ["1", "0", "0", "0", "-1.5", "1.5!", "1.5 m", "pi ~ 3.14159", "1.25", "1.75", "10", "3.141592653589793", "123456789012.5", "2147483647", "0.30000000000000004"],
+  },
+  {
+    name: 'floats: compares, negation, text, lists, parameters, globals, long literals',
+    compiler: 'bootstrap',
+    src: "set a to 1.5\nsay a <= 1.5\nsay a >= 2.0\nsay a is not 1.5\nset nan to 0.0 / 0.0\nsay nan >= nan\nsay -a\nsay str(a) + \"!\"\nsay a + \" m\"\nsay \"pi ~ \" + 3.14159\nset xs to [0.5, 1.25]\nsay xs[1]\nset t to 0.0\nfor each x in xs\n  set t to t + x\nend\nsay t\nset rate to 2.5\nto scale with v\n  return v * rate\nend\nsay scale(4.0)\nsay 3.14159265358979323846\nsay 123456789012.5\nsay f2i(3000000000.0)\nsay 0.1 + 0.2",
+    expect: ["1", "0", "0", "0", "-1.5", "1.5!", "1.5 m", "pi ~ 3.14159", "1.25", "1.75", "10", "3.141592653589793", "123456789012.5", "2147483647", "0.30000000000000004"],
+  },
+  {
+    name: 'text parameters: every call passes text (recursion included)',
+    src: "to show with s\n  say s\n  say s + \"!\"\nend\nto shout with s n\n  if n <= 0\n    return s\n  end\n  return shout(upper(s) + \"!\", n - 1)\nend\nto echo with s\n  if length(s) > 3\n    return s\n  end\n  return echo(s + s)\nend\nset _ to show(\"x\")\nsay shout(\"hi\", 2)\nsay echo(\"ab\")\nset greeting to \"hey\"\nset _ to show(greeting)\nsay length(echo(\"q\"))\nto any with x\n  return 1\nend\nset _ to any(5)\nset _ to any(\"text\")\n",
+    expect: ["x", "x!", "HI!!", "abab", "hey", "hey!", "4"],
+  },
+  {
+    name: 'text parameters: every call passes text (recursion included)',
+    compiler: 'bootstrap',
+    src: "to show with s\n  say s\n  say s + \"!\"\nend\nto shout with s n\n  if n <= 0\n    return s\n  end\n  return shout(upper(s) + \"!\", n - 1)\nend\nto echo with s\n  if length(s) > 3\n    return s\n  end\n  return echo(s + s)\nend\nset _ to show(\"x\")\nsay shout(\"hi\", 2)\nsay echo(\"ab\")\nset greeting to \"hey\"\nset _ to show(greeting)\nsay length(echo(\"q\"))\nto any with x\n  return 1\nend\nset _ to any(5)\nset _ to any(\"text\")\n",
+    expect: ["x", "x!", "HI!!", "abab", "hey", "hey!", "4"],
+  },
+  {
+    name: 'main-program text, lists and tomes read inside functions',
+    src: "set name to \"Ada\"\nset parts to split(\"a,b,c\", \",\")\nset rate to 2.5\nto greet\n  say name\n  say \"hi \" + name\n  say parts[1]\n  say rate * 2.0\n  if name is \"Ada\"\n    say \"same\"\n  end\n  return name\nend\nsay greet()\nsay length(greet())\nset mixed to 0\nset mixed to \"text\"\nto peek\n  return mixed + 1\nend\nset _ to peek()\nset conf to {\"mode\": \"fast\"}\nto mode\n  return conf[\"mode\"]\nend\nsay mode()\n",
+    expect: ["Ada", "hi Ada", "b", "5", "same", "Ada", "Ada", "hi Ada", "b", "5", "same", "3", "fast"],
+  },
+  {
+    name: 'main-program text, lists and tomes read inside functions',
+    compiler: 'bootstrap',
+    src: "set name to \"Ada\"\nset parts to split(\"a,b,c\", \",\")\nset rate to 2.5\nto greet\n  say name\n  say \"hi \" + name\n  say parts[1]\n  say rate * 2.0\n  if name is \"Ada\"\n    say \"same\"\n  end\n  return name\nend\nsay greet()\nsay length(greet())\nset mixed to 0\nset mixed to \"text\"\nto peek\n  return mixed + 1\nend\nset _ to peek()\nset conf to {\"mode\": \"fast\"}\nto mode\n  return conf[\"mode\"]\nend\nsay mode()\n",
+    expect: ["Ada", "hi Ada", "b", "5", "same", "Ada", "Ada", "hi Ada", "b", "5", "same", "3", "fast"],
+  },
 ];
 
 // ---- Oversized programs: functions past the seed VM's 32 KiB jump reach ----

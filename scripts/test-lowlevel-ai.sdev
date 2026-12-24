@@ -1,0 +1,255 @@
+!#ai
+// Low-level SDEV parity suite — the sdev:ai form, written for AI models.
+// Mirrors scripts/test-lowlevel.sdev (SDEV v2) and test-lowlevel-classic.sdev
+// line for line; all of them must print the same text.
+//   node scripts/run-ts.mjs scripts/test-lowlevel-parity.ts
+
+f bool(x) {
+  ? x {
+    r 1
+  }
+  r 0
+}
+
+// -- memory
+v base = ram_take(64)
+p(base)
+p(ram_take(5) - base)
+poke32(base, 305419896)
+p(peek32(base))
+p(peek8(base))
+p(peek16(base + 2))
+poke8(base + 8, 300)
+p(peek8(base + 8))
+poke16(base + 10, -1)
+p(peek16(base + 10))
+p(peek64(base + 40))
+poke64(base + 48, 0x7654_3210)
+p(peek64(base + 48))
+p(peek32(base + 52))
+p(barrier())
+p(asm("nop"))
+
+// -- bits
+p(bit_and(12, 10))
+p(bit_or(12, 10))
+p(bit_xor(12, 10))
+p(bit_not(5))
+p(bit_shl(3, 4))
+p(bit_shr(200, 3))
+p(bit_and(-8, 255))
+p(bit_or(-16, 3))
+
+// -- system registers and link addresses
+p(sysreg_read("mstatus"))
+sysreg_write("mstatus", 8)
+p(sysreg_read("mstatus"))
+v la = link_addr("__stack_top")
+p(bool(la == link_addr("__stack_top")))
+p(link_addr("other") - la)
+
+// -- interrupts and the timer
+v hits = [0]
+f on_interrupt(id) {
+  p("irq " + str(id))
+  hits[0] = hits[0] + 1
+  ? id == timer_irq() {
+    timer_stop()
+  }
+  r 0
+}
+irq_trigger(3)
+p(hits[0])
+interrupts_on()
+p(hits[0])
+interrupts_off()
+irq_trigger(17)
+irq_trigger(2)
+interrupts_on()
+p(timer_irq())
+p(timer_freq())
+irq_enable(timer_irq())
+timer_start(1000)
+p(timer_now())
+wait_for_interrupt()
+p(timer_now())
+p(hits[0])
+p(irq_disable(timer_irq()))
+
+// -- tasks
+f sum_to(n) {
+  v total = 0
+  v i = 1
+  w i <= n {
+    total = total + i
+    ? i % 10 == 0 {
+      task_yield()
+    }
+    i = i + 1
+  }
+  r total * 10 + task_id()
+}
+v a = task_spawn(sum_to, 100)
+v b = task_spawn(sum_to, 50)
+p(a)
+p(b)
+p(task_done(a))
+p(task_join(b))
+p(task_join(a))
+p(task_done(a))
+p(task_join(99))
+p(task_id())
+p(tasks_preempt(100))
+
+// -- atomics and locks
+v w = ram_take(16)
+atomic_store(w, 5)
+p(atomic_add(w, 3))
+p(atomic_swap(w, 1))
+p(atomic_load(w))
+p(atomic_cas(w, 1, 9))
+p(atomic_cas(w, 1, 7))
+p(atomic_load(w))
+v lk = w + 8
+p(lock_try(lk))
+p(lock_try(lk))
+lock_release(lk)
+lock_acquire(lk)
+p(peek32(lk))
+
+// -- arenas, pools and bytes
+v ar = arena_new(64)
+v x = arena_alloc(ar, 10)
+v y = arena_alloc(ar, 3)
+p(y - x)
+p(arena_used(ar))
+p(arena_left(ar))
+v mk = arena_mark(ar)
+arena_alloc_aligned(ar, 8, 32)
+p(arena_used(ar))
+p(arena_rewind(ar, mk))
+p(arena_used(ar))
+p(arena_alloc(ar, 100))
+arena_reset(ar)
+p(arena_used(ar))
+v small = ram_take(16)
+p(arena_at(small, 16))
+v p = pool_new(12, 3)
+p(pool_block_size(p))
+v b1 = pool_alloc(p)
+v b2 = pool_alloc(p)
+v b3 = pool_alloc(p)
+p(b2 - b1)
+p(pool_alloc(p))
+p(pool_used(p))
+p(pool_left(p))
+p(pool_owns(p, b2))
+p(pool_free(p, b2))
+p(pool_free(p, b2))
+p(pool_free(p, b1 + 1))
+p(bool(pool_alloc(p) == b2))
+v raw = ram_take(256)
+v q = pool_at(raw, 256, 16)
+p(pool_left(q))
+v src = ram_take(16)
+bytes_fill(src, 7, 6)
+v dst = ram_take(16)
+bytes_copy(dst, src, 6)
+p(bytes_equal(dst, src, 6))
+poke8(dst + 2, 1)
+p(bytes_equal(dst, src, 6))
+bytes_copy(src + 1, src, 4)
+p(peek8(src + 4))
+
+// -- C stand-ins
+f fake_add3(a, b, c) {
+  r a + b + c
+}
+f square(n) {
+  r n * n
+}
+f fake_apply(f, v) {
+  r f(v) * 2
+}
+c_mock("add3", fake_add3)
+c_mock("apply", fake_apply)
+p(c_call(c_fn("add3"), [1, 2, 3]))
+p(c_call(c_fn("apply"), [c_export(square), 7]))
+v s = c_string("hello")
+p(peek8(s))
+p(c_text(s))
+p(c_text(c_string("ok") + 1))
+
+// -- floats
+p(i2f(3) / 2.0)
+p(f2i(7.9))
+p(f2i(-7.9))
+p(fabs(-2.5))
+p(fsqrt(2.0))
+p(fsin(0.5))
+p(ftan(0.5))
+p(fcos(0.5))
+p(fexp(1.0))
+p(flog(10.0))
+p(fpow(2.0, 0.5))
+p(fceil(1.2))
+p(ffloor(-1.2))
+p(fround(2.5))
+p(fround(3.5))
+p(fneg(1.5))
+// -- shapes
+s Point {
+  x i32
+  y i32
+}
+s Packet {
+  tag   u8
+  len   u16
+  temp  i16   // signed
+  where Point
+  data  [4] u8
+  wide  u64 at 0x20
+}
+p(size_of(Point))
+p(size_of(Packet))
+v pk = Packet at ram_take(size_of(Packet))
+pk.tag = 7
+pk.len = 513
+pk.temp = -5
+pk.where.x = -100
+pk.where.y = 42
+v i = 0
+w i < 4 {
+  pk.data[i] = i * 10 + 1
+  i = i + 1
+}
+pk.wide = 123456
+p(pk.tag)
+p(pk.len)
+p(pk.temp)
+p(pk.where.x + pk.where.y)
+p(pk.data[3])
+p(pk.wide)
+p(pk.where - pk)
+p(pk.data - pk)
+f total(p) {
+  p = Packet at p
+  v s = 0
+  v i = 0
+  w i < 4 {
+    s = s + p.data[i]
+    i = i + 1
+  }
+  r s + p.len
+}
+p(total(pk))
+f bump() {
+  pk.tag = pk.tag + 1
+  r pk.tag
+}
+p(bump())
+? pk.tag > 7 {
+  pk.len = 1
+}
+p(pk.len)
+p("done")

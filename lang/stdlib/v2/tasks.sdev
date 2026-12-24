@@ -1,0 +1,105 @@
+# SDEV Standard Library: Tasks (v2) — authored in SDEV.
+#
+#   use "lang/stdlib/v2/tasks.sdev"
+#
+#   to worker with n                    a task: one argument, one result
+#     return n * n
+#   end
+#
+#   set id to task_spawn(ref worker, 7)  start it → task id (-1 if full)
+#   say task_join(id)                    wait for it → 49
+#
+#   task_yield()          let another ready task run
+#   task_done(id)         1 once the task has finished
+#   task_id()             the running task (the main program is 0)
+#   tasks_preempt(ticks)  switch tasks on a timer, every `ticks` counts
+#
+# On bare metal (sdev native --target aarch64-none or riscv64-none) tasks are real: each has
+# its own stack, task_yield and the timer switch between them round-robin,
+# and with tasks_preempt a task that never yields is still interrupted. The
+# native backend ignores this file.
+#
+# Hosted runtimes cannot switch stacks, so here a task runs from start to
+# finish the first time anyone yields to it or joins it, oldest task first.
+# Programs whose tasks only wait for tasks started before them (workers and
+# a main program that joins them, a pipeline) give the same results as on the
+# board. Tasks that wait on each other in both directions need the board.
+# tasks_preempt does nothing here.
+
+set task_table to {}
+
+to task_get with key
+  if has(task_table, key)
+    return task_table[key]
+  end
+  return 0
+end
+
+to task_put with key v
+  set task_table[key] to v
+  return 0
+end
+
+to task_spawn with fn arg
+  set id to task_get("count") + 1
+  if id > 7
+    return 0 - 1
+  end
+  set _ to task_put("count", id)
+  set task_table["fn:" + str(id)] to fn
+  set _ to task_put("arg:" + str(id), arg)
+  set _ to task_put("state:" + str(id), 1)
+  return id
+end
+
+to task_run with id
+  set _ to task_put("state:" + str(id), 3)
+  set caller to task_get("current")
+  set _ to task_put("current", id)
+  set fn to task_table["fn:" + str(id)]
+  set result to call fn(task_get("arg:" + str(id)))
+  set _ to task_put("current", caller)
+  set _ to task_put("result:" + str(id), result)
+  set _ to task_put("state:" + str(id), 2)
+  return 0
+end
+
+# Run every task that is ready and has not started yet, oldest first.
+to task_yield
+  set id to 1
+  while id <= task_get("count")
+    if task_get("state:" + str(id)) is 1
+      set _ to task_run(id)
+    end
+    set id to id + 1
+  end
+  return 0
+end
+
+to task_join with id
+  if id < 1
+    return 0 - 1
+  end
+  if id > task_get("count")
+    return 0 - 1
+  end
+  if task_get("state:" + str(id)) is 1
+    set _ to task_run(id)
+  end
+  if task_get("state:" + str(id)) is 3
+    throw "task_join(" + str(id) + "): the task is waiting for itself or for a task that waits for it"
+  end
+  return task_get("result:" + str(id))
+end
+
+to task_done with id
+  return task_get("state:" + str(id)) is 2
+end
+
+to task_id
+  return task_get("current")
+end
+
+to tasks_preempt with ticks
+  return 0
+end

@@ -9,12 +9,15 @@ import { writeFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir, arch } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { nativePath } from './native-files.mjs';
 
 import { translateToArm64 } from './arm64.mjs';
 
 // Resolve the runtime next to this module; CJS extension bundles fall back to __dirname.
 function runtimePath(file, envName) {
   if (process.env[envName]) return resolve(process.env[envName]);
+  // the bundled CLI carries its own runtimes (see native-files.mjs)
+  if (globalThis.__SDEV_NATIVE_FILES__?.[file]) return nativePath(file);
   try {
     const u = import.meta.url;
     if (u) return resolve(dirname(fileURLToPath(u)), file);

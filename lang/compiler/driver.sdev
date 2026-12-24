@@ -17,6 +17,7 @@
 
 set src to read_file("<stdin>")
 use "lang/compiler/codegen.sdev"
+use "lang/compiler/shapes.sdev"
 
 # Value of one digit of a 0x / 0b / 0o literal, or -1 if c is not a digit.
 to radix_digit with c
@@ -36,6 +37,13 @@ to radix_digit with c
   return 0 - 1
 end
 set src to prelink_source(src)
+# Shapes (lang/compiler/shapes.sdev), then a second prelink for the hardware
+# library they may need — the same steps as the JavaScript prelinkV2.
+if shapes_present(src)
+  set src to prelink_source(shapes_desugar(src))
+end
+# a handler that does nothing when the interrupt library has none (shapes.sdev)
+set src to irq_default_handler(src)
 
 # ---- lexer: fills tk_kind / tk_num / tk_num2 / tk_txt / tk_count ----------
 #
@@ -150,6 +158,7 @@ while _i < _srclen
               set _v to _v * 10 + ord(src, _k) - 48
               set _k to _k + 1
             end
+            set _ie to _j
             set _scale to 0
             set _isf to 0
             if _j < _srclen
@@ -175,6 +184,10 @@ while _i < _srclen
                   end
                 end
               end
+            end
+            if _isf is 1
+              # Float literals keep their digits as text (codegen reads them exactly).
+              set tk_txt[tk_count] to concat(substr(src, _i, _ie - _i), substr(src, _ie + 1, _j - _ie - 1))
             end
             if _isf is 1
               set tk_kind[tk_count] to 6
@@ -304,6 +317,10 @@ set fn_arities to mklist(4096)
 set fn_arities[0] to 0
 set fn_ret_types to mklist(4096)
 set fn_ret_types[0] to 0
+set fn_param_types to mklist(65552)
+set fn_param_types[0] to 0
+set glob_kinds to mklist(800)
+set glob_kinds[0] to 0
 set fn_extras to mklist(4096)
 set fn_extras[0] to 0
 set fn_body_start to mklist(4096)
@@ -371,11 +388,18 @@ desugar_kinds()
 
 set emit_enabled[0] to 0
 set skip_fn_defs[0] to 0
+# The first pass repeats until parameter, return and variable kinds settle
+# (at least twice, at most 40 times) and the definite-integer marks stop
+# growing. A round that changed a kind forgets the marks, so they are learned
+# only from settled kinds, as the reference compiler learns them.
 ik_reset()
 set _iter to 0
+set _ik_iter to 0
+set _settled to 0
 set _more to 1
-while _more
-  ik_pass_start(_iter)
+while _settled is 0 or _more is 1
+  set _kinds_seen to fn_param_types[0]
+  ik_pass_start(_ik_iter)
   set pos to 0
   set sym_names[0] to 0
   set sym_types[0] to 0
@@ -391,8 +415,24 @@ while _more
       set going to 0
     end
   end
-  set _more to ik_pass_end(_iter)
+  settle_param_kinds()
+  set _more to ik_pass_end(_ik_iter)
+  set _ik_iter to _ik_iter + 1
   set _iter to _iter + 1
+  if fn_param_types[0] is not _kinds_seen
+    if _iter < 40
+      ik_reset()
+      set _ik_iter to 0
+      set _more to 1
+    end
+  else
+    if _iter >= 2
+      set _settled to 1
+    end
+  end
+  if _iter >= 40
+    set _settled to 1
+  end
 end
 ik_freeze()
 
@@ -446,6 +486,7 @@ while _round < 2
     set loc_types[0] to 0
     set pos to fn_body_start[_i]
     set pos to parse_params(pos)
+    apply_param_kinds(_i, fn_arities[_i])
     set _np to scratch[0]
     ik_enter(fn_names[_i], _np)
     set _extras to fn_extras[_i]

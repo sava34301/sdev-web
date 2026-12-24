@@ -10,7 +10,7 @@ Welcome to the canonical documentation index for the **SDEV Programming Language
 | Path | Best for | Start reading |
 | --- | --- | --- |
 | **Path A — sdev for Everyone** | Anyone getting started in the browser IDE with Prism v2, 26 spoken languages (incl. Bulgarian), 2D graphics, Live Classroom, and Arduino simulation — zero assembly or ABI jargon. | [sdev v2 "Prism" Guide (Default)](02-language/v2-prism-guide.md) · [The sdev Book (EN)](01-overview/the-sdev-book-en.md) · [Книгата за sdev (BG)](01-overview/the-sdev-book-bg.md) · [IDE & Live Classroom](05-ide-and-tooling/ide-and-debugging-tools.md) · [OCE Live Examples](04-ai-and-causal-engine/oce-library-reference.md) · [Hardware Simulator](07-domains/hardware-and-boards.md) |
-| **Path B — sdev Under the Hood (Systems Engineers)** | Compiler engineers and systems developers inspecting the 100% pure-sdev self-hosted compiler, 32-bit WASM Seed VM, zero-host native ELF/PE binaries, WASI 0.2, and parity audits. | [Compiler & VM Internals](06-compiler-and-internals/compiler-and-vm-internals.md) · [Zero-Host Native & PE](06-compiler-and-internals/zero-host-native-and-pe.md) · [WASI 0.2 Component Model](06-compiler-and-internals/wasi-component-model.md) · [Track Parity Matrix](06-compiler-and-internals/track-parity-matrix.md) · [API Registry & Linter](05-ide-and-tooling/api-registry-and-linter.md) |
+| **Path B — sdev Under the Hood (Systems Engineers)** | Compiler engineers and systems developers inspecting the 100% pure-sdev self-hosted compiler, 32-bit WASM Seed VM, zero-host native ELF/PE binaries, WASI 0.2, and parity audits. | [Compiler & VM Internals](06-compiler-and-internals/compiler-and-vm-internals.md) · [Bare-metal ARM64 & RISC-V](06-compiler-and-internals/bare-metal-guide.md) · [Low-level SDEV](02-language/low-level-sdev.md) · [Zero-Host Native & PE](06-compiler-and-internals/zero-host-native-and-pe.md) · [WASI 0.2 Component Model](06-compiler-and-internals/wasi-component-model.md) · [Track Parity Matrix](06-compiler-and-internals/track-parity-matrix.md) · [API Registry & Linter](05-ide-and-tooling/api-registry-and-linter.md) |
 
 Every guide lives here once under a categorized, structured path and is served directly inside the [Web Documentation Viewer](/docs) (with an **Everyone / Systems** filter) and compiled into the [Ultimate Reference Compendium](01-overview/ultimate-reference.md).
 
@@ -35,6 +35,8 @@ Every guide lives here once under a categorized, structured path and is served d
 | [multi-paradigm-parity.md](02-language/multi-paradigm-parity.md) | **Multi-Paradigm Parity** — SQL queries, Kotlin/C# null-safety, Rust `Option`/`Result`, FOP/FP paradigms, and C/C++ memory arenas. |
 | [feature-and-function-oriented-programming.md](02-language/feature-and-function-oriented-programming.md) | **Feature-Oriented & Function-Oriented Programming** — `feature`/`facet`, `refine`/`augment`, `proceed`, SPL `feature_model`, tacit `>>`/`<<`, `_` partial application, multi-clause functions, combinators, lenses, and transducers. |
 | [python-parity-reference.md](02-language/python-parity-reference.md) | **Python Feature-Parity Reference** — dual mystic/plain keywords, comprehensions, dunders, C3 MRO, exceptions, and `py_*` builtins. |
+| [low-level-sdev.md](02-language/low-level-sdev.md) | **Low-level SDEV** — memory, shapes, interrupts and the timer, tasks, atomics and locks, arenas and pools, C, and floats, with every tested example written in classic, v2, `sdev:ai` and a personal dialect. |
+| [low-level-reference.md](02-language/low-level-reference.md) | **Low-level Function Reference** — all 87 low-level built-ins and the v2 library each comes from (generated from the IDE's help). |
 | [personal-dialects-and-libraries.md](02-language/personal-dialects-and-libraries.md) | **Personal SDEV** — Dialect Studio, `#⟨sdev⟩` file signatures, extensions, `@user/lib` registry, and sharing pages. |
 
 ### `03-standard-library/` — Standard Library, Web Toolkit, ML & Acceleration
@@ -59,13 +61,14 @@ Every guide lives here once under a categorized, structured path and is served d
 | --- | --- |
 | [ide-and-debugging-tools.md](05-ide-and-tooling/ide-and-debugging-tools.md) | **Web IDE & Debugging Tools** — Time-Travel Debugger, Live Scratchpad, Notebooks, Benchmarking, Live Classroom, Run Modes, and GitHub Push. |
 | [cli-and-terminal-editor.md](05-ide-and-tooling/cli-and-terminal-editor.md) | **CLI Toolchain & Terminal Editor** — `sdev` / `sdevhost`, `sdev.json` project scaffolding, cloud sync, dialects, and built-in editor. |
-| [api-registry-and-linter.md](05-ide-and-tooling/api-registry-and-linter.md) | **API Registry, Static Linter & Formatter** — 881 canonical APIs, `SDEV001`–`SDEV015` diagnostics, quick-fixes, `F1` help, and `formatter.sdev`. |
+| [api-registry-and-linter.md](05-ide-and-tooling/api-registry-and-linter.md) | **API Registry, Static Linter & Formatter** — 1149 canonical APIs, `SDEV001`–`SDEV015` diagnostics, quick-fixes, `F1` help, and `formatter.sdev`. |
 | [desktop-vscode-and-mcp.md](05-ide-and-tooling/desktop-vscode-and-mcp.md) | **Desktop App, VS Code Extension & MCP Server** — Electron IPC, VSIX extension, `release.json` unified updates, and OAuth MCP tools. |
 
 ### `06-compiler-and-internals/` — Self-Hosting, VMs, Native & WASI
 | Document | Description |
 | --- | --- |
 | [compiler-and-vm-internals.md](06-compiler-and-internals/compiler-and-vm-internals.md) | **Compiler & VM Internals** — v2 self-hosted compiler, Seed VM (`seed.wat`), self-hosted v1 compiler (`v1_self.sdev`), virtual kernel, and 22-suite test runner. |
+| [bare-metal-guide.md](06-compiler-and-internals/bare-metal-guide.md) | **Bare-metal SDEV** — `sdev native --target aarch64-none` / `riscv64-none`: toolchains, booting on QEMU, the board memory maps, devices, interrupt ids, linking C, real boards, limits, and how the runtime is built. |
 | [zero-host-native-and-pe.md](06-compiler-and-internals/zero-host-native-and-pe.md) | **Zero-Host Native VM, x86-64 ELF & Windows PE** — `bin/sdev-vm`, self-compiled `bin/sdev-driver`, Linux static ELF, and zero-cost Windows `.exe` emitter. |
 | [wasi-component-model.md](06-compiler-and-internals/wasi-component-model.md) | **WASI 0.2 Component Model Export** — `.wit` generation, `.wasm` export, live browser verification, and Rust/Python/Go/TypeScript bindings. |
 | [track-parity-matrix.md](06-compiler-and-internals/track-parity-matrix.md) | **Track Parity Matrix** — 209 features audited by `lang/parity/agent.sdev` across v1, v2 WASM, and native x86-64. |

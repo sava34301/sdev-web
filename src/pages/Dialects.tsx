@@ -71,6 +71,7 @@ const GROUP_ORDER: CatalogGroup[] = [
   'literals',
   'operators',
   'builtins',
+  'hardware',
 ];
 
 const FEATURE_GUARD_SAMPLE = [

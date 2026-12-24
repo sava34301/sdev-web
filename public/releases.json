@@ -1,11 +1,12 @@
 {
-  "version": "5.1.0",
-  "released": "2026-10-31T19:23:13.181Z",
-  "notes": "One version for the IDE, CLI, VS Code extension and desktop app. Everything now runs the same language code, including the code understander and sdev:ai.",
+  "version": "5.2.2",
+  "released": "2026-12-21T20:16:44.327Z",
+  "notes": "Personal dialects can rename every low-level word, fneg included, and dialect docs regenerate with the Hardware & memory group. Every low-level function is now checked on every runtime, suite and tool.",
   "cli": {
     "url": "https://web.sdev.codes/downloads/sdev.mjs",
     "wasm": "https://web.sdev.codes/downloads/sdev-seed.wasm",
-    "runtime": "https://web.sdev.codes/downloads/runtime.s"
+    "runtime": "https://web.sdev.codes/downloads/runtime.s",
+    "runtimeArm64": "https://web.sdev.codes/downloads/runtime-arm64.s"
   },
   "vscode": {
     "url": "https://web.sdev.codes/downloads/sdev-language.vsix"

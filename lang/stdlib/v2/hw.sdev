@@ -8,10 +8,20 @@
 #   poke8(addr, v)  poke16(addr, v)  poke32(addr, v)  poke64(addr, v)
 #   barrier()    order every earlier memory access before later ones
 #   asm("wfi")   run machine instructions as written
+#   ram_take(n)  n fresh zeroed bytes of RAM, 8-byte aligned, never given back
+#                (natively the runtime's heap; out of memory stops the program)
+#   bit_and(a, b)  bit_or(a, b)  bit_xor(a, b)  bit_not(a)
+#   bit_shl(a, n)  bit_shr(a, n)   two's-complement bits of the machine word;
+#                bit_shr is logical (zeros come in). Shift counts are 0..63.
+#   sysreg_read("name")  sysreg_write("name", v)   a system register (ARM64
+#                mrs/msr) or CSR (RISC-V csrr/csrw); simulated here, reading 0
+#                until written
+#   link_addr("symbol")  an address the linker script decides (__uart_base, …);
+#                here each name gets 8 bytes of simulated memory of its own
 #
-# The bare-metal native backend (sdev native --target aarch64-none) turns
-# these calls into real load/store/barrier instructions and ignores the
-# definitions below. Everywhere else — the browser IDE, the CLI, tests —
+# The bare-metal native backends (sdev native --target aarch64-none or
+# riscv64-none) turn these calls into real load/store/barrier instructions
+# and ignore the definitions below. Everywhere else — the browser IDE, the CLI, tests —
 # they act on a simulated byte-addressed little-endian memory, so the same
 # driver code can be written and unit-tested before it touches a board.
 # asm() has nothing to run without a CPU and does nothing here.
@@ -93,3 +103,133 @@ end
 to asm with code
   return 0
 end
+
+# Hosted RAM is the simulated memory above: hand out addresses from 256 MiB up.
+# (A one-item list, because a function's `set` of a name makes a local.)
+set hw_ram_next to [0x1000_0000]
+
+to ram_take with n
+  set at to hw_ram_next[0]
+  set hw_ram_next[0] to at + floor_div(n + 7, 8) * 8
+  return at
+end
+
+# ---- bits ---------------------------------------------------------------------
+# Bit by bit with floor division, until both values are all zeros or all ones
+# (0 or -1): the bits above are copies of the signs. That gives the same
+# answer as the machine instruction at any word size — 32 bits on the seed VM,
+# 64 on x86-64.
+
+to hw_bit_of with x y op
+  if op is 1
+    return x * y
+  end
+  if op is 2
+    return x + y - x * y
+  end
+  return (x + y) % 2
+end
+
+to hw_bits with a b op
+  set x to a
+  set y to b
+  set out to 0
+  set place to 1
+  while not ((x is 0 or x is 0 - 1) and (y is 0 or y is 0 - 1))
+    if hw_bit_of(floor_mod(x, 2), floor_mod(y, 2), op) is 1
+      set out to out + place
+    end
+    set x to floor_div(x, 2)
+    set y to floor_div(y, 2)
+    set place to place * 2
+  end
+  if hw_bit_of(floor_mod(x, 2), floor_mod(y, 2), op) is 1
+    set out to out - place
+  end
+  return out
+end
+
+to bit_and with a b
+  return hw_bits(a, b, 1)
+end
+
+to bit_or with a b
+  return hw_bits(a, b, 2)
+end
+
+to bit_xor with a b
+  return hw_bits(a, b, 3)
+end
+
+to bit_not with a
+  return 0 - a - 1
+end
+
+to bit_shl with a n
+  set v to a
+  set i to 0
+  while i < n
+    set v to v * 2
+    set i to i + 1
+  end
+  return v
+end
+
+# The runtime's word size in bits (32 on the seed VM, 64 on x86-64), found once.
+set hw_word to [0]
+
+to hw_word_bits
+  if hw_word[0] is 0
+    set p to 1
+    set k to 1
+    while p > 0
+      set p to p * 2
+      set k to k + 1
+    end
+    set hw_word[0] to k
+  end
+  return hw_word[0]
+end
+
+to bit_shr with a n
+  if n <= 0
+    return a
+  end
+  set v to a
+  set i to 0
+  while i < n
+    set v to floor_div(v, 2)
+    set i to i + 1
+  end
+  if a >= 0
+    return v
+  end
+  # a was negative: the sign copies shifted in become zeros.
+  return bit_and(v, bit_shl(1, hw_word_bits() - n) - 1)
+end
+
+# ---- system registers and linker symbols ----------------------------------------
+
+set hw_sysregs to {}
+
+to sysreg_read with name
+  if has(hw_sysregs, name)
+    return hw_sysregs[name]
+  end
+  return 0
+end
+
+to sysreg_write with name v
+  set hw_sysregs[name] to v
+  return 0
+end
+
+set hw_links to {}
+
+to link_addr with name
+  if not has(hw_links, name)
+    set hw_links[name] to ram_take(8)
+  end
+  return hw_links[name]
+end
+

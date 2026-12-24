@@ -1,3 +1,5 @@
+import { desugarClassicShapes } from '@/lang/core/shapes';
+import { desugarShapes } from '@/lang-bridge/shapes.mjs';
 import { catalogMessage, type MessageArgs, type MessageId } from '@/lang/diagnostics/messages';
 
 export interface Problem {
@@ -174,6 +176,25 @@ function lintCanonical(code: string, opts: LintEditorOptions = {}): Problem[] {
       : caught('error', lines.length, 'extra-brackets', { count: -openBrackets }));
   }
 
+  if (!opts.dialectActive) problems.push(...shapeProblems(code));
   return problems.slice(0, 100);
 }
 
+
+/**
+ * Shape mistakes (a bad field type, an unknown field, a name used two ways)
+ * are reported live, by the same pass that compiles the file: classic blocks
+ * (`shape Name ::`) through the classic lexer's pass, v2 blocks through v2's.
+ */
+function shapeProblems(code: string): Problem[] {
+  const head = /^[ \t]*shape[ \t]+[A-Za-z_]\w*[ \t]*(::)?[ \t]*(?:(?:#|\/\/).*)?$/m.exec(code);
+  if (!head) return [];
+  try {
+    if (head[1]) desugarClassicShapes(code); else desugarShapes(code);
+    return [];
+  } catch (e) {
+    const line = typeof (e as { line?: unknown }).line === 'number' ? (e as { line: number }).line : 1;
+    const message = (e instanceof Error ? e.message : String(e)).replace(/^\[line \d+(?:, col \d+)?\] /, '').replace(/^\[sdev v2\] line \d+: /, '');
+    return [{ severity: 'error', line, message }];
+  }
+}

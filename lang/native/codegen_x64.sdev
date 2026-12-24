@@ -224,6 +224,13 @@ to x64_extra_op with bc pc
   if op is 167
     return pop2 + "    ucomisd %xmm1, %xmm0\n    sete %al\n    movzbq %al, %rax\n" + pushax
   end
+  # FLE / FGE: compare so that an unordered (NaN) result reads as false.
+  if op is 185
+    return pop2 + "    ucomisd %xmm0, %xmm1\n    setae %al\n    movzbq %al, %rax\n" + pushax
+  end
+  if op is 186
+    return pop2 + "    ucomisd %xmm1, %xmm0\n    setae %al\n    movzbq %al, %rax\n" + pushax
+  end
   if op is 170
     return "    subq $8, %r15\n    movq (%r15), %rdi\n    call sdev_fneg\n" + pushax
   end

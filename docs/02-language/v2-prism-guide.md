@@ -1578,6 +1578,43 @@ Because the self-hosted v2 compiler runs directly on the Seed VM with no runtime
 
 ---
 
+## Low-Level: Memory, Shapes, Interrupts and Tasks
+
+v2 talks to hardware with small libraries written in SDEV. Add the `use` line for what you need:
+
+| `use "lang/stdlib/v2/…"` | Gives you |
+| --- | --- |
+| `hw.sdev` | `ram_take`, `peek8`…`peek64`, `poke8`…`poke64`, `bit_*`, `barrier`, `asm`, `sysreg_read/write`, `link_addr` |
+| `irq.sdev` | `on_interrupt`, `interrupts_on/off`, `irq_enable/disable/trigger`, `wait_for_interrupt`, `timer_*` |
+| `tasks.sdev` | `task_spawn(ref f, arg)`, `task_yield`, `task_join`, `task_done`, `task_id`, `tasks_preempt` |
+| `atomic.sdev` | `atomic_*`, `lock_*` |
+| `alloc.sdev` | `arena_*`, `pool_*`, `bytes_*` |
+| `ffi.sdev` | `c_fn`, `c_call`, `c_export(ref f)`, `c_mock`, `c_string`, `c_text` |
+
+A **shape** names the fields of a memory layout. A file with a shape gets `hw.sdev` by itself:
+
+```sdev
+shape Counter
+  hits u32
+  last u16
+  flags u8
+end
+
+set c to Counter at ram_take(size_of(Counter))
+set c.hits to 41
+set c.hits to c.hits + 1
+set c.last to 0xBEEF
+say c.hits
+say c.last
+say size_of(Counter)
+```
+
+This prints `42`, `48879` and `8`. Fields are `u8`–`u64`, `i8`–`i64`, an earlier shape, `[N] type` arrays, and `at OFF` for a fixed offset. Hosted runtimes simulate memory; `sdev native file.sdev --target aarch64-none` or `riscv64-none` makes every `peek`, `poke` and field access a real instruction on a board.
+
+Read [Low-level SDEV](low-level-sdev.md) for the guide, the [low-level function reference](low-level-reference.md) for every function, and the [bare-metal guide](../06-compiler-and-internals/bare-metal-guide.md) for building for boards.
+
+---
+
 ## Not Yet in v2
 
 v2 is the newer track; some v1 features have not landed yet. Use v1 (or the

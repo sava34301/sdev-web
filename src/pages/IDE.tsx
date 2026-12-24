@@ -567,7 +567,7 @@ export default function IDEPage() {
           ]);
           const results = await runBook(overrideSrc ?? targetFile.content, async (code) => {
             const r = await runSdevAsync(code);
-            return { success: !r.error, output: r.lines, error: r.error ?? null };
+            return { success: !r.error, output: r.lines, error: r.error ?? null, source: r.understoodSource };
           });
           const lines: string[] = [];
           for (const { cell, run } of results) {

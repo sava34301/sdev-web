@@ -37,6 +37,10 @@ set fn_arities to mklist(256)
 set fn_arities[0] to 0
 set fn_ret_types to mklist(256)
 set fn_ret_types[0] to 0
+set fn_param_types to mklist(4096)
+set fn_param_types[0] to 0
+set glob_kinds to mklist(800)
+set glob_kinds[0] to 0
 set fn_extras to mklist(256)
 set fn_extras[0] to 0
 set fn_body_start to mklist(256)
@@ -543,6 +547,7 @@ while ci < length(case_names)
   set fn_offsets[0] to 0
   set fn_arities[0] to 0
   set fn_ret_types[0] to 0
+  reset_float_kinds()
   set fn_extras[0] to 0
   set fn_body_start[0] to 0
   set lam_names[0] to 0
@@ -577,11 +582,18 @@ while ci < length(case_names)
 
   set emit_enabled[0] to 0
   set skip_fn_defs[0] to 0
+  # The first pass repeats until parameter, return and variable kinds settle
+  # (at least twice, at most 40 times) and the definite-integer marks stop
+  # growing. A round that changed a kind forgets the marks, so they are learned
+  # only from settled kinds, as the reference compiler learns them.
   ik_reset()
   set _iter to 0
+  set _ik_iter to 0
+  set _settled to 0
   set _more to 1
-  while _more
-    ik_pass_start(_iter)
+  while _settled is 0 or _more is 1
+    set _kinds_seen to fn_param_types[0]
+    ik_pass_start(_ik_iter)
     set pos to 0
     set sym_names[0] to 0
     set sym_types[0] to 0
@@ -597,8 +609,24 @@ while ci < length(case_names)
         set going to 0
       end
     end
-    set _more to ik_pass_end(_iter)
+    settle_param_kinds()
+    set _more to ik_pass_end(_ik_iter)
+    set _ik_iter to _ik_iter + 1
     set _iter to _iter + 1
+    if fn_param_types[0] is not _kinds_seen
+      if _iter < 40
+        ik_reset()
+        set _ik_iter to 0
+        set _more to 1
+      end
+    else
+      if _iter >= 2
+        set _settled to 1
+      end
+    end
+    if _iter >= 40
+      set _settled to 1
+    end
   end
   ik_freeze()
 
@@ -620,6 +648,7 @@ while ci < length(case_names)
     set loc_types[0] to 0
     set pos to fn_body_start[_i]
     set pos to parse_params(pos)
+    apply_param_kinds(_i, fn_arities[_i])
     set _np to scratch[0]
     ik_enter(fn_names[_i], _np)
     set _extras to fn_extras[_i]

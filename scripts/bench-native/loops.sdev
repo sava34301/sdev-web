@@ -1,0 +1,14 @@
+# Nested counting loops with arithmetic in the main program.
+set total to 0
+set i to 0
+while i < 300
+  set j to 0
+  while j < 300
+    if (i + j) % 7 is 0 and j > i
+      set total to total + i * j
+    end
+    set j to j + 1
+  end
+  set i to i + 1
+end
+say total

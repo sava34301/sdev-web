@@ -4,7 +4,7 @@
 > machine, native backend, standard library, machine-learning stack, hardware,
 > GIS, tooling, and the full generated reference tables.
 >
-> Created by **Sava Milanov**. Generated on 2026-12-17 by
+> Created by **Sava Milanov**. Generated on 2026-12-21 by
 > `scripts/build-ultimate-docs.mjs`. Do not edit by hand — edit the source
 > guides or the implementation and re-run the generator.
 
@@ -1745,6 +1745,43 @@ Because the self-hosted v2 compiler runs directly on the Seed VM with no runtime
 
 ---
 
+#### Low-Level: Memory, Shapes, Interrupts and Tasks
+
+v2 talks to hardware with small libraries written in SDEV. Add the `use` line for what you need:
+
+| `use "lang/stdlib/v2/…"` | Gives you |
+| --- | --- |
+| `hw.sdev` | `ram_take`, `peek8`…`peek64`, `poke8`…`poke64`, `bit_*`, `barrier`, `asm`, `sysreg_read/write`, `link_addr` |
+| `irq.sdev` | `on_interrupt`, `interrupts_on/off`, `irq_enable/disable/trigger`, `wait_for_interrupt`, `timer_*` |
+| `tasks.sdev` | `task_spawn(ref f, arg)`, `task_yield`, `task_join`, `task_done`, `task_id`, `tasks_preempt` |
+| `atomic.sdev` | `atomic_*`, `lock_*` |
+| `alloc.sdev` | `arena_*`, `pool_*`, `bytes_*` |
+| `ffi.sdev` | `c_fn`, `c_call`, `c_export(ref f)`, `c_mock`, `c_string`, `c_text` |
+
+A **shape** names the fields of a memory layout. A file with a shape gets `hw.sdev` by itself:
+
+```sdev
+shape Counter
+  hits u32
+  last u16
+  flags u8
+end
+
+set c to Counter at ram_take(size_of(Counter))
+set c.hits to 41
+set c.hits to c.hits + 1
+set c.last to 0xBEEF
+say c.hits
+say c.last
+say size_of(Counter)
+```
+
+This prints `42`, `48879` and `8`. Fields are `u8`–`u64`, `i8`–`i64`, an earlier shape, `[N] type` arrays, and `at OFF` for a fixed offset. Hosted runtimes simulate memory; `sdev native file.sdev --target aarch64-none` or `riscv64-none` makes every `peek`, `poke` and field access a real instruction on a board.
+
+Read [Low-level SDEV](../02-language/low-level-sdev.md) for the guide, the [low-level function reference](../02-language/low-level-reference.md) for every function, and the [bare-metal guide](../06-compiler-and-internals/bare-metal-guide.md) for building for boards.
+
+---
+
 #### Not Yet in v2
 
 v2 is the newer track; some v1 features have not landed yet. Use v1 (or the
@@ -2022,6 +2059,8 @@ Comments use `//`, exactly like canonical sdev, and blank lines are kept as they
 | `next` | `skip` | Jump to the next loop round |
 | `c Dog {` | `essence Dog ::` | Start a class |
 | `c Dog : Animal {` | `essence Dog extend Animal ::` | A class that builds on another class |
+| `s Reg {` | `shape Reg ::` | Start a shape: a memory layout, one `name type` field per line |
+| `v r = Reg at addr` | `forge r be Reg at addr` | View the memory at `addr` as a `Reg` |
 | `throw "message"` | `hurl "message"` | Raise an error |
 | `try {` | `attempt ::` | Start a protected block |
 | `} catch e {` | `;; rescue e ::` | Handle an error |
@@ -2104,6 +2143,1243 @@ This prints `caught: cannot divide by zero` and then `done`.
 - On the website, `!#ai` files have all OCE (`oce_*`), `bits_*`, and `mem_*` functions built in (see `examples/oce/gravity-ai.sdev`). The standalone Python interpreter (`sdev-interpreter.py`) runs `!#ai` files too: it carries the same `lang/agent/ai-dialect.sdev` translator and runs it itself, so a file prints the same output there as in the browser (`npm run test:python-parity`). `--translate-only` prints the canonical form.
 - Plain-language requests in the IDE (such as `"make a window that is a calculator"`) are routed directly through the Understanding Agent (`lang/agent/ai-dialect.sdev` & `brain.sdev`) and converted into canonical SDEV.
 - Use **Edit → Open as sdev:ai** / **Open as plain sdev** in the Web IDE to convert files cleanly in either direction. See [Understanding Agent & Local AI Brain](../04-ai-and-causal-engine/understanding-agent-and-local-brain.md).
+
+#### Low-level code
+
+`sdev:ai` has every low-level function of classic sdev built in (`ram_take`, `peek`/`poke`, interrupts, tasks, atomics, arenas, C calls, floats), and writes shapes as `s Name { … }`:
+
+```sdev
+!#ai
+s Counter {
+  hits u32
+  last u16
+  flags u8
+}
+
+v c = Counter at ram_take(size_of(Counter))
+c.hits = 41
+c.hits = c.hits + 1
+p(c.hits)
+p(size_of(Counter))
+```
+
+This prints `42` and `8`. **Edit → Open as sdev:ai** turns a classic file with shapes into this form, and back. See [Low-level SDEV](../02-language/low-level-sdev.md), where every example is also written in `sdev:ai`.
+
+---
+
+
+### Low-level SDEV — memory, shapes, interrupts, tasks, atomics, allocators, C and floats in every version
+
+_Source: `docs/02-language/low-level-sdev.md`_
+
+<!-- sdevbook: v1 -->
+
+
+#### Memory, shapes, interrupts, tasks, atomics, allocators, C and floats — in every version of SDEV
+
+---
+
+SDEV can talk to hardware. You can read and write memory byte by byte, lay out a device's registers as a **shape**, handle interrupts, run tasks side by side, guard shared data with atomics and locks, manage memory with arenas and pools, call C, and do exact floating-point maths.
+
+All of it works **the same in every version of SDEV**. Classic sdev, SDEV v2 "Prism", `sdev:ai` and your own personal dialect differ in how they are *written*, never in what they can *do*. Each example below is written in v2, classic and `sdev:ai`, and all three print the same output.
+
+> Every example on this page is tested. `npm run test:lowlevel-docs` runs each one on every runtime its version has (the seed VM for v2; the browser and Python runtimes for classic, plus the v2 that `sdev native` makes of it; the browser runtime for `sdev:ai`) and boots the ones marked for bare metal on QEMU. The output shown is what all of them print.
+
+#### Table of Contents
+
+1. [Where it runs](#where-it-runs)
+2. [A first look](#a-first-look)
+3. [Memory and bits](#memory-and-bits)
+4. [Shapes: memory layouts](#shapes-memory-layouts)
+5. [Interrupts and the timer](#interrupts-and-the-timer)
+6. [Tasks](#tasks)
+7. [Atomics and locks](#atomics-and-locks)
+8. [Arenas and pools](#arenas-and-pools)
+9. [Talking to C](#talking-to-c)
+10. [Floats](#floats)
+11. [In your own dialect](#in-your-own-dialect)
+12. [When the understander reads your file](#when-the-understander-reads-your-file)
+13. [Running it](#running-it)
+14. [How each version writes it](#how-each-version-writes-it)
+15. [Mistakes and their messages](#mistakes-and-their-messages)
+16. [See also](#see-also)
+
+---
+
+#### Where it runs
+
+The same program runs in two kinds of place:
+
+| Where | What memory is | How |
+| --- | --- | --- |
+| **Hosted** — the web IDE, `sdev run`, the VS Code extension, the Python runtime, an x86-64 binary from `sdev native` | **Simulated.** `peek`/`poke` read and write a private memory map; interrupts, the timer and tasks are simulated too. | Classic and `sdev:ai` have every low-level function built in. v2 gets them from small libraries written in SDEV (`use "lang/stdlib/v2/hw.sdev"` and friends). |
+| **Bare metal** — `sdev native --target aarch64-none` or `riscv64-none` | **Real.** `peek32(addr)` is one load instruction; interrupts come from the real controller and timer; tasks are switched by the timer. | The compiler turns each function into machine instructions. Runs on QEMU's `virt` board or a real board. See the [bare-metal guide](../06-compiler-and-internals/bare-metal-guide.md). |
+
+Hosted simulation follows the hardware's rules, so a driver tested in the IDE behaves the same on the board.
+
+**v2 needs `use` lines; classic and `sdev:ai` do not.** In v2, each family of functions comes from a library:
+
+| Library | Gives you |
+| --- | --- |
+| `lang/stdlib/v2/hw.sdev` | `ram_take`, `peek8`…`peek64`, `poke8`…`poke64`, `bit_*`, `barrier`, `asm`, `sysreg_read/write`, `link_addr` |
+| `lang/stdlib/v2/irq.sdev` | `on_interrupt`, `interrupts_on/off`, `irq_enable/disable/trigger`, `wait_for_interrupt`, `timer_*` |
+| `lang/stdlib/v2/tasks.sdev` | `task_spawn`, `task_yield`, `task_join`, `task_done`, `task_id`, `tasks_preempt` |
+| `lang/stdlib/v2/atomic.sdev` | `atomic_*`, `lock_*` (brings `hw.sdev` with it) |
+| `lang/stdlib/v2/alloc.sdev` | `arena_*`, `pool_*`, `bytes_*` (brings `hw.sdev` with it) |
+| `lang/stdlib/v2/ffi.sdev` | `c_fn`, `c_call`, `c_export`, `c_mock`, `c_string`, `c_text` (brings `hw.sdev` with it) |
+
+A v2 file with a `shape` gets `hw.sdev` automatically. The float functions (`i2f`, `fsqrt`, …) need no `use` at all.
+
+---
+
+#### A first look
+
+A tiny "device" with three registers, laid out as a shape, written and read back:
+
+**SDEV v2**
+
+```sdev v2 aarch64 riscv64
+shape Counter
+  hits u32
+  last u16
+  flags u8
+end
+
+set ctr to Counter at ram_take(size_of(Counter))
+set ctr.hits to 41
+set ctr.hits to ctr.hits + 1
+set ctr.last to 0xBEEF
+say ctr.hits
+say ctr.last
+say size_of(Counter)
+```
+
+**Classic**
+
+```sdev classic aarch64 riscv64
+shape Counter ::
+  hits u32
+  last u16
+  flags u8
+;;
+
+forge ctr be Counter at ram_take(size_of(Counter))
+ctr.hits be 41
+ctr.hits be ctr.hits + 1
+ctr.last be 0xBEEF
+speak(ctr.hits)
+speak(ctr.last)
+speak(size_of(Counter))
+```
+
+**`sdev:ai`**
+
+```sdev ai
+!#ai
+s Counter {
+  hits u32
+  last u16
+  flags u8
+}
+
+v ctr = Counter at ram_take(size_of(Counter))
+ctr.hits = 41
+ctr.hits = ctr.hits + 1
+ctr.last = 0xBEEF
+p(ctr.hits)
+p(ctr.last)
+p(size_of(Counter))
+```
+
+All three print:
+
+```text output
+42
+48879
+8
+```
+
+`Counter at ram_take(size_of(Counter))` makes `ctr` a **view**: `ctr.hits` reads the 4 bytes at the start of that memory, `ctr.last` the 2 after them. `size_of(Counter)` is 8 because the layout is padded to its widest field, exactly as a C compiler would pad the same struct.
+
+---
+
+#### Memory and bits
+
+`ram_take(n)` gives you `n` zeroed bytes and returns their address. `peekN(addr)` reads an `N`-bit unsigned value at an address; `pokeN(addr, v)` writes the low `N` bits of `v`. Memory is little-endian: the lowest byte comes first.
+
+**SDEV v2**
+
+```sdev v2 aarch64 riscv64
+use "lang/stdlib/v2/hw.sdev"
+
+set buf to ram_take(16)
+set _ to poke32(buf, 0x12345678)
+say peek8(buf)
+say peek16(buf + 2)
+set _ to poke8(buf + 4, 300)
+say peek8(buf + 4)
+say bit_and(0xF0, 0x3C)
+say bit_shl(1, 10)
+say bit_shr(1024, 3)
+```
+
+**Classic**
+
+```sdev classic aarch64 riscv64
+forge buf be ram_take(16)
+poke32(buf, 0x12345678)
+speak(peek8(buf))
+speak(peek16(buf + 2))
+poke8(buf + 4, 300)
+speak(peek8(buf + 4))
+speak(bit_and(0xF0, 0x3C))
+speak(bit_shl(1, 10))
+speak(bit_shr(1024, 3))
+```
+
+**`sdev:ai`**
+
+```sdev ai
+!#ai
+v buf = ram_take(16)
+poke32(buf, 0x12345678)
+p(peek8(buf))
+p(peek16(buf + 2))
+poke8(buf + 4, 300)
+p(peek8(buf + 4))
+p(bit_and(0xF0, 0x3C))
+p(bit_shl(1, 10))
+p(bit_shr(1024, 3))
+```
+
+All three print:
+
+```text output
+120
+4660
+44
+48
+1024
+128
+```
+
+- `poke8(buf + 4, 300)` keeps only the low 8 bits, so 44 is stored.
+- `bit_and`, `bit_or`, `bit_xor`, `bit_not`, `bit_shl` and `bit_shr` work on whole words.
+- **How big a number can be depends on where it runs**, not on the version: 64 bits on bare metal and in x86-64 programs, up to 2^53 in the browser and Python runtimes (classic and `sdev:ai`), and 32 bits on the seed VM that runs v2 in the IDE and in `sdev run`. A program that keeps its values, addresses and `poke64` data within 32 bits prints the same everywhere; `npm run test:lowlevel-parity` reports the difference for wider values.
+- `ram_take` memory is never freed. For memory you give back, build an [arena or pool](#arenas-and-pools) on top of it.
+- On bare metal, an address is a real address: `peek32(0x0900_0018)` reads the UART's flag register on QEMU's `virt` board. Hosted, any address works and starts as zero.
+- `barrier()` makes earlier reads and writes finish before later ones. `asm("…")`, `sysreg_read("name")`, `sysreg_write("name", v)` and `link_addr("symbol")` reach the processor directly; hosted runtimes simulate them so the same code runs (see the [reference](../02-language/low-level-reference.md)).
+
+---
+
+#### Shapes: memory layouts
+
+A **shape** names the fields at an address, so you write `uart.data` instead of `peek32(uart + 0)`. A shape is a layout, not a value: making a view costs nothing, and every field read or write becomes one `peek` or `poke`.
+
+Fields can be:
+
+| Field | Meaning |
+| --- | --- |
+| `name u8` … `name u64` | an unsigned number of 1, 2, 4 or 8 bytes |
+| `name i8` … `name i64` | a signed number (reads come back negative when the top bit is set) |
+| `name Point` | an earlier shape, nested inside |
+| `name [4] u8` | an array of 4 elements |
+| `… at 8` | at byte offset 8 exactly (registers at fixed offsets); otherwise fields follow C struct alignment |
+
+**SDEV v2**
+
+```sdev v2 aarch64 riscv64
+shape Point
+  x i16
+  y i16
+end
+
+shape Packet
+  tag   u8
+  where Point
+  data  [4] u8 at 8
+  temp  i16
+end
+
+set pk to Packet at ram_take(size_of(Packet))
+set pk.tag to 7
+set pk.where.x to 0 - 3
+set pk.data[2] to 99
+set pk.temp to 0 - 40
+say pk.where.x
+say pk.data[2]
+say pk.temp
+say size_of(Packet)
+
+to total with q
+  set q to Packet at q
+  return q.tag + q.data[2]
+end
+say total(pk)
+```
+
+**Classic**
+
+```sdev classic aarch64 riscv64
+shape Point ::
+  x i16
+  y i16
+;;
+
+shape Packet ::
+  tag   u8
+  where Point
+  data  [4] u8 at 8
+  temp  i16
+;;
+
+forge pk be Packet at ram_take(size_of(Packet))
+pk.tag be 7
+pk.where.x be -3
+pk.data[2] be 99
+pk.temp be -40
+speak(pk.where.x)
+speak(pk.data[2])
+speak(pk.temp)
+speak(size_of(Packet))
+
+conjure total(q) ::
+  q be Packet at q
+  yield q.tag + q.data[2]
+;;
+speak(total(pk))
+```
+
+**`sdev:ai`**
+
+```sdev ai
+!#ai
+s Point {
+  x i16
+  y i16
+}
+
+s Packet {
+  tag   u8
+  where Point
+  data  [4] u8 at 8
+  temp  i16
+}
+
+v pk = Packet at ram_take(size_of(Packet))
+pk.tag = 7
+pk.where.x = -3
+pk.data[2] = 99
+pk.temp = -40
+p(pk.where.x)
+p(pk.data[2])
+p(pk.temp)
+p(size_of(Packet))
+
+f total(q) {
+  q = Packet at q
+  r q.tag + q.data[2]
+}
+p(total(pk))
+```
+
+All three print:
+
+```text output
+-3
+99
+-40
+14
+106
+```
+
+- `pk.where.x` walks into the nested shape; `pk.data[2]` indexes the array.
+- Signed fields read back negative: `pk.temp` is −40.
+- Inside a function, make a parameter a view with `q be Packet at q` (classic) or `set q to Packet at q` (v2).
+- `size_of(Packet)` is a constant: 14 here (`tag` at 0, `where` at 2, `data` at 8, `temp` at 12).
+- `!#ai` writes a shape as `s Name { … }`.
+
+---
+
+#### Interrupts and the timer
+
+Define a function called `on_interrupt` that takes the interrupt id. Then enable the interrupts you want, turn interrupts on, and sleep in `wait_for_interrupt()` until something happens.
+
+**SDEV v2**
+
+```sdev v2 aarch64 riscv64
+use "lang/stdlib/v2/irq.sdev"
+
+set ticks to [0]
+to on_interrupt with id
+  if id is timer_irq()
+    set ticks[0] to ticks[0] + 1
+    if ticks[0] < 3
+      set _ to timer_start(timer_freq() / 100)
+    else
+      set _ to timer_stop()
+    end
+  else
+    say "software interrupt " + str(id)
+  end
+  return 0
+end
+
+set _ to irq_enable(timer_irq())
+set _ to interrupts_on()
+set _ to irq_trigger(5)
+set _ to timer_start(timer_freq() / 100)
+while ticks[0] < 3
+  set _ to wait_for_interrupt()
+end
+say "ticks: " + str(ticks[0])
+```
+
+**Classic**
+
+```sdev classic aarch64 riscv64
+forge ticks be [0]
+conjure on_interrupt(id) ::
+  ponder id == timer_irq() ::
+    ticks[0] be ticks[0] + 1
+    ponder ticks[0] < 3 ::
+      timer_start(timer_freq() / 100)
+    ;; otherwise ::
+      timer_stop()
+    ;;
+  ;; otherwise ::
+    speak("software interrupt " + str(id))
+  ;;
+  yield 0
+;;
+
+irq_enable(timer_irq())
+interrupts_on()
+irq_trigger(5)
+timer_start(timer_freq() / 100)
+cycle ticks[0] < 3 ::
+  wait_for_interrupt()
+;;
+speak("ticks: " + str(ticks[0]))
+```
+
+**`sdev:ai`**
+
+```sdev ai
+!#ai
+v ticks = [0]
+f on_interrupt(id) {
+  ? id == timer_irq() {
+    ticks[0] = ticks[0] + 1
+    ? ticks[0] < 3 {
+      timer_start(timer_freq() / 100)
+    } : {
+      timer_stop()
+    }
+  } : {
+    p("software interrupt " + str(id))
+  }
+  r 0
+}
+
+irq_enable(timer_irq())
+interrupts_on()
+irq_trigger(5)
+timer_start(timer_freq() / 100)
+w ticks[0] < 3 {
+  wait_for_interrupt()
+}
+p("ticks: " + str(ticks[0]))
+```
+
+All three print:
+
+```text output
+software interrupt 5
+ticks: 3
+```
+
+The rules are the hardware's, on the board and in the simulation alike:
+
+- **The timer is interrupt 30** (`timer_irq()`). `timer_start(ticks)` fires it once after `ticks` timer counts; `timer_freq()` counts make a second.
+- **A timer keeps interrupting until the handler restarts it or stops it.** Here the handler restarts it twice, then calls `timer_stop()`. Forget that, and the board (and the simulation) is stuck in the handler forever.
+- **Software interrupts 0–15** (`irq_trigger(id)`) are always enabled; other ids need `irq_enable(id)`.
+- **The handler runs with interrupts held back**; pending ones are delivered lowest id first once it returns.
+- **Hosted, time only moves while the program sleeps** in `wait_for_interrupt()`, which jumps straight to the timer's deadline, so tests are fast and repeatable. Sleeping when nothing could ever wake you is an error hosted (a board would hang).
+- **`on_interrupt` is optional.** A program that uses the timer only to measure time, or to switch [tasks](#tasks), needs no handler: one that does nothing is supplied, as on bare metal.
+
+---
+
+#### Tasks
+
+`task_spawn(f, arg)` starts a task running `f(arg)` and returns its id. `task_join(id)` waits for it and gives back what `f` returned. In v2 a function used as a value is written `ref f`; classic and `sdev:ai` pass `f` itself.
+
+**SDEV v2**
+
+```sdev v2 aarch64 riscv64
+use "lang/stdlib/v2/tasks.sdev"
+
+to work with n
+  set total to 0
+  set i to 1
+  while i <= n
+    set total to total + i
+    set _ to task_yield()
+    set i to i + 1
+  end
+  return total
+end
+
+set a to task_spawn(ref work, 10)
+set b to task_spawn(ref work, 100)
+say task_join(a)
+say task_join(b)
+say task_id()
+```
+
+**Classic**
+
+```sdev classic aarch64 riscv64
+conjure work(n) ::
+  forge total be 0
+  forge i be 1
+  cycle i <= n ::
+    total be total + i
+    task_yield()
+    i be i + 1
+  ;;
+  yield total
+;;
+
+forge a be task_spawn(work, 10)
+forge b be task_spawn(work, 100)
+speak(task_join(a))
+speak(task_join(b))
+speak(task_id())
+```
+
+**`sdev:ai`**
+
+```sdev ai
+!#ai
+f work(n) {
+  v total = 0
+  v i = 1
+  w i <= n {
+    total = total + i
+    task_yield()
+    i = i + 1
+  }
+  r total
+}
+
+v a = task_spawn(work, 10)
+v b = task_spawn(work, 100)
+p(task_join(a))
+p(task_join(b))
+p(task_id())
+```
+
+All three print:
+
+```text output
+55
+5050
+0
+```
+
+- `task_yield()` lets the next task run. `task_done(id)` says whether a task has finished; `task_id()` is the running task's id (0 for the main program).
+- On bare metal, tasks really take turns: `task_yield` switches, and `tasks_preempt(ticks)` makes the timer switch them every `ticks` counts. Hosted, a task runs to completion when it is spawned. Both give the same answers for programs that do not race; programs that share data guard it with [atomics and locks](#atomics-and-locks).
+
+---
+
+#### Atomics and locks
+
+`atomic_add`, `atomic_swap`, `atomic_cas`, `atomic_load` and `atomic_store` work on 32-bit words that several tasks (or a task and an interrupt handler) share. A **lock** is a 32-bit word too: `lock_acquire` waits for it (yielding to other tasks), `lock_release` frees it, `lock_try` takes it only if it is free.
+
+**SDEV v2**
+
+```sdev v2 aarch64 riscv64
+use "lang/stdlib/v2/irq.sdev"
+use "lang/stdlib/v2/tasks.sdev"
+use "lang/stdlib/v2/atomic.sdev"
+
+set counter to ram_take(8)
+set lock to ram_take(8)
+set shared to ram_take(8)
+
+to bump with rounds
+  set i to 0
+  while i < rounds
+    set _ to atomic_add(counter, 1)
+    set _ to lock_acquire(lock)
+    set _ to poke32(shared, peek32(shared) + 1)
+    set _ to lock_release(lock)
+    set i to i + 1
+  end
+  return 0
+end
+
+set _ to tasks_preempt(timer_freq() / 10000)
+set a to task_spawn(ref bump, 1000)
+set b to task_spawn(ref bump, 1000)
+set _ to task_join(a) + task_join(b)
+set _ to tasks_preempt(0)
+say atomic_load(counter)
+say peek32(shared)
+if atomic_cas(counter, 2000, 0)
+  say "reset"
+end
+say atomic_load(counter)
+```
+
+**Classic**
+
+```sdev classic aarch64 riscv64
+forge counter be ram_take(8)
+forge lock be ram_take(8)
+forge shared be ram_take(8)
+
+conjure bump(rounds) ::
+  forge i be 0
+  cycle i < rounds ::
+    atomic_add(counter, 1)
+    lock_acquire(lock)
+    poke32(shared, peek32(shared) + 1)
+    lock_release(lock)
+    i be i + 1
+  ;;
+  yield 0
+;;
+
+tasks_preempt(timer_freq() / 10000)
+forge a be task_spawn(bump, 1000)
+forge b be task_spawn(bump, 1000)
+task_join(a)
+task_join(b)
+tasks_preempt(0)
+speak(atomic_load(counter))
+speak(peek32(shared))
+ponder atomic_cas(counter, 2000, 0) ::
+  speak("reset")
+;;
+speak(atomic_load(counter))
+```
+
+**`sdev:ai`**
+
+```sdev ai
+!#ai
+v counter = ram_take(8)
+v lock = ram_take(8)
+v shared = ram_take(8)
+
+f bump(rounds) {
+  v i = 0
+  w i < rounds {
+    atomic_add(counter, 1)
+    lock_acquire(lock)
+    poke32(shared, peek32(shared) + 1)
+    lock_release(lock)
+    i = i + 1
+  }
+  r 0
+}
+
+tasks_preempt(timer_freq() / 10000)
+v a = task_spawn(bump, 1000)
+v b = task_spawn(bump, 1000)
+task_join(a)
+task_join(b)
+tasks_preempt(0)
+p(atomic_load(counter))
+p(peek32(shared))
+? atomic_cas(counter, 2000, 0) {
+  p("reset")
+}
+p(atomic_load(counter))
+```
+
+All three print:
+
+```text output
+2000
+2000
+reset
+0
+```
+
+Two tasks bump each counter 1000 times while the timer switches between them 10,000 times a second. The atomic counter and the locked one both end at exactly 2000. A plain `poke32(x, peek32(x) + 1)` without the lock would lose updates on the board. `atomic_cas(counter, 2000, 0)` swaps in 0 only if the value is still 2000, and says whether it did.
+
+---
+
+#### Arenas and pools
+
+**Arenas** hand out memory by moving a pointer forward, and free everything at once (or back to a mark). **Pools** hand out fixed-size blocks and take them back one by one. Both are plain SDEV over `ram_take` and `peek`/`poke`, so they run everywhere, bare metal included.
+
+**SDEV v2**
+
+```sdev v2 aarch64 riscv64
+use "lang/stdlib/v2/alloc.sdev"
+
+set a to arena_new(64)
+set first to arena_alloc(a, 10)
+set second to arena_alloc(a, 10)
+say second - first
+say arena_used(a)
+set mark to arena_mark(a)
+set _ to arena_alloc(a, 30)
+say arena_left(a)
+set _ to arena_rewind(a, mark)
+say arena_used(a)
+say arena_alloc(a, 1000)
+
+set pool to pool_new(16, 2)
+set x to pool_alloc(pool)
+set y to pool_alloc(pool)
+say pool_alloc(pool)
+set _ to pool_free(pool, x)
+say pool_left(pool)
+if pool_alloc(pool) is x
+  say "the freed block comes back"
+end
+```
+
+**Classic**
+
+```sdev classic aarch64 riscv64
+forge a be arena_new(64)
+forge first be arena_alloc(a, 10)
+forge second be arena_alloc(a, 10)
+speak(second - first)
+speak(arena_used(a))
+forge mark be arena_mark(a)
+arena_alloc(a, 30)
+speak(arena_left(a))
+arena_rewind(a, mark)
+speak(arena_used(a))
+speak(arena_alloc(a, 1000))
+
+forge pool be pool_new(16, 2)
+forge x be pool_alloc(pool)
+forge y be pool_alloc(pool)
+speak(pool_alloc(pool))
+pool_free(pool, x)
+speak(pool_left(pool))
+ponder pool_alloc(pool) == x ::
+  speak("the freed block comes back")
+;;
+```
+
+**`sdev:ai`**
+
+```sdev ai
+!#ai
+v a = arena_new(64)
+v first = arena_alloc(a, 10)
+v second = arena_alloc(a, 10)
+p(second - first)
+p(arena_used(a))
+v mark = arena_mark(a)
+arena_alloc(a, 30)
+p(arena_left(a))
+arena_rewind(a, mark)
+p(arena_used(a))
+p(arena_alloc(a, 1000))
+
+v pool = pool_new(16, 2)
+v x = pool_alloc(pool)
+v y = pool_alloc(pool)
+p(pool_alloc(pool))
+pool_free(pool, x)
+p(pool_left(pool))
+? pool_alloc(pool) == x {
+  p("the freed block comes back")
+}
+```
+
+All three print:
+
+```text output
+16
+32
+0
+32
+0
+0
+1
+the freed block comes back
+```
+
+- Arena allocations are 8-byte aligned (`arena_alloc_aligned(a, n, align)` for more), so two 10-byte allocations are 16 bytes apart.
+- **Running out is a return value, not a crash**: `arena_alloc` and `pool_alloc` give 0 when they are full, and `pool_free` gives 0 for a block that is not the pool's or is already free.
+- `arena_at(addr, size)` and `pool_at(addr, bytes, size)` build them in memory you already have.
+- They are not task-safe on their own: guard a shared one with a lock.
+
+---
+
+#### Talking to C
+
+`c_fn("name")` names a C function, and `c_call(f, [args])` calls it with up to eight integer or pointer arguments. `c_string(text)` copies text into memory as a C string, and `c_text(addr)` reads one back.
+
+On bare metal the C is real: compile your `.c` files in with `sdev native --target aarch64-none --link file.c` (see the [bare-metal guide](../06-compiler-and-internals/bare-metal-guide.md#talking-to-c)). Hosted there is no C to call, so `c_mock("name", f)` puts an SDEV function in its place. The rest of the program does not change, so you can test it anywhere.
+
+**SDEV v2**
+
+```sdev v2
+use "lang/stdlib/v2/ffi.sdev"
+
+to fake_add3 with a b c
+  return a + b + c
+end
+set _ to c_mock("add3", ref fake_add3)
+
+set add3 to c_fn("add3")
+say c_call(add3, [1, 2, 39])
+set s to c_string("hi")
+say peek8(s)
+say c_text(s)
+```
+
+**Classic**
+
+```sdev classic
+conjure fake_add3(a, b, c) ::
+  yield a + b + c
+;;
+c_mock("add3", fake_add3)
+
+forge add3 be c_fn("add3")
+speak(c_call(add3, [1, 2, 39]))
+forge s be c_string("hi")
+speak(peek8(s))
+speak(c_text(s))
+```
+
+**`sdev:ai`**
+
+```sdev ai
+!#ai
+f fake_add3(a, b, c) {
+  r a + b + c
+}
+c_mock("add3", fake_add3)
+
+v add3 = c_fn("add3")
+p(c_call(add3, [1, 2, 39]))
+v s = c_string("hi")
+p(peek8(s))
+p(c_text(s))
+```
+
+All three print:
+
+```text output
+42
+104
+hi
+```
+
+`c_export(f)` (`c_export(ref f)` in v2) gives C an entry point that calls back into SDEV.
+
+---
+
+#### Floats
+
+Floating-point numbers are IEEE-754 doubles everywhere, and every runtime prints them the same way. `i2f` and `f2i` convert between integers and floats; `fsqrt`, `fsin`, `fcos`, `ftan`, `fexp`, `flog`, `fpow`, `fabs`, `fceil`, `ffloor` and `fround` give bit-identical results on every runtime, bare metal included.
+
+**SDEV v2**
+
+```sdev v2 aarch64 riscv64
+say i2f(7) / 2.0
+say f2i(7.9)
+say fsqrt(2.0)
+say fround(2.5)
+say fround(3.5)
+say fpow(2.0, 10.0)
+```
+
+**Classic**
+
+```sdev classic aarch64 riscv64
+speak(i2f(7) / 2.0)
+speak(f2i(7.9))
+speak(fsqrt(2.0))
+speak(fround(2.5))
+speak(fround(3.5))
+speak(fpow(2.0, 10.0))
+```
+
+**`sdev:ai`**
+
+```sdev ai
+!#ai
+p(i2f(7) / 2.0)
+p(f2i(7.9))
+p(fsqrt(2.0))
+p(fround(2.5))
+p(fround(3.5))
+p(fpow(2.0, 10.0))
+```
+
+All three print:
+
+```text output
+3.5
+7
+1.4142135623730951
+2
+4
+1024
+```
+
+`fround` rounds halves to even (2.5 → 2, 3.5 → 4), like the hardware. On bare metal, mixing a float and an integer in one operator is a compile error that suggests `i2f` or `f2i`.
+
+---
+
+#### In your own dialect
+
+A [personal dialect](../02-language/personal-dialects-and-libraries.md) can rename the low-level words like any other: they are in the Dialect Studio's **Hardware & memory** group. Here is a dialect file (the `.sdev` form you can use with `--dialect metal.sdev`) that renames `shape` to `layout`, `at` to `located`, `set` to `put`, `say` to `show` and a few functions:
+
+```sdev dialect
+#!sdev v2
+# Personal SDEV Dialect: Metal (metal)
+# Pure .sdev dialect definition — feeds directly into the sdev v2 compiler.
+
+to dialect_meta
+  return ["Metal", "metal", "1.0.0", "en", "private", "", ""]
+end
+
+to dialect_style
+  return ["word", "#", "\"", "set-to", "space"]
+end
+
+to dialect_words
+  return [
+    ["say", "show"],
+    ["set", "put"],
+    ["end", "done"],
+    ["shape", "layout"],
+    ["at", "located"],
+    ["size_of", "bytes_of"],
+    ["peek32", "read32"],
+    ["poke32", "write32"],
+    ["ram_take", "grab"]
+  ]
+end
+
+to dialect_synonyms
+  return []
+end
+
+to dialect_operators
+  return []
+end
+```
+
+A program in it:
+
+```sdev mine
+layout Counter
+  hits u32
+  last u16
+done
+
+put c to Counter located grab(bytes_of(Counter))
+put c.hits to 41
+put _ to write32(c, read32(c) + 1)
+show c.hits
+show bytes_of(Counter)
+```
+
+```text output
+42
+8
+```
+
+A dialect translates straight into v2 without the understander, so it runs and builds natively like any v2 file: `sdev run --dialect metal.sdev prog.sdev`, `sdev native --dialect metal.sdev prog.sdev --target aarch64-none`. Words a dialect does not rename keep their usual spelling.
+
+---
+
+#### When the understander reads your file
+
+The [code understander](../04-ai-and-causal-engine/understanding-agent-and-local-brain.md) turns loosely written lines into canonical SDEV. It never touches a memory layout: shape blocks are set aside while the rest of the file is read, the same way `board` blocks are. A view like `Reg at base` is kept, and the blocks come back exactly as written.
+
+```sdev
+shape Reg ::
+  ctrl u32
+;;
+forge r be Reg at ram_take(8)
+set r.ctrl to 7
+print r.ctrl
+```
+
+The two loose lines are read as `r.ctrl be 7` and `say r.ctrl`; the shape and the view stay as written. A file that runs as written is never changed. If its shapes are wrong (a bad field type, a field that does not exist), it is left as written so you see the shape's own message.
+
+---
+
+#### Running it
+
+| You want to | Command |
+| --- | --- |
+| Run in the browser | Open the file in the [IDE](/ide) and press Run. Completion, hover help and live shape errors cover every function on this page. |
+| Run from the terminal | `sdev run prog.sdev` (any version) |
+| Check without running | `sdev check prog.sdev` (reports shape mistakes in classic and v2 files) |
+| Build an x86-64 program | `sdev native prog.sdev` |
+| Build for bare metal | `sdev native prog.sdev --target aarch64-none` or `--target riscv64-none`, then boot it on QEMU or a board ([guide](../06-compiler-and-internals/bare-metal-guide.md)) |
+| See the v2 a classic file becomes | `sdev native prog.sdev --emit-v2` |
+| Look a function up | `sdev api --module lowlevel`, `sdev explain task_spawn`, or [the reference](../02-language/low-level-reference.md) |
+| Check your toolchain | `sdev doctor` (lists the cross toolchains it found) |
+
+In VS Code, **sdev: Build Native Executable for…** builds for x86-64, ARM64 or RISC-V (`sdev.native.target`), and `sdev.native.link` lists C files to link.
+
+---
+
+#### How each version writes it
+
+| | Classic | SDEV v2 | `sdev:ai` |
+| --- | --- | --- | --- |
+| Library | built in | `use "lang/stdlib/v2/hw.sdev"` (and the others) | built in |
+| Shape | `shape Reg ::` … `;;` | `shape Reg` … `end` | `s Reg {` … `}` |
+| View | `forge r be Reg at addr` | `set r to Reg at addr` | `v r = Reg at addr` |
+| Field write | `r.ctrl be 7` | `set r.ctrl to 7` | `r.ctrl = 7` |
+| Call for its effect | `poke32(a, 1)` | `set _ to poke32(a, 1)` | `poke32(a, 1)` |
+| Handler | `conjure on_interrupt(id) ::` | `to on_interrupt with id` | `f on_interrupt(id) {` |
+| Function as a value | `task_spawn(work, 10)` | `task_spawn(ref work, 10)` | `task_spawn(work, 10)` |
+| Negative literal | `-3` | `0 - 3` | `-3` |
+
+---
+
+#### Mistakes and their messages
+
+Shape mistakes are found before anything runs, by the same pass that compiles the file, and the IDE shows them as you type:
+
+```sdev classic
+shape Reg ::
+  ctrl u99
+;;
+forge r be Reg at ram_take(8)
+speak(r.ctrl)
+```
+
+```text error
+shape Reg: ctrl needs a type (u8 u16 u32 u64 i8 i16 i32 i64 or an earlier shape), got u99
+```
+
+```sdev v2
+shape Reg
+  ctrl u32
+end
+set r to Reg at ram_take(8)
+say r.mode
+```
+
+```text error
+shape Reg has no field mode
+```
+
+Hosted, sleeping with nothing that could ever wake you is an error rather than a hang:
+
+```sdev v2
+use "lang/stdlib/v2/irq.sdev"
+set _ to interrupts_on()
+set _ to wait_for_interrupt()
+```
+
+```text error
+nothing can interrupt
+```
+
+Calling C with no C (and no stand-in) says so:
+
+```sdev v2
+use "lang/stdlib/v2/ffi.sdev"
+say c_call(c_fn("strlen"), [c_string("hi")])
+```
+
+```text error
+there is no C function strlen on this runtime
+```
+
+---
+
+#### See also
+
+- [Low-level function reference](../02-language/low-level-reference.md) — every function, its arguments and what it returns.
+- [Bare-metal guide](../06-compiler-and-internals/bare-metal-guide.md) — building, booting, real boards, C, and how the runtime works.
+- [SDEV v2 "Prism" Guide](../02-language/v2-prism-guide.md), [Classic reference](../02-language/v1-reference.md), [`sdev:ai` reference](../02-language/ai-syntax-reference.md), [Personal dialects](../02-language/personal-dialects-and-libraries.md).
+
+---
+
+
+### Low-level function reference
+
+_Source: `docs/02-language/low-level-reference.md`_
+
+<!-- sdevbook: v1 -->
+
+<!-- Generated by scripts/gen-lowlevel-reference.ts from src/lang/registry/builtin-docs.ts. Do not edit by hand. -->
+### Low-level function reference
+
+Every low-level function in SDEV: 87 of them, the same in every version. Classic and `sdev:ai` files have them all built in. SDEV v2 files get them with the `use` line in the **v2** column (a file with a `shape` gets `hw.sdev` by itself). Hosted runtimes simulate memory, interrupts and tasks; `sdev native --target aarch64-none` or `riscv64-none` turns them into real instructions.
+
+The guide with examples is [Low-level SDEV](../02-language/low-level-sdev.md); building for boards is the [bare-metal guide](../06-compiler-and-internals/bare-metal-guide.md). The same text appears in the IDE's completion and hover help, `sdev api --module lowlevel` and `sdev explain <name>`.
+
+#### Memory and bits
+
+Reading and writing memory, bit operations, and reaching the processor directly.
+
+| Function | v2 | What it does |
+| --- | --- | --- |
+| `ram_take(n) -> addr` | `hw.sdev` | Take n zeroed bytes of RAM and return their address. Never freed: build arenas and pools on top. |
+| `peek8(addr) -> int` | `hw.sdev` | Read the 1-byte unsigned value at addr (little-endian). Hosted runtimes simulate it; on bare metal it is the real instruction. |
+| `poke8(addr, v)` | `hw.sdev` | Write the low 8 bits of v to the 1 bytes at addr. Hosted runtimes simulate it; on bare metal it is the real instruction. |
+| `peek16(addr) -> int` | `hw.sdev` | Read the 2-byte unsigned value at addr (little-endian). Hosted runtimes simulate it; on bare metal it is the real instruction. |
+| `poke16(addr, v)` | `hw.sdev` | Write the low 16 bits of v to the 2 bytes at addr. Hosted runtimes simulate it; on bare metal it is the real instruction. |
+| `peek32(addr) -> int` | `hw.sdev` | Read the 4-byte unsigned value at addr (little-endian). Hosted runtimes simulate it; on bare metal it is the real instruction. |
+| `poke32(addr, v)` | `hw.sdev` | Write the low 32 bits of v to the 4 bytes at addr. Hosted runtimes simulate it; on bare metal it is the real instruction. |
+| `peek64(addr) -> int` | `hw.sdev` | Read the 8-byte unsigned value at addr (little-endian). Hosted runtimes simulate it; on bare metal it is the real instruction. |
+| `poke64(addr, v)` | `hw.sdev` | Write the low 64 bits of v to the 8 bytes at addr. Hosted runtimes simulate it; on bare metal it is the real instruction. |
+| `barrier()` | `hw.sdev` | Memory barrier: earlier reads and writes finish before later ones (`dmb sy` / `fence`). |
+| `asm("instruction")` | `hw.sdev` | Emit one literal assembly instruction on bare metal; ignored by hosted runtimes. |
+| `bit_and(a, b) -> int` | `hw.sdev` | Bitwise AND of two 64-bit words. |
+| `bit_or(a, b) -> int` | `hw.sdev` | Bitwise OR of two 64-bit words. |
+| `bit_xor(a, b) -> int` | `hw.sdev` | Bitwise XOR of two 64-bit words. |
+| `bit_not(a) -> int` | `hw.sdev` | Bitwise NOT of a 64-bit word. |
+| `bit_shl(a, n) -> int` | `hw.sdev` | Shift a left by n bits. |
+| `bit_shr(a, n) -> int` | `hw.sdev` | Logical shift a right by n bits. |
+| `sysreg_read("name") -> int` | `hw.sdev` | Read a system register by literal name (`mrs` on ARM64, `csrr` on RISC-V). |
+| `sysreg_write("name", v)` | `hw.sdev` | Write a system register by literal name (`msr` / `csrw`). |
+| `link_addr("symbol") -> addr` | `hw.sdev` | Address of a linker-script or runtime symbol (literal name). |
+
+#### Shapes
+
+Shapes themselves are syntax (`shape Name` … `end`, `Shape at addr`, `x.field`); see [Shapes](../02-language/low-level-sdev.md#shapes-memory-layouts).
+
+| Function | v2 | What it does |
+| --- | --- | --- |
+| `size_of(Shape) -> int` | shapes | Bytes a shape takes, padding included (a constant; needs a `shape` in the file). |
+
+#### Interrupts and the timer
+
+Define `on_interrupt(id)` to handle them. The timer is interrupt `timer_irq()` (30); software interrupts 0–15 are always enabled.
+
+| Function | v2 | What it does |
+| --- | --- | --- |
+| `on_interrupt(id)` | you write it | Define a function with this name to handle interrupts: it is called with the interrupt id (the timer is timer_irq()). |
+| `interrupts_on()` | `irq.sdev` | Let interrupts in (unmask IRQs). |
+| `interrupts_off()` | `irq.sdev` | Hold interrupts back (mask IRQs). |
+| `irq_enable(id)` | `irq.sdev` | Enable interrupt id at the controller (GICv2 / PLIC / CLINT). |
+| `irq_disable(id)` | `irq.sdev` | Disable interrupt id at the controller. |
+| `irq_trigger(id)` | `irq.sdev` | Raise software interrupt id (0-15). |
+| `wait_for_interrupt()` | `irq.sdev` | Sleep until an interrupt arrives (`wfi`). |
+| `timer_irq() -> int` | `irq.sdev` | The timer interrupt id (30). |
+| `timer_freq() -> int` | `irq.sdev` | Timer ticks per second. |
+| `timer_now() -> int` | `irq.sdev` | The current timer count. |
+| `timer_start(ticks)` | `irq.sdev` | Fire the timer interrupt after `ticks` ticks. |
+| `timer_stop()` | `irq.sdev` | Stop the timer. |
+
+#### Tasks
+
+In v2 a function passed as a value is written `ref f`; classic and `sdev:ai` pass `f`.
+
+| Function | v2 | What it does |
+| --- | --- | --- |
+| `task_spawn(ref f, arg) -> id` | `tasks.sdev` | Start a task running f(arg). Classic files pass f without `ref`. |
+| `task_yield()` | `tasks.sdev` | Let the next ready task run. |
+| `task_join(id) -> value` | `tasks.sdev` | Wait for a task to finish and return what it returned. |
+| `task_done(id) -> bool` | `tasks.sdev` | True once the task has finished. |
+| `task_id() -> int` | `tasks.sdev` | The running task id (0 is the main program). |
+| `tasks_preempt(ticks)` | `tasks.sdev` | Switch tasks on the timer every `ticks` ticks (0 turns it off). |
+
+#### Atomics and locks
+
+On 32-bit words shared by tasks and interrupt handlers. A lock is a 32-bit word that starts at 0.
+
+| Function | v2 | What it does |
+| --- | --- | --- |
+| `atomic_load(addr) -> int` | `atomic.sdev` | Read the 32-bit word at addr atomically. |
+| `atomic_store(addr, v)` | `atomic.sdev` | Write the 32-bit word at addr atomically. |
+| `atomic_add(addr, n) -> int` | `atomic.sdev` | Add n to the word at addr atomically; returns the old value. |
+| `atomic_swap(addr, v) -> int` | `atomic.sdev` | Store v at addr atomically; returns the old value. |
+| `atomic_cas(addr, expected, new) -> bool` | `atomic.sdev` | If the word at addr equals expected, store new. True when it did. |
+| `lock_try(addr) -> bool` | `atomic.sdev` | Take the lock word at addr if it is free. |
+| `lock_acquire(addr)` | `atomic.sdev` | Take the lock word at addr, yielding to other tasks while it is held. |
+| `lock_release(addr)` | `atomic.sdev` | Release the lock word at addr. |
+
+#### Arenas, pools and bytes
+
+Plain SDEV over `ram_take` and `peek`/`poke`. Running out returns 0; nothing throws.
+
+| Function | v2 | What it does |
+| --- | --- | --- |
+| `arena_new(size) -> arena` | `alloc.sdev` | A bump allocator over `size` fresh bytes. |
+| `arena_at(addr, size) -> arena` | `alloc.sdev` | A bump allocator over memory you already have. |
+| `arena_alloc(a, n) -> addr` | `alloc.sdev` | Take n zeroed bytes (8-byte aligned); 0 when the arena is full. |
+| `arena_alloc_aligned(a, n, align) -> addr` | `alloc.sdev` | Take n zeroed bytes at a power-of-two alignment; 0 when full. |
+| `arena_mark(a) -> mark` | `alloc.sdev` | Remember how full the arena is. |
+| `arena_rewind(a, mark)` | `alloc.sdev` | Free everything taken since the mark. |
+| `arena_reset(a)` | `alloc.sdev` | Free everything in the arena. |
+| `arena_used(a) -> int` | `alloc.sdev` | Bytes taken. |
+| `arena_left(a) -> int` | `alloc.sdev` | Bytes still free. |
+| `pool_new(size, count) -> pool` | `alloc.sdev` | A pool of `count` fixed-size blocks. |
+| `pool_at(addr, bytes, size) -> pool` | `alloc.sdev` | A pool of `size`-byte blocks in memory you already have. |
+| `pool_alloc(p) -> addr` | `alloc.sdev` | Take a zeroed block; 0 when the pool is empty. |
+| `pool_free(p, addr) -> int` | `alloc.sdev` | Give a block back; 0 for a foreign or already-free block. |
+| `pool_owns(p, addr) -> bool` | `alloc.sdev` | True when addr is one of the pool blocks. |
+| `pool_used(p) -> int` | `alloc.sdev` | Blocks taken. |
+| `pool_left(p) -> int` | `alloc.sdev` | Blocks free. |
+| `pool_block_size(p) -> int` | `alloc.sdev` | Bytes per block. |
+| `bytes_copy(dst, src, n)` | `alloc.sdev` | Copy n bytes. |
+| `bytes_fill(dst, v, n)` | `alloc.sdev` | Set n bytes to v. |
+| `bytes_equal(a, b, n) -> bool` | `alloc.sdev` | True when the n bytes at a and b match. |
+
+#### Talking to C
+
+Real C on bare metal (`sdev native --target … --link file.c`); `c_mock` stand-ins everywhere else.
+
+| Function | v2 | What it does |
+| --- | --- | --- |
+| `c_fn("symbol") -> fn` | `ffi.sdev` | A C function by name (link C files with `sdev native --link`). |
+| `c_call(f, [args]) -> int` | `ffi.sdev` | Call a C function with up to 8 integer or pointer arguments. |
+| `c_export(ref f)` | `ffi.sdev` | Give C an entry point named after f. |
+| `c_mock("symbol", ref f)` | `ffi.sdev` | Hosted runtimes: stand in for a C function with an sdev one. Classic files pass f without `ref`. |
+| `c_string(text) -> addr` | `ffi.sdev` | Copy text into memory as a NUL-terminated C string. |
+| `c_text(addr) -> text` | `ffi.sdev` | Read a NUL-terminated C string back as text. |
+
+#### Floats
+
+IEEE-754 doubles, bit-identical on every runtime. Built in everywhere: no `use` line.
+
+| Function | v2 | What it does |
+| --- | --- | --- |
+| `i2f(n) -> float` | built in | Integer to float. |
+| `f2i(x) -> int` | built in | Float to integer (toward zero, saturating). |
+| `fneg(x) -> float` | built in | Negate a float. |
+| `fabs(x) -> float` | built in | Absolute value of a float. |
+| `fsqrt(x) -> float` | built in | Square root. |
+| `fsin(x) -> float` | built in | Sine (bit-identical on every runtime). |
+| `fcos(x) -> float` | built in | Cosine (bit-identical on every runtime). |
+| `ftan(x) -> float` | built in | Tangent (bit-identical on every runtime). |
+| `fexp(x) -> float` | built in | e to the x. |
+| `flog(x) -> float` | built in | Natural logarithm. |
+| `fpow(x, y) -> float` | built in | x to the y. |
+| `fceil(x) -> float` | built in | Round up. |
+| `ffloor(x) -> float` | built in | Round down. |
+| `fround(x) -> float` | built in | Round to nearest, halves to even. |
+
+#### v2 libraries
+
+Write the `use` line once, near the top of a v2 file:
+
+```sdev
+use "lang/stdlib/v2/hw.sdev"
+use "lang/stdlib/v2/irq.sdev"
+use "lang/stdlib/v2/tasks.sdev"
+use "lang/stdlib/v2/atomic.sdev"
+use "lang/stdlib/v2/alloc.sdev"
+use "lang/stdlib/v2/ffi.sdev"
+```
 
 ---
 
@@ -2207,6 +3483,10 @@ messages and the CLI end to end.
 - `validateDialect(spec)` detects collisions, duplicate names, illegal operator symbols, and reserved-word clashes; `isPublishable` requires zero validation errors.
 - `canonicalize(src, dialect)` masks string literals and comments, maps identifier-position words, desugars infix dialect operators (`a <sym> b` → `fn(a, b)` up to 8 chained passes), normalizes block/assignment styles, and prepends the dialect prelude.
 - `dialectize(canonicalSrc, dialect)` runs the pipeline in reverse, and `translateDialect(src, from, to)` translates cleanly between any two dialects.
+
+##### Low-Level Words (the "Hardware & memory" group)
+
+The Dialect Studio's **Hardware & memory** group (`group: 'hardware'` in `src/lang/dialect/catalog.ts`) holds the low-level words: the keywords `shape` and `at`, and the functions `size_of`, `ram_take`, `peek8`…`peek64`, `poke8`…`poke64`, the interrupt, timer, task, atomic, lock, arena, pool, C and float functions. A dialect can rename any of them (`shape` → `layout`, `peek32` → `read32`); a word it leaves unnamed keeps its canonical spelling. Because a dialect translates straight into SDEV v2, a low-level program in a dialect runs everywhere a v2 file does, bare metal included (`sdev native --dialect metal.sdev prog.sdev --target aarch64-none`). [Low-level SDEV](../02-language/low-level-sdev.md#in-your-own-dialect) has a tested example.
 
 ##### Living Dialect Documentation
 
@@ -6656,6 +7936,42 @@ See [OCE Library Reference](../04-ai-and-causal-engine/oce-library-reference.md)
 
 ---
 
+#### 30. Low-Level SDEV: Memory, Shapes, Interrupts, Tasks and C
+
+Classic sdev has every low-level feature of SDEV v2 built in, with no `use` line: `ram_take`, `peek8`…`peek64`, `poke8`…`poke64` and `bit_*` over memory; shapes for memory layouts; `on_interrupt` and the timer; tasks; atomics and locks; arenas and pools; C calls; and exact floats. Hosted runtimes (the IDE, `sdev run`, Python) simulate memory and interrupts. `sdev native file.sdev --target aarch64-none` (or `riscv64-none`) builds the same file for a board with no operating system.
+
+How classic writes them:
+
+| | Classic |
+| --- | --- |
+| A shape | `shape Reg ::` … `;;`, one `name type` field per line (`u8`–`u64`, `i8`–`i64`, an earlier shape, `[N] type`, `… at OFF`) |
+| A view | `forge r be Reg at addr` |
+| A field | `r.ctrl` to read, `r.ctrl be 7` to write |
+| An interrupt handler | `conjure on_interrupt(id) :: … yield 0 ;;` |
+| A function as a value | `task_spawn(work, 10)`, `c_mock("add3", fake_add3)` (no `ref`) |
+
+```sdev
+shape Counter ::
+  hits u32
+  last u16
+  flags u8
+;;
+
+forge c be Counter at ram_take(size_of(Counter))
+c.hits be 41
+c.hits be c.hits + 1
+c.last be 0xBEEF
+speak(c.hits)
+speak(c.last)
+speak(size_of(Counter))
+```
+
+This prints `42`, `48879` and `8`, exactly as the v2 and `sdev:ai` versions of the same program do.
+
+Read [Low-level SDEV](../02-language/low-level-sdev.md) for the guide (every example in classic, v2 and `sdev:ai`), the [low-level function reference](../02-language/low-level-reference.md) for every function, and the [bare-metal guide](../06-compiler-and-internals/bare-metal-guide.md) for building for boards.
+
+---
+
 
 ### Python feature-parity reference
 
@@ -7185,6 +8501,7 @@ source ─► understander ─► v1 lexer/parser/interpreter/bytecode VM
           ┌──────────────── Track B: Zero-Host & Native ────────────┐
 source ─► bin/sdev-vm (native C Seed VM + embedded driver, no Node/Wasm)
        └─► codegen_x64 (.sdev/.mjs) / pe.mjs ─► Linux ELF or Windows .exe
+       └─► codegen-baremetal (+ aarch64 / riscv64 machines) ─► bare-metal ELF for QEMU virt or a board
 ```
 
 **Track A (Browser IDE & WASM):** Runs the v1 TypeScript interpreter/bytecode VM and the self-hosted v2 compiler on the hand-written WebAssembly Seed VM (`src/lang-bridge/seed/seed.wat` → `public/wasm/sdev-seed.wasm`).
@@ -7193,6 +8510,7 @@ source ─► bin/sdev-vm (native C Seed VM + embedded driver, no Node/Wasm)
 - `bin/sdev-vm` (`src/lang-bridge/native/sdev-vm.c` + `driver-embedded.h`) runs `.sdev` and `.sdevc` programs with zero Node.js or WebAssembly runtime.
 - `bin/sdev-driver` + `lang/native/codegen_x64.sdev` / `build.sdev` / `src/lang-bridge/native/codegen-x64.mjs` / `runtime.s` emit static x86-64 Linux ELF binaries with zero libc.
 - `src/lang-bridge/native/pe.mjs` + `lang/native/pe_x64.sdev` emit zero-cost 64-bit Windows PE/COFF (`.exe`) executables directly without MSVC/GCC/Clang.
+- `sdev native --target aarch64-none` / `riscv64-none` (`src/lang-bridge/native/codegen-baremetal.mjs`) build bare-metal ARM64 and RISC-V programs: no operating system, `peek`/`poke`, shapes, interrupts, tasks, atomics and C as real instructions. See [Low-level SDEV](../02-language/low-level-sdev.md) and the [bare-metal guide](../06-compiler-and-internals/bare-metal-guide.md).
 
 ```bash
 node scripts/sdev-native.mjs program.sdev -o program
@@ -7427,8 +8745,9 @@ the hook must explicitly return `yep`.
 | Personal SDEV | `/dialects`, `/extensions`, `/libraries`, `/explore`, `/my` — `#⟨sdev⟩` signatures & `@user/lib` registry |
 | Self-Hosted Stdlib & Web | `lang/stdlib/v2/*` (21 modules), `lang/web/*` (HTML5/CSS3/client-JS rendering `sdev-website.sdev`), `lang/stdlib/v2/oce.sdev` (OCE Causal Engine) |
 | Understanding Agent | `lang/agent/*` — SDEV-first understanding rules, `sdev:ai` (`!#ai`), Micro-Brain, WebLLM, Ollama/LM Studio, `sdev-agent` |
-| API Registry & Linter | `src/lang/registry/api-registry.ts` (881 APIs), `src/lang/linter.ts` (`SDEV001`–`SDEV015`), `lang/formatter/formatter.sdev` |
+| API Registry & Linter | `src/lang/registry/api-registry.ts` (1149 APIs), `src/lang/linter.ts` (`SDEV001`–`SDEV015`), `lang/formatter/formatter.sdev` |
 | Zero-Host & Native | `bin/sdev-vm` (native C Seed VM), `bin/sdev-driver` (self-compiled ELF), `pe.mjs` / `pe_x64.sdev` (Windows `.exe`), WASI 0.2 `.wit`/`.wasm` |
+| Low-level & Bare Metal | shapes, `peek`/`poke`, interrupts, tasks, atomics, arenas, C and floats in every version (`lang/stdlib/v2/hw\|irq\|tasks\|atomic\|alloc\|ffi.sdev`, `src/lang/builtins/lowlevel.ts`, Python); `sdev native --target aarch64-none\|riscv64-none` |
 | Desktop, VS Code, CLI & MCP | `electron/`, `extension/` (`sdev-language.vsix`), `cli/` (`bin/sdev.mjs`), `supabase/functions/mcp/` |
 | Single-file JS/Python | `public/sdev-interpreter.js`, `public/sdev-interpreter.py` |
 | 26-language keyword translator | `lang/translator/translator.sdev`, `src/lang/translator.ts` |
@@ -7441,11 +8760,14 @@ the hook must explicitly return `yep`.
 npm test                                 # 22 pure-SDEV suites (scripts/test-all.sdev)
 npm run test:oce-parity                  # OCE parity across v2 VM, native, classic, Python (8/8)
 npm run test:v2-diagnostics              # v2 pre-flight diagnostics & list + checks
-npm run test:registry                    # 881 APIs, SDEV001..SDEV015, Studio & Chrono (93 checks)
+npm run test:registry                    # 1149 APIs, SDEV001..SDEV015, Studio & Chrono (93 checks)
 npm run test:tdd-features                # Live Scratchpad, Benchmarking, Literate Notebooks
 npm run test:understander-docs           # Regression gate over all documented examples
 npm run test:ml                          # ML stack & M15 checkpoints executed end to end
 npm run test:native                      # x86-64 Linux ELF backend (81/81 via WSL)
+npm run test:lowlevel-parity             # low-level features identical in v2, classic and Python
+npm run test:lowlevel-docs               # every low-level and bare-metal doc example, on every runtime
+npm run test:native-aarch64              # bare-metal ARM64 on QEMU virt (and test:native-riscv64)
 ```
 
 ---
@@ -7624,7 +8946,8 @@ Per project architecture rules, the understander executes its **SDEV-written eng
 
 1. **Working Code Stays Byte-Identical (`asWritten()`):** Real SDEV keywords and runtime functions are never rewritten. A v1 file that parses cleanly with all names defined is left untouched; v2 files compile directly as written before the understander ever runs.
 2. **Board Isolation (`board "<id>"`):** `maskBoardBlocks()` (`src/lang/agent/boards.ts`) sets `board` blocks aside before sdev rules run, routing them to the hardware reader (`src/lang/hardware/understand.ts`).
-3. **Never Break Working Code:** If an understander reading fails to compile or execute, SDEV falls back to the author's original file. The regression gate `npm run test:understander-docs` verifies this across all documented code blocks.
+3. **Shape Isolation (memory layouts):** `maskShapes()` (`src/lang/agent/shapes.ts`) sets shape blocks aside like board blocks: classic `shape Name ::` … `;;` and v2 `shape Name` … `end`. Each view `Shape at addr` becomes a stand-in call while the rest of the file is read, so a loose line is read without touching a layout. The blocks and views come back in the form they were written in. A reading that loses one falls back to the author's file, and a file whose shapes are wrong is left as written so the author sees the shape error. See [Low-level SDEV](../02-language/low-level-sdev.md#when-the-understander-reads-your-file).
+4. **Never Break Working Code:** If an understander reading fails to compile or execute, SDEV falls back to the author's original file. The regression gate `npm run test:understander-docs` verifies this across all documented code blocks.
 
 ---
 
@@ -8213,8 +9536,9 @@ When the understanding agent or human-language translator rewrites a file:
 | **Problems** (`IdeProblems`) | `Ctrl+Shift+M` | Real-time static linter diagnostics (`SDEV001`–`SDEV015`) with line jump and quick fixes. |
 | **AI Doctor** (`IdeAssistantPanel`) | Activity Bar | Automated error diagnosis and repair routing through local LLM servers (`callLocalFix`), website AI (`sdev-fix`), or deterministic SDEV structural rules (`sdevUnderstand`, `sdevCloseBlocks`, `sdevCloseAiBraces`). |
 | **Hardware** (`HardwarePanel`) | Activity Bar | Board picker (30 MCUs), Arduino Library Manager search (10,232 libraries), cloud/CLI compile, Web Serial / WebUSB flashing, and **In-Browser Hardware Simulator**. |
-| **Runtime & API Explorer** | `F1` on symbol | Searchable browser for all 881 canonical APIs across 16 modules, target badges (`v1`, `WASM`, `x64`, `WEB`, `CLI`, `MCU`), and `SDEV001`–`SDEV015` diagnostic reference. |
+| **Runtime & API Explorer** | `F1` on symbol | Searchable browser for all 1149 canonical APIs across 17 modules, target badges (`v1`, `WASM`, `x64`, `WEB`, `CLI`, `MCU`), and `SDEV001`–`SDEV015` diagnostic reference. |
 | **Live Classroom & Pair Rooms** | Activity Bar | Real-time collaborative editing and shared execution output (`LiveClassroomPanel`). |
+| **Views** (`ProgramViewsPanel`) | Activity Bar | The open program as the parts of an app (**Inside the app**, with live values from **Look inside**) and in your personal dialect; every edit writes canonical sdev v2 back to the editor (see [One program, every view](#one-program-every-view-srclangviews)). |
 | **Personal sdev** | Activity Bar | Switch active dialect, install `@user/lib` packages, toggle extensions, and export dialect docs (`PersonalPanel`). |
 | **Settings** (`IdeSettingsPanel`) | Activity Bar | Font size/family, tab size, word wrap, auto-save, 5 IDE themes (`Sky Dark`, `Midnight`, `Open Sky`, `Sunset`, `Cloud`), AI Brain settings, and runtime toggle. |
 
@@ -8308,6 +9632,60 @@ Open it from the graduation-cap button in the activity bar, or from **Open Conce
 - comments and strings never count as concepts;
 - progress is kept per user;
 - the translated v2 programs print exactly what the v1 originals print.
+
+##### One program, every view (`src/lang/views/`)
+
+Text, your personal dialect and the block view are three ways to read and
+edit **one** program: its canonical sdev v2 text. Open **Views** in the
+activity bar (the blocks icon). It loads only when you open it.
+
+- **Inside the app** shows the program as the inside of the app it makes.
+  Each statement is a part with editable slots:
+  - a `set` is a **box** with the name on its tab and what it holds;
+  - a `say` is a **screen**;
+  - an `if` is a **fork** with *yes*, *or else, is* and *otherwise* lanes
+    (**+ otherwise** adds an `else`);
+  - `for each` and `repeat while` are **loops**;
+  - a function is a **machine** that *takes* its parameters;
+  - a `kind` is a **blueprint** and `attempt … rescue` is a **safety net**;
+  - comments are **notes**.
+
+  You can add, remove and move parts. Each edit prints the program again as
+  canonical v2 and puts it in the editor. Lines you did not touch stay exactly
+  as they were, including their spacing and their `# comments`.
+- **Look inside** runs the program once in the v2 engine and puts what
+  happened on the parts:
+  - the app's screen output, or where it stopped;
+  - the values each box held (a list or tome shows its size);
+  - the lines each screen showed;
+  - how many times each fork lane was taken;
+  - each loop's turns and items;
+  - how many times each machine was used.
+
+  After you edit, the old values stay faded until you look again. The program
+  is not changed: `inside.ts` runs an instrumented copy that adds marker
+  `say` lines, and `npm run test:inside` checks that this copy prints exactly
+  what the program prints.
+- Anything the blocks cannot show stays as a **text island**, editable as text.
+  That covers `make … end` lambdas, lines with unusual spacing, unbalanced
+  blocks and lines from other editions. A line only becomes a block when
+  printing the block gives back that exact line.
+- **Your dialect** (the tab is named after it) shows the same program in your
+  active personal dialect. **Apply** turns your changes back into canonical
+  sdev. Lines whose dialect text you did not change keep their canonical text
+  byte for byte. Only new or edited lines are translated.
+
+`readBlocks`/`printBlocks` (`blocks.ts`) and `dialectView`/`fromDialectEdit`
+(`sync.ts`) are pure functions that any visual design can build on. The panel
+the **Inside the app** look is one design built on them;
+`lookInside` (`inside.ts`) adds the live values.
+
+`npm run test:views` is the gate. It reads every `.sdev` file in the
+repository and every ```` ```sdev ```` docs cell (more than 2,200 programs).
+Each must round-trip text → blocks → text byte for byte. Each v2 program must
+also round-trip text → Сдев → text. Edits must change only what they touch,
+and edited programs must still parse. More than 99% of the lines in v2
+programs show as blocks rather than text islands.
 
 ##### `.sdevbook` notebooks and runnable docs (`src/lang/tools/book.ts`)
 
@@ -8466,11 +9844,11 @@ When running `sdev run` without a file argument inside a project root, the CLI a
 | `sdev run [file]` | Execute a program (supports `--runtime v1\|v2`, `--dialect`, `--lang`, `--messages en\|bg\|es\|fr\|de` for error messages, `--no-ext`, `--agent`, `--brain`, `--no-agent`, `--explain`). |
 | `sdev edit <file>` (alias `ide`) | Open the built-in full-screen terminal editor. |
 | `sdev repl` | Start an interactive SDEV session. |
-| `sdev check <file>` | Parse source and report syntax errors without running. |
+| `sdev check <file>` | Parse source and report syntax errors without running, shape mistakes included (classic and v2). |
 | `sdev lint <file> [--target <t>]` | Run the target-aware static linter (`v1 \| v2-wasm \| native-x64 \| arduino-cpp \| web`). |
-| `sdev api [query]` | Search the 881-entry Canonical API Registry (`--module <m>`, `--target <t>`). |
+| `sdev api [query]` | Search the 1149-entry Canonical API Registry (`--module <m>`, `--target <t>`; low-level built-ins: `--module lowlevel`, `--target bare-metal`). |
 | `sdev explain <CODE\|name>` | Explain a diagnostic code (`SDEV001`–`SDEV015`) or API signature. |
-| `sdev doctor` | Verify SDEV home, runtime assets, seed VM, local toolchain, and API registry health. |
+| `sdev doctor` | Verify SDEV home, runtime assets, seed VM, local toolchain (the ARM64 and RISC-V cross toolchains too), and API registry health. |
 | `sdev ast <file>` | Print the parsed AST as JSON. |
 | `sdev fmt <file> [-w]` | Format SDEV source (`-w` writes in place). |
 | `sdev watch <file>` | Re-run automatically when the file changes on disk. |
@@ -8519,7 +9897,11 @@ language-servers = ["sdev"]
 | `sdev compile <file> [-o out]` | Compile source to an `SDEVC4` bytecode container (`.sdevc`). |
 | `sdev run-bc <file.sdevc>` | Execute a compiled `.sdevc` container on the Seed VM. |
 | `sdev disasm <file>` | Disassemble bytecode into human-readable instructions. |
-| `sdev native <file> [-o out]` | Compile to a standalone native binary (`--emit-asm` emits `.s` assembly; supports `--target windows` / `--format pe` via `scripts/sdev-native.mjs`). |
+| `sdev native <file> [-o out]` | Compile to a standalone native Linux binary for this machine, or another with `--target x64` / `--target arm64` (AArch64; uses the `aarch64-linux-gnu-` binutils on x86-64 hosts). `--emit-asm` writes the `.s` for that target; Windows `.exe` output is `scripts/sdev-native.mjs --target windows`. |
+| `sdev native <file> --target aarch64-none` | Bare-metal ARM64 ELF for QEMU `virt` or a board (`--linker-script <file.ld>`, `--bin <flat.bin>`, `--no-semihost`). The runtimes ship inside the CLI; the cross toolchain is LLVM (`llvm-mc`, `ld.lld`) or the architecture's binutils. See the [bare-metal guide](../06-compiler-and-internals/bare-metal-guide.md). |
+| `sdev native <file> --target riscv64-none` | Bare-metal RISC-V (RV64, machine mode) ELF, same options. |
+| `sdev native <file> --link <file.c\|.o\|.a>` | Link C code for `c_fn` / `c_call` / `c_export` on bare metal (repeatable; `--cc` picks the C compiler). |
+| `sdev native <file> --emit-v2` | `sdev native` builds classic and `!#ai` files by translating them to v2; this writes the translation as `<file>.v2.sdev`. |
 
 ##### Files, Dialects, Extensions & Libraries
 
@@ -8563,7 +9945,7 @@ Implemented in `cli/editor.ts` with syntax highlighting, line numbers, and a sta
 ---
 
 
-### Canonical API Registry (881 entries) & static linter (`SDEV001`–`SDEV015`)
+### Canonical API Registry (1149 entries) & static linter (`SDEV001`–`SDEV015`)
 
 _Source: `docs/05-ide-and-tooling/api-registry-and-linter.md`_
 
@@ -8576,8 +9958,9 @@ SDEV provides a single machine-checked catalogue of every built-in function, tar
 
 #### 1. Canonical API Registry (`src/lang/registry/api-registry.ts`, `lang/registry/registry.sdev`)
 
-- **Coverage:** **881 canonical API entries** across **16 modules** (`core`, `text`, `list`, `tome`, `math`, `matrix`, `graphics`, `turtle`, `ui`, `web`, `leaflet`, `kernel`, `hardware`, `ml`, `ffi`, `webgpu`).
-- **Execution Targets (`ApiTarget`):** `v1`, `v2-wasm`, `native-x64`, `browser`, `cli`, `hardware`.
+- **Coverage:** **1149 canonical API entries** across **17 modules** (`core`, `text`, `list`, `tome`, `math`, `matrix`, `graphics`, `turtle`, `ui`, `web`, `leaflet`, `kernel`, `hardware`, `ml`, `ffi`, `webgpu`, `lowlevel`).
+- **Execution Targets (`ApiTarget`):** `v1`, `v2-wasm`, `native-x64`, `browser`, `cli`, `hardware`, `bare-metal` (`sdev native --target aarch64-none` / `riscv64-none`; every `lowlevel` entry carries it).
+- **Low-level module:** `lowlevel` holds the 87 low-level built-ins (memory, shapes, interrupts, tasks, atomics, arenas, C, floats). They are generated from `src/lang/registry/builtin-docs.ts` (category `lowlevel`), the same source as the IDE's completion and hover and the [low-level function reference](../02-language/low-level-reference.md); `sdev api --module lowlevel` lists them.
 - **Metadata per Entry:** `name`, `aliases`, `module`, `signature`, `params`, `returns`, `description`, `example`, `sinceVersion`, optional `deprecated`, `targets`, and `status` (`implemented` | `partial` | `planned`).
 - **Typo & Alias Suggestions:** `suggestNearestApis()` uses Damerau-Levenshtein distance (powered by `lang/registry/registry.sdev` and `lang/linter/linter.sdev`) plus `COMMON_API_ALIASES` so foreign idioms like `println`, `console.log`, `len`, `filter`, `reduce`, or `fillrect` immediately suggest `speak`, `measure`, `sift`, `fold`, or `rect`.
 
@@ -8628,7 +10011,7 @@ Runs live in the IDE **Problems** panel and via `sdev lint <file> --target <targ
 ##### Verification
 
 ```bash
-npm run test:registry      # Verifies 881 APIs, Damerau-Levenshtein suggestions, SDEV001..SDEV015, quick-fixes, Studio (93 checks)
+npm run test:registry      # Verifies 1149 APIs, Damerau-Levenshtein suggestions, SDEV001..SDEV015, quick-fixes, Studio (93 checks)
 npm run test:formatter     # Pure-SDEV formal formatter test suite (8 cases)
 npm run test:formatter-ts  # TypeScript formatter test suite
 ```
@@ -8683,16 +10066,19 @@ npm run desktop:package   # Linux x64 standalone package in electron-release/
 #### 3. VS Code Extension (`extension/`)
 
 - **Capabilities:**
-  - Syntax highlighting (`extension/syntaxes/sdev.tmLanguage.json`) for `.sdev` and `.sdv` across v1, v2 Prism, `js { ... }` blocks, `board "<id>" { ... }` hardware sketches, ML/LLM stdlib, and FFI/CUDA/WebGPU.
-  - 34 snippets (`extension/snippets/sdev.json`) across both dialects.
+  - Syntax highlighting (`extension/syntaxes/sdev.tmLanguage.json`) for `.sdev` and `.sdv` across v1, v2 Prism, `js { ... }` blocks, `board "<id>" { ... }` hardware sketches, ML/LLM stdlib, FFI/CUDA/WebGPU, and the low-level words (shapes and their field types, `peek`/`poke`, interrupts, tasks, atomics, arenas, C).
+  - 47 snippets (`extension/snippets/sdev.json`) across both dialects, low-level ones included (`shape`, interrupt handler, task, lock, arena, C call).
   - Bundled execution runtimes inside `extension/interpreter/`: `sdev-cli.mjs` (full dialect/understander/v1/v2 CLI), `sdev-interpreter.js`, `sdev-interpreter.py`, `sdev-native.cjs`, `sdev-v2.cjs`, `sdev-seed.wasm`, and `runtime.s`.
 - **Commands:**
   - `sdev: Run File` (`Ctrl+Enter` / `Cmd+Enter`)
   - `sdev: Run File with v2` (`Ctrl+Alt+Enter` / `Cmd+Alt+Enter`)
   - `sdev: Run Selection` (`Ctrl+Shift+Enter` / `Cmd+Shift+Enter`)
-  - `sdev: Build Native Executable (x86-64)`
+  - `sdev: Build Native Executable` (for the target in `sdev.native.target`)
+  - `sdev: Build Native Executable for…` (asks: x86-64, bare-metal ARM64 `aarch64-none` or bare-metal RISC-V `riscv64-none`)
+  - `sdev: Check Syntax / Cortex Types & Effects`, `sdev: Format File`, `sdev: Check for Updates`
   - `sdev: Open Online Playground`
   - `sdev: Open Documentation`
+- **Native settings:** `sdev.native.target` (`x86-64`, `aarch64-none` or `riscv64-none`) and `sdev.native.link` (C files linked into bare-metal builds with `--link`). The bundled CLI carries the bare-metal runtimes, so only a cross toolchain (and QEMU to run without a board) is needed; see the [bare-metal guide](../06-compiler-and-internals/bare-metal-guide.md).
 
 ---
 
@@ -8728,7 +10114,7 @@ _Source: `cli/README.md`_
 One binary with everything the web IDE can do.
 
 ```
-npm run cli:build      # -> bin/sdev.mjs (+ sdev-seed.wasm, runtime.s)
+npm run cli:build      # -> bin/sdev.mjs (+ sdev-seed.wasm, runtime.s, runtime-arm64.s)
 node bin/sdev.mjs help
 ```
 
@@ -8956,11 +10342,16 @@ Official VS Code support for the **sdev** programming language — both tracks:
 - 🔌 **Hardware sketches** — `board "uno" { … }` blocks highlighted, with a ready-made snippet
 - 🧠 **ML / LLM stdlib** highlighting — tensors, autograd, transformers, training, self-evolution,
   plus the FFI / CUDA / WebGPU accelerators
-- 🧩 **34 snippets** across both dialects
+- 🔩 **Low-level sdev** highlighting in every version — shapes (`shape Uart ::`, `shape Uart`, `!#ai` `s Uart {`),
+  `Shape at addr` views, `u8`…`i64` fields, and the memory, interrupt, task, atomic, arena/pool, C-interop
+  and float built-ins
+- 🧩 **47 snippets** across both dialects (shapes, views, interrupt handlers, tasks, arenas, C calls)
 - ⚡ **Run File** — `Ctrl+Enter` / `Cmd+Enter` (targets the dialect set in `sdev.dialect`)
 - 🚀 **Run with v2** — `Ctrl+Alt+Enter` compiles with the self-hosted compiler and runs the bytecode
   on the bundled seed VM (with `read_file`, `write_file` and `http_get` wired to the host)
-- 🛠 **Build Native Executable** — emits x86-64 GNU assembly and links a static binary
+- 🛠 **Build Native Executable** — a static x86-64 Linux binary, or a bare-metal ARM64 / RISC-V ELF
+  (`sdev.native.target`, or pick with **Build Native Executable for…**); classic, v2 and `!#ai` files
+  alike, with C files linked from `sdev.native.link`. The bare-metal runtimes travel inside the bundled CLI.
 - ✂️ **Run selection** — `Ctrl+Shift+Enter` / `Cmd+Shift+Enter`
 - 📦 **Everything bundled** — v1 JS interpreter, v1 Python interpreter, the v2 seed VM (`.wasm`),
   the self-hosted compiler driver, and the unified CLI (`bin/sdev.mjs` synced by `node scripts/release.mjs` from `release.json`). Only Node.js is required.
@@ -8975,7 +10366,8 @@ See also: [Desktop App, VS Code & MCP](../05-ide-and-tooling/desktop-vscode-and-
 | `sdev: Run File`                            | `Ctrl+Enter` / `Cmd+Enter`             |
 | `sdev: Run File with v2`                    | `Ctrl+Alt+Enter` / `Cmd+Alt+Enter`     |
 | `sdev: Run Selection`                       | `Ctrl+Shift+Enter` / `Cmd+Shift+Enter` |
-| `sdev: Build Native Executable (x86-64)`    | (Command Palette)                      |
+| `sdev: Build Native Executable`             | (Command Palette)                      |
+| `sdev: Build Native Executable for…`        | (Command Palette — pick the machine)   |
 | `sdev: Open Online Playground`              | (Command Palette)                      |
 | `sdev: Open Documentation`                  | (Command Palette)                      |
 
@@ -8987,8 +10379,10 @@ See also: [Desktop App, VS Code & MCP](../05-ide-and-tooling/desktop-vscode-and-
 | `sdev.runner`            | `bundled` | v1 runtime: `bundled`, `node`, or `python`                          |
 | `sdev.nodePath`          | `node`    | Path to the `node` executable                                       |
 | `sdev.pythonPath`        | `python3` | Path to the Python executable (`python` runner)                     |
-| `sdev.native.assembler`  | `as`      | Assembler for native builds                                         |
-| `sdev.native.linker`     | `ld`      | Linker for native builds                                            |
+| `sdev.native.target`     | `x86-64`  | `x86-64`, `aarch64-none` or `riscv64-none`                          |
+| `sdev.native.link`       | `[]`      | C files linked into bare-metal builds (`c_fn` / `c_call`)           |
+| `sdev.native.assembler`  | `as`      | Assembler for x86-64 builds                                         |
+| `sdev.native.linker`     | `ld`      | Linker for x86-64 builds                                            |
 | `sdev.native.outputDir`  | *(empty)* | Output folder for native builds (empty = next to the source)        |
 
 #### Quickstart
@@ -10560,6 +11954,435 @@ All core language tools — HTML5/CSS3/client-JS web toolkit (`lang/web/*` power
 ---
 
 
+### Bare-metal SDEV — ARM64 and RISC-V boards
+
+_Source: `docs/06-compiler-and-internals/bare-metal-guide.md`_
+
+<!-- sdevbook: v1 -->
+
+
+#### Building SDEV programs for ARM64 and RISC-V boards with no operating system
+
+---
+
+`sdev native --target aarch64-none` and `--target riscv64-none` turn an SDEV program into a bare-metal ELF: no operating system and no C library, just your program, a small runtime and the hardware. It boots on QEMU's `virt` board, or on a real board once you give it the board's memory map.
+
+The language is the same everywhere. A program that runs in the IDE runs on the board, and prints the same thing. This page covers what is different: building, booting, the hardware underneath, and linking C. For the language itself (shapes, interrupts, tasks, atomics, allocators, floats) read [Low-level SDEV](../02-language/low-level-sdev.md) first.
+
+> Every example on this page is tested. `npm run test:lowlevel-docs` boots each one on QEMU for every architecture it names, and runs it on the hosted runtimes too unless it touches real devices.
+
+#### Table of Contents
+
+1. [What you need](#what-you-need)
+2. [Your first program](#your-first-program)
+3. [The boards](#the-boards)
+4. [Talking to devices](#talking-to-devices)
+5. [Interrupts and the timer](#interrupts-and-the-timer)
+6. [Tasks, atomics and memory](#tasks-atomics-and-memory)
+7. [Floats](#floats)
+8. [Talking to C](#talking-to-c)
+9. [Classic and `sdev:ai` files](#classic-and-sdevai-files)
+10. [Real boards](#real-boards)
+11. [What bare metal does not do](#what-bare-metal-does-not-do)
+12. [How the runtime is built](#how-the-runtime-is-built)
+13. [Speed](#speed)
+14. [Testing](#testing)
+
+---
+
+#### What you need
+
+| Tool | For | Install (Debian/Ubuntu) |
+| --- | --- | --- |
+| An assembler and linker | every build | `llvm` and `lld` (`llvm-mc`, `ld.lld`: both architectures), or `binutils-aarch64-linux-gnu` / `binutils-riscv64-linux-gnu` |
+| `objcopy` | `--bin` flat binaries | comes with either of the above (`llvm-objcopy`) |
+| A C compiler | `--link file.c` | `clang` (both architectures), or `gcc-aarch64-linux-gnu` / `gcc-riscv64-linux-gnu` |
+| QEMU | running without a board | `qemu-system-arm` (gives `qemu-system-aarch64`) and `qemu-system-misc` (gives `qemu-system-riscv64`) |
+
+`sdev doctor` lists the cross toolchains it finds. The runtimes, linker scripts and `sdev.h` ship inside the CLI (and the VS Code extension's copy of it), so nothing else is needed.
+
+---
+
+#### Your first program
+
+```sdev v2 aarch64 riscv64
+say "hello from the board"
+set total to 0
+for i in range(11)
+  set total to total + i
+end
+say "1 + 2 + ... + 10 = " + str(total)
+```
+
+```text output
+hello from the board
+1 + 2 + ... + 10 = 55
+```
+
+Build it and boot it:
+
+```bash
+# ARM64
+sdev native hello.sdev --target aarch64-none -o hello.elf
+qemu-system-aarch64 -M virt -cpu cortex-a53 -nographic -semihosting -monitor none -kernel hello.elf
+
+# RISC-V
+sdev native hello.sdev --target riscv64-none -o hello.elf
+qemu-system-riscv64 -M virt -bios none -nographic -monitor none -kernel hello.elf
+```
+
+`say` writes to the board's serial port, which QEMU shows in your terminal. When the program ends, QEMU exits: through semihosting on ARM64, through the `virt` board's test device on RISC-V. The exit code is the program's (0, or one of the [error codes](#what-bare-metal-does-not-do)).
+
+In VS Code, **sdev: Build Native Executable for…** asks for the target (or uses `sdev.native.target`).
+
+---
+
+#### The boards
+
+The default memory maps are QEMU's `virt` boards:
+
+| | ARM64 (`aarch64-none`) | RISC-V (`riscv64-none`) |
+| --- | --- | --- |
+| CPU mode | EL1 (dropped from EL2 if started there), MMU and caches on | machine mode, no firmware (`-bios none`) |
+| RAM | `0x4000_0000`, 128 MiB | `0x8000_0000`, 128 MiB |
+| Serial port | PL011 at `0x0900_0000` | 16550 at `0x1000_0000` |
+| Interrupt controller | GICv2: distributor `0x0800_0000`, CPU interface `0x0801_0000` | CLINT `0x0200_0000` (timer, software), PLIC `0x0c00_0000` (devices) |
+| Timer | Arm generic timer, 62.5 MHz on QEMU | CLINT `mtime`, 10 MHz |
+| Ending the program | semihosting | SiFive test device at `0x0010_0000` |
+| Linker script | `aarch64-virt.ld` | `riscv64-virt.ld` |
+
+Your program can ask for any of these with `link_addr("name")`, so code does not hard-wire them:
+
+```sdev v2 aarch64 nohost
+say link_addr("__uart_base") is 0x0900_0000
+say link_addr("SDEV_MAX_TASKS")
+say sysreg_read("cntfrq_el0")
+```
+
+```text output
+1
+8
+62500000
+```
+
+`link_addr` takes the name of any symbol the linker script or runtime defines (`__ram_start`, `__ram_end`, `__heap_start`, `__uart_base`, `__gicd_base`, `__clint_base`, `__plic_base`, `SDEV_MAX_TASKS`, …). `sysreg_read("name")` and `sysreg_write("name", v)` are `mrs`/`msr` on ARM64 and `csrr`/`csrw` on RISC-V. Both need the name written as a literal, because it becomes part of the instruction:
+
+```sdev v2 riscv64 nohost
+say sysreg_read("mhartid")
+set _ to sysreg_write("mscratch", 4321)
+say sysreg_read("mscratch")
+```
+
+```text output
+0
+4321
+```
+
+---
+
+#### Talking to devices
+
+A device is memory at a fixed address, so a [shape](../02-language/low-level-sdev.md#shapes-memory-layouts) describes it. This is a driver for the ARM board's PL011 serial port: `dr` is the data register, and bit 5 of `fr` (at offset `0x18`) says the transmit queue is full.
+
+```sdev v2 aarch64 nohost
+shape Pl011
+  dr u32
+  fr u32 at 0x18
+end
+
+set uart to Pl011 at link_addr("__uart_base")
+to send with c
+  while bit_and(uart.fr, 32) is not 0
+    set _ to 0
+  end
+  set uart.dr to c
+  return 0
+end
+
+set _ to send(79)
+set _ to send(75)
+set _ to send(10)
+```
+
+```text output
+OK
+```
+
+The RISC-V board's 16550 is laid out differently: one byte per register, and bit 5 of the line status register (offset 5) says the transmitter can take a byte.
+
+```sdev v2 riscv64 nohost
+shape Ns16550
+  thr u8
+  lsr u8 at 5
+end
+
+set uart to Ns16550 at link_addr("__uart_base")
+to send with c
+  while bit_and(uart.lsr, 32) is 0
+    set _ to 0
+  end
+  set uart.thr to c
+  return 0
+end
+
+set _ to send(79)
+set _ to send(75)
+set _ to send(10)
+```
+
+```text output
+OK
+```
+
+Each field access is one load or store of the field's width. Device memory is mapped uncached, so every read really reaches the device. Use `barrier()` when the order of two accesses matters to a device that watches both.
+
+Hosted, the same driver runs over simulated memory: the IDE can check its logic, though nothing appears on a serial port.
+
+---
+
+#### Interrupts and the timer
+
+Interrupt ids are the same on both architectures:
+
+| Id | ARM64 | RISC-V |
+| --- | --- | --- |
+| 0–15 | GIC software-generated interrupts | software interrupts (a pending mask over the CLINT's) |
+| 30 | the Arm generic timer | the CLINT timer (`mtimecmp`) |
+| 32 + n | GIC shared interrupt n (the PL011 is 33) | PLIC source n (the 16550 is source 10, id 42) |
+
+`timer_irq()` is 30 and `timer_freq()` is the board's timer frequency, so the [interrupt examples in the language guide](../02-language/low-level-sdev.md#interrupts-and-the-timer) run unchanged on both. A device interrupt works the same way. Here the RISC-V serial port raises "transmitter empty" as soon as its interrupt-enable register asks for it, and the handler turns it off again:
+
+```sdev v2 riscv64 nohost
+set uart to 0x1000_0000
+to on_interrupt with id
+  say "irq " + str(id)
+  set _ to poke8(uart + 1, 0)
+  return 0
+end
+
+set _ to irq_enable(42)
+set _ to poke8(uart + 1, 2)
+set _ to wait_for_interrupt()
+say "woke"
+set _ to interrupts_on()
+say "done"
+```
+
+```text output
+woke
+irq 42
+done
+```
+
+`wait_for_interrupt()` wakes on a pending interrupt even while interrupts are off, the way the hardware does; the handler runs only once `interrupts_on()` lets it.
+
+- The handler runs with interrupts masked, on the interrupted task's stack.
+- A device interrupt with no `on_interrupt` in the program is switched off at the controller, so it cannot storm.
+- The timer fires once per `timer_start(ticks)`. A handler that does not restart or stop it is called again as soon as it returns, which is what the hardware does.
+
+---
+
+#### Tasks, atomics and memory
+
+- **Tasks:** up to `SDEV_MAX_TASKS` (8) at once, the main program included, each with a 16 KiB stack. `task_yield()` switches with a supervisor call (`svc #0` / `ecall`). `tasks_preempt(ticks)` also switches every `ticks` timer counts. A switch saves the whole register file, floating-point registers included, so C code running in a task is safe.
+- **Atomics** are `ldaxr`/`stlxr` (ARM64) and `amo*`/`lr.w`/`sc.w` (RISC-V) on 32-bit words. Locks spin by yielding to the next task. The ARM64 runtime turns the MMU on before your program starts, because exclusive loads and stores are only dependable on normal, cached memory.
+- **Memory:** `ram_take(n)` and the runtime's own text and lists come from one zeroed bump heap between the end of your program and the end of RAM. It is never freed, so build an [arena or pool](../02-language/low-level-sdev.md#arenas-and-pools) on it for memory you give back. Running out stops the program with `sdev: out of memory`.
+
+---
+
+#### Floats
+
+Floats are IEEE-754 doubles, computed with the processor's floating-point instructions: ARM64's `fadd`…`fsqrt`/`frint*`, and RISC-V's D extension (the runtime turns the FPU on at boot). Printing, `num()` and `fsin`/`fcos`/`ftan`/`fexp`/`flog`/`fpow` are written in SDEV, ported from the code the hosted VM uses, so results are bit-identical to the IDE's.
+
+One rule is stricter than hosted: an operator cannot mix a float and an integer. Convert explicitly:
+
+```sdev v2 aarch64 riscv64 nohost
+set x to 1.5
+say x + 1
+```
+
+```text error
+`+` between a float and an integer (line 2): turn the integer into a float with i2f()
+```
+
+`%`, `and`/`or` and `abs`/`min`/`max` do not take floats on bare metal; use `fabs` and comparisons.
+
+---
+
+#### Talking to C
+
+C files given with `--link` (repeatable; `.c`, `.S`, `.s`, `.o` and `.a`) are compiled for the target and linked in. SDEV calls them with `c_fn("name")` and `c_call(f, [args])`, and gives C its own functions with `c_export(ref f)`, which returns a pointer C can call and also exports `f` under its plain name.
+
+```c
+#include "sdev.h"
+
+long add3(long a, long b, long c) { return a + b + c; }
+
+void shout(char *s) {
+  for (; *s; s++) if (*s >= 'a' && *s <= 'z') *s -= 32;
+}
+
+long apply(long (*f)(long), long x) { return f(x) * 2; }
+
+char *stars(long n) {
+  char *b = sdev_alloc(n + 1);
+  memset(b, '*', n);
+  return b;
+}
+```
+
+```sdev v2 aarch64 riscv64 nohost link
+use "lang/stdlib/v2/ffi.sdev"
+
+to square with n
+  return n * n
+end
+
+say c_call(c_fn("add3"), [1, 2, 3])
+set p to c_string("make me loud")
+set _ to c_call(c_fn("shout"), [p])
+say c_text(p)
+say c_call(c_fn("apply"), [c_export(ref square), 7])
+say c_text(c_call(c_fn("stars"), [5]))
+```
+
+```text output
+6
+MAKE ME LOUD
+98
+*****
+```
+
+```bash
+sdev native shout.sdev --target aarch64-none --link shout.c -o shout.elf
+```
+
+- Arguments and results are 64-bit integers or pointers, at most eight per call, written as a list literal. Floating-point arguments are not supported.
+- `sdev.h` gives C the runtime's services: `sdev_putc`, `sdev_print_int`, `sdev_say_int`, `sdev_alloc` (zeroed, from the same heap) and `sdev_halt`, plus `memcpy`, `memmove`, `memset` and `memcmp`.
+- C may use floating point, and SIMD on ARM64. RISC-V C is built for the `lp64` ABI (doubles passed in integer registers); a few operations may want the compiler's runtime helpers, which you link with `--link`.
+- `--cc` picks the C compiler (clang by default, else the cross gcc).
+
+Hosted there is no C, so the same program uses `c_mock("add3", ref fake_add3)` to put SDEV stand-ins in place: see [Talking to C](../02-language/low-level-sdev.md#talking-to-c) in the language guide.
+
+---
+
+#### Classic and `sdev:ai` files
+
+`sdev native` builds classic and `sdev:ai` files too. It translates them to v2 first (the SDEV-written `v1_to_v2_program` in `lang/legacy/v1_frontend.sdev`), adding the `use` lines for the libraries the program calls, so the result is the same machine code a v2 author would get:
+
+```sdev classic aarch64 riscv64
+shape Pl011 ::
+  dr u32
+  fr u32 at 0x18
+;;
+
+conjure blink(times) ::
+  forge n be 0
+  cycle n < times ::
+    n be n + 1
+    task_yield()
+  ;;
+  yield n
+;;
+
+forge t be task_spawn(blink, 4)
+speak(task_join(t))
+speak(size_of(Pl011))
+```
+
+```text output
+4
+28
+```
+
+`sdev native prog.sdev --emit-v2` writes the translation so you can read it. A classic construct no native build supports is named in the error (essences, for example), never silently dropped.
+
+---
+
+#### Real boards
+
+1. **Copy the linker script** (the defaults are `aarch64-virt.ld` and `riscv64-virt.ld` in `src/lang-bridge/native/` of the SDEV repository). Change the RAM origin and length and the device addresses to your board's. Keep every symbol the comment at the top lists.
+2. **Build with it:** `sdev native prog.sdev --target aarch64-none --linker-script myboard.ld --no-semihost --bin prog.bin`.
+   - `--no-semihost`: when the program ends, the core sleeps instead of asking a debugger or emulator to exit.
+   - `--bin`: also writes a flat binary for boot loaders that load raw images (U-Boot `go`, a Raspberry Pi `kernel8.img`, an SPI flash).
+3. **ARM64 boards** start the program at EL2 or EL1; the runtime drops to EL1 and sets up the MMU from `__ram_start`/`__ram_end` (the 1 GiB blocks that hold RAM are cached, everything else is device memory). Set `__mmu = 0` in the script to leave the MMU off. The GIC must be a GICv2 at `__gicd_base`/`__gicc_base`.
+4. **RISC-V boards** must start the program in machine mode on hart 0 (other harts park). Set `__timer_freq` to the board's `mtime` rate and `__clint_base`/`__plic_base` to its controllers.
+5. The serial port must be a PL011 (ARM64) or a 16550 (RISC-V) at `__uart_base`. For another port, write its driver as a shape and print through it.
+
+---
+
+#### What bare metal does not do
+
+These are compile errors that name the construct, never silent differences:
+
+| Not supported | Instead |
+| --- | --- |
+| tomes (`{}` maps) | lists, or a shape over memory |
+| closures (a function defined inside an expression) | a named function and `ref f` |
+| `say` of a whole list | print each item |
+| indexing text (`s[0]`) | `ord(s, i)` or `substr(s, i, 1)` |
+| `throw` / `try` | return a value that means failure (as the allocators do) |
+| a float and an integer in one operator | `i2f` / `f2i` |
+| `asm`, `sysreg_*`, `link_addr` with a computed argument | a text literal |
+
+Mistakes found while the program runs stop it with a message on the serial port and an exit code:
+
+```sdev v2 aarch64 riscv64 nohost
+set xs to [1, 2, 3]
+say xs[2]
+say xs[3]
+say "never"
+```
+
+```text error
+sdev: index 3 is out of range
+```
+
+| Exit code | Meaning |
+| --- | --- |
+| 70 | a CPU exception (an undefined instruction, a bad address) |
+| 74 | a list index out of range |
+| 75 | out of memory |
+
+---
+
+#### How the runtime is built
+
+Most of the runtime is SDEV, compiled with every program. Only what SDEV cannot say is assembly.
+
+| File | What it holds |
+| --- | --- |
+| `runtime-common.sdev` | the heap (`sdev_alloc`), printing numbers and text, yielding spin locks, task spawn/finish/join |
+| `runtime-aarch64.sdev`, `runtime-riscv64.sdev` | the serial port, interrupt masking, the interrupt controller, the timer, preemption, a new task's register frame |
+| `runtime-float.sdev` | printing floats exactly like JavaScript, `num()`, and the fdlibm functions |
+| `prelude-aarch64.sdev` | text and list built-ins for both targets, printing exactly what the hosted seed VM prints |
+| `runtime-aarch64.s`, `runtime-riscv64.s` | boot before there is a stack, the MMU, exception vectors, saving the whole register file, the task switch, halting, weak `mem*` |
+| `aarch64-virt.ld`, `riscv64-virt.ld` | the default memory maps |
+| `sdev.h` | the C side of the runtime |
+
+The code generator is one shared lowering (`codegen-baremetal.mjs`) over a small machine description per architecture (`codegen-aarch64.mjs`, `codegen-riscv64.mjs`). That is why both targets compile exactly the same programs. Value kinds (integer, float, text, list) come from the same type rules as the x86-64 backend.
+
+---
+
+#### Speed
+
+The shared lowering folds constant arithmetic, inlines small functions, keeps busy variables in callee-saved registers, gives `peek`/`poke` base+offset addressing and turns conditions into compare-and-branch. `npm run bench:native` boots the programs in `scripts/bench-native/` with `-icount shift=0`, so `timer_now()` deltas are exact instruction counts, and `--check` fails on a slowdown of more than 2% against `baseline.json`.
+
+---
+
+#### Testing
+
+| Command | What it checks |
+| --- | --- |
+| `npm run test:native-aarch64`, `npm run test:native-riscv64` | every bare-metal case boots on QEMU, and the hosted runtimes print the same |
+| `npm run test:lowlevel-docs` | every example on this page and in [Low-level SDEV](../02-language/low-level-sdev.md) |
+| `npm run test:lowlevel-parity` | classic, Python and the v2 libraries agree, error messages included |
+| `npm run test:shapes` | the two shape passes produce identical text |
+| `npm run bench:native -- --check` | no code-generation slowdown |
+
+---
+
+
 ### Zero-host native C VM, Linux ELF & Windows PE .exe
 
 _Source: `docs/06-compiler-and-internals/zero-host-native-and-pe.md`_
@@ -10632,6 +12455,29 @@ True C++-style zero-host: SDEV's own compiler and native backend compiled to sta
 # Run the natively compiled compiler on its own source
 ./sdev-driver-s2 lang/compiler/driver.sdev
 ```
+
+---
+
+#### Linux AArch64 (ARM64)
+
+`sdev native prog.sdev --target arm64` builds the same program for ARM64
+Linux. The x86-64 codegen's output is translated instruction by instruction
+([src/lang-bridge/native/arm64.mjs](../../src/lang-bridge/native/arm64.mjs),
+and in SDEV [lang/native/codegen_arm64.sdev](../../lang/native/codegen_arm64.sdev))
+and linked against [runtime-arm64.s](../../src/lang-bridge/native/runtime-arm64.s),
+built from [runtime-arm64.c](../../src/lang-bridge/native/runtime-arm64.c): the
+same helpers, heap layouts, float formatting and `sdev:` host protocol as
+`runtime.s`, over raw AArch64 syscalls with no libc. Generated code keeps its
+value stack in `x28` and its frame in `x29`; the real `sp` belongs to the
+runtime.
+
+```bash
+sdev native prog.sdev --target arm64 -o prog      # aarch64-linux-gnu-as/ld on x86-64 hosts
+qemu-aarch64 ./prog                               # or run ./prog on the ARM64 machine
+npm run test:native-arm64                         # the native suite as ARM64 binaries
+```
+
+The zero-host `sdev-vm native` path below still emits x86-64 only.
 
 ---
 
@@ -11257,7 +13103,7 @@ _Source: `lang/native/README.md`_
 
 
 The **browser IDE** runs SDEV on WebAssembly (see `lang/bootstrap/seed_vm.sdev` and `src/lang-bridge/seed/`).
-This directory is the **desktop / native** backend: it compiles SDEV to real x86-64 assembly (GAS/AT&T syntax) linked into a static Linux ELF without libc, or directly into standalone Windows PE/COFF (`.exe`) executables.
+This directory is the **desktop / native** backend: it compiles SDEV to real x86-64 assembly (GAS/AT&T syntax) linked into a static Linux ELF without libc, or directly into standalone Windows PE/COFF (`.exe`) executables. The same programs also build for **Linux AArch64** (ARM64: Raspberry Pi, ARM servers, Apple Silicon running Linux) — see below.
 
 #### Files
 
@@ -11266,6 +13112,7 @@ This directory is the **desktop / native** backend: it compiles SDEV to real x86
 - `link.sdev` — SDEV-authored native ELF assembler and linker driver.
 - `build.sdev` — SDEV-authored standalone native build driver (`sdev-vm native <prog.sdev> -o <out>`).
 - `pe_x64.sdev` — SDEV-authored Windows PE/COFF (`.exe`) emitter.
+- `codegen_arm64.sdev` — SDEV-authored AArch64 codegen (`arm64_translate`): turns the x86-64 output into AArch64 assembly, line by line; the twin of `src/lang-bridge/native/arm64.mjs`.
 
 The host bridge, zero-host VM (`sdev-vm.c`), and pre-built asm runtime live under `src/lang-bridge/native/` and `bin/runtime.s` (with `pe.mjs` for Node-hosted PE generation). See [`docs/06-compiler-and-internals/zero-host-native-and-pe.md`](../06-compiler-and-internals/zero-host-native-and-pe.md) for the full zero-host and Windows PE architecture.
 
@@ -11288,6 +13135,29 @@ The compiler will:
 2. Emit `prog.s` next to `prog`,
 3. Assemble + link into `prog` (static ELF, no libc, ~1 KB).
 
+#### ARM64 (AArch64)
+
+```bash
+sdev native prog.sdev --target arm64 -o prog   # on any machine with the aarch64 binutils
+./prog                                         # on an ARM64 Linux machine (or qemu-aarch64 ./prog)
+```
+
+One code generator serves both machines: the x86-64 output is a small, fixed
+set of instruction shapes, and `arm64.mjs` / `codegen_arm64.sdev` translate
+each one (`rax`→`x9` accumulator, `rsp`→`x28` value stack, `rbp`→`x29`,
+argument registers → `x0..x5`). `src/lang-bridge/native/runtime-arm64.s` is
+the runtime, compiled once from `runtime-arm64.c` (a freestanding port of every
+`runtime.s` helper with the same layouts and output formatting, raw syscalls,
+its own `sin`/`cos`/`exp`/`log`/`pow`) by `node scripts/build-runtime-arm64.mjs`,
+so building needs only `as` and `ld`. On an x86-64 machine `link.mjs` uses the
+`aarch64-linux-gnu-` binutils.
+
+`npm run test:native-arm64` runs the whole native suite as ARM64 binaries
+(natively on ARM64 Linux, under `qemu-aarch64` elsewhere), checks that
+`codegen_arm64.sdev` prints the same assembly as `arm64.mjs` for every program,
+and that `runtime-arm64.s` matches its C source. The zero-host
+`sdev-vm native` driver still builds x86-64 only.
+
 ---
 
 <!-- FOLDER_INVENTORY_START -->
@@ -11298,6 +13168,7 @@ The compiler will:
 | File | Purpose |
 | :--- | :--- |
 | `build.sdev` | SDEV native build driver — 100% SDEV, runs on the zero-host VM. |
+| `codegen_arm64.sdev` | SDEV AArch64 (ARM64) native codegen — authored in SDEV. |
 | `codegen_x64.sdev` | SDEV x86-64 Native Assembly Codegen — authored in SDEV. |
 | `link.sdev` | SDEV Native ELF Linker Driver — authored in SDEV. |
 | `pe_x64.sdev` | SDEV Native Backend: Windows x86-64 PE/COFF (.exe) Emitter |
@@ -15251,7 +17122,7 @@ SDEV maintains extensive test coverage across the language parser, compiler, sta
 | **Web Toolkit** | `npm run test:self-web && npm run test:website && npm run test:web` | Tests self-hosted `lang/web/` HTML/CSS/transpiler, official site, and TS/Python parity. |
 | **OCE Parity** | `npm run test:oce && npm run test:oce-parity` | Tests 64 KB Ontological Causal Engine across v2, native, classic, and Python. |
 | **v2 Diagnostics** | `npm run test:v2-diagnostics` | Verifies v2 pre-flight error reporting, `list +`, contextual `kind`, and nested closures. |
-| **API & Linter** | `npm run test:registry` | Tests 881 APIs, `SDEV001`–`SDEV015`, Studio Chrono, and cloud sync (93 checks). |
+| **API & Linter** | `npm run test:registry` | Tests 1149 APIs, `SDEV001`–`SDEV015`, Studio Chrono, and cloud sync (93 checks). |
 | **TDD Features** | `npm run test:tdd-features` | Tests live scratchpad, micro-benchmarker, and literate notebooks. |
 | **AI Understander** | `npm run test:brain-benchmarks` | Benchmarks MicroBrain natural language translations & sanitizer. |
 | **Agent Docs** | `npm run test:understander-docs` | Verifies all documented code examples pass through understander. |
@@ -15261,6 +17132,10 @@ SDEV maintains extensive test coverage across the language parser, compiler, sta
 | **WASM Runtime** | `npm run test:wasm-runtime` | Tests WebAssembly compiler target execution. |
 | **Native Backend** | `npm run test:native` | Executes native x86-64 GNU assembler/linker tests in WSL/Linux. |
 | **MCP Deployment** | `node --test scripts/test-mcp-deployment.mjs` | Ensures `supabase/functions/mcp/index.ts` uses portable imports only. |
+| **Low-Level Parity** | `npm run test:lowlevel-parity` | Runs the low-level suite in v2 (seed VM, x86-64), classic (browser, Python, `sdev native`'s v2 translation), `!#ai` and two personal dialects (one renames every hardware word); output and error messages must match. Also checks every low-level function is on every surface (runtimes, suites, bare-metal cases, dialect catalog, API registry, VS Code grammar) and reports the seed VM's 32-bit integers as a known difference. Change `lang/stdlib/v2/hw\|irq\|tasks\|atomic\|alloc\|ffi.sdev`, `src/lang/builtins/lowlevel.ts` and `public/sdev-interpreter.py` together. |
+| **Low-Level Docs** | `npm run test:lowlevel-docs` | Runs every example in [Low-level SDEV](../02-language/low-level-sdev.md) and the [bare-metal guide](../06-compiler-and-internals/bare-metal-guide.md) on every runtime its version has (QEMU too, when a cross toolchain is installed), and checks the generated [function reference](../02-language/low-level-reference.md) is current (`npm run docs:lowlevel` rewrites it). |
+| **Shapes** | `npm run test:shapes` | The JavaScript and SDEV shape passes (`src/lang-bridge/shapes.mjs`, `lang/compiler/shapes.sdev`) must produce byte-identical text. |
+| **Bare Metal** | `npm run test:native-aarch64 && npm run test:native-riscv64` | Boots every case on QEMU `virt` and checks hosted parity; `npm run bench:native -- --check` guards code-generation speed. |
 | **Hardware** | `npm run test:board-db` | Validates 30 microcontroller definitions and pin mappings. |
 | **Machine Learning** | `npm run test:ml` | Tests matrix manipulation, tensors, M15 checkpoints, and training. |
 | **Self-Hosting** | `npm run test:toolchain` | Tests the self-hosted compiler toolchain pipeline. |
@@ -15352,12 +17227,48 @@ Per architecture rules, server-side AI calls route through `_shared/ai.ts` using
 | Variable | Required | Description | Default / Example |
 |---|---|---|---|
 | `SDEV_AI_API_KEY` | Optional | Bearer API key for your custom AI provider (OpenAI, DeepSeek, OpenRouter, Groq) | `sk-...` |
+| `SDEV_AI_PROVIDER` | Optional | Select named provider key: `openai`, `openrouter`, `google`; custom providers use `SDEV_AI_API_KEY` + base URL | Auto-detect a configured named key |
+| `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `GOOGLE_API_KEY` | Optional | Private provider key aliases; only read by the functions runtime | No key by default |
+| `SDEV_AI_MODEL_CHAT` | Optional | Override the assistant independently | Hosted: `google/gemini-3-flash-preview` |
+| `SDEV_AI_MODEL_AGENT` | Optional | Override online code understanding independently | Hosted: `openai/gpt-5.4-mini` |
+| `SDEV_AI_AGENT_API` | Optional | Own-provider understander API: `chat` or `responses`; hosted understanding uses Responses | `chat` for own providers |
 | `SDEV_AI_BASE_URL` | Optional | Custom base URL for the chat completions endpoint | `https://api.openai.com/v1` |
-| `SDEV_AI_MODEL` | Optional | Default model identifier for code translation | `gpt-4o-mini` |
+| `SDEV_AI_MODEL` | Optional | Shared fallback for all AI helpers; applies to own providers and hosted models | `gpt-4o-mini` for own providers |
 | `SDEV_AI_MODEL_FAST` | Optional | Fast-tier model for lightweight tasks | `gpt-4o-mini` |
 | `SDEV_AI_MODEL_STRONG` | Optional | High-reasoning model for complex conversions | `gpt-4o` |
 | `SDEV_AI_REASONING` | Optional | Reasoning effort flag (`low`, `medium`, `high`) | `low` |
 | `SDEV_AI_DISABLE_LEGACY` | Optional | Set to `1` to strictly forbid fallback to legacy hosted gateway | `0` |
+
+##### Private .env setup for local or self-hosted functions
+
+AI keys are **server-only**. Never use `VITE_OPENAI_API_KEY`, `VITE_SDEV_AI_API_KEY`, or any other browser-prefixed private key. Do not commit your real `.env` or put it in `public/`.
+
+For a local checkout, copy the AI section from `.env.example` into your private `.env`, enter your key locally, and start the functions runtime with:
+
+```sh
+supabase functions serve --env-file .env
+```
+
+For a self-hosted functions runtime, pass the same file as its private environment file (for example, the runtime service's `env_file` in Compose). Restart the functions runtime after changing values. Starting Vite alone does **not** load private keys into deployed functions. On **Lovable Cloud**, use **Project Settings → Secrets** for these same variable names; the managed root `.env` is not the secret store.
+
+Example configuration (enter the real key privately, not in chat):
+
+```dotenv
+SDEV_AI_PROVIDER=openai
+OPENAI_API_KEY=
+SDEV_AI_MODEL_CHAT=gpt-4o-mini
+SDEV_AI_MODEL_AGENT=gpt-4o-mini
+SDEV_AI_AGENT_API=chat
+SDEV_AI_DISABLE_LEGACY=1
+```
+
+Use exact model IDs supported by your own provider. OpenAI-compatible chat providers are supported; native Anthropic Messages is not an OpenAI-compatible endpoint. For OpenRouter or Google, select the provider and its corresponding named key; choose its supported model IDs explicitly. A custom `SDEV_AI_API_KEY` wins over named keys. When multiple named keys exist, select `SDEV_AI_PROVIDER` explicitly.
+
+Model precedence: **task override → tier override → shared model → default**. Chat and understanding use the fast tier; `SDEV_AI_MODEL_STRONG` does not silently upgrade them. Other helpers retain their existing tier selections. With no own key, hosted chat remains Gemini 3 Flash Preview, and hosted understanding uses GPT-5.4 Mini rather than Astra. Local rules and the browser brain still run first; website understanding remains opt-in.
+
+Hosted chat overrides currently supported by the typed integration: `google/gemini-3-flash-preview`, `google/gemini-3.1-flash-lite`, `google/gemini-3.8-flash`, `openai/gpt-5.4-mini`. Hosted understanding: `openai/gpt-5.4-mini` or explicitly selected `openai/gpt-6-astra`. Unsupported hosted IDs are reported, not silently replaced. These limits do not restrict your own provider's model IDs.
+
+Own-provider understanding uses streamed Chat Completions by default, so a provider need not implement OpenAI Responses. Set `SDEV_AI_AGENT_API=responses` only for a model supporting Responses and strict JSON schema. No automatic retry or switch to the hosted provider happens after an own-provider failure.
 
 ---
 
@@ -17387,18 +19298,18 @@ the module that installs it.
 
 | Call | What it does | Rules | Source |
 | --- | --- | --- | --- |
-| `arena_alloc(a, b)` | Runtime primitive. | First argument must be an arena | `builtins/buffer.ts:131` |
+| `arena_alloc(a, b)` | Runtime primitive. | First argument must be an arena | `builtins/buffer.ts:136` |
 | `arena_create(a)` | Runtime primitive. | — | `builtins/buffer.ts:122` |
-| `arena_reset(a)` | Runtime primitive. | First argument must be an arena | `builtins/buffer.ts:143` |
+| `arena_reset(a)` | Runtime primitive. | First argument must be an arena | `builtins/buffer.ts:149` |
 | `buffer(a)` | Runtime primitive. | buffer() takes 1 argument (size); Argument must be a number | `builtins/buffer.ts:11` |
-| `mem_copy(a, b, c, d)` | Runtime primitive. | — | `builtins/buffer.ts:210` |
-| `mem_fill(a, b, c, d)` | Runtime primitive. | — | `builtins/buffer.ts:202` |
-| `mem_peek_i16(a, b)` | Runtime primitive. | — | `builtins/buffer.ts:178` |
-| `mem_peek_i32(a, b)` | Runtime primitive. | — | `builtins/buffer.ts:194` |
-| `mem_peek_u8(a, b)` | Runtime primitive. | — | `builtins/buffer.ts:162` |
-| `mem_poke_i16(a, b, c)` | Runtime primitive. | — | `builtins/buffer.ts:170` |
-| `mem_poke_i32(a, b, c)` | Runtime primitive. | — | `builtins/buffer.ts:186` |
-| `mem_poke_u8(a, b, c)` | Runtime primitive. | — | `builtins/buffer.ts:154` |
+| `mem_copy(a, b, c, d)` | Runtime primitive. | — | `builtins/buffer.ts:217` |
+| `mem_fill(a, b, c, d)` | Runtime primitive. | — | `builtins/buffer.ts:209` |
+| `mem_peek_i16(a, b)` | Runtime primitive. | — | `builtins/buffer.ts:185` |
+| `mem_peek_i32(a, b)` | Runtime primitive. | — | `builtins/buffer.ts:201` |
+| `mem_peek_u8(a, b)` | Runtime primitive. | — | `builtins/buffer.ts:169` |
+| `mem_poke_i16(a, b, c)` | Runtime primitive. | — | `builtins/buffer.ts:177` |
+| `mem_poke_i32(a, b, c)` | Runtime primitive. | — | `builtins/buffer.ts:193` |
+| `mem_poke_u8(a, b, c)` | Runtime primitive. | — | `builtins/buffer.ts:161` |
 | `pointer(a, b)` | Runtime primitive. | pointer() takes 2 arguments (buffer, offset); First argument must be a buffer | `builtins/buffer.ts:70` |
 
 #### `src/lang/builtins/host.ts` — Host bridge functions (`read_file`, `write_file`, `http_get`)
@@ -17949,7 +19860,9 @@ the module that installs it.
 | Range | Region |
 | --- | --- |
 | `0x00000..0x0FFFF` | string pool  (utf-8 blobs, length-prefixed u32; 64 KiB) |
-| `0x10000..0x13FFF` | global variable slots (256 slots × 4 bytes → rounded) |
+| `0x10000..0x103FF` | global variable slots (256 slots × 4 bytes) |
+| `0x10400..0x10BFF` | float-to-text scratch (F2S) |
+| `0x13000..0x13FFF` | error-handler stack |
 | `0x14000..0x17FFF` | operand stack (u32 cells; sp grows up) |
 | `0x18000..0x1BFFF` | call stack (frames of ret_ip, saved_fp, locals…) |
 | `0x1C000..0xFFFFF` | bytecode program (u8 stream, up to 912 KiB; CALL's |
@@ -18015,7 +19928,7 @@ follow the opcode byte directly in the bytecode stream.
 | `0xA6` | `FGT` | Pop two boxed f64 addresses, push the i32 boolean a > b. |
 | `0xA7` | `FEQ` | Pop two boxed f64 addresses, push the i32 boolean a == b. |
 | `0xA8` | `I2F` | pop int; box as f64 and push |
-| `0xA9` | `F2I` | pop float; push i32 truncation |
+| `0xA9` | `F2I` | pop float; push i32 truncation (saturating, NaN → 0) |
 | `0xAA` | `FNEG` | Pop a boxed f64, push a newly boxed negation. |
 | `0xAB` | `FABS` | Pop a boxed f64, push a newly boxed absolute value. |
 | `0xAC` | `FSQRT` | Pop a boxed f64, push a newly boxed square root. |
@@ -18025,6 +19938,9 @@ follow the opcode byte directly in the bytecode stream.
 | `0xB1` | `WRITEFILE` | pop data, pop path; push i32 status (0 ok, -1 err) |
 | `0xB2` | `HTTPGET` | pop url handle; push response body handle (0 err) |
 | `0xB4` | `FBYTE` | pop idx (0..7), pop float; push IEEE-754 LE byte |
+| `0xB9` | `FLE` | Seed VM instruction. |
+| `0xBA` | `FGE` | Seed VM instruction. |
+| `0xBB` | `F2S` | pop float; push its text as JavaScript writes it |
 | `0xC0` | `TRY` | Operands `<i16 rel>`. push handler record [handler_ip, sp, fp, csp] |
 | `0xC1` | `ENDTRY` | pop the newest handler record |
 | `0xC2` | `THROW` | pop message handle; unwind to handler (or halt) |
@@ -18034,29 +19950,29 @@ follow the opcode byte directly in the bytecode stream.
 | `0xFF` | `HALT` | Seed VM instruction. |
 
 
-### sdev-written source index (199 files, 2297 functions)
+### sdev-written source index (207 files, 2465 functions)
 
 Every function defined in sdev itself — the self-hosted compiler, the parity
 agent, and the standard library.
 
 #### `lang/agent/ai-dialect.sdev`
 
-ai-dialect.sdev — "sdev:ai", the dialect written for AI models. Designed for how language models generate code: * every statement says what it is in its first token (v, f, r, p, ?, w, each) * blocks are always { … } — no indentation rules, no guessed closings * short, common tokens: fewer tokens -> faster, cheaper generation * the familiar operators models already know: == != && || ! A file starts with  !#ai  and is translated to canonical sdev before it runs. sdev_to_ai turns canonical sdev back into the AI form, so a model can be given any program to read in the dense form. v x = 5               forge x be 5 x = x + 1             x be x + 1 x += 2                x be x + (2) p(x)                  speak(x) f add(a, b) {         conjure add(a, b) :: r a + b               yield a + b ? x > 3 {             ponder x > 3 :: } :? x > 1 {          ;; otherwise ponder x > 1 :: } : {                 ;; otherwise :: w i < 3 {             cycle i < 3 :: each n in xs {        iterate n through xs :: try { … } catch e {   attempt :: … ;; rescue e :: brk / next            yeet / skip k N = 3               fixed N be 3 c Dog : Animal {      essence Dog extend Animal :: throw e               hurl e } finally {           ;; ensure :: }                     ;; == != && || !         equals differs also either isnt
+ai-dialect.sdev — "sdev:ai", the dialect written for AI models. Designed for how language models generate code: * every statement says what it is in its first token (v, f, r, p, ?, w, each) * blocks are always { … } — no indentation rules, no guessed closings * short, common tokens: fewer tokens -> faster, cheaper generation * the familiar operators models already know: == != && || ! A file starts with  !#ai  and is translated to canonical sdev before it runs. sdev_to_ai turns canonical sdev back into the AI form, so a model can be given any program to read in the dense form. v x = 5               forge x be 5 x = x + 1             x be x + 1 x += 2                x be x + (2) p(x)                  speak(x) f add(a, b) {         conjure add(a, b) :: r a + b               yield a + b ? x > 3 {             ponder x > 3 :: } :? x > 1 {          ;; otherwise ponder x > 1 :: } : {                 ;; otherwise :: w i < 3 {             cycle i < 3 :: each n in xs {        iterate n through xs :: try { … } catch e {   attempt :: … ;; rescue e :: brk / next            yeet / skip k N = 3               fixed N be 3 c Dog : Animal {      essence Dog extend Animal :: s Uart {              shape Uart ::      (a memory layout; field lines dr u32                dr u32            such as `fr u32 at 0x18` or }                     ;;                 `buf [16] u8` stay as written) throw e               hurl e } finally {           ;; ensure :: }                     ;; == != && || !         equals differs also either isnt
 
 10 functions.
 
 | Function | Parameters | What it does | Returns | Line |
 | --- | --- | --- | --- | --- |
-| `ai_segments` | `line` | split a line into [code, text, code, text, …] so strings are never touched | `regex_find_all(line, "\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"\|'[^']*'\|[^\"']+\|[\"']")` | 36 |
-| `ai_ops_to_sdev` | `code` | Part of the != && \|\| !         equals differs also either isnt section of this module. | `c` | 40 |
-| `ai_ops_to_ai` | `code` | Part of the != && \|\| !         equals differs also either isnt section of this module. | `c` | 53 |
-| `ai_map_code` | `line, to_sdev` | Part of the != && \|\| !         equals differs also either isnt section of this module. | `out` | 66 |
-| `ai_line_to_sdev` | `body` | one AI line -> one canonical line (or void when it is not AI syntax) | `";; otherwise ponder " + ai_map_code(m[1], yep) + " ::"` | 83 |
-| `ai_to_sdev` | `source` | Part of the != && \|\| !         equals differs also either isnt section of this module. | `unlines(out)` | 170 |
-| `english_line_to_ai` | `body, AI_DECLARED` | canonical sdev -> the AI form the English canonical forms (say / set / if / while / for each / to … with / end) | `"p(" + ai_map_code(m[1], nope) + ")"` | 188 |
-| `ai_cond` | `c` | English comparisons -> symbols | `out` | 242 |
-| `sdev_line_to_ai` | `body, declared` | Computes and yields `english`. | `english` | 262 |
-| `sdev_to_ai` | `source` | Computes and yields `unlines(out)`. | `unlines(out)` | 343 |
+| `ai_segments` | `line` | split a line into [code, text, code, text, …] so strings are never touched | `regex_find_all(line, "\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"\|'[^']*'\|[^\"']+\|[\"']")` | 39 |
+| `ai_ops_to_sdev` | `code` | Part of the != && \|\| !         equals differs also either isnt section of this module. | `c` | 43 |
+| `ai_ops_to_ai` | `code` | Part of the != && \|\| !         equals differs also either isnt section of this module. | `c` | 56 |
+| `ai_map_code` | `line, to_sdev` | Part of the != && \|\| !         equals differs also either isnt section of this module. | `out` | 69 |
+| `ai_line_to_sdev` | `body` | one AI line -> one canonical line (or void when it is not AI syntax) | `";; otherwise ponder " + ai_map_code(m[1], yep) + " ::"` | 86 |
+| `ai_to_sdev` | `source` | Part of the != && \|\| !         equals differs also either isnt section of this module. | `unlines(out)` | 177 |
+| `english_line_to_ai` | `body, AI_DECLARED` | canonical sdev -> the AI form the English canonical forms (say / set / if / while / for each / to … with / end) | `"p(" + ai_map_code(m[1], nope) + ")"` | 195 |
+| `ai_cond` | `c` | English comparisons -> symbols | `out` | 253 |
+| `sdev_line_to_ai` | `body, declared` | Computes and yields `english`. | `english` | 273 |
+| `sdev_to_ai` | `source` | Computes and yields `unlines(out)`. | `unlines(out)` | 363 |
 
 #### `lang/agent/blocks.sdev`
 
@@ -18434,7 +20350,7 @@ SDEV Builtins Subsystem — Time, Type Introspection, Math & Host I/O (sdev-zero
 
 SDEV self-hosted codegen (Milestone 5g). Compiles SDEV source to real seed-VM bytecode, entirely in SDEV. Emits the byte stream to a global buffer `bc` whose cell 0 holds the current byte count and cells 1..count hold the bytes. The scripts/test-self- codegen.mjs driver harvests the buffer via `say`, reconstructs it as a Uint8Array, feeds it into a fresh seed WASM instance, and verifies the executed output matches the JS bootstrap compiler's output. Grammar this milestone covers: program := stmt* stmt    := 'say' expr | 'set' IDENT 'to' expr | 'if' expr NL block ('else' NL block)? 'end' | 'while' expr NL block 'end' | 'to' IDENT ('with' IDENT*)? NL block 'end' | 'return' expr? block   := stmt*                              (until 'else' or 'end') expr    := cmp cmp     := add ( ('is' | 'is' 'not' | '<' | '>' | '<=' | '>=') add )? add     := mul (('+'|'-') mul)* mul     := atom (('*'|'/') atom)* atom    := INT | IDENT                              (variable load) | IDENT '(' args? ')'                (function call / builtin) | '(' expr ')' Restriction: functions must be defined before their call sites — the self-hosted compiler emits function bodies inline, bracketed by a JMP that skips over them, and records each body's byte offset in a global table. Forward references / mutual recursion land in a later milestone.
 
-51 functions.
+68 functions.
 
 | Function | Parameters | What it does | Returns | Line |
 | --- | --- | --- | --- | --- |
@@ -18443,58 +20359,79 @@ SDEV self-hosted codegen (Milestone 5g). Compiles SDEV source to real seed-VM by
 | `is_alnum` | `c` | True when the byte may continue an identifier: a letter, digit, or underscore. | `1` | 66 |
 | `slice` | `src i j` | Extracts the substring between two byte offsets, byte by byte. | `out` | 73 |
 | `both_float` | `a b` | Milestone 5q: expression types are 0 = int, 1 = str, 2 = float. Float arithmetic only kicks in when BOTH operands are floats (mixed arithmetic requires an explicit i2f), matching the bootstrap oracle exactly. | `1` | 85 |
-| `str_eq` | `a b` | Byte-exact string comparison, used instead of host equality so both tracks agree. | `0` | 94 |
-| `prelink_source` | `s` | Part of the Milestone 5z: modules (`use "path"`) section of this module. | `join(pieces, "")` | 120 |
-| `emit_byte` | `b` | Appends one byte to the bytecode buffer being built. | `0` | 182 |
-| `intern_str` | `s` | Interns a string literal into the pool and returns its handle, reusing duplicates. | `0` | 202 |
-| `emit_i32` | `v` | Appends a little-endian 32-bit operand to the bytecode buffer. | `0` | 240 |
-| `placeholder16` | _none_ | Reserve a two-byte i16 placeholder and return the byte offset at which it starts (0-indexed, list cell = pos + 1). | `p` | 253 |
-| `patch_i16` | `pos target` | Patch a two-byte i16 at byte offset `pos` so a JZ/JMP jumps to byte offset `target`. Offsets are relative to the end of the instruction (pos + 2). Negative offsets get two's-complement 16-bit encoding. | `0` | 263 |
-| `intern_name` | `name` | Interns an identifier and returns its global slot index, allocating on first sight. | `k - 1` | 295 |
-| `find_local` | `name` | Looks up a local variable in the current frame, returning its slot or -1. | `k - 1` | 316 |
-| `add_local` | `name` | Allocates a new local slot in the current function frame. | `loc_names[0] - 1` | 328 |
-| `find_fn` | `name` | Looks up a declared function by name, returning its index or -1. | `k - 1` | 343 |
-| `emit_load_ident` | `name` | Emits `LOAD_LOC` for a local or `LOAD` for a global, whichever the name resolves to. | `0` | 362 |
-| `emit_store_ident` | `name` | Emits `STORE_LOC` or `STORE` for an assignment target. | `0` | 379 |
-| `set_ident_type` | `name t` | Milestone 5t: retype an existing variable without emitting anything — used when `set t[k] to "s"` promotes a tome from int-valued to string-valued so later reads pick SAY_STR. | `0` | 401 |
-| `check_arity` | `name got want` | Part of the call emission (built-ins first, then user functions) section of this module. | `0` | 422 |
-| `emit_call` | `name nargs` | Emits the argument pushes plus the `CALL` instruction for a function call. | `0` | 431 |
-| `add_pending` | `name patch_pos` | Record a call or ref site whose target is patched once every offset is known. | `0` | 786 |
-| `emit_ref` | `name` | Milestone 5w: `ref NAME` pushes a function value — the callee's code offset as a plain i32. Unknown offsets reuse the pending-call table; the resolver tells the two site shapes apart by looking at the opcode byte that precedes the patch position (0x60 CALL → u16 target, otherwise 0x01 PUSH_I32 → i32 target). | `0` | 804 |
-| `check_target16` | `target` | CALL and CLOSURE carry an unsigned 16-bit code offset in the seed VM. | `0` | 828 |
-| `resolve_pending_calls` | _none_ | Back-patch every deferred CALL now that all function offsets are known. | `0` | 836 |
-| `patch_breaks` | `target` | Part of the Milestone 5s: loop-exit patch tables section of this module. | `0` | 867 |
-| `patch_conts` | `target` | Part of the Milestone 5s: loop-exit patch tables section of this module. | `0` | 894 |
-| `blank_tok` | `i` | Part of the Milestone 5y: kinds (classes) section of this module. | `0` | 931 |
-| `prev_word_is` | `j w` | Part of the Milestone 5y: kinds (classes) section of this module. | `0` | 936 |
-| `is_kind_opener` | `j` | Part of the Milestone 5y: kinds (classes) section of this module. | `0` | 956 |
-| `desugar_kinds` | _none_ | Part of the Milestone 5y: kinds (classes) section of this module. | _no explicit yield_ | 1009 |
-| `emit_new` | `cname` | `new NAME` — TNEW sized to the method count, then one PUSH_STR / function value / TSET triple per method, in declaration order. | `0` | 1178 |
-| `method_ret_type` | `name` | A method call is string-typed when ANY kind declares a method of that name returning a string — mirrors the bootstrap oracle's name-based rule. | `1` | 1223 |
-| `emit_member_key` | `name` | Emit PUSH_STR for a member name (shared by field reads, writes and calls). | `0` | 1241 |
-| `is_op_c` | `pos c` | True when the character can begin an operator token. | `0` | 1252 |
-| `is_ident_word` | `pos w` | True when the token text is a plain identifier rather than a keyword. | `0` | 1264 |
-| `parse_atom` | `pos` | Parses the tightest-binding expression: literal, identifier, call, index, or parenthesised group. | `pos + 1` | 1281 |
-| `parse_postfix` | `pos` | Postfix indexing: after an atom, chain any number of `[ EXPR ]` reads, each emitting an LGET. | _no explicit yield_ | 1681 |
-| `parse_unary` | `pos` | Milestone 5r: unary layer. `-x` compiles exactly like the bootstrap oracle does — PUSH_I32 0, the operand, then SUB — so byte identity is preserved. Postfix indexing binds tighter than the unary minus. | `pos` | 1756 |
-| `parse_mul` | `pos` | Parses the multiplication / division / modulo precedence level. | `pos` | 1770 |
-| `is_list_lit_span` | `s e` | 1 when tokens s .. e-1 are exactly one list literal `[ ... ]`. | `0` | 1814 |
-| `parse_add` | `pos` | Parses the addition / subtraction precedence level. | _no explicit yield_ | 1838 |
-| `parse_cmp` | `pos` | Comparisons: `is`, `is not`, `<`, `>`, `<=`, `>=`. Two-char `<=` / `>=` are pre-folded by the driver's lexer into sentinel punctuation codes 300 / 301. Every comparison yields an int (0 / 1). When both operands are floats, `is`, `<` and `>` use the FEQ / FLT / FGT opcodes. | `pos` | 1917 |
-| `parse_not` | `pos` | Part of the and  := not ('and' not) section of this module. | `pos` | 2025 |
-| `parse_and` | `pos` | Part of the and  := not ('and' not) section of this module. | `pos` | 2035 |
-| `parse_or` | `pos` | Part of the and  := not ('and' not) section of this module. | `pos` | 2061 |
-| `parse_expr` | `pos` | Part of the and  := not ('and' not) section of this module. | `parse_or(pos)` | 2086 |
-| `skip_nl` | `pos` | Advances the cursor past newline tokens so statements may be separated freely. | `pos` | 2092 |
-| `parse_block` | `pos` | Parse a sequence of statements until `else`, `rescue`, `end`, or EOF. | `pos` | 2109 |
-| `parse_params` | `pos` | Parse the parameter list of a `to NAME with p1 p2 ...` declaration and push each param into loc_names. Returns (new_pos, n_params) packed into a two-cell scratch list. Since SDEV functions can only return one value, we return new_pos and stash n_params in a global scratch cell. | `pos` | 2144 |
-| `parse_stmt` | `pos` | Parses one statement and emits its bytecode: binding, assignment, control flow, or expression. | `pos` | 2166 |
+| `reset_float_kinds` | _none_ | Float kinds that reach past one expression (both mirrored by the reference compiler's inference pass, src/lang-bridge/oracle/compile.mjs): 6 = a list literal of floats; indexing it or `for each` over it gives 2. fn_param_types[(fn + 1) * 16 + i] holds parameter i's kind (0, 1 = text, 2 = float) plus 4 × the kinds its calls passed during this round of the first pass (1 = other, 2 = text, 4 = float). settle_param_kinds makes a parameter text or float when every call agreed — a helper called with numbers and text stays as it was — and counts changes in fn_param_types[0], so the driver's first pass repeats until parameter and return kinds settle. A plain kind adds nothing when a function calls itself or passes the caller's own parameter straight on, so recursion cannot pin a kind down. Calls inside closures are not counted. glob_kinds holds [name, kind, seen] triples for main-program variables: seen collects 2^kind for each assignment this round, and at the round's end a variable whose assignments all agreed on one kind (text 1, float 2, tome 3 or 4, text list 5, float list 6) is read as that kind inside functions; one assigned both numbers and text keeps the plain kind. Start a new program: no recorded parameter or variable kinds. | `0` | 112 |
+| `note_kind_change` | _none_ | Part of the character-class helpers section of this module. | `0` | 122 |
+| `note_arg` | `name i k pass` | Argument i of a call to `name` had kind k; `pass` is 1 when the argument is just one of the caller's own parameters. | `0` | 129 |
+| `is_own_param` | `start stop` | 1 when tokens start .. stop-1 are one identifier naming a parameter of the function being compiled. | `0` | 165 |
+| `settle_param_kinds` | _none_ | End of a first-pass round: each parameter's kind from its calls. | `0` | 183 |
+| `apply_param_kinds` | `fi n` | Give parameters 0..n-1 of function fi (1-based) their recorded kinds. | `0` | 231 |
+| `glob_kind` | `name` | Computes and yields `glob_kinds[k + 1]`. | `glob_kinds[k + 1]` | 242 |
+| `note_glob_store` | `name t` | A main-program assignment of kind t to name. | `0` | 254 |
+| `peek_kind` | `pos which` | The kind of the expression at pos, found by parsing it without emitting anything (the real parse follows). `which` is 0 for parse_unary, 1 for parse_mul. | `expr_type[0]` | 290 |
+| `str_eq` | `a b` | Byte-exact string comparison, used instead of host equality so both tracks agree. | `0` | 302 |
+| `prelink_source` | `s` | Part of the Milestone 5z: modules (`use "path"`) section of this module. | `join(pieces, "")` | 328 |
+| `emit_byte` | `b` | Appends one byte to the bytecode buffer being built. | `0` | 390 |
+| `intern_str` | `s` | Interns a string literal into the pool and returns its handle, reusing duplicates. | `0` | 410 |
+| `emit_i32` | `v` | Appends a little-endian 32-bit operand to the bytecode buffer. | `0` | 448 |
+| `placeholder16` | _none_ | Reserve a two-byte i16 placeholder and return the byte offset at which it starts (0-indexed, list cell = pos + 1). | `p` | 461 |
+| `patch_i16` | `pos target` | Patch a two-byte i16 at byte offset `pos` so a JZ/JMP jumps to byte offset `target`. Offsets are relative to the end of the instruction (pos + 2). Negative offsets get two's-complement 16-bit encoding. | `0` | 471 |
+| `intern_name` | `name` | Interns an identifier and returns its global slot index, allocating on first sight. | `k - 1` | 503 |
+| `find_local` | `name` | Looks up a local variable in the current frame, returning its slot or -1. | `k - 1` | 524 |
+| `add_local` | `name` | Allocates a new local slot in the current function frame. | `loc_names[0] - 1` | 536 |
+| `find_fn` | `name` | Looks up a declared function by name, returning its index or -1. | `k - 1` | 551 |
+| `emit_load_ident` | `name` | Emits `LOAD_LOC` for a local or `LOAD` for a global, whichever the name resolves to. | `0` | 570 |
+| `emit_store_ident` | `name` | Emits `STORE_LOC` or `STORE` for an assignment target. | `0` | 592 |
+| `set_ident_type` | `name t` | Milestone 5t: retype an existing variable without emitting anything — used when `set t[k] to "s"` promotes a tome from int-valued to string-valued so later reads pick SAY_STR. | `0` | 617 |
+| `check_arity` | `name got want` | Part of the call emission (built-ins first, then user functions) section of this module. | `0` | 638 |
+| `emit_call` | `name nargs` | Emits the argument pushes plus the `CALL` instruction for a function call. | `0` | 647 |
+| `add_pending` | `name patch_pos` | Record a call or ref site whose target is patched once every offset is known. | `0` | 1006 |
+| `emit_ref` | `name` | Milestone 5w: `ref NAME` pushes a function value — the callee's code offset as a plain i32. Unknown offsets reuse the pending-call table; the resolver tells the two site shapes apart by looking at the opcode byte that precedes the patch position (0x60 CALL → u16 target, otherwise 0x01 PUSH_I32 → i32 target). | `0` | 1024 |
+| `check_target16` | `target` | CALL and CLOSURE carry an unsigned 16-bit code offset in the seed VM. | `0` | 1048 |
+| `resolve_pending_calls` | _none_ | Back-patch every deferred CALL now that all function offsets are known. | `0` | 1056 |
+| `patch_breaks` | `target` | Part of the Milestone 5s: loop-exit patch tables section of this module. | `0` | 1087 |
+| `patch_conts` | `target` | Part of the Milestone 5s: loop-exit patch tables section of this module. | `0` | 1114 |
+| `blank_tok` | `i` | Part of the Milestone 5y: kinds (classes) section of this module. | `0` | 1151 |
+| `prev_word_is` | `j w` | Part of the Milestone 5y: kinds (classes) section of this module. | `0` | 1156 |
+| `is_kind_opener` | `j` | Part of the Milestone 5y: kinds (classes) section of this module. | `0` | 1176 |
+| `desugar_kinds` | _none_ | Part of the Milestone 5y: kinds (classes) section of this module. | _no explicit yield_ | 1229 |
+| `emit_new` | `cname` | `new NAME` — TNEW sized to the method count, then one PUSH_STR / function value / TSET triple per method, in declaration order. | `0` | 1398 |
+| `method_ret_type` | `name` | A method call is string-typed when ANY kind declares a method of that name returning a string — mirrors the bootstrap oracle's name-based rule. | `1` | 1443 |
+| `emit_member_key` | `name` | Emit PUSH_STR for a member name (shared by field reads, writes and calls). | `0` | 1461 |
+| `is_op_c` | `pos c` | True when the character can begin an operator token. | `0` | 1472 |
+| `is_ident_word` | `pos w` | True when the token text is a plain identifier rather than a keyword. | `0` | 1484 |
+| `float_literal` | `digits scale` | exact float literals The double nearest digits / 10^scale (ties to even), exactly as JavaScript's parser reads the literal. Up to 15 digits and 22 fractional places both operands are exact doubles, so one division is correctly rounded; longer literals divide big integers (16-bit limbs, least significant first, the limb count in [0]) — the VM's integers are 32-bit. | `m / p` | 1507 |
+| `fl_big` | `cap v` | Part of the exact float literals section of this module. | `b` | 1583 |
+| `fl_mul_add` | `b m add` | b = b · m + add, for m and add below 2^15. | `0` | 1594 |
+| `fl_bitlen` | `b` | Part of the exact float literals section of this module. | `0` | 1610 |
+| `fl_shl` | `b sh cap` | A new big integer b · 2^sh. | `r` | 1624 |
+| `fl_cmp` | `a b` | Part of the exact float literals section of this module. | `1` | 1659 |
+| `fl_sub` | `a b` | a = a - b, for a >= b. | `0` | 1680 |
+| `fl_shr1` | `b` | b = b / 2 (b is even wherever this is used). | `0` | 1704 |
+| `parse_atom` | `pos` | Parses the tightest-binding expression: literal, identifier, call, index, or parenthesised group. | `pos + 1` | 1720 |
+| `parse_postfix` | `pos` | Postfix indexing: after an atom, chain any number of `[ EXPR ]` reads, each emitting an LGET. | _no explicit yield_ | 2137 |
+| `parse_unary` | `pos` | Milestone 5r: unary layer. `-x` compiles exactly like the bootstrap oracle does — PUSH_I32 0, the operand, then SUB — so byte identity is preserved. Postfix indexing binds tighter than the unary minus. | `pos` | 2216 |
+| `parse_mul` | `pos` | Parses the multiplication / division / modulo precedence level. | `pos` | 2236 |
+| `is_list_lit_span` | `s e` | 1 when tokens s .. e-1 are exactly one list literal `[ ... ]`. | `0` | 2280 |
+| `parse_add` | `pos` | Parses the addition / subtraction precedence level. | _no explicit yield_ | 2304 |
+| `parse_cmp` | `pos` | Comparisons: `is`, `is not`, `<`, `>`, `<=`, `>=`. Two-char `<=` / `>=` are pre-folded by the driver's lexer into sentinel punctuation codes 300 / 301. Every comparison yields an int (0 / 1). When both operands are floats, `is`, `<` and `>` use the FEQ / FLT / FGT opcodes. | `pos` | 2396 |
+| `parse_not` | `pos` | Part of the and  := not ('and' not) section of this module. | `pos` | 2520 |
+| `parse_and` | `pos` | Part of the and  := not ('and' not) section of this module. | `pos` | 2530 |
+| `parse_or` | `pos` | Part of the and  := not ('and' not) section of this module. | `pos` | 2556 |
+| `parse_expr` | `pos` | Part of the and  := not ('and' not) section of this module. | `parse_or(pos)` | 2581 |
+| `skip_nl` | `pos` | Advances the cursor past newline tokens so statements may be separated freely. | `pos` | 2587 |
+| `parse_block` | `pos` | Parse a sequence of statements until `else`, `rescue`, `end`, or EOF. | `pos` | 2604 |
+| `parse_params` | `pos` | Parse the parameter list of a `to NAME with p1 p2 ...` declaration and push each param into loc_names. Returns (new_pos, n_params) packed into a two-cell scratch list. Since SDEV functions can only return one value, we return new_pos and stash n_params in a global scratch cell. | `pos` | 2639 |
+| `parse_stmt` | `pos` | Parses one statement and emits its bytecode: binding, assignment, control flow, or expression. | `pos` | 2661 |
 
 #### `lang/compiler/driver.sdev`
 
 The self-hosted SDEV compiler driver — written in SDEV. This file IS the compiler that ships: the self-hosted compiler compiles this program (with codegen.sdev pulled in by `use`) to the bytecode that the browser IDE, the CLI and every test run on the seed VM. It is source-independent: the program being compiled arrives through read_file("<stdin>"), which the host answers from memory. Modules named by `use "path"` inside that program are fetched through read_file(path). Output protocol (one value per `say`): <bytecode length> <byte>... <pool length> <byte>... Rebuild + verify (no JavaScript compiler involved): node bin/sdevhost.mjs scripts/bake-driver.sdev node bin/sdevhost.mjs scripts/test-driver-artifact.sdev
 
-_No top-level functions — this file is a script or data module._
+1 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `radix_digit` | `c` | Value of one digit of a 0x / 0b / 0o literal, or -1 if c is not a digit. | `c - 48` | 23 |
 
 #### `lang/compiler/lexer.sdev`
 
@@ -18522,6 +20459,34 @@ SDEV expression parser, written in SDEV. This is the second slice of Milestone 5
 | `parse_atom` | `pos` | Parses the tightest-binding expression: literal, identifier, call, index, or parenthesised group. | `pos + 1` | 37 |
 | `parse_mul` | `pos` | Parses the multiplication / division / modulo precedence level. | `pos` | 54 |
 | `parse_add` | `pos` | Parses the addition / subtraction precedence level. | `pos` | 73 |
+
+#### `lang/compiler/shapes.sdev`
+
+SDEV v2 shapes for the self-hosted compiler — written in SDEV. A line-for-line mirror of src/lang-bridge/shapes.mjs (read that file for the language): `shape Name … end` blocks become blank lines, and `view.field` reads, `set view.field to v`, `Shape at addr` and size_of(Shape) become plain v2 with peek/poke and constant offsets. driver.sdev runs shapes_desugar between two prelink_source passes, as the JavaScript compilers run prelinkV2. scripts/test-shapes.mjs checks that both produce byte-identical text. The self-hosted compiler has no error channel: every program is checked by the reference compiler first (which reports shape errors with their line), so errors here only stop the compile.
+
+19 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `sh_is_space` | `c` | Part of the small text helpers section of this module. | `1` | 17 |
+| `sh_words` | `line` | The words of a line up to any `#` comment: split on spaces, tabs and \r. | `ws` | 31 |
+| `sh_is_decl` | `w` | Part of the small text helpers section of this module. | `1` | 69 |
+| `shapes_present` | `src` | Part of the small text helpers section of this module. | `0` | 80 |
+| `sh_num` | `s` | 0x / 0b / 0o / decimal with `_` separators; -1 if not a whole number. | `0 - 1` | 94 |
+| `sh_align_up` | `v a` | Part of the small text helpers section of this module. | `(v + a - 1) / a * a` | 142 |
+| `sh_lex` | `text` | Part of the the token scanner section of this module. | _no explicit yield_ | 153 |
+| `sh_tok` | `r k` | Token text at k, or "" past the end. | `texts[k]` | 222 |
+| `sh_kind` | `r k` | Part of the the token scanner section of this module. | `kinds[k]` | 230 |
+| `sh_start` | `r k` | Part of the the token scanner section of this module. | `starts[k]` | 238 |
+| `sh_end` | `r k` | Part of the the token scanner section of this module. | `ends[k]` | 243 |
+| `sh_is_shape` | `st name` | Part of the the token scanner section of this module. | `has(st, "sh:" + name)` | 248 |
+| `sh_scalar_size` | `t` | Part of the the token scanner section of this module. | `1` | 252 |
+| `sh_view_of` | `st scope x` | The shape a name is a view of in this scope, or "". | `st["v:" + str(scope) + ":" + x]` | 271 |
+| `sh_chain` | `st text r p sh scope` | Walk `x.a.b[i]…` from token p. → [q, addr, final, esz, kind]: final is 0 (a view: the chain ends on a shape), 1 (a number field), 2 (an array). | _no explicit yield_ | 288 |
+| `sh_load` | `st esz fkind addr` | Part of the views section of this module. | `"__shape_i" + str(esz * 8) + "(" + peek + ")"` | 362 |
+| `sh_rewrite_text` | `st text scope` | Rewrite reads of fields, `Shape at`, and size_of(Shape) in an expression. | `out + substr(text, last, length(text) - last)` | 373 |
+| `shapes_desugar` | `src` | Part of the the pass section of this module. | `src` | 429 |
+| `irq_default_handler` | `s` | `on_interrupt` is optional, as on bare metal (where the runtime's is weak): a program using lang/stdlib/v2/irq.sdev only for its timer gets a handler that does nothing — withInterruptHandler in src/lang-bridge/shapes.mjs, run by driver.sdev after the shapes, like prelinkV2. | `s` | 671 |
 
 #### `lang/compiler/typecheck.sdev`
 
@@ -20100,21 +22065,32 @@ SDEV IDE & Homepage Engine — App Router, 3D Scene Math & Launch Gate (sdev-zer
 
 #### `lang/legacy/v1_frontend.sdev`
 
-SDEV v1-to-v2 Frontend Transpiler — authored in SDEV. Translates SDEV v1 syntax (`forge`/`be`, `conjure`, `essence`, `ponder`/ `otherwise`, `cycle`/`iterate`, `attempt`/`rescue`/`hurl`, `speak`, `yield`, `yeet`/`skip`, `::`/`;;`, v1 operators & builtins) into canonical SDEV v2.
+SDEV v1-to-v2 Frontend Transpiler — authored in SDEV. Translates SDEV v1 syntax (`forge`/`be`, `conjure`, `essence`, `ponder`/ `otherwise`, `cycle`/`iterate`, `attempt`/`rescue`/`hurl`, `speak`, `yield`, `yeet`/`skip`, `::`/`;;`, v1 operators & builtins) into canonical SDEV v2. v1_to_v2_program(src) is the whole-file form `sdev native` uses for classic files: on top of the line rules it turns classic shapes into v2 shapes, function values into `ref f` / `call f(...)`, and adds the `use` lines for the low-level libraries a program calls (hw, irq, tasks, atomic, alloc, ffi), so the result runs on the hosted seed VM and on the native targets.
 
-9 functions.
+20 functions.
 
 | Function | Parameters | What it does | Returns | Line |
 | --- | --- | --- | --- | --- |
-| `v1_fe_is_alnum` | `ch` | Computes and yields `ch is 95 or (ch >= 65 and ch <= 90) or (ch >= 97 and ch <= 122) or (ch >= 48 and ch <= 57)`. | `ch is 95 or (ch >= 65 and ch <= 90) or (ch >= 97 and ch <= 122) or (ch >= 48 and ch <= 57)` | 9 |
-| `v1_fe_word_map` | `w` | Computes and yields `"is"`. | `"is"` | 13 |
-| `v1_fe_morph` | `expr open_at` | `morph(x, "text")` is v2's `str(x)` and `morph(x, "integer")` its `int(x)`. open_at is the index of "(" after morph. Returns "<index after )>\|<v2 call>", or "" for any other morph, which is left as written. | `""` | 83 |
-| `v1_transpile_expr` | `expr` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 130 |
-| `v1_fe_find_top_be` | `s` | Computes and yields `i`. | `i` | 196 |
-| `v1_fe_split_params` | `pstr` | Computes and yields `out`. | `out` | 228 |
-| `v1_fe_strip_colon` | `s` | Computes and yields `trim(substr(t, 0, length(t) - 2))`. | `trim(substr(t, 0, length(t) - 2))` | 250 |
-| `v1_transpile_line` | `line` | Computes and yields `line`. | `line` | 258 |
-| `v1_to_v2_source` | `src` | Part of the Compound assignments += -= *= / section of this module. | `out` | 467 |
+| `v1_fe_is_alnum` | `ch` | Computes and yields `ch is 95 or (ch >= 65 and ch <= 90) or (ch >= 97 and ch <= 122) or (ch >= 48 and ch <= 57)`. | `ch is 95 or (ch >= 65 and ch <= 90) or (ch >= 97 and ch <= 122) or (ch >= 48 and ch <= 57)` | 21 |
+| `v1_fe_word_map` | `w` | Computes and yields `"is"`. | `"is"` | 25 |
+| `v1_fe_role` | `w` | 1: a function the program defines, 2: a name that holds a value, 3: both, 0: other. | `v1_fe_names[w]` | 94 |
+| `v1_fe_comment_at` | `t` | The code part and the `//` comment of a line (outside strings). | `i` | 102 |
+| `v1_fe_morph` | `expr open_at` | `morph(x, "text")` is v2's `str(x)` and `morph(x, "integer")` its `int(x)`. open_at is the index of "(" after morph. Returns "<index after )>\|<v2 call>", or "" for any other morph, which is left as written. | `""` | 131 |
+| `v1_transpile_expr` | `expr` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 178 |
+| `v1_fe_find_top_be` | `s` | Computes and yields `i`. | `i` | 257 |
+| `v1_fe_split_params` | `pstr` | Computes and yields `out`. | `out` | 289 |
+| `v1_fe_strip_colon` | `s` | Computes and yields `trim(substr(t, 0, length(t) - 2))`. | `trim(substr(t, 0, length(t) - 2))` | 311 |
+| `v1_fe_set` | `ind lhs rhs` | `set a[i][j] to v`: v2 sets one index at a time, and lists are shared, so the inner list goes through a temporary. | `concat(ind, concat("set v1_inner to ", concat(base, concat("\n", concat(ind, concat("set v` | 321 |
+| `v1_transpile_line` | `line` | Computes and yields `line`. | `line` | 347 |
+| `v1_to_v2_source` | `src` | Part of the Compound assignments += -= *= / section of this module. | `out` | 564 |
+| `v1_fe_lib_for` | `w` | Words that mean a program needs one of the hosted low-level libraries. | `"hw"` | 582 |
+| `v1_fe_collect` | `lines` | Note every function the program defines (role 1), and every parameter and assigned name (role 2). | `0` | 624 |
+| `v1_fe_note` | `name role` | Part of the Compound assignments += -= *= / section of this module. | `0` | 656 |
+| `v1_fe_uses` | `text` | Which hosted libraries the translated text calls, in a fixed order. | `out` | 680 |
+| `v1_fe_shape_head` | `t` | A classic shape block: `shape Name ::`, field lines, `;;`. | `""` | 729 |
+| `v1_fe_is_header` | `t` | Computes and yields `1`. | `1` | 743 |
+| `v1_fe_expand` | `ln` | One-line blocks (`ponder c :: stmt ;; otherwise :: stmt ;;`) become one line per piece. A `::` opens a block only after a block header; any other `::` starts a record literal, whose `;;` stays on the line. | `ln` | 758 |
+| `v1_to_v2_program` | `src` | Computes and yields `concat(v1_fe_uses(out), out)`. | `concat(v1_fe_uses(out), out)` | 832 |
 
 #### `lang/linter/linter.sdev`
 
@@ -20153,6 +22129,45 @@ SDEV native build driver — 100% SDEV, runs on the zero-host VM. sdev-vm lang/n
 | `hex_nibble` | `c` | Computes and yields `c - 87`. | `c - 87` | 15 |
 | `hex_to_list` | `h` | "<hex bytes>" -> list of ints | `out` | 23 |
 
+#### `lang/native/codegen_arm64.sdev`
+
+!sdev v2 SDEV AArch64 (ARM64) native codegen — authored in SDEV. The native backend has one code generator; its x86-64 output is a small, fixed set of instruction shapes (an accumulator machine over a value stack). This file translates that output line by line into AArch64 GAS assembly for Linux (Apple Silicon under Linux, Raspberry Pi, ARM servers), to be linked against runtime-arm64.s. It is the SDEV twin of src/lang-bridge/native/arm64.mjs and must print the same bytes for the same input: scripts/test-native-arm64-sdev.mjs checks every program of the native suite through both. arm64_translate(x64_asm) -> AArch64 assembly text (a line starting "!error " when a line has no translation) Register model (x86-64 -> AArch64): rax -> x9 (accumulator)   rdi rsi rdx rcx r8 r9 -> x0..x5 r10 -> x13 (closure)      rbp -> x29 (frame)    rsp -> x28 (value stack) xmm0/xmm1 -> d0/d1        x16, x17 scratch SDEV integers are 32-bit, so 64-bit constants are split into 16-bit chunks with decimal long division (a64_chunks).
+
+30 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `a64_regs` | _none_ | Computes and yields `{ rax: "x9", rdi: "x0", rsi: "x1", rdx: "x2", rcx: "x3", r8: "x4", r9: "x5", r10: "x13", r`. | `{ rax: "x9", rdi: "x0", rsi: "x1", rdx: "x2", rcx: "x3", r8: "x4", r9: "x5", r10: "x13", r` | 25 |
+| `a64_fregs` | _none_ | Computes and yields `{ xmm0: "d0", xmm1: "d1" }`. | `{ xmm0: "d0", xmm1: "d1" }` | 29 |
+| `a64_int_conds` | _none_ | Computes and yields `{ e: "eq", ne: "ne", l: "lt", g: "gt", le: "le", ge: "ge", z: "eq", nz: "ne" }`. | `{ e: "eq", ne: "ne", l: "lt", g: "gt", le: "le", ge: "ge", z: "eq", nz: "ne" }` | 33 |
+| `a64_float_conds` | _none_ | After ucomisd, the AArch64 conditions that agree with x86-64's flags. | `{ e: "eq", ne: "ne", b: "lt", a: "gt", be: "le", ae: "ge" }` | 38 |
+| `a64_starts` | `s p` | Part of the small string helpers section of this module. | `0` | 44 |
+| `a64_ends` | `s p` | Part of the small string helpers section of this module. | `0` | 51 |
+| `a64_tail` | `s n` | Part of the small string helpers section of this module. | `substr(s, n, length(s) - n)` | 58 |
+| `a64_is_word_char` | `c` | Part of the small string helpers section of this module. | `1` | 62 |
+| `a64_is_digits` | `s` | Part of the small string helpers section of this module. | `0` | 75 |
+| `a64_int` | `s` | "-12" -> -12 (fits in 32 bits) | `0` | 91 |
+| `a64_strip_comment` | `line` | Drop a "#" comment (at the start or after a space) outside a string. | `""` | 113 |
+| `a64_operands` | `s` | Split "a, b(c,d), e" on top-level commas; returns [count, op1, op2, ...]. | `out` | 147 |
+| `a64_reg` | `r` | "%rax" -> "x9"; "" when the register has no AArch64 home | `m[name]` | 182 |
+| `a64_freg` | `r` | Part of the operands section of this module. | `m[name]` | 194 |
+| `a64_is_freg` | `r` | Part of the operands section of this module. | `0` | 203 |
+| `a64_is_reg` | `r` | Part of the operands section of this module. | `0` | 210 |
+| `a64_is_imm` | `r` | Part of the operands section of this module. | `0` | 227 |
+| `a64_rip` | `r` | "label(%rip)" -> "label", else "" | `""` | 239 |
+| `a64_mem` | `r` | "off(%base)" -> [1, off, "base"]; [0] when not that shape | `out` | 259 |
+| `a64_idx` | `r` | "off(%base,%index,scale)" or "off(,%index,scale)" > [1, off, "%base" or "", "index", shift] | `out` | 285 |
+| `a64_chunks` | `dec` | decimal text of any 64-bit value -> its four 16-bit chunks, low first | `ch` | 324 |
+| `a64_mov_imm` | `dst dec` | Part of the constants section of this module. | `"    mov " + dst + ", #0\n"` | 370 |
+| `a64_add_imm` | `dst src n` | Part of the constants section of this module. | `""` | 393 |
+| `a64_mem_op` | `op rt base off` | load ("ldr") or store ("str") at base+off | `"    ldur " + rt + ", [" + base + ", #" + str(off) + "]\n"` | 413 |
+| `a64_label_addr` | `dst label` | Part of the constants section of this module. | `"    adrp " + dst + ", " + label + "\n    add " + dst + ", " + dst + ", :lo12:" + label + ` | 426 |
+| `a64_is_runtime_call` | `name` | Part of the constants section of this module. | `0` | 430 |
+| `a64_is_label` | `line` | Part of the constants section of this module. | `0` | 440 |
+| `a64_movq` | `a b` | Part of the one instruction section of this module. | `"    fmov " + a64_reg(b) + ", " + a64_freg(a) + "\n"` | 458 |
+| `a64_insn` | `op a b st i` | Part of the one instruction section of this module. | `"    stp x29, x30, [x28, #-16]!\n"` | 505 |
+| `arm64_translate` | `x64` | Part of the the whole file section of this module. | _no explicit yield_ | 673 |
+
 #### `lang/native/codegen_x64.sdev`
 
 SDEV x86-64 Native Assembly Codegen — authored in SDEV. Emits System V AMD64 GNU Assembler (GAS/AT&T syntax) assembly for standalone Linux ELF binaries without libc. Supports integers, floats, strings, lists, tomes, functions, recursion, control flow, error handling, and host syscalls.
@@ -20170,7 +22185,7 @@ SDEV x86-64 Native Assembly Codegen — authored in SDEV. Emits System V AMD64 G
 | `x64_sign32` | `b0 b1 b2 b3` | Part of the x86-64 GAS Instruction Builders section of this module. | `(b3 - 256) * 16777216 + b2 * 65536 + b1 * 256 + b0` | 156 |
 | `x64_extra_len` | `op` | Instruction length of an opcode in SDEV bytecode. | `9` | 168 |
 | `x64_extra_op` | `bc pc` | Floats are raw IEEE-754 bits in a 64-bit stack cell on the native track. | `"    subq $8, %r15\n    movq (%r15), %rcx\n    subq $8, %r15\n    movq (%r15), %rax\n    c` | 188 |
-| `x64_compile_bytecode` | `bc pool` | Part of the Pure-SDEV Bytecode -> x86-64 Native Assembly Compiler section of this module. | _no explicit yield_ | 296 |
+| `x64_compile_bytecode` | `bc pool` | Part of the Pure-SDEV Bytecode -> x86-64 Native Assembly Compiler section of this module. | _no explicit yield_ | 303 |
 
 #### `lang/native/link.sdev`
 
@@ -20817,6 +22832,56 @@ testkit — assertions and host helpers for SDEV-authored build scripts. use "la
 | `host_args` | _none_ | Part of the Host helpers section of this module. | `read_file("sdev:args")` | 62 |
 | `shell` | `cmd` | Part of the Host helpers section of this module. | `read_file(concat("sdev:exec:", cmd))` | 66 |
 
+#### `lang/stdlib/v2/alloc.sdev`
+
+SDEV Standard Library: Arenas, Pools & Raw Bytes (v2) — authored in SDEV. use "lang/stdlib/v2/alloc.sdev" Memory you control, written in plain SDEV over real addresses — no C, no garbage collector. Pair it with shapes to lay structures out in it: shape Node value i64 next  u64 end set nodes to pool_new(size_of(Node), 100) set n to Node at pool_alloc(nodes) set n.value to 42 set _ to pool_free(nodes, n) Arenas hand out memory by bumping a pointer and take it all back at once: arena_new(size)            an arena with `size` bytes of room (from ram_take) arena_at(addr, size)       an arena over memory you already have; 0 if too small arena_alloc(a, n)          n zeroed bytes, 8-byte aligned; 0 when it is full arena_alloc_aligned(a, n, align)   the same at a power-of-two alignment arena_mark(a)              remember how full it is ... arena_rewind(a, mark)      ... and give back everything allocated since arena_reset(a)             give everything back arena_used(a)  arena_left(a) Pools hand out blocks of one size and take them back one at a time: pool_new(size, count)      count blocks of `size` bytes (rounded up to 8) pool_at(addr, bytes, size) a pool laid out in memory you already have pool_alloc(p)              a zeroed block; 0 when every block is in use pool_free(p, addr)         1, or 0 (nothing changes) when addr is not a block of this pool or is already free pool_owns(p, addr)         1 if addr is a block of this pool in use pool_used(p)  pool_left(p)  pool_block_size(p) Neither is safe to share between tasks without a lock (lock_acquire). Raw bytes: bytes_copy(dst, src, n)    overlapping ranges are fine bytes_fill(dst, byte, n) bytes_equal(a, b, n)       1 or 0 On the bare-metal targets every peek/poke here is one load or store and ram_take is the runtime's heap; on hosted runtimes they act on the hardware library's simulated memory, so the same programs run (and are tested) there. Nothing is ever given back to ram_take: an arena or pool is reused, not freed.
+
+24 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `alloc_round_up` | `n align` | Computes and yields `((n + align - 1) / align) * align`. | `((n + align - 1) / align) * align` | 68 |
+| `alloc_zero` | `addr n` | Zero n bytes at addr (8-byte aligned, n a multiple of 8). | `0` | 73 |
+| `arena_at` | `addr size` | Part of the arenas section of this module. | `0` | 84 |
+| `arena_new` | `size` | Part of the arenas section of this module. | `arena_at(ram_take(n), n)` | 97 |
+| `arena_alloc_aligned` | `a n align` | Part of the arenas section of this module. | `0` | 102 |
+| `arena_alloc` | `a n` | Part of the arenas section of this module. | `arena_alloc_aligned(a, n, 8)` | 114 |
+| `arena_mark` | `a` | Part of the arenas section of this module. | `a.top` | 118 |
+| `arena_rewind` | `a mark` | Part of the arenas section of this module. | `1` | 123 |
+| `arena_reset` | `a` | Part of the arenas section of this module. | `0` | 132 |
+| `arena_used` | `a` | Part of the arenas section of this module. | `a.top - a.start` | 138 |
+| `arena_left` | `a` | Part of the arenas section of this module. | `a.limit - a.top` | 143 |
+| `pool_layout` | `addr block count` | Layout: the header, one mark byte per block (1 = in use), then the blocks. A free block holds the address of the next free block in its first 8 bytes. | `addr` | 152 |
+| `pool_bytes_for` | `size count` | Part of the pools section of this module. | `size_of(PoolHead) + alloc_round_up(count, 8) + count * block` | 171 |
+| `pool_new` | `size count` | Part of the pools section of this module. | `pool_layout(ram_take(pool_bytes_for(size, count)), block, count)` | 179 |
+| `pool_at` | `addr bytes size` | Part of the pools section of this module. | `0` | 187 |
+| `pool_alloc` | `p` | Part of the pools section of this module. | `0` | 202 |
+| `pool_owns` | `p addr` | Part of the pools section of this module. | `0` | 215 |
+| `pool_free` | `p addr` | Part of the pools section of this module. | `0` | 224 |
+| `pool_used` | `p` | Part of the pools section of this module. | `p.used` | 236 |
+| `pool_left` | `p` | Part of the pools section of this module. | `p.count - p.used` | 241 |
+| `pool_block_size` | `p` | Part of the pools section of this module. | `p.block` | 246 |
+| `bytes_copy` | `dst src n` | Part of the raw bytes section of this module. | `dst` | 253 |
+| `bytes_fill` | `dst v n` | Part of the raw bytes section of this module. | `dst` | 270 |
+| `bytes_equal` | `a b n` | Part of the raw bytes section of this module. | `0` | 279 |
+
+#### `lang/stdlib/v2/atomic.sdev`
+
+SDEV Standard Library: Atomics & Locks (v2) — authored in SDEV. use "lang/stdlib/v2/atomic.sdev" Shared 32-bit words that several tasks (or a task and an interrupt handler) can update without losing changes: atomic_load(addr)               read, seeing every write published before atomic_store(addr, v)           write, publishing every earlier write atomic_add(addr, n)             add in one step → the new value atomic_swap(addr, v)            replace in one step → the old value atomic_cas(addr, expected, new) if it holds `expected`, store `new` → 1, else change nothing → 0 lock_acquire(addr)              take the lock, waiting while it is held lock_try(addr)                  take it if free → 1, else → 0 lock_release(addr)              give it back A lock is a word that starts at 0. Typical use: set _ to lock_acquire(lock) set _ to poke32(total, peek32(total) + 1)   # nobody else is in here set _ to lock_release(lock) On bare metal (sdev native --target aarch64-none) these are the CPU's exclusive load/store and acquire/release instructions; a task waiting for a lock yields so the holder can finish. Don't call lock_acquire inside on_interrupt (use lock_try): an interrupt cannot wait for a task. On riscv64-none they are AMOs and lr.w/sc.w, with the same yielding locks. Here, on hosted runtimes, they act on lang/stdlib/v2/hw.sdev's simulated memory. Only one task runs at a time here, so every operation is atomic; lock_acquire on a held lock is an error, because nothing could release it.
+
+8 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `atomic_load` | `addr` | Computes and yields `peek32(addr)`. | `peek32(addr)` | 37 |
+| `atomic_store` | `addr v` | Computes and yields `poke32(addr, v)`. | `poke32(addr, v)` | 41 |
+| `atomic_add` | `addr n` | Computes and yields `peek32(addr)`. | `peek32(addr)` | 45 |
+| `atomic_swap` | `addr v` | Computes and yields `old`. | `old` | 50 |
+| `atomic_cas` | `addr expected new` | Computes and yields `1`. | `1` | 56 |
+| `lock_try` | `addr` | Computes and yields `1`. | `1` | 64 |
+| `lock_acquire` | `addr` | Computes and yields `0`. | `0` | 72 |
+| `lock_release` | `addr` | Computes and yields `poke32(addr, 0)`. | `poke32(addr, 0)` | 79 |
+
 #### `lang/stdlib/v2/bits.sdev`
 
 SDEV Standard Library: Bits & Binary Operations (v2) — authored in SDEV.
@@ -20875,6 +22940,22 @@ SDEV Standard Library: Byte Buffers, Hex, Base64 & Hashing (lang/stdlib/v2/buffe
 | `mem_arena_peek_i32` | `bytes ptr` | Computes and yields `v`. | `v` | 297 |
 | `mem_arena_fill` | `bytes ptr n val` | Computes and yields `0`. | `0` | 309 |
 | `mem_arena_copy` | `bytes dst src n` | Computes and yields `0`. | `0` | 319 |
+
+#### `lang/stdlib/v2/ffi.sdev`
+
+SDEV Standard Library: C functions (v2) — authored in SDEV. use "lang/stdlib/v2/ffi.sdev" Call C, and let C call SDEV, on the bare-metal targets (sdev native --target aarch64-none or riscv64-none, with the C code passed as --link file.c or file.o): c_fn("name")             the C function `name` (its address) c_call(f, [a, b])        call it with up to 8 integer/pointer arguments → its integer/pointer result c_export(ref f)          `to f with …` as a C function pointer; C code can also call it by name: long f(long, …) c_string(s)              a NUL-terminated copy of the text s for C c_text(p)                the C string at p, read back as text c_mock("name", ref f)    a stand-in for C here (see below) On bare metal these are the machine's own C calling convention (AAPCS64 / RISC-V LP64), and c_mock does nothing: the real C is linked in. The C side includes "sdev.h" for the runtime's services (sdev_putc, …). Hosted runtimes cannot run C, so here a program registers an SDEV stand-in for each C function it uses, and the same program runs — and can be tested — everywhere: to fake_strlen with p set n to 0 while peek8(p + n) is not 0 set n to n + 1 end return n end set _ to c_mock("strlen", ref fake_strlen) say c_call(c_fn("strlen"), [c_string("hello")])     # 5 here and on the board C strings here live in lang/stdlib/v2/hw.sdev's simulated memory, so stand-ins read and write them with peek8/poke8 like C would.
+
+7 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `c_mock` | `name f` | Computes and yields `0`. | `0` | 43 |
+| `c_fn` | `name` | Computes and yields `ffi_table["fn:" + name]`. | `ffi_table["fn:" + name]` | 48 |
+| `c_call` | `f args` | Computes and yields `call f()`. | `call f()` | 55 |
+| `c_export` | `f` | Computes and yields `f`. | `f` | 87 |
+| `ffi_alloc` | `n` | A bump allocator for C strings in simulated memory (nothing is freed, as on the board's heap). | `p` | 93 |
+| `c_string` | `s` | Computes and yields `p`. | `p` | 102 |
+| `c_text` | `p` | Computes and yields `s`. | `s` | 114 |
 
 #### `lang/stdlib/v2/func.sdev`
 
@@ -20945,6 +23026,66 @@ SDEV Standard Library: 2D Canvas Graphics Engine (lang/stdlib/v2/graphics.sdev) 
 | `gfx_constrain` | `val lo hi` | Computes and yields `lo`. | `lo` | 230 |
 | `gfx_dist` | `x1 y1 x2 y2` | Computes and yields `fsqrt((dx * dx) + (dy * dy))`. | `fsqrt((dx * dx) + (dy * dy))` | 240 |
 | `gfx_sprite_collides` | `ax ay aw ah bx by bw bh` | Computes and yields `1`. | `1` | 246 |
+
+#### `lang/stdlib/v2/hw.sdev`
+
+SDEV Standard Library: Hardware Access (v2) — authored in SDEV. use "lang/stdlib/v2/hw.sdev" Memory-mapped I/O for firmware and kernels: peek8(addr)  peek16(addr)  peek32(addr)  peek64(addr)     read poke8(addr, v)  poke16(addr, v)  poke32(addr, v)  poke64(addr, v) barrier()    order every earlier memory access before later ones asm("wfi")   run machine instructions as written ram_take(n)  n fresh zeroed bytes of RAM, 8-byte aligned, never given back (natively the runtime's heap; out of memory stops the program) bit_and(a, b)  bit_or(a, b)  bit_xor(a, b)  bit_not(a) bit_shl(a, n)  bit_shr(a, n)   two's-complement bits of the machine word; bit_shr is logical (zeros come in). Shift counts are 0..63. sysreg_read("name")  sysreg_write("name", v)   a system register (ARM64 mrs/msr) or CSR (RISC-V csrr/csrw); simulated here, reading 0 until written link_addr("symbol")  an address the linker script decides (__uart_base, …); here each name gets 8 bytes of simulated memory of its own The bare-metal native backends (sdev native --target aarch64-none or riscv64-none) turn these calls into real load/store/barrier instructions and ignore the definitions below. Everywhere else — the browser IDE, the CLI, tests — they act on a simulated byte-addressed little-endian memory, so the same driver code can be written and unit-tested before it touches a board. asm() has nothing to run without a CPU and does nothing here. Reads are zero-extended, as the hardware loads are, and memory nobody wrote reads as 0. Native programs compute with 64-bit integers; the hosted seed VM with 32-bit ones, so there a value of 2^31 or more (peek32 of 0xFFFFFFFF, any peek64) wraps exactly like the VM's other arithmetic.
+
+26 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `hw_byte_at` | `addr` | Computes and yields `hw_memory[k]`. | `hw_memory[k]` | 38 |
+| `hw_read_unsigned` | `addr count` | Computes and yields `v`. | `v` | 46 |
+| `hw_write` | `addr v count` | Computes and yields `0`. | `0` | 56 |
+| `peek8` | `addr` | Computes and yields `hw_byte_at(addr)`. | `hw_byte_at(addr)` | 67 |
+| `peek16` | `addr` | Computes and yields `hw_read_unsigned(addr, 2)`. | `hw_read_unsigned(addr, 2)` | 71 |
+| `peek32` | `addr` | Computes and yields `hw_read_unsigned(addr, 4)`. | `hw_read_unsigned(addr, 4)` | 75 |
+| `peek64` | `addr` | Computes and yields `hw_read_unsigned(addr, 8)`. | `hw_read_unsigned(addr, 8)` | 79 |
+| `poke8` | `addr v` | Computes and yields `hw_write(addr, v, 1)`. | `hw_write(addr, v, 1)` | 83 |
+| `poke16` | `addr v` | Computes and yields `hw_write(addr, v, 2)`. | `hw_write(addr, v, 2)` | 87 |
+| `poke32` | `addr v` | Computes and yields `hw_write(addr, v, 4)`. | `hw_write(addr, v, 4)` | 91 |
+| `poke64` | `addr v` | Computes and yields `hw_write(addr, v, 8)`. | `hw_write(addr, v, 8)` | 95 |
+| `barrier` | _none_ | Computes and yields `0`. | `0` | 99 |
+| `asm` | `code` | Computes and yields `0`. | `0` | 103 |
+| `ram_take` | `n` | Computes and yields `at`. | `at` | 111 |
+| `hw_bit_of` | `x y op` | Part of the bits section of this module. | `x * y` | 123 |
+| `hw_bits` | `a b op` | Part of the bits section of this module. | `out` | 133 |
+| `bit_and` | `a b` | Part of the bits section of this module. | `hw_bits(a, b, 1)` | 152 |
+| `bit_or` | `a b` | Part of the bits section of this module. | `hw_bits(a, b, 2)` | 156 |
+| `bit_xor` | `a b` | Part of the bits section of this module. | `hw_bits(a, b, 3)` | 160 |
+| `bit_not` | `a` | Part of the bits section of this module. | `0 - a - 1` | 164 |
+| `bit_shl` | `a n` | Part of the bits section of this module. | `v` | 168 |
+| `hw_word_bits` | _none_ | Part of the bits section of this module. | `hw_word[0]` | 181 |
+| `bit_shr` | `a n` | Part of the bits section of this module. | `a` | 194 |
+| `sysreg_read` | `name` | Part of the system registers and linker symbols section of this module. | `hw_sysregs[name]` | 215 |
+| `sysreg_write` | `name v` | Part of the system registers and linker symbols section of this module. | `0` | 222 |
+| `link_addr` | `name` | Part of the system registers and linker symbols section of this module. | `hw_links[name]` | 229 |
+
+#### `lang/stdlib/v2/irq.sdev`
+
+SDEV Standard Library: Interrupts & Timer (v2) — authored in SDEV. use "lang/stdlib/v2/irq.sdev" to on_interrupt with id      your handler: called once per interrupt say "irq " + str(id)       (a parameter joined to text needs str()) end interrupts_on()  interrupts_off()     unmask / mask interrupts wait_for_interrupt()                  sleep until one arrives irq_enable(id)  irq_disable(id)       let an interrupt through or not irq_trigger(id)                       raise software interrupt id 0..15 (always enabled, as on GICv2) timer_irq()                           the timer's interrupt id (30) timer_start(ticks)  timer_stop()      arm / stop the timer timer_now()  timer_freq()             counter value, counts per second The bare-metal native backends turn these into the real hardware and ignore this file: the GIC and Arm generic timer (--target aarch64-none), or the CLINT and PLIC with the same ids (--target riscv64-none). Here they drive a simulated interrupt controller and timer, so interrupt-driven code runs and can be tested anywhere: - Simulated time only moves while the program sleeps in wait_for_interrupt(), which jumps straight to the timer's deadline. - Interrupts are delivered when they are raised or unmasked (irq_trigger, irq_enable, interrupts_on) and at wait_for_interrupt(), in the hardware's order: lowest id first. Code that sleeps in wait_for_interrupt() between events behaves exactly as on the board. - The handler runs with interrupts masked. A timer keeps interrupting until the handler restarts it (timer_start) or stops it (timer_stop). - wait_for_interrupt() with nothing that could ever interrupt is an error here; the board would sleep forever.
+
+16 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `irq_get` | `key` | Part of the wait_for_interrupt() with nothing that could ever interrupt is an error section of this module. | `irq_state[key]` | 37 |
+| `irq_put` | `key v` | Part of the wait_for_interrupt() with nothing that could ever interrupt is an error section of this module. | `0` | 44 |
+| `irq_timer_due` | _none_ | Part of the wait_for_interrupt() with nothing that could ever interrupt is an error section of this module. | `0` | 49 |
+| `irq_run_handler` | `id` | Part of the wait_for_interrupt() with nothing that could ever interrupt is an error section of this module. | `0` | 59 |
+| `irq_deliver` | _none_ | Deliver everything that is pending and allowed through, lowest id first. | `0` | 67 |
+| `interrupts_on` | _none_ | Part of the wait_for_interrupt() with nothing that could ever interrupt is an error section of this module. | `irq_deliver()` | 93 |
+| `interrupts_off` | _none_ | Part of the wait_for_interrupt() with nothing that could ever interrupt is an error section of this module. | `irq_put("on", 0)` | 98 |
+| `irq_enable` | `id` | Part of the wait_for_interrupt() with nothing that could ever interrupt is an error section of this module. | `irq_deliver()` | 102 |
+| `irq_disable` | `id` | Part of the wait_for_interrupt() with nothing that could ever interrupt is an error section of this module. | `irq_put("en:" + str(id), 0)` | 107 |
+| `irq_trigger` | `id` | Part of the wait_for_interrupt() with nothing that could ever interrupt is an error section of this module. | `irq_deliver()` | 111 |
+| `timer_irq` | _none_ | Part of the wait_for_interrupt() with nothing that could ever interrupt is an error section of this module. | `30` | 116 |
+| `timer_freq` | _none_ | Part of the wait_for_interrupt() with nothing that could ever interrupt is an error section of this module. | `62500000` | 120 |
+| `timer_now` | _none_ | Part of the wait_for_interrupt() with nothing that could ever interrupt is an error section of this module. | `irq_get("now")` | 124 |
+| `timer_start` | `ticks` | Part of the wait_for_interrupt() with nothing that could ever interrupt is an error section of this module. | `0` | 128 |
+| `timer_stop` | _none_ | Part of the wait_for_interrupt() with nothing that could ever interrupt is an error section of this module. | `irq_put("armed", 0)` | 134 |
+| `wait_for_interrupt` | _none_ | Part of the wait_for_interrupt() with nothing that could ever interrupt is an error section of this module. | `irq_deliver()` | 138 |
 
 #### `lang/stdlib/v2/json.sdev`
 
@@ -21229,6 +23370,24 @@ SDEV Standard Library: Relational SQL Primitives — authored in pure SDEV.
 | `sql_max` | `rows col` | Computes and yields `0`. | `0` | 99 |
 | `sql_distinct` | `rows col` | Computes and yields `out`. | `out` | 116 |
 | `sql_join` | `left right left_key right_key` | Computes and yields `out`. | `out` | 133 |
+
+#### `lang/stdlib/v2/tasks.sdev`
+
+SDEV Standard Library: Tasks (v2) — authored in SDEV. use "lang/stdlib/v2/tasks.sdev" to worker with n                    a task: one argument, one result return n * n end set id to task_spawn(ref worker, 7)  start it → task id (-1 if full) say task_join(id)                    wait for it → 49 task_yield()          let another ready task run task_done(id)         1 once the task has finished task_id()             the running task (the main program is 0) tasks_preempt(ticks)  switch tasks on a timer, every `ticks` counts On bare metal (sdev native --target aarch64-none or riscv64-none) tasks are real: each has its own stack, task_yield and the timer switch between them round-robin, and with tasks_preempt a task that never yields is still interrupted. The native backend ignores this file. Hosted runtimes cannot switch stacks, so here a task runs from start to finish the first time anyone yields to it or joins it, oldest task first. Programs whose tasks only wait for tasks started before them (workers and a main program that joins them, a pipeline) give the same results as on the board. Tasks that wait on each other in both directions need the board. tasks_preempt does nothing here.
+
+9 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `task_get` | `key` | Computes and yields `task_table[key]`. | `task_table[key]` | 31 |
+| `task_put` | `key v` | Computes and yields `0`. | `0` | 38 |
+| `task_spawn` | `fn arg` | Computes and yields `0 - 1`. | `0 - 1` | 43 |
+| `task_run` | `id` | Computes and yields `0`. | `0` | 55 |
+| `task_yield` | _none_ | Run every task that is ready and has not started yet, oldest first. | `0` | 68 |
+| `task_join` | `id` | Computes and yields `0 - 1`. | `0 - 1` | 79 |
+| `task_done` | `id` | Computes and yields `task_get("state:" + str(id)) is 2`. | `task_get("state:" + str(id)) is 2` | 95 |
+| `task_id` | _none_ | Computes and yields `task_get("current")`. | `task_get("current")` | 99 |
+| `tasks_preempt` | `ticks` | Computes and yields `0`. | `0` | 103 |
 
 #### `lang/stdlib/v2/test.sdev`
 
@@ -22126,6 +24285,7 @@ Registry: **209 features** across **3 tracks**.
 - `lang/compiler/driver.sdev`
 - `lang/compiler/lexer.sdev`
 - `lang/compiler/parser.sdev`
+- `lang/compiler/shapes.sdev`
 - `lang/compiler/typecheck.sdev`
 - `lang/compiler/typecheck_cli.sdev`
 - `lang/compiler/v1_codegen.sdev`
@@ -22139,6 +24299,7 @@ Registry: **209 features** across **3 tracks**.
 
 - `lang/native/README.md`
 - `lang/native/build.sdev`
+- `lang/native/codegen_arm64.sdev`
 - `lang/native/codegen_x64.sdev`
 - `lang/native/link.sdev`
 - `lang/native/pe_x64.sdev`
@@ -22170,10 +24331,15 @@ Registry: **209 features** across **3 tracks**.
 - `lang/stdlib/ml/transformer.sdev`
 - `lang/stdlib/testkit.sdev`
 - `lang/stdlib/v2/README.md`
+- `lang/stdlib/v2/alloc.sdev`
+- `lang/stdlib/v2/atomic.sdev`
 - `lang/stdlib/v2/bits.sdev`
 - `lang/stdlib/v2/buffer.sdev`
+- `lang/stdlib/v2/ffi.sdev`
 - `lang/stdlib/v2/func.sdev`
 - `lang/stdlib/v2/graphics.sdev`
+- `lang/stdlib/v2/hw.sdev`
+- `lang/stdlib/v2/irq.sdev`
 - `lang/stdlib/v2/json.sdev`
 - `lang/stdlib/v2/list.sdev`
 - `lang/stdlib/v2/math.sdev`
@@ -22184,6 +24350,7 @@ Registry: **209 features** across **3 tracks**.
 - `lang/stdlib/v2/random.sdev`
 - `lang/stdlib/v2/regex.sdev`
 - `lang/stdlib/v2/sql.sdev`
+- `lang/stdlib/v2/tasks.sdev`
 - `lang/stdlib/v2/test.sdev`
 - `lang/stdlib/v2/text.sdev`
 - `lang/stdlib/v2/time.sdev`
@@ -22293,6 +24460,7 @@ Registry: **209 features** across **3 tracks**.
 - `src/lang/agent/repair.ts`
 - `src/lang/agent/sdev-engine.ts`
 - `src/lang/agent/sense.ts`
+- `src/lang/agent/shapes.ts`
 - `src/lang/agent/types.ts`
 - `src/lang/agent/vocabulary.ts`
 - `src/lang/builtins/README.md`
@@ -22306,6 +24474,7 @@ Registry: **209 features** across **3 tracks**.
 - `src/lang/builtins/io.ts`
 - `src/lang/builtins/json.ts`
 - `src/lang/builtins/list.ts`
+- `src/lang/builtins/lowlevel.ts`
 - `src/lang/builtins/math.ts`
 - `src/lang/builtins/misc.ts`
 - `src/lang/builtins/oce.ts`
@@ -22329,6 +24498,7 @@ Registry: **209 features** across **3 tracks**.
 - `src/lang/core/lexer.ts`
 - `src/lang/core/parser.ts`
 - `src/lang/core/runtime-values.ts`
+- `src/lang/core/shapes.ts`
 - `src/lang/core/tokens.ts`
 - `src/lang/cortex/ast.ts`
 - `src/lang/cortex/checker.ts`
@@ -22396,6 +24566,7 @@ Registry: **209 features** across **3 tracks**.
 - `src/lang/tools/README.md`
 - `src/lang/tools/benchmark.ts`
 - `src/lang/tools/book.ts`
+- `src/lang/tools/classic-to-v2.ts`
 - `src/lang/tools/concepts.ts`
 - `src/lang/tools/examples.ts`
 - `src/lang/tools/formatter.ts`
@@ -22406,6 +24577,9 @@ Registry: **209 features** across **3 tracks**.
 - `src/lang/tools/symbols.ts`
 - `src/lang/tools/translator-v2.ts`
 - `src/lang/tools/translator.ts`
+- `src/lang/views/blocks.ts`
+- `src/lang/views/inside.ts`
+- `src/lang/views/sync.ts`
 
 #### `src/lang-bridge/` — Seed VM WAT/WASM, driver artifact, oracle compiler, zero-host C VM & Windows PE emitter
 
@@ -22415,12 +24589,30 @@ Registry: **209 features** across **3 tracks**.
 - `src/lang-bridge/cortex-self.ts`
 - `src/lang-bridge/driver-artifact.mjs`
 - `src/lang-bridge/native/README.md`
+- `src/lang-bridge/native/aarch64-virt.ld`
+- `src/lang-bridge/native/arm64.mjs`
+- `src/lang-bridge/native/codegen-aarch64.mjs`
+- `src/lang-bridge/native/codegen-baremetal.mjs`
+- `src/lang-bridge/native/codegen-riscv64.mjs`
 - `src/lang-bridge/native/codegen-x64.mjs`
 - `src/lang-bridge/native/driver-embedded.h`
+- `src/lang-bridge/native/link-aarch64.mjs`
 - `src/lang-bridge/native/link.mjs`
+- `src/lang-bridge/native/native-files.mjs`
 - `src/lang-bridge/native/pe.mjs`
+- `src/lang-bridge/native/prelude-aarch64.sdev`
+- `src/lang-bridge/native/riscv64-virt.ld`
+- `src/lang-bridge/native/runtime-aarch64.s`
+- `src/lang-bridge/native/runtime-aarch64.sdev`
+- `src/lang-bridge/native/runtime-arm64.c`
+- `src/lang-bridge/native/runtime-arm64.s`
+- `src/lang-bridge/native/runtime-common.sdev`
+- `src/lang-bridge/native/runtime-float.sdev`
+- `src/lang-bridge/native/runtime-riscv64.s`
+- `src/lang-bridge/native/runtime-riscv64.sdev`
 - `src/lang-bridge/native/runtime.s`
 - `src/lang-bridge/native/sdev-vm.c`
+- `src/lang-bridge/native/sdev.h`
 - `src/lang-bridge/oracle/README.md`
 - `src/lang-bridge/oracle/compile.mjs`
 - `src/lang-bridge/prelink.mjs`
@@ -22429,6 +24621,8 @@ Registry: **209 features** across **3 tracks**.
 - `src/lang-bridge/seed/README.md`
 - `src/lang-bridge/seed/seed.wat`
 - `src/lang-bridge/self-engines.ts`
+- `src/lang-bridge/shapes.d.mts`
+- `src/lang-bridge/shapes.mjs`
 - `src/lang-bridge/v2-lexer.mjs`
 - `src/lang-bridge/v2-parser.mjs`
 - `src/lang-bridge/v2-types.mjs`
@@ -22472,6 +24666,7 @@ Registry: **209 features** across **3 tracks**.
 - `extension/extension.js`
 - `extension/icon.png`
 - `extension/interpreter/README.md`
+- `extension/interpreter/runtime-arm64.s`
 - `extension/interpreter/runtime.s`
 - `extension/interpreter/sdev-cli.mjs`
 - `extension/interpreter/sdev-interpreter.py`
@@ -22489,6 +24684,16 @@ Registry: **209 features** across **3 tracks**.
 #### `scripts/` — Build drivers, doc generators, release packager & test gates
 
 - `scripts/README.md`
+- `scripts/bench-native-baremetal.mjs`
+- `scripts/bench-native/alloc.sdev`
+- `scripts/bench-native/baseline.json`
+- `scripts/bench-native/fib.sdev`
+- `scripts/bench-native/floats.sdev`
+- `scripts/bench-native/loops.sdev`
+- `scripts/bench-native/mmio.sdev`
+- `scripts/bench-native/sieve.sdev`
+- `scripts/bench-native/sort.sdev`
+- `scripts/bench-native/text.sdev`
 - `scripts/build-arduino-library-index.py`
 - `scripts/build-book-content.py`
 - `scripts/build-book-pdf.py`
@@ -22497,14 +24702,18 @@ Registry: **209 features** across **3 tracks**.
 - `scripts/build-compiler.ts`
 - `scripts/build-driver.mjs`
 - `scripts/build-presentation.py`
+- `scripts/build-runtime-arm64.mjs`
 - `scripts/build-seed-wasm.mjs`
 - `scripts/build-ultimate-docs.mjs`
+- `scripts/classic-native-helper.ts`
 - `scripts/cortex/build-seed.sdev`
 - `scripts/cortex/build-seed.ts`
 - `scripts/cortex/gen-tables.ts`
 - `scripts/docs-cells-baseline.json`
 - `scripts/embed-ai-dialect.mjs`
 - `scripts/gen-hardware-docs.ts`
+- `scripts/gen-lowlevel-reference.ts`
+- `scripts/native-cases.mjs`
 - `scripts/probe-self-codegen.sdev`
 - `scripts/probe-self-lexer.sdev`
 - `scripts/release.mjs`
@@ -22514,6 +24723,7 @@ Registry: **209 features** across **3 tracks**.
 - `scripts/test-ad-conversions.ts`
 - `scripts/test-agent-fallback.sdev`
 - `scripts/test-agent.ts`
+- `scripts/test-ai-config.ts`
 - `scripts/test-all.sdev`
 - `scripts/test-beginner.ts`
 - `scripts/test-bg.ts`
@@ -22525,6 +24735,7 @@ Registry: **209 features** across **3 tracks**.
 - `scripts/test-cortex-integration.ts`
 - `scripts/test-cortex-self.ts`
 - `scripts/test-cortex.ts`
+- `scripts/test-dialect-install.ts`
 - `scripts/test-dialect.ts`
 - `scripts/test-docs-cells.ts`
 - `scripts/test-driver-artifact.sdev`
@@ -22535,10 +24746,16 @@ Registry: **209 features** across **3 tracks**.
 - `scripts/test-formatter.sdev`
 - `scripts/test-formatter.ts`
 - `scripts/test-ide-loading.ts`
+- `scripts/test-inside.ts`
 - `scripts/test-js-codegen.sdev`
 - `scripts/test-linker.ts`
 - `scripts/test-local-brain.ts`
 - `scripts/test-lockfile.ts`
+- `scripts/test-lowlevel-ai.sdev`
+- `scripts/test-lowlevel-classic.sdev`
+- `scripts/test-lowlevel-docs.ts`
+- `scripts/test-lowlevel-parity.ts`
+- `scripts/test-lowlevel.sdev`
 - `scripts/test-lsp.ts`
 - `scripts/test-math.ts`
 - `scripts/test-matrix.ts`
@@ -22548,6 +24765,8 @@ Registry: **209 features** across **3 tracks**.
 - `scripts/test-ml-stdlib.ts`
 - `scripts/test-multi-language-features.sdev`
 - `scripts/test-multi-language-features.ts`
+- `scripts/test-native-arm64-sdev.mjs`
+- `scripts/test-native-baremetal.mjs`
 - `scripts/test-native-pe.ts`
 - `scripts/test-native.mjs`
 - `scripts/test-new-features-tdd.ts`
@@ -22575,6 +24794,7 @@ Registry: **209 features** across **3 tracks**.
 - `scripts/test-selfhosted-stdlib.sdev`
 - `scripts/test-selfhosted-subsystems.sdev`
 - `scripts/test-selfhosted-web.sdev`
+- `scripts/test-shapes.mjs`
 - `scripts/test-shim-fixed-point.sdev`
 - `scripts/test-sim-coverage.ts`
 - `scripts/test-stats-parity.ts`
@@ -22587,6 +24807,7 @@ Registry: **209 features** across **3 tracks**.
 - `scripts/test-ui.ts`
 - `scripts/test-understander-docs.ts`
 - `scripts/test-v2-diagnostics.mjs`
+- `scripts/test-views.ts`
 - `scripts/test-vm.ts`
 - `scripts/test-wasm-runtime.mjs`
 - `scripts/test-web-bundler.sdev`
@@ -22599,6 +24820,15 @@ Registry: **209 features** across **3 tracks**.
 
 | Command | Purpose |
 | --- | --- |
+| `node scripts/bench-native-baremetal.mjs` | Speed of the bare-metal backends, measured deterministically. |
+| `node bin/sdevhost.mjs scripts/bench-native/alloc.sdev` | Arenas and pools from lang/stdlib/v2/alloc.sdev: small calls with parameters. |
+| `node bin/sdevhost.mjs scripts/bench-native/fib.sdev` | Recursive calls: arguments, returns and frames. |
+| `node bin/sdevhost.mjs scripts/bench-native/floats.sdev` | Float arithmetic, compares and the math library: a Leibniz series, |
+| `node bin/sdevhost.mjs scripts/bench-native/loops.sdev` | Nested counting loops with arithmetic in the main program. |
+| `node bin/sdevhost.mjs scripts/bench-native/mmio.sdev` | Driver-style memory access through a shape: fill and checksum a buffer. |
+| `node bin/sdevhost.mjs scripts/bench-native/sieve.sdev` | List indexing: a sieve of Eratosthenes in a function. |
+| `node bin/sdevhost.mjs scripts/bench-native/sort.sdev` | Insertion sort: locals, comparisons and list stores. |
+| `node bin/sdevhost.mjs scripts/bench-native/text.sdev` | Text builtins from the prelude: building, searching and converting. |
 | `node scripts/build-arduino-library-index.py` | !/usr/bin/env python3 |
 | `node scripts/build-book-content.py` | !/usr/bin/env python3 |
 | `node scripts/build-book-pdf.py` | !/usr/bin/env python3 |
@@ -22607,13 +24837,17 @@ Registry: **209 features** across **3 tracks**.
 | `node scripts/run-ts.mjs scripts/build-compiler.ts` | Bundles the sdev compiler + VM + interpreter into a single Node.js CLI. |
 | `node scripts/build-driver.mjs` | Bake the self-hosted driver bytecode. |
 | `node scripts/build-presentation.py` | Slide geometry (16:9 widescreen) |
+| `node scripts/build-runtime-arm64.mjs` | Rebuild src/lang-bridge/native/runtime-arm64.s from runtime-arm64.c. |
 | `node scripts/build-seed-wasm.mjs` | Build the seed VM: lang/bootstrap/seed.wat → public/wasm/sdev-seed.wasm |
 | `node scripts/build-ultimate-docs.mjs` | Builds docs/01-overview/ultimate-reference.md — the single, complete sdev |
+| `node scripts/run-ts.mjs scripts/classic-native-helper.ts` | Helper for scripts/test-native-baremetal.mjs (a plain .mjs that cannot load |
 | `node bin/sdevhost.mjs scripts/cortex/build-seed.sdev` | Pure-SDEV self-hosted seed builder for sdev Cortex. |
 | `node scripts/run-ts.mjs scripts/cortex/build-seed.ts` | Rebuild the self-hosted Cortex compiler's seed: |
 | `node scripts/run-ts.mjs scripts/cortex/gen-tables.ts` | Writes the two tables the self-hosted Cortex compiler shares with the |
 | `node scripts/embed-ai-dialect.mjs` | !/usr/bin/env node |
 | `node scripts/run-ts.mjs scripts/gen-hardware-docs.ts` | ============================================================ |
+| `node scripts/run-ts.mjs scripts/gen-lowlevel-reference.ts` | Generate docs/02-language/low-level-reference.md from the low-level entries |
+| `node scripts/native-cases.mjs` | The native suite: each program and the exact output it must print on every |
 | `node bin/sdevhost.mjs scripts/probe-self-codegen.sdev` | Probe — compile lang/compiler/codegen.sdev through the self-hosted shim and |
 | `node bin/sdevhost.mjs scripts/probe-self-lexer.sdev` | Probe — compile a toolchain source through the self-hosted shim and the |
 | `node scripts/release.mjs` | !/usr/bin/env node |
@@ -22623,6 +24857,7 @@ Registry: **209 features** across **3 tracks**.
 | `node scripts/run-ts.mjs scripts/test-ad-conversions.ts` | A sign-up counts only for an account created within the last 24 hours. |
 | `node bin/sdevhost.mjs scripts/test-agent-fallback.sdev` | ===================================================================== |
 | `node scripts/run-ts.mjs scripts/test-agent.ts` | ---- the user's own example ----------------------------------------- |
+| `node scripts/run-ts.mjs scripts/test-ai-config.ts` |  |
 | `node bin/sdevhost.mjs scripts/test-all.sdev` | ================================================================ |
 | `node scripts/run-ts.mjs scripts/test-beginner.ts` |  |
 | `node scripts/run-ts.mjs scripts/test-bg.ts` |  |
@@ -22634,6 +24869,7 @@ Registry: **209 features** across **3 tracks**.
 | `node scripts/run-ts.mjs scripts/test-cortex-integration.ts` | End-to-end platform integration gate for sdev Cortex: |
 | `node scripts/run-ts.mjs scripts/test-cortex-self.ts` | The self-hosted Cortex compiler gate (cortex-spec.md §16, Phase 5). |
 | `node scripts/run-ts.mjs scripts/test-cortex.ts` | Phase 1 gate for sdev Cortex (docs/02-language/cortex-spec.md §16). |
+| `node scripts/run-ts.mjs scripts/test-dialect-install.ts` |  |
 | `node scripts/run-ts.mjs scripts/test-dialect.ts` | ---- a Bulgarian dialect with braces and `=` assignment ------------------- |
 | `node scripts/run-ts.mjs scripts/test-docs-cells.ts` | The seed VM is served from public/ on the website; nothing else is reachable here. |
 | `node bin/sdevhost.mjs scripts/test-driver-artifact.sdev` | The checked-in driver artifact must stay honest — authored in SDEV. |
@@ -22644,10 +24880,16 @@ Registry: **209 features** across **3 tracks**.
 | `node bin/sdevhost.mjs scripts/test-formatter.sdev` | SDEV Formal Formatter Test Suite — authored in SDEV. |
 | `node scripts/run-ts.mjs scripts/test-formatter.ts` | 1. Basic indentation |
 | `node scripts/run-ts.mjs scripts/test-ide-loading.ts` | Follow real static dependencies, not comments or dynamic imports. A new |
+| `node scripts/run-ts.mjs scripts/test-inside.ts` | 1. The sample program: what each part of the app held |
 | `node bin/sdevhost.mjs scripts/test-js-codegen.sdev` | ============================================================================= |
 | `node scripts/run-ts.mjs scripts/test-linker.ts` | Test data |
 | `node scripts/run-ts.mjs scripts/test-local-brain.ts` | 1. LM Studio endpoint normalization |
 | `node scripts/run-ts.mjs scripts/test-lockfile.ts` |  |
+| `node bin/sdevhost.mjs scripts/test-lowlevel-ai.sdev` | Low-level SDEV parity suite — the sdev:ai form, written for AI models. |
+| `node bin/sdevhost.mjs scripts/test-lowlevel-classic.sdev` | Low-level SDEV parity suite — classic sdev, for the browser and Python |
+| `node scripts/run-ts.mjs scripts/test-lowlevel-docs.ts` | The low-level documentation is tested: every example runs, on every runtime |
+| `node scripts/run-ts.mjs scripts/test-lowlevel-parity.ts` | Low-level parity gate: every version of SDEV has the same low-level |
+| `node bin/sdevhost.mjs scripts/test-lowlevel.sdev` | Low-level SDEV parity suite — SDEV v2 over the hosted libraries. |
 | `node scripts/run-ts.mjs scripts/test-lsp.ts` | v1 file with problems: unclosed block, `=` instead of `be`, unclosed paren |
 | `node scripts/run-ts.mjs scripts/test-math.ts` |  |
 | `node scripts/run-ts.mjs scripts/test-matrix.ts` | matrix |
@@ -22657,8 +24899,10 @@ Registry: **209 features** across **3 tracks**.
 | `node scripts/run-ts.mjs scripts/test-ml-stdlib.ts` | ---- Node host bindings consumed by src/lang/builtins.ts ---- |
 | `node bin/sdevhost.mjs scripts/test-multi-language-features.sdev` | Multi-Language Parity Suite — authored in SDEV. |
 | `node scripts/run-ts.mjs scripts/test-multi-language-features.ts` | ── 1. String Interpolation (Phase 2, Item 10) ─────────────────────────────── |
+| `node scripts/test-native-arm64-sdev.mjs` | The SDEV-written AArch64 codegen (lang/native/codegen_arm64.sdev) must print |
+| `node scripts/test-native-baremetal.mjs` | Regression suite for the bare-metal backends (ARM64 and RISC-V). |
 | `node scripts/run-ts.mjs scripts/test-native-pe.ts` | 1. Binary structure verification |
-| `node scripts/test-native.mjs` | Regression suite for the native x86-64 backend. |
+| `node scripts/test-native.mjs` | Regression suite for the native backend: x86-64 by default, AArch64 with |
 | `node scripts/run-ts.mjs scripts/test-new-features-tdd.ts` | Interactive Notebook |
 | `node bin/sdevhost.mjs scripts/test-oce-classic.sdev` | OCE regression suite — classic sdev, for the browser and Python runtimes. |
 | `node scripts/run-ts.mjs scripts/test-oce-parity.ts` | OCE parity gate: the causal engine must give the same answers everywhere. |
@@ -22684,6 +24928,7 @@ Registry: **209 features** across **3 tracks**.
 | `node bin/sdevhost.mjs scripts/test-selfhosted-stdlib.sdev` | SDEV Self-Hosted Stdlib Test Suite — authored in SDEV. |
 | `node bin/sdevhost.mjs scripts/test-selfhosted-subsystems.sdev` | SDEV Self-Hosted Subsystems Test Suite — authored in SDEV. |
 | `node bin/sdevhost.mjs scripts/test-selfhosted-web.sdev` | ============================================================================= |
+| `node scripts/test-shapes.mjs` | Shapes (sized memory layouts) — the two implementations must agree. |
 | `node bin/sdevhost.mjs scripts/test-shim-fixed-point.sdev` | Milestone 5l / Milestone A+B gate — shim fixed-point verification in SDEV. |
 | `node scripts/run-ts.mjs scripts/test-sim-coverage.ts` | Regressions: C++ `} else {` must not gain a stray `}` from the hardware reader, |
 | `node scripts/run-ts.mjs scripts/test-stats-parity.ts` | Statistics parity gate: the R-style data-science library must print the same |
@@ -22696,6 +24941,7 @@ Registry: **209 features** across **3 tracks**.
 | `node scripts/run-ts.mjs scripts/test-ui.ts` | Helper to call built-ins |
 | `node scripts/run-ts.mjs scripts/test-understander-docs.ts` |  |
 | `node scripts/test-v2-diagnostics.mjs` | SDEV v2 compiler rules added for the OCE work. |
+| `node scripts/run-ts.mjs scripts/test-views.ts` | eslint-disable-next-line @typescript-eslint/ban-ts-comment |
 | `node scripts/run-ts.mjs scripts/test-vm.ts` |  |
 | `node scripts/test-wasm-runtime.mjs` | Standalone Node harness: compile + run via the seed WASM. No browser. |
 | `node bin/sdevhost.mjs scripts/test-web-bundler.sdev` | ============================================================================= |

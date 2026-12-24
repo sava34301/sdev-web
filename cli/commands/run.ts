@@ -1,3 +1,4 @@
+import { classicToV2, classicNativeLimit, LOWLEVEL_MODULES } from '../../src/lang/tools/classic-to-v2';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { basename, dirname, extname, resolve } from 'node:path';
@@ -9,7 +10,7 @@ import { Interpreter } from '@/lang/runtime/interpreter';
 import { SdevError } from '@/lang/core/errors';
 import { stripSignature } from '@/lang/dialect/signature';
 import { definedNames } from '@/lang/agent/sense';
-import { die, flag, runOptions, SDEVC_MAGIC, value } from '../args';
+import { die, flag, runOptions, SDEVC_MAGIC, value, values } from '../args';
 import { runEditor } from '../editor';
 import { explainAgent, localModules, prepare, prepareAsync, readSource, runErrorMessage, runPrepared, type PrepareOptions } from '../pipeline';
 import { activeDialect, activeSlug, runtimePreference, setActiveSlug, setRuntimePreference } from '../store';
@@ -318,44 +319,59 @@ export async function cmdNative(file: string): Promise<void> {
   // eslint-disable-next-line @typescript-eslint/ban-ts-comment
   // @ts-ignore
   const { link, nativeTarget, hostTarget } = await import('../../src/lang-bridge/native/link.mjs');
+  // Bare metal (ARM64 or RISC-V) has its own names; `arm64`/`aarch64` alone is Linux AArch64.
   const wanted = value('--target');
-  const target = wanted ? nativeTarget(wanted) : hostTarget();
-  if (!target) die(`unknown native target "${wanted}" — use x64 (x86-64) or arm64 (AArch64)`);
+  const bare = wanted && ['aarch64-none', 'aarch64-virt'].includes(wanted) ? 'aarch64'
+    : wanted && ['riscv64-none', 'riscv64', 'rv64', 'riscv64-virt'].includes(wanted) ? 'riscv64' : null;
+  const target = bare ? null : !wanted ? hostTarget() : wanted === 'linux' ? 'x64' : nativeTarget(wanted);
+  if (!bare && !target) die(`unknown native target "${wanted}" — use x64 (Linux x86-64), arm64 (Linux AArch64), aarch64-none or riscv64-none (bare metal)`);
   const prepared = prepare(readSource(file), { ...runOptions(), file });
+  // Classic and !#ai files (already canonical classic here) become v2 first:
+  // the versions differ in how they are written, not in what they compile to.
+  let code = prepared.code;
   if (prepared.runtime !== 'v2') {
-    die(`native builds compile sdev v2 ("Prism") — ${basename(file)} is a v1 file. Add \`#!sdev v2\` as its first line and write it in v2, or run it with \`sdev run\` / package it with \`sdev compile\`.`);
+    const limit = classicNativeLimit(code);
+    if (limit) die(`${basename(file)} ${limit}`);
+    code = classicToV2(code);
+    if (flag('--emit-v2')) {
+      const v2Path = resolve(dirname(resolve(file)), basename(file).replace(/\.sdev$/, '') + '.v2.sdev');
+      writeFileSync(v2Path, code);
+      console.log('wrote', v2Path);
+    }
   }
-  const modules = localModules(file, prepared.code);
+  const modules = { ...LOWLEVEL_MODULES, ...localModules(file, code) };
   const readModule = (p: string) => {
     if (modules[p]) return modules[p];
     throw new Error(`cannot resolve module "${p}"`);
   };
   const outBin = value('-o', '--out') ?? resolve(dirname(resolve(file)), basename(file).replace(/\.sdev$/, ''));
-  const target = value('--target');
-  if (target && ['aarch64-none', 'aarch64', 'arm64', 'aarch64-virt'].includes(target)) {
-    // Bare-metal ARM64: no OS, no libc; `say` goes to the board's serial port.
+  if (bare) {
+    // Bare metal (ARM64 or RISC-V): no OS, no libc; `say` goes to the board's serial port.
     // eslint-disable-next-line @typescript-eslint/ban-ts-comment
     // @ts-ignore — plain JS modules
     const { generateAsmAarch64 } = await import('../../src/lang-bridge/native/codegen-aarch64.mjs');
     // eslint-disable-next-line @typescript-eslint/ban-ts-comment
     // @ts-ignore
-    const { linkAarch64 } = await import('../../src/lang-bridge/native/link-aarch64.mjs');
-    const asm = generateAsmAarch64(prepared.code, { readModule });
+    const { generateAsmRiscv64 } = await import('../../src/lang-bridge/native/codegen-riscv64.mjs');
+    // eslint-disable-next-line @typescript-eslint/ban-ts-comment
+    // @ts-ignore
+    const { linkAarch64, linkRiscv64 } = await import('../../src/lang-bridge/native/link-aarch64.mjs');
+    const asm = (bare === 'aarch64' ? generateAsmAarch64 : generateAsmRiscv64)(code, { readModule });
     if (flag('--emit-asm')) {
       writeFileSync(outBin + '.s', asm);
       console.log('wrote', outBin + '.s');
       return;
     }
     const elf = outBin.endsWith('.elf') ? outBin : outBin + '.elf';
-    linkAarch64(asm, elf, {
+    (bare === 'aarch64' ? linkAarch64 : linkRiscv64)(asm, elf, {
       as: value('--as'), ld: value('--ld'), linkerScript: value('--linker-script'),
-      semihost: !flag('--no-semihost'), bin: value('--bin'),
+      semihost: !flag('--no-semihost'), bin: value('--bin'), cc: value('--cc'),
+      link: values('--link').map((f) => resolve(f)),
     });
     console.log('wrote', elf);
     return;
   }
-  if (target && target !== 'linux' && target !== 'x86_64') die(`unknown native target "${target}" — use linux (x86-64) or aarch64-none`);
-  const asm = generateAsm(prepared.code, { readModule });
+  const asm = generateAsm(code, { readModule });
   if (flag('--emit-asm')) {
     // eslint-disable-next-line @typescript-eslint/ban-ts-comment
     // @ts-ignore — plain JS module

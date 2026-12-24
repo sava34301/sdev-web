@@ -1,7 +1,8 @@
 // Shared SDEV v2 parser and `kind` desugarer used by both the bytecode oracle and native backend.
 
 import { tokenize, SdevError } from './v2-lexer.mjs';
-import { prelink, defaultReadModule } from './prelink.mjs';
+import { defaultReadModule } from './prelink.mjs';
+import { prelinkV2 } from './shapes.mjs';
 
 // Desugars `kind Name` ... `end` blocks into top-level `Name_method` declarations at the token level.
 export function desugarKinds(tokens) {
@@ -85,13 +86,13 @@ export function desugarKinds(tokens) {
 }
 
 export function parse(source) {
-  const t = tokenize(prelink(source));
+  const t = tokenize(prelinkV2(source));
   desugarKinds(t);
   return parseProgram(t);
 }
 
 export function parseWithKinds(source, readModule = defaultReadModule) {
-  const t = tokenize(prelink(source, readModule));
+  const t = tokenize(prelinkV2(source, readModule));
   const classes = desugarKinds(t);
   return { ast: parseProgram(t), classes };
 }

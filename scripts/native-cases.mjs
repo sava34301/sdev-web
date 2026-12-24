@@ -29,7 +29,7 @@ export const CASES = [
   { name: 'float-str',   src: `say "pi=" + 3.25`, out: 'pi=3.25\n' },
   { name: 'float-neg',   src: `set x to 2.5\nsay 0.0 - x`, out: '-2.5\n' },
   { name: 'sqrt',        src: `say sqrt(9.0)\nsay sqrt(2.0)`, out: '3.0\n1.414214\n' },
-  { name: 'floor-ceil',  src: `say floor(2.7)\nsay ceil(2.1)\nsay floor(0.0 - 2.1)\nsay round(2.5)`, out: '2.0\n3.0\n-3.0\n3.0\n' },
+  { name: 'floor-ceil',  src: `say floor(2.7)\nsay ceil(2.1)\nsay floor(0.0 - 2.1)\nsay round(2.5)`, out: '2.0\n3.0\n-3.0\n2.0\n' },
   { name: 'exp-log',     src: `say log(1.0)\nsay exp(0.0)\nsay exp(1.0)`, out: '0.0\n1.0\n2.718282\n' },
   { name: 'pow',         src: `say pow(2.0, 10.0)\nsay pow(9.0, 0.5)`, out: '1024.0\n3.0\n' },
   { name: 'trig',        src: `say sin(0.0)\nsay cos(0.0)`, out: '0.0\n1.0\n' },
@@ -99,7 +99,7 @@ export const CASES = [
   // Backend-neutral checks the AArch64 translation leans on: far frame
   // offsets, 64-bit constants, signed division and the runtime's own maths.
   { name: 'div-mod',     src: `say 17 / 5\nsay 17 % 5\nsay (0 - 17) / 5\nsay (0 - 17) % 5`, out: '3\n2\n-3\n-2\n' },
-  { name: 'big-int',     src: `say 9000000000 + 1\nsay 0 - 70000`, out: '410065409\n-70000\n' },
+  { name: 'big-int',     src: `say 9000000000 + 1\nsay 0 - 70000`, out: '9000000001\n-70000\n' },
   { name: 'many-locals', src: `to many with a\n  set v0 to a + 0\n  set v1 to a + 1\n  set v2 to a + 2\n  set v3 to a + 3\n  set v4 to a + 4\n  set v5 to a + 5\n  set v6 to a + 6\n  set v7 to a + 7\n  set v8 to a + 8\n  set v9 to a + 9\n  set v10 to a + 10\n  set v11 to a + 11\n  set v12 to a + 12\n  set v13 to a + 13\n  set v14 to a + 14\n  set v15 to a + 15\n  set v16 to a + 16\n  set v17 to a + 17\n  set v18 to a + 18\n  set v19 to a + 19\n  set v20 to a + 20\n  set v21 to a + 21\n  set v22 to a + 22\n  set v23 to a + 23\n  set v24 to a + 24\n  set v25 to a + 25\n  set v26 to a + 26\n  set v27 to a + 27\n  set v28 to a + 28\n  set v29 to a + 29\n  set v30 to a + 30\n  set v31 to a + 31\n  set v32 to a + 32\n  set v33 to a + 33\n  set v34 to a + 34\n  set v35 to a + 35\n  set v36 to a + 36\n  set v37 to a + 37\n  set v38 to a + 38\n  set v39 to a + 39\n  return v0 + v39\nend\nsay many(1)`, out: '41\n' },
   { name: 'deep-rec',    src: `to fib with n\n  if n < 2\n    return n\n  end\n  return fib(n - 1) + fib(n - 2)\nend\nsay fib(22)`, out: '17711\n' },
   { name: 'float-math',  src: `say sin(1.0)\nsay cos(2.0)\nsay tan(1.0)\nsay exp(2.5)\nsay log(10.0)\nsay pow(2.0, 0.5)\nsay pow(1.5, 3.0)\nsay sqrt(10.0)`, out: '0.841471\n-0.416147\n1.557408\n12.182494\n2.302585\n1.414214\n3.375\n3.162278\n' },

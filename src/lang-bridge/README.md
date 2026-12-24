@@ -25,6 +25,7 @@ JavaScript/TypeScript bridge between the host environment (Browser or Node.js) a
 | `seed-vm.d.ts` | TypeScript module (`seed-vm.d.ts`). |
 | `seed-vm.mjs` | Shared WASM Seed VM host primitives (float math and linear-memory string/blob marshaling). |
 | `v2-lexer.mjs` | SDEV v2 "Prism" — shared lexer and error class. |
+| `shapes.mjs` | `shape` sized memory layouts: desugars views, fields, arrays and `size_of` to `peekN`/`pokeN` address arithmetic (`prelinkV2` = prelink, desugar, prelink again); mirrored by `lang/compiler/shapes.sdev`. |
 | `v2-parser.mjs` | Shared SDEV v2 parser and `kind` desugarer used by both the bytecode oracle and native backend. |
 | `v2-types.mjs` | Shared scope/type-collection helpers used by both the bytecode oracle and native backend. |
 | `wasm-runtime.ts` | WASM stage-0 runtime for SDEV v2. |

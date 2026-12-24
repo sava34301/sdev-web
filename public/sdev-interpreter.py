@@ -856,8 +856,380 @@ def translate_source(source, source_language='auto'):
 
 # ============= Lexer =============
 
+# ============================================================
+# Classic sdev shapes: sized memory layouts, desugared to peek/poke.
+# Line-for-line port of src/lang/core/shapes.ts — keep the two in step
+# (scripts/test-lowlevel-parity.ts). Runs in the Lexer, before anything
+# else reads the source.
+#   shape Uart ::            forge uart be Uart at 0x0900_0000
+#     dr u32 at 0x00         speak(uart.fr)   → speak(peek32(uart + 24))
+#     fr u32 at 0x18         uart.dr be 65    → poke32(uart + 0, 65)
+#     buf [16] u8            size_of(Uart)    → 44
+#   ;;
+# ============================================================
+_SHAPE_SCALARS = {
+    'u8': (1, 'u'), 'u16': (2, 'u'), 'u32': (4, 'u'), 'u64': (8, 'u'),
+    'i8': (1, 'i'), 'i16': (2, 'i'), 'i32': (4, 'i'), 'i64': (8, 'i'),
+}
+
+def _sh_is_digit(c):
+    return '0' <= c <= '9'
+
+def _sh_is_id_start(c):
+    return c == '_' or 'A' <= c <= 'Z' or 'a' <= c <= 'z' or ord(c) >= 128
+
+def _sh_is_id_char(c):
+    return _sh_is_id_start(c) or _sh_is_digit(c)
+
+def _sh_comment_at(line):
+    cuts = [x for x in (line.find('//'), line.find('#')) if x >= 0]
+    return min(cuts) if cuts else len(line)
+
+def _sh_words(line):
+    return [w for w in re.split(r'[ \t\r]+', line[:_sh_comment_at(line)].strip()) if w]
+
+def _sh_is_head(w):
+    return len(w) == 3 and w[0] == 'shape' and _sh_is_id_start(w[1][0]) and w[2] == '::'
+
+def has_classic_shapes(src):
+    if 'shape' not in src:
+        return False
+    return any(_sh_is_head(_sh_words(line)) for line in src.split('\n'))
+
+def _sh_lex(text):
+    toks = []
+    i = 0
+    n = len(text)
+    cut = n
+    while i < n:
+        c = text[i]
+        if c in ' \t\r':
+            i += 1
+            continue
+        if c == '#' or (c == '/' and text[i + 1:i + 2] == '/'):
+            cut = i
+            break
+        if c in '"\'':
+            j = i + 1
+            while j < n and text[j] != c:
+                j += 2 if text[j] == '\\' else 1
+            j = min(j + 1, n)
+            toks.append(('str', text[i:j], i, j))
+            i = j
+            continue
+        if _sh_is_digit(c):
+            j = i
+            while j < n and (_sh_is_id_char(text[j]) or text[j] == '.'):
+                j += 1
+            toks.append(('num', text[i:j], i, j))
+            i = j
+            continue
+        if _sh_is_id_start(c):
+            j = i
+            while j < n and _sh_is_id_char(text[j]):
+                j += 1
+            toks.append(('id', text[i:j], i, j))
+            i = j
+            continue
+        toks.append(('p', c, i, i + 1))
+        i += 1
+    return toks, cut
+
+def _sh_parse_num(s):
+    base = 10
+    i = 0
+    if len(s) > 2 and s[0] == '0' and s[1] in 'xXbBoO':
+        base = {'x': 16, 'b': 2, 'o': 8}[s[1].lower()]
+        i = 2
+    v = 0
+    any_ = False
+    while i < len(s):
+        if s[i] != '_':
+            try:
+                d = int(s[i], 16)
+            except ValueError:
+                return -1
+            if d >= base:
+                return -1
+            v = v * base + d
+            any_ = True
+        i += 1
+    return v if any_ else -1
+
+def _sh_align_up(v, a):
+    return -(-v // a) * a
+
+def _sh_pair_at(toks, k, ch):
+    return (0 <= k and k + 1 < len(toks) and toks[k][1] == ch and toks[k + 1][1] == ch
+            and toks[k][3] == toks[k + 1][2])
+
+def _sh_tok(toks, k):
+    return toks[k] if 0 <= k < len(toks) else ('', None, 0, 0)
+
+def desugar_classic_shapes(src):
+    if not has_classic_shapes(src):
+        return src
+    lines = src.split('\n')
+    shapes = {}
+    def err(msg, li):
+        return SdevError(msg, li + 1)
+
+    # ---- 1. shape blocks → layouts, and blank lines
+    li = 0
+    while li < len(lines):
+        w = _sh_words(lines[li])
+        if not _sh_is_head(w):
+            li += 1
+            continue
+        name = w[1]
+        if name in shapes or name in _SHAPE_SCALARS:
+            raise err(f'shape {name} is declared twice', li)
+        sh = {'name': name, 'size': 0, 'align': 1, 'fields': {}}
+        cursor = 0
+        lines[li] = ''
+        lj = li + 1
+        while True:
+            if lj >= len(lines):
+                raise err(f'shape {name} has no `;;`', li)
+            fw = _sh_words(lines[lj])
+            lines[lj] = ''
+            if len(fw) == 1 and fw[0] == ';;':
+                break
+            if fw:
+                k = 0
+                fname = fw[k]
+                k += 1
+                if not _sh_is_id_start(fname[0]):
+                    raise err(f'shape {name}: "{fname}" is not a field name', lj)
+                if fname in sh['fields']:
+                    raise err(f'shape {name} has two fields called {fname}', lj)
+                count = 0
+                if k < len(fw) and fw[k][0] == '[':
+                    m = re.match(r'^\[(.+)\]$', fw[k])
+                    count = _sh_parse_num(m.group(1)) if m else -1
+                    if count <= 0:
+                        raise err(f'shape {name}: {fname} needs a whole number of elements, like [16] u8', lj)
+                    k += 1
+                typ = fw[k] if k < len(fw) else None
+                k += 1
+                sub = None
+                if typ and typ in _SHAPE_SCALARS:
+                    esz, kind = _SHAPE_SCALARS[typ]
+                    ealign = esz
+                elif typ and typ in shapes:
+                    sub = shapes[typ]
+                    esz = sub['size']
+                    ealign = sub['align']
+                    kind = 's'
+                else:
+                    raise err(f"shape {name}: {fname} needs a type (u8 u16 u32 u64 i8 i16 i32 i64 or an earlier shape), got {typ if typ is not None else 'nothing'}", lj)
+                if k < len(fw) and fw[k] == 'at':
+                    off = _sh_parse_num(fw[k + 1]) if k + 1 < len(fw) else -1
+                    if off < 0:
+                        raise err(f'shape {name}: {fname} at needs a whole-number offset', lj)
+                    k += 2
+                else:
+                    off = _sh_align_up(cursor, ealign)
+                if k != len(fw):
+                    raise err(f'shape {name}: cannot read the field line "{" ".join(fw)}"', lj)
+                cursor = max(cursor, off + esz * (count or 1))
+                sh['align'] = max(sh['align'], ealign)
+                sh['fields'][fname] = {'off': off, 'esz': esz, 'kind': kind, 'sub': sub, 'count': count}
+            lj += 1
+        sh['size'] = _sh_align_up(cursor, sh['align'])
+        shapes[name] = sh
+        li = lj + 1
+
+    # ---- 2. scopes: which names are views of which shape
+    scope_of = [0] * len(lines)
+    views = [{}]
+    params = [set()]
+    depth = 0
+    scope = 0
+    for li in range(len(lines)):
+        toks, _ = _sh_lex(lines[li])
+        if toks and toks[0][1] == 'conjure' and toks[0][0] == 'id' and depth == 0:
+            scope = len(views)
+            views.append({})
+            params.append(set())
+            k = 1
+            while k < len(toks) and toks[k][1] != '(':
+                k += 1
+            k += 1
+            while k < len(toks) and toks[k][1] != ')':
+                if toks[k][0] == 'id':
+                    params[scope].add(toks[k][1])
+                k += 1
+        scope_of[li] = scope
+        for k in range(len(toks)):
+            start = k == 0 or _sh_pair_at(toks, k - 2, ':') or _sh_pair_at(toks, k - 2, ';')
+            if not start:
+                continue
+            p = k
+            if toks[p][1] == 'forge' and toks[p][0] == 'id':
+                p += 1
+            if not (_sh_tok(toks, p)[0] == 'id' and _sh_tok(toks, p + 1)[1] == 'be'):
+                continue
+            x = toks[p][1]
+            is_view = _sh_tok(toks, p + 2)[0] == 'id' and _sh_tok(toks, p + 2)[1] in shapes and _sh_tok(toks, p + 3)[1] == 'at'
+            v = toks[p + 2][1] if is_view else None
+            m = views[scope]
+            if x in m and m[x] != v:
+                was = f'a {m[x]} view' if m[x] else 'a plain value'
+                now = f'a {v} view' if v else 'a plain value'
+                raise err(f'{x} is set both as {was} and as {now}; use another name', li)
+            m[x] = v
+        k = 0
+        while k < len(toks):
+            if _sh_pair_at(toks, k, ':'):
+                depth += 1
+                k += 1
+            elif _sh_pair_at(toks, k, ';'):
+                depth -= 1
+                k += 1
+            k += 1
+        if depth <= 0:
+            depth = 0
+            scope = 0
+
+    def view_of(scope, x):
+        if scope > 0:
+            if x in views[scope]:
+                return views[scope][x]
+            if x in params[scope]:
+                return None
+        return views[0].get(x)
+
+    # ---- 3. rewrite field access
+    ARRAY = {'array': True}
+    def chain(text, toks, p, sh, scope, li):
+        addr = toks[p][1]
+        q = p + 1
+        f = None
+        while _sh_tok(toks, q)[1] == '.' and _sh_tok(toks, q + 1)[0] == 'id':
+            if not sh:
+                break
+            fname = toks[q + 1][1]
+            field = sh['fields'].get(fname)
+            if not field:
+                raise err(f"shape {sh['name']} has no field {fname}", li)
+            f = field
+            if field['off']:
+                addr += f" + {field['off']}"
+            q += 2
+            sh = None
+            if field['count']:
+                if _sh_tok(toks, q)[1] != '[':
+                    f = ARRAY
+                    break
+                d = 0
+                r = q
+                while r < len(toks):
+                    if toks[r][1] == '[':
+                        d += 1
+                    if toks[r][1] == ']':
+                        d -= 1
+                        if d == 0:
+                            break
+                    r += 1
+                if r >= len(toks):
+                    raise err('missing ] after an index', li)
+                inner = rewrite_text(text[toks[q][3]:toks[r][2]], scope, li)
+                addr += f" + ({inner.strip()})" + (f" * {field['esz']}" if field['esz'] > 1 else '')
+                q = r + 1
+            if field['kind'] == 's':
+                sh = field['sub']
+                f = None
+            else:
+                break
+        return q, addr, f
+
+    def load_of(f, addr):
+        peek = f"peek{f['esz'] * 8}({addr})"
+        return f"__shape_i{f['esz'] * 8}({peek})" if f['kind'] == 'i' else peek
+
+    def is_scalar(f):
+        return f is not None and f is not ARRAY
+
+    def rewrite_text(text, scope, li):
+        toks, cut = _sh_lex(text)
+        out = ''
+        last = 0
+        p = 0
+        while p < len(toks):
+            t = toks[p]
+            if t[0] == 'id' and t[1] in shapes and _sh_tok(toks, p + 1)[1] == 'at':
+                out += text[last:t[2]]
+                last = toks[p + 1][3]
+                p += 2
+                continue
+            if (t[1] == 'size_of' and _sh_tok(toks, p + 1)[1] == '(' and _sh_tok(toks, p + 2)[1] in shapes
+                    and _sh_tok(toks, p + 3)[1] == ')'):
+                out += text[last:t[2]] + str(shapes[toks[p + 2][1]]['size'])
+                last = toks[p + 3][3]
+                p += 4
+                continue
+            if (t[0] == 'id' and _sh_tok(toks, p + 1)[1] == '.' and _sh_tok(toks, p + 2)[0] == 'id'
+                    and (p == 0 or toks[p - 1][1] != '.')):
+                v = view_of(scope, t[1])
+                if v:
+                    q, addr, f = chain(text, toks, p, shapes[v], scope, li)
+                    out += text[last:t[2]] + (load_of(f, addr) if is_scalar(f) else f'({addr})')
+                    last = toks[q - 1][3]
+                    p = q
+                    continue
+            p += 1
+        return out + text[last:cut] + text[cut:]
+
+    for li in range(len(lines)):
+        text = lines[li]
+        if not text:
+            continue
+        scope = scope_of[li]
+        toks, cut = _sh_lex(text)
+        out = ''
+        last = 0
+        k = 0
+        while k < len(toks):
+            start = k == 0 or _sh_pair_at(toks, k - 2, ':') or _sh_pair_at(toks, k - 2, ';')
+            if not (start and toks[k][0] == 'id' and _sh_tok(toks, k + 1)[1] == '.' and _sh_tok(toks, k + 2)[0] == 'id'):
+                k += 1
+                continue
+            v = view_of(scope, toks[k][1])
+            if not v:
+                k += 1
+                continue
+            q, addr, f = chain(text, toks, k, shapes[v], scope, li)
+            if _sh_tok(toks, q)[1] != 'be':
+                k += 1
+                continue
+            if not is_scalar(f):
+                raise err(f'{toks[k][1]}.… be: only a number field (u8 … i64) can be set', li)
+            e = q + 1
+            d = 0
+            while e < len(toks):
+                s = toks[e][1]
+                if s in '([':
+                    d += 1
+                if s in ')]':
+                    d -= 1
+                if d == 0 and _sh_pair_at(toks, e, ';'):
+                    break
+                e += 1
+            value_end = toks[e][2] if e < len(toks) else cut
+            value = rewrite_text(text[toks[q][3]:value_end], scope, li).strip()
+            out += rewrite_text(text[last:toks[k][2]], scope, li) + f"poke{f['esz'] * 8}({addr}, {value})"
+            last = value_end
+            if e < len(toks):
+                out += ' '
+            k = e
+        lines[li] = out + rewrite_text(text[last:], scope, li)
+    return '\n'.join(lines)
+
 class Lexer:
     def __init__(self, source: str, source_language: str = 'auto', translate: bool = True):
+        # Classic shapes become peek/poke before anything else reads the source.
+        source = desugar_classic_shapes(source)
         if translate and source_language != 'English' and source_language is not None:
             translated, detected = translate_source(source, source_language)
             self.source = translated
@@ -3310,6 +3682,448 @@ def _register_oce(builtins):
         builtins[name] = SdevBuiltin(name, wrap(name, impl), arity, arity)
     builtins['mem_fill'] = SdevBuiltin('mem_fill', wrap('mem_fill', mem_fill_list), 4, 4)
     builtins['mem_copy'] = SdevBuiltin('mem_copy', wrap('mem_copy', mem_copy_list), 5, 5)
+
+# ============================================================
+# Low-level SDEV over simulated memory: peek/poke, bit_*, interrupts and the
+# timer, tasks, atomics and locks, arenas/pools/bytes, C stand-ins and the
+# float intrinsics. Line-for-line port of lang/stdlib/v2/{hw,irq,tasks,
+# atomic,alloc,ffi}.sdev, identical to src/lang/builtins/lowlevel.ts — keep
+# the three in step (scripts/test-lowlevel-parity.ts). Each interpreter gets
+# its own memory, interrupt controller and task table.
+# ============================================================
+LOWLEVEL_BUILTIN_NAMES = [
+    'peek8', 'peek16', 'peek32', 'peek64', 'poke8', 'poke16', 'poke32', 'poke64', 'barrier', 'asm', 'ram_take',
+    'bit_and', 'bit_or', 'bit_xor', 'bit_not', 'bit_shl', 'bit_shr', 'sysreg_read', 'sysreg_write', 'link_addr',
+    'interrupts_on', 'interrupts_off', 'irq_enable', 'irq_disable', 'irq_trigger', 'timer_irq', 'timer_freq',
+    'timer_now', 'timer_start', 'timer_stop', 'wait_for_interrupt',
+    'task_spawn', 'task_yield', 'task_join', 'task_done', 'task_id', 'tasks_preempt',
+    'atomic_load', 'atomic_store', 'atomic_add', 'atomic_swap', 'atomic_cas', 'lock_try', 'lock_acquire', 'lock_release',
+    'arena_at', 'arena_new', 'arena_alloc_aligned', 'arena_alloc', 'arena_mark', 'arena_rewind', 'arena_reset',
+    'arena_used', 'arena_left', 'pool_new', 'pool_at', 'pool_alloc', 'pool_owns', 'pool_free', 'pool_used',
+    'pool_left', 'pool_block_size', 'bytes_copy', 'bytes_fill', 'bytes_equal',
+    'c_mock', 'c_fn', 'c_call', 'c_export', 'c_string', 'c_text',
+    '__shape_i8', '__shape_i16', '__shape_i32', '__shape_i64',
+    'i2f', 'f2i', 'fneg', 'fabs', 'fsqrt', 'fsin', 'fcos', 'ftan', 'fexp', 'flog', 'fpow', 'fceil', 'ffloor', 'fround',
+]
+
+def _register_lowlevel(builtins, interp):
+    WORD_BITS = 64
+    def num(v):
+        if isinstance(v, bool):
+            return 1 if v else 0
+        try:
+            x = float(v) if not isinstance(v, int) else v
+        except (TypeError, ValueError):
+            return 0
+        if isinstance(x, float):
+            if x != x or x in (float('inf'), float('-inf')):
+                return 0
+            return int(x)
+        return x
+    def flt(v):
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return 0.0
+    def callable_(v):
+        return isinstance(v, (SdevBuiltin, SdevUserFunc, SdevLambda, SdevBoundMethod))
+    def text(v):
+        return interp._stringify(v)
+
+    # ---------------- hw.sdev ----------------
+    memory = {}
+    st = {'ram': 0x1000_0000, 'ffi': 0x6000_0000}
+    sysregs = {}
+    links = {}
+    def byte_at(addr):
+        return memory.get(addr, 0)
+    def read_unsigned(addr, count):
+        v = 0
+        for i in range(count - 1, -1, -1):
+            v = v * 256 + byte_at(addr + i)
+        return v
+    def write(addr, v, count):
+        rest = v
+        for i in range(count):
+            memory[addr + i] = rest % 256
+            rest = rest // 256
+        return 0
+    def ram_take(n):
+        at = st['ram']
+        st['ram'] = at + ((n + 7) // 8) * 8
+        return at
+    def bit_shl(a, n):
+        return a if n <= 0 else a << n
+    def bit_shr(a, n):
+        if n <= 0:
+            return a
+        v = a >> n
+        if a >= 0:
+            return v
+        return v & ((1 << max(0, WORD_BITS - n)) - 1)
+    def link_addr(name):
+        if name not in links:
+            links[name] = ram_take(8)
+        return links[name]
+
+    # ---------------- irq.sdev ----------------
+    irq = {}
+    def irq_get(k):
+        return irq.get(k, 0)
+    def irq_put(k, v):
+        irq[k] = v
+        return 0
+    def timer_due():
+        if irq_get('armed') == 0:
+            return False
+        if irq_get('en:30') == 0:
+            return False
+        return irq_get('deadline') <= irq_get('now')
+    def run_handler(i, line):
+        handler = interp.global_env.get('on_interrupt', line) if interp.global_env.has('on_interrupt') else None
+        if not callable_(handler):
+            raise SdevError('an interrupt arrived but there is no on_interrupt(id) function to handle it', line)
+        irq_put('on', 0)
+        interp._call_function(handler, [i], line)
+        irq_put('on', 1)
+        return 0
+    def deliver(line):
+        going = True
+        while going:
+            going = False
+            if irq_get('on') == 1:
+                for i in range(16):
+                    if irq_get('pend:' + str(i)) == 1:
+                        irq_put('pend:' + str(i), 0)
+                        run_handler(i, line)
+                        going = True
+                        break
+                if not going and timer_due():
+                    run_handler(30, line)
+                    going = True
+        return 0
+    def interrupts_on(line):
+        irq_put('on', 1)
+        return deliver(line)
+    def irq_enable(i, line):
+        irq_put('en:' + str(i), 1)
+        return deliver(line)
+    def irq_trigger(i, line):
+        irq_put('pend:' + str(int(math.fmod(i, 16))), 1)  # % keeps the dividend's sign, as in v2
+        return deliver(line)
+    def timer_start(ticks):
+        irq_put('deadline', irq_get('now') + ticks)
+        irq_put('armed', 1)
+        return 0
+    def wait_for_interrupt(line):
+        deliver(line)
+        if irq_get('armed') == 1 and irq_get('en:30') == 1:
+            if irq_get('deadline') > irq_get('now'):
+                irq_put('now', irq_get('deadline'))
+            return deliver(line)
+        raise SdevError('wait_for_interrupt(): nothing can interrupt (no timer running with irq_enable(timer_irq())), so the core would sleep forever', line)
+
+    # ---------------- tasks.sdev ----------------
+    tasks = {}
+    def task_get(k):
+        return tasks.get(k, 0)
+    def task_run(i, line):
+        tasks['state:' + str(i)] = 3
+        caller = task_get('current')
+        tasks['current'] = i
+        result = interp._call_function(tasks['fn:' + str(i)], [tasks.get('arg:' + str(i))], line)
+        tasks['current'] = caller
+        tasks['result:' + str(i)] = result
+        tasks['state:' + str(i)] = 2
+        return 0
+    def task_spawn(fn, arg, line):
+        if not callable_(fn):
+            raise SdevError('task_spawn() needs a function as its first argument', line)
+        i = task_get('count') + 1
+        if i > 7:
+            return -1
+        tasks['count'] = i
+        tasks['fn:' + str(i)] = fn
+        tasks['arg:' + str(i)] = arg
+        tasks['state:' + str(i)] = 1
+        return i
+    def task_yield(line):
+        i = 1
+        while i <= task_get('count'):
+            if task_get('state:' + str(i)) == 1:
+                task_run(i, line)
+            i += 1
+        return 0
+    def task_join(i, line):
+        if i < 1 or i > task_get('count'):
+            return -1
+        if task_get('state:' + str(i)) == 1:
+            task_run(i, line)
+        if task_get('state:' + str(i)) == 3:
+            raise SdevError(f'task_join({i}): the task is waiting for itself or for a task that waits for it', line)
+        return tasks.get('result:' + str(i), 0)
+
+    # ---------------- atomic.sdev ----------------
+    def atomic_add(addr, n):
+        write(addr, read_unsigned(addr, 4) + n, 4)
+        return read_unsigned(addr, 4)
+    def atomic_swap(addr, v):
+        old = read_unsigned(addr, 4)
+        write(addr, v, 4)
+        return old
+    def atomic_cas(addr, expected, new):
+        if read_unsigned(addr, 4) == expected:
+            write(addr, new, 4)
+            return 1
+        return 0
+    def lock_try(addr):
+        if read_unsigned(addr, 4) == 0:
+            write(addr, 1, 4)
+            return 1
+        return 0
+    def lock_acquire(addr, line):
+        if lock_try(addr) == 0:
+            raise SdevError(f'lock_acquire({addr}): the lock is already held and nothing else can run to release it', line)
+        return 0
+
+    # ---------------- alloc.sdev ----------------
+    ARENA_HEAD = 24
+    POOL_HEAD = 48
+    def p64(a):
+        return read_unsigned(a, 8)
+    def w64(a, v):
+        return write(a, v, 8)
+    def tdiv(a, b):
+        q = abs(a) // abs(b)
+        return q if (a >= 0) == (b > 0) else -q
+    def round_up(n, align):
+        return tdiv(n + align - 1, align) * align
+    def zero(addr, n):
+        i = 0
+        while i < n:
+            w64(addr + i, 0)
+            i += 8
+        return 0
+    def arena_at(addr, size):
+        start = round_up(addr + ARENA_HEAD, 8)
+        if size < start - addr:
+            return 0
+        w64(addr, start); w64(addr + 8, addr + size); w64(addr + 16, start)
+        return addr
+    def arena_new(size):
+        n = round_up(size, 8) + ARENA_HEAD
+        return arena_at(ram_take(n), n)
+    def arena_alloc_aligned(a, n, align):
+        at = round_up(p64(a + 16), align)
+        end_at = round_up(at + n, 8)
+        if n < 0 or end_at > p64(a + 8):
+            return 0
+        w64(a + 16, end_at)
+        zero(at, end_at - at)
+        return at
+    def arena_rewind(a, mark):
+        if mark >= p64(a) and mark <= p64(a + 16):
+            w64(a + 16, mark)
+            return 1
+        return 0
+    def arena_reset(a):
+        w64(a + 16, p64(a))
+        return 0
+    def block_size(size):
+        return max(8, round_up(size, 8))
+    def pool_bytes_for(size, count):
+        return POOL_HEAD + round_up(count, 8) + count * block_size(size)
+    def pool_layout(addr, block, count):
+        w64(addr, block); w64(addr + 8, count)
+        marks = addr + POOL_HEAD
+        w64(addr + 16, marks)
+        data = round_up(marks + count, 8)
+        w64(addr + 24, data)
+        w64(addr + 40, 0); w64(addr + 32, 0)
+        for i in range(count - 1, -1, -1):
+            b = data + i * block
+            write(marks + i, 0, 1)
+            w64(b, p64(addr + 32))
+            w64(addr + 32, b)
+        return addr
+    def pool_new(size, count):
+        return pool_layout(ram_take(pool_bytes_for(size, count)), block_size(size), count)
+    def pool_at(addr, nbytes, size):
+        block = block_size(size)
+        count = tdiv(nbytes - POOL_HEAD - 8, block + 1)
+        while count > 0 and pool_bytes_for(block, count) > nbytes:
+            count -= 1
+        if count <= 0:
+            return 0
+        return pool_layout(addr, block, count)
+    def pool_alloc(p):
+        b = p64(p + 32)
+        if b == 0:
+            return 0
+        w64(p + 32, p64(b))
+        write(p64(p + 16) + tdiv(b - p64(p + 24), p64(p)), 1, 1)
+        w64(p + 40, p64(p + 40) + 1)
+        zero(b, p64(p))
+        return b
+    def pool_owns(p, addr):
+        block = p64(p)
+        off = addr - p64(p + 24)
+        if off < 0 or off >= p64(p + 8) * block or math.fmod(off, block) != 0:
+            return 0
+        return byte_at(p64(p + 16) + tdiv(off, block))
+    def pool_free(p, addr):
+        if pool_owns(p, addr) == 0:
+            return 0
+        write(p64(p + 16) + tdiv(addr - p64(p + 24), p64(p)), 0, 1)
+        w64(addr, p64(p + 32))
+        w64(p + 32, addr)
+        w64(p + 40, p64(p + 40) - 1)
+        return 1
+    def bytes_copy(dst, src, n):
+        if dst > src and dst < src + n:
+            for i in range(n - 1, -1, -1):
+                write(dst + i, byte_at(src + i), 1)
+            return dst
+        for i in range(n):
+            write(dst + i, byte_at(src + i), 1)
+        return dst
+    def bytes_fill(dst, v, n):
+        for i in range(n):
+            write(dst + i, v, 1)
+        return dst
+    def bytes_equal(a, b, n):
+        for i in range(n):
+            if byte_at(a + i) != byte_at(b + i):
+                return 0
+        return 1
+
+    # ---------------- ffi.sdev ----------------
+    ffi = {}
+    def c_fn(name, line):
+        key = 'fn:' + name
+        if key in ffi:
+            return ffi[key]
+        raise SdevError(f'c_fn: there is no C function {name} on this runtime; register an SDEV stand-in first with c_mock', line)
+    def c_call(fn, args, line):
+        if not callable_(fn):
+            raise SdevError('c_call() needs a function from c_fn as its first argument', line)
+        if not isinstance(args, list):
+            raise SdevError('c_call() needs a list of arguments', line)
+        if len(args) > 8:
+            raise SdevError('c_call: C takes at most 8 arguments', line)
+        return interp._call_function(fn, list(args), line)
+    def c_string(s):
+        n = len(s) + 1
+        p = st['ffi']
+        st['ffi'] = p + (n + 8) - (n + 8) % 8
+        for i, ch in enumerate(s):
+            write(p + i, ord(ch), 1)
+        write(p + len(s), 0, 1)
+        return p
+    def c_text(p):
+        out = []
+        i = 0
+        while byte_at(p + i) != 0:
+            out.append(chr(byte_at(p + i)))
+            i += 1
+        return ''.join(out)
+
+    # ---------------- floats ----------------
+    def whole(x):
+        # Whole floats stay floats only when they cannot be ints (inf/nan).
+        if isinstance(x, float) and x.is_integer():
+            return int(x)
+        return x
+    def f2i(x):
+        if x != x:
+            return 0
+        if x in (float('inf'), float('-inf')):
+            return 0
+        return int(x)
+    def fround(x):
+        if x != x or x in (float('inf'), float('-inf')):
+            return x
+        return round(x)  # halves to the even neighbour, like f64.nearest
+    def safe(fn):
+        def go(*a):
+            try:
+                return fn(*a)
+            except (ValueError, OverflowError, ZeroDivisionError):
+                return float('nan')
+        return go
+    def flog(x):
+        if x == 0:
+            return float('-inf')
+        if x < 0:
+            return float('nan')
+        return math.log(x)
+
+    # name: (arity, argument kinds, implementation). Kinds: n integer,
+    # f float, r raw value, line = pass the line number last.
+    table = {
+        'peek8': ('n', lambda a: read_unsigned(a, 1)), 'peek16': ('n', lambda a: read_unsigned(a, 2)),
+        'peek32': ('n', lambda a: read_unsigned(a, 4)), 'peek64': ('n', lambda a: read_unsigned(a, 8)),
+        'poke8': ('nn', lambda a, v: write(a, v, 1)), 'poke16': ('nn', lambda a, v: write(a, v, 2)),
+        'poke32': ('nn', lambda a, v: write(a, v, 4)), 'poke64': ('nn', lambda a, v: write(a, v, 8)),
+        'barrier': ('', lambda: 0), 'asm': ('r', lambda c: 0), 'ram_take': ('n', ram_take),
+        'bit_and': ('nn', lambda a, b: a & b), 'bit_or': ('nn', lambda a, b: a | b),
+        'bit_xor': ('nn', lambda a, b: a ^ b), 'bit_not': ('n', lambda a: -a - 1),
+        'bit_shl': ('nn', bit_shl), 'bit_shr': ('nn', bit_shr),
+        'sysreg_read': ('r', lambda nm: sysregs.get(text(nm), 0)),
+        'sysreg_write': ('rn', lambda nm, v: (sysregs.__setitem__(text(nm), v), 0)[1]),
+        'link_addr': ('r', lambda nm: link_addr(text(nm))),
+        'interrupts_on': ('L', interrupts_on), 'interrupts_off': ('', lambda: irq_put('on', 0)),
+        'irq_enable': ('nL', irq_enable), 'irq_disable': ('n', lambda i: irq_put('en:' + str(i), 0)),
+        'irq_trigger': ('nL', irq_trigger), 'timer_irq': ('', lambda: 30), 'timer_freq': ('', lambda: 62500000),
+        'timer_now': ('', lambda: irq_get('now')), 'timer_start': ('n', timer_start),
+        'timer_stop': ('', lambda: irq_put('armed', 0)), 'wait_for_interrupt': ('L', wait_for_interrupt),
+        'task_spawn': ('rrL', task_spawn), 'task_yield': ('L', task_yield), 'task_join': ('nL', task_join),
+        'task_done': ('n', lambda i: 1 if task_get('state:' + str(i)) == 2 else 0),
+        'task_id': ('', lambda: task_get('current')), 'tasks_preempt': ('n', lambda t: 0),
+        'atomic_load': ('n', lambda a: read_unsigned(a, 4)), 'atomic_store': ('nn', lambda a, v: write(a, v, 4)),
+        'atomic_add': ('nn', atomic_add), 'atomic_swap': ('nn', atomic_swap), 'atomic_cas': ('nnn', atomic_cas),
+        'lock_try': ('n', lock_try), 'lock_acquire': ('nL', lock_acquire), 'lock_release': ('n', lambda a: write(a, 0, 4)),
+        'arena_at': ('nn', arena_at), 'arena_new': ('n', arena_new), 'arena_alloc_aligned': ('nnn', arena_alloc_aligned),
+        'arena_alloc': ('nn', lambda a, n: arena_alloc_aligned(a, n, 8)), 'arena_mark': ('n', lambda a: p64(a + 16)),
+        'arena_rewind': ('nn', arena_rewind), 'arena_reset': ('n', arena_reset),
+        'arena_used': ('n', lambda a: p64(a + 16) - p64(a)), 'arena_left': ('n', lambda a: p64(a + 8) - p64(a + 16)),
+        'pool_new': ('nn', pool_new), 'pool_at': ('nnn', pool_at), 'pool_alloc': ('n', pool_alloc),
+        'pool_owns': ('nn', pool_owns), 'pool_free': ('nn', pool_free), 'pool_used': ('n', lambda p: p64(p + 40)),
+        'pool_left': ('n', lambda p: p64(p + 8) - p64(p + 40)), 'pool_block_size': ('n', lambda p: p64(p)),
+        'bytes_copy': ('nnn', bytes_copy), 'bytes_fill': ('nnn', bytes_fill), 'bytes_equal': ('nnn', bytes_equal),
+        'c_mock': ('rr', lambda nm, f: (ffi.__setitem__('fn:' + text(nm), f), 0)[1]),
+        'c_fn': ('rL', lambda nm, line: c_fn(text(nm), line)), 'c_call': ('rrL', c_call), 'c_export': ('r', lambda f: f),
+        'c_string': ('r', lambda s: c_string(text(s))), 'c_text': ('n', c_text),
+        '__shape_i8': ('n', lambda v: v - 256 if v >= 128 else v),
+        '__shape_i16': ('n', lambda v: v - 65536 if v >= 32768 else v),
+        '__shape_i32': ('n', lambda v: v - 0x1_0000_0000 if v >= 0x8000_0000 else v),
+        '__shape_i64': ('n', lambda v: v - (1 << 64) if v >= (1 << 63) else v),
+        'i2f': ('f', lambda x: whole(x)), 'f2i': ('f', f2i), 'fneg': ('f', lambda x: whole(-x)),
+        'fabs': ('f', lambda x: whole(abs(x))), 'fsqrt': ('f', safe(lambda x: whole(math.sqrt(x)))),
+        'fsin': ('f', safe(lambda x: whole(math.sin(x)))), 'fcos': ('f', safe(lambda x: whole(math.cos(x)))),
+        'ftan': ('f', safe(lambda x: whole(math.tan(x)))), 'fexp': ('f', safe(lambda x: whole(math.exp(x)))),
+        'flog': ('f', lambda x: whole(flog(x))), 'fpow': ('ff', safe(lambda x, y: whole(math.pow(x, y)))),
+        'fceil': ('f', lambda x: whole(float(math.ceil(x))) if math.isfinite(x) else x),
+        'ffloor': ('f', lambda x: whole(float(math.floor(x))) if math.isfinite(x) else x),
+        'fround': ('f', fround),
+    }
+
+    def wrap(name, kinds, impl):
+        arity = len(kinds.replace('L', ''))
+        def call(args, line=0):
+            if len(args) != arity:
+                raise SdevError(f"{name}() takes {arity} argument{'' if arity == 1 else 's'}, got {len(args)}", line)
+            conv = []
+            for k, v in zip(kinds.replace('L', ''), args):
+                conv.append(num(v) if k == 'n' else flt(v) if k == 'f' else v)
+            if 'L' in kinds:
+                conv.append(line)
+            return impl(*conv)
+        return SdevBuiltin(name, call, arity, arity)
+
+    for name in LOWLEVEL_BUILTIN_NAMES:
+        kinds, impl = table[name]
+        builtins[name] = wrap(name, kinds, impl)
 
 # ============= Statistics & data science (R-style) =============
 # Line-for-line port of src/lang/builtins/stats.ts — keep the two in step.
@@ -7509,6 +8323,7 @@ class Interpreter:
             return None
         builtins['alert'] = SdevBuiltin('alert', _alert, 1, 1)
         _register_oce(builtins)
+        _register_lowlevel(builtins, self)
         if 'str' not in builtins:
             # `str(x)` — text form of any value, as in the browser runtime.
             builtins['str'] = SdevBuiltin('str', lambda a, l: self._stringify(a[0]), 1, 1)
@@ -10400,7 +11215,7 @@ class Interpreter:
 # this interpreter — the same code the browser and CLI run in sdev-engine.ts.
 
 # >>> AI_DIALECT_SDEV — generated by scripts/embed-ai-dialect.mjs, do not edit
-_AI_DIALECT_SDEV = "// =====================================================================\n// blocks.sdev — the code understander's block-closing rules, in sdev.\n//\n// People rarely write `end`, and AI models sometimes forget a `}`.\n// These rules close what was left open, using indentation as the guide:\n//   * an indented body closes as soon as the code steps back out of it\n//   * a blank line followed by a shallower line closes it too\n//   * anything still open is closed at the end of the file\n// Flat files that write their own `end` / `}` are left untouched.\n// =====================================================================\n\nforge BLOCK_OPENS be \"^\\\\s*(?:to\\\\s+[\\\\p{L}\\\\p{N}_]|if\\\\b|while\\\\b|for\\\\s+each\\\\b|kind\\\\b|attempt\\\\b|match\\\\b)\"\nforge BLOCK_CLOSES be \"^\\\\s*end\\\\b\"\nforge BLOCK_CONTINUES be \"^\\\\s*(?:else|end)\\\\b\"\n\nconjure next_code_line(ls, start) ::\n  forge j be start\n  cycle j < measure(ls) ::\n    ponder trim(ls[j]) differs \"\" ::\n      yield ls[j]\n    ;;\n    j be j + 1\n  ;;\n  yield void\n;;\n\n// English canonical form: if / while / for each / to … closed by `end`\nconjure close_blocks(source) ::\n  forge ls be lines(source)\n  forge out be []\n  // each open block is [indent, has_body]\n  forge stack be []\n  forge i be 0\n  cycle i < measure(ls) ::\n    forge line be ls[i]\n    ponder trim(line) equals \"\" ::\n      forge nxt be next_code_line(ls, i + 1)\n      ponder nxt differs void also isnt regex_test(nxt, BLOCK_CONTINUES) ::\n        cycle measure(stack) > 0 also measure(leading_space(nxt)) <= measure(stack[-1][0]) ::\n          out be out + [stack[-1][0] + \"end\"]\n          stack be portion(stack, 0, measure(stack) - 1)\n        ;;\n      ;;\n      out be out + [line]\n    ;; otherwise ::\n      forge w be measure(leading_space(line))\n      forge cont be regex_test(line, BLOCK_CONTINUES)\n      cycle measure(stack) > 0 also stack[-1][1] also w <= measure(stack[-1][0]) also isnt (cont also w equals measure(stack[-1][0])) ::\n        out be out + [stack[-1][0] + \"end\"]\n        stack be portion(stack, 0, measure(stack) - 1)\n      ;;\n      ponder measure(stack) > 0 also w > measure(stack[-1][0]) ::\n        stack[measure(stack) - 1] be [stack[-1][0], yep]\n      ;;\n      ponder regex_test(line, BLOCK_CLOSES) ::\n        ponder measure(stack) > 0 ::\n          stack be portion(stack, 0, measure(stack) - 1)\n        ;;\n      ;; otherwise ponder regex_test(line, \"^\\\\s*else\\\\b\") also measure(stack) > 0 ::\n        stack[measure(stack) - 1] be [stack[-1][0], nope]\n      ;; otherwise ponder regex_test(line, BLOCK_OPENS) ::\n        stack be stack + [[leading_space(line), nope]]\n      ;;\n      out be out + [line]\n    ;;\n    i be i + 1\n  ;;\n  cycle measure(stack) > 0 ::\n    out be out + [stack[-1][0] + \"end\"]\n    stack be portion(stack, 0, measure(stack) - 1)\n  ;;\n  yield unlines(out)\n;;\n\n// code of a line with strings and // comments removed, for brace counting\nconjure brace_code(line) ::\n  forge c be regex_replace(line, \"\\\"[^\\\"\\\\\\\\]*(?:\\\\\\\\.[^\\\"\\\\\\\\]*)*\\\"|'[^']*'\", \"\\\"\\\"\")\n  forge k be find_from(c, \"//\", 0)\n  ponder k >= 0 ::\n    c be snatch(c, 0, k)\n  ;;\n  yield trim(c)\n;;\n\n// sdev:ai form: blocks are { … }; add any `}` a model forgot\nconjure close_ai_braces(source) ::\n  forge ls be lines(source)\n  forge out be []\n  forge stack be []\n  iterate line through ls ::\n    forge code be brace_code(line)\n    ponder code equals \"\" ::\n      out be out + [line]\n    ;; otherwise ::\n      forge w be measure(leading_space(line))\n      forge closing be startswith(code, \"}\")\n      // stepping back to (or out of) an opener's level without `}` closes it\n      cycle measure(stack) > 0 also (w < measure(stack[-1]) either (w equals measure(stack[-1]) also isnt closing)) ::\n        out be out + [stack[-1] + \"}\"]\n        stack be portion(stack, 0, measure(stack) - 1)\n      ;;\n      ponder closing also measure(stack) > 0 ::\n        stack be portion(stack, 0, measure(stack) - 1)\n      ;;\n      ponder endswith(code, \"{\") ::\n        stack be stack + [leading_space(line)]\n      ;;\n      out be out + [line]\n    ;;\n  ;;\n  cycle measure(stack) > 0 ::\n    out be out + [stack[-1] + \"}\"]\n    stack be portion(stack, 0, measure(stack) - 1)\n  ;;\n  yield unlines(out)\n;;\n\n// structure report: [[line, message], …] for blocks that never close or close twice\nconjure check_blocks(source) ::\n  forge problems be []\n  forge stack be []\n  forge n be 0\n  iterate line through lines(source) ::\n    n be n + 1\n    forge code be brace_code(line)\n    ponder endswith(code, \"::\") either endswith(code, \"{\") ::\n      ponder startswith(code, \";;\") either startswith(code, \"}\") ::\n        ponder measure(stack) equals 0 ::\n          problems be problems + [[n, \"nothing is open here to continue\"]]\n        ;; otherwise ::\n          stack[measure(stack) - 1] be n\n        ;;\n      ;; otherwise ::\n        stack be stack + [n]\n      ;;\n    ;; otherwise ponder startswith(code, \";;\") either startswith(code, \"}\") ::\n      ponder measure(stack) equals 0 ::\n        problems be problems + [[n, \"this closes a block that was never opened\"]]\n      ;; otherwise ::\n        stack be portion(stack, 0, measure(stack) - 1)\n      ;;\n    ;;\n  ;;\n  iterate s through stack ::\n    problems be problems + [[s, \"this block is never closed\"]]\n  ;;\n  yield problems\n;;\n\n// =====================================================================\n// ai-dialect.sdev — \"sdev:ai\", the dialect written for AI models.\n//\n// Designed for how language models generate code:\n//   * every statement says what it is in its first token (v, f, r, p, ?, w, each)\n//   * blocks are always { … } — no indentation rules, no guessed closings\n//   * short, common tokens: fewer tokens -> faster, cheaper generation\n//   * the familiar operators models already know: == != && || !\n//\n// A file starts with  !#ai  and is translated to canonical sdev before it\n// runs. sdev_to_ai turns canonical sdev back into the AI form, so a model\n// can be given any program to read in the dense form.\n//\n//   v x = 5               forge x be 5\n//   x = x + 1             x be x + 1\n//   x += 2                x be x + (2)\n//   p(x)                  speak(x)\n//   f add(a, b) {         conjure add(a, b) ::\n//   r a + b               yield a + b\n//   ? x > 3 {             ponder x > 3 ::\n//   } :? x > 1 {          ;; otherwise ponder x > 1 ::\n//   } : {                 ;; otherwise ::\n//   w i < 3 {             cycle i < 3 ::\n//   each n in xs {        iterate n through xs ::\n//   try { … } catch e {   attempt :: … ;; rescue e ::\n//   brk / next            yeet / skip\n//   k N = 3               fixed N be 3\n//   c Dog : Animal {      essence Dog extend Animal ::\n//   throw e               hurl e\n//   } finally {           ;; ensure ::\n//   }                     ;;\n//   == != && || !         equals differs also either isnt\n// =====================================================================\n\n// split a line into [code, text, code, text, …] so strings are never touched\nconjure ai_segments(line) ::\n  yield regex_find_all(line, \"\\\"[^\\\"\\\\\\\\]*(?:\\\\\\\\.[^\\\"\\\\\\\\]*)*\\\"|'[^']*'|[^\\\"']+|[\\\"']\")\n;;\n\nconjure ai_ops_to_sdev(code) ::\n  forge c be code\n  c be regex_replace(c, \"\\\\s*==\\\\s*\", \" equals \")\n  c be regex_replace(c, \"\\\\s*!=\\\\s*\", \" differs \")\n  c be regex_replace(c, \"\\\\s*&&\\\\s*\", \" also \")\n  c be regex_replace(c, \"\\\\s*\\\\|\\\\|\\\\s*\", \" either \")\n  c be regex_replace(c, \"(^|[^\\\\p{L}\\\\p{N}_])!\\\\s*(?!=)\", \"$1isnt \")\n  c be regex_replace(c, \"\\\\btrue\\\\b\", \"yep\")\n  c be regex_replace(c, \"\\\\bfalse\\\\b\", \"nope\")\n  c be regex_replace(c, \"\\\\bnull\\\\b\", \"void\")\n  yield c\n;;\n\nconjure ai_ops_to_ai(code) ::\n  forge c be code\n  c be regex_replace(c, \"\\\\s+equals\\\\s+\", \" == \")\n  c be regex_replace(c, \"\\\\s+differs\\\\s+\", \" != \")\n  c be regex_replace(c, \"\\\\s+also\\\\s+\", \" && \")\n  c be regex_replace(c, \"\\\\s+either\\\\s+\", \" || \")\n  c be regex_replace(c, \"\\\\bisnt\\\\s+\", \"!\")\n  c be regex_replace(c, \"\\\\byep\\\\b\", \"true\")\n  c be regex_replace(c, \"\\\\bnope\\\\b\", \"false\")\n  c be regex_replace(c, \"\\\\bvoid\\\\b\", \"null\")\n  yield c\n;;\n\nconjure ai_map_code(line, to_sdev) ::\n  forge out be \"\"\n  iterate seg through ai_segments(line) ::\n    ponder startswith(seg, \"\\\"\") either startswith(seg, \"'\") ::\n      out be out + seg\n    ;; otherwise ponder to_sdev ::\n      out be out + ai_ops_to_sdev(seg)\n    ;; otherwise ::\n      out be out + ai_ops_to_ai(seg)\n    ;;\n  ;;\n  yield out\n;;\n\nforge AI_NAME be \"[\\\\p{L}_][\\\\p{L}\\\\p{N}_]*\"\n\n// one AI line -> one canonical line (or void when it is not AI syntax)\nconjure ai_line_to_sdev(body) ::\n  forge m be regex_capture(body, \"^\\\\}\\\\s*:\\\\?\\\\s*(.+?)\\\\s*\\\\{$\")\n  ponder m differs void ::\n    yield \";; otherwise ponder \" + ai_map_code(m[1], yep) + \" ::\"\n  ;;\n  ponder regex_test(body, \"^\\\\}\\\\s*:\\\\s*\\\\{$\") ::\n    yield \";; otherwise ::\"\n  ;;\n  m be regex_capture(body, \"^\\\\}\\\\s*catch\\\\s+(\" + AI_NAME + \")\\\\s*\\\\{$\")\n  ponder m differs void ::\n    yield \";; rescue \" + m[1] + \" ::\"\n  ;;\n  ponder body equals \"}\" ::\n    yield \";;\"\n  ;;\n  ponder regex_test(body, \"^try\\\\s*\\\\{$\") ::\n    yield \"attempt ::\"\n  ;;\n  ponder regex_test(body, \"^\\\\}\\\\s*finally\\\\s*\\\\{$\") ::\n    yield \";; ensure ::\"\n  ;;\n  m be regex_capture(body, \"^k\\\\s+(\" + AI_NAME + \")\\\\s*=\\\\s*(.+)$\")\n  ponder m differs void ::\n    yield \"fixed \" + m[1] + \" be \" + ai_map_code(m[2], yep)\n  ;;\n  m be regex_capture(body, \"^c\\\\s+(\" + AI_NAME + \")(?:\\\\s*:\\\\s*(\" + AI_NAME + \"))?\\\\s*\\\\{$\")\n  ponder m differs void ::\n    ponder m[2] equals \"\" ::\n      yield \"essence \" + m[1] + \" ::\"\n    ;;\n    yield \"essence \" + m[1] + \" extend \" + m[2] + \" ::\"\n  ;;\n  m be regex_capture(body, \"^throw\\\\s+(.+)$\")\n  ponder m differs void ::\n    yield \"hurl \" + ai_map_code(m[1], yep)\n  ;;\n  m be regex_capture(body, \"^v\\\\s+(\" + AI_NAME + \")\\\\s*=\\\\s*(.+)$\")\n  ponder m differs void ::\n    yield \"forge \" + m[1] + \" be \" + ai_map_code(m[2], yep)\n  ;;\n  m be regex_capture(body, \"^f\\\\s+(\" + AI_NAME + \")\\\\s*\\\\(([^)]*)\\\\)\\\\s*\\\\{$\")\n  ponder m differs void ::\n    yield \"conjure \" + m[1] + \"(\" + m[2] + \") ::\"\n  ;;\n  m be regex_capture(body, \"^r(\\\\s+(.+))?$\")\n  ponder m differs void ::\n    ponder m[2] equals \"\" ::\n      yield \"yield void\"\n    ;;\n    yield \"yield \" + ai_map_code(m[2], yep)\n  ;;\n  m be regex_capture(body, \"^p\\\\((.*)\\\\)$\")\n  ponder m differs void ::\n    yield \"speak(\" + ai_map_code(m[1], yep) + \")\"\n  ;;\n  m be regex_capture(body, \"^\\\\?\\\\s*(.+?)\\\\s*\\\\{$\")\n  ponder m differs void ::\n    yield \"ponder \" + ai_map_code(m[1], yep) + \" ::\"\n  ;;\n  m be regex_capture(body, \"^w\\\\s+(.+?)\\\\s*\\\\{$\")\n  ponder m differs void ::\n    yield \"cycle \" + ai_map_code(m[1], yep) + \" ::\"\n  ;;\n  m be regex_capture(body, \"^each\\\\s+(\" + AI_NAME + \")\\\\s+in\\\\s+(.+?)\\\\s*\\\\{$\")\n  ponder m differs void ::\n    yield \"iterate \" + m[1] + \" through \" + ai_map_code(m[2], yep) + \" ::\"\n  ;;\n  ponder body equals \"brk\" ::\n    yield \"yeet\"\n  ;;\n  ponder body equals \"next\" ::\n    yield \"skip\"\n  ;;\n  // compound assignment: x += e / x -= e / x *= e / x /= e\n  m be regex_capture(body, \"^(\" + AI_NAME + \"(?:\\\\[[^\\\\]]+\\\\])*(?:\\\\.\" + AI_NAME + \"(?:\\\\[[^\\\\]]+\\\\])*)*)\\\\s*([-+*/])=\\\\s*(.+)$\")\n  ponder m differs void ::\n    yield m[1] + \" be \" + m[1] + \" \" + m[2] + \" (\" + ai_map_code(m[3], yep) + \")\"\n  ;;\n  // index or name assignment: x = e / xs[0] = e / o.k = e\n  m be regex_capture(body, \"^(\" + AI_NAME + \"(?:\\\\[[^\\\\]]+\\\\])*(?:\\\\.\" + AI_NAME + \"(?:\\\\[[^\\\\]]+\\\\])*)*)\\\\s*=\\\\s*([^=].*)$\")\n  ponder m differs void ::\n    yield m[1] + \" be \" + ai_map_code(m[2], yep)\n  ;;\n  // a bare call or expression\n  yield ai_map_code(body, yep)\n;;\n\nconjure ai_to_sdev(source) ::\n  forge out be []\n  iterate line through lines(close_ai_braces(source)) ::\n    forge indent be leading_space(line)\n    forge body be trim(line)\n    ponder body equals \"\" either startswith(body, \"//\") either startswith(body, \"!#ai\") ::\n      ponder isnt startswith(body, \"!#ai\") ::\n        out be out + [line]\n      ;;\n    ;; otherwise ::\n      out be out + [indent + ai_line_to_sdev(body)]\n    ;;\n  ;;\n  yield unlines(out)\n;;\n\n// canonical sdev -> the AI form\n// the English canonical forms (say / set / if / while / for each / to … with / end)\nconjure english_line_to_ai(body, AI_DECLARED) ::\n  forge m be regex_capture(body, \"^say\\\\s+(.+)$\")\n  ponder m differs void ::\n    yield \"p(\" + ai_map_code(m[1], nope) + \")\"\n  ;;\n  m be regex_capture(body, \"^set\\\\s+(\" + AI_NAME + \"(?:\\\\[[^\\\\]]+\\\\])*(?:\\\\.\" + AI_NAME + \"(?:\\\\[[^\\\\]]+\\\\])*)*)\\\\s+to\\\\s+(.+)$\")\n  ponder m differs void ::\n    ponder has(AI_DECLARED, m[1]) either contains(m[1], \"[\") either contains(m[1], \".\") ::\n      yield m[1] + \" = \" + ai_map_code(m[2], nope)\n    ;;\n    AI_DECLARED[m[1]] be yep\n    yield \"v \" + m[1] + \" = \" + ai_map_code(m[2], nope)\n  ;;\n  m be regex_capture(body, \"^if\\\\s+(.+)$\")\n  ponder m differs void ::\n    yield \"? \" + ai_cond(m[1]) + \" {\"\n  ;;\n  m be regex_capture(body, \"^else\\\\s+if\\\\s+(.+)$\")\n  ponder m differs void ::\n    yield \"} :? \" + ai_cond(m[1]) + \" {\"\n  ;;\n  ponder body equals \"else\" ::\n    yield \"} : {\"\n  ;;\n  ponder body equals \"end\" ::\n    yield \"}\"\n  ;;\n  m be regex_capture(body, \"^while\\\\s+(.+)$\")\n  ponder m differs void ::\n    yield \"w \" + ai_cond(m[1]) + \" {\"\n  ;;\n  m be regex_capture(body, \"^for\\\\s+(each\\\\s+)?(\" + AI_NAME + \")\\\\s+in\\\\s+(.+)$\")\n  ponder m differs void ::\n    yield \"each \" + m[2] + \" in \" + ai_map_code(m[3], nope) + \" {\"\n  ;;\n  m be regex_capture(body, \"^to\\\\s+(\" + AI_NAME + \")(\\\\s+with\\\\s+(.+))?$\")\n  ponder m differs void ::\n    forge params be m[3] equals \"\" ~ \"\" : weave(words(m[3]), \", \")\n    yield \"f \" + m[1] + \"(\" + params + \") {\"\n  ;;\n  m be regex_capture(body, \"^return(\\\\s+(.+))?$\")\n  ponder m differs void ::\n    yield \"r \" + ai_map_code(m[2], nope)\n  ;;\n  ponder body equals \"break\" ::\n    yield \"brk\"\n  ;;\n  ponder body equals \"continue\" ::\n    yield \"next\"\n  ;;\n  yield \"\"\n;;\n\n// English comparisons -> symbols\nconjure ai_cond(c) ::\n  forge out be \"\"\n  iterate seg through ai_segments(c) ::\n    ponder startswith(seg, \"\\\"\") either startswith(seg, \"'\") ::\n      out be out + seg\n    ;; otherwise ::\n      forge x be seg\n      x be regex_replace(x, \"\\\\s+is\\\\s+not\\\\s+\", \" != \")\n      x be regex_replace(x, \"\\\\s+is\\\\s+(\\\\S+)\\\\s+or\\\\s+more\\\\b\", \" >= $1\")\n      x be regex_replace(x, \"\\\\s+is\\\\s+(\\\\S+)\\\\s+or\\\\s+less\\\\b\", \" <= $1\")\n      x be regex_replace(x, \"\\\\s+is\\\\s+\", \" == \")\n      x be regex_replace(x, \"\\\\s+and\\\\s+\", \" && \")\n      x be regex_replace(x, \"\\\\s+or\\\\s+\", \" || \")\n      x be regex_replace(x, \"(^|\\\\s)not\\\\s+\", \"$1!\")\n      out be out + ai_ops_to_ai(x)\n    ;;\n  ;;\n  yield out\n;;\n\nconjure sdev_line_to_ai(body, declared) ::\n  forge english be english_line_to_ai(body, declared)\n  ponder english differs \"\" ::\n    yield english\n  ;;\n  forge m be regex_capture(body, \"^;;\\\\s*otherwise\\\\s+ponder\\\\s+(.+?)\\\\s*::$\")\n  ponder m differs void ::\n    yield \"} :? \" + ai_map_code(m[1], nope) + \" {\"\n  ;;\n  ponder regex_test(body, \"^;;\\\\s*otherwise\\\\s*::$\") ::\n    yield \"} : {\"\n  ;;\n  m be regex_capture(body, \"^;;\\\\s*rescue\\\\s+(\" + AI_NAME + \")\\\\s*::$\")\n  ponder m differs void ::\n    yield \"} catch \" + m[1] + \" {\"\n  ;;\n  ponder body equals \";;\" ::\n    yield \"}\"\n  ;;\n  ponder regex_test(body, \"^attempt\\\\s*::$\") ::\n    yield \"try {\"\n  ;;\n  ponder regex_test(body, \"^;;\\\\s*ensure\\\\s*::$\") ::\n    yield \"} finally {\"\n  ;;\n  m be regex_capture(body, \"^fixed\\\\s+(\" + AI_NAME + \")\\\\s+be\\\\s+(.+)$\")\n  ponder m differs void ::\n    yield \"k \" + m[1] + \" = \" + ai_map_code(m[2], nope)\n  ;;\n  m be regex_capture(body, \"^essence\\\\s+(\" + AI_NAME + \")(?:\\\\s+extend\\\\s+(\" + AI_NAME + \"))?\\\\s*::$\")\n  ponder m differs void ::\n    ponder m[2] equals \"\" ::\n      yield \"c \" + m[1] + \" {\"\n    ;;\n    yield \"c \" + m[1] + \" : \" + m[2] + \" {\"\n  ;;\n  m be regex_capture(body, \"^hurl\\\\s+(.+)$\")\n  ponder m differs void ::\n    yield \"throw \" + ai_map_code(m[1], nope)\n  ;;\n  m be regex_capture(body, \"^forge\\\\s+(\" + AI_NAME + \")\\\\s+be\\\\s+(.+)$\")\n  ponder m differs void ::\n    yield \"v \" + m[1] + \" = \" + ai_map_code(m[2], nope)\n  ;;\n  m be regex_capture(body, \"^conjure\\\\s+(\" + AI_NAME + \")\\\\s*\\\\(([^)]*)\\\\)\\\\s*::$\")\n  ponder m differs void ::\n    yield \"f \" + m[1] + \"(\" + m[2] + \") {\"\n  ;;\n  m be regex_capture(body, \"^yield\\\\s+(.+)$\")\n  ponder m differs void ::\n    yield \"r \" + ai_map_code(m[1], nope)\n  ;;\n  m be regex_capture(body, \"^speak\\\\((.*)\\\\)$\")\n  ponder m differs void ::\n    yield \"p(\" + ai_map_code(m[1], nope) + \")\"\n  ;;\n  m be regex_capture(body, \"^ponder\\\\s+(.+?)\\\\s*::$\")\n  ponder m differs void ::\n    yield \"? \" + ai_map_code(m[1], nope) + \" {\"\n  ;;\n  m be regex_capture(body, \"^cycle\\\\s+(.+?)\\\\s*::$\")\n  ponder m differs void ::\n    yield \"w \" + ai_map_code(m[1], nope) + \" {\"\n  ;;\n  m be regex_capture(body, \"^iterate\\\\s+(\" + AI_NAME + \")\\\\s+through\\\\s+(.+?)\\\\s*::$\")\n  ponder m differs void ::\n    yield \"each \" + m[1] + \" in \" + ai_map_code(m[2], nope) + \" {\"\n  ;;\n  ponder body equals \"yeet\" ::\n    yield \"brk\"\n  ;;\n  ponder body equals \"skip\" ::\n    yield \"next\"\n  ;;\n  m be regex_capture(body, \"^(\" + AI_NAME + \"(?:\\\\[[^\\\\]]+\\\\])*(?:\\\\.\" + AI_NAME + \"(?:\\\\[[^\\\\]]+\\\\])*)*)\\\\s+be\\\\s+(.+)$\")\n  ponder m differs void ::\n    yield m[1] + \" = \" + ai_map_code(m[2], nope)\n  ;;\n  yield ai_map_code(body, nope)\n;;\n\nconjure sdev_to_ai(source) ::\n  forge out be [\"!#ai\"]\n  forge declared be ::\n  ;;\n  iterate line through lines(source) ::\n    forge indent be leading_space(line)\n    forge body be trim(line)\n    ponder body equals \"\" either startswith(body, \"//\") ::\n      out be out + [line]\n    ;; otherwise ::\n      out be out + [indent + sdev_line_to_ai(body, declared)]\n    ;;\n  ;;\n  yield unlines(out)\n;;\n"
+_AI_DIALECT_SDEV = "// =====================================================================\n// blocks.sdev — the code understander's block-closing rules, in sdev.\n//\n// People rarely write `end`, and AI models sometimes forget a `}`.\n// These rules close what was left open, using indentation as the guide:\n//   * an indented body closes as soon as the code steps back out of it\n//   * a blank line followed by a shallower line closes it too\n//   * anything still open is closed at the end of the file\n// Flat files that write their own `end` / `}` are left untouched.\n// =====================================================================\n\nforge BLOCK_OPENS be \"^\\\\s*(?:to\\\\s+[\\\\p{L}\\\\p{N}_]|if\\\\b|while\\\\b|for\\\\s+each\\\\b|kind\\\\b|attempt\\\\b|match\\\\b)\"\nforge BLOCK_CLOSES be \"^\\\\s*end\\\\b\"\nforge BLOCK_CONTINUES be \"^\\\\s*(?:else|end)\\\\b\"\n\nconjure next_code_line(ls, start) ::\n  forge j be start\n  cycle j < measure(ls) ::\n    ponder trim(ls[j]) differs \"\" ::\n      yield ls[j]\n    ;;\n    j be j + 1\n  ;;\n  yield void\n;;\n\n// English canonical form: if / while / for each / to … closed by `end`\nconjure close_blocks(source) ::\n  forge ls be lines(source)\n  forge out be []\n  // each open block is [indent, has_body]\n  forge stack be []\n  forge i be 0\n  cycle i < measure(ls) ::\n    forge line be ls[i]\n    ponder trim(line) equals \"\" ::\n      forge nxt be next_code_line(ls, i + 1)\n      ponder nxt differs void also isnt regex_test(nxt, BLOCK_CONTINUES) ::\n        cycle measure(stack) > 0 also measure(leading_space(nxt)) <= measure(stack[-1][0]) ::\n          out be out + [stack[-1][0] + \"end\"]\n          stack be portion(stack, 0, measure(stack) - 1)\n        ;;\n      ;;\n      out be out + [line]\n    ;; otherwise ::\n      forge w be measure(leading_space(line))\n      forge cont be regex_test(line, BLOCK_CONTINUES)\n      cycle measure(stack) > 0 also stack[-1][1] also w <= measure(stack[-1][0]) also isnt (cont also w equals measure(stack[-1][0])) ::\n        out be out + [stack[-1][0] + \"end\"]\n        stack be portion(stack, 0, measure(stack) - 1)\n      ;;\n      ponder measure(stack) > 0 also w > measure(stack[-1][0]) ::\n        stack[measure(stack) - 1] be [stack[-1][0], yep]\n      ;;\n      ponder regex_test(line, BLOCK_CLOSES) ::\n        ponder measure(stack) > 0 ::\n          stack be portion(stack, 0, measure(stack) - 1)\n        ;;\n      ;; otherwise ponder regex_test(line, \"^\\\\s*else\\\\b\") also measure(stack) > 0 ::\n        stack[measure(stack) - 1] be [stack[-1][0], nope]\n      ;; otherwise ponder regex_test(line, BLOCK_OPENS) ::\n        stack be stack + [[leading_space(line), nope]]\n      ;;\n      out be out + [line]\n    ;;\n    i be i + 1\n  ;;\n  cycle measure(stack) > 0 ::\n    out be out + [stack[-1][0] + \"end\"]\n    stack be portion(stack, 0, measure(stack) - 1)\n  ;;\n  yield unlines(out)\n;;\n\n// code of a line with strings and // comments removed, for brace counting\nconjure brace_code(line) ::\n  forge c be regex_replace(line, \"\\\"[^\\\"\\\\\\\\]*(?:\\\\\\\\.[^\\\"\\\\\\\\]*)*\\\"|'[^']*'\", \"\\\"\\\"\")\n  forge k be find_from(c, \"//\", 0)\n  ponder k >= 0 ::\n    c be snatch(c, 0, k)\n  ;;\n  yield trim(c)\n;;\n\n// sdev:ai form: blocks are { … }; add any `}` a model forgot\nconjure close_ai_braces(source) ::\n  forge ls be lines(source)\n  forge out be []\n  forge stack be []\n  iterate line through ls ::\n    forge code be brace_code(line)\n    ponder code equals \"\" ::\n      out be out + [line]\n    ;; otherwise ::\n      forge w be measure(leading_space(line))\n      forge closing be startswith(code, \"}\")\n      // stepping back to (or out of) an opener's level without `}` closes it\n      cycle measure(stack) > 0 also (w < measure(stack[-1]) either (w equals measure(stack[-1]) also isnt closing)) ::\n        out be out + [stack[-1] + \"}\"]\n        stack be portion(stack, 0, measure(stack) - 1)\n      ;;\n      ponder closing also measure(stack) > 0 ::\n        stack be portion(stack, 0, measure(stack) - 1)\n      ;;\n      ponder endswith(code, \"{\") ::\n        stack be stack + [leading_space(line)]\n      ;;\n      out be out + [line]\n    ;;\n  ;;\n  cycle measure(stack) > 0 ::\n    out be out + [stack[-1] + \"}\"]\n    stack be portion(stack, 0, measure(stack) - 1)\n  ;;\n  yield unlines(out)\n;;\n\n// structure report: [[line, message], …] for blocks that never close or close twice\nconjure check_blocks(source) ::\n  forge problems be []\n  forge stack be []\n  forge n be 0\n  iterate line through lines(source) ::\n    n be n + 1\n    forge code be brace_code(line)\n    ponder endswith(code, \"::\") either endswith(code, \"{\") ::\n      ponder startswith(code, \";;\") either startswith(code, \"}\") ::\n        ponder measure(stack) equals 0 ::\n          problems be problems + [[n, \"nothing is open here to continue\"]]\n        ;; otherwise ::\n          stack[measure(stack) - 1] be n\n        ;;\n      ;; otherwise ::\n        stack be stack + [n]\n      ;;\n    ;; otherwise ponder startswith(code, \";;\") either startswith(code, \"}\") ::\n      ponder measure(stack) equals 0 ::\n        problems be problems + [[n, \"this closes a block that was never opened\"]]\n      ;; otherwise ::\n        stack be portion(stack, 0, measure(stack) - 1)\n      ;;\n    ;;\n  ;;\n  iterate s through stack ::\n    problems be problems + [[s, \"this block is never closed\"]]\n  ;;\n  yield problems\n;;\n\n// =====================================================================\n// ai-dialect.sdev — \"sdev:ai\", the dialect written for AI models.\n//\n// Designed for how language models generate code:\n//   * every statement says what it is in its first token (v, f, r, p, ?, w, each)\n//   * blocks are always { … } — no indentation rules, no guessed closings\n//   * short, common tokens: fewer tokens -> faster, cheaper generation\n//   * the familiar operators models already know: == != && || !\n//\n// A file starts with  !#ai  and is translated to canonical sdev before it\n// runs. sdev_to_ai turns canonical sdev back into the AI form, so a model\n// can be given any program to read in the dense form.\n//\n//   v x = 5               forge x be 5\n//   x = x + 1             x be x + 1\n//   x += 2                x be x + (2)\n//   p(x)                  speak(x)\n//   f add(a, b) {         conjure add(a, b) ::\n//   r a + b               yield a + b\n//   ? x > 3 {             ponder x > 3 ::\n//   } :? x > 1 {          ;; otherwise ponder x > 1 ::\n//   } : {                 ;; otherwise ::\n//   w i < 3 {             cycle i < 3 ::\n//   each n in xs {        iterate n through xs ::\n//   try { … } catch e {   attempt :: … ;; rescue e ::\n//   brk / next            yeet / skip\n//   k N = 3               fixed N be 3\n//   c Dog : Animal {      essence Dog extend Animal ::\n//   s Uart {              shape Uart ::      (a memory layout; field lines\n//     dr u32                dr u32            such as `fr u32 at 0x18` or\n//   }                     ;;                 `buf [16] u8` stay as written)\n//   throw e               hurl e\n//   } finally {           ;; ensure ::\n//   }                     ;;\n//   == != && || !         equals differs also either isnt\n// =====================================================================\n\n// split a line into [code, text, code, text, …] so strings are never touched\nconjure ai_segments(line) ::\n  yield regex_find_all(line, \"\\\"[^\\\"\\\\\\\\]*(?:\\\\\\\\.[^\\\"\\\\\\\\]*)*\\\"|'[^']*'|[^\\\"']+|[\\\"']\")\n;;\n\nconjure ai_ops_to_sdev(code) ::\n  forge c be code\n  c be regex_replace(c, \"\\\\s*==\\\\s*\", \" equals \")\n  c be regex_replace(c, \"\\\\s*!=\\\\s*\", \" differs \")\n  c be regex_replace(c, \"\\\\s*&&\\\\s*\", \" also \")\n  c be regex_replace(c, \"\\\\s*\\\\|\\\\|\\\\s*\", \" either \")\n  c be regex_replace(c, \"(^|[^\\\\p{L}\\\\p{N}_])!\\\\s*(?!=)\", \"$1isnt \")\n  c be regex_replace(c, \"\\\\btrue\\\\b\", \"yep\")\n  c be regex_replace(c, \"\\\\bfalse\\\\b\", \"nope\")\n  c be regex_replace(c, \"\\\\bnull\\\\b\", \"void\")\n  yield c\n;;\n\nconjure ai_ops_to_ai(code) ::\n  forge c be code\n  c be regex_replace(c, \"\\\\s+equals\\\\s+\", \" == \")\n  c be regex_replace(c, \"\\\\s+differs\\\\s+\", \" != \")\n  c be regex_replace(c, \"\\\\s+also\\\\s+\", \" && \")\n  c be regex_replace(c, \"\\\\s+either\\\\s+\", \" || \")\n  c be regex_replace(c, \"\\\\bisnt\\\\s+\", \"!\")\n  c be regex_replace(c, \"\\\\byep\\\\b\", \"true\")\n  c be regex_replace(c, \"\\\\bnope\\\\b\", \"false\")\n  c be regex_replace(c, \"\\\\bvoid\\\\b\", \"null\")\n  yield c\n;;\n\nconjure ai_map_code(line, to_sdev) ::\n  forge out be \"\"\n  iterate seg through ai_segments(line) ::\n    ponder startswith(seg, \"\\\"\") either startswith(seg, \"'\") ::\n      out be out + seg\n    ;; otherwise ponder to_sdev ::\n      out be out + ai_ops_to_sdev(seg)\n    ;; otherwise ::\n      out be out + ai_ops_to_ai(seg)\n    ;;\n  ;;\n  yield out\n;;\n\nforge AI_NAME be \"[\\\\p{L}_][\\\\p{L}\\\\p{N}_]*\"\n\n// one AI line -> one canonical line (or void when it is not AI syntax)\nconjure ai_line_to_sdev(body) ::\n  forge m be regex_capture(body, \"^\\\\}\\\\s*:\\\\?\\\\s*(.+?)\\\\s*\\\\{$\")\n  ponder m differs void ::\n    yield \";; otherwise ponder \" + ai_map_code(m[1], yep) + \" ::\"\n  ;;\n  ponder regex_test(body, \"^\\\\}\\\\s*:\\\\s*\\\\{$\") ::\n    yield \";; otherwise ::\"\n  ;;\n  m be regex_capture(body, \"^\\\\}\\\\s*catch\\\\s+(\" + AI_NAME + \")\\\\s*\\\\{$\")\n  ponder m differs void ::\n    yield \";; rescue \" + m[1] + \" ::\"\n  ;;\n  ponder body equals \"}\" ::\n    yield \";;\"\n  ;;\n  ponder regex_test(body, \"^try\\\\s*\\\\{$\") ::\n    yield \"attempt ::\"\n  ;;\n  ponder regex_test(body, \"^\\\\}\\\\s*finally\\\\s*\\\\{$\") ::\n    yield \";; ensure ::\"\n  ;;\n  m be regex_capture(body, \"^k\\\\s+(\" + AI_NAME + \")\\\\s*=\\\\s*(.+)$\")\n  ponder m differs void ::\n    yield \"fixed \" + m[1] + \" be \" + ai_map_code(m[2], yep)\n  ;;\n  m be regex_capture(body, \"^c\\\\s+(\" + AI_NAME + \")(?:\\\\s*:\\\\s*(\" + AI_NAME + \"))?\\\\s*\\\\{$\")\n  ponder m differs void ::\n    ponder m[2] equals \"\" ::\n      yield \"essence \" + m[1] + \" ::\"\n    ;;\n    yield \"essence \" + m[1] + \" extend \" + m[2] + \" ::\"\n  ;;\n  m be regex_capture(body, \"^s\\\\s+(\" + AI_NAME + \")\\\\s*\\\\{$\")\n  ponder m differs void ::\n    yield \"shape \" + m[1] + \" ::\"\n  ;;\n  m be regex_capture(body, \"^throw\\\\s+(.+)$\")\n  ponder m differs void ::\n    yield \"hurl \" + ai_map_code(m[1], yep)\n  ;;\n  m be regex_capture(body, \"^v\\\\s+(\" + AI_NAME + \")\\\\s*=\\\\s*(.+)$\")\n  ponder m differs void ::\n    yield \"forge \" + m[1] + \" be \" + ai_map_code(m[2], yep)\n  ;;\n  m be regex_capture(body, \"^f\\\\s+(\" + AI_NAME + \")\\\\s*\\\\(([^)]*)\\\\)\\\\s*\\\\{$\")\n  ponder m differs void ::\n    yield \"conjure \" + m[1] + \"(\" + m[2] + \") ::\"\n  ;;\n  m be regex_capture(body, \"^r(\\\\s+(.+))?$\")\n  ponder m differs void ::\n    ponder m[2] equals \"\" ::\n      yield \"yield void\"\n    ;;\n    yield \"yield \" + ai_map_code(m[2], yep)\n  ;;\n  m be regex_capture(body, \"^p\\\\((.*)\\\\)$\")\n  ponder m differs void ::\n    yield \"speak(\" + ai_map_code(m[1], yep) + \")\"\n  ;;\n  m be regex_capture(body, \"^\\\\?\\\\s*(.+?)\\\\s*\\\\{$\")\n  ponder m differs void ::\n    yield \"ponder \" + ai_map_code(m[1], yep) + \" ::\"\n  ;;\n  m be regex_capture(body, \"^w\\\\s+(.+?)\\\\s*\\\\{$\")\n  ponder m differs void ::\n    yield \"cycle \" + ai_map_code(m[1], yep) + \" ::\"\n  ;;\n  m be regex_capture(body, \"^each\\\\s+(\" + AI_NAME + \")\\\\s+in\\\\s+(.+?)\\\\s*\\\\{$\")\n  ponder m differs void ::\n    yield \"iterate \" + m[1] + \" through \" + ai_map_code(m[2], yep) + \" ::\"\n  ;;\n  ponder body equals \"brk\" ::\n    yield \"yeet\"\n  ;;\n  ponder body equals \"next\" ::\n    yield \"skip\"\n  ;;\n  // compound assignment: x += e / x -= e / x *= e / x /= e\n  m be regex_capture(body, \"^(\" + AI_NAME + \"(?:\\\\[[^\\\\]]+\\\\])*(?:\\\\.\" + AI_NAME + \"(?:\\\\[[^\\\\]]+\\\\])*)*)\\\\s*([-+*/])=\\\\s*(.+)$\")\n  ponder m differs void ::\n    yield m[1] + \" be \" + m[1] + \" \" + m[2] + \" (\" + ai_map_code(m[3], yep) + \")\"\n  ;;\n  // index or name assignment: x = e / xs[0] = e / o.k = e\n  m be regex_capture(body, \"^(\" + AI_NAME + \"(?:\\\\[[^\\\\]]+\\\\])*(?:\\\\.\" + AI_NAME + \"(?:\\\\[[^\\\\]]+\\\\])*)*)\\\\s*=\\\\s*([^=].*)$\")\n  ponder m differs void ::\n    yield m[1] + \" be \" + ai_map_code(m[2], yep)\n  ;;\n  // a bare call or expression\n  yield ai_map_code(body, yep)\n;;\n\nconjure ai_to_sdev(source) ::\n  forge out be []\n  iterate line through lines(close_ai_braces(source)) ::\n    forge indent be leading_space(line)\n    forge body be trim(line)\n    ponder body equals \"\" either startswith(body, \"//\") either startswith(body, \"!#ai\") ::\n      ponder isnt startswith(body, \"!#ai\") ::\n        out be out + [line]\n      ;;\n    ;; otherwise ::\n      out be out + [indent + ai_line_to_sdev(body)]\n    ;;\n  ;;\n  yield unlines(out)\n;;\n\n// canonical sdev -> the AI form\n// the English canonical forms (say / set / if / while / for each / to … with / end)\nconjure english_line_to_ai(body, AI_DECLARED) ::\n  forge m be regex_capture(body, \"^say\\\\s+(.+)$\")\n  ponder m differs void ::\n    yield \"p(\" + ai_map_code(m[1], nope) + \")\"\n  ;;\n  m be regex_capture(body, \"^set\\\\s+(\" + AI_NAME + \"(?:\\\\[[^\\\\]]+\\\\])*(?:\\\\.\" + AI_NAME + \"(?:\\\\[[^\\\\]]+\\\\])*)*)\\\\s+to\\\\s+(.+)$\")\n  ponder m differs void ::\n    ponder has(AI_DECLARED, m[1]) either contains(m[1], \"[\") either contains(m[1], \".\") ::\n      yield m[1] + \" = \" + ai_map_code(m[2], nope)\n    ;;\n    AI_DECLARED[m[1]] be yep\n    yield \"v \" + m[1] + \" = \" + ai_map_code(m[2], nope)\n  ;;\n  m be regex_capture(body, \"^if\\\\s+(.+)$\")\n  ponder m differs void ::\n    yield \"? \" + ai_cond(m[1]) + \" {\"\n  ;;\n  m be regex_capture(body, \"^else\\\\s+if\\\\s+(.+)$\")\n  ponder m differs void ::\n    yield \"} :? \" + ai_cond(m[1]) + \" {\"\n  ;;\n  ponder body equals \"else\" ::\n    yield \"} : {\"\n  ;;\n  ponder body equals \"end\" ::\n    yield \"}\"\n  ;;\n  m be regex_capture(body, \"^shape\\\\s+(\" + AI_NAME + \")$\")\n  ponder m differs void ::\n    yield \"s \" + m[1] + \" {\"\n  ;;\n  m be regex_capture(body, \"^while\\\\s+(.+)$\")\n  ponder m differs void ::\n    yield \"w \" + ai_cond(m[1]) + \" {\"\n  ;;\n  m be regex_capture(body, \"^for\\\\s+(each\\\\s+)?(\" + AI_NAME + \")\\\\s+in\\\\s+(.+)$\")\n  ponder m differs void ::\n    yield \"each \" + m[2] + \" in \" + ai_map_code(m[3], nope) + \" {\"\n  ;;\n  m be regex_capture(body, \"^to\\\\s+(\" + AI_NAME + \")(\\\\s+with\\\\s+(.+))?$\")\n  ponder m differs void ::\n    forge params be m[3] equals \"\" ~ \"\" : weave(words(m[3]), \", \")\n    yield \"f \" + m[1] + \"(\" + params + \") {\"\n  ;;\n  m be regex_capture(body, \"^return(\\\\s+(.+))?$\")\n  ponder m differs void ::\n    yield \"r \" + ai_map_code(m[2], nope)\n  ;;\n  ponder body equals \"break\" ::\n    yield \"brk\"\n  ;;\n  ponder body equals \"continue\" ::\n    yield \"next\"\n  ;;\n  yield \"\"\n;;\n\n// English comparisons -> symbols\nconjure ai_cond(c) ::\n  forge out be \"\"\n  iterate seg through ai_segments(c) ::\n    ponder startswith(seg, \"\\\"\") either startswith(seg, \"'\") ::\n      out be out + seg\n    ;; otherwise ::\n      forge x be seg\n      x be regex_replace(x, \"\\\\s+is\\\\s+not\\\\s+\", \" != \")\n      x be regex_replace(x, \"\\\\s+is\\\\s+(\\\\S+)\\\\s+or\\\\s+more\\\\b\", \" >= $1\")\n      x be regex_replace(x, \"\\\\s+is\\\\s+(\\\\S+)\\\\s+or\\\\s+less\\\\b\", \" <= $1\")\n      x be regex_replace(x, \"\\\\s+is\\\\s+\", \" == \")\n      x be regex_replace(x, \"\\\\s+and\\\\s+\", \" && \")\n      x be regex_replace(x, \"\\\\s+or\\\\s+\", \" || \")\n      x be regex_replace(x, \"(^|\\\\s)not\\\\s+\", \"$1!\")\n      out be out + ai_ops_to_ai(x)\n    ;;\n  ;;\n  yield out\n;;\n\nconjure sdev_line_to_ai(body, declared) ::\n  forge english be english_line_to_ai(body, declared)\n  ponder english differs \"\" ::\n    yield english\n  ;;\n  forge m be regex_capture(body, \"^;;\\\\s*otherwise\\\\s+ponder\\\\s+(.+?)\\\\s*::$\")\n  ponder m differs void ::\n    yield \"} :? \" + ai_map_code(m[1], nope) + \" {\"\n  ;;\n  ponder regex_test(body, \"^;;\\\\s*otherwise\\\\s*::$\") ::\n    yield \"} : {\"\n  ;;\n  m be regex_capture(body, \"^;;\\\\s*rescue\\\\s+(\" + AI_NAME + \")\\\\s*::$\")\n  ponder m differs void ::\n    yield \"} catch \" + m[1] + \" {\"\n  ;;\n  ponder body equals \";;\" ::\n    yield \"}\"\n  ;;\n  ponder regex_test(body, \"^attempt\\\\s*::$\") ::\n    yield \"try {\"\n  ;;\n  ponder regex_test(body, \"^;;\\\\s*ensure\\\\s*::$\") ::\n    yield \"} finally {\"\n  ;;\n  m be regex_capture(body, \"^shape\\\\s+(\" + AI_NAME + \")\\\\s*::$\")\n  ponder m differs void ::\n    yield \"s \" + m[1] + \" {\"\n  ;;\n  // a one-line block: ponder c :: stmt ;;\n  m be regex_capture(body, \"^ponder\\\\s+(.+?)\\\\s*::\\\\s*(.+?)\\\\s*;;$\")\n  ponder m differs void ::\n    yield \"? \" + ai_map_code(m[1], nope) + \" {\\n  \" + sdev_line_to_ai(m[2], declared) + \"\\n}\"\n  ;;\n  m be regex_capture(body, \"^fixed\\\\s+(\" + AI_NAME + \")\\\\s+be\\\\s+(.+)$\")\n  ponder m differs void ::\n    yield \"k \" + m[1] + \" = \" + ai_map_code(m[2], nope)\n  ;;\n  m be regex_capture(body, \"^essence\\\\s+(\" + AI_NAME + \")(?:\\\\s+extend\\\\s+(\" + AI_NAME + \"))?\\\\s*::$\")\n  ponder m differs void ::\n    ponder m[2] equals \"\" ::\n      yield \"c \" + m[1] + \" {\"\n    ;;\n    yield \"c \" + m[1] + \" : \" + m[2] + \" {\"\n  ;;\n  m be regex_capture(body, \"^hurl\\\\s+(.+)$\")\n  ponder m differs void ::\n    yield \"throw \" + ai_map_code(m[1], nope)\n  ;;\n  m be regex_capture(body, \"^forge\\\\s+(\" + AI_NAME + \")\\\\s+be\\\\s+(.+)$\")\n  ponder m differs void ::\n    yield \"v \" + m[1] + \" = \" + ai_map_code(m[2], nope)\n  ;;\n  m be regex_capture(body, \"^conjure\\\\s+(\" + AI_NAME + \")\\\\s*\\\\(([^)]*)\\\\)\\\\s*::$\")\n  ponder m differs void ::\n    yield \"f \" + m[1] + \"(\" + m[2] + \") {\"\n  ;;\n  m be regex_capture(body, \"^yield\\\\s+(.+)$\")\n  ponder m differs void ::\n    yield \"r \" + ai_map_code(m[1], nope)\n  ;;\n  m be regex_capture(body, \"^speak\\\\((.*)\\\\)$\")\n  ponder m differs void ::\n    yield \"p(\" + ai_map_code(m[1], nope) + \")\"\n  ;;\n  m be regex_capture(body, \"^ponder\\\\s+(.+?)\\\\s*::$\")\n  ponder m differs void ::\n    yield \"? \" + ai_map_code(m[1], nope) + \" {\"\n  ;;\n  m be regex_capture(body, \"^cycle\\\\s+(.+?)\\\\s*::$\")\n  ponder m differs void ::\n    yield \"w \" + ai_map_code(m[1], nope) + \" {\"\n  ;;\n  m be regex_capture(body, \"^iterate\\\\s+(\" + AI_NAME + \")\\\\s+through\\\\s+(.+?)\\\\s*::$\")\n  ponder m differs void ::\n    yield \"each \" + m[1] + \" in \" + ai_map_code(m[2], nope) + \" {\"\n  ;;\n  ponder body equals \"yeet\" ::\n    yield \"brk\"\n  ;;\n  ponder body equals \"skip\" ::\n    yield \"next\"\n  ;;\n  m be regex_capture(body, \"^(\" + AI_NAME + \"(?:\\\\[[^\\\\]]+\\\\])*(?:\\\\.\" + AI_NAME + \"(?:\\\\[[^\\\\]]+\\\\])*)*)\\\\s+be\\\\s+(.+)$\")\n  ponder m differs void ::\n    yield m[1] + \" = \" + ai_map_code(m[2], nope)\n  ;;\n  yield ai_map_code(body, nope)\n;;\n\nconjure sdev_to_ai(source) ::\n  forge out be [\"!#ai\"]\n  forge declared be ::\n  ;;\n  iterate line through lines(source) ::\n    forge indent be leading_space(line)\n    forge body be trim(line)\n    ponder body equals \"\" either startswith(body, \"//\") ::\n      out be out + [line]\n    ;; otherwise ::\n      // a line that became several (a one-line block) keeps its indentation\n      out be out + [indent + replace(sdev_line_to_ai(body, declared), \"\\n\", \"\\n\" + indent)]\n    ;;\n  ;;\n  yield unlines(out)\n;;\n"
 # <<< AI_DIALECT_SDEV
 
 _ai_translator = None

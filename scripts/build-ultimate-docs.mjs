@@ -1011,6 +1011,8 @@ const GUIDES = [
   ['Part II — Language & Personal SDEV', [
     ['docs/02-language/v2-prism-guide.md', 'sdev v2 "Prism" — language guide'],
     ['docs/02-language/ai-syntax-reference.md', 'sdev:ai — AI syntax reference'],
+    ['docs/02-language/low-level-sdev.md', 'Low-level SDEV — memory, shapes, interrupts, tasks, atomics, allocators, C and floats in every version'],
+    ['docs/02-language/low-level-reference.md', 'Low-level function reference'],
     ['docs/02-language/personal-dialects-and-libraries.md', 'Personal SDEV — dialects, extensions, signatures & @user/lib'],
     ['docs/02-language/multi-paradigm-parity.md', 'Multi-Language Parity & Modern Paradigms (SQL, Kotlin, Rust, C++)'],
     ['docs/02-language/feature-and-function-oriented-programming.md', 'Feature-Oriented & Function-Oriented Programming (FOP, SPL, Combinators, Lenses, Transducers)'],
@@ -1029,7 +1031,7 @@ const GUIDES = [
   ['Part V — IDE, CLI, registry & packaging', [
     ['docs/05-ide-and-tooling/ide-and-debugging-tools.md', 'Web IDE, Time-Travel Debugger, Runtime Explorer & Live Classroom'],
     ['docs/05-ide-and-tooling/cli-and-terminal-editor.md', 'Unified CLI & terminal editor (`sdev edit`)'],
-    ['docs/05-ide-and-tooling/api-registry-and-linter.md', 'Canonical API Registry (881 entries) & static linter (`SDEV001`–`SDEV015`)'],
+    ['docs/05-ide-and-tooling/api-registry-and-linter.md', 'Canonical API Registry (1149 entries) & static linter (`SDEV001`–`SDEV015`)'],
     ['docs/05-ide-and-tooling/desktop-vscode-and-mcp.md', 'Desktop app, VS Code extension & MCP server'],
     ['cli/README.md', 'CLI README'],
     ['electron/README.md', 'Desktop IDE shell README'],
@@ -1037,6 +1039,7 @@ const GUIDES = [
   ]],
   ['Part VI — Compiler, VM, native targets & parity', [
     ['docs/06-compiler-and-internals/compiler-and-vm-internals.md', 'Compiler, VM, kernel & self-hosting internals'],
+    ['docs/06-compiler-and-internals/bare-metal-guide.md', 'Bare-metal SDEV — ARM64 and RISC-V boards'],
     ['docs/06-compiler-and-internals/zero-host-native-and-pe.md', 'Zero-host native C VM, Linux ELF & Windows PE .exe'],
     ['docs/06-compiler-and-internals/wasi-component-model.md', 'WASI 0.2 Component Model'],
     ['docs/06-compiler-and-internals/track-parity-matrix.md', 'Track parity registry, agent & matrix'],

@@ -1,6 +1,7 @@
 /**
  * sdev — the official command line for the sdev language.
  */
+import { desugarShapes } from '@/lang-bridge/shapes.mjs';
 import './env';
 import { SDEV_HOME } from './env';
 import { existsSync, writeFileSync } from 'node:fs';
@@ -69,7 +70,9 @@ async function main(): Promise<void> {
         await cmdCortexCheck(file);
         return;
       }
-      parseFile(file, runOptions());
+      const { prepared } = parseFile(file, runOptions());
+      // v2 shape blocks (`shape Name` … `end`) are checked by v2's own shape pass
+      if (/^[ \t]*shape[ \t]+[A-Za-z_]\w*[ \t]*$/m.test(prepared.code)) desugarShapes(prepared.code);
       console.log('OK — no syntax errors');
       return;
     }

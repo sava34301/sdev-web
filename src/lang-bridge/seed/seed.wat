@@ -12,7 +12,9 @@
 ;;
 ;; Memory layout (linear memory, 512 pages = 32 MiB — widened in Milestone 6c):
 ;;   0x00000..0x0FFFF  string pool  (utf-8 blobs, length-prefixed u32; 64 KiB)
-;;   0x10000..0x13FFF  global variable slots (256 slots × 4 bytes → rounded)
+;;   0x10000..0x103FF  global variable slots (256 slots × 4 bytes)
+;;   0x10400..0x10BFF  float-to-text scratch (F2S)
+;;   0x13000..0x13FFF  error-handler stack
 ;;   0x14000..0x17FFF  operand stack (u32 cells; sp grows up)
 ;;   0x18000..0x1BFFF  call stack (frames of ret_ip, saved_fp, locals…)
 ;;   0x1C000..0xFFFFF  bytecode program (u8 stream, up to 912 KiB; CALL's
@@ -69,7 +71,7 @@
 ;;   0xA1 FADD  0xA2 FSUB  0xA3 FMUL  0xA4 FDIV
 ;;   0xA5 FLT   0xA6 FGT   0xA7 FEQ   (result is i32 boolean)
 ;;   0xA8 I2F                       pop int; box as f64 and push
-;;   0xA9 F2I                       pop float; push i32 truncation
+;;   0xA9 F2I                       pop float; push i32 truncation (saturating, NaN → 0)
 ;;   0xAA FNEG  0xAB FABS  0xAC FSQRT
 ;;   0xAD SAY_F64                   pop float addr; host prints it
 ;;   0xAE FMATH <u8 op>             pop f64; call host_fmath(op,x); push new boxed result
@@ -80,6 +82,9 @@
 ;;   0xB2 HTTPGET                   pop url handle; push response body handle (0 err)
 ;;   ; --- Milestone 5q: float bit inspection (self-hosted codegen needs it) ---
 ;;   0xB4 FBYTE                     pop idx (0..7), pop float; push IEEE-754 LE byte
+;;   ; --- floats, round two ---
+;;   0xB9 FLE   0xBA FGE                (result is i32 boolean; false when either is NaN)
+;;   0xBB F2S                       pop float; push its text as JavaScript writes it
 ;;   ; --- Milestone 5v: error handling + string→float ---
 ;;   0xC0 TRY <i16 rel>             push handler record [handler_ip, sp, fp, csp]
 ;;   0xC1 ENDTRY                    pop the newest handler record
@@ -604,6 +609,345 @@
     (global.set $rng (i32.xor (global.get $rng) (i32.shr_u (global.get $rng) (i32.const 17))))
     (global.set $rng (i32.xor (global.get $rng) (i32.shl (global.get $rng) (i32.const 5))))
     (i32.and (global.get $rng) (i32.const 0x7fffffff)))
+
+  ;; ---- float → text (F2S) -------------------------------------------------
+  ;; JavaScript's Number::toString: the shortest digits that read back as the
+  ;; same double, the closest such, ties to even (Burger & Dybvig's
+  ;; free-format algorithm, exact over bignums). The same algorithm as the
+  ;; bare-metal runtime-float.sdev, so every runtime writes floats alike.
+  ;;
+  ;; Scratch at 0x10400..0x10BFF (between the global slots and the handler
+  ;; stack): five bignums r, s, m+, m-, t of 200 bytes each — [limb count]
+  ;; then up to 48 32-bit limbs, least significant first — then the digits
+  ;; (0x10800) and the text being built (0x10840, [length][bytes]).
+  (global $FS_R  i32 (i32.const 0x10400))
+  (global $FS_S  i32 (i32.const 0x104C8))
+  (global $FS_MP i32 (i32.const 0x10590))
+  (global $FS_MM i32 (i32.const 0x10658))
+  (global $FS_T  i32 (i32.const 0x10720))
+  (global $FS_DG i32 (i32.const 0x10800))
+  (global $FS_OUT i32 (i32.const 0x10840))
+  (global $fs_k (mut i32) (i32.const 0))
+
+  (func $bn_limb (param $b i32) (param $i i32) (result i64)
+    (i64.extend_i32_u (i32.load (i32.add (i32.add (local.get $b) (i32.const 4))
+                                         (i32.shl (local.get $i) (i32.const 2))))))
+  (func $bn_put (param $b i32) (param $i i32) (param $v i64)
+    (i32.store (i32.add (i32.add (local.get $b) (i32.const 4)) (i32.shl (local.get $i) (i32.const 2)))
+               (i32.wrap_i64 (local.get $v))))
+
+  ;; b = v
+  (func $bn_set (param $b i32) (param $v i64) (local $n i32)
+    (local.set $n (i32.const 0))
+    (block $d (loop $l
+      (br_if $d (i64.eqz (local.get $v)))
+      (call $bn_put (local.get $b) (local.get $n) (local.get $v))
+      (local.set $v (i64.shr_u (local.get $v) (i64.const 32)))
+      (local.set $n (i32.add (local.get $n) (i32.const 1)))
+      (br $l)))
+    (i32.store (local.get $b) (local.get $n)))
+
+  ;; d = a
+  (func $bn_copy (param $d i32) (param $a i32)
+    (memory.copy (local.get $d) (local.get $a)
+      (i32.add (i32.const 4) (i32.shl (i32.load (local.get $a)) (i32.const 2)))))
+
+  ;; b = b · m, for 0 < m < 2^31
+  (func $bn_mul (param $b i32) (param $m i32) (local $i i32) (local $n i32) (local $c i64) (local $p i64)
+    (local.set $n (i32.load (local.get $b)))
+    (local.set $c (i64.const 0))
+    (local.set $i (i32.const 0))
+    (block $d (loop $l
+      (br_if $d (i32.ge_u (local.get $i) (local.get $n)))
+      (local.set $p (i64.add (i64.mul (call $bn_limb (local.get $b) (local.get $i))
+                                      (i64.extend_i32_u (local.get $m)))
+                             (local.get $c)))
+      (call $bn_put (local.get $b) (local.get $i) (local.get $p))
+      (local.set $c (i64.shr_u (local.get $p) (i64.const 32)))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br $l)))
+    (if (i64.ne (local.get $c) (i64.const 0))
+      (then
+        (call $bn_put (local.get $b) (local.get $n) (local.get $c))
+        (i32.store (local.get $b) (i32.add (local.get $n) (i32.const 1))))))
+
+  ;; b = b · 10^k
+  (func $bn_pow10 (param $b i32) (param $k i32)
+    (block $d (loop $l
+      (br_if $d (i32.lt_s (local.get $k) (i32.const 9)))
+      (call $bn_mul (local.get $b) (i32.const 1000000000))
+      (local.set $k (i32.sub (local.get $k) (i32.const 9)))
+      (br $l)))
+    (block $d2 (loop $l2
+      (br_if $d2 (i32.le_s (local.get $k) (i32.const 0)))
+      (call $bn_mul (local.get $b) (i32.const 10))
+      (local.set $k (i32.sub (local.get $k) (i32.const 1)))
+      (br $l2))))
+
+  ;; b = b · 2^sh. Limbs move from the top down, so none is overwritten
+  ;; before it has been read.
+  (func $bn_shl (param $b i32) (param $sh i32)
+    (local $n i32) (local $w i32) (local $bits i64) (local $i i32) (local $hi i64) (local $lo i64) (local $top i32)
+    (local.set $n (i32.load (local.get $b)))
+    (if (i32.eqz (local.get $n)) (then (return)))
+    (local.set $w (i32.shr_u (local.get $sh) (i32.const 5)))
+    (local.set $bits (i64.extend_i32_u (i32.and (local.get $sh) (i32.const 31))))
+    (local.set $top (i32.add (local.get $n) (local.get $w)))
+    ;; the new top limb (bits shifted out of the old top)
+    (if (i64.eqz (local.get $bits))
+      (then (local.set $hi (i64.const 0)))
+      (else (local.set $hi (i64.shr_u (call $bn_limb (local.get $b) (i32.sub (local.get $n) (i32.const 1)))
+                                      (i64.sub (i64.const 32) (local.get $bits))))))
+    (call $bn_put (local.get $b) (local.get $top) (local.get $hi))
+    (local.set $i (i32.sub (local.get $n) (i32.const 1)))
+    (block $d (loop $l
+      (br_if $d (i32.lt_s (local.get $i) (i32.const 0)))
+      (local.set $lo (i64.shl (call $bn_limb (local.get $b) (local.get $i)) (local.get $bits)))
+      (if (i32.and (i32.gt_s (local.get $i) (i32.const 0)) (i64.ne (local.get $bits) (i64.const 0)))
+        (then (local.set $lo (i64.or (local.get $lo)
+                (i64.shr_u (call $bn_limb (local.get $b) (i32.sub (local.get $i) (i32.const 1)))
+                           (i64.sub (i64.const 32) (local.get $bits)))))))
+      (call $bn_put (local.get $b) (i32.add (local.get $i) (local.get $w)) (local.get $lo))
+      (local.set $i (i32.sub (local.get $i) (i32.const 1)))
+      (br $l)))
+    (local.set $i (i32.const 0))
+    (block $d2 (loop $l2
+      (br_if $d2 (i32.ge_u (local.get $i) (local.get $w)))
+      (call $bn_put (local.get $b) (local.get $i) (i64.const 0))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br $l2)))
+    (if (i64.eqz (local.get $hi))
+      (then (i32.store (local.get $b) (local.get $top)))
+      (else (i32.store (local.get $b) (i32.add (local.get $top) (i32.const 1))))))
+
+  ;; -1, 0 or 1 as a < b, a = b, a > b
+  (func $bn_cmp (param $a i32) (param $b i32) (result i32) (local $na i32) (local $i i32) (local $x i64) (local $y i64)
+    (local.set $na (i32.load (local.get $a)))
+    (if (i32.ne (local.get $na) (i32.load (local.get $b)))
+      (then (return (select (i32.const 1) (i32.const -1)
+                            (i32.gt_u (local.get $na) (i32.load (local.get $b)))))))
+    (local.set $i (i32.sub (local.get $na) (i32.const 1)))
+    (block $d (loop $l
+      (br_if $d (i32.lt_s (local.get $i) (i32.const 0)))
+      (local.set $x (call $bn_limb (local.get $a) (local.get $i)))
+      (local.set $y (call $bn_limb (local.get $b) (local.get $i)))
+      (if (i64.ne (local.get $x) (local.get $y))
+        (then (return (select (i32.const 1) (i32.const -1) (i64.gt_u (local.get $x) (local.get $y))))))
+      (local.set $i (i32.sub (local.get $i) (i32.const 1)))
+      (br $l)))
+    (i32.const 0))
+
+  ;; a = a - b, for a >= b
+  (func $bn_sub (param $a i32) (param $b i32) (local $i i32) (local $n i32) (local $nb i32) (local $br i64) (local $v i64)
+    (local.set $n (i32.load (local.get $a)))
+    (local.set $nb (i32.load (local.get $b)))
+    (local.set $br (i64.const 0))
+    (local.set $i (i32.const 0))
+    (block $d (loop $l
+      (br_if $d (i32.ge_u (local.get $i) (local.get $n)))
+      (local.set $v (i64.sub (call $bn_limb (local.get $a) (local.get $i)) (local.get $br)))
+      (if (i32.lt_u (local.get $i) (local.get $nb))
+        (then (local.set $v (i64.sub (local.get $v) (call $bn_limb (local.get $b) (local.get $i))))))
+      (local.set $br (i64.shr_u (local.get $v) (i64.const 63)))
+      (call $bn_put (local.get $a) (local.get $i) (local.get $v))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br $l)))
+    (block $d2 (loop $l2
+      (br_if $d2 (i32.eqz (local.get $n)))
+      (br_if $d2 (i64.ne (call $bn_limb (local.get $a) (i32.sub (local.get $n) (i32.const 1))) (i64.const 0)))
+      (local.set $n (i32.sub (local.get $n) (i32.const 1)))
+      (br $l2)))
+    (i32.store (local.get $a) (local.get $n)))
+
+  ;; d = a + b (d is neither a nor b)
+  (func $bn_add (param $d i32) (param $a i32) (param $b i32) (local $i i32) (local $n i32) (local $c i64) (local $v i64)
+    (local.set $n (i32.load (local.get $a)))
+    (if (i32.gt_u (i32.load (local.get $b)) (local.get $n)) (then (local.set $n (i32.load (local.get $b)))))
+    (local.set $c (i64.const 0))
+    (local.set $i (i32.const 0))
+    (block $dn (loop $l
+      (br_if $dn (i32.ge_u (local.get $i) (local.get $n)))
+      (local.set $v (local.get $c))
+      (if (i32.lt_u (local.get $i) (i32.load (local.get $a)))
+        (then (local.set $v (i64.add (local.get $v) (call $bn_limb (local.get $a) (local.get $i))))))
+      (if (i32.lt_u (local.get $i) (i32.load (local.get $b)))
+        (then (local.set $v (i64.add (local.get $v) (call $bn_limb (local.get $b) (local.get $i))))))
+      (call $bn_put (local.get $d) (local.get $i) (local.get $v))
+      (local.set $c (i64.shr_u (local.get $v) (i64.const 32)))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br $l)))
+    (if (i64.ne (local.get $c) (i64.const 0))
+      (then
+        (call $bn_put (local.get $d) (local.get $n) (local.get $c))
+        (local.set $n (i32.add (local.get $n) (i32.const 1)))))
+    (i32.store (local.get $d) (local.get $n)))
+
+  ;; The digits of a positive, finite, non-zero double (bits `mag`) as bytes
+  ;; at $FS_DG; returns how many and leaves k (value = 0.DIGITS · 10^k) in $fs_k.
+  (func $fp_digits (param $mag i64) (result i32)
+    (local $eb i32) (local $f i64) (local $e i32) (local $even i32) (local $low i32)
+    (local $len i32) (local $x i64) (local $k i32) (local $c i32) (local $count i32)
+    (local $d i32) (local $lo i32) (local $hi i32) (local $le i32) (local $he i32)
+    (local.set $eb (i32.wrap_i64 (i64.and (i64.shr_u (local.get $mag) (i64.const 52)) (i64.const 0x7ff))))
+    (local.set $f (i64.and (local.get $mag) (i64.const 0xfffffffffffff)))
+    (local.set $e (i32.const -1074))
+    (if (i32.gt_s (local.get $eb) (i32.const 0))
+      (then
+        (local.set $f (i64.add (local.get $f) (i64.const 0x10000000000000)))
+        (local.set $e (i32.sub (local.get $eb) (i32.const 1075)))))
+    ;; round-trip boundaries count as inside when the mantissa is even
+    (local.set $even (i32.sub (i32.const 1) (i32.wrap_i64 (i64.and (local.get $f) (i64.const 1)))))
+    ;; the first double of a binade has a nearer neighbour below
+    (local.set $low (i32.and (i64.eq (local.get $f) (i64.const 0x10000000000000))
+                             (i32.gt_s (local.get $eb) (i32.const 1))))
+    ;; value = r / s, its neighbours (r ± m) / s, all doubled to stay whole
+    (call $bn_set (global.get $FS_R) (local.get $f))
+    (call $bn_set (global.get $FS_MM) (i64.const 1))
+    (call $bn_set (global.get $FS_MP) (i64.extend_i32_u (i32.add (i32.const 1) (local.get $low))))
+    (if (i32.ge_s (local.get $e) (i32.const 0))
+      (then
+        (call $bn_shl (global.get $FS_R) (i32.add (i32.add (local.get $e) (i32.const 1)) (local.get $low)))
+        (call $bn_set (global.get $FS_S) (i64.extend_i32_u (i32.add (i32.const 2) (i32.shl (local.get $low) (i32.const 1)))))
+        (call $bn_shl (global.get $FS_MM) (local.get $e))
+        (call $bn_shl (global.get $FS_MP) (local.get $e)))
+      (else
+        (call $bn_shl (global.get $FS_R) (i32.add (i32.const 1) (local.get $low)))
+        (call $bn_set (global.get $FS_S) (i64.const 1))
+        (call $bn_shl (global.get $FS_S) (i32.add (i32.sub (i32.const 1) (local.get $e)) (local.get $low)))))
+    ;; k: the first power of ten above the value, estimated low by at most one
+    (local.set $len (i32.sub (i32.const 64) (i32.wrap_i64 (i64.clz (local.get $f)))))
+    (local.set $k (i32.trunc_f64_s (f64.ceil
+      (f64.sub (f64.mul (f64.convert_i32_s (i32.sub (i32.add (local.get $e) (local.get $len)) (i32.const 1)))
+                        (f64.const 0.30102999566398114))
+               (f64.const 0.0000000001)))))
+    (if (i32.ge_s (local.get $k) (i32.const 0))
+      (then (call $bn_pow10 (global.get $FS_S) (local.get $k)))
+      (else
+        (call $bn_pow10 (global.get $FS_R) (i32.sub (i32.const 0) (local.get $k)))
+        (call $bn_pow10 (global.get $FS_MP) (i32.sub (i32.const 0) (local.get $k)))
+        (call $bn_pow10 (global.get $FS_MM) (i32.sub (i32.const 0) (local.get $k)))))
+    (call $bn_add (global.get $FS_T) (global.get $FS_R) (global.get $FS_MP))
+    (local.set $c (call $bn_cmp (global.get $FS_T) (global.get $FS_S)))
+    (if (i32.or (i32.gt_s (local.get $c) (i32.const 0))
+                (i32.and (i32.eqz (local.get $c)) (local.get $even)))
+      (then
+        (local.set $k (i32.add (local.get $k) (i32.const 1)))
+        (call $bn_mul (global.get $FS_S) (i32.const 10))))
+    (global.set $fs_k (local.get $k))
+    (local.set $count (i32.const 0))
+    (loop $digit
+      (call $bn_mul (global.get $FS_R) (i32.const 10))
+      (call $bn_mul (global.get $FS_MP) (i32.const 10))
+      (call $bn_mul (global.get $FS_MM) (i32.const 10))
+      (local.set $d (i32.const 0))
+      (block $dd (loop $ld
+        (br_if $dd (i32.lt_s (call $bn_cmp (global.get $FS_R) (global.get $FS_S)) (i32.const 0)))
+        (call $bn_sub (global.get $FS_R) (global.get $FS_S))
+        (local.set $d (i32.add (local.get $d) (i32.const 1)))
+        (br $ld)))
+      (local.set $lo (call $bn_cmp (global.get $FS_R) (global.get $FS_MM)))
+      (local.set $le (i32.or (i32.lt_s (local.get $lo) (i32.const 0))
+                             (i32.and (i32.eqz (local.get $lo)) (local.get $even))))
+      (call $bn_add (global.get $FS_T) (global.get $FS_R) (global.get $FS_MP))
+      (local.set $hi (call $bn_cmp (global.get $FS_T) (global.get $FS_S)))
+      (local.set $he (i32.or (i32.gt_s (local.get $hi) (i32.const 0))
+                             (i32.and (i32.eqz (local.get $hi)) (local.get $even))))
+      (if (i32.or (local.get $le) (local.get $he))
+        (then
+          (if (i32.and (local.get $he) (i32.eqz (local.get $le)))
+            (then (local.set $d (i32.add (local.get $d) (i32.const 1)))))
+          (if (i32.and (local.get $le) (local.get $he))
+            (then
+              ;; either last digit reads back: take the closer, ties to even
+              (call $bn_copy (global.get $FS_T) (global.get $FS_R))
+              (call $bn_mul (global.get $FS_T) (i32.const 2))
+              (local.set $c (call $bn_cmp (global.get $FS_T) (global.get $FS_S)))
+              (if (i32.or (i32.gt_s (local.get $c) (i32.const 0))
+                          (i32.and (i32.eqz (local.get $c)) (i32.and (local.get $d) (i32.const 1))))
+                (then (local.set $d (i32.add (local.get $d) (i32.const 1)))))))
+          (i32.store8 (i32.add (global.get $FS_DG) (local.get $count)) (i32.add (i32.const 48) (local.get $d)))
+          (return (i32.add (local.get $count) (i32.const 1)))))
+      (i32.store8 (i32.add (global.get $FS_DG) (local.get $count)) (i32.add (i32.const 48) (local.get $d)))
+      (local.set $count (i32.add (local.get $count) (i32.const 1)))
+      (br $digit))
+    (local.get $count))
+
+  ;; append byte c / the decimal digits of v >= 0 / n zeros to the text at $FS_OUT
+  (func $fs_put (param $c i32) (local $n i32)
+    (local.set $n (i32.load (global.get $FS_OUT)))
+    (i32.store8 (i32.add (i32.add (global.get $FS_OUT) (i32.const 4)) (local.get $n)) (local.get $c))
+    (i32.store (global.get $FS_OUT) (i32.add (local.get $n) (i32.const 1))))
+  (func $fs_put_int (param $v i64)
+    (if (i64.ge_u (local.get $v) (i64.const 10))
+      (then (call $fs_put_int (i64.div_u (local.get $v) (i64.const 10)))))
+    (call $fs_put (i32.add (i32.const 48) (i32.wrap_i64 (i64.rem_u (local.get $v) (i64.const 10))))))
+  (func $fs_put_zeros (param $n i32)
+    (block $d (loop $l
+      (br_if $d (i32.le_s (local.get $n) (i32.const 0)))
+      (call $fs_put (i32.const 48))
+      (local.set $n (i32.sub (local.get $n) (i32.const 1)))
+      (br $l))))
+  (func $fs_put_digits (param $from i32) (param $to i32) (param $dot i32)
+    (block $d (loop $l
+      (br_if $d (i32.ge_s (local.get $from) (local.get $to)))
+      (if (i32.eq (local.get $from) (local.get $dot)) (then (call $fs_put (i32.const 46))))
+      (call $fs_put (i32.load8_u (i32.add (global.get $FS_DG) (local.get $from))))
+      (local.set $from (i32.add (local.get $from) (i32.const 1)))
+      (br $l))))
+
+  ;; the text of x, as a fresh string blob [len|bytes]
+  (func $f2s (param $x f64) (result i32)
+    (local $bits i64) (local $mag i64) (local $v f64) (local $count i32) (local $n i32) (local $p i32) (local $e i32)
+    (i32.store (global.get $FS_OUT) (i32.const 0))
+    (local.set $bits (i64.reinterpret_f64 (local.get $x)))
+    (local.set $mag (i64.and (local.get $bits) (i64.const 0x7fffffffffffffff)))
+    (block $done
+      (if (f64.ne (local.get $x) (local.get $x))
+        (then (call $fs_put (i32.const 78)) (call $fs_put (i32.const 97)) (call $fs_put (i32.const 78))
+              (br $done)))
+      (if (i64.ne (local.get $mag) (local.get $bits))
+        (then (if (i64.ne (local.get $mag) (i64.const 0)) (then (call $fs_put (i32.const 45))))))
+      (if (i64.eq (local.get $mag) (i64.const 0x7ff0000000000000))
+        (then
+          ;; "Infinity"
+          (call $fs_put (i32.const 73)) (call $fs_put (i32.const 110)) (call $fs_put (i32.const 102))
+          (call $fs_put (i32.const 105)) (call $fs_put (i32.const 110)) (call $fs_put (i32.const 105))
+          (call $fs_put (i32.const 116)) (call $fs_put (i32.const 121))
+          (br $done)))
+      (local.set $v (f64.abs (local.get $x)))
+      ;; whole numbers below 2^53 are their integer digits (0 included)
+      (if (f64.lt (local.get $v) (f64.const 9007199254740992))
+        (then
+          (if (f64.eq (f64.trunc (local.get $v)) (local.get $v))
+            (then (call $fs_put_int (i64.trunc_f64_u (local.get $v))) (br $done)))))
+      (local.set $count (call $fp_digits (local.get $mag)))
+      (local.set $n (global.get $fs_k))
+      (if (i32.and (i32.le_s (local.get $count) (local.get $n)) (i32.le_s (local.get $n) (i32.const 21)))
+        (then
+          (call $fs_put_digits (i32.const 0) (local.get $count) (i32.const -1))
+          (call $fs_put_zeros (i32.sub (local.get $n) (local.get $count)))
+          (br $done)))
+      (if (i32.and (i32.gt_s (local.get $n) (i32.const 0)) (i32.le_s (local.get $n) (i32.const 21)))
+        (then (call $fs_put_digits (i32.const 0) (local.get $count) (local.get $n)) (br $done)))
+      (if (i32.and (i32.gt_s (local.get $n) (i32.const -6)) (i32.le_s (local.get $n) (i32.const 0)))
+        (then
+          (call $fs_put (i32.const 48)) (call $fs_put (i32.const 46))
+          (call $fs_put_zeros (i32.sub (i32.const 0) (local.get $n)))
+          (call $fs_put_digits (i32.const 0) (local.get $count) (i32.const -1))
+          (br $done)))
+      (call $fs_put_digits (i32.const 0) (i32.const 1) (i32.const -1))
+      (if (i32.gt_s (local.get $count) (i32.const 1))
+        (then (call $fs_put_digits (i32.const 1) (local.get $count) (i32.const 1))))
+      (call $fs_put (i32.const 101))
+      (local.set $e (i32.sub (local.get $n) (i32.const 1)))
+      (if (i32.ge_s (local.get $e) (i32.const 0))
+        (then (call $fs_put (i32.const 43)))
+        (else (call $fs_put (i32.const 45)) (local.set $e (i32.sub (i32.const 0) (local.get $e)))))
+      (call $fs_put_int (i64.extend_i32_u (local.get $e))))
+    (local.set $n (i32.load (global.get $FS_OUT)))
+    (local.set $p (call $alloc (i32.add (local.get $n) (i32.const 4))))
+    (memory.copy (local.get $p) (global.get $FS_OUT) (i32.add (local.get $n) (i32.const 4)))
+    (local.get $p))
 
   ;; ---- Milestone 5v: string → float (`num`) ------------------------------
   ;; Parses [+-]?digits[.digits] — anything else stops the scan and the
@@ -1231,9 +1575,11 @@
             (local.set $sp (i32.add (local.get $sp) (i32.const 4)))
             (br $dispatch)))
 
-        ;; --- FLT/FGT/FEQ (0xA5..0xA7) --- result is i32 boolean
-        (if (i32.and (i32.ge_u (local.get $op) (i32.const 0xA5))
-                     (i32.le_u (local.get $op) (i32.const 0xA7)))
+        ;; --- FLT/FGT/FEQ (0xA5..0xA7), FLE/FGE (0xB9, 0xBA) --- i32 boolean
+        (if (i32.or (i32.and (i32.ge_u (local.get $op) (i32.const 0xA5))
+                             (i32.le_u (local.get $op) (i32.const 0xA7)))
+                    (i32.and (i32.ge_u (local.get $op) (i32.const 0xB9))
+                             (i32.le_u (local.get $op) (i32.const 0xBA))))
           (then
             (local.set $sp (i32.sub (local.get $sp) (i32.const 4)))
             (local.set $fb (f64.load (i32.load (local.get $sp))))
@@ -1245,6 +1591,10 @@
               (then (i32.store (local.get $sp) (f64.gt (local.get $fa) (local.get $fb)))))
             (if (i32.eq (local.get $op) (i32.const 0xA7))
               (then (i32.store (local.get $sp) (f64.eq (local.get $fa) (local.get $fb)))))
+            (if (i32.eq (local.get $op) (i32.const 0xB9))
+              (then (i32.store (local.get $sp) (f64.le (local.get $fa) (local.get $fb)))))
+            (if (i32.eq (local.get $op) (i32.const 0xBA))
+              (then (i32.store (local.get $sp) (f64.ge (local.get $fa) (local.get $fb)))))
             (local.set $sp (i32.add (local.get $sp) (i32.const 4)))
             (br $dispatch)))
 
@@ -1257,12 +1607,12 @@
             (local.set $sp (i32.add (local.get $sp) (i32.const 4)))
             (br $dispatch)))
 
-        ;; --- F2I (0xA9) --- pop float addr, push i32 truncation
+        ;; --- F2I (0xA9) --- pop float addr, push i32 truncation (saturating, NaN → 0)
         (if (i32.eq (local.get $op) (i32.const 0xA9))
           (then
             (local.set $sp (i32.sub (local.get $sp) (i32.const 4)))
             (i32.store (local.get $sp)
-              (i32.trunc_f64_s (f64.load (i32.load (local.get $sp)))))
+              (i32.trunc_sat_f64_s (f64.load (i32.load (local.get $sp)))))
             (local.set $sp (i32.add (local.get $sp) (i32.const 4)))
             (br $dispatch)))
 
@@ -1278,6 +1628,14 @@
               (then (i32.store (local.get $sp) (call $box_f (f64.abs (local.get $fa))))))
             (if (i32.eq (local.get $op) (i32.const 0xAC))
               (then (i32.store (local.get $sp) (call $box_f (f64.sqrt (local.get $fa))))))
+            (local.set $sp (i32.add (local.get $sp) (i32.const 4)))
+            (br $dispatch)))
+
+        ;; --- F2S (0xBB) --- pop float addr, push its text
+        (if (i32.eq (local.get $op) (i32.const 0xBB))
+          (then
+            (local.set $sp (i32.sub (local.get $sp) (i32.const 4)))
+            (i32.store (local.get $sp) (call $f2s (f64.load (i32.load (local.get $sp)))))
             (local.set $sp (i32.add (local.get $sp) (i32.const 4)))
             (br $dispatch)))
 

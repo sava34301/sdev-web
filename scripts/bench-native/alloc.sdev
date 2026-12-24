@@ -1,0 +1,36 @@
+# Arenas and pools from lang/stdlib/v2/alloc.sdev: small calls with parameters.
+use "lang/stdlib/v2/alloc.sdev"
+shape Node
+  value i64
+  next  u64
+end
+set nodes to pool_new(size_of(Node), 64)
+set ar to arena_new(4096)
+set total to 0
+set round to 0
+while round < 60
+  set head to 0
+  set k to 0
+  while k < 64
+    set n to Node at pool_alloc(nodes)
+    set n.value to k + round
+    set n.next to head
+    set head to n
+    set k to k + 1
+  end
+  while head is not 0
+    set n to Node at head
+    set total to total + n.value
+    set next to n.next
+    set _ to pool_free(nodes, head)
+    set head to next
+  end
+  set m to arena_mark(ar)
+  set x to arena_alloc(ar, 100)
+  set _ to bytes_fill(x, round, 16)
+  set total to total + peek8(x + 3)
+  set _ to arena_rewind(ar, m)
+  set round to round + 1
+end
+say total
+say pool_used(nodes)

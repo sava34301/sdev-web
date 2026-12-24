@@ -1035,12 +1035,28 @@ sdev_fceil:
     movq %xmm0, %rax
     ret
 
+    # Halves go to the even neighbour (f64.nearest), like the seed VM and the
+    # bare-metal targets: adding and taking away 2^52 rounds |x| in the
+    # default rounding mode. |x| >= 2^52, infinities and NaN are returned as is.
     .globl sdev_fround
 sdev_fround:
-    movq %rdi, %xmm0
-    addsd .LFhalf(%rip), %xmm0
-    movq %xmm0, %rdi
-    jmp sdev_ffloor
+    movq %rdi, %rax
+    btrq $63, %rax
+    movabsq $0x4330000000000000, %rcx
+    cmpq %rcx, %rax
+    jae 1f
+    movq %rax, %xmm0
+    movq %rcx, %xmm1
+    addsd %xmm1, %xmm0
+    subsd %xmm1, %xmm0
+    movq %xmm0, %rax
+    movq %rdi, %rdx
+    shrq $63, %rdx
+    shlq $63, %rdx
+    orq %rdx, %rax
+    ret
+1:  movq %rdi, %rax
+    ret
 
 # ---- sdev_fsin / sdev_fcos / sdev_flog / sdev_fexp / sdev_fpow ----
     .globl sdev_fsin

@@ -32,8 +32,6 @@
     "8ae422dc0f26": "[line 2, col 13] Expected 'through' (got ')')",
     "7909221f39d6": "[line 1, col 30] Unexpected token: ':'",
     "a259096d7c77": "[line 4, col 22] Expected ')' (got '=>')",
-    "57e1aca02242": "[line 1] Undefined variable: 'x'",
-    "9592370e165f": "[line 1] Undefined variable: 'Person'",
     "3f90a0143a31": "[line 4] Cannot morph '' to number",
     "1264185a8ed2": "[line 14] Undefined variable: 'badCondition'",
     "62a984831677": "[line 5, col 6] Unexpected token: ':'",

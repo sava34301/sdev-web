@@ -2,7 +2,7 @@
   "name": "SDEV-language",
   "displayName": "SDEV Programming Language",
   "description": "Official VS Code support for the sdev programming language — v1, Prism v2, No-Syntax, and sdev Cortex syntax highlighting, snippets, type/effect checking, formatting, hardware & ML support, and built-in run/build commands.",
-  "version": "5.1.0",
+  "version": "5.2.2",
   "publisher": "CodeSM",
   "author": {
     "name": "SDEV, CodeSM"
@@ -40,6 +40,7 @@
     "onCommand:sdev.checkFile",
     "onCommand:sdev.formatFile",
     "onCommand:sdev.buildNative",
+    "onCommand:sdev.buildNativeFor",
     "onCommand:sdev.openPlayground",
     "onCommand:sdev.openDocs",
     "onCommand:sdev.checkForUpdates"
@@ -103,7 +104,11 @@
       },
       {
         "command": "sdev.buildNative",
-        "title": "sdev: Build Native Executable (x86-64)"
+        "title": "sdev: Build Native Executable"
+      },
+      {
+        "command": "sdev.buildNativeFor",
+        "title": "sdev: Build Native Executable for…"
       },
       {
         "command": "sdev.openPlayground",
@@ -157,6 +162,10 @@
         },
         {
           "command": "sdev.buildNative",
+          "when": "resourceLangId == sdev"
+        },
+        {
+          "command": "sdev.buildNativeFor",
           "when": "resourceLangId == sdev"
         },
         {
@@ -221,15 +230,38 @@
           "default": "python3",
           "description": "Path to the Python executable (used by the 'python' runner)."
         },
+        "sdev.native.target": {
+          "type": "string",
+          "enum": [
+            "x86-64",
+            "aarch64-none",
+            "riscv64-none"
+          ],
+          "enumDescriptions": [
+            "A Linux x86-64 executable",
+            "A bare-metal ARM64 ELF for QEMU virt or a board (needs llvm-mc + ld.lld or aarch64 binutils)",
+            "A bare-metal RISC-V (RV64, machine mode) ELF (needs llvm-mc + ld.lld or riscv64 binutils)"
+          ],
+          "default": "x86-64",
+          "description": "What 'Build Native Executable' builds. Classic, v2 and !#ai files all build for every target."
+        },
+        "sdev.native.link": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "C files (.c, .S, .o, .a) linked into bare-metal builds for c_fn / c_call / c_export. Relative paths are taken from the source file's folder."
+        },
         "sdev.native.assembler": {
           "type": "string",
           "default": "as",
-          "description": "Assembler used by 'Build Native Executable' (GNU as)."
+          "description": "Assembler for x86-64 builds (GNU as). Bare-metal builds find their cross toolchain themselves."
         },
         "sdev.native.linker": {
           "type": "string",
           "default": "ld",
-          "description": "Linker used by 'Build Native Executable'."
+          "description": "Linker for x86-64 builds. Bare-metal builds find their cross toolchain themselves."
         },
         "sdev.native.outputDir": {
           "type": "string",

@@ -1,0 +1,149 @@
+# SDEV Standard Library: Interrupts & Timer (v2) — authored in SDEV.
+#
+#   use "lang/stdlib/v2/irq.sdev"
+#
+#   to on_interrupt with id      your handler: called once per interrupt
+#     say "irq " + str(id)       (a parameter joined to text needs str())
+#   end
+#
+#   interrupts_on()  interrupts_off()     unmask / mask interrupts
+#   wait_for_interrupt()                  sleep until one arrives
+#   irq_enable(id)  irq_disable(id)       let an interrupt through or not
+#   irq_trigger(id)                       raise software interrupt id 0..15
+#                                         (always enabled, as on GICv2)
+#   timer_irq()                           the timer's interrupt id (30)
+#   timer_start(ticks)  timer_stop()      arm / stop the timer
+#   timer_now()  timer_freq()             counter value, counts per second
+#
+# The bare-metal native backends turn these into the real hardware and
+# ignore this file: the GIC and Arm generic timer (--target aarch64-none), or
+# the CLINT and PLIC with the same ids (--target riscv64-none). Here
+# they drive a simulated interrupt controller and timer, so interrupt-driven
+# code runs and can be tested anywhere:
+#
+# - Simulated time only moves while the program sleeps in
+#   wait_for_interrupt(), which jumps straight to the timer's deadline.
+# - Interrupts are delivered when they are raised or unmasked
+#   (irq_trigger, irq_enable, interrupts_on) and at wait_for_interrupt(), in
+#   the hardware's order: lowest id first. Code that sleeps in
+#   wait_for_interrupt() between events behaves exactly as on the board.
+# - The handler runs with interrupts masked. A timer keeps interrupting
+#   until the handler restarts it (timer_start) or stops it (timer_stop).
+# - wait_for_interrupt() with nothing that could ever interrupt is an error
+#   here; the board would sleep forever.
+
+set irq_state to {}
+
+to irq_get with key
+  if has(irq_state, key)
+    return irq_state[key]
+  end
+  return 0
+end
+
+to irq_put with key v
+  set irq_state[key] to v
+  return 0
+end
+
+to irq_timer_due
+  if irq_get("armed") is 0
+    return 0
+  end
+  if irq_get("en:30") is 0
+    return 0
+  end
+  return irq_get("deadline") <= irq_get("now")
+end
+
+to irq_run_handler with id
+  set _ to irq_put("on", 0)
+  set _ to on_interrupt(id)
+  set _ to irq_put("on", 1)
+  return 0
+end
+
+# Deliver everything that is pending and allowed through, lowest id first.
+to irq_deliver
+  set going to 1
+  while going
+    set going to 0
+    if irq_get("on") is 1
+      set id to 0
+      while id < 16
+        if irq_get("pend:" + str(id)) is 1
+          set _ to irq_put("pend:" + str(id), 0)
+          set _ to irq_run_handler(id)
+          set going to 1
+          break
+        end
+        set id to id + 1
+      end
+      if going is 0
+        if irq_timer_due()
+          set _ to irq_run_handler(30)
+          set going to 1
+        end
+      end
+    end
+  end
+  return 0
+end
+
+to interrupts_on
+  set _ to irq_put("on", 1)
+  return irq_deliver()
+end
+
+to interrupts_off
+  return irq_put("on", 0)
+end
+
+to irq_enable with id
+  set _ to irq_put("en:" + str(id), 1)
+  return irq_deliver()
+end
+
+to irq_disable with id
+  return irq_put("en:" + str(id), 0)
+end
+
+to irq_trigger with id
+  set _ to irq_put("pend:" + str(id % 16), 1)
+  return irq_deliver()
+end
+
+to timer_irq
+  return 30
+end
+
+to timer_freq
+  return 62500000
+end
+
+to timer_now
+  return irq_get("now")
+end
+
+to timer_start with ticks
+  set _ to irq_put("deadline", irq_get("now") + ticks)
+  set _ to irq_put("armed", 1)
+  return 0
+end
+
+to timer_stop
+  return irq_put("armed", 0)
+end
+
+to wait_for_interrupt
+  set _ to irq_deliver()
+  if irq_get("armed") is 1
+    if irq_get("en:30") is 1
+      if irq_get("deadline") > irq_get("now")
+        set _ to irq_put("now", irq_get("deadline"))
+      end
+      return irq_deliver()
+    end
+  end
+  throw "wait_for_interrupt(): nothing can interrupt (no timer running with irq_enable(timer_irq())), so the core would sleep forever"
+end
