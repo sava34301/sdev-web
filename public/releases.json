@@ -1,7 +1,7 @@
 {
-  "version": "5.2.2",
-  "released": "2026-12-21T19:26:35.662Z",
-  "notes": "Personal dialects can rename every low-level word, fneg included, and dialect docs regenerate with the Hardware & memory group. Every low-level function is now checked on every runtime, suite and tool.",
+  "version": "5.3.0",
+  "released": "2026-12-24T10:26:49.318Z",
+  "notes": "v2 integers are 64-bit everywhere: the seed VM (IDE and sdev run), bin/sdev-vm, x86-64 and bare metal wrap the same way, and literals past 32 bits compile exactly (new PUSH_I64 opcode). Bytecode containers are now SDEVC5; SDEVC4 files still run.",
   "cli": {
     "url": "https://web.sdev.codes/downloads/sdev.mjs",
     "wasm": "https://web.sdev.codes/downloads/sdev-seed.wasm",
