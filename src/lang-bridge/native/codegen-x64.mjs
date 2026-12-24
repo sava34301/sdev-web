@@ -14,6 +14,7 @@
 // Local slot N lives at -8*(N+1)(%rbp). We reserve up to 16 locals per fn.
 
 import { parseWithKinds } from '../v2-parser.mjs';
+import { nativeText } from './native-files.mjs';
 import { collectSets as collectSetNames, resolveMethodReturnType } from '../v2-types.mjs';
 
 const LOCAL_SLOTS = 32;
@@ -72,6 +73,7 @@ export function typeOf(e, tys, fnTypes) {
       // list read yields the list's recorded element kind.
       const tt = typeOf(e.target, tys, fnTypes);
       if (tt === 'tome') return tys.get(tomeValKey(e)) || 'int';
+      if (e.target.k === 'list') return elemTypeOf(e.target, tys, fnTypes);
       const base = e.target.k === 'ident' ? e.target.name : null;
       if (base && e.idx && e.idx.k === 'num' && e.idx.v === 0 && tys.has(`@elem0:${base}`)) {
         return tys.get(`@elem0:${base}`);
@@ -274,7 +276,7 @@ function emitExpr(e, em, locals, tys = new Map(), fnTypes = new Map()) {
     case 'num':
       // Words are 64 bits: literals past 32 bits (0x8000_0000) need movabsq.
       if (e.v === (e.v | 0)) em.L(`    movq $${e.v}, %rax`);
-      else em.L(`    movabsq $${BigInt.asIntN(64, BigInt(Math.trunc(e.v)))}, %rax`);
+      else em.L(`    movabsq $${BigInt.asIntN(64, e.big ?? BigInt(Math.trunc(e.v)))}, %rax`);
       return;
     case 'fnum':
       em.L(`    movabsq $${f64bits(e.v)}, %rax`);
@@ -566,9 +568,12 @@ function emitExpr(e, em, locals, tys = new Map(), fnTypes = new Map()) {
 function emitStrExpr(e, em, locals, tys, fnTypes) {
   emitExpr(e, em, locals, tys, fnTypes);
   const t = typeOf(e, tys, fnTypes);
-  if (t !== 'str') {
+  if (t === 'float') {
+    em.L('    pushq %rax');
+    callSdevFn(em, '__rt_str_float', 1);
+  } else if (t !== 'str') {
     em.L('    movq %rax, %rdi');
-    em.L(`    call ${t === 'float' ? 'sdev_str_float' : 'sdev_str_int'}`);
+    em.L('    call sdev_str_int');
   }
 }
 
@@ -581,12 +586,138 @@ function emitFloatExpr(e, em, locals, tys, fnTypes) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Floats as the hosted runtimes print and compute them. runtime-float.sdev is
+// the bare-metal targets' float runtime, written in SDEV: shortest round-trip
+// printing (JavaScript's Number::toString), num(text) with the seed VM's
+// arithmetic, and V8's fdlibm for the math functions. x86-64 compiles the
+// same file with every program that has floats, so all native targets print
+// and compute exactly what the seed VM does. Its low-level words are renamed
+// to __x_* intrinsics, so a program's own `peek8` or `bit_and` (the
+// simulated ones in lang/stdlib/v2/hw.sdev) never meet the runtime's.
+// ---------------------------------------------------------------------------
+const FLOAT_RT_WORDS = /\b(peek8|peek16|peek32|peek64|poke8|poke16|poke32|poke64|bit_and|bit_or|bit_xor|bit_not|bit_shl|bit_shr|link_addr|__as_bits|__as_float|__f64)\(/g;
+// Builtins served by the runtime: v2 name → [runtime function, arity].
+const FLOAT_RT_CALLS = {
+  sin: '__rt_fsin', fsin: '__rt_fsin', cos: '__rt_fcos', fcos: '__rt_fcos',
+  tan: '__rt_ftan', ftan: '__rt_ftan', exp: '__rt_fexp', fexp: '__rt_fexp',
+  log: '__rt_flog', flog: '__rt_flog', pow: '__rt_fpow', fpow: '__rt_fpow',
+  num: '__rt_num',
+};
+let floatRuntimeAst = null;
+function floatRuntime() {
+  if (!floatRuntimeAst) {
+    const src = nativeText('runtime-float.sdev').replace(FLOAT_RT_WORDS, '__x_$1(');
+    floatRuntimeAst = parseWithKinds(src).ast.filter((s) => s.k === 'func');
+  }
+  return floatRuntimeAst;
+}
+// Every name a subtree calls, and whether it makes a float.
+function scanCalls(node, names, flags) {
+  if (Array.isArray(node)) { for (const x of node) scanCalls(x, names, flags); return; }
+  if (!node || typeof node !== 'object') return;
+  if (node.k === 'fnum') flags.float = true;
+  if (node.k === 'call' && typeof node.name === 'string') {
+    names.add(node.name);
+    if (FLOAT_BUILTINS.has(node.name)) flags.float = true;
+  }
+  for (const key of Object.keys(node)) {
+    const v = node[key];
+    if (v && typeof v === 'object') scanCalls(v, names, flags);
+  }
+}
+// The runtime functions a program needs: text of floats once it has any
+// float, the math functions it calls, and everything those call in turn.
+function floatRuntimeFor(ast) {
+  const names = new Set();
+  const flags = { float: false };
+  scanCalls(ast, names, flags);
+  if (!flags.float) return [];
+  const rt = floatRuntime();
+  const byName = new Map(rt.map((f) => [f.name, f]));
+  const want = ['__rt_str_float'];
+  for (const n of names) if (FLOAT_RT_CALLS[n]) want.push(FLOAT_RT_CALLS[n]);
+  const keep = new Set();
+  while (want.length) {
+    const n = want.pop();
+    if (keep.has(n) || !byName.has(n)) continue;
+    keep.add(n);
+    const inner = new Set();
+    scanCalls(byName.get(n).body, inner, {});
+    for (const c of inner) if (byName.has(c)) want.push(c);
+  }
+  return structuredClone(rt.filter((f) => keep.has(f.name)));
+}
+// Call an SDEV function with arguments already pushed (right to left).
+function callSdevFn(em, name, nargs) {
+  const info = em.functions.get(name);
+  if (!info) throw new Error(`native: the float runtime has no ${name}`);
+  em.L(`    call ${info.label}`);
+  if (nargs) em.L(`    addq $${nargs * 8}, %rsp`);
+}
+
 // Milestone 6c builtins. Returns true when it handled the call.
 function emitBuiltin(e, em, locals, tys, fnTypes) {
   const n = e.name;
   const a = e.args;
   const one = () => emitExpr(a[0], em, locals, tys, fnTypes);
+  // Two operands: the first in %rax, the second in %rcx.
+  const two = () => {
+    emitExpr(a[0], em, locals, tys, fnTypes);
+    em.L('    pushq %rax');
+    emitExpr(a[1], em, locals, tys, fnTypes);
+    em.L('    movq %rax, %rcx');
+    em.L('    popq %rax');
+  };
+  if (em.functions.has(FLOAT_RT_CALLS[n])) {
+    // The math functions and num(): the float runtime, as on bare metal.
+    for (let i = a.length - 1; i >= 0; i--) {
+      if (n === 'num') emitStrExpr(a[i], em, locals, tys, fnTypes);
+      else emitFloatExpr(a[i], em, locals, tys, fnTypes);
+      em.L('    pushq %rax');
+    }
+    callSdevFn(em, FLOAT_RT_CALLS[n], a.length);
+    return true;
+  }
   switch (n) {
+    // ---- the float runtime's machine words (runtime-float.sdev) ----
+    case '__x_peek8': one(); em.L('    movzbq (%rax), %rax'); return true;
+    case '__x_peek16': one(); em.L('    movzwq (%rax), %rax'); return true;
+    case '__x_peek32': one(); em.L('    movl (%rax), %eax'); return true;
+    case '__x_peek64': one(); em.L('    movq (%rax), %rax'); return true;
+    case '__x_poke8': two(); em.L('    movb %cl, (%rax)'); em.L('    xorl %eax, %eax'); return true;
+    case '__x_poke16': two(); em.L('    movw %cx, (%rax)'); em.L('    xorl %eax, %eax'); return true;
+    case '__x_poke32': two(); em.L('    movl %ecx, (%rax)'); em.L('    xorl %eax, %eax'); return true;
+    case '__x_poke64': two(); em.L('    movq %rcx, (%rax)'); em.L('    xorl %eax, %eax'); return true;
+    case '__x_bit_and': two(); em.L('    andq %rcx, %rax'); return true;
+    case '__x_bit_or': two(); em.L('    orq %rcx, %rax'); return true;
+    case '__x_bit_xor': two(); em.L('    xorq %rcx, %rax'); return true;
+    case '__x_bit_not': one(); em.L('    notq %rax'); return true;
+    case '__x_bit_shl': two(); em.L('    shlq %cl, %rax'); return true;
+    case '__x_bit_shr': two(); em.L('    shrq %cl, %rax'); return true;   // logical, as lsr/srl
+    case '__x_link_addr':
+      if (!a[0] || a[0].k !== 'str') throw new Error('native: link_addr() takes a symbol name');
+      em.L(`    leaq ${a[0].v}(%rip), %rax`);
+      return true;
+    case '__x___as_bits':          // the same word, read as a float or not
+    case '__x___as_float':
+      one();
+      return true;
+    case '__x___f64': {            // a double from its two IEEE words
+      if (a.length !== 2 || a[0].k !== 'num' || a[1].k !== 'num') throw new Error('native: __f64() takes two whole-number literals');
+      em.L(`    movabsq $${(BigInt(a[0].v) << 32n) | BigInt(a[1].v)}, %rax`);
+      return true;
+    }
+    case '__rt_alloc':
+      one();
+      em.L('    movq %rax, %rdi');
+      em.L('    call sdev_alloc');
+      return true;
+    case '__rt_irq_save':          // one thread, no interrupts: nothing to mask
+    case '__rt_irq_restore':
+      if (a.length) one();
+      em.L('    xorl %eax, %eax');
+      return true;
     case 'len':
     case 'length':            // length(x) — strings and lists share the header
       one();
@@ -876,9 +1007,15 @@ function emitStmt(s, em, locals, ctx) {
       // Milestone 6c: pick say_str vs say_int from the inferred value kind,
       // not just from "is this a literal".
       const st = typeOf(s.expr, tys, fnTypes);
+      if (st === 'float') {
+        emitStrExpr(s.expr, em, locals, tys, fnTypes);
+        em.L('    movq %rax, %rdi');
+        em.L('    call sdev_say_str');
+        return;
+      }
       emitExpr(s.expr, em, locals, tys, fnTypes);
       em.L(`    movq %rax, %rdi`);
-      em.L(`    call ${st === 'str' ? 'sdev_say_str' : st === 'float' ? 'sdev_say_float' : 'sdev_say_int'}`);
+      em.L(`    call ${st === 'str' ? 'sdev_say_str' : 'sdev_say_int'}`);
       return;
     }
     case 'setIndex': {
@@ -1091,13 +1228,24 @@ export function generateAsm(source, opts = {}) {
   const em = new NativeEmitter();
   em.classes = classes;
 
-  const funcs = ast.filter(s => s.k === 'func');
+  const userFuncs = ast.filter(s => s.k === 'func');
   const main  = ast.filter(s => s.k !== 'func');
+  // The float runtime's functions take plain words, so they stay out of the
+  // parameter-kind inference, as on bare metal.
+  const rtFuncs = floatRuntimeFor(ast).filter((f) => !userFuncs.some((u) => u.name === f.name));
+  const funcs = [...userFuncs, ...rtFuncs];
 
   for (const f of funcs) {
     em.functions.set(f.name, { arity: f.params.length, label: `sdev_fn_${f.name}` });
   }
-  em.fnTypes = inferFnTypes(funcs, main, classes);
+  em.fnTypes = inferFnTypes(userFuncs, main, classes);
+  if (rtFuncs.length) {
+    em.fnTypes.set('__x___as_float', 'float');
+    em.fnTypes.set('__x___f64', 'float');
+    em.fnTypes.set('__rt_num', 'float');
+    em.fnTypes.set('__rt_str_float', 'str');
+    for (const f of rtFuncs) if (f.name.startsWith('__rtf_')) em.fnTypes.set(f.name, 'float');
+  }
 
 
   em.L('# Generated by lang/native/codegen-x64.mjs — do not edit by hand.');

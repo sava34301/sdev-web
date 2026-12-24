@@ -30,6 +30,15 @@ sdev_throw:
     ldr x5, [x3]
     br x5
 1:  b sdev_uncaught
+    .bss
+    .balign 8
+    .globl sdev_fscratch
+sdev_fscratch:
+    .space 2048
+    .globl sdev_fmath
+sdev_fmath:
+    .space 1088
+    .text
 
 #NO_APP
 	.align	2

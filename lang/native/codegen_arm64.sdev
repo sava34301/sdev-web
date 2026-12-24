@@ -502,6 +502,17 @@ to a64_movq with a b
   return ""
 end
 
+# the 32/16/8-bit name of a register the float runtime's peek/poke use
+to a64_w with r
+  if r is "%eax"
+    return "w9"
+  end
+  if r is "%ecx" or r is "%cx" or r is "%cl"
+    return "w3"
+  end
+  return ""
+end
+
 to a64_insn with op a b st i
   if op is "pushq"
     if a is "%rbp"
@@ -551,6 +562,10 @@ to a64_insn with op a b st i
     if a is "%al"
       return "-"
     end
+    set md to a64_mem(a)
+    if md[0] is 1
+      return "    ldrb w" + a64_tail(a64_reg(b), 1) + ", [" + a64_reg(md[2]) + ", #" + str(md[1]) + "]\n"
+    end
     set x to a64_idx(a)
     if x[0] is 0
       return ""
@@ -565,6 +580,26 @@ to a64_insn with op a b st i
       return out + "    ldrb " + w + ", [x16, #" + str(x[1]) + "]\n"
     end
     return out + a64_add_imm("x16", "x16", x[1]) + "    ldrb " + w + ", [x16]\n"
+  end
+  # The float runtime's peek/poke (codegen-x64.mjs `__x_*`): one address
+  # register, no offset; 32-bit loads zero-extend on both machines.
+  if op is "movzwq" or op is "movl" or op is "movb" or op is "movw"
+    set ma to a64_mem(a)
+    if ma[0] is 1 and a64_starts(a, "(") and (op is "movzwq" or op is "movl") and a64_is_reg(b)
+      if op is "movl"
+        if length(a64_w(b)) is 0
+          return ""
+        end
+        return "    ldr " + a64_w(b) + ", [" + a64_reg(ma[2]) + "]\n"
+      end
+      return "    ldrh w" + a64_tail(a64_reg(b), 1) + ", [" + a64_reg(ma[2]) + "]\n"
+    end
+    set mb to a64_mem(b)
+    if mb[0] is 1 and a64_starts(b, "(") and op is not "movzwq" and length(a64_w(a)) > 0
+      set sop to { movb: "strb", movw: "strh", movl: "str" }
+      return "    " + sop[op] + " " + a64_w(a) + ", [" + a64_reg(mb[2]) + "]\n"
+    end
+    return ""
   end
   if op is "leaq"
     set l to a64_rip(a)
@@ -603,6 +638,32 @@ to a64_insn with op a b st i
       return "    mov " + a64_reg(b) + ", #0\n"
     end
     return "    eor " + a64_reg(b) + ", " + a64_reg(b) + ", " + a64_reg(a) + "\n"
+  end
+  if op is "andq"
+    return "    and " + a64_reg(b) + ", " + a64_reg(b) + ", " + a64_reg(a) + "\n"
+  end
+  if op is "orq"
+    return "    orr " + a64_reg(b) + ", " + a64_reg(b) + ", " + a64_reg(a) + "\n"
+  end
+  if op is "notq"
+    return "    mvn " + a64_reg(a) + ", " + a64_reg(a) + "\n"
+  end
+  if op is "xorl"
+    if a is not "%eax" or b is not "%eax"
+      return ""
+    end
+    return "    mov x9, #0\n"
+  end
+  # Shift counts are taken mod 64 on both machines (x86-64 masks %cl).
+  if op is "shlq" or op is "shrq"
+    if a is not "%cl"
+      return ""
+    end
+    set sh to "lsr"
+    if op is "shlq"
+      set sh to "lsl"
+    end
+    return "    " + sh + " " + a64_reg(b) + ", " + a64_reg(b) + ", x3\n"
   end
   if op is "negq"
     return "    neg " + a64_reg(a) + ", " + a64_reg(a) + "\n"

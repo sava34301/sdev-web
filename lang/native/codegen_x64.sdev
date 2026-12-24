@@ -154,8 +154,8 @@ to x64_sign16 with u
 end
 
 to x64_sign32 with b0 b1 b2 b3
-  # Built from bytes so no literal outside the i32 range is needed; correct
-  # on both the 32-bit seed VM and 64-bit native code.
+  # Built from bytes, so it gives the same answer at any word size (the seed
+  # VM and native code both use 64-bit integers).
   if b3 >= 128
     return (b3 - 256) * 16777216 + b2 * 65536 + b1 * 256 + b0
   end

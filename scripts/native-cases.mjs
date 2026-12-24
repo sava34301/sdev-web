@@ -23,16 +23,16 @@ export const CASES = [
   { name: 'str-fn',    src: `to greet with n\n  return "hi " + str(n)\nend\nsay greet(3)`, out: 'hi 3\n' },
   // Milestone 6e: floats and math on the native track.
   { name: 'float-lit',   src: `say 3.5`, out: '3.5\n' },
-  { name: 'float-arith', src: `say 1.5 + 2.25\nsay 10.0 / 4.0\nsay 2.5 * 2.0\nsay 1.0 - 2.5`, out: '3.75\n2.5\n5.0\n-1.5\n' },
-  { name: 'float-mix',   src: `say 1 + 0.5\nsay 3.0 * 2`, out: '1.5\n6.0\n' },
+  { name: 'float-arith', src: `say 1.5 + 2.25\nsay 10.0 / 4.0\nsay 2.5 * 2.0\nsay 1.0 - 2.5`, out: '3.75\n2.5\n5\n-1.5\n' },
+  { name: 'float-mix',   src: `say 1 + 0.5\nsay 3.0 * 2`, out: '1.5\n6\n' },
   { name: 'float-cmp',   src: `if 1.5 < 2.0\n  say "lt"\nend\nif 2.5 >= 2.5\n  say "ge"\nend`, out: 'lt\nge\n' },
   { name: 'float-str',   src: `say "pi=" + 3.25`, out: 'pi=3.25\n' },
   { name: 'float-neg',   src: `set x to 2.5\nsay 0.0 - x`, out: '-2.5\n' },
-  { name: 'sqrt',        src: `say sqrt(9.0)\nsay sqrt(2.0)`, out: '3.0\n1.414214\n' },
-  { name: 'floor-ceil',  src: `say floor(2.7)\nsay ceil(2.1)\nsay floor(0.0 - 2.1)\nsay round(2.5)`, out: '2.0\n3.0\n-3.0\n2.0\n' },
-  { name: 'exp-log',     src: `say log(1.0)\nsay exp(0.0)\nsay exp(1.0)`, out: '0.0\n1.0\n2.718282\n' },
-  { name: 'pow',         src: `say pow(2.0, 10.0)\nsay pow(9.0, 0.5)`, out: '1024.0\n3.0\n' },
-  { name: 'trig',        src: `say sin(0.0)\nsay cos(0.0)`, out: '0.0\n1.0\n' },
+  { name: 'sqrt',        src: `say sqrt(9.0)\nsay sqrt(2.0)`, out: '3\n1.4142135623730951\n' },
+  { name: 'floor-ceil',  src: `say floor(2.7)\nsay ceil(2.1)\nsay floor(0.0 - 2.1)\nsay round(2.5)`, out: '2\n3\n-3\n2\n' },
+  { name: 'exp-log',     src: `say log(1.0)\nsay exp(0.0)\nsay exp(1.0)`, out: '0\n1\n2.718281828459045\n' },
+  { name: 'pow',         src: `say pow(2.0, 10.0)\nsay pow(9.0, 0.5)`, out: '1024\n3\n' },
+  { name: 'trig',        src: `say sin(0.0)\nsay cos(0.0)`, out: '0\n1\n' },
   { name: 'num-parse',   src: `say num("3.5") + 1.0\nsay num("-2.25")`, out: '4.5\n-2.25\n' },
   { name: 'float-int',   src: `say int(3.9)\nsay int(0.0 - 3.9)`, out: '3\n-3\n' },
   { name: 'float-fn',    src: `to half with n\n  return n / 2.0\nend\nsay half(7.0)`, out: '3.5\n' },
@@ -91,10 +91,20 @@ export const CASES = [
   // Milestone 6i: sequence + numeric library on the native track.
   { name: 'range',       src: `set r to range(4)\nsay length(r)\nfor each i in r\n  say i\nend`, out: '4\n0\n1\n2\n3\n' },
   { name: 'sum',         src: `say sum(range(5))\nsay sum([3, 4, 5])`, out: '10\n12\n' },
-  { name: 'i2f-f2i',     src: `say i2f(7)\nsay f2i(3.9)\nsay f2i(-3.9)`, out: '7.0\n3\n-3\n' },
+  { name: 'i2f-f2i',     src: `say i2f(7)\nsay f2i(3.9)\nsay f2i(-3.9)`, out: '7\n3\n-3\n' },
   { name: 'fabs-fneg',   src: `say fabs(-2.5)\nsay fneg(2.5)\nsay fabs(2.5)`, out: '2.5\n-2.5\n2.5\n' },
-  { name: 'tan',         src: `set t to tan(0.0)\nsay t`, out: '0.0\n' },
+  { name: 'tan',         src: `set t to tan(0.0)\nsay t`, out: '0\n' },
   { name: 'fbyte',       src: `say fbyte(1.0, 7)\nsay fbyte(1.0, 0)`, out: '63\n0\n' },
+  // Floats print and compute exactly as on the seed VM: these cases have no
+  // `out`; the expected text is what bin/sdevhost.mjs prints for the same v2
+  // program (runtime-float.sdev is compiled in, as on bare metal).
+  { name: 'float-digits', hosted: true, src: `say fsqrt(2.0)\nsay 0.1 + 0.2\nsay 1.0 / 3.0\nsay 100.0\nsay 0.0 - 2.5\nsay 123456789.125\nsay 0.000001\nsay 0.0000001\nsay 0.00001234` },
+  { name: 'float-exponents', hosted: true, src: `say 100000000000000000000.0\nsay 1000000000000000000000.0\nsay 123456789012345680000.0\nsay 1.7976931348623157 * 10000000000000000000000.0\nsay 0.1 * 0.00000000000000000001\nsay 9007199254740993.0` },
+  { name: 'float-special', hosted: true, src: `say 1.0 / 0.0\nsay 0.0 - 1.0 / 0.0\nsay 0.0 / 0.0\nsay 0.0 - 0.0\nsay i2f(4294967296)` },
+  { name: 'float-text', hosted: true, src: `say str(2.5) + "!"\nsay "x=" + 0.75\nsay str(fsqrt(3.0))\nsay [1.5, 2.0][0]\nset xs to [0.5, 2.25]\nsay xs[1]` },
+  { name: 'float-math', hosted: true, src: `say fsin(1.0)\nsay fcos(0.0 - 3.0)\nsay ftan(1.0)\nsay fsin(1000000.0)\nsay fexp(1.0)\nsay fexp(100.0)\nsay flog(10.0)\nsay flog(0.001)\nsay fpow(2.0, 0.5)\nsay fpow(10.0, 0.0 - 7.0)\nsay ftan(1.5707963267948966)` },
+  { name: 'float-num', hosted: true, src: `say num("3.25") * 2.0\nsay num("  42")\nsay num("-0.125")\nsay num("7.") + 0.5` },
+  { name: 'float-loop', hosted: true, src: `set acc to 1.0\nset i to 0\nwhile i < 40\n  set acc to acc * 7.3\n  say acc\n  set acc to acc / 2.9\n  say fsin(acc)\n  set i to i + 1\nend` },
 
   // Backend-neutral checks the AArch64 translation leans on: far frame
   // offsets, 64-bit constants, signed division and the runtime's own maths.
@@ -102,7 +112,7 @@ export const CASES = [
   { name: 'big-int',     src: `say 9000000000 + 1\nsay 0 - 70000`, out: '9000000001\n-70000\n' },
   { name: 'many-locals', src: `to many with a\n  set v0 to a + 0\n  set v1 to a + 1\n  set v2 to a + 2\n  set v3 to a + 3\n  set v4 to a + 4\n  set v5 to a + 5\n  set v6 to a + 6\n  set v7 to a + 7\n  set v8 to a + 8\n  set v9 to a + 9\n  set v10 to a + 10\n  set v11 to a + 11\n  set v12 to a + 12\n  set v13 to a + 13\n  set v14 to a + 14\n  set v15 to a + 15\n  set v16 to a + 16\n  set v17 to a + 17\n  set v18 to a + 18\n  set v19 to a + 19\n  set v20 to a + 20\n  set v21 to a + 21\n  set v22 to a + 22\n  set v23 to a + 23\n  set v24 to a + 24\n  set v25 to a + 25\n  set v26 to a + 26\n  set v27 to a + 27\n  set v28 to a + 28\n  set v29 to a + 29\n  set v30 to a + 30\n  set v31 to a + 31\n  set v32 to a + 32\n  set v33 to a + 33\n  set v34 to a + 34\n  set v35 to a + 35\n  set v36 to a + 36\n  set v37 to a + 37\n  set v38 to a + 38\n  set v39 to a + 39\n  return v0 + v39\nend\nsay many(1)`, out: '41\n' },
   { name: 'deep-rec',    src: `to fib with n\n  if n < 2\n    return n\n  end\n  return fib(n - 1) + fib(n - 2)\nend\nsay fib(22)`, out: '17711\n' },
-  { name: 'float-math',  src: `say sin(1.0)\nsay cos(2.0)\nsay tan(1.0)\nsay exp(2.5)\nsay log(10.0)\nsay pow(2.0, 0.5)\nsay pow(1.5, 3.0)\nsay sqrt(10.0)`, out: '0.841471\n-0.416147\n1.557408\n12.182494\n2.302585\n1.414214\n3.375\n3.162278\n' },
+  { name: 'float-lib',   hosted: true, src: `say sin(1.0)\nsay cos(2.0)\nsay tan(1.0)\nsay exp(2.5)\nsay log(10.0)\nsay pow(2.0, 0.5)\nsay pow(1.5, 3.0)\nsay sqrt(10.0)` },
   { name: 'hash-in-str', src: `say "a # b"\nsay "#" + "x"`, out: 'a # b\n#x\n' },
-  { name: 'float-big',   src: `say 123456.789 * 1000.0\nsay 0.000001 + 0.0`, out: '123456789.0\n0.000001\n' },
+  { name: 'float-big',   src: `say 123456.789 * 1000.0\nsay 0.000001 + 0.0`, out: '123456789\n0.000001\n' },
 ];

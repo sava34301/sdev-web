@@ -28,7 +28,7 @@ import { collectSets as collectSetNames, resolveMethodReturnType } from '../v2-t
 export { setModuleReader, prelink, desugarKinds, parse, parseWithKinds };
 
 const OP = {
-  PUSH_I32: 0x01, PUSH_STR: 0x02, LOAD: 0x03, STORE: 0x04, POP: 0x05,
+  PUSH_I32: 0x01, PUSH_STR: 0x02, LOAD: 0x03, STORE: 0x04, POP: 0x05, PUSH_I64: 0x06,
   ADD: 0x10, SUB: 0x11, MUL: 0x12, DIV: 0x13, MOD: 0x14,
   EQ: 0x20, NE: 0x21, LT: 0x22, GT: 0x23, LE: 0x24, GE: 0x25,
   NOT: 0x30, JMP: 0x40, JZ: 0x41, SAY_I32: 0x50, SAY_STR: 0x51,
@@ -392,7 +392,15 @@ function emitStoreName(name, em, locals, kind) {
 
 function emitExpr(e, em, locals) {
   switch (e.k) {
-    case 'num':   em.emit(OP.PUSH_I32); em.emitI32(e.v); return 'num';
+    case 'num': {
+      // Literals past the i32 range keep all 64 bits (wrapping like the VM's
+      // arithmetic): PUSH_I64 with eight little-endian bytes.
+      const w = BigInt.asIntN(64, e.big ?? BigInt(e.v));
+      if (w >= -0x80000000n && w <= 0x7FFFFFFFn) { em.emit(OP.PUSH_I32); em.emitI32(Number(w)); return 'num'; }
+      em.emit(OP.PUSH_I64);
+      for (let i = 0n; i < 64n; i += 8n) em.emit(Number((w >> i) & 0xFFn));
+      return 'num';
+    }
     case 'fnum':  em.emit(OP.PUSH_F64); em.emitF64(e.v); return 'float';
     case 'str':   em.emit(OP.PUSH_STR); { const off = em.intern(e.v); em.emit(off & 0xff); em.emit((off >> 8) & 0xff); } return 'str';
     case 'ident': {

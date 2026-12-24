@@ -57,9 +57,9 @@ set _ to check("CLI 'sdev holes --json' inspects typed todo holes with scope", f
 set r_bad to shell("./bin/sdev-cortexc check --json lang/cortex/bad/undeclared-effect.sdev")
 set _ to check("Bare-metal './bin/sdev-cortexc check --json' catches C0301 undeclared effect", find(r_bad, "1\n") is 0 and contains(r_bad, "\"code\":\"C0301\"") and contains(r_bad, "\"ok\":false"))
 
-# 4. SDEVC4 bytecode container & standalone static Linux x86-64 ELF compilation of #!sdev cortex
+# 4. SDEVC5 bytecode container & standalone static Linux x86-64 ELF compilation of #!sdev cortex
 set r_bc to shell("./bin/sdev compile lang/cortex/examples/hello.sdev -o .tmp_zh_cx.sdevc && ./bin/sdev run-bc .tmp_zh_cx.sdevc && rm -f .tmp_zh_cx.sdevc")
-set _ to check("CLI 'sdev compile' + 'run-bc' compiles Cortex to SDEVC4 and runs it", find(r_bc, "0\n") is 0 and contains(r_bc, "hello, cortex"))
+set _ to check("CLI 'sdev compile' + 'run-bc' compiles Cortex to SDEVC5 and runs it", find(r_bc, "0\n") is 0 and contains(r_bc, "hello, cortex"))
 
 set r_nat to shell("./bin/sdev native lang/cortex/examples/hello.sdev -o .tmp_zh_cx_elf && ./.tmp_zh_cx_elf && rm -f .tmp_zh_cx_elf .tmp_zh_cx_elf.s")
 set _ to check("CLI 'sdev native' compiles #!sdev cortex to standalone zero-libc x86-64 ELF", find(r_nat, "0\n") is 0 and contains(r_nat, "static Linux ELF") and contains(r_nat, "\nhello, cortex"))

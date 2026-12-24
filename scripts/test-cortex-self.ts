@@ -94,7 +94,7 @@ async function runSeed(program: { bytecode: Uint8Array; stringPool: Uint8Array }
   };
   const inst = await WebAssembly.instantiate(wasm, {
     env: {
-      host_say_i32: (n: number) => { out += `${n}\n`; },
+      host_say_i64: (n: bigint) => { out += `${n}\n`; },
       host_say_str: (ptr: number, len: number) => { out += text(ptr, len) + '\n'; },
       host_say_f64: (x: number) => { out += `${x}\n`; },
       host_fmath: (op: number, a: number, b: number) => applyFmath(op, a, b),
@@ -180,6 +180,11 @@ const examples = fs.readdirSync('lang/cortex/examples')
 const expected = (f: string) => fs.readFileSync(`lang/cortex/examples/${f.replace(/\.sdev$/, '.out')}`, 'utf8').replace(/\r\n/g, '\n');
 // A program whose main returns Err ends with `error <code>: …` and exit status 1.
 const expectedExit = (out: string) => (/(^|\n)error [A-Z_]+: [^\n]*\n$/.test(out) ? 1 : 0);
+// files.sdev writes into the examples' scratch folder, which no file in the
+// repository provides: make it for the run and take it away at the end.
+const SCRATCH = 'lang/cortex/examples/scratch';
+const scratchExisted = fs.existsSync(SCRATCH);
+fs.mkdirSync(SCRATCH, { recursive: true });
 for (const f of examples) {
   const want = expected(f);
   const got = spawnSync(process.execPath, ['bin/sdevhost.mjs', SEED, 'run', `lang/cortex/examples/${f}`], { encoding: 'utf8' });
@@ -201,6 +206,8 @@ if (native) {
       `exit ${got.status}\n${firstDiff(want, got.stdout ?? '')}\n${got.stderr}`);
   }
 }
+
+if (!scratchExisted) fs.rmSync(SCRATCH, { recursive: true, force: true });
 
 console.log(`\ncortex self-hosting: ${passed} passed, ${failed} failed`);
 process.exitCode = failed ? 1 : 0;

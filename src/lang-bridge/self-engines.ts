@@ -43,7 +43,7 @@ async function runOnSeed(program: Program, files: Record<string, string> = {}): 
   /* eslint-enable prefer-const */
   const instance = await WebAssembly.instantiate(module, {
     env: {
-      host_say_i32: (n: number) => output.push(String(n)),
+      host_say_i64: (n: bigint) => output.push(String(n)),
       host_say_str: (ptr: number, len: number) => output.push(decoder.decode(readSliceFromMemory(mem, ptr, len))),
       host_say_f64: (x: number) => output.push(String(x)),
       host_fmath: (op: number, a: number, b: number): number => applyFmath(op, a, b),

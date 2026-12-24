@@ -2256,6 +2256,16 @@ sdev_rng:
     .align 8
 sdev_exit_code:
     .quad 0
+    # Scratch for runtime-float.sdev, which codegen-x64.mjs compiles with every
+    # program that has floats (the same sizes as the bare-metal runtimes):
+    # five bignums and the digits of the float being printed, then the math
+    # functions' results, fdlibm's work arrays and its constant tables.
+    .globl sdev_fscratch
+sdev_fscratch:
+    .space 2048
+    .globl sdev_fmath
+sdev_fmath:
+    .space 1088
 
     .section .rodata
 nl: .byte 10

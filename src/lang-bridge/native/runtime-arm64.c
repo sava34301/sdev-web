@@ -958,4 +958,15 @@ __asm__(
     "    ldr x29, [x3, #16]\n"
     "    ldr x5, [x3]\n"
     "    br x5\n"
-    "1:  b sdev_uncaught\n");
+    "1:  b sdev_uncaught\n"
+    /* scratch for runtime-float.sdev, which codegen-x64.mjs compiles with
+       every program that has floats (the same sizes as runtime.s) */
+    "    .bss\n"
+    "    .balign 8\n"
+    "    .globl sdev_fscratch\n"
+    "sdev_fscratch:\n"
+    "    .space 2048\n"
+    "    .globl sdev_fmath\n"
+    "sdev_fmath:\n"
+    "    .space 1088\n"
+    "    .text\n");

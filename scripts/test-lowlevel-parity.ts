@@ -117,12 +117,8 @@ check('classic (Python runtime) = v2', py === v2, diff(v2, py));
     if (hasBinutils) {
       const exe = join(dir, 'classic');
       run('node', ['scripts/sdev-native.mjs', v2file, '-o', exe]);
-      // The x86-64 backend prints floats with at most 6 fraction digits (for
-      // v2 files too; the bare-metal targets print them exactly), so lines
-      // that are numbers are compared to four decimal places.
       const nat = existsSync(exe) ? lines(run(exe, [])) : '(no binary)';
-      const fuzz = (t: string) => t.split('\n').map((l) => (/^-?\d+(\.\d+)?$/.test(l) ? Number(l).toFixed(4) : l)).join('\n');
-      check('classic translated to v2 (x86-64 binary) = v2', fuzz(nat) === fuzz(v2), diff(fuzz(v2), fuzz(nat)));
+      check('classic translated to v2 (x86-64 binary) = v2', nat === v2, diff(v2, nat));
     } else {
       console.log('skip x86-64 build (no assembler on this machine)');
     }
@@ -204,26 +200,6 @@ const metalAll = (() => {
     writeFileSync(file, '#!sdev v2\n' + back);
     const out = lines(run('node', ['bin/sdevhost.mjs', file]));
     check('every-word dialect → v2 (seed VM) = v2', out === v2, diff(v2, out));
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-// Known difference, reported rather than hidden: the seed VM (v2 in the IDE
-// and `sdev run`) keeps integers in 32-bit cells, while classic and Python go
-// to 2^53 and bare metal and x86-64 use 64-bit words. When the seed VM grows
-// 64-bit integers this prints "now agrees" and the case belongs in the suites.
-{
-  const dir = mkdtempSync(join(tmpdir(), 'lowlevel-wide-'));
-  try {
-    const v2file = join(dir, 'wide.sdev');
-    writeFileSync(v2file, '#!sdev v2\nuse "lang/stdlib/v2/hw.sdev"\nset b to ram_take(16)\nset _ to poke64(b, 0x1_0000_0002)\nsay peek64(b)\nsay bit_shl(1, 40)\n');
-    const wide = 'forge b be ram_take(16)\npoke64(b, 0x1_0000_0002)\nspeak(peek64(b))\nspeak(bit_shl(1, 40))\n';
-    const seed = lines(run('node', ['bin/sdevhost.mjs', v2file]));
-    const cl = lines(classic(wide));
-    check('classic: integers wider than 32 bits', cl === '4294967298\n1099511627776', cl);
-    console.log(seed === cl ? 'note the seed VM now agrees on integers wider than 32 bits: move this case into the suites'
-      : `known the seed VM keeps 32-bit integers: v2 printed ${JSON.stringify(seed)} where classic printed ${JSON.stringify(cl)}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
