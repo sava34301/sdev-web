@@ -4,7 +4,7 @@
 > machine, native backend, standard library, machine-learning stack, hardware,
 > GIS, tooling, and the full generated reference tables.
 >
-> Created by **Sava Milanov**. Generated on 2026-12-21 by
+> Created by **Sava Milanov**. Generated on 2026-12-24 by
 > `scripts/build-ultimate-docs.mjs`. Do not edit by hand — edit the source
 > guides or the implementation and re-run the generator.
 
@@ -412,7 +412,7 @@ set E  to 2.718281828459045
 
 | Type    | Example                     | Notes                                   |
 | ------- | --------------------------- | --------------------------------------- |
-| number  | `42`, `-7`                  | 32-bit signed integers                  |
+| number  | `42`, `-7`                  | 64-bit signed integers                  |
 | float   | `3.14`, `-0.5`, `2.0`       | IEEE-754 doubles                        |
 | text    | `"hello"`, `'hello'`        | byte strings                            |
 | truth   | `true`, `false`             | compiled values — storable and passable |
@@ -422,8 +422,9 @@ set E  to 2.718281828459045
 
 ##### Numbers
 
-Integer literals are 32-bit signed. All of `+ - * / %` work on them, and `/`
-is integer division:
+Integers are 64-bit signed, and arithmetic wraps around past
+9223372036854775807 as it does on the processor. All of `+ - * / %` work on
+them, and `/` is integer division:
 
 ```sdev
 say 7 / 2        # 3
@@ -2357,7 +2358,7 @@ All three print:
 
 - `poke8(buf + 4, 300)` keeps only the low 8 bits, so 44 is stored.
 - `bit_and`, `bit_or`, `bit_xor`, `bit_not`, `bit_shl` and `bit_shr` work on whole words.
-- **How big a number can be depends on where it runs**, not on the version: 64 bits on bare metal and in x86-64 programs, up to 2^53 in the browser and Python runtimes (classic and `sdev:ai`), and 32 bits on the seed VM that runs v2 in the IDE and in `sdev run`. A program that keeps its values, addresses and `poke64` data within 32 bits prints the same everywhere; `npm run test:lowlevel-parity` reports the difference for wider values.
+- **How big a number can be depends on where it runs**, not on the version: every v2 runtime — the seed VM that runs v2 in the IDE and in `sdev run`, `bin/sdev-vm`, x86-64 programs and bare metal — uses 64-bit integers that wrap around, while the browser and Python runtimes (classic and `sdev:ai`) are exact up to 2^53. A program whose values, addresses and `poke64` data stay within 2^53 prints the same everywhere; `npm run test:int64` checks that the 64-bit runtimes wrap identically.
 - `ram_take` memory is never freed. For memory you give back, build an [arena or pool](#arenas-and-pools) on top of it.
 - On bare metal, an address is a real address: `peek32(0x0900_0018)` reads the UART's flag register on QEMU's `virt` board. Hosted, any address works and starts as zero.
 - `barrier()` makes earlier reads and writes finish before later ones. `asm("…")`, `sysreg_read("name")`, `sysreg_write("name", v)` and `link_addr("symbol")` reach the processor directly; hosted runtimes simulate them so the same code runs (see the [reference](../02-language/low-level-reference.md)).
@@ -10512,6 +10513,32 @@ in milestone order.)
 
 
 
+**64-bit integers (seed VM, zero-host C VM, both compilers) — shipped:**
+- **Cells are 8 bytes.** Every value the seed VM holds — operand stack,
+  globals, locals, list items, tome values and closure captures — is a
+  64-bit cell. An integer is a signed 64-bit number that wraps around like
+  x86-64 and bare metal; a string, list, tome, float box or closure is an
+  address in the low 32 bits (memory is little-endian, so `i32.load` of a
+  cell reads it). Lists are `[u32 length | 8-byte items…]`, tome entries
+  are 16-byte (key, value) pairs, closures `[magic | target | ncaps |
+  8-byte caps…]`. Frames keep their 32-bit `ret_ip` and `saved_fp` words.
+- **Layout:** globals `0x10000..0x107FF` (256 × 8), float-to-text scratch
+  `0x10800..0x10FFF`, handler stack `0x13000`, code `0x1C000..0xFFFFF`,
+  operand stack `0x100000`, call stack `0x140000`, heap `0x200000`.
+- **New opcode** `PUSH_I64 0x06` with an eight-byte little-endian operand.
+  Both compilers emit `PUSH_I32` when a literal fits in 32 bits (so such
+  programs compile to the same bytes as before) and `PUSH_I64` otherwise,
+  reading the literal exactly and wrapping it to 64 bits; their output
+  stays byte-identical. The host import is `host_say_i64` (JS hosts get a
+  BigInt) and `sdev_version()` is 500.
+- `src/lang-bridge/native/sdev-vm.c` (`bin/sdev-vm`) mirrors all of it,
+  doing arithmetic unsigned so it wraps like WebAssembly; its bytecode
+  containers are `SDEVC5` and it still runs `SDEVC4` files.
+  `lang/runtime/vm.sdev`, the VM written in SDEV, runs `PUSH_I64` too.
+- `npm run test:int64` runs one wraparound program on the seed VM, the C
+  VM, an x86-64 binary and both bare-metal targets and checks the
+  compilers' bytes. Classic and Python runtimes stay exact up to 2^53.
+
 **Milestone 6 (floats + math opcodes) — shipped:**
 - **Representation:** boxed f64. A float lives on the heap as an 8-byte
   cell; the stack cell holds the pointer. Existing i32 opcodes are
@@ -12098,7 +12125,7 @@ SDEV runs **zero-host** on native OS processes without Node.js, V8, or a WebAsse
 ./bin/sdev-vm program.sdev [args...]
 ./bin/sdev-vm run program.sdev [args...]
 
-# Compile to an SDEVC4 bytecode container and execute it
+# Compile to an SDEVC5 bytecode container (SDEVC4 files still run) and execute it
 ./bin/sdev-vm compile program.sdev -o program.sdevc
 ./bin/sdev-vm run-bc program.sdevc [args...]
 
@@ -12179,8 +12206,8 @@ Verified by `node scripts/run-ts.mjs tests/ts/test-native-pe.ts` and `npm run te
 ./bin/sdev eval [--v1|--cortex] "<code>"  # Evaluate an inline v2/v1/Cortex snippet
 ./bin/sdev native [--v1|--cortex] p.sdev  # Compile v2, v1, or Cortex to a static Linux x86-64 ELF binary
 ./bin/sdev-cortexc lower lang/cortex/compiler/cortexc.sdev # Bare-metal zero-libc ELF Cortex compiler
-./bin/sdev compile [--v1] p.sdev -o a.sdevc # Compile v2 or v1 to an SDEVC4 bytecode container
-./bin/sdev run-bc a.sdevc                 # Execute an SDEVC4 bytecode container
+./bin/sdev compile [--v1] p.sdev -o a.sdevc # Compile v2 or v1 to an SDEVC5 bytecode container
+./bin/sdev run-bc a.sdevc                 # Execute an SDEVC5 (or SDEVC4) bytecode container
 ./bin/sdev pe app.exe 0                   # Emit a standalone Windows x86-64 PE32+ (.exe)
 ./bin/sdev check [--v1] program.sdev      # Validate syntax, arity, and symbols
 ./bin/sdev disasm [--v1] program.sdev     # Disassemble compiled v2/v1 bytecode
@@ -16703,7 +16730,8 @@ SDEV maintains extensive test coverage across the language parser, compiler, sta
 | **WASM Runtime** | `npm run test:wasm-runtime` | Tests WebAssembly compiler target execution. |
 | **Native Backend** | `npm run test:native` | Executes native x86-64 GNU assembler/linker tests in WSL/Linux. |
 | **MCP Deployment** | `node --test scripts/test-mcp-deployment.mjs` | Ensures `supabase/functions/mcp/index.ts` uses portable imports only. |
-| **Low-Level Parity** | `npm run test:lowlevel-parity` | Runs the low-level suite in v2 (seed VM, x86-64), classic (browser, Python, `sdev native`'s v2 translation), `!#ai` and two personal dialects (one renames every hardware word); output and error messages must match. Also checks every low-level function is on every surface (runtimes, suites, bare-metal cases, dialect catalog, API registry, VS Code grammar) and reports the seed VM's 32-bit integers as a known difference. Change `lang/stdlib/v2/hw\|irq\|tasks\|atomic\|alloc\|ffi.sdev`, `src/lang/builtins/lowlevel.ts` and `public/sdev-interpreter.py` together. |
+| **Low-Level Parity** | `npm run test:lowlevel-parity` | Runs the low-level suite in v2 (seed VM, x86-64), classic (browser, Python, `sdev native`'s v2 translation), `!#ai` and two personal dialects (one renames every hardware word); output and error messages must match. Also checks every low-level function is on every surface (runtimes, suites, bare-metal cases, dialect catalog, API registry, VS Code grammar). Change `lang/stdlib/v2/hw\|irq\|tasks\|atomic\|alloc\|ffi.sdev`, `src/lang/builtins/lowlevel.ts` and `public/sdev-interpreter.py` together. |
+| **64-bit Integers** | `npm run test:int64` | Runs one wraparound program (literals past 2^31, 2^53 and 2^64, `+ - * / %`, compares, `abs`/`min`/`max`, `str`, `f2i`, lists, `sum`, functions) on the seed VM, `bin/sdev-vm`, an x86-64 binary and both bare-metal targets on QEMU, and checks the reference and self-hosted compilers emit the same bytes (with `PUSH_I64`). Missing tools are skipped. Change `seed.wat`, `sdev-vm.c`, both compilers and the native backends together. |
 | **Low-Level Docs** | `npm run test:lowlevel-docs` | Runs every example in [Low-level SDEV](../02-language/low-level-sdev.md) and the [bare-metal guide](../06-compiler-and-internals/bare-metal-guide.md) on every runtime its version has (QEMU too, when a cross toolchain is installed), and checks the generated [function reference](../02-language/low-level-reference.md) is current (`npm run docs:lowlevel` rewrites it). |
 | **Shapes** | `npm run test:shapes` | The JavaScript and SDEV shape passes (`src/lang-bridge/shapes.mjs`, `lang/compiler/shapes.sdev`) must produce byte-identical text. |
 | **Bare Metal** | `npm run test:native-aarch64 && npm run test:native-riscv64` | Boots every case on QEMU `virt` and checks hosted parity; `npm run bench:native -- --check` guards code-generation speed. |
@@ -19386,12 +19414,12 @@ the module that installs it.
 | Range | Region |
 | --- | --- |
 | `0x00000..0x0FFFF` | string pool  (utf-8 blobs, length-prefixed u32; 64 KiB) |
-| `0x10000..0x103FF` | global variable slots (256 slots × 4 bytes) |
-| `0x10400..0x10BFF` | float-to-text scratch (F2S) |
+| `0x10000..0x107FF` | global variable slots (256 slots × 8 bytes) |
+| `0x10800..0x10FFF` | float-to-text scratch (F2S) |
 | `0x13000..0x13FFF` | error-handler stack |
-| `0x14000..0x17FFF` | operand stack (u32 cells; sp grows up) |
-| `0x18000..0x1BFFF` | call stack (frames of ret_ip, saved_fp, locals…) |
 | `0x1C000..0xFFFFF` | bytecode program (u8 stream, up to 912 KiB; CALL's |
+| `0x100000..0x13FFFF` | operand stack (64-bit cells; sp grows up; 256 KiB) |
+| `0x140000..0x1FFFFF` | call stack (frames of ret_ip, saved_fp, then 64-bit |
 
 
 ### Seed VM opcode table
@@ -19402,7 +19430,8 @@ follow the opcode byte directly in the bytecode stream.
 
 | Opcode | Mnemonic | Behaviour |
 | --- | --- | --- |
-| `0x01` | `PUSH_I32` | Operands `<i32 LE>`. push signed 32-bit constant |
+| `0x01` | `PUSH_I32` | Operands `<i32 LE>`. push signed 32-bit constant (sign-extended) |
+| `0x06` | `PUSH_I64` | Operands `<i64 LE>`. push signed 64-bit constant |
 | `0x02` | `PUSH_STR` | Operands `<u16 idx LE>`. push interned string handle (pool offset) |
 | `0x03` | `LOAD` | Operands `<u8 slot>`. push global variable value |
 | `0x04` | `STORE` | Operands `<u8 slot>`. pop into global variable |
@@ -19421,7 +19450,7 @@ follow the opcode byte directly in the bytecode stream.
 | `0x30` | `NOT` | Seed VM instruction. |
 | `0x40` | `JMP` | Operands `<i16 off LE>`. unconditional relative jump |
 | `0x41` | `JZ` | Operands `<i16 off LE>`. pop; jump if zero |
-| `0x50` | `SAY_I32` | pop int; host prints it |
+| `0x50` | `SAY_I32` | pop int; host prints it (host_say_i64) |
 | `0x51` | `SAY_STR` | pop string handle; host prints pool[handle] |
 | `0x60` | `CALL` | Operands `<u16 target>`. <u8 n_args>   allocate frame, copy args, jump |
 | `0x61` | `RET` | pop retval, restore ip+fp, push retval |
@@ -19476,7 +19505,7 @@ follow the opcode byte directly in the bytecode stream.
 | `0xFF` | `HALT` | Seed VM instruction. |
 
 
-### sdev-written source index (205 files, 2418 functions)
+### sdev-written source index (205 files, 2422 functions)
 
 Every function defined in sdev itself — the self-hosted compiler, the parity
 agent, and the standard library.
@@ -19729,58 +19758,59 @@ Stage-0 Bootstrap Compiler — authored in SDEV. A minimal, self-contained boots
 
 SDEV WebAssembly Seed VM Specification & Binary Emitter — authored in SDEV. Defines the canonical binary layout and opcode tables of the SDEV Seed VM, and provides binary WebAssembly (.wasm) emission helpers (LEB128, section builders) written in 100% pure SDEV.
 
-48 functions.
+49 functions.
 
 | Function | Parameters | What it does | Returns | Line |
 | --- | --- | --- | --- | --- |
-| `seed_mem_string_pool_base` | _none_ | Part of the Memory Layout Constants section of this module. | `0` | 15 |
-| `seed_mem_code_base` | _none_ | Part of the Memory Layout Constants section of this module. | `114688` | 19 |
-| `op_push_i32` | _none_ | Part of the Opcode Constants section of this module. | `1` | 25 |
-| `op_push_str` | _none_ | Part of the Opcode Constants section of this module. | `2` | 29 |
-| `op_load` | _none_ | Part of the Opcode Constants section of this module. | `3` | 33 |
-| `op_store` | _none_ | Part of the Opcode Constants section of this module. | `4` | 37 |
-| `op_pop` | _none_ | Part of the Opcode Constants section of this module. | `5` | 41 |
-| `op_add` | _none_ | Part of the Opcode Constants section of this module. | `16` | 45 |
-| `op_sub` | _none_ | Part of the Opcode Constants section of this module. | `17` | 49 |
-| `op_mul` | _none_ | Part of the Opcode Constants section of this module. | `18` | 53 |
-| `op_div` | _none_ | Part of the Opcode Constants section of this module. | `19` | 57 |
-| `op_mod` | _none_ | Part of the Opcode Constants section of this module. | `20` | 61 |
-| `op_eq` | _none_ | Part of the Opcode Constants section of this module. | `32` | 65 |
-| `op_ne` | _none_ | Part of the Opcode Constants section of this module. | `33` | 69 |
-| `op_lt` | _none_ | Part of the Opcode Constants section of this module. | `34` | 73 |
-| `op_gt` | _none_ | Part of the Opcode Constants section of this module. | `35` | 77 |
-| `op_le` | _none_ | Part of the Opcode Constants section of this module. | `36` | 81 |
-| `op_ge` | _none_ | Part of the Opcode Constants section of this module. | `37` | 85 |
-| `op_not` | _none_ | Part of the Opcode Constants section of this module. | `48` | 89 |
-| `op_jmp` | _none_ | Part of the Opcode Constants section of this module. | `64` | 93 |
-| `op_jz` | _none_ | Part of the Opcode Constants section of this module. | `65` | 97 |
-| `op_say_i32` | _none_ | Part of the Opcode Constants section of this module. | `80` | 101 |
-| `op_say_str` | _none_ | Part of the Opcode Constants section of this module. | `81` | 105 |
-| `op_call` | _none_ | Part of the Opcode Constants section of this module. | `96` | 109 |
-| `op_ret` | _none_ | Part of the Opcode Constants section of this module. | `97` | 113 |
-| `op_enter` | _none_ | Part of the Opcode Constants section of this module. | `98` | 117 |
-| `op_load_loc` | _none_ | Part of the Opcode Constants section of this module. | `99` | 121 |
-| `op_store_loc` | _none_ | Part of the Opcode Constants section of this module. | `100` | 125 |
-| `op_alloc` | _none_ | Part of the Opcode Constants section of this module. | `112` | 129 |
-| `op_newlist` | _none_ | Part of the Opcode Constants section of this module. | `128` | 133 |
-| `op_lget` | _none_ | Part of the Opcode Constants section of this module. | `129` | 137 |
-| `op_lset` | _none_ | Part of the Opcode Constants section of this module. | `130` | 141 |
-| `op_len` | _none_ | Part of the Opcode Constants section of this module. | `131` | 145 |
-| `op_sget` | _none_ | Part of the Opcode Constants section of this module. | `132` | 149 |
-| `op_i2s` | _none_ | Part of the Opcode Constants section of this module. | `135` | 153 |
-| `op_chr` | _none_ | Part of the Opcode Constants section of this module. | `136` | 157 |
-| `op_lnew` | _none_ | Part of the Opcode Constants section of this module. | `137` | 161 |
-| `op_tnew` | _none_ | Part of the Opcode Constants section of this module. | `138` | 165 |
-| `op_tset` | _none_ | Part of the Opcode Constants section of this module. | `139` | 169 |
-| `op_tget` | _none_ | Part of the Opcode Constants section of this module. | `140` | 173 |
-| `op_thas` | _none_ | Part of the Opcode Constants section of this module. | `141` | 177 |
-| `op_tkeys` | _none_ | Part of the Opcode Constants section of this module. | `142` | 181 |
-| `op_tvals` | _none_ | Part of the Opcode Constants section of this module. | `143` | 185 |
-| `op_streq` | _none_ | Part of the Opcode Constants section of this module. | `144` | 189 |
-| `op_strcat` | _none_ | Part of the Opcode Constants section of this module. | `145` | 193 |
-| `op_halt` | _none_ | Part of the Opcode Constants section of this module. | `255` | 197 |
-| `wasm_magic_bytes` | _none_ | Part of the WebAssembly Binary Header & LEB128 Encoding section of this module. | `out` | 203 |
-| `leb128_encode_u32` | `val` | Encodes an unsigned integer into unsigned LEB128 byte sequence | `res` | 217 |
+| `seed_mem_string_pool_base` | _none_ | Part of the Memory Layout Constants section of this module. | `0` | 18 |
+| `seed_mem_code_base` | _none_ | Part of the Memory Layout Constants section of this module. | `114688` | 22 |
+| `op_push_i32` | _none_ | Part of the Opcode Constants section of this module. | `1` | 28 |
+| `op_push_i64` | _none_ | PUSH_I64 <eight little-endian bytes>: an integer outside the i32 range. | `6` | 33 |
+| `op_push_str` | _none_ | Part of the Opcode Constants section of this module. | `2` | 37 |
+| `op_load` | _none_ | Part of the Opcode Constants section of this module. | `3` | 41 |
+| `op_store` | _none_ | Part of the Opcode Constants section of this module. | `4` | 45 |
+| `op_pop` | _none_ | Part of the Opcode Constants section of this module. | `5` | 49 |
+| `op_add` | _none_ | Part of the Opcode Constants section of this module. | `16` | 53 |
+| `op_sub` | _none_ | Part of the Opcode Constants section of this module. | `17` | 57 |
+| `op_mul` | _none_ | Part of the Opcode Constants section of this module. | `18` | 61 |
+| `op_div` | _none_ | Part of the Opcode Constants section of this module. | `19` | 65 |
+| `op_mod` | _none_ | Part of the Opcode Constants section of this module. | `20` | 69 |
+| `op_eq` | _none_ | Part of the Opcode Constants section of this module. | `32` | 73 |
+| `op_ne` | _none_ | Part of the Opcode Constants section of this module. | `33` | 77 |
+| `op_lt` | _none_ | Part of the Opcode Constants section of this module. | `34` | 81 |
+| `op_gt` | _none_ | Part of the Opcode Constants section of this module. | `35` | 85 |
+| `op_le` | _none_ | Part of the Opcode Constants section of this module. | `36` | 89 |
+| `op_ge` | _none_ | Part of the Opcode Constants section of this module. | `37` | 93 |
+| `op_not` | _none_ | Part of the Opcode Constants section of this module. | `48` | 97 |
+| `op_jmp` | _none_ | Part of the Opcode Constants section of this module. | `64` | 101 |
+| `op_jz` | _none_ | Part of the Opcode Constants section of this module. | `65` | 105 |
+| `op_say_i32` | _none_ | Part of the Opcode Constants section of this module. | `80` | 109 |
+| `op_say_str` | _none_ | Part of the Opcode Constants section of this module. | `81` | 113 |
+| `op_call` | _none_ | Part of the Opcode Constants section of this module. | `96` | 117 |
+| `op_ret` | _none_ | Part of the Opcode Constants section of this module. | `97` | 121 |
+| `op_enter` | _none_ | Part of the Opcode Constants section of this module. | `98` | 125 |
+| `op_load_loc` | _none_ | Part of the Opcode Constants section of this module. | `99` | 129 |
+| `op_store_loc` | _none_ | Part of the Opcode Constants section of this module. | `100` | 133 |
+| `op_alloc` | _none_ | Part of the Opcode Constants section of this module. | `112` | 137 |
+| `op_newlist` | _none_ | Part of the Opcode Constants section of this module. | `128` | 141 |
+| `op_lget` | _none_ | Part of the Opcode Constants section of this module. | `129` | 145 |
+| `op_lset` | _none_ | Part of the Opcode Constants section of this module. | `130` | 149 |
+| `op_len` | _none_ | Part of the Opcode Constants section of this module. | `131` | 153 |
+| `op_sget` | _none_ | Part of the Opcode Constants section of this module. | `132` | 157 |
+| `op_i2s` | _none_ | Part of the Opcode Constants section of this module. | `135` | 161 |
+| `op_chr` | _none_ | Part of the Opcode Constants section of this module. | `136` | 165 |
+| `op_lnew` | _none_ | Part of the Opcode Constants section of this module. | `137` | 169 |
+| `op_tnew` | _none_ | Part of the Opcode Constants section of this module. | `138` | 173 |
+| `op_tset` | _none_ | Part of the Opcode Constants section of this module. | `139` | 177 |
+| `op_tget` | _none_ | Part of the Opcode Constants section of this module. | `140` | 181 |
+| `op_thas` | _none_ | Part of the Opcode Constants section of this module. | `141` | 185 |
+| `op_tkeys` | _none_ | Part of the Opcode Constants section of this module. | `142` | 189 |
+| `op_tvals` | _none_ | Part of the Opcode Constants section of this module. | `143` | 193 |
+| `op_streq` | _none_ | Part of the Opcode Constants section of this module. | `144` | 197 |
+| `op_strcat` | _none_ | Part of the Opcode Constants section of this module. | `145` | 201 |
+| `op_halt` | _none_ | Part of the Opcode Constants section of this module. | `255` | 205 |
+| `wasm_magic_bytes` | _none_ | Part of the WebAssembly Binary Header & LEB128 Encoding section of this module. | `out` | 211 |
+| `leb128_encode_u32` | `val` | Encodes an unsigned integer into unsigned LEB128 byte sequence | `res` | 225 |
 
 #### `lang/bridge/self_bridge.sdev`
 
@@ -19868,7 +19898,7 @@ SDEV Builtins Subsystem — Time, Type Introspection, Math & Host I/O (sdev-zero
 
 SDEV self-hosted codegen (Milestone 5g). Compiles SDEV source to real seed-VM bytecode, entirely in SDEV. Emits the byte stream to a global buffer `bc` whose cell 0 holds the current byte count and cells 1..count hold the bytes. The scripts/test-self- codegen.mjs driver harvests the buffer via `say`, reconstructs it as a Uint8Array, feeds it into a fresh seed WASM instance, and verifies the executed output matches the JS bootstrap compiler's output. Grammar this milestone covers: program := stmt* stmt    := 'say' expr | 'set' IDENT 'to' expr | 'if' expr NL block ('else' NL block)? 'end' | 'while' expr NL block 'end' | 'to' IDENT ('with' IDENT*)? NL block 'end' | 'return' expr? block   := stmt*                              (until 'else' or 'end') expr    := cmp cmp     := add ( ('is' | 'is' 'not' | '<' | '>' | '<=' | '>=') add )? add     := mul (('+'|'-') mul)* mul     := atom (('*'|'/') atom)* atom    := INT | IDENT                              (variable load) | IDENT '(' args? ')'                (function call / builtin) | '(' expr ')' Restriction: functions must be defined before their call sites — the self-hosted compiler emits function bodies inline, bracketed by a JMP that skips over them, and records each body's byte offset in a global table. Forward references / mutual recursion land in a later milestone.
 
-68 functions.
+70 functions.
 
 | Function | Parameters | What it does | Returns | Line |
 | --- | --- | --- | --- | --- |
@@ -19891,55 +19921,57 @@ SDEV self-hosted codegen (Milestone 5g). Compiles SDEV source to real seed-VM by
 | `emit_byte` | `b` | Appends one byte to the bytecode buffer being built. | `0` | 390 |
 | `intern_str` | `s` | Interns a string literal into the pool and returns its handle, reusing duplicates. | `0` | 410 |
 | `emit_i32` | `v` | Appends a little-endian 32-bit operand to the bytecode buffer. | `0` | 448 |
-| `placeholder16` | _none_ | Reserve a two-byte i16 placeholder and return the byte offset at which it starts (0-indexed, list cell = pos + 1). | `p` | 461 |
-| `patch_i16` | `pos target` | Patch a two-byte i16 at byte offset `pos` so a JZ/JMP jumps to byte offset `target`. Offsets are relative to the end of the instruction (pos + 2). Negative offsets get two's-complement 16-bit encoding. | `0` | 471 |
-| `intern_name` | `name` | Interns an identifier and returns its global slot index, allocating on first sight. | `k - 1` | 503 |
-| `find_local` | `name` | Looks up a local variable in the current frame, returning its slot or -1. | `k - 1` | 524 |
-| `add_local` | `name` | Allocates a new local slot in the current function frame. | `loc_names[0] - 1` | 536 |
-| `find_fn` | `name` | Looks up a declared function by name, returning its index or -1. | `k - 1` | 551 |
-| `emit_load_ident` | `name` | Emits `LOAD_LOC` for a local or `LOAD` for a global, whichever the name resolves to. | `0` | 570 |
-| `emit_store_ident` | `name` | Emits `STORE_LOC` or `STORE` for an assignment target. | `0` | 592 |
-| `set_ident_type` | `name t` | Milestone 5t: retype an existing variable without emitting anything — used when `set t[k] to "s"` promotes a tome from int-valued to string-valued so later reads pick SAY_STR. | `0` | 617 |
-| `check_arity` | `name got want` | Part of the call emission (built-ins first, then user functions) section of this module. | `0` | 638 |
-| `emit_call` | `name nargs` | Emits the argument pushes plus the `CALL` instruction for a function call. | `0` | 647 |
-| `add_pending` | `name patch_pos` | Record a call or ref site whose target is patched once every offset is known. | `0` | 1006 |
-| `emit_ref` | `name` | Milestone 5w: `ref NAME` pushes a function value — the callee's code offset as a plain i32. Unknown offsets reuse the pending-call table; the resolver tells the two site shapes apart by looking at the opcode byte that precedes the patch position (0x60 CALL → u16 target, otherwise 0x01 PUSH_I32 → i32 target). | `0` | 1024 |
-| `check_target16` | `target` | CALL and CLOSURE carry an unsigned 16-bit code offset in the seed VM. | `0` | 1048 |
-| `resolve_pending_calls` | _none_ | Back-patch every deferred CALL now that all function offsets are known. | `0` | 1056 |
-| `patch_breaks` | `target` | Part of the Milestone 5s: loop-exit patch tables section of this module. | `0` | 1087 |
-| `patch_conts` | `target` | Part of the Milestone 5s: loop-exit patch tables section of this module. | `0` | 1114 |
-| `blank_tok` | `i` | Part of the Milestone 5y: kinds (classes) section of this module. | `0` | 1151 |
-| `prev_word_is` | `j w` | Part of the Milestone 5y: kinds (classes) section of this module. | `0` | 1156 |
-| `is_kind_opener` | `j` | Part of the Milestone 5y: kinds (classes) section of this module. | `0` | 1176 |
-| `desugar_kinds` | _none_ | Part of the Milestone 5y: kinds (classes) section of this module. | _no explicit yield_ | 1229 |
-| `emit_new` | `cname` | `new NAME` — TNEW sized to the method count, then one PUSH_STR / function value / TSET triple per method, in declaration order. | `0` | 1398 |
-| `method_ret_type` | `name` | A method call is string-typed when ANY kind declares a method of that name returning a string — mirrors the bootstrap oracle's name-based rule. | `1` | 1443 |
-| `emit_member_key` | `name` | Emit PUSH_STR for a member name (shared by field reads, writes and calls). | `0` | 1461 |
-| `is_op_c` | `pos c` | True when the character can begin an operator token. | `0` | 1472 |
-| `is_ident_word` | `pos w` | True when the token text is a plain identifier rather than a keyword. | `0` | 1484 |
-| `float_literal` | `digits scale` | exact float literals The double nearest digits / 10^scale (ties to even), exactly as JavaScript's parser reads the literal. Up to 15 digits and 22 fractional places both operands are exact doubles, so one division is correctly rounded; longer literals divide big integers (16-bit limbs, least significant first, the limb count in [0]) — the VM's integers are 32-bit. | `m / p` | 1507 |
-| `fl_big` | `cap v` | Part of the exact float literals section of this module. | `b` | 1583 |
-| `fl_mul_add` | `b m add` | b = b · m + add, for m and add below 2^15. | `0` | 1594 |
-| `fl_bitlen` | `b` | Part of the exact float literals section of this module. | `0` | 1610 |
-| `fl_shl` | `b sh cap` | A new big integer b · 2^sh. | `r` | 1624 |
-| `fl_cmp` | `a b` | Part of the exact float literals section of this module. | `1` | 1659 |
-| `fl_sub` | `a b` | a = a - b, for a >= b. | `0` | 1680 |
-| `fl_shr1` | `b` | b = b / 2 (b is even wherever this is used). | `0` | 1704 |
-| `parse_atom` | `pos` | Parses the tightest-binding expression: literal, identifier, call, index, or parenthesised group. | `pos + 1` | 1720 |
-| `parse_postfix` | `pos` | Postfix indexing: after an atom, chain any number of `[ EXPR ]` reads, each emitting an LGET. | _no explicit yield_ | 2137 |
-| `parse_unary` | `pos` | Milestone 5r: unary layer. `-x` compiles exactly like the bootstrap oracle does — PUSH_I32 0, the operand, then SUB — so byte identity is preserved. Postfix indexing binds tighter than the unary minus. | `pos` | 2216 |
-| `parse_mul` | `pos` | Parses the multiplication / division / modulo precedence level. | `pos` | 2236 |
-| `is_list_lit_span` | `s e` | 1 when tokens s .. e-1 are exactly one list literal `[ ... ]`. | `0` | 2280 |
-| `parse_add` | `pos` | Parses the addition / subtraction precedence level. | _no explicit yield_ | 2304 |
-| `parse_cmp` | `pos` | Comparisons: `is`, `is not`, `<`, `>`, `<=`, `>=`. Two-char `<=` / `>=` are pre-folded by the driver's lexer into sentinel punctuation codes 300 / 301. Every comparison yields an int (0 / 1). When both operands are floats, `is`, `<` and `>` use the FEQ / FLT / FGT opcodes. | `pos` | 2396 |
-| `parse_not` | `pos` | Part of the and  := not ('and' not) section of this module. | `pos` | 2520 |
-| `parse_and` | `pos` | Part of the and  := not ('and' not) section of this module. | `pos` | 2530 |
-| `parse_or` | `pos` | Part of the and  := not ('and' not) section of this module. | `pos` | 2556 |
-| `parse_expr` | `pos` | Part of the and  := not ('and' not) section of this module. | `parse_or(pos)` | 2581 |
-| `skip_nl` | `pos` | Advances the cursor past newline tokens so statements may be separated freely. | `pos` | 2587 |
-| `parse_block` | `pos` | Parse a sequence of statements until `else`, `rescue`, `end`, or EOF. | `pos` | 2604 |
-| `parse_params` | `pos` | Parse the parameter list of a `to NAME with p1 p2 ...` declaration and push each param into loc_names. Returns (new_pos, n_params) packed into a two-cell scratch list. Since SDEV functions can only return one value, we return new_pos and stash n_params in a global scratch cell. | `pos` | 2639 |
-| `parse_stmt` | `pos` | Parses one statement and emits its bytecode: binding, assignment, control flow, or expression. | `pos` | 2661 |
+| `emit_int` | `v` | An integer literal: PUSH_I32 when it fits in 32 bits, otherwise PUSH_I64 with all eight little-endian bytes (the lexer's value already wrapped to 64 bits, as the reference compiler's BigInt.asIntN(64) does). | `emit_le(v, 4)` | 462 |
+| `emit_le` | `v n` | The low `n` bytes of `v`, little-endian, two's complement for negatives. | `0` | 472 |
+| `placeholder16` | _none_ | Reserve a two-byte i16 placeholder and return the byte offset at which it starts (0-indexed, list cell = pos + 1). | `p` | 488 |
+| `patch_i16` | `pos target` | Patch a two-byte i16 at byte offset `pos` so a JZ/JMP jumps to byte offset `target`. Offsets are relative to the end of the instruction (pos + 2). Negative offsets get two's-complement 16-bit encoding. | `0` | 498 |
+| `intern_name` | `name` | Interns an identifier and returns its global slot index, allocating on first sight. | `k - 1` | 530 |
+| `find_local` | `name` | Looks up a local variable in the current frame, returning its slot or -1. | `k - 1` | 551 |
+| `add_local` | `name` | Allocates a new local slot in the current function frame. | `loc_names[0] - 1` | 563 |
+| `find_fn` | `name` | Looks up a declared function by name, returning its index or -1. | `k - 1` | 578 |
+| `emit_load_ident` | `name` | Emits `LOAD_LOC` for a local or `LOAD` for a global, whichever the name resolves to. | `0` | 597 |
+| `emit_store_ident` | `name` | Emits `STORE_LOC` or `STORE` for an assignment target. | `0` | 619 |
+| `set_ident_type` | `name t` | Milestone 5t: retype an existing variable without emitting anything — used when `set t[k] to "s"` promotes a tome from int-valued to string-valued so later reads pick SAY_STR. | `0` | 644 |
+| `check_arity` | `name got want` | Part of the call emission (built-ins first, then user functions) section of this module. | `0` | 665 |
+| `emit_call` | `name nargs` | Emits the argument pushes plus the `CALL` instruction for a function call. | `0` | 674 |
+| `add_pending` | `name patch_pos` | Record a call or ref site whose target is patched once every offset is known. | `0` | 1033 |
+| `emit_ref` | `name` | Milestone 5w: `ref NAME` pushes a function value — the callee's code offset as a plain i32. Unknown offsets reuse the pending-call table; the resolver tells the two site shapes apart by looking at the opcode byte that precedes the patch position (0x60 CALL → u16 target, otherwise 0x01 PUSH_I32 → i32 target). | `0` | 1051 |
+| `check_target16` | `target` | CALL and CLOSURE carry an unsigned 16-bit code offset in the seed VM. | `0` | 1075 |
+| `resolve_pending_calls` | _none_ | Back-patch every deferred CALL now that all function offsets are known. | `0` | 1083 |
+| `patch_breaks` | `target` | Part of the Milestone 5s: loop-exit patch tables section of this module. | `0` | 1114 |
+| `patch_conts` | `target` | Part of the Milestone 5s: loop-exit patch tables section of this module. | `0` | 1141 |
+| `blank_tok` | `i` | Part of the Milestone 5y: kinds (classes) section of this module. | `0` | 1178 |
+| `prev_word_is` | `j w` | Part of the Milestone 5y: kinds (classes) section of this module. | `0` | 1183 |
+| `is_kind_opener` | `j` | Part of the Milestone 5y: kinds (classes) section of this module. | `0` | 1203 |
+| `desugar_kinds` | _none_ | Part of the Milestone 5y: kinds (classes) section of this module. | _no explicit yield_ | 1256 |
+| `emit_new` | `cname` | `new NAME` — TNEW sized to the method count, then one PUSH_STR / function value / TSET triple per method, in declaration order. | `0` | 1425 |
+| `method_ret_type` | `name` | A method call is string-typed when ANY kind declares a method of that name returning a string — mirrors the bootstrap oracle's name-based rule. | `1` | 1470 |
+| `emit_member_key` | `name` | Emit PUSH_STR for a member name (shared by field reads, writes and calls). | `0` | 1488 |
+| `is_op_c` | `pos c` | True when the character can begin an operator token. | `0` | 1499 |
+| `is_ident_word` | `pos w` | True when the token text is a plain identifier rather than a keyword. | `0` | 1511 |
+| `float_literal` | `digits scale` | exact float literals The double nearest digits / 10^scale (ties to even), exactly as JavaScript's parser reads the literal. Up to 15 digits and 22 fractional places both operands are exact doubles, so one division is correctly rounded; longer literals divide big integers (16-bit limbs, least significant first, the limb count in [0]), whose products stay exact at any integer width. | `m / p` | 1534 |
+| `fl_big` | `cap v` | Part of the exact float literals section of this module. | `b` | 1610 |
+| `fl_mul_add` | `b m add` | b = b · m + add, for m and add below 2^15. | `0` | 1621 |
+| `fl_bitlen` | `b` | Part of the exact float literals section of this module. | `0` | 1637 |
+| `fl_shl` | `b sh cap` | A new big integer b · 2^sh. | `r` | 1651 |
+| `fl_cmp` | `a b` | Part of the exact float literals section of this module. | `1` | 1686 |
+| `fl_sub` | `a b` | a = a - b, for a >= b. | `0` | 1707 |
+| `fl_shr1` | `b` | b = b / 2 (b is even wherever this is used). | `0` | 1731 |
+| `parse_atom` | `pos` | Parses the tightest-binding expression: literal, identifier, call, index, or parenthesised group. | `pos + 1` | 1747 |
+| `parse_postfix` | `pos` | Postfix indexing: after an atom, chain any number of `[ EXPR ]` reads, each emitting an LGET. | _no explicit yield_ | 2163 |
+| `parse_unary` | `pos` | Milestone 5r: unary layer. `-x` compiles exactly like the bootstrap oracle does — PUSH_I32 0, the operand, then SUB — so byte identity is preserved. Postfix indexing binds tighter than the unary minus. | `pos` | 2242 |
+| `parse_mul` | `pos` | Parses the multiplication / division / modulo precedence level. | `pos` | 2262 |
+| `is_list_lit_span` | `s e` | 1 when tokens s .. e-1 are exactly one list literal `[ ... ]`. | `0` | 2306 |
+| `parse_add` | `pos` | Parses the addition / subtraction precedence level. | _no explicit yield_ | 2330 |
+| `parse_cmp` | `pos` | Comparisons: `is`, `is not`, `<`, `>`, `<=`, `>=`. Two-char `<=` / `>=` are pre-folded by the driver's lexer into sentinel punctuation codes 300 / 301. Every comparison yields an int (0 / 1). When both operands are floats, `is`, `<` and `>` use the FEQ / FLT / FGT opcodes. | `pos` | 2422 |
+| `parse_not` | `pos` | Part of the and  := not ('and' not) section of this module. | `pos` | 2546 |
+| `parse_and` | `pos` | Part of the and  := not ('and' not) section of this module. | `pos` | 2556 |
+| `parse_or` | `pos` | Part of the and  := not ('and' not) section of this module. | `pos` | 2582 |
+| `parse_expr` | `pos` | Part of the and  := not ('and' not) section of this module. | `parse_or(pos)` | 2607 |
+| `skip_nl` | `pos` | Advances the cursor past newline tokens so statements may be separated freely. | `pos` | 2613 |
+| `parse_block` | `pos` | Parse a sequence of statements until `else`, `rescue`, `end`, or EOF. | `pos` | 2630 |
+| `parse_params` | `pos` | Parse the parameter list of a `to NAME with p1 p2 ...` declaration and push each param into loc_names. Returns (new_pos, n_params) packed into a two-cell scratch list. Since SDEV functions can only return one value, we return new_pos and stash n_params in a global scratch cell. | `pos` | 2665 |
+| `parse_stmt` | `pos` | Parses one statement and emits its bytecode: binding, assignment, control flow, or expression. | `pos` | 2687 |
 
 #### `lang/compiler/driver.sdev`
 
@@ -22003,7 +22035,7 @@ SDEV Runtime: Interactive Notebook, Benchmark & Live Collab Engine (lang/runtime
 
 SDEV Bytecode Virtual Machine — authored in SDEV. A complete stack-based bytecode Virtual Machine and disassembler written in 100% pure SDEV. Implements the SDEV seed VM instruction set with operand stack, call frames, globals, and string pool lookup.
 
-12 functions.
+13 functions.
 
 | Function | Parameters | What it does | Returns | Line |
 | --- | --- | --- | --- | --- |
@@ -22013,12 +22045,13 @@ SDEV Bytecode Virtual Machine — authored in SDEV. A complete stack-based bytec
 | `vm_read_pool_str` | `pool off` | Part of the VM State Creation section of this module. | `""` | 55 |
 | `vm_sign16` | `u` | Part of the VM State Creation section of this module. | `u - 65536` | 74 |
 | `vm_sign32` | `u` | Part of the VM State Creation section of this module. | `u - 4294967296` | 81 |
-| `vm_push` | `vm val` | Part of the VM State Creation section of this module. | `0` | 88 |
-| `vm_pop` | `vm` | Part of the VM State Creation section of this module. | `stk[sp]` | 96 |
-| `vm_disassemble` | `bc` | Part of the Disassembler section of this module. | `res` | 105 |
-| `vm_step` | `vm` | Part of the Single Step Execution section of this module. | `0` | 169 |
-| `vm_run` | `vm max_steps` | Part of the Run Until Termination section of this module. | `vm["output"]` | 566 |
-| `vm_from_driver_stream` | `stream_text` | Parse the integer-per-line stream produced by lang/compiler/driver.sdev (`<bc_len>\n<byte>...\n<pool_len>\n<byte>...`) into a ready-to-run VM. | `vm_create(mklist(0), mklist(0))` | 581 |
+| `vm_read_i64` | `bc at` | An eight-byte little-endian integer (PUSH_I64's operand). Words are 64 bits, so the top byte's weight wraps it to the right signed value. | `v` | 90 |
+| `vm_push` | `vm val` | Part of the VM State Creation section of this module. | `0` | 100 |
+| `vm_pop` | `vm` | Part of the VM State Creation section of this module. | `stk[sp]` | 108 |
+| `vm_disassemble` | `bc` | Part of the Disassembler section of this module. | _no explicit yield_ | 117 |
+| `vm_step` | `vm` | Part of the Single Step Execution section of this module. | `0` | 186 |
+| `vm_run` | `vm max_steps` | Part of the Run Until Termination section of this module. | `vm["output"]` | 590 |
+| `vm_from_driver_stream` | `stream_text` | Parse the integer-per-line stream produced by lang/compiler/driver.sdev (`<bc_len>\n<byte>...\n<pool_len>\n<byte>...`) into a ready-to-run VM. | `vm_create(mklist(0), mklist(0))` | 605 |
 
 #### `lang/runtime/wasi.sdev`
 
@@ -22490,7 +22523,7 @@ SDEV Standard Library: 2D Canvas Graphics Engine (lang/stdlib/v2/graphics.sdev) 
 
 #### `lang/stdlib/v2/hw.sdev`
 
-SDEV Standard Library: Hardware Access (v2) — authored in SDEV. use "lang/stdlib/v2/hw.sdev" Memory-mapped I/O for firmware and kernels: peek8(addr)  peek16(addr)  peek32(addr)  peek64(addr)     read poke8(addr, v)  poke16(addr, v)  poke32(addr, v)  poke64(addr, v) barrier()    order every earlier memory access before later ones asm("wfi")   run machine instructions as written ram_take(n)  n fresh zeroed bytes of RAM, 8-byte aligned, never given back (natively the runtime's heap; out of memory stops the program) bit_and(a, b)  bit_or(a, b)  bit_xor(a, b)  bit_not(a) bit_shl(a, n)  bit_shr(a, n)   two's-complement bits of the machine word; bit_shr is logical (zeros come in). Shift counts are 0..63. sysreg_read("name")  sysreg_write("name", v)   a system register (ARM64 mrs/msr) or CSR (RISC-V csrr/csrw); simulated here, reading 0 until written link_addr("symbol")  an address the linker script decides (__uart_base, …); here each name gets 8 bytes of simulated memory of its own The bare-metal native backends (sdev native --target aarch64-none or riscv64-none) turn these calls into real load/store/barrier instructions and ignore the definitions below. Everywhere else — the browser IDE, the CLI, tests — they act on a simulated byte-addressed little-endian memory, so the same driver code can be written and unit-tested before it touches a board. asm() has nothing to run without a CPU and does nothing here. Reads are zero-extended, as the hardware loads are, and memory nobody wrote reads as 0. Native programs compute with 64-bit integers; the hosted seed VM with 32-bit ones, so there a value of 2^31 or more (peek32 of 0xFFFFFFFF, any peek64) wraps exactly like the VM's other arithmetic.
+SDEV Standard Library: Hardware Access (v2) — authored in SDEV. use "lang/stdlib/v2/hw.sdev" Memory-mapped I/O for firmware and kernels: peek8(addr)  peek16(addr)  peek32(addr)  peek64(addr)     read poke8(addr, v)  poke16(addr, v)  poke32(addr, v)  poke64(addr, v) barrier()    order every earlier memory access before later ones asm("wfi")   run machine instructions as written ram_take(n)  n fresh zeroed bytes of RAM, 8-byte aligned, never given back (natively the runtime's heap; out of memory stops the program) bit_and(a, b)  bit_or(a, b)  bit_xor(a, b)  bit_not(a) bit_shl(a, n)  bit_shr(a, n)   two's-complement bits of the machine word; bit_shr is logical (zeros come in). Shift counts are 0..63. sysreg_read("name")  sysreg_write("name", v)   a system register (ARM64 mrs/msr) or CSR (RISC-V csrr/csrw); simulated here, reading 0 until written link_addr("symbol")  an address the linker script decides (__uart_base, …); here each name gets 8 bytes of simulated memory of its own The bare-metal native backends (sdev native --target aarch64-none or riscv64-none) turn these calls into real load/store/barrier instructions and ignore the definitions below. Everywhere else — the browser IDE, the CLI, tests — they act on a simulated byte-addressed little-endian memory, so the same driver code can be written and unit-tested before it touches a board. asm() has nothing to run without a CPU and does nothing here. Reads are zero-extended, as the hardware loads are, and memory nobody wrote reads as 0. The hosted seed VM, x86-64 and bare metal all compute with 64-bit integers, so peek64 of any value and peek32 of 0xFFFFFFFF read the same everywhere; classic and Python runtimes are exact up to 2^53.
 
 26 functions.
 
@@ -24182,6 +24215,7 @@ Registry: **209 features** across **3 tracks**.
 - `scripts/test-formatter.sdev`
 - `scripts/test-formatter.ts`
 - `scripts/test-ide-loading.ts`
+- `scripts/test-int64.mjs`
 - `scripts/test-js-codegen.sdev`
 - `scripts/test-linker.ts`
 - `scripts/test-local-brain.ts`
@@ -24300,6 +24334,7 @@ Registry: **209 features** across **3 tracks**.
 | `node bin/sdevhost.mjs scripts/test-formatter.sdev` | SDEV Formal Formatter Test Suite — authored in SDEV. |
 | `node scripts/run-ts.mjs scripts/test-formatter.ts` | 1. Basic indentation |
 | `node scripts/run-ts.mjs scripts/test-ide-loading.ts` | Follow real static dependencies, not comments or dynamic imports. A new |
+| `node scripts/test-int64.mjs` | 64-bit integers agree everywhere v2 runs: the seed VM (IDE, `sdev run`), |
 | `node bin/sdevhost.mjs scripts/test-js-codegen.sdev` | ============================================================================= |
 | `node scripts/run-ts.mjs scripts/test-linker.ts` | Test data |
 | `node scripts/run-ts.mjs scripts/test-local-brain.ts` | 1. LM Studio endpoint normalization |

@@ -209,26 +209,6 @@ const metalAll = (() => {
   }
 }
 
-// Known difference, reported rather than hidden: the seed VM (v2 in the IDE
-// and `sdev run`) keeps integers in 32-bit cells, while classic and Python go
-// to 2^53 and bare metal and x86-64 use 64-bit words. When the seed VM grows
-// 64-bit integers this prints "now agrees" and the case belongs in the suites.
-{
-  const dir = mkdtempSync(join(tmpdir(), 'lowlevel-wide-'));
-  try {
-    const v2file = join(dir, 'wide.sdev');
-    writeFileSync(v2file, '#!sdev v2\nuse "lang/stdlib/v2/hw.sdev"\nset b to ram_take(16)\nset _ to poke64(b, 0x1_0000_0002)\nsay peek64(b)\nsay bit_shl(1, 40)\n');
-    const wide = 'forge b be ram_take(16)\npoke64(b, 0x1_0000_0002)\nspeak(peek64(b))\nspeak(bit_shl(1, 40))\n';
-    const seed = lines(run('node', ['bin/sdevhost.mjs', v2file]));
-    const cl = lines(classic(wide));
-    check('classic: integers wider than 32 bits', cl === '4294967298\n1099511627776', cl);
-    console.log(seed === cl ? 'note the seed VM now agrees on integers wider than 32 bits: move this case into the suites'
-      : `known the seed VM keeps 32-bit integers: v2 printed ${JSON.stringify(seed)} where classic printed ${JSON.stringify(cl)}`);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
-
 // The Python runtime registers exactly the same names.
 const pyNames = run(pythonBin, ['-c', 'import importlib.util,sys\nspec=importlib.util.spec_from_file_location("i","public/sdev-interpreter.py")\nm=importlib.util.module_from_spec(spec)\nsys.modules["i"]=m\nsys.argv=["x"]\nspec.loader.exec_module(m)\nprint(",".join(m.LOWLEVEL_BUILTIN_NAMES))']).trim().split('\n').pop() ?? '';
 check('Python registers the same names', pyNames === LOWLEVEL_BUILTIN_NAMES.join(','), pyNames.slice(0, 300));

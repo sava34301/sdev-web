@@ -1,6 +1,6 @@
 # `src/lang-bridge/seed/`
 
-Hand-written 32-bit WebAssembly text source (`seed.wat`) for the minimal SDEV Seed Virtual Machine.
+Hand-written WebAssembly text source (`seed.wat`) for the minimal SDEV Seed Virtual Machine: a wasm32 module (32-bit addresses) whose values are 64-bit cells.
 
 <!-- FOLDER_INVENTORY_START -->
 ## Folder Contents

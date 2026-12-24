@@ -347,6 +347,32 @@ in milestone order.)
 
 
 
+**64-bit integers (seed VM, zero-host C VM, both compilers) — shipped:**
+- **Cells are 8 bytes.** Every value the seed VM holds — operand stack,
+  globals, locals, list items, tome values and closure captures — is a
+  64-bit cell. An integer is a signed 64-bit number that wraps around like
+  x86-64 and bare metal; a string, list, tome, float box or closure is an
+  address in the low 32 bits (memory is little-endian, so `i32.load` of a
+  cell reads it). Lists are `[u32 length | 8-byte items…]`, tome entries
+  are 16-byte (key, value) pairs, closures `[magic | target | ncaps |
+  8-byte caps…]`. Frames keep their 32-bit `ret_ip` and `saved_fp` words.
+- **Layout:** globals `0x10000..0x107FF` (256 × 8), float-to-text scratch
+  `0x10800..0x10FFF`, handler stack `0x13000`, code `0x1C000..0xFFFFF`,
+  operand stack `0x100000`, call stack `0x140000`, heap `0x200000`.
+- **New opcode** `PUSH_I64 0x06` with an eight-byte little-endian operand.
+  Both compilers emit `PUSH_I32` when a literal fits in 32 bits (so such
+  programs compile to the same bytes as before) and `PUSH_I64` otherwise,
+  reading the literal exactly and wrapping it to 64 bits; their output
+  stays byte-identical. The host import is `host_say_i64` (JS hosts get a
+  BigInt) and `sdev_version()` is 500.
+- `src/lang-bridge/native/sdev-vm.c` (`bin/sdev-vm`) mirrors all of it,
+  doing arithmetic unsigned so it wraps like WebAssembly; its bytecode
+  containers are `SDEVC5` and it still runs `SDEVC4` files.
+  `lang/runtime/vm.sdev`, the VM written in SDEV, runs `PUSH_I64` too.
+- `npm run test:int64` runs one wraparound program on the seed VM, the C
+  VM, an x86-64 binary and both bare-metal targets and checks the
+  compilers' bytes. Classic and Python runtimes stay exact up to 2^53.
+
 **Milestone 6 (floats + math opcodes) — shipped:**
 - **Representation:** boxed f64. A float lives on the heap as an 8-byte
   cell; the stack cell holds the pointer. Existing i32 opcodes are

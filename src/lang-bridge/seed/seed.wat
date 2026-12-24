@@ -10,7 +10,7 @@
 ;; lang/compiler/*.sdev) is complete, the bootstrap compiler is discarded
 ;; and SDEV compiles SDEV all the way down.
 ;;
-;; Values are 64-bit cells (Milestone 8). An integer is a signed 64-bit
+;; Values are 64-bit cells. An integer is a signed 64-bit
 ;; number; a string handle, list, tome, float box or closure is an address,
 ;; stored sign-extended in a cell. Memory is little-endian, so the low 32
 ;; bits of a cell — all an address needs — are an i32.load of the cell.
@@ -36,7 +36,7 @@
 ;;
 ;; Opcodes (single byte, may be followed by inline operands):
 ;;   0x01 PUSH_I32 <i32 LE>         push signed 32-bit constant (sign-extended)
-;;   0x06 PUSH_I64 <i64 LE>         push signed 64-bit constant (Milestone 8)
+;;   0x06 PUSH_I64 <i64 LE>         push signed 64-bit constant
 ;;   0x02 PUSH_STR <u16 idx LE>     push interned string handle (pool offset)
 ;;   0x03 LOAD    <u8 slot>         push global variable value
 ;;   0x04 STORE   <u8 slot>         pop into global variable
