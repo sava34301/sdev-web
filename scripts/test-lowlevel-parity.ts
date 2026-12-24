@@ -117,12 +117,8 @@ check('classic (Python runtime) = v2', py === v2, diff(v2, py));
     if (hasBinutils) {
       const exe = join(dir, 'classic');
       run('node', ['scripts/sdev-native.mjs', v2file, '-o', exe]);
-      // The x86-64 backend prints floats with at most 6 fraction digits (for
-      // v2 files too; the bare-metal targets print them exactly), so lines
-      // that are numbers are compared to four decimal places.
       const nat = existsSync(exe) ? lines(run(exe, [])) : '(no binary)';
-      const fuzz = (t: string) => t.split('\n').map((l) => (/^-?\d+(\.\d+)?$/.test(l) ? Number(l).toFixed(4) : l)).join('\n');
-      check('classic translated to v2 (x86-64 binary) = v2', fuzz(nat) === fuzz(v2), diff(fuzz(v2), fuzz(nat)));
+      check('classic translated to v2 (x86-64 binary) = v2', nat === v2, diff(v2, nat));
     } else {
       console.log('skip x86-64 build (no assembler on this machine)');
     }

@@ -797,19 +797,24 @@ in milestone order.)
   either operand's kind is `float`; integer operands are widened inline with
   `cvtsi2sdq`, so `1 + 0.5` and `3.0 * 2` work without explicit casts.
   Unary minus flips the sign bit rather than calling `negq`.
-- **Printing.** `sdev_str_float` formats a double by hand: sign extraction,
-  `cvttsd2si` for the integer part, ×10^6 + rounding for the fraction,
-  trailing-zero trimming (always at least one digit, so `3.0` prints as
-  `3.0`), then reuse of `sdev_str_int` / `sdev_concat` / `sdev_chr`.
-  `say` dispatches to `sdev_say_float`, and `"pi=" + 3.25` coerces through
-  the same formatter.
-- **Math in assembly.** `sqrt` is `sqrtsd`; `floor` / `ceil` / `round` are
-  built from `cvttsd2si` plus a correction step (no SSE4.1 dependency);
-  `sin` / `cos` use x87 `fsin` / `fcos`; `log` is `fldln2` + `fyl2x`; `exp`
-  and `pow` share the classic `frndint` / `f2xm1` / `fscale` sequence.
-  `random()` is the same xorshift32 generator the seed VM uses, divided by
-  2^32 to land in `[0, 1)`. `num("3.5")` is a hand-written decimal parser and
-  `int(x)` truncates toward zero.
+- **Printing.** A program that has floats is compiled with the bare-metal
+  targets' `runtime-float.sdev` (only the functions it reaches), whose
+  machine words `codegen-x64.mjs` lowers as `__x_*` intrinsics (`peek`/`poke`,
+  the `bit_*` operations, `link_addr` of the `sdev_fscratch`/`sdev_fmath`
+  buffers in `runtime.s`). `say`, `str(x)` and `"pi=" + 3.25` go through its
+  `__rt_str_float`, so a float prints exactly as the seed VM prints it
+  (JavaScript's shortest round trip: `3.0` prints as `3`, `fsqrt(2.0)` as
+  `1.4142135623730951`). An earlier hand-written formatter with six fraction
+  digits (`sdev_str_float` in `runtime.s`) remains only for the SDEV-written
+  x86-64 compiler, `lang/native/codegen_x64.sdev`.
+- **Math.** `sqrt` is `sqrtsd`; `floor` / `ceil` / `round` are
+  built from `cvttsd2si` plus a correction step (no SSE4.1 dependency).
+  `sin` / `cos` / `tan` / `exp` / `log` / `pow` and `num(text)` call the same
+  runtime's fdlibm port and seed-VM parser, so results are bit-identical to
+  the hosted VM (`node scripts/test-native.mjs` checks its `hosted` cases
+  against `bin/sdevhost.mjs`). `random()` is the same xorshift32 generator
+  the seed VM uses, divided by 2^32 to land in `[0, 1)`, and `int(x)`
+  truncates toward zero.
 - **Parameter kinds from call sites.** `inferFnTypes` now walks every call in
   the program and records `@param:<fn>:<i>`, so `to half with n / return n /
   2.0` compiles `n` as a float when it is only ever called with floats.

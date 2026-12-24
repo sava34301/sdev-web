@@ -5,9 +5,12 @@
 import { writeFileSync, mkdtempSync, chmodSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { generateAsm } from '../src/lang-bridge/native/codegen-x64.mjs';
 import { link } from '../src/lang-bridge/native/link.mjs';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 const CASES = [
   { name: 'say-int',   src: `say 42`, out: '42\n' },
@@ -31,16 +34,16 @@ const CASES = [
   { name: 'str-fn',    src: `to greet with n\n  return "hi " + str(n)\nend\nsay greet(3)`, out: 'hi 3\n' },
   // Milestone 6e: floats and math on the native track.
   { name: 'float-lit',   src: `say 3.5`, out: '3.5\n' },
-  { name: 'float-arith', src: `say 1.5 + 2.25\nsay 10.0 / 4.0\nsay 2.5 * 2.0\nsay 1.0 - 2.5`, out: '3.75\n2.5\n5.0\n-1.5\n' },
-  { name: 'float-mix',   src: `say 1 + 0.5\nsay 3.0 * 2`, out: '1.5\n6.0\n' },
+  { name: 'float-arith', src: `say 1.5 + 2.25\nsay 10.0 / 4.0\nsay 2.5 * 2.0\nsay 1.0 - 2.5`, out: '3.75\n2.5\n5\n-1.5\n' },
+  { name: 'float-mix',   src: `say 1 + 0.5\nsay 3.0 * 2`, out: '1.5\n6\n' },
   { name: 'float-cmp',   src: `if 1.5 < 2.0\n  say "lt"\nend\nif 2.5 >= 2.5\n  say "ge"\nend`, out: 'lt\nge\n' },
   { name: 'float-str',   src: `say "pi=" + 3.25`, out: 'pi=3.25\n' },
   { name: 'float-neg',   src: `set x to 2.5\nsay 0.0 - x`, out: '-2.5\n' },
-  { name: 'sqrt',        src: `say sqrt(9.0)\nsay sqrt(2.0)`, out: '3.0\n1.414214\n' },
-  { name: 'floor-ceil',  src: `say floor(2.7)\nsay ceil(2.1)\nsay floor(0.0 - 2.1)\nsay round(2.5)`, out: '2.0\n3.0\n-3.0\n2.0\n' },
-  { name: 'exp-log',     src: `say log(1.0)\nsay exp(0.0)\nsay exp(1.0)`, out: '0.0\n1.0\n2.718282\n' },
-  { name: 'pow',         src: `say pow(2.0, 10.0)\nsay pow(9.0, 0.5)`, out: '1024.0\n3.0\n' },
-  { name: 'trig',        src: `say sin(0.0)\nsay cos(0.0)`, out: '0.0\n1.0\n' },
+  { name: 'sqrt',        src: `say sqrt(9.0)\nsay sqrt(2.0)`, out: '3\n1.4142135623730951\n' },
+  { name: 'floor-ceil',  src: `say floor(2.7)\nsay ceil(2.1)\nsay floor(0.0 - 2.1)\nsay round(2.5)`, out: '2\n3\n-3\n2\n' },
+  { name: 'exp-log',     src: `say log(1.0)\nsay exp(0.0)\nsay exp(1.0)`, out: '0\n1\n2.718281828459045\n' },
+  { name: 'pow',         src: `say pow(2.0, 10.0)\nsay pow(9.0, 0.5)`, out: '1024\n3\n' },
+  { name: 'trig',        src: `say sin(0.0)\nsay cos(0.0)`, out: '0\n1\n' },
   { name: 'num-parse',   src: `say num("3.5") + 1.0\nsay num("-2.25")`, out: '4.5\n-2.25\n' },
   { name: 'float-int',   src: `say int(3.9)\nsay int(0.0 - 3.9)`, out: '3\n-3\n' },
   { name: 'float-fn',    src: `to half with n\n  return n / 2.0\nend\nsay half(7.0)`, out: '3.5\n' },
@@ -99,10 +102,20 @@ const CASES = [
   // Milestone 6i: sequence + numeric library on the native track.
   { name: 'range',       src: `set r to range(4)\nsay length(r)\nfor each i in r\n  say i\nend`, out: '4\n0\n1\n2\n3\n' },
   { name: 'sum',         src: `say sum(range(5))\nsay sum([3, 4, 5])`, out: '10\n12\n' },
-  { name: 'i2f-f2i',     src: `say i2f(7)\nsay f2i(3.9)\nsay f2i(-3.9)`, out: '7.0\n3\n-3\n' },
+  { name: 'i2f-f2i',     src: `say i2f(7)\nsay f2i(3.9)\nsay f2i(-3.9)`, out: '7\n3\n-3\n' },
   { name: 'fabs-fneg',   src: `say fabs(-2.5)\nsay fneg(2.5)\nsay fabs(2.5)`, out: '2.5\n-2.5\n2.5\n' },
-  { name: 'tan',         src: `set t to tan(0.0)\nsay t`, out: '0.0\n' },
+  { name: 'tan',         src: `set t to tan(0.0)\nsay t`, out: '0\n' },
   { name: 'fbyte',       src: `say fbyte(1.0, 7)\nsay fbyte(1.0, 0)`, out: '63\n0\n' },
+  // Floats print and compute exactly as on the seed VM: these cases have no
+  // `out`; the expected text is what bin/sdevhost.mjs prints for the same v2
+  // program (runtime-float.sdev is compiled in, as on bare metal).
+  { name: 'float-digits', hosted: true, src: `say fsqrt(2.0)\nsay 0.1 + 0.2\nsay 1.0 / 3.0\nsay 100.0\nsay 0.0 - 2.5\nsay 123456789.125\nsay 0.000001\nsay 0.0000001\nsay 0.00001234` },
+  { name: 'float-exponents', hosted: true, src: `say 100000000000000000000.0\nsay 1000000000000000000000.0\nsay 123456789012345680000.0\nsay 1.7976931348623157 * 10000000000000000000000.0\nsay 0.1 * 0.00000000000000000001\nsay 9007199254740993.0` },
+  { name: 'float-special', hosted: true, src: `say 1.0 / 0.0\nsay 0.0 - 1.0 / 0.0\nsay 0.0 / 0.0\nsay 0.0 - 0.0\nsay i2f(4294967296)` },
+  { name: 'float-text', hosted: true, src: `say str(2.5) + "!"\nsay "x=" + 0.75\nsay str(fsqrt(3.0))\nsay [1.5, 2.0][0]\nset xs to [0.5, 2.25]\nsay xs[1]` },
+  { name: 'float-math', hosted: true, src: `say fsin(1.0)\nsay fcos(0.0 - 3.0)\nsay ftan(1.0)\nsay fsin(1000000.0)\nsay fexp(1.0)\nsay fexp(100.0)\nsay flog(10.0)\nsay flog(0.001)\nsay fpow(2.0, 0.5)\nsay fpow(10.0, 0.0 - 7.0)\nsay ftan(1.5707963267948966)` },
+  { name: 'float-num', hosted: true, src: `say num("3.25") * 2.0\nsay num("  42")\nsay num("-0.125")\nsay num("7.") + 0.5` },
+  { name: 'float-loop', hosted: true, src: `set acc to 1.0\nset i to 0\nwhile i < 40\n  set acc to acc * 7.3\n  say acc\n  set acc to acc / 2.9\n  say fsin(acc)\n  set i to i + 1\nend` },
 ];
 
 
@@ -124,6 +137,19 @@ async function main() {
 
   let pass = 0, fail = 0;
   for (const c of CASES) {
+    if (c.hosted) {
+      const dir = mkdtempSync(join(tmpdir(), 'sdev-hosted-'));
+      const file = join(dir, `${c.name}.sdev`);
+      writeFileSync(file, '#!sdev v2\n' + c.src + '\n');
+      const h = spawnSync(process.execPath, [join(ROOT, 'bin/sdevhost.mjs'), file], { encoding: 'utf8', cwd: ROOT });
+      rmSync(dir, { recursive: true, force: true });
+      if (h.status !== 0 || !h.stdout) {
+        console.log(`  FAIL ${c.name}: the seed VM could not run it: ${h.stderr}`);
+        fail++;
+        continue;
+      }
+      c.out = h.stdout;
+    }
     const dir = mkdtempSync(join(tmpdir(), 'sdev-native-'));
     const bin = join(dir, c.name);
     try {
