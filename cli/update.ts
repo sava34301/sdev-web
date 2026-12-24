@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { VERSION, SITE } from './version';
 import { SDEV_HOME } from './env';
 
-interface Releases { version: string; notes?: string; cli: { url: string; wasm?: string; runtime?: string } }
+interface Releases { version: string; notes?: string; cli: { url: string; wasm?: string; runtime?: string; runtimeArm64?: string } }
 
 export function newer(a: string, b: string): boolean {
   const pa = a.split('.').map(Number), pb = b.split('.').map(Number);
@@ -72,6 +72,7 @@ export async function runUpdate(force = false): Promise<void> {
     const extras: [string, Uint8Array][] = [];
     if (r.cli.wasm) extras.push(['sdev-seed.wasm', await get(r.cli.wasm)]);
     if (r.cli.runtime) extras.push(['runtime.s', await get(r.cli.runtime)]);
+    if (r.cli.runtimeArm64) extras.push(['runtime-arm64.s', await get(r.cli.runtimeArm64)]);
     // write next to ourselves, then swap atomically
     const tmp = self + '.new';
     writeFileSync(tmp, cli);

@@ -1,9 +1,9 @@
-import { Children, isValidElement, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Children, createContext, isValidElement, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Helmet } from 'react-helmet-async';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { ArrowLeft, ArrowRight, ArrowUpRight, Copy, Download, ExternalLink, Loader2, Play, Search } from 'lucide-react';
+import { ArrowLeft, ArrowRight, ArrowUpRight, Copy, Download, ExternalLink, ListChecks, Loader2, Play, Search } from 'lucide-react';
 import { toast } from 'sonner';
 import { SEO } from '@/components/SEO';
 import { SiteNav } from '@/components/site/SiteNav';
@@ -13,6 +13,7 @@ import { WebPreviewPanel } from '@/components/ide/WebPreviewPanel';
 import { SdevCode } from '@/components/home/SdevCode';
 import { openInIde, runSdevAsync, editionLabel, type RunResult } from '@/components/home/engine';
 import { slugify } from '@/lib/utils';
+import { BookSession, bookCells, cellKey, type BookCell, type BookCellRun } from '@/lang/tools/book';
 import { CATEGORIES, SOURCES, normalizeRelPath, resolveSourceId } from './Docs';
 
 interface Heading { id: string; text: string; level: number }
@@ -36,22 +37,53 @@ const textOf = (node: ReactNode): string =>
 
 const PDFS: Record<string, string> = { 'book-en': '/sdev-book-en.pdf', 'book-bg': '/sdev-book-bg.pdf' };
 
+/**
+ * The page as a notebook: every sdev cell runs alone first and, when a name is
+ * missing, after the earlier cells that worked (`src/lang/tools/book.ts` — the
+ * same rule `npm run test:docs-cells` gates).
+ */
+interface DocsBook {
+  cellFor(code: string): BookCell | undefined;
+  run(index: number): Promise<void>;
+  results: Record<number, BookCellRun<RunResult>>;
+  running: ReadonlySet<number>;
+}
+const DocsBookContext = createContext<DocsBook | null>(null);
+
+const runForBook = async (code: string) => {
+  const r = await runSdevAsync(code);
+  return { success: !r.error, output: r.lines, error: r.error ?? null, result: r, source: r.understoodSource };
+};
+
+/** A book run shown as a RunResult: only this cell's own output and drawing. */
+function ownResult(run: BookCellRun<RunResult>): RunResult {
+  const base: RunResult = run.result ?? { lines: [], commands: [], ms: 0, error: run.error ?? undefined };
+  if (!run.usedContext) return base;
+  return { ...base, lines: run.output, commands: base.commands.slice(run.contextResult?.commands.length ?? 0) };
+}
+
 function CodeBlock({ lang, code }: { lang?: string; code: string }) {
   const navigate = useNavigate();
-  const [res, setRes] = useState<RunResult | null>(null);
-  const [busy, setBusy] = useState(false);
+  const book = useContext(DocsBookContext);
+  const cell = book?.cellFor(code);
+  const [ownRes, setRes] = useState<RunResult | null>(null);
+  const [ownBusy, setBusy] = useState(false);
+  const bookRun = cell ? book?.results[cell.index] : undefined;
+  const res = bookRun ? ownResult(bookRun) : ownRes;
+  const busy = cell && book ? book.running.has(cell.index) : ownBusy;
   const isCortex = lang === 'cortex' || code.trimStart().startsWith('#!sdev cortex');
   const isSdev = !lang || lang === 'sdev' || lang === 'sd' || isCortex;
   const runnableCode = isCortex && !code.trimStart().startsWith('#!sdev cortex') ? `#!sdev cortex\n\n${code}` : code;
   const hasPhase2Cortex = isCortex && /\b(import\s+std\.|model\s+\w+\s*=|prompt\s+\w+|agent\s+\w+|dataset\s+\w+|eval\s+\w+|net\s+\w+|train\s+\w+)/.test(code);
-  const canRunInline =
+  const canRunInline = cell ? Boolean(cell.kind) : (
     isSdev &&
     !hasPhase2Cortex &&
     (!isCortex || /\bfn\s+main\s*\(/.test(code)) &&
     !code.trimStart().startsWith('#!dialect') &&
-    !/\bboard\s+(?:"|'|\w+\s*(?:::|:|\{))/.test(code);
+    !/\bboard\s+(?:"|'|\w+\s*(?:::|:|\{))/.test(code));
 
   const handleRun = async () => {
+    if (cell && book) return book.run(cell.index);
     setBusy(true);
     try {
       setRes(await runSdevAsync(runnableCode));
@@ -71,6 +103,7 @@ function CodeBlock({ lang, code }: { lang?: string; code: string }) {
               : code.trimStart().startsWith('!#ai')
                 ? 'sdev:ai'
                 : (lang || 'sdev')}
+          {cell?.skip === 'norun' && <span className="ml-2 normal-case tracking-normal">· illustration</span>}
         </span>
         <div className="flex items-center gap-1">
           {canRunInline && (
@@ -92,7 +125,12 @@ function CodeBlock({ lang, code }: { lang?: string; code: string }) {
       </div>
       {isSdev ? <SdevCode code={code} className="p-4" /> : <pre className="overflow-x-auto p-4 font-mono text-[13px] leading-6 text-foreground/90">{code}</pre>}
       {res && (
-        <div className="border-t border-border bg-background/60 p-3 font-mono text-xs leading-5">
+        <div className="border-t border-border bg-background/60 p-3 font-mono text-xs leading-5" data-testid="docs-cell-output">
+          {bookRun?.usedContext && (
+            <p className="mb-1.5 text-[10px] uppercase tracking-wider text-muted-foreground" data-testid="docs-cell-context">
+              ran after the earlier cells on this page
+            </p>
+          )}
           {res.edition && (
             <p className="mb-1.5 text-[10px] uppercase tracking-wider text-[hsl(var(--lime))]">
               {editionLabel(res.edition)} · {res.ms.toFixed(2)} ms
@@ -168,6 +206,48 @@ export default function DocsReader() {
   }, [source]);
 
   const headings = useMemo(() => headingsOf(content), [content]);
+
+  // ── The page as a notebook ──
+  const cells = useMemo(() => bookCells(content, { bareIsSdev: true }), [content]);
+  const session = useMemo(() => new BookSession<RunResult>(cells, runForBook), [cells]);
+  const [results, setResults] = useState<Record<number, BookCellRun<RunResult>>>({});
+  const [running, setRunning] = useState<ReadonlySet<number>>(() => new Set());
+  const [runAll, setRunAll] = useState<{ done: number; failed: number; total: number } | null>(null);
+  useEffect(() => { setResults({}); setRunning(new Set()); setRunAll(null); }, [session]);
+  const byKey = useMemo(() => {
+    const m = new Map<string, BookCell>();
+    for (const c of cells) if (!m.has(cellKey(c.code))) m.set(cellKey(c.code), c);
+    return m;
+  }, [cells]);
+  const runCell = useCallback(async (i: number, fresh: boolean) => {
+    setRunning((r) => new Set(r).add(i));
+    try {
+      const r = await session.runCell(i, fresh);
+      setResults((prev) => ({ ...prev, [i]: r }));
+      return r;
+    } finally {
+      setRunning((r) => { const n = new Set(r); n.delete(i); return n; });
+    }
+  }, [session]);
+  const book = useMemo<DocsBook>(() => ({
+    cellFor: (code) => byKey.get(cellKey(code)),
+    run: async (i) => { await runCell(i, true); },
+    results,
+    running,
+  }), [byKey, runCell, results, running]);
+  // "Run all" takes the cells marked ```sdev; unmarked fences (often sample output) keep their own Run button.
+  const runnableCells = useMemo(() => cells.filter((c) => c.kind && c.info), [cells]);
+  const runWholePage = async () => {
+    let done = 0, failed = 0;
+    setRunAll({ done, failed, total: runnableCells.length });
+    for (const c of runnableCells) {
+      await new Promise((r) => setTimeout(r, 0)); // let the page paint between cells
+      const r = await runCell(c.index, false);
+      done++;
+      if (!r.success) failed++;
+      setRunAll({ done, failed, total: runnableCells.length });
+    }
+  };
   const chapterLevel = headings.some((h) => h.level === 2) ? 2 : headings.some((h) => h.level === 3) ? 3 : 1;
   const chapters = useMemo(() => headings.filter((h) => h.level === chapterLevel), [headings, chapterLevel]);
   const shown = useMemo(() => (query ? chapters.filter((c) => c.text.toLowerCase().includes(query.toLowerCase())) : chapters), [chapters, query]);
@@ -338,6 +418,20 @@ export default function DocsReader() {
               <span>{chapters.length} chapters</span><span>{words.toLocaleString()} words</span>
               {PDFS[source.id] && <a href={PDFS[source.id]} className="inline-flex items-center gap-1 text-foreground hover:text-primary"><Download className="h-3.5 w-3.5" /> PDF</a>}
               <a href={source.url} download className="inline-flex items-center gap-1 hover:text-foreground"><Download className="h-3.5 w-3.5" /> Markdown</a>
+              {runnableCells.length > 0 && (
+                <button
+                  onClick={runWholePage}
+                  disabled={Boolean(runAll && runAll.done < runAll.total)}
+                  data-testid="docs-run-all"
+                  className="inline-flex items-center gap-1 text-foreground hover:text-primary disabled:opacity-60"
+                  title="Run every sdev cell on this page, in order, as a notebook"
+                >
+                  {runAll && runAll.done < runAll.total ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ListChecks className="h-3.5 w-3.5" />}
+                  {runAll
+                    ? `${runAll.done}/${runAll.total} cells run${runAll.failed ? ` · ${runAll.failed} failed` : ''}`
+                    : `Run all ${runnableCells.length} cells`}
+                </button>
+              )}
             </div>
           </header>
 
@@ -352,7 +446,7 @@ export default function DocsReader() {
             <p className="mx-auto mt-16 flex max-w-[70ch] items-center gap-2 text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> Loading…</p>
           ) : (
             <article ref={articleRef} className="reader mx-auto mt-10 max-w-[70ch]" data-testid="docs-article">
-              {markdown}
+              <DocsBookContext.Provider value={book}>{markdown}</DocsBookContext.Provider>
 
               <nav className="not-prose mt-20 grid gap-3 border-t border-foreground/15 pt-8 sm:grid-cols-2">
                 {prev ? <Link to={`/docs/${prev.id}`} data-testid="docs-prev" className="rounded-xl border border-border bg-card p-5 transition-colors hover:border-foreground/40"><span className="label inline-flex items-center gap-1"><ArrowLeft className="h-3 w-3" /> Previous</span><span className="mt-2 block font-display text-lg font-bold">{prev.title}</span></Link> : <span />}

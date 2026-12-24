@@ -26,6 +26,7 @@ import {
 } from './commands/cortex';
 import { cmdDialect, cmdExt, cmdInfo, cmdLib, cmdSign } from './commands/dialect';
 import { cmdBuildWeb, cmdCompile, cmdDisasm, cmdEdit, cmdNative, cmdRepl, cmdRun, cmdRunBc, cmdSelfInterp, cmdTest, cmdLock, cmdTypecheck, cmdWatch, parseFile } from './commands/run';
+import { cmdLsp } from './commands/lsp';
 import { cmdApi, cmdDoctor, cmdExplain, cmdInit, cmdLint, cmdNew } from './commands/tools';
 import { readSource } from './pipeline';
 import { runtimePreference, setRuntimePreference } from './store';
@@ -202,6 +203,8 @@ async function main(): Promise<void> {
       return cmdLock(pos[1]);
     case 'test':
       return cmdTest(pos[1] ?? die('sdev test <file.sdev>'));
+    case 'lsp':
+      return cmdLsp();
     case 'lint':
       return cmdLint(pos[1] ?? die('sdev lint <file.sdev>'));
     case 'api':

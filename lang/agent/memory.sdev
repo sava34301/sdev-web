@@ -225,3 +225,209 @@ conjure boards_unmask(source, block_line_counts, texts) ::
   ;;
   yield result
 ;;
+
+// =====================================================================
+// Readings become dialect rules.
+//
+// A line the understander rewrote ("make total equal 3 * 4" ->
+// "set total to 3 * 4") becomes a pattern: the parts of the line that come
+// back unchanged in the canonical line are slots, the user's own words stay
+// literal ("make $a equal $b" -> "set $a to $b"). Patterns are grouped and
+// kept only when they were seen often enough and never disagreed.
+// =====================================================================
+
+forge PROMOTE_TOKEN be "\"(?:[^\"\\\\]|\\\\.)*\"|'(?:[^'\\\\]|\\\\.)*'|[\\p{L}\\p{N}_]+(?:\\.[\\p{N}]+)?|\\s+|\\S"
+forge PROMOTE_KEYWORDS be ["set", "to", "say", "if", "else", "end", "for", "each", "in", "while", "return", "with", "and", "or", "not", "is", "kind", "try", "catch", "throw", "break", "continue", "repeat", "use"]
+forge PROMOTE_SLOTS be ["a", "b", "c", "d", "e", "f", "g", "h"]
+
+// the non-space tokens of a line
+conjure promote_tokens(s) ::
+  forge out be []
+  iterate t through regex_find_all(s, PROMOTE_TOKEN, "gu") ::
+    ponder trim(t) differs "" ::
+      out be out + [t]
+    ;;
+  ;;
+  yield out
+;;
+
+conjure promote_is_keyword(t) ::
+  iterate k through PROMOTE_KEYWORDS ::
+    ponder k equals t ::
+      yield yep
+    ;;
+  ;;
+  yield nope
+;;
+
+// a value a slot may hold: a name, a number or a string (keywords never)
+conjure promote_is_value(t) ::
+  ponder promote_is_keyword(t) ::
+    yield nope
+  ;;
+  yield regex_test(t, "^(?:[\\p{L}\\p{N}_]+(?:\\.[\\p{N}]+)?|\".*\"|'.*')$", "u")
+;;
+
+// does seq (list of tokens) occur contiguously in toks?
+conjure promote_occurs(seq, toks) ::
+  forge n be measure(seq)
+  forge i be 0
+  cycle i + n <= measure(toks) ::
+    forge ok be yep
+    forge k be 0
+    cycle ok also k < n ::
+      ponder toks[i + k] differs seq[k] ::
+        ok be nope
+      ;;
+      k be k + 1
+    ;;
+    ponder ok ::
+      yield yep
+    ;;
+    i be i + 1
+  ;;
+  yield nope
+;;
+
+// a span may be a slot: it occurs in the canonical line, holds a value,
+// and holds no keyword
+conjure promote_span_ok(seq, ctoks) ::
+  forge has_value be nope
+  iterate t through seq ::
+    ponder promote_is_keyword(t) ::
+      yield nope
+    ;;
+    ponder promote_is_value(t) ::
+      has_value be yep
+    ;;
+  ;;
+  ponder isnt has_value ::
+    yield nope
+  ;;
+  ponder isnt promote_is_value(seq[0]) also seq[0] differs "(" also seq[0] differs "[" also seq[0] differs "-" ::
+    yield nope
+  ;;
+  yield promote_occurs(seq, ctoks)
+;;
+
+// [pattern, template] for one rewrite, or void when it cannot be generalized
+conjure promote_generalize(original, canonical) ::
+  ponder contains(canonical, "\n") either trim(original) equals "" ::
+    yield void
+  ;;
+  forge otoks be promote_tokens(original)
+  forge ctoks be promote_tokens(canonical)
+  forge parts be []
+  forge slots be []
+  forge literal_words be 0
+  forge i be 0
+  cycle i < measure(otoks) ::
+    forge best be 0
+    forge j be measure(otoks)
+    cycle j > i also best equals 0 ::
+      ponder promote_span_ok(portion(otoks, i, j), ctoks) ::
+        best be j
+      ;;
+      j be j - 1
+    ;;
+    ponder best > 0 also measure(slots) < measure(PROMOTE_SLOTS) ::
+      forge seq be portion(otoks, i, best)
+      // the same text twice is the same slot
+      forge name be ""
+      iterate s through slots ::
+        ponder weave(s[1], " ") equals weave(seq, " ") ::
+          name be s[0]
+        ;;
+      ;;
+      ponder name equals "" ::
+        name be PROMOTE_SLOTS[measure(slots)]
+        slots be slots + [[name, seq]]
+      ;;
+      parts be parts + ["$" + name]
+      i be best
+    ;; otherwise ::
+      ponder regex_test(otoks[i], "^[\\p{L}_]", "u") ::
+        literal_words be literal_words + 1
+      ;;
+      parts be parts + [otoks[i]]
+      i be i + 1
+    ;;
+  ;;
+  // a pattern needs words of its own, or it would match every line
+  ponder literal_words equals 0 either measure(slots) equals 0 ::
+    yield void
+  ;;
+  // the template: the canonical line with each slot's tokens replaced, longest first
+  forge out be []
+  forge k be 0
+  cycle k < measure(ctoks) ::
+    forge hit be ""
+    forge hit_len be 0
+    iterate s through slots ::
+      forge n be measure(s[1])
+      ponder n > hit_len also k + n <= measure(ctoks) ::
+        ponder weave(portion(ctoks, k, k + n), "\u0001") equals weave(s[1], "\u0001") ::
+          hit be s[0]
+          hit_len be n
+        ;;
+      ;;
+    ;;
+    ponder hit_len > 0 ::
+      out be out + ["$" + hit]
+      k be k + hit_len
+    ;; otherwise ::
+      out be out + [ctoks[k]]
+      k be k + 1
+    ;;
+  ;;
+  yield [promote_join(parts), promote_join(out)]
+;;
+
+// join tokens with single spaces, but not inside calls, indexes or before commas
+conjure promote_join(toks) ::
+  forge s be ""
+  forge prev be ""
+  iterate t through toks ::
+    ponder s equals "" either t equals "," either t equals ")" either t equals "]" either t equals "." either prev equals "(" either prev equals "[" either prev equals "." either (t equals "(" also regex_test(prev, "^[\\p{L}\\p{N}_]", "u")) either (t equals "[" also regex_test(prev, "^[\\p{L}\\p{N}_\\])]", "u")) ::
+      s be s + t
+    ;; otherwise ::
+      s be s + " " + t
+    ;;
+    prev be t
+  ;;
+  yield s
+;;
+
+// entries: [[original, canonical, hits], ...]
+// Returns [[pattern, template, hits, example_original, example_canonical], ...]
+// for every pattern seen at least min_hits times that never disagreed.
+conjure memory_promote_lines(entries, min_hits) ::
+  forge order be []
+  forge by_pattern be ::
+  ;;
+  iterate e through entries ::
+    forge g be promote_generalize(str(e[0]), str(e[1]))
+    ponder g differs void ::
+      forge key be g[0]
+      ponder isnt has(by_pattern, key) ::
+        by_pattern[key] be [g[1], 0, str(e[0]), str(e[1]), yep]
+        order be order + [key]
+      ;;
+      forge cur be by_pattern[key]
+      ponder cur[0] differs g[1] ::
+        // the same words were read two ways: not a rule
+        by_pattern[key] be [cur[0], cur[1], cur[2], cur[3], nope]
+      ;; otherwise ::
+        by_pattern[key] be [cur[0], cur[1] + e[2], cur[2], cur[3], cur[4]]
+      ;;
+    ;;
+  ;;
+  forge out be []
+  iterate key through order ::
+    forge cur be by_pattern[key]
+    ponder cur[4] also cur[1] >= min_hits ::
+      out be out + [[key, cur[0], cur[1], cur[2], cur[3]]]
+    ;;
+  ;;
+  yield out
+;;

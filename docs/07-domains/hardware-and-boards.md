@@ -1727,3 +1727,41 @@ When physical hardware is not connected, `src/lang/hardware/simulator.ts` and th
 
 - **Pin state & modes (`PinMode`, `PinState`)**: Tracks `UNSET`, `INPUT`, `OUTPUT`, `INPUT_PULLUP`, `PWM` (`0..255`), `SERVO` (`servoAngle` `0..180`), `analog` (`0..1023` on `A0..A5`), and buzzer `toneHz`.
 - **Interactive virtual breadboard (`HardwareSimState`)**: Interactive `analogInputs` sliders, digital `buttonStates` toggles, built-in LED indicator, `neopixels` RGB strip state, servo angle, serial log + `serialRxQueue` monitor, and cycle/timing event trace (`SimulatorEvent`: `pin`, `serial`, `wait`, `tone`, `servo`, `neopixel`, `setup`, `loop`).
+
+### Record and replay sensor data (`.sdevrec`, `src/lang/hardware/recording.ts`)
+
+Record what a real board prints, then test your program against it in the
+simulator, without the board:
+
+1. Connect the board, open the **Serial monitor** in the Hardware panel and
+   press **● Record**. Press **■ Save recording** (or close the monitor) to save
+   a `<board>-<time>.sdevrec` file in your workspace.
+2. Open the simulator and pick the recording under **Serial input from**, then
+   press **Replay**. Each recorded line arrives in the simulated board's serial
+   input at the time it arrived from the real board (simulated time, which
+   `delay()` advances), so the program sees the same data with the same timing.
+
+The simulator reads serial input with `Serial.available()`, `read()`, `peek()`,
+`readString()`, `readStringUntil(c)`, `parseInt()` and `parseFloat()` (and the
+DSL's `serial read` / `serial available`), plus `String` `toFloat()`, `toInt()`,
+`trim()` and `length()`.
+
+A recording is plain text: a `# sdevrec 1` header, then one line per serial
+line with its arrival time in milliseconds and a tab:
+
+```
+# sdevrec 1
+# board uno · 9600 baud · 2026-12-17T10:00:00.000Z
+0	temp 21.5
+1003	temp 21.7
+```
+
+For modelling, **`<file> → list`** in the Hardware panel inserts the readings
+as an sdev list, and programs can read them with `rec_values(text)` (the first
+number on each line) and `rec_times(text)` (arrival times):
+
+```sdev
+forge rec be "0\t10\n1000\t17\n2000\t24\n3000\t31\n"
+forge seq be rec_values(rec)
+speak(oce_sequence_next(seq, oce_sequence_rule(seq)))   # 38
+```

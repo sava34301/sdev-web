@@ -5,21 +5,21 @@ SDEV. What stays in JavaScript is only the irreducible host boundary — the
 code that browsers, Node and Electron require in order to start SDEV at all.
 
 ## Next features (approved 2026-12-16) — spec in [next-features.md](./next-features.md)
-- [ ] 1. Understander readings become dialect rules (line patterns + IDE flow; word promotion exists)
+- [x] 1. Understander readings become dialect rules — `memory_promote_lines` (memory.sdev) generalises readings into `$slot` line patterns; `DialectSpec.patterns` (`dialect_patterns` in `.sdev` files) applied first by `canonicalize`; promoted only after 2 consistent hits and when the dialect reproduces the reading; Personal panel "Make this part of my dialect"; `sdev agent promote` (`test:promote-lines`)
 - [x] 2. View shared programs in your own dialect — Author's / Canonical / My dialect switch on `/g/<slug>` (`useDialectView`); v1 keywords stay untranslated because dialects map canonical v2 words
-- [ ] 3. "Why?" and "what if?" in the time-travel debugger (OCE over the trace)
-- [ ] 4. Errors in the user's dialect keywords and site language
-- [ ] 5. Concept map and v1 → v2 "level up" panel
-- [ ] 6. `.sdevbook` notebooks + runnable docs gate (engine exists)
+- [x] 3. "Why?" and "what if?" in the time-travel debugger — the traced run records a scope-aware dependency graph (`src/studio/why.ts`); Why? on any variable or printed line marks the chain in the editor; What if? re-runs with `do(name = value)` and compares output, values and canvas (`test:why`)
+- [x] 4. Errors in the user's dialect keywords and site language — one catalogue (`src/lang/diagnostics/messages.ts`, en/bg/es/fr/de) recognises the compilers' and runtimes' messages and gives the linter its ids; keywords rendered through the dialect; IDE console + Problems and `sdev run --dialect` (`--messages`), with the author's line (`test:messages`)
+- [x] 5. Concept map and v1 → v2 "level up" panel — `lang/ide/concepts.sdev` (detection, order, next step, examples) fed by parser facts from `src/lang/tools/concepts.ts`; lazy `ConceptMapPanel`; per-user progress; level up through `v1_frontend.sdev` with a run-both check (`test:concepts`)
+- [x] 6. `.sdevbook` notebooks + runnable docs: cells run alone, then after earlier cells (`src/lang/tools/book.ts`); docs pages have Run all; `sdev run book.sdevbook`; `test:docs-cells` gate with a reviewed baseline; fixed nested `~ :` ternaries and `toString`-style names being read as keywords
 - [x] 7. `# example: expr is expected` comment lines → `sdev test`, IDE hover (`src/lang/tools/examples.ts`, `test:example-lines`)
 - [x] 8. Simulator shows "Not simulated" lines, runs general `for` / `else if`; `test:sim-coverage`; fixed the hardware reader adding a stray `}` after C++ `} else {`
-- [ ] 9. Record and replay board sensor data
-- [ ] 10. `needs …` permissions for shared programs
+- [x] 9. Record and replay board sensor data
+- [x] 10. `needs …` permissions for shared programs
 - [x] 11. `sdev lock` writes SHA-256-pinned `sdev.lock`; `sdev run` pins and checks it, `--frozen` fails on change (`test:lockfile`)
-- [ ] 12. `sdev lsp` language server
-- [ ] 13. ARM64 (then RISC-V) native backend
-- [ ] 14. Python runtime for `!#ai` files
-- [ ] 15. One program, every view (text / dialect / visual)
+- [x] 12. `sdev lsp` language server
+- [x] 13. ARM64 native backend — the x86-64 codegen's output is translated line by line to AArch64 (`src/lang-bridge/native/arm64.mjs`, and its SDEV twin `lang/native/codegen_arm64.sdev`, byte-identical on the whole suite) and linked against `runtime-arm64.s` (freestanding C port of every runtime helper, raw AArch64 syscalls, no libc); `sdev native --target arm64`; the native suite passes under qemu-aarch64 (`test:native-arm64`). Still open: RISC-V, Mach-O for macOS, and an AArch64 path for the zero-host `sdev-vm native` driver
+- [x] 14. Python runtime for `!#ai` files
+- [x] 15. One program, every view (text / dialect / visual): lossless block model of canonical v2 with text islands (`src/lang/views/blocks.ts`), dialect edits merged line by line (`sync.ts`), and the **Inside the app** visual design. The Views panel shows the program as boxes, screens, forks, loops and machines, and **Look inside** puts live values from the v2 engine on them (`inside.ts`). Every repo program round-trips text → blocks → text and text → dialect → text byte for byte (`test:views`). The instrumented run prints what the program prints (`test:inside`)
 
 ## Dialects, Community Pages, Site Localization & Theme
 
@@ -49,7 +49,7 @@ code that browsers, Node and Electron require in order to start SDEV at all.
 - [x] Classic + `!#ai` files: bits/mem/oce built into the browser and Python runtimes (parity gate `scripts/test-oce-parity.ts`)
 - [x] Website loads `use "lang/stdlib/..."` files
 - [x] Restore v2 compiler loading and mark the lamp and gravity examples for automatic v2 selection
-- [ ] Python version reading `!#ai` files (not started)
+- [x] Python version reading `!#ai` files
 
 ## Current task — Arduino remake (completed in Antigravity)
 - [x] Every Arduino board in the catalogue (Uno R3/R4 Minima/R4 WiFi/Q, Nano family, Mega, Leonardo, Micro, MKR, Zero, Due, Giga, Portenta, ESP32/ESP8266, Pico)
