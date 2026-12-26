@@ -27,6 +27,9 @@ p(peek64(base + 40))
 poke64(base + 48, 0x7654_3210)
 p(peek64(base + 48))
 p(peek32(base + 52))
+poke64(base + 56, 0x1_0000_0002)
+p(peek64(base + 56))
+p(peek32(base + 60))
 p(barrier())
 p(asm("nop"))
 
@@ -39,6 +42,7 @@ p(bit_shl(3, 4))
 p(bit_shr(200, 3))
 p(bit_and(-8, 255))
 p(bit_or(-16, 3))
+p(bit_shl(1, 40))
 
 // -- system registers and link addresses
 p(sysreg_read("mstatus"))

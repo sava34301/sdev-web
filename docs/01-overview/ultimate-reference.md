@@ -4,7 +4,7 @@
 > machine, native backend, standard library, machine-learning stack, hardware,
 > GIS, tooling, and the full generated reference tables.
 >
-> Created by **Sava Milanov**. Generated on 2026-12-21 by
+> Created by **Sava Milanov**. Generated on 2026-12-24 by
 > `scripts/build-ultimate-docs.mjs`. Do not edit by hand — edit the source
 > guides or the implementation and re-run the generator.
 
@@ -416,7 +416,7 @@ set E  to 2.718281828459045
 
 | Type    | Example                     | Notes                                   |
 | ------- | --------------------------- | --------------------------------------- |
-| number  | `42`, `-7`                  | 32-bit signed integers                  |
+| number  | `42`, `-7`                  | 64-bit signed integers                  |
 | float   | `3.14`, `-0.5`, `2.0`       | IEEE-754 doubles                        |
 | text    | `"hello"`, `'hello'`        | byte strings                            |
 | truth   | `true`, `false`             | compiled values — storable and passable |
@@ -426,8 +426,9 @@ set E  to 2.718281828459045
 
 ##### Numbers
 
-Integer literals are 32-bit signed. All of `+ - * / %` work on them, and `/`
-is integer division:
+Integers are 64-bit signed, and arithmetic wraps around past
+9223372036854775807 as it does on the processor. All of `+ - * / %` work on
+them, and `/` is integer division:
 
 ```sdev
 say 7 / 2        # 3
@@ -2365,7 +2366,7 @@ All three print:
 
 - `poke8(buf + 4, 300)` keeps only the low 8 bits, so 44 is stored.
 - `bit_and`, `bit_or`, `bit_xor`, `bit_not`, `bit_shl` and `bit_shr` work on whole words.
-- **How big a number can be depends on where it runs**, not on the version: 64 bits on bare metal and in x86-64 programs, up to 2^53 in the browser and Python runtimes (classic and `sdev:ai`), and 32 bits on the seed VM that runs v2 in the IDE and in `sdev run`. A program that keeps its values, addresses and `poke64` data within 32 bits prints the same everywhere; `npm run test:lowlevel-parity` reports the difference for wider values.
+- **How big a number can be depends on where it runs**, not on the version: every v2 runtime — the seed VM that runs v2 in the IDE and in `sdev run`, `bin/sdev-vm`, x86-64 programs and bare metal — uses 64-bit integers that wrap around, while the browser and Python runtimes (classic and `sdev:ai`) are exact up to 2^53. A program whose values, addresses and `poke64` data stay within 2^53 prints the same everywhere; `npm run test:int64` checks that the 64-bit runtimes wrap identically.
 - `ram_take` memory is never freed. For memory you give back, build an [arena or pool](#arenas-and-pools) on top of it.
 - On bare metal, an address is a real address: `peek32(0x0900_0018)` reads the UART's flag register on QEMU's `virt` board. Hosted, any address works and starts as zero.
 - `barrier()` makes earlier reads and writes finish before later ones. `asm("…")`, `sysreg_read("name")`, `sysreg_write("name", v)` and `link_addr("symbol")` reach the processor directly; hosted runtimes simulate them so the same code runs (see the [reference](../02-language/low-level-reference.md)).
@@ -10822,6 +10823,32 @@ in milestone order.)
 
 
 
+**64-bit integers (seed VM, zero-host C VM, both compilers) — shipped:**
+- **Cells are 8 bytes.** Every value the seed VM holds — operand stack,
+  globals, locals, list items, tome values and closure captures — is a
+  64-bit cell. An integer is a signed 64-bit number that wraps around like
+  x86-64 and bare metal; a string, list, tome, float box or closure is an
+  address in the low 32 bits (memory is little-endian, so `i32.load` of a
+  cell reads it). Lists are `[u32 length | 8-byte items…]`, tome entries
+  are 16-byte (key, value) pairs, closures `[magic | target | ncaps |
+  8-byte caps…]`. Frames keep their 32-bit `ret_ip` and `saved_fp` words.
+- **Layout:** globals `0x10000..0x107FF` (256 × 8), float-to-text scratch
+  `0x10800..0x10FFF`, handler stack `0x13000`, code `0x1C000..0xFFFFF`,
+  operand stack `0x100000`, call stack `0x140000`, heap `0x200000`.
+- **New opcode** `PUSH_I64 0x06` with an eight-byte little-endian operand.
+  Both compilers emit `PUSH_I32` when a literal fits in 32 bits (so such
+  programs compile to the same bytes as before) and `PUSH_I64` otherwise,
+  reading the literal exactly and wrapping it to 64 bits; their output
+  stays byte-identical. The host import is `host_say_i64` (JS hosts get a
+  BigInt) and `sdev_version()` is 500.
+- `src/lang-bridge/native/sdev-vm.c` (`bin/sdev-vm`) mirrors all of it,
+  doing arithmetic unsigned so it wraps like WebAssembly; its bytecode
+  containers are `SDEVC5` and it still runs `SDEVC4` files.
+  `lang/runtime/vm.sdev`, the VM written in SDEV, runs `PUSH_I64` too.
+- `npm run test:int64` runs one wraparound program on the seed VM, the C
+  VM, an x86-64 binary and both bare-metal targets and checks the
+  compilers' bytes. Classic and Python runtimes stay exact up to 2^53.
+
 **Milestone 6 (floats + math opcodes) — shipped:**
 - **Representation:** boxed f64. A float lives on the heap as an 8-byte
   cell; the stack cell holds the pointer. Existing i32 opcodes are
@@ -11246,19 +11273,24 @@ in milestone order.)
   either operand's kind is `float`; integer operands are widened inline with
   `cvtsi2sdq`, so `1 + 0.5` and `3.0 * 2` work without explicit casts.
   Unary minus flips the sign bit rather than calling `negq`.
-- **Printing.** `sdev_str_float` formats a double by hand: sign extraction,
-  `cvttsd2si` for the integer part, ×10^6 + rounding for the fraction,
-  trailing-zero trimming (always at least one digit, so `3.0` prints as
-  `3.0`), then reuse of `sdev_str_int` / `sdev_concat` / `sdev_chr`.
-  `say` dispatches to `sdev_say_float`, and `"pi=" + 3.25` coerces through
-  the same formatter.
-- **Math in assembly.** `sqrt` is `sqrtsd`; `floor` / `ceil` / `round` are
-  built from `cvttsd2si` plus a correction step (no SSE4.1 dependency);
-  `sin` / `cos` use x87 `fsin` / `fcos`; `log` is `fldln2` + `fyl2x`; `exp`
-  and `pow` share the classic `frndint` / `f2xm1` / `fscale` sequence.
-  `random()` is the same xorshift32 generator the seed VM uses, divided by
-  2^32 to land in `[0, 1)`. `num("3.5")` is a hand-written decimal parser and
-  `int(x)` truncates toward zero.
+- **Printing.** A program that has floats is compiled with the bare-metal
+  targets' `runtime-float.sdev` (only the functions it reaches), whose
+  machine words `codegen-x64.mjs` lowers as `__x_*` intrinsics (`peek`/`poke`,
+  the `bit_*` operations, `link_addr` of the `sdev_fscratch`/`sdev_fmath`
+  buffers in `runtime.s`). `say`, `str(x)` and `"pi=" + 3.25` go through its
+  `__rt_str_float`, so a float prints exactly as the seed VM prints it
+  (JavaScript's shortest round trip: `3.0` prints as `3`, `fsqrt(2.0)` as
+  `1.4142135623730951`). An earlier hand-written formatter with six fraction
+  digits (`sdev_str_float` in `runtime.s`) remains only for the SDEV-written
+  x86-64 compiler, `lang/native/codegen_x64.sdev`.
+- **Math.** `sqrt` is `sqrtsd`; `floor` / `ceil` / `round` are
+  built from `cvttsd2si` plus a correction step (no SSE4.1 dependency).
+  `sin` / `cos` / `tan` / `exp` / `log` / `pow` and `num(text)` call the same
+  runtime's fdlibm port and seed-VM parser, so results are bit-identical to
+  the hosted VM (`node scripts/test-native.mjs` checks its `hosted` cases
+  against `bin/sdevhost.mjs`). `random()` is the same xorshift32 generator
+  the seed VM uses, divided by 2^32 to land in `[0, 1)`, and `int(x)`
+  truncates toward zero.
 - **Parameter kinds from call sites.** `inferFnTypes` now walks every call in
   the program and records `@param:<fn>:<i>`, so `to half with n / return n /
   2.0` compiles `n` as a float when it is only ever called with floats.
@@ -12412,7 +12444,7 @@ SDEV runs **zero-host** on native OS processes without Node.js, V8, or a WebAsse
 ./bin/sdev-vm program.sdev [args...]
 ./bin/sdev-vm run program.sdev [args...]
 
-# Compile to an SDEVC4 bytecode container and execute it
+# Compile to an SDEVC5 bytecode container (SDEVC4 files still run) and execute it
 ./bin/sdev-vm compile program.sdev -o program.sdevc
 ./bin/sdev-vm run-bc program.sdevc [args...]
 
@@ -12516,8 +12548,8 @@ Verified by `node scripts/run-ts.mjs tests/ts/test-native-pe.ts` and `npm run te
 ./bin/sdev eval [--v1|--cortex] "<code>"  # Evaluate an inline v2/v1/Cortex snippet
 ./bin/sdev native [--v1|--cortex] p.sdev  # Compile v2, v1, or Cortex to a static Linux x86-64 ELF binary
 ./bin/sdev-cortexc lower lang/cortex/compiler/cortexc.sdev # Bare-metal zero-libc ELF Cortex compiler
-./bin/sdev compile [--v1] p.sdev -o a.sdevc # Compile v2 or v1 to an SDEVC4 bytecode container
-./bin/sdev run-bc a.sdevc                 # Execute an SDEVC4 bytecode container
+./bin/sdev compile [--v1] p.sdev -o a.sdevc # Compile v2 or v1 to an SDEVC5 bytecode container
+./bin/sdev run-bc a.sdevc                 # Execute an SDEVC5 (or SDEVC4) bytecode container
 ./bin/sdev pe app.exe 0                   # Emit a standalone Windows x86-64 PE32+ (.exe)
 ./bin/sdev check [--v1] program.sdev      # Validate syntax, arity, and symbols
 ./bin/sdev disasm [--v1] program.sdev     # Disassemble compiled v2/v1 bytecode
@@ -17132,7 +17164,8 @@ SDEV maintains extensive test coverage across the language parser, compiler, sta
 | **WASM Runtime** | `npm run test:wasm-runtime` | Tests WebAssembly compiler target execution. |
 | **Native Backend** | `npm run test:native` | Executes native x86-64 GNU assembler/linker tests in WSL/Linux. |
 | **MCP Deployment** | `node --test scripts/test-mcp-deployment.mjs` | Ensures `supabase/functions/mcp/index.ts` uses portable imports only. |
-| **Low-Level Parity** | `npm run test:lowlevel-parity` | Runs the low-level suite in v2 (seed VM, x86-64), classic (browser, Python, `sdev native`'s v2 translation), `!#ai` and two personal dialects (one renames every hardware word); output and error messages must match. Also checks every low-level function is on every surface (runtimes, suites, bare-metal cases, dialect catalog, API registry, VS Code grammar) and reports the seed VM's 32-bit integers as a known difference. Change `lang/stdlib/v2/hw\|irq\|tasks\|atomic\|alloc\|ffi.sdev`, `src/lang/builtins/lowlevel.ts` and `public/sdev-interpreter.py` together. |
+| **Low-Level Parity** | `npm run test:lowlevel-parity` | Runs the low-level suite in v2 (seed VM, x86-64), classic (browser, Python, `sdev native`'s v2 translation), `!#ai` and two personal dialects (one renames every hardware word); output and error messages must match. Also checks every low-level function is on every surface (runtimes, suites, bare-metal cases, dialect catalog, API registry, VS Code grammar). Change `lang/stdlib/v2/hw\|irq\|tasks\|atomic\|alloc\|ffi.sdev`, `src/lang/builtins/lowlevel.ts` and `public/sdev-interpreter.py` together. |
+| **64-bit Integers** | `npm run test:int64` | Runs one wraparound program (literals past 2^31, 2^53 and 2^64, `+ - * / %`, compares, `abs`/`min`/`max`, `str`, `f2i`, lists, `sum`, functions) on the seed VM, `bin/sdev-vm`, an x86-64 binary and both bare-metal targets on QEMU, and checks the reference and self-hosted compilers emit the same bytes (with `PUSH_I64`). Missing tools are skipped. Change `seed.wat`, `sdev-vm.c`, both compilers and the native backends together. |
 | **Low-Level Docs** | `npm run test:lowlevel-docs` | Runs every example in [Low-level SDEV](../02-language/low-level-sdev.md) and the [bare-metal guide](../06-compiler-and-internals/bare-metal-guide.md) on every runtime its version has (QEMU too, when a cross toolchain is installed), and checks the generated [function reference](../02-language/low-level-reference.md) is current (`npm run docs:lowlevel` rewrites it). |
 | **Shapes** | `npm run test:shapes` | The JavaScript and SDEV shape passes (`src/lang-bridge/shapes.mjs`, `lang/compiler/shapes.sdev`) must produce byte-identical text. |
 | **Bare Metal** | `npm run test:native-aarch64 && npm run test:native-riscv64` | Boots every case on QEMU `virt` and checks hosted parity; `npm run bench:native -- --check` guards code-generation speed. |
@@ -19860,12 +19893,12 @@ the module that installs it.
 | Range | Region |
 | --- | --- |
 | `0x00000..0x0FFFF` | string pool  (utf-8 blobs, length-prefixed u32; 64 KiB) |
-| `0x10000..0x103FF` | global variable slots (256 slots × 4 bytes) |
-| `0x10400..0x10BFF` | float-to-text scratch (F2S) |
+| `0x10000..0x107FF` | global variable slots (256 slots × 8 bytes) |
+| `0x10800..0x10FFF` | float-to-text scratch (F2S) |
 | `0x13000..0x13FFF` | error-handler stack |
-| `0x14000..0x17FFF` | operand stack (u32 cells; sp grows up) |
-| `0x18000..0x1BFFF` | call stack (frames of ret_ip, saved_fp, locals…) |
 | `0x1C000..0xFFFFF` | bytecode program (u8 stream, up to 912 KiB; CALL's |
+| `0x100000..0x13FFFF` | operand stack (64-bit cells; sp grows up; 256 KiB) |
+| `0x140000..0x1FFFFF` | call stack (frames of ret_ip, saved_fp, then 64-bit |
 
 
 ### Seed VM opcode table
@@ -19876,7 +19909,8 @@ follow the opcode byte directly in the bytecode stream.
 
 | Opcode | Mnemonic | Behaviour |
 | --- | --- | --- |
-| `0x01` | `PUSH_I32` | Operands `<i32 LE>`. push signed 32-bit constant |
+| `0x01` | `PUSH_I32` | Operands `<i32 LE>`. push signed 32-bit constant (sign-extended) |
+| `0x06` | `PUSH_I64` | Operands `<i64 LE>`. push signed 64-bit constant |
 | `0x02` | `PUSH_STR` | Operands `<u16 idx LE>`. push interned string handle (pool offset) |
 | `0x03` | `LOAD` | Operands `<u8 slot>`. push global variable value |
 | `0x04` | `STORE` | Operands `<u8 slot>`. pop into global variable |
@@ -19895,7 +19929,7 @@ follow the opcode byte directly in the bytecode stream.
 | `0x30` | `NOT` | Seed VM instruction. |
 | `0x40` | `JMP` | Operands `<i16 off LE>`. unconditional relative jump |
 | `0x41` | `JZ` | Operands `<i16 off LE>`. pop; jump if zero |
-| `0x50` | `SAY_I32` | pop int; host prints it |
+| `0x50` | `SAY_I32` | pop int; host prints it (host_say_i64) |
 | `0x51` | `SAY_STR` | pop string handle; host prints pool[handle] |
 | `0x60` | `CALL` | Operands `<u16 target>`. <u8 n_args>   allocate frame, copy args, jump |
 | `0x61` | `RET` | pop retval, restore ip+fp, push retval |
@@ -19950,12 +19984,12 @@ follow the opcode byte directly in the bytecode stream.
 | `0xFF` | `HALT` | Seed VM instruction. |
 
 
-### sdev-written source index (207 files, 2465 functions)
+### sdev-written source index (207 files, 2483 functions)
 
 Every function defined in sdev itself — the self-hosted compiler, the parity
 agent, and the standard library.
 
-#### `lang/agent/ai-dialect.sdev`
+#### `lang\agent\ai-dialect.sdev`
 
 ai-dialect.sdev — "sdev:ai", the dialect written for AI models. Designed for how language models generate code: * every statement says what it is in its first token (v, f, r, p, ?, w, each) * blocks are always { … } — no indentation rules, no guessed closings * short, common tokens: fewer tokens -> faster, cheaper generation * the familiar operators models already know: == != && || ! A file starts with  !#ai  and is translated to canonical sdev before it runs. sdev_to_ai turns canonical sdev back into the AI form, so a model can be given any program to read in the dense form. v x = 5               forge x be 5 x = x + 1             x be x + 1 x += 2                x be x + (2) p(x)                  speak(x) f add(a, b) {         conjure add(a, b) :: r a + b               yield a + b ? x > 3 {             ponder x > 3 :: } :? x > 1 {          ;; otherwise ponder x > 1 :: } : {                 ;; otherwise :: w i < 3 {             cycle i < 3 :: each n in xs {        iterate n through xs :: try { … } catch e {   attempt :: … ;; rescue e :: brk / next            yeet / skip k N = 3               fixed N be 3 c Dog : Animal {      essence Dog extend Animal :: s Uart {              shape Uart ::      (a memory layout; field lines dr u32                dr u32            such as `fr u32 at 0x18` or }                     ;;                 `buf [16] u8` stay as written) throw e               hurl e } finally {           ;; ensure :: }                     ;; == != && || !         equals differs also either isnt
 
@@ -19974,7 +20008,7 @@ ai-dialect.sdev — "sdev:ai", the dialect written for AI models. Designed for h
 | `sdev_line_to_ai` | `body, declared` | Computes and yields `english`. | `english` | 273 |
 | `sdev_to_ai` | `source` | Computes and yields `unlines(out)`. | `unlines(out)` | 363 |
 
-#### `lang/agent/blocks.sdev`
+#### `lang\agent\blocks.sdev`
 
 blocks.sdev — the code understander's block-closing rules, in sdev. People rarely write `end`, and AI models sometimes forget a `}`. These rules close what was left open, using indentation as the guide: * an indented body closes as soon as the code steps back out of it * a blank line followed by a shallower line closes it too * anything still open is closed at the end of the file Flat files that write their own `end` / `}` are left untouched.
 
@@ -19988,7 +20022,7 @@ blocks.sdev — the code understander's block-closing rules, in sdev. People rar
 | `close_ai_braces` | `source` | sdev:ai form: blocks are { … }; add any `}` a model forgot | `unlines(out)` | 86 |
 | `check_blocks` | `source` | structure report: [[line, message], …] for blocks that never close or close twice | `problems` | 119 |
 
-#### `lang/agent/brain.sdev`
+#### `lang\agent\brain.sdev`
 
 brain.sdev — Directives, LLM output sanitizer, JSON/code reply parser, Micro-Brain NL solver & speculative translator, WebLLM->online fallback rules, and IDE translation helpers, written in sdev.
 
@@ -20030,7 +20064,7 @@ brain.sdev — Directives, LLM output sanitizer, JSON/code reply parser, Micro-B
 | `embed_line_vector` | `line` | Part of the 13. Micro-Brain 64-dim Intent Classifier section of this module. | `br_norm_vec64(v)` | 1070 |
 | `classify_line_intent` | `line` | Returns [intent, score] | `[best_intent, round(best_score * 10000) / 10000]` | 1092 |
 
-#### `lang/agent/math.sdev`
+#### `lang\agent\math.sdev`
 
 math.sdev — Plain-words arithmetic solver, written in sdev.
 
@@ -20045,7 +20079,7 @@ math.sdev — Plain-words arithmetic solver, written in sdev.
 | `math_valid` | `expr, known_map` | Computes and yields `nope`. | `nope` | 109 |
 | `math_request` | `stmt, known_list` | Computes and yields `void`. | `void` | 156 |
 
-#### `lang/agent/memory.sdev`
+#### `lang\agent\memory.sdev`
 
 memory.sdev — Understander hashing, memory line application, program name learning, dialect promotion, and board unmasking, in sdev.
 
@@ -20070,7 +20104,7 @@ memory.sdev — Understander hashing, memory line application, program name lear
 | `promote_join` | `toks` | join tokens with single spaces, but not inside calls, indexes or before commas | `s` | 387 |
 | `memory_promote_lines` | `entries, min_hits` | entries: [[original, canonical, hits], ...] Returns [[pattern, template, hits, example_original, example_canonical], ...] for every pattern seen at least min_hits times that never disagreed. | `out` | 404 |
 
-#### `lang/agent/parser_eval.sdev`
+#### `lang\agent\parser_eval.sdev`
 
 parser_eval.sdev — self-hosted canonical SDEV tokenizer, recursive- descent parser, syntax validator, and tree-walking interpreter. Written 100% in SDEV. Supports both v2 canonical forms (`say`, `set ... to`, `if ... else ... end`, `while ... end`, `for each ... in ... end`, `to name with params ... end`, `return`) and v1 forms (`speak`, `forge ... be`, `ponder ... otherwise`, `cycle`, `iterate ... through`, `conjure`, `yield`), plus expressions, lists, tomes, indexing, member access, calls, and built-ins. Entry points: sdev_parse_program(source)        -> [ok_bool, ast_nodes, errors] sdev_validate_syntax(source)      -> [valid_bool, diagnostics_list] sdev_eval_program(source, inputs) -> [ok_bool, output_lines, error_msg]
 
@@ -20120,7 +20154,7 @@ parser_eval.sdev — self-hosted canonical SDEV tokenizer, recursive- descent pa
 | `pe_exec_stmt` | `st, stmt` | Computes and yields `void`. | `void` | 1691 |
 | `sdev_eval_program` | `source, inputs` | Computes and yields `[nope, [], "Line " + str(first_err[0]) + ": " + first_err[1]]`. | `[nope, [], "Line " + str(first_err[0]) + ": " + first_err[1]]` | 1811 |
 
-#### `lang/agent/pipeline.sdev`
+#### `lang\agent\pipeline.sdev`
 
 SDEV Understander Agent — Full Pipeline, Directives, Repair & Promotion (sdev-zero/lang/agent/pipeline.sdev) 100% Pure SDEV v2 port of directives.ts, boards.ts, repair.ts, vocabulary.ts, sense.ts, promote.ts, ai-dialect, understander & index.ts
 
@@ -20139,7 +20173,7 @@ SDEV Understander Agent — Full Pipeline, Directives, Repair & Promotion (sdev-
 | `agent_understand_pipeline` | `source` | Computes and yields `{`. | `{` | 248 |
 | `agent_promote_to_dialect` | `name slug learned_pairs` | Computes and yields `spec`. | `spec` | 303 |
 
-#### `lang/agent/project.sdev`
+#### `lang\agent\project.sdev`
 
 project.sdev — the project index of the code understander, in sdev. Collects every name a file defines (variables, functions, kinds, parameters, loop names, lambda parameters) so the understander can tell a reference to another file apart from plain words. defined_names(source)   -> list of names one file defines project_names(sources)  -> names defined across many files, no repeats
 
@@ -20154,7 +20188,7 @@ project.sdev — the project index of the code understander, in sdev. Collects e
 | `defined_names` | `source` | Computes and yields `defined_names_into(source, seen, [])`. | `defined_names_into(source, seen, [])` | 73 |
 | `project_names` | `sources` | Computes and yields `out`. | `out` | 79 |
 
-#### `lang/agent/tasks.sdev`
+#### `lang\agent\tasks.sdev`
 
 tasks.sdev — Everyday plain-sentence requests, written in sdev.
 
@@ -20169,7 +20203,7 @@ tasks.sdev — Everyday plain-sentence requests, written in sdev.
 | `task_subject` | `w, known_map` | Computes and yields `tw`. | `tw` | 66 |
 | `task_request` | `stmt, known_list` | Computes and yields `void`. | `void` | 74 |
 
-#### `lang/agent/understander.sdev`
+#### `lang\agent\understander.sdev`
 
 understander.sdev — the code understander, written in sdev. Reads a whole file line by line, works out what the author meant and returns canonical sdev. The TypeScript understander (src/lang/agent) stays behind it as the fallback: any line this engine is not sure about makes the whole answer "unsure" and the fallback takes over. understand_source(source, known_names) -> [source, sure, notes] known_names: names defined elsewhere in the project (other files, memory), so cross-file references are never mistaken for typos.
 
@@ -20196,7 +20230,7 @@ understander.sdev — the code understander, written in sdev. Reads a whole file
 | `close_block` | `open` | an open block is [indent, counter]; a counted block bumps it before "end" | `[open[0] + "  set " + open[1] + " to " + open[1] + " + 1", open[0] + "end"]` | 494 |
 | `understand_source` | `source, known, words` | Part of the the whole file section of this module. | _no explicit yield_ | 504 |
 
-#### `lang/bootstrap/bootstrap.sdev`
+#### `lang\bootstrap\bootstrap.sdev`
 
 Stage-0 Bootstrap Compiler — authored in SDEV. A minimal, self-contained bootstrap compiler written in SDEV that compiles core expressions, assignments, conditionals, loops, functions, and `say` statements directly into SDEV seed VM bytecode.
 
@@ -20207,64 +20241,65 @@ Stage-0 Bootstrap Compiler — authored in SDEV. A minimal, self-contained boots
 | `boot_compile_say_int` | `val` | Computes and yields `bc`. | `bc` | 9 |
 | `boot_compile_say_str` | `pool_offset` | Computes and yields `bc`. | `bc` | 21 |
 
-#### `lang/bootstrap/seed_vm.sdev`
+#### `lang\bootstrap\seed_vm.sdev`
 
 SDEV WebAssembly Seed VM Specification & Binary Emitter — authored in SDEV. Defines the canonical binary layout and opcode tables of the SDEV Seed VM, and provides binary WebAssembly (.wasm) emission helpers (LEB128, section builders) written in 100% pure SDEV.
 
-48 functions.
+49 functions.
 
 | Function | Parameters | What it does | Returns | Line |
 | --- | --- | --- | --- | --- |
-| `seed_mem_string_pool_base` | _none_ | Part of the Memory Layout Constants section of this module. | `0` | 15 |
-| `seed_mem_code_base` | _none_ | Part of the Memory Layout Constants section of this module. | `114688` | 19 |
-| `op_push_i32` | _none_ | Part of the Opcode Constants section of this module. | `1` | 25 |
-| `op_push_str` | _none_ | Part of the Opcode Constants section of this module. | `2` | 29 |
-| `op_load` | _none_ | Part of the Opcode Constants section of this module. | `3` | 33 |
-| `op_store` | _none_ | Part of the Opcode Constants section of this module. | `4` | 37 |
-| `op_pop` | _none_ | Part of the Opcode Constants section of this module. | `5` | 41 |
-| `op_add` | _none_ | Part of the Opcode Constants section of this module. | `16` | 45 |
-| `op_sub` | _none_ | Part of the Opcode Constants section of this module. | `17` | 49 |
-| `op_mul` | _none_ | Part of the Opcode Constants section of this module. | `18` | 53 |
-| `op_div` | _none_ | Part of the Opcode Constants section of this module. | `19` | 57 |
-| `op_mod` | _none_ | Part of the Opcode Constants section of this module. | `20` | 61 |
-| `op_eq` | _none_ | Part of the Opcode Constants section of this module. | `32` | 65 |
-| `op_ne` | _none_ | Part of the Opcode Constants section of this module. | `33` | 69 |
-| `op_lt` | _none_ | Part of the Opcode Constants section of this module. | `34` | 73 |
-| `op_gt` | _none_ | Part of the Opcode Constants section of this module. | `35` | 77 |
-| `op_le` | _none_ | Part of the Opcode Constants section of this module. | `36` | 81 |
-| `op_ge` | _none_ | Part of the Opcode Constants section of this module. | `37` | 85 |
-| `op_not` | _none_ | Part of the Opcode Constants section of this module. | `48` | 89 |
-| `op_jmp` | _none_ | Part of the Opcode Constants section of this module. | `64` | 93 |
-| `op_jz` | _none_ | Part of the Opcode Constants section of this module. | `65` | 97 |
-| `op_say_i32` | _none_ | Part of the Opcode Constants section of this module. | `80` | 101 |
-| `op_say_str` | _none_ | Part of the Opcode Constants section of this module. | `81` | 105 |
-| `op_call` | _none_ | Part of the Opcode Constants section of this module. | `96` | 109 |
-| `op_ret` | _none_ | Part of the Opcode Constants section of this module. | `97` | 113 |
-| `op_enter` | _none_ | Part of the Opcode Constants section of this module. | `98` | 117 |
-| `op_load_loc` | _none_ | Part of the Opcode Constants section of this module. | `99` | 121 |
-| `op_store_loc` | _none_ | Part of the Opcode Constants section of this module. | `100` | 125 |
-| `op_alloc` | _none_ | Part of the Opcode Constants section of this module. | `112` | 129 |
-| `op_newlist` | _none_ | Part of the Opcode Constants section of this module. | `128` | 133 |
-| `op_lget` | _none_ | Part of the Opcode Constants section of this module. | `129` | 137 |
-| `op_lset` | _none_ | Part of the Opcode Constants section of this module. | `130` | 141 |
-| `op_len` | _none_ | Part of the Opcode Constants section of this module. | `131` | 145 |
-| `op_sget` | _none_ | Part of the Opcode Constants section of this module. | `132` | 149 |
-| `op_i2s` | _none_ | Part of the Opcode Constants section of this module. | `135` | 153 |
-| `op_chr` | _none_ | Part of the Opcode Constants section of this module. | `136` | 157 |
-| `op_lnew` | _none_ | Part of the Opcode Constants section of this module. | `137` | 161 |
-| `op_tnew` | _none_ | Part of the Opcode Constants section of this module. | `138` | 165 |
-| `op_tset` | _none_ | Part of the Opcode Constants section of this module. | `139` | 169 |
-| `op_tget` | _none_ | Part of the Opcode Constants section of this module. | `140` | 173 |
-| `op_thas` | _none_ | Part of the Opcode Constants section of this module. | `141` | 177 |
-| `op_tkeys` | _none_ | Part of the Opcode Constants section of this module. | `142` | 181 |
-| `op_tvals` | _none_ | Part of the Opcode Constants section of this module. | `143` | 185 |
-| `op_streq` | _none_ | Part of the Opcode Constants section of this module. | `144` | 189 |
-| `op_strcat` | _none_ | Part of the Opcode Constants section of this module. | `145` | 193 |
-| `op_halt` | _none_ | Part of the Opcode Constants section of this module. | `255` | 197 |
-| `wasm_magic_bytes` | _none_ | Part of the WebAssembly Binary Header & LEB128 Encoding section of this module. | `out` | 203 |
-| `leb128_encode_u32` | `val` | Encodes an unsigned integer into unsigned LEB128 byte sequence | `res` | 217 |
+| `seed_mem_string_pool_base` | _none_ | Part of the Memory Layout Constants section of this module. | `0` | 18 |
+| `seed_mem_code_base` | _none_ | Part of the Memory Layout Constants section of this module. | `114688` | 22 |
+| `op_push_i32` | _none_ | Part of the Opcode Constants section of this module. | `1` | 28 |
+| `op_push_i64` | _none_ | PUSH_I64 <eight little-endian bytes>: an integer outside the i32 range. | `6` | 33 |
+| `op_push_str` | _none_ | Part of the Opcode Constants section of this module. | `2` | 37 |
+| `op_load` | _none_ | Part of the Opcode Constants section of this module. | `3` | 41 |
+| `op_store` | _none_ | Part of the Opcode Constants section of this module. | `4` | 45 |
+| `op_pop` | _none_ | Part of the Opcode Constants section of this module. | `5` | 49 |
+| `op_add` | _none_ | Part of the Opcode Constants section of this module. | `16` | 53 |
+| `op_sub` | _none_ | Part of the Opcode Constants section of this module. | `17` | 57 |
+| `op_mul` | _none_ | Part of the Opcode Constants section of this module. | `18` | 61 |
+| `op_div` | _none_ | Part of the Opcode Constants section of this module. | `19` | 65 |
+| `op_mod` | _none_ | Part of the Opcode Constants section of this module. | `20` | 69 |
+| `op_eq` | _none_ | Part of the Opcode Constants section of this module. | `32` | 73 |
+| `op_ne` | _none_ | Part of the Opcode Constants section of this module. | `33` | 77 |
+| `op_lt` | _none_ | Part of the Opcode Constants section of this module. | `34` | 81 |
+| `op_gt` | _none_ | Part of the Opcode Constants section of this module. | `35` | 85 |
+| `op_le` | _none_ | Part of the Opcode Constants section of this module. | `36` | 89 |
+| `op_ge` | _none_ | Part of the Opcode Constants section of this module. | `37` | 93 |
+| `op_not` | _none_ | Part of the Opcode Constants section of this module. | `48` | 97 |
+| `op_jmp` | _none_ | Part of the Opcode Constants section of this module. | `64` | 101 |
+| `op_jz` | _none_ | Part of the Opcode Constants section of this module. | `65` | 105 |
+| `op_say_i32` | _none_ | Part of the Opcode Constants section of this module. | `80` | 109 |
+| `op_say_str` | _none_ | Part of the Opcode Constants section of this module. | `81` | 113 |
+| `op_call` | _none_ | Part of the Opcode Constants section of this module. | `96` | 117 |
+| `op_ret` | _none_ | Part of the Opcode Constants section of this module. | `97` | 121 |
+| `op_enter` | _none_ | Part of the Opcode Constants section of this module. | `98` | 125 |
+| `op_load_loc` | _none_ | Part of the Opcode Constants section of this module. | `99` | 129 |
+| `op_store_loc` | _none_ | Part of the Opcode Constants section of this module. | `100` | 133 |
+| `op_alloc` | _none_ | Part of the Opcode Constants section of this module. | `112` | 137 |
+| `op_newlist` | _none_ | Part of the Opcode Constants section of this module. | `128` | 141 |
+| `op_lget` | _none_ | Part of the Opcode Constants section of this module. | `129` | 145 |
+| `op_lset` | _none_ | Part of the Opcode Constants section of this module. | `130` | 149 |
+| `op_len` | _none_ | Part of the Opcode Constants section of this module. | `131` | 153 |
+| `op_sget` | _none_ | Part of the Opcode Constants section of this module. | `132` | 157 |
+| `op_i2s` | _none_ | Part of the Opcode Constants section of this module. | `135` | 161 |
+| `op_chr` | _none_ | Part of the Opcode Constants section of this module. | `136` | 165 |
+| `op_lnew` | _none_ | Part of the Opcode Constants section of this module. | `137` | 169 |
+| `op_tnew` | _none_ | Part of the Opcode Constants section of this module. | `138` | 173 |
+| `op_tset` | _none_ | Part of the Opcode Constants section of this module. | `139` | 177 |
+| `op_tget` | _none_ | Part of the Opcode Constants section of this module. | `140` | 181 |
+| `op_thas` | _none_ | Part of the Opcode Constants section of this module. | `141` | 185 |
+| `op_tkeys` | _none_ | Part of the Opcode Constants section of this module. | `142` | 189 |
+| `op_tvals` | _none_ | Part of the Opcode Constants section of this module. | `143` | 193 |
+| `op_streq` | _none_ | Part of the Opcode Constants section of this module. | `144` | 197 |
+| `op_strcat` | _none_ | Part of the Opcode Constants section of this module. | `145` | 201 |
+| `op_halt` | _none_ | Part of the Opcode Constants section of this module. | `255` | 205 |
+| `wasm_magic_bytes` | _none_ | Part of the WebAssembly Binary Header & LEB128 Encoding section of this module. | `out` | 211 |
+| `leb128_encode_u32` | `val` | Encodes an unsigned integer into unsigned LEB128 byte sequence | `res` | 225 |
 
-#### `lang/bridge/self_bridge.sdev`
+#### `lang\bridge\self_bridge.sdev`
 
 SDEV Language Bridge — Pure-SDEV Self-Compiler Bridge & Oracle Runner (sdev-zero/lang/bridge/self_bridge.sdev) 100% Pure SDEV replacement for self-host.mjs, compile-self.mjs, driver-artifact.mjs, oracle/compile.mjs & oracle/v2.js
 
@@ -20279,7 +20314,7 @@ SDEV Language Bridge — Pure-SDEV Self-Compiler Bridge & Oracle Runner (sdev-ze
 | `bridge_verify_driver_fixed_point` | _none_ | Computes and yields `{`. | `{` | 27 |
 | `bridge_execute_on_pure_vm` | `driver_stream` | Computes and yields `{`. | `{` | 48 |
 
-#### `lang/bridge/wasm_seed_emitter.sdev`
+#### `lang\bridge\wasm_seed_emitter.sdev`
 
 SDEV Language Bridge — Pure-SDEV WebAssembly (.wasm & .wat) Seed Emitter (sdev-zero/lang/bridge/wasm_seed_emitter.sdev) 100% Pure SDEV replacement for seed.wat, seed.wasm & wasm-runtime.ts
 
@@ -20296,7 +20331,7 @@ SDEV Language Bridge — Pure-SDEV WebAssembly (.wasm & .wat) Seed Emitter (sdev
 | `wasm_write_seed_binary` | `output_path` | Computes and yields `write_file("sdev:write_hex:" + output_path, hex_str)`. | `write_file("sdev:write_hex:" + output_path, hex_str)` | 74 |
 | `wasm_emit_seed_wat_source` | _none_ | Computes and yields `wat`. | `wat` | 80 |
 
-#### `lang/builtins/functional_list.sdev`
+#### `lang\builtins\functional_list.sdev`
 
 SDEV Builtins Subsystem — Higher-Order List, Functional & Regex Guard (sdev-zero/lang/builtins/functional_list.sdev) 100% Pure SDEV port of functional.ts, list.ts, string.ts & regex-guard.ts
 
@@ -20313,7 +20348,7 @@ SDEV Builtins Subsystem — Higher-Order List, Functional & Regex Guard (sdev-ze
 | `builtin_reduce_sum` | `xs initial_val` | Computes and yields `acc`. | `acc` | 91 |
 | `regex_is_safe_pattern` | `pattern` | Computes and yields `0`. | `0` | 102 |
 
-#### `lang/builtins/json_dict.sdev`
+#### `lang\builtins\json_dict.sdev`
 
 SDEV Builtins Subsystem — JSON Serializer/Parser & Dict Operations (sdev-zero/lang/builtins/json_dict.sdev) 100% Pure SDEV port of src/lang/builtins/json.ts & dict.ts
 
@@ -20332,7 +20367,7 @@ SDEV Builtins Subsystem — JSON Serializer/Parser & Dict Operations (sdev-zero/
 | `dict_values` | `d` | Computes and yields `values(d)`. | `values(d)` | 86 |
 | `dict_size` | `d` | Computes and yields `length(keys(d))`. | `length(keys(d))` | 90 |
 
-#### `lang/builtins/time_io_host.sdev`
+#### `lang\builtins\time_io_host.sdev`
 
 SDEV Builtins Subsystem — Time, Type Introspection, Math & Host I/O (sdev-zero/lang/builtins/time_io_host.sdev) 100% Pure SDEV port of time.ts, types.ts, math.ts, io.ts, host.ts & utils.ts
 
@@ -20346,11 +20381,11 @@ SDEV Builtins Subsystem — Time, Type Introspection, Math & Host I/O (sdev-zero
 | `builtin_typeof_str` | `raw_repr` | Computes and yields `"boolean"`. | `"boolean"` | 38 |
 | `host_file_exists` | `path` | Computes and yields `1`. | `1` | 58 |
 
-#### `lang/compiler/codegen.sdev`
+#### `lang\compiler\codegen.sdev`
 
 SDEV self-hosted codegen (Milestone 5g). Compiles SDEV source to real seed-VM bytecode, entirely in SDEV. Emits the byte stream to a global buffer `bc` whose cell 0 holds the current byte count and cells 1..count hold the bytes. The scripts/test-self- codegen.mjs driver harvests the buffer via `say`, reconstructs it as a Uint8Array, feeds it into a fresh seed WASM instance, and verifies the executed output matches the JS bootstrap compiler's output. Grammar this milestone covers: program := stmt* stmt    := 'say' expr | 'set' IDENT 'to' expr | 'if' expr NL block ('else' NL block)? 'end' | 'while' expr NL block 'end' | 'to' IDENT ('with' IDENT*)? NL block 'end' | 'return' expr? block   := stmt*                              (until 'else' or 'end') expr    := cmp cmp     := add ( ('is' | 'is' 'not' | '<' | '>' | '<=' | '>=') add )? add     := mul (('+'|'-') mul)* mul     := atom (('*'|'/') atom)* atom    := INT | IDENT                              (variable load) | IDENT '(' args? ')'                (function call / builtin) | '(' expr ')' Restriction: functions must be defined before their call sites — the self-hosted compiler emits function bodies inline, bracketed by a JMP that skips over them, and records each body's byte offset in a global table. Forward references / mutual recursion land in a later milestone.
 
-68 functions.
+83 functions.
 
 | Function | Parameters | What it does | Returns | Line |
 | --- | --- | --- | --- | --- |
@@ -20359,71 +20394,86 @@ SDEV self-hosted codegen (Milestone 5g). Compiles SDEV source to real seed-VM by
 | `is_alnum` | `c` | True when the byte may continue an identifier: a letter, digit, or underscore. | `1` | 66 |
 | `slice` | `src i j` | Extracts the substring between two byte offsets, byte by byte. | `out` | 73 |
 | `both_float` | `a b` | Milestone 5q: expression types are 0 = int, 1 = str, 2 = float. Float arithmetic only kicks in when BOTH operands are floats (mixed arithmetic requires an explicit i2f), matching the bootstrap oracle exactly. | `1` | 85 |
-| `reset_float_kinds` | _none_ | Float kinds that reach past one expression (both mirrored by the reference compiler's inference pass, src/lang-bridge/oracle/compile.mjs): 6 = a list literal of floats; indexing it or `for each` over it gives 2. fn_param_types[(fn + 1) * 16 + i] holds parameter i's kind (0, 1 = text, 2 = float) plus 4 × the kinds its calls passed during this round of the first pass (1 = other, 2 = text, 4 = float). settle_param_kinds makes a parameter text or float when every call agreed — a helper called with numbers and text stays as it was — and counts changes in fn_param_types[0], so the driver's first pass repeats until parameter and return kinds settle. A plain kind adds nothing when a function calls itself or passes the caller's own parameter straight on, so recursion cannot pin a kind down. Calls inside closures are not counted. glob_kinds holds [name, kind, seen] triples for main-program variables: seen collects 2^kind for each assignment this round, and at the round's end a variable whose assignments all agreed on one kind (text 1, float 2, tome 3 or 4, text list 5, float list 6) is read as that kind inside functions; one assigned both numbers and text keeps the plain kind. Start a new program: no recorded parameter or variable kinds. | `0` | 112 |
-| `note_kind_change` | _none_ | Part of the character-class helpers section of this module. | `0` | 122 |
-| `note_arg` | `name i k pass` | Argument i of a call to `name` had kind k; `pass` is 1 when the argument is just one of the caller's own parameters. | `0` | 129 |
-| `is_own_param` | `start stop` | 1 when tokens start .. stop-1 are one identifier naming a parameter of the function being compiled. | `0` | 165 |
-| `settle_param_kinds` | _none_ | End of a first-pass round: each parameter's kind from its calls. | `0` | 183 |
-| `apply_param_kinds` | `fi n` | Give parameters 0..n-1 of function fi (1-based) their recorded kinds. | `0` | 231 |
-| `glob_kind` | `name` | Computes and yields `glob_kinds[k + 1]`. | `glob_kinds[k + 1]` | 242 |
-| `note_glob_store` | `name t` | A main-program assignment of kind t to name. | `0` | 254 |
-| `peek_kind` | `pos which` | The kind of the expression at pos, found by parsing it without emitting anything (the real parse follows). `which` is 0 for parse_unary, 1 for parse_mul. | `expr_type[0]` | 290 |
-| `str_eq` | `a b` | Byte-exact string comparison, used instead of host equality so both tracks agree. | `0` | 302 |
-| `prelink_source` | `s` | Part of the Milestone 5z: modules (`use "path"`) section of this module. | `join(pieces, "")` | 328 |
-| `emit_byte` | `b` | Appends one byte to the bytecode buffer being built. | `0` | 390 |
-| `intern_str` | `s` | Interns a string literal into the pool and returns its handle, reusing duplicates. | `0` | 410 |
-| `emit_i32` | `v` | Appends a little-endian 32-bit operand to the bytecode buffer. | `0` | 448 |
-| `placeholder16` | _none_ | Reserve a two-byte i16 placeholder and return the byte offset at which it starts (0-indexed, list cell = pos + 1). | `p` | 461 |
-| `patch_i16` | `pos target` | Patch a two-byte i16 at byte offset `pos` so a JZ/JMP jumps to byte offset `target`. Offsets are relative to the end of the instruction (pos + 2). Negative offsets get two's-complement 16-bit encoding. | `0` | 471 |
-| `intern_name` | `name` | Interns an identifier and returns its global slot index, allocating on first sight. | `k - 1` | 503 |
-| `find_local` | `name` | Looks up a local variable in the current frame, returning its slot or -1. | `k - 1` | 524 |
-| `add_local` | `name` | Allocates a new local slot in the current function frame. | `loc_names[0] - 1` | 536 |
-| `find_fn` | `name` | Looks up a declared function by name, returning its index or -1. | `k - 1` | 551 |
-| `emit_load_ident` | `name` | Emits `LOAD_LOC` for a local or `LOAD` for a global, whichever the name resolves to. | `0` | 570 |
-| `emit_store_ident` | `name` | Emits `STORE_LOC` or `STORE` for an assignment target. | `0` | 592 |
-| `set_ident_type` | `name t` | Milestone 5t: retype an existing variable without emitting anything — used when `set t[k] to "s"` promotes a tome from int-valued to string-valued so later reads pick SAY_STR. | `0` | 617 |
-| `check_arity` | `name got want` | Part of the call emission (built-ins first, then user functions) section of this module. | `0` | 638 |
-| `emit_call` | `name nargs` | Emits the argument pushes plus the `CALL` instruction for a function call. | `0` | 647 |
-| `add_pending` | `name patch_pos` | Record a call or ref site whose target is patched once every offset is known. | `0` | 1006 |
-| `emit_ref` | `name` | Milestone 5w: `ref NAME` pushes a function value — the callee's code offset as a plain i32. Unknown offsets reuse the pending-call table; the resolver tells the two site shapes apart by looking at the opcode byte that precedes the patch position (0x60 CALL → u16 target, otherwise 0x01 PUSH_I32 → i32 target). | `0` | 1024 |
-| `check_target16` | `target` | CALL and CLOSURE carry an unsigned 16-bit code offset in the seed VM. | `0` | 1048 |
-| `resolve_pending_calls` | _none_ | Back-patch every deferred CALL now that all function offsets are known. | `0` | 1056 |
-| `patch_breaks` | `target` | Part of the Milestone 5s: loop-exit patch tables section of this module. | `0` | 1087 |
-| `patch_conts` | `target` | Part of the Milestone 5s: loop-exit patch tables section of this module. | `0` | 1114 |
-| `blank_tok` | `i` | Part of the Milestone 5y: kinds (classes) section of this module. | `0` | 1151 |
-| `prev_word_is` | `j w` | Part of the Milestone 5y: kinds (classes) section of this module. | `0` | 1156 |
-| `is_kind_opener` | `j` | Part of the Milestone 5y: kinds (classes) section of this module. | `0` | 1176 |
-| `desugar_kinds` | _none_ | Part of the Milestone 5y: kinds (classes) section of this module. | _no explicit yield_ | 1229 |
-| `emit_new` | `cname` | `new NAME` — TNEW sized to the method count, then one PUSH_STR / function value / TSET triple per method, in declaration order. | `0` | 1398 |
-| `method_ret_type` | `name` | A method call is string-typed when ANY kind declares a method of that name returning a string — mirrors the bootstrap oracle's name-based rule. | `1` | 1443 |
-| `emit_member_key` | `name` | Emit PUSH_STR for a member name (shared by field reads, writes and calls). | `0` | 1461 |
-| `is_op_c` | `pos c` | True when the character can begin an operator token. | `0` | 1472 |
-| `is_ident_word` | `pos w` | True when the token text is a plain identifier rather than a keyword. | `0` | 1484 |
-| `float_literal` | `digits scale` | exact float literals The double nearest digits / 10^scale (ties to even), exactly as JavaScript's parser reads the literal. Up to 15 digits and 22 fractional places both operands are exact doubles, so one division is correctly rounded; longer literals divide big integers (16-bit limbs, least significant first, the limb count in [0]) — the VM's integers are 32-bit. | `m / p` | 1507 |
-| `fl_big` | `cap v` | Part of the exact float literals section of this module. | `b` | 1583 |
-| `fl_mul_add` | `b m add` | b = b · m + add, for m and add below 2^15. | `0` | 1594 |
-| `fl_bitlen` | `b` | Part of the exact float literals section of this module. | `0` | 1610 |
-| `fl_shl` | `b sh cap` | A new big integer b · 2^sh. | `r` | 1624 |
-| `fl_cmp` | `a b` | Part of the exact float literals section of this module. | `1` | 1659 |
-| `fl_sub` | `a b` | a = a - b, for a >= b. | `0` | 1680 |
-| `fl_shr1` | `b` | b = b / 2 (b is even wherever this is used). | `0` | 1704 |
-| `parse_atom` | `pos` | Parses the tightest-binding expression: literal, identifier, call, index, or parenthesised group. | `pos + 1` | 1720 |
-| `parse_postfix` | `pos` | Postfix indexing: after an atom, chain any number of `[ EXPR ]` reads, each emitting an LGET. | _no explicit yield_ | 2137 |
-| `parse_unary` | `pos` | Milestone 5r: unary layer. `-x` compiles exactly like the bootstrap oracle does — PUSH_I32 0, the operand, then SUB — so byte identity is preserved. Postfix indexing binds tighter than the unary minus. | `pos` | 2216 |
-| `parse_mul` | `pos` | Parses the multiplication / division / modulo precedence level. | `pos` | 2236 |
-| `is_list_lit_span` | `s e` | 1 when tokens s .. e-1 are exactly one list literal `[ ... ]`. | `0` | 2280 |
-| `parse_add` | `pos` | Parses the addition / subtraction precedence level. | _no explicit yield_ | 2304 |
-| `parse_cmp` | `pos` | Comparisons: `is`, `is not`, `<`, `>`, `<=`, `>=`. Two-char `<=` / `>=` are pre-folded by the driver's lexer into sentinel punctuation codes 300 / 301. Every comparison yields an int (0 / 1). When both operands are floats, `is`, `<` and `>` use the FEQ / FLT / FGT opcodes. | `pos` | 2396 |
-| `parse_not` | `pos` | Part of the and  := not ('and' not) section of this module. | `pos` | 2520 |
-| `parse_and` | `pos` | Part of the and  := not ('and' not) section of this module. | `pos` | 2530 |
-| `parse_or` | `pos` | Part of the and  := not ('and' not) section of this module. | `pos` | 2556 |
-| `parse_expr` | `pos` | Part of the and  := not ('and' not) section of this module. | `parse_or(pos)` | 2581 |
-| `skip_nl` | `pos` | Advances the cursor past newline tokens so statements may be separated freely. | `pos` | 2587 |
-| `parse_block` | `pos` | Parse a sequence of statements until `else`, `rescue`, `end`, or EOF. | `pos` | 2604 |
-| `parse_params` | `pos` | Parse the parameter list of a `to NAME with p1 p2 ...` declaration and push each param into loc_names. Returns (new_pos, n_params) packed into a two-cell scratch list. Since SDEV functions can only return one value, we return new_pos and stash n_params in a global scratch cell. | `pos` | 2639 |
-| `parse_stmt` | `pos` | Parses one statement and emits its bytecode: binding, assignment, control flow, or expression. | `pos` | 2661 |
+| `reset_float_kinds` | _none_ | Float kinds that reach past one expression (both mirrored by the reference compiler's inference pass, src/lang-bridge/oracle/compile.mjs): 8 = a list literal of floats; indexing it or `for each` over it gives 2. (6 is a proven int and 7 a joined list; see the definite-integer notes.) fn_param_types[(fn + 1) * 16 + i] holds parameter i's kind (0, 1 = text, 2 = float) plus 4 × the kinds its calls passed during this round of the first pass (1 = other, 2 = text, 4 = float). settle_param_kinds makes a parameter text or float when every call agreed — a helper called with numbers and text stays as it was — and counts changes in fn_param_types[0], so the driver's first pass repeats until parameter and return kinds settle. A plain kind adds nothing when a function calls itself or passes the caller's own parameter straight on, so recursion cannot pin a kind down. Calls inside closures are not counted. glob_kinds holds [name, kind, seen] triples for main-program variables: seen collects 2^kind for each assignment this round, and at the round's end a variable whose assignments all agreed on one kind (text 1, float 2, tome 3 or 4, text list 5, float list 8) is read as that kind inside functions; one assigned both numbers and text keeps the plain kind. Start a new program: no recorded parameter or variable kinds. | `0` | 113 |
+| `note_kind_change` | _none_ | Part of the character-class helpers section of this module. | `0` | 123 |
+| `note_arg` | `name i k pass` | Argument i of a call to `name` had kind k; `pass` is 1 when the argument is just one of the caller's own parameters. | `0` | 130 |
+| `is_own_param` | `start stop` | 1 when tokens start .. stop-1 are one identifier naming a parameter of the function being compiled. | `0` | 169 |
+| `settle_param_kinds` | _none_ | End of a first-pass round: each parameter's kind from its calls. | `0` | 187 |
+| `apply_param_kinds` | `fi n` | Give parameters 0..n-1 of function fi (1-based) their recorded kinds. | `0` | 236 |
+| `glob_kind` | `name` | Computes and yields `glob_kinds[k + 1]`. | `glob_kinds[k + 1]` | 247 |
+| `note_glob_store` | `name t` | A main-program assignment of kind t to name. | `0` | 259 |
+| `peek_kind` | `pos which` | The kind of the expression at pos, found by parsing it without emitting anything (the real parse follows). `which` is 0 for parse_unary, 1 for parse_mul. | `expr_type[0]` | 298 |
+| `str_eq` | `a b` | Byte-exact string comparison, used instead of host equality so both tracks agree. | `0` | 310 |
+| `prelink_source` | `s` | Part of the Milestone 5z: modules (`use "path"`) section of this module. | `join(pieces, "")` | 336 |
+| `emit_byte` | `b` | Appends one byte to the bytecode buffer being built. | `0` | 398 |
+| `intern_str` | `s` | Interns a string literal into the pool and returns its handle, reusing duplicates. | `0` | 418 |
+| `emit_i32` | `v` | Appends a little-endian 32-bit operand to the bytecode buffer. | `0` | 456 |
+| `emit_int` | `v` | An integer literal: PUSH_I32 when it fits in 32 bits, otherwise PUSH_I64 with all eight little-endian bytes (the lexer's value already wrapped to 64 bits, as the reference compiler's BigInt.asIntN(64) does). | `emit_le(v, 4)` | 470 |
+| `emit_le` | `v n` | The low `n` bytes of `v`, little-endian, two's complement for negatives. | `0` | 480 |
+| `placeholder16` | _none_ | Reserve a two-byte i16 placeholder and return the byte offset at which it starts (0-indexed, list cell = pos + 1). | `p` | 496 |
+| `patch_i16` | `pos target` | Patch a two-byte i16 at byte offset `pos` so a JZ/JMP jumps to byte offset `target`. Offsets are relative to the end of the instruction (pos + 2). Negative offsets get two's-complement 16-bit encoding. | `0` | 506 |
+| `intern_name` | `name` | Interns an identifier and returns its global slot index, allocating on first sight. | `k - 1` | 538 |
+| `find_local` | `name` | Looks up a local variable in the current frame, returning its slot or -1. | `k - 1` | 559 |
+| `add_local` | `name` | Allocates a new local slot in the current function frame. | `loc_names[0] - 1` | 571 |
+| `find_fn` | `name` | Looks up a declared function by name, returning its index or -1. | `k - 1` | 586 |
+| `ik_cap` | _none_ | Part of the definite integers section of this module. | `(length(ikt) - 8) / 2` | 634 |
+| `ik_reset` | _none_ | Start a compile: forget the previous compile's marks without clearing. | `0` | 639 |
+| `ik_pass_start` | `iter` | Part of the definite integers section of this module. | `0` | 651 |
+| `ik_pass_end` | `iter` | Ends a silent pass; returns 1 when another pass is needed. Pass 0 and 1 always run (pass 1 also has every function's return kind). Kind 6 only changes code where text joins a kind-6 value; when a pass met none, more marks cannot make one, so the remaining passes would change nothing. | `1` | 663 |
+| `ik_freeze` | _none_ | Part of the definite integers section of this module. | `0` | 681 |
+| `ik_slot` | `key` | Slot of `key` in the hash set: where it is, or the free slot it would take. | `s` | 687 |
+| `ik_gen` | `key` | Generation that added `key`, or 0 when it is absent. | `0` | 712 |
+| `ik_marked` | `key` | 1 when `key` is marked. | `0` | 722 |
+| `ik_note` | `key counts` | Add `key` while learning; `counts` says whether it can change a kind. | `0` | 730 |
+| `ik_store_kind` | `name t` | The kind a store of kind `t` gives `name`. | `0` | 751 |
+| `ik_call` | `name nargs mask` | A direct call of user function `name`; bit k of `mask` is set when argument k is kind 6. | `0` | 764 |
+| `ik_ret_kind` | `name t` | The kind of a call of user function `name` whose return kind is `t`. | `6` | 785 |
+| `ik_enter` | `fname nparams` | Entering function `fname`'s body: kind-6 slots left over from a previous walk start fresh, then each parameter every call gives an int is kind 6. | `0` | 796 |
+| `emit_load_ident` | `name` | Emits `LOAD_LOC` for a local or `LOAD` for a global, whichever the name resolves to. | `0` | 820 |
+| `emit_store_ident` | `name` | Emits `STORE_LOC` or `STORE` for an assignment target. | `0` | 848 |
+| `set_ident_type` | `name t` | Milestone 5t: retype an existing variable without emitting anything — used when `set t[k] to "s"` promotes a tome from int-valued to string-valued so later reads pick SAY_STR. | `0` | 873 |
+| `check_arity` | `name got want` | Part of the call emission (built-ins first, then user functions) section of this module. | `0` | 895 |
+| `emit_call` | `name nargs` | Emits the argument pushes plus the `CALL` instruction for a function call. | `0` | 904 |
+| `add_pending` | `name patch_pos` | Record a call or ref site whose target is patched once every offset is known. | `0` | 1266 |
+| `emit_ref` | `name` | Milestone 5w: `ref NAME` pushes a function value — the callee's code offset as a plain i32. Unknown offsets reuse the pending-call table; the resolver tells the two site shapes apart by looking at the opcode byte that precedes the patch position (0x60 CALL → u16 target, otherwise 0x01 PUSH_I32 → i32 target). | `0` | 1284 |
+| `check_target16` | `target` | CALL and CLOSURE carry an unsigned 16-bit code offset in the seed VM. | `0` | 1309 |
+| `resolve_pending_calls` | _none_ | Back-patch every deferred CALL now that all function offsets are known. | `0` | 1317 |
+| `patch_breaks` | `target` | Part of the Milestone 5s: loop-exit patch tables section of this module. | `0` | 1348 |
+| `patch_conts` | `target` | Part of the Milestone 5s: loop-exit patch tables section of this module. | `0` | 1375 |
+| `blank_tok` | `i` | Part of the Milestone 5y: kinds (classes) section of this module. | `0` | 1412 |
+| `prev_word_is` | `j w` | Part of the Milestone 5y: kinds (classes) section of this module. | `0` | 1417 |
+| `is_kind_opener` | `j` | Part of the Milestone 5y: kinds (classes) section of this module. | `0` | 1437 |
+| `desugar_kinds` | _none_ | Part of the Milestone 5y: kinds (classes) section of this module. | _no explicit yield_ | 1490 |
+| `emit_new` | `cname` | `new NAME` — TNEW sized to the method count, then one PUSH_STR / function value / TSET triple per method, in declaration order. | `0` | 1659 |
+| `method_ret_type` | `name` | A method call is string-typed when ANY kind declares a method of that name returning a string — mirrors the bootstrap oracle's name-based rule. | `1` | 1704 |
+| `emit_member_key` | `name` | Emit PUSH_STR for a member name (shared by field reads, writes and calls). | `0` | 1722 |
+| `is_op_c` | `pos c` | True when the character can begin an operator token. | `0` | 1733 |
+| `is_ident_word` | `pos w` | True when the token text is a plain identifier rather than a keyword. | `0` | 1745 |
+| `float_literal` | `digits scale` | exact float literals The double nearest digits / 10^scale (ties to even), exactly as JavaScript's parser reads the literal. Up to 15 digits and 22 fractional places both operands are exact doubles, so one division is correctly rounded; longer literals divide big integers (16-bit limbs, least significant first, the limb count in [0]), whose products stay exact at any integer width. | `m / p` | 1768 |
+| `fl_big` | `cap v` | Part of the exact float literals section of this module. | `b` | 1844 |
+| `fl_mul_add` | `b m add` | b = b · m + add, for m and add below 2^15. | `0` | 1855 |
+| `fl_bitlen` | `b` | Part of the exact float literals section of this module. | `0` | 1871 |
+| `fl_shl` | `b sh cap` | A new big integer b · 2^sh. | `r` | 1885 |
+| `fl_cmp` | `a b` | Part of the exact float literals section of this module. | `1` | 1920 |
+| `fl_sub` | `a b` | a = a - b, for a >= b. | `0` | 1941 |
+| `fl_shr1` | `b` | b = b / 2 (b is even wherever this is used). | `0` | 1965 |
+| `parse_atom` | `pos` | Parses the tightest-binding expression: literal, identifier, call, index, or parenthesised group. | `pos + 1` | 1981 |
+| `parse_postfix` | `pos` | Postfix indexing: after an atom, chain any number of `[ EXPR ]` reads, each emitting an LGET. | _no explicit yield_ | 2418 |
+| `parse_unary` | `pos` | Milestone 5r: unary layer. `-x` compiles exactly like the bootstrap oracle does — PUSH_I32 0, the operand, then SUB — so byte identity is preserved. Postfix indexing binds tighter than the unary minus. | `pos` | 2497 |
+| `parse_mul` | `pos` | Parses the multiplication / division / modulo precedence level. | `pos` | 2517 |
+| `is_list_lit_span` | `s e` | 1 when tokens s .. e-1 are exactly one list literal `[ ... ]`. | `0` | 2561 |
+| `parse_add` | `pos` | Parses the addition / subtraction precedence level. | _no explicit yield_ | 2585 |
+| `parse_cmp` | `pos` | Comparisons: `is`, `is not`, `<`, `>`, `<=`, `>=`. Two-char `<=` / `>=` are pre-folded by the driver's lexer into sentinel punctuation codes 300 / 301. Every comparison yields an int (0 / 1). When both operands are floats, `is`, `<` and `>` use the FEQ / FLT / FGT opcodes. | `pos` | 2699 |
+| `parse_not` | `pos` | Part of the and  := not ('and' not) section of this module. | `pos` | 2823 |
+| `parse_and` | `pos` | Part of the and  := not ('and' not) section of this module. | `pos` | 2833 |
+| `parse_or` | `pos` | Part of the and  := not ('and' not) section of this module. | `pos` | 2859 |
+| `parse_expr` | `pos` | Part of the and  := not ('and' not) section of this module. | `parse_or(pos)` | 2884 |
+| `skip_nl` | `pos` | Advances the cursor past newline tokens so statements may be separated freely. | `pos` | 2890 |
+| `parse_block` | `pos` | Parse a sequence of statements until `else`, `rescue`, `end`, or EOF. | `pos` | 2907 |
+| `parse_params` | `pos` | Parse the parameter list of a `to NAME with p1 p2 ...` declaration and push each param into loc_names. Returns (new_pos, n_params) packed into a two-cell scratch list. Since SDEV functions can only return one value, we return new_pos and stash n_params in a global scratch cell. | `pos` | 2942 |
+| `parse_stmt` | `pos` | Parses one statement and emits its bytecode: binding, assignment, control flow, or expression. | `pos` | 2964 |
 
-#### `lang/compiler/driver.sdev`
+#### `lang\compiler\driver.sdev`
 
 The self-hosted SDEV compiler driver — written in SDEV. This file IS the compiler that ships: the self-hosted compiler compiles this program (with codegen.sdev pulled in by `use`) to the bytecode that the browser IDE, the CLI and every test run on the seed VM. It is source-independent: the program being compiled arrives through read_file("<stdin>"), which the host answers from memory. Modules named by `use "path"` inside that program are fetched through read_file(path). Output protocol (one value per `say`): <bytecode length> <byte>... <pool length> <byte>... Rebuild + verify (no JavaScript compiler involved): node bin/sdevhost.mjs scripts/bake-driver.sdev node bin/sdevhost.mjs scripts/test-driver-artifact.sdev
 
@@ -20433,7 +20483,7 @@ The self-hosted SDEV compiler driver — written in SDEV. This file IS the compi
 | --- | --- | --- | --- | --- |
 | `radix_digit` | `c` | Value of one digit of a 0x / 0b / 0o literal, or -1 if c is not a digit. | `c - 48` | 23 |
 
-#### `lang/compiler/lexer.sdev`
+#### `lang\compiler\lexer.sdev`
 
 SDEV lexer, written in SDEV. This is the first piece of the Milestone-5 self-hosted compiler. The bootstrap JS compiler (lang/bootstrap/compile.mjs) still compiles this file to bytecode for now; once the parser + codegen are also ported, the JS compiler is deleted. The lexer streams tokens straight to stdout via `say`, one per line, in a stable text format: N=<int>      integer literal I=<ident>    identifier or keyword S=<text>     string literal (contents only, no quotes) P=<char>     single-char punctuation NL           newline EOF          end of source The `scripts/test-self-lexer.mjs` driver splices a `set src to "..."` stub in front of this file and diffs the output against a JS reference lexer built from the same rules.
 
@@ -20447,7 +20497,7 @@ SDEV lexer, written in SDEV. This is the first piece of the Milestone-5 self-hos
 | `slice` | `src i j` | Extracts the substring between two byte offsets, byte by byte. | `out` | 61 |
 | `lex` | `src` | Turns source text into the token stream: kinds, lexemes, and line numbers. | _no explicit yield_ | 70 |
 
-#### `lang/compiler/parser.sdev`
+#### `lang\compiler\parser.sdev`
 
 SDEV expression parser, written in SDEV. This is the second slice of Milestone 5 (self-hosted compiler). It sits on top of the lexer (lang/compiler/lexer.sdev) and, for now, handles arithmetic expressions with correct precedence: expr  := add add   := mul (('+' | '-') mul)* mul   := atom (('*' | '/') atom)* atom  := NUM | '(' expr ')' The parser reads tokens from globals populated by an inlined top-level lex loop (see scripts/test-self-parser.mjs for the harness). It streams the parse in reverse-Polish form via `say`, one atom or operator per line — that's easy to diff against a JS reference implementation. The full statement parser lands next; this file exercises recursion, global-buffer reads, and function-return threading of the cursor.
 
@@ -20460,7 +20510,7 @@ SDEV expression parser, written in SDEV. This is the second slice of Milestone 5
 | `parse_mul` | `pos` | Parses the multiplication / division / modulo precedence level. | `pos` | 54 |
 | `parse_add` | `pos` | Parses the addition / subtraction precedence level. | `pos` | 73 |
 
-#### `lang/compiler/shapes.sdev`
+#### `lang\compiler\shapes.sdev`
 
 SDEV v2 shapes for the self-hosted compiler — written in SDEV. A line-for-line mirror of src/lang-bridge/shapes.mjs (read that file for the language): `shape Name … end` blocks become blank lines, and `view.field` reads, `set view.field to v`, `Shape at addr` and size_of(Shape) become plain v2 with peek/poke and constant offsets. driver.sdev runs shapes_desugar between two prelink_source passes, as the JavaScript compilers run prelinkV2. scripts/test-shapes.mjs checks that both produce byte-identical text. The self-hosted compiler has no error channel: every program is checked by the reference compiler first (which reports shape errors with their line), so errors here only stop the compile.
 
@@ -20488,7 +20538,7 @@ SDEV v2 shapes for the self-hosted compiler — written in SDEV. A line-for-line
 | `shapes_desugar` | `src` | Part of the the pass section of this module. | `src` | 429 |
 | `irq_default_handler` | `s` | `on_interrupt` is optional, as on bare metal (where the runtime's is weak): a program using lang/stdlib/v2/irq.sdev only for its timer gets a handler that does nothing — withInterruptHandler in src/lang-bridge/shapes.mjs, run by driver.sdev after the shapes, like prelinkV2. | `s` | 671 |
 
-#### `lang/compiler/typecheck.sdev`
+#### `lang\compiler\typecheck.sdev`
 
 SDEV Static Type Checker, Bidirectional Inference & Type Erasure Engine (lang/compiler/typecheck.sdev) Authored in 100% pure SDEV v2 — compiles and runs natively on the Seed VM. Brings TypeScript-grade optional static types, generics, unions, interfaces (`shape`), component prop contracts (`component`), and control-flow narrowing (`if x is not nothing`, `if typeof(x) is "text"`) to SDEV while keeping unannotated Prism v2 and Classic v1 programs 100% valid. Diagnostic codes: TC001 — Variable assignment / initialization type mismatch TC002 — Arithmetic / operator operand type error TC003 — Function call argument count mismatch TC004 — Function call argument type mismatch TC005 — Return value type mismatch vs declared `-> ReturnType` TC006 — Missing required field or wrong field type on shape / tome / component TC007 — Invalid indexing target or non-integer/non-text index type TC008 — Unknown type name in type annotation
 
@@ -20598,7 +20648,7 @@ SDEV Static Type Checker, Bidirectional Inference & Type Erasure Engine (lang/co
 | `tc_env_get` | `env name` | Convenience helper to read a symbol's inferred/declared type from `res[2]` | `concat(vs[i], "")` | 3257 |
 | `tc_format_env` | `env` | Part of the 12. Public APIs section of this module. | `""` | 3271 |
 
-#### `lang/compiler/typecheck_cli.sdev`
+#### `lang\compiler\typecheck_cli.sdev`
 
 SDEV Static Type Checker & Type Erasure CLI Driver (lang/compiler/typecheck_cli.sdev) — Gap 1 Authored in 100% pure SDEV v2 — runs on Seed VM and native binaries. Usage: sdev-vm lang/compiler/typecheck_cli.sdev [--strict] [--env] <file.sdev> sdev-vm lang/compiler/typecheck_cli.sdev --emit-erased [-o out.sdev] <file.sdev>
 
@@ -20608,7 +20658,7 @@ SDEV Static Type Checker & Type Erasure CLI Driver (lang/compiler/typecheck_cli.
 | --- | --- | --- | --- | --- |
 | `tc_cli_usage` | _none_ | Computes and yields `0`. | `0` | 14 |
 
-#### `lang/compiler/v1_codegen.sdev`
+#### `lang\compiler\v1_codegen.sdev`
 
 SDEV v1 Self-Hosted Bytecode Codegen — authored in pure SDEV. Compiles SDEV v1 source code into Seed VM bytecode & string pool (< 28 KB hoisted bytecode so Seed VM drivers compile cleanly on Seed VM).
 
@@ -20725,13 +20775,13 @@ SDEV v1 Self-Hosted Bytecode Codegen — authored in pure SDEV. Compiles SDEV v1
 | `cg_run_pass` | `skip_defs` | Part of the Top-Level Compilation Driver section of this module. | `pos` | 3005 |
 | `v1_compile_source` | `src` | Part of the Top-Level Compilation Driver section of this module. | _no explicit yield_ | 3029 |
 
-#### `lang/compiler/v1_driver.sdev`
+#### `lang\compiler\v1_driver.sdev`
 
 SDEV v1 Self-Hosted Compiler Driver — authored in SDEV v2. Reads SDEV v1 source from virtual <stdin>, compiles it to Seed VM bytecode and string pool via v1_compile_source, and writes: <bc_len> <bc_bytes...> <pool_len> <pool_bytes...>
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/compiler/v1_ir.sdev`
+#### `lang\compiler\v1_ir.sdev`
 
 SDEV v1 High-Level Stack IR Compiler, Disassembler & VM — authored in pure SDEV. Targets the SDEV v1 high-level IR opcode set: PUSH_NUM, PUSH_STR, PUSH_BOOL, PUSH_NULL, LOAD, STORE, DEFINE, ADD, SUB, MUL, DIV, MOD, POW, NEG, EQ, NEQ, LT, GT, LTE, GTE, AND, OR, NOT, JUMP, JUMP_IF_FALSE, JUMP_IF_TRUE, MAKE_FUNC, CALL, RETURN, MAKE_LIST, MAKE_DICT, INDEX_GET, INDEX_SET, MEMBER_GET, MEMBER_SET, POP, DUP, SWAP, HALT
 
@@ -20765,7 +20815,7 @@ SDEV v1 High-Level Stack IR Compiler, Disassembler & VM — authored in pure SDE
 | `ir_mkval` | `tag payload extra` | Part of the IR Stack VM Runner section of this module. | `box` | 766 |
 | `v1_ir_run` | `chunk` | Part of the IR Stack VM Runner section of this module. | _no explicit yield_ | 774 |
 
-#### `lang/compiler/v1_lexer.sdev`
+#### `lang\compiler\v1_lexer.sdev`
 
 SDEV v1 Lexer — authored in pure SDEV. Tokenizes SDEV v1 source code into a list of typed token records and can stream them via `say`: N=<int>             integer literal (decimal, 0x hex, 0b bin, 0o oct) F=<mantissa>:<sc>   floating-point literal (value = mantissa / 10^sc) I=<ident>           identifier or v1 keyword S=<text>            string literal (contents only, escapes decoded) FS=<text>           format string literal (f"..." / f'...') P=<op>              single- or multi-char punctuation / operator NL                  newline EOF                 end of source
 
@@ -20784,7 +20834,7 @@ SDEV v1 Lexer — authored in pure SDEV. Tokenizes SDEV v1 source code into a li
 | `v1_lex_list` | `src` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 170 |
 | `v1_lex` | `src` | Computes and yields `toks`. | `toks` | 395 |
 
-#### `lang/compiler/v1_parser.sdev`
+#### `lang\compiler\v1_parser.sdev`
 
 SDEV v1 Recursive-Descent Parser — authored in pure SDEV. Reads tokens from the global token arrays (`tk_kind`, `tk_num`, `tk_num2`, `tk_txt`, `tk_count`) and emits canonical Reverse Polish Notation (RPN) nodes into `rpn_out` (and optionally to stdout via `say`). Token kinds expected: 1 = INT (tk_num) 2 = IDENT / keyword (tk_txt) 3 = STRING (tk_txt) 4 = OP / punct (tk_num: ASCII or multi-char codes 300..320) 5 = NL 6 = FLOAT (tk_num = mantissa, tk_num2 = scale) 7 = FSTRING (tk_txt)
 
@@ -20816,7 +20866,7 @@ SDEV v1 Recursive-Descent Parser — authored in pure SDEV. Reads tokens from th
 | `v1_rpn_block` | `pos` | Part of the Statement parser (RPN) section of this module. | `pos` | 559 |
 | `v1_parse_rpn_stmt` | `pos` | Part of the Statement parser (RPN) section of this module. | `pos` | 579 |
 
-#### `lang/compiler/v1_self.sdev`
+#### `lang\compiler\v1_self.sdev`
 
 SDEV v1 Self-Hosted Compiler — authored 100% in SDEV v1 syntax. Self-compiling SDEV v1 -> Seed VM bytecode compiler + driver. Reads SDEV v1 source from virtual <stdin>, compiles via v1_compile_source, and writes: <bc_len> <bc_bytes...> <pool_len> <pool_bytes...>
 
@@ -20933,7 +20983,7 @@ SDEV v1 Self-Hosted Compiler — authored 100% in SDEV v1 syntax. Self-compiling
 | `cg_run_pass` | `skip_defs` | Part of the Top-Level Compilation Driver section of this module. | `pos` | 3007 |
 | `v1_compile_source` | `src` | Part of the Top-Level Compilation Driver section of this module. | _no explicit yield_ | 3031 |
 
-#### `lang/core/collab_room.sdev`
+#### `lang\core\collab_room.sdev`
 
 SDEV Core Engine — Multiplayer Classroom & Lamport CRDT Room (sdev-zero/lang/core/collab_room.sdev) 100% Pure SDEV port of src/lang/collab/live-room.ts
 
@@ -20947,7 +20997,7 @@ SDEV Core Engine — Multiplayer Classroom & Lamport CRDT Room (sdev-zero/lang/c
 | `collab_apply_crdt_snapshot` | `room remote_clock remote_peer_id new_content is_teacher_broadcast` | Computes and yields `room`. | `room` | 54 |
 | `collab_share_execution` | `room peer_id output_lines` | Computes and yields `room`. | `room` | 79 |
 
-#### `lang/core/interpreter_live.sdev`
+#### `lang\core\interpreter_live.sdev`
 
 SDEV Core Engine — Scoped Environment, Tree-Walker & Live Scratchpad (sdev-zero/lang/core/interpreter_live.sdev) 100% Pure SDEV port of environment.ts, runtime-values.ts, interpreter.ts, executor.ts & eval-live.ts
 
@@ -20962,7 +21012,7 @@ SDEV Core Engine — Scoped Environment, Tree-Walker & Live Scratchpad (sdev-zer
 | `live_eval_expr` | `env expr_str` | Computes and yields `substr(e, 1, length(e) - 2)`. | `substr(e, 1, length(e) - 2)` | 49 |
 | `evaluate_live_scratchpad` | `code max_instructions` | Computes and yields `{`. | `{` | 79 |
 
-#### `lang/core/keywords_ast.sdev`
+#### `lang\core\keywords_ast.sdev`
 
 SDEV Core Engine — Keywords, Tokens, AST Nodes & Structured Errors (sdev-zero/lang/core/keywords_ast.sdev) 100% Pure SDEV port of keywords.ts, tokens.ts, ast.ts & errors.ts
 
@@ -20978,7 +21028,7 @@ SDEV Core Engine — Keywords, Tokens, AST Nodes & Structured Errors (sdev-zero/
 | `core_ast_node` | `tag value children line` | Computes and yields `{`. | `{` | 52 |
 | `core_format_error` | `phase message line col source_line` | Computes and yields `header`. | `header` | 61 |
 
-#### `lang/core/linker_bench.sdev`
+#### `lang\core\linker_bench.sdev`
 
 SDEV Core Engine — Multi-File Linker, Module Runner & Benchmarks (sdev-zero/lang/core/linker_bench.sdev) 100% Pure SDEV port of linker.ts, sdev-module.ts, advanced.ts & benchmark.ts
 
@@ -20991,331 +21041,331 @@ SDEV Core Engine — Multi-File Linker, Module Runner & Benchmarks (sdev-zero/la
 | `bench_sieve_count` | `limit` | Computes and yields `count`. | `count` | 54 |
 | `run_core_benchmark_suite` | _none_ | Computes and yields `{`. | `{` | 83 |
 
-#### `lang/cortex/bad/arm-after-wild.sdev`
+#### `lang\cortex\bad\arm-after-wild.sdev`
 
 !sdev cortex expect: C0215
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/assign-let.sdev`
+#### `lang\cortex\bad\assign-let.sdev`
 
 !sdev cortex expect: C0212
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/block-same-line.sdev`
+#### `lang\cortex\bad\block-same-line.sdev`
 
 !sdev cortex expect: C0510
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/break-outside-loop.sdev`
+#### `lang\cortex\bad\break-outside-loop.sdev`
 
 !sdev cortex expect: C0214
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/builtin-as-value.sdev`
+#### `lang\cortex\bad\builtin-as-value.sdev`
 
 !sdev cortex expect: C0217
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/builtin-name.sdev`
+#### `lang\cortex\bad\builtin-name.sdev`
 
 !sdev cortex expect: C0105
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/callee-effects.sdev`
+#### `lang\cortex\bad\callee-effects.sdev`
 
 !sdev cortex expect: C0301
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/chained-compare.sdev`
+#### `lang\cortex\bad\chained-compare.sdev`
 
 !sdev cortex expect: C0502
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/compare-lists.sdev`
+#### `lang\cortex\bad\compare-lists.sdev`
 
 !sdev cortex expect: C0201
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/const-effects.sdev`
+#### `lang\cortex\bad\const-effects.sdev`
 
 !sdev cortex expect: C0301
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/double-underscore.sdev`
+#### `lang\cortex\bad\double-underscore.sdev`
 
 !sdev cortex expect: C0505
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/duplicate-item.sdev`
+#### `lang\cortex\bad\duplicate-item.sdev`
 
 !sdev cortex expect: C0104
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/effect-outside-folder.sdev`
+#### `lang\cortex\bad\effect-outside-folder.sdev`
 
 !sdev cortex expect: C0301
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/effectful-fn-value.sdev`
+#### `lang\cortex\bad\effectful-fn-value.sdev`
 
 !sdev cortex expect: C0201
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/empty-list.sdev`
+#### `lang\cortex\bad\empty-list.sdev`
 
 !sdev cortex expect: C0204
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/import-cycle.sdev`
+#### `lang\cortex\bad\import-cycle.sdev`
 
 !sdev cortex expect: C0603
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/interp-call.sdev`
+#### `lang\cortex\bad\interp-call.sdev`
 
 !sdev cortex expect: C0503
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/interp-record.sdev`
+#### `lang\cortex\bad\interp-record.sdev`
 
 !sdev cortex expect: C0209
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/main-signature.sdev`
+#### `lang\cortex\bad\main-signature.sdev`
 
 !sdev cortex expect: C0211
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/missing-field.sdev`
+#### `lang\cortex\bad\missing-field.sdev`
 
 !sdev cortex expect: C0218
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/missing-module.sdev`
+#### `lang\cortex\bad\missing-module.sdev`
 
 !sdev cortex expect: C0604
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/missing-return.sdev`
+#### `lang\cortex\bad\missing-return.sdev`
 
 !sdev cortex expect: C0205
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/no-marker.sdev`
+#### `lang\cortex\bad\no-marker.sdev`
 
 expect: C0506
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/nonexhaustive.sdev`
+#### `lang\cortex\bad\nonexhaustive.sdev`
 
 !sdev cortex expect: C0206
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/optional-scalar.sdev`
+#### `lang\cortex\bad\optional-scalar.sdev`
 
 !sdev cortex expect: C0210
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/path-escape.sdev`
+#### `lang\cortex\bad\path-escape.sdev`
 
 !sdev cortex expect: C0304
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/print-as-value.sdev`
+#### `lang\cortex\bad\print-as-value.sdev`
 
 !sdev cortex expect: C0219
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/private-member.sdev`
+#### `lang\cortex\bad\private-member.sdev`
 
 !sdev cortex expect: C0107
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/prompt-phase-2.sdev`
+#### `lang\cortex\bad\prompt-phase-2.sdev`
 
 !sdev cortex expect: C0901
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/return-value-from-none.sdev`
+#### `lang\cortex\bad\return-value-from-none.sdev`
 
 !sdev cortex expect: C0216
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/shadow-same-block.sdev`
+#### `lang\cortex\bad\shadow-same-block.sdev`
 
 !sdev cortex expect: C0103
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/std-later-phase.sdev`
+#### `lang\cortex\bad\std-later-phase.sdev`
 
 !sdev cortex expect: C0604
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/std-no-version.sdev`
+#### `lang\cortex\bad\std-no-version.sdev`
 
 !sdev cortex expect: C0601
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/text-plus-int.sdev`
+#### `lang\cortex\bad\text-plus-int.sdev`
 
 !sdev cortex expect: C0201
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/top-level-statement.sdev`
+#### `lang\cortex\bad\top-level-statement.sdev`
 
 !sdev cortex expect: C0504
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/truthiness.sdev`
+#### `lang\cortex\bad\truthiness.sdev`
 
 !sdev cortex expect: C0203
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/try-in-and.sdev`
+#### `lang\cortex\bad\try-in-and.sdev`
 
 !sdev cortex expect: C0207
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/try-outside-result.sdev`
+#### `lang\cortex\bad\try-outside-result.sdev`
 
 !sdev cortex expect: C0213
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/type-mismatch.sdev`
+#### `lang\cortex\bad\type-mismatch.sdev`
 
 !sdev cortex expect: C0201
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/unclosed-text.sdev`
+#### `lang\cortex\bad\unclosed-text.sdev`
 
 !sdev cortex expect: C0508
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/undeclared-effect.sdev`
+#### `lang\cortex\bad\undeclared-effect.sdev`
 
 !sdev cortex expect: C0301
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/unknown-effect.sdev`
+#### `lang\cortex\bad\unknown-effect.sdev`
 
 !sdev cortex expect: C0303
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/unknown-field.sdev`
+#### `lang\cortex\bad\unknown-field.sdev`
 
 !sdev cortex expect: C0106
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/unknown-fs-fn.sdev`
+#### `lang\cortex\bad\unknown-fs-fn.sdev`
 
 !sdev cortex expect: C0102
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/unknown-name.sdev`
+#### `lang\cortex\bad\unknown-name.sdev`
 
 !sdev cortex expect: C0102
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/unknown-type.sdev`
+#### `lang\cortex\bad\unknown-type.sdev`
 
 !sdev cortex expect: C0101
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/upper-fn-name.sdev`
+#### `lang\cortex\bad\upper-fn-name.sdev`
 
 !sdev cortex expect: C0501
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/util/cycle_a.sdev`
+#### `lang\cortex\bad\util\cycle_a.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/util/cycle_b.sdev`
+#### `lang\cortex\bad\util\cycle_b.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/util/helpers.sdev`
+#### `lang\cortex\bad\util\helpers.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/wrong-arity.sdev`
+#### `lang\cortex\bad\wrong-arity.sdev`
 
 !sdev cortex expect: C0202
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/compiler/checker.sdev`
+#### `lang\cortex\compiler\checker.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/compiler/common.sdev`
+#### `lang\cortex\compiler\common.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/compiler/cortexc.sdev`
+#### `lang\cortex\compiler\cortexc.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/compiler/cortexc.v2.sdev`
+#### `lang\cortex\compiler\cortexc.v2.sdev`
 
 !sdev v2 Generated from cortexc.sdev by the sdev Cortex compiler. Do not edit.
 
@@ -21664,73 +21714,73 @@ _No top-level functions — this file is a script or data module._
 | `parse_only` | `name source` | Computes and yields `r`. | `r` | 7062 |
 | `main` | _none_ | Computes and yields `{ "ok": true, "value": nothing }`. | `{ "ok": true, "value": nothing }` | 7072 |
 
-#### `lang/cortex/compiler/fmt.sdev`
+#### `lang\cortex\compiler\fmt.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/compiler/front.sdev`
+#### `lang\cortex\compiler\front.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/compiler/gbnf.sdev`
+#### `lang\cortex\compiler\gbnf.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/compiler/grammar.sdev`
+#### `lang\cortex\compiler\grammar.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/compiler/lexer.sdev`
+#### `lang\cortex\compiler\lexer.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/compiler/lower.sdev`
+#### `lang\cortex\compiler\lower.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/compiler/parser.sdev`
+#### `lang\cortex\compiler\parser.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/compiler/prelude.sdev`
+#### `lang\cortex\compiler\prelude.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/compiler/sig.sdev`
+#### `lang\cortex\compiler\sig.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/compiler/types.sdev`
+#### `lang\cortex\compiler\types.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/examples/control.sdev`
+#### `lang\cortex\examples\control.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/examples/control.v2.sdev`
+#### `lang\cortex\examples\control.v2.sdev`
 
 !sdev v2 Hand-written v2 twin of control.sdev: both must print the same thing.
 
@@ -21740,43 +21790,43 @@ _No top-level functions — this file is a script or data module._
 | --- | --- | --- | --- | --- |
 | `grade` | `score` | Computes and yields `"A"`. | `"A"` | 4 |
 
-#### `lang/cortex/examples/files.sdev`
+#### `lang\cortex\examples\files.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/examples/funcs.sdev`
+#### `lang\cortex\examples\funcs.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/examples/hello.sdev`
+#### `lang\cortex\examples\hello.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/examples/numbers.sdev`
+#### `lang\cortex\examples\numbers.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/examples/records.sdev`
+#### `lang\cortex\examples\records.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/examples/results.sdev`
+#### `lang\cortex\examples\results.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/examples/results.v2.sdev`
+#### `lang\cortex\examples\results.v2.sdev`
 
 !sdev v2 Hand-written v2 twin of results.sdev, using attempt / rescue.
 
@@ -21791,19 +21841,19 @@ _No top-level functions — this file is a script or data module._
 | `show` | `xs` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 42 |
 | `works` | `xs` | Computes and yields `true`. | `true` | 51 |
 
-#### `lang/cortex/examples/text.sdev`
+#### `lang\cortex\examples\text.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/examples/util/mathx.sdev`
+#### `lang\cortex\examples\util\mathx.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/dialect/dialect.sdev`
+#### `lang\dialect\dialect.sdev`
 
 SDEV Self-Hosted Dialect Engine: Canonicalizer, Address Codec & Presets (lang/dialect/dialect.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -21839,7 +21889,7 @@ SDEV Self-Hosted Dialect Engine: Canonicalizer, Address Codec & Presets (lang/di
 | `dialect_is_share_code` | `raw_input` | Computes and yields `0`. | `0` | 433 |
 | `dialect_preset_bg_data` | _none_ | Computes and yields `[names, syns, sample]`. | `[names, syns, sample]` | 453 |
 
-#### `lang/dialect/docs.sdev`
+#### `lang\dialect\docs.sdev`
 
 SDEV Dialect Subsystem — Markdown Documentation Generator (docs.sdev) 100% Pure SDEV port of src/lang/dialect/docs.ts
 
@@ -21850,7 +21900,7 @@ SDEV Dialect Subsystem — Markdown Documentation Generator (docs.sdev) 100% Pur
 | `generate_dialect_docs` | `spec sample_src` | Computes and yields `out`. | `out` | 9 |
 | `dialect_doc_freshness` | `spec doc_markdown` | Computes and yields `"stale"`. | `"stale"` | 39 |
 
-#### `lang/dialect/extensions_registry.sdev`
+#### `lang\dialect\extensions_registry.sdev`
 
 SDEV Dialect Subsystem — Extensions, Offline Cache & Registry (extensions_registry.sdev) 100% Pure SDEV port of extensions.ts, library-cache.ts & registry.ts
 
@@ -21864,7 +21914,7 @@ SDEV Dialect Subsystem — Extensions, Offline Cache & Registry (extensions_regi
 | `cache_get_library` | `cache address` | Computes and yields `{ found: 0, address: address, version: "", source: "", checksum: "" }`. | `{ found: 0, address: address, version: "", source: "", checksum: "" }` | 41 |
 | `resolve_cached_imports` | `source cache` | Computes and yields `source`. | `source` | 56 |
 
-#### `lang/dialect/presets.sdev`
+#### `lang\dialect\presets.sdev`
 
 SDEV Dialect Subsystem — Ready-Made Presets & Samples (presets.sdev) 100% Pure SDEV port of src/lang/dialect/presets.ts & sample.ts
 
@@ -21878,7 +21928,7 @@ SDEV Dialect Subsystem — Ready-Made Presets & Samples (presets.sdev) 100% Pure
 | `preset_sample_program` | `slug` | Computes and yields `"нека x бъде 42\nкажи x"`. | `"нека x бъде 42\nкажи x"` | 45 |
 | `find_dialect_preset` | `slug` | Computes and yields `{ found: 1, spec: preset_bulgarian_spec(), sample: preset_sample_program("sdev-bg") }`. | `{ found: 1, spec: preset_bulgarian_spec(), sample: preset_sample_program("sdev-bg") }` | 58 |
 
-#### `lang/dialect/signature.sdev`
+#### `lang\dialect\signature.sdev`
 
 SDEV Dialect Subsystem — Invisible File Signature & Address Codec (signature.sdev) 100% Pure SDEV port of src/lang/dialect/signature.ts & address.ts
 
@@ -21892,7 +21942,7 @@ SDEV Dialect Subsystem — Invisible File Signature & Address Codec (signature.s
 | `read_file_signature` | `source` | Computes and yields `{`. | `{` | 39 |
 | `repair_file_signature` | `source` | Computes and yields `write_file_signature(source, "v2", "canonical", "")`. | `write_file_signature(source, "v2", "canonical", "")` | 96 |
 
-#### `lang/dialect/spec_catalog.sdev`
+#### `lang\dialect\spec_catalog.sdev`
 
 SDEV Dialect Subsystem — Catalog, Spec Validator & Translator (spec_catalog.sdev) 100% Pure SDEV port of catalog.ts, spec.ts & canonicalize.ts
 
@@ -21911,7 +21961,7 @@ SDEV Dialect Subsystem — Catalog, Spec Validator & Translator (spec_catalog.sd
 | `dialectize_source` | `canonical_src spec` | Computes and yields `out`. | `out` | 139 |
 | `translate_between_dialects` | `src from_spec to_spec` | Computes and yields `dialectize_source(canon, to_spec)`. | `dialectize_source(canon, to_spec)` | 156 |
 
-#### `lang/formatter/formatter.sdev`
+#### `lang\formatter\formatter.sdev`
 
 SDEV Self-Hosted Code Formatter — authored in SDEV. Formats SDEV source code: - Reindents based on `::` opens and `;;` closes - Configurable indentation size - Trims trailing whitespace - Normalizes excessive blank lines - String and comment safe
 
@@ -21926,7 +21976,7 @@ SDEV Self-Hosted Code Formatter — authored in SDEV. Formats SDEV source code: 
 | `slice_list` | `xs count` | Part of the String and comment safe section of this module. | `out` | 94 |
 | `sdev_format` | `code indent_size` | Part of the String and comment safe section of this module. | `join(final_list, "\n")` | 104 |
 
-#### `lang/hardware/arduino_api.sdev`
+#### `lang\hardware\arduino_api.sdev`
 
 SDEV Hardware Subsystem — Arduino API Catalogue (arduino_api.sdev) 100% Pure SDEV port of src/lang/hardware/arduino-api.ts
 
@@ -21939,7 +21989,7 @@ SDEV Hardware Subsystem — Arduino API Catalogue (arduino_api.sdev) 100% Pure S
 | `find_arduino_library` | `raw_name` | Computes and yields `{`. | `{` | 16 |
 | `is_arduino_function` | `fn_name` | Computes and yields `1`. | `1` | 99 |
 
-#### `lang/hardware/board_db.sdev`
+#### `lang\hardware\board_db.sdev`
 
 SDEV Hardware Subsystem — Board Database (board_db.sdev) 100% Pure SDEV port of src/lang/hardware/board-db.ts
 
@@ -21951,7 +22001,7 @@ SDEV Hardware Subsystem — Board Database (board_db.sdev) 100% Pure SDEV port o
 | `find_board_by_id` | `raw_id` | Computes and yields `{`. | `{` | 12 |
 | `find_board_by_usb` | `vid pid` | Computes and yields `find_board_by_id("uno")`. | `find_board_by_id("uno")` | 210 |
 
-#### `lang/hardware/serial_cloud.sdev`
+#### `lang\hardware\serial_cloud.sdev`
 
 SDEV Hardware Subsystem — STK500v1, Intel HEX & Cloud Compile (serial_cloud.sdev) 100% Pure SDEV port of src/lang/hardware/web-serial.ts & cloud-compile.ts
 
@@ -21968,7 +22018,7 @@ SDEV Hardware Subsystem — STK500v1, Intel HEX & Cloud Compile (serial_cloud.sd
 | `ihex_eof_record` | _none_ | Computes and yields `":00000001FF"`. | `":00000001FF"` | 62 |
 | `cloud_compile_request` | `board_id sdev_source` | Computes and yields `{`. | `{` | 66 |
 
-#### `lang/hardware/simulator.sdev`
+#### `lang\hardware\simulator.sdev`
 
 SDEV Hardware Subsystem — Virtual MCU & Breadboard Simulator (simulator.sdev) 100% Pure SDEV port of src/lang/hardware/simulator.ts
 
@@ -21984,7 +22034,7 @@ SDEV Hardware Subsystem — Virtual MCU & Breadboard Simulator (simulator.sdev) 
 | `sim_exec_line` | `sim raw_line` | Computes and yields `sim`. | `sim` | 69 |
 | `sim_run_sketch` | `source max_cycles` | Computes and yields `sim_create("uno")`. | `sim_create("uno")` | 149 |
 
-#### `lang/hardware/strip.sdev`
+#### `lang\hardware\strip.sdev`
 
 SDEV Hardware Subsystem — Board Block Finder & Stripper (strip.sdev) 100% Pure SDEV port of src/lang/hardware/strip.ts & block spans
 
@@ -21995,7 +22045,7 @@ SDEV Hardware Subsystem — Board Block Finder & Stripper (strip.sdev) 100% Pure
 | `extract_board_block` | `source` | Computes and yields `{ found: 0, board_id: "", body: "", start_idx: 0, end_idx: 0 }`. | `{ found: 0, board_id: "", body: "", start_idx: 0, end_idx: 0 }` | 8 |
 | `strip_board_blocks` | `source` | Computes and yields `source`. | `source` | 103 |
 
-#### `lang/hardware/transpile.sdev`
+#### `lang\hardware\transpile.sdev`
 
 SDEV Hardware Subsystem — Arduino C++ (.ino) Transpiler (transpile.sdev) 100% Pure SDEV port of src/lang/hardware/transpile.ts
 
@@ -22006,7 +22056,7 @@ SDEV Hardware Subsystem — Arduino C++ (.ino) Transpiler (transpile.sdev) 100% 
 | `transpile_board_body` | `board_id raw_body` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 12 |
 | `transpile_board_source` | `source` | Computes and yields `""`. | `""` | 135 |
 
-#### `lang/hardware/understand.sdev`
+#### `lang\hardware\understand.sdev`
 
 SDEV Hardware Subsystem — Natural-English Hardware Reader (understand.sdev) 100% Pure SDEV port of src/lang/hardware/understand.ts
 
@@ -22018,7 +22068,7 @@ SDEV Hardware Subsystem — Natural-English Hardware Reader (understand.sdev) 10
 | `hw_understand_line` | `raw_line` | Computes and yields `""`. | `""` | 31 |
 | `hw_understand_body` | `body_src` | Computes and yields `join(out, "\n")`. | `join(out, "\n")` | 119 |
 
-#### `lang/ide/concepts.sdev`
+#### `lang\ide\concepts.sdev`
 
 SDEV IDE Intelligence — Concept map & "what to learn next" (lang/ide/concepts.sdev, used by intelligence.sdev) The bridge (src/lang/tools/concepts.ts) reads a file with the parser and hands over its facts, one string each: AST node types ("IfStatement"), called names ("call:speak"), operators ("op:*") and token kinds ("tok:PIPE"). A v2 file, which the v1 parser does not read, arrives with no facts and is read line by line here instead; so is a v1 file that does not parse yet (lines are trimmed, so comments never start with a keyword).
 
@@ -22035,7 +22085,7 @@ SDEV IDE Intelligence — Concept map & "what to learn next" (lang/ide/concepts.
 | `ide_concept_next` | `known` | The first concept in teaching order that `known` does not hold yet ("" when all are known). | `ids[i]` | 178 |
 | `ide_concept_info` | `id` | [label, one line on why it matters, a short v1 example] | `["Output", "Show a value with speak.", "speak(\"Hello!\")"]` | 191 |
 
-#### `lang/ide/intelligence.sdev`
+#### `lang\ide\intelligence.sdev`
 
 SDEV IDE Intelligence — Autocomplete, Symbol Outline, Search & Problems (sdev-zero/lang/ide/intelligence.sdev) 100% Pure SDEV port of languageData.ts, IdeAutocomplete.tsx, IdeOutline.tsx, IdeSearchPanel.tsx, IdeCommandPalette.tsx & IdeProblems.tsx
 
@@ -22049,7 +22099,7 @@ SDEV IDE Intelligence — Autocomplete, Symbol Outline, Search & Problems (sdev-
 | `ide_collect_problems` | `source` | Computes and yields `problems`. | `problems` | 78 |
 | `ide_search_in_source` | `file_name source query` | Computes and yields `hits`. | `hits` | 93 |
 
-#### `lang/ide/scene_router.sdev`
+#### `lang\ide\scene_router.sdev`
 
 SDEV IDE & Homepage Engine — App Router, 3D Scene Math & Launch Gate (sdev-zero/lang/ide/scene_router.sdev) 100% Pure SDEV port of src/lib/app-router.ts, launchGate.ts, inviteCode.ts, countdownI18n.ts, googleCalendar.ts & compilerScene.ts
 
@@ -22063,7 +22113,7 @@ SDEV IDE & Homepage Engine — App Router, 3D Scene Math & Launch Gate (sdev-zer
 | `launch_verify_invite_code` | `raw_code` | Computes and yields `1`. | `1` | 50 |
 | `google_calendar_event_url` | `title details iso_start iso_end` | Computes and yields `base + "&text=" + t + "&details=" + d + "&dates=" + iso_start + "/" + iso_end`. | `base + "&text=" + t + "&details=" + d + "&dates=" + iso_start + "/" + iso_end` | 58 |
 
-#### `lang/legacy/v1_frontend.sdev`
+#### `lang\legacy\v1_frontend.sdev`
 
 SDEV v1-to-v2 Frontend Transpiler — authored in SDEV. Translates SDEV v1 syntax (`forge`/`be`, `conjure`, `essence`, `ponder`/ `otherwise`, `cycle`/`iterate`, `attempt`/`rescue`/`hurl`, `speak`, `yield`, `yeet`/`skip`, `::`/`;;`, v1 operators & builtins) into canonical SDEV v2. v1_to_v2_program(src) is the whole-file form `sdev native` uses for classic files: on top of the line rules it turns classic shapes into v2 shapes, function values into `ref f` / `call f(...)`, and adds the `use` lines for the low-level libraries a program calls (hw, irq, tasks, atomic, alloc, ffi), so the result runs on the hosted seed VM and on the native targets.
 
@@ -22092,7 +22142,7 @@ SDEV v1-to-v2 Frontend Transpiler — authored in SDEV. Translates SDEV v1 synta
 | `v1_fe_expand` | `ln` | One-line blocks (`ponder c :: stmt ;; otherwise :: stmt ;;`) become one line per piece. A `::` opens a block only after a block header; any other `::` starts a record literal, whose `;;` stays on the line. | `ln` | 758 |
 | `v1_to_v2_program` | `src` | Computes and yields `concat(v1_fe_uses(out), out)`. | `concat(v1_fe_uses(out), out)` | 832 |
 
-#### `lang/linter/linter.sdev`
+#### `lang\linter\linter.sdev`
 
 SDEV Static Linter & Diagnostic Engine — authored in SDEV. Inspects SDEV source code for unbalanced blocks, unclosed strings, common foreign keyword typos (console.log, print, def, var), and emits structured diagnostics with SDEV codes (SDEV001..SDEV015) in pure SDEV.
 
@@ -22105,7 +22155,7 @@ SDEV Static Linter & Diagnostic Engine — authored in SDEV. Inspects SDEV sourc
 | `sdev_lint_line` | `line line_no` | Computes and yields `""`. | `""` | 61 |
 | `sdev_strip_line_comment` | `line` | Computes and yields `substr(line, 0, i)`. | `substr(line, 0, i)` | 88 |
 
-#### `lang/mcp/mcp_server.sdev`
+#### `lang\mcp\mcp_server.sdev`
 
 SDEV MCP Subsystem — Model Context Protocol (MCP) JSON-RPC 2.0 Server (sdev-zero/lang/mcp/mcp_server.sdev) 100% Pure SDEV port of src/lib/mcp/index.ts, tools/files.ts, tools/community.ts & supabase/functions/mcp/index.ts
 
@@ -22118,7 +22168,7 @@ SDEV MCP Subsystem — Model Context Protocol (MCP) JSON-RPC 2.0 Server (sdev-ze
 | `mcp_create_workspace` | _none_ | Computes and yields `{`. | `{` | 23 |
 | `mcp_call_tool` | `ws tool_name arg1 arg2` | Computes and yields `{ ok: 1, tool: "list_files", result: join(f, ",") }`. | `{ ok: 1, tool: "list_files", result: join(f, ",") }` | 36 |
 
-#### `lang/native/build.sdev`
+#### `lang\native\build.sdev`
 
 SDEV native build driver — 100% SDEV, runs on the zero-host VM. sdev-vm lang/native/build.sdev <program.sdev> [-o out] [--asm-only] 1. compiles <program.sdev> with the self-hosted compiler (host key sdev:compile:self:<path>, answered natively by sdev-vm), 2. translates the bytecode to x86-64 assembly with codegen_x64.sdev, 3. assembles + links it against bin/runtime.s into a static Linux ELF. No Node.js, no JavaScript compiler takes part.
 
@@ -22129,11 +22179,11 @@ SDEV native build driver — 100% SDEV, runs on the zero-host VM. sdev-vm lang/n
 | `hex_nibble` | `c` | Computes and yields `c - 87`. | `c - 87` | 15 |
 | `hex_to_list` | `h` | "<hex bytes>" -> list of ints | `out` | 23 |
 
-#### `lang/native/codegen_arm64.sdev`
+#### `lang\native\codegen_arm64.sdev`
 
 !sdev v2 SDEV AArch64 (ARM64) native codegen — authored in SDEV. The native backend has one code generator; its x86-64 output is a small, fixed set of instruction shapes (an accumulator machine over a value stack). This file translates that output line by line into AArch64 GAS assembly for Linux (Apple Silicon under Linux, Raspberry Pi, ARM servers), to be linked against runtime-arm64.s. It is the SDEV twin of src/lang-bridge/native/arm64.mjs and must print the same bytes for the same input: scripts/test-native-arm64-sdev.mjs checks every program of the native suite through both. arm64_translate(x64_asm) -> AArch64 assembly text (a line starting "!error " when a line has no translation) Register model (x86-64 -> AArch64): rax -> x9 (accumulator)   rdi rsi rdx rcx r8 r9 -> x0..x5 r10 -> x13 (closure)      rbp -> x29 (frame)    rsp -> x28 (value stack) xmm0/xmm1 -> d0/d1        x16, x17 scratch SDEV integers are 32-bit, so 64-bit constants are split into 16-bit chunks with decimal long division (a64_chunks).
 
-30 functions.
+31 functions.
 
 | Function | Parameters | What it does | Returns | Line |
 | --- | --- | --- | --- | --- |
@@ -22165,10 +22215,11 @@ SDEV native build driver — 100% SDEV, runs on the zero-host VM. sdev-vm lang/n
 | `a64_is_runtime_call` | `name` | Part of the constants section of this module. | `0` | 430 |
 | `a64_is_label` | `line` | Part of the constants section of this module. | `0` | 440 |
 | `a64_movq` | `a b` | Part of the one instruction section of this module. | `"    fmov " + a64_reg(b) + ", " + a64_freg(a) + "\n"` | 458 |
-| `a64_insn` | `op a b st i` | Part of the one instruction section of this module. | `"    stp x29, x30, [x28, #-16]!\n"` | 505 |
-| `arm64_translate` | `x64` | Part of the the whole file section of this module. | _no explicit yield_ | 673 |
+| `a64_w` | `r` | the 32/16/8-bit name of a register the float runtime's peek/poke use | `"w9"` | 506 |
+| `a64_insn` | `op a b st i` | Part of the one instruction section of this module. | `"    stp x29, x30, [x28, #-16]!\n"` | 516 |
+| `arm64_translate` | `x64` | Part of the the whole file section of this module. | _no explicit yield_ | 734 |
 
-#### `lang/native/codegen_x64.sdev`
+#### `lang\native\codegen_x64.sdev`
 
 SDEV x86-64 Native Assembly Codegen — authored in SDEV. Emits System V AMD64 GNU Assembler (GAS/AT&T syntax) assembly for standalone Linux ELF binaries without libc. Supports integers, floats, strings, lists, tomes, functions, recursion, control flow, error handling, and host syscalls.
 
@@ -22187,7 +22238,7 @@ SDEV x86-64 Native Assembly Codegen — authored in SDEV. Emits System V AMD64 G
 | `x64_extra_op` | `bc pc` | Floats are raw IEEE-754 bits in a 64-bit stack cell on the native track. | `"    subq $8, %r15\n    movq (%r15), %rcx\n    subq $8, %r15\n    movq (%r15), %rax\n    c` | 188 |
 | `x64_compile_bytecode` | `bc pool` | Part of the Pure-SDEV Bytecode -> x86-64 Native Assembly Compiler section of this module. | _no explicit yield_ | 303 |
 
-#### `lang/native/link.sdev`
+#### `lang\native\link.sdev`
 
 SDEV Native ELF Linker Driver — authored in SDEV. Automates invoking the GNU Assembler (`as`) and Linker (`ld`) via host execution to assemble `.s` files and link them into static Linux ELF binaries.
 
@@ -22198,7 +22249,7 @@ SDEV Native ELF Linker Driver — authored in SDEV. Automates invoking the GNU A
 | `link_build_command` | `asm_path obj_path out_bin` | Computes and yields `cmd`. | `cmd` | 6 |
 | `link_assemble_and_link` | `asm_path obj_path out_bin` | Computes and yields `res`. | `res` | 11 |
 
-#### `lang/native/pe_x64.sdev`
+#### `lang\native\pe_x64.sdev`
 
 SDEV Native Backend: Windows x86-64 PE/COFF (.exe) Emitter (lang/native/pe_x64.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -22219,7 +22270,7 @@ SDEV Native Backend: Windows x86-64 PE/COFF (.exe) Emitter (lang/native/pe_x64.s
 | `pe_to_hex` | `buf` | Computes and yields `join(parts, "")`. | `join(parts, "")` | 293 |
 | `pe_write_exe` | `path msg_text exit_code` | Computes and yields `buf[0]`. | `buf[0]` | 308 |
 
-#### `lang/native/runtime_x64.sdev`
+#### `lang\native\runtime_x64.sdev`
 
 SDEV Linux x86-64 Runtime Generator — authored in SDEV. Generates the System V AMD64 assembly routines for startup, string output, integer decimal printing, heap allocation, and Linux syscall wrappers (sys_write, sys_read, sys_open, sys_exit) in pure SDEV.
 
@@ -22229,7 +22280,7 @@ SDEV Linux x86-64 Runtime Generator — authored in SDEV. Generates the System V
 | --- | --- | --- | --- | --- |
 | `x64_generate_runtime_asm` | _none_ | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 7 |
 
-#### `lang/paradigms/data.sdev`
+#### `lang\paradigms\data.sdev`
 
 SDEV Paradigms: Relational Tables & DataFrames — authored in SDEV.
 
@@ -22243,7 +22294,7 @@ SDEV Paradigms: Relational Tables & DataFrames — authored in SDEV.
 | `table_to_csv` | `tbl` | Computes and yields `out`. | `out` | 24 |
 | `table_to_markdown` | `tbl` | Computes and yields `out`. | `out` | 60 |
 
-#### `lang/paradigms/feature.sdev`
+#### `lang\paradigms\feature.sdev`
 
 SDEV Feature-Oriented Programming (FOP) Runtime & SPL Module (v2) — authored in pure SDEV. Provides composable feature objects, field/method registration, Software Product Line feature models (mandatory/optional/requires/excludes), and dynamic feature registries.
 
@@ -22269,7 +22320,7 @@ SDEV Feature-Oriented Programming (FOP) Runtime & SPL Module (v2) — authored i
 | `feature_disable_in` | `reg f_name` | Computes and yields `0`. | `0` | 265 |
 | `feature_is_enabled_in` | `reg f_name` | Computes and yields `_feat_list_has(reg["active"], f_name)`. | `_feat_list_has(reg["active"], f_name)` | 279 |
 
-#### `lang/paradigms/functional.sdev`
+#### `lang\paradigms\functional.sdev`
 
 SDEV Paradigms: Functional Programming & Algebraic Types — authored in SDEV.
 
@@ -22298,7 +22349,7 @@ SDEV Paradigms: Functional Programming & Algebraic Types — authored in SDEV.
 | `func_pipe3` | `x f g h` | Part of the Pattern Matching Helper section of this module. | `call h(r2)` | 109 |
 | `func_compose2` | `f g x` | Part of the Pattern Matching Helper section of this module. | `call f(r1)` | 115 |
 
-#### `lang/paradigms/hardware.sdev`
+#### `lang\paradigms\hardware.sdev`
 
 SDEV Paradigms: Hardware & Embedded Transpiler — authored in SDEV. Transpiles SDEV embedded code (board blocks, pin definitions, hardware loops) directly into canonical Arduino C++ (.ino) code in 100% pure SDEV.
 
@@ -22309,7 +22360,7 @@ SDEV Paradigms: Hardware & Embedded Transpiler — authored in SDEV. Transpiles 
 | `hw_transpile_board` | `board_id sdev_code` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 8 |
 | `hw_strip_spans` | `source spans_list` | Computes and yields `source`. | `source` | 78 |
 
-#### `lang/paradigms/systems.sdev`
+#### `lang\paradigms\systems.sdev`
 
 SDEV Paradigms: Systems Programming & Memory Arenas — authored in SDEV.
 
@@ -22331,7 +22382,7 @@ SDEV Paradigms: Systems Programming & Memory Arenas — authored in SDEV.
 | `struct_define` | `name size_bytes` | Computes and yields `{ name: name, size: size_bytes }`. | `{ name: name, size: size_bytes }` | 92 |
 | `struct_sizeof` | `s` | Computes and yields `s["size"]`. | `s["size"]` | 96 |
 
-#### `lang/parity/agent.sdev`
+#### `lang\parity\agent.sdev`
 
 sdev Parity Agent — written in sdev, runs on sdev Phase 0/1 of the v1 <-> v2 parity plan. The agent is the machine that keeps every sdev track honest: 1. loads the canonical registry (lang/parity/features.json), 2. loads the source of every track listed in that registry, 3. probes each track for each feature, 4. prints a gap report and writes lang/parity/report.json, 5. regenerates the parity matrix inside the documentation, between <!-- PARITY:BEGIN --> / <!-- PARITY:END --> markers, 6. reports how many `must` features are missing so CI can fail. Adding a track = one entry in the registry. The agent needs no change. Host builtins used: read_file, write_file.
 
@@ -22352,7 +22403,7 @@ sdev Parity Agent — written in sdev, runs on sdev Phase 0/1 of the v1 <-> v2 p
 | `sync_doc` | `path, block` | Rewrites the parity matrix block inside the parity documentation in place. | `0` | 266 |
 | `run_parity_agent` | `registry_path, doc_paths` | Entry point: audit, then write both the JSON report and the documentation. | `measure(report.must_missing)` | 283 |
 
-#### `lang/registry/registry.sdev`
+#### `lang\registry\registry.sdev`
 
 SDEV Self-Hosted Canonical API Registry & Diagnostic Catalogue (lang/registry/registry.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -22365,7 +22416,7 @@ SDEV Self-Hosted Canonical API Registry & Diagnostic Catalogue (lang/registry/re
 | `registry_explain_diagnostic` | `code_str` | Computes and yields `"SDEV001: Unbalanced or unclosed block delimiter (:: / ;; or if / end)."`. | `"SDEV001: Unbalanced or unclosed block delimiter (:: / ;; or if / end)."` | 58 |
 | `registry_damerau_levenshtein` | `a b` | Computes and yields `0`. | `0` | 109 |
 
-#### `lang/runtime/interp_cli.sdev`
+#### `lang\runtime\interp_cli.sdev`
 
 SDEV Zero-Host Self-Hosted Interpreter CLI & REPL Entry Point (lang/runtime/interp_cli.sdev) — Gap 8 Written in 100% pure SDEV v2. Compiles to Seed VM bytecode or standalone native x86-64 / PE binary so SDEV can directly interpret `.sdev` source files, one-liners, and stateful REPL sessions without any JS or Python host. Usage: sdev-vm lang/runtime/interp_cli.sdev <program.sdev> sdev-vm lang/runtime/interp_cli.sdev run <program.sdev> sdev-vm lang/runtime/interp_cli.sdev eval "set x to 6 * 7\nsay x" sdev-vm lang/runtime/interp_cli.sdev --trace <program.sdev> sdev-vm lang/runtime/interp_cli.sdev --max-steps 50000 <program.sdev> sdev-vm lang/runtime/interp_cli.sdev --repl [session.sdev]
 
@@ -22377,7 +22428,7 @@ SDEV Zero-Host Self-Hosted Interpreter CLI & REPL Entry Point (lang/runtime/inte
 | `cli_print_usage` | _none_ | Computes and yields `0`. | `0` | 69 |
 | `cli_run_repl_session` | `env session_src` | Computes and yields `0`. | `0` | 80 |
 
-#### `lang/runtime/interpreter.sdev`
+#### `lang\runtime\interpreter.sdev`
 
 SDEV Zero-Host Self-Hosted AST Interpreter & Stateful REPL Engine Written in 100% pure SDEV v2 — compiles cleanly on Seed VM and x86-64 native. Supports both Prism v2 and Classic v1 surfaces: - v2: set/to, say, if/else if/else/end, while/end, for each/in/end, to/with/end, return, break, continue, kind/extends/new/self, attempt/rescue/end, throw, make with ... end, pipe |> - v1: forge/be, x be v, speak, ponder/::/;;/otherwise, cycle/::/;;, iterate/through/::/;;, conjure/::/;;, yield, yeet, skip, yep/nope/void, essence/::/;;, me
 
@@ -22493,7 +22544,7 @@ SDEV Zero-Host Self-Hosted AST Interpreter & Stateful REPL Engine Written in 100
 | `interp_run` | `source` | Part of the Public Interpreter & REPL APIs section of this module. | `interp_eval_in(env, source)` | 3639 |
 | `interp_trace` | `source` | Part of the Public Interpreter & REPL APIs section of this module. | `tres` | 3644 |
 
-#### `lang/runtime/kernel.sdev`
+#### `lang\runtime\kernel.sdev`
 
 SDEV Virtual OS Kernel — authored in SDEV. Provides an in-memory Virtual Filesystem (VFS), process table and scheduler, inter-process pipes, environment store, and unified system call dispatcher in 100% pure SDEV.
 
@@ -22516,7 +22567,7 @@ SDEV Virtual OS Kernel — authored in SDEV. Provides an in-memory Virtual Files
 | `kernel_getenv` | `k key` | Part of the Environment Variables section of this module. | `env[key]` | 154 |
 | `kernel_syscall` | `k sysno arg1 arg2` | Part of the Unified System Call Dispatcher section of this module. | `vfs_read(k, arg1)` | 173 |
 
-#### `lang/runtime/notebook.sdev`
+#### `lang\runtime\notebook.sdev`
 
 SDEV Runtime: Interactive Notebook, Benchmark & Live Collab Engine (lang/runtime/notebook.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -22538,11 +22589,11 @@ SDEV Runtime: Interactive Notebook, Benchmark & Live Collab Engine (lang/runtime
 | `crdt_str_gt` | `a b` | Computes and yields `1`. | `1` | 263 |
 | `crdt_should_accept` | `local_clock local_peer local_content rem_clock rem_peer rem_content force_accept` | Computes and yields `[1, next_clock + 1]`. | `[1, next_clock + 1]` | 288 |
 
-#### `lang/runtime/vm.sdev`
+#### `lang\runtime\vm.sdev`
 
 SDEV Bytecode Virtual Machine — authored in SDEV. A complete stack-based bytecode Virtual Machine and disassembler written in 100% pure SDEV. Implements the SDEV seed VM instruction set with operand stack, call frames, globals, and string pool lookup.
 
-12 functions.
+13 functions.
 
 | Function | Parameters | What it does | Returns | Line |
 | --- | --- | --- | --- | --- |
@@ -22552,14 +22603,15 @@ SDEV Bytecode Virtual Machine — authored in SDEV. A complete stack-based bytec
 | `vm_read_pool_str` | `pool off` | Part of the VM State Creation section of this module. | `""` | 55 |
 | `vm_sign16` | `u` | Part of the VM State Creation section of this module. | `u - 65536` | 74 |
 | `vm_sign32` | `u` | Part of the VM State Creation section of this module. | `u - 4294967296` | 81 |
-| `vm_push` | `vm val` | Part of the VM State Creation section of this module. | `0` | 88 |
-| `vm_pop` | `vm` | Part of the VM State Creation section of this module. | `stk[sp]` | 96 |
-| `vm_disassemble` | `bc` | Part of the Disassembler section of this module. | `res` | 105 |
-| `vm_step` | `vm` | Part of the Single Step Execution section of this module. | `0` | 169 |
-| `vm_run` | `vm max_steps` | Part of the Run Until Termination section of this module. | `vm["output"]` | 566 |
-| `vm_from_driver_stream` | `stream_text` | Parse the integer-per-line stream produced by lang/compiler/driver.sdev (`<bc_len>\n<byte>...\n<pool_len>\n<byte>...`) into a ready-to-run VM. | `vm_create(mklist(0), mklist(0))` | 581 |
+| `vm_read_i64` | `bc at` | An eight-byte little-endian integer (PUSH_I64's operand). Words are 64 bits, so the top byte's weight wraps it to the right signed value. | `v` | 90 |
+| `vm_push` | `vm val` | Part of the VM State Creation section of this module. | `0` | 100 |
+| `vm_pop` | `vm` | Part of the VM State Creation section of this module. | `stk[sp]` | 108 |
+| `vm_disassemble` | `bc` | Part of the Disassembler section of this module. | _no explicit yield_ | 117 |
+| `vm_step` | `vm` | Part of the Single Step Execution section of this module. | `0` | 186 |
+| `vm_run` | `vm max_steps` | Part of the Run Until Termination section of this module. | `vm["output"]` | 590 |
+| `vm_from_driver_stream` | `stream_text` | Parse the integer-per-line stream produced by lang/compiler/driver.sdev (`<bc_len>\n<byte>...\n<pool_len>\n<byte>...`) into a ready-to-run VM. | `vm_create(mklist(0), mklist(0))` | 605 |
 
-#### `lang/runtime/wasi.sdev`
+#### `lang\runtime\wasi.sdev`
 
 SDEV Runtime: WASI Component Model Binary Emitter (lang/runtime/wasi.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -22578,7 +22630,7 @@ SDEV Runtime: WASI Component Model Binary Emitter (lang/runtime/wasi.sdev) Autho
 | `wasi_binding_rust` | `sample_fn sample_args rust_param_types` | Computes and yields `out`. | `out` | 156 |
 | `wasi_binding_go` | `world_name sample_fn sample_args` | Computes and yields `out`. | `out` | 173 |
 
-#### `lang/server/edge_functions.sdev`
+#### `lang\server\edge_functions.sdev`
 
 SDEV Cloud Edge Functions & AI Provider Router (sdev-zero/lang/server/edge_functions.sdev) 100% Pure SDEV port of supabase/functions/_shared/ai.ts, auth.ts, sdev-agent, sdev-fix, sdev-chat, draft-dialect, translate-code & compile-firmware
 
@@ -22591,7 +22643,7 @@ SDEV Cloud Edge Functions & AI Provider Router (sdev-zero/lang/server/edge_funct
 | `edge_sdev_fix_handler` | `broken_code` | Computes and yields `{`. | `{` | 50 |
 | `edge_compile_firmware_handler` | `board_id sdev_code` | Computes and yields `{`. | `{` | 59 |
 
-#### `lang/stdlib/ffi.sdev`
+#### `lang\stdlib\ffi.sdev`
 
 sdev Stdlib — Foreign Function Interface (Milestone 9) Call into native shared libraries (.so / .dylib / .dll) from sdev. This is the bridge that lets the ML stdlib reach BLAS, libcudart, cuBLAS, cuDNN, and any other C ABI library the host system exposes. Requires host builtins provided by the native runtime: ffi_open(path)                  -> lib handle (int)   or void on error ffi_sym(lib, name)              -> fn handle (int)    or void on error ffi_call(fn, ret_kind, args)    -> result (kind-typed) ffi_close(lib)                  -> yep/nope ffi_buf(size)                   -> raw byte buffer addr (int) ffi_read_f64(buf, i) / ffi_write_f64(buf, i, x) ffi_read_i32(buf, i) / ffi_write_i32(buf, i, n) The browser WASM runtime stubs these to void — FFI only runs on the native/Node track. The interpreter's `advanced.ts` wires the Node side via `koffi` when installed. Type kinds are small ints so the host can dispatch fast: 0 void   1 i32   2 i64   3 f32   4 f64 5 ptr    6 cstr  7 buf   8 bool
 
@@ -22611,7 +22663,7 @@ sdev Stdlib — Foreign Function Interface (Milestone 9) Call into native shared
 | `open_cuda` | `cudart_path, cublas_path` | CUDA fast path Open libcudart + libcublas and expose the handful of symbols the ML stdlib needs for GPU-accelerated training. | `{` | 145 |
 | `cuda_ok` | `cuda` | True when a CUDA runtime and device are reachable from this host. | `yep` | 167 |
 
-#### `lang/stdlib/ml/auto_evolve.sdev`
+#### `lang\stdlib\ml\auto_evolve.sdev`
 
 sdev ML Stdlib — Autonomous Evolution Loop (Milestone 12) Wires the ML stack into sdev's own source tree. A trained sdev model reads demand signals, drafts patches to the language, runs them through a review hook, and — on approval — commits them to disk. The same loop can also fine-tune the model on fresh distilled data or teacher outputs. Nothing here writes to disk unless `set_review_hook(...)` has been called with a function that returns `yep`. That is the single gate protecting the entire pipeline.
 
@@ -22630,7 +22682,7 @@ sdev ML Stdlib — Autonomous Evolution Loop (Milestone 12) Wires the ML stack i
 | `prompt_pool` | `demand` | Builds the prompt set handed to the teacher model for the next round. | `out` | 145 |
 | `evolve_forever` | `model, sources, teacher_url, teacher_key, ticks` | long-running driver | _no explicit yield_ | 160 |
 
-#### `lang/stdlib/ml/autograd.sdev`
+#### `lang\stdlib\ml\autograd.sdev`
 
 sdev ML Stdlib — Autograd Tape (Milestone 8b) Reverse-mode automatic differentiation implemented as a global operation tape. Each recorded op stores its inputs, output, and a "kind" tag; `backward(out)` walks the tape in reverse and accumulates gradients into each tensor's `grad` list.
 
@@ -22659,7 +22711,7 @@ sdev ML Stdlib — Autograd Tape (Milestone 8b) Reverse-mode automatic different
 | `adam_new` | `params` | Adam | `{ m: m, v: v, t: 0, b1: 0.9, b2: 0.999, eps: 0.00000001 }` | 279 |
 | `adam_step` | `opt, params, lr` | Applies one Adam optimiser update using the stored moment estimates. | _no explicit yield_ | 296 |
 
-#### `lang/stdlib/ml/cuda.sdev`
+#### `lang\stdlib\ml\cuda.sdev`
 
 sdev ML Stdlib — CUDA Fast Path (Milestone 11) Thin sdev-native layer over the FFI cuBLAS/cudart bindings in ffi.sdev. Gives the ML stack a real GPU matmul + training loop when the process is on a CUDA-capable box, and transparently falls back to the pure-sdev tensor ops otherwise so the same program keeps running in the browser IDE. Everything here is sdev source that runs on both interpreter tracks. The native/Node runtime wires the FFI symbols; the browser stubs them to void, which forces `cuda_ok(...)` to nope and every helper below to take the CPU path.
 
@@ -22679,7 +22731,7 @@ sdev ML Stdlib — CUDA Fast Path (Milestone 11) Thin sdev-native layer over the
 | `cuda_forward_linear` | `dev, x, w, bias` | training-loop hook Drop-in replacement for nn.fit's inner matmul step. The rest of the training loop (loss, autograd tape, optimizer) stays pure sdev — only the hot kernel moves to the GPU. | `t_add(y, bias)` | 125 |
 | `cuda_report` | `dev` | diagnostics | `"CUDA: unavailable (running on CPU fallback)"` | 131 |
 
-#### `lang/stdlib/ml/data.sdev`
+#### `lang\stdlib\ml\data.sdev`
 
 sdev ML Stdlib — Data & Web (Milestone 8e) Dataset loaders, web scraping, and LLM-distillation utilities. Uses host builtins: read_file, write_file, http_get.
 
@@ -22698,7 +22750,7 @@ sdev ML Stdlib — Data & Web (Milestone 8e) Dataset loaders, web scraping, and 
 | `distill_batch` | `endpoint, key, prompts` | Queries a teacher model for a batch of examples so a smaller model can learn from them. | `pairs` | 79 |
 | `save_model` | `path, model` | checkpointing | _no explicit yield_ | 91 |
 
-#### `lang/stdlib/ml/nn.sdev`
+#### `lang\stdlib\ml\nn.sdev`
 
 sdev ML Stdlib — Neural Network Layers (Milestone 8c + M15) High-level layer builders, accelerated matmul dispatch, and batched forward passes. Each layer returns a tome exposing { params: [tensors...], w, b, forward: conjure(x) }.
 
@@ -22722,7 +22774,7 @@ sdev ML Stdlib — Neural Network Layers (Milestone 8c + M15) High-level layer b
 | `train_step` | `model, x, y, lr` | training loop | `loss.data[0]` | 197 |
 | `fit` | `model, xs, ys, epochs, lr` | Trains a model over a dataset for the given epochs, reporting loss per epoch. | _no explicit yield_ | 206 |
 
-#### `lang/stdlib/ml/self_modify.sdev`
+#### `lang\stdlib\ml\self_modify.sdev`
 
 sdev ML Stdlib — Self-Modification (Milestone 8f) GATED: enables an sdev-trained model to read the sdev source tree, propose edits, and rewrite its own weights or the language runtime itself. All mutations pass through a review hook so users can gate every change. Requires host builtins: read_file, write_file, http_get.
 
@@ -22738,7 +22790,7 @@ sdev ML Stdlib — Self-Modification (Milestone 8f) GATED: enables an sdev-train
 | `update_docs` | `section, body` | documentation sync | _no explicit yield_ | 69 |
 | `rewrite_weights` | `model, transform` | weight rewriting The model can rewrite its own weights outside of gradient descent (e.g. surgery, LoRA-style adapters). Guarded so it only fires when review hook approves. | `yep` | 79 |
 
-#### `lang/stdlib/ml/tensor.sdev`
+#### `lang\stdlib\ml\tensor.sdev`
 
 sdev ML Stdlib — Tensor Core (Milestone 8) A tensor is a tome: { data: [f64...], shape: [int...], grad: [f64...] | void, requires_grad: bool } All ops are pure by default; autograd tape is opt-in per tensor. Fully written in sdev — runs on both the WASM and Native ASM tracks.
 
@@ -22763,7 +22815,7 @@ sdev ML Stdlib — Tensor Core (Milestone 8) A tensor is a tome: { data: [f64...
 | `mse` | `pred, target` | losses | `s / n` | 170 |
 | `cross_entropy` | `pred, target` | Mean cross-entropy loss between predicted probabilities and target labels. | `s` | 182 |
 
-#### `lang/stdlib/ml/train.sdev`
+#### `lang\stdlib\ml\train.sdev`
 
 sdev ML Stdlib — Language-Model Training (Milestone 14 + M15) End-to-end training for the decoder-only model in transformer.sdev: batching, next-token cross-entropy, Adam + gradient clipping, temperature / top-k sampling, text/JSON & binary ("SDEVML01") checkpoint save + load, and an evaluation loop. Written entirely in sdev.
 
@@ -22794,7 +22846,7 @@ sdev ML Stdlib — Language-Model Training (Milestone 14 + M15) End-to-end train
 | `load_checkpoint_bin` | `path, model` | Part of the binary checkpoints (M15: "SDEVML01") section of this module. | `{ ok: nope, err: "truncated binary checkpoint", magic: "", version: 0, step: 0, loss: 0.0,` | 318 |
 | `split_text` | `s, sep` | Small split helper so checkpoints need no host support beyond file I/O. | `out` | 362 |
 
-#### `lang/stdlib/ml/transformer.sdev`
+#### `lang\stdlib\ml\transformer.sdev`
 
 sdev ML Stdlib — Transformer / LLM Blocks (Milestone 8d + M15) Minimal decoder-only transformer written in sdev. Uses accelerated matmul dispatch (accel_matmul) and supports single-sequence and batched GPT forward passes.
 
@@ -22817,7 +22869,7 @@ sdev ML Stdlib — Transformer / LLM Blocks (Milestone 8d + M15) Minimal decoder
 | `sample_next` | `logits` | sampling | `n - 1` | 265 |
 | `generate` | `model, prompt_ids, max_new` | Samples tokens autoregressively from the model until the length limit. | `out` | 279 |
 
-#### `lang/stdlib/testkit.sdev`
+#### `lang\stdlib\testkit.sdev`
 
 testkit — assertions and host helpers for SDEV-authored build scripts. use "lang/stdlib/testkit.sdev" Scripts written against this module run under the SDEV host: node bin/sdevhost.mjs scripts/<name>.sdev
 
@@ -22832,7 +22884,7 @@ testkit — assertions and host helpers for SDEV-authored build scripts. use "la
 | `host_args` | _none_ | Part of the Host helpers section of this module. | `read_file("sdev:args")` | 62 |
 | `shell` | `cmd` | Part of the Host helpers section of this module. | `read_file(concat("sdev:exec:", cmd))` | 66 |
 
-#### `lang/stdlib/v2/alloc.sdev`
+#### `lang\stdlib\v2\alloc.sdev`
 
 SDEV Standard Library: Arenas, Pools & Raw Bytes (v2) — authored in SDEV. use "lang/stdlib/v2/alloc.sdev" Memory you control, written in plain SDEV over real addresses — no C, no garbage collector. Pair it with shapes to lay structures out in it: shape Node value i64 next  u64 end set nodes to pool_new(size_of(Node), 100) set n to Node at pool_alloc(nodes) set n.value to 42 set _ to pool_free(nodes, n) Arenas hand out memory by bumping a pointer and take it all back at once: arena_new(size)            an arena with `size` bytes of room (from ram_take) arena_at(addr, size)       an arena over memory you already have; 0 if too small arena_alloc(a, n)          n zeroed bytes, 8-byte aligned; 0 when it is full arena_alloc_aligned(a, n, align)   the same at a power-of-two alignment arena_mark(a)              remember how full it is ... arena_rewind(a, mark)      ... and give back everything allocated since arena_reset(a)             give everything back arena_used(a)  arena_left(a) Pools hand out blocks of one size and take them back one at a time: pool_new(size, count)      count blocks of `size` bytes (rounded up to 8) pool_at(addr, bytes, size) a pool laid out in memory you already have pool_alloc(p)              a zeroed block; 0 when every block is in use pool_free(p, addr)         1, or 0 (nothing changes) when addr is not a block of this pool or is already free pool_owns(p, addr)         1 if addr is a block of this pool in use pool_used(p)  pool_left(p)  pool_block_size(p) Neither is safe to share between tasks without a lock (lock_acquire). Raw bytes: bytes_copy(dst, src, n)    overlapping ranges are fine bytes_fill(dst, byte, n) bytes_equal(a, b, n)       1 or 0 On the bare-metal targets every peek/poke here is one load or store and ram_take is the runtime's heap; on hosted runtimes they act on the hardware library's simulated memory, so the same programs run (and are tested) there. Nothing is ever given back to ram_take: an arena or pool is reused, not freed.
 
@@ -22865,7 +22917,7 @@ SDEV Standard Library: Arenas, Pools & Raw Bytes (v2) — authored in SDEV. use 
 | `bytes_fill` | `dst v n` | Part of the raw bytes section of this module. | `dst` | 270 |
 | `bytes_equal` | `a b n` | Part of the raw bytes section of this module. | `0` | 279 |
 
-#### `lang/stdlib/v2/atomic.sdev`
+#### `lang\stdlib\v2\atomic.sdev`
 
 SDEV Standard Library: Atomics & Locks (v2) — authored in SDEV. use "lang/stdlib/v2/atomic.sdev" Shared 32-bit words that several tasks (or a task and an interrupt handler) can update without losing changes: atomic_load(addr)               read, seeing every write published before atomic_store(addr, v)           write, publishing every earlier write atomic_add(addr, n)             add in one step → the new value atomic_swap(addr, v)            replace in one step → the old value atomic_cas(addr, expected, new) if it holds `expected`, store `new` → 1, else change nothing → 0 lock_acquire(addr)              take the lock, waiting while it is held lock_try(addr)                  take it if free → 1, else → 0 lock_release(addr)              give it back A lock is a word that starts at 0. Typical use: set _ to lock_acquire(lock) set _ to poke32(total, peek32(total) + 1)   # nobody else is in here set _ to lock_release(lock) On bare metal (sdev native --target aarch64-none) these are the CPU's exclusive load/store and acquire/release instructions; a task waiting for a lock yields so the holder can finish. Don't call lock_acquire inside on_interrupt (use lock_try): an interrupt cannot wait for a task. On riscv64-none they are AMOs and lr.w/sc.w, with the same yielding locks. Here, on hosted runtimes, they act on lang/stdlib/v2/hw.sdev's simulated memory. Only one task runs at a time here, so every operation is atomic; lock_acquire on a held lock is an error, because nothing could release it.
 
@@ -22882,7 +22934,7 @@ SDEV Standard Library: Atomics & Locks (v2) — authored in SDEV. use "lang/stdl
 | `lock_acquire` | `addr` | Computes and yields `0`. | `0` | 72 |
 | `lock_release` | `addr` | Computes and yields `poke32(addr, 0)`. | `poke32(addr, 0)` | 79 |
 
-#### `lang/stdlib/v2/bits.sdev`
+#### `lang\stdlib\v2\bits.sdev`
 
 SDEV Standard Library: Bits & Binary Operations (v2) — authored in SDEV.
 
@@ -22906,7 +22958,7 @@ SDEV Standard Library: Bits & Binary Operations (v2) — authored in SDEV.
 | `wrap_u16` | `v` | Part of the Bitwise logic on non-negative integers (added for OCE / systems code) section of this module. | `floor_mod(v, 65536)` | 163 |
 | `wrap_i16` | `v` | Part of the Bitwise logic on non-negative integers (added for OCE / systems code) section of this module. | `u - 65536` | 167 |
 
-#### `lang/stdlib/v2/buffer.sdev`
+#### `lang\stdlib\v2\buffer.sdev`
 
 SDEV Standard Library: Byte Buffers, Hex, Base64 & Hashing (lang/stdlib/v2/buffer.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -22941,7 +22993,7 @@ SDEV Standard Library: Byte Buffers, Hex, Base64 & Hashing (lang/stdlib/v2/buffe
 | `mem_arena_fill` | `bytes ptr n val` | Computes and yields `0`. | `0` | 309 |
 | `mem_arena_copy` | `bytes dst src n` | Computes and yields `0`. | `0` | 319 |
 
-#### `lang/stdlib/v2/ffi.sdev`
+#### `lang\stdlib\v2\ffi.sdev`
 
 SDEV Standard Library: C functions (v2) — authored in SDEV. use "lang/stdlib/v2/ffi.sdev" Call C, and let C call SDEV, on the bare-metal targets (sdev native --target aarch64-none or riscv64-none, with the C code passed as --link file.c or file.o): c_fn("name")             the C function `name` (its address) c_call(f, [a, b])        call it with up to 8 integer/pointer arguments → its integer/pointer result c_export(ref f)          `to f with …` as a C function pointer; C code can also call it by name: long f(long, …) c_string(s)              a NUL-terminated copy of the text s for C c_text(p)                the C string at p, read back as text c_mock("name", ref f)    a stand-in for C here (see below) On bare metal these are the machine's own C calling convention (AAPCS64 / RISC-V LP64), and c_mock does nothing: the real C is linked in. The C side includes "sdev.h" for the runtime's services (sdev_putc, …). Hosted runtimes cannot run C, so here a program registers an SDEV stand-in for each C function it uses, and the same program runs — and can be tested — everywhere: to fake_strlen with p set n to 0 while peek8(p + n) is not 0 set n to n + 1 end return n end set _ to c_mock("strlen", ref fake_strlen) say c_call(c_fn("strlen"), [c_string("hello")])     # 5 here and on the board C strings here live in lang/stdlib/v2/hw.sdev's simulated memory, so stand-ins read and write them with peek8/poke8 like C would.
 
@@ -22957,7 +23009,7 @@ SDEV Standard Library: C functions (v2) — authored in SDEV. use "lang/stdlib/v
 | `c_string` | `s` | Computes and yields `p`. | `p` | 102 |
 | `c_text` | `p` | Computes and yields `s`. | `s` | 114 |
 
-#### `lang/stdlib/v2/func.sdev`
+#### `lang\stdlib\v2\func.sdev`
 
 SDEV Standard Library: Functional Combinators (v2) — authored in SDEV.
 
@@ -22981,7 +23033,7 @@ SDEV Standard Library: Functional Combinators (v2) — authored in SDEV.
 | `func_every` | `xs pred` | Computes and yields `0`. | `0` | 174 |
 | `func_some` | `xs pred` | Computes and yields `1`. | `1` | 186 |
 
-#### `lang/stdlib/v2/graphics.sdev`
+#### `lang\stdlib\v2\graphics.sdev`
 
 SDEV Standard Library: 2D Canvas Graphics Engine (lang/stdlib/v2/graphics.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -23027,9 +23079,9 @@ SDEV Standard Library: 2D Canvas Graphics Engine (lang/stdlib/v2/graphics.sdev) 
 | `gfx_dist` | `x1 y1 x2 y2` | Computes and yields `fsqrt((dx * dx) + (dy * dy))`. | `fsqrt((dx * dx) + (dy * dy))` | 240 |
 | `gfx_sprite_collides` | `ax ay aw ah bx by bw bh` | Computes and yields `1`. | `1` | 246 |
 
-#### `lang/stdlib/v2/hw.sdev`
+#### `lang\stdlib\v2\hw.sdev`
 
-SDEV Standard Library: Hardware Access (v2) — authored in SDEV. use "lang/stdlib/v2/hw.sdev" Memory-mapped I/O for firmware and kernels: peek8(addr)  peek16(addr)  peek32(addr)  peek64(addr)     read poke8(addr, v)  poke16(addr, v)  poke32(addr, v)  poke64(addr, v) barrier()    order every earlier memory access before later ones asm("wfi")   run machine instructions as written ram_take(n)  n fresh zeroed bytes of RAM, 8-byte aligned, never given back (natively the runtime's heap; out of memory stops the program) bit_and(a, b)  bit_or(a, b)  bit_xor(a, b)  bit_not(a) bit_shl(a, n)  bit_shr(a, n)   two's-complement bits of the machine word; bit_shr is logical (zeros come in). Shift counts are 0..63. sysreg_read("name")  sysreg_write("name", v)   a system register (ARM64 mrs/msr) or CSR (RISC-V csrr/csrw); simulated here, reading 0 until written link_addr("symbol")  an address the linker script decides (__uart_base, …); here each name gets 8 bytes of simulated memory of its own The bare-metal native backends (sdev native --target aarch64-none or riscv64-none) turn these calls into real load/store/barrier instructions and ignore the definitions below. Everywhere else — the browser IDE, the CLI, tests — they act on a simulated byte-addressed little-endian memory, so the same driver code can be written and unit-tested before it touches a board. asm() has nothing to run without a CPU and does nothing here. Reads are zero-extended, as the hardware loads are, and memory nobody wrote reads as 0. Native programs compute with 64-bit integers; the hosted seed VM with 32-bit ones, so there a value of 2^31 or more (peek32 of 0xFFFFFFFF, any peek64) wraps exactly like the VM's other arithmetic.
+SDEV Standard Library: Hardware Access (v2) — authored in SDEV. use "lang/stdlib/v2/hw.sdev" Memory-mapped I/O for firmware and kernels: peek8(addr)  peek16(addr)  peek32(addr)  peek64(addr)     read poke8(addr, v)  poke16(addr, v)  poke32(addr, v)  poke64(addr, v) barrier()    order every earlier memory access before later ones asm("wfi")   run machine instructions as written ram_take(n)  n fresh zeroed bytes of RAM, 8-byte aligned, never given back (natively the runtime's heap; out of memory stops the program) bit_and(a, b)  bit_or(a, b)  bit_xor(a, b)  bit_not(a) bit_shl(a, n)  bit_shr(a, n)   two's-complement bits of the machine word; bit_shr is logical (zeros come in). Shift counts are 0..63. sysreg_read("name")  sysreg_write("name", v)   a system register (ARM64 mrs/msr) or CSR (RISC-V csrr/csrw); simulated here, reading 0 until written link_addr("symbol")  an address the linker script decides (__uart_base, …); here each name gets 8 bytes of simulated memory of its own The bare-metal native backends (sdev native --target aarch64-none or riscv64-none) turn these calls into real load/store/barrier instructions and ignore the definitions below. Everywhere else — the browser IDE, the CLI, tests — they act on a simulated byte-addressed little-endian memory, so the same driver code can be written and unit-tested before it touches a board. asm() has nothing to run without a CPU and does nothing here. Reads are zero-extended, as the hardware loads are, and memory nobody wrote reads as 0. The hosted seed VM, x86-64 and bare metal all compute with 64-bit integers, so peek64 of any value and peek32 of 0xFFFFFFFF read the same everywhere; classic and Python runtimes are exact up to 2^53.
 
 26 functions.
 
@@ -23062,7 +23114,7 @@ SDEV Standard Library: Hardware Access (v2) — authored in SDEV. use "lang/stdl
 | `sysreg_write` | `name v` | Part of the system registers and linker symbols section of this module. | `0` | 222 |
 | `link_addr` | `name` | Part of the system registers and linker symbols section of this module. | `hw_links[name]` | 229 |
 
-#### `lang/stdlib/v2/irq.sdev`
+#### `lang\stdlib\v2\irq.sdev`
 
 SDEV Standard Library: Interrupts & Timer (v2) — authored in SDEV. use "lang/stdlib/v2/irq.sdev" to on_interrupt with id      your handler: called once per interrupt say "irq " + str(id)       (a parameter joined to text needs str()) end interrupts_on()  interrupts_off()     unmask / mask interrupts wait_for_interrupt()                  sleep until one arrives irq_enable(id)  irq_disable(id)       let an interrupt through or not irq_trigger(id)                       raise software interrupt id 0..15 (always enabled, as on GICv2) timer_irq()                           the timer's interrupt id (30) timer_start(ticks)  timer_stop()      arm / stop the timer timer_now()  timer_freq()             counter value, counts per second The bare-metal native backends turn these into the real hardware and ignore this file: the GIC and Arm generic timer (--target aarch64-none), or the CLINT and PLIC with the same ids (--target riscv64-none). Here they drive a simulated interrupt controller and timer, so interrupt-driven code runs and can be tested anywhere: - Simulated time only moves while the program sleeps in wait_for_interrupt(), which jumps straight to the timer's deadline. - Interrupts are delivered when they are raised or unmasked (irq_trigger, irq_enable, interrupts_on) and at wait_for_interrupt(), in the hardware's order: lowest id first. Code that sleeps in wait_for_interrupt() between events behaves exactly as on the board. - The handler runs with interrupts masked. A timer keeps interrupting until the handler restarts it (timer_start) or stops it (timer_stop). - wait_for_interrupt() with nothing that could ever interrupt is an error here; the board would sleep forever.
 
@@ -23087,7 +23139,7 @@ SDEV Standard Library: Interrupts & Timer (v2) — authored in SDEV. use "lang/s
 | `timer_stop` | _none_ | Part of the wait_for_interrupt() with nothing that could ever interrupt is an error section of this module. | `irq_put("armed", 0)` | 134 |
 | `wait_for_interrupt` | _none_ | Part of the wait_for_interrupt() with nothing that could ever interrupt is an error section of this module. | `irq_deliver()` | 138 |
 
-#### `lang/stdlib/v2/json.sdev`
+#### `lang\stdlib\v2\json.sdev`
 
 SDEV Standard Library: JSON Serialization & Parsing (v2) — authored in SDEV.
 
@@ -23099,7 +23151,7 @@ SDEV Standard Library: JSON Serialization & Parsing (v2) — authored in SDEV.
 | `json_encode_int` | `n` | Computes and yields `str(n)`. | `str(n)` | 32 |
 | `json_encode_list` | `xs` | Computes and yields `out`. | `out` | 36 |
 
-#### `lang/stdlib/v2/list.sdev`
+#### `lang\stdlib\v2\list.sdev`
 
 SDEV Standard Library: Lists & Sequences (v2) — authored in SDEV.
 
@@ -23120,7 +23172,7 @@ SDEV Standard Library: Lists & Sequences (v2) — authored in SDEV.
 | `pluck` | `xs item` | Computes and yields `list_append(xs, item)`. | `list_append(xs, item)` | 126 |
 | `invert` | `xs` | Computes and yields `list_reverse_new(xs)`. | `list_reverse_new(xs)` | 130 |
 
-#### `lang/stdlib/v2/math.sdev`
+#### `lang\stdlib\v2\math.sdev`
 
 SDEV Standard Library: Mathematics & Numerics (v2) — authored in SDEV.
 
@@ -23143,7 +23195,7 @@ SDEV Standard Library: Mathematics & Numerics (v2) — authored in SDEV.
 | `math_is_prime` | `n` | Computes and yields `0`. | `0` | 100 |
 | `math_mean` | `xs` | Computes and yields `0.0`. | `0.0` | 120 |
 
-#### `lang/stdlib/v2/matrix.sdev`
+#### `lang\stdlib\v2\matrix.sdev`
 
 SDEV Standard Library: Matrix & Linear Algebra (lang/stdlib/v2/matrix.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler. A Matrix is represented as a flat list: cell 0 = rows cell 1 = cols cells 2..(2 + rows*cols - 1) = row-major elements
 
@@ -23180,7 +23232,7 @@ SDEV Standard Library: Matrix & Linear Algebra (lang/stdlib/v2/matrix.sdev) Auth
 | `mat2d_sum` | `m` | Computes and yields `s`. | `s` | 401 |
 | `mat2d_reshape` | `flat rows cols` | Computes and yields `out`. | `out` | 418 |
 
-#### `lang/stdlib/v2/mem.sdev`
+#### `lang\stdlib\v2\mem.sdev`
 
 SDEV Standard Library: Byte Memory, Packed Fields & Ring Buffers (v2)
 
@@ -23206,7 +23258,7 @@ SDEV Standard Library: Byte Memory, Packed Fields & Ring Buffers (v2)
 | `ring_get` | `r i` | 0 is the oldest item still held. | `r[((r[1] + i) % r[0]) + 3]` | 151 |
 | `ring_pop_oldest` | `r` | Part of the Ring buffer of integers section of this module. | `v` | 155 |
 
-#### `lang/stdlib/v2/oce.sdev`
+#### `lang\stdlib\v2\oce.sdev`
 
 SDEV Standard Library: Ontological Causal Engine (OCE) — authored in SDEV.
 
@@ -23280,7 +23332,7 @@ SDEV Standard Library: Ontological Causal Engine (OCE) — authored in SDEV.
 | `oce_ca_rule` | `rows` | Elementary cellular automaton: infer the Wolfram rule number from rows of 0/1 cells (wrap-around). Returns -1 if the rows contradict each other. | `0 - 1` | 964 |
 | `oce_ca_step` | `row rule` | Part of the Generator discovery (Phase II) section of this module. | `out` | 995 |
 
-#### `lang/stdlib/v2/pyparity.sdev`
+#### `lang\stdlib\v2\pyparity.sdev`
 
 SDEV Standard Library: Python-Parity Builtins, Itertools & Collections (lang/stdlib/v2/pyparity.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -23316,7 +23368,7 @@ SDEV Standard Library: Python-Parity Builtins, Itertools & Collections (lang/std
 | `py_factorial` | `n` | Computes and yields `acc`. | `acc` | 329 |
 | `py_str_hash` | `s` | Computes and yields `h`. | `h` | 339 |
 
-#### `lang/stdlib/v2/random.sdev`
+#### `lang\stdlib\v2\random.sdev`
 
 SDEV Standard Library: Random & Pseudo-RNG (v2) — authored in SDEV.
 
@@ -23329,7 +23381,7 @@ SDEV Standard Library: Random & Pseudo-RNG (v2) — authored in SDEV.
 | `rng_int_range` | `rng min_val max_val` | Computes and yields `min_val`. | `min_val` | 21 |
 | `rng_choice` | `rng xs` | Computes and yields `0`. | `0` | 30 |
 
-#### `lang/stdlib/v2/regex.sdev`
+#### `lang\stdlib\v2\regex.sdev`
 
 SDEV Standard Library: Regular Expression & Glob Engine (lang/stdlib/v2/regex.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -23352,7 +23404,7 @@ SDEV Standard Library: Regular Expression & Glob Engine (lang/stdlib/v2/regex.sd
 | `re_find_all` | `pat text` | Part of the Greedy section of this module. | `tmp` | 286 |
 | `re_replace_all` | `text pat repl` | Part of the Greedy section of this module. | `concat(out, "")` | 321 |
 
-#### `lang/stdlib/v2/sql.sdev`
+#### `lang\stdlib\v2\sql.sdev`
 
 SDEV Standard Library: Relational SQL Primitives — authored in pure SDEV.
 
@@ -23371,7 +23423,7 @@ SDEV Standard Library: Relational SQL Primitives — authored in pure SDEV.
 | `sql_distinct` | `rows col` | Computes and yields `out`. | `out` | 116 |
 | `sql_join` | `left right left_key right_key` | Computes and yields `out`. | `out` | 133 |
 
-#### `lang/stdlib/v2/tasks.sdev`
+#### `lang\stdlib\v2\tasks.sdev`
 
 SDEV Standard Library: Tasks (v2) — authored in SDEV. use "lang/stdlib/v2/tasks.sdev" to worker with n                    a task: one argument, one result return n * n end set id to task_spawn(ref worker, 7)  start it → task id (-1 if full) say task_join(id)                    wait for it → 49 task_yield()          let another ready task run task_done(id)         1 once the task has finished task_id()             the running task (the main program is 0) tasks_preempt(ticks)  switch tasks on a timer, every `ticks` counts On bare metal (sdev native --target aarch64-none or riscv64-none) tasks are real: each has its own stack, task_yield and the timer switch between them round-robin, and with tasks_preempt a task that never yields is still interrupted. The native backend ignores this file. Hosted runtimes cannot switch stacks, so here a task runs from start to finish the first time anyone yields to it or joins it, oldest task first. Programs whose tasks only wait for tasks started before them (workers and a main program that joins them, a pipeline) give the same results as on the board. Tasks that wait on each other in both directions need the board. tasks_preempt does nothing here.
 
@@ -23389,7 +23441,7 @@ SDEV Standard Library: Tasks (v2) — authored in SDEV. use "lang/stdlib/v2/task
 | `task_id` | _none_ | Computes and yields `task_get("current")`. | `task_get("current")` | 99 |
 | `tasks_preempt` | `ticks` | Computes and yields `0`. | `0` | 103 |
 
-#### `lang/stdlib/v2/test.sdev`
+#### `lang\stdlib\v2\test.sdev`
 
 SDEV Standard Library: Test Runner Harness (v2) — authored in SDEV.
 
@@ -23403,7 +23455,7 @@ SDEV Standard Library: Test Runner Harness (v2) — authored in SDEV.
 | `assert_true` | `ts cond msg` | Computes and yields `ts`. | `ts` | 21 |
 | `test_summary` | `ts` | Computes and yields `tk_report(concat(ts, ""))`. | `tk_report(concat(ts, ""))` | 26 |
 
-#### `lang/stdlib/v2/text.sdev`
+#### `lang\stdlib\v2\text.sdev`
 
 SDEV Standard Library: Text & Strings (v2) — authored in SDEV.
 
@@ -23430,7 +23482,7 @@ SDEV Standard Library: Text & Strings (v2) — authored in SDEV.
 | `shatter` | `s delim` | Computes and yields `text_split(s, delim)`. | `text_split(s, delim)` | 109 |
 | `weave` | `list delim` | Computes and yields `text_join(list, delim)`. | `text_join(list, delim)` | 113 |
 
-#### `lang/stdlib/v2/time.sdev`
+#### `lang\stdlib\v2\time.sdev`
 
 SDEV Standard Library: Time & Calendar (v2) — authored in SDEV.
 
@@ -23442,7 +23494,7 @@ SDEV Standard Library: Time & Calendar (v2) — authored in SDEV.
 | `time_days_in_month` | `year month` | Computes and yields `29`. | `29` | 16 |
 | `time_format_duration_ms` | `ms` | Computes and yields `h_str + ":" + m_str + ":" + s_str`. | `h_str + ":" + m_str + ":" + s_str` | 38 |
 
-#### `lang/stdlib/v2/tome.sdev`
+#### `lang\stdlib\v2\tome.sdev`
 
 SDEV Standard Library: Tomes & Mappings (v2) — authored in SDEV.
 
@@ -23461,7 +23513,7 @@ SDEV Standard Library: Tomes & Mappings (v2) — authored in SDEV.
 | `inscribe` | `t key val` | SDEV v1 Compatibility Aliases | `tome_put_kv(t, key, val)` | 71 |
 | `unscroll` | `t key` | Computes and yields `tome_get_or(t, key, "")`. | `tome_get_or(t, key, "")` | 75 |
 
-#### `lang/stdlib/v2/turtle.sdev`
+#### `lang\stdlib\v2\turtle.sdev`
 
 SDEV Standard Library: Turtle Vector Graphics Engine (lang/stdlib/v2/turtle.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -23492,7 +23544,7 @@ SDEV Standard Library: Turtle Vector Graphics Engine (lang/stdlib/v2/turtle.sdev
 | `turtle_step_pos` | `x y angle_deg dist` | Computes and yields `[nx, ny]`. | `[nx, ny]` | 161 |
 | `turtle_circle_steps` | `x y angle_deg radius steps` | Computes and yields `[cx, cy, ca, segs]`. | `[cx, cy, ca, segs]` | 168 |
 
-#### `lang/stdlib/v2/types.sdev`
+#### `lang\stdlib\v2\types.sdev`
 
 SDEV Standard Library: Types & Coercions (v2) — authored in SDEV.
 
@@ -23505,7 +23557,7 @@ SDEV Standard Library: Types & Coercions (v2) — authored in SDEV.
 | `types_to_int_or` | `s fallback` | Computes and yields `fallback`. | `fallback` | 17 |
 | `types_to_bool` | `v` | Computes and yields `0`. | `0` | 46 |
 
-#### `lang/stdlib/v2/ui.sdev`
+#### `lang\stdlib\v2\ui.sdev`
 
 SDEV Standard Library: Declarative UI & Window Toolkit (lang/stdlib/v2/ui.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -23540,19 +23592,19 @@ SDEV Standard Library: Declarative UI & Window Toolkit (lang/stdlib/v2/ui.sdev) 
 | `ui_has_key` | `key_str` | Computes and yields `1`. | `1` | 176 |
 | `ui_resolve_bind` | `raw_str` | Computes and yields `[1, k, ui_get(k)]`. | `[1, k, ui_get(k)]` | 189 |
 
-#### `lang/stdlib/v2/web.sdev`
+#### `lang\stdlib\v2\web.sdev`
 
 SDEV Standard Library: Website Building Toolkit (lang/stdlib/v2/web.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/stdlib/webgpu.sdev`
+#### `lang\stdlib\webgpu.sdev`
 
 lang/stdlib/webgpu.sdev Milestone 10 — WebGPU acceleration for the browser IDE Provides a thin, sdev-native wrapper over the host's WebGPU bindings. The runtime exposes a handful of host calls (`__wgpu_*`) that the browser build implements through `navigator.gpu`. On Node/native builds without a GPU adapter, every entry point falls back to the pure-sdev CPU tensor kernels so user code stays portable. This module is written entirely in sdev and is compiled by the self-hosted compiler like the rest of the stdlib.
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/studio/time_travel.sdev`
+#### `lang\studio\time_travel.sdev`
 
 SDEV Studio Engine — Time-Travel Chrono Debugger & Live Lens Tracer (sdev-zero/lang/studio/time_travel.sdev) 100% Pure SDEV port of src/studio/runner.ts, src/studio/store.ts & TimeTravelDebugger.tsx
 
@@ -23565,7 +23617,7 @@ SDEV Studio Engine — Time-Travel Chrono Debugger & Live Lens Tracer (sdev-zero
 | `studio_run_traced` | `source max_steps` | Computes and yields `sess`. | `sess` | 46 |
 | `studio_seek_step` | `sess target_idx` | Computes and yields `{ index: 0, line: 0, node_type: "Empty", code: "", summary: "", result_value: "" }`. | `{ index: 0, line: 0, node_type: "Empty", code: "", summary: "", result_value: "" }` | 106 |
 
-#### `lang/tools/mirror_1to1.sdev`
+#### `lang\tools\mirror_1to1.sdev`
 
 SDEV 1:1 Repository Mirror & Source-to-SDEV Transpiler Engine (sdev-zero/lang/tools/mirror_1to1.sdev) Authored in 100% Pure SDEV
 
@@ -23577,7 +23629,7 @@ SDEV 1:1 Repository Mirror & Source-to-SDEV Transpiler Engine (sdev-zero/lang/to
 | `mirror_transpile_declaration` | `line_str` | Computes and yields `"to " + fname`. | `"to " + fname` | 35 |
 | `mirror_file_present` | `sdev_rel_path` | Computes and yields `1`. | `1` | 70 |
 
-#### `lang/tools/release_docs.sdev`
+#### `lang\tools\release_docs.sdev`
 
 SDEV Release Pipeline, Book Builder & Hardware Reference Generator (sdev-zero/lang/tools/release_docs.sdev) 100% Pure SDEV port of scripts/release.mjs, scripts/build-book.ts, scripts/gen-hardware-docs.ts & scripts/build-ultimate-docs.mjs
 
@@ -23589,7 +23641,7 @@ SDEV Release Pipeline, Book Builder & Hardware Reference Generator (sdev-zero/la
 | `generate_hardware_reference_md` | _none_ | Computes and yields `out`. | `out` | 27 |
 | `build_sdev_book_markdown` | `version_str` | Computes and yields `book`. | `book` | 43 |
 
-#### `lang/translator/translator.sdev`
+#### `lang\translator\translator.sdev`
 
 SDEV Multilingual 26-Language Keyword Translator — authored in SDEV. Recognises script families (Cyrillic, Greek, Arabic, Hebrew, Devanagari, CJK, Hangul, Thai) and translates localized keywords into canonical SDEV.
 
@@ -23605,7 +23657,7 @@ SDEV Multilingual 26-Language Keyword Translator — authored in SDEV. Recognise
 | `translator_segment_source` | `source` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 156 |
 | `translator_levenshtein` | `a b` | Computes and yields `0`. | `0` | 221 |
 
-#### `lang/web/browser.sdev`
+#### `lang\web\browser.sdev`
 
 SDEV Self-Hosted Web Toolkit: Browser Web-API Stdlib & WASM UI Host Protocol (lang/web/browser.sdev) — Gap 4 & Gap 6 Authored in 100% pure SDEV v2 — compiled by the self-hosted SDEV compiler.
 
@@ -23648,7 +23700,7 @@ SDEV Self-Hosted Web Toolkit: Browser Web-API Stdlib & WASM UI Host Protocol (la
 | `wasm_ui_flush` | `buf` | Computes and yields `concat(packet, "")`. | `concat(packet, "")` | 318 |
 | `wasm_ui_host_driver_js` | _none_ | Computes and yields `concat(res, "")`. | `concat(res, "")` | 327 |
 
-#### `lang/web/bundler.sdev`
+#### `lang\web\bundler.sdev`
 
 SDEV Self-Hosted Web Bundler, Lazy Chunk Splitter, CSS Tree-Shaker & HMR (lang/web/bundler.sdev) — Gap 7 of the Pure-SDEV Web Self-Hosting Plan. Authored in 100% pure SDEV v2 — compiles and runs on the Seed VM & native x64.
 
@@ -23672,7 +23724,7 @@ SDEV Self-Hosted Web Bundler, Lazy Chunk Splitter, CSS Tree-Shaker & HMR (lang/w
 | `bundler_hmr_client_js` | `ws_port` | Part of the Emit Irreducible HTML Shell + Import Map + HMR Client (`sdev web dev`) section of this module. | `p1 + p2 + p3 + p4` | 340 |
 | `bundler_emit_app_shell` | `title css_file entry_js_file importmap_html include_hmr hmr_port` | Part of the Emit Irreducible HTML Shell + Import Map + HMR Client (`sdev web dev`) section of this module. | `h1 + h2 + h3 + "</body>\n</html>"` | 348 |
 
-#### `lang/web/components.sdev`
+#### `lang\web\components.sdev`
 
 SDEV Self-Hosted Web Toolkit: High-Level Components, Motion & 3D Scene (lang/web/components.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -23707,7 +23759,7 @@ SDEV Self-Hosted Web Toolkit: High-Level Components, Motion & 3D Scene (lang/web
 | `compiler_scene_3d` | _none_ | Computes and yields `0`. | `0` | 448 |
 | `sdev_playground` | _none_ | Computes and yields `0`. | `0` | 461 |
 
-#### `lang/web/css.sdev`
+#### `lang\web\css.sdev`
 
 SDEV Self-Hosted Web Toolkit: CSS3 Engine (lang/web/css.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -23734,7 +23786,7 @@ SDEV Self-Hosted Web Toolkit: CSS3 Engine (lang/web/css.sdev) Authored in 100% p
 | `web_css_vars_for` | `vars_tome selector_str` | Computes and yields `selector_str + " {\n" + decls + "\n}"`. | `selector_str + " {\n" + decls + "\n}"` | 292 |
 | `web_css_var` | `name fallback` | Computes and yields `"var(" + vname + ", " + fallback + ")"`. | `"var(" + vname + ", " + fallback + ")"` | 314 |
 
-#### `lang/web/html.sdev`
+#### `lang\web\html.sdev`
 
 SDEV Self-Hosted Web Toolkit: HTML5 & SVG Document Builder (lang/web/html.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -23837,7 +23889,7 @@ SDEV Self-Hosted Web Toolkit: HTML5 & SVG Document Builder (lang/web/html.sdev) 
 | `save_html` | `path` | Computes and yields `html`. | `html` | 700 |
 | `endpage` | _none_ | Computes and yields `full_doc`. | `full_doc` | 706 |
 
-#### `lang/web/i18n.sdev`
+#### `lang\web\i18n.sdev`
 
 SDEV Self-Hosted Web Toolkit: Paper & Ink Themes + Multi-Language Site i18n (lang/web/i18n.sdev) — Gap 5 Authored in 100% pure SDEV v2 — compiled by the self-hosted SDEV compiler.
 
@@ -23859,7 +23911,7 @@ SDEV Self-Hosted Web Toolkit: Paper & Ink Themes + Multi-Language Site i18n (lan
 | `_i18n_js_esc` | `s` | Computes and yields `concat(out, "")`. | `concat(out, "")` | 143 |
 | `i18n_client_js` | `cat` | Computes and yields `concat(res, "")`. | `concat(res, "")` | 151 |
 
-#### `lang/web/icons.sdev`
+#### `lang\web\icons.sdev`
 
 SDEV Self-Hosted Web Toolkit: Vector SVG Icon Library (lang/web/icons.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -23870,7 +23922,7 @@ SDEV Self-Hosted Web Toolkit: Vector SVG Icon Library (lang/web/icons.sdev) Auth
 | `web_icon_inner` | `name` | Computes and yields `"<path d=\"M5 12h14\"/><path d=\"m12 5 7 7-7 7\"/>"`. | `"<path d=\"M5 12h14\"/><path d=\"m12 5 7 7-7 7\"/>"` | 8 |
 | `web_icon_svg` | `name cls` | Computes and yields `concat(out, "")`. | `concat(out, "")` | 112 |
 
-#### `lang/web/js_codegen.sdev`
+#### `lang\web\js_codegen.sdev`
 
 SDEV Self-Hosted Web Toolkit: AST-Based SDEV -> ES Module JS Compiler (lang/web/js_codegen.sdev) Full lexical analyzer + recursive-descent AST parser + scope-aware ES module code generator authored in 100% pure SDEV v2. Supports both Prism (v2) and Classic (v1) syntax, closures, pipes (|>), multi-line arrays/tomes, classes (kind/essence), async/await, attempt/rescue, ES module imports/exports, extern js FFI (Gap 6), and lazy_import chunks.
 
@@ -23960,7 +24012,7 @@ SDEV Self-Hosted Web Toolkit: AST-Based SDEV -> ES Module JS Compiler (lang/web/
 | `js_compile_module` | `source opts_tome_or_flags` | Part of the Public Compiler Entry Points section of this module. | `res_err` | 2448 |
 | `js_compile_script` | `source` | Part of the Public Compiler Entry Points section of this module. | `concat("throw new Error(", concat(chr(34), concat("SDEV compile error", concat(chr(34), ")` | 2503 |
 
-#### `lang/web/reactive.sdev`
+#### `lang\web\reactive.sdev`
 
 SDEV Self-Hosted Web Toolkit: Fine-Grained Signals, Keyed Lists & Context (lang/web/reactive.sdev) — Gap 3 Authored in 100% pure SDEV v2 — compiled by the self-hosted SDEV compiler.
 
@@ -23998,7 +24050,7 @@ SDEV Self-Hosted Web Toolkit: Fine-Grained Signals, Keyed Lists & Context (lang/
 | `rx_button` | `label_txt event_name action_id payload_expr cls` | Computes and yields `_rx_raw(out)`. | `_rx_raw(out)` | 311 |
 | `reactive_client_runtime_js` | _none_ | Computes and yields `concat(res, "")`. | `concat(res, "")` | 323 |
 
-#### `lang/web/router.sdev`
+#### `lang\web\router.sdev`
 
 SDEV Self-Hosted Web Toolkit: SPA History + File-Hash Router & Lazy Chunks (lang/web/router.sdev) — Gap 5 Honours AGENTS.md: hash routing ONLY on file: desktop protocol; browser routing on http:/https: hosted entries so index.html#/ide opens the IDE. Authored in 100% pure SDEV v2 — compiled by the self-hosted SDEV compiler.
 
@@ -24020,13 +24072,13 @@ SDEV Self-Hosted Web Toolkit: SPA History + File-Hash Router & Lazy Chunks (lang
 | `_router_js_esc` | `s` | Computes and yields `concat(out, "")`. | `concat(out, "")` | 222 |
 | `router_client_js` | `routes_spec` | Computes and yields `concat(res, "")`. | `concat(res, "")` | 230 |
 
-#### `lang/web/sdev-website.sdev`
+#### `lang\web\sdev-website.sdev`
 
 !sdev v2 SDEV Official Website — Authored in 100% Self-Hosted SDEV (lang/web/sdev-website.sdev) Compiles and runs directly on the Self-Hosted SDEV Compiler (Seed VM): node bin/sdevhost.mjs lang/web/sdev-website.sdev And in the Browser IDE / CLI Web Builder: node bin/sdev.mjs build-web lang/web/sdev-website.sdev -o index.html
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/web/themes.sdev`
+#### `lang\web\themes.sdev`
 
 SDEV Self-Hosted Web Toolkit: Themes, Utilities & Browser Runtime (lang/web/themes.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -24038,7 +24090,7 @@ SDEV Self-Hosted Web Toolkit: Themes, Utilities & Browser Runtime (lang/web/them
 | `web_utilities_css` | _none_ | Computes and yields `p1 + p2 + p3 + p4 + p5 + p6 + p7 + p8 + p9 + p10 + p11 + p12`. | `p1 + p2 + p3 + p4 + p5 + p6 + p7 + p8 + p9 + p10 + p11 + p12` | 23 |
 | `web_browser_runtime_js` | _none_ | Computes and yields `j1 + j2 + j3`. | `j1 + j2 + j3` | 39 |
 
-#### `lang/web/transpiler.sdev`
+#### `lang\web\transpiler.sdev`
 
 SDEV Self-Hosted Web Toolkit: SDEV-to-JavaScript Client Transpiler (lang/web/transpiler.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -24274,680 +24326,682 @@ Registry: **209 features** across **3 tracks**.
 
 #### `lang/bootstrap/` — Stage-0 bootstrap & Seed VM encoder
 
-- `lang/bootstrap/README.md`
-- `lang/bootstrap/bootstrap.sdev`
-- `lang/bootstrap/seed_vm.sdev`
+- `lang\bootstrap\README.md`
+- `lang\bootstrap\bootstrap.sdev`
+- `lang\bootstrap\seed_vm.sdev`
 
 #### `lang/compiler/` — Self-hosted v2 & v1 compilers written in sdev
 
-- `lang/compiler/README.md`
-- `lang/compiler/codegen.sdev`
-- `lang/compiler/driver.sdev`
-- `lang/compiler/lexer.sdev`
-- `lang/compiler/parser.sdev`
-- `lang/compiler/shapes.sdev`
-- `lang/compiler/typecheck.sdev`
-- `lang/compiler/typecheck_cli.sdev`
-- `lang/compiler/v1_codegen.sdev`
-- `lang/compiler/v1_driver.sdev`
-- `lang/compiler/v1_ir.sdev`
-- `lang/compiler/v1_lexer.sdev`
-- `lang/compiler/v1_parser.sdev`
-- `lang/compiler/v1_self.sdev`
+- `lang\compiler\README.md`
+- `lang\compiler\codegen.sdev`
+- `lang\compiler\driver.sdev`
+- `lang\compiler\lexer.sdev`
+- `lang\compiler\parser.sdev`
+- `lang\compiler\shapes.sdev`
+- `lang\compiler\typecheck.sdev`
+- `lang\compiler\typecheck_cli.sdev`
+- `lang\compiler\v1_codegen.sdev`
+- `lang\compiler\v1_driver.sdev`
+- `lang\compiler\v1_ir.sdev`
+- `lang\compiler\v1_lexer.sdev`
+- `lang\compiler\v1_parser.sdev`
+- `lang\compiler\v1_self.sdev`
 
 #### `lang/native/` — x86-64 GAS backend, ELF linker, zero-host build driver & Windows PE emitter
 
-- `lang/native/README.md`
-- `lang/native/build.sdev`
-- `lang/native/codegen_arm64.sdev`
-- `lang/native/codegen_x64.sdev`
-- `lang/native/link.sdev`
-- `lang/native/pe_x64.sdev`
-- `lang/native/runtime_x64.sdev`
+- `lang\native\README.md`
+- `lang\native\build.sdev`
+- `lang\native\codegen_arm64.sdev`
+- `lang\native\codegen_x64.sdev`
+- `lang\native\link.sdev`
+- `lang\native\pe_x64.sdev`
+- `lang\native\runtime_x64.sdev`
 
 #### `lang/runtime/` — Pure-SDEV bytecode VM, virtual OS kernel, notebooks & WASI 0.2 helpers
 
-- `lang/runtime/README.md`
-- `lang/runtime/interp_cli.sdev`
-- `lang/runtime/interpreter.sdev`
-- `lang/runtime/kernel.sdev`
-- `lang/runtime/notebook.sdev`
-- `lang/runtime/vm.sdev`
-- `lang/runtime/wasi.sdev`
+- `lang\runtime\README.md`
+- `lang\runtime\interp_cli.sdev`
+- `lang\runtime\interpreter.sdev`
+- `lang\runtime\kernel.sdev`
+- `lang\runtime\notebook.sdev`
+- `lang\runtime\vm.sdev`
+- `lang\runtime\wasi.sdev`
 
 #### `lang/stdlib/` — Standard library written in sdev (v2 core, OCE, ML/LLM, FFI, WebGPU, CUDA)
 
-- `lang/stdlib/README.md`
-- `lang/stdlib/ffi.sdev`
-- `lang/stdlib/ml/README.md`
-- `lang/stdlib/ml/auto_evolve.sdev`
-- `lang/stdlib/ml/autograd.sdev`
-- `lang/stdlib/ml/cuda.sdev`
-- `lang/stdlib/ml/data.sdev`
-- `lang/stdlib/ml/nn.sdev`
-- `lang/stdlib/ml/self_modify.sdev`
-- `lang/stdlib/ml/tensor.sdev`
-- `lang/stdlib/ml/train.sdev`
-- `lang/stdlib/ml/transformer.sdev`
-- `lang/stdlib/testkit.sdev`
-- `lang/stdlib/v2/README.md`
-- `lang/stdlib/v2/alloc.sdev`
-- `lang/stdlib/v2/atomic.sdev`
-- `lang/stdlib/v2/bits.sdev`
-- `lang/stdlib/v2/buffer.sdev`
-- `lang/stdlib/v2/ffi.sdev`
-- `lang/stdlib/v2/func.sdev`
-- `lang/stdlib/v2/graphics.sdev`
-- `lang/stdlib/v2/hw.sdev`
-- `lang/stdlib/v2/irq.sdev`
-- `lang/stdlib/v2/json.sdev`
-- `lang/stdlib/v2/list.sdev`
-- `lang/stdlib/v2/math.sdev`
-- `lang/stdlib/v2/matrix.sdev`
-- `lang/stdlib/v2/mem.sdev`
-- `lang/stdlib/v2/oce.sdev`
-- `lang/stdlib/v2/pyparity.sdev`
-- `lang/stdlib/v2/random.sdev`
-- `lang/stdlib/v2/regex.sdev`
-- `lang/stdlib/v2/sql.sdev`
-- `lang/stdlib/v2/tasks.sdev`
-- `lang/stdlib/v2/test.sdev`
-- `lang/stdlib/v2/text.sdev`
-- `lang/stdlib/v2/time.sdev`
-- `lang/stdlib/v2/tome.sdev`
-- `lang/stdlib/v2/turtle.sdev`
-- `lang/stdlib/v2/types.sdev`
-- `lang/stdlib/v2/ui.sdev`
-- `lang/stdlib/v2/web.sdev`
-- `lang/stdlib/webgpu.sdev`
+- `lang\stdlib\README.md`
+- `lang\stdlib\ffi.sdev`
+- `lang\stdlib\ml\README.md`
+- `lang\stdlib\ml\auto_evolve.sdev`
+- `lang\stdlib\ml\autograd.sdev`
+- `lang\stdlib\ml\cuda.sdev`
+- `lang\stdlib\ml\data.sdev`
+- `lang\stdlib\ml\nn.sdev`
+- `lang\stdlib\ml\self_modify.sdev`
+- `lang\stdlib\ml\tensor.sdev`
+- `lang\stdlib\ml\train.sdev`
+- `lang\stdlib\ml\transformer.sdev`
+- `lang\stdlib\testkit.sdev`
+- `lang\stdlib\v2\README.md`
+- `lang\stdlib\v2\alloc.sdev`
+- `lang\stdlib\v2\atomic.sdev`
+- `lang\stdlib\v2\bits.sdev`
+- `lang\stdlib\v2\buffer.sdev`
+- `lang\stdlib\v2\ffi.sdev`
+- `lang\stdlib\v2\func.sdev`
+- `lang\stdlib\v2\graphics.sdev`
+- `lang\stdlib\v2\hw.sdev`
+- `lang\stdlib\v2\irq.sdev`
+- `lang\stdlib\v2\json.sdev`
+- `lang\stdlib\v2\list.sdev`
+- `lang\stdlib\v2\math.sdev`
+- `lang\stdlib\v2\matrix.sdev`
+- `lang\stdlib\v2\mem.sdev`
+- `lang\stdlib\v2\oce.sdev`
+- `lang\stdlib\v2\pyparity.sdev`
+- `lang\stdlib\v2\random.sdev`
+- `lang\stdlib\v2\regex.sdev`
+- `lang\stdlib\v2\sql.sdev`
+- `lang\stdlib\v2\tasks.sdev`
+- `lang\stdlib\v2\test.sdev`
+- `lang\stdlib\v2\text.sdev`
+- `lang\stdlib\v2\time.sdev`
+- `lang\stdlib\v2\tome.sdev`
+- `lang\stdlib\v2\turtle.sdev`
+- `lang\stdlib\v2\types.sdev`
+- `lang\stdlib\v2\ui.sdev`
+- `lang\stdlib\v2\web.sdev`
+- `lang\stdlib\webgpu.sdev`
 
 #### `lang/web/` — Self-hosted website builder, HTML/CSS/theming/icons & components
 
-- `lang/web/README.md`
-- `lang/web/browser.sdev`
-- `lang/web/bundler.sdev`
-- `lang/web/components.sdev`
-- `lang/web/css.sdev`
-- `lang/web/html.sdev`
-- `lang/web/i18n.sdev`
-- `lang/web/icons.sdev`
-- `lang/web/js_codegen.sdev`
-- `lang/web/reactive.sdev`
-- `lang/web/router.sdev`
-- `lang/web/sdev-website.sdev`
-- `lang/web/themes.sdev`
-- `lang/web/transpiler.sdev`
+- `lang\web\README.md`
+- `lang\web\browser.sdev`
+- `lang\web\bundler.sdev`
+- `lang\web\components.sdev`
+- `lang\web\css.sdev`
+- `lang\web\html.sdev`
+- `lang\web\i18n.sdev`
+- `lang\web\icons.sdev`
+- `lang\web\js_codegen.sdev`
+- `lang\web\reactive.sdev`
+- `lang\web\router.sdev`
+- `lang\web\sdev-website.sdev`
+- `lang\web\themes.sdev`
+- `lang\web\transpiler.sdev`
 
 #### `lang/dialect/` — Personal SDEV dialect rules and canonicalizers
 
-- `lang/dialect/README.md`
-- `lang/dialect/dialect.sdev`
-- `lang/dialect/docs.sdev`
-- `lang/dialect/extensions_registry.sdev`
-- `lang/dialect/presets.sdev`
-- `lang/dialect/signature.sdev`
-- `lang/dialect/spec_catalog.sdev`
+- `lang\dialect\README.md`
+- `lang\dialect\dialect.sdev`
+- `lang\dialect\docs.sdev`
+- `lang\dialect\extensions_registry.sdev`
+- `lang\dialect\presets.sdev`
+- `lang\dialect\signature.sdev`
+- `lang\dialect\spec_catalog.sdev`
 
 #### `lang/formatter/` — Pure-SDEV canonical code formatter
 
-- `lang/formatter/README.md`
-- `lang/formatter/formatter.sdev`
+- `lang\formatter\README.md`
+- `lang\formatter\formatter.sdev`
 
 #### `lang/linter/` — Pure-SDEV static linter & spelling diagnostics
 
-- `lang/linter/README.md`
-- `lang/linter/linter.sdev`
+- `lang\linter\README.md`
+- `lang\linter\linter.sdev`
 
 #### `lang/registry/` — Pure-SDEV API registry index
 
-- `lang/registry/README.md`
-- `lang/registry/registry.sdev`
+- `lang\registry\README.md`
+- `lang\registry\registry.sdev`
 
 #### `lang/legacy/` — v1-to-v2 compatibility frontend transpiler
 
-- `lang/legacy/README.md`
-- `lang/legacy/v1_frontend.sdev`
+- `lang\legacy\README.md`
+- `lang\legacy\v1_frontend.sdev`
 
 #### `lang/translator/` — 26-language natural keyword translator
 
-- `lang/translator/README.md`
-- `lang/translator/translator.sdev`
+- `lang\translator\README.md`
+- `lang\translator\translator.sdev`
 
 #### `lang/paradigms/` — Multi-paradigm extensions (functional ADTs, systems, data, hardware)
 
-- `lang/paradigms/README.md`
-- `lang/paradigms/data.sdev`
-- `lang/paradigms/feature.sdev`
-- `lang/paradigms/functional.sdev`
-- `lang/paradigms/hardware.sdev`
-- `lang/paradigms/systems.sdev`
+- `lang\paradigms\README.md`
+- `lang\paradigms\data.sdev`
+- `lang\paradigms\feature.sdev`
+- `lang\paradigms\functional.sdev`
+- `lang\paradigms\hardware.sdev`
+- `lang\paradigms\systems.sdev`
 
 #### `lang/agent/` — Code understander, !#ai dialect & local brain agents
 
-- `lang/agent/README.md`
-- `lang/agent/ai-dialect.sdev`
-- `lang/agent/blocks.sdev`
-- `lang/agent/brain.sdev`
-- `lang/agent/math.sdev`
-- `lang/agent/memory.sdev`
-- `lang/agent/parser_eval.sdev`
-- `lang/agent/pipeline.sdev`
-- `lang/agent/project.sdev`
-- `lang/agent/tasks.sdev`
-- `lang/agent/understander.sdev`
+- `lang\agent\README.md`
+- `lang\agent\ai-dialect.sdev`
+- `lang\agent\blocks.sdev`
+- `lang\agent\brain.sdev`
+- `lang\agent\math.sdev`
+- `lang\agent\memory.sdev`
+- `lang\agent\parser_eval.sdev`
+- `lang\agent\pipeline.sdev`
+- `lang\agent\project.sdev`
+- `lang\agent\tasks.sdev`
+- `lang\agent\understander.sdev`
 
 #### `lang/parity/` — Feature registry, parity agent, generated report
 
-- `lang/parity/README.md`
-- `lang/parity/agent.sdev`
-- `lang/parity/features.json`
-- `lang/parity/report.json`
+- `lang\parity\README.md`
+- `lang\parity\agent.sdev`
+- `lang\parity\features.json`
+- `lang\parity\report.json`
 
 #### `src/lang/` — TypeScript interpreter, modular builtins, hardware transpiler/simulator, registry, linter, WASI
 
-- `src/lang/README.md`
-- `src/lang/agent/README.md`
-- `src/lang/agent/boards.ts`
-- `src/lang/agent/brain-prompt.ts`
-- `src/lang/agent/brain.ts`
-- `src/lang/agent/browser-brain.ts`
-- `src/lang/agent/browser-brain.worker.ts`
-- `src/lang/agent/directives.ts`
-- `src/lang/agent/index.ts`
-- `src/lang/agent/memory.ts`
-- `src/lang/agent/micro-brain.ts`
-- `src/lang/agent/promote.ts`
-- `src/lang/agent/repair.ts`
-- `src/lang/agent/sdev-engine.ts`
-- `src/lang/agent/sense.ts`
-- `src/lang/agent/shapes.ts`
-- `src/lang/agent/types.ts`
-- `src/lang/agent/vocabulary.ts`
-- `src/lang/builtins/README.md`
-- `src/lang/builtins/buffer.ts`
-- `src/lang/builtins/core.ts`
-- `src/lang/builtins/dict.ts`
-- `src/lang/builtins/fop.ts`
-- `src/lang/builtins/functional.ts`
-- `src/lang/builtins/host.ts`
-- `src/lang/builtins/index.ts`
-- `src/lang/builtins/io.ts`
-- `src/lang/builtins/json.ts`
-- `src/lang/builtins/list.ts`
-- `src/lang/builtins/lowlevel.ts`
-- `src/lang/builtins/math.ts`
-- `src/lang/builtins/misc.ts`
-- `src/lang/builtins/oce.ts`
-- `src/lang/builtins/regex-guard.ts`
-- `src/lang/builtins/regex.ts`
-- `src/lang/builtins/sql.ts`
-- `src/lang/builtins/stats.ts`
-- `src/lang/builtins/string.ts`
-- `src/lang/builtins/text.ts`
-- `src/lang/builtins/time.ts`
-- `src/lang/builtins/types.ts`
-- `src/lang/builtins/utils.ts`
-- `src/lang/collab/README.md`
-- `src/lang/collab/live-room.ts`
-- `src/lang/core/README.md`
-- `src/lang/core/ast.ts`
-- `src/lang/core/environment.ts`
-- `src/lang/core/errors.ts`
-- `src/lang/core/format.ts`
-- `src/lang/core/keywords.ts`
-- `src/lang/core/lexer.ts`
-- `src/lang/core/parser.ts`
-- `src/lang/core/runtime-values.ts`
-- `src/lang/core/shapes.ts`
-- `src/lang/core/tokens.ts`
-- `src/lang/cortex/ast.ts`
-- `src/lang/cortex/checker.ts`
-- `src/lang/cortex/cli-main.ts`
-- `src/lang/cortex/cli.ts`
-- `src/lang/cortex/diagnostics.ts`
-- `src/lang/cortex/format.ts`
-- `src/lang/cortex/gbnf.ts`
-- `src/lang/cortex/grammar.ts`
-- `src/lang/cortex/index.ts`
-- `src/lang/cortex/lexer.ts`
-- `src/lang/cortex/lower.ts`
-- `src/lang/cortex/parser.ts`
-- `src/lang/cortex/sig.ts`
-- `src/lang/cortex/types.ts`
-- `src/lang/diagnostics/messages.ts`
-- `src/lang/dialect/README.md`
-- `src/lang/dialect/address.ts`
-- `src/lang/dialect/canonicalize.ts`
-- `src/lang/dialect/catalog.ts`
-- `src/lang/dialect/dialect-runner.ts`
-- `src/lang/dialect/docs.ts`
-- `src/lang/dialect/extensions.ts`
-- `src/lang/dialect/library-cache.ts`
-- `src/lang/dialect/lockfile.ts`
-- `src/lang/dialect/patterns.ts`
-- `src/lang/dialect/presets.ts`
-- `src/lang/dialect/registry.ts`
-- `src/lang/dialect/resolve.ts`
-- `src/lang/dialect/sample.ts`
-- `src/lang/dialect/sdev-format.ts`
-- `src/lang/dialect/signature.ts`
-- `src/lang/dialect/spec.ts`
-- `src/lang/hardware/README.md`
-- `src/lang/hardware/arduino-api.ts`
-- `src/lang/hardware/board-db.ts`
-- `src/lang/hardware/cloud-compile.ts`
-- `src/lang/hardware/recording.ts`
-- `src/lang/hardware/simulator.ts`
-- `src/lang/hardware/strip.ts`
-- `src/lang/hardware/transpile.ts`
-- `src/lang/hardware/understand.ts`
-- `src/lang/hardware/web-serial.ts`
-- `src/lang/index.ts`
-- `src/lang/permissions.ts`
-- `src/lang/registry/README.md`
-- `src/lang/registry/api-registry.ts`
-- `src/lang/registry/builtin-docs.ts`
-- `src/lang/runtime/README.md`
-- `src/lang/runtime/bytecode.ts`
-- `src/lang/runtime/compiler.ts`
-- `src/lang/runtime/executor.ts`
-- `src/lang/runtime/interpreter-core.ts`
-- `src/lang/runtime/interpreter.ts`
-- `src/lang/runtime/sdev-module.ts`
-- `src/lang/runtime/vm.ts`
-- `src/lang/runtime/wasi-component.ts`
-- `src/lang/stdlib/README.md`
-- `src/lang/stdlib/graphics.ts`
-- `src/lang/stdlib/kernel.ts`
-- `src/lang/stdlib/matrix.ts`
-- `src/lang/stdlib/pyparity.ts`
-- `src/lang/stdlib/ui.ts`
-- `src/lang/stdlib/web.ts`
-- `src/lang/tools/README.md`
-- `src/lang/tools/benchmark.ts`
-- `src/lang/tools/book.ts`
-- `src/lang/tools/classic-to-v2.ts`
-- `src/lang/tools/concepts.ts`
-- `src/lang/tools/examples.ts`
-- `src/lang/tools/formatter.ts`
-- `src/lang/tools/linker.ts`
-- `src/lang/tools/linter.ts`
-- `src/lang/tools/lsp.ts`
-- `src/lang/tools/notebook.ts`
-- `src/lang/tools/symbols.ts`
-- `src/lang/tools/translator-v2.ts`
-- `src/lang/tools/translator.ts`
-- `src/lang/views/blocks.ts`
-- `src/lang/views/inside.ts`
-- `src/lang/views/sync.ts`
+- `src\lang\README.md`
+- `src\lang\agent\README.md`
+- `src\lang\agent\boards.ts`
+- `src\lang\agent\brain-prompt.ts`
+- `src\lang\agent\brain.ts`
+- `src\lang\agent\browser-brain.ts`
+- `src\lang\agent\browser-brain.worker.ts`
+- `src\lang\agent\directives.ts`
+- `src\lang\agent\index.ts`
+- `src\lang\agent\memory.ts`
+- `src\lang\agent\micro-brain.ts`
+- `src\lang\agent\promote.ts`
+- `src\lang\agent\repair.ts`
+- `src\lang\agent\sdev-engine.ts`
+- `src\lang\agent\sense.ts`
+- `src\lang\agent\shapes.ts`
+- `src\lang\agent\types.ts`
+- `src\lang\agent\vocabulary.ts`
+- `src\lang\builtins\README.md`
+- `src\lang\builtins\buffer.ts`
+- `src\lang\builtins\core.ts`
+- `src\lang\builtins\dict.ts`
+- `src\lang\builtins\fop.ts`
+- `src\lang\builtins\functional.ts`
+- `src\lang\builtins\host.ts`
+- `src\lang\builtins\index.ts`
+- `src\lang\builtins\io.ts`
+- `src\lang\builtins\json.ts`
+- `src\lang\builtins\list.ts`
+- `src\lang\builtins\lowlevel.ts`
+- `src\lang\builtins\math.ts`
+- `src\lang\builtins\misc.ts`
+- `src\lang\builtins\oce.ts`
+- `src\lang\builtins\regex-guard.ts`
+- `src\lang\builtins\regex.ts`
+- `src\lang\builtins\sql.ts`
+- `src\lang\builtins\stats.ts`
+- `src\lang\builtins\string.ts`
+- `src\lang\builtins\text.ts`
+- `src\lang\builtins\time.ts`
+- `src\lang\builtins\types.ts`
+- `src\lang\builtins\utils.ts`
+- `src\lang\collab\README.md`
+- `src\lang\collab\live-room.ts`
+- `src\lang\core\README.md`
+- `src\lang\core\ast.ts`
+- `src\lang\core\environment.ts`
+- `src\lang\core\errors.ts`
+- `src\lang\core\format.ts`
+- `src\lang\core\keywords.ts`
+- `src\lang\core\lexer.ts`
+- `src\lang\core\parser.ts`
+- `src\lang\core\runtime-values.ts`
+- `src\lang\core\shapes.ts`
+- `src\lang\core\tokens.ts`
+- `src\lang\cortex\ast.ts`
+- `src\lang\cortex\checker.ts`
+- `src\lang\cortex\cli-main.ts`
+- `src\lang\cortex\cli.ts`
+- `src\lang\cortex\diagnostics.ts`
+- `src\lang\cortex\format.ts`
+- `src\lang\cortex\gbnf.ts`
+- `src\lang\cortex\grammar.ts`
+- `src\lang\cortex\index.ts`
+- `src\lang\cortex\lexer.ts`
+- `src\lang\cortex\lower.ts`
+- `src\lang\cortex\parser.ts`
+- `src\lang\cortex\sig.ts`
+- `src\lang\cortex\types.ts`
+- `src\lang\diagnostics\messages.ts`
+- `src\lang\dialect\README.md`
+- `src\lang\dialect\address.ts`
+- `src\lang\dialect\canonicalize.ts`
+- `src\lang\dialect\catalog.ts`
+- `src\lang\dialect\dialect-runner.ts`
+- `src\lang\dialect\docs.ts`
+- `src\lang\dialect\extensions.ts`
+- `src\lang\dialect\library-cache.ts`
+- `src\lang\dialect\lockfile.ts`
+- `src\lang\dialect\patterns.ts`
+- `src\lang\dialect\presets.ts`
+- `src\lang\dialect\registry.ts`
+- `src\lang\dialect\resolve.ts`
+- `src\lang\dialect\sample.ts`
+- `src\lang\dialect\sdev-format.ts`
+- `src\lang\dialect\signature.ts`
+- `src\lang\dialect\spec.ts`
+- `src\lang\hardware\README.md`
+- `src\lang\hardware\arduino-api.ts`
+- `src\lang\hardware\board-db.ts`
+- `src\lang\hardware\cloud-compile.ts`
+- `src\lang\hardware\recording.ts`
+- `src\lang\hardware\simulator.ts`
+- `src\lang\hardware\strip.ts`
+- `src\lang\hardware\transpile.ts`
+- `src\lang\hardware\understand.ts`
+- `src\lang\hardware\web-serial.ts`
+- `src\lang\index.ts`
+- `src\lang\permissions.ts`
+- `src\lang\registry\README.md`
+- `src\lang\registry\api-registry.ts`
+- `src\lang\registry\builtin-docs.ts`
+- `src\lang\runtime\README.md`
+- `src\lang\runtime\bytecode.ts`
+- `src\lang\runtime\compiler.ts`
+- `src\lang\runtime\executor.ts`
+- `src\lang\runtime\interpreter-core.ts`
+- `src\lang\runtime\interpreter.ts`
+- `src\lang\runtime\sdev-module.ts`
+- `src\lang\runtime\vm.ts`
+- `src\lang\runtime\wasi-component.ts`
+- `src\lang\stdlib\README.md`
+- `src\lang\stdlib\graphics.ts`
+- `src\lang\stdlib\kernel.ts`
+- `src\lang\stdlib\matrix.ts`
+- `src\lang\stdlib\pyparity.ts`
+- `src\lang\stdlib\ui.ts`
+- `src\lang\stdlib\web.ts`
+- `src\lang\tools\README.md`
+- `src\lang\tools\benchmark.ts`
+- `src\lang\tools\book.ts`
+- `src\lang\tools\classic-to-v2.ts`
+- `src\lang\tools\concepts.ts`
+- `src\lang\tools\examples.ts`
+- `src\lang\tools\formatter.ts`
+- `src\lang\tools\linker.ts`
+- `src\lang\tools\linter.ts`
+- `src\lang\tools\lsp.ts`
+- `src\lang\tools\notebook.ts`
+- `src\lang\tools\symbols.ts`
+- `src\lang\tools\translator-v2.ts`
+- `src\lang\tools\translator.ts`
+- `src\lang\views\blocks.ts`
+- `src\lang\views\inside.ts`
+- `src\lang\views\sync.ts`
 
 #### `src/lang-bridge/` — Seed VM WAT/WASM, driver artifact, oracle compiler, zero-host C VM & Windows PE emitter
 
-- `src/lang-bridge/README.md`
-- `src/lang-bridge/compile-self.d.ts`
-- `src/lang-bridge/compile-self.mjs`
-- `src/lang-bridge/cortex-self.ts`
-- `src/lang-bridge/driver-artifact.mjs`
-- `src/lang-bridge/native/README.md`
-- `src/lang-bridge/native/aarch64-virt.ld`
-- `src/lang-bridge/native/arm64.mjs`
-- `src/lang-bridge/native/codegen-aarch64.mjs`
-- `src/lang-bridge/native/codegen-baremetal.mjs`
-- `src/lang-bridge/native/codegen-riscv64.mjs`
-- `src/lang-bridge/native/codegen-x64.mjs`
-- `src/lang-bridge/native/driver-embedded.h`
-- `src/lang-bridge/native/link-aarch64.mjs`
-- `src/lang-bridge/native/link.mjs`
-- `src/lang-bridge/native/native-files.mjs`
-- `src/lang-bridge/native/pe.mjs`
-- `src/lang-bridge/native/prelude-aarch64.sdev`
-- `src/lang-bridge/native/riscv64-virt.ld`
-- `src/lang-bridge/native/runtime-aarch64.s`
-- `src/lang-bridge/native/runtime-aarch64.sdev`
-- `src/lang-bridge/native/runtime-arm64.c`
-- `src/lang-bridge/native/runtime-arm64.s`
-- `src/lang-bridge/native/runtime-common.sdev`
-- `src/lang-bridge/native/runtime-float.sdev`
-- `src/lang-bridge/native/runtime-riscv64.s`
-- `src/lang-bridge/native/runtime-riscv64.sdev`
-- `src/lang-bridge/native/runtime.s`
-- `src/lang-bridge/native/sdev-vm.c`
-- `src/lang-bridge/native/sdev.h`
-- `src/lang-bridge/oracle/README.md`
-- `src/lang-bridge/oracle/compile.mjs`
-- `src/lang-bridge/prelink.mjs`
-- `src/lang-bridge/seed-vm.d.ts`
-- `src/lang-bridge/seed-vm.mjs`
-- `src/lang-bridge/seed/README.md`
-- `src/lang-bridge/seed/seed.wat`
-- `src/lang-bridge/self-engines.ts`
-- `src/lang-bridge/shapes.d.mts`
-- `src/lang-bridge/shapes.mjs`
-- `src/lang-bridge/v2-lexer.mjs`
-- `src/lang-bridge/v2-parser.mjs`
-- `src/lang-bridge/v2-types.mjs`
-- `src/lang-bridge/wasm-runtime.ts`
+- `src\lang-bridge\README.md`
+- `src\lang-bridge\compile-self.d.ts`
+- `src\lang-bridge\compile-self.mjs`
+- `src\lang-bridge\cortex-self.ts`
+- `src\lang-bridge\driver-artifact.mjs`
+- `src\lang-bridge\native\README.md`
+- `src\lang-bridge\native\aarch64-virt.ld`
+- `src\lang-bridge\native\arm64.mjs`
+- `src\lang-bridge\native\codegen-aarch64.mjs`
+- `src\lang-bridge\native\codegen-baremetal.mjs`
+- `src\lang-bridge\native\codegen-riscv64.mjs`
+- `src\lang-bridge\native\codegen-x64.mjs`
+- `src\lang-bridge\native\driver-embedded.h`
+- `src\lang-bridge\native\link-aarch64.mjs`
+- `src\lang-bridge\native\link.mjs`
+- `src\lang-bridge\native\native-files.mjs`
+- `src\lang-bridge\native\pe.mjs`
+- `src\lang-bridge\native\prelude-aarch64.sdev`
+- `src\lang-bridge\native\riscv64-virt.ld`
+- `src\lang-bridge\native\runtime-aarch64.s`
+- `src\lang-bridge\native\runtime-aarch64.sdev`
+- `src\lang-bridge\native\runtime-arm64.c`
+- `src\lang-bridge\native\runtime-arm64.s`
+- `src\lang-bridge\native\runtime-common.sdev`
+- `src\lang-bridge\native\runtime-float.sdev`
+- `src\lang-bridge\native\runtime-riscv64.s`
+- `src\lang-bridge\native\runtime-riscv64.sdev`
+- `src\lang-bridge\native\runtime.s`
+- `src\lang-bridge\native\sdev-vm.c`
+- `src\lang-bridge\native\sdev.h`
+- `src\lang-bridge\oracle\README.md`
+- `src\lang-bridge\oracle\compile.mjs`
+- `src\lang-bridge\prelink.mjs`
+- `src\lang-bridge\seed-vm.d.ts`
+- `src\lang-bridge\seed-vm.mjs`
+- `src\lang-bridge\seed\README.md`
+- `src\lang-bridge\seed\seed.wat`
+- `src\lang-bridge\self-engines.ts`
+- `src\lang-bridge\shapes.d.mts`
+- `src\lang-bridge\shapes.mjs`
+- `src\lang-bridge\v2-lexer.mjs`
+- `src\lang-bridge\v2-parser.mjs`
+- `src\lang-bridge\v2-types.mjs`
+- `src\lang-bridge\wasm-runtime.ts`
 
 #### `cli/` — Unified CLI (`sdev`), REPL, `sdev edit` terminal editor & local store
 
-- `cli/README.md`
-- `cli/args.ts`
-- `cli/auth.ts`
-- `cli/cloud.ts`
-- `cli/commands/README.md`
-- `cli/commands/agent.ts`
-- `cli/commands/cloud.ts`
-- `cli/commands/cortex.ts`
-- `cli/commands/dialect.ts`
-- `cli/commands/lsp.ts`
-- `cli/commands/run.ts`
-- `cli/commands/tools.ts`
-- `cli/editor.ts`
-- `cli/env.ts`
-- `cli/index.ts`
-- `cli/pipeline.ts`
-- `cli/prompt.ts`
-- `cli/store.ts`
-- `cli/update.ts`
-- `cli/version.ts`
+- `cli\README.md`
+- `cli\args.ts`
+- `cli\auth.ts`
+- `cli\cloud.ts`
+- `cli\commands\README.md`
+- `cli\commands\agent.ts`
+- `cli\commands\cloud.ts`
+- `cli\commands\cortex.ts`
+- `cli\commands\dialect.ts`
+- `cli\commands\lsp.ts`
+- `cli\commands\run.ts`
+- `cli\commands\tools.ts`
+- `cli\editor.ts`
+- `cli\env.ts`
+- `cli\index.ts`
+- `cli\pipeline.ts`
+- `cli\prompt.ts`
+- `cli\store.ts`
+- `cli\update.ts`
+- `cli\version.ts`
 
 #### `electron/` — Desktop IDE shell with native ELF & Windows PE build/run IPC
 
-- `electron/README.md`
-- `electron/main.cjs`
-- `electron/preload.cjs`
+- `electron\README.md`
+- `electron\main.cjs`
+- `electron\preload.cjs`
 
 #### `extension/` — Official VS Code extension (`SDEV-language`)
 
-- `extension/.vscodeignore`
-- `extension/CHANGELOG.md`
-- `extension/LICENSE.txt`
-- `extension/README.md`
-- `extension/extension.js`
-- `extension/icon.png`
-- `extension/interpreter/README.md`
-- `extension/interpreter/runtime-arm64.s`
-- `extension/interpreter/runtime.s`
-- `extension/interpreter/sdev-cli.mjs`
-- `extension/interpreter/sdev-interpreter.py`
-- `extension/interpreter/sdev-seed.wasm`
-- `extension/language-configuration.json`
-- `extension/package.json`
-- `extension/snippets/README.md`
-- `extension/snippets/sdev.json`
-- `extension/syntaxes/README.md`
-- `extension/syntaxes/sdev.tmLanguage.json`
-- `extension/vsix-meta/README.md`
-- `extension/vsix-meta/[Content_Types].xml`
-- `extension/vsix-meta/extension.vsixmanifest`
+- `extension\.vscodeignore`
+- `extension\CHANGELOG.md`
+- `extension\LICENSE.txt`
+- `extension\README.md`
+- `extension\extension.js`
+- `extension\icon.png`
+- `extension\interpreter\README.md`
+- `extension\interpreter\runtime-arm64.s`
+- `extension\interpreter\runtime.s`
+- `extension\interpreter\sdev-cli.mjs`
+- `extension\interpreter\sdev-interpreter.py`
+- `extension\interpreter\sdev-seed.wasm`
+- `extension\language-configuration.json`
+- `extension\package.json`
+- `extension\snippets\README.md`
+- `extension\snippets\sdev.json`
+- `extension\syntaxes\README.md`
+- `extension\syntaxes\sdev.tmLanguage.json`
+- `extension\vsix-meta\README.md`
+- `extension\vsix-meta\[Content_Types].xml`
+- `extension\vsix-meta\extension.vsixmanifest`
 
 #### `scripts/` — Build drivers, doc generators, release packager & test gates
 
-- `scripts/README.md`
-- `scripts/bench-native-baremetal.mjs`
-- `scripts/bench-native/alloc.sdev`
-- `scripts/bench-native/baseline.json`
-- `scripts/bench-native/fib.sdev`
-- `scripts/bench-native/floats.sdev`
-- `scripts/bench-native/loops.sdev`
-- `scripts/bench-native/mmio.sdev`
-- `scripts/bench-native/sieve.sdev`
-- `scripts/bench-native/sort.sdev`
-- `scripts/bench-native/text.sdev`
-- `scripts/build-arduino-library-index.py`
-- `scripts/build-book-content.py`
-- `scripts/build-book-pdf.py`
-- `scripts/build-book.ts`
-- `scripts/build-cli.mjs`
-- `scripts/build-compiler.ts`
-- `scripts/build-driver.mjs`
-- `scripts/build-presentation.py`
-- `scripts/build-runtime-arm64.mjs`
-- `scripts/build-seed-wasm.mjs`
-- `scripts/build-ultimate-docs.mjs`
-- `scripts/classic-native-helper.ts`
-- `scripts/cortex/build-seed.sdev`
-- `scripts/cortex/build-seed.ts`
-- `scripts/cortex/gen-tables.ts`
-- `scripts/docs-cells-baseline.json`
-- `scripts/embed-ai-dialect.mjs`
-- `scripts/gen-hardware-docs.ts`
-- `scripts/gen-lowlevel-reference.ts`
-- `scripts/native-cases.mjs`
-- `scripts/probe-self-codegen.sdev`
-- `scripts/probe-self-lexer.sdev`
-- `scripts/release.mjs`
-- `scripts/run-ts.mjs`
-- `scripts/sdev-native.mjs`
-- `scripts/sdev-runtime-launcher.ts`
-- `scripts/test-ad-conversions.ts`
-- `scripts/test-agent-fallback.sdev`
-- `scripts/test-agent.ts`
-- `scripts/test-ai-config.ts`
-- `scripts/test-all.sdev`
-- `scripts/test-beginner.ts`
-- `scripts/test-bg.ts`
-- `scripts/test-board-db.ts`
-- `scripts/test-brain-sanitizer.ts`
-- `scripts/test-brain.ts`
-- `scripts/test-compiler-features.ts`
-- `scripts/test-concepts.ts`
-- `scripts/test-cortex-integration.ts`
-- `scripts/test-cortex-self.ts`
-- `scripts/test-cortex.ts`
-- `scripts/test-dialect-install.ts`
-- `scripts/test-dialect.ts`
-- `scripts/test-docs-cells.ts`
-- `scripts/test-driver-artifact.sdev`
-- `scripts/test-example-lines.ts`
-- `scripts/test-examples.ts`
-- `scripts/test-expansion-features.ts`
-- `scripts/test-fop-fp.ts`
-- `scripts/test-formatter.sdev`
-- `scripts/test-formatter.ts`
-- `scripts/test-ide-loading.ts`
-- `scripts/test-inside.ts`
-- `scripts/test-js-codegen.sdev`
-- `scripts/test-linker.ts`
-- `scripts/test-local-brain.ts`
-- `scripts/test-lockfile.ts`
-- `scripts/test-lowlevel-ai.sdev`
-- `scripts/test-lowlevel-classic.sdev`
-- `scripts/test-lowlevel-docs.ts`
-- `scripts/test-lowlevel-parity.ts`
-- `scripts/test-lowlevel.sdev`
-- `scripts/test-lsp.ts`
-- `scripts/test-math.ts`
-- `scripts/test-matrix.ts`
-- `scripts/test-mcp-deployment.mjs`
-- `scripts/test-messages.ts`
-- `scripts/test-micro-brain-benchmarks.ts`
-- `scripts/test-ml-stdlib.ts`
-- `scripts/test-multi-language-features.sdev`
-- `scripts/test-multi-language-features.ts`
-- `scripts/test-native-arm64-sdev.mjs`
-- `scripts/test-native-baremetal.mjs`
-- `scripts/test-native-pe.ts`
-- `scripts/test-native.mjs`
-- `scripts/test-new-features-tdd.ts`
-- `scripts/test-oce-classic.sdev`
-- `scripts/test-oce-parity.ts`
-- `scripts/test-oce.sdev`
-- `scripts/test-parity.ts`
-- `scripts/test-parser-literals.ts`
-- `scripts/test-permissions.ts`
-- `scripts/test-preset-dialect.ts`
-- `scripts/test-promote-lines.ts`
-- `scripts/test-python-parity.ts`
-- `scripts/test-recording.ts`
-- `scripts/test-regex-guard.ts`
-- `scripts/test-registry.ts`
-- `scripts/test-sdev-engine.ts`
-- `scripts/test-self-codegen.sdev`
-- `scripts/test-self-interpreter.sdev`
-- `scripts/test-self-lexer.sdev`
-- `scripts/test-self-parser.sdev`
-- `scripts/test-self-toolchain.sdev`
-- `scripts/test-self-v1-compiler.sdev`
-- `scripts/test-selfhosted-features-2.sdev`
-- `scripts/test-selfhosted-features.sdev`
-- `scripts/test-selfhosted-stdlib.sdev`
-- `scripts/test-selfhosted-subsystems.sdev`
-- `scripts/test-selfhosted-web.sdev`
-- `scripts/test-shapes.mjs`
-- `scripts/test-shim-fixed-point.sdev`
-- `scripts/test-sim-coverage.ts`
-- `scripts/test-stats-parity.ts`
-- `scripts/test-stats.sdev`
-- `scripts/test-strip.ts`
-- `scripts/test-tasks.ts`
-- `scripts/test-translator.ts`
-- `scripts/test-transpile.ts`
-- `scripts/test-typecheck.sdev`
-- `scripts/test-ui.ts`
-- `scripts/test-understander-docs.ts`
-- `scripts/test-v2-diagnostics.mjs`
-- `scripts/test-views.ts`
-- `scripts/test-vm.ts`
-- `scripts/test-wasm-runtime.mjs`
-- `scripts/test-web-bundler.sdev`
-- `scripts/test-web-reactive.sdev`
-- `scripts/test-web.ts`
-- `scripts/test-why.ts`
+- `scripts\README.md`
+- `scripts\bench-native-baremetal.mjs`
+- `scripts\bench-native\alloc.sdev`
+- `scripts\bench-native\baseline.json`
+- `scripts\bench-native\fib.sdev`
+- `scripts\bench-native\floats.sdev`
+- `scripts\bench-native\loops.sdev`
+- `scripts\bench-native\mmio.sdev`
+- `scripts\bench-native\sieve.sdev`
+- `scripts\bench-native\sort.sdev`
+- `scripts\bench-native\text.sdev`
+- `scripts\build-arduino-library-index.py`
+- `scripts\build-book-content.py`
+- `scripts\build-book-pdf.py`
+- `scripts\build-book.ts`
+- `scripts\build-cli.mjs`
+- `scripts\build-compiler.ts`
+- `scripts\build-driver.mjs`
+- `scripts\build-presentation.py`
+- `scripts\build-runtime-arm64.mjs`
+- `scripts\build-seed-wasm.mjs`
+- `scripts\build-ultimate-docs.mjs`
+- `scripts\classic-native-helper.ts`
+- `scripts\cortex\build-seed.sdev`
+- `scripts\cortex\build-seed.ts`
+- `scripts\cortex\gen-tables.ts`
+- `scripts\docs-cells-baseline.json`
+- `scripts\embed-ai-dialect.mjs`
+- `scripts\gen-hardware-docs.ts`
+- `scripts\gen-lowlevel-reference.ts`
+- `scripts\native-cases.mjs`
+- `scripts\probe-self-codegen.sdev`
+- `scripts\probe-self-lexer.sdev`
+- `scripts\release.mjs`
+- `scripts\run-ts.mjs`
+- `scripts\sdev-native.mjs`
+- `scripts\sdev-runtime-launcher.ts`
+- `scripts\test-ad-conversions.ts`
+- `scripts\test-agent-fallback.sdev`
+- `scripts\test-agent.ts`
+- `scripts\test-ai-config.ts`
+- `scripts\test-all.sdev`
+- `scripts\test-beginner.ts`
+- `scripts\test-bg.ts`
+- `scripts\test-board-db.ts`
+- `scripts\test-brain-sanitizer.ts`
+- `scripts\test-brain.ts`
+- `scripts\test-compiler-features.ts`
+- `scripts\test-concepts.ts`
+- `scripts\test-cortex-integration.ts`
+- `scripts\test-cortex-self.ts`
+- `scripts\test-cortex.ts`
+- `scripts\test-dialect-install.ts`
+- `scripts\test-dialect.ts`
+- `scripts\test-docs-cells.ts`
+- `scripts\test-driver-artifact.sdev`
+- `scripts\test-example-lines.ts`
+- `scripts\test-examples.ts`
+- `scripts\test-expansion-features.ts`
+- `scripts\test-fop-fp.ts`
+- `scripts\test-formatter.sdev`
+- `scripts\test-formatter.ts`
+- `scripts\test-ide-loading.ts`
+- `scripts\test-inside.ts`
+- `scripts\test-int64.mjs`
+- `scripts\test-js-codegen.sdev`
+- `scripts\test-linker.ts`
+- `scripts\test-local-brain.ts`
+- `scripts\test-lockfile.ts`
+- `scripts\test-lowlevel-ai.sdev`
+- `scripts\test-lowlevel-classic.sdev`
+- `scripts\test-lowlevel-docs.ts`
+- `scripts\test-lowlevel-parity.ts`
+- `scripts\test-lowlevel.sdev`
+- `scripts\test-lsp.ts`
+- `scripts\test-math.ts`
+- `scripts\test-matrix.ts`
+- `scripts\test-mcp-deployment.mjs`
+- `scripts\test-messages.ts`
+- `scripts\test-micro-brain-benchmarks.ts`
+- `scripts\test-ml-stdlib.ts`
+- `scripts\test-multi-language-features.sdev`
+- `scripts\test-multi-language-features.ts`
+- `scripts\test-native-arm64-sdev.mjs`
+- `scripts\test-native-baremetal.mjs`
+- `scripts\test-native-pe.ts`
+- `scripts\test-native.mjs`
+- `scripts\test-new-features-tdd.ts`
+- `scripts\test-oce-classic.sdev`
+- `scripts\test-oce-parity.ts`
+- `scripts\test-oce.sdev`
+- `scripts\test-parity.ts`
+- `scripts\test-parser-literals.ts`
+- `scripts\test-permissions.ts`
+- `scripts\test-preset-dialect.ts`
+- `scripts\test-promote-lines.ts`
+- `scripts\test-python-parity.ts`
+- `scripts\test-recording.ts`
+- `scripts\test-regex-guard.ts`
+- `scripts\test-registry.ts`
+- `scripts\test-sdev-engine.ts`
+- `scripts\test-self-codegen.sdev`
+- `scripts\test-self-interpreter.sdev`
+- `scripts\test-self-lexer.sdev`
+- `scripts\test-self-parser.sdev`
+- `scripts\test-self-toolchain.sdev`
+- `scripts\test-self-v1-compiler.sdev`
+- `scripts\test-selfhosted-features-2.sdev`
+- `scripts\test-selfhosted-features.sdev`
+- `scripts\test-selfhosted-stdlib.sdev`
+- `scripts\test-selfhosted-subsystems.sdev`
+- `scripts\test-selfhosted-web.sdev`
+- `scripts\test-shapes.mjs`
+- `scripts\test-shim-fixed-point.sdev`
+- `scripts\test-sim-coverage.ts`
+- `scripts\test-stats-parity.ts`
+- `scripts\test-stats.sdev`
+- `scripts\test-strip.ts`
+- `scripts\test-tasks.ts`
+- `scripts\test-translator.ts`
+- `scripts\test-transpile.ts`
+- `scripts\test-typecheck.sdev`
+- `scripts\test-ui.ts`
+- `scripts\test-understander-docs.ts`
+- `scripts\test-v2-diagnostics.mjs`
+- `scripts\test-views.ts`
+- `scripts\test-vm.ts`
+- `scripts\test-wasm-runtime.mjs`
+- `scripts\test-web-bundler.sdev`
+- `scripts\test-web-reactive.sdev`
+- `scripts\test-web.ts`
+- `scripts\test-why.ts`
 
 
 ### Toolchain and test gates
 
 | Command | Purpose |
 | --- | --- |
-| `node scripts/bench-native-baremetal.mjs` | Speed of the bare-metal backends, measured deterministically. |
-| `node bin/sdevhost.mjs scripts/bench-native/alloc.sdev` | Arenas and pools from lang/stdlib/v2/alloc.sdev: small calls with parameters. |
-| `node bin/sdevhost.mjs scripts/bench-native/fib.sdev` | Recursive calls: arguments, returns and frames. |
-| `node bin/sdevhost.mjs scripts/bench-native/floats.sdev` | Float arithmetic, compares and the math library: a Leibniz series, |
-| `node bin/sdevhost.mjs scripts/bench-native/loops.sdev` | Nested counting loops with arithmetic in the main program. |
-| `node bin/sdevhost.mjs scripts/bench-native/mmio.sdev` | Driver-style memory access through a shape: fill and checksum a buffer. |
-| `node bin/sdevhost.mjs scripts/bench-native/sieve.sdev` | List indexing: a sieve of Eratosthenes in a function. |
-| `node bin/sdevhost.mjs scripts/bench-native/sort.sdev` | Insertion sort: locals, comparisons and list stores. |
-| `node bin/sdevhost.mjs scripts/bench-native/text.sdev` | Text builtins from the prelude: building, searching and converting. |
-| `node scripts/build-arduino-library-index.py` | !/usr/bin/env python3 |
-| `node scripts/build-book-content.py` | !/usr/bin/env python3 |
-| `node scripts/build-book-pdf.py` | !/usr/bin/env python3 |
-| `node scripts/run-ts.mjs scripts/build-book.ts` | Generates the giant sdev Book in English and Bulgarian. |
-| `node scripts/build-cli.mjs` | !/usr/bin/env node |
-| `node scripts/run-ts.mjs scripts/build-compiler.ts` | Bundles the sdev compiler + VM + interpreter into a single Node.js CLI. |
-| `node scripts/build-driver.mjs` | Bake the self-hosted driver bytecode. |
-| `node scripts/build-presentation.py` | Slide geometry (16:9 widescreen) |
-| `node scripts/build-runtime-arm64.mjs` | Rebuild src/lang-bridge/native/runtime-arm64.s from runtime-arm64.c. |
-| `node scripts/build-seed-wasm.mjs` | Build the seed VM: lang/bootstrap/seed.wat → public/wasm/sdev-seed.wasm |
-| `node scripts/build-ultimate-docs.mjs` | Builds docs/01-overview/ultimate-reference.md — the single, complete sdev |
-| `node scripts/run-ts.mjs scripts/classic-native-helper.ts` | Helper for scripts/test-native-baremetal.mjs (a plain .mjs that cannot load |
-| `node bin/sdevhost.mjs scripts/cortex/build-seed.sdev` | Pure-SDEV self-hosted seed builder for sdev Cortex. |
-| `node scripts/run-ts.mjs scripts/cortex/build-seed.ts` | Rebuild the self-hosted Cortex compiler's seed: |
-| `node scripts/run-ts.mjs scripts/cortex/gen-tables.ts` | Writes the two tables the self-hosted Cortex compiler shares with the |
-| `node scripts/embed-ai-dialect.mjs` | !/usr/bin/env node |
-| `node scripts/run-ts.mjs scripts/gen-hardware-docs.ts` | ============================================================ |
-| `node scripts/run-ts.mjs scripts/gen-lowlevel-reference.ts` | Generate docs/02-language/low-level-reference.md from the low-level entries |
-| `node scripts/native-cases.mjs` | The native suite: each program and the exact output it must print on every |
-| `node bin/sdevhost.mjs scripts/probe-self-codegen.sdev` | Probe — compile lang/compiler/codegen.sdev through the self-hosted shim and |
-| `node bin/sdevhost.mjs scripts/probe-self-lexer.sdev` | Probe — compile a toolchain source through the self-hosted shim and the |
-| `node scripts/release.mjs` | !/usr/bin/env node |
-| `node scripts/run-ts.mjs` | !/usr/bin/env node |
-| `node scripts/sdev-native.mjs` | SDEV native compiler CLI. |
-| `node scripts/run-ts.mjs scripts/sdev-runtime-launcher.ts` |  |
-| `node scripts/run-ts.mjs scripts/test-ad-conversions.ts` | A sign-up counts only for an account created within the last 24 hours. |
-| `node bin/sdevhost.mjs scripts/test-agent-fallback.sdev` | ===================================================================== |
-| `node scripts/run-ts.mjs scripts/test-agent.ts` | ---- the user's own example ----------------------------------------- |
-| `node scripts/run-ts.mjs scripts/test-ai-config.ts` |  |
-| `node bin/sdevhost.mjs scripts/test-all.sdev` | ================================================================ |
-| `node scripts/run-ts.mjs scripts/test-beginner.ts` |  |
-| `node scripts/run-ts.mjs scripts/test-bg.ts` |  |
-| `node scripts/run-ts.mjs scripts/test-board-db.ts` |  |
-| `node scripts/run-ts.mjs scripts/test-brain-sanitizer.ts` | 1. Missing !#ai header restoration |
-| `node scripts/run-ts.mjs scripts/test-brain.ts` | Quick connectivity check: verify the online brain is reachable before running full suite |
-| `node scripts/run-ts.mjs scripts/test-compiler-features.ts` | 1. AugAssignStatement |
-| `node scripts/run-ts.mjs scripts/test-concepts.ts` | 1. Every concept's own example teaches that concept, and runs. |
-| `node scripts/run-ts.mjs scripts/test-cortex-integration.ts` | End-to-end platform integration gate for sdev Cortex: |
-| `node scripts/run-ts.mjs scripts/test-cortex-self.ts` | The self-hosted Cortex compiler gate (cortex-spec.md §16, Phase 5). |
-| `node scripts/run-ts.mjs scripts/test-cortex.ts` | Phase 1 gate for sdev Cortex (docs/02-language/cortex-spec.md §16). |
-| `node scripts/run-ts.mjs scripts/test-dialect-install.ts` |  |
-| `node scripts/run-ts.mjs scripts/test-dialect.ts` | ---- a Bulgarian dialect with braces and `=` assignment ------------------- |
-| `node scripts/run-ts.mjs scripts/test-docs-cells.ts` | The seed VM is served from public/ on the website; nothing else is reachable here. |
-| `node bin/sdevhost.mjs scripts/test-driver-artifact.sdev` | The checked-in driver artifact must stay honest — authored in SDEV. |
-| `node scripts/run-ts.mjs scripts/test-example-lines.ts` | parsing |
-| `node scripts/run-ts.mjs scripts/test-examples.ts` | Mock fetch for `/wasm/sdev-seed.wasm` in Node |
-| `node scripts/run-ts.mjs scripts/test-expansion-features.ts` | Calculate factorial and print |
-| `node scripts/run-ts.mjs scripts/test-fop-fp.ts` | ── 1. Preserving existing identifiers & syntax ───────────────────────────── |
-| `node bin/sdevhost.mjs scripts/test-formatter.sdev` | SDEV Formal Formatter Test Suite — authored in SDEV. |
-| `node scripts/run-ts.mjs scripts/test-formatter.ts` | 1. Basic indentation |
-| `node scripts/run-ts.mjs scripts/test-ide-loading.ts` | Follow real static dependencies, not comments or dynamic imports. A new |
-| `node scripts/run-ts.mjs scripts/test-inside.ts` | 1. The sample program: what each part of the app held |
-| `node bin/sdevhost.mjs scripts/test-js-codegen.sdev` | ============================================================================= |
-| `node scripts/run-ts.mjs scripts/test-linker.ts` | Test data |
-| `node scripts/run-ts.mjs scripts/test-local-brain.ts` | 1. LM Studio endpoint normalization |
-| `node scripts/run-ts.mjs scripts/test-lockfile.ts` |  |
-| `node bin/sdevhost.mjs scripts/test-lowlevel-ai.sdev` | Low-level SDEV parity suite — the sdev:ai form, written for AI models. |
-| `node bin/sdevhost.mjs scripts/test-lowlevel-classic.sdev` | Low-level SDEV parity suite — classic sdev, for the browser and Python |
-| `node scripts/run-ts.mjs scripts/test-lowlevel-docs.ts` | The low-level documentation is tested: every example runs, on every runtime |
-| `node scripts/run-ts.mjs scripts/test-lowlevel-parity.ts` | Low-level parity gate: every version of SDEV has the same low-level |
-| `node bin/sdevhost.mjs scripts/test-lowlevel.sdev` | Low-level SDEV parity suite — SDEV v2 over the hosted libraries. |
-| `node scripts/run-ts.mjs scripts/test-lsp.ts` | v1 file with problems: unclosed block, `=` instead of `be`, unclosed paren |
-| `node scripts/run-ts.mjs scripts/test-math.ts` |  |
-| `node scripts/run-ts.mjs scripts/test-matrix.ts` | matrix |
-| `node scripts/test-mcp-deployment.mjs` |  |
-| `node scripts/run-ts.mjs scripts/test-messages.ts` | @ts-expect-error plain JS module |
-| `node scripts/run-ts.mjs scripts/test-micro-brain-benchmarks.ts` |  |
-| `node scripts/run-ts.mjs scripts/test-ml-stdlib.ts` | ---- Node host bindings consumed by src/lang/builtins.ts ---- |
-| `node bin/sdevhost.mjs scripts/test-multi-language-features.sdev` | Multi-Language Parity Suite — authored in SDEV. |
-| `node scripts/run-ts.mjs scripts/test-multi-language-features.ts` | ── 1. String Interpolation (Phase 2, Item 10) ─────────────────────────────── |
-| `node scripts/test-native-arm64-sdev.mjs` | The SDEV-written AArch64 codegen (lang/native/codegen_arm64.sdev) must print |
-| `node scripts/test-native-baremetal.mjs` | Regression suite for the bare-metal backends (ARM64 and RISC-V). |
-| `node scripts/run-ts.mjs scripts/test-native-pe.ts` | 1. Binary structure verification |
-| `node scripts/test-native.mjs` | Regression suite for the native backend: x86-64 by default, AArch64 with |
-| `node scripts/run-ts.mjs scripts/test-new-features-tdd.ts` | Interactive Notebook |
-| `node bin/sdevhost.mjs scripts/test-oce-classic.sdev` | OCE regression suite — classic sdev, for the browser and Python runtimes. |
-| `node scripts/run-ts.mjs scripts/test-oce-parity.ts` | OCE parity gate: the causal engine must give the same answers everywhere. |
-| `node bin/sdevhost.mjs scripts/test-oce.sdev` | OCE regression suite — authored in SDEV. |
-| `node scripts/run-ts.mjs scripts/test-parity.ts` | The agent parses the registry line-by-line. Validate the same file with a |
-| `node scripts/run-ts.mjs scripts/test-parser-literals.ts` | `val` and `const` stay usable as ordinary names. |
-| `node scripts/run-ts.mjs scripts/test-permissions.ts` | ── the header ── |
-| `node scripts/run-ts.mjs scripts/test-preset-dialect.ts` |  |
-| `node scripts/run-ts.mjs scripts/test-promote-lines.ts` | Day 1: a file in the user's own words; the AI read each line (as index.ts records it). |
-| `node scripts/run-ts.mjs scripts/test-python-parity.ts` | sdev:ai (`!#ai`) files: Python runs the raw file through its embedded copy of |
-| `node scripts/run-ts.mjs scripts/test-recording.ts` | ── recorder: lines are stamped when their newline arrives, whatever the chunking ── |
-| `node scripts/run-ts.mjs scripts/test-regex-guard.ts` | Catastrophic backtracking must stay blocked. |
-| `node scripts/run-ts.mjs scripts/test-registry.ts` |  |
-| `node scripts/run-ts.mjs scripts/test-sdev-engine.ts` | unsure lines fall back to the TypeScript engine |
-| `node bin/sdevhost.mjs scripts/test-self-codegen.sdev` | Self-hosted codegen end-to-end test — authored in SDEV. |
-| `node bin/sdevhost.mjs scripts/test-self-interpreter.sdev` | ============================================================================= |
-| `node bin/sdevhost.mjs scripts/test-self-lexer.sdev` | Self-hosted lexer test — authored in SDEV. |
-| `node bin/sdevhost.mjs scripts/test-self-parser.sdev` | Self-hosted expression parser test — authored in SDEV. |
-| `node bin/sdevhost.mjs scripts/test-self-toolchain.sdev` | Self-hosted toolchain round-trip — authored in SDEV. |
-| `node bin/sdevhost.mjs scripts/test-self-v1-compiler.sdev` | Self-hosted SDEV v1 compiler & toolchain verification — authored in SDEV. |
-| `node bin/sdevhost.mjs scripts/test-selfhosted-features-2.sdev` | ============================================================================= |
-| `node bin/sdevhost.mjs scripts/test-selfhosted-features.sdev` | ============================================================================= |
-| `node bin/sdevhost.mjs scripts/test-selfhosted-stdlib.sdev` | SDEV Self-Hosted Stdlib Test Suite — authored in SDEV. |
-| `node bin/sdevhost.mjs scripts/test-selfhosted-subsystems.sdev` | SDEV Self-Hosted Subsystems Test Suite — authored in SDEV. |
-| `node bin/sdevhost.mjs scripts/test-selfhosted-web.sdev` | ============================================================================= |
-| `node scripts/test-shapes.mjs` | Shapes (sized memory layouts) — the two implementations must agree. |
-| `node bin/sdevhost.mjs scripts/test-shim-fixed-point.sdev` | Milestone 5l / Milestone A+B gate — shim fixed-point verification in SDEV. |
-| `node scripts/run-ts.mjs scripts/test-sim-coverage.ts` | Regressions: C++ `} else {` must not gain a stray `}` from the hardware reader, |
-| `node scripts/run-ts.mjs scripts/test-stats-parity.ts` | Statistics parity gate: the R-style data-science library must print the same |
-| `node bin/sdevhost.mjs scripts/test-stats.sdev` | Statistics & data-science suite — classic sdev, for the browser and Python runtimes. |
-| `node scripts/run-ts.mjs scripts/test-strip.ts` |  |
-| `node scripts/run-ts.mjs scripts/test-tasks.ts` |  |
-| `node scripts/run-ts.mjs scripts/test-translator.ts` | A Bulgarian dialect: `кажи` means say, `нека` means set. Those words are the |
-| `node scripts/run-ts.mjs scripts/test-transpile.ts` | Basic case |
-| `node bin/sdevhost.mjs scripts/test-typecheck.sdev` | ============================================================================= |
-| `node scripts/run-ts.mjs scripts/test-ui.ts` | Helper to call built-ins |
-| `node scripts/run-ts.mjs scripts/test-understander-docs.ts` |  |
-| `node scripts/test-v2-diagnostics.mjs` | SDEV v2 compiler rules added for the OCE work. |
-| `node scripts/run-ts.mjs scripts/test-views.ts` | eslint-disable-next-line @typescript-eslint/ban-ts-comment |
-| `node scripts/run-ts.mjs scripts/test-vm.ts` |  |
-| `node scripts/test-wasm-runtime.mjs` | Standalone Node harness: compile + run via the seed WASM. No browser. |
-| `node bin/sdevhost.mjs scripts/test-web-bundler.sdev` | ============================================================================= |
-| `node bin/sdevhost.mjs scripts/test-web-reactive.sdev` | ============================================================================= |
-| `node scripts/run-ts.mjs scripts/test-web.ts` |  |
-| `node scripts/run-ts.mjs scripts/test-why.ts` | 1. A small program: the chain is exactly the lines that fed the value. |
+| `node scripts\bench-native-baremetal.mjs` | !/usr/bin/env node |
+| `node bin/sdevhost.mjs scripts\bench-native\alloc.sdev` | Arenas and pools from lang/stdlib/v2/alloc.sdev: small calls with parameters. |
+| `node bin/sdevhost.mjs scripts\bench-native\fib.sdev` | Recursive calls: arguments, returns and frames. |
+| `node bin/sdevhost.mjs scripts\bench-native\floats.sdev` | Float arithmetic, compares and the math library: a Leibniz series, |
+| `node bin/sdevhost.mjs scripts\bench-native\loops.sdev` | Nested counting loops with arithmetic in the main program. |
+| `node bin/sdevhost.mjs scripts\bench-native\mmio.sdev` | Driver-style memory access through a shape: fill and checksum a buffer. |
+| `node bin/sdevhost.mjs scripts\bench-native\sieve.sdev` | List indexing: a sieve of Eratosthenes in a function. |
+| `node bin/sdevhost.mjs scripts\bench-native\sort.sdev` | Insertion sort: locals, comparisons and list stores. |
+| `node bin/sdevhost.mjs scripts\bench-native\text.sdev` | Text builtins from the prelude: building, searching and converting. |
+| `node scripts\build-arduino-library-index.py` | !/usr/bin/env python3 |
+| `node scripts\build-book-content.py` | !/usr/bin/env python3 |
+| `node scripts\build-book-pdf.py` | !/usr/bin/env python3 |
+| `node scripts/run-ts.mjs scripts\build-book.ts` | Generates the giant sdev Book in English and Bulgarian. |
+| `node scripts\build-cli.mjs` | !/usr/bin/env node |
+| `node scripts/run-ts.mjs scripts\build-compiler.ts` | Bundles the sdev compiler + VM + interpreter into a single Node.js CLI. |
+| `node scripts\build-driver.mjs` | Bake the self-hosted driver bytecode. |
+| `node scripts\build-presentation.py` | Slide geometry (16:9 widescreen) |
+| `node scripts\build-runtime-arm64.mjs` | !/usr/bin/env node |
+| `node scripts\build-seed-wasm.mjs` | Build the seed VM: lang/bootstrap/seed.wat → public/wasm/sdev-seed.wasm |
+| `node scripts\build-ultimate-docs.mjs` | !/usr/bin/env node |
+| `node scripts/run-ts.mjs scripts\classic-native-helper.ts` | Helper for scripts/test-native-baremetal.mjs (a plain .mjs that cannot load |
+| `node bin/sdevhost.mjs scripts\cortex\build-seed.sdev` | !sdev v2 |
+| `node scripts/run-ts.mjs scripts\cortex\build-seed.ts` | Rebuild the self-hosted Cortex compiler's seed: |
+| `node scripts/run-ts.mjs scripts\cortex\gen-tables.ts` | Writes the two tables the self-hosted Cortex compiler shares with the |
+| `node scripts\embed-ai-dialect.mjs` | !/usr/bin/env node |
+| `node scripts/run-ts.mjs scripts\gen-hardware-docs.ts` | ============================================================ |
+| `node scripts/run-ts.mjs scripts\gen-lowlevel-reference.ts` | Generate docs/02-language/low-level-reference.md from the low-level entries |
+| `node scripts\native-cases.mjs` | The native suite: each program and the exact output it must print on every |
+| `node bin/sdevhost.mjs scripts\probe-self-codegen.sdev` | Probe — compile lang/compiler/codegen.sdev through the self-hosted shim and |
+| `node bin/sdevhost.mjs scripts\probe-self-lexer.sdev` | Probe — compile a toolchain source through the self-hosted shim and the |
+| `node scripts\release.mjs` | !/usr/bin/env node |
+| `node scripts\run-ts.mjs` | !/usr/bin/env node |
+| `node scripts\sdev-native.mjs` | !/usr/bin/env node |
+| `node scripts/run-ts.mjs scripts\sdev-runtime-launcher.ts` |  |
+| `node scripts/run-ts.mjs scripts\test-ad-conversions.ts` | A sign-up counts only for an account created within the last 24 hours. |
+| `node bin/sdevhost.mjs scripts\test-agent-fallback.sdev` | ===================================================================== |
+| `node scripts/run-ts.mjs scripts\test-agent.ts` | ---- the user's own example ----------------------------------------- |
+| `node scripts/run-ts.mjs scripts\test-ai-config.ts` |  |
+| `node bin/sdevhost.mjs scripts\test-all.sdev` | ================================================================ |
+| `node scripts/run-ts.mjs scripts\test-beginner.ts` |  |
+| `node scripts/run-ts.mjs scripts\test-bg.ts` |  |
+| `node scripts/run-ts.mjs scripts\test-board-db.ts` |  |
+| `node scripts/run-ts.mjs scripts\test-brain-sanitizer.ts` | 1. Missing !#ai header restoration |
+| `node scripts/run-ts.mjs scripts\test-brain.ts` | Quick connectivity check: verify the online brain is reachable before running full suite |
+| `node scripts/run-ts.mjs scripts\test-compiler-features.ts` | 1. AugAssignStatement |
+| `node scripts/run-ts.mjs scripts\test-concepts.ts` | 1. Every concept's own example teaches that concept, and runs. |
+| `node scripts/run-ts.mjs scripts\test-cortex-integration.ts` | End-to-end platform integration gate for sdev Cortex: |
+| `node scripts/run-ts.mjs scripts\test-cortex-self.ts` | The self-hosted Cortex compiler gate (cortex-spec.md §16, Phase 5). |
+| `node scripts/run-ts.mjs scripts\test-cortex.ts` | Phase 1 gate for sdev Cortex (docs/02-language/cortex-spec.md §16). |
+| `node scripts/run-ts.mjs scripts\test-dialect-install.ts` |  |
+| `node scripts/run-ts.mjs scripts\test-dialect.ts` | ---- a Bulgarian dialect with braces and `=` assignment ------------------- |
+| `node scripts/run-ts.mjs scripts\test-docs-cells.ts` | The seed VM is served from public/ on the website; nothing else is reachable here. |
+| `node bin/sdevhost.mjs scripts\test-driver-artifact.sdev` | The checked-in driver artifact must stay honest — authored in SDEV. |
+| `node scripts/run-ts.mjs scripts\test-example-lines.ts` | parsing |
+| `node scripts/run-ts.mjs scripts\test-examples.ts` | Mock fetch for `/wasm/sdev-seed.wasm` in Node |
+| `node scripts/run-ts.mjs scripts\test-expansion-features.ts` | Calculate factorial and print |
+| `node scripts/run-ts.mjs scripts\test-fop-fp.ts` | ── 1. Preserving existing identifiers & syntax ───────────────────────────── |
+| `node bin/sdevhost.mjs scripts\test-formatter.sdev` | SDEV Formal Formatter Test Suite — authored in SDEV. |
+| `node scripts/run-ts.mjs scripts\test-formatter.ts` | 1. Basic indentation |
+| `node scripts/run-ts.mjs scripts\test-ide-loading.ts` | Follow real static dependencies, not comments or dynamic imports. A new |
+| `node scripts/run-ts.mjs scripts\test-inside.ts` | 1. The sample program: what each part of the app held |
+| `node scripts\test-int64.mjs` | 64-bit integers agree everywhere v2 runs: the seed VM (IDE, `sdev run`), |
+| `node bin/sdevhost.mjs scripts\test-js-codegen.sdev` | ============================================================================= |
+| `node scripts/run-ts.mjs scripts\test-linker.ts` | Test data |
+| `node scripts/run-ts.mjs scripts\test-local-brain.ts` | 1. LM Studio endpoint normalization |
+| `node scripts/run-ts.mjs scripts\test-lockfile.ts` |  |
+| `node bin/sdevhost.mjs scripts\test-lowlevel-ai.sdev` | Low-level SDEV parity suite — the sdev:ai form, written for AI models. |
+| `node bin/sdevhost.mjs scripts\test-lowlevel-classic.sdev` | Low-level SDEV parity suite — classic sdev, for the browser and Python |
+| `node scripts/run-ts.mjs scripts\test-lowlevel-docs.ts` | The low-level documentation is tested: every example runs, on every runtime |
+| `node scripts/run-ts.mjs scripts\test-lowlevel-parity.ts` | Low-level parity gate: every version of SDEV has the same low-level |
+| `node bin/sdevhost.mjs scripts\test-lowlevel.sdev` | Low-level SDEV parity suite — SDEV v2 over the hosted libraries. |
+| `node scripts/run-ts.mjs scripts\test-lsp.ts` | v1 file with problems: unclosed block, `=` instead of `be`, unclosed paren |
+| `node scripts/run-ts.mjs scripts\test-math.ts` |  |
+| `node scripts/run-ts.mjs scripts\test-matrix.ts` | matrix |
+| `node scripts\test-mcp-deployment.mjs` |  |
+| `node scripts/run-ts.mjs scripts\test-messages.ts` | @ts-expect-error plain JS module |
+| `node scripts/run-ts.mjs scripts\test-micro-brain-benchmarks.ts` |  |
+| `node scripts/run-ts.mjs scripts\test-ml-stdlib.ts` | ---- Node host bindings consumed by src/lang/builtins.ts ---- |
+| `node bin/sdevhost.mjs scripts\test-multi-language-features.sdev` | Multi-Language Parity Suite — authored in SDEV. |
+| `node scripts/run-ts.mjs scripts\test-multi-language-features.ts` | ── 1. String Interpolation (Phase 2, Item 10) ─────────────────────────────── |
+| `node scripts\test-native-arm64-sdev.mjs` | !/usr/bin/env node |
+| `node scripts\test-native-baremetal.mjs` | !/usr/bin/env node |
+| `node scripts/run-ts.mjs scripts\test-native-pe.ts` | 1. Binary structure verification |
+| `node scripts\test-native.mjs` | !/usr/bin/env node |
+| `node scripts/run-ts.mjs scripts\test-new-features-tdd.ts` | Interactive Notebook |
+| `node bin/sdevhost.mjs scripts\test-oce-classic.sdev` | OCE regression suite — classic sdev, for the browser and Python runtimes. |
+| `node scripts/run-ts.mjs scripts\test-oce-parity.ts` | OCE parity gate: the causal engine must give the same answers everywhere. |
+| `node bin/sdevhost.mjs scripts\test-oce.sdev` | OCE regression suite — authored in SDEV. |
+| `node scripts/run-ts.mjs scripts\test-parity.ts` | The agent parses the registry line-by-line. Validate the same file with a |
+| `node scripts/run-ts.mjs scripts\test-parser-literals.ts` | `val` and `const` stay usable as ordinary names. |
+| `node scripts/run-ts.mjs scripts\test-permissions.ts` | ── the header ── |
+| `node scripts/run-ts.mjs scripts\test-preset-dialect.ts` |  |
+| `node scripts/run-ts.mjs scripts\test-promote-lines.ts` | Day 1: a file in the user's own words; the AI read each line (as index.ts records it). |
+| `node scripts/run-ts.mjs scripts\test-python-parity.ts` | sdev:ai (`!#ai`) files: Python runs the raw file through its embedded copy of |
+| `node scripts/run-ts.mjs scripts\test-recording.ts` | ── recorder: lines are stamped when their newline arrives, whatever the chunking ── |
+| `node scripts/run-ts.mjs scripts\test-regex-guard.ts` | Catastrophic backtracking must stay blocked. |
+| `node scripts/run-ts.mjs scripts\test-registry.ts` |  |
+| `node scripts/run-ts.mjs scripts\test-sdev-engine.ts` | unsure lines fall back to the TypeScript engine |
+| `node bin/sdevhost.mjs scripts\test-self-codegen.sdev` | Self-hosted codegen end-to-end test — authored in SDEV. |
+| `node bin/sdevhost.mjs scripts\test-self-interpreter.sdev` | ============================================================================= |
+| `node bin/sdevhost.mjs scripts\test-self-lexer.sdev` | Self-hosted lexer test — authored in SDEV. |
+| `node bin/sdevhost.mjs scripts\test-self-parser.sdev` | Self-hosted expression parser test — authored in SDEV. |
+| `node bin/sdevhost.mjs scripts\test-self-toolchain.sdev` | Self-hosted toolchain round-trip — authored in SDEV. |
+| `node bin/sdevhost.mjs scripts\test-self-v1-compiler.sdev` | Self-hosted SDEV v1 compiler & toolchain verification — authored in SDEV. |
+| `node bin/sdevhost.mjs scripts\test-selfhosted-features-2.sdev` | ============================================================================= |
+| `node bin/sdevhost.mjs scripts\test-selfhosted-features.sdev` | ============================================================================= |
+| `node bin/sdevhost.mjs scripts\test-selfhosted-stdlib.sdev` | SDEV Self-Hosted Stdlib Test Suite — authored in SDEV. |
+| `node bin/sdevhost.mjs scripts\test-selfhosted-subsystems.sdev` | SDEV Self-Hosted Subsystems Test Suite — authored in SDEV. |
+| `node bin/sdevhost.mjs scripts\test-selfhosted-web.sdev` | ============================================================================= |
+| `node scripts\test-shapes.mjs` | !/usr/bin/env node |
+| `node bin/sdevhost.mjs scripts\test-shim-fixed-point.sdev` | Milestone 5l / Milestone A+B gate — shim fixed-point verification in SDEV. |
+| `node scripts/run-ts.mjs scripts\test-sim-coverage.ts` | Regressions: C++ `} else {` must not gain a stray `}` from the hardware reader, |
+| `node scripts/run-ts.mjs scripts\test-stats-parity.ts` | Statistics parity gate: the R-style data-science library must print the same |
+| `node bin/sdevhost.mjs scripts\test-stats.sdev` | Statistics & data-science suite — classic sdev, for the browser and Python runtimes. |
+| `node scripts/run-ts.mjs scripts\test-strip.ts` |  |
+| `node scripts/run-ts.mjs scripts\test-tasks.ts` |  |
+| `node scripts/run-ts.mjs scripts\test-translator.ts` | A Bulgarian dialect: `кажи` means say, `нека` means set. Those words are the |
+| `node scripts/run-ts.mjs scripts\test-transpile.ts` | Basic case |
+| `node bin/sdevhost.mjs scripts\test-typecheck.sdev` | ============================================================================= |
+| `node scripts/run-ts.mjs scripts\test-ui.ts` | Helper to call built-ins |
+| `node scripts/run-ts.mjs scripts\test-understander-docs.ts` |  |
+| `node scripts\test-v2-diagnostics.mjs` | SDEV v2 compiler rules added for the OCE work. |
+| `node scripts/run-ts.mjs scripts\test-views.ts` | eslint-disable-next-line @typescript-eslint/ban-ts-comment |
+| `node scripts/run-ts.mjs scripts\test-vm.ts` |  |
+| `node scripts\test-wasm-runtime.mjs` | Standalone Node harness: compile + run via the seed WASM. No browser. |
+| `node bin/sdevhost.mjs scripts\test-web-bundler.sdev` | ============================================================================= |
+| `node bin/sdevhost.mjs scripts\test-web-reactive.sdev` | ============================================================================= |
+| `node scripts/run-ts.mjs scripts\test-web.ts` |  |
+| `node scripts/run-ts.mjs scripts\test-why.ts` | 1. A small program: the chain is exactly the lines that fed the value. |
 
 
 ---

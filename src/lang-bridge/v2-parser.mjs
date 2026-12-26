@@ -298,7 +298,7 @@ export function parseProgram(tokens) {
     if (t.type === 'NUM') {
       p++;
       if (t.isFloat) return { k: 'fnum', v: t.value };
-      if (Number.isInteger(t.value)) return { k: 'num', v: t.value };
+      if (Number.isInteger(t.value)) return t.big === undefined ? { k: 'num', v: t.value } : { k: 'num', v: t.value, big: t.big };
       return { k: 'fnum', v: t.value };
     }
     if (t.type === 'STR') { p++; return { k: 'str', v: t.value }; }

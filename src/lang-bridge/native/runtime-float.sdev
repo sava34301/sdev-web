@@ -2,7 +2,9 @@
 # runtimes print (JavaScript's Number::toString — the shortest digits that
 # read back as the same double, the closest such, ties to even), num(text),
 # and the math functions. Compiled with every bare-metal program, like
-# runtime-common.sdev.
+# runtime-common.sdev, and with every x86-64 program that has floats
+# (codegen-x64.mjs keeps the functions it reaches and lowers peek/poke, the
+# bit_* operations, link_addr and __as_* itself, as __x_* intrinsics).
 #
 # A float is its IEEE-754 bits in a 64-bit word. Parameters arrive as plain
 # words: __as_float(w) reads one as a float, __as_bits(x) goes back (neither

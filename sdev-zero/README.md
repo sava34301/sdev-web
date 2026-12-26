@@ -93,7 +93,7 @@ Run from inside `sdev-zero/`:
 ./bin/sdev native [--v1] program.sdev -o program
 ./program
 
-# Compile to an SDEVC4 bytecode container and run it
+# Compile to an SDEVC5 bytecode container (SDEVC4 files still run) and run it
 ./bin/sdev compile [--v1] program.sdev -o program.sdevc
 ./bin/sdev run-bc program.sdevc
 

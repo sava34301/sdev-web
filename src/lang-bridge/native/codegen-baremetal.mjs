@@ -459,7 +459,8 @@ function emitExpr(e, em, locals, tys) {
   switch (e.k) {
     case 'num':
       if (!Number.isInteger(e.v)) throw unsupported('a fractional number', e.line);
-      em.imm(e.v);
+      // Past 2^53 a JS number has lost digits: use the lexer's exact value.
+      em.imm(e.big !== undefined && !Number.isSafeInteger(e.v) ? e.big : e.v);
       return;
     case 'fnum':
       em.imm(f64bits(e.v));

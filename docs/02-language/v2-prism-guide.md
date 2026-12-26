@@ -249,7 +249,7 @@ set E  to 2.718281828459045
 
 | Type    | Example                     | Notes                                   |
 | ------- | --------------------------- | --------------------------------------- |
-| number  | `42`, `-7`                  | 32-bit signed integers                  |
+| number  | `42`, `-7`                  | 64-bit signed integers                  |
 | float   | `3.14`, `-0.5`, `2.0`       | IEEE-754 doubles                        |
 | text    | `"hello"`, `'hello'`        | byte strings                            |
 | truth   | `true`, `false`             | compiled values — storable and passable |
@@ -259,8 +259,9 @@ set E  to 2.718281828459045
 
 ### Numbers
 
-Integer literals are 32-bit signed. All of `+ - * / %` work on them, and `/`
-is integer division:
+Integers are 64-bit signed, and arithmetic wraps around past
+9223372036854775807 as it does on the processor. All of `+ - * / %` work on
+them, and `/` is integer division:
 
 ```sdev
 say 7 / 2        # 3

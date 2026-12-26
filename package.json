@@ -31,6 +31,7 @@
     "test:python-parity": "node scripts/run-ts.mjs scripts/test-python-parity.ts",
     "test:oce-parity": "node scripts/run-ts.mjs scripts/test-oce-parity.ts",
     "test:lowlevel-parity": "node scripts/run-ts.mjs scripts/test-lowlevel-parity.ts",
+    "test:int64": "node scripts/test-int64.mjs",
     "test:lowlevel-docs": "node scripts/run-ts.mjs scripts/gen-lowlevel-reference.ts --check && node scripts/run-ts.mjs scripts/test-lowlevel-docs.ts",
     "cortex": "node scripts/run-ts.mjs src/lang/cortex/cli.ts",
     "test:cortex": "node scripts/run-ts.mjs scripts/test-cortex.ts",

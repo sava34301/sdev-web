@@ -213,6 +213,8 @@ export function translateToArm64(x64) {
       }
       case 'movzbq': {
         if (a === '%al') break; // setcc already wrote the whole register
+        const md = RE_MEM.exec(a);
+        if (md) { emit(`    ldrb w${reg(b).slice(1)}, [${reg(md[2])}, #${Number(md[1] || 0)}]`); break; }
         const mm = RE_IDX.exec(a);
         if (!mm) bad();
         const base = mm[2] ? reg(mm[2]) : 'xzr';
@@ -220,6 +222,24 @@ export function translateToArm64(x64) {
         const off = Number(mm[1] || 0);
         if (off >= 0 && off < 4096) emit(`    ldrb w${reg(b).slice(1)}, [x16, #${off}]`);
         else emit(...addImm('x16', 'x16', off), `    ldrb w${reg(b).slice(1)}, [x16]`);
+        break;
+      }
+      // The float runtime's peek/poke (codegen-x64.mjs `__x_*`): one address
+      // register, no offset; 32-bit loads zero-extend on both machines.
+      case 'movzwq': case 'movl': case 'movb': case 'movw': {
+        const W = { eax: 'w9', ecx: 'w3', cl: 'w3', cx: 'w3' };
+        const md = RE_MEM.exec(a), ms = RE_MEM.exec(b);
+        if (md && !md[1] && (op === 'movzwq' || op === 'movl') && RE_REG.test(b)) {
+          const dst = op === 'movl' ? W[b.slice(1)] : `w${reg(b).slice(1)}`;
+          if (!dst) bad();
+          emit(`    ${op === 'movl' ? 'ldr' : 'ldrh'} ${dst}, [${reg(md[2])}]`);
+          break;
+        }
+        if (ms && !ms[1] && op !== 'movzwq' && W[a.slice(1)]) {
+          emit(`    ${{ movb: 'strb', movw: 'strh', movl: 'str' }[op]} ${W[a.slice(1)]}, [${reg(ms[2])}]`);
+          break;
+        }
+        bad();
         break;
       }
       case 'leaq': {
@@ -244,6 +264,18 @@ export function translateToArm64(x64) {
       case 'xorq':
         if (a === b) emit(`    mov ${reg(b)}, #0`);
         else emit(`    eor ${reg(b)}, ${reg(b)}, ${reg(a)}`);
+        break;
+      case 'andq': emit(`    and ${reg(b)}, ${reg(b)}, ${reg(a)}`); break;
+      case 'orq': emit(`    orr ${reg(b)}, ${reg(b)}, ${reg(a)}`); break;
+      case 'notq': emit(`    mvn ${reg(a)}, ${reg(a)}`); break;
+      case 'xorl':
+        if (a !== '%eax' || b !== '%eax') bad();
+        emit('    mov x9, #0');
+        break;
+      // Shift counts are taken mod 64 on both machines (x86-64 masks %cl).
+      case 'shlq': case 'shrq':
+        if (a !== '%cl') bad();
+        emit(`    ${op === 'shlq' ? 'lsl' : 'lsr'} ${reg(b)}, ${reg(b)}, x3`);
         break;
       case 'negq': emit(`    neg ${reg(a)}, ${reg(a)}`); break;
       case 'sarq': emit(`    asr ${reg(b)}, ${reg(b)}, #${RE_IMM.exec(a)[1]}`); break;

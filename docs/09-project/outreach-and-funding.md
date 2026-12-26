@@ -111,7 +111,7 @@ Sava
 
 Body: 3 short paragraphs.
 1. What it is, plus a 6-line code sample in v2 Prism and the same program in Bulgarian.
-2. The interesting technical part: the compiler written in sdev reaches a byte-identical fixed point, runs on a 32-bit WASM seed VM, and emits libc-free x86-64 ELF and PE binaries. Dialects are pure `.sdev` files that translate deterministically to canonical v2.
+2. The interesting technical part: the compiler written in sdev reaches a byte-identical fixed point, runs on a WASM seed VM with 64-bit integers, and emits libc-free x86-64 ELF and PE binaries. Dialects are pure `.sdev` files that translate deterministically to canonical v2.
 3. An honest ask: "What would you want to see before trying it? I'm also looking for contributors. Here are good first issues: [link]."
 
 Stay in the comments for the first 2–3 hours and reply to everyone.

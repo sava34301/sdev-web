@@ -157,7 +157,7 @@ function runCortexSeedSync(
 
   const inst = new WebAssembly.Instance(ready.module, {
     env: {
-      host_say_i32: (n: number) => { out += `${n}\n`; },
+      host_say_i64: (n: bigint) => { out += `${n}\n`; },
       host_say_str: (ptr: number, len: number) => { out += readText(ptr, len) + '\n'; },
       host_say_f64: (x: number) => { out += `${x}\n`; },
       host_fmath: (op: number, a: number, b: number) => applyFmath(op, a, b),

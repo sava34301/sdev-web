@@ -145,7 +145,7 @@ async function lowerCortexInSeed(wasmModule, scriptPath) {
   };
   const inst = await WebAssembly.instantiate(wasmModule, {
     env: {
-      host_say_i32: (n) => { out += `${n}\n`; },
+      host_say_i64: (n) => { out += `${n}\n`; },
       host_say_str: (ptr, len) => { out += readText(ptr, len) + '\n'; },
       host_say_f64: (x) => { out += `${x}\n`; },
       host_fmath: (op, a, b) => applyFmath(op, a, b),
@@ -364,7 +364,7 @@ async function main() {
 
   const inst = await WebAssembly.instantiate(module, {
     env: {
-      host_say_i32: (n) => emit(String(n) + '\n'),
+      host_say_i64: (n) => emit(String(n) + '\n'),
       host_say_str: (ptr, len) => emit(decoder.decode(readSliceFromMemory(mem, ptr, len)) + '\n'),
       host_say_f64: (x) => emit(String(x) + '\n'),
       host_fmath: (op, a, b) => applyFmath(op, a, b),

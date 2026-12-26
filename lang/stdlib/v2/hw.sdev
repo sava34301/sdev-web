@@ -27,9 +27,9 @@
 # asm() has nothing to run without a CPU and does nothing here.
 #
 # Reads are zero-extended, as the hardware loads are, and memory nobody wrote
-# reads as 0. Native programs compute with 64-bit integers; the hosted seed VM
-# with 32-bit ones, so there a value of 2^31 or more (peek32 of 0xFFFFFFFF,
-# any peek64) wraps exactly like the VM's other arithmetic.
+# reads as 0. The hosted seed VM, x86-64 and bare metal all compute with 64-bit
+# integers, so peek64 of any value and peek32 of 0xFFFFFFFF read the same
+# everywhere; classic and Python runtimes are exact up to 2^53.
 
 use "lang/stdlib/v2/bits.sdev"
 
@@ -117,8 +117,8 @@ end
 # ---- bits ---------------------------------------------------------------------
 # Bit by bit with floor division, until both values are all zeros or all ones
 # (0 or -1): the bits above are copies of the signs. That gives the same
-# answer as the machine instruction at any word size — 32 bits on the seed VM,
-# 64 on x86-64.
+# answer as the machine instruction at any word size (64 bits on the seed VM,
+# x86-64 and bare metal).
 
 to hw_bit_of with x y op
   if op is 1
@@ -175,7 +175,7 @@ to bit_shl with a n
   return v
 end
 
-# The runtime's word size in bits (32 on the seed VM, 64 on x86-64), found once.
+# The runtime's word size in bits (64 on the seed VM and native code), found once.
 set hw_word to [0]
 
 to hw_word_bits

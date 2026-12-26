@@ -53,7 +53,7 @@ export function setSeedLoader(fn) {
 // The seed binary is a static asset served from `public/wasm/`. It is never
 // imported — the browser fetches it by URL, Node reads it off disk at
 // runtime — so no bundler ever pulls the binary into a JS chunk.
-// Code area of the seed VM: CODE_BASE 0x1C000 .. HEAP_BASE 0x100000.
+// Code area of the seed VM: CODE_BASE 0x1C000 .. STACK_BASE 0x100000.
 const CODE_MAX = 0x100000 - 0x1C000;
 
 const SEED_ASSET_PATH = '/wasm/sdev-seed' + '.wasm';
@@ -98,7 +98,7 @@ export async function compileWith(driver, userSrc, modules = null) {
   let allocStr;
   const inst = await WebAssembly.instantiate(wasmModule, {
     env: {
-      host_say_i32: (n) => dumped.push(n),
+      host_say_i64: (n) => dumped.push(Number(n)),
       host_say_str: (ptr, len) => {
         const msg = decoder.decode(readSliceFromMemory(mem, ptr, len));
         compilerErr = compilerErr ? `${compilerErr}\n${msg}` : msg;

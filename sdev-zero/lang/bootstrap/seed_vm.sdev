@@ -5,12 +5,15 @@
 # builders) written in 100% pure SDEV.
 
 # ---- Memory Layout Constants ----------------------------------------------
+# Cells are 8 bytes: 64-bit integers, or an address in the low 32 bits.
 # 0x00000..0x0FFFF: String pool (64 KiB, length-prefixed UTF-8 blobs)
-# 0x10000..0x13FFF: Global variable slots (256 slots * 4 bytes)
-# 0x14000..0x17FFF: Operand stack (u32 cells)
-# 0x18000..0x1BFFF: Call stack (frames of ret_ip, saved_fp, locals)
-# 0x1C000..0x2FFFF: Bytecode program (up to 80 KiB)
-# 0x30000..0x1FFFFFF: Bump-pointer heap (~31.8 MiB)
+# 0x10000..0x107FF: Global variable slots (256 slots * 8 bytes)
+# 0x10800..0x10FFF: Float-to-text scratch
+# 0x13000..0x13FFF: Exception handler stack (16-byte records)
+# 0x1C000..0xFFFFF: Bytecode program (up to 912 KiB)
+# 0x100000..0x13FFFF: Operand stack (8-byte cells)
+# 0x140000..0x1FFFFF: Call stack (frames of ret_ip, saved_fp, 8-byte locals)
+# 0x200000..: Bump-pointer heap, grown on demand
 
 to seed_mem_string_pool_base
   return 0
@@ -24,6 +27,11 @@ end
 
 to op_push_i32
   return 1
+end
+
+# PUSH_I64 <eight little-endian bytes>: an integer outside the i32 range.
+to op_push_i64
+  return 6
 end
 
 to op_push_str

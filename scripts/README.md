@@ -49,6 +49,7 @@ Build, release, documentation-generation, and verification test scripts for the 
 | `test-local-brain.ts` | Test Suite for Local Model Server (LM Studio, Ollama, llama.cpp, LocalAI). |
 | `test-lowlevel-docs.ts` | Runs every example in the low-level and bare-metal guides on every runtime its version has (QEMU when available) and compares the shown output. |
 | `test-lowlevel-parity.ts` | Low-level parity: the v2 suite against the classic suite on the browser and Python runtimes, the translated classic suite on the seed VM and x86-64. |
+| `test-int64.mjs` | 64-bit integers: one wraparound program on the seed VM, the zero-host C VM, x86-64 and both bare-metal targets, plus byte identity of the two v2 compilers. |
 | `test-math.ts` | TypeScript module (`test-math.ts`). |
 | `test-matrix.ts` | TypeScript module (`test-matrix.ts`). |
 | `test-mcp-deployment.mjs` | JavaScript/Node module (`test-mcp-deployment.mjs`). |

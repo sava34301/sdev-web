@@ -25,6 +25,9 @@ say peek64(base + 40)
 set _ to poke64(base + 48, 0x7654_3210)
 say peek64(base + 48)
 say peek32(base + 52)
+set _ to poke64(base + 56, 0x1_0000_0002)
+say peek64(base + 56)
+say peek32(base + 60)
 say barrier()
 say asm("nop")
 
@@ -37,6 +40,7 @@ say bit_shl(3, 4)
 say bit_shr(200, 3)
 say bit_and(0 - 8, 255)
 say bit_or(0 - 16, 3)
+say bit_shl(1, 40)
 
 # -- system registers and link addresses
 say sysreg_read("mstatus")

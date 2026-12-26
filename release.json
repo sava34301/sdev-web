@@ -1,5 +1,5 @@
 {
-  "version": "5.2.2",
+  "version": "5.3.1",
   "site": "https://web.sdev.codes",
-  "notes": "Personal dialects can rename every low-level word, fneg included, and dialect docs regenerate with the Hardware & memory group. Every low-level function is now checked on every runtime, suite and tool."
+  "notes": "x86-64 native binaries print floats exactly like the IDE and bare metal (shortest round-trip, Infinity and NaN included), and fsin/fcos/ftan/fexp/flog/fpow/num give bit-identical results everywhere."
 }

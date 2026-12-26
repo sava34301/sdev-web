@@ -190,7 +190,7 @@ All three print:
 
 - `poke8(buf + 4, 300)` keeps only the low 8 bits, so 44 is stored.
 - `bit_and`, `bit_or`, `bit_xor`, `bit_not`, `bit_shl` and `bit_shr` work on whole words.
-- **How big a number can be depends on where it runs**, not on the version: 64 bits on bare metal and in x86-64 programs, up to 2^53 in the browser and Python runtimes (classic and `sdev:ai`), and 32 bits on the seed VM that runs v2 in the IDE and in `sdev run`. A program that keeps its values, addresses and `poke64` data within 32 bits prints the same everywhere; `npm run test:lowlevel-parity` reports the difference for wider values.
+- **How big a number can be depends on where it runs**, not on the version: every v2 runtime — the seed VM that runs v2 in the IDE and in `sdev run`, `bin/sdev-vm`, x86-64 programs and bare metal — uses 64-bit integers that wrap around, while the browser and Python runtimes (classic and `sdev:ai`) are exact up to 2^53. A program whose values, addresses and `poke64` data stay within 2^53 prints the same everywhere; `npm run test:int64` checks that the 64-bit runtimes wrap identically.
 - `ram_take` memory is never freed. For memory you give back, build an [arena or pool](#arenas-and-pools) on top of it.
 - On bare metal, an address is a real address: `peek32(0x0900_0018)` reads the UART's flag register on QEMU's `virt` board. Hosted, any address works and starts as zero.
 - `barrier()` makes earlier reads and writes finish before later ones. `asm("…")`, `sysreg_read("name")`, `sysreg_write("name", v)` and `link_addr("symbol")` reach the processor directly; hosted runtimes simulate them so the same code runs (see the [reference](low-level-reference.md)).
