@@ -583,19 +583,25 @@ speak(f(4))
   { name: 'classic-timer', classic: true, src: CLASSIC_TICKS, out: 'irq 5\ntick 1\ntick 2\ntick 3\nwaited\ndone\n' },
 );
 
+// The virtual clock counts instructions (one per nanosecond) instead of
+// following the host's wall clock, and idle time is skipped. Timer interrupts,
+// and so preemption, then land at the same instruction in every run, so cases
+// such as atomics-race print the same thing however busy the machine is
+// (npm run bench:native boots the same way).
+const ICOUNT = ['-icount', 'shift=0,sleep=off'];
 const ARCHES = {
   aarch64: {
     generate: generateAsmAarch64,
     link: linkAarch64,
     qemu: 'qemu-system-aarch64',
-    args: (c, elf) => ['-M', c.machine || 'virt', '-cpu', 'cortex-a53', '-nographic', '-semihosting', '-monitor', 'none', '-kernel', elf],
+    args: (c, elf) => ['-M', c.machine || 'virt', '-cpu', 'cortex-a53', '-nographic', '-semihosting', '-monitor', 'none', ...ICOUNT, '-kernel', elf],
     hosted: true,
   },
   riscv64: {
     generate: generateAsmRiscv64,
     link: linkRiscv64,
     qemu: 'qemu-system-riscv64',
-    args: (c, elf) => ['-M', c.machine || 'virt', '-bios', 'none', '-nographic', '-monitor', 'none', '-kernel', elf],
+    args: (c, elf) => ['-M', c.machine || 'virt', '-bios', 'none', '-nographic', '-monitor', 'none', ...ICOUNT, '-kernel', elf],
     hosted: false,
     // RAM starts at 0x8000_0000 instead of 0x4000_0000.
     fix: (src) => src.replace(/0x4([14])([0-9a-f]{2})_/g, '0x8$1$2_'),

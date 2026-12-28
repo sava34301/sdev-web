@@ -29,6 +29,10 @@ import { generateAsmAarch64 } from '../src/lang-bridge/native/codegen-aarch64.mj
 import { generateAsmRiscv64 } from '../src/lang-bridge/native/codegen-riscv64.mjs';
 // @ts-expect-error plain JS modules
 import { linkAarch64, linkRiscv64, findToolchain } from '../src/lang-bridge/native/link-aarch64.mjs';
+// Count instructions instead of following the host's clock, as the bare-metal
+// suites and the benchmark do, so timer interrupts and preemption land at the
+// same place in every run, however busy the machine is.
+const ICOUNT = ['-icount', 'shift=0,sleep=off'];
 
 const ROOT = process.cwd();
 const FILES = process.argv.length > 2 ? process.argv.slice(2) : [
@@ -46,11 +50,11 @@ const has = (cmd: string, args = ['--version']) => spawnSync(cmd, args, { stdio:
 const MACHINES = {
   aarch64: {
     generate: generateAsmAarch64, link: linkAarch64, qemu: 'qemu-system-aarch64',
-    args: (elf: string) => ['-M', 'virt', '-cpu', 'cortex-a53', '-nographic', '-semihosting', '-monitor', 'none', '-kernel', elf],
+    args: (elf: string) => ['-M', 'virt', '-cpu', 'cortex-a53', '-nographic', '-semihosting', '-monitor', 'none', ...ICOUNT, '-kernel', elf],
   },
   riscv64: {
     generate: generateAsmRiscv64, link: linkRiscv64, qemu: 'qemu-system-riscv64',
-    args: (elf: string) => ['-M', 'virt', '-bios', 'none', '-nographic', '-monitor', 'none', '-kernel', elf],
+    args: (elf: string) => ['-M', 'virt', '-bios', 'none', '-nographic', '-monitor', 'none', ...ICOUNT, '-kernel', elf],
   },
 } as const;
 const canBoot = (arch: keyof typeof MACHINES) => Boolean(findToolchain({ arch })) && has(MACHINES[arch].qemu, ['-version']);
