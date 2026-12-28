@@ -58,6 +58,7 @@ type Engine = {
   memoryApplyLines: Callable;
   memoryLearnNames: Callable;
   promoteWords: Callable;
+  promoteLines: Callable;
   boardsUnmask: Callable;
   brainInstructions: Callable;
   brainInput: Callable;
@@ -109,6 +110,7 @@ function load(): Engine | false {
       memoryApplyLines: env.get('memory_apply_lines', 0) as Callable,
       memoryLearnNames: env.get('memory_learn_names', 0) as Callable,
       promoteWords: env.get('memory_promote_words', 0) as Callable,
+      promoteLines: env.get('memory_promote_lines', 0) as Callable,
       boardsUnmask: env.get('boards_unmask', 0) as Callable,
       brainInstructions: env.get('brain_instructions', 0) as Callable,
       brainInput: env.get('brain_input', 0) as Callable,
@@ -573,6 +575,21 @@ export function sdevPromoteWords(
     ];
     if (!Array.isArray(r) || r.length < 2) return null;
     return { names: r[0] ?? {}, synonyms: r[1] ?? {} };
+  } catch {
+    return null;
+  }
+}
+
+/** [[pattern, template, hits, example, exampleCanonical], …] from `memory_promote_lines`. */
+export function sdevPromoteLines(
+  entries: [string, string, number][],
+  minHits: number,
+): [string, string, number, string, string][] | null {
+  const e = load();
+  if (!e) return null;
+  try {
+    const r = e.promoteLines.call([entries, minHits], 0);
+    return Array.isArray(r) ? (r as [string, string, number, string, string][]) : null;
   } catch {
     return null;
   }

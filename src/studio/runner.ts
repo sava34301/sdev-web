@@ -43,6 +43,14 @@ import { stripBoardBlocks } from '@/lang/hardware/strip';
 import { lintSdevSource, type LintDiagnostic } from '@/lang/tools/linter';
 import { understand } from '@/lang/agent';
 import type { ApiTarget } from '@/lang/registry/api-registry';
+import {
+  createDependencyRecorder,
+  compareRuns,
+  parseOverride,
+  type DepGraph,
+  type Intervention,
+  type WhatIfReport,
+} from './why';
 
 // ============================================================
 // Types
@@ -81,6 +89,8 @@ export interface ChronoStep {
   resultValue?: string;
   /** Elapsed time in ms since execution start */
   elapsedMs: number;
+  /** Dependency events recorded up to and including this step (for "Why?") */
+  eventCount?: number;
 }
 
 export interface LiveLensEntry {
@@ -124,6 +134,10 @@ export interface StudioRunOptions {
   maxChronoSteps?: number;
   /** Source spoken language override */
   sourceLanguage?: string;
+  /** Replace a variable's first value while running ("What if?") */
+  interventions?: Intervention[];
+  /** Stop the run after this many evaluated nodes (guards "What if?" re-runs) */
+  maxNodes?: number;
 }
 
 export interface StudioRunResult {
@@ -148,6 +162,10 @@ export interface StudioRunResult {
   turtleState?: TurtleState;
   uiStates: UiState[];
   webStates: WebState[];
+  /** Dynamic dependency graph behind "Why?" and "What if?" */
+  why?: DepGraph;
+  /** Global user variables when the run ended */
+  finalVariables?: Record<string, string>;
 }
 
 // ============================================================
@@ -405,11 +423,24 @@ function executeWithTracing(
 
   try {
     const understood = understand(executableSource);
-    const traceTarget = understood.changed ? understood.source : executableSource;
-    const lexer = new Lexer(traceTarget);
-    tokens = lexer.tokenize();
-    const parser = new Parser(tokens);
-    ast = parser.parse();
+    // `!#ai` files come back translated but marked unchanged; they drop their
+    // `!#ai` line, so pad it back to keep step lines on the author's lines.
+    let traceTarget = understood.changed || understood.source !== executableSource ? understood.source : executableSource;
+    const missing = executableSource.split('\n').length - traceTarget.split('\n').length;
+    if (traceTarget !== executableSource && missing > 0 && /^\s*!#ai\b/m.test(executableSource)) {
+      traceTarget = '\n'.repeat(missing) + traceTarget;
+    }
+    const parse = (text: string): AST.Program => {
+      tokens = new Lexer(text).tokenize();
+      return new Parser(tokens).parse();
+    };
+    try {
+      ast = parse(traceTarget);
+    } catch (readingErr) {
+      // working code is traced exactly as written when the reading does not parse
+      if (traceTarget === executableSource) throw readingErr;
+      ast = parse(executableSource);
+    }
   } catch (err) {
     const durationMs = performance.now() - startTime;
     const errorMsg = err instanceof SdevError ? err.message : String(err);
@@ -482,13 +513,21 @@ function executeWithTracing(
   }
 
   let globalEnvRef: Environment | null = null;
+  const deps = createDependencyRecorder(outputs, options.interventions ?? []);
+  const maxNodes = options.maxNodes ?? Infinity;
+  let nodesSeen = 0;
   const traceHook: InterpreterTraceHook<number> = {
-    beforeNode: () => {
+    beforeNode: (node, env) => {
+      if (++nodesSeen > maxNodes) {
+        throw new SdevError(`Stopped after ${maxNodes} steps (the run may not finish with this value)`, node.line);
+      }
+      deps.before(node as AST.ASTNode as { type: string; line: number }, env);
       const prevOutputLen = outputs.length;
       lastOutputOnCurrentStep = null;
       return prevOutputLen;
     },
     afterNode: (node, env, result, prevOutputLen) => {
+      deps.after(node as AST.ASTNode as { type: string; line: number }, env, result);
       if (!TRACED_STATEMENT_TYPES.has(node.type) || node.line < 1) return;
       const lineIdx = node.line - 1;
       const codeLine = sourceLines[lineIdx] ?? '';
@@ -536,6 +575,7 @@ function executeWithTracing(
           resultValue:
             result !== null && result !== undefined ? formatShortValue(result) : undefined,
           elapsedMs: Number((performance.now() - startTime).toFixed(2)),
+          eventCount: deps.count(),
         });
       }
     },
@@ -565,6 +605,24 @@ function executeWithTracing(
     () => 0
   );
   uiBuiltins.forEach((fn, name) => globalEnv.define(name, fn));
+  // Outside a UI window `input` reads nothing while tracing: it prints its
+  // prompt and answers "" (as the console does without a keyboard), so a
+  // trace and its "What if?" re-run never stop on a browser prompt.
+  const uiInput = uiBuiltins.get('input') as { call: (args: unknown[], line: number) => unknown } | undefined;
+  globalEnv.define('input', {
+    type: 'builtin',
+    call: (args: unknown[], line: number) => {
+      if (uiInput && uiStates.length > 0 && uiStates[uiStates.length - 1].rootId != null) {
+        return uiInput.call(args, line);
+      }
+      if (args.length > 0) {
+        const promptText = String(args[0]);
+        outputs.push(promptText);
+        lastOutputOnCurrentStep = promptText;
+      }
+      return '';
+    },
+  });
 
   const webBuiltins = createWebBuiltins((st: WebState) => webStates.push(st));
   bindWebBuiltinsToEnv(globalEnv, webBuiltins, {
@@ -593,6 +651,8 @@ function executeWithTracing(
       turtleState: turtle,
       uiStates,
       webStates,
+      why: deps.graph,
+      finalVariables: captureEnvVariables(globalEnv, globalEnv, initialGlobals, {}).map,
     };
   } catch (err) {
     const durationMs = Number((performance.now() - startTime).toFixed(2));
@@ -614,6 +674,8 @@ function executeWithTracing(
       turtleState: turtle,
       uiStates,
       webStates,
+      why: deps.graph,
+      finalVariables: captureEnvVariables(globalEnv, globalEnv, initialGlobals, {}).map,
     };
   }
 }
@@ -688,4 +750,21 @@ export async function runStudioCodeAsync(
   }
 
   return traced;
+}
+
+/**
+ * "What if?": run the program as written and again with `name`'s first value
+ * replaced by `valueText` (read like an sdev literal), then report what changed.
+ */
+export function runWhatIf(
+  source: string,
+  name: string,
+  valueText: string,
+  options: StudioRunOptions = {},
+): { report: WhatIfReport; before: StudioRunResult; after: StudioRunResult } {
+  const value = parseOverride(valueText);
+  const base = { ...options, maxChronoSteps: options.maxChronoSteps ?? 600, maxNodes: options.maxNodes ?? 2_000_000 };
+  const before = executeWithTracing(source, base);
+  const after = executeWithTracing(source, { ...base, interventions: [{ name, value }] });
+  return { report: compareRuns(name, value, before, after), before, after };
 }

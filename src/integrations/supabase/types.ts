@@ -770,6 +770,7 @@ export type Database = {
           read_ct: number
         }[]
       }
+      record_dialect_install: { Args: { _dialect_id: string }; Returns: number }
       redeem_invite: { Args: { _code: string }; Returns: boolean }
     }
     Enums: {

@@ -3,7 +3,7 @@
 One binary with everything the web IDE can do.
 
 ```
-npm run cli:build      # -> bin/sdev.mjs (+ sdev-seed.wasm, runtime.s)
+npm run cli:build      # -> bin/sdev.mjs (+ sdev-seed.wasm, runtime.s, runtime-arm64.s)
 node bin/sdev.mjs help
 ```
 

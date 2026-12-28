@@ -1,6 +1,6 @@
 import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { understandAsync, promoteToDialect, loadMemory } from '@/lang/agent';
+import { understandAsync, promoteToDialect, promoteLines, loadMemory } from '@/lang/agent';
 import { memoryWordMap } from '@/lang/agent/memory';
 import { die, flag, runOptions, value } from '../args';
 import { explainAgent, prepareAsync, readSource, referencedNames } from '../pipeline';
@@ -44,10 +44,16 @@ export async function cmdAgent(sub: string | undefined, rest: string[]): Promise
     }
     case 'promote': {
       const name = rest.join(' ') || 'My way of writing';
-      const spec = promoteToDialect({ name, memory, rename: flag('--rename') });
+      const words = promoteToDialect({ name, memory, rename: flag('--rename') });
+      // whole lines the AI read, seen at least --min-hits times (default 2), become patterns
+      const minHits = Number(value('--min-hits') ?? 2) || 2;
+      const lines = promoteLines({ memory, base: words, minHits });
+      const spec = lines.spec;
       saveDialect(spec);
       const learned = Object.keys(spec.synonyms).length;
-      console.log(`dialect "${spec.meta.name}" (${spec.meta.slug}) created from ${learned} learned word groups.`);
+      console.log(`dialect "${spec.meta.name}" (${spec.meta.slug}) created from ${learned} learned word groups and ${lines.patterns.length} line patterns.`);
+      for (const r of lines.patterns) console.log(`  ${r.pattern}  ->  ${r.template}   (seen ${r.hits}x)`);
+      for (const r of lines.rejected) console.log(`  skipped ${r.pattern}: ${r.why}`);
       console.log(`activate it with: sdev dialect use ${spec.meta.slug}`);
       return;
     }

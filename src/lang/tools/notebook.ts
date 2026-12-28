@@ -136,3 +136,5 @@ export async function executeNotebook(
     totalDurationMs: performance.now() - t0,
   };
 }
+
+export * from './book';

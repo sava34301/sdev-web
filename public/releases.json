@@ -1,11 +1,12 @@
 {
   "version": "5.3.1",
-  "released": "2026-12-24T13:47:41.526Z",
+  "released": "2026-12-24T14:15:40.980Z",
   "notes": "x86-64 native binaries print floats exactly like the IDE and bare metal (shortest round-trip, Infinity and NaN included), and fsin/fcos/ftan/fexp/flog/fpow/num give bit-identical results everywhere.",
   "cli": {
     "url": "https://web.sdev.codes/downloads/sdev.mjs",
     "wasm": "https://web.sdev.codes/downloads/sdev-seed.wasm",
-    "runtime": "https://web.sdev.codes/downloads/runtime.s"
+    "runtime": "https://web.sdev.codes/downloads/runtime.s",
+    "runtimeArm64": "https://web.sdev.codes/downloads/runtime-arm64.s"
   },
   "vscode": {
     "url": "https://web.sdev.codes/downloads/sdev-language.vsix"

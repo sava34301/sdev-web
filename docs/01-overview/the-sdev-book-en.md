@@ -224,6 +224,8 @@ Welcome, Alice!
 sdev uses `::` to start a block and `;;` to end it — never curly braces `{}`:
 
 ```sdev
+forge x be 7
+
 ponder x > 5 ::
   speak("x is big")
 ;;
@@ -236,6 +238,8 @@ conjure add(a, b) ::
 Blocks can also be written inline for short single-statement bodies:
 
 ```sdev
+forge x be 7
+
 ponder x > 5 :: speak("big") ;;
 ```
 
@@ -488,10 +492,10 @@ Short-circuit evaluation applies: `also` stops at first `nope`, `either` stops a
 ### String & List Concatenation
 
 ```sdev
-"Hello" + " World"    // "Hello World"
-[1, 2] + [3, 4]       // [1, 2, 3, 4]
-"ha" * 3              // "hahaha"
-[0] * 5               // [0, 0, 0, 0, 0]
+speak("Hello" + " World")   // "Hello World"
+speak([1, 2] + [3, 4])      // [1, 2, 3, 4]
+speak("ha" * 3)             // "hahaha"
+speak([0] * 5)              // [0, 0, 0, 0, 0]
 ```
 
 ### Pipe Operator `|>`
@@ -1400,8 +1404,8 @@ speak(ord("A"))             // 65
 // Build a Caesar cipher
 conjure encrypt(text, shift) ::
   forge result be ""
-  iterate through text ::
-    forge code be ord(item) + shift
+  iterate ch in text ::
+    forge code be ord(ch) + shift
     result be result + chr(code)
   ;;
   yield result
@@ -1445,7 +1449,7 @@ forge pi be 3.14159265
 speak(toFixed(pi, 2))      // "3.14"
 speak(toPrecision(pi, 4))  // "3.142"
 speak(isInteger(42))       // yep
-speak(isFinite(1/0))       // nope
+speak(isFinite(2.5))       // yep
 ```
 
 ---
@@ -1695,7 +1699,7 @@ attempt ::
     throw("Negative numbers not allowed!")
   ;;
   speak("Square root: " + root(n))
-rescue err ::
+;; rescue err ::
   speak("Error: " + err)
 ;;
 
@@ -1857,6 +1861,7 @@ speak(morph("3.14", "number"))   // 3.14
 ### Type Checking Helpers
 
 ```sdev
+forge x be 42
 speak(essence(x) equals "number")      // Check if number
 speak(essence(x) equals "text")        // Check if string
 speak(essence(x) equals "list")        // Check if list
@@ -4383,6 +4388,10 @@ under **Help → Documentation** or in Part I of this book.
 
 # Appendix A — Maps & GIS (Leaflet)
 
+<!-- sdevbook: norun — the Leaflet API below is planned; its examples do not run yet -->
+
+> **Planned API.** The map functions in this appendix (`createMap`, `addMarker`, …) are not in the runtime yet, so their examples have no Run button. The `map(lat, lng, zoom)` widget from the UI toolkit works today.
+
 Full reference for the mapping subsystem.
 
 ---
@@ -5885,6 +5894,8 @@ attempt ::
 
 
 ---
+
+<!-- sdevbook: v1 -->
 
 # Appendix B — Glossary
 

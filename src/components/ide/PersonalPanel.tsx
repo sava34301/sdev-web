@@ -17,6 +17,7 @@ import { checksum, readSignature, stripSignature } from '@/lang/dialect/signatur
 import { extractDialectDirective } from '@/lang/dialect/sdev-format';
 import type { DialectSpec } from '@/lang/dialect/spec';
 import { downloadText } from '@/lib/download';
+import { PromoteReadings } from './PromoteReadings';
 
 
 interface Props {
@@ -46,7 +47,7 @@ function readAutoAdapt(): boolean {
 }
 
 export function PersonalPanel({ content, onReplaceContent, understoodSource, onUnderstand }: Props) {
-  const { dialects, activeSlug, activate, install } = useDialects();
+  const { dialects, activeSlug, activate, install, save } = useDialects();
   const [reference, setReference] = useState('');
   const [libRef, setLibRef] = useState('');
   const [libs, setLibs] = useState<LibraryBundle[]>(() => cachedLibraries());
@@ -415,6 +416,16 @@ export function PersonalPanel({ content, onReplaceContent, understoodSource, onU
           <Button asChild size="sm" variant="outline" className="h-7 flex-1 text-xs"><Link to="/explore">Explore</Link></Button>
         </div>
       </section>
+
+      <PromoteReadings
+        content={content}
+        understoodSource={understoodSource}
+        onUnderstand={onUnderstand}
+        active={active}
+        ownDialect={Boolean(active && dialects.some((d) => d.meta.slug === active.meta.slug))}
+        save={save}
+        activate={activate}
+      />
 
       {/* Libraries ------------------------------------------------------ */}
       <section className="p-3 space-y-2 border-b border-border/40">

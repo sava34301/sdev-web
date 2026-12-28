@@ -1,0 +1,241 @@
+# ============================================================
+# SDEV IDE Intelligence — Concept map & "what to learn next"
+# (lang/ide/concepts.sdev, used by intelligence.sdev)
+#
+# The bridge (src/lang/tools/concepts.ts) reads a file with the parser and
+# hands over its facts, one string each: AST node types ("IfStatement"),
+# called names ("call:speak"), operators ("op:*") and token kinds
+# ("tok:PIPE"). A v2 file, which the v1 parser does not read, arrives with
+# no facts and is read line by line here instead; so is a v1 file that does
+# not parse yet (lines are trimmed, so comments never start with a keyword).
+# ============================================================
+
+use "lang/stdlib/v2/text.sdev"
+
+# The concepts in teaching order.
+to concept_ids
+  return ["output", "variables", "math", "text", "conditions", "loops", "lists", "functions", "returns", "tomes", "lambdas", "ternary", "errors", "classes", "pipes", "v2"]
+end
+
+to concept_has with items x
+  set n to length(items)
+  set i to 0
+  while i < n
+    if items[i] is x
+      return 1
+    end
+    set i to i + 1
+  end
+  return 0
+end
+
+# Does the file use concept `id`? facts: list of strings; lines: trimmed source lines.
+to concept_used with id facts lines
+  if id is "output"
+    if concept_has(facts, "call:speak") or concept_has(facts, "call:say") or concept_has(facts, "call:print") or concept_has(facts, "call:shout") or concept_has(facts, "call:whisper")
+      return 1
+    end
+    return concept_line_starts(lines, "say ") or concept_line_starts(lines, "speak(")
+  end
+  if id is "variables"
+    if concept_has(facts, "LetStatement") or concept_has(facts, "AssignStatement") or concept_has(facts, "AugAssignStatement")
+      return 1
+    end
+    return concept_line_starts(lines, "set ") or concept_line_starts(lines, "forge ")
+  end
+  if id is "math"
+    if concept_has(facts, "op:*") or concept_has(facts, "op:/") or concept_has(facts, "op:-") or concept_has(facts, "op:%") or concept_has(facts, "op:^") or concept_has(facts, "op:**")
+      return 1
+    end
+    return concept_line_has(lines, " * ") or concept_line_has(lines, " / ") or concept_line_has(lines, " - ")
+  end
+  if id is "text"
+    if concept_has(facts, "StringLiteral") or concept_has(facts, "FStringExpr")
+      return 1
+    end
+    return concept_line_has(lines, "\"")
+  end
+  if id is "conditions"
+    if concept_has(facts, "IfStatement")
+      return 1
+    end
+    return concept_line_starts(lines, "if ") or concept_line_starts(lines, "ponder ")
+  end
+  if id is "loops"
+    if concept_has(facts, "WhileStatement") or concept_has(facts, "ForEachStatement") or concept_has(facts, "ForInStatement")
+      return 1
+    end
+    return concept_line_starts(lines, "while ") or concept_line_starts(lines, "for ") or concept_line_starts(lines, "repeat ") or concept_line_starts(lines, "iterate ") or concept_line_starts(lines, "cycle ")
+  end
+  if id is "lists"
+    if concept_has(facts, "ArrayLiteral")
+      return 1
+    end
+    return concept_line_has(lines, "[")
+  end
+  if id is "functions"
+    if concept_has(facts, "FuncDeclaration")
+      return 1
+    end
+    return concept_line_starts(lines, "to ") or concept_line_starts(lines, "conjure ")
+  end
+  if id is "returns"
+    if concept_has(facts, "ReturnStatement")
+      return 1
+    end
+    return concept_line_starts(lines, "return") or concept_line_starts(lines, "yield ")
+  end
+  if id is "tomes"
+    if concept_has(facts, "DictLiteral")
+      return 1
+    end
+    return concept_line_has(lines, "tome(")
+  end
+  if id is "lambdas"
+    return concept_has(facts, "LambdaExpr")
+  end
+  if id is "ternary"
+    return concept_has(facts, "TernaryExpr")
+  end
+  if id is "errors"
+    if concept_has(facts, "TryStatement") or concept_has(facts, "RaiseStatement")
+      return 1
+    end
+    return concept_line_starts(lines, "try") or concept_line_starts(lines, "throw ") or concept_line_starts(lines, "attempt")
+  end
+  if id is "classes"
+    if concept_has(facts, "ClassDeclaration")
+      return 1
+    end
+    return concept_line_starts(lines, "kind ") or concept_line_starts(lines, "essence ")
+  end
+  if id is "pipes"
+    if concept_has(facts, "tok:PIPE")
+      return 1
+    end
+    return concept_line_has(lines, "|>")
+  end
+  if id is "v2"
+    return concept_line_starts(lines, "#!sdev v2")
+  end
+  return 0
+end
+
+to concept_line_starts with lines prefix
+  set n to length(lines)
+  set i to 0
+  while i < n
+    if text_starts_with(lines[i], prefix)
+      return 1
+    end
+    set i to i + 1
+  end
+  return 0
+end
+
+to concept_line_has with lines part
+  set n to length(lines)
+  set i to 0
+  while i < n
+    set line to lines[i]
+    if not text_starts_with(line, "#") and not text_starts_with(line, "//")
+      if index_of(line, part) >= 0
+        return 1
+      end
+    end
+    set i to i + 1
+  end
+  return 0
+end
+
+# The concepts a file uses, in teaching order.
+to ide_concepts with facts source
+  set raw to split(source, "\n")
+  set lines to []
+  set k to 0
+  while k < length(raw)
+    set lines to lines + [text_trim(raw[k])]
+    set k to k + 1
+  end
+  # A v2 file is read by its lines only; the v1 parser's facts do not apply.
+  set use_facts to facts
+  if concept_line_starts(lines, "#!sdev v2")
+    set use_facts to []
+  end
+  set ids to concept_ids()
+  set out to []
+  set i to 0
+  while i < length(ids)
+    if concept_used(ids[i], use_facts, lines)
+      set out to out + [ids[i]]
+    end
+    set i to i + 1
+  end
+  return out
+end
+
+# The first concept in teaching order that `known` does not hold yet ("" when all are known).
+to ide_concept_next with known
+  set ids to concept_ids()
+  set i to 0
+  while i < length(ids)
+    if not concept_has(known, ids[i])
+      return ids[i]
+    end
+    set i to i + 1
+  end
+  return ""
+end
+
+# [label, one line on why it matters, a short v1 example]
+to ide_concept_info with id
+  if id is "output"
+    return ["Output", "Show a value with speak.", "speak(\"Hello!\")"]
+  end
+  if id is "variables"
+    return ["Variables", "Give a value a name with forge, change it with be.", "forge score be 0\nscore be score + 10\nspeak(score)"]
+  end
+  if id is "math"
+    return ["Math", "Numbers work with + - * / and %.", "forge area be 3 * 4\nspeak(area / 2)"]
+  end
+  if id is "text"
+    return ["Text", "Join text with + and turn numbers into text with morph.", "forge name be \"Ada\"\nspeak(\"Hi, \" + name + \"!\")"]
+  end
+  if id is "conditions"
+    return ["Conditions", "ponder runs a block only when something is true.", "forge age be 15\nponder age >= 13 ::\n  speak(\"teen\")\n;; otherwise ::\n  speak(\"kid\")\n;;"]
+  end
+  if id is "loops"
+    return ["Loops", "iterate runs a block for every item; cycle repeats while something is true.", "iterate n in [1, 2, 3] ::\n  speak(n * n)\n;;"]
+  end
+  if id is "lists"
+    return ["Lists", "Keep many values in order in [ ].", "forge fruit be [\"apple\", \"pear\"]\nspeak(fruit[0])"]
+  end
+  if id is "functions"
+    return ["Functions", "conjure names a piece of work so you can reuse it.", "conjure greet(who) ::\n  speak(\"Hello, \" + who)\n;;\ngreet(\"Ada\")"]
+  end
+  if id is "returns"
+    return ["Return values", "yield hands a result back to whoever called the function.", "conjure square(n) ::\n  yield n * n\n;;\nspeak(square(7))"]
+  end
+  if id is "tomes"
+    return ["Tomes (dictionaries)", "Look values up by name in { }.", "forge ages be {\"ada\": 36, \"alan\": 41}\nspeak(ages[\"ada\"])"]
+  end
+  if id is "lambdas"
+    return ["Lambdas", "A tiny function written inline with ->.", "forge double be (x) -> x * 2\nspeak(double(21))"]
+  end
+  if id is "ternary"
+    return ["Choose a value", "cond ~ a : b picks a when cond is true, else b.", "forge n be 7\nspeak(n > 5 ~ \"big\" : \"small\")"]
+  end
+  if id is "errors"
+    return ["Errors", "attempt runs code that may fail; rescue handles the failure.", "attempt ::\n  hurl(\"oops\")\n;; rescue err ::\n  speak(\"caught: \" + err)\n;;"]
+  end
+  if id is "classes"
+    return ["Kinds (classes)", "essence describes a kind of thing with its own data and actions.", "essence Dog ::\n  conjure init(self, name) ::\n    self.name be name\n  ;;\n  conjure bark(self) ::\n    speak(self.name + \" says woof\")\n  ;;\n;;\nDog(\"Rex\").bark()"]
+  end
+  if id is "pipes"
+    return ["Pipes", "x |> f passes x to f, so steps read left to right.", "conjure double(x) ::\n  yield x * 2\n;;\nspeak(5 |> double)"]
+  end
+  if id is "v2"
+    return ["sdev v2", "The same ideas in plain words: set, to, if, end. Use Level up to see your own file in v2.", "#!sdev v2\nset total to 3 * 4\nsay total"]
+  end
+  return [id, "", ""]
+end

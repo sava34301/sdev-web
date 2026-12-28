@@ -1,5 +1,6 @@
 import { requireUser } from '../_shared/auth.ts';
-import { aiKey, aiUrl, aiHeaders, aiModel, AI_NOT_CONFIGURED } from '../_shared/ai.ts';
+import { aiKey, AI_NOT_CONFIGURED } from '../_shared/ai.ts';
+import { chatResponse, aiFailure } from '../_shared/ai-stream.ts';
 import { corsHeaders, handleCors, errorResponse } from '../_shared/http.ts';
 import { SDEV_INTERNALS } from '../_shared/sdev-internals.ts';
 
@@ -284,36 +285,16 @@ Deno.serve(async (req) => {
 
     if (!aiKey()) return errorResponse(AI_NOT_CONFIGURED, 500);
 
-    const response = await fetch(aiUrl('/chat/completions'), {
-      method: "POST",
-      headers: aiHeaders(),
-      body: JSON.stringify({
-        model: aiModel("google/gemini-3-flash-preview"),
-        messages: [
-          { role: "system", content: SDEV_SYSTEM_PROMPT },
-          ...messages,
-        ],
-        stream: true,
-      }),
-    });
-
-    if (!response.ok) {
-      if (response.status === 429) {
-        return errorResponse("Rate limit exceeded. Please try again in a moment.", 429);
-      }
-      if (response.status === 402) {
-        return errorResponse("AI usage limit reached. Please add credits.", 402);
-      }
-      const errorText = await response.text();
-      console.error("AI gateway error:", response.status, errorText);
-      throw new Error(`AI gateway error: ${response.status}`);
-    }
+    const response = await chatResponse([
+      { role: 'system', content: SDEV_SYSTEM_PROMPT },
+      ...messages,
+    ]);
 
     return new Response(response.body, {
       headers: { ...corsHeaders, "Content-Type": "text/event-stream" },
     });
   } catch (error) {
-    console.error("Chat error:", error);
-    return errorResponse(error instanceof Error ? error.message : "Chat failed", 500);
+    const failure = aiFailure(error);
+    return errorResponse(failure.message, failure.status);
   }
 });

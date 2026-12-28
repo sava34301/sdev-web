@@ -1,5 +1,7 @@
 # sdev v2 "Prism"
 
+<!-- sdevbook: v2 — code cells on this page are sdev v2 even without a #!sdev v2 line -->
+
 ## Complete Documentation, Tutorial & Reference Guide
 
 ---

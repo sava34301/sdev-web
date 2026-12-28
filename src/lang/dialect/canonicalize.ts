@@ -12,6 +12,7 @@
  */
 import type { DialectSpec } from './spec';
 import { DEFAULT_STYLE, preludeSource } from './spec';
+import { applyLinePatterns, compiledPatterns } from './patterns';
 import { CATALOG_WORDS } from './catalog';
 import { getDialectRunner } from './dialect-runner';
 import { extractDialectDirective } from './sdev-format';
@@ -258,8 +259,20 @@ export function canonicalize(source: string, spec: DialectSpec, opts: Canonicali
   const unitSuffixes = Boolean(spec.enabledFeatures?.includes('unit-suffixes'));
   const diagnostics: DialectFeatureDiagnostic[] = [];
 
+  const patterns = compiledPatterns(spec.patterns);
   const lines = source.split('\n').map((raw, idx) => {
-    const masked = mask(splitLine(raw, marker));
+    const segs = splitLine(raw, marker);
+    if (patterns.length) {
+      // A whole-line pattern gives canonical sdev directly (no word mapping after it).
+      const code = segs.filter((s) => s.kind !== 'comment').map((s) => s.text).join('');
+      const hit = applyLinePatterns(code, patterns);
+      if (hit !== null) {
+        const comment = segs.find((s) => s.kind === 'comment');
+        const indent = /^\s*/.exec(raw)![0];
+        return `${indent}${hit}${comment ? ` #${comment.text.slice(marker.length)}` : ''}`.replace(/\s+$/, '');
+      }
+    }
+    const masked = mask(segs);
     const { strings } = masked;
     let line = masked.line;
     let commentBody = masked.comment === null ? null : masked.comment.slice(marker.length);

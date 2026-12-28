@@ -191,6 +191,7 @@ export function senseFile(source: string, extra?: Map<string, Intent>, known?: R
   }
   const reasons: string[] = [];
   const lines = source.split('\n');
+  const defined = new Set([...definedNames(source)].map((n) => n.toLowerCase()));
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].trim();
@@ -201,7 +202,10 @@ export function senseFile(source: string, extra?: Map<string, Intent>, known?: R
       reasons.push(`line ${i + 1}: a calculation asked for in words`);
       continue;
     }
-    if ((NON_CANONICAL_HEAD.has(head) && !isSdevWord(head, line)) || extra?.has(head)) {
+    // `result be result + ch` assigns the file's own variable `result`; it is
+    // not the word `result` (return) written another way.
+    const ownVariable = defined.has(head) && /^[\p{L}_][\p{L}\p{N}_]*\s*(?:be\b|=(?!=)|[+\-*/]=|\[|\.)/iu.test(line);
+    if (((NON_CANONICAL_HEAD.has(head) && !isSdevWord(head, line)) || extra?.has(head)) && !ownVariable) {
       reasons.push(`line ${i + 1}: "${head}" is not canonical sdev`);
       continue;
     }

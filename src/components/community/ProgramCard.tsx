@@ -5,6 +5,7 @@ import { CanvasPanel } from '@/components/CanvasPanel';
 import { WebPreviewPanel } from '@/components/ide/WebPreviewPanel';
 import { SdevCode } from '@/components/home/SdevCode';
 import { openInIde, runSdevAsync, editionLabel, type RunResult } from '@/components/home/engine';
+import { PermissionNotice, grantsOf } from '@/components/community/PermissionNotice';
 
 export interface ShowcaseProgram {
   id: string;
@@ -14,6 +15,8 @@ export interface ShowcaseProgram {
   href?: string;
   views?: number;
   featured?: boolean;
+  /** Shared by someone (not an official example): runs only with what its `// needs` header declares. */
+  shared?: boolean;
 }
 
 const isGraphics = (code: string) => /\b(canvas|turtle|forward|circle|rect|clear)\s*\(/.test(code);
@@ -43,7 +46,7 @@ export function ProgramCard({ p, index }: { p: ShowcaseProgram; index: number })
   const run = async () => {
     setBusy(true);
     try {
-      setRes(await runSdevAsync(p.code));
+      setRes(await runSdevAsync(p.code, p.shared ? { permissions: grantsOf(p.code) } : {}));
     } finally {
       setBusy(false);
     }
@@ -76,6 +79,7 @@ export function ProgramCard({ p, index }: { p: ShowcaseProgram; index: number })
         <SdevCode code={preview} className="max-h-64 overflow-hidden p-4 text-[12px]" />
         <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-[hsl(var(--background))] to-transparent" />
       </div>
+      {p.shared && <div className="mx-3 mt-3"><PermissionNotice code={p.code} compact /></div>}
       {res && (
         <div data-testid={`showcase-result-${p.id}`} className="mx-3 mt-3 overflow-hidden rounded-xl border border-border bg-background">
           {res.web?.produced && <MiniBrowser web={res.web} />}

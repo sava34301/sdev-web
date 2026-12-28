@@ -1,9 +1,9 @@
 import { useRef, useEffect, useImperativeHandle, forwardRef, useMemo } from 'react';
-import { EditorState, Compartment, StateEffect, type Extension } from '@codemirror/state';
+import { EditorState, Compartment, StateEffect, StateField, RangeSetBuilder, type Extension } from '@codemirror/state';
 import {
   EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter,
   highlightSpecialChars, drawSelection, dropCursor, rectangularSelection,
-  crosshairCursor, tooltips, hoverTooltip,
+  crosshairCursor, tooltips, hoverTooltip, Decoration, type DecorationSet,
 } from '@codemirror/view';
 import {
   defaultKeymap, history, historyKeymap, indentWithTab,
@@ -33,7 +33,32 @@ export interface IdeEditorHandle {
   format: () => void;
   insertAtCursor: (text: string) => void;
   getWordAtCursor?: () => string | null;
+  /** mark lines (1-based), e.g. the chain behind a debugger "Why?"; [] clears */
+  highlightLines?: (lines: number[]) => void;
 }
+
+/* ── highlighted lines (debugger "Why?" chains) ────────────────────── */
+
+const setHighlightedLines = StateEffect.define<number[]>();
+const highlightedLineMark = Decoration.line({ class: 'cm-sdev-why-line' });
+const highlightedLinesField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(deco, tr) {
+    let next = deco.map(tr.changes);
+    for (const e of tr.effects) {
+      if (!e.is(setHighlightedLines)) continue;
+      const builder = new RangeSetBuilder<Decoration>();
+      const doc = tr.state.doc;
+      for (const n of [...new Set(e.value)].filter((l) => l >= 1 && l <= doc.lines).sort((a, b) => a - b)) {
+        const at = doc.line(n).from;
+        builder.add(at, at, highlightedLineMark);
+      }
+      next = builder.finish();
+    }
+    return next;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
 
 interface Props {
   value: string;
@@ -304,6 +329,7 @@ function makeTheme(fontSize: number, fontFamily: string): Extension {
     },
     '.cm-sdev-hover-doc': { fontSize: '11px', color: 'hsl(var(--muted-foreground))', lineHeight: '1.5' },
     '.cm-lint-marker': { width: '0.8em', height: '0.8em' },
+    '.cm-sdev-why-line': { backgroundColor: 'hsl(var(--primary) / 0.12)', boxShadow: 'inset 2px 0 0 hsl(var(--primary))' },
     '.cm-diagnostic': { fontFamily: "'JetBrains Mono', monospace", fontSize: '11px' },
   });
 }
@@ -360,6 +386,7 @@ export const CodeMirrorEditor = forwardRef<IdeEditorHandle, Props>(function Code
         lintGutter(),
         tooltips({ position: 'absolute' }),
         sdevHover,
+        highlightedLinesField,
         sdevLanguage,
         syntaxHighlighting(sdevHighlight, { fallback: true }),
         keymap.of([
@@ -461,6 +488,9 @@ export const CodeMirrorEditor = forwardRef<IdeEditorHandle, Props>(function Code
         scrollIntoView: true,
       });
       view.focus();
+    },
+    highlightLines(lines: number[]) {
+      viewRef.current?.dispatch({ effects: setHighlightedLines.of(lines) });
     },
     focus() { viewRef.current?.focus(); },
     openFind() { const v = viewRef.current; if (v) { openSearchPanel(v); } },

@@ -34,13 +34,13 @@ function staticDependencies(entry: string, visited = new Set<string>()): Set<str
 const startup = new Set([...staticDependencies('src/App.tsx'), ...staticDependencies('src/pages/IDE.tsx')]);
 for (const deferred of [
   'src/pages/Index.tsx', 'src/lang/runtime/interpreter.ts', 'src/lang/runtime/compiler.ts',
-  'src/lang/stdlib/web.ts', 'src/lang/hardware/understand.ts',
+  'src/lang/stdlib/web.ts', 'src/lang/hardware/understand.ts', 'src/lang/views/blocks.ts', 'src/lang/views/sync.ts',
   'src/components/ide/HardwarePanel.tsx', 'src/components/ide/IdeAssistantPanel.tsx',
   'src/components/ide/TimeTravelDebugger.tsx', 'src/components/ide/LiveScratchpadPanel.tsx',
   'src/components/CompilerPanel.tsx', 'src/components/CodeTranslator.tsx',
   ...['PersonalPanel', 'IdeCommandPalette', 'IdeSearchPanel', 'IdeSettingsPanel',
     'IdeOutline', 'RuntimeExplorerPanel', 'LiveClassroomPanel', 'WasiComponentDialog',
-    'GitHubPushDialog', 'AppPreviewPanel', 'WebPreviewPanel', 'IdeExamplesPanel']
+    'GitHubPushDialog', 'AppPreviewPanel', 'WebPreviewPanel', 'IdeExamplesPanel', 'ProgramViewsPanel']
     .map(name => `src/components/ide/${name}.tsx`),
 ]) {
   assert.equal(startup.has(path.resolve(deferred)), false, `${deferred} must not block opening the editor`);

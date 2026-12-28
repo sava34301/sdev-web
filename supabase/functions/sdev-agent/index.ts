@@ -1,4 +1,5 @@
-import { aiKey, aiUrl, aiHeaders, aiModel, usingOwnProvider, AI_NOT_CONFIGURED } from '../_shared/ai.ts';
+import { aiKey, AI_NOT_CONFIGURED } from '../_shared/ai.ts';
+import { understandingText, aiFailure } from '../_shared/ai-stream.ts';
 import { requireUser } from '../_shared/auth.ts';
 import { corsHeaders, handleCors, jsonResponse, errorResponse } from '../_shared/http.ts';
 
@@ -180,72 +181,12 @@ Deno.serve(async (req) => {
       : 'Return the whole program as canonical sdev.',
   ].join('\n');
 
-  const res = await fetch(aiUrl('/responses'), {
-    method: 'POST',
-    headers: aiHeaders(),
-    body: JSON.stringify({
-      model: aiModel('openai/gpt-6-astra'),
-      stream: true,
-      instructions: body.format === 'ai' ? SYSTEM + AI_DIALECT : SYSTEM,
-      input: user,
-      ...(usingOwnProvider() && !Deno.env.get('SDEV_AI_REASONING') ? {} : { reasoning: { effort: Deno.env.get('SDEV_AI_REASONING') || 'low' } }),
-      text: {
-        format: {
-          type: 'json_schema',
-          name: 'canonical_sdev',
-          strict: true,
-          schema: {
-            type: 'object',
-            additionalProperties: false,
-            properties: {
-              canonical: { type: 'string', description: 'the whole program as canonical sdev' },
-              notes: { type: ['string', 'null'], description: 'one short sentence about what was assumed' },
-            },
-            required: ['canonical', 'notes'],
-          },
-        },
-      },
-    }),
-  });
-
-  if (!res.ok || !res.body) {
-    const text = res.body ? await res.text() : '';
-    const status = res.status;
-    const message = status === 402
-      ? 'AI credits are exhausted for this workspace — the agent will keep working offline with rules and memory.'
-      : status === 429
-        ? 'The agent is rate limited right now — try again in a moment.'
-        : `The agent could not reach the model (${status}): ${text.slice(0, 300)}`;
-    const retryAfter = res.headers.get('Retry-After');
-    return errorResponse(message, status || 500, retryAfter ? { 'Retry-After': retryAfter } : {});
-  }
-
-  // Reasoning models must stream; accumulate the answer server-side.
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  let answer = '';
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const parts = buffer.split('\n\n');
-    buffer = parts.pop() ?? '';
-    for (const part of parts) {
-      for (const line of part.split('\n')) {
-        if (!line.startsWith('data:')) continue;
-        const payload = line.slice(5).trim();
-        if (!payload || payload === '[DONE]') continue;
-        try {
-          const event = JSON.parse(payload);
-          if (event.type === 'response.output_text.delta' && typeof event.delta === 'string') answer += event.delta;
-          else if (event.type === 'response.completed' && typeof event.response?.output_text === 'string' && !answer) {
-            answer = event.response.output_text;
-          }
-        } catch { /* keep reading */ }
-      }
-    }
+  let answer: string;
+  try {
+    answer = await understandingText(body.format === 'ai' ? SYSTEM + AI_DIALECT : SYSTEM, user);
+  } catch (error) {
+    const failure = aiFailure(error);
+    return errorResponse(failure.message, failure.status);
   }
 
   let reply: { canonical?: string; notes?: string | null } = {};

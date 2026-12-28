@@ -1,5 +1,9 @@
 # sdev Leaflet Documentation
 
+<!-- sdevbook: norun — the Leaflet API below is planned; its examples do not run yet -->
+
+> **Planned API.** The map functions in this appendix (`createMap`, `addMarker`, …) are not in the runtime yet, so their examples have no Run button. The `map(lat, lng, zoom)` widget from the UI toolkit works today.
+
 ## Interactive Maps for sdev
 
 The sdev Leaflet module provides powerful geographic mapping capabilities, allowing you to create interactive maps, markers, shapes, and more using the familiar sdev syntax.

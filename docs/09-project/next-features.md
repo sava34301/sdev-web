@@ -151,6 +151,14 @@ everywhere; the VS Code extension can switch to it later.
 after; Mach-O output for macOS. Same gate as x64: native output equals VM
 output on the native test suite.
 **Done when:** the native suite passes on an ARM64 Linux machine.
+**Status (2026-12-18):** ARM64 done. `src/lang-bridge/native/arm64.mjs`
+translates the x64 codegen's output (one code generator, two machines);
+`lang/native/codegen_arm64.sdev` is the same translator written in SDEV and
+prints the same bytes for every suite program; `runtime-arm64.s` is built from
+`runtime-arm64.c`. The suite (90 programs) passes under qemu-aarch64:
+`npm run test:native-arm64`. Not done yet: RISC-V, Mach-O, and the zero-host
+`sdev-vm native` driver, whose bytecode-threaded codegen (`codegen_x64.sdev`)
+uses shapes the translator does not cover.
 
 ### 14. Python runtime for `!#ai` files — M
 Already on the roadmap. `public/sdev-interpreter.py` gains the
@@ -167,6 +175,17 @@ read and write the same canonical v2. An edit in any view updates the others;
 anything the visual view can't show stays as an editable text island.
 **Done when:** a program round-trips text → visual → text byte-identically
 when nothing was changed.
+**Status (2026-12-18):** the design-independent part is done.
+`src/lang/views/blocks.ts` is a lossless block model of canonical v2. Anything
+it cannot print back exactly stays a text island. `sync.ts` merges dialect
+edits line by line. The IDE's **Views** panel edits one program as blocks or
+in your dialect. `npm run test:views` round-trips every repository program
+(2,200+) text → blocks → text and text → Сдев → text byte for byte. More than
+99% of v2 lines show as blocks. The visual design is **Inside the app**:
+`ProgramViewsPanel` shows boxes, screens, forks, loops and machines, and
+**Look inside** (`src/lang/views/inside.ts`) runs an instrumented copy in the v2
+engine to put live values, outputs, lane counts and turns on each part.
+`npm run test:inside` checks that the copy prints what the program prints.
 
 ---
 

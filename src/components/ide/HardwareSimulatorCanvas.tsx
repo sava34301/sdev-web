@@ -18,20 +18,33 @@ import {
   createHardwareSimState,
   stepHardwareSimulator,
   runHardwareLoopCycle,
+  replayRecording,
   type HardwareSimState,
 } from '@/lang/hardware/simulator';
+import { parseRecording } from '@/lang/hardware/recording';
 
 interface HardwareSimulatorCanvasProps {
   source: string;
   boardId: string;
   onSerialLine?: (line: string) => void;
+  /** Recorded sessions (.sdevrec files in the workspace) that can be fed into Serial input. */
+  recordings?: { name: string; content: string }[];
 }
 
 export function HardwareSimulatorCanvas({
   source,
   boardId,
   onSerialLine,
+  recordings = [],
 }: HardwareSimulatorCanvasProps) {
+  const [replayName, setReplayName] = useState('');
+  const replayFile = recordings.find((r) => r.name === replayName) ?? recordings[0];
+  const startReplay = useCallback(() => {
+    if (!replayFile) return;
+    const rec = parseRecording(replayFile.content);
+    setSimState((prev) => replayRecording(prev, rec));
+    onSerialLine?.(`[sim:serial] replaying ${replayFile.name} (${rec.lines.length} lines) into Serial input`);
+  }, [replayFile, onSerialLine]);
   const [simState, setSimState] = useState<HardwareSimState>(() =>
     createHardwareSimState(source, boardId)
   );
@@ -398,6 +411,26 @@ export function HardwareSimulatorCanvas({
               })}
             </div>
           </div>
+
+          {/* Recorded serial input */}
+          {recordings.length > 0 && (
+            <div data-testid="sim-replay" className="flex flex-wrap items-center gap-1.5 rounded border border-border/40 bg-background/80 p-2 text-[10px] font-mono">
+              <span className="text-muted-foreground">Serial input from</span>
+              <select
+                value={replayFile?.name ?? ''}
+                onChange={(e) => setReplayName(e.target.value)}
+                className="h-6 rounded border border-border/60 bg-background px-1 text-[10px]"
+              >
+                {recordings.map((r) => <option key={r.name} value={r.name}>{r.name}</option>)}
+              </select>
+              <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" onClick={startReplay}>Replay</Button>
+              {(simState.serialReplay.length > 0 || simState.serialRxQueue.length > 0) && (
+                <span className="text-muted-foreground">
+                  {simState.serialReplay.length} lines to come{simState.serialReplay[0] ? ` (next at ${simState.serialReplay[0].atMs} ms)` : ''}
+                </span>
+              )}
+            </div>
+          )}
 
           {/* Simulated Serial Monitor Output */}
           <div className="rounded border border-border/40 bg-background/80 p-2 space-y-1">

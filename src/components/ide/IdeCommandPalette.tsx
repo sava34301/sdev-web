@@ -3,6 +3,7 @@ import {
   FileCode, Play, Plus, FolderOpen, Search, Settings, BookOpen, Zap, Cpu,
   Command, Languages, Package, Blocks, Wand2, Sparkles, Usb, Users, History,
   Palette, AlertCircle, ListTree, Github, Boxes, Eye, RotateCcw, ArrowRight, Sun, PanelBottom,
+  GraduationCap,
 } from 'lucide-react';
 import type { IdeFile, SidePanel, BottomPanel, RunMode } from '@/ide/types';
 
@@ -89,6 +90,7 @@ export function IdeCommandPalette({
     { id: 'p-translator', label: 'Open Polyglot Code Translator', description: 'Translate Python, JS, TS, HTML, Go, Rust → sdev', icon: Wand2, action: () => onTogglePanel('translator'), category: 'Panels & Tools' },
     { id: 'p-doctor', label: 'Open SDev Doctor', description: 'Diagnose, repair & explain broken code', icon: Sparkles, action: () => onTogglePanel('assistant'), category: 'Panels & Tools' },
     { id: 'p-runtime', label: 'Open Runtime & API Explorer', description: 'Search stdlib functions and diagnostics', icon: Cpu, action: () => onTogglePanel('runtime'), shortcut: 'F1', category: 'Panels & Tools' },
+    { id: 'p-concepts', label: 'Open Concept Map', description: 'Concepts this file uses, what to learn next, level up to v2', icon: GraduationCap, action: () => onTogglePanel('concepts'), category: 'Panels & Tools' },
     { id: 'p-hardware', label: 'Open Hardware & Virtual Breadboard', description: 'Arduino / ESP32 / RP2040 compiler, simulator & uploader', icon: Usb, action: () => onTogglePanel('hardware'), category: 'Panels & Tools' },
     { id: 'p-classroom', label: 'Open Live Classroom & Pair Rooms', description: 'CRDT collaborative coding & shared output', icon: Users, action: () => onTogglePanel('classroom'), category: 'Panels & Tools' },
     { id: 'p-personal', label: 'Open Personal sdev', description: 'Custom dialects, libraries & extensions', icon: Languages, action: () => onTogglePanel('personal'), category: 'Panels & Tools' },

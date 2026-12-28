@@ -13,6 +13,7 @@ import { openInIde, runSdevAsync, editionLabel, type RunResult } from '@/compone
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useDialectView, type DialectViewMode } from '@/hooks/useDialectView';
+import { PermissionNotice, grantsOf } from '@/components/community/PermissionNotice';
 
 interface GistView {
   id: string;
@@ -180,6 +181,7 @@ export default function Gist() {
                 </div>
               </div>
             </div>
+            <div className="mt-5 max-w-2xl"><PermissionNotice code={gist.content} /></div>
           </div>
 
           <div className="lg:col-span-4 flex flex-wrap gap-2 lg:justify-end">
@@ -189,7 +191,7 @@ export default function Gist() {
               onClick={async () => {
                 setRunning(true);
                 try {
-                  setRes(await runSdevAsync(gist.content));
+                  setRes(await runSdevAsync(gist.content, { permissions: grantsOf(gist.content) }));
                 } finally {
                   setRunning(false);
                 }

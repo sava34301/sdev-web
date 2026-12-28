@@ -18,6 +18,7 @@
   "bun.lock",
   "components.json",
   "drizzle.config.ts",
+  "package.json",
   "package-lock.json",
   "postcss.config.js",
   "release.json",

@@ -7,6 +7,7 @@
 
 use "lang/stdlib/v2/text.sdev"
 use "lang/linter/linter.sdev"
+use "lang/ide/concepts.sdev"
 
 to ide_default_keywords
   return ["set", "to", "with", "return", "end", "if", "else", "elif", "while", "for", "each", "in", "break", "continue", "say", "ask", "use", "board", "pin", "wait", "speak", "forge", "conjure", "ponder", "otherwise", "cycle"]

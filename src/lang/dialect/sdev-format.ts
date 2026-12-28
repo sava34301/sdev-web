@@ -26,6 +26,7 @@ const RESERVED_DIALECT_FNS = new Set([
   'dialect_features',
   'dialect_extensions',
   'dialect_libraries',
+  'dialect_patterns',
 ]);
 
 function cleanUnique(items?: string[]): string[] {
@@ -173,6 +174,17 @@ export function serializeDialectToSdev(spec: DialectSpec): string {
 
   pushFlatStringListFn(lines, 'dialect_extensions', cleanUnique(spec.attachedExtensions));
   pushFlatStringListFn(lines, 'dialect_libraries', cleanUnique(spec.attachedLibraries));
+
+  // Whole-line patterns: [pattern, canonical template, about]
+  const patterns = (spec.patterns ?? []).filter((p) => p.pattern.trim() && p.template.trim());
+  if (patterns.length > 0) {
+    lines.push('', 'to dialect_patterns', '  return [');
+    patterns.forEach((p, idx) => {
+      const comma = idx < patterns.length - 1 ? ',' : '';
+      lines.push(`    [${[p.pattern, p.template, p.about ?? ''].map(quoteSdev).join(', ')}]${comma}`);
+    });
+    lines.push('  ]', 'end');
+  }
 
   // Custom functions — written directly as sdev v2 functions for the compiler
   const fns = spec.constructs?.functions ?? [];
@@ -360,6 +372,14 @@ export function parseDialectFromSdev(source: string): DialectSpec {
       }
     }
     spec.constructs.operators = ops;
+  }
+
+  if (byName.has('dialect_patterns')) {
+    const patterns: NonNullable<DialectSpec['patterns']> = [];
+    for (const row of extractNestedStringLists(byName.get('dialect_patterns')!.body)) {
+      if (row.length >= 2 && row[0] && row[1]) patterns.push({ pattern: row[0], template: row[1], ...(row[2] ? { about: row[2] } : {}) });
+    }
+    if (patterns.length) spec.patterns = patterns;
   }
 
   if (byName.has('dialect_features')) {

@@ -12,6 +12,7 @@ interface Props {
 
 function fileIcon(name: string) {
   if (name.endsWith('.md')) return { Icon: FileText, color: 'text-muted-foreground' };
+  if (name.endsWith('.sdevbook')) return { Icon: BookOpen, color: 'text-primary' };
   if (name.endsWith('.json')) return { Icon: FileJson, color: 'text-amber-500' };
   if (name.endsWith('.js') || name.endsWith('.ts')) return { Icon: Braces, color: 'text-primary' };
   if (name.endsWith('.sdev')) return { Icon: FileCode2, color: 'text-primary' };

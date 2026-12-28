@@ -7,6 +7,7 @@
 import { extractBoardBlock, transpileBoard } from './transpile';
 import { readBoards } from './understand';
 import { findBoardById, BOARDS, type BoardDescriptor } from './board-db';
+import type { Recording } from './recording';
 
 export type PinMode = 'UNSET' | 'INPUT' | 'OUTPUT' | 'INPUT_PULLUP' | 'PWM' | 'SERVO';
 
@@ -48,7 +49,10 @@ export interface HardwareSimState {
   analogInputs: Record<string, number>; // A0..A5 -> 0..1023
   buttonStates: Record<string, boolean>; // digital input pins -> pressed (HIGH/LOW)
   serialLog: string[];
+  /** Text waiting to be read with Serial.read()/readStringUntil()/parseInt()… */
   serialRxQueue: string[];
+  /** Recorded lines not yet delivered: each joins serialRxQueue when the simulated time reaches it. */
+  serialReplay: { atMs: number; text: string }[];
   neopixels: NeoPixelLed[];
   servoAngle: number | null;
   servoPin: number | null;
@@ -484,9 +488,9 @@ export function evalSimExpr(
     }
   }
 
-  // Replace hardware function calls in expression:
+  // Serial input (reads consume the receive queue), then
   // digitalRead(pin), analogRead(pin), millis(), map(v, inMin, inMax, outMin, outMax), constrain(v, a, b)
-  const resolved = trimmed
+  const resolved = applyStringMethods(resolveSerialReads(trimmed, state))
     .replace(/\bLED_BUILTIN\b/g, String(state.builtinLedPin))
     .replace(/\bHIGH\b/gi, '1')
     .replace(/\bLOW\b/gi, '0')
@@ -522,6 +526,10 @@ export function evalSimExpr(
       return String(Math.min(b, Math.max(a, val)));
     });
 
+  // A whole expression that is one text value (e.g. Serial.readStringUntil('\n'))
+  const text = /^"(?:[^"\\]|\\.)*"$/.test(resolved) ? JSON.parse(resolved) as string : null;
+  if (text !== null) return text;
+
   // Direct variable lookup
   if (resolved in state.variables) {
     return state.variables[resolved];
@@ -540,6 +548,8 @@ export function evalSimExpr(
       }
       return id;
     });
+  const evaluated = applyStringMethods(withVars);
+  if (evaluated !== withVars) return evalSimExpr(evaluated, state);
 
   // Safe numeric/boolean evaluation
   if (/^[0-9+\-*/%().<>=!&|?:\s]+$/.test(withVars)) {
@@ -556,6 +566,76 @@ export function evalSimExpr(
   const num = Number(withVars);
   if (!Number.isNaN(num)) return num;
   return withVars;
+}
+
+/** Move recorded lines whose time has come into the receive queue. */
+export function deliverSerialReplay(state: HardwareSimState): void {
+  while (state.serialReplay.length && state.serialReplay[0].atMs <= state.elapsedMs) {
+    state.serialRxQueue.push(state.serialReplay.shift()!.text + '\n');
+  }
+}
+
+/** Schedule a recording into the simulator's serial input, at its recorded times. */
+export function replayRecording(state: HardwareSimState, rec: Recording, offsetMs = state.elapsedMs): HardwareSimState {
+  return {
+    ...state,
+    serialReplay: [...state.serialReplay, ...rec.lines.map((l) => ({ atMs: offsetMs + l.ms, text: l.text }))].sort((a, b) => a.atMs - b.atMs),
+    serialRxQueue: [...state.serialRxQueue],
+  };
+}
+
+function rxText(state: HardwareSimState): string {
+  return state.serialRxQueue.join('');
+}
+
+function rxTake(state: HardwareSimState, n: number): string {
+  const all = rxText(state);
+  const taken = all.slice(0, n);
+  const rest = all.slice(n);
+  state.serialRxQueue = rest ? [rest] : [];
+  return taken;
+}
+
+/** Arduino serial input: available, read, peek, readString(Until), parseInt, parseFloat (+ the board language's `serial read`). */
+function resolveSerialReads(expr: string, state: HardwareSimState): string {
+  if (!/\bSerial\s*\.|\bserial\s+(?:read|avail)/i.test(expr)) return expr;
+  deliverSerialReplay(state);
+  const quote = (s: string) => JSON.stringify(s);
+  const unquoteChar = (c: string) => {
+    const t = c.trim().replace(/^['"]|['"]$/g, '');
+    return t === '\\n' ? '\n' : t === '\\r' ? '\r' : t === '\\t' ? '\t' : t;
+  };
+  const number = (float: boolean) => {
+    const all = rxText(state);
+    const m = (float ? /-?\d+(?:\.\d+)?/ : /-?\d+/).exec(all);
+    if (!m) { state.serialRxQueue = []; return '0'; }
+    rxTake(state, m.index + m[0].length);
+    return String(Number(m[0]));
+  };
+  return expr
+    .replace(/\bSerial\s*\.\s*available\s*\(\s*\)|\bserial\s+avail(?:able)?\b/g, () => String(rxText(state).length))
+    .replace(/\bSerial\s*\.\s*peek\s*\(\s*\)/g, () => { const t = rxText(state); return t ? String(t.charCodeAt(0)) : '-1'; })
+    .replace(/\bSerial\s*\.\s*read\s*\(\s*\)|\bserial\s+read\b/g, () => { const c = rxTake(state, 1); return c ? String(c.charCodeAt(0)) : '-1'; })
+    .replace(/\bSerial\s*\.\s*readStringUntil\s*\(\s*('(?:\\.|[^'])'|"(?:\\.|[^"])*")\s*\)/g, (_, c: string) => {
+      const stop = unquoteChar(c);
+      const all = rxText(state);
+      const at = all.indexOf(stop);
+      return quote(at < 0 ? rxTake(state, all.length) : rxTake(state, at + stop.length).slice(0, at));
+    })
+    .replace(/\bSerial\s*\.\s*readString\s*\(\s*\)/g, () => quote(rxTake(state, rxText(state).length)))
+    .replace(/\bSerial\s*\.\s*parseInt\s*\(\s*\)/g, () => number(false))
+    .replace(/\bSerial\s*\.\s*parseFloat\s*\(\s*\)/g, () => number(true));
+}
+
+/** String methods on a text value: "21.5".toFloat() / .toInt() / .trim() / .length(). */
+function applyStringMethods(expr: string): string {
+  return expr.replace(/("(?:[^"\\]|\\.)*")\s*\.\s*(toFloat|toInt|trim|length)\s*\(\s*\)/g, (_, lit: string, fn: string) => {
+    const s = JSON.parse(lit) as string;
+    if (fn === 'trim') return JSON.stringify(s.trim());
+    if (fn === 'length') return String(s.length);
+    const n = fn === 'toInt' ? parseInt(s, 10) : parseFloat(s);
+    return String(Number.isFinite(n) ? n : 0);
+  });
 }
 
 function splitTopLevelPlus(expr: string): string[] {
@@ -657,6 +737,7 @@ export function createHardwareSimState(
       buttonStates,
       serialLog: [],
       serialRxQueue: [],
+      serialReplay: [],
       neopixels,
       servoAngle: null,
       servoPin: null,
@@ -689,6 +770,7 @@ export function createHardwareSimState(
     buttonStates,
     serialLog: [],
     serialRxQueue: [],
+    serialReplay: [],
     neopixels,
     servoAngle: null,
     servoPin: null,
@@ -794,6 +876,7 @@ export function executeSimInstruction(
     case 'delay': {
       const ms = Math.max(0, Number(evalSimExpr(inst.msExpr, state)) || 0);
       state.elapsedMs += ms;
+      deliverSerialReplay(state);
       logEvent(state, 'wait', `delay(${ms} ms)`);
       break;
     }
@@ -894,6 +977,7 @@ export function stepHardwareSimulator(prev: HardwareSimState): HardwareSimState 
     buttonStates: { ...prev.buttonStates },
     serialLog: [...prev.serialLog],
     serialRxQueue: [...prev.serialRxQueue],
+    serialReplay: [...prev.serialReplay],
     neopixels: prev.neopixels.map((n) => ({ ...n })),
     variables: { ...prev.variables },
     events: [...prev.events],

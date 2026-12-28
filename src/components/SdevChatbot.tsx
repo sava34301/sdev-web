@@ -5,6 +5,7 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { MessageCircle, Send, X, Bot, User, Loader2, Copy, Check, Sparkles, FlaskConical } from 'lucide-react';
 import { toast } from 'sonner';
 import { execute, executeAsync } from '@/lang';
+import { chatStreamDelta } from '@/lib/chat-stream';
 
 interface Message {
   role: 'user' | 'assistant';
@@ -78,9 +79,8 @@ export function SdevChatbot({ onInsertCode }: SdevChatbotProps) {
         if (!line.startsWith('data: ')) continue;
         const jsonStr = line.slice(6).trim();
         if (jsonStr === '[DONE]') break;
-        try {
-          const parsed = JSON.parse(jsonStr);
-          const content = parsed.choices?.[0]?.delta?.content;
+        {
+          const content = chatStreamDelta(jsonStr);
           if (content) {
             assistantContent += content;
             setMessages(prev => {
@@ -89,9 +89,6 @@ export function SdevChatbot({ onInsertCode }: SdevChatbotProps) {
               return updated;
             });
           }
-        } catch {
-          textBuffer = line + '\n' + textBuffer;
-          break;
         }
       }
     }

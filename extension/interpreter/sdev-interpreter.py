@@ -171,6 +171,14 @@ class SdevError(Exception):
         loc = f"[line {line}]" if column == 0 else f"[line {line}, col {column}]"
         super().__init__(f"{loc} {message}")
 
+class SdevRaise(SdevError):
+    """A value thrown by `hurl` — `rescue e` binds the value itself (parity with SdevRaise in TS)."""
+    def __init__(self, value: Any, message: str, line: int = 0):
+        Exception.__init__(self, message)
+        self.line = line
+        self.column = 0
+        self.value = value
+
 class ReturnException(Exception):
     """Used to implement return statements"""
     def __init__(self, value: Any):
@@ -1541,6 +1549,7 @@ class LambdaExpr(ASTNode):
 class LetStatement(ASTNode):
     name: str
     value: ASTNode
+    is_fixed: bool = False
 
 @dataclass
 class AssignStatement(ASTNode):
@@ -1584,6 +1593,11 @@ class TryStatement(ASTNode):
     try_block: 'BlockStatement'
     error_var: Optional[str]
     catch_block: Optional['BlockStatement']
+    finally_block: Optional['BlockStatement'] = None
+
+@dataclass
+class RaiseStatement(ASTNode):
+    error: Optional[ASTNode]
 
 @dataclass
 class FuncDeclaration(ASTNode):
@@ -1717,6 +1731,17 @@ class Parser:
             return self.parse_forge_statement()
         if self.check(TokenType.CONJURE):
             return self.parse_conjure_declaration()
+        if self._is_fixed_start():
+            fixed_tok = self.advance()
+            name = self.consume(TokenType.IDENTIFIER, "Expected variable name").value
+            self.consume(TokenType.BE, "Expected 'be'")
+            return LetStatement(fixed_tok.line, name, self.parse_expression(), True)
+        if self._is_hurl_start():
+            hurl_tok = self.advance()
+            nxt = self.peek()
+            if nxt.type == TokenType.EOF or nxt.line != hurl_tok.line or nxt.type == TokenType.DOUBLE_SEMI:
+                return RaiseStatement(hurl_tok.line, None)
+            return RaiseStatement(hurl_tok.line, self.parse_expression())
         if self.check(TokenType.ASYNC):
             return self.parse_async_declaration()
         if self.check(TokenType.ESSENCE):
@@ -1786,6 +1811,23 @@ class Parser:
                 raise SdevError('Invalid assignment target', set_tok.line)
         return self.parse_expression_statement()
     
+    def _is_fixed_start(self) -> bool:
+        """`fixed` / `const` / `val` start a constant only as `fixed name be …` (contextual, like the TS parser)."""
+        t = self.peek()
+        if t.type != TokenType.IDENTIFIER or t.value not in ('fixed', 'const', 'val'):
+            return False
+        if self.pos + 2 >= len(self.tokens):
+            return False
+        return self.tokens[self.pos + 1].type == TokenType.IDENTIFIER and self.tokens[self.pos + 2].type == TokenType.BE
+
+    def _is_hurl_start(self) -> bool:
+        """`hurl value` at the start of a statement (`hurl` stays a name in `hurl be 3`, `hurl.x`, `hurl[0]`)."""
+        t = self.peek()
+        if t.type != TokenType.IDENTIFIER or t.value != 'hurl':
+            return False
+        nxt = self.tokens[self.pos + 1] if self.pos + 1 < len(self.tokens) else None
+        return nxt is None or nxt.type not in (TokenType.BE, TokenType.DOT, TokenType.LBRACKET, TokenType.COMMA)
+
     def parse_forge_statement(self) -> LetStatement:
         forge_token = self.consume(TokenType.FORGE, "Expected 'forge'")
         name = self.consume(TokenType.IDENTIFIER, "Expected variable name").value
@@ -1974,8 +2016,13 @@ class Parser:
             if self.check(TokenType.IDENTIFIER):
                 error_var = self.consume(TokenType.IDENTIFIER, "Expected error variable").value
             catch_block = self.parse_block_statement()
+        finally_block = None
+        if self.check(TokenType.IDENTIFIER) and self.peek().value == 'ensure' and \
+           self.pos + 1 < len(self.tokens) and self.tokens[self.pos + 1].type == TokenType.DOUBLE_COLON:
+            self.advance()
+            finally_block = self.parse_block_statement()
         
-        return TryStatement(attempt_token.line, try_block, error_var, catch_block)
+        return TryStatement(attempt_token.line, try_block, error_var, catch_block, finally_block)
     
     def parse_block_statement(self) -> BlockStatement:
         colon_token = self.consume(TokenType.DOUBLE_COLON, "Expected '::'")
@@ -2647,9 +2694,24 @@ class Environment:
     def __init__(self, parent: Optional['Environment'] = None):
         self.values: Dict[str, Any] = {}
         self.parent = parent
+        self.fixed: Optional[set] = None
     
     def define(self, name: str, value: Any):
         self.values[name] = value
+
+    def define_fixed(self, name: str, value: Any):
+        self.values[name] = value
+        if self.fixed is None:
+            self.fixed = set()
+        self.fixed.add(name)
+
+    def is_fixed(self, name: str) -> bool:
+        cur: Optional['Environment'] = self
+        while cur is not None:
+            if cur.fixed is not None and name in cur.fixed:
+                return True
+            cur = cur.parent
+        return False
     
     def get(self, name: str, line: int = 0) -> Any:
         if name in self.values:
@@ -2660,6 +2722,8 @@ class Environment:
     
     def set(self, name: str, value: Any, line: int = 0):
         if name in self.values:
+            if self.fixed is not None and name in self.fixed:
+                raise SdevError(f"Cannot reassign fixed variable '{name}'", line)
             self.values[name] = value
             return
         if self.parent:
@@ -6436,17 +6500,30 @@ class Interpreter:
         builtins['pluck'] = SdevBuiltin('pluck', pluck, 1, 1)
         
         def snatch(args, line):
-            """Remove and return item at index"""
-            if len(args) != 2:
-                raise SdevError('snatch() takes 2 arguments (list, index)', line)
-            arr = args[0]
-            idx = int(args[1])
-            if not isinstance(arr, list):
-                raise SdevError('First argument must be a list', line)
-            if idx < -len(arr) or idx >= len(arr):
-                raise SdevError('Index out of bounds', line)
-            return arr.pop(idx)
-        builtins['snatch'] = SdevBuiltin('snatch', snatch, 2, 2)
+            """snatch(text, start, end?) -> substring; snatch(list, index) -> remove and return item (parity with misc.ts)"""
+            if len(args) < 2:
+                raise SdevError('snatch() takes 2-3 arguments', line)
+            if isinstance(args[0], str):
+                text = args[0]
+                n = len(text)
+                def _ix(v):
+                    v = int(v)
+                    return max(0, n + v) if v < 0 else min(v, n)
+                start = _ix(args[1])
+                end = _ix(args[2]) if len(args) == 3 and args[2] is not None else n
+                return text[start:end] if start < end else ''
+            if isinstance(args[0], list):
+                if isinstance(args[1], bool) or not isinstance(args[1], (int, float)):
+                    raise SdevError('Second argument must be a number', line)
+                arr = args[0]
+                idx = int(args[1])
+                if idx < 0:
+                    idx += len(arr)
+                if idx < 0 or idx >= len(arr):
+                    raise SdevError('Index out of bounds', line)
+                return arr.pop(idx)
+            raise SdevError('First argument must be text or list', line)
+        builtins['snatch'] = SdevBuiltin('snatch', snatch, 2, 3)
         
         def insert(args, line):
             """Insert item at index"""
@@ -6855,6 +6932,33 @@ class Interpreter:
                 raise SdevError('Argument must be text', line)
             return list(args[0])
         builtins['chars'] = SdevBuiltin('chars', chars, 1, 1)
+
+        # ---- recorded serial sessions (.sdevrec), parity with src/lang/hardware/recording.ts ----
+        def _rec_lines(args, line, fname):
+            if len(args) != 1 or not isinstance(args[0], str):
+                raise SdevError(fname + '() takes the text of a .sdevrec recording', line)
+            out = []
+            for raw in args[0].lstrip('\ufeff').splitlines():
+                if not raw.strip() or raw.startswith('#'):
+                    continue
+                m = re.match(r'^(\d+(?:\.\d+)?)\t(.*)$', raw)
+                if m:
+                    out.append((float(m.group(1)), m.group(2)))
+            out.sort(key=lambda t: t[0])
+            return out
+        def _rec_num(x):
+            return int(x) if float(x).is_integer() else float(x)
+        def rec_values(args, line):
+            vals = []
+            for _ms, text in _rec_lines(args, line, 'rec_values'):
+                m = re.search(r'-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?', text)
+                if m:
+                    vals.append(_rec_num(float(m.group(0))))
+            return vals
+        def rec_times(args, line):
+            return [_rec_num(ms) for ms, _t in _rec_lines(args, line, 'rec_times')]
+        builtins['rec_values'] = SdevBuiltin('rec_values', rec_values, 1, 1)
+        builtins['rec_times'] = SdevBuiltin('rec_times', rec_times, 1, 1)
 
         # ---- text-tooling primitives (parity with src/lang/builtins/text.ts) ----
         import re as _re, json as _json
@@ -10208,7 +10312,10 @@ class Interpreter:
         
         if isinstance(node, LetStatement):
             value = self._execute(node.value, env)
-            env.define(node.name, value)
+            if node.is_fixed:
+                env.define_fixed(node.name, value)
+            else:
+                env.define(node.name, value)
             return None
         if isinstance(node, AssignStatement):
             value = self._execute(node.value, env)
@@ -10226,6 +10333,11 @@ class Interpreter:
             return self._execute_for_in(node, env)
         if isinstance(node, TryStatement):
             return self._execute_try(node, env)
+        if isinstance(node, RaiseStatement):
+            if node.error is None:
+                raise SdevError('re-raise outside of a rescue block', node.line)
+            value = self._execute(node.error, env)
+            raise SdevRaise(value, self._stringify(value), node.line)
         if isinstance(node, FeatureDeclaration):
             return self._execute_feature_decl(node, env)
         if isinstance(node, RefineDeclaration):
@@ -10690,14 +10802,20 @@ class Interpreter:
     
     def _execute_try(self, node: TryStatement, env: Environment) -> Any:
         try:
-            return self._execute(node.try_block, env)
-        except SdevError as e:
-            if node.catch_block:
-                catch_env = Environment(env)
-                if node.error_var:
-                    catch_env.define(node.error_var, str(e))
-                return self._execute(node.catch_block, catch_env)
-            return None
+            try:
+                return self._execute(node.try_block, env)
+            except SdevError as e:
+                if node.catch_block:
+                    catch_env = Environment(env)
+                    if node.error_var:
+                        catch_env.define(node.error_var, e.value if isinstance(e, SdevRaise) else str(e))
+                    return self._execute(node.catch_block, catch_env)
+                if node.finally_block is not None:
+                    raise
+                return None
+        finally:
+            if node.finally_block is not None:
+                self._execute(node.finally_block, env)
     
     def _match_param_pattern(self, pat: Any, val: Any, env: Environment, line: int) -> bool:
         if pat is None:
@@ -10964,7 +11082,11 @@ class Interpreter:
     def _resolve_active_method(self, sdev_class: SdevClass, instance: SdevInstance, name: str) -> Any:
         chain: List[Any] = []
         if name == 'init':
-            base = sdev_class.constructor
+            # A class without its own init uses its nearest parent's (parity with the TS runtime).
+            owner: Optional[SdevClass] = sdev_class
+            while owner is not None and owner.constructor is None:
+                owner = owner.parent
+            base = owner.constructor if owner is not None else None
         else:
             base = self._find_method(sdev_class, name)
         if base is not None:
@@ -11088,9 +11210,41 @@ class Interpreter:
 
 # ============= Public API =============
 
+# ============= sdev:ai (`!#ai`) files =============
+# The translator is the sdev-written one (lang/agent/ai-dialect.sdev), run by
+# this interpreter — the same code the browser and CLI run in sdev-engine.ts.
+
+# >>> AI_DIALECT_SDEV — generated by scripts/embed-ai-dialect.mjs, do not edit
+_AI_DIALECT_SDEV = "// =====================================================================\n// blocks.sdev — the code understander's block-closing rules, in sdev.\n//\n// People rarely write `end`, and AI models sometimes forget a `}`.\n// These rules close what was left open, using indentation as the guide:\n//   * an indented body closes as soon as the code steps back out of it\n//   * a blank line followed by a shallower line closes it too\n//   * anything still open is closed at the end of the file\n// Flat files that write their own `end` / `}` are left untouched.\n// =====================================================================\n\nforge BLOCK_OPENS be \"^\\\\s*(?:to\\\\s+[\\\\p{L}\\\\p{N}_]|if\\\\b|while\\\\b|for\\\\s+each\\\\b|kind\\\\b|attempt\\\\b|match\\\\b)\"\nforge BLOCK_CLOSES be \"^\\\\s*end\\\\b\"\nforge BLOCK_CONTINUES be \"^\\\\s*(?:else|end)\\\\b\"\n\nconjure next_code_line(ls, start) ::\n  forge j be start\n  cycle j < measure(ls) ::\n    ponder trim(ls[j]) differs \"\" ::\n      yield ls[j]\n    ;;\n    j be j + 1\n  ;;\n  yield void\n;;\n\n// English canonical form: if / while / for each / to … closed by `end`\nconjure close_blocks(source) ::\n  forge ls be lines(source)\n  forge out be []\n  // each open block is [indent, has_body]\n  forge stack be []\n  forge i be 0\n  cycle i < measure(ls) ::\n    forge line be ls[i]\n    ponder trim(line) equals \"\" ::\n      forge nxt be next_code_line(ls, i + 1)\n      ponder nxt differs void also isnt regex_test(nxt, BLOCK_CONTINUES) ::\n        cycle measure(stack) > 0 also measure(leading_space(nxt)) <= measure(stack[-1][0]) ::\n          out be out + [stack[-1][0] + \"end\"]\n          stack be portion(stack, 0, measure(stack) - 1)\n        ;;\n      ;;\n      out be out + [line]\n    ;; otherwise ::\n      forge w be measure(leading_space(line))\n      forge cont be regex_test(line, BLOCK_CONTINUES)\n      cycle measure(stack) > 0 also stack[-1][1] also w <= measure(stack[-1][0]) also isnt (cont also w equals measure(stack[-1][0])) ::\n        out be out + [stack[-1][0] + \"end\"]\n        stack be portion(stack, 0, measure(stack) - 1)\n      ;;\n      ponder measure(stack) > 0 also w > measure(stack[-1][0]) ::\n        stack[measure(stack) - 1] be [stack[-1][0], yep]\n      ;;\n      ponder regex_test(line, BLOCK_CLOSES) ::\n        ponder measure(stack) > 0 ::\n          stack be portion(stack, 0, measure(stack) - 1)\n        ;;\n      ;; otherwise ponder regex_test(line, \"^\\\\s*else\\\\b\") also measure(stack) > 0 ::\n        stack[measure(stack) - 1] be [stack[-1][0], nope]\n      ;; otherwise ponder regex_test(line, BLOCK_OPENS) ::\n        stack be stack + [[leading_space(line), nope]]\n      ;;\n      out be out + [line]\n    ;;\n    i be i + 1\n  ;;\n  cycle measure(stack) > 0 ::\n    out be out + [stack[-1][0] + \"end\"]\n    stack be portion(stack, 0, measure(stack) - 1)\n  ;;\n  yield unlines(out)\n;;\n\n// code of a line with strings and // comments removed, for brace counting\nconjure brace_code(line) ::\n  forge c be regex_replace(line, \"\\\"[^\\\"\\\\\\\\]*(?:\\\\\\\\.[^\\\"\\\\\\\\]*)*\\\"|'[^']*'\", \"\\\"\\\"\")\n  forge k be find_from(c, \"//\", 0)\n  ponder k >= 0 ::\n    c be snatch(c, 0, k)\n  ;;\n  yield trim(c)\n;;\n\n// sdev:ai form: blocks are { … }; add any `}` a model forgot\nconjure close_ai_braces(source) ::\n  forge ls be lines(source)\n  forge out be []\n  forge stack be []\n  iterate line through ls ::\n    forge code be brace_code(line)\n    ponder code equals \"\" ::\n      out be out + [line]\n    ;; otherwise ::\n      forge w be measure(leading_space(line))\n      forge closing be startswith(code, \"}\")\n      // stepping back to (or out of) an opener's level without `}` closes it\n      cycle measure(stack) > 0 also (w < measure(stack[-1]) either (w equals measure(stack[-1]) also isnt closing)) ::\n        out be out + [stack[-1] + \"}\"]\n        stack be portion(stack, 0, measure(stack) - 1)\n      ;;\n      ponder closing also measure(stack) > 0 ::\n        stack be portion(stack, 0, measure(stack) - 1)\n      ;;\n      ponder endswith(code, \"{\") ::\n        stack be stack + [leading_space(line)]\n      ;;\n      out be out + [line]\n    ;;\n  ;;\n  cycle measure(stack) > 0 ::\n    out be out + [stack[-1] + \"}\"]\n    stack be portion(stack, 0, measure(stack) - 1)\n  ;;\n  yield unlines(out)\n;;\n\n// structure report: [[line, message], …] for blocks that never close or close twice\nconjure check_blocks(source) ::\n  forge problems be []\n  forge stack be []\n  forge n be 0\n  iterate line through lines(source) ::\n    n be n + 1\n    forge code be brace_code(line)\n    ponder endswith(code, \"::\") either endswith(code, \"{\") ::\n      ponder startswith(code, \";;\") either startswith(code, \"}\") ::\n        ponder measure(stack) equals 0 ::\n          problems be problems + [[n, \"nothing is open here to continue\"]]\n        ;; otherwise ::\n          stack[measure(stack) - 1] be n\n        ;;\n      ;; otherwise ::\n        stack be stack + [n]\n      ;;\n    ;; otherwise ponder startswith(code, \";;\") either startswith(code, \"}\") ::\n      ponder measure(stack) equals 0 ::\n        problems be problems + [[n, \"this closes a block that was never opened\"]]\n      ;; otherwise ::\n        stack be portion(stack, 0, measure(stack) - 1)\n      ;;\n    ;;\n  ;;\n  iterate s through stack ::\n    problems be problems + [[s, \"this block is never closed\"]]\n  ;;\n  yield problems\n;;\n\n// =====================================================================\n// ai-dialect.sdev — \"sdev:ai\", the dialect written for AI models.\n//\n// Designed for how language models generate code:\n//   * every statement says what it is in its first token (v, f, r, p, ?, w, each)\n//   * blocks are always { … } — no indentation rules, no guessed closings\n//   * short, common tokens: fewer tokens -> faster, cheaper generation\n//   * the familiar operators models already know: == != && || !\n//\n// A file starts with  !#ai  and is translated to canonical sdev before it\n// runs. sdev_to_ai turns canonical sdev back into the AI form, so a model\n// can be given any program to read in the dense form.\n//\n//   v x = 5               forge x be 5\n//   x = x + 1             x be x + 1\n//   x += 2                x be x + (2)\n//   p(x)                  speak(x)\n//   f add(a, b) {         conjure add(a, b) ::\n//   r a + b               yield a + b\n//   ? x > 3 {             ponder x > 3 ::\n//   } :? x > 1 {          ;; otherwise ponder x > 1 ::\n//   } : {                 ;; otherwise ::\n//   w i < 3 {             cycle i < 3 ::\n//   each n in xs {        iterate n through xs ::\n//   try { … } catch e {   attempt :: … ;; rescue e ::\n//   brk / next            yeet / skip\n//   k N = 3               fixed N be 3\n//   c Dog : Animal {      essence Dog extend Animal ::\n//   s Uart {              shape Uart ::      (a memory layout; field lines\n//     dr u32                dr u32            such as `fr u32 at 0x18` or\n//   }                     ;;                 `buf [16] u8` stay as written)\n//   throw e               hurl e\n//   } finally {           ;; ensure ::\n//   }                     ;;\n//   == != && || !         equals differs also either isnt\n// =====================================================================\n\n// split a line into [code, text, code, text, …] so strings are never touched\nconjure ai_segments(line) ::\n  yield regex_find_all(line, \"\\\"[^\\\"\\\\\\\\]*(?:\\\\\\\\.[^\\\"\\\\\\\\]*)*\\\"|'[^']*'|[^\\\"']+|[\\\"']\")\n;;\n\nconjure ai_ops_to_sdev(code) ::\n  forge c be code\n  c be regex_replace(c, \"\\\\s*==\\\\s*\", \" equals \")\n  c be regex_replace(c, \"\\\\s*!=\\\\s*\", \" differs \")\n  c be regex_replace(c, \"\\\\s*&&\\\\s*\", \" also \")\n  c be regex_replace(c, \"\\\\s*\\\\|\\\\|\\\\s*\", \" either \")\n  c be regex_replace(c, \"(^|[^\\\\p{L}\\\\p{N}_])!\\\\s*(?!=)\", \"$1isnt \")\n  c be regex_replace(c, \"\\\\btrue\\\\b\", \"yep\")\n  c be regex_replace(c, \"\\\\bfalse\\\\b\", \"nope\")\n  c be regex_replace(c, \"\\\\bnull\\\\b\", \"void\")\n  yield c\n;;\n\nconjure ai_ops_to_ai(code) ::\n  forge c be code\n  c be regex_replace(c, \"\\\\s+equals\\\\s+\", \" == \")\n  c be regex_replace(c, \"\\\\s+differs\\\\s+\", \" != \")\n  c be regex_replace(c, \"\\\\s+also\\\\s+\", \" && \")\n  c be regex_replace(c, \"\\\\s+either\\\\s+\", \" || \")\n  c be regex_replace(c, \"\\\\bisnt\\\\s+\", \"!\")\n  c be regex_replace(c, \"\\\\byep\\\\b\", \"true\")\n  c be regex_replace(c, \"\\\\bnope\\\\b\", \"false\")\n  c be regex_replace(c, \"\\\\bvoid\\\\b\", \"null\")\n  yield c\n;;\n\nconjure ai_map_code(line, to_sdev) ::\n  forge out be \"\"\n  iterate seg through ai_segments(line) ::\n    ponder startswith(seg, \"\\\"\") either startswith(seg, \"'\") ::\n      out be out + seg\n    ;; otherwise ponder to_sdev ::\n      out be out + ai_ops_to_sdev(seg)\n    ;; otherwise ::\n      out be out + ai_ops_to_ai(seg)\n    ;;\n  ;;\n  yield out\n;;\n\nforge AI_NAME be \"[\\\\p{L}_][\\\\p{L}\\\\p{N}_]*\"\n\n// one AI line -> one canonical line (or void when it is not AI syntax)\nconjure ai_line_to_sdev(body) ::\n  forge m be regex_capture(body, \"^\\\\}\\\\s*:\\\\?\\\\s*(.+?)\\\\s*\\\\{$\")\n  ponder m differs void ::\n    yield \";; otherwise ponder \" + ai_map_code(m[1], yep) + \" ::\"\n  ;;\n  ponder regex_test(body, \"^\\\\}\\\\s*:\\\\s*\\\\{$\") ::\n    yield \";; otherwise ::\"\n  ;;\n  m be regex_capture(body, \"^\\\\}\\\\s*catch\\\\s+(\" + AI_NAME + \")\\\\s*\\\\{$\")\n  ponder m differs void ::\n    yield \";; rescue \" + m[1] + \" ::\"\n  ;;\n  ponder body equals \"}\" ::\n    yield \";;\"\n  ;;\n  ponder regex_test(body, \"^try\\\\s*\\\\{$\") ::\n    yield \"attempt ::\"\n  ;;\n  ponder regex_test(body, \"^\\\\}\\\\s*finally\\\\s*\\\\{$\") ::\n    yield \";; ensure ::\"\n  ;;\n  m be regex_capture(body, \"^k\\\\s+(\" + AI_NAME + \")\\\\s*=\\\\s*(.+)$\")\n  ponder m differs void ::\n    yield \"fixed \" + m[1] + \" be \" + ai_map_code(m[2], yep)\n  ;;\n  m be regex_capture(body, \"^c\\\\s+(\" + AI_NAME + \")(?:\\\\s*:\\\\s*(\" + AI_NAME + \"))?\\\\s*\\\\{$\")\n  ponder m differs void ::\n    ponder m[2] equals \"\" ::\n      yield \"essence \" + m[1] + \" ::\"\n    ;;\n    yield \"essence \" + m[1] + \" extend \" + m[2] + \" ::\"\n  ;;\n  m be regex_capture(body, \"^s\\\\s+(\" + AI_NAME + \")\\\\s*\\\\{$\")\n  ponder m differs void ::\n    yield \"shape \" + m[1] + \" ::\"\n  ;;\n  m be regex_capture(body, \"^throw\\\\s+(.+)$\")\n  ponder m differs void ::\n    yield \"hurl \" + ai_map_code(m[1], yep)\n  ;;\n  m be regex_capture(body, \"^v\\\\s+(\" + AI_NAME + \")\\\\s*=\\\\s*(.+)$\")\n  ponder m differs void ::\n    yield \"forge \" + m[1] + \" be \" + ai_map_code(m[2], yep)\n  ;;\n  m be regex_capture(body, \"^f\\\\s+(\" + AI_NAME + \")\\\\s*\\\\(([^)]*)\\\\)\\\\s*\\\\{$\")\n  ponder m differs void ::\n    yield \"conjure \" + m[1] + \"(\" + m[2] + \") ::\"\n  ;;\n  m be regex_capture(body, \"^r(\\\\s+(.+))?$\")\n  ponder m differs void ::\n    ponder m[2] equals \"\" ::\n      yield \"yield void\"\n    ;;\n    yield \"yield \" + ai_map_code(m[2], yep)\n  ;;\n  m be regex_capture(body, \"^p\\\\((.*)\\\\)$\")\n  ponder m differs void ::\n    yield \"speak(\" + ai_map_code(m[1], yep) + \")\"\n  ;;\n  m be regex_capture(body, \"^\\\\?\\\\s*(.+?)\\\\s*\\\\{$\")\n  ponder m differs void ::\n    yield \"ponder \" + ai_map_code(m[1], yep) + \" ::\"\n  ;;\n  m be regex_capture(body, \"^w\\\\s+(.+?)\\\\s*\\\\{$\")\n  ponder m differs void ::\n    yield \"cycle \" + ai_map_code(m[1], yep) + \" ::\"\n  ;;\n  m be regex_capture(body, \"^each\\\\s+(\" + AI_NAME + \")\\\\s+in\\\\s+(.+?)\\\\s*\\\\{$\")\n  ponder m differs void ::\n    yield \"iterate \" + m[1] + \" through \" + ai_map_code(m[2], yep) + \" ::\"\n  ;;\n  ponder body equals \"brk\" ::\n    yield \"yeet\"\n  ;;\n  ponder body equals \"next\" ::\n    yield \"skip\"\n  ;;\n  // compound assignment: x += e / x -= e / x *= e / x /= e\n  m be regex_capture(body, \"^(\" + AI_NAME + \"(?:\\\\[[^\\\\]]+\\\\])*(?:\\\\.\" + AI_NAME + \"(?:\\\\[[^\\\\]]+\\\\])*)*)\\\\s*([-+*/])=\\\\s*(.+)$\")\n  ponder m differs void ::\n    yield m[1] + \" be \" + m[1] + \" \" + m[2] + \" (\" + ai_map_code(m[3], yep) + \")\"\n  ;;\n  // index or name assignment: x = e / xs[0] = e / o.k = e\n  m be regex_capture(body, \"^(\" + AI_NAME + \"(?:\\\\[[^\\\\]]+\\\\])*(?:\\\\.\" + AI_NAME + \"(?:\\\\[[^\\\\]]+\\\\])*)*)\\\\s*=\\\\s*([^=].*)$\")\n  ponder m differs void ::\n    yield m[1] + \" be \" + ai_map_code(m[2], yep)\n  ;;\n  // a bare call or expression\n  yield ai_map_code(body, yep)\n;;\n\nconjure ai_to_sdev(source) ::\n  forge out be []\n  iterate line through lines(close_ai_braces(source)) ::\n    forge indent be leading_space(line)\n    forge body be trim(line)\n    ponder body equals \"\" either startswith(body, \"//\") either startswith(body, \"!#ai\") ::\n      ponder isnt startswith(body, \"!#ai\") ::\n        out be out + [line]\n      ;;\n    ;; otherwise ::\n      out be out + [indent + ai_line_to_sdev(body)]\n    ;;\n  ;;\n  yield unlines(out)\n;;\n\n// canonical sdev -> the AI form\n// the English canonical forms (say / set / if / while / for each / to … with / end)\nconjure english_line_to_ai(body, AI_DECLARED) ::\n  forge m be regex_capture(body, \"^say\\\\s+(.+)$\")\n  ponder m differs void ::\n    yield \"p(\" + ai_map_code(m[1], nope) + \")\"\n  ;;\n  m be regex_capture(body, \"^set\\\\s+(\" + AI_NAME + \"(?:\\\\[[^\\\\]]+\\\\])*(?:\\\\.\" + AI_NAME + \"(?:\\\\[[^\\\\]]+\\\\])*)*)\\\\s+to\\\\s+(.+)$\")\n  ponder m differs void ::\n    ponder has(AI_DECLARED, m[1]) either contains(m[1], \"[\") either contains(m[1], \".\") ::\n      yield m[1] + \" = \" + ai_map_code(m[2], nope)\n    ;;\n    AI_DECLARED[m[1]] be yep\n    yield \"v \" + m[1] + \" = \" + ai_map_code(m[2], nope)\n  ;;\n  m be regex_capture(body, \"^if\\\\s+(.+)$\")\n  ponder m differs void ::\n    yield \"? \" + ai_cond(m[1]) + \" {\"\n  ;;\n  m be regex_capture(body, \"^else\\\\s+if\\\\s+(.+)$\")\n  ponder m differs void ::\n    yield \"} :? \" + ai_cond(m[1]) + \" {\"\n  ;;\n  ponder body equals \"else\" ::\n    yield \"} : {\"\n  ;;\n  ponder body equals \"end\" ::\n    yield \"}\"\n  ;;\n  m be regex_capture(body, \"^shape\\\\s+(\" + AI_NAME + \")$\")\n  ponder m differs void ::\n    yield \"s \" + m[1] + \" {\"\n  ;;\n  m be regex_capture(body, \"^while\\\\s+(.+)$\")\n  ponder m differs void ::\n    yield \"w \" + ai_cond(m[1]) + \" {\"\n  ;;\n  m be regex_capture(body, \"^for\\\\s+(each\\\\s+)?(\" + AI_NAME + \")\\\\s+in\\\\s+(.+)$\")\n  ponder m differs void ::\n    yield \"each \" + m[2] + \" in \" + ai_map_code(m[3], nope) + \" {\"\n  ;;\n  m be regex_capture(body, \"^to\\\\s+(\" + AI_NAME + \")(\\\\s+with\\\\s+(.+))?$\")\n  ponder m differs void ::\n    forge params be m[3] equals \"\" ~ \"\" : weave(words(m[3]), \", \")\n    yield \"f \" + m[1] + \"(\" + params + \") {\"\n  ;;\n  m be regex_capture(body, \"^return(\\\\s+(.+))?$\")\n  ponder m differs void ::\n    yield \"r \" + ai_map_code(m[2], nope)\n  ;;\n  ponder body equals \"break\" ::\n    yield \"brk\"\n  ;;\n  ponder body equals \"continue\" ::\n    yield \"next\"\n  ;;\n  yield \"\"\n;;\n\n// English comparisons -> symbols\nconjure ai_cond(c) ::\n  forge out be \"\"\n  iterate seg through ai_segments(c) ::\n    ponder startswith(seg, \"\\\"\") either startswith(seg, \"'\") ::\n      out be out + seg\n    ;; otherwise ::\n      forge x be seg\n      x be regex_replace(x, \"\\\\s+is\\\\s+not\\\\s+\", \" != \")\n      x be regex_replace(x, \"\\\\s+is\\\\s+(\\\\S+)\\\\s+or\\\\s+more\\\\b\", \" >= $1\")\n      x be regex_replace(x, \"\\\\s+is\\\\s+(\\\\S+)\\\\s+or\\\\s+less\\\\b\", \" <= $1\")\n      x be regex_replace(x, \"\\\\s+is\\\\s+\", \" == \")\n      x be regex_replace(x, \"\\\\s+and\\\\s+\", \" && \")\n      x be regex_replace(x, \"\\\\s+or\\\\s+\", \" || \")\n      x be regex_replace(x, \"(^|\\\\s)not\\\\s+\", \"$1!\")\n      out be out + ai_ops_to_ai(x)\n    ;;\n  ;;\n  yield out\n;;\n\nconjure sdev_line_to_ai(body, declared) ::\n  forge english be english_line_to_ai(body, declared)\n  ponder english differs \"\" ::\n    yield english\n  ;;\n  forge m be regex_capture(body, \"^;;\\\\s*otherwise\\\\s+ponder\\\\s+(.+?)\\\\s*::$\")\n  ponder m differs void ::\n    yield \"} :? \" + ai_map_code(m[1], nope) + \" {\"\n  ;;\n  ponder regex_test(body, \"^;;\\\\s*otherwise\\\\s*::$\") ::\n    yield \"} : {\"\n  ;;\n  m be regex_capture(body, \"^;;\\\\s*rescue\\\\s+(\" + AI_NAME + \")\\\\s*::$\")\n  ponder m differs void ::\n    yield \"} catch \" + m[1] + \" {\"\n  ;;\n  ponder body equals \";;\" ::\n    yield \"}\"\n  ;;\n  ponder regex_test(body, \"^attempt\\\\s*::$\") ::\n    yield \"try {\"\n  ;;\n  ponder regex_test(body, \"^;;\\\\s*ensure\\\\s*::$\") ::\n    yield \"} finally {\"\n  ;;\n  m be regex_capture(body, \"^shape\\\\s+(\" + AI_NAME + \")\\\\s*::$\")\n  ponder m differs void ::\n    yield \"s \" + m[1] + \" {\"\n  ;;\n  // a one-line block: ponder c :: stmt ;;\n  m be regex_capture(body, \"^ponder\\\\s+(.+?)\\\\s*::\\\\s*(.+?)\\\\s*;;$\")\n  ponder m differs void ::\n    yield \"? \" + ai_map_code(m[1], nope) + \" {\\n  \" + sdev_line_to_ai(m[2], declared) + \"\\n}\"\n  ;;\n  m be regex_capture(body, \"^fixed\\\\s+(\" + AI_NAME + \")\\\\s+be\\\\s+(.+)$\")\n  ponder m differs void ::\n    yield \"k \" + m[1] + \" = \" + ai_map_code(m[2], nope)\n  ;;\n  m be regex_capture(body, \"^essence\\\\s+(\" + AI_NAME + \")(?:\\\\s+extend\\\\s+(\" + AI_NAME + \"))?\\\\s*::$\")\n  ponder m differs void ::\n    ponder m[2] equals \"\" ::\n      yield \"c \" + m[1] + \" {\"\n    ;;\n    yield \"c \" + m[1] + \" : \" + m[2] + \" {\"\n  ;;\n  m be regex_capture(body, \"^hurl\\\\s+(.+)$\")\n  ponder m differs void ::\n    yield \"throw \" + ai_map_code(m[1], nope)\n  ;;\n  m be regex_capture(body, \"^forge\\\\s+(\" + AI_NAME + \")\\\\s+be\\\\s+(.+)$\")\n  ponder m differs void ::\n    yield \"v \" + m[1] + \" = \" + ai_map_code(m[2], nope)\n  ;;\n  m be regex_capture(body, \"^conjure\\\\s+(\" + AI_NAME + \")\\\\s*\\\\(([^)]*)\\\\)\\\\s*::$\")\n  ponder m differs void ::\n    yield \"f \" + m[1] + \"(\" + m[2] + \") {\"\n  ;;\n  m be regex_capture(body, \"^yield\\\\s+(.+)$\")\n  ponder m differs void ::\n    yield \"r \" + ai_map_code(m[1], nope)\n  ;;\n  m be regex_capture(body, \"^speak\\\\((.*)\\\\)$\")\n  ponder m differs void ::\n    yield \"p(\" + ai_map_code(m[1], nope) + \")\"\n  ;;\n  m be regex_capture(body, \"^ponder\\\\s+(.+?)\\\\s*::$\")\n  ponder m differs void ::\n    yield \"? \" + ai_map_code(m[1], nope) + \" {\"\n  ;;\n  m be regex_capture(body, \"^cycle\\\\s+(.+?)\\\\s*::$\")\n  ponder m differs void ::\n    yield \"w \" + ai_map_code(m[1], nope) + \" {\"\n  ;;\n  m be regex_capture(body, \"^iterate\\\\s+(\" + AI_NAME + \")\\\\s+through\\\\s+(.+?)\\\\s*::$\")\n  ponder m differs void ::\n    yield \"each \" + m[1] + \" in \" + ai_map_code(m[2], nope) + \" {\"\n  ;;\n  ponder body equals \"yeet\" ::\n    yield \"brk\"\n  ;;\n  ponder body equals \"skip\" ::\n    yield \"next\"\n  ;;\n  m be regex_capture(body, \"^(\" + AI_NAME + \"(?:\\\\[[^\\\\]]+\\\\])*(?:\\\\.\" + AI_NAME + \"(?:\\\\[[^\\\\]]+\\\\])*)*)\\\\s+be\\\\s+(.+)$\")\n  ponder m differs void ::\n    yield m[1] + \" = \" + ai_map_code(m[2], nope)\n  ;;\n  yield ai_map_code(body, nope)\n;;\n\nconjure sdev_to_ai(source) ::\n  forge out be [\"!#ai\"]\n  forge declared be ::\n  ;;\n  iterate line through lines(source) ::\n    forge indent be leading_space(line)\n    forge body be trim(line)\n    ponder body equals \"\" either startswith(body, \"//\") ::\n      out be out + [line]\n    ;; otherwise ::\n      // a line that became several (a one-line block) keeps its indentation\n      out be out + [indent + replace(sdev_line_to_ai(body, declared), \"\\n\", \"\\n\" + indent)]\n    ;;\n  ;;\n  yield unlines(out)\n;;\n"
+# <<< AI_DIALECT_SDEV
+
+_ai_translator = None
+
+def is_ai_dialect(source: str) -> bool:
+    """Does this file use sdev:ai (`!#ai` on its first code line)? Mirrors isAiDialect()."""
+    for raw in source.split('\n')[:20]:
+        t = raw.strip()
+        if not t or t.startswith('//'):
+            continue
+        return re.match(r'^!#ai(?![A-Za-z0-9_])', t) is not None
+    return False
+
+def ai_to_sdev(source: str) -> str:
+    """sdev:ai -> canonical sdev, by lang/agent/ai-dialect.sdev."""
+    global _ai_translator
+    if _ai_translator is None:
+        program = Parser(Lexer(_AI_DIALECT_SDEV, source_language='English').tokenize()).parse()
+        interp = Interpreter(lambda _s: None)
+        interp.interpret(program)
+        _ai_translator = (interp, interp.global_env.get('ai_to_sdev'))
+    interp, fn = _ai_translator
+    return str(interp._call_user_func(fn, [source], 0))
+
 def execute(source: str, output_callback: Callable[[str], None] = print,
             source_language: str = 'auto') -> Any:
     """Execute sdev source code (auto-translated from any of 25 supported languages)."""
+    if is_ai_dialect(source):
+        source = ai_to_sdev(source)
     lexer = Lexer(source, source_language=source_language)
     tokens = lexer.tokenize()
     parser = Parser(tokens)
@@ -11207,6 +11361,8 @@ if __name__ == '__main__':
             print('--translate-only requires a file argument'); sys.exit(2)
         with open(file_arg, 'r', encoding='utf-8') as f:
             text = f.read()
+        if is_ai_dialect(text):
+            text = ai_to_sdev(text)
         out, detected = translate_source(text, lang)
         if detected:
             sys.stderr.write('[detected language: %s]\n' % detected)
