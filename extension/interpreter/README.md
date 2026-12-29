@@ -10,6 +10,7 @@ Bundled runtime artifacts shipped inside the VS Code extension: the unified Node
 | File | Purpose |
 | :--- | :--- |
 | `README.md` | Folder documentation and complete inventory of files and subfolders in this directory. |
+| `runtime-arm64.s` | SDEV native runtime for AArch64 Linux, linked by `sdev native --target arm64`. |
 | `runtime.s` | SDEV native runtime — hand-written x86-64 assembly (Linux SysV). |
 | `sdev-cli.mjs` | JavaScript/Node module (`sdev-cli.mjs`). |
 | `sdev-interpreter.py` | Python script (`sdev-interpreter.py`). |

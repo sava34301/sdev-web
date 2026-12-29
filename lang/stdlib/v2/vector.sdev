@@ -1,0 +1,212 @@
+#!sdev v2
+# SDEV Standard Library: calculating with whole lists (v2)
+#
+#   use "lang/stdlib/v2/vector.sdev"
+#   set prices to [2.5, 4.0, 1.25]
+#   set counts to [2.0, 1.0, 4.0]
+#   say prices.times(counts)          [5, 4, 5]
+#   say prices.dot(counts)            14
+#   prices.scale(1.2)                 changes prices itself
+#
+# For lists of decimals and lists of numbers. The processor takes several items at a time
+# where it can (native programs), and one loop inside the machine does it elsewhere, so this
+# is much faster than a loop of one's own. Every engine gives the same answer to the last
+# digit: decimals are added in one fixed order (sdev_lanes in runtime.s says which).
+trait Vector
+  type One
+  # a new list, item by item: self + other, - , *, / and the lower or higher of the two
+  to plus with self other: Self returns Self
+  to minus with self other: Self returns Self
+  to times with self other: Self returns Self
+  to over with self other: Self returns Self
+  to lower with self other: Self returns Self
+  to higher with self other: Self returns Self
+  # a new list: every item + k, every item * k
+  to plus_each with self k: One returns Self
+  to times_each with self k: One returns Self
+  # one number out of the whole list; dot is the sum of the products
+  to total with self returns One
+  to dot with self other: Self returns One
+  to lowest with self returns One
+  to highest with self returns One
+  # these change the list itself and take no new memory natively
+  to add with self other: Self
+  to add_times with self other: Self, k: One
+  to scale with self k: One
+  to fill with self k: One
+end
+
+to _vec_same with n: number, m: number returns number
+  if n is not m
+    throw f"the lists have {n} and {m} items, but need the same number"
+  end
+  return n
+end
+to _vec_some with n: number returns number
+  if n is 0
+    throw "an empty list has no lowest or highest item"
+  end
+  return n
+end
+
+implement Vector for list of decimal
+  type One is decimal
+  to plus with self other
+    set out: list of decimal to mklist(_vec_same(length(self), length(other)))
+    _fx_lanes(1, length(self), out, self, other, 0)
+    return out
+  end
+  to minus with self other
+    set out: list of decimal to mklist(_vec_same(length(self), length(other)))
+    _fx_lanes(2, length(self), out, self, other, 0)
+    return out
+  end
+  to times with self other
+    set out: list of decimal to mklist(_vec_same(length(self), length(other)))
+    _fx_lanes(3, length(self), out, self, other, 0)
+    return out
+  end
+  to over with self other
+    set out: list of decimal to mklist(_vec_same(length(self), length(other)))
+    _fx_lanes(4, length(self), out, self, other, 0)
+    return out
+  end
+  to lower with self other
+    set out: list of decimal to mklist(_vec_same(length(self), length(other)))
+    _fx_lanes(5, length(self), out, self, other, 0)
+    return out
+  end
+  to higher with self other
+    set out: list of decimal to mklist(_vec_same(length(self), length(other)))
+    _fx_lanes(6, length(self), out, self, other, 0)
+    return out
+  end
+  to plus_each with self k
+    set one: list of decimal to [k]
+    set out: list of decimal to mklist(length(self))
+    _fx_lanes(7, length(self), out, self, 0, one)
+    return out
+  end
+  to times_each with self k
+    set one: list of decimal to [k]
+    set out: list of decimal to mklist(length(self))
+    _fx_lanes(8, length(self), out, self, 0, one)
+    return out
+  end
+  to total with self
+    set out: list of decimal to mklist(1)
+    _fx_lanes(16, length(self), out, self, 0, 0)
+    return out[0]
+  end
+  to dot with self other
+    set out: list of decimal to mklist(1)
+    _fx_lanes(17, _vec_same(length(self), length(other)), out, self, other, 0)
+    return out[0]
+  end
+  to lowest with self
+    set out: list of decimal to mklist(1)
+    _fx_lanes(18, _vec_some(length(self)), out, self, 0, 0)
+    return out[0]
+  end
+  to highest with self
+    set out: list of decimal to mklist(1)
+    _fx_lanes(19, _vec_some(length(self)), out, self, 0, 0)
+    return out[0]
+  end
+  to add with self other
+    _fx_lanes(1, _vec_same(length(self), length(other)), self, self, other, 0)
+  end
+  to add_times with self other k
+    set one: list of decimal to [k]
+    _fx_lanes(9, _vec_same(length(self), length(other)), self, self, other, one)
+  end
+  to scale with self k
+    set one: list of decimal to [k]
+    _fx_lanes(8, length(self), self, self, 0, one)
+  end
+  to fill with self k
+    set one: list of decimal to [k]
+    _fx_lanes(10, length(self), self, 0, 0, one)
+  end
+end
+
+implement Vector for list of number
+  type One is number
+  to plus with self other
+    set out: list of number to mklist(_vec_same(length(self), length(other)))
+    _fx_lanes(33, length(self), out, self, other, 0)
+    return out
+  end
+  to minus with self other
+    set out: list of number to mklist(_vec_same(length(self), length(other)))
+    _fx_lanes(34, length(self), out, self, other, 0)
+    return out
+  end
+  to times with self other
+    set out: list of number to mklist(_vec_same(length(self), length(other)))
+    _fx_lanes(35, length(self), out, self, other, 0)
+    return out
+  end
+  to over with self other
+    set out: list of number to mklist(_vec_same(length(self), length(other)))
+    _fx_lanes(36, length(self), out, self, other, 0)
+    return out
+  end
+  to lower with self other
+    set out: list of number to mklist(_vec_same(length(self), length(other)))
+    _fx_lanes(37, length(self), out, self, other, 0)
+    return out
+  end
+  to higher with self other
+    set out: list of number to mklist(_vec_same(length(self), length(other)))
+    _fx_lanes(38, length(self), out, self, other, 0)
+    return out
+  end
+  to plus_each with self k
+    set one: list of number to [k]
+    set out: list of number to mklist(length(self))
+    _fx_lanes(39, length(self), out, self, 0, one)
+    return out
+  end
+  to times_each with self k
+    set one: list of number to [k]
+    set out: list of number to mklist(length(self))
+    _fx_lanes(40, length(self), out, self, 0, one)
+    return out
+  end
+  to total with self
+    set out: list of number to mklist(1)
+    _fx_lanes(48, length(self), out, self, 0, 0)
+    return out[0]
+  end
+  to dot with self other
+    set out: list of number to mklist(1)
+    _fx_lanes(49, _vec_same(length(self), length(other)), out, self, other, 0)
+    return out[0]
+  end
+  to lowest with self
+    set out: list of number to mklist(1)
+    _fx_lanes(50, _vec_some(length(self)), out, self, 0, 0)
+    return out[0]
+  end
+  to highest with self
+    set out: list of number to mklist(1)
+    _fx_lanes(51, _vec_some(length(self)), out, self, 0, 0)
+    return out[0]
+  end
+  to add with self other
+    _fx_lanes(33, _vec_same(length(self), length(other)), self, self, other, 0)
+  end
+  to add_times with self other k
+    set one: list of number to [k]
+    _fx_lanes(41, _vec_same(length(self), length(other)), self, self, other, one)
+  end
+  to scale with self k
+    set one: list of number to [k]
+    _fx_lanes(40, length(self), self, self, 0, one)
+  end
+  to fill with self k
+    set one: list of number to [k]
+    _fx_lanes(42, length(self), self, 0, 0, one)
+  end
+end

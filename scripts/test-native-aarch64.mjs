@@ -48,6 +48,13 @@ const CASES = [
     out: '106\n100\n',
     hosted: true,
   },
+  {
+    name: 'left-to-right',
+    src: HW + 'set p to 0x4100_0000\nset _ to poke32(p, 0)\nto next with d\n  set _ to poke32(p, peek32(p) + d)\n  return peek32(p)\nend\n' +
+      'to three with a b c\n  return a * 100 + b * 10 + c\nend\nsay three(next(1), next(1), next(1))\nsay three(peek32(p), next(1), 5)\nsay next(1) - next(1)',
+    out: '123\n345\n-1\n',
+    hosted: true,
+  },
   { name: 'big-ints', src: 'say 0x7fffffff * 4\nsay 0 - 0x1_0000_0000', out: '8589934588\n-4294967296\n' },
   {
     name: 'mmio-ram',
@@ -128,7 +135,8 @@ try {
       continue;
     }
     const r = spawnSync('qemu-system-aarch64',
-      ['-M', 'virt', '-cpu', 'cortex-a53', '-nographic', '-semihosting', '-monitor', 'none', '-kernel', elf],
+      // no network card: QEMU would want a ROM file for it that not every install has
+      ['-M', 'virt', '-cpu', 'cortex-a53', '-nic', 'none', '-nographic', '-semihosting', '-monitor', 'none', '-kernel', elf],
       { encoding: 'utf8', timeout: 20000 });
     const out = (r.stdout || '').replace(/\r\n/g, '\n');
     const wantExit = c.exit ?? 0;

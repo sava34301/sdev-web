@@ -19,8 +19,9 @@
 //   asm("instr; instr")         instructions copied verbatim
 //
 // Calling convention (our own, mirrors the x86-64 backend): arguments are
-// pushed right→left in 16-byte slots, so argument i lives at [x29, #16+16*i]
-// once the callee has pushed its frame record. The result is returned in x0.
+// worked out from left to right into 16-byte slots on the stack, the first one
+// lowest, so argument i lives at [x29, #16+16*i] once the callee has pushed its
+// frame record. The result is returned in x0.
 // The caller pops the arguments. sp stays 16-byte aligned at all times.
 
 import { parseWithKinds } from '../v2-parser.mjs';
@@ -151,9 +152,14 @@ function emitExpr(e, em, locals, tys) {
       if (e.args.length !== info.arity) {
         throw new Error(`native aarch64: ${e.name} takes ${info.arity} argument(s), got ${e.args.length}`);
       }
-      for (let i = e.args.length - 1; i >= 0; i--) {
-        emitExpr(e.args[i], em, locals, tys);
-        em.push();
+      // The first one lowest, but worked out from left to right.
+      if (e.args.length === 1) { emitExpr(e.args[0], em, locals, tys); em.push(); }
+      else if (e.args.length) {
+        em.L(`    sub sp, sp, #${16 * e.args.length}`);
+        e.args.forEach((a, i) => {
+          emitExpr(a, em, locals, tys);
+          em.L(`    str x0, [sp, #${16 * i}]`);
+        });
       }
       em.L(`    bl ${info.label}`);
       if (e.args.length) em.L(`    add sp, sp, #${16 * e.args.length}`);

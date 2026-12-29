@@ -1,0 +1,132 @@
+# Runs after the library of extended v2 in one program, which is why it gets
+# lang/stdlib/v2/tls.sdev too (see scripts/test-tls.mjs). Each line of the file it
+# reads is a question, its values in hex and the right answer.
+to show with p n
+  set s to ""
+  set i to 0
+  set d to "0123456789abcdef"
+  while i < n
+    set b to _tls_byte(p, i)
+    set s to s + substr(d, b / 16, 1) + substr(d, b % 16, 1)
+    set i to i + 1
+  end
+  if n is 0
+    return "-"
+  end
+  return s
+end
+to raw with t
+  if t is "-"
+    return _tls_new(0)
+  end
+  return _tls_hex(t)
+end
+to size_ with t
+  if t is "-"
+    return 0
+  end
+  return length(t) / 2
+end
+# seals, opens again, and refuses the same with one bit changed
+to seal_ with line want out z
+  set w to split(line, " ")
+  set d to _tls_new(1100)
+  set n to size_(w[5])
+  _tls_key(d, int(w[1]), raw(w[2]), raw(w[3]), z)
+  _tls_copy(out, raw(w[5]), n)
+  set o to _tls_nonce(d, z)
+  set an to size_(w[4])
+  _tls_seal(d, o, out, n, raw(w[4]), an, z)
+  if show(out, n + 16) is not want
+    return 0
+  end
+  if _tls_unseal(d, o, out, n + 16, raw(w[4]), an, z) is not n
+    return 0
+  end
+  if show(out, n) is not w[5]
+    return 0
+  end
+  _tls_seal(d, o, out, n, raw(w[4]), an, z)
+  set at to (n * 7 + 3) % (n + 16)
+  _tls_put(out, at, _xor(_tls_byte(out, at), 1))
+  return _tls_unseal(d, o, out, n + 16, raw(w[4]), an, z) is (0 - 1)
+end
+# a chain of certificates: 0 trusted, else why not (as `_tls_reason` counts)
+to judge_ with line want z
+  set w to split(line, " ")
+  set sent to _tls_new(5000)
+  set count to length(w) - 5
+  set why to 0
+  set i to 0
+  while i < count
+    set d to w[4 + i]
+    if _tls_certificate(sent + i * 216, _tls_hex(d), length(d) / 2, z) is 0
+      set why to 9
+    end
+    set i to i + 1
+  end
+  set host to w[2]
+  set who to _tls_new(24)
+  set who[0] to _tls_new(length(host))
+  _tls_from_text(who[0], host, length(host))
+  set who[1] to length(host)
+  if why is 0
+    set why to _tls_judge(sent, count, who, int(w[3]), z)
+  end
+  return str(why) is want
+end
+to try_ with line z
+  set w to split(line, " ")
+  set op to w[0]
+  set want to w[length(w) - 1]
+  set out to _tls_new(3000)
+  set z[699] to 700
+  if op is "sha"
+    _tls_sha(int(w[1]), raw(w[2]), size_(w[2]), out, z)
+    return show(out, int(w[1])) is want
+  end
+  if op is "hmac"
+    _tls_hmac(int(w[1]), raw(w[2]), size_(w[2]), raw(w[3]), size_(w[3]), out, z)
+    return show(out, int(w[1])) is want
+  end
+  if op is "seal"
+    return seal_(line, want, out, z)
+  end
+  if op is "chain"
+    return judge_(line, want, z)
+  end
+  set a to raw(w[1])
+  if op is "x25519"
+    if _tls_x25519(out, a, raw(w[2]), z) is 0
+      return want is "0"
+    end
+    return show(out, 32) is want
+  end
+  if op is "rsa1"
+    return str(_tls_rsa_old(a, size_(w[1]), int(w[2]), raw(w[3]), size_(w[3]), raw(w[4]), size_(w[4]), z)) is want
+  end
+  if op is "rsa3"
+    return str(_tls_rsa_pss(a, size_(w[1]), int(w[2]), raw(w[3]), size_(w[3]), raw(w[4]), size_(w[4]), z)) is want
+  end
+  set c to _tls_curve(int(w[1]), z)
+  set q to _tls_point(c, raw(w[2]), z)
+  if op is "point"
+    return str(q is not 0) is want
+  end
+  if op is "ecdsa"
+    return str(_tls_ecdsa(c, q, raw(w[3]), raw(w[4]), raw(w[5]), size_(w[5]), z)) is want
+  end
+  _tls_times(out, raw(w[3]), q, c, z)
+  return show(out, size_(want)) is want
+end
+set z to _tls_new(32768)
+set lines to split(DATA, "\n")
+set good to 0
+for each line in lines
+  if try_(line, z)
+    set good to good + 1
+  else
+    say "WRONG " + substr(line, 0, 100)
+  end
+end
+say str(good) + " of " + str(length(lines))

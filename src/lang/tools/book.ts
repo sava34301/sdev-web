@@ -134,7 +134,7 @@ export interface BookCellRun<R = unknown> extends CellOutcome<R> {
 
 /** A missing name is the one failure earlier cells can fix. */
 export const needsEarlierCells = (error: string | null) =>
-  !!error && /undefined (variable|function|name)|cannot call non-function|is not defined|not a function|unknown (function|variable|name)|no (function|variable) named/i.test(error);
+  !!error && /there is nothing called|undefined (variable|function|name)|cannot call non-function|is not defined|not a function|unknown (function|variable|name)|no (function|variable) named/i.test(error);
 
 /**
  * Runs a book's cells with notebook semantics. Results are remembered, so
@@ -147,6 +147,8 @@ export class BookSession<R = unknown> {
   constructor(
     readonly cells: BookCell[],
     private readonly run: (code: string, cell: BookCell) => Promise<CellOutcome<R>> | CellOutcome<R>,
+    /** v1 cells that are compiled, because they use records, tasks or tests (`classicExtended`) */
+    private readonly compiled: (code: string) => boolean = () => false,
   ) {}
 
   /** Runs a cell (again, when `fresh`). */
@@ -170,20 +172,25 @@ export class BookSession<R = unknown> {
     // v2 cells share one `#!sdev v2` header; v1 cells are joined as they are.
     const body = (c: BookCell) => (c.kind === 'v2' ? c.source.replace(/^\s*#!sdev v2[^\n]*\n?/, '') : c.source);
     const whole = (parts: string[]) => (cell.kind === 'v2' ? `#!sdev v2\n${parts.join('\n\n')}` : parts.join('\n\n'));
-    const earlier: string[] = [];
+    const earlier: BookCell[] = [];
     for (let i = 0; i < index; i++) {
       if (this.cells[i].kind !== cell.kind) continue;
       const r = await this.runCell(i);
-      if (r.success) earlier.push(body(this.cells[i]));
+      if (r.success) earlier.push(this.cells[i]);
     }
-    if (!earlier.length) return { ...alone, usedContext: false, contextOutputs: 0 };
-    const ctxCode = whole(earlier);
-    if (!this.contexts.has(ctxCode)) this.contexts.set(ctxCode, this.safeRun(ctxCode, cell));
-    const ctx = await this.contexts.get(ctxCode)!;
-    if (!ctx.success) return { ...alone, usedContext: false, contextOutputs: 0 };
-    const joined = await this.safeRun(whole([...earlier, body(cell)]), cell);
-    if (!joined.success) return { ...alone, usedContext: false, contextOutputs: 0 };
-    return { ...joined, output: joined.output.slice(ctx.output.length), usedContext: true, contextOutputs: ctx.output.length, contextResult: ctx.result };
+    // an ordinary v1 cell stays with v1's interpreter as long as ordinary cells are enough for it
+    const plain = cell.kind === 'v1' && !this.compiled(cell.source) ? earlier.filter((c) => !this.compiled(c.source)) : earlier;
+    for (const cells of plain.length < earlier.length ? [plain, earlier] : [earlier]) {
+      if (!cells.length) continue;
+      const parts = cells.map(body);
+      const ctxCode = whole(parts);
+      if (!this.contexts.has(ctxCode)) this.contexts.set(ctxCode, this.safeRun(ctxCode, cell));
+      const ctx = await this.contexts.get(ctxCode)!;
+      if (!ctx.success) continue;
+      const joined = await this.safeRun(whole([...parts, body(cell)]), cell);
+      if (joined.success) return { ...joined, output: joined.output.slice(ctx.output.length), usedContext: true, contextOutputs: ctx.output.length, contextResult: ctx.result };
+    }
+    return { ...alone, usedContext: false, contextOutputs: 0 };
   }
 }
 
@@ -191,10 +198,10 @@ export class BookSession<R = unknown> {
 export async function runBook<R>(
   markdown: string,
   run: (code: string, cell: BookCell) => Promise<CellOutcome<R>> | CellOutcome<R>,
-  opts: BookOptions = {},
+  opts: BookOptions & { compiled?: (code: string) => boolean } = {},
 ): Promise<Array<{ cell: BookCell; run: BookCellRun<R> }>> {
   const cells = bookCells(markdown, opts);
-  const session = new BookSession(cells, run);
+  const session = new BookSession(cells, run, opts.compiled);
   const out: Array<{ cell: BookCell; run: BookCellRun<R> }> = [];
   for (const cell of cells) if (cell.kind) out.push({ cell, run: await session.runCell(cell.index) });
   return out;

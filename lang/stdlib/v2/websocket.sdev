@@ -1,0 +1,362 @@
+#!sdev v2
+# SDEV Standard Library: WebSockets (v2) — both sides send whenever they like.
+#
+#   use "lang/stdlib/v2/websocket.sdev"
+#   to echo with s: Socket
+#     while s.receive() is Some message
+#       s.send("you said " + message)
+#     end
+#   end
+#   serve(8080, [on_socket("/echo", echo)])
+#
+#   set s to open_socket("ws://localhost:8080/echo")?
+#
+# A socket may be handed to other tasks: one can receive while others send.
+use "lang/stdlib/v2/http.sdev"
+
+record Socket
+  wire is Stream
+  # a client has to scramble what it sends
+  client is truth
+end
+
+# ── SHA-1 and base64, for the greeting ──────────────────────────────────
+# Whole numbers may be 32 or 64 bits wide here, so a word is kept as two halves.
+to nibble_xor returns list of number
+  set out: list of number to []
+  for a in 0..15
+    for b in 0..15
+      set x to 0
+      set bit to 1
+      while bit < 16
+        if a / bit % 2 is not b / bit % 2
+          set x to x + bit
+        end
+        set bit to bit * 2
+      end
+      set out to out + [x]
+    end
+  end
+  return out
+end
+set XOR_ to nibble_xor()
+
+to byte_xor with a: number, b: number returns number
+  return XOR_[a / 16 * 16 + b / 16] * 16 + XOR_[a % 16 * 16 + b % 16]
+end
+to half_xor with a: number, b: number returns number
+  return byte_xor(a / 256, b / 256) * 256 + byte_xor(a % 256, b % 256)
+end
+to half_and with a: number, b: number returns number
+  return (a + b - half_xor(a, b)) / 2
+end
+
+record Word_
+  hi is number
+  lo is number
+end
+to word_xor with a: Word_, b: Word_ returns Word_
+  return Word_(half_xor(a.hi, b.hi), half_xor(a.lo, b.lo))
+end
+to word_and with a: Word_, b: Word_ returns Word_
+  return Word_(half_and(a.hi, b.hi), half_and(a.lo, b.lo))
+end
+to word_add with a: Word_, b: Word_ returns Word_
+  set lo to a.lo + b.lo
+  return Word_((a.hi + b.hi + lo / 65536) % 65536, lo % 65536)
+end
+to word_turn with a: Word_, by: number returns Word_
+  if by >= 16
+    return word_turn(Word_(a.lo, a.hi), by - 16)
+  end
+  set up to 1
+  for i in 0..by - 1
+    set up to up * 2
+  end
+  set down to 65536 / up
+  return Word_(a.hi % down * up + a.lo / down, a.lo % down * up + a.hi / down)
+end
+
+to sha1 with message: text returns text
+  set n to length(message)
+  set padded to message + chr(128)
+  while length(padded) % 64 is not 56
+    set padded to padded + chr(0)
+  end
+  set padded to padded + chr(0) + chr(0) + chr(0) + chr(0)
+  set padded to padded + chr(n / 2097152 % 256) + chr(n / 8192 % 256) + chr(n / 32 % 256) + chr(n * 8 % 256)
+  set h to [Word_(26437, 8961), Word_(61389, 43913), Word_(39098, 56574), Word_(4146, 21622), Word_(50130, 57840)]
+  set block to 0
+  while block * 64 < length(padded)
+    set w: list of Word_ to []
+    for i in 0..15
+      set p to block * 64 + i * 4
+      set w to w + [Word_(ord(padded, p) * 256 + ord(padded, p + 1), ord(padded, p + 2) * 256 + ord(padded, p + 3))]
+    end
+    for i in 16..79
+      set w to w + [word_turn(word_xor(word_xor(w[i - 3], w[i - 8]), word_xor(w[i - 14], w[i - 16])), 1)]
+    end
+    set a to h[0]
+    set b to h[1]
+    set c to h[2]
+    set d to h[3]
+    set e to h[4]
+    for i in 0..79
+      set f to word_xor(word_xor(b, c), d)
+      set k to Word_(28377, 60321)
+      if i < 20
+        set f to word_xor(d, word_and(b, word_xor(c, d)))
+        set k to Word_(23170, 31129)
+      else if i >= 40 and i < 60
+        set f to word_xor(word_and(b, c), word_and(d, word_xor(b, c)))
+        set k to Word_(36635, 48348)
+      else if i >= 60
+        set k to Word_(51810, 49622)
+      end
+      set t to word_add(word_add(word_turn(a, 5), f), word_add(word_add(e, k), w[i]))
+      set e to d
+      set d to c
+      set c to word_turn(b, 30)
+      set b to a
+      set a to t
+    end
+    set h to [word_add(h[0], a), word_add(h[1], b), word_add(h[2], c), word_add(h[3], d), word_add(h[4], e)]
+    set block to block + 1
+  end
+  set out to ""
+  for each x in h
+    set out to out + chr(x.hi / 256) + chr(x.hi % 256) + chr(x.lo / 256) + chr(x.lo % 256)
+  end
+  return out
+end
+
+to base64 with s: text returns text
+  set signs to "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+  set out to ""
+  set i to 0
+  while i < length(s)
+    set left to length(s) - i
+    set n to ord(s, i) * 65536
+    if left > 1
+      set n to n + ord(s, i + 1) * 256
+    end
+    if left > 2
+      set n to n + ord(s, i + 2)
+    end
+    set out to out + substr(signs, n / 262144, 1) + substr(signs, n / 4096 % 64, 1)
+    set out to out + (if left > 1 then substr(signs, n / 64 % 64, 1) else "=")
+    set out to out + (if left > 2 then substr(signs, n % 64, 1) else "=")
+    set i to i + 3
+  end
+  return out
+end
+
+to accept_key with key: text returns text
+  return base64(sha1(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+end
+
+# ── messages ────────────────────────────────────────────────────────────
+set BYTES_ to [chr(i) for i in 0..255]
+to scramble with s: text, key: text returns text
+  set n to length(s)
+  set keys_ to [ord(key, i) for i in 0..3]
+  set pieces: list of text to []
+  set at to 0
+  # Short steps: every text made on the way stays in memory.
+  while at < n
+    set block: list of text to []
+    set stop_ to min(at + 1024, n)
+    while at < stop_
+      set end_ to min(at + 16, stop_)
+      set piece to ""
+      while at < end_
+        set piece to piece + BYTES_[byte_xor(ord(s, at), keys_[at % 4])]
+        set at to at + 1
+      end
+      set block to block + [piece]
+    end
+    set pieces to pieces + [join(block, "")]
+  end
+  return join(pieces, "")
+end
+
+to frame with kind: number, data: text, client: truth returns text
+  set n to length(data)
+  set mark to if client then 128 else 0
+  set head to chr(128 + kind)
+  if n < 126
+    set head to head + chr(mark + n)
+  else if n < 65536
+    set head to head + chr(mark + 126) + chr(n / 256) + chr(n % 256)
+  else
+    set head to head + chr(mark + 127) + chr(0) + chr(0) + chr(0) + chr(0)
+    set head to head + chr(n / 16777216) + chr(n / 65536 % 256) + chr(n / 256 % 256) + chr(n % 256)
+  end
+  if not client
+    return head + data
+  end
+  set key to chr(random(256)) + chr(random(256)) + chr(random(256)) + chr(random(256))
+  return head + key + scramble(data, key)
+end
+
+record Frame_
+  last is truth
+  kind is number
+  data is text
+end
+
+to read_frame with s: Socket returns Frame_ fails HttpError
+  # After a quiet minute, ask whether anybody is still there.
+  if length(s.wire.rest) is 0 and not more_(s.wire, _fx_net_in(60000))
+    if _fx_net_why(s.wire.link) is not "it took too long" or _fx_net_write(s.wire.link, frame(9, "", s.client)) is 0
+      fail HttpError(why_ended(s.wire))
+    end
+    if not more_(s.wire, _fx_net_in(60000))
+      fail HttpError(why_ended(s.wire))
+    end
+  end
+  set until to _fx_net_in(60000)
+  set head to read_bytes(s.wire, 2, until)?
+  set a to ord(head, 0)
+  set b to ord(head, 1)
+  set kind to a % 16
+  set n to b % 128
+  if a / 16 % 8 is not 0 or (kind > 2 and kind < 8) or kind > 10
+    fail HttpError("1002 a message of an unknown kind")
+  end
+  if kind >= 8 and (n > 125 or a < 128)
+    fail HttpError("1002 a sign that is too long")
+  end
+  if (b >= 128) is s.client
+    fail HttpError("1002 a message is scrambled the wrong way")
+  end
+  if n is 126
+    set size to read_bytes(s.wire, 2, until)?
+    set n to ord(size, 0) * 256 + ord(size, 1)
+  else if n is 127
+    set size to read_bytes(s.wire, 8, until)?
+    set n to ord(size, 5) * 65536 + ord(size, 6) * 256 + ord(size, 7)
+    if substr(size, 0, 5) is not chr(0) + chr(0) + chr(0) + chr(0) + chr(0)
+      set n to 0 - 1
+    end
+  end
+  if n < 0 or n > 16000000
+    fail HttpError("1009 a message is too long")
+  end
+  set key to if s.client then "" else read_bytes(s.wire, 4, until)?
+  set data to read_bytes(s.wire, n, until)?
+  if not s.client
+    set data to scramble(data, key)
+  end
+  return Frame_(a >= 128, kind, data)
+end
+
+to read_message with s: Socket returns maybe text fails HttpError
+  set pieces: list of text to []
+  set size to 0
+  set begun to false
+  while true
+    set f to read_frame(s)?
+    if f.kind is 8
+      _fx_net_write(s.wire.link, frame(8, substr(f.data, 0, min(2, length(f.data))), s.client))
+      return None
+    end
+    if f.kind is 9
+      _fx_net_write(s.wire.link, frame(10, f.data, s.client))
+    else if f.kind < 3
+      if (f.kind is 0) is not begun
+        fail HttpError("1002 the pieces of a message are mixed up")
+      end
+      set begun to true
+      set size to size + length(f.data)
+      if size > 16000000
+        fail HttpError("1009 a message is too long")
+      end
+      set pieces to pieces + [f.data]
+      if f.last
+        return Some(join(pieces, ""))
+      end
+    end
+  end
+  return None
+end
+
+trait WebSocket
+  # false once the other side is gone
+  to send with self, message: text returns truth
+  # the same for bytes that are not text, such as a picture
+  to send_bytes with self, data: text returns truth
+  # the next message; None once the conversation is over
+  to receive with self returns maybe text
+  to close with self
+end
+implement WebSocket for Socket
+  to send with self, message
+    return _fx_net_write(self.wire.link, frame(1, message, self.client)) is 1
+  end
+  to send_bytes with self, data
+    return _fx_net_write(self.wire.link, frame(2, data, self.client)) is 1
+  end
+  to receive with self
+    attempt
+      set got to read_message(self)?
+      if got is None
+        _fx_net_close(self.wire.link)
+      end
+      return got
+    rescue HttpError why
+      set code to int(substr(why + "    ", 0, 4))
+      if code > 1000
+        _fx_net_write(self.wire.link, frame(8, chr(code / 256) + chr(code % 256), self.client))
+      end
+      _fx_net_close(self.wire.link)
+      return None
+    end
+  end
+  to close with self
+    _fx_net_write(self.wire.link, frame(8, chr(3) + chr(232), self.client))
+    _fx_net_close(self.wire.link)
+  end
+end
+
+# ── both ends ───────────────────────────────────────────────────────────
+# `talk` gets the open socket; the conversation is over when it returns.
+to on_socket with pattern: text, talk: function from Socket returns Route
+  return on_get(pattern, r => accept_socket(r, talk))
+end
+
+# The answer to a request that wants to become a socket, for a handler that looks
+# at the request first.
+to accept_socket with r: Request, talk: function from Socket returns Response
+  set key to r.header("Sec-WebSocket-Key") ?? ""
+  if lower(r.header("Upgrade") ?? "") is not "websocket" or length(key) is 0 or (r.header("Sec-WebSocket-Version") ?? "") is not "13"
+    set no to answer(426, "text/plain; charset=utf-8", "This address is for WebSockets.")
+    return Response(426, no.headers + [Header("Upgrade", "websocket"), Header("Sec-WebSocket-Version", "13")], no.body, None)
+  end
+  return Response(101, [Header("Upgrade", "websocket"), Header("Connection", "Upgrade"), Header("Sec-WebSocket-Accept", accept_key(key))], "", Some(wire => converse(wire, talk)))
+end
+
+to converse with wire: Stream, talk: function from Socket
+  set s to Socket(wire, false)
+  talk(s)
+  s.close()
+end
+
+to open_socket with address: text returns Socket fails HttpError
+  set url to address
+  if starts_with_(lower(url), "ws://") or starts_with_(lower(url), "wss://")
+    set url to "http" + substr(url, 2, length(url) - 2)
+  end
+  set a to read_address(url)?
+  if _fx_net_kind() is 2
+    fail HttpError("a web page cannot do this — use `sdev run` or a native program")
+  end
+  set key to base64(join([chr(random(256)) for i in 1..16], ""))
+  set wish to Request("GET", url, [Header("Upgrade", "websocket"), Header("Connection", "Upgrade"), Header("Sec-WebSocket-Key", key), Header("Sec-WebSocket-Version", "13")], "", [])
+  set got to ask_(wish, a, _fx_net_in(60000))?
+  if got.status is not 101 or (header_in(got.headers, "Sec-WebSocket-Accept") ?? "") is not accept_key(key)
+    _fx_net_close(got.wire.link)
+    fail HttpError(f"{a.host} does not speak WebSocket at this address (it answered {got.status})")
+  end
+  return Socket(got.wire, true)
+end

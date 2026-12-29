@@ -1,0 +1,856 @@
+#!sdev v2
+# SDEV Standard Library: protobuf messages (v2) — what gRPC and many files are made of.
+#
+# `sdev proto greeter.proto` writes records, and functions that turn them into bytes
+# and back, from a .proto file; they are made of the pieces here:
+#
+#   set bytes to write_person(Person(name: "Ana", age: 41))?
+#   set ana to read_person(bytes)?
+#
+# How the kinds of protobuf are written in sdev:
+#   string, bytes → text        bool → truth        double, float → decimal
+#   int32, sint32, sfixed32 → number
+#   uint32, fixed32 → number; from 2147483648 on they are below zero, as in Java
+#       (`pb_unsigned(n)` writes such a number out)
+#   int64, uint64, sint64, fixed64, sfixed64 → text such as "5000000000", because not
+#       every sdev program has whole numbers that large (`num(x)` makes a decimal of it)
+
+record BadProto deriving show, eq
+  why is text
+end
+
+# A place in some bytes. `stop` is where the message ends, `key` what comes next: the
+# number of the field * 8 + how it is written; `deep` counts messages inside messages.
+record ProtoReader
+  data is text
+  at is number or 0
+  stop is number or 0
+  key is number or 0
+  deep is number or 0
+end
+
+to pb_reader with data: text returns ProtoReader
+  return ProtoReader(data, 0, length(data))
+end
+
+# A list that grows quickly.
+record ProtoList of T
+  items is list of T
+  count is number
+end
+to pb_list of T with xs: list of T returns ProtoList of T
+  return ProtoList(xs, length(xs))
+end
+to pb_push of T with g: ProtoList of T, x: T
+  if g.count is length(g.items)
+    if g.count is 0
+      set g.items to [x]
+    else
+      set g.items to g.items + g.items
+    end
+  end
+  set xs to g.items
+  set xs[g.count] to x
+  set g.count to g.count + 1
+end
+to pb_items of T with g: ProtoList of T returns list of T
+  if g.count is length(g.items)
+    return g.items
+  end
+  if g.count is 0
+    return []
+  end
+  return g.items[0..g.count - 1]
+end
+
+# ── whole numbers ───────────────────────────────────────────────────────
+# Seven bits at a time, the lowest first; every byte but the last is 128 or more.
+to pb_varint_ with n: number returns text
+  set out to ""
+  while n > 127
+    set out to out + chr(n % 128 + 128)
+    set n to n / 128
+  end
+  return out + chr(n)
+end
+# the lowest 28 of 32 bits, with more to come
+to pb_low_groups_ with u: number returns text
+  return chr(u % 128 + 128) + chr(u / 128 % 128 + 128) + chr(u / 16384 % 128 + 128) + chr(u / 2097152 % 128 + 128)
+end
+
+to pb_too_big_ with n: number, kind: text returns text
+  return str(n) + " does not fit into " + kind
+end
+to pb_check_32_ with n: number, kind: text returns number fails BadProto
+  if n > 2147483647 or n < 0 - 2147483647 - 1
+    fail BadProto(pb_too_big_(n, kind))
+  end
+  return n
+end
+# 4294967295 and -1 are the same uint32
+to pb_wrap_ with n: number, kind: text returns number fails BadProto
+  if n > 2147483647
+    set over to n - 2147483647 - 2147483647
+    if over > 1
+      fail BadProto(pb_too_big_(n, kind))
+    end
+    return over - 2
+  end
+  return pb_check_32_(n, kind)?
+end
+
+to pb_unsigned with n: number returns text
+  if n >= 0
+    return str(n)
+  end
+  set b: list of number to [0, 0, 0, 0, 0, 0, 0, 0]
+  set u to n + 2147483647 + 1
+  for i in 0..3
+    set b[i] to u % 256
+    set u to u / 256
+  end
+  set b[3] to b[3] + 128
+  return pb_eight_text_(b, false)
+end
+
+to pb_int32 with n: number returns text fails BadProto
+  set v to pb_check_32_(n, "int32")?
+  if v >= 0
+    return pb_varint_(v)
+  end
+  set u to v + 2147483647 + 1
+  set f to chr(255)
+  return pb_low_groups_(u) + chr(u / 268435456 + 8 + 112 + 128) + f + f + f + f + chr(1)
+end
+to pb_uint32 with n: number returns text fails BadProto
+  set v to pb_wrap_(n, "uint32")?
+  if v >= 0
+    return pb_varint_(v)
+  end
+  set u to v + 2147483647 + 1
+  return pb_low_groups_(u) + chr(u / 268435456 + 8)
+end
+to pb_sint32 with n: number returns text fails BadProto
+  set v to pb_check_32_(n, "sint32")?
+  set below to 0
+  if v < 0
+    set below to 1
+    set v to 0 - (v + 1)
+  end
+  set first to v % 64 * 2 + below
+  if v < 64
+    return chr(first)
+  end
+  return chr(first + 128) + pb_varint_(v / 64)
+end
+to pb_four_ with v: number returns text
+  set u to v
+  set top to 0
+  if v < 0
+    set u to v + 2147483647 + 1
+    set top to 128
+  end
+  return chr(u % 256) + chr(u / 256 % 256) + chr(u / 65536 % 256) + chr(u / 16777216 + top)
+end
+to pb_fixed32 with n: number returns text fails BadProto
+  set v to pb_wrap_(n, "fixed32")?
+  return pb_four_(v)
+end
+to pb_sfixed32 with n: number returns text fails BadProto
+  set v to pb_check_32_(n, "sfixed32")?
+  return pb_four_(v)
+end
+to pb_truth with b: truth returns text
+  return if b then chr(1) else chr(0)
+end
+
+# ── numbers of 64 bits, as eight bytes, the lowest first ────────────────
+to pb_eight_ with s: text, below_zero: truth, kind: text returns list of number fails BadProto
+  set b: list of number to [0, 0, 0, 0, 0, 0, 0, 0]
+  set n to length(s)
+  set i to 0
+  set minus to false
+  if n > 0 and ord(s, 0) is 45 and below_zero
+    set minus to true
+    set i to 1
+  end
+  if n - i < 1 or n - i > 20
+    fail BadProto(f"\"{s}\" is not a whole number for {kind}")
+  end
+  while i < n
+    set carry to ord(s, i) - 48
+    if carry < 0 or carry > 9
+      fail BadProto(f"\"{s}\" is not a whole number for {kind}")
+    end
+    for k in 0..7
+      set v to b[k] * 10 + carry
+      set b[k] to v % 256
+      set carry to v / 256
+    end
+    if carry > 0
+      fail BadProto(f"{s} does not fit into {kind}")
+    end
+    set i to i + 1
+  end
+  if minus
+    set b to pb_minus_(b)
+    # -0 is 0, everything else has to be below zero now
+    if b[7] < 128 and sum(b) > 0
+      fail BadProto(f"{s} does not fit into {kind}")
+    end
+  else if below_zero and b[7] >= 128
+    fail BadProto(f"{s} does not fit into {kind}")
+  end
+  return b
+end
+to pb_flip_ with b: list of number returns list of number
+  return [255 - x for x in b]
+end
+to pb_minus_ with b: list of number returns list of number
+  set out to pb_flip_(b)
+  set carry to 1
+  for k in 0..7
+    set v to out[k] + carry
+    set out[k] to v % 256
+    set carry to v / 256
+  end
+  return out
+end
+to pb_eight_text_ with b: list of number, below_zero: truth returns text
+  if below_zero and b[7] >= 128
+    return "-" + pb_eight_text_(pb_minus_(b), false)
+  end
+  if b[7] + b[6] + b[5] + b[4] is 0 and b[3] < 128
+    return str(b[0] + b[1] * 256 + b[2] * 65536 + b[3] * 16777216)
+  end
+  set left to [x for x in b]
+  set out to ""
+  set going to true
+  while going
+    set rest to 0
+    for k in 0..7
+      set v to rest * 256 + left[7 - k]
+      set left[7 - k] to v / 10000
+      set rest to v % 10000
+    end
+    set going to sum(left) > 0
+    set part to str(rest)
+    while going and length(part) < 4
+      set part to "0" + part
+    end
+    set out to part + out
+  end
+  return out
+end
+to pb_eight_bytes_ with b: list of number returns text
+  set out to ""
+  for x in b
+    set out to out + chr(x)
+  end
+  return out
+end
+to pb_eight_varint_ with b: list of number returns text
+  set out to ""
+  # zeros that may have to be written if something follows
+  set held to ""
+  set waiting to 0
+  set have to 0
+  set size to 1
+  set k to 0
+  while k < 8 or waiting > 0
+    if have < 7 and k < 8
+      set waiting to waiting + b[k] * size
+      set have to have + 8
+      set size to size * 256
+      set k to k + 1
+    end
+    set group to waiting % 128
+    set waiting to waiting / 128
+    set have to have - 7
+    set size to size / 128
+    if group > 0
+      set out to out + held + chr(group + 128)
+      set held to ""
+    else
+      set held to held + chr(128)
+    end
+  end
+  set n to length(out)
+  if n is 0
+    return chr(0)
+  end
+  return substr(out, 0, n - 1) + chr(ord(out, n - 1) - 128)
+end
+
+to pb_int64 with s: text returns text fails BadProto
+  set b to pb_eight_(s, true, "int64")?
+  return pb_eight_varint_(b)
+end
+to pb_uint64 with s: text returns text fails BadProto
+  set b to pb_eight_(s, false, "uint64")?
+  return pb_eight_varint_(b)
+end
+to pb_sint64 with s: text returns text fails BadProto
+  set b to pb_eight_(s, true, "sint64")?
+  set carry to 0
+  if b[7] >= 128
+    set b to pb_flip_(b)
+    set carry to 1
+  end
+  for k in 0..7
+    set v to b[k] * 2 + carry
+    set b[k] to v % 256
+    set carry to v / 256
+  end
+  return pb_eight_varint_(b)
+end
+to pb_fixed64 with s: text returns text fails BadProto
+  set b to pb_eight_(s, false, "fixed64")?
+  return pb_eight_bytes_(b)
+end
+to pb_sfixed64 with s: text returns text fails BadProto
+  set b to pb_eight_(s, true, "sfixed64")?
+  return pb_eight_bytes_(b)
+end
+
+# ── decimals ────────────────────────────────────────────────────────────
+# Taken apart by calculating, as not every sdev program can look at the bits.
+to pb_two_to_ with n: number returns decimal
+  set out to 1.0
+  while n >= 32
+    set out to out * 65536.0 * 65536.0
+    set n to n - 32
+  end
+  while n > 0
+    set out to out * 2.0
+    set n to n - 1
+  end
+  return out
+end
+# "not a number" is unlike everything, or, in some programs, like everything
+to pb_no_number_ with x: decimal returns truth
+  if x is 0.0 and x is 1.0
+    return true
+  end
+  return not (x is x)
+end
+to pb_below_zero_ with x: decimal returns truth
+  if x is 0.0
+    return 1.0 / x < 0.0
+  end
+  return x < 0.0
+end
+record ProtoDecimal_
+  # x = part * 2 to the power of `power`, 1 <= part < 2, or less for the smallest
+  part is decimal
+  power is number
+end
+to pb_split_ with x: decimal, least: number returns ProtoDecimal_
+  set far to pb_two_to_(64)
+  set near to 65536.0
+  set power to 0
+  while x >= far
+    set x to x / far
+    set power to power + 64
+  end
+  while x >= near
+    set x to x / near
+    set power to power + 16
+  end
+  while x >= 2.0
+    set x to x / 2.0
+    set power to power + 1
+  end
+  while x < 1.0 / far and power - 64 >= least
+    set x to x * far
+    set power to power - 64
+  end
+  while x < 1.0 / near and power - 16 >= least
+    set x to x * near
+    set power to power - 16
+  end
+  while x < 1.0 and power > least
+    set x to x * 2.0
+    set power to power - 1
+  end
+  return ProtoDecimal_(x, power)
+end
+
+to pb_double with x: decimal returns text
+  if pb_no_number_(x)
+    return chr(0) + chr(0) + chr(0) + chr(0) + chr(0) + chr(0) + chr(248) + chr(127)
+  end
+  set top to 0
+  if pb_below_zero_(x)
+    set top to 128
+    set x to 0.0 - x
+  end
+  if x is 0.0
+    return chr(0) + chr(0) + chr(0) + chr(0) + chr(0) + chr(0) + chr(0) + chr(top)
+  end
+  if x / 2.0 is x
+    return chr(0) + chr(0) + chr(0) + chr(0) + chr(0) + chr(0) + chr(240) + chr(top + 127)
+  end
+  set d to pb_split_(x, 0 - 1022)
+  set power to d.power + 1023
+  set rest to d.part
+  if rest < 1.0
+    set power to 0
+  else
+    set rest to rest - 1.0
+  end
+  set rest to rest * 1048576.0
+  set high to f2i(rest)
+  set rest to (rest - i2f(high)) * 65536.0
+  set middle to f2i(rest)
+  set low to f2i((rest - i2f(middle)) * 65536.0)
+  return chr(low % 256) + chr(low / 256) + chr(middle % 256) + chr(middle / 256) + chr(high % 256) + chr(high / 256 % 256) + chr(power % 16 * 16 + high / 65536) + chr(top + power / 16)
+end
+
+to pb_float with x: decimal returns text
+  if pb_no_number_(x)
+    return chr(0) + chr(0) + chr(192) + chr(127)
+  end
+  set top to 0
+  if pb_below_zero_(x)
+    set top to 128
+    set x to 0.0 - x
+  end
+  if x is 0.0
+    return chr(0) + chr(0) + chr(0) + chr(top)
+  end
+  set power to 255
+  set whole to 0
+  if not (x / 2.0 is x)
+    set d to pb_split_(x, 0 - 126)
+    set power to d.power + 127
+    # the nearest one there is; between two, the even one
+    set scaled to d.part * 8388608.0
+    set whole to f2i(scaled)
+    set over to scaled - i2f(whole)
+    if over > 0.5 or (over is 0.5 and whole % 2 is 1)
+      set whole to whole + 1
+    end
+    if whole is 16777216
+      set whole to 8388608
+      set power to power + 1
+    end
+    if whole < 8388608
+      set power to 0
+    else
+      set whole to whole - 8388608
+    end
+    if power > 254
+      set power to 255
+      set whole to 0
+    end
+  end
+  return chr(whole % 256) + chr(whole / 256 % 256) + chr(power % 2 * 128 + whole / 65536) + chr(top + power / 2)
+end
+
+to pb_joined_ with part: decimal, power: number, minus: truth returns decimal
+  if power >= 0
+    set part to part * pb_two_to_(min(power, 1000)) * pb_two_to_(max(power - 1000, 0))
+  else
+    set part to part / pb_two_to_(min(0 - power, 1000)) / pb_two_to_(max(0 - power - 1000, 0))
+  end
+  return if minus then part * (0.0 - 1.0) else part
+end
+to pb_special_ with none: truth, minus: truth returns decimal
+  set endless to pb_two_to_(1000) * pb_two_to_(1000)
+  if none
+    return endless - endless
+  end
+  return if minus then 0.0 - endless else endless
+end
+
+# ── text ────────────────────────────────────────────────────────────────
+to pb_is_utf8 with s: text returns truth
+  set n to length(s)
+  set i to 0
+  while i < n
+    set c to ord(s, i)
+    if c < 128
+      set i to i + 1
+    else
+      set size to if c >= 240 then 4 else if c >= 224 then 3 else 2
+      if c < 194 or c > 244 or i + size > n
+        return false
+      end
+      set d to ord(s, i + 1)
+      # written longer than needed, half of a pair, or more than there is
+      if (c is 224 and d < 160) or (c is 237 and d > 159) or (c is 240 and d < 144) or (c is 244 and d > 143)
+        return false
+      end
+      for k in 1..size - 1
+        set d to ord(s, i + k)
+        if d < 128 or d > 191
+          return false
+        end
+      end
+      set i to i + size
+    end
+  end
+  return true
+end
+
+to pb_text with s: text returns text fails BadProto
+  if not pb_is_utf8(s)
+    fail BadProto("a string has to be UTF-8 — a field of bytes takes anything")
+  end
+  return pb_varint_(length(s)) + s
+end
+to pb_bytes with s: text returns text
+  return pb_varint_(length(s)) + s
+end
+
+# ── fields ──────────────────────────────────────────────────────────────
+to pb_key with key: number returns text
+  return pb_uint32(key) ?? ""
+end
+# Left out when it is what everybody takes for granted.
+to pb_plain of T with key: number, v: T, usual: T, write: function from T to text returns text fails BadProto where T can eq
+  if v is usual
+    return ""
+  end
+  return pb_key(key) + write(v)
+end
+to pb_plain_decimal with key: number, v: decimal, write: function from decimal to text returns text
+  if v is 0.0 and 1.0 / v > 0.0
+    return ""
+  end
+  return pb_key(key) + write(v)
+end
+to pb_always of T with key: number, v: T, write: function from T to text returns text fails BadProto
+  return pb_key(key) + write(v)
+end
+to pb_maybe of T with key: number, v: maybe T, write: function from T to text returns text fails BadProto
+  if v is Some x
+    return pb_key(key) + write(x)
+  end
+  return ""
+end
+to pb_many of T with key: number, xs: list of T, write: function from T to text returns text fails BadProto
+  if length(xs) is 0
+    return ""
+  end
+  set start_ to pb_key(key)
+  set out: list of text to ["" for x in xs]
+  for i in 0..length(xs) - 1
+    set out[i] to start_ + write(xs[i])
+  end
+  return join(out, "")
+end
+to pb_packed of T with key: number, xs: list of T, write: function from T to text returns text fails BadProto
+  if length(xs) is 0
+    return ""
+  end
+  set out: list of text to ["" for x in xs]
+  for i in 0..length(xs) - 1
+    set out[i] to write(xs[i])
+  end
+  return pb_key(key) + pb_bytes(join(out, ""))
+end
+# Messages inside of messages: their length, and then they themselves.
+to pb_inner of T with key: number, v: maybe T, write: function from T to text returns text fails BadProto
+  if v is Some x
+    return pb_key(key) + pb_bytes(write(x))
+  end
+  return ""
+end
+to pb_inners of T with key: number, xs: list of T, write: function from T to text returns text fails BadProto
+  if length(xs) is 0
+    return ""
+  end
+  set start_ to pb_key(key)
+  set out: list of text to ["" for x in xs]
+  for i in 0..length(xs) - 1
+    set out[i] to start_ + pb_bytes(write(xs[i]))
+  end
+  return join(out, "")
+end
+# proto2: a field that must be there
+to pb_needed of T with v: maybe T, name: text returns T fails BadProto
+  if v is Some x
+    return x
+  end
+  fail BadProto(name + " is missing")
+end
+
+# ── reading ─────────────────────────────────────────────────────────────
+# The lowest 32 bits of a number.
+to pb_low_ with r: ProtoReader returns number fails BadProto
+  set data to r.data
+  set at to r.at
+  set stop to r.stop
+  set out to 0
+  set size to 1
+  set i to 0
+  set c to 128
+  while c >= 128
+    if at >= stop
+      fail BadProto("the message ends too early")
+    end
+    if i is 10
+      fail BadProto("a number has too many bytes")
+    end
+    set c to ord(data, at)
+    set at to at + 1
+    set group to c % 128
+    if i < 4
+      set out to out + group * size
+      set size to size * 128
+    else if i is 4
+      set group to group % 16
+      if group >= 8
+        set group to group - 16
+      end
+      set out to out + group * 268435456
+    end
+    set i to i + 1
+  end
+  set r.at to at
+  return out
+end
+to pb_read_eight_ with r: ProtoReader returns list of number fails BadProto
+  set b: list of number to [0, 0, 0, 0, 0, 0, 0, 0]
+  set waiting to 0
+  set size to 1
+  set k to 0
+  set i to 0
+  set c to 128
+  while c >= 128
+    if r.at >= r.stop
+      fail BadProto("the message ends too early")
+    end
+    if i is 10
+      fail BadProto("a number has too many bytes")
+    end
+    set c to ord(r.data, r.at)
+    set r.at to r.at + 1
+    set waiting to waiting + c % 128 * size
+    set size to size * 128
+    if size >= 256 and k < 8
+      set b[k] to waiting % 256
+      set waiting to waiting / 256
+      set size to size / 256
+      set k to k + 1
+    end
+    set i to i + 1
+  end
+  if k < 8
+    set b[k] to waiting % 256
+  end
+  return b
+end
+to pb_size_ with r: ProtoReader returns number fails BadProto
+  set from_ to r.at
+  set n to pb_low_(r)?
+  if r.at - from_ > 5 or (r.at - from_ is 5 and ord(r.data, r.at - 1) > 15)
+    fail BadProto("the message ends too early")
+  end
+  return n
+end
+# Makes sure that `n` bytes are left and goes past them; says where they began.
+to pb_past_ with r: ProtoReader, n: number returns number fails BadProto
+  set at to r.at
+  if n < 0 or n > r.stop - at
+    fail BadProto("the message ends too early")
+  end
+  set r.at to at + n
+  return at
+end
+
+# The next field, in r.key; false at the end of the message.
+to pb_next with r: ProtoReader returns truth fails BadProto
+  if r.at >= r.stop
+    return false
+  end
+  set from to r.at
+  set key to pb_low_(r)?
+  # a key has 32 bits, so five bytes at most
+  set used to r.at - from
+  if used > 5 or (used is 5 and ord(r.data, r.at - 1) > 15)
+    fail BadProto("a field has a number that is too large")
+  end
+  if key >= 0 and key < 8
+    fail BadProto("a field has the number 0")
+  end
+  set r.key to key
+  return true
+end
+# Goes past a field nobody asked for.
+to pb_skip with r: ProtoReader returns truth fails BadProto
+  set way to (r.key % 8 + 8) % 8
+  if way is 0
+    set some to pb_low_(r)?
+  else if way is 1
+    set some to pb_past_(r, 8)?
+  else if way is 5
+    set some to pb_past_(r, 4)?
+  else if way is 2
+    set size to pb_size_(r)?
+    set some to pb_past_(r, size)?
+  else if way is 3
+    # a group: fields up to the end with the same number
+    set until to r.key + 1
+    set r.deep to r.deep + 1
+    if r.deep > 100
+      fail BadProto("the message is nested too deeply")
+    end
+    set going to true
+    while going
+      set there to pb_next(r)?
+      if not there
+        fail BadProto("the message ends too early")
+      end
+      if r.key is until
+        set going to false
+      else
+        set some to pb_skip(r)?
+      end
+    end
+    set r.deep to r.deep - 1
+  else
+    fail BadProto("a field is written in a way that does not exist")
+  end
+  return true
+end
+# A reader for the message that comes next.
+to pb_inside with r: ProtoReader returns ProtoReader fails BadProto
+  set size to pb_size_(r)?
+  set at to pb_past_(r, size)?
+  if r.deep >= 100
+    fail BadProto("the message is nested too deeply")
+  end
+  return ProtoReader(r.data, at, at + size, 0, r.deep + 1)
+end
+
+to pb_read_int32 with r: ProtoReader returns number fails BadProto
+  return pb_low_(r)?
+end
+to pb_read_uint32 with r: ProtoReader returns number fails BadProto
+  return pb_low_(r)?
+end
+to pb_read_sint32 with r: ProtoReader returns number fails BadProto
+  set b to pb_read_eight_(r)?
+  set n to b[0] / 2 + b[1] * 128 + b[2] * 32768 + b[3] * 8388608
+  return if b[0] % 2 is 1 then 0 - n - 1 else n
+end
+to pb_read_truth with r: ProtoReader returns truth fails BadProto
+  set b to pb_read_eight_(r)?
+  return sum(b) > 0
+end
+to pb_read_int64 with r: ProtoReader returns text fails BadProto
+  set b to pb_read_eight_(r)?
+  return pb_eight_text_(b, true)
+end
+to pb_read_uint64 with r: ProtoReader returns text fails BadProto
+  set b to pb_read_eight_(r)?
+  return pb_eight_text_(b, false)
+end
+to pb_read_sint64 with r: ProtoReader returns text fails BadProto
+  set b to pb_read_eight_(r)?
+  set minus to b[0] % 2 is 1
+  set carry to 0
+  for i in 0..7
+    set v to carry * 256 + b[7 - i]
+    set b[7 - i] to v / 2
+    set carry to v % 2
+  end
+  if minus
+    set b to pb_flip_(b)
+  end
+  return pb_eight_text_(b, true)
+end
+to pb_read_fixed32 with r: ProtoReader returns number fails BadProto
+  set at to pb_past_(r, 4)?
+  set top to ord(r.data, at + 3)
+  if top >= 128
+    set top to top - 256
+  end
+  return ord(r.data, at) + ord(r.data, at + 1) * 256 + ord(r.data, at + 2) * 65536 + top * 16777216
+end
+to pb_read_sfixed32 with r: ProtoReader returns number fails BadProto
+  return pb_read_fixed32(r)?
+end
+to pb_fixed_eight_ with r: ProtoReader returns list of number fails BadProto
+  set at to pb_past_(r, 8)?
+  return [ord(r.data, at + i) for i in 0..7]
+end
+to pb_read_fixed64 with r: ProtoReader returns text fails BadProto
+  set b to pb_fixed_eight_(r)?
+  return pb_eight_text_(b, false)
+end
+to pb_read_sfixed64 with r: ProtoReader returns text fails BadProto
+  set b to pb_fixed_eight_(r)?
+  return pb_eight_text_(b, true)
+end
+to pb_read_double with r: ProtoReader returns decimal fails BadProto
+  set b to pb_fixed_eight_(r)?
+  set minus to b[7] >= 128
+  set power to b[7] % 128 * 16 + b[6] / 16
+  set high to b[6] % 16 * 65536 + b[5] * 256 + b[4]
+  set part to ((i2f(b[1] * 256 + b[0]) / 65536.0 + i2f(b[3] * 256 + b[2])) / 65536.0 + i2f(high)) / 1048576.0
+  if power is 2047
+    return pb_special_(part > 0.0, minus)
+  end
+  if power is 0
+    return pb_joined_(part, 0 - 1022, minus)
+  end
+  return pb_joined_(part + 1.0, power - 1023, minus)
+end
+to pb_read_float with r: ProtoReader returns decimal fails BadProto
+  set at to pb_past_(r, 4)?
+  set d to r.data
+  set minus to ord(d, at + 3) >= 128
+  set power to ord(d, at + 3) % 128 * 2 + ord(d, at + 2) / 128
+  set part to i2f(ord(d, at + 2) % 128 * 65536 + ord(d, at + 1) * 256 + ord(d, at)) / 8388608.0
+  if power is 255
+    return pb_special_(part > 0.0, minus)
+  end
+  if power is 0
+    return pb_joined_(part, 0 - 126, minus)
+  end
+  return pb_joined_(part + 1.0, power - 127, minus)
+end
+to pb_read_bytes with r: ProtoReader returns text fails BadProto
+  set size to pb_size_(r)?
+  set at to pb_past_(r, size)?
+  return substr(r.data, at, size)
+end
+to pb_read_text with r: ProtoReader returns text fails BadProto
+  set s to pb_read_bytes(r)?
+  if not pb_is_utf8(s)
+    fail BadProto("a string is not UTF-8")
+  end
+  return s
+end
+# Many values written behind one another.
+to pb_unpack of T with r: ProtoReader, into: ProtoList of T, read: function from ProtoReader to T returns truth fails BadProto
+  set inside to pb_inside(r)?
+  while inside.at < inside.stop
+    pb_push(into, read(inside))
+  end
+  return true
+end
+# A map may give a key twice: the last one counts.
+to pb_latest of T with xs: list of T, key: function from T to text returns list of T
+  if length(xs) < 2
+    return xs
+  end
+  set places to {}
+  set out to pb_list(xs[0..0])
+  set out.count to 0
+  for each x in xs
+    set k to "k" + key(x)
+    if has(places, k)
+      set all_ to out.items
+      set all_[places[k]] to x
+    else
+      set places[k] to out.count
+      pb_push(out, x)
+    end
+  end
+  return pb_items(out)
+end

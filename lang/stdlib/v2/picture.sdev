@@ -1,0 +1,251 @@
+#!sdev v2
+# SDEV Standard Library: pictures (v2) — drawing shapes and letters into a picture, and
+# reading and writing PNG files. Windows (window.sdev) are drawn with it too.
+#
+#   use "lang/stdlib/v2/picture.sdev"
+#   set p to picture(200, 100, WHITE)
+#   p.circle(50, 50, 30, rgb(220, 60, 60))
+#   p.write("Hello", 100, 40, 20, BLACK)
+#   p.save("hello.png")
+#
+# Places count pixels from the left upper corner. Edges are smooth. Every engine draws the
+# same pixels. The work is done by paint.sdev.
+
+record PictureError deriving show, eq
+  why is text
+end
+
+record Picture
+  board_ is number
+  wide is number
+  high is number
+  # how many percent of a pixel one step is; a canvas in a window is as fine as the screen
+  zoom_ is number or 100
+end
+
+# ── colours ─────────────────────────────────────────────────────────────
+# A colour is a number: 0xRRGGBB, and 0 (solid) to 127 (nothing to see) times 0x1000000.
+set BLACK to 0
+set WHITE to 16777215
+
+to rgb with red: number, green: number, blue: number returns number
+  return (within_(red) * 256 + within_(green)) * 256 + within_(blue)
+end
+to within_ with n: number returns number
+  return max(0, min(255, n))
+end
+
+# "#ff8800", "ff8800" or "#f80"; black when it is none of them.
+to colour with name: text returns number
+  set t to lower(replace(name, "#", ""))
+  if length(t) is 3
+    set t to substr(t, 0, 1) + substr(t, 0, 1) + substr(t, 1, 1) + substr(t, 1, 1) + substr(t, 2, 1) + substr(t, 2, 1)
+  end
+  if length(t) is not 6
+    return 0
+  end
+  set n to 0
+  for i in 0..5
+    set at to find("0123456789abcdef", substr(t, i, 1))
+    if at < 0
+      return 0
+    end
+    set n to n * 16 + at
+  end
+  return n
+end
+
+# The colour, only so many percent of it: 100 is solid, 0 cannot be seen.
+to faded with of_: number, percent: number returns number
+  set p to max(0, min(100, percent))
+  set own to 127 - of_ / 16777216
+  return of_ % 16777216 + (127 - own * p / 100) * 16777216
+end
+
+# From one colour to the other: 0 percent is a, 100 is b.
+to between with a: number, b: number, percent: number returns number
+  set p to max(0, min(100, percent))
+  set out to 0
+  set part to 16777216
+  while part > 0
+    set x to a / part % 256
+    set y to b / part % 256
+    set out to out * 256 + (x * (100 - p) + y * p + 50) / 100
+    set part to part / 256
+  end
+  return out
+end
+
+# ── letters ─────────────────────────────────────────────────────────────
+set PLAIN to 0
+set BOLD to 1
+set MONO to 2
+
+to ready_ with face: number returns number
+  if face is 1
+    _fx_pt_font(1)
+  end
+  if face is 2
+    _fx_pt_font(2)
+  end
+  _fx_pt_font(0)
+  return if face < 0 or face > 2 then 0 else face
+end
+
+# How many pixels wide a text is.
+to text_width with t: text, size: number, face: number returns number
+  return (_fx_pt_wide(ready_(face), size, t, 0, length(t)) + 63) / 64
+end
+to text_height with size: number, face: number returns number
+  return _fx_pt_metric(ready_(face), size, 2)
+end
+
+# ── pictures ────────────────────────────────────────────────────────────
+to picture with wide: number, high: number, background: number returns Picture
+  set w to max(1, min(20000, wide))
+  set h to max(1, min(20000, high))
+  set p to Picture(_fx_pt_new(w, h), w, h)
+  _fx_pt_box(p.board_, 0, 0, w, h, background % 16777216)
+  return p
+end
+
+# A picture nothing is on: where it is put, only what is drawn shows. Smooth edges need a
+# background, so draw whole pixels or put other pictures on it.
+to clear_picture with wide: number, high: number returns Picture
+  set w to max(1, min(20000, wide))
+  set h to max(1, min(20000, high))
+  return Picture(_fx_pt_new(w, h), w, h)
+end
+
+to picture_of with png: text returns Picture fails PictureError
+  set got to _fx_pt_unpng(png)
+  if _fx_pt_known_(got) is 0
+    fail PictureError(_fx_pt_reason(got))
+  end
+  set b to _fx_pt_known_(got)
+  return Picture(b, _fx_pt_size(b, 1), _fx_pt_size(b, 2))
+end
+
+to load_picture with path: text returns Picture fails PictureError
+  set t to read_file(path)
+  if t is ""
+    fail PictureError("there is nothing to read in " + path)
+  end
+  return picture_of(t)?
+end
+
+to fine_ with p: Picture, x: decimal returns number
+  if p.zoom_ is not 100
+    return f2i(fround(x * 2.56 * i2f(p.zoom_)))
+  end
+  return f2i(fround(x * 256.0))
+end
+to at_ with p: Picture, x: number returns number
+  if p.zoom_ is 100
+    return x
+  end
+  # downwards also below 0
+  return (x * p.zoom_ + 100000000) / 100 - 1000000
+end
+# From x, so many steps: no gaps between things that touch.
+to far_ with p: Picture, x: number, n: number returns number
+  return at_(p, x + n) - at_(p, x)
+end
+
+trait Drawing
+  to box with self x: number, y: number, w: number, h: number, colour: number
+  to round_box with self x: number, y: number, w: number, h: number, radius: number, colour: number
+  # inside the box, `thick` pixels
+  to frame with self x: number, y: number, w: number, h: number, radius: number, thick: number, colour: number
+  to circle with self x: decimal, y: decimal, radius: decimal, colour: number
+  to ring with self x: decimal, y: decimal, radius: decimal, thick: decimal, colour: number
+  to line with self x1: decimal, y1: decimal, x2: decimal, y2: decimal, thick: decimal, colour: number
+  # through all points [x1, y1, x2, y2, …], with round corners
+  to path with self points: list of decimal, thick: decimal, colour: number
+  # what the points go around
+  to shape with self points: list of decimal, colour: number
+  # x y is the left upper corner of the text
+  to write with self t: text, x: number, y: number, size: number, colour: number
+  to write_in with self face: number, t: text, x: number, y: number, size: number, colour: number
+  to put with self other: Picture, x: number, y: number
+  to put_part with self other: Picture, x: number, y: number, from_x: number, from_y: number, w: number, h: number
+  # only this part is drawn on from now on; `everywhere` ends it
+  to only with self x: number, y: number, w: number, h: number
+  to everywhere with self
+  # 0xRRGGBB, or -1 outside
+  to pixel with self x: number, y: number returns number
+  to set_pixel with self x: number, y: number, colour: number
+  to scaled with self w: number, h: number returns Picture
+  to png with self returns text
+  to save with self path: text
+end
+
+implement Drawing for Picture
+  to box with self x y w h colour
+    _fx_pt_box(self.board_, at_(self, x), at_(self, y), far_(self, x, w), far_(self, y, h), colour)
+  end
+  to round_box with self x y w h radius colour
+    _fx_pt_round_box(self.board_, at_(self, x), at_(self, y), far_(self, x, w), far_(self, y, h), at_(self, radius), colour)
+  end
+  to frame with self x y w h radius thick colour
+    _fx_pt_frame(self.board_, at_(self, x), at_(self, y), far_(self, x, w), far_(self, y, h), at_(self, radius), max(1, at_(self, thick)), colour)
+  end
+  to circle with self x y radius colour
+    set r to fine_(self, radius)
+    _fx_pt_disc(self.board_, fine_(self, x), fine_(self, y), r, r, colour)
+  end
+  to ring with self x y radius thick colour
+    _fx_pt_disc(self.board_, fine_(self, x), fine_(self, y), fine_(self, radius), fine_(self, thick), colour)
+  end
+  to line with self x1 y1 x2 y2 thick colour
+    _fx_pt_stroke(self.board_, fine_(self, x1), fine_(self, y1), fine_(self, x2), fine_(self, y2), fine_(self, thick), 1, colour)
+  end
+  to path with self points thick colour
+    set r: list of number to [fine_(self, p) for p in points]
+    _fx_pt_path(self.board_, r, length(r) / 2, fine_(self, thick), colour)
+  end
+  to shape with self points colour
+    set r: list of number to [fine_(self, p) for p in points]
+    _fx_pt_corners(self.board_, r, length(r) / 2, colour)
+  end
+  to write with self t x y size colour
+    self.write_in(PLAIN, t, x, y, size, colour)
+  end
+  to write_in with self face t x y size colour
+    set f to ready_(face)
+    set s to max(1, min(255, at_(self, size)))
+    _fx_pt_write(self.board_, at_(self, x) * 64, at_(self, y) + _fx_pt_metric(f, s, 0), f, s, t, 0, length(t), colour)
+  end
+  to put with self other x y
+    _fx_pt_put(self.board_, at_(self, x), at_(self, y), other.board_, 0, 0, other.wide, other.high, 0, 255)
+  end
+  to put_part with self other x y from_x from_y w h
+    _fx_pt_put(self.board_, at_(self, x), at_(self, y), other.board_, from_x, from_y, w, h, 0, 255)
+  end
+  to only with self x y w h
+    _fx_pt_clip(self.board_, at_(self, x), at_(self, y), far_(self, x, w), far_(self, y, h))
+  end
+  to everywhere with self
+    _fx_pt_clip(self.board_, 0, 0, _fx_pt_size(self.board_, 1), _fx_pt_size(self.board_, 2))
+  end
+  to pixel with self x y
+    if x < 0 or y < 0 or x >= self.wide or y >= self.high
+      return 0 - 1
+    end
+    return _fx_pt_colour_at(self.board_, at_(self, x), at_(self, y))
+  end
+  to set_pixel with self x y colour
+    _fx_pt_box(self.board_, at_(self, x), at_(self, y), far_(self, x, 1), far_(self, y, 1), colour)
+  end
+  to scaled with self w h
+    set nw to max(1, min(20000, w))
+    set nh to max(1, min(20000, h))
+    return Picture(_fx_pt_scaled(self.board_, nw, nh), nw, nh)
+  end
+  to png with self
+    return _fx_pt_png(self.board_, _fx_pt_holes(self.board_))
+  end
+  to save with self path
+    write_file(path, self.png())
+  end
+end

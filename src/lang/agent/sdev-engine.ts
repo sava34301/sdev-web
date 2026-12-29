@@ -68,6 +68,7 @@ type Engine = {
   probeServerType: Callable;
   probeCorsHint: Callable;
   classifyLineIntent: Callable;
+  intentRows: unknown;
 };
 
 let engine: Engine | null | false = null;
@@ -120,6 +121,7 @@ function load(): Engine | false {
       probeServerType: env.get('probe_server_type', 0) as Callable,
       probeCorsHint: env.get('probe_cors_hint', 0) as Callable,
       classifyLineIntent: env.get('classify_line_intent', 0) as Callable,
+      intentRows: env.get('BR_INTENT_ROWS', 0),
     };
   } catch (e) {
     engineError = e instanceof Error ? e.message : String(e);
@@ -706,4 +708,19 @@ export function sdevClassifyLineIntent(line: string): { intent: IntentCategory; 
   } catch {
     return null;
   }
+}
+
+/** Export the real 12x64 L2-normalized f32 prototype weight matrix computed by `lang/agent/brain.sdev`. */
+export function sdevGetMicroBrainWeights(): Float32Array | null {
+  const e = load();
+  if (!e || !Array.isArray(e.intentRows)) return null;
+  const rows = e.intentRows as [string, number[]][];
+  const out = new Float32Array(12 * 64);
+  for (let r = 0; r < Math.min(12, rows.length); r++) {
+    const vec = Array.isArray(rows[r]?.[1]) ? rows[r][1] : [];
+    for (let c = 0; c < Math.min(64, vec.length); c++) {
+      out[r * 64 + c] = Number(vec[c] ?? 0);
+    }
+  }
+  return out;
 }

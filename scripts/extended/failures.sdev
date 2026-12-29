@@ -1,0 +1,138 @@
+#!sdev v2
+# Declared failures, cleanup, early exits and contracts.
+record TooBig deriving show
+  size is number
+end
+choice Trouble deriving show
+  Missing with key: text
+  Locked
+end
+
+to load with n: number returns text fails TooBig, Trouble
+  defer say "close " + str(n)
+  errdefer say "undo " + str(n)
+  if n > 10
+    fail TooBig(n)
+  end
+  if n is 5
+    fail Missing("five")
+  end
+  if n is 6
+    fail Locked
+  end
+  return "loaded " + str(n)
+end
+
+to twice with n: number returns text fails TooBig, Trouble
+  set a to load(n)?
+  set b to load(n + 4)?
+  return a + ", " + b
+end
+
+to try_it with n: number returns text
+  attempt
+    return twice(n)
+  rescue TooBig size
+    return "too big: " + str(size)
+  rescue Missing key
+    return "missing " + key
+  rescue Trouble t
+    return f"trouble {t}"
+  end
+end
+say try_it(3)       #= close 3 | close 7 | loaded 3, loaded 7
+say try_it(8)       #= close 8 | undo 12 | close 12 | too big: 12
+say try_it(1)       #= close 1 | undo 5 | close 5 | missing five
+say try_it(2)       #= close 2 | undo 6 | close 6 | trouble Locked
+say load(5) ?? "nothing"   #= undo 5 | close 5 | nothing
+say load(4) ?? "nothing"   #= close 4 | loaded 4
+
+# leaving a loop from inside attempt, over and over, then failing afterwards
+to pick with xs: list of number returns number
+  for each x in xs
+    attempt
+      if x is 1
+        continue
+      end
+      if x is 9
+        break
+      end
+      if x > 2
+        return x
+      end
+      say "saw " + str(x)
+    rescue e
+      say "never"
+    end
+  end
+  return 0
+end
+say pick([1, 2, 3])    #= saw 2 | 3
+say pick([1, 9, 3])    #= 0
+set i to 0
+while i < 300
+  pick([1, 1, 5])
+  i += 1
+end
+attempt
+  throw "after many exits"
+rescue e
+  say e                #= after many exits
+end
+
+for x in 1..4
+  attempt
+    if x is 2
+      continue
+    end
+    if x is 4
+      break
+    end
+    say "x" + str(x)   #= x1 | x3
+  end
+end
+
+to nested with n: number returns text
+  defer say "outer"
+  attempt
+    attempt
+      if n is 1
+        return "one"
+      end
+      throw "inner " + str(n)
+    rescue e
+      throw e + "!"
+    end
+  rescue e
+    return "caught " + e
+  end
+  return "end"
+end
+say nested(1)          #= outer | one
+say nested(2)          #= outer | caught inner 2!
+
+to half with n: number returns number
+  requires n % 2 is 0
+  ensures result * 2 is n
+  return n / 2
+end
+say half(8)            #= 4
+attempt
+  half(3)
+rescue e
+  say e                #= half requires n % 2 is 0
+end
+to wrong_half with n: number returns number
+  ensures result * 2 is n
+  return n / 2
+end
+attempt
+  wrong_half(3)
+rescue e
+  say e                #= wrong_half ensures result * 2 is n
+end
+attempt
+  assert half(4) is 3
+rescue e
+  say e                #= line 135: half(4) is 3 — got 2 and 3
+end

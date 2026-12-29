@@ -1,0 +1,126 @@
+#!sdev v2
+# Type parameters on functions, records and choices, and function types.
+
+to biggest of T with xs: list of T returns maybe T where T can order
+  if length(xs) is 0
+    return None
+  end
+  set best to xs[0]
+  for each x in xs
+    if x > best
+      set best to x
+    end
+  end
+  return Some(best)
+end
+
+say biggest([3, 9, 4]) #= Some(9)
+say biggest(["pear", "zebra", "fig"]) #= Some(zebra)
+say biggest([1.5, 0.25]) #= Some(1.5)
+say biggest of number([]) #= None
+
+to map_all of A and B with xs: list of A f: function from A to B returns list of B
+  set out: list of B to []
+  for each x in xs
+    set out to out + [f(x)]
+  end
+  return out
+end
+
+say map_all([1, 2, 3], x => x * 2) #= [2, 4, 6]
+say map_all(["a", "bc"], x => length(x)) #= [1, 2]
+say map_all([1, 2], x => f"n{x}") #= [n1, n2]
+say map_all([1, 2], x => i2f(x) / 2.0) #= [0.5, 1.0]
+
+to double with n: number returns number
+  return n * 2
+end
+say map_all([4, 5], ref double) #= [8, 10]
+
+to total of T with xs: list of T returns T where T can calculate
+  set sum: T to 0
+  for each x in xs
+    set sum to sum + x
+  end
+  return sum
+end
+say total([1, 2, 3]) #= 6
+say total([0.5, 0.25]) #= 0.75
+
+record Pair of A and B deriving show, eq
+  left is A
+  right is B
+end
+
+to swap of A and B with p: Pair of A and B returns Pair of B and A
+  return Pair(p.right, p.left)
+end
+
+set p to Pair("age", 41)
+say p #= Pair(left: age, right: 41)
+say swap(p) #= Pair(left: 41, right: age)
+say swap(swap(p)) is p #= 1
+say swap(p).right + "!" #= age!
+set d: Pair of decimal and text to Pair(1, "one")
+say d.left / 2.0 #= 0.5
+say Pair(..p, right: 42) #= Pair(left: age, right: 42)
+
+choice Tree of T deriving show
+  Leaf
+  Node with left: Tree of T, value: T, right: Tree of T
+end
+
+to insert of T with t: Tree of T x: T returns Tree of T where T can order
+  return match t
+    Leaf -> Node(Leaf, x, Leaf)
+    Node l v r if x < v -> Node(insert(l, x), v, r)
+    Node l v r -> Node(l, v, insert(r, x))
+  end
+end
+
+to in_order of T with t: Tree of T returns list of T
+  return match t
+    Leaf -> []
+    Node l v r -> in_order(l) + [v] + in_order(r)
+  end
+end
+
+set t: Tree of text to Leaf
+for each w in ["m", "c", "x"]
+  set t to insert(t, w)
+end
+say in_order(t) #= [c, m, x]
+say in_order(insert(insert(Leaf, 5), 2)) #= [2, 5]
+say insert(Leaf, 1) #= Node(left: Leaf, value: 1, right: Leaf)
+
+record Stack of T deriving show, json
+  items is list of T
+end
+to push_on of T with s: Stack of T x: T returns Stack of T
+  return Stack(s.items + [x])
+end
+set s to push_on(push_on(Stack of text([]), "a"), "b")
+say s #= Stack(items: [a, b])
+say to_json(s) #= {"items":["a","b"]}
+set back to from_json(Stack of text, to_json(s)) ?? Stack([])
+say back.items[1] + "?" #= b?
+
+to read_as of T with j: text returns T fails BadJson where T can json
+  return from_json(T, j)?
+end
+say read_as of number("7") ?? 0 #= 7
+say (read_as of (list of text)("[\"q\"]") ?? [])[0] #= q
+
+to make_empty of T returns list of T
+  return []
+end
+set names: list of text to make_empty()
+set names to names + ["zed"]
+say names[0] + "." #= zed.
+
+record Button
+  label is text
+  press is function from number to text
+end
+set b to Button("ok", n => f"pressed {n}")
+say b.press(3) #= pressed 3

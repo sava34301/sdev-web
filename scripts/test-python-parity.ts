@@ -182,6 +182,21 @@ v d = Dog("Rex")
 p(d.speak())
 p(Animal("Cat").speak())
 `,
+  '!#ai webgpu & ffi parity': `!#ai
+p(wgpu_init())
+v a = { data: [1, 2, 3, 4], shape: [2, 2] }
+v b = { data: [5, 6, 7, 8], shape: [2, 2] }
+v gb = wgpu_upload(b)
+v b2 = wgpu_download(gb)
+wgpu_free(gb)
+v c = wgpu_matmul(a, b2)
+p(c.data)
+p(wgpu_relu({ data: [-3, 0, 5], shape: [3] }).data)
+v buf = ffi_buf(16)
+ffi_write_ptr(buf, 0, 4294967301)
+p(ffi_read_ptr(buf, 0))
+p(ffi_free(buf))
+`,
 };
 for (const [name, source] of Object.entries(AI_PROGRAMS)) {
   if (!isAiDialect(source)) throw new Error(`${name} is not an !#ai file`);

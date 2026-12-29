@@ -1,0 +1,76 @@
+#!sdev v2
+# Answers scripts/test-grpc.mjs. greeter.sdev is made from greeter.proto by `sdev proto`;
+# the file "port" gets the port.
+use "greeter.sdev"
+
+to codes with s: text returns text
+  return join([str(ord(c, 0)) for c in s], ",")
+end
+
+to hello with q: HelloRequest, call: GrpcCall returns HelloReply fails GrpcError
+  if q.name is "nobody"
+    fail GrpcError(GrpcNotFound, "nobody é 100%\n", [Header("x-more", "1")])
+  end
+  if q.name is "boom"
+    throw "broken on purpose"
+  end
+  if q.name is "slow"
+    wait 100
+  end
+  if q.name is "wait"
+    # until nobody wants it any more
+    while call.wanted()
+      wait 10
+    end
+    write_file("gone", if call.time_left() is 0 then "late" else "cancelled")
+  end
+  if q.name is "left"
+    return HelloReply(str(call.time_left()))
+  end
+  call.add_trailer("x-n", "5")
+  call.add_trailer("x-raw-bin", chr(0) + chr(255) + "a")
+  return HelloReply(f"Hello, {q.name}! " + (call.header("x-me") ?? "-") + " " + codes(call.header("x-raw-bin") ?? ""))
+end
+to count_to with q: Number, talk: GrpcTalk of Number and Number fails GrpcError
+  defer write_file("counted", str(q.value))
+  for i in 1..abs(q.value)
+    talk.send(Number(i))?
+  end
+  if q.value < 0
+    fail GrpcError(GrpcAborted, "enough")
+  end
+end
+to add_up with talk: GrpcTalk of Number and Number returns Number fails GrpcError
+  set sum_ to 0
+  while talk.receive()? is Some n
+    if n.value is 0 - 1
+      return Number(0 - 1)
+    end
+    set sum_ to sum_ + n.value
+  end
+  return Number(sum_)
+end
+to chat with talk: GrpcTalk of HelloRequest and HelloReply fails GrpcError
+  while talk.receive()? is Some m
+    if m.name is "stop"
+      fail GrpcError(GrpcOutOfRange, "stopped")
+    end
+    talk.send(HelloReply("you said " + m.name))?
+  end
+  talk.send(HelloReply("bye"))?
+end
+to echo with b: Blob, call: GrpcCall returns Blob
+  return Blob(b.data, length(b.data))
+end
+
+to go fails HttpError
+  set door to open_door("127.0.0.1", 0)?
+  write_file("port", str(door_port(door)))
+  set greeter to GreeterServer(say_hello: hello, count_to: count_to, add_up: add_up, chat: chat, echo: echo)
+  answer_door(door, greeter_routes(greeter) + [on_get("/", r => ok("a page"))])?
+end
+attempt
+  go()?
+rescue HttpError why
+  say why
+end

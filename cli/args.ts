@@ -4,7 +4,12 @@ import type { PrepareOptions } from './pipeline';
 
 export const SDEVC_MAGIC = 'SDEVC4';
 
-const argv = process.argv.slice(2);
+const given = process.argv.slice(2);
+const split = given.indexOf('--');
+const argv = split < 0 ? given : given.slice(0, split);
+
+/** what the program itself is given: `sdev run app.sdev -- --name Ada` */
+export const programArgs: readonly string[] = split < 0 ? [] : given.slice(split + 1);
 
 export function flag(name: string, short?: string): boolean {
   return argv.some((a) => a === name || (short && a === short));
@@ -19,6 +24,7 @@ const FLAGS_WITH_VALUES = new Set([
   '--dialect', '--lang', '--messages', '--to', '--from', '-o', '--out', '--as', '--ld',
   '--runtime', '--name', '--about', '--agent', '--brain', '--target',
   '--module', '--template', '-t', '--password', '--symbol',
+  '-k', '--tag', '--skip-tag', '--seed', '--trials', '--replay', '--include', '-I',
 ]);
 
 /** Positional arguments, in order, skipping flags and their values. */
@@ -63,9 +69,25 @@ export function runOptions(): PrepareOptions {
   };
 }
 
+/** Thrown by `die` once the message is out: unwinds to `main`, which ends the run. */
+export class Exit extends Error {
+  constructor(readonly code: number) { super(`exit ${code}`); }
+}
+
+/**
+ * End with `code` once Node has nothing left to do. Not `process.exit`: V8
+ * optimises the seed VM on background threads, and on Windows leaving while one
+ * reports back aborts Node (`UV_HANDLE_CLOSING`, exit code 127). Whatever else
+ * would keep the process alive (an open socket, a timer) gets half a second.
+ */
+export function finish(code: number): void {
+  process.exitCode = code;
+  setTimeout(() => process.exit(code), 500).unref();
+}
+
 export function die(msg: string): never {
   console.error('error: ' + msg);
-  process.exit(1);
+  throw new Exit(1);
 }
 
 export function emit(text: string): void {
@@ -97,9 +119,10 @@ RUNNING & CORTEX
   lint <file> [--json]    Lint source (--target v1|v2-wasm|native-x64|arduino-cpp|web)
   lsp                     Language server over stdio (diagnostics, hover, outline, go-to-definition, format)
   sig <file>              Print public doc comments & signatures (#!sdev cortex)
-  holes <file> [--json]   List typed todo holes and in-scope bindings (#!sdev cortex)
+  holes <file> [--json]   List what is still to do: each todo, its type and what fits (v2, cortex)
   lower <file> [-o]       Lower #!sdev cortex to canonical #!sdev v2
   grammar [--gbnf|--json] Print the sdev Cortex grammar for constrained decoding
+  proto <file.proto> [-o] Make sdev code (records, gRPC client and server) from .proto files (-I <folder> for imports)
   api [query]             Search canonical API registry (--module <m>, --target <t>)
   explain <CODE|name>     Explain a diagnostic code (SDEV001..015, C01xx..W0xxx) or API
   doctor                  Check SDEV toolchain, runtimes, and API registry health

@@ -9,7 +9,16 @@ import { disassemble, Chunk, serializeChunk } from '@/lang/runtime/bytecode';
 import { createGraphicsBuiltins, type GraphicsCommand, type TurtleState } from '@/lang/stdlib/graphics';
 import { stripSignature } from '@/lang/dialect/signature';
 import { stripBoardBlocks } from '@/lang/hardware/strip';
-import { understand } from '@/lang/agent';
+import { classicExtended } from '@/lang/tools/classic-extended';
+import { understand, parses } from '@/lang/agent';
+import {
+  compileCortexFlexible,
+  hasCortexShebang,
+  hasCortexSyntax,
+  hasMixedVersionInCortex,
+  translateCortexOrMixedToNormalSdev,
+} from '@/lang/cortex/mixed';
+import { formatDiagnostic as formatCortexDiag } from '@/lang/cortex';
 import { SdevError } from '@/lang/core/errors';
 import { downloadBlob, downloadText } from '@/lib/download';
 import { useClipboard } from '@/hooks/useClipboard';
@@ -18,15 +27,22 @@ import { toast } from 'sonner';
 interface CompilerPanelProps {
   code: string;
   fileName?: string;
+  runMode?: string;
+  workspaceFiles?: Record<string, string>;
   onOutput: (lines: string[], error?: string, commands?: GraphicsCommand[]) => void;
 }
 
-function isCortexSource(code: string): boolean {
-  const first = stripSignature(code).replace(/^\uFEFF/, '').split(/\r?\n/, 1)[0]?.trim() ?? '';
-  return first === '#!sdev cortex';
+function shouldCompileAsCortex(code: string, runMode?: string): boolean {
+  const plain = stripSignature(code);
+  if (hasCortexShebang(plain)) return true;
+  if (isV2Source(plain)) return false;
+  if (runMode === 'cortex' && !parses(plain)) return true;
+  if (runMode === 'cortex' && hasCortexSyntax(plain)) return true;
+  return false;
 }
 
 function isV2Source(code: string): boolean {
+  if (classicExtended(stripSignature(code)) !== null) return true;
   for (const raw of code.split('\n', 10)) {
     const line = raw.trim();
     if (line.startsWith('#!sdev v2')) return true;
@@ -45,38 +61,107 @@ function hexDump(bytes: Uint8Array): string {
   return rows.join('\n');
 }
 
-export function CompilerPanel({ code, fileName = 'output.sdev', onOutput }: CompilerPanelProps) {
+export function CompilerPanel({ code, fileName = 'output.sdev', runMode, workspaceFiles, onOutput }: CompilerPanelProps) {
   const [chunk, setChunk] = useState<Chunk | null>(null);
   const [disasm, setDisasm] = useState<string>('');
   const [compileError, setCompileError] = useState<string>();
   const [compileTime, setCompileTime] = useState<number>();
   const [runTime, setRunTime] = useState<number>();
   const [phase, setPhase] = useState<'idle' | 'compiled' | 'ran'>('idle');
-  // `#!sdev v2` files run on the self-hosted compiler + seed VM, not the v1
-  // stack VM: show their seed bytecode instead of a v1 parse error.
-  const [v2Dump, setV2Dump] = useState<{ text: string; bytes: number; pool: number } | null>(null);
+  // `#!sdev v2` and `#!sdev cortex` files run on the self-hosted compiler + seed VM:
+  // show their seed bytecode and let the user copy/export/run directly from here.
+  const [v2Dump, setV2Dump] = useState<{
+    text: string;
+    bytes: number;
+    pool: number;
+    bytecode: Uint8Array;
+    stringPool: Uint8Array;
+    v2Source: string;
+    edition: 'v2' | 'cortex';
+  } | null>(null);
   const { copied, copy } = useClipboard({ timeoutMs: 1600 });
 
   const baseName = fileName.replace(/\.sdev$/i, '') || 'output';
 
+  const compileNormalToStackVm = useCallback((sourceText: string, t0: number) => {
+    const withoutBoards = /^[ \t]*board\s+/m.test(sourceText) ? stripBoardBlocks(sourceText) : sourceText;
+    let target = withoutBoards;
+    try {
+      const u = understand(withoutBoards);
+      if (u.changed && u.source) target = u.source;
+    } catch {
+      // Compile raw if understander skips
+    }
+    const lexer = new Lexer(target);
+    const tokens = lexer.tokenize();
+    const parser = new Parser(tokens);
+    const ast = parser.parse();
+    const compiler = new Compiler();
+    const compiled = compiler.compile(ast);
+    const t1 = performance.now();
+
+    const fullDisasm = [
+      disassemble(compiled.entry),
+      ...compiled.entry.functions.map((fn) => `\n; === fn ${fn.name || '<anon>'} (arity ${fn.params.length}) ===\n` + disassemble(fn)),
+    ].join('\n');
+
+    setV2Dump(null);
+    setChunk(compiled);
+    setDisasm(fullDisasm);
+    setCompileError(undefined);
+    setCompileTime(Math.round((t1 - t0) * 100) / 100);
+    setPhase('compiled');
+  }, []);
+
   const handleCompile = useCallback(() => {
-    if (isCortexSource(code)) {
+    if (shouldCompileAsCortex(code, runMode)) {
       setChunk(null);
       setDisasm('');
       const t0 = performance.now();
       const plain = stripSignature(code);
-      Promise.all([import('@/lang-bridge/cortex-self'), import('@/lang-bridge/wasm-runtime')])
-        .then(async ([cortexSelf, { compileV2Bytecode }]) => {
-          const checked = await cortexSelf.compileCortexSelf({ file: fileName, source: plain });
-          if (!checked.ok || !checked.v2) {
-            const errs = checked.diagnostics
-              .filter((d) => d.severity === 'error')
-              .map((d) => cortexSelf.formatCortexDiagnostic(d));
-            throw new Error(errs.join('\n') || 'Cortex compilation failed');
+      const ws = workspaceFiles ?? {};
+      const readFile = (relPath: string): string | null => {
+        const norm = relPath.replace(/\\/g, '/').replace(/^\.\//, '');
+        return ws[norm] ?? ws[relPath] ?? null;
+      };
+      const checked = compileCortexFlexible({
+        file: fileName,
+        source: plain,
+        readFile,
+        allowMissingHeader: true,
+      });
+      if (!checked.ok || !checked.v2) {
+        if (hasMixedVersionInCortex(plain)) {
+          try {
+            const normalSdev = translateCortexOrMixedToNormalSdev(plain, { file: fileName, readFile });
+            compileNormalToStackVm(normalSdev, t0);
+            return;
+          } catch {
+            // Fall through to report Cortex diagnostic
           }
-          const { bytecode, stringPool } = await compileV2Bytecode(checked.v2);
-          const combined = `# ── Lowered canonical sdev v2 (by self-hosted cortexc.sdev) ──\n${checked.v2.trimEnd()}\n\n# ── Seed VM Bytecode (${bytecode.length} bytes) ──\n${hexDump(bytecode)}`;
-          setV2Dump({ text: combined, bytes: bytecode.length, pool: stringPool.length });
+        }
+        const errs = checked.diagnostics
+          .filter((d) => d.severity === 'error')
+          .map((d) => formatCortexDiag(d));
+        setV2Dump(null);
+        setCompileError(errs.join('\n') || 'Cortex compilation failed');
+        setPhase('idle');
+        return;
+      }
+      const v2Source = checked.v2;
+      import('@/lang-bridge/wasm-runtime')
+        .then(async ({ compileV2Bytecode }) => {
+          const { bytecode, stringPool } = await compileV2Bytecode(v2Source);
+          const combined = `# ── Lowered canonical sdev v2 (Cortex compiler) ──\n${v2Source.trimEnd()}\n\n# ── Seed VM Bytecode (${bytecode.length} bytes) ──\n${hexDump(bytecode)}`;
+          setV2Dump({
+            text: combined,
+            bytes: bytecode.length,
+            pool: stringPool.length,
+            bytecode,
+            stringPool,
+            v2Source,
+            edition: 'cortex',
+          });
           setCompileError(undefined);
           setCompileTime(Math.round((performance.now() - t0) * 100) / 100);
           setPhase('compiled');
@@ -92,10 +177,20 @@ export function CompilerPanel({ code, fileName = 'output.sdev', onOutput }: Comp
       setChunk(null);
       setDisasm('');
       const t0 = performance.now();
+      const plain = stripSignature(code);
+      const v2Source = classicExtended(plain) ?? plain;
       import('@/lang-bridge/wasm-runtime')
-        .then(({ compileV2Bytecode }) => compileV2Bytecode(stripSignature(code)))
+        .then(({ compileV2Bytecode }) => compileV2Bytecode(v2Source))
         .then(({ bytecode, stringPool }) => {
-          setV2Dump({ text: hexDump(bytecode), bytes: bytecode.length, pool: stringPool.length });
+          setV2Dump({
+            text: hexDump(bytecode),
+            bytes: bytecode.length,
+            pool: stringPool.length,
+            bytecode,
+            stringPool,
+            v2Source,
+            edition: 'v2',
+          });
           setCompileError(undefined);
           setCompileTime(Math.round((performance.now() - t0) * 100) / 100);
           setPhase('compiled');
@@ -107,43 +202,18 @@ export function CompilerPanel({ code, fileName = 'output.sdev', onOutput }: Comp
         });
       return;
     }
-    setV2Dump(null);
     try {
       const t0 = performance.now();
       const stripped = stripSignature(code);
-      const withoutBoards = /^[ \t]*board\s+/m.test(stripped) ? stripBoardBlocks(stripped) : stripped;
-      let target = withoutBoards;
-      try {
-        const u = understand(withoutBoards);
-        if (u.changed && u.source) target = u.source;
-      } catch {
-        // Compile raw if understander skips
-      }
-      const lexer = new Lexer(target);
-      const tokens = lexer.tokenize();
-      const parser = new Parser(tokens);
-      const ast = parser.parse();
-      const compiler = new Compiler();
-      const compiled = compiler.compile(ast);
-      const t1 = performance.now();
-
-      const fullDisasm = [
-        disassemble(compiled.entry),
-        ...compiled.entry.functions.map((fn) => `\n; === fn ${fn.name || '<anon>'} (arity ${fn.params.length}) ===\n` + disassemble(fn)),
-      ].join('\n');
-
-      setChunk(compiled);
-      setDisasm(fullDisasm);
-      setCompileError(undefined);
-      setCompileTime(Math.round((t1 - t0) * 100) / 100);
-      setPhase('compiled');
+      compileNormalToStackVm(stripped, t0);
     } catch (e) {
       setCompileError(e instanceof SdevError ? e.message : String(e));
+      setV2Dump(null);
       setChunk(null);
       setDisasm('');
       setPhase('idle');
     }
-  }, [code]);
+  }, [code, fileName, runMode, workspaceFiles, compileNormalToStackVm]);
 
   // Auto-compile when opened with valid source
   useEffect(() => {
@@ -158,6 +228,25 @@ export function CompilerPanel({ code, fileName = 'output.sdev', onOutput }: Comp
   }, [code, handleCompile]);
 
   const handleRun = useCallback(() => {
+    if (v2Dump) {
+      const t0 = performance.now();
+      import('@/lang-bridge/wasm-runtime')
+        .then(({ runWasm }) => runWasm(v2Dump.v2Source, undefined, { vfsFiles: workspaceFiles }))
+        .then((r) => {
+          const dt = Math.round((performance.now() - t0) * 100) / 100;
+          setRunTime(dt);
+          setPhase('ran');
+          onOutput(r.output, r.error ?? undefined);
+          if (r.success) toast.success(`Executed ${v2Dump.edition === 'cortex' ? 'Cortex' : 'v2'} bytecode on Seed VM in ${dt}ms`);
+          else toast.error(`Seed VM error: ${r.error}`);
+        })
+        .catch((e) => {
+          const msg = e instanceof Error ? e.message : String(e);
+          onOutput([], msg);
+          toast.error(`Seed VM error: ${msg}`);
+        });
+      return;
+    }
     if (!chunk) return;
     const outputLines: string[] = [];
     const commands: GraphicsCommand[] = [];
@@ -182,20 +271,26 @@ export function CompilerPanel({ code, fileName = 'output.sdev', onOutput }: Comp
       onOutput(outputLines, msg, commands);
       toast.error(`VM error: ${msg}`);
     }
-  }, [chunk, onOutput]);
+  }, [v2Dump, chunk, workspaceFiles, onOutput]);
 
   const handleDownloadBytecode = useCallback(() => {
+    if (v2Dump) {
+      downloadBlob(new Blob([v2Dump.bytecode], { type: 'application/octet-stream' }), `${baseName}.sdevc`);
+      toast.success(`Exported ${baseName}.sdevc (${v2Dump.bytecode.byteLength} bytes)`);
+      return;
+    }
     if (!chunk) return;
     const binary = serializeChunk(chunk);
     downloadBlob(new Blob([binary], { type: 'application/octet-stream' }), `${baseName}.sdevc`);
     toast.success(`Exported ${baseName}.sdevc (${binary.byteLength} bytes)`);
-  }, [chunk, baseName]);
+  }, [v2Dump, chunk, baseName]);
 
   const handleDownloadDisasm = useCallback(() => {
-    if (!disasm) return;
-    downloadText(disasm, `${baseName}.sdevir`);
+    const irText = v2Dump ? v2Dump.text : disasm;
+    if (!irText) return;
+    downloadText(irText, `${baseName}.sdevir`);
     toast.success(`Exported ${baseName}.sdevir`);
-  }, [disasm, baseName]);
+  }, [v2Dump, disasm, baseName]);
 
   const countInstructions = (c: Chunk): number => {
     const count = (fn: typeof c.entry): number =>
@@ -243,12 +338,12 @@ export function CompilerPanel({ code, fileName = 'output.sdev', onOutput }: Comp
             <Zap className="w-3 h-3 text-primary" />
             Recompile
           </Button>
-          {chunk && (
+          {(chunk || v2Dump) && (
             <>
               <Button
                 size="sm"
                 variant="ghost"
-                onClick={() => { copy(disasm); toast.success('Copied IR disassembly'); }}
+                onClick={() => { copy(v2Dump ? v2Dump.text : disasm); toast.success('Copied IR disassembly'); }}
                 className="h-6 px-2 text-[11px] gap-1 font-mono"
               >
                 {copied ? <Check className="w-3 h-3 text-primary" /> : <Copy className="w-3 h-3" />}
@@ -265,7 +360,7 @@ export function CompilerPanel({ code, fileName = 'output.sdev', onOutput }: Comp
                 onClick={handleRun}
                 className="h-6 px-2.5 text-[11px] gap-1 font-mono bg-[hsl(var(--lime))] text-[hsl(var(--ink))] hover:opacity-90 border-0 font-semibold"
               >
-                <Play className="w-3 h-3 fill-current" /> Run on VM
+                <Play className="w-3 h-3 fill-current" /> {v2Dump ? 'Run on Seed VM' : 'Run on VM'}
               </Button>
             </>
           )}
@@ -285,10 +380,9 @@ export function CompilerPanel({ code, fileName = 'output.sdev', onOutput }: Comp
         ) : v2Dump ? (
           <div className="space-y-2">
             <p className="font-mono text-[11px] text-muted-foreground">
-              sdev v2 · self-hosted compiler → seed VM bytecode · {v2Dump.bytes} B code · {v2Dump.pool} B string pool
+              {v2Dump.edition === 'cortex' ? 'sdev Cortex · typed compiler' : 'sdev v2 · self-hosted compiler'} → seed VM bytecode · {v2Dump.bytes} B code · {v2Dump.pool} B string pool
               {compileTime !== undefined && <span className="text-primary"> · compiled {compileTime}ms</span>}
-              <br />
-              v2 programs run on the WebAssembly seed VM (Run ▸); the v1 stack-VM view applies to classic files.
+              {phase === 'ran' && runTime !== undefined && <span className="text-primary font-semibold"> · ran {runTime}ms</span>}
             </p>
             <pre className="rounded-md bg-card/70 border border-border/50 p-3 text-[11px] font-mono text-foreground/90 leading-5 whitespace-pre overflow-x-auto select-text">
               {v2Dump.text}

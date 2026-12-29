@@ -38,6 +38,9 @@ check('methods and own names ignored', uses('obj.http_get(1)\nmy_http_get(2)'), 
 check('board block needs serial', uses('board "uno" {\n}'), ['serial:board "uno"@1']);
 check('!#agent:online needs ai', uses('!#agent:online\nspeak(1)'), ['ai:!#agent:online@1']);
 check('link reads a local file', uses('link "helpers.sdev"'), ['files:link "helpers.sdev"@1']);
+check('v2 use of a local file needs files, stdlib/registry do not', uses('#!sdev v2\nuse "lang/stdlib/v2/list.sdev"\nuse "@ana/math@1.0.0"\nuse "secret-local.sdev"'), ['files:use "secret-local.sdev"@4']);
+check('v2 HTTP and WebSocket libraries need net', uses('#!sdev v2\nuse "lang/stdlib/v2/http.sdev"\nuse "./lang/stdlib/v2/websocket.sdev"\nset c to _fx_net_open("x", 80, 0)'), ['net:use "lang/stdlib/v2/http.sdev"@2', 'net:use "./lang/stdlib/v2/websocket.sdev"@3', 'net:_fx_net_open@4']);
+check('expanded host functions classified', [permissionOf('append_file'), permissionOf('file_exists'), permissionOf('crawl'), permissionOf('teacher_query')], ['files', 'files', 'net', 'ai']);
 check('ffi needs native', uses('forge h be ffi_open("libc.so")'), ['native:ffi_open@1']);
 check('registry classifies host functions', [findApi('http_get')?.needs, findApi('read_file')?.needs, findApi('speak')?.needs ?? null], ['net', 'files', null]);
 check('py_ variants count', permissionOf('py_read_file'), 'files');
@@ -97,6 +100,13 @@ const c6 = cli('mine.sdev', '#!sdev v2\nset t to read_file("secret.txt")\nsay t'
 check('cli: own file without --shared is unchanged', [c6.status, c6.out], [0, 'secret']);
 const c7 = cli('link.sdev', 'link "secret.sdev"\nspeak(1)', '--shared');
 check('cli: link of a local file needs files', [c7.status, /link "secret.sdev" needs "files"/.test(c7.err)], [1, true]);
+// a registry name hides nothing: the connection itself is refused
+const c8 = cli('net2.sdev', '#!sdev v2\nset r to read_file("sdev:net:c80 0 127.0.0.1")\nsay r', '--shared');
+check('cli v2: raw network requests need files to be written down', [c8.status, c8.out], [1, '']);
+const c9 = cli('net3.sdev', '#!sdev v2\n# needs files\nset r to read_file("sdev:net:c80 0 127.0.0.1")\nsay r', '--shared');
+check('cli v2: the network itself is refused without net', [c9.status, c9.out, /the network\(\) needs the "net" permission/.test(c9.err)], [1, '', true]);
+const c10 = cli('http.sdev', '#!sdev v2\n# needs net\nto shown with t: text returns text\n  return "[" + t + "]"\nend\nset server to _fx_net_listen("127.0.0.1", 0)\nset c to _fx_net_open("127.0.0.1", _fx_net_port(server), 0)\nsay shown(_fx_net_why(c))', '--shared');
+check('cli v2: declared network works', [c10.status, c10.out], [0, '[]']);
 rmSync(dir, { recursive: true, force: true });
 
 console.log(`\n${passed} passed, ${failed} failed`);

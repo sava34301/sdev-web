@@ -1,0 +1,113 @@
+// records, choices, tasks, channels, traits, layers … in v1 spelling
+choice Shape deriving show ::
+  Circle(r: number)
+  Box(w: number, h: number)
+  Dot
+;;
+
+conjure describe(s: Shape) returns text ::
+  yield match s ::
+    Circle r ponder r > 100 -> "a huge circle"
+    Circle r -> "a circle of " + r
+    Box w h -> f"a box of {w} by {h}"
+    Dot -> "a dot"
+  ;;
+;;
+speak(describe(Circle(3)))
+speak(describe(Box(2, 5)), describe(Dot), describe(Circle(500)))
+iterate s through [Circle(1), Dot] :: speak(describe(s)) ;;
+
+conjure first_big(xs: list of number) returns maybe number ::
+  iterate x through xs :: ponder x > 10 :: yield Some(x) ;; ;;
+  yield None
+;;
+speak(first_big([1, 20]) ?? 0)
+speak(first_big([1, 2]) ?? "nothing")
+ponder first_big([5, 50]) is Some x :: speak(f"found {x}") ;;
+forge Some big be first_big([99]) otherwise hurl "nothing big"
+speak(big / 2)
+
+record TooBig deriving show ::
+  size: number
+;;
+conjure load(n: number) returns text fails TooBig ::
+  defer speak(f"done with {n}")
+  ponder n > 10 :: fail TooBig(n) ;;
+  yield f"loaded {n}"
+;;
+conjure load_two() returns text fails TooBig ::
+  yield load(1)? + ", " + load(20)?
+;;
+speak(load(50) ?? "nothing")
+attempt ::
+  speak(load_two())
+;; rescue TooBig size ::
+  speak(f"{size} was too big")
+;;
+together ::
+  forge a be start load(3)?
+  speak(a.join())
+  start ::
+    speak("a block")
+  ;;
+;;
+forge lines be channel of text limit 2
+together ::
+  start ::
+    lines.send("hello")
+    lines.send("world")
+    lines.close()
+  ;;
+  iterate line through lines :: speak(line) ;;
+;;
+forge hits be shared(0)
+together :: iterate i through 1..100 :: start hits.change(n -> n + 1) ;; ;;
+speak(hits.get())
+speak(map_together([1, 2, 3], n -> n * n))
+trait Speak ::
+  conjure sound(self) returns text
+  default conjure greet(self, other: text) returns text :: yield f"{self.sound()} to {other}" ;;
+;;
+record Dog :: name: text ;;
+record Robot :: id: number ;;
+implement Speak for Dog :: conjure sound(self) :: yield self.name + " woofs" ;; ;;
+implement Speak for Robot :: conjure sound(self) :: yield "beep " + self.id ;; ;;
+speak(Dog("Rex").greet("Ana"))
+iterate f through [Dog("Bo"), Robot(7)] :: speak(f.greet("all")) ;;
+conjure biggest of T(xs: list of T) returns maybe T where T can order ::
+  forge best be void
+  iterate x through xs :: ponder best equals void either x > best :: best be x ;; ;;
+  yield best equals void ~ None : Some(best)
+;;
+service Clock :: conjure now_at() returns number ;;
+layer Clock.at for Clock with t: number :: conjure now_at() :: yield t ;; ;;
+conjure hello(name) needs Clock :: yield Clock.now_at() < 12 ~ "Good morning, " + name : "Hello, " + name ;;
+provide Clock.at(9) :: speak(hello("Ana")) ;;
+speak(exact(2000000 * 3000) ?? -1, clamped(2000000 * 3000), exact(6 / 2) ?? -1)
+
+// prints
+//= a circle of 3
+//= a box of 2 by 5 a dot a huge circle
+//= a circle of 1
+//= a dot
+//= 20
+//= nothing
+//= found 50
+//= 49.5
+//= done with 50
+//= nothing
+//= done with 1
+//= done with 20
+//= 20 was too big
+//= done with 3
+//= loaded 3
+//= a block
+//= hello
+//= world
+//= 100
+//= [1, 4, 9]
+//= Rex woofs to Ana
+//= Bo woofs to all
+//= beep 7 to all
+//= Good morning, Ana
+//= -1 2147483647 3

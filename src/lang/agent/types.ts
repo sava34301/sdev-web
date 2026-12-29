@@ -110,6 +110,13 @@ export interface UnderstandOptions {
   projectNames?: string[];
   /** ignore cached whole-file and line memories for this run and re-understand from scratch */
   fresh?: boolean;
+  /** target sdev edition ('v1' normal sdev by default; 'v2' only when explicitly targeting Prism v2) */
+  target?: 'v1' | 'v2';
+  /** when true, also translate pure `#!sdev cortex` files into canonical sdev (e.g. for Time-Travel / normal sdev runners) */
+  translateCortex?: boolean;
+  /** optional file name & reader for multi-module Cortex understanding */
+  file?: string;
+  readFile?: (relPath: string) => string | null;
 }
 
 export interface UnderstandResult {

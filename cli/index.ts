@@ -9,7 +9,7 @@ import { translateSource, detectLanguage, localizeSource, KEYWORD_TABLES, SUPPOR
 import { formatSdev } from '@/lang/tools/formatter';
 import { readSignature, stripSignature, repairSignature } from '@/lang/dialect/signature';
 import { warmCortexSelf } from '@/lang-bridge/cortex-self';
-import { die, emit, flag, help, positionals, runOptions, value } from './args';
+import { die, emit, Exit, finish, flag, help, positionals, runOptions, value } from './args';
 import { cmdAgent } from './commands/agent';
 import { cmdAuth, cmdCloud } from './commands/cloud';
 import {
@@ -26,8 +26,9 @@ import {
 import { cmdDialect, cmdExt, cmdInfo, cmdLib, cmdSign } from './commands/dialect';
 import { cmdBuildWeb, cmdCompile, cmdDisasm, cmdEdit, cmdNative, cmdRepl, cmdRun, cmdRunBc, cmdSelfInterp, cmdTest, cmdLock, cmdTypecheck, cmdWatch, parseFile } from './commands/run';
 import { cmdLsp } from './commands/lsp';
-import { cmdApi, cmdDoctor, cmdExplain, cmdInit, cmdLint, cmdNew } from './commands/tools';
-import { readSource } from './pipeline';
+import { cmdApi, cmdDoctor, cmdExplain, cmdHoles, cmdInit, cmdLint, cmdNew, cmdProto } from './commands/tools';
+import { gapLines, localModules, readSource, runErrorMessage } from './pipeline';
+import { checkExtended } from '@/lang/tools/extended-check';
 import { runtimePreference, setRuntimePreference } from './store';
 import { maybeNotifyUpdate, runUpdate } from './update';
 import { VERSION } from './version';
@@ -69,14 +70,21 @@ async function main(): Promise<void> {
         await cmdCortexCheck(file);
         return;
       }
-      parseFile(file, runOptions());
-      console.log('OK — no syntax errors');
+      const source = stripSignature(raw);
+      const checked = checkExtended(source, localModules(file, source));
+      for (const line of gapLines(file, checked.gaps, value('--messages'))) console.log(line);
+      if (checked.mistake) die(runErrorMessage({ dialect: null, code: source }, { success: false, error: checked.mistake.message, errorLine: checked.mistake.line, mistake: true }, value('--messages')));
+      if (!checked.extended) parseFile(file, runOptions());
+      const left = checked.gaps?.length ?? 0;
+      console.log(left ? `OK — no mistakes, ${left} gap${left === 1 ? '' : 's'} (todo) still to fill` : 'OK — no syntax errors');
       return;
     }
+    case 'proto':
+      return cmdProto(pos.slice(1));
     case 'sig':
       return cmdCortexSig(pos[1] ?? die('sdev sig <file.sdev>'));
     case 'holes':
-      return cmdCortexHoles(pos[1] ?? die('sdev holes [--json] <file.sdev>'));
+      return cmdHoles(pos[1] ?? die('sdev holes [--json] <file.sdev>'));
     case 'lower':
       return cmdCortexLower(pos[1] ?? die('sdev lower <file.sdev>'));
     case 'grammar':
@@ -221,6 +229,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((e) => {
-  console.error('error:', e instanceof Error ? e.message : String(e));
-  process.exit(1);
+  if (!(e instanceof Exit)) console.error('error:', e instanceof Error ? e.message : String(e));
+  finish(e instanceof Exit ? e.code : 1);
 });

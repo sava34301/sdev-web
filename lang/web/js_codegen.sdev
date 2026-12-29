@@ -38,6 +38,38 @@ to jc_is_hex with c
   return 0
 end
 
+# Where the exponent of a number ends (`1.5e3`, `2E-7`) when one starts at j; j when none does.
+to jc_exponent_end with src j
+  set n to length(src)
+  if j >= n
+    return j
+  end
+  if ord(src, j) is not 101 and ord(src, j) is not 69
+    return j
+  end
+  set k to j + 1
+  if k < n
+    if ord(src, k) is 43 or ord(src, k) is 45
+      set k to k + 1
+    end
+  end
+  set first to k
+  set going to 1
+  while going
+    set going to 0
+    if k < n
+      if jc_is_digit(ord(src, k))
+        set k to k + 1
+        set going to 1
+      end
+    end
+  end
+  if k is first
+    return j
+  end
+  return k
+end
+
 to jc_is_ident_start with c
   if c >= 65 and c <= 90
     return 1
@@ -396,6 +428,7 @@ to jc_tokenize with st src
                       set j to j + 1
                     end
                   end
+                  set j to jc_exponent_end(src, j)
                 end
                 set _ to jc_push_tok(st, 1, substr(src, i, j - i), line)
                 set i to j

@@ -60,7 +60,7 @@ ok('unsure → fallback', fb !== null && !fb.sure);
 {
   const { sdevDefinedNames } = await import('../src/lang/agent/sdev-engine');
   const { definedNames } = await import('../src/lang/agent/sense');
-  const src = 'set x to 1\nto add with a b\n  return a + b\nend\nfor each n, m in xs\ny = 2\nfn sq(p, q=1) {}\nv = map(xs, (u, w) => u + w)\ngreet with "world"\nforge имя be 1';
+  const src = 'set x to 1\nto add with a b\n  return a + b\nend\nfor each n, m in xs\ny = 2\nfn sq(p, q=1) {}\nv = map(xs, (u, w) => u + w)\ngreet with "world"\nforge имя be 1\nfixed lim be 2\nconst c1, c2 be [1, 2]\nfixed ty: number be 1\nforge m1, m2 be [1, 2]\nset s1, s2 to 3\nsay "a fixed price"';
   const a = [...(sdevDefinedNames(src) ?? [])].sort().join(','), b = [...definedNames(src)].sort().join(',');
   ok('project index (sdev) matches TypeScript', a === b, a + ' vs ' + b);
 }

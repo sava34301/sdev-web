@@ -1,0 +1,112 @@
+#!sdev v2
+# Pictures: shapes, colours, letters, PNG. The marks at the end stand for every pixel: they are
+# the same on every engine.
+use "lang/stdlib/v2/picture.sdev"
+to mark with p: Picture returns number
+  set h to 7
+  for y in 0..p.high - 1
+    for x in 0..p.wide - 1
+      set c to p.pixel(x, y)
+      set h to (h * 31 + c % 256 + c / 256 % 256 * 3 + c / 65536 * 5) % 1000003
+    end
+  end
+  return h
+end
+# How much black there is, in pixels
+to black with p: Picture returns number
+  set n to 0
+  for y in 0..p.high - 1
+    for x in 0..p.wide - 1
+      set n to n + 255 - p.pixel(x, y) % 256
+    end
+  end
+  return (n + 127) / 255
+end
+set p to picture(100, 100, WHITE)
+p.box(10, 20, 30, 40, rgb(255, 0, 16))
+say p.pixel(10, 20)                      #= 16711696
+say p.pixel(39, 59)                      #= 16711696
+say p.pixel(40, 59)                      #= 16777215
+say p.pixel(0 - 1, 5)                    #= -1
+p.box(0 - 50, 0 - 50, 1000, 1000, WHITE)
+p.circle(50, 50, 30, BLACK)
+# 30 * 30 * 3.14159 = 2827
+say abs(black(p) - 2827) < 4             #= 1
+say p.pixel(20, 50) is p.pixel(79, 50)   #= 1
+say p.pixel(50, 20) is p.pixel(20, 50)   #= 1
+p.box(0, 0, 100, 100, WHITE)
+p.shape([10, 10, 90, 10, 50, 90], BLACK)
+say black(p)                             #= 3200
+p.box(0, 0, 100, 100, WHITE)
+p.ring(50, 50, 30, 10, BLACK)
+# 3.14159 * (900 - 400) = 1571
+say abs(black(p) - 1571) < 4             #= 1
+p.box(0, 0, 100, 100, WHITE)
+p.line(10, 50, 90, 50, 4, BLACK)
+# 80 * 4 and two half discs of 2: 332.6
+say abs(black(p) - 333) < 3              #= 1
+p.box(0, 0, 100, 100, WHITE)
+p.frame(10, 10, 80, 60, 0, 3, BLACK)
+say black(p)                             #= 804
+# what goes over the edge is cut off, also far away
+p.box(0, 0, 100, 100, WHITE)
+p.shape([0 - 100000, 0 - 100000, 100000, 0 - 100000, 100000, 50, 0 - 100000, 50], BLACK)
+say black(p)                             #= 5000
+# only a part
+p.box(0, 0, 100, 100, WHITE)
+p.only(10, 10, 20, 20)
+p.circle(20, 20, 50, BLACK)
+p.everywhere()
+say black(p)                             #= 400
+# colours
+say colour("#ff8000") is rgb(255, 128, 0)   #= 1
+say colour("0f0") is rgb(0, 255, 0)      #= 1
+say between(BLACK, WHITE, 50)            #= 8421504
+p.box(0, 0, 100, 100, WHITE)
+p.box(0, 0, 50, 50, faded(BLACK, 50))
+say p.pixel(5, 5) % 256                  #= 128
+say faded(faded(BLACK, 50), 0) is faded(WHITE, 0) - WHITE   #= 1
+# letters
+say text_width("", 14, PLAIN)            #= 0
+say text_width("iiii", 14, MONO) is text_width("WWWW", 14, MONO)   #= 1
+say text_width("WWWW", 14, BOLD) > text_width("WWWW", 14, PLAIN)   #= 1
+say text_width("Я", 20, PLAIN) > 8       #= 1
+p.box(0, 0, 100, 100, WHITE)
+p.write("I", 10, 10, 40, BLACK)
+say black(p) > 80 and black(p) < 200     #= 1
+set q to picture(300, 120, colour("#eef"))
+q.write("Hello, sdev! Здравей αβγ ✓", 5, 5, 18, BLACK)
+q.write_in(BOLD, "Bold €9", 5, 35, 24, rgb(200, 0, 0))
+q.write_in(MONO, "mono ├─┤ " + chr(200) + "x", 5, 70, 13, faded(BLACK, 60))
+q.path([200, 20, 240, 100, 280, 30.5], 7.5, faded(rgb(0, 90, 200), 70))
+q.round_box(150, 60, 60, 40, 12, rgb(20, 160, 60))
+say mark(q)                              #= 892131
+# PNG, there and back
+set r to picture_of(q.png())?
+say mark(r) is mark(q)                   #= 1
+set small to q.scaled(75, 30)
+say mark(small)                          #= 603715
+say mark(q.scaled(450, 180))             #= 230333
+set c to clear_picture(20, 20)
+c.box(5, 5, 10, 10, rgb(9, 9, 9))
+set r to picture_of(c.png())?
+q.put(r, 0, 0)
+q.put_part(r, 100, 100, 5, 5, 3, 3)
+say q.pixel(4, 4) is colour("#eef")      #= 1
+say q.pixel(6, 6) is rgb(9, 9, 9)        #= 1
+say q.pixel(102, 102) is rgb(9, 9, 9)    #= 1
+attempt
+  set r to picture_of("nothing of the kind")?
+rescue PictureError why
+  say why                                #= this is no PNG picture
+end
+attempt
+  set r to picture_of(substr(q.png(), 0, 200))?
+rescue PictureError why
+  say why                                #= this PNG picture is damaged
+end
+attempt
+  set r to load_picture("no/such/file.png")?
+rescue PictureError why
+  say why                                #= there is nothing to read in no/such/file.png
+end

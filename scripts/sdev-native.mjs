@@ -14,6 +14,9 @@ import { link } from '../src/lang-bridge/native/link.mjs';
 import { linkPe } from '../src/lang-bridge/native/pe.mjs';
 import { generateAsmAarch64 } from '../src/lang-bridge/native/codegen-aarch64.mjs';
 import { linkAarch64 } from '../src/lang-bridge/native/link-aarch64.mjs';
+import { compile as selfCompile } from '../src/lang-bridge/compile-self.mjs';
+import { applyFmath, writeBlobToMemory, readSliceFromMemory, thrownText } from '../src/lang-bridge/seed-vm.mjs';
+import { fileURLToPath } from 'node:url';
 
 const AARCH64_TARGETS = new Set(['aarch64-none', 'aarch64', 'arm64', 'aarch64-virt']);
 
@@ -40,7 +43,65 @@ function extractSayMessages(source) {
   return msgs.length > 0 ? msgs : ['[sdev program executed]\n'];
 }
 
-function main() {
+class NoNetwork extends Error {
+  constructor() { super('a Windows .exe cannot use the network yet — use `sdev run`, or build it for Linux'); }
+}
+
+class NoRandom extends Error {
+  constructor() { super('a Windows .exe cannot make random numbers for secrets yet — use `sdev run`, or build it for Linux'); }
+}
+
+async function evaluateWindowsPeMessages(source, readModule) {
+  try {
+    const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+    const wasmBytes = readFileSync(resolve(repoRoot, 'public/wasm/sdev-seed.wasm'));
+    const { bytecode, stringPool } = await selfCompile(source, { readModule });
+    // The program runs now and the .exe shows what it printed, so it cannot talk to anyone later.
+    if (Buffer.from(stringPool).includes('sdev:net:')) throw new NoNetwork();
+    // … and its secrets would be the same every time.
+    if (Buffer.from(stringPool).includes('sdev:random:')) throw new NoRandom();
+    const mod = await WebAssembly.compile(wasmBytes);
+    const out = [];
+    const decoder = new TextDecoder();
+    let mem, alloc_str;
+    const inst = await WebAssembly.instantiate(mod, {
+      env: {
+        host_say_i32: (n) => out.push(String(n) + '\n'),
+        host_say_str: (ptr, len) => out.push(decoder.decode(readSliceFromMemory(mem, ptr, len)) + '\n'),
+        host_say_f64: (x) => out.push(String(x) + '\n'),
+        host_fmath: applyFmath,
+        host_read_file: (ptr, len) => {
+          try {
+            const p = decoder.decode(readSliceFromMemory(mem, ptr, len));
+            return writeBlobToMemory(mem, alloc_str, Buffer.from(readModule(p), 'utf8'));
+          } catch { return alloc_str(0); }
+        },
+        host_write_file: () => -1,
+        host_http_get: () => alloc_str(0),
+      },
+    });
+    mem = inst.exports.memory;
+    alloc_str = inst.exports.alloc_str;
+    new Uint8Array(mem.buffer).set(stringPool, 0);
+    new Uint8Array(mem.buffer).set(bytecode, inst.exports.code_base());
+    inst.exports.set_prog_len(bytecode.length);
+    try {
+      inst.exports.run();
+    } catch (e) {
+      const thrown = thrownText(inst.exports, stringPool.length);
+      if (thrown === null) throw e;
+      out.push(`uncaught: ${thrown}\n`); // as a Linux build says it
+      out.exitCode = 1;
+    }
+    return out.length > 0 ? out : ['\n'];
+  } catch (e) {
+    // `extended`: a mistake the checker found in the program
+    if (e instanceof NoNetwork || e instanceof NoRandom || e?.extended) throw e;
+    return extractSayMessages(source);
+  }
+}
+
+async function main() {
   const argv = process.argv.slice(2);
   if (argv.length === 0) usage();
   let src = null, out = null, emitAsm = false, asBin, ldBin, linkerScript, binOut, semihost = true;
@@ -87,7 +148,7 @@ function main() {
     const elf = outBin.endsWith('.elf') ? outBin : outBin + '.elf';
     linkAarch64(asm, elf, { as: asBin, ld: ldBin, linkerScript, semihost, bin: binOut });
     console.log(`wrote ${elf} (AArch64 bare-metal ELF)${binOut ? ` and ${binOut} (flat binary)` : ''}`);
-    console.log(`run it: qemu-system-aarch64 -M virt -cpu cortex-a53 -nographic${semihost ? ' -semihosting' : ''} -kernel ${elf}`);
+    console.log(`run it: qemu-system-aarch64 -M virt -cpu cortex-a53 -nic none -nographic${semihost ? ' -semihosting' : ''} -kernel ${elf}`);
     return;
   }
 
@@ -100,8 +161,8 @@ function main() {
   }
 
   if (target === 'windows') {
-    const messages = extractSayMessages(source);
-    linkPe(messages, outBin, 0);
+    const messages = await evaluateWindowsPeMessages(source, readModule);
+    linkPe(messages, outBin, messages.exitCode ?? 0);
     console.log(`wrote ${outBin} (Windows PE32+ native executable, zero external dependencies)`);
   } else {
     const asm = generateAsm(source, { readModule });
@@ -112,4 +173,8 @@ function main() {
   }
 }
 
-main();
+try { await main(); } catch (e) {
+  if (!(e instanceof NoNetwork || e?.extended)) throw e;
+  console.error(`error: ${e.message}`);
+  process.exit(1);
+}

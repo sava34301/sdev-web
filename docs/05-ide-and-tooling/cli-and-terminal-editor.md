@@ -57,7 +57,8 @@ When running `sdev run` without a file argument inside a project root, the CLI a
 | `sdev run [file]` | Execute a program (supports `--runtime v1\|v2`, `--dialect`, `--lang`, `--messages en\|bg\|es\|fr\|de` for error messages, `--no-ext`, `--agent`, `--brain`, `--no-agent`, `--explain`). |
 | `sdev edit <file>` (alias `ide`) | Open the built-in full-screen terminal editor. |
 | `sdev repl` | Start an interactive SDEV session. |
-| `sdev check <file>` | Parse source and report syntax errors without running. |
+| `sdev check <file>` | Find mistakes without running, and list the gaps (`todo`) still to fill. |
+| `sdev holes <file> [--json]` | List only the gaps: what type belongs there and what fits. |
 | `sdev lint <file> [--target <t>]` | Run the target-aware static linter (`v1 \| v2-wasm \| native-x64 \| arduino-cpp \| web`). |
 | `sdev api [query]` | Search the 881-entry Canonical API Registry (`--module <m>`, `--target <t>`). |
 | `sdev explain <CODE\|name>` | Explain a diagnostic code (`SDEV001`–`SDEV015`) or API signature. |
@@ -65,7 +66,10 @@ When running `sdev run` without a file argument inside a project root, the CLI a
 | `sdev ast <file>` | Print the parsed AST as JSON. |
 | `sdev fmt <file> [-w]` | Format SDEV source (`-w` writes in place). |
 | `sdev watch <file>` | Re-run automatically when the file changes on disk. |
-| `sdev test <file>` | Run the file's `# example: expr is expected` lines. |
+| `sdev run server.sdev` | A v2 program's lines appear while it runs, so a server can keep going; Ctrl+C stops it. See [HTTP and WebSockets](../02-language/http-and-websockets.md). |
+| `sdev proto <file.proto> [-I <folder>] [-o <file.sdev>]` | Make v2 code from `.proto` files: a record for each message, and a client and server for each service. See [gRPC](../02-language/grpc.md). |
+| `sdev run <file> -- <args>` | Pass arguments to the program (read them with `from_args(Options)`). |
+| `sdev test <file>` | Run the file's `test "…"` blocks and `# example: expr is expected` lines. `-k <text>`, `--tag`, `--skip-tag` and `--failed` choose tests; `--trials`, `--seed` and `--replay` control random input and, for tests `in any order`, which orders of tasks are tried; `--fresh`, `--list`, `--json`, `--show-output`. See [Records, Tests & Safety](../02-language/records-tests-and-safety.md#tests). Works for v2, v1 and `!#ai` files. |
 | `sdev run <book.sdevbook>` | Run a markdown notebook cell by cell: each cell alone, or after the earlier cells when a name is missing (`--book` for a `.md` file, `--json` for results; exit 1 if a cell fails). |
 | `sdev lock [file]` | Pin `use`d libraries and the active dialect to `sdev.lock`; `sdev run --frozen` fails on any change. |
 | `sdev lsp` | Language server over stdio, for editors other than the sdev IDE (see below). |

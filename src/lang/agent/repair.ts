@@ -137,9 +137,9 @@ function wordsOf(line: string): string[] {
   return line.trim().split(/\s+/).filter(Boolean);
 }
 
-/** Split `a; b` into separate statements without breaking strings. */
+/** Split `a; b` into separate statements without breaking strings or normal sdev `;;` block closers. */
 function splitStatements(line: string): string[] {
-  return line.split(';').map((s) => s.trim()).filter((s) => s.length > 0);
+  return line.split(/(?<!;);(?!;)/).map((s) => s.trim()).filter((s) => s.length > 0);
 }
 
 function numberWord(token: string): string | null {
@@ -423,6 +423,9 @@ function counting(stmt: string): { name: string; op: '+' | '-'; by: string } | n
 }
 
 /** Collect the names the file introduces, so bare words can be told apart. */
+/** `fixed limit be 20`, `const a, b be …`, `fixed n: number be 1`: keyword, names, what follows them, value. */
+const CONSTANT_DECL = /^(fixed|const)\s+([\p{L}_][\p{L}\p{N}_]*(?:\s*,\s*[\p{L}_][\p{L}\p{N}_]*)*)(\s+be\s+|\s*=(?!=)\s*|\s*:(?!:).*?(?:\bbe\s+|=(?!=)\s*))(.+)$/u;
+
 function collectNames(lines: string[], words: Map<string, Intent>, seed?: Set<string>): Set<string> {
   const names = new Set<string>(seed ?? []);
   const nameable = (w: string) => { const i = words.get(w.toLowerCase()); return !i || NAMEABLE_INTENTS.has(i); };
@@ -431,6 +434,8 @@ function collectNames(lines: string[], words: Map<string, Intent>, seed?: Set<st
     for (const stmt of splitStatements(line)) {
       const toks = wordsOf(stmt);
       if (!toks.length) continue;
+      const constant = stmt.match(CONSTANT_DECL);
+      if (constant) { for (const n of constant[2].split(/[\s,]+/)) names.add(n); continue; }
       const head = words.get(toks[0].toLowerCase());
       // `rescue e` / `catch err` / `iterate x through …` bind a name too
       if (/^(?:rescue|catch|except|iterate)$/i.test(toks[0]) && toks[1]) { names.add(toks[1].replace(/[^\p{L}\p{N}_]/gu, '')); continue; }
@@ -552,6 +557,76 @@ export function repair(source: string, ctx: RepairContext = {}): RepairResult {
       const headKey = head.toLowerCase().replace(/[(:]$/, '');
       let intent = words.get(headKey);
       const rest = unwrap(stmt.slice(stmt.indexOf(head) + head.length));
+
+      // Preserve normal sdev (v1) statements intact — never translate normal sdev to v2.
+      if (stmt === ';;' || /^(?:;;\s*)?(?:otherwise|elsewise|rescue|ensure)\b.*::$/.test(stmt)) {
+        const rescueM = stmt.match(/\brescue\s+([\p{L}_][\p{L}\p{N}_]*)/u);
+        if (rescueM) known.add(rescueM[1]);
+        rewritten.push(stmt);
+        continue;
+      }
+      // A constant stays one: read as `set`, it could be changed later on.
+      const constant = stmt.match(CONSTANT_DECL);
+      if (constant && askRhs(constant[4]) === undefined) {
+        for (const n of constant[2].split(/[\s,]+/)) known.add(n);
+        rewritten.push(`${constant[1]} ${constant[2]}${constant[3]}${expression(constant[4], known, renames)}`);
+        continue;
+      }
+      const v1Decl = stmt.match(/^(forge|fixed)\s+([\p{L}_][\p{L}\p{N}_]*)\s+be\s+(.+)$/u);
+      if (v1Decl) {
+        const kw = v1Decl[1];
+        const vName = v1Decl[2];
+        known.add(vName);
+        const asked = askRhs(v1Decl[3]);
+        if (asked !== undefined) {
+          const read = `input(${asked ?? `"${vName}? "`})`;
+          rewritten.push(`${kw} ${vName} be ${numeric.has(vName) ? `num(${read})` : read}`);
+        } else {
+          rewritten.push(`${kw} ${vName} be ${expression(v1Decl[3], known, renames)}`);
+        }
+        continue;
+      }
+      const v1Conjure = stmt.match(/^conjure\s+([\p{L}_][\p{L}\p{N}_]*)\s*\(([^)]*)\)\s*::$/u);
+      if (v1Conjure) {
+        known.add(v1Conjure[1]);
+        for (const p of v1Conjure[2].split(',').map((s) => s.trim()).filter(Boolean)) {
+          const pm = p.match(/^[\p{L}_][\p{L}\p{N}_]*/u);
+          if (pm) known.add(pm[0]);
+        }
+        rewritten.push(stmt);
+        continue;
+      }
+      const v1Iter = stmt.match(/^(?:iterate\s+([\p{L}_][\p{L}\p{N}_]*)\s+through|within\s+([\p{L}_][\p{L}\p{N}_]*)\s+be)\s+(.+?)\s*::$/u);
+      if (v1Iter) {
+        known.add(v1Iter[1] || v1Iter[2]);
+        rewritten.push(stmt);
+        continue;
+      }
+      if (/^(?:ponder|cycle)\s+.+::$/.test(stmt) || /^(?:attempt|ensure)\s*::$/.test(stmt) || /^essence\s+[\p{L}_][\p{L}\p{N}_]*(?:\s+extend\s+[\p{L}_][\p{L}\p{N}_]*)?\s*::$/u.test(stmt)) {
+        rewritten.push(stmt);
+        continue;
+      }
+      const v1Yield = stmt.match(/^yield(?:\s+(.+))?$/u);
+      if (v1Yield) {
+        rewritten.push(v1Yield[1] ? `yield ${expression(v1Yield[1], known, renames)}` : 'yield');
+        continue;
+      }
+      if (stmt === 'yeet' || stmt === 'skip' || /^(?:hurl|summon|facet|augment)\s+/.test(stmt) || /^speak\s*\(/.test(stmt)) {
+        rewritten.push(stmt);
+        continue;
+      }
+      const v1BeAssign = stmt.match(/^([\p{L}_][\p{L}\p{N}_]*(?:\.[\p{L}_][\p{L}\p{N}_]*|\[[^\]]+\])*)\s+be\s+(.+)$/u);
+      if (v1BeAssign && nameable(v1BeAssign[1].split(/[.[]/)[0])) {
+        known.add(v1BeAssign[1].split(/[.[]/)[0]);
+        const asked = askRhs(v1BeAssign[2]);
+        if (asked !== undefined) {
+          const read = `input(${asked ?? `"${v1BeAssign[1]}? "`})`;
+          rewritten.push(`${v1BeAssign[1]} be ${numeric.has(v1BeAssign[1]) ? `num(${read})` : read}`);
+        } else {
+          rewritten.push(`${v1BeAssign[1]} be ${expression(v1BeAssign[2], known, renames)}`);
+        }
+        continue;
+      }
 
       // Counting: "add 1 to score", "increase score by 2", "score++".
       const counted = counting(stmt);
@@ -778,6 +853,35 @@ const OPENS = /^\s*(?:to\s+[\p{L}\p{N}_]|if\b|while\b|for\s+each\b|kind\b|attemp
 const CLOSES = /^\s*end\b/;
 
 /**
+ * A line like `conjure f(x)` without its `::` is read as `to f with x`, which
+ * ends with `end`, while a `;;` is kept as written. Give each block the closer
+ * that belongs to the way it now opens.
+ */
+export function pairClosers(source: string): string {
+  const stack: ('classic' | 'plain')[] = [];
+  return source.split('\n').map((line) => {
+    const m = line.match(/^(\s*)(;;|end\b)\s*(.*)$/);
+    if (!m) {
+      if (/::\s*(?:#.*|\/\/.*)?$/.test(line)) stack.push('classic');
+      else if (OPENS.test(line)) stack.push('plain');
+      return line;
+    }
+    const [, indent, closer, rest] = m;
+    const open = stack[stack.length - 1];
+    const branch = rest.match(/^(?:otherwise(?:\s+ponder\s+(.+?))?|elsewise\s+(.+?))\s*::$/);
+    if (closer === ';;' && branch) {
+      const asks = branch[1] ?? branch[2];
+      return open === 'plain' ? `${indent}else${asks ? ` if ${asks}` : ''}` : line;
+    }
+    if (rest && !/^(?:#|\/\/)/.test(rest)) return line;
+    stack.pop();
+    if (open === 'plain' && closer === ';;') return `${indent}end${rest && ` ${rest}`}`;
+    if (open === 'classic' && closer === 'end') return `${indent};;${rest && ` ${rest}`}`;
+    return line;
+  }).join('\n');
+}
+
+/**
  * People often never write `end`. Close what they left open: an indented
  * block closes as soon as the code steps back out to its level (or at a blank
  * line followed by a shallower line), and anything still open is closed at
@@ -819,7 +923,7 @@ export function closeBlocks(source: string): string {
     if (stack.length && w > top().indent.length) top().body = true;
     if (CLOSES.test(line)) stack.pop();
     else if (/^\s*else\b/.test(line) && stack.length) top().body = false;
-    else if (OPENS.test(line)) stack.push({ indent: line.match(/^\s*/)?.[0] ?? '', body: false });
+    else if (OPENS.test(line) && !/::\s*(?:#.*|\/\/.*)?$/.test(line)) stack.push({ indent: line.match(/^\s*/)?.[0] ?? '', body: false });
     out.push(line);
   }
   while (stack.length) out.push(stack.pop()!.indent + 'end');

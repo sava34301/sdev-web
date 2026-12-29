@@ -5,6 +5,7 @@ import type { BrainRequest, BrainReply, IntentCategory } from './types';
 import { parses, unknownNames } from './sense';
 import {
   sdevClassifyLineIntent,
+  sdevGetMicroBrainWeights,
   sdevSolveNlRequest,
   sdevTranslateLineSpeculative,
   sdevRunMicroBrainTranslation,
@@ -26,19 +27,31 @@ export interface MicroBrainStats {
 }
 
 const WEIGHT_BYTES = 12 * 64 * 4;
+let cachedWeights: Float32Array | null = null;
 let cachedInStorage = false;
 let webgpuAccelerated = false;
 let translationsCompleted = 0;
 let lastLatencyMs = 0;
 
+/** Return the real 12x64 L2-normalized IEEE-754 f32 intent prototype matrix from `brain.sdev`. */
+export function getMicroBrainWeights(): Float32Array {
+  if (!cachedWeights) {
+    cachedWeights = sdevGetMicroBrainWeights() ?? new Float32Array(12 * 64);
+  }
+  return cachedWeights;
+}
+
 export async function initMicroBrainCache(): Promise<MicroBrainStats> {
+  const weights = getMicroBrainWeights();
   if (typeof window !== 'undefined' && 'caches' in window) {
     try {
       const cache = await window.caches.open(MICRO_BRAIN_CACHE_KEY);
-      if (!(await cache.match('/__sdev_micro_brain_weights.bin'))) {
+      const cacheKey = `/__sdev_micro_brain_weights_${MICRO_BRAIN_VERSION}.bin`;
+      if (!(await cache.match(cacheKey))) {
+        const buf = weights.buffer.slice(weights.byteOffset, weights.byteOffset + weights.byteLength) as ArrayBuffer;
         await cache.put(
-          '/__sdev_micro_brain_weights.bin',
-          new Response(new Blob([new Float32Array(12 * 64).buffer], { type: 'application/octet-stream' }), {
+          cacheKey,
+          new Response(new Blob([buf], { type: 'application/octet-stream' }), {
             headers: { 'Content-Type': 'application/octet-stream', 'X-Sdev-Micro-Brain': MICRO_BRAIN_VERSION },
           }),
         );
@@ -60,7 +73,8 @@ export async function initMicroBrainCache(): Promise<MicroBrainStats> {
 }
 
 export function getMicroBrainStats(): MicroBrainStats {
-  return { version: MICRO_BRAIN_VERSION, weightBytes: WEIGHT_BYTES, cachedInStorage, webgpuAccelerated, translationsCompleted, lastLatencyMs };
+  const w = getMicroBrainWeights();
+  return { version: MICRO_BRAIN_VERSION, weightBytes: w.byteLength || WEIGHT_BYTES, cachedInStorage, webgpuAccelerated, translationsCompleted, lastLatencyMs };
 }
 
 export function classifyLineIntent(line: string): { intent: IntentCategory; score: number } {

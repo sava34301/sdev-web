@@ -32,6 +32,7 @@ import { useAuth } from '@/hooks/useAuth';
 import { supabase } from '@/integrations/supabase/client';
 import { stripSignature, readSignature, checksum, buildTranslationRecipe } from '@/lang/dialect/signature';
 import { formatSdev } from '@/lang/tools/formatter';
+import { compiledClassic } from '@/lang/tools/classic-hint';
 import { downloadText } from '@/lib/download';
 import { loadJson, saveJson } from '@/lib/storage';
 import { DEFAULT_SETTINGS, IDE_THEME_VARS } from '@/ide/themes';
@@ -57,8 +58,13 @@ import { SdevMark } from '@/components/site/SdevMark';
  * written in that dialect (its comment marker, its words, v2 `say`), so the
  * header comment is a comment there too and the file runs as created.
  */
-function starterContent(name: string, dialect: DialectSpec | null): string {
-  if (!dialect) return `# ${name}\n\nspeak("Hello from ${name}!")\n`;
+function starterContent(name: string, dialect: DialectSpec | null, mode?: RunMode): string {
+  if (!dialect) {
+    if (mode === 'cortex') {
+      return `#!sdev cortex\n\nfn main() -> none effects [io] {\n  print("Hello from ${name}!")\n}\n`;
+    }
+    return `# ${name}\n\nspeak("Hello from ${name}!")\n`;
+  }
   const marker = dialect.style.commentMarker || '#';
   return `${marker} ${name}\n\n${dialectizeWord(dialect, 'say')} "Hello from ${name}!"\n`;
 }
@@ -81,8 +87,18 @@ function ideFileRelPath(file: IdeFile, allFolders: IdeFolder[]): string {
 }
 
 function isCortexSourceText(source: string): boolean {
-  const first = source.replace(/^\uFEFF/, '').split(/\r?\n/, 1)[0]?.trim() ?? '';
-  return first === '#!sdev cortex';
+  const clean = source.replace(/^\uFEFF/, '');
+  const lines = clean.split(/\r?\n/);
+  if ((lines[0]?.trim() ?? '') === '#!sdev cortex') return true;
+  for (let i = 0; i < Math.min(lines.length, 25); i++) {
+    const t = lines[i].trim();
+    if (!t) continue;
+    if (t === '#!sdev cortex') return true;
+    if (t.startsWith('#!sdev v1') || t.startsWith('#!sdev v2')) return false;
+    if (t.startsWith('#') || t.startsWith('//')) continue;
+    break;
+  }
+  return /^\s*#!sdev\s+cortex\s*$/m.test(clean);
 }
 
 const PersonalPanel = lazy(() => import('@/components/ide/PersonalPanel').then(m => ({ default: m.PersonalPanel })));
@@ -177,16 +193,17 @@ export default function IDEPage() {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [runMode, setRunModeState] = useState<RunMode>(() => {
     const stored = typeof localStorage !== 'undefined' ? localStorage.getItem('sdev_runtime') : null;
+    if (stored === 'cortex') return 'cortex';
     if (stored === 'v2' || stored === 'v2-wasm') return 'v2';
     const engine = typeof localStorage !== 'undefined' ? localStorage.getItem(LS_ENGINE) : null;
-    if (engine === 'vm' || engine === 'self-interp' || engine === 'v1-self') return engine;
+    if (engine === 'cortex' || engine === 'vm' || engine === 'self-interp' || engine === 'v1-self') return engine;
     return 'interpreter';
   });
 
   const setRunMode = useCallback((next: RunMode) => {
     setRunModeState(next);
     try {
-      if (next === 'v2') localStorage.setItem('sdev_runtime', 'v2');
+      if (next === 'v2' || next === 'cortex') localStorage.setItem('sdev_runtime', next);
       else localStorage.removeItem('sdev_runtime');
       localStorage.setItem(LS_ENGINE, next);
     } catch {
@@ -199,7 +216,7 @@ export default function IDEPage() {
   }, []);
 
   const cycleRunMode = useCallback(() => {
-    const order: RunMode[] = ['interpreter', 'vm', 'v2', 'self-interp', 'v1-self'];
+    const order: RunMode[] = ['interpreter', 'vm', 'v2', 'cortex', 'self-interp', 'v1-self'];
     setRunMode(order[(order.indexOf(runMode) + 1) % order.length]);
   }, [runMode, setRunMode]);
 
@@ -265,25 +282,55 @@ export default function IDEPage() {
     }
     return null;
   }, [activeContent]);
+  // v1 and `!#ai` files with records, tasks, tests … are compiled, like v2
+  const [activeCompiled, setActiveCompiled] = useState(false);
+  useEffect(() => {
+    let current = true;
+    const later = setTimeout(() => {
+      void compiledClassic(stripSignature(activeContent)).then((c) => { if (current) setActiveCompiled(c !== null); }, () => undefined);
+    }, 250);
+    return () => { current = false; clearTimeout(later); };
+  }, [activeContent]);
   const effectiveRunMode: RunMode =
-    activeDialectCtx || fileRuntimeHeader === 'v2' || fileRuntimeHeader === 'cortex'
+    activeDialectCtx || fileRuntimeHeader === 'v2' || (activeCompiled && fileRuntimeHeader !== 'cortex')
       ? 'v2'
-      : fileRuntimeHeader === 'v1' && runMode === 'v2'
-        ? 'interpreter'
-        : runMode;
+      : fileRuntimeHeader === 'cortex'
+        ? 'cortex'
+        : fileRuntimeHeader === 'v1' && (runMode === 'v2' || runMode === 'cortex')
+          ? 'interpreter'
+          : runMode;
   const runModeNote =
-    fileRuntimeHeader === 'cortex'
-      ? 'sdev Cortex checks types & effects, lowers to canonical v2, and runs on the WASM Seed VM'
-      : effectiveRunMode === runMode
-        ? undefined
+    effectiveRunMode === runMode
+      ? undefined
+      : fileRuntimeHeader === 'cortex'
+        ? "This file's #!sdev cortex header selects the sdev Cortex compiler"
         : activeDialectCtx
           ? 'Dialect programs always run on the v2 self-hosted compiler'
           : `This file's #!sdev ${fileRuntimeHeader} header selects the runtime`;
-  const translatedSourceForActive = activeFile
-    ? (activeFile.understood?.source ?? translatedContent.get(activeFile.id) ?? readSignature(activeFile.content)?.translated ?? null)
-    : null;
   const activePlainBody = activeFile ? stripSignature(activeFile.content) : '';
+  const activeBodySum = useMemo(() => (activePlainBody ? checksum(activePlainBody) : ''), [activePlainBody]);
+  const translatedSourceForActive = useMemo(() => {
+    if (!activeFile) return null;
+    if (activeFile.understood?.source) {
+      if (!activeFile.understood.bodySum || activeFile.understood.bodySum === activeBodySum) {
+        return activeFile.understood.source;
+      }
+    }
+    const mapped = translatedContent.get(activeFile.id);
+    if (mapped) return mapped;
+    const sig = readSignature(activeFile.content);
+    if (sig?.translated && (!sig.sum || sig.sum === activeBodySum)) {
+      return sig.translated;
+    }
+    return null;
+  }, [activeFile, activeBodySum, translatedContent]);
   const hasTranslation = Boolean(activeFile && translationHasDiff(activePlainBody, translatedSourceForActive));
+  /** Understood canonical code for the active file when present; otherwise the written file content. */
+  const effectiveActiveSource = useMemo(() => {
+    if (!activeFile) return '';
+    if (hasTranslation && translatedSourceForActive) return translatedSourceForActive;
+    return activeFile.content;
+  }, [activeFile, hasTranslation, translatedSourceForActive]);
 
   // Imported gist / snippet from Explore, Gist, Docs, or Playground
   useEffect(() => {
@@ -404,11 +451,22 @@ export default function IDEPage() {
   }, []);
 
   // Live Diagnostics (reacts to active file edits, Cortex workspace imports, and active dialect changes)
-  const activeIsCortex = fileRuntimeHeader === 'cortex';
+  const activeIsCortex = fileRuntimeHeader === 'cortex' || effectiveRunMode === 'cortex';
   const cortexWorkspaceKey = useMemo(() => {
     if (!activeIsCortex) return '';
     return files.map((f) => `${ideFileRelPath(f, folders)}:${f.content.length}`).join('|');
   }, [activeIsCortex, files, folders]);
+  const workspaceFilesMap = useMemo(() => {
+    if (!activeIsCortex && bottomPanel !== 'bytecode') return undefined;
+    const map: Record<string, string> = {};
+    for (const f of files) {
+      const rel = ideFileRelPath(f, folders);
+      const plain = stripSignature(f.content);
+      map[rel] = plain;
+      map[f.name] = plain;
+    }
+    return map;
+  }, [activeIsCortex, bottomPanel, files, folders]);
 
   const [rawProblems, setProblems] = useState<Problem[]>([]);
   const { lang: siteLang } = useSitePreferences();
@@ -416,7 +474,7 @@ export default function IDEPage() {
   const [problems, setShownProblems] = useState<Problem[]>([]);
   useEffect(() => {
     const dialect = activeDialectCtx ?? getActiveDialect();
-    if (!rawProblems.some((p) => p.messageId)) {
+    if (!rawProblems.some((p) => p.messageId || p.byText)) {
       setShownProblems(rawProblems);
       return;
     }
@@ -426,7 +484,7 @@ export default function IDEPage() {
       const lang = m.chooseMessageLanguage({ dialect, preferred: siteLang });
       setShownProblems(
         m.wantsLocalizedErrors(lang, dialect)
-          ? rawProblems.map((p) => (p.messageId ? { ...p, message: m.renderMessage(p.messageId, p.messageArgs, { lang, dialect }) } : p))
+          ? rawProblems.map((p) => (p.messageId ? { ...p, message: m.renderMessage(p.messageId, p.messageArgs, { lang, dialect }) } : p.byText ? { ...p, message: m.localizeError(p.message, { lang, dialect }) } : p))
           : rawProblems
       );
     });
@@ -441,7 +499,7 @@ export default function IDEPage() {
         if (activeFile.name.endsWith('.sdevrec') || activeFile.name.endsWith('.sdevbook')) return; // data / notebooks: not one sdev program
         const plain = stripSignature(activeFile.content);
         let workspaceFiles: Record<string, string> | undefined;
-        if (isCortexSourceText(plain)) {
+        if (isCortexSourceText(plain) || effectiveRunMode === 'cortex') {
           workspaceFiles = {};
           for (const f of files) {
             const rel = ideFileRelPath(f, folders);
@@ -451,6 +509,7 @@ export default function IDEPage() {
         }
         const result = await lintEditorFile(plain, {
           dialectActive: Boolean(activeDialectCtx || getActiveDialect()),
+          runMode: effectiveRunMode,
           fileName: ideFileRelPath(activeFile, folders),
           workspaceFiles,
         });
@@ -458,28 +517,44 @@ export default function IDEPage() {
       });
     }, 250);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [activeFile?.id, activeFile?.content, activeDialectCtx?.meta.slug, cortexWorkspaceKey]);
+  }, [activeFile?.id, activeFile?.content, activeDialectCtx?.meta.slug, cortexWorkspaceKey, effectiveRunMode]);
 
   const formatCurrent = useCallback(() => {
     if (!activeFile) return;
     const plain = stripSignature(activeFile.content);
-    if (isCortexSourceText(plain)) {
+    if (isCortexSourceText(plain) || (effectiveRunMode === 'cortex' && !activeDialectCtx)) {
       const targetId = activeId;
       const relName = ideFileRelPath(activeFile, folders);
-      void import('@/lang-bridge/cortex-self').then(async ({ formatCortexSelf, formatCortexDiagnostic }) => {
-        const res = await formatCortexSelf(plain, relName);
-        if (!res.ok || !res.text) {
-          const msg = res.diagnostics.map((d) => formatCortexDiagnostic(d)).join('\n') || 'Cannot format Cortex file with syntax errors';
-          toast.error(msg);
-          return;
+      void Promise.all([import('@/lang/cortex'), import('@/lang/cortex/mixed')]).then(
+        ([{ format, formatDiagnostic, isCortex }, { hasMixedVersionInCortex }]) => {
+          const mixed = hasMixedVersionInCortex(plain);
+          const candidate = isCortex(plain) ? plain : `#!sdev cortex\n\n${plain.replace(/^\s*#!sdev\s+cortex\s*\r?\n?/m, '').trimStart()}`;
+          const res = format(candidate, relName);
+          if (!res.ok || !res.text) {
+            if (mixed) {
+              const fallbackFmt = formatSdev(activeFile.content, settings.tabSize);
+              setFiles((prev) =>
+                prev.map((f) =>
+                  f.id === targetId
+                    ? { ...f, content: fallbackFmt, modified: true, understood: fallbackFmt === f.content ? f.understood : undefined }
+                    : f
+                )
+              );
+              toast.success('Formatted mixed Cortex document');
+              return;
+            }
+            const msg = res.diagnostics.map((d) => formatDiagnostic(d)).join('\n') || 'Cannot format Cortex file with syntax errors';
+            toast.error(msg);
+            return;
+          }
+          setFiles((prev) =>
+            prev.map((f) =>
+              f.id === targetId ? { ...f, content: res.text!, modified: true, understood: undefined } : f
+            )
+          );
+          toast.success('Formatted Cortex module');
         }
-        setFiles((prev) =>
-          prev.map((f) =>
-            f.id === targetId ? { ...f, content: res.text!, modified: true, understood: undefined } : f
-          )
-        );
-        toast.success('Formatted Cortex module (self-hosted)');
-      });
+      );
       return;
     }
     const formatted = formatSdev(activeFile.content, settings.tabSize);
@@ -561,14 +636,15 @@ export default function IDEPage() {
         setStatusMsg('Running notebook cells…');
         const t0 = performance.now();
         try {
-          const [{ runBook }, { runSdevAsync }] = await Promise.all([
+          const [{ runBook }, { runSdevAsync }, { classicExtended }] = await Promise.all([
             import('@/lang/tools/book'),
             import('@/components/home/engine'),
+            import('@/lang/tools/classic-extended'),
           ]);
           const results = await runBook(overrideSrc ?? targetFile.content, async (code) => {
             const r = await runSdevAsync(code);
             return { success: !r.error, output: r.lines, error: r.error ?? null };
-          });
+          }, { compiled: (code) => classicExtended(code) !== null });
           const lines: string[] = [];
           for (const { cell, run } of results) {
             lines.push(`── cell ${cell.index + 1} · line ${cell.line}${run.usedContext ? ' (after earlier cells)' : ''}`);
@@ -597,7 +673,17 @@ export default function IDEPage() {
       const strippedSrc = stripSignature(targetFile.content);
       const cortexCandidate = overrideSrc ?? strippedSrc;
 
-      if (isCortexSourceText(cortexCandidate)) {
+      const targetHeader = (() => {
+        if (isCortexSourceText(cortexCandidate)) return 'cortex' as const;
+        for (const raw of cortexCandidate.split('\n', 10)) {
+          const line = raw.trim();
+          if (line.startsWith('#!sdev v2')) return 'v2' as const;
+          if (line.startsWith('#!sdev v1')) return 'v1' as const;
+        }
+        return null;
+      })();
+
+      if (!activeDialect && (targetHeader === 'cortex' || (runMode === 'cortex' && targetHeader === null))) {
         setIsRunning(true);
         setUiState(null);
         setWebState(null);
@@ -618,6 +704,7 @@ export default function IDEPage() {
           const r = await executeCortex(cortexCandidate, {
             file: relEntry,
             vfsFiles: workspaceMap,
+            agent: noUnderstand ? false : reunderstand ? { fresh: true } : undefined,
             onVfsWrite: (writtenPath, content) => {
               setFiles((prev) => {
                 const idx = prev.findIndex(
@@ -630,6 +717,29 @@ export default function IDEPage() {
               });
             },
           });
+          if (!noUnderstand && r.understoodSource && translationHasDiff(strippedSrc, r.understoodSource)) {
+            const sum = checksum(strippedSrc);
+            const uSrc = r.understoodSource;
+            const fid = targetFile.id;
+            setFiles((prev) =>
+              prev.map((f) =>
+                f.id === fid
+                  ? {
+                      ...f,
+                      understood: {
+                        key: `cortex:${sum}`,
+                        bodySum: sum,
+                        source: uSrc,
+                        notesCount: 1,
+                        brainUsed: 'none',
+                        fromCache: false,
+                        recipeOps: buildTranslationRecipe(strippedSrc, uSrc).length || undefined,
+                      },
+                    }
+                  : f
+              )
+            );
+          }
           const elapsed = Math.round((performance.now() - t0) * 10) / 10;
           setOutput(r.output);
           setError(r.success ? undefined : r.error ?? 'Cortex execution failed');
@@ -705,18 +815,20 @@ export default function IDEPage() {
 
       const { applyExtensions } = await import('@/lang/dialect/extensions');
       const hasDirectives = dialectSrc.includes('!#');
-      const writtenSrc = hasDirectives ? (await import('@/lang/agent')).asWritten(dialectSrc) : dialectSrc;
+      // v1 and `!#ai` with records, tasks, tests … are compiled as written, whatever the engine setting
+      const classicSrc = activeDialect || overrideSrc !== undefined ? null : await compiledClassic(dialectSrc);
+      const writtenSrc = classicSrc !== null ? classicSrc : hasDirectives ? (await import('@/lang/agent')).asWritten(dialectSrc) : dialectSrc;
       const runtimePref = runMode === 'v2' ? 'v2' : (typeof localStorage !== 'undefined' && localStorage.getItem('sdev_runtime')) || null;
       const wantsV2 = (src: string) => {
         const head10 = src.split('\n', 10).map((l) => l.trim());
         const shebangV2 = head10.some((l) => l.startsWith('#!sdev v2'));
         const shebangV1 = head10.some((l) => l.startsWith('#!sdev v1'));
-        return Boolean(activeDialect) || shebangV2 || (!shebangV1 && (runtimePref === 'v2' || runtimePref === 'v2-wasm'));
+        return Boolean(activeDialect) || classicSrc !== null || shebangV2 || (!shebangV1 && (runtimePref === 'v2' || runtimePref === 'v2-wasm'));
       };
 
       const tryV2 = async (
         src: string
-      ): Promise<{ success: boolean; output: string[]; error: string | null; webState?: WebState | null } | { notCompiled: string }> => {
+      ): Promise<{ success: boolean; output: string[]; error: string | null; errorLine?: number; mistake?: boolean; webState?: WebState | null } | { notCompiled: string }> => {
         const { runWasm, WasmSubsetError } = await import('@/lang-bridge/wasm-runtime');
         const body = applyExtensions(src);
         const { resolveLibraries } = await import('@/lang/dialect/registry');
@@ -729,10 +841,10 @@ export default function IDEPage() {
           moduleMap['./' + f.name] = source;
         }
         // errors in the reader's language, with keywords spelled the dialect's way
-        const reword = async (msg: string, line?: number): Promise<string> => {
+        const reword = async (msg: string, line?: number, mistake?: boolean): Promise<string> => {
           const m = await import('@/lang/diagnostics/messages');
           const lang = m.chooseMessageLanguage({ dialect: activeDialect, preferred: siteLang });
-          if (!m.wantsLocalizedErrors(lang, activeDialect)) return msg;
+          if (!m.wantsLocalizedErrors(lang, activeDialect)) return mistake && line ? `line ${line}: ${msg}` : msg;
           const { preludeSource } = await import('@/lang/dialect/spec');
           const prelude = activeDialect ? preludeSource(activeDialect) : '';
           const offset = prelude ? prelude.split('\n').length : 0;
@@ -740,7 +852,7 @@ export default function IDEPage() {
         };
         try {
           const r = await runWasm(body, moduleMap, { sourceLanguage: selectedLanguage, dialect: activeDialect });
-          return r.success || !r.error ? r : { ...r, error: await reword(r.error, r.errorLine) };
+          return r.success || !r.error ? r : { ...r, error: await reword(r.error, r.errorLine, r.mistake) };
         } catch (e) {
           if (e instanceof WasmSubsetError) {
             return { notCompiled: activeDialect ? await reword(`the self-hosted sdev compiler cannot compile this yet: ${e.message}`, e.line) : e.message };
@@ -826,7 +938,7 @@ export default function IDEPage() {
       if (
         overrideSrc === undefined &&
         wantsV2(writtenSrc) &&
-        (activeDialect || noUnderstand || !(await import('@/lang/agent')).wordsNeedReading(writtenSrc))
+        (activeDialect || noUnderstand || classicSrc !== null || !(await import('@/lang/agent')).wordsNeedReading(writtenSrc))
       ) {
         setIsRunning(true);
         setStatusMsg(noUnderstand ? 'Running (v2 · raw)…' : 'Running (v2 · self-hosted)…');
@@ -840,9 +952,9 @@ export default function IDEPage() {
             setIsRunning(false);
             return;
           }
-          if (activeDialect || noUnderstand) {
+          if (activeDialect || noUnderstand || classicSrc !== null) {
             setOutput(
-              activeDialect
+              activeDialect || classicSrc !== null
                 ? [`✗ ${r.notCompiled}`]
                 : [
                     `✗ the self-hosted sdev compiler cannot compile this yet: ${r.notCompiled}`,
@@ -1305,13 +1417,13 @@ export default function IDEPage() {
         while (prev.some((f) => f.name === `${base}-${n}.sdev`)) n++;
         name = `${base}-${n}.sdev`;
       }
-      created = { id, name, content: initialContent ?? starterContent(name, dialect), folderId };
+      created = { id, name, content: initialContent ?? starterContent(name, dialect, runMode), folderId };
       return [...prev, created];
     });
     setOpenIds((prev) => [...prev, id]);
     setActiveId(id);
     return created;
-  }, [activeDialectCtx]);
+  }, [activeDialectCtx, runMode]);
 
   const duplicateFile = useCallback((fileId: string) => {
     const src = files.find((f) => f.id === fileId);
@@ -1497,7 +1609,7 @@ export default function IDEPage() {
       }
       const dialect = activeDialectCtx ?? getActiveDialect();
       const existing = readSignature(activeFile.content);
-      const runtime = runMode === 'v2' ? 'v2' : 'v1';
+      const runtime = effectiveRunMode === 'cortex' ? 'cortex' : effectiveRunMode === 'v2' ? 'v2' : 'v1';
 
       let embeddedTranslated: string | null =
         activeFile.understood?.source ?? translatedContent.get(activeFile.id) ?? existing?.translated ?? null;
@@ -1549,7 +1661,7 @@ export default function IDEPage() {
   const downloadAllFiles = useCallback(
     (variant: 'written' | 'translated' = 'written') => {
       const dialect = activeDialectCtx ?? getActiveDialect();
-      const runtime = runMode === 'v2' ? 'v2' : 'v1';
+      const runtime = runMode === 'cortex' ? 'cortex' : runMode === 'v2' ? 'v2' : 'v1';
       for (const file of files) {
         const existing = readSignature(file.content);
         const cachedTranslated = file.understood?.source ?? translatedContent.get(file.id) ?? existing?.translated ?? null;
@@ -1573,7 +1685,7 @@ export default function IDEPage() {
     }
     const t = toast.loading('Packaging Windows .exe (~82 MB runtime)…');
     try {
-      await packageSourceAsExe(activeFile.name, activeFile.content);
+      await packageSourceAsExe(activeFile.name, effectiveActiveSource);
       toast.success('Compiled standalone .exe', { id: t });
     } catch (e) {
       toast.error(`Package failed: ${e instanceof Error ? e.message : String(e)}`, { id: t });
@@ -1803,7 +1915,7 @@ export default function IDEPage() {
       )}
       {sidePanel === 'outline' && (
         <IdeOutline
-          code={activeFile?.content ?? ''}
+          code={effectiveActiveSource}
           onJump={(line) => {
             editorRef.current?.jumpToLine(line);
             if (isMobile) setSidePanel(null);
@@ -1841,7 +1953,7 @@ export default function IDEPage() {
       )}
       {sidePanel === 'assistant' && (
         <IdeAssistantPanel
-          code={activeFile?.content ?? ''}
+          code={effectiveActiveSource}
           fileName={activeFile?.name}
           error={error}
           problemSummary={problems.slice(0, 5).map((p) => `Line ${p.line}: ${p.message}`).join('\n')}
@@ -1853,7 +1965,7 @@ export default function IDEPage() {
       )}
       {sidePanel === 'hardware' && (
         <HardwarePanel
-          source={activeFile?.content ?? ''}
+          source={effectiveActiveSource}
           onAppendLog={(line) => {
             setOutput((prev) => [...prev, line]);
             setShowBottom(true);
@@ -1868,7 +1980,7 @@ export default function IDEPage() {
       )}
       {sidePanel === 'concepts' && (
         <ConceptMapPanel
-          code={activeFile?.content ?? ''}
+          code={effectiveActiveSource}
           fileName={activeFile?.name ?? 'main.sdev'}
           userId={user?.id}
           onInsertCode={(snippet, label) => insertOrCreateCode(snippet, label)}
@@ -1877,7 +1989,7 @@ export default function IDEPage() {
       )}
       {sidePanel === 'views' && (
         <ProgramViewsPanel
-          code={activeFile?.content ?? ''}
+          code={effectiveActiveSource}
           onChange={(next) => {
             if (activeFile) updateActiveContent(next);
             else newFile(null, next, 'main.sdev');
@@ -1952,6 +2064,7 @@ export default function IDEPage() {
         {!zenMode && (
           <IdeTitleBar
             activeFile={activeFile}
+            effectiveSource={effectiveActiveSource}
             currentCloudId={activeFile ? (cloudIds[activeFile.id] ?? activeFile.cloudId ?? null) : null}
             runMode={effectiveRunMode}
             runModeNote={runModeNote}
@@ -2410,7 +2523,7 @@ export default function IDEPage() {
                               lines={output}
                               error={error}
                               execTime={execTime}
-                              activeCode={activeFile?.content}
+                              activeCode={effectiveActiveSource}
                               activeFileName={activeFile?.name}
                               onClear={() => {
                                 setOutput([]);
@@ -2422,8 +2535,10 @@ export default function IDEPage() {
                         )}
                         {bottomPanel === 'bytecode' && (
                           <CompilerPanel
-                            code={activeFile?.content ?? ''}
+                            code={effectiveActiveSource}
                             fileName={activeFile?.name}
+                            runMode={effectiveRunMode}
+                            workspaceFiles={workspaceFilesMap}
                             onOutput={(lines, err, cmds) => {
                               setOutput(lines);
                               setError(err);
@@ -2439,8 +2554,8 @@ export default function IDEPage() {
                         )}
                         {bottomPanel === 'debugger' && (
                           <TimeTravelDebugger
-                            source={activeFile?.content ?? ''}
-                            runtime={runMode === 'v2' ? 'v2' : 'v1'}
+                            source={effectiveActiveSource}
+                            runtime={effectiveRunMode === 'v2' ? 'v2' : 'v1'}
                             onJumpToLine={(line) => editorRef.current?.jumpToLine(line)}
                             onHighlightLines={(lines) => editorRef.current?.highlightLines?.(lines)}
                             onSyncCanvas={(cmds) => {
@@ -2451,7 +2566,7 @@ export default function IDEPage() {
                         )}
                         {bottomPanel === 'scratchpad' && (
                           <LiveScratchpadPanel
-                            source={activeFile?.content ?? ''}
+                            source={effectiveActiveSource}
                             onJumpToLine={(line) => editorRef.current?.jumpToLine(line)}
                           />
                         )}
@@ -2549,7 +2664,7 @@ export default function IDEPage() {
                   fileName={activeFile.name}
                   content={activeFile.content}
                   cloudId={cloudIds[activeFile.id] ?? activeFile.cloudId ?? null}
-                  runtime={runMode === 'v2' ? 'v2' : runMode === 'vm' ? 'v1-vm' : 'v1'}
+                  runtime={effectiveRunMode === 'cortex' ? 'cortex' : effectiveRunMode === 'v2' ? 'v2' : effectiveRunMode === 'vm' ? 'v1-vm' : 'v1'}
                   translatedSource={hasTranslation ? translatedSourceForActive : null}
                   recipeOps={activeFile.understood?.recipeOps}
                 />
@@ -2655,13 +2770,13 @@ export default function IDEPage() {
             <WasiComponentDialog
               open={showWasiDialog}
               onOpenChange={setShowWasiDialog}
-              source={activeFile?.content ?? ''}
+              source={effectiveActiveSource}
               fileName={activeFile?.name ?? 'module.sdev'}
             />
           )}
         </Suspense>
 
-        <DesktopNativeButton getSource={() => activeFile?.content ?? ''} />
+        <DesktopNativeButton getSource={() => effectiveActiveSource} />
       </div>
     </TooltipProvider>
   );

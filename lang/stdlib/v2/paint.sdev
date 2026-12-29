@@ -1,0 +1,1514 @@
+# The work behind lang/stdlib/v2/picture.sdev and window.sdev: pictures, shapes with smooth
+# edges, letters, and the connection to the screen. Added to a program only when it uses it
+# (not for `use`); after a change run `node scripts/embed-extended.mjs`.
+#
+#  - `_paint(what, job)` does everything that touches many pixels; the comment at sdev_paint
+#    in src/lang-bridge/native/runtime.s says how. Words like `_and` are those of crypt.sdev.
+#  - Only whole numbers, so that every engine gets the same pixels: places in shapes are in
+#    1/256 of a pixel, widths of letters in 1/64.
+#  - Memory is never given back on a virtual machine. What is drawn again and again therefore
+#    makes nothing new: jobs, sums and masks are used again.
+#  - A drawing board: [0 cells, 1 wide, 2 high, 3 left, 4 top, 5 right, 6 bottom of what may be
+#    drawn on, 7 a job for _paint].
+#  - A colour is 0xTTRRGGBB: TT from 0 (solid) to 127 (nothing to see).
+
+# 0 sums for shapes, 1 how many, 2 the sheet: [sums, wide, high] of the shape being drawn,
+# 3 fonts, 4 letters made so far, 5 how many, 6 a road for shapes, 7 packed pixels to send,
+# 8 a road for letters, 9 how long it is, 10 a place for the bytes of a letter
+set _fx_pt_known to mklist(12)
+
+# Puts a text into a list that holds numbers too. Written with `set`, native programs would
+# take everything in that list for texts.
+to _fx_keep_text with l i text
+  set l[i] to text
+  return 0
+end
+
+# How many cells n pixels need: two pixels fit into one natively.
+to _fx_pt_cells with n
+  if _low(0 - 1) > 0
+    return (n + 1) / 2
+  end
+  return n
+end
+
+to _fx_pt_new with w h
+  set b to mklist(8)
+  set b[0] to mklist(_fx_pt_cells(w * h) + 1)
+  set b[1] to w
+  set b[2] to h
+  set b[5] to w
+  set b[6] to h
+  set b[7] to mklist(10)
+  return b
+end
+
+to _fx_pt_strength with colour
+  set t to _shr(colour, 24)
+  if t >= 127
+    return 0
+  end
+  return 255 - t * 2
+end
+
+# Only what lies inside is drawn on from now on.
+to _fx_pt_clip with b x y w h
+  set b[3] to max(0, min(b[1], x))
+  set b[4] to max(0, min(b[2], y))
+  set b[5] to max(b[3], min(b[1], x + w))
+  set b[6] to max(b[4], min(b[2], y + h))
+  return 0
+end
+
+to _fx_pt_box with b x y w h colour
+  set x1 to max(x, b[3])
+  set y1 to max(y, b[4])
+  set x2 to min(x + w, b[5])
+  set y2 to min(y + h, b[6])
+  set strength to _fx_pt_strength(colour)
+  if x1 >= x2 or y1 >= y2 or strength is 0
+    return 0
+  end
+  set j to b[7]
+  set j[0] to b[0]
+  set j[1] to y1 * b[1] + x1
+  set j[2] to b[1]
+  set j[3] to x2 - x1
+  set j[4] to y2 - y1
+  set j[5] to _and(colour, 16777215)
+  set j[6] to strength
+  set j[7] to 0
+  _paint(1, j)
+  return 0
+end
+
+# Puts a part of board a onto b: solid 1 copies, 0 mixes as each pixel says.
+to _fx_pt_put with b x y a ax ay w h solid strength
+  if ax < 0
+    set x to x - ax
+    set w to w + ax
+    set ax to 0
+  end
+  if ay < 0
+    set y to y - ay
+    set h to h + ay
+    set ay to 0
+  end
+  set w to min(w, a[1] - ax)
+  set h to min(h, a[2] - ay)
+  set x1 to max(x, b[3])
+  set y1 to max(y, b[4])
+  set x2 to min(x + w, b[5])
+  set y2 to min(y + h, b[6])
+  if x1 >= x2 or y1 >= y2
+    return 0
+  end
+  set j to b[7]
+  set j[0] to b[0]
+  set j[1] to y1 * b[1] + x1
+  set j[2] to b[1]
+  set j[3] to x2 - x1
+  set j[4] to y2 - y1
+  set j[6] to strength
+  set j[7] to a[0]
+  set j[8] to (ay + y1 - y) * a[1] + ax + x1 - x
+  set j[9] to a[1]
+  _paint(3 + solid, j)
+  return 0
+end
+
+to _fx_pt_pixel with b x y
+  if x < 0 or y < 0 or x >= b[1] or y >= b[2]
+    return 0
+  end
+  set i to y * b[1] + x
+  set l to b[0]
+  if _low(0 - 1) > 0
+    return _low(_shr(l[i / 2], (i % 2) * 32))
+  end
+  return l[i]
+end
+
+to _fx_pt_set_pixel with b x y v
+  if x < 0 or y < 0 or x >= b[1] or y >= b[2]
+    return 0
+  end
+  set i to y * b[1] + x
+  set l to b[0]
+  if _low(0 - 1) > 0
+    set l[i / 2] to _or(_and(l[i / 2], _shl(_low(0 - 1), (1 - i % 2) * 32)), _shl(_low(v), (i % 2) * 32))
+  else
+    set l[i] to v
+  end
+  return 0
+end
+
+# ── shapes ──────────────────────────────────────────────────────────────
+# A line of an outline adds to two sums in each row and column it goes through: how far it
+# goes down times what lies right of it there, and the rest one place further. Adding up a
+# row then gives how much of each pixel lies inside, 512 * 256 for all of it.
+
+# An empty sheet for a shape of w x h pixels.
+to _fx_pt_sheet with w h
+  if _fx_pt_known[2] is 0
+    set _fx_pt_known[2] to mklist(3)
+  end
+  if _fx_pt_known[1] < w * h
+    set n to max(w * h, 4096)
+    set n to max(n, _fx_pt_known[1] * 2)
+    set _fx_pt_known[0] to mklist(n)
+    set _fx_pt_known[1] to n
+  end
+  set s to _fx_pt_known[2]
+  set s[0] to _fx_pt_known[0]
+  set s[1] to w
+  set s[2] to h
+  return s
+end
+
+to _fx_pt_line with s x1 y1 x2 y2
+  set way to 1
+  if y1 is y2
+    return 0
+  end
+  if y1 > y2
+    set way to 0 - 1
+    set t to y1
+    set y1 to y2
+    set y2 to t
+    set t to x1
+    set x1 to x2
+    set x2 to t
+  end
+  set bottom to s[2] * 256
+  if y2 <= 0 or y1 >= bottom
+    return 0
+  end
+  set sums to s[0]
+  set wide to s[1]
+  set right to wide * 256
+  set down to y2 - y1
+  set side to 1
+  set far to x2 - x1
+  if far < 0
+    set side to 0 - 1
+    set far to 0 - far
+  end
+  set rest to 0
+  set y to y1
+  set x to x1
+  set last to min(y2, bottom)
+  if y1 < 0
+    # what lies above: in steps, as the product must stay small
+    while y < 0
+      set step to min(0 - y, 256)
+      set n to far * step + rest
+      set x to x + n / down * side
+      set rest to n % down
+      set y to y + step
+    end
+  end
+  while y < last
+    set step to min(256 - _and(y, 255), y2 - y)
+    set n to far * step + rest
+    set next to x + n / down * side
+    set rest to n % down
+    set at to _shr(y, 8) * wide
+    set a to x
+    set b to next
+    if a > b
+      set a to next
+      set b to x
+    end
+    if b <= 0
+      set sums[at] to sums[at] + step * way * 512
+    else
+      if a < right
+        set c to 0 - 1
+        if a >= 0
+          set c to _shr(a, 8)
+        end
+        set c2 to _shr(b, 8)
+        if c is c2
+          set t to step * way * (_and(a, 255) + _and(b, 255))
+          set sums[at + c] to sums[at + c] + step * way * 512 - t
+          if c + 1 < wide
+            set sums[at + c + 1] to sums[at + c + 1] + t
+          end
+        else
+          # through several columns: each gets its share of the way down
+          set width to b - a
+          set left_ to 0
+          set done to 0
+          if a < 0
+            set done to (0 - a) * step / width
+            set left_ to (0 - a) * step % width
+            set sums[at] to sums[at] + done * way * 512
+            set a to 0
+            set c to 0
+          end
+          while a < b and a < right
+            set to_ to min(b, (c + 1) * 256)
+            set n to (to_ - a) * step + left_
+            set part to n / width
+            set left_ to n % width
+            if to_ is b
+              set part to step - done
+            end
+            set done to done + part
+            set t to part * way * (a - c * 256 + to_ - c * 256)
+            set sums[at + c] to sums[at + c] + part * way * 512 - t
+            if c + 1 < wide
+              set sums[at + c + 1] to sums[at + c + 1] + t
+            end
+            set a to to_
+            set c to c + 1
+          end
+        end
+      end
+    end
+    set x to next
+    set y to y + step
+  end
+  return 0
+end
+
+# A curve from 1 to 3 that 2 pulls at.
+to _fx_pt_curve with s x1 y1 x2 y2 x3 y3
+  set bend to abs(x1 - 2 * x2 + x3) + abs(y1 - 2 * y2 + y3)
+  set n to 1
+  while n < 24 and n * n * 96 < bend
+    set n to n + 1
+  end
+  set all_ to n * n
+  set px to x1
+  set py to y1
+  set i to 1
+  while i <= n
+    set k to n - i
+    set nx to (k * k * x1 + 2 * k * i * x2 + i * i * x3) / all_
+    set ny to (k * k * y1 + 2 * k * i * y2 + i * i * y3) / all_
+    _fx_pt_line(s, px, py, nx, ny)
+    set px to nx
+    set py to ny
+    set i to i + 1
+  end
+  return 0
+end
+
+# The sheet through a colour onto the board, its left upper corner at x y. Empties it.
+to _fx_pt_ink with b s x y colour
+  set j to b[7]
+  set strength to _fx_pt_strength(colour)
+  set j[0] to b[0]
+  set j[1] to y * b[1] + x
+  set j[2] to b[1]
+  set j[3] to s[1]
+  set j[4] to s[2]
+  set j[5] to _and(colour, 16777215)
+  set j[6] to strength
+  set j[7] to s[0]
+  set j[8] to 0
+  set j[9] to s[1]
+  _paint(5, j)
+  return 0
+end
+
+# A shape: `road` holds outlines, each its number of points and then for each one x, y (1/256
+# of a pixel) and 1 when it lies on the outline or 0 when it pulls at it. n numbers in all.
+to _fx_pt_shape with b road n colour
+  set x1 to 1000000000
+  set y1 to 1000000000
+  set x2 to 0 - 1000000000
+  set y2 to 0 - 1000000000
+  set i to 0
+  while i < n
+    set k to road[i]
+    set i to i + 1
+    while k > 0
+      set x to road[i]
+      set y to road[i + 1]
+      if x < x1
+        set x1 to x
+      end
+      if x > x2
+        set x2 to x
+      end
+      if y < y1
+        set y1 to y
+      end
+      if y > y2
+        set y2 to y
+      end
+      set i to i + 3
+      set k to k - 1
+    end
+  end
+  if n is 0 or x2 <= b[3] * 256 or y2 <= b[4] * 256 or x1 >= b[5] * 256 or y1 >= b[6] * 256
+    return 0
+  end
+  set left_ to b[3]
+  if x1 > left_ * 256
+    set left_ to _shr(x1, 8)
+  end
+  set top to b[4]
+  if y1 > top * 256
+    set top to _shr(y1, 8)
+  end
+  set w to min(b[5], _shr(x2 + 255, 8)) - left_
+  set h to min(b[6], _shr(y2 + 255, 8)) - top
+  if w <= 0 or h <= 0
+    return 0
+  end
+  set s to _fx_pt_sheet(w, h)
+  _fx_pt_road(s, road, n, 0 - left_ * 256, 0 - top * 256)
+  _fx_pt_ink(b, s, left_, top, colour)
+  return 0
+end
+
+to _fx_pt_road with s road n dx dy
+  set i to 0
+  while i < n
+    set k to road[i]
+    set i to i + 1
+    # begin on the outline: at a point, or half way between two that pull
+    set at to 0
+    while at < k and road[i + at * 3 + 2] is 0
+      set at to at + 1
+    end
+    if at < k
+      set x to road[i + at * 3] + dx
+      set y to road[i + at * 3 + 1] + dy
+    else
+      set at to 0
+      set z to i + (k - 1) * 3
+      set x to (road[i] + road[z]) / 2 + dx
+      set y to (road[i + 1] + road[z + 1]) / 2 + dy
+      set at to 0 - 1
+    end
+    set px to x
+    set py to y
+    set pull to 0
+    set cx to 0
+    set cy to 0
+    set c to 1
+    while c <= k
+      set p to i + (at + c) % k * 3
+      set qx to road[p] + dx
+      set qy to road[p + 1] + dy
+      if road[p + 2]
+        if pull
+          _fx_pt_curve(s, px, py, cx, cy, qx, qy)
+        else
+          _fx_pt_line(s, px, py, qx, qy)
+        end
+        set pull to 0
+        set px to qx
+        set py to qy
+      else
+        if pull
+          set mx to (cx + qx) / 2
+          set my to (cy + qy) / 2
+          _fx_pt_curve(s, px, py, cx, cy, mx, my)
+          set px to mx
+          set py to my
+        end
+        set pull to 1
+        set cx to qx
+        set cy to qy
+      end
+      set c to c + 1
+    end
+    if pull
+      _fx_pt_curve(s, px, py, cx, cy, x, y)
+    else
+      _fx_pt_line(s, px, py, x, y)
+    end
+    set i to i + k * 3
+  end
+  return 0
+end
+
+# ── roads for common shapes ─────────────────────────────────────────────
+to _fx_pt_own_road
+  if _fx_pt_known[6] is 0
+    set _fx_pt_known[6] to mklist(256)
+  end
+  return _fx_pt_known[6]
+end
+
+to _fx_pt_point with r n x y on
+  set r[n] to x
+  set r[n + 1] to y
+  set r[n + 2] to on
+  return n + 3
+end
+
+# A box with round corners, clockwise (way 1) or the other way round. In 1/256 of a pixel.
+# Each corner is two curves; 150/256 is where the points that pull lie for a circle.
+to _fx_pt_round with r n x y w h radius way
+  set a to radius * 150 / 256
+  set k to radius * 181 / 256
+  set o to radius - k
+  set r[n] to 20
+  set n to n + 1
+  set i to 0
+  while i < 20
+    set q to i
+    if way < 0
+      set q to 19 - i
+    end
+    set corner to q / 5
+    set m to q % 5
+    # along the first side of the corner, and along the second
+    set u to 0
+    set v to 0
+    set on to 1
+    if m is 0
+      set u to radius
+    end
+    if m is 1
+      set u to a
+      set on to 0
+    end
+    if m is 2
+      set u to o
+      set v to o
+    end
+    if m is 3
+      set v to a
+      set on to 0
+    end
+    if m is 4
+      set v to radius
+    end
+    if corner is 0
+      # left upper: from the left side up to the top
+      set n to _fx_pt_point(r, n, x + v, y + u, on)
+    end
+    if corner is 1
+      set n to _fx_pt_point(r, n, x + w - u, y + v, on)
+    end
+    if corner is 2
+      set n to _fx_pt_point(r, n, x + w - v, y + h - u, on)
+    end
+    if corner is 3
+      set n to _fx_pt_point(r, n, x + u, y + h - v, on)
+    end
+    set i to i + 1
+  end
+  return n
+end
+
+# A box with round corners in whole pixels. Only its corners need a shape.
+to _fx_pt_round_box with b x y w h radius colour
+  set radius to min(radius, min(w, h) / 2)
+  if radius <= 0
+    return _fx_pt_box(b, x, y, w, h, colour)
+  end
+  if w * h < 1600 or h <= radius * 2
+    set r to _fx_pt_own_road()
+    return _fx_pt_shape(b, r, _fx_pt_round(r, 0, x * 256, y * 256, w * 256, h * 256, radius * 256, 1), colour)
+  end
+  # the upper and the lower part are cut out of a box that is `radius` too high
+  set old4 to b[4]
+  set old6 to b[6]
+  set r to _fx_pt_own_road()
+  set n to _fx_pt_round(r, 0, x * 256, y * 256, w * 256, h * 256, radius * 256, 1)
+  if y + radius > old4
+    set b[6] to min(old6, y + radius)
+    _fx_pt_shape(b, r, n, colour)
+    set b[6] to old6
+  end
+  if y + h - radius < old6
+    set b[4] to max(old4, y + h - radius)
+    _fx_pt_shape(b, r, n, colour)
+    set b[4] to old4
+  end
+  return _fx_pt_box(b, x, y + radius, w, h - radius * 2, colour)
+end
+
+# A frame of `thick` pixels inside the box.
+to _fx_pt_frame with b x y w h radius thick colour
+  if thick <= 0 or w <= 0 or h <= 0
+    return 0
+  end
+  if thick * 2 >= w or thick * 2 >= h
+    return _fx_pt_round_box(b, x, y, w, h, radius, colour)
+  end
+  set radius to min(radius, min(w, h) / 2)
+  if radius <= 0
+    _fx_pt_box(b, x, y, w, thick, colour)
+    _fx_pt_box(b, x, y + h - thick, w, thick, colour)
+    _fx_pt_box(b, x, y + thick, thick, h - thick * 2, colour)
+    return _fx_pt_box(b, x + w - thick, y + thick, thick, h - thick * 2, colour)
+  end
+  set r to _fx_pt_own_road()
+  set n to _fx_pt_round(r, 0, x * 256, y * 256, w * 256, h * 256, radius * 256, 1)
+  set n to _fx_pt_round(r, n, (x + thick) * 256, (y + thick) * 256, (w - thick * 2) * 256, (h - thick * 2) * 256, max(0, radius - thick) * 256, 0 - 1)
+  set c to max(radius, thick)
+  if h <= c * 2 + 8
+    return _fx_pt_shape(b, r, n, colour)
+  end
+  set old4 to b[4]
+  set old6 to b[6]
+  if y + c > old4
+    set b[6] to min(old6, y + c)
+    _fx_pt_shape(b, r, n, colour)
+    set b[6] to old6
+  end
+  if y + h - c < old6
+    set b[4] to max(old4, y + h - c)
+    _fx_pt_shape(b, r, n, colour)
+    set b[4] to old4
+  end
+  _fx_pt_box(b, x, y + c, thick, h - c * 2, colour)
+  return _fx_pt_box(b, x + w - thick, y + c, thick, h - c * 2, colour)
+end
+
+# The whole root of n, by halving: no decimals, no large products.
+to _fx_pt_root with n
+  if n <= 0
+    return 0
+  end
+  set low to 0
+  set high to min(n, 46340)
+  while low < high
+    set m to (low + high + 1) / 2
+    if m * m <= n
+      set low to m
+    else
+      set high to m - 1
+    end
+  end
+  return low
+end
+
+# How long the way (x, y) is.
+to _fx_pt_length with x y
+  set x to abs(x)
+  set y to abs(y)
+  set shift to 0
+  while x > 30000 or y > 30000
+    set x to x / 2
+    set y to y / 2
+    set shift to shift + 1
+  end
+  return _shl(_fx_pt_root(x * x + y * y), shift)
+end
+
+# A straight stroke with flat or round ends, everything in 1/256 of a pixel.
+to _fx_pt_stroke with b x1 y1 x2 y2 thick round colour
+  set r to _fx_pt_own_road()
+  set half to thick / 2
+  set l to _fx_pt_length(x2 - x1, y2 - y1)
+  if l is 0
+    if round
+      return _fx_pt_shape(b, r, _fx_pt_round(r, 0, x1 - half, y1 - half, thick, thick, half, 1), colour)
+    end
+    return 0
+  end
+  set shift to 0
+  set dx to x2 - x1
+  set dy to y2 - y1
+  while abs(dx) > 60000 or abs(dy) > 60000
+    set dx to dx / 2
+    set dy to dy / 2
+    set l to l / 2
+  end
+  set nx to 0 - dy * min(half, 30000) / max(l, 1)
+  set ny to dx * min(half, 30000) / max(l, 1)
+  set r[0] to 4
+  set n to 1
+  if round
+    set r[0] to 10
+    set ux to ny
+    set uy to 0 - nx
+    # once around: along one side, half a circle, back, half a circle
+    set n to _fx_pt_point(r, n, x1 + nx, y1 + ny, 1)
+    set n to _fx_pt_point(r, n, x2 + nx, y2 + ny, 1)
+    set n to _fx_pt_point(r, n, x2 + nx + ux, y2 + ny + uy, 2)
+    set n to _fx_pt_point(r, n, x2 + ux, y2 + uy, 1)
+    set n to _fx_pt_point(r, n, x2 - nx + ux, y2 - ny + uy, 2)
+    set n to _fx_pt_point(r, n, x2 - nx, y2 - ny, 1)
+    set n to _fx_pt_point(r, n, x1 - nx, y1 - ny, 1)
+    set n to _fx_pt_point(r, n, x1 - nx - ux, y1 - ny - uy, 2)
+    set n to _fx_pt_point(r, n, x1 - ux, y1 - uy, 1)
+    set n to _fx_pt_point(r, n, x1 + nx - ux, y1 + ny - uy, 2)
+    # a quarter as two curves: its middle lies on the circle
+    return _fx_pt_shape(b, r, _fx_pt_quarters(r, n), colour)
+  end
+  set n to _fx_pt_point(r, n, x1 + nx, y1 + ny, 1)
+  set n to _fx_pt_point(r, n, x2 + nx, y2 + ny, 1)
+  set n to _fx_pt_point(r, n, x2 - nx, y2 - ny, 1)
+  set n to _fx_pt_point(r, n, x1 - nx, y1 - ny, 1)
+  return _fx_pt_shape(b, r, n, colour)
+end
+
+# Replaces corners marked 2 by two curves on a quarter of a circle.
+to _fx_pt_quarters with r n
+  set out to mklist(64)
+  set m to 1
+  set k to r[0]
+  set i to 0
+  while i < k
+    set p to 1 + i * 3
+    if r[p + 2] is 2
+      set a to 1 + (i + k - 1) % k * 3
+      set c to 1 + (i + 1) % k * 3
+      set ax to r[a]
+      set ay to r[a + 1]
+      set bx to r[p]
+      set by to r[p + 1]
+      set cx to r[c]
+      set cy to r[c + 1]
+      # 150/256 of the way to the corner, and the middle of the quarter
+      set m to _fx_pt_point(out, m, ax + (bx - ax) * 106 / 256, ay + (by - ay) * 106 / 256, 0)
+      set mx to ax + cx - bx
+      set my to ay + cy - by
+      set m to _fx_pt_point(out, m, mx + (bx - mx) * 181 / 256, my + (by - my) * 181 / 256, 1)
+      set m to _fx_pt_point(out, m, cx + (bx - cx) * 106 / 256, cy + (by - cy) * 106 / 256, 0)
+    else
+      set m to _fx_pt_point(out, m, r[p], r[p + 1], r[p + 2])
+    end
+    set i to i + 1
+  end
+  set out[0] to (m - 1) / 3
+  set i to 0
+  while i < m
+    set r[i] to out[i]
+    set i to i + 1
+  end
+  return m
+end
+
+# ── letters ─────────────────────────────────────────────────────────────
+# A font: [0 its text, 1 codes, 2 where they are, 3 how many, 4 rise, 5 fall, 6 gap,
+# 7 codes below 1280 → their place + 1]. scripts/build-letters.mjs says how it is packed.
+to _fx_pt_digit with t i
+  set c to ord(t, i) - 35
+  if c > 56
+    return c - 1
+  end
+  return c
+end
+
+# The number at at[0]; moves on.
+to _fx_pt_number with t at
+  set i to at[0]
+  set a to _fx_pt_digit(t, i)
+  if a < 60
+    set at[0] to i + 1
+    return a
+  end
+  if a < 89
+    set at[0] to i + 2
+    return 60 + (a - 60) * 90 + _fx_pt_digit(t, i + 1)
+  end
+  set at[0] to i + 3
+  return _fx_pt_digit(t, i + 1) * 90 + _fx_pt_digit(t, i + 2)
+end
+
+to _fx_pt_signed with z
+  if _and(z, 1)
+    return 0 - (z + 1) / 2
+  end
+  return z / 2
+end
+
+# The packed letters: 0 plain, 1 bold, 2 all equally wide. The engine has them, not the program
+# (src/lang-bridge/extended/letters.mjs); native programs that write get them built in.
+to _fx_pt_letters with which
+  return read_file("sdev:letters:" + str(which))
+end
+
+# Makes a font known by its number.
+to _fx_pt_font with which
+  if _fx_pt_known[3] is 0
+    set _fx_pt_known[3] to mklist(16)
+  end
+  set all_ to _fx_pt_known[3]
+  if all_[which] is not 0
+    return 0
+  end
+  set t to _fx_text(_fx_pt_letters(which))
+  if length(t) is 0
+    throw "there are no letters to write with here"
+  end
+  set f to mklist(8)
+  set f[0] to t
+  set codes to mklist(1024)
+  set places to mklist(1024)
+  set low to mklist(1280)
+  set at to [0]
+  set f[4] to _fx_pt_signed(_fx_pt_number(t, at))
+  set f[5] to _fx_pt_signed(_fx_pt_number(t, at))
+  set f[6] to _fx_pt_signed(_fx_pt_number(t, at))
+  set i to at[0]
+  set n to 0
+  set size to length(t)
+  while i < size
+    set c to _fx_pt_digit(t, i) * 8100 + _fx_pt_digit(t, i + 1) * 90 + _fx_pt_digit(t, i + 2)
+    set codes[n] to c
+    set places[n] to i + 6
+    if c < 1280
+      set low[c] to n + 1
+    end
+    set n to n + 1
+    set i to i + 6 + _fx_pt_digit(t, i + 3) * 8100 + _fx_pt_digit(t, i + 4) * 90 + _fx_pt_digit(t, i + 5)
+  end
+  set f[1] to codes
+  set f[2] to places
+  set f[3] to n
+  set f[7] to low
+  set all_[which] to f
+  return 0
+end
+
+# Where a letter lies in its font, or -1.
+to _fx_pt_find with f code
+  if code < 1280
+    set low to f[7]
+    set k to low[code] - 1
+    if k < 0
+      return 0 - 1
+    end
+    set places to f[2]
+    return places[k]
+  end
+  set codes to f[1]
+  set a to 0
+  set z to f[3]
+  while a < z
+    set m to (a + z) / 2
+    if codes[m] < code
+      set a to m + 1
+    else
+      set z to m
+    end
+  end
+  if a < f[3]
+    if codes[a] is code
+      set places to f[2]
+      return places[a]
+    end
+  end
+  return 0 - 1
+end
+
+# A letter ready to paint: [0 mask, 1 left, 2 top (below the line), 3 wide, 4 high, 5 how far to
+# the next one in 1/64]. `quarter` is where between two pixels it begins.
+to _fx_pt_letter with which size code quarter
+  if _fx_pt_known[4] is 0 or _fx_pt_known[5] > 6000
+    set _fx_pt_known[4] to mklist(16384)
+    set _fx_pt_known[5] to 0
+  end
+  set all_ to _fx_pt_known[4]
+  set key to ((code * 4 + which) * 256 + size) * 4 + quarter + 1
+  set i to _and(key * 7 + _shr(key, 9) * 31, 8191)
+  while all_[i * 2] is not 0
+    if all_[i * 2] is key
+      return all_[i * 2 + 1]
+    end
+    set i to _and(i + 1, 8191)
+  end
+  set g to _fx_pt_make(which, size, code, quarter)
+  # the letter before its key: another task may look at the same time
+  set all_[i * 2 + 1] to g
+  set all_[i * 2] to key
+  set _fx_pt_known[5] to _fx_pt_known[5] + 1
+  return g
+end
+
+to _fx_pt_make with which size code quarter
+  set fonts to _fx_pt_known[3]
+  set f to fonts[which]
+  set at to [_fx_pt_find(f, code)]
+  if at[0] < 0
+    set f to fonts[0]
+    set at[0] to _fx_pt_find(f, code)
+    if at[0] < 0
+      set at[0] to _fx_pt_find(f, 65533)
+    end
+  end
+  set t to _fx_text(f[0])
+  set g to mklist(6)
+  set g[5] to _fx_pt_signed(_fx_pt_number(t, at)) * size / 16
+  set outlines to _fx_pt_number(t, at)
+  if outlines is 0
+    return g
+  end
+  # first how many points there are, then the road, y downwards
+  set begin to at[0]
+  set n to 0
+  set o to outlines
+  while o > 0
+    set k to _fx_pt_number(t, at)
+    set n to n + 1 + k * 3
+    while k > 0
+      _fx_pt_number(t, at)
+      _fx_pt_number(t, at)
+      set k to k - 1
+    end
+    set o to o - 1
+  end
+  set road to _fx_pt_known[8]
+  if _fx_pt_known[9] < n
+    set road to mklist(n + 400)
+    set _fx_pt_known[8] to road
+    set _fx_pt_known[9] to n + 400
+  end
+  set at[0] to begin
+  set x to 0
+  set y to 0
+  set x1 to 1000000
+  set y1 to 1000000
+  set x2 to 0 - 1000000
+  set y2 to 0 - 1000000
+  set i to 0
+  while i < n
+    set k to _fx_pt_number(t, at)
+    set road[i] to k
+    set i to i + 1
+    while k > 0
+      set z to _fx_pt_number(t, at)
+      set x to x + _fx_pt_signed(z / 2)
+      set y to y + _fx_pt_signed(_fx_pt_number(t, at))
+      # 1024 to the size: a pixel's 256 parts are size * 256 / 1024
+      set px to (x * size + 8192) / 4 - 2048 + quarter * 64
+      set py to 2048 - (y * size + 8192) / 4
+      set road[i] to px
+      set road[i + 1] to py
+      set road[i + 2] to _and(z, 1)
+      set x1 to min(x1, px)
+      set x2 to max(x2, px)
+      set y1 to min(y1, py)
+      set y2 to max(y2, py)
+      set i to i + 3
+      set k to k - 1
+    end
+  end
+  set left_ to (x1 + 256000) / 256 - 1000
+  set top to (y1 + 256000) / 256 - 1000
+  set w to (x2 + 256255) / 256 - 1000 - left_
+  set h to (y2 + 256255) / 256 - 1000 - top
+  if w <= 0 or h <= 0
+    return g
+  end
+  set s to _fx_pt_sheet(w, h)
+  _fx_pt_road(s, road, n, 0 - left_ * 256, 0 - top * 256)
+  set j to mklist(10)
+  # bytes: 8 fit into a cell natively, 4 on a virtual machine
+  set mask to mklist((w * h + 3) / 4)
+  set j[0] to mask
+  set j[2] to w
+  set j[3] to w
+  set j[4] to h
+  set j[7] to s[0]
+  set j[9] to w
+  _paint(6, j)
+  set g[0] to mask
+  set g[1] to left_
+  set g[2] to top
+  set g[3] to w
+  set g[4] to h
+  return g
+end
+
+# The letter at byte i of a text: its code; sets step[0] to its bytes. What is no UTF-8 is
+# the sign for that, one byte long.
+to _fx_pt_code with t i n step
+  set a to ord(t, i)
+  set step[0] to 1
+  if a < 128
+    return a
+  end
+  set k to 0
+  if a >= 194 and a < 224
+    set k to 1
+    set c to a - 192
+  end
+  if a >= 224 and a < 240
+    set k to 2
+    set c to a - 224
+  end
+  if a >= 240 and a < 245
+    set k to 3
+    set c to a - 240
+  end
+  if k is 0 or i + k >= n
+    if k is 0 or i + k > n - 1
+      return 65533
+    end
+  end
+  set m to 1
+  while m <= k
+    set b to ord(t, i + m)
+    if b < 128 or b > 191
+      return 65533
+    end
+    set c to c * 64 + b - 128
+    set m to m + 1
+  end
+  set step[0] to k + 1
+  if c > 130000
+    return 65533
+  end
+  return c
+end
+
+# How far the bytes from..to of a text go, in 1/64 of a pixel.
+to _fx_pt_wide with which size text from_ to_
+  set t to _fx_text(text)
+  set step to _fx_pt_steps()
+  set x to 0
+  set i to from_
+  while i < to_
+    set c to _fx_pt_code(t, i, to_, step)
+    set i to i + step[0]
+    set g to _fx_pt_letter(which, size, c, 0)
+    set x to x + g[5]
+  end
+  return x
+end
+
+to _fx_pt_steps
+  if _fx_pt_known[10] is 0
+    set _fx_pt_known[10] to mklist(4)
+  end
+  return _fx_pt_known[10]
+end
+
+# How many bytes from from_ on fit into `room` (1/64). `half` 1: up to the letter whose middle
+# lies there, for a pointer that points at the text.
+to _fx_pt_fits with which size text from_ to_ room half
+  set t to _fx_text(text)
+  set step to _fx_pt_steps()
+  set x to 0
+  set i to from_
+  while i < to_
+    set c to _fx_pt_code(t, i, to_, step)
+    set g to _fx_pt_letter(which, size, c, 0)
+    set part to g[5]
+    if half
+      set part to part / 2
+    end
+    if x + part > room
+      return i - from_
+    end
+    set x to x + g[5]
+    set i to i + step[0]
+  end
+  return to_ - from_
+end
+
+# Writes bytes from..to of a text; x in 1/64 of a pixel, y is the pixel row of the line.
+to _fx_pt_write with b x y which size text from_ to_ colour
+  set t to _fx_text(text)
+  set step to _fx_pt_steps()
+  set strength to _fx_pt_strength(colour)
+  set j to b[7]
+  set j[0] to b[0]
+  set j[2] to b[1]
+  set j[5] to _and(colour, 16777215)
+  set j[6] to strength
+  set left_ to b[3]
+  set right to b[5]
+  set i to from_
+  while i < to_
+    set c to _fx_pt_code(t, i, to_, step)
+    set i to i + step[0]
+    if x >= right * 64
+      return x
+    end
+    set whole to (x + 65536) / 64 - 1024
+    set g to _fx_pt_letter(which, size, c, (x + 65536) % 64 / 16)
+    if g[3] > 0
+      set gx to whole + g[1]
+      set gy to y + g[2]
+      set x1 to max(gx, left_)
+      set y1 to max(gy, b[4])
+      set x2 to min(gx + g[3], right)
+      set y2 to min(gy + g[4], b[6])
+      if x1 < x2 and y1 < y2
+        set j[1] to y1 * b[1] + x1
+        set j[3] to x2 - x1
+        set j[4] to y2 - y1
+        set j[7] to g[0]
+        set j[8] to (y1 - gy) * g[3] + x1 - gx
+        set j[9] to g[3]
+        _paint(2, j)
+      end
+    end
+    set x to x + g[5]
+  end
+  return x
+end
+
+# 0 how far letters rise above the line, 1 fall below it, 2 one line to the next, in pixels
+to _fx_pt_metric with which size what
+  set fonts to _fx_pt_known[3]
+  set f to fonts[which]
+  if what is 0
+    return (f[4] * size + 1023) / 1024
+  end
+  if what is 1
+    return (f[5] * size + 1023) / 1024
+  end
+  return ((f[4] + f[5] + f[6]) * size + 1023) / 1024
+end
+
+# How much of a pixel the letter covers there; for tests.
+to _fx_pt_shade with b
+  set h to 7
+  set n to b[1] * b[2]
+  set i to 0
+  while i < n
+    set c to _fx_pt_pixel(b, i % b[1], i / b[1])
+    set h to (h * 31 + _and(c, 255) + _and(_shr(c, 8), 255) * 3 + _and(_shr(c, 16), 255) * 5) % 1000003
+    set i to i + 1
+  end
+  return h
+end
+
+# ── PNG ─────────────────────────────────────────────────────────────────
+to _fx_pt_high with n
+  return chr(_and(_shr(n, 24), 255)) + chr(_and(_shr(n, 16), 255)) + chr(_and(_shr(n, 8), 255)) + chr(_and(n, 255))
+end
+
+# Rows of a picture as PNG packs them: a byte 0, then red, green, blue of each pixel, and with
+# `clear` 1 how solid it is.
+to _fx_pt_rows with b clear
+  set w to b[1]
+  set h to b[2]
+  set each_ to 3 + clear
+  set n to h * (w * each_ + 1)
+  set per to 4
+  if _low(0 - 1) > 0
+    set per to 8
+  end
+  set out to mklist(n / per + 2)
+  set cell to 0
+  set bits to 0
+  set at to 0
+  set y to 0
+  while y < h
+    set x to 0 - 1
+    set k to each_ - 1
+    set v to 0
+    while x < w
+      # the next byte: 0 at the start of a row, else a colour of pixel x
+      if x < 0
+        set c to 0
+        set k to each_ - 1
+      else
+        if k is 0
+          set v to _fx_pt_pixel(b, x, y)
+        end
+        if k is 3
+          set c to _and(_shr(v, 24), 255)
+        else
+          set c to _and(_shr(v, 16 - k * 8), 255)
+        end
+      end
+      set cell to _or(cell, _shl(c, bits))
+      set bits to bits + 8
+      if bits is per * 8
+        set out[at] to cell
+        set at to at + 1
+        set cell to 0
+        set bits to 0
+      end
+      set k to k + 1
+      if k is each_
+        set k to 0
+        set x to x + 1
+      end
+    end
+    set y to y + 1
+  end
+  set out[at] to cell
+  return _fx_text(_bytes(out, n))
+end
+
+to _fx_pt_chunk with kind data
+  set t to _fx_text(kind) + _fx_text(data)
+  set sum_ to _fx_pk_crc(_fx_pk_crc32_table(), 0, t, 0, length(t))
+  return _fx_text(_fx_pt_high(length(t) - 4) + t + _fx_pt_high(sum_))
+end
+
+to _fx_pt_png with b clear
+  set kind to 2
+  if clear
+    set kind to 6
+  end
+  set head to _fx_text(_fx_pt_high(b[1])) + _fx_text(_fx_pt_high(b[2])) + chr(8) + chr(kind) + chr(0) + chr(0) + chr(0)
+  set body to _fx_text(_fx_pk_zlib(_fx_pt_rows(b, clear), 6))
+  set t to chr(137) + "PNG" + chr(13) + chr(10) + chr(26) + chr(10) + _fx_text(_fx_pt_chunk("IHDR", head))
+  return _fx_text(t + _fx_text(_fx_pt_chunk("IDAT", body)) + _fx_text(_fx_pt_chunk("IEND", "")))
+end
+
+to _fx_pt_four with t i
+  return ((ord(t, i) * 256 + ord(t, i + 1)) * 256 + ord(t, i + 2)) * 256 + ord(t, i + 3)
+end
+
+# Reads a PNG: [the board or 0, what is wrong with it].
+to _fx_pt_unpng with data
+  set t to _fx_text(data)
+  set n to length(t)
+  if n < 57
+    return [0, "this is no PNG picture"]
+  end
+  if ord(t, 0) is not 137 or substr(t, 1, 3) is not "PNG" or substr(t, 12, 4) is not "IHDR"
+    return [0, "this is no PNG picture"]
+  end
+  set w to _fx_pt_four(t, 16)
+  set h to _fx_pt_four(t, 20)
+  set deep to ord(t, 24)
+  set kind to ord(t, 25)
+  if w < 1 or h < 1 or w > 20000 or h > 20000
+    return [0, "this picture is too large"]
+  end
+  if w * h > 40000000
+    return [0, "this picture is too large"]
+  end
+  if ord(t, 28) is not 0
+    return [0, "interlaced PNG pictures cannot be read"]
+  end
+  set parts to 0
+  if kind is 0 or kind is 3
+    set parts to 1
+  end
+  if kind is 2
+    set parts to 3
+  end
+  if kind is 4
+    set parts to 2
+  end
+  if kind is 6
+    set parts to 4
+  end
+  set fine to deep is 8 or (deep is 16 and kind is not 3)
+  if parts is 1 and (deep is 1 or deep is 2 or deep is 4)
+    set fine to 1
+  end
+  if parts is 0 or not fine
+    return [0, "this PNG picture is damaged"]
+  end
+  set colours to mklist(256)
+  set known to 0
+  set key to 0 - 1
+  set data_ to ""
+  set at to 8
+  set over to 0
+  while over is 0 and at + 12 <= n
+    set size to _fx_pt_four(t, at)
+    set name to substr(t, at + 4, 4)
+    if size < 0 or size > n - at - 12
+      return [0, "this PNG picture is damaged"]
+    end
+    set p to at + 8
+    if name is "PLTE"
+      set known to min(256, size / 3)
+      set i to 0
+      while i < known
+        set colours[i] to _or(_shl(255, 24), (ord(t, p + i * 3) * 256 + ord(t, p + i * 3 + 1)) * 256 + ord(t, p + i * 3 + 2))
+        set i to i + 1
+      end
+    end
+    if name is "tRNS"
+      if kind is 3
+        set i to 0
+        while i < min(size, known)
+          set colours[i] to _or(_and(colours[i], 16777215), _shl(ord(t, p + i), 24))
+          set i to i + 1
+        end
+      end
+      if kind is 0 and size >= 2
+        set key to ord(t, p) * 256 + ord(t, p + 1)
+      end
+    end
+    if name is "IDAT"
+      set data_ to concat(data_, substr(t, p, size))
+    end
+    if name is "IEND"
+      set over to 1
+    end
+    set at to at + 12 + size
+  end
+  set bits to parts * deep
+  set wide to (w * bits + 7) / 8
+  set got to _fx_pk_whole(_fx_pk_new_zlib(h * (wide + 1)), data_)
+  set raw to _fx_text(got[1])
+  if _fx_text(got[0]) is "0" or length(raw) < h * (wide + 1)
+    return [0, "this PNG picture is damaged"]
+  end
+  set b to _fx_pt_new(w, h)
+  set back to max(1, bits / 8)
+  set row to mklist(wide)
+  set before to mklist(wide)
+  set at to 0
+  set y to 0
+  while y < h
+    set how to ord(raw, at)
+    set at to at + 1
+    if how > 4
+      return [0, "this PNG picture is damaged"]
+    end
+    set i to 0
+    while i < wide
+      set a to 0
+      set c to 0
+      set u to before[i]
+      if i >= back
+        set a to row[i - back]
+        set c to before[i - back]
+      end
+      set v to ord(raw, at + i)
+      if how is 1
+        set v to v + a
+      end
+      if how is 2
+        set v to v + u
+      end
+      if how is 3
+        set v to v + (a + u) / 2
+      end
+      if how is 4
+        set e to a + u - c
+        set ea to abs(e - a)
+        set eu to abs(e - u)
+        set ec to abs(e - c)
+        if ea <= eu and ea <= ec
+          set v to v + a
+        else
+          if eu <= ec
+            set v to v + u
+          else
+            set v to v + c
+          end
+        end
+      end
+      set row[i] to _and(v, 255)
+      set i to i + 1
+    end
+    set at to at + wide
+    set step to deep / 8
+    set x to 0
+    while x < w
+      set o to 255
+      if deep < 8
+        set r to _and(_shr(row[x * deep / 8], 8 - deep - x * deep % 8), _shl(1, deep) - 1)
+      else
+        set r to row[x * parts * step]
+      end
+      if kind is 3
+        set v to colours[r]
+      else
+        if parts <= 2
+          set full to r
+          if deep is 16
+            set full to r * 256 + row[x * parts * 2 + 1]
+          end
+          if full is key
+            set o to 0
+          end
+          if deep < 8
+            set r to r * 255 / (_shl(1, deep) - 1)
+          end
+          if parts is 2
+            set o to row[(x * 2 + 1) * step]
+          end
+          set v to r * 65793
+        else
+          set v to (r * 256 + row[(x * parts + 1) * step]) * 256 + row[(x * parts + 2) * step]
+          if parts is 4
+            set o to row[(x * 4 + 3) * step]
+          end
+        end
+        set v to _or(v, _shl(o, 24))
+      end
+      _fx_pt_set_pixel(b, x, y, v)
+      set x to x + 1
+    end
+    set c to row
+    set row to before
+    set before to c
+    set y to y + 1
+  end
+  return [b, ""]
+end
+
+# The same picture w pixels wide and h high: each new pixel is the mean of what it covers, or
+# lies between its neighbours when the picture grows.
+to _fx_pt_scaled with a w h
+  set b to _fx_pt_new(w, h)
+  set y to 0
+  while y < h
+    set y1 to y * a[2] / h
+    set y2 to max(y1 + 1, (y + 1) * a[2] / h)
+    set x to 0
+    while x < w
+      set x1 to x * a[1] / w
+      set x2 to max(x1 + 1, (x + 1) * a[1] / w)
+      # at most 8 x 8 of them, or it takes long for nothing
+      set sx to max(1, (x2 - x1) / 8)
+      set sy to max(1, (y2 - y1) / 8)
+      set o to 0
+      set r to 0
+      set g to 0
+      set l to 0
+      set n to 0
+      if w > a[1] or h > a[2]
+        # between four
+        set fx to max(0, min((a[1] - 1) * 256, ((x * 2 + 1) * a[1] * 128 / w) - 128))
+        set fy to max(0, min((a[2] - 1) * 256, ((y * 2 + 1) * a[2] * 128 / h) - 128))
+        set k to 0
+        while k < 4
+          set px to min(a[1] - 1, fx / 256 + k % 2)
+          set py to min(a[2] - 1, fy / 256 + k / 2)
+          set wx to fx % 256
+          if k % 2 is 0
+            set wx to 256 - wx
+          end
+          set wy to fy % 256
+          if k < 2
+            set wy to 256 - wy
+          end
+          set v to _fx_pt_pixel(a, px, py)
+          set m to _and(_shr(v, 24), 255) * (wx * wy / 256)
+          set o to o + m
+          set r to r + _and(_shr(v, 16), 255) * m
+          set g to g + _and(_shr(v, 8), 255) * m
+          set l to l + _and(v, 255) * m
+          set k to k + 1
+        end
+        set n to 256
+      else
+        set py to y1
+        while py < y2
+          set px to x1
+          while px < x2
+            set v to _fx_pt_pixel(a, px, py)
+            set m to _and(_shr(v, 24), 255)
+            set o to o + m
+            set r to r + _and(_shr(v, 16), 255) * m
+            set g to g + _and(_shr(v, 8), 255) * m
+            set l to l + _and(v, 255) * m
+            set n to n + 1
+            set px to px + sx
+          end
+          set py to py + sy
+        end
+      end
+      if o > 0
+        _fx_pt_set_pixel(b, x, y, _or(_shl((o + n / 2) / n, 24), ((r + o / 2) / o * 256 + (g + o / 2) / o) * 256 + (l + o / 2) / o))
+      end
+      set x to x + 1
+    end
+    set y to y + 1
+  end
+  return b
+end
+
+# ── for picture.sdev ────────────────────────────────────────────────────
+# Lists that hold different things are taken apart here.
+to _fx_pt_known_ with got
+  return got[0]
+end
+to _fx_pt_reason with got
+  return _fx_text(got[1])
+end
+to _fx_pt_size with b which
+  return b[which]
+end
+to _fx_pt_colour_at with b x y
+  return _and(_fx_pt_pixel(b, x, y), 16777215)
+end
+
+# 1 when something can be seen through somewhere.
+to _fx_pt_holes with b
+  set y to 0
+  while y < b[2]
+    set x to 0
+    while x < b[1]
+      if _and(_shr(_fx_pt_pixel(b, x, y), 24), 255) < 255
+        return 1
+      end
+      set x to x + 1
+    end
+    set y to y + 1
+  end
+  return 0
+end
+
+# A disc, or a ring when it is less thick than its radius. In 1/256 of a pixel.
+to _fx_pt_disc with b x y radius thick colour
+  if radius <= 0 or thick <= 0
+    return 0
+  end
+  set r to _fx_pt_own_road()
+  set n to _fx_pt_round(r, 0, x - radius, y - radius, radius * 2, radius * 2, radius, 1)
+  if thick < radius
+    set in_ to radius - thick
+    set n to _fx_pt_round(r, n, x - in_, y - in_, in_ * 2, in_ * 2, in_, 0 - 1)
+  end
+  return _fx_pt_shape(b, r, n, colour)
+end
+
+# Corners [x, y, …] with straight sides.
+to _fx_pt_corners with b points many colour
+  if many < 3
+    return 0
+  end
+  set r to mklist(many * 3 + 1)
+  set r[0] to many
+  set i to 0
+  while i < many
+    _fx_pt_point(r, i * 3 + 1, points[i * 2], points[i * 2 + 1], 1)
+    set i to i + 1
+  end
+  return _fx_pt_shape(b, r, many * 3 + 1, colour)
+end
+
+# A road through points, `thick`, round where it turns. One shape, so that a colour that lets
+# something through is the same everywhere. Every piece goes the same way around, and what is
+# covered twice counts once.
+to _fx_pt_path with b points many thick colour
+  if many < 1 or thick <= 0
+    return 0
+  end
+  if many is 1
+    return _fx_pt_stroke(b, points[0], points[1], points[0], points[1], thick, 1, colour)
+  end
+  set half to thick / 2
+  set r to mklist((many - 1) * 13 + many * 61)
+  set n to 0
+  set i to 0
+  while i < many
+    set x to points[i * 2]
+    set y to points[i * 2 + 1]
+    set n to _fx_pt_round(r, n, x - half, y - half, half * 2, half * 2, half, 1)
+    if i + 1 < many
+      set dx to points[i * 2 + 2] - x
+      set dy to points[i * 2 + 3] - y
+      set l to _fx_pt_length(dx, dy)
+      while abs(dx) > 60000 or abs(dy) > 60000
+        set dx to dx / 2
+        set dy to dy / 2
+        set l to l / 2
+      end
+      if l > 0
+        set nx to dy * min(half, 30000) / l
+        set ny to 0 - dx * min(half, 30000) / l
+        set r[n] to 4
+        set n to _fx_pt_point(r, n + 1, x + nx, y + ny, 1)
+        set n to _fx_pt_point(r, n, points[i * 2 + 2] + nx, points[i * 2 + 3] + ny, 1)
+        set n to _fx_pt_point(r, n, points[i * 2 + 2] - nx, points[i * 2 + 3] - ny, 1)
+        set n to _fx_pt_point(r, n, x - nx, y - ny, 1)
+      end
+    end
+    set i to i + 1
+  end
+  return _fx_pt_shape(b, r, n, colour)
+end

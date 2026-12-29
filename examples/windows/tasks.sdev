@@ -1,0 +1,103 @@
+#!sdev v2
+# A to-do list in a window. Start it with: sdev run examples/windows/tasks.sdev
+# or make a program of it (Linux): sdev native examples/windows/tasks.sdev -o tasks
+use "lang/stdlib/v2/window.sdev"
+
+record Task
+  name is text
+  done_ is truth or false
+end
+
+record Tasks
+  all_ is list of Task
+  typed is text or ""
+  show is number or 0
+  dark is truth or false
+end
+
+to left with s: Tasks returns number
+  return sum([1 for t in s.all_ if not t.done_])
+end
+
+to add with s: Tasks
+  if trim(s.typed) is not ""
+    set s.all_ to s.all_ + [Task(trim(s.typed))]
+    set s.typed to ""
+  end
+end
+
+to one with ui: Ui, s: Tasks, t: Task, i: number
+  ui.key(f"task {i}").pad(12, 8).gap(10).round(8).row()
+    set t.done_ to ui.check("", t.done_)
+    if t.done_
+      ui.fill().dim().label(t.name)
+    else
+      ui.fill().label(t.name)
+    end
+    if ui.quiet_button("✕")
+      set s.all_ to [x for x in s.all_ if x.name is not t.name]
+      ui.toast(f"Removed: {t.name}")
+    end
+    ui.tip("Remove")
+  ui.done()
+end
+
+to draw with ui: Ui, s: Tasks
+  ui.dark(s.dark)
+  ui.pad(24, 20).gap(14).fill_down().column()
+    ui.fill().row()
+      ui.heading("Tasks")
+      ui.push()
+      set s.dark to ui.switch("Dark", s.dark)
+    ui.done()
+
+    ui.fill().gap(8).row()
+      set s.typed to ui.fill().field("New task", s.typed, "What is to do?")
+      if ui.submitted()
+        add(s)
+      end
+      if ui.disabled(trim(s.typed) is "").main_button("Add")
+        add(s)
+      end
+    ui.done()
+
+    set done_ to length(s.all_) - left(s)
+    ui.progress(done_, max(1, length(s.all_)))
+
+    ui.fill().fill_down().pad(4, 4).gap(0).card()
+      ui.scroll()
+        for i in range(length(s.all_))
+          set t to s.all_[i]
+          if s.show is 0 or (s.show is 1 and not t.done_) or (s.show is 2 and t.done_)
+            one(ui, s, t, i)
+          end
+        end
+      ui.done()
+    ui.done()
+
+    ui.fill().row()
+      ui.dim().label(f"{left(s)} left")
+      ui.push()
+      set s.show to ui.segments(["All", "Open", "Done"], s.show)
+    ui.done()
+  ui.done()
+end
+
+to some_tasks returns Tasks
+  return Tasks([Task("Water the plants", true), Task("Write to Ana"), Task("Buy bread")])
+end
+
+test "a task is added, ticked and removed"
+  set s to some_tasks()
+  set t to pretend_window(380, 460, u => draw(u, s))
+  assert t.off("Add")
+  t.click("New task")
+  t.type("Call home")
+  t.press("enter")
+  assert length(s.all_) is 4
+  assert t.has("3 left")
+  t.click("Done")
+  assert not t.has("Call home")
+end
+
+run_window("Tasks", 380, 460, some_tasks(), draw)

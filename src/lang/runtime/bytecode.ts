@@ -52,6 +52,16 @@ export enum OpCode {
   JUMP_IF_FALSE = 'JUMP_IF_FALSE',
   JUMP_IF_TRUE  = 'JUMP_IF_TRUE',
 
+  // Blocks (attempt / rescue / ensure bodies: own scope, same frame)
+  TRY_BEGIN   = 'TRY_BEGIN',   // operand = handler position; an error jumps there, the block staying open to hold it
+  BLOCK_BEGIN = 'BLOCK_BEGIN', // open a scope without a handler
+  BLOCK_END   = 'BLOCK_END',   // close the newest TRY_BEGIN / BLOCK_BEGIN
+  RAISE       = 'RAISE',       // pop a value and raise it (operand true: pop its cause first)
+  LOAD_ERROR  = 'LOAD_ERROR',  // push the error the newest block holds
+  MATCH_ERROR = 'MATCH_ERROR', // operand = error names joined by '|'; push whether the held error is one of them
+  RERAISE     = 'RERAISE',     // raise the held error again
+  TAG_CLASS   = 'TAG_CLASS',   // operand = essence names, own first; pop an instance and record them on it
+
   // Functions
   MAKE_FUNC   = 'MAKE_FUNC',
   CALL        = 'CALL',

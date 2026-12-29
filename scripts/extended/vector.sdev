@@ -1,0 +1,26 @@
+#!sdev v2
+# Whole lists at once (every operation and length: scripts/test-vector.mjs).
+use "lang/stdlib/v2/vector.sdev"
+set prices to [2.5, 4.0, 1.25]
+set counts to [2.0, 1.0, 4.0]
+say prices.times(counts)               #= [5.0, 4.0, 5.0]
+say prices.dot(counts)                 #= 14
+say prices.over(counts).lowest()       #= 0.3125
+say [1, 2, 3].plus([10, 20, 30]).times_each(2)   #= [22, 44, 66]
+say [7, -7, 5].over([0, -1, 2])        #= [0, 7, 2]
+# the digits show the order in which decimals are added
+set tenths: list of decimal to mklist(1000)
+tenths.fill(0.1)
+say tenths.total()                     #= 99.99999999999977
+set xs to [1, 2, 3, 4, 5, 6, 7, 8, 9]
+xs.add_times(xs, 10)
+say xs.total()                         #= 495
+attempt
+  say [1, 2].plus([1])
+rescue why
+  say why                              #= the lists have 2 and 1 items, but need the same number
+end
+to size_of of T with a: list of T returns T where T can calculate
+  return a[0] * a[0]
+end
+say size_of([3.0])                     #= 9

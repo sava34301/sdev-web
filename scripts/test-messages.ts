@@ -9,6 +9,7 @@ import { join, resolve } from 'node:path';
 import {
   MESSAGE_IDS, MESSAGE_LANGS, messageTemplate, describeError, renderMessage, localizeError, chooseMessageLanguage, catalogMessage,
 } from '../src/lang/diagnostics/messages';
+import { EXTENDED_MESSAGES } from '../src/lang/diagnostics/extended-messages';
 import { findPreset } from '../src/lang/dialect/presets';
 import { lintEditorSource } from '../src/components/ide/lintSdev';
 // @ts-expect-error plain JS module
@@ -48,6 +49,8 @@ const bad: Array<[string, string]> = [
   ['#!sdev v2\nsay len(1, 2)\n', 'wrong-arg-count'],
   ['#!sdev v2\nset l to [1] + [2]\n', 'list-join-needs-library'],
   ['#!sdev v2\nbreak\n', 'outside-loop'],
+  ['#!sdev v2\nset m to [[[[0.5]]]]\nsay m[0][0][0][0] + 1.5\n', 'untyped-float-math'],
+  ['#!sdev v2\nset seed to 1\nto roll\n  set seed to seed * 3\n  return seed\nend\nsay roll()\n', 'local-shadows-top-level'],
 ];
 for (const [src, id] of bad) {
   let msg = '';
@@ -63,6 +66,30 @@ check('v1 runtime: line read', describeError("[line 2] Undefined variable: 'y'")
 check('divide by zero', describeError('divide by zero')?.id === 'divide-by-zero');
 check('unknown message', describeError('something else entirely') === null);
 check('unknown message unchanged', localizeError('something else entirely', { lang: 'bg' }) === 'something else entirely');
+
+// 2b. Every message of the extended v2 checker is recognised by its own English
+// text, and says the same things in every language.
+const own = { t: 0 };
+for (const row of EXTENDED_MESSAGES) {
+  const slots = (t: string) => [...new Set([...t.matchAll(/\{(\d)\}/g)].map((m) => m[1]))].sort().join('');
+  const sample = row[0].replace(/\{(\d)\}/g, (_a, n: string) => `Part${n}`);
+  MESSAGE_LANGS.forEach((lang) => {
+    const template = row[['en', 'bg', 'es', 'fr', 'de'].indexOf(lang)];
+    check(`extended/${lang}: same parts — ${row[0]}`, slots(template) === slots(row[0]), template);
+    const want = template.replace(/\{(\d)\}/g, (_a, n: string) => `Part${n}`).replace(/\{kw:([a-z]+)\}/g, '$1');
+    const got = localizeError(`line 3: ${sample}`, { lang }).replace(/^\S+ 3 ?: /, '');
+    // the older entries win where both know a message
+    check(`extended/${lang}: recognised — ${row[0]}`, Boolean(describeError(sample)) || got === want, `${got}\n  ${want}`);
+  });
+  own.t++;
+}
+check('extended: the table is there', own.t > 100);
+check('extended: Сдев keywords', localizeError('line 2: expected then: write `if a then b else c`', { lang: 'bg', dialect: findPreset('sdev-bg')!.spec }).includes('`ако a then b иначе c`'));
+// every message the checker can throw has a row (or an entry of its own)
+{
+  const { ERRORS } = await import('./extended/errors.mjs') as { ERRORS: [string, string, string][] };
+  for (const [name, , text] of ERRORS) check(`extended: ${name} is translated`, localizeError(text, { lang: 'de' }) !== text.replace(/^line /, 'Zeile '), text);
+}
 
 // 3. Keywords come back in the dialect.
 const bg = findPreset('sdev-bg')!.spec;

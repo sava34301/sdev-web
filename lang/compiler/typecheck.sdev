@@ -104,6 +104,38 @@ to _tc_is_alpha with c
   return 0
 end
 
+# Where the exponent of a number ends (`1.5e3`, `2E-7`) when one starts at j; j when none does.
+to _tc_exponent_end with src j
+  set n to length(src)
+  if j >= n
+    return j
+  end
+  if ord(src, j) is not 101 and ord(src, j) is not 69
+    return j
+  end
+  set k to j + 1
+  if k < n
+    if ord(src, k) is 43 or ord(src, k) is 45
+      set k to k + 1
+    end
+  end
+  set first to k
+  set going to 1
+  while going
+    set going to 0
+    if k < n
+      if _tc_is_digit(ord(src, k)) is 1
+        set k to k + 1
+        set going to 1
+      end
+    end
+  end
+  if k is first
+    return j
+  end
+  return k
+end
+
 to _tc_is_alnum with c
   if _tc_is_digit(c) is 1
     return 1
@@ -199,6 +231,11 @@ to _tc_lex with src
                   set i to i + 1
                 end
               end
+            end
+            set after to _tc_exponent_end(src, i)
+            if after > i
+              set is_flt to 1
+              set i to after
             end
             if is_flt is 1
               set kinds[cnt] to 2

@@ -4,6 +4,9 @@
 
 ## Complete Documentation, Tutorial & Reference Guide
 
+> Records, choices, `match`, tests, services and ownership have their own page:
+> [Records, Tests & Safety](records-tests-and-safety.md).
+
 ---
 
 ## Table of Contents
@@ -220,17 +223,30 @@ Output of `say age`:
 
 ### Scope
 
-A name first assigned at the top level lives for the whole program. A name
-first assigned inside `to … end` is a **local** of that function and disappears
-when the function returns. Parameters are locals too.
+A name first assigned at the top level lives for the whole program, and
+functions can read it. A name a function `set`s is a **local** of that
+function — even when the top level has a variable with the same name — and
+disappears when the function returns. Parameters are locals too.
+
+So a function cannot reassign a top-level variable. Return the new value, or
+keep shared state in a list and change its item (setting an item changes the
+list, not the name):
 
 ```sdev
-set counter to 0
+set counter to [0]
 
 to bump
-  set counter to counter + 1   # top-level variable, visible here
+  set counter[0] to counter[0] + 1   # updates the shared list
 end
+
+bump()
+bump()
+say counter[0]                       # 2
 ```
+
+A function that reads such a name before setting it (`set counter to
+counter + 1` with a top-level `counter`) is a compile error, because the
+local it reads has no value yet.
 
 ### Constants
 
@@ -270,9 +286,9 @@ say -7 + 3       # -4
 
 ### Floats
 
-A literal with a decimal point is a double. Float math has its own explicit
-builtin family (`fsqrt`, `fpow`, …) so the compiler always knows which kind of
-number it is holding:
+A literal with a decimal point or an exponent (`1.5e3`, `2E-7`) is a double. Float math has its own explicit
+builtin family (`fsqrt`, `fpow`, …), and the compiler picks float or whole-number
+arithmetic from what it can see at compile time:
 
 ```sdev
 set r to 2.5
@@ -280,11 +296,91 @@ say fsqrt(r)
 say fround(fpow(r, 2.0))
 ```
 
-Convert between the two with `i2f` and `f2i`:
+A minus works before a decimal too: `say -r` prints -2.5. Dividing whole numbers by 0 gives 0.
+
+`str(x)` gives the text that `say x` prints, and `+` joins a float to a text
+without it:
 
 ```sdev
-say f2i(fround(i2f(7) / 2.0))
+set half to 0.5
+say "half = " + half                # half = 0.5
+say str(1.0 / 3.0)                  # 0.3333333333333333
 ```
+
+A whole number beside a float becomes one, for `+ - * / %`, `min` and `max`, and for
+comparisons. `abs` and `sum` take floats too:
+
+```sdev
+say 3 + 2.5                         # 5.5
+say 7 / 2.0                         # 3.5
+say 7 / 2                           # 3: two whole numbers give a whole one
+say 3 is 3.0                        # 1
+say 7.5 % 2                         # 1.5, with the sign of the 7.5
+say max(3, 2.5)                     # 3
+say abs(-2.5)                       # 2.5
+say sum([1.5, 2])                   # 3.5
+```
+
+`i2f` makes a float of a whole number yourself, `f2i` cuts off what is behind the point:
+
+```sdev
+say f2i(fround(i2f(7) / 2.0))       # 4
+```
+
+The compiler also follows floats through your program:
+
+- **Lists and tomes** written with only float items — `[0.5, 0.25]`,
+  `{ re: 0.5, im: 1.5 }` — hold floats, so their items (and `for each` over
+  them, and `values` of such a tome) are floats.
+- A **parameter** is a float when calls pass it floats. A call that passes
+  a whole-number literal instead (`fmt(2)`) has it converted for you, as
+  if you wrote `i2f`. In the same way one that every call gives a text is a
+  text: `a + b` joins two of those, and `say a` prints it.
+- A **function** that returns a float is float-typed; `return 0` and other
+  whole-number literals it returns are converted too.
+
+```sdev
+to fmt with x
+  return str(f2i(fround(x * 1000.0)))
+end
+say fmt(1.5)                        # 1500
+say fmt(2)                          # 2000
+
+set xs to [0.5, 0.25]
+say xs[0] * xs[1]                   # 0.125
+
+set t to { re: 0.5 }
+say t["re"] + 0.25                  # 0.75
+```
+
+A list, tome, parameter, name or result can also hold floats next to whole numbers
+and texts. Then the running program looks at each value:
+
+```sdev
+set xs to [2.5, 3, "a"]
+for each x in xs
+  say x + "!"                       # 2.5! 3! a!
+end
+
+to total with ns
+  set sum_ to 0
+  for each n in ns
+    set sum_ to sum_ + n
+  end
+  return sum_
+end
+say total([1.5, 2])                 # 3.5
+say total([1, 2])                   # 3
+```
+
+Some limits remain:
+
+- Under `sdev run` a whole number above about 14 million can be taken for a float in
+  a place where floats turn up as well, and one that is no text for a text. Typed
+  programs are not affected.
+- Adding a float to a value the compiler cannot follow at all (an item four lists
+  deep, an argument of a function value with more than 15) is a compile error, as
+  `+` may have to join texts. `x * 1.0 + 0.5` works, as `*` never joins.
 
 ### Text (Strings)
 
@@ -379,6 +475,41 @@ depends on it.
 say "a" + "b"                # ab
 say concat("hello, ", "you") # hello, you
 ```
+
+A number joins without `str` where sdev can see that it is one:
+
+```sdev
+set n to 7
+say "n = " + n
+say n * 2 + " is twice as much"
+to label with number_
+  return "no. " + number_
+end
+say label(n + 1)
+```
+
+This prints `n = 7`, `14 is twice as much` and `no. 8`. sdev looks at everything a name, a
+parameter, a function or a program-wide list is ever given. When that is numbers only, `+`
+writes the number. When there are texts as well, or for an item of a list or tome that a
+function was handed, the running program looks at the value: what cannot be a text is written
+as a number. The same goes for `say v` with a parameter that gets both, and for everything
+that takes a text, such as `upper(v)` or `split(v, ",")`; `length(v)` is 0 for a number. Only a number between 1,048,576 and
+1,114,111 or above 14 million can be mistaken for a text there, so write `str(…)` around an item that may be that large.
+
+Two such values can be added and compared as well. `a + b` joins when one of them is a text and
+adds otherwise, and `a is b` compares texts by their letters:
+
+```sdev
+to ends with xs
+  return xs[0] + xs[1]
+end
+say ends(["a", "b"])    # ab
+say ends([1, 2])        # 3
+```
+
+With a number written out it is different: `v + 1` adds when `v` is not always a text. Keep
+decimals apart, too: a list or parameter that gets decimals as well as other things under
+`sdev run` does not print them.
 
 ### Pipe Operator `|>`
 
@@ -629,6 +760,21 @@ end
 say fib(20)             # 6765
 ```
 
+A function can call itself 100,000 times deep and more, how often depends on how many names
+it has. A function that never stops calling itself ends in an error, which `rescue` can catch
+like any other:
+
+```sdev
+to forever with n
+  return forever(n + 1) + 1
+end
+attempt
+  say forever(1)
+rescue e
+  say e    # too many calls inside each other: a function probably calls itself without end
+end
+```
+
 ### Functions over Lists and Tomes
 
 Values are polymorphic at run time, so an untyped parameter still indexes
@@ -673,7 +819,7 @@ end
 say total
 ```
 
-Because `range(n)` builds `[0 … n-1]` and `sum(list)` totals an integer list,
+Because `range(n)` builds `[0 … n-1]` and `sum(list)` adds up a list of numbers,
 most of that is one line:
 
 ```sdev
@@ -777,14 +923,14 @@ say { "k": 1 }
 
 | Function | Description | Example |
 |----------|-------------|---------|
-| `abs(n)` | Absolute value | `abs(-5)` → `5` |
+| `abs(n)` | How far it is from 0 | `abs(-5)` → `5` |
 | `min(a, b)` | Smaller of two | `min(3, 9)` → `3` |
 | `max(a, b)` | Larger of two | `max(3, 9)` → `9` |
 | `range(n)` | List `[0 … n-1]` | `range(3)` → `[0,1,2]` |
-| `sum(list)` | Total of an int list | `sum([1,2,3])` → `6` |
+| `sum(list)` | Total of a list of numbers | `sum([1,2,3])` → `6` |
 | `random(n)` | Pseudo-random int in `[0, n)` | `random(6)` |
-| `int(s)` | Decimal text → int | `int("-42")` → `-42` |
-| `str(n)` | Int → decimal text | `str(-42)` → `"-42"` |
+| `int(x)` | Whole number from a text, or a decimal cut off after the point | `int("-42")` → `-42`, `int(2.9)` → `2` |
+| `str(n)` | The text `say` prints for a number or a decimal | `str(-42)` → `"-42"`, `str(2.5)` → `"2.5"` |
 
 `random(n)` uses an in-VM xorshift generator rather than a host call, so the
 same program prints the same sequence in the browser, in Node and in the
@@ -822,6 +968,9 @@ say fsqrt(2.0)
 `fbyte` is what the self-hosted compiler itself uses to emit float constants —
 the language can describe its own literals.
 
+Arithmetic and comparisons on floats need both sides to be values the
+compiler knows are floats — see [Floats](#floats) for which values those are.
+
 ---
 
 ## Built-in String Functions
@@ -841,8 +990,8 @@ the language can describe its own literals.
 | `replace(s, old, new)` | Replace every occurrence | `replace("aaa","a","b")` → `"bbb"` |
 | `ord(s, i)` | Byte value at index | `ord("A",0)` → `65` |
 | `chr(n)` | 1-character string from byte | `chr(65)` → `"A"` |
-| `int(s)` | Parse decimal text | `int("42")` → `42` |
-| `str(n)` | Format an integer | `str(42)` → `"42"` |
+| `int(s)` | Parse a whole number | `int("42")` → `42` |
+| `str(n)` | The text `say` prints for a number or a decimal | `str(42)` → `"42"` |
 
 ---
 
@@ -854,7 +1003,7 @@ the language can describe its own literals.
 | `list[i]` | Read element | `[1,2,3][0]` → `1` |
 | `set list[i] to v` | Write element | — |
 | `range(n)` | Build `[0 … n-1]` | `range(3)` → `[0,1,2]` |
-| `sum(list)` | Total of an int list | `sum([1,2,3])` → `6` |
+| `sum(list)` | Total of a list of numbers | `sum([1,2,3])` → `6` |
 | `join(list, sep)` | Join a list of strings | `join(["a","b"],"+")` → `"a+b"` |
 | `split(s, sep)` | Produce a list from text | `split("a b"," ")` → `["a","b"]` |
 | `mklist(n)` | Allocate a list of `n` slots | `mklist(4)` |
@@ -1176,8 +1325,9 @@ carrying on
 
 - `rescue` may omit the binding: `rescue` alone discards the message.
 - `attempt` blocks nest; a `throw` inside a `rescue` propagates outward.
-- A `throw` with no enclosing `attempt` prints the message and stops the
-  program.
+- A `throw` with no enclosing `attempt` stops the program as a failure:
+  `sdev run` prints `error: disk is on fire` after what the program printed
+  before, and exits with 1.
 - Messages are ordinary strings, so build them with `+` and `str()`:
   `throw "bad index " + str(i)`.
 
@@ -1206,7 +1356,14 @@ not a port: nope
 ### Converting text to numbers
 
 `int(s)` yields an integer, `num(s)` a float. Neither raises — unparseable
-text becomes `0` / `0.0`, so validate and `throw` yourself when it matters.
+text becomes `0` / `0.0`. `num` gives the decimal nearest to the text, however many digits it
+has, and also reads `"2.5e3"` (2500) and `"1e-7"`; `int` stops at the first character that
+is no digit. When it matters, write `exact(int(s))?`, which fails instead:
+see [Numbers that do not fit](records-tests-and-safety.md#numbers-that-do-not-fit).
+
+Both also take numbers: `int(2.9)` is 2, `int(-2.9)` is -2 and `num(5)` is 5.0. A parameter
+without a type could hold anything; `int` and `num` take a text or a whole number there. Give
+it a type (`with a: number`) when it holds a decimal or a number of a million or more.
 
 ```sdev
 say int("42") + 1

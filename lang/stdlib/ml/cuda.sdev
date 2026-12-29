@@ -24,10 +24,11 @@ conjure cuda_device(cudart_path, cublas_path) ::
     either cuda_ok(cu) equals nope ::
         yield { ok: nope, cu: void, handle: void, err: "cuda unavailable" }
     ;;
-    // cublasCreate_v2 wants a pointer-to-handle out param.
+    // cublasCreate_v2 wants a 64-bit pointer-to-handle out param.
     forge hbuf be ffi_buf(8)
     invoke(cu.create, [hbuf])
-    forge h be ffi_read_i32(hbuf, 0)
+    forge h be ffi_read_ptr(hbuf, 0)
+    ffi_free(hbuf)
     yield { ok: yep, cu: cu, handle: h, err: "" }
 ;;
 
@@ -52,7 +53,9 @@ conjure cuda_alloc(dev, n_f64) ::
     forge nbytes be n_f64 * 8
     forge pbuf be ffi_buf(8)
     invoke(dev.cu.malloc, [pbuf, nbytes])
-    yield { dptr: ffi_read_i32(pbuf, 0), n: n_f64, bytes: nbytes }
+    forge ptr be ffi_read_ptr(pbuf, 0)
+    ffi_free(pbuf)
+    yield { dptr: ptr, n: n_f64, bytes: nbytes }
 ;;
 
 conjure cuda_free(dev, b) ::
@@ -67,13 +70,16 @@ conjure cuda_upload(dev, host_list) ::
     forge db be cuda_alloc(dev, n)
     forge hb be buf_from_list(host_list)
     invoke(dev.cu.memcpy, [db.dptr, hb.addr, n * 8, 1])
+    buf_free(hb)
     yield db
 ;;
 
 conjure cuda_download(dev, db) ::
     forge hb be buf_f64(db.n)
     invoke(dev.cu.memcpy, [hb.addr, db.dptr, db.n * 8, 2])
-    yield buf_to_list(hb)
+    forge out be buf_to_list(hb)
+    buf_free(hb)
+    yield out
 ;;
 
 // ---------- accelerated ops ----------
@@ -104,6 +110,7 @@ conjure cuda_matmul(dev, a, b) ::
     invoke(dev.cu.sync, [])
 
     forge out be cuda_download(dev, dc)
+    ffi_free(alpha) ffi_free(beta)
     cuda_free(dev, da) cuda_free(dev, db) cuda_free(dev, dc)
     yield tensor(out, [m, n])
 ;;

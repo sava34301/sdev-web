@@ -1,0 +1,3970 @@
+#!sdev v2
+# Secure connections (TLS 1.3 and 1.2) for native programs, which have no system
+# library to ask. A program that opens connections gets this file from
+# src/lang-bridge/native/codegen-x64.mjs; after a change run
+# `node scripts/embed-extended.mjs`. Virtual machines leave secure connections to
+# the program that runs them (src/lang-bridge/net-host.mjs).
+#
+# Rules for changes here:
+#  - Nothing may depend on a secret except arithmetic: no `if`, no `while`, no
+#    place in a list. Compare and choose with masks (0 or all ones).
+#  - Names called p, from_, to_ … are raw addresses: p[i] is the word (8 bytes) i
+#    from there, and nobody checks the end. Everything that comes from outside is
+#    read with `_tls_take` and `_tls_part`, which do.
+#  - `_and _or _xor _shl _shr` work on 64 bits; `_shr` fills with zeros. Written
+#    numbers have 32 bits, so longer ones are put together below.
+#  - Functions called `_tls_…` get quicker code from the compiler.
+#  - Memory is never given back: scratch space comes from `z`, which belongs to the
+#    connection and is used again by the next one.
+#
+# Places in `z` (in words): 0 hashes | 128 HMAC | 256 a block of key stream |
+# 272 AES | 280 ChaCha | 300 Poly1305 and GHASH | 328 nonce, extra data |
+# 340 digests | 400 long multiplication | 699 how much of the rest is taken |
+# 700-4095 `_tls_room`.
+
+# ── bytes ───────────────────────────────────────────────────────────────
+
+# The address of a text, and a text or list of `n` bytes, all 0.
+to _tls_at with t
+  return _xor(t, 0)
+end
+
+to _tls_new with n
+  set l to mklist(n / 8 + 3)
+  set p to _xor(l, 0)
+  set p[0 - 1] to n
+  return p
+end
+
+to _tls_byte with p i
+  set q to p + i
+  return _and(q[0], 255)
+end
+
+# Changes one byte; the seven after it must belong to the same place.
+to _tls_put with p i v
+  set q to p + i
+  set q[0] to _or(_shl(_shr(q[0], 8), 8), v)
+  return 0
+end
+
+# A number of `n` bytes, the highest first.
+to _tls_put_number with p i v n
+  while n > 0
+    set n to n - 1
+    _tls_put(p, i + n, _and(v, 255))
+    set v to _shr(v, 8)
+  end
+  return 0
+end
+
+to _tls_copy with to_ from_ n
+  set words to n / 8
+  set i to 0
+  while i < words
+    set to_[i] to from_[i]
+    set i to i + 1
+  end
+  set i to words * 8
+  if i < n
+    set v to from_[words]
+    while i < n
+      _tls_put(to_, i, _and(v, 255))
+      set v to _shr(v, 8)
+      set i to i + 1
+    end
+  end
+  return 0
+end
+
+to _tls_clear with p words
+  set i to 0
+  while i < words
+    set p[i] to 0
+    set i to i + 1
+  end
+  return 0
+end
+
+# 1 when `n` bytes are the same, without telling where they differ.
+to _tls_same with a b n
+  set d to 0
+  set i to 0
+  while i < n
+    set d to _or(d, _xor(_tls_byte(a, i), _tls_byte(b, i)))
+    set i to i + 1
+  end
+  return _shr(d - 1, 63)
+end
+
+# Copies a text into raw memory, byte by byte, so nothing after it is read.
+to _tls_from_text with to_ t n
+  set s to _fx_text(t)
+  set i to 0
+  while i < n
+    _tls_put(to_, i, ord(s, i))
+    set i to i + 1
+  end
+  return n
+end
+
+to _tls_hex with t
+  set s to _fx_text(t)
+  set n to length(s) / 2
+  set p to _tls_new(n)
+  set i to 0
+  while i < n
+    set a to ord(s, i * 2)
+    set b to ord(s, i * 2 + 1)
+    _tls_put(p, i, (a - 48 - a / 97 * 39) * 16 + b - 48 - b / 97 * 39)
+    set i to i + 1
+  end
+  return p
+end
+
+set _tls_m32 to _shr(0 - 1, 32)
+set _tls_m8 to _or(_shl(16711935, 32), 16711935)
+set _tls_m16 to _or(_shl(65535, 32), 65535)
+
+# The bytes of a word in the opposite order.
+to _tls_turn with v
+  set v to _or(_shl(_and(v, _tls_m8), 8), _and(_shr(v, 8), _tls_m8))
+  set v to _or(_shl(_and(v, _tls_m16), 16), _and(_shr(v, 16), _tls_m16))
+  return _or(_shl(v, 32), _shr(v, 32))
+end
+
+to _tls_words with t
+  set p to _tls_hex(t)
+  set n to length(_fx_text(t)) / 16
+  set i to 0
+  while i < n
+    set p[i] to _tls_turn(p[i])
+    set i to i + 1
+  end
+  return p
+end
+
+to _tls_room with z n
+  set at to z[699]
+  if at + n > 4095
+    throw "a secure connection ran out of room"
+  end
+  set z[699] to at + n
+  set p to z + at * 8
+  _tls_clear(p, n)
+  return p
+end
+
+# ── SHA-256, SHA-384, SHA-512 ───────────────────────────────────────────
+# The numbers of SHA-256 are the upper halves of those of SHA-512.
+set _tls_k to _tls_words("428a2f98d728ae227137449123ef65cdb5c0fbcfec4d3b2fe9b5dba58189dbbc3956c25bf348b53859f111f1b605d019" + "923f82a4af194f9bab1c5ed5da6d8118d807aa98a303024212835b0145706fbe243185be4ee4b28c550c7dc3d5ffb4e2" + "72be5d74f27b896f80deb1fe3b1696b19bdc06a725c71235c19bf174cf692694e49b69c19ef14ad2efbe4786384f25e3" + "0fc19dc68b8cd5b5240ca1cc77ac9c652de92c6f592b02754a7484aa6ea6e4835cb0a9dcbd41fbd476f988da831153b5" + "983e5152ee66dfaba831c66d2db43210b00327c898fb213fbf597fc7beef0ee4c6e00bf33da88fc2d5a79147930aa725" + "06ca6351e003826f142929670a0e6e7027b70a8546d22ffc2e1b21385c26c9264d2c6dfc5ac42aed53380d139d95b3df" + "650a73548baf63de766a0abb3c77b2a881c2c92e47edaee692722c851482353ba2bfe8a14cf10364a81a664bbc423001" + "c24b8b70d0f89791c76c51a30654be30d192e819d6ef5218d69906245565a910f40e35855771202a106aa07032bbd1b8" + "19a4c116b8d2d0c81e376c085141ab532748774cdf8eeb9934b0bcb5e19b48a8391c0cb3c5c95a634ed8aa4ae3418acb" + "5b9cca4f7763e373682e6ff3d6b2b8a3748f82ee5defb2fc78a5636f43172f6084c87814a1f0ab728cc702081a6439ec" + "90befffa23631e28a4506cebde82bde9bef9a3f7b2c67915c67178f2e372532bca273eceea26619cd186b8c721c0c207" + "eada7dd6cde0eb1ef57d4f7fee6ed17806f067aa72176fba0a637dc5a2c898a6113f9804bef90dae1b710b35131c471b" + "28db77f523047d8432caab7b40c724933c9ebe0a15c9bebc431d67c49c100d4c4cc5d4becb3e42b6597f299cfc657e2a" + "5fcb6fab3ad6faec6c44198c4a475817")
+set _tls_h512 to _tls_words("6a09e667f3bcc908bb67ae8584caa73b3c6ef372fe94f82ba54ff53a5f1d36f1510e527fade682d19b05688c2b3e6c1f" + "1f83d9abfb41bd6b5be0cd19137e2179")
+set _tls_h384 to _tls_words("cbbb9d5dc1059ed8629a292a367cd5079159015a3070dd17152fecd8f70e593967332667ffc00b318eb44a8768581511" + "db0c2e0d64f98fa747b5481dbefa4fa4")
+
+to _tls_sha256 with s p z
+  set m to _tls_m32
+  set i to 0
+  while i < 8
+    set v to _tls_turn(p[i])
+    set j to i * 2
+    set z[j] to _shr(v, 32)
+    set j to j + 1
+    set z[j] to _and(v, m)
+    set i to i + 1
+  end
+  set i to 16
+  while i < 64
+    set x to z[i - 15]
+    set x to _or(x, _shl(x, 32))
+    set y to z[i - 2]
+    set y to _or(y, _shl(y, 32))
+    set v to _and(_xor(_xor(_shr(x, 7), _shr(x, 18)), _shr(_and(x, m), 3)), m)
+    set v to v + _and(_xor(_xor(_shr(y, 17), _shr(y, 19)), _shr(_and(y, m), 10)), m)
+    set z[i] to _and(v + z[i - 16] + z[i - 7], m)
+    set i to i + 1
+  end
+  set a to s[0]
+  set b to s[1]
+  set c to s[2]
+  set d to s[3]
+  set e to s[4]
+  set f to s[5]
+  set g to s[6]
+  set h to s[7]
+  set k to _tls_k
+  set i to 0
+  while i < 64
+    set x to _or(e, _shl(e, 32))
+    set t to _and(_xor(_xor(_shr(x, 6), _shr(x, 11)), _shr(x, 25)), m)
+    set t to t + h + _xor(g, _and(e, _xor(f, g))) + _shr(k[i], 32) + z[i]
+    set x to _or(a, _shl(a, 32))
+    set u to _and(_xor(_xor(_shr(x, 2), _shr(x, 13)), _shr(x, 22)), m)
+    set u to u + _or(_and(a, b), _and(c, _or(a, b)))
+    set h to g
+    set g to f
+    set f to e
+    set e to _and(d + t, m)
+    set d to c
+    set c to b
+    set b to a
+    set a to _and(t + u, m)
+    set i to i + 1
+  end
+  set s[0] to _and(s[0] + a, m)
+  set s[1] to _and(s[1] + b, m)
+  set s[2] to _and(s[2] + c, m)
+  set s[3] to _and(s[3] + d, m)
+  set s[4] to _and(s[4] + e, m)
+  set s[5] to _and(s[5] + f, m)
+  set s[6] to _and(s[6] + g, m)
+  set s[7] to _and(s[7] + h, m)
+  return 0
+end
+
+to _tls_sha512 with s p z
+  set i to 0
+  while i < 16
+    set z[i] to _tls_turn(p[i])
+    set i to i + 1
+  end
+  while i < 80
+    set x to z[i - 15]
+    set y to z[i - 2]
+    set v to _xor(_xor(_or(_shr(x, 1), _shl(x, 63)), _or(_shr(x, 8), _shl(x, 56))), _shr(x, 7))
+    set v to v + _xor(_xor(_or(_shr(y, 19), _shl(y, 45)), _or(_shr(y, 61), _shl(y, 3))), _shr(y, 6))
+    set z[i] to v + z[i - 16] + z[i - 7]
+    set i to i + 1
+  end
+  set a to s[0]
+  set b to s[1]
+  set c to s[2]
+  set d to s[3]
+  set e to s[4]
+  set f to s[5]
+  set g to s[6]
+  set h to s[7]
+  set k to _tls_k
+  set i to 0
+  while i < 80
+    set t to _xor(_xor(_or(_shr(e, 14), _shl(e, 50)), _or(_shr(e, 18), _shl(e, 46))), _or(_shr(e, 41), _shl(e, 23)))
+    set t to t + h + _xor(g, _and(e, _xor(f, g))) + k[i] + z[i]
+    set u to _xor(_xor(_or(_shr(a, 28), _shl(a, 36)), _or(_shr(a, 34), _shl(a, 30))), _or(_shr(a, 39), _shl(a, 25)))
+    set u to u + _or(_and(a, b), _and(c, _or(a, b)))
+    set h to g
+    set g to f
+    set f to e
+    set e to d + t
+    set d to c
+    set c to b
+    set b to a
+    set a to t + u
+    set i to i + 1
+  end
+  set s[0] to s[0] + a
+  set s[1] to s[1] + b
+  set s[2] to s[2] + c
+  set s[3] to s[3] + d
+  set s[4] to s[4] + e
+  set s[5] to s[5] + f
+  set s[6] to s[6] + g
+  set s[7] to s[7] + h
+  return 0
+end
+
+# The digest of `n` bytes; `size` is 32, 48 or 64 bytes.
+to _tls_sha with size p n out z
+  set s to z + 640
+  set tail to z + 704
+  set block to 128
+  set from_ to _tls_h512
+  if size is 48
+    set from_ to _tls_h384
+  end
+  if size is 32
+    set block to 64
+  end
+  set i to 0
+  while i < 8
+    set s[i] to from_[i]
+    if size is 32
+      set s[i] to _shr(s[i], 32)
+    end
+    set i to i + 1
+  end
+  set left to n
+  while left >= block
+    if size is 32
+      _tls_sha256(s, p, z)
+    else
+      _tls_sha512(s, p, z)
+    end
+    set p to p + block
+    set left to left - block
+  end
+  _tls_clear(tail, 32)
+  _tls_copy(tail, p, left)
+  _tls_put(tail, left, 128)
+  set all_ to block
+  if left + 1 + block / 8 > block
+    set all_ to block * 2
+  end
+  _tls_put_number(tail, all_ - 8, n * 8, 8)
+  set at to 0
+  while at < all_
+    if size is 32
+      _tls_sha256(s, tail + at, z)
+    else
+      _tls_sha512(s, tail + at, z)
+    end
+    set at to at + block
+  end
+  set i to 0
+  while i < size / 8
+    if size is 32
+      set j to i * 2
+      set v to _shl(s[j], 32)
+      set j to j + 1
+      set out[i] to _tls_turn(_or(v, s[j]))
+    else
+      set out[i] to _tls_turn(s[i])
+    end
+    set i to i + 1
+  end
+  return 0
+end
+
+# HMAC of at most 800 bytes; the key is not longer than a block.
+to _tls_hmac with size key kn p n out z
+  if n > 800 or kn > 128
+    throw "too much for one HMAC"
+  end
+  set b to z + 1024
+  set block to 128
+  if size is 32
+    set block to 64
+  end
+  set pad to _or(_shl(909522486, 32), 909522486)
+  _tls_copy(b + block, p, n)
+  _tls_clear(b, block / 8)
+  _tls_copy(b, key, kn)
+  set i to 0
+  while i < block / 8
+    set b[i] to _xor(b[i], pad)
+    set i to i + 1
+  end
+  set o to z + 2720
+  _tls_sha(size, b, block + n, o, z)
+  _tls_clear(b, block / 8)
+  _tls_copy(b, key, kn)
+  set pad to _or(_shl(1549556828, 32), 1549556828)
+  set i to 0
+  while i < block / 8
+    set b[i] to _xor(b[i], pad)
+    set i to i + 1
+  end
+  _tls_copy(b + block, o, size)
+  _tls_sha(size, b, block + size, out, z)
+  return 0
+end
+
+# ── ChaCha20 ────────────────────────────────────────────────────────────
+
+to _tls_quarter with x i j k l
+  set m to _tls_m32
+  set a to x[i]
+  set b to x[j]
+  set c to x[k]
+  set d to x[l]
+  set a to _and(a + b, m)
+  set d to _xor(d, a)
+  set d to _and(_or(_shl(d, 16), _shr(d, 16)), m)
+  set c to _and(c + d, m)
+  set b to _xor(b, c)
+  set b to _and(_or(_shl(b, 12), _shr(b, 20)), m)
+  set a to _and(a + b, m)
+  set d to _xor(d, a)
+  set d to _and(_or(_shl(d, 8), _shr(d, 24)), m)
+  set c to _and(c + d, m)
+  set b to _xor(b, c)
+  set b to _and(_or(_shl(b, 7), _shr(b, 25)), m)
+  set x[i] to a
+  set x[j] to b
+  set x[k] to c
+  set x[l] to d
+  return 0
+end
+
+# 64 bytes of key stream at z + 2048. `key` holds eight words of 32 bits, `nonce`
+# 12 bytes.
+to _tls_chacha with key nonce count z
+  set x to z + 2240
+  set out to z + 2048
+  set x[0] to 1634760805
+  set x[1] to 857760878
+  set x[2] to 2036477234
+  set x[3] to 1797285236
+  set i to 0
+  while i < 8
+    set x[i + 4] to key[i]
+    set i to i + 1
+  end
+  set x[12] to _and(count, _tls_m32)
+  set x[13] to _and(nonce[0], _tls_m32)
+  set x[14] to _shr(nonce[0], 32)
+  set x[15] to _and(nonce[1], _tls_m32)
+  set i to 0
+  while i < 10
+    _tls_quarter(x, 0, 4, 8, 12)
+    _tls_quarter(x, 1, 5, 9, 13)
+    _tls_quarter(x, 2, 6, 10, 14)
+    _tls_quarter(x, 3, 7, 11, 15)
+    _tls_quarter(x, 0, 5, 10, 15)
+    _tls_quarter(x, 1, 6, 11, 12)
+    _tls_quarter(x, 2, 7, 8, 13)
+    _tls_quarter(x, 3, 4, 9, 14)
+    set i to i + 1
+  end
+  set x[0] to x[0] + 1634760805
+  set x[1] to x[1] + 857760878
+  set x[2] to x[2] + 2036477234
+  set x[3] to x[3] + 1797285236
+  set i to 0
+  while i < 8
+    set x[i + 4] to x[i + 4] + key[i]
+    set i to i + 1
+  end
+  set x[12] to x[12] + _and(count, _tls_m32)
+  set x[13] to x[13] + _and(nonce[0], _tls_m32)
+  set x[14] to x[14] + _shr(nonce[0], 32)
+  set x[15] to x[15] + _and(nonce[1], _tls_m32)
+  set i to 0
+  while i < 8
+    set out[i] to _or(_and(x[i * 2], _tls_m32), _shl(x[i * 2 + 1], 32))
+    set i to i + 1
+  end
+  return 0
+end
+
+# ── Poly1305 ────────────────────────────────────────────────────────────
+# s: [0-4 r | 5-9 the sum, in pieces of 26 bits | 10, 11 what is added last].
+
+to _tls_poly_start with s key
+  set a to key[0]
+  set b to key[1]
+  set m to 67108863
+  set a to _and(a, _tls_r0)
+  set b to _and(b, _tls_r1)
+  set s[0] to _and(a, m)
+  set s[1] to _and(_shr(a, 26), m)
+  set s[2] to _and(_or(_shr(a, 52), _shl(b, 12)), m)
+  set s[3] to _and(_shr(b, 14), m)
+  set s[4] to _shr(b, 40)
+  set s[5] to 0
+  set s[6] to 0
+  set s[7] to 0
+  set s[8] to 0
+  set s[9] to 0
+  set s[10] to key[2]
+  set s[11] to key[3]
+  return 0
+end
+set _tls_r0 to _or(_shl(268435452, 32), 268435455)
+set _tls_r1 to _or(_shl(268435452, 32), 268435452)
+
+# Adds `n` bytes, filled up with zeros to whole blocks of 16.
+to _tls_poly with s p n
+  set m to 67108863
+  set r0 to s[0]
+  set r1 to s[1]
+  set r2 to s[2]
+  set r3 to s[3]
+  set r4 to s[4]
+  set s1 to r1 * 5
+  set s2 to r2 * 5
+  set s3 to r3 * 5
+  set s4 to r4 * 5
+  set h0 to s[5]
+  set h1 to s[6]
+  set h2 to s[7]
+  set h3 to s[8]
+  set h4 to s[9]
+  while n > 0
+    if n < 16
+      set q to s + 96
+      set q[0] to 0
+      set q[1] to 0
+      _tls_copy(q, p, n)
+      set p to q
+    end
+    set a to p[0]
+    set b to p[1]
+    set h0 to h0 + _and(a, m)
+    set h1 to h1 + _and(_shr(a, 26), m)
+    set h2 to h2 + _and(_or(_shr(a, 52), _shl(b, 12)), m)
+    set h3 to h3 + _and(_shr(b, 14), m)
+    set h4 to h4 + _or(_shr(b, 40), 16777216)
+    set d0 to h0 * r0 + h1 * s4 + h2 * s3 + h3 * s2 + h4 * s1
+    set d1 to h0 * r1 + h1 * r0 + h2 * s4 + h3 * s3 + h4 * s2 + _shr(d0, 26)
+    set d2 to h0 * r2 + h1 * r1 + h2 * r0 + h3 * s4 + h4 * s3 + _shr(d1, 26)
+    set d3 to h0 * r3 + h1 * r2 + h2 * r1 + h3 * r0 + h4 * s4 + _shr(d2, 26)
+    set d4 to h0 * r4 + h1 * r3 + h2 * r2 + h3 * r1 + h4 * r0 + _shr(d3, 26)
+    set h0 to _and(d0, m) + _shr(d4, 26) * 5
+    set h1 to _and(d1, m) + _shr(h0, 26)
+    set h0 to _and(h0, m)
+    set h2 to _and(d2, m)
+    set h3 to _and(d3, m)
+    set h4 to _and(d4, m)
+    set p to p + 16
+    set n to n - 16
+  end
+  set s[5] to h0
+  set s[6] to h1
+  set s[7] to h2
+  set s[8] to h3
+  set s[9] to h4
+  return 0
+end
+
+to _tls_poly_end with s out
+  set m to 67108863
+  set h1 to s[6]
+  set h2 to s[7] + _shr(h1, 26)
+  set h3 to s[8] + _shr(h2, 26)
+  set h4 to s[9] + _shr(h3, 26)
+  set h0 to s[5] + _shr(h4, 26) * 5
+  set h1 to _and(h1, m) + _shr(h0, 26)
+  set h0 to _and(h0, m)
+  set h2 to _and(h2, m) + _shr(h1, 26)
+  set h1 to _and(h1, m)
+  set h3 to _and(h3, m) + _shr(h2, 26)
+  set h2 to _and(h2, m)
+  set h4 to _and(h4, m) + _shr(h3, 26)
+  set h3 to _and(h3, m)
+  # the same minus 2^130 - 5, taken when that is not below 0
+  set g0 to h0 + 5
+  set g1 to h1 + _shr(g0, 26)
+  set g2 to h2 + _shr(g1, 26)
+  set g3 to h3 + _shr(g2, 26)
+  set g4 to h4 + _shr(g3, 26) - 67108864
+  set keep to 0 - _shr(g4, 63)
+  set take to _xor(keep, 0 - 1)
+  set h0 to _or(_and(h0, keep), _and(_and(g0, m), take))
+  set h1 to _or(_and(h1, keep), _and(_and(g1, m), take))
+  set h2 to _or(_and(h2, keep), _and(_and(g2, m), take))
+  set h3 to _or(_and(h3, keep), _and(_and(g3, m), take))
+  set h4 to _or(_and(h4, keep), _and(g4, take))
+  set a to _or(_or(h0, _shl(h1, 26)), _shl(h2, 52))
+  set b to _or(_or(_shr(h2, 12), _shl(h3, 14)), _shl(h4, 40))
+  # two sums of 64 bits, by halves
+  set c to _and(a, _tls_m32) + _and(s[10], _tls_m32)
+  set d to _shr(a, 32) + _shr(s[10], 32) + _shr(c, 32)
+  set out[0] to _or(_and(c, _tls_m32), _shl(d, 32))
+  set out[1] to b + s[11] + _shr(d, 32)
+  return 0
+end
+
+# ── AES ─────────────────────────────────────────────────────────────────
+# Four blocks at a time, without tables: word k of `q` holds bit k of all 64
+# bytes, so the S-box is a circuit (by Boyar and Peralta) and takes the same time
+# for every key and text.
+
+to _tls_repeat with v
+  set v to _or(v, _shl(v, 16))
+  return _or(v, _shl(v, 32))
+end
+set _tls_s1 to _or(_shl(11141290, 32), 11141290)
+set _tls_s2 to _or(_shl(52428, 32), 52428)
+set _tls_s3 to _shl(252645135, 4)
+set _tls_b1 to _tls_repeat(4369)
+set _tls_b2 to _tls_repeat(8738)
+set _tls_b4 to _tls_repeat(17476)
+set _tls_b8 to _tls_repeat(34952)
+set _tls_b3 to _tls_repeat(13107)
+set _tls_b7 to _tls_repeat(30583)
+set _tls_row1 to _tls_repeat(8736)
+set _tls_row1w to _tls_repeat(2)
+set _tls_row2 to _tls_repeat(17408)
+set _tls_row2w to _tls_repeat(68)
+set _tls_row3 to _tls_repeat(32768)
+set _tls_row3w to _tls_repeat(2184)
+
+# bits <-> bytes inside each word
+to _tls_bits with q
+  set i to 0
+  while i < 8
+    set x to q[i]
+    set t to _and(_xor(x, _shr(x, 7)), _tls_s1)
+    set x to _xor(_xor(x, t), _shl(t, 7))
+    set t to _and(_xor(x, _shr(x, 14)), _tls_s2)
+    set x to _xor(_xor(x, t), _shl(t, 14))
+    set t to _and(_xor(x, _shr(x, 28)), _tls_s3)
+    set q[i] to _xor(_xor(x, t), _shl(t, 28))
+    set i to i + 1
+  end
+  return 0
+end
+
+# bytes <-> words
+to _tls_bytes with q
+  set i to 0
+  while i < 8
+    set j to i + 1
+    set t to _and(_xor(_shr(q[i], 8), q[j]), _tls_m8)
+    set q[j] to _xor(q[j], t)
+    set q[i] to _xor(q[i], _shl(t, 8))
+    set i to i + 2
+  end
+  set k to 0
+  while k < 4
+    set i to k + _and(k, 2)
+    set j to i + 2
+    set t to _and(_xor(_shr(q[i], 16), q[j]), _tls_m16)
+    set q[j] to _xor(q[j], t)
+    set q[i] to _xor(q[i], _shl(t, 16))
+    set k to k + 1
+  end
+  set i to 0
+  while i < 4
+    set j to i + 4
+    set t to _and(_xor(_shr(q[i], 32), q[j]), _tls_m32)
+    set q[j] to _xor(q[j], t)
+    set q[i] to _xor(q[i], _shl(t, 32))
+    set i to i + 1
+  end
+  return 0
+end
+
+to _tls_box with q
+  set x0 to q[7]
+  set x1 to q[6]
+  set x2 to q[5]
+  set x3 to q[4]
+  set x4 to q[3]
+  set x5 to q[2]
+  set x6 to q[1]
+  set x7 to q[0]
+  set y14 to _xor(x3, x5)
+  set y13 to _xor(x0, x6)
+  set y9 to _xor(x0, x3)
+  set y8 to _xor(x0, x5)
+  set t0 to _xor(x1, x2)
+  set y1 to _xor(t0, x7)
+  set y4 to _xor(y1, x3)
+  set y12 to _xor(y13, y14)
+  set y2 to _xor(y1, x0)
+  set y5 to _xor(y1, x6)
+  set y3 to _xor(y5, y8)
+  set t1 to _xor(x4, y12)
+  set y15 to _xor(t1, x5)
+  set y20 to _xor(t1, x1)
+  set y6 to _xor(y15, x7)
+  set y10 to _xor(y15, t0)
+  set y11 to _xor(y20, y9)
+  set y7 to _xor(x7, y11)
+  set y17 to _xor(y10, y11)
+  set y19 to _xor(y10, y8)
+  set y16 to _xor(t0, y11)
+  set y21 to _xor(y13, y16)
+  set y18 to _xor(x0, y16)
+  set t2 to _and(y12, y15)
+  set t3 to _and(y3, y6)
+  set t4 to _xor(t3, t2)
+  set t5 to _and(y4, x7)
+  set t6 to _xor(t5, t2)
+  set t7 to _and(y13, y16)
+  set t8 to _and(y5, y1)
+  set t9 to _xor(t8, t7)
+  set t10 to _and(y2, y7)
+  set t11 to _xor(t10, t7)
+  set t12 to _and(y9, y11)
+  set t13 to _and(y14, y17)
+  set t14 to _xor(t13, t12)
+  set t15 to _and(y8, y10)
+  set t16 to _xor(t15, t12)
+  set t17 to _xor(t4, t14)
+  set t18 to _xor(t6, t16)
+  set t19 to _xor(t9, t14)
+  set t20 to _xor(t11, t16)
+  set t21 to _xor(t17, y20)
+  set t22 to _xor(t18, y19)
+  set t23 to _xor(t19, y21)
+  set t24 to _xor(t20, y18)
+  set t25 to _xor(t21, t22)
+  set t26 to _and(t21, t23)
+  set t27 to _xor(t24, t26)
+  set t28 to _and(t25, t27)
+  set t29 to _xor(t28, t22)
+  set t30 to _xor(t23, t24)
+  set t31 to _xor(t22, t26)
+  set t32 to _and(t31, t30)
+  set t33 to _xor(t32, t24)
+  set t34 to _xor(t23, t33)
+  set t35 to _xor(t27, t33)
+  set t36 to _and(t24, t35)
+  set t37 to _xor(t36, t34)
+  set t38 to _xor(t27, t36)
+  set t39 to _and(t29, t38)
+  set t40 to _xor(t25, t39)
+  set t41 to _xor(t40, t37)
+  set t42 to _xor(t29, t33)
+  set t43 to _xor(t29, t40)
+  set t44 to _xor(t33, t37)
+  set t45 to _xor(t42, t41)
+  set z0 to _and(t44, y15)
+  set z1 to _and(t37, y6)
+  set z2 to _and(t33, x7)
+  set z3 to _and(t43, y16)
+  set z4 to _and(t40, y1)
+  set z5 to _and(t29, y7)
+  set z6 to _and(t42, y11)
+  set z7 to _and(t45, y17)
+  set z8 to _and(t41, y10)
+  set z9 to _and(t44, y12)
+  set z10 to _and(t37, y3)
+  set z11 to _and(t33, y4)
+  set z12 to _and(t43, y13)
+  set z13 to _and(t40, y5)
+  set z14 to _and(t29, y2)
+  set z15 to _and(t42, y9)
+  set z16 to _and(t45, y14)
+  set z17 to _and(t41, y8)
+  set t46 to _xor(z15, z16)
+  set t47 to _xor(z10, z11)
+  set t48 to _xor(z5, z13)
+  set t49 to _xor(z9, z10)
+  set t50 to _xor(z2, z12)
+  set t51 to _xor(z2, z5)
+  set t52 to _xor(z7, z8)
+  set t53 to _xor(z0, z3)
+  set t54 to _xor(z6, z7)
+  set t55 to _xor(z16, z17)
+  set t56 to _xor(z12, t48)
+  set t57 to _xor(t50, t53)
+  set t58 to _xor(z4, t46)
+  set t59 to _xor(z3, t54)
+  set t60 to _xor(t46, t57)
+  set t61 to _xor(z14, t57)
+  set t62 to _xor(t52, t58)
+  set t63 to _xor(t49, t58)
+  set t64 to _xor(z4, t59)
+  set t65 to _xor(t61, t62)
+  set t66 to _xor(z1, t63)
+  set s0 to _xor(t59, t63)
+  set s6 to _xor(t56, _xor(t62, 0 - 1))
+  set s7 to _xor(t48, _xor(t60, 0 - 1))
+  set t67 to _xor(t64, t65)
+  set s3 to _xor(t53, t66)
+  set s4 to _xor(t51, t66)
+  set s5 to _xor(t47, t65)
+  set s1 to _xor(t64, _xor(s3, 0 - 1))
+  set s2 to _xor(t55, _xor(t67, 0 - 1))
+  set q[7] to s0
+  set q[6] to s1
+  set q[5] to s2
+  set q[4] to s3
+  set q[3] to s4
+  set q[2] to s5
+  set q[1] to s6
+  set q[0] to s7
+  return 0
+end
+
+to _tls_rows with q
+  set k to 0
+  while k < 8
+    set x to q[k]
+    set y to _or(_and(x, _tls_b1), _or(_shr(_and(x, _tls_row1), 4), _shl(_and(x, _tls_row1w), 12)))
+    set y to _or(y, _or(_shr(_and(x, _tls_row2), 8), _shl(_and(x, _tls_row2w), 8)))
+    set q[k] to _or(y, _or(_shr(_and(x, _tls_row3), 12), _shl(_and(x, _tls_row3w), 4)))
+    set k to k + 1
+  end
+  return 0
+end
+
+# Mixes the columns and adds the round key.
+to _tls_mix with q key
+  set x to q[7]
+  set last to _xor(x, _or(_and(_shr(x, 1), _tls_b7), _shl(_and(x, _tls_b1), 3)))
+  set before to 0
+  set k to 0
+  while k < 8
+    set x to q[k]
+    set b to _or(_and(_shr(x, 1), _tls_b7), _shl(_and(x, _tls_b1), 3))
+    set c to _xor(x, b)
+    set d to _or(_and(_shr(c, 2), _tls_b3), _shl(_and(c, _tls_b3), 2))
+    set v to _xor(_xor(_xor(b, d), before), key[k])
+    if k is 0 or k is 1 or k is 3 or k is 4
+      set v to _xor(v, last)
+    end
+    set q[k] to v
+    set before to c
+    set k to k + 1
+  end
+  return 0
+end
+
+# Encrypts the 64 bytes at `q`.
+to _tls_aes with keys rounds q
+  _tls_bits(q)
+  _tls_bytes(q)
+  set k to 0
+  while k < 8
+    set q[k] to _xor(q[k], keys[k])
+    set k to k + 1
+  end
+  set i to 1
+  while i < rounds
+    _tls_box(q)
+    _tls_rows(q)
+    _tls_mix(q, keys + i * 64)
+    set i to i + 1
+  end
+  _tls_box(q)
+  _tls_rows(q)
+  set keys to keys + rounds * 64
+  set k to 0
+  while k < 8
+    set q[k] to _xor(q[k], keys[k])
+    set k to k + 1
+  end
+  _tls_bytes(q)
+  _tls_bits(q)
+  return 0
+end
+
+# Round keys from a key of 16 or 32 bytes; answers how many rounds there are.
+to _tls_aes_keys with keys key n z
+  set q to z + 2176
+  set w to z + 1024
+  set count to n / 4
+  set rounds to count + 6
+  set i to 0
+  while i < count
+    set v to key[i / 2]
+    if i % 2 is 1
+      set v to _shr(v, 32)
+    end
+    set w[i] to _and(v, _tls_m32)
+    set i to i + 1
+  end
+  set r to 1
+  while i < rounds * 4 + 4
+    set v to w[i - 1]
+    if i % count is 0 or (count is 8 and i % 8 is 4)
+      if i % count is 0
+        set v to _and(_or(_shr(v, 8), _shl(v, 24)), _tls_m32)
+      end
+      _tls_clear(q, 8)
+      set q[0] to v
+      _tls_bits(q)
+      _tls_bytes(q)
+      _tls_box(q)
+      _tls_bytes(q)
+      _tls_bits(q)
+      set v to _and(q[0], _tls_m32)
+      if i % count is 0
+        set v to _xor(v, r)
+        set r to r * 2
+        if r is 256
+          set r to 27
+        end
+      end
+    end
+    set w[i] to _xor(v, w[i - count])
+    set i to i + 1
+  end
+  set i to 0
+  while i <= rounds
+    set a to _or(w[i * 4], _shl(w[i * 4 + 1], 32))
+    set b to _or(w[i * 4 + 2], _shl(w[i * 4 + 3], 32))
+    set k to 0
+    while k < 8
+      set q[k] to a
+      set q[k + 1] to b
+      set k to k + 2
+    end
+    _tls_bits(q)
+    _tls_bytes(q)
+    _tls_copy(keys + i * 64, q, 64)
+    set i to i + 1
+  end
+  return rounds
+end
+
+# ── GHASH ───────────────────────────────────────────────────────────────
+# Multiplies without carries by leaving holes between the bits (as BearSSL does).
+
+to _tls_clmul with x y
+  set x0 to _and(x, _tls_b1)
+  set x1 to _and(x, _tls_b2)
+  set x2 to _and(x, _tls_b4)
+  set x3 to _and(x, _tls_b8)
+  set y0 to _and(y, _tls_b1)
+  set y1 to _and(y, _tls_b2)
+  set y2 to _and(y, _tls_b4)
+  set y3 to _and(y, _tls_b8)
+  set a to _and(_xor(_xor(x0 * y0, x1 * y3), _xor(x2 * y2, x3 * y1)), _tls_b1)
+  set b to _and(_xor(_xor(x0 * y1, x1 * y0), _xor(x2 * y3, x3 * y2)), _tls_b2)
+  set c to _and(_xor(_xor(x0 * y2, x1 * y1), _xor(x2 * y0, x3 * y3)), _tls_b4)
+  set d to _and(_xor(_xor(x0 * y3, x1 * y2), _xor(x2 * y1, x3 * y0)), _tls_b8)
+  return _or(_or(a, b), _or(c, d))
+end
+
+set _tls_n1 to _tls_repeat(21845)
+set _tls_n4 to _tls_repeat(3855)
+# All 64 bits in the opposite order.
+to _tls_mirror with v
+  set v to _or(_shl(_and(v, _tls_n1), 1), _and(_shr(v, 1), _tls_n1))
+  set v to _or(_shl(_and(v, _tls_b3), 2), _and(_shr(v, 2), _tls_b3))
+  set v to _or(_shl(_and(v, _tls_n4), 4), _and(_shr(v, 4), _tls_n4))
+  return _tls_turn(v)
+end
+
+# h: [0, 1 the key, low half first | 2 both | 3, 4, 5 the same mirrored]; the sum
+# is y[0] (low) and y[1].
+to _tls_ghash with h y p n
+  set h0 to h[0]
+  set h1 to h[1]
+  set h2 to h[2]
+  set g0 to h[3]
+  set g1 to h[4]
+  set g2 to h[5]
+  set y0 to y[0]
+  set y1 to y[1]
+  while n > 0
+    if n < 16
+      set q to y + 16
+      set q[0] to 0
+      set q[1] to 0
+      _tls_copy(q, p, n)
+      set p to q
+    end
+    set y1 to _xor(y1, _tls_turn(p[0]))
+    set y0 to _xor(y0, _tls_turn(p[1]))
+    set m0 to _tls_mirror(y0)
+    set m1 to _tls_mirror(y1)
+    set a0 to _tls_clmul(y0, h0)
+    set a1 to _tls_clmul(y1, h1)
+    set a2 to _tls_clmul(_xor(y0, y1), h2)
+    set b0 to _tls_clmul(m0, g0)
+    set b1 to _tls_clmul(m1, g1)
+    set b2 to _tls_clmul(_xor(m0, m1), g2)
+    set a2 to _xor(a2, _xor(a0, a1))
+    set b2 to _xor(b2, _xor(b0, b1))
+    set b0 to _shr(_tls_mirror(b0), 1)
+    set b1 to _shr(_tls_mirror(b1), 1)
+    set b2 to _shr(_tls_mirror(b2), 1)
+    set v1 to _xor(b0, a2)
+    set v2 to _xor(a1, b2)
+    set v3 to _or(_shl(b1, 1), _shr(v2, 63))
+    set v2 to _or(_shl(v2, 1), _shr(v1, 63))
+    set v1 to _or(_shl(v1, 1), _shr(a0, 63))
+    set v0 to _shl(a0, 1)
+    set v2 to _xor(_xor(v2, v0), _xor(_xor(_shr(v0, 1), _shr(v0, 2)), _shr(v0, 7)))
+    set v1 to _xor(v1, _xor(_xor(_shl(v0, 63), _shl(v0, 62)), _shl(v0, 57)))
+    set v3 to _xor(_xor(v3, v1), _xor(_xor(_shr(v1, 1), _shr(v1, 2)), _shr(v1, 7)))
+    set y0 to _xor(v2, _xor(_xor(_shl(v1, 63), _shl(v1, 62)), _shl(v1, 57)))
+    set y1 to v3
+    set p to p + 16
+    set n to n - 16
+  end
+  set y[0] to y0
+  set y[1] to y1
+  return 0
+end
+
+# ── encrypting with a tag ───────────────────────────────────────────────
+# One direction of a connection, `d`: [0 rounds of AES, or 0 for ChaCha20 | 1 how
+# many records went by | 2, 3 what the nonce is made from | 4-11 the ChaCha20 key |
+# 4-9 the GHASH key | 16-135 the AES round keys].
+
+to _tls_key with d kind key iv z
+  _tls_clear(d, 136)
+  _tls_copy(d + 16, iv, 12)
+  if kind is 3
+    set i to 0
+    while i < 4
+      set d[i * 2 + 4] to _and(key[i], _tls_m32)
+      set d[i * 2 + 5] to _shr(key[i], 32)
+      set i to i + 1
+    end
+    return 0
+  end
+  set d[0] to _tls_aes_keys(d + 128, key, kind * 16, z)
+  set q to z + 2176
+  _tls_clear(q, 8)
+  _tls_aes(d + 128, d[0], q)
+  set d[5] to _tls_turn(q[0])
+  set d[4] to _tls_turn(q[1])
+  set d[6] to _xor(d[4], d[5])
+  set d[7] to _tls_mirror(d[4])
+  set d[8] to _tls_mirror(d[5])
+  set d[9] to _xor(d[7], d[8])
+  return 0
+end
+
+# The nonce of the next record, at z + 2624.
+to _tls_nonce with d z
+  set o to z + 2624
+  set o[0] to d[2]
+  set o[1] to d[3]
+  set q to o + 4
+  set q[0] to _xor(q[0], _tls_turn(d[1]))
+  set d[1] to d[1] + 1
+  return o
+end
+
+# Encrypts or decrypts `n` bytes in place, from block 1 (ChaCha20) or 2 (AES) on.
+to _tls_stream with d nonce p n z
+  set key to d + 32
+  set keys to d + 128
+  set out to z + 2048
+  set rounds to d[0]
+  set count to 1
+  if rounds > 0
+    set count to 2
+  end
+  while n > 0
+    if rounds is 0
+      _tls_chacha(key, nonce, count, z)
+      set count to count + 1
+    else
+      set i to 0
+      while i < 8
+        set out[i] to nonce[0]
+        set out[i + 1] to _or(_and(nonce[1], _tls_m32), _tls_turn(count))
+        set count to count + 1
+        set i to i + 2
+      end
+      _tls_aes(keys, rounds, out)
+    end
+    if n >= 64
+      set i to 0
+      while i < 8
+        set p[i] to _xor(p[i], out[i])
+        set i to i + 1
+      end
+    else
+      set i to 0
+      while i < n
+        _tls_put(p, i, _xor(_tls_byte(p, i), _tls_byte(out, i)))
+        set i to i + 1
+      end
+    end
+    set p to p + 64
+    set n to n - 64
+  end
+  return 0
+end
+
+# The tag of `n` encrypted bytes and `an` bytes that are only signed, at z + 2592.
+to _tls_tag with d nonce p n extra an z
+  set s to z + 2400
+  set out to z + 2048
+  set tag to z + 2592
+  set ends to z + 2560
+  if d[0] is 0
+    _tls_chacha(d + 32, nonce, 0, z)
+    _tls_poly_start(s, out)
+    _tls_poly(s, extra, an)
+    _tls_poly(s, p, n)
+    set ends[0] to an
+    set ends[1] to n
+    _tls_poly(s, ends, 16)
+    _tls_poly_end(s, tag)
+    return tag
+  end
+  _tls_clear(s, 4)
+  _tls_ghash(d + 32, s, extra, an)
+  _tls_ghash(d + 32, s, p, n)
+  set ends[0] to _tls_turn(an * 8)
+  set ends[1] to _tls_turn(n * 8)
+  _tls_ghash(d + 32, s, ends, 16)
+  _tls_clear(out, 8)
+  set out[0] to nonce[0]
+  set out[1] to _or(_and(nonce[1], _tls_m32), _shl(1, 56))
+  _tls_aes(d + 128, d[0], out)
+  set tag[0] to _xor(_tls_turn(s[1]), out[0])
+  set tag[1] to _xor(_tls_turn(s[0]), out[1])
+  return tag
+end
+
+# Encrypts in place; the tag (16 bytes) follows.
+to _tls_seal with d nonce p n extra an z
+  _tls_stream(d, nonce, p, n, z)
+  _tls_copy(p + n, _tls_tag(d, nonce, p, n, extra, an, z), 16)
+  return n + 16
+end
+
+# Decrypts `n` bytes, tag included. How long the text is, or -1 when somebody
+# changed it.
+to _tls_unseal with d nonce p n extra an z
+  if n < 16
+    return 0 - 1
+  end
+  set n to n - 16
+  if _tls_same(_tls_tag(d, nonce, p, n, extra, an, z), p + n, 16) is 0
+    return 0 - 1
+  end
+  _tls_stream(d, nonce, p, n, z)
+  return n
+end
+
+# ── long numbers ────────────────────────────────────────────────────────
+# A long number is k pieces of 30 bits, the lowest first. A field `f` holds the
+# numbers below an odd one: [0 k | 1 where that number is | 2 -1 divided by it, in
+# 30 bits | 3 where R*R is | 4 where R is], R being 2^(30*k). `_tls_mul` answers
+# a * b / R (Montgomery's way), so numbers are kept multiplied by R.
+
+to _tls_limbs with d p n k
+  set v to 0
+  set w to 1
+  set i to 0
+  while i < k
+    while w < 1073741824 and n > 0
+      set n to n - 1
+      set v to v + _tls_byte(p, n) * w
+      set w to w * 256
+    end
+    set d[i] to _and(v, 1073741823)
+    set v to _shr(v, 30)
+    set w to max(1, _shr(w, 30))
+    set i to i + 1
+  end
+  return 0
+end
+
+to _tls_unlimbs with a k p n
+  set v to 0
+  set w to 1
+  set i to 0
+  while n > 0
+    if w < 256
+      if i < k
+        set v to v + a[i] * w
+      end
+      set i to i + 1
+      set w to w * 1073741824
+    end
+    set n to n - 1
+    _tls_put(p, n, _and(v, 255))
+    set v to _shr(v, 8)
+    set w to _shr(w, 8)
+  end
+  return 0
+end
+
+# d = t, or t minus the field's number when t is not below it. t has k + 1 pieces.
+to _tls_once with d t f
+  set k to f[0]
+  set m to f[1]
+  set s to t + k * 8 + 8
+  set b to 0
+  set i to 0
+  while i < k
+    set v to t[i] - m[i] - b
+    set s[i] to _and(v, 1073741823)
+    set b to _shr(v, 63)
+    set i to i + 1
+  end
+  set keep to 0 - _shr(t[k] - b, 63)
+  set i to 0
+  while i < k
+    set v to s[i]
+    set d[i] to _xor(v, _and(keep, _xor(v, t[i])))
+    set i to i + 1
+  end
+  return 0
+end
+
+to _tls_mul with d a b f z
+  set k to f[0]
+  set m to f[1]
+  set inv to f[2]
+  set t to z + 3200
+  set u to t - 8
+  set last to k - 1
+  _tls_clear(t, k + 1)
+  set i to 0
+  while i < k
+    set x to b[i]
+    set v to t[0] + a[0] * x
+    set q to _and(v * inv, 1073741823)
+    set c to _shr(v + q * m[0], 30)
+    set j to 1
+    while j < k
+      set v to t[j] + a[j] * x + q * m[j] + c
+      set u[j] to _and(v, 1073741823)
+      set c to _shr(v, 30)
+      set j to j + 1
+    end
+    set v to t[k] + c
+    set t[last] to _and(v, 1073741823)
+    set t[k] to _shr(v, 30)
+    set i to i + 1
+  end
+  return _tls_once(d, t, f)
+end
+
+to _tls_add with d a b f z
+  set k to f[0]
+  set t to z + 3200
+  set c to 0
+  set i to 0
+  while i < k
+    set v to a[i] + b[i] + c
+    set t[i] to _and(v, 1073741823)
+    set c to _shr(v, 30)
+    set i to i + 1
+  end
+  set t[k] to c
+  return _tls_once(d, t, f)
+end
+
+to _tls_sub with d a b f z
+  set k to f[0]
+  set m to f[1]
+  set t to z + 3200
+  set c to 0
+  set i to 0
+  while i < k
+    set v to a[i] + m[i] - b[i] + c + 1073741824
+    set t[i] to _and(v, 1073741823)
+    set c to _shr(v, 30) - 1
+    set i to i + 1
+  end
+  set t[k] to c
+  return _tls_once(d, t, f)
+end
+
+# 1 when a < b
+to _tls_less with a b k
+  set c to 0
+  set i to 0
+  while i < k
+    set c to _shr(a[i] - b[i] - c, 63)
+    set i to i + 1
+  end
+  return c
+end
+
+# 1 when a is 0
+to _tls_zero with a k
+  set v to 0
+  set i to 0
+  while i < k
+    set v to _or(v, a[i])
+    set i to i + 1
+  end
+  return _shr(v - 1, 63)
+end
+
+to _tls_equal with a b k
+  set v to 0
+  set i to 0
+  while i < k
+    set v to _or(v, _xor(a[i], b[i]))
+    set i to i + 1
+  end
+  return _shr(v - 1, 63)
+end
+
+to _tls_move with d a k
+  set i to 0
+  while i < k
+    set d[i] to a[i]
+    set i to i + 1
+  end
+  return 0
+end
+
+# A field from the bytes of an odd number whose first byte is not 0.
+to _tls_field with p n z
+  set bits to n * 8
+  set top to _tls_byte(p, 0)
+  while top < 128
+    set top to top * 2
+    set bits to bits - 1
+  end
+  set k to (bits + 29) / 30
+  set f to _tls_room(z, 5 + 3 * k)
+  set m to f + 40
+  set one to m + k * 8
+  set rr to one + k * 8
+  set f[0] to k
+  set f[1] to m
+  set f[3] to rr
+  set f[4] to one
+  _tls_limbs(m, p, n, k)
+  set x to m[0]
+  set i to 0
+  while i < 4
+    set x to _and(x * (2 - m[0] * x), 1073741823)
+    set i to i + 1
+  end
+  set f[2] to _and(0 - x, 1073741823)
+  # R: the highest bit, doubled until it is there
+  set at to bits - 1
+  set w to 1
+  set i to 0
+  while i < at % 30
+    set w to w * 2
+    set i to i + 1
+  end
+  set i to at / 30
+  set one[i] to w
+  while at < 30 * k
+    _tls_add(one, one, one, f, z)
+    set at to at + 1
+  end
+  # R * 2^s, with s growing to 30 * k as its bits say
+  _tls_move(rr, one, k)
+  set bit to 4096
+  while bit > 0
+    _tls_mul(rr, rr, rr, f, z)
+    if _and(30 * k, bit) > 0
+      _tls_add(rr, rr, rr, f, z)
+    end
+    set bit to bit / 2
+  end
+  return f
+end
+
+# d = a^e; the exponent (bytes) is no secret. `a` is multiplied by R, and so is d.
+to _tls_power with d a e n f z
+  set mark to z[699]
+  set k to f[0]
+  set r to _tls_room(z, k)
+  _tls_move(r, f[4], k)
+  set i to 0
+  while i < n
+    set byte to _tls_byte(e, i)
+    set bit to 128
+    while bit > 0
+      _tls_mul(r, r, r, f, z)
+      if _and(byte, bit) > 0
+        _tls_mul(r, r, a, f, z)
+      end
+      set bit to bit / 2
+    end
+    set i to i + 1
+  end
+  _tls_move(d, r, k)
+  set z[699] to mark
+  return 0
+end
+
+# ── X25519 ──────────────────────────────────────────────────────────────
+
+set _tls_p25519 to _tls_hex("7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffed")
+set _tls_e25519 to _tls_hex("7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeb")
+
+to _tls_swap with a b k mask
+  set i to 0
+  while i < k
+    set v to _and(mask, _xor(a[i], b[i]))
+    set a[i] to _xor(a[i], v)
+    set b[i] to _xor(b[i], v)
+    set i to i + 1
+  end
+  return 0
+end
+
+# out = secret * point, 32 bytes each. 0 when the answer is 0, which only a
+# dishonest point gives.
+to _tls_x25519 with out secret point z
+  set mark to z[699]
+  set f to _tls_field(_tls_p25519, 32, z)
+  set k to 9
+  set s to _tls_room(z, 6)
+  set p to _tls_room(z, 90)
+  set i to 0
+  while i < 32
+    _tls_put(s, 31 - i, _tls_byte(point, i))
+    set i to i + 1
+  end
+  _tls_put(s, 0, _and(_tls_byte(s, 0), 127))
+  set x1 to p
+  set x2 to p + 72
+  set z2 to p + 144
+  set x3 to p + 216
+  set z3 to p + 288
+  set a to p + 360
+  set b to p + 432
+  set c to p + 504
+  set d to p + 576
+  set e to p + 648
+  _tls_limbs(x1, s, 32, k)
+  _tls_mul(x1, x1, f[3], f, z)
+  _tls_move(x3, x1, k)
+  _tls_move(x2, f[4], k)
+  _tls_move(z3, f[4], k)
+  _tls_copy(s, secret, 32)
+  _tls_put(s, 0, _and(_tls_byte(s, 0), 248))
+  _tls_put(s, 31, _or(_and(_tls_byte(s, 31), 127), 64))
+  set small to _tls_room(z, k)
+  set small[0] to 121665
+  _tls_mul(small, small, f[3], f, z)
+  set before to 0
+  set at to 31
+  while at >= 0
+    set byte to _shl(_tls_byte(s, at), 56)
+    set i to 0
+    while i < 8
+      set bit to _shr(byte, 63)
+      set byte to _shl(byte, 1)
+      if at < 31 or i > 0
+        set mask to 0 - _xor(bit, before)
+        set before to bit
+        _tls_swap(x2, x3, k, mask)
+        _tls_swap(z2, z3, k, mask)
+        _tls_add(a, x2, z2, f, z)
+        _tls_sub(b, x2, z2, f, z)
+        _tls_add(c, x3, z3, f, z)
+        _tls_sub(d, x3, z3, f, z)
+        _tls_mul(d, d, a, f, z)
+        _tls_mul(c, c, b, f, z)
+        _tls_add(x3, d, c, f, z)
+        _tls_mul(x3, x3, x3, f, z)
+        _tls_sub(z3, d, c, f, z)
+        _tls_mul(z3, z3, z3, f, z)
+        _tls_mul(z3, z3, x1, f, z)
+        _tls_mul(a, a, a, f, z)
+        _tls_mul(b, b, b, f, z)
+        _tls_mul(x2, a, b, f, z)
+        _tls_sub(e, a, b, f, z)
+        _tls_mul(z2, small, e, f, z)
+        _tls_add(z2, z2, a, f, z)
+        _tls_mul(z2, z2, e, f, z)
+      end
+      set i to i + 1
+    end
+    set at to at - 1
+  end
+  set mask to 0 - before
+  _tls_swap(x2, x3, k, mask)
+  _tls_swap(z2, z3, k, mask)
+  _tls_power(z2, z2, _tls_e25519, 32, f, z)
+  _tls_mul(x2, x2, z2, f, z)
+  _tls_clear(a, k)
+  set a[0] to 1
+  _tls_mul(x2, x2, a, f, z)
+  _tls_unlimbs(x2, k, s, 32)
+  set i to 0
+  while i < 32
+    _tls_put(out, 31 - i, _tls_byte(s, i))
+    set i to i + 1
+  end
+  set fine to 1 - _tls_zero(x2, k)
+  _tls_clear(z + mark * 8, z[699] - mark)
+  set z[699] to mark
+  return fine
+end
+
+# ── the curves P-256 and P-384 ──────────────────────────────────────────
+# A curve `c`: [0 its field | 1 b | 2 the point G | 3 the field of its order |
+# 4 bytes in a number | 5 room for sums | 6 the order in bytes]. A point is X, Y, Z,
+# all multiplied by R.
+
+# prime256v1: the number of its field, b, G and its order
+set _tls_p256 to _tls_hex("ffffffff00000001000000000000000000000000ffffffffffffffffffffffff" + "5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b" + "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296" + "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5" + "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551")
+# secp384r1: the number of its field, b, G and its order
+set _tls_p384 to _tls_hex("fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff" + "b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef" + "aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7" + "3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f" + "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973")
+
+to _tls_curve with size z
+  set from_ to _tls_p256
+  if size is 48
+    set from_ to _tls_p384
+  end
+  set c to _tls_room(z, 7)
+  set f to _tls_field(from_, size, z)
+  set k to f[0]
+  set c[0] to f
+  set c[4] to size
+  set b to _tls_room(z, k)
+  _tls_limbs(b, from_ + size, size, k)
+  _tls_mul(b, b, f[3], f, z)
+  set c[1] to b
+  set c[5] to _tls_room(z, k * 8)
+  set c[2] to _tls_point(c, from_ + size * 2, z)
+  set c[6] to from_ + size * 4
+  set c[3] to _tls_field(c[6], size, z)
+  return c
+end
+
+# A point from its two numbers, or 0 when it is not on the curve.
+to _tls_point with c p z
+  set f to c[0]
+  set k to f[0]
+  set size to c[4]
+  set r to _tls_room(z, k * 3)
+  set y to r + k * 8
+  set u to _tls_room(z, k)
+  set v to _tls_room(z, k)
+  _tls_limbs(r, p, size, k)
+  _tls_limbs(y, p + size, size, k)
+  if _tls_less(r, f[1], k) is 0 or _tls_less(y, f[1], k) is 0
+    return 0
+  end
+  _tls_mul(r, r, f[3], f, z)
+  _tls_mul(y, y, f[3], f, z)
+  _tls_move(y + k * 8, f[4], k)
+  # y * y = x * x * x - 3 * x + b
+  _tls_mul(u, r, r, f, z)
+  _tls_sub(u, u, f[4], f, z)
+  _tls_sub(u, u, f[4], f, z)
+  _tls_sub(u, u, f[4], f, z)
+  _tls_mul(u, u, r, f, z)
+  _tls_add(u, u, c[1], f, z)
+  _tls_mul(v, y, y, f, z)
+  if _tls_equal(u, v, k) is 0
+    return 0
+  end
+  return r
+end
+
+# r = p + q for any two points, equal ones and zero included (Renes, Costello and
+# Batina, algorithm 4).
+to _tls_sum with r p q c z
+  set f to c[0]
+  set k to f[0]
+  set w to k * 8
+  set b to c[1]
+  set t0 to c[5]
+  set t1 to t0 + w
+  set t2 to t1 + w
+  set t3 to t2 + w
+  set t4 to t3 + w
+  set x to t4 + w
+  set y to x + w
+  set o to y + w
+  _tls_mul(t0, p, q, f, z)
+  _tls_mul(t1, p + w, q + w, f, z)
+  _tls_mul(t2, p + w * 2, q + w * 2, f, z)
+  _tls_add(t3, p, p + w, f, z)
+  _tls_add(t4, q, q + w, f, z)
+  _tls_mul(t3, t3, t4, f, z)
+  _tls_add(t4, t0, t1, f, z)
+  _tls_sub(t3, t3, t4, f, z)
+  _tls_add(t4, p + w, p + w * 2, f, z)
+  _tls_add(x, q + w, q + w * 2, f, z)
+  _tls_mul(t4, t4, x, f, z)
+  _tls_add(x, t1, t2, f, z)
+  _tls_sub(t4, t4, x, f, z)
+  _tls_add(x, p, p + w * 2, f, z)
+  _tls_add(y, q, q + w * 2, f, z)
+  _tls_mul(x, x, y, f, z)
+  _tls_add(y, t0, t2, f, z)
+  _tls_sub(y, x, y, f, z)
+  _tls_mul(o, b, t2, f, z)
+  _tls_sub(x, y, o, f, z)
+  _tls_add(o, x, x, f, z)
+  _tls_add(x, x, o, f, z)
+  _tls_sub(o, t1, x, f, z)
+  _tls_add(x, t1, x, f, z)
+  _tls_mul(y, b, y, f, z)
+  _tls_add(t1, t2, t2, f, z)
+  _tls_add(t2, t1, t2, f, z)
+  _tls_sub(y, y, t2, f, z)
+  _tls_sub(y, y, t0, f, z)
+  _tls_add(t1, y, y, f, z)
+  _tls_add(y, t1, y, f, z)
+  _tls_add(t1, t0, t0, f, z)
+  _tls_add(t0, t1, t0, f, z)
+  _tls_sub(t0, t0, t2, f, z)
+  _tls_mul(t1, t4, y, f, z)
+  _tls_mul(t2, t0, y, f, z)
+  _tls_mul(y, x, o, f, z)
+  _tls_add(y, y, t2, f, z)
+  _tls_mul(x, t3, x, f, z)
+  _tls_sub(x, x, t1, f, z)
+  _tls_mul(o, t4, o, f, z)
+  _tls_mul(t1, t3, t0, f, z)
+  _tls_add(o, o, t1, f, z)
+  _tls_move(r, x, k * 3)
+  return 0
+end
+
+# The first number of secret * point as bytes. The secret is below the order.
+to _tls_times with out secret point c z
+  set f to c[0]
+  set k to f[0]
+  set size to c[4]
+  set r to _tls_room(z, k * 3)
+  set t to _tls_room(z, k * 3)
+  _tls_move(r + k * 8, f[4], k)
+  set at to 0
+  while at < size
+    set byte to _shl(_tls_byte(secret, at), 56)
+    set i to 0
+    while i < 8
+      _tls_sum(r, r, r, c, z)
+      _tls_sum(t, r, point, c, z)
+      set mask to 0 - _shr(byte, 63)
+      set byte to _shl(byte, 1)
+      set j to 0
+      while j < k * 3
+        set r[j] to _xor(r[j], _and(mask, _xor(r[j], t[j])))
+        set j to j + 1
+      end
+      set i to i + 1
+    end
+    set at to at + 1
+  end
+  _tls_flat(out, r, c, z)
+  return 0
+end
+
+# X / Z and Y / Z as bytes
+to _tls_flat with out r c z
+  set f to c[0]
+  set k to f[0]
+  set size to c[4]
+  set e to _tls_room(z, 7)
+  set from_ to _tls_p256
+  if size is 48
+    set from_ to _tls_p384
+  end
+  _tls_copy(e, from_, size)
+  _tls_put(e, size - 1, _tls_byte(e, size - 1) - 2)
+  set v to _tls_room(z, k)
+  set one to _tls_room(z, k)
+  set one[0] to 1
+  _tls_power(v, r + k * 16, e, size, f, z)
+  _tls_mul(v, v, one, f, z)
+  _tls_mul(one, r, v, f, z)
+  _tls_unlimbs(one, k, out, size)
+  _tls_mul(one, r + k * 8, v, f, z)
+  _tls_unlimbs(one, k, out + size, size)
+  return 0
+end
+
+# 1 when (r, s), two numbers in bytes, signs the digest for the public `point`.
+to _tls_ecdsa with c point r s digest dn z
+  set mark to z[699]
+  set f to c[0]
+  set o to c[3]
+  set k to f[0]
+  set size to c[4]
+  set a to _tls_room(z, k)
+  set b to _tls_room(z, k)
+  set e to _tls_room(z, k)
+  set v to _tls_room(z, k)
+  set u1 to _tls_room(z, 7)
+  set u2 to _tls_room(z, 7)
+  _tls_limbs(a, r, size, k)
+  _tls_limbs(b, s, size, k)
+  if _tls_zero(a, k) or _tls_zero(b, k) or _tls_less(a, o[1], k) is 0 or _tls_less(b, o[1], k) is 0
+    set z[699] to mark
+    return 0
+  end
+  _tls_limbs(e, digest, min(dn, size), k)
+  _tls_copy(u1, c[6], size)
+  _tls_put(u1, size - 1, _tls_byte(u1, size - 1) - 2)
+  _tls_mul(b, b, o[3], o, z)
+  _tls_power(b, b, u1, size, o, z)
+  _tls_mul(v, e, b, o, z)
+  _tls_unlimbs(v, k, u1, size)
+  _tls_mul(v, a, b, o, z)
+  _tls_unlimbs(v, k, u2, size)
+  set both to _tls_room(z, k * 3)
+  set g to c[2]
+  _tls_sum(both, g, point, c, z)
+  set p to _tls_room(z, k * 3)
+  _tls_move(p + k * 8, f[4], k)
+  set at to 0
+  while at < size
+    set x to _tls_byte(u1, at)
+    set y to _tls_byte(u2, at)
+    set bit to 128
+    while bit > 0
+      _tls_sum(p, p, p, c, z)
+      if _and(x, bit) > 0
+        if _and(y, bit) > 0
+          _tls_sum(p, p, both, c, z)
+        else
+          _tls_sum(p, p, g, c, z)
+        end
+      else
+        if _and(y, bit) > 0
+          _tls_sum(p, p, point, c, z)
+        end
+      end
+      set bit to bit / 2
+    end
+    set at to at + 1
+  end
+  set fine to 0
+  set pz to p + k * 16
+  if _tls_zero(pz, k) is 0
+    # X = r * Z, or (r + order) * Z when that is still below the field's number
+    _tls_mul(e, a, f[3], f, z)
+    _tls_mul(e, e, pz, f, z)
+    set fine to _tls_equal(e, p, k)
+    if fine is 0
+      set m to o[1]
+      set carry to 0
+      set i to 0
+      while i < k
+        set x to a[i] + m[i] + carry
+        set a[i] to _and(x, 1073741823)
+        set carry to _shr(x, 30)
+        set i to i + 1
+      end
+      if _tls_less(a, f[1], k)
+        _tls_mul(e, a, f[3], f, z)
+        _tls_mul(e, e, pz, f, z)
+        set fine to _tls_equal(e, p, k)
+      end
+    end
+  end
+  set z[699] to mark
+  return fine
+end
+
+# ── RSA signatures ──────────────────────────────────────────────────────
+
+# signature^e as `n` bytes at `out`; 0 when the key or signature cannot be right.
+to _tls_rsa with out m n e s sn z
+  if n < 256 or n > 512 or sn is not n or e < 3 or e % 2 is 0
+    return 0
+  end
+  if _tls_byte(m, 0) < 128 or _tls_byte(m, n - 1) % 2 is 0
+    return 0
+  end
+  set mark to z[699]
+  set f to _tls_field(m, n, z)
+  set k to f[0]
+  set a to _tls_room(z, k)
+  set r to _tls_room(z, k)
+  _tls_limbs(a, s, n, k)
+  set fine to _tls_less(a, f[1], k)
+  if fine
+    _tls_mul(a, a, f[3], f, z)
+    _tls_move(r, a, k)
+    set bit to 1
+    while bit <= e / 2
+      set bit to bit * 2
+    end
+    while bit > 1
+      set bit to bit / 2
+      _tls_mul(r, r, r, f, z)
+      if _and(e, bit) > 0
+        _tls_mul(r, r, a, f, z)
+      end
+    end
+    _tls_clear(a, k)
+    set a[0] to 1
+    _tls_mul(r, r, a, f, z)
+    _tls_unlimbs(r, k, out, n)
+  end
+  set z[699] to mark
+  return fine
+end
+
+set _tls_d32 to _tls_hex("3031300d060960864801650304020105000420")
+set _tls_d48 to _tls_hex("3041300d060960864801650304020205000430")
+set _tls_d64 to _tls_hex("3051300d060960864801650304020305000440")
+
+# The older way to pad (PKCS #1 v1.5): there is one right answer, so compare all.
+to _tls_rsa_old with m n e s sn digest size z
+  set mark to z[699]
+  set got to _tls_room(z, 66)
+  set want to _tls_room(z, 66)
+  set fine to _tls_rsa(got, m, n, e, s, sn, z)
+  if fine
+    set i to 0
+    while i < n
+      _tls_put(want, i, 255)
+      set i to i + 1
+    end
+    _tls_put(want, 0, 0)
+    _tls_put(want, 1, 1)
+    _tls_put(want, n - size - 20, 0)
+    set about to _tls_d32
+    if size is 48
+      set about to _tls_d48
+    end
+    if size is 64
+      set about to _tls_d64
+    end
+    _tls_copy(want + n - size - 19, about, 19)
+    _tls_copy(want + n - size, digest, size)
+    set fine to _tls_same(got, want, n)
+  end
+  set z[699] to mark
+  return fine
+end
+
+# The newer one (PSS), with a salt as long as the digest.
+to _tls_rsa_pss with m n e s sn digest size z
+  set mark to z[699]
+  set got to _tls_room(z, 66)
+  set w to _tls_room(z, 26)
+  set o to _tls_room(z, 9)
+  set fine to _tls_rsa(got, m, n, e, s, sn, z)
+  # keys have 8 * n bits here, so one bit at the start is not used
+  if fine and (_tls_byte(got, n - 1) is not 188 or _tls_byte(got, 0) > 127)
+    set fine to 0
+  end
+  if fine
+    set h to got + n - size - 1
+    set size_ to n - size - 1
+    # the mask over the first part
+    _tls_copy(w, h, size)
+    set count to 0
+    set at to 0
+    while at < size_
+      _tls_put_number(w, size, count, 4)
+      _tls_sha(size, w, size + 4, o, z)
+      set i to 0
+      while i < size and at < size_
+        _tls_put(got, at, _xor(_tls_byte(got, at), _tls_byte(o, i)))
+        set at to at + 1
+        set i to i + 1
+      end
+      set count to count + 1
+    end
+    _tls_put(got, 0, _and(_tls_byte(got, 0), 127))
+    set i to 0
+    while i < size_ - size - 1
+      if _tls_byte(got, i) is not 0
+        set fine to 0
+      end
+      set i to i + 1
+    end
+    if _tls_byte(got, i) is not 1
+      set fine to 0
+    end
+    _tls_clear(w, 26)
+    _tls_copy(w + 8, digest, size)
+    _tls_copy(w + 8 + size, got + i + 1, size)
+    _tls_sha(size, w, 8 + size * 2, o, z)
+    set fine to _and(fine, _tls_same(o, h, size))
+  end
+  set z[699] to mark
+  return fine
+end
+
+# ── reading what the other side sent ────────────────────────────────────
+# A reader: [0 where it is | 1 the end]. Reading past the end gives 0 and sets
+# z[698], which whoever started has to look at before using anything. Loops give
+# their readers' room back each time: how often they run is up to the other side.
+
+to _tls_reader with at n z
+  set r to _tls_room(z, 2)
+  set r[0] to at
+  set r[1] to at + n
+  return r
+end
+
+to _tls_left with r
+  return r[1] - r[0]
+end
+
+# A number of up to 4 bytes.
+to _tls_take with r n z
+  set at to r[0]
+  if at + n > r[1]
+    set z[698] to 1
+    set r[0] to r[1]
+    return 0
+  end
+  set r[0] to at + n
+  set v to 0
+  set i to 0
+  while i < n
+    set v to v * 256 + _tls_byte(at, i)
+    set i to i + 1
+  end
+  return v
+end
+
+# A reader for the next n bytes, which `r` skips.
+to _tls_next with r n z
+  if n < 0 or r[0] + n > r[1]
+    set z[698] to 1
+    set r[0] to r[1]
+    return _tls_reader(r[1], 0, z)
+  end
+  set p to _tls_reader(r[0], n, z)
+  set r[0] to r[0] + n
+  return p
+end
+
+# The same for a part whose length stands before it in `n` bytes.
+to _tls_part with r n z
+  set size to _tls_take(r, n, z)
+  return _tls_next(r, size, z)
+end
+
+# ── certificates: how they are written (DER) ────────────────────────────
+
+# The kind of the next thing, -1 at the end.
+to _tls_tagged with r
+  if r[0] >= r[1]
+    return 0 - 1
+  end
+  return _tls_byte(r[0], 0)
+end
+
+# A reader for the next thing, which must be of this kind.
+to _tls_der with r kind z
+  if _tls_take(r, 1, z) is not kind
+    set z[698] to 1
+  end
+  set n to _tls_take(r, 1, z)
+  if n > 127
+    if n < 129 or n > 131
+      set z[698] to 1
+      set n to 128
+    end
+    set n to _tls_take(r, n - 128, z)
+    if n < 128
+      set z[698] to 1
+    end
+  end
+  return _tls_next(r, n, z)
+end
+
+# 1 when the reader holds exactly these bytes.
+to _tls_is with r p n
+  if _tls_left(r) is not n
+    return 0
+  end
+  return _tls_same(r[0], p, n)
+end
+
+set _tls_o_rsa to _tls_hex("2a864886f70d010101")
+set _tls_o_ec to _tls_hex("2a8648ce3d0201")
+set _tls_o_p256 to _tls_hex("2a8648ce3d030107")
+set _tls_o_p384 to _tls_hex("2b81040022")
+set _tls_o_rsa_sign to _tls_hex("2a864886f70d0101")
+set _tls_o_ec_sign to _tls_hex("2a8648ce3d0403")
+set _tls_o_server to _tls_hex("2b06010505070301")
+set _tls_o_any to _tls_hex("551d2500")
+
+# Seconds since 1970 of a certificate's date.
+to _tls_date with r z
+  set kind to _tls_tagged(r)
+  set two to 1
+  if kind is 24
+    set two to 2
+  else
+    set kind to 23
+  end
+  set d to _tls_der(r, kind, z)
+  if _tls_left(d) is not 11 + two * 2
+    set z[698] to 1
+    return 0
+  end
+  set n to _tls_room(z, 7)
+  set i to 0
+  while i < 5 + two
+    set a to _tls_take(d, 1, z) - 48
+    set b to _tls_take(d, 1, z) - 48
+    if a < 0 or a > 9 or b < 0 or b > 9
+      set z[698] to 1
+    end
+    set n[i] to a * 10 + b
+    set i to i + 1
+  end
+  if _tls_take(d, 1, z) is not 90
+    set z[698] to 1
+  end
+  set year to n[0]
+  if two is 2
+    set year to year * 100 + n[1]
+  else
+    set year to year + 1900
+    if year < 1950
+      set year to year + 100
+    end
+  end
+  set n to n + two * 8
+  set month to n[0]
+  set day to n[1]
+  if month < 1 or month > 12 or day < 1 or day > 31 or n[2] > 23 or n[3] > 59 or n[4] > 60
+    set z[698] to 1
+    return 0
+  end
+  # years that start in March, so that the odd day comes last
+  if month < 3
+    set year to year - 1
+    set month to month + 12
+  end
+  set days to year * 365 + year / 4 - year / 100 + year / 400 + (153 * (month - 3) + 2) / 5 + day - 719469
+  return ((days * 24 + n[2]) * 60 + n[3]) * 60 + n[4]
+end
+
+# The digest size a signature uses, plus 100 for RSA and 200 for ECDSA; 0 unknown.
+to _tls_sign_kind with r z
+  set o to _tls_der(r, 6, z)
+  set n to _tls_left(o)
+  if n is 9 and _tls_same(o[0], _tls_o_rsa_sign, 8)
+    set v to _tls_byte(o[0], 8)
+    if v >= 11 and v <= 13
+      return 100 + 32 + (v - 11) * 16
+    end
+  end
+  if n is 8 and _tls_same(o[0], _tls_o_ec_sign, 7)
+    set v to _tls_byte(o[0], 7)
+    if v >= 2 and v <= 4
+      return 200 + 32 + (v - 2) * 16
+    end
+  end
+  return 0
+end
+
+# A certificate `x`: [0 its signed part, 1 how long | 2, 3 who vouches for it | 4, 5
+# who it is for | 6 its key: 0 unknown, 1 RSA, 2 P-256, 3 P-384 | 7, 8 the key |
+# 9 the exponent | 10 how it is signed | 11, 12 the signature | 13, 14 from when
+# until when | 15 may vouch for others | 16 over how many steps, -1 any | 17 what
+# the key is for, -1 not said | 18 good for servers | 19, 20 names | 21 has a rule
+# we do not know | 22, 23 limits on names | 24 version | 25, 26 all of it].
+# Answers 1, or 0 when it cannot be read.
+to _tls_certificate with x at n z
+  set mark to z[699]
+  set z[698] to 0
+  _tls_clear(x, 27)
+  set x[16] to 0 - 1
+  set x[17] to 0 - 1
+  set x[18] to 1
+  set x[25] to at
+  set x[26] to n
+  set r to _tls_reader(at, n, z)
+  set all_ to _tls_der(r, 48, z)
+  if _tls_left(r) is not 0
+    set z[698] to 1
+  end
+  set x[0] to all_[0]
+  set t to _tls_der(all_, 48, z)
+  set x[1] to all_[0] - x[0]
+  if _tls_tagged(t) is 160
+    set v to _tls_der(t, 160, z)
+    set v to _tls_der(v, 2, z)
+    set x[24] to _tls_take(v, 1, z)
+  end
+  _tls_der(t, 2, z)
+  set a to _tls_der(t, 48, z)
+  set sa to a[0]
+  set sn to _tls_left(a)
+  set x[10] to _tls_sign_kind(a, z)
+  set x[2] to t[0]
+  _tls_der(t, 48, z)
+  set x[3] to t[0] - x[2]
+  set v to _tls_der(t, 48, z)
+  set x[13] to _tls_date(v, z)
+  set x[14] to _tls_date(v, z)
+  set x[4] to t[0]
+  _tls_der(t, 48, z)
+  set x[5] to t[0] - x[4]
+  _tls_public(x, _tls_der(t, 48, z), z)
+  if _tls_tagged(t) is 129
+    _tls_der(t, 129, z)
+  end
+  if _tls_tagged(t) is 130
+    _tls_der(t, 130, z)
+  end
+  if _tls_tagged(t) is 163
+    set v to _tls_der(t, 163, z)
+    set v to _tls_der(v, 48, z)
+    set here to z[699]
+    while _tls_left(v) > 0
+      _tls_extension(x, _tls_der(v, 48, z), z)
+      set z[699] to here
+    end
+  end
+  if _tls_left(t) is not 0
+    set z[698] to 1
+  end
+  # how it is signed stands outside too, and must be the same
+  set a to _tls_der(all_, 48, z)
+  if _tls_is(a, sa, sn) is 0
+    set z[698] to 1
+  end
+  set v to _tls_der(all_, 3, z)
+  if _tls_take(v, 1, z) is not 0 or _tls_left(all_) is not 0
+    set z[698] to 1
+  end
+  set x[11] to v[0]
+  set x[12] to _tls_left(v)
+  set z[699] to mark
+  return 1 - z[698]
+end
+
+to _tls_public with x r z
+  set a to _tls_der(r, 48, z)
+  set b to _tls_der(r, 3, z)
+  if _tls_take(b, 1, z) is not 0
+    set z[698] to 1
+  end
+  set o to _tls_der(a, 6, z)
+  if _tls_is(o, _tls_o_rsa, 9)
+    set b to _tls_der(b, 48, z)
+    set m to _tls_der(b, 2, z)
+    if _tls_left(m) > 0 and _tls_byte(m[0], 0) is 0
+      _tls_take(m, 1, z)
+    end
+    set e to _tls_der(b, 2, z)
+    set x[7] to m[0]
+    set x[8] to _tls_left(m)
+    if _tls_left(e) > 0 and _tls_left(e) < 5
+      set x[9] to _tls_take(e, _tls_left(e), z)
+      set x[6] to 1
+    end
+    return 0
+  end
+  if _tls_is(o, _tls_o_ec, 7)
+    set o to _tls_der(a, 6, z)
+    set size to 0
+    if _tls_is(o, _tls_o_p256, 8)
+      set size to 32
+      set x[6] to 2
+    end
+    if _tls_is(o, _tls_o_p384, 5)
+      set size to 48
+      set x[6] to 3
+    end
+    if size > 0
+      if _tls_take(b, 1, z) is not 4 or _tls_left(b) is not size * 2
+        set z[698] to 1
+      end
+      set x[7] to b[0]
+      set x[8] to size
+    end
+  end
+  return 0
+end
+
+to _tls_extension with x r z
+  set o to _tls_der(r, 6, z)
+  set must to 0
+  if _tls_tagged(r) is 1
+    set b to _tls_der(r, 1, z)
+    set must to _tls_take(b, 1, z) > 0
+  end
+  set v to _tls_der(r, 4, z)
+  set kind to 0
+  if _tls_left(o) is 3 and _tls_byte(o[0], 0) is 85 and _tls_byte(o[0], 1) is 29
+    set kind to _tls_byte(o[0], 2)
+  end
+  if kind is 17
+    set v to _tls_der(v, 48, z)
+    set x[19] to v[0]
+    set x[20] to _tls_left(v)
+    return 0
+  end
+  if kind is 19
+    set v to _tls_der(v, 48, z)
+    if _tls_tagged(v) is 1
+      set b to _tls_der(v, 1, z)
+      set x[15] to _tls_take(b, 1, z) > 0
+    end
+    if _tls_tagged(v) is 2
+      set b to _tls_der(v, 2, z)
+      set x[16] to _tls_take(b, 1, z)
+      if _tls_left(b) > 0
+        set z[698] to 1
+      end
+    end
+    return 0
+  end
+  if kind is 15
+    set b to _tls_der(v, 3, z)
+    _tls_take(b, 1, z)
+    set x[17] to 0
+    if _tls_left(b) > 0
+      set x[17] to _tls_take(b, 1, z)
+    end
+    return 0
+  end
+  if kind is 37
+    set v to _tls_der(v, 48, z)
+    set x[18] to 0
+    set here to z[699]
+    while _tls_left(v) > 0
+      set z[699] to here
+      set b to _tls_der(v, 6, z)
+      if _tls_is(b, _tls_o_server, 8) or _tls_is(b, _tls_o_any, 4)
+        set x[18] to 1
+      end
+    end
+    return 0
+  end
+  if kind is 30
+    set v to _tls_der(v, 48, z)
+    set x[22] to v[0]
+    set x[23] to _tls_left(v)
+    return 0
+  end
+  # what a certificate promises (policies) is no rule for us
+  if must and kind is not 32
+    set x[21] to 1
+  end
+  return 0
+end
+
+# ── certificates: whether to trust them ─────────────────────────────────
+# Who we look for, `who`: [0 a name's bytes in small letters | 1 how many | 2 four
+# bytes of an address, or 0].
+
+to _tls_small with b
+  if b >= 65 and b <= 90
+    return b + 32
+  end
+  return b
+end
+
+# 1 when the last n bytes of the name are these, whatever the case.
+to _tls_ends with who p n
+  set from_ to who[1] - n
+  if from_ < 0
+    return 0
+  end
+  set i to 0
+  while i < n
+    if _tls_byte(who[0], from_ + i) is not _tls_small(_tls_byte(p, i))
+      return 0
+    end
+    set i to i + 1
+  end
+  return 1
+end
+
+# 1 when the certificate names who we look for. "*" stands for one first part.
+to _tls_named with x who z
+  set r to _tls_reader(x[19], x[20], z)
+  set here to z[699]
+  while _tls_left(r) > 0
+    set z[699] to here
+    set kind to _tls_tagged(r)
+    set v to _tls_der(r, kind, z)
+    set n to _tls_left(v)
+    if kind is 135 and n is 4 and who[2] is not 0
+      if _tls_same(v[0], who[2], 4)
+        return 1
+      end
+    end
+    if kind is 130 and n > 0 and who[2] is 0
+      if n is who[1] and _tls_ends(who, v[0], n)
+        return 1
+      end
+      if n > 3 and _tls_byte(v[0], 0) is 42 and _tls_byte(v[0], 1) is 46
+        set first to 0
+        while first < who[1] and _tls_byte(who[0], first) is not 46
+          set first to first + 1
+        end
+        # something after "*." must hold another dot: "*.com" says too much
+        set dots to 0
+        set i to 2
+        while i < n
+          if _tls_byte(v[0], i) is 46
+            set dots to dots + 1
+          end
+          set i to i + 1
+        end
+        if first > 0 and dots > 0 and who[1] - first is n - 1
+          if _tls_ends(who, v[0] + 1, n - 1)
+            return 1
+          end
+        end
+      end
+    end
+  end
+  return 0
+end
+
+# 1 when the limits of `x` allow the name we look for. A kind of limit we do not
+# know counts as broken.
+to _tls_allowed with x who z
+  if x[22] is 0
+    return 1
+  end
+  set r to _tls_reader(x[22], x[23], z)
+  set z[698] to 0
+  set start to z[699]
+  while _tls_left(r) > 0
+    set z[699] to start
+    set side to _tls_tagged(r)
+    if side is not 160 and side is not 161
+      return 0
+    end
+    set list_ to _tls_der(r, side, z)
+    set some to 0
+    set hit to 0
+    set here to z[699]
+    while _tls_left(list_) > 0
+      set z[699] to here
+      set one to _tls_der(list_, 48, z)
+      set kind to _tls_tagged(one)
+      set v to _tls_der(one, kind, z)
+      set n to _tls_left(v)
+      if kind is not 130 and kind is not 135 and kind is not 129 and kind is not 134
+        return 0
+      end
+      if kind is 130 and who[2] is 0
+        set some to 1
+        if n is 0
+          set hit to 1
+        else
+          if _tls_ends(who, v[0], n)
+            if n is who[1] or _tls_byte(v[0], 0) is 46
+              set hit to 1
+            else
+              if _tls_byte(who[0], who[1] - n - 1) is 46
+                set hit to 1
+              end
+            end
+          end
+        end
+      end
+      if kind is 135 and who[2] is not 0
+        set some to 1
+        if n is 8
+          set same to 1
+          set i to 0
+          while i < 4
+            if _and(_xor(_tls_byte(v[0], i), _tls_byte(who[2], i)), _tls_byte(v[0], i + 4)) > 0
+              set same to 0
+            end
+            set i to i + 1
+          end
+          set hit to _or(hit, same)
+        end
+      end
+    end
+    if side is 160 and some and hit is 0
+      return 0
+    end
+    if side is 161 and hit
+      return 0
+    end
+  end
+  return 1 - z[698]
+end
+
+# 1 when the key of `x` made this signature over n bytes at p. `kind` is 100, 200
+# or 300 (RSA the older way, ECDSA, RSA the newer way) plus the digest size.
+to _tls_signed with x kind p n s sn z
+  set mark to z[699]
+  set z[698] to 0
+  set size to kind % 100
+  set how to kind / 100
+  if size is not 32 and size is not 48 and size is not 64
+    return 0
+  end
+  set digest to _tls_room(z, 9)
+  _tls_sha(size, p, n, digest, z)
+  set fine to 0
+  if how is 1 and x[6] is 1
+    set fine to _tls_rsa_old(x[7], x[8], x[9], s, sn, digest, size, z)
+  end
+  if how is 3 and x[6] is 1
+    set fine to _tls_rsa_pss(x[7], x[8], x[9], s, sn, digest, size, z)
+  end
+  if how is 2 and x[6] > 1
+    set most to x[8]
+    set r to _tls_reader(s, sn, z)
+    set both to _tls_der(r, 48, z)
+    set numbers to _tls_room(z, 14)
+    set i to 0
+    while i < 2
+      set v to _tls_der(both, 2, z)
+      if _tls_left(v) > 1 and _tls_byte(v[0], 0) is 0
+        _tls_take(v, 1, z)
+      end
+      set k to _tls_left(v)
+      if k > most or k is 0
+        set z[698] to 1
+      else
+        _tls_copy(numbers + i * 56 + most - k, v[0], k)
+      end
+      set i to i + 1
+    end
+    if _tls_left(r) is not 0 or _tls_left(both) is not 0
+      set z[698] to 1
+    end
+    if z[698] is 0
+      set c to _tls_curve(most, z)
+      set q to _tls_point(c, x[7], z)
+      if q is not 0
+        set fine to _tls_ecdsa(c, q, numbers, numbers + 56, digest, size, z)
+      end
+    end
+  end
+  set z[699] to mark
+  return fine
+end
+
+# The certificates this computer trusts: [0 the list | 1 how many | 2 looked].
+set _tls_trust to [0, 0, 0]
+
+to _tls_letter with b
+  if b >= 65 and b <= 90
+    return b - 65
+  end
+  if b >= 97 and b <= 122
+    return b - 71
+  end
+  if b >= 48 and b <= 57
+    return b + 4
+  end
+  if b is 43
+    return 62
+  end
+  if b is 47
+    return 63
+  end
+  return 0 - 1
+end
+
+to _tls_load with z
+  set names to split("/etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/ca-bundle.pem /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem /etc/ssl/cert.pem", " ")
+  set own to env("SSL_CERT_FILE")
+  set text_ to ""
+  if length(own) > 0
+    set text_ to read_file(own)
+  else
+    for each name in names
+      if length(text_) is 0
+        set text_ to read_file(name)
+      end
+    end
+  end
+  set size to length(text_)
+  set list_ to mklist(size / 400 + 1)
+  set count to 0
+  set out to _tls_new(size / 4 * 3 + 16)
+  set at to 0
+  set begin to "-----BEGIN CERTIFICATE-----"
+  set i to 0
+  while i + 27 < size
+    if ord(text_, i) is not 45 or substr(text_, i, 27) is not begin
+      # on to the next line
+      while i < size and ord(text_, i) is not 10
+        set i to i + 1
+      end
+      set i to i + 1
+    else
+      set i to i + 27
+      set start to at
+      set v to 0
+      set bits to 0
+      while i < size and ord(text_, i) is not 45
+        set d to _tls_letter(ord(text_, i))
+        if d >= 0
+          set v to _and(v * 64 + d, 16777215)
+          set bits to bits + 6
+          if bits is 24
+            _tls_put_number(out, at, v, 3)
+            set at to at + 3
+            set bits to 0
+          end
+        end
+        set i to i + 1
+      end
+      if bits is 12
+        _tls_put(out, at, _and(_shr(v, 4), 255))
+        set at to at + 1
+      end
+      if bits is 18
+        _tls_put_number(out, at, _shr(v, 2), 2)
+        set at to at + 2
+      end
+      set x to _tls_new(216)
+      if count < length(list_) and _tls_certificate(x, out + start, at - start, z)
+        set list_[count] to x
+        set count to count + 1
+      end
+      while i < size and ord(text_, i) is not 10
+        set i to i + 1
+      end
+    end
+  end
+  _task(3, 0)
+  if _tls_trust[2] is 0
+    set _tls_trust[0] to _xor(list_, 0)
+    set _tls_trust[1] to count
+    set _tls_trust[2] to 1
+  end
+  _task(4, 0)
+  return 0
+end
+
+# Why a certificate is not trusted; the first reason found is the one to tell.
+to _tls_doubt with z why
+  if z[697] is 0
+    set z[697] to why
+  end
+  return 0
+end
+
+to _tls_in_time with x z now
+  if now < x[13]
+    return _tls_doubt(z, 2)
+  end
+  if now > x[14]
+    return _tls_doubt(z, 1)
+  end
+  return 1
+end
+
+# 1 when `up` may vouch for `x`, below which there are `under` others, and did.
+to _tls_vouches with up x under who now z
+  if up[5] is not x[3]
+    return 0
+  end
+  if _tls_same(up[4], x[2], x[3]) is 0
+    return 0
+  end
+  if _tls_in_time(up, z, now) is 0
+    return 0
+  end
+  if up[21] or (up[24] is 2 and up[15] is 0)
+    return _tls_doubt(z, 5)
+  end
+  if up[17] is not 0 - 1 and _and(up[17], 4) is 0
+    return _tls_doubt(z, 5)
+  end
+  if up[16] >= 0 and under > up[16]
+    return _tls_doubt(z, 5)
+  end
+  if _tls_allowed(up, who, z) is 0
+    return _tls_doubt(z, 6)
+  end
+  if z[696] > 40
+    return 0
+  end
+  set z[696] to z[696] + 1
+  if _tls_signed(up, x[10], x[0], x[1], x[11], x[12], z) is 0
+    return _tls_doubt(z, 4)
+  end
+  return 1
+end
+
+# Looks for a way from `x` to a certificate this computer trusts, over those in
+# `sent` (27 words each) not yet in `used`.
+to _tls_climb with x under sent count used who now z
+  set list_ to _tls_trust[0]
+  set i to 0
+  while i < _tls_trust[1]
+    set root to list_[i]
+    if root[26] is x[26]
+      if _tls_same(root[25], x[25], x[26])
+        return 1
+      end
+    end
+    if _tls_vouches(root, x, under, who, now, z)
+      return 1
+    end
+    set i to i + 1
+  end
+  set i to 1
+  while i < count and under < 8
+    set up to sent + i * 216
+    if used[i] is 0 and up[24] is 2 and up[18]
+      set used[i] to 1
+      if _tls_vouches(up, x, under, who, now, z)
+        # one that vouches for itself does not count as a step
+        set step to 1
+        if up[3] is up[5]
+          set step to 1 - _tls_same(up[2], up[4], up[5])
+        end
+        if _tls_climb(up, under + step, sent, count, used, who, now, z)
+          return 1
+        end
+      end
+      set used[i] to 0
+    end
+    set i to i + 1
+  end
+  return 0
+end
+
+# 0 when the first of the `count` certificates in `sent` is the server's and can be
+# trusted, or why not.
+to _tls_judge with sent count who now z
+  if _tls_trust[2] is 0
+    _tls_load(z)
+  end
+  set z[697] to 0
+  set z[696] to 0
+  if _tls_trust[1] is 0
+    return 7
+  end
+  if _tls_in_time(sent, z, now) is 0
+    return z[697]
+  end
+  if _tls_named(sent, who, z) is 0
+    return 3
+  end
+  if sent[21] or sent[18] is 0 or (sent[17] is not 0 - 1 and _and(sent[17], 128) is 0)
+    return 5
+  end
+  set used to _tls_room(z, count)
+  if _tls_climb(sent, 0, sent, count, used, who, now, z)
+    return 0
+  end
+  return max(z[697], 8 * (z[697] is 0))
+end
+
+to _tls_reason with why
+  if why is 1
+    return "it is out of date"
+  end
+  if why is 2
+    return "it is not valid yet; is the clock of this computer right?"
+  end
+  if why is 3
+    return "it belongs to another name"
+  end
+  if why is 4
+    return "a signature in it is wrong"
+  end
+  if why is 5
+    return "it is not meant for this"
+  end
+  if why is 6
+    return "whoever vouches for it may not do so for this name"
+  end
+  if why is 7
+    return "this computer has no list of trusted ones; install the package ca-certificates"
+  end
+  if why is 9
+    return "it cannot be read"
+  end
+  return "nobody this computer trusts vouches for it"
+end
+
+# ── the connection ──────────────────────────────────────────────────────
+# What a secure connection keeps, `s`: [0 its scratch space `z` | 1 the record
+# coming in: 5 bytes that say what it is from byte 3 on, the rest from 8 | 2 the
+# record going out | 3 the messages of the handshake, 4 how many bytes came, 5 how
+# many of them were read | 6 the key for reading, 7 for writing | 8 the version,
+# 772 or 771 | 9 the digest size | 10 the cipher | 11, 12 whether reading, writing
+# is secret already | 13 the other side ended it: 1 properly, 2 not | 14 broken |
+# 15 a task reads | 16 scratch space for writing | 17 we owe a new key | 18 bytes
+# of the record that came | 19, 20 how long its text is, where | 21, 22 the message
+# read last: where, how long | 23 useless records | 24-29, 30-35 the secrets of
+# client and server | 36-41 the secret both come from | 42-45, 46-49 the random
+# bytes of both | 50-53 our secret for X25519, 67-72 for P-256 or P-384 | 58 who may sign:
+# 1 RSA, 2 ECDSA, 0 any | 59 the group | 60-63 session name | 64, 65 the
+# certificates and how many | 66 the other side wants one from us].
+
+to _tls_room_for with c
+  if c[9] is 0
+    set s to _tls_new(584)
+    set s[0] to _tls_new(32768)
+    set s[1] to _tls_new(18500)
+    set s[2] to _tls_new(16500)
+    set s[3] to _tls_new(100100)
+    set s[6] to _tls_new(1100)
+    set s[7] to _tls_new(1100)
+    set s[16] to _tls_new(4096)
+    set c[9] to s
+  end
+  set s to c[9]
+  set s[4] to 0
+  set s[5] to 0
+  _tls_clear(s + 64, 8)
+  _tls_clear(s + 136, 56)
+  set z to s[0]
+  set z[699] to 700
+  return s
+end
+
+to _tls_random with p n
+  while n > 0
+    set got to _fx_system(318, 278, p + 8, n, 0, 0, 0)
+    if got > 0
+      set p to p + got
+      set n to n - got
+    else
+      if got is not 0 - 4
+        throw "this computer gives no random numbers"
+      end
+    end
+  end
+  return 0
+end
+
+# HKDF-Expand-Label: `n` bytes made from a secret, a word and a digest.
+to _tls_label with out secret size label about an n z
+  set q to z + 2760
+  set word to "tls13 " + label
+  set k to length(word)
+  _tls_put_number(q, 0, n, 2)
+  _tls_put(q, 2, k)
+  _tls_from_text(q + 3, word, k)
+  _tls_put(q, 3 + k, an)
+  _tls_copy(q + 4 + k, about, an)
+  _tls_put(q, 4 + k + an, 1)
+  set o to z + 2848
+  _tls_hmac(size, secret, size, q, 5 + k + an, o, z)
+  _tls_copy(out, o, n)
+  return 0
+end
+
+# Both keys from the two secrets of TLS 1.3.
+to _tls_from_secret with s d secret z
+  set key to z + 2920
+  set iv to z + 2952
+  set n to 32
+  if s[10] is 1
+    set n to 16
+  end
+  _tls_label(key, secret, s[9], "key", z, 0, n, z)
+  _tls_label(iv, secret, s[9], "iv", z, 0, 12, z)
+  _tls_key(d, s[10], key, iv, z)
+  _tls_clear(key, 6)
+  return 0
+end
+
+# The digest of the first n bytes of the messages.
+to _tls_so_far with s n out z
+  return _tls_sha(s[9], s[3], n, out, z)
+end
+
+# The pseudorandom function of TLS 1.2; the `seed` bytes of the
+# seed stand at word 480 of z.
+to _tls_prf with out n secret sn size label seed z
+  set k to length(label)
+  set a to z + 2952
+  set q to z + 3520
+  _tls_from_text(q + size, label, k)
+  _tls_copy(q + size + k, z + 3840, seed)
+  _tls_hmac(size, secret, sn, q + size, k + seed, a, z)
+  set at to 0
+  while at < n
+    _tls_copy(q, a, size)
+    _tls_hmac(size, secret, sn, q, size + k + seed, z + 3448, z)
+    _tls_copy(out + at, z + 3448, min(size, n - at))
+    set at to at + size
+    _tls_hmac(size, secret, sn, q, size, a, z)
+  end
+  return 0
+end
+
+# ── records ─────────────────────────────────────────────────────────────
+
+# Makes a record of at most 16384 bytes; answers how long it is.
+to _tls_wrap with s kind p n z
+  set out to s[2]
+  set b to out + 5
+  set d to s[7]
+  if s[12] is 0
+    _tls_copy(b, p, n)
+    _tls_put(out, 0, kind)
+    _tls_put_number(out, 1, 771, 2)
+    _tls_put_number(out, 3, n, 2)
+    set out[0 - 1] to n + 5
+    return n + 5
+  end
+  if s[8] is 772
+    _tls_copy(b, p, n)
+    _tls_put(b, n, kind)
+    _tls_put(out, 0, 23)
+    _tls_put_number(out, 1, 771, 2)
+    _tls_put_number(out, 3, n + 17, 2)
+    _tls_seal(d, _tls_nonce(d, z), b, n + 1, out, 5, z)
+    set out[0 - 1] to n + 22
+    return n + 22
+  end
+  set extra to z + 2640
+  _tls_put_number(extra, 0, d[1], 8)
+  _tls_put(extra, 8, kind)
+  _tls_put_number(extra, 9, 771, 2)
+  _tls_put_number(extra, 11, n, 2)
+  set nonce to _tls_nonce(d, z)
+  set more_ to 0
+  if s[10] < 3
+    _tls_copy(b, nonce + 4, 8)
+    set b to b + 8
+    set more_ to 8
+  end
+  _tls_copy(b, p, n)
+  _tls_put(out, 0, kind)
+  _tls_put_number(out, 1, 771, 2)
+  _tls_put_number(out, 3, n + 16 + more_, 2)
+  _tls_seal(d, nonce, b, n, extra, 13, z)
+  set out[0 - 1] to n + 21 + more_
+  return n + 21 + more_
+end
+
+to _tls_send with c s h kind p n z
+  if s[14]
+    return 0
+  end
+  _tls_wrap(s, kind, p, n, z)
+  if _fx_net_write_(c, h, _fx_text(s[2]), [0]) is 0
+    set s[14] to 1
+    return 0
+  end
+  return 1
+end
+
+# Tells the other side what went wrong (its number in TLS) and gives up.
+to _tls_fail with c s h number why
+  if s[14] is 0
+    set z to s[16]
+    set two to z + 3000
+    set two[0] to 2 + number * 256
+    set n to _tls_wrap(s, 21, two, 2, z)
+    _fx_system(44, 206, h, s[2] + 8, n, 16448, 0)
+  end
+  set s[14] to 1
+  _fx_net_said(c, why)
+  return 0
+end
+
+to _tls_alert with n
+  if n is 40 or n is 71
+    return "it knows no cipher that we know"
+  end
+  if n is 70
+    return "it wants another version of TLS"
+  end
+  if n is 112
+    return "it does not know this name"
+  end
+  if n is 116 or n is 42
+    return "it wants a certificate from us"
+  end
+  return "TLS alert " + str(n)
+end
+
+# Reads until n bytes of the record are there. 0 at the end, after an error, or
+# when it is too late; what came stays and the next call goes on from there.
+to _tls_fill with c s h n until
+  while s[18] < n
+    if c[0] is not h
+      return 0
+    end
+    set got to _fx_system(0, 63, h, s[1] + 11 + s[18], n - s[18], 0, 0)
+    if got > 0
+      set s[18] to s[18] + got
+    else
+      if got is 0
+        set s[13] to 2
+        _fx_net_said(c, "the connection was cut off")
+        return 0
+      end
+      if got is not 0 - 11 and got is not 0 - 4
+        set s[14] to 1
+        _fx_net_said(c, _fx_net_words(0 - got))
+        return 0
+      end
+      if _fx_net_wait(h, 1, until) is 0
+        _fx_net_said(c, _fx_net_words(110))
+        return 0
+      end
+    end
+  end
+  return 1
+end
+
+# The next record: its kind, with the text at s[20] and its length in s[19]. 0 when
+# there is none; `_fx_net_why` is "" when the other side ended it properly.
+to _tls_record with c s h until
+  while s[13] is 0 and s[14] is 0
+    if _tls_fill(c, s, h, 5, until) is 0
+      return 0
+    end
+    set p to s[1]
+    set kind to _tls_byte(p, 3)
+    set n to _tls_byte(p, 6) * 256 + _tls_byte(p, 7)
+    if kind < 20 or kind > 23 or _tls_byte(p, 4) is not 3
+      return _tls_fail(c, s, h, 10, "it does not speak TLS there")
+    end
+    if n > 18432
+      return _tls_fail(c, s, h, 22, "a record is too long")
+    end
+    if _tls_fill(c, s, h, n + 5, until) is 0
+      return 0
+    end
+    set s[18] to 0
+    set b to p + 8
+    set most to 16384
+    if s[11] and (kind is not 20 or s[8] is 771)
+      set z to s[0]
+      set d to s[6]
+      if s[8] is 772
+        if kind is not 23
+          return _tls_fail(c, s, h, 10, "a record is not secret")
+        end
+        set n to _tls_unseal(d, _tls_nonce(d, z), b, n, p + 3, 5, z)
+        while n > 0 and _tls_byte(b, n - 1) is 0
+          set n to n - 1
+        end
+        if n is 0
+          return _tls_fail(c, s, h, 10, "a record says nothing")
+        end
+        if n > 0
+          set n to n - 1
+          set kind to _tls_byte(b, n)
+          if kind < 21 or kind > 23
+            return _tls_fail(c, s, h, 10, "a record is of an unknown kind")
+          end
+        end
+      else
+        set extra to z + 2640
+        _tls_put_number(extra, 0, d[1], 8)
+        _tls_put(extra, 8, kind)
+        _tls_put_number(extra, 9, 771, 2)
+        set nonce to _tls_nonce(d, z)
+        if s[10] < 3
+          _tls_copy(nonce + 4, b, 8)
+          set b to b + 8
+          set n to n - 8
+        end
+        _tls_put_number(extra, 11, max(n - 16, 0), 2)
+        set n to _tls_unseal(d, nonce, b, n, extra, 13, z)
+      end
+      if n < 0
+        return _tls_fail(c, s, h, 20, "somebody changed what was sent")
+      end
+    end
+    if n > most
+      return _tls_fail(c, s, h, 22, "a record is too long")
+    end
+    set s[19] to n
+    set s[20] to b
+    set idle to n is 0
+    if kind is 21
+      set idle to 1
+      if n < 2
+        return _tls_fail(c, s, h, 50, "a warning cannot be read")
+      end
+      set number to _tls_byte(b, 1)
+      if number is 0
+        set s[13] to 1
+        _fx_net_said(c, "")
+        return 0
+      end
+      if (s[8] is not 772 and _tls_byte(b, 0) is not 1) or (s[8] is 772 and number is not 90)
+        set s[14] to 1
+        _fx_net_said(c, _tls_alert(number))
+        return 0
+      end
+    end
+    if kind is 20
+      if n is not 1 or _tls_byte(b, 0) is not 1
+        return _tls_fail(c, s, h, 10, "a record is not what it should be")
+      end
+      if s[8] is not 771
+        set idle to 1
+      end
+    end
+    if idle is 0
+      set s[23] to 0
+      return kind
+    end
+    set s[23] to s[23] + 1
+    if s[23] > 40
+      return _tls_fail(c, s, h, 10, "it only sends records that say nothing")
+    end
+  end
+  return 0
+end
+
+# Adds the record's text to the messages.
+to _tls_keep with c s h
+  if s[4] + s[19] > 100000
+    return _tls_fail(c, s, h, 50, "its messages are too long")
+  end
+  _tls_copy(s[3] + s[4], s[20], s[19])
+  set s[4] to s[4] + s[19]
+  return 1
+end
+
+# The kind of the next message when all of it is there, or -1. It begins at s[21],
+# with 4 bytes that say what it is; s[22] is how long the rest is.
+to _tls_whole with s
+  set p to s[3] + s[5]
+  if s[4] - s[5] < 4
+    return 0 - 1
+  end
+  set n to (_tls_byte(p, 1) * 256 + _tls_byte(p, 2)) * 256 + _tls_byte(p, 3)
+  if s[4] - s[5] < n + 4
+    return 0 - 1
+  end
+  set s[21] to p
+  set s[22] to n
+  set s[5] to s[5] + 4 + n
+  return _tls_byte(p, 0)
+end
+
+# The next message of the handshake; 300: from now on it is secret (TLS 1.2). -1
+# after an error.
+to _tls_message with c s h until
+  set kind to _tls_whole(s)
+  while kind < 0
+    set record to _tls_record(c, s, h, until)
+    if record is 0
+      if length(_tls_why(c)) is 0
+        _fx_net_said(c, "the other side closed the connection")
+      end
+      return 0 - 1
+    end
+    if record is 20
+      if s[4] is not s[5]
+        return _tls_fail(c, s, h, 10, "its messages are out of order") - 1
+      end
+      return 300
+    end
+    if record is not 22
+      return _tls_fail(c, s, h, 10, "its messages are out of order") - 1
+    end
+    if _tls_keep(c, s, h) is 0
+      return 0 - 1
+    end
+    set kind to _tls_whole(s)
+  end
+  return kind
+end
+
+to _tls_why with c
+  set texts to c[1]
+  return _fx_text(texts[0])
+end
+
+# Sends a message of ours, which stands after the others already.
+to _tls_say with c s h n z
+  set p to s[3] + s[4]
+  _tls_put_number(p, 1, n - 4, 3)
+  set s[4] to s[4] + n
+  set s[5] to s[4]
+  return _tls_send(c, s, h, 22, p, n, z)
+end
+
+# ── the handshake ───────────────────────────────────────────────────────
+
+set _tls_nine to _tls_hex("0900000000000000000000000000000000000000000000000000000000000000")
+set _tls_retry to _tls_hex("cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c")
+set _tls_older to _tls_hex("444f574e47524401")
+set _tls_oldest to _tls_hex("444f574e47524400")
+set _tls_offer to _tls_hex("0012130313011302cca9cca8c02bc02fc02cc0300100")
+set _tls_can to _tls_hex("000a00080006001d00170018000d0012001004030503080408050806040105010601" + "000b0002010000170000ff01000100002b00050403040303")
+
+# Our first message. `cookie` is what the other side wants to hear again.
+to _tls_hello with s who cookie cn z
+  set m to s[3] + s[4]
+  _tls_put_number(m, 0, 1, 1)
+  _tls_put_number(m, 4, 771, 2)
+  _tls_copy(m + 6, s + 336, 32)
+  _tls_put(m, 38, 32)
+  _tls_copy(m + 39, s + 480, 32)
+  _tls_copy(m + 71, _tls_offer, 22)
+  set at to 95
+  if who[2] is 0
+    set n to who[1]
+    _tls_put_number(m, at, 0, 2)
+    _tls_put_number(m, at + 2, n + 5, 2)
+    _tls_put_number(m, at + 4, n + 3, 2)
+    _tls_put(m, at + 6, 0)
+    _tls_put_number(m, at + 7, n, 2)
+    _tls_copy(m + at + 9, who[0], n)
+    set at to at + 9 + n
+  end
+  _tls_copy(m + at, _tls_can, 58)
+  set at to at + 58
+  if who[3]
+    # "h2" and "http/1.1"
+    _tls_put_number(m, at, 16, 2)
+    _tls_put_number(m, at + 2, 14, 2)
+    _tls_put_number(m, at + 4, 12, 2)
+    _tls_put_number(m, at + 6, 157746, 3)
+    _tls_put(m, at + 9, 8)
+    _tls_from_text(m + at + 10, "http/1.1", 8)
+    set at to at + 18
+  end
+  if cn > 0
+    _tls_put_number(m, at, 44, 2)
+    _tls_put_number(m, at + 2, cn + 2, 2)
+    _tls_put_number(m, at + 4, cn, 2)
+    _tls_copy(m + at + 6, cookie, cn)
+    set at to at + 6 + cn
+  end
+  set n to 32
+  if s[59] is 23
+    set n to 65
+  end
+  if s[59] is 24
+    set n to 97
+  end
+  _tls_put_number(m, at, 51, 2)
+  _tls_put_number(m, at + 2, n + 6, 2)
+  _tls_put_number(m, at + 4, n + 4, 2)
+  _tls_put_number(m, at + 6, s[59], 2)
+  _tls_put_number(m, at + 8, n, 2)
+  _tls_our_share(s, m + at + 10, z)
+  set at to at + 10 + n
+  _tls_put_number(m, 93, at - 95, 2)
+  return at
+end
+
+# What they chose of the two versions of HTTP we offered: 2, 1, or 0 when it is neither.
+to _tls_chosen with who v z
+  set one to _tls_part(_tls_part(v, 2, z), 1, z)
+  set n to _tls_left(one)
+  if who[3] is 0 or z[698] or _tls_left(v) > 0 or (n is not 2 and n is not 8)
+    return 0
+  end
+  set want to _tls_room(z, 1)
+  if n is 2
+    _tls_from_text(want, "h2", 2)
+  else
+    _tls_from_text(want, "http/1.1", 8)
+  end
+  if _tls_same(one[0], want, n) is 0
+    return 0
+  end
+  if n is 2
+    return 2
+  end
+  return 1
+end
+
+# Makes a new secret for the group and writes the public half.
+to _tls_our_share with s out z
+  if s[59] is 29
+    _tls_random(s + 400, 32)
+    _tls_x25519(out, s + 400, _tls_nine, z)
+    return 32
+  end
+  set mark to z[699]
+  set size to 32
+  if s[59] is 24
+    set size to 48
+  end
+  set c to _tls_curve(size, z)
+  set o to c[3]
+  set k to o[0]
+  set a to _tls_room(z, k)
+  set fine to 0
+  while fine is 0
+    _tls_random(s + 536, size)
+    _tls_limbs(a, s + 536, size, k)
+    set fine to _and(_tls_less(a, o[1], k), 1 - _tls_zero(a, k))
+  end
+  _tls_put(out, 0, 4)
+  _tls_times(out + 1, s + 536, c[2], c, z)
+  _tls_clear(z + mark * 8, z[699] - mark)
+  set z[699] to mark
+  return size * 2 + 1
+end
+
+# What both sides know now, from the other one's public half: how many bytes it is,
+# or 0 when that is not one.
+to _tls_shared with s group r out z
+  set n to _tls_left(r)
+  if group is 29
+    if n is not 32
+      return 0
+    end
+    if s[59] is not 29
+      return 0
+    end
+    return _tls_x25519(out, s + 400, r[0], z) * 32
+  end
+  set size to (n - 1) / 2
+  if s[59] is not group or n is not size * 2 + 1 or (group is not 23 and group is not 24)
+    return 0
+  end
+  if size is not (group - 21) * 16
+    return 0
+  end
+  if _tls_byte(r[0], 0) is not 4
+    return 0
+  end
+  set mark to z[699]
+  set c to _tls_curve(size, z)
+  set point to _tls_point(c, r[0] + 1, z)
+  if point is 0
+    set size to 0
+  else
+    set both to _tls_room(z, 13)
+    _tls_times(both, s + 536, point, c, z)
+    _tls_copy(out, both, size)
+  end
+  _tls_clear(z + mark * 8, z[699] - mark)
+  set z[699] to mark
+  return size
+end
+
+to _tls_choose with s suite
+  set s[58] to 0
+  set s[9] to 32
+  set s[10] to 0
+  if suite is 4865 or suite is 49195 or suite is 49199
+    set s[10] to 1
+  end
+  if suite is 4866 or suite is 49196 or suite is 49200
+    set s[10] to 2
+    set s[9] to 48
+  end
+  if suite is 4867 or suite is 52392 or suite is 52393
+    set s[10] to 3
+  end
+  if suite is 49199 or suite is 49200 or suite is 52392
+    set s[58] to 1
+  end
+  if suite is 49195 or suite is 49196 or suite is 52393
+    set s[58] to 2
+  end
+  return s[10] > 0 and (s[58] is 0) is (s[8] is 772)
+end
+
+# How a signature is made, from its number in TLS and the kind of key; 0 when that
+# does not fit.
+to _tls_scheme with s number key
+  if key is 1
+    if number >= 2052 and number <= 2054
+      return 332 + (number - 2052) * 16
+    end
+    if s[8] is 771 and (number is 1025 or number is 1281 or number is 1537)
+      return 132 + (number / 256 - 4) * 16
+    end
+    return 0
+  end
+  if number is 1027 and (key is 2 or s[8] is 771)
+    return 232
+  end
+  if number is 1283 and (key is 3 or s[8] is 771)
+    return 248
+  end
+  return 0
+end
+
+# Reads the certificates from `r` and checks them.
+to _tls_check with c s h r who z
+  set list_ to _tls_part(r, 3, z)
+  set sent to _tls_room(z, 270)
+  set count to 0
+  set bad to 0
+  set mark to z[699]
+  while _tls_left(list_) > 0 and count < 10 and bad is 0
+    set one to _tls_part(list_, 3, z)
+    if s[8] is 772
+      _tls_part(list_, 2, z)
+    end
+    set bad to z[698]
+    if bad is 0
+      if _tls_certificate(sent + count * 216, one[0], _tls_left(one), z)
+        set count to count + 1
+      else
+        # one we cannot read may be of no use, but the first has to be right
+        set bad to count is 0
+      end
+      set z[698] to 0
+    end
+    set z[699] to mark
+  end
+  set s[64] to sent
+  set s[65] to count
+  if count is 0 or bad
+    return _tls_fail(c, s, h, 42, "its certificate cannot be trusted (" + _tls_reason(9) + ")")
+  end
+  set r to _fx_room()
+  _fx_system(228, 113, 0, r[10] + 56, 0, 0, 0)
+  set why to _tls_judge(sent, count, who, r[7], z)
+  set z[699] to mark
+  if why > 0
+    set number to 42
+    if why is 1
+      set number to 45
+    end
+    if why > 6
+      set number to 48
+    end
+    return _tls_fail(c, s, h, number, "its certificate cannot be trusted (" + _tls_reason(why) + ")")
+  end
+  if s[58] > 0 and (sent[6] is 1) is not (s[58] is 1)
+    return _tls_fail(c, s, h, 47, "its certificate does not fit the cipher")
+  end
+  return 1
+end
+
+# Shakes hands. 1 when everything after this is secret and from who we meant.
+to _tls_shake with c s h who until z
+  _tls_random(s + 336, 32)
+  _tls_random(s + 480, 32)
+  set s[59] to 29
+  if _tls_say(c, s, h, _tls_hello(s, who, 0, 0, z), z) is 0
+    return 0
+  end
+  set tries to 0
+  set first to 0
+  set strange to "its first message cannot be read"
+  while s[8] is 0
+    set kind to _tls_message(c, s, h, until)
+    if kind < 0
+      return 0
+    end
+    if kind is not 2
+      return _tls_fail(c, s, h, 10, "its messages are out of order")
+    end
+    set z[698] to 0
+    set mark to z[699]
+    set r to _tls_reader(s[21] + 4, s[22], z)
+    set version to _tls_take(r, 2, z)
+    set random_ to _tls_next(r, 32, z)
+    set again to _tls_same(random_[0], _tls_retry, 32)
+    _tls_copy(s + 368, random_[0], 32)
+    set name to _tls_part(r, 1, z)
+    set suite to _tls_take(r, 2, z)
+    if _tls_take(r, 1, z) is not 0
+      set z[698] to 1
+    end
+    set group to 0
+    set newer to 0
+    set longer to 0
+    set share to 0
+    set cookie to 0
+    set cn to 0
+    set odd to 0
+    set chosen to 0
+    if _tls_left(r) > 0
+      set list_ to _tls_part(r, 2, z)
+      set here to z[699]
+      set seen to 0
+      while _tls_left(list_) > 0 and seen < 30
+        set seen to seen + 1
+        set e to _tls_take(list_, 2, z)
+        set v to _tls_part(list_, 2, z)
+        set known to 0
+        if e is 43
+          set newer to _tls_take(v, 2, z)
+          set known to 1
+        end
+        if e is 51
+          set group to _tls_take(v, 2, z)
+          if again is 0
+            set share to _tls_part(v, 2, z)
+          end
+          set known to 1
+        end
+        if e is 44 and again
+          set cookie to _tls_part(v, 2, z)
+          set known to 1
+        end
+        if e is 23
+          set longer to 1
+          set known to 1
+        end
+        if e is 65281
+          if _tls_left(v) is not 1 or _tls_take(v, 1, z) is not 0
+            set z[698] to 1
+          end
+          set known to 1
+        end
+        if e is 11 or e is 0
+          set known to 1
+        end
+        if e is 16
+          set chosen to _tls_chosen(who, v, z)
+          set known to chosen
+        end
+        if known is 0
+          set odd to 1
+        end
+      end
+      # TLS 1.3 says that later, where nobody can see it
+      if chosen and (newer or again)
+        set odd to 1
+      end
+      if _tls_left(list_) > 0
+        set z[698] to 1
+      end
+    end
+    if z[698] or _tls_left(r) > 0
+      return _tls_fail(c, s, h, 50, strange)
+    end
+    if odd
+      return _tls_fail(c, s, h, 110, "it answers what we did not ask")
+    end
+    if version < 771
+      return _tls_fail(c, s, h, 70, "it only knows versions of TLS that are no longer safe")
+    end
+    if version > 771 or (newer is not 0 and newer is not 772)
+      return _tls_fail(c, s, h, 47, strange)
+    end
+    if newer is 772
+      if _tls_is(name, s + 480, 32) is 0
+        return _tls_fail(c, s, h, 47, strange)
+      end
+    else
+      if again or _tls_same(s + 392, _tls_older, 8) or _tls_same(s + 392, _tls_oldest, 8)
+        return _tls_fail(c, s, h, 47, "somebody made it use an older version of TLS")
+      end
+    end
+    if again
+      # it wants another group (or just to hear its cookie); the messages so far become
+      # their digest
+      if tries > 0 or (group is 0 and cookie is 0) or (group is not 0 and group is not 23 and group is not 24)
+        return _tls_fail(c, s, h, 47, strange)
+      end
+      set tries to 1
+      set s[8] to 772
+      if _tls_choose(s, suite) is 0
+        return _tls_fail(c, s, h, 47, strange)
+      end
+      set s[8] to 0
+      set first to suite
+      if group > 0
+        set s[59] to group
+      end
+      if s[4] is not s[5]
+        return _tls_fail(c, s, h, 10, "its messages are out of order")
+      end
+      set n to s[22] + 4
+      if n > 4000
+        return _tls_fail(c, s, h, 47, strange)
+      end
+      set digest to _tls_room(z, 9)
+      _tls_so_far(s, s[21] - s[3], digest, z)
+      set keep to _tls_room(z, n / 8 + 2)
+      _tls_copy(keep, s[21], n)
+      set p to s[3]
+      set p[0] to 254 + _shl(s[9], 24)
+      _tls_copy(p + 4, digest, s[9])
+      _tls_copy(p + 4 + s[9], keep, n)
+      set s[4] to 4 + s[9] + n
+      set s[5] to s[4]
+      if cookie is not 0
+        set cn to _tls_left(cookie)
+        # it stands in the message we just moved
+        set cookie to p + 4 + s[9] + cookie[0] - s[21]
+      end
+      if cn > 2000
+        return _tls_fail(c, s, h, 47, strange)
+      end
+      if _tls_say(c, s, h, _tls_hello(s, who, cookie, cn, z), z) is 0
+        return 0
+      end
+    else
+      set s[8] to 771
+      if newer is 772
+        set s[8] to 772
+      end
+      if _tls_choose(s, suite) is 0 or (tries > 0 and (first is not suite or s[8] is 771))
+        return _tls_fail(c, s, h, 47, "it chose a cipher we did not offer")
+      end
+      if s[8] is 772
+        set key to _tls_room(z, 7)
+        if share is 0
+          return _tls_fail(c, s, h, 109, strange)
+        end
+        set kn to _tls_shared(s, group, share, key, z)
+        if kn is 0
+          return _tls_fail(c, s, h, 47, "its key is not one")
+        end
+        return _tls_shake_new(c, s, h, who, key, kn, until, z)
+      end
+      if chosen is 2
+        set c[11] to 2
+      end
+      return _tls_shake_old(c, s, h, who, longer, until, z)
+    end
+    set z[699] to mark
+  end
+  return 0
+end
+
+# The rest of TLS 1.3.
+to _tls_shake_new with c s h who key kn until z
+  set size to s[9]
+  set none to _tls_room(z, 9)
+  set digest to _tls_room(z, 9)
+  set zero to _tls_room(z, 9)
+  set secret to s + 288
+  set order to "its messages are out of order"
+  if s[4] is not s[5]
+    return _tls_fail(c, s, h, 10, order)
+  end
+  _tls_sha(size, z, 0, none, z)
+  _tls_hmac(size, zero, size, zero, size, secret, z)
+  _tls_label(secret, secret, size, "derived", none, size, size, z)
+  _tls_hmac(size, secret, size, key, kn, secret, z)
+  _tls_so_far(s, s[4], digest, z)
+  _tls_label(s + 192, secret, size, "c hs traffic", digest, size, size, z)
+  _tls_label(s + 240, secret, size, "s hs traffic", digest, size, size, z)
+  _tls_from_secret(s, s[6], s + 240, z)
+  set s[11] to 1
+  _tls_label(secret, secret, size, "derived", none, size, size, z)
+  _tls_hmac(size, secret, size, zero, size, secret, z)
+
+  set step to 8
+  while step > 0
+    set before to s[5]
+    set kind to _tls_message(c, s, h, until)
+    if kind < 0
+      return 0
+    end
+    set z[698] to 0
+    set r to _tls_reader(s[21] + 4, s[22], z)
+    if step is 11 and kind is 13 and s[66] is 0
+      # it asks who we are; the answer is an empty list
+      set s[66] to 1
+      if _tls_left(_tls_part(r, 1, z)) > 0
+        set z[698] to 1
+      end
+    else
+      if kind is not step
+        return _tls_fail(c, s, h, 10, order)
+      end
+      if step is 8
+        set list_ to _tls_part(r, 2, z)
+        if _tls_left(list_) < 0 or _tls_left(r) > 0
+          set z[698] to 1
+        end
+        set told to 0
+        while _tls_left(list_) > 0 and z[698] is 0
+          set e to _tls_take(list_, 2, z)
+          set v to _tls_part(list_, 2, z)
+          if e is 16 and z[698] is 0
+            set chosen to _tls_chosen(who, v, z)
+            if chosen is 0 or told
+              return _tls_fail(c, s, h, 47, "it chose a version of HTTP we did not offer")
+            end
+            set told to 1
+            if chosen is 2
+              set c[11] to 2
+            end
+          end
+        end
+        set step to 11
+      else
+        if step is 11
+          if _tls_left(_tls_part(r, 1, z)) > 0
+            set z[698] to 1
+          end
+          if _tls_check(c, s, h, r, who, z) is 0
+            return 0
+          end
+          set step to 15
+        else
+          if step is 15
+            set number to _tls_take(r, 2, z)
+            set sign to _tls_part(r, 2, z)
+            set leaf to s[64]
+            set way to _tls_scheme(s, number, leaf[6])
+            set b to _tls_room(z, 20)
+            set i to 0
+            while i < 8
+              set b[i] to _or(_shl(538976288, 32), 538976288)
+              set i to i + 1
+            end
+            _tls_from_text(b + 64, "TLS 1.3, server CertificateVerify", 33)
+            _tls_so_far(s, before, digest, z)
+            _tls_copy(b + 98, digest, size)
+            set fine to 0
+            if way > 0 and z[698] is 0 and _tls_left(r) is 0
+              set fine to _tls_signed(leaf, way, b, 98 + size, sign[0], _tls_left(sign), z)
+            end
+            if fine is 0
+              return _tls_fail(c, s, h, 51, "it cannot prove that the certificate is its own")
+            end
+            set step to 20
+          else
+            set want to _tls_room(z, 9)
+            _tls_label(want, s + 240, size, "finished", none, 0, size, z)
+            _tls_so_far(s, before, digest, z)
+            _tls_hmac(size, want, size, digest, size, want, z)
+            if s[22] is not size
+              return _tls_fail(c, s, h, 50, order)
+            end
+            if _tls_same(r[0], want, size) is 0
+              return _tls_fail(c, s, h, 51, "somebody changed what was sent")
+            end
+            set step to 0
+          end
+        end
+      end
+    end
+    if z[698]
+      return _tls_fail(c, s, h, 50, "one of its messages cannot be read")
+    end
+  end
+  if s[4] is not s[5]
+    return _tls_fail(c, s, h, 10, order)
+  end
+  _tls_so_far(s, s[4], digest, z)
+  set ours to _tls_room(z, 6)
+  _tls_label(ours, secret, size, "c ap traffic", digest, size, size, z)
+  _tls_label(secret, secret, size, "s ap traffic", digest, size, size, z)
+
+  # a record that means nothing, for boxes on the way that know only TLS 1.2
+  set one to _tls_room(z, 1)
+  set one[0] to 1
+  if _tls_send(c, s, h, 20, one, 1, z) is 0
+    return 0
+  end
+  _tls_from_secret(s, s[7], s + 192, z)
+  set s[12] to 1
+  if s[66]
+    set m to s[3] + s[4]
+    set m[0] to 11
+    if _tls_say(c, s, h, 8, z) is 0
+      return 0
+    end
+    _tls_so_far(s, s[4], digest, z)
+  end
+  set m to s[3] + s[4]
+  set want to _tls_room(z, 9)
+  _tls_label(want, s + 192, size, "finished", none, 0, size, z)
+  _tls_put(m, 0, 20)
+  _tls_hmac(size, want, size, digest, size, m + 4, z)
+  if _tls_say(c, s, h, size + 4, z) is 0
+    return 0
+  end
+  _tls_copy(s + 192, ours, size)
+  _tls_copy(s + 240, secret, size)
+  _tls_from_secret(s, s[6], s + 240, z)
+  _tls_from_secret(s, s[7], s + 192, z)
+  return 1
+end
+
+# The rest of TLS 1.2.
+to _tls_shake_old with c s h who longer until z
+  set size to s[9]
+  set order to "its messages are out of order"
+  set strange to "one of its messages cannot be read"
+  set key to _tls_room(z, 7)
+  set secret to s + 288
+  set digest to _tls_room(z, 9)
+  set step to 11
+  while step > 0
+    set kind to _tls_message(c, s, h, until)
+    if kind < 0
+      return 0
+    end
+    set z[698] to 0
+    set r to _tls_reader(s[21] + 4, s[22], z)
+    if step is 14 and kind is 13 and s[66] is 0
+      set s[66] to 1
+    else
+      if kind is not step
+        return _tls_fail(c, s, h, 10, order)
+      end
+      if step is 11
+        if _tls_check(c, s, h, r, who, z) is 0
+          return 0
+        end
+        set step to 12
+      else
+        if step is 12
+          set from_ to r[0]
+          set curve to _tls_take(r, 1, z)
+          set group to _tls_take(r, 2, z)
+          set share to _tls_part(r, 1, z)
+          set pn to r[0] - from_
+          set number to _tls_take(r, 2, z)
+          set sign to _tls_part(r, 2, z)
+          if z[698] or curve is not 3 or _tls_left(r) > 0 or pn > 101
+            return _tls_fail(c, s, h, 50, strange)
+          end
+          set b to _tls_room(z, 24)
+          _tls_copy(b, s + 336, 64)
+          _tls_copy(b + 64, from_, pn)
+          set leaf to s[64]
+          set way to _tls_scheme(s, number, leaf[6])
+          set fine to 0
+          if way > 0
+            set fine to _tls_signed(leaf, way, b, 64 + pn, sign[0], _tls_left(sign), z)
+          end
+          if fine is 0
+            return _tls_fail(c, s, h, 51, "it cannot prove that the certificate is its own")
+          end
+          if group is not 29 and group is not 23 and group is not 24
+            return _tls_fail(c, s, h, 47, "it chose a key we did not offer")
+          end
+          set public to _tls_room(z, 14)
+          if group is not s[59]
+            set s[59] to group
+          end
+          set pn to _tls_our_share(s, public, z)
+          set sn to _tls_shared(s, group, share, key, z)
+          if sn is 0
+            return _tls_fail(c, s, h, 47, "its key is not one")
+          end
+          set step to 14
+        else
+          if s[22] is not 0
+            return _tls_fail(c, s, h, 50, strange)
+          end
+          set step to 0
+        end
+      end
+    end
+  end
+  if s[4] is not s[5]
+    return _tls_fail(c, s, h, 10, order)
+  end
+  if s[66]
+    set m to s[3] + s[4]
+    _tls_clear(m, 2)
+    set m[0] to 11
+    if _tls_say(c, s, h, 7, z) is 0
+      return 0
+    end
+  end
+  set m to s[3] + s[4]
+  _tls_put(m, 0, 16)
+  _tls_put(m, 4, pn)
+  _tls_copy(m + 5, public, pn)
+  if _tls_say(c, s, h, pn + 5, z) is 0
+    return 0
+  end
+  set seed to z + 3840
+  if longer
+    _tls_so_far(s, s[4], seed, z)
+    _tls_prf(secret, 48, key, sn, size, "extended master secret", size, z)
+  else
+    _tls_copy(seed, s + 336, 64)
+    _tls_prf(secret, 48, key, sn, size, "master secret", 64, z)
+  end
+  _tls_copy(seed, s + 368, 32)
+  _tls_copy(seed + 32, s + 336, 32)
+  set keys to _tls_room(z, 15)
+  _tls_prf(keys, 88, secret, 48, size, "key expansion", 64, z)
+  set kn to 32
+  if s[10] is 1
+    set kn to 16
+  end
+  set iv to _tls_room(z, 3)
+  set vn to 4
+  if s[10] is 3
+    set vn to 12
+  end
+  _tls_copy(iv, keys + kn * 2, vn)
+  _tls_key(s[7], s[10], keys, iv, z)
+  _tls_copy(iv, keys + kn * 2 + vn, vn)
+  _tls_key(s[6], s[10], keys + kn, iv, z)
+  set one to _tls_room(z, 1)
+  set one[0] to 1
+  if _tls_send(c, s, h, 20, one, 1, z) is 0
+    return 0
+  end
+  set s[12] to 1
+  _tls_so_far(s, s[4], seed, z)
+  set m to s[3] + s[4]
+  _tls_put(m, 0, 20)
+  _tls_prf(m + 4, 12, secret, 48, size, "client finished", size, z)
+  if _tls_say(c, s, h, 16, z) is 0
+    return 0
+  end
+  set kind to _tls_message(c, s, h, until)
+  if kind < 0
+    return 0
+  end
+  if kind is not 300
+    return _tls_fail(c, s, h, 10, order)
+  end
+  set s[11] to 1
+  _tls_so_far(s, s[4], seed, z)
+  set want to _tls_room(z, 2)
+  _tls_prf(want, 12, secret, 48, size, "server finished", size, z)
+  set kind to _tls_message(c, s, h, until)
+  if kind < 0
+    return 0
+  end
+  if kind is not 20 or s[22] is not 12 or s[4] is not s[5]
+    return _tls_fail(c, s, h, 10, order)
+  end
+  if _tls_same(s[21] + 4, want, 12) is 0
+    return _tls_fail(c, s, h, 51, "somebody changed what was sent")
+  end
+  return 1
+end
+
+# ── what extended.sdev calls ────────────────────────────────────────────
+
+# Makes the open connection `h` a secure one. Look at `_fx_net_why` afterwards.
+to _fx_tls_open with c h host until
+  set name to lower(_fx_text(host))
+  if length(name) > 1 and ord(name, length(name) - 1) is 46
+    set name to substr(name, 0, length(name) - 1)
+  end
+  if length(name) > 253
+    _fx_net_said(c, "its name is too long")
+    return 0
+  end
+  set s to _tls_room_for(c)
+  set z to s[0]
+  set who to _tls_room(z, 4)
+  set who[3] to 0
+  if c[11] is 1
+    set who[3] to 1
+  end
+  set who[0] to _tls_room(z, 33)
+  set who[1] to _tls_from_text(who[0], name, length(name))
+  set ip to _fx_net_numbers(name)
+  if ip is not 0
+    set four to _tls_room(z, 1)
+    set i to 0
+    while i < 4
+      _tls_put(four, i, ip[i])
+      set i to i + 1
+    end
+    set who[2] to four
+  end
+  set fine to _tls_shake(c, s, h, who, until, z)
+  # nothing secret stays behind but the keys in use
+  _tls_clear(z, 4096)
+  _tls_clear(s[16], 512)
+  _tls_clear(s + 288, 22)
+  _tls_clear(s + 536, 6)
+  set s[4] to 0
+  set s[5] to 0
+  if fine
+    set c[10] to 1
+  else
+    _tls_clear(s[6], 136)
+    _tls_clear(s[7], 136)
+    _tls_clear(s + 192, 12)
+  end
+  return fine
+end
+
+# Messages that come later: new keys, and tickets we do not use.
+to _tls_later with c s h
+  if _tls_keep(c, s, h) is 0
+    return 0
+  end
+  set z to s[0]
+  set kind to _tls_whole(s)
+  while kind >= 0
+    set fine to 0
+    if s[8] is 772 and kind is 4
+      set fine to 1
+    end
+    if s[8] is 771 and kind is 0 and s[22] is 0
+      # it wants to shake hands again; that is up to us
+      set fine to 1
+    end
+    if s[8] is 772 and kind is 24 and s[22] is 1 and s[4] is s[5]
+      set wants to _tls_byte(s[21], 4)
+      if wants < 2
+        set fine to 1
+        _tls_label(s + 240, s + 240, s[9], "traffic upd", z, 0, s[9], z)
+        _tls_from_secret(s, s[6], s + 240, z)
+        if wants
+          set s[17] to 1
+        end
+      end
+    end
+    if fine is 0
+      return _tls_fail(c, s, h, 10, "its messages are out of order")
+    end
+    set kind to _tls_whole(s)
+  end
+  if s[4] is s[5]
+    set s[4] to 0
+    set s[5] to 0
+  end
+  return 1
+end
+
+# The next bytes, at most 16384; "" as `_fx_net_read` has it.
+to _fx_tls_read with c h until
+  set s to c[9]
+  set mine to 0
+  while mine is 0 and c[0] is h
+    _task(3, 0)
+    if s[15] is 0
+      set s[15] to 1
+      set mine to 1
+    end
+    _task(4, 0)
+    if mine is 0
+      _fx_net_wait(0 - 1, 0, _fx_net_time() + 20)
+      if until >= 0 and _fx_net_time() >= until
+        _fx_net_said(c, _fx_net_words(110))
+        return ""
+      end
+    end
+  end
+  if mine is 0
+    return ""
+  end
+  set out to _fx_text("")
+  set why to ""
+  attempt
+    set going to 1
+    while going
+      set kind to _tls_record(c, s, h, until)
+      set going to 0
+      if kind is 23
+        set n to s[19]
+        set p to _tls_new(n)
+        _tls_copy(p, s[20], n)
+        set out to _fx_text(p)
+      end
+      if kind is 22
+        set going to _tls_later(c, s, h)
+      end
+    end
+  rescue why
+    set s[14] to 1
+  end
+  set s[15] to 0
+  if length(why) > 0
+    throw why
+  end
+  return out
+end
+
+# Sends the whole text; at[0] counts what is on its way. The caller sees to it that
+# nobody else writes.
+to _fx_tls_write with c h t at
+  set s to c[9]
+  set z to s[16]
+  set data to _fx_text(t)
+  set n to length(data)
+  set d to s[7]
+  if s[8] is 772 and (s[17] or d[1] > 8000000)
+    set s[17] to 0
+    set m to z + 3000
+    set m[0] to _or(_shl(1, 24), 24)
+    if _tls_send(c, s, h, 22, m, 5, z) is 0
+      return 0
+    end
+    _tls_label(s + 192, s + 192, s[9], "traffic upd", z, 0, s[9], z)
+    _tls_from_secret(s, d, s + 192, z)
+  end
+  if _and(_xor(data, 0), 7) > 0
+    # written in the program: whole words after its end may not be there
+    set data to substr(data, 0, n)
+  end
+  while at[0] < n and s[14] is 0
+    set from_ to at[0]
+    set size to min(n - from_, 16384)
+    if _tls_send(c, s, h, 23, _xor(data, 0) + from_, size, z) is 0
+      return 0
+    end
+    set at[0] to from_ + size
+  end
+  return s[14] is 0
+end
+
+# Says goodbye without waiting and forgets the keys. The socket is still open and
+# nobody uses it.
+to _fx_tls_end with c h
+  set c[10] to 0
+  set s to c[9]
+  if s[14] is 0
+    set z to s[16]
+    set two to z + 3000
+    set two[0] to 1
+    set n to _tls_wrap(s, 21, two, 2, z)
+    _fx_system(44, 206, h, s[2] + 8, n, 16448, 0)
+  end
+  _tls_clear(s[6], 136)
+  _tls_clear(s[7], 136)
+  _tls_clear(s + 192, 12)
+  _tls_clear(s[0], 512)
+  _tls_clear(s[16], 512)
+  return 0
+end

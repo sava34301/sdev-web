@@ -1,0 +1,95 @@
+#!sdev v2
+# Services say what a program needs; layers say how it is done.
+service Clock default Clock.fixed
+  to now returns number
+end
+service Log
+  to line with t: text
+  to count returns number
+end
+service Store
+  to get with key: text returns text fails NoKey
+end
+record NoKey deriving show
+  key is text
+end
+
+layer Clock.fixed for Clock
+  to now
+    return 100
+  end
+end
+layer Clock.at for Clock with t: number
+  to now
+    return t
+  end
+end
+layer Log.plain for Log with tag: text
+  set lines to 0
+  set seen to []
+  to line with t
+    lines += 1
+    set seen to seen + [t]
+    say f"[{tag}] {t}"
+  end
+  to count
+    return lines + length(seen) - lines
+  end
+end
+layer Log.loud for Log needs Log, Clock
+  to line with t
+    Log.line(t + "! at " + str(Clock.now()))
+  end
+end
+layer Store.one for Store with key: text, value: text
+  to get with k
+    if k is not key
+      fail NoKey(k)
+    end
+    return value
+  end
+end
+layer Store.logged for Store needs Store, Log
+  to get with k fails NoKey
+    Log.line("get " + k)
+    return Store.get(k)?
+  end
+end
+bundle Quiet is Log.plain("q"), Clock.at(7)
+bundle Everything is Quiet, Store.logged, Store.one("a", "apple")
+
+to work with n: number needs Log
+  Log.line("n=" + str(n))
+end
+to fetch with k: text returns text needs Store, Log fails NoKey
+  Log.line("fetching")
+  return Store.get(k)?
+end
+
+provide Log.plain("m")
+  work(1)              #= [m] n=1
+  work(2)              #= [m] n=2
+  say Log.count()      #= 2
+end
+provide Log.loud, Log.plain("z")
+  work(3)              #= [z] n=3! at 100
+  say Log.count()      #= 1
+end
+provide Everything
+  say fetch("a") ?? "?"   #= [q] fetching | [q] get a | apple
+  say fetch("b") ?? "?"   #= [q] fetching | [q] get b | ?
+  say Clock.now()         #= 7
+  provide Clock.at(8)
+    say Clock.now()       #= 8
+  end
+  say Clock.now()         #= 7
+end
+say Clock.now()           #= 100
+
+to leave_early returns number
+  provide Clock.at(5)
+    return Clock.now()
+  end
+end
+say leave_early()         #= 5
+say Clock.now()           #= 100

@@ -1,0 +1,181 @@
+#!sdev v2
+# Generics and traits working together with failures, layers, ownership and closures.
+trait Speak
+  to speak with self returns text
+end
+trait Loud
+  to shout with self returns text
+end
+type Age is number where it >= 0 and it <= 150
+implement Speak for Age
+  to speak with self
+    return f"aged {self}"
+  end
+end
+implement Speak for maybe T where T can Speak
+  to speak with self
+    return match self
+      Some x -> x.speak()
+      None -> "nothing"
+    end
+  end
+end
+implement Loud for T where T can Speak
+  to shout with self
+    return upper(self.speak())
+  end
+end
+set a to Age(12)
+say a.speak() #= aged 12
+say Some(a).speak() #= aged 12
+say a.shout() #= AGED 12
+# a list of any inside a record, shown through its trait
+trait Shape can show
+  to area with self returns decimal
+end
+record Sq deriving show
+  s is decimal
+end
+record Rect deriving show
+  w is decimal
+  h is decimal
+end
+implement Shape for Sq
+  to area with self
+    return self.s * self.s
+  end
+end
+implement Shape for Rect
+  to area with self
+    return self.w * self.h
+  end
+end
+record Page deriving show
+  shapes is list of any Shape
+end
+set pg to Page([Sq(2.0), Rect(1.5, 2.0)])
+say pg #= Page(shapes: [Sq(s: 2.0), Rect(w: 1.5, h: 2.0)])
+set sum to 0.0
+for each s in pg.shapes
+  set sum += s.area()
+end
+say sum / 2.0 #= 3.5
+say pg.shapes[0].area() + 0.5 #= 4.5
+# function giving functions
+to compose of A and B and C with f: function from A to B g: function from B to C returns function from A to C
+  return x => g(f(x))
+end
+set h to compose(n => n + 1, n => f"<{n}>")
+say h(4) #= <5>
+set hh: function from number to text to compose((n) => n * 2, (n) => f"[{n}]")
+say hh(4) + "!" #= [8]!
+to adder with n: number returns function from number to number
+  return x => x + n
+end
+# inferred results, recursion, attempts, defer
+to twice of T with x: T
+  return [x, x]
+end
+say twice("a")[1] + "b" #= ab
+say twice(1.5)[0] #= 1.5
+to repeat_it of T with x: T n: number returns list of T
+  if n <= 0
+    return []
+  end
+  return [x] + repeat_it(x, n - 1)
+end
+say repeat_it("z", 3) #= [z, z, z]
+record Missing deriving show
+  key is text
+end
+to find_by of T with xs: list of T ok: function from T to truth returns T fails Missing
+  defer say "looked"
+  for each x in xs
+    if ok(x)
+      return x
+    end
+  end
+  fail Missing("none")
+end
+say find_by([1, 5, 9], x => x > 3) ?? 0 #= looked | 5
+attempt
+  say find_by(["a"], x => x is "b")?
+rescue Missing k
+  say k + "." #= looked | none.
+end
+to group of K and V with ks: list of K vs: list of V returns list of Entry of K and V
+  return [Entry(ks[i], vs[i]) for i in 0..length(ks) - 1]
+end
+record Entry of K and V deriving show, eq, order, json
+  key is K
+  val is V
+end
+set g to group(["a", "b"], [2, 1])
+say g #= [Entry(key: a, val: 2), Entry(key: b, val: 1)]
+say g[0] < g[1] #= 1
+say g[1].key + "?" #= b?
+say to_json(g) #= [{"key":"a","val":2},{"key":"b","val":1}]
+set nested: Entry of text and (list of Entry of text and number) to Entry("x", g)
+say nested.val[0].key + "." #= a.
+to widen of T with x: maybe T d: T returns T
+  return x ?? d
+end
+say widen(None, "w") + "." #= w.
+say widen(Some(2.5), 1.0) + 0.25 #= 2.75
+choice Either of L and R deriving show
+  Left with v: L
+  Right with v: R
+end
+to flip of L and R with e: Either of L and R returns Either of R and L
+  return match e
+    Left x -> Right(x)
+    Right x -> Left(x)
+  end
+end
+set e: Either of text and number to Left("q")
+say flip(e) #= Right(v: q)
+if flip(e) is Right w
+  say w + "!" #= q!
+end
+set mixed: list of Either of text and number to [Left("a"), Right(3)]
+for each m in mixed
+  match m
+    Left t -> say t + "."
+    Right n -> say n + 1
+  end
+end
+#= a. | 4
+set f to ref find_first
+to find_first with xs: list of text returns text
+  return xs[0]
+end
+say f(["k"]) + "." #= k.
+service Clock
+  to now returns number
+end
+layer Fixed for Clock
+  to now
+    return 7
+  end
+end
+to stamped of T with x: T returns Entry of number and T needs Clock
+  return Entry(Clock.now(), x)
+end
+provide Fixed
+  say stamped("hi").val + "." #= hi.
+  say stamped("hi").key #= 7
+end
+say default_of(list of number) #= []
+once record File
+  id is number
+end
+to shut of T with own x: T
+  discard(move x)
+end
+to pass_on of T with own x: T returns T
+  return move x
+end
+set fl to File(3)
+set fl2 to pass_on(move fl)
+shut(move fl2)
+say "done" #= done

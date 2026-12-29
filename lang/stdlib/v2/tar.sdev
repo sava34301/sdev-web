@@ -1,0 +1,829 @@
+#!sdev v2
+# SDEV Standard Library: tar archives (v2) — many files in one, nothing packed.
+#
+#   use "lang/stdlib/v2/tar.sdev"
+#   set box to new_tar()
+#   box.put("notes.txt", "remember the milk")
+#   write_file("all.tar.gz", gzip(box.finish()))
+#
+#   set box to open_tar(gunzip(read_file("all.tar.gz"))?)?
+#   for each f in box.files
+#     say f"{f.name}: {f.size} bytes"
+#   end
+#   say box.read("notes.txt")?
+#
+# Reads what every tar writes (USTAR, PAX and GNU). An archive somebody sends cannot
+# surprise: reading fails when a name or a link would leave the folder it is unpacked into,
+# and for devices, pipes and files with holes.
+use "lang/stdlib/v2/compress.sdev"
+
+record TarError deriving show, eq
+  why is text
+end
+
+# kind: "file", "folder", "link" (to `target`, seen from its own folder) or "same" (another
+# name for the file `target`). mode: the rights as Unix counts them, 420 is rw-r--r--.
+# modified: seconds since 1970.
+record TarFile deriving show, eq
+  name is text
+  size is number or 0
+  kind is text or "file"
+  target is text or ""
+  mode is number or 420
+  modified is number or 0
+end
+
+# ── reading ─────────────────────────────────────────────────────────────
+#
+# state_: 0 what comes next: a head, 1 the bytes of a file, 2 zeros up to a whole block, 3 an
+#   ending block of zeros, 4 nothing any more; 1 the place in the text; 2 how many bytes of
+#   the file are left; 3 how many zeros; 4 1 when no more input comes; 5 the place where a
+#   file's bytes begin
+# texts_: 0 what waits, 1 and 2 a long name and link by GNU, 3 to 6 PAX for the next file:
+#   name, link, size, time; 7 to 10 PAX for all
+record TarState_
+  state_ is list of number
+  texts_ is list of text
+  links_ is tome
+end
+to tar_state_ returns TarState_
+  return TarState_([0, 0, 0, 0, 0, 0], ["", "", "", "", "", "", "", "", "", "", ""], {})
+end
+
+choice TarStep_
+  Wait_
+  Head_ with file: TarFile
+  Body_ with at: number, many: number
+  Close_
+  Over_
+end
+
+# The number in a field: octal digits, or by GNU a large one in bytes. -1 when it is too
+# large for a text here (or below zero), -2 when it is none.
+to tar_number_ with t: text, at: number, many: number returns number
+  set n to 0
+  set i to at
+  set stop to at + many
+  if ord(t, at) > 127
+    if ord(t, at) is not 128
+      return 0 - 1
+    end
+    set i to at + 1
+    while i < stop
+      if n > 8388607
+        return 0 - 1
+      end
+      set n to n * 256 + ord(t, i)
+      set i to i + 1
+    end
+    return n
+  end
+  while i < stop and ord(t, i) is 32
+    set i to i + 1
+  end
+  while i < stop and ord(t, i) >= 48 and ord(t, i) < 56
+    if n > 268435455
+      return 0 - 1
+    end
+    set n to n * 8 + ord(t, i) - 48
+    set i to i + 1
+  end
+  if i < stop
+    if ord(t, i) is not 0 and ord(t, i) is not 32
+      return 0 - 2
+    end
+  end
+  return n
+end
+
+# A text that ends at the first zero.
+to tar_text_ with t: text, at: number, many: number returns text
+  set i to 0
+  while i < many and ord(t, at + i) is not 0
+    set i to i + 1
+  end
+  return substr(t, at, i)
+end
+
+# "123.5" as 123; -1 when that is no number.
+to tar_digits_ with t: text returns number
+  set n to 0
+  set i to 0
+  while i < length(t)
+    set c to ord(t, i)
+    if c is 46 and i > 0
+      return n
+    end
+    if c < 48 or c > 57 or n > 214748363
+      return 0 - 1
+    end
+    set n to n * 10 + c - 48
+    set i to i + 1
+  end
+  return if i is 0 then 0 - 1 else n
+end
+
+# What PAX says about the next file (first is 3) or about all (7).
+to tar_pax_ with s: TarState_, t: text, first: number fails TarError
+  set texts to s.texts_
+  set damaged to TarError("the archive is damaged: what it says about a file makes no sense")
+  set at to 0
+  while at < length(t)
+    # how long this line is, a space, a name, "=", what it is, the end of the line
+    set i to at
+    set n to 0
+    while i < length(t) and i < at + 9 and ord(t, i) >= 48 and ord(t, i) < 58
+      set n to n * 10 + ord(t, i) - 48
+      set i to i + 1
+    end
+    if i is at or n < i - at + 3 or n > length(t) - at
+      fail damaged
+    end
+    if ord(t, i) is not 32 or ord(t, at + n - 1) is not 10
+      fail damaged
+    end
+    set line to substr(t, i + 1, at + n - i - 2)
+    set k to find(line, "=")
+    if k < 1
+      fail damaged
+    end
+    set key to substr(line, 0, k)
+    set value to substr(line, k + 1, length(line) - k - 1)
+    if key is "path"
+      set texts[first] to value
+    end
+    if key is "linkpath"
+      set texts[first + 1] to value
+    end
+    if key is "size"
+      set texts[first + 2] to value
+    end
+    if key is "mtime"
+      set texts[first + 3] to value
+    end
+    if find(key, "GNU.sparse.") is 0
+      fail TarError("the archive has a file with holes, which sdev does not read")
+    end
+    set at to at + n
+  end
+end
+
+# "./a/b/" as "a/b".
+to tar_plain_ with name: text returns text
+  while length(name) > 1 and find(name, "./") is 0
+    set name to substr(name, 2, length(name) - 2)
+  end
+  while length(name) > 1 and ord(name, length(name) - 1) is 47
+    set name to substr(name, 0, length(name) - 1)
+  end
+  return if name is "" then "." else name
+end
+
+# Would a link from `name` stay inside? It may go up only at its beginning, and not further
+# than its own folder is deep.
+to tar_link_ok_ with name: text, target: text returns truth
+  if target is "" or contains(target, chr(92)) or contains(target, chr(0)) or ord(target, 0) is 47
+    return false
+  end
+  if length(target) > 1
+    if ord(target, 1) is 58
+      return false
+    end
+  end
+  set depth to 0
+  for each part in split(name, "/")
+    if part is not "" and part is not "."
+      set depth to depth + 1
+    end
+  end
+  set depth to depth - 1
+  set down to false
+  for each part in split(target, "/")
+    if part is ".."
+      set depth to depth - 1
+      if down or depth < 0
+        return false
+      end
+    else
+      if part is not "" and part is not "."
+        set down to true
+      end
+    end
+  end
+  return true
+end
+
+# Does the way to `name` go through a link of this archive?
+to tar_through_ with links: tome, name: text returns truth
+  set at to 0
+  while at < length(name)
+    if ord(name, at) is 47
+      if has(links, substr(name, 0, at))
+        return true
+      end
+    end
+    set at to at + 1
+  end
+  return false
+end
+
+# Looks at what comes next in t. The place moves on.
+to tar_next_ with s: TarState_, t: text returns TarStep_ fails TarError
+  set st to s.state_
+  set texts to s.texts_
+  while true
+    set at to st[1]
+    set rest to length(t) - at
+    if st[0] is 4
+      # after the end there may only be zeros
+      while at < length(t)
+        if ord(t, at) is not 0
+          fail TarError("something follows after the end of the archive")
+        end
+        set at to at + 1
+      end
+      set st[1] to at
+      return Over_
+    end
+    if st[0] is 1
+      if st[2] is 0
+        set st[0] to 2
+        return Close_
+      end
+      if rest is 0
+        return tar_wait_(s)?
+      end
+      set k to min(rest, st[2])
+      set st[1] to at + k
+      set st[2] to st[2] - k
+      return Body_(at, k)
+    end
+    if st[0] is 2
+      set k to min(rest, st[3])
+      set st[1] to at + k
+      set st[3] to st[3] - k
+      if st[3] > 0
+        return tar_wait_(s)?
+      end
+      set st[0] to 0
+      set at to st[1]
+      set rest to length(t) - at
+    end
+    if rest < 512
+      if st[0] is 3 and rest is 0 and st[4] is 1
+        # one block of zeros will do
+        set st[0] to 4
+        return Over_
+      end
+      return tar_wait_(s)?
+    end
+    # the checksum counts its own eight bytes as spaces; some counted with signs
+    set sum_ to 256
+    set high to 0
+    set i to 0
+    while i < 512
+      if i < 148 or i > 155
+        set c to ord(t, at + i)
+        set sum_ to sum_ + c
+        if c > 127
+          set high to high + 256
+        end
+      end
+      set i to i + 1
+    end
+    if sum_ is 256 and ord(t, at) is 0 and ord(t, at + 148) is 0
+      # a block of zeros: two of them are the end
+      set st[1] to at + 512
+      set st[0] to if st[0] is 3 then 4 else 3
+    else
+      if st[0] is 3
+        fail TarError("something follows after the end of the archive")
+      end
+      set told to tar_number_(t, at + 148, 8)
+      if told is not sum_ and told is not sum_ - high
+        fail TarError("this is not a tar archive, or it is damaged")
+      end
+      set kind to ord(t, at + 156)
+      set size to tar_number_(t, at + 124, 12)
+      set special to kind is 120 or kind is 103 or kind is 76 or kind is 75 or kind is 86
+      if special
+        # something about the next file: small, and needed whole
+        if size < 0 or size > 1048576
+          fail TarError("the archive is damaged: a name in it is too long")
+        end
+        set all_ to (size + 511) / 512 * 512
+        if rest - 512 < all_
+          return tar_wait_(s)?
+        end
+        set st[1] to at + 512 + all_
+        if kind is 76
+          set texts[1] to tar_text_(t, at + 512, size)
+        end
+        if kind is 75
+          set texts[2] to tar_text_(t, at + 512, size)
+        end
+        if kind is 120
+          tar_pax_(s, substr(t, at + 512, size), 3)?
+        end
+        if kind is 103
+          tar_pax_(s, substr(t, at + 512, size), 7)?
+        end
+      else
+        set st[1] to at + 512
+        return Head_(tar_head_(s, t, at, kind, size)?)
+      end
+    end
+  end
+  return Wait_
+end
+
+to tar_wait_ with s: TarState_ returns TarStep_ fails TarError
+  set st to s.state_
+  if st[4] is 1
+    fail TarError("the archive ends too early")
+  end
+  return Wait_
+end
+
+to tar_head_ with s: TarState_, t: text, at: number, kind: number, size: number returns TarFile fails TarError
+  set st to s.state_
+  set texts to s.texts_
+  set damaged to TarError("the archive is damaged: what it says about a file makes no sense")
+  set name to tar_text_(t, at, 100)
+  # only USTAR has a front part of the name; GNU keeps other things there
+  if substr(t, at + 257, 6) is "ustar" + chr(0) and ord(t, at + 345) is not 0
+    set name to tar_text_(t, at + 345, 155) + "/" + name
+  end
+  set target to tar_text_(t, at + 157, 100)
+  set time to tar_number_(t, at + 136, 12)
+  set mode to tar_number_(t, at + 100, 8)
+  if size is 0 - 2 or time is 0 - 2 or mode is 0 - 2
+    fail damaged
+  end
+  if texts[1] is not ""
+    set name to texts[1]
+  end
+  if texts[2] is not ""
+    set target to texts[2]
+  end
+  # PAX for this file counts more than PAX for all
+  set p: list of text to []
+  set i to 3
+  while i < 7
+    set p to p + [if texts[i] is "" then texts[i + 4] else texts[i]]
+    set i to i + 1
+  end
+  if p[0] is not ""
+    set name to p[0]
+  end
+  if p[1] is not ""
+    set target to p[1]
+  end
+  if p[2] is not ""
+    set size to tar_digits_(p[2])
+  end
+  if p[3] is not ""
+    set time to tar_digits_(p[3])
+  end
+  set i to 1
+  while i < 7
+    set texts[i] to ""
+    set i to i + 1
+  end
+
+  set what to match kind
+    0 | 48 | 55 -> "file"
+    49 -> "same"
+    50 -> "link"
+    53 -> "folder"
+    51 | 52 -> "a device"
+    54 -> "a pipe"
+    83 -> "a file with holes"
+    else -> "something unknown"
+  end
+  if what is "file" and name is not ""
+    # before USTAR a folder was a file with a slash at the end
+    if ord(name, length(name) - 1) is 47
+      set what to "folder"
+    end
+  end
+  if safe_name_(name) is false
+    fail TarError("the archive has a file with an unsafe name: " + name)
+  end
+  set name to tar_plain_(name)
+  if contains(what, " ")
+    fail TarError(f"the archive has {what}, which sdev does not read: " + name)
+  end
+  if what is not "file"
+    set size to 0
+  end
+  if size < 0
+    fail TarError(name + " in the archive is too large")
+  end
+  if tar_through_(s.links_, name)
+    fail TarError("the archive wants to write through a link: " + name)
+  end
+  if what is "link"
+    if tar_link_ok_(name, target) is false
+      fail TarError("the archive has a link that leads out of it: " + name)
+    end
+    set links to s.links_
+    set links[name] to 1
+  end
+  if what is "same"
+    if safe_name_(target) is false or tar_through_(s.links_, tar_plain_(target))
+      fail TarError("the archive has a link that leads out of it: " + name)
+    end
+    set target to tar_plain_(target)
+  end
+  if what is "file" or what is "folder"
+    set target to ""
+  end
+  set st[0] to 1
+  set st[2] to size
+  set st[3] to (512 - size % 512) % 512
+  set st[5] to at + 512
+  return TarFile(name, size, what, target, max(0, mode) % 4096, max(0, time))
+end
+
+record TarBox
+  files is list of TarFile
+  # where the bytes of each begin
+  places_ is list of number
+  bytes_ is text
+end
+
+to open_tar with t: text returns TarBox fails TarError
+  set s to tar_state_()
+  set st to s.state_
+  set st[4] to 1
+  set files: list of TarFile to mklist(64)
+  set places: list of number to mklist(64)
+  set n to 0
+  set go to true
+  while go
+    match tar_next_(s, t)?
+      Head_ file ->
+        if n is length(files)
+          set more_files: list of TarFile to mklist(n * 2)
+          set more_places: list of number to mklist(n * 2)
+          set i to 0
+          while i < n
+            set more_files[i] to files[i]
+            set more_places[i] to places[i]
+            set i to i + 1
+          end
+          set files to more_files
+          set places to more_places
+        end
+        set files[n] to file
+        set places[n] to st[5]
+        set n to n + 1
+      end
+      Over_ -> set go to false
+      else -> set go to true
+    end
+  end
+  set out: list of TarFile to mklist(n)
+  set i to 0
+  while i < n
+    set out[i] to files[i]
+    set i to i + 1
+  end
+  return TarBox(out, places, t)
+end
+
+trait ReadsTar
+  to has_file with self, name: text returns truth
+  to read with self, name: text returns text fails TarError
+end
+implement ReadsTar for TarBox
+  to has_file with self, name
+    return tar_find_(self, name) >= 0
+  end
+  # A name for another file gives that one's bytes; links are not followed.
+  to read with self, name
+    set i to tar_find_(self, name)
+    if i < 0
+      fail TarError("there is no " + name + " in the archive")
+    end
+    set f to self.files[i]
+    if f.kind is "same"
+      set i to tar_find_(self, f.target)
+      if i < 0
+        fail TarError("there is no " + f.target + " in the archive")
+      end
+      set f to self.files[i]
+    end
+    if f.kind is not "file"
+      fail TarError(name + f" in the archive is a {f.kind}, not a file")
+    end
+    return substr(self.bytes_, self.places_[i], f.size)
+  end
+end
+# When a name comes twice, the last one counts.
+to tar_find_ with box: TarBox, name: text returns number
+  set i to length(box.files) - 1
+  while i >= 0
+    if box.files[i].name is name
+      return i
+    end
+    set i to i - 1
+  end
+  return i
+end
+
+# ── reading piece by piece ──────────────────────────────────────────────
+#
+#   set pipe to untarring()
+#   for each part in pipe.add(piece)?
+#     match part
+#       Begins file -> say file.name
+#       Bytes t -> use(t)
+#       Ends -> say "that was all of it"
+#     end
+#   end
+#   pipe.finish()?                    # fails when something is missing
+choice TarPart deriving show, eq
+  Begins with file: TarFile
+  Bytes with t: text
+  Ends
+end
+record Untarring
+  s_ is TarState_
+end
+to untarring returns Untarring
+  return Untarring(tar_state_())
+end
+trait Untars
+  to add with self, piece: text returns list of TarPart fails TarError
+  to finish with self returns list of TarPart fails TarError
+end
+implement Untars for Untarring
+  to add with self, piece
+    return tar_parts_(self.s_, piece)?
+  end
+  to finish with self
+    set st to self.s_.state_
+    set st[4] to 1
+    return tar_parts_(self.s_, "")?
+  end
+end
+to tar_parts_ with s: TarState_, piece: text returns list of TarPart fails TarError
+  set st to s.state_
+  set texts to s.texts_
+  set t to texts[0] + piece
+  set out: list of TarPart to mklist(8)
+  set n to 0
+  set go to true
+  while go
+    if n is length(out)
+      set wider: list of TarPart to mklist(n * 2)
+      set i to 0
+      while i < n
+        set wider[i] to out[i]
+        set i to i + 1
+      end
+      set out to wider
+    end
+    match tar_next_(s, t)?
+      Head_ file -> set out[n] to Begins(file)
+      Body_ at many -> set out[n] to Bytes(substr(t, at, many))
+      Close_ -> set out[n] to Ends
+      else -> set go to false
+    end
+    if go
+      set n to n + 1
+    end
+  end
+  set texts[0] to substr(t, st[1], length(t) - st[1])
+  set st[1] to 0
+  set all_: list of TarPart to mklist(n)
+  set i to 0
+  while i < n
+    set all_[i] to out[i]
+    set i to i + 1
+  end
+  return all_
+end
+
+# ── writing ─────────────────────────────────────────────────────────────
+
+record NewTar
+  body_ is number
+  # how many bytes of the file that was begun are missing, how many zeros follow it,
+  # 1 when finished, 1 for GNU's way of writing long names
+  state_ is list of number
+end
+to new_tar returns NewTar
+  return NewTar(_fx_pk_new_texts(), [0, 0, 0, 0])
+end
+# Long names as GNU writes them, for programs that do not know PAX.
+to new_gnu_tar returns NewTar
+  return NewTar(_fx_pk_new_texts(), [0, 0, 0, 1])
+end
+
+trait CollectsTar
+  to put with self, name: text, bytes: text
+  # The same, saying more: put_file(TarFile("run.sh", mode: 493), script)
+  to put_file with self, file: TarFile, bytes: text
+  to folder with self, name: text
+  to link with self, name: text, target: text
+  # A large file in pieces: begin(TarFile("big", size: n)), then add until all n are there.
+  to begin with self, file: TarFile
+  to add with self, bytes: text
+  # What was written since the last time, to send it on.
+  to take with self returns text
+  to finish with self returns text
+end
+implement CollectsTar for NewTar
+  to put with self, name, bytes
+    self.put_file(TarFile(name), bytes)
+  end
+  to put_file with self, file, bytes
+    self.begin(TarFile(..file, size: length(bytes)))
+    self.add(bytes)
+  end
+  to folder with self, name
+    self.begin(TarFile(name, kind: "folder", mode: 493))
+  end
+  to link with self, name, target
+    self.begin(TarFile(name, kind: "link", target: target, mode: 511))
+  end
+  to begin with self, file
+    set st to self.state_
+    tar_ready_(self)
+    _fx_pk_text_add(self.body_, tar_write_head_(file, st[3]))
+    if file.kind is "file"
+      set st[0] to file.size
+      set st[1] to (512 - file.size % 512) % 512
+    end
+  end
+  to add with self, bytes
+    set st to self.state_
+    if length(bytes) > st[0]
+      throw "these are more bytes than the file was said to have"
+    end
+    if length(bytes) > 0
+      _fx_pk_text_add(self.body_, bytes)
+      set st[0] to st[0] - length(bytes)
+      if st[0] is 0 and st[1] > 0
+        _fx_pk_text_add(self.body_, tar_zeros_(st[1]))
+        set st[1] to 0
+      end
+    end
+  end
+  to take with self
+    return _fx_pk_texts_all(self.body_)
+  end
+  to finish with self
+    set st to self.state_
+    tar_ready_(self)
+    set st[2] to 1
+    _fx_pk_text_add(self.body_, tar_zeros_(1024))
+    return _fx_pk_texts_all(self.body_)
+  end
+end
+to tar_ready_ with box: NewTar
+  if box.state_[2] is 1
+    throw "this archive is already finished"
+  end
+  if box.state_[0] > 0
+    throw f"{box.state_[0]} bytes of the last file are missing"
+  end
+end
+
+to tar_zeros_ with n: number returns text
+  set t to chr(0)
+  while length(t) < n
+    set t to t + t
+  end
+  return substr(t, 0, n)
+end
+to tar_field_ with t: text, size: number returns text
+  return if length(t) < size then t + tar_zeros_(size - length(t)) else t
+end
+to tar_octal_ with n: number, digits: number returns text
+  set t to ""
+  while length(t) < digits
+    set t to chr(48 + n % 8) + t
+    set n to n / 8
+  end
+  return t
+end
+to tar_ascii_ with t: text returns truth
+  set i to 0
+  while i < length(t)
+    if ord(t, i) > 127
+      return false
+    end
+    set i to i + 1
+  end
+  return true
+end
+# One line of PAX, which begins with its own length.
+to tar_pax_line_ with key: text, value: text returns text
+  set rest to length(key) + length(value) + 3
+  set n to rest + length(str(rest))
+  set n to rest + length(str(n))
+  return f"{n} " + key + "=" + value + chr(10)
+end
+to tar_block_ with name: text, mode: number, size: number, time: number, kind: text, target: text, front: text, gnu: number returns text
+  set a to tar_field_(name, 100) + tar_octal_(mode, 7) + chr(0) + tar_octal_(0, 7) + chr(0) + tar_octal_(0, 7) + chr(0)
+  set a to a + tar_octal_(size, 11) + chr(0) + tar_octal_(time, 11) + chr(0)
+  set mark to "ustar" + chr(0) + "00"
+  if gnu is 1
+    set mark to "ustar  " + chr(0)
+  end
+  set b to kind + tar_field_(target, 100) + mark + tar_zeros_(80) + tar_field_(front, 155) + tar_zeros_(12)
+  set sum_ to 256
+  set i to 0
+  while i < length(a)
+    set sum_ to sum_ + ord(a, i)
+    set i to i + 1
+  end
+  set i to 0
+  while i < length(b)
+    set sum_ to sum_ + ord(b, i)
+    set i to i + 1
+  end
+  return a + tar_octal_(sum_, 6) + chr(0) + " " + b
+end
+# Something about the next file, as a file of its own.
+to tar_extra_ with name: text, kind: text, t: text, gnu: number returns text
+  return tar_block_(name, 420, length(t), 0, kind, "", "", gnu) + t + tar_fill_(length(t))
+end
+to tar_fill_ with n: number returns text
+  return if n % 512 is 0 then "" else tar_zeros_(512 - n % 512)
+end
+
+to tar_write_head_ with f: TarFile, gnu: number returns text
+  set wrong to "this cannot be the name of a file in an archive: "
+  if safe_name_(f.name) is false or contains(f.name, chr(92))
+    throw wrong + f.name
+  end
+  if f.size < 0 or f.mode < 0 or f.mode > 4095 or f.modified < 0
+    throw "a size, a mode or a time in an archive makes no sense for " + f.name
+  end
+  set kind to match f.kind
+    "file" -> "0"
+    "same" -> "1"
+    "link" -> "2"
+    "folder" -> "5"
+    else -> ""
+  end
+  if kind is ""
+    throw "a file in an archive is a file, folder, link or same, not " + f.kind
+  end
+  if kind is "2" and tar_link_ok_(f.name, f.target) is false or kind is "1" and safe_name_(f.target) is false
+    throw "this link would lead out of the archive: " + f.name
+  end
+  set name to tar_plain_(f.name)
+  if kind is "5"
+    set name to name + "/"
+  end
+  if kind is "0" and name is not f.name
+    throw wrong + f.name
+  end
+  set target to if kind is "1" or kind is "2" then f.target else ""
+  set front to ""
+  set before to ""
+  set lines to ""
+  if length(name) > 100 or tar_ascii_(name) is false and gnu is 0
+    # a long name may be cut at a slash
+    set cut to 0 - 1
+    if gnu is 0 and tar_ascii_(name)
+      set i to max(1, length(name) - 101)
+      while i < length(name) - 1 and i < 156 and cut < 0
+        if ord(name, i) is 47
+          set cut to i
+        end
+        set i to i + 1
+      end
+    end
+    if cut > 0
+      set front to substr(name, 0, cut)
+      set name to substr(name, cut + 1, length(name) - cut - 1)
+    else
+      if gnu is 1
+        set before to tar_extra_("././@LongLink", "L", name + chr(0), 1)
+      else
+        set lines to tar_pax_line_("path", name)
+      end
+      set name to substr(name, 0, min(100, length(name)))
+    end
+  end
+  if length(target) > 100 or tar_ascii_(target) is false and gnu is 0
+    if gnu is 1
+      set before to tar_extra_("././@LongLink", "K", target + chr(0), 1) + before
+    else
+      set lines to lines + tar_pax_line_("linkpath", target)
+    end
+    set target to substr(target, 0, min(100, length(target)))
+  end
+  if lines is not ""
+    set before to tar_extra_("PaxHeaders/next", "x", lines, 0)
+  end
+  set size to if kind is "0" then f.size else 0
+  return before + tar_block_(name, f.mode, size, f.modified, kind, target, front, gnu)
+end

@@ -228,4 +228,7 @@ if esm_nl >= 0
 end
 set _ to check("36. [Node E2E ESM] multi-file export + use + extern js (node:path) + lazy_import()", str_eq(esm_out, "widget.sdev:121"))
 
+set exp_res to js_compile_module("say 1.5e3 + 2E-1", 0)
+set _ to check("37. numbers with an exponent", contains(jc_str(exp_res[1]), "1.5e3") and contains(jc_str(exp_res[1]), "2E-1"))
+
 set _ to tk_report("js_codegen AST compiler")

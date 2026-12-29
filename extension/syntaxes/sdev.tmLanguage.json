@@ -154,6 +154,24 @@
         {
           "name": "keyword.operator.word.v2.sdev",
           "match": "\\b(is|not|and|or|more|less)\\b"
+        },
+        {
+          "comment": "words that start a declaration or a statement",
+          "match": "^\\s*(once|record|choice|type|service|layer|bundle|model|test|match|defer|errdefer|provide|fail|assert|check|requires|ensures|action|always|never|eventually|start|trait|implement|default)(?=[ \\t]+[\"'\\w(])",
+          "captures": { "1": { "name": "keyword.declaration.v2.sdev" } }
+        },
+        {
+          "comment": "tests in any order, and models that must go on",
+          "match": "(?<=[\"'])\\s+(in\\s+any\\s+order)\\b|^\\s*(ends\\s+when)\\b|^\\s*(maybe\\s+action)\\b|(?<=\\s)(whenever)(?=\\s)",
+          "captures": { "1": { "name": "keyword.control.task.sdev" }, "2": { "name": "keyword.declaration.v2.sdev" }, "3": { "name": "keyword.declaration.v2.sdev" }, "4": { "name": "keyword.declaration.v2.sdev" } }
+        },
+        {
+          "name": "keyword.control.task.sdev",
+          "match": "^\\s*together(?=\\s*(?:$|::|\\{)|\\s+limit\\b)|(?<=^\\s|\\bto\\s|\\bbe\\s|::\\s|\\breturn\\s|\\[)start(?=\\s*(?:$|::|\\{)|\\s+(?!to\\b|is\\b|be\\b)[A-Za-z_])|\\bchannel(?=\\s+of\\b)|\\bwait\\s+for\\s+first(?=\\s*(?:$|#|::|\\{))|^\\s*todo(?=\\s*(?:$|[\"'#]))|(?<=\\bto\\s|\\bbe\\s|\\breturn\\s|\\byield\\s|\\bif\\s|\\bin\\s|->\\s|=>\\s|\\()todo(?=\\s*(?:$|[\"'#),\\]]))"
+        },
+        {
+          "name": "keyword.other.v2.sdev",
+          "match": "\\b(returns|needs|fails|deriving|can|where(?=[ \\t]+[A-Z]))(?=[ \\t]+\\w)"
         }
       ]
     },

@@ -11,8 +11,13 @@
  * `!#agent:local` / `!#agent:online`.
  */
 import { scanDirectives, type AgentMode, type BrainMode } from './directives';
-import { repair, closeBlocks } from './repair';
-import { senseFile, parses, unknownNames, parseError, isCortexSource } from './sense';
+import { repair, closeBlocks, pairClosers } from './repair';
+import { senseFile, parses, unknownNames, parseError, isCortexSource, isPureCortexSource } from './sense';
+import {
+  compileCortexFlexible,
+  hasCortexSyntax,
+  translateCortexOrMixedToNormalSdev,
+} from '../cortex/mixed';
 import { think, online, brainSettings } from './brain';
 import {
   sdevUnderstand,
@@ -38,7 +43,7 @@ export * from './types';
 export * from './directives';
 export * from './memory';
 export * from './promote';
-export { senseFile, parses, unknownNames, definedNames, builtinNames, wordsNeedReading, isCortexSource } from './sense';
+export { senseFile, parses, unknownNames, definedNames, builtinNames, wordsNeedReading, isCortexSource, isPureCortexSource } from './sense';
 export { repair } from './repair';
 export { VOCABULARY, CANONICAL } from './vocabulary';
 export type { Intent } from './vocabulary';
@@ -115,7 +120,7 @@ function dialectWordMap(opts: UnderstandOptions): Map<string, Intent> {
 }
 
 /** Bumped whenever the understander changes how it reads files, so saved readings from older versions are never reused. */
-export const AGENT_VERSION = 'u8';
+export const AGENT_VERSION = 'u9';
 
 /** Which engine produced the last rule rewrite. */
 export let lastEngine: 'sdev' | 'ts' = 'ts';
@@ -131,6 +136,60 @@ export function isRequest(source: string): boolean {
 }
 
 function runRules(prep: Prepared, opts: UnderstandOptions) {
+  // sdev Cortex (unlabelled, mixed-version, or a pure module let through by translateCortex)
+  // translates straight to canonical normal sdev (v1) — never forcing v2 unless `#!sdev v2` / `target: 'v2'`.
+  // A program without any Cortex goes to the ordinary rules, which keep working code as written.
+  if (hasCortexSyntax(prep.stripped)) {
+    const wantsV2 = opts.target === 'v2' || /^\s*#!sdev\s+v2\b/m.test(prep.stripped);
+    if (wantsV2) {
+      const cx = compileCortexFlexible({
+        file: opts.file ?? 'main.sdev',
+        source: prep.stripped,
+        readFile: opts.readFile,
+        allowMissingHeader: true,
+      });
+      if (cx.ok && cx.v2) {
+        return {
+          done: true as const,
+          source: cx.v2,
+          sense: { parses: true, suspicious: false, reasons: [], working: true },
+          learned: {} as Record<string, Intent>,
+          notes: [{ line: 1, from: 'sdev Cortex', to: 'sdev v2', why: 'understood Cortex module for v2 target', source: 'rules' as const }],
+          unresolved: [] as number[],
+        };
+      }
+    }
+    const normalSdev = translateCortexOrMixedToNormalSdev(prep.stripped, {
+      file: opts.file,
+      readFile: opts.readFile,
+    });
+    const projectNames = new Set(opts.projectNames ?? []);
+    const extraWords = new Map([...dialectWordMap(opts), ...memoryWordMap(prep.memory)]);
+    const postSense = senseFile(normalSdev, extraWords, projectNames);
+    if (parses(normalSdev) && !postSense.suspicious) {
+      return {
+        done: true as const,
+        source: normalSdev,
+        sense: postSense,
+        learned: {} as Record<string, Intent>,
+        notes: [{ line: 1, from: 'sdev Cortex', to: 'canonical sdev', why: 'understood sdev Cortex / mixed-version code into normal sdev', source: 'rules' as const }],
+        unresolved: [] as number[],
+      };
+    }
+    // If loose / syntax-free lines remain inside the mixed file, run normal rules over the translated draft.
+    const nested = runRulesOnPlain({ ...prep, stripped: normalSdev }, opts);
+    return {
+      ...nested,
+      notes: [
+        { line: 1, from: 'sdev Cortex', to: 'canonical sdev', why: 'understood sdev Cortex / mixed-version code into normal sdev', source: 'rules' as const },
+        ...nested.notes,
+      ],
+    };
+  }
+  return runRulesOnPlain(prep, opts);
+}
+
+function runRulesOnPlain(prep: Prepared, opts: UnderstandOptions) {
   // A request is a program to write, never a line to look up in memory.
   const request = isRequest(prep.stripped);
   const { source: remembered } = request ? { source: prep.stripped } : applyMemoryLines(prep.stripped, prep.memory);
@@ -172,6 +231,8 @@ function runRules(prep: Prepared, opts: UnderstandOptions) {
   // People rarely write `end`. If their file doesn't hang together without it,
   // close what they left open — but only when that actually helps.
   let source = result.source;
+  const paired = pairClosers(source);
+  if (paired !== source && parseError(source) && !parseError(paired)) source = paired;
   const closed = sdevCloseBlocks(source) ?? closeBlocks(source);
   if (closed !== source && parses(closed)) source = closed;
   // Never make a working program worse: if the file as written holds together
@@ -201,7 +262,7 @@ function finish(prep: Prepared, source: string, learned: Record<string, Intent>)
 
 /** Synchronous understanding: directives + rules + memory. No network. */
 export function understand(source: string, opts: UnderstandOptions = {}): UnderstandResult {
-  if (isCortexSource(source)) return skip(source, 'off');
+  if (isPureCortexSource(source) && !opts.translateCortex) return skip(source, 'off');
   const prep = begin(source, opts);
   if (prep.mode === 'off') return skip(prep.original, 'off');
 
@@ -227,12 +288,12 @@ export function understand(source: string, opts: UnderstandOptions = {}): Unders
  * the file is explicitly in `on` mode.
  */
 export async function understandAsync(source: string, opts: UnderstandOptions = {}): Promise<UnderstandResult> {
-  if (isCortexSource(source)) return skip(source, 'off');
+  if (isPureCortexSource(source) && !opts.translateCortex) return skip(source, 'off');
   const prep = begin(source, opts);
   if (prep.mode === 'off') return skip(prep.original, 'off');
 
   // Already understood this exact file before? Reuse it — no thinking twice.
-  const key = understandKey(source, JSON.stringify([AGENT_VERSION, opts.dialect ?? null, opts.projectNames ?? [], prep.mode, prep.brain]));
+  const key = understandKey(source, JSON.stringify([AGENT_VERSION, opts.dialect ?? null, opts.projectNames ?? [], prep.mode, prep.brain, opts.target ?? 'v1', Boolean(opts.translateCortex)]));
   if (opts.fresh) {
     if (prep.memory.results?.[key]) delete prep.memory.results[key];
     saveMemory(prep.memory);
@@ -439,7 +500,7 @@ async function askBrain(
  * runtime said and get a corrected program back (or null).
  */
 export async function reconsider(source: string, error: string, opts: UnderstandOptions = {}): Promise<UnderstandResult | null> {
-  if (isCortexSource(source)) return null;
+  if (isPureCortexSource(source) && !opts.translateCortex) return null;
   const prep = begin(source, opts);
   if (prep.mode === 'off' || prep.brain === 'none') return null;
   const draft = (lastUnderstood.get(source) ?? prep.stripped);

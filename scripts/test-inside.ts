@@ -89,8 +89,9 @@ check('the last screen', at([9])?.values.join() === 'done 3');
 // output matches the suite's, whole floats aside): a program the VM already
 // misreads (e.g. `"n=" + 7`) prints garbage that moves with the heap layout.
 const programs: { name: string; src: string; want?: string }[] = [];
-for (const c of CASES as { name: string; src: string; out: string; mods?: unknown; stdin?: string; argv?: string[]; env?: unknown }[]) {
+for (const c of CASES as { name: string; src: string; out: string; mods?: unknown; stdin?: string; argv?: string[]; env?: unknown; noProbes?: boolean }[]) {
   if (c.mods || c.stdin || c.argv || c.env || /file|exit|now_ms|sleep|random|say_err|input|env\(|args\(/.test(c.src)) continue;
+  if (c.noProbes) continue;
   programs.push({ name: `native:${c.name}`, src: `#!sdev v2\n${c.src}\n`, want: c.out });
 }
 const norm = (lines: string[]) => lines.map((l) => l.replace(/^(-?\d+)\.0$/, '$1')).join('\n');

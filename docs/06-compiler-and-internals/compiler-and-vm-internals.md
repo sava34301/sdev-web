@@ -357,7 +357,15 @@ in milestone order.)
   `FLT/FGT/FEQ 0xA5..0xA7` (result is i32 boolean),
   `I2F/F2I 0xA8..0xA9`, `FNEG/FABS/FSQRT 0xAA..0xAC`,
   `SAY_F64 0xAD`, and `FMATH 0xAE <u8 op>` for transcendentals
-  (`0 sin, 1 cos, 2 tan, 3 exp, 4 log, 5 pow`).
+  (`0 sin, 1 cos, 2 tan, 3 exp, 4 log, 5 pow`). `F2S 0xAF <u8 depth>` turns
+  the decimal on top (0) or the one below it (1) into the text `SAY_F64`
+  prints: for `str`, `+` with a text, `is` with a text, and text arguments of
+  built-ins. The digits are worked out in the VM (`$f2s` in `seed.wat`,
+  `float_text` in `sdev-vm.c`, `sdev_str_float` in the native runtimes). With 2
+  more (2 and 3) the value is a whole number, not a decimal, and with 4 more (4 and 5)
+  a whole number or a text, which stays. With 8 more it may be a decimal as well (8: a
+  decimal or a whole number, 12: any of the three). With 16 more it becomes a decimal, no
+  text: 18 a whole number, 24 one or a decimal.
 - **Two new host imports:** `env.host_say_f64(f64)` and
   `env.host_fmath(op:i32, a:f64, b:f64) -> f64`. Every wrapper
   (`wasm-runtime.ts`, all test scripts, and `compile-self.mjs`) provides
@@ -366,11 +374,9 @@ in milestone order.)
   - Tokenizer now flags any number containing `.` as `isFloat`; the
     bootstrap parser turns those into `fnum` AST nodes and emits
     `PUSH_F64` with the correct 8-byte payload.
-  - Mixed-type arithmetic requires an explicit `i2f()` / `f2i()`
-    coercion — codegen is single-pass, so we can't retroactively
-    promote the already-emitted left operand. If BOTH sides are
-    `float`, `+ - * /` become `FADD/FSUB/FMUL/FDIV` and `< > is`
-    become `FLT/FGT/FEQ`.
+  - If both sides are `float`, `+ - * /` become `FADD/FSUB/FMUL/FDIV` and
+    `< > is` become `FLT/FGT/FEQ`. A whole number on one side is made a decimal
+    where it lies (`F2S 18`, `19` below the top).
   - `say <float>` picks `SAY_F64` automatically via the same
     type-tracking used for `SAY_STR`.
   - `inferReturnTypeOf` learned about `float`, so a function that
@@ -571,13 +577,55 @@ in milestone order.)
   `TSET (0x8B)` (pops value + key, leaves the tome on the stack so a literal
   is a single expression), `TGET (0x8C)`, `THAS (0x8D)`, `TKEYS (0x8E)` and
   `TVALS (0x8F)`. Lookup is a linear scan with byte-wise key comparison
-  (`$streq`); note that pool offset 0 is a legal string handle, so a zero
-  pointer must not be read as "absent".
+  (`$streq`); a value that cannot be the place of a text equals none.
+  Texts of the program itself are copied to `0x100000` when `run` starts, and the
+  stacks and the heap follow, so that no small number is the place of a text.
+  `$textlen` tells whether a value can be one, and every instruction that takes a
+  text asks it: `$astext` turns what cannot be a text into the text that number is
+  written as. A new instruction must do the same, here and in `sdev-vm.c`.
 - **Run-time dispatch.** `LGET`, `LSET` and `LEN` check the magic word first:
   on a tome they perform a key read / key write / entry count, on anything
   else the original list behaviour. That is what makes a tome passed into a
-  function work without a type annotation, since the single-pass compiler
-  types parameters as opaque ints.
+  function work without a type annotation, since the compiler types
+  parameters as opaque ints. Two kinds it does follow through all calls: a
+  parameter that only gets decimals, and one that only gets texts. One that gets
+  texts and other things stays an int, but is marked (`mayBe`, `may_be` in
+  `codegen.sdev`: 1 it may be a text, 4 a decimal, 5 both): where it is said, joined or
+  made a text, `F2S 4`, `8` or `12` looks at the value when the program runs.
+- **Decimals beside other values.** Nothing in a value says that it is one, but its place
+  does: on the virtual machines the box of a decimal lies 2 behind a multiple of 4
+  (`$alloc_f`, `vm_alloc_f`), where neither texts nor lists begin (`$is_f`). Boxes still
+  take 8 bytes each. Whoever makes one, a host too, must take the place from there.
+  Natively a decimal is its 64 bits, and as a whole number those are above 4.5e15 or below
+  -4.5e15 (`.Lis_decimal` in `runtime.s`); only 0.0 looks like the number 0, and decimals
+  below 2.3e-308 like small whole numbers. A whole
+  number can look like a decimal by chance, on a virtual machine one above 14.2 million that
+  points into the heap, so the compilers only ask where a decimal can be.
+  `BITS` 14 to 25 (`$either`, `sdev_either`) calculate and compare such values. A name
+  that holds a decimal here and something else there (`set best to 0`, and in a loop
+  `set best to x`) counts as both wherever it is read (`decimalOrElse`,
+  `decimal_or_else`). `codegen.sdev` finds the parts of a sum again through `note_op`.
+- **What lists and tomes hold.** The class `Texts` in `oracle/compile.mjs` (the tables
+  `tn_…` and what follows them in `codegen.sdev`) is a graph of what every parameter,
+  result and name can be, with a node for its items, and one for the items of those. Lists
+  that can be the same list share the node of their items. A list handed to a function only
+  passes on what it holds, unless the function changes it. What is put under a written key
+  counts for that key in all tomes of the program. The answers are kept by the place in the
+  program (`tx_kind`, `facts.items`; `tl_item` for lists written where they are read, as in
+  `for each x in [2.5, 3]`): text, decimal, or `any` (a text or a number), `dec`
+  (a decimal or a number) and `all`, for which the running program looks. Both compilers must work out the same, or their bytes differ. The native
+  generator reads the answers from the nodes of the tree (`found`, see `tellKind`).
+  Typed programs know better: `extended/lower.mjs` writes `_num(x)` around a value that is
+  a whole number, as it writes `_fx_text(x)` and `fneg(fneg(x))`. It emits nothing, but
+  nobody looks at that value any more, and a large number cannot be taken for a text.
+  `set n to _num(n)`, `set x to fneg(fneg(x))` and `set s to _fx_text(s)` say it of the
+  name `n`, `x` or `s` wherever it is used in that function (`marksOf`, `mark_at`).
+- **Calls through values.** Nobody knows which function `call f(x)` reaches. So all such
+  calls with the same number of arguments put them into one pool, and every closure and
+  every function taken with `ref` that has as many parameters is given what lies there
+  (`POOL` in `oracle/compile.mjs`, `pool_node` in `codegen.sdev`); what they hand back goes
+  into another. `x.m(…)` gives its arguments to the methods `m` of all kinds. A name a
+  closure caught is what it is outside.
 - **Compile-time kinds.** Both emitters extend the kind lattice with
   `tome` (int-valued), `tomestr` (string-valued) and `liststr` (the list
   `keys()` returns), so `say t[k]`, `k + "="` and `for each v in values(t)`
@@ -585,6 +633,14 @@ in milestone order.)
   as 3, 4 and 5 alongside 0/1/2 for int/str/float. Because TNEW's count
   operand precedes the entries in the byte stream, the streaming compiler
   reserves the u16 and back-patches it once the literal closes.
+- **Deep calls.** Behind the texts lie the handlers of open attempts (`0x110000`, 32,768 of
+  them), the operand stack (`0x190000`, 4 MiB), the call stack (`0x590000`, 8 MiB) and then
+  the heap (`0xD90000`). `CALL`, `CALLV` and `TRY` look whether there is room, once per
+  call; otherwise the program throws the text at `DEEP_TEXT` (`$too_deep`). A new
+  instruction that opens a frame must look too. `sdev-vm.c` and `seed-vm.mjs` know the same
+  places. Natively a function that calls others begins with `cmpq %fs:72, %rsp`: there is the
+  end of the running task's stack (128 MiB for the program, 32 MiB for a task, only taken
+  when used), and `sdev_too_deep` throws the same text. On ARM64 it is `sdev_stack_low`.
 - **Syntax.** `{ "k": v, name: v2 }`, with newlines allowed between entries;
   a bare identifier key is sugar for the string of the same name, matching
   v1's `{name: "x"}` form.
@@ -632,13 +688,25 @@ in milestone order.)
   the operand stack). `ENDTRY` pops it. `THROW` pops the message handle,
   unwinds to the newest record — restoring the operand stack, frame pointer
   and call-stack tip — and re-pushes the message so the handler can bind it.
-  A throw with no live handler prints the message and halts the program.
+  A throw with no live handler ends the program as a failure: the seed VM traps,
+  and the host learns what was thrown from the exports `thrown` and `thrown_kind`
+  (`thrownText` in `src/lang-bridge/seed-vm.mjs`, `thrown_text` in `sdev-vm.c`).
+  `sdev run`, `sdevhost` and `sdev-vm` print `error: <message>` on stderr and exit
+  with 1. Values carry no kind at run time, so the compilers emit
+  `THROW_AS (0xC9) <u8 kind>` for one that is certainly not a text (1 a whole number,
+  2 a decimal, 3 a list). `rescue` gets the same value either way.
 - **Surface syntax**: `attempt … rescue [err] … end` and `throw EXPR`. The
   rescue binding is an ordinary local (typed `str`); `rescue` with no name
   drops the message with a `POP`. Because the unwind restores `fp`/`csp`, a
   `throw` from arbitrarily deep inside nested calls lands in the right handler.
-- **`num(s)`** parses `[+-]?digits[.digits]` into a boxed f64 via `S2F`,
-  mirroring `int(s)`: unparseable input yields `0.0`.
+- **`num(s)`** parses `[+-]?digits[.digits][e[+-]digits]` into a boxed f64 via `S2F`,
+  mirroring `int(s)`: spaces in front are skipped, what follows the number is ignored, and
+  text without one yields `0.0`. The result is the decimal nearest to the text (half way: the
+  even one) for any number of digits, the same on every engine: the digits are one whole
+  number of several words, multiplied or divided by the power of ten, and its top 64 bits are
+  rounded. `vm_s2f` in `sdev-vm.c` explains it; `$s2f` in `seed.wat` and `sdev_num` in the
+  native runtimes are the same. `scripts/decimal-cases.mjs` holds random numbers against
+  JavaScript's.
 - **Both compilers.** The bootstrap oracle parses `attempt`/`rescue`/`throw`
   as plain identifiers (no new lexer keywords, so `lexer.sdev` is untouched),
   and `codegen.sdev` gained the same emitter plus a `rescue` block terminator.
@@ -681,6 +749,45 @@ in milestone order.)
   body at `body_off` with a fresh local scope (params, then captures, then
   the body's own `set`s, sized by an `ENTER`) → `PUSH_I32 0` + `RET` →
   patch the jump → `CLOSURE body_off ncaps`.
+  A body past 64 KiB gets `CLOSURE_FAR (0xC7) <i32 code_off> <u8 ncaps>`,
+  which does the same.
+- **Words** (`BITS (0xC8) <u8 what>`): `_and _or _xor _shl _shr _rot _high _word
+  _bytes` are builtins for 32-bit work, made for `lang/stdlib/v2/crypt.sdev`. `_low(x)`
+  keeps the low 32 bits: nothing to do on the VM, where whole numbers have 32 bits,
+  but needed in native programs, where they have 64.
+- **Many bytes at once**, also under `BITS`, made for `lang/stdlib/v2/pack.sdev`: 9
+  `_move(list, job)` copies bytes into a list, the lowest first, so that copying from a
+  little before the place repeats what is there; 10 `_same(text, job)` counts how many bytes
+  agree at two places. On the VM both look at every place first and give -1 when one is
+  outside. Natively they look at nothing and `_move` writes up to 7 bytes too many: the
+  head of `pack.sdev` says what callers must check. That file's functions (`_fx_pk_…`) are
+  compiled without checks of places, as `_fx_cr_…` are.
+- **A text or a number**, `BITS` 13: `a + b` where both can be either. It joins when one is
+  a text, with 0 as "0", and adds otherwise (`$plus`, `sdev_plus`). The compilers write it
+  themselves; it has no name in a program.
+- **A decimal or something else**, `BITS` 14 to 25: `+ - * / < > is` (14 to 20), `%`, `min`,
+  `max`, `abs` of the first (21 to 24) and the sum of the list given first (25), where each side can be a
+  decimal, a whole number or, for `+` and `is`, a text. Two whole numbers give a whole
+  number, a decimal on one side makes a decimal of the other, and `+` joins when one is a
+  text. There are no other instructions for decimals under `%`, `min` and `max`, so these are
+  used for two known decimals as well (natively `sdev_decimals`). What is left over under `%`
+  is exact (`$fmod`), as in JavaScript.
+- **Whole lists**, `BITS` 11 `_lanes(what, job)`, made for `lang/stdlib/v2/vector.sdev`:
+  adds, multiplies, sums up … lists of numbers or decimals. `job` is a list of eight cells:
+  how many items, then the list to write to, `a` and `b`, each with the place to start at,
+  and a list with the one number `k`. `sdev_lanes` in `runtime.s` lists what `what` can be
+  and fixes the order in which decimals are added (eight sums side by side), so that all
+  engines agree to the last digit. Native x86-64 uses AVX2 if the processor has it, else
+  SSE2; ARM64 uses NEON; the virtual machines use one plain loop, so that older browsers
+  still load the module. The virtual machines check every place and give -1; natively
+  nothing is checked, and `vector.sdev` compares the lengths before it calls.
+- **Files are bytes.** Where only text can be kept (the browser's storage, open files in the
+  IDE), `src/lang-bridge/file-bytes.mjs` writes bytes that are no UTF-8 as base64 behind
+  a mark.
+- **Host requests for crypto**, answered like files: `sdev:random:<n>` (bytes from the
+  operating system), `sdev:time` (seconds since 1970) and `sdev:slow:…` (Argon2id,
+  scrypt and PBKDF2 done by Node when it can). `src/lang-bridge/crypto-host.mjs` and
+  `sdev-vm.c` answer them.
 - The self-hosted codegen counts the body's extra locals with a
   non-emitting pre-pass over `parse_block`, mirroring the bootstrap's
   `collectSets`, which is what keeps the two byte-identical.
@@ -688,6 +795,85 @@ in milestone order.)
 - Four new fixed-point cases (78/78 byte-identical) and five new runtime
   cases (60/60 passing). Driver artifact rebuilt: bc=15085, pool=646.
 - Parity registry updated: `lambda` is now present on v2 as `make`.
+
+**The network (`http.sdev`, `websocket.sdev`):**
+- Everything is sdev code: `lang/stdlib/v2/http.sdev` and `websocket.sdev` on top of the
+  `_fx_net_*` functions in `lang/stdlib/v2/extended.sdev`, which hold the connection table,
+  the waiting and, for native programs, the DNS lookup.
+- Native Linux programs make system calls through `_task(10, [number, six values])`;
+  `_task(9, 0)` tells the processor (1 x86-64, 2 arm64, 0 a virtual machine).
+- A virtual machine asks its host by reading `sdev:net:<letter>…`. The letters and answers are
+  listed at the top of that section. `src/lang-bridge/net-host.mjs` answers under Node (a worker
+  thread owns the sockets, the program's thread waits for it) and in a browser (whole requests
+  only); `net_request` in `native/sdev-vm.c` answers in C. Keep the two in step.
+- A task that waits for the network counts as busy in `_fx_io[0]`, so nobody is taken to be
+  stuck, and the task clock follows real time meanwhile. On x86-64 every thread polls its own
+  connection; elsewhere the last task awake waits for all of them in one call.
+- A connection is known by its place in the table and by how often that place was used, so
+  what is said to a closed one never reaches its successor. The last task busy with a closed
+  connection closes it for the system.
+- Where the last task awake waits for all, it does so until the nearest time any of them asked
+  for, and then every one of them looks once before the next such wait (`_fx_io[6]` to `[8]`).
+  Whoever asks a task to stop calls `_fx_all_look`, which has the same effect.
+- **HTTP/2** is `lang/stdlib/v2/http2.sdev`, embedded together with `extended.sdev`. The top of
+  the file explains the lists that hold a connection and a stream. Whoever waits for news reads
+  for everybody (`_fx_h2_await`); never write or read while holding the lock. The version is
+  agreed on in the handshake: place 11 of a connection is 1 when HTTP/2 is offered and 2 when it
+  was chosen. After a change run `npm run test:http2` and `npm run test:http2-native`: Node's
+  HTTP/2 on the other side, and peers in `scripts/http2/raw.mjs` that break the rules.
+- `substr` gives back the text itself when all of it is asked for (not yet in
+  `runtime-arm64.c`), so `_fx_text` costs nothing. A text that system calls write into must
+  therefore be longer than what is read into it.
+- Lists that hold numbers which are compared with `is` must not hold texts too: native code
+  would compare the numbers as texts. That is why a connection keeps its texts in a list of their own.
+- **Secure connections of native programs** are `lang/stdlib/v2/tls.sdev`, also sdev code. When a
+  program holds `_fx_tls_open`, `withTls` in `codegen-x64.mjs` puts its functions in place of the
+  four `_fx_tls_*` stubs in `extended.sdev`; on a virtual machine the host does the work.
+  It works on raw memory with `_and`, `_or`, `_xor`, `_shl` and `_shr`, which only the native
+  compilers know (`arm64.mjs` and `codegen_arm64.sdev` alike). Nothing secret may decide a branch
+  or an index: choose with masks. After a change run `node scripts/embed-extended.mjs` and
+  `npm run test:tls`, which compares it with OpenSSL and puts it in front of a server that cheats.
+- A Windows `.exe` holds the output of a run at build time, so `scripts/sdev-native.mjs` refuses
+  programs that use the network.
+
+**Classic (v1) and `!#ai` programs with these features:**
+- v1's interpreter has none of this, so such a program is compiled. `usesClassic(source)` in
+  `extended/classic.mjs` recognises it by syntax v1 cannot read (`record P … ::`, `returns`
+  in a heading, `match` with arrows …) or by a v2 library. Texts and comments are blanked first.
+- `tokenizeClassic` and `classicGrammar` read v1's spelling into the tree that `parser.mjs` makes
+  of v2; what the two share (types, patterns, headings of records and traits) is read by the same
+  rules. Nodes from classic code carry `cl`, so v2 modules and v1 files can use each other.
+- `classic-names.mjs` settles which name is which before anything is lowered: blocks have their own
+  names in v1, a function defined inside another shares its variables (they become cells), and a
+  function called like a v2 built-in gets another name.
+- `classic-lower.mjs` prints code for values **without a type** (`{ t: 'dyn' }`). Typed values stay
+  exactly what they are in v2; `toDyn` and `fromDyn` go between, the second with a check.
+- A value without a type is one cell: 0 `void`, 2 `nope`, 4 `yep`, an odd number for a whole one
+  (`v * 2 + 1`), otherwise the place of a list `[kind, …]` (3 decimal, 4 text, 5 list, 6 list with a
+  type, 7 tome, 8 function, 9 object, 10 essence, 11 a value of v2, 12 error). The runtime is
+  `lang/stdlib/v2/classic.sdev` (`_fx_dy_…`), v1's functions are `lang/stdlib/classic.sdev`.
+  Like all `_fx_` code they say what an item is: `ffloor(fneg(fneg(xs[0])))`, or native
+  programs get its bits.
+- `_fx_decimal_of(text)` reads a decimal to the last digit; it is `num`.
+- `npm run test:classic` runs v1's documented programs, 14 calls of every function and all
+  operators both ways. Where the two differ on purpose, the call is in `scripts/classic/differences.txt`.
+
+**Tasks (`together`, `start`, channels, `shared`):**
+- One new seed opcode: `TASK (0xC6)`, the built-in `_task(what, value)`. It
+  pops the value and the operation and pushes a result: 0 start a closure as a
+  task, 1 pause, 2 finish, 3 lock, 4 unlock, 5 wake, 6 / 7 get / set the value a
+  task keeps for itself, 8 how many cores there are.
+- Everything above it (groups, channels, shared values, task time, cancelling,
+  noticing that every task waits) is sdev code in `lang/stdlib/v2/extended.sdev`.
+  Copies and the checks on what a task may touch are in
+  `src/lang-bridge/extended/lower.mjs`.
+- The seed VM and `sdev-vm.c` run one task at a time and swap its stacks when it
+  pauses. `runtime-arm64.c` does the same with `x28`, `x29`, the return address
+  and the open `attempt` handlers.
+- `runtime.s` (Linux x86-64) runs every task on its own thread (`clone` and
+  `futex`). `%fs` points at the block of the running task: its piece of the
+  heap, its `attempt` handlers, its random state and its own value. Anything a
+  runtime helper keeps between calls belongs there, not in `.data`.
 
 **Milestone 5y (kinds — objects and methods) — shipped:**
 - **No VM change.** A kind is pure compiler sugar over tomes + function
@@ -767,14 +953,21 @@ in milestone order.)
   `float` simply joins `int` / `str` / `list` / `tome` and decides which
   instruction family to emit. Float literals become `movabsq $<bits>, %rax`.
 - **Arithmetic.** `+ - * /` and all six comparisons emit SSE2
-  (`addsd`/`subsd`/`mulsd`/`divsd`, `ucomisd` + `seta/setb/...`) whenever
+  (`addsd`/`subsd`/`mulsd`/`divsd`, `ucomisd` + `seta/setbe/...`) whenever
   either operand's kind is `float`; integer operands are widened inline with
   `cvtsi2sdq`, so `1 + 0.5` and `3.0 * 2` work without explicit casts.
   Unary minus flips the sign bit rather than calling `negq`.
-- **Printing.** `sdev_str_float` formats a double by hand: sign extraction,
-  `cvttsd2si` for the integer part, ×10^6 + rounding for the fraction,
-  trailing-zero trimming (always at least one digit, so `3.0` prints as
-  `3.0`), then reuse of `sdev_str_int` / `sdev_concat` / `sdev_chr`.
+- **NaN.** `ucomisd` reports "below, above and equal" at once when a side is
+  NaN, so `is` / `is not` also test the parity flag, and `<` / `>=` compare
+  the other way round. The answers are the VM's: `is`, `<` and `>` say no,
+  `is not`, `<=` and `>=` say yes. ARM64 needs no parity test after `fcmp`.
+- **Printing.** `sdev_str_float` gives what `sdev run` prints: the shortest
+  digits that read back as the same double (`0.30000000000000004`, `3`,
+  `1e+21`, `5e-324`, `NaN`, `-Infinity`), worked out exactly with whole
+  numbers of up to 18 words. The C version in `runtime-arm64.c` explains the
+  steps; `runtime.s` is the same by hand. The last digit of `sin`, `exp`,
+  `log` … can differ between the VM, x86-64 and ARM64, as each works them out
+  in its own way.
   `say` dispatches to `sdev_say_float`, and `"pi=" + 3.25` coerces through
   the same formatter.
 - **Math in assembly.** `sqrt` is `sqrtsd`; `floor` / `ceil` / `round` are
@@ -783,7 +976,7 @@ in milestone order.)
   and `pow` share the classic `frndint` / `f2xm1` / `fscale` sequence.
   `random()` is the same xorshift32 generator the seed VM uses, divided by
   2^32 to land in `[0, 1)`. `num("3.5")` is a hand-written decimal parser and
-  `int(x)` truncates toward zero.
+  `int(x)` truncates toward zero; `int` of a text is `sdev_int`, which stops at a point or an `e`.
 - **Parameter kinds from call sites.** `inferFnTypes` now walks every call in
   the program and records `@param:<fn>:<i>`, so `to half with n / return n /
   2.0` compiles `n` as a float when it is only ever called with floats.
@@ -801,6 +994,13 @@ in milestone order.)
   (returns a heap list of pieces), `sdev_join` and `sdev_empty`. `replace`
   and `split` are built out of `index_of` + `substr` + `concat`, so there is
   one matching algorithm rather than three.
+- **A number where a text belongs.** A native value does not say what it is, and
+  `upper(v)` may be handed 7. So every function of the runtime that takes a text
+  starts with `TEXT` (`sdev_as_text` in `runtime-arm64.c`): what is no place of a
+  text becomes the text it is written as. `length(v)` (`sdev_len`) is 0 for a number.
+  A place of a text is in memory from `sdev_alloc`, or before `sdev_texts_end`,
+  the label both generators put behind the last text of the program. A new
+  function that takes a text needs the same first line, in both runtimes.
 - **Tomes natively.** A tome is `[i64 count][i64 cap][cap × (key-ptr, value)]`
   with `cap = 64`, so `length(t)` still reads the header word exactly like
   strings and lists. `sdev_tnew` / `sdev_tfind` / `sdev_tset` / `sdev_tget` /

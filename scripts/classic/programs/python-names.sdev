@@ -1,0 +1,29 @@
+// functions of v1 under their Python names, and values given by name
+record Mark :: place: number ;;
+speak(list("abc"), list({ a: 1 }), map(x -> x * 2, [1, 2]), map((a, b) -> a + b, [1, 2, 3], [10, 20]), filter(x -> x > 1, [1, 2, 3]), filter(void, [0, 1, "", "a"]))
+speak(reduce((a, b) -> a + b, [1, 2, 3]), reduce((a, b) -> a + b, [1, 2, 3], 10), accumulate([1, 2, 3]), accumulate([1, 2, 3], (a, b) -> a * b))
+speak(sorted([3, 1, 2]), sorted(["bb", "a", "ccc"], len), sorted([3, 1, 2], reverse be yep), sorted(["bb", "a", "ccc"], key be x -> 0 - len(x)), reversed([1, 2, 3]))
+speak(islice([1, 2, 3, 4], 2), islice([1, 2, 3, 4], 1, 3), islice([1, 2, 3, 4, 5], 0, 5, 2), bool([]), bool("a"), float("2.5"), float(3), callable(len), callable(3))
+speak(Counter("hello"), Counter([1, 2, 1]))
+forge t be { a: 1 }
+setattr(t, "b", 2)
+speak(hasattr(t, "b"), getattr(t, "zz", 9), getattr(t, "a"), setdefault(t, "c", 5), setdefault(t, "a", 5), t)
+delattr(t, "b")
+speak(update(t, { q: 1, a: 7 }), pop(t, "q"), pop(t, "nope", 3), t)
+forge xs be [1, 2, 3, 4]
+speak(pop(xs), pop(xs, 0), xs, pop([], 0, "none"), deque([1]), collect([2]))
+conjure boxed(w, h be 2, label be "box") :: yield f"{label} {w}x{h}" ;;
+speak(boxed(1), boxed(1, label be "b"), boxed(h be 5, w be 3))
+speak(upper("straße"))
+
+// prints
+//= [a, b, c] [a] [2, 4] [11, 22] [2, 3] [1, a]
+//= 6 16 [1, 3, 6] [1, 2, 6]
+//= [1, 2, 3] [a, bb, ccc] [3, 2, 1] [ccc, bb, a] [3, 2, 1]
+//= [1, 2] [2, 3] [1, 3, 5] nope yep 2.5 3 yep nope
+//= :: h: 1, e: 1, l: 2, o: 1 ;; :: 1: 2, 2: 1 ;;
+//= yep 9 1 5 1 :: a: 1, b: 2, c: 5 ;;
+//= :: a: 7, c: 5 ;; 1 3 :: a: 7, c: 5 ;;
+//= 4 1 [2, 3] none [1] [2]
+//= box 1x2 b 1x2 box 3x5
+//= STRASSE

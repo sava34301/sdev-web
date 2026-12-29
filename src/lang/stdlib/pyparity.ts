@@ -8,6 +8,7 @@
 import { SdevFunction, OutputCallback, stringify, isTruthy } from '../builtins/utils';
 import { SdevError } from '../core/errors';
 import { regexProblem } from '../builtins/regex-guard';
+import { ERROR_NAMES, makeErrorValue } from '../builtins/errors';
 import {
   SdevSet, SdevRaise, keyOf, makeTuple, isTuple, makeGenerator, isGenerator,
   isFunction, SdevGenerator,
@@ -171,7 +172,7 @@ export function createParityBuiltins(output: OutputCallback, host: ParityHost): 
     const { pos, kw } = splitKwargs(args);
     const items = list(pos[0], line);
     const key = kw.key ?? pos[1];
-    const reverse = host.truthy(kw.reverse);
+    const reverse = kw.reverse !== undefined && host.truthy(kw.reverse);
     if (!key && items.every((v) => typeof v === 'number' || typeof v === 'string')) {
       const sorted = getPyRunner().call('py_sorted', items) as unknown[];
       return reverse ? (getPyRunner().call('py_reversed', sorted) as unknown[]) : sorted;
@@ -644,22 +645,7 @@ export function createParityBuiltins(output: OutputCallback, host: ParityHost): 
   });
 
   // ---------- exceptions ----------
-  const EXCEPTIONS = [
-    'Exception', 'BaseException', 'ValueError', 'TypeError', 'KeyError', 'IndexError',
-    'AttributeError', 'RuntimeError', 'StopIteration', 'ZeroDivisionError',
-    'AssertionError', 'NotImplementedError', 'OverflowError', 'ImportError',
-    'NameError', 'OSError', 'FileNotFoundError', 'PermissionError', 'TimeoutError',
-    'RecursionError', 'UnicodeError', 'ArithmeticError', 'LookupError', 'MemoryError',
-    'StopAsyncIteration', 'KeyboardInterrupt', 'SystemExit', 'GeneratorExit',
-  ];
-  for (const name of EXCEPTIONS) {
-    add(name, (args) => ({
-      __error__: true,
-      name,
-      message: args.length ? displayText(args[0]) : name,
-      args: args.slice(),
-    }));
-  }
+  for (const name of ERROR_NAMES) add(name, (args) => makeErrorValue(name, args));
 
   // ---------- modules as tomes ----------
   const moduleTome = (entries: Record<string, unknown>) => entries;

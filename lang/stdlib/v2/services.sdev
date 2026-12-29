@@ -1,0 +1,94 @@
+#!sdev v2
+# SDEV Standard Library: Services (v2) — the outside world as something a
+# program asks for, so a test can hand it a pretend one.
+#
+#   use "lang/stdlib/v2/services.sdev"
+#   to save with name: text needs Files, Console
+#     Files.write("name.txt", name)
+#     Console.print("saved " + name)
+#   end
+#
+# Run normally and the real layers are used. In a test, give pretend ones:
+#   provide Files.memory, Console.quiet
+#     save("Ana")
+#     assert Files.read("name.txt") is "Ana"
+#   end
+
+service Files default Files.real
+  to read with path: text returns text
+  to write with path: text, content: text returns truth
+end
+layer Files.real for Files
+  to read with path
+    return read_file(path)
+  end
+  to write with path, content
+    return write_file(path, content) >= 0
+  end
+end
+# Keeps the files in memory; a file nobody wrote reads as empty text.
+layer Files.memory for Files
+  set names to []
+  set held to []
+  to read with path
+    set at to length(names) - 1
+    while at >= 0
+      if names[at] is path
+        return held[at]
+      end
+      set at to at - 1
+    end
+    return ""
+  end
+  to write with path, content
+    set names to names + [path]
+    set held to held + [content]
+    return true
+  end
+end
+
+service Console default Console.real
+  to print with line: text
+  to printed returns list of text
+end
+layer Console.real for Console
+  set lines to []
+  to print with line
+    set lines to lines + [line]
+    say line
+  end
+  to printed
+    return lines
+  end
+end
+# Prints nothing; `Console.printed()` gives what would have been printed.
+layer Console.quiet for Console
+  set lines to []
+  to print with line
+    set lines to lines + [line]
+  end
+  to printed
+    return lines
+  end
+end
+
+service Random default Random.real
+  to between with low: number, high: number returns number
+end
+layer Random.real for Random
+  to between with low, high
+    return low + random(high - low + 1)
+  end
+end
+# The same numbers every time, from a seed.
+layer Random.seeded for Random with seed: number
+  set state to [seed % 2147483646 + 1]
+  to between with low, high
+    set next to state[0] % 44488 * 48271 - state[0] / 44488 * 3399
+    if next < 0
+      set next to next + 2147483647
+    end
+    set state[0] to next
+    return low + state[0] % (high - low + 1)
+  end
+end

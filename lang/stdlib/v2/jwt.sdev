@@ -1,0 +1,193 @@
+#!sdev v2
+# SDEV Standard Library: JSON Web Tokens (v2) — a signed note such as "this is user 7,
+# until six o'clock", which a program gives out and later believes.
+#
+#   use "lang/stdlib/v2/jwt.sdev"
+#   record Visitor deriving json
+#     sub is text
+#     exp is number
+#   end
+#   set key to Hs256(new_key())
+#   set token to sign_jwt(key, to_json(Visitor("7", unix_time() + 3600)))
+#   set visitor to from_json(Visitor, read_jwt(key, token)?)?
+#
+# Everybody can read what is in a token; the signature only proves who wrote it.
+
+use "lang/stdlib/v2/crypto.sdev"
+
+record JwtError deriving show, eq
+  why is text
+end
+
+# One key does one thing: a token that claims another way of signing is refused, so
+# nobody can pass off a public key as a shared secret.
+choice JwtKey
+  # a shared secret of at least 32, 48 or 64 bytes
+  Hs256 with secret: text
+  Hs384 with secret: text
+  Hs512 with secret: text
+  # an ed25519 secret, to sign and to read; and its public key, only to read
+  EdDsa with secret: text
+  EdDsaPublic with public_key: text
+end
+
+# What a token has to say besides being signed. "" in place of a name: not checked.
+record JwtRules
+  # who must have made it (iss), and for whom (aud)
+  issuer is text
+  audience is text
+  # seconds that two clocks may differ
+  leeway is number
+  # refuse tokens that are good for ever
+  must_end is truth
+end
+
+record JwtHead_ deriving json
+  alg is text
+  crit is maybe (list of text)
+end
+record JwtTimes_ deriving json
+  exp is maybe number
+  nbf is maybe number
+  iss is maybe text
+end
+record JwtFor_ deriving json
+  aud is maybe text
+end
+record JwtForMany_ deriving json
+  aud is maybe (list of text)
+end
+
+# Seconds since 1970 began, as tokens count time.
+to unix_time returns number
+  return _fx_cr_time()
+end
+
+to jwt_name_ with key: JwtKey returns text
+  return match key
+    Hs256(s) -> "HS256"
+    Hs384(s) -> "HS384"
+    Hs512(s) -> "HS512"
+    EdDsa(s) -> "EdDSA"
+    EdDsaPublic(p) -> "EdDSA"
+  end
+end
+to jwt_secret_ with secret: text, least: number returns text
+  if length(secret) < least
+    throw f"the secret of this token has at least {least} bytes, this one has {length(secret)}"
+  end
+  return secret
+end
+
+# `claims` is JSON: what `to_json` makes of a record.
+to sign_jwt with key: JwtKey, claims: text returns text
+  set head to "{\"alg\":\"" + jwt_name_(key) + "\",\"typ\":\"JWT\"}"
+  set said to to_base64url(head) + "." + to_base64url(claims)
+  set proof to match key
+    Hs256(s) -> hmac_sha256(jwt_secret_(s, 32), said)
+    Hs384(s) -> hmac_sha384(jwt_secret_(s, 48), said)
+    Hs512(s) -> hmac_sha512(jwt_secret_(s, 64), said)
+    EdDsa(s) -> ed25519_sign(s, said)
+    EdDsaPublic(p) -> ""
+  end
+  if length(proof) is 0
+    throw "a public key only reads tokens; signing takes EdDsa(secret)"
+  end
+  return said + "." + to_base64url(proof)
+end
+
+# The claims (JSON) of a token that was signed with this key and is good now.
+to read_jwt with key: JwtKey, token: text returns text fails JwtError
+  return read_jwt_by(key, token, JwtRules("", "", 0, false))?
+end
+
+to read_jwt_by with key: JwtKey, token: text, rules: JwtRules returns text fails JwtError
+  set parts to split(token, ".")
+  if length(parts) is not 3
+    fail JwtError("this is not a signed token")
+  end
+  # the signature comes first: nothing else is looked at before
+  set proof to jwt_part_(parts[2])?
+  set said to parts[0] + "." + parts[1]
+  set good to match key
+    Hs256(s) -> same_secret(hmac_sha256(jwt_secret_(s, 32), said), proof)
+    Hs384(s) -> same_secret(hmac_sha384(jwt_secret_(s, 48), said), proof)
+    Hs512(s) -> same_secret(hmac_sha512(jwt_secret_(s, 64), said), proof)
+    EdDsa(s) -> ed25519_check(ed25519_public(s), said, proof)
+    EdDsaPublic(p) -> ed25519_check(p, said, proof)
+  end
+  if not good
+    fail JwtError("the signature is not from this key, or somebody changed the token")
+  end
+  set head to jwt_head_(jwt_part_(parts[0])?)?
+  if head.alg is not jwt_name_(key)
+    fail JwtError("the token says it is signed in another way")
+  end
+  if head.crit is Some names
+    fail JwtError("the token asks for something this program does not know")
+  end
+  set claims to jwt_part_(parts[1])?
+  set times to jwt_times_(claims)?
+  set now to unix_time()
+  match times.exp
+    Some(until) -> if now - rules.leeway >= until
+      fail JwtError("the token has expired")
+    end
+    None -> if rules.must_end
+      fail JwtError("the token does not say until when it is good")
+    end
+  end
+  if times.nbf is Some start
+    if now + rules.leeway < start
+      fail JwtError("the token is not good yet")
+    end
+  end
+  if length(rules.issuer) > 0
+    if (times.iss ?? "") is not rules.issuer
+      fail JwtError("the token is from somebody else")
+    end
+  end
+  if length(rules.audience) > 0 and not jwt_is_for_(claims, rules.audience)
+    fail JwtError("the token is meant for somebody else")
+  end
+  return claims
+end
+
+to jwt_part_ with s: text returns text fails JwtError
+  attempt
+    return from_base64url(s)?
+  rescue CryptoError why
+    fail JwtError("this is not a signed token")
+  end
+end
+to jwt_head_ with s: text returns JwtHead_ fails JwtError
+  attempt
+    return from_json(JwtHead_, s)?
+  rescue BadJson why
+    fail JwtError("the head of the token is wrong: " + why)
+  end
+end
+to jwt_times_ with s: text returns JwtTimes_ fails JwtError
+  attempt
+    return from_json(JwtTimes_, s)?
+  rescue BadJson why
+    fail JwtError("the claims of the token are wrong: " + why)
+  end
+end
+# `aud` is one name or a list of them.
+to jwt_is_for_ with claims: text, name: text returns truth
+  attempt
+    return (from_json(JwtFor_, claims).aud ?? "") is name
+  rescue BadJson why
+    attempt
+      for each n in from_json(JwtForMany_, claims).aud ?? []
+        if n is name
+          return true
+        end
+      end
+    rescue BadJson why2
+      return false
+    end
+  end
+  return false
+end

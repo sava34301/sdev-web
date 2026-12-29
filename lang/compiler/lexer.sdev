@@ -59,12 +59,10 @@ to is_alnum with c
 end
 
 to slice with src i j
-  set out to ""
-  while i < j
-    set out to out + chr(ord(src, i))
-    set i to i + 1
+  if j <= i
+    return ""
   end
-  return out
+  return substr(src, i, j - i)
 end
 
 to lex with src

@@ -27,6 +27,8 @@ import { openCookieSettings } from '@/lib/cookie-settings';
 
 interface IdeTitleBarProps {
   activeFile?: IdeFile;
+  /** Effective canonical/understood source for the active file, when available. */
+  effectiveSource?: string;
   currentCloudId: string | null;
   runMode: RunMode;
   /** set when the active file (header or dialect) overrides the chosen engine */
@@ -77,6 +79,7 @@ interface IdeTitleBarProps {
 
 export function IdeTitleBar({
   activeFile,
+  effectiveSource,
   currentCloudId,
   runMode,
   runModeNote,
@@ -128,7 +131,8 @@ export function IdeTitleBar({
   const exportStandaloneHtml = () => {
     if (!activeFile) { toast.error('No file open'); return; }
     const outName = activeFile.name.replace(/\.sdev$/i, '') + '.html';
-    downloadText(buildStandaloneHtmlApp(activeFile.content, origin), outName, 'text/html');
+    const src = effectiveSource ?? activeFile.understood?.source ?? activeFile.content;
+    downloadText(buildStandaloneHtmlApp(src, origin), outName, 'text/html');
     toast.success(`Exported standalone web app (${outName})`);
   };
 
@@ -201,6 +205,9 @@ export function IdeTitleBar({
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuLabel className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground">Sample Programs</DropdownMenuLabel>
+              <DropdownMenuItem onClick={() => onOpenSample('cortex-tour.sdev')} className="text-xs gap-2 cursor-pointer font-mono">
+                cortex-tour.sdev (sdev Cortex)
+              </DropdownMenuItem>
               <DropdownMenuItem onClick={() => onOpenSample('welcome.v2.sdev')} className="text-xs gap-2 cursor-pointer font-mono">
                 welcome.v2.sdev (Prism v2)
               </DropdownMenuItem>

@@ -105,6 +105,13 @@ for (const src of [
   'forge data be :: "score": 100, "name": "Alice" ;;\nspeak(data["score"])',
   'conjure total(nums) ::\n  yield fold(nums, 0, (acc, x) -> acc + x)\n;;\nspeak(total([1, 2, 3]))',
   'forge n be 3\nponder n > 2 ::\n  speak("big")\n;;',
+  // constants, and several names at once
+  'fixed base be 10\nfixed limit be base * 2\nspeak(limit)',
+  'const base be 10\nspeak(base)',
+  'fixed n: number be 4\nspeak(n)',
+  'fixed a, b be [1, 2]\nforge c, d be [a, b]\nspeak(c + d)',
+  // a function of the file's own that is called like another word for `say`
+  '#!sdev v2\nto show with x\n  say x\nend\nshow("hi")\nto tell with x\n  say x + 1\nend\ntell(2)',
 ]) check(`working file untouched: ${src.split('\n')[0]}`, understand(src).source, src);
 
 // ---- rules keep code that is already code ---------------------------------
@@ -140,11 +147,23 @@ check('hardware: the documented script-style example gets setup() and loop()',
 check('parses returns true for valid code', String(parses('set x to 5') && parses('to foo() \n 1 \n end')), 'true');
 check('parses returns false for invalid code', String(!parses('set x to') && !parses('function () {')), 'true');
 check('parseError returns null for valid code and string for invalid', String(parseError('set x to 5') === null && typeof parseError('set x to') === 'string'), 'true');
-check('a call with a list argument stays a call, not a string',
+check('a call with a list argument stays a call, not a string (and normal sdev stays normal sdev)',
   understand('forge x be randn([4, 8])\nspeak(x)', { learn: false, fresh: true }).source,
-  'set x to randn([4, 8])\nspeak(x)');
+  'forge x be randn([4, 8])\nspeak(x)');
 check('names from linked / project files count as defined (file left as written)',
   understand('forge x be randn([4, 8])\nspeak(x)', { learn: false, fresh: true, projectNames: ['randn'] }).source,
   'forge x be randn([4, 8])\nspeak(x)');
+check('constants keep their names and stay constants when another line needs a reading',
+  understand('conjure f() ::\n  yield limit\n;;\nconst base = 10\nfixed limit be base\nshout f() + 1').source,
+  'conjure f() ::\n  yield limit\n;;\nconst base = 10\nfixed limit be base\nsay f() + 1');
+check('a typed constant is known when another line needs a reading',
+  understand('fixed n: number be 4\nshout n').source, 'fixed n: number be 4\nsay n');
+// A memory from before may hold `speak` as somebody's word; a program with it still runs as written.
+memory = emptyMemory();
+understand('speak(1)');
+memory.words.speak = { intent: 'say', hits: 4 };
+memory.names.f = 24;
+check('a learned `speak` does not make working code need a reading',
+  understand('forge n be 3\nspeak(f"q{n}")').source, 'forge n be 3\nspeak(f"q{n}")');
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

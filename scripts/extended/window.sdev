@@ -1,0 +1,418 @@
+#!sdev v2
+# Windows without a screen: every kind of control, used as a person would.
+use "lang/stdlib/v2/window.sdev"
+record State
+  name is text or ""
+  pass is text or ""
+  notes is text or ""
+  on is truth or false
+  agree is truth or false
+  size_ is number or 0
+  tab is number or 0
+  city is number or 0
+  volume is number or 50
+  said is text or ""
+  asking is truth or false
+  many is number or 3
+  ticks is number or 0
+end
+to say_ with s: State, t: text
+  set s.said to s.said + t + ";"
+end
+to draw with ui: Ui, s: State
+  ui.pad(10, 10).gap(6).fill_down().scroll()
+    set s.name to ui.field("Name", s.name, "Your name")
+    if ui.submitted()
+      say_(s, "sent " + s.name)
+    end
+    set s.pass to ui.secret("Password", s.pass, "")
+    set s.notes to ui.height(70).editor("Notes", s.notes, "")
+    set s.on to ui.switch("Power", s.on)
+    set s.agree to ui.check("Agree", s.agree)
+    set s.size_ to ui.choice(["Small", "Large"], s.size_)
+    set s.tab to ui.tabs(["One", "Two", "Three"], s.tab)
+    set s.city to ui.pick("City", ["Sofia", "Varna", "Ruse"], s.city)
+    set s.volume to ui.width(216).slider("Volume", s.volume, 0, 100)
+    ui.gap(6).row()
+      if ui.button("Ask")
+        set s.asking to true
+      end
+      if ui.disabled(true).button("Never")
+        say_(s, "never")
+      end
+      set m to ui.menu("File", ["Open", "Close"])
+      if m >= 0
+        say_(s, f"menu {m}")
+      end
+      if ui.button("Toast")
+        ui.good_toast("Saved")
+      end
+      ui.tip("Shows a note")
+    ui.done()
+    if ui.section("More", false)
+      ui.label("Hidden so far")
+    end
+    if ui.popover("Options")
+        if ui.button("Inside")
+          say_(s, "inside")
+          ui.close_popovers()
+        end
+      ui.done()
+    end
+    for i in 1..s.many
+      ui.key(f"row {i}").pad(6, 4).row()
+        ui.label(f"Row {i}")
+        if ui.clicked()
+          say_(s, f"row {i}")
+        end
+        set r to ui.right_menu(["Copy it", "Drop it"])
+        if r >= 0
+          say_(s, f"right {i} {r}")
+        end
+      ui.done()
+    end
+  ui.done()
+  if ui.pressed("ctrl+k")
+    say_(s, "ctrl k")
+  end
+  if ui.pressed("x")
+    say_(s, "x")
+  end
+  if ui.pressed("f5")
+    say_(s, "f5")
+  end
+  if s.asking
+    if ui.dialog("Sure?")
+      set s.asking to false
+      say_(s, "left")
+    end
+      if ui.button("Yes")
+        set s.asking to false
+        say_(s, "yes")
+      end
+      ui.button("No")
+    ui.done()
+  end
+end
+set s to State()
+set t to pretend_window(300, 700, u => draw(u, s))
+
+# a field: typing, letters of several bytes, the caret, selecting, deleting, undoing
+t.click("Name")
+say t.focused_on()                       #= Name
+t.type("Ana")
+t.type("ж")
+say s.name                               #= Anaж
+t.press("backspace")
+t.press("home")
+t.type("x")
+say s.name                               #= xAna
+t.press("shift+right")
+t.press("shift+right")
+t.type("i")
+say s.name                               #= xia
+t.press("ctrl+z")
+say s.name                               #= xAna
+t.press("ctrl+z")
+say s.name                               #= Ana
+t.press("ctrl+y")
+say s.name                               #= xAna
+t.press("ctrl+a")
+t.press("ctrl+c")
+t.press("end")
+t.press("ctrl+v")
+say s.name                               #= xAnaxAna
+t.press("ctrl+a")
+t.press("ctrl+x")
+say length(s.name)                       #= 0
+say t.clip_                              #= xAnaxAna
+t.type("two words")
+t.press("ctrl+left")
+t.press("ctrl+backspace")
+say s.name                               #= words
+t.press("enter")
+say s.said                               #= sent words;
+# line breaks and signs that cannot be seen do not get into a field
+t.press("end")
+t.send(11, 0, 0, 0, 0, "a" + chr(10) + "b" + chr(7) + "c")
+say s.name                               #= wordsa bc
+# x is a letter here, but ctrl+k is not
+t.press("x")
+t.press("ctrl+k")
+t.press("f5")
+say s.said                               #= sent words;ctrl k;f5;
+
+# with the keyboard from one to the next
+t.press("tab")
+say t.focused_on()                       #= Password
+t.type("geheim")
+say s.pass                               #= geheim
+say t.value("Password")                  #= ••••••
+t.press("ctrl+a")
+t.press("ctrl+c")
+say t.clip_                              #= xAnaxAna
+t.press("tab")
+t.type("a")
+t.press("enter")
+t.type("bcd")
+t.press("up")
+t.type("1")
+t.press("down")
+t.press("end")
+t.type("!")
+say replace(s.notes, chr(10), "/")       #= a1/bcd!
+t.press("tab")
+t.press("space")
+say s.on                                 #= 1
+say t.value("Power")                     #= on
+t.press("tab")
+t.press("enter")
+say s.agree                              #= 1
+t.press("shift+tab")
+say t.focused_on()                       #= Power
+t.click("Large")
+say s.size_                              #= 1
+t.click("Two")
+t.press("right")
+say s.tab                                #= 2
+say t.focused_on()                       #= Three
+t.press("left")
+say s.tab                                #= 1
+say t.focused_on()                       #= Two
+
+# lists that open
+t.click("City")
+say t.has("Ruse")                        #= 1
+t.press("down")
+t.press("down")
+t.press("enter")
+say s.city                               #= 2
+say t.has("Ruse")                        #= 0
+t.click("City")
+t.press("escape")
+say s.city                               #= 2
+say t.has("Varna")                       #= 0
+t.click("City")
+t.click_at(290, 5)
+say t.has("Varna")                       #= 0
+set s.said to ""
+t.click("File")
+t.click("Close")
+say s.said                               #= menu 1;
+say t.has("Close")                       #= 0
+
+# a slider, dragged and with keys
+set p to t.place("Volume")
+say p[2]                                 #= 216
+t.press_at(p[0] + 8, p[1] + 5)
+say s.volume                             #= 0
+t.move_to(p[0] + 58, p[1] + 300)
+say s.volume                             #= 25
+t.release_at(p[0] + 58, p[1] + 300)
+t.move_to(p[0] + 100, p[1] + 5)
+say s.volume                             #= 25
+t.press("right")
+t.press("shift+left")
+say s.volume                             #= 29
+t.press("end")
+say s.volume                             #= 100
+
+# a dialog keeps everything behind it from being used
+set s.said to ""
+t.click("Never")
+t.click("Ask")
+say t.all_labels()                       #= [Sure?, Sure?, Yes, No]
+set q to t.focused_on()
+t.press("tab")
+say t.focused_on()                       #= Yes
+t.press("tab")
+t.press("tab")
+say t.focused_on()                       #= Yes
+t.press("enter")
+say s.said                               #= yes;
+say s.asking                             #= 0
+t.click("Ask")
+t.press("escape")
+t.click("Ask")
+t.click_at(4, 4)
+say s.said                               #= yes;left;left;
+
+# folding, a layer of one's own, rows that can be pressed
+t.click("More")
+say t.has("Hidden so far")               #= 1
+t.click("More")
+say t.has("Hidden so far")               #= 0
+set s.said to ""
+t.click("Options")
+t.click("Inside")
+say t.has("Inside")                      #= 0
+t.click("Row 2")
+say s.said                               #= inside;row 2;
+
+# notes that go by themselves, tips
+t.click("Toast")
+say t.has("Saved")                       #= 1
+say t.has("Shows a note")                #= 1
+t.wait_for(5000)
+say t.has("Saved")                       #= 0
+t.move_to(2, 2)
+say t.has("Shows a note")                #= 0
+
+# more than fits: the wheel
+set s.many to 40
+t.wait_for(0)
+set before to t.place("Row 1")
+t.wheel(100, 300, 120)
+set after to t.place("Row 1")
+say before[1] - after[1]                 #= 48
+t.wheel(100, 300, 0 - 1200)
+set after to t.place("Row 1")
+say before[1] - after[1]                 #= 0
+
+# the bar, held at its handle or beside it; keys nobody else wants
+t.click_at(150, 4)
+t.press_at(296, 10)
+t.move_to(296, 360)
+set after to t.place("Row 1")
+say before[1] - after[1] > 300           #= 1
+t.move_to(296, 2000)
+t.release_at(296, 2000)
+set after to t.place("Row 40")
+say after[1] < 700                       #= 1
+t.press("home")
+set after to t.place("Row 1")
+say before[1] - after[1]                 #= 0
+t.press("pagedown")
+t.press("up")
+set after to t.place("Row 1")
+say before[1] - after[1]                 #= 612
+t.press("home")
+set s.said to ""
+t.right_click("Row 2")
+say t.has("Copy it")                     #= 1
+t.click("Drop it")
+say s.said                               #= right 2 1;
+t.right_click("Row 1")
+t.press("escape")
+say t.has("Copy it")                     #= 0
+
+# a double click takes a word, three everything
+set s.name to "one two"
+t.wait_for(0)
+set p to t.place("Name")
+for i in 1..2
+  t.press_at(p[0] + 12, p[1] + 10)
+  t.release_at(p[0] + 12, p[1] + 10)
+end
+t.type("1")
+say s.name                               #= 1 two
+t.wait_for(600)
+for i in 1..3
+  t.press_at(p[0] + 12, p[1] + 10)
+  t.release_at(p[0] + 12, p[1] + 10)
+end
+t.type("all")
+say s.name                               #= all
+
+# time, movement, a list of a million lines, closing
+record Clock
+  ticks is number or 0
+  late is truth or false
+  x is number or 0
+  shown is number or 0
+  stay is truth or true
+end
+to clock with ui: Ui, c: Clock
+  if ui.every(1000)
+    set c.ticks += 1
+  end
+  if ui.after("late", 2500)
+    set c.late to true
+  end
+  set c.x to ui.glide("x", if c.late then 100 else 0, 200)
+  set c.shown to 0
+  for i in ui.list(1000000, 20)
+    ui.list_row(i)
+      ui.label(f"Line {i}")
+    ui.done()
+    set c.shown += 1
+  end
+  ui.list_done()
+  if ui.closing() and c.stay
+    ui.stay()
+    set c.stay to false
+  end
+end
+set c to Clock()
+set w to pretend_window(200, 100, u => clock(u, c))
+w.wait_for(2400)
+say c.ticks                              #= 2
+say c.late                               #= 0
+say c.x                                  #= 0
+w.wait_for(200)
+say c.late                               #= 1
+say c.x > 0 and c.x < 100                #= 1
+w.wait_for(500)
+say c.x                                  #= 100
+say c.shown < 10                         #= 1
+say w.has("Line 3")                      #= 1
+w.wheel(50, 50, 120000)
+say w.has("Line 2400")                   #= 1
+say c.shown < 10                         #= 1
+w.send(2, 0, 0, 0, 0, "")
+say w.open_                              #= 1
+w.send(2, 0, 0, 0, 0, "")
+say w.open_                              #= 0
+
+# up and down after typing, deleting and pasting; typing after a move is a change of its own
+record Page
+  t is text or "abcdef" + chr(10) + "ghijkl"
+end
+set page to Page()
+set e to pretend_window(200, 200, u => editing(u, page))
+to editing with ui: Ui, p: Page
+  set p.t to ui.editor("Page", p.t, "")
+end
+e.click("Page")
+e.press("ctrl+home")
+e.press("right")
+e.press("right")
+e.send(11, 0, 0, 0, 0, "xy")
+e.press("down")
+e.type("1")
+say replace(page.t, chr(10), "/")        #= abxycdef/ghijk1l
+e.press("up")
+e.press("backspace")
+e.press("down")
+e.type("2")
+say replace(page.t, chr(10), "/")        #= abxydef/ghijk21l
+e.press("ctrl+z")
+say replace(page.t, chr(10), "/")        #= abxydef/ghijk1l
+
+# the wheel where nothing scrolls
+set calm to pretend_window(100, 50, u => u.label("calm"))
+calm.wheel(5, 5, 120)
+say calm.has("calm")                     #= 1
+
+# what is wrong with a program is said
+to broken with ui: Ui
+  ui.row()
+end
+to broken_too with ui: Ui
+  ui.done()
+end
+attempt
+  set b to pretend_window(100, 100, broken)
+rescue why
+  say why                                #= a row, column or other container is still open: done() is missing
+end
+attempt
+  set b to pretend_window(100, 100, broken_too)
+rescue why
+  say why                                #= there is one done() too many: nothing is open here
+end
+attempt
+  w.click("Nothing")
+rescue why
+  say substr(why, 0, 45)                 #= there is no "Nothing" in the window, only: Li
+end

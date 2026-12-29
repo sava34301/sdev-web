@@ -1,0 +1,4500 @@
+# The work behind lang/stdlib/v2/window.sdev: what is in a window, where it goes, what the user
+# does with it, and painting it. Added to a program only when it uses it (not for `use`);
+# after a change run `node scripts/embed-extended.mjs`.
+#
+# A program draws its window anew after every event ("a pass"): each call adds a node to the
+# list of nodes. Then sizes and places are worked out and what looks different is painted.
+# Between passes only the memory of controls stays: where the caret is, how far something is
+# scrolled. Nodes, words and pictures are used again, as memory is never given back.
+#
+# Names `_K_…` are numbers: the embedding script writes the number where the name is used.
+
+# ── a node: _K_NODE numbers in a row ──
+set _K_NODE to 60
+set _K_ID to 0
+# 1 column, 2 row, 3 stack, 4 grid, 5 scroll, 6 text, 7 something drawn (_K_DRAW says what)
+set _K_KIND to 1
+set _K_UP to 2
+set _K_FIRST to 3
+set _K_LAST to 4
+set _K_NEXT to 5
+set _K_X to 6
+set _K_Y to 7
+set _K_W to 8
+set _K_H to 9
+# how wide it wants to be: 0 as its content, 1 what is left, 2 so many pixels, 3 percent
+set _K_WMODE to 10
+set _K_WVAL to 11
+set _K_HMODE to 12
+set _K_HVAL to 13
+set _K_WMIN to 14
+set _K_WMAX to 15
+set _K_HMIN to 16
+set _K_HMAX to 17
+set _K_GAP to 18
+set _K_PL to 19
+set _K_PT to 20
+set _K_PR to 21
+set _K_PB to 22
+# across: 1 start, 2 middle, 3 end, 4 all of it; along: 1 start, 2 middle, 3 end, 4 apart
+set _K_ALIGN to 23
+set _K_JUSTIFY to 24
+# colours are one more than the colour, 0 is none
+set _K_BACK to 25
+set _K_HOVER to 26
+set _K_PRESS to 27
+set _K_LINE to 28
+set _K_THICK to 29
+set _K_RADIUS to 30
+set _K_INK to 31
+set _K_SIZE to 32
+# one more than the face
+set _K_FACE to 33
+set _K_FLAGS to 34
+# what its content needs, itself included
+set _K_CW to 35
+set _K_CH to 36
+set _K_DRAW to 37
+set _K_A to 38
+set _K_B to 39
+set _K_C to 40
+set _K_D to 41
+set _K_ROLE to 42
+set _K_GROW to 43
+set _K_POINTER to 44
+# how many percent cannot be seen
+set _K_FADE to 45
+set _K_CLIPX to 46
+set _K_CLIPY to 47
+set _K_CLIPX2 to 48
+set _K_CLIPY2 to 49
+set _K_LAYER to 50
+set _K_END to 51
+# how high all lines of a scroll are
+set _K_FULL to 52
+# children so far, for their ids
+set _K_KIDS to 53
+# where a layer goes: 1 middle of the window, 2 under node A, 3 at the pointer, 4 the lower
+# right corner, 5 the right side, 6 the left side, 7 above node A, 8 at the point A B
+set _K_PLACE to 54
+set _K_KEY to 55
+# lines a text may have, 0 any number
+set _K_MOST to 56
+# milliseconds it takes to appear
+set _K_COME to 57
+
+# flags
+set _K_F_CLICK to 1
+set _K_F_FOCUS to 2
+set _K_F_CLIP to 4
+set _K_F_OVER to 8
+set _K_F_OFF to 16
+set _K_F_NOWRAP to 32
+set _K_F_ON to 64
+set _K_F_MODAL to 128
+set _K_F_GHOST to 256
+set _K_F_TEXTS to 512
+set _K_F_SHADOW to 1024
+set _K_F_LIVE to 2048
+
+# ── a window's interface u ──
+set _K_U to 80
+set _K_U_NODES to 0
+set _K_U_WORDS to 1
+set _K_U_COUNT to 2
+set _K_U_ROOM to 3
+set _K_U_OPEN to 4
+set _K_U_W to 5
+set _K_U_H to 6
+set _K_U_SCALE to 7
+set _K_U_THEME to 8
+set _K_U_NEXT to 9
+set _K_U_PASS to 10
+set _K_U_KEYS to 11
+set _K_U_MEM to 12
+set _K_U_MEMS to 13
+set _K_U_FOCUS to 14
+set _K_U_HOT to 15
+set _K_U_ACTIVE to 16
+set _K_U_MX to 17
+set _K_U_MY to 18
+set _K_U_IN to 19
+# what happened, for this pass only: the id that was clicked, was pressed, was let go; a key and
+# what was held; text typed; text from the clipboard
+set _K_U_CLICKED to 20
+set _K_U_PRESSED to 21
+set _K_U_FREED to 22
+set _K_U_KEY to 23
+set _K_U_HELD to 24
+set _K_U_TYPED to 25
+set _K_U_PASTED to 26
+set _K_U_USED to 27
+set _K_U_AGAIN to 28
+set _K_U_NOW to 29
+set _K_U_WAKE to 30
+set _K_U_OLD to 31
+set _K_U_OLDWORDS to 32
+set _K_U_OLDCOUNT to 33
+set _K_U_BOARD to 34
+set _K_U_ALL to 35
+set _K_U_LAYERS to 36
+set _K_U_LAYERCOUNT to 37
+set _K_U_CLICKS to 38
+set _K_U_CLICKTIME to 39
+set _K_U_CLICKX to 40
+set _K_U_CLICKY to 41
+set _K_U_OUTSIDE to 42
+set _K_U_WHEEL to 43
+set _K_U_POINTER to 44
+set _K_U_HASKEYS to 45
+set _K_U_RING to 46
+set _K_U_WORDS2 to 47
+set _K_U_OLDWORDS2 to 48
+set _K_U_DAMAGE to 49
+# wishes for the program that runs the window: a text to copy, 1 to paste, close, all, full …
+set _K_U_COPY to 50
+set _K_U_WANTPASTE to 51
+set _K_U_CLOSE to 52
+set _K_U_FULLSCREEN to 53
+set _K_U_TITLE to 54
+set _K_U_SUBMITTED to 55
+set _K_U_TIP to 56
+set _K_U_TIPAT to 57
+set _K_U_LINES to 58
+set _K_U_REST to 59
+set _K_U_READER to 60
+set _K_U_TOASTS to 61
+set _K_U_WANTFILE to 62
+set _K_U_FILE to 63
+set _K_U_FILETITLE to 64
+set _K_U_CLOSING to 65
+set _K_U_OLDLAYERS to 66
+set _K_U_CLICKBUTTON to 67
+set _K_U_GONE to 68
+set _K_U_NOTE to 69
+set _K_U_NOTETEXT to 70
+set _K_U_CHOSEN to 71
+set _K_U_HASFILE to 72
+set _K_U_STILL to 73
+set _K_U_THING to 74
+set _K_U_PAINTED to 75
+set _K_U_LAYERNOW to 76
+# the scroll whose bar is held, and where
+set _K_U_BAR to 77
+set _K_U_GRAB to 78
+
+# ── the memory of a control: _K_MEM numbers ──
+set _K_MEM to 25
+set _K_M_PASS to 0
+set _K_M_X to 1
+set _K_M_Y to 2
+set _K_M_W to 3
+set _K_M_H to 4
+set _K_M_SCROLL to 5
+# how far from its plain to its hovered look, in percent, and since when
+set _K_M_WARM to 6
+set _K_M_WARMTIME to 7
+set _K_M_CARET to 8
+set _K_M_ANCHOR to 9
+set _K_M_OPEN to 10
+set _K_M_FROM to 11
+set _K_M_TO to 12
+set _K_M_START to 13
+set _K_M_VALUE to 14
+set _K_M_UNDO to 15
+set _K_M_UNDOAT to 16
+set _K_M_UNDOTOP to 17
+set _K_M_BORN to 18
+set _K_M_PICTURE to 19
+set _K_M_MORE to 20
+set _K_M_WISHX to 21
+set _K_M_FULLH to 22
+set _K_M_INNERH to 23
+# what the last change to a text was, see _fx_ui_keep
+set _K_M_WAY to 24
+
+# ── colours of a theme ──
+set _K_T_BACK to 0
+set _K_T_PANEL to 1
+set _K_T_TEXT to 2
+set _K_T_DIM to 3
+set _K_T_LINE to 4
+set _K_T_ACCENT to 5
+set _K_T_ONACCENT to 6
+set _K_T_DANGER to 7
+set _K_T_FIELD to 8
+set _K_T_HOVER to 9
+set _K_T_GOOD to 10
+set _K_T_WARN to 11
+set _K_T_PRESS to 12
+set _K_T_SELECT to 13
+
+set _K_NONE to 0 - 1000000
+
+to _fx_ui_theme with u dark
+  if dark
+    set u[_K_U_THEME] to [1382172, 1974568, 15198700, 10198189, 3422533, 5211135, 16777215, 15029328, 1579552, 2764344, 4243072, 14854459, 3488327, 2968700]
+  else
+    set u[_K_U_THEME] to [16119800, 16777215, 1974831, 7040904, 14211808, 2450411, 16777215, 13378090, 16777215, 15396083, 1475420, 12939008, 14277344, 11785982]
+  end
+  set u[_K_U_ALL] to 1
+  return 0
+end
+to _fx_ui_colour with u which
+  set t to u[_K_U_THEME]
+  return t[which]
+end
+to _fx_ui_set_colour with u which colour
+  set t to u[_K_U_THEME]
+  if t[which] is not colour
+    set t[which] to colour
+    set u[_K_U_ALL] to 1
+  end
+  return 0
+end
+
+to _fx_ui_new with w h scale dark
+  set u to mklist(_K_U)
+  set u[_K_U_W] to max(1, w)
+  set u[_K_U_H] to max(1, h)
+  set u[_K_U_SCALE] to scale
+  set u[_K_U_KEYS] to mklist(1024)
+  set u[_K_U_MEM] to mklist(1024)
+  set u[_K_U_MX] to 0 - 1
+  set u[_K_U_MY] to 0 - 1
+  _fx_keep_text(u, _K_U_TYPED, "")
+  set u[_K_U_PASTED] to 0
+  set u[_K_U_LAYERS] to mklist(64)
+  set u[_K_U_DAMAGE] to mklist(4)
+  set u[_K_U_HASKEYS] to 1
+  set u[_K_U_COPY] to 0
+  set u[_K_U_TITLE] to 0
+  set u[_K_U_TOASTS] to mklist(16)
+  set u[_K_U_LINES] to mklist(4)
+  set next to mklist(_K_NODE)
+  set i to 0
+  while i < _K_NODE
+    set next[i] to _K_NONE
+    set i to i + 1
+  end
+  set u[_K_U_NEXT] to next
+  _fx_ui_theme(u, dark)
+  _fx_ui_grow(u, 128)
+  return u
+end
+
+to _fx_ui_grow with u room
+  set old to u[_K_U_NODES]
+  set oldwords to u[_K_U_WORDS]
+  set oldwords2 to u[_K_U_WORDS2]
+  set nodes to mklist(room * _K_NODE)
+  set words to mklist(room)
+  set words2 to mklist(room)
+  set i to 0
+  while i < u[_K_U_COUNT] * _K_NODE
+    set nodes[i] to old[i]
+    set i to i + 1
+  end
+  set i to 0
+  while i < u[_K_U_COUNT]
+    set words[i] to oldwords[i]
+    set words2[i] to oldwords2[i]
+    set i to i + 1
+  end
+  set u[_K_U_NODES] to nodes
+  set u[_K_U_WORDS] to words
+  set u[_K_U_WORDS2] to words2
+  set u[_K_U_ROOM] to room
+  # what the last pass looked like cannot be compared any more
+  set u[_K_U_OLD] to mklist(room * _K_NODE)
+  set u[_K_U_OLDWORDS] to mklist(room)
+  set u[_K_U_OLDWORDS2] to mklist(room)
+  set u[_K_U_OLDCOUNT] to 0
+  set u[_K_U_ALL] to 1
+  return 0
+end
+
+# Points, as programs give sizes, to pixels.
+to _fx_ui_px with u n
+  return (n * u[_K_U_SCALE] + 50) / 100
+end
+
+# ── what the next thing should be like ──────────────────────────────────
+# `_fx_ui_wish` is said by the program and wins; `_fx_ui_or` is the control's own idea.
+to _fx_ui_wish with u field value
+  set p to u[_K_U_NEXT]
+  set p[field] to value
+  return 0
+end
+to _fx_ui_or with u field value
+  set p to u[_K_U_NEXT]
+  if p[field] is _K_NONE
+    set p[field] to value
+  end
+  return 0
+end
+to _fx_ui_flag with u flag
+  set p to u[_K_U_NEXT]
+  if p[_K_FLAGS] is _K_NONE
+    set p[_K_FLAGS] to 0
+  end
+  set p[_K_FLAGS] to _or(p[_K_FLAGS], flag)
+  return 0
+end
+to _fx_ui_wished with u field
+  set p to u[_K_U_NEXT]
+  return p[field] is not _K_NONE
+end
+# for the program: sizes in points
+to _fx_ui_wish_px with u field value
+  return _fx_ui_wish(u, field, _fx_ui_px(u, value))
+end
+to _fx_ui_or_px with u field value
+  return _fx_ui_or(u, field, _fx_ui_px(u, value))
+end
+to _fx_ui_pad with u x y
+  _fx_ui_wish_px(u, _K_PL, x)
+  _fx_ui_wish_px(u, _K_PR, x)
+  _fx_ui_wish_px(u, _K_PT, y)
+  _fx_ui_wish_px(u, _K_PB, y)
+  return 0
+end
+to _fx_ui_or_pad with u x y
+  _fx_ui_or_px(u, _K_PL, x)
+  _fx_ui_or_px(u, _K_PR, x)
+  _fx_ui_or_px(u, _K_PT, y)
+  _fx_ui_or_px(u, _K_PB, y)
+  return 0
+end
+# What window.sdev passes on by name; the numbers are listed there too.
+to _fx_ui_style with u what value
+  if what is 1
+    _fx_ui_wish(u, _K_WMODE, 2)
+    return _fx_ui_wish_px(u, _K_WVAL, value)
+  end
+  if what is 2
+    _fx_ui_wish(u, _K_HMODE, 2)
+    return _fx_ui_wish_px(u, _K_HVAL, value)
+  end
+  if what is 3
+    _fx_ui_wish(u, _K_WMODE, 1)
+    return _fx_ui_wish(u, _K_GROW, max(1, value))
+  end
+  if what is 4
+    _fx_ui_wish(u, _K_HMODE, 1)
+    return _fx_ui_wish(u, _K_GROW, max(1, value))
+  end
+  if what is 5
+    return _fx_ui_wish(u, _K_WMODE, 0)
+  end
+  if what is 6
+    _fx_ui_wish(u, _K_WMODE, 3)
+    return _fx_ui_wish(u, _K_WVAL, value)
+  end
+  if what is 7
+    return _fx_ui_wish_px(u, _K_WMIN, value)
+  end
+  if what is 8
+    return _fx_ui_wish_px(u, _K_WMAX, value)
+  end
+  if what is 9
+    return _fx_ui_wish_px(u, _K_HMIN, value)
+  end
+  if what is 10
+    return _fx_ui_wish_px(u, _K_HMAX, value)
+  end
+  if what is 11
+    return _fx_ui_wish_px(u, _K_GAP, value)
+  end
+  if what is 12
+    return _fx_ui_wish(u, _K_ALIGN, value)
+  end
+  if what is 13
+    return _fx_ui_wish(u, _K_JUSTIFY, value)
+  end
+  if what is 14
+    return _fx_ui_wish(u, _K_BACK, value + 1)
+  end
+  if what is 15
+    return _fx_ui_wish(u, _K_INK, value + 1)
+  end
+  if what is 16
+    return _fx_ui_wish(u, _K_LINE, value + 1)
+  end
+  if what is 17
+    return _fx_ui_wish_px(u, _K_THICK, value)
+  end
+  if what is 18
+    return _fx_ui_wish_px(u, _K_RADIUS, value)
+  end
+  if what is 19
+    return _fx_ui_wish_px(u, _K_SIZE, value)
+  end
+  if what is 20
+    return _fx_ui_wish(u, _K_FACE, value + 1)
+  end
+  if what is 21
+    if value
+      return _fx_ui_flag(u, _K_F_OFF)
+    end
+    return 0
+  end
+  if what is 22
+    return _fx_ui_flag(u, _K_F_SHADOW)
+  end
+  if what is 23
+    return _fx_ui_wish(u, _K_FADE, max(0, min(100, 100 - value)))
+  end
+  if what is 24
+    return _fx_ui_wish(u, _K_HOVER, value + 1)
+  end
+  if what is 25
+    return _fx_ui_wish(u, _K_MOST, value)
+  end
+  if what is 26
+    return _fx_ui_wish(u, _K_COME, value)
+  end
+  if what is 27
+    return _fx_ui_wish(u, _K_POINTER, value)
+  end
+  if what is 28
+    return _fx_ui_flag(u, _K_F_CLIP)
+  end
+  if what is 29
+    _fx_ui_wish(u, _K_HMODE, 1)
+    return _fx_ui_wish(u, _K_WMODE, 1)
+  end
+  return 0
+end
+to _fx_ui_key with u name
+  return _fx_ui_wish(u, _K_KEY, _fx_ui_hash(77, name))
+end
+
+# ── ids and memory ──────────────────────────────────────────────────────
+to _fx_ui_mix with h n
+  return _and((h * 31 + n) * 5 + _shr(h, 7), 1073741823)
+end
+to _fx_ui_hash with h name
+  set t to _fx_text(name)
+  set i to 0
+  while i < length(t)
+    set h to _fx_ui_mix(h, ord(t, i))
+    set i to i + 1
+  end
+  return h
+end
+
+# The memory of a control; made when it is new.
+to _fx_ui_mem with u id
+  set keys_ to u[_K_U_KEYS]
+  set all_ to u[_K_U_MEM]
+  set size to length(keys_)
+  set i to id % size
+  while keys_[i] is not 0
+    if keys_[i] is id
+      return all_[i]
+    end
+    set i to (i + 1) % size
+  end
+  if u[_K_U_MEMS] * 2 > size
+    _fx_ui_tidy(u)
+    return _fx_ui_mem(u, id)
+  end
+  set m to mklist(_K_MEM)
+  set m[_K_M_BORN] to u[_K_U_NOW]
+  set m[_K_M_PASS] to 0 - 1
+  set all_[i] to m
+  set keys_[i] to id
+  set u[_K_U_MEMS] to u[_K_U_MEMS] + 1
+  return m
+end
+
+# Is there a memory of it already? 0 when not.
+to _fx_ui_known with u id
+  set keys_ to u[_K_U_KEYS]
+  set all_ to u[_K_U_MEM]
+  set size to length(keys_)
+  set i to id % size
+  while keys_[i] is not 0
+    if keys_[i] is id
+      return all_[i]
+    end
+    set i to (i + 1) % size
+  end
+  return 0
+end
+
+# Forgets what was not in the last passes, and makes room.
+to _fx_ui_tidy with u
+  set keys_ to u[_K_U_KEYS]
+  set all_ to u[_K_U_MEM]
+  set size to length(keys_)
+  set live to 0
+  set i to 0
+  while i < size
+    if keys_[i] is not 0
+      set m to all_[i]
+      if m[_K_M_PASS] >= u[_K_U_PASS] - 200
+        set live to live + 1
+      end
+    end
+    set i to i + 1
+  end
+  set room to size
+  while live * 4 > room
+    set room to room * 2
+  end
+  set k to mklist(room)
+  set a to mklist(room)
+  set i to 0
+  while i < size
+    if keys_[i] is not 0
+      set m to all_[i]
+      if m[_K_M_PASS] >= u[_K_U_PASS] - 200
+        set j to keys_[i] % room
+        while k[j] is not 0
+          set j to (j + 1) % room
+        end
+        set k[j] to keys_[i]
+        set a[j] to m
+      end
+    end
+    set i to i + 1
+  end
+  set u[_K_U_KEYS] to k
+  set u[_K_U_MEM] to a
+  set u[_K_U_MEMS] to live
+  return 0
+end
+
+# ── adding nodes ────────────────────────────────────────────────────────
+to _fx_ui_node with u kind text
+  if u[_K_U_COUNT] >= u[_K_U_ROOM]
+    _fx_ui_grow(u, u[_K_U_ROOM] * 2)
+  end
+  set i to u[_K_U_COUNT]
+  set u[_K_U_COUNT] to i + 1
+  set n to u[_K_U_NODES]
+  set p to u[_K_U_NEXT]
+  set b to i * _K_NODE
+  set f to 0
+  while f < _K_NODE
+    set v to p[f]
+    if v is _K_NONE
+      set n[b + f] to 0
+    else
+      set n[b + f] to v
+      set p[f] to _K_NONE
+    end
+    set f to f + 1
+  end
+  set words to u[_K_U_WORDS]
+  set words[i] to _fx_text(text)
+  set words2 to u[_K_U_WORDS2]
+  set words2[i] to ""
+  set n[b + _K_KIND] to kind
+  set n[b + _K_FIRST] to 0 - 1
+  set n[b + _K_LAST] to 0 - 1
+  set n[b + _K_NEXT] to 0 - 1
+  set n[b + _K_END] to i + 1
+  set up to u[_K_U_OPEN]
+  set n[b + _K_UP] to up
+  if i is 0
+    set n[b + _K_ID] to 1
+    set n[b + _K_UP] to 0 - 1
+    return 0
+  end
+  set q to up * _K_NODE
+  if n[q + _K_FIRST] < 0
+    set n[q + _K_FIRST] to i
+  else
+    set n[n[q + _K_LAST] * _K_NODE + _K_NEXT] to i
+  end
+  set n[q + _K_LAST] to i
+  # its id: from its key, or from how many of its kind came before it here
+  if n[b + _K_KEY] is not 0
+    set id to _fx_ui_mix(n[q + _K_ID], n[b + _K_KEY])
+  else
+    set kids to n[q + _K_KIDS]
+    set n[q + _K_KIDS] to kids + 1
+    set id to _fx_ui_mix(_fx_ui_mix(n[q + _K_ID], 1000 + kind * 64 + n[b + _K_DRAW]), kids)
+  end
+  if id is 0
+    set id to 2
+  end
+  set n[b + _K_ID] to id
+  if n[b + _K_INK] is 0
+    set n[b + _K_INK] to n[q + _K_INK]
+  end
+  if n[b + _K_SIZE] is 0
+    set n[b + _K_SIZE] to n[q + _K_SIZE]
+  end
+  if n[b + _K_FACE] is 0
+    set n[b + _K_FACE] to n[q + _K_FACE]
+  end
+  if _and(n[q + _K_FLAGS], _K_F_OFF)
+    set n[b + _K_FLAGS] to _or(n[b + _K_FLAGS], _K_F_OFF)
+  end
+  return i
+end
+
+to _fx_ui_get with u i field
+  set n to u[_K_U_NODES]
+  return n[i * _K_NODE + field]
+end
+to _fx_ui_put with u i field value
+  set n to u[_K_U_NODES]
+  set n[i * _K_NODE + field] to value
+  return 0
+end
+to _fx_ui_word2 with u i text
+  set w to u[_K_U_WORDS2]
+  set w[i] to _fx_text(text)
+  return 0
+end
+to _fx_ui_id with u i
+  return _fx_ui_get(u, i, _K_ID)
+end
+
+# A node that others go into, until _fx_ui_done.
+to _fx_ui_open with u kind
+  # as wide as there is room, but in a row as wide as its content
+  set n to u[_K_U_NODES]
+  if n[u[_K_U_OPEN] * _K_NODE + _K_KIND] is not 2
+    _fx_ui_or(u, _K_WMODE, 1)
+  end
+  set i to _fx_ui_node(u, kind, "")
+  set u[_K_U_OPEN] to i
+  return i
+end
+to _fx_ui_done with u
+  set i to u[_K_U_OPEN]
+  if i <= 0
+    throw "there is one done() too many: nothing is open here"
+  end
+  _fx_ui_put(u, i, _K_END, u[_K_U_COUNT])
+  set u[_K_U_OPEN] to _fx_ui_get(u, i, _K_UP)
+  return 0
+end
+
+# ── a pass ──────────────────────────────────────────────────────────────
+to _fx_ui_begin with u
+  if u[_K_U_PAINTED]
+    # what was painted stays, to see what changes
+    set u[_K_U_PAINTED] to 0
+    set a to u[_K_U_NODES]
+    set u[_K_U_NODES] to u[_K_U_OLD]
+    set u[_K_U_OLD] to a
+    set a to u[_K_U_WORDS]
+    set u[_K_U_WORDS] to u[_K_U_OLDWORDS]
+    set u[_K_U_OLDWORDS] to a
+    set a to u[_K_U_WORDS2]
+    set u[_K_U_WORDS2] to u[_K_U_OLDWORDS2]
+    set u[_K_U_OLDWORDS2] to a
+    set u[_K_U_OLDCOUNT] to u[_K_U_COUNT]
+  end
+  set u[_K_U_COUNT] to 0
+  set u[_K_U_OPEN] to 0
+  set u[_K_U_PASS] to u[_K_U_PASS] + 1
+  set u[_K_U_AGAIN] to 0
+  set u[_K_U_WAKE] to 0 - 1
+  set u[_K_U_POINTER] to 0
+  _fx_ui_or(u, _K_BACK, _fx_ui_colour(u, _K_T_BACK) + 1)
+  _fx_ui_or(u, _K_INK, _fx_ui_colour(u, _K_T_TEXT) + 1)
+  _fx_ui_or_px(u, _K_SIZE, 14)
+  _fx_ui_or(u, _K_FACE, 1)
+  _fx_ui_or(u, _K_WMODE, 1)
+  _fx_ui_or(u, _K_HMODE, 1)
+  _fx_ui_node(u, 1, "")
+  return 0
+end
+
+# Ends a pass. 1 when another one is needed before the window can be painted: something
+# happened in this one, so what was drawn first may be out of date.
+to _fx_ui_end with u
+  if u[_K_U_OPEN] is not 0
+    throw "a row, column or other container is still open: done() is missing"
+  end
+  _fx_ui_toasts(u)
+  _fx_ui_tip(u)
+  _fx_ui_put(u, 0, _K_END, u[_K_U_COUNT])
+  _fx_ui_layout(u)
+  set again to u[_K_U_AGAIN]
+  # a key nobody wanted: moving on with Tab, pressing with Enter
+  if u[_K_U_KEY] is not 0 and u[_K_U_USED] is 0
+    set key to u[_K_U_KEY]
+    set held to u[_K_U_HELD]
+    if key is 9
+      _fx_ui_step(u, 1 - _and(held, 1) * 2)
+      set again to 1
+    end
+    if _fx_ui_scroll_key(u, key)
+      set again to 1
+    end
+    if (key is 13 or key is 32) and u[_K_U_FOCUS] is not 0 and _and(held, 14) is 0
+      set i to _fx_ui_index(u, u[_K_U_FOCUS])
+      if i >= 0
+        if _and(_fx_ui_get(u, i, _K_FLAGS), _K_F_CLICK + _K_F_OFF) is _K_F_CLICK
+          _fx_ui_calm(u)
+          set u[_K_U_CLICKED] to u[_K_U_FOCUS]
+          set u[_K_U_RING] to 1
+          return 1
+        end
+      end
+    end
+  end
+  if u[_K_U_CLICKED] is not 0 or u[_K_U_PRESSED] is not 0 or u[_K_U_FREED] is not 0 or u[_K_U_KEY] is not 0 or length(_fx_text(u[_K_U_TYPED])) > 0 or u[_K_U_PASTED] is not 0 or u[_K_U_OUTSIDE] is not 0 or u[_K_U_HASFILE] is not 0
+    set again to 1
+  end
+  _fx_ui_calm(u)
+  _fx_ui_look(u)
+  return again
+end
+
+# Nothing happened.
+to _fx_ui_calm with u
+  set u[_K_U_CLICKED] to 0
+  set u[_K_U_PRESSED] to 0
+  set u[_K_U_FREED] to 0
+  set u[_K_U_KEY] to 0
+  _fx_keep_text(u, _K_U_TYPED, "")
+  set u[_K_U_PASTED] to 0
+  set u[_K_U_USED] to 0
+  set u[_K_U_OUTSIDE] to 0
+  set u[_K_U_WHEEL] to 0
+  set u[_K_U_SUBMITTED] to 0
+  set u[_K_U_HASFILE] to 0
+  return 0
+end
+
+to _fx_ui_again with u
+  set u[_K_U_AGAIN] to 1
+  return 0
+end
+
+# Come back in so many milliseconds even if nothing happens.
+to _fx_ui_wake with u ms
+  if u[_K_U_WAKE] < 0 or ms < u[_K_U_WAKE]
+    set u[_K_U_WAKE] to max(0, ms)
+  end
+  return 0
+end
+
+# Which node has this id, -1 when none.
+to _fx_ui_index with u id
+  set n to u[_K_U_NODES]
+  set i to 0
+  while i < u[_K_U_COUNT]
+    if n[i * _K_NODE] is id
+      return i
+    end
+    set i to i + 1
+  end
+  return 0 - 1
+end
+
+# The keyboard goes to the next control that can have it (way 1), or the one before (-1).
+to _fx_ui_step with u way
+  set n to u[_K_U_NODES]
+  set count to u[_K_U_COUNT]
+  set low to 0
+  set high to count
+  # not out of a dialog
+  set top to _fx_ui_modal(u)
+  if top > 0
+    set low to top
+    set high to n[top * _K_NODE + _K_END]
+  end
+  set at to _fx_ui_index(u, u[_K_U_FOCUS])
+  if at < low or at >= high
+    set at to low - 1
+    if way < 0
+      set at to high
+    end
+  end
+  set tries to 0
+  while tries <= high - low
+    set at to at + way
+    if at >= high
+      set at to low
+    end
+    if at < low
+      set at to high - 1
+    end
+    set f to n[at * _K_NODE + _K_FLAGS]
+    if _and(f, _K_F_FOCUS + _K_F_OFF) is _K_F_FOCUS
+      set u[_K_U_FOCUS] to n[at * _K_NODE]
+      set u[_K_U_RING] to 1
+      _fx_ui_reveal(u, at)
+      return 1
+    end
+    set tries to tries + 1
+  end
+  return 0
+end
+
+# Scrolls so that node i can be seen.
+to _fx_ui_reveal with u i
+  set n to u[_K_U_NODES]
+  set up to n[i * _K_NODE + _K_UP]
+  while up > 0
+    set b to up * _K_NODE
+    if n[b + _K_KIND] is 5
+      set m to _fx_ui_mem(u, n[b])
+      set y to n[i * _K_NODE + _K_Y]
+      set h to n[i * _K_NODE + _K_H]
+      if y < n[b + _K_Y]
+        set m[_K_M_SCROLL] to max(0, m[_K_M_SCROLL] - (n[b + _K_Y] - y) - 8)
+      end
+      if y + h > n[b + _K_Y] + n[b + _K_H]
+        set m[_K_M_SCROLL] to m[_K_M_SCROLL] + y + h - n[b + _K_Y] - n[b + _K_H] + 8
+      end
+    end
+    set up to n[b + _K_UP]
+  end
+  return 0
+end
+
+# The uppermost dialog, 0 when there is none.
+to _fx_ui_modal with u
+  set k to u[_K_U_LAYERCOUNT] - 1
+  set layers to u[_K_U_LAYERS]
+  while k > 0
+    if _and(_fx_ui_get(u, layers[k], _K_FLAGS), _K_F_MODAL)
+      return layers[k]
+    end
+    set k to k - 1
+  end
+  return 0
+end
+
+# ── sizes and places ────────────────────────────────────────────────────
+to _fx_ui_within with v low high
+  if high > 0 and v > high
+    set v to high
+  end
+  if v < low
+    set v to low
+  end
+  return max(0, v)
+end
+
+# Where a line that begins at byte `from_` ends when it may be `room` wide: sets
+# u's lines[0] to the byte after its last letter and lines[1] to where the next one begins.
+to _fx_ui_break with u text from_ room face size
+  set t to _fx_text(text)
+  set out to u[_K_U_LINES]
+  set n to length(t)
+  set step to _fx_pt_steps()
+  set limit to room * 64
+  set x to 0
+  set i to from_
+  set space to 0 - 1
+  while i < n
+    set c to ord(t, i)
+    if c is 10
+      set out[0] to i
+      set out[1] to i + 1
+      return 0
+    end
+    if c >= 128
+      set c to _fx_pt_code(t, i, n, step)
+    else
+      set step[0] to 1
+    end
+    set g to _fx_pt_letter(face, size, c, 0)
+    if c is 32
+      set space to i
+    else
+      if x + g[5] > limit and i > from_
+        if space > from_
+          set out[0] to space
+          set out[1] to space + 1
+        else
+          set out[0] to i
+          set out[1] to i
+        end
+        return 0
+      end
+    end
+    set x to x + g[5]
+    set i to i + step[0]
+  end
+  set out[0] to n
+  set out[1] to n + 1
+  return 0
+end
+
+to _fx_ui_line_high with n b
+  set size to n[b + _K_SIZE]
+  return size * 5 / 4 + 1
+end
+
+# How wide a text is in one line, or its widest line, in pixels.
+to _fx_ui_text_wide with text face size
+  set t to _fx_text(text)
+  set best to 0
+  set from_ to 0
+  set n to length(t)
+  while from_ <= n
+    set at to from_
+    while at < n and ord(t, at) is not 10
+      set at to at + 1
+    end
+    set best to max(best, _fx_pt_wide(face, size, t, from_, at))
+    set from_ to at + 1
+  end
+  return (best + 63) / 64
+end
+
+to _fx_ui_ready with u
+  # the faces that are used, once
+  set n to u[_K_U_NODES]
+  set i to 0
+  _fx_pt_font(0)
+  while i < u[_K_U_COUNT]
+    set f to n[i * _K_NODE + _K_FACE] - 1
+    if f > 0
+      _fx_pt_font(f)
+    end
+    set i to i + 1
+  end
+  return 0
+end
+
+to _fx_ui_layout with u
+  set n to u[_K_U_NODES]
+  set words to u[_K_U_WORDS]
+  set count to u[_K_U_COUNT]
+  set size_ to _K_NODE
+  _fx_ui_ready(u)
+  # 1. how wide everything would like to be, from the inside out: children come after parents
+  set i to count - 1
+  while i >= 0
+    set b to i * size_
+    set kind to n[b + _K_KIND]
+    set w to 0
+    if kind is 6
+      set w to _fx_ui_text_wide(words[i], n[b + _K_FACE] - 1, n[b + _K_SIZE])
+    end
+    if kind is 7
+      set w to n[b + _K_CW]
+    end
+    if kind < 6
+      set c to n[b + _K_FIRST]
+      set many to 0
+      while c >= 0
+        set q to c * size_
+        if _and(n[q + _K_FLAGS], _K_F_OVER) is 0
+          set many to many + 1
+          if kind is 2
+            set w to w + n[q + _K_CW]
+          else
+            set w to max(w, n[q + _K_CW])
+          end
+        end
+        set c to n[q + _K_NEXT]
+      end
+      if kind is 2
+        set w to w + max(0, many - 1) * n[b + _K_GAP]
+      end
+      if kind is 4
+        set w to w * n[b + _K_A] + (n[b + _K_A] - 1) * n[b + _K_GAP]
+      end
+    end
+    set w to w + n[b + _K_PL] + n[b + _K_PR]
+    if n[b + _K_WMODE] is 2
+      set w to n[b + _K_WVAL]
+    end
+    set n[b + _K_CW] to _fx_ui_within(w, n[b + _K_WMIN], n[b + _K_WMAX])
+    set i to i - 1
+  end
+  # 2. how wide everything is, from the outside in
+  set n[_K_W] to u[_K_U_W]
+  set n[_K_H] to u[_K_U_H]
+  set i to 0
+  while i < count
+    set b to i * size_
+    set kind to n[b + _K_KIND]
+    if _and(n[b + _K_FLAGS], _K_F_OVER)
+      set most to u[_K_U_W] - 16
+      if n[b + _K_WMODE] is 1
+        set n[b + _K_W] to u[_K_U_W]
+      else
+        set n[b + _K_W] to min(n[b + _K_CW], most)
+      end
+      if n[b + _K_PLACE] is 2 and n[b + _K_B]
+        # at least as wide as what it hangs from
+        set n[b + _K_W] to max(n[b + _K_W], n[n[b + _K_A] * size_ + _K_W])
+      end
+    end
+    if kind < 6
+      set inner to max(0, n[b + _K_W] - n[b + _K_PL] - n[b + _K_PR])
+      if kind is 2
+        _fx_ui_share(n, i, inner)
+      else
+        if kind is 4
+          _fx_ui_cells(u, n, i, inner)
+        else
+          set c to n[b + _K_FIRST]
+          while c >= 0
+            set q to c * size_
+            set mode to n[q + _K_WMODE]
+            set w to min(n[q + _K_CW], inner)
+            if mode is 1
+              set w to inner
+            end
+            if mode is 2
+              set w to n[q + _K_WVAL]
+            end
+            if mode is 3
+              set w to inner * n[q + _K_WVAL] / 100
+            end
+            set n[q + _K_W] to _fx_ui_within(w, n[q + _K_WMIN], n[q + _K_WMAX])
+            set c to n[q + _K_NEXT]
+          end
+        end
+      end
+    end
+    set i to i + 1
+  end
+  # 3. how high, from the inside out
+  set i to count - 1
+  while i >= 0
+    set b to i * size_
+    set kind to n[b + _K_KIND]
+    set h to 0
+    if kind is 6
+      set h to _fx_ui_lines(u, i) * _fx_ui_line_high(n, b)
+    end
+    if kind is 7
+      set h to n[b + _K_CH]
+      if n[b + _K_DRAW] is 9 and n[b + _K_HMODE] is 0
+        set h to _fx_ui_editor_high(u, i)
+      end
+    end
+    if kind < 6
+      set c to n[b + _K_FIRST]
+      set many to 0
+      set line_ to 0
+      while c >= 0
+        set q to c * size_
+        if _and(n[q + _K_FLAGS], _K_F_OVER) is 0
+          if kind is 1 or kind is 5
+            set h to h + n[q + _K_CH]
+          end
+          if kind is 2 or kind is 3
+            set h to max(h, n[q + _K_CH])
+          end
+          if kind is 4
+            set line_ to max(line_, n[q + _K_CH])
+            if (many + 1) % n[b + _K_A] is 0 or n[q + _K_NEXT] < 0
+              set h to h + line_
+              if many >= n[b + _K_A]
+                set h to h + n[b + _K_GAP]
+              end
+              set line_ to 0
+            end
+          end
+          set many to many + 1
+        end
+        set c to n[q + _K_NEXT]
+      end
+      if kind is 1 or kind is 5
+        set h to h + max(0, many - 1) * n[b + _K_GAP]
+      end
+    end
+    set h to h + n[b + _K_PT] + n[b + _K_PB]
+    set n[b + _K_FULL] to h
+    if n[b + _K_HMODE] is 2
+      set h to n[b + _K_HVAL]
+    end
+    set n[b + _K_CH] to _fx_ui_within(h, n[b + _K_HMIN], n[b + _K_HMAX])
+    set i to i - 1
+  end
+  # 4. how high and where, from the outside in; and what is cut off
+  set layers to u[_K_U_LAYERS]
+  set layers[0] to 0
+  set u[_K_U_LAYERCOUNT] to 1
+  set n[_K_X] to 0
+  set n[_K_Y] to 0
+  set n[_K_CLIPX] to 0
+  set n[_K_CLIPY] to 0
+  set n[_K_CLIPX2] to u[_K_U_W]
+  set n[_K_CLIPY2] to u[_K_U_H]
+  set i to 0
+  while i < count
+    set b to i * size_
+    set kind to n[b + _K_KIND]
+    set flags to n[b + _K_FLAGS]
+    if _and(flags, _K_F_OVER)
+      _fx_ui_hang(u, n, i)
+    end
+    if kind < 6
+      _fx_ui_places(u, n, i)
+    end
+    if i > 0 and _and(flags, _K_F_OVER) is 0
+      set q to n[b + _K_UP] * size_
+      set n[b + _K_LAYER] to n[q + _K_LAYER]
+      set n[b + _K_CLIPX] to n[q + _K_CLIPX]
+      set n[b + _K_CLIPY] to n[q + _K_CLIPY]
+      set n[b + _K_CLIPX2] to n[q + _K_CLIPX2]
+      set n[b + _K_CLIPY2] to n[q + _K_CLIPY2]
+      if n[q + _K_KIND] is 5 or _and(n[q + _K_FLAGS], _K_F_CLIP)
+        set n[b + _K_CLIPX] to max(n[b + _K_CLIPX], n[q + _K_X])
+        set n[b + _K_CLIPY] to max(n[b + _K_CLIPY], n[q + _K_Y])
+        set n[b + _K_CLIPX2] to min(n[b + _K_CLIPX2], n[q + _K_X] + n[q + _K_W])
+        set n[b + _K_CLIPY2] to min(n[b + _K_CLIPY2], n[q + _K_Y] + n[q + _K_H])
+      end
+    end
+    # controls remember where they are
+    if _and(flags, _K_F_CLICK + _K_F_FOCUS + _K_F_TEXTS + _K_F_LIVE) or kind is 5 or n[b + _K_COME] > 0
+      set m to _fx_ui_mem(u, n[b])
+      set m[_K_M_PASS] to u[_K_U_PASS]
+      set m[_K_M_X] to n[b + _K_X]
+      set m[_K_M_Y] to n[b + _K_Y]
+      set m[_K_M_W] to n[b + _K_W]
+      set m[_K_M_H] to n[b + _K_H]
+    end
+    set i to i + 1
+  end
+  return 0
+end
+
+# How many lines a text takes in its width.
+to _fx_ui_lines with u i
+  set n to u[_K_U_NODES]
+  set b to i * _K_NODE
+  set words to u[_K_U_WORDS]
+  set t to _fx_text(words[i])
+  if _and(n[b + _K_FLAGS], _K_F_NOWRAP)
+    return 1
+  end
+  set room to n[b + _K_W] - n[b + _K_PL] - n[b + _K_PR]
+  set out to u[_K_U_LINES]
+  set at to 0
+  set many to 0
+  while at <= length(t)
+    _fx_ui_break(u, t, at, room, n[b + _K_FACE] - 1, n[b + _K_SIZE])
+    set at to out[1]
+    set many to many + 1
+  end
+  if n[b + _K_MOST] > 0
+    set many to min(many, n[b + _K_MOST])
+  end
+  return many
+end
+
+# The children of a row share its width.
+to _fx_ui_share with n i inner
+  set b to i * _K_NODE
+  set gap to n[b + _K_GAP]
+  set left_ to inner
+  set grow to 0
+  set many to 0
+  set soft to 0
+  set c to n[b + _K_FIRST]
+  while c >= 0
+    set q to c * _K_NODE
+    if _and(n[q + _K_FLAGS], _K_F_OVER) is 0
+      set many to many + 1
+      set mode to n[q + _K_WMODE]
+      set w to n[q + _K_CW]
+      if mode is 1
+        set grow to grow + max(1, n[q + _K_GROW])
+        set w to n[q + _K_WMIN]
+      end
+      if mode is 3
+        set w to _fx_ui_within(inner * n[q + _K_WVAL] / 100, n[q + _K_WMIN], n[q + _K_WMAX])
+      end
+      set n[q + _K_W] to w
+      set left_ to left_ - w
+      if mode is 0 and n[q + _K_KIND] is not 7
+        set soft to soft + w
+      end
+    end
+    set c to n[q + _K_NEXT]
+  end
+  set left_ to left_ - max(0, many - 1) * gap
+  if left_ < 0 and grow > 0
+    # too narrow: first those give way that only wanted what is left
+    set c to n[b + _K_FIRST]
+    while c >= 0 and left_ < 0
+      set q to c * _K_NODE
+      if _and(n[q + _K_FLAGS], _K_F_OVER) is 0 and n[q + _K_WMODE] is 1
+        set cut to min(n[q + _K_W], 0 - left_)
+        set n[q + _K_W] to n[q + _K_W] - cut
+        set left_ to left_ + cut
+      end
+      set c to n[q + _K_NEXT]
+    end
+  end
+  if left_ < 0 and soft > 0
+    # too narrow: texts and boxes give way, each by its share
+    set need to min(0 - left_, soft)
+    set c to n[b + _K_FIRST]
+    while c >= 0
+      set q to c * _K_NODE
+      if _and(n[q + _K_FLAGS], _K_F_OVER) is 0 and n[q + _K_WMODE] is 0 and n[q + _K_KIND] is not 7
+        set w to n[q + _K_W]
+        set n[q + _K_W] to max(n[q + _K_WMIN], w - need * w / soft - 1)
+      end
+      set c to n[q + _K_NEXT]
+    end
+    return 0
+  end
+  if grow > 0 and left_ > 0
+    # what is left goes to those that want it; the last one gets what dividing leaves over
+    set c to n[b + _K_FIRST]
+    while c >= 0
+      set q to c * _K_NODE
+      if _and(n[q + _K_FLAGS], _K_F_OVER) is 0 and n[q + _K_WMODE] is 1
+        set g to max(1, n[q + _K_GROW])
+        set part to left_ * g / grow
+        set n[q + _K_W] to _fx_ui_within(n[q + _K_W] + part, n[q + _K_WMIN], n[q + _K_WMAX])
+        set left_ to left_ - part
+        set grow to grow - g
+      end
+      set c to n[q + _K_NEXT]
+    end
+  end
+  return 0
+end
+
+# Columns of a grid: all alike, or as words2 says: widths in points, 0 shares what is left.
+to _fx_ui_column with u n i inner which
+  set b to i * _K_NODE
+  set cols to n[b + _K_A]
+  set room to inner - (cols - 1) * n[b + _K_GAP]
+  set list_ to n[b + _K_B]
+  if list_ is 0
+    return room * (which + 1) / cols - room * which / cols
+  end
+  set shares to 0
+  set k to 0
+  while k < cols
+    if list_[k] > 0
+      set room to room - _fx_ui_px(u, list_[k])
+    else
+      set shares to shares + 1
+    end
+    set k to k + 1
+  end
+  if list_[which] > 0
+    return _fx_ui_px(u, list_[which])
+  end
+  return max(0, room / max(1, shares))
+end
+to _fx_ui_cells with u n i inner
+  set c to n[i * _K_NODE + _K_FIRST]
+  set k to 0
+  set cols to n[i * _K_NODE + _K_A]
+  while c >= 0
+    set q to c * _K_NODE
+    if _and(n[q + _K_FLAGS], _K_F_OVER) is 0
+      set w to _fx_ui_column(u, n, i, inner, k % cols)
+      if n[q + _K_WMODE] is 0
+        set w to min(w, n[q + _K_CW])
+      end
+      if n[q + _K_WMODE] is 2
+        set w to n[q + _K_WVAL]
+      end
+      set n[q + _K_W] to w
+      set k to k + 1
+    end
+    set c to n[q + _K_NEXT]
+  end
+  return 0
+end
+
+# Heights and places of the children of node i, whose own are known.
+to _fx_ui_places with u n i
+  set b to i * _K_NODE
+  set kind to n[b + _K_KIND]
+  set x0 to n[b + _K_X] + n[b + _K_PL]
+  set y0 to n[b + _K_Y] + n[b + _K_PT]
+  set iw to max(0, n[b + _K_W] - n[b + _K_PL] - n[b + _K_PR])
+  set ih to max(0, n[b + _K_H] - n[b + _K_PT] - n[b + _K_PB])
+  set gap to n[b + _K_GAP]
+  set align to n[b + _K_ALIGN]
+  set along to n[b + _K_JUSTIFY]
+  set many to 0
+  set used to 0
+  set grow to 0
+  set c to n[b + _K_FIRST]
+  while c >= 0
+    set q to c * _K_NODE
+    if _and(n[q + _K_FLAGS], _K_F_OVER) is 0
+      set many to many + 1
+      if kind is 1
+        if n[q + _K_HMODE] is 1
+          set grow to grow + max(1, n[q + _K_GROW])
+          set used to used + n[q + _K_HMIN]
+        else
+          set used to used + n[q + _K_CH]
+        end
+      end
+      if kind is 2
+        set used to used + n[q + _K_W]
+      end
+    end
+    set c to n[q + _K_NEXT]
+  end
+  if kind is 5
+    # as high as it is, but moved up by how far it is scrolled
+    set m to _fx_ui_mem(u, n[b])
+    set most to max(0, n[b + _K_FULL] - n[b + _K_H])
+    set m[_K_M_SCROLL] to max(0, min(m[_K_M_SCROLL], most))
+    set m[_K_M_FULLH] to n[b + _K_FULL]
+    set m[_K_M_INNERH] to n[b + _K_H]
+    set y0 to y0 - m[_K_M_SCROLL]
+  end
+  set used to used + max(0, many - 1) * gap
+  set room to ih
+  if kind is 2
+    set room to iw
+  end
+  set left_ to max(0, room - used)
+  set place to 0
+  set apart to 0
+  if grow is 0 and (kind is 1 or kind is 2)
+    if along is 2
+      set place to left_ / 2
+    end
+    if along is 3
+      set place to left_
+    end
+    if along is 4 and many > 1
+      set apart to left_ / (many - 1)
+    end
+  end
+  set k to 0
+  set cols to max(1, n[b + _K_A])
+  set line_ to 0
+  set cx to 0
+  set cy to 0
+  set c to n[b + _K_FIRST]
+  while c >= 0
+    set q to c * _K_NODE
+    if _and(n[q + _K_FLAGS], _K_F_OVER) is 0
+      set h to n[q + _K_CH]
+      set w to n[q + _K_W]
+      if kind is 1 or kind is 5
+        if kind is 1 and n[q + _K_HMODE] is 1
+          set g to max(1, n[q + _K_GROW])
+          set part to left_ * g / grow
+          set h to _fx_ui_within(n[q + _K_HMIN] + part, n[q + _K_HMIN], n[q + _K_HMAX])
+          set left_ to left_ - part
+          set grow to grow - g
+        end
+        set n[q + _K_Y] to y0 + place
+        set n[q + _K_X] to x0
+        if align is 2
+          set n[q + _K_X] to x0 + (iw - w) / 2
+        end
+        if align is 3
+          set n[q + _K_X] to x0 + iw - w
+        end
+        if align is 4 and n[q + _K_WMODE] is 0
+          set n[q + _K_W] to iw
+        end
+        set place to place + h + gap + apart
+      end
+      if kind is 2 or kind is 3
+        if n[q + _K_HMODE] is 1 or align is 4
+          set h to _fx_ui_within(ih, n[q + _K_HMIN], n[q + _K_HMAX])
+        end
+        set n[q + _K_X] to x0
+        set n[q + _K_Y] to y0
+        if kind is 2
+          set n[q + _K_X] to x0 + place
+          set place to place + w + gap + apart
+          if align is 0 or align is 2
+            set n[q + _K_Y] to y0 + (ih - h) / 2
+          end
+        else
+          # in a stack align goes across and justify down
+          if align is 2
+            set n[q + _K_X] to x0 + (iw - w) / 2
+          end
+          if align is 3
+            set n[q + _K_X] to x0 + iw - w
+          end
+          if along is 2
+            set n[q + _K_Y] to y0 + (ih - h) / 2
+          end
+          if along is 3
+            set n[q + _K_Y] to y0 + ih - h
+          end
+        end
+        if kind is 2 and align is 3
+          set n[q + _K_Y] to y0 + ih - h
+        end
+      end
+      if kind is 4
+        if k % cols is 0 and k > 0
+          set cy to cy + line_ + gap
+          set cx to 0
+          set line_ to 0
+        end
+        set n[q + _K_X] to x0 + cx
+        set n[q + _K_Y] to y0 + cy
+        set cx to cx + _fx_ui_column(u, n, i, iw, k % cols) + gap
+        set line_ to max(line_, h)
+      end
+      set n[q + _K_H] to h
+      set k to k + 1
+    end
+    set c to n[q + _K_NEXT]
+  end
+  return 0
+end
+
+# Puts a layer (a dialog, a menu, a tip …) in its place.
+to _fx_ui_hang with u n i
+  set b to i * _K_NODE
+  set layers to u[_K_U_LAYERS]
+  set k to u[_K_U_LAYERCOUNT]
+  if k < 64
+    set layers[k] to i
+    set u[_K_U_LAYERCOUNT] to k + 1
+  end
+  set n[b + _K_LAYER] to k
+  set W to u[_K_U_W]
+  set H to u[_K_U_H]
+  set w to n[b + _K_W]
+  set h to min(n[b + _K_CH], H)
+  set edge to _fx_ui_px(u, 8)
+  set x to (W - w) / 2
+  set y to (H - h) / 2
+  set place to n[b + _K_PLACE]
+  if place is 2 or place is 7
+    set q to n[b + _K_A] * _K_NODE
+    set x to n[q + _K_X]
+    set y to n[q + _K_Y] + n[q + _K_H] + _fx_ui_px(u, 4)
+    if place is 7 or (y + h > H - 2 and n[q + _K_Y] - h - 4 >= 0)
+      set y to n[q + _K_Y] - h - _fx_ui_px(u, 4)
+    end
+    # a menu that is too high for the window begins at its top
+    set y to max(0, min(y, H - h))
+    set x to max(0, min(x, W - w))
+  end
+  if place is 8
+    set x to max(0, min(n[b + _K_A], W - w))
+    set y to n[b + _K_B]
+    if y + h > H
+      set y to max(0, y - h)
+    end
+  end
+  if place is 3
+    set x to max(2, min(u[_K_U_MX] + _fx_ui_px(u, 12), W - w - 2))
+    set y to u[_K_U_MY] + _fx_ui_px(u, 20)
+    if y + h > H
+      set y to max(0, u[_K_U_MY] - h - 4)
+    end
+  end
+  if place is 4
+    set x to W - w - edge * 2
+    set y to H - h - edge * 2
+  end
+  if place is 5 or place is 6
+    set y to 0
+    set h to H
+    set x to 0
+    if place is 5
+      set x to W - w
+    end
+  end
+  if n[b + _K_HMODE] is 1
+    set y to 0
+    set h to H
+  end
+  set n[b + _K_X] to x
+  set n[b + _K_Y] to y
+  set n[b + _K_H] to h
+  set n[b + _K_CLIPX] to 0
+  set n[b + _K_CLIPY] to 0
+  set n[b + _K_CLIPX2] to W
+  set n[b + _K_CLIPY2] to H
+  return 0
+end
+
+# ── what is where ───────────────────────────────────────────────────────
+# The uppermost node at a place, -1 for none; behind a dialog there is nothing.
+to _fx_ui_at with u x y
+  set n to u[_K_U_NODES]
+  set layers to u[_K_U_LAYERS]
+  set k to u[_K_U_LAYERCOUNT] - 1
+  while k >= 0
+    set top to layers[k]
+    set i to n[top * _K_NODE + _K_END] - 1
+    while i >= top
+      set b to i * _K_NODE
+      if n[b + _K_LAYER] is k and _and(n[b + _K_FLAGS], _K_F_GHOST) is 0
+        if x >= n[b + _K_X] and y >= n[b + _K_Y] and x < n[b + _K_X] + n[b + _K_W] and y < n[b + _K_Y] + n[b + _K_H]
+          if x >= n[b + _K_CLIPX] and y >= n[b + _K_CLIPY] and x < n[b + _K_CLIPX2] and y < n[b + _K_CLIPY2]
+            return i
+          end
+        end
+      end
+      set i to i - 1
+    end
+    if _and(n[top * _K_NODE + _K_FLAGS], _K_F_MODAL)
+      return 0 - 1
+    end
+    set k to k - 1
+  end
+  return 0 - 1
+end
+
+# The control a node belongs to, -1 for none.
+to _fx_ui_owner with u i
+  set n to u[_K_U_NODES]
+  while i > 0
+    set f to n[i * _K_NODE + _K_FLAGS]
+    if _and(f, _K_F_CLICK + _K_F_TEXTS)
+      if _and(f, _K_F_OFF)
+        return 0 - 1
+      end
+      return i
+    end
+    if _and(f, _K_F_OVER)
+      return 0 - 1
+    end
+    set i to n[i * _K_NODE + _K_UP]
+  end
+  return 0 - 1
+end
+
+# Looks what is under the pointer now. 1 when that changed.
+to _fx_ui_look with u
+  set hot to 0
+  set shape to 0
+  if u[_K_U_IN]
+    set i to _fx_ui_at(u, u[_K_U_MX], u[_K_U_MY])
+    set o to _fx_ui_owner(u, i)
+    if o >= 0
+      set hot to _fx_ui_get(u, o, _K_ID)
+      set shape to _fx_ui_get(u, o, _K_POINTER)
+    end
+  end
+  if u[_K_U_ACTIVE] is not 0
+    # while a button is held only the control it went down on matters
+    if hot is not u[_K_U_ACTIVE]
+      set hot to 0
+    end
+    set o to _fx_ui_index(u, u[_K_U_ACTIVE])
+    if o >= 0
+      set shape to _fx_ui_get(u, o, _K_POINTER)
+    end
+  end
+  set u[_K_U_POINTER] to shape
+  if hot is u[_K_U_HOT]
+    return 0
+  end
+  set u[_K_U_HOT] to hot
+  set u[_K_U_TIPAT] to u[_K_U_NOW]
+  return 1
+end
+
+# ── events from the screen ──────────────────────────────────────────────
+# 0 nothing changed, 1 a pass is needed.
+to _fx_ui_event with u kind a b c held text
+  if kind is 1
+    if a < 1 or b < 1 or (a is u[_K_U_W] and b is u[_K_U_H])
+      return 0
+    end
+    set u[_K_U_W] to a
+    set u[_K_U_H] to b
+    set u[_K_U_ALL] to 1
+    return 1
+  end
+  if kind is 12
+    set u[_K_U_ALL] to 1
+    return 1
+  end
+  if kind is 14
+    set u[_K_U_SCALE] to a
+    set u[_K_U_ALL] to 1
+    return 1
+  end
+  if kind is 2
+    set u[_K_U_CLOSING] to 1
+    return 1
+  end
+  if kind is 3
+    set u[_K_U_MX] to a
+    set u[_K_U_MY] to b
+    set u[_K_U_IN] to 1
+    if u[_K_U_BAR] is not 0
+      return _fx_ui_drag_bar(u)
+    end
+    if u[_K_U_ACTIVE] is not 0
+      _fx_ui_look(u)
+      return 1
+    end
+    return _fx_ui_look(u)
+  end
+  if kind is 10
+    if u[_K_U_ACTIVE] is not 0
+      return 0
+    end
+    set u[_K_U_IN] to 0
+    return _fx_ui_look(u)
+  end
+  if kind is 4
+    set u[_K_U_MX] to b
+    set u[_K_U_MY] to c
+    set u[_K_U_IN] to 1
+    set u[_K_U_RING] to 0
+    set u[_K_U_HELD] to held
+    set i to _fx_ui_at(u, b, c)
+    set o to _fx_ui_owner(u, i)
+    set u[_K_U_OUTSIDE] to 1
+    if i >= 0
+      set u[_K_U_OUTSIDE] to 1 + _fx_ui_get(u, i, _K_LAYER)
+    end
+    set u[_K_U_CLICKBUTTON] to a
+    if a is 1
+      set bar to _fx_ui_bar_at(u, b, c)
+      if bar >= 0
+        # on the handle it is held where it was taken, beside it it comes to the pointer
+        set m to _fx_ui_mem(u, _fx_ui_id(u, bar))
+        set high to _fx_ui_get(u, bar, _K_H)
+        set h to _fx_ui_handle(u, m, high)
+        set most to max(1, m[_K_M_FULLH] - m[_K_M_INNERH])
+        set way to max(1, high - h)
+        set top to _fx_ui_get(u, bar, _K_Y) + way / most * m[_K_M_SCROLL] + way % most * m[_K_M_SCROLL] / most
+        set u[_K_U_GRAB] to h / 2
+        if c >= top and c < top + h
+          set u[_K_U_GRAB] to c - top
+        end
+        set u[_K_U_BAR] to _fx_ui_id(u, bar)
+        _fx_ui_drag_bar(u)
+        return 1
+      end
+    end
+    if o < 0
+      if a is 1
+        set u[_K_U_FOCUS] to 0
+      end
+      return 1
+    end
+    set id to _fx_ui_get(u, o, _K_ID)
+    # quick presses at the same place are counted
+    if u[_K_U_NOW] - u[_K_U_CLICKTIME] < 450 and abs(b - u[_K_U_CLICKX]) < 5 and abs(c - u[_K_U_CLICKY]) < 5
+      set u[_K_U_CLICKS] to u[_K_U_CLICKS] + 1
+    else
+      set u[_K_U_CLICKS] to 1
+    end
+    set u[_K_U_CLICKTIME] to u[_K_U_NOW]
+    set u[_K_U_CLICKX] to b
+    set u[_K_U_CLICKY] to c
+    if a is 1
+      set u[_K_U_ACTIVE] to id
+      set u[_K_U_PRESSED] to id
+      if _and(_fx_ui_get(u, o, _K_FLAGS), _K_F_FOCUS)
+        set u[_K_U_FOCUS] to id
+      else
+        set u[_K_U_FOCUS] to 0
+      end
+    end
+    _fx_ui_look(u)
+    return 1
+  end
+  if kind is 5
+    set u[_K_U_MX] to b
+    set u[_K_U_MY] to c
+    set id to u[_K_U_ACTIVE]
+    if a is 1
+      set u[_K_U_BAR] to 0
+    end
+    if a is 1 and id is not 0
+      set o to _fx_ui_owner(u, _fx_ui_at(u, b, c))
+      if o >= 0
+        if _fx_ui_get(u, o, _K_ID) is id
+          set u[_K_U_CLICKED] to id
+        end
+      end
+      set u[_K_U_FREED] to id
+      set u[_K_U_ACTIVE] to 0
+      _fx_ui_look(u)
+      return 1
+    end
+    return 0
+  end
+  if kind is 6
+    return _fx_ui_turn(u, a, b)
+  end
+  if kind is 7
+    set u[_K_U_KEY] to a
+    set u[_K_U_HELD] to held
+    set u[_K_U_USED] to 0
+    return 1
+  end
+  if kind is 8
+    if u[_K_U_FOCUS] is 0
+      return 0
+    end
+    _fx_keep_text(u, _K_U_TYPED, _fx_text(text))
+    return 1
+  end
+  if kind is 9
+    set u[_K_U_HASKEYS] to a
+    if a is 0
+      set u[_K_U_ACTIVE] to 0
+      set u[_K_U_OUTSIDE] to 1
+    end
+    return 1
+  end
+  if kind is 11
+    _fx_keep_text(u, _K_U_PASTED, _fx_text(text))
+    return 1
+  end
+  if kind is 13
+    _fx_keep_text(u, _K_U_FILE, _fx_text(text))
+    set u[_K_U_HASFILE] to 1
+    return 1
+  end
+  if kind is 16
+    set i to _fx_ui_index(u, a)
+    if i >= 0
+      if _and(_fx_ui_get(u, i, _K_FLAGS), _K_F_CLICK + _K_F_OFF) is _K_F_CLICK
+        set u[_K_U_CLICKED] to a
+        return 1
+      end
+    end
+    return 0
+  end
+  if kind is 17
+    set u[_K_U_READER] to 1
+    return 1
+  end
+  return 0
+end
+
+# How high the handle of a scroll bar is, and how far it can go.
+to _fx_ui_handle with u m high
+  return max(_fx_ui_px(u, 24), high * m[_K_M_INNERH] / max(1, m[_K_M_FULLH]))
+end
+# Is the pointer on the bar of something that scrolls? Its node, or -1.
+to _fx_ui_bar_at with u x y
+  set i to _fx_ui_at(u, x, y)
+  set n to u[_K_U_NODES]
+  while i >= 0
+    set b to i * _K_NODE
+    if n[b + _K_KIND] is 5 or n[b + _K_DRAW] is 9
+      set m to _fx_ui_mem(u, n[b])
+      if m[_K_M_FULLH] > m[_K_M_INNERH] and x >= n[b + _K_X] + n[b + _K_W] - _fx_ui_px(u, 12)
+        return i
+      end
+    end
+    set i to n[b + _K_UP]
+  end
+  return 0 - 1
+end
+# The bar follows the pointer.
+to _fx_ui_drag_bar with u
+  set i to _fx_ui_index(u, u[_K_U_BAR])
+  if i < 0
+    return 0
+  end
+  set m to _fx_ui_mem(u, u[_K_U_BAR])
+  set high to _fx_ui_get(u, i, _K_H)
+  set way to max(1, high - _fx_ui_handle(u, m, high))
+  set at to max(0, min(way, u[_K_U_MY] - u[_K_U_GRAB] - _fx_ui_get(u, i, _K_Y)))
+  set most to max(0, m[_K_M_FULLH] - m[_K_M_INNERH])
+  set m[_K_M_SCROLL] to most / way * at + most % way * at / way
+  return 1
+end
+# Keys nobody wanted move the first thing that can scroll.
+to _fx_ui_scroll_key with u key
+  if key < 2000003 or key > 2000008
+    return 0
+  end
+  set n to u[_K_U_NODES]
+  set i to _fx_ui_modal(u)
+  while i < u[_K_U_COUNT]
+    set b to i * _K_NODE
+    if n[b + _K_KIND] is 5
+      set m to _fx_ui_mem(u, n[b])
+      set most to m[_K_M_FULLH] - m[_K_M_INNERH]
+      if most > 0
+        set step to _fx_ui_px(u, 48)
+        if key > 2000006
+          set step to max(20, m[_K_M_INNERH] - _fx_ui_px(u, 40))
+        end
+        if key is 2000005 or key is 2000006
+          set step to most
+        end
+        if key is 2000003 or key is 2000005 or key is 2000007
+          set step to 0 - step
+        end
+        set m[_K_M_SCROLL] to max(0, min(most, m[_K_M_SCROLL] + step))
+        return 1
+      end
+    end
+    set i to i + 1
+  end
+  return 0
+end
+
+# The wheel moves the nearest thing around the pointer that can scroll that way.
+to _fx_ui_turn with u across down
+  if down is 0
+    return 0
+  end
+  set i to _fx_ui_at(u, u[_K_U_MX], u[_K_U_MY])
+  set n to u[_K_U_NODES]
+  set step to down * _fx_ui_px(u, 48) / 120
+  while i >= 0
+    set b to i * _K_NODE
+    if n[b + _K_KIND] is 5 or n[b + _K_DRAW] is 9
+      set m to _fx_ui_mem(u, n[b])
+      set most to max(0, m[_K_M_FULLH] - m[_K_M_INNERH])
+      set to_ to max(0, min(most, m[_K_M_SCROLL] + step))
+      if to_ is not m[_K_M_SCROLL]
+        set m[_K_M_SCROLL] to to_
+        set u[_K_U_IN] to 1
+        return 1
+      end
+    end
+    set i to n[b + _K_UP]
+  end
+  return 0
+end
+
+# ── painting ────────────────────────────────────────────────────────────
+# A colour (one more than it), only so much of it.
+to _fx_ui_tone with c fade
+  set c to c - 1
+  if fade <= 0
+    return c
+  end
+  set solid to (127 - _shr(c, 24)) * (100 - min(100, fade)) / 100
+  return _or(_and(c, 16777215), _shl(127 - solid, 24))
+end
+# From colour a to b, p percent.
+to _fx_ui_blend with a b p
+  set q to 100 - p
+  set r to (_and(_shr(a, 16), 255) * q + _and(_shr(b, 16), 255) * p + 50) / 100
+  set g to (_and(_shr(a, 8), 255) * q + _and(_shr(b, 8), 255) * p + 50) / 100
+  set l to (_and(a, 255) * q + _and(b, 255) * p + 50) / 100
+  set t to (_shr(a, 24) * q + _shr(b, 24) * p + 50) / 100
+  return ((t * 256 + r) * 256 + g) * 256 + l
+end
+
+# Everything about a node that changes without the program: how warm it is from the pointer,
+# whether it is pressed or has the keyboard, how much of it can be seen. It is kept in the node
+# (_K_KEY and _K_KIDS, not needed any more), so that comparing nodes finds these changes too.
+to _fx_ui_dress with u
+  set n to u[_K_U_NODES]
+  set now to u[_K_U_NOW]
+  set i to 0
+  while i < u[_K_U_COUNT]
+    set b to i * _K_NODE
+    set flags to n[b + _K_FLAGS]
+    set state to 0
+    set fade to n[b + _K_FADE]
+    if i > 0
+      set up to n[b + _K_UP] * _K_NODE
+      set fade to 100 - (100 - fade) * (100 - n[up + _K_KIDS]) / 100
+    end
+    if _and(flags, _K_F_OFF)
+      if i is 0
+        set fade to 100 - (100 - fade) / 2
+      else
+        if _and(n[n[b + _K_UP] * _K_NODE + _K_FLAGS], _K_F_OFF) is 0
+          set fade to 100 - (100 - fade) / 2
+        end
+      end
+    end
+    if n[b + _K_COME] > 0
+      set m to _fx_ui_mem(u, n[b])
+      set gone to now - m[_K_M_BORN]
+      if gone < n[b + _K_COME] and u[_K_U_STILL] is 0
+        set fade to 100 - (100 - fade) * gone / n[b + _K_COME]
+        _fx_ui_wake(u, 16)
+      end
+    end
+    if _and(flags, _K_F_CLICK) and (n[b + _K_HOVER] is not 0 or n[b + _K_DRAW] is not 0)
+      set m to _fx_ui_mem(u, n[b])
+      set hot to u[_K_U_HOT] is n[b] and _and(flags, _K_F_OFF) is 0
+      set passed to max(0, min(200, now - m[_K_M_WARMTIME]))
+      set m[_K_M_WARMTIME] to now
+      set old to m[_K_M_WARM]
+      if hot
+        set m[_K_M_WARM] to min(100, old + max(1, passed * 100 / 90))
+      else
+        set m[_K_M_WARM] to max(0, old - max(1, passed * 100 / 140))
+      end
+      if u[_K_U_STILL]
+        set m[_K_M_WARM] to hot * 100
+      end
+      if m[_K_M_WARM] is not hot * 100
+        _fx_ui_wake(u, 16)
+      end
+      set state to m[_K_M_WARM]
+      if hot and u[_K_U_ACTIVE] is n[b]
+        set state to state + 128
+      end
+    end
+    if u[_K_U_FOCUS] is n[b] and _and(flags, _K_F_FOCUS)
+      if u[_K_U_RING] or _and(flags, _K_F_TEXTS)
+        set state to state + 256
+      end
+      if _and(flags, _K_F_TEXTS) and u[_K_U_HASKEYS]
+        # the caret comes and goes
+        set m to _fx_ui_mem(u, n[b])
+        set part to max(0, now - m[_K_M_START])
+        if part / 530 % 2 is 0
+          set state to state + 512
+        end
+        _fx_ui_wake(u, 530 - part % 530)
+      end
+    end
+    if n[b + _K_DRAW] is 6 or n[b + _K_DRAW] is 12
+      set state to state + 1024 * (now / 33 % 1000)
+      _fx_ui_wake(u, 33)
+    end
+    if n[b + _K_KIND] is 5
+      set m to _fx_ui_mem(u, n[b])
+      set state to state + 1024 * m[_K_M_SCROLL]
+    end
+    if n[b + _K_DRAW] is 11
+      set state to state + 1024 * _and(u[_K_U_PASS], 65535)
+    end
+    set n[b + _K_KEY] to state
+    set n[b + _K_KIDS] to fade
+    set i to i + 1
+  end
+  return 0
+end
+
+# The part of the window that looks different now, in u's damage [left, top, right, bottom].
+# 0 when nothing does.
+to _fx_ui_compare with u
+  set d to u[_K_U_DAMAGE]
+  set count to u[_K_U_COUNT]
+  if u[_K_U_ALL] or count is not u[_K_U_OLDCOUNT]
+    set d[0] to 0
+    set d[1] to 0
+    set d[2] to u[_K_U_W]
+    set d[3] to u[_K_U_H]
+    return 1
+  end
+  set d[0] to 1000000
+  set d[1] to 1000000
+  set d[2] to 0
+  set d[3] to 0
+  set n to u[_K_U_NODES]
+  set o to u[_K_U_OLD]
+  set words to u[_K_U_WORDS]
+  set oldwords to u[_K_U_OLDWORDS]
+  set words2 to u[_K_U_WORDS2]
+  set oldwords2 to u[_K_U_OLDWORDS2]
+  set i to 0
+  while i < count
+    set b to i * _K_NODE
+    set same_ to 1
+    set f to 0
+    while f < _K_COME and same_
+      if n[b + f] is not o[b + f]
+        set same_ to 0
+      end
+      set f to f + 1
+    end
+    if same_
+      if _fx_text(words[i]) is not _fx_text(oldwords[i])
+        set same_ to 0
+      else
+        if _fx_text(words2[i]) is not _fx_text(oldwords2[i])
+          set same_ to 0
+        end
+      end
+    end
+    if same_ is 0
+      set edge to 4
+      if _and(_or(n[b + _K_FLAGS], o[b + _K_FLAGS]), _K_F_SHADOW)
+        set edge to _fx_ui_px(u, 20)
+      end
+      if _and(_or(n[b + _K_FLAGS], o[b + _K_FLAGS]), _K_F_MODAL)
+        set edge to 100000
+      end
+      set d[0] to min(d[0], min(n[b + _K_X], o[b + _K_X]) - edge)
+      set d[1] to min(d[1], min(n[b + _K_Y], o[b + _K_Y]) - edge)
+      set d[2] to max(d[2], max(n[b + _K_X] + n[b + _K_W], o[b + _K_X] + o[b + _K_W]) + edge)
+      set d[3] to max(d[3], max(n[b + _K_Y] + n[b + _K_H], o[b + _K_Y] + o[b + _K_H]) + edge)
+    end
+    set i to i + 1
+  end
+  set d[0] to max(0, d[0])
+  set d[1] to max(0, d[1])
+  set d[2] to min(u[_K_U_W], d[2])
+  set d[3] to min(u[_K_U_H], d[3])
+  if d[0] >= d[2] or d[1] >= d[3]
+    return 0
+  end
+  return 1
+end
+
+# Paints what changed; 0 when nothing did, else the damage says where.
+to _fx_ui_paint with u
+  set board to u[_K_U_BOARD]
+  if board is 0
+    set board to _fx_pt_new(u[_K_U_W], u[_K_U_H])
+  end
+  if board[1] is not u[_K_U_W] or board[2] is not u[_K_U_H]
+    # the cells are used again when the window became smaller
+    set cells to _fx_pt_cells(u[_K_U_W] * u[_K_U_H]) + 1
+    if length(board[0]) < cells
+      set board to _fx_pt_new(u[_K_U_W], u[_K_U_H])
+    else
+      set board[1] to u[_K_U_W]
+      set board[2] to u[_K_U_H]
+    end
+    set u[_K_U_ALL] to 1
+  end
+  set u[_K_U_BOARD] to board
+  _fx_ui_dress(u)
+  set u[_K_U_PAINTED] to 1
+  if _fx_ui_compare(u) is 0
+    return 0
+  end
+  set u[_K_U_ALL] to 0
+  set d to u[_K_U_DAMAGE]
+  set n to u[_K_U_NODES]
+  set layers to u[_K_U_LAYERS]
+  set k to 0
+  while k < u[_K_U_LAYERCOUNT]
+    set top to layers[k]
+    set last to n[top * _K_NODE + _K_END]
+    if _and(n[top * _K_NODE + _K_FLAGS], _K_F_MODAL)
+      _fx_pt_clip(board, d[0], d[1], d[2] - d[0], d[3] - d[1])
+      _fx_pt_box(board, 0, 0, u[_K_U_W], u[_K_U_H], _fx_ui_tone(_shl(64, 24) + 1, n[top * _K_NODE + _K_KIDS]))
+    end
+    set i to top
+    while i < last
+      set b to i * _K_NODE
+      if n[b + _K_LAYER] is k
+        set x to max(d[0], n[b + _K_CLIPX])
+        set y to max(d[1], n[b + _K_CLIPY])
+        set x2 to min(d[2], n[b + _K_CLIPX2])
+        set y2 to min(d[3], n[b + _K_CLIPY2])
+        set edge to 0
+        if _and(n[b + _K_FLAGS], _K_F_SHADOW + _K_F_FOCUS)
+          set edge to _fx_ui_px(u, 20)
+        end
+        if x < x2 and y < y2 and n[b + _K_X] - edge < x2 and n[b + _K_X] + n[b + _K_W] + edge > x and n[b + _K_Y] - edge < y2 and n[b + _K_Y] + n[b + _K_H] + edge > y
+          _fx_pt_clip(board, x, y, x2 - x, y2 - y)
+          _fx_ui_draw(u, board, n, i, b)
+        end
+      end
+      set i to i + 1
+    end
+    # the bars of what can scroll lie above what is in it
+    set i to top
+    while i < last
+      set b to i * _K_NODE
+      if n[b + _K_LAYER] is k and (n[b + _K_KIND] is 5 or n[b + _K_DRAW] is 9)
+        set m to _fx_ui_mem(u, n[b])
+        if m[_K_M_FULLH] > m[_K_M_INNERH] and m[_K_M_INNERH] > 0
+          _fx_pt_clip(board, max(d[0], n[b + _K_CLIPX]), max(d[1], n[b + _K_CLIPY]), min(d[2], n[b + _K_CLIPX2]) - max(d[0], n[b + _K_CLIPX]), min(d[3], n[b + _K_CLIPY2]) - max(d[1], n[b + _K_CLIPY]))
+          set w to _fx_ui_px(u, 6)
+          set h to _fx_ui_handle(u, m, n[b + _K_H])
+          set most to max(1, m[_K_M_FULLH] - m[_K_M_INNERH])
+          set way to n[b + _K_H] - h
+          set at to m[_K_M_SCROLL]
+          while most > 100000
+            # the product must stay small
+            set most to most / 2
+            set at to at / 2
+          end
+          set y to n[b + _K_Y] + way * at / most
+          _fx_pt_round_box(board, n[b + _K_X] + n[b + _K_W] - w - 2, y + 2, w, h - 4, w / 2, _fx_ui_tone(_fx_ui_colour(u, _K_T_DIM) + 1, 50))
+        end
+      end
+      set i to i + 1
+    end
+    set k to k + 1
+  end
+  return 1
+end
+
+to _fx_ui_draw with u board n i b
+  set x to n[b + _K_X]
+  set y to n[b + _K_Y]
+  set w to n[b + _K_W]
+  set h to n[b + _K_H]
+  set state to n[b + _K_KEY]
+  set fade to n[b + _K_KIDS]
+  set warm to _and(state, 127)
+  set radius to min(n[b + _K_RADIUS], min(w, h) / 2)
+  if fade >= 100 or w <= 0 or h <= 0
+    return 0
+  end
+  if _and(n[b + _K_FLAGS], _K_F_SHADOW)
+    set s to 1
+    while s <= 6
+      set e to _fx_ui_px(u, s * 2)
+      _fx_pt_round_box(board, x - e, y - e + _fx_ui_px(u, 4), w + e * 2, h + e * 2, radius + e, _fx_ui_tone(_shl(124, 24) + 1, fade))
+      set s to s + 1
+    end
+  end
+  # the background: plain, under the pointer, pressed
+  set back to n[b + _K_BACK]
+  if n[b + _K_DRAW] is 0 or n[b + _K_DRAW] is 10 or n[b + _K_DRAW] is 11
+    if n[b + _K_HOVER] is not 0 and warm > 0
+      if back is 0
+        set back to _fx_ui_tone(n[b + _K_HOVER], 100 - min(100, warm)) + 1
+      else
+        set back to _fx_ui_blend(back - 1, n[b + _K_HOVER] - 1, min(100, warm)) + 1
+      end
+    end
+    if _and(state, 128)
+      if n[b + _K_PRESS] is not 0
+        set back to n[b + _K_PRESS]
+      end
+    end
+    if back is not 0
+      _fx_pt_round_box(board, x, y, w, h, radius, _fx_ui_tone(back, fade))
+    end
+    if n[b + _K_LINE] is not 0
+      _fx_pt_frame(board, x, y, w, h, radius, max(1, n[b + _K_THICK]), _fx_ui_tone(n[b + _K_LINE], fade))
+    end
+  end
+  if n[b + _K_KIND] is 6
+    _fx_ui_draw_text(u, board, n, i, b, fade)
+  end
+  if n[b + _K_DRAW] is not 0
+    _fx_ui_draw_thing(u, board, n, i, b, fade, state)
+  end
+  if _and(state, 256) and _and(n[b + _K_FLAGS], _K_F_TEXTS) is 0
+    # who has the keyboard
+    set e to _fx_ui_px(u, 2)
+    _fx_pt_frame(board, x - e, y - e, w + e * 2, h + e * 2, radius + e, e, _fx_ui_tone(_fx_ui_colour(u, _K_T_ACCENT) + 1, 30))
+  end
+  return 0
+end
+
+# Writes bytes from_ to to_ of a text; `y` is the top of its line.
+to _fx_ui_line with board x y high text from_ to_ face size colour
+  set rise to _fx_pt_metric(face, size, 0)
+  set fall to _fx_pt_metric(face, size, 1)
+  _fx_pt_write(board, x * 64, y + (high - rise - fall) / 2 + rise, face, size, text, from_, to_, colour)
+  return 0
+end
+
+to _fx_ui_draw_text with u board n i b fade
+  set words to u[_K_U_WORDS]
+  set t to _fx_text(words[i])
+  set face to n[b + _K_FACE] - 1
+  set size to n[b + _K_SIZE]
+  set high to _fx_ui_line_high(n, b)
+  set colour to _fx_ui_tone(n[b + _K_INK], fade)
+  set x to n[b + _K_X] + n[b + _K_PL]
+  set y to n[b + _K_Y] + n[b + _K_PT]
+  set room to n[b + _K_W] - n[b + _K_PL] - n[b + _K_PR]
+  set lines to 1000000
+  if _and(n[b + _K_FLAGS], _K_F_NOWRAP)
+    set lines to 1
+  end
+  if n[b + _K_MOST] > 0
+    set lines to min(lines, n[b + _K_MOST])
+  end
+  set out to u[_K_U_LINES]
+  set at to 0
+  set k to 1
+  while at <= length(t)
+    _fx_ui_break(u, t, at, room, face, size)
+    set end_ to out[0]
+    set next to out[1]
+    set dots to 0
+    if k is lines and next <= length(t)
+      # there is no room for the rest: dots say so
+      set dots to _fx_pt_wide(face, size, "…", 0, 3)
+      set stop to at
+      while stop < length(t) and ord(t, stop) is not 10
+        set stop to stop + 1
+      end
+      set end_ to at + _fx_pt_fits(face, size, t, at, stop, room * 64 - dots, 0)
+      set next to length(t) + 1
+    end
+    if y + high > board[4] and y < board[6]
+      set px to x
+      if n[b + _K_ALIGN] > 1
+        set wide to (_fx_pt_wide(face, size, t, at, end_) + dots + 63) / 64
+        set px to x + max(0, room - wide)
+        if n[b + _K_ALIGN] is 2
+          set px to x + max(0, room - wide) / 2
+        end
+      end
+      _fx_ui_line(board, px, y, high, t, at, end_, face, size, colour)
+      if dots
+        _fx_ui_line(board, px + _fx_pt_wide(face, size, t, at, end_) / 64, y, high, "…", 0, 3, face, size, colour)
+      end
+      if n[b + _K_D]
+        _fx_pt_box(board, px, y + high - _fx_ui_px(u, 2), (_fx_pt_wide(face, size, t, at, end_) + 63) / 64, max(1, _fx_ui_px(u, 1)), colour)
+      end
+    end
+    set y to y + high
+    set at to next
+    set k to k + 1
+  end
+  return 0
+end
+
+to _fx_ui_draw_thing with u board n i b fade state
+  set what to n[b + _K_DRAW]
+  set x to n[b + _K_X]
+  set y to n[b + _K_Y]
+  set w to n[b + _K_W]
+  set h to n[b + _K_H]
+  set on to n[b + _K_A]
+  set accent to _fx_ui_tone(_fx_ui_colour(u, _K_T_ACCENT) + 1, fade)
+  set line_ to _fx_ui_tone(_fx_ui_colour(u, _K_T_LINE) + 1, fade)
+  set dim to _fx_ui_tone(_fx_ui_colour(u, _K_T_DIM) + 1, fade)
+  set field_ to _fx_ui_tone(_fx_ui_colour(u, _K_T_FIELD) + 1, fade)
+  set white to _fx_ui_tone(_fx_ui_colour(u, _K_T_ONACCENT) + 1, fade)
+  set one to max(1, _fx_ui_px(u, 1))
+  if what is 1
+    # a box with a tick
+    set s to min(w, h)
+    set y to y + (h - s) / 2
+    if on
+      _fx_pt_round_box(board, x, y, s, s, s / 4, accent)
+      set z to s * 256
+      set p to [x * 256 + z * 24 / 100, y * 256 + z * 52 / 100, x * 256 + z * 43 / 100, y * 256 + z * 70 / 100, x * 256 + z * 77 / 100, y * 256 + z * 31 / 100]
+      _fx_pt_path(board, p, 3, z / 8, white)
+    else
+      _fx_pt_round_box(board, x, y, s, s, s / 4, field_)
+      _fx_pt_frame(board, x, y, s, s, s / 4, one, dim)
+    end
+  end
+  if what is 2
+    # a ring with a dot
+    set s to min(w, h) * 128
+    set cx to x * 256 + s
+    set cy to y * 256 + h * 128
+    if on
+      _fx_pt_disc(board, cx, cy, s, s, accent)
+      _fx_pt_disc(board, cx, cy, s * 42 / 100, s, white)
+    else
+      _fx_pt_disc(board, cx, cy, s, s, field_)
+      _fx_pt_disc(board, cx, cy, s, one * 256, dim)
+    end
+  end
+  if what is 3
+    # a switch; B says how far the knob is, in percent
+    set part to n[b + _K_B]
+    _fx_pt_round_box(board, x, y, w, h, h / 2, _fx_ui_tone(_fx_ui_blend(_fx_ui_colour(u, _K_T_LINE), _fx_ui_colour(u, _K_T_ACCENT), part) + 1, fade))
+    set r to h * 128 - _fx_ui_px(u, 3) * 256
+    _fx_pt_disc(board, x * 256 + h * 128 + (w - h) * 256 * part / 100, y * 256 + h * 128, r, r, white)
+  end
+  if what is 4
+    # a slider: A is where it stands, of 1000
+    set r to _fx_ui_px(u, 8)
+    set bar to _fx_ui_px(u, 4)
+    set k to x + r + (w - r * 2) * on / 1000
+    _fx_pt_round_box(board, x + r / 2, y + (h - bar) / 2, w - r, bar, bar / 2, line_)
+    _fx_pt_round_box(board, x + r / 2, y + (h - bar) / 2, max(bar, k - x - r / 2), bar, bar / 2, accent)
+    if _and(state, 255) > 0
+      _fx_pt_disc(board, k * 256, y * 256 + h * 128, (r + _fx_ui_px(u, 4)) * 256, 1000000, _fx_ui_tone(_fx_ui_colour(u, _K_T_ACCENT) + 1, 100 - (100 - fade) * min(100, _and(state, 127)) / 500))
+    end
+    _fx_pt_disc(board, k * 256, y * 256 + h * 128, r * 256, 1000000, accent)
+    _fx_pt_disc(board, k * 256, y * 256 + h * 128, r * 256 - _fx_ui_px(u, 2) * 256, 1000000, white)
+  end
+  if what is 5
+    _fx_pt_round_box(board, x, y, w, h, h / 2, line_)
+    if on > 0
+      set c to accent
+      if n[b + _K_INK] is not 0 and n[b + _K_B]
+        set c to _fx_ui_tone(n[b + _K_INK], fade)
+      end
+      _fx_pt_round_box(board, x, y, max(h, w * on / 1000), h, h / 2, c)
+    end
+  end
+  if what is 6
+    # turning dots
+    set r to min(w, h) * 128
+    set k to 0
+    set turn to _shr(state, 10) / 3
+    set px to [0, 181, 256, 181, 0, 0 - 181, 0 - 256, 0 - 181]
+    while k < 8
+      set d to r * 80 / 100
+      set dark to (k - turn % 8 + 8) % 8
+      _fx_pt_disc(board, x * 256 + w * 128 + px[k] * d / 256, y * 256 + h * 128 - px[(k + 2) % 8] * d / 256, r / 5, 1000000, _fx_ui_tone(n[b + _K_INK], 100 - (100 - fade) * (20 + dark * 11) / 100))
+      set k to k + 1
+    end
+  end
+  if what is 7
+    # an arrow head: A 0 down, 1 up, 2 right, 3 left
+    set s to min(w, h) * 256
+    set cx to x * 256 + w * 128
+    set cy to y * 256 + h * 128
+    set a to s * 25 / 100
+    set c to s * 13 / 100
+    if on is 0
+      set p to [cx - a, cy - c, cx, cy + c, cx + a, cy - c]
+    end
+    if on is 1
+      set p to [cx - a, cy + c, cx, cy - c, cx + a, cy + c]
+    end
+    if on is 2
+      set p to [cx - c, cy - a, cx + c, cy, cx - c, cy + a]
+    end
+    if on is 3
+      set p to [cx + c, cy - a, cx - c, cy, cx + c, cy + a]
+    end
+    _fx_pt_path(board, p, 3, s / 9, _fx_ui_tone(n[b + _K_INK], fade))
+  end
+  if what is 8 or what is 9
+    _fx_ui_draw_field(u, board, n, i, b, fade, state)
+  end
+  if (what is 10 or what is 11) and n[b + _K_B] is not 0
+    set p to n[b + _K_B]
+    _fx_pt_put(board, x, y, p, 0, 0, p[1], p[2], 0, 255 * (100 - fade) / 100)
+  end
+  if what is 12
+    # something that is still coming
+    set part to abs(_shr(state, 10) % 40 - 20) * 5
+    _fx_pt_round_box(board, x, y, w, h, n[b + _K_RADIUS], _fx_ui_tone(_fx_ui_blend(_fx_ui_colour(u, _K_T_LINE), _fx_ui_colour(u, _K_T_HOVER), part) + 1, fade))
+  end
+  return 0
+end
+
+# ── simple things ───────────────────────────────────────────────────────
+to _fx_ui_text with u text
+  set i to _fx_ui_node(u, 6, text)
+  set u[_K_U_THING] to i
+  return i
+end
+
+# A box to put things into. what: 1 column, 2 row, 3 stack, 5 scroll
+to _fx_ui_box with u what
+  if what is 5
+    _fx_ui_or(u, _K_HMODE, 1)
+  end
+  set i to _fx_ui_open(u, what)
+  set u[_K_U_THING] to i
+  return i
+end
+to _fx_ui_grid with u cols widths
+  _fx_ui_or(u, _K_A, max(1, cols))
+  _fx_ui_or(u, _K_B, widths)
+  set i to _fx_ui_open(u, 4)
+  set u[_K_U_THING] to i
+  return i
+end
+
+# Something drawn: what, how large in points.
+to _fx_ui_thing with u what w h
+  _fx_ui_or_px(u, _K_CW, w)
+  _fx_ui_or_px(u, _K_CH, h)
+  _fx_ui_or(u, _K_DRAW, what)
+  set i to _fx_ui_node(u, 7, "")
+  set u[_K_U_THING] to i
+  return i
+end
+to _fx_ui_space with u w h
+  return _fx_ui_thing(u, 0, w, h)
+end
+to _fx_ui_divider with u
+  # across the way things go
+  set n to u[_K_U_NODES]
+  _fx_ui_or(u, _K_BACK, _fx_ui_colour(u, _K_T_LINE) + 1)
+  if n[u[_K_U_OPEN] * _K_NODE + _K_KIND] is 2
+    _fx_ui_or(u, _K_HMODE, 1)
+    return _fx_ui_thing(u, 0, 1, 1)
+  end
+  _fx_ui_or(u, _K_WMODE, 1)
+  return _fx_ui_thing(u, 0, 1, 1)
+end
+to _fx_ui_picture with u board w h
+  # as large as asked for, made once for each size
+  set i to _fx_ui_thing(u, 10, w, h)
+  set pw to _fx_ui_px(u, w)
+  set ph to _fx_ui_px(u, h)
+  if pw < 1 or ph < 1
+    return i
+  end
+  if board[1] is pw and board[2] is ph
+    _fx_ui_put(u, i, _K_B, board)
+    return i
+  end
+  set m to _fx_ui_mem(u, _fx_ui_mix(_fx_ui_id(u, i), 5))
+  set m[_K_M_PASS] to u[_K_U_PASS]
+  set have to m[_K_M_PICTURE]
+  set fits to 0
+  if have is not 0
+    if have[1] is pw and have[2] is ph and m[_K_M_VALUE] is board
+      set fits to 1
+    end
+  end
+  if fits is 0
+    set m[_K_M_PICTURE] to _fx_pt_scaled(board, pw, ph)
+    set m[_K_M_VALUE] to board
+  end
+  _fx_ui_put(u, i, _K_B, m[_K_M_PICTURE])
+  return i
+end
+
+# A place the program draws on: its board, w x h points large and empty.
+to _fx_ui_canvas with u w h
+  set i to _fx_ui_thing(u, 11, w, h)
+  set pw to max(1, _fx_ui_px(u, w))
+  set ph to max(1, _fx_ui_px(u, h))
+  set m to _fx_ui_mem(u, _fx_ui_mix(_fx_ui_id(u, i), 5))
+  set m[_K_M_PASS] to u[_K_U_PASS]
+  set have to m[_K_M_PICTURE]
+  if have is not 0
+    if have[1] is not pw or have[2] is not ph
+      set have to 0
+    end
+  end
+  if have is 0
+    set have to _fx_pt_new(pw, ph)
+    set m[_K_M_PICTURE] to have
+  end
+  _fx_pt_clip(have, 0, 0, pw, ph)
+  # what is behind it, so that smooth edges fit
+  set back to _fx_ui_behind(u, _fx_ui_get(u, i, _K_UP))
+  if _fx_ui_get(u, i, _K_BACK) is not 0
+    set back to _fx_ui_get(u, i, _K_BACK) - 1
+  end
+  _fx_pt_box(have, 0, 0, pw, ph, _and(back, 16777215))
+  _fx_ui_put(u, i, _K_B, have)
+  return have
+end
+# The colour behind what is in node i.
+to _fx_ui_behind with u i
+  while i > 0
+    set c to _fx_ui_get(u, i, _K_BACK)
+    if c is not 0
+      return c - 1
+    end
+    set i to _fx_ui_get(u, i, _K_UP)
+  end
+  return _fx_ui_get(u, 0, _K_BACK) - 1
+end
+
+to _fx_ui_progress with u part most coloured
+  _fx_ui_or(u, _K_WMODE, 1)
+  _fx_ui_or(u, _K_B, coloured)
+  _fx_ui_or(u, _K_A, max(0, min(1000, part * 1000 / max(1, most))))
+  _fx_ui_or(u, _K_ROLE, 10)
+  set i to _fx_ui_thing(u, 5, 60, 8)
+  return i
+end
+to _fx_ui_turning with u size
+  return _fx_ui_thing(u, 6, size, size)
+end
+to _fx_ui_coming with u w h
+  _fx_ui_or_px(u, _K_RADIUS, 6)
+  return _fx_ui_thing(u, 12, w, h)
+end
+
+# ── controls ────────────────────────────────────────────────────────────
+to _fx_ui_took with u id
+  return u[_K_U_CLICKED] is id
+end
+
+# look: 0 plain, 1 the main one, 2 a dangerous one, 3 quiet, 4 like a link
+to _fx_ui_button with u label look
+  set ink to _fx_ui_colour(u, _K_T_TEXT)
+  set back to _fx_ui_colour(u, _K_T_PANEL)
+  set hover to _fx_ui_colour(u, _K_T_HOVER)
+  set press to _fx_ui_colour(u, _K_T_PRESS)
+  if look is 1 or look is 2
+    set ink to _fx_ui_colour(u, _K_T_ONACCENT)
+    set back to _fx_ui_colour(u, _K_T_ACCENT)
+    if look is 2
+      set back to _fx_ui_colour(u, _K_T_DANGER)
+    end
+    set hover to _fx_ui_blend(back, 16777215, 14)
+    set press to _fx_ui_blend(back, 0, 18)
+  end
+  if look is 4
+    set ink to _fx_ui_colour(u, _K_T_ACCENT)
+    _fx_ui_or_pad(u, 0, 0)
+  else
+    _fx_ui_or_pad(u, 14, 7)
+    _fx_ui_or(u, _K_HOVER, hover + 1)
+    _fx_ui_or(u, _K_PRESS, press + 1)
+    _fx_ui_or_px(u, _K_RADIUS, 6)
+  end
+  if look < 3
+    _fx_ui_or(u, _K_BACK, back + 1)
+  end
+  if look is 0
+    _fx_ui_or(u, _K_LINE, _fx_ui_colour(u, _K_T_LINE) + 1)
+  end
+  _fx_ui_or(u, _K_INK, ink + 1)
+  _fx_ui_or(u, _K_WMODE, 0)
+  _fx_ui_or(u, _K_JUSTIFY, 2)
+  _fx_ui_or(u, _K_POINTER, 1)
+  _fx_ui_or(u, _K_ROLE, 3)
+  _fx_ui_flag(u, _K_F_CLICK + _K_F_FOCUS)
+  set i to _fx_ui_open(u, 2)
+  _fx_ui_name(u, i, label)
+  _fx_ui_flag(u, _K_F_NOWRAP)
+  set t to _fx_ui_node(u, 6, label)
+  if look is 4
+    _fx_ui_put(u, t, _K_D, u[_K_U_HOT] is _fx_ui_id(u, i))
+  end
+  _fx_ui_done(u)
+  set u[_K_U_THING] to i
+  return _fx_ui_took(u, _fx_ui_id(u, i))
+end
+to _fx_ui_name with u i text
+  set w to u[_K_U_WORDS]
+  set w[i] to _fx_text(text)
+  return 0
+end
+
+# The box that is open now can be pressed as a whole; was it?
+to _fx_ui_clicked with u
+  set i to u[_K_U_OPEN]
+  if i is 0
+    return 0
+  end
+  _fx_ui_put(u, i, _K_FLAGS, _or(_fx_ui_get(u, i, _K_FLAGS), _K_F_CLICK + _K_F_FOCUS))
+  # tips and menus that are said now are for all of it
+  set u[_K_U_THING] to i
+  _fx_ui_put(u, i, _K_ROLE, 3)
+  _fx_ui_put(u, i, _K_POINTER, 1)
+  if _fx_ui_get(u, i, _K_HOVER) is 0
+    _fx_ui_put(u, i, _K_HOVER, _fx_ui_colour(u, _K_T_HOVER) + 1)
+    _fx_ui_put(u, i, _K_PRESS, _fx_ui_colour(u, _K_T_PRESS) + 1)
+  end
+  return _fx_ui_took(u, _fx_ui_id(u, i))
+end
+to _fx_ui_hovered with u
+  return u[_K_U_HOT] is _fx_ui_id(u, u[_K_U_THING])
+end
+
+# A row with something drawn and a label that can be pressed. Its answer is its node.
+to _fx_ui_choice with u what role label on first
+  _fx_ui_or(u, _K_WMODE, 0)
+  _fx_ui_or_px(u, _K_GAP, 8)
+  _fx_ui_or_px(u, _K_RADIUS, 4)
+  _fx_ui_or(u, _K_POINTER, 1)
+  _fx_ui_or(u, _K_ROLE, role)
+  _fx_ui_flag(u, _K_F_CLICK + _K_F_FOCUS)
+  if on
+    _fx_ui_flag(u, _K_F_ON)
+  end
+  set i to _fx_ui_open(u, 2)
+  _fx_ui_name(u, i, label)
+  if first is 0
+    _fx_ui_wish(u, _K_WMODE, 1)
+    _fx_ui_node(u, 6, label)
+  end
+  if what is 3
+    set part to _fx_ui_glide(u, _fx_ui_mix(_fx_ui_id(u, i), 9), on * 100, 140)
+    set k to _fx_ui_thing(u, 3, 38, 22)
+    _fx_ui_put(u, k, _K_B, part)
+  else
+    set k to _fx_ui_thing(u, what, 18, 18)
+  end
+  _fx_ui_put(u, k, _K_A, on)
+  if first and length(_fx_text(label)) > 0
+    _fx_ui_node(u, 6, label)
+  end
+  _fx_ui_done(u)
+  set u[_K_U_THING] to i
+  return i
+end
+to _fx_ui_check with u label on
+  set i to _fx_ui_choice(u, 1, 4, label, on, 1)
+  if _fx_ui_took(u, _fx_ui_id(u, i))
+    return 1 - on
+  end
+  return on
+end
+to _fx_ui_switch with u label on
+  set i to _fx_ui_choice(u, 3, 4, label, on, 0)
+  if _fx_ui_took(u, _fx_ui_id(u, i))
+    return 1 - on
+  end
+  return on
+end
+to _fx_ui_radio with u label on
+  set i to _fx_ui_choice(u, 2, 5, label, on, 1)
+  return _fx_ui_took(u, _fx_ui_id(u, i))
+end
+
+to _fx_ui_slider with u label value low high
+  if high <= low
+    set high to low + 1
+  end
+  set value to max(low, min(high, value))
+  _fx_ui_or(u, _K_WMODE, 1)
+  _fx_ui_or_px(u, _K_WMIN, 60)
+  _fx_ui_or(u, _K_POINTER, 1)
+  _fx_ui_or(u, _K_ROLE, 7)
+  _fx_ui_flag(u, _K_F_CLICK + _K_F_FOCUS)
+  set i to _fx_ui_thing(u, 4, 120, 24)
+  _fx_ui_name(u, i, label)
+  set id to _fx_ui_id(u, i)
+  set m to _fx_ui_mem(u, id)
+  if u[_K_U_ACTIVE] is id and m[_K_M_W] > 0 and _and(_fx_ui_get(u, i, _K_FLAGS), _K_F_OFF) is 0
+    set r to _fx_ui_px(u, 8)
+    set room to max(1, m[_K_M_W] - r * 2)
+    set at to max(0, min(room, u[_K_U_MX] - m[_K_M_X] - r))
+    # in two steps, as the product may be large
+    set span to high - low
+    set fresh to low + span / room * at + (span % room * at + room / 2) / room
+    if fresh is not value
+      set value to fresh
+      _fx_ui_again(u)
+    end
+  end
+  if u[_K_U_FOCUS] is id and u[_K_U_KEY] is not 0
+    set step to max(1, (high - low) / 20)
+    if _and(u[_K_U_HELD], 1)
+      set step to 1
+    end
+    set to_ to value
+    set key to u[_K_U_KEY]
+    if key is 2000001 or key is 2000004
+      set to_ to value - step
+    end
+    if key is 2000002 or key is 2000003
+      set to_ to value + step
+    end
+    if key is 2000005
+      set to_ to low
+    end
+    if key is 2000006
+      set to_ to high
+    end
+    if key >= 2000001 and key <= 2000006
+      set u[_K_U_USED] to 1
+      set value to max(low, min(high, to_))
+    end
+  end
+  set span to high - low
+  if span > 1000000
+    _fx_ui_put(u, i, _K_A, (value - low) / (span / 1000))
+  else
+    _fx_ui_put(u, i, _K_A, (value - low) * 1000 / span)
+  end
+  _fx_ui_word2(u, i, str(value))
+  return value
+end
+
+# Several to choose from side by side. look: 0 one bar (segments), 1 tabs with a line below
+to _fx_ui_tabs with u names chosen look
+  _fx_ui_or(u, _K_WMODE, 0)
+  if look is 0
+    _fx_ui_or(u, _K_BACK, _fx_ui_colour(u, _K_T_HOVER) + 1)
+    _fx_ui_or_px(u, _K_RADIUS, 8)
+    _fx_ui_or_pad(u, 3, 3)
+    _fx_ui_or_px(u, _K_GAP, 2)
+  else
+    _fx_ui_or_px(u, _K_GAP, 4)
+  end
+  set box_ to _fx_ui_open(u, 2)
+  set out to chosen
+  set k to 0
+  while k < length(names)
+    set on to k is chosen
+    _fx_ui_or_pad(u, 12, 6)
+    _fx_ui_or_px(u, _K_RADIUS, 6)
+    _fx_ui_or(u, _K_POINTER, 1)
+    _fx_ui_or(u, _K_ROLE, 9)
+    _fx_ui_flag(u, _K_F_CLICK + _K_F_FOCUS)
+    set back to 0
+    if on
+      _fx_ui_flag(u, _K_F_ON)
+      if look is 0
+        set back to _fx_ui_colour(u, _K_T_PANEL) + 1
+        _fx_ui_or(u, _K_LINE, _fx_ui_colour(u, _K_T_LINE) + 1)
+      end
+    else
+      if look
+        _fx_ui_or(u, _K_HOVER, _fx_ui_colour(u, _K_T_HOVER) + 1)
+      else
+        _fx_ui_or(u, _K_HOVER, _fx_ui_blend(_fx_ui_colour(u, _K_T_HOVER), _fx_ui_colour(u, _K_T_PANEL), 50) + 1)
+      end
+    end
+    _fx_ui_or(u, _K_BACK, back)
+    set i to _fx_ui_open(u, 1)
+    _fx_ui_put(u, i, _K_WMODE, 0)
+    _fx_ui_name(u, i, names[k])
+    if on is 0
+      _fx_ui_or(u, _K_INK, _fx_ui_colour(u, _K_T_DIM) + 1)
+    end
+    _fx_ui_flag(u, _K_F_NOWRAP)
+    _fx_ui_node(u, 6, names[k])
+    if look
+      if on
+        _fx_ui_or(u, _K_BACK, _fx_ui_colour(u, _K_T_ACCENT) + 1)
+      end
+      _fx_ui_or(u, _K_WMODE, 1)
+      _fx_ui_or_px(u, _K_RADIUS, 1)
+      _fx_ui_thing(u, 0, 1, 2)
+    end
+    _fx_ui_done(u)
+    set id to _fx_ui_id(u, i)
+    if _fx_ui_took(u, id)
+      set out to k
+    end
+    if u[_K_U_FOCUS] is id and u[_K_U_USED] is 0
+      if u[_K_U_KEY] is 2000001 and k > 0
+        set u[_K_U_USED] to 1
+        set out to k - 1
+        _fx_ui_step(u, 0 - 1)
+      end
+      if u[_K_U_KEY] is 2000002 and k + 1 < length(names)
+        set u[_K_U_USED] to 1
+        set out to k + 1
+        # the next one is not there yet: the keyboard follows in the next pass
+        set u[_K_U_CHOSEN] to 1
+      else
+        if u[_K_U_CHOSEN] is 2
+          set u[_K_U_CHOSEN] to 0
+        end
+      end
+    else
+      if u[_K_U_CHOSEN] is 1 and k is out
+        set u[_K_U_FOCUS] to id
+        set u[_K_U_CHOSEN] to 0
+      end
+    end
+    set k to k + 1
+  end
+  _fx_ui_done(u)
+  set u[_K_U_THING] to box_
+  if out is not chosen
+    _fx_ui_again(u)
+  end
+  return out
+end
+
+# ── menus, dialogs, tips ────────────────────────────────────────────────
+# Opens a layer. place: see _K_PLACE; under: the node it hangs from
+to _fx_ui_layer with u place under modal
+  _fx_ui_or(u, _K_BACK, _fx_ui_colour(u, _K_T_PANEL) + 1)
+  _fx_ui_or(u, _K_LINE, _fx_ui_colour(u, _K_T_LINE) + 1)
+  _fx_ui_or_px(u, _K_RADIUS, 10)
+  _fx_ui_or(u, _K_PLACE, place)
+  _fx_ui_or(u, _K_A, under)
+  _fx_ui_or(u, _K_WMODE, 0)
+  _fx_ui_or(u, _K_COME, 90)
+  _fx_ui_flag(u, _K_F_OVER + _K_F_SHADOW)
+  if modal
+    _fx_ui_flag(u, _K_F_MODAL)
+  end
+  set i to _fx_ui_node(u, 1, "")
+  set u[_K_U_OPEN] to i
+  # which layer it will be: layers are counted in the order they are opened
+  set u[_K_U_THING] to i
+  return i
+end
+
+# Did the user press beside the layer of node i, or Escape?
+to _fx_ui_left with u i
+  if u[_K_U_KEY] is 27 and u[_K_U_USED] is 0
+    set u[_K_U_USED] to 1
+    return 1
+  end
+  if u[_K_U_OUTSIDE] is 0
+    return 0
+  end
+  # the layer had this id in the last pass too: is what was hit in it?
+  set k to _fx_ui_known(u, _fx_ui_id(u, i))
+  if k is 0
+    return 0
+  end
+  if u[_K_U_IN] is 0
+    return 1
+  end
+  set x to u[_K_U_MX]
+  set y to u[_K_U_MY]
+  if x >= k[_K_M_X] and y >= k[_K_M_Y] and x < k[_K_M_X] + k[_K_M_W] and y < k[_K_M_Y] + k[_K_M_H]
+    return 0
+  end
+  return 1
+end
+
+# One line of a menu: was it chosen? `at` 1: the keyboard is on it
+to _fx_ui_item with u label on at
+  _fx_ui_or_pad(u, 10, 6)
+  _fx_ui_or_px(u, _K_RADIUS, 5)
+  _fx_ui_or(u, _K_WMODE, 1)
+  _fx_ui_or_px(u, _K_GAP, 8)
+  _fx_ui_or(u, _K_HOVER, _fx_ui_colour(u, _K_T_HOVER) + 1)
+  _fx_ui_or(u, _K_PRESS, _fx_ui_colour(u, _K_T_PRESS) + 1)
+  _fx_ui_or(u, _K_POINTER, 1)
+  _fx_ui_or(u, _K_ROLE, 13)
+  if at
+    _fx_ui_or(u, _K_BACK, _fx_ui_colour(u, _K_T_HOVER) + 1)
+  end
+  _fx_ui_flag(u, _K_F_CLICK)
+  if on > 0
+    _fx_ui_flag(u, _K_F_ON)
+  end
+  set i to _fx_ui_node(u, 2, label)
+  set u[_K_U_OPEN] to i
+  if on >= 0
+    _fx_ui_or_px(u, _K_WVAL, 14)
+    _fx_ui_or(u, _K_WMODE, 2)
+    set tick to ""
+    if on
+      set tick to "✓"
+    end
+    _fx_ui_node(u, 6, tick)
+  end
+  _fx_ui_or(u, _K_WMODE, 1)
+  _fx_ui_flag(u, _K_F_NOWRAP)
+  _fx_ui_node(u, 6, label)
+  _fx_ui_done(u)
+  set u[_K_U_THING] to i
+  return _fx_ui_took(u, _fx_ui_id(u, i))
+end
+
+# A button that opens a list. For a choice (`chosen` >= 0) it shows what is chosen, for a menu
+# (-1) its label. The answer is the line that was taken, or `chosen`.
+to _fx_ui_pick with u label names chosen
+  set shown to _fx_text(label)
+  if chosen >= 0 and chosen < length(names)
+    set shown to _fx_text(names[chosen])
+  end
+  _fx_ui_or_pad(u, 12, 7)
+  _fx_ui_or_px(u, _K_RADIUS, 6)
+  _fx_ui_or_px(u, _K_GAP, 8)
+  _fx_ui_or(u, _K_BACK, _fx_ui_colour(u, _K_T_PANEL) + 1)
+  _fx_ui_or(u, _K_LINE, _fx_ui_colour(u, _K_T_LINE) + 1)
+  _fx_ui_or(u, _K_HOVER, _fx_ui_colour(u, _K_T_HOVER) + 1)
+  _fx_ui_or(u, _K_PRESS, _fx_ui_colour(u, _K_T_PRESS) + 1)
+  _fx_ui_or(u, _K_POINTER, 1)
+  _fx_ui_or(u, _K_WMODE, 0)
+  _fx_ui_or(u, _K_ROLE, 8)
+  _fx_ui_flag(u, _K_F_CLICK + _K_F_FOCUS)
+  set i to _fx_ui_open(u, 2)
+  _fx_ui_name(u, i, label)
+  _fx_ui_word2(u, i, shown)
+  _fx_ui_or(u, _K_WMODE, 1)
+  _fx_ui_or(u, _K_WMIN, _fx_ui_widest(u, i, names, chosen, shown))
+  _fx_ui_flag(u, _K_F_NOWRAP)
+  _fx_ui_node(u, 6, shown)
+  _fx_ui_or(u, _K_INK, _fx_ui_colour(u, _K_T_DIM) + 1)
+  _fx_ui_thing(u, 7, 14, 14)
+  _fx_ui_done(u)
+  set id to _fx_ui_id(u, i)
+  set m to _fx_ui_mem(u, id)
+  set u[_K_U_THING] to i
+  set out to chosen
+  set key to 0
+  if u[_K_U_FOCUS] is id and u[_K_U_USED] is 0
+    set key to u[_K_U_KEY]
+  end
+  if m[_K_M_OPEN] is 0
+    if _fx_ui_took(u, id) or key is 2000004 or key is 2000003
+      set m[_K_M_OPEN] to 1
+      set m[_K_M_CARET] to max(0, chosen)
+      set u[_K_U_USED] to 1
+      _fx_ui_again(u)
+    end
+    return out
+  end
+  _fx_ui_or_pad(u, 4, 4)
+  _fx_ui_wish(u, _K_B, 1)
+  _fx_ui_or_px(u, _K_HMAX, 320)
+  _fx_ui_or(u, _K_KEY, _fx_ui_mix(id, 3))
+  set l to _fx_ui_layer(u, 2, i, 0)
+  # a long list scrolls
+  _fx_ui_put(u, l, _K_KIND, 5)
+  set k to 0
+  set close to 0
+  while k < length(names)
+    set on to 0 - 1
+    if chosen >= 0
+      set on to k is chosen
+    end
+    if _fx_ui_item(u, names[k], on, k is m[_K_M_CARET])
+      set out to k
+      set close to 1
+    end
+    set k to k + 1
+  end
+  _fx_ui_done(u)
+  set u[_K_U_THING] to i
+  if key is 2000004
+    set m[_K_M_CARET] to min(length(names) - 1, m[_K_M_CARET] + 1)
+    set u[_K_U_USED] to 1
+  end
+  if key is 2000003
+    set m[_K_M_CARET] to max(0, m[_K_M_CARET] - 1)
+    set u[_K_U_USED] to 1
+  end
+  if key is 13 or key is 32
+    set out to m[_K_M_CARET]
+    set close to 1
+    set u[_K_U_USED] to 1
+  end
+  if _fx_ui_took(u, id)
+    set close to 1
+  else
+    if u[_K_U_PRESSED] is not id and close is 0
+      if _fx_ui_left(u, l)
+        set close to 1
+      end
+    end
+  end
+  if close
+    set m[_K_M_OPEN] to 0
+    _fx_ui_again(u)
+  end
+  return out
+end
+# How wide the longest of the names is, so that a choice does not change its width.
+to _fx_ui_widest with u i names chosen shown
+  set size to _fx_ui_get(u, i, _K_SIZE)
+  _fx_pt_font(_fx_ui_get(u, i, _K_FACE) - 1)
+  _fx_pt_font(0)
+  set w to _fx_ui_text_wide(shown, _fx_ui_get(u, i, _K_FACE) - 1, size)
+  if chosen >= 0
+    set k to 0
+    while k < length(names) and k < 50
+      set w to max(w, _fx_ui_text_wide(names[k], _fx_ui_get(u, i, _K_FACE) - 1, size))
+      set k to k + 1
+    end
+  end
+  return min(w, _fx_ui_px(u, 320))
+end
+
+# A list at the pointer after a press with the right button on the last thing: the line that was
+# taken, -1 for none.
+to _fx_ui_context with u names
+  set i to u[_K_U_THING]
+  set id to _fx_ui_id(u, i)
+  _fx_ui_put(u, i, _K_FLAGS, _or(_fx_ui_get(u, i, _K_FLAGS), _K_F_LIVE))
+  set m to _fx_ui_mem(u, id)
+  set hit to 0
+  if u[_K_U_OUTSIDE] is not 0 and u[_K_U_CLICKBUTTON] is 3 and u[_K_U_IN]
+    set x to u[_K_U_MX]
+    set y to u[_K_U_MY]
+    if x >= m[_K_M_X] and y >= m[_K_M_Y] and x < m[_K_M_X] + m[_K_M_W] and y < m[_K_M_Y] + m[_K_M_H]
+      set hit to 1
+      set m[_K_M_OPEN] to 2
+      set m[_K_M_FROM] to x
+      set m[_K_M_TO] to y
+      _fx_ui_again(u)
+    end
+  end
+  if m[_K_M_OPEN] is not 2
+    return 0 - 1
+  end
+  _fx_ui_or_pad(u, 4, 4)
+  _fx_ui_or_px(u, _K_WMIN, 130)
+  _fx_ui_wish(u, _K_B, m[_K_M_TO])
+  _fx_ui_or(u, _K_KEY, _fx_ui_mix(id, 8))
+  set l to _fx_ui_layer(u, 8, m[_K_M_FROM], 0)
+  set out to 0 - 1
+  set k to 0
+  while k < length(names)
+    if _fx_ui_item(u, names[k], 0 - 1, 0)
+      set out to k
+    end
+    set k to k + 1
+  end
+  _fx_ui_done(u)
+  set u[_K_U_THING] to i
+  if out >= 0 or (hit is 0 and _fx_ui_left(u, l))
+    set m[_K_M_OPEN] to 0
+    _fx_ui_again(u)
+  end
+  return out
+end
+
+# A button with a layer of the program's own under it: 1 while it is open. Then the program
+# fills the layer and ends it with done().
+to _fx_ui_popover with u label
+  set hit to _fx_ui_button(u, label, 0)
+  set i to u[_K_U_THING]
+  set id to _fx_ui_id(u, i)
+  set m to _fx_ui_mem(u, id)
+  if hit
+    set m[_K_M_OPEN] to 1 - m[_K_M_OPEN]
+    _fx_ui_again(u)
+  end
+  if m[_K_M_OPEN] is 0
+    return 0
+  end
+  _fx_ui_or_pad(u, 14, 12)
+  _fx_ui_or_px(u, _K_GAP, 8)
+  _fx_ui_or(u, _K_KEY, _fx_ui_mix(id, 3))
+  set l to _fx_ui_layer(u, 2, i, 0)
+  if hit is 0 and u[_K_U_PRESSED] is not id
+    if _fx_ui_left(u, l)
+      set m[_K_M_OPEN] to 0
+      _fx_ui_again(u)
+    end
+  end
+  return 1
+end
+to _fx_ui_close_popovers with u
+  set all_ to u[_K_U_MEM]
+  set keys_ to u[_K_U_KEYS]
+  set i to 0
+  while i < length(keys_)
+    if keys_[i] is not 0
+      set m to all_[i]
+      set m[_K_M_OPEN] to min(0, m[_K_M_OPEN])
+    end
+    set i to i + 1
+  end
+  _fx_ui_again(u)
+  return 0
+end
+
+# side: 0 a dialog in the middle, 1 a drawer from the right, 2 from the left. Did the user want
+# to leave it?
+to _fx_ui_dialog with u title side
+  _fx_ui_or_pad(u, 20, 18)
+  _fx_ui_or_px(u, _K_GAP, 12)
+  if side is 0
+    _fx_ui_or_px(u, _K_WMIN, 260)
+    _fx_ui_or_px(u, _K_WMAX, 460)
+    set place to 1
+  else
+    _fx_ui_or(u, _K_WMODE, 2)
+    _fx_ui_or_px(u, _K_WVAL, 300)
+    _fx_ui_or(u, _K_RADIUS, 0)
+    set place to 4 + side
+  end
+  _fx_ui_or(u, _K_ROLE, 12)
+  set i to _fx_ui_layer(u, place, 0, 1)
+  _fx_ui_name(u, i, title)
+  if length(_fx_text(title)) > 0
+    _fx_ui_or_px(u, _K_SIZE, 17)
+    _fx_ui_or(u, _K_FACE, 2)
+    _fx_ui_node(u, 6, title)
+  end
+  set left_ to _fx_ui_left(u, i)
+  # the keyboard comes into it
+  set m to _fx_ui_mem(u, _fx_ui_id(u, i))
+  if m[_K_M_OPEN] is 0
+    set m[_K_M_OPEN] to 0 - 1
+    set u[_K_U_FOCUS] to 0
+  end
+  return left_
+end
+
+# A part that can be folded; 1 while it is open.
+to _fx_ui_section with u title open_
+  _fx_ui_or_pad(u, 6, 8)
+  _fx_ui_or_px(u, _K_GAP, 8)
+  _fx_ui_or_px(u, _K_RADIUS, 6)
+  _fx_ui_or(u, _K_HOVER, _fx_ui_colour(u, _K_T_HOVER) + 1)
+  _fx_ui_or(u, _K_POINTER, 1)
+  _fx_ui_or(u, _K_ROLE, 3)
+  _fx_ui_flag(u, _K_F_CLICK + _K_F_FOCUS)
+  set i to _fx_ui_open(u, 2)
+  _fx_ui_name(u, i, title)
+  set id to _fx_ui_id(u, i)
+  set m to _fx_ui_mem(u, _fx_ui_mix(id, 4))
+  set m[_K_M_PASS] to u[_K_U_PASS]
+  # VALUE: 0 as at first, 1 closed, 2 open
+  set now to open_
+  if m[_K_M_VALUE] is not 0
+    set now to m[_K_M_VALUE] - 1
+  end
+  if _fx_ui_took(u, id)
+    set now to 1 - now
+    set m[_K_M_VALUE] to now + 1
+  end
+  set k to _fx_ui_thing(u, 7, 14, 14)
+  _fx_ui_put(u, k, _K_A, 2 - now * 2)
+  _fx_ui_or(u, _K_FACE, 2)
+  _fx_ui_or(u, _K_WMODE, 1)
+  _fx_ui_node(u, 6, title)
+  _fx_ui_done(u)
+  set u[_K_U_THING] to i
+  return now
+end
+
+to _fx_ui_say_tip with u text
+  if u[_K_U_HOT] is _fx_ui_id(u, u[_K_U_THING])
+    _fx_keep_text(u, _K_U_TIP, _fx_text(text))
+  end
+  return 0
+end
+to _fx_ui_tip with u
+  if u[_K_U_TIP] is 0
+    return 0
+  end
+  set t to _fx_text(u[_K_U_TIP])
+  set u[_K_U_TIP] to 0
+  set passed to u[_K_U_NOW] - u[_K_U_TIPAT]
+  if u[_K_U_ACTIVE] is not 0
+    return 0
+  end
+  if passed < 500
+    _fx_ui_wake(u, 500 - passed)
+    return 0
+  end
+  _fx_ui_or_pad(u, 9, 6)
+  _fx_ui_or_px(u, _K_RADIUS, 6)
+  _fx_ui_or_px(u, _K_WMAX, 320)
+  _fx_ui_or(u, _K_BACK, 2236962 + 1)
+  _fx_ui_or(u, _K_INK, 16777215 + 1)
+  _fx_ui_or_px(u, _K_SIZE, 12)
+  _fx_ui_flag(u, _K_F_GHOST)
+  _fx_ui_layer(u, 3, 0, 0)
+  _fx_ui_flag(u, _K_F_GHOST)
+  _fx_ui_node(u, 6, t)
+  _fx_ui_done(u)
+  return 0
+end
+
+# A note in the lower right corner that goes by itself. kind: 0 plain, 1 good, 2 bad
+to _fx_ui_toast with u text kind ms
+  set l to u[_K_U_TOASTS]
+  set i to 0
+  while i < 5 and l[i] is not 0
+    set i to i + 1
+  end
+  if i is 5
+    set k to 0
+    while k < 4
+      set l[k] to l[k + 1]
+      set k to k + 1
+    end
+    set i to 4
+  end
+  set t to mklist(3)
+  _fx_keep_text(t, 0, _fx_text(text))
+  set t[1] to u[_K_U_NOW] + ms
+  set t[2] to kind
+  set l[i] to t
+  _fx_ui_again(u)
+  return 0
+end
+to _fx_ui_toasts with u
+  set l to u[_K_U_TOASTS]
+  set i to 0
+  set k to 0
+  while i < 5
+    set t to l[i]
+    set l[i] to 0
+    if t is not 0
+      if t[1] > u[_K_U_NOW]
+        set l[k] to t
+        set k to k + 1
+        _fx_ui_wake(u, t[1] - u[_K_U_NOW])
+      end
+    end
+    set i to i + 1
+  end
+  if k is 0
+    return 0
+  end
+  _fx_ui_or(u, _K_BACK, 0)
+  _fx_ui_or(u, _K_LINE, 0)
+  _fx_ui_or(u, _K_KEY, 77)
+  _fx_ui_or_px(u, _K_GAP, 8)
+  _fx_ui_or(u, _K_ALIGN, 3)
+  _fx_ui_flag(u, _K_F_GHOST)
+  set all_ to _fx_ui_layer(u, 4, 0, 0)
+  _fx_ui_put(u, all_, _K_FLAGS, _and(_fx_ui_get(u, all_, _K_FLAGS), 0 - 1 - _K_F_SHADOW))
+  set i to 0
+  while i < k
+    set t to l[i]
+    set c to _fx_ui_colour(u, _K_T_ACCENT)
+    if t[2] is 1
+      set c to _fx_ui_colour(u, _K_T_GOOD)
+    end
+    if t[2] is 2
+      set c to _fx_ui_colour(u, _K_T_DANGER)
+    end
+    _fx_ui_or(u, _K_BACK, _fx_ui_colour(u, _K_T_PANEL) + 1)
+    _fx_ui_or(u, _K_LINE, _fx_ui_colour(u, _K_T_LINE) + 1)
+    _fx_ui_or_px(u, _K_RADIUS, 8)
+    _fx_ui_or_pad(u, 12, 10)
+    _fx_ui_or_px(u, _K_GAP, 10)
+    _fx_ui_or(u, _K_WMODE, 0)
+    _fx_ui_or_px(u, _K_WMAX, 340)
+    _fx_ui_or(u, _K_ROLE, 16)
+    _fx_ui_flag(u, _K_F_SHADOW + _K_F_GHOST)
+    set b to _fx_ui_node(u, 2, t[0])
+    set u[_K_U_OPEN] to b
+    _fx_ui_or(u, _K_BACK, c + 1)
+    _fx_ui_or_px(u, _K_RADIUS, 4)
+    _fx_ui_flag(u, _K_F_GHOST)
+    _fx_ui_thing(u, 0, 8, 8)
+    _fx_ui_flag(u, _K_F_GHOST)
+    _fx_ui_node(u, 6, t[0])
+    _fx_ui_done(u)
+    set i to i + 1
+  end
+  _fx_ui_done(u)
+  return 0
+end
+
+# ── a long list, of which only what can be seen is drawn ────────────────
+# Opens it; _fx_ui_first and _fx_ui_last say which lines to draw.
+to _fx_ui_list with u many high
+  set each_ to max(1, _fx_ui_px(u, high))
+  _fx_ui_or(u, _K_HMODE, 1)
+  set i to _fx_ui_open(u, 5)
+  set m to _fx_ui_mem(u, _fx_ui_id(u, i))
+  set gap to _fx_ui_get(u, i, _K_GAP)
+  _fx_ui_put(u, i, _K_GAP, 0)
+  set shown to m[_K_M_INNERH]
+  if shown <= 0
+    set shown to u[_K_U_H]
+    # how high it is, is only known after the first pass
+    _fx_ui_again(u)
+  end
+  set most to max(0, many * each_ - shown)
+  set m[_K_M_SCROLL] to max(0, min(m[_K_M_SCROLL], most))
+  set first to max(0, min(many, m[_K_M_SCROLL] / each_ - 1))
+  set last to min(many, (m[_K_M_SCROLL] + shown) / each_ + 2)
+  set m[_K_M_FROM] to first
+  set m[_K_M_TO] to last
+  _fx_ui_put(u, i, _K_C, (many - last) * each_)
+  _fx_ui_put(u, i, _K_D, each_)
+  _fx_ui_or(u, _K_CH, first * each_)
+  _fx_ui_node(u, 7, "")
+  set u[_K_U_THING] to i
+  set u[_K_U_LAYERNOW] to m
+  return 0
+end
+to _fx_ui_first with u
+  set m to u[_K_U_LAYERNOW]
+  return m[_K_M_FROM]
+end
+to _fx_ui_last with u
+  set m to u[_K_U_LAYERNOW]
+  return m[_K_M_TO]
+end
+# One line of it, as high as was said.
+to _fx_ui_list_row with u which
+  _fx_ui_or(u, _K_KEY, which + 1000000)
+  _fx_ui_or(u, _K_HMODE, 2)
+  _fx_ui_or(u, _K_HVAL, _fx_ui_get(u, u[_K_U_OPEN], _K_D))
+  _fx_ui_flag(u, _K_F_CLIP)
+  set i to _fx_ui_open(u, 2)
+  set u[_K_U_THING] to i
+  return 0
+end
+to _fx_ui_list_end with u
+  _fx_ui_or(u, _K_CH, _fx_ui_get(u, u[_K_U_OPEN], _K_C))
+  _fx_ui_node(u, 7, "")
+  return _fx_ui_done(u)
+end
+# Scrolls the box that is open to its end or its start.
+to _fx_ui_scroll_to with u y
+  set m to _fx_ui_mem(u, _fx_ui_id(u, u[_K_U_OPEN]))
+  set to_ to _fx_ui_px(u, y)
+  if m[_K_M_SCROLL] is not to_
+    set m[_K_M_SCROLL] to to_
+    _fx_ui_again(u)
+  end
+  return 0
+end
+
+# ── time ────────────────────────────────────────────────────────────────
+# A number on its way to `to_`: where it is now.
+to _fx_ui_glide with u id to_ ms
+  set m to _fx_ui_mem(u, id)
+  if m[_K_M_PASS] < 0
+    set m[_K_M_FROM] to to_
+    set m[_K_M_TO] to to_
+    set m[_K_M_VALUE] to to_
+    set m[_K_M_START] to u[_K_U_NOW] - ms
+  end
+  set m[_K_M_PASS] to u[_K_U_PASS]
+  if m[_K_M_TO] is not to_
+    set m[_K_M_FROM] to m[_K_M_VALUE]
+    set m[_K_M_TO] to to_
+    set m[_K_M_START] to u[_K_U_NOW]
+  end
+  set t to u[_K_U_NOW] - m[_K_M_START]
+  if t >= ms or ms <= 0 or u[_K_U_STILL]
+    set m[_K_M_VALUE] to to_
+    return to_
+  end
+  # quick at first, slow at the end
+  set p to 1000 - t * 1000 / ms
+  set e to 1000 - p * p / 1000 * p / 1000
+  set d to to_ - m[_K_M_FROM]
+  set m[_K_M_VALUE] to m[_K_M_FROM] + d / 1000 * e + d % 1000 * e / 1000
+  _fx_ui_wake(u, 16)
+  return m[_K_M_VALUE]
+end
+to _fx_ui_glide_named with u name to_ ms
+  return _fx_ui_glide(u, _fx_ui_hash(991, name), to_, ms)
+end
+
+# 1 once after so many milliseconds; `again` 1: every time that much has passed.
+to _fx_ui_timer with u name ms again
+  set m to _fx_ui_mem(u, _fx_ui_hash(993, name))
+  if m[_K_M_PASS] < 0
+    set m[_K_M_START] to u[_K_U_NOW]
+    set m[_K_M_VALUE] to 0
+  end
+  set m[_K_M_PASS] to u[_K_U_PASS]
+  if m[_K_M_VALUE]
+    return 0
+  end
+  set left_ to m[_K_M_START] + ms - u[_K_U_NOW]
+  if left_ > 0
+    _fx_ui_wake(u, left_)
+    return 0
+  end
+  if again
+    set m[_K_M_START] to max(m[_K_M_START] + ms, u[_K_U_NOW] - ms)
+    _fx_ui_wake(u, max(0, m[_K_M_START] + ms - u[_K_U_NOW]))
+  else
+    set m[_K_M_VALUE] to 1
+  end
+  _fx_ui_again(u)
+  return 1
+end
+to _fx_ui_timer_start with u name
+  set m to _fx_ui_mem(u, _fx_ui_hash(993, name))
+  set m[_K_M_PASS] to u[_K_U_PASS]
+  set m[_K_M_START] to u[_K_U_NOW]
+  set m[_K_M_VALUE] to 0
+  _fx_ui_again(u)
+  return 0
+end
+
+# ── keys for the whole window ───────────────────────────────────────────
+# "ctrl+shift+s", "escape", "f5", "delete" … as key * 16 + what is held, 0 for no such key.
+to _fx_ui_key_of with name
+  set held to 0
+  set parts to split(lower(_fx_text(name)), "+")
+  set last to _fx_text(parts[length(parts) - 1])
+  if length(parts) > 1 and length(last) is 0
+    set last to "+"
+  end
+  for each part in parts
+    set p to _fx_text(part)
+    if p is "shift"
+      set held to _or(held, 1)
+    end
+    if p is "ctrl" or p is "control"
+      set held to _or(held, 2)
+    end
+    if p is "alt"
+      set held to _or(held, 4)
+    end
+    if p is "cmd" or p is "win" or p is "super"
+      set held to _or(held, 8)
+    end
+  end
+  set names to ["backspace", "tab", "enter", "escape", "space", "delete", "left", "right", "up", "down", "home", "end", "pageup", "pagedown", "insert", "return", "esc", "plus"]
+  set codes to [8, 9, 13, 27, 32, 127, 2000001, 2000002, 2000003, 2000004, 2000005, 2000006, 2000007, 2000008, 2000009, 13, 27, 43]
+  set i to 0
+  while i < length(names)
+    if last is _fx_text(names[i])
+      return codes[i] * 16 + held
+    end
+    set i to i + 1
+  end
+  if length(last) > 1 and ord(last, 0) is 102
+    set k to int(substr(last, 1, length(last) - 1))
+    if k >= 1 and k <= 12
+      return (2000100 + k) * 16 + held
+    end
+  end
+  if length(last) is 0
+    return 0
+  end
+  set step to [0]
+  return _fx_pt_code(last, 0, length(last), step) * 16 + held
+end
+to _fx_ui_shortcut with u name
+  if u[_K_U_KEY] is 0 or u[_K_U_USED]
+    return 0
+  end
+  set want to _fx_ui_key_of(name)
+  set key to u[_K_U_KEY]
+  if key > 64 and key < 91
+    set key to key + 32
+  end
+  if want is 0 or want / 16 is not key
+    return 0
+  end
+  set held to _and(u[_K_U_HELD], 15)
+  if held is not want % 16
+    # shift makes some signs, like +
+    if key >= 97 and key < 123 or key < 33 or key > 126 or _and(held, 14) is not want % 16
+      return 0
+    end
+  end
+  if _and(held, 14) is 0 and key < 2000100 and key is not 27 and _fx_ui_writes(u)
+    return 0
+  end
+  set u[_K_U_USED] to 1
+  _fx_ui_again(u)
+  return 1
+end
+# Does a text field have the keyboard?
+to _fx_ui_writes with u
+  if u[_K_U_FOCUS] is 0
+    return 0
+  end
+  set m to _fx_ui_known(u, u[_K_U_FOCUS])
+  if m is 0
+    return 0
+  end
+  return m[_K_M_MORE] is 1
+end
+
+# The keyboard goes to the last thing.
+to _fx_ui_focus with u
+  set u[_K_U_FOCUS] to _fx_ui_id(u, u[_K_U_THING])
+  return 0
+end
+to _fx_ui_focused with u
+  return u[_K_U_FOCUS] is _fx_ui_id(u, u[_K_U_THING])
+end
+
+# ── writing text ────────────────────────────────────────────────────────
+# The start of the letter before byte i, and of the one after the letter at i.
+to _fx_ui_back with t i
+  set i to i - 1
+  while i > 0 and _and(ord(t, i), 192) is 128
+    set i to i - 1
+  end
+  return max(0, i)
+end
+to _fx_ui_ahead with t i
+  set n to length(_fx_text(t))
+  set i to i + 1
+  while i < n and _and(ord(t, i), 192) is 128
+    set i to i + 1
+  end
+  return min(n, i)
+end
+to _fx_ui_is_word with c
+  return (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c is 95 or c >= 128
+end
+to _fx_ui_word_back with t i
+  while i > 0 and _fx_ui_is_word(ord(t, i - 1)) is 0
+    set i to i - 1
+  end
+  while i > 0 and _fx_ui_is_word(ord(t, i - 1))
+    set i to i - 1
+  end
+  return i
+end
+to _fx_ui_word_ahead with t i
+  set n to length(_fx_text(t))
+  while i < n and _fx_ui_is_word(ord(t, i)) is 0
+    set i to i + 1
+  end
+  while i < n and _fx_ui_is_word(ord(t, i))
+    set i to i + 1
+  end
+  return i
+end
+
+# Remembers a text before it changes. way: 1 typing, 2 deleting, 3 anything else; typing on
+# is one step back, not one for each letter.
+to _fx_ui_keep with u m t way
+  if m[_K_M_UNDO] is 0
+    set m[_K_M_UNDO] to mklist(128)
+  end
+  set l to m[_K_M_UNDO]
+  set at to m[_K_M_UNDOAT]
+  if way < 3 and way is m[_K_M_WAY] and at > 0 and u[_K_U_NOW] - m[_K_M_START] < 1500 and at is m[_K_M_UNDOTOP]
+    return 0
+  end
+  if at >= 60
+    # the oldest ones go
+    set i to 0
+    while i < 100
+      set l[i] to l[i + 20]
+      set i to i + 1
+    end
+    set at to at - 10
+  end
+  _fx_keep_text(l, at * 2, _fx_text(t))
+  set l[at * 2 + 1] to m[_K_M_CARET]
+  set m[_K_M_UNDOAT] to at + 1
+  set m[_K_M_UNDOTOP] to at + 1
+  return 0
+end
+
+# Puts `fresh` in the place of what is selected.
+to _fx_ui_insert with m t fresh
+  set a to min(m[_K_M_CARET], m[_K_M_ANCHOR])
+  set b to max(m[_K_M_CARET], m[_K_M_ANCHOR])
+  set out to concat(concat(substr(t, 0, a), fresh), substr(t, b, length(_fx_text(t)) - b))
+  set m[_K_M_CARET] to a + length(_fx_text(fresh))
+  set m[_K_M_ANCHOR] to m[_K_M_CARET]
+  return _fx_text(out)
+end
+
+# What is typed or pasted, without what the field cannot show. many 1: it may have lines
+to _fx_ui_clean with text many
+  set t to _fx_text(replace(_fx_text(text), chr(13) + chr(10), chr(10)))
+  set t to _fx_text(replace(t, chr(13), chr(10)))
+  if many is 0
+    set t to _fx_text(replace(replace(t, chr(10), " "), chr(9), " "))
+  end
+  set bad to 0
+  set i to 0
+  while i < length(t)
+    set c to ord(t, i)
+    if (c < 32 and c is not 10 and c is not 9) or c is 127
+      set bad to 1
+    end
+    set i to i + 1
+  end
+  if bad is 0
+    return t
+  end
+  set out to ""
+  set from_ to 0
+  set i to 0
+  while i <= length(t)
+    set c to 0
+    if i < length(t)
+      set c to ord(t, i)
+    end
+    if (c < 32 and c is not 10 and c is not 9) or c is 127
+      set out to concat(out, substr(t, from_, i - from_))
+      set from_ to i + 1
+    end
+    set i to i + 1
+  end
+  return _fx_text(out)
+end
+
+# Does with a text what the keys say; gives the new text. `wide` is for lines (0 in a field).
+to _fx_ui_edit with u m text wide face size
+  set t to _fx_text(text)
+  set old to t
+  set n to length(t)
+  set many to wide > 0
+  set way to 0
+  set typed to _fx_text(u[_K_U_TYPED])
+  if length(typed) > 0
+    set typed to _fx_text(_fx_ui_clean(typed, many))
+    _fx_ui_keep(u, m, t, 1)
+    set t to _fx_text(_fx_ui_insert(m, t, typed))
+    set way to 1
+    _fx_keep_text(u, _K_U_TYPED, "")
+  end
+  if u[_K_U_PASTED] is not 0
+    _fx_ui_keep(u, m, t, 3)
+    set t to _fx_text(_fx_ui_insert(m, t, _fx_ui_clean(u[_K_U_PASTED], many)))
+    set way to 3
+    set u[_K_U_PASTED] to 0
+    _fx_ui_again(u)
+  end
+  set key to u[_K_U_KEY]
+  if key is 0 or u[_K_U_USED]
+    if way
+      set m[_K_M_WISHX] to 0
+      set m[_K_M_WAY] to way
+      set m[_K_M_START] to u[_K_U_NOW]
+    end
+    return t
+  end
+  set held to u[_K_U_HELD]
+  set shift to _and(held, 1)
+  set ctrl to _and(held, 10) > 0
+  if key > 64 and key < 91
+    set key to key + 32
+  end
+  set c to m[_K_M_CARET]
+  set a to m[_K_M_ANCHOR]
+  set used to 1
+  set moved to 0
+  set to_ to c
+  if key is 2000001
+    set moved to 1
+    set to_ to _fx_ui_back(t, c)
+    if ctrl
+      set to_ to _fx_ui_word_back(t, c)
+    else
+      if c is not a and shift is 0
+        set to_ to min(a, c)
+      end
+    end
+  end
+  if key is 2000002
+    set moved to 1
+    set to_ to _fx_ui_ahead(t, c)
+    if ctrl
+      set to_ to _fx_ui_word_ahead(t, c)
+    else
+      if c is not a and shift is 0
+        set to_ to max(a, c)
+      end
+    end
+  end
+  if key is 2000005 or key is 2000006
+    set moved to 1
+    set to_ to 0
+    if key is 2000006
+      set to_ to n
+    end
+    if many and ctrl is 0
+      set to_ to _fx_ui_edge(u, t, c, wide, face, size, key - 2000005)
+    end
+  end
+  if key is 2000003 or key is 2000004 or key is 2000007 or key is 2000008
+    if many
+      set moved to 2
+      set lines to 1
+      if key > 2000006
+        set lines to max(1, m[_K_M_INNERH] / (size * 5 / 4 + 1) - 1)
+      end
+      if key is 2000003 or key is 2000007
+        set lines to 0 - lines
+      end
+      set to_ to _fx_ui_vertical(u, m, t, c, wide, face, size, lines)
+    else
+      set used to 0
+    end
+  end
+  if moved
+    set m[_K_M_CARET] to to_
+    if shift is 0
+      set m[_K_M_ANCHOR] to to_
+    end
+    set u[_K_U_USED] to 1
+    set m[_K_M_START] to u[_K_U_NOW]
+    set m[_K_M_WAY] to 0
+    if moved is 1
+      set m[_K_M_WISHX] to 0
+    end
+    return t
+  end
+  if used is 0
+    return t
+  end
+  set done to 0
+  if key is 8 or key is 127
+    if c is a
+      if key is 8
+        set a to _fx_ui_back(t, c)
+        if ctrl
+          set a to _fx_ui_word_back(t, c)
+        end
+      else
+        set a to _fx_ui_ahead(t, c)
+        if ctrl
+          set a to _fx_ui_word_ahead(t, c)
+        end
+      end
+    end
+    if a is not c
+      _fx_ui_keep(u, m, t, 2)
+      set m[_K_M_ANCHOR] to a
+      set t to _fx_text(_fx_ui_insert(m, t, ""))
+      set way to 2
+    end
+    set done to 1
+  end
+  if key is 13
+    if many
+      _fx_ui_keep(u, m, t, 1)
+      set t to _fx_text(_fx_ui_insert(m, t, chr(10)))
+      set way to 1
+    else
+      set u[_K_U_SUBMITTED] to u[_K_U_FOCUS]
+      _fx_ui_again(u)
+    end
+    set done to 1
+  end
+  if ctrl and _and(held, 4) is 0
+    if key is 97
+      set m[_K_M_ANCHOR] to 0
+      set m[_K_M_CARET] to n
+      set done to 1
+    end
+    if (key is 99 or key is 120) and c is not a
+      _fx_keep_text(u, _K_U_COPY, substr(t, min(a, c), abs(a - c)))
+      if key is 120
+        _fx_ui_keep(u, m, t, 3)
+        set t to _fx_text(_fx_ui_insert(m, t, ""))
+        set way to 3
+      end
+      set done to 1
+    end
+    if key is 118
+      set u[_K_U_WANTPASTE] to 1
+      set done to 1
+    end
+    set l to m[_K_M_UNDO]
+    set at to m[_K_M_UNDOAT]
+    if key is 122 and shift is 0
+      if at > 0
+        # where we are now, to come back with ctrl+y
+        if at is m[_K_M_UNDOTOP]
+          set l[at * 2] to t
+          set l[at * 2 + 1] to c
+        end
+        set at to at - 1
+        set t to _fx_text(l[at * 2])
+        set m[_K_M_UNDOAT] to at
+        set m[_K_M_CARET] to l[at * 2 + 1]
+        set m[_K_M_ANCHOR] to m[_K_M_CARET]
+      end
+      set done to 1
+    end
+    if key is 121 or (key is 122 and shift)
+      if at < m[_K_M_UNDOTOP]
+        set at to at + 1
+        set t to _fx_text(l[at * 2])
+        set m[_K_M_UNDOAT] to at
+        set m[_K_M_CARET] to l[at * 2 + 1]
+        set m[_K_M_ANCHOR] to m[_K_M_CARET]
+      end
+      set done to 1
+    end
+  end
+  # letters come as text as well: they are no shortcuts here
+  if done or (_and(held, 14) is 0 and key >= 32 and key < 2000000)
+    set u[_K_U_USED] to 1
+    set m[_K_M_START] to u[_K_U_NOW]
+    if way
+      set m[_K_M_WISHX] to 0
+      set m[_K_M_WAY] to way
+    end
+  end
+  return t
+end
+
+# ── lines ───────────────────────────────────────────────────────────────
+# The start (which 0) or the end (1) of the line that byte c is in.
+to _fx_ui_edge with u t c wide face size which
+  set out to u[_K_U_LINES]
+  set at to 0
+  while at <= length(_fx_text(t))
+    _fx_ui_break(u, t, at, wide, face, size)
+    if c < out[1] or out[1] > length(_fx_text(t))
+      if which
+        return out[0]
+      end
+      return at
+    end
+    set at to out[1]
+  end
+  return c
+end
+# The number of the line that byte c is in; u's rest is where that line begins.
+to _fx_ui_line_of with u t c wide face size
+  set out to u[_K_U_LINES]
+  set at to 0
+  set k to 0
+  while 1
+    _fx_ui_break(u, t, at, wide, face, size)
+    if c < out[1] or out[1] > length(_fx_text(t))
+      set u[_K_U_REST] to at
+      return k
+    end
+    set at to out[1]
+    set k to k + 1
+  end
+  return k
+end
+# Where line k begins, and in u's lines where it ends; -1 when there is none.
+to _fx_ui_line_at with u t k wide face size
+  set out to u[_K_U_LINES]
+  set at to 0
+  while at <= length(_fx_text(t))
+    _fx_ui_break(u, t, at, wide, face, size)
+    if k is 0
+      return at
+    end
+    set k to k - 1
+    set at to out[1]
+  end
+  return 0 - 1
+end
+# So many lines up or down, staying at the same place across.
+to _fx_ui_vertical with u m t c wide face size lines
+  set k to _fx_ui_line_of(u, t, c, wide, face, size)
+  set x to m[_K_M_WISHX]
+  if x is 0
+    set x to _fx_pt_wide(face, size, t, u[_K_U_REST], c) + 1
+    set m[_K_M_WISHX] to x
+  end
+  if k + lines < 0
+    return 0
+  end
+  set to_ to _fx_ui_line_at(u, t, k + lines, wide, face, size)
+  if to_ < 0
+    return length(_fx_text(t))
+  end
+  set out to u[_K_U_LINES]
+  return to_ + _fx_pt_fits(face, size, t, to_, out[0], x - 1, 1)
+end
+to _fx_ui_editor_high with u i
+  set n to u[_K_U_NODES]
+  set b to i * _K_NODE
+  set words to u[_K_U_WORDS]
+  set wide to n[b + _K_W] - _fx_ui_px(u, 28)
+  set out to u[_K_U_LINES]
+  set at to 0
+  set k to 0
+  while at <= length(_fx_text(words[i]))
+    _fx_ui_break(u, words[i], at, wide, n[b + _K_FACE] - 1, n[b + _K_SIZE])
+    set at to out[1]
+    set k to k + 1
+  end
+  return max(3, k) * _fx_ui_line_high(n, b) + _fx_ui_px(u, 14)
+end
+
+# ── fields ──────────────────────────────────────────────────────────────
+# A text that is not shown: a dot for each letter.
+to _fx_ui_dots with t from_ to_
+  set out to ""
+  set i to from_
+  while i < to_
+    if _and(ord(t, i), 192) is not 128
+      set out to concat(out, "•")
+    end
+    set i to i + 1
+  end
+  return _fx_text(out)
+end
+# Which byte of a hidden text dot k stands for.
+to _fx_ui_undot with t k
+  set i to 0
+  while k > 0 and i < length(_fx_text(t))
+    set i to _fx_ui_ahead(t, i)
+    set k to k - 1
+  end
+  return i
+end
+
+# A field for text; gives the text as it is now. hidden: 1 shows dots; many: 1 has lines.
+to _fx_ui_field with u label value hint hidden many
+  set t to _fx_text(value)
+  _fx_ui_or(u, _K_WMODE, 1)
+  _fx_ui_or_px(u, _K_WMIN, 40)
+  _fx_ui_or_px(u, _K_RADIUS, 6)
+  _fx_ui_or(u, _K_POINTER, 2)
+  _fx_ui_or(u, _K_ROLE, 6)
+  _fx_ui_flag(u, _K_F_CLICK + _K_F_FOCUS + _K_F_TEXTS)
+  if many
+    _fx_ui_or(u, _K_HMODE, 2)
+    _fx_ui_or_px(u, _K_HVAL, 140)
+    set i to _fx_ui_thing(u, 9, 160, 80)
+  else
+    set i to _fx_ui_thing(u, 8, 160, 32)
+  end
+  set size to _fx_ui_get(u, i, _K_SIZE)
+  set face to _fx_ui_get(u, i, _K_FACE) - 1
+  if many is 0
+    _fx_ui_put(u, i, _K_CH, size * 5 / 4 + 1 + _fx_ui_px(u, 14))
+  end
+  _fx_pt_font(0)
+  _fx_pt_font(face)
+  _fx_ui_name(u, i, label)
+  set id to _fx_ui_id(u, i)
+  set m to _fx_ui_mem(u, id)
+  set m[_K_M_MORE] to 1
+  set off to _and(_fx_ui_get(u, i, _K_FLAGS), _K_F_OFF)
+  # the text may have been changed from outside
+  set m[_K_M_CARET] to min(m[_K_M_CARET], length(t))
+  set m[_K_M_ANCHOR] to min(m[_K_M_ANCHOR], length(t))
+  while m[_K_M_CARET] > 0 and m[_K_M_CARET] < length(t) and _and(ord(t, m[_K_M_CARET]), 192) is 128
+    set m[_K_M_CARET] to m[_K_M_CARET] - 1
+  end
+  set edge to _fx_ui_px(u, 10)
+  set wide to 0
+  if many
+    set wide to max(20, m[_K_M_W] - _fx_ui_px(u, 28))
+  end
+  set high to size * 5 / 4 + 1
+  set before to m[_K_M_CARET]
+  if u[_K_U_FOCUS] is id and off is 0
+    # reached with the keyboard: all of it is selected
+    if m[_K_M_OPEN] is 0 and u[_K_U_ACTIVE] is not id and many is 0
+      set m[_K_M_ANCHOR] to 0
+      set m[_K_M_CARET] to length(t)
+      set m[_K_M_START] to u[_K_U_NOW]
+    end
+    set m[_K_M_OPEN] to 0 - 1
+    if u[_K_U_ACTIVE] is id or u[_K_U_PRESSED] is id
+      # the pointer: a place, a word, a line or everything
+      set x to u[_K_U_MX] - m[_K_M_X] - edge
+      if many
+        set k to (u[_K_U_MY] - m[_K_M_Y] - _fx_ui_px(u, 7) + m[_K_M_SCROLL]) / high
+        set from_ to _fx_ui_line_at(u, t, max(0, k), wide, face, size)
+        set out to u[_K_U_LINES]
+        set c to length(t)
+        if from_ >= 0
+          set c to from_ + _fx_pt_fits(face, size, t, from_, out[0], max(0, x) * 64, 1)
+        end
+        if u[_K_U_MY] < m[_K_M_Y]
+          set c to min(c, max(0, from_))
+        end
+      else
+        set x to max(0, x + m[_K_M_FROM]) * 64
+        if hidden
+          set dots to _fx_text(_fx_ui_dots(t, 0, length(t)))
+          set c to _fx_ui_undot(t, _fx_pt_fits(face, size, dots, 0, length(dots), x, 1) / 3)
+        else
+          set c to _fx_pt_fits(face, size, t, 0, length(t), x, 1)
+        end
+      end
+      if u[_K_U_PRESSED] is id
+        set m[_K_M_CARET] to c
+        if _and(u[_K_U_HELD], 1) is 0
+          set m[_K_M_ANCHOR] to c
+        end
+        if u[_K_U_CLICKS] is 2
+          set m[_K_M_ANCHOR] to _fx_ui_word_back(t, _fx_ui_ahead(t, c))
+          set m[_K_M_CARET] to _fx_ui_word_ahead(t, m[_K_M_ANCHOR])
+        end
+        if u[_K_U_CLICKS] >= 3
+          set m[_K_M_ANCHOR] to 0
+          set m[_K_M_CARET] to length(t)
+          if many
+            set m[_K_M_ANCHOR] to _fx_ui_edge(u, t, c, wide, face, size, 0)
+            set m[_K_M_CARET] to _fx_ui_edge(u, t, c, wide, face, size, 1)
+          end
+        end
+      else
+        if u[_K_U_CLICKS] < 2 and u[_K_U_FREED] is 0
+          set m[_K_M_CARET] to c
+        end
+      end
+      set m[_K_M_START] to u[_K_U_NOW]
+      set m[_K_M_WISHX] to 0
+      set m[_K_M_WAY] to 0
+      set u[_K_U_PRESSED] to 0
+      _fx_ui_again(u)
+    end
+    set fresh to _fx_text(_fx_ui_edit(u, m, t, wide, face, size))
+    if fresh is not t
+      set t to fresh
+      _fx_ui_again(u)
+    end
+    if hidden
+      # what is not shown is not given away either
+      set u[_K_U_COPY] to 0
+    end
+  else
+    set m[_K_M_OPEN] to 0
+    set m[_K_M_ANCHOR] to m[_K_M_CARET]
+  end
+  set words to u[_K_U_WORDS]
+  # the label stays with the memory, as the node shows the text
+  set words[i] to t
+  _fx_ui_word2(u, i, hint)
+  _fx_keep_text(m, _K_M_PICTURE, _fx_text(label))
+  _fx_ui_put(u, i, _K_A, m[_K_M_CARET])
+  _fx_ui_put(u, i, _K_B, m[_K_M_ANCHOR])
+  _fx_ui_put(u, i, _K_D, hidden)
+  if many
+    set lines to 0
+    if m[_K_M_W] > 0
+      set lines to _fx_ui_line_of(u, t, length(t), wide, face, size) + 1
+    else
+      _fx_ui_again(u)
+    end
+    set m[_K_M_FULLH] to lines * high + _fx_ui_px(u, 14)
+    set m[_K_M_INNERH] to m[_K_M_H]
+    if m[_K_M_CARET] is not before
+      # the caret stays in sight
+      set k to _fx_ui_line_of(u, t, m[_K_M_CARET], wide, face, size)
+      if k * high < m[_K_M_SCROLL]
+        set m[_K_M_SCROLL] to k * high
+      end
+      if (k + 1) * high + _fx_ui_px(u, 14) > m[_K_M_SCROLL] + m[_K_M_H]
+        set m[_K_M_SCROLL] to (k + 1) * high + _fx_ui_px(u, 14) - m[_K_M_H]
+      end
+    end
+    set m[_K_M_SCROLL] to max(0, min(m[_K_M_SCROLL], m[_K_M_FULLH] - m[_K_M_INNERH]))
+    _fx_ui_put(u, i, _K_C, m[_K_M_SCROLL])
+  else
+    # a text longer than the field moves so that the caret can be seen
+    set shown to t
+    set at to m[_K_M_CARET]
+    if hidden
+      set shown to _fx_text(_fx_ui_dots(t, 0, length(t)))
+      set at to length(_fx_text(_fx_ui_dots(t, 0, at)))
+    end
+    set room to max(10, m[_K_M_W] - edge * 2)
+    set x to _fx_pt_wide(face, size, shown, 0, at) / 64
+    set all_ to _fx_pt_wide(face, size, shown, 0, length(shown)) / 64
+    if u[_K_U_FOCUS] is not id
+      set m[_K_M_FROM] to 0
+    else
+      if x < m[_K_M_FROM]
+        set m[_K_M_FROM] to x
+      end
+      if x > m[_K_M_FROM] + room - 2
+        set m[_K_M_FROM] to x - room + 2
+      end
+      set m[_K_M_FROM] to max(0, min(m[_K_M_FROM], all_ - room + 2))
+    end
+    _fx_ui_put(u, i, _K_C, m[_K_M_FROM])
+  end
+  return t
+end
+to _fx_ui_submitted with u
+  return u[_K_U_SUBMITTED] is _fx_ui_id(u, u[_K_U_THING])
+end
+
+to _fx_ui_draw_field with u board n i b fade state
+  set x to n[b + _K_X]
+  set y to n[b + _K_Y]
+  set w to n[b + _K_W]
+  set h to n[b + _K_H]
+  set radius to n[b + _K_RADIUS]
+  set back to _fx_ui_colour(u, _K_T_FIELD) + 1
+  if n[b + _K_BACK] is not 0
+    set back to n[b + _K_BACK]
+  end
+  _fx_pt_round_box(board, x, y, w, h, radius, _fx_ui_tone(back, fade))
+  set has to _and(state, 256) > 0
+  if has
+    _fx_pt_frame(board, x, y, w, h, radius, max(1, _fx_ui_px(u, 2)), _fx_ui_tone(_fx_ui_colour(u, _K_T_ACCENT) + 1, fade))
+  else
+    set line_ to _fx_ui_blend(_fx_ui_colour(u, _K_T_LINE), _fx_ui_colour(u, _K_T_DIM), _and(state, 127) / 2)
+    _fx_pt_frame(board, x, y, w, h, radius, max(1, _fx_ui_px(u, 1)), _fx_ui_tone(line_ + 1, fade))
+  end
+  # inside, whatever else cuts it off
+  set c3 to board[3]
+  set c4 to board[4]
+  set c5 to board[5]
+  set c6 to board[6]
+  set edge to _fx_ui_px(u, 10)
+  _fx_pt_clip(board, max(c3, x + edge - 2), max(c4, y + 2), min(c5, x + w - edge + 2) - max(c3, x + edge - 2), min(c6, y + h - 2) - max(c4, y + 2))
+  set words to u[_K_U_WORDS]
+  set words2 to u[_K_U_WORDS2]
+  set t to _fx_text(words[i])
+  set face to n[b + _K_FACE] - 1
+  set size to n[b + _K_SIZE]
+  set high to _fx_ui_line_high(n, b)
+  set ink to _fx_ui_tone(n[b + _K_INK], fade)
+  set select to _fx_ui_tone(_fx_ui_colour(u, _K_T_SELECT) + 1, fade)
+  set caret to n[b + _K_A]
+  set anchor to n[b + _K_B]
+  if has is 0
+    set anchor to caret
+  end
+  set x to x + edge
+  if n[b + _K_DRAW] is 8
+    set y to y + (h - high) / 2
+    if n[b + _K_D]
+      set caret to length(_fx_text(_fx_ui_dots(t, 0, caret)))
+      set anchor to length(_fx_text(_fx_ui_dots(t, 0, anchor)))
+      set t to _fx_text(_fx_ui_dots(t, 0, length(t)))
+    end
+    if length(t) is 0
+      _fx_ui_line(board, x, y, high, words2[i], 0, length(_fx_text(words2[i])), face, size, _fx_ui_tone(_fx_ui_colour(u, _K_T_DIM) + 1, fade))
+    end
+    _fx_ui_draw_line(u, board, x - n[b + _K_C], y, high, t, 0, length(t), face, size, ink, select, caret, anchor, _and(state, 512))
+  else
+    set y to y + _fx_ui_px(u, 7) - n[b + _K_C]
+    set wide to max(20, w - _fx_ui_px(u, 28))
+    set out to u[_K_U_LINES]
+    set at to 0
+    if length(t) is 0
+      _fx_ui_line(board, x, y, high, words2[i], 0, length(_fx_text(words2[i])), face, size, _fx_ui_tone(_fx_ui_colour(u, _K_T_DIM) + 1, fade))
+    end
+    while at <= length(t) and y < c6
+      _fx_ui_break(u, t, at, wide, face, size)
+      set end_ to out[0]
+      set next to out[1]
+      if y + high > c4
+        set show to _and(state, 512)
+        if caret < at or caret >= next
+          set show to 0
+        end
+        _fx_ui_draw_line(u, board, x, y, high, t, at, end_, face, size, ink, select, caret, anchor, show)
+      end
+      set y to y + high
+      set at to next
+    end
+  end
+  _fx_pt_clip(board, c3, c4, c5 - c3, c6 - c4)
+  return 0
+end
+# One line of a field: what is selected of it, its letters, the caret.
+to _fx_ui_draw_line with u board x y high t from_ to_ face size ink select caret anchor show
+  set a to max(from_, min(caret, anchor))
+  set z to min(to_, max(caret, anchor))
+  if min(caret, anchor) < max(caret, anchor) and a <= z and min(caret, anchor) <= to_ and max(caret, anchor) >= from_
+    set x1 to x + _fx_pt_wide(face, size, t, from_, a) / 64
+    set x2 to x + _fx_pt_wide(face, size, t, from_, z) / 64
+    if max(caret, anchor) > to_
+      set x2 to x2 + size / 4
+    end
+    _fx_pt_box(board, x1, y, x2 - x1, high, select)
+  end
+  _fx_ui_line(board, x, y, high, t, from_, to_, face, size, ink)
+  if show
+    _fx_pt_box(board, x + _fx_pt_wide(face, size, t, from_, min(to_, caret)) / 64, y + 1, max(1, _fx_ui_px(u, 1)), high - 2, ink)
+  end
+  return 0
+end
+
+# ── wishes, for whoever runs the window ─────────────────────────────────
+to _fx_ui_state with u what
+  return u[what]
+end
+to _fx_ui_state_text with u what
+  if u[what] is 0
+    return ""
+  end
+  return _fx_text(u[what])
+end
+to _fx_ui_set with u what value
+  set u[what] to value
+  return 0
+end
+to _fx_ui_set_text with u what value
+  _fx_keep_text(u, what, _fx_text(value))
+  return 0
+end
+to _fx_ui_damage with u which
+  set d to u[_K_U_DAMAGE]
+  return d[which]
+end
+to _fx_ui_board with u
+  return u[_K_U_BOARD]
+end
+to _fx_ui_hash_of with u
+  return _fx_ui_mix(_fx_ui_id(u, u[_K_U_OPEN]), 6)
+end
+
+# ── what is in the window, as text ──────────────────────────────────────
+# Its label, for a field the one kept in its memory.
+to _fx_ui_label with u i
+  set n to u[_K_U_NODES]
+  if _and(n[i * _K_NODE + _K_FLAGS], _K_F_TEXTS)
+    set m to _fx_ui_mem(u, n[i * _K_NODE])
+    return _fx_text(m[_K_M_PICTURE])
+  end
+  set w to u[_K_U_WORDS]
+  if n[i * _K_NODE + _K_KIND] < 6 and length(_fx_text(w[i])) is 0
+    # a box that can be pressed is called what is written in it
+    set out to ""
+    set k to i + 1
+    while k < n[i * _K_NODE + _K_END] and length(out) < 200
+      if n[k * _K_NODE + _K_KIND] is 6
+        if length(out) > 0
+          set out to concat(out, " ")
+        end
+        set out to concat(out, _fx_text(w[k]))
+      end
+      set k to k + 1
+    end
+    return out
+  end
+  return _fx_text(w[i])
+end
+to _fx_ui_value with u i
+  set n to u[_K_U_NODES]
+  if _and(n[i * _K_NODE + _K_FLAGS], _K_F_TEXTS)
+    set w to u[_K_U_WORDS]
+    if n[i * _K_NODE + _K_D]
+      return _fx_ui_dots(w[i], 0, length(_fx_text(w[i])))
+    end
+    return _fx_text(w[i])
+  end
+  if _and(n[i * _K_NODE + _K_FLAGS], _K_F_ON)
+    return "on"
+  end
+  set w to u[_K_U_WORDS2]
+  return _fx_text(w[i])
+end
+# Is node i part of a control, which says it already?
+to _fx_ui_inside with u i
+  set n to u[_K_U_NODES]
+  set i to n[i * _K_NODE + _K_UP]
+  while i > 0
+    if n[i * _K_NODE + _K_ROLE] is not 0 and n[i * _K_NODE + _K_ROLE] is not 12
+      return 1
+    end
+    set i to n[i * _K_NODE + _K_UP]
+  end
+  return 0
+end
+# The next node from i on that says something, -1 for none. Hidden ones are left out.
+to _fx_ui_speaks with u i
+  set n to u[_K_U_NODES]
+  set low to _fx_ui_modal(u)
+  while i < u[_K_U_COUNT]
+    set b to i * _K_NODE
+    if i >= low and (n[b + _K_ROLE] is not 0 or (n[b + _K_KIND] is 6 and _fx_ui_inside(u, i) is 0))
+      return i
+    end
+    set i to i + 1
+  end
+  return 0 - 1
+end
+# All of it for a reader for the blind; how a line looks is in window-helper.mjs.
+to _fx_ui_tell with u
+  set n to u[_K_U_NODES]
+  set out to mklist(u[_K_U_COUNT] + 1)
+  set k to 0
+  set i to _fx_ui_speaks(u, 0)
+  while i >= 0
+    set b to i * _K_NODE
+    set role to max(0, n[b + _K_ROLE] - 1)
+    if n[b + _K_ROLE] is 0
+      set role to 1
+    end
+    set flags to n[b + _K_FLAGS]
+    set f to 0
+    if u[_K_U_FOCUS] is n[b]
+      set f to 1
+    end
+    if _and(flags, _K_F_FOCUS)
+      set f to f + 2
+    end
+    if _and(flags, _K_F_ON)
+      set f to f + 4
+    end
+    if _and(flags, _K_F_OFF)
+      set f to f + 8
+    end
+    if _and(flags, _K_F_CLICK)
+      set f to f + 16
+    end
+    set tab to chr(9)
+    set line_ to str(n[b]) + tab + "0" + tab + str(role) + tab + str(n[b + _K_X]) + tab + str(n[b + _K_Y]) + tab + str(n[b + _K_W]) + tab + str(n[b + _K_H]) + tab + str(f) + tab
+    set out[k] to line_ + _fx_text(_fx_ui_clean(_fx_ui_label(u, i), 0)) + tab + _fx_text(_fx_ui_clean(_fx_ui_value(u, i), 0))
+    set k to k + 1
+    set i to _fx_ui_speaks(u, i + 1)
+  end
+  set some to mklist(k)
+  set i to 0
+  while i < k
+    set some[i] to _fx_text(out[i])
+    set i to i + 1
+  end
+  return join(some, chr(10))
+end
+
+# ── between a pass and the screen ───────────────────────────────────────
+to _fx_ui_time with u now
+  set u[_K_U_NOW] to now
+  return 0
+end
+# In how many milliseconds something moves, -1 when nothing does.
+to _fx_ui_wake_in with u
+  return u[_K_U_WAKE]
+end
+to _fx_ui_shape with u
+  return u[_K_U_POINTER]
+end
+to _fx_ui_read_out with u
+  return u[_K_U_READER]
+end
+to _fx_ui_wide with u
+  return u[_K_U_W] * 100 / u[_K_U_SCALE]
+end
+to _fx_ui_high with u
+  return u[_K_U_H] * 100 / u[_K_U_SCALE]
+end
+to _fx_ui_scale with u
+  return u[_K_U_SCALE]
+end
+to _fx_ui_still with u on
+  set u[_K_U_STILL] to on
+  return 0
+end
+# What the program wished for since the last time; 0 when nothing. 1 paste, 2 close this
+# window, 3 close all, 4 full screen on, 5 off, 6 a file to open, 7 to save, 8 a folder,
+# 9 copy a text, 10 a title, 11 a note.
+to _fx_ui_take with u
+  if u[_K_U_WANTPASTE]
+    set u[_K_U_WANTPASTE] to 0
+    return 1
+  end
+  if u[_K_U_CLOSE]
+    return 1 + u[_K_U_CLOSE]
+  end
+  if u[_K_U_FULLSCREEN]
+    set k to u[_K_U_FULLSCREEN]
+    set u[_K_U_FULLSCREEN] to 0
+    return 3 + k
+  end
+  if u[_K_U_WANTFILE]
+    set k to u[_K_U_WANTFILE]
+    set u[_K_U_WANTFILE] to 0
+    return 5 + k
+  end
+  if u[_K_U_COPY] is not 0
+    _fx_keep_text(u, _K_U_REST, _fx_text(u[_K_U_COPY]))
+    set u[_K_U_COPY] to 0
+    return 9
+  end
+  if u[_K_U_TITLE] is not 0
+    _fx_keep_text(u, _K_U_REST, _fx_text(u[_K_U_TITLE]))
+    set u[_K_U_TITLE] to 0
+    return 10
+  end
+  if u[_K_U_NOTE] is not 0
+    _fx_keep_text(u, _K_U_REST, _fx_text(u[_K_U_NOTE]))
+    set u[_K_U_NOTE] to 0
+    return 11
+  end
+  return 0
+end
+to _fx_ui_taken with u
+  return _fx_text(u[_K_U_REST])
+end
+to _fx_ui_note_text with u
+  return _fx_text(u[_K_U_NOTETEXT])
+end
+to _fx_ui_want_copy with u text
+  _fx_keep_text(u, _K_U_COPY, _fx_text(text))
+  return 0
+end
+to _fx_ui_want_title with u text
+  _fx_keep_text(u, _K_U_TITLE, _fx_text(text))
+  return 0
+end
+to _fx_ui_want_note with u title text
+  _fx_keep_text(u, _K_U_NOTE, _fx_text(title))
+  _fx_keep_text(u, _K_U_NOTETEXT, _fx_text(text))
+  return 0
+end
+# 1 this window, 2 all of them
+to _fx_ui_want_close with u what
+  set u[_K_U_CLOSE] to what
+  return 0
+end
+to _fx_ui_want_full with u on
+  set u[_K_U_FULLSCREEN] to 2 - on
+  return 0
+end
+to _fx_ui_want_file with u what
+  set u[_K_U_WANTFILE] to what + 1
+  return 0
+end
+# The user wants to close the window. `stay` 1: it stays open.
+to _fx_ui_closing with u
+  return u[_K_U_CLOSING]
+end
+to _fx_ui_stay with u
+  set u[_K_U_CLOSING] to 0
+  _fx_ui_again(u)
+  return 0
+end
+to _fx_ui_has_file with u
+  if u[_K_U_HASFILE] is 0
+    return 0
+  end
+  return length(_fx_text(u[_K_U_FILE])) > 0
+end
+to _fx_ui_file with u
+  return _fx_text(u[_K_U_FILE])
+end
+to _fx_ui_all with u
+  set u[_K_U_ALL] to 1
+  return 0
+end
+
+# ── for tests ───────────────────────────────────────────────────────────
+# The node that says this, -1 for none.
+to _fx_ui_saying with u text
+  set i to _fx_ui_speaks(u, 0)
+  while i >= 0
+    if _fx_text(_fx_ui_label(u, i)) is _fx_text(text)
+      return i
+    end
+    set i to _fx_ui_speaks(u, i + 1)
+  end
+  return 0 - 1
+end
+to _fx_ui_middle_x with u i
+  return _fx_ui_get(u, i, _K_X) + _fx_ui_get(u, i, _K_W) / 2
+end
+to _fx_ui_middle_y with u i
+  return _fx_ui_get(u, i, _K_Y) + _fx_ui_get(u, i, _K_H) / 2
+end
+to _fx_ui_is_off with u i
+  return _and(_fx_ui_get(u, i, _K_FLAGS), _K_F_OFF) > 0
+end
+to _fx_ui_place with u i which
+  return _fx_ui_get(u, i, _K_X + which)
+end
+to _fx_ui_focus_label with u
+  set i to _fx_ui_index(u, u[_K_U_FOCUS])
+  if i < 0 or u[_K_U_FOCUS] is 0
+    return ""
+  end
+  return _fx_ui_label(u, i)
+end
+to _fx_ui_all_closed with u
+  return u[_K_U_CLOSE] is 2
+end
+# Light or dark, when the program says so; what it changed itself stays until then.
+to _fx_ui_dark with u on
+  if u[_K_U_GONE] is not on + 1
+    set u[_K_U_GONE] to on + 1
+    _fx_ui_theme(u, on)
+    # this pass began in the other colours
+    _fx_ui_again(u)
+  end
+  return 0
+end
+
+# ── looks of some things ────────────────────────────────────────────────
+to _fx_ui_or_card with u
+  _fx_ui_or_pad(u, 16, 14)
+  _fx_ui_or_px(u, _K_GAP, 10)
+  _fx_ui_or_px(u, _K_RADIUS, 10)
+  _fx_ui_or(u, _K_BACK, _fx_ui_colour(u, _K_T_PANEL) + 1)
+  _fx_ui_or(u, _K_LINE, _fx_ui_colour(u, _K_T_LINE) + 1)
+  return 0
+end
+to _fx_ui_or_heading with u
+  _fx_ui_or_px(u, _K_SIZE, 20)
+  _fx_ui_or(u, _K_FACE, 2)
+  return 0
+end
+to _fx_ui_badge with u text
+  _fx_ui_or_pad(u, 8, 2)
+  _fx_ui_or_px(u, _K_RADIUS, 20)
+  _fx_ui_or_px(u, _K_SIZE, 12)
+  _fx_ui_or(u, _K_FACE, 2)
+  _fx_ui_or(u, _K_BACK, _fx_ui_colour(u, _K_T_ACCENT) + 1)
+  _fx_ui_or(u, _K_INK, _fx_ui_colour(u, _K_T_ONACCENT) + 1)
+  _fx_ui_flag(u, _K_F_NOWRAP)
+  return _fx_ui_text(u, text)
+end
+# The first letters of a name on a disc whose colour comes from the name.
+to _fx_ui_avatar with u name
+  set t to _fx_text(name)
+  set size to 36
+  _fx_ui_or(u, _K_WMODE, 2)
+  _fx_ui_or_px(u, _K_WVAL, size)
+  _fx_ui_or(u, _K_HMODE, 2)
+  _fx_ui_or_px(u, _K_HVAL, size)
+  _fx_ui_or_px(u, _K_RADIUS, 200)
+  set colours to [2450411, 1475420, 12939008, 9133302, 13378090, 1010824, 12326040, 5195493]
+  _fx_ui_or(u, _K_BACK, colours[_fx_ui_hash(7, t) % 8] + 1)
+  _fx_ui_or(u, _K_INK, 16777216)
+  _fx_ui_or(u, _K_FACE, 2)
+  _fx_ui_or(u, _K_ALIGN, 2)
+  _fx_ui_or(u, _K_JUSTIFY, 2)
+  _fx_ui_or(u, _K_ROLE, 11)
+  set i to _fx_ui_open(u, 1)
+  _fx_ui_name(u, i, t)
+  set letters to ""
+  for each part in split(t, " ")
+    set p to _fx_text(part)
+    if length(p) > 0 and length(letters) < 3
+      set letters to concat(letters, upper(substr(p, 0, _fx_ui_ahead(p, 0))))
+    end
+  end
+  _fx_ui_node(u, 6, letters)
+  _fx_ui_done(u)
+  set u[_K_U_THING] to i
+  return i
+end

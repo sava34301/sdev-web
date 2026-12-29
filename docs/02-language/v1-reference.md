@@ -2,6 +2,9 @@
 
 ## Complete Documentation, Tutorial & Reference Guide
 
+> Records, choices, `match` with types, traits, declared failures, `test` blocks, tasks and channels
+> are in v1 as well: see [Records, Tests & Tasks in v1 and `!#ai`](records-in-v1-and-ai.md).
+
 ---
 
 ## Table of Contents

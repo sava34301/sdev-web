@@ -1,0 +1,12 @@
+syntax = "proto2";
+package old;
+message Old {
+  required int32 id = 1;
+  optional string name = 2 [default = "none"];
+  repeated int32 loose = 3;
+  repeated int32 tight = 4 [packed = true];
+  required Part part = 5;
+  extensions 100 to 199;
+}
+message Part { optional bool on = 1; }
+extend Old { optional int32 more = 100; }

@@ -1,8 +1,13 @@
-// Lightweight sdev formatter — reindents based on `::` opens and `;;` closes,
+// Lightweight sdev formatter — reindents based on `::` opens and `;;` closes (`{` and `}` in `!#ai` files),
 // trims trailing whitespace, normalises blank lines.
 
 export function formatSdev(code: string, indentSize = 2): string {
+  // v2 blocks end with `end`, not `;;`: the author's indentation is kept there
+  if (/^\s*#!sdev[ \t]+v2\b/.test(code)) {
+    return code.split('\n').map((l) => l.replace(/\s+$/, '')).join('\n').replace(/\n{3,}/g, '\n\n');
+  }
   const lines = code.split('\n');
+  const ai = /^\s*(?:\/\/[^\n]*\n\s*)*!#ai\b/.test(code);
   const indentUnit = ' '.repeat(indentSize);
   let depth = 0;
   const out: string[] = [];
@@ -23,12 +28,14 @@ export function formatSdev(code: string, indentSize = 2): string {
       }
       if (ch === '"' || ch === "'") { inStr = ch; continue; }
       if (ch === '/' && nx === '/') break;
-      if (ch === ':' && nx === ':') { opens++; i++; }
+      if (ai && ch === '{') opens++;
+      else if (ai && ch === '}') closes++;
+      else if (ch === ':' && nx === ':') { opens++; i++; }
       else if (ch === ';' && nx === ';') { closes++; i++; }
     }
 
     // If the line *starts* with closer(s), dedent first
-    const startCloses = trimmed.startsWith(';;') ? 1 : 0;
+    const startCloses = trimmed.startsWith(';;') || (ai && trimmed.startsWith('}')) ? 1 : 0;
     const localDepth = Math.max(0, depth - startCloses);
 
     if (trimmed === '') {

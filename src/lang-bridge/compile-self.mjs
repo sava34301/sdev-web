@@ -18,7 +18,9 @@
 // build produces compiles itself to the very same bytes (stage 2 == stage 3).
 
 import { DRIVER_BYTECODE_HEX, DRIVER_POOL_HEX } from './driver-artifact.mjs';
-import { applyFmath, writeBlobToMemory, readSliceFromMemory } from './seed-vm.mjs';
+import { expandWithLines } from './prelink.mjs';
+import { isExtended, lowerIfExtended } from './extended/index.mjs';
+import { applyFmath, writeBlobToMemory, readSliceFromMemory, thrownText } from './seed-vm.mjs';
 
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
@@ -53,7 +55,7 @@ export function setSeedLoader(fn) {
 // The seed binary is a static asset served from `public/wasm/`. It is never
 // imported — the browser fetches it by URL, Node reads it off disk at
 // runtime — so no bundler ever pulls the binary into a JS chunk.
-// Code area of the seed VM: CODE_BASE 0x1C000 .. HEAP_BASE 0x100000.
+// Code area of the seed VM: CODE_BASE 0x1C000 .. TEXT_BASE 0x100000.
 const CODE_MAX = 0x100000 - 0x1C000;
 
 const SEED_ASSET_PATH = '/wasm/sdev-seed' + '.wasm';
@@ -129,7 +131,14 @@ export async function compileWith(driver, userSrc, modules = null) {
   const codeBase = inst.exports.code_base();
   new Uint8Array(mem.buffer).set(driver.bytecode, codeBase);
   inst.exports.set_prog_len(driver.bytecode.length);
-  inst.exports.run();
+  try {
+    inst.exports.run();
+  } catch (e) {
+    // the compiler reports a mistake in the program with `throw`
+    const msg = thrownText(inst.exports, driver.stringPool.length);
+    if (msg === null) throw e;
+    compilerErr = compilerErr ? `${compilerErr}\n${msg}` : msg;
+  }
 
   if (compilerErr !== null) {
     throw new Error(compilerErr);
@@ -152,7 +161,16 @@ export async function compileWith(driver, userSrc, modules = null) {
 
 /** Compile SDEV source with the checked-in self-hosted compiler. */
 export async function compile(userSrc, modules = null) {
-  return compileWith(bakedDriver(), userSrc, modules);
+  await ensureNodeFs();
+  // Extended syntax becomes canonical v2 before the compiler reads it. Any other
+  // program reaches the compiler exactly as written.
+  const readModule = (path) => {
+    if (modules && Object.prototype.hasOwnProperty.call(modules, path)) return modules[path];
+    try { return nodeFs ? nodeFs.readFileSync(path, 'utf8') : ''; } catch { return ''; }
+  };
+  const flat = expandWithLines(userSrc, readModule);
+  const source = isExtended(flat.text, flat.lines) ? lowerIfExtended(flat.text, flat.lines, flat.library) : userSrc;
+  return compileWith(bakedDriver(), source, modules);
 }
 
 export default { compile, compileWith, bakedDriver };

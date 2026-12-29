@@ -216,13 +216,15 @@ to bench_compute with samples_ms
     set total to total + v
     set i to i + 1
   end
+  # List items carry no float kind for the compiler; samples are never
+  # negative, so fabs() reads each one back as a float unchanged.
   set i to 1
   while i < n
-    set key to sorted[i]
+    set key to fabs(sorted[i])
     set ins to i
     set j to i - 1
     while j >= 0
-      if sorted[j] > key
+      if fabs(sorted[j]) > key
         set sorted[j + 1] to sorted[j]
         set ins to j
         set j to j - 1
@@ -234,14 +236,14 @@ to bench_compute with samples_ms
     set i to i + 1
   end
   set mean to total / i2f(n)
-  set min_v to sorted[0]
-  set max_v to sorted[n - 1]
+  set min_v to fabs(sorted[0])
+  set max_v to fabs(sorted[n - 1])
   set i50 to f2i(ffloor(i2f(n - 1) * 0.5))
   set i95 to f2i(ffloor(i2f(n - 1) * 0.95))
   set i99 to f2i(ffloor(i2f(n - 1) * 0.99))
-  set p50 to sorted[i50]
-  set p95 to sorted[i95]
-  set p99 to sorted[i99]
+  set p50 to fabs(sorted[i50])
+  set p95 to fabs(sorted[i95])
+  set p99 to fabs(sorted[i99])
   set ops to 0
   if mean > 0.0
     set ops to f2i(fround(1000.0 / mean))

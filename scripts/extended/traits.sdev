@@ -1,0 +1,258 @@
+#!sdev v2
+# Traits: what a type can do, who implements it, and values of `any Trait`.
+
+trait Named
+  to name_of with self returns text
+end
+
+trait Speak can Named
+  to speak with self returns text
+  default to greet with self other: text returns text
+    return f"{self.name_of()} says {self.speak()} to {other}"
+  end
+end
+
+record Dog
+  name is text
+  loud is truth
+end
+record Cat
+  lives is number
+end
+choice Bird
+  Parrot with word: text
+  Owl
+end
+
+implement Named for Dog
+  to name_of with self
+    return self.name
+  end
+end
+implement Speak for Dog
+  to speak with self returns text
+    return if self.loud then "WOOF" else "woof"
+  end
+end
+implement Named for Cat
+  to name_of with self
+    return f"cat{self.lives}"
+  end
+end
+implement Speak for Cat
+  to speak with self
+    return "meow"
+  end
+  to greet with self other
+    return "(ignores " + other + ")"
+  end
+end
+implement Named for Bird
+  to name_of with self
+    return "bird"
+  end
+end
+implement Speak for Bird
+  to speak with self
+    return match self
+      Parrot w -> w
+      Owl -> "hoo"
+    end
+  end
+end
+implement Named for number
+  to name_of with self
+    return f"number {self}"
+  end
+end
+
+set rex to Dog("Rex", yep)
+say rex.speak() #= WOOF
+say rex.greet("Ann") #= Rex says WOOF to Ann
+say Cat(9).greet("Ann") #= (ignores Ann)
+say Owl.speak() #= hoo
+say Parrot("hi").greet("Bo") #= bird says hi to Bo
+say Speak.speak(rex) #= WOOF
+say Named.name_of(7) #= number 7
+
+# bounds
+to chorus of T with xs: list of T returns text where T can Speak
+  set out to ""
+  for each x in xs
+    set out += x.speak() + ";"
+  end
+  return out
+end
+say chorus([rex, Dog("Bit", nope)]) #= WOOF;woof;
+
+# different types in one list
+set animals: list of any Speak to [rex, Cat(3), Parrot("ahoy")]
+for each a in animals
+  say a.greet("all") #= Rex says WOOF to all | (ignores all) | bird says ahoy to all
+end
+to loudest with a: any Speak returns text
+  return a.name_of() + "!"
+end
+say loudest(rex) #= Rex!
+say loudest(animals[1]) #= cat3!
+set pet: any Speak to rex
+set pet to Cat(1)
+say pet.speak() #= meow
+say chorus(animals) #= WOOF;meow;ahoy;
+
+# methods without self belong to the type
+trait Measure can show
+  type Unit can show
+  to zero returns Self
+  to plus with self other: Self returns Self
+  to unit with self returns Unit
+end
+record Metres deriving show, order
+  n is decimal
+end
+implement Measure for Metres
+  type Unit is text
+  to zero
+    return Metres(0.0)
+  end
+  to plus with self other
+    return Metres(self.n + other.n)
+  end
+  to unit with self
+    return "m"
+  end
+end
+implement Measure for number
+  type Unit is number
+  to zero
+    return 0
+  end
+  to plus with self other
+    return self + other
+  end
+  to unit with self
+    return 1
+  end
+end
+to add_up of T with xs: list of T returns T where T can Measure
+  set out to T.zero()
+  for each x in xs
+    set out to out.plus(x)
+  end
+  return out
+end
+to unit_of of T with x: T returns T.Unit where T can Measure
+  return x.unit()
+end
+say add_up([Metres(1.5), Metres(2.0)]) #= Metres(n: 3.5)
+say add_up([1, 2, 3]) #= 6
+say Metres.zero() #= Metres(n: 0.0)
+say unit_of(Metres(1.0)) + "." #= m.
+say unit_of(5) + 1 #= 2
+
+# implementations for a whole family of types
+trait Describe
+  to describe with self returns text
+end
+implement Describe for number
+  to describe with self
+    return f"#{self}"
+  end
+end
+implement Describe for text
+  to describe with self
+    return f"'{self}'"
+  end
+end
+implement Describe for list of T where T can Describe
+  to describe with self
+    set out to ""
+    for each x in self
+      set out += "<" + x.describe() + ">"
+    end
+    return out
+  end
+end
+record Box of T
+  item is T
+end
+implement Describe for Box of T where T can Describe
+  to describe with self
+    return "box " + self.item.describe()
+  end
+end
+say [1, 2].describe() #= <#1><#2>
+say Box(["a"]).describe() #= box <'a'>
+say Box(Box(3)).describe() #= box box #3
+
+# a hand-written show, eq and order take the place of the derived ones
+record Version
+  major is number
+  note is text
+end
+implement show for Version
+  to show with self
+    return f"v{self.major}"
+  end
+end
+implement eq for Version
+  to eq with self other
+    return self.major is other.major
+  end
+end
+implement order for Version
+  to order with self other
+    return self.major - other.major
+  end
+end
+to top of T with a: T b: T returns T where T can order
+  if a < b
+    return b
+  end
+  return a
+end
+say top(Version(2, "x"), Version(3, "y")) #= v3
+say [Version(1, "")] #= [v1]
+say Version(1, "a") is Version(1, "b") #= 1
+say biggest_name(rex) #= Rex
+to biggest_name of T with x: T returns text where T can Named
+  return x.name_of()
+end
+
+# a method with its own type parameter, and one that can fail
+trait Holder
+  type Item
+  to change of B with self f: function from Item to B returns list of B
+  to first with self returns Item fails Empty
+end
+record Empty deriving show
+end
+implement Holder for Box of T
+  type Item is T
+  to change of B with self f
+    return [f(self.item)]
+  end
+  to first with self
+    return self.item
+  end
+end
+implement Holder for list of T
+  type Item is T
+  to change of C with self f: function from T to C returns list of C
+    return [f(x) for x in self]
+  end
+  to first with self
+    if length(self) is 0
+      fail Empty()
+    end
+    return self[0]
+  end
+end
+say Box(4).change(n => f"<{n}>") #= [<4>]
+say ["a", "bb"].change(s => length(s)) #= [1, 2]
+say ["q"].first() ?? "none" #= q
+attempt
+  say (["q"][5..]).first()? #= empty
+rescue Empty
+  say "empty"
+end

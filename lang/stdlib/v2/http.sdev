@@ -1,0 +1,1117 @@
+#!sdev v2
+# SDEV Standard Library: HTTP (v2) — ask web servers for things, and be one.
+#
+#   use "lang/stdlib/v2/http.sdev"
+#   to title_of with url: text returns text needs Http fails HttpError
+#     return Http.get(url)?.body
+#   end
+#
+#   to hello with r: Request returns Response
+#     return ok("Hello, " + r.part("name"))
+#   end
+#   serve(8080, [on_get("/hello/:name", hello)])
+#
+# A test needs no network: `provide Http.pretend(r => ok("hi"))`.
+# HTTP/2 where both sides know it, else HTTP/1.1; an address "h2c://…" asks for HTTP/2
+# without https (lang/stdlib/v2/http2.sdev). Secure addresses (https) work under
+# `sdev run`, in native Linux programs (lang/stdlib/v2/tls.sdev) and in a web page.
+
+record HttpError deriving show, eq
+  why is text
+end
+record Header deriving show, eq
+  name is text
+  value is text
+end
+
+# `address` is a whole address when asking, and "/path?a=1" when being asked.
+record Request deriving show, eq
+  method is text
+  address is text
+  headers is list of Header
+  body is text
+  parts is list of Header
+end
+
+# An open connection to whoever asked, for answers that go on for a while.
+record Stream
+  link is number
+  chunks is truth
+  rest is text
+  # its number when it shares an HTTP/2 connection, else 0
+  shared_as is number
+end
+
+record Response
+  status is number
+  headers is list of Header
+  body is text
+  feed is maybe (function from Stream)
+end
+
+record Route
+  method is text
+  pattern is text
+  answer is function from Request to Response
+end
+
+# ── text ────────────────────────────────────────────────────────────────
+to starts_with_ with s: text, start: text returns truth
+  if length(start) > length(s)
+    return false
+  end
+  return substr(s, 0, length(start)) is start
+end
+
+to header_in with headers: list of Header, name: text returns maybe text
+  set want to lower(name)
+  for each h in headers
+    if lower(h.name) is want
+      return Some(h.value)
+    end
+  end
+  return None
+end
+
+# Letters that may be in a header's name or a method.
+to is_token with s: text returns truth
+  if length(s) is 0
+    return false
+  end
+  for i in 0..length(s) - 1
+    set c to ord(s, i)
+    if c <= 32 or c >= 127 or contains("\"(),/:;<=>?@[\\]{}", chr(c))
+      return false
+    end
+  end
+  return true
+end
+
+# No line breaks: one inside a header or an address could smuggle in another.
+to is_line with s: text returns truth
+  if contains(s, chr(13)) or contains(s, chr(10)) or contains(s, chr(0))
+    return false
+  end
+  return true
+end
+
+to hex_digit with c: number returns number
+  if c >= 48 and c <= 57
+    return c - 48
+  end
+  if c >= 97 and c <= 102
+    return c - 87
+  end
+  if c >= 65 and c <= 70
+    return c - 55
+  end
+  return 0 - 1
+end
+
+# "a%20b" → "a b"; in a form "+" is a space too.
+to web_decode with s: text, form: truth returns text
+  if not contains(s, "%") and not contains(s, "+")
+    return s
+  end
+  set out: list of text to []
+  set i to 0
+  set from_ to 0
+  while i < length(s)
+    set c to ord(s, i)
+    set step to 1
+    set new_ to ""
+    if c is 43 and form
+      set new_ to " "
+    end
+    if c is 37 and i + 2 < length(s)
+      set a to hex_digit(ord(s, i + 1))
+      set b to hex_digit(ord(s, i + 2))
+      if a >= 0 and b >= 0
+        set new_ to chr(a * 16 + b)
+        set step to 3
+      end
+    end
+    if length(new_) > 0
+      set out to out + [substr(s, from_, i - from_), new_]
+      set from_ to i + step
+    end
+    set i to i + step
+  end
+  set out to out + [substr(s, from_, length(s) - from_)]
+  return join(out, "")
+end
+
+# "a b" → "a%20b", for putting text into an address.
+to web_encode with s: text returns text
+  set out: list of text to []
+  set digits to "0123456789ABCDEF"
+  if length(s) is 0
+    return ""
+  end
+  for i in 0..length(s) - 1
+    set c to ord(s, i)
+    if (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c is 45 or c is 46 or c is 95 or c is 126
+      set out to out + [chr(c)]
+    else
+      set out to out + ["%" + substr(digits, c / 16, 1) + substr(digits, c % 16, 1)]
+    end
+  end
+  return join(out, "")
+end
+
+# One value from "a=1&b=2".
+to web_field with s: text, name: text returns maybe text
+  for each pair in split(s, "&")
+    set at to find(pair, "=")
+    set key to pair
+    set value to ""
+    if at >= 0
+      set key to substr(pair, 0, at)
+      set value to substr(pair, at + 1, length(pair) - at - 1)
+    end
+    if web_decode(key, true) is name and length(pair) > 0
+      return Some(web_decode(value, true))
+    end
+  end
+  return None
+end
+
+# ── what a request and a response can tell ──────────────────────────────
+trait WebMessage
+  # a header, however its name is written
+  to header with self, name: text returns maybe text
+end
+implement WebMessage for Request
+  to header with self, name
+    return header_in(self.headers, name)
+  end
+end
+implement WebMessage for Response
+  to header with self, name
+    return header_in(self.headers, name)
+  end
+end
+
+trait WebRequest
+  to path with self returns text
+  # a value after the "?" of the address
+  to query with self, name: text returns maybe text
+  # a field of a form that was sent
+  to field with self, name: text returns maybe text
+  # what stood in the place of ":name" in the route
+  to part with self, name: text returns text
+end
+implement WebRequest for Request
+  to path with self
+    set at to find(self.address, "?")
+    if at < 0
+      return self.address
+    end
+    return substr(self.address, 0, at)
+  end
+  to query with self, name
+    set at to find(self.address, "?")
+    if at < 0
+      return None
+    end
+    return web_field(substr(self.address, at + 1, length(self.address) - at - 1), name)
+  end
+  to field with self, name
+    return web_field(self.body, name)
+  end
+  to part with self, name
+    return header_in(self.parts, name) ?? ""
+  end
+end
+
+# ── making requests and responses ───────────────────────────────────────
+to request with method: text, address: text returns Request
+  return Request(method, address, [], "", [])
+end
+to answer with status: number, kind: text, body: text returns Response
+  return Response(status, [Header("Content-Type", kind)], body, None)
+end
+to ok with body: text returns Response
+  return answer(200, "text/plain; charset=utf-8", body)
+end
+to html with body: text returns Response
+  return answer(200, "text/html; charset=utf-8", body)
+end
+to json_text with body: text returns Response
+  return answer(200, "application/json", body)
+end
+to not_found returns Response
+  return answer(404, "text/plain; charset=utf-8", "There is nothing here.")
+end
+to redirect with address: text returns Response
+  return Response(303, [Header("Location", address)], "", None)
+end
+# An answer that goes on: `feed` gets the open connection.
+to streaming with kind: text, feed: function from Stream returns Response
+  return Response(200, [Header("Content-Type", kind)], "", Some(feed))
+end
+# Events for a page's EventSource: `feed` calls `out.event("…")`.
+to events with feed: function from Stream returns Response
+  return Response(200, [Header("Content-Type", "text/event-stream"), Header("Cache-Control", "no-cache")], "", Some(feed))
+end
+
+to status_words with status: number returns text
+  return match status
+    101 -> "Switching Protocols"
+    200 -> "OK"
+    201 -> "Created"
+    204 -> "No Content"
+    301 -> "Moved Permanently"
+    302 -> "Found"
+    303 -> "See Other"
+    304 -> "Not Modified"
+    307 -> "Temporary Redirect"
+    308 -> "Permanent Redirect"
+    400 -> "Bad Request"
+    401 -> "Unauthorized"
+    403 -> "Forbidden"
+    404 -> "Not Found"
+    405 -> "Method Not Allowed"
+    408 -> "Request Timeout"
+    409 -> "Conflict"
+    413 -> "Content Too Large"
+    429 -> "Too Many Requests"
+    431 -> "Request Header Fields Too Large"
+    500 -> "Internal Server Error"
+    501 -> "Not Implemented"
+    503 -> "Service Unavailable"
+    else -> "Status " + str(status)
+  end
+end
+
+# ── reading ─────────────────────────────────────────────────────────────
+# `until` is the last moment to wait for, in the network's own milliseconds.
+to more_ with s: Stream, until: number returns truth
+  set got to _fx_net_read(s.link, until)
+  if length(got) is 0
+    return false
+  end
+  set s.rest to s.rest + got
+  return true
+end
+
+to why_ended with s: Stream returns text
+  set why to _fx_net_why(s.link)
+  if length(why) > 0
+    return why
+  end
+  return "the other side closed the connection too early"
+end
+
+to read_line with s: Stream, until: number returns text fails HttpError
+  set at to find(s.rest, chr(10))
+  while at < 0
+    if length(s.rest) > 16384
+      fail HttpError("a line is too long")
+    end
+    if not more_(s, until)
+      fail HttpError(why_ended(s))
+    end
+    set at to find(s.rest, chr(10))
+  end
+  set line to substr(s.rest, 0, at)
+  set s.rest to substr(s.rest, at + 1, length(s.rest) - at - 1)
+  if length(line) > 0 and ord(line, length(line) - 1) is 13
+    return substr(line, 0, length(line) - 1)
+  end
+  return line
+end
+
+to read_headers with s: Stream, until: number returns list of Header fails HttpError
+  set out: list of Header to []
+  set size to 0
+  while true
+    set line to read_line(s, until)?
+    if length(line) is 0
+      return out
+    end
+    set size to size + length(line)
+    if length(out) >= 100 or size > 65536
+      fail HttpError("there are too many headers")
+    end
+    set at to find(line, ":")
+    if at < 1
+      fail HttpError("a header has no name")
+    end
+    set name to substr(line, 0, at)
+    if not is_token(name)
+      fail HttpError("a header has a name that is not allowed")
+    end
+    set out to out + [Header(name, trim(substr(line, at + 1, length(line) - at - 1)))]
+  end
+  return out
+end
+
+to read_bytes with s: Stream, n: number, until: number returns text fails HttpError
+  set pieces: list of text to []
+  set have to 0
+  while have < n
+    if length(s.rest) is 0
+      if not more_(s, until)
+        fail HttpError(why_ended(s))
+      end
+    end
+    set k to min(length(s.rest), n - have)
+    if k is length(s.rest)
+      set pieces to pieces + [s.rest]
+      set s.rest to ""
+    else
+      set pieces to pieces + [substr(s.rest, 0, k)]
+      set s.rest to substr(s.rest, k, length(s.rest) - k)
+    end
+    set have to have + k
+  end
+  return join(pieces, "")
+end
+
+# The size of the next chunk; 0 is the last one.
+to read_chunk_size with s: Stream, until: number returns number fails HttpError
+  set line to read_line(s, until)?
+  set at to find(line, ";")
+  if at >= 0
+    set line to substr(line, 0, at)
+  end
+  set line to trim(line)
+  if length(line) is 0 or length(line) > 7
+    fail HttpError("a chunk has no proper size")
+  end
+  set n to 0
+  for i in 0..length(line) - 1
+    set d to hex_digit(ord(line, i))
+    if d < 0
+      fail HttpError("a chunk has no proper size")
+    end
+    set n to n * 16 + d
+  end
+  return n
+end
+
+# How the body is sent: -1 in chunks, -2 not said, or its length.
+to body_length with headers: list of Header returns number fails HttpError
+  set said to 0 - 2
+  set chunked to false
+  for each h in headers
+    set name to lower(h.name)
+    if name is "transfer-encoding"
+      if lower(h.value) is not "chunked" or chunked
+        fail HttpError("it is sent in a way this program does not know: " + h.value)
+      end
+      set chunked to true
+    end
+    if name is "content-length"
+      set n to int(h.value)
+      if str(n) is not h.value or n < 0 or length(h.value) > 9
+        fail HttpError("its length is not a proper number")
+      end
+      if said is not 0 - 2 and said is not n
+        fail HttpError("it gives two different lengths")
+      end
+      set said to n
+    end
+  end
+  if chunked
+    if said is not 0 - 2
+      fail HttpError("it gives both a length and chunks")
+    end
+    return 0 - 1
+  end
+  return said
+end
+
+to read_chunks with s: Stream, most: number, until: number returns text fails HttpError
+  set pieces: list of text to []
+  set size to 0
+  set n to read_chunk_size(s, until)?
+  while n > 0
+    set size to size + n
+    if size > most
+      fail HttpError("it is too long")
+    end
+    set pieces to pieces + [read_bytes(s, n, until)?]
+    if length(read_line(s, until)?) > 0
+      fail HttpError("a chunk is longer than it says")
+    end
+    set n to read_chunk_size(s, until)?
+  end
+  read_headers(s, until)?
+  return join(pieces, "")
+end
+
+# ── asking ──────────────────────────────────────────────────────────────
+record WebAddress deriving show, eq
+  secure is truth
+  host is text
+  port is number
+  target is text
+  # HTTP/2 without https: "h2c://"
+  bare_two is truth
+end
+
+to read_address with url: text returns WebAddress fails HttpError
+  set secure to false
+  set rest to url
+  if starts_with_(lower(url), "http://")
+    set rest to substr(url, 7, length(url) - 7)
+  else if starts_with_(lower(url), "https://")
+    set secure to true
+    set rest to substr(url, 8, length(url) - 8)
+  else if starts_with_(lower(url), "h2c://")
+    set rest to substr(url, 6, length(url) - 6)
+  else
+    fail HttpError("an address starts with http:// or https://")
+  end
+  if not is_line(url) or contains(url, " ")
+    fail HttpError("an address has no spaces — use web_encode for the parts that do")
+  end
+  set at to find(rest, "#")
+  if at >= 0
+    set rest to substr(rest, 0, at)
+  end
+  set end_ to length(rest)
+  for each mark in ["/", "?"]
+    set at to find(rest, mark)
+    if at >= 0 and at < end_
+      set end_ to at
+    end
+  end
+  set host to substr(rest, 0, end_)
+  set target to substr(rest, end_, length(rest) - end_)
+  if not starts_with_(target, "/")
+    set target to "/" + target
+  end
+  if contains(host, "@")
+    fail HttpError("an address must not hold a name and a password")
+  end
+  set port to if secure then 443 else 80
+  set at to find(host, ":")
+  if at >= 0
+    set digits to substr(host, at + 1, length(host) - at - 1)
+    set port to int(digits)
+    if str(port) is not digits or port < 1 or port > 65535
+      fail HttpError("the port must be a number from 1 to 65535")
+    end
+    set host to substr(host, 0, at)
+  end
+  if length(host) is 0
+    fail HttpError("the address does not say which computer")
+  end
+  return WebAddress(secure, host, port, target, starts_with_(lower(url), "h2c://"))
+end
+
+to write_head with first: text, headers: list of Header returns text fails HttpError
+  set out to [first]
+  for each h in headers
+    if not is_token(h.name) or not is_line(h.value)
+      fail HttpError("the header " + h.name + " has signs that are not allowed")
+    end
+    set out to out + [h.name + ": " + h.value]
+  end
+  return join(out + ["", ""], chr(13) + chr(10))
+end
+
+# Sends a request and reads the answer up to its body.
+record Answer_
+  status is number
+  headers is list of Header
+  wire is Stream
+  length is number
+end
+
+to site_name with a: WebAddress returns text
+  if a.port is (if a.secure then 443 else 80)
+    return a.host
+  end
+  return a.host + ":" + str(a.port)
+end
+
+to ask_ with r: Request, a: WebAddress, until: number returns Answer_ fails HttpError
+  return ask_on(r, a, _fx_net_open(a.host, a.port, if a.secure then 1 else 0), until)?
+end
+
+to ask_on with r: Request, a: WebAddress, link: number, until: number returns Answer_ fails HttpError
+  errdefer _fx_net_close(link)
+  if not is_token(r.method)
+    fail HttpError("the method must be a word such as GET")
+  end
+  set headers to r.headers
+  if r.header("Host") is None
+    set headers to [Header("Host", site_name(a))] + headers
+  end
+  if r.header("User-Agent") is None
+    set headers to headers + [Header("User-Agent", "sdev")]
+  end
+  if r.header("Accept") is None
+    set headers to headers + [Header("Accept", "*/*")]
+  end
+  if r.header("Connection") is None
+    set headers to headers + [Header("Connection", "close")]
+  end
+  if (length(r.body) > 0 or r.method is "POST" or r.method is "PUT") and r.header("Content-Length") is None
+    set headers to headers + [Header("Content-Length", str(length(r.body)))]
+  end
+  set head to write_head(r.method + " " + a.target + " HTTP/1.1", headers)?
+  set s to Stream(link, false, "", 0)
+  if length(_fx_net_why(s.link)) > 0
+    fail HttpError("could not reach " + a.host + ": " + _fx_net_why(s.link))
+  end
+  if _fx_net_write(s.link, head + r.body) is 0
+    fail HttpError(why_ended(s))
+  end
+  set status to 100
+  set got: list of Header to []
+  while status >= 100 and status < 200 and status is not 101
+    set line to read_line(s, until)?
+    if not starts_with_(line, "HTTP/1.") or length(line) < 12
+      fail HttpError("the answer is not HTTP/1.1")
+    end
+    set status to int(substr(line, 9, 3))
+    set got to read_headers(s, until)?
+  end
+  set n to body_length(got)?
+  if r.method is "HEAD" or status is 204 or status is 304
+    set n to 0
+  end
+  return Answer_(status, got, s, n)
+end
+
+to read_answer with a: Answer_, until: number returns text fails HttpError
+  if a.length is 0 - 1
+    return read_chunks(a.wire, 1000000000, until)?
+  end
+  if a.length >= 0
+    return read_bytes(a.wire, a.length, until)?
+  end
+  set wire to a.wire
+  set pieces to [wire.rest]
+  set wire.rest to ""
+  while more_(wire, until)
+    set pieces to pieces + [wire.rest]
+    set wire.rest to ""
+  end
+  if length(_fx_net_why(wire.link)) > 0
+    fail HttpError(why_ended(wire))
+  end
+  return join(pieces, "")
+end
+
+# A web page has no connections; its browser does all of this.
+to ask_browser with r: Request returns Response fails HttpError
+  set lines to [r.method, r.address]
+  for each h in r.headers
+    if not is_token(h.name) or not is_line(h.value)
+      fail HttpError("the header " + h.name + " has signs that are not allowed")
+    end
+    set lines to lines + [h.name + ": " + h.value]
+  end
+  set got to _fx_net_fetch(join(lines, "\n") + "\n\n" + r.body)
+  if not starts_with_(got, "+")
+    fail HttpError(substr(got, 1, length(got) - 1))
+  end
+  set s to Stream(0, false, substr(got, 1, length(got) - 1), 0)
+  set status to int(read_line(s, 0)?)
+  set headers to read_headers(s, 0)?
+  return Response(status, headers, s.rest, None)
+end
+
+# The address a "Location" header leads to.
+to follow_address with from_: WebAddress, place: text returns text
+  if starts_with_(lower(place), "http://") or starts_with_(lower(place), "https://")
+    return place
+  end
+  set site to if from_.secure then "https:" else if from_.bare_two then "h2c:" else "http:"
+  if starts_with_(place, "//")
+    return site + place
+  end
+  set site to f"{site}//{from_.host}:{from_.port}"
+  if starts_with_(place, "/")
+    return site + place
+  end
+  set at to length(from_.target)
+  set q to find(from_.target, "?")
+  if q >= 0
+    set at to q
+  end
+  while at > 0 and ord(from_.target, at - 1) is not 47
+    set at to at - 1
+  end
+  return site + substr(from_.target, 0, at) + place
+end
+
+# ── HTTP/2 ──────────────────────────────────────────────────────────────
+# Headers as HTTP/2 wants them: small letters, and nothing about the connection.
+to heads_for_two with first: list of text, headers: list of Header returns list of text fails HttpError
+  set out to first
+  for each h in headers
+    set name to lower(h.name)
+    if not is_token(h.name) or not is_line(h.value)
+      fail HttpError("the header " + h.name + " has signs that are not allowed")
+    end
+    if name is not "host" and name is not "connection" and name is not "keep-alive" and name is not "proxy-connection" and name is not "transfer-encoding" and name is not "upgrade" and name is not "content-length"
+      set out to out + [name, trim(h.value)]
+    end
+  end
+  return out
+end
+
+to headers_from_two with got: list of text, first: number returns list of Header
+  set out: list of Header to []
+  set i to first
+  while i + 1 < length(got)
+    set out to out + [Header(got[i], got[i + 1])]
+    set i to i + 2
+  end
+  return out
+end
+
+# One request and its whole answer, whichever version the other side speaks. The body
+# of an answer that leads elsewhere may be left out.
+to exchange with r: Request, a: WebAddress, until: number returns Response fails HttpError
+  if not a.secure and not a.bare_two
+    return exchange_on(r, a, _fx_net_open(a.host, a.port, 0), until)?
+  end
+  if not is_token(r.method)
+    fail HttpError("the method must be a word such as GET")
+  end
+  set heads to heads_for_two([":method", r.method, ":scheme", if a.secure then "https" else "http", ":authority", r.header("Host") ?? site_name(a), ":path", a.target], r.headers)?
+  if r.header("User-Agent") is None
+    set heads to heads + ["user-agent", "sdev"]
+  end
+  if r.header("Accept") is None
+    set heads to heads + ["accept", "*/*"]
+  end
+  if length(r.body) > 0 or r.method is "POST" or r.method is "PUT"
+    set heads to heads + ["content-length", str(length(r.body))]
+  end
+  set again to r.method is "GET" or r.method is "HEAD" or r.method is "OPTIONS" or r.method is "PUT" or r.method is "DELETE"
+  for i in 1..3
+    set link to _fx_h2_join(a.host, a.port, a.secure, until)
+    if link < 0
+      return exchange_on(r, a, 0 - 1 - link, until)?
+    end
+    set got to _fx_h2_ask(link, heads, r.body, until)
+    if length(got[0]) is 0
+      return Response(int(got[1]), headers_from_two(got, 3), got[2], None)
+    end
+    # what they never looked at may be asked again; what may have happened only once
+    # the connection broke off, only when twice is as good as once
+    if got[0] is "no" or (got[0] is "gone" and (not again or i > 1))
+      fail HttpError(got[1])
+    end
+  end
+  fail HttpError("the other side takes no requests")
+end
+
+to exchange_on with r: Request, a: WebAddress, link: number, until: number returns Response fails HttpError
+  set got to ask_on(r, a, link, until)?
+  if leads_away(got.status) and length(header_in(got.headers, "Location") ?? "") > 0
+    _fx_net_close(link)
+    return Response(got.status, got.headers, "", None)
+  end
+  return Response(got.status, got.headers, read_and_close(got, until)?, None)
+end
+
+to leads_away with status: number returns truth
+  return status is 301 or status is 302 or status is 303 or status is 307 or status is 308
+end
+
+to send_request with r: Request returns Response fails HttpError
+  if _fx_net_kind() is 2
+    return ask_browser(r)?
+  end
+  set now to r
+  for i in 1..10
+    set until to _fx_net_in(60000)
+    set a to read_address(now.address)?
+    set got to exchange(now, a, until)?
+    set place to header_in(got.headers, "Location") ?? ""
+    set s to got.status
+    if leads_away(s) and length(place) > 0
+      set next to follow_address(a, place)
+      set b to read_address(next)?
+      if a.secure and not b.secure
+        fail HttpError("it leads from a secure address to one that is not: " + next)
+      end
+      set keep: list of Header to []
+      for each h in now.headers
+        # what proves who you are stays with the computer it was meant for
+        set name to lower(h.name)
+        if name is not "host" and (a.host is b.host and a.port is b.port or (name is not "authorization" and name is not "cookie"))
+          set keep to keep + [h]
+        end
+      end
+      if s < 304 and now.method is not "HEAD"
+        set now to Request("GET", next, [h for h in keep if not starts_with_(lower(h.name), "content-")], "", [])
+      else
+        set now to Request(now.method, next, keep, now.body, [])
+      end
+    else
+      return got
+    end
+  end
+  fail HttpError("it led from one address to another more than 10 times")
+end
+
+to read_and_close with a: Answer_, until: number returns text fails HttpError
+  defer _fx_net_close(a.wire.link)
+  return read_answer(a, until)?
+end
+
+service Http default Http.real
+  # any request; answers such as 404 are answers too, look at `status`
+  to send with r: Request returns Response fails HttpError
+  to get with address: text returns Response fails HttpError
+  to post with address: text, kind: text, body: text returns Response fails HttpError
+end
+layer Http.real for Http
+  to send with r
+    return send_request(r)?
+  end
+  to get with address
+    return send_request(request("GET", address))?
+  end
+  to post with address, kind, body
+    return send_request(Request("POST", address, [Header("Content-Type", kind)], body, []))?
+  end
+end
+# For tests: `reply` answers every request, and nothing leaves the program.
+layer Http.pretend for Http with reply: function from Request to Response
+  to send with r
+    return reply(r)
+  end
+  to get with address
+    return reply(request("GET", address))
+  end
+  to post with address, kind, body
+    return reply(Request("POST", address, [Header("Content-Type", kind)], body, []))
+  end
+end
+
+# ── answering ───────────────────────────────────────────────────────────
+to route with method: text, pattern: text, reply: function from Request to Response returns Route
+  return Route(method, pattern, reply)
+end
+to on_get with pattern: text, reply: function from Request to Response returns Route
+  return Route("GET", pattern, reply)
+end
+to on_post with pattern: text, reply: function from Request to Response returns Route
+  return Route("POST", pattern, reply)
+end
+
+# "/a/:x" and "/a/b" → what stood in the place of :x; "*rest" takes all that is left.
+to match_path with pattern: text, path: text returns maybe (list of Header)
+  set want to split(pattern, "/")
+  set have to split(path, "/")
+  set out: list of Header to []
+  if length(want) > length(have)
+    return None
+  end
+  for i in 0..length(want) - 1
+    set w to want[i]
+    if starts_with_(w, "*")
+      set left to [have[j] for j in i..length(have) - 1]
+      return Some(out + [Header(substr(w, 1, length(w) - 1), web_decode(join(left, "/"), false))])
+    end
+    if starts_with_(w, ":")
+      if length(have[i]) is 0
+        return None
+      end
+      set out to out + [Header(substr(w, 1, length(w) - 1), web_decode(have[i], false))]
+    else if web_decode(have[i], false) is not w
+      return None
+    end
+  end
+  if length(want) is not length(have)
+    return None
+  end
+  return Some(out)
+end
+
+# The answer the routes give, without any network: for tests.
+to respond with routes: list of Route, r: Request returns Response
+  set allowed: list of text to []
+  for each one in routes
+    if match_path(one.pattern, r.path()) is Some parts
+      if one.method is r.method or one.method is "*" or (r.method is "HEAD" and one.method is "GET")
+        return one.answer(Request(r.method, r.address, r.headers, r.body, parts + r.parts))
+      end
+      set allowed to allowed + [one.method]
+    end
+  end
+  if length(allowed) > 0
+    set no to answer(405, "text/plain; charset=utf-8", "This address does not take " + r.method + ".")
+    return Response(405, no.headers + [Header("Allow", join(allowed, ", "))], no.body, None)
+  end
+  return not_found()
+end
+
+trait WebStream
+  # false once the other side is gone
+  to send with self, piece: text returns truth
+  to event with self, data: text returns truth
+  to named_event with self, name: text, data: text returns truth
+end
+implement WebStream for Stream
+  to send with self, piece
+    if length(piece) is 0
+      return true
+    end
+    if self.shared_as > 0
+      return _fx_h2_piece(self.link, self.shared_as, piece) is 1
+    end
+    if not self.chunks
+      return _fx_net_write(self.link, piece) is 1
+    end
+    set line to chr(13) + chr(10)
+    return _fx_net_write(self.link, to_hex(length(piece)) + line + piece + line) is 1
+  end
+  to event with self, data
+    return self.send("data: " + join(split(replace(data, chr(13), ""), "\n"), "\ndata: ") + "\n\n")
+  end
+  to named_event with self, name, data
+    return self.send("event: " + replace(name, "\n", " ") + "\ndata: " + join(split(replace(data, chr(13), ""), "\n"), "\ndata: ") + "\n\n")
+  end
+end
+
+to to_hex with n: number returns text
+  set out to ""
+  set left to n
+  while left > 0
+    set out to substr("0123456789abcdef", left % 16, 1) + out
+    set left to left / 16
+  end
+  if length(out) is 0
+    return "0"
+  end
+  return out
+end
+
+to read_request with s: Stream, most: number, until: number returns Request fails HttpError
+  set line to read_line(s, until)?
+  set words to split(line, " ")
+  if length(words) is not 3 or not is_token(words[0]) or not starts_with_(words[2], "HTTP/1.")
+    fail HttpError("this is not an HTTP/1.1 request")
+  end
+  set headers to read_headers(s, until)?
+  set n to body_length(headers)?
+  if n > most
+    fail HttpError("it is too long")
+  end
+  if lower(header_in(headers, "Expect") ?? "") is "100-continue" and n is not 0
+    _fx_net_write(s.link, "HTTP/1.1 100 Continue" + chr(13) + chr(10) + chr(13) + chr(10))
+  end
+  set body to ""
+  if n is 0 - 1
+    set body to read_chunks(s, most, until)?
+  else if n > 0
+    set body to read_bytes(s, n, until)?
+  end
+  set target to words[1]
+  if not starts_with_(target, "/")
+    # a whole address is allowed here too
+    if starts_with_(lower(target), "http://")
+      set target to read_address(target)?.target
+    else if target is not "*"
+      fail HttpError("this is not an address")
+    end
+  end
+  return Request(words[0], target, headers, body, [Header("http", words[2])])
+end
+
+# false when it broke off; the visitor then sees that the end is missing.
+to feed_safely with feed: function from Stream, out: Stream returns truth
+  attempt
+    feed(out)
+    return true
+  rescue e
+    write_file("sdev:err", f"a stream broke off: {e}\n")
+    return false
+  end
+end
+
+to write_response with s: Stream, r: Response, head_only: truth, stay: truth returns truth fails HttpError
+  set headers: list of Header to []
+  for each h in r.headers
+    set name to lower(h.name)
+    if name is not "content-length" and name is not "transfer-encoding"
+      set headers to headers + [h]
+    end
+  end
+  set no_body to r.status is 101 or r.status is 204 or r.status is 304
+  if r.feed is Some
+    if not no_body
+      set headers to headers + [Header("Transfer-Encoding", "chunked"), Header("Connection", "close")]
+    end
+  else
+    if not no_body
+      set headers to headers + [Header("Content-Length", str(length(r.body)))]
+    end
+    set headers to headers + [Header("Connection", if stay then "keep-alive" else "close")]
+  end
+  set head to write_head(f"HTTP/1.1 {r.status} {status_words(r.status)}", headers)?
+  if r.feed is Some feed
+    if _fx_net_write(s.link, head) is 0 or head_only
+      return false
+    end
+    if no_body
+      feed_safely(feed, s)
+    else
+      set out to Stream(s.link, true, "", 0)
+      if not feed_safely(feed, out)
+        return false
+      end
+      _fx_net_write(s.link, "0" + chr(13) + chr(10) + chr(13) + chr(10))
+    end
+    return false
+  end
+  if head_only or no_body
+    return _fx_net_write(s.link, head) is 1 and stay
+  end
+  return _fx_net_write(s.link, head + r.body) is 1 and stay
+end
+
+to answer_safely with routes: list of Route, r: Request returns Response
+  attempt
+    return respond(routes, r)
+  rescue e
+    write_file("sdev:err", f"{r.method} {r.path()}: {e}\n")
+    return answer(500, "text/plain; charset=utf-8", "Something went wrong here.")
+  end
+end
+
+# Whoever speaks HTTP/2 says so at once.
+to speaks_two with s: Stream returns truth
+  set hello to "PRI * HTTP/2.0" + chr(13) + chr(10) + chr(13) + chr(10) + "SM" + chr(13) + chr(10) + chr(13) + chr(10)
+  set until to _fx_net_in(30000)
+  while length(s.rest) < 24 and starts_with_(hello, s.rest)
+    if not more_(s, until)
+      return false
+    end
+  end
+  if not starts_with_(s.rest, hello)
+    return false
+  end
+  set s.rest to substr(s.rest, 24, length(s.rest) - 24)
+  return true
+end
+
+# One visitor who asks many things at once: every request has a task of its own.
+to visit_two with link: number, rest: text, routes: list of Route
+  set all_ to _fx_h2_serve(link, rest)
+  defer _fx_h2_forget(all_)
+  together
+    set one to _fx_h2_next(all_)
+    while one > 0
+      set this to one
+      start answer_two(all_, this, routes)
+      set one to _fx_h2_next(all_)
+    end
+  end
+end
+
+to answer_two with all_: number, one: number, routes: list of Route
+  set whole to false
+  defer _fx_h2_done(all_, one, whole)
+  set got to _fx_h2_request(all_, one)
+  set r to Request(got[1], got[2], headers_from_two(got, 4), got[3], [Header("http", "HTTP/2.0")])
+  set status to int("0" + got[0])
+  set reply to if status > 0 then answer(status, "text/plain; charset=utf-8", status_words(status)) else answer_safely(routes, r)
+  if reply.status < 200
+    # such as an answer for a WebSocket, which needs a connection of its own
+    set reply to answer(501, "text/plain; charset=utf-8", status_words(501))
+  end
+  if starts_with_(lower(r.header("content-type") ?? ""), "application/grpc") and header_in(reply.headers, "grpc-status") is None and reply.status > 399
+    # who calls with gRPC (grpc.sdev) looks for a status of its own
+    set code to if reply.status is 404 then "12" else if reply.status is 503 then "14" else "2"
+    set reply to Response(200, [Header("content-type", "application/grpc"), Header("grpc-status", code), Header("grpc-message", status_words(reply.status))], "", None)
+  end
+  set whole to write_two(all_, one, reply, r.method is "HEAD") ?? write_two(all_, one, answer(500, "text/plain; charset=utf-8", "Something went wrong here."), r.method is "HEAD") ?? false
+end
+
+# false when the answer broke off.
+to write_two with all_: number, one: number, r: Response, head_only: truth returns truth fails HttpError
+  set heads to heads_for_two([":status", str(r.status)], r.headers)?
+  set no_body to r.status is 204 or r.status is 304
+  if r.feed is Some feed
+    set fine to _fx_h2_reply(all_, one, heads, "", head_only or no_body)
+    if head_only or no_body
+      return true
+    end
+    return feed_safely(feed, Stream(all_, true, "", one))
+  end
+  if not no_body
+    set heads to heads + ["content-length", str(length(r.body))]
+  end
+  set fine to _fx_h2_reply(all_, one, heads, if head_only or no_body then "" else r.body, true)
+  return true
+end
+
+# One visitor: request after request, until one of the two has had enough.
+to visit_ with link: number, routes: list of Route
+  defer _fx_net_close(link)
+  set s to Stream(link, false, "", 0)
+  if speaks_two(s)
+    visit_two(link, s.rest, routes)
+    return
+  end
+  set stay to true
+  while stay
+    # nothing more to read is how a visit normally ends
+    if length(s.rest) is 0 and not more_(s, _fx_net_in(30000))
+      return
+    end
+    attempt
+      set r to read_request(s, 10000000, _fx_net_in(30000))?
+      set wish to lower(r.header("Connection") ?? "")
+      set stay to r.part("http") is not "HTTP/1.0" and not contains(wish, "close")
+      set stay to write_response(s, answer_safely(routes, r), r.method is "HEAD", stay)?
+    rescue HttpError why
+      set stay to false
+      set status to match why
+        "it is too long" -> 413
+        "there are too many headers" -> 431
+        else -> 400
+      end
+      set no to write_response(s, answer(status, "text/plain; charset=utf-8", status_words(status)), false, false) ?? false
+    end
+  end
+end
+
+# Answers visitors from this computer until the program ends or the task is
+# cancelled. `serve_at("0.0.0.0", …)` lets other computers in too.
+to serve with port: number, routes: list of Route fails HttpError
+  serve_at("127.0.0.1", port, routes)?
+end
+to serve_at with address: text, port: number, routes: list of Route fails HttpError
+  set door to open_door(address, port)?
+  answer_door(door, routes)?
+end
+
+# The same in two steps, for a program that wants to know when it is ready:
+# port 0 takes any free one, and `door_port` tells which.
+to open_door with address: text, port: number returns number fails HttpError
+  set door to _fx_net_listen(address, port)
+  set why to _fx_net_why(door)
+  if length(why) > 0
+    fail HttpError(f"could not open port {port}: {why}")
+  end
+  return door
+end
+to door_port with door: number returns number
+  return _fx_net_port(door)
+end
+to answer_door with door: number, routes: list of Route fails HttpError
+  defer _fx_net_close(door)
+  together limit 200
+    set link to _fx_net_accept(door)
+    while link >= 0
+      start visit_(link, routes)
+      set link to _fx_net_accept(door)
+    end
+  end
+  fail HttpError(_fx_net_why(door))
+end

@@ -1,0 +1,161 @@
+#!sdev v2
+# Functions that promise a value and give one on every path. What must be
+# refused is in errors.mjs.
+
+to size with n: number returns text
+  if n > 100
+    return "big"
+  else if n > 10
+    return "middle"
+  else
+    return "small"
+  end
+end
+say size(500) + " " + size(50) + " " + size(5) #= big middle small
+
+to sign with n: number returns text
+  match n
+    0 -> return "zero"
+    1 | 2 if n > 1 -> return "two"
+    else ->
+      if n < 0
+        return "minus"
+      end
+      return "plus"
+    end
+  end
+end
+say sign(0) + " " + sign(2) + " " + sign(0 - 4) + " " + sign(9) #= zero two minus plus
+
+# an endless loop that only `return` leaves; the inner `break` is not its own
+to first_square_over with n: number returns number
+  set i to 0
+  while true
+    for each step in [1, 2, 3]
+      if step is 2
+        break
+      end
+      set i to i + 1
+    end
+    if i * i > n
+      return i * i
+    end
+  end
+end
+say first_square_over(50) #= 64
+
+to wait_for with n: number returns text
+  while true
+    set word to match n
+      0 -> return "done"
+      else -> "still " + text(n)
+    end
+    say word
+    set n to n - 1
+  end
+end
+say wait_for(2) #= still 2 | still 1 | done
+
+# either the loop runs or its `else` does
+to first_of with xs: list of text returns text
+  for each x in xs
+    return x
+  else
+    return "nobody"
+  end
+end
+say first_of(["Ana", "Ben"]) + " " + first_of([]) #= Ana nobody
+
+record TooBig deriving show
+  n is number
+end
+to checked with n: number returns number fails TooBig
+  if n > 9
+    fail TooBig(n)
+  end
+  return n
+end
+to safely with n: number returns text
+  attempt
+    return "got " + text(checked(n)?)
+  rescue TooBig m
+    return "too big: " + text(m)
+  end
+end
+say safely(3) #= got 3
+say safely(30) #= too big: 30
+
+to only_throws with n: number returns number
+  if n > 0
+    return n
+  end
+  throw "no answer"
+end
+attempt
+  say only_throws(0)
+rescue why
+  say why #= no answer
+end
+
+to unpacked with m: maybe text returns text
+  set Some v to m else return "empty"
+  return v
+end
+say unpacked(Some("full")) + " " + unpacked(None) #= full empty
+
+to both with n: number returns number
+  defer say "both is over"
+  together
+    set a to start checked_twice(n)
+    set b to start checked_twice(n + 1)
+    return a.join() + b.join()
+  end
+end
+to checked_twice with n: number returns number
+  return n * 2
+end
+say both(1) #= both is over | 6
+
+service Clock
+  to now returns number
+end
+layer Fixed for Clock
+  to now
+    return 7
+  end
+end
+to time_now returns number
+  provide Fixed
+    return Clock.now()
+  end
+end
+say time_now() #= 7
+
+to apply with f: function from number to text, n: number returns text
+  return f(n)
+end
+say apply(make with n
+  if n > 5
+    return "over"
+  end
+  return "under"
+end, 6) #= over
+
+# no promise, so these may end where they like
+to maybe_say with n: number
+  if n > 5
+    say "seen"
+    return
+  end
+end
+maybe_say(6) #= seen
+maybe_say(1)
+to run_it with f: function from number
+  f(2)
+end
+run_it(make with n
+  if n > 5
+    return
+  end
+  say n
+end) #= 2

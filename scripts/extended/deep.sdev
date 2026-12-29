@@ -1,0 +1,19 @@
+#!sdev v2
+# Many calls inside each other, also in tasks, and calls without an end (ledger 48)
+to down with n: number returns number
+  if n is 0
+    return 0
+  end
+  return down(n - 1) + 1
+end
+to forever with n: number returns number
+  return forever(n + 1) + 1
+end
+say down(100000)                          #= 100000
+say map_together([80000, 60000, 5], n => down(n))   #= [80000, 60000, 5]
+attempt
+  say map_together([1, 2, 3], n => if n is 2 then forever(1) else down(10))
+rescue e
+  say "caught " + e                       #= caught too many calls inside each other: a function probably calls itself without end
+end
+say sum(map_together([1000 * i for i in 1..60], n => down(n)))   #= 1830000

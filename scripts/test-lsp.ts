@@ -115,9 +115,29 @@ const edits = await request('textDocument/formatting', { textDocument: { uri: v2
 check('formatting returns one whole-file edit', Array.isArray(edits) && edits.length <= 1, true);
 if (edits.length) check('formatting keeps the program', /say "hi " \+ who/.test(edits[0].newText), true);
 
+// gaps (`todo`) are information, not mistakes
+const gapUri = 'file:///tmp/lsp-test/gap.sdev';
+const gapDiag = diagnosticsFor(gapUri);
+send({ method: 'textDocument/didOpen', params: { textDocument: { uri: gapUri, languageId: 'sdev', version: 1, text: '#!sdev v2\nto pay with hours: number returns number\n  return todo\nend\nsay pay(3)\n' } } });
+check('a gap is reported as information', (await gapDiag).params.diagnostics.map((d: any) => [d.severity, d.range.start.line + 1, d.message]), [[3, 3, 'still to do: a value of type number belongs here — these fit: hours']]);
+
+const typeUri = 'file:///tmp/lsp-test/type.sdev';
+const typeDiag = diagnosticsFor(typeUri);
+send({ method: 'textDocument/didOpen', params: { textDocument: { uri: typeUri, languageId: 'sdev', version: 1, text: '#!sdev v2\nto pay with hours: todo returns number\n  return hours * 2\nend\nsay pay(3)\n' } } });
+check('a missing type is reported as information', (await typeDiag).params.diagnostics.map((d: any) => [d.severity, d.range.start.line + 1, d.message]), [[3, 2, 'still to do: the type number belongs here (given on line 5)']]);
+
 const closed = diagnosticsFor(v2uri);
 send({ method: 'textDocument/didClose', params: { textDocument: { uri: v2uri } } });
 check('close clears diagnostics', (await closed).params.diagnostics, []);
+
+// Unicode / Cyrillic identifier hover & go-to-definition
+const bgUri = 'file:///tmp/lsp-test/bg.sdev';
+const bgSrc = '#!sdev v2\nto удвои with число\n  return число * 2\nend\nsay удвои(21)\n';
+const bgDiag = diagnosticsFor(bgUri);
+send({ method: 'textDocument/didOpen', params: { textDocument: { uri: bgUri, languageId: 'sdev', version: 1, text: bgSrc } } });
+await bgDiag;
+const bgDef = await request('textDocument/definition', { textDocument: { uri: bgUri }, position: { line: 4, character: 6 } });
+check('Cyrillic identifier go-to-definition', [bgDef?.uri, bgDef?.range.start.line], [bgUri, 1]);
 
 const unknown = nextId;
 send({ id: unknown, method: 'textDocument/codeLens', params: {} });

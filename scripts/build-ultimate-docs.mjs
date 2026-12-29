@@ -1010,6 +1010,14 @@ iterate n through nums ::
 const GUIDES = [
   ['Part II — Language & Personal SDEV', [
     ['docs/02-language/v2-prism-guide.md', 'sdev v2 "Prism" — language guide'],
+    ['docs/02-language/records-tests-and-safety.md', 'Records, Tests & Safety in sdev v2'],
+    ['docs/02-language/records-in-v1-and-ai.md', 'Records, Tests & Tasks in v1 and !#ai'],
+    ['docs/02-language/http-and-websockets.md', 'HTTP and WebSockets in sdev v2'],
+    ['docs/02-language/grpc.md', 'gRPC in sdev v2'],
+    ['docs/02-language/crypto.md', 'Crypto in sdev v2'],
+    ['docs/02-language/windows-and-pictures.md', 'Windows and pictures in sdev v2'],
+    ['docs/02-language/whole-lists.md', 'Calculating with whole lists in sdev v2'],
+    ['docs/02-language/compression.md', 'Compression and archives in sdev v2'],
     ['docs/02-language/ai-syntax-reference.md', 'sdev:ai — AI syntax reference'],
     ['docs/02-language/personal-dialects-and-libraries.md', 'Personal SDEV — dialects, extensions, signatures & @user/lib'],
     ['docs/02-language/multi-paradigm-parity.md', 'Multi-Language Parity & Modern Paradigms (SQL, Kotlin, Rust, C++)'],

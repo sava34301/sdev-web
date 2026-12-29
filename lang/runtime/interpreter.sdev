@@ -89,59 +89,41 @@ end
 # (-a op -b), which IEEE negation keeps exact. Only `is`, `<` and `>` compare
 # floats in v2, so <=, >= and "not equal" are spelled with those.
 
-# Decimal literal digits (no point) and digits-after-point -> f64. Exact
-# (one correctly rounded division) while the digits fit in 2^53.
-to ip_dec_to_f with digits sc
-  set ten to i2f(10)
-  set acc to i2f(0)
-  set n to length(digits)
-  set i to 0
-  while i < n
-    set acc to acc * ten + i2f(ord(digits, i) - 48)
-    set i to i + 1
+# Where the exponent of a number ends (`1.5e3`, `2E-7`) when one starts at j; j when none does.
+to ip_exponent_end with src j
+  set n to length(src)
+  if j >= n
+    return j
   end
-  set p to i2f(1)
-  while sc > 0
-    set p to p * ten
-    set sc to sc - 1
+  if ord(src, j) is not 101 and ord(src, j) is not 69
+    return j
   end
-  return acc / p
+  set k to j + 1
+  if k < n
+    if ord(src, k) is 43 or ord(src, k) is 45
+      set k to k + 1
+    end
+  end
+  set first to k
+  set going to 1
+  while going
+    set going to 0
+    if k < n
+      if ip_is_digit(ord(src, k)) is 1
+        set k to k + 1
+        set going to 1
+      end
+    end
+  end
+  if k is first
+    return j
+  end
+  return k
 end
 
-# Text -> f64 for num(): optional sign, digits, optional fraction.
+# Text -> f64 for num(): optional sign, digits, optional fraction and exponent.
 to ip_parse_float with s
-  set t to trim(concat(s, ""))
-  set n to length(t)
-  set i to 0
-  set neg to 0
-  if n > 0 and ord(t, 0) is 45
-    set neg to 1
-    set i to 1
-  else if n > 0 and ord(t, 0) is 43
-    set i to 1
-  end
-  set digits to ""
-  set sc to 0
-  set seen_point to 0
-  while i < n
-    set d to ord(t, i)
-    if d is 46 and seen_point is 0
-      set seen_point to 1
-    else if d >= 48 and d <= 57
-      set digits to concat(digits, chr(d))
-      if seen_point is 1
-        set sc to sc + 1
-      end
-    else
-      break
-    end
-    set i to i + 1
-  end
-  set f to ip_dec_to_f(digits, sc)
-  if neg is 1
-    return fneg(f)
-  end
-  return f
+  return num(concat(s, ""))
 end
 
 # Exact fmod (JavaScript `%`): subtract the largest doubling of |b| that
@@ -1070,26 +1052,35 @@ to ip_lex with src err_box
           break
         end
       end
-      # `1.5` is a float literal (token 6: digits without the point, scale);
+      # `1.5`, `2e3` and `1.5e-7` are decimals (token 6: the text without `_`);
       # `xs.1` style member access never has a digit right after a number.
+      set whole to 1
       if i + 1 < n and ord(src, i) is 46 and ip_is_digit(ord(src, i + 1)) is 1
+        set whole to 0
+        set digits to concat(digits, ".")
         set i to i + 1
-        set fsc to 0
         while i < n
           set d to ord(src, i)
           if d is 95
             set i to i + 1
           else if ip_is_digit(d) is 1
             set digits to concat(digits, chr(d))
-            set fsc to fsc + 1
             set i to i + 1
           else
             break
           end
         end
-        set _ to ip_vec_push(toks, ip_mk_tok(6, digits, fsc, line))
-      else
+      end
+      set after to ip_exponent_end(src, i)
+      if after > i
+        set whole to 0
+        set digits to concat(digits, substr(src, i, after - i))
+        set i to after
+      end
+      if whole is 1
         set _ to ip_vec_push(toks, ip_mk_tok(1, "", v, line))
+      else
+        set _ to ip_vec_push(toks, ip_mk_tok(6, digits, 0, line))
       end
     else if ip_is_alpha(c) is 1
       set start to i
@@ -1329,7 +1320,7 @@ to ip_parse_primary with p
   end
   if tk is 6
     set p[2] to p[2] + 1
-    return ip_nd2(17, ln, ip_dec_to_f(t[1], t[2]))
+    return ip_nd2(17, ln, ip_parse_float(t[1]))
   end
   if tk is 3
     set p[2] to p[2] + 1

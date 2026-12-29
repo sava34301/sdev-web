@@ -4,7 +4,7 @@
 > machine, native backend, standard library, machine-learning stack, hardware,
 > GIS, tooling, and the full generated reference tables.
 >
-> Created by **Sava Milanov**. Generated on 2026-12-17 by
+> Created by **Sava Milanov**. Generated on 2026-12-29 by
 > `scripts/build-ultimate-docs.mjs`. Do not edit by hand — edit the source
 > guides or the implementation and re-run the generator.
 
@@ -170,6 +170,9 @@ _Source: `docs/02-language/v2-prism-guide.md`_
 <!-- sdevbook: v2 — code cells on this page are sdev v2 even without a #!sdev v2 line -->
 
 #### Complete Documentation, Tutorial & Reference Guide
+
+> Records, choices, `match`, tests, services and ownership have their own page:
+> [Records, Tests & Safety](../02-language/records-tests-and-safety.md).
 
 ---
 
@@ -387,17 +390,30 @@ Output of `say age`:
 
 ##### Scope
 
-A name first assigned at the top level lives for the whole program. A name
-first assigned inside `to … end` is a **local** of that function and disappears
-when the function returns. Parameters are locals too.
+A name first assigned at the top level lives for the whole program, and
+functions can read it. A name a function `set`s is a **local** of that
+function — even when the top level has a variable with the same name — and
+disappears when the function returns. Parameters are locals too.
+
+So a function cannot reassign a top-level variable. Return the new value, or
+keep shared state in a list and change its item (setting an item changes the
+list, not the name):
 
 ```sdev
-set counter to 0
+set counter to [0]
 
 to bump
-  set counter to counter + 1   # top-level variable, visible here
+  set counter[0] to counter[0] + 1   # updates the shared list
 end
+
+bump()
+bump()
+say counter[0]                       # 2
 ```
+
+A function that reads such a name before setting it (`set counter to
+counter + 1` with a top-level `counter`) is a compile error, because the
+local it reads has no value yet.
 
 ##### Constants
 
@@ -437,9 +453,9 @@ say -7 + 3       # -4
 
 ##### Floats
 
-A literal with a decimal point is a double. Float math has its own explicit
-builtin family (`fsqrt`, `fpow`, …) so the compiler always knows which kind of
-number it is holding:
+A literal with a decimal point or an exponent (`1.5e3`, `2E-7`) is a double. Float math has its own explicit
+builtin family (`fsqrt`, `fpow`, …), and the compiler picks float or whole-number
+arithmetic from what it can see at compile time:
 
 ```sdev
 set r to 2.5
@@ -447,11 +463,91 @@ say fsqrt(r)
 say fround(fpow(r, 2.0))
 ```
 
-Convert between the two with `i2f` and `f2i`:
+A minus works before a decimal too: `say -r` prints -2.5. Dividing whole numbers by 0 gives 0.
+
+`str(x)` gives the text that `say x` prints, and `+` joins a float to a text
+without it:
 
 ```sdev
-say f2i(fround(i2f(7) / 2.0))
+set half to 0.5
+say "half = " + half                # half = 0.5
+say str(1.0 / 3.0)                  # 0.3333333333333333
 ```
+
+A whole number beside a float becomes one, for `+ - * / %`, `min` and `max`, and for
+comparisons. `abs` and `sum` take floats too:
+
+```sdev
+say 3 + 2.5                         # 5.5
+say 7 / 2.0                         # 3.5
+say 7 / 2                           # 3: two whole numbers give a whole one
+say 3 is 3.0                        # 1
+say 7.5 % 2                         # 1.5, with the sign of the 7.5
+say max(3, 2.5)                     # 3
+say abs(-2.5)                       # 2.5
+say sum([1.5, 2])                   # 3.5
+```
+
+`i2f` makes a float of a whole number yourself, `f2i` cuts off what is behind the point:
+
+```sdev
+say f2i(fround(i2f(7) / 2.0))       # 4
+```
+
+The compiler also follows floats through your program:
+
+- **Lists and tomes** written with only float items — `[0.5, 0.25]`,
+  `{ re: 0.5, im: 1.5 }` — hold floats, so their items (and `for each` over
+  them, and `values` of such a tome) are floats.
+- A **parameter** is a float when calls pass it floats. A call that passes
+  a whole-number literal instead (`fmt(2)`) has it converted for you, as
+  if you wrote `i2f`. In the same way one that every call gives a text is a
+  text: `a + b` joins two of those, and `say a` prints it.
+- A **function** that returns a float is float-typed; `return 0` and other
+  whole-number literals it returns are converted too.
+
+```sdev
+to fmt with x
+  return str(f2i(fround(x * 1000.0)))
+end
+say fmt(1.5)                        # 1500
+say fmt(2)                          # 2000
+
+set xs to [0.5, 0.25]
+say xs[0] * xs[1]                   # 0.125
+
+set t to { re: 0.5 }
+say t["re"] + 0.25                  # 0.75
+```
+
+A list, tome, parameter, name or result can also hold floats next to whole numbers
+and texts. Then the running program looks at each value:
+
+```sdev
+set xs to [2.5, 3, "a"]
+for each x in xs
+  say x + "!"                       # 2.5! 3! a!
+end
+
+to total with ns
+  set sum_ to 0
+  for each n in ns
+    set sum_ to sum_ + n
+  end
+  return sum_
+end
+say total([1.5, 2])                 # 3.5
+say total([1, 2])                   # 3
+```
+
+Some limits remain:
+
+- Under `sdev run` a whole number above about 14 million can be taken for a float in
+  a place where floats turn up as well, and one that is no text for a text. Typed
+  programs are not affected.
+- Adding a float to a value the compiler cannot follow at all (an item four lists
+  deep, an argument of a function value with more than 15) is a compile error, as
+  `+` may have to join texts. `x * 1.0 + 0.5` works, as `*` never joins.
 
 ##### Text (Strings)
 
@@ -546,6 +642,41 @@ depends on it.
 say "a" + "b"                # ab
 say concat("hello, ", "you") # hello, you
 ```
+
+A number joins without `str` where sdev can see that it is one:
+
+```sdev
+set n to 7
+say "n = " + n
+say n * 2 + " is twice as much"
+to label with number_
+  return "no. " + number_
+end
+say label(n + 1)
+```
+
+This prints `n = 7`, `14 is twice as much` and `no. 8`. sdev looks at everything a name, a
+parameter, a function or a program-wide list is ever given. When that is numbers only, `+`
+writes the number. When there are texts as well, or for an item of a list or tome that a
+function was handed, the running program looks at the value: what cannot be a text is written
+as a number. The same goes for `say v` with a parameter that gets both, and for everything
+that takes a text, such as `upper(v)` or `split(v, ",")`; `length(v)` is 0 for a number. Only a number between 1,048,576 and
+1,114,111 or above 14 million can be mistaken for a text there, so write `str(…)` around an item that may be that large.
+
+Two such values can be added and compared as well. `a + b` joins when one of them is a text and
+adds otherwise, and `a is b` compares texts by their letters:
+
+```sdev
+to ends with xs
+  return xs[0] + xs[1]
+end
+say ends(["a", "b"])    # ab
+say ends([1, 2])        # 3
+```
+
+With a number written out it is different: `v + 1` adds when `v` is not always a text. Keep
+decimals apart, too: a list or parameter that gets decimals as well as other things under
+`sdev run` does not print them.
 
 ##### Pipe Operator `|>`
 
@@ -796,6 +927,21 @@ end
 say fib(20)             # 6765
 ```
 
+A function can call itself 100,000 times deep and more, how often depends on how many names
+it has. A function that never stops calling itself ends in an error, which `rescue` can catch
+like any other:
+
+```sdev
+to forever with n
+  return forever(n + 1) + 1
+end
+attempt
+  say forever(1)
+rescue e
+  say e    # too many calls inside each other: a function probably calls itself without end
+end
+```
+
 ##### Functions over Lists and Tomes
 
 Values are polymorphic at run time, so an untyped parameter still indexes
@@ -840,7 +986,7 @@ end
 say total
 ```
 
-Because `range(n)` builds `[0 … n-1]` and `sum(list)` totals an integer list,
+Because `range(n)` builds `[0 … n-1]` and `sum(list)` adds up a list of numbers,
 most of that is one line:
 
 ```sdev
@@ -944,14 +1090,14 @@ say { "k": 1 }
 
 | Function | Description | Example |
 |----------|-------------|---------|
-| `abs(n)` | Absolute value | `abs(-5)` → `5` |
+| `abs(n)` | How far it is from 0 | `abs(-5)` → `5` |
 | `min(a, b)` | Smaller of two | `min(3, 9)` → `3` |
 | `max(a, b)` | Larger of two | `max(3, 9)` → `9` |
 | `range(n)` | List `[0 … n-1]` | `range(3)` → `[0,1,2]` |
-| `sum(list)` | Total of an int list | `sum([1,2,3])` → `6` |
+| `sum(list)` | Total of a list of numbers | `sum([1,2,3])` → `6` |
 | `random(n)` | Pseudo-random int in `[0, n)` | `random(6)` |
-| `int(s)` | Decimal text → int | `int("-42")` → `-42` |
-| `str(n)` | Int → decimal text | `str(-42)` → `"-42"` |
+| `int(x)` | Whole number from a text, or a decimal cut off after the point | `int("-42")` → `-42`, `int(2.9)` → `2` |
+| `str(n)` | The text `say` prints for a number or a decimal | `str(-42)` → `"-42"`, `str(2.5)` → `"2.5"` |
 
 `random(n)` uses an in-VM xorshift generator rather than a host call, so the
 same program prints the same sequence in the browser, in Node and in the
@@ -989,6 +1135,9 @@ say fsqrt(2.0)
 `fbyte` is what the self-hosted compiler itself uses to emit float constants —
 the language can describe its own literals.
 
+Arithmetic and comparisons on floats need both sides to be values the
+compiler knows are floats — see [Floats](#floats) for which values those are.
+
 ---
 
 #### Built-in String Functions
@@ -1008,8 +1157,8 @@ the language can describe its own literals.
 | `replace(s, old, new)` | Replace every occurrence | `replace("aaa","a","b")` → `"bbb"` |
 | `ord(s, i)` | Byte value at index | `ord("A",0)` → `65` |
 | `chr(n)` | 1-character string from byte | `chr(65)` → `"A"` |
-| `int(s)` | Parse decimal text | `int("42")` → `42` |
-| `str(n)` | Format an integer | `str(42)` → `"42"` |
+| `int(s)` | Parse a whole number | `int("42")` → `42` |
+| `str(n)` | The text `say` prints for a number or a decimal | `str(42)` → `"42"` |
 
 ---
 
@@ -1021,7 +1170,7 @@ the language can describe its own literals.
 | `list[i]` | Read element | `[1,2,3][0]` → `1` |
 | `set list[i] to v` | Write element | — |
 | `range(n)` | Build `[0 … n-1]` | `range(3)` → `[0,1,2]` |
-| `sum(list)` | Total of an int list | `sum([1,2,3])` → `6` |
+| `sum(list)` | Total of a list of numbers | `sum([1,2,3])` → `6` |
 | `join(list, sep)` | Join a list of strings | `join(["a","b"],"+")` → `"a+b"` |
 | `split(s, sep)` | Produce a list from text | `split("a b"," ")` → `["a","b"]` |
 | `mklist(n)` | Allocate a list of `n` slots | `mklist(4)` |
@@ -1343,8 +1492,9 @@ carrying on
 
 - `rescue` may omit the binding: `rescue` alone discards the message.
 - `attempt` blocks nest; a `throw` inside a `rescue` propagates outward.
-- A `throw` with no enclosing `attempt` prints the message and stops the
-  program.
+- A `throw` with no enclosing `attempt` stops the program as a failure:
+  `sdev run` prints `error: disk is on fire` after what the program printed
+  before, and exits with 1.
 - Messages are ordinary strings, so build them with `+` and `str()`:
   `throw "bad index " + str(i)`.
 
@@ -1373,7 +1523,14 @@ not a port: nope
 ##### Converting text to numbers
 
 `int(s)` yields an integer, `num(s)` a float. Neither raises — unparseable
-text becomes `0` / `0.0`, so validate and `throw` yourself when it matters.
+text becomes `0` / `0.0`. `num` gives the decimal nearest to the text, however many digits it
+has, and also reads `"2.5e3"` (2500) and `"1e-7"`; `int` stops at the first character that
+is no digit. When it matters, write `exact(int(s))?`, which fails instead:
+see [Numbers that do not fit](../02-language/records-tests-and-safety.md#numbers-that-do-not-fit).
+
+Both also take numbers: `int(2.9)` is 2, `int(-2.9)` is -2 and `num(5)` is 5.0. A parameter
+without a type could hold anything; `int` and `num` take a text or a whole number there. Give
+it a type (`with a: number`) when it holds a decimal or a number of a million or more.
 
 ```sdev
 say int("42") + 1
@@ -1984,6 +2141,2732 @@ the agent understands you without it.
 ---
 
 
+### Records, Tests & Safety in sdev v2
+
+_Source: `docs/02-language/records-tests-and-safety.md`_
+
+<!-- sdevbook: v1 -->
+
+
+<!-- sdevbook: v2 — code cells on this page are sdev v2 even without a #!sdev v2 line -->
+
+> Writing v1 or `!#ai`? It is all there too: [how it is spelled](../02-language/records-in-v1-and-ai.md).
+
+This part of sdev v2 lets a program say more about itself: what its values look
+like, what can go wrong, what it needs from the outside world, and how it should
+behave. sdev checks what it can before the program runs.
+
+Many of the ideas come from [Blood](https://blood-lang.org/). The spelling is
+sdev's own. Everything here becomes ordinary sdev v2 before it is compiled, so it
+runs in the browser, in the terminal and as a native program. Ordinary v2
+programs are not changed, and your own names win: a function you call `test` or
+`match` keeps working.
+
+#### Records
+
+A record is a value with named fields.
+
+```sdev
+record User deriving show, eq
+  name is text
+  age is number or 18
+  email is maybe text or None
+end
+
+set ana to User("Ana")
+say ana
+set older to User(..ana, age: 30)
+say older.age
+say ana is older
+```
+
+- Fields take values in order or by name: `User("Ana", age: 30)`.
+- `or 18` is the value a field gets when it is left out.
+- `User(..ana, age: 30)` copies `ana` and changes one field.
+
+The types are `number`, `decimal`, `text`, `truth`, `tome`, `list of …`,
+`maybe …`, `function from … to …`, and the name of any record, choice or type.
+
+`deriving` asks for ready-made abilities:
+
+| Word | What you get |
+| :--- | :--- |
+| `show` | `say` and `f"…"` can print it |
+| `eq` | `is` compares every field |
+| `order` | `<` and `>` compare field by field |
+| `hash` | `hash(value)` |
+| `default` | `default_of(User)` |
+| `json` | `to_json(value)` and `from_json(User, text)` |
+| `cli` | `from_args(User)` reads the program's arguments |
+
+`from_json` checks the text against the record and says exactly where it is
+wrong:
+
+```sdev
+record Point deriving show, json
+  x is number
+  y is number or 0
+end
+
+say to_json(Point(1, 2))
+say from_json(Point, "{\"x\": 7}")?
+attempt
+  say from_json(Point, "{\"x\": \"seven\"}")?
+rescue BadJson why
+  say why
+end
+```
+
+#### Choices and match
+
+A choice is one of several cases. `match` looks at which one it is. sdev tells
+you when a case is missing.
+
+```sdev
+choice Shape deriving show
+  Circle with r: number
+  Box with w: number, h: number
+  Dot
+end
+
+to describe with s: Shape returns text
+  return match s
+    Circle r if r > 100 -> "a huge circle"
+    Circle r -> "a circle of " + str(r)
+    Box w h -> f"a box of {w} by {h}"
+    Dot -> "a dot"
+  end
+end
+
+say describe(Circle(3))
+say describe(Box(2, 5))
+say describe(Dot)
+```
+
+`match` also reads numbers, ranges and text: `1 | 2 -> …`, `3..5 -> …`,
+`"yes" -> …`, `else -> …`.
+
+#### Values that may be missing
+
+`maybe number` is either `Some(n)` or `None`.
+
+```sdev
+to first_big with xs: list of number returns maybe number
+  for x in xs
+    if x > 10
+      return Some(x)
+    end
+  end
+  return None
+end
+
+say first_big([1, 20]) ?? 0
+say first_big([1, 2]) otherwise 0
+if first_big([5, 50]) is Some x
+  say f"found {x}"
+end
+set Some big to first_big([99]) else throw "nothing big"
+say big
+```
+
+`??` and `otherwise` mean the same: use this value instead.
+
+#### Types with a rule
+
+```sdev
+type Month is number where it >= 1 and it <= 12
+
+to season with m: Month returns text
+  return match m
+    12 | 1 | 2 -> "winter"
+    3..5 -> "spring"
+    6..8 -> "summer"
+    9..11 -> "autumn"
+  end
+end
+
+say season(7)
+say Month.check(13)
+```
+
+A number written in the program, such as `season(13)`, is refused before it
+runs. A number that is only known later is checked when it arrives.
+Because `Month` covers 1 to 12, this `match` needs no `else`.
+
+#### Code for any type
+
+`of T` after a name says "this works for any type; call it `T`". sdev works out
+what `T` is from the values you give.
+
+```sdev
+to biggest of T with xs: list of T returns maybe T where T can order
+  if length(xs) is 0
+    return None
+  end
+  set best to xs[0]
+  for each x in xs
+    if x > best
+      set best to x
+    end
+  end
+  return Some(best)
+end
+
+say biggest([3, 9, 4])
+say biggest(["pear", "zebra", "fig"])
+```
+
+`where T can order` is a promise: only types that can be ordered are let in, and
+only what is promised may be used inside. Leave it out and sdev stops at
+`x > best`, even if nobody calls `biggest`. These abilities are built in:
+
+| `where T can …` | Lets you | Which types can |
+| :--- | :--- | :--- |
+| `show` | `say`, `str`, `f"…"` | numbers, decimals, text, truth, and types deriving `show` |
+| `eq` | `is` | the same, deriving `eq` |
+| `order` | `<`, `>` | the same, deriving `order`; not lists |
+| `json` | `to_json`, `from_json` | the same, deriving `json` |
+| `hash` | `hash` | the same, deriving `hash` |
+| `default` | `default_of(T)` | the same, deriving `default` |
+| `calculate` | `+ - * / %` | numbers and decimals |
+
+Join several with `and`, and separate types with a comma:
+`where A can show and eq, B can order`.
+
+Records and choices take types the same way:
+
+```sdev
+record Pair of A and B deriving show
+  left is A
+  right is B
+end
+
+to swap of A and B with p: Pair of A and B returns Pair of B and A
+  return Pair(p.right, p.left)
+end
+
+choice Tree of T
+  Leaf
+  Node with left: Tree of T, value: T, right: Tree of T
+end
+
+to insert of T with t: Tree of T x: T returns Tree of T where T can order
+  return match t
+    Leaf -> Node(Leaf, x, Leaf)
+    Node l v r if x < v -> Node(insert(l, x), v, r)
+    Node l v r -> Node(l, v, insert(r, x))
+  end
+end
+
+to in_order of T with t: Tree of T returns list of T
+  return match t
+    Leaf -> []
+    Node l v r -> in_order(l) + [v] + in_order(r)
+  end
+end
+
+say swap(Pair("age", 41))
+say in_order(insert(insert(insert(Leaf, 5), 2), 9))
+```
+
+When nothing says what the type is, write it: `Stack of text([])`,
+`make_empty of number()`, or give the variable a type with
+`set names: list of text to []`. A variable with a type keeps it.
+
+A function can take another function. `function from A to B` is its type:
+
+```sdev
+to change_all of A and B with xs: list of A f: function from A to B returns list of B
+  return [f(x) for x in xs]
+end
+
+say change_all([1, 2, 3], n => f"no. {n}")
+```
+
+#### Traits
+
+A trait names something a type can do. `implement` says how one type does it.
+
+```sdev
+trait Speak
+  to name_of with self returns text
+  to sound with self returns text
+  default to greet with self other: text returns text
+    return f"{self.name_of()} says {self.sound()} to {other}"
+  end
+end
+
+record Dog
+  name is text
+end
+record Robot
+  id is number
+end
+
+implement Speak for Dog
+  to name_of with self
+    return self.name
+  end
+  to sound with self
+    return "woof"
+  end
+end
+
+implement Speak for Robot
+  to name_of with self
+    return f"unit {self.id}"
+  end
+  to sound with self
+    return "beep"
+  end
+end
+
+say Dog("Rex").greet("Ana")
+
+to chorus of T with xs: list of T returns text where T can Speak
+  set out to ""
+  for each x in xs
+    set out += x.sound() + "! "
+  end
+  return out
+end
+say chorus([Dog("Rex"), Dog("Bo")])
+
+set friends: list of any Speak to [Dog("Rex"), Robot(7)]
+for each f in friends
+  say f.greet("everyone")
+end
+```
+
+- `default to` gives a ready-made method. A type may write its own instead.
+- `T can Speak` means one type at a time. `any Speak` is a value of any type that
+  can `Speak`, so one list can hold a dog and a robot.
+- `trait Loud can Speak and show` builds on other traits: whoever is `Loud` must
+  have those too.
+- When two traits share a method name, say which one: `Speak.sound(rex)`.
+
+A trait can also have methods without `self`, which belong to the type, and
+types of its own:
+
+```sdev
+trait Adds
+  type Unit
+  to zero returns Self
+  to plus with self other: Self returns Self
+  to unit with self returns Unit
+end
+
+record Metres deriving show
+  n is number
+end
+
+implement Adds for Metres
+  type Unit is text
+  to zero
+    return Metres(0)
+  end
+  to plus with self other
+    return Metres(self.n + other.n)
+  end
+  to unit with self
+    return "m"
+  end
+end
+
+to add_up of T with xs: list of T returns T where T can Adds
+  set out to T.zero()
+  for each x in xs
+    set out to out.plus(x)
+  end
+  return out
+end
+
+say add_up([Metres(2), Metres(5)])
+say Metres(1).unit()
+```
+
+`Self` is the type being implemented, and `T.Unit` names its own type from
+outside. A trait like this one, or one that mentions `Self` beyond the first
+parameter, cannot be used as `any …`.
+
+One `implement` can cover a whole family of types:
+
+```sdev
+trait Describe
+  to describe with self returns text
+end
+implement Describe for number
+  to describe with self
+    return f"the number {self}"
+  end
+end
+implement Describe for list of T where T can Describe
+  to describe with self
+    return f"{length(self)} things, first {self[0].describe()}"
+  end
+end
+say [4, 5].describe()
+```
+
+`show`, `eq` and `order` can be written by hand instead of derived:
+
+```sdev
+record Money
+  cents is number
+end
+implement show for Money
+  to show with self
+    return f"{self.cents / 100}.{self.cents % 100} EUR"
+  end
+end
+say Money(1250)
+```
+
+#### Failures you can see
+
+A function says how it can fail. Whoever calls it has to decide what happens.
+
+```sdev
+record TooBig deriving show
+  size is number
+end
+
+to load with n: number returns text fails TooBig
+  defer say f"done with {n}"
+  if n > 10
+    fail TooBig(n)
+  end
+  return f"loaded {n}"
+end
+
+to load_two returns text fails TooBig
+  return load(1)? + ", " + load(20)?
+end
+
+say load(50) ?? "nothing"
+attempt
+  say load_two()
+rescue TooBig size
+  say f"{size} was too big"
+end
+```
+
+- `?` after a call passes the failure on to your caller.
+- `??` gives a value instead.
+- `attempt … rescue TooBig size` handles it.
+- `defer` runs when the function ends, however it ends. `errdefer` runs only when
+  it fails.
+
+`requires` and `ensures` state what must hold before and after:
+
+```sdev
+to half with n: number returns number
+  requires n % 2 is 0
+  ensures result * 2 is n
+  return n / 2
+end
+
+say half(8)
+attempt
+  say half(3)
+rescue e
+  say e
+end
+```
+
+##### Every way through gives a value
+
+A function that says `returns text` must give a text whichever way it goes:
+
+```sdev
+to size with n: number returns text
+  if n > 5
+    return "big"
+  end
+  return "small"
+end
+
+say size(1)
+```
+
+Without `return "small"`, `sdev check` points to the `if`: `size returns text, but it can
+get past this block and end without a value`.
+
+- A way through is fine when it ends in `return`, `fail` or `throw`, or in a `while true`
+  that no `break` leaves.
+- An `if` needs an `else` for that, and an `attempt` a `rescue`. A `for each` may have
+  nothing to go through, so it needs an `else`, or a `return` after it.
+- Calling a function that always fails does not count. Write `throw` or `return` yourself.
+- Methods, layers and function values handed over as `function from … to …` follow the same
+  rule. A function without `returns` may end where it likes.
+
+#### Gaps: `todo`
+
+You do not have to write a program from top to bottom. Put `todo` wherever something is
+still missing, with a few words if you like, and go on:
+
+```sdev
+#!sdev v2
+record Order
+  item is text
+  count is number
+end
+
+to price_of with item: text returns number
+  return 3
+end
+
+to total with order: Order, rebate: number returns number
+  if order.count > 10
+    return todo "less for many"
+  end
+  return order.count * price_of(order.item)
+end
+
+say total(Order("tea", 2), 5)
+```
+
+This prints `6`: a program with gaps runs, as long as it does not reach one. If it does, it
+stops with `line 13: this is still to do: less for many`.
+
+`sdev check` and the editor tell what belongs into each gap, and what you already have that
+fits there. What is close by comes first:
+
+```text
+shop.sdev:13  still to do: a value of type number belongs here — these fit: order.count, rebate, price_of(item)  (less for many)
+OK — no mistakes, 1 gap (todo) still to fill
+```
+
+- `todo` stands for any value: `set x: text to todo`, `f(1, todo)`, `n * todo`, `Dot -> todo`,
+  `if todo`. sdev works out the type from what is around it.
+- On a line of its own it stands for a whole step. Nothing after it runs, so a function that
+  `returns` something may end with it.
+- For a record or a choice, sdev shows how to make one: `User(name: text, age: number)`.
+- `sdev holes file.sdev` lists only the gaps, `--json` for other programs to read.
+- A gap is no mistake, so `sdev check` still says OK. A test that reaches one fails.
+- A name of your own called `todo` wins over this.
+
+##### A type that is missing
+
+`todo` can stand for a type too: of a parameter, a field, a name, of what a function
+`returns`, or inside another type (`list of todo`). sdev looks at what the program hands over
+there and tells you the type:
+
+```sdev
+#!sdev v2
+record Item
+  name is text
+  price is todo
+end
+
+to total with items: list of todo, rebate: todo "in percent" returns todo
+  set all_ to 0.0
+  for i in items
+    set all_ to all_ + i.price
+  end
+  return all_ * (100.0 - rebate) / 100.0
+end
+
+say total([Item("tea", 2.5), Item("milk", 1.5)], 10)
+```
+
+```text
+shop.sdev:4  still to do: the type decimal belongs here (given on line 15)
+shop.sdev:7  still to do: the type Item belongs here (given on line 15)
+shop.sdev:7  still to do: the type number belongs here (given on line 15)  (in percent)
+shop.sdev:7  still to do: the type decimal belongs here (given on line 12)
+```
+
+- The program runs as if these types were written there. This one prints `3.6`.
+- When nothing is handed over yet, sdev looks at how the value is used: `(used so on line 9)`.
+- When different types meet, it names them with their lines. You may want `of T` then, or a
+  `choice`. When the type fits here but not somewhere else, it says where.
+- Some things cannot be checked without the type, for example whether a `match` covers
+  every case. If nothing tells the type either, that is a mistake until you write it.
+- Where the type decides what the rest means, it has to be written: after
+  `type Age is`, `implement … for` and `where`.
+
+#### Numbers that do not fit
+
+A `number` goes from -2147483648 to 2147483647. What goes past the end is usually wrong
+without a word: `2147483647 + 1` gives -2147483648. Put `exact(…)` around a calculation that
+must be right:
+
+```sdev
+to price with count: number, each_: number returns number fails BadNumber
+  return exact(count * each_ + 500)?
+end
+
+say price(3, 1200)?
+attempt
+  say price(3000000, 1200)?
+rescue BadNumber why
+  say why
+end
+say exact(2147483647 + 1) ?? 0
+```
+
+This prints `4100`, `3000000 * 1200 does not fit into a number` and `0`. `exact` fails like
+any function with `fails BadNumber`, so `?`, `??` and `rescue` work with it. Its two relatives
+always give a number:
+
+| Write | When something does not fit |
+| :--- | :--- |
+| `exact(a * b)?` | it fails with `BadNumber`, also when something is divided by 0 |
+| `clamped(a * b)` | it stops at the largest or smallest number: volume, scores, colours |
+| `wrapped(a * b)` | it starts again at the other end, on purpose: hashes, checksums |
+
+```sdev
+say clamped(2147483647 + 1)
+say wrapped(2147483647 + 1)
+say exact(int("99999999999")) ?? -1
+say exact(int("12 apples")) ?? -1
+say exact(sum([2147483647, 1])) ?? -1
+```
+
+- Every step written between the parentheses counts: `+ - * / %`, a minus sign, and the
+  built-in `int(text)`, `f2i(decimal)`, `abs` and `sum`. `exact(a * b / c)?` fails when `a * b`
+  does not fit, even if the end result would.
+- What other functions calculate does not count. `exact(price(2, 3))?` would check nothing, so
+  sdev refuses it: write `exact` inside `price`.
+- `exact(int(text))?` also fails when the text holds anything but a whole number. Plain
+  `int` reads `"12 apples"` as 12 and `"apples"` as 0.
+- Dividing by 0 gives 0 in `clamped` and `wrapped`.
+- They are for whole numbers. sdev has to know that a value is one, so parameters need their
+  type: `n: number`.
+- Native programs calculate with 64 bits, so without these words a program can give other
+  answers there than under `sdev run`. With them the answers are the same everywhere.
+- A checked step takes about twice as long as a plain one in a small loop under `sdev run`.
+
+A function or variable of your own called `exact`, `clamped` or `wrapped` wins over these.
+
+#### Services and layers
+
+A service is something a program needs from outside. A layer is one way of
+providing it. A test can provide a pretend one.
+
+```sdev
+service Clock
+  to now returns number
+end
+layer Clock.at for Clock with t: number
+  to now
+    return t
+  end
+end
+
+to greeting with name: text returns text needs Clock
+  if Clock.now() < 12
+    return "Good morning, " + name
+  end
+  return "Hello, " + name
+end
+
+provide Clock.at(9)
+  say greeting("Ana")
+end
+provide Clock.at(15)
+  say greeting("Ana")
+end
+```
+
+- `needs Clock` is checked: a function that uses a service without saying so is
+  refused.
+- `service Clock default Clock.real` names the layer used when none is provided.
+- A layer can wrap another one: `layer Log.loud for Log needs Log`.
+- `bundle Quiet is Log.none, Clock.at(0)` groups layers.
+
+`lang/stdlib/v2/services.sdev` has ready-made ones: `Files` (real or
+`Files.memory`), `Console` (real or `Console.quiet`) and `Random` (real or
+`Random.seeded(7)`). `Http` is in `http.sdev`.
+
+```sdev
+use "lang/stdlib/v2/services.sdev"
+to save with name: text needs Files, Console
+  Files.write("name.txt", name)
+  Console.print("saved " + name)
+end
+provide Files.memory, Console.quiet
+  save("Ana")
+  say Files.read("name.txt")
+  say Console.printed()
+end
+```
+
+#### Tests
+
+Tests live next to the code. Running the program leaves them out; `sdev test`
+runs them.
+
+```sdev
+to total with xs: list of number returns number
+  set t to 0
+  for x in xs
+    t += x
+  end
+  return t
+end
+
+test "adds numbers"
+  assert total([1, 2, 3]) is 6
+end
+
+test "never negative for positive input" given t
+  set xs to t.list(10, 0, 100)
+  assert total(xs) >= 0
+end
+
+say total([4, 5])
+```
+
+A test with `given t` runs 100 times with different input. When it fails, sdev
+looks for the smallest input that still fails and prints a line that runs exactly
+that input again. `t` can give you `t.between(low, high)`, `t.pick(n)`,
+`t.truth()`, `t.text(most)`, `t.list(most, low, high)`, `t.one_of(list)` and
+`t.draw(SomeRecord)`.
+
+After the title you can write `tagged slow`, `skip "why"`, `trials 500` or
+`seed 7`.
+
+| Command | What it does |
+| :--- | :--- |
+| `sdev test file.sdev` | Runs the tests. One that passed and has not changed is not run again. |
+| `sdev test file.sdev -k adds` | Only tests with "adds" in the title |
+| `--tag slow`, `--skip-tag slow` | Only, or not, the tests with a tag |
+| `--failed` | Only those that failed last time |
+| `--replay …` | The exact input, or order of tasks, a failing test printed (with `-k`) |
+| `--trials 1000`, `--seed 5` | How many inputs or orders, and which inputs |
+| `--fresh`, `--list`, `--json`, `--show-output` | Run everything again, list, print JSON, show what tests print |
+
+#### Tasks
+
+A task is work that goes on next to other work. `together` holds tasks, `start`
+starts one, and the block waits until every task inside has ended:
+
+```sdev
+#!sdev v2
+to square with n: number returns number
+  return n * n
+end
+
+together
+  set a to start square(3)
+  set b to start square(4)
+  say a.join() + b.join()          # 25
+  start
+    say "a whole block can be a task too"
+  end
+end
+```
+
+`start` gives a `task of` its result. `join()` waits for the result, `done()`
+tells if it is there, `cancel()` stops the task the next time it waits.
+`together limit 4` runs at most four of its tasks at once. No task outlives its
+block.
+
+For the same work on every item of a list, use `map_together`. It keeps the order,
+and splits the list between up to 16 tasks. `cores()` tells how many processor
+cores there are.
+
+```sdev
+#!sdev v2
+say map_together([1, 2, 3], n => n * n)      # [1, 4, 9]
+```
+
+##### Channels
+
+Tasks hand values to each other through a channel:
+
+```sdev
+#!sdev v2
+set lines to channel of text limit 10
+together
+  start
+    lines.send("hello")
+    lines.send("world")
+    lines.close()
+  end
+  for each line in lines
+    say line
+  end
+end
+```
+
+| Method | What it does |
+|---|---|
+| `send(v)` | Puts a value in. Waits while the channel is full; fails if it is closed. |
+| `receive()` | Takes the oldest value: `Some v`, or `None` once the channel is closed and empty. |
+| `try_send(v)`, `try_receive()` | The same without waiting. |
+| `close()` | Nothing more will be sent. `for each` over the channel then ends. |
+| `waiting()`, `closed()` | How many values are inside; whether it is closed. |
+
+A channel without a `limit` never fills up.
+
+##### Several channels at once
+
+`wait for first` waits for whichever channel is ready first, and runs its arm:
+
+```sdev
+#!sdev v2
+set orders to channel of text
+set stop to channel of truth
+together
+  start
+    orders.send("tea")
+    wait 30
+    orders.send("cake")
+    wait 5
+    stop.send(true)
+  end
+  while true
+    wait for first
+      order from orders -> say "making " + order
+      _ from stop -> break
+      after 20 -> say "nothing to do"
+    end
+  end
+end
+```
+
+This prints `making tea`, `nothing to do` and `making cake`.
+
+| Arm | When it runs |
+|---|---|
+| `x from ch -> …` | A value came. `x` is that value; write `_` when you do not need it. |
+| `x from chs -> …` | The same for a list of channels: a value came from any of them. |
+| `send v to ch -> …` | There was room, and `v` was sent. |
+| `after 20 -> …` | Nothing else happened for that long, in task time. |
+| `closed -> …` | Every channel here is closed and empty. |
+| `else -> …` | Nothing is ready right now. With this arm it never waits. |
+
+- **What came first goes first.** When several arms are ready, the value that was sent
+  earliest is taken, whatever the order of the arms. So a program gives the same result
+  each time, and a channel that always has something does not keep the others out.
+- **One arm runs each time.** Put it in a `while` to go on; `break`, `continue` and
+  `return` work inside an arm. For several steps, start a new line after `->` and close
+  the arm with its own `end`, as in `match`.
+- **A closed channel drops out** once it is empty, and the others go on. When all are
+  closed and there is no `closed` arm, it fails, since it would wait forever.
+- Like `match`, it gives a value right after `set … to` and `return`:
+
+```sdev
+#!sdev v2
+to first_word with a: channel of text, b: channel of text returns text
+  return wait for first
+    x from a -> x
+    x from b -> x
+    closed -> "nobody said anything"
+  end
+end
+
+set a to channel of text
+set b to channel of text
+b.send("hello")
+say first_word(a, b)               # hello
+a.close()
+b.close()
+say first_word(a, b)               # nobody said anything
+```
+
+A value in `send v to ch` is worked out before the waiting starts, each time, and is
+copied like any value that goes to another task. `move` does not work there, because
+another arm may go first.
+
+##### Shared values
+
+`shared(value)` is one value that many tasks may change. `change` does the whole
+step at once, so no change is lost:
+
+```sdev
+#!sdev v2
+set hits to shared(0)
+together
+  for each i in 1..100
+    start hits.change(n => n + 1)
+  end
+end
+say hits.get()                     # 100
+```
+
+`set(v)` replaces the value and `wait_for(v => v > 9)` waits until it is right.
+
+##### What a task may touch
+
+Two tasks never change the same list at the same time. A task gets its **own copy**
+of the lists, records and tomes it uses, and the checker refuses a program that
+would lose a change or read something while it changes:
+
+```text
+n belongs to the code outside this task, which has a copy of its own, so this change
+would be lost — keep it in shared(…), or let the task return it
+```
+
+`start work(move xs)` or `ch.send(move xs)` hands a value over without copying it.
+A layer that remembers something lets one task in at a time.
+
+##### When a task fails
+
+A failure cancels the other tasks of the block and comes out where the block ends,
+so `attempt` goes around `together`, or the function says `fails`. If every task
+waits for another one, the program stops and says so.
+
+##### First, all, within
+
+`race` gives the first result, `all` gives every result, `within` gives up after
+a time. They run on the same tasks:
+
+```sdev
+#!sdev v2
+to slow with n: number returns number
+  wait n
+  return n
+end
+
+say race
+  slow(30)
+  slow(10)
+end
+say all
+  slow(5)
+  slow(7)
+end
+say (within 10
+  slow(50)
+end ?? -1)
+```
+
+`wait 30` counts in **task time**: a pretend clock that moves on only when every
+task is waiting. It does not pause the computer.
+
+##### Where tasks really run at the same time
+
+| Where | How tasks run |
+|---|---|
+| Native program, Linux x86-64 | Each on its own system thread, on all processor cores |
+| Native program, Linux arm64 | Taking turns on one core |
+| Browser, terminal (`sdev run`), `sdev-vm` | Taking turns on one core |
+| Windows `.exe` | `sdev` works the output out while it builds the file |
+
+The rules above are the same everywhere, but the order in which tasks print can
+differ on real threads. Join them, or collect results in a list, when order matters.
+
+Good to know: a task that only calculates cannot be cancelled until it waits, sends,
+receives or joins. A copied tome copies its values one level deep.
+
+##### Tests in any order
+
+Tasks take turns in a different order each time, and a mistake may show up in only one of a
+thousand runs. A test that says `in any order` is run in every order that can make a
+difference:
+
+```sdev
+#!sdev v2
+test "two locks" in any order
+  set a to channel of number limit 1
+  set b to channel of number limit 1
+  together
+    start
+      a.send(1)
+      b.send(1)
+      say a.receive()
+      say b.receive()
+    end
+    start
+      b.send(2)
+      a.send(2)
+      say b.receive()
+      say a.receive()
+    end
+  end
+end
+```
+
+`sdev test` finds the order in which both tasks wait for each other:
+
+```text
+  FAIL  two locks
+          every task is waiting for another one, so none of them can go on
+          in this order:
+            line 6: the test starts a task
+            line 12: the test starts a task
+            line 7: task 1 sends
+            line 13: task 2 sends
+          and now:
+            line 5: the test waits for its tasks to end
+            line 8: task 1 (started on line 6) waits to send, but the channel is full
+            line 14: task 2 (started on line 12) waits to send, but the channel is full
+          run it again: sdev test locks.sdev -k "two locks" --replay 4.0.2.1
+```
+
+When both tasks take `a` first, the test passes and says how many orders there were. A test
+fails when in some order
+
+- every task waits for another one,
+- an `assert` does not hold, or something else goes wrong,
+- the tasks still go on after 2000 steps, as a loop does that asks again and again instead
+  of waiting,
+- the value given to `one_by_one` is one that never comes out when the tasks run one after
+  another.
+
+The last one finds changes that get lost:
+
+```sdev
+test "hits" in any order
+  set hits to shared(0)
+  together
+    start hits.set(hits.get() + 1)
+    start hits.set(hits.get() + 1)
+  end
+  one_by_one(hits.get())
+end
+```
+
+```text
+the result 1 only comes out when tasks get in each other's way — one by one it is 2
+```
+
+With `hits.change(n => n + 1)` nothing gets lost, and the test passes. Several `one_by_one` in a test are
+looked at together, as one result.
+
+Good to know:
+
+- Orders that cannot differ are left out: two tasks that use different channels need one
+  order, not hundreds.
+- Small tests are best: two or three tasks with a few steps each. After 5000 runs the test
+  stops, passes and says `there are more`. `trials 20000` allows more.
+- A test may have 64 tasks, and it cannot use the network or `given`. `wait` takes no time
+  here.
+- Everything the test uses should be made inside the test. What is left over from the run
+  before would make each run different, and the test says so.
+- What tasks print does not count: only what they send, share or return can be compared.
+
+#### Models
+
+A model is a small machine: a state, the actions that change it, and rules that
+must always hold. `explore` tries every order of actions.
+
+```sdev
+record Door deriving show, eq
+  open is truth
+  locked is truth
+end
+
+model Faulty with d
+  start Door(false, true)
+  action unlock if d.locked
+    set d.locked to false
+  end
+  action pull if not d.locked
+    set d.open to true
+  end
+  action lock
+    set d.locked to true
+  end
+  never "open and locked" d.open and d.locked
+end
+
+set report to explore(Faulty)
+say report.verdict
+say report.steps
+```
+
+The verdict is `proved` (every state was seen), `violated` (`report.steps` is the
+shortest way there) or `bounded` (it ran out of states to try). `check Faulty`
+stops the program when a rule breaks, which is handy inside a test.
+
+`always` and `never` look at one state at a time. Two more rules ask whether the
+machine can go on:
+
+```sdev
+record Post deriving show, eq
+  on_the_way is truth
+  there is truth
+end
+
+model Letter with p
+  start Post(false, false)
+  action send if not p.on_the_way and not p.there
+    set p.on_the_way to true
+  end
+  action bring if p.on_the_way
+    set p.on_the_way to false
+    set p.there to true
+  end
+  maybe action lose if p.on_the_way
+    set p.on_the_way to false
+  end
+  ends when p.there
+  eventually "it arrives" p.there
+end
+say explore(Letter).verdict      # violated
+```
+
+`check Letter` tells what can happen:
+
+```text
+model Letter does not always get to "it arrives"
+  start -> Post(on_the_way: false, there: false)
+  and from there round and round:
+  send -> Post(on_the_way: true, there: false)
+  lose -> Post(on_the_way: false, there: false)
+```
+
+| Rule | What it asks |
+| :--- | :--- |
+| `ends when …` | When no action is possible any more, this must be true. Otherwise the machine is stuck. `ends when false` means it must never stop. |
+| `eventually "…" …` | From the start, this happens at some time, whatever the order of the actions. |
+| `eventually "…" … whenever …` | Each time the second one is true, the first one happens then or later. |
+
+An action that stays possible is taken at some time. One that is only possible now and then
+may miss its moment for ever, and a `maybe action` may never happen at all: write it for
+things that go wrong, or that somebody may do. Without the `lose` above the letter arrives.
+
+#### Handing values on
+
+By default you do not need any of this. Use it when a value must not be used
+after it is given away.
+
+```sdev
+once record Connection
+  id is number
+end
+to close with own c: Connection
+  say f"closed {c.id}"
+  discard(move c)
+end
+to ping with view c: Connection returns text
+  return f"pong {c.id}"
+end
+to talk returns text
+  set c to Connection(1)
+  defer close(move c)
+  return ping(view c)
+end
+say talk()
+```
+
+- `move c` gives `c` away. Using it afterwards is a mistake sdev finds before
+  running.
+- `own` takes a value over, `view` only borrows it.
+- A trait method that takes `own self` hands the value on by itself:
+  `c.close()` needs no `move`.
+- A `once record` must be handed on exactly once, on every path.
+
+#### Small conveniences
+
+```sdev
+set name to "Ada"
+set n to 3
+say f"{name} has {n * 2} pears"
+n += 1
+say sum(1..4)
+say [i * i for i in 1..5 if i % 2 is 1]
+say from x in [1, 5, 9] where x > 2 take x + 1 |> sum
+say "hello"[1..3]
+say "hello"[..-2]
+say if n is 4 or more then "many" else "few"
+set double to x => x * 2
+say double(21)
+for x in []
+  say x
+else
+  say "nothing there"
+end
+set answer to dbg(n + 1) * 2
+```
+
+`1..4` and `"hello"[1..3]` both include the last one. `dbg` prints the line, the
+expression and its value, and gives the value back.
+
+#### Good to know
+
+- In a program that uses anything from this page, a name that nothing sets is a mistake
+  (`there is nothing called totl here`). Plain v2 reads such a name as 0.
+- `if x is Some n` gives what is inside the name `n`. `x is Some(n)` compares with a
+  value `n` that must already be there.
+
+- `sdev check file.sdev` finds these mistakes without running the program. The
+  editor shows them while you type.
+- `sdev run file.sdev -- --name Ana` passes arguments to the program, for
+  `from_args(Options)`.
+- Generic code is printed once for every set of types it is used with, so
+  it runs as fast as code written by hand for that type.
+- Web servers, asking other servers and WebSockets are in
+  [HTTP and WebSockets](../02-language/http-and-websockets.md).
+- Classic v1 and `!#ai` files have all of this too, in their own spelling: see
+  [Records, Tests & Tasks in v1 and `!#ai`](../02-language/records-in-v1-and-ai.md).
+
+---
+
+
+### Records, Tests & Tasks in v1 and !#ai
+
+_Source: `docs/02-language/records-in-v1-and-ai.md`_
+
+<!-- sdevbook: v1 -->
+
+
+Everything from [Records, Tests & Safety](../02-language/records-tests-and-safety.md) is there in classic
+sdev (v1) and in `!#ai` files too: records, choices, `match`, code for any type, traits,
+declared failures, services and layers, tests, tasks and channels, models, `once` values,
+`todo`, and every v2 library. You keep writing the way v1 or `!#ai` is written. There is no
+switch and no first line to add.
+
+The other page explains what each feature does and when to use it. This one shows how it is
+spelled here, and what is different.
+
+#### In v1
+
+```sdev
+// v1: records and choices
+record User deriving show, eq ::
+  name: text
+  age: number be 18
+;;
+
+choice Shape ::
+  Circle(r: number)
+  Box(w: number, h: number)
+  Dot
+;;
+
+conjure describe(s: Shape) returns text ::
+  yield match s ::
+    Circle r ponder r > 100 -> "a huge circle"
+    Circle r -> "a circle of " + r
+    Box w h -> f"{w} by {h}"
+    otherwise -> "a dot"
+  ;;
+;;
+
+forge ana be User("Ana")
+speak(ana)                                //= User(name: Ana, age: 18)
+speak(User(..ana, age: 30).age)           //= 30
+iterate s through [Circle(3), Box(2, 5), Dot] :: speak(describe(s)) ;;
+//= a circle of 3
+//= 2 by 5
+//= a dot
+```
+
+| In v2 | In v1 | In `!#ai` |
+| :--- | :--- | :--- |
+| `record P` … `end` | `record P ::` … `;;` | `record P {` … `}` |
+| `x is number or 0` | `x: number be 0` | `x: number = 0` |
+| `to f with n: number returns text` | `conjure f(n: number) returns text ::` | `f f(n: number) returns text {` |
+| `to first of T with xs: list of T` | `conjure first of T(xs: list of T) ::` | `f first of T(xs: list of T) {` |
+| `set n: number to 1` | `forge n: number be 1` | `v n: number = 1` |
+| `set r to match x` | `forge r be match x ::` | `v r = match x {` |
+| `Circle r if r > 9 -> …` | `Circle r ponder r > 9 -> …` | `Circle r if r > 9 -> …` |
+| `else -> …` | `otherwise -> …` | `: -> …` |
+| `rescue TooBig size` | `;; rescue TooBig size ::` | `} catch TooBig size {` |
+| `together` … `start` | `together ::` … `start ::` | `together {` … `start {` |
+| `test "name"` | `test "name" ::` | `test "name" {` |
+| `x => x + 1` | `x -> x + 1` | `x -> x + 1` |
+| `use "lang/stdlib/v2/zip.sdev"` | the same | the same |
+
+The other words are the same everywhere: `returns`, `needs`, `fails`, `requires`, `ensures`,
+`deriving`, `where … can …`, `defer`, `fail`, `provide`, `channel of`, `shared(…)`,
+`Some`, `None`, `?`, `??`.
+
+##### Failures
+
+```sdev
+// v1: a failure that is part of what a function says
+record TooBig ::
+  size: number
+;;
+
+conjure load(n: number) returns text fails TooBig ::
+  defer speak(f"done with {n}")
+  ponder n > 10 :: fail TooBig(n) ;;
+  yield f"loaded {n}"
+;;
+
+speak(load(50) ?? "nothing")
+//= done with 50
+//= nothing
+attempt ::
+  speak(load(3)? + ", " + load(20)?)
+;; rescue TooBig size ::
+  speak(f"{size} was too big")
+;;
+//= done with 3
+//= done with 20
+//= 20 was too big
+```
+
+##### Tasks, channels and tests
+
+```sdev
+// v1: tasks and tests
+conjure total(xs) ::
+  forge t be 0
+  iterate x through xs :: t be t + x ;;
+  yield t
+;;
+
+forge lines be channel of text limit 2
+together ::
+  start ::
+    lines.send("hello")
+    lines.send("world")
+    lines.close()
+  ;;
+  iterate line through lines :: speak(line) ;;
+;;
+//= hello
+//= world
+
+test "adds" ::
+  insist total([1, 2, 3.5]) equals 6.5
+;;
+
+test "both are counted" in any order ::
+  forge hits be shared(0)
+  together ::
+    start hits.change(n -> n + 1)
+    start hits.change(n -> n + 1)
+  ;;
+  insist hits.get() equals 2
+;;
+```
+
+`sdev test file.sdev` runs the tests, with all the options it has for v2.
+
+#### In `!#ai`
+
+```sdev
+!#ai
+choice Shape {
+  Circle(r: number)
+  Dot
+}
+trait Named {
+  f title(self) returns text
+}
+record Dog { name: text }
+implement Named for Dog {
+  f title(self) {
+    r "dog " + self.name
+  }
+}
+f describe(s: Shape) returns text {
+  r match s {
+    Circle r -> "circle " + r
+    : -> "dot"
+  }
+}
+p(describe(Circle(3)))
+p(Dog("Rex").title())
+//= circle 3
+//= dog Rex
+```
+
+The translation goes both ways and is fixed: no model is asked.
+
+#### What stays v1
+
+Values without a type keep v1's rules. `7 / 2` is `3.5`, `yep` and `nope` print as before, a
+list may hold anything, `x.upper()` calls `upper(x)`, functions may leave values out, and
+essences, slices, `f"{x:.2f}"` and `attempt` work as they always did:
+
+```sdev
+// v1: typed and untyped side by side
+record Mark ::
+  points: number
+;;
+forge things be [Mark(7), 7 / 2, "seven", [1, void]]
+iterate t through things ::
+  ponder t is Mark :: speak("mark " + t.points) ;; otherwise :: speak(t) ;;
+;;
+//= mark 7
+//= 3.5
+//= seven
+//= [1, void]
+```
+
+A type is a promise. Where you write one, it is checked: before the program runs when sdev
+can see the mistake, otherwise at that moment.
+
+- `number` is a whole number, as in v2. Write `decimal` for `2.5`, or no type at all.
+- `list of number` is a v1 list that takes only numbers. `list`, `tome` and `anything` ask
+  for nothing.
+
+#### What is different
+
+A v1 file with one of these features is compiled, like v2, instead of read by v1's
+interpreter. That makes it faster and lets `sdev native` build it, but a few things of v1
+are not there yet. sdev says so by name, before the program starts.
+
+- **Functions.** About 270 of v1's functions are there: text, lists, tomes, numbers, JSON,
+  `Set`, `Map`, `Stack` and so on. Drawing, web pages, matrices, SQL, statistics and OCE are
+  not (`matmul() is one of v1's functions that programs with records, tasks or tests do not
+  have yet`). For files, HTTP, windows and pictures use the v2 libraries.
+- **Syntax.** `feature`, `enfold`, decorators, generators (`exhale`, `delegate`), sets written
+  `{| … |}` and `summon` are refused. Bring in another file with `use "file.sdev"` on a line
+  of its own; it may be v1 or v2.
+- **Nonsense stops.** `sqrt(nope)` or `bitAnd("a", 3)` stop with a message, where v1 makes a
+  number of them.
+- **Python.** `sdev-interpreter.py` runs plain v1 and `!#ai`. For a file with these features
+  it says to use `sdev run`.
+- **Tools that step through v1**, such as time travel in the Studio, do not open these files.
+
+A v1 file that uses none of the features is not touched: v1's interpreter runs it exactly as
+before. Names of your own such as `record`, `test` or `match` stay names.
+
+---
+
+
+### HTTP and WebSockets in sdev v2
+
+_Source: `docs/02-language/http-and-websockets.md`_
+
+<!-- sdevbook: v1 -->
+
+
+`lang/stdlib/v2/http.sdev` asks web servers for things and is a web server.
+`lang/stdlib/v2/websocket.sdev` adds WebSockets. Every visitor of a server has a
+task of their own, so a slow one keeps nobody waiting.
+
+#### A server
+
+```sdev norun
+#!sdev v2
+use "lang/stdlib/v2/http.sdev"
+
+to hello with r: Request returns Response
+  return ok("Hello, " + r.part("name") + "!")
+end
+
+serve(8080, [
+  on_get("/", r => html("<h1>It works</h1>")),
+  on_get("/hello/:name", hello),
+  on_post("/twice", r => ok(r.body + r.body))
+])?
+```
+
+Start it with `sdev run server.sdev` and open `http://localhost:8080/hello/Ana`.
+
+- `serve(port, routes)` answers this computer only.
+  `serve_at("0.0.0.0", port, routes)` lets other computers in.
+- In a pattern, `:name` stands for one part of the path and `*rest` for all that is
+  left. The first route that fits answers. `route("PUT", pattern, handler)` is for
+  any other method, `"*"` for all of them.
+- A request has `method`, `address`, `headers` and `body`, and
+  `r.path()`, `r.part("name")`, `r.query("q")` (after the `?`), `r.field("email")`
+  (a form that was sent) and `r.header("Accept")`. All but `path` and `part` give a
+  `maybe`: `r.query("q") ?? "nothing"`.
+- Answers: `ok(text)`, `html(text)`, `json_text(text)`, `redirect(address)`,
+  `not_found()`, and `answer(status, kind, body)` for the rest.
+  With a record that derives `json`: `json_text(to_json(user))`.
+- A handler that breaks gives its visitor a 500 and the server goes on; what
+  happened is printed to the error output.
+
+What visitors send is limited: 100 headers, 64 KB of them, a body of 10 MB, 30
+seconds for a request, 200 visitors at a time.
+
+The `?` after `serve(…)` ends the program with the reason when the port is taken.
+
+#### Asking
+
+```sdev norun
+#!sdev v2
+use "lang/stdlib/v2/http.sdev"
+
+to show with url: text needs Http
+  attempt
+    set r to Http.get(url)?
+    say f"{r.status}: {length(r.body)} bytes"
+  rescue HttpError why
+    say why
+  end
+end
+show("https://example.com/")
+```
+
+`Http.get(address)`, `Http.post(address, kind, body)` and `Http.send(request)` fail
+with `HttpError` when there is no answer. An answer such as 404 is an answer: look at
+`status`. Redirects are followed, at most ten. Certificates are always checked.
+Put text into an address with `web_encode`.
+
+Several pages at once, four at a time:
+
+```sdev norun
+#!sdev v2
+use "lang/stdlib/v2/http.sdev"
+to size_of with url: text returns number needs Http
+  set r to Http.get(url) ?? not_found()
+  return length(r.body)
+end
+say map_together(["http://example.com/", "http://example.org/"], u => size_of(u))
+```
+
+#### Packed pages
+
+Texts become much smaller on the way when both sides pack them:
+
+```sdev norun
+#!sdev v2
+use "lang/stdlib/v2/http_compress.sdev"
+to home with r: Request returns Response
+  return html("<h1>Hello</h1>")
+end
+serve(8080, packing([on_get("/", home)]))?
+```
+
+`packing(routes)` answers with zstd or gzip when the visitor says that it can unpack it, the
+answer is a text such as HTML, JSON or CSS, and it has at least 500 bytes. Pictures, events and
+answers that go on stay as they are, as do those with `Cache-Control: no-transform`.
+It adds `Vary: Accept-Encoding` and turns an `ETag` into a weak one.
+
+> When an answer holds a secret and also something the visitor sent, its length tells an
+> onlooker over time what the secret is (the BREACH attack). Leave such routes out of `packing`.
+
+To ask for packed answers, use the layer `Http.packed`; everything else stays the same:
+
+```sdev norun
+provide Http.packed
+  say Http.get("https://example.com/")?.body
+end
+```
+
+It unpacks zstd, gzip and deflate, up to 64 MiB, and fails with `HttpError` when that does not
+work. A server reads a packed request with `unpacked_request(r, most)?`; without that,
+`r.body` is what came in. More: [Compression](../02-language/compression.md).
+
+#### Tests need no network
+
+`respond(routes, request)` gives the answer of your routes, and the layer
+`Http.pretend` answers what your program asks for:
+
+```sdev
+#!sdev v2
+use "lang/stdlib/v2/http.sdev"
+
+set routes to [on_get("/hello/:name", r => ok("Hello, " + r.part("name") + "!"))]
+say respond(routes, request("GET", "/hello/Ana")).body
+say respond(routes, request("GET", "/other")).status
+
+to title_of with url: text returns text needs Http fails HttpError
+  return Http.get(url)?.body
+end
+provide Http.pretend(r => ok("the page " + r.address))
+  say title_of("http://example.com/") ?? "no answer"
+end
+```
+
+#### Answers that go on
+
+`events` sends events to a page's `EventSource`. The function gets the open stream;
+`event` gives `false` once the visitor has left.
+
+```sdev norun
+#!sdev v2
+use "lang/stdlib/v2/http.sdev"
+to clock with out: Stream
+  set n to 0
+  while out.event("tick " + str(n))
+    wait 1000
+    set n to n + 1
+  end
+end
+serve(8080, [on_get("/clock", r => events(clock))])?
+```
+
+`out.named_event(name, data)` gives the event a name, and `streaming(kind, function)`
+with `out.send(piece)` sends anything else piece by piece.
+
+#### WebSockets
+
+```sdev norun
+#!sdev v2
+use "lang/stdlib/v2/websocket.sdev"
+to echo with s: Socket
+  while s.receive() is Some message
+    s.send("you said " + message)
+  end
+end
+serve(8080, [on_socket("/echo", echo)])?
+```
+
+The other side, in another program:
+
+```sdev norun
+#!sdev v2
+use "lang/stdlib/v2/websocket.sdev"
+to talk fails HttpError
+  set s to open_socket("ws://localhost:8080/echo")?
+  s.send("hi")
+  say s.receive() ?? "it is over"
+  s.close()
+end
+talk()?
+```
+
+`receive` waits for the next message and gives `None` once the conversation is over.
+`send` gives `false` then. `send_bytes` is for data that is not text. A socket may be
+handed to other tasks: one can receive while others send, and messages never mix.
+Pings are answered for you, and a side that is silent for two minutes and does not
+answer a ping counts as gone.
+
+#### Starting and stopping
+
+`open_door` takes the port and `answer_door` answers, for a program that has to know
+the port or does something else at the same time. Port 0 takes any free one.
+Cancelling the task closes every connection.
+
+```sdev norun
+#!sdev v2
+use "lang/stdlib/v2/http.sdev"
+to try_it needs Http fails HttpError
+  set door to open_door("127.0.0.1", 0)?
+  together
+    set server to start answer_door(door, [on_get("/", r => ok("hi"))])?
+    say Http.get(f"http://127.0.0.1:{door_port(door)}/")?.body
+    server.cancel()
+  end
+end
+try_it()?
+```
+
+While a task waits for the network, and in every program that has used it,
+`wait 1000` is a real second.
+
+#### Where it works
+
+| | asking | `https` | server | WebSockets |
+|---|---|---|---|---|
+| `sdev run` | yes | yes | yes | yes |
+| native Linux (x86-64, arm64) | yes | yes | yes | yes |
+| `sdev-vm` (the C program) | yes | no | yes | yes, `ws://` |
+| a web page | yes, where the site allows it | yes | no | no |
+| Windows `.exe` | no | no | no | no |
+
+What is missing says so in a clear message. A server speaks `http` only: for `https`, put a
+proxy such as nginx or Caddy before it.
+
+##### Secure addresses in native programs
+
+`https://` and `wss://` need nothing extra: the program holds all of it, written in sdev, and
+uses no other library. A connection is refused, with the reason, unless the certificate leads to
+one this computer trusts, belongs to that name and is in date.
+
+- The certificates to trust come from the usual place of the Linux system
+  (`/etc/ssl/certs/ca-certificates.crt` and its like). `SSL_CERT_FILE=/path/list.pem ./program`
+  names another list, for a company's own or for tests. A bare container may have none: install
+  the package `ca-certificates`.
+- It speaks TLS 1.3 and 1.2 with AES-GCM and ChaCha20-Poly1305. Older versions are refused.
+- It does not ask whether a certificate was called back (revoked), shows no certificate of its
+  own, and cannot use Ed25519 or P-521 certificates.
+- It was tested against OpenSSL and against servers that cheat, but nobody outside has reviewed
+  it. Where much depends on it, let a proxy with a well-known library make the connection.
+- Questions to a site that speaks HTTP/2 share one connection; with HTTP/1.1 each makes a new one.
+
+##### Limits
+
+- HTTP/2 needs no change in a program. An `https://` address uses it when the site offers it;
+  `h2c://host:port/` asks for it without https. A server answers both versions at the same door
+  (`r.part("http")` tells which), but only without https, since servers have no https yet.
+  There is no push, no `Upgrade: h2c`, and no WebSocket over HTTP/2.
+  [gRPC](../02-language/grpc.md) runs on top of it.
+- IPv6 works under `sdev run` only.
+- sdev does not give memory back while a program runs. A plain request takes about 7 to 17 KB,
+  so a server uses roughly 1 GB for every 60,000 to 150,000 requests: let whatever
+  starts it restart it now and then. The virtual machine stops at 4 GB (`sdev-vm` at 1 GB) and says so.
+- A program from a share link needs the line `# needs net`.
+
+---
+
+
+### gRPC in sdev v2
+
+_Source: `docs/02-language/grpc.md`_
+
+<!-- sdevbook: v1 -->
+
+
+With gRPC a program calls functions of a program on another computer, in whatever
+language that one is written. Both sides agree on a `.proto` file, which lists the
+functions and the messages. `sdev proto` makes sdev code from it.
+
+#### From the `.proto` file to a program
+
+`greeter.proto`:
+
+```proto
+syntax = "proto3";
+package hello.v1;
+
+message HelloRequest { string name = 1; }
+message HelloReply { string text = 1; }
+message Number { int32 value = 1; }
+
+service Greeter {
+  rpc SayHello (HelloRequest) returns (HelloReply);
+  rpc CountTo (Number) returns (stream Number);
+  rpc AddUp (stream Number) returns (Number);
+  rpc Chat (stream HelloRequest) returns (stream HelloReply);
+}
+```
+
+```sh
+sdev proto greeter.proto -o greeter.sdev
+```
+
+Files that yours imports are looked for next to it, or in `-I <folder>`. Run the command
+again when the `.proto` file changes, and do not edit what it made.
+
+#### A server
+
+```sdev norun
+#!sdev v2
+use "greeter.sdev"
+
+to hello with q: HelloRequest, call: GrpcCall returns HelloReply fails GrpcError
+  if q.name is ""
+    fail GrpcError(GrpcInvalidArgument, "who are you?")
+  end
+  return HelloReply("Hello, " + q.name + "!")
+end
+
+to count with q: Number, talk: GrpcTalk of Number and Number fails GrpcError
+  for i in 1..q.value
+    talk.send(Number(i))?
+  end
+end
+
+to add_up with talk: GrpcTalk of Number and Number returns Number fails GrpcError
+  set total to 0
+  while talk.receive()? is Some n
+    set total to total + n.value
+  end
+  return Number(total)
+end
+
+to chat with talk: GrpcTalk of HelloRequest and HelloReply fails GrpcError
+  while talk.receive()? is Some m
+    talk.send(HelloReply("You said " + m.name))?
+  end
+end
+
+set greeter to GreeterServer(say_hello: hello, count_to: count, add_up: add_up, chat: chat)
+serve(50051, greeter_routes(greeter))?
+```
+
+- One function for each `rpc`. Where the `.proto` file says `stream`, the function gets a
+  `GrpcTalk`: `receive()` gives the next message, `None` after the last; `send(message)`
+  sends one. `GrpcTalk of Question and Answer`: first what comes in, then what goes out.
+- `greeter_routes(…)` is a list of routes. Web pages and several services share one server:
+  `serve(8080, greeter_routes(greeter) + [on_get("/", r => ok("hi"))])?`.
+  `serve_at("0.0.0.0", port, routes)` lets other computers in.
+- `fail GrpcError(status, why)` tells the caller what is wrong. The statuses are
+  `GrpcCancelled`, `GrpcUnknown`, `GrpcInvalidArgument`, `GrpcDeadlineExceeded`,
+  `GrpcNotFound`, `GrpcAlreadyExists`, `GrpcPermissionDenied`, `GrpcResourceExhausted`,
+  `GrpcFailedPrecondition`, `GrpcAborted`, `GrpcOutOfRange`, `GrpcUnimplemented`,
+  `GrpcInternal`, `GrpcUnavailable`, `GrpcDataLoss` and `GrpcUnauthenticated`.
+- A function that breaks in another way gives the caller `GrpcUnknown` without details; what
+  happened is printed to the error output, and the server goes on.
+- `call.header("x-user")` is what came along with the call, `call.add_trailer("x-took", "5")`
+  goes along with the answer. Names that end with `-bin` may hold any bytes. In a function
+  with a `GrpcTalk` it is `talk.call`.
+- Work that takes long asks `call.wanted()` now and then: `false` means that the caller gave
+  up or its time is over. `call.time_left()` is in milliseconds.
+
+#### A client
+
+```sdev norun
+#!sdev v2
+use "greeter.sdev"
+
+to main_part fails GrpcError
+  set greeter to GreeterClient(grpc("http://localhost:50051"))
+  set reply to greeter.say_hello(HelloRequest("Ana"))?
+  say reply.text
+
+  set numbers to greeter.count_to(Number(3))?
+  while numbers.receive()? is Some n
+    say n.value
+  end
+
+  set sum_ to greeter.add_up()?
+  for i in 1..10
+    sum_.send(Number(i))?
+  end
+  set total to sum_.answer()?
+  say total.value
+
+  set talk to greeter.chat()?
+  talk.send(HelloRequest("one"))?
+  say talk.receive()?
+  talk.finish()
+end
+
+attempt
+  main_part()?
+rescue GrpcError status why
+  say f"{status}: {why}"
+end
+```
+
+- `https://` addresses work under `sdev run` and in native Linux programs.
+- `GrpcLink(address, headers, wait, most)` is the long form of `grpc(address)`:
+  `GrpcLink("https://api.example.com", [Header("authorization", "Bearer …")], 5000)`
+  sends a header with every call and gives each 5 seconds. The other side is told the time
+  too. Without `wait` a call takes as long as it needs. Answers longer than `most` bytes
+  (4 MB unless you say otherwise) are refused.
+- `answer()` says "that was all from me" and waits for the one answer; `finish()` only says it.
+- `send` gives `false` when the other side wants no more; the next `receive` or `answer`
+  tells why.
+- Call `close()` when you leave before the last message, so that the other side stops too.
+- All calls to one address share a connection, also from many tasks. One task may send while
+  another receives. A call that the other side never looked at is asked again by itself.
+
+#### Messages
+
+Every message is a record that starts out empty, so name only the fields you want:
+`Person(name: "Ana", tags: ["a", "b"])`. It can be shown and compared.
+
+| `.proto` | sdev |
+|---|---|
+| `string`, `bytes` | `text` (a `string` must be valid UTF-8) |
+| `bool` | `truth` |
+| `double`, `float` | `decimal` |
+| `int32`, `sint32`, `uint32`, `fixed32`, `sfixed32` | `number`; an unsigned one from 2147483648 on is below zero, as in Java. `pb_unsigned(n)` gives its digits |
+| `int64`, `sint64`, `uint64`, `fixed64`, `sfixed64` | `text` with the digits, such as `"5000000000"`: whole numbers in sdev have 32 bits under `sdev run` |
+| `optional`, another message | `maybe` |
+| `repeated` | `list of` |
+| `map<string, int32> ages` | a list of `…AgesEntry(key, value)`; reading keeps the last value of a key |
+| `enum Color { RED = 0; }` | `choice Color` with `ColorRed`, and `ColorUnlisted n` for numbers that are not in the file |
+| `oneof contact { string mail = 1; }` | `maybe` a `choice` such as `PersonContact` with `PersonContactMail value` |
+| `message Outer { message Inner {} }` | `OuterInner` |
+
+A name that sdev needs itself gets a `_` (`end_`, `tag_`), and a message called like something
+in the libraries another word (`RequestMessage`).
+
+Messages work without gRPC too, for files or other connections:
+
+```sdev norun
+set bytes to pack_person(Person(name: "Ana"))?
+set person to unpack_person(bytes)?
+```
+
+Both fail with `BadProto`. For a `.proto` file without a service, `sdev proto` makes code
+that needs no network at all.
+
+Packed messages are always understood (gzip and deflate). To send packed ones, say so in the
+link: `GrpcLink(address, pack: true)`. Then everything goes as gzip that becomes smaller
+that way, and a server written in sdev packs its answers too. What is damaged, or would become
+longer than `most`, ends the call with an error.
+
+#### Tests need no network
+
+A function of the server is an ordinary function:
+
+```sdev norun
+test "it greets"
+  set reply to hello(HelloRequest("Ana"), GrpcCall())?
+  assert reply.text is "Hello, Ana!"
+end
+```
+
+#### What it does not do
+
+- It runs under `sdev run`, as a native Linux program and on `sdev-vm` (there without
+  `https`), but not in a web page or a Windows `.exe`.
+- A server has no `https` of its own: put a proxy that speaks HTTP/2 to both sides before it.
+- A server sends no headers before the first answer, only trailers after the last one.
+  There is no reflection, health check or balancing between addresses.
+- Fields that the `.proto` file does not know are left out when a message is written again.
+- `proto2` works except for groups and extensions; default values written in the file are not
+  used. Names in the JSON form and custom options are ignored.
+- Compiling a program that uses gRPC takes a few seconds under `sdev run`.
+
+It was tested with Node's HTTP/2 on the other side, with peers that break the rules on purpose,
+and with 633 messages compared with Google's own library (`npm run test:grpc`). It has not
+met another gRPC library yet.
+
+---
+
+
+### Crypto in sdev v2
+
+_Source: `docs/02-language/crypto.md`_
+
+<!-- sdevbook: v1 -->
+
+
+Hashes, encryption, signatures, passwords, tokens, and random numbers that nobody can
+guess. Everything is written in sdev, so it works the same under `sdev run`, in native
+programs, in a web page and on `sdev-vm`.
+
+```sdev
+#!sdev v2
+use "lang/stdlib/v2/crypto.sdev"
+
+set key to new_key()
+set hidden to seal(key, "meet me at noon")       # unreadable without the key
+say unseal(key, hidden)?                         # meet me at noon
+
+say to_hex(sha256("abc"))
+```
+
+> **Before you trust it.** Nobody outside this project has examined this code. It gives
+> the same answers as OpenSSL in every test (see [How it was tested](#how-it-was-tested)),
+> but right answers are not the same as a review. For money, health or many people's
+> data, use a library that experts have looked at, and keep sdev for the rest.
+
+#### What to use for what
+
+| You want to | Use | Not |
+|---|---|---|
+| keep passwords | `hash_password`, `check_password` | `sha256(password)`: far too quick to guess |
+| hide a text and notice changes | `seal`, `unseal` | a hash, base64 |
+| make a key, a token, a code | `new_key()`, `new_token()`, `random_below(1000000)` | `random(n)`: made for games, can be guessed |
+| know whether a file changed | `sha256` or `blake3` | `md5`, `sha1`: broken |
+| prove a message comes from someone with the same key | `hmac_sha256`, compared with `same_secret` | `sha256(key + message)` |
+| prove who wrote something to everybody | `ed25519_sign`, `ed25519_check` | |
+| agree on a key over an open line | `x25519`, then `hkdf` | |
+| say "this is user 7" to your own server later | `sign_jwt`, `read_jwt` | an unsigned cookie |
+
+Bytes are texts: a key of 32 bytes is a text of length 32. `to_hex`, `to_base64` and
+`to_base64url` turn bytes into letters; `from_hex`, `from_base64` and `from_base64url`
+turn them back, and fail with `CryptoError` when something else is in the text.
+
+#### Passwords
+
+`hash_password(password)` gives a text such as
+`$argon2id$v=19$m=19456,t=2,p=1$<salt>$<hash>`: Argon2id with 19 MiB of memory and two
+passes, and a new random salt each time. Other programs read and write the same form.
+
+```sdev
+#!sdev v2
+use "lang/stdlib/v2/crypto.sdev"
+
+set stored to hash_password("correct horse")     # keep this, never the password
+say check_password("correct horse", stored)      # 1
+```
+
+- `check_password(password, stored)` is false for a wrong password and also for a text
+  that is no stored password.
+- `old_password_hash(stored)` is true when it was stored with less work than today. After
+  a good `check_password`, store the password again.
+
+`argon2id(password, salt, kib, passes, lanes, size)`,
+`scrypt(password, salt, cost, width, lanes, size)` and
+`pbkdf2(Sha256, password, salt, rounds, size)` are there for formats that ask for them.
+
+#### Encryption
+
+`seal(key, text)` uses XChaCha20-Poly1305 with a random nonce, so the same text looks
+different every time. The result is 40 bytes longer than the text. `unseal(key, sealed)`
+fails with `CryptoError` when the key is another one or a single bit was changed.
+
+`seal_for(key, text, about)` ties the text to something that stays readable, such as
+whose file it is. `unseal_for` needs the same words:
+
+```sdev
+#!sdev v2
+use "lang/stdlib/v2/crypto.sdev"
+
+set key to new_key()
+set note to seal_for(key, "blood type 0", "patient 7")
+attempt
+  say unseal_for(key, note, "patient 8")?
+rescue CryptoError why
+  say why      # this was not sealed with this key, or somebody changed it
+end
+```
+
+For formats that prescribe the nonce there are `chacha20_seal`/`chacha20_open` (nonce of
+12 or 24 bytes) and `aes_gcm_seal`/`aes_gcm_open` (key of 16, 24 or 32 bytes, nonce of
+12). **Never use a nonce twice with the same key**: that gives both texts away. When you
+have the choice, use `seal`.
+
+#### Signatures and shared keys
+
+```sdev
+#!sdev v2
+use "lang/stdlib/v2/crypto.sdev"
+
+set secret to new_key()
+set public_key to ed25519_public(secret)          # give this to everybody
+set signature to ed25519_sign(secret, "I owe you 5")
+say ed25519_check(public_key, "I owe you 5", signature)     # 1
+say ed25519_check(public_key, "I owe you 9", signature)     # 0
+```
+
+Two people who only know each other's public key get the same secret:
+
+```sdev
+#!sdev v2
+use "lang/stdlib/v2/crypto.sdev"
+
+set ana to new_key()
+set ben to new_key()
+
+to key_for with my_secret: text their_public: text returns text fails CryptoError
+  set shared_key to x25519(my_secret, their_public)?
+  return hkdf(Sha256, shared_key, "", "chat, version 1", 32)
+end
+
+set for_ana to key_for(ana, x25519_public(ben))?
+set for_ben to key_for(ben, x25519_public(ana))?
+say same_secret(for_ana, for_ben)     # 1
+```
+
+`x25519` fails for the few public keys that lead to the same secret with everybody. It
+does not say *who* is on the other side; that takes a signature.
+
+#### Hashes
+
+`sha256`, `sha384`, `sha512`, `sha3_256`, `sha3_384`, `sha3_512`, `blake2b`, `blake2s`,
+`blake3`, and for old formats `sha1` and `md5`. `shake128(t, size)`, `shake256(t, size)`
+and `blake3_long(t, size)` give as many bytes as you ask for. With a key:
+`blake2b_keyed`, `blake2s_keyed`, `blake3_keyed`; `blake3_derive(purpose, secret, size)`
+makes one key out of another.
+
+When the hash is chosen while the program runs, use `digest(Sha256, t)`. For something
+long, add it piece by piece:
+
+```sdev
+#!sdev v2
+use "lang/stdlib/v2/crypto.sdev"
+
+set h to digesting(Sha256)
+h.add("first ").add("second")
+set so_far to h.copy()
+say to_hex(h.finish())
+```
+
+`hmac(Sha256, key, t)` works with every hash; `hmac_sha256`, `hmac_sha384` and
+`hmac_sha512` are the short forms. `siphash(key, t)` gives eight bytes for tables that
+strangers can fill.
+
+#### Secrets that do not show themselves
+
+```sdev
+#!sdev v2
+use "lang/stdlib/v2/crypto.sdev"
+
+set password to Secret("hunter2")
+say f"trying {password}"        # trying (secret)
+say length(password.reveal())    # 7
+```
+
+A `Secret` is not printed by accident. It is **not wiped from memory** afterwards: sdev
+has no way to do that.
+
+#### Tokens (JWT)
+
+```sdev
+#!sdev v2
+use "lang/stdlib/v2/jwt.sdev"
+
+record Visitor deriving json
+  sub is text
+  exp is number
+end
+
+set key to Hs256(new_key())
+set token to sign_jwt(key, to_json(Visitor("7", unix_time() + 3600)))
+
+attempt
+  set visitor to from_json(Visitor, read_jwt(key, token)?)?
+  say "hello, user " + visitor.sub
+rescue JwtError why
+  say why
+end
+```
+
+- Keys: `Hs256`, `Hs384`, `Hs512` with a shared secret of at least 32, 48 or 64 bytes;
+  `EdDsa(secret)` signs, `EdDsaPublic(public_key)` only reads.
+- `read_jwt(key, token)` checks the signature, then `exp` and `nbf` where the token has
+  them. The way of signing comes from your key and never from the token, so `alg: none`
+  and a public key passed off as a shared secret are refused.
+- `read_jwt_by(key, token, JwtRules("me.example", "shop", 30, true))` also checks who made
+  the token (`iss`) and for whom (`aud`), lets clocks differ by 30 seconds, and refuses
+  tokens without an end.
+
+Everybody can read a token. Do not put secrets in it.
+
+#### Merkle trees
+
+`merkle_root(items)` in `lang/stdlib/v2/merkle.sdev` is one hash for a whole list.
+`merkle_proof(items, 5)` gives a few hashes that prove item 5 is in it, and
+`merkle_check(root, item, 5, length(items), proof)` checks that without the other items.
+The trees are those of RFC 9162.
+
+#### How fast
+
+Measured on one computer, one task:
+
+| | native (x86-64) | `sdev run` | `sdev-vm` |
+|---|---|---|---|
+| `hash_password` | 0.2 s | 0.1 s, through Node | 5 s |
+| `ed25519_sign` | 3 ms | about 70 ms | 40 ms |
+| `ed25519_check` | 5 ms | about 110 ms | |
+| `sha256` | 90 MB/s | 2 MB/s | |
+| ChaCha20-Poly1305 | 40 MB/s | 1.5 MB/s | |
+| AES-GCM | 13 MB/s | 0.4 MB/s | |
+
+`sdev run` lets Node do Argon2id (Node 24.7 or later), scrypt and PBKDF2. In a web page
+and with an older Node, sdev does it itself: `hash_password` then takes 10 seconds or
+more. Hash passwords on a server.
+
+AES is slow because it is made without tables, whose use can give the key away.
+
+#### What to know
+
+- **Timing.** Apart from Argon2id and scrypt, whose design needs it, nothing branches on
+  a secret or uses one as a place in a list. That was a rule while writing, not
+  something that was measured. `a is b` stops at the first difference, so compare
+  secrets with `same_secret`.
+- **Random numbers** come from the operating system. Where there are none, the program
+  stops; it never makes do with worse ones.
+- **A Windows `.exe`** holds what the program printed when it was built. Random numbers
+  would be the same every time, so such a program is refused; use `sdev run` or build
+  for Linux. The bare-metal target has no crypto.
+- **Memory** used by a call is not given back while the program runs: about 20 KB for a
+  signature, and 20 MB for a native `hash_password`. Restart a server that stores or
+  checks very many passwords, or let a separate process do it.
+- **Ed25519** follows RFC 8032 strictly. A few public keys written in an unusual way,
+  which OpenSSL takes, are refused.
+- The time in tokens fits until January 2038 on the virtual machines.
+- Not here: RSA, the P-256 curve, X.509 certificates, secp256k1, BLS. (Secure connections
+  have their own code in `tls.sdev`.)
+
+#### How it was tested
+
+`npm run test:crypto` compares 1042 answers with `scripts/crypto/vectors.txt`. They come
+from Node's crypto (OpenSSL), Python's hashlib, the RFCs, and for BLAKE3 and XChaCha20
+from separate short versions that agree with the published examples. It also reads and
+writes tokens and stored passwords together with Node, and tries changed texts, wrong
+lengths, points of small order and lying tokens. The same test runs natively
+(`npm run test:crypto-native`) and on `sdev-vm`; one answer of each kind was checked as
+an ARM64 program. Once, 81,000 random cases were compared with Node natively, without a
+difference.
+
+---
+
+
+### Windows and pictures in sdev v2
+
+_Source: `docs/02-language/windows-and-pictures.md`_
+
+<!-- sdevbook: v1 -->
+
+
+<!-- sdevbook: v2 — code cells on this page are sdev v2 even without a #!sdev v2 line -->
+
+`lang/stdlib/v2/window.sdev` makes programs with windows of their own: buttons, fields, lists,
+menus, dialogs, drawings. `picture.sdev` draws pictures and reads and writes PNG files.
+
+#### A window
+
+```sdev norun
+#!sdev v2
+use "lang/stdlib/v2/window.sdev"
+
+record Counter
+  count is number or 0
+end
+
+to draw with ui: Ui, s: Counter
+  ui.pad(24, 24).gap(12).column()
+    ui.label(f"Clicked {s.count} times")
+    if ui.button("Add one")
+      set s.count += 1
+    end
+  ui.done()
+end
+
+run_window("Counter", 320, 160, Counter(), draw)
+```
+
+Save it as `counter.sdev` and start it with `sdev run counter.sdev`.
+
+- `draw` draws the whole window, and is called again after everything the user does.
+- A control answers at once: `ui.button(…)` is true when it was just pressed, and
+  `set s.name to ui.field("Name", s.name, "")` gives the text as it is now.
+- What the program knows is in a record of your own. `draw` may change its fields.
+- `run_window` ends when the window is closed.
+
+Larger examples: [`examples/windows`](../../examples/windows/), a to-do list and a gallery of
+all controls.
+
+#### Where it works
+
+| | |
+|---|---|
+| `sdev run` on Windows | yes; sdev starts a small helper through PowerShell, which is part of Windows |
+| `sdev run` on Linux | yes, on X11 and, through XWayland, on Wayland |
+| Native Linux programs, x86-64 and ARM64 | yes, without any library; a whole program is about 400 KB |
+| macOS | only where an X server (XQuartz) runs; not tested |
+| The Studio and other web pages | no windows; pictures and `pretend_window` work |
+
+sdev draws every pixel itself, so a window looks the same everywhere.
+
+#### Boxes
+
+| Call | Puts what follows |
+|---|---|
+| `ui.column()`, `ui.row()` | below each other, side by side |
+| `ui.stack()` | on top of each other |
+| `ui.scroll()` | below each other; scrolls when there is more than fits |
+| `ui.card()` | into a column with a background and a border |
+| `ui.grid(3)`, `ui.columns([200, 0, 0])` | into columns, all alike or as wide as said; 0 shares what is left |
+
+Each needs `ui.done()`. If one is missing, the program says so.
+
+`ui.space(10)` leaves room, `ui.push()` takes all that is left, `ui.divider()` draws a line.
+
+#### How things look
+
+What you say before a thing holds for that thing:
+
+```sdev norun
+ui.width(200).bold().button("Save")
+ui.pad(16, 12).gap(8).back(rgb(240, 240, 255)).round(10).row()
+```
+
+| | |
+|---|---|
+| Size | `width(n)`, `height(n)`, `fill()`, `fill_down()`, `share(2)`, `percent(50)`, `hug()`, `at_least(n)`, `at_most(n)` |
+| Inside a box | `pad(x, y)`, `gap(n)`, `align(MIDDLE)` across, `spread(END_)` along; also `START`, `STRETCH`, `APART` |
+| Colours | `back(c)`, `ink(c)`, `border(c)`, `hover(c)`, `dim()`, `seen(percent)` |
+| Letters | `size(n)`, `bold()`, `mono()`, `lines(2)` |
+| The rest | `round(n)`, `shadow()`, `disabled(yes)`, `appear(ms)`, `clip()` |
+
+Sizes are points: a pixel on an ordinary screen, more on a fine one.
+
+`ui.dark(true)` switches to dark colours. At first a window is as the desktop is, where sdev
+can tell (on Windows). `ui.colour(ACCENT)` gives a colour of the theme, and
+`ui.set_colour(ACCENT, rgb(200, 80, 40))` changes it. The names are `BACK`, `PANEL`, `TEXT_`,
+`DIM`, `LINE_`, `ACCENT`, `ON_ACCENT`, `DANGER`, `FIELD_`, `HOVER`, `GOOD` and `WARN`.
+
+#### Controls
+
+| Call | Gives |
+|---|---|
+| `button(label)`, `main_button`, `danger_button`, `quiet_button`, `link` | whether it was pressed |
+| `switch(label, on)`, `check(label, on)` | on or off, as it is now |
+| `choice(names, chosen)`, `segments(names, chosen)`, `tabs(names, chosen)` | which one, from 0 |
+| `pick(label, names, chosen)` | the same, with a list that opens |
+| `slider(label, value, low, high)` | the number |
+| `field(label, value, hint)`, `secret(…)`, `editor(…)` | the text; `secret` shows dots, `editor` has many lines |
+| `submitted()` | whether Enter was pressed in the field just before |
+| `menu(label, names)`, `right_menu(names)` | the line that was taken, or -1; the second belongs to the thing before it and opens with the right button |
+| `section(title, open)` | whether it is open; then draw what is in it |
+
+To look at: `label`, `heading`, `badge`, `avatar(name)`, `icon(name)`, `image(picture, w, h)`,
+`progress(part, of)`, `spinner()`, `skeleton(w, h)`.
+
+The label of a field, slider or list is not drawn. It is its name for screen readers and
+tests; put a `ui.label` before it if people should read it.
+
+A box can be pressed as a whole: ask `ui.clicked()` between its start and its `done()`.
+
+Things in a list that grows and shrinks need a name of their own, or the keyboard jumps to a
+neighbour when one goes: `ui.key(task.name).row()`.
+
+#### On top of the rest
+
+```sdev norun
+if s.asking
+  if ui.dialog("Delete everything?")
+    set s.asking to false          # Escape, or a press beside it
+  end
+    if ui.danger_button("Delete")
+      set s.asking to false
+    end
+  ui.done()
+end
+```
+
+- A dialog is there as long as the program draws it. Nothing behind it can be used.
+- `ui.drawer(title)` is the same at the right side.
+- `if ui.popover("Options") … ui.done() end` is a button with a box of your own under it.
+- `ui.tip("…")` explains the control before it when the pointer rests there.
+- `ui.toast("…")`, `ui.good_toast`, `ui.bad_toast` show a note that goes by itself.
+
+#### Long lists
+
+```sdev norun
+for i in ui.list(length(s.names), 28)
+  ui.list_row(i)
+    ui.label(s.names[i])
+  ui.done()
+end
+ui.list_done()
+```
+
+Only the lines that can be seen are drawn, so a million of them are as quick as ten. All are
+equally high, here 28 points.
+
+#### Drawings
+
+`ui.canvas(w, h)` gives an empty [picture](#pictures) at that place. It is drawn anew each time:
+
+```sdev norun
+set p to ui.canvas(200, 100)
+p.circle(100, 50, 30, ui.colour(ACCENT))
+```
+
+#### Keys, time, the clipboard
+
+| | |
+|---|---|
+| `ui.pressed("ctrl+s")` | a shortcut; also `"f5"`, `"escape"`, `"delete"`, `"alt+left"`. Letters alone do not count while somebody writes in a field |
+| `ui.focus()`, `ui.focused()` | gives the keyboard to the control before, asks whether it has it |
+| `ui.every(1000)` | true once a second |
+| `ui.start("saved")`, `ui.after("saved", 2000)` | true once, two seconds after the start (or after it was first asked) |
+| `ui.glide("x", target, 200)` | a number on its way to `target`, for movement |
+| `ui.motion(false)` | without movements |
+| `ui.copy(text)` | into the clipboard |
+
+Tab goes from control to control, Enter and the space bar press, arrows change sliders and
+tabs. In fields the usual keys work: ctrl+a, c, x, v, z and y, ctrl+left, shift with arrows, a
+double click for a word.
+
+#### The window itself
+
+- `ui.title(text)`, `ui.fullscreen(true)`, `ui.close()`, `ui.quit()` (all windows).
+- `if ui.closing() and s.unsaved` … `ui.stay()` keeps a window open that the user closes.
+- `run_windows([window("A", 300, 200, a), window("B", 300, 200, b)])` shows several, and
+  `open_window(window(…))` opens another one from `draw`.
+- `ui.open_file()`, `ui.save_file()`, `ui.open_folder()` ask for a file. Its name comes later:
+  `if ui.file() is Some path`. `ui.notify(title, text)` shows a note of the system. Both work
+  on Windows only.
+
+#### Tests
+
+`pretend_window` is a window nobody sees, with a clock that only moves when you say so:
+
+```sdev
+use "lang/stdlib/v2/window.sdev"
+
+record Counter
+  count is number or 0
+end
+to draw with ui: Ui, s: Counter
+  if ui.button("Add one")
+    set s.count += 1
+  end
+  ui.label(f"{s.count} times")
+end
+
+set s to Counter()
+set t to pretend_window(320, 160, u => draw(u, s))
+t.click("Add one")
+t.press("enter")
+say t.has("2 times")
+say t.all_labels()
+```
+
+`click`, `right_click`, `point`, `type`, `press`, `wheel(x, y, 120)`, `press_at`, `move_to`,
+`release_at`, `resize` and `wait_for(ms)` do things; `has`, `value`, `off`, `place`,
+`focused_on` and `all_labels` ask. `t.picture().save("window.png")` shows what it looks like.
+Every engine draws the same pixels, so a test may compare them.
+
+#### Pictures
+
+```sdev
+use "lang/stdlib/v2/picture.sdev"
+
+set p to picture(200, 100, WHITE)
+p.round_box(10, 10, 80, 40, 8, rgb(60, 120, 220))
+p.circle(150, 50, 30, faded(rgb(220, 60, 60), 50))
+p.path([20, 80, 60, 60, 100, 85.5], 4, BLACK)
+p.write("Hello", 20, 18, 16, WHITE)
+say p.pixel(50, 45)
+say text_width("Hello", 16, PLAIN)
+```
+
+- Drawing: `box`, `round_box`, `frame`, `circle`, `ring`, `line`, `path` (through points),
+  `shape` (what points go around), `write`, `write_in(BOLD, …)`, `put` and `put_part` for
+  other pictures, `set_pixel`. `only(x, y, w, h)` limits it to a part until `everywhere()`.
+- Colours: `rgb(r, g, b)`, `colour("#ff8800")`, `faded(c, 50)`, `between(a, b, 30)`.
+- `p.save("a.png")`, `p.png()`, `load_picture("a.png")?`, `picture_of(bytes)?`, `p.scaled(w, h)`.
+  Interlaced PNG files and other formats cannot be read.
+- `clear_picture(w, h)` is empty: only what is drawn on it covers what it is put on.
+
+There are plain, bold and equally wide letters (`PLAIN`, `BOLD`, `MONO`) for Latin, Greek and
+Cyrillic, and signs such as ✓ → ★. They are outlines of the DejaVu fonts. Their licence is in
+`src/lang-bridge/extended/letters.mjs` and must go along with programs that contain them,
+which native programs do.
+
+#### Good to know
+
+- A whole window is drawn natively in under a millisecond and takes about 7 under `sdev run`.
+  A window in which nothing happens takes no time at all.
+- Memory is never given back in sdev, but a window uses its own again. Long lists that `draw`
+  builds anew each time do add up.
+- On Windows screen readers find all controls, their values and what can be pressed. On Linux
+  there is no such connection yet.
+- Letters that take several keys (é from ´ and e, Chinese, Japanese) work on Windows, not yet
+  on Linux. Text that runs from right to left is not supported.
+- Windows belong to one task: draw and `run_window` in the same one. Work that takes long
+  keeps a window waiting.
+
+---
+
+
+### Calculating with whole lists in sdev v2
+
+_Source: `docs/02-language/whole-lists.md`_
+
+<!-- sdevbook: v1 -->
+
+
+<!-- sdevbook: v2 — code cells on this page are sdev v2 even without a #!sdev v2 line -->
+
+`vector.sdev` adds, multiplies and sums up whole lists in one step. That is shorter than a
+loop, and much faster: a processor can work on several numbers at a time (SIMD).
+
+```sdev
+use "lang/stdlib/v2/vector.sdev"
+
+set prices to [2.5, 4.0, 1.25]
+set counts to [2.0, 1.0, 4.0]
+
+say prices.times(counts)          # [5.0, 4.0, 5.0]
+say prices.dot(counts)            # 14
+say prices.highest()              # 4
+prices.scale(2.0)
+say prices                        # [5.0, 8.0, 2.5]
+```
+
+It works for `list of decimal` and `list of number`. Both lists need the same number of items.
+
+#### What there is
+
+| Gives a new list | Each item |
+|---|---|
+| `a.plus(b)`, `a.minus(b)` | `a[i] + b[i]`, `a[i] - b[i]` |
+| `a.times(b)`, `a.over(b)` | `a[i] * b[i]`, `a[i] / b[i]` (whole numbers: by 0 is 0) |
+| `a.lower(b)`, `a.higher(b)` | the lower or the higher of the two |
+| `a.plus_each(k)`, `a.times_each(k)` | `a[i] + k`, `a[i] * k` |
+
+| Gives one number | |
+|---|---|
+| `a.total()` | the sum of all items; 0 for an empty list |
+| `a.dot(b)` | the sum of `a[i] * b[i]` |
+| `a.lowest()`, `a.highest()` | fail for an empty list |
+
+| Changes the list `a` itself | Each item |
+|---|---|
+| `a.add(b)` | `a[i] + b[i]` |
+| `a.add_times(b, k)` | `a[i] + b[i] * k` |
+| `a.scale(k)`, `a.fill(k)` | `a[i] * k`, `k` |
+
+Programs never give memory back, so in a long loop use the ones that change the list itself:
+
+```sdev
+use "lang/stdlib/v2/vector.sdev"
+
+# a step at a time towards the lowest point of a bowl
+set at_: list of decimal to [4.0, -2.0, 6.0]
+set slope: list of decimal to mklist(3)
+for i in range(40)
+  slope.fill(0.0)
+  slope.add_times(at_, 2.0)
+  at_.add_times(slope, -0.25)
+end
+say at_.highest() < 0.001         # 1
+```
+
+#### How fast
+
+Measured against the same work written as a loop, on a PC with AVX2 that was also doing
+other things, so take the numbers as rough:
+
+| | 1,000 items | 200,000 items |
+|---|---|---|
+| Native, decimals: `dot` | about 45 times faster | about 22 times |
+| Native, decimals: `total`, `add_times` | 17 to 23 times | 9 to 20 times |
+| Native, whole numbers: `total` | about 14 times | about 11 times |
+| `sdev run`: all of these | 39 to 81 times | 17 to 34 times |
+
+- Native x86-64 programs take four decimals at a time where the processor has AVX2, otherwise
+  two; ARM64 takes two. The program finds out by itself.
+- `sdev run`, the browser and `sdev-vm` do not use such instructions. There the gain comes from
+  one loop inside the machine in place of many small steps.
+- Natively only `+`, `-` and `total` of whole numbers go several at a time; the rest is a plain
+  tight loop.
+- Every call costs a little by itself. Natively a loop is therefore faster for very short
+  lists (3 times for 2 items, even at about 12, slower from 16 on). Under `sdev run` the
+  library was faster at every length measured, from 2 items on.
+
+#### The same answer everywhere
+
+With decimals the order of adding changes the last digits: `0.1 + 0.2 + 0.3` is not
+`0.3 + 0.2 + 0.1`. `total` and `dot` therefore add in one fixed order on every engine: eight
+sums side by side, which are then put together. So a program gives the same digits in the
+browser, natively and on ARM64 — but not always the same as a loop from left to right.
+
+Whole numbers wrap at 32 bits under `sdev run` and at 64 natively, as everywhere in sdev; see
+[Numbers that do not fit](../02-language/records-tests-and-safety.md#numbers-that-do-not-fit).
+
+---
+
+
+### Compression and archives in sdev v2
+
+_Source: `docs/02-language/compression.md`_
+
+<!-- sdevbook: v1 -->
+
+
+Make texts and files smaller, and whole again: gzip, zlib, Deflate, Zstandard, LZ4, Snappy
+and XZ both ways, Brotli for reading, ZIP and tar archives. Everything is written in sdev, so
+it works the same under `sdev run`, in native programs, in a web page and on `sdev-vm`, and
+the packed bytes are the same everywhere.
+
+```sdev
+#!sdev v2
+use "lang/stdlib/v2/compress.sdev"
+
+set letter to join(["Dear Ana, it rains." for i in 1..100], " ")
+set small to gzip(letter)
+say length(letter)                    # 1999
+say length(small) < 100               # 1, which means yes
+say gunzip(small)? is letter          # 1, which means yes
+```
+
+Bytes are texts: `read_file` gives a file's exact bytes, `write_file` writes them.
+
+#### Which one
+
+| You want | Use |
+|---|---|
+| the best choice when you decide on both ends | `zstd`, `unzstd` |
+| what every program and browser reads | `gzip`, `gunzip` |
+| the least bytes, time does not matter | `xz`, `unxz` |
+| the least work, size matters less | `lz4`, `unlz4`, or `snappy`, `unsnappy` |
+| what is inside PNG, PDF and many protocols | `zlib`, `unzlib`, or without anything around it `deflate`, `inflate` |
+| to read what web servers send as `br` | `unbrotli`, with `use "lang/stdlib/v2/brotli.sdev"` |
+
+One megabyte of this documentation, on the virtual machine (a laptop, one run each):
+
+| | bytes | pack | unpack |
+|---|---|---|---|
+| `gzip` | 336,965 | 1.6 s | 0.3 s |
+| `zstd` | 301,474 | 1.8 s | 0.3 s |
+| `xz` | 301,548 | 3.1 s | 1.0 s |
+| `lz4` | 434,324 | 0.4 s | 0.2 s |
+| `snappy` | 409,454 | 0.6 s | 0.1 s |
+
+`gzip_level(t, 1)` is quick and `gzip_level(t, 9)` makes the smallest text; without a level
+it is 6. The same goes for `zlib_level`, `deflate_level`, `zstd_level`, `lz4_level` and
+`xz_level`. Level 0 does not pack at all with gzip, zlib and Deflate.
+
+#### When something is wrong
+
+Whatever unpacks can fail with `CompressError`: the text is damaged, cut off, something else,
+or followed by something else. Nothing is given back then.
+
+A few bytes can unpack to gigabytes. So everything stops at 64 MiB, and `gunzip_most(t, most)`
+and its relatives (`unzstd_most`, `unxz_most`, `unlz4_most`, …) take a limit of your own. Set
+a small one for whatever strangers send:
+
+```sdev
+#!sdev v2
+use "lang/stdlib/v2/compress.sdev"
+to upload with body: text returns text
+  attempt
+    return "got " + gunzip_most(body, 1000000)?
+  rescue CompressError why
+    return "no: " + why
+  end
+end
+say upload(gzip("hello"))                                  # got hello
+say upload("hello")                                        # no: this is not a gzip text
+say upload(gzip(join(["0" for i in range(1000001)], "")))  # no: the text would become larger than allowed
+```
+
+Checksums find accidents, not forgery. Raw Deflate, Brotli and raw Snappy have none, so damage
+in them can go unnoticed. Against forgery use [crypto](../02-language/crypto.md).
+
+#### In pieces
+
+For what does not fit into memory at once, or arrives bit by bit:
+
+```sdev
+#!sdev v2
+use "lang/stdlib/v2/compress.sdev"
+to go fails CompressError
+  set pack to gzipping()
+  set unpack to gunzipping()
+  for each line in ["one\n", "two\n", "three\n"]
+    set ready to pack.add(line) + pack.flush()   # flush: the other side can read all of it so far
+    set text_ to unpack.add(ready)?
+    say trim(text_)
+  end
+  set rest to unpack.add(pack.finish())?
+  set more_ to unpack.finish()?                  # fails when the end is missing
+  say length(rest + more_)
+end
+go()?
+```
+
+`add` may give an empty text: packers collect before they write. Leave `flush` out where
+nobody waits; each one costs some bytes. There are `gzipping`, `zlibbing`, `deflating`,
+`zstding`, `lz4ing` and `snappying`, and for the way back `gunzipping`, `unzlibbing`,
+`inflating`, `unzstding`, `unlz4ing`, `unsnappying`, `unxzing` and `unbrotling`. These
+have no limit except 2 GB, since they keep nothing: count what comes out yourself.
+
+#### Zstandard: many small texts
+
+Small texts pack badly alone. With a dictionary, a text that looks like the others, they
+become much smaller. Both sides need the same one:
+
+```sdev
+#!sdev v2
+use "lang/stdlib/v2/compress.sdev"
+to go fails CompressError
+  set like to dictionary("{\"name\": \"Ana\", \"city\": \"Sofia\", \"country\": \"Bulgaria\"}")?
+  set t to "{\"name\": \"Boris\", \"city\": \"Varna\", \"country\": \"Bulgaria\"}"
+  say length(zstd_with(t, like)) < length(zstd(t))   # 1, which means yes
+  say unzstd_with(zstd_with(t, like), like)? is t    # 1, which means yes
+end
+go()?
+```
+
+`dictionary` also takes one that `zstd --train` made. In pieces: `zstding_with(d)` and
+`unzstding_with(d)`. `zstd_head(t)` tells how large a text becomes, how much memory that takes,
+the number of its dictionary and whether it has a checksum, without unpacking it.
+LZ4 blocks can use a text before them too: `lz4_block_with(t, before)` and
+`unlz4_block_with(t, most, before)`.
+
+#### ZIP archives
+
+```sdev
+#!sdev v2
+use "lang/stdlib/v2/zip.sdev"
+to go fails ZipError
+  set box to new_zip()
+  box.put("notes.txt", "remember the milk")
+  box.put_level("photo.jpg", "…", 0)      # 0: as it is, it is packed already
+  box.folder("empty")
+  set all_ to box.finish()                # write_file("all.zip", all_)
+
+  set box to open_zip(all_)?
+  for each f in box.files
+    say f"{f.name} {f.size} {f.folder}"
+  end
+  say box.read("notes.txt")?              # remember the milk
+end
+go()?
+```
+
+`has_file(name)` asks, `read_most(name, most)` limits, `open_zip_most(t, most)` limits how
+many files there may be. The same files always make the same archive; it carries the date
+1980-01-01.
+
+#### tar archives
+
+```sdev
+#!sdev v2
+use "lang/stdlib/v2/tar.sdev"
+to go fails TarError, CompressError
+  set box to new_tar()
+  box.put("run.sh", "echo hi")
+  box.put_file(TarFile("bin/tool", mode: 493, modified: 1777000000), "…")   # 493: rwxr-xr-x
+  box.link("latest", "run.sh")
+  set all_ to gzip(box.finish())          # write_file("all.tar.gz", all_)
+
+  set box to open_tar(gunzip(all_)?)?
+  for each f in box.files
+    say f"{f.kind} {f.name} {f.size} {f.target}"
+  end
+  say box.read("run.sh")?                 # echo hi
+end
+go()?
+```
+
+`new_tar()` writes what every tar reads (USTAR, and PAX for long names), `new_gnu_tar()` the
+form of GNU tar. To write in pieces: `begin(TarFile(name, size: n))`, then `add(bytes)`, and
+`take()` gives what is ready. To read in pieces, `untarring()` gives a list of `Begins file`,
+`Bytes text` and `Ends`:
+
+```sdev
+#!sdev v2
+use "lang/stdlib/v2/tar.sdev"
+to go fails TarError
+  set box to new_tar()
+  box.put("a.txt", "one")
+  set pipe to untarring()
+  for each part in pipe.add(box.finish())?
+    match part
+      Begins f -> say f.name
+      Bytes b -> say b
+      Ends -> say "that was all of it"
+    end
+  end
+  set rest to pipe.finish()?
+end
+go()?
+```
+
+#### Archives from strangers
+
+Both kinds refuse an archive as a whole when a name would leave the folder it is unpacked
+into (`../x`, `/x`, `C:x`), so you can write each file where its name says. tar also
+refuses links that lead out, files that would go through a link, devices, pipes, and files
+with holes. ZIP refuses encrypted files and archives in several parts. A file that is damaged
+or longer than it says fails when you read it.
+
+You still choose where to write, and whether a file that exists may be replaced.
+
+#### Packed web pages and calls
+
+`http_compress.sdev` packs what a web server answers and unpacks what other servers send:
+
+```sdev norun
+#!sdev v2
+use "lang/stdlib/v2/http_compress.sdev"
+serve(8080, packing([on_get("/", r => html("<h1>Hello</h1>"))]))?
+```
+
+See [HTTP and WebSockets](../02-language/http-and-websockets.md#packed-pages) and, for gRPC,
+[Messages](../02-language/grpc.md#messages).
+
+#### Checksums
+
+`crc32`, `crc32c`, `adler32` and `xxh32` give a number of 32 bits, whose upper half is shown
+below zero as elsewhere in sdev; `crc64` gives 16 letters. `crc32_on(before, t)` goes on
+from an earlier one.
+
+#### Limits
+
+- XZ and LZ4 with settings that sdev does not write are read all the same, except XZ's extra
+  filters for programs (x86, ARM, …) and LZ4 frames with a dictionary number. Those fail with a
+  clear error.
+- Brotli is only read. Pack with `zstd` instead.
+- ZIP files are written up to 65,534 files and 2 GB; larger ones (ZIP64) are read. No passwords.
+- `xz` packs about as well as the program `xz` in its quick modes, and up to a tenth, on
+  tiny texts a third, worse than its best.
+- A program does not give memory back before it ends: each text of a few KB costs between 10
+  and 140 KB of memory. A server that packs a million answers needs to be restarted
+  now and then.
+- The library makes a program start about half a second later under `sdev run`, Brotli two
+  seconds, because it is compiled along. Native programs start at once.
+
+#### How it was tested
+
+`npm run test:compress` unpacks files made by Node's zlib, Python's lzma, zipfile and tarfile,
+liblz4, libzstd and GNU tar (`scripts/compress/vectors.json`), whole and in pieces, and lets
+Node, Python and separate small readers (`scripts/compress/readers.mjs`) read what sdev packs.
+It damages every format in hundreds of ways: each must fail or give the same text, except where
+a format has no checksum. It asks and answers packed web pages together with Node. The same
+test runs natively (`npm run test:compress-native`), there with ten times as many damaged
+texts, and on `sdev-vm`. Once, 40,000 damaged texts of each kind were tried natively. All
+packers and one text of each kind were also checked as ARM64 programs, and one of each kind
+in a web page.
+
+---
+
+
 ### sdev:ai — AI syntax reference
 
 _Source: `docs/02-language/ai-syntax-reference.md`_
@@ -2091,6 +4974,23 @@ try {
 ```
 
 This prints `caught: cannot divide by zero` and then `done`.
+
+#### Records, tests, tasks and the rest
+
+`record`, `choice`, `match`, traits, declared failures, layers, `test` blocks, `together`, channels
+and models are there too, with `{ }` for their blocks:
+
+```sdev
+!#ai
+record Point { x: number }
+f far(p: Point) returns truth {
+  r p.x > 100
+}
+p(far(Point(5)))
+```
+
+See [Records, Tests & Tasks in v1 and `!#ai`](../02-language/records-in-v1-and-ai.md). Such a file is compiled, so
+it runs with `sdev run` and in the browser, but not in `sdev-interpreter.py`.
 
 #### Common mistakes
 
@@ -3394,6 +6294,9 @@ _Source: `docs/02-language/v1-reference.md`_
 
 
 #### Complete Documentation, Tutorial & Reference Guide
+
+> Records, choices, `match` with types, traits, declared failures, `test` blocks, tasks and channels
+> are in v1 as well: see [Records, Tests & Tasks in v1 and `!#ai`](../02-language/records-in-v1-and-ai.md).
 
 ---
 
@@ -8215,6 +11118,7 @@ When the understanding agent or human-language translator rewrites a file:
 | **Hardware** (`HardwarePanel`) | Activity Bar | Board picker (30 MCUs), Arduino Library Manager search (10,232 libraries), cloud/CLI compile, Web Serial / WebUSB flashing, and **In-Browser Hardware Simulator**. |
 | **Runtime & API Explorer** | `F1` on symbol | Searchable browser for all 881 canonical APIs across 16 modules, target badges (`v1`, `WASM`, `x64`, `WEB`, `CLI`, `MCU`), and `SDEV001`–`SDEV015` diagnostic reference. |
 | **Live Classroom & Pair Rooms** | Activity Bar | Real-time collaborative editing and shared execution output (`LiveClassroomPanel`). |
+| **Views** (`ProgramViewsPanel`) | Activity Bar | The open program as the parts of an app (**Inside the app**, with live values from **Look inside**) and in your personal dialect; every edit writes canonical sdev v2 back to the editor (see [One program, every view](#one-program-every-view-srclangviews)). |
 | **Personal sdev** | Activity Bar | Switch active dialect, install `@user/lib` packages, toggle extensions, and export dialect docs (`PersonalPanel`). |
 | **Settings** (`IdeSettingsPanel`) | Activity Bar | Font size/family, tab size, word wrap, auto-save, 5 IDE themes (`Sky Dark`, `Midnight`, `Open Sky`, `Sunset`, `Cloud`), AI Brain settings, and runtime toggle. |
 
@@ -8308,6 +11212,60 @@ Open it from the graduation-cap button in the activity bar, or from **Open Conce
 - comments and strings never count as concepts;
 - progress is kept per user;
 - the translated v2 programs print exactly what the v1 originals print.
+
+##### One program, every view (`src/lang/views/`)
+
+Text, your personal dialect and the block view are three ways to read and
+edit **one** program: its canonical sdev v2 text. Open **Views** in the
+activity bar (the blocks icon). It loads only when you open it.
+
+- **Inside the app** shows the program as the inside of the app it makes.
+  Each statement is a part with editable slots:
+  - a `set` is a **box** with the name on its tab and what it holds;
+  - a `say` is a **screen**;
+  - an `if` is a **fork** with *yes*, *or else, is* and *otherwise* lanes
+    (**+ otherwise** adds an `else`);
+  - `for each` and `repeat while` are **loops**;
+  - a function is a **machine** that *takes* its parameters;
+  - a `kind` is a **blueprint** and `attempt … rescue` is a **safety net**;
+  - comments are **notes**.
+
+  You can add, remove and move parts. Each edit prints the program again as
+  canonical v2 and puts it in the editor. Lines you did not touch stay exactly
+  as they were, including their spacing and their `# comments`.
+- **Look inside** runs the program once in the v2 engine and puts what
+  happened on the parts:
+  - the app's screen output, or where it stopped;
+  - the values each box held (a list or tome shows its size);
+  - the lines each screen showed;
+  - how many times each fork lane was taken;
+  - each loop's turns and items;
+  - how many times each machine was used.
+
+  After you edit, the old values stay faded until you look again. The program
+  is not changed: `inside.ts` runs an instrumented copy that adds marker
+  `say` lines, and `npm run test:inside` checks that this copy prints exactly
+  what the program prints.
+- Anything the blocks cannot show stays as a **text island**, editable as text.
+  That covers `make … end` lambdas, lines with unusual spacing, unbalanced
+  blocks and lines from other editions. A line only becomes a block when
+  printing the block gives back that exact line.
+- **Your dialect** (the tab is named after it) shows the same program in your
+  active personal dialect. **Apply** turns your changes back into canonical
+  sdev. Lines whose dialect text you did not change keep their canonical text
+  byte for byte. Only new or edited lines are translated.
+
+`readBlocks`/`printBlocks` (`blocks.ts`) and `dialectView`/`fromDialectEdit`
+(`sync.ts`) are pure functions that any visual design can build on. The panel
+the **Inside the app** look is one design built on them;
+`lookInside` (`inside.ts`) adds the live values.
+
+`npm run test:views` is the gate. It reads every `.sdev` file in the
+repository and every ```` ```sdev ```` docs cell (more than 2,200 programs).
+Each must round-trip text → blocks → text byte for byte. Each v2 program must
+also round-trip text → Сдев → text. Edits must change only what they touch,
+and edited programs must still parse. More than 99% of the lines in v2
+programs show as blocks rather than text islands.
 
 ##### `.sdevbook` notebooks and runnable docs (`src/lang/tools/book.ts`)
 
@@ -8466,7 +11424,8 @@ When running `sdev run` without a file argument inside a project root, the CLI a
 | `sdev run [file]` | Execute a program (supports `--runtime v1\|v2`, `--dialect`, `--lang`, `--messages en\|bg\|es\|fr\|de` for error messages, `--no-ext`, `--agent`, `--brain`, `--no-agent`, `--explain`). |
 | `sdev edit <file>` (alias `ide`) | Open the built-in full-screen terminal editor. |
 | `sdev repl` | Start an interactive SDEV session. |
-| `sdev check <file>` | Parse source and report syntax errors without running. |
+| `sdev check <file>` | Find mistakes without running, and list the gaps (`todo`) still to fill. |
+| `sdev holes <file> [--json]` | List only the gaps: what type belongs there and what fits. |
 | `sdev lint <file> [--target <t>]` | Run the target-aware static linter (`v1 \| v2-wasm \| native-x64 \| arduino-cpp \| web`). |
 | `sdev api [query]` | Search the 881-entry Canonical API Registry (`--module <m>`, `--target <t>`). |
 | `sdev explain <CODE\|name>` | Explain a diagnostic code (`SDEV001`–`SDEV015`) or API signature. |
@@ -8474,7 +11433,10 @@ When running `sdev run` without a file argument inside a project root, the CLI a
 | `sdev ast <file>` | Print the parsed AST as JSON. |
 | `sdev fmt <file> [-w]` | Format SDEV source (`-w` writes in place). |
 | `sdev watch <file>` | Re-run automatically when the file changes on disk. |
-| `sdev test <file>` | Run the file's `# example: expr is expected` lines. |
+| `sdev run server.sdev` | A v2 program's lines appear while it runs, so a server can keep going; Ctrl+C stops it. See [HTTP and WebSockets](../02-language/http-and-websockets.md). |
+| `sdev proto <file.proto> [-I <folder>] [-o <file.sdev>]` | Make v2 code from `.proto` files: a record for each message, and a client and server for each service. See [gRPC](../02-language/grpc.md). |
+| `sdev run <file> -- <args>` | Pass arguments to the program (read them with `from_args(Options)`). |
+| `sdev test <file>` | Run the file's `test "…"` blocks and `# example: expr is expected` lines. `-k <text>`, `--tag`, `--skip-tag` and `--failed` choose tests; `--trials`, `--seed` and `--replay` control random input and, for tests `in any order`, which orders of tasks are tried; `--fresh`, `--list`, `--json`, `--show-output`. See [Records, Tests & Safety](../02-language/records-tests-and-safety.md#tests). Works for v2, v1 and `!#ai` files. |
 | `sdev run <book.sdevbook>` | Run a markdown notebook cell by cell: each cell alone, or after the earlier cells when a name is missing (`--book` for a `.md` file, `--json` for results; exit 1 if a cell fails). |
 | `sdev lock [file]` | Pin `use`d libraries and the active dialect to `sdev.lock`; `sdev run --frozen` fails on any change. |
 | `sdev lsp` | Language server over stdio, for editors other than the sdev IDE (see below). |
@@ -8519,7 +11481,7 @@ language-servers = ["sdev"]
 | `sdev compile <file> [-o out]` | Compile source to an `SDEVC4` bytecode container (`.sdevc`). |
 | `sdev run-bc <file.sdevc>` | Execute a compiled `.sdevc` container on the Seed VM. |
 | `sdev disasm <file>` | Disassemble bytecode into human-readable instructions. |
-| `sdev native <file> [-o out]` | Compile to a standalone native binary (`--emit-asm` emits `.s` assembly; supports `--target windows` / `--format pe` via `scripts/sdev-native.mjs`). |
+| `sdev native <file> [-o out]` | Compile to a standalone native Linux binary for this machine, or another with `--target x64` / `--target arm64` (AArch64; uses the `aarch64-linux-gnu-` binutils on x86-64 hosts). `--emit-asm` writes the `.s` for that target; Windows `.exe` output is `scripts/sdev-native.mjs --target windows`. |
 
 ##### Files, Dialects, Extensions & Libraries
 
@@ -8728,7 +11690,7 @@ _Source: `cli/README.md`_
 One binary with everything the web IDE can do.
 
 ```
-npm run cli:build      # -> bin/sdev.mjs (+ sdev-seed.wasm, runtime.s)
+npm run cli:build      # -> bin/sdev.mjs (+ sdev-seed.wasm, runtime.s, runtime-arm64.s)
 node bin/sdev.mjs help
 ```
 
@@ -9438,7 +12400,15 @@ in milestone order.)
   `FLT/FGT/FEQ 0xA5..0xA7` (result is i32 boolean),
   `I2F/F2I 0xA8..0xA9`, `FNEG/FABS/FSQRT 0xAA..0xAC`,
   `SAY_F64 0xAD`, and `FMATH 0xAE <u8 op>` for transcendentals
-  (`0 sin, 1 cos, 2 tan, 3 exp, 4 log, 5 pow`).
+  (`0 sin, 1 cos, 2 tan, 3 exp, 4 log, 5 pow`). `F2S 0xAF <u8 depth>` turns
+  the decimal on top (0) or the one below it (1) into the text `SAY_F64`
+  prints: for `str`, `+` with a text, `is` with a text, and text arguments of
+  built-ins. The digits are worked out in the VM (`$f2s` in `seed.wat`,
+  `float_text` in `sdev-vm.c`, `sdev_str_float` in the native runtimes). With 2
+  more (2 and 3) the value is a whole number, not a decimal, and with 4 more (4 and 5)
+  a whole number or a text, which stays. With 8 more it may be a decimal as well (8: a
+  decimal or a whole number, 12: any of the three). With 16 more it becomes a decimal, no
+  text: 18 a whole number, 24 one or a decimal.
 - **Two new host imports:** `env.host_say_f64(f64)` and
   `env.host_fmath(op:i32, a:f64, b:f64) -> f64`. Every wrapper
   (`wasm-runtime.ts`, all test scripts, and `compile-self.mjs`) provides
@@ -9447,11 +12417,9 @@ in milestone order.)
   - Tokenizer now flags any number containing `.` as `isFloat`; the
     bootstrap parser turns those into `fnum` AST nodes and emits
     `PUSH_F64` with the correct 8-byte payload.
-  - Mixed-type arithmetic requires an explicit `i2f()` / `f2i()`
-    coercion — codegen is single-pass, so we can't retroactively
-    promote the already-emitted left operand. If BOTH sides are
-    `float`, `+ - * /` become `FADD/FSUB/FMUL/FDIV` and `< > is`
-    become `FLT/FGT/FEQ`.
+  - If both sides are `float`, `+ - * /` become `FADD/FSUB/FMUL/FDIV` and
+    `< > is` become `FLT/FGT/FEQ`. A whole number on one side is made a decimal
+    where it lies (`F2S 18`, `19` below the top).
   - `say <float>` picks `SAY_F64` automatically via the same
     type-tracking used for `SAY_STR`.
   - `inferReturnTypeOf` learned about `float`, so a function that
@@ -9652,13 +12620,55 @@ in milestone order.)
   `TSET (0x8B)` (pops value + key, leaves the tome on the stack so a literal
   is a single expression), `TGET (0x8C)`, `THAS (0x8D)`, `TKEYS (0x8E)` and
   `TVALS (0x8F)`. Lookup is a linear scan with byte-wise key comparison
-  (`$streq`); note that pool offset 0 is a legal string handle, so a zero
-  pointer must not be read as "absent".
+  (`$streq`); a value that cannot be the place of a text equals none.
+  Texts of the program itself are copied to `0x100000` when `run` starts, and the
+  stacks and the heap follow, so that no small number is the place of a text.
+  `$textlen` tells whether a value can be one, and every instruction that takes a
+  text asks it: `$astext` turns what cannot be a text into the text that number is
+  written as. A new instruction must do the same, here and in `sdev-vm.c`.
 - **Run-time dispatch.** `LGET`, `LSET` and `LEN` check the magic word first:
   on a tome they perform a key read / key write / entry count, on anything
   else the original list behaviour. That is what makes a tome passed into a
-  function work without a type annotation, since the single-pass compiler
-  types parameters as opaque ints.
+  function work without a type annotation, since the compiler types
+  parameters as opaque ints. Two kinds it does follow through all calls: a
+  parameter that only gets decimals, and one that only gets texts. One that gets
+  texts and other things stays an int, but is marked (`mayBe`, `may_be` in
+  `codegen.sdev`: 1 it may be a text, 4 a decimal, 5 both): where it is said, joined or
+  made a text, `F2S 4`, `8` or `12` looks at the value when the program runs.
+- **Decimals beside other values.** Nothing in a value says that it is one, but its place
+  does: on the virtual machines the box of a decimal lies 2 behind a multiple of 4
+  (`$alloc_f`, `vm_alloc_f`), where neither texts nor lists begin (`$is_f`). Boxes still
+  take 8 bytes each. Whoever makes one, a host too, must take the place from there.
+  Natively a decimal is its 64 bits, and as a whole number those are above 4.5e15 or below
+  -4.5e15 (`.Lis_decimal` in `runtime.s`); only 0.0 looks like the number 0, and decimals
+  below 2.3e-308 like small whole numbers. A whole
+  number can look like a decimal by chance, on a virtual machine one above 14.2 million that
+  points into the heap, so the compilers only ask where a decimal can be.
+  `BITS` 14 to 25 (`$either`, `sdev_either`) calculate and compare such values. A name
+  that holds a decimal here and something else there (`set best to 0`, and in a loop
+  `set best to x`) counts as both wherever it is read (`decimalOrElse`,
+  `decimal_or_else`). `codegen.sdev` finds the parts of a sum again through `note_op`.
+- **What lists and tomes hold.** The class `Texts` in `oracle/compile.mjs` (the tables
+  `tn_…` and what follows them in `codegen.sdev`) is a graph of what every parameter,
+  result and name can be, with a node for its items, and one for the items of those. Lists
+  that can be the same list share the node of their items. A list handed to a function only
+  passes on what it holds, unless the function changes it. What is put under a written key
+  counts for that key in all tomes of the program. The answers are kept by the place in the
+  program (`tx_kind`, `facts.items`; `tl_item` for lists written where they are read, as in
+  `for each x in [2.5, 3]`): text, decimal, or `any` (a text or a number), `dec`
+  (a decimal or a number) and `all`, for which the running program looks. Both compilers must work out the same, or their bytes differ. The native
+  generator reads the answers from the nodes of the tree (`found`, see `tellKind`).
+  Typed programs know better: `extended/lower.mjs` writes `_num(x)` around a value that is
+  a whole number, as it writes `_fx_text(x)` and `fneg(fneg(x))`. It emits nothing, but
+  nobody looks at that value any more, and a large number cannot be taken for a text.
+  `set n to _num(n)`, `set x to fneg(fneg(x))` and `set s to _fx_text(s)` say it of the
+  name `n`, `x` or `s` wherever it is used in that function (`marksOf`, `mark_at`).
+- **Calls through values.** Nobody knows which function `call f(x)` reaches. So all such
+  calls with the same number of arguments put them into one pool, and every closure and
+  every function taken with `ref` that has as many parameters is given what lies there
+  (`POOL` in `oracle/compile.mjs`, `pool_node` in `codegen.sdev`); what they hand back goes
+  into another. `x.m(…)` gives its arguments to the methods `m` of all kinds. A name a
+  closure caught is what it is outside.
 - **Compile-time kinds.** Both emitters extend the kind lattice with
   `tome` (int-valued), `tomestr` (string-valued) and `liststr` (the list
   `keys()` returns), so `say t[k]`, `k + "="` and `for each v in values(t)`
@@ -9666,6 +12676,14 @@ in milestone order.)
   as 3, 4 and 5 alongside 0/1/2 for int/str/float. Because TNEW's count
   operand precedes the entries in the byte stream, the streaming compiler
   reserves the u16 and back-patches it once the literal closes.
+- **Deep calls.** Behind the texts lie the handlers of open attempts (`0x110000`, 32,768 of
+  them), the operand stack (`0x190000`, 4 MiB), the call stack (`0x590000`, 8 MiB) and then
+  the heap (`0xD90000`). `CALL`, `CALLV` and `TRY` look whether there is room, once per
+  call; otherwise the program throws the text at `DEEP_TEXT` (`$too_deep`). A new
+  instruction that opens a frame must look too. `sdev-vm.c` and `seed-vm.mjs` know the same
+  places. Natively a function that calls others begins with `cmpq %fs:72, %rsp`: there is the
+  end of the running task's stack (128 MiB for the program, 32 MiB for a task, only taken
+  when used), and `sdev_too_deep` throws the same text. On ARM64 it is `sdev_stack_low`.
 - **Syntax.** `{ "k": v, name: v2 }`, with newlines allowed between entries;
   a bare identifier key is sugar for the string of the same name, matching
   v1's `{name: "x"}` form.
@@ -9713,13 +12731,25 @@ in milestone order.)
   the operand stack). `ENDTRY` pops it. `THROW` pops the message handle,
   unwinds to the newest record — restoring the operand stack, frame pointer
   and call-stack tip — and re-pushes the message so the handler can bind it.
-  A throw with no live handler prints the message and halts the program.
+  A throw with no live handler ends the program as a failure: the seed VM traps,
+  and the host learns what was thrown from the exports `thrown` and `thrown_kind`
+  (`thrownText` in `src/lang-bridge/seed-vm.mjs`, `thrown_text` in `sdev-vm.c`).
+  `sdev run`, `sdevhost` and `sdev-vm` print `error: <message>` on stderr and exit
+  with 1. Values carry no kind at run time, so the compilers emit
+  `THROW_AS (0xC9) <u8 kind>` for one that is certainly not a text (1 a whole number,
+  2 a decimal, 3 a list). `rescue` gets the same value either way.
 - **Surface syntax**: `attempt … rescue [err] … end` and `throw EXPR`. The
   rescue binding is an ordinary local (typed `str`); `rescue` with no name
   drops the message with a `POP`. Because the unwind restores `fp`/`csp`, a
   `throw` from arbitrarily deep inside nested calls lands in the right handler.
-- **`num(s)`** parses `[+-]?digits[.digits]` into a boxed f64 via `S2F`,
-  mirroring `int(s)`: unparseable input yields `0.0`.
+- **`num(s)`** parses `[+-]?digits[.digits][e[+-]digits]` into a boxed f64 via `S2F`,
+  mirroring `int(s)`: spaces in front are skipped, what follows the number is ignored, and
+  text without one yields `0.0`. The result is the decimal nearest to the text (half way: the
+  even one) for any number of digits, the same on every engine: the digits are one whole
+  number of several words, multiplied or divided by the power of ten, and its top 64 bits are
+  rounded. `vm_s2f` in `sdev-vm.c` explains it; `$s2f` in `seed.wat` and `sdev_num` in the
+  native runtimes are the same. `scripts/decimal-cases.mjs` holds random numbers against
+  JavaScript's.
 - **Both compilers.** The bootstrap oracle parses `attempt`/`rescue`/`throw`
   as plain identifiers (no new lexer keywords, so `lexer.sdev` is untouched),
   and `codegen.sdev` gained the same emitter plus a `rescue` block terminator.
@@ -9762,6 +12792,45 @@ in milestone order.)
   body at `body_off` with a fresh local scope (params, then captures, then
   the body's own `set`s, sized by an `ENTER`) → `PUSH_I32 0` + `RET` →
   patch the jump → `CLOSURE body_off ncaps`.
+  A body past 64 KiB gets `CLOSURE_FAR (0xC7) <i32 code_off> <u8 ncaps>`,
+  which does the same.
+- **Words** (`BITS (0xC8) <u8 what>`): `_and _or _xor _shl _shr _rot _high _word
+  _bytes` are builtins for 32-bit work, made for `lang/stdlib/v2/crypt.sdev`. `_low(x)`
+  keeps the low 32 bits: nothing to do on the VM, where whole numbers have 32 bits,
+  but needed in native programs, where they have 64.
+- **Many bytes at once**, also under `BITS`, made for `lang/stdlib/v2/pack.sdev`: 9
+  `_move(list, job)` copies bytes into a list, the lowest first, so that copying from a
+  little before the place repeats what is there; 10 `_same(text, job)` counts how many bytes
+  agree at two places. On the VM both look at every place first and give -1 when one is
+  outside. Natively they look at nothing and `_move` writes up to 7 bytes too many: the
+  head of `pack.sdev` says what callers must check. That file's functions (`_fx_pk_…`) are
+  compiled without checks of places, as `_fx_cr_…` are.
+- **A text or a number**, `BITS` 13: `a + b` where both can be either. It joins when one is
+  a text, with 0 as "0", and adds otherwise (`$plus`, `sdev_plus`). The compilers write it
+  themselves; it has no name in a program.
+- **A decimal or something else**, `BITS` 14 to 25: `+ - * / < > is` (14 to 20), `%`, `min`,
+  `max`, `abs` of the first (21 to 24) and the sum of the list given first (25), where each side can be a
+  decimal, a whole number or, for `+` and `is`, a text. Two whole numbers give a whole
+  number, a decimal on one side makes a decimal of the other, and `+` joins when one is a
+  text. There are no other instructions for decimals under `%`, `min` and `max`, so these are
+  used for two known decimals as well (natively `sdev_decimals`). What is left over under `%`
+  is exact (`$fmod`), as in JavaScript.
+- **Whole lists**, `BITS` 11 `_lanes(what, job)`, made for `lang/stdlib/v2/vector.sdev`:
+  adds, multiplies, sums up … lists of numbers or decimals. `job` is a list of eight cells:
+  how many items, then the list to write to, `a` and `b`, each with the place to start at,
+  and a list with the one number `k`. `sdev_lanes` in `runtime.s` lists what `what` can be
+  and fixes the order in which decimals are added (eight sums side by side), so that all
+  engines agree to the last digit. Native x86-64 uses AVX2 if the processor has it, else
+  SSE2; ARM64 uses NEON; the virtual machines use one plain loop, so that older browsers
+  still load the module. The virtual machines check every place and give -1; natively
+  nothing is checked, and `vector.sdev` compares the lengths before it calls.
+- **Files are bytes.** Where only text can be kept (the browser's storage, open files in the
+  IDE), `src/lang-bridge/file-bytes.mjs` writes bytes that are no UTF-8 as base64 behind
+  a mark.
+- **Host requests for crypto**, answered like files: `sdev:random:<n>` (bytes from the
+  operating system), `sdev:time` (seconds since 1970) and `sdev:slow:…` (Argon2id,
+  scrypt and PBKDF2 done by Node when it can). `src/lang-bridge/crypto-host.mjs` and
+  `sdev-vm.c` answer them.
 - The self-hosted codegen counts the body's extra locals with a
   non-emitting pre-pass over `parse_block`, mirroring the bootstrap's
   `collectSets`, which is what keeps the two byte-identical.
@@ -9769,6 +12838,85 @@ in milestone order.)
 - Four new fixed-point cases (78/78 byte-identical) and five new runtime
   cases (60/60 passing). Driver artifact rebuilt: bc=15085, pool=646.
 - Parity registry updated: `lambda` is now present on v2 as `make`.
+
+**The network (`http.sdev`, `websocket.sdev`):**
+- Everything is sdev code: `lang/stdlib/v2/http.sdev` and `websocket.sdev` on top of the
+  `_fx_net_*` functions in `lang/stdlib/v2/extended.sdev`, which hold the connection table,
+  the waiting and, for native programs, the DNS lookup.
+- Native Linux programs make system calls through `_task(10, [number, six values])`;
+  `_task(9, 0)` tells the processor (1 x86-64, 2 arm64, 0 a virtual machine).
+- A virtual machine asks its host by reading `sdev:net:<letter>…`. The letters and answers are
+  listed at the top of that section. `src/lang-bridge/net-host.mjs` answers under Node (a worker
+  thread owns the sockets, the program's thread waits for it) and in a browser (whole requests
+  only); `net_request` in `native/sdev-vm.c` answers in C. Keep the two in step.
+- A task that waits for the network counts as busy in `_fx_io[0]`, so nobody is taken to be
+  stuck, and the task clock follows real time meanwhile. On x86-64 every thread polls its own
+  connection; elsewhere the last task awake waits for all of them in one call.
+- A connection is known by its place in the table and by how often that place was used, so
+  what is said to a closed one never reaches its successor. The last task busy with a closed
+  connection closes it for the system.
+- Where the last task awake waits for all, it does so until the nearest time any of them asked
+  for, and then every one of them looks once before the next such wait (`_fx_io[6]` to `[8]`).
+  Whoever asks a task to stop calls `_fx_all_look`, which has the same effect.
+- **HTTP/2** is `lang/stdlib/v2/http2.sdev`, embedded together with `extended.sdev`. The top of
+  the file explains the lists that hold a connection and a stream. Whoever waits for news reads
+  for everybody (`_fx_h2_await`); never write or read while holding the lock. The version is
+  agreed on in the handshake: place 11 of a connection is 1 when HTTP/2 is offered and 2 when it
+  was chosen. After a change run `npm run test:http2` and `npm run test:http2-native`: Node's
+  HTTP/2 on the other side, and peers in `scripts/http2/raw.mjs` that break the rules.
+- `substr` gives back the text itself when all of it is asked for (not yet in
+  `runtime-arm64.c`), so `_fx_text` costs nothing. A text that system calls write into must
+  therefore be longer than what is read into it.
+- Lists that hold numbers which are compared with `is` must not hold texts too: native code
+  would compare the numbers as texts. That is why a connection keeps its texts in a list of their own.
+- **Secure connections of native programs** are `lang/stdlib/v2/tls.sdev`, also sdev code. When a
+  program holds `_fx_tls_open`, `withTls` in `codegen-x64.mjs` puts its functions in place of the
+  four `_fx_tls_*` stubs in `extended.sdev`; on a virtual machine the host does the work.
+  It works on raw memory with `_and`, `_or`, `_xor`, `_shl` and `_shr`, which only the native
+  compilers know (`arm64.mjs` and `codegen_arm64.sdev` alike). Nothing secret may decide a branch
+  or an index: choose with masks. After a change run `node scripts/embed-extended.mjs` and
+  `npm run test:tls`, which compares it with OpenSSL and puts it in front of a server that cheats.
+- A Windows `.exe` holds the output of a run at build time, so `scripts/sdev-native.mjs` refuses
+  programs that use the network.
+
+**Classic (v1) and `!#ai` programs with these features:**
+- v1's interpreter has none of this, so such a program is compiled. `usesClassic(source)` in
+  `extended/classic.mjs` recognises it by syntax v1 cannot read (`record P … ::`, `returns`
+  in a heading, `match` with arrows …) or by a v2 library. Texts and comments are blanked first.
+- `tokenizeClassic` and `classicGrammar` read v1's spelling into the tree that `parser.mjs` makes
+  of v2; what the two share (types, patterns, headings of records and traits) is read by the same
+  rules. Nodes from classic code carry `cl`, so v2 modules and v1 files can use each other.
+- `classic-names.mjs` settles which name is which before anything is lowered: blocks have their own
+  names in v1, a function defined inside another shares its variables (they become cells), and a
+  function called like a v2 built-in gets another name.
+- `classic-lower.mjs` prints code for values **without a type** (`{ t: 'dyn' }`). Typed values stay
+  exactly what they are in v2; `toDyn` and `fromDyn` go between, the second with a check.
+- A value without a type is one cell: 0 `void`, 2 `nope`, 4 `yep`, an odd number for a whole one
+  (`v * 2 + 1`), otherwise the place of a list `[kind, …]` (3 decimal, 4 text, 5 list, 6 list with a
+  type, 7 tome, 8 function, 9 object, 10 essence, 11 a value of v2, 12 error). The runtime is
+  `lang/stdlib/v2/classic.sdev` (`_fx_dy_…`), v1's functions are `lang/stdlib/classic.sdev`.
+  Like all `_fx_` code they say what an item is: `ffloor(fneg(fneg(xs[0])))`, or native
+  programs get its bits.
+- `_fx_decimal_of(text)` reads a decimal to the last digit; it is `num`.
+- `npm run test:classic` runs v1's documented programs, 14 calls of every function and all
+  operators both ways. Where the two differ on purpose, the call is in `scripts/classic/differences.txt`.
+
+**Tasks (`together`, `start`, channels, `shared`):**
+- One new seed opcode: `TASK (0xC6)`, the built-in `_task(what, value)`. It
+  pops the value and the operation and pushes a result: 0 start a closure as a
+  task, 1 pause, 2 finish, 3 lock, 4 unlock, 5 wake, 6 / 7 get / set the value a
+  task keeps for itself, 8 how many cores there are.
+- Everything above it (groups, channels, shared values, task time, cancelling,
+  noticing that every task waits) is sdev code in `lang/stdlib/v2/extended.sdev`.
+  Copies and the checks on what a task may touch are in
+  `src/lang-bridge/extended/lower.mjs`.
+- The seed VM and `sdev-vm.c` run one task at a time and swap its stacks when it
+  pauses. `runtime-arm64.c` does the same with `x28`, `x29`, the return address
+  and the open `attempt` handlers.
+- `runtime.s` (Linux x86-64) runs every task on its own thread (`clone` and
+  `futex`). `%fs` points at the block of the running task: its piece of the
+  heap, its `attempt` handlers, its random state and its own value. Anything a
+  runtime helper keeps between calls belongs there, not in `.data`.
 
 **Milestone 5y (kinds — objects and methods) — shipped:**
 - **No VM change.** A kind is pure compiler sugar over tomes + function
@@ -9848,14 +12996,21 @@ in milestone order.)
   `float` simply joins `int` / `str` / `list` / `tome` and decides which
   instruction family to emit. Float literals become `movabsq $<bits>, %rax`.
 - **Arithmetic.** `+ - * /` and all six comparisons emit SSE2
-  (`addsd`/`subsd`/`mulsd`/`divsd`, `ucomisd` + `seta/setb/...`) whenever
+  (`addsd`/`subsd`/`mulsd`/`divsd`, `ucomisd` + `seta/setbe/...`) whenever
   either operand's kind is `float`; integer operands are widened inline with
   `cvtsi2sdq`, so `1 + 0.5` and `3.0 * 2` work without explicit casts.
   Unary minus flips the sign bit rather than calling `negq`.
-- **Printing.** `sdev_str_float` formats a double by hand: sign extraction,
-  `cvttsd2si` for the integer part, ×10^6 + rounding for the fraction,
-  trailing-zero trimming (always at least one digit, so `3.0` prints as
-  `3.0`), then reuse of `sdev_str_int` / `sdev_concat` / `sdev_chr`.
+- **NaN.** `ucomisd` reports "below, above and equal" at once when a side is
+  NaN, so `is` / `is not` also test the parity flag, and `<` / `>=` compare
+  the other way round. The answers are the VM's: `is`, `<` and `>` say no,
+  `is not`, `<=` and `>=` say yes. ARM64 needs no parity test after `fcmp`.
+- **Printing.** `sdev_str_float` gives what `sdev run` prints: the shortest
+  digits that read back as the same double (`0.30000000000000004`, `3`,
+  `1e+21`, `5e-324`, `NaN`, `-Infinity`), worked out exactly with whole
+  numbers of up to 18 words. The C version in `runtime-arm64.c` explains the
+  steps; `runtime.s` is the same by hand. The last digit of `sin`, `exp`,
+  `log` … can differ between the VM, x86-64 and ARM64, as each works them out
+  in its own way.
   `say` dispatches to `sdev_say_float`, and `"pi=" + 3.25` coerces through
   the same formatter.
 - **Math in assembly.** `sqrt` is `sqrtsd`; `floor` / `ceil` / `round` are
@@ -9864,7 +13019,7 @@ in milestone order.)
   and `pow` share the classic `frndint` / `f2xm1` / `fscale` sequence.
   `random()` is the same xorshift32 generator the seed VM uses, divided by
   2^32 to land in `[0, 1)`. `num("3.5")` is a hand-written decimal parser and
-  `int(x)` truncates toward zero.
+  `int(x)` truncates toward zero; `int` of a text is `sdev_int`, which stops at a point or an `e`.
 - **Parameter kinds from call sites.** `inferFnTypes` now walks every call in
   the program and records `@param:<fn>:<i>`, so `to half with n / return n /
   2.0` compiles `n` as a float when it is only ever called with floats.
@@ -9882,6 +13037,13 @@ in milestone order.)
   (returns a heap list of pieces), `sdev_join` and `sdev_empty`. `replace`
   and `split` are built out of `index_of` + `substr` + `concat`, so there is
   one matching algorithm rather than three.
+- **A number where a text belongs.** A native value does not say what it is, and
+  `upper(v)` may be handed 7. So every function of the runtime that takes a text
+  starts with `TEXT` (`sdev_as_text` in `runtime-arm64.c`): what is no place of a
+  text becomes the text it is written as. `length(v)` (`sdev_len`) is 0 for a number.
+  A place of a text is in memory from `sdev_alloc`, or before `sdev_texts_end`,
+  the label both generators put behind the last text of the program. A new
+  function that takes a text needs the same first line, in both runtimes.
 - **Tomes natively.** A tome is `[i64 count][i64 cap][cap × (key-ptr, value)]`
   with `cap = 64`, so `length(t)` still reads the header word exactly like
   strings and lists. `sdev_tnew` / `sdev_tfind` / `sdev_tset` / `sdev_tget` /
@@ -10635,6 +13797,29 @@ True C++-style zero-host: SDEV's own compiler and native backend compiled to sta
 
 ---
 
+#### Linux AArch64 (ARM64)
+
+`sdev native prog.sdev --target arm64` builds the same program for ARM64
+Linux. The x86-64 codegen's output is translated instruction by instruction
+([src/lang-bridge/native/arm64.mjs](../../src/lang-bridge/native/arm64.mjs),
+and in SDEV [lang/native/codegen_arm64.sdev](../../lang/native/codegen_arm64.sdev))
+and linked against [runtime-arm64.s](../../src/lang-bridge/native/runtime-arm64.s),
+built from [runtime-arm64.c](../../src/lang-bridge/native/runtime-arm64.c): the
+same helpers, heap layouts, float formatting and `sdev:` host protocol as
+`runtime.s`, over raw AArch64 syscalls with no libc. Generated code keeps its
+value stack in `x28` and its frame in `x29`; the real `sp` belongs to the
+runtime.
+
+```bash
+sdev native prog.sdev --target arm64 -o prog      # aarch64-linux-gnu-as/ld on x86-64 hosts
+qemu-aarch64 ./prog                               # or run ./prog on the ARM64 machine
+npm run test:native-arm64                         # the native suite as ARM64 binaries
+```
+
+The zero-host `sdev-vm native` path below still emits x86-64 only.
+
+---
+
 #### Path C — Zero-Cost Windows x86-64 PE/COFF (`.exe`) Emitter
 
 On Windows, SDEV generates standalone 64-bit console executables (`PE32+`) directly from raw machine code without Visual Studio, MSVC, MinGW/GCC, or paid EV/OV signing certificates:
@@ -11257,7 +14442,7 @@ _Source: `lang/native/README.md`_
 
 
 The **browser IDE** runs SDEV on WebAssembly (see `lang/bootstrap/seed_vm.sdev` and `src/lang-bridge/seed/`).
-This directory is the **desktop / native** backend: it compiles SDEV to real x86-64 assembly (GAS/AT&T syntax) linked into a static Linux ELF without libc, or directly into standalone Windows PE/COFF (`.exe`) executables.
+This directory is the **desktop / native** backend: it compiles SDEV to real x86-64 assembly (GAS/AT&T syntax) linked into a static Linux ELF without libc, or directly into standalone Windows PE/COFF (`.exe`) executables. The same programs also build for **Linux AArch64** (ARM64: Raspberry Pi, ARM servers, Apple Silicon running Linux) — see below.
 
 #### Files
 
@@ -11266,6 +14451,7 @@ This directory is the **desktop / native** backend: it compiles SDEV to real x86
 - `link.sdev` — SDEV-authored native ELF assembler and linker driver.
 - `build.sdev` — SDEV-authored standalone native build driver (`sdev-vm native <prog.sdev> -o <out>`).
 - `pe_x64.sdev` — SDEV-authored Windows PE/COFF (`.exe`) emitter.
+- `codegen_arm64.sdev` — SDEV-authored AArch64 codegen (`arm64_translate`): turns the x86-64 output into AArch64 assembly, line by line; the twin of `src/lang-bridge/native/arm64.mjs`.
 
 The host bridge, zero-host VM (`sdev-vm.c`), and pre-built asm runtime live under `src/lang-bridge/native/` and `bin/runtime.s` (with `pe.mjs` for Node-hosted PE generation). See [`docs/06-compiler-and-internals/zero-host-native-and-pe.md`](../06-compiler-and-internals/zero-host-native-and-pe.md) for the full zero-host and Windows PE architecture.
 
@@ -11288,6 +14474,29 @@ The compiler will:
 2. Emit `prog.s` next to `prog`,
 3. Assemble + link into `prog` (static ELF, no libc, ~1 KB).
 
+#### ARM64 (AArch64)
+
+```bash
+sdev native prog.sdev --target arm64 -o prog   # on any machine with the aarch64 binutils
+./prog                                         # on an ARM64 Linux machine (or qemu-aarch64 ./prog)
+```
+
+One code generator serves both machines: the x86-64 output is a small, fixed
+set of instruction shapes, and `arm64.mjs` / `codegen_arm64.sdev` translate
+each one (`rax`→`x9` accumulator, `rsp`→`x28` value stack, `rbp`→`x29`,
+argument registers → `x0..x5`). `src/lang-bridge/native/runtime-arm64.s` is
+the runtime, compiled once from `runtime-arm64.c` (a freestanding port of every
+`runtime.s` helper with the same layouts and output formatting, raw syscalls,
+its own `sin`/`cos`/`exp`/`log`/`pow`) by `node scripts/build-runtime-arm64.mjs`,
+so building needs only `as` and `ld`. On an x86-64 machine `link.mjs` uses the
+`aarch64-linux-gnu-` binutils.
+
+`npm run test:native-arm64` runs the whole native suite as ARM64 binaries
+(natively on ARM64 Linux, under `qemu-aarch64` elsewhere), checks that
+`codegen_arm64.sdev` prints the same assembly as `arm64.mjs` for every program,
+and that `runtime-arm64.s` matches its C source. The zero-host
+`sdev-vm native` driver still builds x86-64 only.
+
 ---
 
 <!-- FOLDER_INVENTORY_START -->
@@ -11298,6 +14507,7 @@ The compiler will:
 | File | Purpose |
 | :--- | :--- |
 | `build.sdev` | SDEV native build driver — 100% SDEV, runs on the zero-host VM. |
+| `codegen_arm64.sdev` | SDEV AArch64 (ARM64) native codegen — authored in SDEV. |
 | `codegen_x64.sdev` | SDEV x86-64 Native Assembly Codegen — authored in SDEV. |
 | `link.sdev` | SDEV Native ELF Linker Driver — authored in SDEV. |
 | `pe_x64.sdev` | SDEV Native Backend: Windows x86-64 PE/COFF (.exe) Emitter |
@@ -15352,12 +18562,48 @@ Per architecture rules, server-side AI calls route through `_shared/ai.ts` using
 | Variable | Required | Description | Default / Example |
 |---|---|---|---|
 | `SDEV_AI_API_KEY` | Optional | Bearer API key for your custom AI provider (OpenAI, DeepSeek, OpenRouter, Groq) | `sk-...` |
+| `SDEV_AI_PROVIDER` | Optional | Select named provider key: `openai`, `openrouter`, `google`; custom providers use `SDEV_AI_API_KEY` + base URL | Auto-detect a configured named key |
+| `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `GOOGLE_API_KEY` | Optional | Private provider key aliases; only read by the functions runtime | No key by default |
+| `SDEV_AI_MODEL_CHAT` | Optional | Override the assistant independently | Hosted: `google/gemini-3-flash-preview` |
+| `SDEV_AI_MODEL_AGENT` | Optional | Override online code understanding independently | Hosted: `openai/gpt-5.4-mini` |
+| `SDEV_AI_AGENT_API` | Optional | Own-provider understander API: `chat` or `responses`; hosted understanding uses Responses | `chat` for own providers |
 | `SDEV_AI_BASE_URL` | Optional | Custom base URL for the chat completions endpoint | `https://api.openai.com/v1` |
-| `SDEV_AI_MODEL` | Optional | Default model identifier for code translation | `gpt-4o-mini` |
+| `SDEV_AI_MODEL` | Optional | Shared fallback for all AI helpers; applies to own providers and hosted models | `gpt-4o-mini` for own providers |
 | `SDEV_AI_MODEL_FAST` | Optional | Fast-tier model for lightweight tasks | `gpt-4o-mini` |
 | `SDEV_AI_MODEL_STRONG` | Optional | High-reasoning model for complex conversions | `gpt-4o` |
 | `SDEV_AI_REASONING` | Optional | Reasoning effort flag (`low`, `medium`, `high`) | `low` |
 | `SDEV_AI_DISABLE_LEGACY` | Optional | Set to `1` to strictly forbid fallback to legacy hosted gateway | `0` |
+
+##### Private .env setup for local or self-hosted functions
+
+AI keys are **server-only**. Never use `VITE_OPENAI_API_KEY`, `VITE_SDEV_AI_API_KEY`, or any other browser-prefixed private key. Do not commit your real `.env` or put it in `public/`.
+
+For a local checkout, copy the AI section from `.env.example` into your private `.env`, enter your key locally, and start the functions runtime with:
+
+```sh
+supabase functions serve --env-file .env
+```
+
+For a self-hosted functions runtime, pass the same file as its private environment file (for example, the runtime service's `env_file` in Compose). Restart the functions runtime after changing values. Starting Vite alone does **not** load private keys into deployed functions. On **Lovable Cloud**, use **Project Settings → Secrets** for these same variable names; the managed root `.env` is not the secret store.
+
+Example configuration (enter the real key privately, not in chat):
+
+```dotenv
+SDEV_AI_PROVIDER=openai
+OPENAI_API_KEY=
+SDEV_AI_MODEL_CHAT=gpt-4o-mini
+SDEV_AI_MODEL_AGENT=gpt-4o-mini
+SDEV_AI_AGENT_API=chat
+SDEV_AI_DISABLE_LEGACY=1
+```
+
+Use exact model IDs supported by your own provider. OpenAI-compatible chat providers are supported; native Anthropic Messages is not an OpenAI-compatible endpoint. For OpenRouter or Google, select the provider and its corresponding named key; choose its supported model IDs explicitly. A custom `SDEV_AI_API_KEY` wins over named keys. When multiple named keys exist, select `SDEV_AI_PROVIDER` explicitly.
+
+Model precedence: **task override → tier override → shared model → default**. Chat and understanding use the fast tier; `SDEV_AI_MODEL_STRONG` does not silently upgrade them. Other helpers retain their existing tier selections. With no own key, hosted chat remains Gemini 3 Flash Preview, and hosted understanding uses GPT-5.4 Mini rather than Astra. Local rules and the browser brain still run first; website understanding remains opt-in.
+
+Hosted chat overrides currently supported by the typed integration: `google/gemini-3-flash-preview`, `google/gemini-3.1-flash-lite`, `google/gemini-3.8-flash`, `openai/gpt-5.4-mini`. Hosted understanding: `openai/gpt-5.4-mini` or explicitly selected `openai/gpt-6-astra`. Unsupported hosted IDs are reported, not silently replaced. These limits do not restrict your own provider's model IDs.
+
+Own-provider understanding uses streamed Chat Completions by default, so a provider need not implement OpenAI Responses. Set `SDEV_AI_AGENT_API=responses` only for a model supporting Responses and strict JSON schema. No automatic retry or switch to the hosted provider happens after an own-provider failure.
 
 ---
 
@@ -17066,7 +20312,7 @@ Between 13 and 20 November 2026, SDEV completed its full self-hosted subsystem m
 
 Everything below is extracted from the implementation at build time.
 
-### Builtin index — v1 runtime (715 builtins)
+### Builtin index — v1 runtime (744 builtins)
 
 Every function registered into the interpreter's global environment, grouped by
 the module that installs it.
@@ -17403,24 +20649,53 @@ the module that installs it.
 
 #### `src/lang/builtins/host.ts` — Host bridge functions (`read_file`, `write_file`, `http_get`)
 
-15 builtins. Signatures are inferred from the implementation; "Rules" lists the constraints the runtime enforces at call time.
+44 builtins. Signatures are inferred from the implementation; "Rules" lists the constraints the runtime enforces at call time.
 
 | Call | What it does | Rules | Source |
 | --- | --- | --- | --- |
+| `__wgpu_buffer_create(a, b)` | WebGPU host bridge & CPU tensor fallback (lang/stdlib/webgpu.sdev) operation. | — | `builtins/host.ts:285` |
+| `__wgpu_buffer_free(a)` | Evaluates `(wgpuBuffers.delete(Number(a)) ? 1 : 0)`. | — | `builtins/host.ts:317` |
+| `__wgpu_buffer_read(a, b)` | WebGPU host bridge & CPU tensor fallback (lang/stdlib/webgpu.sdev) operation. | — | `builtins/host.ts:308` |
+| `__wgpu_buffer_write(a, b, c, d)` | WebGPU host bridge & CPU tensor fallback (lang/stdlib/webgpu.sdev) operation. | — | `builtins/host.ts:294` |
+| `__wgpu_device_info()` | WebGPU host bridge & CPU tensor fallback (lang/stdlib/webgpu.sdev) operation. | — | `builtins/host.ts:283` |
+| `__wgpu_dispatch()` | WebGPU host bridge & CPU tensor fallback (lang/stdlib/webgpu.sdev) operation. | — | `builtins/host.ts:332` |
+| `__wgpu_lost(a)` | Evaluates `(wgpuHost().lost?.(Number(a)) ? 1 : 0)`. | — | `builtins/host.ts:336` |
+| `__wgpu_pipeline_create(a, b, c)` | WebGPU host bridge & CPU tensor fallback (lang/stdlib/webgpu.sdev) operation. | — | `builtins/host.ts:321` |
+| `__wgpu_probe()` | WebGPU host bridge & CPU tensor fallback (lang/stdlib/webgpu.sdev) operation. | — | `builtins/host.ts:257` |
+| `__wgpu_request_device(a)` | WebGPU host bridge & CPU tensor fallback (lang/stdlib/webgpu.sdev) operation. | — | `builtins/host.ts:272` |
 | `ffi_buf(a)` | Allocates a raw byte buffer usable as an FFI argument. | ffi_buf() takes a positive byte size | `builtins/host.ts:100` |
-| `ffi_call(a, b, c, d)` | Calls a symbol in a loaded native library with the given arguments. | ffi_call() — no native FFI host available | `builtins/host.ts:147` |
-| `ffi_close(a)` | Unloads a native library handle opened with `ffi_open`. | — | `builtins/host.ts:155` |
-| `ffi_open(a)` | Evaluates `ffiHost().open?.(String(a ?? '')) ?? null`. | — | `builtins/host.ts:138` |
-| `ffi_read_f64(a, b)` | Evaluates `bufOf(a, line).getFloat64(Number(b) * 8, true)`. | — | `builtins/host.ts:120` |
-| `ffi_read_i32(a, b)` | Evaluates `bufOf(a, line).getInt32(Number(b) * 4, true)`. | — | `builtins/host.ts:132` |
-| `ffi_sym(a, b)` | Evaluates `ffiHost().sym?.(Number(a), String(b ?? '')) ?? null`. | — | `builtins/host.ts:142` |
-| `ffi_write_f64(a, b, c)` | Writes a 64-bit float into an FFI buffer at a byte offset. | — | `builtins/host.ts:113` |
-| `ffi_write_i32(a, b, c)` | Writes a 32-bit integer into an FFI buffer at a byte offset. | — | `builtins/host.ts:125` |
+| `ffi_call(a, b, c, d)` | Calls a symbol in a loaded native library with the given arguments. | ffi_call() — no native FFI host available | `builtins/host.ts:176` |
+| `ffi_close(a)` | Unloads a native library handle opened with `ffi_open`. | ${label} expects a tensor tome { data, shape } or numeric matrix | `builtins/host.ts:184` |
+| `ffi_free(a)` | Evaluates `buffers.delete(Number(a))`. | — | `builtins/host.ts:113` |
+| `ffi_open(a)` | Evaluates `ffiHost().open?.(String(a ?? '')) ?? null`. | — | `builtins/host.ts:167` |
+| `ffi_read_f64(a, b)` | Evaluates `bufOf(a, line).getFloat64(Number(b) * 8, true)`. | — | `builtins/host.ts:125` |
+| `ffi_read_i32(a, b)` | Evaluates `bufOf(a, line).getInt32(Number(b) * 4, true)`. | — | `builtins/host.ts:137` |
+| `ffi_read_i64(a, b)` | Evaluates `Number(bufOf(a, line).getBigInt64(Number(b) * 8, true))`. | — | `builtins/host.ts:149` |
+| `ffi_read_ptr(a, b)` | Evaluates `Number(bufOf(a, line).getBigUint64(Number(b) * 8, true))`. | — | `builtins/host.ts:161` |
+| `ffi_sym(a, b)` | Evaluates `ffiHost().sym?.(Number(a), String(b ?? '')) ?? null`. | — | `builtins/host.ts:171` |
+| `ffi_write_f64(a, b, c)` | Writes a 64-bit float into an FFI buffer at a byte offset. | — | `builtins/host.ts:118` |
+| `ffi_write_i32(a, b, c)` | Writes a 32-bit integer into an FFI buffer at a byte offset. | — | `builtins/host.ts:130` |
+| `ffi_write_i64(a, b, c)` | FFI host bridge (lang/stdlib/ffi.sdev) operation. | — | `builtins/host.ts:142` |
+| `ffi_write_ptr(a, b, c)` | FFI host bridge (lang/stdlib/ffi.sdev) operation. | — | `builtins/host.ts:154` |
+| `gpu_add(a)` | WebGPU host bridge & CPU tensor fallback (lang/stdlib/webgpu.sdev) operation. | — | `builtins/host.ts:423` |
+| `gpu_init()` | WebGPU host bridge & CPU tensor fallback (lang/stdlib/webgpu.sdev) operation. | — | `builtins/host.ts:271` |
+| `gpu_matmul(a, b)` | WebGPU host bridge & CPU tensor fallback (lang/stdlib/webgpu.sdev) operation. | wgpu_add() length mismatch: ${a.data.length} vs ${b.data.length} | `builtins/host.ts:407` |
+| `gpu_relu()` | WebGPU host bridge & CPU tensor fallback (lang/stdlib/webgpu.sdev) operation. | — | `builtins/host.ts:435` |
 | `http_get(a)` | Performs an HTTP GET and returns the response body as text. | http_get() takes a url; http_get( | `builtins/host.ts:63` |
 | `ln(a)` | Evaluates `Math.log(toNumber(a, line))`. | — | `builtins/host.ts:19` |
 | `rand()` | Random floating-point number; with arguments, a random value in the range. | — | `builtins/host.ts:18` |
 | `read_file(a)` | Reads a file from the host filesystem and returns its text. | read_file() takes a path; read_file( | `builtins/host.ts:35` |
 | `tome_keys(a)` | Returns the keys of a tome as a list. | tome_keys() takes a tome | `builtins/host.ts:24` |
+| `wgpu_add()` | WebGPU host bridge & CPU tensor fallback (lang/stdlib/webgpu.sdev) operation. | — | `builtins/host.ts:422` |
+| `wgpu_device_info()` | WebGPU host bridge & CPU tensor fallback (lang/stdlib/webgpu.sdev) operation. | — | `builtins/host.ts:282` |
+| `wgpu_download(a)` | WebGPU host bridge & CPU tensor fallback (lang/stdlib/webgpu.sdev) operation. | wgpu_download() expects a GPU buffer record [handle, len, shape] | `builtins/host.ts:350` |
+| `wgpu_free(a, b)` | WebGPU host bridge & CPU tensor fallback (lang/stdlib/webgpu.sdev) operation. | wgpu_matmul() shape mismatch: [${a.shape.join( | `builtins/host.ts:365` |
+| `wgpu_heartbeat()` | WebGPU host bridge & CPU tensor fallback (lang/stdlib/webgpu.sdev) operation. | — | `builtins/host.ts:437` |
+| `wgpu_init()` | WebGPU host bridge & CPU tensor fallback (lang/stdlib/webgpu.sdev) operation. | — | `builtins/host.ts:270` |
+| `wgpu_is_available()` | WebGPU host bridge & CPU tensor fallback (lang/stdlib/webgpu.sdev) operation. | — | `builtins/host.ts:258` |
+| `wgpu_matmul()` | WebGPU host bridge & CPU tensor fallback (lang/stdlib/webgpu.sdev) operation. | — | `builtins/host.ts:406` |
+| `wgpu_relu()` | WebGPU host bridge & CPU tensor fallback (lang/stdlib/webgpu.sdev) operation. | — | `builtins/host.ts:434` |
+| `wgpu_upload(a)` | WebGPU host bridge & CPU tensor fallback (lang/stdlib/webgpu.sdev) operation. | — | `builtins/host.ts:341` |
 | `write_file(a, b)` | Writes text to a file on the host filesystem, creating or truncating it. | write_file() takes a path and content; write_file( | `builtins/host.ts:47` |
 
 #### `src/lang/builtins/sql.ts` — Embedded relational/SQL query builtins
@@ -17948,11 +21223,13 @@ the module that installs it.
 
 | Range | Region |
 | --- | --- |
-| `0x00000..0x0FFFF` | string pool  (utf-8 blobs, length-prefixed u32; 64 KiB) |
+| `0x00000..0x0FFFF` | string pool as the host puts it there (utf-8 blobs, length- |
 | `0x10000..0x13FFF` | global variable slots (256 slots × 4 bytes → rounded) |
-| `0x14000..0x17FFF` | operand stack (u32 cells; sp grows up) |
-| `0x18000..0x1BFFF` | call stack (frames of ret_ip, saved_fp, locals…) |
 | `0x1C000..0xFFFFF` | bytecode program (u8 stream, up to 912 KiB; CALL's |
+| `0x100000..0x10FFFF` | the string pool again, copied when `run` starts. Handles |
+| `0x110000..0x18FFFF` | handlers of open attempts |
+| `0x190000..0x58FFFF` | operand stack (u32 cells; sp grows up) |
+| `0x590000..0xD8FFFF` | call stack (frames of ret_ip, saved_fp, locals…) |
 
 
 ### Seed VM opcode table
@@ -18021,44 +21298,52 @@ follow the opcode byte directly in the bytecode stream.
 | `0xAC` | `FSQRT` | Pop a boxed f64, push a newly boxed square root. |
 | `0xAD` | `SAY_F64` | pop float addr; host prints it |
 | `0xAE` | `FMATH` | Operands `<u8 op>`. pop f64; call host_fmath(op,x); push new boxed result |
+| `0xAF` | `F2S` | Operands `<u8 depth>`. the decimal on top (0) or below it (1) becomes the text |
 | `0xB0` | `READFILE` | pop path handle; push content handle (0 on error) |
 | `0xB1` | `WRITEFILE` | pop data, pop path; push i32 status (0 ok, -1 err) |
 | `0xB2` | `HTTPGET` | pop url handle; push response body handle (0 err) |
 | `0xB4` | `FBYTE` | pop idx (0..7), pop float; push IEEE-754 LE byte |
 | `0xC0` | `TRY` | Operands `<i16 rel>`. push handler record [handler_ip, sp, fp, csp] |
 | `0xC1` | `ENDTRY` | pop the newest handler record |
-| `0xC2` | `THROW` | pop message handle; unwind to handler (or halt) |
+| `0xC2` | `THROW` | pop message handle; unwind to handler (or trap) |
 | `0xC3` | `S2F` | pop string handle; push boxed f64 (`num`) |
 | `0xC4` | `CALLV` | Operands `<u8 n_args>`. pop callee (code offset OR closure) and call it |
 | `0xC5` | `CLOSURE` | Operands `<u16 target>`. <u8 ncaps> |
+| `0xC6` | `TASK` | pop value, pop op; push a result |
+| `0xC7` | `CLOSURE_FAR` | Operands `<i32 target>`. <u8 ncaps> |
+| `0xC8` | `BITS` | Operands `<u8 what>`. pop b, pop a, push a result (for crypt.sdev) |
+| `0xC9` | `THROW_AS` | Operands `<u8 kind>`. THROW for a value that is not a text |
 | `0xFF` | `HALT` | Seed VM instruction. |
 
 
-### sdev-written source index (199 files, 2297 functions)
+### sdev-written source index (228 files, 4890 functions)
 
 Every function defined in sdev itself — the self-hosted compiler, the parity
 agent, and the standard library.
 
-#### `lang/agent/ai-dialect.sdev`
+#### `lang\agent\ai-dialect.sdev`
 
-ai-dialect.sdev — "sdev:ai", the dialect written for AI models. Designed for how language models generate code: * every statement says what it is in its first token (v, f, r, p, ?, w, each) * blocks are always { … } — no indentation rules, no guessed closings * short, common tokens: fewer tokens -> faster, cheaper generation * the familiar operators models already know: == != && || ! A file starts with  !#ai  and is translated to canonical sdev before it runs. sdev_to_ai turns canonical sdev back into the AI form, so a model can be given any program to read in the dense form. v x = 5               forge x be 5 x = x + 1             x be x + 1 x += 2                x be x + (2) p(x)                  speak(x) f add(a, b) {         conjure add(a, b) :: r a + b               yield a + b ? x > 3 {             ponder x > 3 :: } :? x > 1 {          ;; otherwise ponder x > 1 :: } : {                 ;; otherwise :: w i < 3 {             cycle i < 3 :: each n in xs {        iterate n through xs :: try { … } catch e {   attempt :: … ;; rescue e :: brk / next            yeet / skip k N = 3               fixed N be 3 c Dog : Animal {      essence Dog extend Animal :: throw e               hurl e } finally {           ;; ensure :: }                     ;; == != && || !         equals differs also either isnt
+ai-dialect.sdev — "sdev:ai", the dialect written for AI models. Designed for how language models generate code: * every statement says what it is in its first token (v, f, r, p, ?, w, each) * blocks are always { … } — no indentation rules, no guessed closings * short, common tokens: fewer tokens -> faster, cheaper generation * the familiar operators models already know: == != && || ! A file starts with  !#ai  and is translated to canonical sdev before it runs. sdev_to_ai turns canonical sdev back into the AI form, so a model can be given any program to read in the dense form. v x = 5               forge x be 5 x = x + 1             x be x + 1 x += 2                x be x + (2) p(x)                  speak(x) f add(a, b) {         conjure add(a, b) :: r a + b               yield a + b ? x > 3 {             ponder x > 3 :: } :? x > 1 {          ;; otherwise ponder x > 1 :: } : {                 ;; otherwise :: w i < 3 {             cycle i < 3 :: each n in xs {        iterate n through xs :: try { … } catch e {   attempt :: … ;; rescue e :: brk / next            yeet / skip k N = 3               fixed N be 3 c Dog : Animal {      essence Dog extend Animal :: throw e               hurl e } finally {           ;; ensure :: }                     ;; == != && || !         equals differs also either isnt Records, choices, match, tasks, tests and the rest of the extended syntax keep their words and get the same braces: record P {  x: number = 0      record P ::  x: number be 0 f g(a: number) returns text {  conjure g(a: number) returns text :: r match s {  Dot -> p(1)       yield match s ::  Dot -> speak(1) } catch TooBig size {          ;; rescue TooBig size ::
 
-10 functions.
+13 functions.
 
 | Function | Parameters | What it does | Returns | Line |
 | --- | --- | --- | --- | --- |
-| `ai_segments` | `line` | split a line into [code, text, code, text, …] so strings are never touched | `regex_find_all(line, "\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"\|'[^']*'\|[^\"']+\|[\"']")` | 36 |
-| `ai_ops_to_sdev` | `code` | Part of the != && \|\| !         equals differs also either isnt section of this module. | `c` | 40 |
-| `ai_ops_to_ai` | `code` | Part of the != && \|\| !         equals differs also either isnt section of this module. | `c` | 53 |
-| `ai_map_code` | `line, to_sdev` | Part of the != && \|\| !         equals differs also either isnt section of this module. | `out` | 66 |
-| `ai_line_to_sdev` | `body` | one AI line -> one canonical line (or void when it is not AI syntax) | `";; otherwise ponder " + ai_map_code(m[1], yep) + " ::"` | 83 |
-| `ai_to_sdev` | `source` | Part of the != && \|\| !         equals differs also either isnt section of this module. | `unlines(out)` | 170 |
-| `english_line_to_ai` | `body, AI_DECLARED` | canonical sdev -> the AI form the English canonical forms (say / set / if / while / for each / to … with / end) | `"p(" + ai_map_code(m[1], nope) + ")"` | 188 |
-| `ai_cond` | `c` | English comparisons -> symbols | `out` | 242 |
-| `sdev_line_to_ai` | `body, declared` | Computes and yields `english`. | `english` | 262 |
-| `sdev_to_ai` | `source` | Computes and yields `unlines(out)`. | `unlines(out)` | 343 |
+| `ai_segments` | `line` | split a line into [code, text, code, text, …] so strings are never touched | `regex_find_all(line, "\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"\|'[^']*'\|[^\"']+\|[\"']")` | 43 |
+| `ai_ops_to_sdev` | `code` | Part of the != && \|\| !         equals differs also either isnt section of this module. | `c` | 47 |
+| `ai_ops_to_ai` | `code` | Part of the != && \|\| !         equals differs also either isnt section of this module. | `c` | 60 |
+| `ai_map_code` | `line, to_sdev` | Part of the != && \|\| !         equals differs also either isnt section of this module. | `out` | 73 |
+| `ai_open` | `line` | Part of the != && \|\| !         equals differs also either isnt section of this module. | `m[1] + " ::"` | 92 |
+| `ai_extended_line` | `body` | the lines only extended programs have; "" for any other | `";; rescue " + ai_map_code(m[1], yep) + " ::"` | 106 |
+| `ai_line_to_sdev` | `body` | one AI line -> one canonical line (or void when it is not AI syntax) | `";; otherwise ponder " + ai_map_code(m[1], yep) + " ::"` | 140 |
+| `ai_to_sdev` | `source` | Part of the != && \|\| !         equals differs also either isnt section of this module. | `unlines(out)` | 231 |
+| `english_line_to_ai` | `body, AI_DECLARED` | canonical sdev -> the AI form the English canonical forms (say / set / if / while / for each / to … with / end) | `"p(" + ai_map_code(m[1], nope) + ")"` | 249 |
+| `ai_cond` | `c` | English comparisons -> symbols | `out` | 303 |
+| `extended_line_to_ai` | `body` | the lines only extended programs have; "" for any other | `"} catch " + m[1] + " {"` | 324 |
+| `sdev_line_to_ai` | `body, declared` | Computes and yields `english`. | `english` | 362 |
+| `sdev_to_ai` | `source` | Computes and yields `unlines(out)`. | `unlines(out)` | 447 |
 
-#### `lang/agent/blocks.sdev`
+#### `lang\agent\blocks.sdev`
 
 blocks.sdev — the code understander's block-closing rules, in sdev. People rarely write `end`, and AI models sometimes forget a `}`. These rules close what was left open, using indentation as the guide: * an indented body closes as soon as the code steps back out of it * a blank line followed by a shallower line closes it too * anything still open is closed at the end of the file Flat files that write their own `end` / `}` are left untouched.
 
@@ -18072,7 +21357,7 @@ blocks.sdev — the code understander's block-closing rules, in sdev. People rar
 | `close_ai_braces` | `source` | sdev:ai form: blocks are { … }; add any `}` a model forgot | `unlines(out)` | 86 |
 | `check_blocks` | `source` | structure report: [[line, message], …] for blocks that never close or close twice | `problems` | 119 |
 
-#### `lang/agent/brain.sdev`
+#### `lang\agent\brain.sdev`
 
 brain.sdev — Directives, LLM output sanitizer, JSON/code reply parser, Micro-Brain NL solver & speculative translator, WebLLM->online fallback rules, and IDE translation helpers, written in sdev.
 
@@ -18114,7 +21399,7 @@ brain.sdev — Directives, LLM output sanitizer, JSON/code reply parser, Micro-B
 | `embed_line_vector` | `line` | Part of the 13. Micro-Brain 64-dim Intent Classifier section of this module. | `br_norm_vec64(v)` | 1070 |
 | `classify_line_intent` | `line` | Returns [intent, score] | `[best_intent, round(best_score * 10000) / 10000]` | 1092 |
 
-#### `lang/agent/math.sdev`
+#### `lang\agent\math.sdev`
 
 math.sdev — Plain-words arithmetic solver, written in sdev.
 
@@ -18129,7 +21414,7 @@ math.sdev — Plain-words arithmetic solver, written in sdev.
 | `math_valid` | `expr, known_map` | Computes and yields `nope`. | `nope` | 109 |
 | `math_request` | `stmt, known_list` | Computes and yields `void`. | `void` | 156 |
 
-#### `lang/agent/memory.sdev`
+#### `lang\agent\memory.sdev`
 
 memory.sdev — Understander hashing, memory line application, program name learning, dialect promotion, and board unmasking, in sdev.
 
@@ -18154,7 +21439,7 @@ memory.sdev — Understander hashing, memory line application, program name lear
 | `promote_join` | `toks` | join tokens with single spaces, but not inside calls, indexes or before commas | `s` | 387 |
 | `memory_promote_lines` | `entries, min_hits` | entries: [[original, canonical, hits], ...] Returns [[pattern, template, hits, example_original, example_canonical], ...] for every pattern seen at least min_hits times that never disagreed. | `out` | 404 |
 
-#### `lang/agent/parser_eval.sdev`
+#### `lang\agent\parser_eval.sdev`
 
 parser_eval.sdev — self-hosted canonical SDEV tokenizer, recursive- descent parser, syntax validator, and tree-walking interpreter. Written 100% in SDEV. Supports both v2 canonical forms (`say`, `set ... to`, `if ... else ... end`, `while ... end`, `for each ... in ... end`, `to name with params ... end`, `return`) and v1 forms (`speak`, `forge ... be`, `ponder ... otherwise`, `cycle`, `iterate ... through`, `conjure`, `yield`), plus expressions, lists, tomes, indexing, member access, calls, and built-ins. Entry points: sdev_parse_program(source)        -> [ok_bool, ast_nodes, errors] sdev_validate_syntax(source)      -> [valid_bool, diagnostics_list] sdev_eval_program(source, inputs) -> [ok_bool, output_lines, error_msg]
 
@@ -18163,48 +21448,48 @@ parser_eval.sdev — self-hosted canonical SDEV tokenizer, recursive- descent pa
 | Function | Parameters | What it does | Returns | Line |
 | --- | --- | --- | --- | --- |
 | `pe_tokenize` | `source` | Part of the Tokenizer section of this module. | _no explicit yield_ | 20 |
-| `pe_peek` | `p` | Part of the Parser helpers section of this module. | `p.tokens[p.pos]` | 156 |
-| `pe_next_tok` | `p, offset` | Part of the Parser helpers section of this module. | `p.tokens[idx]` | 160 |
-| `pe_at_end` | `p` | Part of the Parser helpers section of this module. | `p.tokens[p.pos].type equals "EOF"` | 168 |
-| `pe_advance` | `p` | Part of the Parser helpers section of this module. | `tok` | 172 |
-| `pe_check` | `p, t` | Part of the Parser helpers section of this module. | `p.tokens[p.pos].type equals t` | 180 |
-| `pe_check_word` | `p, w` | Part of the Parser helpers section of this module. | `tok.type equals "IDENT" also lower(tok.value) equals w` | 184 |
-| `pe_check_op` | `p, op` | Part of the Parser helpers section of this module. | `tok.type equals "OP" also tok.value equals op` | 189 |
-| `pe_error` | `p, line, msg` | Part of the Parser helpers section of this module. | _no explicit yield_ | 194 |
-| `pe_is_block_closer` | `p` | Part of the Parser helpers section of this module. | `yep` | 198 |
-| `pe_is_stmt_keyword` | `w` | Part of the Parser helpers section of this module. | `yep` | 208 |
-| `pe_parse_primary` | `p` | Part of the Expression parser section of this module. | `{ type: "Literal", value: tok.value, line: tok.line }` | 220 |
-| `pe_parse_postfix` | `p` | Computes and yields `expr`. | `expr` | 425 |
-| `pe_parse_unary` | `p` | Computes and yields `{ type: "Unary", op: "-", operand: pe_parse_unary(p), line: t.line }`. | `{ type: "Unary", op: "-", operand: pe_parse_unary(p), line: t.line }` | 472 |
-| `pe_parse_pow` | `p` | Computes and yields `left`. | `left` | 488 |
-| `pe_parse_mul` | `p` | Computes and yields `left`. | `left` | 502 |
-| `pe_parse_add` | `p` | Computes and yields `left`. | `left` | 516 |
-| `pe_parse_cmp` | `p` | Computes and yields `left`. | `left` | 530 |
-| `pe_parse_not` | `p` | Computes and yields `{ type: "Unary", op: "not", operand: pe_parse_not(p), line: t.line }`. | `{ type: "Unary", op: "not", operand: pe_parse_not(p), line: t.line }` | 583 |
-| `pe_parse_and` | `p` | Computes and yields `left`. | `left` | 591 |
-| `pe_parse_or` | `p` | Computes and yields `left`. | `left` | 601 |
-| `pe_parse_ternary` | `p` | Computes and yields `{ type: "Ternary", cond: left, then_expr: then_e, else_expr: else_e, line: left.line }`. | `{ type: "Ternary", cond: left, then_expr: then_e, else_expr: else_e, line: left.line }` | 611 |
-| `pe_parse_expr` | `p` | Computes and yields `pe_parse_ternary(p)`. | `pe_parse_ternary(p)` | 627 |
-| `pe_parse_if` | `p` | Part of the Statement parser section of this module. | `{ type: "Noop", line: kw.line }` | 633 |
-| `pe_parse_while` | `p` | Part of the Statement parser section of this module. | `{ type: "Noop", line: kw.line }` | 722 |
-| `pe_parse_for` | `p` | Part of the Statement parser section of this module. | `{ type: "Noop", line: kw.line }` | 762 |
-| `pe_parse_func` | `p` | Part of the Statement parser section of this module. | `{ type: "Noop", line: kw.line }` | 814 |
-| `pe_parse_stmt` | `p` | Computes and yields `{ type: "Noop", line: tok.line }`. | `{ type: "Noop", line: tok.line }` | 921 |
-| `sdev_parse_program` | `source` | Part of the Public Parser & Validator Entry Points section of this module. | `[measure(p.errors) equals 0, ast, p.errors]` | 1163 |
-| `sdev_validate_syntax` | `source` | Part of the Public Parser & Validator Entry Points section of this module. | `[parsed[0], parsed[2]]` | 1184 |
-| `pe_truthy` | `v` | Part of the Tree-Walking Interpreter section of this module. | `nope` | 1191 |
-| `pe_stringify` | `v` | Part of the Tree-Walking Interpreter section of this module. | `"void"` | 1210 |
-| `pe_get_var` | `st, name, line` | Part of the Tree-Walking Interpreter section of this module. | `local_s[name]` | 1230 |
-| `pe_set_var` | `st, name, val, declare` | Part of the Tree-Walking Interpreter section of this module. | `val` | 1253 |
-| `pe_read_input` | `st` | Part of the Tree-Walking Interpreter section of this module. | `ans` | 1269 |
-| `pe_call_builtin` | `st, name, args, line` | Part of the Tree-Walking Interpreter section of this module. | `pe_stringify(measure(args) > 0 ~ args[0] : "")` | 1278 |
-| `pe_eval_expr` | `st, node` | Computes and yields `void`. | `void` | 1448 |
-| `pe_exec_assign` | `st, target, val, declare, line` | Computes and yields `void`. | `void` | 1648 |
-| `pe_exec_block` | `st, stmts` | Computes and yields `void`. | `void` | 1682 |
-| `pe_exec_stmt` | `st, stmt` | Computes and yields `void`. | `void` | 1691 |
-| `sdev_eval_program` | `source, inputs` | Computes and yields `[nope, [], "Line " + str(first_err[0]) + ": " + first_err[1]]`. | `[nope, [], "Line " + str(first_err[0]) + ": " + first_err[1]]` | 1811 |
+| `pe_peek` | `p` | Part of the Parser helpers section of this module. | `p.tokens[p.pos]` | 161 |
+| `pe_next_tok` | `p, offset` | Part of the Parser helpers section of this module. | `p.tokens[idx]` | 165 |
+| `pe_at_end` | `p` | Part of the Parser helpers section of this module. | `p.tokens[p.pos].type equals "EOF"` | 173 |
+| `pe_advance` | `p` | Part of the Parser helpers section of this module. | `tok` | 177 |
+| `pe_check` | `p, t` | Part of the Parser helpers section of this module. | `p.tokens[p.pos].type equals t` | 185 |
+| `pe_check_word` | `p, w` | Part of the Parser helpers section of this module. | `tok.type equals "IDENT" also lower(tok.value) equals w` | 189 |
+| `pe_check_op` | `p, op` | Part of the Parser helpers section of this module. | `tok.type equals "OP" also tok.value equals op` | 194 |
+| `pe_error` | `p, line, msg` | Part of the Parser helpers section of this module. | _no explicit yield_ | 199 |
+| `pe_is_block_closer` | `p` | Part of the Parser helpers section of this module. | `yep` | 203 |
+| `pe_is_stmt_keyword` | `w` | Part of the Parser helpers section of this module. | `yep` | 213 |
+| `pe_parse_primary` | `p` | Part of the Expression parser section of this module. | `{ type: "Literal", value: tok.value, line: tok.line }` | 225 |
+| `pe_parse_postfix` | `p` | Computes and yields `expr`. | `expr` | 430 |
+| `pe_parse_unary` | `p` | Computes and yields `{ type: "Unary", op: "-", operand: pe_parse_unary(p), line: t.line }`. | `{ type: "Unary", op: "-", operand: pe_parse_unary(p), line: t.line }` | 477 |
+| `pe_parse_pow` | `p` | Computes and yields `left`. | `left` | 493 |
+| `pe_parse_mul` | `p` | Computes and yields `left`. | `left` | 507 |
+| `pe_parse_add` | `p` | Computes and yields `left`. | `left` | 521 |
+| `pe_parse_cmp` | `p` | Computes and yields `left`. | `left` | 535 |
+| `pe_parse_not` | `p` | Computes and yields `{ type: "Unary", op: "not", operand: pe_parse_not(p), line: t.line }`. | `{ type: "Unary", op: "not", operand: pe_parse_not(p), line: t.line }` | 588 |
+| `pe_parse_and` | `p` | Computes and yields `left`. | `left` | 596 |
+| `pe_parse_or` | `p` | Computes and yields `left`. | `left` | 606 |
+| `pe_parse_ternary` | `p` | Computes and yields `{ type: "Ternary", cond: left, then_expr: then_e, else_expr: else_e, line: left.line }`. | `{ type: "Ternary", cond: left, then_expr: then_e, else_expr: else_e, line: left.line }` | 616 |
+| `pe_parse_expr` | `p` | Computes and yields `pe_parse_ternary(p)`. | `pe_parse_ternary(p)` | 632 |
+| `pe_parse_if` | `p` | Part of the Statement parser section of this module. | `{ type: "Noop", line: kw.line }` | 638 |
+| `pe_parse_while` | `p` | Part of the Statement parser section of this module. | `{ type: "Noop", line: kw.line }` | 727 |
+| `pe_parse_for` | `p` | Part of the Statement parser section of this module. | `{ type: "Noop", line: kw.line }` | 767 |
+| `pe_parse_func` | `p` | Part of the Statement parser section of this module. | `{ type: "Noop", line: kw.line }` | 819 |
+| `pe_parse_stmt` | `p` | Computes and yields `{ type: "Noop", line: tok.line }`. | `{ type: "Noop", line: tok.line }` | 926 |
+| `sdev_parse_program` | `source` | Part of the Public Parser & Validator Entry Points section of this module. | `[measure(p.errors) equals 0, ast, p.errors]` | 1168 |
+| `sdev_validate_syntax` | `source` | Part of the Public Parser & Validator Entry Points section of this module. | `[parsed[0], parsed[2]]` | 1189 |
+| `pe_truthy` | `v` | Part of the Tree-Walking Interpreter section of this module. | `nope` | 1196 |
+| `pe_stringify` | `v` | Part of the Tree-Walking Interpreter section of this module. | `"void"` | 1215 |
+| `pe_get_var` | `st, name, line` | Part of the Tree-Walking Interpreter section of this module. | `local_s[name]` | 1235 |
+| `pe_set_var` | `st, name, val, declare` | Part of the Tree-Walking Interpreter section of this module. | `val` | 1258 |
+| `pe_read_input` | `st` | Part of the Tree-Walking Interpreter section of this module. | `ans` | 1274 |
+| `pe_call_builtin` | `st, name, args, line` | Part of the Tree-Walking Interpreter section of this module. | `pe_stringify(measure(args) > 0 ~ args[0] : "")` | 1283 |
+| `pe_eval_expr` | `st, node` | Computes and yields `void`. | `void` | 1453 |
+| `pe_exec_assign` | `st, target, val, declare, line` | Computes and yields `void`. | `void` | 1653 |
+| `pe_exec_block` | `st, stmts` | Computes and yields `void`. | `void` | 1687 |
+| `pe_exec_stmt` | `st, stmt` | Computes and yields `void`. | `void` | 1696 |
+| `sdev_eval_program` | `source, inputs` | Computes and yields `[nope, [], "Line " + str(first_err[0]) + ": " + first_err[1]]`. | `[nope, [], "Line " + str(first_err[0]) + ": " + first_err[1]]` | 1816 |
 
-#### `lang/agent/pipeline.sdev`
+#### `lang\agent\pipeline.sdev`
 
 SDEV Understander Agent — Full Pipeline, Directives, Repair & Promotion (sdev-zero/lang/agent/pipeline.sdev) 100% Pure SDEV v2 port of directives.ts, boards.ts, repair.ts, vocabulary.ts, sense.ts, promote.ts, ai-dialect, understander & index.ts
 
@@ -18223,7 +21508,7 @@ SDEV Understander Agent — Full Pipeline, Directives, Repair & Promotion (sdev-
 | `agent_understand_pipeline` | `source` | Computes and yields `{`. | `{` | 248 |
 | `agent_promote_to_dialect` | `name slug learned_pairs` | Computes and yields `spec`. | `spec` | 303 |
 
-#### `lang/agent/project.sdev`
+#### `lang\agent\project.sdev`
 
 project.sdev — the project index of the code understander, in sdev. Collects every name a file defines (variables, functions, kinds, parameters, loop names, lambda parameters) so the understander can tell a reference to another file apart from plain words. defined_names(source)   -> list of names one file defines project_names(sources)  -> names defined across many files, no repeats
 
@@ -18235,10 +21520,10 @@ project.sdev — the project index of the code understander, in sdev. Collects e
 | `pn_tails` | `text, pattern, prefix` | every match of `pattern`, keeping only what follows `prefix` | `got` | 23 |
 | `pn_split` | `list_text` | Computes and yields `regex_find_all(list_text, PNAME)`. | `regex_find_all(list_text, PNAME)` | 31 |
 | `defined_names_into` | `source, seen, out` | Computes and yields `out`. | `out` | 35 |
-| `defined_names` | `source` | Computes and yields `defined_names_into(source, seen, [])`. | `defined_names_into(source, seen, [])` | 73 |
-| `project_names` | `sources` | Computes and yields `out`. | `out` | 79 |
+| `defined_names` | `source` | Computes and yields `defined_names_into(source, seen, [])`. | `defined_names_into(source, seen, [])` | 82 |
+| `project_names` | `sources` | Computes and yields `out`. | `out` | 88 |
 
-#### `lang/agent/tasks.sdev`
+#### `lang\agent\tasks.sdev`
 
 tasks.sdev — Everyday plain-sentence requests, written in sdev.
 
@@ -18253,7 +21538,7 @@ tasks.sdev — Everyday plain-sentence requests, written in sdev.
 | `task_subject` | `w, known_map` | Computes and yields `tw`. | `tw` | 66 |
 | `task_request` | `stmt, known_list` | Computes and yields `void`. | `void` | 74 |
 
-#### `lang/agent/understander.sdev`
+#### `lang\agent\understander.sdev`
 
 understander.sdev — the code understander, written in sdev. Reads a whole file line by line, works out what the author meant and returns canonical sdev. The TypeScript understander (src/lang/agent) stays behind it as the fallback: any line this engine is not sure about makes the whole answer "unsure" and the fallback takes over. understand_source(source, known_names) -> [source, sure, notes] known_names: names defined elsewhere in the project (other files, memory), so cross-file references are never mistaken for typos.
 
@@ -18280,7 +21565,7 @@ understander.sdev — the code understander, written in sdev. Reads a whole file
 | `close_block` | `open` | an open block is [indent, counter]; a counted block bumps it before "end" | `[open[0] + "  set " + open[1] + " to " + open[1] + " + 1", open[0] + "end"]` | 494 |
 | `understand_source` | `source, known, words` | Part of the the whole file section of this module. | _no explicit yield_ | 504 |
 
-#### `lang/bootstrap/bootstrap.sdev`
+#### `lang\bootstrap\bootstrap.sdev`
 
 Stage-0 Bootstrap Compiler — authored in SDEV. A minimal, self-contained bootstrap compiler written in SDEV that compiles core expressions, assignments, conditionals, loops, functions, and `say` statements directly into SDEV seed VM bytecode.
 
@@ -18291,7 +21576,7 @@ Stage-0 Bootstrap Compiler — authored in SDEV. A minimal, self-contained boots
 | `boot_compile_say_int` | `val` | Computes and yields `bc`. | `bc` | 9 |
 | `boot_compile_say_str` | `pool_offset` | Computes and yields `bc`. | `bc` | 21 |
 
-#### `lang/bootstrap/seed_vm.sdev`
+#### `lang\bootstrap\seed_vm.sdev`
 
 SDEV WebAssembly Seed VM Specification & Binary Emitter — authored in SDEV. Defines the canonical binary layout and opcode tables of the SDEV Seed VM, and provides binary WebAssembly (.wasm) emission helpers (LEB128, section builders) written in 100% pure SDEV.
 
@@ -18348,7 +21633,7 @@ SDEV WebAssembly Seed VM Specification & Binary Emitter — authored in SDEV. De
 | `wasm_magic_bytes` | _none_ | Part of the WebAssembly Binary Header & LEB128 Encoding section of this module. | `out` | 203 |
 | `leb128_encode_u32` | `val` | Encodes an unsigned integer into unsigned LEB128 byte sequence | `res` | 217 |
 
-#### `lang/bridge/self_bridge.sdev`
+#### `lang\bridge\self_bridge.sdev`
 
 SDEV Language Bridge — Pure-SDEV Self-Compiler Bridge & Oracle Runner (sdev-zero/lang/bridge/self_bridge.sdev) 100% Pure SDEV replacement for self-host.mjs, compile-self.mjs, driver-artifact.mjs, oracle/compile.mjs & oracle/v2.js
 
@@ -18363,7 +21648,7 @@ SDEV Language Bridge — Pure-SDEV Self-Compiler Bridge & Oracle Runner (sdev-ze
 | `bridge_verify_driver_fixed_point` | _none_ | Computes and yields `{`. | `{` | 27 |
 | `bridge_execute_on_pure_vm` | `driver_stream` | Computes and yields `{`. | `{` | 48 |
 
-#### `lang/bridge/wasm_seed_emitter.sdev`
+#### `lang\bridge\wasm_seed_emitter.sdev`
 
 SDEV Language Bridge — Pure-SDEV WebAssembly (.wasm & .wat) Seed Emitter (sdev-zero/lang/bridge/wasm_seed_emitter.sdev) 100% Pure SDEV replacement for seed.wat, seed.wasm & wasm-runtime.ts
 
@@ -18380,7 +21665,7 @@ SDEV Language Bridge — Pure-SDEV WebAssembly (.wasm & .wat) Seed Emitter (sdev
 | `wasm_write_seed_binary` | `output_path` | Computes and yields `write_file("sdev:write_hex:" + output_path, hex_str)`. | `write_file("sdev:write_hex:" + output_path, hex_str)` | 74 |
 | `wasm_emit_seed_wat_source` | _none_ | Computes and yields `wat`. | `wat` | 80 |
 
-#### `lang/builtins/functional_list.sdev`
+#### `lang\builtins\functional_list.sdev`
 
 SDEV Builtins Subsystem — Higher-Order List, Functional & Regex Guard (sdev-zero/lang/builtins/functional_list.sdev) 100% Pure SDEV port of functional.ts, list.ts, string.ts & regex-guard.ts
 
@@ -18397,7 +21682,7 @@ SDEV Builtins Subsystem — Higher-Order List, Functional & Regex Guard (sdev-ze
 | `builtin_reduce_sum` | `xs initial_val` | Computes and yields `acc`. | `acc` | 91 |
 | `regex_is_safe_pattern` | `pattern` | Computes and yields `0`. | `0` | 102 |
 
-#### `lang/builtins/json_dict.sdev`
+#### `lang\builtins\json_dict.sdev`
 
 SDEV Builtins Subsystem — JSON Serializer/Parser & Dict Operations (sdev-zero/lang/builtins/json_dict.sdev) 100% Pure SDEV port of src/lang/builtins/json.ts & dict.ts
 
@@ -18416,7 +21701,7 @@ SDEV Builtins Subsystem — JSON Serializer/Parser & Dict Operations (sdev-zero/
 | `dict_values` | `d` | Computes and yields `values(d)`. | `values(d)` | 86 |
 | `dict_size` | `d` | Computes and yields `length(keys(d))`. | `length(keys(d))` | 90 |
 
-#### `lang/builtins/time_io_host.sdev`
+#### `lang\builtins\time_io_host.sdev`
 
 SDEV Builtins Subsystem — Time, Type Introspection, Math & Host I/O (sdev-zero/lang/builtins/time_io_host.sdev) 100% Pure SDEV port of time.ts, types.ts, math.ts, io.ts, host.ts & utils.ts
 
@@ -18430,73 +21715,299 @@ SDEV Builtins Subsystem — Time, Type Introspection, Math & Host I/O (sdev-zero
 | `builtin_typeof_str` | `raw_repr` | Computes and yields `"boolean"`. | `"boolean"` | 38 |
 | `host_file_exists` | `path` | Computes and yields `1`. | `1` | 58 |
 
-#### `lang/compiler/codegen.sdev`
+#### `lang\compiler\codegen.sdev`
 
 SDEV self-hosted codegen (Milestone 5g). Compiles SDEV source to real seed-VM bytecode, entirely in SDEV. Emits the byte stream to a global buffer `bc` whose cell 0 holds the current byte count and cells 1..count hold the bytes. The scripts/test-self- codegen.mjs driver harvests the buffer via `say`, reconstructs it as a Uint8Array, feeds it into a fresh seed WASM instance, and verifies the executed output matches the JS bootstrap compiler's output. Grammar this milestone covers: program := stmt* stmt    := 'say' expr | 'set' IDENT 'to' expr | 'if' expr NL block ('else' NL block)? 'end' | 'while' expr NL block 'end' | 'to' IDENT ('with' IDENT*)? NL block 'end' | 'return' expr? block   := stmt*                              (until 'else' or 'end') expr    := cmp cmp     := add ( ('is' | 'is' 'not' | '<' | '>' | '<=' | '>=') add )? add     := mul (('+'|'-') mul)* mul     := atom (('*'|'/') atom)* atom    := INT | IDENT                              (variable load) | IDENT '(' args? ')'                (function call / builtin) | '(' expr ')' Restriction: functions must be defined before their call sites — the self-hosted compiler emits function bodies inline, bracketed by a JMP that skips over them, and records each body's byte offset in a global table. Forward references / mutual recursion land in a later milestone.
 
-51 functions.
+272 functions.
 
 | Function | Parameters | What it does | Returns | Line |
 | --- | --- | --- | --- | --- |
 | `is_digit` | `c` | True when the byte at the given index is an ASCII digit 0-9. | `0` | 35 |
 | `is_alpha` | `c` | True when the byte is an ASCII letter or underscore — the start of an identifier. | `1` | 45 |
 | `is_alnum` | `c` | True when the byte may continue an identifier: a letter, digit, or underscore. | `1` | 66 |
-| `slice` | `src i j` | Extracts the substring between two byte offsets, byte by byte. | `out` | 73 |
-| `both_float` | `a b` | Milestone 5q: expression types are 0 = int, 1 = str, 2 = float. Float arithmetic only kicks in when BOTH operands are floats (mixed arithmetic requires an explicit i2f), matching the bootstrap oracle exactly. | `1` | 85 |
-| `str_eq` | `a b` | Byte-exact string comparison, used instead of host equality so both tracks agree. | `0` | 94 |
-| `prelink_source` | `s` | Part of the Milestone 5z: modules (`use "path"`) section of this module. | `join(pieces, "")` | 120 |
-| `emit_byte` | `b` | Appends one byte to the bytecode buffer being built. | `0` | 182 |
-| `intern_str` | `s` | Interns a string literal into the pool and returns its handle, reusing duplicates. | `0` | 202 |
-| `emit_i32` | `v` | Appends a little-endian 32-bit operand to the bytecode buffer. | `0` | 240 |
-| `placeholder16` | _none_ | Reserve a two-byte i16 placeholder and return the byte offset at which it starts (0-indexed, list cell = pos + 1). | `p` | 253 |
-| `patch_i16` | `pos target` | Patch a two-byte i16 at byte offset `pos` so a JZ/JMP jumps to byte offset `target`. Offsets are relative to the end of the instruction (pos + 2). Negative offsets get two's-complement 16-bit encoding. | `0` | 263 |
-| `intern_name` | `name` | Interns an identifier and returns its global slot index, allocating on first sight. | `k - 1` | 295 |
-| `find_local` | `name` | Looks up a local variable in the current frame, returning its slot or -1. | `k - 1` | 316 |
-| `add_local` | `name` | Allocates a new local slot in the current function frame. | `loc_names[0] - 1` | 328 |
-| `find_fn` | `name` | Looks up a declared function by name, returning its index or -1. | `k - 1` | 343 |
-| `emit_load_ident` | `name` | Emits `LOAD_LOC` for a local or `LOAD` for a global, whichever the name resolves to. | `0` | 362 |
-| `emit_store_ident` | `name` | Emits `STORE_LOC` or `STORE` for an assignment target. | `0` | 379 |
-| `set_ident_type` | `name t` | Milestone 5t: retype an existing variable without emitting anything — used when `set t[k] to "s"` promotes a tome from int-valued to string-valued so later reads pick SAY_STR. | `0` | 401 |
-| `check_arity` | `name got want` | Part of the call emission (built-ins first, then user functions) section of this module. | `0` | 422 |
-| `emit_call` | `name nargs` | Emits the argument pushes plus the `CALL` instruction for a function call. | `0` | 431 |
-| `add_pending` | `name patch_pos` | Record a call or ref site whose target is patched once every offset is known. | `0` | 786 |
-| `emit_ref` | `name` | Milestone 5w: `ref NAME` pushes a function value — the callee's code offset as a plain i32. Unknown offsets reuse the pending-call table; the resolver tells the two site shapes apart by looking at the opcode byte that precedes the patch position (0x60 CALL → u16 target, otherwise 0x01 PUSH_I32 → i32 target). | `0` | 804 |
-| `check_target16` | `target` | CALL and CLOSURE carry an unsigned 16-bit code offset in the seed VM. | `0` | 828 |
-| `resolve_pending_calls` | _none_ | Back-patch every deferred CALL now that all function offsets are known. | `0` | 836 |
-| `patch_breaks` | `target` | Part of the Milestone 5s: loop-exit patch tables section of this module. | `0` | 867 |
-| `patch_conts` | `target` | Part of the Milestone 5s: loop-exit patch tables section of this module. | `0` | 894 |
-| `blank_tok` | `i` | Part of the Milestone 5y: kinds (classes) section of this module. | `0` | 931 |
-| `prev_word_is` | `j w` | Part of the Milestone 5y: kinds (classes) section of this module. | `0` | 936 |
-| `is_kind_opener` | `j` | Part of the Milestone 5y: kinds (classes) section of this module. | `0` | 956 |
-| `desugar_kinds` | _none_ | Part of the Milestone 5y: kinds (classes) section of this module. | _no explicit yield_ | 1009 |
-| `emit_new` | `cname` | `new NAME` — TNEW sized to the method count, then one PUSH_STR / function value / TSET triple per method, in declaration order. | `0` | 1178 |
-| `method_ret_type` | `name` | A method call is string-typed when ANY kind declares a method of that name returning a string — mirrors the bootstrap oracle's name-based rule. | `1` | 1223 |
-| `emit_member_key` | `name` | Emit PUSH_STR for a member name (shared by field reads, writes and calls). | `0` | 1241 |
-| `is_op_c` | `pos c` | True when the character can begin an operator token. | `0` | 1252 |
-| `is_ident_word` | `pos w` | True when the token text is a plain identifier rather than a keyword. | `0` | 1264 |
-| `parse_atom` | `pos` | Parses the tightest-binding expression: literal, identifier, call, index, or parenthesised group. | `pos + 1` | 1281 |
-| `parse_postfix` | `pos` | Postfix indexing: after an atom, chain any number of `[ EXPR ]` reads, each emitting an LGET. | _no explicit yield_ | 1681 |
-| `parse_unary` | `pos` | Milestone 5r: unary layer. `-x` compiles exactly like the bootstrap oracle does — PUSH_I32 0, the operand, then SUB — so byte identity is preserved. Postfix indexing binds tighter than the unary minus. | `pos` | 1756 |
-| `parse_mul` | `pos` | Parses the multiplication / division / modulo precedence level. | `pos` | 1770 |
-| `is_list_lit_span` | `s e` | 1 when tokens s .. e-1 are exactly one list literal `[ ... ]`. | `0` | 1814 |
-| `parse_add` | `pos` | Parses the addition / subtraction precedence level. | _no explicit yield_ | 1838 |
-| `parse_cmp` | `pos` | Comparisons: `is`, `is not`, `<`, `>`, `<=`, `>=`. Two-char `<=` / `>=` are pre-folded by the driver's lexer into sentinel punctuation codes 300 / 301. Every comparison yields an int (0 / 1). When both operands are floats, `is`, `<` and `>` use the FEQ / FLT / FGT opcodes. | `pos` | 1917 |
-| `parse_not` | `pos` | Part of the and  := not ('and' not) section of this module. | `pos` | 2025 |
-| `parse_and` | `pos` | Part of the and  := not ('and' not) section of this module. | `pos` | 2035 |
-| `parse_or` | `pos` | Part of the and  := not ('and' not) section of this module. | `pos` | 2061 |
-| `parse_expr` | `pos` | Part of the and  := not ('and' not) section of this module. | `parse_or(pos)` | 2086 |
-| `skip_nl` | `pos` | Advances the cursor past newline tokens so statements may be separated freely. | `pos` | 2092 |
-| `parse_block` | `pos` | Parse a sequence of statements until `else`, `rescue`, `end`, or EOF. | `pos` | 2109 |
-| `parse_params` | `pos` | Parse the parameter list of a `to NAME with p1 p2 ...` declaration and push each param into loc_names. Returns (new_pos, n_params) packed into a two-cell scratch list. Since SDEV functions can only return one value, we return new_pos and stash n_params in a global scratch cell. | `pos` | 2144 |
-| `parse_stmt` | `pos` | Parses one statement and emits its bytecode: binding, assignment, control flow, or expression. | `pos` | 2166 |
+| `slice` | `src i j` | Extracts the substring between two byte offsets, byte by byte. | `""` | 73 |
+| `both_float` | `a b` | Milestone 5q: expression types are 0 = int, 1 = str, 2 = float. Float arithmetic only kicks in when BOTH operands are floats (mixed arithmetic requires an explicit i2f), matching the bootstrap oracle exactly. | `1` | 83 |
+| `is_tome_kind` | `k` | Computes and yields `1`. | `1` | 463 |
+| `is_builtin_name` | `name` | Names emit_call handles itself; a user function of the same name is never called, so its parameters are not inferred from these call sites. | `k - 1` | 472 |
+| `call_target` | `name` | The user function a call to `name` reaches (0-based index), or -1. | `0 - 1` | 485 |
+| `span_is_int` | `s e` | 1 when tokens s .. e-1 are a whole-number literal, possibly negated and parenthesised (`true` / `false` / `nothing` count) — the reference compiler's isIntLiteral on the parsed expression. | `0` | 495 |
+| `fix_arg` | `cf i s e` | Argument i of a call to user function cf (0-based, -1 = none) was just parsed from tokens s .. e-1 and pushed with kind expr_type[0]: note what was passed, and convert a whole number passed to a float parameter. | `0` | 541 |
+| `decimal_sides` | `at lk ls le rk rs re` | What calculates (and compares) where a decimal may be: `at` says it as BITS does (14 + 15 16 * 17 / 18 < 19 > 20 is 21 %), lk and rk are the kinds of the sides ls .. le-1 and rs .. re-1, just pushed; for min and max (22 and 23) their arguments. 0: these are whole numbers, or nobody knows better; 1: both are decimals now; 2: the machine looked and did it. | `1` | 581 |
+| `top_of` | `s e` | The operator done last in s .. e-1, which has no brackets around it; 0 when there is none. | `sum_is[s]` | 634 |
+| `note_op` | `p s e lk rk may` | The operator at p was just compiled: its sides s .. p-1 (nothing when s is p) and p+1 .. e-1 of the kinds lk and rk. `may` is what the result may be. | `0` | 643 |
+| `calculated` | `p s e lk rk` | The kind of l + r and the like; the same as note_op, with what the result may be worked out from the sides. The reference compiler's calcKind. | `kind` | 658 |
+| `calculate` | `lk s p e` | The operator at p, + - * / or %, with the sides s .. p-1 of kind lk and p+1 .. e-1, which were just pushed. No text is joined for sure. | `0` | 701 |
+| `node_end` | `n` | Part of the What calculates (and compares) where a decimal may be: `at` says it as BITS does (14 + 15 section of this module. | `n` | 734 |
+| `new_node` | `bits unknown` | Part of the What calculates (and compares) where a decimal may be: `at` says it as BITS does (14 + 15 section of this module. | `5` | 741 |
+| `start_bits` | `n bits` | Node n has `bits` from the start. | `0` | 757 |
+| `kid_of` | `n` | The node of the items of what is at n. | `0` | 765 |
+| `spoil` | `n` | Anybody may put anything into the list with these items. | `0` | 780 |
+| `link_items` | `a b` | The items of one list are those of the other too. | `0` | 795 |
+| `texts_on` | _none_ | In a pass for texts, outside of a scan, in a function that can run. | `0` | 833 |
+| `give_node` | `from_ to_ items when` | Computes and yields `start_bits(to_, tn_b[from_])`. | `start_bits(to_, tn_b[from_])` | 840 |
+| `give_value` | `to_ from_ items` | The value at `from_`, with these items, goes where `to_` is. | `0` | 858 |
+| `lend` | `items to_` | A list with these items is handed to a function whose parameter has the items `to_`. | `0` | 867 |
+| `borrow` | `items to_ deep` | What that says so far; 1 when it says something new. | `0` | 882 |
+| `give_span` | `to_ s e t mix` | The value s .. e-1 of kind t, a pair or not, is given to `to_` here. | `0` | 921 |
+| `put_span` | `into s e t mix lit ks ke kt made` | The value s .. e-1 goes into the list or tome with the items `into` under the key at the token `lit`, or if that is -1 under the key ks .. ke-1 of kind kt; without a key when ks is -1. `made` is 1 when it is written there as the list is made. | `0` | 931 |
+| `spoil_span` | `s e` | Nobody follows the list s .. e-1 from here on. | `0` | 969 |
+| `text_node` | `s e t mix` | The node of the value s .. e-1 of kind t, a pair or not. The reference compiler's textNode. | `2` | 977 |
+| `sum_node` | `l r plus` | What is calculated from l and r; `plus`: a text may come out of it. | `3` | 1003 |
+| `plain_node` | `s e p` | The same for a value of kind 0 where `p` is the operator done last, or 0 when that is not known. | `2` | 1022 |
+| `value_node` | `s e t mix` | The same for what goes into a list: there a name counts with all it ever holds. | `name_place(tk_txt[s + n])` | 1087 |
+| `items_of` | `s e t` | The items of the value s .. e-1 of kind t: a text or decimal has none. | `0` | 1098 |
+| `list_node` | `s e` | The node whose items are those of the list or tome s .. e-1. | `0` | 1106 |
+| `marked_node` | `bits` | The node that stays as it is for these bits: see gk_mark. | `7` | 1131 |
+| `mark_at` | `pos name` | What the statement `set name to …` with its value at pos says of the name: see gk_mark. | `0` | 1139 |
+| `note_mark` | `name bits` | Computes and yields `0`. | `0` | 1175 |
+| `items_here` | `name` | The node of the items of the list or tome `name`; one that says itself what it is has none. | `0` | 1207 |
+| `name_place` | `name` | The node of all values `name` ever holds. | `own_node(slot)` | 1216 |
+| `global_node` | `g` | Computes and yields `0`. | `0` | 1226 |
+| `own_node` | `slot` | That of the name of its own in this slot. | `5` | 1237 |
+| `fn_here` | _none_ | The function this is in, also in a closure in it; 0 in the main program. | `cur_fn[0]` | 1256 |
+| `name_node` | `name` | That of a name set from one, or 0. | `0` | 1267 |
+| `set_node` | `name node` | `name` was just given a value with this node. | `0` | 1282 |
+| `note_place` | `s e at deep node item` | Computes and yields `0`. | `0` | 1294 |
+| `place_atom` | `s e` | What parse_atom just compiled, s .. e-1: where that comes from. A name was just loaded, so its slot is still in at_slot. | `0` | 1306 |
+| `item_found` | `s e down` | What was found about the items `down` deeper than where s .. e-1 comes from: 1 a text, 2 a decimal, 3 something else, 15 and more several of them, 0 nothing. | `0` | 1414 |
+| `found_at` | `n deep` | Computes and yields `0`. | `0` | 1423 |
+| `read_item` | `s found` | The item that begins at token s was read; `found` is what is known of it. | `0` | 1449 |
+| `note_reach` | `name` | The function `name`, if it is one, is called or taken with `ref` here. | `0` | 1462 |
+| `pool_node` | `n i` | Function values: nobody knows which one a call reaches, so all calls with the same number of arguments put them into one pool, a node for each place, and every closure and every function taken with `ref` that has as many parameters gets them from there. Place 15 is what those hand back. More than 15 arguments are not followed. (POOL in the reference compiler.) | `140601 + n * 16 + i` | 1481 |
+| `want` | `n` | The own value of node n is looked up as well. | `0` | 1486 |
+| `value_taken` | `fi` | Function fi is taken as a value. | `0` | 1496 |
+| `method_from` | `name m` | The first method `name` (1-based in fn_names) of any kind from entry m of mth_key on, else 0. | `m` | 1516 |
+| `method_read` | `name` | The key `name` is read without a call: a method can go anywhere then. | `0` | 1529 |
+| `value_arg` | `pos` | An argument of a call through a value begins at pos. | `pos` | 1545 |
+| `hand_args` | `n off fi recv` | The last n of them go to function fi or, when that is 0, into the pool; `off` is 1 behind the object of a method. | `0` | 1560 |
+| `value_called` | `n key recv` | A call through a value with n arguments was compiled: `key` is the method, or "". Returns the node of what it hands back, or 5. | `32800 + first` | 1588 |
+| `find_live` | _none_ | Which functions can run: every method, and what is reached from the main program. | `0` | 1636 |
+| `node_part` | `part` | The parts of the nodes that have a place of their own: where one begins, how much of it is in use. | `[16, 32800, 74900, 41000, 42100, 75000][part]` | 1672 |
+| `node_used` | `part` | Computes and yields `[fn_pkinds[0], fn_names[0], 0, gk_names[0], kk_count[0], lx_count[0]][part]`. | `[fn_pkinds[0], fn_names[0], 0, gk_names[0], kk_count[0], lx_count[0]][part]` | 1675 |
+| `clear_node` | `n` | Computes and yields `0`. | `0` | 1679 |
+| `begin_texts` | _none_ | The next pass looks for texts: nothing is known yet. | _no explicit yield_ | 1690 |
+| `put_bits` | `n bits` | `bits` go to node n; 1 when some are new there. | `0` | 1755 |
+| `spread_texts` | _none_ | What goes from one node to another. Every value first, there and back, as most go one way or the other; then the lists handed to functions, which take longer. | `0` | 1767 |
+| `spread_sums` | _none_ | Computes and yields `again`. | `again` | 1822 |
+| `spread_gifts` | `k stop step` | Computes and yields `again`. | `again` | 1859 |
+| `sure_text` | `bits` | Computes and yields `bits % 2 is 1 and _and(bits, 6) is 0`. | `bits % 2 is 1 and _and(bits, 6) is 0` | 1897 |
+| `settle_texts` | _none_ | End of such a pass. `x + 1` joins when x is a text and adds when it may be anything else as well, as then the compiler does not know (the machine looks when both may be a text or one may be a decimal). So a sum that was taken for a text in vain gives a number after all, and all is worked out again. | _no explicit yield_ | 1904 |
+| `found_new` | `n key` | What was found at node n: the kind of the value under a key (`key` 1), of its items and of theirs. | `0` | 1990 |
+| `note_literal` | `s node` | A list with this node is written out at token s. | `0` | 2039 |
+| `found_literals` | _none_ | What was found of the items of those lists. | `0` | 2050 |
+| `found_kind` | `kinds part n bits` | Computes and yields `0`. | `0` | 2073 |
+| `decimal_or_else` | `t n` | What may_be gives a name of kind t at node n when it holds a decimal here and something else there (`set best to 0`, and in a loop `set best to x`), or 0: then it counts as both wherever it is read, as nobody knows which `set` ran last. The reference compiler's decimalOrElse. | `0` | 2120 |
+| `forget_texts` | `turns` | Forgets what was found: `turns` too for a new program. | `0` | 2134 |
+| `new_texts` | _none_ | A new program begins with its first function. | `forget_texts(1)` | 2178 |
+| `count_pass` | _none_ | Another pass is done: which functions call which is known after two. | `0` | 2204 |
+| `may_be` | `s e` | What the value s .. e-1, of kind 0, may be besides a whole number: 1 a text, 4 a decimal, 5 both, 0 nothing else. A parameter that some calls give a text and others something else, a name set from one, an item of a list with both, or what a function with `return` of one hands back. The reference compiler's mayBe. | `0` | 2224 |
+| `may_be_decimal` | `s e` | 1 when that is a decimal for all that is known without the kinds of names and results. | `0` | 2275 |
+| `mark_maybe` | `name may` | `name` was just given such a value. | `0` | 2292 |
+| `unknown_calls` | `fi` | Function fi may be called through a value: it gets who knows what. | `0` | 2305 |
+| `sees_itself` | `name` | The functions of the libraries in src/lang-bridge/extended/runtime.mjs and mixed-items.mjs see to that themselves. | `find(name, "_fx_") is 0 or find(name, "_mix_") is 0` | 2321 |
+| `spoil_arg` | `name cf s e` | The argument s .. e-1 of `name`, a built-in function that works on raw memory or one nobody knows. | `0` | 2327 |
+| `place_of` | `name index names` | The place of `name` in the list `names`, or 0. `index` may still know entries that were cut off the list, so what it says is checked. | `k` | 2338 |
+| `find_global_kind` | `name` | Entry of a program-wide name in gk_names, or 0. | `place_of(name, gk_index, gk_names)` | 2351 |
+| `add_seen` | `k bit` | Computes and yields `0`. | `0` | 2355 |
+| `item_bit` | `code` | What an item is as one of the numbers in gk_seen: `code` is what mix_code says of it. | `4096` | 2364 |
+| `with_bit` | `bits bit` | `bits` with `bit` added. | `bits + bit` | 2381 |
+| `kind_seen` | `s many` | The kind that what was seen allows, while 4 and 128 may still go away. `many`: that is over, and it holds items of several kinds. | `14` | 2390 |
+| `note_global_kind` | `name t` | The top level assigns `name` a value of kind t. | `0` | 2442 |
+| `mark_changed` | `name` | The list or tome in `name` may be changed under another name (or, for a parameter, by the function that has it). | `0` | 2498 |
+| `note_item` | `name code` | `set name[…] to …` or `set name.field to …` puts in a value; `code` is what mix_code says of it. | `0` | 2526 |
+| `after_close` | `s` | The token after the bracket that closes the one at s. | `k + 1` | 2543 |
+| `brackets_around` | `s e` | How many brackets stand around all of the expression s .. e-1. | `n` | 2562 |
+| `text_token` | `s e` | The token of the text that is all of the expression s .. e-1, else -1. | `s + n` | 2571 |
+| `is_no_text` | `s e` | 1 when the expression s .. e-1, of kind 0, is certainly not a text the compiler lost track of (an item, a parameter, what a function returned …). The reference compiler's isNoText. | `0` | 2584 |
+| `is_no_text_alone` | `s e` | Computes and yields `1`. | `1` | 2610 |
+| `num_place` | `name` | The place of `name` in nm_ok; 0 when nobody follows it (a closure's own names). | `0` | 2698 |
+| `items_place` | `name` | The same for the items of a program-wide list or tome. | `103424 + g` | 2719 |
+| `note_num` | `place ok` | `place` is given a value, a number or not. | `0` | 2728 |
+| `note_value` | `place t mix s e` | The same for the value s .. e-1 of kind t, a pair or not. | `0` | 2743 |
+| `num_known` | `place` | Whether `place` holds numbers. While that is being found out: yes, if it does in the end. | `nm[1] is 1 and nm_ok[place]` | 2752 |
+| `num_link` | `from_ to_` | `to_` depends on `from_`, or is called by it; 0 when there is no room to note that. | `0` | 2763 |
+| `note_call` | `name` | The function `name`, if it is one, is called or taken with `ref` here. | `0` | 2777 |
+| `num_unreached` | _none_ | Forgets what is known of functions that never run. | `0` | 2789 |
+| `new_literal` | _none_ | A new list or tome literal, and one more item of it. | `0` | 2836 |
+| `last_plus` | `s e` | The place of the `+` done last in s .. e-1; -1 when what is done last is something else, 0 when that compares. | `0` | 2848 |
+| `sure_number` | `s e` | 1 when the expression s .. e-1, of kind 0, is certainly a number (or at least no text). Knows more than is_no_text. The reference compiler's isSureNumber. | `1` | 2885 |
+| `num_value` | `t mix s e` | The same for any value: of kind t, a pair or not. | `0` | 2928 |
+| `note_items` | `place s e lit` | `place` is given the items of the list or tome s .. e-1; `lit` is the last literal in it. | `0` | 2939 |
+| `num_items` | `s e lit` | Computes and yields `0`. | `0` | 2947 |
+| `settle_numbers` | `quiet` | End of a collect pass; `quiet` when nothing else changed in it. | `0` | 2978 |
+| `trust_returns` | _none_ | With what is known now, functions with `return "none"` … `return n` hand back several kinds as well. That changes what others get, so all settles again. 1 when a result is no sure number any more: that function is not tried twice, and all starts over. | `again` | 3074 |
+| `forget_numbers` | _none_ | Computes and yields `0`. | `0` | 3095 |
+| `num_part` | `part` | Where the parts of nm_ok begin, and how much of each is in use. | `[0, 1024, 5120, 37888, 103424, 104448, 148600, 144448][part]` | 3115 |
+| `num_used` | `part` | Computes and yields `[gk_names[0], fn_names[0], fn_pkinds[0], lx_count[0], gk_names[0], nm[7], fn_names[0], fn_`. | `[gk_names[0], fn_names[0], fn_pkinds[0], lx_count[0], gk_names[0], nm[7], fn_names[0], fn_` | 3118 |
+| `num_params` | `fi what` | The parameters of function fi were given `what`; 1 only where nothing is noted. | `0` | 3123 |
+| `is_mix_fn` | `name` | Computes and yields `0`. | `0` | 3134 |
+| `sides_to_text` | `lk ls le rk rs re` | The two sides of a `+` that joins texts: decimals and numbers become texts. | `0` | 3142 |
+| `either_to_text` | `s e below` | The value s .. e-1 of kind 0 on top, or below that: a text stays, a number or decimal is spelled out (see may_be). 1 when that was needed. | `0` | 3173 |
+| `joins_number` | `s e` | Computes and yields `0`. | `0` | 3184 |
+| `own_place` | `name` | The place in the lx_ lists of a name of the function being compiled: 0 for a parameter or a name of a closure, -1 for a program-wide name. | `0 - 1` | 3196 |
+| `holds_pairs` | `name` | 1 when `name` holds pairs. | `0` | 3215 |
+| `stores_pairs` | `name` | The same for a name about to be stored in. A function never stores in a program-wide name; in a closure its own name may not be listed yet. | `0` | 3235 |
+| `note_box` | `name mix ok num kind` | `name` gets a value: is it a pair, may the name hold pairs, and is the value certainly no text? Not when anything is done with it but reading it whole. `kind`: what the value is where that matters (0 it does not, 1 a text, 2 a decimal, 3 a number), 4 more when it is a soft one (see lx_soft). | `0` | 3249 |
+| `add_kind` | `bits kind` | In gk_box, lx_seen and fr_box: 16 a soft kind, 32 a text, 64 a decimal, 128 a number. | `bits` | 3287 |
+| `power_of_2` | `n` | Computes and yields `2`. | `2` | 3298 |
+| `box_says` | `bits` | What those say: 1 pairs, 2 a soft kind stays open, 0 neither. | `2 * soft` | 3306 |
+| `hands_back_several` | `bits` | 1 when a function's results are texts and something else, all written out. | `(bits / 32) % 2 is 1 and (bits / 64) % 4 > 0` | 3319 |
+| `is_soft` | `s e` | 1 when the expression s .. e-1 reads an item of a tome of kind 14 by a written-out key and does nothing else. | `0` | 3325 |
+| `is_open` | `name` | 1 when a soft kind given to `name` stays open: it holds pairs, not all of its values are known, or nobody looked. | `lx_soft[k] is 1 or lx_pair[k] is 1` | 3353 |
+| `note_return` | `fi mix ok kind` | Function fi (from 1) hands back a value; mix, ok and kind as in note_box. | `0` | 3362 |
+| `is_call_of` | `name s e` | 1 when the expression s .. e-1 is a call of `name` and nothing else. | `0` | 3381 |
+| `is_mixed` | `base` | 1 when an item read by a key only known at run time, from a tome of texts in the name at token `base` (-1 = from something else), may be no text. | `0` | 3411 |
+| `tome_mixes` | `g own` | 1 when the tome of the name at gk_names[g] (0 = some other tome) may have got items that travel as pairs under any key. | `1` | 3447 |
+| `is_mix_list` | `t` | Computes and yields `t is 11 or t is 13`. | `t is 11 or t is 13` | 3456 |
+| `mix_item` | `how` | An item that travels as a pair is read; `how` as in nt[5]. | `0` | 3461 |
+| `emit_helper` | `name nargs` | A call of one of the functions in mixed_source; the kind stays as it is. | `0` | 3474 |
+| `emit_throw` | `s e` | Throw the value just pushed, written in tokens s .. e-1. Nothing marks a value at run time, so a value that is no text says so (1 a whole number, 2 a decimal, 3 a list), for the message when nothing rescues it. The reference compiler does the same. | `0` | 3486 |
+| `plain` | _none_ | The value just pushed is needed as it is, not as a pair. | `0` | 3518 |
+| `emit_number` | `n` | Computes and yields `0`. | `0` | 3525 |
+| `emit_to_keep` | `s e` | The value s .. e-1 was just pushed to go into a list or tome: leave a pair only when kinds are noted. Returns what mix_code says of it. | `4` | 3533 |
+| `keeps_note` | `k is_tome code grows` | 1 when the kind of what goes into a list or tome is noted: under the key in token k (-1 = only known at run time), into something that certainly is a tome or not. `code` as above, `grows` from grows_item. | `0` | 3551 |
+| `text_arg` | `name i` | 1 when argument i of the built-in `name` is a text. | `find("\|concat0\|concat1\|ord0\|num0\|int0\|upper0\|lower0\|trim0\|substr0\|find0\|find1\|` | 3574 |
+| `decimals_to_text` | `lk rk` | The decimals among the two values on top become the texts `say` prints. | `0` | 3579 |
+| `decimal_arg` | `name i` | 1 when argument i of the built-in `name` is a decimal: a whole number becomes one there. | `0` | 3592 |
+| `is_twice` | `s e` | 1 when the call that takes the value s .. e-1 is the inner one of `fneg(fneg(x))`. | `0` | 3600 |
+| `calc_call` | `name` | What BITS does for `min`, `max`, `abs` and `sum` where a decimal can be; 0 for others. | `0` | 3625 |
+| `emit_calc` | `name nargs at` | A call of one of these with nargs arguments, which take_arg noted. The reference compiler's callKind, and what follows it. | `0` | 3646 |
+| `take_arg` | `name i s e` | Argument i of a call of `name` was just pushed. | `0` | 3753 |
+| `box_for` | `name` | The value just pushed is stored in `name`, which may hold pairs. | `box_when(stores_pairs(name))` | 3816 |
+| `box_when` | `pairs` | Computes and yields `0`. | `0` | 3820 |
+| `mix_code` | `t mix s e` | What the functions are told about one side of `+` or `is`: the expression s .. e-1 of kind t, a pair or not. | `3` | 3842 |
+| `list_side_at` | `s` | 1 when a list literal that is all of one side of `+` starts at s. | `0` | 3858 |
+| `natural_at` | `s` | 1 when the comparison whose right side starts at s ends in `or more` or `or less`. | `0` | 3871 |
+| `grows_item` | `name ks ke vs ve` | 1 when the value vs .. ve-1 is `name[key]` with numbers added, where the key ks .. ke-1 is a name: putting that back leaves the kind of the item as it is. | `0` | 3899 |
+| `is_values_call` | `s e` | 1 when the expression s .. e-1 is a call of `values`; its argument's name, if it is one, is then at scratch[1] (-1 = no name). | `0` | 3947 |
+| `mixed_source` | _none_ | The source of those functions, word for word as in mixed-items.mjs. | `"to _mix_item with t k` | 3977 |
+| `_mix_values` | `t` | Computes and yields `out`. | `out` | 3984 |
+| `_mix_raw` | `b` | Computes and yields `0`. | `0` | 3995 |
+| `_mix_as_float` | `x` | Computes and yields `fneg(fneg(x))`. | `fneg(fneg(x))` | 4001 |
+| `_mix_dec` | `x` | Computes and yields `str(fneg(fneg(x)))`. | `str(fneg(fneg(x)))` | 4004 |
+| `_mix_text` | `b` | Computes and yields `\"0\"`. | `\"0\"` | 4007 |
+| `_mix_float` | `b` | Computes and yields `_mix_as_float(b[1])`. | `_mix_as_float(b[1])` | 4019 |
+| `_mix_say` | `b` | Computes and yields `0`. | `0` | 4025 |
+| `_mix_pair` | `v k o` | Computes and yields `[k, v]`. | `[k, v]` | 4041 |
+| `_mix_add` | `a b ka kb` | Computes and yields `[1, _mix_text(x) + _mix_text(y)]`. | `[1, _mix_text(x) + _mix_text(y)]` | 4056 |
+| `_mix_is` | `a b ka kb` | Computes and yields `_mix_text(a) is b`. | `_mix_text(a) is b` | 4067 |
+| `notes_source` | _none_ | More of them, for items put into lists and tomes (MIXED_NOTES_SRC there). | `"to _mix_spot with c` | 4091 |
+| `_mix_find` | `c` | Computes and yields `e[2]`. | `e[2]` | 4099 |
+| `_mix_open` | `c slots` | Computes and yields `slots`. | `slots` | 4109 |
+| `_mix_keep` | `t k v code` | Computes and yields `t`. | `t` | 4114 |
+| `_mix_held` | `t k how` | Computes and yields `[0, 0]`. | `[0, 0]` | 4135 |
+| `_mix_all` | `t how` | Computes and yields `out`. | `out` | 4154 |
+| `_mix_fill` | `l i v code` | Computes and yields `l`. | `l` | 4165 |
+| `_mix_settle` | `l i code` | Computes and yields `_mix_fill(l, i, l[i], code)`. | `_mix_fill(l, i, l[i], code)` | 4184 |
+| `_mix_slot` | `l i` | Computes and yields `b`. | `b` | 4187 |
+| `_mix_slots` | `l` | Computes and yields `out`. | `out` | 4200 |
+| `add_token` | `n kind num txt` | Computes and yields `n + 1`. | `n + 1` | 4213 |
+| `add_source` | `n src` | Add `src` to the program as tokens from n on; it has no comments and no escapes. Returns the new number of tokens. | `n` | 4226 |
+| `comes_before` | `a b` | Computes and yields `ord(a, i) < ord(b, i)`. | `ord(a, i) < ord(b, i)` | 4277 |
+| `link_mixed` | `n` | The program needs the functions for pairs: add them after its n tokens, with the one that tells the kind of an item from its key. Returns the new number of tokens. | `n` | 4292 |
+| `add_kinds` | `n name tome` | The function `name` that tells the kind of an item from its key: 1 unless it is known to be another. `tome`: only in the tome at gk_names[tome], else 0. | _no explicit yield_ | 4346 |
+| `inside_source` | `name` | See mixedInsideSource in src/lang-bridge/mixed-items.mjs. | `b` | 4405 |
+| `_mix_all_` | _none_ | Computes and yields `out`. | `out` | 4425 |
+| `key_slot` | `key` | The place of `key` in the kk_ lists, 0 when they are full. | `0` | 4440 |
+| `note_key` | `key t sure` | A value of kind t, sure or not, goes into some tome under the key `key`. | `0` | 4454 |
+| `note_item_key` | `g key t sure mix` | The same into the tome of the program-wide name at gk_names[g]. | `0` | 4478 |
+| `note_own_key` | `name key t sure mix` | The same into the tome in `name`, when that is a program-wide one here. | `0` | 4509 |
+| `note_mix_key` | `key` | An item that travels as a pair goes under `key`, and its kind is noted. | `0` | 4519 |
+| `note_put` | `name has_name is_tome ks ke kt vs ve t mix` | The value vs .. ve-1 (kind t, a pair or not) goes under the key ks .. ke-1 (kind kt) into the list or tome in `name`, certainly a tome or not, or into a tome literal when has_name is 0. | `0` | 4535 |
+| `key_kind` | `key base` | The kind of the item under `key` in a tome of texts read from the name at token `base` (-1 = from something else): the plain kind; nt[6] is 1 when it is to be read as a pair. | `kind` | 4606 |
+| `inside_item` | `key literal base` | The same in a tome of kind 14; `literal` is 0 when the key is only known at run time. | `0` | 4637 |
+| `is_inside` | `base` | 1 when the name at token `base` is a program-wide tome of kind 14 here. | `0` | 4691 |
+| `known_kind` | `key base` | Computes and yields `1`. | `1` | 4703 |
+| `lone_name` | `pos word` | The token of a plain name that is a whole argument or `for each` source at pos, parentheses or not, else -1. With `word` the argument is one word or one pair of parentheses (`greet with name`), so more may follow. | `0 - 1` | 4744 |
+| `key_place` | `key` | The node of what is put under `key`; when bytes are written only of one known by then. | `42100 + k` | 4784 |
+| `note_arg` | `name cf i s word` | Argument i of a call to `name` (user function cf, -1 for a built-in) starts at token s: built-ins leave a list or tome as it is, and so do functions that only read that parameter. | `0` | 4799 |
+| `note_escape` | `name pos` | A name is read at pos on its own, not as an argument or `for each` source noted in safe_name: only taking an item or a field out of it is harmless. | `0` | 4820 |
+| `settle_types` | _none_ | End of a collect pass: the flags become kinds for the next pass. | _no explicit yield_ | 4836 |
+| `may_trust` | `fi` | Last of all, which functions hand back several kinds: `f(x) + f(y)` is taken for a number until the kind of f is known. 1 when function fi hands back a text or a pair in one place and something unknown in another, which may turn out to be a number. | `0` | 5105 |
+| `find_several` | _none_ | Computes and yields `0`. | `0` | 5112 |
+| `settle_pairs` | _none_ | Which names hold pairs, and which never hold a text. | `0` | 5140 |
+| `start_over` | _none_ | Computes and yields `0`. | `0` | 5246 |
+| `find_doubts` | _none_ | Everything has settled: which items of tomes of kind 14 are not all of one kind, and which such tomes may get a text under any key. A note is missing where _mix_keep takes an item for a text. | `found` | 5288 |
+| `forget_notes` | _none_ | Computes and yields `0`. | `0` | 5319 |
+| `drop_keys` | _none_ | 1 when that drops anything. | `dropped` | 5338 |
+| `reset_walk_types` | _none_ | After the silent pre-walk of a function body: every local starts untyped again and parameters with the kind they have, exactly as the real walk sees them in the reference compiler. | `0` | 5386 |
+| `str_eq` | `a b` | Byte-exact string comparison, used instead of host equality so both tracks agree. | `0` | 5408 |
+| `prelink_source` | `s` | Part of the Milestone 5z: modules (`use "path"`) section of this module. | `join(pieces, "")` | 5429 |
+| `emit_byte` | `b` | Appends one byte to the bytecode buffer being built. | `0` | 5491 |
+| `intern_str` | `s` | Interns a string literal into the pool and returns its handle, reusing duplicates. | `0` | 5511 |
+| `emit_i32` | `v` | Appends a little-endian 32-bit operand to the bytecode buffer. | `0` | 5551 |
+| `placeholder16` | _none_ | Reserve a two-byte i16 placeholder and return the byte offset at which it starts (0-indexed, list cell = pos + 1). | `p` | 5568 |
+| `patch_i16` | `pos target` | Patch a two-byte i16 at byte offset `pos` so a JZ/JMP jumps to byte offset `target`. Offsets are relative to the end of the instruction (pos + 2). Negative offsets get two's-complement 16-bit encoding. | `0` | 5578 |
+| `intern_name` | `name` | Interns an identifier and returns its global slot index, allocating on first sight. | `k - 1` | 5610 |
+| `find_local` | `name` | Looks up a local variable in the current frame, returning its slot or -1. | `k - 1` | 5630 |
+| `add_local` | `name` | Allocates a new local slot in the current function frame. | `loc_names[0] - 1` | 5642 |
+| `find_fn` | `name` | Looks up a declared function by name, returning its index or -1. | `place_of(name, fn_index, fn_names) - 1` | 5657 |
+| `global_kind_at` | `slot` | The kind of the program-wide name in sym_names[slot + 1] where it is read. The top level knows the kind of the latest `set` above. A function only knows the kind all of its assignments share. A closure made at the top level starts from what the top level knows at that point. A list literal of texts or a tome filled later counts as one of texts only where that always holds. The reference compiler does the same in programWideKind. | `settled` | 5674 |
+| `settled_kind_at` | `slot` | Part of the variable load / store dispatch section of this module. | `gk_kinds[g]` | 5708 |
+| `emit_load_ident` | `name` | Emits `LOAD_LOC` for a local or `LOAD` for a global, whichever the name resolves to. | `0` | 5718 |
+| `several_here` | `name n` | Part of the variable load / store dispatch section of this module. | `0` | 5763 |
+| `emit_load_value` | `name` | A name read as a value: it may hold pairs. | `0` | 5779 |
+| `emit_store_ident` | `name` | Emits `STORE_LOC` or `STORE` for an assignment target. | `0` | 5787 |
+| `set_ident_type` | `name t` | Milestone 5t: retype an existing variable without emitting anything — used when `set t[k] to "s"` promotes a tome from int-valued to string-valued so later reads pick SAY_STR. | `0` | 5818 |
+| `check_arity` | `name got want` | Part of the call emission (built-ins first, then user functions) section of this module. | `0` | 5842 |
+| `emit_call` | `name nargs` | Emits the argument pushes plus the `CALL` instruction for a function call. | `0` | 5851 |
+| `add_pending` | `name patch_pos` | Record a call or ref site whose target is patched once every offset is known. | `0` | 6253 |
+| `emit_ref` | `name` | Milestone 5w: `ref NAME` pushes a function value — the callee's code offset as a plain i32. Unknown offsets reuse the pending-call table; the resolver tells the two site shapes apart by looking at the opcode byte that precedes the patch position (0x60 CALL → u16 target, otherwise 0x01 PUSH_I32 → i32 target). | `0` | 6271 |
+| `check_target16` | `target` | CALL carries an unsigned 16-bit code offset in the seed VM. | `0` | 6304 |
+| `resolve_pending_calls` | _none_ | Back-patch every deferred CALL now that all function offsets are known. | `0` | 6312 |
+| `patch_breaks` | `target` | Part of the Milestone 5s: loop-exit patch tables section of this module. | `0` | 6343 |
+| `patch_conts` | `target` | Part of the Milestone 5s: loop-exit patch tables section of this module. | `0` | 6370 |
+| `leave_attempts` | `down_to` | `attempt` pushes a handler record that ENDTRY (193) pops. `try_depth[0]` counts the attempt bodies open around the current statement (per function or closure) and `try_depth[1]` how many were open where the innermost loop began. A `return`, `break` or `continue` pops the records it jumps out of, so a later `throw` never lands in a block that has already ended. The reference compiler does the same (`emitLeaveAttempts`). | `0` | 6403 |
+| `blank_tok` | `i` | Part of the Milestone 5y: kinds (classes) section of this module. | `0` | 6422 |
+| `prev_word_is` | `j w` | Part of the Milestone 5y: kinds (classes) section of this module. | `0` | 6427 |
+| `is_kind_opener` | `j` | Part of the Milestone 5y: kinds (classes) section of this module. | `0` | 6447 |
+| `desugar_kinds` | _none_ | Part of the Milestone 5y: kinds (classes) section of this module. | _no explicit yield_ | 6500 |
+| `emit_new` | `cname` | `new NAME` — TNEW sized to the method count, then one PUSH_STR / function value / TSET triple per method, in declaration order. | `0` | 6709 |
+| `method_ret_type` | `name` | A method call is string-typed when ANY kind declares a method of that name returning a string — mirrors the bootstrap oracle's name-based rule. | `fn_ret_types[fi + 1]` | 6755 |
+| `emit_member_key` | `name` | Emit PUSH_STR for a member name (shared by field reads, writes and calls). | `0` | 6773 |
+| `is_op_c` | `pos c` | True when the character can begin an operator token. | `0` | 6784 |
+| `is_ident_word` | `pos w` | True when the token text is a plain identifier rather than a keyword. | `0` | 6796 |
+| `parse_decimal` | `pos` | A decimal written out. | `pos + 1` | 6814 |
+| `parse_tome` | `pos` | { … }: a tome written out. | _no explicit yield_ | 6827 |
+| `new_names` | `n` | Places in lx_seen for n more names. | `0` | 6967 |
+| `closure_marks` | `count` | The first `count` names of a closure get the nodes that such statements in it give them. | `0` | 6981 |
+| `closure_kinds` | `fixed rest own_from` | The parameters and captures of a closure, the first `fixed` names, get the kinds that were found; behind them are `rest` names of its own. Those have the nodes behind `own_from`. | `0` | 6997 |
+| `parse_atom` | `pos` | Parses the tightest-binding expression: literal, identifier, call, index, or parenthesised group. | `pos + 1` | 7027 |
+| `parse_postfix` | `pos` | Postfix indexing: after an atom, chain any number of `[ EXPR ]` reads, each emitting an LGET. | _no explicit yield_ | 7551 |
+| `parse_unary` | `pos` | Milestone 5r: unary layer. `-x` compiles exactly like the bootstrap oracle does — PUSH_I32 0, the operand, then SUB — so byte identity is preserved. Postfix indexing binds tighter than the unary minus. | `pos` | 7740 |
+| `parse_mul` | `pos` | Parses the multiplication / division / modulo precedence level. | `pos` | 7801 |
+| `is_list_lit_span` | `s e` | 1 when tokens s .. e-1 are exactly one list literal `[ ... ]`. | `0` | 7823 |
+| `parse_add` | `pos` | Parses the addition / subtraction precedence level. | _no explicit yield_ | 7847 |
+| `parse_cmp` | `pos` | Comparisons: `is`, `is not`, `<`, `>`, `<=`, `>=`. Two-char `<=` / `>=` are pre-folded by the driver's lexer into sentinel punctuation codes 300 / 301. Every comparison yields an int (0 / 1). When both operands are floats, `is`, `<` and `>` use the FEQ / FLT / FGT opcodes. | `compare(natcmp, lk, lstart, lend, rk, rstart, rend, pos)` | 7945 |
+| `compare` | `op lk ls le rk rs re pos` | Compares the two values just pushed; `op` is the instruction for whole numbers: 32 is, 33 is not, 34 <, 35 >, 36 <=, 37 >=. Decimals have none for `is not`, <= and >=: a <= b is not (a > b), and so on. Returns pos. | `pos` | 8039 |
+| `parse_not` | `pos` | Part of the and  := not ('and' not) section of this module. | `pos` | 8072 |
+| `parse_and` | `pos` | Part of the and  := not ('and' not) section of this module. | `pos` | 8083 |
+| `parse_or` | `pos` | Part of the and  := not ('and' not) section of this module. | `pos` | 8111 |
+| `parse_expr` | `pos` | An expression; what it pushes may be a pair (mix_now). | `parse_or(pos)` | 8139 |
+| `parse_plain` | `pos` | Part of the and  := not ('and' not) section of this module. | `pos` | 8143 |
+| `skip_nl` | `pos` | Advances the cursor past newline tokens so statements may be separated freely. | `pos` | 8153 |
+| `parse_block` | `pos` | Parse a sequence of statements until `else`, `rescue`, `end`, or EOF. | `pos` | 8170 |
+| `parse_params` | `pos` | Parse the parameter list of a `to NAME with p1 p2 ...` declaration and push each param into loc_names. Returns (new_pos, n_params) packed into a two-cell scratch list. Since SDEV functions can only return one value, we return new_pos and stash n_params in a global scratch cell. | `pos` | 8219 |
+| `parse_set` | `pos` | set … to … | `pos` | 8254 |
+| `parse_return` | `pos` | return … | _no explicit yield_ | 8471 |
+| `parse_for` | `pos` | for … in … | _no explicit yield_ | 8596 |
+| `parse_to` | `pos` | to name with … | `pos` | 8743 |
+| `emit_fall_off` | `fi` | Nothing may run past the end of function fi, whose body was just compiled: that hands back 0, as a decimal in a function of these. | `0` | 8882 |
+| `parse_stmt` | `pos` | Parses one statement and emits its bytecode: binding, assignment, control flow, or expression. | `pos` | 8892 |
 
-#### `lang/compiler/driver.sdev`
+#### `lang\compiler\driver.sdev`
 
 The self-hosted SDEV compiler driver — written in SDEV. This file IS the compiler that ships: the self-hosted compiler compiles this program (with codegen.sdev pulled in by `use`) to the bytecode that the browser IDE, the CLI and every test run on the seed VM. It is source-independent: the program being compiled arrives through read_file("<stdin>"), which the host answers from memory. Modules named by `use "path"` inside that program are fetched through read_file(path). Output protocol (one value per `say`): <bytecode length> <byte>... <pool length> <byte>... Rebuild + verify (no JavaScript compiler involved): node bin/sdevhost.mjs scripts/bake-driver.sdev node bin/sdevhost.mjs scripts/test-driver-artifact.sdev
 
-_No top-level functions — this file is a script or data module._
+2 functions.
 
-#### `lang/compiler/lexer.sdev`
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `exponent_end` | `src j` | Where the exponent of a number ends (`1.5e3`, `2E-7`) when one starts at j; j when none does. | `j` | 22 |
+| `radix_digit` | `c` | Value of one digit of a 0x / 0b / 0o literal, or -1 if c is not a digit. | `c - 48` | 54 |
+
+#### `lang\compiler\lexer.sdev`
 
 SDEV lexer, written in SDEV. This is the first piece of the Milestone-5 self-hosted compiler. The bootstrap JS compiler (lang/bootstrap/compile.mjs) still compiles this file to bytecode for now; once the parser + codegen are also ported, the JS compiler is deleted. The lexer streams tokens straight to stdout via `say`, one per line, in a stable text format: N=<int>      integer literal I=<ident>    identifier or keyword S=<text>     string literal (contents only, no quotes) P=<char>     single-char punctuation NL           newline EOF          end of source The `scripts/test-self-lexer.mjs` driver splices a `set src to "..."` stub in front of this file and diffs the output against a JS reference lexer built from the same rules.
 
@@ -18507,10 +22018,10 @@ SDEV lexer, written in SDEV. This is the first piece of the Milestone-5 self-hos
 | `is_digit` | `c` | True when the byte at the given index is an ASCII digit 0-9. | `0` | 22 |
 | `is_alpha` | `c` | True when the byte is an ASCII letter or underscore — the start of an identifier. | `1` | 32 |
 | `is_alnum` | `c` | True when the byte may continue an identifier: a letter, digit, or underscore. | `1` | 54 |
-| `slice` | `src i j` | Extracts the substring between two byte offsets, byte by byte. | `out` | 61 |
-| `lex` | `src` | Turns source text into the token stream: kinds, lexemes, and line numbers. | _no explicit yield_ | 70 |
+| `slice` | `src i j` | Extracts the substring between two byte offsets, byte by byte. | `""` | 61 |
+| `lex` | `src` | Turns source text into the token stream: kinds, lexemes, and line numbers. | _no explicit yield_ | 68 |
 
-#### `lang/compiler/parser.sdev`
+#### `lang\compiler\parser.sdev`
 
 SDEV expression parser, written in SDEV. This is the second slice of Milestone 5 (self-hosted compiler). It sits on top of the lexer (lang/compiler/lexer.sdev) and, for now, handles arithmetic expressions with correct precedence: expr  := add add   := mul (('+' | '-') mul)* mul   := atom (('*' | '/') atom)* atom  := NUM | '(' expr ')' The parser reads tokens from globals populated by an inlined top-level lex loop (see scripts/test-self-parser.mjs for the harness). It streams the parse in reverse-Polish form via `say`, one atom or operator per line — that's easy to diff against a JS reference implementation. The full statement parser lands next; this file exercises recursion, global-buffer reads, and function-return threading of the cursor.
 
@@ -18523,11 +22034,11 @@ SDEV expression parser, written in SDEV. This is the second slice of Milestone 5
 | `parse_mul` | `pos` | Parses the multiplication / division / modulo precedence level. | `pos` | 54 |
 | `parse_add` | `pos` | Parses the addition / subtraction precedence level. | `pos` | 73 |
 
-#### `lang/compiler/typecheck.sdev`
+#### `lang\compiler\typecheck.sdev`
 
 SDEV Static Type Checker, Bidirectional Inference & Type Erasure Engine (lang/compiler/typecheck.sdev) Authored in 100% pure SDEV v2 — compiles and runs natively on the Seed VM. Brings TypeScript-grade optional static types, generics, unions, interfaces (`shape`), component prop contracts (`component`), and control-flow narrowing (`if x is not nothing`, `if typeof(x) is "text"`) to SDEV while keeping unannotated Prism v2 and Classic v1 programs 100% valid. Diagnostic codes: TC001 — Variable assignment / initialization type mismatch TC002 — Arithmetic / operator operand type error TC003 — Function call argument count mismatch TC004 — Function call argument type mismatch TC005 — Return value type mismatch vs declared `-> ReturnType` TC006 — Missing required field or wrong field type on shape / tome / component TC007 — Invalid indexing target or non-integer/non-text index type TC008 — Unknown type name in type annotation
 
-101 functions.
+102 functions.
 
 | Function | Parameters | What it does | Returns | Line |
 | --- | --- | --- | --- | --- |
@@ -18539,101 +22050,102 @@ SDEV Static Type Checker, Bidirectional Inference & Type Erasure Engine (lang/co
 | `list_clone` | `xs` | Part of the 1. Character, Text & List Helpers (Zero External Imports) section of this module. | `out` | 73 |
 | `_tc_is_digit` | `c` | Part of the 1. Character, Text & List Helpers (Zero External Imports) section of this module. | `1` | 84 |
 | `_tc_is_alpha` | `c` | Part of the 1. Character, Text & List Helpers (Zero External Imports) section of this module. | `1` | 91 |
-| `_tc_is_alnum` | `c` | Part of the 1. Character, Text & List Helpers (Zero External Imports) section of this module. | `1` | 107 |
-| `_tc_only_newlines` | `src a b` | Part of the 1. Character, Text & List Helpers (Zero External Imports) section of this module. | `concat(out, "")` | 114 |
-| `_tc_lex` | `src` | Part of the 2. Position-Tracking Lexer section of this module. | _no explicit yield_ | 141 |
-| `_tc_idx` | `st offset` | Part of the 3. Token Stream & State Accessors section of this module. | `toks[0] - 1` | 323 |
-| `_tc_tk_at` | `st offset` | Part of the 3. Token Stream & State Accessors section of this module. | `st[0][1][_tc_idx(st, offset)]` | 332 |
-| `_tc_tt_at` | `st offset` | Part of the 3. Token Stream & State Accessors section of this module. | `concat(st[0][2][_tc_idx(st, offset)], "")` | 336 |
-| `_tc_tl_at` | `st offset` | Part of the 3. Token Stream & State Accessors section of this module. | `st[0][3][_tc_idx(st, offset)]` | 340 |
-| `_tc_ts_at` | `st offset` | Part of the 3. Token Stream & State Accessors section of this module. | `st[0][4][_tc_idx(st, offset)]` | 344 |
-| `_tc_te_at` | `st offset` | Part of the 3. Token Stream & State Accessors section of this module. | `st[0][5][_tc_idx(st, offset)]` | 348 |
-| `_tc_adv` | `st` | Part of the 3. Token Stream & State Accessors section of this module. | `0` | 352 |
-| `_tc_is_id` | `st offset word` | Part of the 3. Token Stream & State Accessors section of this module. | `0` | 360 |
-| `_tc_is_op` | `st offset sym` | Part of the 3. Token Stream & State Accessors section of this module. | `0` | 367 |
-| `_tc_skip_nl` | `st` | Part of the 3. Token Stream & State Accessors section of this module. | `0` | 374 |
-| `_tc_add_diag` | `st line code msg` | Part of the 3. Token Stream & State Accessors section of this module. | `0` | 381 |
-| `_tc_add_span` | `st start_i end_i rep` | Part of the 3. Token Stream & State Accessors section of this module. | `0` | 390 |
-| `_tc_trim_left_ws` | `src pos` | Back up start_i across horizontal spaces/tabs on the same line for tidy erasure | `p` | 403 |
-| `_tc_split_top` | `s sep_code` | Part of the 4. Type String Algebra & Registries section of this module. | `parts` | 418 |
-| `_tc_list_has_str` | `xs s` | Part of the 4. Type String Algebra & Registries section of this module. | `1` | 459 |
-| `_tc_make_union` | `raw_parts` | Part of the 4. Type String Algebra & Registries section of this module. | `"any"` | 471 |
-| `_tc_join_two_types` | `a b` | Part of the 4. Type String Algebra & Registries section of this module. | `concat(a, "")` | 504 |
-| `_tc_generic_inner1` | `t prefix` | Part of the 4. Type String Algebra & Registries section of this module. | `concat(trim(substr(t, plen, length(t) - plen - 1)), "")` | 511 |
-| `_tc_result_parts` | `t` | Part of the 4. Type String Algebra & Registries section of this module. | `ps` | 519 |
-| `_tc_fn_type_parts` | `t` | Part of the 4. Type String Algebra & Registries section of this module. | `mklist(0)` | 536 |
-| `_tc_tome_struct_fields` | `t` | Part of the 4. Type String Algebra & Registries section of this module. | `mklist(0)` | 579 |
-| `_tc_find_by_name` | `xs name` | Part of the 4. Type String Algebra & Registries section of this module. | `item` | 607 |
-| `_tc_find_shape` | `st sname` | Computes and yields `_tc_find_by_name(st[4], sname)`. | `_tc_find_by_name(st[4], sname)` | 619 |
-| `_tc_find_comp` | `st cname` | Computes and yields `_tc_find_by_name(st[5], cname)`. | `_tc_find_by_name(st[5], cname)` | 623 |
-| `_tc_find_func` | `st fname` | Computes and yields `_tc_find_by_name(st[6], fname)`. | `_tc_find_by_name(st[6], fname)` | 627 |
-| `_tc_has_kind` | `st kname` | Computes and yields `_tc_list_has_str(st[7], kname)`. | `_tc_list_has_str(st[7], kname)` | 631 |
-| `_tc_is_known_custom_type` | `st tname` | Computes and yields `1`. | `1` | 635 |
-| `_tc_is_numeric` | `t` | Computes and yields `_tc_in_words("\\|int\\|float\\|", t)`. | `_tc_in_words("\|int\|float\|", t)` | 642 |
-| `_tc_shape_field` | `sh fname` | Computes and yields `_tc_find_by_name(sh[1], fname)`. | `_tc_find_by_name(sh[1], fname)` | 646 |
-| `_tc_tome_lookup` | `sfields fname` | Computes and yields `concat(sf[1], "")`. | `concat(sf[1], "")` | 650 |
-| `_tc_is_assignable` | `src_t dst_t st` | Computes and yields `1`. | `1` | 662 |
-| `_tc_check_tome_vs_target` | `st src_t dst_t line` | Computes and yields `0`. | `0` | 829 |
-| `_tc_parse_atom_type` | `st emit_err` | Part of the 5. Type Expression Parser section of this module. | `concat("fn(", concat(join(ptypes, ", "), concat(") -> ", rtype)))` | 884 |
-| `_tc_parse_type` | `st emit_err` | Part of the 5. Type Expression Parser section of this module. | `_tc_make_union(parts)` | 991 |
-| `_tc_scope_new` | `parent` | Part of the 6. Lexical Scopes & Narrowing Engine section of this module. | `sc` | 1005 |
-| `_tc_scope_clone` | `sc` | Part of the 6. Lexical Scopes & Narrowing Engine section of this module. | `out` | 1014 |
-| `_tc_scope_lookup` | `sc name` | Returns [found_flag, type_str, is_explicit, scope_level (0=local, 1=parent)] | `r` | 1024 |
-| `_tc_scope_get` | `sc name` | Part of the 6. Lexical Scopes & Narrowing Engine section of this module. | `concat(info[1], "")` | 1056 |
-| `_tc_scope_bind` | `sc name typ is_exp` | Part of the 6. Lexical Scopes & Narrowing Engine section of this module. | `0` | 1061 |
-| `_tc_scope_narrow` | `sc name narrowed_t` | Part of the 6. Lexical Scopes & Narrowing Engine section of this module. | `0` | 1082 |
-| `_tc_remove_from_type` | `cur_t rem_t` | Part of the 6. Lexical Scopes & Narrowing Engine section of this module. | `concat(opt_inner, "")` | 1089 |
-| `_tc_typeof_tag_to_type` | `tag cur_t` | Part of the 6. Lexical Scopes & Narrowing Engine section of this module. | `"text\|text"` | 1126 |
-| `_tc_push_nar` | `out vname th_t el_t is_compound` | Part of the 6. Lexical Scopes & Narrowing Engine section of this module. | `list_append(out, tr)` | 1182 |
-| `_tc_extract_narrowings` | `st s_idx e_idx sc` | Part of the 6. Lexical Scopes & Narrowing Engine section of this module. | _no explicit yield_ | 1193 |
-| `_tc_apply_narrowings` | `sc nars branch_idx` | Computes and yields `0`. | `0` | 1294 |
-| `_tc_pass0_names` | `st` | Part of the 7. Pass 0 & Pass 1: Shape, Component & Function Collectors section of this module. | `0` | 1310 |
-| `_tc_parse_one_param` | `st emit_err record_spans eat_comma` | Parses parameter list for `to`, `conjure`, `component`, or `make`. Supports both `(p1: T1, p2?: T2)` and `with p1: T1 p2?: T2`! Returns list of [pname, ptype, is_opt, has_ann] | `pe` | 1335 |
-| `_tc_parse_param_list` | `st emit_err record_spans` | Part of the 7. Pass 0 & Pass 1: Shape, Component & Function Collectors section of this module. | `params` | 1380 |
-| `_tc_build_fn_sig_type` | `params ret_type` | Part of the 7. Pass 0 & Pass 1: Shape, Component & Function Collectors section of this module. | `concat("fn(", concat(join(pts, ", "), concat(") -> ", ret_type)))` | 1412 |
-| `_tc_update_shape_fields` | `st sname fields` | Part of the 7. Pass 0 & Pass 1: Shape, Component & Function Collectors section of this module. | `0` | 1427 |
-| `_tc_update_comp_props` | `st cname props line` | Part of the 7. Pass 0 & Pass 1: Shape, Component & Function Collectors section of this module. | `0` | 1435 |
-| `_tc_parse_ret_ann` | `st record_spans` | Part of the 7. Pass 0 & Pass 1: Shape, Component & Function Collectors section of this module. | `[0, "any"]` | 1444 |
-| `_tc_eat_end` | `st` | Part of the 7. Pass 0 & Pass 1: Shape, Component & Function Collectors section of this module. | `0` | 1457 |
-| `_tc_pass1_collect` | `st` | Part of the 7. Pass 0 & Pass 1: Shape, Component & Function Collectors section of this module. | _no explicit yield_ | 1464 |
-| `_tc_builtin_fixed_table` | _none_ | Part of the 8. Built-in Function Signatures & Call Verification section of this module. | `t1 + t2 + t3 + t4 + t5 + t6` | 1564 |
-| `_tc_is_builtin` | `name` | Part of the 8. Built-in Function Signatures & Call Verification section of this module. | `1` | 1574 |
-| `_tc_expect_arg` | `st fn_name idx actual_t expected_t line` | Part of the 8. Built-in Function Signatures & Call Verification section of this module. | `0` | 1584 |
-| `_tc_expect_arity` | `st fn_name argc want line` | Part of the 8. Built-in Function Signatures & Call Verification section of this module. | `0` | 1591 |
-| `_tc_check_builtin_call` | `st name arg_types line` | Part of the 8. Built-in Function Signatures & Call Verification section of this module. | `"option<any>"` | 1599 |
-| `_tc_verify_prop_map` | `st cname props pairs line` | Part of the 8. Built-in Function Signatures & Call Verification section of this module. | `"text"` | 1698 |
-| `_tc_check_comp_props_call` | `st comp arg_types named_pairs line` | Part of the 8. Built-in Function Signatures & Call Verification section of this module. | `_tc_verify_prop_map(st, cname, props, named_pairs, line)` | 1735 |
-| `_tc_check_user_fn_call` | `st fn_rec arg_types line` | Computes and yields `concat(ret_t, "")`. | `concat(ret_t, "")` | 1763 |
-| `_tc_check_fn_value_call` | `st label fn_t arg_types line` | Computes and yields `"any"`. | `"any"` | 1806 |
-| `_tc_dispatch_call` | `st name arg_types named_pairs line` | Computes and yields `_tc_check_comp_props_call(st, comp, arg_types, named_pairs, line)`. | `_tc_check_comp_props_call(st, comp, arg_types, named_pairs, line)` | 1830 |
-| `_tc_can_start_with_arg` | `st` | Part of the 9. Recursive-Descent Expression Type Checker section of this module. | `1` | 1875 |
-| `_tc_index_access_type` | `st target_t idx_t idx_lit_key has_lit_key line` | Helper pointer cell for checking lambda bodies (wired after statement checker) | `"any"` | 1897 |
-| `_tc_field_access_type` | `st target_t fname line` | Part of the 9. Recursive-Descent Expression Type Checker section of this module. | `"any"` | 1954 |
-| `_tc_check_bin_arith` | `st op lt rt line` | Part of the 9. Recursive-Descent Expression Type Checker section of this module. | `"any"` | 1988 |
-| `_tc_check_rel_cmp` | `st op lt rt line` | Part of the 9. Recursive-Descent Expression Type Checker section of this module. | `"bool"` | 2031 |
-| `_tc_parse_paren_exprs` | `st` | Part of the 9. Recursive-Descent Expression Type Checker section of this module. | `out` | 2045 |
-| `_tc_expr_prec` | `st prec` | Computes and yields `concat(lt, "")`. | `concat(lt, "")` | 2070 |
-| `_tc_parse_expr` | `st` | Computes and yields `_tc_expr_prec(st, 0)`. | `_tc_expr_prec(st, 0)` | 2504 |
-| `_tc_at_block_terminator` | `st` | Part of the 10. Statement & Block Type Checker (Pass 2) section of this module. | `1` | 2510 |
-| `_tc_assign_var` | `st vname has_ann ann_t rhs_t line` | Part of the 10. Statement & Block Type Checker (Pass 2) section of this module. | `0` | 2524 |
-| `_tc_merge_branch_scopes` | `dst_sc s1 s2 strict_mode` | Merge inferred bindings from two branches back into parent scope | `0` | 2576 |
-| `_tc_check_block` | `st` | `_tc_check_block` checks statements until a block terminator and returns 1 if the block definitely returns/throws on all paths, else 0. | `def_ret` | 2607 |
-| `_tc_check_if_chain` | `st` | Part of the 10. Statement & Block Type Checker (Pass 2) section of this module. | `0` | 2622 |
-| `_tc_check_stmt` | `st` | Part of the 10. Statement & Block Type Checker (Pass 2) section of this module. | `0` | 2697 |
-| `_tc_format_shape_sig` | `sh` | Part of the 11. Core Runner, Environment Builder & Span Erasure section of this module. | `concat("shape{", concat(join(parts, ", "), "}"))` | 3112 |
-| `_tc_build_env_summary` | `st` | Part of the 11. Core Runner, Environment Builder & Span Erasure section of this module. | `env` | 3128 |
-| `_tc_new_state` | `source strict_mode` | Part of the 11. Core Runner, Environment Builder & Span Erasure section of this module. | `[_tc_lex(source), 0, strict_mode, mklist(0), mklist(0), mklist(0), mklist(0), mklist(0), g` | 3151 |
-| `_tc_run_engine` | `source strict_mode` | Part of the 11. Core Runner, Environment Builder & Span Erasure section of this module. | `st` | 3156 |
-| `_tc_sort_spans` | `spans` | Part of the 11. Core Runner, Environment Builder & Span Erasure section of this module. | `arr` | 3173 |
-| `_tc_check_mode` | `source strict_mode` | Part of the 12. Public APIs section of this module. | `[ok, st[3], _tc_build_env_summary(st)]` | 3192 |
-| `tc_check` | `source` | Part of the 12. Public APIs section of this module. | `_tc_check_mode(source, 0)` | 3201 |
-| `tc_check_strict` | `source` | Part of the 12. Public APIs section of this module. | `_tc_check_mode(source, 1)` | 3205 |
-| `tc_format_diagnostics` | `diags` | tc_format_diagnostics(diags) -> human-readable multi-line report string | `"No type errors found (0 diagnostics)."` | 3210 |
-| `tc_strip_types` | `source` | tc_strip_types(source) -> canonical untyped SDEV source string (preserving line numbers) | `concat(source, "")` | 3226 |
-| `tc_env_get` | `env name` | Convenience helper to read a symbol's inferred/declared type from `res[2]` | `concat(vs[i], "")` | 3257 |
-| `tc_format_env` | `env` | Part of the 12. Public APIs section of this module. | `""` | 3271 |
+| `_tc_exponent_end` | `src j` | Where the exponent of a number ends (`1.5e3`, `2E-7`) when one starts at j; j when none does. | `j` | 108 |
+| `_tc_is_alnum` | `c` | Part of the 1. Character, Text & List Helpers (Zero External Imports) section of this module. | `1` | 139 |
+| `_tc_only_newlines` | `src a b` | Part of the 1. Character, Text & List Helpers (Zero External Imports) section of this module. | `concat(out, "")` | 146 |
+| `_tc_lex` | `src` | Part of the 2. Position-Tracking Lexer section of this module. | _no explicit yield_ | 173 |
+| `_tc_idx` | `st offset` | Part of the 3. Token Stream & State Accessors section of this module. | `toks[0] - 1` | 360 |
+| `_tc_tk_at` | `st offset` | Part of the 3. Token Stream & State Accessors section of this module. | `st[0][1][_tc_idx(st, offset)]` | 369 |
+| `_tc_tt_at` | `st offset` | Part of the 3. Token Stream & State Accessors section of this module. | `concat(st[0][2][_tc_idx(st, offset)], "")` | 373 |
+| `_tc_tl_at` | `st offset` | Part of the 3. Token Stream & State Accessors section of this module. | `st[0][3][_tc_idx(st, offset)]` | 377 |
+| `_tc_ts_at` | `st offset` | Part of the 3. Token Stream & State Accessors section of this module. | `st[0][4][_tc_idx(st, offset)]` | 381 |
+| `_tc_te_at` | `st offset` | Part of the 3. Token Stream & State Accessors section of this module. | `st[0][5][_tc_idx(st, offset)]` | 385 |
+| `_tc_adv` | `st` | Part of the 3. Token Stream & State Accessors section of this module. | `0` | 389 |
+| `_tc_is_id` | `st offset word` | Part of the 3. Token Stream & State Accessors section of this module. | `0` | 397 |
+| `_tc_is_op` | `st offset sym` | Part of the 3. Token Stream & State Accessors section of this module. | `0` | 404 |
+| `_tc_skip_nl` | `st` | Part of the 3. Token Stream & State Accessors section of this module. | `0` | 411 |
+| `_tc_add_diag` | `st line code msg` | Part of the 3. Token Stream & State Accessors section of this module. | `0` | 418 |
+| `_tc_add_span` | `st start_i end_i rep` | Part of the 3. Token Stream & State Accessors section of this module. | `0` | 427 |
+| `_tc_trim_left_ws` | `src pos` | Back up start_i across horizontal spaces/tabs on the same line for tidy erasure | `p` | 440 |
+| `_tc_split_top` | `s sep_code` | Part of the 4. Type String Algebra & Registries section of this module. | `parts` | 455 |
+| `_tc_list_has_str` | `xs s` | Part of the 4. Type String Algebra & Registries section of this module. | `1` | 496 |
+| `_tc_make_union` | `raw_parts` | Part of the 4. Type String Algebra & Registries section of this module. | `"any"` | 508 |
+| `_tc_join_two_types` | `a b` | Part of the 4. Type String Algebra & Registries section of this module. | `concat(a, "")` | 541 |
+| `_tc_generic_inner1` | `t prefix` | Part of the 4. Type String Algebra & Registries section of this module. | `concat(trim(substr(t, plen, length(t) - plen - 1)), "")` | 548 |
+| `_tc_result_parts` | `t` | Part of the 4. Type String Algebra & Registries section of this module. | `ps` | 556 |
+| `_tc_fn_type_parts` | `t` | Part of the 4. Type String Algebra & Registries section of this module. | `mklist(0)` | 573 |
+| `_tc_tome_struct_fields` | `t` | Part of the 4. Type String Algebra & Registries section of this module. | `mklist(0)` | 616 |
+| `_tc_find_by_name` | `xs name` | Part of the 4. Type String Algebra & Registries section of this module. | `item` | 644 |
+| `_tc_find_shape` | `st sname` | Computes and yields `_tc_find_by_name(st[4], sname)`. | `_tc_find_by_name(st[4], sname)` | 656 |
+| `_tc_find_comp` | `st cname` | Computes and yields `_tc_find_by_name(st[5], cname)`. | `_tc_find_by_name(st[5], cname)` | 660 |
+| `_tc_find_func` | `st fname` | Computes and yields `_tc_find_by_name(st[6], fname)`. | `_tc_find_by_name(st[6], fname)` | 664 |
+| `_tc_has_kind` | `st kname` | Computes and yields `_tc_list_has_str(st[7], kname)`. | `_tc_list_has_str(st[7], kname)` | 668 |
+| `_tc_is_known_custom_type` | `st tname` | Computes and yields `1`. | `1` | 672 |
+| `_tc_is_numeric` | `t` | Computes and yields `_tc_in_words("\\|int\\|float\\|", t)`. | `_tc_in_words("\|int\|float\|", t)` | 679 |
+| `_tc_shape_field` | `sh fname` | Computes and yields `_tc_find_by_name(sh[1], fname)`. | `_tc_find_by_name(sh[1], fname)` | 683 |
+| `_tc_tome_lookup` | `sfields fname` | Computes and yields `concat(sf[1], "")`. | `concat(sf[1], "")` | 687 |
+| `_tc_is_assignable` | `src_t dst_t st` | Computes and yields `1`. | `1` | 699 |
+| `_tc_check_tome_vs_target` | `st src_t dst_t line` | Computes and yields `0`. | `0` | 866 |
+| `_tc_parse_atom_type` | `st emit_err` | Part of the 5. Type Expression Parser section of this module. | `concat("fn(", concat(join(ptypes, ", "), concat(") -> ", rtype)))` | 921 |
+| `_tc_parse_type` | `st emit_err` | Part of the 5. Type Expression Parser section of this module. | `_tc_make_union(parts)` | 1028 |
+| `_tc_scope_new` | `parent` | Part of the 6. Lexical Scopes & Narrowing Engine section of this module. | `sc` | 1042 |
+| `_tc_scope_clone` | `sc` | Part of the 6. Lexical Scopes & Narrowing Engine section of this module. | `out` | 1051 |
+| `_tc_scope_lookup` | `sc name` | Returns [found_flag, type_str, is_explicit, scope_level (0=local, 1=parent)] | `r` | 1061 |
+| `_tc_scope_get` | `sc name` | Part of the 6. Lexical Scopes & Narrowing Engine section of this module. | `concat(info[1], "")` | 1093 |
+| `_tc_scope_bind` | `sc name typ is_exp` | Part of the 6. Lexical Scopes & Narrowing Engine section of this module. | `0` | 1098 |
+| `_tc_scope_narrow` | `sc name narrowed_t` | Part of the 6. Lexical Scopes & Narrowing Engine section of this module. | `0` | 1119 |
+| `_tc_remove_from_type` | `cur_t rem_t` | Part of the 6. Lexical Scopes & Narrowing Engine section of this module. | `concat(opt_inner, "")` | 1126 |
+| `_tc_typeof_tag_to_type` | `tag cur_t` | Part of the 6. Lexical Scopes & Narrowing Engine section of this module. | `"text\|text"` | 1163 |
+| `_tc_push_nar` | `out vname th_t el_t is_compound` | Part of the 6. Lexical Scopes & Narrowing Engine section of this module. | `list_append(out, tr)` | 1219 |
+| `_tc_extract_narrowings` | `st s_idx e_idx sc` | Part of the 6. Lexical Scopes & Narrowing Engine section of this module. | _no explicit yield_ | 1230 |
+| `_tc_apply_narrowings` | `sc nars branch_idx` | Computes and yields `0`. | `0` | 1331 |
+| `_tc_pass0_names` | `st` | Part of the 7. Pass 0 & Pass 1: Shape, Component & Function Collectors section of this module. | `0` | 1347 |
+| `_tc_parse_one_param` | `st emit_err record_spans eat_comma` | Parses parameter list for `to`, `conjure`, `component`, or `make`. Supports both `(p1: T1, p2?: T2)` and `with p1: T1 p2?: T2`! Returns list of [pname, ptype, is_opt, has_ann] | `pe` | 1372 |
+| `_tc_parse_param_list` | `st emit_err record_spans` | Part of the 7. Pass 0 & Pass 1: Shape, Component & Function Collectors section of this module. | `params` | 1417 |
+| `_tc_build_fn_sig_type` | `params ret_type` | Part of the 7. Pass 0 & Pass 1: Shape, Component & Function Collectors section of this module. | `concat("fn(", concat(join(pts, ", "), concat(") -> ", ret_type)))` | 1449 |
+| `_tc_update_shape_fields` | `st sname fields` | Part of the 7. Pass 0 & Pass 1: Shape, Component & Function Collectors section of this module. | `0` | 1464 |
+| `_tc_update_comp_props` | `st cname props line` | Part of the 7. Pass 0 & Pass 1: Shape, Component & Function Collectors section of this module. | `0` | 1472 |
+| `_tc_parse_ret_ann` | `st record_spans` | Part of the 7. Pass 0 & Pass 1: Shape, Component & Function Collectors section of this module. | `[0, "any"]` | 1481 |
+| `_tc_eat_end` | `st` | Part of the 7. Pass 0 & Pass 1: Shape, Component & Function Collectors section of this module. | `0` | 1494 |
+| `_tc_pass1_collect` | `st` | Part of the 7. Pass 0 & Pass 1: Shape, Component & Function Collectors section of this module. | _no explicit yield_ | 1501 |
+| `_tc_builtin_fixed_table` | _none_ | Part of the 8. Built-in Function Signatures & Call Verification section of this module. | `t1 + t2 + t3 + t4 + t5 + t6` | 1601 |
+| `_tc_is_builtin` | `name` | Part of the 8. Built-in Function Signatures & Call Verification section of this module. | `1` | 1611 |
+| `_tc_expect_arg` | `st fn_name idx actual_t expected_t line` | Part of the 8. Built-in Function Signatures & Call Verification section of this module. | `0` | 1621 |
+| `_tc_expect_arity` | `st fn_name argc want line` | Part of the 8. Built-in Function Signatures & Call Verification section of this module. | `0` | 1628 |
+| `_tc_check_builtin_call` | `st name arg_types line` | Part of the 8. Built-in Function Signatures & Call Verification section of this module. | `"option<any>"` | 1636 |
+| `_tc_verify_prop_map` | `st cname props pairs line` | Part of the 8. Built-in Function Signatures & Call Verification section of this module. | `"text"` | 1735 |
+| `_tc_check_comp_props_call` | `st comp arg_types named_pairs line` | Part of the 8. Built-in Function Signatures & Call Verification section of this module. | `_tc_verify_prop_map(st, cname, props, named_pairs, line)` | 1772 |
+| `_tc_check_user_fn_call` | `st fn_rec arg_types line` | Computes and yields `concat(ret_t, "")`. | `concat(ret_t, "")` | 1800 |
+| `_tc_check_fn_value_call` | `st label fn_t arg_types line` | Computes and yields `"any"`. | `"any"` | 1843 |
+| `_tc_dispatch_call` | `st name arg_types named_pairs line` | Computes and yields `_tc_check_comp_props_call(st, comp, arg_types, named_pairs, line)`. | `_tc_check_comp_props_call(st, comp, arg_types, named_pairs, line)` | 1867 |
+| `_tc_can_start_with_arg` | `st` | Part of the 9. Recursive-Descent Expression Type Checker section of this module. | `1` | 1912 |
+| `_tc_index_access_type` | `st target_t idx_t idx_lit_key has_lit_key line` | Helper pointer cell for checking lambda bodies (wired after statement checker) | `"any"` | 1934 |
+| `_tc_field_access_type` | `st target_t fname line` | Part of the 9. Recursive-Descent Expression Type Checker section of this module. | `"any"` | 1991 |
+| `_tc_check_bin_arith` | `st op lt rt line` | Part of the 9. Recursive-Descent Expression Type Checker section of this module. | `"any"` | 2025 |
+| `_tc_check_rel_cmp` | `st op lt rt line` | Part of the 9. Recursive-Descent Expression Type Checker section of this module. | `"bool"` | 2068 |
+| `_tc_parse_paren_exprs` | `st` | Part of the 9. Recursive-Descent Expression Type Checker section of this module. | `out` | 2082 |
+| `_tc_expr_prec` | `st prec` | Computes and yields `concat(lt, "")`. | `concat(lt, "")` | 2107 |
+| `_tc_parse_expr` | `st` | Computes and yields `_tc_expr_prec(st, 0)`. | `_tc_expr_prec(st, 0)` | 2541 |
+| `_tc_at_block_terminator` | `st` | Part of the 10. Statement & Block Type Checker (Pass 2) section of this module. | `1` | 2547 |
+| `_tc_assign_var` | `st vname has_ann ann_t rhs_t line` | Part of the 10. Statement & Block Type Checker (Pass 2) section of this module. | `0` | 2561 |
+| `_tc_merge_branch_scopes` | `dst_sc s1 s2 strict_mode` | Merge inferred bindings from two branches back into parent scope | `0` | 2613 |
+| `_tc_check_block` | `st` | `_tc_check_block` checks statements until a block terminator and returns 1 if the block definitely returns/throws on all paths, else 0. | `def_ret` | 2644 |
+| `_tc_check_if_chain` | `st` | Part of the 10. Statement & Block Type Checker (Pass 2) section of this module. | `0` | 2659 |
+| `_tc_check_stmt` | `st` | Part of the 10. Statement & Block Type Checker (Pass 2) section of this module. | `0` | 2734 |
+| `_tc_format_shape_sig` | `sh` | Part of the 11. Core Runner, Environment Builder & Span Erasure section of this module. | `concat("shape{", concat(join(parts, ", "), "}"))` | 3149 |
+| `_tc_build_env_summary` | `st` | Part of the 11. Core Runner, Environment Builder & Span Erasure section of this module. | `env` | 3165 |
+| `_tc_new_state` | `source strict_mode` | Part of the 11. Core Runner, Environment Builder & Span Erasure section of this module. | `[_tc_lex(source), 0, strict_mode, mklist(0), mklist(0), mklist(0), mklist(0), mklist(0), g` | 3188 |
+| `_tc_run_engine` | `source strict_mode` | Part of the 11. Core Runner, Environment Builder & Span Erasure section of this module. | `st` | 3193 |
+| `_tc_sort_spans` | `spans` | Part of the 11. Core Runner, Environment Builder & Span Erasure section of this module. | `arr` | 3210 |
+| `_tc_check_mode` | `source strict_mode` | Part of the 12. Public APIs section of this module. | `[ok, st[3], _tc_build_env_summary(st)]` | 3229 |
+| `tc_check` | `source` | Part of the 12. Public APIs section of this module. | `_tc_check_mode(source, 0)` | 3238 |
+| `tc_check_strict` | `source` | Part of the 12. Public APIs section of this module. | `_tc_check_mode(source, 1)` | 3242 |
+| `tc_format_diagnostics` | `diags` | tc_format_diagnostics(diags) -> human-readable multi-line report string | `"No type errors found (0 diagnostics)."` | 3247 |
+| `tc_strip_types` | `source` | tc_strip_types(source) -> canonical untyped SDEV source string (preserving line numbers) | `concat(source, "")` | 3263 |
+| `tc_env_get` | `env name` | Convenience helper to read a symbol's inferred/declared type from `res[2]` | `concat(vs[i], "")` | 3294 |
+| `tc_format_env` | `env` | Part of the 12. Public APIs section of this module. | `""` | 3308 |
 
-#### `lang/compiler/typecheck_cli.sdev`
+#### `lang\compiler\typecheck_cli.sdev`
 
 SDEV Static Type Checker & Type Erasure CLI Driver (lang/compiler/typecheck_cli.sdev) — Gap 1 Authored in 100% pure SDEV v2 — runs on Seed VM and native binaries. Usage: sdev-vm lang/compiler/typecheck_cli.sdev [--strict] [--env] <file.sdev> sdev-vm lang/compiler/typecheck_cli.sdev --emit-erased [-o out.sdev] <file.sdev>
 
@@ -18643,130 +22155,131 @@ SDEV Static Type Checker & Type Erasure CLI Driver (lang/compiler/typecheck_cli.
 | --- | --- | --- | --- | --- |
 | `tc_cli_usage` | _none_ | Computes and yields `0`. | `0` | 14 |
 
-#### `lang/compiler/v1_codegen.sdev`
+#### `lang\compiler\v1_codegen.sdev`
 
 SDEV v1 Self-Hosted Bytecode Codegen — authored in pure SDEV. Compiles SDEV v1 source code into Seed VM bytecode & string pool (< 28 KB hoisted bytecode so Seed VM drivers compile cleanly on Seed VM).
 
-108 functions.
+109 functions.
 
 | Function | Parameters | What it does | Returns | Line |
 | --- | --- | --- | --- | --- |
-| `cg_is_digit` | `c` | Part of the Character & String Helpers section of this module. | `1` | 75 |
-| `cg_hex_val` | `c` | Part of the Character & String Helpers section of this module. | `c - 48` | 82 |
-| `cg_is_alpha` | `c` | Part of the Character & String Helpers section of this module. | `1` | 95 |
-| `cg_is_quote` | `c` | Part of the Character & String Helpers section of this module. | `1` | 102 |
-| `cg_str_eq` | `a b` | Part of the Character & String Helpers section of this module. | `1` | 109 |
-| `cg_in` | `pat w` | Part of the Character & String Helpers section of this module. | `1` | 116 |
-| `cg_num_pair` | `lk rk` | Operands of a numeric op are on the stack (left below right). When one is a float and the other an int, convert the int (I2F) and answer 1: the caller emits the float opcode. | `1` | 130 |
-| `cg_elem_t` | `k` | Part of the Floats section of this module. | `1` | 151 |
-| `cg_dec_f64` | `digits sc` | Decimal literal digits + digits after the point -> f64: one correctly rounded division, exact while the digits fit in 2^53. | `acc / p` | 163 |
-| `cg_flt_key` | `is_loc name` | A variable that is ever assigned a float (and never a text, list or tome) is a float everywhere in its scope: stores convert ints, loads read it as a float. The sets fill during the pass-1 iterations, before emission. Locals walked outside a known function (pass 2 skipping bodies) are left alone: their keys would mix every function's names. | `concat("\|", concat(str(cg_cur_fn[0]), concat(":", concat(name, "\|"))))` | 184 |
-| `cg_flt_sticky` | `is_loc name` | Part of the Floats section of this module. | `0` | 191 |
-| `cg_flt_note` | `is_loc name t` | Part of the Floats section of this module. | `0` | 202 |
-| `cg_prelink_source` | `s` | Part of the Prelinker (use / summon / link) section of this module. | `out` | 220 |
-| `cg_push_tok` | `kind num num2 txt` | Part of the Tokenizer (with f-string desugaring) section of this module. | `0` | 253 |
-| `cg_two_op` | `c nx` | Part of the Tokenizer (with f-string desugaring) section of this module. | `0` | 266 |
-| `cg_scan_string` | `src start_j quote is_raw` | Part of the Tokenizer (with f-string desugaring) section of this module. | `j + 1` | 278 |
-| `cg_scan_digits` | `src i base` | Part of the Tokenizer (with f-string desugaring) section of this module. | `i` | 310 |
-| `cg_emit_fstr_tokens` | `content` | Part of the Tokenizer (with f-string desugaring) section of this module. | `0` | 334 |
-| `cg_tokenize_into` | `src` | Part of the Tokenizer (with f-string desugaring) section of this module. | _no explicit yield_ | 388 |
-| `cg_emit_byte` | `b` | Part of the Bytecode & String Pool Emission section of this module. | `0` | 472 |
-| `cg_emit2` | `a b` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 483 |
-| `cg_op_t` | `b t` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 488 |
-| `cg_intern_str` | `s` | Part of the Bytecode & String Pool Emission section of this module. | `0` | 493 |
-| `cg_emit_u16` | `v` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 528 |
-| `cg_emit_i32` | `v` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 532 |
-| `cg_emit_push_str` | `s` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 537 |
-| `cg_emit_push_i32` | `v` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 543 |
-| `cg_emit_push_f64` | `fval` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 548 |
-| `cg_emit_jmp` | `op` | Part of the Bytecode & String Pool Emission section of this module. | `p` | 557 |
-| `cg_patch_i16` | `pos target` | Part of the Bytecode & String Pool Emission section of this module. | `0` | 564 |
-| `cg_emit_back` | `target` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 576 |
-| `cg_find_in_tbl` | `tbl_names tbl_count name` | Part of the Symbol & Type Tables section of this module. | `k - 1` | 583 |
-| `cg_intern_name` | `name` | Part of the Symbol & Type Tables section of this module. | `k` | 595 |
-| `cg_add_local` | `name` | Part of the Symbol & Type Tables section of this module. | `n - 1` | 611 |
-| `cg_emit_load_ident` | `name` | Part of the Symbol & Type Tables section of this module. | `0` | 623 |
-| `cg_emit_store_ident` | `name` | Part of the Symbol & Type Tables section of this module. | `0` | 643 |
-| `cg_set_ident_type` | `name t` | Part of the Symbol & Type Tables section of this module. | `0` | 669 |
-| `cg_record_field_type` | `name t` | Part of the Symbol & Type Tables section of this module. | `0` | 681 |
-| `cg_record_param_type` | `fn_idx arg_i t` | Part of the Symbol & Type Tables section of this module. | `0` | 697 |
-| `cg_apply_param_types` | `fn_idx n_params` | Part of the Symbol & Type Tables section of this module. | _no explicit yield_ | 719 |
-| `cg_is_op_c` | `pos c` | Part of the Token Classifiers section of this module. | `1` | 735 |
-| `cg_is_word` | `pos w` | Part of the Token Classifiers section of this module. | `cg_str_eq(cg_tk_txt[pos], w)` | 742 |
-| `cg_word_in` | `pos pat` | Part of the Token Classifiers section of this module. | `cg_in(pat, cg_tk_txt[pos])` | 749 |
-| `cg_skip_nl` | `pos` | Part of the Token Classifiers section of this module. | `pos` | 756 |
-| `cg_opt_c` | `pos c` | Part of the Token Classifiers section of this module. | `pos + 1` | 763 |
-| `cg_eat_end` | `pos` | Part of the Token Classifiers section of this module. | `pos + 1` | 770 |
-| `cg_eat_rparen` | `pos` | Part of the Token Classifiers section of this module. | `cg_opt_c(cg_skip_nl(pos), 41)` | 777 |
-| `cg_patch_list` | `pos_arr dep_arr target` | Part of the Token Classifiers section of this module. | `0` | 781 |
-| `cg_add_mth` | `ci mkey mfn sup` | Part of the Essence / Class Desugaring section of this module. | `0` | 801 |
-| `cg_is_stmt_start` | `j` | Part of the Essence / Class Desugaring section of this module. | `1` | 811 |
-| `cg_is_essence_opener` | `j` | Part of the Essence / Class Desugaring section of this module. | `0` | 818 |
-| `cg_desugar_essences` | _none_ | Part of the Essence / Class Desugaring section of this module. | _no explicit yield_ | 851 |
-| `cg_find_method_fn` | `cidx key` | Part of the Essence / Class Desugaring section of this module. | `cg_mth_fn[m]` | 931 |
-| `cg_method_ret_type` | `name` | Part of the Essence / Class Desugaring section of this module. | `1` | 943 |
-| `cg_check_arity` | `name got want` | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 960 |
-| `cg_add_pend` | `name patch_pos` | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 966 |
-| `cg_emit_ref` | `name` | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 975 |
-| `cg_emit_new` | `cname` | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 995 |
-| `cg_resolve_pending_calls` | _none_ | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 1024 |
-| `cg_lookup_bi` | `tbl name` | Part of the Calls & Builtins section of this module. | `0` | 1043 |
-| `cg_emit_fn_call` | `name nargs ret_t` | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 1071 |
-| `cg_tmp` | `pfx` | Part of the Calls & Builtins section of this module. | `concat(pfx, str(cg_tmp_depth[0]))` | 1098 |
-| `cg_lookup_hlp` | `name nargs` | Part of the Calls & Builtins section of this module. | `0` | 1102 |
-| `cg_emit_call` | `name nargs arg0k lastk` | Part of the Calls & Builtins section of this module. | `0` | 1120 |
-| `cg_parse_arg_list` | `pos rec_name rec_off` | Part of the Shared Arg-List & Inline Builtin Helpers section of this module. | `pos + 1` | 1295 |
-| `cg_emit_append_or_pop` | `pos` | Part of the Shared Arg-List & Inline Builtin Helpers section of this module. | `ap + 1` | 1342 |
-| `cg_step_depth` | `pos d` | Part of the Closures & Lambdas (make / spell / arrow) section of this module. | `d + 1` | 1393 |
-| `cg_find_expr_end` | `pos` | Part of the Closures & Lambdas (make / spell / arrow) section of this module. | `p` | 1407 |
-| `cg_collect_auto_caps` | `start_p end_p` | Part of the Closures & Lambdas (make / spell / arrow) section of this module. | `0` | 1425 |
-| `cg_emit_closure` | `body_pos is_expr_body has_explicit_caps` | Part of the Closures & Lambdas (make / spell / arrow) section of this module. | _no explicit yield_ | 1445 |
-| `cg_emit_list_comprehension` | `elt_pos` | Part of the Expressions section of this module. | `0 - 1` | 1560 |
-| `cg_collect_lam_words` | `pos end_c arr` | Part of the Expressions section of this module. | `pos + 1` | 1608 |
-| `cg_parse_lambda` | `pos is_paren` | Part of the Expressions section of this module. | `cg_emit_closure(lpos + 1, 1, 0)` | 1626 |
-| `cg_parse_seq_lit` | `pos close_c start_n` | Part of the Expressions section of this module. | `pos + 1` | 1655 |
-| `cg_seq_items` | `pos close_c to_flt` | Items of a list literal; cg_seq_info = [all text, any float, all numbers, count]. With to_flt, int items are converted to floats. | `cg_opt_c(pos, close_c)` | 1686 |
-| `cg_parse_atom` | `pos` | Part of the Expressions section of this module. | `pos` | 1728 |
-| `cg_is_slice_span` | `pos` | Computes and yields `0`. | `0` | 1953 |
-| `cg_parse_postfix` | `pos` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 1971 |
-| `cg_parse_unary` | `pos` | Computes and yields `pos`. | `pos` | 2040 |
-| `cg_parse_mul` | `pos` | Computes and yields `pos`. | `pos` | 2080 |
-| `cg_emit_str_concat_coerce` | `lk rk` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 2104 |
-| `cg_parse_add` | `pos` | Computes and yields `pos`. | `pos` | 2118 |
-| `cg_parse_cmp` | `pos` | Computes and yields `pos`. | `pos` | 2146 |
-| `cg_parse_not` | `pos` | Computes and yields `pos`. | `pos` | 2207 |
-| `cg_parse_and` | `pos` | Computes and yields `pos`. | `pos` | 2216 |
-| `cg_parse_or` | `pos` | Computes and yields `pos`. | `pos` | 2231 |
-| `cg_parse_ternary` | `pos` | Computes and yields `pos`. | `pos` | 2246 |
-| `cg_parse_expr` | `pos` | Computes and yields `pos`. | `pos` | 2265 |
-| `cg_parse_block` | `pos` | Part of the Statements section of this module. | `pos` | 2297 |
-| `cg_emit_coerce_to_str` | `k` | Part of the Statements section of this module. | `0` | 2312 |
-| `cg_stmt_speak` | `pos mode` | Part of the Statements section of this module. | `pos + 1` | 2332 |
-| `cg_stmt_forge` | `pos` | Part of the Statements section of this module. | `pos` | 2391 |
-| `cg_aug_op` | `pos` | Part of the Statements section of this module. | `cg_tk_num[pos]` | 2441 |
-| `cg_skip_assign_kw` | `pos` | Part of the Statements section of this module. | `pos + 1` | 2448 |
-| `cg_stmt_target_assign` | `pos skip_lead` | Part of the Statements section of this module. | `pos` | 2455 |
-| `cg_peek_bare_assign` | `pos` | Computes and yields `0`. | `0` | 2547 |
-| `cg_stmt_if` | `pos` | Computes and yields `pos + 1`. | `pos + 1` | 2573 |
-| `cg_stmt_while` | `pos` | Computes and yields `cg_eat_end(pos)`. | `cg_eat_end(pos)` | 2606 |
-| `cg_stmt_for` | `pos` | Computes and yields `cg_eat_end(pos)`. | `cg_eat_end(pos)` | 2620 |
-| `cg_stmt_attempt` | `pos` | Computes and yields `cg_eat_end(cg_parse_block(cg_opt_c(look2 + 1, 302)))`. | `cg_eat_end(cg_parse_block(cg_opt_c(look2 + 1, 302)))` | 2669 |
-| `cg_emit_pat_opt` | `pos subj_t` | Computes and yields `pos + 1`. | `pos + 1` | 2718 |
-| `cg_stmt_discern` | `pos` | Computes and yields `pos`. | `pos` | 2743 |
-| `cg_parse_params` | `pos` | Computes and yields `cg_opt_c(pos, 302)`. | `cg_opt_c(pos, 302)` | 2787 |
-| `cg_stmt_func` | `pos` | Computes and yields `cg_eat_end(pos)`. | `cg_eat_end(pos)` | 2830 |
-| `cg_push_loop_jp` | `arr_p arr_d jp` | Computes and yields `0`. | `0` | 2878 |
-| `cg_parse_stmt` | `pos` | Computes and yields `pos`. | `pos` | 2886 |
-| `cg_run_pass` | `skip_defs` | Part of the Top-Level Compilation Driver section of this module. | `pos` | 3005 |
-| `v1_compile_source` | `src` | Part of the Top-Level Compilation Driver section of this module. | _no explicit yield_ | 3029 |
+| `cg_is_digit` | `c` | Part of the Character & String Helpers section of this module. | `1` | 76 |
+| `cg_hex_val` | `c` | Part of the Character & String Helpers section of this module. | `c - 48` | 83 |
+| `cg_is_alpha` | `c` | Part of the Character & String Helpers section of this module. | `1` | 96 |
+| `cg_is_quote` | `c` | Part of the Character & String Helpers section of this module. | `1` | 103 |
+| `cg_str_eq` | `a b` | Part of the Character & String Helpers section of this module. | `1` | 110 |
+| `cg_in` | `pat w` | Part of the Character & String Helpers section of this module. | `1` | 117 |
+| `cg_num_pair` | `lk rk` | Operands of a numeric op are on the stack (left below right). When one is a float and the other an int, convert the int (I2F) and answer 1: the caller emits the float opcode. | `1` | 131 |
+| `cg_elem_t` | `k` | Part of the Floats section of this module. | `1` | 152 |
+| `cg_exponent_end` | `src j` | Where the exponent of a number ends (`1.5e3`, `2E-7`) when one starts at j; j when none does. | `j` | 163 |
+| `cg_flt_key` | `is_loc name` | A variable that is ever assigned a float (and never a text, list or tome) is a float everywhere in its scope: stores convert ints, loads read it as a float. The sets fill during the pass-1 iterations, before emission. Locals walked outside a known function (pass 2 skipping bodies) are left alone: their keys would mix every function's names. | `concat("\|", concat(str(cg_cur_fn[0]), concat(":", concat(name, "\|"))))` | 199 |
+| `cg_flt_sticky` | `is_loc name` | Part of the Floats section of this module. | `0` | 206 |
+| `cg_flt_note` | `is_loc name t` | Part of the Floats section of this module. | `0` | 217 |
+| `cg_prelink_source` | `s` | Part of the Prelinker (use / summon / link) section of this module. | `out` | 235 |
+| `cg_push_tok` | `kind num num2 txt` | Part of the Tokenizer (with f-string desugaring) section of this module. | `0` | 268 |
+| `cg_two_op` | `c nx` | Part of the Tokenizer (with f-string desugaring) section of this module. | `0` | 281 |
+| `cg_scan_string` | `src start_j quote is_raw` | Part of the Tokenizer (with f-string desugaring) section of this module. | `j + 1` | 293 |
+| `cg_scan_digits` | `src i base` | Part of the Tokenizer (with f-string desugaring) section of this module. | `i` | 325 |
+| `cg_emit_fstr_tokens` | `content` | Part of the Tokenizer (with f-string desugaring) section of this module. | `0` | 349 |
+| `cg_tokenize_into` | `src` | Part of the Tokenizer (with f-string desugaring) section of this module. | _no explicit yield_ | 403 |
+| `cg_emit_byte` | `b` | Part of the Bytecode & String Pool Emission section of this module. | `0` | 491 |
+| `cg_emit2` | `a b` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 502 |
+| `cg_op_t` | `b t` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 507 |
+| `cg_intern_str` | `s` | Part of the Bytecode & String Pool Emission section of this module. | `0` | 512 |
+| `cg_emit_u16` | `v` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 551 |
+| `cg_emit_i32` | `v` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 555 |
+| `cg_emit_push_str` | `s` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 560 |
+| `cg_emit_push_i32` | `v` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 566 |
+| `cg_emit_push_f64` | `fval` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 571 |
+| `cg_emit_jmp` | `op` | Part of the Bytecode & String Pool Emission section of this module. | `p` | 580 |
+| `cg_patch_i16` | `pos target` | Part of the Bytecode & String Pool Emission section of this module. | `0` | 587 |
+| `cg_emit_back` | `target` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 599 |
+| `cg_find_in_tbl` | `tbl_names tbl_count name` | Part of the Symbol & Type Tables section of this module. | `k - 1` | 606 |
+| `cg_intern_name` | `name` | Part of the Symbol & Type Tables section of this module. | `k` | 618 |
+| `cg_add_local` | `name` | Part of the Symbol & Type Tables section of this module. | `n - 1` | 634 |
+| `cg_emit_load_ident` | `name` | Part of the Symbol & Type Tables section of this module. | `0` | 646 |
+| `cg_emit_store_ident` | `name` | Part of the Symbol & Type Tables section of this module. | `0` | 666 |
+| `cg_set_ident_type` | `name t` | Part of the Symbol & Type Tables section of this module. | `0` | 692 |
+| `cg_record_field_type` | `name t` | Part of the Symbol & Type Tables section of this module. | `0` | 704 |
+| `cg_record_param_type` | `fn_idx arg_i t` | Part of the Symbol & Type Tables section of this module. | `0` | 720 |
+| `cg_apply_param_types` | `fn_idx n_params` | Part of the Symbol & Type Tables section of this module. | _no explicit yield_ | 742 |
+| `cg_is_op_c` | `pos c` | Part of the Token Classifiers section of this module. | `1` | 758 |
+| `cg_is_word` | `pos w` | Part of the Token Classifiers section of this module. | `cg_str_eq(cg_tk_txt[pos], w)` | 765 |
+| `cg_word_in` | `pos pat` | Part of the Token Classifiers section of this module. | `cg_in(pat, cg_tk_txt[pos])` | 772 |
+| `cg_skip_nl` | `pos` | Part of the Token Classifiers section of this module. | `pos` | 779 |
+| `cg_opt_c` | `pos c` | Part of the Token Classifiers section of this module. | `pos + 1` | 786 |
+| `cg_eat_end` | `pos` | Part of the Token Classifiers section of this module. | `pos + 1` | 793 |
+| `cg_eat_rparen` | `pos` | Part of the Token Classifiers section of this module. | `cg_opt_c(cg_skip_nl(pos), 41)` | 800 |
+| `cg_patch_list` | `pos_arr dep_arr target` | Part of the Token Classifiers section of this module. | `0` | 804 |
+| `cg_add_mth` | `ci mkey mfn sup` | Part of the Essence / Class Desugaring section of this module. | `0` | 824 |
+| `cg_is_stmt_start` | `j` | Part of the Essence / Class Desugaring section of this module. | `1` | 834 |
+| `cg_is_essence_opener` | `j` | Part of the Essence / Class Desugaring section of this module. | `0` | 841 |
+| `cg_desugar_essences` | _none_ | Part of the Essence / Class Desugaring section of this module. | _no explicit yield_ | 874 |
+| `cg_find_method_fn` | `cidx key` | Part of the Essence / Class Desugaring section of this module. | `cg_mth_fn[m]` | 954 |
+| `cg_method_ret_type` | `name` | Part of the Essence / Class Desugaring section of this module. | `1` | 966 |
+| `cg_check_arity` | `name got want` | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 983 |
+| `cg_add_pend` | `name patch_pos` | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 989 |
+| `cg_emit_ref` | `name` | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 998 |
+| `cg_emit_new` | `cname` | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 1018 |
+| `cg_resolve_pending_calls` | _none_ | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 1047 |
+| `cg_lookup_bi` | `tbl name` | Part of the Calls & Builtins section of this module. | `0` | 1066 |
+| `cg_emit_fn_call` | `name nargs ret_t` | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 1094 |
+| `cg_tmp` | `pfx` | Part of the Calls & Builtins section of this module. | `concat(pfx, str(cg_tmp_depth[0]))` | 1121 |
+| `cg_lookup_hlp` | `name nargs` | Part of the Calls & Builtins section of this module. | `0` | 1125 |
+| `cg_emit_call` | `name nargs arg0k lastk` | Part of the Calls & Builtins section of this module. | `0` | 1143 |
+| `cg_parse_arg_list` | `pos rec_name rec_off` | Part of the Shared Arg-List & Inline Builtin Helpers section of this module. | `pos + 1` | 1318 |
+| `cg_emit_append_or_pop` | `pos` | Part of the Shared Arg-List & Inline Builtin Helpers section of this module. | `ap + 1` | 1365 |
+| `cg_step_depth` | `pos d` | Part of the Closures & Lambdas (make / spell / arrow) section of this module. | `d + 1` | 1416 |
+| `cg_find_expr_end` | `pos` | Part of the Closures & Lambdas (make / spell / arrow) section of this module. | `p` | 1430 |
+| `cg_collect_auto_caps` | `start_p end_p` | Part of the Closures & Lambdas (make / spell / arrow) section of this module. | `0` | 1448 |
+| `cg_emit_closure` | `body_pos is_expr_body has_explicit_caps` | Part of the Closures & Lambdas (make / spell / arrow) section of this module. | _no explicit yield_ | 1468 |
+| `cg_emit_list_comprehension` | `elt_pos` | Part of the Expressions section of this module. | `0 - 1` | 1586 |
+| `cg_collect_lam_words` | `pos end_c arr` | Part of the Expressions section of this module. | `pos + 1` | 1634 |
+| `cg_parse_lambda` | `pos is_paren` | Part of the Expressions section of this module. | `cg_emit_closure(lpos + 1, 1, 0)` | 1652 |
+| `cg_parse_seq_lit` | `pos close_c start_n` | Part of the Expressions section of this module. | `pos + 1` | 1681 |
+| `cg_seq_items` | `pos close_c to_flt` | Items of a list literal; cg_seq_info = [all text, any float, all numbers, count]. With to_flt, int items are converted to floats. | `cg_opt_c(pos, close_c)` | 1712 |
+| `cg_parse_atom` | `pos` | Part of the Expressions section of this module. | `pos` | 1754 |
+| `cg_is_slice_span` | `pos` | Computes and yields `0`. | `0` | 1979 |
+| `cg_parse_postfix` | `pos` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 1997 |
+| `cg_parse_unary` | `pos` | Computes and yields `pos`. | `pos` | 2066 |
+| `cg_parse_mul` | `pos` | Computes and yields `pos`. | `pos` | 2106 |
+| `cg_emit_str_concat_coerce` | `lk rk` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 2130 |
+| `cg_parse_add` | `pos` | Computes and yields `pos`. | `pos` | 2144 |
+| `cg_parse_cmp` | `pos` | Computes and yields `pos`. | `pos` | 2172 |
+| `cg_parse_not` | `pos` | Computes and yields `pos`. | `pos` | 2233 |
+| `cg_parse_and` | `pos` | Computes and yields `pos`. | `pos` | 2242 |
+| `cg_parse_or` | `pos` | Computes and yields `pos`. | `pos` | 2257 |
+| `cg_parse_ternary` | `pos` | Computes and yields `pos`. | `pos` | 2272 |
+| `cg_parse_expr` | `pos` | Computes and yields `pos`. | `pos` | 2291 |
+| `cg_parse_block` | `pos` | Part of the Statements section of this module. | `pos` | 2323 |
+| `cg_emit_coerce_to_str` | `k` | Part of the Statements section of this module. | `0` | 2338 |
+| `cg_stmt_speak` | `pos mode` | Part of the Statements section of this module. | `pos + 1` | 2358 |
+| `cg_stmt_forge` | `pos` | Part of the Statements section of this module. | `pos` | 2417 |
+| `cg_aug_op` | `pos` | Part of the Statements section of this module. | `cg_tk_num[pos]` | 2467 |
+| `cg_skip_assign_kw` | `pos` | Part of the Statements section of this module. | `pos + 1` | 2474 |
+| `cg_stmt_target_assign` | `pos skip_lead` | Part of the Statements section of this module. | `pos` | 2481 |
+| `cg_peek_bare_assign` | `pos` | Computes and yields `0`. | `0` | 2573 |
+| `cg_stmt_if` | `pos` | Computes and yields `pos + 1`. | `pos + 1` | 2599 |
+| `cg_stmt_while` | `pos` | Computes and yields `cg_eat_end(pos)`. | `cg_eat_end(pos)` | 2632 |
+| `cg_stmt_for` | `pos` | Computes and yields `cg_eat_end(pos)`. | `cg_eat_end(pos)` | 2649 |
+| `cg_stmt_attempt` | `pos` | Computes and yields `cg_eat_end(cg_parse_block(cg_opt_c(look2 + 1, 302)))`. | `cg_eat_end(cg_parse_block(cg_opt_c(look2 + 1, 302)))` | 2701 |
+| `cg_emit_pat_opt` | `pos subj_t` | Computes and yields `pos + 1`. | `pos + 1` | 2752 |
+| `cg_stmt_discern` | `pos` | Computes and yields `pos`. | `pos` | 2777 |
+| `cg_parse_params` | `pos` | Computes and yields `cg_opt_c(pos, 302)`. | `cg_opt_c(pos, 302)` | 2821 |
+| `cg_stmt_func` | `pos` | Computes and yields `cg_eat_end(pos)`. | `cg_eat_end(pos)` | 2864 |
+| `cg_leave_attempts` | `down_to` | cg_try_depth[0] counts the attempt bodies open around the current statement (per function or closure), cg_try_depth[1] how many were open where the innermost loop began. An early exit pops the handlers (ENDTRY, 193) of the bodies it leaves, so a later throw never lands in one that has ended. | `0` | 2916 |
+| `cg_push_loop_jp` | `arr_p arr_d jp` | Computes and yields `0`. | `0` | 2925 |
+| `cg_parse_stmt` | `pos` | Computes and yields `pos`. | `pos` | 2933 |
+| `cg_run_pass` | `skip_defs` | Part of the Top-Level Compilation Driver section of this module. | `pos` | 3054 |
+| `v1_compile_source` | `src` | Part of the Top-Level Compilation Driver section of this module. | _no explicit yield_ | 3080 |
 
-#### `lang/compiler/v1_driver.sdev`
+#### `lang\compiler\v1_driver.sdev`
 
 SDEV v1 Self-Hosted Compiler Driver — authored in SDEV v2. Reads SDEV v1 source from virtual <stdin>, compiles it to Seed VM bytecode and string pool via v1_compile_source, and writes: <bc_len> <bc_bytes...> <pool_len> <pool_bytes...>
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/compiler/v1_ir.sdev`
+#### `lang\compiler\v1_ir.sdev`
 
 SDEV v1 High-Level Stack IR Compiler, Disassembler & VM — authored in pure SDEV. Targets the SDEV v1 high-level IR opcode set: PUSH_NUM, PUSH_STR, PUSH_BOOL, PUSH_NULL, LOAD, STORE, DEFINE, ADD, SUB, MUL, DIV, MOD, POW, NEG, EQ, NEQ, LT, GT, LTE, GTE, AND, OR, NOT, JUMP, JUMP_IF_FALSE, JUMP_IF_TRUE, MAKE_FUNC, CALL, RETURN, MAKE_LIST, MAKE_DICT, INDEX_GET, INDEX_SET, MEMBER_GET, MEMBER_SET, POP, DUP, SWAP, HALT
 
@@ -18800,7 +22313,7 @@ SDEV v1 High-Level Stack IR Compiler, Disassembler & VM — authored in pure SDE
 | `ir_mkval` | `tag payload extra` | Part of the IR Stack VM Runner section of this module. | `box` | 766 |
 | `v1_ir_run` | `chunk` | Part of the IR Stack VM Runner section of this module. | _no explicit yield_ | 774 |
 
-#### `lang/compiler/v1_lexer.sdev`
+#### `lang\compiler\v1_lexer.sdev`
 
 SDEV v1 Lexer — authored in pure SDEV. Tokenizes SDEV v1 source code into a list of typed token records and can stream them via `say`: N=<int>             integer literal (decimal, 0x hex, 0b bin, 0o oct) F=<mantissa>:<sc>   floating-point literal (value = mantissa / 10^sc) I=<ident>           identifier or v1 keyword S=<text>            string literal (contents only, escapes decoded) FS=<text>           format string literal (f"..." / f'...') P=<op>              single- or multi-char punctuation / operator NL                  newline EOF                 end of source
 
@@ -18817,9 +22330,9 @@ SDEV v1 Lexer — authored in pure SDEV. Tokenizes SDEV v1 source code into a li
 | `v1_is_quote` | `c` | Computes and yields `1`. | `1` | 79 |
 | `v1_two_op` | `c nx` | Computes and yields `"::"`. | `"::"` | 86 |
 | `v1_lex_list` | `src` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 170 |
-| `v1_lex` | `src` | Computes and yields `toks`. | `toks` | 395 |
+| `v1_lex` | `src` | Computes and yields `toks`. | `toks` | 417 |
 
-#### `lang/compiler/v1_parser.sdev`
+#### `lang\compiler\v1_parser.sdev`
 
 SDEV v1 Recursive-Descent Parser — authored in pure SDEV. Reads tokens from the global token arrays (`tk_kind`, `tk_num`, `tk_num2`, `tk_txt`, `tk_count`) and emits canonical Reverse Polish Notation (RPN) nodes into `rpn_out` (and optionally to stdout via `say`). Token kinds expected: 1 = INT (tk_num) 2 = IDENT / keyword (tk_txt) 3 = STRING (tk_txt) 4 = OP / punct (tk_num: ASCII or multi-char codes 300..320) 5 = NL 6 = FLOAT (tk_num = mantissa, tk_num2 = scale) 7 = FSTRING (tk_txt)
 
@@ -18851,124 +22364,125 @@ SDEV v1 Recursive-Descent Parser — authored in pure SDEV. Reads tokens from th
 | `v1_rpn_block` | `pos` | Part of the Statement parser (RPN) section of this module. | `pos` | 559 |
 | `v1_parse_rpn_stmt` | `pos` | Part of the Statement parser (RPN) section of this module. | `pos` | 579 |
 
-#### `lang/compiler/v1_self.sdev`
+#### `lang\compiler\v1_self.sdev`
 
 SDEV v1 Self-Hosted Compiler — authored 100% in SDEV v1 syntax. Self-compiling SDEV v1 -> Seed VM bytecode compiler + driver. Reads SDEV v1 source from virtual <stdin>, compiles via v1_compile_source, and writes: <bc_len> <bc_bytes...> <pool_len> <pool_bytes...>
 
-108 functions.
+109 functions.
 
 | Function | Parameters | What it does | Returns | Line |
 | --- | --- | --- | --- | --- |
-| `cg_is_digit` | `c` | Part of the Character & String Helpers section of this module. | `1` | 77 |
-| `cg_hex_val` | `c` | Part of the Character & String Helpers section of this module. | `c - 48` | 84 |
-| `cg_is_alpha` | `c` | Part of the Character & String Helpers section of this module. | `1` | 97 |
-| `cg_is_quote` | `c` | Part of the Character & String Helpers section of this module. | `1` | 104 |
-| `cg_str_eq` | `a, b` | Part of the Character & String Helpers section of this module. | `1` | 111 |
-| `cg_in` | `pat, w` | Part of the Character & String Helpers section of this module. | `1` | 118 |
-| `cg_num_pair` | `lk, rk` | Operands of a numeric op are on the stack (left below right). When one is a float and the other an int, convert the int (I2F) and answer 1: the caller emits the float opcode. | `1` | 132 |
-| `cg_elem_t` | `k` | Part of the Floats section of this module. | `1` | 153 |
-| `cg_dec_f64` | `digits, sc` | Decimal literal digits + digits after the point -> f64: one correctly rounded division, exact while the digits fit in 2^53. | `acc / p` | 165 |
-| `cg_flt_key` | `is_loc, name` | A variable that is ever assigned a float (and never a text, list or tome) is a float everywhere in its scope: stores convert ints, loads read it as a float. The sets fill during the pass-1 iterations, before emission. Locals walked outside a known function (pass 2 skipping bodies) are left alone: their keys would mix every function's names. | `concat("\|", concat(str(cg_cur_fn[0]), concat(":", concat(name, "\|"))))` | 186 |
-| `cg_flt_sticky` | `is_loc, name` | Part of the Floats section of this module. | `0` | 193 |
-| `cg_flt_note` | `is_loc, name, t` | Part of the Floats section of this module. | `0` | 204 |
-| `cg_prelink_source` | `s` | Part of the Prelinker (use / summon / link) section of this module. | `out` | 222 |
-| `cg_push_tok` | `kind, num, num2, txt` | Part of the Tokenizer (with f-string desugaring) section of this module. | `0` | 255 |
-| `cg_two_op` | `c, nx` | Part of the Tokenizer (with f-string desugaring) section of this module. | `0` | 268 |
-| `cg_scan_string` | `src, start_j, quote, is_raw` | Part of the Tokenizer (with f-string desugaring) section of this module. | `j + 1` | 280 |
-| `cg_scan_digits` | `src, i, base` | Part of the Tokenizer (with f-string desugaring) section of this module. | `i` | 312 |
-| `cg_emit_fstr_tokens` | `content` | Part of the Tokenizer (with f-string desugaring) section of this module. | `0` | 336 |
-| `cg_tokenize_into` | `src` | Part of the Tokenizer (with f-string desugaring) section of this module. | _no explicit yield_ | 390 |
-| `cg_emit_byte` | `b` | Part of the Bytecode & String Pool Emission section of this module. | `0` | 474 |
-| `cg_emit2` | `a, b` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 485 |
-| `cg_op_t` | `b, t` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 490 |
-| `cg_intern_str` | `s` | Part of the Bytecode & String Pool Emission section of this module. | `0` | 495 |
-| `cg_emit_u16` | `v` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 530 |
-| `cg_emit_i32` | `v` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 534 |
-| `cg_emit_push_str` | `s` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 539 |
-| `cg_emit_push_i32` | `v` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 545 |
-| `cg_emit_push_f64` | `fval` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 550 |
-| `cg_emit_jmp` | `op` | Part of the Bytecode & String Pool Emission section of this module. | `p` | 559 |
-| `cg_patch_i16` | `pos, target` | Part of the Bytecode & String Pool Emission section of this module. | `0` | 566 |
-| `cg_emit_back` | `target` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 578 |
-| `cg_find_in_tbl` | `tbl_names, tbl_count, name` | Part of the Symbol & Type Tables section of this module. | `k - 1` | 585 |
-| `cg_intern_name` | `name` | Part of the Symbol & Type Tables section of this module. | `k` | 597 |
-| `cg_add_local` | `name` | Part of the Symbol & Type Tables section of this module. | `n - 1` | 613 |
-| `cg_emit_load_ident` | `name` | Part of the Symbol & Type Tables section of this module. | `0` | 625 |
-| `cg_emit_store_ident` | `name` | Part of the Symbol & Type Tables section of this module. | `0` | 645 |
-| `cg_set_ident_type` | `name, t` | Part of the Symbol & Type Tables section of this module. | `0` | 671 |
-| `cg_record_field_type` | `name, t` | Part of the Symbol & Type Tables section of this module. | `0` | 683 |
-| `cg_record_param_type` | `fn_idx, arg_i, t` | Part of the Symbol & Type Tables section of this module. | `0` | 699 |
-| `cg_apply_param_types` | `fn_idx, n_params` | Part of the Symbol & Type Tables section of this module. | _no explicit yield_ | 721 |
-| `cg_is_op_c` | `pos, c` | Part of the Token Classifiers section of this module. | `1` | 737 |
-| `cg_is_word` | `pos, w` | Part of the Token Classifiers section of this module. | `cg_str_eq(cg_tk_txt[pos], w)` | 744 |
-| `cg_word_in` | `pos, pat` | Part of the Token Classifiers section of this module. | `cg_in(pat, cg_tk_txt[pos])` | 751 |
-| `cg_skip_nl` | `pos` | Part of the Token Classifiers section of this module. | `pos` | 758 |
-| `cg_opt_c` | `pos, c` | Part of the Token Classifiers section of this module. | `pos + 1` | 765 |
-| `cg_eat_end` | `pos` | Part of the Token Classifiers section of this module. | `pos + 1` | 772 |
-| `cg_eat_rparen` | `pos` | Part of the Token Classifiers section of this module. | `cg_opt_c(cg_skip_nl(pos), 41)` | 779 |
-| `cg_patch_list` | `pos_arr, dep_arr, target` | Part of the Token Classifiers section of this module. | `0` | 783 |
-| `cg_add_mth` | `ci, mkey, mfn, sup` | Part of the Essence / Class Desugaring section of this module. | `0` | 803 |
-| `cg_is_stmt_start` | `j` | Part of the Essence / Class Desugaring section of this module. | `1` | 813 |
-| `cg_is_essence_opener` | `j` | Part of the Essence / Class Desugaring section of this module. | `0` | 820 |
-| `cg_desugar_essences` | _none_ | Part of the Essence / Class Desugaring section of this module. | _no explicit yield_ | 853 |
-| `cg_find_method_fn` | `cidx, key` | Part of the Essence / Class Desugaring section of this module. | `cg_mth_fn[m]` | 933 |
-| `cg_method_ret_type` | `name` | Part of the Essence / Class Desugaring section of this module. | `1` | 945 |
-| `cg_check_arity` | `name, got, want` | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 962 |
-| `cg_add_pend` | `name, patch_pos` | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 968 |
-| `cg_emit_ref` | `name` | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 977 |
-| `cg_emit_new` | `cname` | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 997 |
-| `cg_resolve_pending_calls` | _none_ | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 1026 |
-| `cg_lookup_bi` | `tbl, name` | Part of the Calls & Builtins section of this module. | `0` | 1045 |
-| `cg_emit_fn_call` | `name, nargs, ret_t` | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 1073 |
-| `cg_tmp` | `pfx` | Part of the Calls & Builtins section of this module. | `concat(pfx, str(cg_tmp_depth[0]))` | 1100 |
-| `cg_lookup_hlp` | `name, nargs` | Part of the Calls & Builtins section of this module. | `0` | 1104 |
-| `cg_emit_call` | `name, nargs, arg0k, lastk` | Part of the Calls & Builtins section of this module. | `0` | 1122 |
-| `cg_parse_arg_list` | `pos, rec_name, rec_off` | Part of the Shared Arg-List & Inline Builtin Helpers section of this module. | `pos + 1` | 1297 |
-| `cg_emit_append_or_pop` | `pos` | Part of the Shared Arg-List & Inline Builtin Helpers section of this module. | `ap + 1` | 1344 |
-| `cg_step_depth` | `pos, d` | Part of the Closures & Lambdas (make / spell / arrow) section of this module. | `d + 1` | 1395 |
-| `cg_find_expr_end` | `pos` | Part of the Closures & Lambdas (make / spell / arrow) section of this module. | `p` | 1409 |
-| `cg_collect_auto_caps` | `start_p, end_p` | Part of the Closures & Lambdas (make / spell / arrow) section of this module. | `0` | 1427 |
-| `cg_emit_closure` | `body_pos, is_expr_body, has_explicit_caps` | Part of the Closures & Lambdas (make / spell / arrow) section of this module. | _no explicit yield_ | 1447 |
-| `cg_emit_list_comprehension` | `elt_pos` | Part of the Expressions section of this module. | `0 - 1` | 1562 |
-| `cg_collect_lam_words` | `pos, end_c, arr` | Part of the Expressions section of this module. | `pos + 1` | 1610 |
-| `cg_parse_lambda` | `pos, is_paren` | Part of the Expressions section of this module. | `cg_emit_closure(lpos + 1, 1, 0)` | 1628 |
-| `cg_parse_seq_lit` | `pos, close_c, start_n` | Part of the Expressions section of this module. | `pos + 1` | 1657 |
-| `cg_seq_items` | `pos, close_c, to_flt` | Items of a list literal; cg_seq_info = [all text, any float, all numbers, count]. With to_flt, int items are converted to floats. | `cg_opt_c(pos, close_c)` | 1688 |
-| `cg_parse_atom` | `pos` | Part of the Expressions section of this module. | `pos` | 1730 |
-| `cg_is_slice_span` | `pos` | Computes and yields `0`. | `0` | 1955 |
-| `cg_parse_postfix` | `pos` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 1973 |
-| `cg_parse_unary` | `pos` | Computes and yields `pos`. | `pos` | 2042 |
-| `cg_parse_mul` | `pos` | Computes and yields `pos`. | `pos` | 2082 |
-| `cg_emit_str_concat_coerce` | `lk, rk` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 2106 |
-| `cg_parse_add` | `pos` | Computes and yields `pos`. | `pos` | 2120 |
-| `cg_parse_cmp` | `pos` | Computes and yields `pos`. | `pos` | 2148 |
-| `cg_parse_not` | `pos` | Computes and yields `pos`. | `pos` | 2209 |
-| `cg_parse_and` | `pos` | Computes and yields `pos`. | `pos` | 2218 |
-| `cg_parse_or` | `pos` | Computes and yields `pos`. | `pos` | 2233 |
-| `cg_parse_ternary` | `pos` | Computes and yields `pos`. | `pos` | 2248 |
-| `cg_parse_expr` | `pos` | Computes and yields `pos`. | `pos` | 2267 |
-| `cg_parse_block` | `pos` | Part of the Statements section of this module. | `pos` | 2299 |
-| `cg_emit_coerce_to_str` | `k` | Part of the Statements section of this module. | `0` | 2314 |
-| `cg_stmt_speak` | `pos, mode` | Part of the Statements section of this module. | `pos + 1` | 2334 |
-| `cg_stmt_forge` | `pos` | Part of the Statements section of this module. | `pos` | 2393 |
-| `cg_aug_op` | `pos` | Part of the Statements section of this module. | `cg_tk_num[pos]` | 2443 |
-| `cg_skip_assign_kw` | `pos` | Part of the Statements section of this module. | `pos + 1` | 2450 |
-| `cg_stmt_target_assign` | `pos, skip_lead` | Part of the Statements section of this module. | `pos` | 2457 |
-| `cg_peek_bare_assign` | `pos` | Computes and yields `0`. | `0` | 2549 |
-| `cg_stmt_if` | `pos` | Computes and yields `pos + 1`. | `pos + 1` | 2575 |
-| `cg_stmt_while` | `pos` | Computes and yields `cg_eat_end(pos)`. | `cg_eat_end(pos)` | 2608 |
-| `cg_stmt_for` | `pos` | Computes and yields `cg_eat_end(pos)`. | `cg_eat_end(pos)` | 2622 |
-| `cg_stmt_attempt` | `pos` | Computes and yields `cg_eat_end(cg_parse_block(cg_opt_c(look2 + 1, 302)))`. | `cg_eat_end(cg_parse_block(cg_opt_c(look2 + 1, 302)))` | 2671 |
-| `cg_emit_pat_opt` | `pos, subj_t` | Computes and yields `pos + 1`. | `pos + 1` | 2720 |
-| `cg_stmt_discern` | `pos` | Computes and yields `pos`. | `pos` | 2745 |
-| `cg_parse_params` | `pos` | Computes and yields `cg_opt_c(pos, 302)`. | `cg_opt_c(pos, 302)` | 2789 |
-| `cg_stmt_func` | `pos` | Computes and yields `cg_eat_end(pos)`. | `cg_eat_end(pos)` | 2832 |
-| `cg_push_loop_jp` | `arr_p, arr_d, jp` | Computes and yields `0`. | `0` | 2880 |
-| `cg_parse_stmt` | `pos` | Computes and yields `pos`. | `pos` | 2888 |
-| `cg_run_pass` | `skip_defs` | Part of the Top-Level Compilation Driver section of this module. | `pos` | 3007 |
-| `v1_compile_source` | `src` | Part of the Top-Level Compilation Driver section of this module. | _no explicit yield_ | 3031 |
+| `cg_is_digit` | `c` | Part of the Character & String Helpers section of this module. | `1` | 78 |
+| `cg_hex_val` | `c` | Part of the Character & String Helpers section of this module. | `c - 48` | 85 |
+| `cg_is_alpha` | `c` | Part of the Character & String Helpers section of this module. | `1` | 98 |
+| `cg_is_quote` | `c` | Part of the Character & String Helpers section of this module. | `1` | 105 |
+| `cg_str_eq` | `a, b` | Part of the Character & String Helpers section of this module. | `1` | 112 |
+| `cg_in` | `pat, w` | Part of the Character & String Helpers section of this module. | `1` | 119 |
+| `cg_num_pair` | `lk, rk` | Operands of a numeric op are on the stack (left below right). When one is a float and the other an int, convert the int (I2F) and answer 1: the caller emits the float opcode. | `1` | 133 |
+| `cg_elem_t` | `k` | Part of the Floats section of this module. | `1` | 154 |
+| `cg_exponent_end` | `src, j` | Where the exponent of a number ends (`1.5e3`, `2E-7`) when one starts at j; j when none does. | `j` | 165 |
+| `cg_flt_key` | `is_loc, name` | A variable that is ever assigned a float (and never a text, list or tome) is a float everywhere in its scope: stores convert ints, loads read it as a float. The sets fill during the pass-1 iterations, before emission. Locals walked outside a known function (pass 2 skipping bodies) are left alone: their keys would mix every function's names. | `concat("\|", concat(str(cg_cur_fn[0]), concat(":", concat(name, "\|"))))` | 194 |
+| `cg_flt_sticky` | `is_loc, name` | Part of the Floats section of this module. | `0` | 201 |
+| `cg_flt_note` | `is_loc, name, t` | Part of the Floats section of this module. | `0` | 212 |
+| `cg_prelink_source` | `s` | Part of the Prelinker (use / summon / link) section of this module. | `out` | 230 |
+| `cg_push_tok` | `kind, num, num2, txt` | Part of the Tokenizer (with f-string desugaring) section of this module. | `0` | 263 |
+| `cg_two_op` | `c, nx` | Part of the Tokenizer (with f-string desugaring) section of this module. | `0` | 276 |
+| `cg_scan_string` | `src, start_j, quote, is_raw` | Part of the Tokenizer (with f-string desugaring) section of this module. | `j + 1` | 288 |
+| `cg_scan_digits` | `src, i, base` | Part of the Tokenizer (with f-string desugaring) section of this module. | `i` | 320 |
+| `cg_emit_fstr_tokens` | `content` | Part of the Tokenizer (with f-string desugaring) section of this module. | `0` | 344 |
+| `cg_tokenize_into` | `src` | Part of the Tokenizer (with f-string desugaring) section of this module. | _no explicit yield_ | 398 |
+| `cg_emit_byte` | `b` | Part of the Bytecode & String Pool Emission section of this module. | `0` | 486 |
+| `cg_emit2` | `a, b` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 497 |
+| `cg_op_t` | `b, t` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 502 |
+| `cg_intern_str` | `s` | Part of the Bytecode & String Pool Emission section of this module. | `0` | 507 |
+| `cg_emit_u16` | `v` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 546 |
+| `cg_emit_i32` | `v` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 550 |
+| `cg_emit_push_str` | `s` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 555 |
+| `cg_emit_push_i32` | `v` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 561 |
+| `cg_emit_push_f64` | `fval` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 566 |
+| `cg_emit_jmp` | `op` | Part of the Bytecode & String Pool Emission section of this module. | `p` | 575 |
+| `cg_patch_i16` | `pos, target` | Part of the Bytecode & String Pool Emission section of this module. | `0` | 582 |
+| `cg_emit_back` | `target` | Part of the Bytecode & String Pool Emission section of this module. | _no explicit yield_ | 594 |
+| `cg_find_in_tbl` | `tbl_names, tbl_count, name` | Part of the Symbol & Type Tables section of this module. | `k - 1` | 601 |
+| `cg_intern_name` | `name` | Part of the Symbol & Type Tables section of this module. | `k` | 613 |
+| `cg_add_local` | `name` | Part of the Symbol & Type Tables section of this module. | `n - 1` | 629 |
+| `cg_emit_load_ident` | `name` | Part of the Symbol & Type Tables section of this module. | `0` | 641 |
+| `cg_emit_store_ident` | `name` | Part of the Symbol & Type Tables section of this module. | `0` | 661 |
+| `cg_set_ident_type` | `name, t` | Part of the Symbol & Type Tables section of this module. | `0` | 687 |
+| `cg_record_field_type` | `name, t` | Part of the Symbol & Type Tables section of this module. | `0` | 699 |
+| `cg_record_param_type` | `fn_idx, arg_i, t` | Part of the Symbol & Type Tables section of this module. | `0` | 715 |
+| `cg_apply_param_types` | `fn_idx, n_params` | Part of the Symbol & Type Tables section of this module. | _no explicit yield_ | 737 |
+| `cg_is_op_c` | `pos, c` | Part of the Token Classifiers section of this module. | `1` | 753 |
+| `cg_is_word` | `pos, w` | Part of the Token Classifiers section of this module. | `cg_str_eq(cg_tk_txt[pos], w)` | 760 |
+| `cg_word_in` | `pos, pat` | Part of the Token Classifiers section of this module. | `cg_in(pat, cg_tk_txt[pos])` | 767 |
+| `cg_skip_nl` | `pos` | Part of the Token Classifiers section of this module. | `pos` | 774 |
+| `cg_opt_c` | `pos, c` | Part of the Token Classifiers section of this module. | `pos + 1` | 781 |
+| `cg_eat_end` | `pos` | Part of the Token Classifiers section of this module. | `pos + 1` | 788 |
+| `cg_eat_rparen` | `pos` | Part of the Token Classifiers section of this module. | `cg_opt_c(cg_skip_nl(pos), 41)` | 795 |
+| `cg_patch_list` | `pos_arr, dep_arr, target` | Part of the Token Classifiers section of this module. | `0` | 799 |
+| `cg_add_mth` | `ci, mkey, mfn, sup` | Part of the Essence / Class Desugaring section of this module. | `0` | 819 |
+| `cg_is_stmt_start` | `j` | Part of the Essence / Class Desugaring section of this module. | `1` | 829 |
+| `cg_is_essence_opener` | `j` | Part of the Essence / Class Desugaring section of this module. | `0` | 836 |
+| `cg_desugar_essences` | _none_ | Part of the Essence / Class Desugaring section of this module. | _no explicit yield_ | 869 |
+| `cg_find_method_fn` | `cidx, key` | Part of the Essence / Class Desugaring section of this module. | `cg_mth_fn[m]` | 949 |
+| `cg_method_ret_type` | `name` | Part of the Essence / Class Desugaring section of this module. | `1` | 961 |
+| `cg_check_arity` | `name, got, want` | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 978 |
+| `cg_add_pend` | `name, patch_pos` | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 984 |
+| `cg_emit_ref` | `name` | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 993 |
+| `cg_emit_new` | `cname` | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 1013 |
+| `cg_resolve_pending_calls` | _none_ | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 1042 |
+| `cg_lookup_bi` | `tbl, name` | Part of the Calls & Builtins section of this module. | `0` | 1061 |
+| `cg_emit_fn_call` | `name, nargs, ret_t` | Part of the Calls & Builtins section of this module. | _no explicit yield_ | 1089 |
+| `cg_tmp` | `pfx` | Part of the Calls & Builtins section of this module. | `concat(pfx, str(cg_tmp_depth[0]))` | 1116 |
+| `cg_lookup_hlp` | `name, nargs` | Part of the Calls & Builtins section of this module. | `0` | 1120 |
+| `cg_emit_call` | `name, nargs, arg0k, lastk` | Part of the Calls & Builtins section of this module. | `0` | 1138 |
+| `cg_parse_arg_list` | `pos, rec_name, rec_off` | Part of the Shared Arg-List & Inline Builtin Helpers section of this module. | `pos + 1` | 1313 |
+| `cg_emit_append_or_pop` | `pos` | Part of the Shared Arg-List & Inline Builtin Helpers section of this module. | `ap + 1` | 1360 |
+| `cg_step_depth` | `pos, d` | Part of the Closures & Lambdas (make / spell / arrow) section of this module. | `d + 1` | 1411 |
+| `cg_find_expr_end` | `pos` | Part of the Closures & Lambdas (make / spell / arrow) section of this module. | `p` | 1425 |
+| `cg_collect_auto_caps` | `start_p, end_p` | Part of the Closures & Lambdas (make / spell / arrow) section of this module. | `0` | 1443 |
+| `cg_emit_closure` | `body_pos, is_expr_body, has_explicit_caps` | Part of the Closures & Lambdas (make / spell / arrow) section of this module. | _no explicit yield_ | 1463 |
+| `cg_emit_list_comprehension` | `elt_pos` | Part of the Expressions section of this module. | `0 - 1` | 1581 |
+| `cg_collect_lam_words` | `pos, end_c, arr` | Part of the Expressions section of this module. | `pos + 1` | 1629 |
+| `cg_parse_lambda` | `pos, is_paren` | Part of the Expressions section of this module. | `cg_emit_closure(lpos + 1, 1, 0)` | 1647 |
+| `cg_parse_seq_lit` | `pos, close_c, start_n` | Part of the Expressions section of this module. | `pos + 1` | 1676 |
+| `cg_seq_items` | `pos, close_c, to_flt` | Items of a list literal; cg_seq_info = [all text, any float, all numbers, count]. With to_flt, int items are converted to floats. | `cg_opt_c(pos, close_c)` | 1707 |
+| `cg_parse_atom` | `pos` | Part of the Expressions section of this module. | `pos` | 1749 |
+| `cg_is_slice_span` | `pos` | Computes and yields `0`. | `0` | 1974 |
+| `cg_parse_postfix` | `pos` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 1992 |
+| `cg_parse_unary` | `pos` | Computes and yields `pos`. | `pos` | 2061 |
+| `cg_parse_mul` | `pos` | Computes and yields `pos`. | `pos` | 2101 |
+| `cg_emit_str_concat_coerce` | `lk, rk` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 2125 |
+| `cg_parse_add` | `pos` | Computes and yields `pos`. | `pos` | 2139 |
+| `cg_parse_cmp` | `pos` | Computes and yields `pos`. | `pos` | 2167 |
+| `cg_parse_not` | `pos` | Computes and yields `pos`. | `pos` | 2228 |
+| `cg_parse_and` | `pos` | Computes and yields `pos`. | `pos` | 2237 |
+| `cg_parse_or` | `pos` | Computes and yields `pos`. | `pos` | 2252 |
+| `cg_parse_ternary` | `pos` | Computes and yields `pos`. | `pos` | 2267 |
+| `cg_parse_expr` | `pos` | Computes and yields `pos`. | `pos` | 2286 |
+| `cg_parse_block` | `pos` | Part of the Statements section of this module. | `pos` | 2318 |
+| `cg_emit_coerce_to_str` | `k` | Part of the Statements section of this module. | `0` | 2333 |
+| `cg_stmt_speak` | `pos, mode` | Part of the Statements section of this module. | `pos + 1` | 2353 |
+| `cg_stmt_forge` | `pos` | Part of the Statements section of this module. | `pos` | 2412 |
+| `cg_aug_op` | `pos` | Part of the Statements section of this module. | `cg_tk_num[pos]` | 2462 |
+| `cg_skip_assign_kw` | `pos` | Part of the Statements section of this module. | `pos + 1` | 2469 |
+| `cg_stmt_target_assign` | `pos, skip_lead` | Part of the Statements section of this module. | `pos` | 2476 |
+| `cg_peek_bare_assign` | `pos` | Computes and yields `0`. | `0` | 2568 |
+| `cg_stmt_if` | `pos` | Computes and yields `pos + 1`. | `pos + 1` | 2594 |
+| `cg_stmt_while` | `pos` | Computes and yields `cg_eat_end(pos)`. | `cg_eat_end(pos)` | 2627 |
+| `cg_stmt_for` | `pos` | Computes and yields `cg_eat_end(pos)`. | `cg_eat_end(pos)` | 2644 |
+| `cg_stmt_attempt` | `pos` | Computes and yields `cg_eat_end(cg_parse_block(cg_opt_c(look2 + 1, 302)))`. | `cg_eat_end(cg_parse_block(cg_opt_c(look2 + 1, 302)))` | 2696 |
+| `cg_emit_pat_opt` | `pos, subj_t` | Computes and yields `pos + 1`. | `pos + 1` | 2747 |
+| `cg_stmt_discern` | `pos` | Computes and yields `pos`. | `pos` | 2772 |
+| `cg_parse_params` | `pos` | Computes and yields `cg_opt_c(pos, 302)`. | `cg_opt_c(pos, 302)` | 2816 |
+| `cg_stmt_func` | `pos` | Computes and yields `cg_eat_end(pos)`. | `cg_eat_end(pos)` | 2859 |
+| `cg_leave_attempts` | `down_to` | cg_try_depth[0] counts the attempt bodies open around the current statement (per function or closure), cg_try_depth[1] how many were open where the innermost loop began. An early exit pops the handlers (ENDTRY, 193) of the bodies it leaves, so a later throw never lands in one that has ended. | `0` | 2911 |
+| `cg_push_loop_jp` | `arr_p, arr_d, jp` | Computes and yields `0`. | `0` | 2920 |
+| `cg_parse_stmt` | `pos` | Computes and yields `pos`. | `pos` | 2928 |
+| `cg_run_pass` | `skip_defs` | Part of the Top-Level Compilation Driver section of this module. | `pos` | 3049 |
+| `v1_compile_source` | `src` | Part of the Top-Level Compilation Driver section of this module. | _no explicit yield_ | 3075 |
 
-#### `lang/core/collab_room.sdev`
+#### `lang\core\collab_room.sdev`
 
 SDEV Core Engine — Multiplayer Classroom & Lamport CRDT Room (sdev-zero/lang/core/collab_room.sdev) 100% Pure SDEV port of src/lang/collab/live-room.ts
 
@@ -18982,7 +22496,7 @@ SDEV Core Engine — Multiplayer Classroom & Lamport CRDT Room (sdev-zero/lang/c
 | `collab_apply_crdt_snapshot` | `room remote_clock remote_peer_id new_content is_teacher_broadcast` | Computes and yields `room`. | `room` | 54 |
 | `collab_share_execution` | `room peer_id output_lines` | Computes and yields `room`. | `room` | 79 |
 
-#### `lang/core/interpreter_live.sdev`
+#### `lang\core\interpreter_live.sdev`
 
 SDEV Core Engine — Scoped Environment, Tree-Walker & Live Scratchpad (sdev-zero/lang/core/interpreter_live.sdev) 100% Pure SDEV port of environment.ts, runtime-values.ts, interpreter.ts, executor.ts & eval-live.ts
 
@@ -18997,7 +22511,7 @@ SDEV Core Engine — Scoped Environment, Tree-Walker & Live Scratchpad (sdev-zer
 | `live_eval_expr` | `env expr_str` | Computes and yields `substr(e, 1, length(e) - 2)`. | `substr(e, 1, length(e) - 2)` | 49 |
 | `evaluate_live_scratchpad` | `code max_instructions` | Computes and yields `{`. | `{` | 79 |
 
-#### `lang/core/keywords_ast.sdev`
+#### `lang\core\keywords_ast.sdev`
 
 SDEV Core Engine — Keywords, Tokens, AST Nodes & Structured Errors (sdev-zero/lang/core/keywords_ast.sdev) 100% Pure SDEV port of keywords.ts, tokens.ts, ast.ts & errors.ts
 
@@ -19013,7 +22527,7 @@ SDEV Core Engine — Keywords, Tokens, AST Nodes & Structured Errors (sdev-zero/
 | `core_ast_node` | `tag value children line` | Computes and yields `{`. | `{` | 52 |
 | `core_format_error` | `phase message line col source_line` | Computes and yields `header`. | `header` | 61 |
 
-#### `lang/core/linker_bench.sdev`
+#### `lang\core\linker_bench.sdev`
 
 SDEV Core Engine — Multi-File Linker, Module Runner & Benchmarks (sdev-zero/lang/core/linker_bench.sdev) 100% Pure SDEV port of linker.ts, sdev-module.ts, advanced.ts & benchmark.ts
 
@@ -19026,331 +22540,331 @@ SDEV Core Engine — Multi-File Linker, Module Runner & Benchmarks (sdev-zero/la
 | `bench_sieve_count` | `limit` | Computes and yields `count`. | `count` | 54 |
 | `run_core_benchmark_suite` | _none_ | Computes and yields `{`. | `{` | 83 |
 
-#### `lang/cortex/bad/arm-after-wild.sdev`
+#### `lang\cortex\bad\arm-after-wild.sdev`
 
 !sdev cortex expect: C0215
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/assign-let.sdev`
+#### `lang\cortex\bad\assign-let.sdev`
 
 !sdev cortex expect: C0212
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/block-same-line.sdev`
+#### `lang\cortex\bad\block-same-line.sdev`
 
 !sdev cortex expect: C0510
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/break-outside-loop.sdev`
+#### `lang\cortex\bad\break-outside-loop.sdev`
 
 !sdev cortex expect: C0214
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/builtin-as-value.sdev`
+#### `lang\cortex\bad\builtin-as-value.sdev`
 
 !sdev cortex expect: C0217
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/builtin-name.sdev`
+#### `lang\cortex\bad\builtin-name.sdev`
 
 !sdev cortex expect: C0105
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/callee-effects.sdev`
+#### `lang\cortex\bad\callee-effects.sdev`
 
 !sdev cortex expect: C0301
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/chained-compare.sdev`
+#### `lang\cortex\bad\chained-compare.sdev`
 
 !sdev cortex expect: C0502
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/compare-lists.sdev`
+#### `lang\cortex\bad\compare-lists.sdev`
 
 !sdev cortex expect: C0201
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/const-effects.sdev`
+#### `lang\cortex\bad\const-effects.sdev`
 
 !sdev cortex expect: C0301
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/double-underscore.sdev`
+#### `lang\cortex\bad\double-underscore.sdev`
 
 !sdev cortex expect: C0505
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/duplicate-item.sdev`
+#### `lang\cortex\bad\duplicate-item.sdev`
 
 !sdev cortex expect: C0104
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/effect-outside-folder.sdev`
+#### `lang\cortex\bad\effect-outside-folder.sdev`
 
 !sdev cortex expect: C0301
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/effectful-fn-value.sdev`
+#### `lang\cortex\bad\effectful-fn-value.sdev`
 
 !sdev cortex expect: C0201
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/empty-list.sdev`
+#### `lang\cortex\bad\empty-list.sdev`
 
 !sdev cortex expect: C0204
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/import-cycle.sdev`
+#### `lang\cortex\bad\import-cycle.sdev`
 
 !sdev cortex expect: C0603
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/interp-call.sdev`
+#### `lang\cortex\bad\interp-call.sdev`
 
 !sdev cortex expect: C0503
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/interp-record.sdev`
+#### `lang\cortex\bad\interp-record.sdev`
 
 !sdev cortex expect: C0209
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/main-signature.sdev`
+#### `lang\cortex\bad\main-signature.sdev`
 
 !sdev cortex expect: C0211
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/missing-field.sdev`
+#### `lang\cortex\bad\missing-field.sdev`
 
 !sdev cortex expect: C0218
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/missing-module.sdev`
+#### `lang\cortex\bad\missing-module.sdev`
 
 !sdev cortex expect: C0604
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/missing-return.sdev`
+#### `lang\cortex\bad\missing-return.sdev`
 
 !sdev cortex expect: C0205
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/no-marker.sdev`
+#### `lang\cortex\bad\no-marker.sdev`
 
 expect: C0506
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/nonexhaustive.sdev`
+#### `lang\cortex\bad\nonexhaustive.sdev`
 
 !sdev cortex expect: C0206
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/optional-scalar.sdev`
+#### `lang\cortex\bad\optional-scalar.sdev`
 
 !sdev cortex expect: C0210
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/path-escape.sdev`
+#### `lang\cortex\bad\path-escape.sdev`
 
 !sdev cortex expect: C0304
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/print-as-value.sdev`
+#### `lang\cortex\bad\print-as-value.sdev`
 
 !sdev cortex expect: C0219
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/private-member.sdev`
+#### `lang\cortex\bad\private-member.sdev`
 
 !sdev cortex expect: C0107
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/prompt-phase-2.sdev`
+#### `lang\cortex\bad\prompt-phase-2.sdev`
 
 !sdev cortex expect: C0901
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/return-value-from-none.sdev`
+#### `lang\cortex\bad\return-value-from-none.sdev`
 
 !sdev cortex expect: C0216
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/shadow-same-block.sdev`
+#### `lang\cortex\bad\shadow-same-block.sdev`
 
 !sdev cortex expect: C0103
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/std-later-phase.sdev`
+#### `lang\cortex\bad\std-later-phase.sdev`
 
 !sdev cortex expect: C0604
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/std-no-version.sdev`
+#### `lang\cortex\bad\std-no-version.sdev`
 
 !sdev cortex expect: C0601
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/text-plus-int.sdev`
+#### `lang\cortex\bad\text-plus-int.sdev`
 
 !sdev cortex expect: C0201
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/top-level-statement.sdev`
+#### `lang\cortex\bad\top-level-statement.sdev`
 
 !sdev cortex expect: C0504
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/truthiness.sdev`
+#### `lang\cortex\bad\truthiness.sdev`
 
 !sdev cortex expect: C0203
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/try-in-and.sdev`
+#### `lang\cortex\bad\try-in-and.sdev`
 
 !sdev cortex expect: C0207
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/try-outside-result.sdev`
+#### `lang\cortex\bad\try-outside-result.sdev`
 
 !sdev cortex expect: C0213
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/type-mismatch.sdev`
+#### `lang\cortex\bad\type-mismatch.sdev`
 
 !sdev cortex expect: C0201
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/unclosed-text.sdev`
+#### `lang\cortex\bad\unclosed-text.sdev`
 
 !sdev cortex expect: C0508
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/undeclared-effect.sdev`
+#### `lang\cortex\bad\undeclared-effect.sdev`
 
 !sdev cortex expect: C0301
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/unknown-effect.sdev`
+#### `lang\cortex\bad\unknown-effect.sdev`
 
 !sdev cortex expect: C0303
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/unknown-field.sdev`
+#### `lang\cortex\bad\unknown-field.sdev`
 
 !sdev cortex expect: C0106
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/unknown-fs-fn.sdev`
+#### `lang\cortex\bad\unknown-fs-fn.sdev`
 
 !sdev cortex expect: C0102
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/unknown-name.sdev`
+#### `lang\cortex\bad\unknown-name.sdev`
 
 !sdev cortex expect: C0102
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/unknown-type.sdev`
+#### `lang\cortex\bad\unknown-type.sdev`
 
 !sdev cortex expect: C0101
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/upper-fn-name.sdev`
+#### `lang\cortex\bad\upper-fn-name.sdev`
 
 !sdev cortex expect: C0501
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/util/cycle_a.sdev`
+#### `lang\cortex\bad\util\cycle_a.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/util/cycle_b.sdev`
+#### `lang\cortex\bad\util\cycle_b.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/util/helpers.sdev`
+#### `lang\cortex\bad\util\helpers.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/bad/wrong-arity.sdev`
+#### `lang\cortex\bad\wrong-arity.sdev`
 
 !sdev cortex expect: C0202
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/compiler/checker.sdev`
+#### `lang\cortex\compiler\checker.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/compiler/common.sdev`
+#### `lang\cortex\compiler\common.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/compiler/cortexc.sdev`
+#### `lang\cortex\compiler\cortexc.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/compiler/cortexc.v2.sdev`
+#### `lang\cortex\compiler\cortexc.v2.sdev`
 
 !sdev v2 Generated from cortexc.sdev by the sdev Cortex compiler. Do not edit.
 
@@ -19699,73 +23213,73 @@ _No top-level functions — this file is a script or data module._
 | `parse_only` | `name source` | Computes and yields `r`. | `r` | 7062 |
 | `main` | _none_ | Computes and yields `{ "ok": true, "value": nothing }`. | `{ "ok": true, "value": nothing }` | 7072 |
 
-#### `lang/cortex/compiler/fmt.sdev`
+#### `lang\cortex\compiler\fmt.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/compiler/front.sdev`
+#### `lang\cortex\compiler\front.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/compiler/gbnf.sdev`
+#### `lang\cortex\compiler\gbnf.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/compiler/grammar.sdev`
+#### `lang\cortex\compiler\grammar.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/compiler/lexer.sdev`
+#### `lang\cortex\compiler\lexer.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/compiler/lower.sdev`
+#### `lang\cortex\compiler\lower.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/compiler/parser.sdev`
+#### `lang\cortex\compiler\parser.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/compiler/prelude.sdev`
+#### `lang\cortex\compiler\prelude.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/compiler/sig.sdev`
+#### `lang\cortex\compiler\sig.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/compiler/types.sdev`
+#### `lang\cortex\compiler\types.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/examples/control.sdev`
+#### `lang\cortex\examples\control.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/examples/control.v2.sdev`
+#### `lang\cortex\examples\control.v2.sdev`
 
 !sdev v2 Hand-written v2 twin of control.sdev: both must print the same thing.
 
@@ -19775,43 +23289,43 @@ _No top-level functions — this file is a script or data module._
 | --- | --- | --- | --- | --- |
 | `grade` | `score` | Computes and yields `"A"`. | `"A"` | 4 |
 
-#### `lang/cortex/examples/files.sdev`
+#### `lang\cortex\examples\files.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/examples/funcs.sdev`
+#### `lang\cortex\examples\funcs.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/examples/hello.sdev`
+#### `lang\cortex\examples\hello.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/examples/numbers.sdev`
+#### `lang\cortex\examples\numbers.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/examples/records.sdev`
+#### `lang\cortex\examples\records.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/examples/results.sdev`
+#### `lang\cortex\examples\results.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/examples/results.v2.sdev`
+#### `lang\cortex\examples\results.v2.sdev`
 
 !sdev v2 Hand-written v2 twin of results.sdev, using attempt / rescue.
 
@@ -19826,19 +23340,19 @@ _No top-level functions — this file is a script or data module._
 | `show` | `xs` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 42 |
 | `works` | `xs` | Computes and yields `true`. | `true` | 51 |
 
-#### `lang/cortex/examples/text.sdev`
+#### `lang\cortex\examples\text.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/cortex/examples/util/mathx.sdev`
+#### `lang\cortex\examples\util\mathx.sdev`
 
 !sdev cortex
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/dialect/dialect.sdev`
+#### `lang\dialect\dialect.sdev`
 
 SDEV Self-Hosted Dialect Engine: Canonicalizer, Address Codec & Presets (lang/dialect/dialect.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -19874,7 +23388,7 @@ SDEV Self-Hosted Dialect Engine: Canonicalizer, Address Codec & Presets (lang/di
 | `dialect_is_share_code` | `raw_input` | Computes and yields `0`. | `0` | 433 |
 | `dialect_preset_bg_data` | _none_ | Computes and yields `[names, syns, sample]`. | `[names, syns, sample]` | 453 |
 
-#### `lang/dialect/docs.sdev`
+#### `lang\dialect\docs.sdev`
 
 SDEV Dialect Subsystem — Markdown Documentation Generator (docs.sdev) 100% Pure SDEV port of src/lang/dialect/docs.ts
 
@@ -19885,7 +23399,7 @@ SDEV Dialect Subsystem — Markdown Documentation Generator (docs.sdev) 100% Pur
 | `generate_dialect_docs` | `spec sample_src` | Computes and yields `out`. | `out` | 9 |
 | `dialect_doc_freshness` | `spec doc_markdown` | Computes and yields `"stale"`. | `"stale"` | 39 |
 
-#### `lang/dialect/extensions_registry.sdev`
+#### `lang\dialect\extensions_registry.sdev`
 
 SDEV Dialect Subsystem — Extensions, Offline Cache & Registry (extensions_registry.sdev) 100% Pure SDEV port of extensions.ts, library-cache.ts & registry.ts
 
@@ -19899,7 +23413,7 @@ SDEV Dialect Subsystem — Extensions, Offline Cache & Registry (extensions_regi
 | `cache_get_library` | `cache address` | Computes and yields `{ found: 0, address: address, version: "", source: "", checksum: "" }`. | `{ found: 0, address: address, version: "", source: "", checksum: "" }` | 41 |
 | `resolve_cached_imports` | `source cache` | Computes and yields `source`. | `source` | 56 |
 
-#### `lang/dialect/presets.sdev`
+#### `lang\dialect\presets.sdev`
 
 SDEV Dialect Subsystem — Ready-Made Presets & Samples (presets.sdev) 100% Pure SDEV port of src/lang/dialect/presets.ts & sample.ts
 
@@ -19913,7 +23427,7 @@ SDEV Dialect Subsystem — Ready-Made Presets & Samples (presets.sdev) 100% Pure
 | `preset_sample_program` | `slug` | Computes and yields `"нека x бъде 42\nкажи x"`. | `"нека x бъде 42\nкажи x"` | 45 |
 | `find_dialect_preset` | `slug` | Computes and yields `{ found: 1, spec: preset_bulgarian_spec(), sample: preset_sample_program("sdev-bg") }`. | `{ found: 1, spec: preset_bulgarian_spec(), sample: preset_sample_program("sdev-bg") }` | 58 |
 
-#### `lang/dialect/signature.sdev`
+#### `lang\dialect\signature.sdev`
 
 SDEV Dialect Subsystem — Invisible File Signature & Address Codec (signature.sdev) 100% Pure SDEV port of src/lang/dialect/signature.ts & address.ts
 
@@ -19927,7 +23441,7 @@ SDEV Dialect Subsystem — Invisible File Signature & Address Codec (signature.s
 | `read_file_signature` | `source` | Computes and yields `{`. | `{` | 39 |
 | `repair_file_signature` | `source` | Computes and yields `write_file_signature(source, "v2", "canonical", "")`. | `write_file_signature(source, "v2", "canonical", "")` | 96 |
 
-#### `lang/dialect/spec_catalog.sdev`
+#### `lang\dialect\spec_catalog.sdev`
 
 SDEV Dialect Subsystem — Catalog, Spec Validator & Translator (spec_catalog.sdev) 100% Pure SDEV port of catalog.ts, spec.ts & canonicalize.ts
 
@@ -19946,7 +23460,7 @@ SDEV Dialect Subsystem — Catalog, Spec Validator & Translator (spec_catalog.sd
 | `dialectize_source` | `canonical_src spec` | Computes and yields `out`. | `out` | 139 |
 | `translate_between_dialects` | `src from_spec to_spec` | Computes and yields `dialectize_source(canon, to_spec)`. | `dialectize_source(canon, to_spec)` | 156 |
 
-#### `lang/formatter/formatter.sdev`
+#### `lang\formatter\formatter.sdev`
 
 SDEV Self-Hosted Code Formatter — authored in SDEV. Formats SDEV source code: - Reindents based on `::` opens and `;;` closes - Configurable indentation size - Trims trailing whitespace - Normalizes excessive blank lines - String and comment safe
 
@@ -19961,7 +23475,7 @@ SDEV Self-Hosted Code Formatter — authored in SDEV. Formats SDEV source code: 
 | `slice_list` | `xs count` | Part of the String and comment safe section of this module. | `out` | 94 |
 | `sdev_format` | `code indent_size` | Part of the String and comment safe section of this module. | `join(final_list, "\n")` | 104 |
 
-#### `lang/hardware/arduino_api.sdev`
+#### `lang\hardware\arduino_api.sdev`
 
 SDEV Hardware Subsystem — Arduino API Catalogue (arduino_api.sdev) 100% Pure SDEV port of src/lang/hardware/arduino-api.ts
 
@@ -19974,7 +23488,7 @@ SDEV Hardware Subsystem — Arduino API Catalogue (arduino_api.sdev) 100% Pure S
 | `find_arduino_library` | `raw_name` | Computes and yields `{`. | `{` | 16 |
 | `is_arduino_function` | `fn_name` | Computes and yields `1`. | `1` | 99 |
 
-#### `lang/hardware/board_db.sdev`
+#### `lang\hardware\board_db.sdev`
 
 SDEV Hardware Subsystem — Board Database (board_db.sdev) 100% Pure SDEV port of src/lang/hardware/board-db.ts
 
@@ -19986,7 +23500,7 @@ SDEV Hardware Subsystem — Board Database (board_db.sdev) 100% Pure SDEV port o
 | `find_board_by_id` | `raw_id` | Computes and yields `{`. | `{` | 12 |
 | `find_board_by_usb` | `vid pid` | Computes and yields `find_board_by_id("uno")`. | `find_board_by_id("uno")` | 210 |
 
-#### `lang/hardware/serial_cloud.sdev`
+#### `lang\hardware\serial_cloud.sdev`
 
 SDEV Hardware Subsystem — STK500v1, Intel HEX & Cloud Compile (serial_cloud.sdev) 100% Pure SDEV port of src/lang/hardware/web-serial.ts & cloud-compile.ts
 
@@ -20003,7 +23517,7 @@ SDEV Hardware Subsystem — STK500v1, Intel HEX & Cloud Compile (serial_cloud.sd
 | `ihex_eof_record` | _none_ | Computes and yields `":00000001FF"`. | `":00000001FF"` | 62 |
 | `cloud_compile_request` | `board_id sdev_source` | Computes and yields `{`. | `{` | 66 |
 
-#### `lang/hardware/simulator.sdev`
+#### `lang\hardware\simulator.sdev`
 
 SDEV Hardware Subsystem — Virtual MCU & Breadboard Simulator (simulator.sdev) 100% Pure SDEV port of src/lang/hardware/simulator.ts
 
@@ -20019,7 +23533,7 @@ SDEV Hardware Subsystem — Virtual MCU & Breadboard Simulator (simulator.sdev) 
 | `sim_exec_line` | `sim raw_line` | Computes and yields `sim`. | `sim` | 69 |
 | `sim_run_sketch` | `source max_cycles` | Computes and yields `sim_create("uno")`. | `sim_create("uno")` | 149 |
 
-#### `lang/hardware/strip.sdev`
+#### `lang\hardware\strip.sdev`
 
 SDEV Hardware Subsystem — Board Block Finder & Stripper (strip.sdev) 100% Pure SDEV port of src/lang/hardware/strip.ts & block spans
 
@@ -20030,7 +23544,7 @@ SDEV Hardware Subsystem — Board Block Finder & Stripper (strip.sdev) 100% Pure
 | `extract_board_block` | `source` | Computes and yields `{ found: 0, board_id: "", body: "", start_idx: 0, end_idx: 0 }`. | `{ found: 0, board_id: "", body: "", start_idx: 0, end_idx: 0 }` | 8 |
 | `strip_board_blocks` | `source` | Computes and yields `source`. | `source` | 103 |
 
-#### `lang/hardware/transpile.sdev`
+#### `lang\hardware\transpile.sdev`
 
 SDEV Hardware Subsystem — Arduino C++ (.ino) Transpiler (transpile.sdev) 100% Pure SDEV port of src/lang/hardware/transpile.ts
 
@@ -20041,7 +23555,7 @@ SDEV Hardware Subsystem — Arduino C++ (.ino) Transpiler (transpile.sdev) 100% 
 | `transpile_board_body` | `board_id raw_body` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 12 |
 | `transpile_board_source` | `source` | Computes and yields `""`. | `""` | 135 |
 
-#### `lang/hardware/understand.sdev`
+#### `lang\hardware\understand.sdev`
 
 SDEV Hardware Subsystem — Natural-English Hardware Reader (understand.sdev) 100% Pure SDEV port of src/lang/hardware/understand.ts
 
@@ -20053,7 +23567,7 @@ SDEV Hardware Subsystem — Natural-English Hardware Reader (understand.sdev) 10
 | `hw_understand_line` | `raw_line` | Computes and yields `""`. | `""` | 31 |
 | `hw_understand_body` | `body_src` | Computes and yields `join(out, "\n")`. | `join(out, "\n")` | 119 |
 
-#### `lang/ide/concepts.sdev`
+#### `lang\ide\concepts.sdev`
 
 SDEV IDE Intelligence — Concept map & "what to learn next" (lang/ide/concepts.sdev, used by intelligence.sdev) The bridge (src/lang/tools/concepts.ts) reads a file with the parser and hands over its facts, one string each: AST node types ("IfStatement"), called names ("call:speak"), operators ("op:*") and token kinds ("tok:PIPE"). A v2 file, which the v1 parser does not read, arrives with no facts and is read line by line here instead; so is a v1 file that does not parse yet (lines are trimmed, so comments never start with a keyword).
 
@@ -20070,7 +23584,7 @@ SDEV IDE Intelligence — Concept map & "what to learn next" (lang/ide/concepts.
 | `ide_concept_next` | `known` | The first concept in teaching order that `known` does not hold yet ("" when all are known). | `ids[i]` | 178 |
 | `ide_concept_info` | `id` | [label, one line on why it matters, a short v1 example] | `["Output", "Show a value with speak.", "speak(\"Hello!\")"]` | 191 |
 
-#### `lang/ide/intelligence.sdev`
+#### `lang\ide\intelligence.sdev`
 
 SDEV IDE Intelligence — Autocomplete, Symbol Outline, Search & Problems (sdev-zero/lang/ide/intelligence.sdev) 100% Pure SDEV port of languageData.ts, IdeAutocomplete.tsx, IdeOutline.tsx, IdeSearchPanel.tsx, IdeCommandPalette.tsx & IdeProblems.tsx
 
@@ -20084,7 +23598,7 @@ SDEV IDE Intelligence — Autocomplete, Symbol Outline, Search & Problems (sdev-
 | `ide_collect_problems` | `source` | Computes and yields `problems`. | `problems` | 78 |
 | `ide_search_in_source` | `file_name source query` | Computes and yields `hits`. | `hits` | 93 |
 
-#### `lang/ide/scene_router.sdev`
+#### `lang\ide\scene_router.sdev`
 
 SDEV IDE & Homepage Engine — App Router, 3D Scene Math & Launch Gate (sdev-zero/lang/ide/scene_router.sdev) 100% Pure SDEV port of src/lib/app-router.ts, launchGate.ts, inviteCode.ts, countdownI18n.ts, googleCalendar.ts & compilerScene.ts
 
@@ -20098,7 +23612,7 @@ SDEV IDE & Homepage Engine — App Router, 3D Scene Math & Launch Gate (sdev-zer
 | `launch_verify_invite_code` | `raw_code` | Computes and yields `1`. | `1` | 50 |
 | `google_calendar_event_url` | `title details iso_start iso_end` | Computes and yields `base + "&text=" + t + "&details=" + d + "&dates=" + iso_start + "/" + iso_end`. | `base + "&text=" + t + "&details=" + d + "&dates=" + iso_start + "/" + iso_end` | 58 |
 
-#### `lang/legacy/v1_frontend.sdev`
+#### `lang\legacy\v1_frontend.sdev`
 
 SDEV v1-to-v2 Frontend Transpiler — authored in SDEV. Translates SDEV v1 syntax (`forge`/`be`, `conjure`, `essence`, `ponder`/ `otherwise`, `cycle`/`iterate`, `attempt`/`rescue`/`hurl`, `speak`, `yield`, `yeet`/`skip`, `::`/`;;`, v1 operators & builtins) into canonical SDEV v2.
 
@@ -20116,7 +23630,7 @@ SDEV v1-to-v2 Frontend Transpiler — authored in SDEV. Translates SDEV v1 synta
 | `v1_transpile_line` | `line` | Computes and yields `line`. | `line` | 258 |
 | `v1_to_v2_source` | `src` | Part of the Compound assignments += -= *= / section of this module. | `out` | 467 |
 
-#### `lang/linter/linter.sdev`
+#### `lang\linter\linter.sdev`
 
 SDEV Static Linter & Diagnostic Engine — authored in SDEV. Inspects SDEV source code for unbalanced blocks, unclosed strings, common foreign keyword typos (console.log, print, def, var), and emits structured diagnostics with SDEV codes (SDEV001..SDEV015) in pure SDEV.
 
@@ -20129,7 +23643,7 @@ SDEV Static Linter & Diagnostic Engine — authored in SDEV. Inspects SDEV sourc
 | `sdev_lint_line` | `line line_no` | Computes and yields `""`. | `""` | 61 |
 | `sdev_strip_line_comment` | `line` | Computes and yields `substr(line, 0, i)`. | `substr(line, 0, i)` | 88 |
 
-#### `lang/mcp/mcp_server.sdev`
+#### `lang\mcp\mcp_server.sdev`
 
 SDEV MCP Subsystem — Model Context Protocol (MCP) JSON-RPC 2.0 Server (sdev-zero/lang/mcp/mcp_server.sdev) 100% Pure SDEV port of src/lib/mcp/index.ts, tools/files.ts, tools/community.ts & supabase/functions/mcp/index.ts
 
@@ -20142,7 +23656,7 @@ SDEV MCP Subsystem — Model Context Protocol (MCP) JSON-RPC 2.0 Server (sdev-ze
 | `mcp_create_workspace` | _none_ | Computes and yields `{`. | `{` | 23 |
 | `mcp_call_tool` | `ws tool_name arg1 arg2` | Computes and yields `{ ok: 1, tool: "list_files", result: join(f, ",") }`. | `{ ok: 1, tool: "list_files", result: join(f, ",") }` | 36 |
 
-#### `lang/native/build.sdev`
+#### `lang\native\build.sdev`
 
 SDEV native build driver — 100% SDEV, runs on the zero-host VM. sdev-vm lang/native/build.sdev <program.sdev> [-o out] [--asm-only] 1. compiles <program.sdev> with the self-hosted compiler (host key sdev:compile:self:<path>, answered natively by sdev-vm), 2. translates the bytecode to x86-64 assembly with codegen_x64.sdev, 3. assembles + links it against bin/runtime.s into a static Linux ELF. No Node.js, no JavaScript compiler takes part.
 
@@ -20153,11 +23667,51 @@ SDEV native build driver — 100% SDEV, runs on the zero-host VM. sdev-vm lang/n
 | `hex_nibble` | `c` | Computes and yields `c - 87`. | `c - 87` | 15 |
 | `hex_to_list` | `h` | "<hex bytes>" -> list of ints | `out` | 23 |
 
-#### `lang/native/codegen_x64.sdev`
+#### `lang\native\codegen_arm64.sdev`
+
+!sdev v2 SDEV AArch64 (ARM64) native codegen — authored in SDEV. The native backend has one code generator; its x86-64 output is a small, fixed set of instruction shapes (an accumulator machine over a value stack). This file translates that output line by line into AArch64 GAS assembly for Linux (Apple Silicon under Linux, Raspberry Pi, ARM servers), to be linked against runtime-arm64.s. It is the SDEV twin of src/lang-bridge/native/arm64.mjs and must print the same bytes for the same input: scripts/test-native-arm64-sdev.mjs checks every program of the native suite through both. arm64_translate(x64_asm) -> AArch64 assembly text (a line starting "!error " when a line has no translation) Register model (x86-64 -> AArch64): rax -> x9 (accumulator)   rdi rsi rdx rcx r8 r9 -> x0..x5 r10 -> x13 (closure)      rbp -> x29 (frame)    rsp -> x28 (value stack) xmm0/xmm1 -> d0/d1        x16, x17 scratch SDEV integers are 32-bit, so 64-bit constants are split into 16-bit chunks with decimal long division (a64_chunks).
+
+31 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `a64_regs` | _none_ | Computes and yields `{ rax: "x9", rdi: "x0", rsi: "x1", rdx: "x2", rcx: "x3", r8: "x4", r9: "x5", r10: "x13", r`. | `{ rax: "x9", rdi: "x0", rsi: "x1", rdx: "x2", rcx: "x3", r8: "x4", r9: "x5", r10: "x13", r` | 25 |
+| `a64_fregs` | _none_ | Computes and yields `{ xmm0: "d0", xmm1: "d1" }`. | `{ xmm0: "d0", xmm1: "d1" }` | 29 |
+| `a64_int_conds` | _none_ | Computes and yields `{ e: "eq", ne: "ne", l: "lt", g: "gt", le: "le", ge: "ge", z: "eq", nz: "ne", b: "lo" }`. | `{ e: "eq", ne: "ne", l: "lt", g: "gt", le: "le", ge: "ge", z: "eq", nz: "ne", b: "lo" }` | 33 |
+| `a64_float_conds` | _none_ | After ucomisd, the AArch64 conditions that give what the generator wants, NaN included (FLOAT_COND in arm64.mjs says why there are only these). | `{ e: "eq", ne: "ne", a: "gt", be: "le" }` | 39 |
+| `a64_starts` | `s p` | Part of the small string helpers section of this module. | `0` | 45 |
+| `a64_ends` | `s p` | Part of the small string helpers section of this module. | `0` | 52 |
+| `a64_tail` | `s n` | Part of the small string helpers section of this module. | `substr(s, n, length(s) - n)` | 59 |
+| `a64_is_word_char` | `c` | Part of the small string helpers section of this module. | `1` | 63 |
+| `a64_is_digits` | `s` | Part of the small string helpers section of this module. | `0` | 76 |
+| `a64_int` | `s` | "-12" -> -12 (fits in 32 bits) | `0` | 92 |
+| `a64_strip_comment` | `line` | Drop a "#" comment (at the start or after a space) outside a string. | `""` | 114 |
+| `a64_operands` | `s` | Split "a, b(c,d), e" on top-level commas; returns [count, op1, op2, ...]. | `out` | 148 |
+| `a64_reg` | `r` | "%rax" -> "x9"; "" when the register has no AArch64 home | `m[name]` | 183 |
+| `a64_half` | `r` | %eax and %ecx | `replace(a64_reg(replace(r, "%e", "%r")), "x", "w")` | 196 |
+| `a64_freg` | `r` | Part of the operands section of this module. | `m[name]` | 200 |
+| `a64_is_freg` | `r` | Part of the operands section of this module. | `0` | 209 |
+| `a64_is_reg` | `r` | Part of the operands section of this module. | `0` | 216 |
+| `a64_is_imm` | `r` | Part of the operands section of this module. | `0` | 233 |
+| `a64_rip` | `r` | "label(%rip)" -> "label", else "" | `""` | 245 |
+| `a64_mem` | `r` | "off(%base)" -> [1, off, "base"]; [0] when not that shape | `out` | 265 |
+| `a64_idx` | `r` | "off(%base,%index,scale)" or "off(,%index,scale)" > [1, off, "%base" or "", "index", shift] | `out` | 291 |
+| `a64_chunks` | `dec` | decimal text of any 64-bit value -> its four 16-bit chunks, low first | `ch` | 330 |
+| `a64_mov_imm` | `dst dec` | Part of the constants section of this module. | `"    mov " + dst + ", #0\n"` | 376 |
+| `a64_add_imm` | `dst src n` | Part of the constants section of this module. | `""` | 399 |
+| `a64_mem_op` | `op rt base off` | load ("ldr") or store ("str") at base+off | `"    ldur " + rt + ", [" + base + ", #" + str(off) + "]\n"` | 419 |
+| `a64_label_addr` | `dst label` | Part of the constants section of this module. | `"    adrp " + dst + ", " + label + "\n    add " + dst + ", " + dst + ", :lo12:" + label + ` | 432 |
+| `a64_is_runtime_call` | `name` | Part of the constants section of this module. | `0` | 436 |
+| `a64_is_label` | `line` | Part of the constants section of this module. | `0` | 446 |
+| `a64_movq` | `a b` | Part of the one instruction section of this module. | `"    fmov " + a64_reg(b) + ", " + a64_freg(a) + "\n"` | 464 |
+| `a64_insn` | `op a b st i` | Part of the one instruction section of this module. | `"    stp x29, x30, [x28, #-16]!\n"` | 511 |
+| `arm64_translate` | `x64` | Part of the the whole file section of this module. | _no explicit yield_ | 713 |
+
+#### `lang\native\codegen_x64.sdev`
 
 SDEV x86-64 Native Assembly Codegen — authored in SDEV. Emits System V AMD64 GNU Assembler (GAS/AT&T syntax) assembly for standalone Linux ELF binaries without libc. Supports integers, floats, strings, lists, tomes, functions, recursion, control flow, error handling, and host syscalls.
 
-10 functions.
+11 functions.
 
 | Function | Parameters | What it does | Returns | Line |
 | --- | --- | --- | --- | --- |
@@ -20169,10 +23723,11 @@ SDEV x86-64 Native Assembly Codegen — authored in SDEV. Emits System V AMD64 G
 | `x64_sign16` | `u` | Part of the x86-64 GAS Instruction Builders section of this module. | `u - 65536` | 149 |
 | `x64_sign32` | `b0 b1 b2 b3` | Part of the x86-64 GAS Instruction Builders section of this module. | `(b3 - 256) * 16777216 + b2 * 65536 + b1 * 256 + b0` | 156 |
 | `x64_extra_len` | `op` | Instruction length of an opcode in SDEV bytecode. | `9` | 168 |
-| `x64_extra_op` | `bc pc` | Floats are raw IEEE-754 bits in a 64-bit stack cell on the native track. | `"    subq $8, %r15\n    movq (%r15), %rcx\n    subq $8, %r15\n    movq (%r15), %rax\n    c` | 188 |
-| `x64_compile_bytecode` | `bc pool` | Part of the Pure-SDEV Bytecode -> x86-64 Native Assembly Compiler section of this module. | _no explicit yield_ | 296 |
+| `x64_divide` | `left at` | %rax by %rcx, or what is left over. The processor stops the program when it divides by 0, and when it divides the smallest number by -1, so these go round `idivq`: anything by 0 is 0, as on the VM. codegen-x64.mjs does the same (emitDivide). | `s + "    jz .Ldivzero_" + at + "\n    cqto\n    idivq %rcx\n    movq %rdx, %rax\n    jmp .` | 190 |
+| `x64_extra_op` | `bc pc` | Floats are raw IEEE-754 bits in a 64-bit stack cell on the native track. | `"    subq $8, %r15\n    movq (%r15), %rcx\n    subq $8, %r15\n    movq (%r15), %rax\n    c` | 199 |
+| `x64_compile_bytecode` | `bc pool` | Part of the Pure-SDEV Bytecode -> x86-64 Native Assembly Compiler section of this module. | _no explicit yield_ | 354 |
 
-#### `lang/native/link.sdev`
+#### `lang\native\link.sdev`
 
 SDEV Native ELF Linker Driver — authored in SDEV. Automates invoking the GNU Assembler (`as`) and Linker (`ld`) via host execution to assemble `.s` files and link them into static Linux ELF binaries.
 
@@ -20183,7 +23738,7 @@ SDEV Native ELF Linker Driver — authored in SDEV. Automates invoking the GNU A
 | `link_build_command` | `asm_path obj_path out_bin` | Computes and yields `cmd`. | `cmd` | 6 |
 | `link_assemble_and_link` | `asm_path obj_path out_bin` | Computes and yields `res`. | `res` | 11 |
 
-#### `lang/native/pe_x64.sdev`
+#### `lang\native\pe_x64.sdev`
 
 SDEV Native Backend: Windows x86-64 PE/COFF (.exe) Emitter (lang/native/pe_x64.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -20204,7 +23759,7 @@ SDEV Native Backend: Windows x86-64 PE/COFF (.exe) Emitter (lang/native/pe_x64.s
 | `pe_to_hex` | `buf` | Computes and yields `join(parts, "")`. | `join(parts, "")` | 293 |
 | `pe_write_exe` | `path msg_text exit_code` | Computes and yields `buf[0]`. | `buf[0]` | 308 |
 
-#### `lang/native/runtime_x64.sdev`
+#### `lang\native\runtime_x64.sdev`
 
 SDEV Linux x86-64 Runtime Generator — authored in SDEV. Generates the System V AMD64 assembly routines for startup, string output, integer decimal printing, heap allocation, and Linux syscall wrappers (sys_write, sys_read, sys_open, sys_exit) in pure SDEV.
 
@@ -20214,7 +23769,7 @@ SDEV Linux x86-64 Runtime Generator — authored in SDEV. Generates the System V
 | --- | --- | --- | --- | --- |
 | `x64_generate_runtime_asm` | _none_ | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 7 |
 
-#### `lang/paradigms/data.sdev`
+#### `lang\paradigms\data.sdev`
 
 SDEV Paradigms: Relational Tables & DataFrames — authored in SDEV.
 
@@ -20228,7 +23783,7 @@ SDEV Paradigms: Relational Tables & DataFrames — authored in SDEV.
 | `table_to_csv` | `tbl` | Computes and yields `out`. | `out` | 24 |
 | `table_to_markdown` | `tbl` | Computes and yields `out`. | `out` | 60 |
 
-#### `lang/paradigms/feature.sdev`
+#### `lang\paradigms\feature.sdev`
 
 SDEV Feature-Oriented Programming (FOP) Runtime & SPL Module (v2) — authored in pure SDEV. Provides composable feature objects, field/method registration, Software Product Line feature models (mandatory/optional/requires/excludes), and dynamic feature registries.
 
@@ -20254,7 +23809,7 @@ SDEV Feature-Oriented Programming (FOP) Runtime & SPL Module (v2) — authored i
 | `feature_disable_in` | `reg f_name` | Computes and yields `0`. | `0` | 265 |
 | `feature_is_enabled_in` | `reg f_name` | Computes and yields `_feat_list_has(reg["active"], f_name)`. | `_feat_list_has(reg["active"], f_name)` | 279 |
 
-#### `lang/paradigms/functional.sdev`
+#### `lang\paradigms\functional.sdev`
 
 SDEV Paradigms: Functional Programming & Algebraic Types — authored in SDEV.
 
@@ -20283,7 +23838,7 @@ SDEV Paradigms: Functional Programming & Algebraic Types — authored in SDEV.
 | `func_pipe3` | `x f g h` | Part of the Pattern Matching Helper section of this module. | `call h(r2)` | 109 |
 | `func_compose2` | `f g x` | Part of the Pattern Matching Helper section of this module. | `call f(r1)` | 115 |
 
-#### `lang/paradigms/hardware.sdev`
+#### `lang\paradigms\hardware.sdev`
 
 SDEV Paradigms: Hardware & Embedded Transpiler — authored in SDEV. Transpiles SDEV embedded code (board blocks, pin definitions, hardware loops) directly into canonical Arduino C++ (.ino) code in 100% pure SDEV.
 
@@ -20294,7 +23849,7 @@ SDEV Paradigms: Hardware & Embedded Transpiler — authored in SDEV. Transpiles 
 | `hw_transpile_board` | `board_id sdev_code` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 8 |
 | `hw_strip_spans` | `source spans_list` | Computes and yields `source`. | `source` | 78 |
 
-#### `lang/paradigms/systems.sdev`
+#### `lang\paradigms\systems.sdev`
 
 SDEV Paradigms: Systems Programming & Memory Arenas — authored in SDEV.
 
@@ -20316,7 +23871,7 @@ SDEV Paradigms: Systems Programming & Memory Arenas — authored in SDEV.
 | `struct_define` | `name size_bytes` | Computes and yields `{ name: name, size: size_bytes }`. | `{ name: name, size: size_bytes }` | 92 |
 | `struct_sizeof` | `s` | Computes and yields `s["size"]`. | `s["size"]` | 96 |
 
-#### `lang/parity/agent.sdev`
+#### `lang\parity\agent.sdev`
 
 sdev Parity Agent — written in sdev, runs on sdev Phase 0/1 of the v1 <-> v2 parity plan. The agent is the machine that keeps every sdev track honest: 1. loads the canonical registry (lang/parity/features.json), 2. loads the source of every track listed in that registry, 3. probes each track for each feature, 4. prints a gap report and writes lang/parity/report.json, 5. regenerates the parity matrix inside the documentation, between <!-- PARITY:BEGIN --> / <!-- PARITY:END --> markers, 6. reports how many `must` features are missing so CI can fail. Adding a track = one entry in the registry. The agent needs no change. Host builtins used: read_file, write_file.
 
@@ -20337,7 +23892,7 @@ sdev Parity Agent — written in sdev, runs on sdev Phase 0/1 of the v1 <-> v2 p
 | `sync_doc` | `path, block` | Rewrites the parity matrix block inside the parity documentation in place. | `0` | 266 |
 | `run_parity_agent` | `registry_path, doc_paths` | Entry point: audit, then write both the JSON report and the documentation. | `measure(report.must_missing)` | 283 |
 
-#### `lang/registry/registry.sdev`
+#### `lang\registry\registry.sdev`
 
 SDEV Self-Hosted Canonical API Registry & Diagnostic Catalogue (lang/registry/registry.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -20350,7 +23905,7 @@ SDEV Self-Hosted Canonical API Registry & Diagnostic Catalogue (lang/registry/re
 | `registry_explain_diagnostic` | `code_str` | Computes and yields `"SDEV001: Unbalanced or unclosed block delimiter (:: / ;; or if / end)."`. | `"SDEV001: Unbalanced or unclosed block delimiter (:: / ;; or if / end)."` | 58 |
 | `registry_damerau_levenshtein` | `a b` | Computes and yields `0`. | `0` | 109 |
 
-#### `lang/runtime/interp_cli.sdev`
+#### `lang\runtime\interp_cli.sdev`
 
 SDEV Zero-Host Self-Hosted Interpreter CLI & REPL Entry Point (lang/runtime/interp_cli.sdev) — Gap 8 Written in 100% pure SDEV v2. Compiles to Seed VM bytecode or standalone native x86-64 / PE binary so SDEV can directly interpret `.sdev` source files, one-liners, and stateful REPL sessions without any JS or Python host. Usage: sdev-vm lang/runtime/interp_cli.sdev <program.sdev> sdev-vm lang/runtime/interp_cli.sdev run <program.sdev> sdev-vm lang/runtime/interp_cli.sdev eval "set x to 6 * 7\nsay x" sdev-vm lang/runtime/interp_cli.sdev --trace <program.sdev> sdev-vm lang/runtime/interp_cli.sdev --max-steps 50000 <program.sdev> sdev-vm lang/runtime/interp_cli.sdev --repl [session.sdev]
 
@@ -20362,7 +23917,7 @@ SDEV Zero-Host Self-Hosted Interpreter CLI & REPL Entry Point (lang/runtime/inte
 | `cli_print_usage` | _none_ | Computes and yields `0`. | `0` | 69 |
 | `cli_run_repl_session` | `env session_src` | Computes and yields `0`. | `0` | 80 |
 
-#### `lang/runtime/interpreter.sdev`
+#### `lang\runtime\interpreter.sdev`
 
 SDEV Zero-Host Self-Hosted AST Interpreter & Stateful REPL Engine Written in 100% pure SDEV v2 — compiles cleanly on Seed VM and x86-64 native. Supports both Prism v2 and Classic v1 surfaces: - v2: set/to, say, if/else if/else/end, while/end, for each/in/end, to/with/end, return, break, continue, kind/extends/new/self, attempt/rescue/end, throw, make with ... end, pipe |> - v1: forge/be, x be v, speak, ponder/::/;;/otherwise, cycle/::/;;, iterate/through/::/;;, conjure/::/;;, yield, yeet, skip, yep/nope/void, essence/::/;;, me
 
@@ -20376,109 +23931,109 @@ SDEV Zero-Host Self-Hosted AST Interpreter & Stateful REPL Engine Written in 100
 | `ip_is_alpha` | `c` | Part of the Core String & Character Helpers section of this module. | `1` | 35 |
 | `ip_is_alnum` | `c` | Part of the Core String & Character Helpers section of this module. | `1` | 48 |
 | `ip_parse_int` | `s` | Part of the Core String & Character Helpers section of this module. | `0` | 55 |
-| `ip_dec_to_f` | `digits sc` | Decimal literal digits (no point) and digits-after-point -> f64. Exact (one correctly rounded division) while the digits fit in 2^53. | `acc / p` | 94 |
-| `ip_parse_float` | `s` | Text -> f64 for num(): optional sign, digits, optional fraction. | `fneg(f)` | 112 |
-| `ip_fmod` | `ab bb` | Exact fmod (JavaScript `%`): subtract the largest doubling of \|b\| that fits; each step is exact, so the remainder is too. Sign follows a. | `zero / zero` | 149 |
-| `ip_bn_new` | `cap` | Little-endian decimal bignums for the float printer: b[0] = digit count, b[1..] = digits (b[1] least significant). Sized by the caller. | `b` | 177 |
-| `ip_bn_set` | `b v` | Part of the Decimal Floats section of this module. | `b` | 183 |
-| `ip_bn_copy` | `dst src` | Part of the Decimal Floats section of this module. | `dst` | 194 |
-| `ip_bn_mul` | `b k` | b *= k in place (0 <= k < 2^27, so digit * k + carry stays in i32) | `b` | 206 |
-| `ip_bn_add` | `dst src` | Part of the Decimal Floats section of this module. | `dst` | 228 |
-| `ip_bn_sub` | `dst src` | dst -= src (requires dst >= src) | `dst` | 258 |
-| `ip_bn_cmp` | `a b` | Part of the Decimal Floats section of this module. | `1` | 284 |
-| `ip_fmt_float` | `x` | Shortest round-trip text for an f64 box, exactly as JavaScript's Number.prototype.toString prints it (the v1 TypeScript interpreter's output). The value M * 2^E and its rounding interval are computed exactly as decimal bignums scaled by 10^sc; the first digit count whose rounded-down or rounded-up candidate lies inside the interval wins, nearest first. | `"NaN"` | 309 |
-| `ip_fmt_digits` | `s n` | Lay out significant digits s with decimal exponent n (value = 0.s * 10^n) the way JavaScript's Number::toString does. | `out` | 491 |
-| `ip_vec_new` | `cap` | Part of the Growable Vector [arr, count] section of this module. | `v` | 529 |
-| `ip_vec_push` | `v item` | Part of the Growable Vector [arr, count] section of this module. | `v` | 539 |
-| `ip_vec_to_list` | `v` | Part of the Growable Vector [arr, count] section of this module. | `out` | 559 |
-| `ip_map_new` | _none_ | Part of the Ordered Tome Data [keys_vec, vals_vec] section of this module. | `m` | 573 |
-| `ip_map_find` | `m key` | Part of the Ordered Tome Data [keys_vec, vals_vec] section of this module. | `i` | 580 |
-| `ip_map_set` | `m key val` | Part of the Ordered Tome Data [keys_vec, vals_vec] section of this module. | `0` | 594 |
-| `ip_map_get` | `m key` | Part of the Ordered Tome Data [keys_vec, vals_vec] section of this module. | `0` | 607 |
-| `ip_val_nil` | _none_ | Part of the Runtime Tagged Values [tag, payload] section of this module. | `v` | 621 |
-| `ip_val_int` | `n` | Part of the Runtime Tagged Values [tag, payload] section of this module. | `v` | 628 |
-| `ip_val_float` | `f` | Part of the Runtime Tagged Values [tag, payload] section of this module. | `v` | 635 |
-| `ip_is_num` | `v` | Part of the Runtime Tagged Values [tag, payload] section of this module. | `1` | 642 |
-| `ip_num_box` | `v` | The f64 box behind a number value (ints are converted). | `v[1]` | 650 |
-| `ip_num_lt` | `a b` | Number-value helpers for builtins (int stays int unless a float is involved) | `a[1] < b[1]` | 658 |
-| `ip_num_add` | `a b` | Part of the Runtime Tagged Values [tag, payload] section of this module. | `ip_val_int(a[1] + b[1])` | 665 |
-| `ip_val_str` | `s` | Part of the Runtime Tagged Values [tag, payload] section of this module. | `v` | 672 |
-| `ip_val_bool` | `b` | Part of the Runtime Tagged Values [tag, payload] section of this module. | `v` | 679 |
-| `ip_val_list` | `vec` | Part of the Runtime Tagged Values [tag, payload] section of this module. | `v` | 690 |
-| `ip_val_tome` | `mp` | Part of the Runtime Tagged Values [tag, payload] section of this module. | `v` | 697 |
-| `ip_truthy` | `v` | Part of the Runtime Tagged Values [tag, payload] section of this module. | `0` | 704 |
-| `ip_typeof_str` | `v` | Part of the Runtime Tagged Values [tag, payload] section of this module. | `"nothing"` | 741 |
-| `ip_val_str_repr` | `v in_col` | Part of the Runtime Tagged Values [tag, payload] section of this module. | `"nothing"` | 773 |
-| `ip_stringify` | `v` | Computes and yields `ip_val_str_repr(v, 0)`. | `ip_val_str_repr(v, 0)` | 847 |
-| `ip_val_eq` | `a b` | Computes and yields `1`. | `1` | 851 |
-| `ip_scope_new` | `parent is_global` | Part of the Lexical Scope Chain [map, parent_or_0, is_global] section of this module. | `sc` | 900 |
-| `ip_scope_define` | `sc name val` | Part of the Lexical Scope Chain [map, parent_or_0, is_global] section of this module. | `0` | 908 |
-| `ip_scope_assign` | `sc name val mode` | mode 0 = v2 `set`: update in current or enclosing non-global closure scope, else define in sc mode 1 = v1 `forge`: define/update in current scope sc mode 2 = v1 `be` / aug: update in any enclosing scope (including global), else define in sc | `0` | 916 |
-| `ip_scope_lookup` | `sc name` | Part of the Lexical Scope Chain [map, parent_or_0, is_global] section of this module. | `got` | 940 |
-| `ip_mk_tok` | `kind txt num line` | Part of the Lexer section of this module. | `t` | 956 |
-| `ip_two_char_op` | `c1 c2` | Part of the Lexer section of this module. | `s` | 965 |
-| `ip_lex` | `src err_box` | Part of the Lexer section of this module. | _no explicit yield_ | 979 |
-| `ip_p_cur` | `p` | Part of the Parser State & Helpers section of this module. | `arr[p[1] - 1]` | 1122 |
-| `ip_p_peek` | `p off` | Part of the Parser State & Helpers section of this module. | `arr[p[1] - 1]` | 1131 |
-| `ip_p_err` | `p msg` | Part of the Parser State & Helpers section of this module. | `0` | 1140 |
-| `ip_p_skip_nl` | `p` | Part of the Parser State & Helpers section of this module. | `0` | 1148 |
-| `ip_p_is_word` | `p w` | Part of the Parser State & Helpers section of this module. | `1` | 1160 |
-| `ip_p_word_in` | `p pat` | Part of the Parser State & Helpers section of this module. | `1` | 1168 |
-| `ip_p_is_op` | `p op` | Part of the Parser State & Helpers section of this module. | `1` | 1176 |
-| `ip_p_eat_block_open` | `p` | Part of the Parser State & Helpers section of this module. | `0` | 1184 |
-| `ip_p_expect_end` | `p` | Part of the Parser State & Helpers section of this module. | `1` | 1192 |
-| `ip_nd2` | `kind line a` | Part of the Parser State & Helpers section of this module. | `nd` | 1202 |
-| `ip_nd3` | `kind line a b` | Part of the Parser State & Helpers section of this module. | `nd` | 1211 |
-| `ip_nd4` | `kind line a b c` | Part of the Parser State & Helpers section of this module. | `nd` | 1221 |
-| `ip_norm_self` | `name` | Part of the Parser State & Helpers section of this module. | `"self"` | 1231 |
-| `ip_parse_arg_list` | `p` | Part of the Expression Parser section of this module. | `ip_vec_to_list(args)` | 1240 |
-| `ip_parse_params_decl` | `p` | Part of the Expression Parser section of this module. | `ip_vec_to_list(params)` | 1270 |
-| `ip_parse_primary` | `p` | Part of the Expression Parser section of this module. | `ip_nd2(1, ln, t[2])` | 1321 |
-| `ip_vec_to_list_node` | `ln items` | Computes and yields `ip_nd2(6, ln, ip_vec_to_list(items))`. | `ip_nd2(6, ln, ip_vec_to_list(items))` | 1509 |
-| `ip_parse_postfix` | `p` | Computes and yields `expr`. | `expr` | 1513 |
-| `ip_parse_unary` | `p` | Computes and yields `ip_nd3(8, t[3], "-", ip_parse_unary(p))`. | `ip_nd3(8, t[3], "-", ip_parse_unary(p))` | 1548 |
-| `ip_parse_mul` | `p` | Computes and yields `left`. | `left` | 1561 |
-| `ip_parse_add` | `p` | Computes and yields `left`. | `left` | 1578 |
-| `ip_parse_cmp` | `p` | Computes and yields `left`. | `left` | 1595 |
-| `ip_parse_not` | `p` | Computes and yields `ip_nd3(8, t[3], "not", ip_parse_not(p))`. | `ip_nd3(8, t[3], "not", ip_parse_not(p))` | 1632 |
-| `ip_parse_and` | `p` | Computes and yields `left`. | `left` | 1641 |
-| `ip_parse_or` | `p` | Computes and yields `left`. | `left` | 1657 |
-| `ip_parse_expr` | `p` | Computes and yields `left`. | `left` | 1673 |
-| `ip_is_block_stop` | `p` | Part of the Statement & Block Parser section of this module. | `1` | 1694 |
-| `ip_parse_block` | `p` | Part of the Statement & Block Parser section of this module. | `ip_nd2(20, start_ln, ip_vec_to_list(stmts))` | 1708 |
-| `ip_make_assign_node` | `ln lhs rhs mode p` | Part of the Statement & Block Parser section of this module. | `ip_nd4(21, ln, lhs[2], rhs, mode)` | 1726 |
-| `ip_parse_if_chain` | `p` | Part of the Statement & Block Parser section of this module. | `ip_nd4(25, ln, cond, then_blk, else_nd)` | 1741 |
-| `ip_parse_else_tail` | `p` | Part of the Statement & Block Parser section of this module. | `ip_parse_if_chain(p)` | 1775 |
-| `ip_parse_fn_decl` | `p` | Part of the Statement & Block Parser section of this module. | `ip_nd2(4, ln, 0)` | 1789 |
-| `ip_parse_class_decl` | `p` | Part of the Statement & Block Parser section of this module. | `ip_nd2(4, ln, 0)` | 1806 |
-| `ip_parse_stmt` | `p` | Part of the Statement & Block Parser section of this module. | `ip_make_assign_node(ln, lhs, rhs, 0, p)` | 1854 |
-| `ip_parse_program` | `src err_box` | Computes and yields `0`. | `0` | 2021 |
-| `interp_new_env` | _none_ | Part of the Runtime Environment & Step/Trace Engine section of this module. | `env` | 2069 |
-| `interp_set_max_steps` | `env limit` | Part of the Runtime Environment & Step/Trace Engine section of this module. | `0` | 2084 |
-| `interp_get_steps` | `env` | Part of the Runtime Environment & Step/Trace Engine section of this module. | `env[3]` | 2089 |
-| `ip_raise` | `env msg line` | Part of the Runtime Environment & Step/Trace Engine section of this module. | `ip_val_nil()` | 2093 |
-| `ip_tick` | `env line` | Part of the Runtime Environment & Step/Trace Engine section of this module. | `0` | 2103 |
-| `ip_trace_log` | `env line text` | Part of the Runtime Environment & Step/Trace Engine section of this module. | `0` | 2119 |
-| `ip_emit_out` | `env text` | Part of the Runtime Environment & Step/Trace Engine section of this module. | `0` | 2127 |
-| `ip_is_builtin_name` | `name` | Part of the Standard Built-in Functions section of this module. | `ip_in_words(tbl, name)` | 2134 |
-| `ip_call_builtin` | `env name args line` | Part of the Standard Built-in Functions section of this module. | `ip_val_nil()` | 2139 |
-| `ip_concat_lists` | `la lb` | Computes and yields `ip_val_list(out_v)`. | `ip_val_list(out_v)` | 2612 |
-| `ip_class_find_method` | `cls_val mname` | Part of the Class Method Lookup & Invocation section of this module. | `fn_v` | 2633 |
-| `ip_invoke_fn` | `env fn_val self_or_0 args line` | Part of the Class Method Lookup & Invocation section of this module. | `ret_v` | 2647 |
-| `ip_instantiate` | `env cls_val args line` | Part of the Class Method Lookup & Invocation section of this module. | `inst_v` | 2692 |
-| `ip_call_value` | `env callee args line` | Part of the Class Method Lookup & Invocation section of this module. | `ip_val_nil()` | 2710 |
-| `ip_eval_args` | `env sc arg_nodes` | Part of the Tree-Walking Expression Evaluator section of this module. | `out` | 2733 |
-| `ip_eval_binary` | `env sc op lnode rnode line` | Part of the Tree-Walking Expression Evaluator section of this module. | `ip_val_bool(0)` | 2747 |
-| `ip_float_binop` | `env op lv rv line` | Arithmetic and comparison with at least one float operand (the other may be an int). na/nb hold -a/-b so the v2 compiler emits float opcodes: a+b = -(na+nb), a-b = -(na-nb), a*b = na*nb, a/b = na/nb, a<b = nb<na. | `ip_val_float(fneg(na + nb))` | 2882 |
-| `ip_str_cmp` | `a b` | Part of the Tree-Walking Expression Evaluator section of this module. | `0 - 1` | 2927 |
-| `ip_eval` | `env sc nd` | Computes and yields `ip_val_nil()`. | `ip_val_nil()` | 2955 |
-| `ip_exec_block` | `env sc blk_nd` | Part of the Tree-Walking Statement Executor section of this module. | `0` | 3242 |
-| `ip_exec_stmt` | `env sc nd` | Part of the Tree-Walking Statement Executor section of this module. | `0` | 3256 |
-| `interp_eval_in` | `env source` | Part of the Public Interpreter & REPL APIs section of this module. | `res_err` | 3592 |
-| `interp_run` | `source` | Part of the Public Interpreter & REPL APIs section of this module. | `interp_eval_in(env, source)` | 3639 |
-| `interp_trace` | `source` | Part of the Public Interpreter & REPL APIs section of this module. | `tres` | 3644 |
+| `ip_exponent_end` | `src j` | Where the exponent of a number ends (`1.5e3`, `2E-7`) when one starts at j; j when none does. | `j` | 93 |
+| `ip_parse_float` | `s` | Text -> f64 for num(): optional sign, digits, optional fraction and exponent. | `num(concat(s, ""))` | 125 |
+| `ip_fmod` | `ab bb` | Exact fmod (JavaScript `%`): subtract the largest doubling of \|b\| that fits; each step is exact, so the remainder is too. Sign follows a. | `zero / zero` | 131 |
+| `ip_bn_new` | `cap` | Little-endian decimal bignums for the float printer: b[0] = digit count, b[1..] = digits (b[1] least significant). Sized by the caller. | `b` | 159 |
+| `ip_bn_set` | `b v` | Part of the Decimal Floats section of this module. | `b` | 165 |
+| `ip_bn_copy` | `dst src` | Part of the Decimal Floats section of this module. | `dst` | 176 |
+| `ip_bn_mul` | `b k` | b *= k in place (0 <= k < 2^27, so digit * k + carry stays in i32) | `b` | 188 |
+| `ip_bn_add` | `dst src` | Part of the Decimal Floats section of this module. | `dst` | 210 |
+| `ip_bn_sub` | `dst src` | dst -= src (requires dst >= src) | `dst` | 240 |
+| `ip_bn_cmp` | `a b` | Part of the Decimal Floats section of this module. | `1` | 266 |
+| `ip_fmt_float` | `x` | Shortest round-trip text for an f64 box, exactly as JavaScript's Number.prototype.toString prints it (the v1 TypeScript interpreter's output). The value M * 2^E and its rounding interval are computed exactly as decimal bignums scaled by 10^sc; the first digit count whose rounded-down or rounded-up candidate lies inside the interval wins, nearest first. | `"NaN"` | 291 |
+| `ip_fmt_digits` | `s n` | Lay out significant digits s with decimal exponent n (value = 0.s * 10^n) the way JavaScript's Number::toString does. | `out` | 473 |
+| `ip_vec_new` | `cap` | Part of the Growable Vector [arr, count] section of this module. | `v` | 511 |
+| `ip_vec_push` | `v item` | Part of the Growable Vector [arr, count] section of this module. | `v` | 521 |
+| `ip_vec_to_list` | `v` | Part of the Growable Vector [arr, count] section of this module. | `out` | 541 |
+| `ip_map_new` | _none_ | Part of the Ordered Tome Data [keys_vec, vals_vec] section of this module. | `m` | 555 |
+| `ip_map_find` | `m key` | Part of the Ordered Tome Data [keys_vec, vals_vec] section of this module. | `i` | 562 |
+| `ip_map_set` | `m key val` | Part of the Ordered Tome Data [keys_vec, vals_vec] section of this module. | `0` | 576 |
+| `ip_map_get` | `m key` | Part of the Ordered Tome Data [keys_vec, vals_vec] section of this module. | `0` | 589 |
+| `ip_val_nil` | _none_ | Part of the Runtime Tagged Values [tag, payload] section of this module. | `v` | 603 |
+| `ip_val_int` | `n` | Part of the Runtime Tagged Values [tag, payload] section of this module. | `v` | 610 |
+| `ip_val_float` | `f` | Part of the Runtime Tagged Values [tag, payload] section of this module. | `v` | 617 |
+| `ip_is_num` | `v` | Part of the Runtime Tagged Values [tag, payload] section of this module. | `1` | 624 |
+| `ip_num_box` | `v` | The f64 box behind a number value (ints are converted). | `v[1]` | 632 |
+| `ip_num_lt` | `a b` | Number-value helpers for builtins (int stays int unless a float is involved) | `a[1] < b[1]` | 640 |
+| `ip_num_add` | `a b` | Part of the Runtime Tagged Values [tag, payload] section of this module. | `ip_val_int(a[1] + b[1])` | 647 |
+| `ip_val_str` | `s` | Part of the Runtime Tagged Values [tag, payload] section of this module. | `v` | 654 |
+| `ip_val_bool` | `b` | Part of the Runtime Tagged Values [tag, payload] section of this module. | `v` | 661 |
+| `ip_val_list` | `vec` | Part of the Runtime Tagged Values [tag, payload] section of this module. | `v` | 672 |
+| `ip_val_tome` | `mp` | Part of the Runtime Tagged Values [tag, payload] section of this module. | `v` | 679 |
+| `ip_truthy` | `v` | Part of the Runtime Tagged Values [tag, payload] section of this module. | `0` | 686 |
+| `ip_typeof_str` | `v` | Part of the Runtime Tagged Values [tag, payload] section of this module. | `"nothing"` | 723 |
+| `ip_val_str_repr` | `v in_col` | Part of the Runtime Tagged Values [tag, payload] section of this module. | `"nothing"` | 755 |
+| `ip_stringify` | `v` | Computes and yields `ip_val_str_repr(v, 0)`. | `ip_val_str_repr(v, 0)` | 829 |
+| `ip_val_eq` | `a b` | Computes and yields `1`. | `1` | 833 |
+| `ip_scope_new` | `parent is_global` | Part of the Lexical Scope Chain [map, parent_or_0, is_global] section of this module. | `sc` | 882 |
+| `ip_scope_define` | `sc name val` | Part of the Lexical Scope Chain [map, parent_or_0, is_global] section of this module. | `0` | 890 |
+| `ip_scope_assign` | `sc name val mode` | mode 0 = v2 `set`: update in current or enclosing non-global closure scope, else define in sc mode 1 = v1 `forge`: define/update in current scope sc mode 2 = v1 `be` / aug: update in any enclosing scope (including global), else define in sc | `0` | 898 |
+| `ip_scope_lookup` | `sc name` | Part of the Lexical Scope Chain [map, parent_or_0, is_global] section of this module. | `got` | 922 |
+| `ip_mk_tok` | `kind txt num line` | Part of the Lexer section of this module. | `t` | 938 |
+| `ip_two_char_op` | `c1 c2` | Part of the Lexer section of this module. | `s` | 947 |
+| `ip_lex` | `src err_box` | Part of the Lexer section of this module. | _no explicit yield_ | 961 |
+| `ip_p_cur` | `p` | Part of the Parser State & Helpers section of this module. | `arr[p[1] - 1]` | 1113 |
+| `ip_p_peek` | `p off` | Part of the Parser State & Helpers section of this module. | `arr[p[1] - 1]` | 1122 |
+| `ip_p_err` | `p msg` | Part of the Parser State & Helpers section of this module. | `0` | 1131 |
+| `ip_p_skip_nl` | `p` | Part of the Parser State & Helpers section of this module. | `0` | 1139 |
+| `ip_p_is_word` | `p w` | Part of the Parser State & Helpers section of this module. | `1` | 1151 |
+| `ip_p_word_in` | `p pat` | Part of the Parser State & Helpers section of this module. | `1` | 1159 |
+| `ip_p_is_op` | `p op` | Part of the Parser State & Helpers section of this module. | `1` | 1167 |
+| `ip_p_eat_block_open` | `p` | Part of the Parser State & Helpers section of this module. | `0` | 1175 |
+| `ip_p_expect_end` | `p` | Part of the Parser State & Helpers section of this module. | `1` | 1183 |
+| `ip_nd2` | `kind line a` | Part of the Parser State & Helpers section of this module. | `nd` | 1193 |
+| `ip_nd3` | `kind line a b` | Part of the Parser State & Helpers section of this module. | `nd` | 1202 |
+| `ip_nd4` | `kind line a b c` | Part of the Parser State & Helpers section of this module. | `nd` | 1212 |
+| `ip_norm_self` | `name` | Part of the Parser State & Helpers section of this module. | `"self"` | 1222 |
+| `ip_parse_arg_list` | `p` | Part of the Expression Parser section of this module. | `ip_vec_to_list(args)` | 1231 |
+| `ip_parse_params_decl` | `p` | Part of the Expression Parser section of this module. | `ip_vec_to_list(params)` | 1261 |
+| `ip_parse_primary` | `p` | Part of the Expression Parser section of this module. | `ip_nd2(1, ln, t[2])` | 1312 |
+| `ip_vec_to_list_node` | `ln items` | Computes and yields `ip_nd2(6, ln, ip_vec_to_list(items))`. | `ip_nd2(6, ln, ip_vec_to_list(items))` | 1500 |
+| `ip_parse_postfix` | `p` | Computes and yields `expr`. | `expr` | 1504 |
+| `ip_parse_unary` | `p` | Computes and yields `ip_nd3(8, t[3], "-", ip_parse_unary(p))`. | `ip_nd3(8, t[3], "-", ip_parse_unary(p))` | 1539 |
+| `ip_parse_mul` | `p` | Computes and yields `left`. | `left` | 1552 |
+| `ip_parse_add` | `p` | Computes and yields `left`. | `left` | 1569 |
+| `ip_parse_cmp` | `p` | Computes and yields `left`. | `left` | 1586 |
+| `ip_parse_not` | `p` | Computes and yields `ip_nd3(8, t[3], "not", ip_parse_not(p))`. | `ip_nd3(8, t[3], "not", ip_parse_not(p))` | 1623 |
+| `ip_parse_and` | `p` | Computes and yields `left`. | `left` | 1632 |
+| `ip_parse_or` | `p` | Computes and yields `left`. | `left` | 1648 |
+| `ip_parse_expr` | `p` | Computes and yields `left`. | `left` | 1664 |
+| `ip_is_block_stop` | `p` | Part of the Statement & Block Parser section of this module. | `1` | 1685 |
+| `ip_parse_block` | `p` | Part of the Statement & Block Parser section of this module. | `ip_nd2(20, start_ln, ip_vec_to_list(stmts))` | 1699 |
+| `ip_make_assign_node` | `ln lhs rhs mode p` | Part of the Statement & Block Parser section of this module. | `ip_nd4(21, ln, lhs[2], rhs, mode)` | 1717 |
+| `ip_parse_if_chain` | `p` | Part of the Statement & Block Parser section of this module. | `ip_nd4(25, ln, cond, then_blk, else_nd)` | 1732 |
+| `ip_parse_else_tail` | `p` | Part of the Statement & Block Parser section of this module. | `ip_parse_if_chain(p)` | 1766 |
+| `ip_parse_fn_decl` | `p` | Part of the Statement & Block Parser section of this module. | `ip_nd2(4, ln, 0)` | 1780 |
+| `ip_parse_class_decl` | `p` | Part of the Statement & Block Parser section of this module. | `ip_nd2(4, ln, 0)` | 1797 |
+| `ip_parse_stmt` | `p` | Part of the Statement & Block Parser section of this module. | `ip_make_assign_node(ln, lhs, rhs, 0, p)` | 1845 |
+| `ip_parse_program` | `src err_box` | Computes and yields `0`. | `0` | 2012 |
+| `interp_new_env` | _none_ | Part of the Runtime Environment & Step/Trace Engine section of this module. | `env` | 2060 |
+| `interp_set_max_steps` | `env limit` | Part of the Runtime Environment & Step/Trace Engine section of this module. | `0` | 2075 |
+| `interp_get_steps` | `env` | Part of the Runtime Environment & Step/Trace Engine section of this module. | `env[3]` | 2080 |
+| `ip_raise` | `env msg line` | Part of the Runtime Environment & Step/Trace Engine section of this module. | `ip_val_nil()` | 2084 |
+| `ip_tick` | `env line` | Part of the Runtime Environment & Step/Trace Engine section of this module. | `0` | 2094 |
+| `ip_trace_log` | `env line text` | Part of the Runtime Environment & Step/Trace Engine section of this module. | `0` | 2110 |
+| `ip_emit_out` | `env text` | Part of the Runtime Environment & Step/Trace Engine section of this module. | `0` | 2118 |
+| `ip_is_builtin_name` | `name` | Part of the Standard Built-in Functions section of this module. | `ip_in_words(tbl, name)` | 2125 |
+| `ip_call_builtin` | `env name args line` | Part of the Standard Built-in Functions section of this module. | `ip_val_nil()` | 2130 |
+| `ip_concat_lists` | `la lb` | Computes and yields `ip_val_list(out_v)`. | `ip_val_list(out_v)` | 2603 |
+| `ip_class_find_method` | `cls_val mname` | Part of the Class Method Lookup & Invocation section of this module. | `fn_v` | 2624 |
+| `ip_invoke_fn` | `env fn_val self_or_0 args line` | Part of the Class Method Lookup & Invocation section of this module. | `ret_v` | 2638 |
+| `ip_instantiate` | `env cls_val args line` | Part of the Class Method Lookup & Invocation section of this module. | `inst_v` | 2683 |
+| `ip_call_value` | `env callee args line` | Part of the Class Method Lookup & Invocation section of this module. | `ip_val_nil()` | 2701 |
+| `ip_eval_args` | `env sc arg_nodes` | Part of the Tree-Walking Expression Evaluator section of this module. | `out` | 2724 |
+| `ip_eval_binary` | `env sc op lnode rnode line` | Part of the Tree-Walking Expression Evaluator section of this module. | `ip_val_bool(0)` | 2738 |
+| `ip_float_binop` | `env op lv rv line` | Arithmetic and comparison with at least one float operand (the other may be an int). na/nb hold -a/-b so the v2 compiler emits float opcodes: a+b = -(na+nb), a-b = -(na-nb), a*b = na*nb, a/b = na/nb, a<b = nb<na. | `ip_val_float(fneg(na + nb))` | 2873 |
+| `ip_str_cmp` | `a b` | Part of the Tree-Walking Expression Evaluator section of this module. | `0 - 1` | 2918 |
+| `ip_eval` | `env sc nd` | Computes and yields `ip_val_nil()`. | `ip_val_nil()` | 2946 |
+| `ip_exec_block` | `env sc blk_nd` | Part of the Tree-Walking Statement Executor section of this module. | `0` | 3233 |
+| `ip_exec_stmt` | `env sc nd` | Part of the Tree-Walking Statement Executor section of this module. | `0` | 3247 |
+| `interp_eval_in` | `env source` | Part of the Public Interpreter & REPL APIs section of this module. | `res_err` | 3583 |
+| `interp_run` | `source` | Part of the Public Interpreter & REPL APIs section of this module. | `interp_eval_in(env, source)` | 3630 |
+| `interp_trace` | `source` | Part of the Public Interpreter & REPL APIs section of this module. | `tres` | 3635 |
 
-#### `lang/runtime/kernel.sdev`
+#### `lang\runtime\kernel.sdev`
 
 SDEV Virtual OS Kernel — authored in SDEV. Provides an in-memory Virtual Filesystem (VFS), process table and scheduler, inter-process pipes, environment store, and unified system call dispatcher in 100% pure SDEV.
 
@@ -20501,7 +24056,7 @@ SDEV Virtual OS Kernel — authored in SDEV. Provides an in-memory Virtual Files
 | `kernel_getenv` | `k key` | Part of the Environment Variables section of this module. | `env[key]` | 154 |
 | `kernel_syscall` | `k sysno arg1 arg2` | Part of the Unified System Call Dispatcher section of this module. | `vfs_read(k, arg1)` | 173 |
 
-#### `lang/runtime/notebook.sdev`
+#### `lang\runtime\notebook.sdev`
 
 SDEV Runtime: Interactive Notebook, Benchmark & Live Collab Engine (lang/runtime/notebook.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -20520,10 +24075,10 @@ SDEV Runtime: Interactive Notebook, Benchmark & Live Collab Engine (lang/runtime
 | `nb_push_list` | `xs val` | Computes and yields `out`. | `out` | 129 |
 | `nb_parse_cells` | `md_src` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 141 |
 | `bench_compute` | `samples_ms` | Computes and yields `[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 1]`. | `[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 1]` | 205 |
-| `crdt_str_gt` | `a b` | Computes and yields `1`. | `1` | 263 |
-| `crdt_should_accept` | `local_clock local_peer local_content rem_clock rem_peer rem_content force_accept` | Computes and yields `[1, next_clock + 1]`. | `[1, next_clock + 1]` | 288 |
+| `crdt_str_gt` | `a b` | Computes and yields `1`. | `1` | 265 |
+| `crdt_should_accept` | `local_clock local_peer local_content rem_clock rem_peer rem_content force_accept` | Computes and yields `[1, next_clock + 1]`. | `[1, next_clock + 1]` | 290 |
 
-#### `lang/runtime/vm.sdev`
+#### `lang\runtime\vm.sdev`
 
 SDEV Bytecode Virtual Machine — authored in SDEV. A complete stack-based bytecode Virtual Machine and disassembler written in 100% pure SDEV. Implements the SDEV seed VM instruction set with operand stack, call frames, globals, and string pool lookup.
 
@@ -20544,7 +24099,7 @@ SDEV Bytecode Virtual Machine — authored in SDEV. A complete stack-based bytec
 | `vm_run` | `vm max_steps` | Part of the Run Until Termination section of this module. | `vm["output"]` | 566 |
 | `vm_from_driver_stream` | `stream_text` | Parse the integer-per-line stream produced by lang/compiler/driver.sdev (`<bc_len>\n<byte>...\n<pool_len>\n<byte>...`) into a ready-to-run VM. | `vm_create(mklist(0), mklist(0))` | 581 |
 
-#### `lang/runtime/wasi.sdev`
+#### `lang\runtime\wasi.sdev`
 
 SDEV Runtime: WASI Component Model Binary Emitter (lang/runtime/wasi.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -20563,7 +24118,7 @@ SDEV Runtime: WASI Component Model Binary Emitter (lang/runtime/wasi.sdev) Autho
 | `wasi_binding_rust` | `sample_fn sample_args rust_param_types` | Computes and yields `out`. | `out` | 156 |
 | `wasi_binding_go` | `world_name sample_fn sample_args` | Computes and yields `out`. | `out` | 173 |
 
-#### `lang/server/edge_functions.sdev`
+#### `lang\server\edge_functions.sdev`
 
 SDEV Cloud Edge Functions & AI Provider Router (sdev-zero/lang/server/edge_functions.sdev) 100% Pure SDEV port of supabase/functions/_shared/ai.ts, auth.ts, sdev-agent, sdev-fix, sdev-chat, draft-dialect, translate-code & compile-firmware
 
@@ -20576,11 +24131,312 @@ SDEV Cloud Edge Functions & AI Provider Router (sdev-zero/lang/server/edge_funct
 | `edge_sdev_fix_handler` | `broken_code` | Computes and yields `{`. | `{` | 50 |
 | `edge_compile_firmware_handler` | `board_id sdev_code` | Computes and yields `{`. | `{` | 59 |
 
-#### `lang/stdlib/ffi.sdev`
+#### `lang\stdlib\classic.sdev`
+
+v1's functions for classic programs that use records, tasks, tests and the rest of the extended syntax. Such a program is compiled (see lang/stdlib/v2/classic.sdev), so v1's interpreter and its built-in functions are not there; these take their place and do the same. A program gets only the ones it uses. Inside this file a name always means the function here, never one of the program's own. `_fx_dy_…` are the functions of lang/stdlib/v2/classic.sdev. After a change run `node scripts/embed-extended.mjs`; `npm run test:classic` compares each with v1.
+
+292 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `speak` | `*values` | ── output ────────────────────────────────────────────────────────────── | _no explicit yield_ | 11 |
+| `say` | `*values` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 12 |
+| `print` | `*values` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 13 |
+| `println` | `*values` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 14 |
+| `whisper` | `*values` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 15 |
+| `shout` | `*values` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 16 |
+| `essence` | `v` | ── kinds ─────────────────────────────────────────────────────────────── | _no explicit yield_ | 19 |
+| `gettype` | `v` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 20 |
+| `typeof` | `v` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 21 |
+| `isNum` | `v` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 22 |
+| `isText` | `v` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 23 |
+| `isList` | `v` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 24 |
+| `isTome` | `v` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 25 |
+| `isTruth` | `v` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 26 |
+| `isVoid` | `v` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 27 |
+| `isFunc` | `v` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 28 |
+| `str` | `v` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 29 |
+| `morph` | `v, type: text` | Computes and yields `n`. | `n` | 30 |
+| `int` | `v` | Computes and yields `n < 0 ~ elevate(n) : ground(n)`. | `n < 0 ~ elevate(n) : ground(n)` | 40 |
+| `num` | `v` | Computes and yields `n`. | `n` | 48 |
+| `parseNum` | `s: text, base be 0` | Computes and yields `n`. | `n` | 57 |
+| `measure` | `v` | ── how much is in it ─────────────────────────────────────────────────── | _no explicit yield_ | 64 |
+| `len` | `v` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 71 |
+| `length` | `v` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 72 |
+| `upper` | `s: text` | ── texts ─────────────────────────────────────────────────────────────── | _no explicit yield_ | 75 |
+| `lower` | `s: text` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 76 |
+| `trim` | `s: text` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 77 |
+| `trimLeft` | `s: text` | Computes and yields `_fx_dy_piece(s, i, n)`. | `_fx_dy_piece(s, i, n)` | 78 |
+| `trimRight` | `s: text` | Computes and yields `_fx_dy_piece(s, 0, n)`. | `_fx_dy_piece(s, 0, n)` | 84 |
+| `blank` | `c: number` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 89 |
+| `contains` | `v, x` | Computes and yields `indexOf(v, x) >= 0`. | `indexOf(v, x) >= 0` | 90 |
+| `indexOf` | `v, x` | Computes and yields `-1`. | `-1` | 97 |
+| `locate` | `v, x` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 111 |
+| `position` | `xs, x` | Computes and yields `-1`. | `-1` | 112 |
+| `lastIndexOf` | `v, x` | Computes and yields `-1`. | `-1` | 120 |
+| `find_from` | `s: text, x: text, from_ be 0` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 139 |
+| `find_last` | `s: text, x: text` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 140 |
+| `replace` | `s: text, a: text, b: text` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 141 |
+| `shatter` | `s: text, sep: text` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 142 |
+| `weave` | `xs, sep: text` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 143 |
+| `startswith` | `s: text, x: text` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 144 |
+| `starts` | `s: text, x: text` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 145 |
+| `endswith` | `s: text, x: text` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 146 |
+| `ends` | `s: text, x: text` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 147 |
+| `repeat` | `s: text, n` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 148 |
+| `padleft` | `s: text, width, pad be " "` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 149 |
+| `padright` | `s: text, width, pad be " "` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 150 |
+| `padLeft` | `s: text, width, pad be " "` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 151 |
+| `padRight` | `s: text, width, pad be " "` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 152 |
+| `padding` | `n, pad: text` | Computes and yields `_fx_dy_piece(_fx_dy_repeat(pad, elevate(n / measure(pad))), 0, ground(n))`. | `_fx_dy_piece(_fx_dy_repeat(pad, elevate(n / measure(pad))), 0, ground(n))` | 153 |
+| `center` | `s: text, width, pad be " "` | Computes and yields `_fx_dy_repeat(_fx_dy_plain_text(pad), left) + s + _fx_dy_repeat(_fx_dy_plain_text(pad), el`. | `_fx_dy_repeat(_fx_dy_plain_text(pad), left) + s + _fx_dy_repeat(_fx_dy_plain_text(pad), el` | 157 |
+| `charAt` | `s: text, i` | Computes and yields `at < 0 either at >= measure(s) ~ "" : _fx_dy_piece(s, at, at + 1)`. | `at < 0 either at >= measure(s) ~ "" : _fx_dy_piece(s, at, at + 1)` | 163 |
+| `char_at` | `s: text, i` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 167 |
+| `code_at` | `s: text, i` | Computes and yields `c`. | `c` | 168 |
+| `ord` | `s: text, i be 0` | Computes and yields `c < 0 ~ 0 : c`. | `c < 0 ~ 0 : c` | 173 |
+| `chr` | `n: number` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 178 |
+| `chars` | `s: text` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 179 |
+| `lines` | `s: text` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 180 |
+| `unlines` | `xs` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 181 |
+| `words` | `s: text` | Computes and yields `out`. | `out` | 182 |
+| `format` | `template: text, *values` | Computes and yields `out`. | `out` | 199 |
+| `capitalize` | `s: text` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 219 |
+| `title` | `s: text` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 220 |
+| `isUpper` | `s: text` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 221 |
+| `isLower` | `s: text` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 222 |
+| `only` | `s: text, digits: truth, letters: truth` | Computes and yields `yep`. | `yep` | 223 |
+| `isDigit` | `s: text` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 234 |
+| `is_digit` | `s: text` | True when the byte at the given index is an ASCII digit 0-9. | _no explicit yield_ | 235 |
+| `isAlpha` | `s: text` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 236 |
+| `isAlphaNum` | `s: text` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 237 |
+| `isSpace` | `s: text` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 238 |
+| `is_space` | `s: text` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 239 |
+| `quote_text` | `s: text` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 240 |
+| `base64encode` | `s: text` | Computes and yields `out`. | `out` | 241 |
+| `byte_at` | `s: text, i` | Computes and yields `c`. | `c` | 256 |
+| `base64decode` | `s: text` | Computes and yields `out`. | `out` | 261 |
+| `hash` | `v` | Computes and yields `h`. | `h` | 280 |
+| `number_of` | `v` | ── numbers ───────────────────────────────────────────────────────────── | `v` | 293 |
+| `magnitude` | `n` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 297 |
+| `abs` | `n` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 298 |
+| `ground` | `n` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 299 |
+| `floor` | `n` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 300 |
+| `elevate` | `n` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 301 |
+| `ceil` | `n` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 302 |
+| `nearby` | `n` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 303 |
+| `round` | `n` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 304 |
+| `root` | `n` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 305 |
+| `sqrt` | `n` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 306 |
+| `sin` | `n` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 307 |
+| `cos` | `n` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 308 |
+| `tan` | `n` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 309 |
+| `log` | `n` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 310 |
+| `exp` | `n` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 311 |
+| `asin` | `n` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 312 |
+| `acos` | `n` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 313 |
+| `atan` | `n` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 314 |
+| `atan2` | `y, x` | Computes and yields `y == 0 ~ 0 : y > 0 ~ PI / 2 : -PI / 2`. | `y == 0 ~ 0 : y > 0 ~ PI / 2 : -PI / 2` | 315 |
+| `sinh` | `n` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 320 |
+| `cosh` | `n` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 321 |
+| `tanh` | `n` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 322 |
+| `log10` | `n` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 323 |
+| `log2` | `n` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 324 |
+| `near` | `n` | Computes and yields `magnitude(n - r) < 0.00000000000001 * greatest(1, magnitude(r)) ~ r : n`. | `magnitude(n - r) < 0.00000000000001 * greatest(1, magnitude(r)) ~ r : n` | 325 |
+| `pow` | `a, b` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 329 |
+| `sign` | `n` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 330 |
+| `best` | `values, up: truth` | Computes and yields `out`. | `out` | 331 |
+| `least` | `*values` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 341 |
+| `min` | `*values` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 342 |
+| `greatest` | `*values` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 343 |
+| `max` | `*values` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 344 |
+| `clamp` | `n, low, high` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 345 |
+| `constrain` | `n, low, high` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 346 |
+| `lerp` | `a, b, t` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 347 |
+| `mapRange` | `v, a, b, c, d` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 348 |
+| `dist` | `a, b, c, d` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 349 |
+| `radians` | `n` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 350 |
+| `degrees` | `n` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 351 |
+| `chaos` | _none_ | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 352 |
+| `random` | _none_ | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 353 |
+| `randint` | `a, b` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 354 |
+| `pick` | `xs` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 355 |
+| `shuffle` | `xs` | Computes and yields `out`. | `out` | 356 |
+| `digits_of` | `n, base` | Computes and yields `out`. | `out` | 368 |
+| `hex` | `n` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 377 |
+| `oct` | `n` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 378 |
+| `bin` | `n` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 379 |
+| `toFixed` | `n, digits: number` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 380 |
+| `toPrecision` | `n, digits: number` | Computes and yields `m + "e" + (e < 0 ~ "-" : "+") + magnitude(e)`. | `m + "e" + (e < 0 ~ "-" : "+") + magnitude(e)` | 381 |
+| `isNaN` | `v` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 395 |
+| `isFinite` | `v` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 396 |
+| `isInteger` | `v` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 397 |
+| `bitAnd` | `a, b` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 398 |
+| `bitOr` | `a, b` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 399 |
+| `bitXor` | `a, b` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 400 |
+| `bitNot` | `a` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 401 |
+| `bitShiftLeft` | `a, b` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 402 |
+| `bitShiftRight` | `a, b` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 403 |
+| `sequence` | `a, b be void, step be 1` | ── lists ─────────────────────────────────────────────────────────────── | `out` | 406 |
+| `range` | `a, b be void, step be 1` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 415 |
+| `each` | `xs, f` | Computes and yields `out`. | `out` | 416 |
+| `must_be_function` | `f` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 426 |
+| `sift` | `xs, f` | Computes and yields `out`. | `out` | 427 |
+| `fold` | `xs, start, f` | Computes and yields `acc`. | `acc` | 433 |
+| `gather` | `*values` | Computes and yields `_fx_dy_push(_fx_dy_must_list(values[0]), values[1])`. | `_fx_dy_push(_fx_dy_must_list(values[0]), values[1])` | 439 |
+| `pluck` | `xs, *x` | Computes and yields `taken(xs, n - 1)`. | `taken(xs, n - 1)` | 444 |
+| `taken` | `xs, i: number` | Computes and yields `x`. | `x` | 451 |
+| `portion` | `v, from_, to_ be void` | Computes and yields `v[number_of(from_):to_]`. | `v[number_of(from_):to_]` | 456 |
+| `insert` | `xs, i, x` | Computes and yields `_fx_dy_slip_in(xs, ground(at), x)`. | `_fx_dy_slip_in(xs, ground(at), x)` | 460 |
+| `remove` | `xs, i` | Computes and yields `taken(xs, at)`. | `taken(xs, at)` | 465 |
+| `snatch` | `v, a, b be void` | Computes and yields `remove(v, a)`. | `remove(v, a)` | 471 |
+| `concat` | `a, *rest` | Computes and yields `out`. | `out` | 475 |
+| `flatten` | `v` | Computes and yields `out`. | `out` | 482 |
+| `zip` | `*lists` | Computes and yields `each(sequence(n), i -> each(lists, l -> l[i]))`. | `each(sequence(n), i -> each(lists, l -> l[i]))` | 491 |
+| `unzip` | `xs` | Computes and yields `each(sequence(measure(_fx_dy_must_list(xs[0]))), i -> each(sift(xs, l -> measure(l) > i), `. | `each(sequence(measure(_fx_dy_must_list(xs[0]))), i -> each(sift(xs, l -> measure(l) > i), ` | 496 |
+| `at_end` | `v, i` | Computes and yields `v[i]`. | `v[i]` | 500 |
+| `first` | `v` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 505 |
+| `last` | `v` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 506 |
+| `rest` | `v` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 507 |
+| `take` | `v, n` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 508 |
+| `drop` | `v, n` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 509 |
+| `numbers_only` | `x` | Computes and yields `x`. | `x` | 510 |
+| `sum` | `xs` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 514 |
+| `product` | `xs` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 515 |
+| `average` | `xs` | Computes and yields `sum(xs) / measure(xs)`. | `sum(xs) / measure(xs)` | 516 |
+| `mean` | `xs` | Computes and yields `sum(xs) / measure(xs)`. | `sum(xs) / measure(xs)` | 520 |
+| `usual_order` | `a, b` | Computes and yields `_fx_dy_cmp_words("" + a, "" + b)`. | `_fx_dy_cmp_words("" + a, "" + b)` | 524 |
+| `merged` | `xs, f` | Computes and yields `out`. | `out` | 528 |
+| `sort` | `xs, f be void` | Computes and yields `merged(portion(_fx_dy_must_list(xs), 0), f is void ~ usual_order : f)`. | `merged(portion(_fx_dy_must_list(xs), 0), f is void ~ usual_order : f)` | 546 |
+| `sortDesc` | `xs` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 550 |
+| `unique` | `xs` | Computes and yields `sift(xs, x -> new_name(seen, _fx_dy_json(x)))`. | `sift(xs, x -> new_name(seen, _fx_dy_json(x)))` | 551 |
+| `new_name` | `seen, name: text` | Computes and yields `yep`. | `yep` | 555 |
+| `count` | `xs, x` | Computes and yields `measure(sift(xs, y -> _fx_dy_json(y) == want))`. | `measure(sift(xs, y -> _fx_dy_json(y) == want))` | 560 |
+| `all` | `xs, f` | Computes and yields `yep`. | `yep` | 564 |
+| `every` | `xs, f` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 569 |
+| `any` | `xs, f` | Computes and yields `nope`. | `nope` | 570 |
+| `some` | `xs, f` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 575 |
+| `find` | `xs, f` | Computes and yields `void`. | `void` | 576 |
+| `seek` | `xs, f` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 581 |
+| `names_of` | `xs` | Computes and yields `out`. | `out` | 582 |
+| `union` | `a, b` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 587 |
+| `intersect` | `a, b` | Computes and yields `sift(a, x -> _fx_dy_has_key(there, _fx_dy_json(x)))`. | `sift(a, x -> _fx_dy_has_key(there, _fx_dy_json(x)))` | 588 |
+| `difference` | `a, b` | Computes and yields `sift(a, x -> isnt _fx_dy_has_key(there, _fx_dy_json(x)))`. | `sift(a, x -> isnt _fx_dy_has_key(there, _fx_dy_json(x)))` | 592 |
+| `enumerate` | `xs` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 596 |
+| `reverse` | `v` | Computes and yields `v[::-1]`. | `v[::-1]` | 597 |
+| `groupBy` | `xs, f` | Computes and yields `out`. | `out` | 601 |
+| `chunk` | `xs, size` | Computes and yields `out`. | `out` | 611 |
+| `times` | `n, f` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 619 |
+| `clone` | `v` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 620 |
+| `list` | `v be []` | ── under the names Python has for them ───────────────────────────────── | _no explicit yield_ | 623 |
+| `collect` | `v` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 624 |
+| `deque` | `v be []` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 625 |
+| `map` | `f, xs, *more_` | Computes and yields `out`. | `out` | 626 |
+| `filter` | `f, xs` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 632 |
+| `reduce` | `f, xs, *start` | Computes and yields `acc`. | `acc` | 633 |
+| `accumulate` | `xs, f be void` | Computes and yields `out`. | `out` | 639 |
+| `sorted` | `xs, key be void, reverse be nope` | Computes and yields `reverse ~ out[::-1] : out`. | `reverse ~ out[::-1] : out` | 644 |
+| `reversed` | `xs` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 649 |
+| `islice` | `xs, a be void, b be void, step be 1` | Computes and yields `b is void ~ list(xs)[0:a] : list(xs)[a:b:step]`. | `b is void ~ list(xs)[0:a] : list(xs)[a:b:step]` | 650 |
+| `bool` | `v` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 653 |
+| `float` | `v be 0` | Computes and yields `_fx_dy_kind(v) == 4 ~ parseNum(v) : num(v)`. | `_fx_dy_kind(v) == 4 ~ parseNum(v) : num(v)` | 654 |
+| `callable` | `f` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 657 |
+| `Counter` | `v be []` | Computes and yields `out`. | `out` | 658 |
+| `hasattr` | `t, k` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 663 |
+| `getattr` | `t, k, other be void` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 664 |
+| `setattr` | `t, k, v` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 665 |
+| `delattr` | `t, k` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 666 |
+| `setdefault` | `t, k, other be void` | Computes and yields `t[name]`. | `t[name]` | 667 |
+| `update` | `t, more_` | Computes and yields `t`. | `t` | 672 |
+| `pop` | `v, *rest_` | Computes and yields `remove(v, rest_[0])`. | `remove(v, rest_[0])` | 676 |
+| `tome_of` | `t` | ── tomes ─────────────────────────────────────────────────────────────── | `t` | 691 |
+| `inscriptions` | `t` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 695 |
+| `keys` | `t` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 696 |
+| `contents` | `t` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 697 |
+| `values` | `t` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 698 |
+| `entries` | `t` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 699 |
+| `has` | `t, k` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 700 |
+| `get` | `t, k, other be void` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 701 |
+| `set` | `t, k, v` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 702 |
+| `del` | `t, k` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 703 |
+| `erase` | `t, k` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 704 |
+| `merge` | `a, *more_` | Computes and yields `out`. | `out` | 705 |
+| `fromEntries` | `xs` | Computes and yields `out`. | `out` | 711 |
+| `etch` | `v` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 719 |
+| `unetch` | `s: text` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 720 |
+| `function_of` | `f` | ── functions ─────────────────────────────────────────────────────────── | _no explicit yield_ | 723 |
+| `compose` | `*fs` | Computes and yields `_fx_dy_many(values -> ::`. | `_fx_dy_many(values -> ::` | 724 |
+| `pipe` | `v, *fs` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 734 |
+| `curry` | `f, n` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 735 |
+| `curried` | `f, n, have` | Computes and yields `measure(now_) >= n ~ _fx_dy_call_list(f, now_) : curried(f, n, now_)`. | `measure(now_) >= n ~ _fx_dy_call_list(f, now_) : curried(f, n, now_)` | 736 |
+| `memoize` | `f` | Computes and yields `_fx_dy_many(values -> ::`. | `_fx_dy_many(values -> ::` | 740 |
+| `partial` | `f, *first_` | Computes and yields `_fx_dy_many(values -> ::`. | `_fx_dy_many(values -> ::` | 749 |
+| `filled_in` | `xs, left` | the values, with `_` replaced by the next one of `left` | _no explicit yield_ | 758 |
+| `partial_right` | `f, *last_` | Computes and yields `_fx_dy_many(values -> ::`. | `_fx_dy_many(values -> ::` | 759 |
+| `flip` | `f` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 768 |
+| `identity_fn` | `v be void` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 769 |
+| `id_fn` | `v be void` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 770 |
+| `constant` | `v be void` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 771 |
+| `always` | `v be void` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 772 |
+| `juxt` | `*fs` | Computes and yields `_fx_dy_many(values -> each(all_, f -> _fx_dy_call_list(f, values)))`. | `_fx_dy_many(values -> each(all_, f -> _fx_dy_call_list(f, values)))` | 773 |
+| `converge` | `after, branches` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 778 |
+| `tap` | `v, *f` | Computes and yields `v`. | `v` | 779 |
+| `thru` | `v, f` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 785 |
+| `once` | `f` | Computes and yields `_fx_dy_many(values -> ::`. | `_fx_dy_many(values -> ::` | 786 |
+| `complement` | `f` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 795 |
+| `negate_fn` | `f` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 796 |
+| `both` | `f, g` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 797 |
+| `either_fn` | `f, g` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 798 |
+| `all_pass` | `fs` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 799 |
+| `any_pass` | `fs` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 800 |
+| `cond` | `pairs` | Computes and yields `void`. | `void` | 801 |
+| `trampoline` | `f, *values` | Computes and yields `bounce(_fx_dy_call_list(f, values))`. | `bounce(_fx_dy_call_list(f, values))` | 805 |
+| `bounce` | `v` | Computes and yields `r`. | `r` | 810 |
+| `spawn` | `f` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 815 |
+| `Ok` | `v` | ── things that may be missing ────────────────────────────────────────── | _no explicit yield_ | 818 |
+| `Err` | `e` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 819 |
+| `is_ok` | `v` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 820 |
+| `is_err` | `v` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 821 |
+| `is_some` | `v` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 822 |
+| `is_none` | `v` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 823 |
+| `unwrap_or` | `v, other` | Computes and yields `is_ok(v) ~ v.val : other`. | `is_ok(v) ~ v.val : other` | 824 |
+| `result_unwrap_or` | `v, other` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 828 |
+| `map_some` | `v, f` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 829 |
+| `flat_map_some` | `v, f` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 830 |
+| `map_ok` | `v, f` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 831 |
+| `flat_map_ok` | `v, f` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 832 |
+| `Set` | _none_ | ── things that hold things ───────────────────────────────────────────── | `{` | 835 |
+| `Map` | _none_ | Computes and yields `{`. | `{` | 847 |
+| `Queue` | _none_ | Computes and yields `{`. | `{` | 862 |
+| `Stack` | _none_ | Computes and yields `{`. | `{` | 874 |
+| `LinkedList` | _none_ | Computes and yields `{`. | `{` | 886 |
+| `named_error` | `name: text, values` | ── errors ────────────────────────────────────────────────────────────── | _no explicit yield_ | 904 |
+| `Exception` | `*values` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 905 |
+| `ValueError` | `*values` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 906 |
+| `TypeError` | `*values` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 907 |
+| `KeyError` | `*values` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 908 |
+| `IndexError` | `*values` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 909 |
+| `RuntimeError` | `*values` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 910 |
+| `ZeroDivisionError` | `*values` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 911 |
+| `AssertionError` | `*values` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 912 |
+| `NotImplementedError` | `*values` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 913 |
+| `TimeoutError` | `*values` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 914 |
+| `OverflowError` | `*values` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 915 |
+| `FileNotFoundError` | `*values` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 916 |
+| `PermissionError` | `*values` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 917 |
+| `panic` | `message be "panic!"` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 918 |
+| `exit` | `code be 0` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 919 |
+| `assert` | `c, message be "Assertion failed"` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 920 |
+| `asserteq` | `a, b` | Computes and yields `yep`. | `yep` | 921 |
+| `delay` | `ms be 0` | ── time ──────────────────────────────────────────────────────────────── Here a program waits with `wait`, in task time; v1's delay() never waited either. | _no explicit yield_ | 928 |
+| `sleep` | `ms be 0` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 929 |
+| `now` | _none_ | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 930 |
+| `format_as` | `v, spec: text` | ── f"{value:spec}" ───────────────────────────────────────────────────── | _no explicit yield_ | 933 |
+
+#### `lang\stdlib\ffi.sdev`
 
 sdev Stdlib — Foreign Function Interface (Milestone 9) Call into native shared libraries (.so / .dylib / .dll) from sdev. This is the bridge that lets the ML stdlib reach BLAS, libcudart, cuBLAS, cuDNN, and any other C ABI library the host system exposes. Requires host builtins provided by the native runtime: ffi_open(path)                  -> lib handle (int)   or void on error ffi_sym(lib, name)              -> fn handle (int)    or void on error ffi_call(fn, ret_kind, args)    -> result (kind-typed) ffi_close(lib)                  -> yep/nope ffi_buf(size)                   -> raw byte buffer addr (int) ffi_read_f64(buf, i) / ffi_write_f64(buf, i, x) ffi_read_i32(buf, i) / ffi_write_i32(buf, i, n) The browser WASM runtime stubs these to void — FFI only runs on the native/Node track. The interpreter's `advanced.ts` wires the Node side via `koffi` when installed. Type kinds are small ints so the host can dispatch fast: 0 void   1 i32   2 i64   3 f32   4 f64 5 ptr    6 cstr  7 buf   8 bool
 
-11 functions.
+12 functions.
 
 | Function | Parameters | What it does | Returns | Line |
 | --- | --- | --- | --- | --- |
@@ -20591,12 +24447,13 @@ sdev Stdlib — Foreign Function Interface (Milestone 9) Call into native shared
 | `buf_f64` | `n` | raw buffers (for passing float arrays) | `{ addr: b, len: n, kind: FFI_F64 }` | 74 |
 | `buf_from_list` | `xs` | Packs a list of numbers into a raw FFI byte buffer. | `b` | 79 |
 | `buf_to_list` | `b` | Unpacks a raw FFI byte buffer back into a list of numbers. | `out` | 90 |
-| `open_blas` | `path` | BLAS-style convenience wrappers Open an OpenBLAS-compatible library and bind the two calls the ML stdlib actually needs for accelerated matmul. | `{ lib: lib, dgemm: dgemm, daxpy: daxpy }` | 103 |
-| `blas_matmul` | `blas, a, b` | BLAS-accelerated matmul that plugs straight into ml/tensor.sdev. Falls back to the pure-sdev matmul when the binding is void. | `tensor(buf_to_list(bc), [m, n])` | 127 |
-| `open_cuda` | `cudart_path, cublas_path` | CUDA fast path Open libcudart + libcublas and expose the handful of symbols the ML stdlib needs for GPU-accelerated training. | `{` | 145 |
-| `cuda_ok` | `cuda` | True when a CUDA runtime and device are reachable from this host. | `yep` | 167 |
+| `buf_free` | `b` | Part of the raw buffers (for passing float arrays) section of this module. | `yep` | 100 |
+| `open_blas` | `path` | BLAS-style convenience wrappers Open an OpenBLAS-compatible library and bind the two calls the ML stdlib actually needs for accelerated matmul. | `{ lib: lib, dgemm: dgemm, daxpy: daxpy }` | 108 |
+| `blas_matmul` | `blas, a, b` | BLAS-accelerated matmul that plugs straight into ml/tensor.sdev. Falls back to the pure-sdev matmul when the binding is void. | `res` | 132 |
+| `open_cuda` | `cudart_path, cublas_path` | CUDA fast path Open libcudart + libcublas and expose the handful of symbols the ML stdlib needs for GPU-accelerated training. | `{` | 154 |
+| `cuda_ok` | `cuda` | True when a CUDA runtime and device are reachable from this host. | `yep` | 176 |
 
-#### `lang/stdlib/ml/auto_evolve.sdev`
+#### `lang\stdlib\ml\auto_evolve.sdev`
 
 sdev ML Stdlib — Autonomous Evolution Loop (Milestone 12) Wires the ML stack into sdev's own source tree. A trained sdev model reads demand signals, drafts patches to the language, runs them through a review hook, and — on approval — commits them to disk. The same loop can also fine-tune the model on fresh distilled data or teacher outputs. Nothing here writes to disk unless `set_review_hook(...)` has been called with a function that returns `yep`. That is the single gate protecting the entire pipeline.
 
@@ -20615,7 +24472,7 @@ sdev ML Stdlib — Autonomous Evolution Loop (Milestone 12) Wires the ML stack i
 | `prompt_pool` | `demand` | Builds the prompt set handed to the teacher model for the next round. | `out` | 145 |
 | `evolve_forever` | `model, sources, teacher_url, teacher_key, ticks` | long-running driver | _no explicit yield_ | 160 |
 
-#### `lang/stdlib/ml/autograd.sdev`
+#### `lang\stdlib\ml\autograd.sdev`
 
 sdev ML Stdlib — Autograd Tape (Milestone 8b) Reverse-mode automatic differentiation implemented as a global operation tape. Each recorded op stores its inputs, output, and a "kind" tag; `backward(out)` walks the tape in reverse and accumulates gradients into each tensor's `grad` list.
 
@@ -20644,7 +24501,7 @@ sdev ML Stdlib — Autograd Tape (Milestone 8b) Reverse-mode automatic different
 | `adam_new` | `params` | Adam | `{ m: m, v: v, t: 0, b1: 0.9, b2: 0.999, eps: 0.00000001 }` | 279 |
 | `adam_step` | `opt, params, lr` | Applies one Adam optimiser update using the stored moment estimates. | _no explicit yield_ | 296 |
 
-#### `lang/stdlib/ml/cuda.sdev`
+#### `lang\stdlib\ml\cuda.sdev`
 
 sdev ML Stdlib — CUDA Fast Path (Milestone 11) Thin sdev-native layer over the FFI cuBLAS/cudart bindings in ffi.sdev. Gives the ML stack a real GPU matmul + training loop when the process is on a CUDA-capable box, and transparently falls back to the pure-sdev tensor ops otherwise so the same program keeps running in the browser IDE. Everything here is sdev source that runs on both interpreter tracks. The native/Node runtime wires the FFI symbols; the browser stubs them to void, which forces `cuda_ok(...)` to nope and every helper below to take the CPU path.
 
@@ -20653,18 +24510,18 @@ sdev ML Stdlib — CUDA Fast Path (Milestone 11) Thin sdev-native layer over the
 | Function | Parameters | What it does | Returns | Line |
 | --- | --- | --- | --- | --- |
 | `cuda_device` | `cudart_path, cublas_path` | device handle A "device" bundles the loaded cuBLAS/cudart bindings with a live cublasHandle_t. We keep it as a tome so callers can pass it around like any other sdev value. | `{ ok: nope, cu: void, handle: void, err: "cuda unavailable" }` | 22 |
-| `cuda_device_default` | _none_ | Returns the default CUDA device handle, initialising the runtime if needed. | `cuda_device("/usr/lib/x86_64-linux-gnu/libcudart.so",` | 34 |
-| `cuda_free_device` | `dev` | Releases a CUDA device handle. | `yep` | 40 |
-| `cuda_alloc` | `dev, n_f64` | device memory A cuda_buf is host-visible metadata around a device pointer. | `{ dptr: ffi_read_i32(pbuf, 0), n: n_f64, bytes: nbytes }` | 51 |
-| `cuda_free` | `dev, b` | Frees a device-side allocation. | `yep` | 58 |
-| `cuda_upload` | `dev, host_list` | cudaMemcpyKind: HostToDevice=1, DeviceToHost=2 | `db` | 65 |
-| `cuda_download` | `dev, db` | Copies a buffer from device memory back to host memory. | `buf_to_list(hb)` | 73 |
-| `cuda_matmul` | `dev, a, b` | accelerated ops Row-major C = A · B via cublasDgemm. cuBLAS is column-major, so we compute Bᵀ · Aᵀ under the hood and interpret the result as row-major C — same trick numpy's cublas backend uses. | `tensor(out, [m, n])` | 83 |
-| `best_matmul` | `dev, blas, a, b` | Convenience: pick the fastest available matmul path. Priority: CUDA → BLAS → pure sdev. | `matmul(a, b)` | 113 |
-| `cuda_forward_linear` | `dev, x, w, bias` | training-loop hook Drop-in replacement for nn.fit's inner matmul step. The rest of the training loop (loss, autograd tape, optimizer) stays pure sdev — only the hot kernel moves to the GPU. | `t_add(y, bias)` | 125 |
-| `cuda_report` | `dev` | diagnostics | `"CUDA: unavailable (running on CPU fallback)"` | 131 |
+| `cuda_device_default` | _none_ | Returns the default CUDA device handle, initialising the runtime if needed. | `cuda_device("/usr/lib/x86_64-linux-gnu/libcudart.so",` | 35 |
+| `cuda_free_device` | `dev` | Releases a CUDA device handle. | `yep` | 41 |
+| `cuda_alloc` | `dev, n_f64` | device memory A cuda_buf is host-visible metadata around a device pointer. | `{ dptr: ptr, n: n_f64, bytes: nbytes }` | 52 |
+| `cuda_free` | `dev, b` | Frees a device-side allocation. | `yep` | 61 |
+| `cuda_upload` | `dev, host_list` | cudaMemcpyKind: HostToDevice=1, DeviceToHost=2 | `db` | 68 |
+| `cuda_download` | `dev, db` | Copies a buffer from device memory back to host memory. | `out` | 77 |
+| `cuda_matmul` | `dev, a, b` | accelerated ops Row-major C = A · B via cublasDgemm. cuBLAS is column-major, so we compute Bᵀ · Aᵀ under the hood and interpret the result as row-major C — same trick numpy's cublas backend uses. | `tensor(out, [m, n])` | 89 |
+| `best_matmul` | `dev, blas, a, b` | Convenience: pick the fastest available matmul path. Priority: CUDA → BLAS → pure sdev. | `matmul(a, b)` | 120 |
+| `cuda_forward_linear` | `dev, x, w, bias` | training-loop hook Drop-in replacement for nn.fit's inner matmul step. The rest of the training loop (loss, autograd tape, optimizer) stays pure sdev — only the hot kernel moves to the GPU. | `t_add(y, bias)` | 132 |
+| `cuda_report` | `dev` | diagnostics | `"CUDA: unavailable (running on CPU fallback)"` | 138 |
 
-#### `lang/stdlib/ml/data.sdev`
+#### `lang\stdlib\ml\data.sdev`
 
 sdev ML Stdlib — Data & Web (Milestone 8e) Dataset loaders, web scraping, and LLM-distillation utilities. Uses host builtins: read_file, write_file, http_get.
 
@@ -20683,7 +24540,7 @@ sdev ML Stdlib — Data & Web (Milestone 8e) Dataset loaders, web scraping, and 
 | `distill_batch` | `endpoint, key, prompts` | Queries a teacher model for a batch of examples so a smaller model can learn from them. | `pairs` | 79 |
 | `save_model` | `path, model` | checkpointing | _no explicit yield_ | 91 |
 
-#### `lang/stdlib/ml/nn.sdev`
+#### `lang\stdlib\ml\nn.sdev`
 
 sdev ML Stdlib — Neural Network Layers (Milestone 8c + M15) High-level layer builders, accelerated matmul dispatch, and batched forward passes. Each layer returns a tome exposing { params: [tensors...], w, b, forward: conjure(x) }.
 
@@ -20707,7 +24564,7 @@ sdev ML Stdlib — Neural Network Layers (Milestone 8c + M15) High-level layer b
 | `train_step` | `model, x, y, lr` | training loop | `loss.data[0]` | 197 |
 | `fit` | `model, xs, ys, epochs, lr` | Trains a model over a dataset for the given epochs, reporting loss per epoch. | _no explicit yield_ | 206 |
 
-#### `lang/stdlib/ml/self_modify.sdev`
+#### `lang\stdlib\ml\self_modify.sdev`
 
 sdev ML Stdlib — Self-Modification (Milestone 8f) GATED: enables an sdev-trained model to read the sdev source tree, propose edits, and rewrite its own weights or the language runtime itself. All mutations pass through a review hook so users can gate every change. Requires host builtins: read_file, write_file, http_get.
 
@@ -20723,7 +24580,7 @@ sdev ML Stdlib — Self-Modification (Milestone 8f) GATED: enables an sdev-train
 | `update_docs` | `section, body` | documentation sync | _no explicit yield_ | 69 |
 | `rewrite_weights` | `model, transform` | weight rewriting The model can rewrite its own weights outside of gradient descent (e.g. surgery, LoRA-style adapters). Guarded so it only fires when review hook approves. | `yep` | 79 |
 
-#### `lang/stdlib/ml/tensor.sdev`
+#### `lang\stdlib\ml\tensor.sdev`
 
 sdev ML Stdlib — Tensor Core (Milestone 8) A tensor is a tome: { data: [f64...], shape: [int...], grad: [f64...] | void, requires_grad: bool } All ops are pure by default; autograd tape is opt-in per tensor. Fully written in sdev — runs on both the WASM and Native ASM tracks.
 
@@ -20748,7 +24605,7 @@ sdev ML Stdlib — Tensor Core (Milestone 8) A tensor is a tome: { data: [f64...
 | `mse` | `pred, target` | losses | `s / n` | 170 |
 | `cross_entropy` | `pred, target` | Mean cross-entropy loss between predicted probabilities and target labels. | `s` | 182 |
 
-#### `lang/stdlib/ml/train.sdev`
+#### `lang\stdlib\ml\train.sdev`
 
 sdev ML Stdlib — Language-Model Training (Milestone 14 + M15) End-to-end training for the decoder-only model in transformer.sdev: batching, next-token cross-entropy, Adam + gradient clipping, temperature / top-k sampling, text/JSON & binary ("SDEVML01") checkpoint save + load, and an evaluation loop. Written entirely in sdev.
 
@@ -20779,7 +24636,7 @@ sdev ML Stdlib — Language-Model Training (Milestone 14 + M15) End-to-end train
 | `load_checkpoint_bin` | `path, model` | Part of the binary checkpoints (M15: "SDEVML01") section of this module. | `{ ok: nope, err: "truncated binary checkpoint", magic: "", version: 0, step: 0, loss: 0.0,` | 318 |
 | `split_text` | `s, sep` | Small split helper so checkpoints need no host support beyond file I/O. | `out` | 362 |
 
-#### `lang/stdlib/ml/transformer.sdev`
+#### `lang\stdlib\ml\transformer.sdev`
 
 sdev ML Stdlib — Transformer / LLM Blocks (Milestone 8d + M15) Minimal decoder-only transformer written in sdev. Uses accelerated matmul dispatch (accel_matmul) and supports single-sequence and batched GPT forward passes.
 
@@ -20802,7 +24659,7 @@ sdev ML Stdlib — Transformer / LLM Blocks (Milestone 8d + M15) Minimal decoder
 | `sample_next` | `logits` | sampling | `n - 1` | 265 |
 | `generate` | `model, prompt_ids, max_new` | Samples tokens autoregressively from the model until the length limit. | `out` | 279 |
 
-#### `lang/stdlib/testkit.sdev`
+#### `lang\stdlib\testkit.sdev`
 
 testkit — assertions and host helpers for SDEV-authored build scripts. use "lang/stdlib/testkit.sdev" Scripts written against this module run under the SDEV host: node bin/sdevhost.mjs scripts/<name>.sdev
 
@@ -20817,7 +24674,7 @@ testkit — assertions and host helpers for SDEV-authored build scripts. use "la
 | `host_args` | _none_ | Part of the Host helpers section of this module. | `read_file("sdev:args")` | 62 |
 | `shell` | `cmd` | Part of the Host helpers section of this module. | `read_file(concat("sdev:exec:", cmd))` | 66 |
 
-#### `lang/stdlib/v2/bits.sdev`
+#### `lang\stdlib\v2\bits.sdev`
 
 SDEV Standard Library: Bits & Binary Operations (v2) — authored in SDEV.
 
@@ -20841,7 +24698,21 @@ SDEV Standard Library: Bits & Binary Operations (v2) — authored in SDEV.
 | `wrap_u16` | `v` | Part of the Bitwise logic on non-negative integers (added for OCE / systems code) section of this module. | `floor_mod(v, 65536)` | 163 |
 | `wrap_i16` | `v` | Part of the Bitwise logic on non-negative integers (added for OCE / systems code) section of this module. | `u - 65536` | 167 |
 
-#### `lang/stdlib/v2/buffer.sdev`
+#### `lang\stdlib\v2\brotli.sdev`
+
+!sdev v2 SDEV Standard Library: reading Brotli (v2) — what many web servers send. use "lang/stdlib/v2/brotli.sdev" say unbrotli(body)? Brotli knows 122784 bytes of frequent words by heart, and so must whoever reads it. They are here and not in compress.sdev, so that other programs do not carry them along.
+
+5 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `unbrotli` | `t` | Computes and yields `whole_("Brotli", _fx_pk_new_brotli(MOST_, words_()), t)?`. | `whole_("Brotli", _fx_pk_new_brotli(MOST_, words_()), t)?` | 11 |
+| `unbrotli_most` | `t` | Computes and yields `whole_("Brotli", _fx_pk_new_brotli(most, words_()), t)?`. | `whole_("Brotli", _fx_pk_new_brotli(most, words_()), t)?` | 14 |
+| `unbrotling` | _none_ | Computes and yields `Unpacking("Brotli", _fx_pk_new_brotli(2147483000, words_()))`. | `Unpacking("Brotli", _fx_pk_new_brotli(2147483000, words_()))` | 17 |
+| `words_` | _none_ | Computes and yields `known_[0]`. | `known_[0]` | 22 |
+| `packed_` | _none_ | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 31 |
+
+#### `lang\stdlib\v2\buffer.sdev`
 
 SDEV Standard Library: Byte Buffers, Hex, Base64 & Hashing (lang/stdlib/v2/buffer.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -20876,7 +24747,754 @@ SDEV Standard Library: Byte Buffers, Hex, Base64 & Hashing (lang/stdlib/v2/buffe
 | `mem_arena_fill` | `bytes ptr n val` | Computes and yields `0`. | `0` | 309 |
 | `mem_arena_copy` | `bytes dst src n` | Computes and yields `0`. | `0` | 319 |
 
-#### `lang/stdlib/v2/func.sdev`
+#### `lang\stdlib\v2\classic.sdev`
+
+!sdev v2 The values of classic (v1 and `!#ai`) programs that use records, tasks and the rest of the extended syntax. Such a program is compiled like a v2 program, but whatever has no type keeps v1's rules: `7 / 2` is 3.5, one list may hold numbers and texts, `yep` prints as yep. `src/lang-bridge/extended/classic-lower.mjs` prints calls to these functions; after a change run `node scripts/embed-extended.mjs`. What v1 does is `src/lang/runtime/interpreter-core.ts` and `src/lang/builtins`; `npm run test:classic` compares the two. A classic value is one cell that knows its own kind: 0 void   2 nope   4 yep   6 nothing was given (only for parameters with `be …`) 10 `_` in partial(f, _, 2) an odd number   the whole number (v - 1) / 2, from -1073741824 to 1073741823 anything else   a list, whose first item says what it is: 3  [3, decimal]                    every other number; never a whole one that fits above 4  [4, text, units + 1]            units: its length as v1 counts it (0: not counted yet) 5  [5, cells, how many, 0]         a list; the cells hold classic values 6  [6, cells, change, type]        a list of v2 values, all of one type; change(0, x) makes a classic value of one, change(1, v) the other way round, change(2, x) a copy 7  [7, tome] 8  [8, function, parameters, how]  how: 1 some have `be …`, 2 the last one takes the rest 9  [9, fields, class]              what `new` makes 10 [10, name, methods, line, attributes]  an essence; line: itself, then what it extends 11 [11, value, does, type]         a v2 value: a record, a case, a channel …; see _fx_dy_does 12 [12, name, message]             an error Boxes lie at even places, so nothing is mistaken for a whole number.
+
+178 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `_fx_dy_int` | `n` | ── making them ───────────────────────────────────────────────────────── | `_fx_dy_box(i2f(n))` | 29 |
+| `_fx_dy_box` | `x` | Computes and yields `b`. | `b` | 36 |
+| `_fx_dy_float` | `x` | Computes and yields `n * 2 + 1`. | `n * 2 + 1` | 43 |
+| `_fx_dy_truth` | `c` | Computes and yields `4`. | `4` | 54 |
+| `_fx_dy_text` | `s` | Computes and yields `b`. | `b` | 61 |
+| `_fx_dy_list` | `cells` | a list of classic values, as it is (nobody else may hold it) | `b` | 69 |
+| `_fx_dy_typed_list` | `cells change type` | Computes and yields `b`. | `b` | 77 |
+| `_fx_dy_tome` | `t` | Computes and yields `b`. | `b` | 86 |
+| `_fx_dy_pairs` | `xs` | names and values one after the other | `b` | 94 |
+| `_fx_dy_fun` | `f n how` | Computes and yields `b`. | `b` | 104 |
+| `_fx_dy_thing` | `v does type` | Computes and yields `b`. | `b` | 113 |
+| `_fx_dy_error` | `name message` | Computes and yields `b`. | `b` | 122 |
+| `_fx_dy_kind` | `v` | ── what kind it is ───────────────────────────────────────────────────── 0 void, 1 a whole number, 2 truth, and the numbers above | `1` | 132 |
+| `_fx_dy_is_number` | `v` | Computes and yields `1`. | `1` | 145 |
+| `_fx_dy_all` | `v kind` | is it a list with only whole numbers (1), numbers (3) or texts (4)? | `0` | 153 |
+| `_fx_dy_is_list` | `v` | Computes and yields `k is 5 or k is 6`. | `k is 5 or k is 6` | 168 |
+| `_fx_dy_essence` | `v` | `essence(v)`, and `typeof(v)` where a class has a name of its own | `"void"` | 174 |
+| `_fx_dy_called` | `v` | how the message names a value that does not fit | `"decimal"` | 198 |
+| `_fx_dy_class_name` | `c` | Computes and yields `_fx_text(c[1])`. | `_fx_text(c[1])` | 219 |
+| `_fx_dy_dec` | `v` | ── numbers ───────────────────────────────────────────────────────────── as a decimal; only for numbers | `i2f((v - 1) / 2)` | 225 |
+| `_fx_dy_word` | `v` | Computes and yields `"nothing"`. | `"nothing"` | 232 |
+| `_fx_dy_not_numbers` | `op a b` | Computes and yields `0`. | `0` | 258 |
+| `_fx_dy_as_number` | `v` | what a truth or a text stands for as a number: a classic number, or 0 when it is none | `v` | 264 |
+| `_fx_dy_read` | `s all` | the number at the start of a text (all: the whole text must be one); 0 when there is none | `_fx_dy_box(fneg(1.0 / 0.0))` | 285 |
+| `_fx_dy_base` | `c` | Computes and yields `16`. | `16` | 352 |
+| `_fx_dy_radix` | `s base all` | the digits of a text in another base; 0 when there is none (all: nothing else may follow) | `0` | 363 |
+| `_fx_dy_odd_one` | `x` | is it NaN or without end? | `not (f - f is 0.0)` | 402 |
+| `_fx_dy_digits` | `x` | Computes and yields `"inf"`. | `"inf"` | 407 |
+| `_fx_dy_add` | `a b` | Computes and yields `_fx_dy_int((a - 1) / 2 + (b - 1) / 2)`. | `_fx_dy_int((a - 1) / 2 + (b - 1) / 2)` | 421 |
+| `_fx_dy_both_lists` | `a b` | Computes and yields `_fx_dy_list(out)`. | `_fx_dy_list(out)` | 446 |
+| `_fx_dy_sub` | `a b` | Computes and yields `_fx_dy_int((a - 1) / 2 - (b - 1) / 2)`. | `_fx_dy_int((a - 1) / 2 - (b - 1) / 2)` | 463 |
+| `_fx_dy_mul` | `a b` | Computes and yields `_fx_dy_int(x * y)`. | `_fx_dy_int(x * y)` | 470 |
+| `_fx_dy_times` | `v` | how often: never below 0 | `max(0, (v - 1) / 2)` | 499 |
+| `_fx_dy_again` | `v n` | Computes and yields `_fx_dy_text(_fx_dy_repeat(_fx_text(v[1]), n))`. | `_fx_dy_text(_fx_dy_repeat(_fx_text(v[1]), n))` | 510 |
+| `_fx_dy_repeat` | `s n` | Computes and yields `out`. | `out` | 524 |
+| `_fx_dy_div` | `a b` | Computes and yields `_fx_dy_int(x / y)`. | `_fx_dy_int(x / y)` | 539 |
+| `_fx_dy_floor_div` | `a b` | Computes and yields `_fx_dy_int(q)`. | `_fx_dy_int(q)` | 551 |
+| `_fx_dy_mod` | `a b` | Computes and yields `_fx_dy_int(((a - 1) / 2 % y + y) % y)`. | `_fx_dy_int(((a - 1) / 2 % y + y) % y)` | 564 |
+| `_fx_dy_filled` | `s v` | "%s is %d" % [a, b] | `out + substr(t, from_, length(t) - from_)` | 576 |
+| `_fx_dy_whole_part` | `x` | Computes and yields `fceil(f)`. | `fceil(f)` | 625 |
+| `_fx_dy_pow` | `a b` | Computes and yields `_fx_dy_sum(a, b, 5)`. | `_fx_dy_sum(a, b, 5)` | 633 |
+| `_fx_dy_zero` | `what` | Computes and yields `0`. | `0` | 637 |
+| `_fx_dy_sum` | `a b what` | 1 -, 2 /, 3 \, 4 %, 5 ^ for what is not two whole numbers | `r` | 643 |
+| `_fx_dy_slot` | `what` | Computes and yields `_fx_text(["", "on_sub", "on_div", "on_floordiv", "on_mod", "on_pow"][what])`. | `_fx_text(["", "on_sub", "on_div", "on_floordiv", "on_mod", "on_pow"][what])` | 678 |
+| `_fx_dy_back_slot` | `what` | Computes and yields `_fx_text(["", "on_rsub", "on_rdiv", "on_rfloordiv", "on_rmod", "on_rpow"][what])`. | `_fx_text(["", "on_rsub", "on_rdiv", "on_rfloordiv", "on_rmod", "on_rpow"][what])` | 682 |
+| `_fx_dy_power` | `a b` | whole powers are exact as long as they fit | `out` | 687 |
+| `_fx_dy_rest` | `a b` | what is left of a after taking b away as often as it goes; the sign is that of a | `f - f` | 712 |
+| `_fx_dy_neg` | `v` | Computes and yields `_fx_dy_int(0 - (v - 1) / 2)`. | `_fx_dy_int(0 - (v - 1) / 2)` | 735 |
+| `_fx_dy_bits_of` | `v` | the 32 bits v1 uses for & \| << >> | `_fx_num_low((v - 1) / 2)` | 757 |
+| `_fx_dy_bits` | `a b what` | what: 1 and, 2 or, 3 xor, 4 to the left, 5 to the right | `_fx_dy_after(b, a)` | 781 |
+| `_fx_dy_after` | `f g` | Computes and yields `_fx_dy_fun(make with args capture f g`. | `_fx_dy_fun(make with args capture f g` | 820 |
+| `_fx_dy_order` | `a b op` | ── comparing ─────────────────────────────────────────────────────────── below 0, 0, above 0; 2000000000 when neither is smaller (NaN) | `0 - 1` | 828 |
+| `_fx_dy_less` | `a b` | Computes and yields `a < b`. | `a < b` | 861 |
+| `_fx_dy_more` | `a b` | Computes and yields `a > b`. | `a > b` | 872 |
+| `_fx_dy_at_most` | `a b` | Computes and yields `a <= b`. | `a <= b` | 884 |
+| `_fx_dy_at_least` | `a b` | Computes and yields `a >= b`. | `a >= b` | 895 |
+| `_fx_dy_same` | `a b` | Computes and yields `1`. | `1` | 907 |
+| `_fx_dy_very_same` | `a b` | `x is y`: the very same list or tome, not only an equal one | `_fx_dy_same(a, b)` | 982 |
+| `_fx_dy_true` | `v` | Computes and yields `v is not 1`. | `v is not 1` | 990 |
+| `_fx_dy_also` | `a b` | `a also b`, `a either b` as values | `call b()` | 1024 |
+| `_fx_dy_either` | `a b` | Computes and yields `a`. | `a` | 1031 |
+| `_fx_dy_show` | `v` | ── showing ───────────────────────────────────────────────────────────── | `str((v - 1) / 2)` | 1039 |
+| `_fx_dy_yep` | `c` | Computes and yields `"yep"`. | `"yep"` | 1088 |
+| `_fx_dy_hidden` | `name` | v1 leaves these out when it prints a tome | `contains("\|add\|sub\|mul\|mag\|normalize\|dot\|distance\|enqueue\|dequeue\|push\|pop\|pee` | 1096 |
+| `_fx_dy_show_fields` | `t before` | Computes and yields `out`. | `out` | 1100 |
+| `_fx_dy_show_object` | `v` | what an essence gives every object, then its methods, then the fields | `out` | 1115 |
+| `_fx_dy_joined` | `a b` | Computes and yields `_fx_text(b)`. | `_fx_text(b)` | 1148 |
+| `_fx_dy_display` | `v` | as f"…" writes it: texts inside something have quotes | `_fx_dy_repr(v)` | 1157 |
+| `_fx_dy_repr` | `v` | Computes and yields `"\"" + replace(replace(_fx_text(v[1]), "\\", "\\\\"), "\"", "\\\"") + "\""`. | `"\"" + replace(replace(_fx_text(v[1]), "\\", "\\\\"), "\"", "\\\"") + "\""` | 1168 |
+| `_fx_dy_units` | `v` | ── texts, counted the way v1 does ────────────────────────────────────── v1 counts in pieces of 16 bits: one for most letters, two for 😀. | `v[2] - 1` | 1214 |
+| `_fx_dy_units_of` | `s` | Computes and yields `n`. | `n` | 1223 |
+| `_fx_dy_piece` | `v a b` | the units a … b - 1 of a text, both between 0 and its length | `""` | 1242 |
+| `_fx_dy_place` | `s n i` | where the n-th unit after the byte at `i` begins | `i` | 1255 |
+| `_fx_dy_units_before` | `s at` | how many units come before the byte at `at`; -1 stays -1 | `at` | 1275 |
+| `_fx_dy_letters` | `v` | Computes and yields `_fx_dy_list(out)`. | `_fx_dy_list(out)` | 1282 |
+| `_fx_dy_str` | `v what` | the text inside, or a message that starts with `what` | `_fx_text(v[1])` | 1309 |
+| `_fx_dy_texts` | `xs` | Computes and yields `_fx_dy_list(out)`. | `_fx_dy_list(out)` | 1316 |
+| `_fx_dy_size` | `v` | ── lists ─────────────────────────────────────────────────────────────── | `v[2]` | 1327 |
+| `_fx_dy_at` | `v i` | Computes and yields `cells[i]`. | `cells[i]` | 1334 |
+| `_fx_dy_room` | `v n` | room for n values in the cells | `0` | 1344 |
+| `_fx_dy_resized` | `v n` | a list of v2 values is as long as its cells, so a longer one is a new one | `0` | 1360 |
+| `_fx_dy_store` | `v i x` | Computes and yields `x`. | `x` | 1372 |
+| `_fx_dy_push` | `v x` | Computes and yields `v`. | `v` | 1397 |
+| `_fx_dy_cut` | `v a n` | takes the values a … a + n - 1 out | `0` | 1403 |
+| `_fx_dy_slip_in` | `v at x` | Computes and yields `v`. | `v` | 1419 |
+| `_fx_dy_part` | `v a b` | the values a … b - 1 as a new list | `_fx_dy_list(mklist(0))` | 1434 |
+| `_fx_dy_plain` | `v` | a classic whole number as a number; decimals lose what is after the point | `(v - 1) / 2` | 1448 |
+| `_fx_dy_beyond` | `i` | Computes and yields `0`. | `0` | 1466 |
+| `_fx_dy_index` | `v i` | Computes and yields `0`. | `0` | 1471 |
+| `_fx_dy_put` | `v i x` | Computes and yields `x`. | `x` | 1525 |
+| `_fx_dy_slice` | `v a b step` | xs[a:b:step]; 6 where nothing is written | `_fx_dy_text(_fx_dy_piece(v, i, j))` | 1558 |
+| `_fx_dy_edge` | `v else_ n` | Computes and yields `else_`. | `else_` | 1619 |
+| `_fx_dy_weave` | `v sep` | Computes and yields `join(out, _fx_text(sep))`. | `join(out, _fx_text(sep))` | 1630 |
+| `_fx_dy_iter` | `v` | what `iterate … through v` goes through: a list | `v` | 1642 |
+| `_fx_dy_items` | `v` | the same as a v2 list of classic values | `out` | 1665 |
+| `_fx_dy_holds` | `v x` | Computes and yields `contains(_fx_text(v[1]), _fx_dy_show(x))`. | `contains(_fx_text(v[1]), _fx_dy_show(x))` | 1677 |
+| `_fx_dy_cell` | `t name` | ── tomes ─────────────────────────────────────────────────────────────── | `t[_fx_text(name)]` | 1697 |
+| `_fx_dy_keep` | `t name x` | Computes and yields `x`. | `x` | 1701 |
+| `_fx_dy_is_place` | `s` | is this name a whole number as v1 writes it? such names come first, in order | `0` | 1707 |
+| `_fx_dy_names` | `t` | Computes and yields `all_`. | `all_` | 1726 |
+| `_fx_dy_forget` | `v name` | Computes and yields `0`. | `0` | 1765 |
+| `_fx_dy_call` | `f args` | ── functions ─────────────────────────────────────────────────────────── | `_fx_dy_new(f, args)` | 1782 |
+| `_fx_dy_call1` | `f a` | Computes and yields `call g(a)`. | `call g(a)` | 1881 |
+| `_fx_dy_call2` | `f a b` | Computes and yields `call g(a, b)`. | `call g(a, b)` | 1891 |
+| `_fx_dy_must_call` | `f what` | the function inside, or a message | `f` | 1902 |
+| `_fx_dy_class` | `name above methods attributes` | ── essences ──────────────────────────────────────────────────────────── names and functions one after the other; what comes first in `above` counts first | `c` | 1911 |
+| `_fx_dy_among` | `xs x` | Computes and yields `1`. | `1` | 1944 |
+| `_fx_dy_line` | `c` | Computes and yields `c[3]`. | `c[3]` | 1955 |
+| `_fx_dy_methods` | `c` | Computes and yields `c[2]`. | `c[2]` | 1959 |
+| `_fx_dy_attributes` | `c` | Computes and yields `c[4]`. | `c[4]` | 1963 |
+| `_fx_dy_method` | `c name` | 0 when there is none | `_fx_dy_cell(t, n)` | 1968 |
+| `_fx_dy_new` | `c args` | Computes and yields `o`. | `o` | 1982 |
+| `_fx_dy_made_by` | `v c` | does the object belong to this essence? | `0` | 2018 |
+| `_fx_dy_own` | `a b slot back` | the method an object has for an operator; 6 when it has none. `back` is the one the right side can have | `_fx_dy_call(m, [a, b])` | 2027 |
+| `_fx_dy_super` | `self c name args` | `super.name(…)` inside a method of the essence c | `_fx_dy_call(_fx_dy_cell(t, n), _fx_join_lists([self], args))` | 2047 |
+| `_fx_dy_get` | `v name` | ── what is inside something ──────────────────────────────────────────── does(what, value, a, b) of a v2 value (kind 11), printed for each type: 0 its text   1 is it the same as a   2 the field named a   3 sets the field named a to b 4 calls the method named a with the list b   5 the name of its type   6 a copy 7 its order next to a   8 as JSON   9 the names of its fields | `_fx_dy_cell(v[1], n)` | 2074 |
+| `_fx_dy_bound` | `v m` | a method of one object, as a function of its own | `_fx_dy_fun(make with args capture v m` | 2134 |
+| `_fx_dy_set` | `v name x` | Computes and yields `x`. | `x` | 2140 |
+| `_fx_dy_send` | `v name args else_` | value.name(args). `else_` is v1's function of that name, which gets the value first, or 0 | `_fx_dy_call(_fx_dy_cell(v[1], n), args)` | 2156 |
+| `_fx_dy_raise` | `v` | ── errors ────────────────────────────────────────────────────────────── | `0` | 2191 |
+| `_fx_dy_caught` | `e` | what `rescue e` gives: the value that was thrown, or an error with the message | `_fx_dy_cell(f, "v")` | 2197 |
+| `_fx_dy_named` | `v name` | is it an error of this name? | `_fx_text(v[1]) is n` | 2206 |
+| `_fx_dy_wrong` | `what want v` | ── classic values where a v2 type is asked for ───────────────────────── | `0` | 2223 |
+| `_fx_dy_to_number` | `v what` | Computes and yields `(v - 1) / 2`. | `(v - 1) / 2` | 2228 |
+| `_fx_dy_to_decimal` | `v what` | Computes and yields `_fx_dy_dec(v)`. | `_fx_dy_dec(v)` | 2243 |
+| `_fx_dy_to_text` | `v what` | Computes and yields `_fx_dy_show(v[2])`. | `_fx_dy_show(v[2])` | 2250 |
+| `_fx_dy_to_truth` | `v what` | Computes and yields `v is 4`. | `v is 4` | 2261 |
+| `_fx_dy_to_list` | `v change type name what` | the v2 list for a list of this type. A classic one becomes such a list itself, so whoever else holds it still holds the same one. | `v[1]` | 2270 |
+| `_fx_dy_to_thing` | `v type name what` | the v2 value inside, when it is of this type | `v[1]` | 2301 |
+| `_fx_dy_tag` | `v type` | which case a value is, or "" when it is of another type | `_fx_text(inside["tag"])` | 2312 |
+| `_fx_dy_copy` | `v` | ── copies for other tasks ────────────────────────────────────────────── | `_fx_dy_list(out)` | 2323 |
+| `_fx_dy_json` | `v` | ── JSON ──────────────────────────────────────────────────────────────── | `"null"` | 2370 |
+| `_fx_dy_from_json` | `j` | a value read by _fx_json_parse | `_fx_dy_text(j["v"])` | 2424 |
+| `_fx_dy_must_be` | `v kind name what` | ── what the printed programs use ─────────────────────────────────────── a classic value where a list (5) or a tome (7) has to be | `v` | 2459 |
+| `_fx_dy_open` | `v` | what a `maybe` holds; 6 for None and 8 when it is no `maybe` | `6` | 2469 |
+| `_fx_dy_some` | `v` | Computes and yields `not (x is 6 or x is 8)`. | `not (x is 6 or x is 8)` | 2480 |
+| `_fx_dy_either_of` | `v other` | `a ?? b`: b when a is None or void | `call other()` | 2486 |
+| `_fx_dy_inside` | `v` | Computes and yields `v[1]`. | `v[1]` | 2497 |
+| `_fx_dy_flat` | `lists` | Computes and yields `out`. | `out` | 2501 |
+| `_fx_dy_nth` | `xs i none` | Computes and yields `xs[i]`. | `xs[i]` | 2514 |
+| `_fx_dy_split` | `v n star` | `forge a, *b be v`: n values; the one at `star` is a list of what is left | `out` | 2522 |
+| `_fx_dy_take_out` | `v i` | Computes and yields `0`. | `0` | 2546 |
+| `_fx_dy_span` | `v a b` | xs[a..b], where both ends belong to it | `_fx_dy_slice(v, _fx_dy_int(max(a, 0)), _fx_dy_int(max(min(b + 1, n), 0)), 6)` | 2565 |
+| `_fx_dy_exact_div` | `a b` | Computes and yields `_fx_num_bad(str(a) + " / " + str(b) + " is not a whole number")`. | `_fx_num_bad(str(a) + " / " + str(b) + " is not a whole number")` | 2580 |
+| `_fx_dy_between` | `v a b` | Computes and yields `0`. | `0` | 2589 |
+| `_fx_dy_is_tome` | `v` | Computes and yields `k is 7 or k is 9`. | `k is 7 or k is 9` | 2596 |
+| `_fx_dy_has_key` | `v name` | Computes and yields `0`. | `0` | 2601 |
+| `_fx_dy_without` | `v names` | the entries whose names are not among these | `out` | 2616 |
+| `_fx_dy_nth_field` | `v i` | Computes and yields `_fx_dy_cell(v[1], names[i])`. | `_fx_dy_cell(v[1], names[i])` | 2627 |
+| `_fx_dy_say` | `s` | ── what lang/stdlib/classic.sdev is made of ──────────────────────────── | `0` | 2636 |
+| `_fx_dy_stop` | `s` | Computes and yields `0`. | `0` | 2641 |
+| `_fx_dy_try` | `run otherwise_` | run(); when something goes wrong, otherwise(what it was) | `_fx_dy_call1(otherwise_, _fx_dy_caught(why))` | 2647 |
+| `_fx_dy_parse` | `s` | Computes and yields `_fx_dy_from_json(_fx_json_parse(_fx_text(s)))`. | `_fx_dy_from_json(_fx_json_parse(_fx_text(s)))` | 2663 |
+| `_fx_dy_code` | `v i` | the unit at i as a number, -1 where there is none (😀 gives its two halves, as in v1) | `0 - 1` | 2668 |
+| `_fx_dy_letter_at` | `s at` | Computes and yields `c`. | `c` | 2692 |
+| `_fx_dy_chr` | `n` | Computes and yields `""`. | `""` | 2707 |
+| `_fx_dy_cased` | `s how` | how: 1 only the first letter in capitals, 2 the first letter of every word, 3 all, 4 none | `upper(t)` | 2724 |
+| `_fx_dy_math` | `what x` | 1 sin, 2 cos, 3 tan, 4 log, 5 exp, 6 sqrt, 7 floor, 8 ceil, 9 round, 10 asin, 11 atan | `fsin(f)` | 2757 |
+| `_fx_dy_arc` | `x` | atan: brought near 0, then a series | `fneg(_fx_dy_arc(fneg(f)))` | 2796 |
+| `_fx_dy_fixed` | `x n` | n digits after the point, as v1 rounds: by the number's exact value | `"Infinity"` | 2823 |
+| `_fx_dy_ten` | `r` | ten times r (below 1): the whole part, and what is left, without rounding | `[w + 1.0, x - (1.0 - y)]` | 2880 |
+| `_fx_dy_cmp_words` | `a b` | in the order of a dictionary: letters without their size first, then small before big | `r` | 2897 |
+| `_fx_dy_cmp_by` | `a b size` | Computes and yields `x - y`. | `x - y` | 2907 |
+| `_fx_dy_weight` | `c size` | Computes and yields `c >= 65 and c <= 90`. | `c >= 65 and c <= 90` | 2923 |
+| `_fx_dy_random` | _none_ | Computes and yields `(i2f(random(1048576)) + i2f(random(1048576)) / 1048576.0) / 1048576.0`. | `(i2f(random(1048576)) + i2f(random(1048576)) / 1048576.0) / 1048576.0` | 2942 |
+| `_fx_dy_now` | _none_ | Computes and yields `_fx_dy_float(i2f(_fx_cr_time()) * 1000.0)`. | `_fx_dy_float(i2f(_fx_cr_time()) * 1000.0)` | 2946 |
+| `_fx_dy_find` | `v x from_` | where x is in the text v, from the unit from_ on; -1 when it is not there | `n` | 2951 |
+| `_fx_dy_must_list` | `v` | Computes and yields `v`. | `v` | 2975 |
+| `_fx_dy_shatter` | `v sep` | Computes and yields `_fx_dy_letters(v)`. | `_fx_dy_letters(v)` | 2983 |
+| `_fx_dy_starts` | `s x` | Computes and yields `substr(t, 0, length(p)) is p`. | `substr(t, 0, length(p)) is p` | 2991 |
+| `_fx_dy_ends` | `s x` | Computes and yields `0`. | `0` | 2997 |
+| `_fx_dy_is_gap` | `v` | Computes and yields `v is 10`. | `v is 10` | 3006 |
+| `_fx_dy_absent` | `v` | Computes and yields `v is 6`. | `v is 6` | 3010 |
+| `_fx_dy_plain_text` | `v` | as the name of an entry: yep is "true" there, as in v1 | `_fx_show_truth(v is 4)` | 3015 |
+| `_fx_dy_many` | `f` | a function that gets all its values as one list | `_fx_dy_fun(f[1], 1, 2)` | 3045 |
+| `_fx_dy_call_list` | `f xs` | Computes and yields `_fx_dy_call(f, _fx_dy_items(xs))`. | `_fx_dy_call(f, _fx_dy_items(xs))` | 3049 |
+| `_fx_dy_none` | `v` | Computes and yields `_fx_dy_open(v) is 6`. | `_fx_dy_open(v) is 6` | 3053 |
+| `_fx_dy_order_of` | `v` | the names in the order they were added | `_fx_dy_texts(keys(v[1]))` | 3058 |
+
+#### `lang\stdlib\v2\compress.sdev`
+
+!sdev v2 SDEV Standard Library: Compression (v2) — making texts smaller, and whole again. use "lang/stdlib/v2/compress.sdev" set small to gzip(letter) say gunzip(small)?                     # the letter again zstd / unzstd          the best choice when you decide on both ends gzip / gunzip          what everybody reads zlib, deflate          the same without or with less around it unbrotli               reads what web servers send (in brotli.sdev) lz4 / unlz4            quick, packs less snappy / unsnappy      quick, packs less xz / unxz              slow, packs best Bytes are texts here, as everywhere in v2. Whatever unpacks fails with CompressError when the text is damaged or cut off, and when it would become larger than 64 MiB: a small text can unpack to a huge one. The functions ending in `_most` take another limit.
+
+67 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `gzip` | `t` | Computes and yields `_fx_pk_gzip(t, 6)`. | `_fx_pk_gzip(t, 6)` | 30 |
+| `gzip_level` | `t` | Computes and yields `_fx_pk_gzip(t, level_(level))`. | `_fx_pk_gzip(t, level_(level))` | 33 |
+| `zlib` | `t` | Computes and yields `_fx_pk_zlib(t, 6)`. | `_fx_pk_zlib(t, 6)` | 36 |
+| `zlib_level` | `t` | Computes and yields `_fx_pk_zlib(t, level_(level))`. | `_fx_pk_zlib(t, level_(level))` | 39 |
+| `deflate` | `t` | Computes and yields `_fx_pk_raw(t, 6)`. | `_fx_pk_raw(t, 6)` | 42 |
+| `deflate_level` | `t` | Computes and yields `_fx_pk_raw(t, level_(level))`. | `_fx_pk_raw(t, level_(level))` | 45 |
+| `level_` | `n` | Computes and yields `n`. | `n` | 48 |
+| `gunzip` | `t` | Computes and yields `whole_("gzip", _fx_pk_new_gzip(MOST_), t)?`. | `whole_("gzip", _fx_pk_new_gzip(MOST_), t)?` | 55 |
+| `gunzip_most` | `t` | Computes and yields `whole_("gzip", _fx_pk_new_gzip(most), t)?`. | `whole_("gzip", _fx_pk_new_gzip(most), t)?` | 58 |
+| `unzlib` | `t` | Computes and yields `whole_("zlib", _fx_pk_new_zlib(MOST_), t)?`. | `whole_("zlib", _fx_pk_new_zlib(MOST_), t)?` | 61 |
+| `unzlib_most` | `t` | Computes and yields `whole_("zlib", _fx_pk_new_zlib(most), t)?`. | `whole_("zlib", _fx_pk_new_zlib(most), t)?` | 64 |
+| `inflate` | `t` | Computes and yields `whole_("Deflate", _fx_pk_new_raw(MOST_), t)?`. | `whole_("Deflate", _fx_pk_new_raw(MOST_), t)?` | 67 |
+| `inflate_most` | `t` | Computes and yields `whole_("Deflate", _fx_pk_new_raw(most), t)?`. | `whole_("Deflate", _fx_pk_new_raw(most), t)?` | 70 |
+| `zstd` | `t` | Computes and yields `_fx_pk_zstd(t, 6, 0)`. | `_fx_pk_zstd(t, 6, 0)` | 76 |
+| `zstd_level` | `t` | Computes and yields `_fx_pk_zstd(t, level_(level), 0)`. | `_fx_pk_zstd(t, level_(level), 0)` | 79 |
+| `unzstd` | `t` | Computes and yields `whole_("Zstandard", _fx_pk_new_zstd(MOST_), t)?`. | `whole_("Zstandard", _fx_pk_new_zstd(MOST_), t)?` | 83 |
+| `unzstd_most` | `t` | Computes and yields `whole_("Zstandard", _fx_pk_new_zstd(most), t)?`. | `whole_("Zstandard", _fx_pk_new_zstd(most), t)?` | 86 |
+| `zstd_head` | `t` | Computes and yields `None`. | `None` | 99 |
+| `dictionary` | `t` | Computes and yields `Dictionary(got)`. | `Dictionary(got)` | 113 |
+| `zstd_with` | `t` | Computes and yields `_fx_pk_zstd(t, 6, d.id_)`. | `_fx_pk_zstd(t, 6, d.id_)` | 120 |
+| `unzstd_with` | `t` | Computes and yields `whole_("Zstandard", _fx_pk_new_zstd_with(MOST_, d.id_), t)?`. | `whole_("Zstandard", _fx_pk_new_zstd_with(MOST_, d.id_), t)?` | 123 |
+| `lz4` | `t` | Computes and yields `_fx_pk_lz4(t, 2)`. | `_fx_pk_lz4(t, 2)` | 129 |
+| `lz4_level` | `t` | Computes and yields `_fx_pk_lz4(t, level_(level))`. | `_fx_pk_lz4(t, level_(level))` | 132 |
+| `unlz4` | `t` | Computes and yields `whole_("LZ4", _fx_pk_new_lz4(MOST_), t)?`. | `whole_("LZ4", _fx_pk_new_lz4(MOST_), t)?` | 136 |
+| `unlz4_most` | `t` | Computes and yields `whole_("LZ4", _fx_pk_new_lz4(most), t)?`. | `whole_("LZ4", _fx_pk_new_lz4(most), t)?` | 139 |
+| `lz4_block` | `t` | One block with nothing around it, as other formats contain them. Nothing in it says how large it becomes, so `most` does. Both sides may agree on a text to copy from. | `_fx_pk_lz4_block_of(t, "", 2)` | 144 |
+| `lz4_block_with` | `t` | Computes and yields `_fx_pk_lz4_block_of(t, before, 2)`. | `_fx_pk_lz4_block_of(t, before, 2)` | 147 |
+| `unlz4_block` | `t` | Computes and yields `whole_("LZ4", _fx_pk_new_lz4_block(most, ""), t)?`. | `whole_("LZ4", _fx_pk_new_lz4_block(most, ""), t)?` | 150 |
+| `unlz4_block_with` | `t` | Computes and yields `whole_("LZ4", _fx_pk_new_lz4_block(most, before), t)?`. | `whole_("LZ4", _fx_pk_new_lz4_block(most, before), t)?` | 153 |
+| `snappy` | `t` | Snappy is found alone, as in databases, and as a stream (.sz files). | `_fx_pk_snappy(t)` | 157 |
+| `snappy_stream` | `t` | Computes and yields `_fx_pk_snappy_frames(t)`. | `_fx_pk_snappy_frames(t)` | 160 |
+| `unsnappy` | `t` | Computes and yields `whole_("Snappy", _fx_pk_new_snappy(MOST_), t)?`. | `whole_("Snappy", _fx_pk_new_snappy(MOST_), t)?` | 163 |
+| `unsnappy_most` | `t` | Computes and yields `whole_("Snappy", _fx_pk_new_snappy(most), t)?`. | `whole_("Snappy", _fx_pk_new_snappy(most), t)?` | 166 |
+| `unsnappy_stream` | `t` | Computes and yields `whole_("Snappy", _fx_pk_new_snappy_frames(MOST_), t)?`. | `whole_("Snappy", _fx_pk_new_snappy_frames(MOST_), t)?` | 169 |
+| `unsnappy_stream_most` | `t` | Computes and yields `whole_("Snappy", _fx_pk_new_snappy_frames(most), t)?`. | `whole_("Snappy", _fx_pk_new_snappy_frames(most), t)?` | 172 |
+| `xz` | `t` | Computes and yields `_fx_pk_xz(t, 6)`. | `_fx_pk_xz(t, 6)` | 175 |
+| `xz_level` | `t` | Computes and yields `_fx_pk_xz(t, level_(level))`. | `_fx_pk_xz(t, level_(level))` | 178 |
+| `unxz` | `t` | Computes and yields `whole_("XZ", _fx_pk_new_xz(MOST_), t)?`. | `whole_("XZ", _fx_pk_new_xz(MOST_), t)?` | 181 |
+| `unxz_most` | `t` | Computes and yields `whole_("XZ", _fx_pk_new_xz(most), t)?`. | `whole_("XZ", _fx_pk_new_xz(most), t)?` | 184 |
+| `add` | `self, piece` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 199 |
+| `finish` | `self returns text fails CompressError` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 200 |
+| `gunzipping` | _none_ | Computes and yields `Unpacking("gzip", _fx_pk_new_gzip(2147483000))`. | `Unpacking("gzip", _fx_pk_new_gzip(2147483000))` | 210 |
+| `unzlibbing` | _none_ | Computes and yields `Unpacking("zlib", _fx_pk_new_zlib(2147483000))`. | `Unpacking("zlib", _fx_pk_new_zlib(2147483000))` | 213 |
+| `unzstding` | _none_ | Computes and yields `Unpacking("Zstandard", _fx_pk_new_zstd(2147483000))`. | `Unpacking("Zstandard", _fx_pk_new_zstd(2147483000))` | 216 |
+| `unzstding_with` | `d` | Computes and yields `Unpacking("Zstandard", _fx_pk_new_zstd_with(2147483000, d.id_))`. | `Unpacking("Zstandard", _fx_pk_new_zstd_with(2147483000, d.id_))` | 219 |
+| `unlz4ing` | _none_ | Computes and yields `Unpacking("LZ4", _fx_pk_new_lz4(2147483000))`. | `Unpacking("LZ4", _fx_pk_new_lz4(2147483000))` | 222 |
+| `unsnappying` | _none_ | Computes and yields `Unpacking("Snappy", _fx_pk_new_snappy_frames(2147483000))`. | `Unpacking("Snappy", _fx_pk_new_snappy_frames(2147483000))` | 225 |
+| `unxzing` | _none_ | Computes and yields `Unpacking("XZ", _fx_pk_new_xz(2147483000))`. | `Unpacking("XZ", _fx_pk_new_xz(2147483000))` | 228 |
+| `inflating` | _none_ | Computes and yields `Unpacking("Deflate", _fx_pk_new_raw(2147483000))`. | `Unpacking("Deflate", _fx_pk_new_raw(2147483000))` | 231 |
+| `flush` | `self returns text` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 247 |
+| `gzipping` | _none_ | Computes and yields `Packing(_fx_pk_new_packing(2, 6, 0))`. | `Packing(_fx_pk_new_packing(2, 6, 0))` | 261 |
+| `zlibbing` | _none_ | Computes and yields `Packing(_fx_pk_new_packing(1, 6, 0))`. | `Packing(_fx_pk_new_packing(1, 6, 0))` | 264 |
+| `deflating` | _none_ | Computes and yields `Packing(_fx_pk_new_packing(0, 6, 0))`. | `Packing(_fx_pk_new_packing(0, 6, 0))` | 267 |
+| `zstding` | _none_ | Computes and yields `Packing(_fx_pk_new_packing(3, 6, 0))`. | `Packing(_fx_pk_new_packing(3, 6, 0))` | 270 |
+| `zstding_with` | `d` | Computes and yields `Packing(_fx_pk_new_packing(3, 6, d.id_))`. | `Packing(_fx_pk_new_packing(3, 6, d.id_))` | 273 |
+| `lz4ing` | _none_ | Computes and yields `Packing(_fx_pk_new_packing(4, 2, 0))`. | `Packing(_fx_pk_new_packing(4, 2, 0))` | 276 |
+| `snappying` | _none_ | Computes and yields `Packing(_fx_pk_new_packing(5, 3, 0))`. | `Packing(_fx_pk_new_packing(5, 3, 0))` | 279 |
+| `whole_` | `format` | Computes and yields `answer_(format, _fx_pk_whole(id, t))?`. | `answer_(format, _fx_pk_whole(id, t))?` | 283 |
+| `answer_` | `format` | Computes and yields `got[1]`. | `got[1]` | 286 |
+| `crc32` | `t` | Computes and yields `signed_(_fx_pk_crc(_fx_pk_crc32_table(), 0, t, 0, length(t)))`. | `signed_(_fx_pk_crc(_fx_pk_crc32_table(), 0, t, 0, length(t)))` | 309 |
+| `crc32_on` | `before` | The checksum of several pieces: crc32_on(crc32(first), second). | `signed_(_fx_pk_crc(_fx_pk_crc32_table(), before, t, 0, length(t)))` | 313 |
+| `crc32c` | `t` | Computes and yields `signed_(_fx_pk_crc(_fx_pk_crc32c_table(), 0, t, 0, length(t)))`. | `signed_(_fx_pk_crc(_fx_pk_crc32c_table(), 0, t, 0, length(t)))` | 316 |
+| `crc64` | `t` | With 64 bits, as 16 hexadecimal digits. | `_fx_pk_crc64_of(t)` | 320 |
+| `adler32` | `t` | Computes and yields `signed_(_fx_pk_adler(1, t, 0, length(t)))`. | `signed_(_fx_pk_adler(1, t, 0, length(t)))` | 323 |
+| `xxh32` | `t` | Computes and yields `signed_(_fx_pk_xxh32(t, 0, length(t), 0))`. | `signed_(_fx_pk_xxh32(t, 0, length(t), 0))` | 326 |
+| `signed_` | `n` | Computes and yields `if n > 2147483647 then n - 2147483647 - 2147483647 - 2 else n`. | `if n > 2147483647 then n - 2147483647 - 2147483647 - 2 else n` | 329 |
+| `safe_name_` | `name` | For archives: would this name stay inside the folder? | `false` | 334 |
+
+#### `lang\stdlib\v2\crypt.sdev`
+
+The work behind lang/stdlib/v2/crypto.sdev: hashes, encryption, signatures and what they are made of. Added to a program only when it uses it (not for `use`); after a change run `node scripts/embed-extended.mjs`. The same code runs on the virtual machines, whose numbers have 32 bits, and natively, where they have 64. A `word` here is a number whose low 32 bits count: _and _or _xor           bit by bit        _shl(x, n) _shr(x, n)  shift; zeros come in _rot(x, n)              turn left         _high(a, b)   the upper half of a product _word(t, i)             four bytes of a text, the lowest first; all four must be there _bytes(list, n)         a text of n bytes from words; use _fx_cr_text, because natively the words have 64 bits and the list itself becomes the text _low(x)                 keeps the low 32 bits. Natively a sum may have more, so whatever goes into _shr, a comparison or a list comes through _low first. Words are never compared with < or >: on a virtual machine half of them are below zero. Rules for changes: - Nothing may depend on a secret except arithmetic: no `if`, no `while`, no place in a list. Compare and choose with masks (0 or all ones). Argon2id and scrypt are the exceptions, and say so. - Memory is never given back, so nothing makes a text for every byte. - Functions called `_fx_cr_…` get quicker code from the native compiler, which does not check places in lists.
+
+187 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `_fx_cr_wide` | _none_ | Is this the native machine, with 64 bits? | `_low(0 - 1) > 0` | 29 |
+| `_fx_cr_text` | `ws n` | The first n bytes of a list of words, as a text. | `_bytes(ws, n)` | 34 |
+| `_fx_cr_zeros` | `n` | Part of the Functions called `_fx_cr_…` get quicker code from the native compiler, which does not section of this module. | `_fx_text(_fx_cr_text(mklist(n / 4 + 1), n))` | 51 |
+| `_fx_cr_part` | `t at n` | Bytes at.. of a text, n of them, with zeros after its end. | `substr(t, at, n)` | 56 |
+| `_fx_cr_swap` | `x` | The other order of the four bytes. | `_or(_and(_rot(x, 8), 16711935), _and(_rot(x, 24), _low(0 - 16711936)))` | 68 |
+| `_fx_cr_load_big` | `w t at n` | n words of a text from `at` on into a list, highest byte first. | `0` | 73 |
+| `_fx_cr_load` | `w t at n` | Part of the Functions called `_fx_cr_…` get quicker code from the native compiler, which does not section of this module. | `0` | 84 |
+| `_fx_cr_words` | `t` | The words of a text, zeros after its end. | `w` | 94 |
+| `_fx_cr_text_big` | `ws n` | The text of n bytes from words that are written highest byte first. | `_fx_text(_fx_cr_text(out, n))` | 106 |
+| `_fx_cr_hexes` | `t` | Words written in the program as hexadecimal digits. | `out` | 118 |
+| `_fx_cr_copy` | `n from_` | Part of the Functions called `_fx_cr_…` get quicker code from the native compiler, which does not section of this module. | `out` | 136 |
+| `_fx_cr_same` | `a b` | 1 when two texts are the same. Takes as long whatever is in them; only the lengths show. | `0` | 147 |
+| `_fx_cr_round_words` | _none_ | The roots of the first primes: what SHA-2 adds in every round … | `_fx_cr_known[0]` | 164 |
+| `_fx_cr_first_words` | _none_ | … and what it starts from (BLAKE uses the same). | `_fx_cr_known[1]` | 172 |
+| `_fx_cr_new` | `state block size take finish` | Part of the Functions called `_fx_cr_…` get quicker code from the native compiler, which does not section of this module. | `h` | 187 |
+| `_fx_cr_count` | `h n` | Part of the Functions called `_fx_cr_…` get quicker code from the native compiler, which does not section of this module. | `0` | 199 |
+| `_fx_cr_add` | `h t` | Part of the Functions called `_fx_cr_…` get quicker code from the native compiler, which does not section of this module. | `0` | 206 |
+| `_fx_cr_end` | `h` | The hash of what was added. `h` cannot be used after this. | `_fx_text(call finish(h))` | 236 |
+| `_fx_cr_split` | `h` | Another hash that goes on from here on its own. (Room for one step may be shared.) | `g` | 242 |
+| `_fx_cr_pad` | `h big long` | The end of MD5, SHA-1 and SHA-2: a one, zeros, and how many bits there were. | `0` | 254 |
+| `_fx_cr_md5_words` | _none_ | Computes and yields `_fx_cr_known[2]`. | `_fx_cr_known[2]` | 283 |
+| `_fx_cr_md5_take` | `h t at` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 290 |
+| `_fx_cr_md5_end` | `h` | Computes and yields `_fx_text(_fx_cr_text(h[0], 16))`. | `_fx_text(_fx_cr_text(h[0], 16))` | 372 |
+| `_fx_cr_md5` | _none_ | Computes and yields `_fx_cr_new(_fx_cr_hexes("67452301efcdab8998badcfe10325476"), 64, 16, ref _fx_cr_md5_take, `. | `_fx_cr_new(_fx_cr_hexes("67452301efcdab8998badcfe10325476"), 64, 16, ref _fx_cr_md5_take, ` | 377 |
+| `_fx_cr_sha1_take` | `h t at` | Computes and yields `_fx_cr_sha1_block(h[0], h[1], 0)`. | `_fx_cr_sha1_block(h[0], h[1], 0)` | 381 |
+| `_fx_cr_sha1_block` | `s w k` | Computes and yields `0`. | `0` | 386 |
+| `_fx_cr_sha1_end` | `h` | Computes and yields `_fx_text(_fx_cr_text_big(h[0], 20))`. | `_fx_text(_fx_cr_text_big(h[0], 20))` | 427 |
+| `_fx_cr_sha1` | _none_ | Computes and yields `_fx_cr_new(_fx_cr_hexes("67452301efcdab8998badcfe10325476c3d2e1f0"), 64, 20, ref _fx_cr_sh`. | `_fx_cr_new(_fx_cr_hexes("67452301efcdab8998badcfe10325476c3d2e1f0"), 64, 20, ref _fx_cr_sh` | 432 |
+| `_fx_cr_sha256_block` | `s w k` | One block, already in w[0..15] (which it uses up), into the state s. | `0` | 439 |
+| `_fx_cr_sha256_take` | `h t at` | Computes and yields `_fx_cr_sha256_block(h[0], h[1], _fx_cr_round_words())`. | `_fx_cr_sha256_block(h[0], h[1], _fx_cr_round_words())` | 482 |
+| `_fx_cr_sha256_end` | `h` | Computes and yields `_fx_text(_fx_cr_text_big(h[0], h[6]))`. | `_fx_text(_fx_cr_text_big(h[0], h[6]))` | 487 |
+| `_fx_cr_sha256` | _none_ | Computes and yields `_fx_cr_new(s, 64, 32, ref _fx_cr_sha256_take, ref _fx_cr_sha256_end)`. | `_fx_cr_new(s, 64, 32, ref _fx_cr_sha256_take, ref _fx_cr_sha256_end)` | 492 |
+| `_fx_cr_sha512_block` | `s w k` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 508 |
+| `_fx_cr_sha512_take` | `h t at` | Computes and yields `_fx_cr_sha512_block(h[0], h[1], _fx_cr_round_words())`. | `_fx_cr_sha512_block(h[0], h[1], _fx_cr_round_words())` | 588 |
+| `_fx_cr_sha512_end` | `h` | Computes and yields `_fx_text(_fx_cr_text_big(h[0], h[6]))`. | `_fx_text(_fx_cr_text_big(h[0], h[6]))` | 593 |
+| `_fx_cr_sha512_from` | `place size` | Computes and yields `_fx_cr_new(s, 128, size, ref _fx_cr_sha512_take, ref _fx_cr_sha512_end)`. | `_fx_cr_new(s, 128, size, ref _fx_cr_sha512_take, ref _fx_cr_sha512_end)` | 598 |
+| `_fx_cr_sha512` | _none_ | Computes and yields `_fx_cr_sha512_from(0, 64)`. | `_fx_cr_sha512_from(0, 64)` | 609 |
+| `_fx_cr_sha384` | _none_ | Computes and yields `_fx_cr_sha512_from(16, 48)`. | `_fx_cr_sha512_from(16, 48)` | 613 |
+| `_fx_cr_sha3_words` | _none_ | Computes and yields `_fx_cr_known[3]`. | `_fx_cr_known[3]` | 619 |
+| `_fx_cr_keccak` | `s c b k` | The state is 25 numbers of 64 bits, two words each, here the lower word first. | _no explicit yield_ | 627 |
+| `_fx_cr_sha3_take` | `h t at` | Computes and yields `_fx_cr_keccak(s, h[1], h[12], _fx_cr_sha3_words())`. | `_fx_cr_keccak(s, h[1], h[12], _fx_cr_sha3_words())` | 720 |
+| `_fx_cr_sha3_end` | `h` | Computes and yields `_fx_text(_fx_cr_text(out, size))`. | `_fx_text(_fx_cr_text(out, size))` | 731 |
+| `_fx_cr_sha3` | `block size mark` | `mark` is 6 for SHA-3 and 31 for SHAKE. | `h` | 757 |
+| `_fx_cr_sha3_224` | _none_ | Computes and yields `_fx_cr_sha3(144, 28, 6)`. | `_fx_cr_sha3(144, 28, 6)` | 764 |
+| `_fx_cr_sha3_256` | _none_ | Computes and yields `_fx_cr_sha3(136, 32, 6)`. | `_fx_cr_sha3(136, 32, 6)` | 768 |
+| `_fx_cr_sha3_384` | _none_ | Computes and yields `_fx_cr_sha3(104, 48, 6)`. | `_fx_cr_sha3(104, 48, 6)` | 772 |
+| `_fx_cr_sha3_512` | _none_ | Computes and yields `_fx_cr_sha3(72, 64, 6)`. | `_fx_cr_sha3(72, 64, 6)` | 776 |
+| `_fx_cr_blake_order` | _none_ | Which word of the block each half step takes, one digit each: ten rows of 16 for BLAKE2, then seven for BLAKE3. | `_fx_cr_known[4]` | 784 |
+| `_fx_cr_blake_step` | `v a b c d x y` | Computes and yields `0`. | `0` | 800 |
+| `_fx_cr_blake_rounds` | `v w order from_ many` | `many` rounds over the 16 words in v, with the block w; the order starts at `from_`. | `0` | 816 |
+| `_fx_cr_blake2s_block` | `h last` | Computes and yields `0`. | `0` | 833 |
+| `_fx_cr_blake2s_take` | `h t at` | Computes and yields `_fx_cr_blake2s_block(h, 0)`. | `_fx_cr_blake2s_block(h, 0)` | 855 |
+| `_fx_cr_blake2s_end` | `h` | Computes and yields `_fx_text(_fx_cr_text(h[0], h[6]))`. | `_fx_text(_fx_cr_text(h[0], h[6]))` | 860 |
+| `_fx_cr_blake2s_with` | `size key` | With a key of up to 32 bytes, or "". | `h` | 870 |
+| `_fx_cr_blake2s` | _none_ | Computes and yields `_fx_cr_blake2s_with(32, "")`. | `_fx_cr_blake2s_with(32, "")` | 889 |
+| `_fx_cr_blake_step2` | `v a b c d w x y` | The same step for numbers of two words, the lower one first; x and y are places in w. | `0` | 894 |
+| `_fx_cr_blake2b_block` | `h last` | Computes and yields `0`. | `0` | 940 |
+| `_fx_cr_blake2b_take` | `h t at` | Computes and yields `_fx_cr_blake2b_block(h, 0)`. | `_fx_cr_blake2b_block(h, 0)` | 977 |
+| `_fx_cr_blake2b_end` | `h` | Computes and yields `_fx_text(_fx_cr_text(h[0], h[6]))`. | `_fx_text(_fx_cr_text(h[0], h[6]))` | 982 |
+| `_fx_cr_blake2b_with` | `size key` | With a key of up to 64 bytes, or "". | `h` | 992 |
+| `_fx_cr_blake2b` | _none_ | Computes and yields `_fx_cr_blake2b_with(64, "")`. | `_fx_cr_blake2b_with(64, "")` | 1011 |
+| `_fx_cr_blake3_step` | `v s w count size marks` | BLAKE3. In the hash: 0 the piece of 1024 bytes on its way, 10 room for 16 words, 11 what every piece starts from, 12 the marks for all steps, 13 blocks so far in this piece, 14 pieces so far, 15 finished subtrees (8 words each), 16 how many. One step: 16 words in v, of which the first 8 go on. | `0` | 1019 |
+| `_fx_cr_blake3_pair` | `h s w` | Puts the two newest subtrees side by side into w. | `0` | 1044 |
+| `_fx_cr_blake3_take` | `h t at` | Computes and yields `0`. | `0` | 1057 |
+| `_fx_cr_blake3_end` | `h` | Computes and yields `_fx_text(_fx_cr_text(out, many))`. | `_fx_text(_fx_cr_text(out, many))` | 1104 |
+| `_fx_cr_blake3_with` | `size key marks` | From eight words of a key and marks: 0, 16 with a key, 32 and 64 to derive keys. | `h` | 1145 |
+| `_fx_cr_blake3_plain` | `size marks` | Computes and yields `_fx_cr_blake3_with(size, s, marks)`. | `_fx_cr_blake3_with(size, s, marks)` | 1155 |
+| `_fx_cr_blake3` | _none_ | Computes and yields `_fx_cr_blake3_plain(32, 0)`. | `_fx_cr_blake3_plain(32, 0)` | 1166 |
+| `_fx_cr_blake3_derive` | `purpose secret size` | A key made from another one, for one purpose. | `_fx_text(_fx_cr_end(h))` | 1171 |
+| `_fx_cr_once` | `start t` | Computes and yields `_fx_text(_fx_cr_end(h))`. | `_fx_text(_fx_cr_end(h))` | 1183 |
+| `_fx_cr_mac_block` | `key block with_` | The key in a whole block, every byte changed by `with_`. | `_fx_text(_fx_cr_text(w, block))` | 1190 |
+| `_fx_cr_mac` | `start key` | HMAC: a list of the inner and the outer hash. Texts are added to the inner one. | `[inner, outer]` | 1201 |
+| `_fx_cr_mac_end` | `m` | Computes and yields `_fx_text(_fx_cr_end(m[1]))`. | `_fx_text(_fx_cr_end(m[1]))` | 1214 |
+| `_fx_cr_hmac` | `start key t` | Computes and yields `_fx_text(_fx_cr_mac_end(m))`. | `_fx_text(_fx_cr_mac_end(m))` | 1219 |
+| `_fx_cr_hkdf` | `start secret salt info size` | HKDF: `size` bytes (at most 255 hashes) for `info` from a secret. | `substr(out, 0, size)` | 1226 |
+| `_fx_cr_pbkdf2` | `start step password salt rounds size` | PBKDF2. `step` is the function for one block of words: ref _fx_cr_sha256_block … | _no explicit yield_ | 1240 |
+| `_fx_cr_sip_step` | `v a b n turn_a` | a = a + b, b = b turned left by n, exchanged with a: places of the lower words. | `0` | 1315 |
+| `_fx_cr_sip_rounds` | `v many` | Computes and yields `0`. | `0` | 1351 |
+| `_fx_cr_siphash` | `key t` | Eight bytes, from a key of 16. | `_fx_text(_fx_cr_text([_xor(_xor(v[0], v[2]), _xor(v[4], v[6])), _xor(_xor(v[1], v[3]), _xo` | 1363 |
+| `_fx_cr_quarter` | `v a b c d` | Computes and yields `0`. | `0` | 1396 |
+| `_fx_cr_chacha_rounds` | `v` | Computes and yields `0`. | `0` | 1411 |
+| `_fx_cr_chacha_state` | `key a b c d` | What a stream starts from: a key of 32 bytes and four words, the counter among them. | `s` | 1428 |
+| `_fx_cr_chacha` | `s t` | The words of a text changed by the stream; the counter in s goes on. | `w` | 1443 |
+| `_fx_cr_xchacha_key` | `key nonce` | XChaCha20: a key for this nonce of 24 bytes only; its last 8 go on as an ordinary one. | `_fx_text(_fx_cr_text([v[0], v[1], v[2], v[3], v[12], v[13], v[14], v[15]], 32))` | 1468 |
+| `_fx_cr_thirteen` | `w i` | Piece number i of a number in words: the 13 bits from place 13 * i. | `_and(_or(_shr(w[j], k), _shl(_shl(w[j + 1], 31 - k), 1)), 8191)` | 1479 |
+| `_fx_cr_from_thirteen` | `p n words` | The words of n pieces that are all below 2^13. | `w` | 1487 |
+| `_fx_cr_poly` | `key extra t` | The tag of extra data and a text, as ChaCha20-Poly1305 puts them together. | _no explicit yield_ | 1506 |
+| `_fx_cr_chacha_seal` | `key nonce t extra` | The text and its tag of 16 bytes. The key has 32 bytes, the nonce 12 or 24. | `concat(out, _fx_text(_fx_cr_poly(once, extra, out)))` | 1617 |
+| `_fx_cr_chacha_open` | `key nonce t extra` | A list with the text, or an empty one when the tag is wrong. `t` has 16 bytes or more. | `[]` | 1630 |
+| `_fx_cr_aes_turn` | `q` | Computes and yields `0`. | `0` | 1651 |
+| `_fx_cr_aes_box` | `q` | The S-box (the circuit of Boyar and Peralta). | _no explicit yield_ | 1680 |
+| `_fx_cr_aes_step` | `q keys at mix` | Rows moved, columns mixed (unless this is the last round) and a round key added. | `0` | 1816 |
+| `_fx_cr_aes_keys` | `key` | The round keys, eight words each; keys[0] says how many rounds. | `keys` | 1851 |
+| `_fx_cr_aes` | `keys q` | Two blocks at once: the words 0..3 of the first are q[0], q[2], q[4], q[6]. | `_fx_cr_aes_turn(q)` | 1907 |
+| `_fx_cr_aes_stream` | `keys n0 n1 n2 count t` | The words of a text changed by the counter blocks that follow n0 n1 n2 `count`. | `w` | 1925 |
+| `_fx_cr_clmul` | `x y` | GHASH: multiplying without carries, made of ordinary products with holes between the bits. | `_or(_or(a, b), _or(c, d))` | 1952 |
+| `_fx_cr_mirror` | `x` | The bits in the other order. | `_fx_cr_swap(_low(x))` | 1969 |
+| `_fx_cr_factors` | `f` | The nine factors for four words from the lowest on, and nine for their mirrors. | `0` | 1977 |
+| `_fx_cr_ghash` | `hash extra t` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 1990 |
+| `_fx_cr_gcm_tag` | `keys nonce t extra` | The tag for what was encrypted. | `_fx_text(_fx_cr_text_big(y, 16))` | 2078 |
+| `_fx_cr_gcm_seal` | `key nonce t extra` | A key of 16, 24 or 32 bytes, a nonce of 12. | `concat(out, _fx_text(_fx_cr_gcm_tag(keys, nonce, out, extra)))` | 2095 |
+| `_fx_cr_gcm_open` | `key nonce t extra` | A list with the text, or an empty one when the tag is wrong. `t` has 16 bytes or more. | `[]` | 2102 |
+| `_fx_cr_field_room` | _none_ | Computes and yields `z`. | `z` | 2119 |
+| `_fx_cr_field_from` | `t` | Computes and yields `d`. | `d` | 2130 |
+| `_fx_cr_field_carry` | `d times` | Computes and yields `0`. | `0` | 2142 |
+| `_fx_cr_field_copy` | `d a` | Computes and yields `0`. | `0` | 2160 |
+| `_fx_cr_field_add` | `d a b` | Computes and yields `_fx_cr_field_carry(d, 1)`. | `_fx_cr_field_carry(d, 1)` | 2169 |
+| `_fx_cr_field_sub` | `d a b` | 16382 in every piece but the first is a multiple of the prime that keeps this above 0. | `_fx_cr_field_carry(d, 1)` | 2179 |
+| `_fx_cr_field_mul` | `d a b z` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 2189 |
+| `_fx_cr_field_squares` | `d a times z` | d = a multiplied by itself, `times` times | `0` | 2266 |
+| `_fx_cr_field_long` | `d e a z` | d = a to the power 2^250 - 1, and into e the 11th power; uses z[1..3] | `_fx_cr_field_mul(d, u, t, z)` | 2276 |
+| `_fx_cr_field_invert` | `d a z` | d = 1 / a (0 for 0); uses z[1..4] | `_fx_cr_field_mul(d, d, e, z)` | 2303 |
+| `_fx_cr_field_text` | `a` | The one way to write a number in 32 bytes. | `_fx_text(_fx_cr_text(_fx_cr_from_thirteen(d, 20, 8), 32))` | 2311 |
+| `_fx_cr_field_swap` | `a b mask` | Exchanges a and b when mask is all ones, changes nothing when it is 0. | `0` | 2349 |
+| `_fx_cr_x25519` | `secret point` | Computes and yields `_fx_text(_fx_cr_field_text(x2))`. | `_fx_text(_fx_cr_field_text(x2))` | 2362 |
+| `_fx_cr_all_zero` | `t` | 1 when there is nothing but zeros in a text: what points of a small order lead to. | `_fx_cr_same(t, _fx_text(_fx_cr_zeros(length(_fx_text(t)))))` | 2422 |
+| `_fx_cr_x25519_public` | `secret` | Computes and yields `_fx_text(_fx_cr_x25519(secret, _fx_text(_fx_cr_part(chr(9), 0, 32))))`. | `_fx_text(_fx_cr_x25519(secret, _fx_text(_fx_cr_part(chr(9), 0, 32))))` | 2426 |
+| `_fx_cr_field_known` | `digits` | Computes and yields `_fx_cr_field_from(_fx_text(_fx_cr_text(_fx_cr_hexes(digits), 32)))`. | `_fx_cr_field_from(_fx_text(_fx_cr_text(_fx_cr_hexes(digits), 32)))` | 2434 |
+| `_fx_cr_ed_known` | _none_ | 2d, the root of -1, d, and the starting point's x and y: the lowest word comes first | `_fx_cr_known[5]` | 2439 |
+| `_fx_cr_ed_point` | `x y z` | Computes and yields `[_fx_cr_copy(20, x), _fx_cr_copy(20, y), one, t]`. | `[_fx_cr_copy(20, x), _fx_cr_copy(20, y), one, t]` | 2446 |
+| `_fx_cr_ed_none` | _none_ | The point that changes nothing. | `p` | 2455 |
+| `_fx_cr_ed_add` | `r p q z` | r = p + q for any two points, also the same one; uses z[5..12] | `_fx_cr_field_mul(r[3], e, b, z)` | 2465 |
+| `_fx_cr_ed_double` | `p z` | p = p + p | `_fx_cr_field_mul(p[3], e, a, z)` | 2494 |
+| `_fx_cr_ed_table` | `p z` | 0, 1, 2 … 15 times a point | `all_` | 2518 |
+| `_fx_cr_ed_pick` | `r all_ n` | r = entry number n of a table. Every entry is read, so that nobody sees which. | `0` | 2532 |
+| `_fx_cr_ed_nibble` | `k i` | Four bits of a number, from place 4 * i. | `_and(_shr(k[i / 8], i % 8 * 4), 15)` | 2560 |
+| `_fx_cr_ed_times` | `k p z` | The number k (words) times the point p. | `r` | 2565 |
+| `_fx_cr_ed_base` | `k z` | k times the starting point, with tables for it and its 2^32nd, 2^64th … multiples, made once. | `r` | 2587 |
+| `_fx_cr_ed_text` | `p z` | A point in 32 bytes: y, and in the highest bit whether x is odd. | `_fx_text(_fx_cr_text(w, 32))` | 2628 |
+| `_fx_cr_ed_negative` | `t z` | The point behind 32 bytes, with x negated, or 0 when there is none. Not for secrets. | `0` | 2641 |
+| `_fx_cr_ed_order` | _none_ | How many points there are: 2^252 and this much, lowest byte first. | `out` | 2696 |
+| `_fx_cr_ed_reduce` | `x` | 64 bytes (used up) modulo that order, as words. The numbers in between can be below zero; 2^30 is added for a shift and its share taken off again. | `w` | 2709 |
+| `_fx_cr_bytes` | `t n` | The bytes of a text as numbers, `n` places. | `out` | 2752 |
+| `_fx_cr_ed_secret` | `seed` | Computes and yields `a`. | `a` | 2762 |
+| `_fx_cr_ed_public` | `seed` | Computes and yields `_fx_text(_fx_cr_ed_text(_fx_cr_ed_base(_fx_cr_ed_secret(seed), z), z))`. | `_fx_text(_fx_cr_ed_text(_fx_cr_ed_base(_fx_cr_ed_secret(seed), z), z))` | 2770 |
+| `_fx_cr_ed_sign` | `seed t` | Computes and yields `concat(point, _fx_text(_fx_cr_text(_fx_cr_ed_reduce(x), 32)))`. | `concat(point, _fx_text(_fx_cr_text(_fx_cr_ed_reduce(x), 32)))` | 2775 |
+| `_fx_cr_ed_verify` | `public t signature` | 1 when the signature of 64 bytes is good. Nothing here is a secret. | `0` | 2813 |
+| `_fx_cr_salsa` | `x b at` | Salsa20/8 on the 16 words x, changed first by those of `b` from `at` on. | _no explicit yield_ | 2838 |
+| `_fx_cr_scrypt_mix` | `b y many x` | `many` blocks of 16 words from b into y: those with even numbers first. | `0` | 2916 |
+| `_fx_cr_scrypt` | `password salt cost width lanes size` | The places it reads depend on the password; that is how scrypt works. | `_fx_text(_fx_cr_pbkdf2(ref _fx_cr_sha256, ref _fx_cr_sha256_block, password, _fx_text(_fx_` | 2937 |
+| `_fx_cr_argon_step` | `v a b c d` | Like BLAKE2b's step, with a product: a = a + b + 2 * (lower a) * (lower b) | _no explicit yield_ | 2995 |
+| `_fx_cr_argon_step_wide` | `v a b c d` | Computes and yields `0`. | `0` | 3060 |
+| `_fx_cr_argon_round` | `v at far n` | Sixteen numbers: eight pairs, from `at` on in steps of `far`. n is 2 for numbers of two words and 1 for whole ones. | `0` | 3084 |
+| `_fx_cr_argon_block` | `m to_ a b more_ r v n` | The block at `to_` from those at `a` and `b`; `more_` keeps what was there in it. | `0` | 3115 |
+| `_fx_cr_number` | `n` | Computes and yields `_fx_text(_fx_cr_text([n], 4))`. | `_fx_text(_fx_cr_text([n], 4))` | 3145 |
+| `_fx_cr_argon_hash` | `t size` | BLAKE2b for any length. | `last` | 3150 |
+| `_fx_cr_argon2id` | `password salt memory passes lanes size` | `memory` is in blocks of 1024 bytes. From the third quarter on, the places it reads depend on the password; that is how Argon2id works. | _no explicit yield_ | 3174 |
+| `_fx_cr_random` | `n` | From the operating system or not at all: native programs ask Linux, a virtual machine asks the program that runs it ("sdev:random:32"; src/lang-bridge/crypto-host.mjs). | `out` | 3309 |
+| `_fx_cr_random_below` | `n` | Any number from 0 to n - 1, all of them equally likely; n is above 0. | `x % n` | 3337 |
+| `_fx_cr_time` | _none_ | Seconds since 1970 began. | `r[7]` | 3349 |
+| `_fx_cr_helped` | `what a b c d size password salt` | Slow on purpose, and on a virtual machine slower still. Node knows these too, so `sdev run` lets it do them ("sdev:slow:…"); an empty answer means: do it yourself. | `""` | 3370 |
+| `_fx_cr_argon2id_best` | `password salt memory passes lanes size` | Part of the 4: a signal came in between section of this module. | `got` | 3378 |
+| `_fx_cr_scrypt_best` | `password salt cost width lanes size` | Part of the 4: a signal came in between section of this module. | `got` | 3386 |
+| `_fx_cr_pbkdf2_best` | `kind_ password salt rounds size` | `kind_` as in _fx_cr_start_of: 2 SHA-1, 3 SHA-256, 4 SHA-384, 5 SHA-512 | `got` | 3395 |
+| `_fx_cr_start_of` | `kind_` | The numbers behind `choice Hash` in crypto.sdev. | `ref _fx_cr_md5` | 3415 |
+| `_fx_cr_of` | `kind_ t` | Part of the 4: a signal came in between section of this module. | `_fx_text(_fx_cr_once(_fx_cr_start_of(kind_), t))` | 3449 |
+| `_fx_cr_hmac_of` | `kind_ key t` | Part of the 4: a signal came in between section of this module. | `_fx_text(_fx_cr_hmac(_fx_cr_start_of(kind_), key, t))` | 3453 |
+| `_fx_cr_hkdf_of` | `kind_ secret salt info size` | Part of the 4: a signal came in between section of this module. | `_fx_text(_fx_cr_hkdf(_fx_cr_start_of(kind_), secret, salt, info, size))` | 3457 |
+| `_fx_cr_of_md5` | `t` | One function for each, so that a program carries only what it uses. | `_fx_text(_fx_cr_once(ref _fx_cr_md5, t))` | 3462 |
+| `_fx_cr_of_sha1` | `t` | Part of the 4: a signal came in between section of this module. | `_fx_text(_fx_cr_once(ref _fx_cr_sha1, t))` | 3465 |
+| `_fx_cr_of_sha256` | `t` | Part of the 4: a signal came in between section of this module. | `_fx_text(_fx_cr_once(ref _fx_cr_sha256, t))` | 3468 |
+| `_fx_cr_of_sha384` | `t` | Part of the 4: a signal came in between section of this module. | `_fx_text(_fx_cr_once(ref _fx_cr_sha384, t))` | 3471 |
+| `_fx_cr_of_sha512` | `t` | Part of the 4: a signal came in between section of this module. | `_fx_text(_fx_cr_once(ref _fx_cr_sha512, t))` | 3474 |
+| `_fx_cr_of_sha3_256` | `t` | Part of the 4: a signal came in between section of this module. | `_fx_text(_fx_cr_once(ref _fx_cr_sha3_256, t))` | 3477 |
+| `_fx_cr_of_sha3_384` | `t` | Part of the 4: a signal came in between section of this module. | `_fx_text(_fx_cr_once(ref _fx_cr_sha3_384, t))` | 3480 |
+| `_fx_cr_of_sha3_512` | `t` | Part of the 4: a signal came in between section of this module. | `_fx_text(_fx_cr_once(ref _fx_cr_sha3_512, t))` | 3483 |
+| `_fx_cr_of_shake` | `block t size` | `block` 168 for SHAKE128, 136 for SHAKE256 | `_fx_text(_fx_cr_end(h))` | 3487 |
+| `_fx_cr_of_blake2b` | `t key size` | Part of the 4: a signal came in between section of this module. | `_fx_text(_fx_cr_end(h))` | 3492 |
+| `_fx_cr_of_blake2s` | `t key size` | Part of the 4: a signal came in between section of this module. | `_fx_text(_fx_cr_end(h))` | 3497 |
+| `_fx_cr_of_blake3` | `t size` | Part of the 4: a signal came in between section of this module. | `_fx_text(_fx_cr_end(h))` | 3502 |
+| `_fx_cr_of_blake3_keyed` | `key t size` | Part of the 4: a signal came in between section of this module. | `_fx_text(_fx_cr_end(h))` | 3507 |
+| `_fx_cr_hmac_sha256` | `key t` | Part of the 4: a signal came in between section of this module. | `_fx_text(_fx_cr_hmac(ref _fx_cr_sha256, key, t))` | 3512 |
+| `_fx_cr_hmac_sha384` | `key t` | Part of the 4: a signal came in between section of this module. | `_fx_text(_fx_cr_hmac(ref _fx_cr_sha384, key, t))` | 3515 |
+| `_fx_cr_hmac_sha512` | `key t` | Part of the 4: a signal came in between section of this module. | `_fx_text(_fx_cr_hmac(ref _fx_cr_sha512, key, t))` | 3518 |
+| `_fx_cr_keep` | `h` | Hashes that are built up piece by piece. A program knows one by its number; the place of a finished one is used again. _fx_cr_known: 8 the hashes, 9 how many places are in use, 10 the free ones, 11 how many of those. | `at + 1` | 3525 |
+| `_fx_cr_kept` | `n` | Computes and yields `all_[n - 1]`. | `all_[n - 1]` | 3555 |
+| `_fx_cr_begin` | `kind_` | Computes and yields `_fx_cr_keep(call start_())`. | `_fx_cr_keep(call start_())` | 3563 |
+| `_fx_cr_more` | `n t` | Computes and yields `n`. | `n` | 3568 |
+| `_fx_cr_fork` | `n` | Computes and yields `_fx_cr_keep(_fx_cr_split(_fx_cr_kept(n)))`. | `_fx_cr_keep(_fx_cr_split(_fx_cr_kept(n)))` | 3573 |
+| `_fx_cr_done` | `n` | Computes and yields `_fx_text(_fx_cr_end(h))`. | `_fx_text(_fx_cr_end(h))` | 3577 |
+| `_fx_cr_above` | `a b` | All ones when a > b, else 0; both from 0 to 2^30. | `0 - _and(_shr(_low(b - a), 31), 1)` | 3592 |
+| `_fx_cr_put` | `w i c` | Computes and yields `0`. | `0` | 3596 |
+| `_fx_cr_hex` | `t` | Computes and yields `_fx_text(_fx_cr_text(w, n * 2))`. | `_fx_text(_fx_cr_text(w, n * 2))` | 3601 |
+| `_fx_cr_letter` | `c from_ last value` | What c is between `from_` and `last`, counted from `value` on, plus one; else 0. | `_and(_fx_cr_above(c + 1, from_), _and(_fx_cr_above(last + 1, c), c - from_ + value + 1))` | 3617 |
+| `_fx_cr_unhex` | `t` | A list with the bytes, or an empty one when something else than hex digits is in it. | `[]` | 3622 |
+| `_fx_cr_base64` | `t web` | `web` for base64url: - and _ in place of + and /, and no = at the end. | `_fx_text(_fx_cr_text(w, i))` | 3644 |
+| `_fx_cr_unbase64` | `t web` | A list with the bytes, or an empty one when it is not written exactly as above. | `[]` | 3680 |
+
+#### `lang\stdlib\v2\crypto.sdev`
+
+!sdev v2 SDEV Standard Library: Crypto (v2) — hashes, encryption, signatures, passwords and random numbers that nobody can guess. use "lang/stdlib/v2/crypto.sdev" set stored to hash_password("correct horse")       # keep this, never the password say check_password("correct horse", stored)        # true set key to new_key() set hidden to seal(key, "meet me at noon")         # nobody without the key can read say unseal(key, hidden)?                           # or change it Bytes are texts here: a hash of 32 bytes is a text of length 32. `to_hex`, `to_base64` and `to_base64url` make letters of them, `from_hex` … bytes again. Nobody outside this project has examined this code (docs/02-language/crypto.md says what was tested, and what to know before trusting it).
+
+73 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `random_bytes` | `n` | Computes and yields `_fx_cr_random(n)`. | `_fx_cr_random(n)` | 26 |
+| `random_below` | `n` | 0 to n - 1, all equally likely. | `_fx_cr_random_below(n)` | 30 |
+| `new_key` | _none_ | A key for `seal`, or a secret for x25519 and ed25519. | `_fx_cr_random(32)` | 37 |
+| `new_token` | _none_ | 43 letters for a link, a cookie or an access token. | `_fx_cr_base64(_fx_cr_random(32), 1)` | 41 |
+| `to_hex` | `bytes` | Computes and yields `_fx_cr_hex(bytes)`. | `_fx_cr_hex(bytes)` | 47 |
+| `from_hex` | `s` | Computes and yields `got[0]`. | `got[0]` | 50 |
+| `to_base64` | `bytes` | Computes and yields `_fx_cr_base64(bytes, 0)`. | `_fx_cr_base64(bytes, 0)` | 57 |
+| `from_base64` | `s` | Computes and yields `got[0]`. | `got[0]` | 60 |
+| `to_base64url` | `bytes` | The kind for addresses: - and _ in place of + and /, no = at the end. | `_fx_cr_base64(bytes, 1)` | 68 |
+| `from_base64url` | `s` | Computes and yields `got[0]`. | `got[0]` | 71 |
+| `same_secret` | `a` | Compares secrets: `a is b` may tell by its time how much of them agrees. | `_fx_cr_same(a, b) is 1` | 80 |
+| `sha256` | `t` | Computes and yields `_fx_cr_of_sha256(t)`. | `_fx_cr_of_sha256(t)` | 86 |
+| `sha384` | `t` | Computes and yields `_fx_cr_of_sha384(t)`. | `_fx_cr_of_sha384(t)` | 89 |
+| `sha512` | `t` | Computes and yields `_fx_cr_of_sha512(t)`. | `_fx_cr_of_sha512(t)` | 92 |
+| `sha3_256` | `t` | Computes and yields `_fx_cr_of_sha3_256(t)`. | `_fx_cr_of_sha3_256(t)` | 95 |
+| `sha3_384` | `t` | Computes and yields `_fx_cr_of_sha3_384(t)`. | `_fx_cr_of_sha3_384(t)` | 98 |
+| `sha3_512` | `t` | Computes and yields `_fx_cr_of_sha3_512(t)`. | `_fx_cr_of_sha3_512(t)` | 101 |
+| `shake128` | `t` | These give as many bytes as you ask for. | `_fx_cr_of_shake(168, t, size)` | 105 |
+| `shake256` | `t` | Computes and yields `_fx_cr_of_shake(136, t, size)`. | `_fx_cr_of_shake(136, t, size)` | 109 |
+| `blake2b` | `t` | Computes and yields `_fx_cr_of_blake2b(t, "", 64)`. | `_fx_cr_of_blake2b(t, "", 64)` | 113 |
+| `blake2s` | `t` | Computes and yields `_fx_cr_of_blake2s(t, "", 32)`. | `_fx_cr_of_blake2s(t, "", 32)` | 116 |
+| `blake2b_keyed` | `key` | With a key of up to 64 bytes (blake2s: 32) and a result of up to as many. | `_fx_cr_of_blake2b(t, key, size)` | 120 |
+| `blake2s_keyed` | `key` | Computes and yields `_fx_cr_of_blake2s(t, key, size)`. | `_fx_cr_of_blake2s(t, key, size)` | 125 |
+| `blake3` | `t` | Computes and yields `_fx_cr_of_blake3(t, 32)`. | `_fx_cr_of_blake3(t, 32)` | 130 |
+| `blake3_long` | `t` | Computes and yields `_fx_cr_of_blake3(t, size)`. | `_fx_cr_of_blake3(t, size)` | 133 |
+| `blake3_keyed` | `key` | Computes and yields `_fx_cr_of_blake3_keyed(key, t, size)`. | `_fx_cr_of_blake3_keyed(key, t, size)` | 137 |
+| `blake3_derive` | `purpose` | A key made from another secret; `purpose` says what for, always in the same words. | `_fx_cr_blake3_derive(purpose, secret, size)` | 143 |
+| `sha1` | `t` | Broken: only to read old formats. Two texts with the same one are easy to make. | `_fx_cr_of_sha1(t)` | 148 |
+| `md5` | `t` | Computes and yields `_fx_cr_of_md5(t)`. | `_fx_cr_of_md5(t)` | 151 |
+| `hash_number_` | `h` | Computes and yields `match h`. | `match h` | 170 |
+| `digest` | `h` | Computes and yields `_fx_cr_of(hash_number_(h), t)`. | `_fx_cr_of(hash_number_(h), t)` | 185 |
+| `digesting` | `h` | Computes and yields `Digest(_fx_cr_begin(hash_number_(h)))`. | `Digest(_fx_cr_begin(hash_number_(h)))` | 196 |
+| `add` | `self, piece` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 200 |
+| `copy` | `self returns Digest` | what comes after goes to one of them only | _no explicit yield_ | 202 |
+| `finish` | `self returns text` | the hash; it cannot be used after that | _no explicit yield_ | 204 |
+| `hmac_sha256` | `key` | Computes and yields `_fx_cr_hmac_sha256(key, t)`. | `_fx_cr_hmac_sha256(key, t)` | 222 |
+| `hmac_sha384` | `key` | Computes and yields `_fx_cr_hmac_sha384(key, t)`. | `_fx_cr_hmac_sha384(key, t)` | 225 |
+| `hmac_sha512` | `key` | Computes and yields `_fx_cr_hmac_sha512(key, t)`. | `_fx_cr_hmac_sha512(key, t)` | 228 |
+| `hmac` | `h` | Computes and yields `_fx_cr_hmac_of(hash_number_(h), key, t)`. | `_fx_cr_hmac_of(hash_number_(h), key, t)` | 231 |
+| `siphash` | `key` | Eight bytes from a key of 16: for tables that others can fill, not for messages. | `_fx_cr_siphash(key, t)` | 235 |
+| `hkdf` | `h` | From a secret that is already hard to guess. `info` says what the key is for. | `_fx_cr_hkdf_of(hash_number_(h), secret, salt, info, size)` | 243 |
+| `hash_size_` | `h` | Computes and yields `match h`. | `match h` | 247 |
+| `argon2id` | `password` | From a password: slow on purpose. The salt is random and kept with the result. `kib` is how much memory it takes, in KiB. | `_fx_cr_argon2id_best(password, salt, kib, passes, lanes, size)` | 259 |
+| `scrypt` | `password` | `cost` is a power of two, such as 32768; `width` is usually 8 and `lanes` 1. | `_fx_cr_scrypt_best(password, salt, cost, width, lanes, size)` | 268 |
+| `pbkdf2` | `h` | With Sha1, Sha256, Sha384 or Sha512. Argon2id is the better choice where you have one. | `_fx_cr_pbkdf2_best(n, password, salt, rounds, size)` | 283 |
+| `hash_password` | `password` | What to keep in place of a password: "$argon2id$v=19$m=19456,t=2,p=1$<salt>$<hash>", the form other programs use too. Different every time. | `stored_password_(password, _fx_cr_random(16), 19456, 2, 1)` | 297 |
+| `stored_password_` | `password` | Computes and yields `f"$argon2id$v=19$m={kib},t={passes},p={lanes}$" + no_equals_(to_base64(salt)) + "$" + no_e`. | `f"$argon2id$v=19$m={kib},t={passes},p={lanes}$" + no_equals_(to_base64(salt)) + "$" + no_e` | 300 |
+| `no_equals_` | `s` | Computes and yields `substr(s, 0, n)`. | `substr(s, 0, n)` | 304 |
+| `read_stored_` | `stored` | Computes and yields `None`. | `None` | 319 |
+| `with_equals_` | `s` | Computes and yields `s + "=="`. | `s + "=="` | 345 |
+| `stored_number_` | `s` | Computes and yields `0`. | `0` | 354 |
+| `check_password` | `password` | Is this the password? False too when `stored` is not something `hash_password` or another Argon2id program wrote. | `match read_stored_(stored)` | 371 |
+| `old_password_hash` | `stored` | True when it was stored with less work than `hash_password` uses today: after a good `check_password`, store the password again. | `match read_stored_(stored)` | 379 |
+| `seal` | `key` | Hides a text and proves that nobody changed it, with a key of 32 bytes from `new_key()`. XChaCha20-Poly1305: 24 random bytes, the hidden text, 16 bytes of proof. | `seal_for(key, t, "")` | 390 |
+| `seal_for` | `key` | `about` stays readable elsewhere, but has to be the same when it is opened: for whom, which file, which version. | `nonce + _fx_cr_chacha_seal(key, nonce, t, about)` | 395 |
+| `unseal` | `key` | Computes and yields `unseal_for(key, sealed, "")?`. | `unseal_for(key, sealed, "")?` | 400 |
+| `unseal_for` | `key` | Computes and yields `got[0]`. | `got[0]` | 403 |
+| `chacha20_seal` | `key` | For formats that say which nonce to use. One nonce, one text: with the same key, a second text under the same nonce gives both away. 12 bytes, for chacha20 also 24. | `_fx_cr_chacha_seal(key, nonce, t, about)` | 417 |
+| `chacha20_open` | `key` | Computes and yields `got[0]`. | `got[0]` | 421 |
+| `chacha_sizes_` | `key` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 431 |
+| `aes_gcm_seal` | `key` | AES-GCM with a key of 16 or 32 bytes (24 works too). | `_fx_cr_gcm_seal(key, nonce, t, about)` | 438 |
+| `aes_gcm_open` | `key` | Computes and yields `got[0]`. | `got[0]` | 442 |
+| `aes_sizes_` | `key` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 452 |
+| `x25519_public` | `secret` | Computes and yields `_fx_cr_x25519_public(secret)`. | `_fx_cr_x25519_public(secret)` | 462 |
+| `x25519` | `secret` | Both sides get the same 32 bytes. Not a key yet: give them to `hkdf`. | `got` | 467 |
+| `ed25519_public` | `secret` | Computes and yields `_fx_cr_ed_public(secret)`. | `_fx_cr_ed_public(secret)` | 479 |
+| `ed25519_sign` | `secret` | Computes and yields `_fx_cr_ed_sign(secret, t)`. | `_fx_cr_ed_sign(secret, t)` | 483 |
+| `ed25519_check` | `public_key` | Did the owner of this public key sign exactly this text? | `false` | 488 |
+| `show` | `self` | Computes and yields `"(secret)"`. | `"(secret)"` | 503 |
+| `reveal` | `self returns Hidden` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 509 |
+| `exactly_` | `what` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 520 |
+| `at_least_` | `what` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 525 |
+| `between_` | `what` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 530 |
+
+#### `lang\stdlib\v2\extended.sdev`
+
+!sdev v2 Helpers behind the extended v2 syntax: records, choices, failures, layers, tasks, tests and models. `src/lang-bridge/extended/lower.mjs` prints calls to these, and only the ones a program reaches are added to it. This file is the source. `node scripts/embed-extended.mjs` copies it into `src/lang-bridge/extended/runtime.mjs`. Values that arrive through a parameter have no known kind in v2, so text parameters go through `_fx_text(s)` before they are used as text.
+
+197 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `_fx_text` | `v` | The same text, known to be text; it costs nothing, since `substr` gives back the text itself when all of it is asked for. (That is why a text that is a buffer for the network is one longer than what is read into it.) `substr` reads its first argument as text in every backend; `"" + x` would turn an unknown x into digits in native builds. | `substr(v, 0, length(v))` | 36 |
+| `_fx_show_truth` | `v` | ── showing and comparing ─────────────────────────────────────────────── | `"true"` | 41 |
+| `_fx_show_float` | `x` | Computes and yields `"-" + _fx_show_float(fneg(v))`. | `"-" + _fx_show_float(fneg(v))` | 48 |
+| `_fx_cmp_int` | `a b` | Computes and yields `0 - 1`. | `0 - 1` | 76 |
+| `_fx_cmp_float` | `a b` | Computes and yields `0 - 1`. | `0 - 1` | 86 |
+| `_fx_cmp_text` | `a b` | Computes and yields `ord(x, i) - ord(y, i)`. | `ord(x, i) - ord(y, i)` | 98 |
+| `_fx_hash` | `s` | Computes and yields `h`. | `h` | 112 |
+| `_fx_at` | `names name` | Computes and yields `i`. | `i` | 124 |
+| `_fx_dbg` | `v show label` | Computes and yields `[v][0]`. | `[v][0]` | 137 |
+| `_fx_value` | `v` | Computes and yields `v`. | `v` | 143 |
+| `_fx_drop` | `v` | Computes and yields `0`. | `0` | 147 |
+| `_fx_is_some` | `v` | ── values that may be missing ────────────────────────────────────────── | `1` | 152 |
+| `_fx_empty` | `v` | Computes and yields `1`. | `1` | 159 |
+| `_fx_check` | `ok v` | Computes and yields `{ "tag": "Some", "val": v }`. | `{ "tag": "Some", "val": v }` | 169 |
+| `_fx_else` | `v other` | Computes and yields `call other()`. | `call other()` | 176 |
+| `_fx_choose` | `c a b` | Computes and yields `[a][0]`. | `[a][0]` | 183 |
+| `_fx_if` | `c a b` | Computes and yields `call a()`. | `call a()` | 191 |
+| `_fx_fail` | `v message` | ── failures ──────────────────────────────────────────────────────────── | `0` | 199 |
+| `_fx_failure` | `e` | Computes and yields `_fx_last[0]`. | `_fx_last[0]` | 207 |
+| `_fx_pass_cancel` | `e` | Computes and yields `0`. | `0` | 216 |
+| `_fx_or` | `run other` | Computes and yields `r`. | `r` | 224 |
+| `_fx_range` | `a b` | ── lists, text and ranges ────────────────────────────────────────────── | `out` | 241 |
+| `_fx_clamp` | `i n` | Computes and yields `max(0, n + i)`. | `max(0, n + i)` | 252 |
+| `_fx_stop` | `b n` | Where a range that includes `b` stops; -1 is the last item. | `max(0, n + b + 1)` | 260 |
+| `_fx_part_text` | `s a b` | Computes and yields `""`. | `""` | 267 |
+| `_fx_part_list` | `xs a b` | Computes and yields `_fx_slice_list(xs, _fx_clamp(a, n), _fx_stop(b, n))`. | `_fx_slice_list(xs, _fx_clamp(a, n), _fx_stop(b, n))` | 278 |
+| `_fx_slice_list` | `xs a b` | Computes and yields `out`. | `out` | 283 |
+| `_fx_copy_list` | `xs` | Computes and yields `_fx_slice_list(xs, 0, length(xs))`. | `_fx_slice_list(xs, 0, length(xs))` | 297 |
+| `_fx_copy_tome` | `t` | Copies the entries; a list or record inside is still the same one. | `out` | 302 |
+| `_fx_join_lists` | `a b` | Computes and yields `out`. | `out` | 314 |
+| `_fx_each` | `xs out keep` | Computes and yields `room`. | `room` | 331 |
+| `_fx_hex_digit` | `n` | ── JSON ──────────────────────────────────────────────────────────────── | `substr("0123456789abcdef", n, 1)` | 350 |
+| `_fx_json_quote` | `s` | Computes and yields `out + "\""`. | `out + "\""` | 354 |
+| `_fx_bad_json` | `where what` | Computes and yields `0`. | `0` | 386 |
+| `_fx_json_bad_at` | `what` | Computes and yields `0`. | `0` | 392 |
+| `_fx_json_peek` | _none_ | The character at the reading position, after any spaces; -1 at the end. | `0 - 1` | 399 |
+| `_fx_json_word` | `word kind value` | Computes and yields `{ "k": kind, "v": value }`. | `{ "k": kind, "v": value }` | 413 |
+| `_fx_json_hex` | `t at` | Computes and yields `n`. | `n` | 428 |
+| `_fx_utf8` | `c` | Computes and yields `chr(c)`. | `chr(c)` | 446 |
+| `_fx_json_string` | _none_ | Computes and yields `out`. | `out` | 459 |
+| `_fx_json_number` | _none_ | Computes and yields `{ "k": "n", "v": substr(t, start, i - start) }`. | `{ "k": "n", "v": substr(t, start, i - start) }` | 529 |
+| `_fx_decimal_of` | `s` | The decimal a text like "-12.5e3" stands for, to the last digit. | `num(_fx_text(s))` | 578 |
+| `_fx_json_push` | `box v` | Computes and yields `0`. | `0` | 582 |
+| `_fx_json_value` | `depth` | Computes and yields `{ "k": "s", "v": s }`. | `{ "k": "s", "v": s }` | 600 |
+| `_fx_json_parse` | `s` | Computes and yields `v`. | `v` | 676 |
+| `_fx_json_int` | `j where` | Computes and yields `n`. | `n` | 686 |
+| `_fx_json_text` | `j` | Computes and yields `_fx_text(j["v"])`. | `_fx_text(j["v"])` | 699 |
+| `_fx_cli_scan` | `args flags` | ── command line options ──────────────────────────────────────────────── `--name value`, `--name=value` and `--flag`, as a tome of text. | `o` | 708 |
+| `_fx_cli_known` | `o names` | Computes and yields `0`. | `0` | 742 |
+| `_fx_cli_int` | `name raw` | Computes and yields `n`. | `n` | 751 |
+| `_fx_layer` | `l op service` | ── layers ────────────────────────────────────────────────────────────── The layer that answers `op`: layers that only wrap some operations pass the others to the layer beneath them. | `l` | 765 |
+| `_fx_new_task` | `group seen` | A task is [0 asked to stop: 1 cancelled, 2 a task it started failed \| 1 state: 0 running, 1 done, 2 failed, 3 cancelled \| 2 value or message \| 3, 4 the latest failure and its message \| 5 when it finished \| 6 the layers it sees \| 7 its group \| 8, 9 the JSON text being read and the place in it \| 10 room for system calls] | `t` | 796 |
+| `_fx_mine` | _none_ | What the running task keeps for itself. | `me` | 806 |
+| `_fx_time` | _none_ | Computes and yields `_fx_clock[0]`. | `_fx_clock[0]` | 815 |
+| `_fx_moved` | _none_ | Something changed: every waiting task looks again whether it can go on. | `0` | 820 |
+| `_fx_all_look` | _none_ | With the lock held: everybody who waits for the network looks once more before all of them wait again, since one of them was asked to stop. | `0` | 832 |
+| `_fx_let_go` | `why` | Computes and yields `0`. | `0` | 841 |
+| `_fx_go_on` | _none_ | A task that was asked to stop does so here. | `0` | 848 |
+| `_fx_block` | `due gentle` | Waits until something changed or the clock reached `due` (-1: no time). When every task is waiting, the clock moves to the nearest time one of them asked for; without one they would wait forever, and the last to arrive says so. With `gentle` it never throws and gives 1 in that case instead. | `1` | 860 |
+| `_fx_wait` | `ms` | Computes and yields `0`. | `0` | 898 |
+| `_fx_group` | `most` | A group: [0 how many started \| 1 how many run \| 2 how many may run at once, 0 for no limit \| 3 the first that failed \| 4 who started them \| 5 the tasks \| 6 a failure does not stop the others] | `g` | 915 |
+| `_fx_stop_all` | `g` | Computes and yields `0`. | `0` | 926 |
+| `_fx_run` | `t run` | Computes and yields `0`. | `0` | 941 |
+| `_fx_start` | `g run` | Computes and yields `0`. | `0` | 982 |
+| `_fx_rethrow` | `t` | Computes and yields `0`. | `0` | 1017 |
+| `_fx_gather` | `g failed` | Every group ends here: wait for its tasks, then pass on the first failure. With `failed` the tasks that still run are told to stop first. | `0` | 1030 |
+| `_fx_join` | `t` | Computes and yields `t[2]`. | `t[2]` | 1067 |
+| `_fx_cancel` | `t` | Computes and yields `0`. | `0` | 1082 |
+| `_fx_ended` | `t` | Computes and yields `now is not 0`. | `now is not 0` | 1093 |
+| `_fx_first` | `g success` | The arm that finished first, or 0 when all of them failed. | `best` | 1101 |
+| `_fx_race` | `arms success` | Computes and yields `best[2]`. | `best[2]` | 1129 |
+| `_fx_all` | `arms most` | Computes and yields `out`. | `out` | 1159 |
+| `_fx_time_up` | `t due` | 1 when the time was up first. At the last moment the task still gets its turn: time is only up once every task is waiting and the clock did not move. | `1` | 1189 |
+| `_fx_within` | `ms run` | Computes and yields `t[2]`. | `t[2]` | 1204 |
+| `_fx_map_part` | `xs f out from_ to_` | f on every item, spread over at most 16 tasks; the results keep their order. | `0` | 1231 |
+| `_fx_map_together` | `xs f` | Computes and yields `_fx_map_part(xs, f, out, a, b)`. | `_fx_map_part(xs, f, out, a, b)` | 1240 |
+| `_fx_cores` | _none_ | Computes and yields `_task(8, 0)`. | `_task(8, 0)` | 1267 |
+| `_fx_channel` | `most` | ── channels ──────────────────────────────────────────────────────────── [0 a ring of values \| 1 where the oldest is \| 2 how many \| 3 how many fit, 0 for no limit \| 4 closed \| 5 a ring that says when each value was sent, counted in _fx_par[5] \| 6 when the latest was] | `c` | 1275 |
+| `_fx_put` | `c v` | Computes and yields `0`. | `0` | 1286 |
+| `_fx_take` | `c` | Computes and yields `v`. | `v` | 1315 |
+| `_fx_send` | `c v` | Computes and yields `0`. | `0` | 1325 |
+| `_fx_try_send` | `c v` | Computes and yields `sent`. | `sent` | 1339 |
+| `_fx_receive` | `c patient` | Waits for a value when `patient`; nothing means closed and empty. | `{ "tag": "None" }` | 1351 |
+| `_fx_arm` | `what at c v` | `wait for first`: one arm that receives (what 1), sends v (2), or receives from any channel of a list (3); `at` is its place among all arms. | `a` | 1368 |
+| `_fx_turn` | `sends c` | Since when it is the turn of an arm: when the oldest value inside was sent, and for sending, when somebody last sent there. So the arms take turns, and nobody who always has something to say keeps the others out. -1: not ready, -2: closed for good. | `0 - 2` | 1380 |
+| `_fx_first_of` | `arms ms after_ else_ closed_` | Waits until one of the arms can go on, does what it says, and gives [its place, the value]. after_, else_ and closed_ are the places of those arms, or -1. | `out` | 1402 |
+| `_fx_close` | `c` | Computes and yields `0`. | `0` | 1475 |
+| `_fx_waiting_in` | `c` | Computes and yields `n`. | `n` | 1483 |
+| `_fx_is_closed` | `c` | Computes and yields `now`. | `now` | 1490 |
+| `_fx_same` | `v` | ── values tasks share ────────────────────────────────────────────────── [0 value \| 1 a task is changing it \| 2 how often it was changed]. The value inside is never handed out itself: `copy` makes the one the program sees. | `v` | 1500 |
+| `_fx_shared` | `v` | Computes and yields `s`. | `s` | 1504 |
+| `_fx_shared_get` | `s copy` | Computes and yields `call copy(v)`. | `call copy(v)` | 1510 |
+| `_fx_shared_hold` | `s` | Computes and yields `s[0]`. | `s[0]` | 1517 |
+| `_fx_shared_put` | `s v changed` | Computes and yields `0`. | `0` | 1528 |
+| `_fx_shared_set` | `s v` | Computes and yields `_fx_shared_put(s, v, 1)`. | `_fx_shared_put(s, v, 1)` | 1540 |
+| `_fx_shared_change` | `s f copy` | Nobody else can change it between reading the old value and storing the new. | `call copy(v)` | 1546 |
+| `_fx_shared_wait` | `s f copy` | Computes and yields `call copy(v)`. | `call copy(v)` | 1564 |
+| `_fx_layers` | `n` | ── layers when a program has tasks ───────────────────────────────────── Each task sees the layers that were provided where it started. A layer that remembers something lets one task in at a time: _turn is [who, how often]. | `me[6]` | 1586 |
+| `_fx_enter` | `l` | Computes and yields `0`. | `0` | 1594 |
+| `_fx_leave` | `l` | Computes and yields `0`. | `0` | 1609 |
+| `_fx_net_kind` | _none_ | 1 ask the virtual machine, 2 a web page, 3 Linux x86-64, 4 Linux arm64, 5 none | `_fx_io[3]` | 1635 |
+| `_fx_address` | `v` | Where the contents of a text or list are in memory (native programs only). | `c[0] + 8` | 1655 |
+| `_fx_room` | _none_ | What a task needs for system calls: [0-6 a call \| 7, 8 two numbers or a time \| 9 a poll entry \| 10 where cell 0 is] | `me[10]` | 1663 |
+| `_fx_system` | `intel arm a b c d e` | Computes and yields `_task(10, r)`. | `_task(10, r)` | 1673 |
+| `_fx_net_time` | _none_ | Computes and yields `int(read_file("sdev:net:n"))`. | `int(read_file("sdev:net:n"))` | 1688 |
+| `_fx_net_poll` | `entries n ms` | Waits up to `ms` until a connection can be read (mode 1) or written (mode 4). | `_fx_system(7, 0, entries, n, ms, 0, 0)` | 1701 |
+| `_fx_net_sleep` | `ms` | Computes and yields `0`. | `0` | 1711 |
+| `_fx_net_tick` | _none_ | The clock catches up with real time. Called with the lock held. | `now` | 1722 |
+| `_fx_net_entry` | `entry` | arm64: the poll entries of every waiting task, since they all wait in one call | `0` | 1735 |
+| `_fx_net_forget` | `entry` | Computes and yields `0`. | `0` | 1750 |
+| `_fx_net_wait_all` | `ms` | Computes and yields `0`. | `0` | 1762 |
+| `_fx_net_wait` | `h mode until` | The running task waits until connection `h` may go on. 0: real time `until` came first (-1: no limit). It counts as busy, so nobody is taken to be stuck. | _no explicit yield_ | 1779 |
+| `_fx_net_words` | `n` | Computes and yields `"nobody answers there"`. | `"nobody answers there"` | 1852 |
+| `_fx_net_trouble` | `answer` | What an answer that starts with "!" says. | `_fx_net_words(n)` | 1881 |
+| `_fx_net_new` | `h why` | A connection: [0 its number for the system, -1 when it did not open, -2 when it is closed \| 1 its texts: [what went wrong, room to read into] \| 2 whether there is room \| 3 where that is \| 4 the next free one \| 5 how often this place was used \| 6 tasks busy with it \| 7 whether one of them is writing (2: half a message went out, so nothing may follow) \| 8 the number still to be closed by the last of them \| 9 what tls.sdev keeps for it \| 10 whether it is a secure one that tls.sdev looks after \| 11 HTTP/2: 1 we offer it, 2 they agreed]. A program knows it by its place in the table and by 5, so that what is said to a closed connection never reaches the one that took its place. | `id` | 1901 |
+| `_fx_net_of` | `id` | Computes and yields `c`. | `c` | 1934 |
+| `_fx_net_why` | `id` | Computes and yields `_fx_text(texts[0])`. | `_fx_text(texts[0])` | 1945 |
+| `_fx_net_two` | `id` | Whether both sides agreed to speak HTTP/2 when the connection was made secure. | `c[11] is 2` | 1952 |
+| `_fx_net_said` | `c why` | Computes and yields `0`. | `0` | 1957 |
+| `_fx_net_shut` | `h` | Computes and yields `0`. | `0` | 1963 |
+| `_fx_net_use` | `id` | The connection for a task that is about to use it, or 0 when it is closed; `_fx_net_done` afterwards. Meanwhile its number cannot be given to another one. | `c` | 1974 |
+| `_fx_net_free` | `c id` | Computes and yields `0`. | `0` | 1986 |
+| `_fx_net_done` | `c id` | Computes and yields `0`. | `0` | 1992 |
+| `_fx_net_close` | `id` | Computes and yields `0`. | `0` | 2010 |
+| `_fx_net_numbers` | `host` | "1.2.3.4" as four numbers, or 0 | `0` | 2044 |
+| `_fx_net_place` | `ip port` | Computes and yields `b + chr(0) + chr(0) + chr(0) + chr(0) + chr(0) + chr(0) + chr(0) + chr(0)`. | `b + chr(0) + chr(0) + chr(0) + chr(0) + chr(0) + chr(0) + chr(0) + chr(0)` | 2063 |
+| `_fx_net_fields` | `line` | The words of a line of /etc/hosts or /etc/resolv.conf | `out` | 2070 |
+| `_fx_net_ask_server` | `server host` | Asks a name server; gives four numbers or 0. | `0` | 2086 |
+| `_fx_net_blank` | `n` | Computes and yields `b`. | `b` | 2132 |
+| `_fx_net_answer` | `answer at` | The first address in the answer of a name server; `at` is after the question. | `0` | 2141 |
+| `_fx_net_find` | `host` | The address of a computer, for native programs: four numbers or 0. | `ip` | 2169 |
+| `_fx_net_prompt` | `h` | What is said goes out at once instead of waiting for more to say. | _no explicit yield_ | 2209 |
+| `_fx_net_none` | `kind` | Computes and yields `"a web page cannot do this — use `sdev run` or a native program"`. | `"a web page cannot do this — use `sdev run` or a native program"` | 2215 |
+| `_fx_tls_open` | `c h host until` | Secure connections. A virtual machine leaves them to the program that runs it; native programs get these four from tls.sdev instead. | `0` | 2224 |
+| `_fx_tls_read` | `c h until` | Computes and yields `""`. | `""` | 2229 |
+| `_fx_tls_write` | `c h t at` | Computes and yields `0`. | `0` | 2233 |
+| `_fx_tls_end` | `c h` | Computes and yields `0`. | `0` | 2237 |
+| `_fx_net_open` | `host port secure` | Opens a connection. Look at `_fx_net_why` afterwards: "" when it is open. `secure` 1 is for HTTP/1.1, 2 offers HTTP/2 too (`_fx_net_two` tells what they took). | `_fx_net_new(0 - 1, _fx_net_none(kind))` | 2243 |
+| `_fx_net_listen` | `address port` | Computes and yields `_fx_net_new(0 - 1, _fx_net_none(kind))`. | `_fx_net_new(0 - 1, _fx_net_none(kind))` | 2315 |
+| `_fx_net_port` | `id` | The port a listening connection really got. | `int(substr(a, 1, length(a) - 1))` | 2354 |
+| `_fx_net_accept` | `id` | The next visitor of a listening connection; -1 when it cannot listen any more. | `0 - 1` | 2373 |
+| `_fx_net_accept_` | `c h` | Computes and yields `_fx_net_new(int(substr(a, 1, length(a) - 1)), "")`. | `_fx_net_new(int(substr(a, 1, length(a) - 1)), "")` | 2392 |
+| `_fx_net_read` | `id until` | The next bytes, at most 16384. "" at the end, or after something went wrong. | `""` | 2430 |
+| `_fx_net_read_` | `c h until` | Computes and yields `substr(a, 1, length(a) - 1)`. | `substr(a, 1, length(a) - 1)` | 2453 |
+| `_fx_net_write` | `id data` | Sends all of `data`; 0 when that is not possible. What two tasks send at the same time goes out one after the other. | `0` | 2502 |
+| `_fx_net_write_` | `c h t at` | Computes and yields `0`. | `0` | 2549 |
+| `_fx_net_fetch` | `request` | A web page has no connections of its own; the browser makes the whole request. | `read_file("sdev:net:f" + _fx_text(request))` | 2587 |
+| `_fx_net_in` | `ms` | Real milliseconds from now, for `until`. | `_fx_net_time() + ms` | 2592 |
+| `_fx_tape` | `seed data size` | ── random input for tests ────────────────────────────────────────────── A tape records every choice a test makes. Replaying a shorter or smaller tape gives a simpler input, which is how failures are shrunk. | `{ "seed": max(1, seed % 2147483647), "data": data, "size": size, "at": 0, "used": mklist(6` | 2599 |
+| `_fx_pick` | `t n` | Computes and yields `v`. | `v` | 2603 |
+| `_fx_between` | `t a b` | Values near zero come from small choices, so they are what shrinking finds. | `b - _fx_pick(t, b - a + 1)` | 2649 |
+| `_fx_draw_text` | `t most` | Computes and yields `out`. | `out` | 2665 |
+| `_fx_draw_list` | `t most a b` | Computes and yields `out`. | `out` | 2676 |
+| `_fx_draw_one` | `t xs` | Computes and yields `xs[_fx_pick(t, length(xs))]`. | `xs[_fx_pick(t, length(xs))]` | 2687 |
+| `_fx_note` | `t name shown` | Computes and yields `0`. | `0` | 2691 |
+| `_fx_mark` | `id what message` | ── running tests ─────────────────────────────────────────────────────── Lines starting with "@@sdev-test " are read by the test command. | `0` | 2705 |
+| `_fx_test` | `id body` | Computes and yields `0`. | `0` | 2711 |
+| `_fx_try` | `body tape` | Runs a property once: "" when it holds, otherwise what went wrong. | `""` | 2730 |
+| `_fx_same_kind` | `a b` | Computes and yields `0`. | `0` | 2748 |
+| `_fx_property` | `id body trials seed replay` | Computes and yields `0`. | `0` | 2766 |
+| `_fx_explore` | `first step broken key actions most name` | ── exploring models ──────────────────────────────────────────────────── Breadth first, so the steps to a broken rule are as few as possible. | _no explicit yield_ | 2908 |
+| `_fx_must` | `r` | Computes and yields `0`. | `0` | 3002 |
+| `_fx_explore_on` | `first step broken key actions unsure most name wish wishes` | Something that must happen eventually fails when a run can go on for ever without it, or stop before it. Such a run stays in a part of the states that it can go round in, and it is a run that counts only when every action that is always possible there also happens there (a `maybe action` does not have to). Looking at the largest such parts is enough. | _no explicit yield_ | 3018 |
+| `_fx_must_on` | `r` | Computes and yields `0`. | `0` | 3152 |
+| `_fx_never_comes` | `states to_ count n unsure wish w` | A run in which wish number w never comes true although it should: [the state from which on it should, the way to where the run stays, once round there], both as [action, state]. | _no explicit yield_ | 3168 |
+| `_fx_stays` | `to_ n part v a` | Action a cannot run at v, or leads back into the same part. | `t is 0 - 1` | 3310 |
+| `_fx_once_round` | `to_ n unsure part v count` | Once round in the part of v, so that everything that has to happen there does. | `way` | 3318 |
+| `_fx_way_round` | `to_ n part v a goal count` | The shortest way inside a part from v to `goal`, or with goal -1 to where action a stays. | `way` | 3352 |
+| `_fx_lanes` | `what n to_ a b k` | ── whole lists at once (vector.sdev) ─────────────────────────────────── `_lanes` does the work; sdev_lanes in runtime.s says what each number means. | `0` | 3394 |
+| `_fx_gap` | `line note` | ── gaps ──────────────────────────────────────────────────────────────── `todo` was reached: a part of the program that is not written yet. | `0` | 3409 |
+| `_fx_num_low` | `x` | the 32 bits that a virtual machine would have kept | `_xor(_low(x), h) - h` | 3424 |
+| `_fx_num_over` | `op a b` | 1 when the answer (or, natively, one of the numbers) does not fit. op: 1 +, 2 -, 3 | `1` | 3430 |
+| `_fx_num_bad` | `what` | Part of the 1 when the answer (or, natively, one of the numbers) does not fit. op: 1 +, 2 -, 3 section of this module. | `0` | 3472 |
+| `_fx_num_ex_add` | `a b` | Part of the 1 when the answer (or, natively, one of the numbers) does not fit. op: 1 +, 2 -, 3 section of this module. | `_fx_num_bad(str(a) + " + " + str(b) + " does not fit into a number")` | 3477 |
+| `_fx_num_ex_sub` | `a b` | Part of the 1 when the answer (or, natively, one of the numbers) does not fit. op: 1 +, 2 -, 3 section of this module. | `_fx_num_bad(str(a) + " - " + str(b) + " does not fit into a number")` | 3483 |
+| `_fx_num_ex_mul` | `a b` | Part of the 1 when the answer (or, natively, one of the numbers) does not fit. op: 1 +, 2 -, 3 section of this module. | `_fx_num_bad(str(a) + " * " + str(b) + " does not fit into a number")` | 3489 |
+| `_fx_num_ex_div` | `a b` | Part of the 1 when the answer (or, natively, one of the numbers) does not fit. op: 1 +, 2 -, 3 section of this module. | `_fx_num_bad(str(a) + " / 0 has no answer")` | 3495 |
+| `_fx_num_ex_mod` | `a b` | Part of the 1 when the answer (or, natively, one of the numbers) does not fit. op: 1 +, 2 -, 3 section of this module. | `_fx_num_bad(str(a) + " % 0 has no answer")` | 3504 |
+| `_fx_num_ex_abs` | `a` | Part of the 1 when the answer (or, natively, one of the numbers) does not fit. op: 1 +, 2 -, 3 section of this module. | `_fx_num_ex_sub(0, a)` | 3510 |
+| `_fx_num_ex_sum` | `xs` | Part of the 1 when the answer (or, natively, one of the numbers) does not fit. op: 1 +, 2 -, 3 section of this module. | `r` | 3516 |
+| `_fx_num_ex_f2i` | `v` | Part of the 1 when the answer (or, natively, one of the numbers) does not fit. op: 1 +, 2 -, 3 section of this module. | `f2i(x)` | 3523 |
+| `_fx_num_clamp` | `x` | natively a number may be too large before anything is done with it | `2147483647` | 3532 |
+| `_fx_num_end` | `down` | Part of the 1 when the answer (or, natively, one of the numbers) does not fit. op: 1 +, 2 -, 3 section of this module. | `0 - 2147483647 - 1` | 3541 |
+| `_fx_num_cl_add` | `x y` | Part of the 1 when the answer (or, natively, one of the numbers) does not fit. op: 1 +, 2 -, 3 section of this module. | `_fx_num_end(b < 0)` | 3547 |
+| `_fx_num_cl_sub` | `x y` | Part of the 1 when the answer (or, natively, one of the numbers) does not fit. op: 1 +, 2 -, 3 section of this module. | `_fx_num_end(b > 0)` | 3555 |
+| `_fx_num_cl_mul` | `x y` | Part of the 1 when the answer (or, natively, one of the numbers) does not fit. op: 1 +, 2 -, 3 section of this module. | `_fx_num_end((a < 0) is not (b < 0))` | 3563 |
+| `_fx_num_cl_div` | `x y` | Part of the 1 when the answer (or, natively, one of the numbers) does not fit. op: 1 +, 2 -, 3 section of this module. | `0` | 3571 |
+| `_fx_num_cl_mod` | `x y` | Part of the 1 when the answer (or, natively, one of the numbers) does not fit. op: 1 +, 2 -, 3 section of this module. | `_fx_num_mod(_fx_num_clamp(x), _fx_num_clamp(y))` | 3582 |
+| `_fx_num_cl_abs` | `a` | Part of the 1 when the answer (or, natively, one of the numbers) does not fit. op: 1 +, 2 -, 3 section of this module. | `_fx_num_cl_sub(0, a)` | 3585 |
+| `_fx_num_cl_sum` | `xs` | Part of the 1 when the answer (or, natively, one of the numbers) does not fit. op: 1 +, 2 -, 3 section of this module. | `r` | 3591 |
+| `_fx_num_cl_f2i` | `v` | Part of the 1 when the answer (or, natively, one of the numbers) does not fit. op: 1 +, 2 -, 3 section of this module. | `f2i(x)` | 3598 |
+| `_fx_num_div` | `a b` | Part of the 1 when the answer (or, natively, one of the numbers) does not fit. op: 1 +, 2 -, 3 section of this module. | `0` | 3612 |
+| `_fx_num_mod` | `a b` | Part of the 1 when the answer (or, natively, one of the numbers) does not fit. op: 1 +, 2 -, 3 section of this module. | `0` | 3618 |
+| `_fx_num_wr_abs` | `x` | Part of the 1 when the answer (or, natively, one of the numbers) does not fit. op: 1 +, 2 -, 3 section of this module. | `_fx_num_low(0 - a)` | 3624 |
+| `_fx_num_wr_sum` | `xs` | Computes and yields `r`. | `r` | 3631 |
+| `_fx_num_read` | `how text` | A whole number from a text. how: 1 fails when the text holds anything else or does not fit; the others read like `int`, 2 keeps the low 32 bits, 3 stops at the end. | `_fx_num_bad("\"" + t + "\" is not a whole number")` | 3641 |
+| `_fx_num_space` | `t i` | Computes and yields `0`. | `0` | 3702 |
+
+#### `lang\stdlib\v2\func.sdev`
 
 SDEV Standard Library: Functional Combinators (v2) — authored in SDEV.
 
@@ -20900,7 +25518,7 @@ SDEV Standard Library: Functional Combinators (v2) — authored in SDEV.
 | `func_every` | `xs pred` | Computes and yields `0`. | `0` | 174 |
 | `func_some` | `xs pred` | Computes and yields `1`. | `1` | 186 |
 
-#### `lang/stdlib/v2/graphics.sdev`
+#### `lang\stdlib\v2\graphics.sdev`
 
 SDEV Standard Library: 2D Canvas Graphics Engine (lang/stdlib/v2/graphics.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -20946,7 +25564,473 @@ SDEV Standard Library: 2D Canvas Graphics Engine (lang/stdlib/v2/graphics.sdev) 
 | `gfx_dist` | `x1 y1 x2 y2` | Computes and yields `fsqrt((dx * dx) + (dy * dy))`. | `fsqrt((dx * dx) + (dy * dy))` | 240 |
 | `gfx_sprite_collides` | `ax ay aw ah bx by bw bh` | Computes and yields `1`. | `1` | 246 |
 
-#### `lang/stdlib/v2/json.sdev`
+#### `lang\stdlib\v2\grpc.sdev`
+
+!sdev v2 SDEV Standard Library: gRPC (v2) — calling functions of a program on another computer. `sdev proto greeter.proto` makes greeter.sdev from a .proto file. Then a server is use "greeter.sdev" to hello with q: HelloRequest, call: GrpcCall returns HelloReply return HelloReply("Hello, " + q.name) end serve(50051, greeter_routes(GreeterServer(say_hello: hello))) and a client set greeter to GreeterClient(grpc("http://localhost:50051")) set reply to greeter.say_hello(HelloRequest("Ann"))? This file holds what those functions are made of. It needs HTTP/2, so it works under `sdev run` and in native Linux programs, but not from inside a web page.
+
+52 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `grpc_number` | `s` | Computes and yields `match s`. | `match s` | 49 |
+| `grpc_status` | `n` | Computes and yields `match n`. | `match n` | 69 |
+| `grpc` | `address` | Computes and yields `GrpcLink(address)`. | `GrpcLink(address)` | 101 |
+| `header` | `self, name` | Computes and yields `header_in(self.headers, name)`. | `header_in(self.headers, name)` | 123 |
+| `add_trailer` | `self, name` | sends something along after the answer | _no explicit yield_ | 129 |
+| `wanted` | `self returns truth` | false once nobody waits for the answer any more | _no explicit yield_ | 131 |
+| `time_left` | `self returns number` | how many milliseconds are left | _no explicit yield_ | 133 |
+| `receive` | `self returns maybe In fails GrpcError` | the next message, None when there are no more | _no explicit yield_ | 163 |
+| `send` | `self, message` | false when the other side wants no more; `receive` tells why | _no explicit yield_ | 165 |
+| `finish` | `self` | a client: that was all from us | _no explicit yield_ | 167 |
+| `answer` | `self returns In fails GrpcError` | a client: that was all from us, what is the answer? | _no explicit yield_ | 169 |
+| `close` | `self` | a client: we are done with it; needed only when `receive` did not get to the end | _no explicit yield_ | 171 |
+| `grpc_pack_` | _none_ | ── messages ──────────────────────────────────────────────────────────── A sign (1: compressed), four bytes of length, the message. | `chr(sign) + chr(n / 16777216) + chr(n / 65536 % 256) + chr(n / 256 % 256) + chr(n % 256) +` | 210 |
+| `grpc_unpack_` | _none_ | Computes and yields `read(data)`. | `read(data)` | 227 |
+| `grpc_end_` | `c` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 236 |
+| `grpc_late_` | `c` | Computes and yields `GrpcError(GrpcDeadlineExceeded, "it took too long")`. | `GrpcError(GrpcDeadlineExceeded, "it took too long")` | 243 |
+| `grpc_next_` | `c` | The bytes of the next message, None after the last. A client also learns here how the call went. | `None` | 252 |
+| `grpc_gone_` | `c` | Computes and yields `grpc_late_(c, why)`. | `grpc_late_(c, why)` | 298 |
+| `grpc_only_` | `c` | Exactly one message. | `data` | 315 |
+| `grpc_hear_` | `c` | The headers of the answer. | `false` | 328 |
+| `grpc_outcome_` | `c` | What they say about the call once everything was sent. | `true` | 356 |
+| `grpc_is_bin_` | `name` | ── headers ───────────────────────────────────────────────────────────── Bytes go in headers whose name ends with "-bin", as base64. | `length(name) > 4 and substr(name, length(name) - 4, 4) is "-bin"` | 375 |
+| `grpc_to_base64_` | `s` | Computes and yields `join(out, "")`. | `join(out, "")` | 378 |
+| `grpc_from_base64_` | `s` | Computes and yields `join(out, "")`. | `join(out, "")` | 396 |
+| `grpc_headers_from_` | `told` | Computes and yields `[Header(h.name, if grpc_is_bin_(h.name) then grpc_from_base64_(h.value) else h.value) for `. | `[Header(h.name, if grpc_is_bin_(h.name) then grpc_from_base64_(h.value) else h.value) for ` | 420 |
+| `grpc_heads_` | `first` | gRPC keeps the names that begin with "grpc-" for itself. | `heads_for_two(first, mine)?` | 424 |
+| `grpc_words_` | `s` | Every sign but the plain ones as %41. | `join(out, "")` | 439 |
+| `grpc_place_` | `link` | ── asking ────────────────────────────────────────────────────────────── | `read_address(if contains(link.address, "://") then link.address else "http://" + link.addr` | 453 |
+| `grpc_until_` | `link` | Computes and yields `_fx_net_in(if link.wait > 0 then link.wait else 1000000000)`. | `_fx_net_in(if link.wait > 0 then link.wait else 1000000000)` | 460 |
+| `grpc_start_` | `link` | Computes and yields `GrpcCall([], [], link.most, all_, one, until, true, packs: link.pack)`. | `GrpcCall([], [], link.most, all_, one, until, true, packs: link.pack)` | 464 |
+| `grpc_ask` | _none_ | One message there and one back. | `grpc_unpack_(got, read, c)?` | 504 |
+| `grpc_ask_once_` | `c` | None when they never looked at it, and it may be asked again. | `Some(got)` | 516 |
+| `grpc_talk` | _none_ | Begins a call in which messages go on. | `GrpcTalk(c, read, write)` | 531 |
+| `grpc_ask_many` | _none_ | One message there, many back. | `GrpcTalk(c, read, write)` | 536 |
+| `grpc_one_to_one` | _none_ | ── answering ─────────────────────────────────────────────────────────── The routes of a server; `serve` in http.sdev takes them, together with others. Each is a route, what it does, and how it ends when that fails (`work` may fail with GrpcError). | `on_post(path, r => grpc_begin_(r, c => grpc_one_to_one_(c, path, read, write, work)))` | 546 |
+| `grpc_one_to_one_` | _none_ | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 549 |
+| `grpc_do_one_to_one_` | _none_ | Computes and yields `grpc_reply_(c, work(q, c), write)?`. | `grpc_reply_(c, work(q, c), write)?` | 559 |
+| `grpc_one_to_many` | _none_ | Computes and yields `on_post(path, r => grpc_begin_(r, c => grpc_one_to_many_(c, path, read, write, work)))`. | `on_post(path, r => grpc_begin_(r, c => grpc_one_to_many_(c, path, read, write, work)))` | 563 |
+| `grpc_one_to_many_` | _none_ | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 566 |
+| `grpc_do_one_to_many_` | _none_ | Computes and yields `true`. | `true` | 576 |
+| `grpc_many_to_one` | _none_ | Computes and yields `on_post(path, r => grpc_begin_(r, c => grpc_many_to_one_(c, path, read, write, work)))`. | `on_post(path, r => grpc_begin_(r, c => grpc_many_to_one_(c, path, read, write, work)))` | 581 |
+| `grpc_many_to_one_` | _none_ | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 584 |
+| `grpc_do_many_to_one_` | _none_ | Computes and yields `grpc_reply_(c, work(GrpcTalk(c, read, write)), write)?`. | `grpc_reply_(c, work(GrpcTalk(c, read, write)), write)?` | 594 |
+| `grpc_many_to_many` | _none_ | Computes and yields `on_post(path, r => grpc_begin_(r, c => grpc_many_to_many_(c, path, read, write, work)))`. | `on_post(path, r => grpc_begin_(r, c => grpc_many_to_many_(c, path, read, write, work)))` | 597 |
+| `grpc_many_to_many_` | _none_ | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 600 |
+| `grpc_do_many_to_many_` | _none_ | Computes and yields `true`. | `true` | 610 |
+| `grpc_question_` | _none_ | Computes and yields `grpc_unpack_(data, read, c)?`. | `grpc_unpack_(data, read, c)?` | 615 |
+| `grpc_reply_` | _none_ | Computes and yields `_fx_h2_send(c.link, c.one, data, [], 0, c.until) is 1`. | `_fx_h2_send(c.link, c.one, data, [], 0, c.until) is 1` | 619 |
+| `grpc_broke_` | `c` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 623 |
+| `grpc_finish_` | `c` | Says how the call went, and what else is to go after the answer. | _no explicit yield_ | 628 |
+| `grpc_begin_` | `r` | Computes and yields `answer(505, "text/plain; charset=utf-8", "gRPC needs HTTP/2.")`. | `answer(505, "text/plain; charset=utf-8", "gRPC needs HTTP/2.")` | 641 |
+| `grpc_wait_` | `t` | "250m" is 250 milliseconds; hours, minutes and seconds are H, M and S. | `1000000000` | 660 |
+
+#### `lang\stdlib\v2\http.sdev`
+
+!sdev v2 SDEV Standard Library: HTTP (v2) — ask web servers for things, and be one. use "lang/stdlib/v2/http.sdev" to title_of with url: text returns text needs Http fails HttpError return Http.get(url)?.body end to hello with r: Request returns Response return ok("Hello, " + r.part("name")) end serve(8080, [on_get("/hello/:name", hello)]) A test needs no network: `provide Http.pretend(r => ok("hi"))`. HTTP/2 where both sides know it, else HTTP/1.1; an address "h2c://…" asks for HTTP/2 without https (lang/stdlib/v2/http2.sdev). Secure addresses (https) work under `sdev run`, in native Linux programs (lang/stdlib/v2/tls.sdev) and in a web page.
+
+71 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `starts_with_` | `s` | ── text ──────────────────────────────────────────────────────────────── | `false` | 59 |
+| `header_in` | `headers` | Computes and yields `Some(h.value)`. | `Some(h.value)` | 66 |
+| `is_token` | `s` | Letters that may be in a header's name or a method. | `false` | 77 |
+| `is_line` | `s` | No line breaks: one inside a header or an address could smuggle in another. | `false` | 91 |
+| `hex_digit` | `c` | Computes and yields `c - 48`. | `c - 48` | 98 |
+| `web_decode` | `s` | "a%20b" → "a b"; in a form "+" is a space too. | `s` | 112 |
+| `web_encode` | `s` | "a b" → "a%20b", for putting text into an address. | `""` | 145 |
+| `web_field` | `s` | One value from "a=1&b=2". | `Some(web_decode(value, true))` | 163 |
+| `header` | `self, name` | a header, however its name is written | _no explicit yield_ | 182 |
+| `path` | `self returns text` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 196 |
+| `query` | `self, name` | a value after the "?" of the address | _no explicit yield_ | 198 |
+| `field` | `self, name` | a field of a form that was sent | _no explicit yield_ | 200 |
+| `part` | `self, name` | what stood in the place of ":name" in the route | _no explicit yield_ | 202 |
+| `request` | `method` | ── making requests and responses ─────────────────────────────────────── | `Request(method, address, [], "", [])` | 228 |
+| `answer` | `status` | Computes and yields `Response(status, [Header("Content-Type", kind)], body, None)`. | `Response(status, [Header("Content-Type", kind)], body, None)` | 231 |
+| `ok` | `body` | Computes and yields `answer(200, "text/plain; charset=utf-8", body)`. | `answer(200, "text/plain; charset=utf-8", body)` | 234 |
+| `html` | `body` | Computes and yields `answer(200, "text/html; charset=utf-8", body)`. | `answer(200, "text/html; charset=utf-8", body)` | 237 |
+| `json_text` | `body` | Computes and yields `answer(200, "application/json", body)`. | `answer(200, "application/json", body)` | 240 |
+| `not_found` | _none_ | Computes and yields `answer(404, "text/plain; charset=utf-8", "There is nothing here.")`. | `answer(404, "text/plain; charset=utf-8", "There is nothing here.")` | 243 |
+| `redirect` | `address` | Computes and yields `Response(303, [Header("Location", address)], "", None)`. | `Response(303, [Header("Location", address)], "", None)` | 246 |
+| `streaming` | `kind` | An answer that goes on: `feed` gets the open connection. | `Response(200, [Header("Content-Type", kind)], "", Some(feed))` | 250 |
+| `events` | `feed` | Events for a page's EventSource: `feed` calls `out.event("…")`. | `Response(200, [Header("Content-Type", "text/event-stream"), Header("Cache-Control", "no-ca` | 254 |
+| `status_words` | `status` | Computes and yields `match status`. | `match status` | 258 |
+| `more_` | `s` | ── reading ───────────────────────────────────────────────────────────── `until` is the last moment to wait for, in the network's own milliseconds. | `false` | 289 |
+| `why_ended` | `s` | Computes and yields `why`. | `why` | 298 |
+| `read_line` | `s` | Computes and yields `substr(line, 0, length(line) - 1)`. | `substr(line, 0, length(line) - 1)` | 306 |
+| `read_headers` | `s` | Computes and yields `out`. | `out` | 325 |
+| `read_bytes` | `s` | Computes and yields `join(pieces, "")`. | `join(pieces, "")` | 350 |
+| `read_chunk_size` | `s` | The size of the next chunk; 0 is the last one. | `n` | 373 |
+| `body_length` | `headers` | How the body is sent: -1 in chunks, -2 not said, or its length. | `0 - 1` | 395 |
+| `read_chunks` | `s` | Computes and yields `join(pieces, "")`. | `join(pieces, "")` | 426 |
+| `read_address` | `url` | Computes and yields `WebAddress(secure, host, port, target, starts_with_(lower(url), "h2c://"))`. | `WebAddress(secure, host, port, target, starts_with_(lower(url), "h2c://"))` | 455 |
+| `write_head` | `first` | Computes and yields `join(out + ["", ""], chr(13) + chr(10))`. | `join(out + ["", ""], chr(13) + chr(10))` | 506 |
+| `site_name` | `a` | Computes and yields `a.host`. | `a.host` | 525 |
+| `ask_` | `r` | Computes and yields `ask_on(r, a, _fx_net_open(a.host, a.port, if a.secure then 1 else 0), until)?`. | `ask_on(r, a, _fx_net_open(a.host, a.port, if a.secure then 1 else 0), until)?` | 532 |
+| `ask_on` | `r` | Computes and yields `Answer_(status, got, s, n)`. | `Answer_(status, got, s, n)` | 536 |
+| `read_answer` | `a` | Computes and yields `read_chunks(a.wire, 1000000000, until)?`. | `read_chunks(a.wire, 1000000000, until)?` | 582 |
+| `ask_browser` | `r` | A web page has no connections; its browser does all of this. | `Response(status, headers, s.rest, None)` | 603 |
+| `follow_address` | `from_` | The address a "Location" header leads to. | `place` | 622 |
+| `heads_for_two` | `first` | ── HTTP/2 ────────────────────────────────────────────────────────────── Headers as HTTP/2 wants them: small letters, and nothing about the connection. | `out` | 647 |
+| `headers_from_two` | `got` | Computes and yields `out`. | `out` | 661 |
+| `exchange` | `r` | One request and its whole answer, whichever version the other side speaks. The body of an answer that leads elsewhere may be left out. | `exchange_on(r, a, _fx_net_open(a.host, a.port, 0), until)?` | 673 |
+| `exchange_on` | `r` | Computes and yields `Response(got.status, got.headers, "", None)`. | `Response(got.status, got.headers, "", None)` | 709 |
+| `leads_away` | `status` | Computes and yields `status is 301 or status is 302 or status is 303 or status is 307 or status is 308`. | `status is 301 or status is 302 or status is 303 or status is 307 or status is 308` | 718 |
+| `send_request` | `r` | Computes and yields `ask_browser(r)?`. | `ask_browser(r)?` | 722 |
+| `read_and_close` | `a` | Computes and yields `read_answer(a, until)?`. | `read_answer(a, until)?` | 759 |
+| `send` | `r` | any request; answers such as 404 are answers too, look at `status` | _no explicit yield_ | 766 |
+| `get` | `address` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 767 |
+| `post` | `address` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 768 |
+| `route` | `method` | ── answering ─────────────────────────────────────────────────────────── | `Route(method, pattern, reply)` | 795 |
+| `on_get` | `pattern` | Computes and yields `Route("GET", pattern, reply)`. | `Route("GET", pattern, reply)` | 798 |
+| `on_post` | `pattern` | Computes and yields `Route("POST", pattern, reply)`. | `Route("POST", pattern, reply)` | 801 |
+| `match_path` | `pattern` | "/a/:x" and "/a/b" → what stood in the place of :x; "*rest" takes all that is left. | `None` | 806 |
+| `respond` | `routes` | The answer the routes give, without any network: for tests. | `one.answer(Request(r.method, r.address, r.headers, r.body, parts + r.parts))` | 835 |
+| `event` | `self, data` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 855 |
+| `named_event` | `self, name` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 856 |
+| `to_hex` | `n` | Computes and yields `"0"`. | `"0"` | 880 |
+| `read_request` | `s` | Computes and yields `Request(words[0], target, headers, body, [Header("http", words[2])])`. | `Request(words[0], target, headers, body, [Header("http", words[2])])` | 893 |
+| `feed_safely` | `feed` | false when it broke off; the visitor then sees that the end is missing. | `true` | 926 |
+| `write_response` | `s` | Computes and yields `false`. | `false` | 936 |
+| `answer_safely` | `routes` | Computes and yields `respond(routes, r)`. | `respond(routes, r)` | 977 |
+| `speaks_two` | `s` | Whoever speaks HTTP/2 says so at once. | `false` | 987 |
+| `visit_two` | `link` | One visitor who asks many things at once: every request has a task of its own. | _no explicit yield_ | 1003 |
+| `answer_two` | `all_` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 1016 |
+| `write_two` | `all_` | false when the answer broke off. | `true` | 1036 |
+| `visit_` | `link` | One visitor: request after request, until one of the two has had enough. | _no explicit yield_ | 1054 |
+| `serve` | `port` | Answers visitors from this computer until the program ends or the task is cancelled. `serve_at("0.0.0.0", …)` lets other computers in too. | _no explicit yield_ | 1086 |
+| `serve_at` | `address` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 1089 |
+| `open_door` | `address` | The same in two steps, for a program that wants to know when it is ready: port 0 takes any free one, and `door_port` tells which. | `door` | 1096 |
+| `door_port` | `door` | Computes and yields `_fx_net_port(door)`. | `_fx_net_port(door)` | 1104 |
+| `answer_door` | `door` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 1107 |
+
+#### `lang\stdlib\v2\http2.sdev`
+
+HTTP/2 for `http.sdev` (RFC 9113, header compression RFC 7541). Not for `use`: a program gets these helpers together with those of extended.sdev when it needs them. One connection carries many requests at once, each on a numbered stream. Whoever waits for something reads for everybody: a task that finds nobody reading takes frames from the connection until there is news for itself (`_fx_h2_await`). On a server the task that lets requests in does nothing else. A connection: [0 its number for `_fx_net_…` | 1 texts: what is read but not used, why it is over, the pieces of a header block | 2 place in the first of them | 3 the streams | 4 how many | 5 newest stream | 6 how much we may still send | 7 the same for a new stream | 8 how many streams they allow | 9 goes up with every news | 10 we are the server | 11 somebody reads | 12 0 open, 1 takes no new streams, 2 over | 13 their header table | 14 received and not yet given back | 15 fuss: frames that bring nothing | 16 somebody opens a stream | 17 stream of an unfinished header block | 18 its flags | 19 requests given up | 20 requests answered | 21 requests being answered | 22 bytes of unfinished requests | 23 last stream they looked at | 24 say that we keep no header table | 25 more that was read | 26 how much is read and not used | 27 when it was last of use | 28 their settings came | 29 how often this place was used | 30 the most bytes in one body | 31 frames read | 32 the same when we last looked whether they are still there | 33 when that was | 34 when we asked them, 0 if not | 35 since when the fuss is counted] A stream: [0 its number | 1 texts: why it failed, method, path | 2 how much we may send | 3 they said all | 4 headers: name, value, … | 5 the body in pieces | 6 how many | 7 bytes of it | 8 received and not yet given back | 9 failed: 1 yes, 2 they never looked at it | 10 0 arriving, 1 whole, 2 being answered | 11 when it must be whole | 12 status, or what is wrong with a request | 13 length they promised, or -1 | 14 we said all | 15 it is live | 16 the headers after the body | 17 bytes that arrived and were not read | 18 the code they gave it up with | 19 somebody sends | 20 somebody reads | 21 the first piece not read | 22 the message being read | 23 place in that piece] A live stream (gRPC) is read and written in messages while it goes on: `_fx_h2_begin`, `_fx_h2_send`, `_fx_h2_message`, `_fx_h2_told`, `_fx_h2_end`. What arrived is given back only once it was read, so whoever reads slowly slows down the one who sends.
+
+76 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `_fx_h2_table` | _none_ | ── header compression ────────────────────────────────────────────────── The 61 headers everybody knows: names, values, and where a name first stands. | `0` | 46 |
+| `_fx_h2_code` | _none_ | The Huffman code gives every sign a number of bits, and numbers the signs of each length in order, so the lengths say it all: [first code of a length \| how many \| where they start \| the signs in that order]. | `0` | 80 |
+| `_fx_h2_number` | `t p room` | Reading: p is [0 place \| 1 it is broken \| 2 it is too much \| 3 how many texts]. The number at p[0], of which the first byte holds all below `room`; -1 when broken. | `0 - 1` | 132 |
+| `_fx_h2_unpack` | `t at n p` | Computes and yields `""`. | `""` | 157 |
+| `_fx_h2_string` | `t p` | Computes and yields `""`. | `""` | 214 |
+| `_fx_h2_new_table` | _none_ | Their table: [0 names \| 1 values \| 2 how many \| 3 its size \| 4 the most \| 5 newest] | `d` | 234 |
+| `_fx_h2_shrink` | `d most` | Computes and yields `0`. | `0` | 242 |
+| `_fx_h2_remember` | `d name value` | Computes and yields `0`. | `0` | 253 |
+| `_fx_h2_look_up` | `d i half p` | The name (or, with `half` 1, the value) that number i stands for. | `_fx_text(known[i])` | 272 |
+| `_fx_h2_unfold` | `d t p` | A header block as [name, value, …], of which p[3] places are in use. | _no explicit yield_ | 286 |
+| `_fx_h2_say_number` | `n room mark` | Computes and yields `chr(mark + n)`. | `chr(mark + n)` | 356 |
+| `_fx_h2_fold` | `heads` | Writing: we keep no table of our own, so tasks can write at the same time. | `out` | 370 |
+| `_fx_h2_four` | `n` | ── frames ────────────────────────────────────────────────────────────── 0 data, 1 headers, 2 priority, 3 give up a stream, 4 settings, 5 push, 6 ping, 7 go away, 8 more room, 9 more of a header block | `chr(n / 16777216 % 256) + chr(n / 65536 % 256) + chr(n / 256 % 256) + chr(n % 256)` | 418 |
+| `_fx_h2_frame` | `kind flags id size` | Computes and yields `chr(size / 65536) + chr(size / 256 % 256) + chr(size % 256) + chr(kind) + chr(flags) + _fx`. | `chr(size / 65536) + chr(size / 256 % 256) + chr(size % 256) + chr(kind) + chr(flags) + _fx` | 422 |
+| `_fx_h2_word` | `t at` | Computes and yields `ord(t, at) % 128 * 16777216 + ord(t, at + 1) * 65536 + ord(t, at + 2) * 256 + ord(t, at + `. | `ord(t, at) % 128 * 16777216 + ord(t, at + 1) * 65536 + ord(t, at + 2) * 256 + ord(t, at + ` | 426 |
+| `_fx_h2_reset` | `id code` | Computes and yields `_fx_text(_fx_h2_frame(3, 0, id, 4)) + _fx_text(_fx_h2_four(code))`. | `_fx_text(_fx_h2_frame(3, 0, id, 4)) + _fx_text(_fx_h2_four(code))` | 430 |
+| `_fx_h2_more_room` | `id n` | Computes and yields `_fx_text(_fx_h2_frame(8, 0, id, 4)) + _fx_text(_fx_h2_four(n))`. | `_fx_text(_fx_h2_frame(8, 0, id, 4)) + _fx_text(_fx_h2_four(n))` | 434 |
+| `_fx_h2_heads` | `c id heads last` | The frames of a header block; `last` when no body follows. | `_fx_text(_fx_h2_frame(1, flags + 4, id, n)) + t` | 439 |
+| `_fx_h2_new` | `link server rest` | ── the connection ────────────────────────────────────────────────────── A program knows one by its place in the table and by how often that was used. | _no explicit yield_ | 466 |
+| `_fx_h2_of` | `id` | Computes and yields `c`. | `c` | 537 |
+| `_fx_h2_forget` | `id` | Closes it; its place may be used again. | `0` | 549 |
+| `_fx_h2_news` | `c` | With the lock held: there was news. | `0` | 567 |
+| `_fx_h2_fail` | `s why how` | Computes and yields `0`. | `0` | 573 |
+| `_fx_h2_all_over` | `c why` | Computes and yields `0`. | `0` | 582 |
+| `_fx_h2_over` | `c why` | Computes and yields `0`. | `0` | 601 |
+| `_fx_h2_say` | `c t` | Computes and yields `0`. | `0` | 608 |
+| `_fx_h2_leave` | `c code why` | They broke the rules: say so and leave. | `0` | 621 |
+| `_fx_h2_wrong` | `c code` | Computes and yields `_fx_h2_leave(c, code, "it does not keep to the rules of HTTP/2")`. | `_fx_h2_leave(c, code, "it does not keep to the rules of HTTP/2")` | 644 |
+| `_fx_h2_find` | `c id` | With the lock held: the stream with this number, or 0. | `s` | 649 |
+| `_fx_h2_add` | `c id` | Computes and yields `s`. | `s` | 662 |
+| `_fx_h2_remove` | `c s` | Computes and yields `0`. | `0` | 679 |
+| `_fx_h2_keep` | `s piece` | Computes and yields `0`. | `0` | 702 |
+| `_fx_h2_body` | `s` | Computes and yields `""`. | `""` | 714 |
+| `_fx_h2_fair_name` | `t` | ── what a message may look like ──────────────────────────────────────── | `0` | 722 |
+| `_fx_h2_fair_value` | `t` | Computes and yields `1`. | `1` | 737 |
+| `_fx_h2_length` | `value` | Computes and yields `0 - 2`. | `0 - 2` | 750 |
+| `_fx_h2_sort` | `c s raw n after` | Sorts the headers of a message into its stream; 0 when they are not allowed. With `after` they came after the body, and are only looked at. | `0` | 760 |
+| `_fx_h2_is_live` | `heads` | gRPC talks while the request still arrives; everybody else wants all of it first. | `kind is "application/grpc" or find(kind, "application/grpc+") is 0 or find(kind, "applicat` | 897 |
+| `_fx_h2_fill` | `c n until` | ── acting on frames ──────────────────────────────────────────────────── Makes sure `n` bytes are there; 0 when they did not come in time or never will. | `0` | 911 |
+| `_fx_h2_take` | `c until` | Reads one frame and acts on it. Only for the one who reads. 0 when nothing came. | `0` | 938 |
+| `_fx_h2_unknown` | `c id` | A stream number they may not use yet. | `id % 2 is 0 or id > c[5]` | 1047 |
+| `_fx_h2_on_settings` | `c t at size` | Computes and yields `_fx_h2_wrong(c, wrong)`. | `_fx_h2_wrong(c, wrong)` | 1051 |
+| `_fx_h2_on_small` | `c kind id n` | "I give up this stream" and "you may send me more". | `_fx_h2_wrong(c, 1)` | 1105 |
+| `_fx_h2_on_goodbye` | `c newest` | They will take no new streams, and never looked at those after `newest`. | `1` | 1167 |
+| `_fx_h2_on_data` | `c id flags t at size` | Computes and yields `_fx_h2_wrong(c, 1)`. | `_fx_h2_wrong(c, 1)` | 1188 |
+| `_fx_h2_bare` | `c s` | An answer to HEAD, or 304, may tell a length and send nothing. | `c[10] is 0 and (s[12] is 304 or _fx_text(texts[1]) is "HEAD")` | 1291 |
+| `_fx_h2_whole` | `c s` | With the lock held: they said all. | `0` | 1297 |
+| `_fx_h2_on_heads` | `c kind id flags t at size` | Computes and yields `_fx_h2_wrong(c, 1)`. | `_fx_h2_wrong(c, 1)` | 1306 |
+| `_fx_h2_waits` | `heads` | They want to hear "go on" before they send the body. | `1` | 1449 |
+| `_fx_h2_await` | `c seen until` | ── waiting and sending ───────────────────────────────────────────────── Waits until c[9] is no longer `seen`, reading when nobody else does. 0 when that did not happen until then. | `1 - late` | 1463 |
+| `_fx_h2_rest` | `c seen until` | Waits like `_fx_h2_await`, but not longer than 30 seconds, and makes sure that they are still there when it has been quiet for long. | `0` | 1500 |
+| `_fx_h2_alive` | `c` | Other gRPC servers send a client away that asks more often than every five minutes. | `0` | 1512 |
+| `_fx_h2_put` | `c s first body last` | Sends `first` (frames that are ready) and then `body`; `last` when that is all we say. 0 when nobody wants it any more. | `0` | 1547 |
+| `_fx_h2_site` | `key` | ── asking ────────────────────────────────────────────────────────────── One connection to a site serves every request to it. A site: [0 texts: its key, why it cannot be reached \| 1 0 being opened, 1 speaks HTTP/2, 2 does not, 3 cannot be reached \| 2 its connection \| 3 since when] | `0` | 1625 |
+| `_fx_h2_drop_site` | `e` | Computes and yields `0`. | `0` | 1642 |
+| `_fx_h2_join` | `host port secure until` | A connection to that site: its number when it speaks HTTP/2, else -1 - the number of a fresh one for HTTP/1.1 (look at `_fx_net_why`). | `0 - 1 - _fx_net_new(0 - 1, why)` | 1658 |
+| `_fx_h2_open` | `c heads none live until` | Opens a stream with these headers; `none` when no body follows. 0 when it is too late, or when the connection takes no more (c[12]). | `0` | 1781 |
+| `_fx_h2_part` | `c s` | We are done with a stream of ours; they hear of it if they are not. | `0` | 1830 |
+| `_fx_h2_ask` | `id heads body until` | Asks on a connection of `_fx_h2_join`: ["", status, body, name, value, …], or ["again"] when they never looked at it, ["gone", why] when the connection broke off, ["no", why]. | `["again"]` | 1852 |
+| `_fx_h2_begin` | `id heads until` | ── live streams ──────────────────────────────────────────────────────── Begins one on a connection of `_fx_h2_join`: its number, 0 when the connection takes no more (ask for another), -1 when it is too late. | `0` | 1909 |
+| `_fx_h2_turn` | `s which until` | Takes the turn of the one who sends (19) or reads (20) on a stream; 0 when it is too late. | `0` | 1925 |
+| `_fx_h2_turn_over` | `s which` | Computes and yields `0`. | `0` | 1941 |
+| `_fx_h2_live` | `id one` | Computes and yields `0`. | `0` | 1949 |
+| `_fx_h2_send` | `id one piece heads last until` | Sends a piece whole, not mixed with what other tasks send, and then `heads`, the headers after the body, unless there are none; `last` when that is all. 0 when nobody wants it. | `0` | 1959 |
+| `_fx_h2_message` | `id one most until` | The next message, as gRPC sends them (a sign, four bytes of length, the message): ["m", sign, message], ["end"], ["late"], ["big", how long], ["cut"] when it breaks off, ["gone", code, why]. | `["gone", "-1", "the call is over"]` | 2014 |
+| `_fx_h2_gather` | `c s most until` | What there is of a message stays with the stream, as somebody else may go on with it: [2 its sign \| 3 its length is known \| 4 how much is wanted \| 5, 6, 7 like a stream] | `["m", str(b[2]), t]` | 2038 |
+| `_fx_h2_told` | `id one after until` | [status, name, value, …] with the headers they sent, or, when they said all, those `after` the body. [] when these did not come until then. | `[]` | 2126 |
+| `_fx_h2_wanted` | `id one` | 1 while they still want an answer. | `0` | 2162 |
+| `_fx_h2_end` | `id one` | We are done with a live stream that we began. | `0` | 2172 |
+| `_fx_h2_serve` | `link rest` | ── answering ─────────────────────────────────────────────────────────── | `_fx_h2_new(link, 1, rest)` | 2182 |
+| `_fx_h2_next` | `id` | The number of the next request that is whole; 0 when no more will come. | `s[0]` | 2187 |
+| `_fx_h2_stream` | `c id` | Computes and yields `s`. | `s` | 2246 |
+| `_fx_h2_request` | `id one` | [what is wrong with it, method, path, body, name, value, …] | `_fx_join_lists([wrong, _fx_text(texts[1]), _fx_text(texts[2]), b], s[4])` | 2254 |
+| `_fx_h2_reply` | `id one heads body last` | Sends headers, and what is known of the body. 0 when nobody wants it any more. | `_fx_h2_put(c, s, first, body, last)` | 2272 |
+| `_fx_h2_piece` | `id one piece` | Computes and yields `_fx_h2_put(c, _fx_h2_stream(c, one), "", piece, 0)`. | `_fx_h2_put(c, _fx_h2_stream(c, one), "", piece, 0)` | 2285 |
+| `_fx_h2_done` | `id one whole` | The request is dealt with; `whole` unless the answer broke off. | `0` | 2291 |
+
+#### `lang\stdlib\v2\http_compress.sdev`
+
+!sdev v2 SDEV Standard Library: packed HTTP (v2) — the same pages with fewer bytes on the way. use "lang/stdlib/v2/http_compress.sdev" serve(8080, packing(routes))             # packs answers for whoever can unpack them provide Http.packed                      # asks for packed answers and unpacks them say Http.get("https://example.com")?.body One warning: when an answer holds a secret and also something the visitor sent, its length tells an onlooker over time what the secret is (the BREACH attack). Do not pack such answers: leave their routes out of `packing`.
+
+15 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `send` | `r` | Computes and yields `send_packed_(r)?`. | `send_packed_(r)?` | 18 |
+| `get` | `address` | Computes and yields `send_packed_(request("GET", address))?`. | `send_packed_(request("GET", address))?` | 21 |
+| `post` | `address, kind, body` | Computes and yields `send_packed_(Request("POST", address, [Header("Content-Type", kind)], body, []))?`. | `send_packed_(Request("POST", address, [Header("Content-Type", kind)], body, []))?` | 24 |
+| `send_packed_` | `r` | Computes and yields `send_request(r)?`. | `send_request(r)?` | 28 |
+| `asking_packed` | `r` | The request with a line that says what we can unpack. | `Request(..r, headers: r.headers + [Header("Accept-Encoding", "zstd, gzip, deflate")])` | 37 |
+| `unpacked` | `a` | The answer as it was before it was packed. Fails when it is damaged, packed in an unknown way, or larger than 64 MiB. | `a` | 46 |
+| `unpacked_request` | `r` | The same for a request that a server gets. | `r` | 54 |
+| `plain_headers_` | `all_` | Computes and yields `[h for h in all_ if lower(h.name) is not "content-encoding" and lower(h.name) is not "cont`. | `[h for h in all_ if lower(h.name) is not "content-encoding" and lower(h.name) is not "cont` | 61 |
+| `unpack_as_` | `ways` | "gzip", or several one after the other as in "deflate, gzip": the last was done last. | `body` | 66 |
+| `undeflate_` | `body` | "deflate" means zlib, but some servers send it without what belongs around it. | `unzlib_most(body, most)?` | 92 |
+| `packing` | `routes` | The same routes, but what they answer goes out packed where that helps. | `[packing_one_(one) for one in routes]` | 104 |
+| `packing_one_` | `one` | Computes and yields `Route(one.method, one.pattern, r => packed_for(r, one.answer(r)))`. | `Route(one.method, one.pattern, r => packed_for(r, one.answer(r)))` | 107 |
+| `packed_for` | `r` | One answer, packed when the visitor can unpack it and it is a text of some length. Answers that go on for a while (streaming, events) stay as they are. | `a` | 113 |
+| `takes_` | `can` | Does "gzip;q=0.5, br" take this one? A weight of 0 means no. | `yes` | 152 |
+| `packs_well_` | `kind` | Computes and yields `starts_with_(kind, "text/event-stream") is false`. | `starts_with_(kind, "text/event-stream") is false` | 173 |
+
+#### `lang\stdlib\v2\hw.sdev`
+
+SDEV Standard Library: Hardware Access (v2) — authored in SDEV. use "lang/stdlib/v2/hw.sdev" Memory-mapped I/O for firmware and kernels: peek8(addr)  peek16(addr)  peek32(addr)  peek64(addr)     read poke8(addr, v)  poke16(addr, v)  poke32(addr, v)  poke64(addr, v) barrier()    order every earlier memory access before later ones asm("wfi")   run machine instructions as written The bare-metal native backend (sdev native --target aarch64-none) turns these calls into real load/store/barrier instructions and ignores the definitions below. Everywhere else — the browser IDE, the CLI, tests — they act on a simulated byte-addressed little-endian memory, so the same driver code can be written and unit-tested before it touches a board. asm() has nothing to run without a CPU and does nothing here. Reads are zero-extended, as the hardware loads are, and memory nobody wrote reads as 0. Native programs compute with 64-bit integers; the hosted seed VM with 32-bit ones, so there a value of 2^31 or more (peek32 of 0xFFFFFFFF, any peek64) wraps exactly like the VM's other arithmetic.
+
+13 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `hw_byte_at` | `addr` | Computes and yields `hw_memory[k]`. | `hw_memory[k]` | 28 |
+| `hw_read_unsigned` | `addr count` | Computes and yields `v`. | `v` | 36 |
+| `hw_write` | `addr v count` | Computes and yields `0`. | `0` | 46 |
+| `peek8` | `addr` | Computes and yields `hw_byte_at(addr)`. | `hw_byte_at(addr)` | 57 |
+| `peek16` | `addr` | Computes and yields `hw_read_unsigned(addr, 2)`. | `hw_read_unsigned(addr, 2)` | 61 |
+| `peek32` | `addr` | Computes and yields `hw_read_unsigned(addr, 4)`. | `hw_read_unsigned(addr, 4)` | 65 |
+| `peek64` | `addr` | Computes and yields `hw_read_unsigned(addr, 8)`. | `hw_read_unsigned(addr, 8)` | 69 |
+| `poke8` | `addr v` | Computes and yields `hw_write(addr, v, 1)`. | `hw_write(addr, v, 1)` | 73 |
+| `poke16` | `addr v` | Computes and yields `hw_write(addr, v, 2)`. | `hw_write(addr, v, 2)` | 77 |
+| `poke32` | `addr v` | Computes and yields `hw_write(addr, v, 4)`. | `hw_write(addr, v, 4)` | 81 |
+| `poke64` | `addr v` | Computes and yields `hw_write(addr, v, 8)`. | `hw_write(addr, v, 8)` | 85 |
+| `barrier` | _none_ | Computes and yields `0`. | `0` | 89 |
+| `asm` | `code` | Computes and yields `0`. | `0` | 93 |
+
+#### `lang\stdlib\v2\interface.sdev`
+
+The work behind lang/stdlib/v2/window.sdev: what is in a window, where it goes, what the user does with it, and painting it. Added to a program only when it uses it (not for `use`); after a change run `node scripts/embed-extended.mjs`. A program draws its window anew after every event ("a pass"): each call adds a node to the list of nodes. Then sizes and places are worked out and what looks different is painted. Between passes only the memory of controls stays: where the caret is, how far something is scrolled. Nodes, words and pictures are used again, as memory is never given back. Names `_K_…` are numbers: the embedding script writes the number where the name is used.
+
+185 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `_fx_ui_theme` | `u dark` | Computes and yields `0`. | `0` | 234 |
+| `_fx_ui_colour` | `u which` | Computes and yields `t[which]`. | `t[which]` | 243 |
+| `_fx_ui_set_colour` | `u which colour` | Computes and yields `0`. | `0` | 247 |
+| `_fx_ui_new` | `w h scale dark` | Computes and yields `u`. | `u` | 256 |
+| `_fx_ui_grow` | `u room` | Computes and yields `0`. | `0` | 286 |
+| `_fx_ui_px` | `u n` | Points, as programs give sizes, to pixels. | `(n * u[_K_U_SCALE] + 50) / 100` | 318 |
+| `_fx_ui_wish` | `u field value` | ── what the next thing should be like ────────────────────────────────── `_fx_ui_wish` is said by the program and wins; `_fx_ui_or` is the control's own idea. | `0` | 324 |
+| `_fx_ui_or` | `u field value` | Computes and yields `0`. | `0` | 329 |
+| `_fx_ui_flag` | `u flag` | Computes and yields `0`. | `0` | 336 |
+| `_fx_ui_wished` | `u field` | Computes and yields `p[field] is not _K_NONE`. | `p[field] is not _K_NONE` | 344 |
+| `_fx_ui_wish_px` | `u field value` | for the program: sizes in points | `_fx_ui_wish(u, field, _fx_ui_px(u, value))` | 349 |
+| `_fx_ui_or_px` | `u field value` | Computes and yields `_fx_ui_or(u, field, _fx_ui_px(u, value))`. | `_fx_ui_or(u, field, _fx_ui_px(u, value))` | 352 |
+| `_fx_ui_pad` | `u x y` | Computes and yields `0`. | `0` | 355 |
+| `_fx_ui_or_pad` | `u x y` | Computes and yields `0`. | `0` | 362 |
+| `_fx_ui_style` | `u what value` | What window.sdev passes on by name; the numbers are listed there too. | `_fx_ui_wish_px(u, _K_WVAL, value)` | 370 |
+| `_fx_ui_key` | `u name` | Computes and yields `_fx_ui_wish(u, _K_KEY, _fx_ui_hash(77, name))`. | `_fx_ui_wish(u, _K_KEY, _fx_ui_hash(77, name))` | 469 |
+| `_fx_ui_mix` | `h n` | ── ids and memory ────────────────────────────────────────────────────── | `_and((h * 31 + n) * 5 + _shr(h, 7), 1073741823)` | 474 |
+| `_fx_ui_hash` | `h name` | Computes and yields `h`. | `h` | 477 |
+| `_fx_ui_mem` | `u id` | The memory of a control; made when it is new. | `all_[i]` | 488 |
+| `_fx_ui_known` | `u id` | Is there a memory of it already? 0 when not. | `all_[i]` | 513 |
+| `_fx_ui_tidy` | `u` | Forgets what was not in the last passes, and makes room. | `0` | 528 |
+| `_fx_ui_node` | `u kind text` | ── adding nodes ──────────────────────────────────────────────────────── | `0` | 571 |
+| `_fx_ui_get` | `u i field` | Computes and yields `n[i * _K_NODE + field]`. | `n[i * _K_NODE + field]` | 641 |
+| `_fx_ui_put` | `u i field value` | Computes and yields `0`. | `0` | 645 |
+| `_fx_ui_word2` | `u i text` | Computes and yields `0`. | `0` | 650 |
+| `_fx_ui_id` | `u i` | Computes and yields `_fx_ui_get(u, i, _K_ID)`. | `_fx_ui_get(u, i, _K_ID)` | 655 |
+| `_fx_ui_open` | `u kind` | A node that others go into, until _fx_ui_done. | `i` | 660 |
+| `_fx_ui_done` | `u` | Computes and yields `0`. | `0` | 670 |
+| `_fx_ui_begin` | `u` | ── a pass ────────────────────────────────────────────────────────────── | `0` | 681 |
+| `_fx_ui_end` | `u` | Ends a pass. 1 when another one is needed before the window can be painted: something happened in this one, so what was drawn first may be out of date. | `1` | 714 |
+| `_fx_ui_calm` | `u` | Nothing happened. | `0` | 755 |
+| `_fx_ui_again` | `u` | Computes and yields `0`. | `0` | 770 |
+| `_fx_ui_wake` | `u ms` | Come back in so many milliseconds even if nothing happens. | `0` | 776 |
+| `_fx_ui_index` | `u id` | Which node has this id, -1 when none. | `i` | 784 |
+| `_fx_ui_step` | `u way` | The keyboard goes to the next control that can have it (way 1), or the one before (-1). | `1` | 797 |
+| `_fx_ui_reveal` | `u i` | Scrolls so that node i can be seen. | `0` | 837 |
+| `_fx_ui_modal` | `u` | The uppermost dialog, 0 when there is none. | `layers[k]` | 859 |
+| `_fx_ui_within` | `v low high` | ── sizes and places ──────────────────────────────────────────────────── | `max(0, v)` | 872 |
+| `_fx_ui_break` | `u text from_ room face size` | Where a line that begins at byte `from_` ends when it may be `room` wide: sets u's lines[0] to the byte after its last letter and lines[1] to where the next one begins. | `0` | 884 |
+| `_fx_ui_line_high` | `n b` | Computes and yields `size * 5 / 4 + 1`. | `size * 5 / 4 + 1` | 928 |
+| `_fx_ui_text_wide` | `text face size` | How wide a text is in one line, or its widest line, in pixels. | `(best + 63) / 64` | 934 |
+| `_fx_ui_ready` | `u` | Computes and yields `0`. | `0` | 950 |
+| `_fx_ui_layout` | `u` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 965 |
+| `_fx_ui_lines` | `u i` | How many lines a text takes in its width. | `1` | 1165 |
+| `_fx_ui_share` | `n i inner` | The children of a row share its width. | `0` | 1189 |
+| `_fx_ui_column` | `u n i inner which` | Columns of a grid: all alike, or as words2 says: widths in points, 0 shares what is left. | `room * (which + 1) / cols - room * which / cols` | 1265 |
+| `_fx_ui_cells` | `u n i inner` | Computes and yields `0`. | `0` | 1288 |
+| `_fx_ui_places` | `u n i` | Heights and places of the children of node i, whose own are known. | _no explicit yield_ | 1311 |
+| `_fx_ui_hang` | `u n i` | Puts a layer (a dialog, a menu, a tip …) in its place. | _no explicit yield_ | 1454 |
+| `_fx_ui_at` | `u x y` | ── what is where ─────────────────────────────────────────────────────── The uppermost node at a place, -1 for none; behind a dialog there is nothing. | `i` | 1524 |
+| `_fx_ui_owner` | `u i` | The control a node belongs to, -1 for none. | `0 - 1` | 1551 |
+| `_fx_ui_look` | `u` | Looks what is under the pointer now. 1 when that changed. | `0` | 1570 |
+| `_fx_ui_event` | `u kind a b c held text` | ── events from the screen ────────────────────────────────────────────── 0 nothing changed, 1 a pass is needed. | `0` | 1602 |
+| `_fx_ui_handle` | `u m high` | How high the handle of a scroll bar is, and how far it can go. | `max(_fx_ui_px(u, 24), high * m[_K_M_INNERH] / max(1, m[_K_M_FULLH]))` | 1777 |
+| `_fx_ui_bar_at` | `u x y` | Is the pointer on the bar of something that scrolls? Its node, or -1. | `i` | 1781 |
+| `_fx_ui_drag_bar` | `u` | The bar follows the pointer. | `0` | 1797 |
+| `_fx_ui_scroll_key` | `u key` | Keys nobody wanted move the first thing that can scroll. | `0` | 1811 |
+| `_fx_ui_turn` | `u across down` | The wheel moves the nearest thing around the pointer that can scroll that way. | `0` | 1843 |
+| `_fx_ui_tone` | `c fade` | ── painting ──────────────────────────────────────────────────────────── A colour (one more than it), only so much of it. | `c` | 1869 |
+| `_fx_ui_blend` | `a b p` | From colour a to b, p percent. | `((t * 256 + r) * 256 + g) * 256 + l` | 1878 |
+| `_fx_ui_dress` | `u` | Everything about a node that changes without the program: how warm it is from the pointer, whether it is pressed or has the keyboard, how much of it can be seen. It is kept in the node (_K_KEY and _K_KIDS, not needed any more), so that comparing nodes finds these changes too. | _no explicit yield_ | 1890 |
+| `_fx_ui_compare` | `u` | The part of the window that looks different now, in u's damage [left, top, right, bottom]. 0 when nothing does. | `1` | 1976 |
+| `_fx_ui_paint` | `u` | Paints what changed; 0 when nothing did, else the damage says where. | `0` | 2042 |
+| `_fx_ui_draw` | `u board n i b` | Computes and yields `0`. | `0` | 2124 |
+| `_fx_ui_line` | `board x y high text from_ to_ face size colour` | Writes bytes from_ to to_ of a text; `y` is the top of its line. | `0` | 2181 |
+| `_fx_ui_draw_text` | `u board n i b fade` | Computes and yields `0`. | `0` | 2188 |
+| `_fx_ui_draw_thing` | `u board n i b fade state` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 2247 |
+| `_fx_ui_text` | `u text` | ── simple things ─────────────────────────────────────────────────────── | `i` | 2367 |
+| `_fx_ui_box` | `u what` | A box to put things into. what: 1 column, 2 row, 3 stack, 5 scroll | `i` | 2374 |
+| `_fx_ui_grid` | `u cols widths` | Computes and yields `i`. | `i` | 2382 |
+| `_fx_ui_thing` | `u what w h` | Something drawn: what, how large in points. | `i` | 2391 |
+| `_fx_ui_space` | `u w h` | Computes and yields `_fx_ui_thing(u, 0, w, h)`. | `_fx_ui_thing(u, 0, w, h)` | 2399 |
+| `_fx_ui_divider` | `u` | Computes and yields `_fx_ui_thing(u, 0, 1, 1)`. | `_fx_ui_thing(u, 0, 1, 1)` | 2402 |
+| `_fx_ui_picture` | `u board w h` | Computes and yields `i`. | `i` | 2413 |
+| `_fx_ui_canvas` | `u w h` | A place the program draws on: its board, w x h points large and empty. | `have` | 2443 |
+| `_fx_ui_behind` | `u i` | The colour behind what is in node i. | `c - 1` | 2470 |
+| `_fx_ui_progress` | `u part most coloured` | Computes and yields `i`. | `i` | 2481 |
+| `_fx_ui_turning` | `u size` | Computes and yields `_fx_ui_thing(u, 6, size, size)`. | `_fx_ui_thing(u, 6, size, size)` | 2489 |
+| `_fx_ui_coming` | `u w h` | Computes and yields `_fx_ui_thing(u, 12, w, h)`. | `_fx_ui_thing(u, 12, w, h)` | 2492 |
+| `_fx_ui_took` | `u id` | ── controls ──────────────────────────────────────────────────────────── | `u[_K_U_CLICKED] is id` | 2498 |
+| `_fx_ui_button` | `u label look` | look: 0 plain, 1 the main one, 2 a dangerous one, 3 quiet, 4 like a link | `_fx_ui_took(u, _fx_ui_id(u, i))` | 2503 |
+| `_fx_ui_name` | `u i text` | Computes and yields `0`. | `0` | 2549 |
+| `_fx_ui_clicked` | `u` | The box that is open now can be pressed as a whole; was it? | `0` | 2556 |
+| `_fx_ui_hovered` | `u` | Computes and yields `u[_K_U_HOT] is _fx_ui_id(u, u[_K_U_THING])`. | `u[_K_U_HOT] is _fx_ui_id(u, u[_K_U_THING])` | 2572 |
+| `_fx_ui_choice` | `u what role label on first` | A row with something drawn and a label that can be pressed. Its answer is its node. | `i` | 2577 |
+| `_fx_ui_check` | `u label on` | Computes and yields `1 - on`. | `1 - on` | 2608 |
+| `_fx_ui_switch` | `u label on` | Computes and yields `1 - on`. | `1 - on` | 2615 |
+| `_fx_ui_radio` | `u label on` | Computes and yields `_fx_ui_took(u, _fx_ui_id(u, i))`. | `_fx_ui_took(u, _fx_ui_id(u, i))` | 2622 |
+| `_fx_ui_slider` | `u label value low high` | Computes and yields `value`. | `value` | 2627 |
+| `_fx_ui_tabs` | `u names chosen look` | Several to choose from side by side. look: 0 one bar (segments), 1 tabs with a line below | _no explicit yield_ | 2688 |
+| `_fx_ui_layer` | `u place under modal` | ── menus, dialogs, tips ──────────────────────────────────────────────── Opens a layer. place: see _K_PLACE; under: the node it hangs from | `i` | 2778 |
+| `_fx_ui_left` | `u i` | Did the user press beside the layer of node i, or Escape? | `1` | 2798 |
+| `_fx_ui_item` | `u label on at` | One line of a menu: was it chosen? `at` 1: the keyboard is on it | `_fx_ui_took(u, _fx_ui_id(u, i))` | 2823 |
+| `_fx_ui_pick` | `u label names chosen` | A button that opens a list. For a choice (`chosen` >= 0) it shows what is chosen, for a menu (-1) its label. The answer is the line that was taken, or `chosen`. | `out` | 2860 |
+| `_fx_ui_widest` | `u i names chosen shown` | How wide the longest of the names is, so that a choice does not change its width. | `min(w, _fx_ui_px(u, 320))` | 2954 |
+| `_fx_ui_context` | `u names` | A list at the pointer after a press with the right button on the last thing: the line that was taken, -1 for none. | `0 - 1` | 2971 |
+| `_fx_ui_popover` | `u label` | A button with a layer of the program's own under it: 1 while it is open. Then the program fills the layer and ends it with done(). | `0` | 3015 |
+| `_fx_ui_close_popovers` | `u` | Computes and yields `0`. | `0` | 3039 |
+| `_fx_ui_dialog` | `u title side` | side: 0 a dialog in the middle, 1 a drawer from the right, 2 from the left. Did the user want to leave it? | `left_` | 3056 |
+| `_fx_ui_section` | `u title open_` | A part that can be folded; 1 while it is open. | `now` | 3088 |
+| `_fx_ui_say_tip` | `u text` | Computes and yields `0`. | `0` | 3120 |
+| `_fx_ui_tip` | `u` | Computes and yields `0`. | `0` | 3126 |
+| `_fx_ui_toast` | `u text kind ms` | A note in the lower right corner that goes by itself. kind: 0 plain, 1 good, 2 bad | `0` | 3155 |
+| `_fx_ui_toasts` | `u` | Computes and yields `0`. | `0` | 3177 |
+| `_fx_ui_list` | `u many high` | ── a long list, of which only what can be seen is drawn ──────────────── Opens it; _fx_ui_first and _fx_ui_last say which lines to draw. | `0` | 3240 |
+| `_fx_ui_first` | `u` | Computes and yields `m[_K_M_FROM]`. | `m[_K_M_FROM]` | 3267 |
+| `_fx_ui_last` | `u` | Computes and yields `m[_K_M_TO]`. | `m[_K_M_TO]` | 3271 |
+| `_fx_ui_list_row` | `u which` | One line of it, as high as was said. | `0` | 3276 |
+| `_fx_ui_list_end` | `u` | Computes and yields `_fx_ui_done(u)`. | `_fx_ui_done(u)` | 3285 |
+| `_fx_ui_scroll_to` | `u y` | Scrolls the box that is open to its end or its start. | `0` | 3291 |
+| `_fx_ui_glide` | `u id to_ ms` | ── time ──────────────────────────────────────────────────────────────── A number on its way to `to_`: where it is now. | `to_` | 3303 |
+| `_fx_ui_glide_named` | `u name to_ ms` | Computes and yields `_fx_ui_glide(u, _fx_ui_hash(991, name), to_, ms)`. | `_fx_ui_glide(u, _fx_ui_hash(991, name), to_, ms)` | 3330 |
+| `_fx_ui_timer` | `u name ms again` | 1 once after so many milliseconds; `again` 1: every time that much has passed. | `0` | 3335 |
+| `_fx_ui_timer_start` | `u name` | Computes and yields `0`. | `0` | 3359 |
+| `_fx_ui_key_of` | `name` | ── keys for the whole window ─────────────────────────────────────────── "ctrl+shift+s", "escape", "f5", "delete" … as key * 16 + what is held, 0 for no such key. | `codes[i] * 16 + held` | 3370 |
+| `_fx_ui_shortcut` | `u name` | Computes and yields `0`. | `0` | 3413 |
+| `_fx_ui_writes` | `u` | Does a text field have the keyboard? | `0` | 3440 |
+| `_fx_ui_focus` | `u` | The keyboard goes to the last thing. | `0` | 3452 |
+| `_fx_ui_focused` | `u` | Computes and yields `u[_K_U_FOCUS] is _fx_ui_id(u, u[_K_U_THING])`. | `u[_K_U_FOCUS] is _fx_ui_id(u, u[_K_U_THING])` | 3456 |
+| `_fx_ui_back` | `t i` | ── writing text ──────────────────────────────────────────────────────── The start of the letter before byte i, and of the one after the letter at i. | `max(0, i)` | 3462 |
+| `_fx_ui_ahead` | `t i` | Computes and yields `min(n, i)`. | `min(n, i)` | 3469 |
+| `_fx_ui_is_word` | `c` | Computes and yields `(c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c is 95 or c >`. | `(c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c is 95 or c >` | 3477 |
+| `_fx_ui_word_back` | `t i` | Computes and yields `i`. | `i` | 3480 |
+| `_fx_ui_word_ahead` | `t i` | Computes and yields `i`. | `i` | 3489 |
+| `_fx_ui_keep` | `u m t way` | Remembers a text before it changes. way: 1 typing, 2 deleting, 3 anything else; typing on is one step back, not one for each letter. | `0` | 3502 |
+| `_fx_ui_insert` | `m t fresh` | Puts `fresh` in the place of what is selected. | `_fx_text(out)` | 3528 |
+| `_fx_ui_clean` | `text many` | What is typed or pasted, without what the field cannot show. many 1: it may have lines | `t` | 3538 |
+| `_fx_ui_edit` | `u m text wide face size` | Does with a text what the keys say; gives the new text. `wide` is for lines (0 in a field). | `t` | 3574 |
+| `_fx_ui_edge` | `u t c wide face size which` | ── lines ─────────────────────────────────────────────────────────────── The start (which 0) or the end (1) of the line that byte c is in. | `out[0]` | 3773 |
+| `_fx_ui_line_of` | `u t c wide face size` | The number of the line that byte c is in; u's rest is where that line begins. | `k` | 3789 |
+| `_fx_ui_line_at` | `u t k wide face size` | Where line k begins, and in u's lines where it ends; -1 when there is none. | `at` | 3805 |
+| `_fx_ui_vertical` | `u m t c wide face size lines` | So many lines up or down, staying at the same place across. | `0` | 3819 |
+| `_fx_ui_editor_high` | `u i` | Computes and yields `max(3, k) * _fx_ui_line_high(n, b) + _fx_ui_px(u, 14)`. | `max(3, k) * _fx_ui_line_high(n, b) + _fx_ui_px(u, 14)` | 3836 |
+| `_fx_ui_dots` | `t from_ to_` | ── fields ────────────────────────────────────────────────────────────── A text that is not shown: a dot for each letter. | `_fx_text(out)` | 3854 |
+| `_fx_ui_undot` | `t k` | Which byte of a hidden text dot k stands for. | `i` | 3866 |
+| `_fx_ui_field` | `u label value hint hidden many` | A field for text; gives the text as it is now. hidden: 1 shows dots; many: 1 has lines. | _no explicit yield_ | 3876 |
+| `_fx_ui_submitted` | `u` | Computes and yields `u[_K_U_SUBMITTED] is _fx_ui_id(u, u[_K_U_THING])`. | `u[_K_U_SUBMITTED] is _fx_ui_id(u, u[_K_U_THING])` | 4043 |
+| `_fx_ui_draw_field` | `u board n i b fade state` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 4047 |
+| `_fx_ui_draw_line` | `u board x y high t from_ to_ face size ink select caret anchor show` | One line of a field: what is selected of it, its letters, the caret. | `0` | 4124 |
+| `_fx_ui_state` | `u what` | ── wishes, for whoever runs the window ───────────────────────────────── | `u[what]` | 4143 |
+| `_fx_ui_state_text` | `u what` | Computes and yields `""`. | `""` | 4146 |
+| `_fx_ui_set` | `u what value` | Computes and yields `0`. | `0` | 4152 |
+| `_fx_ui_set_text` | `u what value` | Computes and yields `0`. | `0` | 4156 |
+| `_fx_ui_damage` | `u which` | Computes and yields `d[which]`. | `d[which]` | 4160 |
+| `_fx_ui_board` | `u` | Computes and yields `u[_K_U_BOARD]`. | `u[_K_U_BOARD]` | 4164 |
+| `_fx_ui_hash_of` | `u` | Computes and yields `_fx_ui_mix(_fx_ui_id(u, u[_K_U_OPEN]), 6)`. | `_fx_ui_mix(_fx_ui_id(u, u[_K_U_OPEN]), 6)` | 4167 |
+| `_fx_ui_label` | `u i` | ── what is in the window, as text ────────────────────────────────────── Its label, for a field the one kept in its memory. | `_fx_text(m[_K_M_PICTURE])` | 4173 |
+| `_fx_ui_value` | `u i` | Computes and yields `_fx_ui_dots(w[i], 0, length(_fx_text(w[i])))`. | `_fx_ui_dots(w[i], 0, length(_fx_text(w[i])))` | 4197 |
+| `_fx_ui_inside` | `u i` | Is node i part of a control, which says it already? | `1` | 4213 |
+| `_fx_ui_speaks` | `u i` | The next node from i on that says something, -1 for none. Hidden ones are left out. | `i` | 4225 |
+| `_fx_ui_tell` | `u` | All of it for a reader for the blind; how a line looks is in window-helper.mjs. | `join(some, chr(10))` | 4238 |
+| `_fx_ui_time` | `u now` | ── between a pass and the screen ─────────────────────────────────────── | `0` | 4282 |
+| `_fx_ui_wake_in` | `u` | In how many milliseconds something moves, -1 when nothing does. | `u[_K_U_WAKE]` | 4287 |
+| `_fx_ui_shape` | `u` | Computes and yields `u[_K_U_POINTER]`. | `u[_K_U_POINTER]` | 4290 |
+| `_fx_ui_read_out` | `u` | Computes and yields `u[_K_U_READER]`. | `u[_K_U_READER]` | 4293 |
+| `_fx_ui_wide` | `u` | Computes and yields `u[_K_U_W] * 100 / u[_K_U_SCALE]`. | `u[_K_U_W] * 100 / u[_K_U_SCALE]` | 4296 |
+| `_fx_ui_high` | `u` | Computes and yields `u[_K_U_H] * 100 / u[_K_U_SCALE]`. | `u[_K_U_H] * 100 / u[_K_U_SCALE]` | 4299 |
+| `_fx_ui_scale` | `u` | Computes and yields `u[_K_U_SCALE]`. | `u[_K_U_SCALE]` | 4302 |
+| `_fx_ui_still` | `u on` | Computes and yields `0`. | `0` | 4305 |
+| `_fx_ui_take` | `u` | What the program wished for since the last time; 0 when nothing. 1 paste, 2 close this window, 3 close all, 4 full screen on, 5 off, 6 a file to open, 7 to save, 8 a folder, 9 copy a text, 10 a title, 11 a note. | `1` | 4312 |
+| `_fx_ui_taken` | `u` | Computes and yields `_fx_text(u[_K_U_REST])`. | `_fx_text(u[_K_U_REST])` | 4347 |
+| `_fx_ui_note_text` | `u` | Computes and yields `_fx_text(u[_K_U_NOTETEXT])`. | `_fx_text(u[_K_U_NOTETEXT])` | 4350 |
+| `_fx_ui_want_copy` | `u text` | Computes and yields `0`. | `0` | 4353 |
+| `_fx_ui_want_title` | `u text` | Computes and yields `0`. | `0` | 4357 |
+| `_fx_ui_want_note` | `u title text` | Computes and yields `0`. | `0` | 4361 |
+| `_fx_ui_want_close` | `u what` | 1 this window, 2 all of them | `0` | 4367 |
+| `_fx_ui_want_full` | `u on` | Computes and yields `0`. | `0` | 4371 |
+| `_fx_ui_want_file` | `u what` | Computes and yields `0`. | `0` | 4375 |
+| `_fx_ui_closing` | `u` | The user wants to close the window. `stay` 1: it stays open. | `u[_K_U_CLOSING]` | 4380 |
+| `_fx_ui_stay` | `u` | Computes and yields `0`. | `0` | 4383 |
+| `_fx_ui_has_file` | `u` | Computes and yields `0`. | `0` | 4388 |
+| `_fx_ui_file` | `u` | Computes and yields `_fx_text(u[_K_U_FILE])`. | `_fx_text(u[_K_U_FILE])` | 4394 |
+| `_fx_ui_all` | `u` | Computes and yields `0`. | `0` | 4397 |
+| `_fx_ui_saying` | `u text` | ── for tests ─────────────────────────────────────────────────────────── The node that says this, -1 for none. | `i` | 4404 |
+| `_fx_ui_middle_x` | `u i` | Computes and yields `_fx_ui_get(u, i, _K_X) + _fx_ui_get(u, i, _K_W) / 2`. | `_fx_ui_get(u, i, _K_X) + _fx_ui_get(u, i, _K_W) / 2` | 4414 |
+| `_fx_ui_middle_y` | `u i` | Computes and yields `_fx_ui_get(u, i, _K_Y) + _fx_ui_get(u, i, _K_H) / 2`. | `_fx_ui_get(u, i, _K_Y) + _fx_ui_get(u, i, _K_H) / 2` | 4417 |
+| `_fx_ui_is_off` | `u i` | Computes and yields `_and(_fx_ui_get(u, i, _K_FLAGS), _K_F_OFF) > 0`. | `_and(_fx_ui_get(u, i, _K_FLAGS), _K_F_OFF) > 0` | 4420 |
+| `_fx_ui_place` | `u i which` | Computes and yields `_fx_ui_get(u, i, _K_X + which)`. | `_fx_ui_get(u, i, _K_X + which)` | 4423 |
+| `_fx_ui_focus_label` | `u` | Computes and yields `""`. | `""` | 4426 |
+| `_fx_ui_all_closed` | `u` | Computes and yields `u[_K_U_CLOSE] is 2`. | `u[_K_U_CLOSE] is 2` | 4433 |
+| `_fx_ui_dark` | `u on` | Light or dark, when the program says so; what it changed itself stays until then. | `0` | 4437 |
+| `_fx_ui_or_card` | `u` | ── looks of some things ──────────────────────────────────────────────── | `0` | 4448 |
+| `_fx_ui_or_heading` | `u` | Computes and yields `0`. | `0` | 4456 |
+| `_fx_ui_badge` | `u text` | Computes and yields `_fx_ui_text(u, text)`. | `_fx_ui_text(u, text)` | 4461 |
+| `_fx_ui_avatar` | `u name` | The first letters of a name on a disc whose colour comes from the name. | `i` | 4472 |
+
+#### `lang\stdlib\v2\json.sdev`
 
 SDEV Standard Library: JSON Serialization & Parsing (v2) — authored in SDEV.
 
@@ -20958,7 +26042,26 @@ SDEV Standard Library: JSON Serialization & Parsing (v2) — authored in SDEV.
 | `json_encode_int` | `n` | Computes and yields `str(n)`. | `str(n)` | 32 |
 | `json_encode_list` | `xs` | Computes and yields `out`. | `out` | 36 |
 
-#### `lang/stdlib/v2/list.sdev`
+#### `lang\stdlib\v2\jwt.sdev`
+
+!sdev v2 SDEV Standard Library: JSON Web Tokens (v2) — a signed note such as "this is user 7, until six o'clock", which a program gives out and later believes. use "lang/stdlib/v2/jwt.sdev" record Visitor deriving json sub is text exp is number end set key to Hs256(new_key()) set token to sign_jwt(key, to_json(Visitor("7", unix_time() + 3600))) set visitor to from_json(Visitor, read_jwt(key, token)?)? Everybody can read what is in a token; the signature only proves who wrote it.
+
+10 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `unix_time` | _none_ | Seconds since 1970 began, as tokens count time. | `_fx_cr_time()` | 62 |
+| `jwt_name_` | `key` | Computes and yields `match key`. | `match key` | 66 |
+| `jwt_secret_` | `secret` | Computes and yields `secret`. | `secret` | 75 |
+| `sign_jwt` | `key` | `claims` is JSON: what `to_json` makes of a record. | `said + "." + to_base64url(proof)` | 83 |
+| `read_jwt` | `key` | The claims (JSON) of a token that was signed with this key and is good now. | `read_jwt_by(key, token, JwtRules("", "", 0, false))?` | 100 |
+| `read_jwt_by` | `key` | Computes and yields `claims`. | `claims` | 104 |
+| `jwt_part_` | `s` | Computes and yields `from_base64url(s)?`. | `from_base64url(s)?` | 156 |
+| `jwt_head_` | `s` | Computes and yields `from_json(JwtHead_, s)?`. | `from_json(JwtHead_, s)?` | 163 |
+| `jwt_times_` | `s` | Computes and yields `from_json(JwtTimes_, s)?`. | `from_json(JwtTimes_, s)?` | 170 |
+| `jwt_is_for_` | `claims` | `aud` is one name or a list of them. | `(from_json(JwtFor_, claims).aud ?? "") is name` | 178 |
+
+#### `lang\stdlib\v2\list.sdev`
 
 SDEV Standard Library: Lists & Sequences (v2) — authored in SDEV.
 
@@ -20979,7 +26082,7 @@ SDEV Standard Library: Lists & Sequences (v2) — authored in SDEV.
 | `pluck` | `xs item` | Computes and yields `list_append(xs, item)`. | `list_append(xs, item)` | 126 |
 | `invert` | `xs` | Computes and yields `list_reverse_new(xs)`. | `list_reverse_new(xs)` | 130 |
 
-#### `lang/stdlib/v2/math.sdev`
+#### `lang\stdlib\v2\math.sdev`
 
 SDEV Standard Library: Mathematics & Numerics (v2) — authored in SDEV.
 
@@ -21002,7 +26105,7 @@ SDEV Standard Library: Mathematics & Numerics (v2) — authored in SDEV.
 | `math_is_prime` | `n` | Computes and yields `0`. | `0` | 100 |
 | `math_mean` | `xs` | Computes and yields `0.0`. | `0.0` | 120 |
 
-#### `lang/stdlib/v2/matrix.sdev`
+#### `lang\stdlib\v2\matrix.sdev`
 
 SDEV Standard Library: Matrix & Linear Algebra (lang/stdlib/v2/matrix.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler. A Matrix is represented as a flat list: cell 0 = rows cell 1 = cols cells 2..(2 + rows*cols - 1) = row-major elements
 
@@ -21039,7 +26142,7 @@ SDEV Standard Library: Matrix & Linear Algebra (lang/stdlib/v2/matrix.sdev) Auth
 | `mat2d_sum` | `m` | Computes and yields `s`. | `s` | 401 |
 | `mat2d_reshape` | `flat rows cols` | Computes and yields `out`. | `out` | 418 |
 
-#### `lang/stdlib/v2/mem.sdev`
+#### `lang\stdlib\v2\mem.sdev`
 
 SDEV Standard Library: Byte Memory, Packed Fields & Ring Buffers (v2)
 
@@ -21065,7 +26168,23 @@ SDEV Standard Library: Byte Memory, Packed Fields & Ring Buffers (v2)
 | `ring_get` | `r i` | 0 is the oldest item still held. | `r[((r[1] + i) % r[0]) + 3]` | 151 |
 | `ring_pop_oldest` | `r` | Part of the Ring buffer of integers section of this module. | `v` | 155 |
 
-#### `lang/stdlib/v2/oce.sdev`
+#### `lang\stdlib\v2\merkle.sdev`
+
+!sdev v2 SDEV Standard Library: Merkle trees (v2) — one hash for a whole list, and short proofs that something is in it. The trees of RFC 9162 (certificate logs), with SHA-256. use "lang/stdlib/v2/merkle.sdev" set root to merkle_root(files) set proof to merkle_proof(files, 5) say merkle_check(root, files[5], 5, length(files), proof)     # true
+
+7 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `merkle_leaf` | `item` | Things and pairs are hashed differently, so nobody can pass off one as the other. | `sha256(chr(0) + item)` | 13 |
+| `merkle_pair_` | `a` | Computes and yields `sha256(chr(1) + a + b)`. | `sha256(chr(1) + a + b)` | 16 |
+| `merkle_level_` | `row` | Computes and yields `out`. | `out` | 20 |
+| `merkle_leaves_` | `items` | Computes and yields `row`. | `row` | 33 |
+| `merkle_root` | `items` | Computes and yields `sha256("")`. | `sha256("")` | 41 |
+| `merkle_proof` | `items` | The hashes that lead from item number `at` (counted from 0) to the root. | `out` | 53 |
+| `merkle_check` | `root` | Is `item` number `at` of the `many` items this root was made of? | `false` | 71 |
+
+#### `lang\stdlib\v2\oce.sdev`
 
 SDEV Standard Library: Ontological Causal Engine (OCE) — authored in SDEV.
 
@@ -21139,7 +26258,485 @@ SDEV Standard Library: Ontological Causal Engine (OCE) — authored in SDEV.
 | `oce_ca_rule` | `rows` | Elementary cellular automaton: infer the Wolfram rule number from rows of 0/1 cells (wrap-around). Returns -1 if the rows contradict each other. | `0 - 1` | 964 |
 | `oce_ca_step` | `row rule` | Part of the Generator discovery (Phase II) section of this module. | `out` | 995 |
 
-#### `lang/stdlib/v2/pyparity.sdev`
+#### `lang\stdlib\v2\orders.sdev`
+
+Tests `in any order`: the same test again and again, each time with the tasks taking turns in another order, until every order that can make a difference was tried. Added to a program only when it has such a test (not for `use`); after a change run `node scripts/embed-extended.mjs`. Tasks share nothing but channels, shared values, layers and each other, and touch these only after taking the one lock. Those places say `_fx_touch(what, doing)` in extended.sdev. In every other program that is the plain `_task(3, 0)`; here it is the point where it is decided who goes on. In between a task works alone, so other orders cannot differ. A program with such a test gets the functions `_fx_x_NAME` below in the place of `_fx_NAME` (index.mjs). Trying orders (after Flanagan and Godefroid, "Dynamic partial-order reduction", Abdulla and others, "Optimal dynamic partial order reduction", and Godefroid's sleep sets): a step is one task touching something. Two steps that touch different things may change places without anybody noticing. So after each run only those steps matter that touched the same thing and could have come the other way round. There a later run lets the second one go first: what comes between the two and has nothing to do with the first one is moved before it, so it begins with a task that nothing in between has to wait for. A task that was tried at a point and is independent of what happens instead "sleeps": going first later would only repeat an order. Whether nothing is left out is checked with random programs by scripts/test-orders.mjs. Memory of a run (_fx_x_s): 0 what we do: 0 nothing, 1 choosing, 2 letting all tasks stop; 1 whose turn, 2 the tasks, 3 how many, 4 steps so far, 5 places of things in memory, 6 how many things, 9 the choices, 10 how many of them are given, 11 how: 0 the orders that matter, 1 tasks one by one, 2 really all, 3 those that matter, keeping their results, 4 by chance (2 to 4 to check this file), 12 what is wrong, 13 1 when nothing new can come of this run, 14 the results of one_by_one, 15 how many of them, 16 the steps, as [task, doing, line, things, what the task knew of the others then], 17 choices to repeat, 18 1 when one_by_one was asked, 19 a cell for places, 20 how many orders were run to their end, 21 the last random number, 22 what this run gave to one_by_one.
+
+49 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `_fx_x_thing` | `v` | ── what a task touches ───────────────────────────────────────────────── A number for a thing, the same in every run that began the same way. | `_fx_x_place(cell[0] + 8)` | 96 |
+| `_fx_x_flag` | `t` | Whether this task was asked to stop. | `_fx_x_place(0 - cell[0] - 8)` | 102 |
+| `_fx_x_place` | `at` | Computes and yields `i`. | `i` | 107 |
+| `_fx_x_disturbs` | `x y` | Computes and yields `0`. | `0` | 126 |
+| `_fx_x_meets` | `a b` | Computes and yields `1`. | `1` | 136 |
+| `_fx_x_me` | _none_ | The running task, as described above. | `all_[t[11] - 1]` | 152 |
+| `_fx_x_new_task` | `group seen` | Computes and yields `t`. | `t` | 158 |
+| `_fx_x_known` | `t key knows from_` | Computes and yields `j`. | `j` | 163 |
+| `_fx_touch` | `what doing` | ── who goes on ───────────────────────────────────────────────────────── | `0` | 187 |
+| `_fx_touch_two` | `a b doing` | A task that ends: itself, and the count of its group; a failure stops the others. | `0` | 212 |
+| `_fx_touch_arms` | `arms` | Computes and yields `0`. | `0` | 223 |
+| `_fx_x_touch` | `what things doing` | Computes and yields `0`. | `0` | 247 |
+| `_fx_x_look` | `j` | Everything the next step touches, as things stand now. | `j[_K_J_THINGS]` | 261 |
+| `_fx_x_can` | `j` | Can this task go on, or would it only have to wait? Whoever was asked to stop can. | `1` | 300 |
+| `_fx_x_at` | `line_` | Computes and yields `0`. | `0` | 331 |
+| `_fx_x_point` | `me` | With the lock held: decides who goes on and waits until it is our turn. | `0` | 340 |
+| `_fx_x_key_in` | `xs key` | Computes and yields `i`. | `i` | 352 |
+| `_fx_x_number_in` | `xs key` | Computes and yields `i`. | `i` | 363 |
+| `_fx_x_give` | `me` | Computes and yields `0`. | `0` | 374 |
+| `_fx_x_next` | `me` | Computes and yields `0`. | `0` | 381 |
+| `_fx_x_ready` | _none_ | Who could go on, as [key, things]. | `out` | 513 |
+| `_fx_x_held_up` | _none_ | Computes and yields `out`. | `out` | 527 |
+| `_fx_x_with_key` | `key` | Computes and yields `j`. | `j` | 541 |
+| `_fx_x_still` | `node` | Who still sleeps after a choice: tried or asleep there, and not touched by what went on. | `[]` | 556 |
+| `_fx_x_learn` | `mine other` | Computes and yields `0`. | `0` | 580 |
+| `_fx_x_races` | `me` | The steps before the next one of this task that touched the same, and could just as well have come after it, go second in another run. Gives what the task knows of the others then. | `news` | 593 |
+| `_fx_x_held_at` | `at me` | Can the next step of this task not come before step `at`? So it is when it stood there already, had to wait, and nothing it touches was touched since by a step that does not depend on `at`. (What let it go on after that need not be the only thing that could have.) | `0` | 629 |
+| `_fx_x_turn_round` | `at me news` | Step `at` has to come after the next one of `me` in a later run. All steps in between that do not depend on it come first, so one of those that nothing in between must come before begins. | `0` | 661 |
+| `_fx_x_held_races` | _none_ | The run ends here, or the clock moves on: steps that are still held up are compared as well. | `0` | 725 |
+| `_fx_x_step` | `me` | It is our turn: this step is taken now. | `0` | 741 |
+| `_fx_x_wrong` | `why` | Something is wrong in this order. | `0` | 762 |
+| `_fx_x_stop` | _none_ | All tasks stop, in whatever order: nothing is chosen any more. | `0` | 769 |
+| `_fx_x_block` | `due gentle` | ── in the place of the ordinary ones ─────────────────────────────────── | `_fx_block(due, gentle)` | 793 |
+| `_fx_x_moved` | _none_ | What we touch changed: whoever waits for it looks again, and whoever was asked to stop. | `_fx_moved()` | 813 |
+| `_fx_x_start` | `g run` | Computes and yields `_fx_start(g, run)`. | `_fx_start(g, run)` | 834 |
+| `_fx_x_run` | `t run` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 871 |
+| `_fx_x_net_kind` | _none_ | The network has an order of its own. | `_fx_net_kind()` | 935 |
+| `_fx_x_doing` | `what waits` | ── telling it ────────────────────────────────────────────────────────── | `_fx_text(stands[what])` | 943 |
+| `_fx_x_name` | `number line_` | Computes and yields `"the test"`. | `"the test"` | 951 |
+| `_fx_x_story` | _none_ | Computes and yields `out`. | `out` | 959 |
+| `_fx_x_waits` | _none_ | Computes and yields `"\nand now:" + out`. | `"\nand now:" + out` | 991 |
+| `_fx_x_outcome` | `text` | ── one_by_one ────────────────────────────────────────────────────────── `one_by_one(value)`: the result has to be one that also comes out when tasks run one after another. First these orders are run and their results kept, then all others compared. Several in one test are one result together: each may be right and the two still not fit. | `0` | 1013 |
+| `_fx_x_result` | `text` | Computes and yields `0`. | `0` | 1023 |
+| `_fx_x_go` | `body` | ── trying ────────────────────────────────────────────────────────────── | `0` | 1060 |
+| `_fx_x_another` | _none_ | The last choice where somebody else can still go first; 0 when there is none. | `1` | 1110 |
+| `_fx_x_choices` | _none_ | The choices of this run as pairs: how often, which one. | `out` | 1138 |
+| `_fx_x_all` | `id body most single` | Computes and yields `0 - runs`. | `0 - runs` | 1168 |
+| `_fx_orders` | `id body most replay` | Computes and yields `0`. | `0` | 1197 |
+| `_fx_x_survey` | `body most how` | For scripts/test-orders.mjs: every result and every kind of trouble there is, a line each. | `0` | 1254 |
+
+#### `lang\stdlib\v2\pack.sdev`
+
+The work behind lang/stdlib/v2/compress.sdev, zip.sdev and tar.sdev: Deflate, gzip, zlib, Zstandard, Brotli, LZ4, Snappy, XZ and their checksums. Added to a program only when it uses it (not for `use`); after a change run `node scripts/embed-extended.mjs`. Words are those of crypt.sdev (its head explains `_and` … `_low`): on a virtual machine numbers have 32 bits, natively 64. Two more, for bytes: _move(list, job)   copies bytes into a list. job: 0 to, 1 from, 2 how many, 3 the source, 4 what the source is (4 a list, 1 a text), 5 the step. The lowest byte goes first, so copying from a little before `to` repeats what is there. Natively it goes eight bytes at a time: the step is 8, or the distance when that is smaller, and up to 7 bytes after the end are overwritten. _same(text, job)   how many bytes agree. job: 0 a place, 1 another one, 2 at most. A list used for bytes has 4 of them in each number on a virtual machine and 8 natively. Byte i is `_and(_shr(l[_shr(i, sh)], _shl(i, 3)), 255)` with sh 2 or 3: shifts look only at the low 5 (natively 6) bits of their count. Rules for changes: - Functions called `_fx_pk_…` get quick code from the native compiler, which checks neither places in lists nor in texts. What comes from outside must be checked before it is used as a place, a length or a count: `scripts/test-compress.mjs` feeds broken data. - Memory is never given back on a virtual machine, so nothing makes a text for every byte, and tables are used again. - What is wrong with the data is thrown by _fx_pk_bad and caught in _fx_pk_try.
+
+222 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `_fx_pk_sh` | _none_ | 3 natively and 2 on a virtual machine: how many places in a list 8 or 4 bytes shift. | `3` | 33 |
+| `_fx_pk_room` | `n` | A list with room for n bytes and some more: reading and copying may go past the end. | `mklist(_shr(n, 3) + 8)` | 41 |
+| `_fx_pk_part` | `src kind from_ n` | n bytes from place `from_` of a list or text (kind 4 or 1), as a text. | `_bytes(l, n)` | 49 |
+| `_fx_pk_padded` | `t n` | A text with zeros after its end, so that words can be read there. | `_bytes(l, n + 32)` | 56 |
+| `_fx_pk_from_words` | `ws n` | The first n bytes of a list of words, as a text. | `_fx_text(_fx_cr_text(ws, n))` | 72 |
+| `_fx_pk_letters_13` | `l at t` | Data in a program (brotli.sdev): puts words into a list from place `at` on, two letters of a text for every 13 bits, the lowest first: 91 letters stand for a digit. | `0` | 78 |
+| `_fx_pk_list` | `l at words` | Puts some words into a list. | `0` | 113 |
+| `_fx_pk_bad` | `why` | Part of the What is wrong with the data is thrown by _fx_pk_bad and caught in _fx_pk_try. section of this module. | `0` | 122 |
+| `_fx_pk_low_first` | `n many` | Part of the What is wrong with the data is thrown by _fx_pk_bad and caught in _fx_pk_try. section of this module. | `_fx_text(_bytes([_low(n), 0], many))` | 127 |
+| `_fx_pk_high_first` | `n` | Part of the What is wrong with the data is thrown by _fx_pk_bad and caught in _fx_pk_try. section of this module. | `_fx_text(_bytes([_low(_or(_and(_rot(n, 8), 16711935), _and(_rot(n, 24), _low(0 - 16711936)` | 131 |
+| `_fx_pk_crc_table` | `poly` | Four tables of 256 words for a CRC of 32 bits, so that it takes four bytes at a time. | `t` | 138 |
+| `_fx_pk_crc32_table` | _none_ | Part of the What is wrong with the data is thrown by _fx_pk_bad and caught in _fx_pk_try. section of this module. | `_fx_pk_known[0]` | 159 |
+| `_fx_pk_crc32c_table` | _none_ | Part of the What is wrong with the data is thrown by _fx_pk_bad and caught in _fx_pk_try. section of this module. | `_fx_pk_known[1]` | 166 |
+| `_fx_pk_crc` | `table c t at n` | The checksum going on from `c` (0 at the start) over n bytes of a text from `at` on. | `_low(_xor(c, 0 - 1))` | 174 |
+| `_fx_pk_adler` | `c t at n` | Part of the What is wrong with the data is thrown by _fx_pk_bad and caught in _fx_pk_try. section of this module. | `_low(_or(_shl(b, 16), a))` | 190 |
+| `_fx_pk_crc64_table` | _none_ | CRC-64 as XZ has it, in two halves: a list [low, high], which it changes. | `_fx_pk_known[2]` | 211 |
+| `_fx_pk_crc64` | `c t at n` | Computes and yields `c`. | `c` | 234 |
+| `_fx_pk_crc64_of` | `t` | The same as 16 hexadecimal digits. | `_fx_text(_fx_cr_hex(concat(_fx_text(_fx_pk_high_first(c[1])), _fx_text(_fx_pk_high_first(c` | 251 |
+| `_fx_pk_xxh32_new` | `seed` | xxHash with 32 bits. The state: 0..3 four numbers, 4 a list with the bytes that do not fill 16 yet, 5 how many bytes there were, 6 what it began with. | `s` | 258 |
+| `_fx_pk_xxh32_take` | `s t at end_` | Computes and yields `0`. | `0` | 269 |
+| `_fx_pk_xxh32_add` | `s t n` | Computes and yields `0`. | `0` | 290 |
+| `_fx_pk_xxh32_end` | `s` | Computes and yields `_fx_pk_xxh32_rest(s, rest, 0, length(rest))`. | `_fx_pk_xxh32_rest(s, rest, 0, length(rest))` | 307 |
+| `_fx_pk_xxh32_rest` | `s t at n` | Computes and yields `_low(_xor(h, _shr(h, 16)))`. | `_low(_xor(h, _shr(h, 16)))` | 313 |
+| `_fx_pk_xxh32` | `t at n seed` | All at once, for a part of a text. | `_fx_pk_xxh32_rest(s, t, at + whole, n - whole)` | 338 |
+| `_fx_pk_xxh64_new` | _none_ | xxHash with 64 bits, step by step. The state: 0..7 four numbers as low and high half, 8 a list with the bytes that do not fill 32 yet, 9 how many bytes there were, 10..19 the five primes, 20 and 21 what _fx_pk_mul gives. | `s` | 349 |
+| `_fx_pk_carry` | `a b` | 1 when two words together do not fit 32 bits. | `_shr(_low(_or(_and(a, b), _and(_or(a, b), _xor(a + b, 0 - 1)))), 31)` | 374 |
+| `_fx_pk_mul` | `s a b p` | (a, b) times the prime at s[p], in s[20] and s[21]. | `0` | 379 |
+| `_fx_pk_xxh64_take` | `s t at end_` | 32 bytes at a time. | `0` | 387 |
+| `_fx_pk_xxh64_add` | `s t n` | Computes and yields `0`. | `0` | 442 |
+| `_fx_pk_fold` | `s a k` | h xor (h >> k), in the state's places a and a + 1. | `0` | 460 |
+| `_fx_pk_turn` | `s k` | h turned left by k (1 to 31), in the places 22 and 23. | `0` | 473 |
+| `_fx_pk_h_add` | `s lo hi` | Computes and yields `0`. | `0` | 481 |
+| `_fx_pk_h_mul` | `s p` | Computes and yields `0`. | `0` | 487 |
+| `_fx_pk_round` | `s a b` | (a, b) times P2, turned by 31, times P1: s[20] and s[21]. | `0` | 495 |
+| `_fx_pk_xxh64_end` | `s` | The hash of what was added, as [low, high]; the state can go on. | _no explicit yield_ | 504 |
+| `_fx_pk_unpacker` | `step most window` | Computes and yields `s`. | `s` | 587 |
+| `_fx_pk_most` | `s n` | With n bytes that do not count, the largest limit would no longer be a number. | `0` | 598 |
+| `_fx_pk_need` | `s k` | Makes room for k more bytes, or says that there may not be so many. | `0` | 606 |
+| `_fx_pk_free` | `s` | How far the list may be filled before _fx_pk_need has to look: the room without the longest copy of Deflate, or what is allowed. | `b` | 631 |
+| `_fx_pk_starved` | `s` | There is not enough input: that is fine as long as more may come. | `0` | 641 |
+| `_fx_pk_hand_out` | `s` | Hands out what is in the list and was not handed out yet. | `0` | 649 |
+| `_fx_pk_new_texts` | _none_ | A growing list of texts, for a long text that is made of many: the places 31, 39 and 40. | `s` | 678 |
+| `_fx_pk_text_add` | `s t` | Computes and yields `0`. | `0` | 684 |
+| `_fx_pk_joined` | `s` | The texts to hand out, as one; then there are none. | `""` | 704 |
+| `_fx_pk_texts_all` | `s` | Computes and yields `_fx_text(_fx_pk_joined(s))`. | `_fx_text(_fx_pk_joined(s))` | 728 |
+| `_fx_pk_texts_size` | `s` | Computes and yields `s[40]`. | `s[40]` | 732 |
+| `_fx_pk_slide` | `s` | Forgets what is so old that nothing can copy it any more. | `0` | 737 |
+| `_fx_pk_fresh` | `s` | Everything before is out of reach for what comes now (a new stream in the same input). | `0` | 756 |
+| `_fx_pk_feed` | `s chunk last` | Takes the next piece of input; `last` is 1 when it is the last one. Gives what it became. | `""` | 765 |
+| `_fx_pk_try` | `s chunk last` | [1, what came out] or [0, what is wrong]. | `[_fx_text("0"), _fx_text(substr(why, 10, length(why) - 10))]` | 808 |
+| `_fx_pk_whole` | `s t` | Computes and yields `_fx_pk_try(s, t, 1)`. | `_fx_pk_try(s, t, 1)` | 822 |
+| `_fx_pk_bases` | _none_ | Computes and yields `_fx_pk_known[3]`. | `_fx_pk_known[3]` | 839 |
+| `_fx_pk_len_bits` | `i` | How many bits follow the code of length number i (0 to 28) or distance number i. | `0` | 847 |
+| `_fx_pk_dist_bits` | `i` | Computes and yields `0`. | `0` | 853 |
+| `_fx_pk_turned` | `x n` | The lowest `n` bits of x in the other order. | `y` | 861 |
+| `_fx_pk_table` | `t lens at many root what` | Fills table t for the code lengths at `at`.. of a list. what: 0 only numbers, 1 letters and lengths, 2 distances. Gives how much of the room for codes is left (0: nothing, as it should be), or -1 when there are more codes than fit. | `0 - 1` | 874 |
+| `_fx_pk_fixed_lengths` | `lens` | Computes and yields `0`. | `0` | 970 |
+| `_fx_pk_codes` | `s p` | The head of a block with its own codes. 1 when all of it was there. | `_fx_pk_starved(s)` | 994 |
+| `_fx_pk_lonely` | `lens at many` | Computes and yields `sum_ < 2`. | `sum_ < 2` | 1093 |
+| `_fx_pk_inflate` | `s` | Unpacks until the stream ends (1) or the input does (0). | `1` | 1104 |
+| `_fx_pk_letters` | `s` | The letters and copies of a block with codes: 1 at its end, 0 when the input ran out. | _no explicit yield_ | 1180 |
+| `_fx_pk_raw_step` | `s` | Deflate with nothing around it. | `0` | 1291 |
+| `_fx_pk_finished` | `s at` | The packed data ends at byte `at`: nothing else may follow. | `0` | 1299 |
+| `_fx_pk_new_raw` | `most` | Computes and yields `s`. | `s` | 1308 |
+| `_fx_pk_zlib_step` | `s` | zlib (RFC 1950). 20 the running checksum. | `_fx_pk_starved(s)` | 1315 |
+| `_fx_pk_zlib_check` | `s t n` | Computes and yields `0`. | `0` | 1348 |
+| `_fx_pk_new_zlib` | `most` | Computes and yields `s`. | `s` | 1353 |
+| `_fx_pk_gzip_step` | `s` | gzip (RFC 1952): one part or several after each other. 20 the running checksum, 21 how many bytes this part had, 22 1 after the first part. | `0` | 1362 |
+| `_fx_pk_gzip_check` | `s t n` | Computes and yields `0`. | `0` | 1452 |
+| `_fx_pk_new_gzip` | `most` | Computes and yields `s`. | `s` | 1458 |
+| `_fx_pk_top` | `x` | Computes and yields `n`. | `n` | 1478 |
+| `_fx_pk_fse_table` | `counts many log room` | counts[0 .. many): how many of the 2^log states each symbol gets, -1 for a rare one. room: lists that may be written over (see _fx_pk_fse_room), or 0. | `t` | 1489 |
+| `_fx_pk_fse_room` | _none_ | Lists for one kind of table: what is unpacked has thousands of blocks, and memory is not given back on a virtual machine. 0 the table, 1 and 2 counts, 3 what _fx_pk_fse_read gives. | `[mklist(513), mklist(54), mklist(54), [0, 0]]` | 1544 |
+| `_fx_pk_fse_read` | `inp at end_ most_sym most_log room` | Reads how the states are shared out, from byte `at` on: [the table, the byte after it]. | `got` | 1549 |
+| `_fx_pk_zstd_lists` | `s` | The lists that every block uses again. | `s[42]` | 1610 |
+| `_fx_pk_huf_read` | `s inp at end_` | The table for letters, described from byte `at` on. Gives the byte after it. | _no explicit yield_ | 1618 |
+| `_fx_pk_huf_run` | `s inp a b n many` | `many` letters from the bits in the bytes a to b, read from the end, to place n of s[21]. | _no explicit yield_ | 1728 |
+| `_fx_pk_zstd_letters` | `s at end_` | The letters of a block. Gives [the byte after them, how many there are]. | `[at + n, n]` | 1796 |
+| `_fx_pk_same_byte` | `o at b n` | The same byte n times, from place `at` of a list on. | `0` | 1882 |
+| `_fx_pk_zstd_bases` | _none_ | What the codes for lengths begin at, and how many bits follow: letters 0.., copies 40.. | `_fx_pk_known[5]` | 1894 |
+| `_fx_pk_zstd_shares` | `which` | How the states are shared out when a block does not say it: 0 lengths of letters, 1 distances, 2 lengths of copies. | `[4, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 2, 1, 1, 1,` | 1904 |
+| `_fx_pk_zstd_usual` | `which` | Computes and yields `_fx_pk_known[7 + which]`. | `_fx_pk_known[7 + which]` | 1914 |
+| `_fx_pk_zstd_table` | `s at end_ which kind` | One of the three tables of a block. Gives the byte after its description. | `at` | 1924 |
+| `_fx_pk_zstd_block` | `s at end_` | A packed block in the bytes from `at` to `end_`. | `0` | 1961 |
+| `_fx_pk_zstd_head` | `inp at end_` | The head of a frame: what it says, or 0 when not all of it is there. [its length, the window, how long the frame will be or -1, the dictionary, 1 with checksum] | `0` | 2170 |
+| `_fx_pk_zstd_about` | `t` | What the head of a Zstandard text says, without unpacking it: [1, how long it becomes or 1, the window, the dictionary, 1 with a checksum], or [0] when there is none. | `[0]` | 2233 |
+| `_fx_pk_zstd_step` | `s` | Part of the 1, the window, the dictionary, 1 with a checksum], or [0] when there is none. section of this module. | `0` | 2252 |
+| `_fx_pk_skip_head` | `s` | A part for somebody else, with its length in front: also LZ4 has these. | `_fx_pk_starved(s)` | 2393 |
+| `_fx_pk_skip` | `s` | Leaves out s[27] bytes; then comes whatever may come (0). | `_fx_pk_starved(s)` | 2407 |
+| `_fx_pk_zstd_check` | `s t n` | Part of the 1, the window, the dictionary, 1 with a checksum], or [0] when there is none. section of this module. | `0` | 2422 |
+| `_fx_pk_zstd_dictionary` | `t` | A dictionary: 0 a list with its text, 1 how long that is, 2 its number, 3 the table for letters and 4 its bits, 5 to 7 the tables for lengths of letters, distances and lengths of copies, 8 the last three distances, 9 how it shares out letters (for packing). | `d` | 2432 |
+| `_fx_pk_zstd_open` | `t` | The same, but 0 when it is damaged. | `d` | 2478 |
+| `_fx_pk_zstd_with` | `s d` | Puts a dictionary before the frame that begins. | `0` | 2492 |
+| `_fx_pk_new_zstd` | `most` | Computes and yields `s`. | `s` | 2515 |
+| `_fx_pk_new_zstd_with` | `most d` | Computes and yields `s`. | `s` | 2521 |
+| `_fx_pk_lz4_block` | `s at end_ most why` | Unpacks a block, the bytes from `at` to `end_`; at most `most` come out. | _no explicit yield_ | 2535 |
+| `_fx_pk_still` | `s k` | How many bytes may still come out: at most k. | `room` | 2641 |
+| `_fx_pk_lz4_step` | `s` | Computes and yields `0`. | `0` | 2649 |
+| `_fx_pk_lz4_check` | `s t n` | Computes and yields `0`. | `0` | 2812 |
+| `_fx_pk_new_lz4` | `most` | Computes and yields `s`. | `s` | 2819 |
+| `_fx_pk_lz4_one` | `s` | One block with nothing around it, after a dictionary (perhaps an empty text). | `0` | 2826 |
+| `_fx_pk_new_lz4_block` | `most dict` | Computes and yields `s`. | `s` | 2847 |
+| `_fx_pk_snappy_block` | `s at end_ most why` | Unpacks the bytes from `at` to `end_`: first how many come out, then letters and copies. | _no explicit yield_ | 2856 |
+| `_fx_pk_snappy_one` | `s` | Computes and yields `0`. | `0` | 2954 |
+| `_fx_pk_new_snappy` | `most` | Computes and yields `_fx_pk_unpacker(ref _fx_pk_snappy_one, most, 0)`. | `_fx_pk_unpacker(ref _fx_pk_snappy_one, most, 0)` | 2964 |
+| `_fx_pk_snappy_mark` | `c` | In a frame the checksums are turned, so that a checksum of checksums still finds errors. | `_low(_low(_or(_shr(c, 15), _shl(c, 17))) + _low(0 - 1568478504))` | 2969 |
+| `_fx_pk_snappy_step` | `s` | Computes and yields `_fx_pk_skip(s)`. | `_fx_pk_skip(s)` | 2973 |
+| `_fx_pk_snappy_check` | `s t n` | Computes and yields `0`. | `0` | 3045 |
+| `_fx_pk_new_snappy_frames` | `most` | Computes and yields `s`. | `s` | 3050 |
+| `_fx_pk_rc_bit` | `z c i` | One bit by its chance. | `0` | 3074 |
+| `_fx_pk_rc_tree` | `z c at n` | n bits, the highest first, by the chances from `at` on. | `m - _shl(1, n)` | 3098 |
+| `_fx_pk_rc_back` | `z c at n` | The same, the lowest first. | `y` | 3134 |
+| `_fx_pk_rc_plain` | `z n` | n bits without chances. | `y` | 3148 |
+| `_fx_pk_rc_length` | `z c at place` | Computes and yields `_fx_pk_rc_tree(z, c, at + 2 + place * 8, 3) + 2`. | `_fx_pk_rc_tree(z, c, at + 2 + place * 8, 3) + 2` | 3176 |
+| `_fx_pk_lzma` | `s size end_` | `size` bytes out of the packed ones from z[2] up to `end_`. | _no explicit yield_ | 3187 |
+| `_fx_pk_lzma2` | `s` | One part of LZMA2. 1 when it was there, 2 at the end of the data, 0 without enough input. | `_fx_pk_starved(s)` | 3392 |
+| `_fx_pk_vli` | `z inp end_` | A number of XZ, 7 bits in each byte, from z[2] on; -1 when it goes on after `end_`. | `0 - 1` | 3495 |
+| `_fx_pk_xz_check_size` | `kind` | Computes and yields `0`. | `0` | 3517 |
+| `_fx_pk_xz_step` | `s` | Computes and yields `1`. | `1` | 3534 |
+| `_fx_pk_xz_check` | `s t n` | Computes and yields `0`. | `0` | 3764 |
+| `_fx_pk_new_xz` | `most` | Computes and yields `s`. | `s` | 3777 |
+| `_fx_pk_br_wrong` | `s p` | What is read makes no sense; when it went past the end there is just not enough yet. | `0` | 3812 |
+| `_fx_pk_br_bits` | `s n` | The next n bits (up to 24) of a head. | `_and(_shr(_word(s[0], _shr(p, 3)), _and(p, 7)), _shl(1, n) - 1)` | 3824 |
+| `_fx_pk_br_next` | `s code` | The next one by a code. | `_shr(e, 16)` | 3835 |
+| `_fx_pk_br_code` | `b many` | Makes the code for the lengths b[40][0 .. many), which fill all room (or there is only one). | _no explicit yield_ | 3852 |
+| `_fx_pk_br_read` | `s many` | Reads a code for `many` symbols. | `_fx_pk_br_code(b, many)` | 3964 |
+| `_fx_pk_br_few` | `s` | A number from 1 to 256. | `1` | 4087 |
+| `_fx_pk_br_map` | `s size trees` | Which code each kind of letters (or distances) uses. | `map_` | 4096 |
+| `_fx_pk_br_block_length` | `s code` | How long the next block is. | `bases[c] + _fx_pk_br_bits(s, extras[c])` | 4151 |
+| `_fx_pk_br_part` | `s` | The head of a part. | `5` | 4159 |
+| `_fx_pk_br_looks` | _none_ | What the letters before say about the next one: for each of the four ways 256 numbers for the last letter and 256 for the one before it. | _no explicit yield_ | 4283 |
+| `_fx_pk_br_switch` | `s which p` | Goes on to the next block of letters (0), commands (1) or distances (2). 0 without input. | `1` | 4355 |
+| `_fx_pk_put` | `o n v` | Puts one byte at place n of a list. | `0` | 4387 |
+| `_fx_pk_br_strings` | _none_ | Computes and yields `["", " ", " the ", "s ", " of ", " and ", ", ", " in ", " to ", "e ", "\"", ".", "\">", "\`. | `["", " ", " the ", "s ", " of ", " and ", ", ", " in ", " to ", "e ", "\"", ".", "\">", "\` | 4394 |
+| `_fx_pk_br_word` | `s number len_ room` | Writes a word of the dictionary, perhaps changed. Gives how long it became. | _no explicit yield_ | 4399 |
+| `_fx_pk_br_lengths` | _none_ | Computes and yields `_fx_pk_known[13]`. | `_fx_pk_known[13]` | 4494 |
+| `_fx_pk_br_commands` | `s` | Commands until the part is done (1). | _no explicit yield_ | 4504 |
+| `_fx_pk_br_go` | `s` | Computes and yields `1`. | `1` | 4698 |
+| `_fx_pk_br_step` | `s` | Computes and yields `_fx_pk_br_go(s)`. | `_fx_pk_br_go(s)` | 4771 |
+| `_fx_pk_new_brotli` | `most words` | Computes and yields `s`. | `s` | 4784 |
+| `_fx_pk_packer` | `level window shortest longest span` | level: 1 quick … 9 small. span: how many bytes are looked at in one go. A window need not be larger than the text. | `p` | 4819 |
+| `_fx_pk_least` | `a b` | Computes and yields `a`. | `a` | 4858 |
+| `_fx_pk_forget` | `p` | Forgets every place, for another text. | `0` | 4866 |
+| `_fx_pk_learn` | `p t at end_` | Learns the places from `at` to `end_` without looking for copies. | `0` | 4878 |
+| `_fx_pk_find` | `p t end_` | Finds copies in a padded text from p[20] up to `end_`, into p[11]. | _no explicit yield_ | 4897 |
+| `_fx_pk_words` | `p many` | Room for so many more words. | `0` | 5058 |
+| `_fx_pk_bits` | `p v c` | The lowest c bits (up to 24) of v; there must be room. | `0` | 5080 |
+| `_fx_pk_align` | `p` | Zeros up to a whole byte. | `0` | 5097 |
+| `_fx_pk_plain` | `p t at n` | n bytes of a text, at a whole byte. | `0` | 5105 |
+| `_fx_pk_taken` | `p` | Takes the finished bytes out as a text; bits that do not fill one stay. | `t` | 5134 |
+| `_fx_pk_lengths` | `p counts many most lens at` | The lengths of the best code for counts[0 .. many), at most `most` bits long, into lens[at..]. Two codes at least, so that every reader is content. | _no explicit yield_ | 5147 |
+| `_fx_pk_codes_of` | `lens at many codes to_` | The codes for the lengths lens[at .. at + many), turned, with the length in the low 4 bits, into codes[to_..]. | `0` | 5284 |
+| `_fx_pk_classes` | _none_ | Which length code (0 to 28) a length has at [length], which distance code a distance has at 300 + distance - 1 up to 256, and at 556 + (distance - 1) / 128 beyond. | `_fx_pk_known[4]` | 5320 |
+| `_fx_pk_block` | `p t at last` | Writes one block for the bytes from `at` to p[20], which _fx_pk_find looked through. | _no explicit yield_ | 5359 |
+| `_fx_pk_coded` | `p t place classes` | The bytes and copies themselves, and the end of the block. | _no explicit yield_ | 5559 |
+| `_fx_pk_stored` | `p t at end_ last` | Computes and yields `0`. | `0` | 5637 |
+| `_fx_pk_new_deflate` | `level n` | For texts of up to n bytes. | `p` | 5659 |
+| `_fx_pk_deflate` | `p t at end_ last` | Packs a padded text from `at` to `end_`; what is before `at` may be copied from. | `_fx_pk_stored(p, t, at, end_, last)` | 5670 |
+| `_fx_pk_raw` | `t level` | The whole text, as Deflate with nothing around it. | `_fx_text(_fx_pk_taken(p))` | 5700 |
+| `_fx_pk_gzip_head` | `level` | Computes and yields `_fx_text(_fx_cr_text([559903, 0, 65280 + mark, 0], 10))`. | `_fx_text(_fx_cr_text([559903, 0, 65280 + mark, 0], 10))` | 5708 |
+| `_fx_pk_gzip` | `t level` | Computes and yields `concat(concat(_fx_text(_fx_pk_gzip_head(level)), _fx_text(_fx_pk_raw(t, level))), end_)`. | `concat(concat(_fx_text(_fx_pk_gzip_head(level)), _fx_text(_fx_pk_raw(t, level))), end_)` | 5719 |
+| `_fx_pk_zlib_head` | `level` | Computes and yields `_fx_text(_fx_pk_low_first(120 + second * 256, 2))`. | `_fx_text(_fx_pk_low_first(120 + second * 256, 2))` | 5725 |
+| `_fx_pk_zlib` | `t level` | Computes and yields `concat(concat(_fx_text(_fx_pk_zlib_head(level)), _fx_text(_fx_pk_raw(t, level))), _fx_text`. | `concat(concat(_fx_text(_fx_pk_zlib_head(level)), _fx_text(_fx_pk_raw(t, level))), _fx_text` | 5739 |
+| `_fx_pk_bytes_room` | `p k` | Room for k more. | `0` | 5749 |
+| `_fx_pk_byte` | `p v k` | The lowest k (1 to 4) bytes of v; there must be room. | `0` | 5767 |
+| `_fx_pk_byte_run` | `p t at n` | Computes and yields `0`. | `0` | 5781 |
+| `_fx_pk_bytes_taken` | `p` | Computes and yields `""`. | `""` | 5787 |
+| `_fx_pk_new_lz4_packer` | `level n` | Computes and yields `_fx_pk_packer(level, _fx_pk_least(n, 65535), 4, 65535, _fx_pk_least(n, 65536))`. | `_fx_pk_packer(level, _fx_pk_least(n, 65535), 4, 65535, _fx_pk_least(n, 65536))` | 5798 |
+| `_fx_pk_lz4_more` | `p n` | Computes and yields `0`. | `0` | 5802 |
+| `_fx_pk_lz4_pack` | `p t at end_` | One block for the bytes from `at` to `end_`. The last five bytes are never copied, and no copy begins in the last twelve: quick readers rely on it. | `0` | 5813 |
+| `_fx_pk_lz4_block_of` | `t before level` | Only a block, which may copy from a text that both sides know. | `_fx_text(_fx_pk_bytes_taken(p))` | 5856 |
+| `_fx_pk_lz4_blocks` | `p t at end_` | The bytes from `at` to `end_` as blocks of a frame. | `0` | 5875 |
+| `_fx_pk_byte_at` | `p n v` | Writes four bytes over what is at place n. | `0` | 5897 |
+| `_fx_pk_lz4_begin` | `p size alone` | size: how long the text will be, or -1. alone: 1 when there is only one block. | `0` | 5911 |
+| `_fx_pk_lz4` | `t level` | Computes and yields `_fx_text(_fx_pk_bytes_taken(p))`. | `_fx_text(_fx_pk_bytes_taken(p))` | 5932 |
+| `_fx_pk_new_snappy_packer` | `n` | Computes and yields `_fx_pk_packer(3, _fx_pk_least(n, 65535), 4, 65535, _fx_pk_least(n, 65536))`. | `_fx_pk_packer(3, _fx_pk_least(n, 65535), 4, 65535, _fx_pk_least(n, 65536))` | 5945 |
+| `_fx_pk_snappy_letters` | `p t at n` | Computes and yields `0`. | `0` | 5949 |
+| `_fx_pk_snappy_pack` | `p t at end_` | The bytes from `at` to `end_`, at most 65536, without their length in front. | `0` | 5965 |
+| `_fx_pk_snappy_size` | `p n` | Computes and yields `0`. | `0` | 6000 |
+| `_fx_pk_snappy` | `t` | Computes and yields `_fx_text(_fx_pk_bytes_taken(p))`. | `_fx_text(_fx_pk_bytes_taken(p))` | 6009 |
+| `_fx_pk_snappy_blocks` | `p t at end_` | Parts of at most 65536 bytes, each on its own and with a checksum. | `0` | 6024 |
+| `_fx_pk_snappy_begin` | `p` | Computes and yields `0`. | `0` | 6051 |
+| `_fx_pk_snappy_frames` | `t` | Computes and yields `_fx_text(_fx_pk_bytes_taken(p))`. | `_fx_text(_fx_pk_bytes_taken(p))` | 6059 |
+| `_fx_pk_new_zstd_packer` | `level n span` | Computes and yields `p`. | `p` | 6079 |
+| `_fx_pk_fse_turned` | `t` | Turns a table for unpacking (see _fx_pk_fse_table) into one for packing. | `e` | 6101 |
+| `_fx_pk_fse_begin` | `e c` | The state to begin with, for the last symbol. | `e[110 + _shr(nb * 65536 - x, nb) + e[3 + c * 2]]` | 6142 |
+| `_fx_pk_log` | `x` | How many bits (in 256ths) x takes away from a whole: 256 times its logarithm, nearly. | `n * 256 + _and(_shr(x, n - 8), 255)` | 6149 |
+| `_fx_pk_fse_cost` | `e counts many` | What counts[0 .. many) cost with a table, in 256ths of a bit; -1 when it lacks one. | `0 - 1` | 6158 |
+| `_fx_pk_fse_shares` | `counts many total log` | Shares 2^log states out by counts, at least one for each that comes. | `shares` | 6178 |
+| `_fx_pk_fse_write` | `p shares many log` | Writes how the states are shared out (what _fx_pk_fse_read reads). | `0` | 6221 |
+| `_fx_pk_fse_log` | `total distinct most` | How exact a table for so many symbols should be. | `log` | 6260 |
+| `_fx_pk_bits_end` | `p` | A finished stream of bits: a one, then zeros up to a whole byte. | `0` | 6275 |
+| `_fx_pk_here` | `p` | Which byte is written next, and putting k bytes in at an earlier place that holds zeros. | `p[1] * 4 + _shr(p[3], 3)` | 6282 |
+| `_fx_pk_fill_in` | `p at v k` | Computes and yields `0`. | `0` | 6285 |
+| `_fx_pk_huf_codes` | `lens codes` | The codes for letters from their lengths: shorter ones have higher numbers. | `bits` | 6299 |
+| `_fx_pk_huf_write` | `p lens bits` | Writes the lengths of the codes. 0 when that is not possible. | `1` | 6326 |
+| `_fx_pk_huf_run_out` | `p codes a b` | The letters from a to b of the list p[24], from the last to the first. | `0` | 6395 |
+| `_fx_pk_zstd_plain_head` | `p kind n` | The head of the letters: kind 0 as they are, 1 all the same. | `0` | 6424 |
+| `_fx_pk_zstd_letters_out` | `p n` | Writes the n letters in p[24]. | `0` | 6438 |
+| `_fx_pk_zstd_classes` | _none_ | The codes of lengths: at [length] for up to 63 letters, at [64 + length - 3] for copies of up to 130 bytes. | `_fx_pk_known[15]` | 6574 |
+| `_fx_pk_zstd_choose` | `p which times` | Chooses how one of the three kinds of symbols is written and writes its table: 0 the usual one, 1 always the same symbol, 2 an own one, 3 the one of the block before. | _no explicit yield_ | 6603 |
+| `_fx_pk_zstd_packed` | `p t at` | The packed form of the bytes from `at` to p[20], which _fx_pk_find looked through. | _no explicit yield_ | 6677 |
+| `_fx_pk_zstd_blocks` | `p t at end_ last span` | The bytes from `at` to `end_` as blocks. | `0` | 6837 |
+| `_fx_pk_zstd_begin` | `p size window dict` | The head of a frame. size: how long it will be, or -1. window: its logarithm. | `0` | 6898 |
+| `_fx_pk_zstd_start` | `p dict` | What a dictionary made by zstd knows already. | `0` | 6945 |
+| `_fx_pk_zstd` | `t level dict` | Computes and yields `_fx_text(_fx_pk_taken(p))`. | `_fx_text(_fx_pk_taken(p))` | 6968 |
+| `_fx_pk_rc_shift` | `z` | One byte out of the coder; `carry` is 1 when what waits grows by one. | `0` | 7007 |
+| `_fx_pk_rc_put` | `z c i bit` | Computes and yields `0`. | `0` | 7029 |
+| `_fx_pk_rc_put_tree` | `z c at n v` | Computes and yields `0`. | `0` | 7053 |
+| `_fx_pk_rc_put_back` | `z c at n v` | Computes and yields `0`. | `0` | 7064 |
+| `_fx_pk_rc_put_plain` | `z n v` | Computes and yields `0`. | `0` | 7076 |
+| `_fx_pk_rc_put_length` | `z c at place l` | Computes and yields `_fx_pk_rc_put_tree(z, c, at + 2 + place * 8, 3, l - 2)`. | `_fx_pk_rc_put_tree(z, c, at + 2 + place * 8, 3, l - 2)` | 7096 |
+| `_fx_pk_lzma_letters` | `z c t at stop` | The letters from `at` to `stop`. How they are coded depends on the one before, and after a copy also on the letter that it would have gone on with. | _no explicit yield_ | 7112 |
+| `_fx_pk_lzma_copy` | `z c at l far` | A copy of l bytes from `far` before place `at`. | `0` | 7184 |
+| `_fx_pk_lzma_forget` | `z c` | Computes and yields `0`. | `0` | 7244 |
+| `_fx_pk_lzma2_pack` | `p t n` | All of a text as LZMA2. | _no explicit yield_ | 7259 |
+| `_fx_pk_byte_check` | `p from_` | Four bytes with the checksum of what was written from place `from_` on. | `0` | 7334 |
+| `_fx_pk_xz` | `t level` | Computes and yields `_fx_text(_fx_pk_bytes_taken(p))`. | `_fx_text(_fx_pk_bytes_taken(p))` | 7340 |
+| `_fx_pk_new_packing` | `format level dict` | 0 the packer, 1 a list with what waits, 2 the format (0 Deflate, 1 zlib, 2 gzip, 3 Zstandard, 4 LZ4, 5 Snappy), 3 1 after the head, 4 the checksum or its state, 5 how many bytes there were, 6 a list with the last of them, 7 1 at the end, 8 how many of them may be copied from, 9 how many to wait for, 10 the dictionary. | `s` | 7399 |
+| `_fx_pk_pack` | `s piece how` | how: 0 it may wait, 1 everything so far must be readable, 2 the end. | `""` | 7441 |
+| `_fx_pk_deflate_piece` | `s p t at n how first` | Computes and yields `_fx_text(out)`. | `_fx_text(out)` | 7518 |
+| `_fx_pk_zstd_piece` | `s p t at n how first` | Computes and yields `_fx_text(_fx_pk_taken(p))`. | `_fx_text(_fx_pk_taken(p))` | 7548 |
+
+#### `lang\stdlib\v2\paint.sdev`
+
+The work behind lang/stdlib/v2/picture.sdev and window.sdev: pictures, shapes with smooth edges, letters, and the connection to the screen. Added to a program only when it uses it (not for `use`); after a change run `node scripts/embed-extended.mjs`. - `_paint(what, job)` does everything that touches many pixels; the comment at sdev_paint in src/lang-bridge/native/runtime.s says how. Words like `_and` are those of crypt.sdev. - Only whole numbers, so that every engine gets the same pixels: places in shapes are in 1/256 of a pixel, widths of letters in 1/64. - Memory is never given back on a virtual machine. What is drawn again and again therefore makes nothing new: jobs, sums and masks are used again. - A drawing board: [0 cells, 1 wide, 2 high, 3 left, 4 top, 5 right, 6 bottom of what may be drawn on, 7 a job for _paint]. - A colour is 0xTTRRGGBB: TT from 0 (solid) to 127 (nothing to see).
+
+54 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `_fx_keep_text` | `l i text` | Puts a text into a list that holds numbers too. Written with `set`, native programs would take everything in that list for texts. | `0` | 22 |
+| `_fx_pt_cells` | `n` | How many cells n pixels need: two pixels fit into one natively. | `(n + 1) / 2` | 28 |
+| `_fx_pt_new` | `w h` | Part of the A colour is 0xTTRRGGBB: TT from 0 (solid) to 127 (nothing to see). section of this module. | `b` | 35 |
+| `_fx_pt_strength` | `colour` | Part of the A colour is 0xTTRRGGBB: TT from 0 (solid) to 127 (nothing to see). section of this module. | `0` | 46 |
+| `_fx_pt_clip` | `b x y w h` | Only what lies inside is drawn on from now on. | `0` | 55 |
+| `_fx_pt_box` | `b x y w h colour` | Part of the A colour is 0xTTRRGGBB: TT from 0 (solid) to 127 (nothing to see). section of this module. | `0` | 63 |
+| `_fx_pt_put` | `b x y a ax ay w h solid strength` | Puts a part of board a onto b: solid 1 copies, 0 mixes as each pixel says. | `0` | 86 |
+| `_fx_pt_pixel` | `b x y` | Part of the A colour is 0xTTRRGGBB: TT from 0 (solid) to 127 (nothing to see). section of this module. | `0` | 120 |
+| `_fx_pt_set_pixel` | `b x y v` | Part of the A colour is 0xTTRRGGBB: TT from 0 (solid) to 127 (nothing to see). section of this module. | `0` | 132 |
+| `_fx_pt_sheet` | `w h` | An empty sheet for a shape of w x h pixels. | `s` | 152 |
+| `_fx_pt_line` | `s x1 y1 x2 y2` | Part of the A colour is 0xTTRRGGBB: TT from 0 (solid) to 127 (nothing to see). section of this module. | `0` | 169 |
+| `_fx_pt_curve` | `s x1 y1 x2 y2 x3 y3` | A curve from 1 to 3 that 2 pulls at. | `0` | 277 |
+| `_fx_pt_ink` | `b s x y colour` | The sheet through a colour onto the board, its left upper corner at x y. Empties it. | `0` | 300 |
+| `_fx_pt_shape` | `b road n colour` | A shape: `road` holds outlines, each its number of points and then for each one x, y (1/256 of a pixel) and 1 when it lies on the outline or 0 when it pulls at it. n numbers in all. | `0` | 319 |
+| `_fx_pt_road` | `s road n dx dy` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 369 |
+| `_fx_pt_own_road` | _none_ | ── roads for common shapes ───────────────────────────────────────────── | `_fx_pt_known[6]` | 433 |
+| `_fx_pt_point` | `r n x y on` | Computes and yields `n + 3`. | `n + 3` | 440 |
+| `_fx_pt_round` | `r n x y w h radius way` | A box with round corners, clockwise (way 1) or the other way round. In 1/256 of a pixel. Each corner is two curves; 150/256 is where the points that pull lie for a circle. | `n` | 449 |
+| `_fx_pt_round_box` | `b x y w h radius colour` | A box with round corners in whole pixels. Only its corners need a shape. | `_fx_pt_box(b, x, y, w, h, colour)` | 504 |
+| `_fx_pt_frame` | `b x y w h radius thick colour` | A frame of `thick` pixels inside the box. | `0` | 532 |
+| `_fx_pt_root` | `n` | The whole root of n, by halving: no decimals, no large products. | `0` | 570 |
+| `_fx_pt_length` | `x y` | How long the way (x, y) is. | `_shl(_fx_pt_root(x * x + y * y), shift)` | 588 |
+| `_fx_pt_stroke` | `b x1 y1 x2 y2 thick round colour` | A straight stroke with flat or round ends, everything in 1/256 of a pixel. | `_fx_pt_shape(b, r, _fx_pt_round(r, 0, x1 - half, y1 - half, thick, thick, half, 1), colour` | 601 |
+| `_fx_pt_quarters` | `r n` | Replaces corners marked 2 by two curves on a quarter of a circle. | `m` | 649 |
+| `_fx_pt_digit` | `t i` | ── letters ───────────────────────────────────────────────────────────── A font: [0 its text, 1 codes, 2 where they are, 3 how many, 4 rise, 5 fall, 6 gap, 7 codes below 1280 → their place + 1]. scripts/build-letters.mjs says how it is packed. | `c - 1` | 688 |
+| `_fx_pt_number` | `t at` | The number at at[0]; moves on. | `a` | 697 |
+| `_fx_pt_signed` | `z` | Computes and yields `0 - (z + 1) / 2`. | `0 - (z + 1) / 2` | 712 |
+| `_fx_pt_letters` | `which` | The packed letters: 0 plain, 1 bold, 2 all equally wide. The engine has them, not the program (src/lang-bridge/extended/letters.mjs); native programs that write get them built in. | `read_file("sdev:letters:" + str(which))` | 721 |
+| `_fx_pt_font` | `which` | Makes a font known by its number. | `0` | 726 |
+| `_fx_pt_find` | `f code` | Where a letter lies in its font, or -1. | `0 - 1` | 769 |
+| `_fx_pt_letter` | `which size code quarter` | A letter ready to paint: [0 mask, 1 left, 2 top (below the line), 3 wide, 4 high, 5 how far to the next one in 1/64]. `quarter` is where between two pixels it begins. | `all_[i * 2 + 1]` | 801 |
+| `_fx_pt_make` | `which size code quarter` | Computes and yields `g`. | `g` | 823 |
+| `_fx_pt_code` | `t i n step` | The letter at byte i of a text: its code; sets step[0] to its bytes. What is no UTF-8 is the sign for that, one byte long. | `a` | 920 |
+| `_fx_pt_wide` | `which size text from_ to_` | How far the bytes from..to of a text go, in 1/64 of a pixel. | `x` | 961 |
+| `_fx_pt_steps` | _none_ | Computes and yields `_fx_pt_known[10]`. | `_fx_pt_known[10]` | 975 |
+| `_fx_pt_fits` | `which size text from_ to_ room half` | How many bytes from from_ on fit into `room` (1/64). `half` 1: up to the letter whose middle lies there, for a pointer that points at the text. | `i - from_` | 984 |
+| `_fx_pt_write` | `b x y which size text from_ to_ colour` | Writes bytes from..to of a text; x in 1/64 of a pixel, y is the pixel row of the line. | `x` | 1006 |
+| `_fx_pt_metric` | `which size what` | 0 how far letters rise above the line, 1 fall below it, 2 one line to the next, in pixels | `(f[4] * size + 1023) / 1024` | 1049 |
+| `_fx_pt_shade` | `b` | How much of a pixel the letter covers there; for tests. | `h` | 1062 |
+| `_fx_pt_high` | `n` | ── PNG ───────────────────────────────────────────────────────────────── | `chr(_and(_shr(n, 24), 255)) + chr(_and(_shr(n, 16), 255)) + chr(_and(_shr(n, 8), 255)) + c` | 1075 |
+| `_fx_pt_rows` | `b clear` | Rows of a picture as PNG packs them: a byte 0, then red, green, blue of each pixel, and with `clear` 1 how solid it is. | `_fx_text(_bytes(out, n))` | 1081 |
+| `_fx_pt_chunk` | `kind data` | Computes and yields `_fx_text(_fx_pt_high(length(t) - 4) + t + _fx_pt_high(sum_))`. | `_fx_text(_fx_pt_high(length(t) - 4) + t + _fx_pt_high(sum_))` | 1134 |
+| `_fx_pt_png` | `b clear` | Computes and yields `_fx_text(t + _fx_text(_fx_pt_chunk("IDAT", body)) + _fx_text(_fx_pt_chunk("IEND", "")))`. | `_fx_text(t + _fx_text(_fx_pt_chunk("IDAT", body)) + _fx_text(_fx_pt_chunk("IEND", "")))` | 1140 |
+| `_fx_pt_four` | `t i` | Computes and yields `((ord(t, i) * 256 + ord(t, i + 1)) * 256 + ord(t, i + 2)) * 256 + ord(t, i + 3)`. | `((ord(t, i) * 256 + ord(t, i + 1)) * 256 + ord(t, i + 2)) * 256 + ord(t, i + 3)` | 1151 |
+| `_fx_pt_unpng` | `data` | Reads a PNG: [the board or 0, what is wrong with it]. | `[0, "this is no PNG picture"]` | 1156 |
+| `_fx_pt_scaled` | `a w h` | The same picture w pixels wide and h high: each new pixel is the mean of what it covers, or lies between its neighbours when the picture grows. | _no explicit yield_ | 1344 |
+| `_fx_pt_known_` | `got` | ── for picture.sdev ──────────────────────────────────────────────────── Lists that hold different things are taken apart here. | `got[0]` | 1416 |
+| `_fx_pt_reason` | `got` | Computes and yields `_fx_text(got[1])`. | `_fx_text(got[1])` | 1419 |
+| `_fx_pt_size` | `b which` | Computes and yields `b[which]`. | `b[which]` | 1422 |
+| `_fx_pt_colour_at` | `b x y` | Computes and yields `_and(_fx_pt_pixel(b, x, y), 16777215)`. | `_and(_fx_pt_pixel(b, x, y), 16777215)` | 1425 |
+| `_fx_pt_holes` | `b` | 1 when something can be seen through somewhere. | `1` | 1430 |
+| `_fx_pt_disc` | `b x y radius thick colour` | A disc, or a ring when it is less thick than its radius. In 1/256 of a pixel. | `0` | 1446 |
+| `_fx_pt_corners` | `b points many colour` | Corners [x, y, …] with straight sides. | `0` | 1460 |
+| `_fx_pt_path` | `b points many thick colour` | A road through points, `thick`, round where it turns. One shape, so that a colour that lets something through is the same everywhere. Every piece goes the same way around, and what is covered twice counts once. | `0` | 1477 |
+
+#### `lang\stdlib\v2\picture.sdev`
+
+!sdev v2 SDEV Standard Library: pictures (v2) — drawing shapes and letters into a picture, and reading and writing PNG files. Windows (window.sdev) are drawn with it too. use "lang/stdlib/v2/picture.sdev" set p to picture(200, 100, WHITE) p.circle(50, 50, 30, rgb(220, 60, 60)) p.write("Hello", 100, 40, 20, BLACK) p.save("hello.png") Places count pixels from the left upper corner. Edges are smooth. Every engine draws the same pixels. The work is done by paint.sdev.
+
+34 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `rgb` | `red` | Computes and yields `(within_(red) * 256 + within_(green)) * 256 + within_(blue)`. | `(within_(red) * 256 + within_(green)) * 256 + within_(blue)` | 31 |
+| `within_` | `n` | Computes and yields `max(0, min(255, n))`. | `max(0, min(255, n))` | 34 |
+| `colour` | `name` | "#ff8800", "ff8800" or "#f80"; black when it is none of them. | `0` | 39 |
+| `faded` | `of_` | The colour, only so many percent of it: 100 is solid, 0 cannot be seen. | `of_ % 16777216 + (127 - own * p / 100) * 16777216` | 59 |
+| `between` | `a` | From one colour to the other: 0 percent is a, 100 is b. | `out` | 66 |
+| `ready_` | `face` | Computes and yields `if face < 0 or face > 2 then 0 else face`. | `if face < 0 or face > 2 then 0 else face` | 84 |
+| `text_width` | `t` | How many pixels wide a text is. | `(_fx_pt_wide(ready_(face), size, t, 0, length(t)) + 63) / 64` | 96 |
+| `text_height` | `size` | Computes and yields `_fx_pt_metric(ready_(face), size, 2)`. | `_fx_pt_metric(ready_(face), size, 2)` | 99 |
+| `picture` | `wide` | ── pictures ──────────────────────────────────────────────────────────── | `p` | 104 |
+| `clear_picture` | `wide` | A picture nothing is on: where it is put, only what is drawn shows. Smooth edges need a background, so draw whole pixels or put other pictures on it. | `Picture(_fx_pt_new(w, h), w, h)` | 114 |
+| `picture_of` | `png` | Computes and yields `Picture(b, _fx_pt_size(b, 1), _fx_pt_size(b, 2))`. | `Picture(b, _fx_pt_size(b, 1), _fx_pt_size(b, 2))` | 120 |
+| `load_picture` | `path` | Computes and yields `picture_of(t)?`. | `picture_of(t)?` | 129 |
+| `fine_` | `p` | Computes and yields `f2i(fround(x * 2.56 * i2f(p.zoom_)))`. | `f2i(fround(x * 2.56 * i2f(p.zoom_)))` | 137 |
+| `at_` | `p` | Computes and yields `x`. | `x` | 143 |
+| `far_` | `p` | From x, so many steps: no gaps between things that touch. | `at_(p, x + n) - at_(p, x)` | 151 |
+| `box` | `self x` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 156 |
+| `round_box` | `self x` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 157 |
+| `frame` | `self x` | inside the box, `thick` pixels | _no explicit yield_ | 159 |
+| `circle` | `self x` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 160 |
+| `ring` | `self x` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 161 |
+| `line` | `self x1` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 162 |
+| `path` | `self points` | through all points [x1, y1, x2, y2, …], with round corners | _no explicit yield_ | 164 |
+| `shape` | `self points` | what the points go around | _no explicit yield_ | 166 |
+| `write` | `self t` | x y is the left upper corner of the text | _no explicit yield_ | 168 |
+| `write_in` | `self face` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 169 |
+| `put` | `self other` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 170 |
+| `put_part` | `self other` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 171 |
+| `only` | `self x` | only this part is drawn on from now on; `everywhere` ends it | _no explicit yield_ | 173 |
+| `everywhere` | `self` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 174 |
+| `pixel` | `self x` | 0xRRGGBB, or -1 outside | _no explicit yield_ | 176 |
+| `set_pixel` | `self x` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 177 |
+| `scaled` | `self w` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 178 |
+| `png` | `self returns text` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 179 |
+| `save` | `self path` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 180 |
+
+#### `lang\stdlib\v2\protobuf.sdev`
+
+!sdev v2 SDEV Standard Library: protobuf messages (v2) — what gRPC and many files are made of. `sdev proto greeter.proto` writes records, and functions that turn them into bytes and back, from a .proto file; they are made of the pieces here: set bytes to write_person(Person(name: "Ana", age: 41))? set ana to read_person(bytes)? How the kinds of protobuf are written in sdev: string, bytes → text        bool → truth        double, float → decimal int32, sint32, sfixed32 → number uint32, fixed32 → number; from 2147483648 on they are below zero, as in Java (`pb_unsigned(n)` writes such a number out) int64, uint64, sint64, fixed64, sfixed64 → text such as "5000000000", because not every sdev program has whole numbers that large (`num(x)` makes a decimal of it)
+
+74 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `pb_reader` | `data` | Computes and yields `ProtoReader(data, 0, length(data))`. | `ProtoReader(data, 0, length(data))` | 32 |
+| `pb_list` | _none_ | Computes and yields `ProtoList(xs, length(xs))`. | `ProtoList(xs, length(xs))` | 41 |
+| `pb_push` | _none_ | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 44 |
+| `pb_items` | _none_ | Computes and yields `g.items`. | `g.items` | 56 |
+| `pb_varint_` | `n` | ── whole numbers ─────────────────────────────────────────────────────── Seven bits at a time, the lowest first; every byte but the last is 128 or more. | `out + chr(n)` | 68 |
+| `pb_low_groups_` | `u` | the lowest 28 of 32 bits, with more to come | `chr(u % 128 + 128) + chr(u / 128 % 128 + 128) + chr(u / 16384 % 128 + 128) + chr(u / 20971` | 77 |
+| `pb_too_big_` | `n` | Computes and yields `str(n) + " does not fit into " + kind`. | `str(n) + " does not fit into " + kind` | 81 |
+| `pb_check_32_` | `n` | Computes and yields `n`. | `n` | 84 |
+| `pb_wrap_` | `n` | 4294967295 and -1 are the same uint32 | `over - 2` | 91 |
+| `pb_unsigned` | `n` | Computes and yields `str(n)`. | `str(n)` | 102 |
+| `pb_int32` | `n` | Computes and yields `pb_varint_(v)`. | `pb_varint_(v)` | 116 |
+| `pb_uint32` | `n` | Computes and yields `pb_varint_(v)`. | `pb_varint_(v)` | 125 |
+| `pb_sint32` | `n` | Computes and yields `chr(first)`. | `chr(first)` | 133 |
+| `pb_four_` | `v` | Computes and yields `chr(u % 256) + chr(u / 256 % 256) + chr(u / 65536 % 256) + chr(u / 16777216 + top)`. | `chr(u % 256) + chr(u / 256 % 256) + chr(u / 65536 % 256) + chr(u / 16777216 + top)` | 146 |
+| `pb_fixed32` | `n` | Computes and yields `pb_four_(v)`. | `pb_four_(v)` | 155 |
+| `pb_sfixed32` | `n` | Computes and yields `pb_four_(v)`. | `pb_four_(v)` | 159 |
+| `pb_truth` | `b` | Computes and yields `if b then chr(1) else chr(0)`. | `if b then chr(1) else chr(0)` | 163 |
+| `pb_eight_` | `s` | ── numbers of 64 bits, as eight bytes, the lowest first ──────────────── | `b` | 168 |
+| `pb_flip_` | `b` | Part of the 0 is 0, everything else has to be below zero now section of this module. | `[255 - x for x in b]` | 206 |
+| `pb_minus_` | `b` | Part of the 0 is 0, everything else has to be below zero now section of this module. | `out` | 209 |
+| `pb_eight_text_` | `b` | Part of the 0 is 0, everything else has to be below zero now section of this module. | `"-" + pb_eight_text_(pb_minus_(b), false)` | 219 |
+| `pb_eight_bytes_` | `b` | Part of the 0 is 0, everything else has to be below zero now section of this module. | `out` | 245 |
+| `pb_eight_varint_` | `b` | Part of the 0 is 0, everything else has to be below zero now section of this module. | `chr(0)` | 252 |
+| `pb_int64` | `s` | Part of the 0 is 0, everything else has to be below zero now section of this module. | `pb_eight_varint_(b)` | 285 |
+| `pb_uint64` | `s` | Part of the 0 is 0, everything else has to be below zero now section of this module. | `pb_eight_varint_(b)` | 289 |
+| `pb_sint64` | `s` | Part of the 0 is 0, everything else has to be below zero now section of this module. | `pb_eight_varint_(b)` | 293 |
+| `pb_fixed64` | `s` | Part of the 0 is 0, everything else has to be below zero now section of this module. | `pb_eight_bytes_(b)` | 307 |
+| `pb_sfixed64` | `s` | Part of the 0 is 0, everything else has to be below zero now section of this module. | `pb_eight_bytes_(b)` | 311 |
+| `pb_two_to_` | `n` | ── decimals ──────────────────────────────────────────────────────────── Taken apart by calculating, as not every sdev program can look at the bits. | `out` | 318 |
+| `pb_no_number_` | `x` | "not a number" is unlike everything, or, in some programs, like everything | `true` | 331 |
+| `pb_below_zero_` | `x` | Part of the 0 is 0, everything else has to be below zero now section of this module. | `1.0 / x < 0.0` | 337 |
+| `pb_split_` | `x` | Part of the 0 is 0, everything else has to be below zero now section of this module. | `ProtoDecimal_(x, power)` | 348 |
+| `pb_double` | `x` | Part of the 0 is 0, everything else has to be below zero now section of this module. | `chr(0) + chr(0) + chr(0) + chr(0) + chr(0) + chr(0) + chr(248) + chr(127)` | 379 |
+| `pb_float` | `x` | Computes and yields `chr(0) + chr(0) + chr(192) + chr(127)`. | `chr(0) + chr(0) + chr(192) + chr(127)` | 410 |
+| `pb_joined_` | `part` | Computes and yields `if minus then part * (0.0 - 1.0) else part`. | `if minus then part * (0.0 - 1.0) else part` | 451 |
+| `pb_special_` | `none` | Computes and yields `endless - endless`. | `endless - endless` | 459 |
+| `pb_is_utf8` | `s` | ── text ──────────────────────────────────────────────────────────────── | `false` | 468 |
+| `pb_text` | `s` | Computes and yields `pb_varint_(length(s)) + s`. | `pb_varint_(length(s)) + s` | 497 |
+| `pb_bytes` | `s` | Computes and yields `pb_varint_(length(s)) + s`. | `pb_varint_(length(s)) + s` | 503 |
+| `pb_key` | `key` | ── fields ────────────────────────────────────────────────────────────── | `pb_uint32(key) ?? ""` | 508 |
+| `pb_plain` | _none_ | Left out when it is what everybody takes for granted. | `""` | 512 |
+| `pb_plain_decimal` | `key` | Computes and yields `""`. | `""` | 518 |
+| `pb_always` | _none_ | Computes and yields `pb_key(key) + write(v)`. | `pb_key(key) + write(v)` | 524 |
+| `pb_maybe` | _none_ | Computes and yields `pb_key(key) + write(x)`. | `pb_key(key) + write(x)` | 527 |
+| `pb_many` | _none_ | Computes and yields `""`. | `""` | 533 |
+| `pb_packed` | _none_ | Computes and yields `""`. | `""` | 544 |
+| `pb_inner` | _none_ | Messages inside of messages: their length, and then they themselves. | `pb_key(key) + pb_bytes(write(x))` | 555 |
+| `pb_inners` | _none_ | Computes and yields `""`. | `""` | 561 |
+| `pb_needed` | _none_ | proto2: a field that must be there | `x` | 573 |
+| `pb_low_` | `r` | ── reading ───────────────────────────────────────────────────────────── The lowest 32 bits of a number. | `out` | 582 |
+| `pb_read_eight_` | `r` | Computes and yields `b`. | `b` | 615 |
+| `pb_size_` | `r` | Computes and yields `n`. | `n` | 646 |
+| `pb_past_` | `r` | Makes sure that `n` bytes are left and goes past them; says where they began. | `at` | 655 |
+| `pb_next` | `r` | The next field, in r.key; false at the end of the message. | `false` | 665 |
+| `pb_skip` | `r` | Goes past a field nobody asked for. | `true` | 683 |
+| `pb_inside` | `r` | A reader for the message that comes next. | `ProtoReader(r.data, at, at + size, 0, r.deep + 1)` | 720 |
+| `pb_read_int32` | `r` | Computes and yields `pb_low_(r)?`. | `pb_low_(r)?` | 729 |
+| `pb_read_uint32` | `r` | Computes and yields `pb_low_(r)?`. | `pb_low_(r)?` | 732 |
+| `pb_read_sint32` | `r` | Computes and yields `if b[0] % 2 is 1 then 0 - n - 1 else n`. | `if b[0] % 2 is 1 then 0 - n - 1 else n` | 735 |
+| `pb_read_truth` | `r` | Computes and yields `sum(b) > 0`. | `sum(b) > 0` | 740 |
+| `pb_read_int64` | `r` | Computes and yields `pb_eight_text_(b, true)`. | `pb_eight_text_(b, true)` | 744 |
+| `pb_read_uint64` | `r` | Computes and yields `pb_eight_text_(b, false)`. | `pb_eight_text_(b, false)` | 748 |
+| `pb_read_sint64` | `r` | Computes and yields `pb_eight_text_(b, true)`. | `pb_eight_text_(b, true)` | 752 |
+| `pb_read_fixed32` | `r` | Computes and yields `ord(r.data, at) + ord(r.data, at + 1) * 256 + ord(r.data, at + 2) * 65536 + top * 16777216`. | `ord(r.data, at) + ord(r.data, at + 1) * 256 + ord(r.data, at + 2) * 65536 + top * 16777216` | 766 |
+| `pb_read_sfixed32` | `r` | Computes and yields `pb_read_fixed32(r)?`. | `pb_read_fixed32(r)?` | 774 |
+| `pb_fixed_eight_` | `r` | Computes and yields `[ord(r.data, at + i) for i in 0..7]`. | `[ord(r.data, at + i) for i in 0..7]` | 777 |
+| `pb_read_fixed64` | `r` | Computes and yields `pb_eight_text_(b, false)`. | `pb_eight_text_(b, false)` | 781 |
+| `pb_read_sfixed64` | `r` | Computes and yields `pb_eight_text_(b, true)`. | `pb_eight_text_(b, true)` | 785 |
+| `pb_read_double` | `r` | Computes and yields `pb_special_(part > 0.0, minus)`. | `pb_special_(part > 0.0, minus)` | 789 |
+| `pb_read_float` | `r` | Computes and yields `pb_special_(part > 0.0, minus)`. | `pb_special_(part > 0.0, minus)` | 803 |
+| `pb_read_bytes` | `r` | Computes and yields `substr(r.data, at, size)`. | `substr(r.data, at, size)` | 817 |
+| `pb_read_text` | `r` | Computes and yields `s`. | `s` | 822 |
+| `pb_unpack` | _none_ | Many values written behind one another. | `true` | 830 |
+| `pb_latest` | _none_ | A map may give a key twice: the last one counts. | `xs` | 838 |
+
+#### `lang\stdlib\v2\pyparity.sdev`
 
 SDEV Standard Library: Python-Parity Builtins, Itertools & Collections (lang/stdlib/v2/pyparity.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -21175,7 +26772,7 @@ SDEV Standard Library: Python-Parity Builtins, Itertools & Collections (lang/std
 | `py_factorial` | `n` | Computes and yields `acc`. | `acc` | 329 |
 | `py_str_hash` | `s` | Computes and yields `h`. | `h` | 339 |
 
-#### `lang/stdlib/v2/random.sdev`
+#### `lang\stdlib\v2\random.sdev`
 
 SDEV Standard Library: Random & Pseudo-RNG (v2) — authored in SDEV.
 
@@ -21188,7 +26785,7 @@ SDEV Standard Library: Random & Pseudo-RNG (v2) — authored in SDEV.
 | `rng_int_range` | `rng min_val max_val` | Computes and yields `min_val`. | `min_val` | 21 |
 | `rng_choice` | `rng xs` | Computes and yields `0`. | `0` | 30 |
 
-#### `lang/stdlib/v2/regex.sdev`
+#### `lang\stdlib\v2\regex.sdev`
 
 SDEV Standard Library: Regular Expression & Glob Engine (lang/stdlib/v2/regex.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -21211,7 +26808,81 @@ SDEV Standard Library: Regular Expression & Glob Engine (lang/stdlib/v2/regex.sd
 | `re_find_all` | `pat text` | Part of the Greedy section of this module. | `tmp` | 286 |
 | `re_replace_all` | `text pat repl` | Part of the Greedy section of this module. | `concat(out, "")` | 321 |
 
-#### `lang/stdlib/v2/sql.sdev`
+#### `lang\stdlib\v2\screen.sdev`
+
+Windows on a screen, for lang/stdlib/v2/window.sdev. Added to a program only when it uses it (not for `use`); after a change run `node scripts/embed-extended.mjs`. A screen is a stream of bytes to somebody who shows windows: 1  an X server (every Linux desktop; under Wayland through XWayland), over its socket. This file speaks the X11 protocol itself: no library is needed. 2  the helper that `sdev run` starts on Windows (src/lang-bridge/window-helper.mjs), which gets messages [size, 4 bytes | kind, 1 byte | …] and answers the same way. Both get finished pictures; sdev draws everything itself (paint.sdev). A screen s is a list: 0 its connection, 1 which of the two, 2 what came and is not read yet, 3 how far it is read, 4 the last number given to a thing, 5 what numbers begin with, 6 the root window, 7 its visual, 8 its depth, 9 the longest request, 10 for painting (GC), 11 names known to the server, 12 what keys mean, 13 how many meanings a key has, 14 the first key, 15 events not taken yet, 16 their texts, 17 how many are taken, 18 what we put into the clipboard, 19 the text of the last event taken, 20 how large things are, in percent, 21 pointer shapes, 22 a list for pixels on their way, 23 how large that is, 24 the time of the last event, 25 1 when the connection has ended, 26 how many events are in 15, 27 1 when the desktop is dark. An event is [kind, window, a, b, c, held]: 1 now a wide, b high | 2 asked to close | 3 pointer at a b | 4 button a went down at b c 5 button a went up at b c | 6 wheel turned by a across, b down, 120 is one step 7 key a (letters as in Unicode; 2000001 … below) | 8 text was typed | 9 a 1 now has the keyboard, 0 lost it | 10 the pointer left | 11 the clipboard's text | 12 paint again 13 a file was chosen, "" for none | 14 now a percent large | 15 the screen is gone 16 a reader for the blind presses thing a held: 1 shift, 2 ctrl, 4 alt, 8 the Windows or command key. Keys without a letter: 8 backspace, 9 tab, 13 enter, 27 escape, 127 delete, and 2000001 left, 2 right, 3 up, 4 down, 5 home, 6 end, 7 page up, 8 page down, 9 insert, 101 … 112 F1 … F12.
+
+51 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `_fx_sc_4` | `n` | Computes and yields `_fx_text(_fx_pk_low_first(n, 4))`. | `_fx_text(_fx_pk_low_first(n, 4))` | 32 |
+| `_fx_sc_2` | `n` | Computes and yields `_fx_text(_fx_pk_low_first(n, 2))`. | `_fx_text(_fx_pk_low_first(n, 2))` | 35 |
+| `_fx_sc_text4` | `t` | Computes and yields `_fx_text(t)`. | `_fx_text(t)` | 38 |
+| `_fx_sc_low2` | `t i` | Computes and yields `ord(t, i) + ord(t, i + 1) * 256`. | `ord(t, i) + ord(t, i + 1) * 256` | 47 |
+| `_fx_sc_low4` | `t i` | Computes and yields `ord(t, i) + ord(t, i + 1) * 256 + ord(t, i + 2) * 65536 + ord(t, i + 3) * 16777216`. | `ord(t, i) + ord(t, i + 1) * 256 + ord(t, i + 2) * 65536 + ord(t, i + 3) * 16777216` | 50 |
+| `_fx_sc_signed2` | `t i` | Computes and yields `v - 65536`. | `v - 65536` | 53 |
+| `_fx_sc_signed4` | `v` | Computes and yields `v - 2147483647 - 2147483647 - 2`. | `v - 2147483647 - 2147483647 - 2` | 61 |
+| `_fx_sc_utf8` | `c` | A letter's number in Unicode as text. | `chr(c)` | 69 |
+| `_fx_sc_connect` | `path` | ── the stream ────────────────────────────────────────────────────────── A connection to a path instead of an address. | `_fx_net_open(path, 1, 0)` | 84 |
+| `_fx_sc_send` | `s t` | Computes and yields `0`. | `0` | 109 |
+| `_fx_sc_have` | `s n until` | Waits until n bytes are there that were not read yet; 0 when that takes too long or the connection has ended. | `0` | 120 |
+| `_fx_sc_take` | `s n` | Computes and yields `t`. | `t` | 145 |
+| `_fx_sc_send_from` | `s address n` | n bytes from `address` on, straight out of memory. | `0` | 152 |
+| `_fx_sc_event` | `s kind window a b c held text` | ── events waiting to be taken ────────────────────────────────────────── | `0` | 190 |
+| `_fx_sc_next` | `s ms` | The next event, or one of kind 0 when none comes within `ms`. | `[15, 0, 0, 0, 0, 0]` | 225 |
+| `_fx_sc_more` | `s` | Has something come that can be taken at once? | `1` | 254 |
+| `_fx_sc_event_text` | `s` | Computes and yields `_fx_text(s[19])`. | `_fx_text(s[19])` | 261 |
+| `_fx_sc_surroundings` | _none_ | ── opening ───────────────────────────────────────────────────────────── | `read_file(path)` | 266 |
+| `_fx_sc_setting` | `name` | A setting from outside, "" when there is none. | `substr(p, length(name) + 1, length(p) - length(name) - 1)` | 291 |
+| `_fx_sc_trouble` | _none_ | Computes and yields `_fx_text(_fx_sc_why[0])`. | `_fx_text(_fx_sc_why[0])` | 303 |
+| `_fx_sc_open` | _none_ | The screen, or 0; _fx_sc_trouble says why. | `_fx_sc_x_open(s, display)` | 308 |
+| `_fx_sc_close` | `s` | Computes and yields `0`. | `0` | 339 |
+| `_fx_sc_be2` | `t i` | ── X11 ───────────────────────────────────────────────────────────────── | `ord(t, i) * 256 + ord(t, i + 1)` | 349 |
+| `_fx_sc_cookie` | `number` | The key to the server from ~/.Xauthority, or "". | `best` | 354 |
+| `_fx_sc_x_open` | `s display` | Computes and yields `0`. | `0` | 389 |
+| `_fx_sc_x_new` | `s` | A number for something new. | `s[5] + s[4]` | 489 |
+| `_fx_sc_x_ask` | `s req` | Sends a question and gives the whole answer, "" when it was refused. | `""` | 495 |
+| `_fx_sc_x_keys` | `s many` | Computes and yields `0`. | `0` | 517 |
+| `_fx_sc_x_sym` | `s key group shift` | What a key means with shift (1) and in the second alphabet (group 1): a keysym. | `0` | 536 |
+| `_fx_sc_x_code` | `v` | A keysym as an event's key: a letter's number in Unicode, or one of the others, 0 for keys that only change others. | `v` | 563 |
+| `_fx_sc_x_held` | `state` | What is held, from X's bits: shift 1, ctrl 4, alt 8, super 64. | `h` | 644 |
+| `_fx_sc_x_event` | `s until` | Reads what the server says next; 0 when nothing came in time. | `0` | 659 |
+| `_fx_sc_x_give` | `s t` | Somebody wants what we put into the clipboard. | `0` | 794 |
+| `_fx_sc_x_got` | `s t` | The clipboard we asked for has come, as a property of our window. | `0` | 822 |
+| `_fx_sc_x_property` | `s window property type bits data` | Computes and yields `0`. | `0` | 839 |
+| `_fx_sc_scale` | `s` | ── what window.sdev asks for ─────────────────────────────────────────── | `s[20]` | 848 |
+| `_fx_sc_dark` | `s` | Computes and yields `s[27]`. | `s[27]` | 851 |
+| `_fx_sc_window` | `s title w h quiet` | A new window; `quiet` 1 does not take the keyboard from others (for tests). | `s[4]` | 856 |
+| `_fx_sc_title` | `s window title` | Computes and yields `_fx_sc_h_send(s, 3, _fx_text(_fx_sc_4(window)) + _fx_text(title))`. | `_fx_sc_h_send(s, 3, _fx_text(_fx_sc_4(window)) + _fx_text(title))` | 878 |
+| `_fx_sc_gone` | `s window` | Computes and yields `_fx_sc_h_send(s, 4, _fx_sc_4(window))`. | `_fx_sc_h_send(s, 4, _fx_sc_4(window))` | 888 |
+| `_fx_sc_show` | `s window b x y w h` | Shows a part of a board in a window. | `0` | 897 |
+| `_fx_sc_cells_at` | `l` | Where the cells of a list lie in memory: after its size, 8 bytes natively and 4 on a virtual machine. | `c[0] + 8` | 942 |
+| `_fx_sc_pointer` | `s window shape` | The pointer over a window: 0 an arrow, 1 a hand, 2 a bar for texts, 3 across, 4 up and down. | `_fx_sc_h_send(s, 5, _fx_text(_fx_sc_4(window)) + chr(shape))` | 952 |
+| `_fx_sc_copy` | `s window text` | Computes and yields `_fx_sc_h_send(s, 6, text)`. | `_fx_sc_h_send(s, 6, text)` | 971 |
+| `_fx_sc_paste` | `s window` | Asks for the clipboard; its text comes as event 11. | `_fx_sc_h_send(s, 7, _fx_sc_4(window))` | 982 |
+| `_fx_sc_full` | `s window on` | Computes and yields `_fx_sc_h_send(s, 8, _fx_text(_fx_sc_4(window)) + chr(on))`. | `_fx_sc_h_send(s, 8, _fx_text(_fx_sc_4(window)) + chr(on))` | 991 |
+| `_fx_sc_file` | `s window what title` | Asks for a file: 0 one to open, 1 one to save to, 2 a folder. Its name comes as event 13. 0 when this screen cannot do that. | `1` | 1003 |
+| `_fx_sc_note` | `s title text` | A note at the edge of the screen. 0 when this screen cannot do that. | `1` | 1012 |
+| `_fx_sc_tell` | `s window text` | What is in the window, for a reader for the blind: a line for each thing, made in window.sdev. | `0` | 1021 |
+| `_fx_sc_h_send` | `s kind data` | ── the helper on Windows ─────────────────────────────────────────────── | `_fx_sc_send(s, _fx_text(_fx_sc_4(length(t) + 1)) + chr(kind) + t)` | 1029 |
+| `_fx_sc_h_event` | `s until` | Its messages are events already: kind, held, window, a, b, c, then a text. | `0` | 1035 |
+
+#### `lang\stdlib\v2\services.sdev`
+
+!sdev v2 SDEV Standard Library: Services (v2) — the outside world as something a program asks for, so a test can hand it a pretend one. use "lang/stdlib/v2/services.sdev" to save with name: text needs Files, Console Files.write("name.txt", name) Console.print("saved " + name) end Run normally and the real layers are used. In a test, give pretend ones: provide Files.memory, Console.quiet save("Ana") assert Files.read("name.txt") is "Ana" end
+
+5 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `read` | `path` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 18 |
+| `write` | `path` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 19 |
+| `print` | `line` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 51 |
+| `printed` | _none_ | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 52 |
+| `between` | `low` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 76 |
+
+#### `lang\stdlib\v2\sql.sdev`
 
 SDEV Standard Library: Relational SQL Primitives — authored in pure SDEV.
 
@@ -21230,7 +26901,53 @@ SDEV Standard Library: Relational SQL Primitives — authored in pure SDEV.
 | `sql_distinct` | `rows col` | Computes and yields `out`. | `out` | 116 |
 | `sql_join` | `left right left_key right_key` | Computes and yields `out`. | `out` | 133 |
 
-#### `lang/stdlib/v2/test.sdev`
+#### `lang\stdlib\v2\tar.sdev`
+
+!sdev v2 SDEV Standard Library: tar archives (v2) — many files in one, nothing packed. use "lang/stdlib/v2/tar.sdev" set box to new_tar() box.put("notes.txt", "remember the milk") write_file("all.tar.gz", gzip(box.finish())) set box to open_tar(gunzip(read_file("all.tar.gz"))?)? for each f in box.files say f"{f.name}: {f.size} bytes" end say box.read("notes.txt")? Reads what every tar writes (USTAR, PAX and GNU). An archive somebody sends cannot surprise: reading fails when a name or a link would leave the folder it is unpacked into, and for devices, pipes and files with holes.
+
+37 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `tar_state_` | _none_ | Computes and yields `TarState_([0, 0, 0, 0, 0, 0], ["", "", "", "", "", "", "", "", "", "", ""], {})`. | `TarState_([0, 0, 0, 0, 0, 0], ["", "", "", "", "", "", "", "", "", "", ""], {})` | 49 |
+| `tar_number_` | `t` | The number in a field: octal digits, or by GNU a large one in bytes. -1 when it is too large for a text here (or below zero), -2 when it is none. | `0 - 1` | 63 |
+| `tar_text_` | `t` | A text that ends at the first zero. | `substr(t, at, i)` | 100 |
+| `tar_digits_` | `t` | "123.5" as 123; -1 when that is no number. | `n` | 109 |
+| `tar_pax_` | `s` | What PAX says about the next file (first is 3) or about all (7). | _no explicit yield_ | 127 |
+| `tar_plain_` | `name` | "./a/b/" as "a/b". | `if name is "" then "." else name` | 172 |
+| `tar_link_ok_` | `name` | Would a link from `name` stay inside? It may go up only at its beginning, and not further than its own folder is deep. | `false` | 184 |
+| `tar_through_` | `links` | Does the way to `name` go through a link of this archive? | `true` | 217 |
+| `tar_next_` | `s` | Looks at what comes next in t. The place moves on. | `Over_` | 231 |
+| `tar_wait_` | `s` | Computes and yields `Wait_`. | `Wait_` | 340 |
+| `tar_head_` | `s` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 348 |
+| `open_tar` | `t` | Computes and yields `TarBox(out, places, t)`. | `TarBox(out, places, t)` | 456 |
+| `has_file` | `self, name` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 497 |
+| `read` | `self, name` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 498 |
+| `tar_find_` | `box` | When a name comes twice, the last one counts. | `i` | 525 |
+| `untarring` | _none_ | Computes and yields `Untarring(tar_state_())`. | `Untarring(tar_state_())` | 555 |
+| `add` | `self, piece` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 559 |
+| `finish` | `self returns list of TarPart fails TarError` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 560 |
+| `tar_parts_` | `s` | Computes and yields `all_`. | `all_` | 572 |
+| `new_tar` | _none_ | Computes and yields `NewTar(_fx_pk_new_texts(), [0, 0, 0, 0])`. | `NewTar(_fx_pk_new_texts(), [0, 0, 0, 0])` | 618 |
+| `new_gnu_tar` | _none_ | Long names as GNU writes them, for programs that do not know PAX. | `NewTar(_fx_pk_new_texts(), [0, 0, 0, 1])` | 622 |
+| `put` | `self, name` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 627 |
+| `put_file` | `self, file` | The same, saying more: put_file(TarFile("run.sh", mode: 493), script) | _no explicit yield_ | 629 |
+| `folder` | `self, name` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 630 |
+| `link` | `self, name` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 631 |
+| `begin` | `self, file` | A large file in pieces: begin(TarFile("big", size: n)), then add until all n are there. | _no explicit yield_ | 633 |
+| `take` | `self returns text` | What was written since the last time, to send it on. | _no explicit yield_ | 636 |
+| `tar_ready_` | `box` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 687 |
+| `tar_zeros_` | `n` | Computes and yields `substr(t, 0, n)`. | `substr(t, 0, n)` | 696 |
+| `tar_field_` | `t` | Computes and yields `if length(t) < size then t + tar_zeros_(size - length(t)) else t`. | `if length(t) < size then t + tar_zeros_(size - length(t)) else t` | 703 |
+| `tar_octal_` | `n` | Computes and yields `t`. | `t` | 706 |
+| `tar_ascii_` | `t` | Computes and yields `false`. | `false` | 714 |
+| `tar_pax_line_` | `key` | One line of PAX, which begins with its own length. | `f"{n} " + key + "=" + value + chr(10)` | 725 |
+| `tar_block_` | `name` | Computes and yields `a + tar_octal_(sum_, 6) + chr(0) + " " + b`. | `a + tar_octal_(sum_, 6) + chr(0) + " " + b` | 731 |
+| `tar_extra_` | `name` | Something about the next file, as a file of its own. | `tar_block_(name, 420, length(t), 0, kind, "", "", gnu) + t + tar_fill_(length(t))` | 753 |
+| `tar_fill_` | `n` | Computes and yields `if n % 512 is 0 then "" else tar_zeros_(512 - n % 512)`. | `if n % 512 is 0 then "" else tar_zeros_(512 - n % 512)` | 756 |
+| `tar_write_head_` | `f` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 760 |
+
+#### `lang\stdlib\v2\test.sdev`
 
 SDEV Standard Library: Test Runner Harness (v2) — authored in SDEV.
 
@@ -21244,7 +26961,7 @@ SDEV Standard Library: Test Runner Harness (v2) — authored in SDEV.
 | `assert_true` | `ts cond msg` | Computes and yields `ts`. | `ts` | 21 |
 | `test_summary` | `ts` | Computes and yields `tk_report(concat(ts, ""))`. | `tk_report(concat(ts, ""))` | 26 |
 
-#### `lang/stdlib/v2/text.sdev`
+#### `lang\stdlib\v2\text.sdev`
 
 SDEV Standard Library: Text & Strings (v2) — authored in SDEV.
 
@@ -21271,7 +26988,7 @@ SDEV Standard Library: Text & Strings (v2) — authored in SDEV.
 | `shatter` | `s delim` | Computes and yields `text_split(s, delim)`. | `text_split(s, delim)` | 109 |
 | `weave` | `list delim` | Computes and yields `text_join(list, delim)`. | `text_join(list, delim)` | 113 |
 
-#### `lang/stdlib/v2/time.sdev`
+#### `lang\stdlib\v2\time.sdev`
 
 SDEV Standard Library: Time & Calendar (v2) — authored in SDEV.
 
@@ -21283,7 +27000,136 @@ SDEV Standard Library: Time & Calendar (v2) — authored in SDEV.
 | `time_days_in_month` | `year month` | Computes and yields `29`. | `29` | 16 |
 | `time_format_duration_ms` | `ms` | Computes and yields `h_str + ":" + m_str + ":" + s_str`. | `h_str + ":" + m_str + ":" + s_str` | 38 |
 
-#### `lang/stdlib/v2/tome.sdev`
+#### `lang\stdlib\v2\tls.sdev`
+
+!sdev v2 Secure connections (TLS 1.3 and 1.2) for native programs, which have no system library to ask. A program that opens connections gets this file from src/lang-bridge/native/codegen-x64.mjs; after a change run `node scripts/embed-extended.mjs`. Virtual machines leave secure connections to the program that runs them (src/lang-bridge/net-host.mjs). Rules for changes here: - Nothing may depend on a secret except arithmetic: no `if`, no `while`, no place in a list. Compare and choose with masks (0 or all ones). - Names called p, from_, to_ … are raw addresses: p[i] is the word (8 bytes) i from there, and nobody checks the end. Everything that comes from outside is read with `_tls_take` and `_tls_part`, which do. - `_and _or _xor _shl _shr` work on 64 bits; `_shr` fills with zeros. Written numbers have 32 bits, so longer ones are put together below. - Functions called `_tls_…` get quicker code from the compiler. - Memory is never given back: scratch space comes from `z`, which belongs to the connection and is used again by the next one. Places in `z` (in words): 0 hashes | 128 HMAC | 256 a block of key stream | 272 AES | 280 ChaCha | 300 Poly1305 and GHASH | 328 nonce, extra data | 340 digests | 400 long multiplication | 699 how much of the rest is taken | 700-4095 `_tls_room`.
+
+120 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `_tls_at` | `t` | The address of a text, and a text or list of `n` bytes, all 0. | `_xor(t, 0)` | 28 |
+| `_tls_new` | `n` | Part of the Memory is never given back: scratch space comes from `z`, which belongs to the section of this module. | `p` | 32 |
+| `_tls_byte` | `p i` | Part of the Memory is never given back: scratch space comes from `z`, which belongs to the section of this module. | `_and(q[0], 255)` | 39 |
+| `_tls_put` | `p i v` | Changes one byte; the seven after it must belong to the same place. | `0` | 45 |
+| `_tls_put_number` | `p i v n` | A number of `n` bytes, the highest first. | `0` | 52 |
+| `_tls_copy` | `to_ from_ n` | Part of the Memory is never given back: scratch space comes from `z`, which belongs to the section of this module. | `0` | 61 |
+| `_tls_clear` | `p words` | Part of the Memory is never given back: scratch space comes from `z`, which belongs to the section of this module. | `0` | 80 |
+| `_tls_same` | `a b n` | 1 when `n` bytes are the same, without telling where they differ. | `_shr(d - 1, 63)` | 90 |
+| `_tls_from_text` | `to_ t n` | Copies a text into raw memory, byte by byte, so nothing after it is read. | `n` | 101 |
+| `_tls_hex` | `t` | Part of the Memory is never given back: scratch space comes from `z`, which belongs to the section of this module. | `p` | 111 |
+| `_tls_turn` | `v` | The bytes of a word in the opposite order. | `_or(_shl(v, 32), _shr(v, 32))` | 130 |
+| `_tls_words` | `t` | Part of the Memory is never given back: scratch space comes from `z`, which belongs to the section of this module. | `p` | 136 |
+| `_tls_room` | `z n` | Part of the Memory is never given back: scratch space comes from `z`, which belongs to the section of this module. | `p` | 147 |
+| `_tls_sha256` | `s p z` | Part of the Memory is never given back: scratch space comes from `z`, which belongs to the section of this module. | `0` | 164 |
+| `_tls_sha512` | `s p z` | Computes and yields `0`. | `0` | 224 |
+| `_tls_sha` | `size p n out z` | The digest of `n` bytes; `size` is 32, 48 or 64 bytes. | `0` | 275 |
+| `_tls_hmac` | `size key kn p n out z` | HMAC of at most 800 bytes; the key is not longer than a block. | `0` | 337 |
+| `_tls_quarter` | `x i j k l` | Computes and yields `0`. | `0` | 372 |
+| `_tls_chacha` | `key nonce count z` | 64 bytes of key stream at z + 2048. `key` holds eight words of 32 bits, `nonce` 12 bytes. | `0` | 399 |
+| `_tls_poly_start` | `s key` | Computes and yields `0`. | `0` | 451 |
+| `_tls_poly` | `s p n` | Adds `n` bytes, filled up with zeros to whole blocks of 16. | `0` | 475 |
+| `_tls_poly_end` | `s out` | Computes and yields `0`. | `0` | 528 |
+| `_tls_repeat` | `v` | Computes and yields `_or(v, _shl(v, 32))`. | `_or(v, _shl(v, 32))` | 571 |
+| `_tls_bits` | `q` | bits <-> bytes inside each word | `0` | 592 |
+| `_tls_bytes` | `q` | bytes <-> words | `0` | 608 |
+| `_tls_box` | `q` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 637 |
+| `_tls_rows` | `q` | Computes and yields `0`. | `0` | 772 |
+| `_tls_mix` | `q key` | Mixes the columns and adds the round key. | `0` | 785 |
+| `_tls_aes` | `keys rounds q` | Encrypts the 64 bytes at `q`. | `0` | 807 |
+| `_tls_aes_keys` | `keys key n z` | Round keys from a key of 16 or 32 bytes; answers how many rounds there are. | `rounds` | 836 |
+| `_tls_clmul` | `x y` | Computes and yields `_or(_or(a, b), _or(c, d))`. | `_or(_or(a, b), _or(c, d))` | 897 |
+| `_tls_mirror` | `v` | All 64 bits in the opposite order. | `_tls_turn(v)` | 916 |
+| `_tls_ghash` | `h y p n` | h: [0, 1 the key, low half first \| 2 both \| 3, 4, 5 the same mirrored]; the sum is y[0] (low) and y[1]. | `0` | 925 |
+| `_tls_key` | `d kind key iv z` | Computes and yields `0`. | `0` | 981 |
+| `_tls_nonce` | `d z` | The nonce of the next record, at z + 2624. | `o` | 1007 |
+| `_tls_stream` | `d nonce p n z` | Encrypts or decrypts `n` bytes in place, from block 1 (ChaCha20) or 2 (AES) on. | `0` | 1018 |
+| `_tls_tag` | `d nonce p n extra an z` | The tag of `n` encrypted bytes and `an` bytes that are only signed, at z + 2592. | `tag` | 1061 |
+| `_tls_seal` | `d nonce p n extra an z` | Encrypts in place; the tag (16 bytes) follows. | `n + 16` | 1093 |
+| `_tls_unseal` | `d nonce p n extra an z` | Decrypts `n` bytes, tag included. How long the text is, or -1 when somebody changed it. | `0 - 1` | 1101 |
+| `_tls_limbs` | `d p n k` | Computes and yields `0`. | `0` | 1119 |
+| `_tls_unlimbs` | `a k p n` | Computes and yields `0`. | `0` | 1137 |
+| `_tls_once` | `d t f` | d = t, or t minus the field's number when t is not below it. t has k + 1 pieces. | `0` | 1158 |
+| `_tls_mul` | `d a b f z` | Computes and yields `_tls_once(d, t, f)`. | `_tls_once(d, t, f)` | 1180 |
+| `_tls_add` | `d a b f z` | Computes and yields `_tls_once(d, t, f)`. | `_tls_once(d, t, f)` | 1209 |
+| `_tls_sub` | `d a b f z` | Computes and yields `_tls_once(d, t, f)`. | `_tls_once(d, t, f)` | 1224 |
+| `_tls_less` | `a b k` | 1 when a < b | `c` | 1241 |
+| `_tls_zero` | `a k` | 1 when a is 0 | `_shr(v - 1, 63)` | 1252 |
+| `_tls_equal` | `a b k` | Computes and yields `_shr(v - 1, 63)`. | `_shr(v - 1, 63)` | 1262 |
+| `_tls_move` | `d a k` | Computes and yields `0`. | `0` | 1272 |
+| `_tls_field` | `p n z` | A field from the bytes of an odd number whose first byte is not 0. | `f` | 1282 |
+| `_tls_power` | `d a e n f z` | d = a^e; the exponent (bytes) is no secret. `a` is multiplied by R, and so is d. | `0` | 1334 |
+| `_tls_swap` | `a b k mask` | Computes and yields `0`. | `0` | 1362 |
+| `_tls_x25519` | `out secret point z` | out = secret * point, 32 bytes each. 0 when the answer is 0, which only a dishonest point gives. | _no explicit yield_ | 1375 |
+| `_tls_curve` | `size z` | Computes and yields `c`. | `c` | 1474 |
+| `_tls_point` | `c p z` | A point from its two numbers, or 0 when it is not on the curve. | `0` | 1496 |
+| `_tls_sum` | `r p q c z` | r = p + q for any two points, equal ones and zero included (Renes, Costello and Batina, algorithm 4). | `0` | 1528 |
+| `_tls_times` | `out secret point c z` | The first number of secret * point as bytes. The secret is below the order. | `0` | 1589 |
+| `_tls_flat` | `out r c z` | X / Z and Y / Z as bytes | `0` | 1619 |
+| `_tls_ecdsa` | `c point r s digest dn z` | 1 when (r, s), two numbers in bytes, signs the digest for the public `point`. | `0` | 1643 |
+| `_tls_rsa` | `out m n e s sn z` | signature^e as `n` bytes at `out`; 0 when the key or signature cannot be right. | `0` | 1728 |
+| `_tls_rsa_old` | `m n e s sn digest size z` | The older way to pad (PKCS #1 v1.5): there is one right answer, so compare all. | `fine` | 1770 |
+| `_tls_rsa_pss` | `m n e s sn digest size z` | The newer one (PSS), with a salt as long as the digest. | `fine` | 1800 |
+| `_tls_reader` | `at n z` | Computes and yields `r`. | `r` | 1854 |
+| `_tls_left` | `r` | Computes and yields `r[1] - r[0]`. | `r[1] - r[0]` | 1861 |
+| `_tls_take` | `r n z` | A number of up to 4 bytes. | `0` | 1866 |
+| `_tls_next` | `r n z` | A reader for the next n bytes, which `r` skips. | `_tls_reader(r[1], 0, z)` | 1884 |
+| `_tls_part` | `r n z` | The same for a part whose length stands before it in `n` bytes. | `_tls_next(r, size, z)` | 1896 |
+| `_tls_tagged` | `r` | The kind of the next thing, -1 at the end. | `0 - 1` | 1904 |
+| `_tls_der` | `r kind z` | A reader for the next thing, which must be of this kind. | `_tls_next(r, n, z)` | 1912 |
+| `_tls_is` | `r p n` | 1 when the reader holds exactly these bytes. | `0` | 1931 |
+| `_tls_date` | `r z` | Seconds since 1970 of a certificate's date. | `0` | 1948 |
+| `_tls_sign_kind` | `r z` | The digest size a signature uses, plus 100 for RSA and 200 for ECDSA; 0 unknown. | `100 + 32 + (v - 11) * 16` | 2001 |
+| `_tls_certificate` | `x at n z` | A certificate `x`: [0 its signed part, 1 how long \| 2, 3 who vouches for it \| 4, 5 who it is for \| 6 its key: 0 unknown, 1 RSA, 2 P-256, 3 P-384 \| 7, 8 the key \| 9 the exponent \| 10 how it is signed \| 11, 12 the signature \| 13, 14 from when until when \| 15 may vouch for others \| 16 over how many steps, -1 any \| 17 what the key is for, -1 not said \| 18 good for servers \| 19, 20 names \| 21 has a rule we do not know \| 22, 23 limits on names \| 24 version \| 25, 26 all of it]. Answers 1, or 0 when it cannot be read. | _no explicit yield_ | 2026 |
+| `_tls_public` | `x r z` | Computes and yields `0`. | `0` | 2096 |
+| `_tls_extension` | `x r z` | Computes and yields `0`. | `0` | 2140 |
+| `_tls_small` | `b` | Computes and yields `b + 32`. | `b + 32` | 2212 |
+| `_tls_ends` | `who p n` | 1 when the last n bytes of the name are these, whatever the case. | `0` | 2220 |
+| `_tls_named` | `x who z` | 1 when the certificate names who we look for. "*" stands for one first part. | `1` | 2236 |
+| `_tls_allowed` | `x who z` | 1 when the limits of `x` allow the name we look for. A kind of limit we do not know counts as broken. | `1` | 2280 |
+| `_tls_signed` | `x kind p n s sn z` | 1 when the key of `x` made this signature over n bytes at p. `kind` is 100, 200 or 300 (RSA the older way, ECDSA, RSA the newer way) plus the digest size. | `0` | 2349 |
+| `_tls_letter` | `b` | Computes and yields `b - 65`. | `b - 65` | 2403 |
+| `_tls_load` | `z` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 2422 |
+| `_tls_doubt` | `z why` | Why a certificate is not trusted; the first reason found is the one to tell. | `0` | 2496 |
+| `_tls_in_time` | `x z now` | Computes and yields `_tls_doubt(z, 2)`. | `_tls_doubt(z, 2)` | 2503 |
+| `_tls_vouches` | `up x under who now z` | 1 when `up` may vouch for `x`, below which there are `under` others, and did. | `0` | 2514 |
+| `_tls_climb` | `x under sent count used who now z` | Looks for a way from `x` to a certificate this computer trusts, over those in `sent` (27 words each) not yet in `used`. | `1` | 2548 |
+| `_tls_judge` | `sent count who now z` | 0 when the first of the `count` certificates in `sent` is the server's and can be trusted, or why not. | `7` | 2587 |
+| `_tls_reason` | `why` | Computes and yields `"it is out of date"`. | `"it is out of date"` | 2612 |
+| `_tls_room_for` | `c` | Computes and yields `s`. | `s` | 2655 |
+| `_tls_random` | `p n` | Computes and yields `0`. | `0` | 2677 |
+| `_tls_label` | `out secret size label about an n z` | HKDF-Expand-Label: `n` bytes made from a secret, a word and a digest. | `0` | 2693 |
+| `_tls_from_secret` | `s d secret z` | Both keys from the two secrets of TLS 1.3. | `0` | 2710 |
+| `_tls_so_far` | `s n out z` | The digest of the first n bytes of the messages. | `_tls_sha(s[9], s[3], n, out, z)` | 2725 |
+| `_tls_prf` | `out n secret sn size label seed z` | The pseudorandom function of TLS 1.2; the `seed` bytes of the seed stand at word 480 of z. | `0` | 2731 |
+| `_tls_wrap` | `s kind p n z` | Makes a record of at most 16384 bytes; answers how long it is. | `n + 5` | 2752 |
+| `_tls_send` | `c s h kind p n z` | Computes and yields `0`. | `0` | 2795 |
+| `_tls_fail` | `c s h number why` | Tells the other side what went wrong (its number in TLS) and gives up. | `0` | 2808 |
+| `_tls_alert` | `n` | Computes and yields `"it knows no cipher that we know"`. | `"it knows no cipher that we know"` | 2821 |
+| `_tls_fill` | `c s h n until` | Reads until n bytes of the record are there. 0 at the end, after an error, or when it is too late; what came stays and the next call goes on from there. | `0` | 2839 |
+| `_tls_record` | `c s h until` | The next record: its kind, with the text at s[20] and its length in s[19]. 0 when there is none; `_fx_net_why` is "" when the other side ended it properly. | `0` | 2869 |
+| `_tls_keep` | `c s h` | Adds the record's text to the messages. | `_tls_fail(c, s, h, 50, "its messages are too long")` | 2972 |
+| `_tls_whole` | `s` | The kind of the next message when all of it is there, or -1. It begins at s[21], with 4 bytes that say what it is; s[22] is how long the rest is. | `0 - 1` | 2983 |
+| `_tls_message` | `c s h until` | The next message of the handshake; 300: from now on it is secret (TLS 1.2). -1 after an error. | `0 - 1` | 3000 |
+| `_tls_why` | `c` | Computes and yields `_fx_text(texts[0])`. | `_fx_text(texts[0])` | 3027 |
+| `_tls_say` | `c s h n z` | Sends a message of ours, which stands after the others already. | `_tls_send(c, s, h, 22, p, n, z)` | 3033 |
+| `_tls_hello` | `s who cookie cn z` | Our first message. `cookie` is what the other side wants to hear again. | `at` | 3051 |
+| `_tls_chosen` | `who v z` | What they chose of the two versions of HTTP we offered: 2, 1, or 0 when it is neither. | `0` | 3108 |
+| `_tls_our_share` | `s out z` | Makes a new secret for the group and writes the public half. | `32` | 3130 |
+| `_tls_shared` | `s group r out z` | What both sides know now, from the other one's public half: how many bytes it is, or 0 when that is not one. | `0` | 3160 |
+| `_tls_choose` | `s suite` | Computes and yields `s[10] > 0 and (s[58] is 0) is (s[8] is 772)`. | `s[10] > 0 and (s[58] is 0) is (s[8] is 772)` | 3196 |
+| `_tls_scheme` | `s number key` | How a signature is made, from its number in TLS and the kind of key; 0 when that does not fit. | `332 + (number - 2052) * 16` | 3221 |
+| `_tls_check` | `c s h r who z` | Reads the certificates from `r` and checks them. | `_tls_fail(c, s, h, 42, "its certificate cannot be trusted (" + _tls_reason(9) + ")")` | 3241 |
+| `_tls_shake` | `c s h who until z` | Shakes hands. 1 when everything after this is secret and from who we meant. | `0` | 3290 |
+| `_tls_shake_new` | `c s h who key kn until z` | The rest of TLS 1.3. | `_tls_fail(c, s, h, 10, order)` | 3476 |
+| `_tls_shake_old` | `c s h who longer until z` | The rest of TLS 1.2. | `0` | 3630 |
+| `_fx_tls_open` | `c h host until` | Makes the open connection `h` a secure one. Look at `_fx_net_why` afterwards. | `0` | 3785 |
+| `_tls_later` | `c s h` | Messages that come later: new keys, and tickets we do not use. | `0` | 3832 |
+| `_fx_tls_read` | `c h until` | The next bytes, at most 16384; "" as `_fx_net_read` has it. | `""` | 3871 |
+| `_fx_tls_write` | `c h t at` | Sends the whole text; at[0] counts what is on its way. The caller sees to it that nobody else writes. | `0` | 3921 |
+| `_fx_tls_end` | `c h` | Says goodbye without waiting and forgets the keys. The socket is still open and nobody uses it. | `0` | 3954 |
+
+#### `lang\stdlib\v2\tome.sdev`
 
 SDEV Standard Library: Tomes & Mappings (v2) — authored in SDEV.
 
@@ -21302,7 +27148,7 @@ SDEV Standard Library: Tomes & Mappings (v2) — authored in SDEV.
 | `inscribe` | `t key val` | SDEV v1 Compatibility Aliases | `tome_put_kv(t, key, val)` | 71 |
 | `unscroll` | `t key` | Computes and yields `tome_get_or(t, key, "")`. | `tome_get_or(t, key, "")` | 75 |
 
-#### `lang/stdlib/v2/turtle.sdev`
+#### `lang\stdlib\v2\turtle.sdev`
 
 SDEV Standard Library: Turtle Vector Graphics Engine (lang/stdlib/v2/turtle.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -21333,7 +27179,7 @@ SDEV Standard Library: Turtle Vector Graphics Engine (lang/stdlib/v2/turtle.sdev
 | `turtle_step_pos` | `x y angle_deg dist` | Computes and yields `[nx, ny]`. | `[nx, ny]` | 161 |
 | `turtle_circle_steps` | `x y angle_deg radius steps` | Computes and yields `[cx, cy, ca, segs]`. | `[cx, cy, ca, segs]` | 168 |
 
-#### `lang/stdlib/v2/types.sdev`
+#### `lang\stdlib\v2\types.sdev`
 
 SDEV Standard Library: Types & Coercions (v2) — authored in SDEV.
 
@@ -21346,7 +27192,7 @@ SDEV Standard Library: Types & Coercions (v2) — authored in SDEV.
 | `types_to_int_or` | `s fallback` | Computes and yields `fallback`. | `fallback` | 17 |
 | `types_to_bool` | `v` | Computes and yields `0`. | `0` | 46 |
 
-#### `lang/stdlib/v2/ui.sdev`
+#### `lang\stdlib\v2\ui.sdev`
 
 SDEV Standard Library: Declarative UI & Window Toolkit (lang/stdlib/v2/ui.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -21381,19 +27227,314 @@ SDEV Standard Library: Declarative UI & Window Toolkit (lang/stdlib/v2/ui.sdev) 
 | `ui_has_key` | `key_str` | Computes and yields `1`. | `1` | 176 |
 | `ui_resolve_bind` | `raw_str` | Computes and yields `[1, k, ui_get(k)]`. | `[1, k, ui_get(k)]` | 189 |
 
-#### `lang/stdlib/v2/web.sdev`
+#### `lang\stdlib\v2\vector.sdev`
+
+!sdev v2 SDEV Standard Library: calculating with whole lists (v2) use "lang/stdlib/v2/vector.sdev" set prices to [2.5, 4.0, 1.25] set counts to [2.0, 1.0, 4.0] say prices.times(counts)          [5, 4, 5] say prices.dot(counts)            14 prices.scale(1.2)                 changes prices itself For lists of decimals and lists of numbers. The processor takes several items at a time where it can (native programs), and one loop inside the machine does it elsewhere, so this is much faster than a loop of one's own. Every engine gives the same answer to the last digit: decimals are added in one fixed order (sdev_lanes in runtime.s says which).
+
+18 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `plus` | `self other` | a new list, item by item: self + other, - , *, / and the lower or higher of the two | _no explicit yield_ | 18 |
+| `minus` | `self other` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 19 |
+| `times` | `self other` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 20 |
+| `over` | `self other` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 21 |
+| `lower` | `self other` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 22 |
+| `higher` | `self other` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 23 |
+| `plus_each` | `self k` | a new list: every item + k, every item * k | _no explicit yield_ | 25 |
+| `times_each` | `self k` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 26 |
+| `total` | `self returns One` | one number out of the whole list; dot is the sum of the products | _no explicit yield_ | 28 |
+| `dot` | `self other` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 29 |
+| `lowest` | `self returns One` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 30 |
+| `highest` | `self returns One` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 31 |
+| `add` | `self other` | these change the list itself and take no new memory natively | _no explicit yield_ | 33 |
+| `add_times` | `self other` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 34 |
+| `scale` | `self k` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 35 |
+| `fill` | `self k` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 36 |
+| `_vec_same` | `n` | Computes and yields `n`. | `n` | 39 |
+| `_vec_some` | `n` | Computes and yields `n`. | `n` | 45 |
+
+#### `lang\stdlib\v2\web.sdev`
 
 SDEV Standard Library: Website Building Toolkit (lang/stdlib/v2/web.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/stdlib/webgpu.sdev`
+#### `lang\stdlib\v2\websocket.sdev`
 
-lang/stdlib/webgpu.sdev Milestone 10 — WebGPU acceleration for the browser IDE Provides a thin, sdev-native wrapper over the host's WebGPU bindings. The runtime exposes a handful of host calls (`__wgpu_*`) that the browser build implements through `navigator.gpu`. On Node/native builds without a GPU adapter, every entry point falls back to the pure-sdev CPU tensor kernels so user code stays portable. This module is written entirely in sdev and is compiled by the self-hosted compiler like the rest of the stdlib.
+!sdev v2 SDEV Standard Library: WebSockets (v2) — both sides send whenever they like. use "lang/stdlib/v2/websocket.sdev" to echo with s: Socket while s.receive() is Some message s.send("you said " + message) end end serve(8080, [on_socket("/echo", echo)]) set s to open_socket("ws://localhost:8080/echo")? A socket may be handed to other tasks: one can receive while others send.
 
-_No top-level functions — this file is a script or data module._
+23 functions.
 
-#### `lang/studio/time_travel.sdev`
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `nibble_xor` | _none_ | ── SHA-1 and base64, for the greeting ────────────────────────────────── Whole numbers may be 32 or 64 bits wide here, so a word is kept as two halves. | `out` | 25 |
+| `byte_xor` | `a` | Computes and yields `XOR_[a / 16 * 16 + b / 16] * 16 + XOR_[a % 16 * 16 + b % 16]`. | `XOR_[a / 16 * 16 + b / 16] * 16 + XOR_[a % 16 * 16 + b % 16]` | 44 |
+| `half_xor` | `a` | Computes and yields `byte_xor(a / 256, b / 256) * 256 + byte_xor(a % 256, b % 256)`. | `byte_xor(a / 256, b / 256) * 256 + byte_xor(a % 256, b % 256)` | 47 |
+| `half_and` | `a` | Computes and yields `(a + b - half_xor(a, b)) / 2`. | `(a + b - half_xor(a, b)) / 2` | 50 |
+| `word_xor` | `a` | Computes and yields `Word_(half_xor(a.hi, b.hi), half_xor(a.lo, b.lo))`. | `Word_(half_xor(a.hi, b.hi), half_xor(a.lo, b.lo))` | 58 |
+| `word_and` | `a` | Computes and yields `Word_(half_and(a.hi, b.hi), half_and(a.lo, b.lo))`. | `Word_(half_and(a.hi, b.hi), half_and(a.lo, b.lo))` | 61 |
+| `word_add` | `a` | Computes and yields `Word_((a.hi + b.hi + lo / 65536) % 65536, lo % 65536)`. | `Word_((a.hi + b.hi + lo / 65536) % 65536, lo % 65536)` | 64 |
+| `word_turn` | `a` | Computes and yields `word_turn(Word_(a.lo, a.hi), by - 16)`. | `word_turn(Word_(a.lo, a.hi), by - 16)` | 68 |
+| `sha1` | `message` | Computes and yields `out`. | `out` | 80 |
+| `base64` | `s` | Computes and yields `out`. | `out` | 133 |
+| `accept_key` | `key` | Computes and yields `base64(sha1(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))`. | `base64(sha1(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))` | 154 |
+| `scramble` | `s` | Computes and yields `join(pieces, "")`. | `join(pieces, "")` | 160 |
+| `frame` | `kind` | Computes and yields `head + data`. | `head + data` | 183 |
+| `read_frame` | `s` | Computes and yields `Frame_(a >= 128, kind, data)`. | `Frame_(a >= 128, kind, data)` | 208 |
+| `read_message` | `s` | Computes and yields `None`. | `None` | 254 |
+| `send` | `self, message` | false once the other side is gone | _no explicit yield_ | 286 |
+| `send_bytes` | `self, data` | the same for bytes that are not text, such as a picture | _no explicit yield_ | 288 |
+| `receive` | `self returns maybe text` | the next message; None once the conversation is over | _no explicit yield_ | 290 |
+| `close` | `self` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 291 |
+| `on_socket` | `pattern` | ── both ends ─────────────────────────────────────────────────────────── `talk` gets the open socket; the conversation is over when it returns. | `on_get(pattern, r => accept_socket(r, talk))` | 324 |
+| `accept_socket` | `r` | The answer to a request that wants to become a socket, for a handler that looks at the request first. | `Response(426, no.headers + [Header("Upgrade", "websocket"), Header("Sec-WebSocket-Version"` | 330 |
+| `converse` | `wire` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 339 |
+| `open_socket` | `address` | Computes and yields `Socket(got.wire, true)`. | `Socket(got.wire, true)` | 345 |
+
+#### `lang\stdlib\v2\window.sdev`
+
+!sdev v2 SDEV Standard Library: windows (v2) — buttons, fields, lists, menus, dialogs and drawings in windows of their own. use "lang/stdlib/v2/window.sdev" record Counter count is number or 0 end to draw with ui: Ui, s: Counter ui.pad(24, 24).gap(12).column() ui.label(f"Clicked {s.count} times") if ui.button("Add one") set s.count += 1 end ui.done() end run_window("Counter", 320, 160, Counter(), draw) `draw` is called again after everything the user does and draws all of the window; a control answers at once what was done with it. How something looks is said right before it: `ui.width(200).button("Save")`. Sizes are points: pixels at 100 percent. Under `sdev run` on Windows and Linux, and in native Linux programs. sdev draws everything itself (interface.sdev, paint.sdev); screen.sdev talks to the screen.
+
+146 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `window` | `title` | Computes and yields `Window(title, wide, high, draw)`. | `Window(title, wide, high, draw)` | 38 |
+| `icon_` | `name` | Icons are letters; these are their names. | `signs[i]` | 50 |
+| `width` | `self points` | ── how the next thing looks ── | _no explicit yield_ | 63 |
+| `height` | `self points` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 64 |
+| `fill` | `self returns Self` | takes the width (height) that is left; of several, each its share | _no explicit yield_ | 66 |
+| `fill_down` | `self returns Self` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 67 |
+| `share` | `self part` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 68 |
+| `hug` | `self returns Self` | only as wide as its content | _no explicit yield_ | 70 |
+| `percent` | `self of_width` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 71 |
+| `at_least` | `self points` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 72 |
+| `at_most` | `self points` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 73 |
+| `pad` | `self x` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 74 |
+| `gap` | `self points` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 75 |
+| `align` | `self how` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 76 |
+| `spread` | `self how` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 77 |
+| `back` | `self colour` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 78 |
+| `hover` | `self colour` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 79 |
+| `ink` | `self colour` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 80 |
+| `border` | `self colour` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 81 |
+| `round` | `self points` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 82 |
+| `size` | `self points` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 83 |
+| `face` | `self which` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 84 |
+| `bold` | `self returns Self` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 85 |
+| `mono` | `self returns Self` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 86 |
+| `dim` | `self returns Self` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 87 |
+| `lines` | `self most` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 88 |
+| `disabled` | `self off` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 89 |
+| `shadow` | `self returns Self` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 90 |
+| `seen` | `self percent` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 91 |
+| `clip` | `self returns Self` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 92 |
+| `appear` | `self ms` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 93 |
+| `key` | `self name` | what it is called from pass to pass; for things in lists that come and go | _no explicit yield_ | 95 |
+| `column` | `self` | ── boxes; each needs done() ── | _no explicit yield_ | 98 |
+| `row` | `self` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 99 |
+| `stack` | `self` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 100 |
+| `scroll` | `self` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 101 |
+| `card` | `self` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 102 |
+| `grid` | `self columns` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 103 |
+| `columns` | `self widths` | widths in points, 0 shares what is left | _no explicit yield_ | 105 |
+| `done` | `self` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 106 |
+| `clicked` | `self returns truth` | was the box that is open now pressed? | _no explicit yield_ | 108 |
+| `hovered` | `self returns truth` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 109 |
+| `label` | `self t` | ── to look at ── | _no explicit yield_ | 112 |
+| `heading` | `self t` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 113 |
+| `icon` | `self name` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 114 |
+| `space` | `self points` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 115 |
+| `push` | `self` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 116 |
+| `divider` | `self` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 117 |
+| `badge` | `self t` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 118 |
+| `avatar` | `self name` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 119 |
+| `image` | `self p` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 120 |
+| `canvas` | `self w` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 121 |
+| `progress` | `self part` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 122 |
+| `spinner` | `self` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 123 |
+| `skeleton` | `self w` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 124 |
+| `button` | `self label` | ── to use ── | _no explicit yield_ | 127 |
+| `main_button` | `self label` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 128 |
+| `danger_button` | `self label` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 129 |
+| `quiet_button` | `self label` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 130 |
+| `link` | `self label` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 131 |
+| `switch` | `self label` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 132 |
+| `check` | `self label` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 133 |
+| `radio` | `self label` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 134 |
+| `choice` | `self names` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 135 |
+| `slider` | `self label` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 136 |
+| `segments` | `self names` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 137 |
+| `tabs` | `self names` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 138 |
+| `pick` | `self label` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 139 |
+| `menu` | `self label` | the line that was taken, -1 for none | _no explicit yield_ | 141 |
+| `right_menu` | `self names` | the same, at the pointer, when the thing before is pressed with the right button | _no explicit yield_ | 143 |
+| `field` | `self label` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 144 |
+| `secret` | `self label` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 145 |
+| `editor` | `self label` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 146 |
+| `submitted` | `self returns truth` | was Enter pressed in the field before? | _no explicit yield_ | 148 |
+| `section` | `self title` | open? Then its content follows, and done() | _no explicit yield_ | 150 |
+| `popover` | `self label` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 151 |
+| `close_popovers` | `self` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 152 |
+| `dialog` | `self title` | A dialog, until the program does not draw it any more. True when the user wants out. | _no explicit yield_ | 154 |
+| `drawer` | `self title` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 155 |
+| `tip` | `self t` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 156 |
+| `toast` | `self t` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 157 |
+| `good_toast` | `self t` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 158 |
+| `bad_toast` | `self t` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 159 |
+| `list` | `self many` | a long list; draw only the lines it gives, each in list_row() … done() | _no explicit yield_ | 161 |
+| `list_row` | `self which` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 162 |
+| `list_done` | `self` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 163 |
+| `scroll_to` | `self points` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 164 |
+| `pressed` | `self keys_` | ── keys, time, the window ── | _no explicit yield_ | 167 |
+| `focus` | `self` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 168 |
+| `focused` | `self returns truth` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 169 |
+| `every` | `self ms` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 170 |
+| `start` | `self name` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 171 |
+| `after` | `self name` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 172 |
+| `glide` | `self name` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 173 |
+| `motion` | `self on` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 174 |
+| `wide` | `self returns number` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 175 |
+| `high` | `self returns number` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 176 |
+| `scale` | `self returns number` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 177 |
+| `dark` | `self on` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 178 |
+| `colour` | `self which` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 179 |
+| `set_colour` | `self which` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 180 |
+| `title` | `self t` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 181 |
+| `copy` | `self t` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 182 |
+| `notify` | `self title` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 183 |
+| `open_file` | `self` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 184 |
+| `save_file` | `self` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 185 |
+| `open_folder` | `self` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 186 |
+| `file` | `self returns maybe text` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 187 |
+| `fullscreen` | `self on` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 188 |
+| `close` | `self` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 189 |
+| `quit` | `self` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 190 |
+| `closing` | `self returns truth` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 191 |
+| `stay` | `self` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 192 |
+| `redraw` | `self` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 193 |
+| `styled_` | `ui` | Computes and yields `ui`. | `ui` | 210 |
+| `settle_` | `ui` | Draws until nothing happens any more. Something that changes with every pass stops after 8. | _no explicit yield_ | 591 |
+| `open_window` | `w` | Opens another window while windows are shown; from `draw`, for example after a button. | _no explicit yield_ | 610 |
+| `run_window` | _none_ | Shows a window until it is closed. `draw` gets the state each time and may change its fields. | _no explicit yield_ | 615 |
+| `run_windows` | `windows` | Shows several windows until all are closed. | _no explicit yield_ | 620 |
+| `show_` | `s` | Computes and yields `Shown(Ui(_fx_ui_new(pw, ph, scale, _fx_sc_dark(s))), w, id, 0, true)`. | `Shown(Ui(_fx_ui_new(pw, ph, scale, _fx_sc_dark(s))), w, id, 0, true)` | 708 |
+| `handle_` | `s` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 716 |
+| `paint_` | `s` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 732 |
+| `wishes_` | `s` | Does what the program asked for; false when the window is to go. | `false` | 749 |
+| `pretend_window` | `wide` | Computes and yields `pretend_scaled(wide, high, 100, draw)`. | `pretend_scaled(wide, high, 100, draw)` | 795 |
+| `pretend_scaled` | `wide` | Computes and yields `p`. | `p` | 798 |
+| `send` | `self kind` | an event as screen.sdev describes them | _no explicit yield_ | 806 |
+| `find_` | `self label` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 807 |
+| `click` | `self label` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 808 |
+| `click_at` | `self x` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 809 |
+| `right_click` | `self label` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 810 |
+| `press_at` | `self x` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 811 |
+| `move_to` | `self x` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 812 |
+| `release_at` | `self x` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 813 |
+| `point` | `self label` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 814 |
+| `type` | `self t` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 815 |
+| `press` | `self keys_` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 816 |
+| `wheel` | `self x` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 817 |
+| `wait_for` | `self ms` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 818 |
+| `resize` | `self wide` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 819 |
+| `has` | `self label` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 820 |
+| `value` | `self label` | what a control stands at: a field's text, a slider's number, "on" | _no explicit yield_ | 822 |
+| `off` | `self label` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 823 |
+| `focused_on` | `self returns text` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 824 |
+| `place` | `self label` | [x, y, wide, high] in pixels | _no explicit yield_ | 826 |
+| `all_labels` | `self returns list of text` | all labels, in order | _no explicit yield_ | 828 |
+| `picture` | `self returns Picture` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 829 |
+
+#### `lang\stdlib\v2\zip.sdev`
+
+!sdev v2 SDEV Standard Library: ZIP archives (v2) — many files in one. use "lang/stdlib/v2/zip.sdev" set box to new_zip() box.put("notes.txt", "remember the milk") write_file("all.zip", box.finish()) set box to open_zip(read_file("all.zip"))? for each f in box.files say f"{f.name}: {f.size} bytes" end say box.read("notes.txt")? The same files always give the same archive. An archive somebody sends cannot surprise: opening it fails when a name would leave the folder it is unpacked into ("../x", "/x", "C:x"), and reading a file fails when it is damaged or becomes larger than its limit.
+
+22 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `zip_two_` | `t` | Computes and yields `ord(t, at) + ord(t, at + 1) * 256`. | `ord(t, at) + ord(t, at + 1) * 256` | 45 |
+| `zip_four_` | `t` | Four bytes; -1 when it is a number that no text here can be long. | `0 - 1` | 49 |
+| `zip_eight_` | `t` | Computes and yields `0 - 1`. | `0 - 1` | 55 |
+| `zip_mark_` | `t` | Computes and yields `zip_two_(t, at) is 19280 and ord(t, at + 2) is a and ord(t, at + 3) is b`. | `zip_two_(t, at) is 19280 and ord(t, at + 2) is a and ord(t, at + 3) is b` | 61 |
+| `zip_end_` | `t` | Where the list of files ends: its closing record is the last thing in an archive, but a remark of up to 65535 bytes may follow. | `at` | 67 |
+| `open_zip` | `t` | Computes and yields `open_zip_most(t, 65536)?`. | `open_zip_most(t, 65536)?` | 83 |
+| `open_zip_most` | `t` | most: how many files there may be. | _no explicit yield_ | 88 |
+| `zip_full_` | `t` | Computes and yields `zip_two_(t, at) is 65535 and zip_two_(t, at + 2) is 65535`. | `zip_two_(t, at) is 65535 and zip_two_(t, at + 2) is 65535` | 201 |
+| `zip_check_` | `t` | Computes and yields `high * 65536 + zip_two_(t, at)`. | `high * 65536 + zip_two_(t, at)` | 204 |
+| `zip_time_` | `t` | Computes and yields `""`. | `""` | 211 |
+| `two_digits_` | `n` | Computes and yields `if n < 10 then f"0{n}" else str(n)`. | `if n < 10 then f"0{n}" else str(n)` | 220 |
+| `has_file` | `self, name` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 225 |
+| `read` | `self, name` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 226 |
+| `read_most` | `self, name` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 227 |
+| `zip_find_` | `box` | When a name comes twice, the last one counts, as in other programs. | `i` | 242 |
+| `zip_read_` | `box` | Computes and yields `out`. | `out` | 253 |
+| `new_zip` | _none_ | Computes and yields `NewZip(_fx_pk_new_texts(), _fx_pk_new_texts(), [0, 0, 0], {})`. | `NewZip(_fx_pk_new_texts(), _fx_pk_new_texts(), [0, 0, 0], {})` | 303 |
+| `put` | `self, name` | Packs a file, unless that makes it larger. | _no explicit yield_ | 309 |
+| `put_level` | `self, name` | level: 0 does not pack, 1 is quick, 9 small. | _no explicit yield_ | 311 |
+| `folder` | `self, name` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 312 |
+| `finish` | `self returns text` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 313 |
+| `zip_put_` | `box` | Computes and yields `many[0]`. | `many[0]` | 347 |
+
+#### `lang\stdlib\webgpu.sdev`
+
+!sdev v2 lang/stdlib/webgpu.sdev Milestone 10 — WebGPU acceleration for SDEV (Prism v2 & Seed VM) Provides an SDEV-native WebGPU compute layer over the host's virtual `sdev:wgpu:*` device channel. In the browser IDE with `navigator.gpu` available, `is_available()` probes the adapter; on Node, zero-host C VM, or headless environments without a GPU adapter, every entry point transparently executes deterministic CPU f64 tensor kernels so user ML and scientific programs remain 100% portable across every backend.
+
+47 functions.
+
+| Function | Parameters | What it does | Returns | Line |
+| --- | --- | --- | --- | --- |
+| `wgpu_wgsl_matmul` | _none_ | Computes and yields `"struct Dims { M: u32, N: u32, K: u32, _pad: u32 };\n@group(0) @binding(0) var<storage, re`. | `"struct Dims { M: u32, N: u32, K: u32, _pad: u32 };\n@group(0) @binding(0) var<storage, re` | 24 |
+| `wgpu_wgsl_add` | _none_ | Computes and yields `"@group(0) @binding(0) var<storage, read> A : array<f32>;\n@group(0) @binding(1) var<stora`. | `"@group(0) @binding(0) var<storage, read> A : array<f32>;\n@group(0) @binding(1) var<stora` | 28 |
+| `wgpu_wgsl_relu` | _none_ | Computes and yields `"@group(0) @binding(0) var<storage, read_write> X : array<f32>;\n@compute @workgroup_size(`. | `"@group(0) @binding(0) var<storage, read_write> X : array<f32>;\n@compute @workgroup_size(` | 32 |
+| `__wgpu_probe` | _none_ | Computes and yields `1`. | `1` | 40 |
+| `__wgpu_request_device` | _none_ | Computes and yields `1`. | `1` | 48 |
+| `__wgpu_device_info` | `dev` | Computes and yields `"webgpu: unavailable (falling back to CPU)"`. | `"webgpu: unavailable (falling back to CPU)"` | 55 |
+| `__wgpu_buffer_create` | `dev count` | Computes and yields `hid`. | `hid` | 66 |
+| `__wgpu_buffer_write` | `handle src offset count` | Computes and yields `0`. | `0` | 82 |
+| `__wgpu_buffer_read` | `handle count` | Computes and yields `out`. | `out` | 98 |
+| `__wgpu_buffer_free` | `handle` | Computes and yields `0`. | `0` | 125 |
+| `__wgpu_pipeline_create` | `dev wgsl entry_point` | Computes and yields `pid`. | `pid` | 132 |
+| `__wgpu_dispatch` | `dev pipe handles uniforms gx gy gz` | Computes and yields `0`. | `0` | 142 |
+| `__wgpu_lost` | `dev` | Computes and yields `1`. | `1` | 147 |
+| `_wgpu_unbox_f64` | `raw` | Computes and yields `fneg(fneg(raw)) + 0.0`. | `fneg(fneg(raw)) + 0.0` | 159 |
+| `wgpu_tensor` | `data shape` | Computes and yields `{ data: data, shape: shape }`. | `{ data: data, shape: shape }` | 163 |
+| `wgpu_data` | `t` | Computes and yields `t.data`. | `t.data` | 167 |
+| `wgpu_shape` | `t` | Computes and yields `t.shape`. | `t.shape` | 171 |
+| `wgpu_at` | `t idx` | Computes and yields `_wgpu_unbox_f64(d[idx])`. | `_wgpu_unbox_f64(d[idx])` | 175 |
+| `wgpu_numel` | `t` | Computes and yields `0`. | `0` | 180 |
+| `wgpu_is_available` | _none_ | Computes and yields `1`. | `1` | 199 |
+| `is_available` | _none_ | Computes and yields `wgpu_is_available()`. | `wgpu_is_available()` | 209 |
+| `wgpu_init` | _none_ | Computes and yields `0`. | `0` | 213 |
+| `gpu_init` | _none_ | Computes and yields `wgpu_init()`. | `wgpu_init()` | 223 |
+| `init` | _none_ | Computes and yields `wgpu_init()`. | `wgpu_init()` | 227 |
+| `wgpu_device_info` | _none_ | Computes and yields `"webgpu: unavailable (falling back to CPU)"`. | `"webgpu: unavailable (falling back to CPU)"` | 231 |
+| `device_info` | _none_ | Computes and yields `wgpu_device_info()`. | `wgpu_device_info()` | 238 |
+| `wgpu_upload` | `tensor` | Computes and yields `gbuf`. | `gbuf` | 246 |
+| `upload` | `tensor` | Computes and yields `wgpu_upload(tensor)`. | `wgpu_upload(tensor)` | 259 |
+| `wgpu_download` | `gbuf` | Computes and yields `wgpu_tensor(out, shape)`. | `wgpu_tensor(out, shape)` | 263 |
+| `download` | `gbuf` | Computes and yields `wgpu_download(gbuf)`. | `wgpu_download(gbuf)` | 271 |
+| `wgpu_free` | `gbuf` | Computes and yields `__wgpu_buffer_free(gbuf[0])`. | `__wgpu_buffer_free(gbuf[0])` | 275 |
+| `free` | `gbuf` | Computes and yields `wgpu_free(gbuf)`. | `wgpu_free(gbuf)` | 279 |
+| `wgpu_matmul` | `a b` | Computes and yields `wgpu_tensor(out, [M, N])`. | `wgpu_tensor(out, [M, N])` | 287 |
+| `gpu_matmul` | `a b` | Computes and yields `wgpu_matmul(a, b)`. | `wgpu_matmul(a, b)` | 316 |
+| `matmul` | `a b` | Computes and yields `wgpu_matmul(a, b)`. | `wgpu_matmul(a, b)` | 320 |
+| `wgpu_add` | `a b` | Computes and yields `wgpu_tensor(out, a.shape)`. | `wgpu_tensor(out, a.shape)` | 324 |
+| `gpu_add` | `a b` | Computes and yields `wgpu_add(a, b)`. | `wgpu_add(a, b)` | 337 |
+| `add` | `a b` | Computes and yields `wgpu_add(a, b)`. | `wgpu_add(a, b)` | 341 |
+| `wgpu_relu` | `x` | Computes and yields `wgpu_tensor(out, x.shape)`. | `wgpu_tensor(out, x.shape)` | 345 |
+| `gpu_relu` | `x` | Computes and yields `wgpu_relu(x)`. | `wgpu_relu(x)` | 362 |
+| `relu` | `x` | Computes and yields `wgpu_relu(x)`. | `wgpu_relu(x)` | 366 |
+| `wgpu_kernel` | `name wgsl` | Computes and yields `__wgpu_pipeline_create(_wgpu_state[0], wgsl, "main")`. | `__wgpu_pipeline_create(_wgpu_state[0], wgsl, "main")` | 374 |
+| `kernel` | `name wgsl` | Computes and yields `wgpu_kernel(name, wgsl)`. | `wgpu_kernel(name, wgsl)` | 378 |
+| `wgpu_run` | `pipe gbufs uniforms gx gy gz` | Computes and yields `__wgpu_dispatch(_wgpu_state[0], pipe, handles, uniforms, gx, gy, gz)`. | `__wgpu_dispatch(_wgpu_state[0], pipe, handles, uniforms, gx, gy, gz)` | 382 |
+| `run` | `pipe gbufs uniforms gx gy gz` | Computes and yields `wgpu_run(pipe, gbufs, uniforms, gx, gy, gz)`. | `wgpu_run(pipe, gbufs, uniforms, gx, gy, gz)` | 394 |
+| `wgpu_heartbeat` | _none_ | Computes and yields `wgpu_init()`. | `wgpu_init()` | 398 |
+| `heartbeat` | _none_ | Computes and yields `wgpu_heartbeat()`. | `wgpu_heartbeat()` | 407 |
+
+#### `lang\studio\time_travel.sdev`
 
 SDEV Studio Engine — Time-Travel Chrono Debugger & Live Lens Tracer (sdev-zero/lang/studio/time_travel.sdev) 100% Pure SDEV port of src/studio/runner.ts, src/studio/store.ts & TimeTravelDebugger.tsx
 
@@ -21406,7 +27547,7 @@ SDEV Studio Engine — Time-Travel Chrono Debugger & Live Lens Tracer (sdev-zero
 | `studio_run_traced` | `source max_steps` | Computes and yields `sess`. | `sess` | 46 |
 | `studio_seek_step` | `sess target_idx` | Computes and yields `{ index: 0, line: 0, node_type: "Empty", code: "", summary: "", result_value: "" }`. | `{ index: 0, line: 0, node_type: "Empty", code: "", summary: "", result_value: "" }` | 106 |
 
-#### `lang/tools/mirror_1to1.sdev`
+#### `lang\tools\mirror_1to1.sdev`
 
 SDEV 1:1 Repository Mirror & Source-to-SDEV Transpiler Engine (sdev-zero/lang/tools/mirror_1to1.sdev) Authored in 100% Pure SDEV
 
@@ -21418,7 +27559,7 @@ SDEV 1:1 Repository Mirror & Source-to-SDEV Transpiler Engine (sdev-zero/lang/to
 | `mirror_transpile_declaration` | `line_str` | Computes and yields `"to " + fname`. | `"to " + fname` | 35 |
 | `mirror_file_present` | `sdev_rel_path` | Computes and yields `1`. | `1` | 70 |
 
-#### `lang/tools/release_docs.sdev`
+#### `lang\tools\release_docs.sdev`
 
 SDEV Release Pipeline, Book Builder & Hardware Reference Generator (sdev-zero/lang/tools/release_docs.sdev) 100% Pure SDEV port of scripts/release.mjs, scripts/build-book.ts, scripts/gen-hardware-docs.ts & scripts/build-ultimate-docs.mjs
 
@@ -21430,7 +27571,7 @@ SDEV Release Pipeline, Book Builder & Hardware Reference Generator (sdev-zero/la
 | `generate_hardware_reference_md` | _none_ | Computes and yields `out`. | `out` | 27 |
 | `build_sdev_book_markdown` | `version_str` | Computes and yields `book`. | `book` | 43 |
 
-#### `lang/translator/translator.sdev`
+#### `lang\translator\translator.sdev`
 
 SDEV Multilingual 26-Language Keyword Translator — authored in SDEV. Recognises script families (Cyrillic, Greek, Arabic, Hebrew, Devanagari, CJK, Hangul, Thai) and translates localized keywords into canonical SDEV.
 
@@ -21446,7 +27587,7 @@ SDEV Multilingual 26-Language Keyword Translator — authored in SDEV. Recognise
 | `translator_segment_source` | `source` | Performs a step of this module's pipeline; the result is produced through its side effects. | _no explicit yield_ | 156 |
 | `translator_levenshtein` | `a b` | Computes and yields `0`. | `0` | 221 |
 
-#### `lang/web/browser.sdev`
+#### `lang\web\browser.sdev`
 
 SDEV Self-Hosted Web Toolkit: Browser Web-API Stdlib & WASM UI Host Protocol (lang/web/browser.sdev) — Gap 4 & Gap 6 Authored in 100% pure SDEV v2 — compiled by the self-hosted SDEV compiler.
 
@@ -21489,7 +27630,7 @@ SDEV Self-Hosted Web Toolkit: Browser Web-API Stdlib & WASM UI Host Protocol (la
 | `wasm_ui_flush` | `buf` | Computes and yields `concat(packet, "")`. | `concat(packet, "")` | 318 |
 | `wasm_ui_host_driver_js` | _none_ | Computes and yields `concat(res, "")`. | `concat(res, "")` | 327 |
 
-#### `lang/web/bundler.sdev`
+#### `lang\web\bundler.sdev`
 
 SDEV Self-Hosted Web Bundler, Lazy Chunk Splitter, CSS Tree-Shaker & HMR (lang/web/bundler.sdev) — Gap 7 of the Pure-SDEV Web Self-Hosting Plan. Authored in 100% pure SDEV v2 — compiles and runs on the Seed VM & native x64.
 
@@ -21513,7 +27654,7 @@ SDEV Self-Hosted Web Bundler, Lazy Chunk Splitter, CSS Tree-Shaker & HMR (lang/w
 | `bundler_hmr_client_js` | `ws_port` | Part of the Emit Irreducible HTML Shell + Import Map + HMR Client (`sdev web dev`) section of this module. | `p1 + p2 + p3 + p4` | 340 |
 | `bundler_emit_app_shell` | `title css_file entry_js_file importmap_html include_hmr hmr_port` | Part of the Emit Irreducible HTML Shell + Import Map + HMR Client (`sdev web dev`) section of this module. | `h1 + h2 + h3 + "</body>\n</html>"` | 348 |
 
-#### `lang/web/components.sdev`
+#### `lang\web\components.sdev`
 
 SDEV Self-Hosted Web Toolkit: High-Level Components, Motion & 3D Scene (lang/web/components.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -21548,7 +27689,7 @@ SDEV Self-Hosted Web Toolkit: High-Level Components, Motion & 3D Scene (lang/web
 | `compiler_scene_3d` | _none_ | Computes and yields `0`. | `0` | 448 |
 | `sdev_playground` | _none_ | Computes and yields `0`. | `0` | 461 |
 
-#### `lang/web/css.sdev`
+#### `lang\web\css.sdev`
 
 SDEV Self-Hosted Web Toolkit: CSS3 Engine (lang/web/css.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -21575,7 +27716,7 @@ SDEV Self-Hosted Web Toolkit: CSS3 Engine (lang/web/css.sdev) Authored in 100% p
 | `web_css_vars_for` | `vars_tome selector_str` | Computes and yields `selector_str + " {\n" + decls + "\n}"`. | `selector_str + " {\n" + decls + "\n}"` | 292 |
 | `web_css_var` | `name fallback` | Computes and yields `"var(" + vname + ", " + fallback + ")"`. | `"var(" + vname + ", " + fallback + ")"` | 314 |
 
-#### `lang/web/html.sdev`
+#### `lang\web\html.sdev`
 
 SDEV Self-Hosted Web Toolkit: HTML5 & SVG Document Builder (lang/web/html.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -21678,7 +27819,7 @@ SDEV Self-Hosted Web Toolkit: HTML5 & SVG Document Builder (lang/web/html.sdev) 
 | `save_html` | `path` | Computes and yields `html`. | `html` | 700 |
 | `endpage` | _none_ | Computes and yields `full_doc`. | `full_doc` | 706 |
 
-#### `lang/web/i18n.sdev`
+#### `lang\web\i18n.sdev`
 
 SDEV Self-Hosted Web Toolkit: Paper & Ink Themes + Multi-Language Site i18n (lang/web/i18n.sdev) — Gap 5 Authored in 100% pure SDEV v2 — compiled by the self-hosted SDEV compiler.
 
@@ -21700,7 +27841,7 @@ SDEV Self-Hosted Web Toolkit: Paper & Ink Themes + Multi-Language Site i18n (lan
 | `_i18n_js_esc` | `s` | Computes and yields `concat(out, "")`. | `concat(out, "")` | 143 |
 | `i18n_client_js` | `cat` | Computes and yields `concat(res, "")`. | `concat(res, "")` | 151 |
 
-#### `lang/web/icons.sdev`
+#### `lang\web\icons.sdev`
 
 SDEV Self-Hosted Web Toolkit: Vector SVG Icon Library (lang/web/icons.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -21711,97 +27852,98 @@ SDEV Self-Hosted Web Toolkit: Vector SVG Icon Library (lang/web/icons.sdev) Auth
 | `web_icon_inner` | `name` | Computes and yields `"<path d=\"M5 12h14\"/><path d=\"m12 5 7 7-7 7\"/>"`. | `"<path d=\"M5 12h14\"/><path d=\"m12 5 7 7-7 7\"/>"` | 8 |
 | `web_icon_svg` | `name cls` | Computes and yields `concat(out, "")`. | `concat(out, "")` | 112 |
 
-#### `lang/web/js_codegen.sdev`
+#### `lang\web\js_codegen.sdev`
 
 SDEV Self-Hosted Web Toolkit: AST-Based SDEV -> ES Module JS Compiler (lang/web/js_codegen.sdev) Full lexical analyzer + recursive-descent AST parser + scope-aware ES module code generator authored in 100% pure SDEV v2. Supports both Prism (v2) and Classic (v1) syntax, closures, pipes (|>), multi-line arrays/tomes, classes (kind/essence), async/await, attempt/rescue, ES module imports/exports, extern js FFI (Gap 6), and lazy_import chunks.
 
-81 functions.
+82 functions.
 
 | Function | Parameters | What it does | Returns | Line |
 | --- | --- | --- | --- | --- |
 | `jc_str` | `s` | Part of the String & Character Primitives section of this module. | `concat(s, "")` | 17 |
 | `jc_is_digit` | `c` | Part of the String & Character Primitives section of this module. | `1` | 21 |
 | `jc_is_hex` | `c` | Part of the String & Character Primitives section of this module. | `1` | 28 |
-| `jc_is_ident_start` | `c` | Part of the String & Character Primitives section of this module. | `1` | 41 |
-| `jc_is_ident_part` | `c` | Part of the String & Character Primitives section of this module. | `1` | 54 |
-| `jc_vec_new` | _none_ | Part of the Growable O(1) Vector ([len, cap, backing_list]) section of this module. | `box` | 66 |
-| `jc_vec_push` | `v item` | Part of the Growable O(1) Vector ([len, cap, backing_list]) section of this module. | `0` | 74 |
-| `jc_vec_len` | `v` | Part of the Growable O(1) Vector ([len, cap, backing_list]) section of this module. | `v[0]` | 95 |
-| `jc_vec_get` | `v idx` | Part of the Growable O(1) Vector ([len, cap, backing_list]) section of this module. | `arr[idx]` | 99 |
-| `jc_vec_has_str` | `v target` | Part of the Growable O(1) Vector ([len, cap, backing_list]) section of this module. | `1` | 104 |
-| `jc_vec_to_list` | `v` | Part of the Growable O(1) Vector ([len, cap, backing_list]) section of this module. | `out` | 117 |
-| `jc_vec_join_str` | `v sep` | Part of the Growable O(1) Vector ([len, cap, backing_list]) section of this module. | `concat(out, "")` | 129 |
-| `jc_state_new` | `opt_sourcemap opt_script` | Part of the Compiler State & Scope Management section of this module. | `st` | 159 |
-| `jc_error` | `st line msg` | Part of the Compiler State & Scope Management section of this module. | `0` | 177 |
-| `jc_scope_push` | `st` | Part of the Compiler State & Scope Management section of this module. | `0` | 184 |
-| `jc_scope_pop` | `st` | Part of the Compiler State & Scope Management section of this module. | `0` | 190 |
-| `jc_scope_declare` | `st name` | Part of the Compiler State & Scope Management section of this module. | `0` | 199 |
-| `jc_scope_has_current` | `st name` | Part of the Compiler State & Scope Management section of this module. | `0` | 213 |
-| `jc_scope_has_any` | `st name` | Part of the Compiler State & Scope Management section of this module. | `1` | 223 |
-| `jc_use_rt` | `st helper` | Part of the Compiler State & Scope Management section of this module. | `0` | 236 |
-| `jc_push_tok` | `st kind val line` | Part of the Lexical Analyzer section of this module. | `0` | 246 |
-| `jc_tokenize` | `st src` | Part of the Lexical Analyzer section of this module. | _no explicit yield_ | 256 |
-| `jc_peek_kind` | `st off` | Part of the Token Stream Navigation Helpers section of this module. | `0` | 449 |
-| `jc_peek_val` | `st off` | Part of the Token Stream Navigation Helpers section of this module. | `""` | 458 |
-| `jc_peek_line` | `st off` | Part of the Token Stream Navigation Helpers section of this module. | `1` | 467 |
-| `jc_skip_nl` | `st` | Part of the Token Stream Navigation Helpers section of this module. | `0` | 476 |
-| `jc_at_word` | `st off word` | Part of the Token Stream Navigation Helpers section of this module. | `1` | 483 |
-| `jc_at_op` | `st off sym` | Part of the Token Stream Navigation Helpers section of this module. | `1` | 490 |
-| `jc_eat_word` | `st word` | Part of the Token Stream Navigation Helpers section of this module. | `1` | 497 |
-| `jc_eat_op` | `st sym` | Part of the Token Stream Navigation Helpers section of this module. | `1` | 505 |
-| `jc_expect_ident` | `st what` | Part of the Token Stream Navigation Helpers section of this module. | `concat(v, "")` | 513 |
-| `jc_expect_op` | `st sym` | Part of the Token Stream Navigation Helpers section of this module. | `1` | 523 |
-| `jc_node` | `kind line a b c d` | Part of the AST Node Constructors section of this module. | `nd` | 541 |
-| `jc_rewrite_sdev_spec` | `quoted_str` | Part of the Path & Specifier Helpers for ES Modules section of this module. | `concat(substr(quoted_str, 0, n - 6), concat(".mjs", chr(34)))` | 554 |
-| `jc_derive_ns_from_spec` | `quoted_str` | Part of the Path & Specifier Helpers for ES Modules section of this module. | `"mod"` | 564 |
-| `jc_is_arrow_ahead` | `st start_off` | Part of the Recursive-Descent Expression Parser section of this module. | `0` | 607 |
-| `jc_is_prefix_kw` | `w` | Part of the Recursive-Descent Expression Parser section of this module. | `1` | 655 |
-| `jc_parse_expr` | `st` | Part of the Recursive-Descent Expression Parser section of this module. | `jc_node(14, ln, pvec, body, 2, 0)` | 662 |
-| `jc_parse_paren_lambda` | `st ln flags` | Part of the Recursive-Descent Expression Parser section of this module. | `jc_node(14, ln, pvec, body, flags, 0)` | 702 |
-| `jc_next_non_nl_off` | `st` | Part of the Recursive-Descent Expression Parser section of this module. | `off` | 722 |
-| `jc_parse_pipe` | `st` | Part of the Recursive-Descent Expression Parser section of this module. | `left` | 730 |
-| `jc_parse_or` | `st` | Part of the Recursive-Descent Expression Parser section of this module. | `left` | 748 |
-| `jc_parse_and` | `st` | Part of the Recursive-Descent Expression Parser section of this module. | `left` | 760 |
-| `jc_parse_not` | `st` | Part of the Recursive-Descent Expression Parser section of this module. | `jc_node(6, ln, "!", operand, 0, 0)` | 772 |
-| `jc_parse_cmp` | `st` | Part of the Recursive-Descent Expression Parser section of this module. | `left` | 782 |
-| `jc_parse_add` | `st` | Computes and yields `left`. | `left` | 823 |
-| `jc_parse_mul` | `st` | Computes and yields `left`. | `left` | 836 |
-| `jc_parse_unary` | `st` | Computes and yields `jc_node(6, ln, "-", jc_parse_unary(st), 0, 0)`. | `jc_node(6, ln, "-", jc_parse_unary(st), 0, 0)` | 849 |
-| `jc_parse_arg_list` | `st` | Computes and yields `args`. | `args` | 866 |
-| `jc_parse_postfix` | `st` | Computes and yields `cur`. | `cur` | 885 |
-| `jc_parse_primary` | `st` | Computes and yields `jc_node(1, ln, v, 0, 0, 0)`. | `jc_node(1, ln, v, 0, 0, 0)` | 916 |
-| `jc_parse_make_closure` | `st` | Computes and yields `jc_node(14, ln, pvec, body_stmts, 1, 0)`. | `jc_node(14, ln, pvec, body_stmts, 1, 0)` | 1043 |
-| `jc_at_block_stop` | `st mode` | Part of the Recursive-Descent Statement & Module Parser section of this module. | `1` | 1075 |
-| `jc_parse_block_until` | `st mode` | Part of the Recursive-Descent Statement & Module Parser section of this module. | `stmts` | 1099 |
-| `jc_parse_func_params` | `st` | Part of the Recursive-Descent Statement & Module Parser section of this module. | `pvec` | 1114 |
-| `jc_parse_func_decl` | `st ln flags` | Part of the Recursive-Descent Statement & Module Parser section of this module. | `jc_node(35, ln, fname, pvec, body, flags)` | 1136 |
-| `jc_parse_kind_decl` | `st ln is_exp` | Part of the Recursive-Descent Statement & Module Parser section of this module. | `jc_node(36, ln, cname, parent_name, methods, is_exp)` | 1156 |
-| `jc_parse_if_stmt` | `st` | Part of the Recursive-Descent Statement & Module Parser section of this module. | `jc_node(32, ln, cond, then_vec, 0, elif_nd)` | 1191 |
-| `jc_parse_set_stmt` | `st ln flags` | Part of the Recursive-Descent Statement & Module Parser section of this module. | `jc_node(31, ln, lhs, rhs, 0, 0)` | 1236 |
-| `jc_parse_use_stmt` | `st ln` | Computes and yields `jc_node(43, ln, jc_rewrite_sdev_spec(raw_spec), names, ns, 0)`. | `jc_node(43, ln, jc_rewrite_sdev_spec(raw_spec), names, ns, 0)` | 1273 |
-| `jc_parse_extern_js` | `st ln` | Computes and yields `jc_node(44, ln, concat(chr(34), chr(34)), names, "mod", 1)`. | `jc_node(44, ln, concat(chr(34), chr(34)), names, "mod", 1)` | 1321 |
-| `jc_parse_stmt` | `st` | Computes and yields `jc_parse_use_stmt(st, ln)`. | `jc_parse_use_stmt(st, ln)` | 1388 |
-| `jc_parse_module` | `st` | Computes and yields `stmts`. | `stmts` | 1572 |
-| `jc_indent` | `depth` | Part of the Scoped ES Module JavaScript Emitter section of this module. | `text_repeat("  ", depth)` | 1594 |
-| `jc_line_prefix` | `st depth line_no` | Part of the Scoped ES Module JavaScript Emitter section of this module. | `concat(pad, concat("/*@L", concat(str(line_no), "*/ ")))` | 1598 |
-| `jc_dom_builtin_js` | `fname` | Part of the Scoped ES Module JavaScript Emitter section of this module. | `"window.$sdev.get"` | 1606 |
-| `jc_emit_args_joined` | `st args_vec` | Part of the Scoped ES Module JavaScript Emitter section of this module. | `concat(out, "")` | 1661 |
-| `jc_emit_call` | `st callee_nd args_vec` | Part of the Scoped ES Module JavaScript Emitter section of this module. | `concat("super(", concat(jc_emit_args_joined(st, args_vec), ")"))` | 1675 |
-| `jc_emit_pipe` | `st left_nd right_nd` | Computes and yields `jc_emit_call(st, orig_callee, combined)`. | `jc_emit_call(st, orig_callee, combined)` | 1815 |
-| `jc_op_prec` | `op_s` | Computes and yields `1`. | `1` | 1837 |
-| `jc_emit_expr` | `st nd` | Computes and yields `jc_str(nd[2])`. | `jc_str(nd[2])` | 1853 |
-| `jc_register_import_binding` | `st spec_entry` | Part of the Statement & Declaration Emitter section of this module. | `0` | 2022 |
-| `jc_emit_if` | `st nd depth is_elif` | Part of the Statement & Declaration Emitter section of this module. | `concat(out, jc_emit_if(st, elif_nd, depth, 1))` | 2034 |
-| `jc_emit_func` | `st nd depth is_method` | Part of the Statement & Declaration Emitter section of this module. | _no explicit yield_ | 2076 |
-| `jc_emit_stmt` | `st nd depth` | Part of the Statement & Declaration Emitter section of this module. | `concat(pfx, concat("export let ", concat(vname, concat(" = ", concat(rhs_js, ";")))))` | 2147 |
-| `jc_emit_stmts` | `st stmts_vec depth` | Computes and yields `jc_vec_join_str(lines_out, "\n")`. | `jc_vec_join_str(lines_out, "\n")` | 2361 |
-| `jc_emit_prelude` | `st depth` | Computes and yields `""`. | `""` | 2375 |
-| `jc_predeclare_toplevel` | `st stmts_vec` | Computes and yields `0`. | `0` | 2409 |
-| `jc_extract_sourcemap_opt` | `opts` | Part of the Public Compiler Entry Points section of this module. | `0` | 2424 |
-| `js_compile_module` | `source opts_tome_or_flags` | Part of the Public Compiler Entry Points section of this module. | `res_err` | 2448 |
-| `js_compile_script` | `source` | Part of the Public Compiler Entry Points section of this module. | `concat("throw new Error(", concat(chr(34), concat("SDEV compile error", concat(chr(34), ")` | 2503 |
+| `jc_exponent_end` | `src j` | Where the exponent of a number ends (`1.5e3`, `2E-7`) when one starts at j; j when none does. | `j` | 42 |
+| `jc_is_ident_start` | `c` | Part of the String & Character Primitives section of this module. | `1` | 73 |
+| `jc_is_ident_part` | `c` | Part of the String & Character Primitives section of this module. | `1` | 86 |
+| `jc_vec_new` | _none_ | Part of the Growable O(1) Vector ([len, cap, backing_list]) section of this module. | `box` | 98 |
+| `jc_vec_push` | `v item` | Part of the Growable O(1) Vector ([len, cap, backing_list]) section of this module. | `0` | 106 |
+| `jc_vec_len` | `v` | Part of the Growable O(1) Vector ([len, cap, backing_list]) section of this module. | `v[0]` | 127 |
+| `jc_vec_get` | `v idx` | Part of the Growable O(1) Vector ([len, cap, backing_list]) section of this module. | `arr[idx]` | 131 |
+| `jc_vec_has_str` | `v target` | Part of the Growable O(1) Vector ([len, cap, backing_list]) section of this module. | `1` | 136 |
+| `jc_vec_to_list` | `v` | Part of the Growable O(1) Vector ([len, cap, backing_list]) section of this module. | `out` | 149 |
+| `jc_vec_join_str` | `v sep` | Part of the Growable O(1) Vector ([len, cap, backing_list]) section of this module. | `concat(out, "")` | 161 |
+| `jc_state_new` | `opt_sourcemap opt_script` | Part of the Compiler State & Scope Management section of this module. | `st` | 191 |
+| `jc_error` | `st line msg` | Part of the Compiler State & Scope Management section of this module. | `0` | 209 |
+| `jc_scope_push` | `st` | Part of the Compiler State & Scope Management section of this module. | `0` | 216 |
+| `jc_scope_pop` | `st` | Part of the Compiler State & Scope Management section of this module. | `0` | 222 |
+| `jc_scope_declare` | `st name` | Part of the Compiler State & Scope Management section of this module. | `0` | 231 |
+| `jc_scope_has_current` | `st name` | Part of the Compiler State & Scope Management section of this module. | `0` | 245 |
+| `jc_scope_has_any` | `st name` | Part of the Compiler State & Scope Management section of this module. | `1` | 255 |
+| `jc_use_rt` | `st helper` | Part of the Compiler State & Scope Management section of this module. | `0` | 268 |
+| `jc_push_tok` | `st kind val line` | Part of the Lexical Analyzer section of this module. | `0` | 278 |
+| `jc_tokenize` | `st src` | Part of the Lexical Analyzer section of this module. | _no explicit yield_ | 288 |
+| `jc_peek_kind` | `st off` | Part of the Token Stream Navigation Helpers section of this module. | `0` | 482 |
+| `jc_peek_val` | `st off` | Part of the Token Stream Navigation Helpers section of this module. | `""` | 491 |
+| `jc_peek_line` | `st off` | Part of the Token Stream Navigation Helpers section of this module. | `1` | 500 |
+| `jc_skip_nl` | `st` | Part of the Token Stream Navigation Helpers section of this module. | `0` | 509 |
+| `jc_at_word` | `st off word` | Part of the Token Stream Navigation Helpers section of this module. | `1` | 516 |
+| `jc_at_op` | `st off sym` | Part of the Token Stream Navigation Helpers section of this module. | `1` | 523 |
+| `jc_eat_word` | `st word` | Part of the Token Stream Navigation Helpers section of this module. | `1` | 530 |
+| `jc_eat_op` | `st sym` | Part of the Token Stream Navigation Helpers section of this module. | `1` | 538 |
+| `jc_expect_ident` | `st what` | Part of the Token Stream Navigation Helpers section of this module. | `concat(v, "")` | 546 |
+| `jc_expect_op` | `st sym` | Part of the Token Stream Navigation Helpers section of this module. | `1` | 556 |
+| `jc_node` | `kind line a b c d` | Part of the AST Node Constructors section of this module. | `nd` | 574 |
+| `jc_rewrite_sdev_spec` | `quoted_str` | Part of the Path & Specifier Helpers for ES Modules section of this module. | `concat(substr(quoted_str, 0, n - 6), concat(".mjs", chr(34)))` | 587 |
+| `jc_derive_ns_from_spec` | `quoted_str` | Part of the Path & Specifier Helpers for ES Modules section of this module. | `"mod"` | 597 |
+| `jc_is_arrow_ahead` | `st start_off` | Part of the Recursive-Descent Expression Parser section of this module. | `0` | 640 |
+| `jc_is_prefix_kw` | `w` | Part of the Recursive-Descent Expression Parser section of this module. | `1` | 688 |
+| `jc_parse_expr` | `st` | Part of the Recursive-Descent Expression Parser section of this module. | `jc_node(14, ln, pvec, body, 2, 0)` | 695 |
+| `jc_parse_paren_lambda` | `st ln flags` | Part of the Recursive-Descent Expression Parser section of this module. | `jc_node(14, ln, pvec, body, flags, 0)` | 735 |
+| `jc_next_non_nl_off` | `st` | Part of the Recursive-Descent Expression Parser section of this module. | `off` | 755 |
+| `jc_parse_pipe` | `st` | Part of the Recursive-Descent Expression Parser section of this module. | `left` | 763 |
+| `jc_parse_or` | `st` | Part of the Recursive-Descent Expression Parser section of this module. | `left` | 781 |
+| `jc_parse_and` | `st` | Part of the Recursive-Descent Expression Parser section of this module. | `left` | 793 |
+| `jc_parse_not` | `st` | Part of the Recursive-Descent Expression Parser section of this module. | `jc_node(6, ln, "!", operand, 0, 0)` | 805 |
+| `jc_parse_cmp` | `st` | Part of the Recursive-Descent Expression Parser section of this module. | `left` | 815 |
+| `jc_parse_add` | `st` | Computes and yields `left`. | `left` | 856 |
+| `jc_parse_mul` | `st` | Computes and yields `left`. | `left` | 869 |
+| `jc_parse_unary` | `st` | Computes and yields `jc_node(6, ln, "-", jc_parse_unary(st), 0, 0)`. | `jc_node(6, ln, "-", jc_parse_unary(st), 0, 0)` | 882 |
+| `jc_parse_arg_list` | `st` | Computes and yields `args`. | `args` | 899 |
+| `jc_parse_postfix` | `st` | Computes and yields `cur`. | `cur` | 918 |
+| `jc_parse_primary` | `st` | Computes and yields `jc_node(1, ln, v, 0, 0, 0)`. | `jc_node(1, ln, v, 0, 0, 0)` | 949 |
+| `jc_parse_make_closure` | `st` | Computes and yields `jc_node(14, ln, pvec, body_stmts, 1, 0)`. | `jc_node(14, ln, pvec, body_stmts, 1, 0)` | 1076 |
+| `jc_at_block_stop` | `st mode` | Part of the Recursive-Descent Statement & Module Parser section of this module. | `1` | 1108 |
+| `jc_parse_block_until` | `st mode` | Part of the Recursive-Descent Statement & Module Parser section of this module. | `stmts` | 1132 |
+| `jc_parse_func_params` | `st` | Part of the Recursive-Descent Statement & Module Parser section of this module. | `pvec` | 1147 |
+| `jc_parse_func_decl` | `st ln flags` | Part of the Recursive-Descent Statement & Module Parser section of this module. | `jc_node(35, ln, fname, pvec, body, flags)` | 1169 |
+| `jc_parse_kind_decl` | `st ln is_exp` | Part of the Recursive-Descent Statement & Module Parser section of this module. | `jc_node(36, ln, cname, parent_name, methods, is_exp)` | 1189 |
+| `jc_parse_if_stmt` | `st` | Part of the Recursive-Descent Statement & Module Parser section of this module. | `jc_node(32, ln, cond, then_vec, 0, elif_nd)` | 1224 |
+| `jc_parse_set_stmt` | `st ln flags` | Part of the Recursive-Descent Statement & Module Parser section of this module. | `jc_node(31, ln, lhs, rhs, 0, 0)` | 1269 |
+| `jc_parse_use_stmt` | `st ln` | Computes and yields `jc_node(43, ln, jc_rewrite_sdev_spec(raw_spec), names, ns, 0)`. | `jc_node(43, ln, jc_rewrite_sdev_spec(raw_spec), names, ns, 0)` | 1306 |
+| `jc_parse_extern_js` | `st ln` | Computes and yields `jc_node(44, ln, concat(chr(34), chr(34)), names, "mod", 1)`. | `jc_node(44, ln, concat(chr(34), chr(34)), names, "mod", 1)` | 1354 |
+| `jc_parse_stmt` | `st` | Computes and yields `jc_parse_use_stmt(st, ln)`. | `jc_parse_use_stmt(st, ln)` | 1421 |
+| `jc_parse_module` | `st` | Computes and yields `stmts`. | `stmts` | 1605 |
+| `jc_indent` | `depth` | Part of the Scoped ES Module JavaScript Emitter section of this module. | `text_repeat("  ", depth)` | 1627 |
+| `jc_line_prefix` | `st depth line_no` | Part of the Scoped ES Module JavaScript Emitter section of this module. | `concat(pad, concat("/*@L", concat(str(line_no), "*/ ")))` | 1631 |
+| `jc_dom_builtin_js` | `fname` | Part of the Scoped ES Module JavaScript Emitter section of this module. | `"window.$sdev.get"` | 1639 |
+| `jc_emit_args_joined` | `st args_vec` | Part of the Scoped ES Module JavaScript Emitter section of this module. | `concat(out, "")` | 1694 |
+| `jc_emit_call` | `st callee_nd args_vec` | Part of the Scoped ES Module JavaScript Emitter section of this module. | `concat("super(", concat(jc_emit_args_joined(st, args_vec), ")"))` | 1708 |
+| `jc_emit_pipe` | `st left_nd right_nd` | Computes and yields `jc_emit_call(st, orig_callee, combined)`. | `jc_emit_call(st, orig_callee, combined)` | 1848 |
+| `jc_op_prec` | `op_s` | Computes and yields `1`. | `1` | 1870 |
+| `jc_emit_expr` | `st nd` | Computes and yields `jc_str(nd[2])`. | `jc_str(nd[2])` | 1886 |
+| `jc_register_import_binding` | `st spec_entry` | Part of the Statement & Declaration Emitter section of this module. | `0` | 2055 |
+| `jc_emit_if` | `st nd depth is_elif` | Part of the Statement & Declaration Emitter section of this module. | `concat(out, jc_emit_if(st, elif_nd, depth, 1))` | 2067 |
+| `jc_emit_func` | `st nd depth is_method` | Part of the Statement & Declaration Emitter section of this module. | _no explicit yield_ | 2109 |
+| `jc_emit_stmt` | `st nd depth` | Part of the Statement & Declaration Emitter section of this module. | `concat(pfx, concat("export let ", concat(vname, concat(" = ", concat(rhs_js, ";")))))` | 2180 |
+| `jc_emit_stmts` | `st stmts_vec depth` | Computes and yields `jc_vec_join_str(lines_out, "\n")`. | `jc_vec_join_str(lines_out, "\n")` | 2394 |
+| `jc_emit_prelude` | `st depth` | Computes and yields `""`. | `""` | 2408 |
+| `jc_predeclare_toplevel` | `st stmts_vec` | Computes and yields `0`. | `0` | 2442 |
+| `jc_extract_sourcemap_opt` | `opts` | Part of the Public Compiler Entry Points section of this module. | `0` | 2457 |
+| `js_compile_module` | `source opts_tome_or_flags` | Part of the Public Compiler Entry Points section of this module. | `res_err` | 2481 |
+| `js_compile_script` | `source` | Part of the Public Compiler Entry Points section of this module. | `concat("throw new Error(", concat(chr(34), concat("SDEV compile error", concat(chr(34), ")` | 2536 |
 
-#### `lang/web/reactive.sdev`
+#### `lang\web\reactive.sdev`
 
 SDEV Self-Hosted Web Toolkit: Fine-Grained Signals, Keyed Lists & Context (lang/web/reactive.sdev) — Gap 3 Authored in 100% pure SDEV v2 — compiled by the self-hosted SDEV compiler.
 
@@ -21839,7 +27981,7 @@ SDEV Self-Hosted Web Toolkit: Fine-Grained Signals, Keyed Lists & Context (lang/
 | `rx_button` | `label_txt event_name action_id payload_expr cls` | Computes and yields `_rx_raw(out)`. | `_rx_raw(out)` | 311 |
 | `reactive_client_runtime_js` | _none_ | Computes and yields `concat(res, "")`. | `concat(res, "")` | 323 |
 
-#### `lang/web/router.sdev`
+#### `lang\web\router.sdev`
 
 SDEV Self-Hosted Web Toolkit: SPA History + File-Hash Router & Lazy Chunks (lang/web/router.sdev) — Gap 5 Honours AGENTS.md: hash routing ONLY on file: desktop protocol; browser routing on http:/https: hosted entries so index.html#/ide opens the IDE. Authored in 100% pure SDEV v2 — compiled by the self-hosted SDEV compiler.
 
@@ -21861,13 +28003,13 @@ SDEV Self-Hosted Web Toolkit: SPA History + File-Hash Router & Lazy Chunks (lang
 | `_router_js_esc` | `s` | Computes and yields `concat(out, "")`. | `concat(out, "")` | 222 |
 | `router_client_js` | `routes_spec` | Computes and yields `concat(res, "")`. | `concat(res, "")` | 230 |
 
-#### `lang/web/sdev-website.sdev`
+#### `lang\web\sdev-website.sdev`
 
 !sdev v2 SDEV Official Website — Authored in 100% Self-Hosted SDEV (lang/web/sdev-website.sdev) Compiles and runs directly on the Self-Hosted SDEV Compiler (Seed VM): node bin/sdevhost.mjs lang/web/sdev-website.sdev And in the Browser IDE / CLI Web Builder: node bin/sdev.mjs build-web lang/web/sdev-website.sdev -o index.html
 
 _No top-level functions — this file is a script or data module._
 
-#### `lang/web/themes.sdev`
+#### `lang\web\themes.sdev`
 
 SDEV Self-Hosted Web Toolkit: Themes, Utilities & Browser Runtime (lang/web/themes.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -21879,7 +28021,7 @@ SDEV Self-Hosted Web Toolkit: Themes, Utilities & Browser Runtime (lang/web/them
 | `web_utilities_css` | _none_ | Computes and yields `p1 + p2 + p3 + p4 + p5 + p6 + p7 + p8 + p9 + p10 + p11 + p12`. | `p1 + p2 + p3 + p4 + p5 + p6 + p7 + p8 + p9 + p10 + p11 + p12` | 23 |
 | `web_browser_runtime_js` | _none_ | Computes and yields `j1 + j2 + j3`. | `j1 + j2 + j3` | 39 |
 
-#### `lang/web/transpiler.sdev`
+#### `lang\web\transpiler.sdev`
 
 SDEV Self-Hosted Web Toolkit: SDEV-to-JavaScript Client Transpiler (lang/web/transpiler.sdev) Authored in 100% pure SDEV — compiled by the self-hosted SDEV compiler.
 
@@ -22115,593 +28257,862 @@ Registry: **209 features** across **3 tracks**.
 
 #### `lang/bootstrap/` — Stage-0 bootstrap & Seed VM encoder
 
-- `lang/bootstrap/README.md`
-- `lang/bootstrap/bootstrap.sdev`
-- `lang/bootstrap/seed_vm.sdev`
+- `lang\bootstrap\README.md`
+- `lang\bootstrap\bootstrap.sdev`
+- `lang\bootstrap\seed_vm.sdev`
 
 #### `lang/compiler/` — Self-hosted v2 & v1 compilers written in sdev
 
-- `lang/compiler/README.md`
-- `lang/compiler/codegen.sdev`
-- `lang/compiler/driver.sdev`
-- `lang/compiler/lexer.sdev`
-- `lang/compiler/parser.sdev`
-- `lang/compiler/typecheck.sdev`
-- `lang/compiler/typecheck_cli.sdev`
-- `lang/compiler/v1_codegen.sdev`
-- `lang/compiler/v1_driver.sdev`
-- `lang/compiler/v1_ir.sdev`
-- `lang/compiler/v1_lexer.sdev`
-- `lang/compiler/v1_parser.sdev`
-- `lang/compiler/v1_self.sdev`
+- `lang\compiler\README.md`
+- `lang\compiler\codegen.sdev`
+- `lang\compiler\driver.sdev`
+- `lang\compiler\lexer.sdev`
+- `lang\compiler\parser.sdev`
+- `lang\compiler\typecheck.sdev`
+- `lang\compiler\typecheck_cli.sdev`
+- `lang\compiler\v1_codegen.sdev`
+- `lang\compiler\v1_driver.sdev`
+- `lang\compiler\v1_ir.sdev`
+- `lang\compiler\v1_lexer.sdev`
+- `lang\compiler\v1_parser.sdev`
+- `lang\compiler\v1_self.sdev`
 
 #### `lang/native/` — x86-64 GAS backend, ELF linker, zero-host build driver & Windows PE emitter
 
-- `lang/native/README.md`
-- `lang/native/build.sdev`
-- `lang/native/codegen_x64.sdev`
-- `lang/native/link.sdev`
-- `lang/native/pe_x64.sdev`
-- `lang/native/runtime_x64.sdev`
+- `lang\native\README.md`
+- `lang\native\build.sdev`
+- `lang\native\codegen_arm64.sdev`
+- `lang\native\codegen_x64.sdev`
+- `lang\native\link.sdev`
+- `lang\native\pe_x64.sdev`
+- `lang\native\runtime_x64.sdev`
 
 #### `lang/runtime/` — Pure-SDEV bytecode VM, virtual OS kernel, notebooks & WASI 0.2 helpers
 
-- `lang/runtime/README.md`
-- `lang/runtime/interp_cli.sdev`
-- `lang/runtime/interpreter.sdev`
-- `lang/runtime/kernel.sdev`
-- `lang/runtime/notebook.sdev`
-- `lang/runtime/vm.sdev`
-- `lang/runtime/wasi.sdev`
+- `lang\runtime\README.md`
+- `lang\runtime\interp_cli.sdev`
+- `lang\runtime\interpreter.sdev`
+- `lang\runtime\kernel.sdev`
+- `lang\runtime\notebook.sdev`
+- `lang\runtime\vm.sdev`
+- `lang\runtime\wasi.sdev`
 
 #### `lang/stdlib/` — Standard library written in sdev (v2 core, OCE, ML/LLM, FFI, WebGPU, CUDA)
 
-- `lang/stdlib/README.md`
-- `lang/stdlib/ffi.sdev`
-- `lang/stdlib/ml/README.md`
-- `lang/stdlib/ml/auto_evolve.sdev`
-- `lang/stdlib/ml/autograd.sdev`
-- `lang/stdlib/ml/cuda.sdev`
-- `lang/stdlib/ml/data.sdev`
-- `lang/stdlib/ml/nn.sdev`
-- `lang/stdlib/ml/self_modify.sdev`
-- `lang/stdlib/ml/tensor.sdev`
-- `lang/stdlib/ml/train.sdev`
-- `lang/stdlib/ml/transformer.sdev`
-- `lang/stdlib/testkit.sdev`
-- `lang/stdlib/v2/README.md`
-- `lang/stdlib/v2/bits.sdev`
-- `lang/stdlib/v2/buffer.sdev`
-- `lang/stdlib/v2/func.sdev`
-- `lang/stdlib/v2/graphics.sdev`
-- `lang/stdlib/v2/json.sdev`
-- `lang/stdlib/v2/list.sdev`
-- `lang/stdlib/v2/math.sdev`
-- `lang/stdlib/v2/matrix.sdev`
-- `lang/stdlib/v2/mem.sdev`
-- `lang/stdlib/v2/oce.sdev`
-- `lang/stdlib/v2/pyparity.sdev`
-- `lang/stdlib/v2/random.sdev`
-- `lang/stdlib/v2/regex.sdev`
-- `lang/stdlib/v2/sql.sdev`
-- `lang/stdlib/v2/test.sdev`
-- `lang/stdlib/v2/text.sdev`
-- `lang/stdlib/v2/time.sdev`
-- `lang/stdlib/v2/tome.sdev`
-- `lang/stdlib/v2/turtle.sdev`
-- `lang/stdlib/v2/types.sdev`
-- `lang/stdlib/v2/ui.sdev`
-- `lang/stdlib/v2/web.sdev`
-- `lang/stdlib/webgpu.sdev`
+- `lang\stdlib\README.md`
+- `lang\stdlib\classic.sdev`
+- `lang\stdlib\ffi.sdev`
+- `lang\stdlib\ml\README.md`
+- `lang\stdlib\ml\auto_evolve.sdev`
+- `lang\stdlib\ml\autograd.sdev`
+- `lang\stdlib\ml\cuda.sdev`
+- `lang\stdlib\ml\data.sdev`
+- `lang\stdlib\ml\nn.sdev`
+- `lang\stdlib\ml\self_modify.sdev`
+- `lang\stdlib\ml\tensor.sdev`
+- `lang\stdlib\ml\train.sdev`
+- `lang\stdlib\ml\transformer.sdev`
+- `lang\stdlib\testkit.sdev`
+- `lang\stdlib\v2\README.md`
+- `lang\stdlib\v2\bits.sdev`
+- `lang\stdlib\v2\brotli.sdev`
+- `lang\stdlib\v2\buffer.sdev`
+- `lang\stdlib\v2\classic.sdev`
+- `lang\stdlib\v2\compress.sdev`
+- `lang\stdlib\v2\crypt.sdev`
+- `lang\stdlib\v2\crypto.sdev`
+- `lang\stdlib\v2\extended.sdev`
+- `lang\stdlib\v2\func.sdev`
+- `lang\stdlib\v2\graphics.sdev`
+- `lang\stdlib\v2\grpc.sdev`
+- `lang\stdlib\v2\http.sdev`
+- `lang\stdlib\v2\http2.sdev`
+- `lang\stdlib\v2\http_compress.sdev`
+- `lang\stdlib\v2\hw.sdev`
+- `lang\stdlib\v2\interface.sdev`
+- `lang\stdlib\v2\json.sdev`
+- `lang\stdlib\v2\jwt.sdev`
+- `lang\stdlib\v2\list.sdev`
+- `lang\stdlib\v2\math.sdev`
+- `lang\stdlib\v2\matrix.sdev`
+- `lang\stdlib\v2\mem.sdev`
+- `lang\stdlib\v2\merkle.sdev`
+- `lang\stdlib\v2\oce.sdev`
+- `lang\stdlib\v2\orders.sdev`
+- `lang\stdlib\v2\pack.sdev`
+- `lang\stdlib\v2\paint.sdev`
+- `lang\stdlib\v2\picture.sdev`
+- `lang\stdlib\v2\protobuf.sdev`
+- `lang\stdlib\v2\pyparity.sdev`
+- `lang\stdlib\v2\random.sdev`
+- `lang\stdlib\v2\regex.sdev`
+- `lang\stdlib\v2\screen.sdev`
+- `lang\stdlib\v2\services.sdev`
+- `lang\stdlib\v2\sql.sdev`
+- `lang\stdlib\v2\tar.sdev`
+- `lang\stdlib\v2\test.sdev`
+- `lang\stdlib\v2\text.sdev`
+- `lang\stdlib\v2\time.sdev`
+- `lang\stdlib\v2\tls.sdev`
+- `lang\stdlib\v2\tome.sdev`
+- `lang\stdlib\v2\turtle.sdev`
+- `lang\stdlib\v2\types.sdev`
+- `lang\stdlib\v2\ui.sdev`
+- `lang\stdlib\v2\vector.sdev`
+- `lang\stdlib\v2\web.sdev`
+- `lang\stdlib\v2\websocket.sdev`
+- `lang\stdlib\v2\window.sdev`
+- `lang\stdlib\v2\zip.sdev`
+- `lang\stdlib\webgpu.sdev`
 
 #### `lang/web/` — Self-hosted website builder, HTML/CSS/theming/icons & components
 
-- `lang/web/README.md`
-- `lang/web/browser.sdev`
-- `lang/web/bundler.sdev`
-- `lang/web/components.sdev`
-- `lang/web/css.sdev`
-- `lang/web/html.sdev`
-- `lang/web/i18n.sdev`
-- `lang/web/icons.sdev`
-- `lang/web/js_codegen.sdev`
-- `lang/web/reactive.sdev`
-- `lang/web/router.sdev`
-- `lang/web/sdev-website.sdev`
-- `lang/web/themes.sdev`
-- `lang/web/transpiler.sdev`
+- `lang\web\README.md`
+- `lang\web\browser.sdev`
+- `lang\web\bundler.sdev`
+- `lang\web\components.sdev`
+- `lang\web\css.sdev`
+- `lang\web\html.sdev`
+- `lang\web\i18n.sdev`
+- `lang\web\icons.sdev`
+- `lang\web\js_codegen.sdev`
+- `lang\web\reactive.sdev`
+- `lang\web\router.sdev`
+- `lang\web\sdev-website.sdev`
+- `lang\web\themes.sdev`
+- `lang\web\transpiler.sdev`
 
 #### `lang/dialect/` — Personal SDEV dialect rules and canonicalizers
 
-- `lang/dialect/README.md`
-- `lang/dialect/dialect.sdev`
-- `lang/dialect/docs.sdev`
-- `lang/dialect/extensions_registry.sdev`
-- `lang/dialect/presets.sdev`
-- `lang/dialect/signature.sdev`
-- `lang/dialect/spec_catalog.sdev`
+- `lang\dialect\README.md`
+- `lang\dialect\dialect.sdev`
+- `lang\dialect\docs.sdev`
+- `lang\dialect\extensions_registry.sdev`
+- `lang\dialect\presets.sdev`
+- `lang\dialect\signature.sdev`
+- `lang\dialect\spec_catalog.sdev`
 
 #### `lang/formatter/` — Pure-SDEV canonical code formatter
 
-- `lang/formatter/README.md`
-- `lang/formatter/formatter.sdev`
+- `lang\formatter\README.md`
+- `lang\formatter\formatter.sdev`
 
 #### `lang/linter/` — Pure-SDEV static linter & spelling diagnostics
 
-- `lang/linter/README.md`
-- `lang/linter/linter.sdev`
+- `lang\linter\README.md`
+- `lang\linter\linter.sdev`
 
 #### `lang/registry/` — Pure-SDEV API registry index
 
-- `lang/registry/README.md`
-- `lang/registry/registry.sdev`
+- `lang\registry\README.md`
+- `lang\registry\registry.sdev`
 
 #### `lang/legacy/` — v1-to-v2 compatibility frontend transpiler
 
-- `lang/legacy/README.md`
-- `lang/legacy/v1_frontend.sdev`
+- `lang\legacy\README.md`
+- `lang\legacy\v1_frontend.sdev`
 
 #### `lang/translator/` — 26-language natural keyword translator
 
-- `lang/translator/README.md`
-- `lang/translator/translator.sdev`
+- `lang\translator\README.md`
+- `lang\translator\translator.sdev`
 
 #### `lang/paradigms/` — Multi-paradigm extensions (functional ADTs, systems, data, hardware)
 
-- `lang/paradigms/README.md`
-- `lang/paradigms/data.sdev`
-- `lang/paradigms/feature.sdev`
-- `lang/paradigms/functional.sdev`
-- `lang/paradigms/hardware.sdev`
-- `lang/paradigms/systems.sdev`
+- `lang\paradigms\README.md`
+- `lang\paradigms\data.sdev`
+- `lang\paradigms\feature.sdev`
+- `lang\paradigms\functional.sdev`
+- `lang\paradigms\hardware.sdev`
+- `lang\paradigms\systems.sdev`
 
 #### `lang/agent/` — Code understander, !#ai dialect & local brain agents
 
-- `lang/agent/README.md`
-- `lang/agent/ai-dialect.sdev`
-- `lang/agent/blocks.sdev`
-- `lang/agent/brain.sdev`
-- `lang/agent/math.sdev`
-- `lang/agent/memory.sdev`
-- `lang/agent/parser_eval.sdev`
-- `lang/agent/pipeline.sdev`
-- `lang/agent/project.sdev`
-- `lang/agent/tasks.sdev`
-- `lang/agent/understander.sdev`
+- `lang\agent\README.md`
+- `lang\agent\ai-dialect.sdev`
+- `lang\agent\blocks.sdev`
+- `lang\agent\brain.sdev`
+- `lang\agent\math.sdev`
+- `lang\agent\memory.sdev`
+- `lang\agent\parser_eval.sdev`
+- `lang\agent\pipeline.sdev`
+- `lang\agent\project.sdev`
+- `lang\agent\tasks.sdev`
+- `lang\agent\understander.sdev`
 
 #### `lang/parity/` — Feature registry, parity agent, generated report
 
-- `lang/parity/README.md`
-- `lang/parity/agent.sdev`
-- `lang/parity/features.json`
-- `lang/parity/report.json`
+- `lang\parity\README.md`
+- `lang\parity\agent.sdev`
+- `lang\parity\features.json`
+- `lang\parity\report.json`
 
 #### `src/lang/` — TypeScript interpreter, modular builtins, hardware transpiler/simulator, registry, linter, WASI
 
-- `src/lang/README.md`
-- `src/lang/agent/README.md`
-- `src/lang/agent/boards.ts`
-- `src/lang/agent/brain-prompt.ts`
-- `src/lang/agent/brain.ts`
-- `src/lang/agent/browser-brain.ts`
-- `src/lang/agent/browser-brain.worker.ts`
-- `src/lang/agent/directives.ts`
-- `src/lang/agent/index.ts`
-- `src/lang/agent/memory.ts`
-- `src/lang/agent/micro-brain.ts`
-- `src/lang/agent/promote.ts`
-- `src/lang/agent/repair.ts`
-- `src/lang/agent/sdev-engine.ts`
-- `src/lang/agent/sense.ts`
-- `src/lang/agent/types.ts`
-- `src/lang/agent/vocabulary.ts`
-- `src/lang/builtins/README.md`
-- `src/lang/builtins/buffer.ts`
-- `src/lang/builtins/core.ts`
-- `src/lang/builtins/dict.ts`
-- `src/lang/builtins/fop.ts`
-- `src/lang/builtins/functional.ts`
-- `src/lang/builtins/host.ts`
-- `src/lang/builtins/index.ts`
-- `src/lang/builtins/io.ts`
-- `src/lang/builtins/json.ts`
-- `src/lang/builtins/list.ts`
-- `src/lang/builtins/math.ts`
-- `src/lang/builtins/misc.ts`
-- `src/lang/builtins/oce.ts`
-- `src/lang/builtins/regex-guard.ts`
-- `src/lang/builtins/regex.ts`
-- `src/lang/builtins/sql.ts`
-- `src/lang/builtins/stats.ts`
-- `src/lang/builtins/string.ts`
-- `src/lang/builtins/text.ts`
-- `src/lang/builtins/time.ts`
-- `src/lang/builtins/types.ts`
-- `src/lang/builtins/utils.ts`
-- `src/lang/collab/README.md`
-- `src/lang/collab/live-room.ts`
-- `src/lang/core/README.md`
-- `src/lang/core/ast.ts`
-- `src/lang/core/environment.ts`
-- `src/lang/core/errors.ts`
-- `src/lang/core/format.ts`
-- `src/lang/core/keywords.ts`
-- `src/lang/core/lexer.ts`
-- `src/lang/core/parser.ts`
-- `src/lang/core/runtime-values.ts`
-- `src/lang/core/tokens.ts`
-- `src/lang/cortex/ast.ts`
-- `src/lang/cortex/checker.ts`
-- `src/lang/cortex/cli-main.ts`
-- `src/lang/cortex/cli.ts`
-- `src/lang/cortex/diagnostics.ts`
-- `src/lang/cortex/format.ts`
-- `src/lang/cortex/gbnf.ts`
-- `src/lang/cortex/grammar.ts`
-- `src/lang/cortex/index.ts`
-- `src/lang/cortex/lexer.ts`
-- `src/lang/cortex/lower.ts`
-- `src/lang/cortex/parser.ts`
-- `src/lang/cortex/sig.ts`
-- `src/lang/cortex/types.ts`
-- `src/lang/diagnostics/messages.ts`
-- `src/lang/dialect/README.md`
-- `src/lang/dialect/address.ts`
-- `src/lang/dialect/canonicalize.ts`
-- `src/lang/dialect/catalog.ts`
-- `src/lang/dialect/dialect-runner.ts`
-- `src/lang/dialect/docs.ts`
-- `src/lang/dialect/extensions.ts`
-- `src/lang/dialect/library-cache.ts`
-- `src/lang/dialect/lockfile.ts`
-- `src/lang/dialect/patterns.ts`
-- `src/lang/dialect/presets.ts`
-- `src/lang/dialect/registry.ts`
-- `src/lang/dialect/resolve.ts`
-- `src/lang/dialect/sample.ts`
-- `src/lang/dialect/sdev-format.ts`
-- `src/lang/dialect/signature.ts`
-- `src/lang/dialect/spec.ts`
-- `src/lang/hardware/README.md`
-- `src/lang/hardware/arduino-api.ts`
-- `src/lang/hardware/board-db.ts`
-- `src/lang/hardware/cloud-compile.ts`
-- `src/lang/hardware/recording.ts`
-- `src/lang/hardware/simulator.ts`
-- `src/lang/hardware/strip.ts`
-- `src/lang/hardware/transpile.ts`
-- `src/lang/hardware/understand.ts`
-- `src/lang/hardware/web-serial.ts`
-- `src/lang/index.ts`
-- `src/lang/permissions.ts`
-- `src/lang/registry/README.md`
-- `src/lang/registry/api-registry.ts`
-- `src/lang/registry/builtin-docs.ts`
-- `src/lang/runtime/README.md`
-- `src/lang/runtime/bytecode.ts`
-- `src/lang/runtime/compiler.ts`
-- `src/lang/runtime/executor.ts`
-- `src/lang/runtime/interpreter-core.ts`
-- `src/lang/runtime/interpreter.ts`
-- `src/lang/runtime/sdev-module.ts`
-- `src/lang/runtime/vm.ts`
-- `src/lang/runtime/wasi-component.ts`
-- `src/lang/stdlib/README.md`
-- `src/lang/stdlib/graphics.ts`
-- `src/lang/stdlib/kernel.ts`
-- `src/lang/stdlib/matrix.ts`
-- `src/lang/stdlib/pyparity.ts`
-- `src/lang/stdlib/ui.ts`
-- `src/lang/stdlib/web.ts`
-- `src/lang/tools/README.md`
-- `src/lang/tools/benchmark.ts`
-- `src/lang/tools/book.ts`
-- `src/lang/tools/concepts.ts`
-- `src/lang/tools/examples.ts`
-- `src/lang/tools/formatter.ts`
-- `src/lang/tools/linker.ts`
-- `src/lang/tools/linter.ts`
-- `src/lang/tools/lsp.ts`
-- `src/lang/tools/notebook.ts`
-- `src/lang/tools/symbols.ts`
-- `src/lang/tools/translator-v2.ts`
-- `src/lang/tools/translator.ts`
+- `src\lang\README.md`
+- `src\lang\agent\README.md`
+- `src\lang\agent\boards.ts`
+- `src\lang\agent\brain-prompt.ts`
+- `src\lang\agent\brain.ts`
+- `src\lang\agent\browser-brain.ts`
+- `src\lang\agent\browser-brain.worker.ts`
+- `src\lang\agent\directives.ts`
+- `src\lang\agent\index.ts`
+- `src\lang\agent\memory.ts`
+- `src\lang\agent\micro-brain.ts`
+- `src\lang\agent\promote.ts`
+- `src\lang\agent\repair.ts`
+- `src\lang\agent\sdev-engine.ts`
+- `src\lang\agent\sense.ts`
+- `src\lang\agent\types.ts`
+- `src\lang\agent\vocabulary.ts`
+- `src\lang\builtins\README.md`
+- `src\lang\builtins\buffer.ts`
+- `src\lang\builtins\core.ts`
+- `src\lang\builtins\dict.ts`
+- `src\lang\builtins\errors.ts`
+- `src\lang\builtins\fop.ts`
+- `src\lang\builtins\functional.ts`
+- `src\lang\builtins\host.ts`
+- `src\lang\builtins\index.ts`
+- `src\lang\builtins\io.ts`
+- `src\lang\builtins\json.ts`
+- `src\lang\builtins\list.ts`
+- `src\lang\builtins\math.ts`
+- `src\lang\builtins\misc.ts`
+- `src\lang\builtins\oce.ts`
+- `src\lang\builtins\regex-guard.ts`
+- `src\lang\builtins\regex.ts`
+- `src\lang\builtins\sql.ts`
+- `src\lang\builtins\stats.ts`
+- `src\lang\builtins\string.ts`
+- `src\lang\builtins\text.ts`
+- `src\lang\builtins\time.ts`
+- `src\lang\builtins\types.ts`
+- `src\lang\builtins\utils.ts`
+- `src\lang\collab\README.md`
+- `src\lang\collab\live-room.ts`
+- `src\lang\core\README.md`
+- `src\lang\core\ast.ts`
+- `src\lang\core\environment.ts`
+- `src\lang\core\errors.ts`
+- `src\lang\core\format.ts`
+- `src\lang\core\keywords.ts`
+- `src\lang\core\lexer.ts`
+- `src\lang\core\parser.ts`
+- `src\lang\core\runtime-values.ts`
+- `src\lang\core\tokens.ts`
+- `src\lang\cortex\ast.ts`
+- `src\lang\cortex\checker.ts`
+- `src\lang\cortex\cli-main.ts`
+- `src\lang\cortex\cli.ts`
+- `src\lang\cortex\diagnostics.ts`
+- `src\lang\cortex\format.ts`
+- `src\lang\cortex\gbnf.ts`
+- `src\lang\cortex\grammar.ts`
+- `src\lang\cortex\index.ts`
+- `src\lang\cortex\lexer.ts`
+- `src\lang\cortex\lower.ts`
+- `src\lang\cortex\mixed.ts`
+- `src\lang\cortex\parser.ts`
+- `src\lang\cortex\sig.ts`
+- `src\lang\cortex\texts.ts`
+- `src\lang\cortex\types.ts`
+- `src\lang\diagnostics\extended-messages.ts`
+- `src\lang\diagnostics\messages.ts`
+- `src\lang\dialect\README.md`
+- `src\lang\dialect\address.ts`
+- `src\lang\dialect\canonicalize.ts`
+- `src\lang\dialect\catalog.ts`
+- `src\lang\dialect\dialect-runner.ts`
+- `src\lang\dialect\docs.ts`
+- `src\lang\dialect\extensions.ts`
+- `src\lang\dialect\library-cache.ts`
+- `src\lang\dialect\lockfile.ts`
+- `src\lang\dialect\patterns.ts`
+- `src\lang\dialect\presets.ts`
+- `src\lang\dialect\registry.ts`
+- `src\lang\dialect\resolve.ts`
+- `src\lang\dialect\sample.ts`
+- `src\lang\dialect\sdev-format.ts`
+- `src\lang\dialect\signature.ts`
+- `src\lang\dialect\spec.ts`
+- `src\lang\hardware\README.md`
+- `src\lang\hardware\arduino-api.ts`
+- `src\lang\hardware\board-db.ts`
+- `src\lang\hardware\cloud-compile.ts`
+- `src\lang\hardware\recording.ts`
+- `src\lang\hardware\simulator.ts`
+- `src\lang\hardware\strip.ts`
+- `src\lang\hardware\transpile.ts`
+- `src\lang\hardware\understand.ts`
+- `src\lang\hardware\web-serial.ts`
+- `src\lang\index.ts`
+- `src\lang\permissions.ts`
+- `src\lang\registry\README.md`
+- `src\lang\registry\api-registry.ts`
+- `src\lang\registry\builtin-docs.ts`
+- `src\lang\runtime\README.md`
+- `src\lang\runtime\bytecode.ts`
+- `src\lang\runtime\compiler.ts`
+- `src\lang\runtime\executor.ts`
+- `src\lang\runtime\interpreter-core.ts`
+- `src\lang\runtime\interpreter.ts`
+- `src\lang\runtime\sdev-module.ts`
+- `src\lang\runtime\vm.ts`
+- `src\lang\runtime\wasi-component.ts`
+- `src\lang\stdlib\README.md`
+- `src\lang\stdlib\graphics.ts`
+- `src\lang\stdlib\kernel.ts`
+- `src\lang\stdlib\matrix.ts`
+- `src\lang\stdlib\pyparity.ts`
+- `src\lang\stdlib\ui.ts`
+- `src\lang\stdlib\web.ts`
+- `src\lang\tools\README.md`
+- `src\lang\tools\benchmark.ts`
+- `src\lang\tools\book.ts`
+- `src\lang\tools\classic-extended.ts`
+- `src\lang\tools\classic-hint.ts`
+- `src\lang\tools\concepts.ts`
+- `src\lang\tools\examples.ts`
+- `src\lang\tools\extended-check.ts`
+- `src\lang\tools\formatter.ts`
+- `src\lang\tools\linker.ts`
+- `src\lang\tools\linter.ts`
+- `src\lang\tools\lsp.ts`
+- `src\lang\tools\notebook.ts`
+- `src\lang\tools\proto.ts`
+- `src\lang\tools\symbols.ts`
+- `src\lang\tools\tests.ts`
+- `src\lang\tools\translator-v2.ts`
+- `src\lang\tools\translator.ts`
+- `src\lang\views\blocks.ts`
+- `src\lang\views\inside.ts`
+- `src\lang\views\sync.ts`
 
 #### `src/lang-bridge/` — Seed VM WAT/WASM, driver artifact, oracle compiler, zero-host C VM & Windows PE emitter
 
-- `src/lang-bridge/README.md`
-- `src/lang-bridge/compile-self.d.ts`
-- `src/lang-bridge/compile-self.mjs`
-- `src/lang-bridge/cortex-self.ts`
-- `src/lang-bridge/driver-artifact.mjs`
-- `src/lang-bridge/native/README.md`
-- `src/lang-bridge/native/codegen-x64.mjs`
-- `src/lang-bridge/native/driver-embedded.h`
-- `src/lang-bridge/native/link.mjs`
-- `src/lang-bridge/native/pe.mjs`
-- `src/lang-bridge/native/runtime.s`
-- `src/lang-bridge/native/sdev-vm.c`
-- `src/lang-bridge/oracle/README.md`
-- `src/lang-bridge/oracle/compile.mjs`
-- `src/lang-bridge/prelink.mjs`
-- `src/lang-bridge/seed-vm.d.ts`
-- `src/lang-bridge/seed-vm.mjs`
-- `src/lang-bridge/seed/README.md`
-- `src/lang-bridge/seed/seed.wat`
-- `src/lang-bridge/self-engines.ts`
-- `src/lang-bridge/v2-lexer.mjs`
-- `src/lang-bridge/v2-parser.mjs`
-- `src/lang-bridge/v2-types.mjs`
-- `src/lang-bridge/wasm-runtime.ts`
+- `src\lang-bridge\README.md`
+- `src\lang-bridge\compile-self.d.ts`
+- `src\lang-bridge\compile-self.mjs`
+- `src\lang-bridge\cortex-self.ts`
+- `src\lang-bridge\crypto-host.d.ts`
+- `src\lang-bridge\crypto-host.mjs`
+- `src\lang-bridge\driver-artifact.mjs`
+- `src\lang-bridge\extended\classic-library.mjs`
+- `src\lang-bridge\extended\classic-lower.mjs`
+- `src\lang-bridge\extended\classic-names.mjs`
+- `src\lang-bridge\extended\classic-words.mjs`
+- `src\lang-bridge\extended\classic.mjs`
+- `src\lang-bridge\extended\index.mjs`
+- `src\lang-bridge\extended\letters.d.ts`
+- `src\lang-bridge\extended\letters.mjs`
+- `src\lang-bridge\extended\lexer.mjs`
+- `src\lang-bridge\extended\lower.mjs`
+- `src\lang-bridge\extended\ownership.mjs`
+- `src\lang-bridge\extended\parser.mjs`
+- `src\lang-bridge\extended\runtime.mjs`
+- `src\lang-bridge\file-bytes.d.ts`
+- `src\lang-bridge\file-bytes.mjs`
+- `src\lang-bridge\mixed-items.mjs`
+- `src\lang-bridge\native\README.md`
+- `src\lang-bridge\native\aarch64-virt.ld`
+- `src\lang-bridge\native\arm64.mjs`
+- `src\lang-bridge\native\codegen-aarch64.mjs`
+- `src\lang-bridge\native\codegen-x64.mjs`
+- `src\lang-bridge\native\driver-embedded.h`
+- `src\lang-bridge\native\letters-embedded.h`
+- `src\lang-bridge\native\link-aarch64.mjs`
+- `src\lang-bridge\native\link.mjs`
+- `src\lang-bridge\native\pe.mjs`
+- `src\lang-bridge\native\runtime-aarch64.s`
+- `src\lang-bridge\native\runtime-arm64.c`
+- `src\lang-bridge\native\runtime-arm64.s`
+- `src\lang-bridge\native\runtime.s`
+- `src\lang-bridge\native\sdev-vm.c`
+- `src\lang-bridge\native\tls.mjs`
+- `src\lang-bridge\net-host.d.ts`
+- `src\lang-bridge\net-host.mjs`
+- `src\lang-bridge\oracle\README.md`
+- `src\lang-bridge\oracle\compile.mjs`
+- `src\lang-bridge\prelink.mjs`
+- `src\lang-bridge\seed-vm.d.ts`
+- `src\lang-bridge\seed-vm.mjs`
+- `src\lang-bridge\seed\README.md`
+- `src\lang-bridge\seed\seed.wat`
+- `src\lang-bridge\self-engines.ts`
+- `src\lang-bridge\v2-lexer.mjs`
+- `src\lang-bridge\v2-parser.mjs`
+- `src\lang-bridge\v2-types.mjs`
+- `src\lang-bridge\wasm-runtime.ts`
+- `src\lang-bridge\window-helper.mjs`
 
 #### `cli/` — Unified CLI (`sdev`), REPL, `sdev edit` terminal editor & local store
 
-- `cli/README.md`
-- `cli/args.ts`
-- `cli/auth.ts`
-- `cli/cloud.ts`
-- `cli/commands/README.md`
-- `cli/commands/agent.ts`
-- `cli/commands/cloud.ts`
-- `cli/commands/cortex.ts`
-- `cli/commands/dialect.ts`
-- `cli/commands/lsp.ts`
-- `cli/commands/run.ts`
-- `cli/commands/tools.ts`
-- `cli/editor.ts`
-- `cli/env.ts`
-- `cli/index.ts`
-- `cli/pipeline.ts`
-- `cli/prompt.ts`
-- `cli/store.ts`
-- `cli/update.ts`
-- `cli/version.ts`
+- `cli\README.md`
+- `cli\args.ts`
+- `cli\auth.ts`
+- `cli\cloud.ts`
+- `cli\commands\README.md`
+- `cli\commands\agent.ts`
+- `cli\commands\cloud.ts`
+- `cli\commands\cortex.ts`
+- `cli\commands\dialect.ts`
+- `cli\commands\lsp.ts`
+- `cli\commands\run.ts`
+- `cli\commands\tools.ts`
+- `cli\compiled.ts`
+- `cli\editor.ts`
+- `cli\env.ts`
+- `cli\index.ts`
+- `cli\pipeline.ts`
+- `cli\prompt.ts`
+- `cli\store.ts`
+- `cli\update.ts`
+- `cli\version.ts`
 
 #### `electron/` — Desktop IDE shell with native ELF & Windows PE build/run IPC
 
-- `electron/README.md`
-- `electron/main.cjs`
-- `electron/preload.cjs`
+- `electron\README.md`
+- `electron\main.cjs`
+- `electron\preload.cjs`
 
 #### `extension/` — Official VS Code extension (`SDEV-language`)
 
-- `extension/.vscodeignore`
-- `extension/CHANGELOG.md`
-- `extension/LICENSE.txt`
-- `extension/README.md`
-- `extension/extension.js`
-- `extension/icon.png`
-- `extension/interpreter/README.md`
-- `extension/interpreter/runtime.s`
-- `extension/interpreter/sdev-cli.mjs`
-- `extension/interpreter/sdev-interpreter.py`
-- `extension/interpreter/sdev-seed.wasm`
-- `extension/language-configuration.json`
-- `extension/package.json`
-- `extension/snippets/README.md`
-- `extension/snippets/sdev.json`
-- `extension/syntaxes/README.md`
-- `extension/syntaxes/sdev.tmLanguage.json`
-- `extension/vsix-meta/README.md`
-- `extension/vsix-meta/[Content_Types].xml`
-- `extension/vsix-meta/extension.vsixmanifest`
+- `extension\.vscodeignore`
+- `extension\CHANGELOG.md`
+- `extension\LICENSE.txt`
+- `extension\README.md`
+- `extension\extension.js`
+- `extension\icon.png`
+- `extension\interpreter\README.md`
+- `extension\interpreter\runtime-arm64.s`
+- `extension\interpreter\runtime.s`
+- `extension\interpreter\sdev-cli.mjs`
+- `extension\interpreter\sdev-interpreter.py`
+- `extension\interpreter\sdev-seed.wasm`
+- `extension\language-configuration.json`
+- `extension\package.json`
+- `extension\snippets\README.md`
+- `extension\snippets\sdev.json`
+- `extension\syntaxes\README.md`
+- `extension\syntaxes\sdev.tmLanguage.json`
+- `extension\vsix-meta\README.md`
+- `extension\vsix-meta\[Content_Types].xml`
+- `extension\vsix-meta\extension.vsixmanifest`
 
 #### `scripts/` — Build drivers, doc generators, release packager & test gates
 
-- `scripts/README.md`
-- `scripts/build-arduino-library-index.py`
-- `scripts/build-book-content.py`
-- `scripts/build-book-pdf.py`
-- `scripts/build-book.ts`
-- `scripts/build-cli.mjs`
-- `scripts/build-compiler.ts`
-- `scripts/build-driver.mjs`
-- `scripts/build-presentation.py`
-- `scripts/build-seed-wasm.mjs`
-- `scripts/build-ultimate-docs.mjs`
-- `scripts/cortex/build-seed.sdev`
-- `scripts/cortex/build-seed.ts`
-- `scripts/cortex/gen-tables.ts`
-- `scripts/docs-cells-baseline.json`
-- `scripts/embed-ai-dialect.mjs`
-- `scripts/gen-hardware-docs.ts`
-- `scripts/probe-self-codegen.sdev`
-- `scripts/probe-self-lexer.sdev`
-- `scripts/release.mjs`
-- `scripts/run-ts.mjs`
-- `scripts/sdev-native.mjs`
-- `scripts/sdev-runtime-launcher.ts`
-- `scripts/test-ad-conversions.ts`
-- `scripts/test-agent-fallback.sdev`
-- `scripts/test-agent.ts`
-- `scripts/test-all.sdev`
-- `scripts/test-beginner.ts`
-- `scripts/test-bg.ts`
-- `scripts/test-board-db.ts`
-- `scripts/test-brain-sanitizer.ts`
-- `scripts/test-brain.ts`
-- `scripts/test-compiler-features.ts`
-- `scripts/test-concepts.ts`
-- `scripts/test-cortex-integration.ts`
-- `scripts/test-cortex-self.ts`
-- `scripts/test-cortex.ts`
-- `scripts/test-dialect.ts`
-- `scripts/test-docs-cells.ts`
-- `scripts/test-driver-artifact.sdev`
-- `scripts/test-example-lines.ts`
-- `scripts/test-examples.ts`
-- `scripts/test-expansion-features.ts`
-- `scripts/test-fop-fp.ts`
-- `scripts/test-formatter.sdev`
-- `scripts/test-formatter.ts`
-- `scripts/test-ide-loading.ts`
-- `scripts/test-js-codegen.sdev`
-- `scripts/test-linker.ts`
-- `scripts/test-local-brain.ts`
-- `scripts/test-lockfile.ts`
-- `scripts/test-lsp.ts`
-- `scripts/test-math.ts`
-- `scripts/test-matrix.ts`
-- `scripts/test-mcp-deployment.mjs`
-- `scripts/test-messages.ts`
-- `scripts/test-micro-brain-benchmarks.ts`
-- `scripts/test-ml-stdlib.ts`
-- `scripts/test-multi-language-features.sdev`
-- `scripts/test-multi-language-features.ts`
-- `scripts/test-native-pe.ts`
-- `scripts/test-native.mjs`
-- `scripts/test-new-features-tdd.ts`
-- `scripts/test-oce-classic.sdev`
-- `scripts/test-oce-parity.ts`
-- `scripts/test-oce.sdev`
-- `scripts/test-parity.ts`
-- `scripts/test-parser-literals.ts`
-- `scripts/test-permissions.ts`
-- `scripts/test-preset-dialect.ts`
-- `scripts/test-promote-lines.ts`
-- `scripts/test-python-parity.ts`
-- `scripts/test-recording.ts`
-- `scripts/test-regex-guard.ts`
-- `scripts/test-registry.ts`
-- `scripts/test-sdev-engine.ts`
-- `scripts/test-self-codegen.sdev`
-- `scripts/test-self-interpreter.sdev`
-- `scripts/test-self-lexer.sdev`
-- `scripts/test-self-parser.sdev`
-- `scripts/test-self-toolchain.sdev`
-- `scripts/test-self-v1-compiler.sdev`
-- `scripts/test-selfhosted-features-2.sdev`
-- `scripts/test-selfhosted-features.sdev`
-- `scripts/test-selfhosted-stdlib.sdev`
-- `scripts/test-selfhosted-subsystems.sdev`
-- `scripts/test-selfhosted-web.sdev`
-- `scripts/test-shim-fixed-point.sdev`
-- `scripts/test-sim-coverage.ts`
-- `scripts/test-stats-parity.ts`
-- `scripts/test-stats.sdev`
-- `scripts/test-strip.ts`
-- `scripts/test-tasks.ts`
-- `scripts/test-translator.ts`
-- `scripts/test-transpile.ts`
-- `scripts/test-typecheck.sdev`
-- `scripts/test-ui.ts`
-- `scripts/test-understander-docs.ts`
-- `scripts/test-v2-diagnostics.mjs`
-- `scripts/test-vm.ts`
-- `scripts/test-wasm-runtime.mjs`
-- `scripts/test-web-bundler.sdev`
-- `scripts/test-web-reactive.sdev`
-- `scripts/test-web.ts`
-- `scripts/test-why.ts`
+- `scripts\README.md`
+- `scripts\attempt-exit-cases.mjs`
+- `scripts\build-arduino-library-index.py`
+- `scripts\build-book-content.py`
+- `scripts\build-book-pdf.py`
+- `scripts\build-book.ts`
+- `scripts\build-brotli-words.mjs`
+- `scripts\build-cli.mjs`
+- `scripts\build-compiler.ts`
+- `scripts\build-driver.mjs`
+- `scripts\build-letters.mjs`
+- `scripts\build-presentation.py`
+- `scripts\build-runtime-arm64.mjs`
+- `scripts\build-seed-wasm.mjs`
+- `scripts\build-ultimate-docs.mjs`
+- `scripts\classic\ai\features.sdev`
+- `scripts\classic\changes.mjs`
+- `scripts\classic\differences.txt`
+- `scripts\classic\errors.mjs`
+- `scripts\classic\programs\decimals.sdev`
+- `scripts\classic\programs\features.sdev`
+- `scripts\classic\programs\python-names.sdev`
+- `scripts\classic\programs\values.sdev`
+- `scripts\classic\respell.mjs`
+- `scripts\classic\v1-names.txt`
+- `scripts\compress\make-vectors.py`
+- `scripts\compress\readers.mjs`
+- `scripts\compress\tool.sdev`
+- `scripts\compress\vectors.json`
+- `scripts\compress\web.sdev`
+- `scripts\cortex\build-seed.sdev`
+- `scripts\cortex\build-seed.ts`
+- `scripts\cortex\gen-tables.ts`
+- `scripts\crypto\answers.sdev`
+- `scripts\crypto\make-vectors.mjs`
+- `scripts\crypto\uses.sdev`
+- `scripts\crypto\vectors.txt`
+- `scripts\decimal-cases.mjs`
+- `scripts\deep-call-cases.mjs`
+- `scripts\docs-cells-baseline.json`
+- `scripts\embed-ai-dialect.mjs`
+- `scripts\embed-extended.mjs`
+- `scripts\extended\channels.sdev`
+- `scripts\extended\compress.sdev`
+- `scripts\extended\crowd.sdev`
+- `scripts\extended\crypto.sdev`
+- `scripts\extended\decimals.sdev`
+- `scripts\extended\deep.sdev`
+- `scripts\extended\endings.sdev`
+- `scripts\extended\errors.mjs`
+- `scripts\extended\exact.sdev`
+- `scripts\extended\failures.sdev`
+- `scripts\extended\fields.sdev`
+- `scripts\extended\first-crowd.sdev`
+- `scripts\extended\first.sdev`
+- `scripts\extended\gaps.sdev`
+- `scripts\extended\generics.sdev`
+- `scripts\extended\http.sdev`
+- `scripts\extended\http2.sdev`
+- `scripts\extended\layers.sdev`
+- `scripts\extended\models.sdev`
+- `scripts\extended\names.sdev`
+- `scripts\extended\owning.sdev`
+- `scripts\extended\picture.sdev`
+- `scripts\extended\records.sdev`
+- `scripts\extended\services.sdev`
+- `scripts\extended\shown.sdev`
+- `scripts\extended\tasks.sdev`
+- `scripts\extended\threads.sdev`
+- `scripts\extended\together.sdev`
+- `scripts\extended\traits.sdev`
+- `scripts\extended\vector.sdev`
+- `scripts\extended\websocket.sdev`
+- `scripts\extended\window.sdev`
+- `scripts\extended\words.sdev`
+- `scripts\gen-hardware-docs.ts`
+- `scripts\global-kind-cases.mjs`
+- `scripts\grpc\client.sdev`
+- `scripts\grpc\greeter.proto`
+- `scripts\grpc\kinds.proto`
+- `scripts\grpc\make-vectors.py`
+- `scripts\grpc\old.proto`
+- `scripts\grpc\other\shared.proto`
+- `scripts\grpc\server.sdev`
+- `scripts\grpc\vectors.sdev`
+- `scripts\grpc\vectors.txt`
+- `scripts\http2\client.sdev`
+- `scripts\http2\raw.mjs`
+- `scripts\http2\server.sdev`
+- `scripts\join-cases.mjs`
+- `scripts\native-cases.mjs`
+- `scripts\order-cases.mjs`
+- `scripts\own-network.mjs`
+- `scripts\probe-self-codegen.sdev`
+- `scripts\probe-self-lexer.sdev`
+- `scripts\release.mjs`
+- `scripts\run-ts.mjs`
+- `scripts\sdev-native.mjs`
+- `scripts\sdev-runtime-launcher.ts`
+- `scripts\test-ad-conversions.ts`
+- `scripts\test-agent-fallback.sdev`
+- `scripts\test-agent.ts`
+- `scripts\test-ai-config.ts`
+- `scripts\test-all.sdev`
+- `scripts\test-beginner.ts`
+- `scripts\test-bg.ts`
+- `scripts\test-board-db.ts`
+- `scripts\test-brain-sanitizer.ts`
+- `scripts\test-brain.ts`
+- `scripts\test-classic-v1.ts`
+- `scripts\test-classic.mjs`
+- `scripts\test-compiled.mjs`
+- `scripts\test-compiler-features.ts`
+- `scripts\test-compress.mjs`
+- `scripts\test-concepts.ts`
+- `scripts\test-cortex-fixes.ts`
+- `scripts\test-cortex-integration.ts`
+- `scripts\test-cortex-self.ts`
+- `scripts\test-cortex.ts`
+- `scripts\test-crypto.mjs`
+- `scripts\test-dialect.ts`
+- `scripts\test-docs-cells.ts`
+- `scripts\test-driver-artifact.sdev`
+- `scripts\test-exact.mjs`
+- `scripts\test-example-lines.ts`
+- `scripts\test-examples.ts`
+- `scripts\test-expansion-features.ts`
+- `scripts\test-extended-tests.ts`
+- `scripts\test-extended.mjs`
+- `scripts\test-fop-fp.ts`
+- `scripts\test-formatter.sdev`
+- `scripts\test-formatter.ts`
+- `scripts\test-grpc.mjs`
+- `scripts\test-http2.mjs`
+- `scripts\test-ide-loading.ts`
+- `scripts\test-inside.ts`
+- `scripts\test-js-codegen.sdev`
+- `scripts\test-linker.ts`
+- `scripts\test-local-brain.ts`
+- `scripts\test-lockfile.ts`
+- `scripts\test-lsp.ts`
+- `scripts\test-math.ts`
+- `scripts\test-matrix.ts`
+- `scripts\test-mcp-deployment.mjs`
+- `scripts\test-messages.ts`
+- `scripts\test-micro-brain-benchmarks.ts`
+- `scripts\test-ml-stdlib.ts`
+- `scripts\test-multi-language-features.sdev`
+- `scripts\test-multi-language-features.ts`
+- `scripts\test-native-aarch64.mjs`
+- `scripts\test-native-arm64-sdev.mjs`
+- `scripts\test-native-pe.ts`
+- `scripts\test-native.mjs`
+- `scripts\test-new-features-tdd.ts`
+- `scripts\test-oce-classic.sdev`
+- `scripts\test-oce-parity.ts`
+- `scripts\test-oce.sdev`
+- `scripts\test-orders.mjs`
+- `scripts\test-parity.ts`
+- `scripts\test-parser-literals.ts`
+- `scripts\test-permissions.ts`
+- `scripts\test-picture.mjs`
+- `scripts\test-preset-dialect.ts`
+- `scripts\test-promote-lines.ts`
+- `scripts\test-python-parity.ts`
+- `scripts\test-recording.ts`
+- `scripts\test-regex-guard.ts`
+- `scripts\test-registry.ts`
+- `scripts\test-sdev-engine.ts`
+- `scripts\test-self-codegen.sdev`
+- `scripts\test-self-interpreter.sdev`
+- `scripts\test-self-lexer.sdev`
+- `scripts\test-self-parser.sdev`
+- `scripts\test-self-toolchain.sdev`
+- `scripts\test-self-v1-compiler.sdev`
+- `scripts\test-selfhosted-features-2.sdev`
+- `scripts\test-selfhosted-features.sdev`
+- `scripts\test-selfhosted-stdlib.sdev`
+- `scripts\test-selfhosted-subsystems.sdev`
+- `scripts\test-selfhosted-web.sdev`
+- `scripts\test-shim-fixed-point.sdev`
+- `scripts\test-sim-coverage.ts`
+- `scripts\test-stats-parity.ts`
+- `scripts\test-stats.sdev`
+- `scripts\test-strip.ts`
+- `scripts\test-tasks.ts`
+- `scripts\test-throw.mjs`
+- `scripts\test-tls.mjs`
+- `scripts\test-translator.ts`
+- `scripts\test-transpile.ts`
+- `scripts\test-typecheck.sdev`
+- `scripts\test-ui.ts`
+- `scripts\test-understander-docs.ts`
+- `scripts\test-v2-diagnostics.mjs`
+- `scripts\test-vector.mjs`
+- `scripts\test-views.ts`
+- `scripts\test-vm.ts`
+- `scripts\test-wasm-runtime.mjs`
+- `scripts\test-web-bundler.sdev`
+- `scripts\test-web-reactive.sdev`
+- `scripts\test-web.ts`
+- `scripts\test-why.ts`
+- `scripts\test-window.mjs`
+- `scripts\tls\bad-server.mjs`
+- `scripts\tls\certificates.json`
+- `scripts\tls\client.sdev`
+- `scripts\tls\primitives.sdev`
+- `scripts\whole-number-cases.mjs`
 
 
 ### Toolchain and test gates
 
 | Command | Purpose |
 | --- | --- |
-| `node scripts/build-arduino-library-index.py` | !/usr/bin/env python3 |
-| `node scripts/build-book-content.py` | !/usr/bin/env python3 |
-| `node scripts/build-book-pdf.py` | !/usr/bin/env python3 |
-| `node scripts/run-ts.mjs scripts/build-book.ts` | Generates the giant sdev Book in English and Bulgarian. |
-| `node scripts/build-cli.mjs` | !/usr/bin/env node |
-| `node scripts/run-ts.mjs scripts/build-compiler.ts` | Bundles the sdev compiler + VM + interpreter into a single Node.js CLI. |
-| `node scripts/build-driver.mjs` | Bake the self-hosted driver bytecode. |
-| `node scripts/build-presentation.py` | Slide geometry (16:9 widescreen) |
-| `node scripts/build-seed-wasm.mjs` | Build the seed VM: lang/bootstrap/seed.wat → public/wasm/sdev-seed.wasm |
-| `node scripts/build-ultimate-docs.mjs` | Builds docs/01-overview/ultimate-reference.md — the single, complete sdev |
-| `node bin/sdevhost.mjs scripts/cortex/build-seed.sdev` | Pure-SDEV self-hosted seed builder for sdev Cortex. |
-| `node scripts/run-ts.mjs scripts/cortex/build-seed.ts` | Rebuild the self-hosted Cortex compiler's seed: |
-| `node scripts/run-ts.mjs scripts/cortex/gen-tables.ts` | Writes the two tables the self-hosted Cortex compiler shares with the |
-| `node scripts/embed-ai-dialect.mjs` | !/usr/bin/env node |
-| `node scripts/run-ts.mjs scripts/gen-hardware-docs.ts` | ============================================================ |
-| `node bin/sdevhost.mjs scripts/probe-self-codegen.sdev` | Probe — compile lang/compiler/codegen.sdev through the self-hosted shim and |
-| `node bin/sdevhost.mjs scripts/probe-self-lexer.sdev` | Probe — compile a toolchain source through the self-hosted shim and the |
-| `node scripts/release.mjs` | !/usr/bin/env node |
-| `node scripts/run-ts.mjs` | !/usr/bin/env node |
-| `node scripts/sdev-native.mjs` | SDEV native compiler CLI. |
-| `node scripts/run-ts.mjs scripts/sdev-runtime-launcher.ts` |  |
-| `node scripts/run-ts.mjs scripts/test-ad-conversions.ts` | A sign-up counts only for an account created within the last 24 hours. |
-| `node bin/sdevhost.mjs scripts/test-agent-fallback.sdev` | ===================================================================== |
-| `node scripts/run-ts.mjs scripts/test-agent.ts` | ---- the user's own example ----------------------------------------- |
-| `node bin/sdevhost.mjs scripts/test-all.sdev` | ================================================================ |
-| `node scripts/run-ts.mjs scripts/test-beginner.ts` |  |
-| `node scripts/run-ts.mjs scripts/test-bg.ts` |  |
-| `node scripts/run-ts.mjs scripts/test-board-db.ts` |  |
-| `node scripts/run-ts.mjs scripts/test-brain-sanitizer.ts` | 1. Missing !#ai header restoration |
-| `node scripts/run-ts.mjs scripts/test-brain.ts` | Quick connectivity check: verify the online brain is reachable before running full suite |
-| `node scripts/run-ts.mjs scripts/test-compiler-features.ts` | 1. AugAssignStatement |
-| `node scripts/run-ts.mjs scripts/test-concepts.ts` | 1. Every concept's own example teaches that concept, and runs. |
-| `node scripts/run-ts.mjs scripts/test-cortex-integration.ts` | End-to-end platform integration gate for sdev Cortex: |
-| `node scripts/run-ts.mjs scripts/test-cortex-self.ts` | The self-hosted Cortex compiler gate (cortex-spec.md §16, Phase 5). |
-| `node scripts/run-ts.mjs scripts/test-cortex.ts` | Phase 1 gate for sdev Cortex (docs/02-language/cortex-spec.md §16). |
-| `node scripts/run-ts.mjs scripts/test-dialect.ts` | ---- a Bulgarian dialect with braces and `=` assignment ------------------- |
-| `node scripts/run-ts.mjs scripts/test-docs-cells.ts` | The seed VM is served from public/ on the website; nothing else is reachable here. |
-| `node bin/sdevhost.mjs scripts/test-driver-artifact.sdev` | The checked-in driver artifact must stay honest — authored in SDEV. |
-| `node scripts/run-ts.mjs scripts/test-example-lines.ts` | parsing |
-| `node scripts/run-ts.mjs scripts/test-examples.ts` | Mock fetch for `/wasm/sdev-seed.wasm` in Node |
-| `node scripts/run-ts.mjs scripts/test-expansion-features.ts` | Calculate factorial and print |
-| `node scripts/run-ts.mjs scripts/test-fop-fp.ts` | ── 1. Preserving existing identifiers & syntax ───────────────────────────── |
-| `node bin/sdevhost.mjs scripts/test-formatter.sdev` | SDEV Formal Formatter Test Suite — authored in SDEV. |
-| `node scripts/run-ts.mjs scripts/test-formatter.ts` | 1. Basic indentation |
-| `node scripts/run-ts.mjs scripts/test-ide-loading.ts` | Follow real static dependencies, not comments or dynamic imports. A new |
-| `node bin/sdevhost.mjs scripts/test-js-codegen.sdev` | ============================================================================= |
-| `node scripts/run-ts.mjs scripts/test-linker.ts` | Test data |
-| `node scripts/run-ts.mjs scripts/test-local-brain.ts` | 1. LM Studio endpoint normalization |
-| `node scripts/run-ts.mjs scripts/test-lockfile.ts` |  |
-| `node scripts/run-ts.mjs scripts/test-lsp.ts` | v1 file with problems: unclosed block, `=` instead of `be`, unclosed paren |
-| `node scripts/run-ts.mjs scripts/test-math.ts` |  |
-| `node scripts/run-ts.mjs scripts/test-matrix.ts` | matrix |
-| `node scripts/test-mcp-deployment.mjs` |  |
-| `node scripts/run-ts.mjs scripts/test-messages.ts` | @ts-expect-error plain JS module |
-| `node scripts/run-ts.mjs scripts/test-micro-brain-benchmarks.ts` |  |
-| `node scripts/run-ts.mjs scripts/test-ml-stdlib.ts` | ---- Node host bindings consumed by src/lang/builtins.ts ---- |
-| `node bin/sdevhost.mjs scripts/test-multi-language-features.sdev` | Multi-Language Parity Suite — authored in SDEV. |
-| `node scripts/run-ts.mjs scripts/test-multi-language-features.ts` | ── 1. String Interpolation (Phase 2, Item 10) ─────────────────────────────── |
-| `node scripts/run-ts.mjs scripts/test-native-pe.ts` | 1. Binary structure verification |
-| `node scripts/test-native.mjs` | Regression suite for the native x86-64 backend. |
-| `node scripts/run-ts.mjs scripts/test-new-features-tdd.ts` | Interactive Notebook |
-| `node bin/sdevhost.mjs scripts/test-oce-classic.sdev` | OCE regression suite — classic sdev, for the browser and Python runtimes. |
-| `node scripts/run-ts.mjs scripts/test-oce-parity.ts` | OCE parity gate: the causal engine must give the same answers everywhere. |
-| `node bin/sdevhost.mjs scripts/test-oce.sdev` | OCE regression suite — authored in SDEV. |
-| `node scripts/run-ts.mjs scripts/test-parity.ts` | The agent parses the registry line-by-line. Validate the same file with a |
-| `node scripts/run-ts.mjs scripts/test-parser-literals.ts` | `val` and `const` stay usable as ordinary names. |
-| `node scripts/run-ts.mjs scripts/test-permissions.ts` | ── the header ── |
-| `node scripts/run-ts.mjs scripts/test-preset-dialect.ts` |  |
-| `node scripts/run-ts.mjs scripts/test-promote-lines.ts` | Day 1: a file in the user's own words; the AI read each line (as index.ts records it). |
-| `node scripts/run-ts.mjs scripts/test-python-parity.ts` | sdev:ai (`!#ai`) files: Python runs the raw file through its embedded copy of |
-| `node scripts/run-ts.mjs scripts/test-recording.ts` | ── recorder: lines are stamped when their newline arrives, whatever the chunking ── |
-| `node scripts/run-ts.mjs scripts/test-regex-guard.ts` | Catastrophic backtracking must stay blocked. |
-| `node scripts/run-ts.mjs scripts/test-registry.ts` |  |
-| `node scripts/run-ts.mjs scripts/test-sdev-engine.ts` | unsure lines fall back to the TypeScript engine |
-| `node bin/sdevhost.mjs scripts/test-self-codegen.sdev` | Self-hosted codegen end-to-end test — authored in SDEV. |
-| `node bin/sdevhost.mjs scripts/test-self-interpreter.sdev` | ============================================================================= |
-| `node bin/sdevhost.mjs scripts/test-self-lexer.sdev` | Self-hosted lexer test — authored in SDEV. |
-| `node bin/sdevhost.mjs scripts/test-self-parser.sdev` | Self-hosted expression parser test — authored in SDEV. |
-| `node bin/sdevhost.mjs scripts/test-self-toolchain.sdev` | Self-hosted toolchain round-trip — authored in SDEV. |
-| `node bin/sdevhost.mjs scripts/test-self-v1-compiler.sdev` | Self-hosted SDEV v1 compiler & toolchain verification — authored in SDEV. |
-| `node bin/sdevhost.mjs scripts/test-selfhosted-features-2.sdev` | ============================================================================= |
-| `node bin/sdevhost.mjs scripts/test-selfhosted-features.sdev` | ============================================================================= |
-| `node bin/sdevhost.mjs scripts/test-selfhosted-stdlib.sdev` | SDEV Self-Hosted Stdlib Test Suite — authored in SDEV. |
-| `node bin/sdevhost.mjs scripts/test-selfhosted-subsystems.sdev` | SDEV Self-Hosted Subsystems Test Suite — authored in SDEV. |
-| `node bin/sdevhost.mjs scripts/test-selfhosted-web.sdev` | ============================================================================= |
-| `node bin/sdevhost.mjs scripts/test-shim-fixed-point.sdev` | Milestone 5l / Milestone A+B gate — shim fixed-point verification in SDEV. |
-| `node scripts/run-ts.mjs scripts/test-sim-coverage.ts` | Regressions: C++ `} else {` must not gain a stray `}` from the hardware reader, |
-| `node scripts/run-ts.mjs scripts/test-stats-parity.ts` | Statistics parity gate: the R-style data-science library must print the same |
-| `node bin/sdevhost.mjs scripts/test-stats.sdev` | Statistics & data-science suite — classic sdev, for the browser and Python runtimes. |
-| `node scripts/run-ts.mjs scripts/test-strip.ts` |  |
-| `node scripts/run-ts.mjs scripts/test-tasks.ts` |  |
-| `node scripts/run-ts.mjs scripts/test-translator.ts` | A Bulgarian dialect: `кажи` means say, `нека` means set. Those words are the |
-| `node scripts/run-ts.mjs scripts/test-transpile.ts` | Basic case |
-| `node bin/sdevhost.mjs scripts/test-typecheck.sdev` | ============================================================================= |
-| `node scripts/run-ts.mjs scripts/test-ui.ts` | Helper to call built-ins |
-| `node scripts/run-ts.mjs scripts/test-understander-docs.ts` |  |
-| `node scripts/test-v2-diagnostics.mjs` | SDEV v2 compiler rules added for the OCE work. |
-| `node scripts/run-ts.mjs scripts/test-vm.ts` |  |
-| `node scripts/test-wasm-runtime.mjs` | Standalone Node harness: compile + run via the seed WASM. No browser. |
-| `node bin/sdevhost.mjs scripts/test-web-bundler.sdev` | ============================================================================= |
-| `node bin/sdevhost.mjs scripts/test-web-reactive.sdev` | ============================================================================= |
-| `node scripts/run-ts.mjs scripts/test-web.ts` |  |
-| `node scripts/run-ts.mjs scripts/test-why.ts` | 1. A small program: the chain is exactly the lines that fed the value. |
+| `node scripts\attempt-exit-cases.mjs` | `return`, `break` and `continue` out of `attempt` must drop the error |
+| `node scripts\build-arduino-library-index.py` | !/usr/bin/env python3 |
+| `node scripts\build-book-content.py` | !/usr/bin/env python3 |
+| `node scripts\build-book-pdf.py` | !/usr/bin/env python3 |
+| `node scripts/run-ts.mjs scripts\build-book.ts` | Generates the giant sdev Book in English and Bulgarian. |
+| `node scripts\build-brotli-words.mjs` | Writes the word list at the end of lang/stdlib/v2/brotli.sdev: the 122784 bytes of the |
+| `node scripts\build-cli.mjs` | !/usr/bin/env node |
+| `node scripts/run-ts.mjs scripts\build-compiler.ts` | Bundles the sdev compiler + VM + interpreter into a single Node.js CLI. |
+| `node scripts\build-driver.mjs` | Bake the self-hosted driver bytecode. |
+| `node scripts\build-letters.mjs` | Makes the letters that lang/stdlib/v2/picture.sdev writes with out of the DejaVu fonts (free |
+| `node scripts\build-presentation.py` | Slide geometry (16:9 widescreen) |
+| `node scripts\build-runtime-arm64.mjs` | !/usr/bin/env node |
+| `node scripts\build-seed-wasm.mjs` | Build the seed VM: lang/bootstrap/seed.wat → public/wasm/sdev-seed.wasm |
+| `node scripts\build-ultimate-docs.mjs` | !/usr/bin/env node |
+| `node bin/sdevhost.mjs scripts\classic\ai\features.sdev` | = circle 3 |
+| `node scripts\classic\changes.mjs` | Where a program of scripts/extended/ behaves differently in v1's spelling, because v1's own |
+| `node scripts\classic\errors.mjs` | Mistakes in classic programs with records, tasks or tests: [name, program, message] |
+| `node bin/sdevhost.mjs scripts\classic\programs\decimals.sdev` | numbers read from text are exact, to the last digit and with their exponent |
+| `node bin/sdevhost.mjs scripts\classic\programs\features.sdev` | records, choices, tasks, channels, traits, layers … in v1 spelling |
+| `node bin/sdevhost.mjs scripts\classic\programs\python-names.sdev` | functions of v1 under their Python names, and values given by name |
+| `node bin/sdevhost.mjs scripts\classic\programs\values.sdev` | what v1's own values do once a program also uses a record: nothing changes for them |
+| `node scripts\classic\respell.mjs` | Writes an extended v2 program in classic (v1) spelling, for the tests: the same program has |
+| `node scripts\compress\make-vectors.py` | Writes scripts/compress/vectors.json: packed files as other programs make them, with the |
+| `node scripts\compress\readers.mjs` | Small readers (and writers) of LZ4 and Snappy after the descriptions of the formats, to |
+| `node bin/sdevhost.mjs scripts\compress\tool.sdev` | Does what the lines of tasks.txt say and answers each with one line; the test |
+| `node bin/sdevhost.mjs scripts\compress\web.sdev` | Packed HTTP for scripts/test-compress.mjs. With a file "to" it asks the server at that |
+| `node bin/sdevhost.mjs scripts\cortex\build-seed.sdev` | !sdev v2 |
+| `node scripts/run-ts.mjs scripts\cortex\build-seed.ts` | Rebuild the self-hosted Cortex compiler's seed: |
+| `node scripts/run-ts.mjs scripts\cortex\gen-tables.ts` | Writes the two tables the self-hosted Cortex compiler shares with the |
+| `node bin/sdevhost.mjs scripts\crypto\answers.sdev` | Does what tasks.txt asks for and prints the answers (scripts/test-crypto.mjs). |
+| `node scripts\crypto\make-vectors.mjs` | Writes scripts/crypto/vectors.txt: what lang/stdlib/v2/crypto.sdev is asked and what |
+| `node bin/sdevhost.mjs scripts\crypto\uses.sdev` | What random numbers, stored passwords, sealed texts, tokens and trees have to do; |
+| `node scripts\decimal-cases.mjs` | Decimals: comparisons with NaN and the infinities, and how `say` prints every |
+| `node scripts\deep-call-cases.mjs` | Functions that call themselves very often: 100,000 calls inside each other have room on |
+| `node scripts\embed-ai-dialect.mjs` | !/usr/bin/env node |
+| `node scripts\embed-extended.mjs` | Copies lang/stdlib/v2/extended.sdev, orders.sdev, http2.sdev, crypt.sdev, pack.sdev, paint.sdev, screen.sdev, interface. |
+| `node bin/sdevhost.mjs scripts\extended\channels.sdev` | Tasks that run next to each other, channels between them, values they share. |
+| `node bin/sdevhost.mjs scripts\extended\compress.sdev` | Packing and unpacking: a known answer of each kind, packed by other programs (all of them: |
+| `node bin/sdevhost.mjs scripts\extended\crowd.sdev` | Many tasks at once: contended channels and shared values, failures under load. |
+| `node bin/sdevhost.mjs scripts\extended\crypto.sdev` | crypto.sdev: one known answer for each kind of work (all of them: scripts/test-crypto.mjs) |
+| `node bin/sdevhost.mjs scripts\extended\decimals.sdev` | decimals read from JSON are exact, to the last digit and with their exponent |
+| `node bin/sdevhost.mjs scripts\extended\deep.sdev` | Many calls inside each other, also in tasks, and calls without an end (ledger 48) |
+| `node bin/sdevhost.mjs scripts\extended\endings.sdev` | Functions that promise a value and give one on every path. What must be |
+| `node scripts\extended\errors.mjs` | Mistakes the checker of extended sdev v2 finds: [name, program without its |
+| `node bin/sdevhost.mjs scripts\extended\exact.sdev` | exact, clamped and wrapped: numbers that do not fit (all of it: scripts/test-exact.mjs) |
+| `node bin/sdevhost.mjs scripts\extended\failures.sdev` | Declared failures, cleanup, early exits and contracts. |
+| `node bin/sdevhost.mjs scripts\extended\fields.sdev` | Field reads and writes that stay allowed: the name holds something without fields at |
+| `node bin/sdevhost.mjs scripts\extended\first-crowd.sdev` | Many tasks at `wait for first` at the same time: nothing is lost, doubled or stuck. |
+| `node bin/sdevhost.mjs scripts\extended\first.sdev` | `wait for first`: several channels at once. |
+| `node bin/sdevhost.mjs scripts\extended\gaps.sdev` | `todo`: a program with gaps runs until it reaches one. (What the checker says about |
+| `node bin/sdevhost.mjs scripts\extended\generics.sdev` | Type parameters on functions, records and choices, and function types. |
+| `node bin/sdevhost.mjs scripts\extended\http.sdev` | HTTP: a server and its visitors in one program, over a real connection. |
+| `node bin/sdevhost.mjs scripts\extended\http2.sdev` | HTTP/2: a server and its visitors in one program. Many requests share one connection. |
+| `node bin/sdevhost.mjs scripts\extended\layers.sdev` | Services say what a program needs; layers say how it is done. |
+| `node bin/sdevhost.mjs scripts\extended\models.sdev` | Models that must be able to go on (`ends when`) and to get somewhere (`eventually`). |
+| `node bin/sdevhost.mjs scripts\extended\names.sdev` | What a program may call its things, and that they keep their kind. |
+| `node bin/sdevhost.mjs scripts\extended\owning.sdev` | Values that are handed on, lent or used up exactly once. |
+| `node bin/sdevhost.mjs scripts\extended\picture.sdev` | Pictures: shapes, colours, letters, PNG. The marks at the end stand for every pixel: they are |
+| `node bin/sdevhost.mjs scripts\extended\records.sdev` | Records, choices, match, refinement types and the values made from them. |
+| `node bin/sdevhost.mjs scripts\extended\services.sdev` | The ready-made services, with their pretend layers. |
+| `node bin/sdevhost.mjs scripts\extended\shown.sdev` | Text, decimals and whole numbers keep their kind through `any`, `show` and function values. |
+| `node bin/sdevhost.mjs scripts\extended\tasks.sdev` | Tasks in task time, and a model explored state by state. |
+| `node bin/sdevhost.mjs scripts\extended\threads.sdev` | Failures, cancelling, early exits, layers and copies in programs with tasks. |
+| `node bin/sdevhost.mjs scripts\extended\together.sdev` | Generics and traits working together with failures, layers, ownership and closures. |
+| `node bin/sdevhost.mjs scripts\extended\traits.sdev` | Traits: what a type can do, who implements it, and values of `any Trait`. |
+| `node bin/sdevhost.mjs scripts\extended\vector.sdev` | Whole lists at once (every operation and length: scripts/test-vector.mjs). |
+| `node bin/sdevhost.mjs scripts\extended\websocket.sdev` | WebSockets: both ends in one program, over a real connection. |
+| `node bin/sdevhost.mjs scripts\extended\window.sdev` | Windows without a screen: every kind of control, used as a person would. |
+| `node bin/sdevhost.mjs scripts\extended\words.sdev` | The small conveniences: text with values in it, ranges, slices, pipelines. |
+| `node scripts/run-ts.mjs scripts\gen-hardware-docs.ts` | ============================================================ |
+| `node scripts\global-kind-cases.mjs` | Functions and closures reading program-wide names. A function knows such a |
+| `node bin/sdevhost.mjs scripts\grpc\client.sdev` | Makes the calls in the files "one-by-one" and "together" (what, where, with what) and |
+| `node scripts\grpc\make-vectors.py` | A second reader of .proto files, just good enough for the ones here. |
+| `node bin/sdevhost.mjs scripts\grpc\server.sdev` | Answers scripts/test-grpc.mjs. greeter.sdev is made from greeter.proto by `sdev proto`; |
+| `node bin/sdevhost.mjs scripts\grpc\vectors.sdev` | Reads messages and writes them again, for scripts/test-grpc.mjs: vectors.txt in, |
+| `node bin/sdevhost.mjs scripts\http2\client.sdev` | Asks every address in the file "urls" and says what came back (scripts/test-http2.mjs). |
+| `node scripts\http2\raw.mjs` | HTTP/2 written by hand, to say things that no library says: visitors that misbehave |
+| `node bin/sdevhost.mjs scripts\http2\server.sdev` | Answers scripts/test-http2.mjs, over HTTP/2 and HTTP/1.1. The file "port" gets the port. |
+| `node scripts\join-cases.mjs` | Joining numbers to texts without `str`: `"n = " + 7`. Shared by test-wasm-runtime.mjs |
+| `node scripts\native-cases.mjs` | The native suite: each program and the exact output it must print on every |
+| `node scripts\order-cases.mjs` | What a program does happens from left to right, also inside one line: the |
+| `node scripts\own-network.mjs` | Tests that talk to themselves need 127.0.0.1. Some containers, and WSL when its |
+| `node bin/sdevhost.mjs scripts\probe-self-codegen.sdev` | Probe — compile lang/compiler/codegen.sdev through the self-hosted shim and |
+| `node bin/sdevhost.mjs scripts\probe-self-lexer.sdev` | Probe — compile a toolchain source through the self-hosted shim and the |
+| `node scripts\release.mjs` | !/usr/bin/env node |
+| `node scripts\run-ts.mjs` | !/usr/bin/env node |
+| `node scripts\sdev-native.mjs` | SDEV native compiler CLI. |
+| `node scripts/run-ts.mjs scripts\sdev-runtime-launcher.ts` |  |
+| `node scripts/run-ts.mjs scripts\test-ad-conversions.ts` | A sign-up counts only for an account created within the last 24 hours. |
+| `node bin/sdevhost.mjs scripts\test-agent-fallback.sdev` | ===================================================================== |
+| `node scripts/run-ts.mjs scripts\test-agent.ts` | ---- the user's own example ----------------------------------------- |
+| `node scripts/run-ts.mjs scripts\test-ai-config.ts` |  |
+| `node bin/sdevhost.mjs scripts\test-all.sdev` | ================================================================ |
+| `node scripts/run-ts.mjs scripts\test-beginner.ts` |  |
+| `node scripts/run-ts.mjs scripts\test-bg.ts` |  |
+| `node scripts/run-ts.mjs scripts\test-board-db.ts` |  |
+| `node scripts/run-ts.mjs scripts\test-brain-sanitizer.ts` | 1. Missing !#ai header restoration |
+| `node scripts/run-ts.mjs scripts\test-brain.ts` | Quick connectivity check: verify the online brain is reachable before running full suite |
+| `node scripts/run-ts.mjs scripts\test-classic-v1.ts` | @ts-expect-error plain JS module |
+| `node scripts\test-classic.mjs` | Classic (v1) programs that use records, choices, match, tasks, tests and the rest of the |
+| `node scripts\test-compiled.mjs` | Compiled programs kept between two starts (cli/compiled.ts): used when nothing changed, made |
+| `node scripts/run-ts.mjs scripts\test-compiler-features.ts` | 1. AugAssignStatement |
+| `node scripts\test-compress.mjs` | lang/stdlib/v2/compress.sdev, brotli.sdev, zip.sdev and tar.sdev. What other programs |
+| `node scripts/run-ts.mjs scripts\test-concepts.ts` | 1. Every concept's own example teaches that concept, and runs. |
+| `node scripts/run-ts.mjs scripts\test-cortex-fixes.ts` | !sdev cortex |
+| `node scripts/run-ts.mjs scripts\test-cortex-integration.ts` | End-to-end platform integration gate for sdev Cortex: |
+| `node scripts/run-ts.mjs scripts\test-cortex-self.ts` | The self-hosted Cortex compiler gate (cortex-spec.md §16, Phase 5). |
+| `node scripts/run-ts.mjs scripts\test-cortex.ts` | Phase 1 gate for sdev Cortex (docs/02-language/cortex-spec.md §16). |
+| `node scripts\test-crypto.mjs` | lang/stdlib/v2/crypto.sdev, jwt.sdev and merkle.sdev: the answers in |
+| `node scripts/run-ts.mjs scripts\test-dialect.ts` | ---- a Bulgarian dialect with braces and `=` assignment ------------------- |
+| `node scripts/run-ts.mjs scripts\test-docs-cells.ts` | The seed VM is served from public/ on the website; nothing else is reachable here. |
+| `node bin/sdevhost.mjs scripts\test-driver-artifact.sdev` | The checked-in driver artifact must stay honest — authored in SDEV. |
+| `node scripts\test-exact.mjs` | exact(…), clamped(…) and wrapped(…): numbers that do not fit (the _fx_num_ functions in |
+| `node scripts/run-ts.mjs scripts\test-example-lines.ts` | parsing |
+| `node scripts/run-ts.mjs scripts\test-examples.ts` | Mock fetch for `/wasm/sdev-seed.wasm` in Node |
+| `node scripts/run-ts.mjs scripts\test-expansion-features.ts` | Calculate factorial and print |
+| `node scripts/run-ts.mjs scripts\test-extended-tests.ts` | `in any order`: every order in which tasks can take turns, as far as it makes a difference. |
+| `node scripts\test-extended.mjs` | Extended sdev v2 (src/lang-bridge/extended/): records, choices, match, |
+| `node scripts/run-ts.mjs scripts\test-fop-fp.ts` | ── 1. Preserving existing identifiers & syntax ───────────────────────────── |
+| `node bin/sdevhost.mjs scripts\test-formatter.sdev` | SDEV Formal Formatter Test Suite — authored in SDEV. |
+| `node scripts/run-ts.mjs scripts\test-formatter.ts` | 1. Basic indentation |
+| `node scripts\test-grpc.mjs` | gRPC in lang/stdlib/v2/grpc.sdev and protobuf.sdev, and `sdev proto`. The messages are |
+| `node scripts\test-http2.mjs` | HTTP/2 in lang/stdlib/v2/http2.sdev and http.sdev, against Node's HTTP/2 and against |
+| `node scripts/run-ts.mjs scripts\test-ide-loading.ts` | Follow real static dependencies, not comments or dynamic imports. A new |
+| `node scripts/run-ts.mjs scripts\test-inside.ts` | 1. The sample program: what each part of the app held |
+| `node bin/sdevhost.mjs scripts\test-js-codegen.sdev` | ============================================================================= |
+| `node scripts/run-ts.mjs scripts\test-linker.ts` | Test data |
+| `node scripts/run-ts.mjs scripts\test-local-brain.ts` | 1. LM Studio endpoint normalization |
+| `node scripts/run-ts.mjs scripts\test-lockfile.ts` |  |
+| `node scripts/run-ts.mjs scripts\test-lsp.ts` | v1 file with problems: unclosed block, `=` instead of `be`, unclosed paren |
+| `node scripts/run-ts.mjs scripts\test-math.ts` |  |
+| `node scripts/run-ts.mjs scripts\test-matrix.ts` | matrix |
+| `node scripts\test-mcp-deployment.mjs` |  |
+| `node scripts/run-ts.mjs scripts\test-messages.ts` | @ts-expect-error plain JS module |
+| `node scripts/run-ts.mjs scripts\test-micro-brain-benchmarks.ts` |  |
+| `node scripts/run-ts.mjs scripts\test-ml-stdlib.ts` | ---- Node host bindings consumed by src/lang/builtins.ts ---- |
+| `node bin/sdevhost.mjs scripts\test-multi-language-features.sdev` | Multi-Language Parity Suite — authored in SDEV. |
+| `node scripts/run-ts.mjs scripts\test-multi-language-features.ts` | ── 1. String Interpolation (Phase 2, Item 10) ─────────────────────────────── |
+| `node scripts\test-native-aarch64.mjs` | !/usr/bin/env node |
+| `node scripts\test-native-arm64-sdev.mjs` | !/usr/bin/env node |
+| `node scripts/run-ts.mjs scripts\test-native-pe.ts` | 1. Binary structure verification |
+| `node scripts\test-native.mjs` | !/usr/bin/env node |
+| `node scripts/run-ts.mjs scripts\test-new-features-tdd.ts` | Interactive Notebook |
+| `node bin/sdevhost.mjs scripts\test-oce-classic.sdev` | OCE regression suite — classic sdev, for the browser and Python runtimes. |
+| `node scripts/run-ts.mjs scripts\test-oce-parity.ts` | OCE parity gate: the causal engine must give the same answers everywhere. |
+| `node bin/sdevhost.mjs scripts\test-oce.sdev` | OCE regression suite — authored in SDEV. |
+| `node scripts\test-orders.mjs` | Tests `in any order` (lang/stdlib/v2/orders.sdev) leave out orders that cannot make a |
+| `node scripts/run-ts.mjs scripts\test-parity.ts` | The agent parses the registry line-by-line. Validate the same file with a |
+| `node scripts/run-ts.mjs scripts\test-parser-literals.ts` | `val` and `const` stay usable as ordinary names. |
+| `node scripts/run-ts.mjs scripts\test-permissions.ts` | ── the header ── |
+| `node scripts\test-picture.mjs` | PNG files of every kind, made here, read by lang/stdlib/v2/picture.sdev; and damaged ones, |
+| `node scripts/run-ts.mjs scripts\test-preset-dialect.ts` |  |
+| `node scripts/run-ts.mjs scripts\test-promote-lines.ts` | Day 1: a file in the user's own words; the AI read each line (as index.ts records it). |
+| `node scripts/run-ts.mjs scripts\test-python-parity.ts` | sdev:ai (`!#ai`) files: Python runs the raw file through its embedded copy of |
+| `node scripts/run-ts.mjs scripts\test-recording.ts` | ── recorder: lines are stamped when their newline arrives, whatever the chunking ── |
+| `node scripts/run-ts.mjs scripts\test-regex-guard.ts` | Catastrophic backtracking must stay blocked. |
+| `node scripts/run-ts.mjs scripts\test-registry.ts` |  |
+| `node scripts/run-ts.mjs scripts\test-sdev-engine.ts` | unsure lines fall back to the TypeScript engine |
+| `node bin/sdevhost.mjs scripts\test-self-codegen.sdev` | Self-hosted codegen end-to-end test — authored in SDEV. |
+| `node bin/sdevhost.mjs scripts\test-self-interpreter.sdev` | ============================================================================= |
+| `node bin/sdevhost.mjs scripts\test-self-lexer.sdev` | Self-hosted lexer test — authored in SDEV. |
+| `node bin/sdevhost.mjs scripts\test-self-parser.sdev` | Self-hosted expression parser test — authored in SDEV. |
+| `node bin/sdevhost.mjs scripts\test-self-toolchain.sdev` | Self-hosted toolchain round-trip — authored in SDEV. |
+| `node bin/sdevhost.mjs scripts\test-self-v1-compiler.sdev` | Self-hosted SDEV v1 compiler & toolchain verification — authored in SDEV. |
+| `node bin/sdevhost.mjs scripts\test-selfhosted-features-2.sdev` | ============================================================================= |
+| `node bin/sdevhost.mjs scripts\test-selfhosted-features.sdev` | ============================================================================= |
+| `node bin/sdevhost.mjs scripts\test-selfhosted-stdlib.sdev` | SDEV Self-Hosted Stdlib Test Suite — authored in SDEV. |
+| `node bin/sdevhost.mjs scripts\test-selfhosted-subsystems.sdev` | SDEV Self-Hosted Subsystems Test Suite — authored in SDEV. |
+| `node bin/sdevhost.mjs scripts\test-selfhosted-web.sdev` | ============================================================================= |
+| `node bin/sdevhost.mjs scripts\test-shim-fixed-point.sdev` | Milestone 5l / Milestone A+B gate — shim fixed-point verification in SDEV. |
+| `node scripts/run-ts.mjs scripts\test-sim-coverage.ts` | Regressions: C++ `} else {` must not gain a stray `}` from the hardware reader, |
+| `node scripts/run-ts.mjs scripts\test-stats-parity.ts` | Statistics parity gate: the R-style data-science library must print the same |
+| `node bin/sdevhost.mjs scripts\test-stats.sdev` | Statistics & data-science suite — classic sdev, for the browser and Python runtimes. |
+| `node scripts/run-ts.mjs scripts\test-strip.ts` |  |
+| `node scripts/run-ts.mjs scripts\test-tasks.ts` |  |
+| `node scripts\test-throw.mjs` | A v2 program that ends in a `throw` nothing rescues must look like a failure: |
+| `node scripts\test-tls.mjs` | Secure connections of native programs (lang/stdlib/v2/tls.sdev), checked against |
+| `node scripts/run-ts.mjs scripts\test-translator.ts` | A Bulgarian dialect: `кажи` means say, `нека` means set. Those words are the |
+| `node scripts/run-ts.mjs scripts\test-transpile.ts` | Basic case |
+| `node bin/sdevhost.mjs scripts\test-typecheck.sdev` | ============================================================================= |
+| `node scripts/run-ts.mjs scripts\test-ui.ts` | Helper to call built-ins |
+| `node scripts/run-ts.mjs scripts\test-understander-docs.ts` |  |
+| `node scripts\test-v2-diagnostics.mjs` | SDEV v2 compiler rules added for the OCE work. |
+| `node scripts\test-vector.mjs` | lang/stdlib/v2/vector.sdev: calculating with whole lists. Every answer is worked out here |
+| `node scripts/run-ts.mjs scripts\test-views.ts` | eslint-disable-next-line @typescript-eslint/ban-ts-comment |
+| `node scripts/run-ts.mjs scripts\test-vm.ts` | attempt / rescue / otherwise / ensure and hurl, with yield / yeet / skip out |
+| `node scripts\test-wasm-runtime.mjs` | Standalone Node harness: compile + run via the seed WASM. No browser. |
+| `node bin/sdevhost.mjs scripts\test-web-bundler.sdev` | ============================================================================= |
+| `node bin/sdevhost.mjs scripts\test-web-reactive.sdev` | ============================================================================= |
+| `node scripts/run-ts.mjs scripts\test-web.ts` |  |
+| `node scripts/run-ts.mjs scripts\test-why.ts` | 1. A small program: the chain is exactly the lines that fed the value. |
+| `node scripts\test-window.mjs` | Windows on a real connection (lang/stdlib/v2/window.sdev, screen.sdev). |
+| `node scripts\tls\bad-server.mjs` | A TLS 1.3 server that misbehaves in one chosen way, to test the client in |
+| `node bin/sdevhost.mjs scripts\tls\client.sdev` | Asks every address in the file "urls" and says what came back (scripts/test-tls.mjs). |
+| `node bin/sdevhost.mjs scripts\tls\primitives.sdev` | Runs after the library of extended v2 in one program, which is why it gets |
+| `node scripts\whole-number-cases.mjs` | Whole numbers and what is near them: `int` and `num` of values that are no texts, a minus |
 
 
 ---

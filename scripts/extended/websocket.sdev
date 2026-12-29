@@ -1,0 +1,95 @@
+#!sdev v2
+# WebSockets: both ends in one program, over a real connection.
+use "lang/stdlib/v2/websocket.sdev"
+
+to echo with s: Socket
+  while s.receive() is Some message
+    s.send("you said " + message)
+  end
+end
+# one task sends while another receives
+to busy with s: Socket
+  together
+    start count_to(s, "a")
+    start count_to(s, "b")
+  end
+  s.send("done " + (s.receive() ?? "?"))
+end
+to count_to with s: Socket, name: text
+  for i in 1..20
+    s.send(name)
+  end
+end
+
+# What comes back for exactly these bytes after the greeting, as numbers.
+to raw with port: number, bytes: text returns text fails HttpError
+  set s to open_socket(f"ws://127.0.0.1:{port}/echo")?
+  _fx_net_write(s.wire.link, bytes)
+  set out: list of text to []
+  set wire to s.wire
+  while length(wire.rest) > 0 or more_(wire, _fx_net_in(2000))
+    for i in 0..length(wire.rest) - 1
+      set out to out + [str(ord(wire.rest, i))]
+    end
+    set wire.rest to ""
+  end
+  _fx_net_close(wire.link)
+  return join(out, " ")
+end
+set KEY to chr(0) + chr(0) + chr(0) + chr(0)
+set BYE to chr(136) + chr(128) + KEY
+
+to talk fails HttpError
+  set door to open_door("127.0.0.1", 0)?
+  set port to door_port(door)
+  together
+    set server to start answer_door(door, [on_socket("/echo", echo), on_socket("/busy", busy), on_get("/page", r => ok("page"))])?
+    set s to open_socket(f"ws://127.0.0.1:{port}/echo")?
+    s.send("hi")
+    s.send("")
+    say s.receive() ?? "?"                                        #= you said hi
+    say (s.receive() ?? "?") + "."                                #= you said .
+    for each n in [125, 126, 40000, 70000]
+      set big to substr(join(["0123456789" for i in 1..n / 10 + 1], ""), 0, n)
+      s.send(big)
+      say str(n) + " " + str((s.receive() ?? "?") is "you said " + big)   #= 125 1 | 126 1 | 40000 1 | 70000 1
+    end
+    s.close()
+    say s.send("late")                                            #= 0
+    say s.receive() ?? "over"                                     #= over
+
+    set b to open_socket(f"ws://127.0.0.1:{port}/busy")?
+    set got: list of text to []
+    for i in 1..40
+      set got to got + [b.receive() ?? "?"]
+    end
+    say str(length([x for x in got if x is "a"])) + " " + str(length([x for x in got if x is "b"]))   #= 20 20
+    b.send("bye")
+    say b.receive() ?? "?"                                        #= done bye
+    say b.receive() ?? "over"                                     #= over
+
+    # a message in two pieces with a ping between them; then goodbye
+    say raw(port, chr(1) + chr(129) + KEY + "a" + chr(137) + chr(129) + KEY + "p" + chr(128) + chr(129) + KEY + "b" + BYE)?   #= 138 1 112 129 11 121 111 117 32 115 97 105 100 32 97 98 136 0
+    # not scrambled, an unknown kind, a piece without a beginning, too long
+    say raw(port, chr(129) + chr(1) + "a")?                       #= 136 2 3 234
+    say raw(port, chr(131) + chr(128) + KEY)?                     #= 136 2 3 234
+    say raw(port, chr(128) + chr(128) + KEY)?                     #= 136 2 3 234
+    say raw(port, chr(130) + chr(255) + chr(0) + chr(0) + chr(0) + chr(1) + KEY + KEY)?   #= 136 2 3 241
+
+    attempt
+      set no to open_socket(f"ws://127.0.0.1:{port}/page")?
+    rescue HttpError why
+      say why                                                     #= 127.0.0.1 does not speak WebSocket at this address (it answered 200)
+    end
+    server.cancel()
+  end
+end
+to main_
+  attempt
+    talk()?
+  rescue HttpError why
+    say why
+  end
+end
+main_()
+say accept_key("dGhlIHNhbXBsZSBub25jZQ==")                        #= s3pPLMBiTxaQ9kYGzzhZRbK+xOo=

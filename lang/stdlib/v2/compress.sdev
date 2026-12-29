@@ -1,0 +1,353 @@
+#!sdev v2
+# SDEV Standard Library: Compression (v2) — making texts smaller, and whole again.
+#
+#   use "lang/stdlib/v2/compress.sdev"
+#   set small to gzip(letter)
+#   say gunzip(small)?                     # the letter again
+#
+#   zstd / unzstd          the best choice when you decide on both ends
+#   gzip / gunzip          what everybody reads
+#   zlib, deflate          the same without or with less around it
+#   unbrotli               reads what web servers send (in brotli.sdev)
+#   lz4 / unlz4            quick, packs less
+#   snappy / unsnappy      quick, packs less
+#   xz / unxz              slow, packs best
+#
+# Bytes are texts here, as everywhere in v2. Whatever unpacks fails with CompressError when
+# the text is damaged or cut off, and when it would become larger than 64 MiB: a small text
+# can unpack to a huge one. The functions ending in `_most` take another limit.
+
+record CompressError deriving show, eq
+  why is text
+end
+
+set MOST_ to 67108864
+
+# ── gzip, zlib, Deflate ─────────────────────────────────────────────────
+# The level goes from 1 (quick) to 9 (small); 0 does not pack at all. Without one it is 6.
+# (For the formats below 0 is the same as 1.)
+
+to gzip with t: text returns text
+  return _fx_pk_gzip(t, 6)
+end
+to gzip_level with t: text, level: number returns text
+  return _fx_pk_gzip(t, level_(level))
+end
+to zlib with t: text returns text
+  return _fx_pk_zlib(t, 6)
+end
+to zlib_level with t: text, level: number returns text
+  return _fx_pk_zlib(t, level_(level))
+end
+to deflate with t: text returns text
+  return _fx_pk_raw(t, 6)
+end
+to deflate_level with t: text, level: number returns text
+  return _fx_pk_raw(t, level_(level))
+end
+to level_ with n: number returns number
+  if n < 0 or n > 9
+    throw f"a level goes from 0 to 9, not {n}"
+  end
+  return n
+end
+
+to gunzip with t: text returns text fails CompressError
+  return whole_("gzip", _fx_pk_new_gzip(MOST_), t)?
+end
+to gunzip_most with t: text, most: number returns text fails CompressError
+  return whole_("gzip", _fx_pk_new_gzip(most), t)?
+end
+to unzlib with t: text returns text fails CompressError
+  return whole_("zlib", _fx_pk_new_zlib(MOST_), t)?
+end
+to unzlib_most with t: text, most: number returns text fails CompressError
+  return whole_("zlib", _fx_pk_new_zlib(most), t)?
+end
+to inflate with t: text returns text fails CompressError
+  return whole_("Deflate", _fx_pk_new_raw(MOST_), t)?
+end
+to inflate_most with t: text, most: number returns text fails CompressError
+  return whole_("Deflate", _fx_pk_new_raw(most), t)?
+end
+
+# ── Zstandard ───────────────────────────────────────────────────────────
+
+to zstd with t: text returns text
+  return _fx_pk_zstd(t, 6, 0)
+end
+to zstd_level with t: text, level: number returns text
+  return _fx_pk_zstd(t, level_(level), 0)
+end
+
+to unzstd with t: text returns text fails CompressError
+  return whole_("Zstandard", _fx_pk_new_zstd(MOST_), t)?
+end
+to unzstd_most with t: text, most: number returns text fails CompressError
+  return whole_("Zstandard", _fx_pk_new_zstd(most), t)?
+end
+
+# What the beginning of a Zstandard text says about it, without unpacking: how long it
+# becomes (None when the one who packed it did not know), how much memory that takes, the
+# number of its dictionary (0: none), and whether it has a checksum.
+record ZstdHead deriving show, eq
+  size is maybe number
+  window is number
+  dictionary is number
+  checksum is truth
+end
+to zstd_head with t: text returns maybe ZstdHead
+  set got to _fx_pk_zstd_about(t)
+  if got[0] is 0
+    return None
+  end
+  return Some(ZstdHead(if got[1] < 0 then None else Some(got[1]), got[2], got[3], got[4] is 1))
+end
+
+# Many small texts that look alike pack much better with a dictionary: a text with what they
+# have in common (the most frequent at its end), or a file made by `zstd --train`. Both sides
+# need the same one.
+record Dictionary
+  id_ is number
+end
+to dictionary with t: text returns Dictionary fails CompressError
+  set got to _fx_pk_zstd_open(t)
+  if got is 0
+    fail CompressError("this dictionary is damaged")
+  end
+  return Dictionary(got)
+end
+to zstd_with with t: text, d: Dictionary returns text
+  return _fx_pk_zstd(t, 6, d.id_)
+end
+to unzstd_with with t: text, d: Dictionary returns text fails CompressError
+  return whole_("Zstandard", _fx_pk_new_zstd_with(MOST_, d.id_), t)?
+end
+
+# ── LZ4, Snappy, XZ ─────────────────────────────────────────────────────
+
+to lz4 with t: text returns text
+  return _fx_pk_lz4(t, 2)
+end
+to lz4_level with t: text, level: number returns text
+  return _fx_pk_lz4(t, level_(level))
+end
+
+to unlz4 with t: text returns text fails CompressError
+  return whole_("LZ4", _fx_pk_new_lz4(MOST_), t)?
+end
+to unlz4_most with t: text, most: number returns text fails CompressError
+  return whole_("LZ4", _fx_pk_new_lz4(most), t)?
+end
+# One block with nothing around it, as other formats contain them. Nothing in it says how
+# large it becomes, so `most` does. Both sides may agree on a text to copy from.
+to lz4_block with t: text returns text
+  return _fx_pk_lz4_block_of(t, "", 2)
+end
+to lz4_block_with with t: text, before: text returns text
+  return _fx_pk_lz4_block_of(t, before, 2)
+end
+to unlz4_block with t: text, most: number returns text fails CompressError
+  return whole_("LZ4", _fx_pk_new_lz4_block(most, ""), t)?
+end
+to unlz4_block_with with t: text, most: number, before: text returns text fails CompressError
+  return whole_("LZ4", _fx_pk_new_lz4_block(most, before), t)?
+end
+# Snappy is found alone, as in databases, and as a stream (.sz files).
+to snappy with t: text returns text
+  return _fx_pk_snappy(t)
+end
+to snappy_stream with t: text returns text
+  return _fx_pk_snappy_frames(t)
+end
+to unsnappy with t: text returns text fails CompressError
+  return whole_("Snappy", _fx_pk_new_snappy(MOST_), t)?
+end
+to unsnappy_most with t: text, most: number returns text fails CompressError
+  return whole_("Snappy", _fx_pk_new_snappy(most), t)?
+end
+to unsnappy_stream with t: text returns text fails CompressError
+  return whole_("Snappy", _fx_pk_new_snappy_frames(MOST_), t)?
+end
+to unsnappy_stream_most with t: text, most: number returns text fails CompressError
+  return whole_("Snappy", _fx_pk_new_snappy_frames(most), t)?
+end
+to xz with t: text returns text
+  return _fx_pk_xz(t, 6)
+end
+to xz_level with t: text, level: number returns text
+  return _fx_pk_xz(t, level_(level))
+end
+to unxz with t: text returns text fails CompressError
+  return whole_("XZ", _fx_pk_new_xz(MOST_), t)?
+end
+to unxz_most with t: text, most: number returns text fails CompressError
+  return whole_("XZ", _fx_pk_new_xz(most), t)?
+end
+
+# ── piece by piece ──────────────────────────────────────────────────────
+#
+#   set pipe to gunzipping()
+#   write(pipe.add(first)?)          # as much as can be known by now, perhaps nothing
+#   write(pipe.add(second)?)
+#   write(pipe.finish()?)            # the rest; fails when something is missing
+record Unpacking
+  format_ is text
+  id_ is number
+end
+trait Unpacks
+  to add with self, piece: text returns text fails CompressError
+  to finish with self returns text fails CompressError
+end
+implement Unpacks for Unpacking
+  to add with self, piece
+    return answer_(self.format_, _fx_pk_try(self.id_, piece, 0))?
+  end
+  to finish with self
+    return answer_(self.format_, _fx_pk_try(self.id_, "", 1))?
+  end
+end
+to gunzipping returns Unpacking
+  return Unpacking("gzip", _fx_pk_new_gzip(2147483000))
+end
+to unzlibbing returns Unpacking
+  return Unpacking("zlib", _fx_pk_new_zlib(2147483000))
+end
+to unzstding returns Unpacking
+  return Unpacking("Zstandard", _fx_pk_new_zstd(2147483000))
+end
+to unzstding_with with d: Dictionary returns Unpacking
+  return Unpacking("Zstandard", _fx_pk_new_zstd_with(2147483000, d.id_))
+end
+to unlz4ing returns Unpacking
+  return Unpacking("LZ4", _fx_pk_new_lz4(2147483000))
+end
+to unsnappying returns Unpacking
+  return Unpacking("Snappy", _fx_pk_new_snappy_frames(2147483000))
+end
+to unxzing returns Unpacking
+  return Unpacking("XZ", _fx_pk_new_xz(2147483000))
+end
+to inflating returns Unpacking
+  return Unpacking("Deflate", _fx_pk_new_raw(2147483000))
+end
+
+
+# The other way round:
+#
+#   set pipe to gzipping()
+#   write(pipe.add(line))            # may keep some back, to pack it better
+#   write(pipe.flush())              # what was added so far can be read on the other side
+#   write(pipe.finish())
+record Packing
+  id_ is number
+end
+trait Packs
+  to add with self, piece: text returns text
+  to flush with self returns text
+  to finish with self returns text
+end
+implement Packs for Packing
+  to add with self, piece
+    return _fx_pk_pack(self.id_, piece, 0)
+  end
+  to flush with self
+    return _fx_pk_pack(self.id_, "", 1)
+  end
+  to finish with self
+    return _fx_pk_pack(self.id_, "", 2)
+  end
+end
+to gzipping returns Packing
+  return Packing(_fx_pk_new_packing(2, 6, 0))
+end
+to zlibbing returns Packing
+  return Packing(_fx_pk_new_packing(1, 6, 0))
+end
+to deflating returns Packing
+  return Packing(_fx_pk_new_packing(0, 6, 0))
+end
+to zstding returns Packing
+  return Packing(_fx_pk_new_packing(3, 6, 0))
+end
+to zstding_with with d: Dictionary returns Packing
+  return Packing(_fx_pk_new_packing(3, 6, d.id_))
+end
+to lz4ing returns Packing
+  return Packing(_fx_pk_new_packing(4, 2, 0))
+end
+to snappying returns Packing
+  return Packing(_fx_pk_new_packing(5, 3, 0))
+end
+
+to whole_ with format: text, id: number, t: text returns text fails CompressError
+  return answer_(format, _fx_pk_whole(id, t))?
+end
+to answer_ with format: text, got: list of text returns text fails CompressError
+  if got[0] is "1"
+    return got[1]
+  end
+  set a_ to if format is "XZ" or format is "LZ4" then "an" else "a"
+  set why to match got[1]
+    "big" -> "the text would become larger than allowed"
+    "short" -> f"the {format} text ends too early"
+    "check" -> f"the {format} text is damaged: its checksum does not fit"
+    "kind" -> f"this is not {a_} {format} text"
+    "more" -> f"something follows after the end of the {format} text"
+    "dictionary" -> f"the {format} text needs a dictionary that is not here"
+    "much" -> "this is too much for a virtual machine"
+    "block" -> f"the {format} text uses something that sdev does not know"
+    else -> f"the {format} text is damaged"
+  end
+  fail CompressError(why)
+end
+
+# ── checksums ───────────────────────────────────────────────────────────
+# They find accidents, not forgery: for that take a hash from crypto.sdev. The numbers
+# have 32 bits; as elsewhere in sdev the upper half of them is shown below zero.
+
+to crc32 with t: text returns number
+  return signed_(_fx_pk_crc(_fx_pk_crc32_table(), 0, t, 0, length(t)))
+end
+# The checksum of several pieces: crc32_on(crc32(first), second).
+to crc32_on with before: number, t: text returns number
+  return signed_(_fx_pk_crc(_fx_pk_crc32_table(), before, t, 0, length(t)))
+end
+to crc32c with t: text returns number
+  return signed_(_fx_pk_crc(_fx_pk_crc32c_table(), 0, t, 0, length(t)))
+end
+# With 64 bits, as 16 hexadecimal digits.
+to crc64 with t: text returns text
+  return _fx_pk_crc64_of(t)
+end
+to adler32 with t: text returns number
+  return signed_(_fx_pk_adler(1, t, 0, length(t)))
+end
+to xxh32 with t: text returns number
+  return signed_(_fx_pk_xxh32(t, 0, length(t), 0))
+end
+to signed_ with n: number returns number
+  return if n > 2147483647 then n - 2147483647 - 2147483647 - 2 else n
+end
+
+# For archives: would this name stay inside the folder?
+to safe_name_ with name: text returns truth
+  set name to replace(name, chr(92), "/")
+  if name is ""
+    return false
+  end
+  if ord(name, 0) is 47 or contains(name, chr(0))
+    return false
+  end
+  if length(name) > 1
+    if ord(name, 1) is 58
+      return false
+    end
+  end
+  for each part in split(name, "/")
+    if part is ".."
+      return false
+    end
+  end
+  return true
+end

@@ -63,7 +63,7 @@ const files: [string, string][] = [
 
 if (process.argv.includes('--check')) {
   for (const [path, text] of files) {
-    const have = fs.existsSync(path) ? fs.readFileSync(path, 'utf8') : '';
+    const have = (fs.existsSync(path) ? fs.readFileSync(path, 'utf8') : '').replace(/\r\n/g, '\n');
     if (have !== text) {
       process.stderr.write(`${path} is out of date: run node scripts/run-ts.mjs scripts/cortex/gen-tables.ts\n`);
       process.exitCode = 1;

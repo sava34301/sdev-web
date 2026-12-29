@@ -1,0 +1,156 @@
+#!sdev v2
+# What random numbers, stored passwords, sealed texts, tokens and trees have to do;
+# scripts/test-crypto.mjs reads what this prints.
+use "lang/stdlib/v2/jwt.sdev"
+use "lang/stdlib/v2/merkle.sdev"
+
+to line_ with name: text, value: text
+  say name + " " + value
+end
+to truth_ with b: truth returns text
+  if b
+    return "yes"
+  end
+  return "no"
+end
+to lines_of with name: text returns list of text
+  return [l for l in split(read_file(name), "\n") if length(l) > 0]
+end
+
+# random
+for i in 1..3
+  line_("random", to_hex(random_bytes(i * 20)))
+end
+line_("random", to_hex(random_bytes(70000)))
+line_("key", to_hex(new_key()))
+line_("token", new_token())
+line_("token", new_token())
+line_("below", join([str(random_below(6)) for i in range(600)], ""))
+line_("below1", str(random_below(1)) + str(length(random_bytes(0))))
+
+# passwords
+set stored to hash_password("Grüße, 世界")
+line_("stored", stored)
+line_("check", truth_(check_password("Grüße, 世界", stored)) + truth_(check_password("grüße, 世界", stored)) + truth_(old_password_hash(stored)))
+for each l in lines_of("stored.txt")
+  line_("other", truth_(check_password("pass word", l)) + " " + truth_(old_password_hash(l)))
+end
+
+# sealed texts
+set key to new_key()
+set one to seal(key, "the same text")
+set two to seal(key, "the same text")
+line_("sealed", str(length(one)) + truth_(one is two))
+line_("opened", unseal(key, one)? + "|" + unseal(key, two)?)
+set about to seal_for(key, "for Ana", "ana@7")
+to try_open with k: text, t: text, about: text returns text
+  attempt
+    return unseal_for(k, t, about)?
+  rescue CryptoError why
+    return "refused"
+  end
+end
+line_("about", try_open(key, about, "ana@7") + "|" + try_open(key, about, "ana@8") + "|" + try_open(key, about, "") + "|" + try_open(new_key(), about, "ana@7") + "|" + try_open(key, substr(about, 0, 39), "ana@7") + "|" + try_open(key, "", "ana@7"))
+line_("kept", to_hex(key) + " " + to_hex(about))
+
+# many hashes at once, their places used again
+set all_ to [digesting(Sha256) for i in range(40)]
+for i in 0..39
+  all_[i].add(str(i))
+end
+set good to 0
+for round in 1..3
+  for i in 0..39
+    if all_[i].add("x").finish() is sha256(str(i) + "x")
+      set good to good + 1
+    end
+    set all_[i] to digesting(Sha256).add(str(i))
+  end
+end
+line_("many", str(good))
+
+# a secret does not show itself
+set secret to Secret("hunter2")
+line_("secret", f"{secret} {str(secret)} {secret.reveal()}")
+
+# mistakes stop the program where they are made
+to mistake with name: text, body: function
+  attempt
+    body()
+  rescue why
+    line_("mistake", name + ": " + why)
+  end
+end
+mistake("seal", () => seal("short", "x"))
+mistake("nonce", () => aes_gcm_seal(new_key(), "short", "x", ""))
+mistake("aes", () => aes_gcm_seal("short", "x", "x", ""))
+mistake("chacha", () => chacha20_seal(new_key(), "x", "x", ""))
+mistake("argon", () => argon2id("x", "short", 8, 1, 1, 32))
+mistake("scrypt", () => scrypt("x", "saltsalt", 12, 8, 1, 32))
+mistake("pbkdf2", () => pbkdf2(Md5, "x", "saltsalt", 1, 32))
+mistake("below", () => str(random_below(0)))
+mistake("sign", () => ed25519_sign("x", "y"))
+mistake("jwt", () => sign_jwt(Hs256("short"), "{}"))
+mistake("jwt", () => sign_jwt(Hs512(new_key()), "{}"))
+mistake("jwt", () => sign_jwt(EdDsaPublic(new_key()), "{}"))
+set gone to digesting(Md5)
+gone.finish()
+mistake("finished", () => gone.finish())
+
+# tokens: kind | key | rules | token
+to key_ with kind_: text, k: text returns JwtKey
+  return match kind_
+    "HS256" -> Hs256(k)
+    "HS384" -> Hs384(k)
+    "HS512" -> Hs512(k)
+    "EdDSA" -> EdDsa(k)
+    else -> EdDsaPublic(k)
+  end
+end
+to rules_ with s: text returns JwtRules
+  set w to split(s, ",")
+  return JwtRules(w[0], w[1], int(w[2]), w[3] is "end")
+end
+for each l in lines_of("tokens.txt")
+  set w to split(l, "|")
+  attempt
+    say "read " + read_jwt_by(key_(w[0], from_hex(w[1])?), w[3], rules_(w[2]))?
+  rescue JwtError why
+    say "read ! " + why
+  rescue CryptoError why
+    say "read ? " + why
+  end
+end
+for each kind_ in ["HS256", "HS384", "HS512", "EdDSA"]
+  set k to random_bytes(64)
+  if kind_ is "EdDSA"
+    set k to new_key()
+  end
+  set until to unix_time() + 600
+  line_("signed", kind_ + " " + to_hex(k) + " " + sign_jwt(key_(kind_, k), "{\"sub\":\"ü7\",\"exp\":" + str(until) + "}"))
+end
+line_("time", str(unix_time()))
+
+# trees
+for many in 0..9
+  set items to [f"item {i}" for i in range(many)]
+  set root to merkle_root(items)
+  line_("root", to_hex(root))
+  set fine to 0
+  for at in range(many)
+    set proof to merkle_proof(items, at)
+    line_("proof", join([to_hex(p) for p in proof], ","))
+    if merkle_check(root, items[at], at, many, proof)
+      set fine to fine + 1
+    end
+    if merkle_check(root, items[at] + "x", at, many, proof) or merkle_check(root, items[at], at + 1, many, proof) or merkle_check(root, items[at], at, many, proof + [root]) or merkle_check(root, items[at], 0 - 1, many, proof)
+      set fine to 1000
+    end
+    if length(proof) > 0
+      if merkle_check(root, items[at], at, many, [proof[i] for i in range(length(proof) - 1)])
+        set fine to 1000
+      end
+    end
+  end
+  line_("fine", str(fine))
+end

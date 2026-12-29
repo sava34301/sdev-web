@@ -71,11 +71,29 @@ chmodSync(resolve(outDir, 'sdev.mjs'), 0o755);
 for (const [from, to] of [
   ['public/wasm/sdev-seed.wasm', 'sdev-seed.wasm'],
   ['src/lang-bridge/native/runtime.s', 'runtime.s'],
+  ['src/lang-bridge/native/runtime-arm64.s', 'runtime-arm64.s'],
   ['src/lang-bridge/native/runtime-aarch64.s', 'runtime-aarch64.s'],
   ['src/lang-bridge/native/aarch64-virt.ld', 'aarch64-virt.ld'],
 ]) {
   const src = resolve(root, from);
   if (existsSync(src)) copyFileSync(src, resolve(outDir, to));
+}
+
+// The extension runs the same CLI, which only works with the seed VM and native
+// runtimes of the same build: always copy them together, along with the current
+// Python interpreter.
+const extInterpDir = resolve(root, 'extension/interpreter');
+if (existsSync(extInterpDir)) {
+  for (const [from, to] of [
+    ['bin/sdev.mjs', 'sdev-cli.mjs'],
+    ['bin/sdev-seed.wasm', 'sdev-seed.wasm'],
+    ['bin/runtime.s', 'runtime.s'],
+    ['bin/runtime-arm64.s', 'runtime-arm64.s'],
+    ['public/sdev-interpreter.py', 'sdev-interpreter.py'],
+  ]) {
+    const src = resolve(root, from);
+    if (existsSync(src)) copyFileSync(src, resolve(extInterpDir, to));
+  }
 }
 
 console.log('built bin/sdev.mjs');

@@ -16,6 +16,8 @@ if (!probe.success || !probe.output.some((o) => /fizz/i.test(o))) {
   }
   console.log('  [skip] Online AI brain is unreachable or credentials are not configured in this environment.');
   console.log('         Skipping scripts/test-brain.ts (set REQUIRE_ONLINE=1 to fail on skip).');
+  // Node on Windows crashes when it is stopped while the request is still closing
+  await new Promise((done) => setTimeout(done, 300));
   process.exit(0);
 }
 

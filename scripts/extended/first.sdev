@@ -1,0 +1,188 @@
+#!sdev v2
+# `wait for first`: several channels at once.
+record Job deriving show
+  id is number
+  name is text
+end
+set jobs to channel of Job
+set stop to channel of truth
+together
+  start
+    for i in 1..3
+      jobs.send(Job(i, "j" + str(i)))
+      wait 10
+    end
+    stop.send(true)
+  end
+  start
+    while true
+      wait for first
+        job from jobs -> say job.name + " " + str(job.id)
+        _ from stop -> break
+        after 4 -> say f"idle at {task_time()}"
+      end
+    end
+    say f"stopped at {task_time()}"
+  end
+end
+#= j1 1 | idle at 4 | idle at 8 | j2 2 | idle at 14 | idle at 18 | j3 3 | idle at 24 | idle at 28 | stopped at 30
+
+# the message sent first wins, whatever the order of the arms
+set a to channel of number
+set b to channel of number
+to next returns number
+  return wait for first
+    x from a -> x
+    x from b -> x * 100
+    else -> -1
+  end
+end
+b.send(1)
+a.send(2)
+a.send(3)
+b.send(4)
+set got to [next(), next(), next(), next(), next()]
+say got                                 #= [100, 2, 3, 400, -1]
+
+# who always has something to say does not keep the others out
+for i in 1..20
+  a.send(i)
+end
+b.send(7)
+set before to 0
+while true
+  set r to wait for first
+    _ from a -> 1
+    x from b -> x
+  end
+  if r is 7
+    break
+  end
+  before += 1
+end
+say before                              #= 20
+
+# sending when there is room, receiving when something is there
+set out to channel of number limit 2
+set done to channel of text
+together
+  start
+    for each n in out
+      wait 5
+      say n
+    end
+    done.send("all printed")
+  end
+  set k to 1
+  while k < 5
+    wait for first
+      send k * 11 to out -> k += 1
+      after 3 -> say f"full at {task_time() - 30}"
+    end
+  end
+  out.close()
+  wait for first
+    m from done -> say m
+  end
+end
+#= full at 3 | 11 | 22 | 33 | 44 | all printed
+
+# a closed channel drops out; when all are closed, `closed` says what happens
+set c to channel of text
+set d to channel of text
+c.send("last")
+c.close()
+together
+  start
+    wait 5
+    d.send("later")
+    d.close()
+  end
+  set open_ to true
+  while open_
+    wait for first
+      x from c -> say "c " + x
+      x from d -> say "d " + x
+      closed ->
+        say "over"
+        set open_ to false
+      end
+    end
+  end
+end
+#= c last | d later | over
+attempt
+  wait for first
+    x from c -> say x
+    x from d -> say x
+  end
+rescue why
+  say why
+end
+#= every channel here is closed — add `closed -> …` to say what happens then
+
+# a list of channels, as many as there are
+to merge with inputs: list of channel of number, out: channel of number
+  while true
+    wait for first
+      n from inputs -> out.send(n)
+      closed -> break
+    end
+  end
+  out.close()
+end
+set inputs: list of channel of number to []
+set merged to channel of number
+for i in 1..4
+  set one to channel of number
+  one.send(i)
+  one.send(i * 10)
+  one.close()
+  set inputs to inputs + [one]
+end
+together
+  start merge(inputs, merged)
+  set total to 0
+  for each n in merged
+    total += n
+  end
+  say total                             #= 110
+end
+
+# time, failure and stopping
+say (within 20
+  waits_long()
+end ?? "too long")                      #= too long
+to waits_long returns text
+  set never to channel of text
+  return wait for first
+    x from never -> x
+    after 50 -> "not reached"
+  end
+end
+to pump of T with from_: channel of T, to_: channel of T
+  while true
+    wait for first
+      x from from_ -> to_.send(x)
+      closed -> break
+    end
+  end
+end
+set p to channel of text
+set q to channel of text
+p.send("generic")
+p.close()
+pump(p, q)
+say q.receive() ?? "none"               #= generic
+wait for first
+  x from q -> say x
+  after 0 -> say "nothing yet"
+end                                     #= nothing yet
+attempt
+  set stuck to channel of number
+  wait for first
+    x from stuck -> say x
+  end
+rescue why
+  say why                               #= every task is waiting for another one, so none of them can go on
+end

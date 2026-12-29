@@ -1,0 +1,534 @@
+#!sdev v2
+# SDEV Standard Library: Crypto (v2) — hashes, encryption, signatures, passwords and
+# random numbers that nobody can guess.
+#
+#   use "lang/stdlib/v2/crypto.sdev"
+#   set stored to hash_password("correct horse")       # keep this, never the password
+#   say check_password("correct horse", stored)        # true
+#
+#   set key to new_key()
+#   set hidden to seal(key, "meet me at noon")         # nobody without the key can read
+#   say unseal(key, hidden)?                           # or change it
+#
+# Bytes are texts here: a hash of 32 bytes is a text of length 32. `to_hex`, `to_base64`
+# and `to_base64url` make letters of them, `from_hex` … bytes again.
+#
+# Nobody outside this project has examined this code (docs/02-language/crypto.md says
+# what was tested, and what to know before trusting it).
+
+record CryptoError deriving show, eq
+  why is text
+end
+
+# ── random ──────────────────────────────────────────────────────────────
+# Never `random(n)` for a secret: that one is made for games and can be guessed.
+
+to random_bytes with n: number returns text
+  return _fx_cr_random(n)
+end
+# 0 to n - 1, all equally likely.
+to random_below with n: number returns number
+  if n < 1
+    throw "random_below needs a number above 0"
+  end
+  return _fx_cr_random_below(n)
+end
+# A key for `seal`, or a secret for x25519 and ed25519.
+to new_key returns text
+  return _fx_cr_random(32)
+end
+# 43 letters for a link, a cookie or an access token.
+to new_token returns text
+  return _fx_cr_base64(_fx_cr_random(32), 1)
+end
+
+# ── bytes as letters ────────────────────────────────────────────────────
+
+to to_hex with bytes: text returns text
+  return _fx_cr_hex(bytes)
+end
+to from_hex with s: text returns text fails CryptoError
+  set got to _fx_cr_unhex(s)
+  if length(got) is 0
+    fail CryptoError("this is not hex")
+  end
+  return got[0]
+end
+to to_base64 with bytes: text returns text
+  return _fx_cr_base64(bytes, 0)
+end
+to from_base64 with s: text returns text fails CryptoError
+  set got to _fx_cr_unbase64(s, 0)
+  if length(got) is 0
+    fail CryptoError("this is not base64")
+  end
+  return got[0]
+end
+# The kind for addresses: - and _ in place of + and /, no = at the end.
+to to_base64url with bytes: text returns text
+  return _fx_cr_base64(bytes, 1)
+end
+to from_base64url with s: text returns text fails CryptoError
+  set got to _fx_cr_unbase64(s, 1)
+  if length(got) is 0
+    fail CryptoError("this is not base64url")
+  end
+  return got[0]
+end
+
+# Compares secrets: `a is b` may tell by its time how much of them agrees.
+to same_secret with a: text, b: text returns truth
+  return _fx_cr_same(a, b) is 1
+end
+
+# ── hashes ──────────────────────────────────────────────────────────────
+
+to sha256 with t: text returns text
+  return _fx_cr_of_sha256(t)
+end
+to sha384 with t: text returns text
+  return _fx_cr_of_sha384(t)
+end
+to sha512 with t: text returns text
+  return _fx_cr_of_sha512(t)
+end
+to sha3_256 with t: text returns text
+  return _fx_cr_of_sha3_256(t)
+end
+to sha3_384 with t: text returns text
+  return _fx_cr_of_sha3_384(t)
+end
+to sha3_512 with t: text returns text
+  return _fx_cr_of_sha3_512(t)
+end
+# These give as many bytes as you ask for.
+to shake128 with t: text, size: number returns text
+  at_least_("shake128", size, 1)
+  return _fx_cr_of_shake(168, t, size)
+end
+to shake256 with t: text, size: number returns text
+  at_least_("shake256", size, 1)
+  return _fx_cr_of_shake(136, t, size)
+end
+to blake2b with t: text returns text
+  return _fx_cr_of_blake2b(t, "", 64)
+end
+to blake2s with t: text returns text
+  return _fx_cr_of_blake2s(t, "", 32)
+end
+# With a key of up to 64 bytes (blake2s: 32) and a result of up to as many.
+to blake2b_keyed with key: text, t: text, size: number returns text
+  between_("the key of blake2b", length(key), 0, 64)
+  between_("a blake2b hash", size, 1, 64)
+  return _fx_cr_of_blake2b(t, key, size)
+end
+to blake2s_keyed with key: text, t: text, size: number returns text
+  between_("the key of blake2s", length(key), 0, 32)
+  between_("a blake2s hash", size, 1, 32)
+  return _fx_cr_of_blake2s(t, key, size)
+end
+to blake3 with t: text returns text
+  return _fx_cr_of_blake3(t, 32)
+end
+to blake3_long with t: text, size: number returns text
+  at_least_("blake3_long", size, 1)
+  return _fx_cr_of_blake3(t, size)
+end
+to blake3_keyed with key: text, t: text, size: number returns text
+  exactly_("the key of blake3", key, 32)
+  at_least_("blake3_keyed", size, 1)
+  return _fx_cr_of_blake3_keyed(key, t, size)
+end
+# A key made from another secret; `purpose` says what for, always in the same words.
+to blake3_derive with purpose: text, secret: text, size: number returns text
+  at_least_("blake3_derive", size, 1)
+  return _fx_cr_blake3_derive(purpose, secret, size)
+end
+# Broken: only to read old formats. Two texts with the same one are easy to make.
+to sha1 with t: text returns text
+  return _fx_cr_of_sha1(t)
+end
+to md5 with t: text returns text
+  return _fx_cr_of_md5(t)
+end
+
+# When the hash is chosen while the program runs. This takes all of them along; the
+# functions above only themselves.
+choice Hash deriving show, eq
+  Md5
+  Sha1
+  Sha256
+  Sha384
+  Sha512
+  Sha3_256
+  Sha3_384
+  Sha3_512
+  Blake2b
+  Blake2s
+  Blake3
+end
+to hash_number_ with h: Hash returns number
+  return match h
+    Md5 -> 1
+    Sha1 -> 2
+    Sha256 -> 3
+    Sha384 -> 4
+    Sha512 -> 5
+    Sha3_256 -> 6
+    Sha3_384 -> 7
+    Sha3_512 -> 8
+    Blake2b -> 9
+    Blake2s -> 10
+    Blake3 -> 11
+  end
+end
+to digest with h: Hash, t: text returns text
+  return _fx_cr_of(hash_number_(h), t)
+end
+
+# Piece by piece, for what is too long to have at once:
+#   set h to digesting(Sha256)
+#   h.add(first).add(second)
+#   say to_hex(h.finish())
+record Digest
+  id_ is number
+end
+to digesting with h: Hash returns Digest
+  return Digest(_fx_cr_begin(hash_number_(h)))
+end
+trait Digesting
+  to add with self, piece: text returns Digest
+  # what comes after goes to one of them only
+  to copy with self returns Digest
+  # the hash; it cannot be used after that
+  to finish with self returns text
+end
+implement Digesting for Digest
+  to add with self, piece
+    _fx_cr_more(self.id_, piece)
+    return self
+  end
+  to copy with self
+    return Digest(_fx_cr_fork(self.id_))
+  end
+  to finish with self
+    return _fx_cr_done(self.id_)
+  end
+end
+
+# ── proofs with a shared key ────────────────────────────────────────────
+# Compare them with `same_secret`.
+
+to hmac_sha256 with key: text, t: text returns text
+  return _fx_cr_hmac_sha256(key, t)
+end
+to hmac_sha384 with key: text, t: text returns text
+  return _fx_cr_hmac_sha384(key, t)
+end
+to hmac_sha512 with key: text, t: text returns text
+  return _fx_cr_hmac_sha512(key, t)
+end
+to hmac with h: Hash, key: text, t: text returns text
+  return _fx_cr_hmac_of(hash_number_(h), key, t)
+end
+# Eight bytes from a key of 16: for tables that others can fill, not for messages.
+to siphash with key: text, t: text returns text
+  exactly_("the key of siphash", key, 16)
+  return _fx_cr_siphash(key, t)
+end
+
+# ── keys from other secrets ─────────────────────────────────────────────
+
+# From a secret that is already hard to guess. `info` says what the key is for.
+to hkdf with h: Hash, secret: text, salt: text, info: text, size: number returns text
+  between_("a key made by hkdf", size, 1, 255 * hash_size_(h))
+  return _fx_cr_hkdf_of(hash_number_(h), secret, salt, info, size)
+end
+to hash_size_ with h: Hash returns number
+  return match h
+    Md5 -> 16
+    Sha1 -> 20
+    Sha384 | Sha3_384 -> 48
+    Sha512 | Sha3_512 | Blake2b -> 64
+    else -> 32
+  end
+end
+
+# From a password: slow on purpose. The salt is random and kept with the result.
+# `kib` is how much memory it takes, in KiB.
+to argon2id with password: text, salt: text, kib: number, passes: number, lanes: number, size: number returns text
+  between_("the salt of argon2id", length(salt), 8, 1000000)
+  between_("the lanes of argon2id", lanes, 1, 64)
+  between_("the passes of argon2id", passes, 1, 1000000)
+  between_("the KiB of argon2id", kib, lanes * 8, 1048576)
+  between_("a hash made by argon2id", size, 4, 1024)
+  return _fx_cr_argon2id_best(password, salt, kib, passes, lanes, size)
+end
+# `cost` is a power of two, such as 32768; `width` is usually 8 and `lanes` 1.
+to scrypt with password: text, salt: text, cost: number, width: number, lanes: number, size: number returns text
+  between_("the cost of scrypt", cost, 2, 1048576)
+  set half to cost
+  while half % 2 is 0
+    set half to half / 2
+  end
+  if half is not 1
+    throw "the cost of scrypt must be a power of two"
+  end
+  between_("the width of scrypt", width, 1, 64)
+  between_("the lanes of scrypt", lanes, 1, 64)
+  between_("a hash made by scrypt", size, 1, 1024)
+  return _fx_cr_scrypt_best(password, salt, cost, width, lanes, size)
+end
+# With Sha1, Sha256, Sha384 or Sha512. Argon2id is the better choice where you have one.
+to pbkdf2 with h: Hash, password: text, salt: text, rounds: number, size: number returns text
+  set n to hash_number_(h)
+  if n < 2 or n > 5
+    throw "pbkdf2 works with Sha1, Sha256, Sha384 and Sha512"
+  end
+  between_("the rounds of pbkdf2", rounds, 1, 2000000000)
+  between_("a hash made by pbkdf2", size, 1, 1024)
+  return _fx_cr_pbkdf2_best(n, password, salt, rounds, size)
+end
+
+# ── passwords ───────────────────────────────────────────────────────────
+
+# What to keep in place of a password: "$argon2id$v=19$m=19456,t=2,p=1$<salt>$<hash>",
+# the form other programs use too. Different every time.
+to hash_password with password: text returns text
+  return stored_password_(password, _fx_cr_random(16), 19456, 2, 1)
+end
+to stored_password_ with password: text, salt: text, kib: number, passes: number, lanes: number returns text
+  set made to argon2id(password, salt, kib, passes, lanes, 32)
+  return f"$argon2id$v=19$m={kib},t={passes},p={lanes}$" + no_equals_(to_base64(salt)) + "$" + no_equals_(to_base64(made))
+end
+to no_equals_ with s: text returns text
+  set n to length(s)
+  while n > 0 and ord(s, n - 1) is 61
+    set n to n - 1
+  end
+  return substr(s, 0, n)
+end
+
+record StoredPassword_
+  kib is number
+  passes is number
+  lanes is number
+  salt is text
+  made is text
+end
+to read_stored_ with stored: text returns maybe StoredPassword_
+  set parts to split(stored, "$")
+  if length(parts) is not 6 or parts[0] is not "" or parts[1] is not "argon2id" or parts[2] is not "v=19"
+    return None
+  end
+  set sizes to split(parts[3], ",")
+  if length(sizes) is not 3
+    return None
+  end
+  set kib to stored_number_(sizes[0], "m=")
+  set passes to stored_number_(sizes[1], "t=")
+  set lanes to stored_number_(sizes[2], "p=")
+  # nobody who can write this text may keep the computer busy for hours
+  if lanes < 1 or lanes > 64 or passes < 1 or passes > 100 or kib < lanes * 8 or kib > 1048576
+    return None
+  end
+  set salt to _fx_cr_unbase64(with_equals_(parts[4]), 0)
+  set made to _fx_cr_unbase64(with_equals_(parts[5]), 0)
+  if length(salt) is 0 or length(made) is 0
+    return None
+  end
+  if length(salt[0]) < 8 or length(salt[0]) > 1024 or length(made[0]) < 16 or length(made[0]) > 1024
+    return None
+  end
+  return Some(StoredPassword_(kib, passes, lanes, salt[0], made[0]))
+end
+to with_equals_ with s: text returns text
+  if length(s) % 4 is 2
+    return s + "=="
+  end
+  if length(s) % 4 is 3
+    return s + "="
+  end
+  return s
+end
+to stored_number_ with s: text, start: text returns number
+  if length(s) < 3 or length(s) > 9 or substr(s, 0, 2) is not start
+    return 0
+  end
+  set n to 0
+  for i in 2..length(s) - 1
+    set c to ord(s, i)
+    if c < 48 or c > 57 or (i is 2 and c is 48)
+      return 0
+    end
+    set n to n * 10 + c - 48
+  end
+  return n
+end
+
+# Is this the password? False too when `stored` is not something `hash_password` or
+# another Argon2id program wrote.
+to check_password with password: text, stored: text returns truth
+  return match read_stored_(stored)
+    Some(s) -> same_secret(argon2id(password, s.salt, s.kib, s.passes, s.lanes, length(s.made)), s.made)
+    None -> false
+  end
+end
+# True when it was stored with less work than `hash_password` uses today: after a good
+# `check_password`, store the password again.
+to old_password_hash with stored: text returns truth
+  return match read_stored_(stored)
+    Some(s) -> s.kib < 19456 or s.passes < 2
+    None -> true
+  end
+end
+
+# ── encryption ──────────────────────────────────────────────────────────
+
+# Hides a text and proves that nobody changed it, with a key of 32 bytes from
+# `new_key()`. XChaCha20-Poly1305: 24 random bytes, the hidden text, 16 bytes of proof.
+to seal with key: text, t: text returns text
+  return seal_for(key, t, "")
+end
+# `about` stays readable elsewhere, but has to be the same when it is opened: for whom,
+# which file, which version.
+to seal_for with key: text, t: text, about: text returns text
+  exactly_("a key for seal", key, 32)
+  set nonce to _fx_cr_random(24)
+  return nonce + _fx_cr_chacha_seal(key, nonce, t, about)
+end
+to unseal with key: text, sealed: text returns text fails CryptoError
+  return unseal_for(key, sealed, "")?
+end
+to unseal_for with key: text, sealed: text, about: text returns text fails CryptoError
+  exactly_("a key for unseal", key, 32)
+  if length(sealed) < 40
+    fail CryptoError("this was not sealed with this key, or somebody changed it")
+  end
+  set got to _fx_cr_chacha_open(key, substr(sealed, 0, 24), substr(sealed, 24, length(sealed) - 24), about)
+  if length(got) is 0
+    fail CryptoError("this was not sealed with this key, or somebody changed it")
+  end
+  return got[0]
+end
+
+# For formats that say which nonce to use. One nonce, one text: with the same key, a
+# second text under the same nonce gives both away. 12 bytes, for chacha20 also 24.
+to chacha20_seal with key: text, nonce: text, t: text, about: text returns text
+  chacha_sizes_(key, nonce)
+  return _fx_cr_chacha_seal(key, nonce, t, about)
+end
+to chacha20_open with key: text, nonce: text, sealed: text, about: text returns text fails CryptoError
+  chacha_sizes_(key, nonce)
+  if length(sealed) >= 16
+    set got to _fx_cr_chacha_open(key, nonce, sealed, about)
+    if length(got) is 1
+      return got[0]
+    end
+  end
+  fail CryptoError("this was made with another key, or somebody changed it")
+end
+to chacha_sizes_ with key: text, nonce: text
+  exactly_("the key of chacha20", key, 32)
+  if length(nonce) is not 12 and length(nonce) is not 24
+    throw f"the nonce of chacha20 has 12 or 24 bytes, this one has {length(nonce)}"
+  end
+end
+# AES-GCM with a key of 16 or 32 bytes (24 works too).
+to aes_gcm_seal with key: text, nonce: text, t: text, about: text returns text
+  aes_sizes_(key, nonce)
+  return _fx_cr_gcm_seal(key, nonce, t, about)
+end
+to aes_gcm_open with key: text, nonce: text, sealed: text, about: text returns text fails CryptoError
+  aes_sizes_(key, nonce)
+  if length(sealed) >= 16
+    set got to _fx_cr_gcm_open(key, nonce, sealed, about)
+    if length(got) is 1
+      return got[0]
+    end
+  end
+  fail CryptoError("this was made with another key, or somebody changed it")
+end
+to aes_sizes_ with key: text, nonce: text
+  if length(key) is not 16 and length(key) is not 24 and length(key) is not 32
+    throw f"the key of aes has 16, 24 or 32 bytes, this one has {length(key)}"
+  end
+  exactly_("the nonce of aes_gcm", nonce, 12)
+end
+
+# ── agreeing on a key, and signing ──────────────────────────────────────
+# A secret is 32 random bytes (`new_key()`); what `…_public` makes of it is for everybody.
+
+to x25519_public with secret: text returns text
+  exactly_("a secret for x25519", secret, 32)
+  return _fx_cr_x25519_public(secret)
+end
+# Both sides get the same 32 bytes. Not a key yet: give them to `hkdf`.
+to x25519 with secret: text, their_public: text returns text fails CryptoError
+  exactly_("a secret for x25519", secret, 32)
+  if length(their_public) is not 32
+    fail CryptoError("a public key for x25519 has 32 bytes")
+  end
+  set got to _fx_cr_x25519(secret, their_public)
+  if _fx_cr_all_zero(got) is 1
+    fail CryptoError("this public key agrees on the same secret with everybody")
+  end
+  return got
+end
+
+to ed25519_public with secret: text returns text
+  exactly_("a secret for ed25519", secret, 32)
+  return _fx_cr_ed_public(secret)
+end
+to ed25519_sign with secret: text, t: text returns text
+  exactly_("a secret for ed25519", secret, 32)
+  return _fx_cr_ed_sign(secret, t)
+end
+# Did the owner of this public key sign exactly this text?
+to ed25519_check with public_key: text, t: text, signature: text returns truth
+  if length(public_key) is not 32 or length(signature) is not 64
+    return false
+  end
+  return _fx_cr_ed_verify(public_key, t, signature) is 1
+end
+
+# ── a value that does not get printed by accident ───────────────────────
+# `say`, f"…" and error messages show "(secret)". It is not wiped from memory.
+#   set password to Secret(line)        password.reveal()
+
+record Secret of T
+  hidden_ is T
+end
+implement show for Secret of T
+  to show with self
+    return "(secret)"
+  end
+end
+trait Hiding
+  type Hidden
+  to reveal with self returns Hidden
+end
+implement Hiding for Secret of T
+  type Hidden is T
+  to reveal with self
+    return self.hidden_
+  end
+end
+
+# ── mistakes in a program ───────────────────────────────────────────────
+
+to exactly_ with what: text, t: text, size: number
+  if length(t) is not size
+    throw f"{what} has {size} bytes, this one has {length(t)}"
+  end
+end
+to at_least_ with what: text, n: number, least: number
+  if n < least
+    throw f"{what} cannot make {n} bytes"
+  end
+end
+to between_ with what: text, n: number, least: number, most: number
+  if n < least or n > most
+    throw f"{what} must be from {least} to {most}, not {n}"
+  end
+end

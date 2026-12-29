@@ -1,0 +1,1059 @@
+# Windows on a screen, for lang/stdlib/v2/window.sdev. Added to a program only when it uses it
+# (not for `use`); after a change run `node scripts/embed-extended.mjs`.
+#
+# A screen is a stream of bytes to somebody who shows windows:
+#   1  an X server (every Linux desktop; under Wayland through XWayland), over its socket.
+#      This file speaks the X11 protocol itself: no library is needed.
+#   2  the helper that `sdev run` starts on Windows (src/lang-bridge/window-helper.mjs), which
+#      gets messages [size, 4 bytes | kind, 1 byte | …] and answers the same way.
+# Both get finished pictures; sdev draws everything itself (paint.sdev).
+#
+# A screen s is a list: 0 its connection, 1 which of the two, 2 what came and is not read yet,
+# 3 how far it is read, 4 the last number given to a thing, 5 what numbers begin with, 6 the
+# root window, 7 its visual, 8 its depth, 9 the longest request, 10 for painting (GC),
+# 11 names known to the server, 12 what keys mean, 13 how many meanings a key has, 14 the first
+# key, 15 events not taken yet, 16 their texts, 17 how many are taken, 18 what we put into the
+# clipboard, 19 the text of the last event taken, 20 how large things are, in percent,
+# 21 pointer shapes, 22 a list for pixels on their way, 23 how large that is, 24 the time of
+# the last event, 25 1 when the connection has ended, 26 how many events are in 15,
+# 27 1 when the desktop is dark.
+#
+# An event is [kind, window, a, b, c, held]:
+#   1 now a wide, b high | 2 asked to close | 3 pointer at a b | 4 button a went down at b c
+#   5 button a went up at b c | 6 wheel turned by a across, b down, 120 is one step
+#   7 key a (letters as in Unicode; 2000001 … below) | 8 text was typed | 9 a 1 now has the
+#   keyboard, 0 lost it | 10 the pointer left | 11 the clipboard's text | 12 paint again
+#   13 a file was chosen, "" for none | 14 now a percent large | 15 the screen is gone
+#   16 a reader for the blind presses thing a
+# held: 1 shift, 2 ctrl, 4 alt, 8 the Windows or command key.
+# Keys without a letter: 8 backspace, 9 tab, 13 enter, 27 escape, 127 delete, and 2000001 left,
+# 2 right, 3 up, 4 down, 5 home, 6 end, 7 page up, 8 page down, 9 insert, 101 … 112 F1 … F12.
+
+to _fx_sc_4 with n
+  return _fx_text(_fx_pk_low_first(n, 4))
+end
+to _fx_sc_2 with n
+  return _fx_text(_fx_pk_low_first(n, 2))
+end
+to _fx_sc_text4 with t
+  # filled up to a whole number of fours
+  set k to length(_fx_text(t)) % 4
+  if k is 0
+    return _fx_text(t)
+  end
+  return concat(_fx_text(t), substr(chr(0) + chr(0) + chr(0), 0, 4 - k))
+end
+
+to _fx_sc_low2 with t i
+  return ord(t, i) + ord(t, i + 1) * 256
+end
+to _fx_sc_low4 with t i
+  return ord(t, i) + ord(t, i + 1) * 256 + ord(t, i + 2) * 65536 + ord(t, i + 3) * 16777216
+end
+to _fx_sc_signed2 with t i
+  set v to _fx_sc_low2(t, i)
+  if v > 32767
+    return v - 65536
+  end
+  return v
+end
+
+to _fx_sc_signed4 with v
+  if v > 2147483647
+    return v - 2147483647 - 2147483647 - 2
+  end
+  return v
+end
+
+# A letter's number in Unicode as text.
+to _fx_sc_utf8 with c
+  if c < 128
+    return chr(c)
+  end
+  if c < 2048
+    return chr(192 + c / 64) + chr(128 + c % 64)
+  end
+  if c < 65536
+    return chr(224 + c / 4096) + chr(128 + c / 64 % 64) + chr(128 + c % 64)
+  end
+  return chr(240 + c / 262144) + chr(128 + c / 4096 % 64) + chr(128 + c / 64 % 64) + chr(128 + c % 64)
+end
+
+# ── the stream ──────────────────────────────────────────────────────────
+# A connection to a path instead of an address.
+to _fx_sc_connect with path
+  set kind to _fx_net_kind()
+  if kind is 1
+    return _fx_net_open(path, 1, 0)
+  end
+  if kind is 2
+    return _fx_net_new(0 - 1, "a web page cannot open windows — use `sdev run` or a native program")
+  end
+  if kind is 5
+    return _fx_net_new(0 - 1, "windows cannot be opened here")
+  end
+  set h to _fx_system(41, 198, 1, 526337, 0, 0, 0)
+  if h < 0
+    return _fx_net_new(0 - 1, _fx_net_words(0 - h))
+  end
+  set t to _fx_text(path)
+  set place to chr(1) + chr(0) + t + chr(0)
+  set bad to _fx_system(42, 203, h, _fx_address(place), length(t) + 3, 0, 0)
+  if bad < 0
+    _fx_system(3, 57, h, 0, 0, 0, 0)
+    return _fx_net_new(0 - 1, _fx_net_words(0 - bad))
+  end
+  return _fx_net_new(h, "")
+end
+
+to _fx_sc_send with s t
+  if s[25] is 0
+    if _fx_net_write(s[0], t) is 0
+      set s[25] to 1
+    end
+  end
+  return 0
+end
+
+# Waits until n bytes are there that were not read yet; 0 when that takes too long or the
+# connection has ended.
+to _fx_sc_have with s n until
+  while length(_fx_text(s[2])) - s[3] < n
+    if s[25]
+      return 0
+    end
+    set got to _fx_text(_fx_net_read(s[0], until))
+    if length(got) is 0
+      set why to _fx_text(_fx_net_why(s[0]))
+      if why is "it took too long"
+        return 0
+      end
+      set s[25] to 1
+      return 0
+    end
+    set old to _fx_text(s[2])
+    if s[3] < length(old)
+      _fx_keep_text(s, 2, concat(substr(old, s[3], length(old) - s[3]), got))
+    else
+      _fx_keep_text(s, 2, got)
+    end
+    set s[3] to 0
+  end
+  return 1
+end
+
+to _fx_sc_take with s n
+  set t to substr(_fx_text(s[2]), s[3], n)
+  set s[3] to s[3] + n
+  return t
+end
+
+# n bytes from `address` on, straight out of memory.
+to _fx_sc_send_from with s address n
+  set c to _fx_net_use(s[0])
+  if c is 0
+    set s[25] to 1
+    return 0
+  end
+  set at to 0
+  while at < n and s[25] is 0
+    if _fx_io[3] is 1
+      set many to min(n - at, 1048576)
+      set a to read_file("sdev:net:m" + str(c[0]) + " " + str(address + at) + " " + str(many))
+      set sent to 0 - 11
+      if length(a) > 0
+        set sent to 0 - 32
+        if ord(a, 0) is 61
+          set sent to int(substr(a, 1, length(a) - 1))
+        end
+      end
+    else
+      set sent to _fx_system(44, 206, c[0], address + at, n - at, 16384, 0)
+    end
+    if sent > 0
+      set at to at + sent
+    else
+      if sent is 0 - 11 or sent is 0 - 4
+        if _fx_net_wait(c[0], 4, _fx_net_time() + 60000) is 0
+          set s[25] to 1
+        end
+      else
+        set s[25] to 1
+      end
+    end
+  end
+  _fx_net_done(c, s[0])
+  return 0
+end
+
+# ── events waiting to be taken ──────────────────────────────────────────
+to _fx_sc_event with s kind window a b c held text
+  set events to s[15]
+  set texts to s[16]
+  # the pointer moves often: only its last place counts
+  set n to s[26]
+  if n > s[17] and kind is 3
+    set last to events[n - 1]
+    if last[0] is 3 and last[1] is window
+      set last[2] to a
+      set last[3] to b
+      set last[5] to held
+      return 0
+    end
+  end
+  if n >= length(events)
+    set old to events
+    set olds to texts
+    set events to mklist(n * 2)
+    set texts to mklist(n * 2)
+    set i to 0
+    while i < n
+      set events[i] to old[i]
+      set texts[i] to olds[i]
+      set i to i + 1
+    end
+    set s[15] to events
+    set s[16] to texts
+  end
+  set events[n] to [kind, window, a, b, c, held]
+  set texts[n] to _fx_text(text)
+  set s[26] to n + 1
+  return 0
+end
+
+# The next event, or one of kind 0 when none comes within `ms`.
+to _fx_sc_next with s ms
+  set until to _fx_net_time() + ms
+  while s[17] >= s[26]
+    set s[17] to 0
+    set s[26] to 0
+    if s[25]
+      return [15, 0, 0, 0, 0, 0]
+    end
+    if s[1] is 1
+      set rest_ to _fx_sc_x_event(s, until)
+    else
+      set rest_ to _fx_sc_h_event(s, until)
+    end
+    if rest_ is 0 and s[17] >= s[26]
+      if s[25]
+        return [15, 0, 0, 0, 0, 0]
+      end
+      return [0, 0, 0, 0, 0, 0]
+    end
+  end
+  set events to s[15]
+  set texts to s[16]
+  set i to s[17]
+  set s[17] to i + 1
+  _fx_keep_text(s, 19, texts[i])
+  return events[i]
+end
+
+# Has something come that can be taken at once?
+to _fx_sc_more with s
+  if s[17] < s[26]
+    return 1
+  end
+  return 0
+end
+
+to _fx_sc_event_text with s
+  return _fx_text(s[19])
+end
+
+# ── opening ─────────────────────────────────────────────────────────────
+to _fx_sc_surroundings
+  set path to "/proc/self/environ"
+  if _fx_net_kind() < 3
+    return read_file(path)
+  end
+  # such a file does not say how long it is, so native programs read until its end
+  set file to path + chr(0)
+  set h to _fx_system(257, 56, 0 - 100, _fx_address(file), 0, 0, 0)
+  if h < 0
+    return ""
+  end
+  set room to _fx_text(_fx_net_blank(65536))
+  set all_ to ""
+  set n to 1
+  while n > 0
+    set n to _fx_system(0, 63, h, _fx_address(room), 65536, 0, 0)
+    if n > 0
+      set all_ to concat(all_, substr(room, 0, n))
+    end
+  end
+  _fx_system(3, 57, h, 0, 0, 0, 0)
+  return all_
+end
+
+# A setting from outside, "" when there is none.
+to _fx_sc_setting with name
+  set all_ to _fx_text(_fx_sc_surroundings())
+  for each part in split(all_, chr(0))
+    set p to _fx_text(part)
+    if find(p, name + "=") is 0
+      return substr(p, length(name) + 1, length(p) - length(name) - 1)
+    end
+  end
+  return ""
+end
+
+set _fx_sc_why to [""]
+to _fx_sc_trouble
+  return _fx_text(_fx_sc_why[0])
+end
+
+# The screen, or 0; _fx_sc_trouble says why.
+to _fx_sc_open
+  set s to mklist(28)
+  _fx_keep_text(s, 2, "")
+  set s[15] to mklist(64)
+  set s[16] to mklist(64)
+  _fx_keep_text(s, 18, "")
+  _fx_keep_text(s, 19, "")
+  set s[20] to 100
+  set display to _fx_text(_fx_sc_setting("DISPLAY"))
+  if length(display) > 0
+    return _fx_sc_x_open(s, display)
+  end
+  set id to _fx_sc_connect("window:")
+  set why to _fx_text(_fx_net_why(id))
+  if length(why) is 0
+    set s[0] to id
+    set s[1] to 2
+    # the helper says hello when it is ready
+    if _fx_sc_h_event(s, _fx_net_time() + 30000)
+      return s
+    end
+    set why to "the helper for windows did not start"
+  end
+  _fx_net_close(id)
+  if _fx_io[3] > 2 or find(why, "no computer called") >= 0
+    set why to "there is no screen here (DISPLAY is not set)"
+  end
+  _fx_keep_text(_fx_sc_why, 0, why)
+  return 0
+end
+
+to _fx_sc_close with s
+  if s[1] is 1 and s[25] is 0
+    # an answer to something: what was sent before has arrived
+    _fx_sc_x_ask(s, _fx_text(chr(43) + chr(0) + _fx_sc_2(1)))
+  end
+  _fx_net_close(s[0])
+  return 0
+end
+
+# ── X11 ─────────────────────────────────────────────────────────────────
+to _fx_sc_be2 with t i
+  return ord(t, i) * 256 + ord(t, i + 1)
+end
+
+# The key to the server from ~/.Xauthority, or "".
+to _fx_sc_cookie with number
+  set path to _fx_text(_fx_sc_setting("XAUTHORITY"))
+  if length(path) is 0
+    set path to concat(_fx_text(_fx_sc_setting("HOME")), "/.Xauthority")
+  end
+  set t to _fx_text(read_file(path))
+  set n to length(t)
+  set at to 0
+  set best to ""
+  while at + 2 < n
+    set at to at + 2
+    set parts to ["", "", "", ""]
+    set i to 0
+    while i < 4
+      if at + 2 > n
+        return best
+      end
+      set k to _fx_sc_be2(t, at)
+      if at + 2 + k > n
+        return best
+      end
+      set parts[i] to substr(t, at + 2, k)
+      set at to at + 2 + k
+      set i to i + 1
+    end
+    if _fx_text(parts[2]) is "MIT-MAGIC-COOKIE-1"
+      set of_ to _fx_text(parts[1])
+      if of_ is number or length(of_) is 0
+        set best to _fx_text(parts[3])
+      end
+    end
+  end
+  return best
+end
+
+to _fx_sc_x_open with s display
+  _fx_keep_text(_fx_sc_why, 0, concat("no screen answers at DISPLAY=", display))
+  # the last colon: before it a computer, nothing, or the path of a socket
+  set at to length(display) - 1
+  while at >= 0 and ord(display, at) is not 58
+    set at to at - 1
+  end
+  if at < 0
+    return 0
+  end
+  set host to substr(display, 0, at)
+  set number to _fx_text(split(substr(display, at + 1, length(display) - at - 1), ".")[0])
+  set path to "/tmp/.X11-unix/X" + number
+  if find(host, "/") is 0
+    set path to host
+  end
+  if length(host) is 0 or host is "unix" or find(host, "/") is 0
+    set id to _fx_sc_connect(path)
+  else
+    set id to _fx_net_open(host, 6000 + int(number), 0)
+  end
+  set why to _fx_text(_fx_net_why(id))
+  if length(why) > 0
+    _fx_net_close(id)
+    return 0
+  end
+  set s[0] to id
+  set s[1] to 1
+  set cookie to _fx_text(_fx_sc_cookie(number))
+  set name to ""
+  if length(cookie) > 0
+    set name to "MIT-MAGIC-COOKIE-1"
+  end
+  set head to chr(108) + chr(0) + _fx_text(_fx_sc_2(11)) + _fx_text(_fx_sc_2(0)) + _fx_text(_fx_sc_2(length(name))) + _fx_text(_fx_sc_2(length(cookie))) + _fx_text(_fx_sc_2(0))
+  _fx_sc_send(s, head + _fx_text(_fx_sc_text4(name)) + _fx_text(_fx_sc_text4(cookie)))
+  set until to _fx_net_time() + 10000
+  if _fx_sc_have(s, 8, until) is 0
+    return 0
+  end
+  set first to _fx_text(_fx_sc_take(s, 8))
+  set rest_ to _fx_sc_low2(first, 6) * 4
+  if _fx_sc_have(s, rest_, until) is 0
+    return 0
+  end
+  set t to _fx_text(_fx_sc_take(s, rest_))
+  if ord(first, 0) is not 1
+    _fx_keep_text(_fx_sc_why, 0, concat("the screen refuses this program: ", trim(substr(t, 0, min(rest_, ord(first, 1))))))
+    return 0
+  end
+  # places below are 8 less than in the protocol's description
+  set s[5] to _fx_sc_low4(t, 4)
+  set s[9] to _fx_sc_low2(t, 18) * 4
+  set s[14] to ord(t, 26)
+  set last_key to ord(t, 27)
+  set vendor to _fx_sc_low2(t, 16)
+  set screen to 32 + (vendor + 3) / 4 * 4 + ord(t, 21) * 8
+  set s[6] to _fx_sc_low4(t, screen)
+  set s[7] to _fx_sc_low4(t, screen + 32)
+  set s[8] to ord(t, screen + 38)
+  if s[8] < 24 or ord(t, 22) is not 0
+    _fx_keep_text(_fx_sc_why, 0, "this screen has too few colours")
+    return 0
+  end
+  # a GC, the names, what keys mean, the resources with the size of letters
+  set s[10] to _fx_sc_x_new(s)
+  set req to chr(55) + chr(0) + _fx_text(_fx_sc_2(4)) + _fx_text(_fx_sc_4(s[10])) + _fx_text(_fx_sc_4(s[6])) + _fx_text(_fx_sc_4(0))
+  _fx_sc_send(s, req)
+  set names to ["WM_PROTOCOLS", "WM_DELETE_WINDOW", "_NET_WM_NAME", "UTF8_STRING", "CLIPBOARD", "TARGETS", "SDEV_CLIP", "_NET_WM_STATE", "_NET_WM_STATE_FULLSCREEN", "INCR", "_NET_WM_PID", "text/plain;charset=utf-8", "_NET_ACTIVE_WINDOW"]
+  set atoms to mklist(length(names))
+  set i to 0
+  while i < length(names)
+    set n to _fx_text(names[i])
+    set req to chr(16) + chr(0) + _fx_text(_fx_sc_2(2 + (length(n) + 3) / 4)) + _fx_text(_fx_sc_2(length(n))) + _fx_text(_fx_sc_2(0)) + _fx_text(_fx_sc_text4(n))
+    set r to _fx_text(_fx_sc_x_ask(s, req))
+    if length(r) < 12
+      return 0
+    end
+    set atoms[i] to _fx_sc_low4(r, 8)
+    set i to i + 1
+  end
+  set s[11] to atoms
+  _fx_sc_x_keys(s, last_key - s[14] + 1)
+  # Xft.dpi, 96 is 100 percent
+  set req to chr(20) + chr(0) + _fx_text(_fx_sc_2(6)) + _fx_text(_fx_sc_4(s[6])) + _fx_text(_fx_sc_4(23)) + _fx_text(_fx_sc_4(31)) + _fx_text(_fx_sc_4(0)) + _fx_text(_fx_sc_4(16384))
+  set r to _fx_text(_fx_sc_x_ask(s, req))
+  if length(r) > 32
+    set k to find(r, "Xft.dpi:")
+    if k >= 0
+      set d to int(_fx_text(trim(split(substr(r, k + 8, min(12, length(r) - k - 8)), chr(10))[0])))
+      if d >= 72 and d <= 480
+        set s[20] to d * 100 / 96
+      end
+    end
+  end
+  set s[21] to mklist(8)
+  _fx_keep_text(_fx_sc_why, 0, "")
+  return s
+end
+
+# A number for something new.
+to _fx_sc_x_new with s
+  set s[4] to s[4] + 1
+  return s[5] + s[4]
+end
+
+# Sends a question and gives the whole answer, "" when it was refused.
+to _fx_sc_x_ask with s req
+  _fx_sc_send(s, req)
+  set until to _fx_net_time() + 10000
+  while _fx_sc_have(s, 32, until)
+    set t to _fx_text(s[2])
+    set kind to ord(t, s[3])
+    if kind is 0
+      _fx_sc_take(s, 32)
+      return ""
+    end
+    if kind is 1
+      set n to 32 + _fx_sc_low4(t, s[3] + 4) * 4
+      if _fx_sc_have(s, n, until) is 0
+        return ""
+      end
+      return _fx_sc_take(s, n)
+    end
+    _fx_sc_x_event(s, until)
+  end
+  return ""
+end
+
+to _fx_sc_x_keys with s many
+  set req to chr(101) + chr(0) + _fx_text(_fx_sc_2(2)) + chr(s[14]) + chr(many) + _fx_text(_fx_sc_2(0))
+  set r to _fx_text(_fx_sc_x_ask(s, req))
+  if length(r) < 32
+    return 0
+  end
+  set per to ord(r, 1)
+  set keys_ to mklist(many * per)
+  set i to 0
+  while i < many * per and 36 + i * 4 <= length(r)
+    set keys_[i] to _fx_sc_low4(r, 32 + i * 4)
+    set i to i + 1
+  end
+  set s[12] to keys_
+  set s[13] to per
+  return 0
+end
+
+# What a key means with shift (1) and in the second alphabet (group 1): a keysym.
+to _fx_sc_x_sym with s key group shift
+  set per to s[13]
+  set keys_ to s[12]
+  set i to (key - s[14]) * per
+  if per is 0 or i < 0 or i + per > length(keys_)
+    return 0
+  end
+  # columns: 0 1 the first alphabet, 2 3 the second
+  set k to group * 2 + shift
+  set v to 0
+  if k < per
+    set v to keys_[i + k]
+  end
+  if v is 0 and shift and k - 1 < per
+    set v to keys_[i + k - 1]
+  end
+  if v is 0 and group > 0
+    set v to keys_[i + shift]
+    if v is 0
+      set v to keys_[i]
+    end
+  end
+  return v
+end
+
+# A keysym as an event's key: a letter's number in Unicode, or one of the others, 0 for keys
+# that only change others.
+to _fx_sc_x_code with v
+  if v < 256
+    return v
+  end
+  if v >= 16777216 and v < 18000000
+    return v - 16777216
+  end
+  if v >= 65456 and v <= 65465
+    return v - 65408
+  end
+  set from_ to [65288, 65289, 65056, 65293, 65421, 65307, 65535, 65439, 65361, 65363, 65362, 65364, 65360, 65367, 65365, 65366, 65379, 65430, 65432, 65431, 65433, 65429, 65436, 65434, 65435, 65438, 65450, 65451, 65453, 65455, 65454, 65452, 8364]
+  set to_ to [8, 9, 9, 13, 13, 27, 127, 127, 2000001, 2000002, 2000003, 2000004, 2000005, 2000006, 2000007, 2000008, 2000009, 2000001, 2000002, 2000003, 2000004, 2000005, 2000006, 2000007, 2000008, 2000009, 42, 43, 45, 47, 46, 44, 8364]
+  set i to 0
+  while i < length(from_)
+    if from_[i] is v
+      return to_[i]
+    end
+    set i to i + 1
+  end
+  if v >= 65470 and v <= 65481
+    return v - 65470 + 2000101
+  end
+  # Cyrillic, in the order of an old Russian code
+  if v >= 1728 and v < 1792
+    set order to [1102, 1072, 1073, 1094, 1076, 1077, 1092, 1075, 1093, 1080, 1081, 1082, 1083, 1084, 1085, 1086, 1087, 1103, 1088, 1089, 1090, 1091, 1078, 1074, 1100, 1099, 1079, 1096, 1101, 1097, 1095, 1098]
+    set c to order[(v - 1728) % 32]
+    if v >= 1760
+      return c - 32
+    end
+    return c
+  end
+  if v >= 1697 and v < 1728 and v is not 1712
+    set order to [1106, 1107, 1105, 1108, 1109, 1110, 1111, 1112, 1113, 1114, 1115, 1116, 1169, 1118, 1119]
+    set k to (v - 1697) % 16
+    if k < 15
+      set c to order[k]
+      if v < 1712
+        return c
+      end
+      if c is 1169
+        return 1168
+      end
+      return c - 80
+    end
+  end
+  if v is 1712
+    return 8470
+  end
+  # Greek
+  if v >= 1985 and v <= 2001
+    return v - 1985 + 913
+  end
+  if v >= 2002 and v <= 2009
+    return min(v - 2002, 1) + max(0, v - 2004) + 931
+  end
+  if v >= 2017 and v <= 2041
+    if v is 2034
+      return 963
+    end
+    if v is 2035
+      return 962
+    end
+    if v < 2034
+      return v - 2017 + 945
+    end
+    return v - 2036 + 964
+  end
+  # Latin letters of Central Europe
+  set from_ to [417, 419, 422, 425, 426, 427, 428, 430, 431, 433, 435, 438, 441, 442, 443, 444, 446, 447, 448, 451, 453, 454, 456, 458, 460, 463, 464, 465, 466, 469, 472, 473, 475, 478, 480, 483, 485, 486, 488, 490, 492, 495, 496, 497, 498, 501, 504, 505, 507, 510, 683, 699, 673, 689, 697, 685, 725, 733]
+  set to_ to [260, 321, 346, 352, 350, 356, 377, 381, 379, 261, 322, 347, 353, 351, 357, 378, 382, 380, 340, 258, 313, 262, 268, 280, 282, 270, 272, 323, 327, 336, 344, 366, 368, 354, 341, 259, 314, 263, 269, 281, 283, 271, 273, 324, 328, 337, 345, 367, 369, 355, 286, 287, 294, 295, 305, 304, 288, 364]
+  set i to 0
+  while i < length(from_)
+    if from_[i] is v
+      return to_[i]
+    end
+    set i to i + 1
+  end
+  return 0
+end
+
+# What is held, from X's bits: shift 1, ctrl 4, alt 8, super 64.
+to _fx_sc_x_held with state
+  set h to _and(state, 1)
+  if _and(state, 4)
+    set h to h + 2
+  end
+  if _and(state, 8)
+    set h to h + 4
+  end
+  if _and(state, 64)
+    set h to h + 8
+  end
+  return h
+end
+
+# Reads what the server says next; 0 when nothing came in time.
+to _fx_sc_x_event with s until
+  if _fx_sc_have(s, 32, until) is 0
+    return 0
+  end
+  set t to _fx_text(_fx_sc_take(s, 32))
+  set kind to _and(ord(t, 0), 127)
+  set window to _fx_sc_low4(t, 12)
+  set atoms to s[11]
+  if kind is 1 or kind is 35
+    # an answer nobody waits for any more, or an event of an extension
+    set n to _fx_sc_low4(t, 4) * 4
+    if _fx_sc_have(s, n, until)
+      _fx_sc_take(s, n)
+    end
+    return 1
+  end
+  if kind >= 2 and kind <= 6
+    set s[24] to _fx_sc_low4(t, 4)
+    set state to _fx_sc_low2(t, 28)
+    set held to _fx_sc_x_held(state)
+    set x to _fx_sc_signed2(t, 24)
+    set y to _fx_sc_signed2(t, 26)
+    set which to ord(t, 1)
+    if kind is 2
+      set group to _and(_shr(state, 13), 3)
+      set shift to _and(state, 1)
+      set v to _fx_sc_x_sym(s, which, group, shift)
+      set c to _fx_sc_x_code(v)
+      # caps lock turns letters around; num lock turns the keys on the right into numbers
+      if _and(state, 2) and c > 32 and c < 2000000 and c is not 127
+        set other to _fx_sc_x_code(_fx_sc_x_sym(s, which, group, 1 - shift))
+        if other > 32 and other < 2000000 and other is not c
+          if abs(other - c) is 32 or abs(other - c) is 80 or abs(other - c) is 1
+            if (c > 64 and c < 91) or (c > 96 and c < 123) or c > 191
+              set c to other
+            end
+          end
+        end
+      end
+      if _and(state, 16) and v >= 65429 and v <= 65439
+        set other to _fx_sc_x_code(_fx_sc_x_sym(s, which, 0, 1))
+        if other > 0
+          set c to other
+        end
+      end
+      if c is 0
+        return 1
+      end
+      # for shortcuts the letter on the key without shift, in the first alphabet if it has one
+      set plain to c
+      if c < 2000000 and c is not 127 and c > 32
+        set first to _fx_sc_x_code(_fx_sc_x_sym(s, which, 0, 0))
+        if first > 32 and first < 127 and _and(held, 14)
+          set plain to first
+        end
+      end
+      _fx_sc_event(s, 7, window, plain, 0, 0, held, "")
+      if _and(held, 14) is 0 and c >= 32 and c is not 127 and c < 2000000
+        _fx_sc_event(s, 8, window, 0, 0, 0, held, _fx_sc_utf8(c))
+      end
+      return 1
+    end
+    if kind is 6
+      _fx_sc_event(s, 3, window, x, y, 0, held, "")
+      return 1
+    end
+    if which >= 4 and which <= 7
+      if kind is 4
+        if which is 4
+          _fx_sc_event(s, 6, window, 0, 0 - 120, 0, held, "")
+        end
+        if which is 5
+          _fx_sc_event(s, 6, window, 0, 120, 0, held, "")
+        end
+        if which is 6
+          _fx_sc_event(s, 6, window, 0 - 120, 0, 0, held, "")
+        end
+        if which is 7
+          _fx_sc_event(s, 6, window, 120, 0, 0, held, "")
+        end
+      end
+      return 1
+    end
+    if which <= 3 and kind > 3
+      _fx_sc_event(s, kind, window, which, x, y, held, "")
+    end
+    return 1
+  end
+  if kind is 8
+    _fx_sc_event(s, 10, window, 0, 0, 0, 0, "")
+    return 1
+  end
+  set window to _fx_sc_low4(t, 4)
+  if kind is 9 or kind is 10
+    # not when only a menu of the desktop has the keyboard for a moment
+    if ord(t, 8) is not 1 and ord(t, 8) is not 2
+      _fx_sc_event(s, 9, window, 10 - kind, 0, 0, 0, "")
+    end
+    return 1
+  end
+  if kind is 12
+    if _fx_sc_low2(t, 16) is 0
+      _fx_sc_event(s, 12, window, 0, 0, 0, 0, "")
+    end
+    return 1
+  end
+  if kind is 22
+    _fx_sc_event(s, 1, _fx_sc_low4(t, 8), _fx_sc_low2(t, 20), _fx_sc_low2(t, 22), 0, 0, "")
+    return 1
+  end
+  if kind is 33 and atoms is not 0
+    if _fx_sc_low4(t, 8) is atoms[0] and _fx_sc_low4(t, 12) is atoms[1]
+      _fx_sc_event(s, 2, window, 0, 0, 0, 0, "")
+    end
+    return 1
+  end
+  if kind is 34
+    # the meaning of the keys changed
+    if ord(t, 4) is not 2
+      _fx_sc_x_keys(s, 256 - s[14])
+    end
+    return 1
+  end
+  if kind is 30
+    _fx_sc_x_give(s, t)
+    return 1
+  end
+  if kind is 31
+    _fx_sc_x_got(s, t)
+    return 1
+  end
+  return 1
+end
+
+# Somebody wants what we put into the clipboard.
+to _fx_sc_x_give with s t
+  set atoms to s[11]
+  set asker to _fx_sc_low4(t, 12)
+  set target to _fx_sc_low4(t, 20)
+  set property to _fx_sc_low4(t, 24)
+  if property is 0
+    set property to target
+  end
+  set own to _fx_text(s[18])
+  set done to 0
+  if target is atoms[5]
+    set data to _fx_text(_fx_sc_4(atoms[5])) + _fx_text(_fx_sc_4(atoms[3])) + _fx_text(_fx_sc_4(31)) + _fx_text(_fx_sc_4(atoms[11]))
+    _fx_sc_x_property(s, asker, property, 4, 32, data)
+    set done to 1
+  end
+  if (target is atoms[3] or target is 31 or target is atoms[11]) and length(own) < s[9] - 64
+    _fx_sc_x_property(s, asker, property, target, 8, own)
+    set done to 1
+  end
+  if done is 0
+    set property to 0
+  end
+  set note to chr(31) + chr(0) + _fx_text(_fx_sc_2(0)) + _fx_text(_fx_sc_4(_fx_sc_low4(t, 4))) + _fx_text(_fx_sc_4(asker)) + substr(t, 16, 4) + _fx_text(_fx_sc_4(target)) + _fx_text(_fx_sc_4(property)) + _fx_text(_fx_sc_4(0)) + _fx_text(_fx_sc_4(0))
+  _fx_sc_send(s, chr(25) + chr(0) + _fx_text(_fx_sc_2(11)) + _fx_text(_fx_sc_4(asker)) + _fx_text(_fx_sc_4(0)) + note)
+  return 0
+end
+
+# The clipboard we asked for has come, as a property of our window.
+to _fx_sc_x_got with s t
+  set atoms to s[11]
+  set window to _fx_sc_low4(t, 8)
+  set text to ""
+  if _fx_sc_low4(t, 20) is not 0
+    set req to chr(20) + chr(1) + _fx_text(_fx_sc_2(6)) + _fx_text(_fx_sc_4(window)) + _fx_text(_fx_sc_4(atoms[6])) + _fx_text(_fx_sc_4(0)) + _fx_text(_fx_sc_4(0)) + _fx_text(_fx_sc_4(4194304))
+    set r to _fx_text(_fx_sc_x_ask(s, req))
+    if length(r) >= 32
+      if ord(r, 1) is 8
+        set text to substr(r, 32, min(_fx_sc_low4(r, 16), length(r) - 32))
+      end
+    end
+  end
+  _fx_sc_event(s, 11, window, 0, 0, 0, 0, text)
+  return 0
+end
+
+to _fx_sc_x_property with s window property type bits data
+  set t to _fx_text(data)
+  set many to length(t) / (bits / 8)
+  set req to chr(18) + chr(0) + _fx_text(_fx_sc_2(6 + (length(t) + 3) / 4)) + _fx_text(_fx_sc_4(window)) + _fx_text(_fx_sc_4(property)) + _fx_text(_fx_sc_4(type)) + chr(bits) + chr(0) + chr(0) + chr(0) + _fx_text(_fx_sc_4(many)) + _fx_text(_fx_sc_text4(t))
+  _fx_sc_send(s, req)
+  return 0
+end
+
+# ── what window.sdev asks for ───────────────────────────────────────────
+to _fx_sc_scale with s
+  return s[20]
+end
+to _fx_sc_dark with s
+  return s[27]
+end
+
+# A new window; `quiet` 1 does not take the keyboard from others (for tests).
+to _fx_sc_window with s title w h quiet
+  if s[1] is 2
+    set s[4] to s[4] + 1
+    _fx_sc_h_send(s, 1, _fx_text(_fx_sc_4(s[4])) + _fx_text(_fx_sc_4(w)) + _fx_text(_fx_sc_4(h)) + chr(quiet) + _fx_text(title))
+    return s[4]
+  end
+  set id to _fx_sc_x_new(s)
+  set atoms to s[11]
+  # what happens to it: keys, buttons, pointer, leaving, uncovering, size, keyboard
+  set mask to 1 + 4 + 8 + 32 + 64 + 32768 + 131072 + 2097152
+  set req to chr(1) + chr(s[8]) + _fx_text(_fx_sc_2(10)) + _fx_text(_fx_sc_4(id)) + _fx_text(_fx_sc_4(s[6])) + _fx_text(_fx_sc_4(0)) + _fx_text(_fx_sc_2(w)) + _fx_text(_fx_sc_2(h)) + _fx_text(_fx_sc_2(0)) + _fx_text(_fx_sc_2(1)) + _fx_text(_fx_sc_4(s[7])) + _fx_text(_fx_sc_4(2064)) + _fx_text(_fx_sc_4(1)) + _fx_text(_fx_sc_4(mask))
+  _fx_sc_send(s, req)
+  _fx_sc_title(s, id, title)
+  _fx_sc_x_property(s, id, atoms[0], 4, 32, _fx_sc_4(atoms[1]))
+  # WM_HINTS: does it want the keyboard?
+  _fx_sc_x_property(s, id, 35, 35, 32, _fx_text(_fx_sc_4(1)) + _fx_text(_fx_sc_4(1 - quiet)) + _fx_text(_fx_sc_4(1)) + _fx_text(_fx_sc_4(0)) + _fx_text(_fx_sc_4(0)) + _fx_text(_fx_sc_4(0)) + _fx_text(_fx_sc_4(0)) + _fx_text(_fx_sc_4(0)) + _fx_text(_fx_sc_4(0)))
+  # WM_CLASS
+  _fx_sc_x_property(s, id, 67, 31, 8, "sdev" + chr(0) + "sdev" + chr(0))
+  _fx_sc_send(s, chr(8) + chr(0) + _fx_text(_fx_sc_2(2)) + _fx_text(_fx_sc_4(id)))
+  return id
+end
+
+to _fx_sc_title with s window title
+  if s[1] is 2
+    return _fx_sc_h_send(s, 3, _fx_text(_fx_sc_4(window)) + _fx_text(title))
+  end
+  set atoms to s[11]
+  _fx_sc_x_property(s, window, 39, 31, 8, title)
+  _fx_sc_x_property(s, window, atoms[2], atoms[3], 8, title)
+  return 0
+end
+
+to _fx_sc_gone with s window
+  if s[1] is 2
+    return _fx_sc_h_send(s, 4, _fx_sc_4(window))
+  end
+  _fx_sc_send(s, chr(4) + chr(0) + _fx_text(_fx_sc_2(2)) + _fx_text(_fx_sc_4(window)))
+  return 0
+end
+
+# Shows a part of a board in a window.
+to _fx_sc_show with s window b x y w h
+  set x to max(0, x)
+  set y to max(0, y)
+  set w to min(w, b[1] - x)
+  set h to min(h, b[2] - y)
+  if w <= 0 or h <= 0 or s[25]
+    return 0
+  end
+  # as many rows at once as one request may hold
+  set most to 1048576
+  if s[1] is 1
+    set most to min(most, s[9] - 24)
+  end
+  set rows to max(1, min(h, most / (w * 4)))
+  if s[23] < rows * w
+    set s[22] to mklist(_fx_pt_cells(rows * w) + 1)
+    set s[23] to rows * w
+  end
+  set j to mklist(10)
+  set j[0] to s[22]
+  set j[2] to w
+  set j[3] to w
+  set j[7] to b[0]
+  set j[9] to b[1]
+  set j[6] to 255
+  set address to _fx_sc_cells_at(s[22])
+  while h > 0
+    set k to min(rows, h)
+    set j[4] to k
+    set j[8] to y * b[1] + x
+    _paint(4, j)
+    if s[1] is 1
+      _fx_sc_send(s, chr(72) + chr(2) + _fx_text(_fx_sc_2(6 + w * k)) + _fx_text(_fx_sc_4(window)) + _fx_text(_fx_sc_4(s[10])) + _fx_text(_fx_sc_2(w)) + _fx_text(_fx_sc_2(k)) + _fx_text(_fx_sc_2(x)) + _fx_text(_fx_sc_2(y)) + chr(0) + chr(s[8]) + _fx_text(_fx_sc_2(0)))
+    else
+      _fx_sc_send(s, _fx_text(_fx_sc_4(w * k * 4 + 29)) + chr(2) + _fx_text(_fx_sc_4(window)) + _fx_text(_fx_sc_4(x)) + _fx_text(_fx_sc_4(y)) + _fx_text(_fx_sc_4(w)) + _fx_text(_fx_sc_4(k)) + _fx_text(_fx_sc_4(b[1])) + _fx_text(_fx_sc_4(b[2])))
+    end
+    _fx_sc_send_from(s, address, w * k * 4)
+    set y to y + k
+    set h to h - k
+  end
+  return 0
+end
+
+# Where the cells of a list lie in memory: after its size, 8 bytes natively and 4 on a
+# virtual machine.
+to _fx_sc_cells_at with l
+  set c to mklist(1)
+  set c[0] to l
+  if _low(0 - 1) > 0
+    return c[0] + 8
+  end
+  return c[0] + 4
+end
+
+# The pointer over a window: 0 an arrow, 1 a hand, 2 a bar for texts, 3 across, 4 up and down.
+to _fx_sc_pointer with s window shape
+  if s[1] is 2
+    return _fx_sc_h_send(s, 5, _fx_text(_fx_sc_4(window)) + chr(shape))
+  end
+  set all_ to s[21]
+  if all_[shape] is 0
+    if all_[7] is 0
+      set all_[7] to _fx_sc_x_new(s)
+      _fx_sc_send(s, chr(45) + chr(0) + _fx_text(_fx_sc_2(5)) + _fx_text(_fx_sc_4(all_[7])) + _fx_text(_fx_sc_2(6)) + _fx_text(_fx_sc_2(0)) + "cursor" + chr(0) + chr(0))
+    end
+    set signs to [68, 60, 152, 108, 116]
+    set all_[shape] to _fx_sc_x_new(s)
+    set font to _fx_text(_fx_sc_4(all_[7]))
+    _fx_sc_send(s, chr(94) + chr(0) + _fx_text(_fx_sc_2(8)) + _fx_text(_fx_sc_4(all_[shape])) + font + font + _fx_text(_fx_sc_2(signs[shape])) + _fx_text(_fx_sc_2(signs[shape] + 1)) + _fx_text(_fx_sc_4(0)) + _fx_text(_fx_sc_2(0)) + _fx_text(_fx_sc_4(0 - 1)) + _fx_text(_fx_sc_2(65535)))
+  end
+  _fx_sc_send(s, chr(2) + chr(0) + _fx_text(_fx_sc_2(4)) + _fx_text(_fx_sc_4(window)) + _fx_text(_fx_sc_4(16384)) + _fx_text(_fx_sc_4(all_[shape])))
+  return 0
+end
+
+to _fx_sc_copy with s window text
+  if s[1] is 2
+    return _fx_sc_h_send(s, 6, text)
+  end
+  set atoms to s[11]
+  _fx_keep_text(s, 18, _fx_text(text))
+  _fx_sc_send(s, chr(22) + chr(0) + _fx_text(_fx_sc_2(4)) + _fx_text(_fx_sc_4(window)) + _fx_text(_fx_sc_4(atoms[4])) + _fx_text(_fx_sc_4(s[24])))
+  return 0
+end
+
+# Asks for the clipboard; its text comes as event 11.
+to _fx_sc_paste with s window
+  if s[1] is 2
+    return _fx_sc_h_send(s, 7, _fx_sc_4(window))
+  end
+  set atoms to s[11]
+  _fx_sc_send(s, chr(24) + chr(0) + _fx_text(_fx_sc_2(6)) + _fx_text(_fx_sc_4(window)) + _fx_text(_fx_sc_4(atoms[4])) + _fx_text(_fx_sc_4(atoms[3])) + _fx_text(_fx_sc_4(atoms[6])) + _fx_text(_fx_sc_4(s[24])))
+  return 0
+end
+
+to _fx_sc_full with s window on
+  if s[1] is 2
+    return _fx_sc_h_send(s, 8, _fx_text(_fx_sc_4(window)) + chr(on))
+  end
+  set atoms to s[11]
+  set note to chr(33) + chr(32) + _fx_text(_fx_sc_2(0)) + _fx_text(_fx_sc_4(window)) + _fx_text(_fx_sc_4(atoms[7])) + _fx_text(_fx_sc_4(on)) + _fx_text(_fx_sc_4(atoms[8])) + _fx_text(_fx_sc_4(0)) + _fx_text(_fx_sc_4(1)) + _fx_text(_fx_sc_4(0))
+  _fx_sc_send(s, chr(25) + chr(0) + _fx_text(_fx_sc_2(11)) + _fx_text(_fx_sc_4(s[6])) + _fx_text(_fx_sc_4(1572864)) + note)
+  return 0
+end
+
+# Asks for a file: 0 one to open, 1 one to save to, 2 a folder. Its name comes as event 13.
+# 0 when this screen cannot do that.
+to _fx_sc_file with s window what title
+  if s[1] is 2
+    _fx_sc_h_send(s, 9, _fx_text(_fx_sc_4(window)) + chr(what) + _fx_text(title))
+    return 1
+  end
+  return 0
+end
+
+# A note at the edge of the screen. 0 when this screen cannot do that.
+to _fx_sc_note with s title text
+  if s[1] is 2
+    _fx_sc_h_send(s, 10, _fx_text(title) + chr(0) + _fx_text(text))
+    return 1
+  end
+  return 0
+end
+
+# What is in the window, for a reader for the blind: a line for each thing, made in window.sdev.
+to _fx_sc_tell with s window text
+  if s[1] is 2
+    _fx_sc_h_send(s, 11, _fx_text(_fx_sc_4(window)) + _fx_text(text))
+  end
+  return 0
+end
+
+# ── the helper on Windows ───────────────────────────────────────────────
+to _fx_sc_h_send with s kind data
+  set t to _fx_text(data)
+  return _fx_sc_send(s, _fx_text(_fx_sc_4(length(t) + 1)) + chr(kind) + t)
+end
+
+# Its messages are events already: kind, held, window, a, b, c, then a text.
+to _fx_sc_h_event with s until
+  if _fx_sc_have(s, 4, until) is 0
+    return 0
+  end
+  set n to _fx_sc_low4(_fx_text(s[2]), s[3])
+  if _fx_sc_have(s, n + 4, until + 1000) is 0
+    set s[25] to 1
+    return 0
+  end
+  _fx_sc_take(s, 4)
+  set t to _fx_text(_fx_sc_take(s, n))
+  if n < 18
+    return 1
+  end
+  set kind to ord(t, 0)
+  if kind is 14
+    set s[20] to _fx_sc_low4(t, 6)
+    set s[27] to _fx_sc_low4(t, 10)
+    if _fx_sc_low4(t, 2) is 0
+      return 1
+    end
+  end
+  _fx_sc_event(s, kind, _fx_sc_low4(t, 2), _fx_sc_signed4(_fx_sc_low4(t, 6)), _fx_sc_signed4(_fx_sc_low4(t, 10)), _fx_sc_signed4(_fx_sc_low4(t, 14)), ord(t, 1), substr(t, 18, n - 18))
+  return 1
+end
