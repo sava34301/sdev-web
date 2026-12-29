@@ -757,6 +757,18 @@ const CURATED_SEEDS: CuratedSeed[] = [
 
   // ── WebGPU Stdlib (lang/stdlib/webgpu.sdev) ──────────────────────────────
   {
+    name: 'wgpu_is_available',
+    aliases: ['__wgpu_probe'],
+    module: 'webgpu',
+    signature: 'wgpu_is_available() -> boolean',
+    params: [],
+    returns: 'boolean',
+    description: 'Check whether a WebGPU adapter is available in the active host environment.',
+    example: 'forge ok be wgpu_is_available()',
+    targets: ['v1', 'v2-wasm', 'browser', 'cli'],
+    status: 'implemented',
+  },
+  {
     name: 'wgpu_init',
     aliases: ['gpu_init', '__wgpu_request_device'],
     module: 'webgpu',
@@ -765,8 +777,56 @@ const CURATED_SEEDS: CuratedSeed[] = [
     returns: 'number',
     description: 'Request a WebGPU adapter/device handle in the browser (returns 0 when falling back to CPU).',
     example: 'forge dev be wgpu_init()',
-    targets: ['v1', 'v2-wasm', 'browser'],
-    status: 'partial',
+    targets: ['v1', 'v2-wasm', 'browser', 'cli'],
+    status: 'implemented',
+  },
+  {
+    name: 'wgpu_device_info',
+    aliases: ['__wgpu_device_info'],
+    module: 'webgpu',
+    signature: 'wgpu_device_info() -> string',
+    params: [],
+    returns: 'string',
+    description: 'Return a human-readable description of the active WebGPU adapter or CPU fallback state.',
+    example: 'speak(wgpu_device_info())',
+    targets: ['v1', 'v2-wasm', 'browser', 'cli'],
+    status: 'implemented',
+  },
+  {
+    name: 'wgpu_upload',
+    aliases: [],
+    module: 'webgpu',
+    signature: 'wgpu_upload(tensor: tome) -> list',
+    params: [{ name: 'tensor', type: 'tome', description: 'Tensor tome { data, shape }' }],
+    returns: 'list',
+    description: 'Stage a tensor into a WebGPU storage buffer record [handle, numel, shape].',
+    example: 'forge gbuf be wgpu_upload(t)',
+    targets: ['v1', 'v2-wasm', 'browser', 'cli'],
+    status: 'implemented',
+  },
+  {
+    name: 'wgpu_download',
+    aliases: [],
+    module: 'webgpu',
+    signature: 'wgpu_download(gbuf: list) -> tome',
+    params: [{ name: 'gbuf', type: 'list', description: 'GPU buffer record [handle, numel, shape]' }],
+    returns: 'tome',
+    description: 'Read a WebGPU storage buffer back into a host tensor tome { data, shape }.',
+    example: 'forge t be wgpu_download(gbuf)',
+    targets: ['v1', 'v2-wasm', 'browser', 'cli'],
+    status: 'implemented',
+  },
+  {
+    name: 'wgpu_free',
+    aliases: [],
+    module: 'webgpu',
+    signature: 'wgpu_free(gbuf: list) -> number',
+    params: [{ name: 'gbuf', type: 'list', description: 'GPU buffer record to release' }],
+    returns: 'number',
+    description: 'Release a staged WebGPU storage buffer.',
+    example: 'wgpu_free(gbuf)',
+    targets: ['v1', 'v2-wasm', 'browser', 'cli'],
+    status: 'implemented',
   },
   {
     name: 'wgpu_matmul',
@@ -780,8 +840,35 @@ const CURATED_SEEDS: CuratedSeed[] = [
     returns: 'tome',
     description: 'Execute WGSL compute-shader matrix multiplication on WebGPU, with automatic CPU fallback.',
     example: 'forge c be wgpu_matmul(a, b)',
-    targets: ['v1', 'v2-wasm', 'browser'],
-    status: 'partial',
+    targets: ['v1', 'v2-wasm', 'browser', 'cli'],
+    status: 'implemented',
+  },
+  {
+    name: 'wgpu_add',
+    aliases: ['gpu_add'],
+    module: 'webgpu',
+    signature: 'wgpu_add(a: tome, b: tome) -> tome',
+    params: [
+      { name: 'a', type: 'tome', description: 'First tensor' },
+      { name: 'b', type: 'tome', description: 'Second tensor' },
+    ],
+    returns: 'tome',
+    description: 'Element-wise tensor addition with WebGPU acceleration and automatic CPU fallback.',
+    example: 'forge c be wgpu_add(a, b)',
+    targets: ['v1', 'v2-wasm', 'browser', 'cli'],
+    status: 'implemented',
+  },
+  {
+    name: 'wgpu_relu',
+    aliases: ['gpu_relu'],
+    module: 'webgpu',
+    signature: 'wgpu_relu(x: tome) -> tome',
+    params: [{ name: 'x', type: 'tome', description: 'Input tensor' }],
+    returns: 'tome',
+    description: 'Element-wise ReLU activation max(0, x) with WebGPU acceleration and CPU fallback.',
+    example: 'forge y be wgpu_relu(x)',
+    targets: ['v1', 'v2-wasm', 'browser', 'cli'],
+    status: 'implemented',
   },
 
 
@@ -1411,9 +1498,29 @@ function buildRegistry(): ApiEntry[] {
     });
   }
 
-  // 10. Apply curated seeds that aren't in runtime maps (e.g. ML, WebGPU, Leaflet roadmap items)
+  // 10. Apply curated seeds (and override auto-harvested 'core' module tags for non-core modules)
   for (const seed of CURATED_SEEDS) {
-    upsert(seed.name, seed.module ?? 'core', seed);
+    const targetMod = seed.module ?? 'core';
+    if (byName.has(seed.name)) {
+      byName.get(seed.name)!.module = targetMod;
+    }
+    upsert(seed.name, targetMod, seed);
+    if (targetMod !== 'core') {
+      for (const alias of seed.aliases ?? []) {
+        if (alias !== seed.name && byName.get(alias)?.module === 'core') {
+          byName.delete(alias);
+        }
+      }
+    }
+  }
+  for (const [name, entry] of byName.entries()) {
+    if (entry.module === 'core') {
+      if (name.startsWith('wgpu_') || name.startsWith('__wgpu_') || name.startsWith('gpu_')) {
+        entry.module = 'webgpu';
+      } else if (name.startsWith('ffi_')) {
+        entry.module = 'ffi';
+      }
+    }
   }
 
   for (const entry of byName.values()) {

@@ -87,7 +87,7 @@ async function runSeed(program: { bytecode: Uint8Array; stringPool: Uint8Array }
     if (p === 'sdev:cwd') return process.cwd().replace(/\\/g, '/');
     if (p.startsWith('sdev:')) return '';
     try {
-      return fs.readFileSync(p, 'utf8');
+      return fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n');
     } catch {
       return '';
     }
@@ -127,7 +127,7 @@ check('prelude.sdev and gbnf.sdev match the reference tables', tables.status ===
 
 // ── 2. the seed is current ───────────────────────────────────────────────
 
-const seedText = fs.readFileSync(SEED, 'utf8');
+const seedText = fs.readFileSync(SEED, 'utf8').replace(/\r\n/g, '\n');
 const lowered = reference(['lower', SOURCE]);
 check('the reference compiler lowers cortexc.sdev without diagnostics', lowered.code === 0 && lowered.err === '', lowered.err);
 check(`${SEED} is current (run: npm run cortex:seed)`, lowered.out === seedText, firstDiff(lowered.out, seedText));
@@ -188,7 +188,7 @@ fs.mkdirSync(SCRATCH, { recursive: true });
 for (const f of examples) {
   const want = expected(f);
   const got = spawnSync(process.execPath, ['bin/sdevhost.mjs', SEED, 'run', `lang/cortex/examples/${f}`], { encoding: 'utf8' });
-  check(`cortexc run ${f} on sdevhost prints ${f.replace(/\.sdev$/, '.out')}`, got.status === expectedExit(want) && got.stdout === want,
+  check(`cortexc run ${f} on sdevhost prints ${f.replace(/\.sdev$/, '.out')}`, got.status === expectedExit(want) && got.stdout + got.stderr === want,
     `exit ${got.status}\n${firstDiff(want, got.stdout)}\n${got.stderr}`);
 }
 
@@ -198,11 +198,11 @@ if (native) {
   const vm = process.platform === 'win32' ? ['wsl', 'bin/sdev-vm'] : ['bin/sdev-vm'];
   const nat = spawnSync(vm[0], [...vm.slice(1), SEED, 'lower', SOURCE], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   check('zero-hosted fixed point: bin/sdev-vm runs the seed and it reproduces itself',
-    nat.status === 0 && nat.stdout === seedText, (nat.stderr ?? '') + firstDiff(seedText, nat.stdout ?? ''));
+    nat.status === 0 && (nat.stdout ?? '').replace(/\r\n/g, '\n') === seedText, (nat.stderr ?? '') + firstDiff(seedText, (nat.stdout ?? '').replace(/\r\n/g, '\n')));
   for (const f of examples) {
     const want = expected(f);
     const got = spawnSync(vm[0], [...vm.slice(1), SEED, 'run', `lang/cortex/examples/${f}`], { encoding: 'utf8' });
-    check(`zero-hosted: bin/sdev-vm runs the seed, which compiles and runs ${f}`, got.status === expectedExit(want) && got.stdout === want,
+    check(`zero-hosted: bin/sdev-vm runs the seed, which compiles and runs ${f}`, got.status === expectedExit(want) && got.stdout + got.stderr === want,
       `exit ${got.status}\n${firstDiff(want, got.stdout ?? '')}\n${got.stderr}`);
   }
 }

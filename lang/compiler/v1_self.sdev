@@ -50,6 +50,7 @@ forge cg_cnt_pos be mklist(512)
 forge cg_cnt_dep be mklist(512)
 forge cg_loop_depth be mklist(2)
 forge cg_fe_depth be mklist(2)
+forge cg_try_depth be mklist(2)
 forge cg_tmp_depth be mklist(2)
 
 forge cg_cls_names be mklist(256)
@@ -160,22 +161,29 @@ conjure cg_elem_t(k) ::
   yield 0
 ;;
 
-# Decimal literal digits + digits after the point -> f64: one correctly
-# rounded division, exact while the digits fit in 2^53.
-conjure cg_dec_f64(digits, sc) ::
-  forge ten be i2f(10)
-  forge acc be i2f(0)
-  forge i be 0
-  cycle i < length(digits) ::
-    forge acc be acc * ten + i2f(ord(digits, i) - 48)
-    forge i be i + 1
+# Where the exponent of a number ends (`1.5e3`, `2E-7`) when one starts at j; j when none does.
+conjure cg_exponent_end(src, j) ::
+  forge n be length(src)
+  ponder j >= n ::
+    yield j
   ;;
-  forge p be i2f(1)
-  cycle sc > 0 ::
-    forge p be p * ten
-    forge sc be sc - 1
+  ponder ord(src, j) differs 101 also ord(src, j) differs 69 ::
+    yield j
   ;;
-  yield acc / p
+  forge k be j + 1
+  ponder k < n ::
+    ponder ord(src, k) equals 43 either ord(src, k) equals 45 ::
+      forge k be k + 1
+    ;;
+  ;;
+  forge first be k
+  cycle k < n also cg_is_digit(ord(src, k)) ::
+    forge k be k + 1
+  ;;
+  ponder k equals first ::
+    yield j
+  ;;
+  yield k
 ;;
 
 # A variable that is ever assigned a float (and never a text, list or tome)
@@ -442,9 +450,13 @@ conjure cg_tokenize_into(src) ::
         forge d0 be i
         forge i be cg_scan_digits(src, i, 10)
         forge v be cg_scratch[1]
+        forge whole be i
         ponder i + 1 < n also ord(src, i) equals 46 also cg_is_digit(ord(src, i + 1)) ::
           forge i be cg_scan_digits(src, i + 1, 10)
-          cg_push_tok(6, 0, cg_scratch[2], replace(replace(substr(src, d0, i - d0), ".", ""), "_", ""))
+        ;;
+        forge i be cg_exponent_end(src, i)
+        ponder i > whole ::
+          cg_push_tok(6, 0, 0, replace(substr(src, d0, i - d0), "_", ""))
         otherwise ::
           cg_push_tok(1, v, 0, "")
         ;;
@@ -505,6 +517,10 @@ conjure cg_intern_str(s) ::
     forge k be k + 1
   ;;
   forge off be cg_pool_bytes[0]
+  ponder off equals 0 ::
+    # At 0 the first text would count as false.
+    off be 4
+  ;;
   forge slen be length(s)
   ponder off + 4 + slen >= length(cg_pool_bytes) ::
     hurl "string pool overflow"
@@ -1513,6 +1529,8 @@ conjure cg_emit_closure(body_pos, is_expr_body, has_explicit_caps) ::
   forge lsave_emit be cg_emit_enabled[0]
   forge lsave_syms be cg_sym_names[0]
   forge lsave_td be cg_tmp_depth[0]
+  forge lsave_try be cg_try_depth[0]
+  cg_try_depth[0] be 0
   cg_emit_enabled[0] be 0
   cg_in_func[0] be 1
   ponder is_expr_body ::
@@ -1539,6 +1557,7 @@ conjure cg_emit_closure(body_pos, is_expr_body, has_explicit_caps) ::
     cg_emit_byte(97)
     forge end_pos be cg_eat_end(end_pos)
   ;;
+  cg_try_depth[0] be lsave_try
   cg_patch_i16(lover, cg_bc[0])
   cg_emit_byte(197)
   cg_emit_u16(lbody_off)
@@ -1739,7 +1758,7 @@ conjure cg_parse_atom(pos) ::
     yield pos + 1
   ;;
   ponder knd equals 6 ::
-    cg_emit_push_f64(cg_dec_f64(cg_tk_txt[pos], cg_tk_num2[pos]))
+    cg_emit_push_f64(num(concat(cg_tk_txt[pos], "")))
     cg_expr_type[0] be 2
     yield pos + 1
   ;;
@@ -2610,7 +2629,10 @@ conjure cg_stmt_while(pos) ::
   forge pos be cg_opt_c(cg_parse_expr(pos + 1), 302)
   forge jz be cg_emit_jmp(65)
   cg_loop_depth[0] be cg_loop_depth[0] + 1
+  forge outer_try be cg_try_depth[1]
+  cg_try_depth[1] be cg_try_depth[0]
   forge pos be cg_parse_block(pos)
+  cg_try_depth[1] be outer_try
   cg_patch_list(cg_cnt_pos, cg_cnt_dep, loop_top)
   cg_emit_back(loop_top)
   cg_patch_i16(jz, cg_bc[0])
@@ -2654,7 +2676,10 @@ conjure cg_stmt_for(pos) ::
   ;;
   cg_emit_store_ident(vname)
   cg_loop_depth[0] be cg_loop_depth[0] + 1
+  forge outer_try be cg_try_depth[1]
+  cg_try_depth[1] be cg_try_depth[0]
   forge pos be cg_parse_block(pos)
+  cg_try_depth[1] be outer_try
   cg_patch_list(cg_cnt_pos, cg_cnt_dep, cg_bc[0])
   cg_emit_load_ident(iname)
   cg_emit_push_i32(1)
@@ -2671,7 +2696,9 @@ conjure cg_stmt_for(pos) ::
 conjure cg_stmt_attempt(pos) ::
   forge pos be cg_opt_c(pos + 1, 302)
   forge tryp be cg_emit_jmp(192)
+  cg_try_depth[0] be cg_try_depth[0] + 1
   forge pos be cg_parse_block(pos)
+  cg_try_depth[0] be cg_try_depth[0] - 1
   cg_emit_byte(193)
   forge overp be cg_emit_jmp(64)
   cg_patch_i16(tryp, cg_bc[0])
@@ -2877,6 +2904,19 @@ conjure cg_stmt_func(pos) ::
   yield cg_eat_end(pos)
 ;;
 
+# cg_try_depth[0] counts the attempt bodies open around the current statement
+# (per function or closure), cg_try_depth[1] how many were open where the
+# innermost loop began. An early exit pops the handlers (ENDTRY, 193) of the
+# bodies it leaves, so a later throw never lands in one that has ended.
+conjure cg_leave_attempts(down_to) ::
+  forge k be cg_try_depth[0]
+  cycle k > down_to ::
+    cg_emit_byte(193)
+    forge k be k - 1
+  ;;
+  yield 0
+;;
+
 conjure cg_push_loop_jp(arr_p, arr_d, jp) ::
   forge n be arr_p[0] + 1
   arr_p[n] be jp
@@ -2915,6 +2955,7 @@ conjure cg_parse_stmt(pos) ::
         cg_fn_ret_types[cg_cur_fn[0]] be 2
       ;;
     ;;
+    cg_leave_attempts(0)
     cg_emit_byte(97)
     yield pos
   ;;
@@ -2922,6 +2963,7 @@ conjure cg_parse_stmt(pos) ::
     ponder cg_emit_enabled[0] also cg_loop_depth[0] equals 0 ::
       hurl "loop jump outside loop"
     ;;
+    cg_leave_attempts(cg_try_depth[1])
     forge jp be cg_emit_jmp(64)
     ponder cg_word_in(pos, "|yeet|break|") ::
       cg_push_loop_jp(cg_brk_pos, cg_brk_dep, jp)
@@ -3011,6 +3053,8 @@ conjure cg_run_pass(skip_defs) ::
   cg_cur_fn[0] be 0
   cg_loop_depth[0] be 0
   cg_fe_depth[0] be 0
+  cg_try_depth[0] be 0
+  cg_try_depth[1] be 0
   cg_tmp_depth[0] be 0
   cg_brk_pos[0] be 0
   cg_brk_dep[0] be 0

@@ -1,0 +1,57 @@
+#!sdev v2
+# Tasks that run next to each other, channels between them, values they share.
+to square with n: number returns number
+  return n * n
+end
+to produce with out: channel of number, n: number
+  for each i in 1..n
+    out.send(i)
+  end
+  out.close()
+end
+together
+  set a to start square(7)
+  set b to start square(8)
+  say a.join() + b.join()                     #= 113
+end
+set numbers to channel of number limit 2
+set total to 0
+together
+  start produce(numbers, 5)
+  for each x in numbers
+    set total += x
+  end
+end
+say total                                     #= 15
+set words to channel of text
+together
+  start
+    words.send("hello")
+    wait 5
+    words.send("world")
+    words.close()
+  end
+  say words.receive() ?? "nothing"            #= hello
+  say words.receive() ?? "nothing"            #= world
+  say words.receive() ?? "nothing"            #= nothing
+end
+say task_time()                               #= 5
+set count to shared(0)
+together
+  for each i in 1..20
+    start
+      count.change(n => n + 1)
+    end
+  end
+end
+say count.get()                               #= 20
+say map_together([1, 2, 3, 4], n => n * 10)   #= [10, 20, 30, 40]
+attempt
+  together
+    set never to channel of number
+    never.receive()
+  end
+rescue e
+  say e                                       #= every task is waiting for another one, so none of them can go on
+end
+say f"{count} and {numbers}"                  #= a shared value and a channel

@@ -1,0 +1,156 @@
+#!sdev v2
+# HTTP: a server and its visitors in one program, over a real connection.
+use "lang/stdlib/v2/http.sdev"
+
+to hello with r: Request returns Response
+  return ok("Hello, " + r.part("name") + "! " + (r.query("q") ?? "-"))
+end
+to form with r: Request returns Response
+  return ok((r.field("a") ?? "?") + "+" + (r.field("b") ?? "?") + "+" + (r.field("c") ?? "?"))
+end
+to boom with r: Request returns Response
+  throw "broken on purpose"
+  return ok("")
+end
+to slow with r: Request returns Response
+  wait 60
+  return ok("slow")
+end
+to ticks with out: Stream
+  for i in 1..3
+    out.event("tick " + str(i))
+  end
+  out.named_event("last", "two\nlines")
+end
+to torn with out: Stream
+  out.send("some")
+  throw "torn on purpose"
+end
+to sneaky with r: Request returns Response
+  return Response(200, [Header("X-Name", r.query("n") ?? "")], "", None)
+end
+
+set ROUTES to [
+  on_get("/hello/:name", hello), on_post("/form", form), on_get("/boom", boom), on_get("/slow", slow),
+  on_get("/ticks", r => events(ticks)), on_get("/torn", r => streaming("text/plain", torn)),
+  on_get("/old", r => redirect("/hello/you?q=moved")), on_get("/loop", r => redirect("loop")),
+  on_get("/files/*path", r => ok(r.part("path"))), route("PUT", "/echo", r => ok(r.method + r.body)),
+  on_get("/agent", r => ok(r.header("user-agent") ?? "none")), on_get("/none", r => answer(204, "text/plain", "never sent")),
+  on_get("/sneaky", sneaky)
+]
+
+to page with url: text returns text needs Http fails HttpError
+  set r to Http.get(url)?
+  return str(r.status) + " " + r.body
+end
+to try_page with url: text returns text needs Http
+  attempt
+    return page(url)?
+  rescue HttpError why
+    return "failed: " + why
+  end
+end
+
+# What a server answers to exactly these bytes.
+to raw with port: number, bytes: text returns text
+  set link to _fx_net_open("127.0.0.1", port, 0)
+  _fx_net_write(link, bytes)
+  set out to ""
+  set got to _fx_net_read(link, _fx_net_in(5000))
+  while length(got) > 0
+    set out to out + got
+    set got to _fx_net_read(link, _fx_net_in(5000))
+  end
+  _fx_net_close(link)
+  return replace(out, "\n", "/")
+end
+# only the first words of an answer
+to first with t: text returns text
+  return substr(t, 9, 3)
+end
+
+to over_the_network needs Http fails HttpError
+  set door to open_door("127.0.0.1", 0)?
+  set port to door_port(door)
+  set site to f"http://127.0.0.1:{port}"
+  set nl to chr(13) + chr(10)
+  together
+    set server to start answer_door(door, ROUTES)?
+    say try_page(site + "/hello/Ana%20Maria?q=x+%26+y")          #= 200 Hello, Ana Maria! x & y
+    say try_page(site + "/hello/Ж?q=ж")                           #= 200 Hello, Ж! ж
+    say Http.post(site + "/form", "application/x-www-form-urlencoded", "a=1&b=x%3Dy&c")?.body   #= 1+x=y+
+    say try_page(site + "/nothing")                               #= 404 There is nothing here.
+    say try_page(site + "/form")                                  #= 405 This address does not take GET.
+    say try_page(site + "/files/a/b%20c.txt")                     #= 200 a/b c.txt
+    say Http.send(Request("PUT", site + "/echo", [], join(["0123456789" for i in 1..5000], ""), []))?.body is "PUT" + join(["0123456789" for i in 1..5000], "")   #= 1
+    say try_page(site + "/agent")                                 #= 200 sdev
+    say Http.send(Request("GET", site + "/agent", [Header("User-Agent", "me")], "", []))?.body   #= me
+    set none to Http.get(site + "/none")?
+    say f"{none.status} [{none.body}]"                            #= 204 []
+    set head to Http.send(request("HEAD", site + "/hello/a"))?
+    set size to head.header("content-length") ?? "?"
+    say f"{head.status} [{head.body}] {size}"   #= 200 [] 11
+
+    # moved, moved in circles, broken, cut off
+    say try_page(site + "/old")                                   #= 200 Hello, you! moved
+    say try_page(site + "/loop")                                  #= failed: it led from one address to another more than 10 times
+    say try_page(site + "/boom")                                  #= 500 Something went wrong here.
+    say try_page(site + "/torn")                                  #= failed: the other side closed the connection too early
+    say replace(Http.get(site + "/ticks")?.body, "\n", "/")       #= data: tick 1//data: tick 2//data: tick 3//event: last/data: two/data: lines//
+
+    # nobody has to wait for the others
+    set before to _fx_net_in(0)
+    say join(map_together([i for i in 1..12], i => try_page(site + "/slow")), " ")   #= 200 slow 200 slow 200 slow 200 slow 200 slow 200 slow 200 slow 200 slow 200 slow 200 slow 200 slow 200 slow
+    say _fx_net_in(0) - before < 600                              #= 1
+
+    # two requests in one go, the second in chunks
+    set two to raw(port, "GET /hello/a HTTP/1.1" + nl + "Host: x" + nl + nl + "PUT /echo HTTP/1.1" + nl + "Transfer-Encoding: chunked" + nl + "Connection: close" + nl + nl + "3" + nl + "abc" + nl + "A;x=1" + nl + "0123456789" + nl + "0" + nl + nl)
+    say contains(two, "Hello, a! -HTTP/1.1 200 OK")               #= 1
+    say contains(two, "PUTabc0123456789")                         #= 1
+    say contains(two, "Connection: keep-alive")                   #= 1
+
+    # what is not proper HTTP is refused, and the server goes on
+    say first(raw(port, "nonsense" + nl + nl))                    #= 400
+    say first(raw(port, "GET /hello/a HTTP/1.1" + nl + "Bad Name: x" + nl + nl))      #= 400
+    say first(raw(port, "PUT /echo HTTP/1.1" + nl + "Content-Length: 3" + nl + "Transfer-Encoding: chunked" + nl + nl + "0" + nl + nl))   #= 400
+    say first(raw(port, "PUT /echo HTTP/1.1" + nl + "Content-Length: 3" + nl + "Content-Length: 4" + nl + nl + "abcd"))   #= 400
+    say first(raw(port, "PUT /echo HTTP/1.1" + nl + "Content-Length: -3" + nl + nl))  #= 400
+    say first(raw(port, "PUT /echo HTTP/1.1" + nl + "Content-Length: 99999999" + nl + nl))   #= 413
+    say first(raw(port, "GET /hello/a HTTP/1.1" + nl + join(["A: b" + nl for i in 1..101], "") + nl))   #= 431
+    # a line break cannot sneak a header into the answer
+    say contains(raw(port, "GET /sneaky?n=a%0d%0aX-Evil:1 HTTP/1.0" + nl + nl), "X-Evil")    #= 0
+    say trim(try_page(site + "/sneaky?n=a"))                      #= 200
+    server.cancel()
+  end
+  say try_page(site + "/hello/a")                                 #= failed: could not reach 127.0.0.1: nobody answers there
+end
+to main_ needs Http
+  attempt
+    over_the_network()?
+  rescue HttpError why
+    say why
+  end
+end
+main_()
+
+# mistakes in what is asked for
+say try_page("example.com")                                       #= failed: an address starts with http:// or https://
+say try_page("http://a b/")                                       #= failed: an address has no spaces — use web_encode for the parts that do
+say try_page("http://me:secret@x/")                               #= failed: an address must not hold a name and a password
+say try_page("http://x:99999/")                                   #= failed: the port must be a number from 1 to 65535
+say try_page("http:///x")                                         #= failed: the address does not say which computer
+to bad_header returns text needs Http
+  attempt
+    return Http.send(Request("GET", "http://127.0.0.1:1/", [Header("A", "b\nC: d")], "", []))?.body
+  rescue HttpError why
+    return why
+  end
+end
+say bad_header()                                                  #= the header A has signs that are not allowed
+say web_encode("a b&ж") + " " + web_decode("%zz%4", false)        #= a%20b%26%D0%B6 %zz%4
+
+# no network at all
+provide Http.pretend(r => ok(r.method + " " + r.address))
+  say try_page("http://anything/")                                #= 200 GET http://anything/
+end
+say respond(ROUTES, request("GET", "/hello/x")).body              #= Hello, x! -

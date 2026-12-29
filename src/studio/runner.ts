@@ -422,13 +422,19 @@ function executeWithTracing(
   let ast: AST.Program | null = null;
 
   try {
-    const understood = understand(executableSource);
+    const understood = understand(executableSource, { translateCortex: true });
     // `!#ai` files come back translated but marked unchanged; they drop their
     // `!#ai` line, so pad it back to keep step lines on the author's lines.
     let traceTarget = understood.changed || understood.source !== executableSource ? understood.source : executableSource;
     const missing = executableSource.split('\n').length - traceTarget.split('\n').length;
     if (traceTarget !== executableSource && missing > 0 && /^\s*!#ai\b/m.test(executableSource)) {
       traceTarget = '\n'.repeat(missing) + traceTarget;
+    }
+    if (traceTarget !== executableSource && !/^\s*!#ai\b/m.test(executableSource)) {
+      const targetLines = traceTarget.split(/\r?\n/);
+      if (targetLines.length !== sourceLines.length) {
+        sourceLines.splice(0, sourceLines.length, ...targetLines);
+      }
     }
     const parse = (text: string): AST.Program => {
       tokens = new Lexer(text).tokenize();

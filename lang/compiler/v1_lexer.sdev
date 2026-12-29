@@ -351,6 +351,28 @@ to v1_lex_list with src
             end
           end
         end
+        # an exponent moves the point: 1.5e3 is F=15:-2
+        if j + 1 < n and (ord(src, j) is 101 or ord(src, j) is 69)
+          set k to j + 1
+          set down to ord(src, k) is 45
+          if down or ord(src, k) is 43
+            set k to k + 1
+          end
+          if k < n and v1_is_digit(ord(src, k)) is 1
+            set is_f to 1
+            set e to 0
+            while k < n and v1_is_digit(ord(src, k)) is 1
+              set e to e * 10 + ord(src, k) - 48
+              set k to k + 1
+            end
+            if down
+              set scale to scale + e
+            else
+              set scale to scale - e
+            end
+            set j to k
+          end
+        end
         if is_f is 1
           set buf[count] to concat("F=", concat(str(v), concat(":", str(scale))))
         else

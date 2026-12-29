@@ -1,0 +1,24 @@
+#!sdev v2
+# decimals read from JSON are exact, to the last digit and with their exponent
+record N deriving json, show
+  v is decimal
+end
+to back with t: text returns text
+  return to_json(from_json(N, "{\"v\": " + t + "}") ?? N(-1.0))
+end
+say 1.5e3 + 0.5                      #= 1500.5
+set light: decimal to 2.998E8
+say light                            #= 299800000
+say N(1e-7)                          #= N(v: 1e-7)
+say f"{1.5e23} {-2.5e-9} {2.0} {4e9} {0.25}"   #= 1.5e+23 -2.5e-9 2.0 4000000000.0 0.25
+say back("1e-7")                     #= {"v":1e-7}
+say back("6.02e23")                  #= {"v":6.02e+23}
+say back("-0.75")                    #= {"v":-0.75}
+say back("0.1")                      #= {"v":0.1}
+say back("-2.5e3") is back("-2500")  #= 1
+say back("1.5E+2") is back("150")    #= 1
+say back("123456.789")               #= {"v":123456.789}
+say (from_json(N, "{\"v\": 0.3}") ?? N(0.0)).v is 0.3                                    #= 1
+say (from_json(N, "{\"v\": 0.30000000000000004}") ?? N(0.0)).v is 0.1 + 0.2              #= 1
+say (from_json(N, "{\"v\": 1e-7}") ?? N(0.0)).v is 0.0000001                             #= 1
+say (from_json(N, "{\"v\": 9007199254740993}") ?? N(0.0)).v is 9007199254740992.0        #= 1

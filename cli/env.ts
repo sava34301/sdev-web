@@ -77,6 +77,21 @@ class FileStorage implements Storage {
     this.flush();
   }
 
+  /** a program's file as it is, for the v2 runtime: not every file is text */
+  fileBytes(path: string): Uint8Array | null {
+    try {
+      return readFileSync(isAbsolute(path) ? path : resolve(process.cwd(), path));
+    } catch {
+      return null;
+    }
+  }
+
+  keepFile(path: string, bytes: Uint8Array): void {
+    const p = isAbsolute(path) ? path : resolve(process.cwd(), path);
+    mkdirSync(dirname(p), { recursive: true });
+    writeFileSync(p, bytes);
+  }
+
   removeItem(key: string): void {
     delete this.data[key];
     this.flush();

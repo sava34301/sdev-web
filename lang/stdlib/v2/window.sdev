@@ -1,0 +1,965 @@
+#!sdev v2
+# SDEV Standard Library: windows (v2) — buttons, fields, lists, menus, dialogs and drawings in
+# windows of their own.
+#
+#   use "lang/stdlib/v2/window.sdev"
+#   record Counter
+#     count is number or 0
+#   end
+#   to draw with ui: Ui, s: Counter
+#     ui.pad(24, 24).gap(12).column()
+#       ui.label(f"Clicked {s.count} times")
+#       if ui.button("Add one")
+#         set s.count += 1
+#       end
+#     ui.done()
+#   end
+#   run_window("Counter", 320, 160, Counter(), draw)
+#
+# `draw` is called again after everything the user does and draws all of the window; a control
+# answers at once what was done with it. How something looks is said right before it:
+# `ui.width(200).button("Save")`. Sizes are points: pixels at 100 percent.
+#
+# Under `sdev run` on Windows and Linux, and in native Linux programs. sdev draws everything
+# itself (interface.sdev, paint.sdev); screen.sdev talks to the screen.
+use "lang/stdlib/v2/picture.sdev"
+
+record Ui
+  u_ is number
+end
+
+record Window
+  title is text
+  wide is number
+  high is number
+  draw is function from Ui
+end
+
+to window with title: text, wide: number, high: number, draw: function from Ui returns Window
+  return Window(title, wide, high, draw)
+end
+
+# Words for `align` (across) and `spread` (along)
+set START to 1
+set MIDDLE to 2
+set END_ to 3
+set STRETCH to 4
+set APART to 4
+
+# Icons are letters; these are their names.
+to icon_ with name: text returns text
+  set names to ["check", "cross", "menu", "settings", "search", "star", "heart", "home", "mail", "edit", "warning", "phone", "left", "right", "up", "down", "plus", "minus", "dot", "undo", "redo", "refresh", "play", "sun", "flash", "delete", "more", "music"]
+  set signs to ["✓", "✕", "☰", "⚙", "⌕", "★", "❤", "⌂", "✉", "✎", "⚠", "☎", "←", "→", "↑", "↓", "+", "−", "●", "↶", "↷", "↻", "▶", "☼", "⚡", "⌫", "…", "♪"]
+  for i in 0..length(names) - 1
+    if names[i] is name
+      return signs[i]
+    end
+  end
+  return name
+end
+
+trait Interface
+  # ── how the next thing looks ──
+  to width with self points: number returns Self
+  to height with self points: number returns Self
+  # takes the width (height) that is left; of several, each its share
+  to fill with self returns Self
+  to fill_down with self returns Self
+  to share with self part: number returns Self
+  # only as wide as its content
+  to hug with self returns Self
+  to percent with self of_width: number returns Self
+  to at_least with self points: number returns Self
+  to at_most with self points: number returns Self
+  to pad with self x: number, y: number returns Self
+  to gap with self points: number returns Self
+  to align with self how: number returns Self
+  to spread with self how: number returns Self
+  to back with self colour: number returns Self
+  to hover with self colour: number returns Self
+  to ink with self colour: number returns Self
+  to border with self colour: number returns Self
+  to round with self points: number returns Self
+  to size with self points: number returns Self
+  to face with self which: number returns Self
+  to bold with self returns Self
+  to mono with self returns Self
+  to dim with self returns Self
+  to lines with self most: number returns Self
+  to disabled with self off: truth returns Self
+  to shadow with self returns Self
+  to seen with self percent: number returns Self
+  to clip with self returns Self
+  to appear with self ms: number returns Self
+  # what it is called from pass to pass; for things in lists that come and go
+  to key with self name: text returns Self
+
+  # ── boxes; each needs done() ──
+  to column with self
+  to row with self
+  to stack with self
+  to scroll with self
+  to card with self
+  to grid with self columns: number
+  # widths in points, 0 shares what is left
+  to columns with self widths: list of number
+  to done with self
+  # was the box that is open now pressed?
+  to clicked with self returns truth
+  to hovered with self returns truth
+
+  # ── to look at ──
+  to label with self t: text
+  to heading with self t: text
+  to icon with self name: text
+  to space with self points: number
+  to push with self
+  to divider with self
+  to badge with self t: text
+  to avatar with self name: text
+  to image with self p: Picture, w: number, h: number
+  to canvas with self w: number, h: number returns Picture
+  to progress with self part: number, of_: number
+  to spinner with self
+  to skeleton with self w: number, h: number
+
+  # ── to use ──
+  to button with self label: text returns truth
+  to main_button with self label: text returns truth
+  to danger_button with self label: text returns truth
+  to quiet_button with self label: text returns truth
+  to link with self label: text returns truth
+  to switch with self label: text, on: truth returns truth
+  to check with self label: text, on: truth returns truth
+  to radio with self label: text, on: truth returns truth
+  to choice with self names: list of text, chosen: number returns number
+  to slider with self label: text, value: number, low: number, high: number returns number
+  to segments with self names: list of text, chosen: number returns number
+  to tabs with self names: list of text, chosen: number returns number
+  to pick with self label: text, names: list of text, chosen: number returns number
+  # the line that was taken, -1 for none
+  to menu with self label: text, names: list of text returns number
+  # the same, at the pointer, when the thing before is pressed with the right button
+  to right_menu with self names: list of text returns number
+  to field with self label: text, value: text, hint: text returns text
+  to secret with self label: text, value: text, hint: text returns text
+  to editor with self label: text, value: text, hint: text returns text
+  # was Enter pressed in the field before?
+  to submitted with self returns truth
+  # open? Then its content follows, and done()
+  to section with self title: text, open_at_first: truth returns truth
+  to popover with self label: text returns truth
+  to close_popovers with self
+  # A dialog, until the program does not draw it any more. True when the user wants out.
+  to dialog with self title: text returns truth
+  to drawer with self title: text returns truth
+  to tip with self t: text
+  to toast with self t: text
+  to good_toast with self t: text
+  to bad_toast with self t: text
+  # a long list; draw only the lines it gives, each in list_row() … done()
+  to list with self many: number, high: number returns list of number
+  to list_row with self which: number
+  to list_done with self
+  to scroll_to with self points: number
+
+  # ── keys, time, the window ──
+  to pressed with self keys_: text returns truth
+  to focus with self
+  to focused with self returns truth
+  to every with self ms: number returns truth
+  to start with self name: text
+  to after with self name: text, ms: number returns truth
+  to glide with self name: text, target: number, ms: number returns number
+  to motion with self on: truth
+  to wide with self returns number
+  to high with self returns number
+  to scale with self returns number
+  to dark with self on: truth
+  to colour with self which: number returns number
+  to set_colour with self which: number, colour: number
+  to title with self t: text
+  to copy with self t: text
+  to notify with self title: text, t: text
+  to open_file with self
+  to save_file with self
+  to open_folder with self
+  to file with self returns maybe text
+  to fullscreen with self on: truth
+  to close with self
+  to quit with self
+  to closing with self returns truth
+  to stay with self
+  to redraw with self
+end
+
+# Colours of the theme, for `ui.colour` and `ui.set_colour`
+set BACK to 0
+set PANEL to 1
+set TEXT_ to 2
+set DIM to 3
+set LINE_ to 4
+set ACCENT to 5
+set ON_ACCENT to 6
+set DANGER to 7
+set FIELD_ to 8
+set HOVER to 9
+set GOOD to 10
+set WARN to 11
+
+to styled_ with ui: Ui, what: number, value: number returns Ui
+  _fx_ui_style(ui.u_, what, value)
+  return ui
+end
+
+implement Interface for Ui
+  to width with self points
+    return styled_(self, 1, points)
+  end
+  to height with self points
+    return styled_(self, 2, points)
+  end
+  to fill with self
+    return styled_(self, 3, 1)
+  end
+  to fill_down with self
+    return styled_(self, 4, 1)
+  end
+  to share with self part
+    return styled_(self, 3, part)
+  end
+  to hug with self
+    return styled_(self, 5, 0)
+  end
+  to percent with self of_width
+    return styled_(self, 6, of_width)
+  end
+  to at_least with self points
+    return styled_(self, 7, points)
+  end
+  to at_most with self points
+    return styled_(self, 8, points)
+  end
+  to pad with self x y
+    _fx_ui_pad(self.u_, x, y)
+    return self
+  end
+  to gap with self points
+    return styled_(self, 11, points)
+  end
+  to align with self how
+    return styled_(self, 12, how)
+  end
+  to spread with self how
+    return styled_(self, 13, how)
+  end
+  to back with self colour
+    return styled_(self, 14, colour)
+  end
+  to hover with self colour
+    return styled_(self, 24, colour)
+  end
+  to ink with self colour
+    return styled_(self, 15, colour)
+  end
+  to border with self colour
+    return styled_(self, 16, colour)
+  end
+  to round with self points
+    return styled_(self, 18, points)
+  end
+  to size with self points
+    return styled_(self, 19, points)
+  end
+  to face with self which
+    return styled_(self, 20, which)
+  end
+  to bold with self
+    return styled_(self, 20, 1)
+  end
+  to mono with self
+    return styled_(self, 20, 2)
+  end
+  to dim with self
+    return styled_(self, 15, _fx_ui_colour(self.u_, 3))
+  end
+  to lines with self most
+    return styled_(self, 25, most)
+  end
+  to disabled with self off
+    if off
+      _fx_ui_style(self.u_, 21, 1)
+    end
+    return self
+  end
+  to shadow with self
+    return styled_(self, 22, 1)
+  end
+  to seen with self percent
+    return styled_(self, 23, percent)
+  end
+  to clip with self
+    return styled_(self, 28, 1)
+  end
+  to appear with self ms
+    return styled_(self, 26, ms)
+  end
+  to key with self name
+    _fx_ui_key(self.u_, name)
+    return self
+  end
+
+  to column with self
+    _fx_ui_box(self.u_, 1)
+  end
+  to row with self
+    _fx_ui_box(self.u_, 2)
+  end
+  to stack with self
+    _fx_ui_box(self.u_, 3)
+  end
+  to scroll with self
+    _fx_ui_box(self.u_, 5)
+  end
+  to card with self
+    _fx_ui_or_card(self.u_)
+    _fx_ui_box(self.u_, 1)
+  end
+  to grid with self columns
+    _fx_ui_grid(self.u_, columns, 0)
+  end
+  to columns with self widths
+    _fx_ui_grid(self.u_, length(widths), widths)
+  end
+  to done with self
+    _fx_ui_done(self.u_)
+  end
+  to clicked with self
+    return _fx_ui_clicked(self.u_) > 0
+  end
+  to hovered with self
+    return _fx_ui_hovered(self.u_) > 0
+  end
+
+  to label with self t
+    _fx_ui_text(self.u_, t)
+  end
+  to heading with self t
+    _fx_ui_or_heading(self.u_)
+    _fx_ui_text(self.u_, t)
+  end
+  to icon with self name
+    _fx_ui_text(self.u_, icon_(name))
+  end
+  to space with self points
+    _fx_ui_space(self.u_, points, points)
+  end
+  to push with self
+    _fx_ui_style(self.u_, 29, 1)
+    _fx_ui_space(self.u_, 0, 0)
+  end
+  to divider with self
+    _fx_ui_divider(self.u_)
+  end
+  to badge with self t
+    _fx_ui_badge(self.u_, t)
+  end
+  to avatar with self name
+    _fx_ui_avatar(self.u_, name)
+  end
+  to image with self p w h
+    _fx_ui_picture(self.u_, p.board_, w, h)
+  end
+  to canvas with self w h
+    set b to _fx_ui_canvas(self.u_, w, h)
+    return Picture(b, w, h, _fx_ui_scale(self.u_))
+  end
+  to progress with self part of_
+    _fx_ui_progress(self.u_, part, of_, 0)
+  end
+  to spinner with self
+    _fx_ui_turning(self.u_, 22)
+  end
+  to skeleton with self w h
+    _fx_ui_coming(self.u_, w, h)
+  end
+
+  to button with self label
+    return _fx_ui_button(self.u_, label, 0) > 0
+  end
+  to main_button with self label
+    return _fx_ui_button(self.u_, label, 1) > 0
+  end
+  to danger_button with self label
+    return _fx_ui_button(self.u_, label, 2) > 0
+  end
+  to quiet_button with self label
+    return _fx_ui_button(self.u_, label, 3) > 0
+  end
+  to link with self label
+    return _fx_ui_button(self.u_, label, 4) > 0
+  end
+  to switch with self label on
+    return _fx_ui_switch(self.u_, label, if on then 1 else 0) > 0
+  end
+  to check with self label on
+    return _fx_ui_check(self.u_, label, if on then 1 else 0) > 0
+  end
+  to radio with self label on
+    return _fx_ui_radio(self.u_, label, if on then 1 else 0) > 0
+  end
+  to choice with self names chosen
+    set out to chosen
+    for i in range(length(names))
+      if _fx_ui_radio(self.u_, names[i], if i is chosen then 1 else 0) > 0
+        set out to i
+      end
+    end
+    return out
+  end
+  to slider with self label value low high
+    return _fx_ui_slider(self.u_, label, value, low, high)
+  end
+  to segments with self names chosen
+    return _fx_ui_tabs(self.u_, names, chosen, 0)
+  end
+  to tabs with self names chosen
+    return _fx_ui_tabs(self.u_, names, chosen, 1)
+  end
+  to pick with self label names chosen
+    return _fx_ui_pick(self.u_, label, names, max(0, chosen))
+  end
+  to menu with self label names
+    return _fx_ui_pick(self.u_, label, names, 0 - 1)
+  end
+  to right_menu with self names
+    return _fx_ui_context(self.u_, names)
+  end
+  to field with self label value hint
+    return _fx_ui_field(self.u_, label, value, hint, 0, 0)
+  end
+  to secret with self label value hint
+    return _fx_ui_field(self.u_, label, value, hint, 1, 0)
+  end
+  to editor with self label value hint
+    return _fx_ui_field(self.u_, label, value, hint, 0, 1)
+  end
+  to submitted with self
+    return _fx_ui_submitted(self.u_) > 0
+  end
+  to section with self title open_at_first
+    return _fx_ui_section(self.u_, title, if open_at_first then 1 else 0) > 0
+  end
+  to popover with self label
+    return _fx_ui_popover(self.u_, label) > 0
+  end
+  to close_popovers with self
+    _fx_ui_close_popovers(self.u_)
+  end
+  to dialog with self title
+    return _fx_ui_dialog(self.u_, title, 0) > 0
+  end
+  to drawer with self title
+    return _fx_ui_dialog(self.u_, title, 1) > 0
+  end
+  to tip with self t
+    _fx_ui_say_tip(self.u_, t)
+  end
+  to toast with self t
+    _fx_ui_toast(self.u_, t, 0, 4000)
+  end
+  to good_toast with self t
+    _fx_ui_toast(self.u_, t, 1, 4000)
+  end
+  to bad_toast with self t
+    _fx_ui_toast(self.u_, t, 2, 6000)
+  end
+  to list with self many high
+    _fx_ui_list(self.u_, many, high)
+    set out: list of number to [i for i in range(_fx_ui_last(self.u_) - _fx_ui_first(self.u_))]
+    for i in range(length(out))
+      set out[i] to out[i] + _fx_ui_first(self.u_)
+    end
+    return out
+  end
+  to list_row with self which
+    _fx_ui_list_row(self.u_, which)
+  end
+  to list_done with self
+    _fx_ui_list_end(self.u_)
+  end
+  to scroll_to with self points
+    _fx_ui_scroll_to(self.u_, points)
+  end
+
+  to pressed with self keys_
+    return _fx_ui_shortcut(self.u_, keys_) > 0
+  end
+  to focus with self
+    _fx_ui_focus(self.u_)
+  end
+  to focused with self
+    return _fx_ui_focused(self.u_) > 0
+  end
+  to every with self ms
+    return _fx_ui_timer(self.u_, "every " + str(ms), ms, 1) > 0
+  end
+  to start with self name
+    _fx_ui_timer_start(self.u_, name)
+  end
+  to after with self name ms
+    return _fx_ui_timer(self.u_, name, ms, 0) > 0
+  end
+  to glide with self name target ms
+    return _fx_ui_glide_named(self.u_, name, target, ms)
+  end
+  to motion with self on
+    _fx_ui_still(self.u_, if on then 0 else 1)
+  end
+  to wide with self
+    return _fx_ui_wide(self.u_)
+  end
+  to high with self
+    return _fx_ui_high(self.u_)
+  end
+  to scale with self
+    return _fx_ui_scale(self.u_)
+  end
+  to dark with self on
+    _fx_ui_dark(self.u_, if on then 1 else 0)
+  end
+  to colour with self which
+    return _fx_ui_colour(self.u_, which)
+  end
+  to set_colour with self which colour
+    _fx_ui_set_colour(self.u_, which, colour)
+  end
+  to title with self t
+    _fx_ui_want_title(self.u_, t)
+  end
+  to copy with self t
+    _fx_ui_want_copy(self.u_, t)
+  end
+  to notify with self title t
+    _fx_ui_want_note(self.u_, title, t)
+  end
+  to open_file with self
+    _fx_ui_want_file(self.u_, 0)
+  end
+  to save_file with self
+    _fx_ui_want_file(self.u_, 1)
+  end
+  to open_folder with self
+    _fx_ui_want_file(self.u_, 2)
+  end
+  to file with self
+    if _fx_ui_has_file(self.u_) > 0
+      return Some(_fx_ui_file(self.u_))
+    end
+    return None
+  end
+  to fullscreen with self on
+    _fx_ui_want_full(self.u_, if on then 1 else 0)
+  end
+  to close with self
+    _fx_ui_want_close(self.u_, 1)
+  end
+  to quit with self
+    _fx_ui_want_close(self.u_, 2)
+  end
+  to closing with self
+    return _fx_ui_closing(self.u_) > 0
+  end
+  to stay with self
+    _fx_ui_stay(self.u_)
+  end
+  to redraw with self
+    _fx_ui_again(self.u_)
+  end
+end
+
+# ── running windows ─────────────────────────────────────────────────────
+record Shown
+  ui is Ui
+  of_ is Window
+  id is number
+  shape is number
+  dirty is truth
+end
+
+# Draws until nothing happens any more. Something that changes with every pass stops after 8.
+to settle_ with ui: Ui, draw: function from Ui, now: number
+  set again to true
+  set passes to 0
+  while again and passes < 8
+    _fx_ui_time(ui.u_, now)
+    _fx_ui_begin(ui.u_)
+    draw(ui)
+    set again to _fx_ui_end(ui.u_) > 0
+    passes += 1
+  end
+end
+
+# Windows to open while others are open.
+record Later
+  windows is list of Window
+end
+set later_ to Later([])
+
+# Opens another window while windows are shown; from `draw`, for example after a button.
+to open_window with w: Window
+  set later_.windows to later_.windows + [w]
+end
+
+# Shows a window until it is closed. `draw` gets the state each time and may change its fields.
+to run_window of State_ with title: text, wide: number, high: number, state: State_, draw: function from Ui and State_
+  run_windows([window(title, wide, high, u => draw(u, state))])
+end
+
+# Shows several windows until all are closed.
+to run_windows with windows: list of Window
+  set s to _fx_sc_open()
+  if s is 0
+    throw _fx_sc_trouble()
+  end
+  set all_: list of Shown to []
+  for w in windows
+    set all_ to all_ + [show_(s, w)]
+  end
+  set trouble to ""
+  attempt
+    while length(all_) > 0
+      # what changed is drawn, and what the program wished for is done
+      set wait_ to 60000
+      set left_: list of Shown to []
+      set quit_ to false
+      for w in all_
+        set open_ to true
+        if w.dirty
+          settle_(w.ui, w.of_.draw, _fx_net_in(0))
+          set w.dirty to false
+          set open_ to wishes_(s, w)
+          if open_
+            paint_(s, w)
+          end
+        end
+        if open_
+          set left_ to left_ + [w]
+          set at to _fx_ui_wake_in(w.ui.u_)
+          if at >= 0 and at < wait_
+            set wait_ to at
+          end
+        else
+          if _fx_ui_all_closed(w.ui.u_) > 0
+            set quit_ to true
+          end
+          _fx_sc_gone(s, w.id)
+        end
+      end
+      for w in later_.windows
+        set left_ to left_ + [show_(s, w)]
+        set wait_ to 0
+      end
+      set later_.windows to []
+      set all_ to left_
+      if quit_
+        for w in all_
+          _fx_sc_gone(s, w.id)
+        end
+        set all_ to []
+      end
+      if length(all_) > 0
+        set woke to _fx_net_in(0) + wait_
+        set e to _fx_sc_next(s, wait_)
+        if e[0] is 15
+          throw "the connection to the screen has ended"
+        end
+        if e[0] is 0
+          for w in all_
+            if _fx_ui_wake_in(w.ui.u_) >= 0
+              set w.dirty to true
+            end
+          end
+        else
+          handle_(s, all_, e)
+          # everything that came at the same time, before anything is painted
+          while _fx_sc_more(s) > 0
+            handle_(s, all_, _fx_sc_next(s, 0))
+          end
+          if _fx_net_in(0) >= woke
+            for w in all_
+              if _fx_ui_wake_in(w.ui.u_) >= 0
+                set w.dirty to true
+              end
+            end
+          end
+        end
+      end
+    end
+  rescue why
+    set trouble to why
+  end
+  _fx_sc_close(s)
+  if trouble is not ""
+    throw trouble
+  end
+end
+
+to show_ with s: number, w: Window returns Shown
+  set scale to _fx_sc_scale(s)
+  set pw to w.wide * scale / 100
+  set ph to w.high * scale / 100
+  set id to _fx_sc_window(s, w.title, pw, ph, 0)
+  return Shown(Ui(_fx_ui_new(pw, ph, scale, _fx_sc_dark(s))), w, id, 0, true)
+end
+
+to handle_ with s: number, all_: list of Shown, e: list of number
+  for w in all_
+    if w.id is e[1]
+      # an event that changes something is drawn before the next one, which may depend on it
+      if w.dirty
+        settle_(w.ui, w.of_.draw, _fx_net_in(0))
+        wishes_(s, w)
+      end
+      _fx_ui_time(w.ui.u_, _fx_net_in(0))
+      if _fx_ui_event(w.ui.u_, e[0], e[2], e[3], e[4], e[5], _fx_sc_event_text(s)) > 0
+        set w.dirty to true
+      end
+    end
+  end
+end
+
+to paint_ with s: number, w: Shown
+  set u to w.ui.u_
+  if _fx_ui_paint(u) > 0
+    set x to _fx_ui_damage(u, 0)
+    set y to _fx_ui_damage(u, 1)
+    _fx_sc_show(s, w.id, _fx_ui_board(u), x, y, _fx_ui_damage(u, 2) - x, _fx_ui_damage(u, 3) - y)
+    if _fx_ui_read_out(u) > 0
+      _fx_sc_tell(s, w.id, _fx_ui_tell(u))
+    end
+  end
+  if _fx_ui_shape(u) is not w.shape
+    set w.shape to _fx_ui_shape(u)
+    _fx_sc_pointer(s, w.id, w.shape)
+  end
+end
+
+# Does what the program asked for; false when the window is to go.
+to wishes_ with s: number, w: Shown returns truth
+  set u to w.ui.u_
+  if _fx_ui_closing(u) > 0
+    return false
+  end
+  set what to _fx_ui_take(u)
+  while what > 0
+    if what is 2 or what is 3
+      return false
+    end
+    if what is 1
+      _fx_sc_paste(s, w.id)
+    end
+    if what is 4 or what is 5
+      _fx_sc_full(s, w.id, 5 - what)
+    end
+    if what >= 6 and what <= 8
+      _fx_sc_file(s, w.id, what - 6, w.of_.title)
+    end
+    if what is 9
+      _fx_sc_copy(s, w.id, _fx_ui_taken(u))
+    end
+    if what is 10
+      _fx_sc_title(s, w.id, _fx_ui_taken(u))
+    end
+    if what is 11
+      _fx_sc_note(s, _fx_ui_taken(u), _fx_ui_note_text(u))
+    end
+    set what to _fx_ui_take(u)
+  end
+  return true
+end
+
+# ── tests without a screen ──────────────────────────────────────────────
+#   set t to pretend_window(320, 160, u => draw(u, state))
+#   t.click("Add one")
+#   assert t.has("Clicked 1 times")
+record Pretend
+  ui is Ui
+  draw is function from Ui
+  now is number
+  clip_ is text
+  title_ is text
+  open_ is truth
+end
+
+to pretend_window with wide: number, high: number, draw: function from Ui returns Pretend
+  return pretend_scaled(wide, high, 100, draw)
+end
+to pretend_scaled with wide: number, high: number, scale: number, draw: function from Ui returns Pretend
+  set p to Pretend(Ui(_fx_ui_new(wide * scale / 100, high * scale / 100, scale, 0)), draw, 1000, "", "", true)
+  p.wait_for(0)
+  return p
+end
+
+trait Trying
+  # an event as screen.sdev describes them
+  to send with self kind: number, a: number, b: number, c: number, held: number, t: text
+  to find_ with self label: text returns number
+  to click with self label: text
+  to click_at with self x: number, y: number
+  to right_click with self label: text
+  to press_at with self x: number, y: number
+  to move_to with self x: number, y: number
+  to release_at with self x: number, y: number
+  to point with self label: text
+  to type with self t: text
+  to press with self keys_: text
+  to wheel with self x: number, y: number, down: number
+  to wait_for with self ms: number
+  to resize with self wide: number, high: number
+  to has with self label: text returns truth
+  # what a control stands at: a field's text, a slider's number, "on"
+  to value with self label: text returns text
+  to off with self label: text returns truth
+  to focused_on with self returns text
+  # [x, y, wide, high] in pixels
+  to place with self label: text returns list of number
+  # all labels, in order
+  to all_labels with self returns list of text
+  to picture with self returns Picture
+end
+
+implement Trying for Pretend
+  to send with self kind a b c held t
+    _fx_ui_time(self.ui.u_, self.now)
+    if _fx_ui_event(self.ui.u_, kind, a, b, c, held, t) > 0
+      self.wait_for(0)
+    end
+  end
+  to find_ with self label
+    set i to _fx_ui_saying(self.ui.u_, label)
+    if i < 0
+      throw f"there is no \"{label}\" in the window, only: " + join(self.all_labels(), ", ")
+    end
+    return i
+  end
+  to click with self label
+    set i to self.find_(label)
+    self.click_at(_fx_ui_middle_x(self.ui.u_, i), _fx_ui_middle_y(self.ui.u_, i))
+  end
+  to click_at with self x y
+    self.move_to(x, y)
+    self.press_at(x, y)
+    self.release_at(x, y)
+    # so that two clicks are no double click
+    self.wait_for(500)
+  end
+  to right_click with self label
+    set i to self.find_(label)
+    set x to _fx_ui_middle_x(self.ui.u_, i)
+    set y to _fx_ui_middle_y(self.ui.u_, i)
+    self.move_to(x, y)
+    self.send(4, 3, x, y, 0, "")
+    self.send(5, 3, x, y, 0, "")
+  end
+  to press_at with self x y
+    self.send(4, 1, x, y, 0, "")
+  end
+  to move_to with self x y
+    self.send(3, x, y, 0, 0, "")
+  end
+  to release_at with self x y
+    self.send(5, 1, x, y, 0, "")
+  end
+  to point with self label
+    set i to self.find_(label)
+    self.move_to(_fx_ui_middle_x(self.ui.u_, i), _fx_ui_middle_y(self.ui.u_, i))
+  end
+  to type with self t
+    self.send(8, 0, 0, 0, 0, t)
+  end
+  to press with self keys_
+    set k to _fx_ui_key_of(keys_)
+    if k is 0
+      throw f"there is no key called \"{keys_}\""
+    end
+    self.send(7, k / 16, 0, 0, k % 16, "")
+  end
+  to wheel with self x y down
+    self.move_to(x, y)
+    self.send(6, 0, down, 0, 0, "")
+  end
+  # time goes on, 16 milliseconds at a time while something moves
+  to wait_for with self ms
+    set until to self.now + ms
+    set u to self.ui.u_
+    set first to true
+    while first or self.now < until
+      if not first
+        set step to _fx_ui_wake_in(u)
+        if step < 0
+          set step to until - self.now
+        end
+        set self.now to min(until, self.now + max(1, step))
+      end
+      set first to false
+      settle_(self.ui, self.draw, self.now)
+      if _fx_ui_closing(u) > 0
+        set self.open_ to false
+      end
+      set what to _fx_ui_take(u)
+      while what > 0
+        if what is 2 or what is 3
+          set self.open_ to false
+          set what to 0
+        else
+          if what is 9
+            set self.clip_ to _fx_ui_taken(u)
+          end
+          if what is 10
+            set self.title_ to _fx_ui_taken(u)
+          end
+          if what is 1
+            if _fx_ui_event(u, 11, 0, 0, 0, 0, self.clip_) > 0
+              settle_(self.ui, self.draw, self.now)
+            end
+          end
+          set what to _fx_ui_take(u)
+        end
+      end
+      _fx_ui_paint(u)
+    end
+  end
+  to resize with self wide high
+    self.send(1, wide * _fx_ui_scale(self.ui.u_) / 100, high * _fx_ui_scale(self.ui.u_) / 100, 0, 0, "")
+  end
+  to has with self label
+    return _fx_ui_saying(self.ui.u_, label) >= 0
+  end
+  to value with self label
+    return _fx_ui_value(self.ui.u_, self.find_(label))
+  end
+  to off with self label
+    return _fx_ui_is_off(self.ui.u_, self.find_(label)) > 0
+  end
+  to focused_on with self
+    return _fx_ui_focus_label(self.ui.u_)
+  end
+  to place with self label
+    set i to self.find_(label)
+    return [_fx_ui_place(self.ui.u_, i, k) for k in 0..3]
+  end
+  to all_labels with self
+    set out: list of text to []
+    set i to _fx_ui_speaks(self.ui.u_, 0)
+    while i >= 0
+      set out to out + [_fx_ui_label(self.ui.u_, i)]
+      set i to _fx_ui_speaks(self.ui.u_, i + 1)
+    end
+    return out
+  end
+  to picture with self
+    set b to _fx_ui_board(self.ui.u_)
+    return Picture(b, _fx_pt_size(b, 1), _fx_pt_size(b, 2), 100)
+  end
+end

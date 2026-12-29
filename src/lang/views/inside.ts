@@ -20,7 +20,7 @@ import { printBlocks, type Block, type BlockDoc, type BlockPath } from './blocks
 
 export const PROBE_MARK = '@@sdev-inside@@';
 
-type Shape = 'scalar' | 'text' | 'list' | 'tome' | 'function';
+type Shape = 'scalar' | 'text' | 'list' | 'tome' | 'function' | 'opaque';
 
 export type ProbeKind =
   | 'value'   // a `set`: next line is the value
@@ -99,18 +99,25 @@ function marker(id: number): Block {
 }
 
 function showValue(target: string, shape: Shape): Block | null {
-  if (shape === 'function') return null;
+  if (shape === 'function' || shape === 'opaque') return null;
   if (shape === 'list' || shape === 'tome') return { kind: 'say', expr: `length(${target})` };
   // v2 prints a value by the type the compiler knows; `+ ""` makes it text
   if (shape === 'text') return { kind: 'say', expr: `${target} + ""` };
   return { kind: 'say', expr: target };
 }
 
+/** True when reading `target` again in a probe cannot trigger a call side effect (e.g. `xs[next()]`). */
+function isSideEffectFreeTarget(target: string): boolean {
+  return !target.includes('(');
+}
+
 /**
  * A copy of the program with probes around its blocks, and what each probe means.
  * Text islands and `kind` bodies are left as they are.
+ * Probes listed in `opaqueIds` emit only their marker (no value read), so
+ * side-effecting index targets and records without `deriving show` never alter or break execution.
  */
-export function instrument(doc: BlockDoc): { source: string; probes: Probe[] } {
+export function instrument(doc: BlockDoc, opaqueIds?: ReadonlySet<number>): { source: string; probes: Probe[] } {
   const probes: Probe[] = [];
   const known = new Map<string, Shape>();
   /** what the items of a list variable are */
@@ -131,14 +138,18 @@ export function instrument(doc: BlockDoc): { source: string; probes: Probe[] } {
       }
       switch (b.kind) {
         case 'set': {
-          const shape = shapeOf(b.expr, known);
+          const rawShape = shapeOf(b.expr, known);
           if (/^[A-Za-z_]\w*$/.test(b.target)) {
-            known.set(b.target, shape);
-            if (shape === 'list') items.set(b.target, itemShapeOf(b.expr, known, items));
+            known.set(b.target, rawShape);
+            if (shapeIsList(rawShape)) items.set(b.target, itemShapeOf(b.expr, known, items));
           }
           out.push(b);
+          const nextId = probes.length;
+          const shape: Shape =
+            !isSideEffectFreeTarget(b.target) || opaqueIds?.has(nextId) ? 'opaque' : rawShape;
           const show = showValue(b.target, shape);
           if (show) out.push(marker(add({ kind: 'value', path, shape })), show);
+          else if (shape === 'opaque') out.push(marker(add({ kind: 'value', path, shape })));
           else add({ kind: 'value', path, shape }); // seen as "function", never printed
           break;
         }
@@ -158,9 +169,15 @@ export function instrument(doc: BlockDoc): { source: string; probes: Probe[] } {
         }
         case 'foreach': {
           // items of a list, or the keys of a tome
-          const itemShape = itemShapeOf(b.iter, known, items);
-          known.set(b.name, itemShape);
-          out.push({ ...b, body: [marker(add({ kind: 'item', path, shape: itemShape })), showValue(b.name, itemShape)!, ...walk(b.body, [...path, 'body'])] });
+          const rawItemShape = itemShapeOf(b.iter, known, items);
+          known.set(b.name, rawItemShape);
+          const nextId = probes.length;
+          const itemShape: Shape = opaqueIds?.has(nextId) ? 'opaque' : rawItemShape;
+          const show = showValue(b.name, itemShape);
+          const head = show
+            ? [marker(add({ kind: 'item', path, shape: itemShape })), show]
+            : [marker(add({ kind: 'item', path, shape: itemShape }))];
+          out.push({ ...b, body: [...head, ...walk(b.body, [...path, 'body'])] });
           break;
         }
         case 'while':
@@ -186,6 +203,10 @@ export function instrument(doc: BlockDoc): { source: string; probes: Probe[] } {
   return { source: printBlocks({ ...doc, blocks, eol: '\n' }), probes };
 }
 
+function shapeIsList(s: Shape): boolean {
+  return s === 'list';
+}
+
 const key = (path: BlockPath) => path.join('/');
 
 /** Split an instrumented run's output into the program's output and what each block saw. */
@@ -209,9 +230,13 @@ export function readProbes(lines: string[], probes: Probe[]): InsideReport {
       switch (probe.kind) {
         case 'value':
         case 'item': {
+          s.count++;
+          if (probe.shape === 'opaque') {
+            push(s, 'value');
+            break;
+          }
           const v = lines[i + 1] ?? '';
           i++;
-          s.count++;
           if (probe.shape === 'list') push(s, `list · ${v} item${v === '1' ? '' : 's'}`);
           else if (probe.shape === 'tome') push(s, `tome · ${v} key${v === '1' ? '' : 's'}`);
           else push(s, v);
@@ -253,21 +278,64 @@ export function seenAt(report: InsideReport | null, path: BlockPath): BlockSeen 
   return report?.seen[key(path)];
 }
 
+/** If `errorLine` points at a `showValue` line right below a probe marker, return that probe's ID. */
+function probeIdAtLine(source: string, errorLine?: number): number | null {
+  if (!errorLine || errorLine < 2) return null;
+  const lines = source.split('\n');
+  const prev = lines[errorLine - 2] ?? '';
+  const m = new RegExp(`${PROBE_MARK}(\\d+)`).exec(prev);
+  return m ? Number(m[1]) : null;
+}
+
 /**
  * Run the program inside the v2 engine with probes and report what each block saw.
  * `run` is the engine (the IDE passes `runWasm`; tests pass the same).
+ * When an Extended v2 record/choice without `deriving show` (or an affine `once` value)
+ * rejects a probe's `say`, that probe is downgraded to `opaque` and the run is retried.
  */
 export async function lookInside(
   doc: BlockDoc,
-  run: (source: string) => Promise<{ success: boolean; output: string[]; error: string | null }>,
+  run: (source: string) => Promise<{ success: boolean; output: string[]; error: string | null; errorLine?: number; mistake?: boolean }>,
 ): Promise<InsideReport> {
-  const { source, probes } = instrument(doc);
-  let r: { success: boolean; output: string[]; error: string | null };
-  try {
-    r = await run(source);
-  } catch (e) {
-    r = { success: false, output: [], error: e instanceof Error ? e.message : String(e) };
+  const opaqueIds = new Set<number>();
+  let { source, probes } = instrument(doc, opaqueIds);
+  let r: { success: boolean; output: string[]; error: string | null; errorLine?: number; mistake?: boolean };
+
+  const execOnce = async (src: string) => {
+    try {
+      return await run(src);
+    } catch (e) {
+      return { success: false, output: [], error: e instanceof Error ? e.message : String(e) };
+    }
+  };
+
+  r = await execOnce(source);
+  for (let attempt = 0; !r.success && r.output.length === 0 && attempt < 16; attempt++) {
+    const pid = probeIdAtLine(source, r.errorLine);
+    if (pid !== null && !opaqueIds.has(pid)) {
+      opaqueIds.add(pid);
+      ({ source, probes } = instrument(doc, opaqueIds));
+      r = await execOnce(source);
+      continue;
+    }
+    // Fallback when a probe consumed an affine `once` binding or `errorLine` wasn't reported:
+    // downgrade remaining value/item print probes once to see if probes caused the compile rejection.
+    if (r.mistake || /derives show|deriving show|once|already used|cannot be used this way/i.test(r.error ?? '')) {
+      let added = false;
+      for (const p of probes) {
+        if ((p.kind === 'value' || p.kind === 'item') && p.shape !== 'opaque' && p.shape !== 'function' && !opaqueIds.has(p.id)) {
+          opaqueIds.add(p.id);
+          added = true;
+        }
+      }
+      if (added) {
+        ({ source, probes } = instrument(doc, opaqueIds));
+        r = await execOnce(source);
+      }
+    }
+    break;
   }
+
   const report = readProbes(r.output, probes);
   report.error = r.success ? null : r.error;
   return report;

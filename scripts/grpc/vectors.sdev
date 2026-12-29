@@ -1,0 +1,44 @@
+#!sdev v2
+# Reads messages and writes them again, for scripts/test-grpc.mjs: vectors.txt in,
+# "bytes" or "- why" out, line by line.
+use "kinds.sdev"
+use "old.sdev"
+
+to digit with n: number returns number
+  return if n > 90 then n - 87 else n - 48
+end
+to from_hex with h: text returns text
+  if length(h) is 0
+    return ""
+  end
+  return join([chr(digit(ord(h, i * 2)) * 16 + digit(ord(h, i * 2 + 1))) for i in 0..length(h) / 2 - 1], "")
+end
+to to_hex_ with s: text returns text
+  set digits to split("0123456789abcdef", "")
+  return join([digits[ord(c, 0) / 16] + digits[ord(c, 0) % 16] for c in split(s, "") if length(c) > 0], "")
+end
+to again with name: text, data: text returns text fails BadProto
+  if name is "Old"
+    set m to unpack_old(data)?
+    return pack_old(m)?
+  end
+  set m2 to unpack_everything(data)?
+  # reading what we wrote gives the same message
+  set bytes to pack_everything(m2)?
+  set m3 to unpack_everything(bytes)?
+  if pack_everything(m3)? is not bytes
+    return "not the same the second time"
+  end
+  return bytes
+end
+to one with line: text returns text
+  set p to split(line, " ")
+  attempt
+    set bytes to again(p[0], from_hex(p[1]))?
+    return to_hex_(bytes)
+  rescue BadProto why
+    return "- " + why
+  end
+  return ""
+end
+say join([one(l) for l in split(trim(read_file("vectors.txt")), "\n")], "\n")

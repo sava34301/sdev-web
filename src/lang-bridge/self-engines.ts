@@ -14,7 +14,8 @@
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore — plain JS module
 import { compile as selfCompile, compileWith, setSeedLoader } from './compile-self.mjs';
-import { applyFmath, writeBlobToMemory, readSliceFromMemory } from './seed-vm.mjs';
+import { applyFmath, writeBlobToMemory, readSliceFromMemory, thrownText } from './seed-vm.mjs';
+import type { ThrownExports } from './seed-vm.mjs';
 import { withStdlib, loadSeed, loadSeedBytes } from './wasm-runtime';
 
 export type SelfEngine = 'self-interp' | 'v1-self';
@@ -62,7 +63,7 @@ async function runOnSeed(program: Program, files: Record<string, string> = {}): 
       host_http_get: (): number => writeBlobToMemory(mem, allocStr, new Uint8Array(0)),
     },
   });
-  const exports = instance.exports as unknown as {
+  const exports = instance.exports as unknown as ThrownExports & {
     memory: WebAssembly.Memory;
     alloc_str: (n: number) => number;
     code_base: () => number;
@@ -80,7 +81,7 @@ async function runOnSeed(program: Program, files: Record<string, string> = {}): 
   try {
     exports.run();
   } catch (e) {
-    error = error ?? (e instanceof Error ? e.message : String(e));
+    error = error ?? thrownText(exports, program.stringPool.length) ?? (e instanceof Error ? e.message : String(e));
   }
   return { output, error };
 }

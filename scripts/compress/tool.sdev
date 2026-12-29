@@ -1,0 +1,351 @@
+#!sdev v2
+# Does what the lines of tasks.txt say and answers each with one line; the test
+# scripts/test-compress.mjs writes the lines and reads the answers.
+use "lang/stdlib/v2/brotli.sdev"
+use "lang/stdlib/v2/zip.sdev"
+use "lang/stdlib/v2/tar.sdev"
+
+to unpack_ with how: text, t: text, most: number returns text fails CompressError
+  if how is "gzip"
+    return gunzip_most(t, most)?
+  else if how is "zlib"
+    return unzlib_most(t, most)?
+  else if how is "deflate"
+    return inflate_most(t, most)?
+  else if how is "zstd"
+    return unzstd_most(t, most)?
+  else if how is "zstd_trained" or how is "zstd_plain"
+    set d to dictionary(read_file(how))?
+    return unzstd_with(t, d)?
+  else if how is "lz4"
+    return unlz4_most(t, most)?
+  else if how is "lz4_block"
+    return unlz4_block(t, most)?
+  else if how is "lz4_block_with"
+    return unlz4_block_with(t, most, read_file("zstd_plain"))?
+  else if how is "snappy"
+    return unsnappy_most(t, most)?
+  else if how is "snappy_stream"
+    return unsnappy_stream_most(t, most)?
+  else if how is "xz"
+    return unxz_most(t, most)?
+  else if how is "brotli"
+    return unbrotli_most(t, most)?
+  end
+  throw "what is " + how
+end
+to pipe_ with how: text returns Unpacking fails CompressError
+  if how is "gzip"
+    return gunzipping()
+  else if how is "zlib"
+    return unzlibbing()
+  else if how is "deflate"
+    return inflating()
+  else if how is "zstd"
+    return unzstding()
+  else if how is "zstd_trained" or how is "zstd_plain"
+    set d to dictionary(read_file(how))?
+    return unzstding_with(d)
+  else if how is "lz4"
+    return unlz4ing()
+  else if how is "snappy_stream"
+    return unsnappying()
+  else if how is "xz"
+    return unxzing()
+  end
+  return unbrotling()
+end
+to pieces_ with how: text, t: text, by: number returns text fails CompressError
+  set pipe to pipe_(how)?
+  set got: list of text to []
+  set at to 0
+  while at < length(t)
+    set part to pipe.add(substr(t, at, min(by, length(t) - at)))?
+    if part is not ""
+      set got to got + [part]
+    end
+    set at to at + by
+  end
+  set part to pipe.finish()?
+  return join(got, "") + part
+end
+
+to pack_ with how: text, t: text, level: number returns text fails CompressError
+  if how is "gzip"
+    return gzip_level(t, level)
+  else if how is "zlib"
+    return zlib_level(t, level)
+  else if how is "deflate"
+    return deflate_level(t, level)
+  else if how is "zstd"
+    return zstd_level(t, level)
+  else if how is "zstd_trained" or how is "zstd_plain"
+    set d to dictionary(read_file(how))?
+    return zstd_with(t, d)
+  else if how is "lz4"
+    return lz4_level(t, level)
+  else if how is "lz4_block"
+    return lz4_block(t)
+  else if how is "lz4_block_with"
+    return lz4_block_with(t, read_file("zstd_plain"))
+  else if how is "snappy"
+    return snappy(t)
+  else if how is "snappy_stream"
+    return snappy_stream(t)
+  end
+  return xz_level(t, level)
+end
+to packing_ with how: text returns Packing fails CompressError
+  if how is "gzip"
+    return gzipping()
+  else if how is "zlib"
+    return zlibbing()
+  else if how is "deflate"
+    return deflating()
+  else if how is "zstd"
+    return zstding()
+  else if how is "zstd_trained" or how is "zstd_plain"
+    set d to dictionary(read_file(how))?
+    return zstding_with(d)
+  else if how is "lz4"
+    return lz4ing()
+  end
+  return snappying()
+end
+# Packs in pieces; after every third the other side must be able to read all of it so far.
+to flushes_ with how: text, t: text, by: number returns text fails CompressError
+  set pipe to packing_(how)?
+  set other to pipe_(how)?
+  set out: list of text to []
+  set heard to 0
+  set at to 0
+  set i to 0
+  while at < length(t)
+    set part to pipe.add(substr(t, at, min(by, length(t) - at)))
+    set at to min(length(t), at + by)
+    set i to i + 1
+    if i % 3 is 0
+      set end_ to pipe.flush()
+      set part to part + end_
+    end
+    set out to out + [part]
+    set got to other.add(part)?
+    set heard to heard + length(got)
+    if i % 3 is 0 and heard is not at
+      throw f"after {at} bytes only {heard} can be read"
+    end
+  end
+  set part to pipe.finish()
+  set got to other.add(part)?
+  set end_ to other.finish()?
+  if heard + length(got) + length(end_) is not length(t)
+    throw "not all of it can be read"
+  end
+  return join(out, "") + part
+end
+
+# Damages a packed text in `many` ways: each must fail or give the same text again, and
+# never more than `most` bytes. Says how many failed, gave the same, gave another text.
+to broken_ with how: text, t: text, many: number, seed: number, most: number, whole: text returns text
+  set r to seed
+  set counts to [0, 0, 0]
+  if whole is "?"
+    set whole to unpack_(how, t, most) ?? "?"
+  end
+  for i in 1..many
+    set r to (r * 1103 + 12345) % 1048576
+    set at to r % length(t)
+    set r to (r * 1103 + 12345) % 1048576
+    set kind to r / 64 % 8
+    set bad to t
+    if kind is 0
+      set bad to substr(t, 0, at)
+    else if kind is 1
+      # one place twice
+      set bad to substr(t, 0, at) + substr(t, max(0, at - 5), length(t) - max(0, at - 5))
+    else
+      set r to (r * 1103 + 12345) % 1048576
+      set new to if kind is 2 then 255 else if kind is 3 then 0 else r / 16 % 256
+      set bad to substr(t, 0, at) + chr(new) + substr(t, at + 1, length(t) - at - 1)
+    end
+    attempt
+      set text_ to ""
+      if kind % 2 is 0 or how is "lz4_block" or how is "lz4_block_with" or how is "snappy"
+        set text_ to unpack_(how, bad, most)?
+      else
+        set text_ to pieces_(how, bad, 1 + r % 300)?
+      end
+      if text_ is whole
+        set counts[1] to counts[1] + 1
+      else
+        set counts[2] to counts[2] + 1
+      end
+      if length(text_) > most and kind % 2 is 0
+        return f"too long: {length(text_)}"
+      end
+    rescue CompressError why
+      set counts[0] to counts[0] + 1
+    end
+  end
+  return f"{counts[0]} {counts[1]} {counts[2]}"
+end
+to broken_box_ with how: text, t: text, many: number, seed: number returns text
+  set r to seed
+  set fine to 0
+  for i in 1..many
+    set r to (r * 1103 + 12345) % 1048576
+    # mostly where the heads are
+    set at to if r % 3 is 0 then r % length(t) else if how is "tar" then r % 600 else max(0, length(t) - 1 - r % 400)
+    set r to (r * 1103 + 12345) % 1048576
+    set bad to if r / 64 % 8 is 0 then substr(t, 0, at) else substr(t, 0, at) + chr(r / 16 % 256) + substr(t, at + 1, length(t) - at - 1)
+    set said to if how is "tar" then untar_(bad) else unzip_(bad)
+    if substr(said, 0, 1) is not "!"
+      set fine to fine + 1
+    end
+  end
+  return f"{many - fine} {fine}"
+end
+
+to unzip_ with t: text returns text
+  attempt
+    set box to open_zip(t)?
+    set out: list of text to []
+    for each f in box.files
+      set got to box.read(f.name)?
+      set kind to if f.folder then "folder" else "file"
+      set out to out + [f"{f.name},{length(got)},{crc32(got)},{kind},{f.modified}"]
+    end
+    return join(out, "|")
+  rescue ZipError why
+    return "! " + why
+  end
+end
+to untar_ with t: text returns text
+  attempt
+    set box to open_tar(t)?
+    set out: list of text to []
+    for each f in box.files
+      set got to if f.kind is "file" then box.read(f.name) ?? "" else ""
+      set out to out + [f"{f.name},{f.size},{crc32(got)},{f.kind},{f.target},{f.mode},{f.modified}"]
+    end
+    return join(out, "|")
+  rescue TarError why
+    return "! " + why
+  end
+end
+to untar_pieces_ with t: text, by: number returns text
+  attempt
+    set pipe to untarring()
+    set out: list of text to []
+    set at to 0
+    set size to 0
+    set check to 0
+    set now: maybe TarFile to None
+    while at <= length(t)
+      set parts: list of TarPart to []
+      if at is length(t)
+        set parts to pipe.finish()?
+      else
+        set parts to pipe.add(substr(t, at, min(by, length(t) - at)))?
+      end
+      for each p in parts
+        match p
+          Begins f ->
+            set now to Some(f)
+            set size to 0
+            set check to 0
+          end
+          Bytes x ->
+            set size to size + length(x)
+            set check to crc32_on(check, x)
+          end
+          Ends ->
+            if now is Some f
+              set out to out + [f"{f.name},{size},{check},{f.kind},{f.target},{f.mode},{f.modified}"]
+            end
+          end
+        end
+      end
+      set at to if at is length(t) then at + 1 else min(length(t), at + by)
+    end
+    return join(out, "|")
+  rescue TarError why
+    return "! " + why
+  end
+end
+to zip_up_ with files: list of text returns text
+  set box to new_zip()
+  for each f in files
+    if ord(f, length(f) - 1) is 47
+      box.folder(f)
+    else
+      box.put("día/" + f, read_file(f))
+      box.put_level(f, read_file(f), 0)
+    end
+  end
+  return box.finish()
+end
+to tar_up_ with files: list of text, gnu: truth returns text
+  set box to if gnu then new_gnu_tar() else new_tar()
+  set name to join(["0123456789" for i in 1..12], "")
+  set front to join(["folder" for i in 1..9], "/")
+  set out to ""
+  for each f in files
+    if ord(f, length(f) - 1) is 47
+      box.folder(f)
+      box.link(f + "up", "../" + files[0])
+    else
+      box.put(f, read_file(f))
+      box.put_file(TarFile("día/" + name + f, mode: 493, modified: 1777000000), read_file(f))
+      box.put_file(TarFile(front + "/" + front + "/" + f), "x")
+      box.put_file(TarFile("again/" + f, kind: "same", target: f), "")
+      box.begin(TarFile("two/" + f, size: 10))
+      box.add("four")
+      set first to box.take()
+      set out to out + first
+      box.add("six666")
+    end
+  end
+  return out + box.finish()
+end
+
+to do_ with w: list of text returns text
+  attempt
+    set t to if w[0] is "zip" or w[0] is "tar" then "" else read_file(w[2])
+    if w[0] is "unpack"
+      set got to unpack_(w[1], t, int(w[3]))?
+      return f"{length(got)} {crc32(got)}"
+    else if w[0] is "pieces"
+      set got to pieces_(w[1], t, int(w[3]))?
+      return f"{length(got)} {crc32(got)}"
+    else if w[0] is "pack"
+      set got to pack_(w[1], t, int(w[3]))?
+      write_file(w[4], got)
+      return str(length(got))
+    else if w[0] is "flush"
+      set got to flushes_(w[1], t, int(w[3]))?
+      write_file(w[4], got)
+      return str(length(got))
+    else if w[0] is "break"
+      return broken_(w[1], t, int(w[3]), int(w[4]), 20000, read_file(w[5]))
+    else if w[0] is "break-box"
+      return broken_box_(w[1], t, int(w[3]), int(w[4]))
+    else if w[0] is "open"
+      return if w[1] is "zip" then unzip_(t) else untar_(t)
+    else if w[0] is "open-pieces"
+      return untar_pieces_(t, int(w[3]))
+    else if w[0] is "zip"
+      write_file(w[1], zip_up_(split(w[2], ",")))
+      return "ok"
+    else if w[0] is "tar"
+      write_file(w[1], tar_up_(split(w[2], ","), contains(w[1], "gnu")))
+      return "ok"
+    end
+    return "what is " + w[0]
+  rescue CompressError why
+    return "! " + why
+  end
+end
+for each l in split(trim(read_file("tasks.txt")), "\n")
+  say do_(split(l, " "))
+end

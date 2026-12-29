@@ -1,0 +1,686 @@
+#!sdev v2
+# SDEV Standard Library: gRPC (v2) — calling functions of a program on another computer.
+#
+# `sdev proto greeter.proto` makes greeter.sdev from a .proto file. Then a server is
+#
+#   use "greeter.sdev"
+#   to hello with q: HelloRequest, call: GrpcCall returns HelloReply
+#     return HelloReply("Hello, " + q.name)
+#   end
+#   serve(50051, greeter_routes(GreeterServer(say_hello: hello)))
+#
+# and a client
+#
+#   set greeter to GreeterClient(grpc("http://localhost:50051"))
+#   set reply to greeter.say_hello(HelloRequest("Ann"))?
+#
+# This file holds what those functions are made of. It needs HTTP/2, so it works under
+# `sdev run` and in native Linux programs, but not from inside a web page.
+use "lang/stdlib/v2/http.sdev"
+use "lang/stdlib/v2/protobuf.sdev"
+
+# How a call can go wrong; the numbers 1 to 16 of gRPC.
+choice GrpcStatus deriving show, eq
+  GrpcCancelled
+  GrpcUnknown
+  GrpcInvalidArgument
+  GrpcDeadlineExceeded
+  GrpcNotFound
+  GrpcAlreadyExists
+  GrpcPermissionDenied
+  GrpcResourceExhausted
+  GrpcFailedPrecondition
+  GrpcAborted
+  GrpcOutOfRange
+  GrpcUnimplemented
+  GrpcInternal
+  GrpcUnavailable
+  GrpcDataLoss
+  GrpcUnauthenticated
+end
+
+record GrpcError deriving show, eq
+  status is GrpcStatus
+  why is text
+  # what else they sent with it
+  headers is list of Header or []
+end
+
+to grpc_number with s: GrpcStatus returns number
+  return match s
+    GrpcCancelled -> 1
+    GrpcUnknown -> 2
+    GrpcInvalidArgument -> 3
+    GrpcDeadlineExceeded -> 4
+    GrpcNotFound -> 5
+    GrpcAlreadyExists -> 6
+    GrpcPermissionDenied -> 7
+    GrpcResourceExhausted -> 8
+    GrpcFailedPrecondition -> 9
+    GrpcAborted -> 10
+    GrpcOutOfRange -> 11
+    GrpcUnimplemented -> 12
+    GrpcInternal -> 13
+    GrpcUnavailable -> 14
+    GrpcDataLoss -> 15
+    GrpcUnauthenticated -> 16
+  end
+end
+to grpc_status with n: number returns GrpcStatus
+  return match n
+    1 -> GrpcCancelled
+    3 -> GrpcInvalidArgument
+    4 -> GrpcDeadlineExceeded
+    5 -> GrpcNotFound
+    6 -> GrpcAlreadyExists
+    7 -> GrpcPermissionDenied
+    8 -> GrpcResourceExhausted
+    9 -> GrpcFailedPrecondition
+    10 -> GrpcAborted
+    11 -> GrpcOutOfRange
+    12 -> GrpcUnimplemented
+    13 -> GrpcInternal
+    14 -> GrpcUnavailable
+    15 -> GrpcDataLoss
+    16 -> GrpcUnauthenticated
+    else -> GrpcUnknown
+  end
+end
+
+# Where the other program is. `headers` go with every call; `wait` is how many
+# milliseconds one may take, 0 for as long as it needs; no message may be longer than `most`.
+# With `pack` what we send goes as gzip where that makes it smaller. (What they pack is
+# always understood, and a server packs its answers for whoever packed the question.)
+record GrpcLink deriving show, eq
+  address is text
+  headers is list of Header or []
+  wait is number or 0
+  most is number or 4194304
+  pack is truth or false
+end
+to grpc with address: text returns GrpcLink
+  return GrpcLink(address)
+end
+
+# One call. On a server `headers` came with it and `trailers` will go after the answer;
+# on a client both came with the answer.
+record GrpcCall
+  headers is list of Header or []
+  trailers is list of Header or []
+  most is number or 4194304
+  # its connection and its number there, until when it may take, whether we asked
+  link is number or 0 - 1
+  one is number or 0
+  until is number or 0
+  ours is truth or false
+  begun is truth or false
+  ended is truth or false
+  refused is truth or false
+  # do we pack what we send?
+  packs is truth or false
+end
+implement WebMessage for GrpcCall
+  to header with self, name
+    return header_in(self.headers, name)
+  end
+end
+trait GrpcAnswering
+  # sends something along after the answer
+  to add_trailer with self, name: text, value: text
+  # false once nobody waits for the answer any more
+  to wanted with self returns truth
+  # how many milliseconds are left
+  to time_left with self returns number
+end
+implement GrpcAnswering for GrpcCall
+  to add_trailer with self, name, value
+    set self.trailers to self.trailers + [Header(name, value)]
+  end
+  to wanted with self
+    if self.link < 0
+      return true
+    end
+    return _fx_h2_wanted(self.link, self.one) is 1 and _fx_net_in(0) < self.until
+  end
+  to time_left with self
+    if self.link < 0
+      return 1000000000
+    end
+    return max(0, self.until - _fx_net_in(0))
+  end
+end
+
+# A call in which messages go on: `In` is what we get, `Out` what we send.
+record GrpcTalk of In and Out
+  call is GrpcCall
+  read_ is function from text to In
+  write_ is function from Out to text
+end
+trait GrpcTalking
+  type In
+  type Out
+  # the next message, None when there are no more
+  to receive with self returns maybe In fails GrpcError
+  # false when the other side wants no more; `receive` tells why
+  to send with self, message: Out returns truth fails GrpcError
+  # a client: that was all from us
+  to finish with self
+  # a client: that was all from us, what is the answer?
+  to answer with self returns In fails GrpcError
+  # a client: we are done with it; needed only when `receive` did not get to the end
+  to close with self
+end
+implement GrpcTalking for GrpcTalk of A and B
+  type In is A
+  type Out is B
+  to receive with self
+    if grpc_next_(self.call)? is Some data
+      set got to grpc_unpack_(data, self.read_, self.call)?
+      return Some(got)
+    end
+    return None
+  end
+  to send with self, message
+    set c to self.call
+    set data to grpc_pack_(message, self.write_, c.packs)?
+    if _fx_h2_send(c.link, c.one, data, [], 0, c.until) is 1
+      return true
+    end
+    if not c.ours
+      # nothing the server still does would reach anybody
+      fail grpc_late_(c, "the call was given up")
+    end
+    return false
+  end
+  to finish with self
+    _fx_h2_send(self.call.link, self.call.one, "", [], 1, self.call.until)
+  end
+  to answer with self
+    self.finish()
+    set data to grpc_only_(self.call)?
+    return grpc_unpack_(data, self.read_, self.call)?
+  end
+  to close with self
+    grpc_end_(self.call)
+  end
+end
+
+# ── messages ────────────────────────────────────────────────────────────
+# A sign (1: compressed), four bytes of length, the message.
+to grpc_pack_ of T with message: T, write: function from T to text, packs: truth returns text fails GrpcError
+  attempt
+    set data to write(message)
+    set sign to 0
+    if packs and length(data) > 50
+      set small to _fx_pk_gzip(data, 6)
+      if length(small) < length(data)
+        set data to small
+        set sign to 1
+      end
+    end
+    set n to length(data)
+    return chr(sign) + chr(n / 16777216) + chr(n / 65536 % 256) + chr(n / 256 % 256) + chr(n % 256) + data
+  rescue BadProto why
+    fail GrpcError(GrpcInternal, "this message cannot be sent: " + why)
+  end
+end
+to grpc_unpack_ of T with data: text, read: function from text to T, c: GrpcCall returns T fails GrpcError
+  attempt
+    return read(data)
+  rescue BadProto why
+    grpc_end_(c)
+    fail GrpcError(GrpcInternal, "a message cannot be read: " + why)
+  end
+end
+
+to grpc_end_ with c: GrpcCall
+  if c.ours and not c.ended
+    set c.ended to true
+    _fx_h2_end(c.link, c.one)
+  end
+end
+
+to grpc_late_ with c: GrpcCall, why: text returns GrpcError
+  if _fx_net_in(0) >= c.until
+    return GrpcError(GrpcDeadlineExceeded, "it took too long")
+  end
+  return GrpcError(GrpcCancelled, why)
+end
+
+# The bytes of the next message, None after the last. A client also learns here how the
+# call went.
+to grpc_next_ with c: GrpcCall returns maybe text fails GrpcError
+  if c.ended
+    return None
+  end
+  if c.ours and not c.begun
+    grpc_hear_(c)?
+  end
+  set got to _fx_h2_message(c.link, c.one, c.most, c.until)
+  set kind to got[0]
+  if kind is "m" and got[1] is "0"
+    return Some(got[2])
+  end
+  if kind is "end"
+    if c.ours
+      grpc_outcome_(c)?
+    end
+    return None
+  end
+  if kind is "gone" and got[1] is "-1"
+    # another task read the end of it
+    return None
+  end
+  set why to ""
+  if kind is "m"
+    set way to lower(header_in(c.headers, "grpc-encoding") ?? "")
+    if way is "gzip" or way is "deflate"
+      set full to _fx_pk_whole(if way is "gzip" then _fx_pk_new_gzip(c.most) else _fx_pk_new_zlib(c.most), got[2])
+      if full[0] is "1"
+        return Some(full[1])
+      end
+      set why to if full[1] is "big" then "big" else "damaged"
+    end
+  end
+  set bad to match kind
+    "m" if why is "big" -> GrpcError(GrpcResourceExhausted, f"a message is too large: at most {c.most} bytes are allowed")
+    "m" if why is "damaged" -> GrpcError(GrpcInternal, "a message is packed, but damaged")
+    "m" -> GrpcError(if c.ours then GrpcInternal else GrpcUnimplemented, "a message is packed in a way that sdev does not know")
+    "big" -> GrpcError(GrpcResourceExhausted, f"a message is too large: {got[1]} bytes, and at most {c.most} are allowed")
+    "cut" -> GrpcError(GrpcInternal, "a message breaks off")
+    "gone" -> grpc_gone_(c, got[1], got[2])
+    else -> GrpcError(GrpcDeadlineExceeded, "it took too long")
+  end
+  grpc_end_(c)
+  fail bad
+end
+
+to grpc_gone_ with c: GrpcCall, code: text, why: text returns GrpcError
+  if _fx_net_in(0) >= c.until or not c.ours
+    return grpc_late_(c, why)
+  end
+  if code is "7" and not c.begun
+    set c.refused to true
+  end
+  return match code
+    "0" | "7" -> GrpcError(GrpcUnavailable, why)
+    "8" -> GrpcError(GrpcCancelled, why)
+    "11" -> GrpcError(GrpcResourceExhausted, why)
+    "12" -> GrpcError(GrpcPermissionDenied, why)
+    else -> GrpcError(GrpcInternal, why)
+  end
+end
+
+# Exactly one message.
+to grpc_only_ with c: GrpcCall returns text fails GrpcError
+  if grpc_next_(c)? is Some data
+    set rest to grpc_next_(c)?
+    if rest is None
+      return data
+    end
+    grpc_end_(c)
+    fail GrpcError(GrpcInternal, "there is more than one message where one was expected")
+  end
+  fail GrpcError(GrpcInternal, "there is no message where one was expected")
+end
+
+# The headers of the answer.
+to grpc_hear_ with c: GrpcCall returns truth fails GrpcError
+  set told to _fx_h2_told(c.link, c.one, 0, c.until)
+  if length(told) is 0
+    # `grpc_next_` finds out why
+    return false
+  end
+  set c.begun to true
+  set c.headers to grpc_headers_from_(told)
+  if header_in(c.headers, "grpc-status") is Some s
+    return true
+  end
+  set kind to lower(header_in(c.headers, "content-type") ?? "")
+  if told[0] is "200" and starts_with_(kind, "application/grpc")
+    return true
+  end
+  grpc_end_(c)
+  set status to match told[0]
+    "400" -> GrpcInternal
+    "401" -> GrpcUnauthenticated
+    "403" -> GrpcPermissionDenied
+    "404" -> GrpcUnimplemented
+    "429" | "502" | "503" | "504" -> GrpcUnavailable
+    else -> GrpcUnknown
+  end
+  fail GrpcError(status, "the other side does not answer with gRPC, but with status " + told[0] + " and \"" + kind + "\"", c.headers)
+end
+
+# What they say about the call once everything was sent.
+to grpc_outcome_ with c: GrpcCall returns truth fails GrpcError
+  set told to grpc_headers_from_(_fx_h2_told(c.link, c.one, 1, c.until))
+  if header_in(told, "grpc-status") is None and header_in(c.headers, "grpc-status") is not None
+    # nothing was sent but headers
+    set told to c.headers
+  end
+  set c.trailers to told
+  grpc_end_(c)
+  if header_in(told, "grpc-status") is Some s
+    if s is "0"
+      return true
+    end
+    fail GrpcError(grpc_status(int(s)), web_decode(header_in(told, "grpc-message") ?? "", false), told)
+  end
+  fail GrpcError(GrpcUnknown, "the answer ended without saying whether all went well", told)
+end
+
+# ── headers ─────────────────────────────────────────────────────────────
+# Bytes go in headers whose name ends with "-bin", as base64.
+to grpc_is_bin_ with name: text returns truth
+  return length(name) > 4 and substr(name, length(name) - 4, 4) is "-bin"
+end
+to grpc_to_base64_ with s: text returns text
+  set signs to "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+  set out: list of text to []
+  set i to 0
+  while i < length(s)
+    set left to length(s) - i
+    set n to ord(s, i) * 65536 + (if left > 1 then ord(s, i + 1) * 256 else 0) + (if left > 2 then ord(s, i + 2) else 0)
+    set out to out + [substr(signs, n / 262144, 1), substr(signs, n / 4096 % 64, 1)]
+    if left > 1
+      set out to out + [substr(signs, n / 64 % 64, 1)]
+    end
+    if left > 2
+      set out to out + [substr(signs, n % 64, 1)]
+    end
+    set i to i + 3
+  end
+  return join(out, "")
+end
+to grpc_from_base64_ with s: text returns text
+  set signs to "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+  set out: list of text to []
+  set have to 0
+  set bits to 0
+  for c in s
+    set at to find(signs, c)
+    if at >= 0 and c is not "="
+      set have to have * 64 + at
+      set bits to bits + 6
+      if bits >= 8
+        set bits to bits - 8
+        set size to match bits
+          0 -> 1
+          2 -> 4
+          else -> 16
+        end
+        set out to out + [chr(have / size)]
+        set have to have % size
+      end
+    end
+  end
+  return join(out, "")
+end
+to grpc_headers_from_ with told: list of text returns list of Header
+  return [Header(h.name, if grpc_is_bin_(h.name) then grpc_from_base64_(h.value) else h.value) for h in headers_from_two(told, 1)]
+end
+# gRPC keeps the names that begin with "grpc-" for itself.
+to grpc_heads_ with first: list of text, headers: list of Header returns list of text fails GrpcError
+  set mine: list of Header to []
+  for each h in headers
+    set name to lower(h.name)
+    if name is not "te" and name is not "content-type" and (name is "grpc-status-details-bin" or not starts_with_(name, "grpc-"))
+      set mine to mine + [Header(h.name, if grpc_is_bin_(name) then grpc_to_base64_(h.value) else h.value)]
+    end
+  end
+  attempt
+    return heads_for_two(first, mine)?
+  rescue HttpError why
+    fail GrpcError(GrpcInternal, why)
+  end
+end
+# Every sign but the plain ones as %41.
+to grpc_words_ with s: text returns text
+  set out: list of text to []
+  for c in s
+    set n to ord(c, 0)
+    if n < 32 or n > 126 or n is 37
+      set out to out + ["%" + substr("0123456789ABCDEF", n / 16, 1) + substr("0123456789ABCDEF", n % 16, 1)]
+    else
+      set out to out + [c]
+    end
+  end
+  return join(out, "")
+end
+
+# ── asking ──────────────────────────────────────────────────────────────
+to grpc_place_ with link: GrpcLink returns WebAddress fails GrpcError
+  attempt
+    return read_address(if contains(link.address, "://") then link.address else "http://" + link.address)?
+  rescue HttpError why
+    fail GrpcError(GrpcInvalidArgument, why)
+  end
+end
+to grpc_until_ with link: GrpcLink returns number
+  return _fx_net_in(if link.wait > 0 then link.wait else 1000000000)
+end
+
+to grpc_start_ with link: GrpcLink, path: text, until: number returns GrpcCall fails GrpcError
+  if _fx_net_kind() is 2
+    fail GrpcError(GrpcUnavailable, "a web page cannot speak gRPC — run this program with sdev run, or make a native program of it")
+  end
+  set a to grpc_place_(link)?
+  # a place before the name of the service, for whoever sorts calls by it
+  set before to if a.target is "/" then "" else a.target
+  set heads to [":method", "POST", ":scheme", if a.secure then "https" else "http", ":authority", site_name(a), ":path", before + path, "te", "trailers", "content-type", "application/grpc", "user-agent", "grpc-sdev", "grpc-accept-encoding", "gzip, deflate, identity"]
+  if link.pack
+    set heads to heads + ["grpc-encoding", "gzip"]
+  end
+  set heads to grpc_heads_(heads, link.headers)?
+  for i in 1..3
+    set left to until - _fx_net_in(0)
+    if left <= 0
+      fail GrpcError(GrpcDeadlineExceeded, "it took too long")
+    end
+    set all_ to _fx_h2_join(a.host, a.port, a.secure, min(until, _fx_net_in(20000)))
+    if all_ < 0
+      set other to 0 - 1 - all_
+      set why to _fx_net_why(other)
+      _fx_net_close(other)
+      if _fx_net_in(0) >= until
+        fail GrpcError(GrpcDeadlineExceeded, "it took too long")
+      end
+      fail GrpcError(GrpcUnavailable, if length(why) > 0 then why else "the other side does not speak HTTP/2")
+    end
+    set clock to if link.wait > 0 then ["grpc-timeout", if left > 99999999 then str(left / 1000) + "S" else str(left) + "m"] else []
+    set one to _fx_h2_begin(all_, heads + clock, until)
+    if one > 0
+      return GrpcCall([], [], link.most, all_, one, until, true, packs: link.pack)
+    end
+    if one < 0
+      fail GrpcError(GrpcDeadlineExceeded, "it took too long")
+    end
+  end
+  fail GrpcError(GrpcUnavailable, "the other side takes no calls")
+end
+
+# One message there and one back.
+to grpc_ask of Q and A with link: GrpcLink, path: text, message: Q, write: function from Q to text, read: function from text to A returns A fails GrpcError
+  set data to grpc_pack_(message, write, link.pack)?
+  set until to grpc_until_(link)
+  for i in 1..3
+    set c to grpc_start_(link, path, until)?
+    if grpc_ask_once_(c, data, i < 3)? is Some got
+      return grpc_unpack_(got, read, c)?
+    end
+  end
+  fail GrpcError(GrpcUnavailable, "the other side takes no calls")
+end
+# None when they never looked at it, and it may be asked again.
+to grpc_ask_once_ with c: GrpcCall, data: text, again: truth returns maybe text fails GrpcError
+  defer grpc_end_(c)
+  set sent to _fx_h2_send(c.link, c.one, data, [], 1, c.until)
+  attempt
+    set got to grpc_only_(c)?
+    return Some(got)
+  rescue GrpcError status why headers
+    if c.refused and again
+      return None
+    end
+    fail GrpcError(status, why, headers)
+  end
+end
+
+# Begins a call in which messages go on.
+to grpc_talk of Q and A with link: GrpcLink, path: text, write: function from Q to text, read: function from text to A returns GrpcTalk of A and Q fails GrpcError
+  set c to grpc_start_(link, path, grpc_until_(link))?
+  return GrpcTalk(c, read, write)
+end
+# One message there, many back.
+to grpc_ask_many of Q and A with link: GrpcLink, path: text, message: Q, write: function from Q to text, read: function from text to A returns GrpcTalk of A and Q fails GrpcError
+  set data to grpc_pack_(message, write, link.pack)?
+  set c to grpc_start_(link, path, grpc_until_(link))?
+  set sent to _fx_h2_send(c.link, c.one, data, [], 1, c.until)
+  return GrpcTalk(c, read, write)
+end
+
+# ── answering ───────────────────────────────────────────────────────────
+# The routes of a server; `serve` in http.sdev takes them, together with others. Each is
+# a route, what it does, and how it ends when that fails (`work` may fail with GrpcError).
+to grpc_one_to_one of Q and A with path: text, read: function from text to Q, write: function from A to text, work: function from Q and GrpcCall to A returns Route
+  return on_post(path, r => grpc_begin_(r, c => grpc_one_to_one_(c, path, read, write, work)))
+end
+to grpc_one_to_one_ of Q and A with c: GrpcCall, path: text, read: function from text to Q, write: function from A to text, work: function from Q and GrpcCall to A
+  attempt
+    set fine to grpc_do_one_to_one_(c, read, write, work)?
+    grpc_finish_(c, 0, "", [])
+  rescue GrpcError status why headers
+    grpc_finish_(c, grpc_number(status), why, headers)
+  rescue e
+    grpc_broke_(c, path, e)
+  end
+end
+to grpc_do_one_to_one_ of Q and A with c: GrpcCall, read: function from text to Q, write: function from A to text, work: function from Q and GrpcCall to A returns truth fails GrpcError
+  set q to grpc_question_(c, read)?
+  return grpc_reply_(c, work(q, c), write)?
+end
+to grpc_one_to_many of Q and A with path: text, read: function from text to Q, write: function from A to text, work: function from Q and (GrpcTalk of Q and A) returns Route
+  return on_post(path, r => grpc_begin_(r, c => grpc_one_to_many_(c, path, read, write, work)))
+end
+to grpc_one_to_many_ of Q and A with c: GrpcCall, path: text, read: function from text to Q, write: function from A to text, work: function from Q and (GrpcTalk of Q and A)
+  attempt
+    set fine to grpc_do_one_to_many_(c, read, write, work)?
+    grpc_finish_(c, 0, "", [])
+  rescue GrpcError status why headers
+    grpc_finish_(c, grpc_number(status), why, headers)
+  rescue e
+    grpc_broke_(c, path, e)
+  end
+end
+to grpc_do_one_to_many_ of Q and A with c: GrpcCall, read: function from text to Q, write: function from A to text, work: function from Q and (GrpcTalk of Q and A) returns truth fails GrpcError
+  set q to grpc_question_(c, read)?
+  work(q, GrpcTalk(c, read, write))
+  return true
+end
+to grpc_many_to_one of Q and A with path: text, read: function from text to Q, write: function from A to text, work: function from (GrpcTalk of Q and A) to A returns Route
+  return on_post(path, r => grpc_begin_(r, c => grpc_many_to_one_(c, path, read, write, work)))
+end
+to grpc_many_to_one_ of Q and A with c: GrpcCall, path: text, read: function from text to Q, write: function from A to text, work: function from (GrpcTalk of Q and A) to A
+  attempt
+    set fine to grpc_do_many_to_one_(c, read, write, work)?
+    grpc_finish_(c, 0, "", [])
+  rescue GrpcError status why headers
+    grpc_finish_(c, grpc_number(status), why, headers)
+  rescue e
+    grpc_broke_(c, path, e)
+  end
+end
+to grpc_do_many_to_one_ of Q and A with c: GrpcCall, read: function from text to Q, write: function from A to text, work: function from (GrpcTalk of Q and A) to A returns truth fails GrpcError
+  return grpc_reply_(c, work(GrpcTalk(c, read, write)), write)?
+end
+to grpc_many_to_many of Q and A with path: text, read: function from text to Q, write: function from A to text, work: function from (GrpcTalk of Q and A) returns Route
+  return on_post(path, r => grpc_begin_(r, c => grpc_many_to_many_(c, path, read, write, work)))
+end
+to grpc_many_to_many_ of Q and A with c: GrpcCall, path: text, read: function from text to Q, write: function from A to text, work: function from (GrpcTalk of Q and A)
+  attempt
+    set fine to grpc_do_many_to_many_(c, read, write, work)?
+    grpc_finish_(c, 0, "", [])
+  rescue GrpcError status why headers
+    grpc_finish_(c, grpc_number(status), why, headers)
+  rescue e
+    grpc_broke_(c, path, e)
+  end
+end
+to grpc_do_many_to_many_ of Q and A with c: GrpcCall, read: function from text to Q, write: function from A to text, work: function from (GrpcTalk of Q and A) returns truth fails GrpcError
+  work(GrpcTalk(c, read, write))
+  return true
+end
+
+to grpc_question_ of Q with c: GrpcCall, read: function from text to Q returns Q fails GrpcError
+  set data to grpc_only_(c)?
+  return grpc_unpack_(data, read, c)?
+end
+to grpc_reply_ of A with c: GrpcCall, reply: A, write: function from A to text returns truth fails GrpcError
+  set data to grpc_pack_(reply, write, c.packs)?
+  return _fx_h2_send(c.link, c.one, data, [], 0, c.until) is 1
+end
+to grpc_broke_ with c: GrpcCall, path: text, why: text
+  write_file("sdev:err", f"gRPC {path}: {why}\n")
+  grpc_finish_(c, 2, "Something went wrong here.", [])
+end
+# Says how the call went, and what else is to go after the answer.
+to grpc_finish_ with c: GrpcCall, code: number, words: text, headers: list of Header
+  if code is 0 and _fx_net_in(0) >= c.until
+    set code to 4
+    set words to "it took too long"
+  end
+  set heads to ["grpc-status", str(code)]
+  if length(words) > 0
+    set heads to heads + ["grpc-message", grpc_words_(words)]
+  end
+  # what cannot be sent along must not keep them from hearing how it went
+  _fx_h2_send(c.link, c.one, "", grpc_heads_(heads, c.trailers + headers) ?? heads, 1, _fx_net_in(10000))
+end
+
+to grpc_begin_ with r: Request, run: function from GrpcCall returns Response
+  if (header_in(r.parts, "http") ?? "") is not "HTTP/2.0"
+    return answer(505, "text/plain; charset=utf-8", "gRPC needs HTTP/2.")
+  end
+  set kind to lower(r.header("content-type") ?? "")
+  if not (kind is "application/grpc" or starts_with_(kind, "application/grpc+") or starts_with_(kind, "application/grpc;"))
+    return answer(415, "text/plain; charset=utf-8", "This address speaks gRPC.")
+  end
+  set until to _fx_net_in(grpc_wait_(r.header("grpc-timeout") ?? ""))
+  set headers to [Header(h.name, if grpc_is_bin_(h.name) then grpc_from_base64_(h.value) else h.value) for h in r.headers]
+  set way to lower(r.header("grpc-encoding") ?? "")
+  set packs to way is "gzip" and contains(lower(r.header("grpc-accept-encoding") ?? ""), "gzip")
+  set heads to [Header("content-type", "application/grpc"), Header("grpc-accept-encoding", "gzip, deflate, identity")]
+  if packs
+    set heads to heads + [Header("grpc-encoding", "gzip")]
+  end
+  return Response(200, heads, "", Some(s => run(GrpcCall(headers, [], 4194304, s.link, s.shared_as, until, packs: packs))))
+end
+# "250m" is 250 milliseconds; hours, minutes and seconds are H, M and S.
+to grpc_wait_ with t: text returns number
+  set n to length(t)
+  if n < 2 or n > 9
+    return 1000000000
+  end
+  set digits to substr(t, 0, n - 1)
+  for c in digits
+    if ord(c, 0) < 48 or ord(c, 0) > 57
+      return 1000000000
+    end
+  end
+  set much to int(digits)
+  set unit to substr(t, n - 1, 1)
+  if unit is "u"
+    return much / 1000
+  else if unit is "n"
+    return much / 1000000
+  end
+  set size to match unit
+    "H" -> 3600000
+    "M" -> 60000
+    "S" -> 1000
+    "m" -> 1
+    else -> 1000000000
+  end
+  return if much > 1000000000 / size then 1000000000 else much * size
+end

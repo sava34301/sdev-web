@@ -14,6 +14,7 @@ import { TokenType } from '@/lang/core/tokens';
 import { baseWordMap, CANONICAL, type Intent } from './vocabulary';
 import { KEYWORD_TOKEN_BY_WORD } from '@/lang/core/keywords';
 import { sdevDefinedNames, sdevValidateSyntax, sdevMathRequest, sdevTaskRequest } from './sdev-engine';
+import { hasCortexShebang, hasCortexSyntax, hasMixedVersionInCortex } from '../cortex/mixed';
 
 export interface Sense {
   parses: boolean;
@@ -78,12 +79,25 @@ export function builtinNames(): Set<string> {
 }
 
 const NAME = '[\\p{L}_][\\p{L}\\p{N}_]*';
+const NAMES = `${NAME}(?:\\s*,\\s*${NAME})*`;
+
+/**
+ * `fixed limit be 20`, `const a, b be [1, 2]`: a constant. `fixed` and `const`
+ * are ordinary names anywhere else, so only this shape counts, as in the parser.
+ */
+const CONSTANT = `(?:fixed|const)\\s+${NAMES}\\s*(?:be\\b|=(?!=)|:(?!:))`;
+export const CONSTANT_LINE = new RegExp(`^\\s*${CONSTANT}`, 'u');
 
 /** names the file itself introduces: variables, functions, parameters, loop variables, kinds */
 export function definedNames(source: string): Set<string> {
   const out = new Set<string>();
   const add = (re: RegExp, group = 1) => { for (const m of source.matchAll(re)) if (m[group]) out.add(m[group]); };
   add(new RegExp(`\\b(?:set|let|forge|var|const|kind|class|conjure|to|func|function|fn|def|as|catch|rescue|import|use|summon|feature|facet|refine|augment)\\s+(${NAME})`, 'gu'));
+  // constants, and several names at once: `forge a, b be [1, 2]`
+  for (const m of source.matchAll(new RegExp(`\\b(?:${CONSTANT}|(?:forge|let|var|set)\\s+${NAMES}\\s*(?:be\\b|to\\b|=(?!=)))`, 'gu'))) {
+    const list = m[0].replace(/^\S+\s+/, '').match(new RegExp(`^${NAMES}`, 'u'))?.[0] ?? '';
+    for (const w of list.split(/[\s,]+/)) if (w) out.add(w);
+  }
   add(new RegExp(`\\bfor\\s+(?:each\\s+)?(${NAME})`, 'gu'));
   add(new RegExp(`\\bfor\\s+(?:each\\s+)?${NAME}\\s*,\\s*(${NAME})`, 'gu'));
   add(new RegExp(`^\\s*(${NAME})\\s*(?:=|\\+=|-=|\\*=|/=)(?!=)`, 'gmu'));
@@ -141,6 +155,8 @@ export function unknownNames(source: string, known?: ReadonlySet<string>): strin
     if (name === 'ref' && next && next.type === TokenType.IDENTIFIER && next.line === t.line) continue;
     if (name === 'call' && next && next.type === TokenType.IDENTIFIER && tokens[i + 2]?.type === TokenType.LPAREN) continue;
     if (name === 'make' && (!next || (next.line ?? 0) > (t.line ?? 0) || next.value === 'with' || next.value === 'capture')) continue;
+    if ((name === 'fixed' || name === 'const') && next?.type === TokenType.IDENTIFIER
+      && ([TokenType.BE, TokenType.COMMA, TokenType.COLON] as string[]).includes(tokens[i + 2]?.type)) continue;
     if (defined.has(name) || builtins.has(name) || known?.has(name)) continue;
     if (isWebProgram && WEB_CONTEXT_ONLY_NAMES.has(name)) continue;
     if (sdevDefined === null) sdevDefined = new Set(sdevDefinedNames(source) ?? []);
@@ -181,13 +197,25 @@ const STYLE_ONLY = /several statements on one line|looks like an assignment writ
  * libraries), so calls into them count as defined.
  */
 export function isCortexSource(source: string): boolean {
+  return hasCortexShebang(source);
+}
+
+export function isPureCortexSource(source: string): boolean {
   const first = source.replace(/^\uFEFF/, '').split(/\r?\n/, 1)[0]?.trim() ?? '';
-  return first === '#!sdev cortex';
+  return first === '#!sdev cortex' && !hasMixedVersionInCortex(source);
 }
 
 export function senseFile(source: string, extra?: Map<string, Intent>, known?: ReadonlySet<string>): Sense {
-  if (isCortexSource(source)) {
+  if (isPureCortexSource(source)) {
     return { parses: true, suspicious: false, reasons: [], working: true };
+  }
+  if (hasCortexSyntax(source)) {
+    return {
+      parses: false,
+      suspicious: true,
+      reasons: ['contains sdev Cortex or mixed-version constructs'],
+      working: false,
+    };
   }
   const reasons: string[] = [];
   const lines = source.split('\n');
@@ -204,7 +232,9 @@ export function senseFile(source: string, extra?: Map<string, Intent>, known?: R
     }
     // `result be result + ch` assigns the file's own variable `result`; it is
     // not the word `result` (return) written another way.
-    const ownVariable = defined.has(head) && /^[\p{L}_][\p{L}\p{N}_]*\s*(?:be\b|=(?!=)|[+\-*/]=|\[|\.)/iu.test(line);
+    const ownVariable = defined.has(head) && /^[\p{L}_][\p{L}\p{N}_]*\s*(?:be\b|=(?!=)|[+\-*/]=|\[|\.)/iu.test(line)
+      // and `tell("x")` calls the file's own function `tell`
+      || /^[\p{L}_][\p{L}\p{N}_]*$/u.test(head) && new RegExp(`^${head}\\s*\\(`, 'iu').test(line) && new RegExp(`^\\s*to\\s+${head}(?![\\p{L}\\p{N}_])`, 'imu').test(source);
     if (((NON_CANONICAL_HEAD.has(head) && !isSdevWord(head, line)) || extra?.has(head)) && !ownVariable) {
       reasons.push(`line ${i + 1}: "${head}" is not canonical sdev`);
       continue;
@@ -221,7 +251,7 @@ export function senseFile(source: string, extra?: Map<string, Intent>, known?: R
 
     // Plain English written as code: three or more bare words with no call,
     // no quotes and no operators. It may parse, but it means nothing.
-    const known = baseWordMap().has(head) || extra?.has(head);
+    const known = baseWordMap().has(head) || extra?.has(head) || CONSTANT_LINE.test(line);
     if (!known && /^[\p{L}_][\p{L}\p{N}_]*(?:\s+[\p{L}\p{N}_]+){2,}$/u.test(line)) {
       reasons.push(`line ${i + 1}: reads like a sentence, not a statement`);
     }
@@ -252,6 +282,8 @@ export function senseFile(source: string, extra?: Map<string, Intent>, known?: R
   return { parses: ok, suspicious: !ok || (reasons.length > 0 && !working), reasons, working };
 }
 
+const FIELD_LINE = /^\s*[\p{L}_][\p{L}\p{N}_]*\s+is\s+\(?(?:number|integer|decimal|float|text|truth|tome|anything|(?:maybe|list|channel|task|shared|function|any)\s+[\p{L}(]|\p{Lu}[\p{L}\p{N}_]*)/u;
+
 /**
  * For files the v1 parser cannot judge (sdev v2): does a line open with a
  * word that is plainly not sdev — `terminal x`, `output Hello`, `ask name`?
@@ -259,7 +291,14 @@ export function senseFile(source: string, extra?: Map<string, Intent>, known?: R
  * author got what they meant; such a file is read by the agent first.
  */
 export function wordsNeedReading(source: string): boolean {
-  if (isCortexSource(source)) return false;
-  return senseFile(withoutBoardBlocks(source)).reasons.some((r) =>
-    /is not canonical sdev|asks for input in words|names the output destination/.test(r) && !/"[^"]*[^\x00-\x7F][^"]*"/.test(r));
+  if (isPureCortexSource(source)) return false;
+  const code = withoutBoardBlocks(source);
+  const lines = code.split('\n');
+  // `method is text` inside a record declares a field, whatever its name means elsewhere.
+  const isField = (r: string) => {
+    const at = /^line (\d+): ".*" is not canonical sdev$/.exec(r);
+    return at !== null && FIELD_LINE.test(lines[Number(at[1]) - 1] ?? '');
+  };
+  return senseFile(code).reasons.some((r) =>
+    /is not canonical sdev|asks for input in words|names the output destination|contains sdev Cortex/.test(r) && !/"[^"]*[^\x00-\x7F][^"]*"/.test(r) && !isField(r));
 }

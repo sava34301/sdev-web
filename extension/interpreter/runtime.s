@@ -19,6 +19,35 @@
 # No libc. All syscalls direct.
 
     .text
+
+# What a text function is handed may be a number: `upper(v)` with 7 in v. TEXT
+# leaves the place of a text in the register alone and turns anything else into
+# the text it is written as. It keeps all other registers but %r11.
+# A text is in memory from sdev_alloc, or the program itself brings it. Those lie
+# between `nl` and sdev_texts_end, which the generators put behind the last one,
+# and end there too.
+.macro TEXT reg
+    cmpq sdev_heap_low(%rip), \reg
+    jb .Lown\@
+    cmpq sdev_heap_high(%rip), \reg
+    jb .Ltext\@
+.Lspell\@:
+    pushq \reg
+    call .Lspell
+    popq \reg
+    jmp .Ltext\@
+.Lown\@:
+    leaq nl(%rip), %r11
+    cmpq %r11, \reg
+    jb .Lspell\@
+    leaq sdev_texts_end-8(%rip), %r11
+    subq \reg, %r11
+    jb .Lspell\@
+    cmpq %r11, (\reg)
+    ja .Lspell\@
+.Ltext\@:
+.endm
+
     .globl _start
 
 _start:
@@ -29,26 +58,74 @@ _start:
     incq %rax                       # skip argv[0..argc-1] + NULL
     leaq (%rcx,%rax,8), %rcx
     movq %rcx, sdev_envp(%rip)
+    movq $158, %rax                 # sys_arch_prctl
+    movq $0x1002, %rdi              # ARCH_SET_FS
+    leaq sdev_first_task(%rip), %rsi
+    syscall
+    # a stack of its own: what the system gives is too small for deep calls
+    movq $9, %rax                   # sys_mmap
+    xorq %rdi, %rdi
+    movq $134217728, %rsi           # 128 MiB, only taken when used
+    movq $3, %rdx
+    movq $16418, %r10               # MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE
+    movq $-1, %r8
+    xorq %r9, %r9
+    syscall
+    cmpq $-4096, %rax
+    ja 1f
+    leaq 134217728(%rax), %rsp
+    movq %rax, %rdi
+    leaq sdev_first_task(%rip), %rbx
+    call .Lstack_low
     call sdev_main
-    movq $60, %rax          # sys_exit
+    jmp 2f
+1:  movq $1, sdev_exit_code(%rip)
+2:
+    movq $231, %rax         # sys_exit_group
     movq sdev_exit_code(%rip), %rdi
     syscall
+
+# The area at %rdi becomes the stack of the task with the block %rbx. Lowest are its
+# handlers (32768 × 24 bytes), then a page nobody may touch. Functions look whether they
+# are above %fs:72; the 256 KiB below that are for what the runtime itself needs.
+.Lstack_low:
+    movq %rdi, 80(%rbx)
+    leaq 1052672(%rdi), %rax
+    movq %rax, 72(%rbx)
+    addq $786432, %rdi
+    movq $10, %rax                  # sys_mprotect
+    movq $4096, %rsi
+    xorq %rdx, %rdx
+    syscall
+    ret
+
+# ---- sdev_too_deep() ---- calls or attempts have no room left: the program throws
+    .globl sdev_too_deep
+sdev_too_deep:
+    leaq .Ltoo_deep(%rip), %rdi
+    jmp sdev_throw
 
 # ---- sdev_say_str(struct { i64 len; char bytes[len]; } *) ----
 # %rdi = ptr to length-prefixed string
     .globl sdev_say_str
 sdev_say_str:
+    TEXT %rdi
+    # one writev for the text and its newline, so that lines from two tasks
+    # cannot end up inside each other
+    subq $40, %rsp
     movq (%rdi), %rdx       # length
-    leaq 8(%rdi), %rsi      # bytes
-    movq $1, %rax           # sys_write
+    leaq 8(%rdi), %rcx      # bytes
+    movq %rcx, (%rsp)
+    movq %rdx, 8(%rsp)
+    leaq nl(%rip), %rcx
+    movq %rcx, 16(%rsp)
+    movq $1, 24(%rsp)
+    movq $20, %rax          # sys_writev
     movq $1, %rdi           # fd = stdout
+    movq %rsp, %rsi
+    movq $2, %rdx
     syscall
-    # newline
-    movq $1, %rax
-    movq $1, %rdi
-    leaq nl(%rip), %rsi
-    movq $1, %rdx
-    syscall
+    addq $40, %rsp
     ret
 
 # ---- sdev_say_int(i64) ----
@@ -101,8 +178,16 @@ sdev_say_int:
     ret
 
 # ---- sdev_alloc(i64 size) -> ptr ----
-# Bump allocator. The first call mmaps a 64 MiB anonymous RW region; there
-# is no free — native SDEV programs are short-lived compiler runs.
+# Bump allocator. Every task has an area of its own, found through %fs, so two
+# tasks can allocate at the same time without a lock. The program itself takes
+# 256 MiB at a time; a task starts with 1 MiB and doubles it. There is no free —
+# native SDEV programs are short-lived.
+#
+# What %fs points at (one block per task, 16 KiB):
+#   0 heap pointer   8 heap end   16 size of the next area   24 random state
+#  32 the task's own value   40 thread id, 0 once it has ended   48 next free block
+#  56 handler depth   64 address of this block   72 where the stack ends (.Lstack_low)
+#  80 its handlers
     .globl sdev_alloc
 sdev_alloc:
     pushq %rbp
@@ -112,13 +197,21 @@ sdev_alloc:
     movq $8, %rdi
 1:  addq $7, %rdi
     andq $-8, %rdi
-    movq sdev_heap_ptr(%rip), %rax
+    movq %fs:0, %rax
     leaq (%rax,%rdi,1), %rcx
-    cmpq sdev_heap_end(%rip), %rcx
+    cmpq %fs:8, %rcx
     jbe .Lalloc_fit
     pushq %rdi
-    movq $268435456, %rsi           # 256 MiB slab
-    cmpq %rsi, %rdi
+    movq %fs:16, %rsi               # size of the next area
+    testq %rsi, %rsi
+    jnz 1f
+    movq $268435456, %rsi           # the program itself: always 256 MiB
+    jmp 2f
+1:  cmpq $67108864, %rsi
+    jae 2f
+    leaq (%rsi,%rsi,1), %rcx
+    movq %rcx, %fs:16
+2:  cmpq %rsi, %rdi
     cmovaq %rdi, %rsi
     pushq %rsi
     movq $9, %rax                   # sys_mmap
@@ -128,27 +221,35 @@ sdev_alloc:
     movq $-1, %r8
     xorq %r9, %r9
     syscall
+    movq %rax, %r8                  # the lowest area, for sdev_text_is
+    movq sdev_heap_low(%rip), %rax
+1:  cmpq %rax, %r8
+    jae 2f
+    lock cmpxchgq %r8, sdev_heap_low(%rip)
+    jne 1b
+2:  movq %r8, %rdi
+    addq (%rsp), %r8                # … and the highest end
+    movq sdev_heap_high(%rip), %rax
+1:  cmpq %rax, %r8
+    jbe 2f
+    lock cmpxchgq %r8, sdev_heap_high(%rip)
+    jne 1b
+2:  movq %rdi, %rax
     popq %rcx
     popq %rdi
     leaq (%rax,%rcx,1), %rdx
-    movq %rdx, sdev_heap_end(%rip)
+    movq %rdx, %fs:8
     leaq (%rax,%rdi,1), %rcx
 .Lalloc_fit:
-    movq %rcx, sdev_heap_ptr(%rip)
+    movq %rcx, %fs:0
     popq %rbp
     ret
 
 # ---- sdev_concat(ptr a, ptr b) -> ptr ----
     .globl sdev_concat
 sdev_concat:
-    testq %rdi, %rdi
-    jnz .Lcat_rdi_ok
-    leaq .Lstr_empty(%rip), %rdi
-.Lcat_rdi_ok:
-    testq %rsi, %rsi
-    jnz .Lcat_rsi_ok
-    leaq .Lstr_empty(%rip), %rsi
-.Lcat_rsi_ok:
+    TEXT %rdi
+    TEXT %rsi
     pushq %rbp
     movq %rsp, %rbp
     pushq %rbx
@@ -166,27 +267,11 @@ sdev_concat:
     leaq 8(%r14), %rdi
     movq (%r12), %rcx
     leaq 8(%r12), %rsi
-    testq %rcx, %rcx
-    jz .Lcat_b
-.Lcat_a_loop:
-    movb (%rsi), %dl
-    movb %dl, (%rdi)
-    incq %rsi
-    incq %rdi
-    decq %rcx
-    jnz .Lcat_a_loop
+    rep movsb
 .Lcat_b:
     movq (%r13), %rcx
     leaq 8(%r13), %rsi
-    testq %rcx, %rcx
-    jz .Lcat_done
-.Lcat_b_loop:
-    movb (%rsi), %dl
-    movb %dl, (%rdi)
-    incq %rsi
-    incq %rdi
-    decq %rcx
-    jnz .Lcat_b_loop
+    rep movsb
 .Lcat_done:
     movq %r14, %rax
     popq %r14
@@ -286,6 +371,1116 @@ sdev_empty:
     popq %rbp
     ret
 
+# ---- sdev_as_text(v) -> ptr: the text v is, or the one it is written as ----
+    .globl sdev_as_text
+sdev_as_text:
+    TEXT %rdi
+    movq %rdi, %rax
+    ret
+
+# Is %rax a text the program itself brings (see TEXT)? The answer is "below or
+# equal"; %rcx is lost.
+.Lown_text:
+    leaq nl(%rip), %rcx
+    cmpq %rax, %rcx
+    ja 1f
+    leaq sdev_texts_end-8(%rip), %rcx
+    subq %rax, %rcx
+    jb 2f
+    cmpq %rcx, (%rax)
+1:  ret
+2:  testq %rsp, %rsp                # neither below nor equal
+    ret
+
+# The rest of TEXT: the value on the stack is no text. 0 is the empty one, and a
+# pattern between about 1e-19 and 1e19 a decimal: whole numbers of that size
+# (above 4e18) hardly occur.
+.Lspell:
+    pushq %rax
+    movq 16(%rsp), %rax
+    pushq %rdx
+    pushq %rcx
+    testq %rax, %rax
+    jz 3f
+    pushq %rsi
+    pushq %rdi
+    pushq %r8
+    pushq %r9
+    pushq %r10
+    pushq %r11
+    movq %rax, %rdi
+    shlq $1, %rax
+    shrq $53, %rax
+    subq $960, %rax
+    cmpq $128, %rax
+    jae 2f
+    call sdev_str_float
+    jmp 5f
+2:  call sdev_str_int
+5:  popq %r11
+    popq %r10
+    popq %r9
+    popq %r8
+    popq %rdi
+    popq %rsi
+    jmp 4f
+3:  leaq .Lstr_empty(%rip), %rax
+4:  movq %rax, 32(%rsp)
+    popq %rcx
+    popq %rdx
+    popq %rax
+    ret
+
+# ---- sdev_len(v) -> how long a text, list or tome is; 0 for a number ----
+    .globl sdev_len
+sdev_len:
+    cmpq sdev_heap_low(%rip), %rdi
+    jb 1f
+    cmpq sdev_heap_high(%rip), %rdi
+    jae 2f
+    movq (%rdi), %rax
+    ret
+1:  movq %rdi, %rax
+    call .Lown_text
+    ja 2f
+    movq (%rdi), %rax
+    ret
+2:  xorl %eax, %eax
+    ret
+
+# ---- sdev_ord(s, i) -> the byte at i; nobody checks the place ----
+    .globl sdev_ord
+sdev_ord:
+    TEXT %rdi
+    movzbl 8(%rdi,%rsi), %eax
+    ret
+
+# ---- sdev_plus(a, b) -> a + b, where both may be a text or a number ----
+# Joined when one is a text, with 0 as "0", and added otherwise.
+    .globl sdev_plus
+sdev_plus:
+    movq %rdi, %rax
+    call .Lis_text
+    jbe 1f
+    movq %rsi, %rax
+    call .Lis_text
+    jbe 1f
+    leaq (%rdi,%rsi), %rax
+    ret
+1:  testq %rdi, %rdi
+    jnz 2f
+    leaq .Lstr_nought(%rip), %rdi
+2:  testq %rsi, %rsi
+    jnz sdev_concat
+    leaq .Lstr_nought(%rip), %rsi
+    jmp sdev_concat
+
+# ---- sdev_either(a, b, what) ----
+# + - * / < > is, for what 14 to 20, where each side may be a decimal, a whole number or,
+# for `+` and `is`, a text; then 21 %, 22 min, 23 max, 24 abs of a and 25 the sum of the
+# list a; 26 <= and 27 >=. As BITS on the virtual machines ($either in seed.wat).
+    .globl sdev_either
+sdev_either:
+    cmpq $25, %rdx
+    je sdev_total
+    movq %rdi, %rax
+    call .Lis_decimal
+    jb 1f
+    movq %rsi, %rax
+    call .Lis_decimal
+    jb 1f
+    # no decimal
+    cmpq $14, %rdx
+    je sdev_plus
+    cmpq $20, %rdx
+    je 9f
+    ja .Leither_whole
+    movq %rdi, %rax
+    cmpq $16, %rdx
+    jb 5f
+    je 6f
+    cmpq $18, %rdx
+    jb 7f
+    je 8f
+    cmpq %rsi, %rdi
+    setg %al
+    movzbq %al, %rax
+    ret
+5:  subq %rsi, %rax
+    ret
+6:  imulq %rsi, %rax
+    ret
+7:  testq %rsi, %rsi
+    jz 4f
+    cmpq $-1, %rsi
+    je 3f
+    cqto
+    idivq %rsi
+    ret
+3:  negq %rax
+    ret
+4:  xorl %eax, %eax
+    ret
+8:  cmpq %rsi, %rdi
+    setl %al
+    movzbq %al, %rax
+    ret
+9:  cmpq %rsi, %rdi
+    jne sdev_text_is
+    movl $1, %eax
+    ret
+    # one is a decimal: with a text `+` joins, and they are not the same
+1:  cmpq $14, %rdx
+    je 2f
+    cmpq $20, %rdx
+    jne 5f
+2:  movq %rdi, %rax
+    testq %rax, %rax
+    jz 3f
+    call .Lis_text
+    jbe 4f
+3:  movq %rsi, %rax
+    testq %rax, %rax
+    jz 5f
+    call .Lis_text
+    ja 5f
+    xchgq %rdi, %rsi
+    cmpq $20, %rdx
+    je 6f
+    pushq %rdi                      # the text; the other one goes before it
+    movq %rsi, %rdi
+    call sdev_str_float
+    movq %rax, %rdi
+    popq %rsi
+    jmp sdev_concat
+4:  cmpq $20, %rdx
+    je 6f
+    pushq %rdi
+    movq %rsi, %rdi
+    call sdev_str_float
+    movq %rax, %rsi
+    popq %rdi
+    jmp sdev_concat
+6:  xorl %eax, %eax
+    ret
+5:  call sdev_to_dec
+    movq %rax, %r8
+    movq %rsi, %rdi
+    call sdev_to_dec
+    movq %rax, %xmm1
+    movq %r8, %xmm0
+    cmpq $20, %rdx
+    ja .Leither_decimals
+    cmpq $15, %rdx
+    jb 1f
+    je 2f
+    cmpq $17, %rdx
+    jb 3f
+    je 4f
+    cmpq $19, %rdx
+    jb 5f
+    je 6f
+    ucomisd %xmm1, %xmm0
+    sete %al
+    setnp %cl
+    andb %cl, %al
+    movzbq %al, %rax
+    ret
+1:  addsd %xmm1, %xmm0
+    jmp 7f
+2:  subsd %xmm1, %xmm0
+    jmp 7f
+3:  mulsd %xmm1, %xmm0
+    jmp 7f
+4:  divsd %xmm1, %xmm0
+7:  movq %xmm0, %rax
+    ret
+5:  ucomisd %xmm0, %xmm1
+    seta %al
+    movzbq %al, %rax
+    ret
+6:  ucomisd %xmm1, %xmm0
+    seta %al
+    movzbq %al, %rax
+    ret
+
+# 21 to 24 of whole numbers
+.Leither_whole:
+    cmpq $26, %rdx                  # <=, >=
+    jae 5f
+    movq %rdi, %rax
+    cmpq $22, %rdx
+    jb 1f
+    je 2f
+    cmpq $24, %rdx
+    je 3f
+    cmpq %rsi, %rdi                 # max
+    cmovlq %rsi, %rax
+    ret
+2:  cmpq %rsi, %rdi
+    cmovgq %rsi, %rax
+    ret
+3:  negq %rax
+    cmovsq %rdi, %rax
+    ret
+1:  leaq 1(%rsi), %rcx              # by 0 or -1 nothing is left over
+    cmpq $1, %rcx
+    jbe 4f
+    cqto
+    idivq %rsi
+    movq %rdx, %rax
+    ret
+4:  xorl %eax, %eax
+    ret
+5:  xorl %eax, %eax
+    cmpq $26, %rdx
+    jne 7f
+    cmpq %rsi, %rdi
+    setle %al
+    ret
+7:  cmpq %rsi, %rdi
+    setge %al
+    ret
+
+# ---- sdev_decimals(a, b, what) -> 21 a % b, 22 the smaller, 23 the larger of two decimals ----
+    .globl sdev_decimals
+sdev_decimals:
+    movq %rdi, %xmm0
+    movq %rsi, %xmm1
+.Leither_decimals:                  # of %xmm0 and %xmm1; 24 how far %xmm0 is from 0
+    cmpq $26, %rdx
+    jae 7f
+    cmpq $22, %rdx
+    jb 4f
+    cmpq $24, %rdx
+    je 5f
+    ucomisd %xmm1, %xmm0
+    jp 1f                           # one is no number: neither is the answer
+    je 2f
+    cmpq $23, %rdx
+    je 3f
+    minsd %xmm1, %xmm0
+    jmp 6f
+3:  maxsd %xmm1, %xmm0
+    jmp 6f
+1:  addsd %xmm1, %xmm0
+    jmp 6f
+2:  cmpq $23, %rdx                  # 0 and -0 are the same but for the sign
+    je 3f
+    orpd %xmm1, %xmm0
+    jmp 6f
+3:  andpd %xmm1, %xmm0
+6:  movq %xmm0, %rax
+    ret
+4:  subq $16, %rsp
+    movsd %xmm1, (%rsp)
+    movsd %xmm0, 8(%rsp)
+    fldl (%rsp)
+    fldl 8(%rsp)
+1:  fprem                           # exact, but does it bit by bit when there are many
+    fnstsw %ax
+    testb $4, %ah
+    jnz 1b
+    fstp %st(1)
+    fstpl (%rsp)
+    movq (%rsp), %rax
+    addq $16, %rsp
+    ret
+5:  movq %xmm0, %rax
+    btrq $63, %rax
+    ret
+7:  jne 8f                          # <= and >=: neither when one is no number
+    xorl %eax, %eax
+    ucomisd %xmm0, %xmm1
+    setae %al
+    ret
+8:  xorl %eax, %eax
+    ucomisd %xmm1, %xmm0
+    setae %al
+    ret
+
+# ---- sdev_total(list) -> the sum of decimals and whole numbers ----
+# A whole number up to the first decimal.
+sdev_total:
+    movq (%rdi), %r8
+    leaq 8(%rdi), %r9
+    xorl %esi, %esi
+1:  testq %r8, %r8
+    jz 2f
+    movq (%r9), %rax
+    call .Lis_decimal
+    jb 3f
+    addq %rax, %rsi
+    addq $8, %r9
+    decq %r8
+    jmp 1b
+2:  movq %rsi, %rax
+    ret
+3:  cvtsi2sdq %rsi, %xmm1
+4:  movq (%r9), %rdi
+    call sdev_to_dec
+    movq %rax, %xmm0
+    addsd %xmm0, %xmm1
+    addq $8, %r9
+    decq %r8
+    jnz 4b
+    movq %xmm1, %rax
+    ret
+
+# ---- sdev_sum_dec(list) -> the sum of a list of decimals ----
+    .globl sdev_sum_dec
+sdev_sum_dec:
+    movq (%rdi), %rcx
+    xorpd %xmm0, %xmm0
+1:  testq %rcx, %rcx
+    jz 2f
+    addsd 8(%rdi), %xmm0
+    addq $8, %rdi
+    decq %rcx
+    jmp 1b
+2:  movq %xmm0, %rax
+    ret
+
+# ---- sdev_to_dec(v) -> v, a decimal or a whole number, as a decimal ----
+# Keeps all registers but %rax, %rcx and %xmm0.
+    .globl sdev_to_dec
+sdev_to_dec:
+    movq %rdi, %rax
+    call .Lis_decimal
+    jb 1f
+    cvtsi2sdq %rdi, %xmm0
+    movq %xmm0, %rax
+1:  ret
+
+# ---- sdev_spell(v, may) -> ptr: the text v is written as ----
+# v is a decimal, a whole number or, when `may` is odd, a text, which stays.
+    .globl sdev_spell
+sdev_spell:
+    movq %rdi, %rax
+    call .Lis_decimal
+    jb sdev_str_float
+    testq $1, %rsi
+    jz sdev_str_int
+    testq %rdi, %rdi
+    jz sdev_str_int
+    call .Lis_text
+    ja sdev_str_int
+    ret
+
+# Is %rax a decimal? "Below"; %rcx is lost. A decimal other than 0 looks like a whole number
+# above 4.5e15 or below -4.5e15, which hardly occur; this is asked only where decimals can be.
+.Lis_decimal:
+    movq %rax, %rcx
+    shlq $1, %rcx
+    shrq $53, %rcx                  # the exponent
+    decq %rcx
+    cmpq $2046, %rcx                # not 0 and not the highest one
+    jb 2f
+    je 3f
+    movabsq $0x8000000000000000, %rcx   # -0
+    cmpq %rcx, %rax
+    je 1f
+    clc
+    ret
+3:  # the highest one: Infinity, or no number at all; below 0 also small whole numbers
+    testq %rax, %rax
+    jns 1f
+    movabsq $0xFFF0000000000000, %rcx
+    cmpq %rcx, %rax
+    je 1f
+    movabsq $0xFFF8000000000000, %rcx
+    cmpq %rcx, %rax
+    je 1f
+    clc
+    ret
+1:  stc
+2:  ret
+
+# Is %rax the place of a text? "Below or equal"; %rcx is lost.
+.Lis_text:
+    cmpq sdev_heap_low(%rip), %rax
+    jb .Lown_text
+    movq sdev_heap_high(%rip), %rcx
+    decq %rcx
+    cmpq %rcx, %rax
+    ret
+
+# ---- sdev_text_is(a, b) -> 0/1 ----
+# `is` where one side is a text and the other may be a number: a value that
+# cannot be the place of a text is none. A text lies in the program itself or
+# in memory from sdev_alloc; 0 reads as the empty text.
+    .globl sdev_text_is
+sdev_text_is:
+    movq sdev_heap_low(%rip), %rdx
+    movq sdev_heap_high(%rip), %rax
+    leaq __executable_start(%rip), %r8
+    leaq _end-7(%rip), %r9
+    .irp side, rdi, rsi
+    cmpq %rdx, %\side
+    jae 1f
+    cmpq %r9, %\side
+    jae 3f
+    cmpq %r8, %\side
+    jae 2f
+    testq %\side, %\side
+    jnz 3f
+1:  cmpq %rax, %\side
+    jae 3f
+2:
+    .endr
+    jmp sdev_str_eq
+3:  xorq %rax, %rax                # no two texts: equal when they are the same number
+    cmpq %rsi, %rdi
+    sete %al
+    ret
+
+# ---- sdev_paint(what, job) -> 0 ----
+# Paints into a picture (lang/stdlib/v2/picture.sdev, the only user, checks the places). A
+# picture is a list used for pixels of 4 bytes, 0xAARRGGBB as a number with the lowest byte
+# first: one in each cell on a virtual machine, two natively. job is a list:
+#   [0 to, 1 its first pixel, 2 pixels from one row to the next, 3 how wide, 4 how many rows,
+#    5 a colour, 6 its strength 0 to 255, 7 from, 8 the first place there, 9 its row]
+# what: 1 the colour | 2 the colour through a mask, a text or list of bytes, 255 is all of it
+#   | 3 another picture, as much of each pixel as its AA says | 4 another picture just as it is
+#   | 5 the colour through sums: one cell for each pixel; the sum of a row's cells so far,
+#   without its sign and divided by 512, is the strength there; the cells become 0
+#   | 6 the same, but writes the strengths as bytes; places and rows of `to` then count bytes.
+# Mixing: a * b / 255 is t = a * b + 128, (t + (t >> 8)) >> 8, for each colour of the sum
+# new * a + old * (255 - a). The same numbers everywhere (seed.wat, sdev-vm.c, runtime-arm64.s).
+    .macro paint_mix                # %eax how much 0-255, %edx the colour, at (%r8,%rcx,4)
+    testl %eax, %eax
+    jz 8f
+    cmpl $255, %eax
+    je 7f
+    movl (%r8,%rcx,4), %r15d
+    movl $255, %r14d
+    subl %eax, %r14d
+    movl %edx, %esi
+    andl $0xFF00FF, %esi
+    imull %eax, %esi
+    movl %r15d, %edi
+    andl $0xFF00FF, %edi
+    imull %r14d, %edi
+    leal 0x800080(%rsi,%rdi), %esi
+    movl %esi, %edi
+    shrl $8, %edi
+    andl $0xFF00FF, %edi
+    addl %edi, %esi
+    shrl $8, %esi
+    andl $0xFF00FF, %esi
+    movzbl %dh, %edi
+    imull %eax, %edi
+    shrl $8, %r15d
+    andl $255, %r15d
+    imull %r14d, %r15d
+    leal 128(%rdi,%r15), %edi
+    movl %edi, %r15d
+    shrl $8, %r15d
+    addl %r15d, %edi
+    andl $0xFF00, %edi
+    leal (%rsi,%rdi), %esi
+    orl $0xFF000000, %esi
+    movl %esi, (%r8,%rcx,4)
+    jmp 8f
+7:  movl %edx, %esi
+    orl $0xFF000000, %esi
+    movl %esi, (%r8,%rcx,4)
+8:
+    .endm
+    .macro paint_part               # %eax = %eax * %ebp / 255
+    imull %ebp, %eax
+    addl $128, %eax
+    movl %eax, %esi
+    shrl $8, %esi
+    addl %esi, %eax
+    shrl $8, %eax
+    .endm
+    .macro paint_next               # the next pixel, the next row
+    incq %rcx
+    cmpq %r10, %rcx
+    jl 2b
+    addq %r9, %r8
+    addq %r13, %r12
+    decq %r11
+    jnz 1b
+    jmp .Lpaint_ok
+    .endm
+    .globl sdev_paint
+sdev_paint:
+    movq 32(%rsi), %r10             # how wide
+    movq 40(%rsi), %r11             # how many rows
+    testq %r10, %r10
+    jle .Lpaint_none
+    testq %r11, %r11
+    jle .Lpaint_none
+    pushq %rbx
+    pushq %rbp
+    pushq %r12
+    pushq %r13
+    pushq %r14
+    pushq %r15
+    movq 16(%rsi), %rax
+    movq 24(%rsi), %r9
+    movq 8(%rsi), %r8
+    cmpq $6, %rdi
+    je 1f
+    shlq $2, %rax
+    shlq $2, %r9
+1:  leaq 8(%r8,%rax), %r8           # to
+    movl 48(%rsi), %edx             # the colour
+    movl 56(%rsi), %ebp
+    andl $255, %ebp                 # its strength
+    movq 64(%rsi), %r12
+    movq 72(%rsi), %rax
+    movq 80(%rsi), %r13
+    movl $2, %ecx
+    cmpq $2, %rdi
+    jne 1f
+    xorl %ecx, %ecx
+1:  cmpq $5, %rdi
+    jl 1f
+    movl $3, %ecx
+1:  shlq %cl, %rax
+    shlq %cl, %r13
+    leaq 8(%r12,%rax), %r12         # from
+    cmpq $2, %rdi
+    je .Lpaint_mask
+    cmpq $3, %rdi
+    je .Lpaint_over
+    cmpq $4, %rdi
+    je .Lpaint_copy
+    cmpq $5, %rdi
+    je .Lpaint_sums
+    cmpq $6, %rdi
+    je .Lpaint_bytes
+    cmpl $255, %ebp
+    jne 1f
+    orl $0xFF000000, %edx
+    movd %edx, %xmm0
+    pshufd $0, %xmm0, %xmm0
+    movq %r10, %rbx
+    andq $-4, %rbx
+5:  xorq %rcx, %rcx
+3:  cmpq %rbx, %rcx
+    jge 4f
+    movups %xmm0, (%r8,%rcx,4)
+    addq $4, %rcx
+    jmp 3b
+4:  cmpq %r10, %rcx
+    jge 6f
+    movl %edx, (%r8,%rcx,4)
+    incq %rcx
+    jmp 4b
+6:  addq %r9, %r8
+    decq %r11
+    jnz 5b
+    jmp .Lpaint_ok
+1:  xorq %rcx, %rcx
+2:  movl %ebp, %eax
+    paint_mix
+    paint_next
+.Lpaint_mask:
+1:  xorq %rcx, %rcx
+2:  movzbl (%r12,%rcx), %eax
+    testl %eax, %eax
+    jz 8f
+    paint_part
+    paint_mix
+    paint_next
+.Lpaint_over:
+1:  xorq %rcx, %rcx
+2:  movl (%r12,%rcx,4), %edx
+    movl %edx, %eax
+    shrl $24, %eax
+    paint_part
+    paint_mix
+    paint_next
+.Lpaint_copy:
+1:  xorq %rcx, %rcx
+2:  movl (%r12,%rcx,4), %edx
+    movl %edx, (%r8,%rcx,4)
+    paint_next
+    .macro paint_sum
+    addl (%r12,%rcx,8), %ebx
+    movq $0, (%r12,%rcx,8)
+    movl %ebx, %eax
+    negl %eax
+    cmovsl %ebx, %eax
+    shrl $9, %eax
+    cmpl $255, %eax
+    jbe 3f
+    movl $255, %eax
+3:
+    .endm
+.Lpaint_sums:
+1:  xorq %rcx, %rcx
+    xorl %ebx, %ebx
+2:  paint_sum
+    paint_part
+    paint_mix
+    paint_next
+.Lpaint_bytes:
+1:  xorq %rcx, %rcx
+    xorl %ebx, %ebx
+2:  paint_sum
+    movb %al, (%r8,%rcx)
+    paint_next
+.Lpaint_ok:
+    popq %r15
+    popq %r14
+    popq %r13
+    popq %r12
+    popq %rbp
+    popq %rbx
+.Lpaint_none:
+    xorq %rax, %rax
+    ret
+
+# ---- sdev_lanes(what, job) -> 0 ----
+# Calculates with whole lists (lang/stdlib/v2/vector.sdev, the only user, checks the places).
+# job is a list: [n | to, its first place | a, its first place | b, its first place | k, a
+# list of one number]. what: 1 a + b, 2 a - b, 3 a * b, 4 a / b, 5 the lower, 6 the higher,
+# 7 a + k, 8 a * k, 9 a + b * k, 10 k everywhere; into one place: 16 the sum of a, 17 of
+# a * b, 18 the lowest, 19 the highest. 32 more: whole numbers.
+#
+# Sums of decimals depend on the order. Everywhere (seed.wat, sdev-vm.c, runtime-arm64.s)
+# it is this one: eight sums s0 … s7, where item i goes to s(i % 8); then ti = si + s(i+4),
+# (t0 + t2) + (t1 + t3); then the items left over, one after the other. The lowest and the
+# highest go the same way, starting from the first eight; x is lower than y only if x < y.
+# With AVX2 four decimals go at a time, otherwise two.
+    .globl sdev_lanes
+sdev_lanes:
+    movq 8(%rsi), %rcx              # n
+    movq 16(%rsi), %rdx
+    movq 24(%rsi), %rax
+    leaq 8(%rdx,%rax,8), %rdx       # to
+    movq 32(%rsi), %r8
+    movq 40(%rsi), %rax
+    leaq 8(%r8,%rax,8), %r8         # a
+    movq 48(%rsi), %r9
+    movq 56(%rsi), %rax
+    leaq 8(%r9,%rax,8), %r9         # b
+    movq 64(%rsi), %rax
+    testq %rax, %rax
+    jz 1f
+    movq 8(%rax), %rsi              # k
+    movq %rsi, %xmm4
+    unpcklpd %xmm4, %xmm4
+1:  movl sdev_wide(%rip), %eax
+    testl %eax, %eax
+    jz .Llanes_ask
+.Llanes_go:
+    leaq .Llanes_two(%rip), %r10
+    cmpl $2, %eax
+    jne 1f
+    leaq .Llanes_four(%rip), %r10
+1:  andq $63, %rdi
+    movslq (%r10,%rdi,4), %rax
+    addq %r10, %rax
+    xorq %r11, %r11
+    jmp *%rax
+.Llanes_ask:                        # has this processor AVX2, and does the system save it?
+    pushq %rbx
+    pushq %rcx
+    pushq %rdx
+    xorl %eax, %eax
+    cpuid
+    movl $1, %r10d
+    cmpl $7, %eax
+    jb 1f
+    movl $1, %eax
+    xorl %ecx, %ecx
+    cpuid
+    andl $0x18000000, %ecx
+    cmpl $0x18000000, %ecx
+    jne 1f
+    xorl %ecx, %ecx
+    xgetbv
+    andl $6, %eax
+    cmpl $6, %eax
+    jne 1f
+    movl $7, %eax
+    xorl %ecx, %ecx
+    cpuid
+    testl $32, %ebx
+    jz 1f
+    movl $2, %r10d
+1:  movl %r10d, sdev_wide(%rip)
+    popq %rdx
+    popq %rcx
+    popq %rbx
+    movl %r10d, %eax
+    jmp .Llanes_go
+.Llanes_wide_ok:
+    vzeroupper
+.Llanes_ok:
+    xorq %rax, %rax
+.Llanes_none:
+    ret
+
+# d = a op b; what is left over goes through the low half of a register
+    .macro lanes_pair name, op
+.Ltwo_\name:
+    movq %rcx, %rax
+    andq $-4, %rax
+1:  cmpq %rax, %r11
+    jge 2f
+    movupd (%r8,%r11,8), %xmm0
+    movupd 16(%r8,%r11,8), %xmm1
+    movupd (%r9,%r11,8), %xmm2
+    movupd 16(%r9,%r11,8), %xmm3
+    \op %xmm2, %xmm0
+    \op %xmm3, %xmm1
+    movupd %xmm0, (%rdx,%r11,8)
+    movupd %xmm1, 16(%rdx,%r11,8)
+    addq $4, %r11
+    jmp 1b
+2:  cmpq %rcx, %r11
+    jge .Llanes_ok
+    movsd (%r8,%r11,8), %xmm0
+    movsd (%r9,%r11,8), %xmm2
+    \op %xmm2, %xmm0
+    movsd %xmm0, (%rdx,%r11,8)
+    incq %r11
+    jmp 2b
+.Lfour_\name:
+    movq %rcx, %rax
+    andq $-8, %rax
+1:  cmpq %rax, %r11
+    jge 2f
+    vmovupd (%r8,%r11,8), %ymm0
+    vmovupd 32(%r8,%r11,8), %ymm1
+    v\op (%r9,%r11,8), %ymm0, %ymm0
+    v\op 32(%r9,%r11,8), %ymm1, %ymm1
+    vmovupd %ymm0, (%rdx,%r11,8)
+    vmovupd %ymm1, 32(%rdx,%r11,8)
+    addq $8, %r11
+    jmp 1b
+2:  cmpq %rcx, %r11
+    jge .Llanes_wide_ok
+    vmovsd (%r8,%r11,8), %xmm0
+    vmovsd (%r9,%r11,8), %xmm2
+    v\op %xmm2, %xmm0, %xmm0
+    vmovsd %xmm0, (%rdx,%r11,8)
+    incq %r11
+    jmp 2b
+    .endm
+
+# d = a op k
+    .macro lanes_each name, op
+.Ltwo_\name:
+    movq %rcx, %rax
+    andq $-4, %rax
+1:  cmpq %rax, %r11
+    jge 2f
+    movupd (%r8,%r11,8), %xmm0
+    movupd 16(%r8,%r11,8), %xmm1
+    \op %xmm4, %xmm0
+    \op %xmm4, %xmm1
+    movupd %xmm0, (%rdx,%r11,8)
+    movupd %xmm1, 16(%rdx,%r11,8)
+    addq $4, %r11
+    jmp 1b
+2:  cmpq %rcx, %r11
+    jge .Llanes_ok
+    movsd (%r8,%r11,8), %xmm0
+    \op %xmm4, %xmm0
+    movsd %xmm0, (%rdx,%r11,8)
+    incq %r11
+    jmp 2b
+.Lfour_\name:
+    vbroadcastsd %xmm4, %ymm4
+    movq %rcx, %rax
+    andq $-8, %rax
+1:  cmpq %rax, %r11
+    jge 2f
+    v\op (%r8,%r11,8), %ymm4, %ymm0
+    v\op 32(%r8,%r11,8), %ymm4, %ymm1
+    vmovupd %ymm0, (%rdx,%r11,8)
+    vmovupd %ymm1, 32(%rdx,%r11,8)
+    addq $8, %r11
+    jmp 1b
+2:  cmpq %rcx, %r11
+    jge .Llanes_wide_ok
+    vmovsd (%r8,%r11,8), %xmm0
+    v\op %xmm0, %xmm4, %xmm0
+    vmovsd %xmm0, (%rdx,%r11,8)
+    incq %r11
+    jmp 2b
+    .endm
+
+# the four pairs of sums become one; then what is left over
+    .macro lanes_finish op, one
+    \op %xmm2, %xmm0
+    \op %xmm3, %xmm1
+    \op %xmm1, %xmm0
+    movapd %xmm0, %xmm1
+    unpckhpd %xmm1, %xmm1
+    \one %xmm1, %xmm0
+    .endm
+    .macro lanes_finish_wide op, one
+    v\op %ymm1, %ymm0, %ymm0
+    vextractf128 $1, %ymm0, %xmm1
+    v\op %xmm1, %xmm0, %xmm0
+    vunpckhpd %xmm0, %xmm0, %xmm1
+    v\one %xmm1, %xmm0, %xmm0
+    vzeroupper
+    .endm
+
+    lanes_pair plus, addpd
+    lanes_pair minus, subpd
+    lanes_pair times, mulpd
+    lanes_pair over, divpd
+    lanes_pair lower, minpd
+    lanes_pair higher, maxpd
+    lanes_pair iplus, paddq
+    lanes_pair iminus, psubq
+    lanes_each plus_k, addpd
+    lanes_each times_k, mulpd
+    lanes_each iplus_k, paddq
+
+.Ltwo_plus_times:                   # d = a + b * k
+.Lfour_plus_times:
+    cmpl $2, sdev_wide(%rip)
+    je 3f
+    movq %rcx, %rax
+    andq $-4, %rax
+1:  cmpq %rax, %r11
+    jge 2f
+    movupd (%r9,%r11,8), %xmm0
+    movupd 16(%r9,%r11,8), %xmm1
+    movupd (%r8,%r11,8), %xmm2
+    movupd 16(%r8,%r11,8), %xmm3
+    mulpd %xmm4, %xmm0
+    mulpd %xmm4, %xmm1
+    addpd %xmm2, %xmm0
+    addpd %xmm3, %xmm1
+    movupd %xmm0, (%rdx,%r11,8)
+    movupd %xmm1, 16(%rdx,%r11,8)
+    addq $4, %r11
+    jmp 1b
+2:  cmpq %rcx, %r11
+    jge .Llanes_ok
+    movsd (%r9,%r11,8), %xmm0
+    mulsd %xmm4, %xmm0
+    addsd (%r8,%r11,8), %xmm0
+    movsd %xmm0, (%rdx,%r11,8)
+    incq %r11
+    jmp 2b
+3:  vbroadcastsd %xmm4, %ymm4
+    movq %rcx, %rax
+    andq $-8, %rax
+4:  cmpq %rax, %r11
+    jge 5f
+    vmulpd (%r9,%r11,8), %ymm4, %ymm0
+    vmulpd 32(%r9,%r11,8), %ymm4, %ymm1
+    vaddpd (%r8,%r11,8), %ymm0, %ymm0
+    vaddpd 32(%r8,%r11,8), %ymm1, %ymm1
+    vmovupd %ymm0, (%rdx,%r11,8)
+    vmovupd %ymm1, 32(%rdx,%r11,8)
+    addq $8, %r11
+    jmp 4b
+5:  vzeroupper
+    jmp 2b
+
+.Llanes_fill:                       # d = k
+    movq %rcx, %rax
+    andq $-2, %rax
+1:  cmpq %rax, %r11
+    jge 2f
+    movupd %xmm4, (%rdx,%r11,8)
+    addq $2, %r11
+    jmp 1b
+2:  cmpq %rcx, %r11
+    jge .Llanes_ok
+    movsd %xmm4, (%rdx,%r11,8)
+    jmp .Llanes_ok
+
+    .macro lanes_sum name, op, one, dot
+.Ltwo_\name:
+    xorpd %xmm0, %xmm0
+    xorpd %xmm1, %xmm1
+    xorpd %xmm2, %xmm2
+    xorpd %xmm3, %xmm3
+    movq %rcx, %rax
+    andq $-8, %rax
+1:  cmpq %rax, %r11
+    jge 2f
+    .irp part, 0, 1, 2, 3
+    movupd 16*\part(%r8,%r11,8), %xmm5
+    .if \dot
+    movupd 16*\part(%r9,%r11,8), %xmm6
+    mulpd %xmm6, %xmm5
+    .endif
+    \op %xmm5, %xmm\part
+    .endr
+    addq $8, %r11
+    jmp 1b
+2:  lanes_finish \op, \one
+3:  cmpq %rcx, %r11
+    jge 4f
+    movsd (%r8,%r11,8), %xmm5
+    .if \dot
+    mulsd (%r9,%r11,8), %xmm5
+    .endif
+    \one %xmm5, %xmm0
+    incq %r11
+    jmp 3b
+4:  movsd %xmm0, (%rdx)
+    jmp .Llanes_ok
+.Lfour_\name:
+    vxorpd %ymm0, %ymm0, %ymm0
+    vxorpd %ymm1, %ymm1, %ymm1
+    movq %rcx, %rax
+    andq $-8, %rax
+1:  cmpq %rax, %r11
+    jge 2f
+    .irp part, 0, 1
+    .if \dot
+    vmovupd 32*\part(%r8,%r11,8), %ymm5
+    vmulpd 32*\part(%r9,%r11,8), %ymm5, %ymm5
+    v\op %ymm5, %ymm\part, %ymm\part
+    .else
+    v\op 32*\part(%r8,%r11,8), %ymm\part, %ymm\part
+    .endif
+    .endr
+    addq $8, %r11
+    jmp 1b
+2:  lanes_finish_wide \op, \one
+    jmp 3b
+    .endm
+    lanes_sum sum, addpd, addsd, 0
+    lanes_sum dot, addpd, addsd, 1
+    lanes_sum isum, paddq, paddq, 0
+
+    .macro lanes_most name, op, one     # the lowest or the highest; there is at least one
+.Llanes_\name:
+    movsd (%r8), %xmm0
+    movl $1, %r11d
+    movq %rcx, %rax
+    andq $-8, %rax
+    jz 3f
+    movupd (%r8), %xmm0
+    movupd 16(%r8), %xmm1
+    movupd 32(%r8), %xmm2
+    movupd 48(%r8), %xmm3
+    movl $8, %r11d
+1:  cmpq %rax, %r11
+    jge 2f
+    .irp part, 0, 1, 2, 3
+    movupd 16*\part(%r8,%r11,8), %xmm5
+    \op %xmm\part, %xmm5
+    movapd %xmm5, %xmm\part
+    .endr
+    addq $8, %r11
+    jmp 1b
+2:  lanes_finish \op, \one
+3:  cmpq %rcx, %r11
+    jge 4f
+    movsd (%r8,%r11,8), %xmm5
+    \one %xmm0, %xmm5
+    movapd %xmm5, %xmm0
+    incq %r11
+    jmp 3b
+4:  movsd %xmm0, (%rdx)
+    jmp .Llanes_ok
+    .endm
+    lanes_most lowest, minpd, minsd
+    lanes_most highest, maxpd, maxsd
+
+# whole numbers, where the processor has nothing for several at once
+    .macro lanes_whole name, second, how:vararg
+.Llanes_\name:
+1:  cmpq %rcx, %r11
+    jge .Llanes_ok
+    movq (%r8,%r11,8), %rax
+    movq \second, %r10
+    \how
+    movq %rax, (%rdx,%r11,8)
+    incq %r11
+    jmp 1b
+    .endm
+    .macro lanes_pick jump
+    cmpq %r10, %rax
+    \jump %r10, %rax
+    .endm
+    lanes_whole itimes, "(%r9,%r11,8)", imulq %r10, %rax
+    lanes_whole itimes_k, %rsi, imulq %r10, %rax
+    lanes_whole ilower, "(%r9,%r11,8)", lanes_pick cmovgq
+    lanes_whole ihigher, "(%r9,%r11,8)", lanes_pick cmovlq
+.Llanes_iplus_times:
+1:  cmpq %rcx, %r11
+    jge .Llanes_ok
+    movq (%r9,%r11,8), %rax
+    imulq %rsi, %rax
+    addq (%r8,%r11,8), %rax
+    movq %rax, (%rdx,%r11,8)
+    incq %r11
+    jmp 1b
+.Llanes_iover:                      # by 0 it is 0, as everywhere
+    movq %rdx, %rsi
+1:  cmpq %rcx, %r11
+    jge .Llanes_ok
+    movq (%r8,%r11,8), %rax
+    movq (%r9,%r11,8), %r10
+    leaq 1(%r10), %rdi
+    cmpq $1, %rdi
+    jbe 2f
+    cqto
+    idivq %r10
+    jmp 3f
+2:  negq %rax                       # by -1; the processor would stop at the lowest number
+    testq %r10, %r10
+    cmovzq %r10, %rax
+3:  movq %rax, (%rsi,%r11,8)
+    incq %r11
+    jmp 1b
+.Llanes_idot:
+    xorq %rsi, %rsi
+1:  cmpq %rcx, %r11
+    jge 2f
+    movq (%r8,%r11,8), %rax
+    imulq (%r9,%r11,8), %rax
+    addq %rax, %rsi
+    incq %r11
+    jmp 1b
+2:  movq %rsi, (%rdx)
+    jmp .Llanes_ok
+    .macro lanes_imost name, jump
+.Llanes_\name:
+    movq (%r8), %rax
+1:  incq %r11
+    cmpq %rcx, %r11
+    jge 2f
+    movq (%r8,%r11,8), %r10
+    cmpq %r10, %rax
+    \jump %r10, %rax
+    jmp 1b
+2:  movq %rax, (%rdx)
+    jmp .Llanes_ok
+    .endm
+    lanes_imost ilowest, cmovgq
+    lanes_imost ihighest, cmovlq
+
+    .section .rodata
+    .align 4
+    .irp many, two, four
+.Llanes_\many:
+    .irp to, .Llanes_none, .L\many\()_plus, .L\many\()_minus, .L\many\()_times, .L\many\()_over, .L\many\()_lower, .L\many\()_higher, .L\many\()_plus_k, .L\many\()_times_k, .L\many\()_plus_times, .Llanes_fill, .Llanes_none, .Llanes_none, .Llanes_none, .Llanes_none, .Llanes_none, .L\many\()_sum, .L\many\()_dot, .Llanes_lowest, .Llanes_highest
+    .long \to - .Llanes_\many
+    .endr
+    .rept 12
+    .long .Llanes_none - .Llanes_\many
+    .endr
+    .irp to, .Llanes_none, .L\many\()_iplus, .L\many\()_iminus, .Llanes_itimes, .Llanes_iover, .Llanes_ilower, .Llanes_ihigher, .L\many\()_iplus_k, .Llanes_itimes_k, .Llanes_iplus_times, .Llanes_fill, .Llanes_none, .Llanes_none, .Llanes_none, .Llanes_none, .Llanes_none, .L\many\()_isum, .Llanes_idot, .Llanes_ilowest, .Llanes_ihighest
+    .long \to - .Llanes_\many
+    .endr
+    .rept 12
+    .long .Llanes_none - .Llanes_\many
+    .endr
+    .endr
+    .text
+
 # ---- sdev_str_eq(a, b) -> 0/1 ----
     .globl sdev_str_eq
 sdev_str_eq:
@@ -319,14 +1514,8 @@ sdev_str_eq:
 # ---- sdev_index_of(hay, needle) -> index or -1 ----
     .globl sdev_index_of
 sdev_index_of:
-    testq %rdi, %rdi
-    jnz .Lidx_rdi_ok
-    leaq .Lstr_empty(%rip), %rdi
-.Lidx_rdi_ok:
-    testq %rsi, %rsi
-    jnz .Lidx_rsi_ok
-    leaq .Lstr_empty(%rip), %rsi
-.Lidx_rsi_ok:
+    TEXT %rdi
+    TEXT %rsi
     pushq %rbx
     movq (%rdi), %r10
     movq (%rsi), %r11
@@ -371,10 +1560,7 @@ sdev_contains:
 # ---- sdev_substr(s, start, len) -> ptr ----
     .globl sdev_substr
 sdev_substr:
-    testq %rdi, %rdi
-    jnz .Lsub_rdi_ok
-    leaq .Lstr_empty(%rip), %rdi
-.Lsub_rdi_ok:
+    TEXT %rdi
     pushq %rbp
     movq %rsp, %rbp
     pushq %rbx
@@ -399,23 +1585,18 @@ sdev_substr:
     cmpq %rax, %r14
     jle 4f
     movq %rax, %r14
-4:  leaq 8(%r14), %rdi
+4:  movq %r12, %rax                 # all of it: texts never change, so the same one will do
+    cmpq %rbx, %r14
+    je 6f
+    leaq 8(%r14), %rdi
     call sdev_alloc
     movq %r14, (%rax)
-    pushq %rax
     leaq 8(%rax), %rdi
     leaq 8(%r12), %rsi
     addq %r13, %rsi
     movq %r14, %rcx
-    testq %rcx, %rcx
-    jz 6f
-5:  movb (%rsi), %dl
-    movb %dl, (%rdi)
-    incq %rsi
-    incq %rdi
-    decq %rcx
-    jnz 5b
-6:  popq %rax
+    rep movsb
+6:
     popq %r14
     popq %r13
     popq %r12
@@ -426,6 +1607,7 @@ sdev_substr:
 # ---- sdev_upper(s) / sdev_lower(s) ----
     .globl sdev_upper
 sdev_upper:
+    TEXT %rdi
     pushq %rbp
     movq %rsp, %rbp
     pushq %r12
@@ -458,6 +1640,7 @@ sdev_upper:
 
     .globl sdev_lower
 sdev_lower:
+    TEXT %rdi
     pushq %rbp
     movq %rsp, %rbp
     pushq %r12
@@ -491,6 +1674,7 @@ sdev_lower:
 # ---- sdev_trim(s) -> ptr ----
     .globl sdev_trim
 sdev_trim:
+    TEXT %rdi
     pushq %rbp
     movq %rsp, %rbp
     pushq %r12
@@ -525,67 +1709,22 @@ sdev_trim:
 # ---- sdev_replace(s, from, to) -> ptr ----
     .globl sdev_replace
 sdev_replace:
+    TEXT %rdi
+    TEXT %rsi
+    movq %rdi, %rax
+    cmpq $0, (%rsi)
+    je 1f
     pushq %rbp
     movq %rsp, %rbp
-    pushq %rbx
-    pushq %r12
-    pushq %r13
-    pushq %r14
-    pushq %r15
-    movq %rdi, %r12
-    movq %rsi, %r13
-    movq %rdx, %r14
-    call sdev_empty
-    movq %rax, %r15
-    xorq %rbx, %rbx
-    cmpq $0, (%r13)
-    je 9f
-1:  movq (%r12), %rdx
-    subq %rbx, %rdx
-    movq %r12, %rdi
-    movq %rbx, %rsi
-    call sdev_substr
-    pushq %rax
-    movq %rax, %rdi
-    movq %r13, %rsi
-    call sdev_index_of
-    testq %rax, %rax
-    js 8f
-    movq %rax, %rcx
-    movq (%rsp), %rdi
-    xorq %rsi, %rsi
-    movq %rcx, %rdx
-    pushq %rcx
-    call sdev_substr
-    movq %r15, %rdi
-    movq %rax, %rsi
-    call sdev_concat
-    movq %rax, %r15
-    movq %r15, %rdi
-    movq %r14, %rsi
-    call sdev_concat
-    movq %rax, %r15
-    popq %rcx
-    popq %rdx
-    addq %rcx, %rbx
-    addq (%r13), %rbx
-    jmp 1b
-8:  popq %rsi
-    movq %r15, %rdi
-    call sdev_concat
-    movq %rax, %r15
-    jmp 10f
-9:  movq %r12, %r15
-10: movq %r15, %rax
-    popq %r15
-    popq %r14
-    popq %r13
-    popq %r12
-    popq %rbx
+    pushq %rdx
+    call sdev_split
+    popq %rsi
     popq %rbp
-    ret
+    movq %rax, %rdi
+    jmp sdev_join
+1:  ret
 
-# ---- sdev_split(s, sep) -> list of strings ----
+# ---- sdev_split(s, sep) -> list of strings ---- (an empty sep: byte by byte)
     .globl sdev_split
 sdev_split:
     pushq %rbp
@@ -595,6 +1734,8 @@ sdev_split:
     pushq %r13
     pushq %r14
     pushq %r15
+    TEXT %rdi
+    TEXT %rsi
     movq %rdi, %r12
     movq %rsi, %r13
     movq (%r12), %rdi
@@ -602,40 +1743,56 @@ sdev_split:
     shlq $3, %rdi
     call sdev_alloc
     movq %rax, %r15
-    xorq %rbx, %rbx
-    xorq %r14, %r14
+    xorq %rbx, %rbx                 # where the piece begins
+    xorq %r14, %r14                 # pieces so far
     cmpq $0, (%r13)
     je 8f
-1:  movq (%r12), %rdx
+1:  movq %rbx, %rcx
+2:  movq (%r12), %rdx
+    subq (%r13), %rdx
+    cmpq %rdx, %rcx
+    jg 7f
+    leaq 8(%r12,%rcx), %rsi
+    leaq 8(%r13), %rdi
+    xorq %r9, %r9
+3:  movzbl (%rsi,%r9), %eax
+    cmpb (%rdi,%r9), %al
+    jne 4f
+    incq %r9
+    cmpq (%r13), %r9
+    jl 3b
+    movq %rcx, %rdx
     subq %rbx, %rdx
+    pushq %rcx
     movq %r12, %rdi
     movq %rbx, %rsi
-    call sdev_substr
-    pushq %rax
-    movq %rax, %rdi
-    movq %r13, %rsi
-    call sdev_index_of
-    testq %rax, %rax
-    js 7f
-    movq %rax, %rcx
-    movq (%rsp), %rdi
-    xorq %rsi, %rsi
-    movq %rcx, %rdx
-    pushq %rcx
     call sdev_substr
     popq %rcx
     movq %rax, 8(%r15,%r14,8)
     incq %r14
-    popq %rdx
-    addq %rcx, %rbx
+    movq %rcx, %rbx
     addq (%r13), %rbx
     jmp 1b
-7:  popq %rsi
-    movq %rsi, 8(%r15,%r14,8)
+4:  incq %rcx
+    jmp 2b
+7:  movq (%r12), %rdx
+    subq %rbx, %rdx
+    movq %r12, %rdi
+    movq %rbx, %rsi
+    call sdev_substr
+    movq %rax, 8(%r15,%r14,8)
     incq %r14
     jmp 9f
-8:  movq %r12, 8(%r15)
-    movq $1, %r14
+8:  cmpq (%r12), %rbx
+    jge 9f
+    movq %r12, %rdi
+    movq %rbx, %rsi
+    movq $1, %rdx
+    call sdev_substr
+    movq %rax, 8(%r15,%rbx,8)
+    incq %rbx
+    movq %rbx, %r14
+    jmp 8b
 9:  movq %r14, (%r15)
     movq %r15, %rax
     popq %r15
@@ -646,7 +1803,46 @@ sdev_split:
     popq %rbp
     ret
 
-# ---- sdev_join(list, sep) -> str ----
+# (%rdi list) -> %rdi: the list for sdev_join. When an item is no text it is
+# another list, which has the text of that item. A number is an empty list.
+.Las_texts:
+    cmpq sdev_heap_low(%rip), %rdi
+    jb 5f
+    cmpq sdev_heap_high(%rip), %rdi
+    jae 5f
+    movq (%rdi), %rdx
+1:  decq %rdx
+    js 4f
+    movq 8(%rdi,%rdx,8), %rax
+    cmpq sdev_heap_low(%rip), %rax
+    jb 2f
+    cmpq sdev_heap_high(%rip), %rax
+    jb 1b
+    jmp 3f
+2:  testq %rax, %rax                # 0 is the empty text
+    jz 1b
+    call .Lown_text
+    jbe 1b
+3:  pushq %rsi
+    pushq %rdi
+    movq (%rdi), %rdi
+    leaq 8(,%rdi,8), %rdi
+    call sdev_alloc
+    popq %rsi
+    movq %rax, %rdi
+    movq (%rsi), %rcx
+    movq %rcx, (%rdi)
+3:  movq (%rsi,%rcx,8), %rax
+    TEXT %rax
+    movq %rax, (%rdi,%rcx,8)
+    decq %rcx
+    jnz 3b
+    popq %rsi
+4:  ret
+5:  leaq .Lstr_empty(%rip), %rdi
+    ret
+
+# ---- sdev_join(list, sep) -> str ---- (the size first, then one copy)
     .globl sdev_join
 sdev_join:
     pushq %rbp
@@ -654,28 +1850,45 @@ sdev_join:
     pushq %rbx
     pushq %r12
     pushq %r13
-    pushq %r15
+    pushq %r14
+    TEXT %rsi
+    call .Las_texts
     movq %rdi, %r12
     movq %rsi, %r13
-    call sdev_empty
-    movq %rax, %r15
+    xorq %r14, %r14                 # length of the result
     xorq %rbx, %rbx
 1:  cmpq (%r12), %rbx
     jge 3f
     testq %rbx, %rbx
     jz 2f
-    movq %r15, %rdi
-    movq %r13, %rsi
-    call sdev_concat
-    movq %rax, %r15
-2:  movq %r15, %rdi
-    movq 8(%r12,%rbx,8), %rsi
-    call sdev_concat
-    movq %rax, %r15
+    addq (%r13), %r14
+2:  movq 8(%r12,%rbx,8), %rsi
     incq %rbx
+    testq %rsi, %rsi
+    jz 1b
+    addq (%rsi), %r14
     jmp 1b
-3:  movq %r15, %rax
-    popq %r15
+3:  leaq 8(%r14), %rdi
+    call sdev_alloc
+    movq %r14, (%rax)
+    leaq 8(%rax), %rdi
+    xorq %rbx, %rbx
+4:  cmpq (%r12), %rbx
+    jge 6f
+    testq %rbx, %rbx
+    jz 5f
+    movq (%r13), %rcx
+    leaq 8(%r13), %rsi
+    rep movsb
+5:  movq 8(%r12,%rbx,8), %rsi
+    incq %rbx
+    testq %rsi, %rsi
+    jz 4b
+    movq (%rsi), %rcx
+    addq $8, %rsi
+    rep movsb
+    jmp 4b
+6:  popq %r14
     popq %r13
     popq %r12
     popq %rbx
@@ -750,6 +1963,7 @@ sdev_tfind:
 # ---- sdev_tset(t, k, v) -> t ----
     .globl sdev_tset
 sdev_tset:
+    TEXT %rsi
     pushq %rbp
     movq %rsp, %rbp
     pushq %rbx
@@ -800,6 +2014,7 @@ sdev_tset:
 # ---- sdev_tget(t, k) -> value (0 when absent) ----
     .globl sdev_tget
 sdev_tget:
+    TEXT %rsi
     pushq %rbp
     movq %rsp, %rbp
     pushq %r12
@@ -819,6 +2034,7 @@ sdev_tget:
 # ---- sdev_thas(t, k) -> 0/1 ----
     .globl sdev_thas
 sdev_thas:
+    TEXT %rsi
     pushq %rbp
     movq %rsp, %rbp
     call sdev_tfind
@@ -899,13 +2115,71 @@ sdev_tvals:
     .section .rodata
     .align 8
 .LFhalf:  .double 0.5
-.LF1:     .double 1.0
-.LF10:    .double 10.0
-.LF1e6:   .double 1000000.0
 .LF2p32:  .double 4294967296.0
     .text
 
-# ---- sdev_str_float(bits) -> string, 1..6 fraction digits ----
+# ---- sdev_str_float(bits) -> string ----
+#
+# A decimal as `say` prints it everywhere else: the shortest digits that read
+# back as the same double, the nearest to it when several do, set out as
+# JavaScript does. `sdev_str_float` in runtime-arm64.c is the same in C and
+# has the explanations. Whole numbers of n words, side by side:
+#   %rbx r   then m, p     %r12 s   then zero     %r13 n
+#   %r14 point             %r15 how many digits
+#   0(%rsp) the text   32 digits   56 bits   64 reach   72 low   80 numbers
+.Lsf_times10:                       # (%rdi a, %rsi count): a *= 10
+    xorl %ecx, %ecx
+    movl $10, %r8d
+1:  movq (%rdi), %rax
+    mulq %r8
+    addq %rcx, %rax
+    adcq $0, %rdx
+    movq %rax, (%rdi)
+    movq %rdx, %rcx
+    addq $8, %rdi
+    decq %rsi
+    jnz 1b
+    ret
+
+.Lsf_grow:                          # r, m and p *= 10
+    movq %rbx, %rdi
+    leaq (%r13,%r13,2), %rsi
+    jmp .Lsf_times10
+
+.Lsf_room:                          # the sign of r + p - s
+    movq %r13, %rsi
+    shlq $4, %rsi
+    addq %rbx, %rsi
+    movq %rbx, %rdi
+    movq %r12, %rdx
+.Lsf_weigh:                         # (%rdi a, %rsi b, %rdx c): sign of a + b - c
+    movq %rdx, %r11
+    xorl %r8d, %r8d
+    xorl %r9d, %r9d                 # carry: -1, 0 or 1
+    xorl %r10d, %r10d               # any bit left over
+1:  xorl %ecx, %ecx
+    movq (%rdi,%r8,8), %rax
+    addq (%rsi,%r8,8), %rax
+    adcq $0, %rcx
+    subq (%r11,%r8,8), %rax
+    sbbq $0, %rcx
+    movq %r9, %rdx
+    sarq $63, %rdx
+    addq %r9, %rax
+    adcq %rdx, %rcx
+    orq %rax, %r10
+    movq %rcx, %r9
+    incq %r8
+    cmpq %r13, %r8
+    jb 1b
+    movq %r9, %rax
+    testq %rax, %rax
+    js 2f
+    orq %r10, %rax
+    setne %al
+    movzbl %al, %eax
+2:  ret
+
     .globl sdev_str_float
 sdev_str_float:
     pushq %rbp
@@ -915,75 +2189,231 @@ sdev_str_float:
     pushq %r13
     pushq %r14
     pushq %r15
-    subq $32, %rsp
-    movq %rdi, %xmm0
-    xorq %r12, %r12
-    xorpd %xmm1, %xmm1
-    ucomisd %xmm0, %xmm1        # flags: 0 ? x
+    subq $808, %rsp
+    movq %rdi, 56(%rsp)
+    movabsq $0xFFFFFFFFFFFFF, %rax
+    andq %rdi, %rax                 # fraction
+    movq %rdi, %rcx
+    shrq $52, %rcx
+    andl $2047, %ecx                # exponent
+    cmpl $2047, %ecx
+    je .Lsf_not_finite
+    movq %rax, %rdx
+    orq %rcx, %rdx
+    jz .Lsf_zero
+    xorl %r9d, %r9d                 # wide: a power of two
+    testq %rax, %rax
+    jnz 1f
+    cmpl $1, %ecx
     jbe 1f
-    movq $1, %r12
-    subsd %xmm0, %xmm1
-    movapd %xmm1, %xmm0
-1:  cvttsd2si %xmm0, %rbx       # integer part
-    cvtsi2sdq %rbx, %xmm2
-    subsd %xmm2, %xmm0          # fraction
-    mulsd .LF1e6(%rip), %xmm0
-    addsd .LFhalf(%rip), %xmm0
-    cvttsd2si %xmm0, %r13
-    cmpq $1000000, %r13
-    jl 3f
-    xorq %r13, %r13
-    incq %rbx
-3:  movq %r13, %rax
-    movq $5, %rcx
-    movq $10, %r8
-4:  xorq %rdx, %rdx
-    divq %r8
-    addb $'0', %dl
-    movb %dl, (%rsp,%rcx,1)
-    decq %rcx
-    jns 4b
-    movq $6, %r14
-5:  cmpq $1, %r14
-    jle 6f
-    movq %r14, %rcx
-    decq %rcx
-    cmpb $'0', (%rsp,%rcx,1)
-    jne 6f
-    decq %r14
-    jmp 5b
-6:  leaq 9(%r14), %rdi
-    call sdev_alloc
-    movq %rax, %r15
-    movq %r14, %rcx
-    incq %rcx
-    movq %rcx, (%r15)
-    movb $'.', 8(%r15)
-    leaq 9(%r15), %rdi
-    movq %rsp, %rsi
-    movq %r14, %rcx
-7:  movb (%rsi), %dl
-    movb %dl, (%rdi)
-    incq %rsi
-    incq %rdi
-    decq %rcx
-    jnz 7b
+    incl %r9d
+1:  testl %ecx, %ecx
+    jz 2f
+    btsq $52, %rax
+    decl %ecx
+2:  movl %eax, %edx
+    andl $1, %edx
+    movq %rdx, 64(%rsp)
+    xorl %r10d, %r10d               # up
+    xorl %r11d, %r11d               # down
+    subq $1074, %rcx
+    js 3f
+    movq %rcx, %r10
+    jmp 4f
+3:  subq %rcx, %r11
+4:  leaq 128(%r10,%r11), %r13
+    shrq $6, %r13
+    movq %rax, %rdx
+    leaq 80(%rsp), %rbx
     movq %rbx, %rdi
-    call sdev_str_int
-    movq %rax, %rdi
-    movq %r15, %rsi
-    call sdev_concat
-    movq %rax, %r15
-    testq %r12, %r12
-    jz 8f
-    movq $45, %rdi
-    call sdev_chr
-    movq %rax, %rdi
-    movq %r15, %rsi
-    call sdev_concat
-    movq %rax, %r15
-8:  movq %r15, %rax
-    addq $32, %rsp
+    leaq (%r13,%r13,4), %rcx
+    xorl %eax, %eax
+    rep stosq
+    leaq (%r13,%r13,2), %rax
+    leaq (%rbx,%rax,8), %r12
+    leaq 1(%r11,%r9), %rcx
+    btsq %rcx, (%r12)
+    leaq (%rbx,%r13,8), %rax
+    btsq %r10, (%rax)
+    leaq (%rax,%r13,8), %rax
+    leaq (%r10,%r9), %rcx
+    btsq %rcx, (%rax)
+    incq %rcx
+    movq %rcx, %rsi
+    shrq $6, %rsi
+    xorl %eax, %eax
+    shldq %cl, %rdx, %rax
+    shlq %cl, %rdx
+    orq %rdx, (%rbx,%rsi,8)
+    orq %rax, 8(%rbx,%rsi,8)
+
+    xorl %r14d, %r14d               # x = 0.digits * 10^point
+.Lsf_up:
+    call .Lsf_room
+    cmpq 64(%rsp), %rax
+    jl .Lsf_down
+    movq %r12, %rdi
+    movq %r13, %rsi
+    call .Lsf_times10
+    incq %r14
+    jmp .Lsf_up
+.Lsf_down:
+    call .Lsf_grow
+    call .Lsf_room
+    cmpq 64(%rsp), %rax
+    jge .Lsf_digits
+    decq %r14
+    jmp .Lsf_down
+
+.Lsf_digits:
+    xorl %r15d, %r15d
+.Lsf_digit:
+    movb $'0', 32(%rsp,%r15,1)
+1:  movq %rbx, %rdi
+    leaq (%r12,%r13,8), %rsi
+    movq %r12, %rdx
+    call .Lsf_weigh
+    testq %rax, %rax
+    js 3f
+    movq %r13, %rdx                 # r -= s
+    xorl %ecx, %ecx
+2:  movq (%r12,%rcx,8), %rax
+    sbbq %rax, (%rbx,%rcx,8)
+    leaq 1(%rcx), %rcx
+    decq %rdx
+    jnz 2b
+    incb 32(%rsp,%r15,1)
+    jmp 1b
+3:  leaq (%rbx,%r13,8), %rdi
+    leaq (%r12,%r13,8), %rsi
+    movq %rbx, %rdx
+    call .Lsf_weigh
+    xorl %ecx, %ecx
+    cmpq 64(%rsp), %rax
+    setge %cl
+    movq %rcx, 72(%rsp)             # low: the digits so far will do
+    call .Lsf_room
+    cmpq 64(%rsp), %rax
+    jl 5f
+    cmpq $0, 72(%rsp)               # high: with the last one raised they will
+    je 4f
+    movq %rbx, %rdi
+    movq %rbx, %rsi
+    movq %r12, %rdx
+    call .Lsf_weigh
+    testq %rax, %rax
+    js 6f
+    jnz 4f
+    testb $1, 32(%rsp,%r15,1)
+    jz 6f
+4:  incb 32(%rsp,%r15,1)
+    jmp 6f
+5:  incq %r15
+    cmpq $0, 72(%rsp)
+    jne .Lsf_text
+    call .Lsf_grow
+    jmp .Lsf_digit
+6:  incq %r15
+
+.Lsf_text:
+    movq %rsp, %rdi
+    leaq 32(%rsp), %rsi
+    btq $63, 56(%rsp)
+    jnc 1f
+    movb $'-', (%rdi)
+    incq %rdi
+1:  movq %r15, %rcx
+    cmpq $21, %r14
+    jg .Lsf_power
+    cmpq $-5, %r14
+    jl .Lsf_power
+    testq %r14, %r14
+    jg 3f
+    movw $0x2E30, (%rdi)            # "0."
+    addq $2, %rdi
+    movq %r14, %rcx
+    negq %rcx
+    movb $'0', %al
+    rep stosb
+    movq %r15, %rcx
+    rep movsb
+    jmp .Lsf_done
+3:  cmpq %r14, %rcx
+    jg 4f
+    rep movsb                       # a whole number
+    movq %r14, %rcx
+    subq %r15, %rcx
+    movb $'0', %al
+    rep stosb
+    jmp .Lsf_done
+4:  movq %r14, %rcx
+    rep movsb
+    movb $'.', %al
+    stosb
+    movq %r15, %rcx
+    subq %r14, %rcx
+    rep movsb
+    jmp .Lsf_done
+.Lsf_power:
+    movsb
+    decq %rcx
+    jz 5f
+    movb $'.', %al
+    stosb
+    rep movsb
+5:  movw $0x2B65, (%rdi)            # "e+"
+    decq %r14
+    jns 6f
+    movb $'-', 1(%rdi)
+    negq %r14
+6:  addq $2, %rdi
+    movl %r14d, %eax
+    xorl %edx, %edx
+    movl $100, %ecx
+    divl %ecx
+    testl %eax, %eax
+    jz 7f
+    addb $'0', %al
+    stosb
+7:  movl %edx, %eax
+    xorl %edx, %edx
+    movl $10, %ecx
+    divl %ecx
+    cmpq $10, %r14
+    jb 8f
+    addb $'0', %al
+    stosb
+8:  leal 48(%rdx), %eax
+    stosb
+    jmp .Lsf_done
+.Lsf_zero:
+    movb $'0', (%rsp)
+    leaq 1(%rsp), %rdi
+    jmp .Lsf_done
+.Lsf_not_finite:
+    movq %rsp, %rdi
+    testq %rax, %rax
+    jz 1f
+    movl $0x4E614E, (%rdi)          # "NaN"
+    addq $3, %rdi
+    jmp .Lsf_done
+1:  btq $63, 56(%rsp)
+    jnc 2f
+    movb $'-', (%rdi)
+    incq %rdi
+2:  movabsq $0x7974696E69666E49, %rax   # "Infinity"
+    stosq
+.Lsf_done:
+    movq %rdi, %r12
+    subq %rsp, %r12                 # length
+    leaq 8(%r12), %rdi
+    call sdev_alloc
+    movq %r12, (%rax)
+    leaq 8(%rax), %rdi
+    movq %rsp, %rsi
+    movq %r12, %rcx
+    rep movsb
+    addq $808, %rsp
     popq %r15
     popq %r14
     popq %r13
@@ -1130,7 +2560,7 @@ sdev_fpow:
 # ---- sdev_random() -> float in [0, 1) — xorshift32, matching the seed VM ----
     .globl sdev_random
 sdev_random:
-    movl sdev_rng(%rip), %eax
+    movl %fs:24, %eax
     testl %eax, %eax
     jnz 1f
     movl $2463534242, %eax
@@ -1143,7 +2573,7 @@ sdev_random:
     movl %eax, %ecx
     shll $5, %ecx
     xorl %ecx, %eax
-    movl %eax, sdev_rng(%rip)
+    movl %eax, %fs:24
     movl %eax, %ecx
     cvtsi2sdq %rcx, %xmm0
     divsd .LF2p32(%rip), %xmm0
@@ -1151,61 +2581,281 @@ sdev_random:
     ret
 
 # ---- sdev_num(str) -> float bits ----
+# The decimal nearest to a text like " -12.5e3"; vm_s2f in sdev-vm.c has the explanations.
+# Here the words have 64 bits, the lowest of the digits is word 59 of 100, and one step
+# multiplies or divides by up to 10^18.
+# rsi/rdi the text  rbx the lowest word of the digits  r12 behind the highest  r10 the lowest
+# r8 digits  r9 k  r11 a little more  r14 sign  r15 the step
     .globl sdev_num
 sdev_num:
-    movq (%rdi), %rcx
+    TEXT %rdi
+    pushq %rbx
+    pushq %r12
+    pushq %r13
+    pushq %r14
+    pushq %r15
+    subq $800, %rsp
     leaq 8(%rdi), %rsi
-    xorq %r8, %r8
-    xorq %r9, %r9
-    pxor %xmm0, %xmm0
-    testq %rcx, %rcx
-    jz 7f
-    movzbq (%rsi), %rax
-    cmpq $45, %rax
-    jne 1f
-    movq $1, %r9
-    incq %r8
-1:  cmpq %rcx, %r8
-    jge 3f
-    movzbq (%rsi,%r8,1), %rax
-    cmpq $48, %rax
-    jb 3f
-    cmpq $57, %rax
-    ja 3f
-    subq $48, %rax
-    mulsd .LF10(%rip), %xmm0
-    cvtsi2sdq %rax, %xmm1
-    addsd %xmm1, %xmm0
-    incq %r8
+    movq (%rdi), %rdi
+    addq %rsi, %rdi
+    leaq 472(%rsp), %rbx
+    movq %rbx, %r12
+    xorl %r8d, %r8d
+    xorl %r9d, %r9d
+    xorl %r10d, %r10d               # behind the point
+    xorl %r11d, %r11d
+    xorl %r14d, %r14d
+1:  cmpq %rdi, %rsi
+    jae .Lnum_scale
+    movzbl (%rsi), %eax
+    cmpb $32, %al
+    je 2f
+    cmpb $13, %al
+    je 2f
+    cmpb $10, %al
+    je 2f
+    cmpb $9, %al
+    jne 3f
+2:  incq %rsi
     jmp 1b
-3:  cmpq %rcx, %r8
-    jge 6f
-    movzbq (%rsi,%r8,1), %rax
-    cmpq $46, %rax
-    jne 6f
-    incq %r8
-    movsd .LF1(%rip), %xmm4
-4:  cmpq %rcx, %r8
-    jge 6f
-    movzbq (%rsi,%r8,1), %rax
-    cmpq $48, %rax
-    jb 6f
-    cmpq $57, %rax
-    ja 6f
-    subq $48, %rax
-    divsd .LF10(%rip), %xmm4
-    cvtsi2sdq %rax, %xmm1
-    mulsd %xmm4, %xmm1
-    addsd %xmm1, %xmm0
-    incq %r8
-    jmp 4b
-6:  testq %r9, %r9
-    jz 7f
-    pxor %xmm1, %xmm1
-    subsd %xmm0, %xmm1
-    movapd %xmm1, %xmm0
-7:  movq %xmm0, %rax
+3:  cmpb $'+', %al
+    je 4f
+    cmpb $'-', %al
+    jne .Lnum_digit
+    btsq $63, %r14
+4:  incq %rsi
+
+.Lnum_digit:
+    cmpq %rdi, %rsi
+    jae .Lnum_scale
+    movzbl (%rsi), %eax
+    subl $48, %eax
+    cmpl $-2, %eax
+    jne 1f
+    testl %r10d, %r10d
+    jnz .Lnum_scale
+    incl %r10d
+    jmp 3f
+1:  cmpl $9, %eax
+    ja .Lnum_power
+    cmpl $770, %r8d
+    jb 2f
+    orl %eax, %r11d
+    incq %r9
+    subq %r10, %r9
+    jmp 3f
+2:  subq %r10, %r9
+    movl %eax, %ecx
+    orl %r8d, %eax
+    jz 3f                           # a zero in front
+    incl %r8d
+    movl $10, %r15d
+    movq %rbx, %r13
+    call .Lnum_times
+3:  incq %rsi
+    jmp .Lnum_digit
+
+# the words from r13 up to r12 times r15, plus rcx
+.Lnum_times:
+    cmpq %r12, %r13
+    jae 2f
+1:  movq (%r13), %rax
+    mulq %r15
+    addq %rcx, %rax
+    adcq $0, %rdx
+    movq %rax, (%r13)
+    movq %rdx, %rcx
+    addq $8, %r13
+    cmpq %r12, %r13
+    jb 1b
+2:  testq %rcx, %rcx
+    jz 3f
+    movq %rcx, (%r12)
+    addq $8, %r12
+3:  ret
+
+.Lnum_power:
+    cmpl $53, %eax                  # 'e' - 48
+    je 1f
+    cmpl $21, %eax                  # 'E' - 48
+    jne .Lnum_scale
+1:  incq %rsi
+    cmpq %rdi, %rsi
+    jae .Lnum_scale
+    xorl %ecx, %ecx
+    xorl %edx, %edx
+    movzbl (%rsi), %eax
+    cmpb $'+', %al
+    je 2f
+    cmpb $'-', %al
+    jne 3f
+    incl %ecx
+2:  incq %rsi
+3:  cmpq %rdi, %rsi
+    jae 4f
+    movzbl (%rsi), %eax
+    subl $48, %eax
+    cmpl $9, %eax
+    ja 4f
+    incq %rsi
+    cmpl $100000000, %edx
+    jae 3b
+    leal (%rdx,%rdx,4), %edx
+    leal (%rax,%rdx,2), %edx
+    jmp 3b
+4:  testl %ecx, %ecx
+    jz 5f
+    negq %rdx
+5:  addq %rdx, %r9
+
+.Lnum_scale:
+    xorl %eax, %eax
+    testl %r8d, %r8d
+    jz .Lnum_end
+    leaq (%r8,%r9), %rdx
+    cmpq $-324, %rdx
+    jle .Lnum_end
+    cmpq $309, %rdx
+    jg .Lnum_infinite
+    leaq -16(%rbx), %r10
+    testq %r9, %r9
+    jns 1f
+    imulq $-27, %r9, %rax
+    shrq $9, %rax
+    shlq $3, %rax
+    subq %rax, %r10
+1:  movq %r10, %rdi
+    movq %rbx, %rcx
+    subq %r10, %rcx
+    shrq $3, %rcx
+    xorl %eax, %eax
+    rep stosq
+    movabsq $1000000000000000000, %rdi
+.Lnum_ten:
+    movl $1, %r15d
+    testq %r9, %r9
+    jz .Lnum_round
+    js 3f
+1:  imulq $10, %r15
+    decq %r9
+    jz 2f
+    cmpq %rdi, %r15
+    jb 1b
+2:  movq %r10, %r13
+    xorl %ecx, %ecx
+    call .Lnum_times
+    jmp .Lnum_ten
+3:  imulq $10, %r15
+    incq %r9
+    jz 4f
+    cmpq %rdi, %r15
+    jb 3b
+4:  movq %r12, %r13
+    xorl %edx, %edx
+5:  subq $8, %r13
+    movq (%r13), %rax
+    divq %r15
+    movq %rax, (%r13)
+    cmpq %r10, %r13
+    ja 5b
+    orq %rdx, %r11
+    cmpq $0, -8(%r12)
+    jne .Lnum_ten
+    subq $8, %r12
+    jmp .Lnum_ten
+
+.Lnum_round:
+    movq -8(%r12), %rsi             # the top 64 bits
+    movq -16(%r12), %rdx
+    bsrq %rsi, %rcx
+    xorl $63, %ecx
+    shldq %cl, %rdx, %rsi
+    shlq %cl, %rdx
+    orq %rdx, %r11
+    leaq -16(%r12), %r13
+1:  cmpq %r10, %r13
+    jbe 2f
+    subq $8, %r13
+    orq (%r13), %r11
+    jmp 1b
+2:  subq %rbx, %r12
+    leaq 1021(,%r12,8), %rdx        # exponent
+    subq %rcx, %rdx
+    movl $11, %ecx                  # how many bits are too many
+    testq %rdx, %rdx
+    jns 3f
+    subq %rdx, %rcx
+    xorl %edx, %edx
+3:  cmpq $2045, %rdx
+    jg .Lnum_infinite
+    xorl %eax, %eax
+    cmpq $64, %rcx
+    ja .Lnum_end
+    je 4f
+    negl %ecx
+    shldq %cl, %rsi, %rax
+    shlq %cl, %rsi
+4:  shlq $52, %rdx
+    addq %rdx, %rax
+    btcq $63, %rsi
+    jnc .Lnum_end                   # less than half
+    movl %eax, %edx
+    andl $1, %edx
+    orq %r11, %rsi
+    orq %rdx, %rsi
+    jz .Lnum_end                    # half way, and even
+    incq %rax
+    jmp .Lnum_end
+.Lnum_infinite:
+    movabsq $0x7FF0000000000000, %rax
+.Lnum_end:
+    orq %r14, %rax
+    addq $800, %rsp
+    popq %r15
+    popq %r14
+    popq %r13
+    popq %r12
+    popq %rbx
     ret
+
+# ---- sdev_int(str) -> the whole number a text starts with, without point or exponent ----
+    .globl sdev_int
+sdev_int:
+    TEXT %rdi
+    leaq 8(%rdi), %rsi
+    movq (%rdi), %rdi
+    addq %rsi, %rdi
+    xorl %eax, %eax
+    xorl %edx, %edx                 # minus
+1:  cmpq %rdi, %rsi
+    jae 5f
+    movzbl (%rsi), %ecx
+    incq %rsi
+    cmpb $32, %cl
+    je 1b
+    cmpb $13, %cl
+    je 1b
+    cmpb $10, %cl
+    je 1b
+    cmpb $9, %cl
+    je 1b
+    cmpb $'-', %cl
+    jne 3f
+    incl %edx
+2:  cmpq %rdi, %rsi
+    jae 4f
+    movzbl (%rsi), %ecx
+    incq %rsi
+3:  subl $48, %ecx
+    cmpl $9, %ecx
+    ja 4f
+    leaq (%rax,%rax,4), %rax
+    leaq (%rcx,%rax,2), %rax
+    jmp 2b
+4:  testl %edx, %edx
+    jz 5f
+    negq %rax
+5:  ret
 
 # ---- Milestone 6f: error handling ------------------------------------------
 # A handler stack of (handler label, saved %rsp, saved %rbp) triples, pushed
@@ -1216,38 +2866,38 @@ sdev_num:
 # ---- sdev_try_push(handler, rsp, rbp) ----
     .globl sdev_try_push
 sdev_try_push:
-    movq sdev_hdepth(%rip), %rax
-    cmpq $64, %rax
-    jge 1f
-    leaq sdev_hstack(%rip), %rcx
+    movq %fs:56, %rax
+    cmpq $32768, %rax
+    jge sdev_too_deep
+    movq %fs:80, %rcx
     imulq $24, %rax, %r8
     addq %r8, %rcx
     movq %rdi, (%rcx)
     movq %rsi, 8(%rcx)
     movq %rdx, 16(%rcx)
     incq %rax
-    movq %rax, sdev_hdepth(%rip)
-1:  ret
+    movq %rax, %fs:56
+    ret
 
 # ---- sdev_try_pop() ----
     .globl sdev_try_pop
 sdev_try_pop:
-    movq sdev_hdepth(%rip), %rax
+    movq %fs:56, %rax
     testq %rax, %rax
     jle 1f
     decq %rax
-    movq %rax, sdev_hdepth(%rip)
+    movq %rax, %fs:56
 1:  ret
 
 # ---- sdev_throw(msg) ----
     .globl sdev_throw
 sdev_throw:
-    movq sdev_hdepth(%rip), %rax
+    movq %fs:56, %rax
     testq %rax, %rax
     jle 2f
     decq %rax
-    movq %rax, sdev_hdepth(%rip)
-    leaq sdev_hstack(%rip), %rcx
+    movq %rax, %fs:56
+    movq %fs:80, %rcx
     imulq $24, %rax, %r8
     addq %r8, %rcx
     movq %rdi, %rax             # message lands in %rax for the handler
@@ -1260,7 +2910,7 @@ sdev_throw:
     call sdev_concat
     movq %rax, %rdi
     call sdev_say_str
-    movq $60, %rax
+    movq $231, %rax
     movq $1, %rdi
     syscall
 
@@ -1280,6 +2930,7 @@ sdev_throw:
 # ---- sdev_cstr(ptr) -> ptr (NUL-terminated bytes, no length header) ----
     .globl sdev_cstr
 sdev_cstr:
+    TEXT %rdi
     pushq %rbx
     movq %rdi, %rbx
     movq (%rbx), %rdi
@@ -1306,6 +2957,7 @@ sdev_read_file:
     pushq %r12
     pushq %r13
     pushq %r14
+    TEXT %rdi
     movq %rdi, %r12
     # Check for "<stdin>"
     leaq .Lstr_stdin(%rip), %rsi
@@ -1740,6 +3392,8 @@ sdev_write_file:
     pushq %r12
     pushq %r13
     pushq %r14
+    TEXT %rdi
+    TEXT %rsi
     movq %rdi, %r12                 # path
     movq %rsi, %r13                 # data
     # Check for "sdev:err"
@@ -1811,9 +3465,7 @@ sdev_write_file:
     subq $10, %rdx
     call sdev_substr
     movq %rax, %rdi
-    call sdev_num
-    movq %rax, %xmm0
-    cvttsd2siq %xmm0, %rax
+    call sdev_int
     movq %rax, sdev_exit_code(%rip)
     movq $1, %rax
     jmp .Lwf_ret
@@ -2015,7 +3667,7 @@ sdev_env:
 # ---- sdev_exit(i64 code) — never returns ----
     .globl sdev_exit
 sdev_exit:
-    movq $60, %rax
+    movq $231, %rax
     syscall
     hlt
 
@@ -2077,6 +3729,7 @@ sdev_append_file:
     pushq %r12
     pushq %r13
     pushq %r14
+    TEXT %rsi
     movq %rsi, %r13
     call sdev_cstr
     movq %rax, %rbx
@@ -2120,6 +3773,7 @@ sdev_append_file:
 # ---- sdev_say_err(str) — write to stderr with newline ----
     .globl sdev_say_err
 sdev_say_err:
+    TEXT %rdi
     movq (%rdi), %rdx
     leaq 8(%rdi), %rsi
     movq $1, %rax
@@ -2235,31 +3889,268 @@ sdev_fbyte:
 
 
 
-    .bss
+# ---- sdev_task(what, value) — tasks as operating system threads ----
+#
+#   0 start: value is a closure; it runs on a new thread. Needs the lock.
+#            Gives 1, or 0 when the system has no room for another thread.
+#   1 pause: gives the lock back, waits until something changed, takes it again
+#   2 finish: the calling thread ends and gives the lock back
+#   3 lock   4 unlock   5 wake every paused task
+#   6 get / 7 set the value this task keeps for itself
+#   8 how many cores this program may use
+#
+# One lock guards everything tasks share (channels, shared values, who is
+# waiting). It is only held for the few steps the library needs, never while
+# a task does its own work.
+    .globl sdev_task
+sdev_task:
+    cmpq $10, %rdi
+    ja .Ltask_nothing
+    leaq .Ltask_table(%rip), %rax
+    movslq (%rax,%rdi,4), %rcx
+    addq %rcx, %rax
+    jmpq *%rax
+
+.Ltask_nothing:
+    xorq %rax, %rax
+    ret
+.Ltask_get:
+    movq %fs:32, %rax
+    ret
+.Ltask_set:
+    movq %rsi, %fs:32
+    xorq %rax, %rax
+    ret
+
+.Ltask_lock:
+    xorl %eax, %eax
+    movl $1, %ecx
+    lock cmpxchgl %ecx, sdev_big_lock(%rip)
+    je 2f
+1:  movl $2, %eax
+    xchgl %eax, sdev_big_lock(%rip)
+    testl %eax, %eax
+    jz 2f
+    movq $202, %rax                 # sys_futex
+    leaq sdev_big_lock(%rip), %rdi
+    movq $128, %rsi                 # FUTEX_WAIT | PRIVATE
+    movq $2, %rdx
+    xorq %r10, %r10
+    syscall
+    jmp 1b
+2:  xorq %rax, %rax
+    ret
+
+.Ltask_unlock:
+    xorl %eax, %eax
+    xchgl %eax, sdev_big_lock(%rip)
+    cmpl $2, %eax
+    jne 1f
+    movq $202, %rax
+    leaq sdev_big_lock(%rip), %rdi
+    movq $129, %rsi                 # FUTEX_WAKE | PRIVATE
+    movq $1, %rdx
+    syscall
+1:  xorq %rax, %rax
+    ret
+
+.Ltask_pause:
+    pushq %rbx
+    movl sdev_news(%rip), %ebx      # read under the lock, so no wake-up is missed
+    call .Ltask_unlock
+    movq $202, %rax
+    leaq sdev_news(%rip), %rdi
+    movq $128, %rsi
+    movl %ebx, %edx
+    xorq %r10, %r10
+    syscall
+    popq %rbx
+    jmp .Ltask_lock
+
+.Ltask_wake:
+    lock incl sdev_news(%rip)
+    movq $202, %rax
+    leaq sdev_news(%rip), %rdi
+    movq $129, %rsi
+    movq $0x7fffffff, %rdx
+    syscall
+    xorq %rax, %rax
+    ret
+
+.Ltask_start:
+    pushq %rbx
+    pushq %r12
+    movq %rsi, %r12                 # the closure
+    # a block whose thread has completely ended can be used again, with its
+    # stack and with what is left of its memory area
+    leaq sdev_free_tasks(%rip), %rcx
+1:  movq (%rcx), %rbx
+    testq %rbx, %rbx
+    jz 2f
+    cmpl $0, 40(%rbx)
+    je 3f
+    leaq 48(%rbx), %rcx
+    jmp 1b
+3:  movq 48(%rbx), %rax
+    movq %rax, (%rcx)
+    jmp 4f
+2:  movq $9, %rax                   # sys_mmap: 32 MiB of stack, the block on top
+    xorq %rdi, %rdi
+    movq $33554432, %rsi
+    movq $3, %rdx
+    movq $16418, %r10               # MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE
+    movq $-1, %r8
+    xorq %r9, %r9
+    syscall
+    cmpq $-4096, %rax
+    ja .Ltask_no_room
+    leaq 33538048(%rax), %rbx       # 32 MiB − 16 KiB
+    movq %rax, %rdi
+    call .Lstack_low
+    movq $1048576, 16(%rbx)
+    movq %rbx, 64(%rbx)
+4:  movq $0, 56(%rbx)
+    movq $0, 32(%rbx)
+    call sdev_random                # its own random numbers, drawn from ours
+    movl %fs:24, %eax
+    xorl $0x9E3779B9, %eax
+    movl %eax, 24(%rbx)
+    movq %r12, -16(%rbx)
+    movq $56, %rax                  # sys_clone
+    movq $0x3D0F00, %rdi            # VM FS FILES SIGHAND THREAD SYSVSEM SETTLS PARENT_SETTID CHILD_CLEARTID
+    leaq -16(%rbx), %rsi
+    leaq 40(%rbx), %rdx
+    leaq 40(%rbx), %r10
+    movq %rbx, %r8
+    syscall
+    testq %rax, %rax
+    jz 5f
+    js 6f
+    movq $1, %rax
+    popq %r12
+    popq %rbx
+    ret
+5:  xorl %ebp, %ebp                 # the new thread
+    popq %r10
+    movq (%r10), %rax
+    call *%rax
+    movq $60, %rax
+    xorq %rdi, %rdi
+    syscall
+6:  movq sdev_free_tasks(%rip), %rax
+    movq %rax, 48(%rbx)
+    movq %rbx, sdev_free_tasks(%rip)
+.Ltask_no_room:
+    xorq %rax, %rax
+    popq %r12
+    popq %rbx
+    ret
+
+.Ltask_finish:
+    movq %fs:64, %rax
+    movq sdev_free_tasks(%rip), %rcx
+    movq %rcx, 48(%rax)
+    movq %rax, sdev_free_tasks(%rip)
+    call .Ltask_unlock
+    movq $60, %rax                  # ends this thread only
+    xorq %rdi, %rdi
+    syscall
+
+# which system calls there are: 1 Linux x86-64, 2 Linux arm64
+.Ltask_system:
+    movq $1, %rax
+    ret
+# a system call: the list holds its number and six arguments
+.Ltask_call:
+    movq 8(%rsi), %rax
+    movq 16(%rsi), %rdi
+    movq 32(%rsi), %rdx
+    movq 40(%rsi), %r10
+    movq 48(%rsi), %r8
+    movq 56(%rsi), %r9
+    movq 24(%rsi), %rsi
+    syscall
+    ret
+.Ltask_cores:
+    subq $136, %rsp
+    movq $204, %rax                 # sys_sched_getaffinity
+    xorq %rdi, %rdi
+    movq $128, %rsi
+    movq %rsp, %rdx
+    syscall
+    xorq %rcx, %rcx
+    testq %rax, %rax
+    jle 3f
+    movq %rax, %rdx
+1:  subq $8, %rdx
+    js 3f
+    movq (%rsp,%rdx,1), %rax
+2:  testq %rax, %rax
+    jz 1b
+    leaq -1(%rax), %rsi
+    andq %rsi, %rax
+    incq %rcx
+    jmp 2b
+3:  movq %rcx, %rax
+    testq %rax, %rax
+    jnz 4f
+    incq %rax
+4:  addq $136, %rsp
+    ret
+
+    .section .rodata
+    .align 4
+.Ltask_table:
+    .long .Ltask_start - .Ltask_table
+    .long .Ltask_pause - .Ltask_table
+    .long .Ltask_finish - .Ltask_table
+    .long .Ltask_lock - .Ltask_table
+    .long .Ltask_unlock - .Ltask_table
+    .long .Ltask_wake - .Ltask_table
+    .long .Ltask_get - .Ltask_table
+    .long .Ltask_set - .Ltask_table
+    .long .Ltask_cores - .Ltask_table
+    .long .Ltask_system - .Ltask_table
+    .long .Ltask_call - .Ltask_table
+
+    .data
     .align 8
-sdev_heap_ptr:
+sdev_heap_low:                      # the lowest place sdev_alloc ever got …
+    .quad -1
+sdev_heap_high:                     # … and the end of the highest
     .quad 0
-sdev_heap_end:
-    .quad 0
+    .align 16
+sdev_first_task:                    # the program's own block; see sdev_alloc
+    .quad 0, 0, 0, 0, 0
+    .quad 1
+    .quad 0, 0
+    .quad sdev_first_task
+    .quad 0, 0
+
+    .bss
+# 0 nobody asked yet, 1 no AVX2, 2 AVX2 (sdev_lanes)
+    .globl sdev_wide
+sdev_wide:
+    .zero 4
+    .align 8
+    .align 8
 sdev_argc:
     .quad 0
 sdev_argv:
     .quad 0
 sdev_envp:
     .quad 0
-sdev_hdepth:
-    .quad 0
-sdev_hstack:
-    .space 1536
-sdev_rng:
-    .long 0
-    .align 8
 sdev_exit_code:
     .quad 0
-    # Scratch for runtime-float.sdev, which codegen-x64.mjs compiles with every
-    # program that has floats (the same sizes as the bare-metal runtimes):
-    # five bignums and the digits of the float being printed, then the math
-    # functions' results, fdlibm's work arrays and its constant tables.
+sdev_free_tasks:                    # blocks of tasks that have ended
+    .quad 0
+sdev_big_lock:                      # 0 free, 1 taken, 2 taken and waited for
+    .long 0
+sdev_news:                          # counts up whenever waiting tasks should look again
+    .long 0
+    # Scratch for runtime-float.sdev, which codegen-x64.mjs compiles with
+    # programs that use sin, exp, pow and the like (the same sizes as the
+    # bare-metal runtimes): five bignums and digits, then the math functions' results, fdlibm's work arrays and its constant tables.
     .globl sdev_fscratch
 sdev_fscratch:
     .space 2048
@@ -2269,6 +4160,10 @@ sdev_fmath:
 
     .section .rodata
 nl: .byte 10
+.Ltoo_deep:
+    .quad 78
+    .ascii "too many calls inside each other: a function probably calls itself without end"
+    .byte 0
 .Luncaught:
     .quad 10
     .ascii "uncaught: "
@@ -2333,6 +4228,10 @@ nl: .byte 10
 .Lstr_nl:
     .quad 1
     .byte 10
+    .byte 0
+.Lstr_nought:
+    .quad 1
+    .ascii "0"
     .byte 0
 .Lstr_empty:
     .quad 0

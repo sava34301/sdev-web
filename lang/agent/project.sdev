@@ -37,6 +37,15 @@ conjure defined_names_into(source, seen, out) ::
   iterate w through pn_tails(source, kw + PNAME, kw) ::
     out be pn_add(seen, out, w)
   ;;
+  // constants, and several names at once: `forge a, b be [1, 2]`
+  forge many be PNAME + "(\\s*,\\s*" + PNAME + ")*"
+  forge constant be "\\b(fixed|const)\\s+" + many + "\\s*(be\\b|=(?!=)|:(?!:))"
+  forge several be "\\b(forge|let|var|set)\\s+" + many + "\\s*(be\\b|to\\b|=(?!=))"
+  iterate part through regex_find_all(source, constant + "|" + several) ::
+    iterate w through pn_split(regex_replace(regex_replace(part, "^\\S+\\s+", ""), "\\s*(\\bbe|\\bto|=|:)$", "")) ::
+      out be pn_add(seen, out, w)
+    ;;
+  ;;
   iterate w through pn_tails(source, "\\bfor\\s+(each\\s+)?" + PNAME, "^for\\s+(each\\s+)?") ::
     out be pn_add(seen, out, w)
   ;;

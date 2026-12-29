@@ -1,0 +1,35 @@
+#!sdev v2
+# What a program may call its things, and that they keep their kind.
+# every variable keeps its kind inside a function value, and a text is gone through
+# letter by letter
+to scaled with xs: list of number, by: decimal returns list of decimal
+  set plus to if by > 1.0 then 0.5 else 0.25
+  return [x * by + plus for x in xs]
+end
+say scaled([1, 2], 1.5)                             #= [2.0, 3.5]
+set letters to [c + "." for c in "abc"]
+say letters                                         #= [a., b., c.]
+for each c in "hi"
+  say c                                             #= h | i
+end
+
+# words of the language stay free as names, also next to types that use them
+set from to 2
+set of to [from, 3]
+set take: function from number to number to n => n * from
+say take(of[1])                                     #= 6
+
+# one name, another kind of record in each branch
+record Holds of T
+  inside is T
+end
+to look_in with n: number returns text
+  if n is 1
+    set h to Holds(5)
+    return str(h.inside + 1)
+  else
+    set h to Holds("a")
+    return h.inside + "!"
+  end
+end
+say look_in(1) + look_in(2)                         #= 6a!

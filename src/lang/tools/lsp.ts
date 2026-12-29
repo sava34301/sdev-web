@@ -45,13 +45,15 @@ export function uriToName(uri: string): string {
   return path.split(/[\\/]/).pop() || 'main.sdev';
 }
 
-/** The identifier under (line, character), or null. */
+const IDENT_CHAR = /[\p{L}\p{N}_]/u;
+
+/** The identifier under (line, character), or null — supports all Unicode scripts (Cyrillic, Greek, CJK, etc.). */
 export function wordAt(text: string, line: number, character: number): string | null {
   const row = text.split(/\r?\n/)[line];
   if (row == null) return null;
   let s = Math.min(character, row.length), e = s;
-  while (s > 0 && /\w/.test(row[s - 1])) s--;
-  while (e < row.length && /\w/.test(row[e])) e++;
+  while (s > 0 && IDENT_CHAR.test(row[s - 1])) s--;
+  while (e < row.length && IDENT_CHAR.test(row[e])) e++;
   return s === e ? null : row.slice(s, e);
 }
 

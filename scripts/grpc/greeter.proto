@@ -1,0 +1,23 @@
+// What scripts/test-grpc.mjs calls.
+syntax = "proto3";
+package test.v1;
+
+option java_package = "x.y";
+
+// Who to greet.
+message HelloRequest {
+  string name = 1;  // a name
+}
+message HelloReply { string text = 1; }
+message Number { int32 value = 1; }
+message Blob { bytes data = 1; int32 size = 2; }
+
+service Greeter {
+  // Greets once.
+  rpc SayHello (HelloRequest) returns (HelloReply);
+  // Counts up to the number.
+  rpc CountTo (Number) returns (stream Number) {}
+  rpc AddUp (stream Number) returns (Number);
+  rpc Chat (stream HelloRequest) returns (stream HelloReply);
+  rpc Echo (Blob) returns (Blob) { option deprecated = true; }
+}

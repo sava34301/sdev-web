@@ -1,0 +1,92 @@
+#!sdev v2
+# Packing and unpacking: a known answer of each kind, packed by other programs (all of them:
+# scripts/test-compress.mjs)
+use "lang/stdlib/v2/zip.sdev"
+use "lang/stdlib/v2/tar.sdev"
+use "lang/stdlib/v2/crypto.sdev"
+
+to b with s: text returns text
+  return from_hex(s) ?? ""
+end
+to back with how: text, t: text returns text
+  attempt
+    if how is "gzip"
+      return gunzip(t)?
+    else if how is "zlib"
+      return unzlib(t)?
+    else if how is "zstd"
+      return unzstd(t)?
+    else if how is "snappy"
+      return unsnappy(t)?
+    else if how is "lz4"
+      return unlz4(t)?
+    end
+    return unxz(t)?
+  rescue CompressError why
+    return "! " + why
+  end
+end
+set t to "one fish, two fish, red fish, blue fish"
+say back("gzip", b("1f8b080000000000000acbcf4b5548cb2cced0512829cf87b28a5253a0aca49c528834004aa44bdb27000000")) #= one fish, two fish, red fish, blue fish
+say back("zlib", b("789ccbcf4b5548cb2cced0512829cf87b28a5253a0aca49c528834000e8e0d8c")) #= one fish, two fish, red fish, blue fish
+say back("zstd", b("28b52ffd24270d0100c86f6e6520666973682c2074776f726564626c756520666973680200200fcdca171c047677")) #= one fish, two fish, red fish, blue fish
+say back("snappy", b("27306f6e6520666973682c2074776f1a0a00087265640d0a08626c75161f00")) #= one fish, two fish, red fish, blue fish
+say back("xz", b("fd377a585a000004e6d6b4460200210116000000742fe5a3e00026001d5d00379b88ce766494e41efcd55be825cdd14c33fbfa70657f982b9555e0000000000076f21e9f7f8ddd8f00013927fa8d088b1fb6f37d010000000004595a")) #= one fish, two fish, red fish, blue fish
+# damaged, cut off, something else
+say back("gzip", b("1f8b080000000000000acbcf4b5548cb2cced0512829cf87b28a5253a0aca49c528834004aa44bdc27000000")) #= ! the gzip text is damaged: its checksum does not fit
+say back("zstd", b("28b52ffd24270d0100c86f6e65206669")) #= ! the Zstandard text ends too early
+say back("xz", t) #= ! this is not an XZ text
+say gunzip_most(gzip(t), 38) ?? "too much" #= too much
+# there and back
+for each how in ["gzip", "zlib", "zstd", "snappy", "lz4", "xz"]
+  set big to join([t for i in 1..60], ";")
+  set z to if how is "gzip" then gzip(big) else if how is "zlib" then zlib(big) else if how is "zstd" then zstd(big) else if how is "snappy" then snappy(big) else if how is "lz4" then lz4(big) else xz(big)
+  say f"{how} {back(how, z) is big} {length(z) < 300}"
+end
+#= gzip true true | zlib true true | zstd true true | snappy true true | lz4 true true | xz true true
+say crc32(t) #= -615799734
+say crc64("123456789") #= 995dc9bbdf1939fa
+say zstd_head(b("28b52ffd24270d01")) #= Some(ZstdHead(size: Some(39), window: 39, dictionary: 0, checksum: true))
+
+# in pieces
+to pieces returns text fails CompressError
+  set pipe to unzstding()
+  set out to ""
+  for i in 0..45
+    set part to pipe.add(substr(b("28b52ffd24270d0100c86f6e6520666973682c2074776f726564626c756520666973680200200fcdca171c047677"), i, 1))?
+    set out to out + part
+  end
+  set part to pipe.finish()?
+  return out + part
+end
+say pieces() ?? "nothing" #= one fish, two fish, red fish, blue fish
+
+# archives
+to archives fails ZipError, TarError
+  set box to open_zip(b("504b03041400000000008318225c4aa44bdb270000002700000007000000612f622e7478746f6e6520666973682c2074776f20666973682c2072656420666973682c20626c75652066697368504b010214001400000000008318225c4aa44bdb2700000027000000070000000000000000000000800100000000612f622e747874504b05060000000001000100350000004c0000000000"))?
+  for each f in box.files
+    set got to box.read(f.name)?
+    say f"{f.name} {f.modified} {got}"
+  end
+  set new to new_zip()
+  new.put("x.txt", t)
+  new.folder("y")
+  set again to open_zip(new.finish())?
+  say join([f"{f.name} {f.size} {f.folder}" for f in again.files], ", ")
+  set all_ to new_tar()
+  all_.put("x.txt", t)
+  all_.link("y", "x.txt")
+  set again2 to open_tar(all_.finish())?
+  say join([f"{f.name} {f.size} {f.kind} {f.target}" for f in again2.files], ", ")
+  set got to again2.read("x.txt")?
+  say got is t
+end
+attempt
+  archives()?
+rescue ZipError why
+  say why
+rescue TarError why
+  say why
+end
+#= a/b.txt 2026-01-02 03:04:06 one fish, two fish, red fish, blue fish
+#= x.txt 39 false, y/ 0 true | x.txt 39 file , y 0 link x.txt | 1

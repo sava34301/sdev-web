@@ -26,6 +26,7 @@ import {
   type PrismNode,
 } from '@/studio/runner';
 import type { GraphicsCommand } from '@/lang/stdlib/graphics';
+import { classicExtended } from '@/lang/tools/classic-extended';
 import { explainWhy, explainWhyOutput, type WhyAnswer, type WhatIfReport } from '@/studio/why';
 
 function AstTreeNode({
@@ -82,8 +83,9 @@ export interface TimeTravelDebuggerProps {
   onHighlightLines?: (lines: number[]) => void;
 }
 
-/** step-by-step tracing runs on the v1 interpreter; `#!sdev v2` files compile to the seed VM */
+/** step-by-step tracing runs on the v1 interpreter; `#!sdev v2` files and v1 with records, tasks or tests compile to the seed VM */
 function isV2File(source: string): boolean {
+  if (classicExtended(source) !== null) return true;
   for (const raw of source.split('\n', 10)) {
     const line = raw.trim();
     if (line.startsWith('#!sdev v2')) return true;
@@ -385,7 +387,7 @@ export function TimeTravelDebugger({
         <div className="flex items-center gap-2 px-3 py-1 bg-muted/40 border-b border-border/40 text-muted-foreground font-mono text-[11px] shrink-0">
           <AlertCircle className="w-3.5 h-3.5 shrink-0" />
           <span className="truncate">
-            Time-travel steps through classic (v1) programs. This file is <b>#!sdev v2</b>, which runs on the WebAssembly seed VM — use Run ▸ and the Console.
+            Time-travel steps through classic (v1) programs without records, tasks or tests. This file runs on the WebAssembly seed VM — use Run ▸ and the Console.
           </span>
         </div>
       )}

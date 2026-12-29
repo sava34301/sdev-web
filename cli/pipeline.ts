@@ -5,8 +5,8 @@
  */
 import { guardEnvironment, type Permission } from '@/lang/permissions';
 import './env';
-import { readFileSync, existsSync } from 'node:fs';
-import { resolve, dirname, isAbsolute, relative } from 'node:path';
+import { readFileSync, existsSync, writeSync, realpathSync } from 'node:fs';
+import { basename, resolve, dirname, isAbsolute, relative } from 'node:path';
 import { Lexer } from '@/lang/core/lexer';
 import { Parser } from '@/lang/core/parser';
 import { Interpreter } from '@/lang/runtime/interpreter';
@@ -35,7 +35,18 @@ import {
   isCortex,
   warmCortexSelf,
 } from '@/lang-bridge/cortex-self';
+import {
+  compileCortexFlexible,
+  hasCortexShebang,
+  hasMixedVersionInCortex,
+  translateCortexOrMixedToNormalSdev,
+} from '@/lang/cortex/mixed';
+import { formatDiagnostic as formatCortexDiag } from '@/lang/cortex';
+import { compiledStore } from './compiled';
 import { activeDialect, findDialect, runtimePreference } from './store';
+import { programArgs } from './args';
+import type { Gap } from '@/lang/tools/extended-check';
+import { aiInPlace, classicExtended } from '@/lang/tools/classic-extended';
 
 export interface PrepareOptions {
   dialect?: string;
@@ -161,7 +172,7 @@ function findCortexRoot(file: string): string {
 function prepareStage(rawSource: string, opts: PrepareOptions) {
   const signature = readSignature(rawSource);
   const plainSource = stripSignature(rawSource);
-  if (isCortex(plainSource) || opts.runtime === 'cortex') {
+  if (isCortex(plainSource) || hasCortexShebang(plainSource) || opts.runtime === 'cortex') {
     const root = opts.file ? findCortexRoot(opts.file) : process.cwd();
     const relName = opts.file ? relative(root, resolve(opts.file)).replace(/\\/g, '/') : 'main.sdev';
     const readFile = (p: string) => {
@@ -171,31 +182,64 @@ function prepareStage(rawSource: string, opts: PrepareOptions) {
         return null;
       }
     };
-    const r = compileCortexSelfSync({ file: relName, source: plainSource, readFile });
-    if (!r) {
-      throw new Error('Self-hosted Cortex compiler VM is not warmed yet; call warmCortexSelf() or prepareAsync().');
+    const isPure = isCortex(plainSource) && !hasMixedVersionInCortex(plainSource);
+    if (isPure || opts.agent === 'off') {
+      const r = compileCortexSelfSync({ file: relName, source: plainSource, readFile }) ?? compileCortexFlexible({ file: relName, source: plainSource, readFile });
+      if (!r.ok || !r.v2) {
+        const errs = r.diagnostics
+          .filter((d) => d.severity === 'error')
+          .map((d) => formatCortexDiagnostic(d as Parameters<typeof formatCortexDiagnostic>[0]));
+        throw new Error(errs.join('\n') || 'Cortex compilation failed');
+      }
+      for (const w of r.diagnostics.filter((d) => d.severity === 'warning')) {
+        process.stderr.write(formatCortexDiagnostic(w as Parameters<typeof formatCortexDiagnostic>[0]) + '\n');
+      }
+      return {
+        signature,
+        dialect: null,
+        runtime: 'v2' as const,
+        surface: 'cortex' as const,
+        projectRoot: root,
+        code: r.v2,
+        needsUnderstand: false,
+        hasBoard: false,
+      };
     }
-    if (!r.ok || !r.v2) {
-      const errs = r.diagnostics
-        .filter((d) => d.severity === 'error')
-        .map((d) => formatCortexDiagnostic(d));
-      throw new Error(errs.join('\n') || 'Cortex compilation failed');
+    const flex = compileCortexFlexible({ file: relName, source: plainSource, readFile, allowMissingHeader: true });
+    if (flex.ok && flex.v2) {
+      for (const w of flex.diagnostics.filter((d) => d.severity === 'warning')) {
+        process.stderr.write(formatCortexDiag(w) + '\n');
+      }
+      return {
+        signature,
+        dialect: null,
+        runtime: 'v2' as const,
+        surface: 'cortex' as const,
+        projectRoot: root,
+        code: flex.v2,
+        needsUnderstand: false,
+        hasBoard: false,
+      };
     }
-    for (const w of r.diagnostics.filter((d) => d.severity === 'warning')) {
-      process.stderr.write(formatCortexDiagnostic(w) + '\n');
-    }
+    // Dynamic v1/v2 constructs mixed inside a Cortex file: lower to normal sdev and run on v1.
+    const normalSdev = translateCortexOrMixedToNormalSdev(plainSource, { file: relName, readFile });
     return {
       signature,
       dialect: null,
-      runtime: 'v2' as const,
-      surface: 'cortex' as const,
+      runtime: 'v1' as const,
+      surface: 'v1' as const,
       projectRoot: root,
-      code: r.v2,
-      needsUnderstand: false,
-      hasBoard: false,
+      code: normalSdev,
+      needsUnderstand: wordsNeedReading(normalSdev),
+      hasBoard: extractBoardBlock(normalSdev) !== null,
     };
   }
   const body = stripBoardBlocks(plainSource);
+  // v1 and `!#ai` with records, tasks, tests … are compiled, like v2, and never reworded
+  const classic = opts.dialect && opts.dialect !== 'none' ? null : classicExtended(body);
+  if (classic !== null) {
+    return { signature, dialect: null, runtime: 'v2' as const, surface: 'v2' as const, projectRoot: null, code: classic, needsUnderstand: false, hasBoard: false };
+  }
   const fallbackDialect = resolveDialect(signature, opts.dialect);
 
   let code: string;
@@ -231,6 +275,9 @@ function prepareStage(rawSource: string, opts: PrepareOptions) {
     (dialect ? 'v2' : null) ??
     runtimePreference();
 
+  // `!#ai` is translated before anyone asks whether the file can run as it is: read as v1,
+  // its first line is "not" and a comment, and takes the statement after it away
+  if (!dialect) code = aiInPlace(code);
   const needsUnderstand = !shouldSkipUnderstander(code, dialect, runtime, opts.agent);
   const hasBoard = extractBoardBlock(stripSignature(rawSource)) !== null;
   return { signature, dialect, runtime, surface: runtime, projectRoot: null, code, needsUnderstand, hasBoard };
@@ -290,6 +337,11 @@ export async function prepareAsync(rawSource: string, opts: PrepareOptions = {})
   return finishPrepare(stage, opts, agent);
 }
 
+/** the file itself where `sdev` is only a link to it */
+const realpath = (path: string): string => {
+  try { return realpathSync(path); } catch { return path; }
+};
+
 function collectReferencedPaths(
   entryPath: string | null,
   source: string,
@@ -307,6 +359,8 @@ function collectReferencedPaths(
       if (seen.has(spec)) continue;
       seen.add(spec);
       const candidates = isAbsolute(spec) ? [spec] : [resolve(dir, spec), resolve(process.cwd(), spec)];
+      // the standard library that came with this `sdev`, for programs in any folder
+      if (spec.startsWith('lang/stdlib/')) candidates.push(resolve(dirname(realpath(process.argv[1] ?? '.')), '..', spec));
       const hit = candidates.find((c) => existsSync(c));
       if (!hit) continue;
       const content = stripSignature(readFileSync(hit, 'utf8'));
@@ -341,6 +395,8 @@ export interface RunOutcome {
   error?: string;
   /** the line the compiler named, in `prepared.code` (dialect prelude included) */
   errorLine?: number;
+  /** the error is a mistake the checker found, not a failure while running */
+  mistake?: boolean;
   webState?: WebState | null;
   webHtml?: string | null;
 }
@@ -386,6 +442,27 @@ export async function runPrepared(
     };
     const v2LockError = await lockFailure(used);
     if (v2LockError) return { success: false, error: v2LockError };
+    // Lines go out while the program runs (a server never ends), but not one by one.
+    const printed = { lines: 0, text: '', at: 0 };
+    const flushPrinted = () => {
+      let left = Buffer.from(printed.text);
+      printed.text = '';
+      printed.at = Date.now();
+      while (left.length) {
+        try {
+          left = left.subarray(writeSync(1, left));
+        } catch (e) {
+          const code = (e as NodeJS.ErrnoException).code;
+          if (code === 'EPIPE' || code === 'EOF') process.exit(0); // nobody reads any more
+          if (code !== 'EAGAIN') throw e;
+        }
+      }
+    };
+    const printNow = (line: string) => {
+      printed.lines++;
+      printed.text += line + '\n';
+      if (printed.text.length > 16384 || Date.now() - printed.at > 30) flushPrinted();
+    };
     const prevCwd = process.cwd();
     const targetCwd = prepared.surface === 'cortex' && prepared.projectRoot ? prepared.projectRoot : null;
     try {
@@ -395,9 +472,15 @@ export async function runPrepared(
         dialect: prepared.dialect,
         cwd: (targetCwd ?? prevCwd).replace(/\\/g, '/'),
         permissions: opts.permissions,
+        args: [...programArgs],
+        net: true,
+        compiled: compiledStore(),
+        onLine: sink ? undefined : printNow,
+        onWait: sink ? undefined : (errors) => { flushPrinted(); if (errors) process.stderr.write(errors); },
       });
-      for (const line of r.output) say(line);
-      return { success: r.success, error: r.error ?? undefined, errorLine: r.errorLine };
+      flushPrinted();
+      for (const line of sink ? r.output : r.output.slice(printed.lines)) say(line);
+      return { success: r.success, error: r.error ?? undefined, errorLine: r.errorLine, mistake: r.mistake };
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       return {
@@ -470,7 +553,7 @@ export async function runPrepared(
 export function runErrorMessage(prepared: Pick<Prepared, 'dialect' | 'code'>, outcome: RunOutcome, explicit?: string | null): string {
   const error = outcome.error ?? 'program failed';
   const lang = chooseMessageLanguage({ dialect: prepared.dialect, explicit: explicit ?? process.env.SDEV_LANG ?? null });
-  if (!wantsLocalizedErrors(lang, prepared.dialect)) return error;
+  if (!wantsLocalizedErrors(lang, prepared.dialect)) return outcome.mistake && outcome.errorLine ? `line ${outcome.errorLine}: ${error}` : error;
   const prelude = prepared.dialect ? preludeSource(prepared.dialect) : '';
   const offset = prelude ? prelude.split('\n').length : 0;
   return localizeError(error, {
@@ -480,6 +563,12 @@ export function runErrorMessage(prepared: Pick<Prepared, 'dialect' | 'code'>, ou
     source: prepared.code,
     lineOffset: offset,
   });
+}
+
+/** the gaps (`todo`) of a program, one line each, in the reader's language */
+export function gapLines(file: string, gaps: Gap[] = [], explicit?: string | null): string[] {
+  const lang = chooseMessageLanguage({ dialect: null, explicit: explicit ?? process.env.SDEV_LANG ?? null });
+  return gaps.map((g) => `${basename(file)}:${g.line}  ${wantsLocalizedErrors(lang, null) ? localizeError(g.message, { lang }) : g.message}${g.note ? `  (${g.note})` : ''}`);
 }
 
 export function readSource(file: string): string {

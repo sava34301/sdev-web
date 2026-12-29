@@ -46,11 +46,11 @@ const has = (cmd: string, args = ['--version']) => spawnSync(cmd, args, { stdio:
 const MACHINES = {
   aarch64: {
     generate: generateAsmAarch64, link: linkAarch64, qemu: 'qemu-system-aarch64',
-    args: (elf: string) => ['-M', 'virt', '-cpu', 'cortex-a53', '-nographic', '-semihosting', '-monitor', 'none', '-kernel', elf],
+    args: (elf: string) => ['-M', 'virt', '-cpu', 'cortex-a53', '-nic', 'none', '-nographic', '-semihosting', '-monitor', 'none', '-kernel', elf],
   },
   riscv64: {
     generate: generateAsmRiscv64, link: linkRiscv64, qemu: 'qemu-system-riscv64',
-    args: (elf: string) => ['-M', 'virt', '-bios', 'none', '-nographic', '-monitor', 'none', '-kernel', elf],
+    args: (elf: string) => ['-M', 'virt', '-bios', 'none', '-nic', 'none', '-nographic', '-monitor', 'none', '-kernel', elf],
   },
 } as const;
 const canBoot = (arch: keyof typeof MACHINES) => Boolean(findToolchain({ arch })) && has(MACHINES[arch].qemu, ['-version']);

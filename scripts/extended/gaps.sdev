@@ -1,0 +1,60 @@
+#!sdev v2
+# `todo`: a program with gaps runs until it reaches one. (What the checker says about
+# them: GAPS in errors.mjs.)
+choice Shape
+  Circle with r: number
+  Box with w: number, h: number
+end
+to area with s: Shape returns number
+  return match s
+    Circle r -> 3 * r * r
+    Box w h -> todo "width times height"
+  end
+end
+to name_of with n: number returns text
+  if n is 1
+    return "one"
+  end
+  todo
+end
+to scale with xs: list of number, f: function from number to number returns list of number
+  return [f(x) for x in xs]
+end
+say area(Circle(2))                      #= 12
+attempt
+  say area(Box(2, 3))
+rescue why
+  say why                                #= line 11: this is still to do: width times height
+end
+say name_of(1)                           #= one
+attempt
+  say name_of(2)
+rescue why
+  say why                                #= line 18: this is still to do
+end
+attempt
+  say scale([1, 2], n => todo)
+rescue why
+  say why                                #= line 36: this is still to do
+end
+if false and todo
+  say "never"
+end
+set price: decimal to 2.5
+attempt
+  set price to price * todo "the tax"
+rescue why
+  say f"{price}: {why}"                  #= 2.5: line 45: this is still to do: the tax
+end
+once record Ticket
+  id is number
+end
+to hand_in with own t: Ticket
+  todo "keep it"
+end
+attempt
+  hand_in(Ticket(1))
+rescue why
+  say why                                #= line 53: this is still to do: keep it
+end
+say "end"                                #= end

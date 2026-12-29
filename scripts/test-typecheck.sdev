@@ -210,4 +210,8 @@ set _ to check("33. brace shapes end at `}`, pass when valid and still catch TC0
 set r33_env to tc_format_env(r33_ok[2])
 set _ to check("34. brace shape fields are only the declared ones", contains(r33_env, "Release: shape{version: text, checks: float, notes?: text}") is 1)
 
+set r35_ok to tc_check("set mass: float to 5.97e24\nset small: float to 1E-7\nsay mass * small")
+set r35_bad to tc_check("set n: int to 1.5e3")
+set _ to check("35. numbers with an exponent are decimals", r35_ok[0] is 1 and r35_bad[0] is 0)
+
 set _ to tk_report("pure-SDEV static type checker & eraser")

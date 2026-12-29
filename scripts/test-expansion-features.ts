@@ -19,10 +19,17 @@ import {
   runMicroBrainTranslation,
   callMicroBrain,
   getMicroBrainStats,
+  getMicroBrainWeights,
   classifyLineIntent,
 } from '../src/lang/agent/micro-brain';
 import { execute } from '../src/lang';
-import { buildWasiComponentBundle } from '../src/lang/runtime/wasi-component';
+import {
+  buildWasiComponentBundle,
+  writeWasiString,
+  readWasiString,
+  writeWasiF64List,
+  readWasiF64List,
+} from '../src/lang/runtime/wasi-component';
 import {
   CrdtDocument,
   LiveRoomSession,
@@ -158,6 +165,13 @@ say finalScore
       stats.weightBytes > 0 && stats.weightBytes < 50 * 1024 * 1024,
       `Pre-baked weights under 50MB (${stats.weightBytes} bytes)`
     );
+    const weights = getMicroBrainWeights();
+    let row0NormSq = 0;
+    for (let c = 0; c < 64; c++) row0NormSq += weights[c] * weights[c];
+    assert(
+      weights.length === 12 * 64 && Math.abs(row0NormSq - 1.0) < 1e-4,
+      `Micro-Brain exports real L2-normalized 12x64 f32 tensor (row0 ||w||^2 = ${row0NormSq.toFixed(4)})`
+    );
 
     const intentPrint = classifyLineIntent('print "hello world"');
     assert(intentPrint.intent === 'PRINT', `Classifies print intent (${intentPrint.intent})`);
@@ -217,6 +231,103 @@ conjure hipotSq(x, y) ::
     assert(typeof addFn === 'function', 'Compiled .wasm exports callable add() function');
     assert(addFn(12, 30) === 42, `WASM add(12, 30) === 42 (got ${addFn(12, 30)})`);
     assert(hipotSqFn(3, 4) === 25, `WASM hipotSq(3, 4) === 25 (got ${hipotSqFn(3, 4)})`);
+    assert(typeof instance.exports.cabi_realloc === 'function', 'Compiled .wasm exports cabi_realloc allocator');
+
+    // Multi-statement v2 Prism module: recursion, while/for loops, locals, math intrinsics & strings
+    const v2RichModule = `#!sdev v2
+to fib with n
+  if n <= 1
+    return n
+  end
+  return fib(n - 1) + fib(n - 2)
+end
+
+to sum_squares with limit
+  set acc to 0
+  for each i in range(1, limit + 1)
+    if i is 3
+      continue
+    end
+    set acc to acc + i * i
+  end
+  return acc
+end
+
+to hypotenuse with a b
+  return fsqrt(a * a + b * b)
+end
+
+to greet with who
+  set prefix to "Hello, "
+  return prefix + who + "!"
+end
+`;
+    const v2Bundle = buildWasiComponentBundle(v2RichModule, 'prism_algo.sdev');
+    assert(v2Bundle.exports.length === 4, `Extracts 4 v2 Prism functions (got ${v2Bundle.exports.length})`);
+    assert(v2Bundle.wit.includes('greet: func(who: string) -> string;'), 'Infers string param & return in WIT from concatenation');
+    const { instance: v2Inst } = await WebAssembly.instantiate(v2Bundle.wasmBytes, {});
+    const fibWasm = v2Inst.exports.fib as (n: number) => number;
+    const sumSqWasm = v2Inst.exports.sum_squares as (n: number) => number;
+    const hypotWasm = v2Inst.exports.hypotenuse as (a: number, b: number) => number;
+    const greetWasm = v2Inst.exports.greet as (whoDesc: number) => number;
+    assert(fibWasm(10) === 55, `Recursive WASM fib(10) === 55 (got ${fibWasm(10)})`);
+    // 1^2 + 2^2 + (skip 3) + 4^2 + 5^2 = 1 + 4 + 16 + 25 = 46
+    assert(sumSqWasm(5) === 46, `Loop+continue+locals WASM sum_squares(5) === 46 (got ${sumSqWasm(5)})`);
+    assert(hypotWasm(5, 12) === 13, `Math intrinsic WASM hypotenuse(5, 12) === 13 (got ${hypotWasm(5, 12)})`);
+    const whoPtr = writeWasiString(v2Inst, 'WASI 0.2');
+    const outDesc = greetWasm(whoPtr);
+    const greeted = readWasiString(v2Inst, outDesc);
+    assert(greeted === 'Hello, WASI 0.2!', `Canonical ABI string round-trip via cabi_realloc: "${greeted}"`);
+
+    // Verify WASI 0.2 Component Model binary container (\0asm\x0d\x00\x01\x00) + list<f64> WASM arrays
+    assert(
+      v2Bundle.componentBytes[0] === 0x00 &&
+        v2Bundle.componentBytes[1] === 0x61 &&
+        v2Bundle.componentBytes[2] === 0x73 &&
+        v2Bundle.componentBytes[3] === 0x6d &&
+        v2Bundle.componentBytes[4] === 0x0d &&
+        v2Bundle.componentBytes[5] === 0x00 &&
+        v2Bundle.componentBytes[6] === 0x01 &&
+        v2Bundle.componentBytes[7] === 0x00,
+      'Emits WASI 0.2 Component Model binary header (\\0asm 0x0d 0x00 0x01 0x00)'
+    );
+
+    const v2ListModule = `#!sdev v2
+to dot_product with xs ys
+  set n to length(xs)
+  set acc to 0
+  for each i in range(0, n)
+    set acc to acc + xs[i] * ys[i]
+  end
+  return acc
+end
+
+to stats_vec with xs
+  set total to 0
+  for each x in xs
+    set total to total + x
+  end
+  return [length(xs), total, sum(xs)]
+end
+`;
+    const listBundle = buildWasiComponentBundle(v2ListModule, 'vec_ops.sdev');
+    assert(
+      listBundle.wit.includes('dot-product: func(xs: list<f64>, ys: list<f64>) -> f64;') &&
+        listBundle.wit.includes('stats-vec: func(xs: list<f64>) -> list<f64>;'),
+      'Infers list<f64> parameters and return type in WIT 0.2 spec'
+    );
+    const { instance: listInst } = await WebAssembly.instantiate(listBundle.wasmBytes, {});
+    const dotWasm = listInst.exports.dot_product as (xsPtr: number, ysPtr: number) => number;
+    const statsWasm = listInst.exports.stats_vec as (xsPtr: number) => number;
+    const xsDesc = writeWasiF64List(listInst, [2, 3, 4]);
+    const ysDesc = writeWasiF64List(listInst, [10, 20, 30]);
+    // 2*10 + 3*20 + 4*30 = 20 + 60 + 120 = 200
+    assert(dotWasm(xsDesc, ysDesc) === 200, `WASM list<f64> dot_product([2,3,4], [10,20,30]) === 200 (got ${dotWasm(xsDesc, ysDesc)})`);
+    const statsOut = readWasiF64List(listInst, statsWasm(xsDesc));
+    assert(
+      JSON.stringify(statsOut) === JSON.stringify([3, 9, 9]),
+      `WASM list<f64> return & for-each/sum: ${JSON.stringify(statsOut)}`
+    );
   }
 
   console.log('\n=== 5. Multiplayer Classroom & Pair-Programming CRDT Tests ===');

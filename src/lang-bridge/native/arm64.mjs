@@ -24,10 +24,13 @@ const REG = {
 };
 const FREG = { xmm0: 'd0', xmm1: 'd1' };
 
-const INT_COND = { e: 'eq', ne: 'ne', l: 'lt', g: 'gt', le: 'le', ge: 'ge', z: 'eq', nz: 'ne' };
-// After `ucomisd` x86-64 reads the carry/zero flags; these are the AArch64
-// conditions that agree with it after `fcmp`, unordered (NaN) cases included.
-const FLOAT_COND = { e: 'eq', ne: 'ne', b: 'lt', a: 'gt', be: 'le', ae: 'ge' };
+const INT_COND = { e: 'eq', ne: 'ne', l: 'lt', g: 'gt', le: 'le', ge: 'ge', z: 'eq', nz: 'ne', b: 'lo' };
+// After `ucomisd` x86-64 reads the carry/zero flags. These are the AArch64
+// conditions after `fcmp` that give what the generator wants: `a`, `ae` and `be`
+// agree when one side is NaN; `eq` and `ne` are right by themselves then, so
+// the parity check that x86-64 needs after `sete` and `setne` is left out.
+// `b` would differ, and the generator does not use it.
+const FLOAT_COND = { e: 'eq', ne: 'ne', a: 'gt', be: 'le', ae: 'ge' };
 
 /** Is this a call into the runtime (result in x0) rather than generated code? */
 function isRuntimeCall(name) {
@@ -38,6 +41,11 @@ function reg(r) {
   const x = REG[r.replace(/^%/, '')];
   if (!x) throw new Error(`arm64: no register for ${r}`);
   return x;
+}
+
+/** %eax and %ecx */
+function half(r) {
+  return reg(r.replace('%e', '%r')).replace('x', 'w');
 }
 
 /** movz/movk sequence for any 64-bit constant. */
@@ -172,7 +180,7 @@ export function translateToArm64(x64) {
         break;
       }
       case 'jmp': emit(`    b ${a}`); break;
-      case 'jz': case 'jnz': case 'je': case 'jne': case 'jl': case 'jg': case 'jle': case 'jge':
+      case 'jz': case 'jnz': case 'je': case 'jne': case 'jl': case 'jg': case 'jle': case 'jge': case 'jb':
         emit(`    b.${INT_COND[op.slice(1)]} ${a}`);
         break;
 
@@ -227,6 +235,8 @@ export function translateToArm64(x64) {
       // The float runtime's peek/poke (codegen-x64.mjs `__x_*`): one address
       // register, no offset; 32-bit loads zero-extend on both machines.
       case 'movzwq': case 'movl': case 'movb': case 'movw': {
+        // 32-bit halves: %eax and %ecx only
+        if (op === 'movl' && a[0] === '%' && b[0] === '%') { emit(`    mov ${half(b)}, ${half(a)}`); break; }
         const W = { eax: 'w9', ecx: 'w3', cl: 'w3', cx: 'w3' };
         const md = RE_MEM.exec(a), ms = RE_MEM.exec(b);
         if (md && !md[1] && (op === 'movzwq' || op === 'movl') && RE_REG.test(b)) {
@@ -267,15 +277,13 @@ export function translateToArm64(x64) {
         break;
       case 'andq': emit(`    and ${reg(b)}, ${reg(b)}, ${reg(a)}`); break;
       case 'orq': emit(`    orr ${reg(b)}, ${reg(b)}, ${reg(a)}`); break;
+      case 'shrq': emit(`    lsr ${reg(b)}, ${reg(b)}, ${a === '%cl' ? 'x3' : `#${RE_IMM.exec(a)[1]}`}`); break; // counts are taken mod 64 on both machines
+      case 'shlq': emit(`    lsl ${reg(b)}, ${reg(b)}, ${a === '%cl' ? 'x3' : `#${RE_IMM.exec(a)[1]}`}`); break;
+      case 'roll': emit(`    ror ${half(b)}, ${half(b)}, #${32 - Number(RE_IMM.exec(a)[1])}`); break;
       case 'notq': emit(`    mvn ${reg(a)}, ${reg(a)}`); break;
       case 'xorl':
         if (a !== '%eax' || b !== '%eax') bad();
         emit('    mov x9, #0');
-        break;
-      // Shift counts are taken mod 64 on both machines (x86-64 masks %cl).
-      case 'shlq': case 'shrq':
-        if (a !== '%cl') bad();
-        emit(`    ${op === 'shlq' ? 'lsl' : 'lsr'} ${reg(b)}, ${reg(b)}, x3`);
         break;
       case 'negq': emit(`    neg ${reg(a)}, ${reg(a)}`); break;
       case 'sarq': emit(`    asr ${reg(b)}, ${reg(b)}, #${RE_IMM.exec(a)[1]}`); break;
@@ -291,13 +299,20 @@ export function translateToArm64(x64) {
         break;
       }
 
-      case 'cmpq': floatCmp = false; emit(`    cmp ${reg(b)}, ${reg(a)}`); break;
+      case 'cmpq':
+        floatCmp = false;
+        // where the stack of the running task ends
+        if (a === '%fs:72') { emit('    adrp x17, sdev_stack_low', '    ldr x17, [x17, #:lo12:sdev_stack_low]', `    cmp ${reg(b)}, x17`); break; }
+        emit(`    cmp ${reg(b)}, ${reg(a)}`); break;
       case 'testq':
         floatCmp = false;
         if (a !== b) bad();
         emit(`    cmp ${reg(a)}, #0`);
         break;
       case 'ucomisd': floatCmp = true; emit(`    fcmp ${FREG[b.slice(1)]}, ${FREG[a.slice(1)]}`); break;
+      case 'setp': case 'setnp': case 'andb': case 'orb':
+        if (!floatCmp || a !== '%cl' || (b ?? '%al') !== '%al') bad();
+        break; // see FLOAT_COND
       case 'cmovlq': case 'cmovgq':
         emit(`    csel ${reg(b)}, ${reg(a)}, ${reg(b)}, ${op === 'cmovlq' ? 'lt' : 'gt'}`);
         break;

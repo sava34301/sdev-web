@@ -40,10 +40,10 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
  * The API registry reads this table (ApiEntry.needs).
  */
 export const PERMISSION_FUNCTIONS: Record<Permission, readonly string[]> = {
-  files: ['read_file', 'write_file', 'save_html'],
-  net: ['invoke', 'http_get', 'fetch', 'http_request'],
+  files: ['read_file', 'write_file', 'append_file', 'file_exists', 'listDir', 'save_html'],
+  net: ['invoke', 'http_get', 'fetch', 'http_request', 'crawl', 'crawl_many'],
   serial: [],
-  ai: [],
+  ai: ['teacher_query', 'distill_batch', 'evolve_weights', 'evolve_tick', 'evolve_forever'],
   native: ['ffi_open', 'ffi_sym', 'ffi_call', 'ffi_close'],
 };
 
@@ -52,6 +52,7 @@ for (const p of PERMISSIONS) for (const n of PERMISSION_FUNCTIONS[p]) BY_NAME.se
 
 /** The permission a function needs, or null. `py_<name>` variants count as `<name>`. */
 export function permissionOf(name: string): Permission | null {
+  if (name.startsWith('_fx_net_') || name.startsWith('_fx_h2_')) return 'net'; // what lang/stdlib/v2/http.sdev is made of
   return BY_NAME.get(name) ?? BY_NAME.get(name.replace(/^py_/, '')) ?? null;
 }
 
@@ -130,9 +131,17 @@ export function scanUses(source: string): PermissionUse[] {
     // (read from the raw line: `code` has the text inside quotes removed)
     const board = /^\s*board\s+["']/.test(code) ? /^\s*board\s+["']([^"']+)["']/.exec(raw) : null;
     if (board) uses.push({ permission: 'serial', what: `board "${board[1]}"`, line });
-    // `link "file.sdev"` reads a file next to the program on your disk.
+    // `link "file.sdev"` (v1) or `use "file.sdev"` (v2, non-stdlib/non-registry) reads a local file on disk.
     const link = /^\s*link\b/.test(code) ? /^\s*link\b[^"']*["']([^"']+)["']/.exec(raw) : null;
     if (link) uses.push({ permission: 'files', what: `link "${link[1]}"`, line });
+    const useMod = /^\s*use\s+["']/.test(code) ? /^\s*use\s+["']([^"']+)["']/.exec(raw) : null;
+    if (useMod && !/^(?:@|\.?\/?lang\/(?:stdlib|web|compiler|runtime)\/)/.test(useMod[1])) {
+      uses.push({ permission: 'files', what: `use "${useMod[1]}"`, line });
+    }
+    // the libraries that open connections
+    if (useMod && /^(?:\.?\/?lang\/stdlib\/v2\/)(?:http|websocket)\.sdev$/.test(useMod[1])) {
+      uses.push({ permission: 'net', what: `use "${useMod[1]}"`, line });
+    }
     for (const m of code.matchAll(CALL)) {
       const p = permissionOf(m[1]);
       if (p) uses.push({ permission: p, what: m[1], line });

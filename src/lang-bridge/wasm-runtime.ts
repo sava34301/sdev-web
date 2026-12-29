@@ -14,8 +14,15 @@
 // @ts-ignore — plain JS module
 import { PermissionDenied, type Permission } from '@/lang/permissions';
 import { compile as selfCompile, setSeedLoader } from './compile-self.mjs';
-import { applyFmath, writeBlobToMemory, readSliceFromMemory } from './seed-vm.mjs';
+import { applyFmath, writeBlobToMemory, readSliceFromMemory, thrownText } from './seed-vm.mjs';
+import type { ThrownExports } from './seed-vm.mjs';
+import { createNet, netRequest, withMemory } from './net-host.mjs';
+import { answerCrypto } from './crypto-host.mjs';
+import { bytesOf, textOf } from './file-bytes.mjs';
 import { translateSource, type TranslatorDialect } from '@/lang/tools/translator';
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore — plain JS module
+import { usesClassic } from './extended/classic.mjs';
 import type { WebState } from '@/lang/stdlib/web';
 
 export class WasmSubsetError extends Error {
@@ -102,7 +109,7 @@ export async function withStdlib(source: string, modules?: Record<string, string
   return added || modules ? out : null;
 }
 
-interface SeedExports {
+interface SeedExports extends ThrownExports {
   memory: WebAssembly.Memory;
   code_base: () => number;
   set_prog_len: (n: number) => void;
@@ -163,13 +170,29 @@ export interface RunWasmOptions {
    * Omit for your own programs.
    */
   permissions?: readonly Permission[];
+  /** Outside a web page: may the program open connections? (The command line says yes.) */
+  net?: boolean;
+  /** Called with each line as it is printed, for programs that run for long. */
+  onLine?: (line: string) => void;
+  /** Called before the program waits for the network, with what it wrote to sdev:err since. */
+  onWait?: (errors: string) => void;
+  /** Where compiled programs are kept from one start to the next (cli/compiled.ts). */
+  compiled?: {
+    get(key: string): { bytecode: Uint8Array; stringPool: Uint8Array } | null;
+    put(key: string, program: { bytecode: Uint8Array; stringPool: Uint8Array }): void;
+  };
+}
+
+/** Is `text` (plain letters) among a program's own texts? */
+function decodesTo(pool: Uint8Array, text: string): boolean {
+  return new TextDecoder('latin1').decode(pool).includes(text);
 }
 
 export async function runWasm(
   source: string,
   modules?: Record<string, string>,
   options: RunWasmOptions = {},
-): Promise<{ success: boolean; output: string[]; error: string | null; errorLine?: number; webHtml?: string | null; webState?: WebState | null }> {
+): Promise<{ success: boolean; output: string[]; error: string | null; errorLine?: number; mistake?: boolean; webHtml?: string | null; webState?: WebState | null }> {
   const output: string[] = [];
   let webHtml: string | null = null;
 
@@ -182,11 +205,12 @@ export async function runWasm(
   // Bulgarian or other scripts are never rewritten as keywords.
   const lang = options.sourceLanguage ?? 'auto';
   if (!options.dialect && lang !== 'English' && lang !== null) {
-    const opts = { target: 'v2' as const, dialect: null };
+    const old = usesClassic(source);
+    const opts = { target: old ? 'v1' as const : 'v2' as const, dialect: null };
     source = translateSource(source, lang, opts).translated;
     if (modules) {
       modules = Object.fromEntries(
-        Object.entries(modules).map(([k, v]) => [k, translateSource(v, lang, opts).translated]),
+        Object.entries(modules).map(([k, v]) => [k, old && /^\s*#!sdev v2/m.test(v) ? v : translateSource(v, lang, opts).translated]),
       );
     }
   }
@@ -202,7 +226,7 @@ export async function runWasm(
   // Check with the reference compiler first so syntax or semantic issues fail
   // fast without spinning up the WASM self-hosted compiler.
   const cacheKey = compiledCacheKey(source, modules);
-  let program = compiledProgramCache.get(cacheKey);
+  let program = compiledProgramCache.get(cacheKey) ?? options.compiled?.get(cacheKey) ?? undefined;
   if (!program) {
     try {
       if (!cachedOracleCompile) {
@@ -212,8 +236,10 @@ export async function runWasm(
       cachedOracleCompile(source, modules ? { readModule: (path: string) => modules?.[path] ?? '' } : {});
     } catch (e) {
       const msg = (e instanceof Error ? e.message : String(e)).replace(/^\[sdev v2\] line \d+: /, '');
-      if (isDiagnosticError(msg)) {
-        return { success: false, output: [], error: msg, errorLine: compilerLine(e) };
+      if (isDiagnosticError(msg) || (e as { extended?: boolean }).extended) {
+        if ((e as { extended?: boolean }).extended) await import('@/lang/diagnostics/extended-messages');
+        // `mistake`: found by checking the program (types, failures, ownership), so its line matters most
+        return { success: false, output: [], error: msg, errorLine: compilerLine(e), mistake: (e as { extended?: boolean }).extended };
       }
       throw new WasmSubsetError(msg, compilerLine(e));
     }
@@ -223,8 +249,10 @@ export async function runWasm(
       if (program.bytecode.length === 0) throw new Error('stage-0 compiler produced no bytecode');
     } catch (e) {
       const msg = (e instanceof Error ? e.message : String(e)).replace(/^\[sdev v2\] line \d+: /, '');
-      if (isDiagnosticError(msg)) {
-        return { success: false, output: [], error: msg, errorLine: compilerLine(e) };
+      if (isDiagnosticError(msg) || (e as { extended?: boolean }).extended) {
+        if ((e as { extended?: boolean }).extended) await import('@/lang/diagnostics/extended-messages');
+        // `mistake`: found by checking the program (types, failures, ownership), so its line matters most
+        return { success: false, output: [], error: msg, errorLine: compilerLine(e), mistake: (e as { extended?: boolean }).extended };
       }
       // Signal "not in stage-0 subset" so the dispatcher can fall back to the understander.
       throw new WasmSubsetError(msg, compilerLine(e));
@@ -235,8 +263,11 @@ export async function runWasm(
       if (oldest !== undefined) compiledProgramCache.delete(oldest);
     }
     compiledProgramCache.set(cacheKey, program);
+    options.compiled?.put(cacheKey, program);
   }
 
+  // the letters of picture.sdev, only for programs that write with them
+  const letters = decodesTo(program.stringPool, 'sdev:letters:') ? (await import('./extended/letters.mjs')).lettersFor : null;
   const module = await loadSeed();
   /* eslint-disable prefer-const */
   let mem!: WebAssembly.Memory;
@@ -249,49 +280,74 @@ export async function runWasm(
   // so the same read_file/write_file builtins work in the IDE without
   // dragging in a proper virtual filesystem yet.
   const normVfsPath = (p: string) => p.replace(/\\/g, '/').replace(/^\.\//, '');
-  const memVfs = new Map<string, string>(
+  const memVfs = new Map<string, string | Uint8Array>(
     Object.entries(options.vfsFiles ?? {}).map(([k, v]) => [normVfsPath(k), v]),
   );
   let exitCode = 0;
   let errText = '';
 
+  // the command line gives and takes files as they are (cli/env.ts)
+  const disk = (typeof localStorage === 'undefined' ? null : localStorage) as { fileBytes?: (path: string) => Uint8Array | null; keepFile?: (path: string, bytes: Uint8Array) => void } | null;
   const readVfs = (path: string): Uint8Array | null => {
     try {
+      if (disk?.fileBytes) return disk.fileBytes(path);
       const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('sdev:file:' + path) : null;
-      return raw == null ? null : encoder.encode(raw);
+      return raw == null ? null : bytesOf(raw);
     } catch { return null; }
   };
   const writeVfs = (path: string, bytes: Uint8Array): boolean => {
     try {
       if (typeof localStorage === 'undefined') return false;
-      localStorage.setItem('sdev:file:' + path, decoder.decode(bytes));
+      if (disk?.keepFile) disk.keepFile(path, bytes);
+      else localStorage.setItem('sdev:file:' + path, textOf(bytes));
       return true;
     } catch { return false; }
   };
+  const net = options.net || typeof XMLHttpRequest !== 'undefined' ? createNet() : null;
+  const askNet = (what: string, request: Uint8Array): Uint8Array => {
+    if (request[0] !== 107 && options.permissions && !options.permissions.includes('net')) throw new PermissionDenied(what, 'net');
+    if (request[0] === 119 && options.onWait) { options.onWait(errText); errText = ''; }
+    return net?.ask(request) ?? new Uint8Array(0);
+  };
+  const print = (line: string) => { output.push(line); options.onLine?.(line); };
   const instance = await WebAssembly.instantiate(module, {
     env: {
-      host_say_i64: (n: bigint) => output.push(String(n)),
-      host_say_str: (ptr: number, len: number) => {
-        output.push(decoder.decode(readSliceFromMemory(mem, ptr, len)));
-      },
-      host_say_f64: (x: number) => output.push(String(x)),
+      host_say_i64: (n: bigint) => print(String(n)),
+      host_say_str: (ptr: number, len: number) => print(decoder.decode(readSliceFromMemory(mem, ptr, len))),
+      host_say_f64: (x: number) => print(String(x)),
       host_fmath: (op: number, a: number, b: number): number => applyFmath(op, a, b),
       host_read_file: (ptr: number, len: number): number => {
+        const request = netRequest(readSliceFromMemory(mem, ptr, len));
+        if (request) return writeBlobToMemory(mem, allocStr, askNet('the network', withMemory(request, mem)));
+        const secret = answerCrypto(readSliceFromMemory(mem, ptr, len));
+        if (secret) return writeBlobToMemory(mem, allocStr, secret);
         const path = decoder.decode(readSliceFromMemory(mem, ptr, len));
+        const packed = letters?.(path);
+        if (packed != null) return writeBlobToMemory(mem, allocStr, encoder.encode(packed));
         if (path === 'sdev:args') {
           return writeBlobToMemory(mem, allocStr, encoder.encode((options.args ?? []).join('\n')));
         }
         if (path === 'sdev:cwd') {
           return writeBlobToMemory(mem, allocStr, encoder.encode(options.cwd ?? '.'));
         }
+        if (path === 'sdev:wgpu:probe') {
+          const hasGpu = typeof navigator !== 'undefined' && 'gpu' in navigator;
+          return writeBlobToMemory(mem, allocStr, encoder.encode(hasGpu ? '1' : '0'));
+        }
+        if (path === 'sdev:wgpu:info') {
+          const hasGpu = typeof navigator !== 'undefined' && 'gpu' in navigator;
+          const desc = hasGpu
+            ? 'webgpu: browser navigator.gpu adapter'
+            : 'webgpu: unavailable (falling back to CPU)';
+          return writeBlobToMemory(mem, allocStr, encoder.encode(desc));
+        }
         if (path.startsWith('sdev:')) {
           return writeBlobToMemory(mem, allocStr, new Uint8Array(0));
         }
         if (options.permissions && !options.permissions.includes('files')) throw new PermissionDenied('read_file', 'files');
         const norm = normVfsPath(path);
-        if (memVfs.has(norm)) {
-          return writeBlobToMemory(mem, allocStr, encoder.encode(memVfs.get(norm)!));
-        }
+        const open = memVfs.get(norm);
+        if (open !== undefined) return writeBlobToMemory(mem, allocStr, typeof open === 'string' ? bytesOf(open) : open);
         const bytes = readVfs(path) ?? (norm !== path ? readVfs(norm) : null) ?? new Uint8Array(0);
         return writeBlobToMemory(mem, allocStr, bytes);
       },
@@ -310,22 +366,24 @@ export async function runWasm(
           webHtml = decoder.decode(data);
           return 0;
         }
-        if (path.startsWith('sdev:web:')) return 0;
+        if (path.startsWith('sdev:web:') || path.startsWith('sdev:wgpu:')) return 0;
         if (options.permissions && !options.permissions.includes('files')) throw new PermissionDenied('write_file', 'files');
         const norm = normVfsPath(path);
-        const decoded = decoder.decode(data);
-        memVfs.set(norm, decoded);
-        options.onVfsWrite?.(norm, decoded);
+        memVfs.set(norm, data);
+        options.onVfsWrite?.(norm, textOf(data));
         const wrote = writeVfs(path, data);
         return wrote || Boolean(options.onVfsWrite || options.vfsFiles) ? 0 : -1;
       },
-      // Networking in the browser is best-effort and gated on CORS. Fetch is
-      // async; the seed VM is synchronous, so we degrade to an empty blob
-      // and log a hint. Programs that need HTTP should run under Node.
-      host_http_get: (_ptr: number, _len: number): number => {
-        if (options.permissions && !options.permissions.includes('net')) throw new PermissionDenied('http_get', 'net');
-        console.warn('[sdev] http_get is unavailable in the browser runtime; use the Node CLI.');
-        return writeBlobToMemory(mem, allocStr, new Uint8Array(0));
+      // The text at an address, empty when it cannot be read (in a browser the
+      // site has to allow it). `http.sdev` says what went wrong.
+      host_http_get: (ptr: number, len: number): number => {
+        const url = decoder.decode(readSliceFromMemory(mem, ptr, len));
+        const isPage = typeof XMLHttpRequest !== 'undefined';
+        const answer = askNet('http_get', encoder.encode(isPage ? `fGET\n${url}\n\n` : `g${url}`));
+        if (answer[0] !== 43) return writeBlobToMemory(mem, allocStr, new Uint8Array(0));
+        let from = 1;
+        if (isPage) while (from < answer.length && !(answer[from - 1] === 10 && answer[from - 2] === 10)) from++;
+        return writeBlobToMemory(mem, allocStr, answer.slice(from));
       },
     },
   });
@@ -372,12 +430,19 @@ export async function runWasm(
       const lines = errText.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n');
       for (const l of lines) if (l) output.push(l);
     }
+    const thrown = thrownText(exports, program.stringPool.length);
+    if (thrown !== null) {
+      return { success: false, output, error: thrown, webHtml, webState: webHtml ? webStateFromRawDocument(webHtml) : null };
+    }
     const rawMsg = e instanceof Error ? e.message : String(e);
-    const friendly =
-      rawMsg === 'unreachable' && (errText.trim() || output.length > 0)
+    const full = (exports.memory?.buffer.byteLength ?? 0) > 4_200_000_000;
+    const friendly = full ? 'the program used up its 4 GB of memory'
+      : rawMsg === 'unreachable' && (errText.trim() || output.length > 0)
         ? (errText.trim() || output[output.length - 1])
         : rawMsg;
     return { success: false, output, error: friendly, webHtml: null, webState: null };
+  } finally {
+    net?.close();
   }
 }
 

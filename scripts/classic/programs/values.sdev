@@ -1,0 +1,112 @@
+// what v1's own values do once a program also uses a record: nothing changes for them
+record Mark :: place: number ;;
+
+forge mixed be [7 / 2, 7 \ 2, "a", void, yep, [1, [2]], { k: 1.5 }]
+speak(mixed)
+speak(9007199254740991, 3000000000 * 2, 0.1 + 0.2, 2 ^ 10, -7 % 3, 1e21)
+speak(1 equals 1.0, "1" equals 1, void equals nope, [1] equals [1])
+
+// blocks have their own names; functions share the outer ones
+forge n be 1
+ponder yep :: forge n be 2 ;;
+speak(n)
+conjure counter() ::
+  forge at be 0
+  conjure bump() ::
+    at be at + 1
+    yield at
+  ;;
+  yield { up: bump, at: () -> at }
+;;
+forge c be counter()
+c.up()
+c.up()
+speak(c.at())
+forge later be []
+iterate i through [1, 2, 3] :: gather(later, () -> i * 10) ;;
+speak(each(later, f -> f()))
+
+conjure greet(name, greeting be "Hello", *rest) ::
+  yield f"{greeting}, {name}! +{measure(rest)}"
+;;
+speak(greet("Ana"), greet("Bo", "Hi"), greet("Cy", "Hey", 1, 2))
+conjure two(a, b) :: yield [a, b] ;;
+speak(two(1))
+
+essence Animal ::
+  conjure init(self, name) :: self.name be name ;;
+  conjure sound(self) :: yield "..." ;;
+  conjure show(self) :: yield self.name + " says " + self.sound() ;;
+;;
+essence Dog extend Animal ::
+  conjure sound(self) :: yield "woof" ;;
+;;
+forge rex be new Dog("Rex")
+speak(rex.show())
+forge d be new Dog("Bo")
+d.age be 3
+d.age += 1
+speak(d.age, d is Dog)
+
+forge xs be [5, 3, 9, 1]
+speak(xs[-1], xs[1:3], xs[0:4:2], sort(xs), measure(xs))
+xs[0] be "first"
+speak(xs)
+forge t be { a: 1, "b c": 2 }
+t.d be [1]
+t["e"] be void
+speak(t, inscriptions(t), "a" in t)
+speak([x * 2 iterate x through [1, 2, 3] ponder x > 1])
+speak(f"{3.14159:.2f}|{42:>6}|{1234567:,}|{7:^5}|")
+speak(upper("straße"), measure("🦊"), "abc"[1], shatter("a,b", ","))
+
+attempt ::
+  hurl { code: 7 }
+;; rescue e ::
+  speak(e.code)
+;; ensure ::
+  speak("after")
+;;
+attempt :: speak([1][5]) ;; rescue e :: speak("outside") ;;
+
+// and beside each other
+forge marks be [Mark(1), 2, "three"]
+iterate m through marks ::
+  ponder m is Mark :: speak("mark " + m.place) ;; otherwise :: speak(m) ;;
+;;
+forge typed: list of number be [1, 2, 3]
+gather(typed, 4)
+speak(sum(typed) / 4, each(typed, q -> q / 2))
+attempt :: gather(typed, "x") ;; rescue e :: speak(e) ;;
+cycle yep ::
+  n += 1
+  ponder n < 4 :: skip ;;
+  yeet
+;;
+speak(n)
+
+// prints
+//= [3.5, 3, a, void, yep, [1, [2]], :: k: 1.5 ;;]
+//= 9007199254740991 6000000000 0.30000000000000004 1024 2 1e+21
+//= yep nope nope yep
+//= 1
+//= 2
+//= [10, 20, 30]
+//= Hello, Ana! +0 Hi, Bo! +0 Hey, Cy! +2
+//= [1, void]
+//= Rex says woof
+//= 4 nope
+//= 1 [3, 9] [5, 9] [1, 3, 5, 9] 4
+//= [first, 3, 9, 1]
+//= :: a: 1, b c: 2, d: [1], e: void ;; [a, b c, d, e] yep
+//= [4, 6]
+//= 3.14|    42|1,234,567|  7  |
+//= STRASSE 2 b [a, b]
+//= 7
+//= after
+//= outside
+//= mark 1
+//= 2
+//= three
+//= 2.5 [0.5, 1, 1.5, 2]
+//= 4

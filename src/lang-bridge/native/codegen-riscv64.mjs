@@ -245,6 +245,8 @@ export const RISCV64 = {
   },
   call(em, label) { em.I(`call ${label}`); },
   callR0(em) { em.I('mv t1, a0'); em.I('jalr t1'); },
+  reserve(em, n) { em.I(`addi sp, sp, -${16 * n}`); },
+  storeArg(em, reg, i) { em.I(`sd ${reg}, ${16 * i}(sp)`); },
   drop(em, n) {
     if (fits12(16 * n)) em.I(`addi sp, sp, ${16 * n}`);
     else { em.I(`li t0, ${16 * n}`); em.I('add sp, sp, t0'); }

@@ -28,8 +28,8 @@ export interface IdeFolder {
   expanded?: boolean;
 }
 
-/** v1 TS interpreter · v1 TS bytecode VM · v2 self-hosted compiler · self-hosted interpreter (interpreter.sdev) · self-hosted v1 compiler (v1_self.sdev) */
-export type RunMode = 'interpreter' | 'vm' | 'v2' | 'self-interp' | 'v1-self';
+/** v1 TS interpreter · v1 TS bytecode VM · v2 self-hosted compiler · sdev Cortex typed compiler · self-hosted interpreter (interpreter.sdev) · self-hosted v1 compiler (v1_self.sdev) */
+export type RunMode = 'interpreter' | 'vm' | 'v2' | 'cortex' | 'self-interp' | 'v1-self';
 
 export type SidePanel =
   | 'explorer'

@@ -1,0 +1,198 @@
+#!sdev v2
+# Failures, cancelling, early exits, layers and copies in programs with tasks.
+record Order deriving show, json
+  id is number
+  items is list of text
+end
+record Broken deriving show
+  at is number
+end
+choice Job deriving show
+  Add with n: number
+  Stop
+end
+once record Ticket
+  n is number
+end
+service Log
+  to put with line: text
+  to all_lines returns list of text
+end
+layer Memory for Log
+  set lines to []
+  to put with line
+    set lines to lines + [line]
+  end
+  to all_lines
+    return lines
+  end
+end
+to risky with n: number returns number fails Broken
+  wait n
+  if n is 3
+    fail Broken(n)
+  end
+  return n
+end
+to slow with n: number returns number
+  wait n
+  return n
+end
+to use_up with own t: Ticket returns number
+  set v to t.n
+  discard(move t)
+  return v
+end
+to noted with n: number needs Log
+  wait n
+  Log.put(f"job {n}")
+end
+to first_big with xs: list of number returns number
+  together
+    set t to start slow(4)
+    for each x in xs
+      if x > 5
+        return x + t.join()
+      end
+    end
+  end
+  return 0
+end
+to both returns number fails Broken
+  together
+    set a to start risky(9)?
+    set b to start risky(3)?
+    return a.join() + b.join()
+  end
+end
+
+attempt
+  both()
+rescue Broken at
+  say f"broken at {at}, time {task_time()}"     #= broken at 3, time 3
+end
+say first_big([1, 9, 3])                        #= 13
+say task_time()                                 #= 7
+set jobs to [3, 1, 2]
+together
+  set ts to [start slow(j) for j in jobs]
+  say [t.join() for t in ts]                    #= [3, 1, 2]
+end
+say task_time()                                 #= 10
+set o to Order(1, ["a"])
+set box to channel of Order
+together
+  start
+    set mine to o
+    set mine.id to 2
+    set mine.items to mine.items + ["b"]
+    box.send(mine)
+  end
+  set back to box.receive() ?? Order(0, [])
+  set back.id to 99
+end
+say f"{o} {back}"                               #= Order(id: 1, items: [a]) Order(id: 99, items: [a, b])
+set seen: shared of list of text to shared([])
+together limit 2
+  for each w in ["x", "y", "z"]
+    start seen.change(old => old + [w])
+  end
+end
+say length(seen.get())                          #= 3
+set ready to shared(0)
+together
+  start
+    wait 5
+    ready.set(1)
+    wait 5
+    ready.set(2)
+  end
+  say ready.wait_for(n => n > 1)                #= 2
+end
+set queue to channel of Job limit 1
+set sum_ to shared(0)
+together
+  for each worker in 1..3
+    start
+      for each job in queue
+        match job
+          Add n -> sum_.change(old => old + n)
+          Stop -> queue.close()
+        end
+      end
+    end
+  end
+  for each n in 1..10
+    queue.send(Add(n))
+  end
+  queue.send(Stop)
+end
+say sum_.get()                                  #= 55
+say queue.try_send(Stop)                        #= 0
+attempt
+  queue.send(Stop)
+rescue e
+  say e                                         #= this channel is closed, so nothing more can be sent on it
+end
+together
+  set t to start slow(1000)
+  t.cancel()
+  wait 1
+  say t.done()                                  #= 1
+end
+set k to Ticket(7)
+together
+  set t to start use_up(move k)
+  say t.join()                                  #= 7
+end
+provide Memory
+  together
+    for each n in [3, 1, 2]
+      start noted(n)
+    end
+  end
+  say Log.all_lines()                           #= [job 1, job 2, job 3]
+end
+together
+  set texts to [start to_json(Order(n, [str(n)])) for n in 1..5]
+  set backs to [start from_json(Order, x.join())? for x in texts]
+  say [b.join().id for b in backs]              #= [1, 2, 3, 4, 5]
+end
+set i to 0
+while true
+  set i to i + 1
+  together
+    start slow(1)
+    if i is 3
+      break
+    end
+    continue
+  end
+end
+say i                                           #= 3
+say within 20
+  slow(3)
+end ?? -1                                       #= 3
+set stuck to channel of number
+say (within 20
+  (stuck.receive() ?? 5)
+end ?? -1)                                      #= -1
+attempt
+  together
+    start slow(50)
+    throw "own trouble"
+  end
+rescue e
+  say e                                         #= own trouble
+end
+attempt
+  together
+    set never to channel of number limit 1
+    start never.receive()
+    start never.receive()
+    never.send(1)
+  end
+rescue e
+  say e                                         #= every task is waiting for another one, so none of them can go on
+end
+say [to_json(x) for x in map_together([Order(1, []), Order(2, [])], x => Order(x.id + 1, x.items))]   #= [{"id":2,"items":[]}, {"id":3,"items":[]}]

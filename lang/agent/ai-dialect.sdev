@@ -33,6 +33,13 @@
 //   } finally {           ;; ensure ::
 //   }                     ;;
 //   == != && || !         equals differs also either isnt
+//
+// Records, choices, match, tasks, tests and the rest of the extended syntax keep their
+// words and get the same braces:
+//   record P {  x: number = 0      record P ::  x: number be 0
+//   f g(a: number) returns text {  conjure g(a: number) returns text ::
+//   r match s {  Dot -> p(1)       yield match s ::  Dot -> speak(1)
+//   } catch TooBig size {          ;; rescue TooBig size ::
 // =====================================================================
 
 // split a line into [code, text, code, text, …] so strings are never touched
@@ -82,6 +89,56 @@ conjure ai_map_code(line, to_sdev) ::
 
 forge AI_NAME be "[\\p{L}_][\\p{L}\\p{N}_]*"
 
+// a line that opens a block with one of the extended words: its `{` becomes `::`
+forge AI_WORDS be "(?:once\\s+record|record|choice|trait|implement|service|layer|model|test|together|provide|action|maybe\\s+action|match|wait\\s+for\\s+first|race|all|within|start)"
+
+conjure ai_open(line) ::
+  forge m be regex_capture(line, "^((?:(?:.*\\s)?(?:be|yield)\\s+)?" + AI_WORDS + "(?:\\s+[^\\s(=.].*?)?)\\s*\\{$")
+  ponder m differs void ::
+    yield m[1] + " ::"
+  ;;
+  // on one line: record TooBig { size: number }
+  m be regex_capture(line, "^((?:record|choice)\\s+[^a-z][^{]*?)\\s*\\{\\s*(.+?)\\s*\\}$")
+  ponder m differs void ::
+    yield m[1] + " :: " + m[2] + " ;;"
+  ;;
+  yield line
+;;
+
+// the lines only extended programs have; "" for any other
+conjure ai_extended_line(body) ::
+  forge m be regex_capture(body, "^\\}\\s*catch\\s+(.+?)\\s*\\{$")
+  ponder m differs void ::
+    yield ";; rescue " + ai_map_code(m[1], yep) + " ::"
+  ;;
+  m be regex_capture(body, "^(default\\s+)?f\\s+(" + AI_NAME + "(?:\\s+of\\s+[^(]+)?\\s*\\(.*\\).*?)\\s*(\\{)?$")
+  ponder m differs void ::
+    yield m[1] + "conjure " + ai_map_code(m[2], yep) + (m[3] equals "" ~ "" : " ::")
+  ;;
+  m be regex_capture(body, "^v\\s+(" + AI_NAME + "\\s*:[^=]+?|" + AI_NAME + "\\s+[^=]+?)\\s*=\\s*(.+)$")
+  ponder m differs void ::
+    yield ai_open("forge " + m[1] + " be " + ai_map_code(m[2], yep))
+  ;;
+  m be regex_capture(body, "^(defer|errdefer)\\s+(.+)$")
+  ponder m differs void ::
+    yield m[1] + " " + ai_line_to_sdev(m[2])
+  ;;
+  // the arms of a match
+  m be regex_capture(body, "^(:|[^=]*?)\\s*->\\s*(\\{|p\\(.*|brk|next|r|r\\s.*|throw\\s.*)$")
+  ponder m differs void also isnt regex_test(body, "^[vkr]\\s") ::
+    yield (m[1] equals ":" ~ "otherwise" : ai_map_code(m[1], yep)) + " -> " + (m[2] equals "{" ~ "::" : ai_line_to_sdev(m[2]))
+  ;;
+  m be regex_capture(body, "^:\\s*->\\s*(.+)$")
+  ponder m differs void ::
+    yield "otherwise -> " + ai_map_code(m[1], yep)
+  ;;
+  forge open be ai_open(body)
+  ponder open differs body ::
+    yield ai_map_code(open, yep)
+  ;;
+  yield ""
+;;
+
 // one AI line -> one canonical line (or void when it is not AI syntax)
 conjure ai_line_to_sdev(body) ::
   forge m be regex_capture(body, "^\\}\\s*:\\?\\s*(.+?)\\s*\\{$")
@@ -125,7 +182,7 @@ conjure ai_line_to_sdev(body) ::
   ;;
   m be regex_capture(body, "^v\\s+(" + AI_NAME + ")\\s*=\\s*(.+)$")
   ponder m differs void ::
-    yield "forge " + m[1] + " be " + ai_map_code(m[2], yep)
+    yield ai_open("forge " + m[1] + " be " + ai_map_code(m[2], yep))
   ;;
   m be regex_capture(body, "^f\\s+(" + AI_NAME + ")\\s*\\(([^)]*)\\)\\s*\\{$")
   ponder m differs void ::
@@ -136,7 +193,7 @@ conjure ai_line_to_sdev(body) ::
     ponder m[2] equals "" ::
       yield "yield void"
     ;;
-    yield "yield " + ai_map_code(m[2], yep)
+    yield ai_open("yield " + ai_map_code(m[2], yep))
   ;;
   m be regex_capture(body, "^p\\((.*)\\)$")
   ponder m differs void ::
@@ -168,7 +225,11 @@ conjure ai_line_to_sdev(body) ::
   // index or name assignment: x = e / xs[0] = e / o.k = e
   m be regex_capture(body, "^(" + AI_NAME + "(?:\\[[^\\]]+\\])*(?:\\." + AI_NAME + "(?:\\[[^\\]]+\\])*)*)\\s*=\\s*([^=].*)$")
   ponder m differs void ::
-    yield m[1] + " be " + ai_map_code(m[2], yep)
+    yield ai_open(m[1] + " be " + ai_map_code(m[2], yep))
+  ;;
+  forge extended be ai_extended_line(body)
+  ponder extended differs "" ::
+    yield extended
   ;;
   // a bare call or expression
   yield ai_map_code(body, yep)
@@ -270,6 +331,45 @@ conjure ai_cond(c) ::
   yield out
 ;;
 
+// the lines only extended programs have; "" for any other
+conjure extended_line_to_ai(body) ::
+  forge m be regex_capture(body, "^;;\\s*rescue\\s+(.+?)\\s*::$")
+  ponder m differs void ::
+    yield "} catch " + m[1] + " {"
+  ;;
+  m be regex_capture(body, "^(default\\s+)?conjure\\s+(.+?)\\s*(::)?$")
+  ponder m differs void ::
+    yield m[1] + "f " + ai_map_code(m[2], nope) + (m[3] equals "" ~ "" : " {")
+  ;;
+  m be regex_capture(body, "^forge\\s+(" + AI_NAME + "\\s*:.+?|" + AI_NAME + "\\s+.+?)\\s+be\\s+(.+?)\\s*(::)?$")
+  ponder m differs void ::
+    yield "v " + m[1] + " = " + ai_map_code(m[2], nope) + (m[3] equals "" ~ "" : " {")
+  ;;
+  m be regex_capture(body, "^((?:record|choice)\\s+[^:]*?)\\s*::\\s+(.+?)\\s*;;$")
+  ponder m differs void ::
+    yield m[1] + " { " + m[2] + " }"
+  ;;
+  m be regex_capture(body, "^(defer|errdefer)\\s+(.+)$")
+  ponder m differs void ::
+    yield m[1] + " " + sdev_line_to_ai(m[2], {})
+  ;;
+  m be regex_capture(body, "^otherwise\\s*->\\s*(.+)$")
+  ponder m differs void also m[1] differs "::" ::
+    yield ": -> " + sdev_line_to_ai(m[1], {})
+  ;;
+  m be regex_capture(body, "^(.*(?:\\sbe|yield)\\s+)?(" + AI_WORDS + "(?:\\s+.*?)?)\\s*::$")
+  ponder m differs void ::
+    forge head be regex_replace(regex_replace(m[1], "^yield\\s+$", "r "), "\\s+be\\s+$", " = ")
+    head be regex_replace(head, "^forge\\s+", "v ")
+    yield head + trim(ai_map_code(m[2], nope)) + " {"
+  ;;
+  m be regex_capture(body, "^([^\"']*?)\\s*->\\s*(::|speak\\(.*|yeet|skip|yield\\s.*|hurl\\s.*)$")
+  ponder m differs void ::
+    yield ai_map_code(regex_replace(m[1], "^otherwise$", ":"), nope) + " -> " + (m[2] equals "::" ~ "{" : sdev_line_to_ai(m[2], {}))
+  ;;
+  yield ""
+;;
+
 conjure sdev_line_to_ai(body, declared) ::
   forge english be english_line_to_ai(body, declared)
   ponder english differs "" ::
@@ -326,6 +426,10 @@ conjure sdev_line_to_ai(body, declared) ::
   m be regex_capture(body, "^conjure\\s+(" + AI_NAME + ")\\s*\\(([^)]*)\\)\\s*::$")
   ponder m differs void ::
     yield "f " + m[1] + "(" + m[2] + ") {"
+  ;;
+  forge extended be extended_line_to_ai(body)
+  ponder extended differs "" ::
+    yield extended
   ;;
   m be regex_capture(body, "^yield\\s+(.+)$")
   ponder m differs void ::

@@ -88,6 +88,13 @@ const CASES = [
     out: '106\n100\n',
     hosted: true,
   },
+  {
+    name: 'left-to-right',
+    src: HW + 'set p to ram_take(8)\nset _ to poke32(p, 0)\nto next with d\n  set _ to poke32(p, peek32(p) + d)\n  return peek32(p)\nend\n' +
+      'to three with a b c\n  return a * 100 + b * 10 + c\nend\nsay three(next(1), next(1), next(1))\nsay three(peek32(p), next(1), 5)\nsay next(1) - next(1)',
+    out: '123\n345\n-1\n',
+    hosted: true,
+  },
   { name: 'big-ints', src: 'say 0x7fffffff * 4\nsay 0 - 0x1_0000_0000', out: '8589934588\n-4294967296\n' },
   {
     name: 'mmio-ram',
@@ -590,14 +597,14 @@ const ARCHES = {
     generate: generateAsmAarch64,
     link: linkAarch64,
     qemu: 'qemu-system-aarch64',
-    args: (c, elf) => ['-M', c.machine || 'virt', '-cpu', 'cortex-a53', '-nographic', '-semihosting', '-monitor', 'none', '-kernel', elf],
+    args: (c, elf) => ['-M', c.machine || 'virt', '-cpu', 'cortex-a53', '-nic', 'none', '-nographic', '-semihosting', '-monitor', 'none', '-kernel', elf],
     hosted: true,
   },
   riscv64: {
     generate: generateAsmRiscv64,
     link: linkRiscv64,
     qemu: 'qemu-system-riscv64',
-    args: (c, elf) => ['-M', c.machine || 'virt', '-bios', 'none', '-nographic', '-monitor', 'none', '-kernel', elf],
+    args: (c, elf) => ['-M', c.machine || 'virt', '-bios', 'none', '-nic', 'none', '-nographic', '-monitor', 'none', '-kernel', elf],
     hosted: false,
     // RAM starts at 0x8000_0000 instead of 0x4000_0000.
     fix: (src) => src.replace(/0x4([14])([0-9a-f]{2})_/g, '0x8$1$2_'),

@@ -12,9 +12,11 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import '../cli/env';
 import { understand, understandAsync, senseFile, wordsNeedReading } from '../src/lang/agent';
-import { executeAsync, executeCortex } from '../src/lang/runtime/executor';
+import { execute, executeAsync, executeCortex } from '../src/lang/runtime/executor';
 import { lintEditorFile } from '../src/components/ide/lintSdev';
 import { compile, format, isCortex } from '../src/lang/cortex';
+import { compileCortexFlexible, hasCortexSyntax, hasMixedVersionInCortex } from '../src/lang/cortex/mixed';
+import { runStudioCode } from '../src/studio/runner';
 import { GBNF } from '../src/lang/cortex/grammar';
 import { parseGbnf, recognize } from '../src/lang/cortex/gbnf';
 import {
@@ -234,6 +236,138 @@ function runCli(args: string[], cwd = ROOT): { status: number; stdout: string; s
   }
   check('extension/interpreter/sdev-cli.mjs matches bin/sdev.mjs',
     fs.existsSync(EXT_CLI) && fs.readFileSync(EXT_CLI).equals(fs.readFileSync(CLI)));
+  for (const from of ['bin/sdev-seed.wasm', 'bin/runtime.s', 'bin/runtime-arm64.s', 'public/sdev-interpreter.py']) {
+    const name = path.basename(from);
+    const shipped = path.join(ROOT, 'extension/interpreter', name);
+    check(`extension/interpreter/${name} matches ${from}`,
+      fs.existsSync(shipped) && fs.readFileSync(shipped).equals(fs.readFileSync(path.join(ROOT, from))));
+  }
+}
+
+// ── 8. Texts: untouched without Cortex, kept word for word when mixed ──────
+{
+  const plain: [string, string, string[]][] = [
+    ['one text', 'speak("x")', ['x']],
+    ['text and number', 'forge d be 15\nspeak("d = " + str(d))', ['d = 15']],
+    ['braces', 'forge n be 3\nspeak("{n}")', ['{n}']],
+  ];
+  for (const [label, src, want] of plain) {
+    check(`no Cortex, ${label}: passed through`, understand(src, { translateCortex: true }).source === src);
+    const ran = runStudioCode(src);
+    check(`no Cortex, ${label}: Studio output`, ran.success && ran.output.join('|') === want.join('|'), JSON.stringify(ran.output));
+  }
+
+  check('Cortex shown in a text is not Cortex',
+    !hasCortexSyntax('forge t be """\n#!sdev cortex\nfn f(a: int) -> int {\n"""') &&
+    !hasCortexSyntax('/* like\nfn f(a: int) -> int {\n*/\nspeak("x")'));
+  check('a text over several lines does not make a Cortex module mixed',
+    !hasMixedVersionInCortex('#!sdev cortex\n\nconst guide: text = """\n  # Title\n  speak(1)\n  """\n'));
+
+  const twice = 'fn twice(n: int) -> int {\n  return n * 2\n}\n\n';
+  const both = (label: string, src: string, want: string[]) => {
+    for (const [where, ran] of [['Studio', runStudioCode(src)], ['execute', execute(src)]] as const) {
+      check(`mixed, ${label}: ${where}`, ran.success && ran.output.join('|') === want.join('|'),
+        JSON.stringify({ got: ran.output, want, error: ran.error }));
+    }
+  };
+  const typed = twice + [
+    'forge d be twice(4)',
+    'speak("d = " + str(d))',
+    'print("d is {d}")',
+    'say "it\'s {d}"',
+    'speak("{d}")',
+    'speak(\'single "q" # no // no\')',
+    'speak("a \\"b\\" ; { :: ;; }")',
+    'speak("sum", d)',
+    'speak("A\\tB \\\\ \\u{1F600}")',
+    'print("todo: buy milk, div(4), is_digits(")',
+    'ponder d equals 8 ::',
+    '  speak("a equals b") // a note "x"',
+    ';;',
+    'speak("""',
+    'if x {',
+    '  a == b',
+    '""")',
+  ].join('\n');
+  both('checked by Cortex', typed, [
+    'd = 8', 'd is 8', "it's 8", '{d}', 'single "q" # no // no', 'a "b" ; { :: ;; }', 'sum 8', 'A\tB \\ \u{1F600}',
+    'todo: buy milk, div(4), is_digits(', 'a equals b', '\nif x {\n  a == b\n',
+  ]);
+  check('mixed, checked by Cortex: it really is', compileCortexFlexible({ file: 'main.sdev', source: typed, allowMissingHeader: true }).ok);
+
+  // A class is beyond Cortex, so this one is translated line by line.
+  const dynamic = twice + [
+    'essence Dog ::',
+    '  conjure bark() ::',
+    '    yield "div(4) or Ok(x) {y}"',
+    '  ;;',
+    ';;',
+    'forge d be new Dog()',
+    'speak(d.bark())',
+    '/* don\'t',
+    'if x { "',
+    '*/',
+    'let w = twice(2)',
+    'print("todo: buy milk, w={w}, index_of(")',
+    'speak(f"f{w}")',
+    'print("""',
+    '  if y',
+    '    w is {w} "q"',
+    '  """)',
+  ].join('\n');
+  both('line by line', dynamic, ['div(4) or Ok(x) {y}', 'todo: buy milk, w=4, index_of(', 'f4', 'if y\n  w is 4 "q"']);
+  check('mixed, line by line: it really is', !compileCortexFlexible({ file: 'main.sdev', source: dynamic, allowMissingHeader: true }).ok);
+}
+
+// ── 9. Cortex built-ins in the Studio answer what `sdev run` answers ───────
+{
+  const main = (body: string[], fns = '') =>
+    `#!sdev cortex\n\n${fns}fn main() -> none effects [io] {\n${body.map((l) => `  ${l}`).join('\n')}\n}\n`;
+  const exprs = [
+    'len("abc")', 'len([1, 2])', 'len(m)', 'str(2.0)', 'str(true)', 'to_int("12")', 'to_num("1.5")', 'div(-7, 2)', 'copy([1, 2])[1]',
+    'range(3)[2]', 'min(1, 2)', 'max(1.0, 2.0)', 'abs(-1.5)', 'keys(m)[1]', 'values(m)[1]', 'has(m, "a")', 'append(["a"], "b")[1]',
+    'join(["a", "b"], "-")', 'join(split("a", "a"), "|")', 'split("a--b--c", "--")[2]', 'len(split("", ","))', 'len(split(",a,", ","))',
+    'len(split("abc", ""))', 'trim("  a b ")', 'upper("ab")', 'lower("AB")', 'contains("abc", "bc")', 'replace("a.b.a", "a", "x")',
+    'is_digits("12")', 'code_at("abc", 1)', 'from_code(65)', 'slice("abcdef", 1, 3)', 'index_of("abc", "z")', 'resize([1], 3, 7)[2]',
+  ];
+  const all = main(['var m: map[int] = {}', 'm["a"] = 1', 'm["b"] = 2', ...exprs.map((e) => `print(str(${e}))`)]);
+  const onVm = await executeCortex(all, { file: 'main.sdev' });
+  const inStudio = runStudioCode(all);
+  check('built-ins: the program runs on the VM', onVm.success && onVm.output.length === exprs.length, JSON.stringify(onVm));
+  check('built-ins: the program runs in the Studio', inStudio.success, inStudio.error);
+  exprs.forEach((e, i) => check(`built-in ${e}`, inStudio.output[i] === onVm.output[i], `Studio ${inStudio.output[i]}, sdev run ${onVm.output[i]}`));
+
+  // The same names in a program that is translated line by line.
+  const id = 'fn id(n: int) -> int {\n  return n\n}\n';
+  const cls = `${id}essence D ::\n  conjure split() ::\n    yield "method"\n  ;;\n;;\nforge d be new D()\n`;
+  const ownFn = (name: string) => `conjure ${name}(s) ::\n  yield "own " + s\n;;\n`;
+  const cases: [string, string, string][] = [
+    ['join and split', main(['print(join(["a", "b"], "-"))', 'print(join(split("a b", " "), "+"))']), 'a-b|a+b'],
+    ['own function weave', main(['print(weave("x"))', 'print(join(["a", "b"], "-"))'], 'fn weave(s: text) -> text {\n  return "own {s}"\n}\n\n'), 'own x|a-b'],
+    ['own function snatch', main(['print(snatch(2))', 'print(slice("hello", 1, 3))'], 'fn snatch(n: int) -> int {\n  return n * 10\n}\n\n'), '20|el'],
+    ['own variable join', main(['let join = join(["a", "b"], "-")', 'print(join)']), 'a-b'],
+    ['own variable weave', main(['let weave = 3', 'print(join(["a", "b"], "-"))', 'print(weave)']), 'a-b|3'],
+    ['mixed, weave and join', `${id}speak(weave(["a", "b"], "-"))\nprint(join(["c", "d"], "-"))`, 'a-b|c-d'],
+    ['mixed, own function weave', `${id}${ownFn('weave')}speak(weave("x"))\nprint(join(["c", "d"], "-"))`, 'own x|c-d'],
+    ['mixed, own function join', `${id}${ownFn('join')}speak(join("x"))\nprint(join("y"))\nspeak(weave(["c", "d"], "-"))`, 'own x|own y|c-d'],
+    ['mixed, own variable join', `${id}forge join be 5\nspeak(join)\nspeak(weave(["c", "d"], "-"))`, '5|c-d'],
+    ['line by line', `${cls}print(join(split("a b", " "), "+"))\nprint(d.split())\nspeak(weave(["c", "d"], "-"))\nprint(join(append(copy(["p"]), "q"), ""))\nprint(len(resize([1], 3, 0)))`, 'a+b|method|c-d|pq|3'],
+    ['line by line, own function join', `${cls}${ownFn('join')}print(join("x"))\nspeak(join("y"))`, 'own x|own y'],
+    ['line by line, own function weave', `${cls}${ownFn('weave')}print(weave("x"))\nprint(join(["a", "b"], "-"))`, 'own x|a-b'],
+    ['line by line, own variable split', `${cls}let split = split("a b", " ")\nprint(split[1])`, 'b'],
+    ['constants', '#!sdev cortex\n\nconst limit: int = base * 2\nconst base: int = 10\n\nfn high(n: int) -> bool {\n  return n > limit\n}\n\nfn main() -> none effects [io] {\n  print(limit)\n  print(high(30))\n}\n', '20|true'],
+    ['line by line, constants in any order', `${cls}const top: int = limit + 1\nconst limit: int = base * 2\nconst base: int = 10\nspeak(id(top))`, '21'],
+    ['line by line, constants and a loose line', `${cls}const base: int = 10\nfixed limit be base * 2\nshout id(limit)`, '20'],
+    ['v1 constants', 'conjure f() ::\n  yield limit\n;;\nfixed base be 10\nfixed limit be base * 2\nspeak(f() + 1)', '21'],
+    ['plain v1', 'forge join be 4\nspeak(join)\nspeak(weave(["a", "b"], "-"))\nconjure weave(x) ::\n  yield "own"\n;;\nspeak(weave(1))', '4|a-b|own'],
+  ];
+  for (const [label, src, want] of cases) {
+    const studio = runStudioCode(src);
+    check(`${label}: Studio`, studio.success && studio.output.join('|') === want, JSON.stringify({ got: studio.output, want, error: studio.error }));
+    const ran = await executeAsync(src, { file: 'main.sdev' });
+    check(`${label}: sdev run`, ran.success && ran.output.join('|') === want, JSON.stringify({ got: ran.output, want, error: ran.error }));
+  }
+  check('v1 itself has no join', !runStudioCode('speak(join(["a"], "-"))').success);
 }
 
 process.chdir(ROOT);

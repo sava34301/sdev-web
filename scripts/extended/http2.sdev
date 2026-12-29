@@ -1,0 +1,71 @@
+#!sdev v2
+# HTTP/2: a server and its visitors in one program. Many requests share one connection.
+use "lang/stdlib/v2/http.sdev"
+
+to hello with r: Request returns Response
+  return ok("Hello, " + r.part("name") + "! " + r.part("http") + " " + (r.query("q") ?? "-"))
+end
+to slow with r: Request returns Response
+  wait 60
+  return ok("slow " + r.part("n"))
+end
+to boom with r: Request returns Response
+  throw "broken on purpose"
+  return ok("")
+end
+to ticks with out: Stream
+  for i in 1..3
+    out.event("tick " + str(i))
+  end
+end
+to torn with out: Stream
+  out.send("some")
+  throw "torn on purpose"
+end
+set BIG to join(["0123456789" for i in 1..60000], "")
+set ROUTES to [
+  on_get("/hello/:name", hello), on_get("/slow/:n", slow), on_get("/boom", boom), on_get("/ticks", r => events(ticks)),
+  on_get("/torn", r => streaming("text/plain", torn)), on_post("/echo", r => ok(r.body)), on_get("/big", r => ok(BIG)),
+  on_get("/old", r => redirect("/hello/you?q=moved")), on_get("/none", r => answer(204, "text/plain", "never sent")),
+  on_get("/agent", r => ok(r.header("user-agent") ?? "none")), on_get("/twice", r => ok(r.header("x-a") ?? "none"))
+]
+
+to look with site: text method: text path: text body: text returns text needs Http
+  attempt
+    set r to Http.send(Request(method, site + path, [Header("X-A", "one")], body, []))?
+    return f"{r.status} {r.body}"
+  rescue HttpError why
+    return "no: " + why
+  end
+end
+
+to go fails HttpError needs Http
+  set door to open_door("127.0.0.1", 0)?
+  set site to "h2c://127.0.0.1:" + str(door_port(door))
+  together
+    set server to start answer_door(door, ROUTES)?
+    say look(site, "GET", "/hello/Ana?q=a%20b", "")          #= 200 Hello, Ana! HTTP/2.0 a b
+    say look(site, "GET", "/old", "")                        #= 200 Hello, you! HTTP/2.0 moved
+    say look(site, "GET", "/nowhere", "")                    #= 404 There is nothing here.
+    say trim(look(site, "GET", "/none", ""))                 #= 204
+    say look(site, "GET", "/agent", "")                      #= 200 sdev
+    say look(site, "GET", "/twice", "")                      #= 200 one
+    say look(site, "GET", "/ticks", "") is "200 data: tick 1\n\ndata: tick 2\n\ndata: tick 3\n\n" #= 1
+    say trim(look(site, "HEAD", "/big", ""))                 #= 200
+    say look(site, "GET", "/big", "") is "200 " + BIG        #= 1
+    say look(site, "POST", "/echo", BIG) is "200 " + BIG     #= 1
+    set all_ to map_together([i for i in 1..30], i => look(site, "GET", "/slow/" + str(i), ""))
+    say all_[0] + ", " + all_[29]                            #= 200 slow 1, 200 slow 30
+    # the same door still answers HTTP/1.1
+    say look("http" + substr(site, 3, length(site) - 3), "GET", "/hello/Bo", "") #= 200 Hello, Bo! HTTP/1.1 -
+    say look(site, "GET", "/boom", "")                       #= 500 Something went wrong here.
+    say look(site, "GET", "/torn", "")                       #= no: the other side gave up this request (2)
+    say look(site, "GET", "/hello/last", "")                 #= 200 Hello, last! HTTP/2.0 -
+    server.cancel()
+  end
+end
+attempt
+  go()?
+rescue HttpError why
+  say why
+end

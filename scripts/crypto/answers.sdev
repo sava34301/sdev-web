@@ -1,0 +1,173 @@
+#!sdev v2
+# Does what tasks.txt asks for and prints the answers (scripts/test-crypto.mjs).
+use "lang/stdlib/v2/crypto.sdev"
+
+to bytes_ with s: text returns text
+  if s is "-"
+    return ""
+  end
+  attempt
+    return from_hex(s)?
+  rescue CryptoError why
+    return why
+  end
+end
+to letters_ with s: text returns text
+  if length(s) is 0
+    return "-"
+  end
+  return to_hex(s)
+end
+to hash_named with s: text returns Hash
+  return match s
+    "md5" -> Md5
+    "sha1" -> Sha1
+    "sha256" -> Sha256
+    "sha384" -> Sha384
+    "sha512" -> Sha512
+    "sha3_256" -> Sha3_256
+    "sha3_384" -> Sha3_384
+    "sha3_512" -> Sha3_512
+    "blake2b" -> Blake2b
+    "blake2s" -> Blake2s
+    else -> Blake3
+  end
+end
+to hash_ with name: text, t: text returns text
+  return match name
+    "md5" -> md5(t)
+    "sha1" -> sha1(t)
+    "sha256" -> sha256(t)
+    "sha384" -> sha384(t)
+    "sha512" -> sha512(t)
+    "sha3_256" -> sha3_256(t)
+    "sha3_384" -> sha3_384(t)
+    "sha3_512" -> sha3_512(t)
+    "blake2b" -> blake2b(t)
+    "blake2s" -> blake2s(t)
+    else -> blake3(t)
+  end
+end
+# in three pieces of changing sizes, and a copy that goes on alone
+to in_pieces with name: text, t: text returns text
+  set n to length(t)
+  set a to n / 3
+  set b to n * 9 / 10
+  set h to digesting(hash_named(name))
+  h.add(substr(t, 0, a)).add("")
+  h.add(substr(t, a, b - a))
+  set other to h.copy()
+  h.add("something else")
+  set wrong to h.finish()
+  other.add(substr(t, b, n - b))
+  set out to other.finish()
+  if out is wrong
+    return "the copy was not a copy"
+  end
+  return out
+end
+to full with t: text returns text
+  if length(t) is 0
+    return "empty"
+  end
+  return to_hex(t)
+end
+to yes_no with b: truth returns text
+  if b
+    return "yes"
+  end
+  return "no"
+end
+
+to work with w: list of text returns text fails CryptoError
+  set n to length(w)
+  set a to ""
+  set b to ""
+  set c to ""
+  set d to ""
+  if n > 1
+    set a to bytes_(w[1])
+  end
+  if n > 2
+    set b to bytes_(w[2])
+  end
+  match w[0]
+    "hash" ->
+      set out to hash_(w[1], b)
+      if digest(hash_named(w[1]), b) is not out or in_pieces(w[1], b) is not out
+        return "three ways, three answers"
+      end
+      return letters_(out)
+    end
+    "blake3_long" -> return letters_(blake3_long(a, int(w[2])))
+    "blake3_keyed" -> return letters_(blake3_keyed(a, b, int(w[3])))
+    "blake3_derive" -> return letters_(blake3_derive(a, b, int(w[3])))
+    "blake2b_keyed" -> return letters_(blake2b_keyed(a, b, int(w[3])))
+    "blake2s_keyed" -> return letters_(blake2s_keyed(a, b, int(w[3])))
+    "shake128" -> return letters_(shake128(a, int(w[2])))
+    "shake256" -> return letters_(shake256(a, int(w[2])))
+    "hmac" ->
+      set t to bytes_(w[3])
+      set out to hmac(hash_named(w[1]), b, t)
+      if w[1] is "sha256" and hmac_sha256(b, t) is not out
+        return "two ways, two answers"
+      end
+      if w[1] is "sha384" and hmac_sha384(b, t) is not out
+        return "two ways, two answers"
+      end
+      if w[1] is "sha512" and hmac_sha512(b, t) is not out
+        return "two ways, two answers"
+      end
+      return letters_(out)
+    end
+    "hkdf" -> return letters_(hkdf(hash_named(w[1]), b, bytes_(w[3]), bytes_(w[4]), int(w[5])))
+    "pbkdf2" -> return letters_(pbkdf2(hash_named(w[1]), b, bytes_(w[3]), int(w[4]), int(w[5])))
+    "scrypt" -> return letters_(scrypt(a, b, int(w[3]), int(w[4]), int(w[5]), int(w[6])))
+    "argon2id" -> return letters_(argon2id(a, b, int(w[3]), int(w[4]), int(w[5]), int(w[6])))
+    "siphash" -> return letters_(siphash(a, b))
+    "chacha20_seal" -> return letters_(chacha20_seal(a, b, bytes_(w[3]), bytes_(w[4])))
+    "chacha20_open" ->
+      set t to chacha20_open(a, b, bytes_(w[3]), bytes_(w[4]))?
+      return full(t)
+    end
+    "aes_gcm_seal" -> return letters_(aes_gcm_seal(a, b, bytes_(w[3]), bytes_(w[4])))
+    "aes_gcm_open" ->
+      set t to aes_gcm_open(a, b, bytes_(w[3]), bytes_(w[4]))?
+      return full(t)
+    end
+    "x25519_public" -> return letters_(x25519_public(a))
+    "x25519" ->
+      set t to x25519(a, b)?
+      return letters_(t)
+    end
+    "ed25519_public" -> return letters_(ed25519_public(a))
+    "ed25519_sign" -> return letters_(ed25519_sign(a, b))
+    "ed25519_check" -> return yes_no(ed25519_check(a, b, bytes_(w[3])))
+    "to_hex" -> return letters_(to_hex(a))
+    "to_base64" -> return letters_(to_base64(a))
+    "to_base64url" -> return letters_(to_base64url(a))
+    "from_hex" ->
+      set t to from_hex(a)?
+      return full(t)
+    end
+    "from_base64" ->
+      set t to from_base64(a)?
+      return full(t)
+    end
+    "from_base64url" ->
+      set t to from_base64url(a)?
+      return full(t)
+    end
+    else -> return "what is " + w[0]
+  end
+end
+
+for each line in split(read_file("tasks.txt"), "\n")
+  if length(line) > 0
+    attempt
+      say work(split(line, " "))?
+    rescue CryptoError why
+      say "!"
+    end
+  end
+end

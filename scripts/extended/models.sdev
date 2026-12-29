@@ -1,0 +1,196 @@
+#!sdev v2
+# Models that must be able to go on (`ends when`) and to get somewhere (`eventually`).
+record Locks deriving show, eq
+  a is number
+  b is number
+  one is number
+  two is number
+end
+model Crossed with s
+  start Locks(0, 0, 0, 0)
+  action one_first if s.one is 0 and s.a is 0
+    set s.a to 1
+    set s.one to 1
+  end
+  action one_second if s.one is 1 and s.b is 0
+    set s.b to 1
+    set s.one to 2
+  end
+  action one_done if s.one is 2
+    set s.a to 0
+    set s.b to 0
+    set s.one to 3
+  end
+  action two_first if s.two is 0 and s.b is 0
+    set s.b to 2
+    set s.two to 1
+  end
+  action two_second if s.two is 1 and s.a is 0
+    set s.a to 2
+    set s.two to 2
+  end
+  action two_done if s.two is 2
+    set s.a to 0
+    set s.b to 0
+    set s.two to 3
+  end
+  ends when s.one is 3 and s.two is 3
+end
+record Net deriving show, eq
+  waiting is truth
+  got is truth
+end
+model Mail with m
+  start Net(false, false)
+  action send if not m.waiting
+    set m.waiting to true
+    set m.got to false
+  end
+  maybe action lose if m.waiting
+    set m.waiting to false
+  end
+  action bring if m.waiting
+    set m.waiting to false
+    set m.got to true
+  end
+  eventually "it arrives" m.got
+end
+model Kind with m
+  start Net(false, false)
+  action send if not m.waiting and not m.got
+    set m.waiting to true
+  end
+  action bring if m.waiting
+    set m.waiting to false
+    set m.got to true
+  end
+  ends when m.got
+  eventually "it arrives" m.got whenever m.waiting
+end
+record Lamp deriving show, eq
+  on is truth
+  asked is truth
+end
+model Shy with l
+  start Lamp(false, false)
+  action ask_ if not l.asked
+    set l.asked to true
+  end
+  maybe action light if l.asked
+    set l.on to true
+    set l.asked to false
+  end
+  eventually "light" l.on whenever l.asked
+end
+to last_line with e: text returns text
+  set ls to split(e, "\n")
+  return trim(ls[length(ls) - 1])
+end
+set r to explore(Crossed)
+say f"{r.verdict}: {r.rule}"      #= violated: stuck
+say r.steps                       #= [one_first, two_first]
+attempt
+  check Crossed
+rescue e
+  say split(e, "\n")[0]           #= model Crossed can get stuck: no action is possible, and it may not end there
+  say last_line(e)                #= two_first -> Locks(a: 1, b: 2, one: 1, two: 1)
+end
+set r to explore(Mail)
+say f"{r.verdict}: {r.rule}"      #= violated: it arrives
+say r.steps                       #= [send, lose]
+attempt
+  check Mail
+rescue e
+  say split(e, "\n")[0]           #= model Mail does not always get to "it arrives"
+  say trim(split(e, "\n")[2])         #= and from there round and round:
+end
+set r to explore(Kind)
+say f"{r.verdict} in {r.states} states"      #= proved in 3 states
+check Kind
+set r to explore(Shy)
+say f"{r.verdict}: {r.steps}"     #= violated: [ask_]
+attempt
+  check Shy
+rescue e
+  say last_line(e)                #= and from there nothing has to happen any more
+end
+
+# Two take turns, and nobody is left out: each has to go again and again.
+record Turn deriving show, eq
+  whose is number
+  done is number
+end
+model Fair with t
+  start Turn(0, 0)
+  action first if t.whose is 0
+    set t.whose to 1
+    set t.done to 1
+  end
+  action second if t.whose is 1
+    set t.whose to 0
+    set t.done to 2
+  end
+  eventually "the first" t.done is 1 whenever t.done is 2
+  eventually "the second" t.done is 2
+  always "two at most" t.done < 3
+end
+say explore(Fair).verdict         #= proved
+
+# The first can always go once more, so the second may wait for ever for the right moment.
+model Unfair with t
+  start Turn(0, 0)
+  action first if t.whose is 0
+    set t.whose to 1
+  end
+  action back if t.whose is 1
+    set t.whose to 0
+  end
+  action second if t.whose is 0
+    set t.done to 1
+  end
+  eventually "the second" t.done is 1
+end
+set r to explore(Unfair)
+say f"{r.verdict}: {r.steps}"     #= violated: [first, back]
+
+# Always possible is enough.
+model Patient with t
+  start Turn(0, 0)
+  action first if t.done is 0
+    set t.whose to 1 - t.whose
+  end
+  action second if t.done is 0
+    set t.done to 1
+  end
+  ends when t.done is 1
+  eventually "the second" t.done is 1
+end
+say explore(Patient).verdict      #= proved
+
+record Count deriving show
+  n is number
+end
+model Up with c
+  start Count(0)
+  action up
+    set c.n += 1
+  end
+  maybe action down if c.n > 0
+    set c.n -= 1
+  end
+  ends when false
+  eventually "far" c.n > 30
+end
+set r to explore(Up, 50)
+say f"{r.verdict}: {r.steps}"     #= violated: [up, down]
+model Only_up with c
+  start Count(0)
+  action up
+    set c.n += 1
+  end
+  ends when false
+  eventually "far" c.n > 30
+end
+say explore(Only_up, 50).verdict  #= bounded
+set r to explore(Only_up, 5)
+say f"{r.verdict} {r.states}"     #= bounded 5

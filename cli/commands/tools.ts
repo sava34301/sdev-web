@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore — plain JS module
 import { findToolchain } from '../../src/lang-bridge/native/link-aarch64.mjs';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import {
   API_REGISTRY,
@@ -17,11 +17,31 @@ import {
 import { lintSdevSource } from '@/lang/tools/linter';
 import { compileCortexSelfSync } from '@/lang-bridge/cortex-self';
 import { stripSignature } from '@/lang/dialect/signature';
-import { die, value } from '../args';
+import { die, emit, flag, value } from '../args';
 import { SDEV_HOME, seedWasmPath } from '../env';
-import { readSource } from '../pipeline';
+import { gapLines, localModules, readSource } from '../pipeline';
+import { checkExtended } from '@/lang/tools/extended-check';
+import { ProtoError, protoToSdev } from '@/lang/tools/proto';
 import { VERSION } from '../version';
-import { cmdCortexLint, CORTEX_DIAGNOSTIC_DOCS, isCortexFileSource } from './cortex';
+import { cmdCortexHoles, cmdCortexLint, CORTEX_DIAGNOSTIC_DOCS, isCortexFileSource } from './cortex';
+
+/** `sdev proto greeter.proto [-I folder] [-o greeter.sdev]` */
+export function cmdProto(files: string[]): void {
+  if (!files.length) die('sdev proto <file.proto> [-I <folder>] [-o <file.sdev>]');
+  const folder = value('--include', '-I');
+  const names = files.map((f) => f.replace(/\\/g, '/'));
+  const read = (path: string, from: string | null): string | null => {
+    const near = from === null ? [path] : [folder ? resolve(folder, path) : null, resolve(dirname(from), path), ...names.map((n) => resolve(dirname(n), path)), path];
+    const hit = near.find((p) => p !== null && existsSync(p));
+    return hit ? readFileSync(hit, 'utf8') : null;
+  };
+  try {
+    emit(protoToSdev(names, read));
+  } catch (e) {
+    if (e instanceof ProtoError) die(e.message);
+    throw e;
+  }
+}
 
 export function cmdDoctor(): void {
   console.log(`sdev doctor — toolchain & environment check (v${VERSION})\n`);
@@ -165,6 +185,20 @@ export function cmdExplain(codeOrName: string): void {
   process.exit(1);
 }
 
+/** `sdev holes`: what is still to do in a program */
+export async function cmdHoles(file: string): Promise<void> {
+  const raw = readSource(file);
+  if (isCortexFileSource(raw) || value('--runtime') === 'cortex') return cmdCortexHoles(file);
+  const source = stripSignature(raw);
+  const { gaps = [], mistake } = checkExtended(source, localModules(file, source));
+  if (flag('--json')) {
+    console.log(JSON.stringify(gaps, null, 2));
+    return;
+  }
+  for (const line of gapLines(file, gaps, value('--messages'))) console.log(line);
+  if (!gaps.length) console.log(mistake ? `The program has a mistake first — run \`sdev check ${basename(file)}\`` : 'Nothing left to do');
+}
+
 export async function cmdLint(file: string): Promise<void> {
   const raw = readSource(file);
   if (isCortexFileSource(raw) || value('--runtime') === 'cortex') {
@@ -173,7 +207,14 @@ export async function cmdLint(file: string): Promise<void> {
   }
   const body = stripSignature(raw);
   const targetFlag = value('--target') as ApiTarget | undefined;
-  const diags = lintSdevSource(body, { target: targetFlag });
+  // the older rules read v1 and plain v2; records, tests and layers have their own checker
+  const checked = checkExtended(body, localModules(file, body));
+  const diags: ReturnType<typeof lintSdevSource> = checked.extended
+    ? [
+      ...(checked.mistake ? [{ code: 'SDEV002' as const, title: 'Mistake in the program', severity: 'error' as const, line: checked.mistake.line, message: checked.mistake.message }] : []),
+      ...(checked.gaps ?? []).map((g) => ({ code: 'SDEV000' as const, title: 'Still to do', severity: 'info' as const, line: g.line, message: g.message })),
+    ]
+    : lintSdevSource(body, { target: targetFlag });
 
   if (diags.length === 0) {
     console.log(`✓ ${basename(file)} — no lint issues found${targetFlag ? ` (target: ${targetFlag})` : ''}`);

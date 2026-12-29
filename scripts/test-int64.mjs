@@ -146,9 +146,9 @@ try {
   // Bare metal on QEMU.
   const BARE = [
     ['aarch64', generateAsmAarch64, linkAarch64, 'qemu-system-aarch64',
-      (elf) => ['-M', 'virt', '-cpu', 'cortex-a53', '-nographic', '-semihosting', '-monitor', 'none', '-kernel', elf]],
+      (elf) => ['-M', 'virt', '-cpu', 'cortex-a53', '-nic', 'none', '-nographic', '-semihosting', '-monitor', 'none', '-kernel', elf]],
     ['riscv64', generateAsmRiscv64, linkRiscv64, 'qemu-system-riscv64',
-      (elf) => ['-M', 'virt', '-bios', 'none', '-nographic', '-monitor', 'none', '-kernel', elf]],
+      (elf) => ['-M', 'virt', '-bios', 'none', '-nic', 'none', '-nographic', '-monitor', 'none', '-kernel', elf]],
   ];
   for (const [arch, generate, linkArch, qemu, args] of BARE) {
     const name = `bare metal ${arch} (QEMU)`;

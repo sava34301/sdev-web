@@ -1,0 +1,180 @@
+#!sdev v2
+# SDEV Standard Library: packed HTTP (v2) — the same pages with fewer bytes on the way.
+#
+#   use "lang/stdlib/v2/http_compress.sdev"
+#   serve(8080, packing(routes))             # packs answers for whoever can unpack them
+#
+#   provide Http.packed                      # asks for packed answers and unpacks them
+#   say Http.get("https://example.com")?.body
+#
+# One warning: when an answer holds a secret and also something the visitor sent, its length
+# tells an onlooker over time what the secret is (the BREACH attack). Do not pack such
+# answers: leave their routes out of `packing`.
+use "lang/stdlib/v2/http.sdev"
+use "lang/stdlib/v2/compress.sdev"
+
+# ── asking ──────────────────────────────────────────────────────────────
+layer Http.packed for Http
+  to send with r
+    return send_packed_(r)?
+  end
+  to get with address
+    return send_packed_(request("GET", address))?
+  end
+  to post with address, kind, body
+    return send_packed_(Request("POST", address, [Header("Content-Type", kind)], body, []))?
+  end
+end
+to send_packed_ with r: Request returns Response fails HttpError
+  # a web browser does all of it on its own
+  if _fx_net_kind() is 2
+    return send_request(r)?
+  end
+  return unpacked(send_request(asking_packed(r))?)?
+end
+
+# The request with a line that says what we can unpack.
+to asking_packed with r: Request returns Request
+  if r.header("Accept-Encoding") is None
+    return Request(..r, headers: r.headers + [Header("Accept-Encoding", "zstd, gzip, deflate")])
+  end
+  return r
+end
+
+# The answer as it was before it was packed. Fails when it is damaged, packed in an unknown
+# way, or larger than 64 MiB.
+to unpacked with a: Response returns Response fails HttpError
+  set way to header_in(a.headers, "Content-Encoding") ?? ""
+  if way is "" or a.body is ""
+    return a
+  end
+  return Response(..a, body: unpack_as_(way, a.body, MOST_)?, headers: plain_headers_(a.headers))
+end
+# The same for a request that a server gets.
+to unpacked_request with r: Request, most: number returns Request fails HttpError
+  set way to r.header("Content-Encoding") ?? ""
+  if way is "" or r.body is ""
+    return r
+  end
+  return Request(..r, body: unpack_as_(way, r.body, most)?, headers: plain_headers_(r.headers))
+end
+to plain_headers_ with all_: list of Header returns list of Header
+  return [h for h in all_ if lower(h.name) is not "content-encoding" and lower(h.name) is not "content-length"]
+end
+
+# "gzip", or several one after the other as in "deflate, gzip": the last was done last.
+to unpack_as_ with ways: text, body: text, most: number returns text fails HttpError
+  set list_ to split(lower(ways), ",")
+  if length(list_) > 4
+    fail HttpError("the body is packed too many times")
+  end
+  set i to length(list_) - 1
+  attempt
+    while i >= 0
+      set way to trim(list_[i])
+      if way is "gzip" or way is "x-gzip"
+        set body to gunzip_most(body, most)?
+      else if way is "zstd"
+        set body to unzstd_most(body, most)?
+      else if way is "deflate"
+        set body to undeflate_(body, most)?
+      else if way is not "identity" and way is not ""
+        fail HttpError("the body is packed in a way that sdev does not know: " + way)
+      end
+      set i to i - 1
+    end
+  rescue CompressError why
+    fail HttpError("the body cannot be unpacked: " + why)
+  end
+  return body
+end
+# "deflate" means zlib, but some servers send it without what belongs around it.
+to undeflate_ with body: text, most: number returns text fails CompressError
+  if length(body) > 1
+    if ord(body, 0) % 16 is 8 and (ord(body, 0) * 256 + ord(body, 1)) % 31 is 0
+      return unzlib_most(body, most)?
+    end
+  end
+  return inflate_most(body, most)?
+end
+
+# ── answering ───────────────────────────────────────────────────────────
+
+# The same routes, but what they answer goes out packed where that helps.
+to packing with routes: list of Route returns list of Route
+  return [packing_one_(one) for one in routes]
+end
+to packing_one_ with one: Route returns Route
+  return Route(one.method, one.pattern, r => packed_for(r, one.answer(r)))
+end
+
+# One answer, packed when the visitor can unpack it and it is a text of some length.
+# Answers that go on for a while (streaming, events) stay as they are.
+to packed_for with r: Request, a: Response returns Response
+  if a.feed is Some f
+    return a
+  end
+  if length(a.body) < 500 or a.status < 200 or a.status is 204 or a.status is 206 or a.status is 304
+    return a
+  end
+  if header_in(a.headers, "Content-Encoding") is Some way
+    return a
+  end
+  if contains(lower(header_in(a.headers, "Cache-Control") ?? ""), "no-transform")
+    return a
+  end
+  if packs_well_(lower(header_in(a.headers, "Content-Type") ?? "")) is false
+    return a
+  end
+  # a store on the way must keep both forms apart
+  set heads to [h for h in a.headers if lower(h.name) is not "content-length"]
+  set vary to header_in(heads, "Vary") ?? ""
+  if vary is ""
+    set heads to heads + [Header("Vary", "Accept-Encoding")]
+  else if vary is not "*" and contains(lower(vary), "accept-encoding") is false
+    set heads to [if lower(h.name) is "vary" then Header(h.name, h.value + ", Accept-Encoding") else h for h in heads]
+  end
+  set can to r.header("Accept-Encoding") ?? ""
+  set way to if takes_(can, "zstd") then "zstd" else if takes_(can, "gzip") then "gzip" else ""
+  if way is ""
+    return Response(..a, headers: heads)
+  end
+  set body to if way is "zstd" then zstd_level(a.body, 3) else gzip_level(a.body, 5)
+  if length(body) >= length(a.body)
+    return Response(..a, headers: heads)
+  end
+  # "W/" says: the same content, but not the same bytes
+  set heads to [if lower(h.name) is "etag" and starts_with_(h.value, "W/") is false then Header(h.name, "W/" + h.value) else h for h in heads]
+  return Response(a.status, heads + [Header("Content-Encoding", way)], body, None)
+end
+
+# Does "gzip;q=0.5, br" take this one? A weight of 0 means no.
+to takes_ with can: text, way: text returns truth
+  set any to false
+  for each part in split(lower(can), ",")
+    set bits to split(part, ";")
+    set name to trim(bits[0])
+    if name is way or name is "*"
+      set yes to true
+      for each b in bits
+        set b to replace(trim(b), " ", "")
+        if starts_with_(b, "q=")
+          set yes to trim(replace(replace(substr(b, 2, length(b) - 2), "0", ""), ".", "")) is not ""
+        end
+      end
+      if name is way
+        return yes
+      end
+      set any to yes
+    end
+  end
+  return any
+end
+to packs_well_ with kind: text returns truth
+  for each part in ["text/", "json", "xml", "javascript", "wasm", "font/ttf", "font/otf", "x-protobuf"]
+    if contains(kind, part)
+      return starts_with_(kind, "text/event-stream") is false
+    end
+  end
+  return false
+end

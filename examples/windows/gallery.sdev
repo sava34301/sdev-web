@@ -1,0 +1,180 @@
+#!sdev v2
+# Everything a window can have, on four pages. Start it with:
+#   sdev run examples/windows/gallery.sdev
+use "lang/stdlib/v2/window.sdev"
+
+record Gallery
+  page is number or 0
+  name is text or "Ana"
+  secret_ is text or "geheim"
+  city is number or 1
+  agree is truth or true
+  size_ is number or 1
+  dark is truth or false
+  volume is number or 40
+  notes is text or "Write here.\nLines wrap, ctrl+z undoes, ctrl+a takes everything."
+  asking is truth or false
+  aside is truth or false
+  turn is decimal or 0.0
+  said is text or ""
+end
+
+to form with ui: Ui, s: Gallery
+  ui.gap(14).columns([0, 0])
+    ui.card()
+      ui.bold().label("Profile")
+      set s.name to ui.field("Name", s.name, "Your name")
+      set s.secret_ to ui.secret("Password", s.secret_, "")
+      set s.city to ui.fill().pick("City", ["Sofia", "Plovdiv", "Varna", "Burgas", "Ruse"], s.city)
+      set s.agree to ui.check("Send me news", s.agree)
+      set s.size_ to ui.choice(["Small", "Medium", "Large"], s.size_)
+    ui.done()
+    ui.card()
+      ui.bold().label("Sound")
+      ui.fill().row()
+        ui.fill().label("Volume")
+        ui.dim().label(f"{s.volume} %")
+      ui.done()
+      set s.volume to ui.slider("Volume", s.volume, 0, 100)
+      ui.progress(s.volume, 100)
+      set s.size_ to ui.segments(["S", "M", "L"], s.size_)
+      if ui.section("More", false)
+        ui.dim().label("Hidden until it is needed.")
+      end
+    ui.done()
+  ui.done()
+end
+
+to writing with ui: Ui, s: Gallery
+  set s.notes to ui.fill_down().at_least(200).editor("Notes", s.notes, "")
+  ui.dim().label(f"{length(s.notes)} bytes")
+end
+
+to drawing with ui: Ui, s: Gallery
+  if ui.every(33)
+    set s.turn += 0.03
+  end
+  ui.fill().align(MIDDLE).column()
+    set p to ui.canvas(420, 300)
+    set blue to ui.colour(ACCENT)
+    for i in 0..11
+      set a to s.turn + i2f(i) * 0.5236
+      set x to 210.0 + fcos(a) * 100.0
+      set y to 150.0 + fsin(a) * 100.0
+      p.line(210, 150, x, y, 2, faded(blue, 30))
+      p.circle(x, y, 9.0 + 6.0 * fsin(a * 2.0), between(blue, rgb(230, 80, 140), i * 9))
+    end
+    p.ring(210, 150, 34, 4, blue)
+    p.write_in(BOLD, "sdev", 192, 140, 14, ui.colour(TEXT_))
+  ui.done()
+end
+
+to lists with ui: Ui, s: Gallery
+  ui.label("A hundred thousand lines, of which only the visible ones are drawn:")
+  for i in ui.back(ui.colour(PANEL)).border(ui.colour(LINE_)).round(8).list(100000, 30)
+    ui.pad(12, 0).gap(10).list_row(i)
+      ui.fill().label(f"Line {i + 1}")
+      if i % 7 is 3
+        ui.badge("seven")
+      end
+      if ui.clicked()
+        set s.said to f"You chose line {i + 1}"
+        ui.toast(s.said)
+      end
+      set k to ui.right_menu(["Copy", "Share"])
+      if k is 0
+        ui.copy(f"Line {i + 1}")
+      end
+    ui.done()
+  end
+  ui.list_done()
+end
+
+to draw with ui: Ui, s: Gallery
+  ui.dark(s.dark)
+  ui.pad(22, 18).gap(14).fill_down().column()
+    ui.fill().gap(12).row()
+      ui.avatar("Ana Petrova")
+      ui.gap(2).column()
+        ui.heading("Gallery")
+        ui.dim().size(12).label("Everything a window can have")
+      ui.done()
+      ui.push()
+      set s.dark to ui.switch("Dark", s.dark)
+      set k to ui.menu("Menu", ["About", "Side panel", "Full screen", "Quit"])
+      if k is 0
+        set s.asking to true
+      end
+      if k is 1
+        set s.aside to true
+      end
+      if k is 2
+        ui.fullscreen(true)
+      end
+      if k is 3
+        ui.quit()
+      end
+    ui.done()
+    set s.page to ui.tabs(["Form", "Writing", "Drawing", "List"], s.page)
+    if s.page is 0
+      form(ui, s)
+    end
+    if s.page is 1
+      writing(ui, s)
+    end
+    if s.page is 2
+      drawing(ui, s)
+    end
+    if s.page is 3
+      lists(ui, s)
+    end
+    if s.page is 0
+      ui.fill().gap(8).row()
+        ui.spinner()
+        ui.skeleton(120, 14)
+        ui.push()
+        if ui.button("Say hello")
+          ui.good_toast(f"Hello, {s.name}!")
+        end
+        ui.tip("Shows a note in the corner")
+        if ui.main_button("About")
+          set s.asking to true
+        end
+      ui.done()
+    end
+  ui.done()
+  if ui.pressed("escape")
+    ui.fullscreen(false)
+  end
+  if s.asking
+    set left_ to ui.dialog("About")
+      ui.label("Drawn by sdev itself, pixel by pixel, the same on every system.")
+      ui.fill().spread(END_).row()
+        if ui.main_button("Close") or left_
+          set s.asking to false
+        end
+      ui.done()
+    ui.done()
+  end
+  if s.aside
+    if ui.drawer("Side panel")
+      set s.aside to false
+    end
+      ui.label("Press beside it or Escape to close it.")
+      set s.volume to ui.slider("Volume here", s.volume, 0, 100)
+    ui.done()
+  end
+end
+
+test "every page can be drawn"
+  set s to Gallery()
+  set t to pretend_window(620, 560, u => draw(u, s))
+  for page in ["Writing", "Drawing", "List", "Form"]
+    t.click(page)
+    t.wait_for(100)
+  end
+  t.click("About")
+  assert t.has("Close")
+end
+
+run_window("sdev gallery", 620, 560, Gallery(), draw)

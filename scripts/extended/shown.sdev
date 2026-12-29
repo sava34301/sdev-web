@@ -1,0 +1,95 @@
+#!sdev v2
+# Text, decimals and whole numbers keep their kind through `any`, `show` and function values.
+trait Thing can show
+  to weight with self returns decimal
+  to label with self returns text
+  to count with self returns number
+end
+record Rock deriving show
+  kg is decimal
+end
+record Bag
+  name is text
+end
+implement show for Bag
+  to show with self
+    return self.name
+  end
+end
+implement Thing for Rock
+  to weight with self
+    return self.kg
+  end
+  to label with self
+    return "rock"
+  end
+  to count with self
+    return 1
+  end
+end
+implement Thing for Bag
+  to weight with self
+    return 0.5
+  end
+  to label with self
+    return self.name
+  end
+  to count with self
+    return 3
+  end
+end
+implement Thing for text
+  to weight with self
+    return 0.25
+  end
+  to label with self
+    return self
+  end
+  to count with self
+    return length(self)
+  end
+end
+implement Thing for decimal
+  to weight with self
+    return self
+  end
+  to label with self
+    return f"{self}"
+  end
+  to count with self
+    return f2i(self)
+  end
+end
+set all_of: list of any Thing to [Rock(1.5), Bag("sack"), "word", 2.5]
+say all_of #= [Rock(kg: 1.5), sack, word, 2.5]
+for each t in all_of
+  say t
+  say t.label() + "!"
+end
+#= Rock(kg: 1.5) | rock! | sack | sack! | word | word! | 2.5 | 2.5!
+set sum to 0.0
+set n to 0
+for each t in all_of
+  set sum += t.weight()
+  set n += t.count()
+end
+say sum + 0.5 #= 5.25
+say n + 1 #= 11
+to show_each of T with xs: list of T f: function from T to text returns text where T can show
+  set out to ""
+  for each x in xs
+    set out += f(x) + f"({x})"
+  end
+  return out
+end
+say show_each(all_of, t => t.label()) #= rock(Rock(kg: 1.5))sack(sack)word(word)2.5(2.5)
+record Holder of T
+  make_one is function to T
+  item is maybe T
+end
+set h to Holder(() => "made", Some("kept"))
+say h.make_one() + "." #= made.
+say (h.item ?? "") + "." #= kept.
+set k to Holder(() => 1.5, None)
+say k.make_one() + 1.0 #= 2.5
+say (k.item ?? 0.25) * 2.0 #= 0.5

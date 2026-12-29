@@ -1,0 +1,392 @@
+#!sdev v2
+# SDEV Standard Library: ZIP archives (v2) — many files in one.
+#
+#   use "lang/stdlib/v2/zip.sdev"
+#   set box to new_zip()
+#   box.put("notes.txt", "remember the milk")
+#   write_file("all.zip", box.finish())
+#
+#   set box to open_zip(read_file("all.zip"))?
+#   for each f in box.files
+#     say f"{f.name}: {f.size} bytes"
+#   end
+#   say box.read("notes.txt")?
+#
+# The same files always give the same archive. An archive somebody sends cannot surprise:
+# opening it fails when a name would leave the folder it is unpacked into ("../x", "/x",
+# "C:x"), and reading a file fails when it is damaged or becomes larger than its limit.
+use "lang/stdlib/v2/compress.sdev"
+
+record ZipError deriving show, eq
+  why is text
+end
+
+# modified: "2026-05-01 18:30:00", or "" when the archive does not say.
+record ZipFile deriving show, eq
+  name is text
+  size is number
+  packed is number or 0
+  folder is truth or false
+  modified is text or ""
+  way_ is number or 0
+  flags_ is number or 0
+  check_ is number or 0
+  at_ is number or 0
+end
+
+# ── reading ─────────────────────────────────────────────────────────────
+
+record ZipBox
+  files is list of ZipFile
+  bytes_ is text
+  stop_ is number
+end
+
+to zip_two_ with t: text, at: number returns number
+  return ord(t, at) + ord(t, at + 1) * 256
+end
+# Four bytes; -1 when it is a number that no text here can be long.
+to zip_four_ with t: text, at: number returns number
+  if ord(t, at + 3) > 127
+    return 0 - 1
+  end
+  return zip_two_(t, at) + zip_two_(t, at + 2) * 65536
+end
+to zip_eight_ with t: text, at: number returns number
+  if zip_four_(t, at + 4) is not 0
+    return 0 - 1
+  end
+  return zip_four_(t, at)
+end
+to zip_mark_ with t: text, at: number, a: number, b: number returns truth
+  return zip_two_(t, at) is 19280 and ord(t, at + 2) is a and ord(t, at + 3) is b
+end
+
+# Where the list of files ends: its closing record is the last thing in an archive, but a
+# remark of up to 65535 bytes may follow.
+to zip_end_ with t: text returns number
+  set at to length(t) - 22
+  set last to max(0, at - 65535)
+  while at >= last
+    if ord(t, at) is 80
+      if zip_mark_(t, at, 5, 6)
+        if at + 22 + zip_two_(t, at + 20) is length(t)
+          return at
+        end
+      end
+    end
+    set at to at - 1
+  end
+  return 0 - 1
+end
+
+to open_zip with t: text returns ZipBox fails ZipError
+  return open_zip_most(t, 65536)?
+end
+
+# most: how many files there may be.
+to open_zip_most with t: text, most: number returns ZipBox fails ZipError
+  set damaged to ZipError("the archive is damaged")
+  set end_ to zip_end_(t)
+  if end_ < 0
+    fail ZipError("this is not a ZIP archive, or its end is missing")
+  end
+  set many to zip_two_(t, end_ + 10)
+  set size to zip_four_(t, end_ + 12)
+  set from_ to zip_four_(t, end_ + 16)
+  if zip_two_(t, end_ + 4) is not zip_two_(t, end_ + 6) or zip_two_(t, end_ + 8) is not many
+    fail ZipError("this archive is one part of several")
+  end
+  set disk to zip_two_(t, end_ + 4)
+  # the form for large archives has a second closing record before the first
+  if end_ > 75
+    if zip_mark_(t, end_ - 20, 6, 7)
+      set at to zip_eight_(t, end_ - 12)
+      if at < 0 or at > end_ - 76
+        fail damaged
+      end
+      if zip_mark_(t, at, 6, 6) is false
+        fail damaged
+      end
+      set disk to zip_four_(t, at + 16)
+      set many to zip_eight_(t, at + 32)
+      set size to zip_eight_(t, at + 40)
+      set from_ to zip_eight_(t, at + 48)
+      set end_ to at
+    end
+  end
+  if disk is not 0
+    fail ZipError("this archive is one part of several")
+  end
+  if many < 0 or size < 0 or from_ < 0 or size > end_ or from_ > end_ - size
+    fail damaged
+  end
+  if many > most
+    fail ZipError(f"the archive has {many} files, more than the {most} allowed")
+  end
+  if many * 46 > size
+    fail damaged
+  end
+  # something may stand before the archive, such as a program that unpacks it
+  set shift to end_ - size - from_
+  set at to end_ - size
+  set files: list of ZipFile to mklist(many)
+  set i to 0
+  while i < many
+    if at + 46 > end_
+      fail damaged
+    end
+    if zip_mark_(t, at, 1, 2) is false
+      fail damaged
+    end
+    set k to zip_two_(t, at + 28)
+    set extra_ to zip_two_(t, at + 30)
+    set next to at + 46 + k + extra_ + zip_two_(t, at + 32)
+    if next > end_
+      fail damaged
+    end
+    set name to replace(substr(t, at + 46, k), chr(92), "/")
+    if safe_name_(name) is false
+      fail ZipError("the archive has a file with an unsafe name: " + name)
+    end
+    set full to zip_four_(t, at + 24)
+    set packed to zip_four_(t, at + 20)
+    set place to zip_four_(t, at + 42)
+    # numbers that do not fit (all bits set) stand in an extra field
+    set p to at + 46 + k
+    set stop to p + extra_
+    while p + 4 <= stop
+      set n to zip_two_(t, p + 2)
+      if p + 4 + n > stop
+        fail damaged
+      end
+      if zip_two_(t, p) is 1
+        set q to p + 4
+        set far_end to q + n
+        if zip_full_(t, at + 24)
+          if q + 8 > far_end
+            fail damaged
+          end
+          set full to zip_eight_(t, q)
+          set q to q + 8
+        end
+        if zip_full_(t, at + 20)
+          if q + 8 > far_end
+            fail damaged
+          end
+          set packed to zip_eight_(t, q)
+          set q to q + 8
+        end
+        if zip_full_(t, at + 42)
+          if q + 8 > far_end
+            fail damaged
+          end
+          set place to zip_eight_(t, q)
+        end
+      end
+      set p to p + 4 + n
+    end
+    if full < 0 or packed < 0 or place < 0 or place + shift + 30 > end_ - size
+      fail damaged
+    end
+    set files[i] to ZipFile(name, full, packed, ord(name, length(name) - 1) is 47, zip_time_(t, at + 12), zip_two_(t, at + 10), zip_two_(t, at + 8), zip_check_(t, at + 16), place + shift)
+    set at to next
+    set i to i + 1
+  end
+  if at is not end_
+    fail damaged
+  end
+  return ZipBox(files, t, end_ - size)
+end
+to zip_full_ with t: text, at: number returns truth
+  return zip_two_(t, at) is 65535 and zip_two_(t, at + 2) is 65535
+end
+to zip_check_ with t: text, at: number returns number
+  set high to zip_two_(t, at + 2)
+  if high > 32767
+    set high to high - 65536
+  end
+  return high * 65536 + zip_two_(t, at)
+end
+to zip_time_ with t: text, at: number returns text
+  set hour to zip_two_(t, at)
+  set day to zip_two_(t, at + 2)
+  if day is 0 or day is 33 and hour is 0
+    return ""
+  end
+  set date to f"{1980 + day / 512}-{two_digits_(day / 32 % 16)}-{two_digits_(day % 32)}"
+  return date + f" {two_digits_(hour / 2048)}:{two_digits_(hour / 32 % 64)}:{two_digits_(hour % 32 * 2)}"
+end
+to two_digits_ with n: number returns text
+  return if n < 10 then f"0{n}" else str(n)
+end
+
+trait ReadsFiles
+  to has_file with self, name: text returns truth
+  to read with self, name: text returns text fails ZipError
+  to read_most with self, name: text, most: number returns text fails ZipError
+end
+implement ReadsFiles for ZipBox
+  to has_file with self, name
+    return zip_find_(self, name) >= 0
+  end
+  to read with self, name
+    return zip_read_(self, name, MOST_)?
+  end
+  to read_most with self, name, most
+    return zip_read_(self, name, most)?
+  end
+end
+
+# When a name comes twice, the last one counts, as in other programs.
+to zip_find_ with box: ZipBox, name: text returns number
+  set i to length(box.files) - 1
+  while i >= 0
+    if box.files[i].name is name
+      return i
+    end
+    set i to i - 1
+  end
+  return i
+end
+
+to zip_read_ with box: ZipBox, name: text, most: number returns text fails ZipError
+  set i to zip_find_(box, name)
+  if i < 0
+    fail ZipError("there is no " + name + " in the archive")
+  end
+  set f to box.files[i]
+  set t to box.bytes_
+  set damaged to ZipError(name + " in the archive is damaged")
+  if f.flags_ % 2 is 1 or f.flags_ / 64 % 2 is 1
+    fail ZipError(name + " in the archive is encrypted")
+  end
+  if f.way_ is not 0 and f.way_ is not 8
+    fail ZipError(name + f" is packed in a way that sdev does not know ({f.way_})")
+  end
+  if f.size > most
+    fail ZipError(name + f" would become larger than the {most} bytes allowed")
+  end
+  # the head right before the bytes says the same again, but perhaps not how many they are
+  set at to f.at_
+  if zip_mark_(t, at, 3, 4) is false
+    fail damaged
+  end
+  set k to zip_two_(t, at + 26)
+  set from_ to at + 30 + k + zip_two_(t, at + 28)
+  if from_ > box.stop_ or f.packed > box.stop_ - from_
+    fail damaged
+  end
+  if zip_two_(t, at + 8) is not f.way_ or replace(substr(t, at + 30, k), chr(92), "/") is not name
+    fail damaged
+  end
+  set out to substr(t, from_, f.packed)
+  if f.way_ is 8
+    set out to inflate_most(out, f.size) ?? ""
+  end
+  if length(out) is not f.size or crc32(out) is not f.check_
+    fail damaged
+  end
+  return out
+end
+
+# ── writing ─────────────────────────────────────────────────────────────
+
+record NewZip
+  # the files, then what the list at the end says about them
+  body_ is number
+  list_ is number
+  # how many files, how many bytes, 1 when finished
+  many_ is list of number
+  names_ is tome
+end
+to new_zip returns NewZip
+  return NewZip(_fx_pk_new_texts(), _fx_pk_new_texts(), [0, 0, 0], {})
+end
+
+trait CollectsFiles
+  # Packs a file, unless that makes it larger.
+  to put with self, name: text, bytes: text returns number
+  # level: 0 does not pack, 1 is quick, 9 small.
+  to put_level with self, name: text, bytes: text, level: number returns number
+  to folder with self, name: text returns number
+  to finish with self returns text
+end
+implement CollectsFiles for NewZip
+  to put with self, name, bytes
+    return zip_put_(self, name, bytes, 6)
+  end
+  to put_level with self, name, bytes, level
+    return zip_put_(self, name, bytes, level_(level))
+  end
+  to folder with self, name
+    set full to name
+    if name is not ""
+      if ord(name, length(name) - 1) is not 47
+        set full to name + "/"
+      end
+    end
+    return zip_put_(self, full, "", 0)
+  end
+  to finish with self
+    set many to self.many_
+    if many[2] is 1
+      throw "this archive is already finished"
+    end
+    set many[2] to 1
+    set size to _fx_pk_texts_size(self.list_)
+    set last to chr(80) + chr(75) + chr(5) + chr(6) + _fx_pk_low_first(0, 4)
+    set last to last + _fx_pk_low_first(many[0], 2) + _fx_pk_low_first(many[0], 2)
+    set last to last + _fx_pk_low_first(size, 4) + _fx_pk_low_first(many[1], 4) + _fx_pk_low_first(0, 2)
+    _fx_pk_text_add(self.body_, _fx_pk_texts_all(self.list_))
+    _fx_pk_text_add(self.body_, last)
+    return _fx_pk_texts_all(self.body_)
+  end
+end
+
+to zip_put_ with box: NewZip, name: text, bytes: text, level: number returns number
+  set many to box.many_
+  set names to box.names_
+  if many[2] is 1
+    throw "this archive is already finished"
+  end
+  if safe_name_(name) is false or contains(name, chr(92)) or length(name) > 65535
+    throw "this cannot be the name of a file in an archive: " + name
+  end
+  if has(names, name)
+    throw name + " is already in the archive"
+  end
+  set names[name] to 1
+  if many[0] is 65534 or many[1] > 2000000000 - length(bytes)
+    throw "this is too much for one archive"
+  end
+  set way to 0
+  set packed to bytes
+  if level > 0 and length(bytes) > 0
+    set small to deflate_level(bytes, level)
+    if length(small) < length(bytes)
+      set packed to small
+      set way to 8
+    end
+  end
+  # what both heads say: names are UTF-8, how it is packed, the first day there is,
+  # the checksum, the sizes
+  set head to _fx_pk_low_first(20, 2) + _fx_pk_low_first(2048, 2) + _fx_pk_low_first(way, 2) + _fx_pk_low_first(0, 2) + _fx_pk_low_first(33, 2)
+  set head to head + _fx_pk_low_first(crc32(bytes), 4) + _fx_pk_low_first(length(packed), 4) + _fx_pk_low_first(length(bytes), 4)
+  set head to head + _fx_pk_low_first(length(name), 2) + _fx_pk_low_first(0, 2)
+  _fx_pk_text_add(box.body_, chr(80) + chr(75) + chr(3) + chr(4) + head + name)
+  _fx_pk_text_add(box.body_, packed)
+  # the rights that Unix wants: rw-r--r--, and rwxr-xr-x for folders
+  set rights to 33188
+  set dos to 0
+  if ord(name, length(name) - 1) is 47
+    set rights to 16877
+    set dos to 16
+  end
+  set line to chr(80) + chr(75) + chr(1) + chr(2) + _fx_pk_low_first(788, 2) + head + _fx_pk_low_first(0, 4)
+  set line to line + _fx_pk_low_first(0, 2) + _fx_pk_low_first(dos, 2) + _fx_pk_low_first(rights, 2) + _fx_pk_low_first(many[1], 4)
+  _fx_pk_text_add(box.list_, line + name)
+  set many[0] to many[0] + 1
+  set many[1] to many[1] + 30 + length(name) + length(packed)
+  return many[0]
+end

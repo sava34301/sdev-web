@@ -1,0 +1,123 @@
+!#ai
+record Point deriving show {
+  x: number
+  y: number = 0
+}
+choice Shape {
+  Circle(r: number)
+  Box(w: number, h: number)
+  Dot
+}
+f describe(s: Shape) returns text {
+  r match s {
+    Circle r if r > 100 && r != 101 -> "huge"
+    Circle r -> "circle " + r
+    Box w h -> {
+      r "box " + w * h
+    }
+    : -> "dot"
+  }
+}
+p(describe(Circle(3)))
+p(describe(Box(2, 5)))
+p(Point(1))
+v xs: list of number = [1, 2]
+f load(n: number) returns text fails TooBig {
+  defer p("done")
+  ? n > 10 {
+    fail TooBig(n)
+  }
+  r "loaded " + n
+}
+record TooBig { size: number }
+try {
+  p(load(50)?)
+} catch TooBig size {
+  p("too big: " + size)
+}
+v ch = channel of number
+together {
+  start {
+    ch.send(1)
+    ch.close()
+  }
+  each n in ch {
+    p(n / 2)
+  }
+}
+match 3 {
+  1 | 2 -> p("small")
+  3 -> p("three")
+  : -> p("other")
+}
+v n = 0
+w n < 2 {
+  n += 1
+}
+p(n)
+
+trait Speak {
+  f sound(self) returns text
+  default f greet(self, other: text) returns text {
+    r self.sound() + " to " + other
+  }
+}
+record Dog { name: text }
+implement Speak for Dog {
+  f sound(self) {
+    r self.name + " woofs"
+  }
+}
+p(Dog("Rex").greet("Ana"))
+service Clock {
+  f now_at() returns number
+}
+layer Clock.at for Clock with t: number {
+  f now_at() {
+    r t
+  }
+}
+f hello(name) needs Clock {
+  r Clock.now_at() < 12 ~ "Good morning, " + name : "Hello, " + name
+}
+provide Clock.at(9) {
+  p(hello("Ana"))
+}
+f biggest of T(xs: list of T) returns maybe T where T can order {
+  v best = null
+  each x in xs {
+    ? best == null || x > best {
+      best = x
+    }
+  }
+  r best == null ~ None : Some(best)
+}
+v found = match biggest([3, 9, 4]) {
+  Some x -> x
+  None -> 0
+}
+p(found, first_of([1, 2]) ?? 0)
+f first_of(xs) {
+  r Some(xs[0])
+}
+f sizes(n: number) returns number {
+  requires n > 0
+  ensures result >= n
+  r n * 2
+}
+p(sizes(4))
+test "biggest" {
+  assert(biggest([1, 5, 2]) == Some(5))
+}
+//= circle 3
+//= box 10
+//= Point(x: 1, y: 0)
+//= done
+//= too big: 50
+//= 0.5
+//= three
+//= 2
+//= Rex woofs to Ana
+//= Good morning, Ana
+//= 9 1
+//= 8

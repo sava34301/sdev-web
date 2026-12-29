@@ -1,0 +1,94 @@
+#!sdev v2
+# SDEV Standard Library: Merkle trees (v2) — one hash for a whole list, and short proofs
+# that something is in it. The trees of RFC 9162 (certificate logs), with SHA-256.
+#
+#   use "lang/stdlib/v2/merkle.sdev"
+#   set root to merkle_root(files)
+#   set proof to merkle_proof(files, 5)
+#   say merkle_check(root, files[5], 5, length(files), proof)     # true
+
+use "lang/stdlib/v2/crypto.sdev"
+
+# Things and pairs are hashed differently, so nobody can pass off one as the other.
+to merkle_leaf with item: text returns text
+  return sha256(chr(0) + item)
+end
+to merkle_pair_ with a: text, b: text returns text
+  return sha256(chr(1) + a + b)
+end
+
+to merkle_level_ with row: list of text returns list of text
+  set out: list of text to []
+  set i to 0
+  while i + 1 < length(row)
+    set out to out + [merkle_pair_(row[i], row[i + 1])]
+    set i to i + 2
+  end
+  # one without a neighbour goes up as it is
+  if i < length(row)
+    set out to out + [row[i]]
+  end
+  return out
+end
+to merkle_leaves_ with items: list of text returns list of text
+  set row: list of text to []
+  for each item in items
+    set row to row + [merkle_leaf(item)]
+  end
+  return row
+end
+
+to merkle_root with items: list of text returns text
+  if length(items) is 0
+    return sha256("")
+  end
+  set row to merkle_leaves_(items)
+  while length(row) > 1
+    set row to merkle_level_(row)
+  end
+  return row[0]
+end
+
+# The hashes that lead from item number `at` (counted from 0) to the root.
+to merkle_proof with items: list of text, at: number returns list of text
+  if at < 0 or at >= length(items)
+    throw f"there is no item {at} in a list of {length(items)}"
+  end
+  set out: list of text to []
+  set row to merkle_leaves_(items)
+  while length(row) > 1
+    set other to at + 1 - at % 2 * 2
+    if other < length(row)
+      set out to out + [row[other]]
+    end
+    set row to merkle_level_(row)
+    set at to at / 2
+  end
+  return out
+end
+
+# Is `item` number `at` of the `many` items this root was made of?
+to merkle_check with root: text, item: text, at: number, many: number, proof: list of text returns truth
+  if at < 0 or at >= many
+    return false
+  end
+  set now to merkle_leaf(item)
+  set used to 0
+  set last to many - 1
+  while last > 0
+    if at % 2 is 1 or at < last
+      if used >= length(proof)
+        return false
+      end
+      if at % 2 is 1
+        set now to merkle_pair_(proof[used], now)
+      else
+        set now to merkle_pair_(now, proof[used])
+      end
+      set used to used + 1
+    end
+    set at to at / 2
+    set last to last / 2
+  end
+  return used is length(proof) and now is root
+end

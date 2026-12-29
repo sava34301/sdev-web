@@ -1,0 +1,22 @@
+#!sdev v2
+# Asks every address in the file "urls" and says what came back (scripts/test-tls.mjs).
+use "lang/stdlib/v2/websocket.sdev"
+
+to look with url: text returns text needs Http
+  attempt
+    if substr(url, 0, 3) is "wss"
+      set s to open_socket(url)?
+      s.send("ping")
+      set got to s.receive() ?? "nothing"
+      s.close()
+      return "ok " + got
+    end
+    set body to if contains(url, "upload") then join(["0123456789" for i in 1..200000], "") else ""
+    set r to Http.send(Request(if length(body) > 0 then "PUT" else "GET", url, [], body, []))?
+    return f"ok {r.body}"
+  rescue HttpError why
+    return "no " + why
+  end
+end
+
+say join(map_together(split(trim(read_file("urls")), "\n"), u => look(u)), "\n")

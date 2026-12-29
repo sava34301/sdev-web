@@ -48,6 +48,7 @@ set cg_cnt_pos    to mklist(512)
 set cg_cnt_dep    to mklist(512)
 set cg_loop_depth to mklist(2)
 set cg_fe_depth   to mklist(2)
+set cg_try_depth  to mklist(2)
 set cg_tmp_depth  to mklist(2)
 
 set cg_cls_names to mklist(256)
@@ -158,22 +159,36 @@ to cg_elem_t with k
   return 0
 end
 
-# Decimal literal digits + digits after the point -> f64: one correctly
-# rounded division, exact while the digits fit in 2^53.
-to cg_dec_f64 with digits sc
-  set ten to i2f(10)
-  set acc to i2f(0)
-  set i to 0
-  while i < length(digits)
-    set acc to acc * ten + i2f(ord(digits, i) - 48)
-    set i to i + 1
+# Where the exponent of a number ends (`1.5e3`, `2E-7`) when one starts at j; j when none does.
+to cg_exponent_end with src j
+  set n to length(src)
+  if j >= n
+    return j
   end
-  set p to i2f(1)
-  while sc > 0
-    set p to p * ten
-    set sc to sc - 1
+  if ord(src, j) is not 101 and ord(src, j) is not 69
+    return j
   end
-  return acc / p
+  set k to j + 1
+  if k < n
+    if ord(src, k) is 43 or ord(src, k) is 45
+      set k to k + 1
+    end
+  end
+  set first to k
+  set going to 1
+  while going
+    set going to 0
+    if k < n
+      if cg_is_digit(ord(src, k))
+        set k to k + 1
+        set going to 1
+      end
+    end
+  end
+  if k is first
+    return j
+  end
+  return k
 end
 
 # A variable that is ever assigned a float (and never a text, list or tome)
@@ -440,9 +455,13 @@ to cg_tokenize_into with src
         set d0 to i
         set i to cg_scan_digits(src, i, 10)
         set v to cg_scratch[1]
+        set whole to i
         if i + 1 < n and ord(src, i) is 46 and cg_is_digit(ord(src, i + 1))
           set i to cg_scan_digits(src, i + 1, 10)
-          cg_push_tok(6, 0, cg_scratch[2], replace(replace(substr(src, d0, i - d0), ".", ""), "_", ""))
+        end
+        set i to cg_exponent_end(src, i)
+        if i > whole
+          cg_push_tok(6, 0, 0, replace(substr(src, d0, i - d0), "_", ""))
         else
           cg_push_tok(1, v, 0, "")
         end
@@ -503,6 +522,10 @@ to cg_intern_str with s
     set k to k + 1
   end
   set off to cg_pool_bytes[0]
+  if off is 0
+    # At 0 the first text would count as false.
+    set off to 4
+  end
   set slen to length(s)
   if off + 4 + slen >= length(cg_pool_bytes)
     throw "string pool overflow"
@@ -1511,6 +1534,8 @@ to cg_emit_closure with body_pos is_expr_body has_explicit_caps
   set lsave_emit to cg_emit_enabled[0]
   set lsave_syms to cg_sym_names[0]
   set lsave_td to cg_tmp_depth[0]
+  set lsave_try to cg_try_depth[0]
+  set cg_try_depth[0] to 0
   set cg_emit_enabled[0] to 0
   set cg_in_func[0] to 1
   if is_expr_body
@@ -1537,6 +1562,7 @@ to cg_emit_closure with body_pos is_expr_body has_explicit_caps
     cg_emit_byte(97)
     set end_pos to cg_eat_end(end_pos)
   end
+  set cg_try_depth[0] to lsave_try
   cg_patch_i16(lover, cg_bc[0])
   cg_emit_byte(197)
   cg_emit_u16(lbody_off)
@@ -1737,7 +1763,7 @@ to cg_parse_atom with pos
     return pos + 1
   end
   if knd is 6
-    cg_emit_push_f64(cg_dec_f64(cg_tk_txt[pos], cg_tk_num2[pos]))
+    cg_emit_push_f64(num(concat(cg_tk_txt[pos], "")))
     set cg_expr_type[0] to 2
     return pos + 1
   end
@@ -2608,7 +2634,10 @@ to cg_stmt_while with pos
   set pos to cg_opt_c(cg_parse_expr(pos + 1), 302)
   set jz to cg_emit_jmp(65)
   set cg_loop_depth[0] to cg_loop_depth[0] + 1
+  set outer_try to cg_try_depth[1]
+  set cg_try_depth[1] to cg_try_depth[0]
   set pos to cg_parse_block(pos)
+  set cg_try_depth[1] to outer_try
   cg_patch_list(cg_cnt_pos, cg_cnt_dep, loop_top)
   cg_emit_back(loop_top)
   cg_patch_i16(jz, cg_bc[0])
@@ -2652,7 +2681,10 @@ to cg_stmt_for with pos
   end
   cg_emit_store_ident(vname)
   set cg_loop_depth[0] to cg_loop_depth[0] + 1
+  set outer_try to cg_try_depth[1]
+  set cg_try_depth[1] to cg_try_depth[0]
   set pos to cg_parse_block(pos)
+  set cg_try_depth[1] to outer_try
   cg_patch_list(cg_cnt_pos, cg_cnt_dep, cg_bc[0])
   cg_emit_load_ident(iname)
   cg_emit_push_i32(1)
@@ -2669,7 +2701,9 @@ end
 to cg_stmt_attempt with pos
   set pos to cg_opt_c(pos + 1, 302)
   set tryp to cg_emit_jmp(192)
+  set cg_try_depth[0] to cg_try_depth[0] + 1
   set pos to cg_parse_block(pos)
+  set cg_try_depth[0] to cg_try_depth[0] - 1
   cg_emit_byte(193)
   set overp to cg_emit_jmp(64)
   cg_patch_i16(tryp, cg_bc[0])
@@ -2875,6 +2909,19 @@ to cg_stmt_func with pos
   return cg_eat_end(pos)
 end
 
+# cg_try_depth[0] counts the attempt bodies open around the current statement
+# (per function or closure), cg_try_depth[1] how many were open where the
+# innermost loop began. An early exit pops the handlers (ENDTRY, 193) of the
+# bodies it leaves, so a later throw never lands in one that has ended.
+to cg_leave_attempts with down_to
+  set k to cg_try_depth[0]
+  while k > down_to
+    cg_emit_byte(193)
+    set k to k - 1
+  end
+  return 0
+end
+
 to cg_push_loop_jp with arr_p arr_d jp
   set n to arr_p[0] + 1
   set arr_p[n] to jp
@@ -2913,6 +2960,7 @@ to cg_parse_stmt with pos
         set cg_fn_ret_types[cg_cur_fn[0]] to 2
       end
     end
+    cg_leave_attempts(0)
     cg_emit_byte(97)
     return pos
   end
@@ -2920,6 +2968,7 @@ to cg_parse_stmt with pos
     if cg_emit_enabled[0] and cg_loop_depth[0] is 0
       throw "loop jump outside loop"
     end
+    cg_leave_attempts(cg_try_depth[1])
     set jp to cg_emit_jmp(64)
     if cg_word_in(pos, "|yeet|break|")
       cg_push_loop_jp(cg_brk_pos, cg_brk_dep, jp)
@@ -3009,6 +3058,8 @@ to cg_run_pass with skip_defs
   set cg_cur_fn[0] to 0
   set cg_loop_depth[0] to 0
   set cg_fe_depth[0] to 0
+  set cg_try_depth[0] to 0
+  set cg_try_depth[1] to 0
   set cg_tmp_depth[0] to 0
   set cg_brk_pos[0] to 0
   set cg_brk_dep[0] to 0

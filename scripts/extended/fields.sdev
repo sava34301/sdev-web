@@ -1,0 +1,154 @@
+#!sdev v2
+# Field reads and writes that stay allowed: the name holds something without fields at
+# first or on another path, so only the running program knows.
+record Miss
+  why is text
+end
+record Deep
+  a is Miss
+end
+to same with a
+  return a
+end
+to go with n: number fails Miss, Deep
+  if n is 1
+    fail Miss("m")
+  end
+  fail Deep(Miss("d"))
+end
+# a stand-in first, the real value later in the loop
+set best to 0
+for each i in [1, 2, 3]
+  if best is not 0
+    say best.n                              #= 1 | 2
+  end
+  set best to { "n": i }
+end
+to walk with n: number
+  set last to 0
+  set i to 0
+  while i < n
+    set seen to last
+    if seen is not 0
+      say seen.n                            #= 0
+    end
+    set last to { "n": i }
+    set i to i + 1
+  end
+  return last
+end
+set w to walk(2)
+say w.n                                     #= 1
+# one of two values, of which only one is known
+set r to if 1 is 1 then same({ "n": 11 }) else 0
+say r.n                                     #= 11
+# places filled later
+set xs to [0, 0]
+set xs[1] to { "n": 12 }
+say xs[1].n                                 #= 12
+for each x in xs
+  if x is not 0
+    say x.n                                 #= 12
+  end
+end
+set xs to xs + [{ "n": 13 }]
+say xs[2].n                                 #= 13
+set s to shared(0)
+s.set(same({ "n": 14 }))
+set v to s.get()
+say v.n                                     #= 14
+# a name that a block gives another value, or not
+set why to { "n": 15 }
+for each i in [1, 2]
+  attempt
+    go(i)?
+  rescue Miss why
+    say why                                 #= m
+  rescue Deep why
+    say why.why                             #= d
+  end
+end
+set why to { "n": 16 }
+if 1 is 2
+  set why to { "n": 17 }
+end
+say why.n                                   #= 16
+to look with m: maybe number
+  set got to { "n": 18 }
+  if m is Some got
+    say got
+  else
+    say got.n
+  end
+  for each got in 1..1
+    say got
+  end
+  return 0
+end
+look(None)                                  #= 18 | 1
+look(Some(1))                               #= 1 | 1
+# writing, with the same doubts
+set top to 0
+for each i in [1, 2, 3]
+  if top is not 0
+    set top.n to top.n + 10
+    say top.n                               #= 11 | 12
+  end
+  set top to { "n": i }
+end
+set cell to if 1 is 1 then same({ "n": 1 }) else 0
+set cell.n += 4
+say cell.n                                  #= 5
+to fill with t
+  set t.n to 7
+  return t
+end
+set full to fill({ "n": 1 })
+say full.n                                  #= 7
+# lists that start out plain and are filled in a roundabout way
+to put with ys, i, v
+  set ys[i] to v
+  return 0
+end
+set a1 to [0, 0]
+put(a1, 1, { "n": 21 })
+say a1[1].n                                 #= 21
+set a2 to [0, 0]
+set other to a2
+set other[1] to { "n": 22 }
+say a2[1].n                                 #= 22
+set a3 to [0, 0][0..1]
+set a3[0] to { "n": 23 }
+say a3[0].n                                 #= 23
+set a4 to [0, 0]
+to fill4
+  set a4[1] to { "n": 24 }
+  return 0
+end
+fill4()
+say a4[1].n                                 #= 24
+say ([0] + [{ "n": 25 }])[1].n              #= 25
+set a6 to [[0, 0], [0]]
+for each row in a6
+  set row[0] to { "n": 26 }
+end
+say a6[1][0].n                              #= 26
+to final of T with xs: list of T returns T
+  return xs[length(xs) - 1]
+end
+say final([1, 2])                           #= 2
+say final(a1).n                             #= 21
+set a7 to [0 for x in [1, 2]]
+set a7[1] to { "n": 29 }
+say a7[1].n                                 #= 29
+record Pair of T
+  both is list of T
+end
+set p to Pair([0, 0])
+set held to p.both
+set held[1] to { "n": 30 }
+say p.both[1].n                             #= 30
+if Some([0, 0]) is Some got2
+  set got2[1] to { "n": 31 }
+  say got2[1].n                             #= 31
+end

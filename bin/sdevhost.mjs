@@ -36,7 +36,9 @@ import { tmpdir } from 'node:os';
 import { join as joinPath, dirname, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compile as selfCompile, compileWith, bakedDriver } from '../src/lang-bridge/compile-self.mjs';
-import { applyFmath, writeBlobToMemory, readSliceFromMemory } from '../src/lang-bridge/seed-vm.mjs';
+import { applyFmath, writeBlobToMemory, readSliceFromMemory, thrownText } from '../src/lang-bridge/seed-vm.mjs';
+import { createNet, netRequest, withMemory } from '../src/lang-bridge/net-host.mjs';
+import { lettersFor } from '../src/lang-bridge/extended/letters.mjs';
 
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
@@ -165,7 +167,14 @@ async function lowerCortexInSeed(wasmModule, scriptPath) {
   bytes.set(prog.stringPool, 0);
   bytes.set(prog.bytecode, inst.exports.code_base());
   inst.exports.set_prog_len(prog.bytecode.length);
-  inst.exports.run();
+  try {
+    inst.exports.run();
+  } catch (e) {
+    const thrown = thrownText(inst.exports, prog.stringPool.length);
+    if (thrown === null) throw e;
+    err += thrown;
+    exitCode ||= 1;
+  }
   return { ok: exitCode === 0 && out.length > 0, v2: out, err };
 }
 // Anything the SDEV program may ask for that needs async work is resolved
@@ -362,6 +371,7 @@ async function main() {
     try { return readFileSync(path, 'utf8'); } catch { return ''; }
   };
 
+  const net = createNet();
   const inst = await WebAssembly.instantiate(module, {
     env: {
       host_say_i64: (n) => emit(String(n) + '\n'),
@@ -369,7 +379,15 @@ async function main() {
       host_say_f64: (x) => emit(String(x) + '\n'),
       host_fmath: (op, a, b) => applyFmath(op, a, b),
       host_read_file: (ptr, len) => {
+        const request = netRequest(readSliceFromMemory(mem, ptr, len));
+        if (request) return writeBlobToMemory(mem, allocStr, net.ask(withMemory(request, mem)));
         const path = decoder.decode(readSliceFromMemory(mem, ptr, len));
+        const packed = lettersFor(path);
+        if (packed !== null) return writeBlobToMemory(mem, allocStr, encoder.encode(packed));
+        // a file as it is: not every file is text
+        if (!path.startsWith('sdev:') && !table.has(path)) {
+          try { return writeBlobToMemory(mem, allocStr, readFileSync(path)); } catch { return writeBlobToMemory(mem, allocStr, new Uint8Array(0)); }
+        }
         return writeBlobToMemory(mem, allocStr, encoder.encode(hostRead(path)));
       },
       host_write_file: (pPtr, pLen, dPtr, dLen) => {
@@ -384,7 +402,7 @@ async function main() {
           try { unlinkSync(path.slice(8)); return 0; } catch { return -1; }
         }
         if (path.startsWith('sdev:web:')) return 0;
-        try { writeFileSync(path, data); return 0; } catch { return -1; }
+        try { writeFileSync(path, readSliceFromMemory(mem, dPtr, dLen).slice()); return 0; } catch { return -1; }
       },
       host_http_get: () => 0,
     },
@@ -397,8 +415,17 @@ async function main() {
   const codeBase = inst.exports.code_base();
   memU8.set(program.bytecode, codeBase);
   inst.exports.set_prog_len(program.bytecode.length);
-  inst.exports.run();
+  let thrown = null;
+  try {
+    inst.exports.run();
+  } catch (e) {
+    thrown = thrownText(inst.exports, program.stringPool.length);
+    if (thrown === null) throw e;
+    exitCode ||= 1;
+  } finally { net.close(); }
   if (line) process.stdout.write(line + '\n');
+  // a failing Cortex `main` already throws `error CODE: message`
+  if (thrown !== null) process.stderr.write(`${/^error E_/.test(thrown) ? '' : 'error: '}${thrown}\n`);
   process.exitCode = exitCode;
 }
 

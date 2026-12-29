@@ -147,6 +147,9 @@ set _ to check("33. str()/say print floats like JavaScript (shortest round-trip)
 set r34 to interp_run("say 7.5 % 2\nsay -7.5 % 2\nsay 5.5 % 0.1\nsay min([2.5, 1, 3])\nsay max(1, 2.5)\nsay abs(0 - 2.5)\nsay num(\"2.75\") * 2\nsay int(3.9)")
 set _ to check("34. float %, min/max/abs, num() and int()", r34[0] is 1 and str_same(r34[1], "1.5\n0.5\n0.0999999999999997\n1\n2.5\n2.5\n5.5\n3"))
 
+set r34b to interp_run("say 1.5e3\nsay 2E3 + 1\nsay 1.5e-3\nset e3 to 7\nsay 2 * e3\nsay 1_000.5e1\nsay 0.30000000000000004")
+set _ to check("34b. numbers with an exponent", r34b[0] is 1 and str_same(r34b[1], "1500\n2001\n0.0015\n14\n10005\n0.30000000000000004"))
+
 set r35 to interp_run("set samples to [1.4, 2.8, 6.2, 3.1]\nset total to 0\nfor each t in samples\n  set total to total + t\nend\nsay total / 4\nsay sum(samples) / length(samples)")
 set _ to check("35. averaging [1.4, 2.8, 6.2, 3.1] == 3.3749999999999996", r35[0] is 1 and str_same(r35[1], "3.3749999999999996\n3.3749999999999996"))
 

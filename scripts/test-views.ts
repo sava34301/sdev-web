@@ -7,6 +7,7 @@
  * text → blocks → text and text → dialect → text byte for byte when nothing
  * was changed, and an edit in one view changes only what it touched.
  */
+import { isExtended } from '../src/lang-bridge/extended/index.mjs';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import {
@@ -67,6 +68,7 @@ for (const f of docs) {
 
 let rtFail = 0;
 let v2Lines = 0, v2Island = 0, v2Files = 0;
+let extLines = 0, extIsland = 0;
 for (const { name, src } of corpus) {
   const doc = readBlocks(src);
   const back = printBlocks(doc);
@@ -75,7 +77,12 @@ for (const { name, src } of corpus) {
     if (rtFail <= 5) console.log(`FAIL round-trip ${name}: ${firstDiff(src, back)}`);
   }
   // Coverage over canonical v2 programs (the ones the views are for): what the v2 parser accepts.
-  if (parses(src)) {
+  // Extended v2 (records, match, tasks …) also compiles, but the block view keeps it as text.
+  if (parses(src) && isExtended(src)) {
+    const c = coverage(doc);
+    extLines += c.lines;
+    extIsland += c.islandLines;
+  } else if (parses(src)) {
     const c = coverage(doc);
     v2Lines += c.lines;
     v2Island += c.islandLines;
@@ -83,8 +90,14 @@ for (const { name, src } of corpus) {
   }
 }
 check(`round-trip text → blocks → text, byte for byte (${corpus.length} programs: ${corpus.length - cells} files, ${cells} docs cells)`, rtFail === 0, `${rtFail} differ`);
+{
+  const src = '#!sdev v2\nto a\n  set x to f(1, make capture q\n    say q\n  end)\n  say x\nend\nto b\n  say 1\nend\n';
+  const doc = readBlocks(src);
+  check('text kept for one function ends with that function', printBlocks(doc) === src && coverage(doc).islandLines <= 6, `${coverage(doc).islandLines} lines`);
+}
 const islandShare = v2Island / Math.max(1, v2Lines);
 console.log(`  v2 programs: ${v2Files}, ${v2Lines} lines, ${v2Island} in text islands (${(islandShare * 100).toFixed(2)}%)`);
+console.log(`  extended v2: ${extLines} lines, ${extIsland} in text islands`);
 check('the block view shows nearly every line of canonical v2 programs (< 2% in islands)', islandShare < 0.02, `${(islandShare * 100).toFixed(2)}%`);
 
 // ---------------------------------------------------------------------------

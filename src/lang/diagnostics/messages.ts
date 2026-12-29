@@ -38,6 +38,8 @@ export type MessageId =
   | 'divide-by-zero'
   | 'undefined-variable'
   | 'fixed-variable'
+  | 'local-shadows-top-level'
+  | 'untyped-float-math'
   | 'not-compiled'
   | 'unterminated-string'
   | 'unclosed-parens'
@@ -45,7 +47,12 @@ export type MessageId =
   | 'unclosed-brackets'
   | 'extra-brackets'
   | 'unclosed-blocks'
-  | 'extra-block-closers';
+  | 'extra-block-closers'
+  | 'threw-list'
+  | 'threw-tome'
+  | 'threw-function'
+  | 'threw-empty'
+  | 'too-deep';
 
 export type MessageArgs = Record<string, string | number>;
 
@@ -141,6 +148,20 @@ const CATALOG: Record<MessageId, Templates> = {
     fr: '« {name} » n’a pas encore de valeur — donnez-lui-en une avant cette ligne',
     de: '„{name}“ hat noch keinen Wert – geben Sie ihm vor dieser Zeile einen',
   },
+  'local-shadows-top-level': {
+    en: '“{name}” is read before it is set inside “{fn}”: a name you {kw:set} inside a function is new there, so the top-level “{name}” never changes — return the new value instead, or keep shared state in a list and {kw:set} its item',
+    bg: '„{name}“ се чете, преди да е зададено, вътре в „{fn}“: име, което {kw:set} във функция, е ново там, затова „{name}“ от най-горното ниво не се променя — върнете новата стойност или пазете общото състояние в списък и {kw:set} негов елемент',
+    es: '«{name}» se lee antes de asignarse dentro de «{fn}»: un nombre que usas con {kw:set} dentro de una función es nuevo allí, así que «{name}» del nivel superior nunca cambia; devuelve el nuevo valor o guarda el estado compartido en una lista y usa {kw:set} en su elemento',
+    fr: '« {name} » est lu avant d’être défini dans « {fn} » : un nom utilisé avec {kw:set} dans une fonction y est nouveau, donc « {name} » du niveau supérieur ne change jamais — renvoyez la nouvelle valeur, ou gardez l’état partagé dans une liste et faites {kw:set} sur son élément',
+    de: '„{name}“ wird in „{fn}“ gelesen, bevor es gesetzt wird: ein Name, den Sie in einer Funktion mit {kw:set} setzen, ist dort neu, deshalb ändert sich „{name}“ der obersten Ebene nie – geben Sie den neuen Wert zurück oder halten Sie gemeinsamen Zustand in einer Liste und setzen Sie mit {kw:set} ihr Element',
+  },
+  'untyped-float-math': {
+    en: 'float arithmetic on {detail}: the compiler only knows a value is a float when it comes from a float literal or a float function such as {word:fn} — keep floats in variables set that way, or keep whole numbers and convert them with {word:fn}',
+    bg: 'аритметика с дробни числа върху {detail}: компилаторът знае, че стойността е дробна, само когато идва от дробен литерал или дробна функция като {word:fn} — пазете дробните числа в така зададени променливи или пазете цели числа и ги превръщайте с {word:fn}',
+    es: 'aritmética de coma flotante con {detail}: el compilador solo sabe que un valor es flotante cuando viene de un literal flotante o de una función flotante como {word:fn}; guarda los flotantes en variables asignadas así, o guarda enteros y conviértelos con {word:fn}',
+    fr: 'calcul en virgule flottante sur {detail} : le compilateur ne sait qu’une valeur est flottante que si elle vient d’un littéral flottant ou d’une fonction flottante comme {word:fn} — gardez les flottants dans des variables définies ainsi, ou gardez des entiers et convertissez-les avec {word:fn}',
+    de: 'Gleitkomma-Rechnung mit {detail}: der Compiler weiß nur dann, dass ein Wert eine Gleitkommazahl ist, wenn er aus einem Gleitkomma-Literal oder einer Gleitkomma-Funktion wie {word:fn} stammt – halten Sie Gleitkommazahlen in so gesetzten Variablen, oder halten Sie ganze Zahlen und wandeln Sie sie mit {word:fn} um',
+  },
   'fixed-variable': {
     en: '“{name}” is fixed and cannot be given a new value',
     bg: '„{name}“ е постоянна и не може да получи нова стойност',
@@ -204,6 +225,41 @@ const CATALOG: Record<MessageId, Templates> = {
     fr: '{count} « {closer} » en trop — trop de fermetures de bloc',
     de: '{count} „{closer}“ zu viel – zu viele Blockenden',
   },
+  'threw-list': {
+    en: 'the program threw a list',
+    bg: 'програмата хвърли списък',
+    es: 'el programa lanzó una lista',
+    fr: 'le programme a lancé une liste',
+    de: 'das Programm hat eine Liste geworfen',
+  },
+  'threw-tome': {
+    en: 'the program threw a tome',
+    bg: 'програмата хвърли речник',
+    es: 'el programa lanzó un diccionario',
+    fr: 'le programme a lancé un dictionnaire',
+    de: 'das Programm hat ein Wörterbuch geworfen',
+  },
+  'threw-function': {
+    en: 'the program threw a function',
+    bg: 'програмата хвърли функция',
+    es: 'el programa lanzó una función',
+    fr: 'le programme a lancé une fonction',
+    de: 'das Programm hat eine Funktion geworfen',
+  },
+  'threw-empty': {
+    en: 'the program threw an empty text',
+    bg: 'програмата хвърли празен текст',
+    es: 'el programa lanzó un texto vacío',
+    fr: 'le programme a lancé un texte vide',
+    de: 'das Programm hat einen leeren Text geworfen',
+  },
+  'too-deep': {
+    en: 'too many calls inside each other: a function probably calls itself without end',
+    bg: 'твърде много извиквания едно в друго: някоя функция вероятно извиква себе си безкрайно',
+    es: 'demasiadas llamadas unas dentro de otras: probablemente una función se llama a sí misma sin fin',
+    fr: 'trop d’appels les uns dans les autres : une fonction s’appelle sans doute elle-même sans fin',
+    de: 'zu viele Aufrufe ineinander: Wahrscheinlich ruft sich eine Funktion endlos selbst auf',
+  },
 };
 
 const LINE_PREFIX: Record<MessageLang, string> = {
@@ -248,6 +304,8 @@ const RECOGNIZERS: Recognizer[] = [
   { re: /^joining lists with \+ needs use "([^"]+)"$/, id: 'list-join-needs-library', args: (m) => ({ path: m[1] }) },
   { re: /^(?:divide by zero|division by zero|Division by zero|integer divide by zero)$/i, id: 'divide-by-zero' },
   { re: /^Undefined variable: '([^']+)'$/, id: 'undefined-variable', args: (m) => ({ name: m[1] }) },
+  { re: /^(\S+) is read before it is set inside (\S+); setting it there makes it a local, so the top-level \S+ is never changed$/, id: 'local-shadows-top-level', args: (m) => ({ name: m[1], fn: m[2] }) },
+  { re: /^float arithmetic on (.+): the compiler only knows a value is a float when it comes from a float literal or a float builtin such as i2f$/, id: 'untyped-float-math', args: (m) => ({ detail: m[1], fn: 'i2f' }) },
   { re: /^Cannot reassign fixed variable '([^']+)'$/, id: 'fixed-variable', args: (m) => ({ name: m[1] }) },
   { re: /^Unterminated string starting on line (\d+)\.$/, id: 'unterminated-string', args: (m) => ({ line: m[1] }) },
   { re: /^(\d+) unclosed parenthesis$/, id: 'unclosed-parens', args: (m) => ({ count: m[1] }) },
@@ -256,6 +314,14 @@ const RECOGNIZERS: Recognizer[] = [
   { re: /^(\d+) extra closing brackets \]$/, id: 'extra-brackets', args: (m) => ({ count: m[1] }) },
   { re: /^(\d+) unclosed blocks? — missing "([^"]+)"$/, id: 'unclosed-blocks', args: (m) => ({ count: m[1], closer: m[2] }) },
   { re: /^(\d+) extra "([^"]+)" — too many block closers$/, id: 'extra-block-closers', args: (m) => ({ count: m[1], closer: m[2] }) },
+  // an uncaught `throw` of something that is no text (thrownText in seed-vm.mjs)
+  { re: /^the program threw a list$/, id: 'threw-list' },
+  { re: /^the program threw a tome$/, id: 'threw-tome' },
+  { re: /^the program threw a function$/, id: 'threw-function' },
+  { re: /^the program threw an empty text$/, id: 'threw-empty' },
+  // the virtual machines and native programs; the interpreters say what JavaScript says
+  { re: /^too many calls inside each other: a function probably calls itself without end$/, id: 'too-deep' },
+  { re: /^(?:Maximum call stack size exceeded\.?|too much recursion)$/, id: 'too-deep' },
 ];
 
 const NOT_COMPILED = /^the self-hosted sdev compiler cannot compile this yet: ([\s\S]*)$/;
@@ -295,6 +361,53 @@ export function describeError(message: string): DescribedError | null {
   }
   return null;
 }
+
+/** one message in English, Bulgarian, Spanish, French and German; `{0}`, `{1}` … are its varying parts */
+export type MessageRow = readonly [en: string, bg: string, es: string, fr: string, de: string];
+
+const ROW_LANGS: MessageLang[] = ['en', 'bg', 'es', 'fr', 'de'];
+const ROWS: { re: RegExp; weight: number; order: number[]; row: MessageRow }[] = [];
+
+/**
+ * Add a table of messages that are recognised by their English text. Large
+ * tables register themselves when they are imported (`extended-messages.ts`),
+ * so start-up carries only the catalogue above.
+ */
+export function registerMessages(rows: readonly MessageRow[]): void {
+  for (const row of rows) {
+    const order: number[] = [];
+    const pattern = row[0].split(/\{(\d)\}/).map((part, i) => {
+      if (i % 2 === 0) return part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const seen = order.indexOf(Number(part));
+      if (seen >= 0) return `\\${seen + 1}`;
+      order.push(Number(part));
+      return '([\\s\\S]+?)';
+    }).join('');
+    ROWS.push({ re: new RegExp(`^${pattern}$`), weight: row[0].replace(/\{\d\}/g, '').length, order, row });
+  }
+}
+
+/** the registered row a message was made from (the one with the most fixed text), put in `lang` */
+function renderRow(text: string, lang: MessageLang, dialect: MessageDialect | null | undefined): string | null {
+  let best: { weight: number; text: string } | null = null;
+  for (const r of ROWS) {
+    if (best && best.weight >= r.weight) continue;
+    const m = r.re.exec(text);
+    if (!m) continue;
+    const args: Record<string, string> = {};
+    r.order.forEach((n, i) => { args[n] = m[i + 1]; });
+    best = {
+      weight: r.weight,
+      text: r.row[ROW_LANGS.indexOf(lang)].replace(/\{(?:kw:([a-z]+)|(\d))\}/g, (_all, kw: string, n: string) => (kw ? dialectWord(dialect, kw) : args[n] ?? '')),
+    };
+  }
+  return best?.text ?? null;
+}
+
+/** ways to find the row of a message that shows its code in another spelling (classic programs) */
+type Rewording = (message: string, render: (text: string, names: Record<string, string>) => string | null) => string | null;
+const rewordings: Rewording[] = [];
+export const registerRewording = (r: Rewording): void => { rewordings.push(r); };
 
 /** the dialect's spelling of a canonical word (keyword or built-in), or the word itself */
 export function dialectWord(dialect: MessageDialect | null | undefined, word: string): string {
@@ -367,8 +480,13 @@ export function localizeError(message: string, opts: LocalizeOptions = {}): stri
   }
   const prefix = line && line > 0 ? LINE_PREFIX[lang].replace('{n}', String(line)) : '';
   if (!described) {
+    const head = LINE_HEAD.exec(message);
     const bare = message.replace(LINE_HEAD, '');
-    return prefix + bare;
+    let known = renderRow(bare, lang, opts.dialect);
+    if (known === null && lang !== 'en') known = rewordings.reduce<string | null>((found, r) => found ?? r(bare, (text, names) => renderRow(text, lang, { names })), null);
+    if (known === null) return prefix + bare;
+    const named = head ? Number(head[1] ?? head[2]) : 0;
+    return (prefix || (named ? LINE_PREFIX[lang].replace('{n}', String(named)) : '')) + known;
   }
   return prefix + renderMessage(described.id, described.args, opts);
 }

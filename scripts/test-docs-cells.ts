@@ -18,6 +18,7 @@ import { join, relative } from 'node:path';
 import { runSdevAsync } from '../src/components/home/engine';
 import { setMemoryStore, emptyMemory, type AgentMemory } from '../src/lang/agent';
 import { runBook, type BookCell, type CellOutcome } from '../src/lang/tools/book';
+import { classicExtended } from '../src/lang/tools/classic-extended';
 
 // The seed VM is served from public/ on the website; nothing else is reachable here.
 const realFetch = globalThis.fetch;
@@ -62,7 +63,7 @@ const broken: string[] = [];
 const nowPass: string[] = [];
 
 for (const page of pages) {
-  const results = await runBook(readFileSync(page, 'utf8'), runCell);
+  const results = await runBook(readFileSync(page, 'utf8'), runCell, { compiled: (code) => classicExtended(code) !== null });
   const known_ = baseline[page] ?? {};
   for (const { cell, run } of results) {
     total++;

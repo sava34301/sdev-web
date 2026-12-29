@@ -31,12 +31,13 @@ to a64_fregs
 end
 
 to a64_int_conds
-  return { e: "eq", ne: "ne", l: "lt", g: "gt", le: "le", ge: "ge", z: "eq", nz: "ne" }
+  return { e: "eq", ne: "ne", l: "lt", g: "gt", le: "le", ge: "ge", z: "eq", nz: "ne", b: "lo" }
 end
 
-# After ucomisd, the AArch64 conditions that agree with x86-64's flags.
+# After ucomisd, the AArch64 conditions that give what the generator wants, NaN
+# included (FLOAT_COND in arm64.mjs says why there are only these).
 to a64_float_conds
-  return { e: "eq", ne: "ne", b: "lt", a: "gt", be: "le", ae: "ge" }
+  return { e: "eq", ne: "ne", a: "gt", be: "le", ae: "ge" }
 end
 
 # ---- small string helpers ---------------------------------------------------
@@ -189,6 +190,11 @@ to a64_reg with r
     return m[name]
   end
   return ""
+end
+
+# %eax and %ecx
+to a64_half with r
+  return replace(a64_reg(replace(r, "%e", "%r")), "x", "w")
 end
 
 to a64_freg with r
@@ -583,6 +589,10 @@ to a64_insn with op a b st i
   end
   # The float runtime's peek/poke (codegen-x64.mjs `__x_*`): one address
   # register, no offset; 32-bit loads zero-extend on both machines.
+  if op is "movl" and a64_starts(a, "%") and a64_starts(b, "%")
+    # 32-bit halves: %eax and %ecx only
+    return "    mov " + a64_half(b) + ", " + a64_half(a) + "\n"
+  end
   if op is "movzwq" or op is "movl" or op is "movb" or op is "movw"
     set ma to a64_mem(a)
     if ma[0] is 1 and a64_starts(a, "(") and (op is "movzwq" or op is "movl") and a64_is_reg(b)
@@ -639,34 +649,41 @@ to a64_insn with op a b st i
     end
     return "    eor " + a64_reg(b) + ", " + a64_reg(b) + ", " + a64_reg(a) + "\n"
   end
+  if op is "roll"
+    return "    ror " + a64_half(b) + ", " + a64_half(b) + ", #" + str(32 - int(a64_tail(a, 1))) + "
+"
+  end
+  if op is "notq"
+    return "    mvn " + a64_reg(a) + ", " + a64_reg(a) + "
+"
+  end
+  if op is "xorl"
+    if a is not "%eax" or b is not "%eax"
+      return ""
+    end
+    return "    mov x9, #0
+"
+  end
+  if op is "negq"
+    return "    neg " + a64_reg(a) + ", " + a64_reg(a) + "\n"
+  end
   if op is "andq"
     return "    and " + a64_reg(b) + ", " + a64_reg(b) + ", " + a64_reg(a) + "\n"
   end
   if op is "orq"
     return "    orr " + a64_reg(b) + ", " + a64_reg(b) + ", " + a64_reg(a) + "\n"
   end
-  if op is "notq"
-    return "    mvn " + a64_reg(a) + ", " + a64_reg(a) + "\n"
+  if op is "shrq" and a is "%cl"
+    return "    lsr " + a64_reg(b) + ", " + a64_reg(b) + ", x3\n"
   end
-  if op is "xorl"
-    if a is not "%eax" or b is not "%eax"
-      return ""
-    end
-    return "    mov x9, #0\n"
+  if op is "shrq"
+    return "    lsr " + a64_reg(b) + ", " + a64_reg(b) + ", #" + a64_tail(a, 1) + "\n"
   end
-  # Shift counts are taken mod 64 on both machines (x86-64 masks %cl).
-  if op is "shlq" or op is "shrq"
-    if a is not "%cl"
-      return ""
-    end
-    set sh to "lsr"
-    if op is "shlq"
-      set sh to "lsl"
-    end
-    return "    " + sh + " " + a64_reg(b) + ", " + a64_reg(b) + ", x3\n"
+  if op is "shlq" and a is "%cl"
+    return "    lsl " + a64_reg(b) + ", " + a64_reg(b) + ", x3\n"
   end
-  if op is "negq"
-    return "    neg " + a64_reg(a) + ", " + a64_reg(a) + "\n"
+  if op is "shlq"
+    return "    lsl " + a64_reg(b) + ", " + a64_reg(b) + ", #" + a64_tail(a, 1) + "\n"
   end
   if op is "sarq"
     return "    asr " + a64_reg(b) + ", " + a64_reg(b) + ", #" + a64_tail(a, 1) + "\n"
@@ -686,6 +703,10 @@ to a64_insn with op a b st i
   end
   if op is "cmpq"
     set st[1] to 0
+    # where the stack of the running task ends
+    if a is "%fs:72"
+      return "    adrp x17, sdev_stack_low\n    ldr x17, [x17, #:lo12:sdev_stack_low]\n    cmp " + a64_reg(b) + ", x17\n"
+    end
     return "    cmp " + a64_reg(b) + ", " + a64_reg(a) + "\n"
   end
   if op is "testq"
@@ -698,6 +719,11 @@ to a64_insn with op a b st i
   if op is "ucomisd"
     set st[1] to 1
     return "    fcmp " + a64_freg(b) + ", " + a64_freg(a) + "\n"
+  end
+  if st[1] is 1 and a is "%cl"
+    if op is "setp" or op is "setnp" or op is "andb" or op is "orb"
+      return "-"
+    end
   end
   if op is "cmovlq"
     return "    csel " + a64_reg(b) + ", " + a64_reg(a) + ", " + a64_reg(b) + ", lt\n"

@@ -5,14 +5,15 @@ import { Compiler } from '@/lang/runtime/compiler';
 import { disassemble } from '@/lang/runtime/bytecode';
 import { executeV2, executeCortex } from '@/lang/runtime/executor';
 import {
-  compileCortexSelfSync,
-  formatCortexDiagnostic,
-  isCortex,
-  warmCortexSelf,
-} from '@/lang-bridge/cortex-self';
+  compileCortexFlexible,
+  hasCortexShebang,
+  hasCortexSyntax,
+} from '@/lang/cortex/mixed';
+import { formatDiagnostic as formatCortexDiag, isCortex } from '@/lang/cortex';
 import { SdevError } from '@/lang/core/errors';
 import { understand, isAiDialect, aiToSdev, asWritten, parses, type AgentNote } from '@/lang/agent';
 import { stripBoardBlocks } from '@/lang/hardware/strip';
+import { classicExtended } from '@/lang/tools/classic-extended';
 import { guardEnvironment, refusalFor, type Permission } from '@/lang/permissions';
 import { extractBoardBlock, transpileBoard } from '@/lang/hardware/transpile';
 import { findBoardById, BOARDS } from '@/lang/hardware/board-db';
@@ -49,7 +50,7 @@ export interface UnderstandingPreview {
 }
 
 export function detectEdition(code: string): SdevEdition {
-  if (isCortex(code)) return 'cortex';
+  if (isCortex(code) || hasCortexShebang(code) || hasCortexSyntax(code)) return 'cortex';
   const head = code.split('\n', 10);
   for (const raw of head) {
     const line = raw.trim();
@@ -123,27 +124,19 @@ function executeCanonicalV1(source: string, permissions?: readonly Permission[])
  * (and Arduino C++ when a board block is present).
  */
 export function inspectUnderstanding(code: string): UnderstandingPreview {
-  if (isCortex(code)) {
-    const r = compileCortexSelfSync({ file: 'playground.sdev', source: code });
-    if (!r) {
-      void warmCortexSelf();
-      return {
-        edition: 'cortex',
-        canonical: `#!sdev v2\n# Self-hosted Cortex compiler (cortexc.sdev) warming on sdev-seed.wasm — press Run to execute.\n`,
-        changed: false,
-        notes: [{ line: 1, from: '#!sdev cortex', to: '#!sdev v2', why: 'compiled by self-hosted lang/cortex/compiler/cortexc.sdev on sdev-seed.wasm', source: 'rules' }],
-        unresolved: [],
-        arduinoCpp: null,
-        boardLabel: null,
-      };
-    }
+  if (isCortex(code) || hasCortexShebang(code)) {
+    const r = compileCortexFlexible({
+      file: 'playground.sdev',
+      source: code,
+      allowMissingHeader: true,
+    });
     const errs = r.diagnostics.filter((d) => d.severity === 'error');
     return {
       edition: 'cortex',
-      canonical: r.ok && r.v2 ? r.v2 : errs.map((d) => `// ${formatCortexDiagnostic(d)}`).join('\n') + '\n\n' + code,
+      canonical: r.ok && r.v2 ? r.v2 : errs.map((d) => `// ${formatCortexDiag(d)}`).join('\n') + '\n\n' + code,
       changed: Boolean(r.ok && r.v2),
       notes: r.ok
-        ? [{ line: 1, from: '#!sdev cortex', to: '#!sdev v2', why: 'typechecked, effect-checked & lowered by self-hosted cortexc.sdev', source: 'rules' }]
+        ? [{ line: 1, from: '#!sdev cortex', to: '#!sdev v2', why: 'typechecked, effect-checked & lowered by Cortex compiler', source: 'rules' }]
         : errs.map((d) => ({ line: d.span.line, from: d.code, to: d.fix?.text ?? 'diagnostic', why: d.message, source: 'rules' as const })),
       unresolved: errs.map((d) => d.span.line),
       arduinoCpp: null,
@@ -226,6 +219,13 @@ export function runSdev(code: string, opts: RunOptions = {}): RunResult {
     };
   }
   const ai = isAiDialect(code);
+  if (classicExtended(code) !== null) {
+    return {
+      lines: [], commands: [], web: null, edition: ai ? 'ai-dialect' : 'v1',
+      error: 'Programs with records, tasks or tests are compiled for the WebAssembly Seed VM — press Run to execute.',
+      ms: performance.now() - t0,
+    };
+  }
   if (ai) {
     const canon = aiToSdev(code);
     const aiRun = run(canon);
@@ -290,7 +290,7 @@ export async function runSdevAsync(code: string, opts: RunOptions = {}): Promise
     const refused = refusalFor(code, opts.permissions);
     if (refused) return { lines: [], commands: [], web: null, error: refused, ms: 0, edition: detectEdition(code) };
   }
-  if (isCortex(code)) {
+  if (isCortex(code) || hasCortexShebang(code)) {
     const t0 = performance.now();
     const r = await executeCortex(code, { file: 'playground.sdev', permissions: opts.permissions });
     return {
@@ -300,11 +300,28 @@ export async function runSdevAsync(code: string, opts: RunOptions = {}): Promise
       error: r.success ? undefined : (r.error ?? 'sdev Cortex execution failed'),
       ms: performance.now() - t0,
       edition: 'cortex',
-      understoodSource: r.loweredV2,
-      changed: Boolean(r.loweredV2),
+      understoodSource: r.understoodSource ?? r.loweredV2,
+      changed: Boolean(r.understoodSource || r.loweredV2),
       notes: r.loweredV2
         ? [{ line: 1, from: '#!sdev cortex', to: '#!sdev v2', why: 'typechecked, effect-checked & lowered to canonical sdev v2', source: 'rules' }]
         : [],
+    };
+  }
+  const classic = classicExtended(code);
+  if (classic !== null) {
+    const t0 = performance.now();
+    const r = await executeV2(classic, { agent: false, ...(opts.permissions ? { permissions: opts.permissions } : {}) });
+    const ai = isAiDialect(code);
+    return {
+      lines: r.output,
+      commands: [],
+      web: r.webState ?? null,
+      error: r.success ? undefined : (r.error ?? 'the program stopped'),
+      ms: performance.now() - t0,
+      edition: ai ? 'ai-dialect' : 'v1',
+      understoodSource: ai ? classic : undefined,
+      changed: ai,
+      notes: ai ? [{ line: 1, from: '!#ai', to: 'canonical sdev', why: 'translated deterministically by lang/agent/ai-dialect.sdev', source: 'rules' }] : [],
     };
   }
   if (code.trimStart().startsWith('#!sdev v2')) {
@@ -328,27 +345,16 @@ export async function runSdevAsync(code: string, opts: RunOptions = {}): Promise
 
 /** Compiles sdev source (or its understood canonical form) to stack-VM bytecode disassembly. */
 export function compileSdevBytecode(code: string): BytecodeResult {
-  if (isCortex(code)) {
-    const r = compileCortexSelfSync({ file: 'playground.sdev', source: code });
-    if (!r) {
-      void warmCortexSelf();
-      return {
-        disasm: [
-          '; sdev Cortex (#!sdev cortex) — 100% Self-Hosted Toolchain Pipeline',
-          '; -----------------------------------------------------------------',
-          '; 1. lang/cortex/compiler/parser.sdev  → LL(1) AST (GBNF-constrained)',
-          '; 2. lang/cortex/compiler/checker.sdev → static types, Result[T] & effect grants',
-          '; 3. lang/cortex/compiler/lower.sdev   → canonical #!sdev v2',
-          '; 4. lang/compiler/codegen.sdev        → WASM Seed VM / zero-libc x86-64 ELF',
-          ';',
-          '; Press Run to warm cortexc.v2.sdev on sdev-seed.wasm and inspect lowered v2.',
-        ].join('\n'),
-      };
-    }
+  if (isCortex(code) || hasCortexShebang(code)) {
+    const r = compileCortexFlexible({
+      file: 'playground.sdev',
+      source: code,
+      allowMissingHeader: true,
+    });
     if (!r.ok || !r.v2) {
       return {
         disasm: '',
-        error: r.diagnostics.map((d) => formatCortexDiagnostic(d)).join('\n') || 'Cortex check failed',
+        error: r.diagnostics.map((d) => formatCortexDiag(d)).join('\n') || 'Cortex check failed',
       };
     }
     return {

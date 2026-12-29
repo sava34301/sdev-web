@@ -80,6 +80,29 @@ const BUILTIN_SET = new Set(SDEV_BUILTINS.map(b => b.name));
 const CONSTANT_SET = new Set(SDEV_CONSTANTS);
 const TYPE_SET = new Set(['int', 'num', 'bool', 'text', 'list', 'map', 'json', 'tensor', 'Result', 'Error']);
 
+// Words that only mean something at the start of a line, or in a function header.
+// Everywhere else they are ordinary names. v1 and `!#ai` have them too, with `::` or `{`.
+const LINE_WORDS = new Set(['once', 'record', 'choice', 'type', 'service', 'layer', 'bundle', 'model', 'test', 'match', 'defer', 'errdefer', 'provide', 'fail', 'assert', 'check', 'requires', 'ensures', 'action', 'always', 'never', 'eventually', 'start', 'trait', 'implement', 'default']);
+const HEADER_WORDS = new Set(['returns', 'needs', 'fails', 'deriving', 'where', 'can']);
+
+/** Words of v2 only where a task, a channel, a gap, a test in any order or a model that must go on is meant. */
+function isTaskWord(word: string, before: string, after: string): boolean {
+  if (word === 'together') return !before.trim() && /^[ \t]*(?:$|#|::|\{|limit\b)/.test(after);
+  if (word === 'start') return /(?:^|\bto|\bbe|\breturn|\byield|::|[[(,=])[ \t]*$/.test(before) && /^(?:[ \t]*(?:$|#|::|\{)|[ \t]+[\p{L}_])/u.test(after) && !/^[ \t]+(?:to|is|be)\b/.test(after);
+  if (word === 'wait') return /(?:^|\bto|\bbe|=|\breturn|\byield|->)[ \t]*$/.test(before) && /^[ \t]+for[ \t]+first\b/.test(after);
+  if (word === 'first') return /\bwait[ \t]+for[ \t]+$/.test(before) && /^[ \t]*(?:$|#|::|\{)/.test(after);
+  if (word === 'any') return /^[ \t]*test\b.*["'].*\bin[ \t]+$/.test(before) && /^[ \t]+order\b/.test(after);
+  if (word === 'order') return /^[ \t]*test\b.*["'].*\bin[ \t]+any[ \t]+$/.test(before);
+  if (word === 'ends') return !before.trim() && /^[ \t]+when\b/.test(after);
+  if (word === 'when') return /^[ \t]*ends[ \t]+$/.test(before);
+  if (word === 'maybe') return !before.trim() && /^[ \t]+action\b/.test(after);
+  if (word === 'action') return /^[ \t]*maybe[ \t]+$/.test(before);
+  if (word === 'whenever') return /^[ \t]*eventually\b/.test(before);
+  // a gap still to fill; a name of one's own called todo is followed by something else
+  if (word === 'todo') return /(?:^|\bto|\bbe|\breturn|\byield|\bif|\bponder|\bin|::|->|=>|[-+=*/%<>(,[])[ \t]*$/.test(before) && /^[ \t]*(?:$|::|;;|\{|["'#),\]+*/%<>-])/.test(after);
+  return word === 'channel' && /^[ \t]+of\b/.test(after);
+}
+
 const sdevLanguage = StreamLanguage.define<{ inBlockComment: boolean; inTripleString: boolean }>({
   name: 'sdev',
   startState: () => ({ inBlockComment: false, inTripleString: false }),
@@ -137,6 +160,9 @@ const sdevLanguage = StreamLanguage.define<{ inBlockComment: boolean; inTripleSt
     if (stream.match(/^[\p{L}_][\p{L}\p{N}_]*/u)) {
       const word = stream.current();
       if (KEYWORD_SET.has(word)) return 'keyword';
+      if (LINE_WORDS.has(word) && !stream.string.slice(0, stream.start).trim() && stream.match(/^[ \t]+["'\p{L}_\d(]/u, false)) return 'keyword';
+      if (isTaskWord(word, stream.string.slice(0, stream.start), stream.string.slice(stream.pos))) return 'keyword';
+      if (HEADER_WORDS.has(word) && /^\s*(?:to|conjure|func|def|f|default|once|record|choice|layer|trait|type|implement)\b/.test(stream.string) && stream.match(/^[ \t]+\p{L}/u, false)) return 'keyword';
       if (CONSTANT_SET.has(word)) return 'constant';
       if (TYPE_SET.has(word)) return 'typeName';
       if (BUILTIN_SET.has(word)) return 'builtin';

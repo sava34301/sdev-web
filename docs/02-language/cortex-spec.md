@@ -695,7 +695,7 @@ Building the front end against the seed VM fixed these points. They are part of 
 - **Function values** carry their effects. A function with effects cannot be passed where a plain `fn(T) -> U` is expected (`C0201`); in 0.1 there is no way to write effects in a function type.
 - **`train`** is an expression (`return train mlp on pairs { … }`), not a statement.
 - **Runtime guards.** The checks of §11.3 and §11.5 are in Phase 1 already: every `fs` call carries its function's granted folders and every `http.get` its granted hosts, and a path or host outside them returns `Err(E_EFFECT)`. A missing file and an empty file both give `E_IO`.
-- **`main` errors.** When `main` returns `Err`, the program stops with `error <code>: <message>` and exit status 1.
+- **`main` errors.** When `main` returns `Err`, the program stops with `error <code>: <message>` on standard error and exit status 1.
 
 Phase 1 error codes:
 
@@ -772,7 +772,7 @@ On the native VM nothing in the chain is JavaScript: `sdev-vm` (C) compiles the 
 
 The seed is a fixed point: compiling `cortexc.sdev` with the seed gives the seed again, byte for byte, and so does the TS compiler. `npm run test:cortex-self` checks that, and that every command gives the same stdout, stderr and exit code as the TS command line on every example, bad file and compiler source (`-- --native` adds the run on `bin/sdev-vm`). After changing the compiler, `npm run cortex:seed` rewrites the seed.
 
-Two v2 limits moved for this: the seed VM's code area now runs from `0x1C000` to the heap at `0x100000` (912 KiB, was 80 KiB), and a function that starts beyond `CALL`'s 16-bit reach of 64 KiB is called with `PUSH_I32` + `CALLV`. Both v2 compilers make that choice the same way, and programs under 64 KiB compile to the same bytes as before.
+Two v2 limits moved for this: the seed VM's code area now runs from `0x1C000` to `0x100000` (912 KiB, was 80 KiB), and a function that starts beyond `CALL`'s 16-bit reach of 64 KiB is called with `PUSH_I32` + `CALLV`. Both v2 compilers make that choice the same way, and programs under 64 KiB compile to the same bytes as before.
 
 ## 17. Open items
 

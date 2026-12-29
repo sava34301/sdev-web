@@ -1,0 +1,55 @@
+#!sdev v2
+# Packed HTTP for scripts/test-compress.mjs. With a file "to" it asks the server at that
+# port; otherwise it answers, and the file "port" gets the port.
+use "lang/stdlib/v2/http_compress.sdev"
+
+set PAGE to join(["<p>one line after the other</p>" for i in 1..200], "\n")
+
+to echo with r: Request returns Response
+  attempt
+    set q to unpacked_request(r, 100000)?
+    return ok(str(length(r.body)) + " " + q.body)
+  rescue HttpError why
+    return answer(400, "text/plain", why)
+  end
+end
+to tagged with r: Request returns Response
+  return Response(200, [Header("Content-Type", "text/plain"), Header("ETag", "\"a\""), Header("Vary", "Cookie")], PAGE, None)
+end
+to ticks with out: Stream
+  for i in 1..3
+    out.event("tick " + str(i))
+  end
+end
+
+to serve_ fails HttpError needs Http
+  set door to open_door("127.0.0.1", 0)?
+  write_file("port", str(door_port(door)))
+  answer_door(door, packing([
+    on_get("/", r => html(PAGE)), on_get("/short", r => ok("short")), on_get("/png", r => answer(200, "image/png", PAGE)),
+    on_get("/tag", tagged), on_get("/ticks", r => events(ticks)), on_post("/echo", echo)
+  ]))?
+end
+to asks_ with place: text needs Http
+  for each way in ["plain", "gzip", "deflate", "raw", "zstd", "two", "br", "damaged", "bomb"]
+    attempt
+      set a to Http.get(place + way)?
+      say f"{way}: {a.status} {length(a.body)} {crc32(a.body)} " + (a.header("Content-Encoding") ?? "-")
+    rescue HttpError why
+      say f"{way}: ! {why}"
+    end
+  end
+  set a to Http.post(place + "post", "text/plain", "hello") ?? ok("nothing")
+  say "post: " + a.body
+end
+attempt
+  if trim(read_file("to")) is not ""
+    provide Http.packed
+      asks_("http://127.0.0.1:" + trim(read_file("to")) + "/")
+    end
+  else
+    serve_()?
+  end
+rescue HttpError why
+  say why
+end

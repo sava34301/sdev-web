@@ -2,7 +2,7 @@
 #
 #   node bin/sdevhost.mjs scripts/test-shim-fixed-point.sdev
 #
-# Runs the full 88-case fixed-point suite through lang/compiler/codegen.sdev
+# Runs the full 89-case fixed-point suite through lang/compiler/codegen.sdev
 # in-process and verifies exact bytecode + string-pool lengths and byte
 # digests against the bootstrap oracle, plus verifies live execution of
 # Milestone A string equality and full-file byte-identity between the shim
@@ -38,10 +38,6 @@ set fn_arities to mklist(256)
 set fn_arities[0] to 0
 set fn_ret_types to mklist(256)
 set fn_ret_types[0] to 0
-set fn_param_types to mklist(4096)
-set fn_param_types[0] to 0
-set glob_kinds to mklist(800)
-set glob_kinds[0] to 0
 set fn_extras to mklist(256)
 set fn_extras[0] to 0
 set fn_body_start to mklist(256)
@@ -63,8 +59,6 @@ set pend_pos[0] to 0
 set in_func to mklist(2)
 set in_func[0] to 0
 set expr_type to mklist(2)
-# Definite-int analysis marks (see ik_* in codegen.sdev).
-set ikt to mklist(32776)
 set expr_type[0] to 0
 set scratch to mklist(4)
 set scratch[0] to 0
@@ -90,6 +84,9 @@ set loop_depth to mklist(2)
 set loop_depth[0] to 0
 set fe_depth to mklist(2)
 set fe_depth[0] to 0
+set try_depth to mklist(2)
+set try_depth[0] to 0
+set try_depth[1] to 0
 set cls_names to mklist(64)
 set cls_names[0] to 0
 set mth_cls to mklist(256)
@@ -103,10 +100,8 @@ set mth_sup[0] to 0
 set last_id to mklist(2)
 set last_id[0] to ""
 
-set fp_srcs to split("say 42\n~\nsay 1 + 2 * 3\n~\nsay (1 + 2) * 3\n~\nsay 1\nsay 2\nsay 3\n~\nsay ((10 + 20) * (30 - 4)) / 5\n~\nsay 100 - 1 - 2 - 3\n~\nset x to 7\nsay x\n~\nset a to 3 + 4\nset b to a * 2\nsay a\nsay b\n~\nset s to 0\nset s to s + 10\nset s to s + 20\nset s to s + 30\nsay s\n~\nset x to 5\nset y to 6\nsay x * y + x\n~\nsay 5 is 5\nsay 5 is 4\n~\nsay 5 is not 5\nsay 5 is not 4\n~\nsay 3 < 5\nsay 3 > 5\n~\nsay 3 <= 3\nsay 3 >= 4\n~\nset x to 10\nif x is 10\nsay 111\nend\nsay 999\n~\nset x to 1\nif x is 1\nsay 100\nelse\nsay 200\nend\n~\nset x to 2\nif x is 1\nsay 100\nelse\nsay 200\nend\n~\nset i to 0\nwhile i < 5\nsay i\nset i to i + 1\nend\nsay 999\n~\nset i to 1\nset s to 0\nwhile i <= 10\nset s to s + i\nset i to i + 1\nend\nsay s\n~\nto answer\nreturn 42\nend\nsay answer()\n~\nto sq with x\nreturn x * x\nend\nsay sq(5)\nsay sq(9)\n~\nto add with a b\nreturn a + b\nend\nsay add(3, 4)\nsay add(10, 20)\n~\nto hyp with a b\nset s to a * a + b * b\nreturn s\nend\nsay hyp(3, 4)\n~\nto sq with x\nreturn x * x\nend\nto sum_sq with a b\nreturn sq(a) + sq(b)\nend\nsay sum_sq(3, 4)\n~\nto fact with n\nif n < 2\nreturn 1\nend\nreturn n * fact(n - 1)\nend\nsay fact(6)\n~\nto fib with n\nif n < 2\nreturn n\nend\nreturn fib(n - 1) + fib(n - 2)\nend\nsay fib(10)\n~\nset base to 100\nto shift with x\nreturn x + base\nend\nsay shift(5)\nsay shift(7)\n~\nset xs to mklist(5)\nsay length(xs)\n~\nsay \"hello\"\n~\nsay \"foo\" + \"bar\"\n~\nset a to \"hi\"\nset b to \" there\"\nsay a + b\n~\nsay str(42) + str(58)\n~\nsay chr(65) + chr(90)\nsay ord(\"Z\", 0)\n~\nset xs to [10, 20, 30, 40]\nsay xs[0]\nsay xs[1]\nsay xs[3]\n~\nset xs to [7, 7, 7, 7, 7]\nsay length(xs)\n~\nset xs to [1, 2, 3, 4, 5]\nsay xs[2] * xs[4] + xs[0]\n~\nset xs to mklist(4)\nset xs[0] to 100\nset xs[1] to 200\nset xs[2] to xs[0] + xs[1]\nsay xs[2]\n~\nset s to \"\"\nsay length(s)\n~\nset i to 0\nwhile i < 3\nsay \"tick\"\nset i to i + 1\nend\n~\nsay greet()\nto greet\nreturn 7\nend\n~\nto double with x\nreturn x * 2\nend\nsay double(3) + double(4)\n~\nto hi\nreturn \"hello\"\nend\nsay hi()\n~\nto hi\nreturn \"hi \"\nend\nto you\nreturn \"you\"\nend\nsay hi() + you()\n~\nfor each x in [10, 20, 30]\nsay x\nend\n~\nset xs to [1, 2, 3, 4, 5]\nfor each x in xs\nif x is 2\ncontinue\nend\nif x is 4\nbreak\nend\nsay x\nend\n~\nfor each a in [1, 2]\nfor each b in [10, 20]\nsay a * b\nend\nend\n~\nset i to 0\nwhile i < 10\nset i to i + 1\nif i is 3\ncontinue\nend\nif i > 5\nbreak\nend\nsay i\nend\n~\nset a to 5\nif a is 1\nsay 100\nelse if a is 5\nsay 55\nelse\nsay 0\nend\nsay 7\n~\nto total with xs\nset t to 0\nfor each v in xs\nset t to t + v\nend\nreturn t\nend\nsay total([1, 2, 3, 4])\n~\nset t to {\"a\": 1, \"b\": 2}\nsay t[\"a\"]\nsay t[\"b\"]\nsay length(t)\n~\nset t to {name: \"sdev\", kind: \"lang\"}\nsay t[\"name\"]\nsay t[\"kind\"]\n~\nset t to {}\nset t[\"x\"] to 9\nsay t[\"x\"]\nsay length(t)\n~\nset t to {\"a\": 1, \"b\": 2}\nfor each k in keys(t)\nsay k\nend\n~\nset t to {\"a\": \"x\", \"b\": \"y\"}\nfor each v in values(t)\nsay v\nend\n~\nset t to {\"a\": 1}\nsay has(t, \"a\")\nsay has(t, \"z\")\n~\nset t to {\"a\": 1, \"b\": 2}\nfor each k in keys(t)\nsay k + \"=\" + str(t[k])\nend\n~\nto lookup with t k\nreturn t[k]\nend\nset t to {\"q\": 42}\nsay lookup(t, \"q\")\n~\nset t to {\"n\": {\"deep\": 7}}\nsay length(t)\n~\nset t to {}\nset i to 0\nwhile i < 12\nset t[str(i)] to i * i\nset i to i + 1\nend\nsay length(t)\nsay t[\"11\"]\n~\nsay upper(\"abC\")\nsay lower(\"AbC\")\nsay trim(\"  hi  \") + \"|\"\n~\nsay substr(\"hello world\", 6, 5)\nsay find(\"hello\", \"ll\")\nsay contains(\"hello\", \"ell\")\n~\nfor each p in split(\"a,b,c\", \",\")\nsay p\nend\n~\nsay join(split(\"a,b,c\", \",\"), \"-\")\nsay replace(\"a-b-a\", \"a\", \"X\")\n~\nsay int(\"42\") + 1\nsay abs(0 - 5)\nsay min(3, 9)\nsay max(3, 9)\n~\nsay sum(range(5))\nfor each i in range(3)\nsay i\nend\n~\nsay fceil(1.2)\nsay ffloor(1.8)\nsay fround(1.5)\n~\nattempt\nsay \"a\"\nthrow \"boom\"\nrescue e\nsay e\nend\nsay \"z\"\n~\nattempt\nsay 1\nrescue\nsay 2\nend\n~\nattempt\nattempt\nthrow \"i\"\nrescue a\nsay a\nthrow \"o\"\nend\nrescue b\nsay b\nend\n~\nto f\nthrow \"deep\"\nreturn 0\nend\nattempt\nsay f()\nrescue e\nsay e\nend\n~\nsay num(\"3.5\") + 0.5\nsay f2i(num(\"42.9\"))\n~\nto twice with n\nreturn n * 2\nend\nset f to ref twice\nsay call f(21)\n~\nto inc with n\nreturn n + 1\nend\nto ap with fn v\nreturn call fn(v)\nend\nsay ap(ref inc, 5)\n~\nto a\nreturn 1\nend\nto b\nreturn 2\nend\nset xs to [ref a, ref b]\nfor each g in xs\nsay call g()\nend\n~\nset f to make with a\nreturn a + 1\nend\nsay call f(41)\n~\nset n to 10\nset add to make with a capture n\nreturn a + n\nend\nsay call add(5)\n~\nset k to 2\nset f to make with x capture k\nset t to x * k\nreturn t + 1\nend\nsay call f(20)\n~\nto ap with g v\nreturn call g(v)\nend\nset b to 3\nsay ap(make with x capture b\nreturn x + b\nend, 4)\n~\nkind Box\nto put with self v\nset self.v to v\nreturn 0\nend\nto get with self\nreturn self.v\nend\nend\nset b to new Box()\nb.put(9)\nsay b.get()\n~\nkind P\nto init with self x y\nset self.x to x\nset self.y to y\nreturn 0\nend\nto sum with self\nreturn self.x + self.y\nend\nend\nset p to new P\np.init(3, 4)\nsay p.sum()\nsay p.x\n~\nkind Greeter\nto hello with self who\nreturn \"hi \" + who\nend\nend\nset g to new Greeter()\nsay g.hello(\"sdev\")\n~\nkind Counter\nto step with self\nset self.n to self.n + 1\nif self.n > 2\nreturn 100\nelse if self.n > 1\nreturn 10\nelse\nreturn 1\nend\nend\nend\nset c to new Counter()\nset c.n to 0\nsay c.step()\nsay c.step()\nsay c.step()\n~\nkind A\nto one with self\nreturn 1\nend\nend\nkind B\nto two with self\nreturn 2\nend\nend\nset a to new A()\nset b to new B()\nsay a.one() + b.two()\n~\nkind Animal\nto legs with self\nreturn 4\nend\nend\nkind Dog extends Animal\nto name with self\nreturn \"dog\"\nend\nend\nset d to new Dog()\nsay d.legs()\nsay d.name()\n~\nkind Animal\nto name with self\nreturn \"animal\"\nend\nend\nkind Dog extends Animal\nto name with self\nreturn \"dog/\" + super.name()\nend\nend\nset d to new Dog()\nsay d.name()\n~\nkind A\nto tag with self\nreturn \"A\"\nend\nend\nkind B extends A\nto tag with self\nreturn \"B\" + super.tag()\nend\nend\nkind C extends B\nto tag with self\nreturn \"C\" + super.tag()\nend\nend\nset c to new C()\nsay c.tag()\n~\nkind Base\nto init with self v\nset self.v to v\nreturn 0\nend\nto show with self\nreturn self.v\nend\nend\nkind Sub extends Base\nto show with self\nreturn super.show() * 2\nend\nend\nset s to new Sub()\ns.init(21)\nsay s.show()\n~\nset a to \"ab\" + \"c\"\nset b to \"a\" + \"bc\"\nsay a is b\nsay a is not b\nsay a is \"xyz\"\nsay a is not \"xyz\"", "
-~
-")
-set fp_sigs to split("10:263985:0:0,22:818617:0:0,22:543427:0:0,22:723254:0:0,34:662544:0:0,28:231572:0:0,14:833787:0:0,33:511701:0:0,44:474778:0:0,27:678215:0:0,28:124569:0:0,28:428094:0:0,28:501857:0:0,28:375364:0:0,34:26598:0:0,37:198998:0:0,37:258421:0:0,44:710921:0:0,52:895917:0:0,21:155982:0:0,36:936693:0:0,46:608579:0:0,43:701291:0:0,51:198425:0:0,53:622966:0:0,60:77290:0:0,43:609007:0:0,16:977375:0:0,8:430016:9:685763,12:156265:14:315859,20:922441:16:549987,18:741580:0:0,28:34516:5:368693,56:548126:0:0,38:92309:0:0,61:66338:0:0,72:535763:0:0,13:906090:4:996153,39:251529:8:879595,21:430842:0:0,39:521529:0:0,19:918300:9:685763,34:733384:14:78282,63:311430:0:0,105:889480:0:0,112:562638:0:0,66:225877:0:0,63:946612:0:0,97:743360:0:0,45:661657:10:477163,37:99684:32:685060,32:80794:5:368723,71:726224:10:477163,67:400453:20:909756,32:212839:10:477187,82:523916:15:457687,40:876578:5:368716,29:395080:13:502581,63:930183:6:649818,23:687685:29:596030,41:256542:37:139406,52:70377:14:169488,27:411974:38:322448,52:999962:6:650212,59:773961:0:0,37:131886:0:0,28:112782:18:969281,24:631476:0:0,36:733718:10:468479,37:413534:8:841870,25:267624:15:817563,36:612581:0:0,47:237182:0:0,88:780460:0:0,38:202528:0:0,44:829617:0:0,56:743648:0:0,55:572035:0:0,88:715876:19:862860,116:855937:25:885272,45:976001:24:113704,142:607927:13:481259,78:581091:14:241885,80:392649:41:697279,69:120963:44:742465,99:29789:52:671921,129:519628:57:269840,50:708349:29:276505", ",")
+set fp_srcs to split("say 42\n~\nsay 1 + 2 * 3\n~\nsay (1 + 2) * 3\n~\nsay 1\nsay 2\nsay 3\n~\nsay ((10 + 20) * (30 - 4)) / 5\n~\nsay 100 - 1 - 2 - 3\n~\nset x to 7\nsay x\n~\nset a to 3 + 4\nset b to a * 2\nsay a\nsay b\n~\nset s to 0\nset s to s + 10\nset s to s + 20\nset s to s + 30\nsay s\n~\nset x to 5\nset y to 6\nsay x * y + x\n~\nsay 5 is 5\nsay 5 is 4\n~\nsay 5 is not 5\nsay 5 is not 4\n~\nsay 3 < 5\nsay 3 > 5\n~\nsay 3 <= 3\nsay 3 >= 4\n~\nset x to 10\nif x is 10\nsay 111\nend\nsay 999\n~\nset x to 1\nif x is 1\nsay 100\nelse\nsay 200\nend\n~\nset x to 2\nif x is 1\nsay 100\nelse\nsay 200\nend\n~\nset i to 0\nwhile i < 5\nsay i\nset i to i + 1\nend\nsay 999\n~\nset i to 1\nset s to 0\nwhile i <= 10\nset s to s + i\nset i to i + 1\nend\nsay s\n~\nto answer\nreturn 42\nend\nsay answer()\n~\nto sq with x\nreturn x * x\nend\nsay sq(5)\nsay sq(9)\n~\nto add with a b\nreturn a + b\nend\nsay add(3, 4)\nsay add(10, 20)\n~\nto hyp with a b\nset s to a * a + b * b\nreturn s\nend\nsay hyp(3, 4)\n~\nto sq with x\nreturn x * x\nend\nto sum_sq with a b\nreturn sq(a) + sq(b)\nend\nsay sum_sq(3, 4)\n~\nto fact with n\nif n < 2\nreturn 1\nend\nreturn n * fact(n - 1)\nend\nsay fact(6)\n~\nto fib with n\nif n < 2\nreturn n\nend\nreturn fib(n - 1) + fib(n - 2)\nend\nsay fib(10)\n~\nset base to 100\nto shift with x\nreturn x + base\nend\nsay shift(5)\nsay shift(7)\n~\nset xs to mklist(5)\nsay length(xs)\n~\nsay \"hello\"\n~\nsay \"foo\" + \"bar\"\n~\nset a to \"hi\"\nset b to \" there\"\nsay a + b\n~\nsay str(42) + str(58)\n~\nsay chr(65) + chr(90)\nsay ord(\"Z\", 0)\n~\nset xs to [10, 20, 30, 40]\nsay xs[0]\nsay xs[1]\nsay xs[3]\n~\nset xs to [7, 7, 7, 7, 7]\nsay length(xs)\n~\nset xs to [1, 2, 3, 4, 5]\nsay xs[2] * xs[4] + xs[0]\n~\nset xs to mklist(4)\nset xs[0] to 100\nset xs[1] to 200\nset xs[2] to xs[0] + xs[1]\nsay xs[2]\n~\nset s to \"\"\nsay length(s)\n~\nset i to 0\nwhile i < 3\nsay \"tick\"\nset i to i + 1\nend\n~\nsay greet()\nto greet\nreturn 7\nend\n~\nto double with x\nreturn x * 2\nend\nsay double(3) + double(4)\n~\nto hi\nreturn \"hello\"\nend\nsay hi()\n~\nto hi\nreturn \"hi \"\nend\nto you\nreturn \"you\"\nend\nsay hi() + you()\n~\nfor each x in [10, 20, 30]\nsay x\nend\n~\nset xs to [1, 2, 3, 4, 5]\nfor each x in xs\nif x is 2\ncontinue\nend\nif x is 4\nbreak\nend\nsay x\nend\n~\nfor each a in [1, 2]\nfor each b in [10, 20]\nsay a * b\nend\nend\n~\nset i to 0\nwhile i < 10\nset i to i + 1\nif i is 3\ncontinue\nend\nif i > 5\nbreak\nend\nsay i\nend\n~\nset a to 5\nif a is 1\nsay 100\nelse if a is 5\nsay 55\nelse\nsay 0\nend\nsay 7\n~\nto total with xs\nset t to 0\nfor each v in xs\nset t to t + v\nend\nreturn t\nend\nsay total([1, 2, 3, 4])\n~\nset t to {\"a\": 1, \"b\": 2}\nsay t[\"a\"]\nsay t[\"b\"]\nsay length(t)\n~\nset t to {name: \"sdev\", kind: \"lang\"}\nsay t[\"name\"]\nsay t[\"kind\"]\n~\nset t to {}\nset t[\"x\"] to 9\nsay t[\"x\"]\nsay length(t)\n~\nset t to {\"a\": 1, \"b\": 2}\nfor each k in keys(t)\nsay k\nend\n~\nset t to {\"a\": \"x\", \"b\": \"y\"}\nfor each v in values(t)\nsay v\nend\n~\nset t to {\"a\": 1}\nsay has(t, \"a\")\nsay has(t, \"z\")\n~\nset t to {\"a\": 1, \"b\": 2}\nfor each k in keys(t)\nsay k + \"=\" + str(t[k])\nend\n~\nto lookup with t k\nreturn t[k]\nend\nset t to {\"q\": 42}\nsay lookup(t, \"q\")\n~\nset t to {\"n\": {\"deep\": 7}}\nsay length(t)\n~\nset t to {}\nset i to 0\nwhile i < 12\nset t[str(i)] to i * i\nset i to i + 1\nend\nsay length(t)\nsay t[\"11\"]\n~\nsay upper(\"abC\")\nsay lower(\"AbC\")\nsay trim(\"  hi  \") + \"|\"\n~\nsay substr(\"hello world\", 6, 5)\nsay find(\"hello\", \"ll\")\nsay contains(\"hello\", \"ell\")\n~\nfor each p in split(\"a,b,c\", \",\")\nsay p\nend\n~\nsay join(split(\"a,b,c\", \",\"), \"-\")\nsay replace(\"a-b-a\", \"a\", \"X\")\n~\nsay int(\"42\") + 1\nsay abs(0 - 5)\nsay min(3, 9)\nsay max(3, 9)\n~\nsay sum(range(5))\nfor each i in range(3)\nsay i\nend\n~\nsay fceil(1.2)\nsay ffloor(1.8)\nsay fround(1.5)\n~\nattempt\nsay \"a\"\nthrow \"boom\"\nrescue e\nsay e\nend\nsay \"z\"\n~\nattempt\nsay 1\nrescue\nsay 2\nend\n~\nattempt\nattempt\nthrow \"i\"\nrescue a\nsay a\nthrow \"o\"\nend\nrescue b\nsay b\nend\n~\nto f\nthrow \"deep\"\nreturn 0\nend\nattempt\nsay f()\nrescue e\nsay e\nend\n~\nsay num(\"3.5\") + 0.5\nsay f2i(num(\"42.9\"))\n~\nto twice with n\nreturn n * 2\nend\nset f to ref twice\nsay call f(21)\n~\nto inc with n\nreturn n + 1\nend\nto ap with fn v\nreturn call fn(v)\nend\nsay ap(ref inc, 5)\n~\nto a\nreturn 1\nend\nto b\nreturn 2\nend\nset xs to [ref a, ref b]\nfor each g in xs\nsay call g()\nend\n~\nset f to make with a\nreturn a + 1\nend\nsay call f(41)\n~\nset n to 10\nset add to make with a capture n\nreturn a + n\nend\nsay call add(5)\n~\nset k to 2\nset f to make with x capture k\nset t to x * k\nreturn t + 1\nend\nsay call f(20)\n~\nto ap with g v\nreturn call g(v)\nend\nset b to 3\nsay ap(make with x capture b\nreturn x + b\nend, 4)\n~\nkind Box\nto put with self v\nset self.v to v\nreturn 0\nend\nto get with self\nreturn self.v\nend\nend\nset b to new Box()\nb.put(9)\nsay b.get()\n~\nkind P\nto init with self x y\nset self.x to x\nset self.y to y\nreturn 0\nend\nto sum with self\nreturn self.x + self.y\nend\nend\nset p to new P\np.init(3, 4)\nsay p.sum()\nsay p.x\n~\nkind Greeter\nto hello with self who\nreturn \"hi \" + who\nend\nend\nset g to new Greeter()\nsay g.hello(\"sdev\")\n~\nkind Counter\nto step with self\nset self.n to self.n + 1\nif self.n > 2\nreturn 100\nelse if self.n > 1\nreturn 10\nelse\nreturn 1\nend\nend\nend\nset c to new Counter()\nset c.n to 0\nsay c.step()\nsay c.step()\nsay c.step()\n~\nkind A\nto one with self\nreturn 1\nend\nend\nkind B\nto two with self\nreturn 2\nend\nend\nset a to new A()\nset b to new B()\nsay a.one() + b.two()\n~\nkind Animal\nto legs with self\nreturn 4\nend\nend\nkind Dog extends Animal\nto name with self\nreturn \"dog\"\nend\nend\nset d to new Dog()\nsay d.legs()\nsay d.name()\n~\nkind Animal\nto name with self\nreturn \"animal\"\nend\nend\nkind Dog extends Animal\nto name with self\nreturn \"dog/\" + super.name()\nend\nend\nset d to new Dog()\nsay d.name()\n~\nkind A\nto tag with self\nreturn \"A\"\nend\nend\nkind B extends A\nto tag with self\nreturn \"B\" + super.tag()\nend\nend\nkind C extends B\nto tag with self\nreturn \"C\" + super.tag()\nend\nend\nset c to new C()\nsay c.tag()\n~\nkind Base\nto init with self v\nset self.v to v\nreturn 0\nend\nto show with self\nreturn self.v\nend\nend\nkind Sub extends Base\nto show with self\nreturn super.show() * 2\nend\nend\nset s to new Sub()\ns.init(21)\nsay s.show()\n~\nset a to \"ab\" + \"c\"\nset b to \"a\" + \"bc\"\nsay a is b\nsay a is not b\nsay a is \"xyz\"\nsay a is not \"xyz\"\n~\nto f with n\nfor each x in [1, 2, 3]\nattempt\nattempt\nif x is n\ncontinue\nend\nif x > n\nbreak\nend\nreturn x\nrescue a\nsay a\nend\nrescue b\nsay b\nend\nend\nreturn 0\nend\nsay f(1)\nsay f(2)\n~\nset c to \"abc\"\nset f to \"de\"\nto go\nsay c + f\nsay length(c + f)\nreturn 0\nend\ngo()\n~\nto go\nreturn a + b\nend\nset a to 1.5\nset b to 2.25\nsay go()\n~\nset s to \"a\"\nto grow\nreturn s + s\nend\nset s to grow()\nto show\nsay s + \"!\"\nreturn 0\nend\nshow()\n~\nset c to 5\nto go\nreturn c + 1\nend\nsay go()\nset c to \"x\"\nsay length(c)\n~\nset w to [\"a\", \"b\"]\nto go\nsay w[0] + w[1]\nfor each x in w\nsay x\nend\nreturn 0\nend\ngo()\n~\nset t to {\"a\": \"x\"}\nto put with d\nset d[\"n\"] to 5\nreturn 0\nend\nto go\nreturn t[\"n\"] + 1\nend\nput(t)\nsay go()\n~\nset t to {}\nset t[\"a\"] to \"x\"\nto go\nreturn t[\"a\"] + t[\"a\"]\nend\nsay go()\n~\nset t to {name: \"Ana\", \"age\": 5, \"h\": 1.5}\nset t[\"age\"] to t[\"age\"] + 1\nsay t[\"age\"]\nsay t[\"h\"]\nsay t[\"name\"]\n~\nto go with n\nset t to {\"name\": \"x\", \"age\": 5}\nif n is 0\nreturn t[\"age\"]\nend\nreturn go(n - 1)\nend\nsay go(2)\n~\nto put with d k\nset d[k] to \"text\"\nreturn 0\nend\nset t to {\"n\": \"x\", \"v\": 5}\nput(t, \"v\")\nsay t[\"v\"]\n~\nset t to {\"name\": \"Ana\", \"age\": 5, \"h\": 1.5}\nset total to 0\nfor each k in keys(t)\n  say k + t[k]\n  set v to t[k]\n  say v is t[k]\nend\nfor each w in values(t)\n  say w\nend\nset k to \"age\"\nset t[k] to t[k] + 1\nset total to total + t[k]\nsay total is 6\nsay str(t[k])\n~\nto show with k\n  set t to {\"name\": \"Ana\", \"age\": 5}\n  set v to t[k]\n  say v\n  return t[k] is not \"Ana\"\nend\nsay show(\"age\")\n~\nset t to {\"name\": \"Ana\", \"age\": 5, \"h\": 1.5}\nset k to \"age\"\nset n to \"name\"\nset d to \"h\"\nset w to [t[k], 2, 2.5, \"z\", t[n]]\nfor each x in w\n  say x\nend\nsay w[0] + w[1]\nsay w[4] + w[1]\n~\nset t to {\"name\": \"Ana\", \"age\": 5, \"h\": 1.5}\nset k to \"age\"\nset n to \"name\"\nset d to \"h\"\nset u to {}\nset last to \"name\"\nfor each q in [\"age\", \"h\", \"name\"]\n  set u[last] to t[q]\n  set last to q\nend\nfor each q in keys(u)\n  say q + \"=\" + u[q]\nend\nsay u[\"age\"]\nsay t[\"age\"] + 1\n~\nset t to {\"name\": \"Ana\", \"age\": 5, \"h\": 1.5}\nset k to \"age\"\nset n to \"name\"\nset d to \"h\"\nto work with a\n  set s to {\"name\": \"Bo\", \"age\": 7}\n  set u to {}\n  for each q in keys(s)\n    set u[q] to s[q]\n  end\n  for each q in keys(u)\n    say u[q]\n  end\n  say u[\"age\"] + 1\n  set z to {\"a\": s[a]}\n  say z[\"a\"]\n  return 0\nend\nwork(\"age\")\nwork(\"name\")\n~\nset t to {\"name\": \"Ana\", \"age\": 5, \"h\": 1.5}\nset k to \"age\"\nset n to \"name\"\nset d to \"h\"\nset w to [\"a\", \"b\"]\nset w[0] to t[k]\nsay w[0]\nsay w[1]\nset w[0] to \"q\"\nsay w[0]\nset w[1] to 8\nsay w[1]\n~\nset k to \"age\"\nset n to \"name\"\nset h to \"h\"\nto g with a\n  set s to {\"name\": \"Bo\", \"age\": 7, \"h\": 2.5}\n  return s[a]\nend\nsay g(k)\nsay g(n)\nsay g(h)\nsay g(\"name\") + \"!\"\nsay g(k) + 1\nsay g(n) is \"Bo\"\nsay g(k) is 7\n~\nset k to \"age\"\nset n to \"name\"\nset h to \"h\"\nto g with a\n  set s to {\"name\": \"Bo\", \"age\": 7, \"h\": 2.5}\n  if a is \"x\"\n    return \"none\"\n  end\n  if a is \"y\"\n    return 3\n  end\n  if a is \"z\"\n    return 0.5\n  end\n  return s[a]\nend\nfor each q in [\"x\", \"y\", \"z\", \"name\", \"age\", \"h\"]\n  say g(q)\nend\n~\nset k to \"age\"\nset n to \"name\"\nset h to \"h\"\nto g with a\n  set s to {\"name\": \"Bo\", \"age\": 7, \"h\": 2.5}\n  if a is \"x\"\n    return g with \"age\"\n  end\n  return s[a]\nend\nsay g(\"x\")\nsay g with n\n~\nset k to \"age\"\nset n to \"name\"\nset h to \"h\"\nto g with i\n  return w[i]\nend\nset t to {\"name\": \"Ana\", \"age\": 5, \"h\": 1.5}\nset w to [t[k], \"b\", t[h], t[n]]\nsay g(0)\nsay g(1)\nsay g(2)\nsay g(3)\n~\nto g with a\n  say t[a]\n  say \"v\" + t[a]\n  return 0\nend\nset t to {\"name\": \"Ana\", \"age\": 5, \"h\": 1.5}\nset k to \"age\"\nset n to \"name\"\nset h to \"h\"\ng(k)\ng(n)\ng(h)\n~\nto id with p\n  return p\nend\nto g with a\n  if a is \"q\"\n    return \"none\"\n  end\n  return t[a]\nend\nset t to {\"name\": \"Ana\", \"age\": 5}\nset u to {\"name\": id(1)}\nsay g(\"q\")\nsay g(\"name\")\nsay g(\"age\")\n~\nto g with a\n  if a is \"h\"\n    return 3\n  end\n  return t[\"name\"]\nend\nset t to {\"name\": \"Ana\", \"age\": 5}\nsay g(\"h\")\nsay g(\"x\")\n~\nto g\n  set u to {}\n  for each q in keys(t)\n    set u[q] to t[q]\n  end\n  for each q in keys(u)\n    say u[q]\n  end\n  return 0\nend\nset t to {\"name\": \"Ana\", \"age\": 5, \"h\": 1.5}\ng()\n~\nto g with a b\n  set t[b] to t[a]\n  return 0\nend\nto r with a\n  return t[a]\nend\nset t to {\"name\": \"Ana\", \"age\": 5, \"h\": 1.5}\ng(\"age\", \"name\")\nsay r(\"name\")\ng(\"h\", \"age\")\nsay r(\"age\")\nsay r(\"h\")\n~\nto g with a\n  if a is \"name\"\n    return t[\"name\"]\n  end\nend\nset t to {\"name\": \"Ana\", \"age\": 5}\nsay g(\"x\")\nsay g(\"name\")\n~\nto g with a\n  if a is \"x\"\n    return t[\"name\"]\n  else\n    return t[\"name\"] + \"!\"\n  end\nend\nset t to {\"name\": \"Ana\", \"age\": 5}\nsay g(\"x\")\nsay g(\"name\")\n~\nto g with a\n  if a is 1\n    return \"none\"\n  end\n  if a is 2\n    return 2.5\n  end\n  return 7\nend\nsay g(1)\nsay g(2)\nsay g(3)\n~\nto g with a\n  if a < 0\n    return \"bad\"\n  end\n  return a * 2\nend\nsay g(0 - 1)\nsay g(21)\nsay g(21) + g(1)\n~\nto p with n\n  if n is 0\n    return \"even\"\n  end\n  return q(n - 1)\nend\nto q with n\n  if n is 0\n    return 1\n  end\n  return p(n - 1)\nend\nsay p(4)\nsay p(5)\n~\nto twice with n\n  return n * 2\nend\nto g with a\n  if a < 0\n    return \"none\"\n  end\n  return twice(a)\nend\nsay g(0 - 1)\nsay g(4)\nset w to [twice(1), \"b\", twice(2)]\nset x to g(3)\nsay x\n~\nto rev with n\n  if n < 1\n    return \"\"\n  end\n  if n is 1\n    return \"a\"\n  end\n  return rev(n - 1) + rev(n - 2)\nend\nsay rev(4)\n~\nto g with a\n  attempt\n    if a is 1\n      return \"in\"\n    end\n    return 4\n  rescue e\n    return e\n  end\nend\nsay g(1)\nsay g(2)", "\n~\n")
+set fp_sigs to split("10:263985:0:0,22:818617:0:0,22:543427:0:0,22:723254:0:0,34:662544:0:0,28:231572:0:0,14:833787:0:0,33:511701:0:0,44:474778:0:0,27:678215:0:0,28:124569:0:0,28:428094:0:0,28:501857:0:0,28:375364:0:0,34:26598:0:0,37:198998:0:0,37:258421:0:0,44:710921:0:0,52:895917:0:0,21:155982:0:0,36:936693:0:0,46:608579:0:0,43:701291:0:0,51:198425:0:0,53:622966:0:0,60:77290:0:0,43:609007:0:0,16:977375:0:0,8:422353:13:161968,12:28030:18:65358,20:16573:20:276754,18:741580:0:0,28:469936:9:478821,56:548126:0:0,38:92309:0:0,61:66338:0:0,72:535763:0:0,13:611703:8:411229,39:362974:12:8277,21:430842:0:0,39:521529:0:0,19:63750:13:161968,34:992734:18:827784,63:311430:0:0,105:889480:0:0,112:562638:0:0,66:225877:0:0,63:946612:0:0,97:743360:0:0,45:899352:14:886626,37:479045:36:782757,32:20917:9:478851,71:409047:14:886626,67:176126:24:446021,32:713996:14:886650,82:950075:19:316053,40:986703:9:478844,29:170083:17:843501,63:926333:10:353917,23:800864:33:537249,41:650661:41:537348,52:635470:18:918990,27:541793:42:917296,52:827262:10:354311,59:773961:0:0,37:131886:0:0,28:451074:22:487898,24:631476:0:0,36:889437:14:877942,37:651226:12:970555,25:997787:19:675929,36:612581:0:0,47:237182:0:0,88:780460:0:0,38:202528:0:0,44:829617:0:0,56:743648:0:0,55:572035:0:0,88:543566:23:674109,116:430044:29:397153,45:105131:28:50435,142:278926:17:822179,78:521338:18:991387,80:270570:45:444807,69:975178:48:143179,99:336141:56:645472,129:592321:61:349346,50:947:33:217724,149:221969:0:0,44:667687:17:32654,43:151654:0:0,51:105578:14:956201,40:969596:9:478851,95:969874:14:886626,70:620036:19:321708,44:681824:14:886648,78:373496:31:607431,74:445618:24:339929,62:330705:27:74794,1369:432974:36:264275,1121:353699:31:607375,2189:403793:41:681362,2162:309876:41:681301,2232:541978:47:412041,2104:688436:51:688763,1263:564408:40:358636,1280:818816:58:570421,1161:362671:40:280378,2107:411501:41:681338,1341:173844:41:904120,1312:513236:44:92718,1141:870303:41:477057,2313:726581:36:264275,2274:563240:36:264275,1121:883110:36:669134,77:598189:36:225833,1157:93584:17:195026,1154:224486:16:264826,1151:832868:17:161654,1174:480075:22:249678,76:823759:13:955036,1138:631762:15:24639", ",")
 set fp_total to length(fp_srcs)
 
 set matched to 0
@@ -169,7 +164,6 @@ while ci < fp_total
                   set _v to _v * 10 + ord(src, _k) - 48
                   set _k to _k + 1
                 end
-                set _ie to _j
                 set _scale to 0
                 set _isf to 0
                 if _j < _srclen
@@ -197,11 +191,8 @@ while ci < fp_total
                   end
                 end
                 if _isf is 1
-                  # Float literals keep their digits as text (codegen reads them exactly).
-                  set tk_txt[tk_count] to concat(substr(src, _i, _ie - _i), substr(src, _ie + 1, _j - _ie - 1))
-                end
-                if _isf is 1
                   set tk_kind[tk_count] to 6
+                  set tk_txt[tk_count] to slice(src, _i, _j)
                 else
                   set tk_kind[tk_count] to 1
                 end
@@ -310,7 +301,6 @@ while ci < fp_total
   set fn_offsets[0] to 0
   set fn_arities[0] to 0
   set fn_ret_types[0] to 0
-  reset_float_kinds()
   set fn_extras[0] to 0
   set fn_body_start[0] to 0
   set lam_names[0] to 0
@@ -334,6 +324,8 @@ while ci < fp_total
   set cnt_dep[0] to 0
   set loop_depth[0] to 0
   set fe_depth[0] to 0
+  set try_depth[0] to 0
+  set try_depth[1] to 0
   set cls_names[0] to 0
   set mth_cls[0] to 0
   set mth_key[0] to 0
@@ -345,18 +337,10 @@ while ci < fp_total
 
   set emit_enabled[0] to 0
   set skip_fn_defs[0] to 0
-  # The first pass repeats until parameter, return and variable kinds settle
-  # (at least twice, at most 40 times) and the definite-integer marks stop
-  # growing. A round that changed a kind forgets the marks, so they are learned
-  # only from settled kinds, as the reference compiler learns them.
-  ik_reset()
   set _iter to 0
-  set _ik_iter to 0
-  set _settled to 0
-  set _more to 1
-  while _settled is 0 or _more is 1
-    set _kinds_seen to fn_param_types[0]
-    ik_pass_start(_ik_iter)
+  set _igo to 1
+  while _igo
+    set inf_changed[0] to 0
     set pos to 0
     set sym_names[0] to 0
     set sym_types[0] to 0
@@ -372,26 +356,24 @@ while ci < fp_total
         set going to 0
       end
     end
-    settle_param_kinds()
-    set _more to ik_pass_end(_ik_iter)
-    set _ik_iter to _ik_iter + 1
+    settle_types()
     set _iter to _iter + 1
-    if fn_param_types[0] is not _kinds_seen
-      if _iter < 40
-        ik_reset()
-        set _ik_iter to 0
-        set _more to 1
-      end
-    else
-      if _iter >= 2
-        set _settled to 1
+    set _igo to 0
+    if _iter < 2 or inf_changed[0] is 1
+      if _iter < 4 * (fn_names[0] + gk_names[0] + kk_count[0]) + 8
+        set _igo to 1
       end
     end
-    if _iter >= 40
-      set _settled to 1
+    if nm[2] is 1
+      set nm[2] to 0
+      set _igo to 1
+    end
+    if _igo is 0 and kk_link[0] is 1 and kk_linked[0] is 0
+      set nm[1] to 0
+      set tk_count to link_mixed(tk_count)
+      set _igo to 1
     end
   end
-  ik_freeze()
 
   set sym_names[0] to 0
   set sym_types[0] to 0
@@ -411,9 +393,6 @@ while ci < fp_total
     set loc_types[0] to 0
     set pos to fn_body_start[_i]
     set pos to parse_params(pos)
-    apply_param_kinds(_i, fn_arities[_i])
-    set _np to scratch[0]
-    ik_enter(fn_names[_i], _np)
     set _extras to fn_extras[_i]
     if _extras > 0
       emit_byte(98)
@@ -428,13 +407,11 @@ while ci < fp_total
     set emit_enabled[0] to 1
     set sym_names[0] to _psyms
     set sym_types[0] to _psyms
+    reset_walk_types()
     set pos to _ppos
-    ik_enter(fn_names[_i], _np)
     set in_func[0] to 1
     set pos to parse_block(pos)
-    emit_byte(1)
-    emit_i32(0)
-    emit_byte(97)
+    emit_fall_off(cur_fn[0])
     set in_func[0] to 0
     set cur_fn[0] to 0
     set _i to _i + 1

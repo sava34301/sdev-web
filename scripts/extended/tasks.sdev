@@ -1,0 +1,121 @@
+#!sdev v2
+# Tasks in task time, and a model explored state by state.
+record Broken deriving show
+  at is number
+end
+to slow with n: number returns number
+  wait n
+  return n
+end
+to bad with n: number returns number fails Broken
+  wait n
+  fail Broken(n)
+end
+
+say race
+  slow(30)
+  slow(10)
+end                       #= 10
+say task_time()           #= 10
+say race for success
+  bad(5)
+  slow(20)
+end                       #= 20
+say task_time()           #= 30
+set xs to all limit 2
+  slow(5)
+  slow(6)
+  slow(7)
+end
+say xs                    #= [5, 6, 7]
+say task_time()           #= 42
+set r to within 5
+  slow(50)
+end ?? -1
+say r                     #= -1
+say task_time()           #= 47
+attempt
+  within 5
+    slow(50)
+  end
+rescue Timeout after
+  say "timed out after " + str(after)   #= timed out after 5
+end
+to both returns list of number fails Broken
+  return all
+    slow(9)
+    bad(3)?
+    slow(1)
+  end
+end
+attempt
+  both()
+rescue Broken at
+  say f"broken at {at}, time {task_time()}"   #= broken at 3, time 55
+end
+to stubborn returns number
+  attempt
+    wait 100
+  rescue e
+    say "a cancelled task must not carry on"
+  end
+  return 1
+end
+say (within 10
+  stubborn()
+end ?? 0)                 #= 0
+
+record Door deriving show, eq
+  open is truth
+  locked is truth
+end
+model Faulty with d
+  start Door(false, true)
+  action unlock if d.locked
+    set d.locked to false
+  end
+  action pull if not d.locked
+    set d.open to true
+  end
+  action lock
+    set d.locked to true
+  end
+  never "open and locked" d.open and d.locked
+end
+model Fixed with d
+  start Door(false, true)
+  action unlock if d.locked
+    set d.locked to false
+  end
+  action pull if not d.locked
+    set d.open to true
+  end
+  action lock if not d.open
+    set d.locked to true
+  end
+  never "open and locked" d.open and d.locked
+end
+set report to explore(Faulty)
+say report.verdict        #= violated
+say report.steps          #= [unlock, pull, lock]
+say report.rule           #= open and locked
+set report to explore(Fixed)
+say f"{report.verdict} in {report.states} states"   #= proved in 3 states
+
+record Count deriving show
+  n is number
+end
+model Endless with c
+  start Count(0)
+  action up
+    set c.n += 1
+  end
+  always "small" c.n < 1000
+end
+say explore(Endless, 50).verdict   #= bounded
+check Fixed
+attempt
+  check Endless up to 5000
+rescue e
+  say split(e, "\n")[0]   #= model Endless breaks "small"
+end

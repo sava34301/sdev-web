@@ -1,0 +1,22 @@
+#!sdev v2
+# Asks every address in the file "urls" and says what came back (scripts/test-http2.mjs).
+use "lang/stdlib/v2/http.sdev"
+
+to look with line: text returns text needs Http
+  set parts to split(line, " ")
+  set body to if parts[0] is "POST" then join(["0123456789" for i in 1..200000], "") else ""
+  attempt
+    set r to Http.send(Request(parts[0], parts[1], [Header("X-Mine", "it is"), Header("Cookie", "k=v")], body, []))?
+    set more_of_it to join([h.name + "=" + h.value for h in r.headers if find(lower(h.name), "x-") is 0], "; ")
+    return f"ok {r.status} {r.body} {more_of_it}"
+  rescue HttpError why
+    return "no " + why
+  end
+end
+
+to lines_in with name: text returns list of text
+  return split(trim(read_file(name)), "\n")
+end
+# one after another, then many at the same time
+say join([look(u) for u in lines_in("one-by-one")], "\n")
+say join(map_together(lines_in("together"), u => look(u)), "\n")

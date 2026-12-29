@@ -1,0 +1,3060 @@
+#!sdev v2
+# The values of classic (v1 and `!#ai`) programs that use records, tasks and the rest of the
+# extended syntax. Such a program is compiled like a v2 program, but whatever has no type
+# keeps v1's rules: `7 / 2` is 3.5, one list may hold numbers and texts, `yep` prints as yep.
+# `src/lang-bridge/extended/classic-lower.mjs` prints calls to these functions; after a change
+# run `node scripts/embed-extended.mjs`. What v1 does is `src/lang/runtime/interpreter-core.ts`
+# and `src/lang/builtins`; `npm run test:classic` compares the two.
+#
+# A classic value is one cell that knows its own kind:
+#   0 void   2 nope   4 yep   6 nothing was given (only for parameters with `be …`)
+#   10 `_` in partial(f, _, 2)
+#   an odd number   the whole number (v - 1) / 2, from -1073741824 to 1073741823
+#   anything else   a list, whose first item says what it is:
+#     3  [3, decimal]                    every other number; never a whole one that fits above
+#     4  [4, text, units + 1]            units: its length as v1 counts it (0: not counted yet)
+#     5  [5, cells, how many, 0]         a list; the cells hold classic values
+#     6  [6, cells, change, type]        a list of v2 values, all of one type; change(0, x) makes
+#                                        a classic value of one, change(1, v) the other way round,
+#                                        change(2, x) a copy
+#     7  [7, tome]
+#     8  [8, function, parameters, how]  how: 1 some have `be …`, 2 the last one takes the rest
+#     9  [9, fields, class]              what `new` makes
+#     10 [10, name, methods, line, attributes]  an essence; line: itself, then what it extends
+#     11 [11, value, does, type]         a v2 value: a record, a case, a channel …; see _fx_dy_does
+#     12 [12, name, message]             an error
+# Boxes lie at even places, so nothing is mistaken for a whole number.
+
+# ── making them ─────────────────────────────────────────────────────────
+to _fx_dy_int with n
+  if n > 1073741823 or n < 0 - 1073741824
+    return _fx_dy_box(i2f(n))
+  end
+  return n * 2 + 1
+end
+
+to _fx_dy_box with x
+  set b to mklist(2)
+  set b[0] to 3
+  set b[1] to fneg(fneg(x))
+  return b
+end
+
+to _fx_dy_float with x
+  set f to fneg(fneg(x))
+  if f <= 1073741823.0 and f >= fneg(1073741824.0)
+    set n to f2i(f)
+    if i2f(n) is f
+      return n * 2 + 1
+    end
+  end
+  return _fx_dy_box(f)
+end
+
+to _fx_dy_truth with c
+  if c
+    return 4
+  end
+  return 2
+end
+
+to _fx_dy_text with s
+  set b to mklist(3)
+  set b[0] to 4
+  _fx_keep_text(b, 1, s)
+  return b
+end
+
+# a list of classic values, as it is (nobody else may hold it)
+to _fx_dy_list with cells
+  set b to mklist(4)
+  set b[0] to 5
+  set b[1] to cells
+  set b[2] to length(cells)
+  return b
+end
+
+to _fx_dy_typed_list with cells change type
+  set b to mklist(4)
+  set b[0] to 6
+  set b[1] to cells
+  set b[2] to change
+  set b[3] to type
+  return b
+end
+
+to _fx_dy_tome with t
+  set b to mklist(2)
+  set b[0] to 7
+  set b[1] to t
+  return b
+end
+
+# names and values one after the other
+to _fx_dy_pairs with xs
+  set b to _fx_dy_tome({ })
+  set i to 0
+  while i < length(xs)
+    _fx_dy_put(b, xs[i], xs[i + 1])
+    set i to i + 2
+  end
+  return b
+end
+
+to _fx_dy_fun with f n how
+  set b to mklist(4)
+  set b[0] to 8
+  set b[1] to f
+  set b[2] to n
+  set b[3] to how
+  return b
+end
+
+to _fx_dy_thing with v does type
+  set b to mklist(4)
+  set b[0] to 11
+  set b[1] to v
+  set b[2] to does
+  set b[3] to type
+  return b
+end
+
+to _fx_dy_error with name message
+  set b to mklist(3)
+  set b[0] to 12
+  _fx_keep_text(b, 1, name)
+  set b[2] to message
+  return b
+end
+
+# ── what kind it is ─────────────────────────────────────────────────────
+# 0 void, 1 a whole number, 2 truth, and the numbers above
+to _fx_dy_kind with v
+  if v % 2 is not 0
+    return 1
+  end
+  if v is 2 or v is 4
+    return 2
+  end
+  if v is 0 or v is 6 or v is 10
+    return 0
+  end
+  return v[0]
+end
+
+to _fx_dy_is_number with v
+  if v % 2 is not 0
+    return 1
+  end
+  return _fx_dy_kind(v) is 3
+end
+
+# is it a list with only whole numbers (1), numbers (3) or texts (4)?
+to _fx_dy_all with v kind
+  if not _fx_dy_is_list(v)
+    return 0
+  end
+  set i to 0
+  while i < _fx_dy_size(v)
+    set k to _fx_dy_kind(_fx_dy_at(v, i))
+    if k is not kind and not (kind is 3 and k is 1)
+      return 0
+    end
+    set i to i + 1
+  end
+  return 1
+end
+
+to _fx_dy_is_list with v
+  set k to _fx_dy_kind(v)
+  return k is 5 or k is 6
+end
+
+# `essence(v)`, and `typeof(v)` where a class has a name of its own
+to _fx_dy_essence with v
+  set k to _fx_dy_kind(v)
+  if k is 0
+    return "void"
+  end
+  if k is 1 or k is 3
+    return "number"
+  end
+  if k is 2
+    return "truth"
+  end
+  if k is 4
+    return "text"
+  end
+  if k is 5 or k is 6
+    return "list"
+  end
+  if k is 8
+    return "conjuration"
+  end
+  return "tome"
+end
+
+# how the message names a value that does not fit
+to _fx_dy_called with v
+  set k to _fx_dy_kind(v)
+  if k is 3
+    return "decimal"
+  end
+  if k is 0
+    return "nothing"
+  end
+  if k is 8
+    return "function"
+  end
+  if k is 9
+    return _fx_text(_fx_dy_class_name(v[2]))
+  end
+  if k is 11
+    set does to v[2]
+    return _fx_text(call does(5, v[1], 0, 0))
+  end
+  return _fx_dy_essence(v)
+end
+
+to _fx_dy_class_name with c
+  return _fx_text(c[1])
+end
+
+# ── numbers ─────────────────────────────────────────────────────────────
+# as a decimal; only for numbers
+to _fx_dy_dec with v
+  if v % 2 is not 0
+    return i2f((v - 1) / 2)
+  end
+  return fneg(fneg(v[1]))
+end
+
+to _fx_dy_word with v
+  set k to _fx_dy_kind(v)
+  if k is 0
+    return "nothing"
+  end
+  if k is 1 or k is 3
+    return "number"
+  end
+  if k is 2
+    return "boolean"
+  end
+  if k is 4
+    return "string"
+  end
+  if k is 5 or k is 6
+    return "list"
+  end
+  if k is 8
+    return "function"
+  end
+  if k is 10
+    return "class"
+  end
+  return "object"
+end
+
+to _fx_dy_not_numbers with op a b
+  throw "Cannot use '" + _fx_text(op) + "' with non-numbers (got " + _fx_dy_word(a) + " and " + _fx_dy_word(b) + ")"
+  return 0
+end
+
+# what a truth or a text stands for as a number: a classic number, or 0 when it is none
+to _fx_dy_as_number with v
+  if v % 2 is not 0
+    return v
+  end
+  if v is 4
+    return 3
+  end
+  if v is 2
+    return 1
+  end
+  set k to _fx_dy_kind(v)
+  if k is 3
+    return v
+  end
+  if k is 4
+    return _fx_dy_read(_fx_text(v[1]), 1)
+  end
+  return 0
+end
+
+# the number at the start of a text (all: the whole text must be one); 0 when there is none
+to _fx_dy_read with s all
+  set t to trim(_fx_text(s))
+  set n to length(t)
+  set i to 0
+  set digits to 0
+  set whole to 1
+  if n > 0 and (ord(t, 0) is 45 or ord(t, 0) is 43)
+    set i to 1
+  end
+  if substr(t, i, 8) is "Infinity"
+    if all is 0 or n is i + 8
+      if ord(t, 0) is 45
+        return _fx_dy_box(fneg(1.0 / 0.0))
+      end
+      return _fx_dy_box(1.0 / 0.0)
+    end
+  end
+  if all and i is 0 and n > 2 and ord(t, 0) is 48
+    set c to ord(lower(substr(t, 1, 1)), 0)
+    if c is 120 or c is 98 or c is 111
+      return _fx_dy_radix(substr(t, 2, n - 2), _fx_dy_base(c), 1)
+    end
+  end
+  while i < n and ord(t, i) >= 48 and ord(t, i) <= 57
+    set i to i + 1
+    set digits to digits + 1
+  end
+  if i < n and ord(t, i) is 46
+    set j to i + 1
+    while j < n and ord(t, j) >= 48 and ord(t, j) <= 57
+      set j to j + 1
+      set digits to digits + 1
+    end
+    if digits > 0
+      set i to j
+      set whole to 0
+    end
+  end
+  if digits is 0
+    return 0
+  end
+  if i < n and (ord(t, i) is 101 or ord(t, i) is 69)
+    set j to i + 1
+    if j < n and (ord(t, j) is 45 or ord(t, j) is 43)
+      set j to j + 1
+    end
+    if j < n and ord(t, j) >= 48 and ord(t, j) <= 57
+      while j < n and ord(t, j) >= 48 and ord(t, j) <= 57
+        set j to j + 1
+      end
+      set i to j
+      set whole to 0
+    end
+  end
+  if all and i < n
+    return 0
+  end
+  set got to substr(t, 0, i)
+  if ord(got, 0) is 43
+    set got to substr(got, 1, i - 1)
+  end
+  if whole and i < 10
+    return int(got) * 2 + 1
+  end
+  return _fx_dy_float(_fx_decimal_of(got))
+end
+
+to _fx_dy_base with c
+  if c is 120
+    return 16
+  end
+  if c is 98
+    return 2
+  end
+  return 8
+end
+
+# the digits of a text in another base; 0 when there is none (all: nothing else may follow)
+to _fx_dy_radix with s base all
+  set t to lower(trim(_fx_text(s)))
+  set minus to 0
+  if length(t) > 0 and ord(t, 0) is 45
+    set minus to 1
+    set t to substr(t, 1, length(t) - 1)
+  end
+  if base is 16 and substr(t, 0, 2) is "0x"
+    set t to substr(t, 2, length(t) - 2)
+  end
+  set f to 0.0
+  set i to 0
+  set going to 1
+  while going and i < length(t)
+    set c to ord(t, i)
+    set d to 99
+    if c >= 48 and c <= 57
+      set d to c - 48
+    end
+    if c >= 97 and c <= 122
+      set d to c - 87
+    end
+    if d < base
+      set f to f * i2f(base) + i2f(d)
+      set i to i + 1
+    else
+      set going to 0
+    end
+  end
+  if i is 0 or (all and i < length(t))
+    return 0
+  end
+  if minus
+    return _fx_dy_float(fneg(f))
+  end
+  return _fx_dy_float(f)
+end
+
+# is it NaN or without end?
+to _fx_dy_odd_one with x
+  set f to fneg(fneg(x))
+  return not (f - f is 0.0)
+end
+
+to _fx_dy_digits with x
+  set f to fneg(fneg(x))
+  if _fx_dy_odd_one(f)
+    if f > 0.0
+      return "inf"
+    end
+    if f < 0.0
+      return "-inf"
+    end
+    return "NaN"
+  end
+  return str(f)
+end
+
+to _fx_dy_add with a b
+  if a % 2 is not 0 and b % 2 is not 0
+    return _fx_dy_int((a - 1) / 2 + (b - 1) / 2)
+  end
+  set k to _fx_dy_kind(a)
+  set m to _fx_dy_kind(b)
+  if (k is 1 or k is 3) and (m is 1 or m is 3)
+    return _fx_dy_float(_fx_dy_dec(a) + _fx_dy_dec(b))
+  end
+  if k is 9 or m is 9
+    set r to _fx_dy_own(a, b, "on_add", "on_radd")
+    if r is not 6
+      return r
+    end
+  end
+  if k is 4 or m is 4
+    return _fx_dy_text(_fx_dy_show(a) + _fx_dy_show(b))
+  end
+  if (k is 5 or k is 6) and (m is 5 or m is 6)
+    return _fx_dy_both_lists(a, b)
+  end
+  throw "Cannot use '+' with these types"
+  return 0
+end
+
+to _fx_dy_both_lists with a b
+  set n to _fx_dy_size(a)
+  set m to _fx_dy_size(b)
+  set out to mklist(n + m)
+  set i to 0
+  while i < n
+    set out[i] to _fx_dy_at(a, i)
+    set i to i + 1
+  end
+  set i to 0
+  while i < m
+    set out[n + i] to _fx_dy_at(b, i)
+    set i to i + 1
+  end
+  return _fx_dy_list(out)
+end
+
+to _fx_dy_sub with a b
+  if a % 2 is not 0 and b % 2 is not 0
+    return _fx_dy_int((a - 1) / 2 - (b - 1) / 2)
+  end
+  return _fx_dy_sum(a, b, 1)
+end
+
+to _fx_dy_mul with a b
+  if a % 2 is not 0 and b % 2 is not 0
+    set x to (a - 1) / 2
+    set y to (b - 1) / 2
+    if x < 32768 and x > 0 - 32768 and y < 32768 and y > 0 - 32768
+      return _fx_dy_int(x * y)
+    end
+    return _fx_dy_float(i2f(x) * i2f(y))
+  end
+  set k to _fx_dy_kind(a)
+  set m to _fx_dy_kind(b)
+  if (k is 4 or k is 5 or k is 6) and (m is 1 or m is 3)
+    return _fx_dy_again(a, _fx_dy_times(b))
+  end
+  if (m is 4 or m is 5 or m is 6) and (k is 1 or k is 3)
+    return _fx_dy_again(b, _fx_dy_times(a))
+  end
+  if (k is 1 or k is 3) and (m is 1 or m is 3)
+    return _fx_dy_float(_fx_dy_dec(a) * _fx_dy_dec(b))
+  end
+  set r to _fx_dy_own(a, b, "on_mul", "on_rmul")
+  if r is not 6
+    return r
+  end
+  throw "Cannot use '*' with these types"
+  return 0
+end
+
+# how often: never below 0
+to _fx_dy_times with v
+  if v % 2 is not 0
+    return max(0, (v - 1) / 2)
+  end
+  set f to ffloor(_fx_dy_dec(v))
+  if f < 0.0
+    return 0
+  end
+  return f2i(f)
+end
+
+to _fx_dy_again with v n
+  if _fx_dy_kind(v) is 4
+    return _fx_dy_text(_fx_dy_repeat(_fx_text(v[1]), n))
+  end
+  set m to _fx_dy_size(v)
+  set out to mklist(m * n)
+  set i to 0
+  while i < m * n
+    set out[i] to _fx_dy_at(v, i % m)
+    set i to i + 1
+  end
+  return _fx_dy_list(out)
+end
+
+to _fx_dy_repeat with s n
+  set t to _fx_text(s)
+  set out to ""
+  while n > 0
+    if n % 2 is 1
+      set out to out + t
+    end
+    set n to n / 2
+    if n > 0
+      set t to t + t
+    end
+  end
+  return out
+end
+
+to _fx_dy_div with a b
+  if a % 2 is not 0 and b % 2 is not 0 and b is not 1
+    set x to (a - 1) / 2
+    set y to (b - 1) / 2
+    if x % y is 0
+      return _fx_dy_int(x / y)
+    end
+    return _fx_dy_box(i2f(x) / i2f(y))
+  end
+  return _fx_dy_sum(a, b, 2)
+end
+
+to _fx_dy_floor_div with a b
+  if a % 2 is not 0 and b % 2 is not 0 and b is not 1
+    set x to (a - 1) / 2
+    set y to (b - 1) / 2
+    set q to x / y
+    if q * y is not x and (x < 0) is not (y < 0)
+      set q to q - 1
+    end
+    return _fx_dy_int(q)
+  end
+  return _fx_dy_sum(a, b, 3)
+end
+
+to _fx_dy_mod with a b
+  if a % 2 is not 0 and b % 2 is not 0 and b is not 1
+    set y to (b - 1) / 2
+    return _fx_dy_int(((a - 1) / 2 % y + y) % y)
+  end
+  if _fx_dy_kind(a) is 4
+    return _fx_dy_text(_fx_dy_filled(_fx_text(a[1]), b))
+  end
+  return _fx_dy_sum(a, b, 4)
+end
+
+# "%s is %d" % [a, b]
+to _fx_dy_filled with s v
+  set t to _fx_text(s)
+  set xs to [v]
+  if _fx_dy_is_list(v)
+    set xs to _fx_dy_items(v)
+  end
+  set out to ""
+  set from_ to 0
+  set k to 0
+  set i to 0
+  while i < length(t)
+    if ord(t, i) is 37
+      set j to i + 1
+      set digits to 0 - 1
+      if j < length(t) and ord(t, j) is 46
+        set j to j + 1
+        set digits to 0
+        while j < length(t) and ord(t, j) >= 48 and ord(t, j) <= 57
+          set digits to digits * 10 + ord(t, j) - 48
+          set j to j + 1
+        end
+      end
+      set how to substr(t, j, 1)
+      if length(how) > 0 and contains("sdifr%", how)
+        set piece to "%"
+        if how is not "%"
+          set x to _fx_dy_nth(xs, k, 0)
+          set k to k + 1
+          set piece to _fx_dy_show(x)
+          if how is "d" or how is "i"
+            set piece to _fx_dy_fixed(_fx_dy_whole_part(_fx_dy_dec(_fx_dy_as_number(x))), 0)
+          end
+          if how is "f"
+            if digits < 0
+              set digits to 6
+            end
+            set piece to _fx_dy_fixed(_fx_dy_dec(_fx_dy_as_number(x)), digits)
+          end
+        end
+        set out to out + substr(t, from_, i - from_) + piece
+        set from_ to j + 1
+        set i to j
+      end
+    end
+    set i to i + 1
+  end
+  return out + substr(t, from_, length(t) - from_)
+end
+
+to _fx_dy_whole_part with x
+  set f to fneg(fneg(x))
+  if f < 0.0
+    return fceil(f)
+  end
+  return ffloor(f)
+end
+
+to _fx_dy_pow with a b
+  return _fx_dy_sum(a, b, 5)
+end
+
+to _fx_dy_zero with what
+  _fx_dy_raise(_fx_dy_error("ZeroDivisionError", _fx_dy_text(what)))
+  return 0
+end
+
+# 1 -, 2 /, 3 \, 4 %, 5 ^ for what is not two whole numbers
+to _fx_dy_sum with a b what
+  if _fx_dy_kind(a) is 9 or _fx_dy_kind(b) is 9
+    set r to _fx_dy_own(a, b, _fx_dy_slot(what), _fx_dy_back_slot(what))
+    if r is not 6
+      return r
+    end
+  end
+  set x to _fx_dy_as_number(a)
+  set y to _fx_dy_as_number(b)
+  if x is 0 or y is 0
+    _fx_dy_not_numbers(substr("-/\\%^", what - 1, 1), a, b)
+  end
+  set f to _fx_dy_dec(x)
+  set g to _fx_dy_dec(y)
+  if what is 1
+    return _fx_dy_float(f - g)
+  end
+  if what is 5
+    return _fx_dy_float(_fx_dy_power(f, g))
+  end
+  if g is 0.0
+    if what is 4
+      _fx_dy_zero("modulo by zero")
+    end
+    _fx_dy_zero("division by zero")
+  end
+  if what is 2
+    return _fx_dy_float(f / g)
+  end
+  if what is 3
+    return _fx_dy_float(ffloor(f / g))
+  end
+  return _fx_dy_float(_fx_dy_rest(_fx_dy_rest(f, g) + g, g))
+end
+
+to _fx_dy_slot with what
+  return _fx_text(["", "on_sub", "on_div", "on_floordiv", "on_mod", "on_pow"][what])
+end
+
+to _fx_dy_back_slot with what
+  return _fx_text(["", "on_rsub", "on_rdiv", "on_rfloordiv", "on_rmod", "on_rpow"][what])
+end
+
+# whole powers are exact as long as they fit
+to _fx_dy_power with a b
+  set f to fneg(fneg(a))
+  set g to fneg(fneg(b))
+  if g >= 0.0 and g <= 64.0 and ffloor(g) is g
+    set n to f2i(g)
+    set out to 1.0
+    set x to f
+    while n > 0
+      if n % 2 is 1
+        set out to out * x
+      end
+      set n to n / 2
+      if n > 0
+        set x to x * x
+      end
+    end
+    return out
+  end
+  if g is 0.5
+    return fsqrt(f)
+  end
+  return fpow(f, g)
+end
+
+# what is left of a after taking b away as often as it goes; the sign is that of a
+to _fx_dy_rest with a b
+  set f to fneg(fneg(a))
+  set g to fabs(b)
+  if _fx_dy_odd_one(f)
+    return f - f
+  end
+  if _fx_dy_odd_one(g)
+    return f
+  end
+  set r to fabs(f)
+  while r >= g
+    set t to g
+    while t + t <= r
+      set t to t + t
+    end
+    set r to r - t
+  end
+  if f < 0.0
+    return fneg(r)
+  end
+  return r
+end
+
+to _fx_dy_neg with v
+  if v % 2 is not 0
+    return _fx_dy_int(0 - (v - 1) / 2)
+  end
+  if _fx_dy_kind(v) is 3
+    return _fx_dy_float(fneg(_fx_dy_dec(v)))
+  end
+  set r to _fx_dy_own(v, 0, "on_neg", "")
+  if r is not 6
+    return r
+  end
+  if _fx_dy_kind(v) is 4
+    set n to _fx_dy_as_number(v)
+    if n is not 0
+      return _fx_dy_neg(n)
+    end
+  end
+  throw "Cannot use '-' with non-number"
+  return 0
+end
+
+# the 32 bits v1 uses for & | << >>
+to _fx_dy_bits_of with v
+  if v % 2 is not 0
+    return _fx_num_low((v - 1) / 2)
+  end
+  set f to _fx_dy_dec(v)
+  if _fx_dy_odd_one(f)
+    return 0
+  end
+  if f < 0.0
+    set f to fceil(f)
+  else
+    set f to ffloor(f)
+  end
+  set f to _fx_dy_rest(f, 4294967296.0)
+  if f < 0.0
+    set f to f + 4294967296.0
+  end
+  if f >= 2147483648.0
+    return f2i(f - 4294967296.0)
+  end
+  return f2i(f)
+end
+
+# what: 1 and, 2 or, 3 xor, 4 to the left, 5 to the right
+to _fx_dy_bits with a b what
+  # f >> g and f << g: one function after the other
+  if what > 3 and _fx_dy_kind(a) is 8 and _fx_dy_kind(b) is 8
+    if what is 4
+      return _fx_dy_after(b, a)
+    end
+    return _fx_dy_after(a, b)
+  end
+  set x to _fx_dy_as_number(a)
+  set y to _fx_dy_as_number(b)
+  if x is 0 or y is 0
+    _fx_dy_not_numbers(trim(substr("& | ^ <<>>", what * 2 - 2, 2)), a, b)
+  end
+  set m to _fx_dy_bits_of(x)
+  set n to _fx_dy_bits_of(y)
+  if what is 1
+    return _fx_dy_int(_fx_num_low(_and(_low(m), _low(n))))
+  end
+  if what is 2
+    return _fx_dy_int(_fx_num_low(_or(_low(m), _low(n))))
+  end
+  if what is 3
+    return _fx_dy_int(_fx_num_low(_xor(_low(m), _low(n))))
+  end
+  set n to _and(_low(n), 31)
+  if what is 4
+    return _fx_dy_int(_fx_num_low(_shl(_low(m), n)))
+  end
+  while n > 0
+    if m < 0
+      set m to (m - 1) / 2
+    else
+      set m to m / 2
+    end
+    set n to n - 1
+  end
+  return _fx_dy_int(m)
+end
+
+to _fx_dy_after with f g
+  return _fx_dy_fun(make with args capture f g
+    return _fx_dy_call1(g, _fx_dy_call(f, _fx_dy_items(args)))
+  end, 1, 2)
+end
+
+# ── comparing ───────────────────────────────────────────────────────────
+# below 0, 0, above 0; 2000000000 when neither is smaller (NaN)
+to _fx_dy_order with a b op
+  if a % 2 is not 0 and b % 2 is not 0
+    if a < b
+      return 0 - 1
+    end
+    return a > b
+  end
+  if _fx_dy_kind(a) is 4 and _fx_dy_kind(b) is 4
+    return _fx_cmp_text(a[1], b[1])
+  end
+  if _fx_dy_kind(a) is 11 and _fx_dy_kind(b) is 11 and a[3] is b[3]
+    set does to a[2]
+    return call does(7, a[1], b[1], 0)
+  end
+  set x to _fx_dy_as_number(a)
+  set y to _fx_dy_as_number(b)
+  if x is 0 or y is 0
+    _fx_dy_not_numbers(op, a, b)
+  end
+  set f to _fx_dy_dec(x)
+  set g to _fx_dy_dec(y)
+  if f < g
+    return 0 - 1
+  end
+  if f > g
+    return 1
+  end
+  if f is g
+    return 0
+  end
+  return 2000000000
+end
+
+to _fx_dy_less with a b
+  if a % 2 is not 0 and b % 2 is not 0
+    return a < b
+  end
+  set r to _fx_dy_own(a, b, "on_lt", "")
+  if r is not 6
+    return _fx_dy_true(r)
+  end
+  return _fx_dy_order(a, b, "<") < 0
+end
+
+to _fx_dy_more with a b
+  if a % 2 is not 0 and b % 2 is not 0
+    return a > b
+  end
+  set r to _fx_dy_own(a, b, "on_gt", "")
+  if r is not 6
+    return _fx_dy_true(r)
+  end
+  set r to _fx_dy_order(a, b, ">")
+  return r > 0 and r is not 2000000000
+end
+
+to _fx_dy_at_most with a b
+  if a % 2 is not 0 and b % 2 is not 0
+    return a <= b
+  end
+  set r to _fx_dy_own(a, b, "on_le", "")
+  if r is not 6
+    return _fx_dy_true(r)
+  end
+  return _fx_dy_order(a, b, "<=") <= 0
+end
+
+to _fx_dy_at_least with a b
+  if a % 2 is not 0 and b % 2 is not 0
+    return a >= b
+  end
+  set r to _fx_dy_own(a, b, "on_ge", "")
+  if r is not 6
+    return _fx_dy_true(r)
+  end
+  set r to _fx_dy_order(a, b, ">=")
+  return r >= 0 and r is not 2000000000
+end
+
+to _fx_dy_same with a b
+  if a is b
+    if a % 2 is not 0
+      return 1
+    end
+    if _fx_dy_kind(a) is not 3
+      return 1
+    end
+  end
+  if a % 2 is not 0 or b % 2 is not 0
+    return 0
+  end
+  set k to _fx_dy_kind(a)
+  set m to _fx_dy_kind(b)
+  if k is 9
+    set r to _fx_dy_own(a, b, "on_eq", "")
+    if r is not 6
+      return _fx_dy_true(r)
+    end
+  end
+  if (k is 5 or k is 6) and (m is 5 or m is 6)
+    set n to _fx_dy_size(a)
+    if n is not _fx_dy_size(b)
+      return 0
+    end
+    set i to 0
+    while i < n
+      if not _fx_dy_same(_fx_dy_at(a, i), _fx_dy_at(b, i))
+        return 0
+      end
+      set i to i + 1
+    end
+    return 1
+  end
+  if k is not m
+    return 0
+  end
+  if k is 3
+    return _fx_dy_dec(a) is _fx_dy_dec(b)
+  end
+  if k is 4
+    set s to _fx_text(a[1])
+    set t to _fx_text(b[1])
+    return s is t
+  end
+  if k is 7 or k is 9
+    if k is 9 and a[2] is not b[2]
+      return 0
+    end
+    set names to keys(a[1])
+    if length(names) is not length(keys(b[1]))
+      return 0
+    end
+    for each name in names
+      set n to _fx_text(name)
+      if not has(b[1], n)
+        return 0
+      end
+      if not _fx_dy_same(_fx_dy_cell(a[1], n), _fx_dy_cell(b[1], n))
+        return 0
+      end
+    end
+    return 1
+  end
+  if k is 11 and a[3] is b[3]
+    set does to a[2]
+    return call does(1, a[1], b[1], 0)
+  end
+  if k is 12
+    return _fx_text(a[1]) is _fx_text(b[1]) and _fx_dy_same(a[2], b[2])
+  end
+  return 0
+end
+
+# `x is y`: the very same list or tome, not only an equal one
+to _fx_dy_very_same with a b
+  set k to _fx_dy_kind(a)
+  if k is 1 or k is 2 or k is 0 or k is 3 or k is 4
+    return _fx_dy_same(a, b)
+  end
+  return a is b
+end
+
+to _fx_dy_true with v
+  if v % 2 is not 0
+    return v is not 1
+  end
+  if v is 4
+    return 1
+  end
+  if v is 0 or v is 2 or v is 6
+    return 0
+  end
+  set k to v[0]
+  if k is 3
+    return not (_fx_dy_dec(v) is 0.0)
+  end
+  if k is 4
+    return length(_fx_text(v[1])) > 0
+  end
+  if k is 5 or k is 6
+    return _fx_dy_size(v) > 0
+  end
+  if k is 9
+    set r to _fx_dy_own(v, 0, "on_truth", "")
+    if r is not 6
+      return _fx_dy_true(r)
+    end
+    set r to _fx_dy_own(v, 0, "on_len", "")
+    if r is not 6
+      return r is not 1
+    end
+  end
+  return 1
+end
+
+# `a also b`, `a either b` as values
+to _fx_dy_also with a b
+  if _fx_dy_true(a)
+    return call b()
+  end
+  return a
+end
+
+to _fx_dy_either with a b
+  if _fx_dy_true(a)
+    return a
+  end
+  return call b()
+end
+
+# ── showing ─────────────────────────────────────────────────────────────
+to _fx_dy_show with v
+  if v % 2 is not 0
+    return str((v - 1) / 2)
+  end
+  set k to _fx_dy_kind(v)
+  if k is 4
+    return _fx_text(v[1])
+  end
+  if k is 0
+    return "void"
+  end
+  if k is 2
+    return _fx_dy_yep(v is 4)
+  end
+  if k is 3
+    return _fx_dy_digits(_fx_dy_dec(v))
+  end
+  if k is 5 or k is 6
+    set out to "["
+    set i to 0
+    while i < _fx_dy_size(v)
+      if i > 0
+        set out to out + ", "
+      end
+      set out to out + _fx_dy_show(_fx_dy_at(v, i))
+      set i to i + 1
+    end
+    return out + "]"
+  end
+  if k is 7
+    return ":: " + _fx_dy_show_fields(v[1], "") + " ;;"
+  end
+  if k is 9
+    set r to _fx_dy_own(v, 0, "on_text", "")
+    if r is not 6
+      return _fx_dy_show(r)
+    end
+    return ":: " + _fx_dy_show_object(v) + " ;;"
+  end
+  if k is 11
+    set does to v[2]
+    return _fx_text(call does(0, v[1], 0, 0))
+  end
+  if k is 12
+    return _fx_dy_show(v[2])
+  end
+  return "<conjuration>"
+end
+
+to _fx_dy_yep with c
+  if c
+    return "yep"
+  end
+  return "nope"
+end
+
+# v1 leaves these out when it prints a tome
+to _fx_dy_hidden with name
+  return contains("|add|sub|mul|mag|normalize|dot|distance|enqueue|dequeue|push|pop|peek|size|isEmpty|clear|values|keys|entries|get|set|has|delete|remove|append|prepend|toList|_data|", "|" + _fx_text(name) + "|")
+end
+
+to _fx_dy_show_fields with t before
+  set out to _fx_text(before)
+  for each name in _fx_dy_names(t)
+    set n to _fx_text(name)
+    if not _fx_dy_hidden(n)
+      if length(out) > 0
+        set out to out + ", "
+      end
+      set out to out + n + ": " + _fx_dy_show(_fx_dy_cell(t, n))
+    end
+  end
+  return out
+end
+
+# what an essence gives every object, then its methods, then the fields
+to _fx_dy_show_object with v
+  set out to ""
+  set seen to { }
+  set line to _fx_dy_line(v[2])
+  set i to length(line) - 1
+  while i >= 0
+    for each name in keys(_fx_dy_attributes(line[i]))
+      set n to _fx_text(name)
+      if not has(seen, n) and not _fx_dy_hidden(n)
+        set seen[n] to 1
+        set out to _fx_dy_joined(out, n + ": " + _fx_dy_show(_fx_dy_cell(v[1], n)))
+      end
+    end
+    set i to i - 1
+  end
+  for each c in line
+    for each name in keys(_fx_dy_methods(c))
+      set n to _fx_text(name)
+      if not has(seen, n) and not _fx_dy_hidden(n)
+        set seen[n] to 1
+        set out to _fx_dy_joined(out, n + ": <conjuration>")
+      end
+    end
+  end
+  for each name in _fx_dy_names(v[1])
+    set n to _fx_text(name)
+    if not has(seen, n) and not _fx_dy_hidden(n)
+      set out to _fx_dy_joined(out, n + ": " + _fx_dy_show(_fx_dy_cell(v[1], n)))
+    end
+  end
+  return out
+end
+
+to _fx_dy_joined with a b
+  set s to _fx_text(a)
+  if length(s) is 0
+    return _fx_text(b)
+  end
+  return s + ", " + _fx_text(b)
+end
+
+# as f"…" writes it: texts inside something have quotes
+to _fx_dy_display with v
+  set k to _fx_dy_kind(v)
+  if k is 5 or k is 6
+    return _fx_dy_repr(v)
+  end
+  if k is 12
+    return _fx_text(v[1]) + ": " + _fx_dy_show(v[2])
+  end
+  return _fx_dy_show(v)
+end
+
+to _fx_dy_repr with v
+  set k to _fx_dy_kind(v)
+  if k is 4
+    return "\"" + replace(replace(_fx_text(v[1]), "\\", "\\\\"), "\"", "\\\"") + "\""
+  end
+  if k is 3
+    set t to _fx_dy_show(v)
+    if t is "inf"
+      return "Infinity"
+    end
+    if t is "-inf"
+      return "-Infinity"
+    end
+    return t
+  end
+  if k is 5 or k is 6
+    set out to "["
+    set i to 0
+    while i < _fx_dy_size(v)
+      if i > 0
+        set out to out + ", "
+      end
+      set out to out + _fx_dy_repr(_fx_dy_at(v, i))
+      set i to i + 1
+    end
+    return out + "]"
+  end
+  if k is 7
+    set out to ""
+    for each name in _fx_dy_names(v[1])
+      set n to _fx_text(name)
+      set out to _fx_dy_joined(out, n + ": " + _fx_dy_repr(_fx_dy_cell(v[1], n)))
+    end
+    return "{" + out + "}"
+  end
+  if k is 8 or k is 10
+    return "<function>"
+  end
+  if k is 12
+    return _fx_text(v[1]) + "(" + _fx_dy_repr(v[2]) + ")"
+  end
+  return _fx_dy_show(v)
+end
+
+# ── texts, counted the way v1 does ──────────────────────────────────────
+# v1 counts in pieces of 16 bits: one for most letters, two for 😀.
+to _fx_dy_units with v
+  if v[2] is not 0
+    return v[2] - 1
+  end
+  set n to _fx_dy_units_of(_fx_text(v[1]))
+  set v[2] to n + 1
+  return n
+end
+
+to _fx_dy_units_of with s
+  set t to _fx_text(s)
+  set i to 0
+  set m to length(t)
+  set n to 0
+  while i < m
+    set c to ord(t, i)
+    if c < 128 or c >= 192
+      set n to n + 1
+      if c >= 240
+        set n to n + 1
+      end
+    end
+    set i to i + 1
+  end
+  return n
+end
+
+# the units a … b - 1 of a text, both between 0 and its length
+to _fx_dy_piece with v a b
+  set t to _fx_text(v[1])
+  if a >= b
+    return ""
+  end
+  if _fx_dy_units(v) is length(t)
+    return substr(t, a, b - a)
+  end
+  set from_ to _fx_dy_place(t, a, 0)
+  return substr(t, from_, _fx_dy_place(t, b - a, from_) - from_)
+end
+
+# where the n-th unit after the byte at `i` begins
+to _fx_dy_place with s n i
+  set t to _fx_text(s)
+  set m to length(t)
+  while n > 0 and i < m
+    set c to ord(t, i)
+    set i to i + 1
+    if c >= 192
+      while i < m and ord(t, i) >= 128 and ord(t, i) < 192
+        set i to i + 1
+      end
+      if c >= 240
+        set n to n - 1
+      end
+    end
+    set n to n - 1
+  end
+  return i
+end
+
+# how many units come before the byte at `at`; -1 stays -1
+to _fx_dy_units_before with s at
+  if at < 0
+    return at
+  end
+  return _fx_dy_units_of(substr(_fx_text(s), 0, at))
+end
+
+to _fx_dy_letters with v
+  set t to _fx_text(v[1])
+  set n to _fx_dy_units(v)
+  set out to mklist(n)
+  set i to 0
+  if n is length(t)
+    while i < n
+      set out[i] to _fx_dy_text(substr(t, i, 1))
+      set i to i + 1
+    end
+    return _fx_dy_list(out)
+  end
+  set at to 0
+  while i < n
+    set next to _fx_dy_place(t, 1, at)
+    set out[i] to _fx_dy_text(substr(t, at, next - at))
+    if ord(t, at) >= 240 and i + 1 < n
+      set i to i + 1
+      set out[i] to _fx_dy_text("")
+    end
+    set at to next
+    set i to i + 1
+  end
+  return _fx_dy_list(out)
+end
+
+# the text inside, or a message that starts with `what`
+to _fx_dy_str with v what
+  if _fx_dy_kind(v) is not 4
+    throw _fx_text(what)
+  end
+  return _fx_text(v[1])
+end
+
+to _fx_dy_texts with xs
+  set out to mklist(length(xs))
+  set i to 0
+  while i < length(xs)
+    set out[i] to _fx_dy_text(xs[i])
+    set i to i + 1
+  end
+  return _fx_dy_list(out)
+end
+
+# ── lists ───────────────────────────────────────────────────────────────
+to _fx_dy_size with v
+  if v[0] is 5
+    return v[2]
+  end
+  return length(v[1])
+end
+
+to _fx_dy_at with v i
+  set cells to v[1]
+  if v[0] is 5
+    return cells[i]
+  end
+  set change to v[2]
+  return call change(0, cells[i])
+end
+
+# room for n values in the cells
+to _fx_dy_room with v n
+  set cells to v[1]
+  if length(cells) >= n
+    return 0
+  end
+  set bigger to mklist(max(n, length(cells) * 2 + 4))
+  set i to 0
+  while i < v[2]
+    set bigger[i] to cells[i]
+    set i to i + 1
+  end
+  set v[1] to bigger
+  return 0
+end
+
+# a list of v2 values is as long as its cells, so a longer one is a new one
+to _fx_dy_resized with v n
+  set cells to v[1]
+  set out to mklist(n)
+  set i to 0
+  while i < n and i < length(cells)
+    set out[i] to cells[i]
+    set i to i + 1
+  end
+  set v[1] to out
+  return 0
+end
+
+to _fx_dy_store with v i x
+  if v[0] is 5
+    if i >= v[2]
+      _fx_dy_room(v, i + 1)
+      set cells to v[1]
+      set j to v[2]
+      while j < i
+        set cells[j] to 0
+        set j to j + 1
+      end
+      set v[2] to i + 1
+    end
+    set cells to v[1]
+    set cells[i] to x
+    return x
+  end
+  if i >= length(v[1])
+    _fx_dy_resized(v, i + 1)
+  end
+  set change to v[2]
+  set cells to v[1]
+  set cells[i] to call change(1, x)
+  return x
+end
+
+to _fx_dy_push with v x
+  _fx_dy_store(v, _fx_dy_size(v), x)
+  return v
+end
+
+# takes the values a … a + n - 1 out
+to _fx_dy_cut with v a n
+  set cells to v[1]
+  set m to _fx_dy_size(v)
+  set i to a + n
+  while i < m
+    set cells[i - n] to cells[i]
+    set i to i + 1
+  end
+  if v[0] is 5
+    set v[2] to m - n
+    return 0
+  end
+  _fx_dy_resized(v, m - n)
+  return 0
+end
+
+to _fx_dy_slip_in with v at x
+  set n to _fx_dy_size(v)
+  _fx_dy_store(v, n, x)
+  set cells to v[1]
+  set last to cells[n]
+  set i to n
+  while i > at
+    set cells[i] to cells[i - 1]
+    set i to i - 1
+  end
+  set cells[at] to last
+  return v
+end
+
+# the values a … b - 1 as a new list
+to _fx_dy_part with v a b
+  if a >= b
+    return _fx_dy_list(mklist(0))
+  end
+  set out to mklist(b - a)
+  set i to a
+  while i < b
+    set out[i - a] to _fx_dy_at(v, i)
+    set i to i + 1
+  end
+  return _fx_dy_list(out)
+end
+
+# a classic whole number as a number; decimals lose what is after the point
+to _fx_dy_plain with v
+  if v % 2 is not 0
+    return (v - 1) / 2
+  end
+  if _fx_dy_kind(v) is 3
+    set f to _fx_dy_dec(v)
+    if f > 2147483000.0
+      return 2147483000
+    end
+    if f < fneg(2147483000.0)
+      return 0 - 2147483000
+    end
+    return f2i(f)
+  end
+  throw "Expected number, got " + _fx_dy_word(v)
+  return 0
+end
+
+to _fx_dy_beyond with i
+  _fx_dy_raise(_fx_dy_error("IndexError", _fx_dy_text("list index out of range: " + _fx_dy_show(i))))
+  return 0
+end
+
+to _fx_dy_index with v i
+  set k to _fx_dy_kind(v)
+  if k is 5 or k is 6
+    if not _fx_dy_is_number(i)
+      throw "List index must be a number"
+    end
+    set n to _fx_dy_plain(i)
+    if n < 0
+      set n to n + _fx_dy_size(v)
+    end
+    if n < 0 or n >= _fx_dy_size(v)
+      _fx_dy_beyond(i)
+    end
+    if i % 2 is 0
+      return 0
+    end
+    return _fx_dy_at(v, n)
+  end
+  if k is 7
+    set name to _fx_dy_show(i)
+    if has(v[1], name)
+      return _fx_dy_cell(v[1], name)
+    end
+    return 0
+  end
+  if k is 4
+    if not _fx_dy_is_number(i)
+      throw "String index must be a number"
+    end
+    set n to _fx_dy_plain(i)
+    if n < 0
+      set n to n + _fx_dy_units(v)
+    end
+    if n < 0 or n >= _fx_dy_units(v)
+      _fx_dy_raise(_fx_dy_error("IndexError", _fx_dy_text("string index out of range")))
+    end
+    if i % 2 is 0
+      return 0
+    end
+    return _fx_dy_text(_fx_dy_piece(v, n, n + 1))
+  end
+  if k is 9
+    set r to _fx_dy_own(v, i, "on_get", "")
+    if r is not 6
+      return r
+    end
+  end
+  if k is 9 or k is 11
+    return _fx_dy_get(v, _fx_dy_show(i))
+  end
+  throw "Cannot index this type"
+  return 0
+end
+
+to _fx_dy_put with v i x
+  set k to _fx_dy_kind(v)
+  if k is 7
+    _fx_dy_keep(v[1], _fx_dy_show(i), x)
+    return x
+  end
+  if k is 5 or k is 6
+    if not _fx_dy_is_number(i)
+      throw "List index must be a number"
+    end
+    set n to _fx_dy_plain(i)
+    if n < 0
+      set n to n + _fx_dy_size(v)
+    end
+    if n < 0
+      _fx_dy_raise(_fx_dy_error("IndexError", _fx_dy_text("list index out of range")))
+    end
+    return _fx_dy_store(v, n, x)
+  end
+  if k is 9
+    set m to _fx_dy_method(v[2], "on_set")
+    if m is not 0
+      return _fx_dy_call(m, [v, i, x])
+    end
+  end
+  if k is 9 or k is 11
+    return _fx_dy_set(v, _fx_dy_show(i), x)
+  end
+  throw "Cannot assign to index of this type"
+  return 0
+end
+
+# xs[a:b:step]; 6 where nothing is written
+to _fx_dy_slice with v a b step
+  set k to _fx_dy_kind(v)
+  if k is not 4 and k is not 5 and k is not 6
+    throw "Cannot slice this type"
+  end
+  set s to 1
+  if step is not 6 and step is not 0
+    set s to _fx_dy_plain(step)
+  end
+  if s is 0
+    throw "Slice step cannot be zero"
+  end
+  if k is 4
+    set n to _fx_dy_units(v)
+  else
+    set n to _fx_dy_size(v)
+  end
+  if s > 0
+    set i to _fx_dy_edge(a, 0, n)
+    set j to _fx_dy_edge(b, n, n)
+    if s is 1
+      if k is 4
+        return _fx_dy_text(_fx_dy_piece(v, i, j))
+      end
+      return _fx_dy_part(v, i, j)
+    end
+  else
+    set i to n - 1
+    if a is not 6 and a is not 0
+      set i to _fx_dy_plain(a)
+      if i < 0
+        set i to i + n
+      else
+        set i to min(i, n - 1)
+      end
+    end
+    set j to 0 - 1
+    if b is not 6 and b is not 0
+      set j to _fx_dy_plain(b)
+      if j < 0
+        set j to j + n
+      end
+    end
+  end
+  set from_ to v
+  if k is 4
+    set from_ to _fx_dy_letters(v)
+  end
+  set out to _fx_dy_list(mklist(0))
+  while (s > 0 and i < j) or (s < 0 and i > j)
+    if i >= 0 and i < n
+      _fx_dy_push(out, _fx_dy_at(from_, i))
+    end
+    set i to i + s
+  end
+  if k is 4
+    return _fx_dy_text(_fx_dy_weave(out, ""))
+  end
+  return out
+end
+
+to _fx_dy_edge with v else_ n
+  if v is 6 or v is 0
+    return else_
+  end
+  set i to _fx_dy_plain(v)
+  if i < 0
+    return max(0, n + i)
+  end
+  return min(i, n)
+end
+
+to _fx_dy_weave with v sep
+  set n to _fx_dy_size(v)
+  set out to mklist(n)
+  set i to 0
+  while i < n
+    _fx_keep_text(out, i, _fx_dy_show(_fx_dy_at(v, i)))
+    set i to i + 1
+  end
+  return join(out, _fx_text(sep))
+end
+
+# what `iterate … through v` goes through: a list
+to _fx_dy_iter with v
+  set k to _fx_dy_kind(v)
+  if k is 5 or k is 6
+    return v
+  end
+  if k is 4
+    return _fx_dy_letters(v)
+  end
+  if k is 7
+    return _fx_dy_texts(_fx_dy_names(v[1]))
+  end
+  if k is 9
+    set r to _fx_dy_own(v, 0, "on_iter", "")
+    if r is not 6 and r is not v
+      return _fx_dy_iter(r)
+    end
+    return _fx_dy_texts(_fx_dy_names(v[1]))
+  end
+  throw "This value is not iterable"
+  return 0
+end
+
+# the same as a v2 list of classic values
+to _fx_dy_items with v
+  set from_ to _fx_dy_iter(v)
+  set n to _fx_dy_size(from_)
+  set out to mklist(n)
+  set i to 0
+  while i < n
+    set out[i] to _fx_dy_at(from_, i)
+    set i to i + 1
+  end
+  return out
+end
+
+to _fx_dy_holds with v x
+  set k to _fx_dy_kind(v)
+  if k is 4
+    return contains(_fx_text(v[1]), _fx_dy_show(x))
+  end
+  if k is 7 or k is 9
+    return has(v[1], _fx_dy_show(x))
+  end
+  set from_ to _fx_dy_iter(v)
+  set i to 0
+  while i < _fx_dy_size(from_)
+    if _fx_dy_same(_fx_dy_at(from_, i), x)
+      return 1
+    end
+    set i to i + 1
+  end
+  return 0
+end
+
+# ── tomes ───────────────────────────────────────────────────────────────
+to _fx_dy_cell with t name
+  return t[_fx_text(name)]
+end
+
+to _fx_dy_keep with t name x
+  set t[_fx_text(name)] to x
+  return x
+end
+
+# is this name a whole number as v1 writes it? such names come first, in order
+to _fx_dy_is_place with s
+  set t to _fx_text(s)
+  set n to length(t)
+  if n is 0 or n > 9
+    return 0
+  end
+  if ord(t, 0) is 48 and n > 1
+    return 0
+  end
+  set i to 0
+  while i < n
+    if ord(t, i) < 48 or ord(t, i) > 57
+      return 0
+    end
+    set i to i + 1
+  end
+  return 1
+end
+
+to _fx_dy_names with t
+  set all_ to keys(t)
+  set n to length(all_)
+  set many to 0
+  set i to 0
+  while i < n
+    set many to many + _fx_dy_is_place(all_[i])
+    set i to i + 1
+  end
+  if many is 0
+    return all_
+  end
+  set out to mklist(n)
+  set at to 0
+  set i to 0
+  while i < n
+    if _fx_dy_is_place(all_[i])
+      set x to int(_fx_text(all_[i]))
+      set j to at
+      while j > 0 and int(_fx_text(out[j - 1])) > x
+        _fx_keep_text(out, j, out[j - 1])
+        set j to j - 1
+      end
+      _fx_keep_text(out, j, all_[i])
+      set at to at + 1
+    end
+    set i to i + 1
+  end
+  set i to 0
+  while i < n
+    if not _fx_dy_is_place(all_[i])
+      _fx_keep_text(out, at, all_[i])
+      set at to at + 1
+    end
+    set i to i + 1
+  end
+  return out
+end
+
+to _fx_dy_forget with v name
+  set s to _fx_text(name)
+  if not has(v[1], s)
+    return 0
+  end
+  set out to { }
+  for each one in keys(v[1])
+    set n to _fx_text(one)
+    if n is not s
+      set out[n] to _fx_dy_cell(v[1], n)
+    end
+  end
+  set v[1] to out
+  return 1
+end
+
+# ── functions ───────────────────────────────────────────────────────────
+to _fx_dy_call with f args
+  set k to _fx_dy_kind(f)
+  if k is 10
+    return _fx_dy_new(f, args)
+  end
+  if k is 9
+    set m to _fx_dy_method(f[2], "on_call")
+    if m is not 0
+      return _fx_dy_call(m, _fx_join_lists([f], args))
+    end
+  end
+  if k is not 8
+    throw "Cannot call non-function: " + _fx_dy_show(f)
+  end
+  set g to f[1]
+  set n to f[2]
+  set m to length(args)
+  set none to 0
+  if f[3] % 2 is 1
+    set none to 6
+  end
+  if f[3] >= 2
+    set given to mklist(n)
+    set i to 0
+    while i < n - 1
+      set given[i] to none
+      if i < m
+        set given[i] to args[i]
+      end
+      set i to i + 1
+    end
+    set more_ to _fx_dy_list(mklist(0))
+    while i < m
+      _fx_dy_push(more_, args[i])
+      set i to i + 1
+    end
+    set given[n - 1] to more_
+    set args to given
+    set m to n
+  end
+  if n is 0
+    return call g()
+  end
+  set a to none
+  if m > 0
+    set a to args[0]
+  end
+  if n is 1
+    return call g(a)
+  end
+  set b to none
+  if m > 1
+    set b to args[1]
+  end
+  if n is 2
+    return call g(a, b)
+  end
+  set c to none
+  if m > 2
+    set c to args[2]
+  end
+  if n is 3
+    return call g(a, b, c)
+  end
+  set d to none
+  if m > 3
+    set d to args[3]
+  end
+  if n is 4
+    return call g(a, b, c, d)
+  end
+  set e to none
+  if m > 4
+    set e to args[4]
+  end
+  if n is 5
+    return call g(a, b, c, d, e)
+  end
+  set h to none
+  if m > 5
+    set h to args[5]
+  end
+  if n is 6
+    return call g(a, b, c, d, e, h)
+  end
+  set i to none
+  if m > 6
+    set i to args[6]
+  end
+  if n is 7
+    return call g(a, b, c, d, e, h, i)
+  end
+  set j to none
+  if m > 7
+    set j to args[7]
+  end
+  return call g(a, b, c, d, e, h, i, j)
+end
+
+to _fx_dy_call1 with f a
+  if _fx_dy_kind(f) is 8
+    if f[2] is 1 and f[3] < 2
+      set g to f[1]
+      return call g(a)
+    end
+  end
+  return _fx_dy_call(f, [a])
+end
+
+to _fx_dy_call2 with f a b
+  if _fx_dy_kind(f) is 8
+    if f[2] is 2 and f[3] < 2
+      set g to f[1]
+      return call g(a, b)
+    end
+  end
+  return _fx_dy_call(f, [a, b])
+end
+
+# the function inside, or a message
+to _fx_dy_must_call with f what
+  if _fx_dy_kind(f) is not 8
+    throw _fx_text(what)
+  end
+  return f
+end
+
+# ── essences ────────────────────────────────────────────────────────────
+# names and functions one after the other; what comes first in `above` counts first
+to _fx_dy_class with name above methods attributes
+  set c to mklist(5)
+  set c[0] to 10
+  _fx_keep_text(c, 1, name)
+  set t to { }
+  set i to 0
+  while i < length(methods)
+    set t[_fx_text(_fx_dy_str(methods[i], ""))] to methods[i + 1]
+    set i to i + 2
+  end
+  set c[2] to t
+  set line to [c]
+  for each up in above
+    if _fx_dy_kind(up) is not 10
+      throw "'" + _fx_dy_show(up) + "' is not a class"
+    end
+    for each one in _fx_dy_line(up)
+      if not _fx_dy_among(line, one)
+        set line to _fx_join_lists(line, [one])
+      end
+    end
+  end
+  set c[3] to line
+  set t to { }
+  set i to 0
+  while i < length(attributes)
+    set t[_fx_text(_fx_dy_str(attributes[i], ""))] to attributes[i + 1]
+    set i to i + 2
+  end
+  set c[4] to t
+  return c
+end
+
+to _fx_dy_among with xs x
+  set i to 0
+  while i < length(xs)
+    if xs[i] is x
+      return 1
+    end
+    set i to i + 1
+  end
+  return 0
+end
+
+to _fx_dy_line with c
+  return c[3]
+end
+
+to _fx_dy_methods with c
+  return c[2]
+end
+
+to _fx_dy_attributes with c
+  return c[4]
+end
+
+# 0 when there is none
+to _fx_dy_method with c name
+  set n to _fx_text(name)
+  set line to c[3]
+  set i to 0
+  while i < length(line)
+    set t to _fx_dy_methods(line[i])
+    if has(t, n)
+      return _fx_dy_cell(t, n)
+    end
+    set i to i + 1
+  end
+  return 0
+end
+
+to _fx_dy_new with c args
+  if _fx_dy_kind(c) is not 10
+    throw "Expected a class after \"new\""
+  end
+  set o to mklist(3)
+  set o[0] to 9
+  set o[2] to c
+  set t to { }
+  set line to c[3]
+  set i to length(line) - 1
+  while i >= 0
+    set from_ to _fx_dy_attributes(line[i])
+    for each name in keys(from_)
+      set t[_fx_text(name)] to _fx_dy_cell(from_, name)
+    end
+    set i to i - 1
+  end
+  set o[1] to t
+  set m to _fx_dy_method(c, "init")
+  if m is 0
+    set m to _fx_dy_method(c, "on_init")
+  end
+  if m is not 0
+    _fx_dy_call(m, _fx_join_lists([o], args))
+    return o
+  end
+  set names to keys(_fx_dy_attributes(c))
+  set i to 0
+  while i < length(args) and i < length(names)
+    _fx_dy_keep(t, names[i], args[i])
+    set i to i + 1
+  end
+  return o
+end
+
+# does the object belong to this essence?
+to _fx_dy_made_by with v c
+  if _fx_dy_kind(v) is not 9
+    return 0
+  end
+  return _fx_dy_among(_fx_dy_line(v[2]), c)
+end
+
+# the method an object has for an operator; 6 when it has none. `back` is the one the
+# right side can have
+to _fx_dy_own with a b slot back
+  if _fx_dy_kind(a) is 9
+    set m to _fx_dy_method(a[2], slot)
+    if m is not 0
+      return _fx_dy_call(m, [a, b])
+    end
+  end
+  set other to _fx_text(back)
+  if length(other) > 0
+    if _fx_dy_kind(b) is 9
+      set m to _fx_dy_method(b[2], other)
+      if m is not 0
+        return _fx_dy_call(m, [b, a])
+      end
+    end
+  end
+  return 6
+end
+
+# `super.name(…)` inside a method of the essence c
+to _fx_dy_super with self c name args
+  set n to _fx_text(name)
+  set line to _fx_dy_line(c)
+  if _fx_dy_kind(self) is 9
+    set line to _fx_dy_line(self[2])
+  end
+  set i to 0
+  while i < length(line) and line[i] is not c
+    set i to i + 1
+  end
+  set i to i + 1
+  while i < length(line)
+    set t to _fx_dy_methods(line[i])
+    if has(t, n)
+      return _fx_dy_call(_fx_dy_cell(t, n), _fx_join_lists([self], args))
+    end
+    set i to i + 1
+  end
+  throw "there is no method called " + n + " above " + _fx_dy_class_name(c)
+  return 0
+end
+
+# ── what is inside something ────────────────────────────────────────────
+# does(what, value, a, b) of a v2 value (kind 11), printed for each type:
+#   0 its text   1 is it the same as a   2 the field named a   3 sets the field named a to b
+#   4 calls the method named a with the list b   5 the name of its type   6 a copy
+#   7 its order next to a   8 as JSON   9 the names of its fields
+to _fx_dy_get with v name
+  set k to _fx_dy_kind(v)
+  set n to _fx_text(name)
+  if k is 7
+    if has(v[1], n)
+      return _fx_dy_cell(v[1], n)
+    end
+    return 0
+  end
+  if k is 9
+    if has(v[1], n)
+      return _fx_dy_cell(v[1], n)
+    end
+    set m to _fx_dy_method(v[2], n)
+    if m is not 0
+      return _fx_dy_bound(v, m)
+    end
+    set r to _fx_dy_own(v, _fx_dy_text(n), "on_getattr", "")
+    if r is not 6
+      return r
+    end
+    return 0
+  end
+  if k is 11
+    set does to v[2]
+    return call does(2, v[1], n, 0)
+  end
+  if n is "length"
+    if k is 4
+      return _fx_dy_units(v) * 2 + 1
+    end
+    if k is 5 or k is 6
+      return _fx_dy_size(v) * 2 + 1
+    end
+  end
+  if k is 12
+    if n is "message"
+      return v[2]
+    end
+    if n is "name"
+      return _fx_dy_text(v[1])
+    end
+    if n is "args"
+      return _fx_dy_list([v[2]])
+    end
+    return 0
+  end
+  if k is 10
+    if has(v[4], n)
+      return _fx_dy_cell(v[4], n)
+    end
+    if n is "name"
+      return _fx_dy_text(v[1])
+    end
+  end
+  throw "Cannot access property '" + n + "' on this type"
+  return 0
+end
+
+# a method of one object, as a function of its own
+to _fx_dy_bound with v m
+  return _fx_dy_fun(make with args capture v m
+    return _fx_dy_call(m, _fx_join_lists([v], _fx_dy_items(args)))
+  end, 1, 2)
+end
+
+to _fx_dy_set with v name x
+  set k to _fx_dy_kind(v)
+  if k is 7 or k is 9
+    _fx_dy_keep(v[1], name, x)
+    return x
+  end
+  if k is 11
+    set does to v[2]
+    call does(3, v[1], name, x)
+    return x
+  end
+  throw "Cannot assign property on non-object"
+  return 0
+end
+
+# value.name(args). `else_` is v1's function of that name, which gets the value first, or 0
+to _fx_dy_send with v name args else_
+  set k to _fx_dy_kind(v)
+  set n to _fx_text(name)
+  if k is 9
+    if has(v[1], n)
+      return _fx_dy_call(_fx_dy_cell(v[1], n), args)
+    end
+    set m to _fx_dy_method(v[2], n)
+    if m is not 0
+      return _fx_dy_call(m, _fx_join_lists([v], args))
+    end
+    throw _fx_dy_class_name(v[2]) + " has no method called " + n
+  end
+  if k is 11
+    set does to v[2]
+    return call does(4, v[1], n, args)
+  end
+  if k is 7
+    if has(v[1], n)
+      return _fx_dy_call(_fx_dy_cell(v[1], n), args)
+    end
+  end
+  if k is 10
+    if has(v[4], n)
+      return _fx_dy_call(_fx_dy_cell(v[4], n), args)
+    end
+  end
+  if else_ is not 0 and k is not 0
+    return _fx_dy_call(else_, _fx_join_lists([v], args))
+  end
+  throw _fx_dy_called(v) + " has no method called " + n
+  return 0
+end
+
+# ── errors ──────────────────────────────────────────────────────────────
+to _fx_dy_raise with v
+  _fx_fail({ "tag": "_Raised", "v": v }, _fx_dy_show(v))
+  return 0
+end
+
+# what `rescue e` gives: the value that was thrown, or an error with the message
+to _fx_dy_caught with e
+  set f to _fx_failure(e)
+  if f["tag"] is "_Raised"
+    return _fx_dy_cell(f, "v")
+  end
+  return _fx_dy_error("RuntimeError", _fx_dy_text(e))
+end
+
+# is it an error of this name?
+to _fx_dy_named with v name
+  set n to _fx_text(name)
+  set k to _fx_dy_kind(v)
+  if k is 12
+    return _fx_text(v[1]) is n
+  end
+  if k is 9
+    for each c in _fx_dy_line(v[2])
+      if _fx_dy_class_name(c) is n
+        return 1
+      end
+    end
+  end
+  return 0
+end
+
+# ── classic values where a v2 type is asked for ─────────────────────────
+to _fx_dy_wrong with what want v
+  throw _fx_text(what) + " should be " + _fx_text(want) + ", but this is " + _fx_dy_called(v)
+  return 0
+end
+
+to _fx_dy_to_number with v what
+  if v % 2 is not 0
+    return (v - 1) / 2
+  end
+  if _fx_dy_kind(v) is 3
+    set f to _fx_dy_dec(v)
+    if ffloor(f) is f and f < 9223372036854775808.0 and f >= fneg(9223372036854775808.0)
+      return f2i(f)
+    end
+    throw _fx_text(what) + " should be number, but this is " + _fx_dy_show(v)
+  end
+  _fx_dy_wrong(what, "number", v)
+  return 0
+end
+
+to _fx_dy_to_decimal with v what
+  if not _fx_dy_is_number(v)
+    _fx_dy_wrong(what, "decimal", v)
+  end
+  return _fx_dy_dec(v)
+end
+
+to _fx_dy_to_text with v what
+  # what `rescue e` gives can be used like its message
+  if _fx_dy_kind(v) is 12
+    return _fx_dy_show(v[2])
+  end
+  if _fx_dy_kind(v) is not 4
+    _fx_dy_wrong(what, "text", v)
+  end
+  return _fx_text(v[1])
+end
+
+to _fx_dy_to_truth with v what
+  if v is not 2 and v is not 4
+    _fx_dy_wrong(what, "truth", v)
+  end
+  return v is 4
+end
+
+# the v2 list for a list of this type. A classic one becomes such a list itself, so whoever
+# else holds it still holds the same one.
+to _fx_dy_to_list with v change type name what
+  set k to _fx_dy_kind(v)
+  if k is 6
+    if v[3] is type
+      return v[1]
+    end
+    set old to _fx_dy_items(v)
+    set v[0] to 5
+    set v[1] to old
+    set v[2] to length(old)
+    set k to 5
+  end
+  if k is not 5
+    _fx_dy_wrong(what, name, v)
+  end
+  set n to v[2]
+  set cells to v[1]
+  set out to mklist(n)
+  set i to 0
+  while i < n
+    set out[i] to call change(1, cells[i])
+    set i to i + 1
+  end
+  set v[0] to 6
+  set v[1] to out
+  set v[2] to change
+  set v[3] to type
+  return out
+end
+
+# the v2 value inside, when it is of this type
+to _fx_dy_to_thing with v type name what
+  if _fx_dy_kind(v) is 11
+    if v[3] is type
+      return v[1]
+    end
+  end
+  _fx_dy_wrong(what, name, v)
+  return 0
+end
+
+# which case a value is, or "" when it is of another type
+to _fx_dy_tag with v type
+  if _fx_dy_kind(v) is 11
+    if v[3] is type
+      set inside to v[1]
+      return _fx_text(inside["tag"])
+    end
+  end
+  return ""
+end
+
+# ── copies for other tasks ──────────────────────────────────────────────
+to _fx_dy_copy with v
+  set k to _fx_dy_kind(v)
+  if k is 5
+    set n to v[2]
+    set cells to v[1]
+    set out to mklist(n)
+    set i to 0
+    while i < n
+      set out[i] to _fx_dy_copy(cells[i])
+      set i to i + 1
+    end
+    return _fx_dy_list(out)
+  end
+  if k is 6
+    set cells to v[1]
+    set change to v[2]
+    set out to mklist(length(cells))
+    set i to 0
+    while i < length(cells)
+      set out[i] to call change(2, cells[i])
+      set i to i + 1
+    end
+    return _fx_dy_typed_list(out, change, v[3])
+  end
+  if k is 7 or k is 9
+    set t to { }
+    for each name in keys(v[1])
+      set n to _fx_text(name)
+      set t[n] to _fx_dy_copy(_fx_dy_cell(v[1], n))
+    end
+    if k is 7
+      return _fx_dy_tome(t)
+    end
+    set o to mklist(3)
+    set o[0] to 9
+    set o[1] to t
+    set o[2] to v[2]
+    return o
+  end
+  if k is 11
+    set does to v[2]
+    return _fx_dy_thing(call does(6, v[1], 0, 0), does, v[3])
+  end
+  return v
+end
+
+# ── JSON ────────────────────────────────────────────────────────────────
+to _fx_dy_json with v
+  set k to _fx_dy_kind(v)
+  if k is 0
+    return "null"
+  end
+  if k is 2
+    return _fx_show_truth(v is 4)
+  end
+  if k is 1
+    return _fx_dy_show(v)
+  end
+  if k is 3
+    if _fx_dy_odd_one(_fx_dy_dec(v))
+      return "null"
+    end
+    return _fx_dy_show(v)
+  end
+  if k is 4
+    return _fx_json_quote(v[1])
+  end
+  if k is 5 or k is 6
+    set out to "["
+    set i to 0
+    while i < _fx_dy_size(v)
+      if i > 0
+        set out to out + ","
+      end
+      set out to out + _fx_dy_json(_fx_dy_at(v, i))
+      set i to i + 1
+    end
+    return out + "]"
+  end
+  if k is 11
+    set does to v[2]
+    return _fx_text(call does(8, v[1], 0, 0))
+  end
+  if k is 7 or k is 9
+    set out to "{"
+    for each name in _fx_dy_names(v[1])
+      set n to _fx_text(name)
+      set x to _fx_dy_cell(v[1], n)
+      if _fx_dy_kind(x) is not 8
+        if length(out) > 1
+          set out to out + ","
+        end
+        set out to out + _fx_json_quote(n) + ":" + _fx_dy_json(x)
+      end
+    end
+    return out + "}"
+  end
+  return "null"
+end
+
+# a value read by _fx_json_parse
+to _fx_dy_from_json with j
+  set k to _fx_text(j["k"])
+  if k is "s"
+    return _fx_dy_text(j["v"])
+  end
+  if k is "n"
+    return _fx_dy_read(j["v"], 1)
+  end
+  if k is "t"
+    return _fx_dy_truth(j["v"])
+  end
+  if k is "l"
+    set xs to j["v"]
+    set out to mklist(length(xs))
+    set i to 0
+    while i < length(xs)
+      set out[i] to _fx_dy_from_json(xs[i])
+      set i to i + 1
+    end
+    return _fx_dy_list(out)
+  end
+  if k is "o"
+    set t to { }
+    set o to j["v"]
+    for each name in keys(o)
+      set n to _fx_text(name)
+      set t[n] to _fx_dy_from_json(o[n])
+    end
+    return _fx_dy_tome(t)
+  end
+  return 0
+end
+
+# ── what the printed programs use ───────────────────────────────────────
+# a classic value where a list (5) or a tome (7) has to be
+to _fx_dy_must_be with v kind name what
+  set k to _fx_dy_kind(v)
+  if k is kind or (kind is 5 and k is 6) or (kind is 7 and k is 9)
+    return v
+  end
+  _fx_dy_wrong(what, name, v)
+  return 0
+end
+
+# what a `maybe` holds; 6 for None and 8 when it is no `maybe`
+to _fx_dy_open with v
+  if v is 0
+    return 6
+  end
+  if _fx_dy_kind(v) is 11
+    set does to v[2]
+    return call does(10, v[1], 0, 0)
+  end
+  return 8
+end
+
+to _fx_dy_some with v
+  set x to _fx_dy_open(v)
+  return not (x is 6 or x is 8)
+end
+
+# `a ?? b`: b when a is None or void
+to _fx_dy_either_of with v other
+  set x to _fx_dy_open(v)
+  if x is 6
+    return call other()
+  end
+  if x is 8
+    return v
+  end
+  return x
+end
+
+to _fx_dy_inside with v
+  return v[1]
+end
+
+to _fx_dy_flat with lists
+  set out to _fx_dy_list(mklist(0))
+  for each one in lists
+    set from_ to _fx_dy_iter(one)
+    set i to 0
+    while i < _fx_dy_size(from_)
+      _fx_dy_push(out, _fx_dy_at(from_, i))
+      set i to i + 1
+    end
+  end
+  return out
+end
+
+to _fx_dy_nth with xs i none
+  if i < length(xs)
+    return xs[i]
+  end
+  return none
+end
+
+# `forge a, *b be v`: n values; the one at `star` is a list of what is left
+to _fx_dy_split with v n star
+  set xs to _fx_dy_items(v)
+  set m to length(xs)
+  set out to mklist(n)
+  set i to 0
+  while i < n
+    if star < 0 or i < star
+      set out[i] to _fx_dy_nth(xs, i, 0)
+    else
+      if i is star
+        set out[i] to _fx_dy_part(_fx_dy_list(xs), star, m - (n - star - 1))
+      else
+        set at to m - (n - i)
+        set out[i] to 0
+        if at >= 0
+          set out[i] to _fx_dy_nth(xs, at, 0)
+        end
+      end
+    end
+    set i to i + 1
+  end
+  return out
+end
+
+to _fx_dy_take_out with v i
+  set k to _fx_dy_kind(v)
+  if k is 5 or k is 6
+    set n to _fx_dy_plain(i)
+    if n < 0
+      set n to n + _fx_dy_size(v)
+    end
+    if n >= 0 and n < _fx_dy_size(v)
+      _fx_dy_cut(v, n, 1)
+    end
+    return 0
+  end
+  if k is 7 or k is 9
+    _fx_dy_forget(v, _fx_dy_show(i))
+  end
+  return 0
+end
+
+# xs[a..b], where both ends belong to it
+to _fx_dy_span with v a b
+  if _fx_dy_kind(v) is 4
+    set n to _fx_dy_units(v)
+  else
+    set n to _fx_dy_size(_fx_dy_iter(v))
+  end
+  if a < 0
+    set a to a + n
+  end
+  if b < 0
+    set b to b + n
+  end
+  return _fx_dy_slice(v, _fx_dy_int(max(a, 0)), _fx_dy_int(max(min(b + 1, n), 0)), 6)
+end
+
+to _fx_dy_exact_div with a b
+  if b is not 0
+    if a % b is not 0
+      return _fx_num_bad(str(a) + " / " + str(b) + " is not a whole number")
+    end
+  end
+  return _fx_num_ex_div(a, b)
+end
+
+to _fx_dy_between with v a b
+  if not _fx_dy_is_number(v)
+    return 0
+  end
+  return _fx_dy_at_least(v, a) and _fx_dy_at_most(v, b)
+end
+
+to _fx_dy_is_tome with v
+  set k to _fx_dy_kind(v)
+  return k is 7 or k is 9
+end
+
+to _fx_dy_has_key with v name
+  if not _fx_dy_is_tome(v)
+    return 0
+  end
+  set n to _fx_text(name)
+  if has(v[1], n)
+    return 1
+  end
+  if _fx_dy_kind(v) is 9
+    return _fx_dy_method(v[2], n) is not 0
+  end
+  return 0
+end
+
+# the entries whose names are not among these
+to _fx_dy_without with v names
+  set out to _fx_dy_tome({ })
+  for each name in _fx_dy_names(v[1])
+    set n to _fx_text(name)
+    if _fx_at(names, n) < 0
+      _fx_dy_keep(out[1], n, _fx_dy_cell(v[1], n))
+    end
+  end
+  return out
+end
+
+to _fx_dy_nth_field with v i
+  set names to _fx_dy_names(v[1])
+  if i < length(names)
+    return _fx_dy_cell(v[1], names[i])
+  end
+  return 0
+end
+
+# ── what lang/stdlib/classic.sdev is made of ────────────────────────────
+to _fx_dy_say with s
+  say _fx_text(s)
+  return 0
+end
+
+to _fx_dy_stop with s
+  throw _fx_text(s)
+  return 0
+end
+
+# run(); when something goes wrong, otherwise(what it was)
+to _fx_dy_try with run otherwise_
+  set failed to 0
+  set why to ""
+  set r to 0
+  attempt
+    set r to _fx_dy_call(run, [])
+  rescue why
+    set failed to 1
+  end
+  if failed
+    _fx_pass_cancel(why)
+    return _fx_dy_call1(otherwise_, _fx_dy_caught(why))
+  end
+  return r
+end
+
+to _fx_dy_parse with s
+  return _fx_dy_from_json(_fx_json_parse(_fx_text(s)))
+end
+
+# the unit at i as a number, -1 where there is none (😀 gives its two halves, as in v1)
+to _fx_dy_code with v i
+  if i < 0 or i >= _fx_dy_units(v)
+    return 0 - 1
+  end
+  set t to _fx_text(v[1])
+  if _fx_dy_units(v) is length(t)
+    return ord(t, i)
+  end
+  set at to _fx_dy_place(t, i, 0)
+  set second to 0
+  if _fx_dy_units_of(substr(t, 0, at)) > i
+    set second to 1
+    set at to at - 4
+  end
+  set c to _fx_dy_letter_at(t, at)
+  if c < 65536
+    return c
+  end
+  if second
+    return 56320 + (c - 65536) % 1024
+  end
+  return 55296 + (c - 65536) / 1024
+end
+
+to _fx_dy_letter_at with s at
+  set t to _fx_text(s)
+  set c to ord(t, at)
+  if c < 128
+    return c
+  end
+  if c < 224
+    return (c - 192) * 64 + ord(t, at + 1) - 128
+  end
+  if c < 240
+    return ((c - 224) * 64 + ord(t, at + 1) - 128) * 64 + ord(t, at + 2) - 128
+  end
+  return (((c - 240) * 64 + ord(t, at + 1) - 128) * 64 + ord(t, at + 2) - 128) * 64 + ord(t, at + 3) - 128
+end
+
+to _fx_dy_chr with n
+  if n < 0 or n > 1114111
+    return ""
+  end
+  if n < 128
+    return chr(n)
+  end
+  if n < 2048
+    return chr(192 + n / 64) + chr(128 + n % 64)
+  end
+  if n < 65536
+    return chr(224 + n / 4096) + chr(128 + n / 64 % 64) + chr(128 + n % 64)
+  end
+  return chr(240 + n / 262144) + chr(128 + n / 4096 % 64) + chr(128 + n / 64 % 64) + chr(128 + n % 64)
+end
+
+# how: 1 only the first letter in capitals, 2 the first letter of every word, 3 all, 4 none
+to _fx_dy_cased with s how
+  set t to _fx_text(s)
+  if how is 3
+    return upper(t)
+  end
+  if how is 4
+    return lower(t)
+  end
+  if length(t) is 0
+    return ""
+  end
+  if how is 1
+    set at to _fx_dy_place(t, 1, 0)
+    return upper(substr(t, 0, at)) + lower(substr(t, at, length(t) - at))
+  end
+  set out to ""
+  set from_ to 0
+  set inside to 0
+  set i to 0
+  while i < length(t)
+    set c to ord(t, i)
+    set word to (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c is 95
+    if word and not inside and c >= 97 and c <= 122
+      set out to out + substr(t, from_, i - from_) + chr(c - 32)
+      set from_ to i + 1
+    end
+    set inside to word
+    set i to i + 1
+  end
+  return out + substr(t, from_, length(t) - from_)
+end
+
+# 1 sin, 2 cos, 3 tan, 4 log, 5 exp, 6 sqrt, 7 floor, 8 ceil, 9 round, 10 asin, 11 atan
+to _fx_dy_math with what x
+  set f to fneg(fneg(x))
+  if what is 1
+    return fsin(f)
+  end
+  if what is 2
+    return fcos(f)
+  end
+  if what is 3
+    return ftan(f)
+  end
+  if what is 4
+    return flog(f)
+  end
+  if what is 5
+    return fexp(f)
+  end
+  if what is 6
+    return fsqrt(f)
+  end
+  if what is 7
+    return ffloor(f)
+  end
+  if what is 8
+    return fceil(f)
+  end
+  if what is 9
+    return ffloor(f + 0.5)
+  end
+  if what is 10
+    if f > 1.0 or f < fneg(1.0)
+      return 0.0 / 0.0
+    end
+    return _fx_dy_arc(f / fsqrt(1.0 - f * f))
+  end
+  return _fx_dy_arc(f)
+end
+
+# atan: brought near 0, then a series
+to _fx_dy_arc with x
+  set f to fneg(fneg(x))
+  if f < 0.0
+    return fneg(_fx_dy_arc(fneg(f)))
+  end
+  if _fx_dy_odd_one(f)
+    return 1.5707963267948966
+  end
+  if f > 1.0
+    return 1.5707963267948966 - _fx_dy_arc(1.0 / f)
+  end
+  set k to 1.0
+  while f > 0.05
+    set f to f / (1.0 + fsqrt(1.0 + f * f))
+    set k to k * 2.0
+  end
+  set q to f * f
+  set out to 0.0
+  set n to 21
+  while n > 0
+    set out to 1.0 / i2f(n) - q * out
+    set n to n - 2
+  end
+  return k * f * out
+end
+
+# n digits after the point, as v1 rounds: by the number's exact value
+to _fx_dy_fixed with x n
+  set f to fneg(fneg(x))
+  if _fx_dy_odd_one(f)
+    set t to _fx_dy_digits(f)
+    if t is "inf"
+      return "Infinity"
+    end
+    if t is "-inf"
+      return "-Infinity"
+    end
+    return t
+  end
+  if fabs(f) >= 1000000000000000000000.0
+    return str(f)
+  end
+  if f < 0.0
+    set t to _fx_dy_fixed(fneg(f), n)
+    if _fx_dy_dec(_fx_dy_read(t, 1)) is 0.0
+      return t
+    end
+    return "-" + t
+  end
+  set w to ffloor(f)
+  set r to f - w
+  set t to ""
+  set i to 0
+  # r has at most 1074 binary digits, so each step is exact
+  while i < n
+    set five to _fx_dy_ten(r)
+    set d to ffloor(fneg(fneg(five[0])))
+    set r to fneg(fneg(five[1]))
+    set t to t + str(f2i(d))
+    set i to i + 1
+  end
+  if r >= 0.5
+    set j to n - 1
+    set up to 1
+    while up and j >= 0
+      if ord(t, j) is 57
+        set t to substr(t, 0, j) + "0" + substr(t, j + 1, n - j - 1)
+        set j to j - 1
+      else
+        set t to substr(t, 0, j) + chr(ord(t, j) + 1) + substr(t, j + 1, n - j - 1)
+        set up to 0
+      end
+    end
+    if up
+      set w to w + 1.0
+    end
+  end
+  if n is 0
+    return str(w)
+  end
+  return str(w) + "." + t
+end
+
+# ten times r (below 1): the whole part, and what is left, without rounding
+to _fx_dy_ten with r
+  set f to fneg(fneg(r))
+  set eight to f * 8.0
+  set two to f * 2.0
+  set a to ffloor(eight)
+  set b to ffloor(two)
+  set x to eight - a
+  set y to two - b
+  set w to a + b
+  # x + y can be one digit too long: take away 1 first
+  if x >= 1.0 - y
+    return [w + 1.0, x - (1.0 - y)]
+  end
+  return [w, x + y]
+end
+
+# in the order of a dictionary: letters without their size first, then small before big
+to _fx_dy_cmp_words with a b
+  set s to _fx_text(a)
+  set t to _fx_text(b)
+  set r to _fx_dy_cmp_by(s, t, 0)
+  if r is not 0
+    return r
+  end
+  return _fx_dy_cmp_by(s, t, 1)
+end
+
+to _fx_dy_cmp_by with a b size
+  set s to _fx_text(a)
+  set t to _fx_text(b)
+  set n to min(length(s), length(t))
+  set i to 0
+  while i < n
+    set x to _fx_dy_weight(ord(s, i), size)
+    set y to _fx_dy_weight(ord(t, i), size)
+    if x is not y
+      return x - y
+    end
+    set i to i + 1
+  end
+  return length(s) - length(t)
+end
+
+to _fx_dy_weight with c size
+  if size
+    return c >= 65 and c <= 90
+  end
+  if c >= 65 and c <= 90
+    return c + 32 + 200
+  end
+  if c >= 97 and c <= 122
+    return c + 200
+  end
+  if c >= 48 and c <= 57
+    return c + 200
+  end
+  if c > 126
+    return c + 400
+  end
+  return find("\t\n\r _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$", chr(c))
+end
+
+to _fx_dy_random
+  return (i2f(random(1048576)) + i2f(random(1048576)) / 1048576.0) / 1048576.0
+end
+
+to _fx_dy_now
+  return _fx_dy_float(i2f(_fx_cr_time()) * 1000.0)
+end
+
+# where x is in the text v, from the unit from_ on; -1 when it is not there
+to _fx_dy_find with v x from_
+  set t to _fx_text(v[1])
+  set s to _fx_text(x[1])
+  set n to _fx_dy_units(v)
+  if from_ < 0
+    set from_ to 0
+  end
+  if from_ > n
+    if length(s) is 0
+      return n
+    end
+    return 0 - 1
+  end
+  set at to _fx_dy_place(t, from_, 0)
+  set found to find(substr(t, at, length(t) - at), s)
+  if found < 0
+    return 0 - 1
+  end
+  if n is length(t)
+    return at + found
+  end
+  return _fx_dy_units_before(t, at + found)
+end
+
+to _fx_dy_must_list with v
+  set k to _fx_dy_kind(v)
+  if k is not 5 and k is not 6
+    throw "First argument must be a list"
+  end
+  return v
+end
+
+to _fx_dy_shatter with v sep
+  set t to _fx_text(sep)
+  if length(t) is 0
+    return _fx_dy_letters(v)
+  end
+  return _fx_dy_texts(split(_fx_text(v[1]), t))
+end
+
+to _fx_dy_starts with s x
+  set t to _fx_text(s)
+  set p to _fx_text(x)
+  return substr(t, 0, length(p)) is p
+end
+
+to _fx_dy_ends with s x
+  set t to _fx_text(s)
+  set p to _fx_text(x)
+  if length(p) > length(t)
+    return 0
+  end
+  return substr(t, length(t) - length(p), length(p)) is p
+end
+
+to _fx_dy_is_gap with v
+  return v is 10
+end
+
+to _fx_dy_absent with v
+  return v is 6
+end
+
+# as the name of an entry: yep is "true" there, as in v1
+to _fx_dy_plain_text with v
+  set k to _fx_dy_kind(v)
+  if k is 2
+    return _fx_show_truth(v is 4)
+  end
+  if k is 0
+    return "null"
+  end
+  if k is 5 or k is 6
+    set out to ""
+    set i to 0
+    while i < _fx_dy_size(v)
+      if i > 0
+        set out to out + ","
+      end
+      set x to _fx_dy_at(v, i)
+      if x is not 0
+        set out to out + _fx_dy_plain_text(x)
+      end
+      set i to i + 1
+    end
+    return out
+  end
+  if k is 7 or k is 9
+    return "[object Object]"
+  end
+  return _fx_dy_show(v)
+end
+
+# a function that gets all its values as one list
+to _fx_dy_many with f
+  return _fx_dy_fun(f[1], 1, 2)
+end
+
+to _fx_dy_call_list with f xs
+  return _fx_dy_call(f, _fx_dy_items(xs))
+end
+
+to _fx_dy_none with v
+  return _fx_dy_open(v) is 6
+end
+
+# the names in the order they were added
+to _fx_dy_order_of with v
+  return _fx_dy_texts(keys(v[1]))
+end

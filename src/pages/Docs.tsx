@@ -1,5 +1,5 @@
 import {
-  BookOpen, Layers, Library, ScrollText, Brain, Code2, Cpu, Wrench, Terminal, Shield, MapPin, History,
+  BookOpen, Layers, Library, ScrollText, Brain, Code2, Cpu, Wrench, Terminal, Shield, Lock, Globe, MapPin, History, Package,
 } from 'lucide-react';
 
 export type DocCategoryId =
@@ -54,6 +54,14 @@ export const SOURCES: DocSource[] = [
   { id: 'ultimate',  title: 'Ultimate Reference (All)',          relPath: '01-overview/ultimate-reference.md',         url: docUrl('01-overview/ultimate-reference.md'),         category: 'overview', track: 'systems', icon: Library },
 
   // 02 — Language & Personal SDEV
+  { id: 'records',        title: 'Records, Tests & Safety (v2)',  relPath: '02-language/records-tests-and-safety.md',          url: docUrl('02-language/records-tests-and-safety.md'),          category: 'language', track: 'learn',   badge: 'New', icon: Shield },
+  { id: 'records-v1',       title: 'Records & Tests (v1, !#ai)',    relPath: '02-language/records-in-v1-and-ai.md',          url: docUrl('02-language/records-in-v1-and-ai.md'),          category: 'language', track: 'learn',   badge: 'New', icon: Shield },
+  { id: 'http',           title: 'HTTP & WebSockets (v2)',        relPath: '02-language/http-and-websockets.md',               url: docUrl('02-language/http-and-websockets.md'),               category: 'language', track: 'learn',   badge: 'New', icon: Globe },
+  { id: 'grpc',           title: 'gRPC (v2)',                     relPath: '02-language/grpc.md',                              url: docUrl('02-language/grpc.md'),                              category: 'language', track: 'systems', badge: 'New', icon: Globe },
+  { id: 'crypto',         title: 'Crypto (v2)',                   relPath: '02-language/crypto.md',                            url: docUrl('02-language/crypto.md'),                            category: 'language', track: 'systems', badge: 'New', icon: Lock },
+  { id: 'windows',        title: 'Windows and pictures (v2)', relPath: '02-language/windows-and-pictures.md',                       url: docUrl('02-language/windows-and-pictures.md'),                       category: 'language', track: 'systems', badge: 'New', icon: Layers },
+  { id: 'whole-lists',    title: 'Calculating with whole lists (v2)', relPath: '02-language/whole-lists.md',                       url: docUrl('02-language/whole-lists.md'),                       category: 'language', track: 'systems', badge: 'SIMD', icon: Package },
+  { id: 'compression',    title: 'Compression and archives (v2)', relPath: '02-language/compression.md',                       url: docUrl('02-language/compression.md'),                       category: 'language', track: 'systems', badge: 'New', icon: Package },
   { id: 'cortex',         title: 'sdev Cortex Specification',     relPath: '02-language/cortex-spec.md',                       url: docUrl('02-language/cortex-spec.md'),                       category: 'language', track: 'both',    badge: 'New', icon: Shield },
   { id: 'personal',       title: 'Personal SDEV & @user/lib',    relPath: '02-language/personal-dialects-and-libraries.md',   url: docUrl('02-language/personal-dialects-and-libraries.md'),   category: 'language', track: 'learn',   icon: Code2 },
   { id: 'reference',      title: 'sdev v1 Reference',            relPath: '02-language/v1-reference.md',                      url: docUrl('02-language/v1-reference.md'),                      category: 'language', track: 'both',    icon: Library },

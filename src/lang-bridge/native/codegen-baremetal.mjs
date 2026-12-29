@@ -208,8 +208,19 @@ function joinPieces(e, tys) {
 // Call a function compiled from SDEV (user or prelude) with already-built
 // argument emitters, pushed right to left like every other call.
 // An emitter that returns a register name has nothing to compute: that
-// register is pushed as it is.
-function emitCallWith(em, label, argEmitters) {
+// register is pushed as it is. When two or more arguments (`inOrder`) are worked
+// out, that happens from left to right, as everywhere: into slots kept for them.
+function emitCallWith(em, label, argEmitters, inOrder = false) {
+  if (inOrder) {
+    A.reserve(em, argEmitters.length);
+    argEmitters.forEach((arg, i) => {
+      const reg = arg();
+      A.storeArg(em, typeof reg === 'string' ? reg : A.R[0], i);
+    });
+    em.call(label);
+    A.drop(em, argEmitters.length);
+    return;
+  }
   for (let i = argEmitters.length - 1; i >= 0; i--) {
     const reg = argEmitters[i]();
     if (typeof reg === 'string') A.pushReg(em, reg);
@@ -218,6 +229,9 @@ function emitCallWith(em, label, argEmitters) {
   em.call(label);
   if (argEmitters.length) A.drop(em, argEmitters.length);
 }
+
+// Do two or more of these arguments have to be worked out (one by one, so the order shows)?
+const inOrder = (args, locals) => args.filter((a) => a.k !== 'num' && a.k !== 'fnum' && a.k !== 'str' && !regHome(a, locals)).length > 1;
 
 function rtLabel(em, name) {
   return em.functions.get(name).label;
@@ -553,7 +567,7 @@ function emitExpr(e, em, locals, tys) {
       if (e.args.length !== info.arity) {
         throw fail(`${e.name} takes ${info.arity} argument(s), got ${e.args.length}`);
       }
-      emitCallWith(em, info.label, e.args.map((a) => () => regHome(a, locals) || emitExpr(a, em, locals, tys)));
+      emitCallWith(em, info.label, e.args.map((a) => () => regHome(a, locals) || emitExpr(a, em, locals, tys)), inOrder(e.args, locals));
       return;
     }
     case 'ref': {
@@ -564,9 +578,14 @@ function emitExpr(e, em, locals, tys) {
       return;
     }
     case 'callv': {
-      for (let i = e.args.length - 1; i >= 0; i--) {
-        emitExpr(e.args[i], em, locals, tys);
-        em.push();
+      if (inOrder(e.args, locals)) {
+        A.reserve(em, e.args.length);
+        e.args.forEach((a, i) => { emitExpr(a, em, locals, tys); A.storeArg(em, A.R[0], i); });
+      } else {
+        for (let i = e.args.length - 1; i >= 0; i--) {
+          emitExpr(e.args[i], em, locals, tys);
+          em.push();
+        }
       }
       emitExpr(e.target, em, locals, tys);
       A.callR0(em);

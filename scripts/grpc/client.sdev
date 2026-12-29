@@ -1,0 +1,98 @@
+#!sdev v2
+# Makes the calls in the files "one-by-one" and "together" (what, where, with what) and
+# says what came of each, for scripts/test-grpc.mjs.
+use "greeter.sdev"
+
+to pinger with talk: GrpcTalk of HelloReply and HelloRequest, n: number fails GrpcError
+  for i in 1..n
+    talk.send(HelloRequest(str(i)))?
+  end
+  talk.finish()
+end
+to both_ways with talk: GrpcTalk of HelloReply and HelloRequest, n: number returns text fails GrpcError
+  # one task sends while this one reads
+  set count to 0
+  set last to ""
+  together
+    start pinger(talk, n)?
+    while talk.receive()? is Some m
+      set count to count + 1
+      set last to m.text
+    end
+  end
+  return f"{count} {last}"
+end
+to call_it with what: text, greeter: GreeterClient, with_: text returns text fails GrpcError
+  if what is "hello"
+    set reply to greeter.say_hello(HelloRequest(with_))?
+    return reply.text
+  else if what is "count"
+    set talk to greeter.count_to(Number(int(with_)))?
+    set out: list of text to []
+    while talk.receive()? is Some n
+      set out to out + [str(n.value)]
+    end
+    return str(length(out)) + " " + join(out, ",")
+  else if what is "first"
+    # two of many, and then no more
+    set talk to greeter.count_to(Number(int(with_)))?
+    set a to talk.receive()?
+    set b to talk.receive()?
+    talk.close()
+    set rest to talk.receive()?
+    return f"{(a ?? Number()).value} {(b ?? Number()).value} {rest}"
+  else if what is "add"
+    set talk to greeter.add_up()?
+    set all_ to true
+    for i in 1..int(with_)
+      if all_
+        set all_ to talk.send(Number(i))?
+      end
+    end
+    set sum_ to talk.answer()?
+    return str(sum_.value)
+  else if what is "chat"
+    set talk to greeter.chat()?
+    set out: list of text to []
+    for each w in split(with_, ",")
+      talk.send(HelloRequest(w))?
+      if talk.receive()? is Some m
+        set out to out + [m.text]
+      end
+    end
+    talk.finish()
+    while talk.receive()? is Some m
+      set out to out + [m.text]
+    end
+    return join(out, ";") + " " + (header_in(talk.call.trailers, "x-sum") ?? "-")
+  else if what is "both"
+    set talk to greeter.chat()?
+    return both_ways(talk, int(with_))?
+  else if what is "echo" or what is "packed"
+    set data to join([chr(i % 256) for i in 0..int(with_) - 1], "")
+    set got to greeter.echo(Blob(data))?
+    return f"{length(got.data)} {got.data is data} {got.size}"
+  end
+  return "what?"
+end
+to look with line: text returns text
+  set parts to split(line, " ")
+  set link to GrpcLink(parts[1], [Header("X-Me", "it"), Header("x-raw-bin", chr(0) + chr(255) + "a"), Header("grpc-status", "7")])
+  set link.pack to parts[0] is "packed"
+  if length(parts) > 3
+    set link.wait to int(parts[3])
+  end
+  attempt
+    return "ok " + call_it(parts[0], GreeterClient(link), parts[2])?
+  rescue GrpcError status why headers
+    return f"no {status} {why} " + (header_in(headers, "x-more") ?? "")
+  end
+end
+
+to lines_in with name: text returns list of text
+  return split(trim(read_file(name)), "\n")
+end
+for each l in lines_in("one-by-one")
+  say look(l)
+end
+say join(map_together(lines_in("together"), l => look(l)), "\n")

@@ -31,6 +31,14 @@ Every guide lives here once under a categorized, structured path and is served d
 | --- | --- |
 | [v1-reference.md](02-language/v1-reference.md) | **SDEV v1 Language Reference** — classic/mystic syntax (`forge`, `conjure`, `ponder`, `::` / `;;`, `essence` OOP). |
 | [v2-prism-guide.md](02-language/v2-prism-guide.md) | **SDEV v2 "Prism" Guide** — plain-English syntax, `use` library loading, compiler diagnostics, and backends. |
+| [records-tests-and-safety.md](02-language/records-tests-and-safety.md) | **Records, Tests & Safety** — records, choices, `match`, code for any type, traits, declared failures, services and layers, `test` blocks, tests in any order of tasks, tasks and channels, models and ownership in sdev v2. |
+| [records-in-v1-and-ai.md](02-language/records-in-v1-and-ai.md) | **Records, Tests & Tasks in v1 and `!#ai`** — the same features in classic and `!#ai` files: how each is spelled, what stays v1, what is not there. |
+| [grpc.md](02-language/grpc.md) | **gRPC** — code from `.proto` files with `sdev proto`, servers, clients, streams and protobuf messages in sdev v2. |
+| [crypto.md](02-language/crypto.md) | **Crypto** — hashes, passwords, encryption, signatures, random numbers and JSON Web Tokens in sdev v2. |
+| [windows-and-pictures.md](02-language/windows-and-pictures.md) | **Windows and pictures** — buttons, fields, lists, menus, dialogs and drawings in windows of their own, tests without a screen, PNG files, in sdev v2. |
+| [whole-lists.md](02-language/whole-lists.md) | **Calculating with whole lists** — `a.plus(b)`, `a.dot(b)`, `a.total()` in sdev v2, several numbers at a time (SIMD). |
+| [compression.md](02-language/compression.md) | **Compression and archives** — gzip, Zstandard, LZ4, Snappy, XZ, Brotli, ZIP and tar in sdev v2, and packed web pages. |
+| [http-and-websockets.md](02-language/http-and-websockets.md) | **HTTP and WebSockets** — web servers with routes, asking other servers, events, WebSockets, and tests that need no network in sdev v2. |
 | [ai-syntax-reference.md](02-language/ai-syntax-reference.md) | **sdev:ai Syntax Reference** — compact `!#ai` brace dialect designed for fast, reliable LLM code generation. |
 | [multi-paradigm-parity.md](02-language/multi-paradigm-parity.md) | **Multi-Paradigm Parity** — SQL queries, Kotlin/C# null-safety, Rust `Option`/`Result`, FOP/FP paradigms, and C/C++ memory arenas. |
 | [feature-and-function-oriented-programming.md](02-language/feature-and-function-oriented-programming.md) | **Feature-Oriented & Function-Oriented Programming** — `feature`/`facet`, `refine`/`augment`, `proceed`, SPL `feature_model`, tacit `>>`/`<<`, `_` partial application, multi-clause functions, combinators, lenses, and transducers. |
@@ -91,6 +99,8 @@ Every guide lives here once under a categorized, structured path and is served d
 | --- | --- |
 | [complete-project-history.md](09-project/complete-project-history.md) | **Complete Project History** — full chronological record from December 2025 through November 2026 (Edition v7). |
 | [roadmap.md](09-project/roadmap.md) | **Roadmap** — pure-SDEV milestones (A–J), modular dialects, site localization, and self-hosting status. |
+| [language-audit-and-master-roadmap.md](09-project/language-audit-and-master-roadmap.md) | **70-Language Comparative Audit & Master Engineering Roadmap** — code-verified comparison against 70 languages, forensic defect register (`P0`–`P4`), and Phase 0–4 architecture plan. |
+| [AGENT_COORDINATION.md](09-project/AGENT_COORDINATION.md) | **Multi-Agent Coordination Ledger** — live engineering handoff, working-tree map, and change log shared between Claude and Antigravity. |
 | [sdev-web-self-hosting-plan.md](09-project/sdev-web-self-hosting-plan.md) | **SDEV Web Self-Hosting & TypeScript-Parity Plan** — missing capabilities and 6-phase migration to replace React/TypeScript with pure SDEV. |
 | [launch/README.md](09-project/launch/README.md) | **Launch Playbook** — archived July 12, 2026 launch campaign materials. |
 

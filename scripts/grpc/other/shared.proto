@@ -1,0 +1,5 @@
+syntax = "proto3";
+package other;
+enum Size { SIZE_UNKNOWN = 0; SIZE_SMALL = 1; SIZE_LARGE = 5; SIZE_BELOW = -3; }
+message Place { string town = 1; repeated Place near = 2; Size size = 3; }
+message NotNeeded { string x = 1; }

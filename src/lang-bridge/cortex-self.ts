@@ -10,7 +10,8 @@
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore — plain JS module
 import { compile as selfCompile, setSeedLoader } from './compile-self.mjs';
-import { applyFmath, writeBlobToMemory, readSliceFromMemory } from './seed-vm.mjs';
+import { applyFmath, writeBlobToMemory, readSliceFromMemory, thrownText } from './seed-vm.mjs';
+import type { ThrownExports } from './seed-vm.mjs';
 import { loadSeed, loadSeedBytes } from './wasm-runtime';
 import cortexSeedV2Source from '../../lang/cortex/compiler/cortexc.v2.sdev?raw';
 
@@ -183,7 +184,7 @@ function runCortexSeedSync(
     },
   });
 
-  const ex = inst.exports as unknown as {
+  const ex = inst.exports as unknown as ThrownExports & {
     memory: WebAssembly.Memory;
     alloc_str: (n: number) => number;
     code_base: () => number;
@@ -200,7 +201,7 @@ function runCortexSeedSync(
     ex.run();
   } catch (e) {
     if (code === 0) code = 1;
-    err += e instanceof Error ? e.message : String(e);
+    err += thrownText(ex, ready.program.stringPool.length) ?? (e instanceof Error ? e.message : String(e));
   }
   return { out, err, code };
 }

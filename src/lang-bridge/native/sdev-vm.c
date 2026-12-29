@@ -17,20 +17,35 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <time.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include "driver-embedded.h"
+#include "letters-embedded.h"
 
 #define MEM_INIT_CAPACITY (64U * 1024U * 1024U)
 #define MEM_MAX_CAPACITY  (1024U * 1024U * 1024U)
 #define VAR_BASE     0x10000U
-#define HANDLER_BASE 0x13000U
 #define CODE_BASE    0x1C000U
-#define STACK_BASE   0x100000U
-#define CALL_BASE    0x140000U
-#define HEAP_BASE    0x200000U
-#define CODE_MAX     (STACK_BASE - CODE_BASE)
+#define TEXT_BASE    0x100000U   // the program's own texts while it runs; see seed.wat
+#define HANDLER_BASE 0x110000U   // the three stacks and the rests above their limits: see seed.wat
+#define STACK_BASE   0x190000U
+#define STACK_LIMIT  0x890000U
+#define CALL_BASE    0x990000U
+#define CALL_LIMIT   0x198E000U
+#define HEAP_BASE    0x1990000U
+#define DEEP_TEXT    "too many calls inside each other: a function probably calls itself without end"
+#define CODE_MAX     (TEXT_BASE - CODE_BASE)
 // Cells (operand stack, globals, locals, list items, tome values, closure
 // captures) are 8 bytes: 64-bit integers, with string/list/float addresses in
 // the low 32 bits — the same layout as seed.wat.
@@ -46,7 +61,9 @@ typedef struct {
   uint32_t hp;
   uint32_t hsp;
   uint32_t prog_len;
+  uint32_t pool_len;
   uint32_t rng;
+  uint32_t task;   // the running task's record, 0 until a program uses tasks
   int exit_code;
 
   // For compiler mode (capturing driver output stream):
@@ -125,8 +142,7 @@ static inline uint32_t load_addr(const uint8_t *mem, uint32_t addr) {
   return (uint32_t)(uint64_t)load_cell(mem, addr);
 }
 
-static uint32_t vm_alloc(Vm *vm, uint32_t n) {
-  uint32_t ret = vm->hp;
+static uint32_t vm_alloc_at(Vm *vm, uint32_t n, uint32_t ret) {
   uint32_t aligned = (n + 3U) & ~3U;
   while (ret + aligned > vm->mem_cap) {
     if (vm->mem_cap >= MEM_MAX_CAPACITY) {
@@ -146,6 +162,10 @@ static uint32_t vm_alloc(Vm *vm, uint32_t n) {
   vm->hp = ret + aligned;
   return ret;
 }
+static uint32_t vm_alloc(Vm *vm, uint32_t n) { return vm_alloc_at(vm, n, (vm->hp + 3U) & ~3U); }
+// Room for decimals. They lie 2 behind a multiple of 4 and nothing else does, so that
+// the place of one can be told from a text and mostly from a number: see vm_is_f.
+static uint32_t vm_alloc_f(Vm *vm, uint32_t n) { return vm_alloc_at(vm, n - 2U, ((vm->hp + 1U) & ~3U) | 2U); }
 
 static uint32_t vm_alloc_str(Vm *vm, const char *bytes, uint32_t n) {
   uint32_t p = vm_alloc(vm, n + 4U);
@@ -155,22 +175,292 @@ static uint32_t vm_alloc_str(Vm *vm, const char *bytes, uint32_t n) {
 }
 
 static uint32_t vm_box_f(Vm *vm, double x) {
-  uint32_t p = vm_alloc(vm, 8U);
+  uint32_t p = vm_alloc_f(vm, 8U);
   store_f64(vm->mem, p, x);
   return p;
 }
 
+// BITS 11: calculates with whole lists; runtime.s (sdev_lanes) says what `what` and the job
+// mean, and in which order decimals are added. A decimal in a list is the place of its box;
+// 0 (a cell nobody filled) reads as 0.0. Gives -1 when a place lies outside of its list.
+static double lane_f(Vm *vm, uint32_t cell) {
+  uint32_t p = load_u32(vm->mem, cell);
+  return p ? load_f64(vm->mem, p) : 0.0;
+}
+static uint32_t lane_at(Vm *vm, uint32_t job, uint32_t i, uint32_t n) {
+  uint32_t list = load_u32(vm->mem, job + 4U + 8U * i), from = load_u32(vm->mem, job + 12U + 8U * i);
+  if (list == 0 || (uint64_t)list + 4U > vm->hp || (uint64_t)from + n > load_u32(vm->mem, list)) return 0;
+  return list + 4U + 8U * from;
+}
+// A product rounded on its own: C compilers may join x * y + z into one step (on ARM they do
+// so unasked), and that gives other last digits than the other engines.
+static double lane_times(double x, double y) { volatile double p = x * y; return p; }
+static double lane_two(int op, double x, double y) {
+  switch (op) {
+    case 1: case 7: return x + y;
+    case 2: return x - y;
+    case 3: case 8: return x * y;
+    case 4: return x / y;
+    case 5: return x < y ? x : y;
+    default: return x > y ? x : y;
+  }
+}
+static int64_t vm_quot(int64_t a, int64_t b);
+static int64_t lane_int(int op, int64_t x, int64_t y) {
+  switch (op) {
+    case 1: case 7: return (int64_t)((uint64_t)x + (uint64_t)y);
+    case 2: return (int64_t)((uint64_t)x - (uint64_t)y);
+    case 3: case 8: return (int64_t)((uint64_t)x * (uint64_t)y);
+    case 4: return vm_quot(x, y);
+    case 5: return x < y ? x : y;
+    default: return x > y ? x : y;
+  }
+}
+static int32_t vm_lanes(Vm *vm, uint32_t what, uint32_t job) {
+  int whole = (what & 32U) != 0, op = (int)(what & 31U), one = op >= 16;
+  if ((uint64_t)job + 68U > vm->hp || load_u32(vm->mem, job) < 8U) return -1;
+  uint32_t n = load_u32(vm->mem, job + 4U);
+  uint32_t d = lane_at(vm, job, 1, one ? 1U : n), a = 0, b = 0, k = load_u32(vm->mem, job + 60U);
+  if (!d || op < 1 || (op > 10 && op < 16) || op > 19 || (int32_t)n < 0) return -1;
+  if (op != 10 && !(a = lane_at(vm, job, 3, n))) return -1;
+  if ((op <= 6 || op == 9 || op == 17) && !(b = lane_at(vm, job, 5, n))) return -1;
+  if (op >= 7 && op <= 10 && (k == 0 || (uint64_t)k + 12U > vm->hp || load_u32(vm->mem, k) < 1U)) return -1;
+  if (op >= 18 && n == 0) return -1;
+  if (whole) {
+    int64_t kk = op >= 7 && op <= 10 ? load_cell(vm->mem, k + 4U) : 0, r = op >= 18 ? load_cell(vm->mem, a) : 0;
+    for (uint32_t i = 0; i < n; i++) {
+      int64_t x = op == 10 ? kk : load_cell(vm->mem, a + 8U * i), y = b ? load_cell(vm->mem, b + 8U * i) : kk;
+      if (op <= 8) store_cell(vm->mem, d + 8U * i, lane_int(op, x, y));
+      else if (op == 9) store_cell(vm->mem, d + 8U * i, lane_int(1, x, lane_int(3, y, kk)));
+      else if (op == 10) store_cell(vm->mem, d + 8U * i, kk);
+      else r = op == 16 ? lane_int(1, r, x) : op == 17 ? lane_int(1, r, lane_int(3, x, y)) : lane_int(op - 13, x, r);
+    }
+    if (one) store_cell(vm->mem, d, r);
+    return 0;
+  }
+  double kk = op >= 7 && op <= 10 ? lane_f(vm, k + 4U) : 0.0;
+  if (!one) {
+    uint32_t box = vm_alloc_f(vm, n * 8U); // vm->mem may move here, places do not
+    for (uint32_t i = 0; i < n; i++, box += 8U) {
+      double x = op == 10 ? kk : lane_f(vm, a + 8U * i), y = b ? lane_f(vm, b + 8U * i) : kk;
+      store_f64(vm->mem, box, op <= 8 ? lane_two(op, x, y) : op == 9 ? x + lane_times(y, kk) : kk);
+      store_cell(vm->mem, d + 8U * i, (int32_t)box);
+    }
+    return 0;
+  }
+  double s[8] = {0}, r;
+  uint32_t i = 0, eights = n & ~7U;
+  int join = op <= 17 ? 1 : op - 13;
+  if (op >= 18 && eights) for (; i < 8U; i++) s[i] = lane_f(vm, a + 8U * i);
+  for (; i < eights; i++) {
+    double x = lane_f(vm, a + 8U * i);
+    if (op == 17) x = lane_times(x, lane_f(vm, b + 8U * i));
+    s[i & 7U] = op <= 17 ? s[i & 7U] + x : lane_two(join, x, s[i & 7U]);
+  }
+  for (int j = 0; j < 4; j++) s[j] = lane_two(join, s[j], s[j + 4]);
+  r = lane_two(join, lane_two(join, s[0], s[2]), lane_two(join, s[1], s[3]));
+  if (op >= 18 && !eights) { r = lane_f(vm, a); i = 1; }
+  for (; i < n; i++) {
+    double x = lane_f(vm, a + 8U * i);
+    if (op == 17) x = lane_times(x, lane_f(vm, b + 8U * i));
+    r = op <= 17 ? r + x : lane_two(join, x, r);
+  }
+  uint32_t box = vm_box_f(vm, r);
+  store_cell(vm->mem, d, (int32_t)box);
+  return 0;
+}
+
+// BITS 12: paints into a picture; sdev_paint in runtime.s says what `what` and the job mean.
+// A cell of a picture holds two pixels, one of the sums (5 and 6) a single one.
+// Gives -1 when something lies outside of its list.
+static inline uint32_t paint_mix(uint32_t d, uint32_t s, uint32_t a) {
+  if (a == 0) return d;
+  if (a == 255U) return s | 0xFF000000U;
+  uint32_t o = 255U - a, rb = (s & 0xFF00FFU) * a + (d & 0xFF00FFU) * o + 0x800080U, g = (s >> 8 & 255U) * a + (d >> 8 & 255U) * o + 128U;
+  rb = (rb + (rb >> 8 & 0xFF00FFU)) >> 8 & 0xFF00FFU;
+  g = (g + (g >> 8)) & 0xFF00U;
+  return rb | g | 0xFF000000U;
+}
+static inline uint32_t paint_part(uint32_t a, uint32_t b) { uint32_t t = a * b + 128U; return (t + (t >> 8)) >> 8; }
+static int paint_rows(int64_t place, int64_t row, int64_t w, int64_t h, int64_t most) {
+  return place >= 0 && row >= 0 && place + (h - 1) * row + w <= most;
+}
+static int32_t vm_paint(Vm *vm, uint32_t what, uint32_t job) {
+  if ((uint64_t)job + 84U > vm->hp || load_u32(vm->mem, job) < 10U || what < 1U || what > 6U) return -1;
+  int32_t j[10];
+  for (uint32_t i = 0; i < 10U; i++) j[i] = load_i32(vm->mem, job + 4U + 8U * i);
+  uint32_t to = (uint32_t)j[0], from = (uint32_t)j[7], colour = (uint32_t)j[5], strength = (uint32_t)j[6] & 255U;
+  int64_t w = j[3], h = j[4];
+  if (w <= 0 || h <= 0) return 0;
+  if (to == 0 || (uint64_t)to + 4U > vm->hp || !paint_rows(j[1], j[2], w, h, (int64_t)load_u32(vm->mem, to) * (what == 6U ? 8 : 2))) return -1;
+  if (what != 1U) {
+    if (from == 0 || (uint64_t)from + 4U > vm->hp) return -1;
+    int64_t most = what == 2U ? (int64_t)vm->hp - from - 4 : (int64_t)load_u32(vm->mem, from) * (what < 5U ? 2 : 1);
+    if (!paint_rows(j[8], j[9], w, h, most)) return -1;
+  }
+  for (int64_t y = 0; y < h; y++) {
+    uint8_t *d = vm->mem + to + 4U + ((int64_t)j[1] + y * j[2]) * (what == 6U ? 1 : 4);
+    uint8_t *s = vm->mem + from + 4U + ((int64_t)j[8] + y * j[9]) * (what == 2U ? 1 : what < 5U ? 4 : 8);
+    int32_t sum = 0;
+    for (int64_t x = 0; x < w; x++) {
+      uint32_t a = strength, c = colour, p = 0;
+      if (what == 2U) a = paint_part(s[x], strength);
+      else if (what == 3U || what == 4U) { memcpy(&c, s + 4 * x, 4); a = paint_part(c >> 24, strength); }
+      else if (what >= 5U) {
+        int32_t v;
+        memcpy(&v, s + 8 * x, 4);
+        memset(s + 8 * x, 0, 8);
+        sum = (int32_t)((uint32_t)sum + (uint32_t)v);
+        a = (sum < 0 ? 0U - (uint32_t)sum : (uint32_t)sum) >> 9;
+        if (a > 255U) a = 255U;
+        if (what == 6U) { d[x] = (uint8_t)a; continue; }
+        a = paint_part(a, strength);
+      }
+      if (what != 4U) { memcpy(&p, d + 4 * x, 4); c = paint_mix(p, c, a); }
+      memcpy(d + 4 * x, &c, 4);
+    }
+  }
+  return 0;
+}
+
+// The length of the text at p, or -1 when there can be none: compilers compare
+// values that may be numbers too. 0 (a missing item) reads as empty.
+static int64_t vm_textlen(Vm *vm, uint32_t p) {
+  if (p == 0) return 0;
+  if (p < TEXT_BASE || ((p & 3U) && p >= HEAP_BASE)) return -1; // what vm_alloc gives lies at a multiple of 4
+  uint32_t end = p >= HEAP_BASE ? vm->hp : HANDLER_BASE; // the program's own texts end where the stacks begin
+  if ((uint64_t)p + 4U > end) return -1;
+  uint32_t n = load_u32(vm->mem, p);
+  return n > end - p - 4U ? -1 : (int64_t)n;
+}
+
+// The place a cell holds, or 1, where nothing ever lies, when it is a number that no place
+// can be: places are 32 bits wide.
+static uint32_t vm_place(int64_t v) { return v == (int64_t)(int32_t)v ? (uint32_t)v : 1U; }
+
+static uint32_t vm_i2s(Vm *vm, int64_t v) {
+  char buf[32];
+  int len = snprintf(buf, sizeof(buf), "%lld", (long long)v);
+  return vm_alloc_str(vm, buf, (uint32_t)len);
+}
+
+// What an instruction takes for a text may be a number: `upper(v)` with 7 in v.
+// Then it is the text that number is written as.
+static uint32_t vm_astext(Vm *vm, int64_t v) {
+  return vm_textlen(vm, vm_place(v)) < 0 ? vm_i2s(vm, v) : (uint32_t)v;
+}
+
 static int vm_streq(Vm *vm, uint32_t a, uint32_t b) {
   if (a == b) return 1;
-  uint32_t na = load_u32(vm->mem, a);
-  uint32_t nb = load_u32(vm->mem, b);
-  if (na != nb) return 0;
-  return memcmp(vm->mem + a + 4U, vm->mem + b + 4U, na) == 0 ? 1 : 0;
+  int64_t na = vm_textlen(vm, a);
+  if (na < 0 || na != vm_textlen(vm, b)) return 0;
+  return memcmp(vm->mem + a + 4U, vm->mem + b + 4U, (size_t)na) == 0 ? 1 : 0;
+}
+
+// Two cells as `is` compares them: the same number or place, or texts with the same bytes.
+static int vm_same(Vm *vm, int64_t a, int64_t b) {
+  if (a == b) return 1;
+  uint32_t p = vm_place(a);
+  return vm_textlen(vm, p) >= 0 && vm_streq(vm, p, vm_place(b));
+}
+
+// BITS 13: a + b, where both may be a text or a number: joined when one is a text.
+static int vm_is_text(Vm *vm, int64_t v) { return v && vm_textlen(vm, vm_place(v)) >= 0; }
+static int64_t vm_plus(Vm *vm, int64_t x, int64_t y) {
+  int tx = vm_is_text(vm, x), ty = vm_is_text(vm, y);
+  if (!tx && !ty) return (int64_t)((uint64_t)x + (uint64_t)y);
+  uint32_t a = tx ? (uint32_t)x : vm_i2s(vm, x), b = ty ? (uint32_t)y : vm_i2s(vm, y);
+  uint32_t na = load_u32(vm->mem, a), nb = load_u32(vm->mem, b);
+  uint32_t r = vm_alloc_str(vm, NULL, na + nb);
+  memcpy(vm->mem + r + 4U, vm->mem + a + 4U, na);
+  memcpy(vm->mem + r + 4U + na, vm->mem + b + 4U, nb);
+  return (int32_t)r;
+}
+// Whether v is the place of a decimal: see vm_alloc_f. A whole number can be one too, by
+// chance, so this is asked only where a decimal can be.
+static int vm_is_f(Vm *vm, int64_t v) {
+  uint32_t p = vm_place(v);
+  return (p & 3U) == 2U && p >= HEAP_BASE && p <= vm->hp - 8U;
+}
+static int64_t vm_box_v(Vm *vm, double x) { return (int32_t)vm_box_f(vm, x); }
+// Whole numbers: 0 when b is 0, and no trap for the lowest one by -1.
+static int64_t vm_quot(int64_t a, int64_t b) { return b == 0 ? 0 : b == -1 ? (int64_t)(0U - (uint64_t)a) : a / b; }
+static int64_t vm_left(int64_t a, int64_t b) { return b == 0 || b == -1 ? 0 : a % b; }
+static int float_text(double x, char *out);
+static uint32_t vm_f2s(Vm *vm, double x) {
+  char tmp[40];
+  int k = float_text(x, tmp);
+  return vm_alloc_str(vm, tmp, (uint32_t)k);
+}
+// BITS 14 to 27: + - * / < > is, where each side may be a decimal, a whole number or, for
+// `+` and `is`, a text; then % min max, abs of a, the sum of the list a, <= and >=.
+static int64_t vm_either(Vm *vm, int what, int64_t a, int64_t b) {
+  int fa = vm_is_f(vm, a), fb = vm_is_f(vm, b);
+  if (fa || fb) {
+    int text = vm_is_text(vm, a) || vm_is_text(vm, b);
+    if (what == 20 && text) return 0;
+    double x = fa ? load_f64(vm->mem, (uint32_t)a) : (double)a, y = fb ? load_f64(vm->mem, (uint32_t)b) : (double)b;
+    if (what == 14 && text) return fa ? vm_plus(vm, (int32_t)vm_f2s(vm, x), b) : vm_plus(vm, a, (int32_t)vm_f2s(vm, y));
+    switch (what) {
+      case 14: return vm_box_v(vm, x + y);
+      case 15: return vm_box_v(vm, x - y);
+      case 16: return vm_box_v(vm, x * y);
+      case 17: return vm_box_v(vm, x / y);
+      case 18: return x < y;
+      case 19: return x > y;
+      case 21: return vm_box_v(vm, fmod(x, y));
+      case 22: return vm_box_v(vm, x != x || y != y ? NAN : x < y || (x == y && signbit(x)) ? x : y);
+      case 23: return vm_box_v(vm, x != x || y != y ? NAN : x > y || (x == y && signbit(y)) ? x : y);
+      case 24: return vm_box_v(vm, fabs(x));
+      case 26: return x <= y;
+      case 27: return x >= y;
+    }
+    return x == y;
+  }
+  switch (what) {
+    case 14: return vm_plus(vm, a, b);
+    case 15: return (int64_t)((uint64_t)a - (uint64_t)b);
+    case 16: return (int64_t)((uint64_t)a * (uint64_t)b);
+    case 17: return vm_quot(a, b);
+    case 18: return a < b;
+    case 19: return a > b;
+    case 21: return vm_left(a, b);
+    case 22: return a < b ? a : b;
+    case 23: return a > b ? a : b;
+    case 24: return a < 0 ? (int64_t)(0U - (uint64_t)a) : a;
+    case 26: return a <= b;
+    case 27: return a >= b;
+    case 25: { // a whole number up to the first decimal
+      uint32_t at = (uint32_t)a + 4U, n = load_u32(vm->mem, (uint32_t)a), i = 0;
+      uint64_t sum = 0;
+      for (; i < n && !vm_is_f(vm, load_cell(vm->mem, at + 8U * i)); i++) sum += (uint64_t)load_cell(vm->mem, at + 8U * i);
+      if (i == n) return (int64_t)sum;
+      double all = (double)(int64_t)sum;
+      for (; i < n; i++) {
+        int64_t v = load_cell(vm->mem, at + 8U * i);
+        all += vm_is_f(vm, v) ? load_f64(vm->mem, (uint32_t)v) : (double)v;
+      }
+      return vm_box_v(vm, all);
+    }
+  }
+  return vm_same(vm, a, b);
 }
 
 static int vm_is_tome(Vm *vm, uint32_t p) {
-  if (p >= vm->mem_cap - 16U) return 0;
+  if (p < HEAP_BASE || p > vm->hp - 24U) return 0;
   return load_i32(vm->mem, p) == TOME_MAGIC;
+}
+
+static uint32_t vm_strhash(Vm *vm, int64_t v) {
+  uint32_t s = vm_place(v);
+  int64_t n = vm_textlen(vm, s);
+  if (n < 0) return (uint32_t)((uint64_t)v ^ (uint64_t)v >> 32) * 16777619U;   // a number as a key
+  uint32_t h = 2166136261U;
+  const uint8_t *bytes = vm->mem + s + 4U;
+  for (int64_t i = 0; i < n; i++) {
+    h = (h ^ bytes[i]) * 16777619U;
+  }
+  return h;
 }
 
 static int vm_is_closure(Vm *vm, uint32_t p) {
@@ -180,44 +470,80 @@ static int vm_is_closure(Vm *vm, uint32_t p) {
 
 static uint32_t vm_tnew(Vm *vm, int32_t cap) {
   if (cap < 4) cap = 4;
-  uint32_t t = vm_alloc(vm, 16U);
+  uint32_t bcap = 8U;
+  while (bcap < (uint32_t)cap * 2U) bcap <<= 1;
+  uint32_t t = vm_alloc(vm, 24U);
+  uint32_t bp = vm_alloc(vm, bcap * 4U);
+  memset(vm->mem + bp, 0, bcap * 4U);
   store_i32(vm->mem, t, TOME_MAGIC);
   store_i32(vm->mem, t + 4U, 0);
   store_i32(vm->mem, t + 8U, cap);
   store_i32(vm->mem, t + 12U, (int32_t)vm_alloc(vm, (uint32_t)cap * 16U));
+  store_i32(vm->mem, t + 16U, (int32_t)bp);
+  store_i32(vm->mem, t + 20U, (int32_t)(bcap - 1U));
   return t;
 }
 
-static int32_t vm_tfind(Vm *vm, uint32_t t, uint32_t k) {
-  int32_t n = load_i32(vm->mem, t + 4U);
+static int32_t vm_tfind(Vm *vm, uint32_t t, int64_t k) {
+  /* Anything else has no bucket table, and the search below would never end. */
+  if (!vm_is_tome(vm, t)) return -1;
   uint32_t e = load_u32(vm->mem, t + 12U);
-  for (int32_t i = 0; i < n; i++) {
-    uint32_t ki = load_addr(vm->mem, e + (uint32_t)i * 16U);
-    if (vm_streq(vm, ki, k)) return i;
+  uint32_t bp = load_u32(vm->mem, t + 16U);
+  uint32_t bmask = load_u32(vm->mem, t + 20U);
+  uint32_t slot = vm_strhash(vm, k) & bmask;
+  for (;;) {
+    int32_t b = load_i32(vm->mem, bp + slot * 4U);
+    if (b == 0) return -1;
+    int32_t idx = b - 1;
+    if (vm_same(vm, load_cell(vm->mem, e + (uint32_t)idx * 16U), k)) return idx;
+    slot = (slot + 1U) & bmask;
   }
-  return -1;
 }
 
-static void vm_tset(Vm *vm, uint32_t t, uint32_t k, int64_t v) {
-  int32_t idx = vm_tfind(vm, t, k);
-  if (idx >= 0) {
-    uint32_t e = load_u32(vm->mem, t + 12U);
-    store_cell(vm->mem, e + (uint32_t)idx * 16U + 8U, v);
-    return;
+static void vm_tset(Vm *vm, uint32_t t, int64_t k, int64_t v) {
+  if (!vm_is_tome(vm, t)) return;
+  uint32_t e = load_u32(vm->mem, t + 12U);
+  uint32_t bp = load_u32(vm->mem, t + 16U);
+  uint32_t bmask = load_u32(vm->mem, t + 20U);
+  uint32_t slot = vm_strhash(vm, k) & bmask;
+  for (;;) {
+    int32_t b = load_i32(vm->mem, bp + slot * 4U);
+    if (b == 0) break;
+    int32_t idx = b - 1;
+    if (vm_same(vm, load_cell(vm->mem, e + (uint32_t)idx * 16U), k)) {
+      store_cell(vm->mem, e + (uint32_t)idx * 16U + 8U, v);
+      return;
+    }
+    slot = (slot + 1U) & bmask;
   }
   int32_t n = load_i32(vm->mem, t + 4U);
   int32_t cap = load_i32(vm->mem, t + 8U);
-  if (n >= cap) {
-    uint32_t e = load_u32(vm->mem, t + 12U);
-    uint32_t ne = vm_alloc(vm, (uint32_t)cap * 32U);
-    memcpy(vm->mem + ne, vm->mem + e, (size_t)cap * 16U);
-    store_i32(vm->mem, t + 8U, cap * 2);
-    store_i32(vm->mem, t + 12U, (int32_t)ne);
+  if (n < cap) {
+    store_cell(vm->mem, e + (uint32_t)n * 16U, k);
+    store_cell(vm->mem, e + (uint32_t)n * 16U + 8U, v);
+    store_i32(vm->mem, bp + slot * 4U, n + 1);
+    store_i32(vm->mem, t + 4U, n + 1);
+    return;
   }
-  uint32_t e = load_u32(vm->mem, t + 12U);
-  store_cell(vm->mem, e + (uint32_t)n * 16U, (int64_t)k);
-  store_cell(vm->mem, e + (uint32_t)n * 16U + 8U, v);
-  store_i32(vm->mem, t + 4U, n + 1);
+  uint32_t ne = vm_alloc(vm, (uint32_t)cap * 32U);
+  uint32_t nbcap = (bmask + 1U) << 1;
+  uint32_t nbmask = nbcap - 1U;
+  uint32_t nb = vm_alloc(vm, nbcap * 4U);
+  memset(vm->mem + nb, 0, nbcap * 4U);
+  memcpy(vm->mem + ne, vm->mem + e, (size_t)n * 16U);
+  store_cell(vm->mem, ne + (uint32_t)n * 16U, k);
+  store_cell(vm->mem, ne + (uint32_t)n * 16U + 8U, v);
+  int32_t new_n = n + 1;
+  for (int32_t j = 0; j < new_n; j++) {
+    uint32_t s = vm_strhash(vm, load_cell(vm->mem, ne + (uint32_t)j * 16U)) & nbmask;
+    while (load_i32(vm->mem, nb + s * 4U) != 0) s = (s + 1U) & nbmask;
+    store_i32(vm->mem, nb + s * 4U, j + 1);
+  }
+  store_i32(vm->mem, t + 4U, new_n);
+  store_i32(vm->mem, t + 8U, cap * 2);
+  store_i32(vm->mem, t + 12U, (int32_t)ne);
+  store_i32(vm->mem, t + 16U, (int32_t)nb);
+  store_i32(vm->mem, t + 20U, (int32_t)nbmask);
 }
 
 static uint32_t vm_tcollect(Vm *vm, uint32_t t, uint32_t off) {
@@ -237,6 +563,7 @@ static uint32_t vm_substr(Vm *vm, uint32_t s, int32_t start, int32_t len) {
   if (start > n) start = n;
   if (len < 0) len = 0;
   if (start + len > n) len = n - start;
+  if (len == n) return s; // all of it: texts never change, so the same one will do
   uint32_t dst = vm_alloc(vm, (uint32_t)len + 4U);
   store_i32(vm->mem, dst, len);
   if (len > 0) memcpy(vm->mem + dst + 4U, vm->mem + s + 4U + start, (size_t)len);
@@ -257,11 +584,42 @@ static uint32_t vm_case_fold(Vm *vm, uint32_t s, int up) {
   int32_t n = load_i32(vm->mem, s);
   uint32_t dst = vm_alloc(vm, (uint32_t)n + 4U);
   store_i32(vm->mem, dst, n);
-  for (int32_t i = 0; i < n; i++) {
+  for (int32_t i = 0; i < n; ) {
     uint8_t c = vm->mem[s + 4U + i];
+    if (c >= 0xC2 && c <= 0xDF && i + 1 < n) {
+      uint8_t c2 = vm->mem[s + 5U + i];
+      if ((c2 & 0xC0) == 0x80) {
+        uint32_t cp = (((uint32_t)(c & 0x1F)) << 6) | (uint32_t)(c2 & 0x3F);
+        if (up) {
+          if ((cp >= 0xE0 && cp <= 0xF6) || (cp >= 0xF8 && cp <= 0xFE)) cp -= 32;
+          else if ((cp >= 0x3B1 && cp <= 0x3C1) || (cp >= 0x3C3 && cp <= 0x3CB)) cp -= 32;
+          else if (cp == 0x3C2) cp = 0x3A3;
+          else if (cp == 0x3AC) cp = 0x386;
+          else if (cp >= 0x3AD && cp <= 0x3AF) cp -= 37;
+          else if (cp == 0x3CC) cp = 0x38C;
+          else if (cp >= 0x3CD && cp <= 0x3CE) cp -= 63;
+          else if (cp >= 0x430 && cp <= 0x44F) cp -= 32;
+          else if (cp >= 0x450 && cp <= 0x45F) cp -= 80;
+        } else {
+          if ((cp >= 0xC0 && cp <= 0xD6) || (cp >= 0xD8 && cp <= 0xDE)) cp += 32;
+          else if ((cp >= 0x391 && cp <= 0x3A1) || (cp >= 0x3A3 && cp <= 0x3AB)) cp += 32;
+          else if (cp == 0x386) cp = 0x3AC;
+          else if (cp >= 0x388 && cp <= 0x38A) cp += 37;
+          else if (cp == 0x38C) cp = 0x3CC;
+          else if (cp >= 0x38E && cp <= 0x38F) cp += 63;
+          else if (cp >= 0x410 && cp <= 0x42F) cp += 32;
+          else if (cp >= 0x400 && cp <= 0x40F) cp += 80;
+        }
+        vm->mem[dst + 4U + i]     = (uint8_t)(0xC0 | (cp >> 6));
+        vm->mem[dst + 5U + i]     = (uint8_t)(0x80 | (cp & 0x3F));
+        i += 2;
+        continue;
+      }
+    }
     if (up && c >= 'a' && c <= 'z') c -= 32;
     else if (!up && c >= 'A' && c <= 'Z') c += 32;
     vm->mem[dst + 4U + i] = c;
+    i++;
   }
   return dst;
 }
@@ -319,14 +677,14 @@ static uint32_t vm_split(Vm *vm, uint32_t s, uint32_t sep) {
 }
 
 static uint32_t vm_join(Vm *vm, uint32_t list, uint32_t sep) {
-  int32_t n = load_i32(vm->mem, list);
+  int64_t n = vm_textlen(vm, list); // -1: a number, no list
   int32_t sep_len = load_i32(vm->mem, sep);
   int32_t total = 0;
   for (int32_t i = 0; i < n; i++) {
-    uint32_t item = load_addr(vm->mem, list + 4U + (uint32_t)i * 8U);
+    uint32_t item = vm_astext(vm, load_cell(vm->mem, list + 4U + (uint32_t)i * 8U));
     total += load_i32(vm->mem, item);
   }
-  if (n > 0) total += (n - 1) * sep_len;
+  if (n > 0) total += (int32_t)(n - 1) * sep_len;
   uint32_t dst = vm_alloc(vm, (uint32_t)total + 4U);
   store_i32(vm->mem, dst, total);
   uint32_t p = dst + 4U;
@@ -335,7 +693,7 @@ static uint32_t vm_join(Vm *vm, uint32_t list, uint32_t sep) {
       memcpy(vm->mem + p, vm->mem + sep + 4U, (size_t)sep_len);
       p += (uint32_t)sep_len;
     }
-    uint32_t item = load_addr(vm->mem, list + 4U + (uint32_t)i * 8U);
+    uint32_t item = vm_astext(vm, load_cell(vm->mem, list + 4U + (uint32_t)i * 8U));
     int32_t ilen = load_i32(vm->mem, item);
     if (ilen > 0) {
       memcpy(vm->mem + p, vm->mem + item + 4U, (size_t)ilen);
@@ -369,34 +727,81 @@ static int64_t vm_s2i(Vm *vm, uint32_t s) {
   return (int64_t)(sign < 0 ? 0U - acc : acc);
 }
 
+// `num`: the decimal nearest to a text like " -12.5e3", half way to the even one, for any
+// number of digits. Whatever follows the number is left alone, and without one it is 0.
+// $s2f in seed.wat is the same, and sdev_num in the native runtimes: change them together.
+//
+// The digits are one whole number in words of 32 bits, times 10^k. Below its lowest word at
+// w[118] zeros are taken in, enough for 65 bits to be left after dividing by 10^-k; then the
+// top 64 bits are rounded. Where a decimal or the middle between two ends, at most 768 digits
+// lie, so digits after 770 only count as "a little more".
 static double vm_s2f(Vm *vm, uint32_t s) {
-  int32_t n = load_i32(vm->mem, s);
-  int32_t i = 0;
-  double sign = 1.0, acc = 0.0;
-  while (i < n && is_space_byte(vm->mem[s + 4U + i])) i++;
-  if (i < n) {
-    uint8_t c = vm->mem[s + 4U + i];
-    if (c == '-') { sign = -1.0; i++; }
-    else if (c == '+') { i++; }
+  const uint8_t *p = vm->mem + s + 4U, *stop = p + load_u32(vm->mem, s);
+  uint32_t w[200];
+  int end = 118, count = 0, k = 0, after = 0, more = 0;
+  uint64_t bits = 0, sign = 0;
+  while (p < stop && is_space_byte(*p)) p++;
+  if (p < stop && (*p == '-' || *p == '+')) sign = (uint64_t)(*p++ == '-') << 63;
+  for (; p < stop; p++) {
+    uint32_t c = (uint32_t)*p - '0';
+    if (*p == '.' && !after) { after = 1; continue; }
+    if (c > 9U) break;
+    if (count >= 770) { more |= c != 0; k += 1 - after; continue; }
+    k -= after;
+    if (!count && !c) continue;
+    count++;
+    uint64_t t = (uint64_t)c << 32;
+    for (int i = 118; i < end; i++) { t = (t >> 32) + (uint64_t)w[i] * 10U; w[i] = (uint32_t)t; }
+    if (t >> 32) w[end++] = (uint32_t)(t >> 32);
   }
-  while (i < n) {
-    uint8_t c = vm->mem[s + 4U + i];
-    if (c < '0' || c > '9') break;
-    acc = acc * 10.0 + (double)(c - '0');
-    i++;
+  if (stop - p > 1 && (*p | 32) == 'e') {
+    int minus = *++p == '-', e = 0;
+    if (minus || *p == '+') p++;
+    for (; p < stop && (uint32_t)*p - '0' <= 9U; p++) if (e < 100000000) e = e * 10 + (*p - '0');
+    k += minus ? -e : e;
   }
-  if (i < n && vm->mem[s + 4U + i] == '.') {
-    i++;
-    double scale = 0.1;
-    while (i < n) {
-      uint8_t c = vm->mem[s + 4U + i];
-      if (c < '0' || c > '9') break;
-      acc += scale * (double)(c - '0');
-      scale *= 0.1;
-      i++;
+  if (count && count + k > 309) bits = 0x7FFULL << 52;
+  else if (count && count + k > -324) {
+    int low = 115 - (k < 0 ? (-k * 27) >> 8 : 0);
+    memset(w + low, 0, (size_t)(118 - low) * 4U);
+    while (k) {
+      uint32_t step = 1;
+      uint64_t t = 0;
+      int down = k < 0;
+      for (; k && step < 1000000000U; k += down ? 1 : -1) step *= 10U;
+      if (down) {
+        for (int i = end - 1; i >= low; i--) {
+          t = t << 32 | w[i];
+          w[i] = (uint32_t)(t / step);
+          t %= step;
+        }
+        more |= t != 0;
+        if (!w[end - 1]) end--;
+      } else {
+        for (int i = low; i < end; i++) { t = (t >> 32) + (uint64_t)w[i] * step; w[i] = (uint32_t)t; }
+        if (t >> 32) w[end++] = (uint32_t)(t >> 32);
+      }
+    }
+    // the top 64 bits, and whether anything is below them
+    int z = 0, drop = 11;
+    while (!(w[end - 1] << z >> 31)) z++;
+    uint64_t rest = (uint64_t)w[end - 3] << z;
+    uint64_t top = ((uint64_t)w[end - 1] << 32 | w[end - 2]) << z | rest >> 32;
+    more |= (uint32_t)rest != 0;
+    for (int i = low; i < end - 3; i++) more |= w[i] != 0;
+    int e = 32 * (end - 118) + 1021 - z;
+    if (e < 0) { drop -= e; e = 0; }
+    if (e > 2045) bits = 0x7FFULL << 52;
+    else if (drop <= 64) {
+      if (drop < 64) { bits = top >> drop; top <<= 64 - drop; }
+      bits += (uint64_t)e << 52;
+      if (top > 1ULL << 63 || (top == 1ULL << 63 && (more || (bits & 1U)))) bits++;
     }
   }
-  return sign * acc;
+  bits |= sign;
+  double x;
+  memcpy(&x, &bits, 8);
+  return x;
 }
 
 static int32_t vm_rand_next(Vm *vm) {
@@ -658,15 +1063,22 @@ static char *read_disk_file(const char *path, size_t *out_len) {
     if (out_len) *out_len = 0;
     return NULL;
   }
-  fseek(f, 0, SEEK_END);
-  long sz = ftell(f);
-  if (sz < 0) sz = 0;
-  fseek(f, 0, SEEK_SET);
-  char *buf = (char *)malloc((size_t)sz + 1);
-  size_t got = sz > 0 ? fread(buf, 1, (size_t)sz, f) : 0;
-  buf[got] = '\0';
+  // Files of the system (/proc/…) say that they are empty, so this reads until the end.
+  size_t cap = 65536, len = 0, n;
+  if (!fseek(f, 0, SEEK_END)) {
+    long size = ftell(f);
+    if (size > 0) cap = (size_t)size + 1;
+    fseek(f, 0, SEEK_SET);
+  }
+  char *buf = (char *)malloc(cap + 1);
+  while (buf && (n = fread(buf + len, 1, cap - len, f)) > 0) {
+    len += n;
+    if (len == cap) { cap *= 2; buf = (char *)realloc(buf, cap + 1); }
+  }
   fclose(f);
-  if (out_len) *out_len = got;
+  if (!buf) return NULL;
+  buf[len] = '\0';
+  if (out_len) *out_len = len;
   return buf;
 }
 
@@ -681,10 +1093,219 @@ static char *bytes_to_hex(const uint8_t *b, uint32_t len) {
   return out;
 }
 
+// ---- the network ("sdev:net:…") ----
+// The same letters and answers as src/lang-bridge/net-host.mjs, without secure
+// connections. `net_wanted` are the connections the program found not ready.
+static struct pollfd net_wanted[1024];
+static int net_nwanted = 0;
+
+static void net_want(int fd, short events) {
+  for (int i = 0; i < net_nwanted; i++) {
+    if (net_wanted[i].fd == fd && net_wanted[i].events == events) return;
+  }
+  if (net_nwanted < 1024) {
+    net_wanted[net_nwanted].fd = fd;
+    net_wanted[net_nwanted].events = events;
+    net_wanted[net_nwanted++].revents = 0;
+  }
+}
+
+static void net_unwant(int fd, short events) {
+  for (int i = 0; i < net_nwanted; i++) {
+    if (net_wanted[i].fd == fd && (!events || net_wanted[i].events == events)) net_wanted[i--] = net_wanted[--net_nwanted];
+  }
+}
+
+static uint32_t net_say(Vm *vm, char tag, long n) {
+  char b[32];
+  int k = snprintf(b, sizeof b, "%c%ld", tag, n);
+  return vm_alloc_str(vm, b, (uint32_t)k);
+}
+
+static uint32_t net_words(Vm *vm, const char *a, const char *b) {
+  char t[400];
+  int k = snprintf(t, sizeof t, "!%s%s", a, b);
+  return vm_alloc_str(vm, t, (uint32_t)(k < (int)sizeof t ? k : (int)sizeof t - 1));
+}
+
+static uint32_t net_request(Vm *vm, const char *req, uint32_t len) {
+  uint32_t at = 1;
+  long num[2] = { 0, 0 };
+  int numbers = strchr("clmrsw", req[0]) ? 2 : 1;
+  for (int i = 0; i < numbers; i++) {
+    long sign = 1;
+    if (at < len && req[at] == '-') { sign = -1; at++; }
+    while (at < len && req[at] >= '0' && req[at] <= '9') num[i] = num[i] * 10 + (req[at++] - '0');
+    num[i] *= sign;
+    if (at < len && req[at] == ' ') at++;
+  }
+  int fd = (int)num[0];
+  const char *rest = req + at;
+  uint32_t nrest = len - at;
+  switch (req[0]) {
+    case 'k': signal(SIGPIPE, SIG_IGN); return vm_alloc_str(vm, "h", 1);
+    case 'n': {
+      static time_t first = 0;
+      struct timespec ts;
+      clock_gettime(CLOCK_MONOTONIC, &ts);
+      if (!first) first = ts.tv_sec;
+      char b[32];
+      int k = snprintf(b, sizeof b, "%ld", (long)(ts.tv_sec - first) * 1000 + ts.tv_nsec / 1000000);
+      return vm_alloc_str(vm, b, (uint32_t)k);
+    }
+    case 'c':
+    case 'l': {
+      char host[256], port[16];
+      if (req[0] == 'c' && num[1]) return net_words(vm, "sdev-vm cannot make secure connections yet — use `sdev run`", "");
+      if (nrest >= sizeof host) return net_words(vm, "there is no computer with such a long name", "");
+      memcpy(host, rest, nrest);
+      host[nrest] = '\0';
+      if (req[0] == 'c' && host[0] == '/') { // a screen: a socket with a name instead of an address
+        struct sockaddr_un place;
+        if (nrest >= sizeof place.sun_path) return net_words(vm, "this path is too long", "");
+        memset(&place, 0, sizeof place);
+        place.sun_family = AF_UNIX;
+        memcpy(place.sun_path, host, nrest);
+        int u = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (u < 0) return net_say(vm, '!', errno);
+        fcntl(u, F_SETFD, FD_CLOEXEC);
+        if (connect(u, (struct sockaddr *)&place, sizeof place)) { int e = errno; close(u); return net_say(vm, '!', e); }
+        fcntl(u, F_SETFL, O_NONBLOCK);
+        return net_say(vm, '=', u);
+      }
+      snprintf(port, sizeof port, "%ld", num[0]);
+      struct addrinfo hints, *ai = NULL;
+      memset(&hints, 0, sizeof hints);
+      hints.ai_family = AF_INET;
+      hints.ai_socktype = SOCK_STREAM;
+      if (getaddrinfo(host, port, &hints, &ai) || !ai) return net_words(vm, "there is no computer called ", host);
+      int s = socket(AF_INET, SOCK_STREAM, 0);
+      if (s < 0) { freeaddrinfo(ai); return net_say(vm, '!', errno); }
+      fcntl(s, F_SETFL, O_NONBLOCK);
+      fcntl(s, F_SETFD, FD_CLOEXEC);
+      int yes = 1, bad;
+      setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &yes, sizeof yes); // whoever is let in gets it from the door
+      if (req[0] == 'l') {
+        setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
+        bad = bind(s, ai->ai_addr, ai->ai_addrlen);
+        if (!bad) bad = listen(s, 128);
+      } else {
+        bad = connect(s, ai->ai_addr, ai->ai_addrlen);
+        if (bad && errno == EINPROGRESS) bad = 0;
+      }
+      int why = errno;
+      freeaddrinfo(ai);
+      if (bad) { close(s); return net_say(vm, '!', why); }
+      return net_say(vm, '=', s);
+    }
+    case 'o': {
+      struct pollfd p = { fd, POLLOUT, 0 };
+      net_unwant(fd, POLLOUT);
+      if (poll(&p, 1, 0) == 0) { net_want(fd, POLLOUT); return vm_alloc_str(vm, "", 0); }
+      int why = 0;
+      socklen_t n = sizeof why;
+      getsockopt(fd, SOL_SOCKET, SO_ERROR, &why, &n);
+      return why ? net_say(vm, '!', why) : net_say(vm, '=', 0);
+    }
+    case 'p': {
+      struct sockaddr_in sa;
+      socklen_t n = sizeof sa;
+      if (getsockname(fd, (struct sockaddr *)&sa, &n)) return net_say(vm, '=', 0);
+      return net_say(vm, '=', ntohs(sa.sin_port));
+    }
+    case 'a': {
+      net_unwant(fd, POLLIN);
+      int s = accept(fd, NULL, NULL);
+      if (s >= 0) {
+        fcntl(s, F_SETFL, O_NONBLOCK);
+        fcntl(s, F_SETFD, FD_CLOEXEC);
+        return net_say(vm, '=', s);
+      }
+      if (errno == EAGAIN || errno == EINTR || errno == ECONNABORTED) { net_want(fd, POLLIN); return vm_alloc_str(vm, "", 0); }
+      return net_say(vm, '!', errno);
+    }
+    case 'r': {
+      static char buf[65537];
+      size_t most = num[1] > 0 && num[1] < 65536 ? (size_t)num[1] : 65536;
+      net_unwant(fd, POLLIN);
+      ssize_t n = recv(fd, buf + 1, most, 0);
+      if (n > 0) { buf[0] = '+'; return vm_alloc_str(vm, buf, (uint32_t)n + 1); }
+      if (n == 0) return vm_alloc_str(vm, ".", 1);
+      if (errno == EAGAIN || errno == EINTR) { net_want(fd, POLLIN); return vm_alloc_str(vm, "", 0); }
+      return net_say(vm, '!', errno);
+    }
+    case 's': {
+      net_unwant(fd, POLLOUT);
+      ssize_t n = send(fd, rest, nrest, 0);
+      if (n >= 0) return net_say(vm, '=', (long)n);
+      if (errno == EAGAIN || errno == EINTR) { net_want(fd, POLLOUT); return vm_alloc_str(vm, "", 0); }
+      return net_say(vm, '!', errno);
+    }
+    case 'm': { // straight from the program's memory: an address, then how many bytes
+      uint64_t from = (uint64_t)num[1], many = strtoull(rest, NULL, 10);
+      if (num[1] < 0 || from + many > vm->hp) return net_say(vm, '!', EINVAL);
+      net_unwant(fd, POLLOUT);
+      ssize_t n = send(fd, vm->mem + from, (size_t)many, 0);
+      if (n >= 0) return net_say(vm, '=', (long)n);
+      if (errno == EAGAIN || errno == EINTR) { net_want(fd, POLLOUT); return vm_alloc_str(vm, "", 0); }
+      return net_say(vm, '!', errno);
+    }
+    case 'h': shutdown(fd, SHUT_RDWR); return vm_alloc_str(vm, "", 0);
+    case 'x': net_unwant(fd, 0); close(fd); return vm_alloc_str(vm, "", 0);
+    case 'w': poll(net_wanted, num[1] ? (nfds_t)net_nwanted : 0, (int)num[0]); return vm_alloc_str(vm, "", 0);
+    default: return vm_alloc_str(vm, "", 0);
+  }
+}
+
 static uint32_t host_read_file(Vm *vm, const char *path_raw, uint32_t path_len) {
+  if (path_len > 9 && memcmp(path_raw, "sdev:net:", 9) == 0) {
+    // the answer may move the memory the request is in
+    char *req = (char *)malloc((size_t)path_len - 8);
+    memcpy(req, path_raw + 9, path_len - 9);
+    req[path_len - 9] = '\0';
+    uint32_t res = net_request(vm, req, path_len - 9);
+    free(req);
+    return res;
+  }
   char *path = (char *)malloc((size_t)path_len + 1);
   memcpy(path, path_raw, path_len);
   path[path_len] = '\0';
+
+  // seconds since 1970 began
+  if (strcmp(path, "sdev:time") == 0) {
+    free(path);
+    char buf[32];
+    int n = snprintf(buf, sizeof buf, "%lld", (long long)time(NULL));
+    return vm_alloc_str(vm, buf, (uint32_t)n);
+  }
+
+  // the letters of lang/stdlib/v2/picture.sdev
+  if (strncmp(path, "sdev:letters:", 13) == 0) {
+    char which = path[13];
+    free(path);
+    const char *t = which >= '0' && which <= '2' ? LETTERS[which - '0'] : "";
+    return vm_alloc_str(vm, t, (uint32_t)strlen(t));
+  }
+
+  // random bytes for keys (lang/stdlib/v2/crypt.sdev): all of them or none
+  if (strncmp(path, "sdev:random:", 12) == 0) {
+    long n = strtol(path + 12, NULL, 10);
+    free(path);
+    if (n < 1 || n > 65536) return vm_alloc_str(vm, "", 0);
+    unsigned char *room = (unsigned char *)malloc((size_t)n);
+    size_t have = 0;
+    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    while (fd >= 0 && have < (size_t)n) {
+      ssize_t got = read(fd, room + have, (size_t)n - have);
+      if (got < 0 && errno == EINTR) continue;
+      if (got <= 0) break;
+      have += (size_t)got;
+    }
+    if (fd >= 0) close(fd);
+    uint32_t res = vm_alloc_str(vm, (const char *)room, have == (size_t)n ? (uint32_t)n : 0);
+    free(room);
+    return res;
+  }
 
   if (vm->is_compiler_mode && strcmp(path, "<stdin>") == 0) {
     free(path);
@@ -1087,59 +1708,161 @@ static void host_say_str(Vm *vm, uint32_t ptr, uint32_t len) {
   fputc('\n', stdout);
 }
 
-/* A double as JavaScript's Number::toString writes it: the shortest digits
- * that read back as the same double (the closest such), laid out by the
- * ECMAScript rules. glibc's printf and strtod are exact, so the first
- * precision whose %e text reads back gives those digits. Every runtime
- * (seed.wat's F2S, runtime-float.sdev on bare metal) writes floats alike. */
-static int vm_format_f64(double x, char *out) {
-  int o = 0;
-  if (x != x) return sprintf(out, "NaN");
-  if (signbit(x) && x != 0) { out[o++] = '-'; x = -x; }
-  if (x == 0) { out[o++] = '0'; out[o] = 0; return o; }
-  if (isinf(x)) return o + sprintf(out + o, "Infinity");
-  if (x < 9007199254740992.0 && x == trunc(x)) return o + sprintf(out + o, "%llu", (unsigned long long)x);
-  char buf[40], digits[24];
-  int count = 0, n = 0;
-  for (int p = 1; p <= 17; p++) {
-    snprintf(buf, sizeof buf, "%.*e", p - 1, x);
-    if (strtod(buf, NULL) == x || p == 17) {
-      for (char *c = buf; *c && *c != 'e'; c++) if (*c >= '0' && *c <= '9') digits[count++] = *c;
-      n = atoi(strchr(buf, 'e') + 1) + 1;
-      break;
+// A decimal as `say` prints it everywhere: the shortest digits that read back as the
+// same double, set out as JavaScript does. $f2s in seed.wat is the same, and
+// sdev_str_float in runtime-arm64.c, with 64-bit words and the explanations. Change
+// them together. Gives the length; `out` needs 32 bytes and gets a zero at the end.
+static void digits_ten(uint32_t *a, int n) {
+  uint64_t t = 0;
+  for (int i = 0; i < n; i++) {
+    t = (t >> 32) + (uint64_t)a[i] * 10U;
+    a[i] = (uint32_t)t;
+  }
+}
+
+// the sign of a + b - c
+static int digits_weigh(const uint32_t *a, const uint32_t *b, const uint32_t *c, int n) {
+  int64_t t = 0;
+  uint32_t rest = 0;
+  for (int i = 0; i < n; i++) {
+    t = (t >> 32) + a[i] + b[i] - c[i];
+    rest |= (uint32_t)t;
+  }
+  return t < 0 ? -1 : (t >> 32) != 0 || rest != 0;
+}
+
+static int float_text(double x, char *out) {
+  uint32_t big[37 * 5];
+  char digit[24];
+  uint64_t bits, f;
+  int at = 0, count = 0, point = 0;
+  if (x != x) return (int)strlen(strcpy(out, "NaN"));
+  if (x == 0.0) return (int)strlen(strcpy(out, "0"));
+  if (x < 0.0) out[at++] = '-';
+  memcpy(&bits, &x, 8);
+  f = bits & 0xFFFFFFFFFFFFFULL;
+  int e = (int)(bits >> 52 & 0x7FFU);
+  if (e == 0x7FF) return at + (int)strlen(strcpy(out + at, "Infinity"));
+  int wide = f == 0 && e > 1;
+  if (e) f |= 1ULL << 52; else e = 1;
+  e -= 1075;
+  int up = e > 0 ? e : 0, down = up - e, n = (up + down + 128) >> 5;
+  uint32_t *r = big, *m = r + n, *p = m + n, *s = p + n, *zero = s + n;
+  memset(big, 0, sizeof(big));
+  int by = up + wide + 1;
+  uint64_t low_half = (f & 0xFFFFFFFFU) << (by & 31), high_half = (f >> 32) << (by & 31);
+  high_half += low_half >> 32;
+  r[by >> 5] = (uint32_t)low_half;
+  r[(by >> 5) + 1] = (uint32_t)high_half;
+  r[(by >> 5) + 2] = (uint32_t)(high_half >> 32);
+  m[up >> 5] = 1U << (up & 31);
+  p[(up + wide) >> 5] = 1U << ((up + wide) & 31);
+  s[(down + wide + 1) >> 5] = 1U << ((down + wide + 1) & 31);
+
+  int reach = (int)(f & 1U);
+  while (digits_weigh(r, p, s, n) >= reach) { digits_ten(s, n); point++; }
+  for (;;) {
+    digits_ten(r, 3 * n);
+    if (digits_weigh(r, p, s, n) >= reach) break;
+    point--;
+  }
+  for (;;) {
+    int d = 0;
+    while (digits_weigh(r, zero, s, n) >= 0) {
+      int64_t t = 0;
+      for (int i = 0; i < n; i++) { t = (t >> 32) + r[i] - s[i]; r[i] = (uint32_t)t; }
+      d++;
+    }
+    int low = digits_weigh(m, zero, r, n) >= reach, high = digits_weigh(r, p, s, n) >= reach;
+    if (high) {
+      int half = low ? digits_weigh(r, r, s, n) : 1;
+      if (half > 0 || (half == 0 && (d & 1))) d++;
+    }
+    digit[count++] = (char)('0' + d);
+    if (low || high) break;
+    digits_ten(r, 3 * n);
+  }
+
+  int i = 0;
+  if (point > 21 || point < -5) {
+    out[at++] = digit[i++];
+    if (count > 1) out[at++] = '.';
+    while (i < count) out[at++] = digit[i++];
+    return at + sprintf(out + at, "e%+d", point - 1);
+  }
+  if (point <= 0) {
+    out[at++] = '0';
+    out[at++] = '.';
+    while (point++ < 0) out[at++] = '0';
+    while (i < count) out[at++] = digit[i++];
+  } else {
+    for (; i < count || i < point; i++) {
+      if (i == point) out[at++] = '.';
+      out[at++] = i < count ? digit[i] : '0';
     }
   }
-  while (count > 1 && digits[count - 1] == '0') count--;
-  if (count <= n && n <= 21) {
-    memcpy(out + o, digits, count); o += count;
-    for (int i = count; i < n; i++) out[o++] = '0';
-  } else if (0 < n && n <= 21) {
-    for (int i = 0; i < count; i++) { if (i == n) out[o++] = '.'; out[o++] = digits[i]; }
-  } else if (-6 < n && n <= 0) {
-    out[o++] = '0'; out[o++] = '.';
-    for (int i = 0; i < -n; i++) out[o++] = '0';
-    memcpy(out + o, digits, count); o += count;
-  } else {
-    out[o++] = digits[0];
-    if (count > 1) { out[o++] = '.'; memcpy(out + o, digits + 1, count - 1); o += count - 1; }
-    o += sprintf(out + o, "e%c%d", n - 1 >= 0 ? '+' : '-', abs(n - 1));
-  }
-  out[o] = 0;
-  return o;
+  out[at] = '\0';
+  return at;
 }
 
 static void host_say_f64(Vm *vm, double x) {
   if (vm->is_compiler_mode) return;
-  if (vm->capture_io) {
-    char tmp[64];
-    int k = vm_format_f64(x, tmp);
-    tmp[k++] = '\n';
-    vm_append_buf(&vm->cap_out, &vm->cap_out_len, &vm->cap_out_cap, tmp, (size_t)k);
+  char tmp[40];
+  int k = float_text(x, tmp);
+  tmp[k++] = '\n';
+  if (vm->capture_io) vm_append_buf(&vm->cap_out, &vm->cap_out_len, &vm->cap_out_cap, tmp, (size_t)k);
+  else fwrite(tmp, 1, (size_t)k, stdout);
+}
+
+// What an uncaught `throw` threw, as text for the error message: thrownText in
+// seed-vm.mjs, which says how the kinds work. The caller frees it.
+static char *thrown_text(Vm *vm, int64_t v, int kind) {
+  uint32_t at = vm_place(v);
+  char tmp[64];
+  int number = kind == 1 || at == 1U;
+  if (kind == 2) { float_text(load_f64(vm->mem, at), tmp); return strdup(tmp); }
+  if (kind == 3) return strdup("the program threw a list");
+  if (!kind && vm_is_f(vm, v)) { float_text(load_f64(vm->mem, at), tmp); return strdup(tmp); }
+  if (!number && at >= TEXT_BASE && at < HEAP_BASE) {
+    uint32_t p = TEXT_BASE, end = TEXT_BASE + vm->pool_len;
+    while (p < at && p < end) p += 4U + load_u32(vm->mem, p);
+    number = p != at || at >= end;
+  } else if (!number) number = at < HEAP_BASE || at % 4U != 0 || (uint64_t)at + 4U > vm->hp;
+  if (!number) {
+    uint32_t size = load_u32(vm->mem, at);
+    if (size == TOME_MAGIC) return strdup("the program threw a tome");
+    if (size == CLOS_MAGIC) return strdup("the program threw a function");
+    if (at < HEAP_BASE || (uint64_t)at + 4U + size <= vm->hp) {
+      if (size == 0) return strdup("the program threw an empty text");
+      if (memchr(vm->mem + at + 4U, 0, size)) return strdup("the program threw a list");
+      char *text = (char *)malloc((size_t)size + 1);
+      memcpy(text, vm->mem + at + 4U, size);
+      text[size] = '\0';
+      return text;
+    }
+  }
+  snprintf(tmp, sizeof(tmp), "%lld", (long long)v);
+  return strdup(tmp);
+}
+
+// The program ended in a `throw` that nothing rescued.
+static void host_uncaught(Vm *vm, int64_t value, int kind) {
+  char *text = thrown_text(vm, value, kind);
+  if (vm->exit_code == 0) vm->exit_code = 1;
+  if (vm->is_compiler_mode) {
+    // the compiler reports a mistake in the program this way
+    free(vm->compiler_err);
+    vm->compiler_err = text;
     return;
   }
-  char tmp[64];
-  vm_format_f64(x, tmp);
-  printf("%s\n", tmp);
+  if (vm->capture_io) {
+    vm_append_buf(&vm->cap_err, &vm->cap_err_len, &vm->cap_err_cap, text, strlen(text));
+  } else {
+    fflush(stdout);
+    // a failing Cortex `main` already throws `error CODE: message`
+    fprintf(stderr, "%s%s\n", strncmp(text, "error E_", 8) == 0 ? "" : "error: ", text);
+  }
+  free(text);
 }
 
 static double host_fmath(int op, double a, double b) {
@@ -1156,6 +1879,92 @@ static double host_fmath(int op, double a, double b) {
     case 9: return sqrt(a);
     default: return 0.0;
   }
+}
+
+// Tasks take turns. Each one is a 48-byte record in a ring, laid out as in
+// seed.wat: next, previous, ip, sp, fp, csp, hsp, saved stacks, room, and at 40 the
+// task's own value, a cell.
+static uint32_t task_now(Vm *vm) {
+  if (!vm->task) {
+    uint32_t t = vm_alloc(vm, 48U);
+    memset(vm->mem + t, 0, 48U);
+    store_i32(vm->mem, t, (int32_t)t);
+    store_i32(vm->mem, t + 4U, (int32_t)t);
+    vm->task = t;
+  }
+  return vm->task;
+}
+
+static void task_start(Vm *vm, uint32_t f) {
+  uint32_t now = task_now(vm);
+  int clos = vm_is_closure(vm, f);
+  uint32_t n = clos ? load_u32(vm->mem, f + 8U) * 8U : 0U;
+  uint32_t t = vm_alloc(vm, 48U);
+  uint32_t buf = vm_alloc(vm, n + 256U);
+  store_i32(vm->mem, buf, 0);
+  store_i32(vm->mem, buf + 4U, (int32_t)CALL_BASE);
+  if (n) memcpy(vm->mem + buf + 8U, vm->mem + f + 12U, n);
+  uint32_t prev = load_u32(vm->mem, now + 4U);
+  const uint32_t rec[9] = { now, prev, clos ? load_u32(vm->mem, f + 4U) : f, STACK_BASE, CALL_BASE,
+                             CALL_BASE + 8U + n, HANDLER_BASE, buf, n + 256U };
+  for (uint32_t i = 0; i < 9U; i++) store_i32(vm->mem, t + i * 4U, (int32_t)rec[i]);
+  store_cell(vm->mem, t + 40U, 0);
+  store_i32(vm->mem, prev, (int32_t)t);
+  store_i32(vm->mem, now + 4U, (int32_t)t);
+}
+
+static void task_save(Vm *vm, uint32_t ip, uint32_t sp) {
+  uint32_t t = vm->task;
+  uint32_t s = sp - STACK_BASE, c = vm->csp - CALL_BASE, h = vm->hsp - HANDLER_BASE;
+  if (s + c + h > load_u32(vm->mem, t + 32U)) {
+    uint32_t room = (s + c + h) * 2U;
+    uint32_t buf = vm_alloc(vm, room);
+    store_i32(vm->mem, t + 28U, (int32_t)buf);
+    store_i32(vm->mem, t + 32U, (int32_t)room);
+  }
+  uint8_t *at = vm->mem + load_u32(vm->mem, t + 28U);
+  memcpy(at, vm->mem + STACK_BASE, s);
+  memcpy(at + s, vm->mem + CALL_BASE, c);
+  memcpy(at + s + c, vm->mem + HANDLER_BASE, h);
+  store_i32(vm->mem, t + 8U, (int32_t)ip);
+  store_i32(vm->mem, t + 12U, (int32_t)sp);
+  store_i32(vm->mem, t + 16U, (int32_t)vm->fp);
+  store_i32(vm->mem, t + 20U, (int32_t)vm->csp);
+  store_i32(vm->mem, t + 24U, (int32_t)vm->hsp);
+}
+
+static void task_load(Vm *vm, uint32_t t, uint32_t *ip, uint32_t *sp) {
+  vm->task = t;
+  *ip = load_u32(vm->mem, t + 8U);
+  *sp = load_u32(vm->mem, t + 12U);
+  vm->fp = load_u32(vm->mem, t + 16U);
+  vm->csp = load_u32(vm->mem, t + 20U);
+  vm->hsp = load_u32(vm->mem, t + 24U);
+  uint32_t s = *sp - STACK_BASE, c = vm->csp - CALL_BASE, h = vm->hsp - HANDLER_BASE;
+  const uint8_t *at = vm->mem + load_u32(vm->mem, t + 28U);
+  memcpy(vm->mem + STACK_BASE, at, s);
+  memcpy(vm->mem + CALL_BASE, at + s, c);
+  memcpy(vm->mem + HANDLER_BASE, at + s + c, h);
+}
+
+// A value is thrown: back to the newest handler. 0 when there is none and the program ends.
+static int vm_unwind(Vm *vm, int64_t value, int kind, uint32_t *ip, uint32_t *sp) {
+  if (vm->hsp <= HANDLER_BASE) {
+    host_uncaught(vm, value, kind);
+    return 0;
+  }
+  vm->hsp -= 16U;
+  *ip     = load_u32(vm->mem, vm->hsp);
+  *sp     = load_u32(vm->mem, vm->hsp + 4U);
+  vm->fp  = load_u32(vm->mem, vm->hsp + 8U);
+  vm->csp = load_u32(vm->mem, vm->hsp + 12U);
+  store_cell(vm->mem, *sp, value);
+  *sp += 8U;
+  return 1;
+}
+
+static int vm_too_deep(Vm *vm, uint32_t *ip, uint32_t *sp) {
+  return vm_unwind(vm, (int32_t)vm_alloc_str(vm, DEEP_TEXT, (uint32_t)strlen(DEEP_TEXT)), 0, ip, sp);
 }
 
 static void vm_run(Vm *vm) {
@@ -1185,7 +1994,7 @@ static void vm_run(Vm *vm) {
       case 0x02: { // PUSH_STR
         uint16_t off = load_u16(vm->mem, CODE_BASE + ip);
         ip += 2;
-        store_cell(vm->mem, sp, (int32_t)off);
+        store_cell(vm->mem, sp, (int32_t)(TEXT_BASE + off));
         sp += 8;
         break;
       }
@@ -1214,8 +2023,8 @@ static void vm_run(Vm *vm) {
         if (op == 0x10) r = (int64_t)((uint64_t)a + (uint64_t)b);
         else if (op == 0x11) r = (int64_t)((uint64_t)a - (uint64_t)b);
         else if (op == 0x12) r = (int64_t)((uint64_t)a * (uint64_t)b);
-        else if (op == 0x13) r = b == 0 ? 0 : (b == -1 ? (int64_t)(0U - (uint64_t)a) : a / b);
-        else if (op == 0x14) r = (b == 0 || b == -1) ? 0 : a % b;
+        else if (op == 0x13) r = vm_quot(a, b);
+        else if (op == 0x14) r = vm_left(a, b);
         store_cell(vm->mem, sp, r);
         sp += 8;
         break;
@@ -1260,7 +2069,7 @@ static void vm_run(Vm *vm) {
       }
       case 0x51: { // SAY_STR
         sp -= 8;
-        uint32_t addr = load_addr(vm->mem, sp);
+        uint32_t addr = vm_astext(vm, load_cell(vm->mem, sp));
         host_say_str(vm, addr + 4U, load_u32(vm->mem, addr));
         break;
       }
@@ -1268,6 +2077,7 @@ static void vm_run(Vm *vm) {
         uint16_t target = load_u16(vm->mem, CODE_BASE + ip);
         uint8_t n_args = vm->mem[CODE_BASE + ip + 2U];
         ip += 3;
+        if (vm->csp > CALL_LIMIT || sp > STACK_LIMIT) { if (vm_too_deep(vm, &ip, &sp)) break; return; }
         // Frame: ret_ip @+0, saved_fp @+4 (32-bit words), 8-byte locals @+8.
         store_i32(vm->mem, vm->csp, (int32_t)ip);
         store_i32(vm->mem, vm->csp + 4U, (int32_t)vm->fp);
@@ -1332,51 +2142,56 @@ static void vm_run(Vm *vm) {
         break;
       }
       case 0x81: { // LGET
-        sp -= 8; int32_t idx = (int32_t)load_cell(vm->mem, sp);
+        sp -= 8; int64_t idx = load_cell(vm->mem, sp);
         sp -= 8; uint32_t arr = load_addr(vm->mem, sp);
         if (vm_is_tome(vm, arr)) {
-          int32_t ti = vm_tfind(vm, arr, (uint32_t)idx);
+          int32_t ti = vm_tfind(vm, arr, idx);
           int64_t val = 0;
           if (ti >= 0) {
             uint32_t e = load_u32(vm->mem, arr + 12U);
             val = load_cell(vm->mem, e + (uint32_t)ti * 16U + 8U);
           }
           store_cell(vm->mem, sp, val);
-        } else {
+        } else if (arr >= HEAP_BASE && arr + 4U <= vm->hp && (uint64_t)idx < load_u32(vm->mem, arr)) {
           store_cell(vm->mem, sp, load_cell(vm->mem, arr + 4U + (uint32_t)idx * 8U));
+        } else {
+          store_cell(vm->mem, sp, 0);
         }
         sp += 8;
         break;
       }
       case 0x82: { // LSET
         sp -= 8; int64_t val = load_cell(vm->mem, sp);
-        sp -= 8; int32_t idx = (int32_t)load_cell(vm->mem, sp);
+        sp -= 8; int64_t idx = load_cell(vm->mem, sp);
         sp -= 8; uint32_t arr = load_addr(vm->mem, sp);
         if (vm_is_tome(vm, arr)) {
-          vm_tset(vm, arr, (uint32_t)idx, val);
-        } else {
+          vm_tset(vm, arr, idx, val);
+        } else if (arr >= HEAP_BASE && arr + 4U <= vm->hp && (uint64_t)idx < load_u32(vm->mem, arr)) {
           store_cell(vm->mem, arr + 4U + (uint32_t)idx * 8U, val);
         }
         break;
       }
       case 0x83: { // LEN
-        sp -= 8; uint32_t a = load_addr(vm->mem, sp);
-        store_cell(vm->mem, sp, vm_is_tome(vm, a) ? load_i32(vm->mem, a + 4U) : load_i32(vm->mem, a));
+        sp -= 8; uint32_t a = vm_place(load_cell(vm->mem, sp));
+        int64_t n = vm_is_tome(vm, a) ? load_i32(vm->mem, a + 4U) : vm_textlen(vm, a);
+        store_cell(vm->mem, sp, n > 0 ? (int32_t)n : 0); // a number has no length
         sp += 8;
         break;
       }
       case 0x84: { // SGET
-        sp -= 8; int32_t idx = (int32_t)load_cell(vm->mem, sp);
-        sp -= 8; uint32_t s = load_addr(vm->mem, sp);
-        store_cell(vm->mem, sp, (int32_t)vm->mem[s + 4U + (uint32_t)idx]);
+        sp -= 8; int64_t idx = load_cell(vm->mem, sp);
+        sp -= 8; uint32_t s = vm_astext(vm, load_cell(vm->mem, sp));
+        if ((uint64_t)idx < load_u32(vm->mem, s)) {
+          store_cell(vm->mem, sp, (int32_t)vm->mem[s + 4U + (uint32_t)idx]);
+        } else {
+          store_cell(vm->mem, sp, 0);
+        }
         sp += 8;
         break;
       }
       case 0x87: { // I2S
         sp -= 8; int64_t v = load_cell(vm->mem, sp);
-        char buf[32];
-        int len = snprintf(buf, sizeof(buf), "%lld", (long long)v);
-        store_cell(vm->mem, sp, (int64_t)vm_alloc_str(vm, buf, (uint32_t)len));
+        store_cell(vm->mem, sp, (int32_t)vm_i2s(vm, v));
         sp += 8;
         break;
       }
@@ -1408,13 +2223,13 @@ static void vm_run(Vm *vm) {
       }
       case 0x8B: { // TSET
         sp -= 8; int64_t val = load_cell(vm->mem, sp);
-        sp -= 8; uint32_t key = load_addr(vm->mem, sp);
+        sp -= 8; int64_t key = load_cell(vm->mem, sp);
         uint32_t t = load_addr(vm->mem, sp - 8U);
         vm_tset(vm, t, key, val);
         break;
       }
       case 0x8C: { // TGET
-        sp -= 8; uint32_t key = load_addr(vm->mem, sp);
+        sp -= 8; int64_t key = load_cell(vm->mem, sp);
         sp -= 8; uint32_t t = load_addr(vm->mem, sp);
         int32_t ti = vm_tfind(vm, t, key);
         int64_t val = 0;
@@ -1427,7 +2242,7 @@ static void vm_run(Vm *vm) {
         break;
       }
       case 0x8D: { // THAS
-        sp -= 8; uint32_t key = load_addr(vm->mem, sp);
+        sp -= 8; int64_t key = load_cell(vm->mem, sp);
         sp -= 8; uint32_t t = load_addr(vm->mem, sp);
         store_cell(vm->mem, sp, vm_tfind(vm, t, key) >= 0 ? 1 : 0);
         sp += 8;
@@ -1446,15 +2261,15 @@ static void vm_run(Vm *vm) {
         break;
       }
       case 0x90: { // STREQ
-        sp -= 8; uint32_t b = load_addr(vm->mem, sp);
-        sp -= 8; uint32_t a = load_addr(vm->mem, sp);
-        store_cell(vm->mem, sp, vm_streq(vm, a, b));
+        sp -= 8; int64_t b = load_cell(vm->mem, sp);
+        sp -= 8; int64_t a = load_cell(vm->mem, sp);
+        store_cell(vm->mem, sp, vm_same(vm, a, b));
         sp += 8;
         break;
       }
       case 0x91: { // STRCAT
-        sp -= 8; uint32_t b = load_addr(vm->mem, sp);
-        sp -= 8; uint32_t a = load_addr(vm->mem, sp);
+        sp -= 8; uint32_t b = vm_astext(vm, load_cell(vm->mem, sp));
+        sp -= 8; uint32_t a = vm_astext(vm, load_cell(vm->mem, sp));
         uint32_t na = load_u32(vm->mem, a);
         uint32_t nb = load_u32(vm->mem, b);
         uint32_t dst = vm_alloc(vm, na + nb + 4U);
@@ -1466,53 +2281,53 @@ static void vm_run(Vm *vm) {
         break;
       }
       case 0x92: { // UPPER
-        sp -= 8; store_cell(vm->mem, sp, (int32_t)vm_case_fold(vm, load_addr(vm->mem, sp), 1)); sp += 8; break;
+        sp -= 8; store_cell(vm->mem, sp, (int32_t)vm_case_fold(vm, vm_astext(vm, load_cell(vm->mem, sp)), 1)); sp += 8; break;
       }
       case 0x93: { // LOWER
-        sp -= 8; store_cell(vm->mem, sp, (int32_t)vm_case_fold(vm, load_addr(vm->mem, sp), 0)); sp += 8; break;
+        sp -= 8; store_cell(vm->mem, sp, (int32_t)vm_case_fold(vm, vm_astext(vm, load_cell(vm->mem, sp)), 0)); sp += 8; break;
       }
       case 0x94: { // TRIM
-        sp -= 8; store_cell(vm->mem, sp, (int32_t)vm_trim(vm, load_addr(vm->mem, sp))); sp += 8; break;
+        sp -= 8; store_cell(vm->mem, sp, (int32_t)vm_trim(vm, vm_astext(vm, load_cell(vm->mem, sp)))); sp += 8; break;
       }
       case 0x95: { // SUBSTR
         sp -= 8; int32_t len = (int32_t)load_cell(vm->mem, sp);
         sp -= 8; int32_t st = (int32_t)load_cell(vm->mem, sp);
-        sp -= 8; uint32_t s = load_addr(vm->mem, sp);
+        sp -= 8; uint32_t s = vm_astext(vm, load_cell(vm->mem, sp));
         store_cell(vm->mem, sp, (int32_t)vm_substr(vm, s, st, len));
         sp += 8;
         break;
       }
       case 0x96: { // FIND
-        sp -= 8; uint32_t needle = load_addr(vm->mem, sp);
-        sp -= 8; uint32_t hay = load_addr(vm->mem, sp);
+        sp -= 8; uint32_t needle = vm_astext(vm, load_cell(vm->mem, sp));
+        sp -= 8; uint32_t hay = vm_astext(vm, load_cell(vm->mem, sp));
         store_cell(vm->mem, sp, vm_find(vm, hay, needle));
         sp += 8;
         break;
       }
       case 0x97: { // SPLIT
-        sp -= 8; uint32_t sep = load_addr(vm->mem, sp);
-        sp -= 8; uint32_t s = load_addr(vm->mem, sp);
+        sp -= 8; uint32_t sep = vm_astext(vm, load_cell(vm->mem, sp));
+        sp -= 8; uint32_t s = vm_astext(vm, load_cell(vm->mem, sp));
         store_cell(vm->mem, sp, (int32_t)vm_split(vm, s, sep));
         sp += 8;
         break;
       }
       case 0x98: { // JOIN
-        sp -= 8; uint32_t sep = load_addr(vm->mem, sp);
+        sp -= 8; uint32_t sep = vm_astext(vm, load_cell(vm->mem, sp));
         sp -= 8; uint32_t list = load_addr(vm->mem, sp);
         store_cell(vm->mem, sp, (int32_t)vm_join(vm, list, sep));
         sp += 8;
         break;
       }
       case 0x99: { // REPLACE
-        sp -= 8; uint32_t new_s = load_addr(vm->mem, sp);
-        sp -= 8; uint32_t old_s = load_addr(vm->mem, sp);
-        sp -= 8; uint32_t s = load_addr(vm->mem, sp);
+        sp -= 8; uint32_t new_s = vm_astext(vm, load_cell(vm->mem, sp));
+        sp -= 8; uint32_t old_s = vm_astext(vm, load_cell(vm->mem, sp));
+        sp -= 8; uint32_t s = vm_astext(vm, load_cell(vm->mem, sp));
         store_cell(vm->mem, sp, (int32_t)vm_replace(vm, s, old_s, new_s));
         sp += 8;
         break;
       }
       case 0x9A: { // S2I
-        sp -= 8; store_cell(vm->mem, sp, vm_s2i(vm, load_addr(vm->mem, sp))); sp += 8; break;
+        sp -= 8; store_cell(vm->mem, sp, vm_s2i(vm, vm_astext(vm, load_cell(vm->mem, sp)))); sp += 8; break;
       }
       case 0x9B: { // IABS
         sp -= 8; int64_t a = load_cell(vm->mem, sp);
@@ -1588,14 +2403,28 @@ static void vm_run(Vm *vm) {
         sp += 8;
         break;
       }
-      case 0xBB: { // F2S
-        char tmp[40];
-        int k = vm_format_f64(load_f64(vm->mem, load_addr(vm->mem, sp - 8)), tmp);
-        store_cell(vm->mem, sp - 8, (int32_t)vm_alloc_str(vm, tmp, (uint32_t)k));
+      case 0xBB: { // F2S 0, as 5.2 and 5.3 wrote it
+        store_cell(vm->mem, sp - 8U, (int32_t)vm_f2s(vm, load_f64(vm->mem, load_addr(vm->mem, sp - 8U))));
         break;
       }
       case 0xAD: { // SAY_F64
         sp -= 8; host_say_f64(vm, load_f64(vm->mem, load_addr(vm->mem, sp))); break;
+      }
+      case 0xAF: { // F2S
+        uint8_t depth = vm->mem[CODE_BASE + ip++]; /* what the bits mean: see seed.wat */
+        uint32_t at = sp - 8U - 8U * (depth & 1U);
+        int64_t v = load_cell(vm->mem, at);
+        if (depth & 16U) { // becomes a decimal
+          if (depth & 2U || !vm_is_f(vm, v)) v = vm_box_v(vm, (double)v);
+        } else if (depth & 8U && (!(depth & 4U) || vm_is_f(vm, v))) {
+          v = (int32_t)(vm_is_f(vm, v) ? vm_f2s(vm, load_f64(vm->mem, (uint32_t)v)) : vm_i2s(vm, v));
+        } else if (depth & 4U) {
+          v = (int32_t)(v ? vm_astext(vm, v) : vm_i2s(vm, 0));
+        } else {
+          v = (int32_t)vm_f2s(vm, depth & 2U ? (double)v : load_f64(vm->mem, (uint32_t)v));
+        }
+        store_cell(vm->mem, at, v);
+        break;
       }
       case 0xAE: { // FMATH
         uint8_t mop = vm->mem[CODE_BASE + ip++];
@@ -1612,15 +2441,15 @@ static void vm_run(Vm *vm) {
         break;
       }
       case 0xB0: { // READFILE
-        sp -= 8; uint32_t a = load_addr(vm->mem, sp);
+        sp -= 8; uint32_t a = vm_astext(vm, load_cell(vm->mem, sp));
         uint32_t res = host_read_file(vm, (const char *)(vm->mem + a + 4U), load_u32(vm->mem, a));
         store_cell(vm->mem, sp, (int32_t)res);
         sp += 8;
         break;
       }
       case 0xB1: { // WRITEFILE
-        sp -= 8; uint32_t b = load_addr(vm->mem, sp);
-        sp -= 8; uint32_t a = load_addr(vm->mem, sp);
+        sp -= 8; uint32_t b = vm_astext(vm, load_cell(vm->mem, sp));
+        sp -= 8; uint32_t a = vm_astext(vm, load_cell(vm->mem, sp));
         int32_t st = host_write_file(
           vm,
           (const char *)(vm->mem + a + 4U), load_u32(vm->mem, a),
@@ -1660,6 +2489,7 @@ static void vm_run(Vm *vm) {
       case 0xC0: { // TRY
         int16_t rel = load_i16(vm->mem, CODE_BASE + ip);
         ip += 2;
+        if (vm->hsp >= STACK_BASE) { if (vm_too_deep(vm, &ip, &sp)) break; return; }
         store_i32(vm->mem, vm->hsp, (int32_t)ip + rel);
         store_i32(vm->mem, vm->hsp + 4U, (int32_t)sp);
         store_i32(vm->mem, vm->hsp + 8U, (int32_t)vm->fp);
@@ -1671,27 +2501,19 @@ static void vm_run(Vm *vm) {
         if (vm->hsp > HANDLER_BASE) vm->hsp -= 16U;
         break;
       }
+      case 0xC9:   // THROW_AS: the value is known not to be a text
       case 0xC2: { // THROW
-        sp -= 8; uint32_t addr = load_addr(vm->mem, sp);
-        if (vm->hsp <= HANDLER_BASE) {
-          host_say_str(vm, addr + 4U, load_u32(vm->mem, addr));
-          return;
-        }
-        vm->hsp -= 16U;
-        ip      = load_u32(vm->mem, vm->hsp);
-        sp      = load_u32(vm->mem, vm->hsp + 4U);
-        vm->fp  = load_u32(vm->mem, vm->hsp + 8U);
-        vm->csp = load_u32(vm->mem, vm->hsp + 12U);
-        store_cell(vm->mem, sp, (int32_t)addr);
-        sp += 8;
+        int kind = op == 0xC9 ? vm->mem[CODE_BASE + ip++] : 0;
+        if (!vm_unwind(vm, load_cell(vm->mem, sp - 8U), kind, &ip, &sp)) return;
         break;
       }
       case 0xC3: { // S2F
-        sp -= 8; store_cell(vm->mem, sp, (int32_t)vm_box_f(vm, vm_s2f(vm, load_addr(vm->mem, sp)))); sp += 8; break;
+        sp -= 8; store_cell(vm->mem, sp, (int32_t)vm_box_f(vm, vm_s2f(vm, vm_astext(vm, load_cell(vm->mem, sp))))); sp += 8; break;
       }
       case 0xC4: { // CALLV
         uint8_t n = vm->mem[CODE_BASE + ip++];
         sp -= 8; uint32_t target = load_addr(vm->mem, sp);
+        if (vm->csp > CALL_LIMIT || sp > STACK_LIMIT) { if (vm_too_deep(vm, &ip, &sp)) break; return; }
         store_i32(vm->mem, vm->csp, (int32_t)ip);
         store_i32(vm->mem, vm->csp + 4U, (int32_t)vm->fp);
         vm->fp = vm->csp;
@@ -1716,19 +2538,98 @@ static void vm_run(Vm *vm) {
         ip = target;
         break;
       }
+      case 0xC7:   // CLOSURE_FAR: the body starts beyond 64 KiB
       case 0xC5: { // CLOSURE
-        uint16_t target = load_u16(vm->mem, CODE_BASE + ip);
+        uint32_t target = load_u16(vm->mem, CODE_BASE + ip);
+        if (op == 0xC7) { target = load_u32(vm->mem, CODE_BASE + ip); ip += 2; }
         uint8_t ncaps = vm->mem[CODE_BASE + ip + 2U];
         ip += 3;
         uint32_t obj = vm_alloc(vm, 12U + (uint32_t)ncaps * 8U);
         store_i32(vm->mem, obj, CLOS_MAGIC);
-        store_i32(vm->mem, obj + 4U, target);
+        store_i32(vm->mem, obj + 4U, (int32_t)target);
         store_i32(vm->mem, obj + 8U, ncaps);
         uint32_t addr = sp - (uint32_t)ncaps * 8U;
         sp = addr;
         memcpy(vm->mem + obj + 12U, vm->mem + addr, (size_t)ncaps * 8U);
         store_cell(vm->mem, sp, (int64_t)obj);
         sp += 8;
+        break;
+      }
+      case 0xC8: { // BITS (see seed.wat)
+        uint8_t what = vm->mem[CODE_BASE + ip]; ip += 1;
+        sp -= 16;
+        int64_t x = load_cell(vm->mem, sp), y = load_cell(vm->mem, sp + 8U), r = 0;
+        uint32_t a = (uint32_t)x, b = (uint32_t)y;
+        switch (what) {
+          case 0: r = x & y; break;
+          case 1: r = x | y; break;
+          case 2: r = x ^ y; break;
+          case 3: r = (int64_t)((uint64_t)x << (y & 63)); break;
+          case 4: r = (int64_t)((uint64_t)x >> (y & 63)); break;
+          case 5: r = (a << (b & 31U)) | (a >> ((32U - (b & 31U)) & 31U)); break;
+          case 6: r = (int64_t)(((uint64_t)a * b) >> 32); break;
+          case 7: r = (uint64_t)b + 4U <= load_u32(vm->mem, a) ? load_u32(vm->mem, a + 4U + b) : 0U; break;
+          case 8: { // the list becomes a text where it lies, no longer than it is
+            uint64_t most = (uint64_t)load_u32(vm->mem, a) * 8U;
+            store_i32(vm->mem, a, (int32_t)((uint64_t)y > most ? most : (uint64_t)y));
+            r = x;
+            break;
+          }
+          case 9: { // copy bytes, lowest first
+            r = -1;
+            if (load_u32(vm->mem, b) < 5U) break;
+            uint32_t to = load_u32(vm->mem, b + 4U), from = load_u32(vm->mem, b + 12U), n = load_u32(vm->mem, b + 20U), src = load_u32(vm->mem, b + 28U);
+            uint64_t size = (uint64_t)load_u32(vm->mem, src) * (load_u32(vm->mem, b + 36U) >= 4U ? 8U : 1U);
+            if ((uint64_t)to + n > (uint64_t)load_u32(vm->mem, a) * 8U || (uint64_t)from + n > size) break;
+            uint8_t *d = vm->mem + a + 4U + to;
+            const uint8_t *s = vm->mem + src + 4U + from;
+            if (d + n <= s || s + n <= d) memcpy(d, s, n);
+            else while (n--) *d++ = *s++;
+            r = 0;
+            break;
+          }
+          case 10: { // how many bytes agree
+            r = -1;
+            if (load_u32(vm->mem, b) < 3U) break;
+            uint32_t i = load_u32(vm->mem, b + 4U), j = load_u32(vm->mem, b + 12U), most = load_u32(vm->mem, b + 20U), size = load_u32(vm->mem, a), k = 0;
+            if ((uint64_t)i + most > size || (uint64_t)j + most > size) break;
+            const uint8_t *p = vm->mem + a + 4U + i, *q = vm->mem + a + 4U + j;
+            while (most - k >= 4U && memcmp(p + k, q + k, 4) == 0) k += 4U;
+            while (k < most && p[k] == q[k]) k++;
+            r = k;
+            break;
+          }
+          case 11: r = vm_lanes(vm, a, b); break;
+          case 12: r = vm_paint(vm, a, b); break;
+          case 13: r = vm_plus(vm, x, y); break;
+          default: r = vm_either(vm, what, x, y); break;
+        }
+        store_cell(vm->mem, sp, r);
+        sp += 8;
+        break;
+      }
+      case 0xC6: { // TASK
+        sp -= 16;
+        int32_t what = (int32_t)load_cell(vm->mem, sp);
+        int64_t v = load_cell(vm->mem, sp + 8U);
+        uint32_t me = task_now(vm);
+        int64_t r = 0;
+        if (what == 0) { task_start(vm, (uint32_t)v); r = 1; }
+        else if (what == 6) r = load_cell(vm->mem, me + 40U);
+        else if (what == 7) store_cell(vm->mem, me + 40U, v);
+        else if (what == 8) r = 1;
+        store_cell(vm->mem, sp, r);
+        sp += 8;
+        uint32_t next = load_u32(vm->mem, me);
+        if ((what == 1 || what == 2) && next != me) {
+          if (what == 1) task_save(vm, ip, sp);
+          else {
+            uint32_t prev = load_u32(vm->mem, me + 4U);
+            store_i32(vm->mem, prev, (int32_t)next);
+            store_i32(vm->mem, next + 4U, (int32_t)prev);
+          }
+          task_load(vm, next, &ip, &sp);
+        }
         break;
       }
       default:
@@ -1752,7 +2653,11 @@ static void vm_init(Vm *vm, const uint8_t *bc, uint32_t bc_len, const uint8_t *p
   vm->hsp = HANDLER_BASE;
   vm->rng = 0x2545F491U;
   vm->prog_len = bc_len;
-  if (pool_len > 0) memcpy(vm->mem, pool, pool_len);
+  vm->pool_len = pool_len;
+  if (pool_len > 0) {
+    memcpy(vm->mem, pool, pool_len);
+    memcpy(vm->mem + TEXT_BASE, pool, pool_len);
+  }
   if (bc_len > 0) memcpy(vm->mem + CODE_BASE, bc, bc_len);
 }
 

@@ -3,10 +3,18 @@ import { Parser } from '../core/parser';
 import { Interpreter } from './interpreter';
 import type { WebState } from '../stdlib/web';
 import { stripBoardBlocks } from '../hardware/strip';
-import { understand, understandAsync, stripAgentDirectives, reconsider, asWritten, parses, wordsNeedReading, isCortexSource } from '../agent';
+import { understand, understandAsync, stripAgentDirectives, reconsider, asWritten, parses, wordsNeedReading, isCortexSource, isPureCortexSource } from '../agent';
 import type { UnderstandOptions, UnderstandResult } from '../agent';
+import {
+  compileCortexFlexible,
+  hasCortexShebang,
+  hasMixedVersionInCortex,
+  translateCortexOrMixedToNormalSdev,
+} from '../cortex/mixed';
+import { formatDiagnostic as formatCortexDiag } from '../cortex';
 import { setStatsSourceRunner } from '../builtins/stats';
 import { guardEnvironment, refusalFor, type Permission } from '../permissions';
+import { classicExtended } from '../tools/classic-extended';
 
 export interface ExecutionResult {
   success: boolean;
@@ -18,6 +26,8 @@ export interface ExecutionResult {
   webState?: WebState | null;
   /** Rendered HTML document when the program produced a web page. */
   webHtml?: string | null;
+  /** Canonical normal sdev produced when understanding or mixed-version Cortex harmonization ran. */
+  understoodSource?: string;
 }
 
 export interface ExecuteOptions extends LexerOptions {
@@ -58,8 +68,10 @@ function agentFor(options: ExecuteOptions): ExecuteOptions {
 }
 
 export function pickRuntime(source: string): 'v1' | 'v2' | 'cortex' {
-  if (isCortexSource(source)) return 'cortex';
-  const head = source.split('\n', 10);
+  if (isCortexSource(source) || hasCortexShebang(source)) return 'cortex';
+  // v1 with records, tasks, tests … is compiled, like v2
+  if (classicExtended(source) !== null) return 'v2';
+  const head = source.split('\n', 15);
   for (const raw of head) {
     const line = raw.trim();
     if (!line) continue;
@@ -69,6 +81,7 @@ export function pickRuntime(source: string): 'v1' | 'v2' | 'cortex' {
   }
   if (typeof localStorage !== 'undefined') {
     const pref = localStorage.getItem('sdev_runtime');
+    if (pref === 'cortex') return 'cortex';
     if (pref === 'v2' || pref === 'v2-wasm') return 'v2';
     if (pref === 'v1') return 'v1';
   }
@@ -76,31 +89,53 @@ export function pickRuntime(source: string): 'v1' | 'v2' | 'cortex' {
 }
 
 /**
- * Compile and run `#!sdev cortex` source: parse → type/effect check → lower
- * to canonical sdev v2 → execute on the self-hosted seed VM.
+ * Compile and run `#!sdev cortex` (including mixed-version Cortex files):
+ * parse → type/effect check → lower to canonical sdev → execute on the seed VM
+ * (or normal sdev interpreter when dynamic mixed-version constructs are used).
  */
 export async function executeCortex(source: string, options: ExecuteOptions = {}): Promise<ExecutionResult & { loweredV2?: string }> {
   const refused = permissionRefusal(source, options);
   if (refused) return refused;
-  const [{ compileCortexSelf, formatCortexDiagnostic }, { runWasm }] = await Promise.all([
-    import('@/lang-bridge/cortex-self'),
-    import('@/lang-bridge/wasm-runtime'),
-  ]);
+  const { runWasm } = await import('@/lang-bridge/wasm-runtime');
   const file = options.file ?? 'main.sdev';
   const readFile = options.readFile ?? ((relPath: string) => {
     const norm = relPath.replace(/\\/g, '/').replace(/^\.\//, '');
     return options.vfsFiles?.[norm] ?? options.vfsFiles?.[relPath] ?? null;
   });
-  const compiled = await compileCortexSelf({
+  const isMixed = !isPureCortexSource(source) && (hasMixedVersionInCortex(source) || !isCortexSource(source));
+  const compiled = compileCortexFlexible({
     file,
     source,
-    vfsFiles: options.vfsFiles,
     readFile,
+    allowMissingHeader: options.agent !== false,
   });
+
   if (!compiled.ok || !compiled.v2) {
+    // When a Cortex file mixes dynamic v1/v2/sdev:ai constructs that go beyond
+    // Phase-1 static types, let the understander lower the mixed file to normal sdev.
+    if (isMixed && options.agent !== false) {
+      const normalSdev = translateCortexOrMixedToNormalSdev(source, { file, readFile });
+      const candidate = wordsNeedReading(normalSdev)
+        ? await understandFor(normalSdev, options, true)
+        : normalSdev;
+      const dynRun = execute(candidate, { ...options, agent: false });
+      if (dynRun.success) {
+        lastAgentRun = {
+          source: candidate,
+          changed: candidate.trim() !== source.trim(),
+          mode: 'auto',
+          brainUsed: 'none',
+          cached: false,
+          learned: {},
+          unresolved: [],
+          notes: [{ line: 1, from: '#!sdev cortex', to: 'normal sdev', why: 'harmonized mixed-version Cortex file to normal sdev', source: 'rules' }],
+        };
+        return { ...dynRun, understoodSource: candidate };
+      }
+    }
     const errors = compiled.diagnostics
       .filter((d) => d.severity === 'error')
-      .map((d) => formatCortexDiagnostic(d));
+      .map((d) => formatCortexDiag(d));
     return {
       success: false,
       output: [],
@@ -108,9 +143,26 @@ export async function executeCortex(source: string, options: ExecuteOptions = {}
       detectedLanguage: 'English',
     };
   }
+
+  const understoodSource = compiled.harmonizedSource
+    ? translateCortexOrMixedToNormalSdev(source, { file, readFile })
+    : undefined;
+  if (understoodSource) {
+    lastAgentRun = {
+      source: understoodSource,
+      changed: true,
+      mode: 'auto',
+      brainUsed: 'none',
+      cached: false,
+      learned: {},
+      unresolved: [],
+      notes: [{ line: 1, from: '#!sdev cortex', to: 'normal sdev', why: 'harmonized mixed-version Cortex file to normal sdev', source: 'rules' }],
+    };
+  }
+
   const warnings = compiled.diagnostics
     .filter((d) => d.severity === 'warning')
-    .map((d) => formatCortexDiagnostic(d));
+    .map((d) => formatCortexDiag(d));
   try {
     const r = await runWasm(compiled.v2, undefined, {
       sourceLanguage: 'English',
@@ -126,6 +178,7 @@ export async function executeCortex(source: string, options: ExecuteOptions = {}
       webHtml: r.webHtml ?? null,
       webState: r.webState ?? null,
       loweredV2: compiled.v2,
+      understoodSource,
     };
   } catch (e) {
     return {
@@ -134,6 +187,7 @@ export async function executeCortex(source: string, options: ExecuteOptions = {}
       error: e instanceof Error ? e.message : String(e),
       detectedLanguage: 'English',
       loweredV2: compiled.v2,
+      understoodSource,
     };
   }
 }
@@ -148,8 +202,10 @@ export async function executeV2(source: string, options: ExecuteOptions = {}): P
   options = agentFor(options);
   const { runWasm, WasmSubsetError } = await import('@/lang-bridge/wasm-runtime');
   const wasmOptions = { permissions: options.permissions };
+  const classic = classicExtended(source);
+  if (classic !== null) options = { ...options, agent: false };
   try {
-    const written = asWritten(source);
+    const written = classic ?? asWritten(source);
     let r: Awaited<ReturnType<typeof runWasm>>;
     if (options.agent !== false && wordsNeedReading(written)) {
       const understood = await understandFor(source, options, true);
@@ -243,7 +299,9 @@ export function execute(source: string, options: ExecuteOptions = {}): Execution
   options = agentFor(options);
 
   const rt = pickRuntime(source);
-  if (rt === 'cortex' || rt === 'v2') {
+  const translateCx = Boolean(options.agent && typeof options.agent === 'object' && options.agent.translateCortex);
+  const mixedCx = rt === 'cortex' && options.agent !== false && !isPureCortexSource(source);
+  if ((rt === 'cortex' && !translateCx && !mixedCx) || rt === 'v2') {
     return {
       success: false,
       output,

@@ -19,6 +19,8 @@ import { V2_LAB_EXAMPLES } from '@/pages/PrismV2';
 import { SYNTAX_FREE_PRESETS } from '@/components/home/SyntaxFreeLab';
 import { AI_COMPARISON_CODE } from '@/pages/SyntaxFree';
 import { runWasm } from '@/lang-bridge/wasm-runtime';
+import { compileCortexSelf, formatCortexDiagnostic } from '@/lang-bridge/cortex-self';
+import { hasCortexShebang } from '@/lang/cortex/mixed';
 import { Lexer } from '@/lang/core/lexer';
 import { Parser } from '@/lang/core/parser';
 import { Interpreter } from '@/lang/runtime/interpreter';
@@ -70,6 +72,25 @@ function collectDiskModules(source: string): Record<string, string> | undefined 
 
 async function verifyExample(group: string, name: string, code: string): Promise<void> {
   const trimmed = code.trimStart();
+
+  // 0. Cortex (#!sdev cortex) — checked and lowered to v2 by the self-hosted
+  // Cortex compiler, then run on sdev-seed.wasm. Strict on purpose: an example
+  // must be plain Cortex, not rely on the mixed-version fallback.
+  if (hasCortexShebang(code)) {
+    const compiled = await compileCortexSelf({ file: 'main.sdev', source: code });
+    assert.equal(
+      compiled.ok && Boolean(compiled.v2),
+      true,
+      `[${group}] ${name} failed to compile as Cortex:\n${compiled.diagnostics.map(formatCortexDiagnostic).join('\n')}`
+    );
+    const res = await runWasm(compiled.v2!, undefined, { sourceLanguage: 'English' });
+    assert.equal(
+      res.success,
+      true,
+      `[${group}] ${name} (Cortex) failed on WASM Seed VM: ${res.error ?? 'unknown error'}`
+    );
+    return;
+  }
 
   // 1. Prism v2 (#!sdev v2) — runs on sdev-seed.wasm via self-hosted compiler
   if (trimmed.startsWith('#!sdev v2')) {

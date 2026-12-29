@@ -1,3 +1,4 @@
+import { compiledClassic } from '@/lang/tools/classic-hint';
 import { desugarClassicShapes } from '@/lang/core/shapes';
 import { desugarShapes } from '@/lang-bridge/shapes.mjs';
 import { catalogMessage, type MessageArgs, type MessageId } from '@/lang/diagnostics/messages';
@@ -8,6 +9,8 @@ export interface Problem {
   /** catalogue id + arguments, so the IDE can show the message in the reader's language and dialect */
   messageId?: MessageId;
   messageArgs?: MessageArgs;
+  /** the catalogue knows this message by its English text (`localizeError`) */
+  byText?: boolean;
   line: number;
   col?: number;
   file?: string;
@@ -16,6 +19,8 @@ export interface Problem {
 export interface LintEditorOptions {
   /** True when a personal dialect is active in the IDE. */
   dialectActive?: boolean;
+  /** Current IDE run mode (e.g. `'cortex'`). */
+  runMode?: string;
   /** Project-relative file name for Cortex diagnostics. */
   fileName?: string;
   /** Open workspace files (project-relative path -> stripped source) for Cortex imports. */
@@ -23,28 +28,58 @@ export interface LintEditorOptions {
 }
 
 export function isCortexHeader(code: string): boolean {
-  const first = code.replace(/^\uFEFF/, '').split(/\r?\n/, 1)[0]?.trim() ?? '';
-  return first === '#!sdev cortex';
+  const clean = code.replace(/^\uFEFF/, '');
+  const lines = clean.split(/\r?\n/);
+  if ((lines[0]?.trim() ?? '') === '#!sdev cortex') return true;
+  for (let i = 0; i < Math.min(lines.length, 25); i++) {
+    const t = lines[i].trim();
+    if (!t) continue;
+    if (t === '#!sdev cortex') return true;
+    if (t.startsWith('#!sdev v1') || t.startsWith('#!sdev v2')) return false;
+    if (t.startsWith('#') || t.startsWith('//')) continue;
+    break;
+  }
+  return /^\s*#!sdev\s+cortex\s*$/m.test(clean);
+}
+
+function looksLikeUnlabelledCortex(code: string): boolean {
+  return (
+    /^\s*fn\s+[a-z_][A-Za-z0-9_]*\s*\([^)]*\)\s*->\s*[A-Za-z_{[]/m.test(code) ||
+    /^\s*(?:schema|enum)\s+[A-Z][A-Za-z0-9_]*\s*\{/m.test(code) ||
+    /^\s*const\s+[a-z_][A-Za-z0-9_]*\s*:\s*[A-Za-z_{[]/m.test(code)
+  );
 }
 
 /** Existing editor diagnostics after hardware blocks have been removed. */
 export function lintEditorSource(code: string, opts: LintEditorOptions = {}): Problem[] {
-  if (isCortexHeader(code)) return [];
+  if (isCortexHeader(code) || opts.runMode === 'cortex' || looksLikeUnlabelledCortex(code)) return [];
   if (/^\s*(\/\/[^\n]*\n\s*)*!#ai\b/.test(code)) return lintCanonical(code, opts).filter((p) => p.severity === 'error');
   return lintCanonical(code, opts);
 }
 
 /** Ordinary files need no hardware reader or execution engine; Cortex loads its checker on demand. */
 export async function lintEditorFile(code: string, opts: LintEditorOptions = {}): Promise<Problem[]> {
-  if (isCortexHeader(code)) {
-    const { compileCortexSelf, formatCortexSelf } = await import('@/lang-bridge/cortex-self');
+  const cortexMode = isCortexHeader(code) || (opts.runMode === 'cortex' && !opts.dialectActive) || looksLikeUnlabelledCortex(code);
+  if (cortexMode) {
+    const [{ compile, format, isCortex }, { compileCortexFlexible, hasMixedVersionInCortex, translateCortexOrMixedToNormalSdev }] =
+      await Promise.all([import('@/lang/cortex'), import('@/lang/cortex/mixed')]);
     const file = opts.fileName || 'main.sdev';
     const ws = opts.workspaceFiles ?? {};
     const readFile = (relPath: string): string | null => {
       const norm = relPath.replace(/\\/g, '/').replace(/^\.\//, '');
       return ws[norm] ?? ws[relPath] ?? null;
     };
-    const res = await compileCortexSelf({ file, source: code, vfsFiles: ws, readFile });
+    const isPure = isCortex(code) && !hasMixedVersionInCortex(code);
+    const res = isPure
+      ? compile({ file, source: code, readFile })
+      : compileCortexFlexible({ file, source: code, readFile, allowMissingHeader: true });
+
+    if (!isPure && !res.ok && hasMixedVersionInCortex(code)) {
+      const normalSdev = translateCortexOrMixedToNormalSdev(code, { file, readFile });
+      const { parses } = await import('@/lang/agent/sense');
+      if (parses(normalSdev)) return [];
+    }
+
     const problems: Problem[] = res.diagnostics.map((d) => ({
       severity: d.severity === 'warning' ? 'warning' : 'error',
       line: d.span.line,
@@ -52,8 +87,8 @@ export async function lintEditorFile(code: string, opts: LintEditorOptions = {})
       file: d.file,
       message: `[${d.code}] ${d.message}${d.fix ? ` (fix: '${d.fix.text}')` : ''}`,
     }));
-    if (res.ok) {
-      const fmt = await formatCortexSelf(code, file);
+    if (isPure && res.ok) {
+      const fmt = format(code, file);
       if (fmt.ok && fmt.text !== code.replace(/\r\n?/g, '\n')) {
         problems.push({
           severity: 'info',
@@ -70,8 +105,22 @@ export async function lintEditorFile(code: string, opts: LintEditorOptions = {})
     const { stripBoardBlocks } = await import('@/lang/hardware/strip');
     code = stripBoardBlocks(code);
   }
-  return lintEditorSource(code, opts);
+  // v1 with records, tasks, tests … is compiled, so v1's own rules do not count for it
+  const old = (await compiledClassic(code)) !== null;
+  const problems = old ? [] : lintEditorSource(code, opts);
+  // Types, failures and ownership are checked while typing too. The checker loads
+  // only for programs that use that syntax; modules are resolved when it runs.
+  if (old || (!problems.some((p) => p.severity === 'error') && EXTENDED_HINT.test(code))) {
+    const { checkExtended } = await import('@/lang/tools/extended-check');
+    const { mistake, gaps = [] } = checkExtended(code);
+    if (mistake) problems.push({ severity: 'error', ...mistake, byText: true });
+    for (const { line, message } of gaps) problems.push({ severity: 'info', line, message, byText: true });
+  }
+  return problems;
 }
+
+/** a cheap sign that a program may use records, choices, tests, layers and the like */
+const EXTENDED_HINT = /^[ \t]*(?:once[ \t]+record|record|choice|type|service|layer|bundle|model|test|match|defer|errdefer|provide|fail|assert|check|trait|implement)[ \t]+\S|^[ \t]*to[ \t]+\S+[ \t]+of[ \t]|^[ \t]*set[ \t]+[\p{L}_][\p{L}\p{N}_]*[ \t]*:|\b(?:returns|needs|fails|requires|ensures|move|own|view)[ \t]+\S|\?\?|=>|\|>|^[ \t]*together(?:[ \t]+limit\b.*)?[ \t]*$|\bchannel[ \t]+of[ \t]|\b(?:shared|map_together|exact|wrapped|clamped)\(|\btodo\b/mu;
 
 function stripLineComment(line: string): string {
   let quote: string | null = null;

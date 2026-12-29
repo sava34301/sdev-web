@@ -1,0 +1,67 @@
+#!sdev v2
+# Many tasks at `wait for first` at the same time: nothing is lost, doubled or stuck.
+set inputs: list of channel of number to []
+for i in 1..6
+  set c to channel of number limit 3
+  set inputs to inputs + [c]
+end
+set results to channel of number limit 4
+set counts to channel of number
+to worker with inputs: list of channel of number, results: channel of number, counts: channel of number
+  set n to 0
+  while true
+    wait for first
+      x from inputs ->
+        results.send(x)
+        n += 1
+      end
+      closed -> break
+    end
+  end
+  counts.send(n)
+end
+to feeder with a: channel of number, b: channel of number, from_: number
+  # into whichever of two has room
+  for i in 1..300
+    wait for first
+      send from_ + i to a -> say_nothing()
+      send from_ + i to b -> say_nothing()
+    end
+  end
+end
+to say_nothing
+  return 0
+end
+together
+  start
+    together
+      for k in 0..5
+        start feeder(inputs[k], inputs[(k + 1) % 6], k * 1000)
+      end
+    end
+    for c in inputs
+      c.close()
+    end
+  end
+  start
+    together
+      for k in 1..5
+        start worker(inputs, results, counts)
+      end
+    end
+    results.close()
+  end
+  set sum_ to 0
+  set n to 0
+  for each x in results
+    sum_ += x
+    n += 1
+  end
+  say f"{n} values, {sum_}"               #= 1800 values, 4770900
+end
+set all_ to 0
+counts.close()
+for each n in counts
+  all_ += n
+end
+say all_                                  #= 1800

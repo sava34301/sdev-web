@@ -9,7 +9,7 @@
  */
 import { linkPe, buildPeExecutable } from '../src/lang-bridge/native/pe.mjs';
 import { spawnSync } from 'node:child_process';
-import { unlinkSync, existsSync } from 'node:fs';
+import { unlinkSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -63,6 +63,35 @@ try {
   if (existsSync(targetExe)) {
     try { unlinkSync(targetExe); } catch { /* ignore */ }
   }
+}
+
+// 3. Large dynamic .text / .rdata section scaling (>50 lines, >2 KB strings)
+const bigExe = join(tmpdir(), `test-sdev-native-big-${process.pid}.exe`);
+try {
+  const manyMsgs = Array.from({ length: 60 }, (_, i) => `Line ${i + 1}: ${'SDEV-WIN64-PE '.repeat(4)}\n`);
+  linkPe(manyMsgs, bigExe, 0);
+  check('Large dynamic PE32+ executable generated without buffer overflow', existsSync(bigExe));
+  if (process.platform === 'win32') {
+    const res = spawnSync(bigExe, [], { encoding: 'utf8' });
+    check('Large dynamic PE32+ .exe exits 0 and prints all 60 lines',
+      res.status === 0 && (res.stdout ?? '').includes('Line 1:') && (res.stdout ?? '').includes('Line 60:'),
+      `status=${res.status}`);
+  }
+} finally {
+  if (existsSync(bigExe)) {
+    try { unlinkSync(bigExe); } catch { /* ignore */ }
+  }
+}
+
+// 4. A mistake the checker finds is reported; no .exe is written
+const wrongSrc = join(tmpdir(), `test-sdev-native-wrong-${process.pid}.sdev`);
+const wrongExe = wrongSrc.replace('.sdev', '.exe');
+try {
+  writeFileSync(wrongSrc, '#!sdev v2\nto f with n: number returns text\n  if n > 5\n    return "big"\n  end\nend\nsay f(1)\n');
+  const res = spawnSync(process.execPath, ['scripts/sdev-native.mjs', wrongSrc, '--target', 'windows', '-o', wrongExe], { encoding: 'utf8' });
+  check('A function that can end without its value is refused', res.status === 1 && res.stderr.includes('line 3: f returns text') && !existsSync(wrongExe), `status=${res.status}, stderr=${res.stderr}`);
+} finally {
+  for (const f of [wrongSrc, wrongExe]) if (existsSync(f)) unlinkSync(f);
 }
 
 console.log(`\nNative PE Suite: ${passed} passed, ${failed} failed`);

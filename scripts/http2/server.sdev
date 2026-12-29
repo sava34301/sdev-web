@@ -1,0 +1,45 @@
+#!sdev v2
+# Answers scripts/test-http2.mjs, over HTTP/2 and HTTP/1.1. The file "port" gets the port.
+use "lang/stdlib/v2/http.sdev"
+
+set BIG to join(["0123456789" for i in 1..200000], "")
+
+to ticks with out: Stream
+  for i in 1..5
+    out.event("tick " + str(i))
+    wait 20
+  end
+end
+to torn with out: Stream
+  out.send("some")
+  throw "torn on purpose"
+end
+to boom with r: Request returns Response
+  throw "broken on purpose"
+  return ok("")
+end
+to slow with r: Request returns Response
+  wait 100
+  return ok("slow " + r.part("n"))
+end
+to heads with r: Request returns Response
+  return ok(join([h.name + "=" + h.value for h in r.headers], "\n"))
+end
+
+to go fails HttpError needs Http
+  set door to open_door("127.0.0.1", 0)?
+  write_file("port", str(door_port(door)))
+  answer_door(door, [
+    on_get("/hi/:name", r => ok("hi " + r.part("name") + " " + r.part("http"))),
+    on_post("/echo", r => ok(r.body)), on_post("/len", r => ok(str(length(r.body)))),
+    on_get("/big", r => ok(BIG)), on_get("/heads", heads), on_get("/ticks", r => events(ticks)),
+    on_get("/torn", r => streaming("text/plain", torn)), on_get("/boom", boom), on_get("/slow/:n", slow),
+    on_get("/none", r => answer(204, "text/plain", "never sent")),
+    on_get("/query", r => ok(r.query("a") ?? "-"))
+  ])?
+end
+attempt
+  go()?
+rescue HttpError why
+  say why
+end

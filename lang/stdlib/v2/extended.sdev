@@ -1,0 +1,3639 @@
+#!sdev v2
+# Helpers behind the extended v2 syntax: records, choices, failures, layers,
+# tasks, tests and models. `src/lang-bridge/extended/lower.mjs` prints calls to
+# these, and only the ones a program reaches are added to it.
+#
+# This file is the source. `node scripts/embed-extended.mjs` copies it into
+# `src/lang-bridge/extended/runtime.mjs`.
+#
+# Values that arrive through a parameter have no known kind in v2, so text
+# parameters go through `_fx_text(s)` before they are used as text.
+
+# ── state shared by the helpers ─────────────────────────────────────────
+# _fx_last, _fx_last_text: the value and the message of the latest `fail`
+set _fx_last to [0]
+set _fx_last_text to [""]
+# _fx_clock: task time now
+set _fx_clock to [0]
+# _fx_par: how many tasks run, how many of them wait, the round of looking again,
+# the nearest time a waiting task asked for (-1: none), how often the clock was asked,
+# how many values were sent into channels
+set _fx_par to [1, 0, 0, 0 - 1, 0, 0]
+# _fx_io: how many tasks wait for the network, when the clock was last set by real
+# time, how to really wait (0: the program never used the network), how the network
+# is reached, and on arm64 the poll entries of the waiting tasks and their number
+# then the nearest time one of them waits for (-1: none), how many of them were not
+# looked at since the last wait for all, and how many such waits there were
+set _fx_io to [0, 0, 0, 0, 0, 0, 0 - 1, 0, 0]
+# _fx_json_src, _fx_json_at: the text being read, and the position in it
+set _fx_json_src to [""]
+set _fx_json_at to [0]
+
+# The same text, known to be text; it costs nothing, since `substr` gives back the text
+# itself when all of it is asked for. (That is why a text that is a buffer for the
+# network is one longer than what is read into it.) `substr` reads its first argument as text
+# in every backend; `"" + x` would turn an unknown x into digits in native builds.
+to _fx_text with v
+  return substr(v, 0, length(v))
+end
+
+# ── showing and comparing ───────────────────────────────────────────────
+to _fx_show_truth with v
+  if v
+    return "true"
+  end
+  return "false"
+end
+
+to _fx_show_float with x
+  set v to fneg(fneg(x))
+  if v < 0.0
+    return "-" + _fx_show_float(fneg(v))
+  end
+  # too large or too small for six places after the point: as `say` prints it
+  if (v > 0.0 and v < 0.001) or v >= 2000000000.0 or not (v - v is 0.0)
+    set t to str(v)
+    if v >= 2000000000.0 and v < 1000000000000000000000.0 and find(t, ".") < 0
+      return t + ".0"
+    end
+    return t
+  end
+  set whole to f2i(ffloor(v))
+  set part to f2i(fround((v - i2f(whole)) * 1000000.0))
+  if part >= 1000000
+    set whole to whole + 1
+    set part to 0
+  end
+  set digits to str(1000000 + part)
+  set digits to substr(digits, 1, 6)
+  set n to 6
+  while n > 1 and ord(digits, n - 1) is 48
+    set n to n - 1
+  end
+  return str(whole) + "." + substr(digits, 0, n)
+end
+
+to _fx_cmp_int with a b
+  if a < b
+    return 0 - 1
+  end
+  if a > b
+    return 1
+  end
+  return 0
+end
+
+to _fx_cmp_float with a b
+  set x to fneg(fneg(a))
+  set y to fneg(fneg(b))
+  if x < y
+    return 0 - 1
+  end
+  if x > y
+    return 1
+  end
+  return 0
+end
+
+to _fx_cmp_text with a b
+  set x to _fx_text(a)
+  set y to _fx_text(b)
+  set n to min(length(x), length(y))
+  set i to 0
+  while i < n
+    if ord(x, i) is not ord(y, i)
+      return ord(x, i) - ord(y, i)
+    end
+    set i to i + 1
+  end
+  return length(x) - length(y)
+end
+
+to _fx_hash with s
+  set t to _fx_text(s)
+  set h to 5381
+  set n to length(t)
+  set i to 0
+  while i < n
+    set h to (h % 65000000) * 33 + ord(t, i)
+    set i to i + 1
+  end
+  return h
+end
+
+to _fx_at with names name
+  set want to _fx_text(name)
+  set i to 0
+  while i < length(names)
+    set one to _fx_text(names[i])
+    if one is want
+      return i
+    end
+    set i to i + 1
+  end
+  return 0 - 1
+end
+
+to _fx_dbg with v show label
+  set shown to call show(v)
+  say _fx_text(label) + _fx_text(shown)
+  return [v][0]
+end
+
+to _fx_value with v
+  return v
+end
+
+to _fx_drop with v
+  return 0
+end
+
+# ── values that may be missing ──────────────────────────────────────────
+to _fx_is_some with v
+  if v["tag"] is "Some"
+    return 1
+  end
+  return 0
+end
+
+to _fx_empty with v
+  if v["tag"] is "None"
+    return 1
+  end
+  if v["tag"] is "Err"
+    return 1
+  end
+  return 0
+end
+
+to _fx_check with ok v
+  if ok
+    return { "tag": "Some", "val": v }
+  end
+  return { "tag": "None" }
+end
+
+to _fx_else with v other
+  if _fx_empty(v)
+    return call other()
+  end
+  return v["val"]
+end
+
+to _fx_choose with c a b
+  # `[a][0]` keeps a's own kind: these take text, numbers and records alike
+  if c
+    return [a][0]
+  end
+  return [b][0]
+end
+
+to _fx_if with c a b
+  if c
+    return call a()
+  end
+  return call b()
+end
+
+# ── failures ────────────────────────────────────────────────────────────
+to _fx_fail with v message
+  set m to _fx_text(message)
+  set _fx_last[0] to v
+  set _fx_last_text[0] to m
+  throw m
+  return 0
+end
+
+to _fx_failure with e
+  set m to _fx_text(e)
+  set known to _fx_text(_fx_last_text[0])
+  if m is known and length(m) > 0
+    return _fx_last[0]
+  end
+  return { "tag": "" }
+end
+
+to _fx_pass_cancel with e
+  set m to _fx_text(e)
+  if m is "sdev: task cancelled"
+    throw m
+  end
+  return 0
+end
+
+to _fx_or with run other
+  set failed to 0
+  set why to ""
+  set r to 0
+  attempt
+    set r to call run()
+  rescue why
+    set failed to 1
+  end
+  if failed is 0
+    return r
+  end
+  _fx_pass_cancel(why)
+  return call other()
+end
+
+# ── lists, text and ranges ──────────────────────────────────────────────
+to _fx_range with a b
+  set n to max(0, b - a + 1)
+  set out to mklist(n)
+  set i to 0
+  while i < n
+    set out[i] to a + i
+    set i to i + 1
+  end
+  return out
+end
+
+to _fx_clamp with i n
+  if i < 0
+    return max(0, n + i)
+  end
+  return min(i, n)
+end
+
+# Where a range that includes `b` stops; -1 is the last item.
+to _fx_stop with b n
+  if b < 0
+    return max(0, n + b + 1)
+  end
+  return min(b + 1, n)
+end
+
+to _fx_part_text with s a b
+  set t to _fx_text(s)
+  set n to length(t)
+  set x to _fx_clamp(a, n)
+  set y to _fx_stop(b, n)
+  if y <= x
+    return ""
+  end
+  return substr(t, x, y - x)
+end
+
+to _fx_part_list with xs a b
+  set n to length(xs)
+  return _fx_slice_list(xs, _fx_clamp(a, n), _fx_stop(b, n))
+end
+
+to _fx_slice_list with xs a b
+  set n to length(xs)
+  set x to _fx_clamp(a, n)
+  set y to _fx_clamp(b, n)
+  set k to max(0, y - x)
+  set out to mklist(k)
+  set i to 0
+  while i < k
+    set out[i] to xs[x + i]
+    set i to i + 1
+  end
+  return out
+end
+
+to _fx_copy_list with xs
+  return _fx_slice_list(xs, 0, length(xs))
+end
+
+# Copies the entries; a list or record inside is still the same one.
+to _fx_copy_tome with t
+  set out to {}
+  set names to keys(t)
+  set i to 0
+  while i < length(names)
+    set k to _fx_text(names[i])
+    set out[k] to t[k]
+    set i to i + 1
+  end
+  return out
+end
+
+to _fx_join_lists with a b
+  set n to length(a)
+  set m to length(b)
+  set out to mklist(n + m)
+  set i to 0
+  while i < n
+    set out[i] to a[i]
+    set i to i + 1
+  end
+  set i to 0
+  while i < m
+    set out[n + i] to b[i]
+    set i to i + 1
+  end
+  return out
+end
+
+to _fx_each with xs out keep
+  set n to length(xs)
+  set room to mklist(n)
+  set k to 0
+  set i to 0
+  while i < n
+    if call keep(xs[i])
+      set room[k] to call out(xs[i])
+      set k to k + 1
+    end
+    set i to i + 1
+  end
+  if k is n
+    return room
+  end
+  return _fx_slice_list(room, 0, k)
+end
+
+# ── JSON ────────────────────────────────────────────────────────────────
+to _fx_hex_digit with n
+  return substr("0123456789abcdef", n, 1)
+end
+
+to _fx_json_quote with s
+  set t to _fx_text(s)
+  set n to length(t)
+  set out to "\""
+  set i to 0
+  while i < n
+    set c to ord(t, i)
+    set piece to substr(t, i, 1)
+    if c is 34
+      set piece to "\\\""
+    end
+    if c is 92
+      set piece to "\\\\"
+    end
+    if c < 32
+      set piece to "\\u00" + _fx_hex_digit(c / 16) + _fx_hex_digit(c % 16)
+      if c is 10
+        set piece to "\\n"
+      end
+      if c is 9
+        set piece to "\\t"
+      end
+      if c is 13
+        set piece to "\\r"
+      end
+    end
+    set out to out + piece
+    set i to i + 1
+  end
+  return out + "\""
+end
+
+to _fx_bad_json with where what
+  set m to _fx_text(where) + " should be " + what
+  _fx_fail({ "tag": "BadJson", "why": m }, "BadJson: " + m)
+  return 0
+end
+
+to _fx_json_bad_at with what
+  set m to "expected " + what + " at character " + str(_fx_json_at[0] + 1)
+  _fx_fail({ "tag": "BadJson", "why": m }, "BadJson: " + m)
+  return 0
+end
+
+# The character at the reading position, after any spaces; -1 at the end.
+to _fx_json_peek
+  set t to _fx_text(_fx_json_src[0])
+  set n to length(t)
+  set i to _fx_json_at[0]
+  while i < n and (ord(t, i) is 32 or ord(t, i) is 10 or ord(t, i) is 13 or ord(t, i) is 9)
+    set i to i + 1
+  end
+  set _fx_json_at[0] to i
+  if i >= n
+    return 0 - 1
+  end
+  return ord(t, i)
+end
+
+to _fx_json_word with word kind value
+  set t to _fx_text(_fx_json_src[0])
+  set w to _fx_text(word)
+  set i to _fx_json_at[0]
+  if i + length(w) <= length(t)
+    set got to substr(t, i, length(w))
+    if got is w
+      set _fx_json_at[0] to i + length(w)
+      return { "k": kind, "v": value }
+    end
+  end
+  _fx_json_bad_at("a value")
+  return 0
+end
+
+to _fx_json_hex with t at
+  set text to _fx_text(t)
+  if at + 4 > length(text)
+    _fx_json_bad_at("four hex digits")
+  end
+  set n to 0
+  set i to 0
+  while i < 4
+    set d to find("0123456789abcdef", lower(substr(text, at + i, 1)))
+    if d < 0
+      _fx_json_bad_at("four hex digits")
+    end
+    set n to n * 16 + d
+    set i to i + 1
+  end
+  return n
+end
+
+to _fx_utf8 with c
+  if c < 128
+    return chr(c)
+  end
+  if c < 2048
+    return chr(192 + c / 64) + chr(128 + c % 64)
+  end
+  if c < 65536
+    return chr(224 + c / 4096) + chr(128 + (c / 64) % 64) + chr(128 + c % 64)
+  end
+  return chr(240 + c / 262144) + chr(128 + (c / 4096) % 64) + chr(128 + (c / 64) % 64) + chr(128 + c % 64)
+end
+
+to _fx_json_string
+  set t to _fx_text(_fx_json_src[0])
+  set n to length(t)
+  set i to _fx_json_at[0] + 1
+  set out to ""
+  set from to i
+  while true
+    if i >= n
+      _fx_json_bad_at("the end of the text")
+    end
+    set c to ord(t, i)
+    if c is 34
+      set out to out + substr(t, from, i - from)
+      set _fx_json_at[0] to i + 1
+      return out
+    end
+    if c is 92
+      set out to out + substr(t, from, i - from)
+      set _fx_json_at[0] to i
+      if i + 1 >= n
+        _fx_json_bad_at("the end of the text")
+      end
+      set e to ord(t, i + 1)
+      set piece to ""
+      set i to i + 2
+      if e is 34 or e is 92 or e is 47
+        set piece to substr(t, i - 1, 1)
+      end
+      if e is 110
+        set piece to "\n"
+      end
+      if e is 116
+        set piece to "\t"
+      end
+      if e is 114
+        set piece to chr(13)
+      end
+      if e is 98
+        set piece to chr(8)
+      end
+      if e is 102
+        set piece to chr(12)
+      end
+      if e is 117
+        set code to _fx_json_hex(t, i)
+        set i to i + 4
+        if code >= 55296 and code < 56320 and i + 6 <= n
+          if ord(t, i) is 92 and ord(t, i + 1) is 117
+            set code to 65536 + (code - 55296) * 1024 + (_fx_json_hex(t, i + 2) - 56320)
+            set i to i + 6
+          end
+        end
+        set piece to _fx_utf8(code)
+      end
+      if length(piece) is 0
+        _fx_json_bad_at("a known escape")
+      end
+      set out to out + piece
+      set from to i
+    else
+      if c < 32
+        set _fx_json_at[0] to i
+        _fx_json_bad_at("text without line breaks")
+      end
+      set i to i + 1
+    end
+  end
+  return out
+end
+
+to _fx_json_number
+  set t to _fx_text(_fx_json_src[0])
+  set n to length(t)
+  set start to _fx_json_at[0]
+  set i to start
+  if ord(t, i) is 45
+    set i to i + 1
+  end
+  set digits to i
+  while i < n and ord(t, i) >= 48 and ord(t, i) <= 57
+    set i to i + 1
+  end
+  if i is digits
+    _fx_json_bad_at("a value")
+  end
+  if i < n
+    if ord(t, i) is 46
+      set i to i + 1
+      set digits to i
+      while i < n and ord(t, i) >= 48 and ord(t, i) <= 57
+        set i to i + 1
+      end
+      if i is digits
+        _fx_json_bad_at("a digit after the point")
+      end
+    end
+  end
+  if i < n
+    if ord(t, i) is 101 or ord(t, i) is 69
+      set i to i + 1
+      if i < n
+        if ord(t, i) is 43 or ord(t, i) is 45
+          set i to i + 1
+        end
+      end
+      set digits to i
+      while i < n and ord(t, i) >= 48 and ord(t, i) <= 57
+        set i to i + 1
+      end
+      if i is digits
+        _fx_json_bad_at("a digit after e")
+      end
+    end
+  end
+  set _fx_json_at[0] to i
+  return { "k": "n", "v": substr(t, start, i - start) }
+end
+
+# The decimal a text like "-12.5e3" stands for, to the last digit.
+to _fx_decimal_of with s
+  return num(_fx_text(s))
+end
+
+to _fx_json_push with box v
+  set xs to box[0]
+  set n to box[1]
+  if n >= length(xs)
+    set wider to mklist(max(8, n * 2))
+    set i to 0
+    while i < n
+      set wider[i] to xs[i]
+      set i to i + 1
+    end
+    set box[0] to wider
+    set xs to wider
+  end
+  set xs[n] to v
+  set box[1] to n + 1
+  return 0
+end
+
+to _fx_json_value with depth
+  if depth > 200
+    _fx_json_bad_at("less nesting")
+  end
+  set c to _fx_json_peek()
+  if c is 34
+    set s to _fx_json_string()
+    return { "k": "s", "v": s }
+  end
+  if c is 123
+    set o to { }
+    set _fx_json_at[0] to _fx_json_at[0] + 1
+    set c to _fx_json_peek()
+    if c is 125
+      set _fx_json_at[0] to _fx_json_at[0] + 1
+      return { "k": "o", "v": o }
+    end
+    while true
+      if _fx_json_peek() is not 34
+        _fx_json_bad_at("a name in quotes")
+      end
+      set name to _fx_json_string()
+      if _fx_json_peek() is not 58
+        _fx_json_bad_at("a colon")
+      end
+      set _fx_json_at[0] to _fx_json_at[0] + 1
+      set inner to _fx_json_value(depth + 1)
+      set o[name] to inner
+      set c to _fx_json_peek()
+      set _fx_json_at[0] to _fx_json_at[0] + 1
+      if c is 125
+        return { "k": "o", "v": o }
+      end
+      if c is not 44
+        set _fx_json_at[0] to _fx_json_at[0] - 1
+        _fx_json_bad_at("a comma or }")
+      end
+    end
+  end
+  if c is 91
+    set box to [mklist(8), 0]
+    set _fx_json_at[0] to _fx_json_at[0] + 1
+    set c to _fx_json_peek()
+    if c is 93
+      set _fx_json_at[0] to _fx_json_at[0] + 1
+      return { "k": "l", "v": mklist(0) }
+    end
+    while true
+      set inner to _fx_json_value(depth + 1)
+      _fx_json_push(box, inner)
+      set c to _fx_json_peek()
+      set _fx_json_at[0] to _fx_json_at[0] + 1
+      if c is 93
+        return { "k": "l", "v": _fx_slice_list(box[0], 0, box[1]) }
+      end
+      if c is not 44
+        set _fx_json_at[0] to _fx_json_at[0] - 1
+        _fx_json_bad_at("a comma or ]")
+      end
+    end
+  end
+  if c is 116
+    return _fx_json_word("true", "t", 1)
+  end
+  if c is 102
+    return _fx_json_word("false", "t", 0)
+  end
+  if c is 110
+    return _fx_json_word("null", "z", 0)
+  end
+  if c < 0
+    _fx_json_bad_at("a value")
+  end
+  return _fx_json_number()
+end
+
+to _fx_json_parse with s
+  set _fx_json_src[0] to _fx_text(s)
+  set _fx_json_at[0] to 0
+  set v to _fx_json_value(0)
+  if _fx_json_peek() >= 0
+    _fx_json_bad_at("nothing more")
+  end
+  return v
+end
+
+to _fx_json_int with j where
+  set t to _fx_text(j["v"])
+  if contains(t, ".") or contains(t, "e") or contains(t, "E")
+    _fx_bad_json(where, "a whole number")
+  end
+  set n to int(t)
+  set back to str(n)
+  if back is not t and t is not "-0"
+    _fx_bad_json(where, "a whole number that fits")
+  end
+  return n
+end
+
+to _fx_json_text with j
+  if j["k"] is "s"
+    return _fx_text(j["v"])
+  end
+  return ""
+end
+
+# ── command line options ────────────────────────────────────────────────
+# `--name value`, `--name=value` and `--flag`, as a tome of text.
+to _fx_cli_scan with args flags
+  set o to { }
+  set n to length(args)
+  set i to 0
+  while i < n
+    set a to _fx_text(args[i])
+    if length(a) > 0
+      if length(a) < 3 or find(a, "--") is not 0
+        _fx_fail({ "tag": "BadArgs", "why": "unexpected " + a }, "BadArgs: unexpected " + a)
+      end
+      set name to substr(a, 2, length(a) - 2)
+      set eq to find(name, "=")
+      if eq > 0
+        set v to substr(name, eq + 1, length(name) - eq - 1)
+        set name to substr(name, 0, eq)
+        set o[name] to v
+      else
+        if _fx_at(flags, name) >= 0
+          set o[name] to "true"
+        else
+          set i to i + 1
+          if i >= n
+            _fx_fail({ "tag": "BadArgs", "why": "--" + name + " needs a value" }, "BadArgs: --" + name + " needs a value")
+          end
+          set v to _fx_text(args[i])
+          set o[name] to v
+        end
+      end
+    end
+    set i to i + 1
+  end
+  return o
+end
+
+to _fx_cli_known with o names
+  for each k in keys(o)
+    if _fx_at(names, k) < 0
+      _fx_fail({ "tag": "BadArgs", "why": "there is no --" + k }, "BadArgs: there is no --" + k)
+    end
+  end
+  return 0
+end
+
+to _fx_cli_int with name raw
+  set t to _fx_text(raw)
+  set n to int(t)
+  set back to str(n)
+  if back is not t
+    set m to "--" + name + " should be a whole number, not " + t
+    _fx_fail({ "tag": "BadArgs", "why": m }, "BadArgs: " + m)
+  end
+  return n
+end
+
+# ── layers ──────────────────────────────────────────────────────────────
+# The layer that answers `op`: layers that only wrap some operations pass the
+# others to the layer beneath them.
+to _fx_layer with l op service
+  set want to _fx_text(op)
+  while true
+    if l is 0
+      throw "nothing provides " + service + " here"
+    end
+    if has(l, want)
+      return l
+    end
+    set l to l["_outer"]
+  end
+  return 0
+end
+
+# ── tasks ───────────────────────────────────────────────────────────────
+# A task is a function with stacks of its own. In the sdev virtual machine,
+# the browser and on arm64 the tasks take turns: one runs until it has to wait.
+# Native x86-64 programs run each task on its own operating system thread.
+# `_task(what, value)` is the only part that differs; seed.wat and runtime.s say
+# what each number does. Everything shared is touched between _task(3, 0) and
+# _task(4, 0), which take and give back the one lock. `_fx_touch(what, doing)` is that same
+# _task(3, 0) and says what is touched: tests `in any order` decide there who goes on
+# (orders.sdev); in every other program the plain instruction takes its place.
+#
+# `wait` moves a pretend clock instead of sleeping. The clock only moves on once
+# every task is waiting, so results do not depend on how fast the computer is.
+#
+# A task is [0 asked to stop: 1 cancelled, 2 a task it started failed | 1 state:
+# 0 running, 1 done, 2 failed, 3 cancelled | 2 value or message | 3, 4 the latest
+# failure and its message | 5 when it finished | 6 the layers it sees | 7 its
+# group | 8, 9 the JSON text being read and the place in it | 10 room for system calls]
+to _fx_new_task with group seen
+  set t to mklist(11)
+  set t[4] to ""
+  set t[6] to seen
+  set t[7] to group
+  set t[8] to ""
+  return t
+end
+
+# What the running task keeps for itself.
+to _fx_mine
+  set me to _task(6, 0)
+  if me is 0
+    set me to _fx_new_task(0, 0)
+    _task(7, me)
+  end
+  return me
+end
+
+to _fx_time
+  return _fx_clock[0]
+end
+
+# Something changed: every waiting task looks again whether it can go on.
+to _fx_moved
+  if _fx_par[1] > 0 or _fx_io[0] > 0
+    set _fx_par[1] to 0
+    set _fx_par[2] to _fx_par[2] + 1
+    set _fx_par[3] to 0 - 1
+    _task(5, 0)
+  end
+  return 0
+end
+
+# With the lock held: everybody who waits for the network looks once more before all
+# of them wait again, since one of them was asked to stop.
+to _fx_all_look
+  if _fx_io[0] > 0
+    set _fx_io[6] to 0 - 1
+    set _fx_io[7] to _fx_io[0]
+    set _fx_io[8] to _fx_io[8] + 1
+  end
+  return 0
+end
+
+to _fx_let_go with why
+  _task(4, 0)
+  throw why
+  return 0
+end
+
+# A task that was asked to stop does so here.
+to _fx_go_on
+  set me to _fx_mine()
+  if me[0] is not 0
+    _fx_let_go("sdev: task cancelled")
+  end
+  return 0
+end
+
+# Waits until something changed or the clock reached `due` (-1: no time). When
+# every task is waiting, the clock moves to the nearest time one of them asked
+# for; without one they would wait forever, and the last to arrive says so.
+# With `gentle` it never throws and gives 1 in that case instead.
+to _fx_block with due gentle
+  if gentle is 0
+    _fx_go_on()
+  end
+  set _fx_par[1] to _fx_par[1] + 1
+  if due >= 0 and (_fx_par[3] < 0 or due < _fx_par[3])
+    set _fx_par[3] to due
+  end
+  if _fx_par[1] >= _fx_par[0]
+    set next to _fx_par[3]
+    if next < 0
+      _fx_moved()
+      if gentle
+        return 1
+      end
+      _fx_let_go("every task is waiting for another one, so none of them can go on")
+    end
+    if next > _fx_clock[0]
+      if _fx_io[2] is not 0
+        set sleep to _fx_io[2]
+        call sleep(next - _fx_clock[0])
+      end
+      set _fx_clock[0] to next
+    end
+    set _fx_par[4] to _fx_par[4] + 1
+    _fx_moved()
+  else
+    set round to _fx_par[2]
+    while _fx_par[2] is round
+      _task(1, 0)
+    end
+  end
+  if gentle is 0
+    _fx_go_on()
+  end
+  return 0
+end
+
+to _fx_wait with ms
+  if ms < 0
+    throw "cannot wait for a negative time"
+  end
+  _fx_touch(0, 11)
+  set due to _fx_clock[0] + ms
+  _fx_go_on()
+  while _fx_clock[0] < due
+    _fx_block(due, 0)
+  end
+  _task(4, 0)
+  return 0
+end
+
+# A group: [0 how many started | 1 how many run | 2 how many may run at once,
+# 0 for no limit | 3 the first that failed | 4 who started them | 5 the tasks |
+# 6 a failure does not stop the others]
+to _fx_group with most
+  if most < 0
+    throw "a limit must be at least 1"
+  end
+  set g to mklist(7)
+  set g[2] to most
+  set g[4] to _fx_mine()
+  set g[5] to mklist(8)
+  return g
+end
+
+to _fx_stop_all with g
+  set all_ to g[5]
+  set i to 0
+  while i < g[0]
+    set t to all_[i]
+    if t[1] is 0
+      set t[0] to 1
+      _fx_all_look()
+    end
+    set i to i + 1
+  end
+  _fx_moved()
+  return 0
+end
+
+to _fx_run with t run
+  _task(7, t)
+  set state to 3
+  set why to ""
+  set r to 0
+  if t[0] is 0
+    set state to 1
+    attempt
+      set r to call run()
+    rescue why
+      set state to 2
+    end
+  end
+  if state is 2 and why is "sdev: task cancelled"
+    set state to 3
+  end
+  _fx_touch_two(t, t[7], 10)
+  if state is 2
+    set t[2] to why
+  else
+    set t[2] to r
+  end
+  set t[5] to _fx_clock[0]
+  set t[1] to state
+  set g to t[7]
+  set g[1] to g[1] - 1
+  if state is 2 and g[3] is 0 and g[6] is 0
+    set g[3] to t
+    _fx_stop_all(g)
+    set owner to g[4]
+    if owner[0] is 0
+      set owner[0] to 2
+      _fx_all_look()
+    end
+  end
+  set _fx_par[0] to _fx_par[0] - 1
+  _fx_moved()
+  _task(2, 0)
+  return 0
+end
+
+to _fx_start with g run
+  set me to _fx_mine()
+  _fx_touch(g, 4)
+  _fx_go_on()
+  while g[2] > 0 and g[1] >= g[2]
+    _fx_block(0 - 1, 0)
+  end
+  set seen to me[6]
+  if seen is not 0
+    set seen to _fx_copy_list(seen)
+  end
+  set t to _fx_new_task(g, seen)
+  set all_ to g[5]
+  if g[0] is length(all_)
+    set all_ to _fx_join_lists(all_, mklist(g[0]))
+    set g[5] to all_
+  end
+  set all_[g[0]] to t
+  set g[0] to g[0] + 1
+  set g[1] to g[1] + 1
+  set _fx_par[0] to _fx_par[0] + 1
+  set fine to _task(0, make capture t run
+    _fx_run(t, run)
+    return 0
+  end)
+  if fine is 0
+    set g[0] to g[0] - 1
+    set g[1] to g[1] - 1
+    set _fx_par[0] to _fx_par[0] - 1
+    _fx_let_go("the computer has no room for another task — set a limit on how many run at once")
+  end
+  _task(4, 0)
+  return t
+end
+
+to _fx_rethrow with t
+  set why to _fx_text(t[2])
+  set known to _fx_text(t[4])
+  if known is why
+    set _fx_last[0] to t[3]
+    set _fx_last_text[0] to why
+  end
+  throw why
+  return 0
+end
+
+# Every group ends here: wait for its tasks, then pass on the first failure.
+# With `failed` the tasks that still run are told to stop first.
+to _fx_gather with g failed
+  set me to _fx_mine()
+  set stuck to 0
+  set told to failed
+  _fx_touch(g, 5 + failed * 19)
+  if failed
+    _fx_stop_all(g)
+  end
+  while g[1] > 0
+    if told is 0 and me[0] is not 0 and g[3] is 0
+      set told to 1
+      _fx_stop_all(g)
+    end
+    if _fx_block(0 - 1, 1)
+      set stuck to 1
+      set told to 1
+      _fx_stop_all(g)
+    end
+  end
+  set bad to g[3]
+  if bad is not 0 and me[0] is 2
+    set me[0] to 0
+  end
+  set stop to me[0]
+  _task(4, 0)
+  if bad is not 0
+    _fx_rethrow(bad)
+  end
+  if stuck
+    throw "every task is waiting for another one, so none of them can go on"
+  end
+  if stop is not 0 and failed is 0
+    throw "sdev: task cancelled"
+  end
+  return 0
+end
+
+to _fx_join with t
+  _fx_touch(t, 3)
+  while t[1] is 0
+    _fx_block(0 - 1, 0)
+  end
+  _task(4, 0)
+  if t[1] is 2
+    _fx_rethrow(t)
+  end
+  if t[1] is 3
+    throw "this task was cancelled, so it has no result"
+  end
+  return t[2]
+end
+
+to _fx_cancel with t
+  _fx_touch(t, 15)
+  if t[1] is 0
+    set t[0] to 1
+    _fx_all_look()
+    _fx_moved()
+  end
+  _task(4, 0)
+  return 0
+end
+
+to _fx_ended with t
+  _fx_touch(t, 12)
+  set now to t[1]
+  _task(4, 0)
+  return now is not 0
+end
+
+# The arm that finished first, or 0 when all of them failed.
+to _fx_first with g success
+  set all_ to g[5]
+  _fx_touch(g, 16)
+  while true
+    set best to 0
+    set i to 0
+    while i < g[0]
+      set t to all_[i]
+      if t[1] is 1 or (t[1] is 2 and success is 0)
+        if best is 0
+          set best to t
+        else
+          if t[5] < best[5]
+            set best to t
+          end
+        end
+      end
+      set i to i + 1
+    end
+    if best is not 0 or g[1] is 0
+      _task(4, 0)
+      return best
+    end
+    _fx_block(0 - 1, 0)
+  end
+  return 0
+end
+
+to _fx_race with arms success
+  set g to _fx_group(0)
+  set g[6] to 1
+  set best to 0
+  set failed to 0
+  set why to ""
+  attempt
+    set i to 0
+    while i < length(arms)
+      _fx_start(g, arms[i])
+      set i to i + 1
+    end
+    set best to _fx_first(g, success)
+  rescue why
+    set failed to 1
+  end
+  _fx_gather(g, 1)
+  if failed
+    throw why
+  end
+  if best is 0
+    set all_ to g[5]
+    set best to all_[g[0] - 1]
+  end
+  if best[1] is 2
+    _fx_rethrow(best)
+  end
+  return best[2]
+end
+
+to _fx_all with arms most
+  set g to _fx_group(most)
+  set failed to 0
+  set why to ""
+  set i to 0
+  attempt
+    while i < length(arms)
+      _fx_start(g, arms[i])
+      set i to i + 1
+    end
+  rescue why
+    set failed to 1
+  end
+  _fx_gather(g, failed)
+  if failed
+    throw why
+  end
+  set out to mklist(length(arms))
+  set all_ to g[5]
+  set i to 0
+  while i < length(arms)
+    set t to all_[i]
+    set out[i] to t[2]
+    set i to i + 1
+  end
+  return out
+end
+
+# 1 when the time was up first. At the last moment the task still gets its turn:
+# time is only up once every task is waiting and the clock did not move.
+to _fx_time_up with t due
+  _fx_touch(t, 17)
+  while t[1] is 0
+    set round to _fx_par[4]
+    set late to _fx_clock[0] >= due
+    _fx_block(max(due, _fx_clock[0]), 0)
+    if late and _fx_par[4] > round and t[1] is 0
+      _task(4, 0)
+      return 1
+    end
+  end
+  _task(4, 0)
+  return 0
+end
+
+to _fx_within with ms run
+  set g to _fx_group(0)
+  set g[6] to 1
+  set failed to 0
+  set why to ""
+  set late to 0
+  set t to 0
+  attempt
+    set t to _fx_start(g, run)
+    set late to _fx_time_up(t, _fx_clock[0] + ms)
+  rescue why
+    set failed to 1
+  end
+  _fx_gather(g, 1)
+  if failed
+    throw why
+  end
+  if late
+    _fx_fail({ "tag": "Timeout", "after": ms }, "Timeout(after: " + str(ms) + ")")
+  end
+  if t[1] is 2
+    _fx_rethrow(t)
+  end
+  return t[2]
+end
+
+# f on every item, spread over at most 16 tasks; the results keep their order.
+to _fx_map_part with xs f out from_ to_
+  set i to from_
+  while i < to_
+    set out[i] to call f(xs[i])
+    set i to i + 1
+  end
+  return 0
+end
+
+to _fx_map_together with xs f
+  set n to length(xs)
+  set out to mklist(n)
+  set parts to min(n, 16)
+  set g to _fx_group(0)
+  set failed to 0
+  set why to ""
+  set i to 0
+  attempt
+    while i < parts
+      set a to n / parts * i + min(i, n % parts)
+      set b to n / parts * (i + 1) + min(i + 1, n % parts)
+      _fx_start(g, make capture xs f out a b
+        return _fx_map_part(xs, f, out, a, b)
+      end)
+      set i to i + 1
+    end
+  rescue why
+    set failed to 1
+  end
+  _fx_gather(g, failed)
+  if failed
+    throw why
+  end
+  return out
+end
+
+to _fx_cores
+  return _task(8, 0)
+end
+
+# ── channels ────────────────────────────────────────────────────────────
+# [0 a ring of values | 1 where the oldest is | 2 how many | 3 how many fit,
+# 0 for no limit | 4 closed | 5 a ring that says when each value was sent, counted in
+# _fx_par[5] | 6 when the latest was]
+to _fx_channel with most
+  if most < 0
+    throw "a limit must be at least 1"
+  end
+  set c to mklist(7)
+  set c[0] to mklist(8)
+  set c[5] to mklist(8)
+  set c[3] to most
+  return c
+end
+
+to _fx_put with c v
+  set ring to c[0]
+  set when to c[5]
+  set n to length(ring)
+  if c[2] is n
+    set wide to mklist(n * 2)
+    set later to mklist(n * 2)
+    set i to 0
+    while i < n
+      set wide[i] to ring[(c[1] + i) % n]
+      set later[i] to when[(c[1] + i) % n]
+      set i to i + 1
+    end
+    set c[0] to wide
+    set c[5] to later
+    set c[1] to 0
+    set ring to wide
+    set when to later
+    set n to n * 2
+  end
+  set _fx_par[5] to _fx_par[5] + 1
+  set c[6] to _fx_par[5]
+  set when[(c[1] + c[2]) % n] to c[6]
+  set ring[(c[1] + c[2]) % n] to v
+  set c[2] to c[2] + 1
+  _fx_moved()
+  return 0
+end
+
+to _fx_take with c
+  set ring to c[0]
+  set v to ring[c[1]]
+  set ring[c[1]] to 0
+  set c[1] to (c[1] + 1) % length(ring)
+  set c[2] to c[2] - 1
+  _fx_moved()
+  return v
+end
+
+to _fx_send with c v
+  _fx_touch(c, 1)
+  _fx_go_on()
+  while c[4] is 0 and c[3] > 0 and c[2] >= c[3]
+    _fx_block(0 - 1, 0)
+  end
+  if c[4]
+    _fx_let_go("this channel is closed, so nothing more can be sent on it")
+  end
+  _fx_put(c, v)
+  _task(4, 0)
+  return 0
+end
+
+to _fx_try_send with c v
+  set sent to 0
+  _fx_touch(c, 21)
+  if c[4] is 0 and (c[3] is 0 or c[2] < c[3])
+    _fx_put(c, v)
+    set sent to 1
+  end
+  _task(4, 0)
+  return sent
+end
+
+# Waits for a value when `patient`; nothing means closed and empty.
+to _fx_receive with c patient
+  _fx_touch(c, 22 - patient * 20)
+  _fx_go_on()
+  while patient and c[2] is 0 and c[4] is 0
+    _fx_block(0 - 1, 0)
+  end
+  if c[2] is 0
+    _task(4, 0)
+    return { "tag": "None" }
+  end
+  set v to _fx_take(c)
+  _task(4, 0)
+  return _fx_value({ "tag": "Some", "val": v })
+end
+
+# `wait for first`: one arm that receives (what 1), sends v (2), or receives from any
+# channel of a list (3); `at` is its place among all arms.
+to _fx_arm with what at c v
+  set a to mklist(4)
+  set a[0] to what
+  set a[1] to at
+  set a[2] to c
+  set a[3] to v
+  return a
+end
+
+# Since when it is the turn of an arm: when the oldest value inside was sent, and for
+# sending, when somebody last sent there. So the arms take turns, and nobody who always
+# has something to say keeps the others out. -1: not ready, -2: closed for good.
+to _fx_turn with sends c
+  if sends
+    if c[4]
+      return 0 - 2
+    end
+    if c[3] > 0 and c[2] >= c[3]
+      return 0 - 1
+    end
+    return c[6]
+  end
+  if c[2] > 0
+    set when to c[5]
+    return when[c[1]]
+  end
+  if c[4]
+    return 0 - 2
+  end
+  return 0 - 1
+end
+
+# Waits until one of the arms can go on, does what it says, and gives [its place, the
+# value]. after_, else_ and closed_ are the places of those arms, or -1.
+to _fx_first_of with arms ms after_ else_ closed_
+  if after_ >= 0 and ms < 0
+    throw "cannot wait for a negative time"
+  end
+  set out to mklist(2)
+  set late to 0
+  set round to 0
+  _fx_touch_arms(arms)
+  _fx_go_on()
+  set due to _fx_clock[0] + ms
+  while true
+    set best to 0
+    set from_ to 0
+    set turn to 0
+    set open_ to 0
+    set i to 0
+    while i < length(arms)
+      set a to arms[i]
+      set one to [a[2]]
+      if a[0] is 3
+        set one to a[2]
+      end
+      set j to 0
+      while j < length(one)
+        set t to _fx_turn(a[0] is 2, one[j])
+        if t > 0 - 2
+          set open_ to 1
+        end
+        if t >= 0 and (best is 0 or t < turn)
+          set best to a
+          set from_ to one[j]
+          set turn to t
+        end
+        set j to j + 1
+      end
+      set i to i + 1
+    end
+    if best is not 0
+      set out[0] to best[1]
+      if best[0] is 2
+        _fx_put(from_, best[3])
+      else
+        set out[1] to _fx_take(from_)
+      end
+      _task(4, 0)
+      return out
+    end
+    set out[0] to else_
+    if open_ is 0 and closed_ >= 0
+      set out[0] to closed_
+    end
+    if out[0] < 0 and late and _fx_par[4] > round
+      set out[0] to after_
+    end
+    if out[0] >= 0
+      _task(4, 0)
+      return out
+    end
+    if after_ < 0
+      if open_ is 0
+        _fx_let_go("every channel here is closed — add `closed -> …` to say what happens then")
+      end
+      _fx_block(0 - 1, 0)
+    else
+      # as in _fx_time_up: at the last moment the others still get their turn
+      set round to _fx_par[4]
+      set late to _fx_clock[0] >= due
+      _fx_block(max(due, _fx_clock[0]), 0)
+    end
+  end
+  return out
+end
+
+to _fx_close with c
+  _fx_touch(c, 6)
+  set c[4] to 1
+  _fx_moved()
+  _task(4, 0)
+  return 0
+end
+
+to _fx_waiting_in with c
+  _fx_touch(c, 12)
+  set n to c[2]
+  _task(4, 0)
+  return n
+end
+
+to _fx_is_closed with c
+  _fx_touch(c, 12)
+  set now to c[4]
+  _task(4, 0)
+  return now
+end
+
+# ── values tasks share ──────────────────────────────────────────────────
+# [0 value | 1 a task is changing it | 2 how often it was changed]. The value
+# inside is never handed out itself: `copy` makes the one the program sees.
+to _fx_same with v
+  return v
+end
+
+to _fx_shared with v
+  set s to mklist(3)
+  set s[0] to v
+  return s
+end
+
+to _fx_shared_get with s copy
+  _fx_touch(s, 7)
+  set v to s[0]
+  _task(4, 0)
+  return call copy(v)
+end
+
+to _fx_shared_hold with s
+  _fx_touch(s, 8)
+  _fx_go_on()
+  while s[1]
+    _fx_block(0 - 1, 0)
+  end
+  set s[1] to 1
+  _task(4, 0)
+  return s[0]
+end
+
+to _fx_shared_put with s v changed
+  _fx_touch(s, 18)
+  if changed
+    set s[0] to v
+    set s[2] to s[2] + 1
+  end
+  set s[1] to 0
+  _fx_moved()
+  _task(4, 0)
+  return 0
+end
+
+to _fx_shared_set with s v
+  _fx_shared_hold(s)
+  return _fx_shared_put(s, v, 1)
+end
+
+# Nobody else can change it between reading the old value and storing the new.
+to _fx_shared_change with s f copy
+  set v to _fx_shared_hold(s)
+  set failed to 0
+  set why to ""
+  attempt
+    set mine to call copy(v)
+    set v to call f(mine)
+    set v to call copy(v)
+  rescue why
+    set failed to 1
+  end
+  _fx_shared_put(s, v, failed is 0)
+  if failed
+    throw why
+  end
+  return call copy(v)
+end
+
+to _fx_shared_wait with s f copy
+  while true
+    _fx_touch(s, 13)
+    set v to s[0]
+    set round to s[2]
+    _task(4, 0)
+    set mine to call copy(v)
+    if call f(mine)
+      return call copy(v)
+    end
+    _fx_touch(s, 13)
+    while s[2] is round
+      _fx_block(0 - 1, 0)
+    end
+    _task(4, 0)
+  end
+  return 0
+end
+
+# ── layers when a program has tasks ─────────────────────────────────────
+# Each task sees the layers that were provided where it started. A layer that
+# remembers something lets one task in at a time: _turn is [who, how often].
+to _fx_layers with n
+  set me to _fx_mine()
+  if me[6] is 0
+    set me[6] to mklist(n)
+  end
+  return me[6]
+end
+
+to _fx_enter with l
+  set me to _fx_mine()
+  set turn to l["_turn"]
+  _fx_touch(turn, 19)
+  if turn[0] is not me
+    while turn[1] > 0
+      _fx_block(0 - 1, 0)
+    end
+    set turn[0] to me
+  end
+  set turn[1] to turn[1] + 1
+  _task(4, 0)
+  return 0
+end
+
+to _fx_leave with l
+  set turn to l["_turn"]
+  _fx_touch(turn, 20)
+  set turn[1] to turn[1] - 1
+  if turn[1] is 0
+    set turn[0] to 0
+    _fx_moved()
+  end
+  _task(4, 0)
+  return 0
+end
+
+# ── the network ─────────────────────────────────────────────────────────
+# Connections, for `http.sdev`. Native programs make system calls through
+# `_task(10, …)`; a virtual machine asks the program that runs it, by reading
+# "sdev:net:…" (src/lang-bridge/net-host.mjs, sdev-vm.c). Nothing here blocks the
+# other tasks: whoever has to wait for the network does so in `_fx_net_wait`.
+#
+# Task time follows real time while somebody waits for the network, and `wait`
+# really waits once a program has used it.
+#
+# Answers from a virtual machine: "" not yet | "=n" a number | "+…" bytes |
+# "." the end | "!n" or "!words" what went wrong, n as Linux numbers it.
+set _fx_net_all to [0, 0, 0 - 1]
+
+# 1 ask the virtual machine, 2 a web page, 3 Linux x86-64, 4 Linux arm64, 5 none
+to _fx_net_kind
+  if _fx_io[3] is 0
+    set k to _task(9, 0)
+    if k > 0
+      set _fx_io[3] to k + 2
+    else
+      set flags to read_file("sdev:net:k")
+      set _fx_io[3] to 5
+      if flags is "h"
+        set _fx_io[3] to 1
+      end
+      if flags is "b"
+        set _fx_io[3] to 2
+      end
+    end
+  end
+  return _fx_io[3]
+end
+
+# Where the contents of a text or list are in memory (native programs only).
+to _fx_address with v
+  set c to mklist(1)
+  set c[0] to v
+  return c[0] + 8
+end
+
+# What a task needs for system calls: [0-6 a call | 7, 8 two numbers or a time |
+# 9 a poll entry | 10 where cell 0 is]
+to _fx_room
+  set me to _fx_mine()
+  if me[10] is 0
+    set r to mklist(11)
+    set r[10] to _fx_address(r)
+    set me[10] to r
+  end
+  return me[10]
+end
+
+to _fx_system with intel arm a b c d e
+  set r to _fx_room()
+  set r[0] to intel
+  if _fx_io[3] is 4
+    set r[0] to arm
+  end
+  set r[1] to a
+  set r[2] to b
+  set r[3] to c
+  set r[4] to d
+  set r[5] to e
+  set r[6] to 0
+  return _task(10, r)
+end
+
+to _fx_net_time
+  if _fx_io[3] is 1
+    return int(read_file("sdev:net:n"))
+  end
+  if _fx_io[3] < 3
+    return 0
+  end
+  set r to _fx_room()
+  _fx_system(228, 113, 1, r[10] + 56, 0, 0, 0)
+  return r[7] * 1000 + r[8] / 1000000
+end
+
+# Waits up to `ms` until a connection can be read (mode 1) or written (mode 4).
+to _fx_net_poll with entries n ms
+  set r to _fx_room()
+  if _fx_io[3] is 3
+    return _fx_system(7, 0, entries, n, ms, 0, 0)
+  end
+  set r[7] to ms / 1000
+  set r[8] to ms % 1000 * 1000000
+  return _fx_system(0, 73, entries, n, r[10] + 56, 0, 8)
+end
+
+to _fx_net_sleep with ms
+  if _fx_io[3] is 1
+    read_file("sdev:net:w" + str(ms) + " 0")
+  end
+  if _fx_io[3] > 2
+    _fx_net_poll(0, 0, ms)
+  end
+  return 0
+end
+
+# The clock catches up with real time. Called with the lock held.
+to _fx_net_tick
+  set now to _fx_net_time()
+  if now > _fx_io[1]
+    set _fx_clock[0] to _fx_clock[0] + now - _fx_io[1]
+  end
+  set _fx_io[1] to now
+  if _fx_par[3] >= 0 and _fx_clock[0] >= _fx_par[3]
+    _fx_moved()
+  end
+  return now
+end
+
+# arm64: the poll entries of every waiting task, since they all wait in one call
+to _fx_net_entry with entry
+  set all_ to _fx_io[4]
+  if all_ is 0
+    set all_ to mklist(16)
+    set _fx_io[4] to all_
+  end
+  if _fx_io[5] is length(all_)
+    set all_ to _fx_join_lists(all_, mklist(length(all_)))
+    set _fx_io[4] to all_
+  end
+  set all_[_fx_io[5]] to entry
+  set _fx_io[5] to _fx_io[5] + 1
+  return 0
+end
+
+to _fx_net_forget with entry
+  set all_ to _fx_io[4]
+  set last to _fx_io[5] - 1
+  set i to 0
+  while i < last and all_[i] is not entry
+    set i to i + 1
+  end
+  set all_[i] to all_[last]
+  set _fx_io[5] to last
+  return 0
+end
+
+to _fx_net_wait_all with ms
+  if _fx_io[3] is 1
+    read_file("sdev:net:w" + str(ms) + " 1")
+    return 0
+  end
+  set all_ to _fx_io[4]
+  _fx_net_poll(_fx_address(all_), _fx_io[5], ms)
+  set i to 0
+  while i < _fx_io[5]
+    set all_[i] to all_[i] % (65536 * 65536 * 65536)
+    set i to i + 1
+  end
+  return 0
+end
+
+# The running task waits until connection `h` may go on. 0: real time `until`
+# came first (-1: no limit). It counts as busy, so nobody is taken to be stuck.
+to _fx_net_wait with h mode until
+  set me to _fx_mine()
+  set entry to h + mode * 65536 * 65536
+  set late to 0
+  _task(3, 0)
+  _fx_go_on()
+  if _fx_io[0] is 0
+    set _fx_io[1] to _fx_net_time()
+  end
+  set _fx_io[0] to _fx_io[0] + 1
+  if _fx_io[3] is 3
+    set r to _fx_room()
+    set busy to 1
+    while busy
+      _task(4, 0)
+      set r[9] to entry
+      set most to 20
+      if until >= 0
+        set most to max(0, min(20, until - _fx_net_time()))
+      end
+      set ready to _fx_net_poll(r[10] + 72, 1, most)
+      _task(3, 0)
+      set now to _fx_net_tick()
+      if until >= 0 and now >= until
+        set late to 1
+      end
+      if ready is not 0 or late or me[0] is not 0
+        set busy to 0
+      end
+    end
+  else
+    if _fx_io[3] is 4
+      _fx_net_entry(entry)
+    end
+    set now to _fx_net_tick()
+    set waits to _fx_io[8]
+    if until >= 0 and (_fx_io[6] < 0 or until < _fx_io[6])
+      set _fx_io[6] to until
+    end
+    if _fx_par[1] + _fx_io[0] >= _fx_par[0] and _fx_io[7] is 0
+      # nobody can do anything until the network or the clock says so
+      set ms to 60000
+      if _fx_par[3] >= 0
+        set ms to min(ms, max(0, _fx_par[3] - _fx_clock[0]))
+      end
+      if _fx_io[6] >= 0
+        set ms to min(ms, max(0, _fx_io[6] - now))
+      end
+      _fx_net_wait_all(ms)
+      set now to _fx_net_tick()
+      # it may be for any of them
+      _fx_all_look()
+    end
+    _task(1, 0)
+    if _fx_io[8] is not waits
+      set _fx_io[7] to _fx_io[7] - 1
+      if until >= 0
+        set now to _fx_net_tick()
+      end
+    end
+    if _fx_io[3] is 4
+      _fx_net_forget(entry)
+    end
+    if until >= 0 and now >= until
+      set late to 1
+    end
+  end
+  set _fx_io[0] to _fx_io[0] - 1
+  _fx_go_on()
+  _task(4, 0)
+  return 1 - late
+end
+
+to _fx_net_words with n
+  if n is 111 or n is 61
+    return "nobody answers there"
+  end
+  if n is 113 or n is 101
+    return "there is no way to get there"
+  end
+  if n is 98
+    return "another program already uses this port"
+  end
+  if n is 99
+    return "this computer does not have that address"
+  end
+  if n is 13 or n is 1
+    return "this program is not allowed to do that"
+  end
+  if n is 104 or n is 32 or n is 103
+    return "the other side closed the connection"
+  end
+  if n is 110
+    return "it took too long"
+  end
+  if n is 24 or n is 23
+    return "too many connections are open"
+  end
+  return "network error " + str(n)
+end
+
+# What an answer that starts with "!" says.
+to _fx_net_trouble with answer
+  set t to _fx_text(answer)
+  set rest to substr(t, 1, length(t) - 1)
+  set n to int(rest)
+  if n > 0
+    return _fx_net_words(n)
+  end
+  return rest
+end
+
+# A connection: [0 its number for the system, -1 when it did not open, -2 when it
+# is closed | 1 its texts: [what went
+# wrong, room to read into] | 2 whether there is room | 3 where that is | 4 the next
+# free one | 5 how often this place was used | 6 tasks busy with it | 7 whether one
+# of them is writing (2: half a message went out, so nothing may follow) | 8 the
+# number still to be closed by the last of them | 9 what tls.sdev keeps for it | 10
+# whether it is a secure one that tls.sdev looks after | 11 HTTP/2: 1 we offer it, 2
+# they agreed].
+# A program knows it by its place in the table and by 5, so that what is said to a
+# closed connection never reaches the one that took its place.
+to _fx_net_new with h why
+  set _fx_io[2] to ref _fx_net_sleep
+  _task(3, 0)
+  set all_ to _fx_net_all[0]
+  if all_ is 0
+    set all_ to mklist(16)
+    set _fx_net_all[0] to all_
+  end
+  set place to _fx_net_all[2]
+  if place >= 0
+    set c to all_[place]
+    set _fx_net_all[2] to c[4]
+  else
+    set place to _fx_net_all[1]
+    if place is length(all_)
+      set all_ to _fx_join_lists(all_, mklist(place))
+      set _fx_net_all[0] to all_
+    end
+    set c to mklist(12)
+    set c[1] to ["", ""]
+    set all_[place] to c
+    set _fx_net_all[1] to place + 1
+  end
+  set c[0] to h
+  _fx_net_said(c, why)
+  set c[7] to 0
+  set c[8] to 0 - 1
+  set c[11] to 0
+  set id to place + c[5] * 65536
+  _task(4, 0)
+  return id
+end
+
+to _fx_net_of with id
+  set all_ to _fx_net_all[0]
+  if id >= 0 and all_ is not 0
+    set c to all_[id % 65536]
+    if c[5] is id / 65536
+      return c
+    end
+  end
+  return [0 - 2, ["the connection is closed", ""], 0, 0, 0, 0, 0, 0, 0 - 1, 0, 0, 0]
+end
+
+to _fx_net_why with id
+  set c to _fx_net_of(id)
+  set texts to c[1]
+  return _fx_text(texts[0])
+end
+
+# Whether both sides agreed to speak HTTP/2 when the connection was made secure.
+to _fx_net_two with id
+  set c to _fx_net_of(id)
+  return c[11] is 2
+end
+
+to _fx_net_said with c why
+  set texts to c[1]
+  set texts[0] to why
+  return 0
+end
+
+to _fx_net_shut with h
+  if _fx_io[3] is 1
+    read_file("sdev:net:x" + str(h))
+  else
+    _fx_system(3, 57, h, 0, 0, 0, 0)
+  end
+  return 0
+end
+
+# The connection for a task that is about to use it, or 0 when it is closed;
+# `_fx_net_done` afterwards. Meanwhile its number cannot be given to another one.
+to _fx_net_use with id
+  _task(3, 0)
+  set c to _fx_net_of(id)
+  if c[0] < 0
+    set c to 0
+  else
+    set c[6] to c[6] + 1
+  end
+  _task(4, 0)
+  return c
+end
+
+to _fx_net_free with c id
+  set c[4] to _fx_net_all[2]
+  set _fx_net_all[2] to id % 65536
+  return 0
+end
+
+to _fx_net_done with c id
+  set h to 0 - 1
+  _task(3, 0)
+  set c[6] to c[6] - 1
+  if c[6] is 0 and c[0] < 0
+    set h to c[8]
+    if c[10]
+      _fx_tls_end(c, h)
+    end
+    _fx_net_free(c, id)
+  end
+  _task(4, 0)
+  if h >= 0
+    _fx_net_shut(h)
+  end
+  return 0
+end
+
+to _fx_net_close with id
+  _task(3, 0)
+  set c to _fx_net_of(id)
+  set h to c[0]
+  set busy to c[6]
+  if h > 0 - 2
+    set c[0] to 0 - 2
+    set c[5] to (c[5] + 1) % 30000
+    if busy > 0
+      set c[8] to h
+    else
+      if c[10]
+        _fx_tls_end(c, h)
+      end
+      _fx_net_free(c, id)
+    end
+  end
+  _task(4, 0)
+  if h >= 0
+    if busy is 0
+      _fx_net_shut(h)
+    else
+      # wakes the tasks that wait for it; the last one closes it
+      if _fx_io[3] is 1
+        read_file("sdev:net:h" + str(h))
+      else
+        _fx_system(48, 210, h, 2, 0, 0, 0)
+      end
+    end
+  end
+  return 0
+end
+
+# "1.2.3.4" as four numbers, or 0
+to _fx_net_numbers with host
+  set parts to split(_fx_text(host), ".")
+  if length(parts) is not 4
+    return 0
+  end
+  set out to mklist(4)
+  set i to 0
+  while i < 4
+    set one to _fx_text(parts[i])
+    set n to int(one)
+    if str(n) is not one or n < 0 or n > 255
+      return 0
+    end
+    set out[i] to n
+    set i to i + 1
+  end
+  return out
+end
+
+to _fx_net_place with ip port
+  set b to chr(2) + chr(0) + chr(port / 256) + chr(port % 256)
+  set b to b + chr(ip[0]) + chr(ip[1]) + chr(ip[2]) + chr(ip[3])
+  return b + chr(0) + chr(0) + chr(0) + chr(0) + chr(0) + chr(0) + chr(0) + chr(0)
+end
+
+# The words of a line of /etc/hosts or /etc/resolv.conf
+to _fx_net_fields with line
+  set t to replace(replace(_fx_text(line), chr(9), " "), chr(13), " ")
+  set at to find(t, "#")
+  if at >= 0
+    set t to substr(t, 0, at)
+  end
+  set out to []
+  for each w in split(t, " ")
+    if length(w) > 0
+      set out to _fx_join_lists(out, [w])
+    end
+  end
+  return out
+end
+
+# Asks a name server; gives four numbers or 0.
+to _fx_net_ask_server with server host
+  set name to _fx_text(host)
+  set q to chr(18) + chr(52) + chr(1) + chr(0) + chr(0) + chr(1) + chr(0) + chr(0) + chr(0) + chr(0) + chr(0) + chr(0)
+  for each part in split(name, ".")
+    if length(part) > 63
+      return 0
+    end
+    if length(part) > 0
+      set q to q + chr(length(part)) + part
+    end
+  end
+  set q to q + chr(0) + chr(0) + chr(1) + chr(0) + chr(1)
+  set h to _fx_system(41, 198, 2, 526338, 0, 0, 0)
+  if h < 0
+    return 0
+  end
+  set found to 0
+  set place to _fx_net_place(server, 53)
+  set room to _fx_net_blank(513)
+  set tries to 0
+  set why to ""
+  set failed to 0
+  attempt
+    if _fx_system(42, 203, h, _fx_address(place), 16, 0, 0) >= 0
+      while tries < 3 and found is 0
+        _fx_system(44, 206, h, _fx_address(q), length(q), 16384, 0)
+        if _fx_net_wait(h, 1, _fx_net_time() + 2000)
+          set n to _fx_system(0, 63, h, _fx_address(room), 512, 0, 0)
+          if n > 12 and ord(room, 0) is 18 and ord(room, 1) is 52
+            set found to _fx_net_answer(substr(room, 0, n), length(q))
+            set tries to 3
+          end
+        end
+        set tries to tries + 1
+      end
+    end
+  rescue why
+    set failed to 1
+  end
+  _fx_net_shut(h)
+  if failed
+    throw why
+  end
+  return found
+end
+
+to _fx_net_blank with n
+  set b to chr(0)
+  while length(b) < n
+    set b to b + b
+  end
+  return b
+end
+
+# The first address in the answer of a name server; `at` is after the question.
+to _fx_net_answer with answer at
+  set a to _fx_text(answer)
+  set n to length(a)
+  set left to ord(a, 6) * 256 + ord(a, 7)
+  while left > 0 and at < n
+    while at < n and ord(a, at) > 0 and ord(a, at) < 192
+      set at to at + 1 + ord(a, at)
+    end
+    if at < n and ord(a, at) >= 192
+      set at to at + 1
+    end
+    set at to at + 1
+    if at + 10 > n
+      return 0
+    end
+    set kind to ord(a, at) * 256 + ord(a, at + 1)
+    set size to ord(a, at + 8) * 256 + ord(a, at + 9)
+    set at to at + 10
+    if kind is 1 and size is 4 and at + 4 <= n
+      return [ord(a, at), ord(a, at + 1), ord(a, at + 2), ord(a, at + 3)]
+    end
+    set at to at + size
+    set left to left - 1
+  end
+  return 0
+end
+
+# The address of a computer, for native programs: four numbers or 0.
+to _fx_net_find with host
+  set name to lower(_fx_text(host))
+  set ip to _fx_net_numbers(name)
+  if ip is not 0
+    return ip
+  end
+  for each line in split(read_file("/etc/hosts"), chr(10))
+    set words to _fx_net_fields(line)
+    set i to 1
+    while i < length(words)
+      set one to lower(_fx_text(words[i]))
+      if one is name
+        set ip to _fx_net_numbers(words[0])
+        if ip is not 0
+          return ip
+        end
+      end
+      set i to i + 1
+    end
+  end
+  if name is "localhost"
+    return [127, 0, 0, 1]
+  end
+  for each line in split(read_file("/etc/resolv.conf"), chr(10))
+    set words to _fx_net_fields(line)
+    if length(words) > 1
+      set first to _fx_text(words[0])
+      set server to _fx_net_numbers(words[1])
+      if first is "nameserver" and server is not 0
+        set ip to _fx_net_ask_server(server, name)
+        if ip is not 0
+          return ip
+        end
+      end
+    end
+  end
+  return 0
+end
+
+# What is said goes out at once instead of waiting for more to say.
+to _fx_net_prompt with h
+  set r to _fx_room()
+  set r[7] to 1
+  _fx_system(54, 208, h, 6, 1, r[10] + 56, 4)
+end
+
+to _fx_net_none with kind
+  if kind is 2
+    return "a web page cannot do this — use `sdev run` or a native program"
+  end
+  return "there is no network here"
+end
+
+# Secure connections. A virtual machine leaves them to the program that runs it;
+# native programs get these four from tls.sdev instead.
+to _fx_tls_open with c h host until
+  _fx_net_said(c, "there are no secure connections here")
+  return 0
+end
+
+to _fx_tls_read with c h until
+  return ""
+end
+
+to _fx_tls_write with c h t at
+  return 0
+end
+
+to _fx_tls_end with c h
+  return 0
+end
+
+# Opens a connection. Look at `_fx_net_why` afterwards: "" when it is open. `secure` 1
+# is for HTTP/1.1, 2 offers HTTP/2 too (`_fx_net_two` tells what they took).
+to _fx_net_open with host port secure
+  set kind to _fx_net_kind()
+  set name to _fx_text(host)
+  if kind is 2 or kind is 5
+    return _fx_net_new(0 - 1, _fx_net_none(kind))
+  end
+  if kind is 1
+    set a to read_file("sdev:net:c" + str(port) + " " + str(secure) + " " + name)
+    if ord(a, 0) is not 61
+      return _fx_net_new(0 - 1, _fx_net_trouble(a))
+    end
+    set h to int(substr(a, 1, length(a) - 1))
+  else
+    set ip to _fx_net_find(name)
+    if ip is 0
+      return _fx_net_new(0 - 1, "there is no computer called " + name)
+    end
+    set h to _fx_system(41, 198, 2, 526337, 0, 0, 0)
+    if h < 0
+      return _fx_net_new(0 - 1, _fx_net_words(0 - h))
+    end
+    _fx_net_prompt(h)
+  end
+  set id to _fx_net_new(h, "")
+  set c to _fx_net_of(id)
+  set c[11] to secure / 2
+  set until to _fx_net_time() + 30000
+  set why to ""
+  attempt
+    if kind is 1
+      set a to ""
+      while length(a) is 0
+        set a to read_file("sdev:net:o" + str(h))
+        if length(a) is 0 and _fx_net_wait(h, 4, until) is 0
+          set a to "!110"
+        end
+      end
+      if ord(a, 0) is 33
+        _fx_net_said(c, _fx_net_trouble(a))
+      end
+      if a is "=2"
+        set c[11] to 2
+      end
+    else
+      set place to _fx_net_place(ip, port)
+      set bad to _fx_system(42, 203, h, _fx_address(place), 16, 0, 0)
+      if bad is 0 - 115
+        set bad to 0 - 110
+        if _fx_net_wait(h, 4, until)
+          set r to _fx_room()
+          set r[7] to 0
+          set r[8] to 4
+          _fx_system(55, 209, h, 1, 4, r[10] + 56, r[10] + 64)
+          set bad to 0 - r[7]
+        end
+      end
+      if bad < 0
+        _fx_net_said(c, _fx_net_words(0 - bad))
+      end
+      if bad >= 0 and secure
+        _fx_tls_open(c, h, name, until)
+      end
+    end
+  rescue why
+    _fx_net_close(id)
+  end
+  if length(why) > 0
+    throw why
+  end
+  return id
+end
+
+to _fx_net_listen with address port
+  set kind to _fx_net_kind()
+  set name to _fx_text(address)
+  if kind is 2 or kind is 5
+    return _fx_net_new(0 - 1, _fx_net_none(kind))
+  end
+  if kind is 1
+    set a to read_file("sdev:net:l" + str(port) + " 0 " + name)
+    if ord(a, 0) is not 61
+      return _fx_net_new(0 - 1, _fx_net_trouble(a))
+    end
+    return _fx_net_new(int(substr(a, 1, length(a) - 1)), "")
+  end
+  set ip to _fx_net_find(name)
+  if ip is 0
+    return _fx_net_new(0 - 1, "there is no computer called " + name)
+  end
+  set h to _fx_system(41, 198, 2, 526337, 0, 0, 0)
+  if h < 0
+    return _fx_net_new(0 - 1, _fx_net_words(0 - h))
+  end
+  set r to _fx_room()
+  set r[7] to 1
+  _fx_system(54, 208, h, 1, 2, r[10] + 56, 4)
+  # whoever is let in gets this from the door
+  _fx_net_prompt(h)
+  set place to _fx_net_place(ip, port)
+  set bad to _fx_system(49, 200, h, _fx_address(place), 16, 0, 0)
+  if bad >= 0
+    set bad to _fx_system(50, 201, h, 128, 0, 0, 0)
+  end
+  if bad < 0
+    _fx_net_shut(h)
+    return _fx_net_new(0 - 1, _fx_net_words(0 - bad))
+  end
+  return _fx_net_new(h, "")
+end
+
+# The port a listening connection really got.
+to _fx_net_port with id
+  set c to _fx_net_of(id)
+  if _fx_io[3] is 1
+    set a to read_file("sdev:net:p" + str(c[0]))
+    return int(substr(a, 1, length(a) - 1))
+  end
+  set r to _fx_room()
+  set r[7] to 0
+  set r[9] to 16
+  set two to mklist(2)
+  _fx_system(51, 204, c[0], _fx_address(two), r[10] + 72, 0, 0)
+  set v to two[0] % (65536 * 65536)
+  if v < 0
+    set v to v + 65536 * 65536
+  end
+  return v / 65536 % 256 * 256 + v / 16777216
+end
+
+# The next visitor of a listening connection; -1 when it cannot listen any more.
+to _fx_net_accept with id
+  set c to _fx_net_use(id)
+  if c is 0
+    return 0 - 1
+  end
+  set got to 0 - 1
+  set why to ""
+  attempt
+    set got to _fx_net_accept_(c, c[0])
+  rescue why
+    set got to 0 - 1
+  end
+  _fx_net_done(c, id)
+  if length(why) > 0
+    throw why
+  end
+  return got
+end
+
+to _fx_net_accept_ with c h
+  set again to "sdev:net:a" + str(h)
+  while c[0] is h
+    if _fx_io[3] is 1
+      set a to read_file(again)
+      if length(a) is 0
+        _fx_net_wait(h, 1, 0 - 1)
+      else
+        if ord(a, 0) is 61
+          return _fx_net_new(int(substr(a, 1, length(a) - 1)), "")
+        end
+        _fx_net_said(c, _fx_net_trouble(a))
+        return 0 - 1
+      end
+    else
+      set got to _fx_system(288, 242, h, 0, 0, 526336, 0)
+      if got >= 0
+        return _fx_net_new(got, "")
+      end
+      if got is 0 - 11
+        _fx_net_wait(h, 1, 0 - 1)
+      else
+        if got is 0 - 24 or got is 0 - 23
+          # too many are open: one of them has to close first
+          _fx_net_wait(0 - 1, 0, _fx_net_time() + 50)
+        else
+          if got is not 0 - 4 and got is not 0 - 103 and got is not 0 - 104
+            _fx_net_said(c, _fx_net_words(0 - got))
+            return 0 - 1
+          end
+        end
+      end
+    end
+  end
+  return 0 - 1
+end
+
+# The next bytes, at most 16384. "" at the end, or after something went wrong.
+to _fx_net_read with id until
+  set c to _fx_net_use(id)
+  if c is 0
+    return ""
+  end
+  set got to ""
+  set why to ""
+  attempt
+    if c[10]
+      set got to _fx_tls_read(c, c[0], until)
+    else
+      set got to _fx_net_read_(c, c[0], until)
+    end
+  rescue why
+    set got to ""
+  end
+  _fx_net_done(c, id)
+  if length(why) > 0
+    throw why
+  end
+  return got
+end
+
+to _fx_net_read_ with c h until
+  _fx_net_said(c, "")
+  set texts to c[1]
+  set again to ""
+  if _fx_io[3] is 1
+    set again to "sdev:net:r" + str(h) + " 16384"
+  else
+    if c[2] is 0
+      set texts[1] to _fx_net_blank(16385)
+      set c[2] to 1
+      set c[3] to _fx_address(texts[1])
+    end
+  end
+  while c[0] is h
+    if _fx_io[3] is 1
+      set a to read_file(again)
+      if length(a) > 0
+        set tag to ord(a, 0)
+        if tag is 43
+          return substr(a, 1, length(a) - 1)
+        end
+        if tag is 33
+          _fx_net_said(c, _fx_net_trouble(a))
+        end
+        return ""
+      end
+    else
+      set n to _fx_system(0, 63, h, c[3], 16384, 0, 0)
+      if n > 0
+        return substr(texts[1], 0, n)
+      end
+      if n is 0
+        return ""
+      end
+      if n is not 0 - 11 and n is not 0 - 4
+        _fx_net_said(c, _fx_net_words(0 - n))
+        return ""
+      end
+    end
+    if _fx_net_wait(h, 1, until) is 0
+      _fx_net_said(c, _fx_net_words(110))
+      return ""
+    end
+  end
+  return ""
+end
+
+# Sends all of `data`; 0 when that is not possible. What two tasks send at the
+# same time goes out one after the other.
+to _fx_net_write with id data
+  set c to _fx_net_use(id)
+  if c is 0
+    return 0
+  end
+  set t to _fx_text(data)
+  set at to [0]
+  set mine to 0
+  set why to ""
+  attempt
+    set h to c[0]
+    while mine is 0 and c[0] is h and c[7] is not 2
+      _task(3, 0)
+      if c[7] is 0
+        set c[7] to 1
+        set mine to 1
+      end
+      _task(4, 0)
+      if mine is 0
+        _fx_net_wait(h, 4, 0 - 1)
+      end
+    end
+    if mine
+      if c[10]
+        _fx_tls_write(c, h, t, at)
+      else
+        _fx_net_write_(c, h, t, at)
+      end
+    end
+  rescue why
+    set data to 0
+  end
+  set done to 0
+  if mine
+    set done to at[0] is length(t)
+    set c[7] to 0
+    if at[0] > 0 and done is 0
+      set c[7] to 2
+    end
+  end
+  _fx_net_done(c, id)
+  if length(why) > 0
+    throw why
+  end
+  return done
+end
+
+to _fx_net_write_ with c h t at
+  set n to length(t)
+  while at[0] < n and c[0] is h
+    set from_ to at[0]
+    if _fx_io[3] is 1
+      set a to read_file("sdev:net:s" + str(h) + " 0 " + substr(t, from_, min(n - from_, 65536)))
+      set sent to 0 - 11
+      if length(a) > 0
+        if ord(a, 0) is 33
+          _fx_net_said(c, _fx_net_trouble(a))
+          return 0
+        end
+        set sent to int(substr(a, 1, length(a) - 1))
+      end
+    else
+      set sent to _fx_system(44, 206, h, _fx_address(t) + from_, n - from_, 16384, 0)
+    end
+    if sent > 0
+      set at[0] to from_ + sent
+    else
+      if sent is 0 - 11
+        # somebody who takes nothing for a minute is gone
+        if _fx_net_wait(h, 4, _fx_net_time() + 60000) is 0
+          _fx_net_said(c, _fx_net_words(110))
+          return 0
+        end
+      else
+        if sent is not 0 - 4
+          _fx_net_said(c, _fx_net_words(0 - sent))
+          return 0
+        end
+      end
+    end
+  end
+  return 1
+end
+
+# A web page has no connections of its own; the browser makes the whole request.
+to _fx_net_fetch with request
+  return read_file("sdev:net:f" + _fx_text(request))
+end
+
+# Real milliseconds from now, for `until`.
+to _fx_net_in with ms
+  return _fx_net_time() + ms
+end
+
+# ── random input for tests ──────────────────────────────────────────────
+# A tape records every choice a test makes. Replaying a shorter or smaller
+# tape gives a simpler input, which is how failures are shrunk.
+to _fx_tape with seed data size
+  return { "seed": max(1, seed % 2147483647), "data": data, "size": size, "at": 0, "used": mklist(64), "names": mklist(16), "shown": mklist(16), "notes": 0 }
+end
+
+to _fx_pick with t n
+  if n < 1
+    throw "there is nothing to pick from"
+  end
+  set at to t["at"]
+  set v to 0
+  if t["size"] >= 0
+    if at < t["size"]
+      set data to t["data"]
+      set v to min(data[at], n - 1)
+    end
+  else
+    # Park-Miller, in steps that fit 32 bits
+    set s to t["seed"]
+    set s to 16807 * (s % 127773) - 2836 * (s / 127773)
+    if s <= 0
+      set s to s + 2147483647
+    end
+    set t["seed"] to s
+    set v to s % n
+    # small values and edges find most mistakes, so try them more often
+    set r to (s / 7) % 10
+    if r is 0
+      set v to min(n - 1, s % 3)
+    end
+    if r is 1
+      set v to n - 1
+    end
+  end
+  set used to t["used"]
+  if at >= length(used)
+    set wider to mklist(at * 2)
+    set i to 0
+    while i < at
+      set wider[i] to used[i]
+      set i to i + 1
+    end
+    set t["used"] to wider
+    set used to wider
+  end
+  set used[at] to v
+  set t["at"] to at + 1
+  return v
+end
+
+# Values near zero come from small choices, so they are what shrinking finds.
+to _fx_between with t a b
+  if b < a
+    throw "between needs the lowest value first"
+  end
+  if a >= 0 or b <= 0
+    if b <= 0
+      return b - _fx_pick(t, b - a + 1)
+    end
+    return a + _fx_pick(t, b - a + 1)
+  end
+  if _fx_pick(t, 2) is 0
+    return _fx_pick(t, b + 1)
+  end
+  return 0 - _fx_pick(t, 0 - a + 1)
+end
+
+to _fx_draw_text with t most
+  set n to _fx_pick(t, most + 1)
+  set out to ""
+  set i to 0
+  while i < n
+    set out to out + substr("abcxyz ABZ019_-.,!?\"\\/\n", _fx_pick(t, 23), 1)
+    set i to i + 1
+  end
+  return out
+end
+
+to _fx_draw_list with t most a b
+  set n to _fx_pick(t, most + 1)
+  set out to mklist(n)
+  set i to 0
+  while i < n
+    set out[i] to _fx_between(t, a, b)
+    set i to i + 1
+  end
+  return out
+end
+
+to _fx_draw_one with t xs
+  return xs[_fx_pick(t, length(xs))]
+end
+
+to _fx_note with t name shown
+  set n to t["notes"]
+  if n < 16
+    set names to t["names"]
+    set names[n] to name
+    set all to t["shown"]
+    set all[n] to shown
+    set t["notes"] to n + 1
+  end
+  return 0
+end
+
+# ── running tests ───────────────────────────────────────────────────────
+# Lines starting with "@@sdev-test " are read by the test command.
+to _fx_mark with id what message
+  set text to _fx_text(message)
+  say "@@sdev-test " + str(id) + " " + what + " " + replace(replace(text, "\\", "\\\\"), "\n", "\\n")
+  return 0
+end
+
+to _fx_test with id body
+  set _fx_clock[0] to 0
+  set bad to 0
+  set why to ""
+  _fx_mark(id, "start", "")
+  attempt
+    call body()
+  rescue why
+    set bad to 1
+  end
+  if bad
+    _fx_mark(id, "fail", why)
+  else
+    _fx_mark(id, "pass", "")
+  end
+  return 0
+end
+
+# Runs a property once: "" when it holds, otherwise what went wrong.
+to _fx_try with body tape
+  set _fx_clock[0] to 0
+  set why to ""
+  set bad to 0
+  attempt
+    call body(tape)
+  rescue why
+    set bad to 1
+  end
+  if bad is 0
+    return ""
+  end
+  if length(why) is 0
+    return "failed"
+  end
+  return why
+end
+
+to _fx_same_kind with a b
+  # Shrinking must stay on the same mistake: compare up to the first value shown.
+  set x to _fx_text(a)
+  set y to _fx_text(b)
+  set i to find(x, " got ")
+  set j to find(y, " got ")
+  if i is not j
+    return 0
+  end
+  if i < 0
+    return 1
+  end
+  if substr(x, 0, i) is substr(y, 0, j)
+    return 1
+  end
+  return 0
+end
+
+to _fx_property with id body trials seed replay
+  _fx_mark(id, "start", "")
+  set tape to 0
+  set why to ""
+  set runs to 0
+  if length(replay) > 0
+    set parts to split(_fx_text(replay), ".")
+    set data to mklist(length(parts))
+    set i to 0
+    while i < length(parts)
+      set data[i] to int(parts[i])
+      set i to i + 1
+    end
+    set tape to _fx_tape(1, data, length(data))
+    set why to _fx_try(body, tape)
+    set runs to 1
+  else
+    set next to seed
+    while runs < trials and length(why) is 0
+      set tape to _fx_tape(next, 0, 0 - 1)
+      set next to (next * 31 + 17) % 2147483
+      set why to _fx_try(body, tape)
+      set runs to runs + 1
+    end
+  end
+  if length(why) is 0
+    _fx_mark(id, "pass", str(runs) + " inputs")
+    return 0
+  end
+  set best to _fx_slice_list(tape["used"], 0, tape["at"])
+  set budget to 1500
+  set better to 1
+  while better and budget > 0
+    set better to 0
+    # leave out runs of choices, longest first
+    set size to length(best) / 2
+    while size > 0
+      set i to 0
+      while i + size <= length(best) and budget > 0
+        set cut to _fx_join_lists(_fx_slice_list(best, 0, i), _fx_slice_list(best, i + size, length(best)))
+        set budget to budget - 1
+        set trial to _fx_tape(1, cut, length(cut))
+        set now to _fx_try(body, trial)
+        set keep to 0
+        if length(now) > 0
+          set keep to _fx_same_kind(now, why)
+        end
+        if keep
+          set best to cut
+          set tape to trial
+          set why to now
+          set better to 1
+        else
+          set i to i + size
+        end
+      end
+      set size to size / 2
+    end
+    # then make each choice as small as it can be
+    set i to 0
+    while i < length(best) and budget > 0
+      set low to 0
+      set high to best[i]
+      while low < high and budget > 0
+        set middle to low + (high - low) / 2
+        set cut to _fx_copy_list(best)
+        set cut[i] to middle
+        set budget to budget - 1
+        set trial to _fx_tape(1, cut, length(cut))
+        set now to _fx_try(body, trial)
+        set keep to 0
+        if length(now) > 0
+          set keep to _fx_same_kind(now, why)
+        end
+        if keep
+          set best to cut
+          set tape to trial
+          set why to now
+          set high to middle
+          set better to 1
+        else
+          set low to middle + 1
+        end
+      end
+      set i to i + 1
+    end
+    # a shorter list also needs the choices of one item removed after its length
+    set i to 0
+    while i < length(best) and budget > 0
+      set size to 1
+      while size < 4 and budget > 0
+        set j to i + 1
+        while j + size <= length(best) and budget > 0 and best[i] > 0
+          set cut to _fx_join_lists(_fx_slice_list(best, 0, j), _fx_slice_list(best, j + size, length(best)))
+          set cut[i] to best[i] - 1
+          set budget to budget - 1
+          set trial to _fx_tape(1, cut, length(cut))
+          set now to _fx_try(body, trial)
+          set keep to 0
+          if length(now) > 0
+            set keep to _fx_same_kind(now, why)
+          end
+          if keep
+            set best to cut
+            set tape to trial
+            set why to now
+            set better to 1
+          else
+            set j to j + 1
+          end
+        end
+        set size to size + 1
+      end
+      set i to i + 1
+    end
+  end
+  set token to ""
+  set i to 0
+  while i < length(best)
+    if i > 0
+      set token to token + "."
+    end
+    set token to token + str(best[i])
+    set i to i + 1
+  end
+  set with_values to ""
+  set names to tape["names"]
+  set shown to tape["shown"]
+  set i to 0
+  while i < tape["notes"]
+    set with_values to with_values + "\n" + _fx_text(names[i]) + " = " + _fx_text(shown[i])
+    set i to i + 1
+  end
+  if length(token) is 0
+    set token to "0"
+  end
+  _fx_mark(id, "fail", why + with_values + "\nreplay " + token)
+  return 0
+end
+
+# ── exploring models ────────────────────────────────────────────────────
+# Breadth first, so the steps to a broken rule are as few as possible.
+to _fx_explore with first step broken key actions most name
+  set room to 64
+  set states to mklist(room)
+  set texts to mklist(room)
+  set from to mklist(room)
+  set by to mklist(room)
+  set chain to mklist(room)
+  set heads to mklist(4096)
+  set states[0] to first
+  set text to _fx_text(call key(first))
+  set texts[0] to text
+  set from[0] to 0 - 1
+  set count to 1
+  set heads[_fx_hash(text) % 4096] to 1
+  set at to 0
+  set bad to 0 - 1
+  set rule to _fx_text(call broken(first))
+  if length(rule) > 0
+    set bad to 0
+  end
+  set cut to 0
+  while at < count and bad < 0
+    set a to 0
+    while a < length(actions) and bad < 0
+      set next to call step(states[at], a)
+      if next is not 0
+        set text to _fx_text(call key(next))
+        set slot to _fx_hash(text) % 4096
+        set seen to heads[slot]
+        set known to 0
+        while seen > 0 and known is 0
+          set other to _fx_text(texts[seen - 1])
+          if other is text
+            set known to 1
+          end
+          set seen to chain[seen - 1]
+        end
+        if known is 0
+          if count >= most
+            set cut to 1
+          else
+            if count >= room
+              set states to _fx_join_lists(states, mklist(room))
+              set texts to _fx_join_lists(texts, mklist(room))
+              set from to _fx_join_lists(from, mklist(room))
+              set by to _fx_join_lists(by, mklist(room))
+              set chain to _fx_join_lists(chain, mklist(room))
+              set room to room * 2
+            end
+            set states[count] to next
+            set texts[count] to text
+            set from[count] to at
+            set by[count] to a
+            set chain[count] to heads[slot]
+            set count to count + 1
+            set heads[slot] to count
+            set rule to _fx_text(call broken(next))
+            if length(rule) > 0
+              set bad to count - 1
+            end
+          end
+        end
+      end
+      set a to a + 1
+    end
+    set at to at + 1
+  end
+  if bad < 0
+    set verdict to "proved"
+    if cut
+      set verdict to "bounded"
+    end
+    return { "ok": 1, "states": count, "steps": mklist(0), "rule": "", "verdict": verdict, "name": name, "trail": "" }
+  end
+  set n to 0
+  set i to bad
+  while from[i] >= 0
+    set n to n + 1
+    set i to from[i]
+  end
+  set steps to mklist(n)
+  set trail to ""
+  set i to bad
+  while n > 0
+    set n to n - 1
+    set act to _fx_text(actions[by[i]])
+    set steps[n] to act
+    set trail to "\n  " + act + " -> " + _fx_text(texts[i]) + trail
+    set i to from[i]
+  end
+  set trail to "\n  start -> " + _fx_text(texts[i]) + trail
+  return { "ok": 0, "states": count, "steps": steps, "rule": rule, "verdict": "violated", "name": name, "trail": trail }
+end
+
+to _fx_must with r
+  if r["ok"] is 0
+    throw "model " + _fx_text(r["name"]) + " breaks \"" + _fx_text(r["rule"]) + "\"" + _fx_text(r["trail"])
+  end
+  return 0
+end
+
+# ── models that must go on ──────────────────────────────────────────────
+# A model that says `ends when …` or `eventually …`. Besides the states it keeps where every
+# action leads: to_[state * actions + action] is the next state, -1 for an action that cannot
+# run there, -2 for a state there was no room for. unsure: 1 for a `maybe action`.
+#
+# Something that must happen eventually fails when a run can go on for ever without it, or
+# stop before it. Such a run stays in a part of the states that it can go round in, and it is
+# a run that counts only when every action that is always possible there also happens there
+# (a `maybe action` does not have to). Looking at the largest such parts is enough.
+to _fx_explore_on with first step broken key actions unsure most name wish wishes
+  set n to length(actions)
+  set room to 64
+  set states to mklist(room)
+  set texts to mklist(room)
+  set from to mklist(room)
+  set by to mklist(room)
+  set chain to mklist(room)
+  set to_ to mklist(room * n)
+  set heads to mklist(4096)
+  set states[0] to first
+  set text to _fx_text(call key(first))
+  set texts[0] to text
+  set from[0] to 0 - 1
+  set count to 1
+  set heads[_fx_hash(text) % 4096] to 1
+  set at to 0
+  set bad to 0 - 1
+  set stuck to 0
+  set rule to _fx_text(call broken(first))
+  if length(rule) > 0
+    set bad to 0
+  end
+  set cut to 0
+  while at < count and bad < 0
+    set a to 0
+    set can to 0
+    while a < n and bad < 0
+      set next to call step(states[at], a)
+      set goes to 0 - 1
+      if next is not 0
+        set can to 1
+        set text to _fx_text(call key(next))
+        set slot to _fx_hash(text) % 4096
+        set seen to heads[slot]
+        while seen > 0 and goes < 0
+          set other to _fx_text(texts[seen - 1])
+          if other is text
+            set goes to seen - 1
+          end
+          set seen to chain[seen - 1]
+        end
+        if goes < 0
+          if count >= most
+            set cut to 1
+            set goes to 0 - 2
+          else
+            if count >= room
+              set states to _fx_join_lists(states, mklist(room))
+              set texts to _fx_join_lists(texts, mklist(room))
+              set from to _fx_join_lists(from, mklist(room))
+              set by to _fx_join_lists(by, mklist(room))
+              set chain to _fx_join_lists(chain, mklist(room))
+              set to_ to _fx_join_lists(to_, mklist(room * n))
+              set room to room * 2
+            end
+            set states[count] to next
+            set texts[count] to text
+            set from[count] to at
+            set by[count] to a
+            set chain[count] to heads[slot]
+            set goes to count
+            set count to count + 1
+            set heads[slot] to count
+            set rule to _fx_text(call broken(next))
+            if length(rule) > 0
+              set bad to count - 1
+            end
+          end
+        end
+      end
+      set to_[at * n + a] to goes
+      set a to a + 1
+    end
+    if bad < 0 and can is 0 and length(_fx_text(wishes[0])) > 0
+      if (call wish(states[at], 0)) is 0
+        set bad to at
+        set stuck to 1
+        set rule to "stuck"
+      end
+    end
+    set at to at + 1
+  end
+  set after_ to []
+  set round_ to []
+  set w to 1
+  while w < length(wishes) and bad < 0
+    set found to _fx_never_comes(states, to_, count, n, unsure, wish, w)
+    if length(found) > 0
+      set bad to found[0]
+      set after_ to found[1]
+      set round_ to found[2]
+      set rule to _fx_text(wishes[w])
+      set stuck to 2
+    end
+    set w to w + 1
+  end
+  if bad < 0
+    set verdict to "proved"
+    if cut
+      set verdict to "bounded"
+    end
+    return { "ok": 1, "states": count, "steps": mklist(0), "rule": "", "verdict": verdict, "name": name, "trail": "", "stuck": 0 }
+  end
+  # the way there, then on to where it goes round, then once round
+  set way to []
+  set i to bad
+  while from[i] >= 0
+    set way to _fx_join_lists([[by[i], i]], way)
+    set i to from[i]
+  end
+  set trail to "\n  start -> " + _fx_text(texts[i])
+  set way to _fx_join_lists(way, after_)
+  set steps to mklist(length(way) + length(round_))
+  set i to 0
+  while i < length(way) + length(round_)
+    if i < length(way)
+      set x to way[i]
+    else
+      if i is length(way)
+        set trail to trail + "\n  and from there round and round:"
+      end
+      set x to round_[i - length(way)]
+    end
+    set act to _fx_text(actions[x[0]])
+    set steps[i] to act
+    set trail to trail + "\n  " + act + " -> " + _fx_text(texts[x[1]])
+    set i to i + 1
+  end
+  if stuck is 2 and length(round_) is 0
+    set trail to trail + "\n  and from there nothing has to happen any more"
+  end
+  return { "ok": 0, "states": count, "steps": steps, "rule": rule, "verdict": "violated", "name": name, "trail": trail, "stuck": stuck }
+end
+to _fx_must_on with r
+  if r["ok"] is 0
+    set who to "model " + _fx_text(r["name"])
+    if r["stuck"] is 0
+      throw who + " breaks \"" + _fx_text(r["rule"]) + "\"" + _fx_text(r["trail"])
+    end
+    if r["stuck"] is 1
+      throw who + " can get stuck: no action is possible, and it may not end there" + _fx_text(r["trail"])
+    end
+    throw who + " does not always get to \"" + _fx_text(r["rule"]) + "\"" + _fx_text(r["trail"])
+  end
+  return 0
+end
+
+# A run in which wish number w never comes true although it should: [the state from which on
+# it should, the way to where the run stays, once round there], both as [action, state].
+to _fx_never_comes with states to_ count n unsure wish w
+  # the states where it did not happen yet, as far as a run that waits for it can reach them
+  set open_ to mklist(count)
+  set back to mklist(count)
+  set with_ to mklist(count)
+  set line_ to mklist(count)
+  set many to 0
+  set i to 0
+  while i < count
+    if (call wish(states[i], w * 2 - 1)) is 0
+      set open_[i] to 1
+      set due to call wish(states[i], w * 2)
+      if due is 1 or (due is 2 and i is 0)
+        set open_[i] to 2
+        set back[i] to 0 - 1
+        set line_[many] to i
+        set many to many + 1
+      end
+    end
+    set i to i + 1
+  end
+  set at to 0
+  while at < many
+    set v to line_[at]
+    set a to 0
+    while a < n
+      set t to to_[v * n + a]
+      if t >= 0
+        if open_[t] is 1
+          set open_[t] to 2
+          set back[t] to v
+          set with_[t] to a
+          set line_[many] to t
+          set many to many + 1
+        end
+      end
+      set a to a + 1
+    end
+    set at to at + 1
+  end
+  # parts a run can go round in (Tarjan)
+  set part to mklist(count)
+  set index to mklist(count)
+  set low to mklist(count)
+  set stack to mklist(many + 1)
+  set deep to 0
+  set calls to mklist(many + 1)
+  set ways to mklist(many + 1)
+  set number to 0
+  set parts to 0
+  set at to 0
+  while at < many
+    if index[line_[at]] is 0
+      set d to 1
+      set calls[0] to line_[at]
+      set ways[0] to 0
+      while d > 0
+        set v to calls[d - 1]
+        if ways[d - 1] is 0
+          set number to number + 1
+          set index[v] to number
+          set low[v] to number
+          set stack[deep] to v
+          set deep to deep + 1
+        end
+        if ways[d - 1] < n
+          set t to to_[v * n + ways[d - 1]]
+          set ways[d - 1] to ways[d - 1] + 1
+          if t >= 0
+            if open_[t] is 2
+              if index[t] is 0
+                set calls[d] to t
+                set ways[d] to 0
+                set d to d + 1
+              else
+                if part[t] is 0 and index[t] < low[v]
+                  set low[v] to index[t]
+                end
+              end
+            end
+          end
+        else
+          if low[v] is index[v]
+            set parts to parts + 1
+            set t to 0 - 1
+            while t is not v
+              set deep to deep - 1
+              set t to stack[deep]
+              set part[t] to parts
+            end
+          end
+          set d to d - 1
+          if d > 0
+            set t to calls[d - 1]
+            if low[v] < low[t]
+              set low[t] to low[v]
+            end
+          end
+        end
+      end
+    end
+    set at to at + 1
+  end
+  # does every action that has to happen there do so, or is it impossible at times?
+  set fine to mklist((parts + 1) * n)
+  set at to 0
+  while at < many
+    set v to line_[at]
+    set a to 0
+    while a < n
+      if unsure[a] or _fx_stays(to_, n, part, v, a)
+        set fine[part[v] * n + a] to 1
+      end
+      set a to a + 1
+    end
+    set at to at + 1
+  end
+  set at to 0
+  while at < many
+    set v to line_[at]
+    set all_ to 1
+    set a to 0
+    while a < n
+      if fine[part[v] * n + a] is 0
+        set all_ to 0
+      end
+      set a to a + 1
+    end
+    if all_
+      set way to []
+      set i to v
+      while back[i] >= 0
+        set way to _fx_join_lists([[with_[i], i]], way)
+        set i to back[i]
+      end
+      return [i, way, _fx_once_round(to_, n, unsure, part, v, count)]
+    end
+    set at to at + 1
+  end
+  return []
+end
+# Action a cannot run at v, or leads back into the same part.
+to _fx_stays with to_ n part v a
+  set t to to_[v * n + a]
+  if t < 0
+    return t is 0 - 1
+  end
+  return part[t] is part[v]
+end
+# Once round in the part of v, so that everything that has to happen there does.
+to _fx_once_round with to_ n unsure part v count
+  set way to []
+  set now to v
+  set a to 0
+  while a < n
+    set done to unsure[a] or to_[v * n + a] is 0 - 1
+    set i to 0
+    while i < length(way) and done is 0
+      set x to way[i]
+      set done to x[0] is a or to_[x[1] * n + a] is 0 - 1
+      set i to i + 1
+    end
+    if done is 0
+      set more_ to _fx_way_round(to_, n, part, now, a, 0 - 1, count)
+      if length(more_) > 0
+        set x to more_[length(more_) - 1]
+        set now to x[1]
+        set way to _fx_join_lists(way, more_)
+      end
+      # where it is possible it is taken
+      set t to to_[now * n + a]
+      if t >= 0
+        set way to _fx_join_lists(way, [[a, t]])
+        set now to t
+      end
+    end
+    set a to a + 1
+  end
+  if now is not v
+    set way to _fx_join_lists(way, _fx_way_round(to_, n, part, now, 0, v, count))
+  end
+  return way
+end
+# The shortest way inside a part from v to `goal`, or with goal -1 to where action a stays.
+to _fx_way_round with to_ n part v a goal count
+  set back to mklist(count)
+  set with_ to mklist(count)
+  set line_ to mklist(count)
+  set line_[0] to v
+  set back[v] to 0 - 1
+  set many to 1
+  set at to 0
+  while at < many
+    set u to line_[at]
+    set there to u is goal
+    if goal < 0
+      set there to _fx_stays(to_, n, part, u, a)
+    end
+    if there
+      set way to []
+      while back[u] >= 0
+        set way to _fx_join_lists([[with_[u], u]], way)
+        set u to back[u] - 1
+      end
+      return way
+    end
+    set b to 0
+    while b < n
+      set t to to_[u * n + b]
+      if t >= 0
+        if part[t] is part[v] and back[t] is 0
+          set back[t] to u + 1
+          set with_[t] to b
+          set line_[many] to t
+          set many to many + 1
+        end
+      end
+      set b to b + 1
+    end
+    set at to at + 1
+  end
+  return []
+end
+
+# ── whole lists at once (vector.sdev) ───────────────────────────────────
+# `_lanes` does the work; sdev_lanes in runtime.s says what each number means.
+to _fx_lanes with what n to_ a b k
+  set job to mklist(8)
+  set job[0] to n
+  set job[1] to to_
+  set job[3] to a
+  set job[5] to b
+  set job[7] to k
+  if _lanes(what, job) < 0
+    throw "these lists do not go together"
+  end
+  return 0
+end
+
+# ── gaps ────────────────────────────────────────────────────────────────
+# `todo` was reached: a part of the program that is not written yet.
+to _fx_gap with line note
+  set m to "line " + str(line) + ": this is still to do"
+  if length(_fx_text(note)) > 0
+    set m to m + ": " + _fx_text(note)
+  end
+  throw m
+  return 0
+end
+
+# ── numbers that do not fit: exact, clamped and wrapped ─────────────────
+# A number has 64 bits, on every engine. `ex` fails when an answer does not fit, `cl` stops at
+# the end; `wrapped` needs nothing from here, because plain calculations go round.
+
+# the low 32 bits with their sign, which is what v1 uses for & | << >>
+to _fx_num_low with x
+  set h to _shl(1, 31)
+  return _xor(_low(x), h) - h
+end
+
+# 1 when the answer does not fit. op: 1 +, 2 -, 3 *
+to _fx_num_over with op a b
+  if op is 1
+    if b >= 0
+      return a + b < a
+    end
+    return a + b > a
+  end
+  if op is 2
+    if b >= 0
+      return a - b > a
+    end
+    return a - b < a
+  end
+  if a is 0
+    return 0
+  end
+  if a is 0 - 1
+    return b is 0 - 9223372036854775807 - 1
+  end
+  return a * b / a is not b
+end
+
+to _fx_num_bad with what
+  set m to _fx_text(what)
+  _fx_fail({ "tag": "BadNumber", "why": m }, "BadNumber: " + m)
+  return 0
+end
+to _fx_num_ex_add with a b
+  if _fx_num_over(1, a, b)
+    return _fx_num_bad(str(a) + " + " + str(b) + " does not fit into a number")
+  end
+  return a + b
+end
+to _fx_num_ex_sub with a b
+  if _fx_num_over(2, a, b)
+    return _fx_num_bad(str(a) + " - " + str(b) + " does not fit into a number")
+  end
+  return a - b
+end
+to _fx_num_ex_mul with a b
+  if _fx_num_over(3, a, b)
+    return _fx_num_bad(str(a) + " * " + str(b) + " does not fit into a number")
+  end
+  return a * b
+end
+to _fx_num_ex_div with a b
+  if b is 0
+    return _fx_num_bad(str(a) + " / 0 has no answer")
+  end
+  if b is 0 - 1
+    return _fx_num_ex_sub(0, a)
+  end
+  return a / b
+end
+to _fx_num_ex_mod with a b
+  if b is 0
+    return _fx_num_bad(str(a) + " % 0 has no answer")
+  end
+  return a % b
+end
+to _fx_num_ex_abs with a
+  if a < 0
+    return _fx_num_ex_sub(0, a)
+  end
+  return a
+end
+to _fx_num_ex_sum with xs
+  set r to 0
+  for each x in xs
+    set r to _fx_num_ex_add(r, x)
+  end
+  return r
+end
+to _fx_num_ex_f2i with v
+  set x to fneg(fneg(v))
+  if x < 9223372036854775808.0 and x >= fneg(9223372036854775808.0)
+    return f2i(x)
+  end
+  return _fx_num_bad(_fx_show_float(x) + " does not fit into a number")
+end
+
+to _fx_num_end with down
+  if down
+    return 0 - 9223372036854775807 - 1
+  end
+  return 9223372036854775807
+end
+to _fx_num_cl_add with a b
+  if _fx_num_over(1, a, b)
+    return _fx_num_end(b < 0)
+  end
+  return a + b
+end
+to _fx_num_cl_sub with a b
+  if _fx_num_over(2, a, b)
+    return _fx_num_end(b > 0)
+  end
+  return a - b
+end
+to _fx_num_cl_mul with a b
+  if _fx_num_over(3, a, b)
+    return _fx_num_end((a < 0) is not (b < 0))
+  end
+  return a * b
+end
+to _fx_num_cl_div with a b
+  if b is 0
+    return 0
+  end
+  if b is 0 - 1
+    return _fx_num_cl_sub(0, a)
+  end
+  return a / b
+end
+to _fx_num_cl_abs with a
+  if a < 0
+    return _fx_num_cl_sub(0, a)
+  end
+  return a
+end
+to _fx_num_cl_sum with xs
+  set r to 0
+  for each x in xs
+    set r to _fx_num_cl_add(r, x)
+  end
+  return r
+end
+to _fx_num_cl_f2i with v
+  set x to fneg(fneg(v))
+  if x < 9223372036854775808.0 and x >= fneg(9223372036854775808.0)
+    return f2i(x)
+  end
+  if x > 0.0
+    return 9223372036854775807
+  end
+  if x < 0.0
+    return 0 - 9223372036854775807 - 1
+  end
+  return 0
+end
+
+# A whole number from a text. how: 1 fails when the text holds anything else or does not fit;
+# the others read like `int`, 2 goes round, 3 stops at the end.
+to _fx_num_read with how text
+  set t to _fx_text(text)
+  set n to length(t)
+  set i to 0
+  while i < n and _fx_num_space(t, i)
+    set i to i + 1
+  end
+  set minus to 0
+  if i < n
+    if ord(t, i) is 45
+      set minus to 1
+      set i to i + 1
+    else
+      if ord(t, i) is 43
+        set i to i + 1
+      end
+    end
+  end
+  # counted downwards, because there is one more number below 0 than above
+  set v to 0
+  set over to 0
+  set first to i
+  set going to 1
+  while going
+    set d to 0 - 1
+    if i < n
+      set d to ord(t, i) - 48
+    end
+    if d < 0 or d > 9
+      set going to 0
+    else
+      if v < 0 - 922337203685477580 or (v is 0 - 922337203685477580 and d > 8)
+        set over to 1
+      end
+      set v to v * 10 - d
+      set i to i + 1
+    end
+  end
+  if minus is 0 and v is 0 - 9223372036854775807 - 1
+    set over to 1
+  end
+  if how is 1
+    set some to i > first
+    while i < n and _fx_num_space(t, i)
+      set i to i + 1
+    end
+    if some is 0 or i < n
+      return _fx_num_bad("\"" + t + "\" is not a whole number")
+    end
+    if over
+      return _fx_num_bad("\"" + t + "\" does not fit into a number")
+    end
+  end
+  if how is 3 and over
+    return _fx_num_end(minus)
+  end
+  if minus
+    return v
+  end
+  return 0 - v
+end
+to _fx_num_space with t i
+  if i >= length(_fx_text(t))
+    return 0
+  end
+  set c to ord(_fx_text(t), i)
+  return c is 32 or c is 9 or c is 10 or c is 13
+end

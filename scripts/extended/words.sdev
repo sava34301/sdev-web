@@ -1,0 +1,85 @@
+#!sdev v2
+# The small conveniences: text with values in it, ranges, slices, pipelines.
+set n to 3
+set name to "Ada"
+say f"{name} has {n} apples and {n * 2 + 1} pears"  #= Ada has 3 apples and 7 pears
+say f"{{braces}} {1.5} {true}"                      #= {braces} 1.5 true
+set n += 4
+n -= 1
+n *= 10
+n /= 4
+n %= 8
+say n                                               #= 7
+say sum(1..4)                                       #= 10
+set squares to [i * i for each i in 1..5 if i % 2 is 1]
+say squares                                         #= [1, 9, 25]
+say from x in squares where x > 5 take x + 1 |> sum #= 36
+say "hello"[1..3]                                   #= ell
+say "hello"[..-2]                                   #= hell
+say "hello"[3..]                                    #= lo
+say squares[0..1]                                   #= [1, 9]
+say [1, 2] + [3]                                    #= [1, 2, 3]
+say if n is 5 or more then "big" else "small"       #= big
+say if n is 5 or less then "small" else "big"       #= big
+set double to x => x * 2
+say double(21)                                      #= 42
+set add to (a, b) => a + b
+say add(40, 2)                                      #= 42
+for x in []
+  say x
+else
+  say "nothing there"                               #= nothing there
+end
+for x in [1]
+  say x                                             #= 1
+else
+  say "nothing there"
+end
+set answer to dbg(n + 1) * 2                        #= line 38: n + 1 = 8
+say answer                                          #= 16
+say str(2.0) + " " + str(0.125) + " " + str(-3.5)   #= 2.0 0.125 -3.5
+set words to split("b,a,c", ",")
+for w in words
+  say "<" + w + ">"                                 #= <b> | <a> | <c>
+end
+say "abc" < "abd"                                   #= 1
+say "b" > "abc"                                     #= 1
+
+to first_big with xs: list of number returns maybe number
+  for x in xs
+    if x > 10
+      return Some(x)
+    end
+  end
+  return None
+end
+if first_big([1, 20, 30]) is Some x and x < 25
+  say "found " + str(x)                             #= found 20
+end
+say first_big([1]) is None                          #= 1
+say first_big([1]) ?? -1                            #= -1
+say first_big([1]) otherwise 5                      #= 5
+set Some big to first_big([50]) else throw "none"
+say big                                             #= 50
+
+to next_big with xs: list of number returns maybe number
+  set x to first_big(xs)?
+  return Some(x + 1)
+end
+say next_big([11])                                  #= Some(12)
+say next_big([1])                                   #= None
+
+to countdown with left: list of number returns maybe number
+  if left[0] is 0
+    return None
+  end
+  set left[0] to left[0] - 1
+  return Some(left[0])
+end
+set box to [3]
+while countdown(box) is Some k
+  if k is 1
+    continue
+  end
+  say k                                             #= 2 | 0
+end

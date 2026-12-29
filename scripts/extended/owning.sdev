@@ -1,0 +1,50 @@
+#!sdev v2
+# Values that are handed on, lent or used up exactly once.
+once record Conn
+  id is number
+end
+to open_conn with id: number returns Conn
+  say "open " + str(id)
+  return Conn(id)
+end
+to close with own c: Conn
+  say "close " + str(c.id)
+  discard(move c)
+end
+to ping with view c: Conn returns text
+  return "pong " + str(c.id)
+end
+to longest with view a: list of number, view b: list of number returns view list of number
+  if length(a) > length(b)
+    return a
+  end
+  return b
+end
+to talk with id: number returns text
+  set c to open_conn(id)
+  defer close(move c)
+  return ping(view c)
+end
+say talk(1)               #= open 1 | close 1 | pong 1
+to hand_over with id: number
+  set c to open_conn(id)
+  set d to move c
+  if id > 5
+    say "big"
+    close(move d)
+  else
+    close(move d)
+  end
+end
+hand_over(2)              #= open 2 | close 2
+hand_over(6)              #= open 6 | big | close 6
+say length(longest([1], [2, 3]))   #= 2
+to look returns number
+  set xs to [1, 2]
+  set v to view xs
+  set n to length(v)
+  set xs[0] to 5
+  set v to view xs
+  return n + v[0]
+end
+say look()                #= 7

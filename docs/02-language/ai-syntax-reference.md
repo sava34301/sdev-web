@@ -103,6 +103,23 @@ try {
 
 This prints `caught: cannot divide by zero` and then `done`.
 
+## Records, tests, tasks and the rest
+
+`record`, `choice`, `match`, traits, declared failures, layers, `test` blocks, `together`, channels
+and models are there too, with `{ }` for their blocks:
+
+```sdev
+!#ai
+record Point { x: number }
+f far(p: Point) returns truth {
+  r p.x > 100
+}
+p(far(Point(5)))
+```
+
+See [Records, Tests & Tasks in v1 and `!#ai`](records-in-v1-and-ai.md). Such a file is compiled, so
+it runs with `sdev run` and in the browser, but not in `sdev-interpreter.py`.
+
 ## Common mistakes
 
 - **Forgetting `!#ai`.** Without the first line the file is read as canonical sdev, and `v x = 5` will not mean anything.

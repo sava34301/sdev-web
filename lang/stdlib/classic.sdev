@@ -1,0 +1,999 @@
+// v1's functions for classic programs that use records, tasks, tests and the rest of the
+// extended syntax. Such a program is compiled (see lang/stdlib/v2/classic.sdev), so v1's
+// interpreter and its built-in functions are not there; these take their place and do the
+// same. A program gets only the ones it uses.
+//
+// Inside this file a name always means the function here, never one of the program's own.
+// `_fx_dy_…` are the functions of lang/stdlib/v2/classic.sdev. After a change run
+// `node scripts/embed-extended.mjs`; `npm run test:classic` compares each with v1.
+
+// ── output ──────────────────────────────────────────────────────────────
+conjure speak(*values) :: _fx_dy_say(_fx_dy_weave(values, " ")) ;;
+conjure say(*values) :: _fx_dy_say(_fx_dy_weave(values, " ")) ;;
+conjure print(*values) :: _fx_dy_say(_fx_dy_weave(values, " ")) ;;
+conjure println(*values) :: _fx_dy_say(_fx_dy_weave(values, " ")) ;;
+conjure whisper(*values) :: _fx_dy_say(_fx_dy_weave(values, "")) ;;
+conjure shout(*values) :: _fx_dy_say(_fx_dy_cased(_fx_dy_weave(values, " "), 3)) ;;
+
+// ── kinds ───────────────────────────────────────────────────────────────
+conjure essence(v) returns text :: yield _fx_dy_essence(v) ;;
+conjure gettype(v) returns text :: yield _fx_dy_kind(v) == 10 ~ "class" : _fx_dy_essence(v) ;;
+conjure typeof(v) returns text :: yield _fx_dy_kind(v) == 10 ~ "class" : _fx_dy_essence(v) ;;
+conjure isNum(v) returns truth :: yield _fx_dy_is_number(v) ;;
+conjure isText(v) returns truth :: yield _fx_dy_kind(v) == 4 ;;
+conjure isList(v) returns truth :: yield _fx_dy_is_list(v) ;;
+conjure isTome(v) returns truth :: yield _fx_dy_kind(v) >= 7 ;;
+conjure isTruth(v) returns truth :: yield _fx_dy_kind(v) == 2 ;;
+conjure isVoid(v) returns truth :: yield _fx_dy_kind(v) == 0 ;;
+conjure isFunc(v) returns truth :: yield _fx_dy_kind(v) == 8 ;;
+conjure str(v) returns text :: yield _fx_dy_show(v) ;;
+conjure morph(v, type: text) ::
+  ponder type == "text" :: yield _fx_dy_show(v) ;;
+  ponder type == "truth" :: yield _fx_dy_true(v) ;;
+  ponder type != "number" :: _fx_dy_stop("Unknown type: " + type) ;;
+  ponder _fx_dy_is_number(v) :: yield v ;;
+  ponder _fx_dy_kind(v) != 4 :: _fx_dy_stop("Cannot morph to number") ;;
+  forge n be _fx_dy_read(v, 0)
+  ponder n is void :: _fx_dy_stop("Cannot morph '" + v + "' to number") ;;
+  yield n
+;;
+conjure int(v) ::
+  forge n be v
+  ponder _fx_dy_kind(v) == 4 :: n be _fx_dy_starts(lower(trim(v)), "0x") ~ _fx_dy_radix(v, 16, 0) : _fx_dy_radix(v, 10, 0) ;;
+  ponder _fx_dy_kind(v) == 2 :: n be v ~ 1 : 0 ;;
+  ponder v is void :: yield 0 ;;
+  ponder isnt _fx_dy_is_number(n) :: _fx_dy_stop("Cannot convert to integer: " + v) ;;
+  yield n < 0 ~ elevate(n) : ground(n)
+;;
+conjure num(v) ::
+  ponder _fx_dy_is_number(v) :: yield v ;;
+  ponder _fx_dy_kind(v) == 2 :: yield v ~ 1 : 0 ;;
+  ponder v is void :: yield 0 ;;
+  forge n be void
+  ponder _fx_dy_kind(v) == 4 :: n be trim(v) == "" ~ 0 : _fx_dy_read(v, 1) ;;
+  ponder n is void :: _fx_dy_stop("Cannot convert to number: " + v) ;;
+  yield n
+;;
+conjure parseNum(s: text, base be 0) ::
+  forge n be base == 0 ~ _fx_dy_read(s, 0) : _fx_dy_radix(s, base, 0)
+  ponder n is void :: _fx_dy_stop("Cannot parse '" + s + "' as number") ;;
+  yield n
+;;
+
+// ── how much is in it ───────────────────────────────────────────────────
+conjure measure(v) ::
+  forge k be _fx_dy_kind(v)
+  ponder k == 4 :: yield _fx_dy_units(v) ;;
+  ponder k == 5 either k == 6 :: yield _fx_dy_size(v) ;;
+  ponder k == 7 either k == 9 :: yield measure(inscriptions(v)) ;;
+  _fx_dy_stop("measure() argument must be string, list, or dict")
+;;
+conjure len(v) :: yield measure(v) ;;
+conjure length(v) :: yield measure(v) ;;
+
+// ── texts ───────────────────────────────────────────────────────────────
+conjure upper(s: text) returns text :: yield _fx_dy_cased(contains(s, "ß") ~ weave(shatter(s, "ß"), "SS") : s, 3) ;;
+conjure lower(s: text) returns text :: yield _fx_dy_cased(s, 4) ;;
+conjure trim(s: text) returns text :: yield trimLeft(trimRight(s)) ;;
+conjure trimLeft(s: text) returns text ::
+  forge i be 0
+  forge n be measure(s)
+  cycle i < n also blank(_fx_dy_code(s, i)) :: i be i + 1 ;;
+  yield _fx_dy_piece(s, i, n)
+;;
+conjure trimRight(s: text) returns text ::
+  forge n be measure(s)
+  cycle n > 0 also blank(_fx_dy_code(s, n - 1)) :: n be n - 1 ;;
+  yield _fx_dy_piece(s, 0, n)
+;;
+conjure blank(c: number) returns truth :: yield c == 32 either (c >= 9 also c <= 13) either c == 160 either c == 65279 either c == 8232 either c == 8233 either c == 12288 either (c >= 8192 also c <= 8202) either c == 5760 either c == 8239 either c == 8287 ;;
+conjure contains(v, x) returns truth ::
+  forge k be _fx_dy_kind(v)
+  ponder k == 5 either k == 6 :: yield indexOf(v, x) >= 0 ;;
+  ponder k == 7 either k == 9 :: yield _fx_dy_has_key(v, "" + x) ;;
+  ponder k != 4 either _fx_dy_kind(x) != 4 :: _fx_dy_stop("First argument must be text, list, or tome") ;;
+  yield indexOf(v, x) >= 0
+;;
+conjure indexOf(v, x) ::
+  ponder _fx_dy_is_list(v) ::
+    forge i be 0
+    forge n be _fx_dy_size(v)
+    forge want be _fx_dy_json(x)
+    cycle i < n ::
+      ponder _fx_dy_json(_fx_dy_at(v, i)) == want :: yield i ;;
+      i be i + 1
+    ;;
+    yield -1
+  ;;
+  ponder _fx_dy_kind(v) != 4 either _fx_dy_kind(x) != 4 :: _fx_dy_stop("First argument must be text or list") ;;
+  yield _fx_dy_find(v, x, 0)
+;;
+conjure locate(v, x) :: yield indexOf(v, x) ;;
+conjure position(xs, x) ::
+  forge i be 0
+  iterate one through _fx_dy_must_list(xs) ::
+    ponder one is x :: yield i ;;
+    i be i + 1
+  ;;
+  yield -1
+;;
+conjure lastIndexOf(v, x) ::
+  ponder _fx_dy_is_list(v) ::
+    forge i be _fx_dy_size(v) - 1
+    forge want be _fx_dy_json(x)
+    cycle i >= 0 ::
+      ponder _fx_dy_json(_fx_dy_at(v, i)) == want :: yield i ;;
+      i be i - 1
+    ;;
+    yield -1
+  ;;
+  ponder _fx_dy_kind(v) != 4 either _fx_dy_kind(x) != 4 :: _fx_dy_stop("First argument must be text or list") ;;
+  forge last be -1
+  forge at be _fx_dy_find(v, x, 0)
+  cycle at >= 0 also at != last ::
+    last be at
+    at be _fx_dy_find(v, x, at + 1)
+  ;;
+  yield last
+;;
+conjure find_from(s: text, x: text, from_ be 0) :: yield _fx_dy_find(s, x, from_) ;;
+conjure find_last(s: text, x: text) :: yield lastIndexOf(s, x) ;;
+conjure replace(s: text, a: text, b: text) returns text :: yield weave(shatter(s, a), b) ;;
+conjure shatter(s: text, sep: text) :: yield _fx_dy_shatter(s, sep) ;;
+conjure weave(xs, sep: text) returns text :: yield _fx_dy_weave(_fx_dy_must_list(xs), sep) ;;
+conjure startswith(s: text, x: text) returns truth :: yield _fx_dy_starts(s, x) ;;
+conjure starts(s: text, x: text) returns truth :: yield _fx_dy_starts(s, x) ;;
+conjure endswith(s: text, x: text) returns truth :: yield _fx_dy_ends(s, x) ;;
+conjure ends(s: text, x: text) returns truth :: yield _fx_dy_ends(s, x) ;;
+conjure repeat(s: text, n) returns text :: yield _fx_dy_repeat(s, greatest(0, ground(n))) ;;
+conjure padleft(s: text, width, pad be " ") returns text :: yield padding(number_of(width) - measure(s), _fx_dy_plain_text(pad)) + s ;;
+conjure padright(s: text, width, pad be " ") returns text :: yield s + padding(number_of(width) - measure(s), _fx_dy_plain_text(pad)) ;;
+conjure padLeft(s: text, width, pad be " ") returns text :: yield padding(number_of(width) - measure(s), _fx_dy_plain_text(pad)) + s ;;
+conjure padRight(s: text, width, pad be " ") returns text :: yield s + padding(number_of(width) - measure(s), _fx_dy_plain_text(pad)) ;;
+conjure padding(n, pad: text) returns text ::
+  ponder n <= 0 either pad == "" :: yield "" ;;
+  yield _fx_dy_piece(_fx_dy_repeat(pad, elevate(n / measure(pad))), 0, ground(n))
+;;
+conjure center(s: text, width, pad be " ") returns text ::
+  forge total be number_of(width) - measure(s)
+  ponder total <= 0 :: yield s ;;
+  forge left be ground(total / 2)
+  yield _fx_dy_repeat(_fx_dy_plain_text(pad), left) + s + _fx_dy_repeat(_fx_dy_plain_text(pad), elevate(total - left))
+;;
+conjure charAt(s: text, i) returns text ::
+  forge at be i < 0 ~ measure(s) + i : i
+  yield at < 0 either at >= measure(s) ~ "" : _fx_dy_piece(s, at, at + 1)
+;;
+conjure char_at(s: text, i) returns text :: yield i < 0 either i >= measure(s) ~ "" : _fx_dy_piece(s, i, i + 1) ;;
+conjure code_at(s: text, i) ::
+  forge c be _fx_dy_code(s, i)
+  ponder c >= 55296 also c < 56320 :: yield 65536 + (c - 55296) * 1024 + _fx_dy_code(s, i + 1) - 56320 ;;
+  yield c
+;;
+conjure ord(s: text, i be 0) ::
+  ponder s == "" :: _fx_dy_stop("Argument must be a non-empty string") ;;
+  forge c be _fx_dy_code(s, i)
+  yield c < 0 ~ 0 : c
+;;
+conjure chr(n: number) returns text :: yield _fx_dy_chr(n) ;;
+conjure chars(s: text) :: yield _fx_dy_iter(s) ;;
+conjure lines(s: text) :: yield each(shatter(s, "\n"), l -> _fx_dy_ends(l, "\r") ~ _fx_dy_piece(l, 0, measure(l) - 1) : l) ;;
+conjure unlines(xs) returns text :: yield weave(xs, "\n") ;;
+conjure words(s: text) ::
+  forge out be []
+  forge from_ be -1
+  forge i be 0
+  forge n be measure(s)
+  cycle i < n ::
+    ponder blank(_fx_dy_code(s, i)) ::
+      ponder from_ >= 0 :: gather(out, _fx_dy_piece(s, from_, i)) ;;
+      from_ be -1
+    ;; otherwise ponder from_ < 0 ::
+      from_ be i
+    ;;
+    i be i + 1
+  ;;
+  ponder from_ >= 0 :: gather(out, _fx_dy_piece(s, from_, n)) ;;
+  yield out
+;;
+conjure format(template: text, *values) returns text ::
+  forge out be ""
+  forge next be 0
+  forge i be 0
+  forge n be measure(template)
+  cycle i < n ::
+    forge close be charAt(template, i) == "{" ~ _fx_dy_find(template, "}", i) : -1
+    forge inside be close > i ~ _fx_dy_piece(template, i + 1, close) : "x"
+    ponder close > i also (inside == "" either isDigit(inside)) ::
+      forge at be next
+      ponder inside == "" :: next be next + 1 ;; otherwise :: at be _fx_dy_read(inside, 1) ;;
+      ponder at < measure(values) :: out be out + values[at] ;;
+      i be close + 1
+    ;; otherwise ::
+      out be out + _fx_dy_piece(template, i, i + 1)
+      i be i + 1
+    ;;
+  ;;
+  yield out
+;;
+conjure capitalize(s: text) returns text :: yield _fx_dy_cased(s, 1) ;;
+conjure title(s: text) returns text :: yield _fx_dy_cased(s, 2) ;;
+conjure isUpper(s: text) returns truth :: yield s != "" also s == upper(s) also s != lower(s) ;;
+conjure isLower(s: text) returns truth :: yield s != "" also s == lower(s) also s != upper(s) ;;
+conjure only(s: text, digits: truth, letters: truth) returns truth ::
+  ponder s == "" :: yield nope ;;
+  forge i be 0
+  forge n be measure(s)
+  cycle i < n ::
+    forge c be _fx_dy_code(s, i)
+    ponder isnt ((digits also c >= 48 also c <= 57) either (letters also ((c >= 65 also c <= 90) either (c >= 97 also c <= 122)))) :: yield nope ;;
+    i be i + 1
+  ;;
+  yield yep
+;;
+conjure isDigit(s: text) returns truth :: yield only(s, yep, nope) ;;
+conjure is_digit(s: text) returns truth :: yield only(s, yep, nope) ;;
+conjure isAlpha(s: text) returns truth :: yield only(s, nope, yep) ;;
+conjure isAlphaNum(s: text) returns truth :: yield only(s, yep, yep) ;;
+conjure isSpace(s: text) returns truth :: yield s != "" also trim(s) == "" ;;
+conjure is_space(s: text) returns truth :: yield s != "" also trim(s) == "" ;;
+conjure quote_text(s: text) returns text :: yield _fx_dy_json(s) ;;
+conjure base64encode(s: text) returns text ::
+  forge abc be "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+  forge out be ""
+  forge i be 0
+  forge n be measure(s)
+  cycle i < n ::
+    forge a be byte_at(s, i)
+    forge b be i + 1 < n ~ byte_at(s, i + 1) : 0
+    forge c be i + 2 < n ~ byte_at(s, i + 2) : 0
+    forge w be a * 65536 + b * 256 + c
+    out be out + charAt(abc, w \ 262144) + charAt(abc, w \ 4096 % 64) + (i + 1 < n ~ charAt(abc, w \ 64 % 64) : "=") + (i + 2 < n ~ charAt(abc, w % 64) : "=")
+    i be i + 3
+  ;;
+  yield out
+;;
+conjure byte_at(s: text, i) ::
+  forge c be _fx_dy_code(s, i)
+  ponder c > 255 :: _fx_dy_stop("base64encode() takes letters up to \xFF") ;;
+  yield c
+;;
+conjure base64decode(s: text) returns text ::
+  forge abc be "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+  forge out be ""
+  forge bits be 0
+  forge have be 0
+  iterate c through weave(words(s), "") ::
+    ponder c == "=" :: skip ;;
+    forge v be indexOf(abc, c)
+    ponder v < 0 :: _fx_dy_stop("Invalid base64 string") ;;
+    bits be bits * 64 + v
+    have be have + 6
+    ponder have >= 8 ::
+      have be have - 8
+      out be out + _fx_dy_chr(bits \ 2 ^ have)
+      bits be bits % 2 ^ have
+    ;;
+  ;;
+  yield out
+;;
+conjure hash(v) ::
+  forge s be _fx_dy_show(v)
+  forge h be 0
+  forge i be 0
+  forge n be measure(s)
+  cycle i < n ::
+    h be _fx_dy_bits((h * 32) - h + _fx_dy_code(s, i), 0, 2)
+    i be i + 1
+  ;;
+  yield h
+;;
+
+// ── numbers ─────────────────────────────────────────────────────────────
+conjure number_of(v) ::
+  ponder isnt _fx_dy_is_number(v) :: _fx_dy_stop("Expected number, got " + _fx_dy_essence(v)) ;;
+  yield v
+;;
+conjure magnitude(n) :: yield number_of(n) < 0 ~ -n : n ;;
+conjure abs(n) :: yield number_of(n) < 0 ~ -n : n ;;
+conjure ground(n) :: yield _fx_dy_math(7, n) ;;
+conjure floor(n) :: yield _fx_dy_math(7, n) ;;
+conjure elevate(n) :: yield _fx_dy_math(8, n) ;;
+conjure ceil(n) :: yield _fx_dy_math(8, n) ;;
+conjure nearby(n) :: yield _fx_dy_math(9, n) ;;
+conjure round(n) :: yield _fx_dy_math(9, n) ;;
+conjure root(n) :: yield _fx_dy_math(6, n) ;;
+conjure sqrt(n) :: yield _fx_dy_math(6, n) ;;
+conjure sin(n) :: yield _fx_dy_math(1, n) ;;
+conjure cos(n) :: yield _fx_dy_math(2, n) ;;
+conjure tan(n) :: yield _fx_dy_math(3, n) ;;
+conjure log(n) :: yield _fx_dy_math(4, n) ;;
+conjure exp(n) :: yield _fx_dy_math(5, n) ;;
+conjure asin(n) :: yield _fx_dy_math(10, n) ;;
+conjure acos(n) :: yield PI / 2 - _fx_dy_math(10, n) ;;
+conjure atan(n) :: yield _fx_dy_math(11, n) ;;
+conjure atan2(y, x) ::
+  ponder x > 0 :: yield _fx_dy_math(11, y / x) ;;
+  ponder x < 0 :: yield _fx_dy_math(11, y / x) + (y < 0 ~ -PI : PI) ;;
+  yield y == 0 ~ 0 : y > 0 ~ PI / 2 : -PI / 2
+;;
+conjure sinh(n) :: yield (exp(n) - exp(-n)) / 2 ;;
+conjure cosh(n) :: yield (exp(n) + exp(-n)) / 2 ;;
+conjure tanh(n) :: yield n > 20 ~ 1 : n < -20 ~ -1 : (exp(n) - exp(-n)) / (exp(n) + exp(-n)) ;;
+conjure log10(n) :: yield near(log(n) / 2.302585092994046) ;;
+conjure log2(n) :: yield near(log(n) / 0.6931471805599453) ;;
+conjure near(n) ::
+  forge r be nearby(n)
+  yield magnitude(n - r) < 0.00000000000001 * greatest(1, magnitude(r)) ~ r : n
+;;
+conjure pow(a, b) :: yield number_of(a) ^ number_of(b) ;;
+conjure sign(n) :: yield number_of(n) > 0 ~ 1 : n < 0 ~ -1 : 0 ;;
+conjure best(values, up: truth) ::
+  ponder measure(values) == 0 :: _fx_dy_stop((up ~ "max" : "min") + "() takes at least 1 argument") ;;
+  forge xs be measure(values) == 1 also _fx_dy_is_list(values[0]) ~ values[0] : values
+  forge out be up ~ -INFINITY : INFINITY
+  iterate x through xs ::
+    ponder number_of(x) != x :: yield NAN ;;
+    ponder up ~ x > out : x < out :: out be x ;;
+  ;;
+  yield out
+;;
+conjure least(*values) :: yield best(values, nope) ;;
+conjure min(*values) :: yield best(values, nope) ;;
+conjure greatest(*values) :: yield best(values, yep) ;;
+conjure max(*values) :: yield best(values, yep) ;;
+conjure clamp(n, low, high) :: yield least(greatest(number_of(n), number_of(low)), number_of(high)) ;;
+conjure constrain(n, low, high) :: yield least(greatest(number_of(n), number_of(low)), number_of(high)) ;;
+conjure lerp(a, b, t) :: yield number_of(a) + (number_of(b) - a) * number_of(t) ;;
+conjure mapRange(v, a, b, c, d) :: yield number_of(c) + (number_of(v) - number_of(a)) * (number_of(d) - c) / (number_of(b) - a) ;;
+conjure dist(a, b, c, d) :: yield root((number_of(c) - number_of(a)) ^ 2 + (number_of(d) - number_of(b)) ^ 2) ;;
+conjure radians(n) :: yield number_of(n) * (PI / 180) ;;
+conjure degrees(n) :: yield number_of(n) * (180 / PI) ;;
+conjure chaos() :: yield _fx_dy_random() ;;
+conjure random() :: yield _fx_dy_random() ;;
+conjure randint(a, b) :: yield ground(_fx_dy_random() * (ground(b) - elevate(a) + 1)) + elevate(a) ;;
+conjure pick(xs) :: yield measure(_fx_dy_must_list(xs)) == 0 ~ void : xs[ground(_fx_dy_random() * measure(xs))] ;;
+conjure shuffle(xs) ::
+  forge out be portion(_fx_dy_must_list(xs), 0)
+  forge i be measure(out) - 1
+  cycle i > 0 ::
+    forge j be ground(_fx_dy_random() * (i + 1))
+    forge keep be out[i]
+    out[i] be out[j]
+    out[j] be keep
+    i be i - 1
+  ;;
+  yield out
+;;
+conjure digits_of(n, base) returns text ::
+  forge left be magnitude(int(n))
+  forge out be ""
+  cycle left > 0 either out == "" ::
+    out be charAt("0123456789abcdefghijklmnopqrstuvwxyz", left % base) + out
+    left be ground(left / base)
+  ;;
+  yield out
+;;
+conjure hex(n) returns text :: yield "0x" + (number_of(n) <= -1 ~ "-" : "") + upper(digits_of(n, 16)) ;;
+conjure oct(n) returns text :: yield "0o" + (number_of(n) <= -1 ~ "-" : "") + digits_of(n, 8) ;;
+conjure bin(n) returns text :: yield "0b" + digits_of(int(number_of(n)) % 4294967296, 2) ;;
+conjure toFixed(n, digits: number) returns text :: yield _fx_dy_fixed(number_of(n), digits) ;;
+conjure toPrecision(n, digits: number) returns text ::
+  ponder number_of(n) == 0 :: yield _fx_dy_fixed(0, digits - 1) ;;
+  forge e be ground(log10(magnitude(n)))
+  ponder magnitude(n) >= 10 ^ (e + 1) :: e be e + 1 ;;
+  ponder magnitude(n) < 10 ^ e :: e be e - 1 ;;
+  ponder e < -6 either e >= digits ::
+    forge m be _fx_dy_fixed(n / 10 ^ e, digits - 1)
+    ponder magnitude(_fx_dy_read(m, 1)) >= 10 :: e be e + 1; m be _fx_dy_fixed(n / 10 ^ e, digits - 1) ;;
+    yield m + "e" + (e < 0 ~ "-" : "+") + magnitude(e)
+  ;;
+  forge out be _fx_dy_fixed(n, digits - 1 - e)
+  ponder e >= 0 also magnitude(_fx_dy_read(out, 1)) >= 10 ^ (e + 1) also digits - 2 - e >= 0 :: yield _fx_dy_fixed(n, digits - 2 - e) ;;
+  yield out
+;;
+conjure isNaN(v) returns truth :: yield _fx_dy_is_number(v) also isnt (v == v) ;;
+conjure isFinite(v) returns truth :: yield _fx_dy_is_number(v) also isnt _fx_dy_odd_one(v) ;;
+conjure isInteger(v) returns truth :: yield _fx_dy_is_number(v) also isnt _fx_dy_odd_one(v) also ground(v) == v ;;
+conjure bitAnd(a, b) :: yield a & b ;;
+conjure bitOr(a, b) :: yield a | b ;;
+conjure bitXor(a, b) :: yield _fx_dy_bits(a, b, 3) ;;
+conjure bitNot(a) :: yield _fx_dy_bits(a, -1, 3) ;;
+conjure bitShiftLeft(a, b) :: yield a << b ;;
+conjure bitShiftRight(a, b) :: yield a >> b ;;
+
+// ── lists ───────────────────────────────────────────────────────────────
+conjure sequence(a, b be void, step be 1) ::
+  forge from_ be b is void ~ 0 : number_of(a)
+  forge to_ be b is void ~ number_of(a) : number_of(b)
+  ponder number_of(step) == 0 :: _fx_dy_stop("sequence() step cannot be 0") ;;
+  forge out be []
+  ponder step > 0 :: cycle from_ < to_ :: gather(out, from_); from_ be from_ + step ;; ;;
+  otherwise :: cycle from_ > to_ :: gather(out, from_); from_ be from_ + step ;; ;;
+  yield out
+;;
+conjure range(a, b be void, step be 1) :: yield sequence(a, b, step) ;;
+conjure each(xs, f) ::
+  must_be_function(f)
+  forge out be []
+  forge i be 0
+  cycle i < measure(_fx_dy_must_list(xs)) ::
+    gather(out, f(xs[i], i))
+    i be i + 1
+  ;;
+  yield out
+;;
+conjure must_be_function(f) :: _fx_dy_must_call(f, "Second argument must be a function") ;;
+conjure sift(xs, f) ::
+  must_be_function(f)
+  forge out be []
+  iterate x through _fx_dy_must_list(xs) :: ponder f(x) :: gather(out, x) ;; ;;
+  yield out
+;;
+conjure fold(xs, start, f) ::
+  must_be_function(f)
+  forge acc be start
+  iterate x through _fx_dy_must_list(xs) :: acc be f(acc, x) ;;
+  yield acc
+;;
+conjure gather(*values) ::
+  ponder measure(values) == 0 :: yield [] ;;
+  ponder measure(values) != 2 :: _fx_dy_stop("gather() takes 0 or 2 arguments") ;;
+  yield _fx_dy_push(_fx_dy_must_list(values[0]), values[1])
+;;
+conjure pluck(xs, *x) ::
+  ponder measure(x) > 1 :: _fx_dy_stop("pluck() takes 1 or 2 arguments") ;;
+  ponder measure(x) > 0 :: yield _fx_dy_push(_fx_dy_must_list(xs), x[0]) ;;
+  forge n be measure(_fx_dy_must_list(xs))
+  ponder n == 0 :: _fx_dy_stop("Cannot pluck from empty list") ;;
+  yield taken(xs, n - 1)
+;;
+conjure taken(xs, i: number) ::
+  forge x be _fx_dy_at(xs, i)
+  _fx_dy_cut(xs, i, 1)
+  yield x
+;;
+conjure portion(v, from_, to_ be void) ::
+  ponder isnt _fx_dy_is_list(v) also _fx_dy_kind(v) != 4 :: _fx_dy_stop("First argument must be a list or string") ;;
+  yield v[number_of(from_):to_]
+;;
+conjure insert(xs, i, x) ::
+  forge n be measure(_fx_dy_must_list(xs))
+  forge at be number_of(i) < 0 ~ greatest(0, n + i) : least(i, n)
+  yield _fx_dy_slip_in(xs, ground(at), x)
+;;
+conjure remove(xs, i) ::
+  forge n be measure(_fx_dy_must_list(xs))
+  forge at be number_of(i) < 0 ~ n + i : i
+  ponder at < 0 either at >= n :: _fx_dy_stop("Index out of bounds") ;;
+  yield taken(xs, at)
+;;
+conjure snatch(v, a, b be void) ::
+  ponder _fx_dy_kind(v) == 4 :: yield v[a:b] ;;
+  yield remove(v, a)
+;;
+conjure concat(a, *rest) ::
+  ponder measure(rest) == 0 :: _fx_dy_stop("concat() takes at least 2 arguments") ;;
+  ponder _fx_dy_kind(a) == 4 :: yield a + _fx_dy_weave(each(rest, x -> _fx_dy_plain_text(x)), "") ;;
+  forge out be portion(_fx_dy_must_list(a), 0)
+  iterate xs through rest :: iterate x through _fx_dy_must_list(xs) :: gather(out, x) ;; ;;
+  yield out
+;;
+conjure flatten(v) ::
+  ponder isnt _fx_dy_is_list(v) :: yield [v] ;;
+  forge out be []
+  iterate x through v ::
+    ponder _fx_dy_is_list(x) :: iterate y through flatten(x) :: gather(out, y) ;; ;;
+    otherwise :: gather(out, x) ;;
+  ;;
+  yield out
+;;
+conjure zip(*lists) ::
+  ponder measure(lists) < 2 :: _fx_dy_stop("zip() takes at least 2 arguments") ;;
+  forge n be least(each(lists, l -> measure(_fx_dy_must_list(l))))
+  yield each(sequence(n), i -> each(lists, l -> l[i]))
+;;
+conjure unzip(xs) ::
+  ponder measure(_fx_dy_must_list(xs)) == 0 :: yield [] ;;
+  yield each(sequence(measure(_fx_dy_must_list(xs[0]))), i -> each(sift(xs, l -> measure(l) > i), l -> l[i]))
+;;
+conjure at_end(v, i) ::
+  ponder isnt _fx_dy_is_list(v) also _fx_dy_kind(v) != 4 :: _fx_dy_stop("Argument must be a list or text") ;;
+  ponder measure(v) == 0 :: yield _fx_dy_is_list(v) ~ void : "" ;;
+  yield v[i]
+;;
+conjure first(v) :: yield at_end(v, 0) ;;
+conjure last(v) :: yield at_end(v, -1) ;;
+conjure rest(v) :: yield portion(v, 1) ;;
+conjure take(v, n) :: yield portion(v, 0, number_of(n)) ;;
+conjure drop(v, n) :: yield portion(v, n) ;;
+conjure numbers_only(x) ::
+  ponder isnt _fx_dy_is_number(x) :: _fx_dy_stop("All elements must be numbers") ;;
+  yield x
+;;
+conjure sum(xs) :: yield fold(xs, 0, (a, x) -> a + numbers_only(x)) ;;
+conjure product(xs) :: yield fold(xs, 1, (a, x) -> a * numbers_only(x)) ;;
+conjure average(xs) ::
+  ponder measure(_fx_dy_must_list(xs)) == 0 :: _fx_dy_stop("Cannot average empty list") ;;
+  yield sum(xs) / measure(xs)
+;;
+conjure mean(xs) ::
+  ponder measure(_fx_dy_must_list(xs)) == 0 :: _fx_dy_stop("Cannot compute mean of empty list") ;;
+  yield sum(xs) / measure(xs)
+;;
+conjure usual_order(a, b) ::
+  ponder _fx_dy_is_number(a) also _fx_dy_is_number(b) :: yield a - b ;;
+  yield _fx_dy_cmp_words("" + a, "" + b)
+;;
+conjure merged(xs, f) ::
+  forge n be measure(xs)
+  ponder n < 2 :: yield xs ;;
+  forge half be n \ 2
+  forge a be merged(portion(xs, 0, half), f)
+  forge b be merged(portion(xs, half), f)
+  forge out be []
+  forge i be 0
+  forge j be 0
+  cycle i < half also j < n - half ::
+    forge order be f(a[i], b[j])
+    ponder _fx_dy_is_number(order) also order > 0 :: gather(out, b[j]); j be j + 1 ;;
+    otherwise :: gather(out, a[i]); i be i + 1 ;;
+  ;;
+  cycle i < half :: gather(out, a[i]); i be i + 1 ;;
+  cycle j < n - half :: gather(out, b[j]); j be j + 1 ;;
+  yield out
+;;
+conjure sort(xs, f be void) ::
+  ponder isnt (f is void) :: must_be_function(f) ;;
+  yield merged(portion(_fx_dy_must_list(xs), 0), f is void ~ usual_order : f)
+;;
+conjure sortDesc(xs) :: yield merged(portion(_fx_dy_must_list(xs), 0), (a, b) -> usual_order(b, a)) ;;
+conjure unique(xs) ::
+  forge seen be {}
+  yield sift(xs, x -> new_name(seen, _fx_dy_json(x)))
+;;
+conjure new_name(seen, name: text) returns truth ::
+  ponder _fx_dy_has_key(seen, name) :: yield nope ;;
+  seen[name] be yep
+  yield yep
+;;
+conjure count(xs, x) ::
+  forge want be _fx_dy_json(x)
+  yield measure(sift(xs, y -> _fx_dy_json(y) == want))
+;;
+conjure all(xs, f) returns truth ::
+  must_be_function(f)
+  iterate x through _fx_dy_must_list(xs) :: ponder isnt f(x) :: yield nope ;; ;;
+  yield yep
+;;
+conjure every(xs, f) returns truth :: yield all(xs, f) ;;
+conjure any(xs, f) returns truth ::
+  must_be_function(f)
+  iterate x through _fx_dy_must_list(xs) :: ponder f(x) :: yield yep ;; ;;
+  yield nope
+;;
+conjure some(xs, f) returns truth :: yield any(xs, f) ;;
+conjure find(xs, f) ::
+  must_be_function(f)
+  iterate x through _fx_dy_must_list(xs) :: ponder f(x) :: yield x ;; ;;
+  yield void
+;;
+conjure seek(xs, f) :: yield find(xs, f) ;;
+conjure names_of(xs) ::
+  forge out be {}
+  iterate x through _fx_dy_must_list(xs) :: new_name(out, _fx_dy_json(x)) ;;
+  yield out
+;;
+conjure union(a, b) :: yield unique(concat(_fx_dy_must_list(a), b)) ;;
+conjure intersect(a, b) ::
+  forge there be names_of(b)
+  yield sift(a, x -> _fx_dy_has_key(there, _fx_dy_json(x)))
+;;
+conjure difference(a, b) ::
+  forge there be names_of(b)
+  yield sift(a, x -> isnt _fx_dy_has_key(there, _fx_dy_json(x)))
+;;
+conjure enumerate(xs) :: yield each(xs, (x, i) -> [i, x]) ;;
+conjure reverse(v) ::
+  ponder isnt _fx_dy_is_list(v) also _fx_dy_kind(v) != 4 :: _fx_dy_stop("Argument must be text or list") ;;
+  yield v[::-1]
+;;
+conjure groupBy(xs, f) ::
+  must_be_function(f)
+  forge out be {}
+  iterate x through _fx_dy_must_list(xs) ::
+    forge name be _fx_dy_plain_text(f(x))
+    ponder isnt _fx_dy_has_key(out, name) :: out[name] be [] ;;
+    gather(out[name], x)
+  ;;
+  yield out
+;;
+conjure chunk(xs, size) ::
+  ponder isnt _fx_dy_is_number(size) either size <= 0 :: _fx_dy_stop("Second argument must be a positive number") ;;
+  forge n be ground(size)
+  forge out be []
+  forge i be 0
+  cycle i < measure(_fx_dy_must_list(xs)) :: gather(out, portion(xs, i, i + n)); i be i + n ;;
+  yield out
+;;
+conjure times(n, f) :: must_be_function(f); yield each(sequence(ground(number_of(n))), i -> f(i)) ;;
+conjure clone(v) :: yield _fx_dy_parse(_fx_dy_json(v)) ;;
+
+// ── under the names Python has for them ─────────────────────────────────
+conjure list(v be []) :: yield portion(_fx_dy_iter(v), 0) ;;
+conjure collect(v) :: yield list(v) ;;
+conjure deque(v be []) :: yield list(v) ;;
+conjure map(f, xs, *more_) ::
+  forge out be []
+  ponder measure(more_) == 0 :: iterate x through list(xs) :: gather(out, f(x)) ;; yield out ;;
+  iterate row through zip(list(xs), *each(more_, m -> list(m))) :: gather(out, f(*row)) ;;
+  yield out
+;;
+conjure filter(f, xs) :: yield sift(list(xs), x -> f is void ~ _fx_dy_true(x) : f(x)) ;;
+conjure reduce(f, xs, *start) ::
+  forge items be list(xs)
+  forge acc be measure(start) > 0 ~ start[0] : items[0]
+  iterate x through measure(start) > 0 ~ items : items[1:] :: acc be f(acc, x) ;;
+  yield acc
+;;
+conjure accumulate(xs, f be void) ::
+  forge out be []
+  iterate x through list(xs) :: gather(out, measure(out) == 0 ~ x : f is void ~ out[-1] + x : f(out[-1], x)) ;;
+  yield out
+;;
+conjure sorted(xs, key be void, reverse be nope) ::
+  forge scored be each(list(xs), x -> [key is void ~ x : key(x), x])
+  forge out be each(merged(scored, (a, b) -> a[0] == b[0] ~ 0 : a[0] < b[0] ~ -1 : 1), p -> p[1])
+  yield reverse ~ out[::-1] : out
+;;
+conjure reversed(xs) :: yield list(xs)[::-1] ;;
+conjure islice(xs, a be void, b be void, step be 1) ::
+  yield b is void ~ list(xs)[0:a] : list(xs)[a:b:step]
+;;
+conjure bool(v) returns truth :: yield _fx_dy_true(v) ;;
+conjure float(v be 0) ::
+  yield _fx_dy_kind(v) == 4 ~ parseNum(v) : num(v)
+;;
+conjure callable(f) returns truth :: yield _fx_dy_kind(f) == 8 either _fx_dy_kind(f) == 10 ;;
+conjure Counter(v be []) ::
+  forge out be {}
+  iterate x through list(v) :: forge k be _fx_dy_show(x); out[k] be (_fx_dy_has_key(out, k) ~ out[k] : 0) + 1 ;;
+  yield out
+;;
+conjure hasattr(t, k) returns truth :: yield _fx_dy_has_key(tome_of(t), _fx_dy_plain_text(k)) ;;
+conjure getattr(t, k, other be void) :: yield get(t, k, other) ;;
+conjure setattr(t, k, v) :: tome_of(t)[_fx_dy_plain_text(k)] be v ;;
+conjure delattr(t, k) :: _fx_dy_forget(tome_of(t), _fx_dy_plain_text(k)) ;;
+conjure setdefault(t, k, other be void) ::
+  forge name be _fx_dy_plain_text(k)
+  ponder isnt _fx_dy_has_key(tome_of(t), name) :: t[name] be other ;;
+  yield t[name]
+;;
+conjure update(t, more_) ::
+  iterate k through inscriptions(more_) :: tome_of(t)[k] be more_[k] ;;
+  yield t
+;;
+conjure pop(v, *rest_) ::
+  forge other be measure(rest_) > 1 ~ rest_[1] : void
+  ponder _fx_dy_is_list(v) ::
+    ponder measure(v) == 0 :: yield other ;;
+    ponder measure(rest_) == 0 :: yield pluck(v) ;;
+    yield remove(v, rest_[0])
+  ;;
+  forge name be _fx_dy_plain_text(rest_[0])
+  ponder isnt _fx_dy_has_key(tome_of(v), name) :: yield other ;;
+  forge old be v[name]
+  _fx_dy_forget(v, name)
+  yield old
+;;
+
+// ── tomes ───────────────────────────────────────────────────────────────
+conjure tome_of(t) ::
+  ponder _fx_dy_kind(t) != 7 also _fx_dy_kind(t) != 9 :: _fx_dy_stop("First argument must be a tome") ;;
+  yield t
+;;
+conjure inscriptions(t) :: yield _fx_dy_iter(tome_of(t)) ;;
+conjure keys(t) :: yield _fx_dy_iter(tome_of(t)) ;;
+conjure contents(t) :: yield each(inscriptions(t), k -> t[k]) ;;
+conjure values(t) :: yield each(inscriptions(t), k -> t[k]) ;;
+conjure entries(t) :: yield each(inscriptions(t), k -> [k, t[k]]) ;;
+conjure has(t, k) returns truth :: yield _fx_dy_has_key(tome_of(t), _fx_dy_plain_text(k)) ;;
+conjure get(t, k, other be void) :: yield _fx_dy_has_key(tome_of(t), _fx_dy_plain_text(k)) ~ t[k] : other ;;
+conjure set(t, k, v) :: tome_of(t)[_fx_dy_plain_text(k)] be v; yield t ;;
+conjure del(t, k) returns truth :: yield _fx_dy_forget(tome_of(t), _fx_dy_plain_text(k)) ;;
+conjure erase(t, k) returns truth :: yield _fx_dy_forget(tome_of(t), _fx_dy_plain_text(k)) ;;
+conjure merge(a, *more_) ::
+  ponder measure(more_) == 0 :: _fx_dy_stop("merge() takes at least 2 arguments") ;;
+  forge out be {}
+  iterate t through [a, *more_] :: iterate k through inscriptions(t) :: out[k] be t[k] ;; ;;
+  yield out
+;;
+conjure fromEntries(xs) ::
+  forge out be {}
+  iterate e through _fx_dy_must_list(xs) ::
+    ponder isnt _fx_dy_is_list(e) either measure(e) != 2 :: _fx_dy_stop("Each entry must be a [key, value] pair") ;;
+    out[_fx_dy_plain_text(e[0])] be e[1]
+  ;;
+  yield out
+;;
+conjure etch(v) returns text :: yield _fx_dy_json(v) ;;
+conjure unetch(s: text) :: yield _fx_dy_try(() -> _fx_dy_parse(s), e -> _fx_dy_stop("Invalid JSON")) ;;
+
+// ── functions ───────────────────────────────────────────────────────────
+conjure function_of(f) :: yield _fx_dy_must_call(f, "All arguments must be functions") ;;
+conjure compose(*fs) ::
+  ponder measure(fs) < 2 :: _fx_dy_stop("compose() takes at least 2 arguments") ;;
+  each(fs, f -> function_of(f))
+  yield _fx_dy_many(values -> ::
+    forge i be measure(fs) - 1
+    forge out be _fx_dy_call_list(fs[i], values)
+    cycle i > 0 :: i be i - 1; out be fs[i](out) ;;
+    yield out
+  ;;)
+;;
+conjure pipe(v, *fs) :: ponder measure(fs) == 0 :: _fx_dy_stop("pipe() takes at least 2 arguments") ;; yield fold(fs, v, (a, f) -> function_of(f)(a)) ;;
+conjure curry(f, n) :: yield curried(function_of(f), n, []) ;;
+conjure curried(f, n, have) :: yield _fx_dy_many(values -> ::
+  forge now_ be concat(have, values)
+  yield measure(now_) >= n ~ _fx_dy_call_list(f, now_) : curried(f, n, now_)
+;;) ;;
+conjure memoize(f) ::
+  forge seen be {}
+  function_of(f)
+  yield _fx_dy_many(values -> ::
+    forge name be _fx_dy_json(values)
+    ponder isnt _fx_dy_has_key(seen, name) :: seen[name] be _fx_dy_call_list(f, values) ;;
+    yield seen[name]
+  ;;)
+;;
+conjure partial(f, *first_) ::
+  function_of(f)
+  yield _fx_dy_many(values -> ::
+    forge left be portion(values, 0)
+    forge all_ be filled_in(first_, left)
+    yield _fx_dy_call_list(f, concat(all_, left))
+  ;;)
+;;
+// the values, with `_` replaced by the next one of `left`
+conjure filled_in(xs, left) :: yield each(xs, x -> _fx_dy_is_gap(x) also measure(left) > 0 ~ taken(left, 0) : x) ;;
+conjure partial_right(f, *last_) ::
+  function_of(f)
+  yield _fx_dy_many(values -> ::
+    ponder isnt some(last_, x -> _fx_dy_is_gap(x)) :: yield _fx_dy_call_list(f, concat(values, last_)) ;;
+    forge left be portion(values, 0)
+    forge all_ be filled_in(last_, left)
+    yield _fx_dy_call_list(f, concat(left, all_))
+  ;;)
+;;
+conjure flip(f) :: function_of(f); yield _fx_dy_many(values -> measure(values) < 2 ~ _fx_dy_call_list(f, values) : _fx_dy_call_list(f, concat([values[1], values[0]], portion(values, 2)))) ;;
+conjure identity_fn(v be void) :: yield v ;;
+conjure id_fn(v be void) :: yield v ;;
+conjure constant(v be void) :: yield _fx_dy_many(values -> v) ;;
+conjure always(v be void) :: yield _fx_dy_many(values -> v) ;;
+conjure juxt(*fs) ::
+  forge all_ be measure(fs) == 1 also _fx_dy_is_list(fs[0]) ~ fs[0] : fs
+  each(all_, f -> function_of(f))
+  yield _fx_dy_many(values -> each(all_, f -> _fx_dy_call_list(f, values)))
+;;
+conjure converge(after, branches) :: function_of(after); each(branches, f -> function_of(f)); yield _fx_dy_many(values -> _fx_dy_call_list(after, each(branches, f -> _fx_dy_call_list(f, values)))) ;;
+conjure tap(v, *f) ::
+  ponder measure(f) > 1 :: _fx_dy_stop("tap() takes 1 or 2 arguments") ;;
+  ponder measure(f) == 0 :: function_of(v); yield _fx_dy_many(values -> :: _fx_dy_call_list(v, values); yield measure(values) == 0 ~ void : values[0] ;;) ;;
+  f[0](v)
+  yield v
+;;
+conjure thru(v, f) :: yield function_of(f)(v) ;;
+conjure once(f) ::
+  forge called be nope
+  forge out be void
+  function_of(f)
+  yield _fx_dy_many(values -> ::
+    ponder isnt called :: called be yep; out be _fx_dy_call_list(f, values) ;;
+    yield out
+  ;;)
+;;
+conjure complement(f) :: function_of(f); yield _fx_dy_many(values -> isnt _fx_dy_call_list(f, values)) ;;
+conjure negate_fn(f) :: function_of(f); yield _fx_dy_many(values -> isnt _fx_dy_call_list(f, values)) ;;
+conjure both(f, g) :: function_of(f); function_of(g); yield _fx_dy_many(values -> _fx_dy_true(_fx_dy_call_list(f, values)) also _fx_dy_true(_fx_dy_call_list(g, values))) ;;
+conjure either_fn(f, g) :: function_of(f); function_of(g); yield _fx_dy_many(values -> _fx_dy_true(_fx_dy_call_list(f, values)) either _fx_dy_true(_fx_dy_call_list(g, values))) ;;
+conjure all_pass(fs) :: each(fs, f -> function_of(f)); yield _fx_dy_many(values -> all(fs, f -> _fx_dy_call_list(f, values))) ;;
+conjure any_pass(fs) :: each(fs, f -> function_of(f)); yield _fx_dy_many(values -> any(fs, f -> _fx_dy_call_list(f, values))) ;;
+conjure cond(pairs) :: each(pairs, p -> function_of(p[1])); yield _fx_dy_many(values -> ::
+  iterate p through pairs :: ponder _fx_dy_call_list(p[0], values) :: yield _fx_dy_call_list(p[1], values) ;; ;;
+  yield void
+;;) ;;
+conjure trampoline(f, *values) ::
+  function_of(f)
+  ponder measure(values) == 0 :: yield _fx_dy_many(xs -> bounce(_fx_dy_call_list(f, xs))) ;;
+  yield bounce(_fx_dy_call_list(f, values))
+;;
+conjure bounce(v) ::
+  forge r be v
+  cycle _fx_dy_kind(r) == 8 :: r be r() ;;
+  yield r
+;;
+conjure spawn(f) :: function_of(f)() ;;
+
+// ── things that may be missing ──────────────────────────────────────────
+conjure Ok(v) :: yield { is_ok: yep, is_err: nope, val: v, err: void } ;;
+conjure Err(e) :: yield { is_ok: nope, is_err: yep, val: void, err: e } ;;
+conjure is_ok(v) returns truth :: yield _fx_dy_has_key(v, "is_ok") also _fx_dy_true(v.is_ok) ;;
+conjure is_err(v) returns truth :: yield _fx_dy_has_key(v, "is_err") also _fx_dy_true(v.is_err) ;;
+conjure is_some(v) returns truth :: yield _fx_dy_some(v) ;;
+conjure is_none(v) returns truth :: yield isnt (v is void) also _fx_dy_none(v) ;;
+conjure unwrap_or(v, other) ::
+  ponder _fx_dy_some(v) :: yield _fx_dy_open(v) ;;
+  yield is_ok(v) ~ v.val : other
+;;
+conjure result_unwrap_or(v, other) :: yield is_ok(v) ~ v.val : other ;;
+conjure map_some(v, f) :: yield _fx_dy_some(v) ~ Some(f(_fx_dy_open(v))) : v ;;
+conjure flat_map_some(v, f) :: yield _fx_dy_some(v) ~ f(_fx_dy_open(v)) : v ;;
+conjure map_ok(v, f) :: yield is_ok(v) ~ Ok(f(v.val)) : v ;;
+conjure flat_map_ok(v, f) :: yield is_ok(v) ~ f(v.val) : v ;;
+
+// ── things that hold things ─────────────────────────────────────────────
+conjure Set() ::
+  forge seen be {}
+  yield {
+    add: x -> :: seen[_fx_dy_json(x)] be x; yield void ;;,
+    remove: x -> :: _fx_dy_forget(seen, _fx_dy_json(x)); yield void ;;,
+    has: x -> _fx_dy_has_key(seen, _fx_dy_json(x)),
+    size: () -> measure(seen),
+    values: () -> each(_fx_dy_order_of(seen), k -> _fx_dy_parse(k)),
+    clear: () -> :: each(keys(seen), k -> _fx_dy_forget(seen, k)); yield void ;;,
+    isEmpty: () -> measure(seen) == 0
+  }
+;;
+conjure Map() ::
+  forge t be {}
+  yield {
+    set: (k, v) -> :: t[k] be v; yield void ;;,
+    get: k -> t[k],
+    has: k -> _fx_dy_has_key(t, "" + k),
+    delete: k -> :: _fx_dy_forget(t, "" + k); yield void ;;,
+    keys: () -> _fx_dy_order_of(t),
+    values: () -> each(_fx_dy_order_of(t), k -> t[k]),
+    entries: () -> each(_fx_dy_order_of(t), k -> [k, t[k]]),
+    size: () -> measure(t),
+    isEmpty: () -> measure(t) == 0,
+    clear: () -> :: each(keys(t), k -> _fx_dy_forget(t, k)); yield void ;;
+  }
+;;
+conjure Queue() ::
+  forge xs be []
+  yield {
+    enqueue: x -> :: gather(xs, x); yield void ;;,
+    dequeue: () -> :: ponder measure(xs) == 0 :: _fx_dy_stop("Queue is empty") ;; yield taken(xs, 0) ;;,
+    peek: () -> first(xs),
+    size: () -> measure(xs),
+    isEmpty: () -> measure(xs) == 0,
+    clear: () -> :: _fx_dy_cut(xs, 0, measure(xs)); yield void ;;,
+    toList: () -> portion(xs, 0)
+  }
+;;
+conjure Stack() ::
+  forge xs be []
+  yield {
+    push: x -> :: gather(xs, x); yield void ;;,
+    pop: () -> :: ponder measure(xs) == 0 :: _fx_dy_stop("Stack is empty") ;; yield taken(xs, measure(xs) - 1) ;;,
+    peek: () -> last(xs),
+    size: () -> measure(xs),
+    isEmpty: () -> measure(xs) == 0,
+    clear: () -> :: _fx_dy_cut(xs, 0, measure(xs)); yield void ;;,
+    toList: () -> portion(xs, 0)
+  }
+;;
+conjure LinkedList() ::
+  forge xs be []
+  forge filled be () -> :: ponder measure(xs) == 0 :: _fx_dy_stop("LinkedList is empty") ;; ;;
+  yield {
+    append: x -> :: gather(xs, x); yield void ;;,
+    prepend: x -> :: insert(xs, 0, x); yield void ;;,
+    get: i -> :: ponder i >= measure(xs) either i < -measure(xs) :: _fx_dy_stop("Index out of bounds") ;; yield xs[i] ;;,
+    remove: x -> :: forge i be indexOf(xs, x); ponder i >= 0 :: taken(xs, i) ;; yield void ;;,
+    size: () -> measure(xs),
+    isEmpty: () -> measure(xs) == 0,
+    head: () -> :: filled(); yield xs[0] ;;,
+    tail: () -> :: filled(); yield xs[-1] ;;,
+    toList: () -> portion(xs, 0),
+    clear: () -> :: _fx_dy_cut(xs, 0, measure(xs)); yield void ;;
+  }
+;;
+
+// ── errors ──────────────────────────────────────────────────────────────
+conjure named_error(name: text, values) :: yield _fx_dy_error(name, measure(values) == 0 ~ name : _fx_dy_display(values[0])) ;;
+conjure Exception(*values) :: yield named_error("Exception", values) ;;
+conjure ValueError(*values) :: yield named_error("ValueError", values) ;;
+conjure TypeError(*values) :: yield named_error("TypeError", values) ;;
+conjure KeyError(*values) :: yield named_error("KeyError", values) ;;
+conjure IndexError(*values) :: yield named_error("IndexError", values) ;;
+conjure RuntimeError(*values) :: yield named_error("RuntimeError", values) ;;
+conjure ZeroDivisionError(*values) :: yield named_error("ZeroDivisionError", values) ;;
+conjure AssertionError(*values) :: yield named_error("AssertionError", values) ;;
+conjure NotImplementedError(*values) :: yield named_error("NotImplementedError", values) ;;
+conjure TimeoutError(*values) :: yield named_error("TimeoutError", values) ;;
+conjure OverflowError(*values) :: yield named_error("OverflowError", values) ;;
+conjure FileNotFoundError(*values) :: yield named_error("FileNotFoundError", values) ;;
+conjure PermissionError(*values) :: yield named_error("PermissionError", values) ;;
+conjure panic(message be "panic!") :: _fx_dy_stop("PANIC: " + message) ;;
+conjure exit(code be 0) :: _fx_dy_stop("Program exited with code " + code) ;;
+conjure assert(c, message be "Assertion failed") :: ponder isnt c :: _fx_dy_stop("" + message) ;; yield yep ;;
+conjure asserteq(a, b) ::
+  ponder _fx_dy_json(a) != _fx_dy_json(b) :: _fx_dy_stop("Assertion failed: " + _fx_dy_json(a) + " differs " + _fx_dy_json(b)) ;;
+  yield yep
+;;
+
+// ── time ────────────────────────────────────────────────────────────────
+// Here a program waits with `wait`, in task time; v1's delay() never waited either.
+conjure delay(ms be 0) :: yield void ;;
+conjure sleep(ms be 0) :: yield void ;;
+conjure now() :: yield _fx_dy_now() ;;
+
+// ── f"{value:spec}" ─────────────────────────────────────────────────────
+conjure format_as(v, spec: text) returns text ::
+  forge n be measure(spec)
+  forge i be 0
+  forge fill be " "
+  forge align be ""
+  ponder n > 1 also contains("<>^", spec[1]) :: fill be spec[0]; align be spec[1]; i be 2 ;;
+  otherwise ponder n > 0 also contains("<>^", spec[0]) :: align be spec[0]; i be 1 ;;
+  forge sign be ""
+  ponder i < n also contains("+- ", spec[i]) :: sign be spec[i]; i be i + 1 ;;
+  forge other_way be i < n also spec[i] == "#"
+  ponder other_way :: i be i + 1 ;;
+  ponder i < n also spec[i] == "0" ::
+    fill be align == "" ~ "0" : fill
+    align be align == "" ~ ">" : align
+    i be i + 1
+  ;;
+  forge width be 0
+  cycle i < n also isDigit(spec[i]) :: width be width * 10 + _fx_dy_read(spec[i], 1); i be i + 1 ;;
+  forge commas be i < n also spec[i] == ","
+  ponder commas :: i be i + 1 ;;
+  forge digits be -1
+  ponder i < n also spec[i] == "." ::
+    i be i + 1
+    digits be 0
+    cycle i < n also isDigit(spec[i]) :: digits be digits * 10 + _fx_dy_read(spec[i], 1); i be i + 1 ;;
+  ;;
+  forge kind be portion(spec, i)
+  ponder isnt (kind == "" either (measure(kind) == 1 also contains("bcdeEfFgGnosxX%", kind))) :: yield _fx_dy_display(v) ;;
+  forge out be _fx_dy_display(v)
+  forge is_number be _fx_dy_is_number(v)
+  ponder kind == "s" either kind == "" ::
+    ponder digits >= 0 also is_number :: out be _fx_dy_fixed(v, digits) ;;
+    ponder digits >= 0 also _fx_dy_kind(v) == 4 :: out be portion(out, 0, digits) ;;
+  ;; otherwise ::
+    forge x be num(v)
+    ponder kind == "b" :: out be (other_way ~ "0b" : "") + digits_of(int(x) % 4294967296, 2) ;;
+    ponder kind == "o" :: out be (other_way ~ "0o" : "") + digits_of(int(x) % 4294967296, 8) ;;
+    ponder kind == "x" :: out be (other_way ~ "0x" : "") + digits_of(int(x) % 4294967296, 16) ;;
+    ponder kind == "X" :: out be upper(digits_of(int(x) % 4294967296, 16)) ;;
+    ponder kind == "c" :: out be _fx_dy_chr(x) ;;
+    ponder kind == "d" either kind == "n" :: out be "" + int(x) ;;
+    ponder kind == "f" either kind == "F" :: out be _fx_dy_fixed(x, digits < 0 ~ 6 : digits) ;;
+    ponder kind == "%" :: out be _fx_dy_fixed(x * 100, digits < 0 ~ 6 : digits) + "%" ;;
+    ponder kind == "g" either kind == "G" :: out be digits < 0 ~ "" + x : toPrecision(x, digits) ;;
+    ponder kind == "e" either kind == "E" ::
+      forge e be x == 0 ~ 0 : ground(log10(magnitude(x)))
+      out be _fx_dy_fixed(x / 10 ^ e, digits < 0 ~ 6 : digits) + "e" + (e < 0 ~ "-" : "+") + magnitude(e)
+      ponder kind == "E" :: out be upper(out) ;;
+    ;;
+  ;;
+  ponder commas also is_number ::
+    forge parts be shatter(out, ".")
+    forge whole be parts[0]
+    forge minus be startswith(whole, "-") ~ "-" : ""
+    whole be portion(whole, measure(minus))
+    forge grouped be ""
+    cycle measure(whole) > 3 :: grouped be "," + portion(whole, -3) + grouped; whole be portion(whole, 0, -3) ;;
+    out be minus + whole + grouped + (measure(parts) > 1 ~ "." + parts[1] : "")
+  ;;
+  ponder is_number also contains("+ ", sign) also sign != "" also v >= 0 :: out be sign + out ;;
+  forge gap be width - measure(out)
+  ponder gap <= 0 :: yield out ;;
+  forge side be align != "" ~ align : is_number ~ ">" : "<"
+  ponder side == ">" :: yield _fx_dy_repeat("" + fill, gap) + out ;;
+  ponder side == "<" :: yield out + _fx_dy_repeat("" + fill, gap) ;;
+  yield _fx_dy_repeat("" + fill, gap \ 2) + out + _fx_dy_repeat("" + fill, gap - gap \ 2)
+;;

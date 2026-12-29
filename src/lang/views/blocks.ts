@@ -208,7 +208,7 @@ class Reader {
       const code = splitTrail(this.lines[j].trim()).code;
       if (!code || code.startsWith('#')) continue;
       if (isOpener(code)) depth++;
-      if (code === 'end') depth--;
+      if (/^end(?:[)\],\s]|$)/.test(code)) depth--; // `end)` closes a `make` inside a call
       if (depth <= 0) return j + 1;
     }
     return this.lines.length;

@@ -113,7 +113,7 @@ set _ to check("v1_frontend essence/init/self/while/and/true/say", contains(fe_v
 # Expected output is what the v1 TypeScript interpreter prints (booleans
 # aside: compiled v1 prints them as 1/0).
 
-to v1c_float_case with label src expected
+to v1c_run_case with label src expected
   set path to ".tmp_v1_float.sdev"
   set _ to write_file(path, src)
   set want to concat("0\n", concat(expected, "\n"))
@@ -128,15 +128,28 @@ to v1c_float_case with label src expected
   return 0
 end
 
-set _ to v1c_float_case("float literals & mixed int/float arithmetic", "speak(1.4 + 1)\nspeak(0.1 + 0.2)\nspeak(2.5 * 2)\nspeak(1.0 / 3)\nspeak(0 - 2.5)\nspeak(-1.5)\nspeak(12.0 / 4)\nspeak(7.5 % 2)\nspeak(-7.5 % 2)\nspeak(1.5 * 4 - 1)", "2.4\n0.30000000000000004\n5\n0.3333333333333333\n-2.5\n-1.5\n3\n1.5\n0.5\n5")
+set _ to v1c_run_case("numbers with an exponent", "speak(1.5e3)\nspeak(2E3 + 1)\nspeak(1.5e-3)\nforge e3 be 7\nspeak(2 * e3)\nspeak(0.30000000000000004)", "1500\n2001\n0.0015\n14\n0.30000000000000004")
+set _ to v1c_run_case("float literals & mixed int/float arithmetic", "speak(1.4 + 1)\nspeak(0.1 + 0.2)\nspeak(2.5 * 2)\nspeak(1.0 / 3)\nspeak(0 - 2.5)\nspeak(-1.5)\nspeak(12.0 / 4)\nspeak(7.5 % 2)\nspeak(-7.5 % 2)\nspeak(1.5 * 4 - 1)", "2.4\n0.30000000000000004\n5\n0.3333333333333333\n-2.5\n-1.5\n3\n1.5\n0.5\n5")
 
-set _ to v1c_float_case("float comparisons, str() and text concatenation", "speak(1.5 < 2)\nspeak(3.0 equals 3)\nspeak(2 >= 2.0)\nspeak(3 <= 2.5)\nspeak(str(2.5) + \"!\")\nspeak(\"x\" + 1.5)\nspeak(1.5 + \"x\")\nspeak(str(0.0000001))\nspeak(str(123456789.125))\nspeak(str(4.35 * 100))\nspeak(str(100.0 * 1000000.0 * 1000000.0 * 1000000.0 * 10))\nspeak([1.5, 2, 2.0])", "1\n1\n1\n0\n2.5!\nx1.5\n1.5x\n1e-7\n123456789.125\n434.99999999999994\n1e+21\n[1.5, 2, 2]")
+set _ to v1c_run_case("float comparisons, str() and text concatenation", "speak(1.5 < 2)\nspeak(3.0 equals 3)\nspeak(2 >= 2.0)\nspeak(3 <= 2.5)\nspeak(str(2.5) + \"!\")\nspeak(\"x\" + 1.5)\nspeak(1.5 + \"x\")\nspeak(str(0.0000001))\nspeak(str(123456789.125))\nspeak(str(4.35 * 100))\nspeak(str(100.0 * 1000000.0 * 1000000.0 * 1000000.0 * 10))\nspeak([1.5, 2, 2.0])", "1\n1\n1\n0\n2.5!\nx1.5\n1.5x\n1e-7\n123456789.125\n434.99999999999994\n1e+21\n[1.5, 2, 2]")
 
 set v1f_src to "conjure avg(xs) ::\n  forge total be 0\n  iterate x through xs ::\n    total be total + x\n  ;;\n  yield total / len(xs)\n;;\nconjure half(v) ::\n  yield v / 2.0\n;;\nconjure scale(v, k) ::\n  yield v * k\n;;\nforge xs be [1.4, 2.8, 6.2, 3.1]\nspeak(avg(xs))\nspeak(half(5))\nspeak(half(2.5))\nspeak(scale(3, 2))\nspeak(scale(1.5, 2))\nforge acc be 0\nforge i be 0\ncycle i < 5 ::\n  acc += 0.1\n  i += 1\n;;\nspeak(acc)\nforge m be 10.5\nm %= 3\nspeak(m)\nforge ys be [1, 2.5]\nspeak(ys)\nspeak(ys[0] + ys[1])\ngather(ys, 4)\nspeak(ys)\nspeak(sum(xs))\nspeak(\"avg=\" + str(avg(xs)))\nforge k be 2\nspeak(xs[k])\nspeak(-xs[0])\n"
-set _ to v1c_float_case("float lists, float/int parameters, sticky float variables", v1f_src, "3.3749999999999996\n2.5\n1.25\n6\n3\n0.5\n1.5\n[1, 2.5]\n3.5\n[1, 2.5, 4]\n13.499999999999998\navg=3.3749999999999996\n6.2\n-1.4")
+set _ to v1c_run_case("float lists, float/int parameters, sticky float variables", v1f_src, "3.3749999999999996\n2.5\n1.25\n6\n3\n0.5\n1.5\n[1, 2.5]\n3.5\n[1, 2.5, 4]\n13.499999999999998\navg=3.3749999999999996\n6.2\n-1.4")
 
 # The IDE starter `syntax-free.sdev`, as the understander canonicalizes it
 set sf_src to "to latencyScore with ms\n  if ms < 5\n    return \"⚡ sub-5ms (\" + str(ms) + \" ms)\"\n  end\n  return \"✓ fast (\" + str(ms) + \" ms)\"\nend\n\nset samples to [1.4, 2.8, 6.2, 3.1]\nset total to 0\n\nfor each t in samples\n  set total to total + t\n  say ((latencyScore(t)))\nend\n\nset avg to total / 4\nsay \"Average execution time: \" + str(avg) + \" ms\"\n"
-set _ to v1c_float_case("starter syntax-free.sdev matches the TS interpreter", sf_src, "⚡ sub-5ms (1.4 ms)\n⚡ sub-5ms (2.8 ms)\n✓ fast (6.2 ms)\n⚡ sub-5ms (3.1 ms)\nAverage execution time: 3.3749999999999996 ms")
+set _ to v1c_run_case("starter syntax-free.sdev matches the TS interpreter", sf_src, "⚡ sub-5ms (1.4 ms)\n⚡ sub-5ms (2.8 ms)\n✓ fast (6.2 ms)\n⚡ sub-5ms (3.1 ms)\nAverage execution time: 3.3749999999999996 ms")
+
+# ---- Early exits out of attempt -------------------------------------------
+# yield, skip and yeet inside attempt must drop the error handlers they jump
+# past; a handler left behind would catch a later hurl in a block that has
+# already ended. The v2 counterparts are in scripts/attempt-exit-cases.mjs.
+
+set _ to v1c_run_case("yield out of nested attempt, rescue and closure", "conjure pick(n) ::\n  attempt ::\n    attempt ::\n      yield n * 2\n    ;; rescue a ::\n      speak(\"stale a \" + a)\n    ;;\n  ;; rescue b ::\n    speak(\"stale b \" + b)\n  ;;\n  yield 0\n;;\nconjure boom() ::\n  hurl \"boom\"\n  yield 0\n;;\nconjure caught() ::\n  attempt ::\n    yield boom()\n  ;; rescue e ::\n    yield 7\n  ;;\n;;\nconjure recover() ::\n  attempt ::\n    attempt ::\n      hurl \"in\"\n    ;; rescue a ::\n      yield 8\n    ;;\n  ;; rescue b ::\n    speak(\"stale b \" + b)\n  ;;\n  yield 0\n;;\nattempt ::\n  speak(pick(21))\n  speak(caught())\n  speak(recover())\n  hurl \"after\"\n;; rescue e ::\n  speak(\"outer \" + e)\n;;\nattempt ::\n  forge g be make with x\n    attempt ::\n      yield x + 2\n    ;; rescue e ::\n      speak(\"stale \" + e)\n    ;;\n    yield 0\n  end\n  speak(call g(1))\n  hurl \"after closure\"\n;; rescue e ::\n  speak(\"outer \" + e)\n;;\nspeak(\"done\")\n", "42\n7\n8\nouter after\n3\nouter after closure\ndone")
+
+set _ to v1c_run_case("skip and yeet out of (nested) attempt", "attempt ::\n  forge i be 0\n  cycle i < 9 ::\n    i += 1\n    attempt ::\n      ponder i equals 2 :: skip ;;\n      ponder i equals 4 :: yeet ;;\n      speak(i)\n    ;; rescue e ::\n      speak(\"stale \" + e)\n    ;;\n  ;;\n  hurl \"after while\"\n;; rescue e ::\n  speak(\"outer \" + e)\n;;\nattempt ::\n  iterate x through [1, 2, 3, 4, 5] ::\n    attempt ::\n      attempt ::\n        ponder x equals 2 :: skip ;;\n        ponder x equals 4 :: yeet ;;\n        speak(x * 10)\n      ;; rescue a ::\n        speak(\"stale a \" + a)\n      ;;\n    ;; rescue b ::\n      speak(\"stale b \" + b)\n    ;;\n  ;;\n  hurl \"after each\"\n;; rescue e ::\n  speak(\"outer \" + e)\n;;\nconjure scan(xs) ::\n  attempt ::\n    iterate x through xs ::\n      ponder x equals 1 :: skip ;;\n      attempt ::\n        ponder x equals 2 :: yeet ;;\n        speak(x)\n      ;; rescue a ::\n        speak(\"stale \" + a)\n      ;;\n    ;;\n    hurl \"still caught\"\n  ;; rescue e ::\n    yield e\n  ;;\n  yield \"missed\"\n;;\nattempt ::\n  speak(scan([1, 5, 2, 6]))\n  hurl \"after scan\"\n;; rescue e ::\n  speak(\"outer \" + e)\n;;\n", "1\n3\nouter after while\n10\n30\nouter after each\n5\nstill caught\nouter after scan")
+
+# The first text of a program must not lie at address 0, where false is.
+set _ to v1c_run_case("the first text counts as true", "forge q be \"x\"\nponder q ::\n  speak(\"yes\")\notherwise ::\n  speak(\"no\")\n;;\n", "yes")
 
 set _ to tk_report("self-hosted v1 compiler")

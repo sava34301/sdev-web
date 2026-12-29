@@ -233,6 +233,8 @@ export const AARCH64 = {
   call(em, label) { em.I(`bl ${label}`); },
   callR0(em) { em.I('mov x16, x0'); em.I('blr x16'); },
   drop(em, n) { em.I(`add sp, sp, #${16 * n}`); },
+  reserve(em, n) { em.I(`sub sp, sp, #${16 * n}`); },
+  storeArg(em, reg, i) { em.I(`str ${reg}, [sp, #${16 * i}]`); },
   jump(em, l) { em.I(`b ${l}`); },
   beqz(em, l) { em.I(`cbz x0, ${l}`); },
   bnez(em, l) { em.I(`cbnz x0, ${l}`); },

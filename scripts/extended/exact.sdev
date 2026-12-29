@@ -1,0 +1,38 @@
+#!sdev v2
+# exact, clamped and wrapped: numbers that do not fit (all of it: scripts/test-exact.mjs)
+to cost with count: number, each_: number returns number fails BadNumber
+  return exact(count * each_ + 5)?
+end
+say cost(3, 4)? #= 17
+attempt
+  say cost(4294967296, 4294967296)?
+rescue BadNumber why
+  say why #= 4294967296 * 4294967296 does not fit into a number
+end
+set top to 9223372036854775807
+say exact(top + 1) ?? 0 #= 0
+say clamped(top + 1) #= 9223372036854775807
+say wrapped(top + 1) #= -9223372036854775808
+say clamped(-top - 5) #= -9223372036854775808
+say wrapped(-top - 5) #= 9223372036854775804
+say exact(top / (top - top)) ?? -1 #= -1
+say wrapped(top / (top - top)) #= 0
+say exact(int("9223372036854775808")) ?? -1 #= -1
+say exact(int("-9223372036854775808"))? #= -9223372036854775808
+say exact(f2i(2.0 * 5e18)) ?? -1 #= -1
+say exact(sum([top, 1, -1])) ?? -1 #= -1
+say clamped(sum([top, 1, -1])) #= 9223372036854775806
+say wrapped(14695981039346656037 * 1099511628211) #= -5808590958014384161
+# what stands inside counts too, in functions given along as well
+say exact([x * 2 for x in [top, 1]][0] + 1) ?? -1 #= -1
+say exact(1 + (if top > 0 then top else 0)) ?? -1 #= -1
+if exact(top - 1 > 0)?
+  say "yes" #= yes
+end
+# `int` and `num` know from the types what is no text
+to cut with a: number, b: decimal, c: text returns text
+  return f"{int(a)} {int(b)} {int(c)} {num(a) / 2.0} {num(b)} {int(a > 3)}"
+end
+say cut(7, -2.9, "42") #= 7 -2 42 3.5 -2.9 1
+say int([5, 6][0]) + int([2.5, 3.5][1]) #= 8
+say exact(int(1e19)) ?? -1 #= -1

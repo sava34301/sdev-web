@@ -5,8 +5,12 @@ import type { Intent } from './vocabulary';
 import { sdevMemoryLearnNames, sdevMemoryUnderstandKey } from './sdev-engine';
 import { KEYWORD_TOKEN_BY_WORD } from '@/lang/core/keywords';
 
-/** sdev's own keywords (forge, conjure, yield, …) are never someone's personal word. */
-const isKeyword = (word: string) => Object.prototype.hasOwnProperty.call(KEYWORD_TOKEN_BY_WORD, word);
+/**
+ * sdev's own words (forge, conjure, yield, … and `speak`, a function rather than
+ * a keyword) are never someone's personal word: a memory that holds one would
+ * have every program with it read again instead of run as written.
+ */
+const isKeyword = (word: string) => word === 'speak' || Object.prototype.hasOwnProperty.call(KEYWORD_TOKEN_BY_WORD, word);
 
 export interface AgentMemory {
   version: 1;

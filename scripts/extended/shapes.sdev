@@ -1,0 +1,31 @@
+#!sdev v2
+# shapes and the low-level libraries in a program with types
+use "lang/stdlib/v2/alloc.sdev"
+use "lang/stdlib/v2/irq.sdev"
+record Reading deriving show
+  id is number
+  value is decimal
+end
+shape Packet
+  tag u8
+  temp i16
+  data [4] u8 at 8
+end
+to read with at: number returns Reading
+  set p to Packet at at
+  return Reading(p.tag, i2f(p.temp) / 10.0)
+end
+set room to arena_new(256)
+set pk to Packet at arena_alloc(room, size_of(Packet))
+set pk.tag to 7
+set pk.temp to 0 - 125
+set pk.data[2] to 300
+say read(pk) #= Reading(id: 7, value: -12.5)
+say pk.data[2] #= 44
+say size_of(Packet) #= 12
+say arena_used(room) > 0 #= 1
+test "a shape in a test"
+  set q to Packet at ram_take(16)
+  set q.tag to 3
+  assert read(q).id is 3
+end

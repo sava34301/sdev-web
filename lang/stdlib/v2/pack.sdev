@@ -1,0 +1,7562 @@
+# The work behind lang/stdlib/v2/compress.sdev, zip.sdev and tar.sdev: Deflate, gzip, zlib,
+# Zstandard, Brotli, LZ4, Snappy, XZ and their checksums. Added to a program only when it
+# uses it (not for `use`); after a change run `node scripts/embed-extended.mjs`.
+#
+# Words are those of crypt.sdev (its head explains `_and` … `_low`): on a virtual machine
+# numbers have 32 bits, natively 64. Two more, for bytes:
+#   _move(list, job)   copies bytes into a list. job: 0 to, 1 from, 2 how many, 3 the source,
+#                      4 what the source is (4 a list, 1 a text), 5 the step. The lowest byte
+#                      goes first, so copying from a little before `to` repeats what is there.
+#                      Natively it goes eight bytes at a time: the step is 8, or the distance
+#                      when that is smaller, and up to 7 bytes after the end are overwritten.
+#   _same(text, job)   how many bytes agree. job: 0 a place, 1 another one, 2 at most.
+# A list used for bytes has 4 of them in each number on a virtual machine and 8 natively.
+# Byte i is `_and(_shr(l[_shr(i, sh)], _shl(i, 3)), 255)` with sh 2 or 3: shifts look only
+# at the low 5 (natively 6) bits of their count.
+#
+# Rules for changes:
+#  - Functions called `_fx_pk_…` get quick code from the native compiler, which checks
+#    neither places in lists nor in texts. What comes from outside must be checked before it
+#    is used as a place, a length or a count: `scripts/test-compress.mjs` feeds broken data.
+#  - Memory is never given back on a virtual machine, so nothing makes a text for every
+#    byte, and tables are used again.
+#  - What is wrong with the data is thrown by _fx_pk_bad and caught in _fx_pk_try.
+
+# Tables that are made once. Natively tasks run at the same time: put a table here only when
+# it is complete, and the one that tells whether there are any last.
+# 0 to 2 checksums, 3 and 4 Deflate, 5 to 9 Zstandard, 10 to 14 Brotli.
+set _fx_pk_known to mklist(24)
+
+# ── bytes ───────────────────────────────────────────────────────────────
+
+# 3 natively and 2 on a virtual machine: how many places in a list 8 or 4 bytes shift.
+to _fx_pk_sh
+  if _low(0 - 1) > 0
+    return 3
+  end
+  return 2
+end
+
+# A list with room for n bytes and some more: reading and copying may go past the end.
+to _fx_pk_room with n
+  if _low(0 - 1) > 0
+    return mklist(_shr(n, 3) + 8)
+  end
+  return mklist(_shr(n, 2) + 12)
+end
+
+# n bytes from place `from_` of a list or text (kind 4 or 1), as a text.
+to _fx_pk_part with src kind from_ n
+  set l to _fx_pk_room(n)
+  _move(l, [0, from_, n, src, kind, 8])
+  return _bytes(l, n)
+end
+
+# A text with zeros after its end, so that words can be read there.
+to _fx_pk_padded with t n
+  set l to _fx_pk_room(n + 32)
+  _move(l, [0, 0, n, t, 1, 8])
+  if _low(0 - 1) > 0
+    # what came along after the end
+    set i to n
+    while _and(i, 7) > 0
+      set l[_shr(i, 3)] to _and(l[_shr(i, 3)], _shl(1, _shl(i, 3)) - 1)
+      set i to _and(i, 0 - 8) + 8
+    end
+    set l[_shr(i, 3)] to 0
+  end
+  return _bytes(l, n + 32)
+end
+
+# The first n bytes of a list of words, as a text.
+to _fx_pk_from_words with ws n
+  return _fx_text(_fx_cr_text(ws, n))
+end
+
+# Data in a program (brotli.sdev): puts words into a list from place `at` on, two letters of
+# a text for every 13 bits, the lowest first: 91 letters stand for a digit.
+to _fx_pk_letters_13 with l at t
+  if _fx_pk_known[14] is 0
+    set digits to mklist(128)
+    set i to 33
+    set k to 0
+    while i < 126
+      if i is not 34 and i is not 92 and i is not 125
+        set digits[i] to k
+        set k to k + 1
+      end
+      set i to i + 1
+    end
+    set digits[32] to k
+    set _fx_pk_known[14] to digits
+  end
+  set digits to _fx_pk_known[14]
+  set acc to 0
+  set have to 0
+  set i to 0
+  while i < length(_fx_text(t))
+    set v to digits[ord(t, i)] + digits[ord(t, i + 1)] * 91
+    set i to i + 2
+    set acc to _or(acc, _shl(v, have))
+    set have to have + 13
+    if have >= 32
+      set l[at] to _low(acc)
+      set at to at + 1
+      set have to have - 32
+      set acc to _shr(v, 13 - have)
+    end
+  end
+  return 0
+end
+
+# Puts some words into a list.
+to _fx_pk_list with l at words
+  set i to 0
+  while i < length(words)
+    set l[at + i] to words[i]
+    set i to i + 1
+  end
+  return 0
+end
+
+to _fx_pk_bad with why
+  throw "sdev:pack " + why
+  return 0
+end
+
+to _fx_pk_low_first with n many
+  return _fx_text(_bytes([_low(n), 0], many))
+end
+
+to _fx_pk_high_first with n
+  return _fx_text(_bytes([_low(_or(_and(_rot(n, 8), 16711935), _and(_rot(n, 24), _low(0 - 16711936)))), 0], 4))
+end
+
+# ── checksums ───────────────────────────────────────────────────────────
+
+# Four tables of 256 words for a CRC of 32 bits, so that it takes four bytes at a time.
+to _fx_pk_crc_table with poly
+  set t to mklist(1024)
+  set i to 0
+  while i < 256
+    set c to i
+    set k to 0
+    while k < 8
+      set c to _xor(_shr(c, 1), _and(poly, 0 - _and(c, 1)))
+      set k to k + 1
+    end
+    set t[i] to _low(c)
+    set i to i + 1
+  end
+  while i < 1024
+    set c to t[i - 256]
+    set t[i] to _xor(_shr(c, 8), t[_and(c, 255)])
+    set i to i + 1
+  end
+  return t
+end
+
+to _fx_pk_crc32_table
+  if _fx_pk_known[0] is 0
+    set _fx_pk_known[0] to _fx_pk_crc_table(_low(0 - 306674912))
+  end
+  return _fx_pk_known[0]
+end
+
+to _fx_pk_crc32c_table
+  if _fx_pk_known[1] is 0
+    set _fx_pk_known[1] to _fx_pk_crc_table(_low(0 - 2097792136))
+  end
+  return _fx_pk_known[1]
+end
+
+# The checksum going on from `c` (0 at the start) over n bytes of a text from `at` on.
+to _fx_pk_crc with table c t at n
+  set c to _low(_xor(c, 0 - 1))
+  set end_ to at + n
+  set fours to at + _and(n, 0 - 4)
+  while at < fours
+    set c to _xor(c, _word(t, at))
+    set c to _xor(_xor(table[768 + _and(c, 255)], table[512 + _and(_shr(c, 8), 255)]), _xor(table[256 + _and(_shr(c, 16), 255)], table[_shr(c, 24)]))
+    set at to at + 4
+  end
+  while at < end_
+    set c to _xor(_shr(c, 8), table[_and(_xor(c, ord(t, at)), 255)])
+    set at to at + 1
+  end
+  return _low(_xor(c, 0 - 1))
+end
+
+to _fx_pk_adler with c t at n
+  set a to _and(c, 65535)
+  set b to _and(_shr(c, 16), 65535)
+  set end_ to at + n
+  while at < end_
+    set stop to at + 3800
+    if stop > end_
+      set stop to end_
+    end
+    while at < stop
+      set a to a + ord(t, at)
+      set b to b + a
+      set at to at + 1
+    end
+    set a to a % 65521
+    set b to b % 65521
+  end
+  return _low(_or(_shl(b, 16), a))
+end
+
+# CRC-64 as XZ has it, in two halves: a list [low, high], which it changes.
+to _fx_pk_crc64_table
+  if _fx_pk_known[2] is 0
+    set t to mklist(512)
+    set i to 0
+    while i < 256
+      set a to i
+      set b to 0
+      set k to 0
+      while k < 8
+        set odd to 0 - _and(a, 1)
+        set a to _xor(_low(_or(_shr(a, 1), _shl(b, 31))), _and(_low(0 - 679014590), odd))
+        set b to _xor(_shr(b, 1), _and(_low(0 - 915646571), odd))
+        set k to k + 1
+      end
+      set t[i] to _low(a)
+      set t[i + 256] to _low(b)
+      set i to i + 1
+    end
+    set _fx_pk_known[2] to t
+  end
+  return _fx_pk_known[2]
+end
+
+to _fx_pk_crc64 with c t at n
+  set table to _fx_pk_crc64_table()
+  set a to _low(_xor(c[0], 0 - 1))
+  set b to _low(_xor(c[1], 0 - 1))
+  set end_ to at + n
+  while at < end_
+    set k to _and(_xor(a, ord(t, at)), 255)
+    set a to _xor(_or(_shr(a, 8), _low(_shl(b, 24))), table[k])
+    set b to _xor(_shr(b, 8), table[k + 256])
+    set at to at + 1
+  end
+  set c[0] to _low(_xor(a, 0 - 1))
+  set c[1] to _low(_xor(b, 0 - 1))
+  return c
+end
+
+# The same as 16 hexadecimal digits.
+to _fx_pk_crc64_of with t
+  set c to _fx_pk_crc64([0, 0], _fx_text(t), 0, length(_fx_text(t)))
+  return _fx_text(_fx_cr_hex(concat(_fx_text(_fx_pk_high_first(c[1])), _fx_text(_fx_pk_high_first(c[0])))))
+end
+
+# xxHash with 32 bits. The state: 0..3 four numbers, 4 a list with the bytes that do not
+# fill 16 yet, 5 how many bytes there were, 6 what it began with.
+to _fx_pk_xxh32_new with seed
+  set s to mklist(8)
+  set s[0] to _low(seed + _low(0 - 1640531535) + _low(0 - 2048144777))
+  set s[1] to _low(seed + _low(0 - 2048144777))
+  set s[2] to _low(seed)
+  set s[3] to _low(seed - _low(0 - 1640531535))
+  set s[4] to [""]
+  set s[6] to seed
+  return s
+end
+
+to _fx_pk_xxh32_take with s t at end_
+  set p1 to _low(0 - 1640531535)
+  set p2 to _low(0 - 2048144777)
+  set a to s[0]
+  set b to s[1]
+  set c to s[2]
+  set d to s[3]
+  while at < end_
+    set a to _low(_rot(_low(a + _low(_word(t, at) * p2)), 13) * p1)
+    set b to _low(_rot(_low(b + _low(_word(t, at + 4) * p2)), 13) * p1)
+    set c to _low(_rot(_low(c + _low(_word(t, at + 8) * p2)), 13) * p1)
+    set d to _low(_rot(_low(d + _low(_word(t, at + 12) * p2)), 13) * p1)
+    set at to at + 16
+  end
+  set s[0] to a
+  set s[1] to b
+  set s[2] to c
+  set s[3] to d
+  return 0
+end
+
+to _fx_pk_xxh32_add with s t n
+  if n is 0
+    return 0
+  end
+  set keep to s[4]
+  set rest to _fx_text(keep[0])
+  if length(rest) > 0
+    set t to concat(rest, t)
+    set n to n + length(rest)
+  end
+  set whole to _and(n, 0 - 16)
+  _fx_pk_xxh32_take(s, t, 0, whole)
+  set s[5] to s[5] + whole
+  set keep[0] to substr(t, whole, n - whole)
+  return 0
+end
+
+to _fx_pk_xxh32_end with s
+  set keep to s[4]
+  set rest to _fx_text(keep[0])
+  return _fx_pk_xxh32_rest(s, rest, 0, length(rest))
+end
+
+to _fx_pk_xxh32_rest with s t at n
+  set p1 to _low(0 - 1640531535)
+  set p2 to _low(0 - 2048144777)
+  set p3 to _low(0 - 1028477379)
+  set p5 to 374761393
+  set end_ to at + n
+  set h to _low(s[6] + p5)
+  if s[5] > 0
+    set h to _low(_rot(s[0], 1) + _rot(s[1], 7) + _rot(s[2], 12) + _rot(s[3], 18))
+  end
+  set h to _low(h + s[5] + n)
+  while at + 4 <= end_
+    set h to _low(_rot(_low(h + _low(_word(t, at) * p3)), 17) * 668265263)
+    set at to at + 4
+  end
+  while at < end_
+    set h to _low(_rot(_low(h + ord(t, at) * p5), 11) * p1)
+    set at to at + 1
+  end
+  set h to _low(_xor(h, _shr(h, 15)) * p2)
+  set h to _low(_xor(h, _shr(h, 13)) * p3)
+  return _low(_xor(h, _shr(h, 16)))
+end
+
+# All at once, for a part of a text.
+to _fx_pk_xxh32 with t at n seed
+  set s to _fx_pk_xxh32_new(seed)
+  set whole to _and(n, 0 - 16)
+  _fx_pk_xxh32_take(s, t, at, at + whole)
+  set s[5] to whole
+  return _fx_pk_xxh32_rest(s, t, at + whole, n - whole)
+end
+
+# xxHash with 64 bits, step by step. The state: 0..7 four numbers as low and high half,
+# 8 a list with the bytes that do not fill 32 yet, 9 how many bytes there were,
+# 10..19 the five primes, 20 and 21 what _fx_pk_mul gives.
+to _fx_pk_xxh64_new
+  set s to mklist(24)
+  # P1 9E3779B185EBCA87, P2 C2B2AE3D27D4EB4F, P3 165667B19E3779F9, P4 85EBCA77C2B2AE63, P5 27D4EB2F165667C5
+  set s[10] to _low(0 - 2048144761)
+  set s[11] to _low(0 - 1640531535)
+  set s[12] to 668265295
+  set s[13] to _low(0 - 1028477379)
+  set s[14] to _low(0 - 1640531463)
+  set s[15] to 374761393
+  set s[16] to _low(0 - 1028477341)
+  set s[17] to _low(0 - 2048144777)
+  set s[18] to 374761413
+  set s[19] to 668265263
+  # P1 + P2, P2, 0, 0 - P1
+  set s[0] to _low(s[10] + s[12])
+  set s[1] to _low(s[11] + s[13] + _fx_pk_carry(s[10], s[12]))
+  set s[2] to s[12]
+  set s[3] to s[13]
+  set s[6] to _low(0 - s[10])
+  set s[7] to _low(0 - s[11] - 1)
+  set s[8] to [""]
+  return s
+end
+
+# 1 when two words together do not fit 32 bits.
+to _fx_pk_carry with a b
+  return _shr(_low(_or(_and(a, b), _and(_or(a, b), _xor(a + b, 0 - 1)))), 31)
+end
+
+# (a, b) times the prime at s[p], in s[20] and s[21].
+to _fx_pk_mul with s a b p
+  set x to s[p]
+  set s[21] to _low(_high(a, x) + _low(a * s[p + 1]) + _low(b * x))
+  set s[20] to _low(a * x)
+  return 0
+end
+
+# 32 bytes at a time.
+to _fx_pk_xxh64_take with s t at end_
+  if _low(0 - 1) > 0
+    set p1 to _or(_shl(s[11], 32), s[10])
+    set p2 to _or(_shl(s[13], 32), s[12])
+    set a to _or(_shl(s[1], 32), s[0])
+    set b to _or(_shl(s[3], 32), s[2])
+    set c to _or(_shl(s[5], 32), s[4])
+    set d to _or(_shl(s[7], 32), s[6])
+    while at < end_
+      set a to a + _or(_word(t, at), _shl(_word(t, at + 4), 32)) * p2
+      set a to _or(_shl(a, 31), _shr(a, 33)) * p1
+      set b to b + _or(_word(t, at + 8), _shl(_word(t, at + 12), 32)) * p2
+      set b to _or(_shl(b, 31), _shr(b, 33)) * p1
+      set c to c + _or(_word(t, at + 16), _shl(_word(t, at + 20), 32)) * p2
+      set c to _or(_shl(c, 31), _shr(c, 33)) * p1
+      set d to d + _or(_word(t, at + 24), _shl(_word(t, at + 28), 32)) * p2
+      set d to _or(_shl(d, 31), _shr(d, 33)) * p1
+      set at to at + 32
+    end
+    set s[0] to _low(a)
+    set s[1] to _shr(a, 32)
+    set s[2] to _low(b)
+    set s[3] to _shr(b, 32)
+    set s[4] to _low(c)
+    set s[5] to _shr(c, 32)
+    set s[6] to _low(d)
+    set s[7] to _shr(d, 32)
+    return 0
+  end
+  set q1 to s[10]
+  set r1 to s[11]
+  set q2 to s[12]
+  set r2 to s[13]
+  while at < end_
+    set k to 0
+    while k < 8
+      set x to _word(t, at)
+      set y to _word(t, at + 4)
+      # the number plus (x, y) times P2, turned by 31, times P1
+      set lo to x * q2
+      set hi to _high(x, q2) + x * r2 + y * q2 + s[k + 1]
+      set x to s[k]
+      set y to lo + x
+      set hi to hi + _shr(_or(_and(lo, x), _and(_or(lo, x), _xor(y, 0 - 1))), 31)
+      set lo to _or(_shl(y, 31), _shr(hi, 1))
+      set hi to _or(_shl(hi, 31), _shr(y, 1))
+      set s[k + 1] to _high(lo, q1) + lo * r1 + hi * q1
+      set s[k] to lo * q1
+      set k to k + 2
+      set at to at + 8
+    end
+  end
+  return 0
+end
+
+to _fx_pk_xxh64_add with s t n
+  if n is 0
+    return 0
+  end
+  set keep to s[8]
+  set rest to _fx_text(keep[0])
+  if length(rest) > 0
+    set t to concat(rest, t)
+    set n to n + length(rest)
+  end
+  set whole to _and(n, 0 - 32)
+  _fx_pk_xxh64_take(s, t, 0, whole)
+  set s[9] to s[9] + whole
+  set keep[0] to substr(t, whole, n - whole)
+  return 0
+end
+
+# h xor (h >> k), in the state's places a and a + 1.
+to _fx_pk_fold with s a k
+  set lo to s[a]
+  set hi to s[a + 1]
+  if k > 31
+    set s[a] to _xor(lo, _shr(hi, k - 32))
+    return 0
+  end
+  set s[a] to _low(_xor(lo, _or(_shr(lo, k), _shl(hi, 32 - k))))
+  set s[a + 1] to _xor(hi, _shr(hi, k))
+  return 0
+end
+
+# h turned left by k (1 to 31), in the places 22 and 23.
+to _fx_pk_turn with s k
+  set lo to s[22]
+  set hi to s[23]
+  set s[22] to _low(_or(_shl(lo, k), _shr(hi, 32 - k)))
+  set s[23] to _low(_or(_shl(hi, k), _shr(lo, 32 - k)))
+  return 0
+end
+
+to _fx_pk_h_add with s lo hi
+  set s[23] to _low(s[23] + hi + _fx_pk_carry(s[22], lo))
+  set s[22] to _low(s[22] + lo)
+  return 0
+end
+
+to _fx_pk_h_mul with s p
+  _fx_pk_mul(s, s[22], s[23], p)
+  set s[22] to s[20]
+  set s[23] to s[21]
+  return 0
+end
+
+# (a, b) times P2, turned by 31, times P1: s[20] and s[21].
+to _fx_pk_round with s a b
+  _fx_pk_mul(s, a, b, 12)
+  set a to s[20]
+  set b to s[21]
+  _fx_pk_mul(s, _low(_or(_shl(a, 31), _shr(b, 1))), _low(_or(_shl(b, 31), _shr(a, 1))), 10)
+  return 0
+end
+
+# The hash of what was added, as [low, high]; the state can go on.
+to _fx_pk_xxh64_end with s
+  set keep to s[8]
+  set rest to _fx_text(keep[0])
+  set n to length(rest)
+  set rest to _fx_text(_fx_pk_padded(rest, n))
+  set s[22] to s[18]
+  set s[23] to s[19]
+  if s[9] > 0
+    set s[22] to _low(_or(_shl(s[0], 1), _shr(s[1], 31)))
+    set s[23] to _low(_or(_shl(s[1], 1), _shr(s[0], 31)))
+    set turns to [1, 7, 12, 18]
+    set k to 1
+    while k < 4
+      set lo to s[k * 2]
+      set hi to s[k * 2 + 1]
+      set by to turns[k]
+      _fx_pk_h_add(s, _low(_or(_shl(lo, by), _shr(hi, 32 - by))), _low(_or(_shl(hi, by), _shr(lo, 32 - by))))
+      set k to k + 1
+    end
+    set k to 0
+    while k < 4
+      _fx_pk_round(s, s[k * 2], s[k * 2 + 1])
+      set s[22] to _xor(s[22], s[20])
+      set s[23] to _xor(s[23], s[21])
+      _fx_pk_h_mul(s, 10)
+      _fx_pk_h_add(s, s[16], s[17])
+      set k to k + 1
+    end
+  end
+  _fx_pk_h_add(s, s[9] + n, 0)
+  set at to 0
+  while at + 8 <= n
+    _fx_pk_round(s, _word(rest, at), _word(rest, at + 4))
+    set s[22] to _xor(s[22], s[20])
+    set s[23] to _xor(s[23], s[21])
+    _fx_pk_turn(s, 27)
+    _fx_pk_h_mul(s, 10)
+    _fx_pk_h_add(s, s[16], s[17])
+    set at to at + 8
+  end
+  if at + 4 <= n
+    _fx_pk_mul(s, _word(rest, at), 0, 10)
+    set s[22] to _xor(s[22], s[20])
+    set s[23] to _xor(s[23], s[21])
+    _fx_pk_turn(s, 23)
+    _fx_pk_h_mul(s, 12)
+    _fx_pk_h_add(s, s[14], s[15])
+    set at to at + 4
+  end
+  while at < n
+    _fx_pk_mul(s, ord(rest, at), 0, 18)
+    set s[22] to _xor(s[22], s[20])
+    set s[23] to _xor(s[23], s[21])
+    _fx_pk_turn(s, 11)
+    _fx_pk_h_mul(s, 10)
+    set at to at + 1
+  end
+  _fx_pk_fold(s, 22, 33)
+  _fx_pk_h_mul(s, 12)
+  _fx_pk_fold(s, 22, 29)
+  _fx_pk_h_mul(s, 14)
+  _fx_pk_fold(s, 22, 32)
+  return [s[22], s[23]]
+end
+
+# ── unpacking, for every format ─────────────────────────────────────────
+#
+# An unpacker is a list that takes the packed text in any number of pieces:
+#    0 the packed bytes at hand, with 32 zeros after them     1 how many there are
+#    2 the place in them, in bits (Deflate) or bytes
+#    3 the list of unpacked bytes    4 how many are in it     5 how many fit
+#    6 how many may come in all      7 how many were taken out of the list already
+#    8 where the window begins: nothing before it may be copied
+#    9 the first byte that was not handed out yet            10 room for a _move job
+#   11 what comes next (each format has its own numbers)     12 1 when no more input comes
+#   13..29 what the format needs                             30 the step function, which
+#      gives 1 to be called again and 0 when it needs input or everything is done
+#   31 the texts to hand out, 39 how many, 40 how long they are together
+#   32 how much of the past the window needs
+#   33 the function that adds bytes to a checksum, or 0       34 1 when all is done
+#   35 1 when the list may become the text itself (natively that saves a copy)
+#   36 the dictionary, or 0                                37 .. what more the format needs
+
+to _fx_pk_unpacker with step most window
+  set s to mklist(48)
+  set s[6] to most
+  set s[10] to mklist(8)
+  set s[30] to step
+  set s[31] to [""]
+  set s[32] to window
+  return s
+end
+
+# With n bytes that do not count, the largest limit would no longer be a number.
+to _fx_pk_most with s n
+  if s[6] > 2147483000 - n
+    set s[6] to 2147483000 - n
+  end
+  return 0
+end
+
+# Makes room for k more bytes, or says that there may not be so many.
+to _fx_pk_need with s k
+  set n to s[4]
+  if k < 0 or k > s[6] - s[7] - n
+    _fx_pk_bad("big")
+  end
+  if n + k + 300 > s[5]
+    set size to s[5] * 2
+    if size < n + k + 300
+      set size to n + k + 300
+    end
+    if size < 4096
+      set size to 4096
+    end
+    set l to _fx_pk_room(size)
+    if n > 0
+      _move(l, [0, 0, n, s[3], 4, 8])
+    end
+    set s[3] to l
+    set s[5] to size
+  end
+  return 0
+end
+
+# How far the list may be filled before _fx_pk_need has to look: the room without the
+# longest copy of Deflate, or what is allowed.
+to _fx_pk_free with s
+  set a to s[5] - 300
+  set b to s[6] - s[7]
+  if b < a
+    return b
+  end
+  return a
+end
+
+# There is not enough input: that is fine as long as more may come.
+to _fx_pk_starved with s
+  if s[12] is 1
+    _fx_pk_bad("short")
+  end
+  return 0
+end
+
+# Hands out what is in the list and was not handed out yet.
+to _fx_pk_hand_out with s
+  set from_ to s[9]
+  set n to s[4] - from_
+  if n is 0
+    return 0
+  end
+  set t to ""
+  if from_ is 0 and s[35] is 1
+    set s[35] to 0
+    set t to _bytes(s[3], n)
+    set s[3] to 0
+    set s[5] to 0
+    set s[7] to s[7] + n
+    set s[4] to 0
+    set s[8] to 0
+    set s[9] to 0
+  else
+    set t to _fx_pk_part(s[3], 4, from_, n)
+    set s[9] to s[4]
+  end
+  if s[33] is not 0
+    set check to s[33]
+    call check(s, t, n)
+  end
+  _fx_pk_text_add(s, t)
+  return 0
+end
+
+# A growing list of texts, for a long text that is made of many: the places 31, 39 and 40.
+to _fx_pk_new_texts
+  set s to mklist(42)
+  set s[31] to [""]
+  return s
+end
+
+to _fx_pk_text_add with s t
+  set texts to s[31]
+  set k to s[39]
+  if k is length(texts)
+    set more_ to mklist(k * 2)
+    set i to 0
+    while i < k
+      set more_[i] to _fx_text(texts[i])
+      set i to i + 1
+    end
+    set s[31] to more_
+    set texts to more_
+  end
+  set texts[k] to _fx_text(t)
+  set s[39] to k + 1
+  set s[40] to s[40] + length(_fx_text(t))
+  return 0
+end
+
+# The texts to hand out, as one; then there are none.
+to _fx_pk_joined with s
+  set texts to s[31]
+  set k to s[39]
+  if k is 0
+    return ""
+  end
+  set s[39] to 0
+  set n to s[40]
+  set s[40] to 0
+  if k is 1
+    return _fx_text(texts[0])
+  end
+  set l to _fx_pk_room(n)
+  set at to 0
+  set i to 0
+  while i < k
+    set t to _fx_text(texts[i])
+    _move(l, [at, 0, length(t), t, 1, 8])
+    set at to at + length(t)
+    set i to i + 1
+  end
+  return _bytes(l, n)
+end
+
+to _fx_pk_texts_all with s
+  return _fx_text(_fx_pk_joined(s))
+end
+
+to _fx_pk_texts_size with s
+  return s[40]
+end
+
+# Forgets what is so old that nothing can copy it any more.
+to _fx_pk_slide with s
+  set n to s[4]
+  set keep to n - s[8]
+  if keep > s[32]
+    set keep to s[32]
+  end
+  set gone to n - keep
+  if gone < 65536 or gone < keep
+    return 0
+  end
+  _move(s[3], [0, gone, keep, s[3], 4, 8])
+  set s[4] to keep
+  set s[7] to s[7] + gone
+  set s[8] to 0
+  set s[9] to s[9] - gone
+  return 0
+end
+
+# Everything before is out of reach for what comes now (a new stream in the same input).
+to _fx_pk_fresh with s
+  if s[3] is 0
+    return 0
+  end
+  set s[8] to s[4]
+  return 0
+end
+
+# Takes the next piece of input; `last` is 1 when it is the last one. Gives what it became.
+to _fx_pk_feed with s chunk last
+  set n to length(_fx_text(chunk))
+  if s[34] is 1
+    if n > 0
+      _fx_pk_bad("more")
+    end
+    return ""
+  end
+  if s[1] is 0
+    set s[0] to _fx_text(_fx_pk_padded(chunk, n))
+    set s[1] to n
+    set s[2] to 0
+  else
+    # what the step functions left is counted in bytes, in s[29]
+    set left to s[1] - s[29]
+    set l to _fx_pk_room(left + n + 32)
+    _move(l, [0, s[29], left, s[0], 1, 8])
+    _move(l, [left, 0, n, chunk, 1, 8])
+    set s[0] to _fx_pk_padded(_bytes(l, left + n), left + n)
+    set s[1] to left + n
+    set s[2] to s[2] - _shl(s[29], s[28])
+  end
+  if s[1] > 250000000 and _low(0 - 1) < 0
+    _fx_pk_bad("much")
+  end
+  set s[29] to 0
+  set s[12] to last
+  set step to s[30]
+  set go to 1
+  while go is 1
+    set go to call step(s)
+  end
+  _fx_pk_hand_out(s)
+  if last is 0
+    set s[29] to _shr(s[2], s[28])
+    if s[3] is not 0
+      _fx_pk_slide(s)
+    end
+  end
+  return _fx_text(_fx_pk_joined(s))
+end
+
+# [1, what came out] or [0, what is wrong].
+to _fx_pk_try with s chunk last
+  set out to ""
+  attempt
+    set out to _fx_pk_feed(s, chunk, last)
+  rescue e
+    set why to _fx_text(e)
+    if find(why, "sdev:pack ") is not 0
+      throw why
+    end
+    return [_fx_text("0"), _fx_text(substr(why, 10, length(why) - 10))]
+  end
+  return [_fx_text("1"), _fx_text(out)]
+end
+
+to _fx_pk_whole with s t
+  set s[35] to 1
+  return _fx_pk_try(s, t, 1)
+end
+
+# ── Deflate (RFC 1951) ──────────────────────────────────────────────────
+#
+# In an unpacker: 2 counts bits (28 is 3). 13 inside a block: 0 between two of them,
+# 1 stored, 2 with codes; 14 how much of a stored block is to come; 15 1 in the last block;
+# 16 the table for letters and lengths, 17 the one for distances, 18 the code lengths,
+# 19 1 while the tables are the fixed ones.
+#
+# A table is looked up with the next 10 (distances 9) bits. An entry has the length of the
+# code in bits 0 to 3, how many bits follow the code in 8 to 11, what it is in 12 and 13
+# (0 a letter or a distance, 1 a length, 2 the end, 3 look further: 16.. says where, 8 to
+# 11 with how many bits), and its number from 16 on. 0 means that no code begins like this.
+
+to _fx_pk_bases
+  if _fx_pk_known[3] is 0
+    set _fx_pk_known[3] to [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258, 1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+  end
+  return _fx_pk_known[3]
+end
+
+# How many bits follow the code of length number i (0 to 28) or distance number i.
+to _fx_pk_len_bits with i
+  if i < 8 or i is 28
+    return 0
+  end
+  return i / 4 - 1
+end
+to _fx_pk_dist_bits with i
+  if i < 4
+    return 0
+  end
+  return i / 2 - 1
+end
+
+# The lowest `n` bits of x in the other order.
+to _fx_pk_turned with x n
+  set y to 0
+  while n > 0
+    set y to y * 2 + _and(x, 1)
+    set x to _shr(x, 1)
+    set n to n - 1
+  end
+  return y
+end
+
+# Fills table t for the code lengths at `at`.. of a list. what: 0 only numbers, 1 letters and
+# lengths, 2 distances. Gives how much of the room for codes is left (0: nothing, as it
+# should be), or -1 when there are more codes than fit.
+to _fx_pk_table with t lens at many root what
+  set counts to mklist(17)
+  set i to 0
+  while i < many
+    set l to lens[at + i]
+    set counts[l] to counts[l] + 1
+    set i to i + 1
+  end
+  set counts[0] to 0
+  set most to 15
+  while most > 0 and counts[most] is 0
+    set most to most - 1
+  end
+  # the first code of every length
+  set next to mklist(17)
+  set code to 0
+  set left to 1
+  set i to 1
+  while i < 16
+    set code to (code + counts[i - 1]) * 2
+    set next[i] to code
+    set left to left * 2 - counts[i]
+    if left < 0
+      return 0 - 1
+    end
+    set i to i + 1
+  end
+  set size to _shl(1, root)
+  set i to 0
+  while i < size
+    set t[i] to 0
+    set i to i + 1
+  end
+  set free to size
+  set extra_ to most - root
+  set bases to _fx_pk_bases()
+  set sym to 0
+  while sym < many
+    set l to lens[at + sym]
+    if l > 0
+      set code to next[l]
+      set next[l] to code + 1
+      set e to 0
+      if what is 0
+        set e to sym * 65536 + l
+      else
+        if what is 1
+          if sym < 256
+            set e to sym * 65536 + l
+          else
+            if sym is 256
+              set e to 8192 + l
+            else
+              if sym < 286
+                set e to bases[sym - 257] * 65536 + 4096 + _fx_pk_len_bits(sym - 257) * 256 + l
+              end
+            end
+          end
+        else
+          if sym < 30
+            set e to bases[29 + sym] * 65536 + _fx_pk_dist_bits(sym) * 256 + l
+          end
+        end
+      end
+      set r to _fx_pk_turned(code, l)
+      if l <= root
+        set step to _shl(1, l)
+        while r < size
+          set t[r] to e
+          set r to r + step
+        end
+      else
+        set low to _and(r, size - 1)
+        if t[low] is 0
+          set t[low] to free * 65536 + 12288 + extra_ * 256 + root
+          set k to 0
+          while k < _shl(1, extra_)
+            set t[free + k] to 0
+            set k to k + 1
+          end
+          set free to free + _shl(1, extra_)
+        end
+        set from_ to _shr(t[low], 16)
+        set r to _shr(r, root)
+        set step to _shl(1, l - root)
+        while r < _shl(1, extra_)
+          set t[from_ + r] to e
+          set r to r + step
+        end
+      end
+    end
+    set sym to sym + 1
+  end
+  return left
+end
+
+to _fx_pk_fixed_lengths with lens
+  set i to 0
+  while i < 288
+    set l to 8
+    if i > 143
+      set l to 9
+    end
+    if i > 255
+      set l to 7
+    end
+    if i > 279
+      set l to 8
+    end
+    set lens[i] to l
+    set i to i + 1
+  end
+  while i < 320
+    set lens[i] to 5
+    set i to i + 1
+  end
+  return 0
+end
+
+# The head of a block with its own codes. 1 when all of it was there.
+to _fx_pk_codes with s p
+  set inp to s[0]
+  set end_ to s[1] * 8
+  set w to _shr(_word(inp, _shr(p, 3)), _and(p, 7))
+  set many to _and(w, 31) + 257
+  set far to _and(_shr(w, 5), 31) + 1
+  set few to _and(_shr(w, 10), 15) + 4
+  set p to p + 14
+  if p + few * 3 > end_
+    return _fx_pk_starved(s)
+  end
+  if many > 286 or far > 30
+    _fx_pk_bad("data")
+  end
+  set lens to s[18]
+  set i to 0
+  while i < 19
+    set lens[i] to 0
+    set i to i + 1
+  end
+  set order to [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+  set i to 0
+  while i < few
+    set lens[order[i]] to _and(_shr(_word(inp, _shr(p, 3)), _and(p, 7)), 7)
+    set p to p + 3
+    set i to i + 1
+  end
+  set t to s[17]
+  if _fx_pk_table(t, lens, 0, 19, 7, 0) is not 0
+    _fx_pk_bad("data")
+  end
+  set all_ to many + far
+  set i to 0
+  set before to 0
+  while i < all_
+    if p >= end_
+      return _fx_pk_starved(s)
+    end
+    set w to _shr(_word(inp, _shr(p, 3)), _and(p, 7))
+    set e to t[_and(w, 127)]
+    set l to _and(e, 15)
+    if l is 0
+      _fx_pk_bad("data")
+    end
+    set sym to _shr(e, 16)
+    set w to _shr(w, l)
+    set p to p + l
+    if sym < 16
+      set lens[i] to sym
+      set before to sym
+      set i to i + 1
+    else
+      set times to 0
+      if sym is 16
+        if i is 0
+          _fx_pk_bad("data")
+        end
+        set times to 3 + _and(w, 3)
+        set p to p + 2
+      else
+        set before to 0
+        if sym is 17
+          set times to 3 + _and(w, 7)
+          set p to p + 3
+        else
+          set times to 11 + _and(w, 127)
+          set p to p + 7
+        end
+      end
+      if i + times > all_
+        _fx_pk_bad("data")
+      end
+      while times > 0
+        set lens[i] to before
+        set i to i + 1
+        set times to times - 1
+      end
+    end
+  end
+  if p > end_
+    return _fx_pk_starved(s)
+  end
+  if lens[256] is 0
+    _fx_pk_bad("data")
+  end
+  set s[19] to 0
+  # codes that leave room are only allowed when there is one of them, with one bit
+  set left to _fx_pk_table(s[16], lens, 0, many, 10, 1)
+  if left < 0 or left > 0 and _fx_pk_lonely(lens, 0, many) is 0
+    _fx_pk_bad("data")
+  end
+  set left to _fx_pk_table(s[17], lens, many, far, 9, 2)
+  if left < 0 or left > 0 and _fx_pk_lonely(lens, many, far) is 0
+    _fx_pk_bad("data")
+  end
+  set s[2] to p
+  return 1
+end
+
+to _fx_pk_lonely with lens at many
+  set sum_ to 0
+  set i to 0
+  while i < many
+    set sum_ to sum_ + lens[at + i]
+    set i to i + 1
+  end
+  return sum_ < 2
+end
+
+# Unpacks until the stream ends (1) or the input does (0).
+to _fx_pk_inflate with s
+  while true
+    if s[13] is 0
+      if s[15] is 1
+        return 1
+      end
+      set p to s[2]
+      if p + 3 > s[1] * 8
+        return _fx_pk_starved(s)
+      end
+      set w to _shr(_word(s[0], _shr(p, 3)), _and(p, 7))
+      set kind to _and(_shr(w, 1), 3)
+      if kind is 3
+        _fx_pk_bad("data")
+      end
+      if s[16] is 0 and kind > 0
+        set s[16] to mklist(1024 + 9216)
+        set s[17] to mklist(512 + 2048)
+        set s[18] to mklist(330)
+      end
+      if kind is 0
+        set at to _shr(p + 10, 3)
+        if at + 4 > s[1]
+          return _fx_pk_starved(s)
+        end
+        set l to _word(s[0], at)
+        if _and(l, 65535) is not _xor(_shr(l, 16), 65535)
+          _fx_pk_bad("data")
+        end
+        set s[14] to _and(l, 65535)
+        set s[2] to _shl(at + 4, 3)
+        set s[13] to 1
+      else
+        if kind is 1
+          if s[19] is 0
+            _fx_pk_fixed_lengths(s[18])
+            _fx_pk_table(s[16], s[18], 0, 288, 10, 1)
+            _fx_pk_table(s[17], s[18], 288, 32, 9, 2)
+            set s[19] to 1
+          end
+          set s[2] to p + 3
+        else
+          if _fx_pk_codes(s, p + 3) is 0
+            return 0
+          end
+        end
+        set s[13] to 2
+      end
+      set s[15] to _and(w, 1)
+    end
+    if s[13] is 1
+      set at to _shr(s[2], 3)
+      set k to s[1] - at
+      if k > s[14]
+        set k to s[14]
+      end
+      _fx_pk_need(s, k)
+      _move(s[3], [s[4], at, k, s[0], 1, 8])
+      set s[4] to s[4] + k
+      set s[2] to s[2] + _shl(k, 3)
+      set s[14] to s[14] - k
+      if s[14] > 0
+        return _fx_pk_starved(s)
+      end
+      set s[13] to 0
+    else
+      if _fx_pk_letters(s) is 0
+        return _fx_pk_starved(s)
+      end
+      set s[13] to 0
+    end
+  end
+  return 0
+end
+
+# The letters and copies of a block with codes: 1 at its end, 0 when the input ran out.
+to _fx_pk_letters with s
+  _fx_pk_need(s, 0)
+  set inp to s[0]
+  set end_ to s[1] * 8
+  set p to s[2]
+  set lits to s[16]
+  set dists to s[17]
+  set o to s[3]
+  set n to s[4]
+  set start to s[8]
+  set free to _fx_pk_free(s)
+  set job to s[10]
+  set job[3] to o
+  set job[4] to 4
+  set sh to _fx_pk_sh()
+  set mk to _shl(1, sh) - 1
+  # the number the next byte goes into
+  set acc to _and(o[_shr(n, sh)], _shl(1, _shl(n, 3)) - 1)
+  set before to p
+  set result to 2
+  while result is 2
+    if n > free
+      set o[_shr(n, sh)] to acc
+      set s[4] to n
+      _fx_pk_need(s, 0)
+      set o to s[3]
+      set job[3] to o
+      set free to _fx_pk_free(s)
+    end
+    set w to _shr(_word(inp, _shr(p, 3)), _and(p, 7))
+    set e to lits[_and(w, 1023)]
+    if _and(e, 12288) is 12288
+      set e to lits[_shr(e, 16) + _and(_shr(w, 10), _shl(1, _and(_shr(e, 8), 15)) - 1)]
+    end
+    set l to _and(e, 15)
+    set what to _and(e, 12288)
+    if what is 0
+      set p to p + l
+      if p > end_ or l is 0
+        if l is 0 and p + 15 <= end_
+          _fx_pk_bad("data")
+        end
+        set p to before
+        set result to 0
+      else
+        set before to p
+        set acc to _or(acc, _shl(_shr(e, 16), _shl(n, 3)))
+        set n to n + 1
+        if _and(n, mk) is 0
+          set o[_shr(n, sh) - 1] to acc
+          set acc to 0
+        end
+      end
+    else
+      if what is 8192
+        set p to p + l
+        set result to 1
+        if p > end_
+          set p to before
+          set result to 0
+        end
+      else
+        set x to _and(_shr(e, 8), 15)
+        set many to _shr(e, 16) + _and(_shr(w, l), _shl(1, x) - 1)
+        set p to p + l + x
+        set w to _shr(_word(inp, _shr(p, 3)), _and(p, 7))
+        set e to dists[_and(w, 511)]
+        if _and(e, 12288) is 12288
+          set e to dists[_shr(e, 16) + _and(_shr(w, 9), _shl(1, _and(_shr(e, 8), 15)) - 1)]
+        end
+        set l to _and(e, 15)
+        set x to _and(_shr(e, 8), 15)
+        set p to p + l
+        set far to _shr(e, 16) + _and(_shr(_word(inp, _shr(p, 3)), _and(p, 7)), _shl(1, x) - 1)
+        set p to p + x
+        if p > end_ or l is 0
+          if l is 0 and p + 15 <= end_
+            _fx_pk_bad("data")
+          end
+          set p to before
+          set result to 0
+        else
+          if far > n - start
+            _fx_pk_bad("data")
+          end
+          set before to p
+          set o[_shr(n, sh)] to acc
+          set job[0] to n
+          set job[1] to n - far
+          set job[2] to many
+          set job[5] to 8
+          if far < 8
+            set job[5] to far
+          end
+          _move(o, job)
+          set n to n + many
+          set acc to _and(o[_shr(n, sh)], _shl(1, _shl(n, 3)) - 1)
+        end
+      end
+    end
+  end
+  set o[_shr(n, sh)] to acc
+  set s[4] to n
+  set s[2] to p
+  if n > s[6] - s[7]
+    _fx_pk_bad("big")
+  end
+  return result
+end
+
+# Deflate with nothing around it.
+to _fx_pk_raw_step with s
+  if _fx_pk_inflate(s) is 0
+    return 0
+  end
+  return _fx_pk_finished(s, _shr(s[2] + 7, 3))
+end
+
+# The packed data ends at byte `at`: nothing else may follow.
+to _fx_pk_finished with s at
+  if at < s[1]
+    _fx_pk_bad("more")
+  end
+  set s[2] to _shl(at, s[28])
+  set s[34] to 1
+  return 0
+end
+
+to _fx_pk_new_raw with most
+  set s to _fx_pk_unpacker(ref _fx_pk_raw_step, most, 32768)
+  set s[28] to 3
+  return s
+end
+
+# zlib (RFC 1950). 20 the running checksum.
+to _fx_pk_zlib_step with s
+  if s[11] is 0
+    if s[1] < 2
+      return _fx_pk_starved(s)
+    end
+    set w to _and(_word(s[0], 0), 65535)
+    if _and(w, 15) is not 8 or _and(w, 240) > 112 or (_and(w, 255) * 256 + _shr(w, 8)) % 31 is not 0
+      _fx_pk_bad("kind")
+    end
+    if _and(w, 8192) > 0
+      _fx_pk_bad("dictionary")
+    end
+    set s[2] to 16
+    set s[20] to 1
+    set s[11] to 1
+  end
+  if s[11] is 1
+    if _fx_pk_inflate(s) is 0
+      return 0
+    end
+    set s[11] to 2
+  end
+  set at to _shr(s[2] + 7, 3)
+  if at + 4 > s[1]
+    return _fx_pk_starved(s)
+  end
+  _fx_pk_hand_out(s)
+  if _word(s[0], at) is not _word(_fx_pk_high_first(s[20]), 0)
+    _fx_pk_bad("check")
+  end
+  return _fx_pk_finished(s, at + 4)
+end
+
+to _fx_pk_zlib_check with s t n
+  set s[20] to _fx_pk_adler(s[20], t, 0, n)
+  return 0
+end
+
+to _fx_pk_new_zlib with most
+  set s to _fx_pk_unpacker(ref _fx_pk_zlib_step, most, 32768)
+  set s[28] to 3
+  set s[33] to ref _fx_pk_zlib_check
+  return s
+end
+
+# gzip (RFC 1952): one part or several after each other. 20 the running checksum, 21 how
+# many bytes this part had, 22 1 after the first part.
+to _fx_pk_gzip_step with s
+  if s[11] is 0
+    set at to _shr(s[2] + 7, 3)
+    set inp to s[0]
+    set n to s[1]
+    if s[22] is 1
+      # some programs fill up with zeros after the last part
+      while at < n and ord(inp, at) is 0
+        set at to at + 1
+      end
+      set s[2] to _shl(at, 3)
+      if at is n
+        set s[34] to s[12]
+        return 0
+      end
+    end
+    if at + 10 > n and (at is n or ord(inp, at) is 31)
+      return _fx_pk_starved(s)
+    end
+    set w to 0
+    if at + 10 <= n
+      set w to _word(inp, at)
+    end
+    if _and(w, 65535) is not 35615
+      if s[22] is 1
+        _fx_pk_bad("more")
+      end
+      _fx_pk_bad("kind")
+    end
+    set flags to _shr(w, 24)
+    if _and(_shr(w, 16), 255) is not 8 or flags > 31
+      _fx_pk_bad("kind")
+    end
+    set first to at
+    set at to at + 10
+    if _and(flags, 4) > 0
+      if at + 2 > n
+        return _fx_pk_starved(s)
+      end
+      set at to at + 2 + ord(inp, at) + ord(inp, at + 1) * 256
+    end
+    # a name and a remark, each up to a zero
+    set texts to _and(_shr(flags, 3), 1) + _and(_shr(flags, 4), 1)
+    while texts > 0
+      while at < n and ord(inp, at) > 0
+        set at to at + 1
+      end
+      set at to at + 1
+      set texts to texts - 1
+    end
+    if _and(flags, 2) > 0
+      if at + 2 > n
+        return _fx_pk_starved(s)
+      end
+      if _and(_fx_pk_crc(_fx_pk_crc32_table(), 0, inp, first, at - first), 65535) is not _and(_word(inp, at), 65535)
+        _fx_pk_bad("check")
+      end
+      set at to at + 2
+    end
+    if at > n
+      return _fx_pk_starved(s)
+    end
+    set s[2] to _shl(at, 3)
+    set s[20] to 0
+    set s[21] to 0
+    set s[13] to 0
+    set s[15] to 0
+    _fx_pk_fresh(s)
+    set s[11] to 1
+  end
+  if s[11] is 1
+    if _fx_pk_inflate(s) is 0
+      return 0
+    end
+    set s[11] to 2
+  end
+  set at to _shr(s[2] + 7, 3)
+  if at + 8 > s[1]
+    return _fx_pk_starved(s)
+  end
+  _fx_pk_hand_out(s)
+  if _word(s[0], at) is not s[20] or _word(s[0], at + 4) is not s[21]
+    _fx_pk_bad("check")
+  end
+  set s[2] to _shl(at + 8, 3)
+  set s[22] to 1
+  set s[11] to 0
+  return 1
+end
+
+to _fx_pk_gzip_check with s t n
+  set s[20] to _fx_pk_crc(_fx_pk_crc32_table(), s[20], t, 0, n)
+  set s[21] to _low(s[21] + n)
+  return 0
+end
+
+to _fx_pk_new_gzip with most
+  set s to _fx_pk_unpacker(ref _fx_pk_gzip_step, most, 32768)
+  set s[28] to 3
+  set s[33] to ref _fx_pk_gzip_check
+  return s
+end
+
+# ── Zstandard, unpacking (RFC 8878) ─────────────────────────────────────
+#
+# In an unpacker: 11 what comes next: 0 a frame, 1 the head of a block, 2 a block, 3 the
+# checksum, 4 bytes to skip. 13 the largest block; 14 1 in the last block; 15 its kind and
+# 16 its size; 17 the table for letters, 18 the ones for lengths of letters, 19 distances
+# and 20 lengths of copies (0: none yet); 21 room for letters; 22 the last three distances;
+# 23 1 when a checksum comes; 24 its state; 25 how long the frame will be, or -1; 26 how
+# long it was up to its start; 27 bytes to skip; 37 1 after the first frame; 38 the bits a
+# look into 17 takes.
+#
+# FSE tables: place 0 has the bits a state takes, then an entry for every state: what it
+# stands for from bit 16 on, how many bits to read in 12 to 15, what to add to them in 0 to 11.
+
+to _fx_pk_top with x
+  set n to 0
+  while x > 1
+    set x to _shr(x, 1)
+    set n to n + 1
+  end
+  return n
+end
+
+# counts[0 .. many): how many of the 2^log states each symbol gets, -1 for a rare one.
+# room: lists that may be written over (see _fx_pk_fse_room), or 0.
+to _fx_pk_fse_table with counts many log room
+  set size to _shl(1, log)
+  set t to 0
+  set next to 0
+  if room is 0
+    set t to mklist(size + 1)
+    set next to mklist(many)
+  else
+    set t to room[0]
+    set next to room[2]
+  end
+  set high to size
+  set i to 0
+  while i < many
+    set next[i] to counts[i]
+    if counts[i] < 0
+      set t[high] to i
+      set high to high - 1
+      set next[i] to 1
+    end
+    set i to i + 1
+  end
+  set step to _shr(size, 1) + _shr(size, 3) + 3
+  set at to 0
+  set i to 0
+  while i < many
+    set k to counts[i]
+    while k > 0
+      set t[at + 1] to i
+      set at to _and(at + step, size - 1)
+      while at >= high
+        set at to _and(at + step, size - 1)
+      end
+      set k to k - 1
+    end
+    set i to i + 1
+  end
+  set i to 1
+  while i <= size
+    set c to t[i]
+    set x to next[c]
+    set next[c] to x + 1
+    set nb to log
+    while _shr(x, log - nb) > 1
+      set nb to nb - 1
+    end
+    set t[i] to c * 65536 + nb * 4096 + _shl(x, nb) - size
+    set i to i + 1
+  end
+  set t[0] to log
+  return t
+end
+
+# Lists for one kind of table: what is unpacked has thousands of blocks, and memory is not
+# given back on a virtual machine. 0 the table, 1 and 2 counts, 3 what _fx_pk_fse_read gives.
+to _fx_pk_fse_room
+  return [mklist(513), mklist(54), mklist(54), [0, 0]]
+end
+
+# Reads how the states are shared out, from byte `at` on: [the table, the byte after it].
+to _fx_pk_fse_read with inp at end_ most_sym most_log room
+  set p to at * 8
+  set log to _and(ord(inp, at), 15) + 5
+  if log > most_log
+    _fx_pk_bad("data")
+  end
+  set p to p + 4
+  set left to _shl(1, log)
+  set counts to room[1]
+  set sym to 0
+  while sym < 54
+    set counts[sym] to 0
+    set sym to sym + 1
+  end
+  set sym to 0
+  while left > 0
+    if sym > most_sym or p > end_ * 8
+      _fx_pk_bad("data")
+    end
+    set nb to _fx_pk_top(left + 1) + 1
+    set v to _and(_shr(_word(inp, _shr(p, 3)), _and(p, 7)), _shl(1, nb) - 1)
+    set half to _shl(1, nb - 1) - 1
+    set few to _shl(1, nb) - 2 - left
+    if _and(v, half) < few
+      set v to _and(v, half)
+      set p to p + nb - 1
+    else
+      if v > half
+        set v to v - few
+      end
+      set p to p + nb
+    end
+    set counts[sym] to v - 1
+    set sym to sym + 1
+    if v is 0
+      set left to left - 1
+    else
+      set left to left - v + 1
+    end
+    if v is 1
+      set go to 3
+      while go is 3
+        set go to _and(_shr(_word(inp, _shr(p, 3)), _and(p, 7)), 3)
+        set p to p + 2
+        set sym to sym + go
+        if sym > most_sym + 1 or p > end_ * 8
+          _fx_pk_bad("data")
+        end
+      end
+    end
+  end
+  if left < 0 or p > end_ * 8
+    _fx_pk_bad("data")
+  end
+  set got to room[3]
+  set got[0] to _fx_pk_fse_table(counts, sym, log, room)
+  set got[1] to _shr(p + 7, 3)
+  return got
+end
+
+# The lists that every block uses again.
+to _fx_pk_zstd_lists with s
+  if s[42] is 0
+    set s[42] to [mklist(260), mklist(2048), _fx_pk_fse_room(), _fx_pk_fse_room(), _fx_pk_fse_room(), _fx_pk_fse_room()]
+  end
+  return s[42]
+end
+
+# The table for letters, described from byte `at` on. Gives the byte after it.
+to _fx_pk_huf_read with s inp at end_
+  if at >= end_
+    _fx_pk_bad("data")
+  end
+  set head to ord(inp, at)
+  set at to at + 1
+  set lists to _fx_pk_zstd_lists(s)
+  set w to lists[0]
+  set n to 0
+  if head > 127
+    set n to head - 127
+    if at + (n + 1) / 2 > end_
+      _fx_pk_bad("data")
+    end
+    set i to 0
+    while i < n
+      set b to ord(inp, at + _shr(i, 1))
+      if _and(i, 1) is 0
+        set b to _shr(b, 4)
+      end
+      set w[i] to _and(b, 15)
+      set i to i + 1
+    end
+    set at to at + (n + 1) / 2
+  else
+    set stop to at + head
+    if stop > end_ or head < 2
+      _fx_pk_bad("data")
+    end
+    set got to _fx_pk_fse_read(inp, at, stop, 12, 6, lists[2])
+    set t to got[0]
+    set base to got[1] * 8
+    set log to t[0]
+    if got[1] >= stop or ord(inp, stop - 1) is 0
+      _fx_pk_bad("data")
+    end
+    set p to stop * 8 - 8 + _fx_pk_top(ord(inp, stop - 1))
+    if p - log - log < base
+      _fx_pk_bad("data")
+    end
+    set p to p - log
+    set a to _and(_shr(_word(inp, _shr(p, 3)), _and(p, 7)), _shl(1, log) - 1)
+    set p to p - log
+    set b to _and(_shr(_word(inp, _shr(p, 3)), _and(p, 7)), _shl(1, log) - 1)
+    # two states take turns
+    set go to 1
+    while go is 1
+      set e to t[a + 1]
+      set w[n] to _shr(e, 16)
+      set n to n + 1
+      set nb to _and(_shr(e, 12), 15)
+      if p - nb < base
+        set w[n] to _shr(t[b + 1], 16)
+        set n to n + 1
+        set go to 0
+      else
+        set p to p - nb
+        set a to b
+        set b to _and(e, 4095) + _and(_shr(_word(inp, _shr(p, 3)), _and(p, 7)), _shl(1, nb) - 1)
+      end
+      if n > 255
+        _fx_pk_bad("data")
+      end
+    end
+    set at to stop
+  end
+  # the last weight fills what is left
+  set sum_ to 0
+  set i to 0
+  while i < n
+    if w[i] > 11
+      _fx_pk_bad("data")
+    end
+    set sum_ to sum_ + _shr(_shl(1, w[i]), 1)
+    set i to i + 1
+  end
+  if sum_ is 0
+    _fx_pk_bad("data")
+  end
+  set bits to _fx_pk_top(sum_) + 1
+  set rest to _shl(1, bits) - sum_
+  if bits > 11 or _and(rest, rest - 1) is not 0
+    _fx_pk_bad("data")
+  end
+  set w[n] to _fx_pk_top(rest) + 1
+  set n to n + 1
+  set t to lists[1]
+  set place to 0
+  set k to 1
+  while k <= bits
+    set i to 0
+    while i < n
+      if w[i] is k
+        set e to i * 16 + bits + 1 - k
+        set stop to place + _shl(1, k - 1)
+        while place < stop
+          set t[place] to e
+          set place to place + 1
+        end
+      end
+      set i to i + 1
+    end
+    set k to k + 1
+  end
+  set s[17] to t
+  set s[38] to bits
+  return at
+end
+
+# `many` letters from the bits in the bytes a to b, read from the end, to place n of s[21].
+to _fx_pk_huf_run with s inp a b n many
+  if b <= a or many < 0
+    _fx_pk_bad("data")
+  end
+  set last to ord(inp, b - 1)
+  if last is 0
+    _fx_pk_bad("data")
+  end
+  set t to s[17]
+  set o to s[21]
+  set mb to s[38]
+  set mask to _shl(1, mb) - 1
+  set sh to _fx_pk_sh()
+  set mk to _shl(1, sh) - 1
+  set base to a * 8
+  set p to b * 8 - 8 + _fx_pk_top(last)
+  set stop to n + many
+  set acc to _and(o[_shr(n, sh)], _shl(1, _shl(n, 3)) - 1)
+  set two to base + mb * 2
+  while p >= two and n + 1 < stop
+    set q to p - mb * 2
+    set v to _shr(_word(inp, _shr(q, 3)), _and(q, 7))
+    set e to t[_and(_shr(v, mb), mask)]
+    set l to _and(e, 15)
+    set p to p - l
+    set acc to _or(acc, _shl(_shr(e, 4), _shl(n, 3)))
+    set n to n + 1
+    if _and(n, mk) is 0
+      set o[_shr(n, sh) - 1] to acc
+      set acc to 0
+    end
+    set e to t[_and(_shr(v, mb - l), mask)]
+    set p to p - _and(e, 15)
+    set acc to _or(acc, _shl(_shr(e, 4), _shl(n, 3)))
+    set n to n + 1
+    if _and(n, mk) is 0
+      set o[_shr(n, sh) - 1] to acc
+      set acc to 0
+    end
+  end
+  while n < stop
+    set q to p - mb
+    set v to 0
+    if q >= base
+      set v to _and(_shr(_word(inp, _shr(q, 3)), _and(q, 7)), mask)
+    else
+      set v to _and(_shl(_and(_word(inp, a), _shl(1, p - base) - 1), mb - p + base), mask)
+    end
+    set e to t[v]
+    set p to p - _and(e, 15)
+    if p < base
+      _fx_pk_bad("data")
+    end
+    set acc to _or(acc, _shl(_shr(e, 4), _shl(n, 3)))
+    set n to n + 1
+    if _and(n, mk) is 0
+      set o[_shr(n, sh) - 1] to acc
+      set acc to 0
+    end
+  end
+  set o[_shr(n, sh)] to acc
+  if p is not base
+    _fx_pk_bad("data")
+  end
+  return 0
+end
+
+# The letters of a block. Gives [the byte after them, how many there are].
+to _fx_pk_zstd_letters with s at end_
+  set inp to s[0]
+  if at >= end_
+    _fx_pk_bad("data")
+  end
+  set w to _word(inp, at)
+  set kind to _and(w, 3)
+  set form to _and(_shr(w, 2), 3)
+  if s[21] is 0
+    set s[21] to _fx_pk_room(131072 + 64)
+  end
+  set o to s[21]
+  if kind < 2
+    set n to _and(_shr(w, 3), 31)
+    set at to at + 1
+    if form is 1
+      set n to _and(_shr(w, 4), 4095)
+      set at to at + 1
+    end
+    if form is 3
+      set n to _and(_shr(w, 4), 1048575)
+      set at to at + 2
+    end
+    if n > 131072
+      _fx_pk_bad("data")
+    end
+    if kind is 0
+      if at + n > end_
+        _fx_pk_bad("data")
+      end
+      _move(o, [0, at, n, inp, 1, 8])
+      return [at + n, n]
+    end
+    if at >= end_
+      _fx_pk_bad("data")
+    end
+    _fx_pk_same_byte(o, 0, ord(inp, at), n)
+    return [at + 1, n]
+  end
+  set n to _and(_shr(w, 4), 1023)
+  set size to _and(_shr(w, 14), 1023)
+  set at to at + 3
+  if form is 2
+    set n to _and(_shr(w, 4), 16383)
+    set size to _and(_shr(w, 18), 16383)
+    set at to at + 1
+  end
+  if form is 3
+    set n to _and(_shr(w, 4), 262143)
+    set size to _or(_and(_shr(w, 22), 1023), _shl(_and(ord(inp, at + 1), 255), 10))
+    set at to at + 2
+  end
+  set stop to at + size
+  if n > 131072 or stop > end_
+    _fx_pk_bad("data")
+  end
+  if kind is 2
+    set at to _fx_pk_huf_read(s, inp, at, stop)
+  else
+    if s[17] is 0
+      _fx_pk_bad("data")
+    end
+  end
+  if form is 0
+    _fx_pk_huf_run(s, inp, at, stop, 0, n)
+    return [stop, n]
+  end
+  if at + 6 > stop
+    _fx_pk_bad("data")
+  end
+  set a to at + 6
+  set b to a + _and(_word(inp, at), 65535)
+  set c to b + _and(_word(inp, at + 2), 65535)
+  set d to c + _and(_word(inp, at + 4), 65535)
+  if d > stop
+    _fx_pk_bad("data")
+  end
+  set each_ to (n + 3) / 4
+  _fx_pk_huf_run(s, inp, a, b, 0, each_)
+  _fx_pk_huf_run(s, inp, b, c, each_, each_)
+  _fx_pk_huf_run(s, inp, c, d, each_ * 2, each_)
+  _fx_pk_huf_run(s, inp, d, stop, each_ * 3, n - each_ * 3)
+  return [stop, n]
+end
+
+# The same byte n times, from place `at` of a list on.
+to _fx_pk_same_byte with o at b n
+  if n < 1
+    return 0
+  end
+  set sh to _fx_pk_sh()
+  set keep to _shl(1, _shl(at, 3)) - 1
+  set o[_shr(at, sh)] to _or(_and(o[_shr(at, sh)], keep), _shl(b, _shl(at, 3)))
+  _move(o, [at + 1, at, n - 1, o, 4, 1])
+  return 0
+end
+
+# What the codes for lengths begin at, and how many bits follow: letters 0.., copies 40..
+to _fx_pk_zstd_bases
+  if _fx_pk_known[5] is 0
+    set _fx_pk_known[6] to [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    set _fx_pk_known[5] to [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24, 28, 32, 40, 48, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 0, 0, 0, 0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 37, 39, 41, 43, 47, 51, 59, 67, 83, 99, 131, 259, 515, 1027, 2051, 4099, 8195, 16387, 32771, 65539]
+  end
+  return _fx_pk_known[5]
+end
+
+# How the states are shared out when a block does not say it: 0 lengths of letters,
+# 1 distances, 2 lengths of copies.
+to _fx_pk_zstd_shares with which
+  if which is 0
+    return [4, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 2, 1, 1, 1, 1, 1, 0 - 1, 0 - 1, 0 - 1, 0 - 1]
+  end
+  if which is 1
+    return [1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0 - 1, 0 - 1, 0 - 1, 0 - 1, 0 - 1]
+  end
+  return [1, 4, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0 - 1, 0 - 1, 0 - 1, 0 - 1, 0 - 1, 0 - 1, 0 - 1]
+end
+
+to _fx_pk_zstd_usual with which
+  if _fx_pk_known[7 + which] is 0
+    set log to 6 - _and(which, 1)
+    set shares to _fx_pk_zstd_shares(which)
+    set _fx_pk_known[7 + which] to _fx_pk_fse_table(shares, length(shares), log, 0)
+  end
+  return _fx_pk_known[7 + which]
+end
+
+# One of the three tables of a block. Gives the byte after its description.
+to _fx_pk_zstd_table with s at end_ which kind
+  set most to 35
+  set log to 9
+  if which is 1
+    set most to 31
+    set log to 8
+  end
+  if which is 2
+    set most to 52
+  end
+  if kind is 0
+    set s[18 + which] to _fx_pk_zstd_usual(which)
+    return at
+  end
+  if kind is 1
+    if at >= end_ or ord(s[0], at) > most
+      _fx_pk_bad("data")
+    end
+    set s[18 + which] to [0, ord(s[0], at) * 65536]
+    return at + 1
+  end
+  if kind is 2
+    if at >= end_
+      _fx_pk_bad("data")
+    end
+    set lists to _fx_pk_zstd_lists(s)
+    set got to _fx_pk_fse_read(s[0], at, end_, most, log, lists[3 + which])
+    set s[18 + which] to got[0]
+    return got[1]
+  end
+  if s[18 + which] is 0
+    _fx_pk_bad("data")
+  end
+  return at
+end
+
+# A packed block in the bytes from `at` to `end_`.
+to _fx_pk_zstd_block with s at end_
+  set got to _fx_pk_zstd_letters(s, at, end_)
+  set at to got[0]
+  set many to got[1]
+  set inp to s[0]
+  if at >= end_
+    _fx_pk_bad("data")
+  end
+  set times to ord(inp, at)
+  set at to at + 1
+  if times > 127
+    if times is 255
+      set times to _and(_word(inp, at), 65535) + 32512
+      set at to at + 2
+    else
+      set times to (times - 128) * 256 + ord(inp, at)
+      set at to at + 1
+    end
+  end
+  # a block never gives more than 128 KiB; perhaps less is allowed
+  set room to s[6] - s[7] - s[4]
+  set why to "big"
+  if room > 131072
+    set room to 131072
+    set why to "data"
+  end
+  if s[25] >= 0
+    set left to s[25] - s[7] - s[4] + s[26]
+    if left < room
+      set room to left
+      set why to "data"
+    end
+  end
+  _fx_pk_need(s, room)
+  set o to s[3]
+  set n to s[4]
+  set limit to n + room
+  set lits to s[21]
+  if times is 0
+    if at is not end_
+      _fx_pk_bad("data")
+    end
+    if many > room
+      _fx_pk_bad(why)
+    end
+    _move(o, [n, 0, many, lits, 4, 8])
+    set s[4] to n + many
+    return 0
+  end
+  if at >= end_
+    _fx_pk_bad("data")
+  end
+  set kinds to ord(inp, at)
+  set at to at + 1
+  if _and(kinds, 3) is not 0
+    _fx_pk_bad("data")
+  end
+  set at to _fx_pk_zstd_table(s, at, end_, 0, _shr(kinds, 6))
+  set at to _fx_pk_zstd_table(s, at, end_, 1, _and(_shr(kinds, 4), 3))
+  set at to _fx_pk_zstd_table(s, at, end_, 2, _and(_shr(kinds, 2), 3))
+  if at >= end_
+    _fx_pk_bad("data")
+  end
+  if ord(inp, end_ - 1) is 0
+    _fx_pk_bad("data")
+  end
+  set base to at * 8
+  set p to end_ * 8 - 8 + _fx_pk_top(ord(inp, end_ - 1))
+  set lt to s[18]
+  set ot to s[19]
+  set mt to s[20]
+  if p - lt[0] - ot[0] - mt[0] < base
+    _fx_pk_bad("data")
+  end
+  set p to p - lt[0]
+  set le to lt[1 + _and(_shr(_word(inp, _shr(p, 3)), _and(p, 7)), _shl(1, lt[0]) - 1)]
+  set p to p - ot[0]
+  set oe to ot[1 + _and(_shr(_word(inp, _shr(p, 3)), _and(p, 7)), _shl(1, ot[0]) - 1)]
+  set p to p - mt[0]
+  set me to mt[1 + _and(_shr(_word(inp, _shr(p, 3)), _and(p, 7)), _shl(1, mt[0]) - 1)]
+  set bases to _fx_pk_zstd_bases()
+  set extras to _fx_pk_known[6]
+  set last to s[22]
+  set r0 to last[0]
+  set r1 to last[1]
+  set r2 to last[2]
+  set start to s[8]
+  set lj to s[10]
+  set lj[3] to lits
+  set lj[4] to 4
+  set lj[5] to 8
+  set lj[1] to 0
+  set mj to [0, 0, 0, o, 4, 8]
+  set used to 0
+  while times > 0
+    set oc to _shr(oe, 16)
+    set mc to _shr(me, 16) + 40
+    set lc to _shr(le, 16)
+    set mx to extras[mc]
+    set lx to extras[lc]
+    if oc > 27 or p - oc - mx - lx < base
+      _fx_pk_bad("data")
+    end
+    set far to 0
+    if oc > 20
+      set p to p - 10
+      set far to _shl(_and(_shr(_word(inp, _shr(p, 3)), _and(p, 7)), 1023), oc - 10)
+      set p to p - oc + 10
+      set far to far + _and(_shr(_word(inp, _shr(p, 3)), _and(p, 7)), _shl(1, oc - 10) - 1)
+    else
+      set p to p - oc
+      set far to _and(_shr(_word(inp, _shr(p, 3)), _and(p, 7)), _shl(1, oc) - 1)
+    end
+    set far to far + _shl(1, oc)
+    set ml to bases[mc]
+    if mx > 0
+      set p to p - mx
+      set ml to ml + _and(_shr(_word(inp, _shr(p, 3)), _and(p, 7)), _shl(1, mx) - 1)
+    end
+    set ll to bases[lc]
+    if lx > 0
+      set p to p - lx
+      set ll to ll + _and(_shr(_word(inp, _shr(p, 3)), _and(p, 7)), _shl(1, lx) - 1)
+    end
+    set times to times - 1
+    if times > 0
+      set nb to _and(_shr(le, 12), 15)
+      set nc to _and(_shr(me, 12), 15)
+      set nd to _and(_shr(oe, 12), 15)
+      if p - nb - nc - nd < base
+        _fx_pk_bad("data")
+      end
+      set p to p - nb
+      set le to lt[1 + _and(le, 4095) + _and(_shr(_word(inp, _shr(p, 3)), _and(p, 7)), _shl(1, nb) - 1)]
+      set p to p - nc
+      set me to mt[1 + _and(me, 4095) + _and(_shr(_word(inp, _shr(p, 3)), _and(p, 7)), _shl(1, nc) - 1)]
+      set p to p - nd
+      set oe to ot[1 + _and(oe, 4095) + _and(_shr(_word(inp, _shr(p, 3)), _and(p, 7)), _shl(1, nd) - 1)]
+    end
+    if far > 3
+      set far to far - 3
+      set r2 to r1
+      set r1 to r0
+      set r0 to far
+    else
+      if ll is 0
+        set far to far + 1
+      end
+      if far is 1
+        set far to r0
+      else
+        if far is 2
+          set far to r1
+        else
+          if far is 3
+            set far to r2
+          else
+            set far to r0 - 1
+          end
+          set r2 to r1
+        end
+        set r1 to r0
+        set r0 to far
+      end
+    end
+    if used + ll > many
+      _fx_pk_bad("data")
+    end
+    if n + ll + ml > limit
+      _fx_pk_bad(why)
+    end
+    if ll > 0
+      set lj[0] to n
+      set lj[1] to used
+      set lj[2] to ll
+      _move(o, lj)
+      set used to used + ll
+      set n to n + ll
+    end
+    if far < 1 or far > n - start
+      _fx_pk_bad("data")
+    end
+    set mj[0] to n
+    set mj[1] to n - far
+    set mj[2] to ml
+    set mj[5] to 8
+    if far < 8
+      set mj[5] to far
+    end
+    _move(o, mj)
+    set n to n + ml
+  end
+  if p is not base
+    _fx_pk_bad("data")
+  end
+  set last[0] to r0
+  set last[1] to r1
+  set last[2] to r2
+  set ll to many - used
+  if n + ll > limit
+    _fx_pk_bad(why)
+  end
+  _move(o, [n, used, ll, lits, 4, 8])
+  set s[4] to n + ll
+  return 0
+end
+
+# The head of a frame: what it says, or 0 when not all of it is there.
+# [its length, the window, how long the frame will be or -1, the dictionary, 1 with checksum]
+to _fx_pk_zstd_head with inp at end_
+  if at + 6 > end_
+    return 0
+  end
+  set d to ord(inp, at + 4)
+  if _and(d, 8) > 0
+    _fx_pk_bad("block")
+  end
+  set one to _and(_shr(d, 5), 1)
+  set ids to [0, 1, 2, 4]
+  set id_size to ids[_and(d, 3)]
+  set sizes to [one, 2, 4, 8]
+  set long to sizes[_shr(d, 6)]
+  set size to 6 - one + id_size + long
+  if at + size > end_
+    return 0
+  end
+  set p to at + 5
+  set window to 0
+  if one is 0
+    set w to ord(inp, p)
+    set p to p + 1
+    if w > 136
+      # more than 128 MiB
+      _fx_pk_bad("much")
+    end
+    set window to _shl(1, 10 + _shr(w, 3))
+    set window to window + _shr(window, 3) * _and(w, 7)
+  end
+  set id to 0
+  if id_size > 0
+    set id to _word(inp, p)
+    if id_size < 4
+      set id to _and(id, _shl(1, id_size * 8) - 1)
+    end
+    set p to p + id_size
+  end
+  set content to 0 - 1
+  if long > 0
+    set content to _word(inp, p)
+    if long is 1
+      set content to _and(content, 255)
+    end
+    if long is 2
+      set content to _and(content, 65535) + 256
+    end
+    if long is 8
+      if _word(inp, p + 4) is not 0
+        _fx_pk_bad("big")
+      end
+    end
+    if content < 0
+      _fx_pk_bad("big")
+    end
+  end
+  if one is 1
+    set window to content
+  end
+  return [size, window, content, id, _and(_shr(d, 2), 1)]
+end
+
+# What the head of a Zstandard text says, without unpacking it: [1, how long it becomes or
+# -1, the window, the dictionary, 1 with a checksum], or [0] when there is none.
+to _fx_pk_zstd_about with t
+  set n to length(_fx_text(t))
+  set h to 0
+  attempt
+    set inp to _fx_text(_fx_pk_padded(substr(t, 0, _fx_pk_least(n, 64)), _fx_pk_least(n, 64)))
+    if n > 5 and _word(inp, 0) is _low(0 - 47205080)
+      set h to _fx_pk_zstd_head(inp, 0, _fx_pk_least(n, 64))
+    end
+  rescue e
+    if find(_fx_text(e), "sdev:pack ") is not 0
+      throw _fx_text(e)
+    end
+  end
+  if h is 0
+    return [0]
+  end
+  return [1, h[2], h[1], h[3], h[4]]
+end
+
+to _fx_pk_zstd_step with s
+  set inp to s[0]
+  set at to s[2]
+  set end_ to s[1]
+  if s[11] is 0
+    if s[37] is 1 and at is end_
+      set s[34] to s[12]
+      return 0
+    end
+    if at + 4 > end_
+      return _fx_pk_starved(s)
+    end
+    set w to _word(inp, at)
+    if _and(w, 0 - 16) is 407710288
+      return _fx_pk_skip_head(s)
+    end
+    if w is not _low(0 - 47205080)
+      if s[37] is 1
+        _fx_pk_bad("more")
+      end
+      _fx_pk_bad("kind")
+    end
+    set h to _fx_pk_zstd_head(inp, at, end_)
+    if h is 0
+      return _fx_pk_starved(s)
+    end
+    set s[2] to at + h[0]
+    set s[13] to h[1]
+    if s[13] > 131072
+      set s[13] to 131072
+    end
+    set s[25] to h[2]
+    set s[23] to 0
+    if h[2] > s[6] - s[7] - s[4]
+      _fx_pk_bad("big")
+    end
+    set s[17] to 0
+    set s[18] to 0
+    set s[19] to 0
+    set s[20] to 0
+    set s[22] to [1, 4, 8]
+    set s[32] to h[1]
+    _fx_pk_fresh(s)
+    set dict to s[36]
+    if dict is 0
+      if h[3] is not 0
+        _fx_pk_bad("dictionary")
+      end
+    else
+      if h[3] is not 0 and h[3] is not dict[2]
+        _fx_pk_bad("dictionary")
+      end
+      _fx_pk_zstd_with(s, dict)
+    end
+    if h[4] is 1
+      set s[24] to _fx_pk_xxh64_new()
+      # what came before does not count
+      _fx_pk_hand_out(s)
+      set s[23] to 1
+    end
+    if h[2] > 0
+      # room for all of it, unless it promises too much
+      set k to h[2]
+      if k > end_ * 8 + 65536
+        set k to end_ * 8 + 65536
+      end
+      _fx_pk_need(s, k)
+    end
+    set s[26] to s[7] + s[4]
+    set s[11] to 1
+    return 1
+  end
+  if s[11] is 1
+    if at + 3 > end_
+      return _fx_pk_starved(s)
+    end
+    set w to _and(_word(inp, at), 16777215)
+    set s[14] to _and(w, 1)
+    set s[15] to _and(_shr(w, 1), 3)
+    set s[16] to _shr(w, 3)
+    if s[15] is 3 or s[16] > s[13]
+      _fx_pk_bad("data")
+    end
+    set s[2] to at + 3
+    set s[11] to 2
+    return 1
+  end
+  if s[11] is 2
+    set size to s[16]
+    if s[15] is 1
+      set size to 1
+    end
+    if at + size > end_
+      return _fx_pk_starved(s)
+    end
+    if s[15] is 2
+      _fx_pk_zstd_block(s, at, at + size)
+    else
+      set n to s[16]
+      _fx_pk_need(s, n)
+      if s[15] is 1
+        _fx_pk_same_byte(s[3], s[4], ord(inp, at), n)
+      else
+        _move(s[3], [s[4], at, n, inp, 1, 8])
+      end
+      set s[4] to s[4] + n
+    end
+    set s[2] to at + size
+    set s[11] to 1
+    if s[14] is 1
+      if s[25] >= 0
+        if s[7] + s[4] - s[26] is not s[25]
+          _fx_pk_bad("data")
+        end
+      end
+      set s[11] to 0
+      set s[37] to 1
+      if s[23] is 1
+        set s[11] to 3
+      end
+    end
+    return 1
+  end
+  if s[11] is 3
+    if at + 4 > end_
+      return _fx_pk_starved(s)
+    end
+    _fx_pk_hand_out(s)
+    set h to _fx_pk_xxh64_end(s[24])
+    if h[0] is not _word(inp, at)
+      _fx_pk_bad("check")
+    end
+    set s[2] to at + 4
+    set s[23] to 0
+    set s[11] to 0
+    return 1
+  end
+  return _fx_pk_skip(s)
+end
+
+# A part for somebody else, with its length in front: also LZ4 has these.
+to _fx_pk_skip_head with s
+  if s[2] + 8 > s[1]
+    return _fx_pk_starved(s)
+  end
+  set s[27] to _word(s[0], s[2] + 4)
+  if s[27] < 0
+    _fx_pk_bad("much")
+  end
+  set s[2] to s[2] + 8
+  set s[11] to 4
+  return 1
+end
+
+# Leaves out s[27] bytes; then comes whatever may come (0).
+to _fx_pk_skip with s
+  set k to s[1] - s[2]
+  if k > s[27]
+    set k to s[27]
+  end
+  set s[2] to s[2] + k
+  set s[27] to s[27] - k
+  if s[27] > 0
+    return _fx_pk_starved(s)
+  end
+  set s[37] to 1
+  set s[11] to 0
+  return 1
+end
+
+to _fx_pk_zstd_check with s t n
+  if s[23] is 1
+    _fx_pk_xxh64_add(s[24], _fx_text(t), n)
+  end
+  return 0
+end
+
+# A dictionary: 0 a list with its text, 1 how long that is, 2 its number, 3 the table for
+# letters and 4 its bits, 5 to 7 the tables for lengths of letters, distances and lengths of
+# copies, 8 the last three distances, 9 how it shares out letters (for packing).
+to _fx_pk_zstd_dictionary with t
+  set n to length(_fx_text(t))
+  set d to mklist(16)
+  set d[8] to [1, 4, 8]
+  set inp to _fx_text(_fx_pk_padded(t, n))
+  if n < 8 or _word(inp, 0) is not _low(0 - 332356553)
+    set d[0] to [_fx_text(t)]
+    set d[1] to n
+    return d
+  end
+  set d[2] to _word(inp, 4)
+  set s to mklist(48)
+  set at to _fx_pk_huf_read(s, inp, 8, n)
+  set d[3] to s[17]
+  set d[4] to s[38]
+  set got to _fx_pk_fse_read(inp, at, n, 31, 8, _fx_pk_fse_room())
+  set d[6] to got[0]
+  if got[1] >= n
+    _fx_pk_bad("data")
+  end
+  set got to _fx_pk_fse_read(inp, got[1], n, 52, 9, _fx_pk_fse_room())
+  set d[7] to got[0]
+  if got[1] >= n
+    _fx_pk_bad("data")
+  end
+  set got to _fx_pk_fse_read(inp, got[1], n, 35, 9, _fx_pk_fse_room())
+  set d[5] to got[0]
+  set at to got[1]
+  if at + 12 > n
+    _fx_pk_bad("data")
+  end
+  set reps to d[8]
+  set i to 0
+  while i < 3
+    set reps[i] to _word(inp, at + i * 4)
+    if reps[i] < 1 or reps[i] > n - at - 12
+      _fx_pk_bad("data")
+    end
+    set i to i + 1
+  end
+  set d[0] to [_fx_text(substr(t, at + 12, n - at - 12))]
+  set d[1] to n - at - 12
+  return d
+end
+
+# The same, but 0 when it is damaged.
+to _fx_pk_zstd_open with t
+  set d to 0
+  attempt
+    set d to _fx_pk_zstd_dictionary(t)
+  rescue e
+    if find(_fx_text(e), "sdev:pack ") is not 0
+      throw _fx_text(e)
+    end
+    set d to 0
+  end
+  return d
+end
+
+# Puts a dictionary before the frame that begins.
+to _fx_pk_zstd_with with s d
+  _fx_pk_hand_out(s)
+  _fx_pk_fresh(s)
+  set text_ to d[0]
+  set n to d[1]
+  # it does not count as unpacked
+  set s[7] to s[7] - n
+  _fx_pk_most(s, n)
+  _fx_pk_need(s, n)
+  _move(s[3], [s[4], 0, n, _fx_text(text_[0]), 1, 8])
+  set s[4] to s[4] + n
+  set s[9] to s[4]
+  set s[32] to s[32] + n
+  set s[17] to d[3]
+  set s[38] to d[4]
+  set s[18] to d[5]
+  set s[19] to d[6]
+  set s[20] to d[7]
+  set reps to d[8]
+  set s[22] to [reps[0], reps[1], reps[2]]
+  return 0
+end
+
+to _fx_pk_new_zstd with most
+  set s to _fx_pk_unpacker(ref _fx_pk_zstd_step, most, 0)
+  set s[33] to ref _fx_pk_zstd_check
+  return s
+end
+
+to _fx_pk_new_zstd_with with most d
+  set s to _fx_pk_new_zstd(most)
+  set s[36] to d
+  return s
+end
+
+# ── LZ4 ─────────────────────────────────────────────────────────────────
+#
+# In an unpacker: 11 what comes next: 0 a frame, 1 a block with its length, 3 the checksum,
+# 4 bytes to skip, 5 the blocks of the old format. 13 the largest block; 14 1 when blocks may
+# copy from the ones before; 15 1 when each has a checksum; 23 1 when the whole has one,
+# 24 its state; 25 and 26 as for Zstandard.
+
+# Unpacks a block, the bytes from `at` to `end_`; at most `most` come out.
+to _fx_pk_lz4_block with s at end_ most why
+  set inp to s[0]
+  set n to s[4]
+  set stop to n + most
+  set start to s[8]
+  _fx_pk_need(s, 0)
+  set o to s[3]
+  set free to s[5] - 300
+  set job to s[10]
+  set job[3] to inp
+  set job[4] to 1
+  set job[5] to 8
+  set mj to [0, 0, 0, o, 4, 8]
+  set go to 1
+  while go is 1
+    if at >= end_
+      _fx_pk_bad("data")
+    end
+    set token to ord(inp, at)
+    set at to at + 1
+    set ll to _shr(token, 4)
+    if ll is 15
+      set x to 255
+      while x is 255
+        if at >= end_
+          _fx_pk_bad("data")
+        end
+        set x to ord(inp, at)
+        set ll to ll + x
+        set at to at + 1
+      end
+    end
+    if ll > end_ - at
+      _fx_pk_bad("data")
+    end
+    if ll > stop - n
+      _fx_pk_bad(why)
+    end
+    if n + ll > free
+      set s[4] to n
+      _fx_pk_need(s, ll)
+      set o to s[3]
+      set mj[3] to o
+      set free to s[5] - 300
+    end
+    if ll > 0
+      set job[0] to n
+      set job[1] to at
+      set job[2] to ll
+      _move(o, job)
+      set n to n + ll
+      set at to at + ll
+    end
+    if at is end_
+      # the last one has no copy
+      set go to 0
+      if _and(token, 15) > 0
+        _fx_pk_bad("data")
+      end
+    else
+      if at + 2 > end_
+        _fx_pk_bad("data")
+      end
+      set far to _and(_word(inp, at), 65535)
+      set at to at + 2
+      set ml to _and(token, 15) + 4
+      if ml is 19
+        set x to 255
+        while x is 255
+          if at >= end_
+            _fx_pk_bad("data")
+          end
+          set x to ord(inp, at)
+          set ml to ml + x
+          set at to at + 1
+        end
+      end
+      if far is 0 or far > n - start
+        _fx_pk_bad("data")
+      end
+      if ml > stop - n
+        _fx_pk_bad(why)
+      end
+      if n + ml > free
+        set s[4] to n
+        _fx_pk_need(s, ml)
+        set o to s[3]
+        set mj[3] to o
+        set free to s[5] - 300
+      end
+      set mj[0] to n
+      set mj[1] to n - far
+      set mj[2] to ml
+      set mj[5] to 8
+      if far < 8
+        set mj[5] to far
+      end
+      _move(o, mj)
+      set n to n + ml
+    end
+  end
+  set s[4] to n
+  return 0
+end
+
+# How many bytes may still come out: at most k.
+to _fx_pk_still with s k
+  set room to s[6] - s[7] - s[4]
+  if room < k
+    return room
+  end
+  return k
+end
+
+to _fx_pk_lz4_step with s
+  set inp to s[0]
+  set at to s[2]
+  set end_ to s[1]
+  if s[11] is 0
+    if s[37] is 1 and at is end_
+      set s[34] to s[12]
+      return 0
+    end
+    if at + 4 > end_
+      return _fx_pk_starved(s)
+    end
+    set w to _word(inp, at)
+    if _and(w, 0 - 16) is 407710288
+      return _fx_pk_skip_head(s)
+    end
+    if w is 407642370
+      set s[2] to at + 4
+      set s[11] to 5
+      set s[37] to 0
+      return 1
+    end
+    if w is not 407708164
+      if s[37] is 1
+        _fx_pk_bad("more")
+      end
+      _fx_pk_bad("kind")
+    end
+    if at + 7 > end_
+      return _fx_pk_starved(s)
+    end
+    set flags to ord(inp, at + 4)
+    set form to ord(inp, at + 5)
+    if _and(flags, 194) is not 64 or _and(form, 143) is not 0 or form < 64
+      _fx_pk_bad("data")
+    end
+    set size to 2 + _and(flags, 8) + _and(flags, 1) * 4
+    if at + 5 + size > end_
+      return _fx_pk_starved(s)
+    end
+    if ord(inp, at + 4 + size) is not _and(_shr(_fx_pk_xxh32(inp, at + 4, size, 0), 8), 255)
+      _fx_pk_bad("check")
+    end
+    if _and(flags, 1) is 1
+      _fx_pk_bad("dictionary")
+    end
+    set s[25] to 0 - 1
+    if _and(flags, 8) > 0
+      set s[25] to _word(inp, at + 6)
+      if s[25] < 0 or _word(inp, at + 10) is not 0 or s[25] > s[6] - s[7] - s[4]
+        _fx_pk_bad("big")
+      end
+    end
+    set s[13] to _shl(1, 8 + _shr(form, 4) * 2)
+    set s[14] to 1 - _and(_shr(flags, 5), 1)
+    set s[15] to _and(_shr(flags, 4), 1)
+    set s[23] to 0
+    if _and(flags, 4) > 0
+      set s[24] to _fx_pk_xxh32_new(0)
+      _fx_pk_hand_out(s)
+      set s[23] to 1
+    end
+    _fx_pk_fresh(s)
+    set s[26] to s[7] + s[4]
+    set s[2] to at + 5 + size
+    set s[11] to 1
+    return 1
+  end
+  if s[11] is 1
+    if at + 4 > end_
+      return _fx_pk_starved(s)
+    end
+    set w to _word(inp, at)
+    set at to at + 4
+    if w is 0
+      if s[25] >= 0
+        if s[7] + s[4] - s[26] is not s[25]
+          _fx_pk_bad("data")
+        end
+      end
+      set s[2] to at
+      set s[37] to 1
+      set s[11] to s[23] * 3
+      return 1
+    end
+    set size to _and(w, 2147483647)
+    if size > s[13]
+      _fx_pk_bad("data")
+    end
+    if at + size + s[15] * 4 > end_
+      return _fx_pk_starved(s)
+    end
+    if s[15] is 1
+      if _word(inp, at + size) is not _fx_pk_xxh32(inp, at, size, 0)
+        _fx_pk_bad("check")
+      end
+    end
+    if s[14] is 0
+      _fx_pk_fresh(s)
+    end
+    if w is size
+      set most to _fx_pk_still(s, s[13])
+      set why to "data"
+      if most < s[13]
+        set why to "big"
+      end
+      _fx_pk_lz4_block(s, at, at + size, most, why)
+    else
+      _fx_pk_need(s, size)
+      _move(s[3], [s[4], at, size, inp, 1, 8])
+      set s[4] to s[4] + size
+    end
+    set s[2] to at + size + s[15] * 4
+    return 1
+  end
+  if s[11] is 3
+    if at + 4 > end_
+      return _fx_pk_starved(s)
+    end
+    _fx_pk_hand_out(s)
+    if _word(inp, at) is not _fx_pk_xxh32_end(s[24])
+      _fx_pk_bad("check")
+    end
+    set s[23] to 0
+    set s[2] to at + 4
+    set s[11] to 0
+    return 1
+  end
+  if s[11] is 5
+    # the old format: blocks of up to 8 MiB until something else comes
+    if at is end_ and s[37] is 1
+      set s[34] to s[12]
+      return 0
+    end
+    if at + 4 > end_
+      return _fx_pk_starved(s)
+    end
+    set size to _word(inp, at)
+    if size is 407642370 or size is 407708164 or _and(size, 0 - 16) is 407710288
+      set s[11] to 0
+      set s[37] to 1
+      return 1
+    end
+    if size < 1 or size > 8421520
+      _fx_pk_bad("data")
+    end
+    if at + 4 + size > end_
+      return _fx_pk_starved(s)
+    end
+    _fx_pk_fresh(s)
+    set most to _fx_pk_still(s, 8388608)
+    set why to "data"
+    if most < 8388608
+      set why to "big"
+    end
+    _fx_pk_lz4_block(s, at + 4, at + 4 + size, most, why)
+    set s[2] to at + 4 + size
+    set s[37] to 1
+    return 1
+  end
+  return _fx_pk_skip(s)
+end
+
+to _fx_pk_lz4_check with s t n
+  if s[23] is 1
+    _fx_pk_xxh32_add(s[24], _fx_text(t), n)
+  end
+  return 0
+end
+
+to _fx_pk_new_lz4 with most
+  set s to _fx_pk_unpacker(ref _fx_pk_lz4_step, most, 65536)
+  set s[33] to ref _fx_pk_lz4_check
+  return s
+end
+
+# One block with nothing around it, after a dictionary (perhaps an empty text).
+to _fx_pk_lz4_one with s
+  if s[12] is 0
+    return 0
+  end
+  set d to s[36]
+  set n to length(_fx_text(d[0]))
+  if n > 65535
+    set n to 65535
+  end
+  set s[7] to 0 - n
+  _fx_pk_most(s, n)
+  _fx_pk_need(s, n)
+  _move(s[3], [0, length(_fx_text(d[0])) - n, n, _fx_text(d[0]), 1, 8])
+  set s[4] to n
+  set s[9] to n
+  _fx_pk_lz4_block(s, 0, s[1], s[6], "big")
+  set s[2] to s[1]
+  set s[34] to 1
+  return 0
+end
+
+to _fx_pk_new_lz4_block with most dict
+  set s to _fx_pk_unpacker(ref _fx_pk_lz4_one, most, 65536)
+  set s[36] to [_fx_text(dict)]
+  return s
+end
+
+# ── Snappy ──────────────────────────────────────────────────────────────
+
+# Unpacks the bytes from `at` to `end_`: first how many come out, then letters and copies.
+to _fx_pk_snappy_block with s at end_ most why
+  set inp to s[0]
+  set size to 0
+  set k to 0
+  set b to 128
+  while b > 127
+    if at >= end_ or k > 28
+      _fx_pk_bad("data")
+    end
+    set b to ord(inp, at)
+    set at to at + 1
+    if k is 28 and b > 7
+      _fx_pk_bad("data")
+    end
+    set size to _or(size, _shl(_and(b, 127), k))
+    set k to k + 7
+  end
+  if size > most
+    _fx_pk_bad(why)
+  end
+  # nothing makes more than 64 bytes out of 3 (or 11 out of 2)
+  if size / 32 > end_ - at
+    _fx_pk_bad("data")
+  end
+  _fx_pk_need(s, size)
+  set o to s[3]
+  set n to s[4]
+  set start to n
+  set stop to n + size
+  set job to s[10]
+  set job[3] to inp
+  set job[4] to 1
+  set job[5] to 8
+  set mj to [0, 0, 0, o, 4, 8]
+  while at < end_
+    set w to _word(inp, at)
+    set kind to _and(w, 3)
+    if kind is 0
+      set k to _and(_shr(w, 2), 63)
+      set at to at + 1
+      if k > 59
+        set x to k - 59
+        set k to _word(inp, at)
+        if x < 4
+          set k to _and(k, _shl(1, x * 8) - 1)
+        end
+        set at to at + x
+        if k < 0 or at > end_
+          _fx_pk_bad("data")
+        end
+      end
+      if k >= end_ - at or k >= stop - n
+        _fx_pk_bad("data")
+      end
+      set k to k + 1
+      set job[0] to n
+      set job[1] to at
+      set job[2] to k
+      _move(o, job)
+      set at to at + k
+      set n to n + k
+    else
+      set far to 0
+      set k to _and(_shr(w, 2), 63) + 1
+      if kind is 1
+        set k to _and(_shr(w, 2), 7) + 4
+        set far to _and(_shr(w, 8), 255) + _shl(_and(_shr(w, 5), 7), 8)
+        set at to at + 2
+      else
+        if kind is 2
+          set far to _and(_shr(w, 8), 65535)
+          set at to at + 3
+        else
+          set far to _word(inp, at + 1)
+          set at to at + 5
+        end
+      end
+      if at > end_ or far < 1 or far > n - start or k > stop - n
+        _fx_pk_bad("data")
+      end
+      set mj[0] to n
+      set mj[1] to n - far
+      set mj[2] to k
+      set mj[5] to 8
+      if far < 8
+        set mj[5] to far
+      end
+      _move(o, mj)
+      set n to n + k
+    end
+  end
+  if n is not stop
+    _fx_pk_bad("data")
+  end
+  set s[4] to n
+  return 0
+end
+
+to _fx_pk_snappy_one with s
+  if s[12] is 0
+    return 0
+  end
+  _fx_pk_snappy_block(s, 0, s[1], s[6], "big")
+  set s[2] to s[1]
+  set s[34] to 1
+  return 0
+end
+
+to _fx_pk_new_snappy with most
+  return _fx_pk_unpacker(ref _fx_pk_snappy_one, most, 0)
+end
+
+# In a frame the checksums are turned, so that a checksum of checksums still finds errors.
+to _fx_pk_snappy_mark with c
+  return _low(_low(_or(_shr(c, 15), _shl(c, 17))) + _low(0 - 1568478504))
+end
+
+to _fx_pk_snappy_step with s
+  set inp to s[0]
+  set at to s[2]
+  if s[11] is 4
+    return _fx_pk_skip(s)
+  end
+  if at is s[1] and s[37] is 1
+    set s[34] to s[12]
+    return 0
+  end
+  if at + 4 > s[1]
+    return _fx_pk_starved(s)
+  end
+  set w to _word(inp, at)
+  set kind to _and(w, 255)
+  set size to _shr(w, 8)
+  if s[37] is 0 and w is not 1791
+    _fx_pk_bad("kind")
+  end
+  if kind > 127 and kind < 255
+    set s[27] to size
+    set s[2] to at + 4
+    set s[11] to 4
+    return 1
+  end
+  if kind is 255
+    if size is not 6
+      _fx_pk_bad("data")
+    end
+    if at + 10 > s[1]
+      return _fx_pk_starved(s)
+    end
+    if _word(inp, at + 4) is not 1348554355 or _and(_word(inp, at + 8), 65535) is not 22896
+      _fx_pk_bad("kind")
+    end
+    set s[2] to at + 10
+    set s[37] to 1
+    return 1
+  end
+  if kind > 1
+    _fx_pk_bad("block")
+  end
+  if size < 4 or size > 76494
+    _fx_pk_bad("data")
+  end
+  if at + 4 + size > s[1]
+    return _fx_pk_starved(s)
+  end
+  if kind is 0
+    set most to _fx_pk_still(s, 65536)
+    set why to "data"
+    if most < 65536
+      set why to "big"
+    end
+    _fx_pk_snappy_block(s, at + 8, at + 4 + size, most, why)
+  else
+    if size > 65540
+      _fx_pk_bad("data")
+    end
+    _fx_pk_need(s, size - 4)
+    _move(s[3], [s[4], at + 8, size - 4, inp, 1, 8])
+    set s[4] to s[4] + size - 4
+  end
+  set s[20] to 0
+  _fx_pk_hand_out(s)
+  if _word(inp, at + 4) is not _fx_pk_snappy_mark(s[20])
+    _fx_pk_bad("check")
+  end
+  set s[2] to at + 4 + size
+  return 1
+end
+
+to _fx_pk_snappy_check with s t n
+  set s[20] to _fx_pk_crc(_fx_pk_crc32c_table(), 0, t, 0, n)
+  return 0
+end
+
+to _fx_pk_new_snappy_frames with most
+  set s to _fx_pk_unpacker(ref _fx_pk_snappy_step, most, 0)
+  set s[33] to ref _fx_pk_snappy_check
+  return s
+end
+
+# ── XZ: LZMA2 ───────────────────────────────────────────────────────────
+#
+# In an unpacker: 11 what comes next: 0 a stream, 1 a block or the index, 2 a part of
+# LZMA2, 3 the end of a block, 4 the index, 5 the end of the stream. 13 which checksum,
+# 14 its state, 15 the dictionary, 16 the chances (0: none yet), 17 the decoder: 0 the
+# range, 1 the code, 2 the place in the input, 3 the kind of what came before, 4 to 7 the last
+# distances, 8 lc, 9 the mask for lp, 10 the one for pb, 11 lp; 18 1 when the dictionary
+# must begin anew, 19 what must begin anew: 2 chances and form, 1 chances, 0 nothing;
+# 20 where the packed data of the block began, 21 its length so far, 22 how much came out
+# before it, 23 and 24 what the head says about both sizes (-1: nothing), 25 how long the
+# head was, 26 the sizes of all blocks: packed, unpacked, … 27 how many numbers.
+#
+# The chances: 0 a copy? (192) 192 again? (12) 204, 216, 228 which one (12 each) 240 one
+# letter? (192) 432 distances (4 × 64) 688 (128) 816 (16) 832 and 1346 lengths of new and
+# old copies (2, 16 × 8, 16 × 8, 256: 514 each), 1860 letters (768 for every form).
+# 41 where the dictionary began, counting all bytes that came out.
+
+# One bit by its chance.
+to _fx_pk_rc_bit with z c i
+  set r to z[0]
+  set v to z[1]
+  if _shr(r, 24) is 0
+    set r to _shl(r, 8)
+    set inp to z[12]
+    set v to _or(_shl(v, 8), ord(_fx_text(inp[0]), z[2]))
+    set z[2] to z[2] + 1
+  end
+  set x to c[i]
+  set b to _shr(r, 11) * x
+  if _xor(v, z[13]) < _xor(b, z[13])
+    set c[i] to x + _shr(2048 - x, 5)
+    set z[0] to b
+    set z[1] to v
+    return 0
+  end
+  set c[i] to x - _shr(x, 5)
+  set z[0] to r - b
+  set z[1] to v - b
+  return 1
+end
+
+# n bits, the highest first, by the chances from `at` on.
+to _fx_pk_rc_tree with z c at n
+  set r to z[0]
+  set v to z[1]
+  set p to z[2]
+  set sign to z[13]
+  set inp to z[12]
+  set inp to _fx_text(inp[0])
+  set m to 1
+  set k to n
+  while k > 0
+    if _shr(r, 24) is 0
+      set r to _shl(r, 8)
+      set v to _or(_shl(v, 8), ord(inp, p))
+      set p to p + 1
+    end
+    set x to c[at + m]
+    set b to _shr(r, 11) * x
+    if _xor(v, sign) < _xor(b, sign)
+      set c[at + m] to x + _shr(2048 - x, 5)
+      set r to b
+      set m to m * 2
+    else
+      set c[at + m] to x - _shr(x, 5)
+      set r to r - b
+      set v to v - b
+      set m to m * 2 + 1
+    end
+    set k to k - 1
+  end
+  set z[0] to r
+  set z[1] to v
+  set z[2] to p
+  return m - _shl(1, n)
+end
+
+# The same, the lowest first.
+to _fx_pk_rc_back with z c at n
+  set m to 1
+  set y to 0
+  set k to 0
+  while k < n
+    set b to _fx_pk_rc_bit(z, c, at + m)
+    set m to m * 2 + b
+    set y to y + _shl(b, k)
+    set k to k + 1
+  end
+  return y
+end
+
+# n bits without chances.
+to _fx_pk_rc_plain with z n
+  set r to z[0]
+  set v to z[1]
+  set p to z[2]
+  set sign to z[13]
+  set inp to z[12]
+  set inp to _fx_text(inp[0])
+  set y to 0
+  while n > 0
+    if _shr(r, 24) is 0
+      set r to _shl(r, 8)
+      set v to _or(_shl(v, 8), ord(inp, p))
+      set p to p + 1
+    end
+    set r to _shr(r, 1)
+    set y to y * 2
+    if _xor(v, sign) >= _xor(r, sign)
+      set v to v - r
+      set y to y + 1
+    end
+    set n to n - 1
+  end
+  set z[0] to r
+  set z[1] to v
+  set z[2] to p
+  return y
+end
+
+to _fx_pk_rc_length with z c at place
+  if _fx_pk_rc_bit(z, c, at) is 0
+    return _fx_pk_rc_tree(z, c, at + 2 + place * 8, 3) + 2
+  end
+  if _fx_pk_rc_bit(z, c, at + 1) is 0
+    return _fx_pk_rc_tree(z, c, at + 130 + place * 8, 3) + 10
+  end
+  return _fx_pk_rc_tree(z, c, at + 258, 8) + 18
+end
+
+# `size` bytes out of the packed ones from z[2] up to `end_`.
+to _fx_pk_lzma with s size end_
+  _fx_pk_need(s, size)
+  set z to s[17]
+  set c to s[16]
+  set o to s[3]
+  set n to s[4]
+  set zero to s[8]
+  # places are counted from the beginning of the dictionary
+  set shift to s[7] - s[41]
+  set stop to n + size
+  set inp to _fx_text(s[0])
+  set z[12] to [inp]
+  set sign to z[13]
+  set sh to _fx_pk_sh()
+  set mk to _shl(1, sh) - 1
+  set state to z[3]
+  set r0 to z[4]
+  set r1 to z[5]
+  set r2 to z[6]
+  set r3 to z[7]
+  set lc to z[8]
+  set lp_mask to z[9]
+  set pb_mask to z[10]
+  set window to s[15]
+  set mj to [0, 0, 0, o, 4, 8]
+  set acc to _and(o[_shr(n, sh)], _shl(1, _shl(n, 3)) - 1)
+  while n < stop
+    if z[2] > end_
+      _fx_pk_bad("data")
+    end
+    set place to _and(n + shift, pb_mask)
+    if _fx_pk_rc_bit(z, c, state * 16 + place) is 0
+      set before to 0
+      if n > zero
+        set before to _and(_shr(acc, _shl(n - 1, 3)), 255)
+        if _and(n, mk) is 0
+          set before to _and(_shr(o[_shr(n - 1, sh)], _shl(n - 1, 3)), 255)
+        end
+      end
+      set at to 1860 + 768 * (_shl(_and(n + shift, lp_mask), lc) + _shr(before, 8 - lc))
+      set r to z[0]
+      set v to z[1]
+      set p to z[2]
+      set m to 1
+      if state > 6
+        # the letter that a copy would have given says something about this one
+        set q to n - r0 - 1
+        set old to _and(_shr(o[_shr(q, sh)], _shl(q, 3)), 255)
+        if _shr(q, sh) is _shr(n, sh)
+          set old to _and(_shr(acc, _shl(q, 3)), 255)
+        end
+        set same to 256
+        while same > 0 and m < 256
+          set old to old * 2
+          set t to _and(old, 256)
+          if _shr(r, 24) is 0
+            set r to _shl(r, 8)
+            set v to _or(_shl(v, 8), ord(inp, p))
+            set p to p + 1
+          end
+          set i to at + 256 + t + m
+          set x to c[i]
+          set b to _shr(r, 11) * x
+          if _xor(v, sign) < _xor(b, sign)
+            set c[i] to x + _shr(2048 - x, 5)
+            set r to b
+            set m to m * 2
+            if t > 0
+              set same to 0
+            end
+          else
+            set c[i] to x - _shr(x, 5)
+            set r to r - b
+            set v to v - b
+            set m to m * 2 + 1
+            if t is 0
+              set same to 0
+            end
+          end
+        end
+      end
+      while m < 256
+        if _shr(r, 24) is 0
+          set r to _shl(r, 8)
+          set v to _or(_shl(v, 8), ord(inp, p))
+          set p to p + 1
+        end
+        set x to c[at + m]
+        set b to _shr(r, 11) * x
+        if _xor(v, sign) < _xor(b, sign)
+          set c[at + m] to x + _shr(2048 - x, 5)
+          set r to b
+          set m to m * 2
+        else
+          set c[at + m] to x - _shr(x, 5)
+          set r to r - b
+          set v to v - b
+          set m to m * 2 + 1
+        end
+      end
+      set z[0] to r
+      set z[1] to v
+      set z[2] to p
+      set acc to _or(acc, _shl(m - 256, _shl(n, 3)))
+      set n to n + 1
+      if _and(n, mk) is 0
+        set o[_shr(n, sh) - 1] to acc
+        set acc to 0
+      end
+      if state < 4
+        set state to 0
+      else
+        if state < 10
+          set state to state - 3
+        else
+          set state to state - 6
+        end
+      end
+    else
+      set many to 1
+      if _fx_pk_rc_bit(z, c, 192 + state) is 0
+        # a new distance
+        set r3 to r2
+        set r2 to r1
+        set r1 to r0
+        set many to _fx_pk_rc_length(z, c, 832, place)
+        set near to many - 2
+        if near > 3
+          set near to 3
+        end
+        set slot to _fx_pk_rc_tree(z, c, 432 + near * 64, 6)
+        set r0 to slot
+        if slot > 3
+          set bits to _shr(slot, 1) - 1
+          set r0 to _shl(2 + _and(slot, 1), bits)
+          if slot < 14
+            set r0 to r0 + _fx_pk_rc_back(z, c, 688 + r0 - slot, bits)
+          else
+            if slot > 57
+              _fx_pk_bad("data")
+            end
+            set r0 to r0 + _fx_pk_rc_plain(z, bits - 4) * 16 + _fx_pk_rc_back(z, c, 816, 4)
+          end
+        end
+        set state to 7 + (state > 6) * 3
+      else
+        set short_ to 0
+        if _fx_pk_rc_bit(z, c, 204 + state) is 0
+          set short_ to 1 - _fx_pk_rc_bit(z, c, 240 + state * 16 + place)
+        else
+          set far to r1
+          if _fx_pk_rc_bit(z, c, 216 + state) is 1
+            set far to r2
+            if _fx_pk_rc_bit(z, c, 228 + state) is 1
+              set far to r3
+              set r3 to r2
+            end
+            set r2 to r1
+          end
+          set r1 to r0
+          set r0 to far
+        end
+        if short_ is 1
+          set state to 9 + (state > 6) * 2
+        else
+          set many to _fx_pk_rc_length(z, c, 1346, place)
+          set state to 8 + (state > 6) * 3
+        end
+      end
+      if r0 < 0 or r0 >= n - zero or r0 >= window or many > stop - n
+        _fx_pk_bad("data")
+      end
+      set o[_shr(n, sh)] to acc
+      set mj[0] to n
+      set mj[1] to n - r0 - 1
+      set mj[2] to many
+      set mj[5] to 8
+      if r0 < 7
+        set mj[5] to r0 + 1
+      end
+      _move(o, mj)
+      set n to n + many
+      set acc to _and(o[_shr(n, sh)], _shl(1, _shl(n, 3)) - 1)
+    end
+  end
+  set o[_shr(n, sh)] to acc
+  # the packed bytes must be used up
+  if _shr(z[0], 24) is 0
+    set z[1] to _or(_shl(z[1], 8), ord(inp, z[2]))
+    set z[0] to _shl(z[0], 8)
+    set z[2] to z[2] + 1
+  end
+  if z[2] is not end_ or z[1] is not 0
+    _fx_pk_bad("data")
+  end
+  set s[4] to n
+  set z[3] to state
+  set z[4] to r0
+  set z[5] to r1
+  set z[6] to r2
+  set z[7] to r3
+  return 0
+end
+
+# One part of LZMA2. 1 when it was there, 2 at the end of the data, 0 without enough input.
+to _fx_pk_lzma2 with s
+  set inp to s[0]
+  set at to s[2]
+  if at >= s[1]
+    return _fx_pk_starved(s)
+  end
+  set k to ord(inp, at)
+  if k is 0
+    set s[2] to at + 1
+    return 2
+  end
+  if at + 6 > s[1]
+    if s[12] is 0 or at + 3 > s[1]
+      return _fx_pk_starved(s)
+    end
+  end
+  set size to ord(inp, at + 1) * 256 + ord(inp, at + 2) + 1
+  if k is 1 or k > 223
+    # what came before is out of reach now
+    _fx_pk_fresh(s)
+    set s[41] to s[7] + s[4]
+    set s[18] to 0
+    if k > 1
+      set s[19] to 2
+    end
+  end
+  if s[18] is 1
+    _fx_pk_bad("data")
+  end
+  if k < 128
+    if k > 2
+      _fx_pk_bad("data")
+    end
+    if at + 3 + size > s[1]
+      return _fx_pk_starved(s)
+    end
+    _fx_pk_need(s, size)
+    _move(s[3], [s[4], at + 3, size, inp, 1, 8])
+    set s[4] to s[4] + size
+    set s[2] to at + 3 + size
+    if s[19] is 0
+      set s[19] to 1
+    end
+    return 1
+  end
+  set size to size + _shl(_and(k, 31), 16)
+  set packed to ord(inp, at + 3) * 256 + ord(inp, at + 4) + 1
+  set again to _and(_shr(k, 5), 3)
+  set at to at + 5
+  if at + 1 + packed > s[1] and at + (again > 1) + packed > s[1]
+    return _fx_pk_starved(s)
+  end
+  set z to s[17]
+  if again > 1
+    set d to ord(inp, at)
+    set at to at + 1
+    if d > 224
+      _fx_pk_bad("data")
+    end
+    set lc to d % 9
+    set lp to d / 9 % 5
+    if lc + lp > 4
+      _fx_pk_bad("data")
+    end
+    set z[8] to lc
+    set z[9] to _shl(1, lp) - 1
+    set z[10] to _shl(1, d / 45) - 1
+    set z[11] to lp
+    set s[19] to 0
+  end
+  if s[19] > 1 or s[19] is 1 and again is 0
+    _fx_pk_bad("data")
+  end
+  if again > 0
+    set s[19] to 0
+    if s[16] is 0
+      set s[16] to mklist(1860 + 768 * 16)
+    end
+    set c to s[16]
+    set many to 1860 + _shl(768, z[8] + z[11])
+    set i to 0
+    while i < many
+      set c[i] to 1024
+      set i to i + 1
+    end
+    set i to 3
+    while i < 8
+      set z[i] to 0
+      set i to i + 1
+    end
+  end
+  if packed < 5 or ord(inp, at) is not 0
+    _fx_pk_bad("data")
+  end
+  set z[0] to _low(0 - 1)
+  set z[1] to _word(_fx_pk_high_first(_word(inp, at + 1)), 0)
+  set z[2] to at + 5
+  _fx_pk_lzma(s, size, at + packed)
+  set s[2] to at + packed
+  return 1
+end
+
+# A number of XZ, 7 bits in each byte, from z[2] on; -1 when it goes on after `end_`.
+to _fx_pk_vli with z inp end_
+  set at to z[2]
+  set n to 0
+  set k to 0
+  set b to 128
+  while b > 127
+    if at >= end_
+      return 0 - 1
+    end
+    set b to ord(inp, at)
+    set at to at + 1
+    if k > 28 and b is not 0 or k is 28 and _and(b, 127) > 7
+      # more than 2 GiB
+      _fx_pk_bad("much")
+    end
+    set n to n + _shl(_and(b, 127), k)
+    set k to k + 7
+  end
+  set z[2] to at
+  return n
+end
+
+to _fx_pk_xz_check_size with kind
+  if kind is 0
+    return 0
+  end
+  if kind is 1
+    return 4
+  end
+  if kind is 4
+    return 8
+  end
+  if kind is 10
+    return 32
+  end
+  _fx_pk_bad("block")
+  return 0
+end
+
+to _fx_pk_xz_step with s
+  set inp to s[0]
+  set at to s[2]
+  set end_ to s[1]
+  set z to s[17]
+  if s[11] is 2
+    set got to _fx_pk_lzma2(s)
+    set s[21] to s[21] + s[2] - at
+    if got is 2
+      set s[11] to 3
+      return 1
+    end
+    return got
+  end
+  if s[11] is 0
+    if s[37] is 1
+      # zeros may follow, four at a time
+      while at + 4 <= end_ and _word(inp, at) is 0
+        set at to at + 4
+      end
+      set s[2] to at
+      if at is end_
+        set s[34] to s[12]
+        return 0
+      end
+    end
+    if at + 12 > end_ and (at is end_ or ord(inp, at) is 253 or (s[37] is 1 and ord(inp, at) is 0))
+      return _fx_pk_starved(s)
+    end
+    if at + 12 > end_ or _word(inp, at) is not 1484404733 or _and(_word(inp, at + 4), 65535) is not 90
+      if s[37] is 1
+        _fx_pk_bad("more")
+      end
+      _fx_pk_bad("kind")
+    end
+    if _fx_pk_crc(_fx_pk_crc32_table(), 0, inp, at + 6, 2) is not _word(inp, at + 8)
+      _fx_pk_bad("check")
+    end
+    if ord(inp, at + 6) is not 0 or ord(inp, at + 7) > 15
+      _fx_pk_bad("block")
+    end
+    set s[13] to ord(inp, at + 7)
+    _fx_pk_xz_check_size(s[13])
+    set s[26] to mklist(16)
+    set s[27] to 0
+    set s[2] to at + 12
+    set s[11] to 1
+    return 1
+  end
+  if s[11] is 1
+    if at >= end_
+      return _fx_pk_starved(s)
+    end
+    if ord(inp, at) is 0
+      set s[11] to 4
+      return 1
+    end
+    set size to ord(inp, at) * 4 + 4
+    if at + size > end_
+      return _fx_pk_starved(s)
+    end
+    set stop to at + size - 4
+    if _fx_pk_crc(_fx_pk_crc32_table(), 0, inp, at, size - 4) is not _word(inp, stop)
+      _fx_pk_bad("check")
+    end
+    set flags to ord(inp, at + 1)
+    set z[2] to at + 2
+    if _and(flags, 63) is not 0
+      _fx_pk_bad("block")
+    end
+    set s[23] to 0 - 1
+    set s[24] to 0 - 1
+    if _and(flags, 64) > 0
+      set s[23] to _fx_pk_vli(z, inp, stop)
+    end
+    if _and(flags, 128) > 0
+      set s[24] to _fx_pk_vli(z, inp, stop)
+    end
+    set filter to _fx_pk_vli(z, inp, stop)
+    set props to _fx_pk_vli(z, inp, stop)
+    if filter is not 33
+      _fx_pk_bad("block")
+    end
+    set d to ord(inp, z[2])
+    if props is not 1 or d > 40 or z[2] >= stop
+      _fx_pk_bad("data")
+    end
+    if d > 32
+      # more than 256 MiB of the past
+      _fx_pk_bad("much")
+    end
+    set i to z[2] + 1
+    while i < stop
+      if ord(inp, i) > 0
+        _fx_pk_bad("block")
+      end
+      set i to i + 1
+    end
+    set s[15] to _shl(2 + _and(d, 1), 11 + _shr(d, 1))
+    set s[32] to s[15]
+    set kept to s[13]
+    set s[13] to 0
+    _fx_pk_hand_out(s)
+    set s[13] to kept
+    if kept is 1
+      set s[14] to 0
+    end
+    if kept is 4
+      set s[14] to [0, 0]
+    end
+    if kept is 10
+      set s[14] to _fx_cr_sha256()
+    end
+    set s[18] to 1
+    set s[19] to 2
+    set s[21] to 0
+    set s[22] to s[7] + s[4]
+    set s[25] to size
+    set s[2] to at + size
+    set s[11] to 2
+    return 1
+  end
+  if s[11] is 3
+    set pad to _and(0 - s[21], 3)
+    set many to _fx_pk_xz_check_size(s[13])
+    if at + pad + many > end_
+      return _fx_pk_starved(s)
+    end
+    set i to 0
+    while i < pad
+      if ord(inp, at + i) > 0
+        _fx_pk_bad("data")
+      end
+      set i to i + 1
+    end
+    set out to s[7] + s[4] - s[22]
+    if s[23] >= 0 and s[23] is not s[21] or s[24] >= 0 and s[24] is not out
+      _fx_pk_bad("data")
+    end
+    _fx_pk_hand_out(s)
+    set at to at + pad
+    if s[13] is 1
+      if s[14] is not _word(inp, at)
+        _fx_pk_bad("check")
+      end
+    end
+    if s[13] is 4
+      set h to s[14]
+      if h[0] is not _word(inp, at) or h[1] is not _word(inp, at + 4)
+        _fx_pk_bad("check")
+      end
+    end
+    if s[13] is 10
+      set t to _fx_text(_fx_cr_end(s[14]))
+      set i to 0
+      while i < 32
+        if _word(t, i) is not _word(inp, at + i)
+          _fx_pk_bad("check")
+        end
+        set i to i + 4
+      end
+    end
+    set sizes to s[26]
+    set k to s[27]
+    if k + 2 > length(sizes)
+      set sizes to mklist(k * 2)
+      set old to s[26]
+      set i to 0
+      while i < k
+        set sizes[i] to old[i]
+        set i to i + 1
+      end
+      set s[26] to sizes
+    end
+    set sizes[k] to s[25] + s[21] + many
+    set sizes[k + 1] to out
+    set s[27] to k + 2
+    set s[2] to at + many
+    set s[11] to 1
+    return 1
+  end
+  if s[11] is 4
+    # the index repeats the sizes of all blocks
+    set z[2] to at + 1
+    set k to _fx_pk_vli(z, inp, end_)
+    if k < 0
+      return _fx_pk_starved(s)
+    end
+    if k * 2 is not s[27]
+      _fx_pk_bad("data")
+    end
+    set sizes to s[26]
+    set i to 0
+    while i < s[27]
+      set k to _fx_pk_vli(z, inp, end_)
+      if k < 0
+        return _fx_pk_starved(s)
+      end
+      if k is not sizes[i]
+        _fx_pk_bad("data")
+      end
+      set i to i + 1
+    end
+    set stop to at + _and(z[2] - at + 3, 0 - 4)
+    # and then come its checksum and the last twelve bytes
+    if stop + 16 > end_
+      return _fx_pk_starved(s)
+    end
+    set i to z[2]
+    while i < stop
+      if ord(inp, i) > 0
+        _fx_pk_bad("data")
+      end
+      set i to i + 1
+    end
+    if _fx_pk_crc(_fx_pk_crc32_table(), 0, inp, at, stop - at) is not _word(inp, stop) or _fx_pk_crc(_fx_pk_crc32_table(), 0, inp, stop + 8, 6) is not _word(inp, stop + 4)
+      _fx_pk_bad("check")
+    end
+    set size to stop + 4 - at
+    if _word(inp, stop + 8) is not size / 4 - 1 or ord(inp, stop + 12) is not 0 or ord(inp, stop + 13) is not s[13] or _and(_word(inp, stop + 14), 65535) is not 23129
+      _fx_pk_bad("data")
+    end
+    set s[2] to stop + 16
+    set s[37] to 1
+    set s[11] to 0
+    return 1
+  end
+  return 0
+end
+
+to _fx_pk_xz_check with s t n
+  if s[13] is 1
+    set s[14] to _fx_pk_crc(_fx_pk_crc32_table(), s[14], t, 0, n)
+  end
+  if s[13] is 4
+    _fx_pk_crc64(s[14], t, 0, n)
+  end
+  if s[13] is 10
+    _fx_cr_add(s[14], _fx_text(t))
+  end
+  return 0
+end
+
+to _fx_pk_new_xz with most
+  set s to _fx_pk_unpacker(ref _fx_pk_xz_step, most, 0)
+  set s[33] to ref _fx_pk_xz_check
+  set z to mklist(16)
+  if _low(0 - 1) < 0
+    # turns comparing numbers with a sign into comparing words
+    set z[13] to 0 - 2147483647 - 1
+  end
+  set s[17] to z
+  return s
+end
+
+# ── Brotli, unpacking (RFC 7932) ────────────────────────────────────────
+#
+# Brotli knows 122784 bytes of words from the web, which only brotli.sdev contains: in the
+# unpacker place 36 is a list with them. 2 counts bits (28 is 3). 11 what comes next: 0 the
+# head, 1 a part, 2 the commands of a part, 3 bytes that are not packed, 4 bytes to leave out,
+# 5 the end. 17 what the format needs, a list:
+#    0 the window             1 how many bytes of this part are to come    2 1 in the last part
+#    3 and 4 how distances are written        5.. how many kinds of blocks (letters, commands,
+#    distances)   8.. the kind now   11.. the one before   14.. how much of the block is left
+#   17.. the code for the next kind   20.. the one for the next length
+#   23 how letters look at the ones before   24, 25 which code for which letter, distance
+#   26, 27, 28 where the codes for letters, commands and distances are
+#   30.. the last four distances     34 what is next in a command: 0 the command itself,
+#   1 its letters, 2 its copy        35 how many letters   36 how long the copy
+#   37 1 when the distance is the last one again
+#   38 all codes     39 how much of 38 is used    40 lengths of codes    41 codes, turned
+#   42 the place in the input while reading a head       43 the longest of each group
+#
+# A code is a piece of 38: look at the next 8 bits there. An entry has the length of the code
+# in the low 4 bits and what it is from bit 16 on; or in 8 to 11 how many more bits to look
+# at, from the place (counted from the code's beginning) that stands from bit 16 on.
+
+# What is read makes no sense; when it went past the end there is just not enough yet.
+to _fx_pk_br_wrong with s p
+  if p > s[1] * 8
+    if s[12] is 1
+      _fx_pk_bad("short")
+    end
+    _fx_pk_bad("wait")
+  end
+  _fx_pk_bad("data")
+  return 0
+end
+
+# The next n bits (up to 24) of a head.
+to _fx_pk_br_bits with s n
+  set b to s[17]
+  set p to b[42]
+  if p > s[1] * 8
+    _fx_pk_br_wrong(s, p)
+  end
+  set b[42] to p + n
+  return _and(_shr(_word(s[0], _shr(p, 3)), _and(p, 7)), _shl(1, n) - 1)
+end
+
+# The next one by a code.
+to _fx_pk_br_next with s code
+  set b to s[17]
+  set pool to b[38]
+  set p to b[42]
+  if p > s[1] * 8
+    _fx_pk_br_wrong(s, p)
+  end
+  set w to _shr(_word(s[0], _shr(p, 3)), _and(p, 7))
+  set e to pool[code + _and(w, 255)]
+  if _and(e, 3840) > 0
+    set e to pool[code + _shr(e, 16) + _and(_shr(w, 8), _shl(1, _and(_shr(e, 8), 15)) - 1)]
+  end
+  set b[42] to p + _and(e, 15)
+  return _shr(e, 16)
+end
+
+# Makes the code for the lengths b[40][0 .. many), which fill all room (or there is only one).
+to _fx_pk_br_code with b many
+  set lens to b[40]
+  set turned to b[41]
+  set most to b[43]
+  set counts to mklist(18)
+  set used to 0
+  set only to 0
+  set i to 0
+  while i < many
+    if lens[i] > 0
+      set counts[lens[i]] to counts[lens[i]] + 1
+      set used to used + 1
+      set only to i
+    end
+    set i to i + 1
+  end
+  set size to 256
+  if used > 1
+    set next to mklist(18)
+    set code to 0
+    set i to 1
+    while i < 16
+      set code to (code + counts[i - 1]) * 2
+      set next[i] to code
+      set i to i + 1
+    end
+    set i to 0
+    while i < 256
+      set most[i] to 0
+      set i to i + 1
+    end
+    set i to 0
+    while i < many
+      set l to lens[i]
+      if l > 0
+        set r to _fx_pk_turned(next[l], l)
+        set next[l] to next[l] + 1
+        set turned[i] to r
+        if l > 8
+          if l > most[_and(r, 255)]
+            set most[_and(r, 255)] to l
+          end
+        end
+      end
+      set i to i + 1
+    end
+    set i to 0
+    while i < 256
+      if most[i] > 0
+        set size to size + _shl(1, most[i] - 8)
+      end
+      set i to i + 1
+    end
+  end
+  set base to b[39]
+  set pool to b[38]
+  if base + size > length(pool)
+    set new to mklist(length(pool) * 2 + size)
+    set i to 0
+    while i < base
+      set new[i] to pool[i]
+      set i to i + 1
+    end
+    set b[38] to new
+    set pool to new
+  end
+  set b[39] to base + size
+  if used < 2
+    set i to 0
+    while i < 256
+      set pool[base + i] to only * 65536
+      set i to i + 1
+    end
+    return base
+  end
+  set free to 256
+  set i to 0
+  while i < 256
+    set l to most[i]
+    if l > 0
+      set pool[base + i] to free * 65536 + (l - 8) * 256
+      set free to free + _shl(1, l - 8)
+    end
+    set i to i + 1
+  end
+  set i to 0
+  while i < many
+    set l to lens[i]
+    if l > 0
+      set r to turned[i]
+      set e to i * 65536 + l
+      if l < 9
+        while r < 256
+          set pool[base + r] to e
+          set r to r + _shl(1, l)
+        end
+      else
+        set from_ to base + _shr(pool[base + _and(r, 255)], 16)
+        set end_ to _shl(1, most[_and(r, 255)] - 8)
+        set r to _shr(r, 8)
+        while r < end_
+          set pool[from_ + r] to e
+          set r to r + _shl(1, l - 8)
+        end
+      end
+    end
+    set i to i + 1
+  end
+  return base
+end
+
+# Reads a code for `many` symbols.
+to _fx_pk_br_read with s many
+  set b to s[17]
+  set lens to b[40]
+  set i to 0
+  while i < many or i < 18
+    set lens[i] to 0
+    set i to i + 1
+  end
+  set skip to _fx_pk_br_bits(s, 2)
+  if skip is 1
+    set n to _fx_pk_br_bits(s, 2) + 1
+    set width to _fx_pk_top(many - 1) + 1
+    set which to [0, 0, 0, 0]
+    set i to 0
+    while i < n
+      set c to _fx_pk_br_bits(s, width)
+      if c >= many
+        _fx_pk_br_wrong(s, b[42])
+      end
+      if lens[c] > 0
+        _fx_pk_br_wrong(s, b[42])
+      end
+      set lens[c] to 1
+      set which[i] to c
+      set i to i + 1
+    end
+    if n is 3
+      set lens[which[1]] to 2
+      set lens[which[2]] to 2
+    end
+    if n is 4
+      set i to 0
+      while i < 4
+        set lens[which[i]] to 2
+        set i to i + 1
+      end
+      if _fx_pk_br_bits(s, 1) is 1
+        set lens[which[0]] to 1
+        set lens[which[2]] to 3
+        set lens[which[3]] to 3
+      end
+    end
+    return _fx_pk_br_code(b, many)
+  end
+  set order to [1, 2, 3, 4, 0, 5, 17, 6, 16, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+  set sizes to [2, 2, 2, 3, 2, 2, 2, 4, 2, 2, 2, 3, 2, 2, 2, 4]
+  set values to [0, 4, 3, 2, 0, 4, 3, 1, 0, 4, 3, 2, 0, 4, 3, 5]
+  set left to 32
+  set used to 0
+  set i to skip
+  while i < 18 and left > 0
+    set v to _fx_pk_br_bits(s, 4)
+    set b[42] to b[42] - 4 + sizes[v]
+    set v to values[v]
+    set lens[order[i]] to v
+    if v > 0
+      set left to left - _shr(32, v)
+      set used to used + 1
+    end
+    set i to i + 1
+  end
+  if left < 0 or left > 0 and used is not 1
+    _fx_pk_br_wrong(s, b[42])
+  end
+  # this code is not needed for long
+  set mark to b[39]
+  set code to _fx_pk_br_code(b, 18)
+  set i to 0
+  while i < 18
+    set lens[i] to 0
+    set i to i + 1
+  end
+  set left to 32768
+  set before to 8
+  set again to 0
+  set what to 0
+  set i to 0
+  while i < many and left > 0
+    set v to _fx_pk_br_next(s, code)
+    if v < 16
+      set again to 0
+      set lens[i] to v
+      if v > 0
+        set before to v
+        set left to left - _shr(32768, v)
+      end
+      set i to i + 1
+    else
+      set l to 0
+      if v is 16
+        set l to before
+      end
+      if what is not l
+        set again to 0
+        set what to l
+      end
+      set old to again
+      if again > 0
+        set again to _shl(again - 2, v - 14)
+      end
+      set again to again + _fx_pk_br_bits(s, v - 14) + 3
+      set times to again - old
+      if i + times > many
+        _fx_pk_br_wrong(s, b[42])
+      end
+      if l > 0
+        set left to left - _shl(times, 15 - l)
+      end
+      while times > 0
+        set lens[i] to l
+        set i to i + 1
+        set times to times - 1
+      end
+    end
+  end
+  if left is not 0
+    _fx_pk_br_wrong(s, b[42])
+  end
+  set b[39] to mark
+  return _fx_pk_br_code(b, many)
+end
+
+# A number from 1 to 256.
+to _fx_pk_br_few with s
+  if _fx_pk_br_bits(s, 1) is 0
+    return 1
+  end
+  set n to _fx_pk_br_bits(s, 3)
+  return 1 + _shl(1, n) + _fx_pk_br_bits(s, n)
+end
+
+# Which code each kind of letters (or distances) uses.
+to _fx_pk_br_map with s size trees
+  set map_ to mklist(size)
+  if trees < 2
+    return map_
+  end
+  set b to s[17]
+  set runs to _fx_pk_br_bits(s, 1)
+  if runs is 1
+    set runs to 1 + _fx_pk_br_bits(s, 4)
+  end
+  set mark to b[39]
+  set code to _fx_pk_br_read(s, trees + runs)
+  set i to 0
+  while i < size
+    set v to _fx_pk_br_next(s, code)
+    if v > runs
+      set map_[i] to v - runs
+      set i to i + 1
+    else
+      if v is 0
+        set i to i + 1
+      else
+        set i to i + _shl(1, v) + _fx_pk_br_bits(s, v)
+        if i > size
+          _fx_pk_br_wrong(s, b[42])
+        end
+      end
+    end
+  end
+  set b[39] to mark
+  if _fx_pk_br_bits(s, 1) is 1
+    # numbers stand for how long ago something was used
+    set front to mklist(256)
+    set i to 0
+    while i < 256
+      set front[i] to i
+      set i to i + 1
+    end
+    set i to 0
+    while i < size
+      set k to map_[i]
+      set v to front[k]
+      set map_[i] to v
+      while k > 0
+        set front[k] to front[k - 1]
+        set k to k - 1
+      end
+      set front[0] to v
+      set i to i + 1
+    end
+  end
+  return map_
+end
+
+# How long the next block is.
+to _fx_pk_br_block_length with s code
+  set bases to [1, 5, 9, 13, 17, 25, 33, 41, 49, 65, 81, 97, 113, 145, 177, 209, 241, 305, 369, 497, 753, 1265, 2289, 4337, 8433, 16625]
+  set extras to [2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 7, 8, 9, 10, 11, 12, 13, 24]
+  set c to _fx_pk_br_next(s, code)
+  return bases[c] + _fx_pk_br_bits(s, extras[c])
+end
+
+# The head of a part.
+to _fx_pk_br_part with s
+  set b to s[17]
+  set b[42] to s[2]
+  set b[39] to 0
+  set last to _fx_pk_br_bits(s, 1)
+  set next to 2
+  if last is 1
+    if _fx_pk_br_bits(s, 1) is 1
+      if b[42] > s[1] * 8
+        _fx_pk_br_wrong(s, b[42])
+      end
+      set b[2] to 1
+      set s[2] to b[42]
+      return 5
+    end
+  end
+  set k to _fx_pk_br_bits(s, 2)
+  if k is 3
+    # bytes for somebody else
+    if _fx_pk_br_bits(s, 1) is 1
+      _fx_pk_br_wrong(s, b[42])
+    end
+    set k to _fx_pk_br_bits(s, 2)
+    set n to 0
+    if k > 0
+      set n to _fx_pk_br_bits(s, k * 8) + 1
+      if k > 1 and _shr(n - 1, k * 8 - 8) is 0
+        _fx_pk_br_wrong(s, b[42])
+      end
+    end
+    set b[1] to n
+    set next to 4
+  else
+    set n to _fx_pk_br_bits(s, 16)
+    if k > 0
+      set x to _fx_pk_br_bits(s, k * 4)
+      if _shr(x, k * 4 - 4) is 0
+        _fx_pk_br_wrong(s, b[42])
+      end
+      set n to n + _shl(x, 16)
+    end
+    set b[1] to n + 1
+    if last is 0
+      if _fx_pk_br_bits(s, 1) is 1
+        set next to 3
+      end
+    end
+  end
+  if next > 2
+    set p to b[42]
+    if _fx_pk_br_bits(s, _and(0 - p, 7)) is not 0
+      _fx_pk_br_wrong(s, b[42])
+    end
+  end
+  if b[42] > s[1] * 8
+    _fx_pk_br_wrong(s, b[42])
+  end
+  if next < 4 and b[1] > s[6] - s[7] - s[4]
+    _fx_pk_bad("big")
+  end
+  if next > 2
+    set b[2] to last
+    set s[2] to b[42]
+    return next
+  end
+  set i to 0
+  while i < 3
+    set n to _fx_pk_br_few(s)
+    set b[5 + i] to n
+    set b[8 + i] to 0
+    set b[11 + i] to 1
+    set b[14 + i] to 1073741824
+    if n > 1
+      set b[17 + i] to _fx_pk_br_read(s, n + 2)
+      set b[20 + i] to _fx_pk_br_read(s, 26)
+      set b[14 + i] to _fx_pk_br_block_length(s, b[20 + i])
+    end
+    set i to i + 1
+  end
+  set b[3] to _fx_pk_br_bits(s, 2)
+  set b[4] to _shl(_fx_pk_br_bits(s, 4), b[3])
+  set modes to mklist(b[5])
+  set i to 0
+  while i < b[5]
+    set modes[i] to _fx_pk_br_bits(s, 2) * 512
+    set i to i + 1
+  end
+  set b[23] to modes
+  set trees to _fx_pk_br_few(s)
+  set b[24] to _fx_pk_br_map(s, b[5] * 64, trees)
+  set far to _fx_pk_br_few(s)
+  set b[25] to _fx_pk_br_map(s, b[7] * 4, far)
+  set k to 0
+  while k < 3
+    set n to trees
+    set many to 256
+    if k is 1
+      set n to b[6]
+      set many to 704
+    end
+    if k is 2
+      set n to far
+      set many to 16 + b[4] + _shl(48, b[3])
+    end
+    set l to mklist(n)
+    set i to 0
+    while i < n
+      set l[i] to _fx_pk_br_read(s, many)
+      set i to i + 1
+    end
+    set b[26 + k] to l
+    set k to k + 1
+  end
+  if b[42] > s[1] * 8
+    _fx_pk_br_wrong(s, b[42])
+  end
+  set b[2] to last
+  set s[2] to b[42]
+  set b[34] to 0
+  return 2
+end
+
+# What the letters before say about the next one: for each of the four ways 256 numbers
+# for the last letter and 256 for the one before it.
+to _fx_pk_br_looks
+  if _fx_pk_known[10] is 0
+    set t to mklist(2048)
+    set i to 0
+    while i < 256
+      set t[i] to _and(i, 63)
+      set t[512 + i] to _shr(i, 2)
+      set t[1024 + i] to _and(i, 1) + _shr(i, 6) / 3 * 2
+      if i < 128
+        set t[1024 + i] to 0
+      end
+      set i to i + 1
+    end
+    # how letters of different kinds follow each other
+    set t[1033] to 4
+    set t[1034] to 4
+    set t[1037] to 4
+    set kinds to [8, 12, 16, 12, 12, 20, 12, 16, 24, 28, 12, 12, 32, 12, 36, 12, 44, 44, 44, 44, 44, 44, 44, 44, 44, 44, 32, 32, 24, 40, 28, 12, 12]
+    set i to 0
+    while i < 33
+      set t[1056 + i] to kinds[i]
+      set i to i + 1
+    end
+    set i to 65
+    while i < 128
+      set letter to _and(i, 31)
+      set v to 12
+      if letter < 27
+        set v to 52
+        if i > 96
+          set v to 60
+        end
+        if letter is 1 or letter is 5 or letter is 9 or letter is 15 or letter is 21
+          set v to v - 4
+        end
+      end
+      if letter is 0 or letter is 28 or letter > 29
+        set v to 12
+      end
+      if letter is 27
+        set v to 24
+      end
+      if letter is 29
+        set v to 28
+      end
+      set t[1024 + i] to v
+      set i to i + 1
+    end
+    set t[1024 + 127] to 0
+    set runs to [0, 33, 1, 15, 2, 10, 1, 7, 2, 26, 1, 6, 3, 26, 1, 4, 0, 97, 2, 32, 0, 1, 1, 15, 2, 48, 3, 64, 4, 64, 5, 48, 6, 15, 7, 1]
+    set at to 1280
+    set i to 0
+    while i < 36
+      set k to 0
+      while k < runs[i + 1]
+        if at < 1536
+          set t[at] to runs[i]
+        else
+          set t[at] to runs[i] * 8
+          set t[at + 256] to runs[i]
+        end
+        set at to at + 1
+        set k to k + 1
+      end
+      set i to i + 2
+    end
+    set _fx_pk_known[10] to t
+  end
+  return _fx_pk_known[10]
+end
+
+# Goes on to the next block of letters (0), commands (1) or distances (2). 0 without input.
+to _fx_pk_br_switch with s which p
+  set b to s[17]
+  set b[42] to p
+  if b[5 + which] < 2
+    set b[14 + which] to 1073741824
+    return 1
+  end
+  set k to _fx_pk_br_next(s, b[17 + which])
+  set n to _fx_pk_br_block_length(s, b[20 + which])
+  if b[42] > s[1] * 8
+    _fx_pk_br_wrong(s, b[42])
+  end
+  if k is 0
+    set k to b[11 + which]
+  else
+    if k is 1
+      set k to b[8 + which] + 1
+    else
+      set k to k - 2
+    end
+  end
+  if k >= b[5 + which]
+    set k to k - b[5 + which]
+  end
+  set b[11 + which] to b[8 + which]
+  set b[8 + which] to k
+  set b[14 + which] to n
+  set s[2] to b[42]
+  return 1
+end
+
+# Puts one byte at place n of a list.
+to _fx_pk_put with o n v
+  set sh to _fx_pk_sh()
+  set x to _shl(n, 3)
+  set o[_shr(n, sh)] to _or(_and(o[_shr(n, sh)], _shl(1, x) - 1), _shl(v, x))
+  return 0
+end
+
+to _fx_pk_br_strings
+  return ["", " ", " the ", "s ", " of ", " and ", ", ", " in ", " to ", "e ", "\"", ".", "\">", "\n", "]", " for ", " a ", " that ", ". ", " with ", "'", " from ", " by ", ". The ", " on ", " as ", " is ", "ing ", "\n\t", ":", "ed ", "(", " at ", "ly ", "=\"", ".com/", " of the ", ". This ", ",", " not ", "er ", "al ", "='", "ful ", "ive ", "less ", "est ", "ize ", " ", "ous "]
+end
+
+# Writes a word of the dictionary, perhaps changed. Gives how long it became.
+to _fx_pk_br_word with s number len_ room
+  if len_ < 4 or len_ > 24
+    _fx_pk_bad("data")
+  end
+  set sizes to [10, 10, 11, 11, 10, 10, 10, 10, 10, 9, 9, 8, 7, 7, 8, 7, 7, 6, 6, 5, 5]
+  set at to 0
+  set i to 4
+  while i < len_
+    set at to at + _shl(i, sizes[i - 4])
+    set i to i + 1
+  end
+  set way to _shr(number, sizes[len_ - 4])
+  if way > 120
+    _fx_pk_bad("data")
+  end
+  set at to at + _and(number, _shl(1, sizes[len_ - 4]) - 1) * len_
+  if _fx_pk_known[11] is 0
+    set _fx_pk_known[12] to _fx_pk_br_strings()
+    set _fx_pk_known[11] to [0, 1, 65537, 3072, 2561, 2, 65536, 196609, 4, 2560, 5, 3328, 256, 393217, 6, 68097, 7, 8, 589825, 10, 11, 12, 13, 768, 14, 15, 3584, 512, 16, 17, 68096, 18, 720896, 65542, 3840, 19, 20, 21, 22, 4096, 4352, 131072, 1024, 23, 2816, 24, 25, 26, 1792, 283, 28, 29, 65554, 30, 5120, 4608, 1536, 31, 2566, 2048, 32, 33, 131076, 1280, 2304, 68102, 2570, 720927, 2817, 2572, 34, 65547, 2293760, 131108, 2580, 37, 38, 720897, 2591, 2571, 39, 65570, 40, 68353, 41, 68352, 42, 2826, 2578, 65567, 43, 68114, 44, 45, 2836, 46, 68107, 2828, 65578, 2598, 47, 2827, 3145728, 65574, 2594, 2850, 49, 2822, 2602, 68134, 68386, 68358, 2854, 2847, 2834, 68363, 2858, 68370, 68130, 68394, 68138]
+  end
+  set ways to _fx_pk_known[11]
+  set strings to _fx_pk_known[12]
+  set way to ways[way]
+  set words to s[36]
+  set dict to _fx_text(words[0])
+  set first to _fx_text(strings[_shr(way, 16)])
+  set last to _fx_text(strings[_and(way, 255)])
+  set kind to _and(_shr(way, 8), 255)
+  set end_ to at + len_
+  if kind > 0 and kind < 10
+    set end_ to end_ - kind
+  end
+  if kind > 11
+    set at to at + kind - 11
+  end
+  if end_ < at
+    set end_ to at
+  end
+  set n to s[4]
+  set o to s[3]
+  if length(first) + end_ - at + length(last) > room
+    _fx_pk_bad("data")
+  end
+  set i to 0
+  while i < length(first)
+    _fx_pk_put(o, n, ord(first, i))
+    set n to n + 1
+    set i to i + 1
+  end
+  set flip to 0
+  set wait to 0
+  set letters to 1
+  while at < end_
+    set c to ord(dict, at)
+    if kind is 10 or kind is 11
+      if wait > 0
+        set wait to wait - 1
+        if wait is 0
+          set c to _xor(c, flip)
+        end
+      else
+        if letters is 1
+          if c < 192
+            if c > 96 and c < 123
+              set c to c - 32
+            end
+          else
+            set wait to 1
+            set flip to 32
+            if c > 223
+              set wait to 2
+              set flip to 5
+            end
+          end
+          if kind is 10
+            set letters to 0
+          end
+        end
+      end
+    end
+    _fx_pk_put(o, n, c)
+    set n to n + 1
+    set at to at + 1
+  end
+  set i to 0
+  while i < length(last)
+    _fx_pk_put(o, n, ord(last, i))
+    set n to n + 1
+    set i to i + 1
+  end
+  set i to n - s[4]
+  set s[4] to n
+  return i
+end
+
+to _fx_pk_br_lengths
+  if _fx_pk_known[13] is 0
+    # 0 letters, 24 copies: what they begin at; 48 and 72 how many bits follow; 96 and 107
+    # which part of the lengths a command has
+    set _fx_pk_known[13] to [0, 1, 2, 3, 4, 5, 6, 8, 10, 14, 18, 26, 34, 50, 66, 98, 130, 194, 322, 578, 1090, 2114, 6210, 22594, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 18, 22, 30, 38, 54, 70, 102, 134, 198, 326, 582, 1094, 2118, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 12, 14, 24, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 24, 0, 0, 0, 0, 8, 8, 0, 16, 8, 16, 16, 0, 8, 0, 8, 0, 8, 16, 0, 16, 8, 16]
+  end
+  return _fx_pk_known[13]
+end
+
+# Commands until the part is done (1).
+to _fx_pk_br_commands with s
+  set b to s[17]
+  set looks to _fx_pk_br_looks()
+  set lengths to _fx_pk_br_lengths()
+  set pool to b[38]
+  set inp to s[0]
+  set end_ to s[1] * 8
+  set sh to _fx_pk_sh()
+  set mk to _shl(1, sh) - 1
+  while b[1] > 0
+    if b[34] is 0
+      if b[15] is 0
+        _fx_pk_br_switch(s, 1, s[2])
+      end
+      set trees to b[27]
+      set b[42] to s[2]
+      set c to _fx_pk_br_next(s, trees[b[9]])
+      set part to _shr(c, 6)
+      set b[37] to part < 2
+      set k to lengths[96 + part] + _and(_shr(c, 3), 7)
+      set ll to lengths[k] + _fx_pk_br_bits(s, lengths[48 + k])
+      set k to lengths[107 + part] + _and(c, 7)
+      set b[36] to lengths[24 + k] + _fx_pk_br_bits(s, lengths[72 + k])
+      if b[42] > end_
+        _fx_pk_br_wrong(s, b[42])
+      end
+      if ll > b[1]
+        _fx_pk_bad("data")
+      end
+      set b[35] to ll
+      set b[15] to b[15] - 1
+      set s[2] to b[42]
+      set b[34] to 1
+    end
+    if b[34] is 1
+      while b[35] > 0
+        if b[14] is 0
+          _fx_pk_br_switch(s, 0, s[2])
+        end
+        # as many as this block has, and as there is input for
+        set k to b[35]
+        if k > b[14]
+          set k to b[14]
+        end
+        if k > 16384
+          set k to 16384
+        end
+        _fx_pk_need(s, k)
+        set o to s[3]
+        set n to s[4]
+        set from_ to n
+        set stop to n + k
+        set p to s[2]
+        set modes to b[23]
+        set mode to modes[b[8]]
+        set map_ to b[24]
+        set group to b[8] * 64
+        set trees to b[26]
+        set c1 to 0
+        set c2 to 0
+        if n > 0
+          set c1 to _and(_shr(o[_shr(n - 1, sh)], _shl(n - 1, 3)), 255)
+        end
+        if n > 1
+          set c2 to _and(_shr(o[_shr(n - 2, sh)], _shl(n - 2, 3)), 255)
+        end
+        set acc to _and(o[_shr(n, sh)], _shl(1, _shl(n, 3)) - 1)
+        while n < stop
+          set code to trees[map_[group + _or(looks[mode + c1], looks[mode + 256 + c2])]]
+          set w to _shr(_word(inp, _shr(p, 3)), _and(p, 7))
+          set e to pool[code + _and(w, 255)]
+          if _and(e, 3840) > 0
+            set e to pool[code + _shr(e, 16) + _and(_shr(w, 8), _shl(1, _and(_shr(e, 8), 15)) - 1)]
+          end
+          if p + _and(e, 15) > end_
+            set stop to n
+          else
+            set p to p + _and(e, 15)
+            set c2 to c1
+            set c1 to _shr(e, 16)
+            set acc to _or(acc, _shl(c1, _shl(n, 3)))
+            set n to n + 1
+            if _and(n, mk) is 0
+              set o[_shr(n, sh) - 1] to acc
+              set acc to 0
+            end
+          end
+        end
+        set o[_shr(n, sh)] to acc
+        set s[4] to n
+        set s[2] to p
+        set from_ to n - from_
+        set b[35] to b[35] - from_
+        set b[14] to b[14] - from_
+        set b[1] to b[1] - from_
+        if from_ < k
+          return _fx_pk_starved(s)
+        end
+      end
+      set b[34] to 2
+    end
+    if b[1] > 0
+      set len_ to b[36]
+      set same to b[37]
+      set far to b[30]
+      if same is 0
+        if b[16] is 0
+          _fx_pk_br_switch(s, 2, s[2])
+        end
+        set k to len_ - 2
+        if k > 3
+          set k to 3
+        end
+        set map_ to b[25]
+        set trees to b[28]
+        set b[42] to s[2]
+        set c to _fx_pk_br_next(s, trees[map_[b[10] * 4 + k]])
+        if c < 16
+          if c is 0
+            set same to 1
+          else
+            if c < 4
+              set far to b[30 + c]
+            else
+              set k to 30
+              if c > 9
+                set k to 31
+                set c to c - 6
+              end
+              set far to _shr(c, 1) - 1
+              if _and(c, 1) is 0
+                set far to 0 - far
+              end
+              set far to b[k] + far
+              if far < 1
+                _fx_pk_br_wrong(s, b[42])
+              end
+            end
+          end
+        else
+          set c to c - 16
+          if c < b[4]
+            set far to c + 1
+          else
+            set c to c - b[4]
+            set post to b[3]
+            set high to _shr(c, post)
+            set bits to 1 + _shr(high, 1)
+            set far to _shl(_shl(2 + _and(high, 1), bits) - 4 + _fx_pk_br_bits(s, bits), post) + _and(c, _shl(1, post) - 1) + b[4] + 1
+          end
+        end
+        if b[42] > end_
+          _fx_pk_br_wrong(s, b[42])
+        end
+        set b[16] to b[16] - 1
+        set s[2] to b[42]
+      end
+      set n to s[4]
+      # nothing can be copied from before the beginning or the window: those are words
+      set past to s[7] + n
+      if past > b[0]
+        set past to b[0]
+      end
+      if far > past
+        # a word fits into the part, and the part into what is allowed: see its head
+        _fx_pk_need(s, 0)
+        set k to _fx_pk_br_word(s, far - past - 1, len_, b[1])
+        set b[1] to b[1] - k
+      else
+        if len_ > b[1]
+          _fx_pk_bad("data")
+        end
+        if same is 0
+          set b[33] to b[32]
+          set b[32] to b[31]
+          set b[31] to b[30]
+          set b[30] to far
+        end
+        _fx_pk_need(s, len_)
+        set o to s[3]
+        set k to 8
+        if far < 8
+          set k to far
+        end
+        _move(o, [n, n - far, len_, o, 4, k])
+        set s[4] to n + len_
+        set b[1] to b[1] - len_
+      end
+      set b[34] to 0
+    end
+  end
+  return 1
+end
+
+to _fx_pk_br_go with s
+  set b to s[17]
+  if s[11] is 0
+    set b[42] to s[2]
+    set window to 16
+    if _fx_pk_br_bits(s, 1) is 1
+      set n to _fx_pk_br_bits(s, 3)
+      set window to 17 + n
+      if n is 0
+        set n to _fx_pk_br_bits(s, 3)
+        set window to 8 + n
+        if n is 0
+          set window to 17
+        end
+        if n is 1
+          _fx_pk_br_wrong(s, b[42])
+        end
+      end
+    end
+    if b[42] > s[1] * 8
+      _fx_pk_br_wrong(s, b[42])
+    end
+    set b[0] to _shl(1, window) - 16
+    set s[32] to b[0]
+    set s[2] to b[42]
+    set s[11] to 1
+  end
+  if s[11] is 1
+    if b[2] is 1
+      set s[11] to 5
+    else
+      set s[11] to _fx_pk_br_part(s)
+    end
+    return 1
+  end
+  if s[11] is 2
+    set go to _fx_pk_br_commands(s)
+    if go is 1
+      set s[11] to 1
+    end
+    return go
+  end
+  if s[11] is 5
+    set at to _shr(s[2] + 7, 3)
+    if at > s[1]
+      return _fx_pk_starved(s)
+    end
+    if _and(s[2], 7) > 0
+      if _shr(ord(s[0], at - 1), _and(s[2], 7)) is not 0
+        _fx_pk_bad("data")
+      end
+    end
+    return _fx_pk_finished(s, at)
+  end
+  set at to _shr(s[2], 3)
+  set k to s[1] - at
+  if k > b[1]
+    set k to b[1]
+  end
+  if s[11] is 3
+    _fx_pk_need(s, k)
+    _move(s[3], [s[4], at, k, s[0], 1, 8])
+    set s[4] to s[4] + k
+  end
+  set b[1] to b[1] - k
+  set s[2] to _shl(at + k, 3)
+  if b[1] > 0
+    return _fx_pk_starved(s)
+  end
+  set s[11] to 1
+  return 1
+end
+
+to _fx_pk_br_step with s
+  attempt
+    return _fx_pk_br_go(s)
+  rescue e
+    set why to _fx_text(e)
+    if why is "sdev:pack wait"
+      return 0
+    end
+    throw why
+  end
+  return 0
+end
+
+to _fx_pk_new_brotli with most words
+  set s to _fx_pk_unpacker(ref _fx_pk_br_step, most, 0)
+  set s[28] to 3
+  set b to mklist(48)
+  set b[30] to 4
+  set b[31] to 11
+  set b[32] to 15
+  set b[33] to 16
+  set b[38] to mklist(8192)
+  set b[40] to mklist(720)
+  set b[41] to mklist(720)
+  set b[43] to mklist(256)
+  set s[17] to b
+  set s[36] to [_fx_text(words)]
+  return s
+end
+
+# ── packing, for every format ───────────────────────────────────────────
+#
+# A packer is a list:
+#    0 finished words of the packed text  1 how many  2 the bits of the next one  3 how many
+#    4 room in 0, in words
+#    5 how many earlier places to try     6 1: look whether the next place has a longer copy
+#    7 a copy of this length is good enough
+#    8 the last place + 1 for every hash  9 for every place the one before it with that hash
+#   10 room for a _same job              11 copies: letters before it, length, distance, …
+#   12 how many numbers are in 11        13 the letters after the last copy
+#   14 the farthest distance             15 the shortest and 16 the longest copy
+#   17 how far a hash is shifted         18 1: try the last distance first
+#   19 the last distance                 20 the place in the text
+#   21 to 23 room for making codes  29 nothing before this place may be copied
+#   the other places: what the format needs
+
+# level: 1 quick … 9 small. span: how many bytes are looked at in one go. A window need not
+# be larger than the text.
+to _fx_pk_packer with level window shortest longest span
+  set p to mklist(48)
+  set p[0] to mklist(1024)
+  set p[4] to 1000
+  if level < 1
+    set level to 1
+  end
+  if level > 9
+    set level to 9
+  end
+  set tries to [4, 6, 12, 16, 24, 48, 96, 256, 1200]
+  set good to [16, 24, 32, 32, 64, 128, 160, 258, 1000]
+  set p[5] to tries[level - 1]
+  set p[7] to good[level - 1]
+  if p[7] > longest
+    set p[7] to longest
+  end
+  if level > 3
+    set p[6] to 1
+  end
+  set p[14] to window
+  set p[15] to shortest
+  set p[16] to longest
+  set bits to 8
+  while bits < 17 and _shl(1, bits) < window
+    set bits to bits + 1
+  end
+  set p[8] to mklist(_shl(1, bits))
+  set p[17] to 32 - bits
+  set size to 256
+  while size < window
+    set size to size * 2
+  end
+  set p[9] to mklist(size)
+  set p[10] to mklist(4)
+  set p[11] to mklist(span + 16)
+  return p
+end
+
+to _fx_pk_least with a b
+  if a < b
+    return a
+  end
+  return b
+end
+
+# Forgets every place, for another text.
+to _fx_pk_forget with p
+  set l to p[8]
+  set n to _shl(1, 32 - p[17])
+  set i to 0
+  while i < n
+    set l[i] to 0
+    set i to i + 1
+  end
+  return 0
+end
+
+# Learns the places from `at` to `end_` without looking for copies.
+to _fx_pk_learn with p t at end_
+  set heads to p[8]
+  set chain to p[9]
+  set mask to length(chain) - 1
+  set shift to p[17]
+  set keep to 0 - 1
+  if p[15] is 3
+    set keep to 16777215
+  end
+  while at < end_
+    set h to _shr(_low(_and(_word(t, at), keep) * _low(0 - 1640531535)), shift)
+    set chain[_and(at, mask)] to heads[h]
+    set heads[h] to at + 1
+    set at to at + 1
+  end
+  return 0
+end
+
+# Finds copies in a padded text from p[20] up to `end_`, into p[11].
+to _fx_pk_find with p t end_
+  set pos to p[20]
+  set from_ to pos
+  set q to p[11]
+  set n to 0
+  set heads to p[8]
+  set chain to p[9]
+  set mask to length(chain) - 1
+  set shift to p[17]
+  set job to p[10]
+  set shortest to p[15]
+  set longest to p[16]
+  set window to p[14]
+  set good to p[7]
+  set tries to p[5]
+  set lazy to p[6]
+  set floor_ to p[29]
+  set again to p[18]
+  set last to p[19]
+  set keep to 0 - 1
+  if shortest is 3
+    set keep to 16777215
+  end
+  set prime to _low(0 - 1640531535)
+  # the copy found one place before, when it may still get better
+  set have to 0
+  set have_far to 0
+  while pos < end_
+    set len_ to 0
+    set far to 0
+    if pos + shortest <= end_
+      set w to _and(_word(t, pos), keep)
+      set h to _shr(_low(w * prime), shift)
+      set c to heads[h]
+      set heads[h] to pos + 1
+      set chain[_and(pos, mask)] to c
+      if have < good
+        set most to end_ - pos
+        if most > longest
+          set most to longest
+        end
+        set job[0] to pos
+        set job[2] to most
+        if again is 1 and last > 0 and last <= pos - floor_
+          if _and(_word(t, pos - last), keep) is w
+            set job[1] to pos - last
+            set len_ to _same(t, job)
+            set far to last
+            if len_ >= good
+              set c to 0
+            end
+          end
+        end
+        set left to tries
+        set far_end to pos - window
+        if far_end < floor_
+          set far_end to floor_
+        end
+        while c > 0
+          set at to c - 1
+          if at < far_end
+            set c to 0
+          else
+            set fits to 1
+            if len_ > 0
+              if len_ >= most
+                set fits to 0
+              else
+                if _word(t, at + len_ - 3) is not _word(t, pos + len_ - 3)
+                  set fits to 0
+                end
+              end
+            end
+            if fits is 1
+              set job[1] to at
+              set l to _same(t, job)
+              if l > len_ and l >= shortest and (far is 0 or l > len_ + 1 or pos - at < _shl(far, 4) or far is not last)
+                set len_ to l
+                set far to pos - at
+                if l >= good
+                  set left to 1
+                end
+              end
+            end
+            set left to left - 1
+            set next to chain[_and(at, mask)]
+            if next >= c or left is 0
+              set c to 0
+            else
+              set c to next
+            end
+          end
+        end
+        if len_ is 3 and far > 4096
+          set len_ to 0
+        end
+      end
+    end
+    if lazy is 0
+      if len_ is 0
+        # where nothing is found for long, take bigger steps
+        set pos to pos + 1 + _shr(pos - from_, 7)
+      else
+        set q[n] to pos - from_
+        set q[n + 1] to len_
+        set q[n + 2] to far
+        set n to n + 3
+        set last to far
+        set stop to pos + len_
+        set from_ to stop
+        set pos to pos + 1
+        while pos < stop and pos + shortest <= end_
+          set h to _shr(_low(_and(_word(t, pos), keep) * prime), shift)
+          set chain[_and(pos, mask)] to heads[h]
+          set heads[h] to pos + 1
+          set pos to pos + 1
+        end
+        set pos to stop
+      end
+    else
+      if have > 0 and have >= len_
+        # the one before was as good
+        set q[n] to pos - 1 - from_
+        set q[n + 1] to have
+        set q[n + 2] to have_far
+        set n to n + 3
+        set last to have_far
+        set stop to pos - 1 + have
+        set from_ to stop
+        set have to 0
+        set pos to pos + 1
+        while pos < stop and pos + shortest <= end_
+          set h to _shr(_low(_and(_word(t, pos), keep) * prime), shift)
+          set chain[_and(pos, mask)] to heads[h]
+          set heads[h] to pos + 1
+          set pos to pos + 1
+        end
+        set pos to stop
+      else
+        set have to len_
+        set have_far to far
+        set pos to pos + 1
+      end
+    end
+  end
+  if have > 0
+    set q[n] to end_ - 1 - from_
+    set q[n + 1] to have
+    set q[n + 2] to have_far
+    set n to n + 3
+    set last to have_far
+    set from_ to end_ - 1 + have
+  end
+  set p[12] to n
+  set p[13] to end_ - from_
+  set p[19] to last
+  set p[20] to end_
+  return n
+end
+
+# Room for so many more words.
+to _fx_pk_words with p many
+  if p[1] + many + 8 <= p[4]
+    return 0
+  end
+  set size to p[4] * 2
+  if size < p[1] + many + 8
+    set size to p[1] + many + 8
+  end
+  set l to mklist(size + 8)
+  set old to p[0]
+  set n to p[1]
+  set i to 0
+  while i < n
+    set l[i] to old[i]
+    set i to i + 1
+  end
+  set p[0] to l
+  set p[4] to size
+  return 0
+end
+
+# The lowest c bits (up to 24) of v; there must be room.
+to _fx_pk_bits with p v c
+  set nb to p[3]
+  set acc to _or(p[2], _shl(v, nb))
+  set nb to nb + c
+  if nb >= 32
+    set l to p[0]
+    set l[p[1]] to _low(acc)
+    set p[1] to p[1] + 1
+    set nb to nb - 32
+    set acc to _shr(v, c - nb)
+  end
+  set p[2] to acc
+  set p[3] to nb
+  return 0
+end
+
+# Zeros up to a whole byte.
+to _fx_pk_align with p
+  if _and(p[3], 7) > 0
+    _fx_pk_bits(p, 0, 8 - _and(p[3], 7))
+  end
+  return 0
+end
+
+# n bytes of a text, at a whole byte.
+to _fx_pk_plain with p t at n
+  _fx_pk_words(p, _shr(n, 2) + 2)
+  set stop to at + _and(n, 0 - 4)
+  if p[3] is 0
+    set l to p[0]
+    set k to p[1]
+    while at < stop
+      set l[k] to _word(t, at)
+      set k to k + 1
+      set at to at + 4
+    end
+    set p[1] to k
+  else
+    while at < stop
+      set w to _word(t, at)
+      _fx_pk_bits(p, _and(w, 65535), 16)
+      _fx_pk_bits(p, _shr(w, 16), 16)
+      set at to at + 4
+    end
+  end
+  set i to 0
+  while i < _and(n, 3)
+    _fx_pk_bits(p, _and(ord(t, at + i), 255), 8)
+    set i to i + 1
+  end
+  return 0
+end
+
+# Takes the finished bytes out as a text; bits that do not fill one stay.
+to _fx_pk_taken with p
+  set l to p[0]
+  set l[p[1]] to _low(p[2])
+  set n to _shr(p[3], 3)
+  set t to _fx_text(_fx_cr_text(l, p[1] * 4 + n))
+  set p[1] to 0
+  set p[2] to _shr(p[2], n * 8)
+  set p[3] to p[3] - n * 8
+  return t
+end
+
+# The lengths of the best code for counts[0 .. many), at most `most` bits long, into
+# lens[at..]. Two codes at least, so that every reader is content.
+to _fx_pk_lengths with p counts many most lens at
+  if p[21] is 0
+    set p[21] to mklist(600)
+    set p[22] to mklist(600)
+    set p[23] to mklist(600)
+  end
+  set keys to p[21]
+  set sums to p[22]
+  set up to p[23]
+  set n to 0
+  set i to 0
+  while i < many
+    set lens[at + i] to 0
+    if counts[i] > 0
+      set keys[n] to counts[i] * 512 + i
+      set n to n + 1
+    end
+    set i to i + 1
+  end
+  set i to 0
+  while n < 2
+    if counts[i] is 0
+      set counts[i] to 1
+      set keys[n] to 512 + i
+      set n to n + 1
+    end
+    set i to i + 1
+  end
+  # sorted by how often they come
+  set gap to 1
+  while gap < n / 3
+    set gap to gap * 3 + 1
+  end
+  while gap > 0
+    set i to gap
+    while i < n
+      set x to keys[i]
+      set j to i
+      set go to 1
+      while go is 1
+        set go to 0
+        if j >= gap
+          if keys[j - gap] > x
+            set keys[j] to keys[j - gap]
+            set j to j - gap
+            set go to 1
+          end
+        end
+      end
+      set keys[j] to x
+      set i to i + 1
+    end
+    set gap to gap / 3
+  end
+  # The two rarest become one, again and again: the leaves are 0 .. n-1, the sums come
+  # after them, and both are in order.
+  set i to 0
+  while i < n
+    set sums[i] to _shr(keys[i], 9)
+    set i to i + 1
+  end
+  set a to 0
+  set b to n
+  set k to n
+  while k < n * 2 - 1
+    set total to 0
+    set two to 0
+    while two < 2
+      set leaf to 0
+      if a < n
+        if b >= k
+          set leaf to 1
+        else
+          set leaf to sums[a] <= sums[b]
+        end
+      end
+      if leaf
+        set total to total + sums[a]
+        set up[a] to k
+        set a to a + 1
+      else
+        set total to total + sums[b]
+        set up[b] to k
+        set b to b + 1
+      end
+      set two to two + 1
+    end
+    set sums[k] to total
+    set k to k + 1
+  end
+  # how deep each is, from the top down; too deep ones go to the last allowed place
+  set per to mklist(most + 2)
+  set sums[k - 1] to 0
+  set i to k - 2
+  while i >= 0
+    set d to sums[up[i]] + 1
+    set sums[i] to d
+    if i < n
+      if d > most
+        set d to most
+      end
+      set per[d] to per[d] + 1
+    end
+    set i to i - 1
+  end
+  # that may take more than there is: longer codes for others pay for it
+  set used to 0
+  set i to 1
+  while i <= most
+    set used to used + _shl(per[i], most - i)
+    set i to i + 1
+  end
+  while used > _shl(1, most)
+    set i to most - 1
+    while per[i] is 0
+      set i to i - 1
+    end
+    set per[most] to per[most] - 1
+    set per[i] to per[i] - 1
+    set per[i + 1] to per[i + 1] + 2
+    set used to used - 1
+  end
+  set i to 0
+  set l to most
+  while i < n
+    while per[l] is 0
+      set l to l - 1
+    end
+    set per[l] to per[l] - 1
+    set lens[at + _and(keys[i], 511)] to l
+    set i to i + 1
+  end
+  return 0
+end
+
+# The codes for the lengths lens[at .. at + many), turned, with the length in the low 4
+# bits, into codes[to_..].
+to _fx_pk_codes_of with lens at many codes to_
+  set next to mklist(18)
+  set i to 0
+  while i < many
+    set l to lens[at + i]
+    set next[l + 1] to next[l + 1] + 1
+    set i to i + 1
+  end
+  set next[1] to 0
+  set code to 0
+  set i to 1
+  while i < 17
+    set code to (code + next[i]) * 2
+    set next[i] to code
+    set i to i + 1
+  end
+  set i to 0
+  while i < many
+    set l to lens[at + i]
+    set codes[to_ + i] to 0
+    if l > 0
+      set codes[to_ + i] to _fx_pk_turned(next[l], l) * 16 + l
+      set next[l] to next[l] + 1
+    end
+    set i to i + 1
+  end
+  return 0
+end
+
+# ── Deflate ─────────────────────────────────────────────────────────────
+#
+# In a packer: 24 how often each letter or length comes, 25 each distance, 26 the lengths of
+# their codes, 27 the codes (lengths and letters 0.., distances 288..), 28 the level.
+
+# Which length code (0 to 28) a length has at [length], which distance code a distance has
+# at 300 + distance - 1 up to 256, and at 556 + (distance - 1) / 128 beyond.
+to _fx_pk_classes
+  if _fx_pk_known[4] is 0
+    set t to mklist(820)
+    set bases to _fx_pk_bases()
+    set c to 0
+    set i to 3
+    while i < 259
+      if c < 28
+        if bases[c + 1] <= i
+          set c to c + 1
+        end
+      end
+      set t[i] to c
+      set i to i + 1
+    end
+    set c to 0
+    set i to 1
+    while i < 257
+      if bases[29 + c + 1] <= i
+        set c to c + 1
+      end
+      set t[299 + i] to c
+      set i to i + 1
+    end
+    set c to 0
+    set i to 0
+    while i < 256
+      while c < 29 and bases[29 + c + 1] <= i * 128 + 1
+        set c to c + 1
+      end
+      set t[556 + i] to c
+      set i to i + 1
+    end
+    set _fx_pk_known[4] to t
+  end
+  return _fx_pk_known[4]
+end
+
+# Writes one block for the bytes from `at` to p[20], which _fx_pk_find looked through.
+to _fx_pk_block with p t at last
+  set q to p[11]
+  set n to p[12]
+  set classes to _fx_pk_classes()
+  set lits to p[24]
+  set dists to p[25]
+  set i to 0
+  while i < 288
+    set lits[i] to 0
+    set i to i + 1
+  end
+  set i to 0
+  while i < 32
+    set dists[i] to 0
+    set i to i + 1
+  end
+  set lits[256] to 1
+  set rest to 0
+  set place to at
+  set i to 0
+  while i <= n
+    set stop to place + p[13]
+    if i < n
+      set stop to place + q[i]
+    end
+    while place < stop
+      set c to ord(t, place)
+      set lits[c] to lits[c] + 1
+      set place to place + 1
+    end
+    if i < n
+      set place to place + q[i + 1]
+      set c to classes[q[i + 1]]
+      set lits[257 + c] to lits[257 + c] + 1
+      set rest to rest + _fx_pk_len_bits(c)
+      set far to q[i + 2]
+      if far > 256
+        set c to classes[556 + _shr(far - 1, 7)]
+      else
+        set c to classes[299 + far]
+      end
+      set dists[c] to dists[c] + 1
+      set rest to rest + _fx_pk_dist_bits(c)
+    end
+    set i to i + 3
+  end
+  # own codes, and what they cost
+  set lens to p[26]
+  _fx_pk_lengths(p, lits, 286, 15, lens, 0)
+  _fx_pk_lengths(p, dists, 30, 15, lens, 300)
+  set many to 286
+  while lens[many - 1] is 0
+    set many to many - 1
+  end
+  set few to 30
+  while lens[300 + few - 1] is 0
+    set few to few - 1
+  end
+  set cost to rest
+  set fixed to rest
+  set i to 0
+  while i < 286
+    set cost to cost + lits[i] * lens[i]
+    set l to 8
+    if i > 143 and i < 256
+      set l to 9
+    end
+    if i > 255 and i < 280
+      set l to 7
+    end
+    set fixed to fixed + lits[i] * l
+    set i to i + 1
+  end
+  set i to 0
+  while i < 30
+    set cost to cost + dists[i] * lens[300 + i]
+    set fixed to fixed + dists[i] * 5
+    set i to i + 1
+  end
+  # the lengths themselves, with repeats: pairs of a number and what follows it
+  set heads to mklist(660)
+  set counts to mklist(20)
+  set h to 0
+  set i to 0
+  while i < many + few
+    set l to 0
+    set j to i
+    if i < many
+      set l to lens[i]
+    else
+      set l to lens[300 + i - many]
+    end
+    set same to 1
+    while same is 1
+      set j to j + 1
+      set same to 0
+      if j < many + few and j - i < 138
+        if j < many
+          set same to lens[j] is l
+        else
+          set same to lens[300 + j - many] is l
+        end
+      end
+    end
+    set run to j - i
+    if l is 0 and run > 2
+      if run < 11
+        set heads[h] to 17
+        set heads[h + 1] to run - 3
+      else
+        set heads[h] to 18
+        set heads[h + 1] to run - 11
+      end
+      set counts[heads[h]] to counts[heads[h]] + 1
+      set h to h + 2
+      set i to j
+    else
+      set heads[h] to l
+      set counts[l] to counts[l] + 1
+      set h to h + 2
+      set i to i + 1
+      set run to run - 1
+      if l > 0
+        while run > 2
+          set k to run
+          if k > 6
+            set k to 6
+          end
+          set heads[h] to 16
+          set heads[h + 1] to k - 3
+          set counts[16] to counts[16] + 1
+          set h to h + 2
+          set i to i + k
+          set run to run - k
+        end
+      end
+    end
+  end
+  _fx_pk_lengths(p, counts, 19, 7, lens, 340)
+  set order to [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+  set tops to 19
+  while tops > 4 and lens[340 + order[tops - 1]] is 0
+    set tops to tops - 1
+  end
+  set cost to cost + 14 + tops * 3 + counts[16] * 2 + counts[17] * 3 + counts[18] * 7
+  set i to 0
+  while i < 19
+    set cost to cost + counts[i] * lens[340 + i]
+    set i to i + 1
+  end
+  set size to p[20] - at
+  if size * 8 + 32 * (size / 65535 + 1) <= cost and size * 8 + 32 * (size / 65535 + 1) <= fixed
+    return _fx_pk_stored(p, t, at, p[20], last)
+  end
+  set kind to 2
+  if fixed <= cost
+    set kind to 1
+    set cost to fixed
+    _fx_pk_fixed_lengths(lens)
+    set i to 0
+    while i < 30
+      set lens[300 + i] to 5
+      set i to i + 1
+    end
+  end
+  _fx_pk_words(p, _shr(cost, 5) + 4)
+  _fx_pk_bits(p, last + kind * 2, 3)
+  set codes to p[27]
+  if kind is 2
+    _fx_pk_bits(p, many - 257 + (few - 1) * 32 + (tops - 4) * 1024, 14)
+    set i to 0
+    while i < tops
+      _fx_pk_bits(p, lens[340 + order[i]], 3)
+      set i to i + 1
+    end
+    _fx_pk_codes_of(lens, 340, 19, codes, 0)
+    set i to 0
+    while i < h
+      set c to codes[heads[i]]
+      _fx_pk_bits(p, _shr(c, 4), _and(c, 15))
+      if heads[i] > 15
+        set k to 2
+        if heads[i] is 17
+          set k to 3
+        end
+        if heads[i] is 18
+          set k to 7
+        end
+        _fx_pk_bits(p, heads[i + 1], k)
+      end
+      set i to i + 2
+    end
+  end
+  _fx_pk_codes_of(lens, 0, 286 + (2 - kind) * 2, codes, 0)
+  _fx_pk_codes_of(lens, 300, 30, codes, 288)
+  _fx_pk_coded(p, t, at, classes)
+  return 0
+end
+
+# The bytes and copies themselves, and the end of the block.
+to _fx_pk_coded with p t place classes
+  set codes to p[27]
+  set q to p[11]
+  set n to p[12]
+  set bases to _fx_pk_bases()
+  set o to p[0]
+  set k to p[1]
+  set acc to p[2]
+  set nb to p[3]
+  set i to 0
+  while i <= n
+    set stop to place + p[13]
+    if i < n
+      set stop to place + q[i]
+    end
+    while place < stop
+      set c to codes[ord(t, place)]
+      set v to _shr(c, 4)
+      set c to _and(c, 15)
+      set acc to _or(acc, _shl(v, nb))
+      set nb to nb + c
+      if nb >= 32
+        set o[k] to _low(acc)
+        set k to k + 1
+        set nb to nb - 32
+        set acc to _shr(v, c - nb)
+      end
+      set place to place + 1
+    end
+    if i < n
+      set l to q[i + 1]
+      set place to place + l
+      set x to classes[l]
+      set c to codes[257 + x]
+      set v to _or(_shr(c, 4), _shl(l - bases[x], _and(c, 15)))
+      set c to _and(c, 15)
+      if x > 7 and x < 28
+        set c to c + _shr(x, 2) - 1
+      end
+      set acc to _or(acc, _shl(v, nb))
+      set nb to nb + c
+      if nb >= 32
+        set o[k] to _low(acc)
+        set k to k + 1
+        set nb to nb - 32
+        set acc to _shr(v, c - nb)
+      end
+      set far to q[i + 2]
+      if far > 256
+        set x to classes[556 + _shr(far - 1, 7)]
+      else
+        set x to classes[299 + far]
+      end
+      set c to codes[288 + x]
+      set v to _or(_shr(c, 4), _shl(far - bases[29 + x], _and(c, 15)))
+      set c to _and(c, 15)
+      if x > 3
+        set c to c + _shr(x, 1) - 1
+      end
+      set acc to _or(acc, _shl(v, nb))
+      set nb to nb + c
+      if nb >= 32
+        set o[k] to _low(acc)
+        set k to k + 1
+        set nb to nb - 32
+        set acc to _shr(v, c - nb)
+      end
+    end
+    set i to i + 3
+  end
+  set p[1] to k
+  set p[2] to acc
+  set p[3] to nb
+  set c to codes[256]
+  _fx_pk_bits(p, _shr(c, 4), _and(c, 15))
+  return 0
+end
+
+to _fx_pk_stored with p t at end_ last
+  set go to 1
+  while go is 1
+    set n to end_ - at
+    set final to last
+    if n > 65535
+      set n to 65535
+      set final to 0
+    end
+    _fx_pk_words(p, 4)
+    _fx_pk_bits(p, final, 3)
+    _fx_pk_align(p)
+    _fx_pk_bits(p, n, 16)
+    _fx_pk_bits(p, _xor(n, 65535), 16)
+    _fx_pk_plain(p, t, at, n)
+    set at to at + n
+    set go to at < end_
+  end
+  return 0
+end
+
+# For texts of up to n bytes.
+to _fx_pk_new_deflate with level n
+  set p to _fx_pk_packer(level, _fx_pk_least(n, 32768), 3, 258, _fx_pk_least(n, 65536))
+  set p[24] to mklist(300)
+  set p[25] to mklist(40)
+  set p[26] to mklist(400)
+  set p[27] to mklist(340)
+  set p[28] to level
+  return p
+end
+
+# Packs a padded text from `at` to `end_`; what is before `at` may be copied from.
+to _fx_pk_deflate with p t at end_ last
+  if p[28] < 1
+    return _fx_pk_stored(p, t, at, end_, last)
+  end
+  if at is end_
+    # an empty block
+    if last is 1
+      _fx_pk_words(p, 2)
+      _fx_pk_bits(p, 3, 10)
+    end
+    return 0
+  end
+  set p[20] to at
+  while at < end_
+    set stop to at + 65536
+    if stop > end_
+      set stop to end_
+    end
+    _fx_pk_find(p, t, stop)
+    set final to 0
+    if stop is end_
+      set final to last
+    end
+    _fx_pk_block(p, t, at, final)
+    set at to stop
+  end
+  return 0
+end
+
+# The whole text, as Deflate with nothing around it.
+to _fx_pk_raw with t level
+  set n to length(_fx_text(t))
+  set p to _fx_pk_new_deflate(level, n)
+  _fx_pk_deflate(p, _fx_text(_fx_pk_padded(t, n)), 0, n, 1)
+  _fx_pk_align(p)
+  return _fx_text(_fx_pk_taken(p))
+end
+
+to _fx_pk_gzip_head with level
+  set mark to 0
+  if level > 8
+    set mark to 2
+  end
+  if level < 2
+    set mark to 4
+  end
+  return _fx_text(_fx_cr_text([559903, 0, 65280 + mark, 0], 10))
+end
+
+to _fx_pk_gzip with t level
+  set n to length(_fx_text(t))
+  set end_ to concat(_fx_text(_fx_pk_low_first(_fx_pk_crc(_fx_pk_crc32_table(), 0, t, 0, n), 4)), _fx_text(_fx_pk_low_first(n, 4)))
+  return concat(concat(_fx_text(_fx_pk_gzip_head(level)), _fx_text(_fx_pk_raw(t, level))), end_)
+end
+
+to _fx_pk_zlib_head with level
+  set second to 156
+  if level < 6
+    set second to 94
+  end
+  if level < 2
+    set second to 1
+  end
+  if level > 6
+    set second to 218
+  end
+  return _fx_text(_fx_pk_low_first(120 + second * 256, 2))
+end
+
+to _fx_pk_zlib with t level
+  set n to length(_fx_text(t))
+  return concat(concat(_fx_text(_fx_pk_zlib_head(level)), _fx_text(_fx_pk_raw(t, level))), _fx_text(_fx_pk_high_first(_fx_pk_adler(1, t, 0, n))))
+end
+
+# ── bytes, one after the other ──────────────────────────────────────────
+#
+# LZ4, Snappy and XZ write bytes: in a packer 30 the list, 31 how many, 32 how many fit.
+
+# Room for k more.
+to _fx_pk_bytes_room with p k
+  if p[31] + k + 16 <= p[32]
+    return 0
+  end
+  set size to p[32] * 2
+  if size < p[31] + k + 16
+    set size to p[31] + k + 16
+  end
+  set l to _fx_pk_room(size)
+  if p[31] > 0
+    _move(l, [0, 0, p[31], p[30], 4, 8])
+  end
+  set p[30] to l
+  set p[32] to size
+  return 0
+end
+
+# The lowest k (1 to 4) bytes of v; there must be room.
+to _fx_pk_byte with p v k
+  set o to p[30]
+  set n to p[31]
+  set sh to _fx_pk_sh()
+  set c to _shr(n, sh)
+  set x to _and(_shl(n, 3), _shl(8, sh) - 1)
+  set o[c] to _or(_and(o[c], _shl(1, x) - 1), _shl(v, x))
+  if x > 0
+    set o[c + 1] to _shr(v, _shl(8, sh) - x)
+  end
+  set p[31] to n + k
+  return 0
+end
+
+to _fx_pk_byte_run with p t at n
+  _move(p[30], [p[31], at, n, t, 1, 8])
+  set p[31] to p[31] + n
+  return 0
+end
+
+to _fx_pk_bytes_taken with p
+  if p[31] is 0
+    return ""
+  end
+  set t to _fx_pk_part(p[30], 4, 0, p[31])
+  set p[31] to 0
+  return _fx_text(t)
+end
+
+# ── LZ4 ─────────────────────────────────────────────────────────────────
+
+to _fx_pk_new_lz4_packer with level n
+  return _fx_pk_packer(level, _fx_pk_least(n, 65535), 4, 65535, _fx_pk_least(n, 65536))
+end
+
+to _fx_pk_lz4_more with p n
+  while n > 254
+    _fx_pk_byte(p, 255, 1)
+    set n to n - 255
+  end
+  _fx_pk_byte(p, n, 1)
+  return 0
+end
+
+# One block for the bytes from `at` to `end_`. The last five bytes are never copied, and no
+# copy begins in the last twelve: quick readers rely on it.
+to _fx_pk_lz4_pack with p t at end_
+  set size to end_ - at
+  _fx_pk_bytes_room(p, size + size / 255 + 16)
+  set n to 0
+  if size > 12
+    set p[20] to at
+    set n to _fx_pk_find(p, t, end_ - 5)
+    set p[20] to end_
+  end
+  set q to p[11]
+  set i to 0
+  while i < n
+    set ll to q[i]
+    if at + ll > end_ - 12
+      set n to i
+    else
+      set ml to q[i + 1] - 4
+      set token to _fx_pk_least(ll, 15) * 16 + _fx_pk_least(ml, 15)
+      _fx_pk_byte(p, token, 1)
+      if ll > 14
+        _fx_pk_lz4_more(p, ll - 15)
+      end
+      if ll > 0
+        _fx_pk_byte_run(p, t, at, ll)
+      end
+      _fx_pk_byte(p, q[i + 2], 2)
+      if ml > 14
+        _fx_pk_lz4_more(p, ml - 15)
+      end
+      set at to at + ll + ml + 4
+      set i to i + 3
+    end
+  end
+  set ll to end_ - at
+  _fx_pk_byte(p, _fx_pk_least(ll, 15) * 16, 1)
+  if ll > 14
+    _fx_pk_lz4_more(p, ll - 15)
+  end
+  _fx_pk_byte_run(p, t, at, ll)
+  return 0
+end
+
+# Only a block, which may copy from a text that both sides know.
+to _fx_pk_lz4_block_of with t before level
+  set k to length(_fx_text(before))
+  set n to length(_fx_text(t))
+  if k > 65535
+    set before to substr(before, k - 65535, 65535)
+    set k to 65535
+  end
+  set all_ to _fx_text(t)
+  if k > 0
+    set all_ to _fx_text(concat(before, t))
+  end
+  set all_ to _fx_text(_fx_pk_padded(all_, k + n))
+  set p to _fx_pk_packer(level, _fx_pk_least(k + n, 65535), 4, 65535, n)
+  _fx_pk_learn(p, all_, 0, k)
+  _fx_pk_lz4_pack(p, all_, k, k + n)
+  return _fx_text(_fx_pk_bytes_taken(p))
+end
+
+# The bytes from `at` to `end_` as blocks of a frame.
+to _fx_pk_lz4_blocks with p t at end_
+  while at < end_
+    set stop to _fx_pk_least(at + 65536, end_)
+    _fx_pk_bytes_room(p, 70000)
+    set mark to p[31]
+    _fx_pk_byte(p, 0, 4)
+    _fx_pk_lz4_pack(p, t, at, stop)
+    set size to p[31] - mark - 4
+    if size >= stop - at
+      set size to stop - at
+      set p[31] to mark
+      _fx_pk_byte(p, _or(size, _low(0 - 2147483647 - 1)), 4)
+      _fx_pk_byte_run(p, t, at, size)
+    else
+      _fx_pk_byte_at(p, mark, size)
+    end
+    set at to stop
+  end
+  return 0
+end
+
+# Writes four bytes over what is at place n.
+to _fx_pk_byte_at with p n v
+  set o to p[30]
+  set k to 0
+  set sh to _fx_pk_sh()
+  while k < 4
+    set c to _shr(n + k, sh)
+    set x to _shl(n + k, 3)
+    set o[c] to _or(_and(o[c], _xor(0 - 1, _shl(255, x))), _shl(_and(_shr(v, k * 8), 255), x))
+    set k to k + 1
+  end
+  return 0
+end
+
+# size: how long the text will be, or -1. alone: 1 when there is only one block.
+to _fx_pk_lz4_begin with p size alone
+  _fx_pk_bytes_room(p, 32)
+  _fx_pk_byte(p, 407708164, 4)
+  set flags to 68 + alone * 32
+  if size >= 0
+    set flags to flags + 8
+  end
+  # blocks of up to 64 KiB
+  set d to [flags + 16384 + _low(_shl(size, 16)), _shr(size, 16), 0]
+  set k to 2
+  if size < 0
+    set d[0] to flags + 16384
+  else
+    set k to 10
+  end
+  set t to _fx_text(_fx_cr_text(d, k))
+  _fx_pk_byte_run(p, t, 0, k)
+  _fx_pk_byte(p, _and(_shr(_fx_pk_xxh32(t, 0, k, 0), 8), 255), 1)
+  return 0
+end
+
+to _fx_pk_lz4 with t level
+  set n to length(_fx_text(t))
+  set p to _fx_pk_new_lz4_packer(level, n)
+  _fx_pk_lz4_begin(p, n, n <= 65536)
+  _fx_pk_lz4_blocks(p, _fx_text(_fx_pk_padded(t, n)), 0, n)
+  _fx_pk_bytes_room(p, 8)
+  _fx_pk_byte(p, 0, 4)
+  _fx_pk_byte(p, _fx_pk_xxh32(t, 0, n, 0), 4)
+  return _fx_text(_fx_pk_bytes_taken(p))
+end
+
+# ── Snappy ──────────────────────────────────────────────────────────────
+
+to _fx_pk_new_snappy_packer with n
+  return _fx_pk_packer(3, _fx_pk_least(n, 65535), 4, 65535, _fx_pk_least(n, 65536))
+end
+
+to _fx_pk_snappy_letters with p t at n
+  set k to n - 1
+  if k < 60
+    _fx_pk_byte(p, k * 4, 1)
+  else
+    if k < 256
+      _fx_pk_byte(p, 240 + k * 256, 2)
+    else
+      _fx_pk_byte(p, 244 + k * 256, 3)
+    end
+  end
+  _fx_pk_byte_run(p, t, at, n)
+  return 0
+end
+
+# The bytes from `at` to `end_`, at most 65536, without their length in front.
+to _fx_pk_snappy_pack with p t at end_
+  set size to end_ - at
+  _fx_pk_bytes_room(p, size + size / 6 + 32)
+  set p[20] to at
+  set n to _fx_pk_find(p, t, end_)
+  set q to p[11]
+  set i to 0
+  while i < n
+    if q[i] > 0
+      _fx_pk_snappy_letters(p, t, at, q[i])
+    end
+    set l to q[i + 1]
+    set far to q[i + 2]
+    set at to at + q[i] + l
+    while l > 67
+      _fx_pk_byte(p, 254 + far * 256, 3)
+      set l to l - 64
+    end
+    if l > 64
+      _fx_pk_byte(p, 238 + far * 256, 3)
+      set l to l - 60
+    end
+    if l < 12 and far < 2048
+      _fx_pk_byte(p, 1 + (l - 4) * 4 + _shl(_shr(far, 8), 5) + _and(far, 255) * 256, 2)
+    else
+      _fx_pk_byte(p, 2 + (l - 1) * 4 + far * 256, 3)
+    end
+    set i to i + 3
+  end
+  if at < end_
+    _fx_pk_snappy_letters(p, t, at, end_ - at)
+  end
+  return 0
+end
+
+to _fx_pk_snappy_size with p n
+  while n > 127
+    _fx_pk_byte(p, _or(_and(n, 127), 128), 1)
+    set n to _shr(n, 7)
+  end
+  _fx_pk_byte(p, n, 1)
+  return 0
+end
+
+to _fx_pk_snappy with t
+  set n to length(_fx_text(t))
+  set p to _fx_pk_new_snappy_packer(n)
+  _fx_pk_bytes_room(p, 16)
+  _fx_pk_snappy_size(p, n)
+  set all_ to _fx_text(_fx_pk_padded(t, n))
+  set at to 0
+  while at < n
+    _fx_pk_snappy_pack(p, all_, at, _fx_pk_least(at + 65536, n))
+    set at to at + 65536
+  end
+  return _fx_text(_fx_pk_bytes_taken(p))
+end
+
+# Parts of at most 65536 bytes, each on its own and with a checksum.
+to _fx_pk_snappy_blocks with p t at end_
+  while at < end_
+    set stop to _fx_pk_least(at + 65536, end_)
+    set size to stop - at
+    _fx_pk_bytes_room(p, 80000)
+    set mark to p[31]
+    set check to _fx_pk_snappy_mark(_fx_pk_crc(_fx_pk_crc32c_table(), 0, t, at, size))
+    _fx_pk_byte(p, 0, 4)
+    _fx_pk_byte(p, check, 4)
+    _fx_pk_snappy_size(p, size)
+    set p[29] to at
+    set p[19] to 0
+    _fx_pk_snappy_pack(p, t, at, stop)
+    set got to p[31] - mark - 4
+    if got > size - _shr(size, 3) + 4
+      set p[31] to mark
+      _fx_pk_byte(p, 1 + (size + 4) * 256, 4)
+      _fx_pk_byte(p, check, 4)
+      _fx_pk_byte_run(p, t, at, size)
+    else
+      _fx_pk_byte_at(p, mark, got * 256)
+    end
+    set at to stop
+  end
+  return 0
+end
+
+to _fx_pk_snappy_begin with p
+  _fx_pk_bytes_room(p, 16)
+  _fx_pk_byte(p, 1791, 4)
+  _fx_pk_byte(p, 1348554355, 4)
+  _fx_pk_byte(p, 22896, 2)
+  return 0
+end
+
+to _fx_pk_snappy_frames with t
+  set n to length(_fx_text(t))
+  set p to _fx_pk_new_snappy_packer(n)
+  _fx_pk_snappy_begin(p)
+  _fx_pk_snappy_blocks(p, _fx_text(_fx_pk_padded(t, n)), 0, n)
+  return _fx_text(_fx_pk_bytes_taken(p))
+end
+
+# ── Zstandard, packing ──────────────────────────────────────────────────
+#
+# In a packer: 24 the letters of a block, 25 how often each comes, 26 the lengths of their
+# codes, 27 the codes; 28 the codes of the block before (0: none), 33 the last three
+# distances, 34 how often each length or distance comes, 35 the codes of all copies (three
+# for each, then what follows them), 36 to 38 the tables of the block before for lengths of
+# letters, distances and lengths of copies (0: none).
+#
+# A table for packing: 0 how many bits a state has, 1 how many states there are, from 2 on
+# for every symbol two numbers that say how many bits to write and where the next state
+# stands, from 110 on the states.
+
+to _fx_pk_new_zstd_packer with level n span
+  # how far back it looks: 512 KiB to 4 MiB
+  set window to 524288
+  if level > 3
+    set window to 2097152
+  end
+  if level > 7
+    set window to 4194304
+  end
+  set p to _fx_pk_packer(level, _fx_pk_least(n, window), 4, 65535, _fx_pk_least(n, span))
+  set p[18] to 1
+  set p[24] to _fx_pk_room(_fx_pk_least(n, span) + 16)
+  set p[25] to mklist(256)
+  set p[26] to mklist(256)
+  set p[27] to mklist(256)
+  set p[33] to [1, 4, 8]
+  set p[34] to mklist(64)
+  set p[35] to mklist(_fx_pk_least(n, span) * 3 / 2 + 16)
+  return p
+end
+
+# Turns a table for unpacking (see _fx_pk_fse_table) into one for packing.
+to _fx_pk_fse_turned with t
+  set log to t[0]
+  set size to _shl(1, log)
+  set e to mklist(110 + size)
+  set e[0] to log
+  set e[1] to size
+  set counts to mklist(54)
+  set i to 1
+  while i <= size
+    set c to _shr(t[i], 16)
+    set counts[c] to counts[c] + 1
+    set i to i + 1
+  end
+  set next to mklist(54)
+  set total to 0
+  set c to 0
+  while c < 53
+    set k to counts[c]
+    set next[c] to total
+    if k > 0
+      set most to log
+      if k > 1
+        set most to log - _fx_pk_top(k - 1)
+      end
+      set e[2 + c * 2] to most * 65536 - _shl(k, most)
+      set e[3 + c * 2] to total - k
+    end
+    set total to total + k
+    set c to c + 1
+  end
+  set i to 0
+  while i < size
+    set c to _shr(t[i + 1], 16)
+    set e[110 + next[c]] to size + i
+    set next[c] to next[c] + 1
+    set i to i + 1
+  end
+  return e
+end
+
+# The state to begin with, for the last symbol.
+to _fx_pk_fse_begin with e c
+  set x to e[2 + c * 2]
+  set nb to _shr(x + 32768, 16)
+  return e[110 + _shr(nb * 65536 - x, nb) + e[3 + c * 2]]
+end
+
+# How many bits (in 256ths) x takes away from a whole: 256 times its logarithm, nearly.
+to _fx_pk_log with x
+  set n to _fx_pk_top(x)
+  if n > 8
+    return n * 256 + _and(_shr(x, n - 8), 255)
+  end
+  return n * 256 + _and(_shl(x, 8 - n), 255)
+end
+
+# What counts[0 .. many) cost with a table, in 256ths of a bit; -1 when it lacks one.
+to _fx_pk_fse_cost with e counts many
+  set cost to 0
+  set i to 0
+  while i < many
+    if counts[i] > 0
+      set x to e[2 + i * 2]
+      if x is 0
+        return 0 - 1
+      end
+      # how many states it has
+      set nb to _shr(x + 65535, 16)
+      set k to _shr(nb * 65536 - x, nb)
+      set cost to cost + counts[i] * (e[0] * 256 - _fx_pk_log(k))
+    end
+    set i to i + 1
+  end
+  return cost
+end
+
+# Shares 2^log states out by counts, at least one for each that comes.
+to _fx_pk_fse_shares with counts many total log
+  set size to _shl(1, log)
+  set shares to mklist(many)
+  set sum_ to 0
+  set best to 0
+  set i to 0
+  while i < many
+    if counts[i] > 0
+      set k to (counts[i] * size + total / 2) / total
+      if k < 1
+        set k to 1
+      end
+      set shares[i] to k
+      set sum_ to sum_ + k
+      if k > shares[best]
+        set best to i
+      end
+    end
+    set i to i + 1
+  end
+  if sum_ < size
+    set shares[best] to shares[best] + size - sum_
+  end
+  while sum_ > size
+    set best to 0
+    set i to 1
+    while i < many
+      if shares[i] > shares[best]
+        set best to i
+      end
+      set i to i + 1
+    end
+    set k to _shr(shares[best], 3) + 1
+    if k > sum_ - size
+      set k to sum_ - size
+    end
+    set shares[best] to shares[best] - k
+    set sum_ to sum_ - k
+  end
+  return shares
+end
+
+# Writes how the states are shared out (what _fx_pk_fse_read reads).
+to _fx_pk_fse_write with p shares many log
+  _fx_pk_words(p, 40)
+  _fx_pk_bits(p, log - 5, 4)
+  set left to _shl(1, log)
+  set i to 0
+  while left > 0
+    set nb to _fx_pk_top(left + 1) + 1
+    set few to _shl(1, nb) - 2 - left
+    set half to _shl(1, nb - 1) - 1
+    set v to shares[i] + 1
+    if v < few
+      _fx_pk_bits(p, v, nb - 1)
+    else
+      if v > half
+        _fx_pk_bits(p, v + few, nb)
+      else
+        _fx_pk_bits(p, v, nb)
+      end
+    end
+    set left to left - shares[i]
+    set i to i + 1
+    if v is 1
+      set k to 0
+      while shares[i] is 0
+        set k to k + 1
+        set i to i + 1
+      end
+      while k > 2
+        _fx_pk_bits(p, 3, 2)
+        set k to k - 3
+      end
+      _fx_pk_bits(p, k, 2)
+    end
+  end
+  _fx_pk_align(p)
+  return 0
+end
+
+# How exact a table for so many symbols should be.
+to _fx_pk_fse_log with total distinct most
+  set log to _fx_pk_top(total - 1) - 1
+  if log > most
+    set log to most
+  end
+  if log < _fx_pk_top(distinct) + 1
+    set log to _fx_pk_top(distinct) + 1
+  end
+  if log < 5
+    set log to 5
+  end
+  return log
+end
+
+# A finished stream of bits: a one, then zeros up to a whole byte.
+to _fx_pk_bits_end with p
+  _fx_pk_bits(p, 1, 1)
+  _fx_pk_align(p)
+  return 0
+end
+
+# Which byte is written next, and putting k bytes in at an earlier place that holds zeros.
+to _fx_pk_here with p
+  return p[1] * 4 + _shr(p[3], 3)
+end
+to _fx_pk_fill_in with p at v k
+  set l to p[0]
+  set l[p[1]] to _low(p[2])
+  set i to 0
+  while i < k
+    set c to _shr(at + i, 2)
+    set l[c] to _or(l[c], _shl(_and(_shr(v, i * 8), 255), _and(at + i, 3) * 8))
+    set i to i + 1
+  end
+  set p[2] to l[p[1]]
+  return 0
+end
+
+# The codes for letters from their lengths: shorter ones have higher numbers.
+to _fx_pk_huf_codes with lens codes
+  set bits to 0
+  set i to 0
+  while i < 256
+    if lens[i] > bits
+      set bits to lens[i]
+    end
+    set codes[i] to 0
+    set i to i + 1
+  end
+  set place to 0
+  set l to bits
+  while l > 0
+    set i to 0
+    while i < 256
+      if lens[i] is l
+        set codes[i] to _shr(place, bits - l) * 16 + l
+        set place to place + _shl(1, bits - l)
+      end
+      set i to i + 1
+    end
+    set l to l - 1
+  end
+  return bits
+end
+
+# Writes the lengths of the codes. 0 when that is not possible.
+to _fx_pk_huf_write with p lens bits
+  set last to 255
+  while lens[last] is 0
+    set last to last - 1
+  end
+  # the last weight can be worked out
+  set w to mklist(last + 1)
+  set counts to mklist(14)
+  set distinct to 0
+  set i to 0
+  while i < last
+    if lens[i] > 0
+      set w[i] to bits + 1 - lens[i]
+    end
+    if counts[w[i]] is 0
+      set distinct to distinct + 1
+    end
+    set counts[w[i]] to counts[w[i]] + 1
+    set i to i + 1
+  end
+  _fx_pk_words(p, 80)
+  if distinct > 1 and last > 5
+    set at to _fx_pk_here(p)
+    set a to p[1]
+    set b to p[2]
+    set c to p[3]
+    _fx_pk_bits(p, 0, 8)
+    set log to _fx_pk_fse_log(last, distinct, 6)
+    set shares to _fx_pk_fse_shares(counts, 13, last, log)
+    _fx_pk_fse_write(p, shares, 13, log)
+    set e to _fx_pk_fse_turned(_fx_pk_fse_table(shares, 13, log, 0))
+    set states to [0, 0]
+    set i to last - 1
+    while i >= 0
+      set k to _and(i, 1)
+      if states[k] is 0
+        set states[k] to _fx_pk_fse_begin(e, w[i])
+      else
+        set nb to _shr(states[k] + e[2 + w[i] * 2], 16)
+        _fx_pk_bits(p, _and(states[k], _shl(1, nb) - 1), nb)
+        set states[k] to e[110 + _shr(states[k], nb) + e[3 + w[i] * 2]]
+      end
+      set i to i - 1
+    end
+    _fx_pk_bits(p, _and(states[1], _shl(1, log) - 1), log)
+    _fx_pk_bits(p, _and(states[0], _shl(1, log) - 1), log)
+    _fx_pk_bits_end(p)
+    set size to _fx_pk_here(p) - at - 1
+    if size < 128 and (last > 128 or size < (last + 1) / 2)
+      _fx_pk_fill_in(p, at, size, 1)
+      return 1
+    end
+    set p[1] to a
+    set p[2] to b
+    set p[3] to c
+  end
+  if last > 128
+    return 0
+  end
+  _fx_pk_bits(p, 127 + last, 8)
+  set i to 0
+  while i < last
+    _fx_pk_bits(p, w[i] * 16 + w[i + 1] * (i + 1 < last), 8)
+    set i to i + 2
+  end
+  return 1
+end
+
+# The letters from a to b of the list p[24], from the last to the first.
+to _fx_pk_huf_run_out with p codes a b
+  set o to p[24]
+  set sh to _fx_pk_sh()
+  set l to p[0]
+  set k to p[1]
+  set acc to p[2]
+  set nb to p[3]
+  while b > a
+    set b to b - 1
+    set c to codes[_and(_shr(o[_shr(b, sh)], _shl(b, 3)), 255)]
+    set v to _shr(c, 4)
+    set c to _and(c, 15)
+    set acc to _or(acc, _shl(v, nb))
+    set nb to nb + c
+    if nb >= 32
+      set l[k] to _low(acc)
+      set k to k + 1
+      set nb to nb - 32
+      set acc to _shr(v, c - nb)
+    end
+  end
+  set p[1] to k
+  set p[2] to acc
+  set p[3] to nb
+  _fx_pk_bits_end(p)
+  return 0
+end
+
+# The head of the letters: kind 0 as they are, 1 all the same.
+to _fx_pk_zstd_plain_head with p kind n
+  if n < 32
+    _fx_pk_bits(p, kind + n * 8, 8)
+  else
+    if n < 4096
+      _fx_pk_bits(p, kind + 4 + n * 16, 16)
+    else
+      _fx_pk_bits(p, kind + 12 + n * 16, 24)
+    end
+  end
+  return 0
+end
+
+# Writes the n letters in p[24].
+to _fx_pk_zstd_letters_out with p n
+  set o to p[24]
+  set sh to _fx_pk_sh()
+  _fx_pk_words(p, _shr(n, 2) + 100)
+  set counts to p[25]
+  set i to 0
+  while i < 256
+    set counts[i] to 0
+    set i to i + 1
+  end
+  set i to 0
+  while i < n
+    set c to _and(_shr(o[_shr(i, sh)], _shl(i, 3)), 255)
+    set counts[c] to counts[c] + 1
+    set i to i + 1
+  end
+  if n > 0
+    set c to _and(o[0], 255)
+    if counts[c] is n and n > 2
+      _fx_pk_zstd_plain_head(p, 1, n)
+      _fx_pk_bits(p, c, 8)
+      return 0
+    end
+  end
+  set a to p[1]
+  set b to p[2]
+  set c to p[3]
+  set kept to p[28]
+  if n > 15
+    set lens to p[26]
+    set codes to p[27]
+    _fx_pk_lengths(p, counts, 256, 11, lens, 0)
+    set bits to _fx_pk_huf_codes(lens, codes)
+    # what this and the code of the block before would cost
+    set cost to 0
+    set cost_kept to 0
+    set i to 0
+    while i < 256
+      if counts[i] > 0
+        set cost to cost + counts[i] * lens[i]
+        if kept is not 0 and cost_kept >= 0
+          if kept[i] is 0
+            set cost_kept to 0 - 1
+          else
+            set cost_kept to cost_kept + counts[i] * _and(kept[i], 15)
+          end
+        end
+      end
+      set i to i + 1
+    end
+    set kind to 2
+    if kept is not 0 and cost_kept >= 0 and cost_kept < cost + 240
+      set kind to 3
+      set cost to cost_kept
+      set codes to kept
+    end
+    if _shr(cost, 3) + 16 < n
+      set at to _fx_pk_here(p)
+      set form to 0
+      if n > 255
+        set form to 1
+      end
+      if n > 1023
+        set form to 2
+      end
+      if n > 16383
+        set form to 3
+      end
+      set head to 3
+      if form > 1
+        set head to form + 2
+      end
+      _fx_pk_bits(p, 0, 24)
+      _fx_pk_bits(p, 0, (head - 3) * 8)
+      set fine to 1
+      if kind is 2
+        set fine to _fx_pk_huf_write(p, p[26], bits)
+      end
+      if fine is 1
+        if form is 0
+          _fx_pk_huf_run_out(p, codes, 0, n)
+        else
+          set each_ to (n + 3) / 4
+          set jump to _fx_pk_here(p)
+          _fx_pk_bits(p, 0, 24)
+          _fx_pk_bits(p, 0, 24)
+          set i to 0
+          while i < 3
+            set from_ to _fx_pk_here(p)
+            _fx_pk_huf_run_out(p, codes, i * each_, (i + 1) * each_)
+            _fx_pk_fill_in(p, jump + i * 2, _fx_pk_here(p) - from_, 2)
+            set i to i + 1
+          end
+          _fx_pk_huf_run_out(p, codes, each_ * 3, n)
+        end
+        set size to _fx_pk_here(p) - at - head
+        if size + head < n
+          if form < 2
+            _fx_pk_fill_in(p, at, kind + form * 4 + n * 16 + _shl(size, 14), 3)
+          else
+            if form is 2
+              _fx_pk_fill_in(p, at, kind + 8 + n * 16 + _shl(size, 18), 4)
+            else
+              _fx_pk_fill_in(p, at, kind + 12 + n * 16 + _low(_shl(size, 22)), 4)
+              _fx_pk_fill_in(p, at + 4, _shr(size, 10), 1)
+            end
+          end
+          if kind is 2
+            # the next block may use it again
+            if kept is 0
+              set kept to mklist(256)
+              set p[28] to kept
+            end
+            set i to 0
+            while i < 256
+              set kept[i] to codes[i]
+              set i to i + 1
+            end
+          end
+          return 0
+        end
+      end
+      set p[1] to a
+      set p[2] to b
+      set p[3] to c
+    end
+  end
+  _fx_pk_zstd_plain_head(p, 0, n)
+  if n > 0
+    _fx_pk_plain(p, _fx_text(_fx_pk_part(o, 4, 0, n)), 0, n)
+  end
+  return 0
+end
+
+# The codes of lengths: at [length] for up to 63 letters, at [64 + length - 3] for copies of
+# up to 130 bytes.
+to _fx_pk_zstd_classes
+  if _fx_pk_known[15] is 0
+    set t to mklist(192)
+    set bases to _fx_pk_zstd_bases()
+    set c to 0
+    set i to 0
+    while i < 64
+      while bases[c + 1] <= i
+        set c to c + 1
+      end
+      set t[i] to c
+      set i to i + 1
+    end
+    set c to 0
+    set i to 0
+    while i < 128
+      while bases[41 + c] <= i + 3
+        set c to c + 1
+      end
+      set t[64 + i] to c
+      set i to i + 1
+    end
+    set _fx_pk_known[15] to t
+  end
+  return _fx_pk_known[15]
+end
+
+# Chooses how one of the three kinds of symbols is written and writes its table: 0 the usual
+# one, 1 always the same symbol, 2 an own one, 3 the one of the block before.
+to _fx_pk_zstd_choose with p which times
+  set counts to p[34]
+  set c to p[35]
+  set many to 53
+  set most to 9
+  if which is 0
+    set many to 36
+  end
+  if which is 1
+    set many to 32
+    set most to 8
+  end
+  set i to 0
+  while i < many
+    set counts[i] to 0
+    set i to i + 1
+  end
+  set i to 0
+  while i < times
+    set counts[c[i * 6 + which]] to counts[c[i * 6 + which]] + 1
+    set i to i + 1
+  end
+  set distinct to 0
+  set top to 0
+  set i to 0
+  while i < many
+    if counts[i] > 0
+      set distinct to distinct + 1
+      set top to i
+    end
+    set i to i + 1
+  end
+  set usual to _fx_pk_fse_turned(_fx_pk_zstd_usual(which))
+  set best to _fx_pk_fse_cost(usual, counts, many)
+  if which is 1 and top > 28
+    set best to 0 - 1
+  end
+  set how to 0
+  set e to usual
+  set before to p[36 + which]
+  if before is not 0
+    set cost to _fx_pk_fse_cost(before, counts, many)
+    if cost >= 0 and (best < 0 or cost <= best)
+      set best to cost
+      set how to 3
+      set e to before
+    end
+  end
+  if distinct is 1
+    if best < 0 or best > 2048
+      set how to 1
+      set e to mklist(111)
+      set e[1] to 1
+      set e[2 + top * 2] to 0 - 1
+      set e[3 + top * 2] to 0 - 1
+      set e[110] to 1
+      _fx_pk_bits(p, top, 8)
+    end
+  else
+    set log to _fx_pk_fse_log(times, distinct, most)
+    set shares to _fx_pk_fse_shares(counts, top + 1, times, log)
+    set own to _fx_pk_fse_turned(_fx_pk_fse_table(shares, top + 1, log, 0))
+    set cost to _fx_pk_fse_cost(own, counts, many) + distinct * 1300 + 2000
+    if best < 0 or cost < best
+      set how to 2
+      set e to own
+      _fx_pk_fse_write(p, shares, top + 1, log)
+    end
+  end
+  set p[36 + which] to e
+  return how
+end
+
+# The packed form of the bytes from `at` to p[20], which _fx_pk_find looked through.
+to _fx_pk_zstd_packed with p t at
+  set q to p[11]
+  set times to p[12] / 3
+  set lits to p[24]
+  set c to p[35]
+  set classes to _fx_pk_zstd_classes()
+  set bases to _fx_pk_zstd_bases()
+  set last to p[33]
+  set r0 to last[0]
+  set r1 to last[1]
+  set r2 to last[2]
+  set n to 0
+  set job to [0, 0, 0, t, 1, 8]
+  set i to 0
+  while i < times
+    set ll to q[i * 3]
+    set ml to q[i * 3 + 1]
+    set far to q[i * 3 + 2]
+    if ll > 0
+      set job[0] to n
+      set job[1] to at
+      set job[2] to ll
+      _move(lits, job)
+      set n to n + ll
+    end
+    set at to at + ll + ml
+    # which distance: one of the last three, or a new one
+    set v to far + 3
+    if ll > 0
+      if far is r0
+        set v to 1
+      else
+        if far is r1
+          set v to 2
+        else
+          if far is r2
+            set v to 3
+          end
+        end
+      end
+    else
+      if far is r1
+        set v to 1
+      else
+        if far is r2
+          set v to 2
+        else
+          if far is r0 - 1
+            set v to 3
+          end
+        end
+      end
+    end
+    set kind to v
+    if ll is 0 and v < 4
+      set kind to v + 1
+    end
+    if kind > 1
+      if kind is not 2
+        set r2 to r1
+      end
+      set r1 to r0
+      set r0 to far
+    end
+    set k to i * 6
+    set x to _fx_pk_top(v)
+    set c[k + 1] to x
+    set c[k + 4] to v - _shl(1, x)
+    if ll < 64
+      set x to classes[ll]
+    else
+      set x to _fx_pk_top(ll) + 19
+    end
+    set c[k] to x
+    set c[k + 3] to ll - bases[x]
+    if ml < 131
+      set x to classes[61 + ml]
+    else
+      set x to _fx_pk_top(ml - 3) + 36
+    end
+    set c[k + 2] to x
+    set c[k + 5] to ml - bases[40 + x]
+    set i to i + 1
+  end
+  if p[13] > 0
+    _move(lits, [n, at, p[13], t, 1, 8])
+    set n to n + p[13]
+  end
+  _fx_pk_zstd_letters_out(p, n)
+  _fx_pk_words(p, times * 4 + 300)
+  if times < 128
+    _fx_pk_bits(p, times, 8)
+  else
+    if times < 32512
+      _fx_pk_bits(p, _shr(times, 8) + 128 + _and(times, 255) * 256, 16)
+    else
+      _fx_pk_bits(p, 255 + (times - 32512) * 256, 24)
+    end
+  end
+  if times is 0
+    return 0
+  end
+  set head to _fx_pk_here(p)
+  _fx_pk_bits(p, 0, 8)
+  set hl to _fx_pk_zstd_choose(p, 0, times)
+  set ho to _fx_pk_zstd_choose(p, 1, times)
+  set hm to _fx_pk_zstd_choose(p, 2, times)
+  _fx_pk_fill_in(p, head, hl * 64 + ho * 16 + hm * 4, 1)
+  set le to p[36]
+  set oe to p[37]
+  set me to p[38]
+  set extras to _fx_pk_known[6]
+  # from the last copy to the first
+  set i to times - 1
+  set k to i * 6
+  set ms to _fx_pk_fse_begin(me, c[k + 2])
+  set os to _fx_pk_fse_begin(oe, c[k + 1])
+  set ls to _fx_pk_fse_begin(le, c[k])
+  set l to p[0]
+  while i >= 0
+    set k to i * 6
+    if i < times - 1
+      set x to c[k + 1]
+      set nb to _shr(os + oe[2 + x * 2], 16)
+      _fx_pk_bits(p, _and(os, _shl(1, nb) - 1), nb)
+      set os to oe[110 + _shr(os, nb) + oe[3 + x * 2]]
+      set x to c[k + 2]
+      set nb to _shr(ms + me[2 + x * 2], 16)
+      _fx_pk_bits(p, _and(ms, _shl(1, nb) - 1), nb)
+      set ms to me[110 + _shr(ms, nb) + me[3 + x * 2]]
+      set x to c[k]
+      set nb to _shr(ls + le[2 + x * 2], 16)
+      _fx_pk_bits(p, _and(ls, _shl(1, nb) - 1), nb)
+      set ls to le[110 + _shr(ls, nb) + le[3 + x * 2]]
+    end
+    set x to extras[c[k]]
+    if x > 0
+      _fx_pk_bits(p, c[k + 3], x)
+    end
+    set x to extras[40 + c[k + 2]]
+    if x > 0
+      _fx_pk_bits(p, c[k + 5], x)
+    end
+    set x to c[k + 1]
+    if x > 0
+      _fx_pk_bits(p, c[k + 4], x)
+    end
+    set i to i - 1
+  end
+  _fx_pk_bits(p, _and(ms, _shl(1, me[0]) - 1), me[0])
+  _fx_pk_bits(p, _and(os, _shl(1, oe[0]) - 1), oe[0])
+  _fx_pk_bits(p, _and(ls, _shl(1, le[0]) - 1), le[0])
+  _fx_pk_bits_end(p)
+  set last[0] to r0
+  set last[1] to r1
+  set last[2] to r2
+  return 0
+end
+
+# The bytes from `at` to `end_` as blocks.
+to _fx_pk_zstd_blocks with p t at end_ last span
+  set go to 1
+  while go is 1
+    set stop to _fx_pk_least(at + span, end_)
+    set size to stop - at
+    set final to last
+    if stop < end_
+      set final to 0
+    end
+    _fx_pk_words(p, 64)
+    set head to _fx_pk_here(p)
+    set packed to size
+    if size > 0
+      # one byte again and again?
+      set p[20] to at
+      _fx_pk_find(p, t, stop)
+      set alike to 0
+      if p[12] < 7 and size > 3
+        set alike to _same(t, [at, at + 1, size - 1]) is size - 1
+      end
+      if alike
+        _fx_pk_bits(p, final + 2 + size * 8, 24)
+        _fx_pk_bits(p, ord(t, at), 8)
+        set packed to 0 - 1
+      else
+        set a to p[1]
+        set b to p[2]
+        set c to p[3]
+        set reps to p[33]
+        set before to [p[36], p[37], p[38], reps[0], reps[1], reps[2]]
+        _fx_pk_bits(p, 0, 24)
+        _fx_pk_zstd_packed(p, t, at)
+        set packed to _fx_pk_here(p) - head - 3
+        if packed < size
+          _fx_pk_fill_in(p, head, final + 4 + packed * 8, 3)
+        else
+          # not worth it: nobody will know the tables or distances of this block
+          set p[1] to a
+          set p[2] to b
+          set p[3] to c
+          set p[36] to before[0]
+          set p[37] to before[1]
+          set p[38] to before[2]
+          set p[28] to 0
+          set reps[0] to before[3]
+          set reps[1] to before[4]
+          set reps[2] to before[5]
+        end
+      end
+    end
+    if packed >= size
+      _fx_pk_bits(p, final + size * 8, 24)
+      _fx_pk_plain(p, t, at, size)
+    end
+    set at to stop
+    set go to at < end_
+  end
+  return 0
+end
+
+# The head of a frame. size: how long it will be, or -1. window: its logarithm.
+to _fx_pk_zstd_begin with p size window dict
+  _fx_pk_words(p, 16)
+  _fx_pk_bits(p, 46376, 16)
+  _fx_pk_bits(p, 64815, 16)
+  set ids to 0
+  if dict is not 0
+    if dict[2] is not 0
+      set ids to 3
+    end
+  end
+  if size < 0
+    _fx_pk_bits(p, 4 + ids, 8)
+    _fx_pk_bits(p, (window - 10) * 8, 8)
+  else
+    set one to size <= _shl(1, window)
+    set long to 2
+    if size < 65792 and size > 255
+      set long to 1
+    end
+    if size < 256
+      set long to 0
+    end
+    _fx_pk_bits(p, 4 + ids + one * 32 + long * 64, 8)
+    if one is 0
+      _fx_pk_bits(p, (window - 10) * 8, 8)
+    end
+  end
+  if ids > 0
+    _fx_pk_bits(p, _and(dict[2], 65535), 16)
+    _fx_pk_bits(p, _and(_shr(dict[2], 16), 65535), 16)
+  end
+  if size >= 0
+    if long is 0
+      _fx_pk_bits(p, size, 8)
+    end
+    if long is 1
+      _fx_pk_bits(p, size - 256, 16)
+    end
+    if long is 2
+      _fx_pk_bits(p, _and(size, 65535), 16)
+      _fx_pk_bits(p, _shr(size, 16), 16)
+    end
+  end
+  return 0
+end
+
+# What a dictionary made by zstd knows already.
+to _fx_pk_zstd_start with p dict
+  set reps to dict[8]
+  set p[33] to [reps[0], reps[1], reps[2]]
+  set p[19] to reps[0]
+  set p[36] to 0
+  if dict[3] is not 0
+    set t to dict[3]
+    set lens to mklist(256)
+    set i to 0
+    while i < _shl(1, dict[4])
+      set lens[_shr(t[i], 4)] to _and(t[i], 15)
+      set i to i + 1
+    end
+    set codes to mklist(256)
+    _fx_pk_huf_codes(lens, codes)
+    set p[28] to codes
+    set p[36] to _fx_pk_fse_turned(dict[5])
+    set p[37] to _fx_pk_fse_turned(dict[6])
+    set p[38] to _fx_pk_fse_turned(dict[7])
+  end
+  return 0
+end
+
+to _fx_pk_zstd with t level dict
+  set n to length(_fx_text(t))
+  set k to 0
+  set all_ to _fx_text(t)
+  if dict is not 0
+    set text_ to dict[0]
+    set k to dict[1]
+    set all_ to _fx_text(concat(_fx_text(text_[0]), t))
+  end
+  set all_ to _fx_text(_fx_pk_padded(all_, k + n))
+  set p to _fx_pk_new_zstd_packer(level, k + n, 131072)
+  if dict is not 0
+    _fx_pk_zstd_start(p, dict)
+    _fx_pk_learn(p, all_, 0, k)
+  end
+  # the window is a power of two: 1 KiB at least
+  set window to 10
+  while _shl(1, window) < p[14]
+    set window to window + 1
+  end
+  _fx_pk_zstd_begin(p, n, window, dict)
+  _fx_pk_zstd_blocks(p, all_, k, k + n, 1, 131072)
+  set h to _fx_pk_xxh64_new()
+  _fx_pk_xxh64_add(h, _fx_text(t), n)
+  set h to _fx_pk_xxh64_end(h)
+  _fx_pk_words(p, 8)
+  _fx_pk_bits(p, _and(h[0], 65535), 16)
+  _fx_pk_bits(p, _and(_shr(h[0], 16), 65535), 16)
+  return _fx_text(_fx_pk_taken(p))
+end
+
+# ── XZ, packing ─────────────────────────────────────────────────────────
+#
+# In a packer: 24 the chances, as for unpacking; 25 the coder: 0 the range, 1 what was
+# written and may still change (32 bits of it), 2 a byte that waits, 3 how many bytes wait
+# (all but the first are 255), 4 to 7 the last distances, 8 what came before, 13 the sign,
+# 14 the list of bytes, 15 how many.
+
+# One byte out of the coder; `carry` is 1 when what waits grows by one.
+to _fx_pk_rc_shift with z
+  set low to z[1]
+  set carry to z[9]
+  if carry is 1 or _shr(low, 24) is not 255
+    set o to z[14]
+    set n to z[15]
+    set b to z[2] + carry
+    while z[3] > 0
+      _fx_pk_put(o, n, _and(b, 255))
+      set n to n + 1
+      set b to 255 + carry
+      set z[3] to z[3] - 1
+    end
+    set z[15] to n
+    set z[2] to _shr(low, 24)
+    set z[9] to 0
+  end
+  set z[3] to z[3] + 1
+  set z[1] to _shl(_and(low, 16777215), 8)
+  return 0
+end
+
+to _fx_pk_rc_put with z c i bit
+  set r to z[0]
+  set x to c[i]
+  set b to _shr(r, 11) * x
+  if bit is 0
+    set c[i] to x + _shr(2048 - x, 5)
+    set r to b
+  else
+    set c[i] to x - _shr(x, 5)
+    set r to r - b
+    set low to _low(z[1] + b)
+    if _xor(low, z[13]) < _xor(b, z[13])
+      set z[9] to 1
+    end
+    set z[1] to low
+  end
+  set z[0] to r
+  if _shr(r, 24) is 0
+    set z[0] to _shl(r, 8)
+    _fx_pk_rc_shift(z)
+  end
+  return 0
+end
+
+to _fx_pk_rc_put_tree with z c at n v
+  set m to 1
+  while n > 0
+    set n to n - 1
+    set bit to _and(_shr(v, n), 1)
+    _fx_pk_rc_put(z, c, at + m, bit)
+    set m to m * 2 + bit
+  end
+  return 0
+end
+
+to _fx_pk_rc_put_back with z c at n v
+  set m to 1
+  while n > 0
+    set bit to _and(v, 1)
+    _fx_pk_rc_put(z, c, at + m, bit)
+    set m to m * 2 + bit
+    set v to _shr(v, 1)
+    set n to n - 1
+  end
+  return 0
+end
+
+to _fx_pk_rc_put_plain with z n v
+  while n > 0
+    set n to n - 1
+    set r to _shr(z[0], 1)
+    if _and(_shr(v, n), 1) is 1
+      set low to _low(z[1] + r)
+      if _xor(low, z[13]) < _xor(r, z[13])
+        set z[9] to 1
+      end
+      set z[1] to low
+    end
+    set z[0] to r
+    if _shr(r, 24) is 0
+      set z[0] to _shl(r, 8)
+      _fx_pk_rc_shift(z)
+    end
+  end
+  return 0
+end
+
+to _fx_pk_rc_put_length with z c at place l
+  if l < 10
+    _fx_pk_rc_put(z, c, at, 0)
+    return _fx_pk_rc_put_tree(z, c, at + 2 + place * 8, 3, l - 2)
+  end
+  _fx_pk_rc_put(z, c, at, 1)
+  if l < 18
+    _fx_pk_rc_put(z, c, at + 1, 0)
+    return _fx_pk_rc_put_tree(z, c, at + 130 + place * 8, 3, l - 10)
+  end
+  _fx_pk_rc_put(z, c, at + 1, 1)
+  return _fx_pk_rc_put_tree(z, c, at + 258, 8, l - 18)
+end
+
+# The letters from `at` to `stop`. How they are coded depends on the one before, and after a
+# copy also on the letter that it would have gone on with.
+to _fx_pk_lzma_letters with z c t at stop
+  set state to z[8]
+  set sign to z[13]
+  while at < stop
+    set place to _and(at, 3)
+    set letter to ord(t, at)
+    set old to 256
+    if at > z[4]
+      set old to ord(t, at - z[4] - 1)
+    end
+    _fx_pk_rc_put(z, c, state * 16 + place, 0)
+    set before to 0
+    if at > 0
+      set before to ord(t, at - 1)
+    end
+    set base to 1860 + 768 * _shr(before, 5)
+    set m to 1
+    set v to letter + 256
+    set with_ to 0
+    if state > 6
+      set with_ to 256
+    end
+    set r to z[0]
+    while m < 256
+      set v to v * 2
+      set bit to _and(_shr(v, 8), 1)
+      set i to base + m
+      if with_ > 0
+        set old to old * 2
+        set i to base + 256 + _and(old, 256) + m
+        if _and(_shr(old, 8), 1) is not bit
+          set with_ to 0
+        end
+      end
+      set x to c[i]
+      set b to _shr(r, 11) * x
+      if bit is 0
+        set c[i] to x + _shr(2048 - x, 5)
+        set r to b
+        set m to m * 2
+      else
+        set c[i] to x - _shr(x, 5)
+        set r to r - b
+        set low to _low(z[1] + b)
+        if _xor(low, sign) < _xor(b, sign)
+          set z[9] to 1
+        end
+        set z[1] to low
+        set m to m * 2 + 1
+      end
+      if _shr(r, 24) is 0
+        set r to _shl(r, 8)
+        _fx_pk_rc_shift(z)
+      end
+    end
+    set z[0] to r
+    if state < 4
+      set state to 0
+    else
+      if state < 10
+        set state to state - 3
+      else
+        set state to state - 6
+      end
+    end
+    set at to at + 1
+  end
+  set z[8] to state
+  return 0
+end
+
+# A copy of l bytes from `far` before place `at`.
+to _fx_pk_lzma_copy with z c at l far
+  set state to z[8]
+  set place to _and(at, 3)
+  set far to far - 1
+  _fx_pk_rc_put(z, c, state * 16 + place, 1)
+  set which to 4
+  set i to 3
+  while i >= 0
+    if z[4 + i] is far
+      set which to i
+    end
+    set i to i - 1
+  end
+  if which < 4
+    _fx_pk_rc_put(z, c, 192 + state, 1)
+    if which is 0
+      _fx_pk_rc_put(z, c, 204 + state, 0)
+      _fx_pk_rc_put(z, c, 240 + state * 16 + place, 1)
+    else
+      _fx_pk_rc_put(z, c, 204 + state, 1)
+      _fx_pk_rc_put(z, c, 216 + state, which > 1)
+      if which > 1
+        _fx_pk_rc_put(z, c, 228 + state, which - 2)
+      end
+    end
+    while which > 0
+      set z[4 + which] to z[3 + which]
+      set which to which - 1
+    end
+    set z[4] to far
+    _fx_pk_rc_put_length(z, c, 1346, place, l)
+    set z[8] to 8 + (state > 6) * 3
+    return 0
+  end
+  _fx_pk_rc_put(z, c, 192 + state, 0)
+  _fx_pk_rc_put_length(z, c, 832, place, l)
+  set near to _fx_pk_least(l - 2, 3)
+  set slot to far
+  if far > 3
+    set bits to _fx_pk_top(far) - 1
+    set slot to bits * 2 + 2 + _and(_shr(far, bits), 1)
+    _fx_pk_rc_put_tree(z, c, 432 + near * 64, 6, slot)
+    set base to _shl(2 + _and(slot, 1), bits)
+    if slot < 14
+      _fx_pk_rc_put_back(z, c, 688 + base - slot, bits, far - base)
+    else
+      _fx_pk_rc_put_plain(z, bits - 4, _shr(far - base, 4))
+      _fx_pk_rc_put_back(z, c, 816, 4, _and(far, 15))
+    end
+  else
+    _fx_pk_rc_put_tree(z, c, 432 + near * 64, 6, slot)
+  end
+  set z[7] to z[6]
+  set z[6] to z[5]
+  set z[5] to z[4]
+  set z[4] to far
+  set z[8] to 7 + (state > 6) * 3
+  return 0
+end
+
+to _fx_pk_lzma_forget with z c
+  set i to 0
+  while i < length(c)
+    set c[i] to 1024
+    set i to i + 1
+  end
+  set i to 4
+  while i < 9
+    set z[i] to 0
+    set i to i + 1
+  end
+  return 0
+end
+
+# All of a text as LZMA2.
+to _fx_pk_lzma2_pack with p t n
+  set z to mklist(16)
+  if _low(0 - 1) < 0
+    set z[13] to 0 - 2147483647 - 1
+  end
+  # lc 3, lp 0, pb 2
+  set c to mklist(1860 + 768 * 8)
+  set z[14] to _fx_pk_room(90000)
+  # 3: everything must begin anew, 1: only the chances, 0: nothing
+  set again to 3
+  set at to 0
+  while at < n
+    set stop to _fx_pk_least(at + 65536, n)
+    if again > 0
+      _fx_pk_lzma_forget(z, c)
+      set p[19] to 0
+    end
+    _fx_pk_find(p, t, stop)
+    set z[0] to _low(0 - 1)
+    set z[1] to 0
+    set z[2] to 0
+    set z[3] to 1
+    set z[9] to 0
+    set z[15] to 0
+    set q to p[11]
+    set place to at
+    set i to 0
+    while i < p[12]
+      if q[i] > 0
+        _fx_pk_lzma_letters(z, c, t, place, place + q[i])
+      end
+      _fx_pk_lzma_copy(z, c, place + q[i], q[i + 1], q[i + 2])
+      set place to place + q[i] + q[i + 1]
+      set i to i + 3
+    end
+    _fx_pk_lzma_letters(z, c, t, place, stop)
+    set i to 0
+    while i < 5
+      _fx_pk_rc_shift(z)
+      set i to i + 1
+    end
+    set size to z[15]
+    set all_ to stop - at
+    _fx_pk_bytes_room(p, all_ + 32)
+    if size < all_ and size < 65536
+      _fx_pk_byte(p, 128 + again * 32 + _shr(all_ - 1, 16) + _shl(_and(_shr(all_ - 1, 8), 255), 8) + _shl(_and(all_ - 1, 255), 16), 3)
+      _fx_pk_byte(p, _shr(size - 1, 8) + _shl(_and(size - 1, 255), 8), 2)
+      if again > 1
+        _fx_pk_byte(p, 93, 1)
+      end
+      _move(p[30], [p[31], 0, size, z[14], 4, 8])
+      set p[31] to p[31] + size
+      set again to 0
+    else
+      set k to 2
+      if again is 3
+        set k to 1
+      end
+      _fx_pk_byte(p, k + _shl(_shr(all_ - 1, 8), 8) + _shl(_and(all_ - 1, 255), 16), 3)
+      _fx_pk_byte_run(p, t, at, all_)
+      # the reader does not know the chances any more; the first time not even their form
+      if again > 1
+        set again to 2
+      else
+        set again to 1
+      end
+    end
+    set at to stop
+  end
+  _fx_pk_bytes_room(p, 16)
+  _fx_pk_byte(p, 0, 1)
+  return 0
+end
+
+# Four bytes with the checksum of what was written from place `from_` on.
+to _fx_pk_byte_check with p from_
+  set k to p[31] - from_
+  _fx_pk_byte(p, _fx_pk_crc(_fx_pk_crc32_table(), 0, _fx_text(_fx_pk_part(p[30], 4, from_, k)), 0, k), 4)
+  return 0
+end
+
+to _fx_pk_xz with t level
+  set n to length(_fx_text(t))
+  # how far back it looks: 1 to 8 MiB
+  set log to 20
+  if level > 3
+    set log to 22
+  end
+  if level > 6
+    set log to 23
+  end
+  set p to _fx_pk_packer(level, _fx_pk_least(n, _shl(1, log)), 3, 273, _fx_pk_least(n, 65536))
+  set p[18] to 1
+  _fx_pk_bytes_room(p, 64)
+  _fx_pk_byte(p, 1484404733, 4)
+  _fx_pk_byte(p, 90, 2)
+  # with a CRC of 32 bits: every reader knows it
+  _fx_pk_byte(p, 256, 2)
+  _fx_pk_byte_check(p, 6)
+  set records to 0
+  set size to 0
+  if n > 0
+    # 2 (the head has 12 bytes), one filter, LZMA2, the size of the dictionary
+    _fx_pk_byte(p, 2 + _shl(33, 16) + _shl(1, 24), 4)
+    _fx_pk_byte(p, (log - 12) * 2, 4)
+    _fx_pk_byte_check(p, 12)
+    _fx_pk_lzma2_pack(p, _fx_text(_fx_pk_padded(t, n)), n)
+    set size to p[31] - 12
+    while _and(p[31], 3) > 0
+      _fx_pk_byte(p, 0, 1)
+    end
+    _fx_pk_byte(p, _fx_pk_crc(_fx_pk_crc32_table(), 0, t, 0, n), 4)
+    set size to size + 4
+    set records to 1
+  end
+  set at to p[31]
+  _fx_pk_bytes_room(p, 64)
+  _fx_pk_byte(p, records * 256, 2)
+  if records is 1
+    _fx_pk_snappy_size(p, size)
+    _fx_pk_snappy_size(p, n)
+  end
+  while _and(p[31], 3) > 0
+    _fx_pk_byte(p, 0, 1)
+  end
+  _fx_pk_byte_check(p, at)
+  set size to p[31] - at
+  set d to _fx_text(_fx_cr_text([size / 4 - 1, 256], 8))
+  _fx_pk_byte(p, _fx_pk_crc(_fx_pk_crc32_table(), 0, d, 0, 6), 4)
+  _fx_pk_byte_run(p, d, 0, 6)
+  _fx_pk_byte(p, 23129, 2)
+  return _fx_text(_fx_pk_bytes_taken(p))
+end
+
+# ── packing piece by piece ──────────────────────────────────────────────
+#
+# 0 the packer, 1 a list with what waits, 2 the format (0 Deflate, 1 zlib, 2 gzip,
+# 3 Zstandard, 4 LZ4, 5 Snappy), 3 1 after the head, 4 the checksum or its state, 5 how many
+# bytes there were, 6 a list with the last of them, 7 1 at the end, 8 how many of them may be
+# copied from, 9 how many to wait for, 10 the dictionary.
+to _fx_pk_new_packing with format level dict
+  set s to mklist(12)
+  set s[1] to [""]
+  set s[2] to format
+  set s[4] to format is 1
+  set s[6] to [""]
+  set s[8] to 32768
+  set s[9] to 65536
+  set s[10] to dict
+  if format < 3
+    set s[0] to _fx_pk_new_deflate(level, 65536)
+  end
+  if format is 3
+    set s[8] to 131072
+    set s[9] to 131072
+    set s[4] to _fx_pk_xxh64_new()
+    if dict is not 0
+      set text_ to dict[0]
+      set s[8] to 131072 + dict[1]
+      set s[6] to [_fx_text(text_[0])]
+    end
+    set s[0] to _fx_pk_new_zstd_packer(level, s[8] + 131072, 131072)
+    # after the dictionary only the window can be copied from
+    set p to s[0]
+    set p[14] to 131072
+    if dict is not 0
+      _fx_pk_zstd_start(p, dict)
+    end
+  end
+  if format is 4
+    set s[8] to 65536
+    set s[4] to _fx_pk_xxh32_new(0)
+    set s[0] to _fx_pk_new_lz4_packer(level, 65536)
+  end
+  if format is 5
+    set s[8] to 0
+    set s[0] to _fx_pk_new_snappy_packer(65536)
+  end
+  return s
+end
+
+# how: 0 it may wait, 1 everything so far must be readable, 2 the end.
+to _fx_pk_pack with s piece how
+  if s[7] is 1
+    throw "this packing is already finished"
+  end
+  set format to s[2]
+  set wait to s[1]
+  set n to length(_fx_text(piece))
+  if n > 0
+    set wait[0] to _fx_text(concat(wait[0], piece))
+    set s[5] to _low(s[5] + n)
+    if format is 1
+      set s[4] to _fx_pk_adler(s[4], piece, 0, n)
+    end
+    if format is 2
+      set s[4] to _fx_pk_crc(_fx_pk_crc32_table(), s[4], piece, 0, n)
+    end
+    if format is 3
+      _fx_pk_xxh64_add(s[4], _fx_text(piece), n)
+    end
+    if format is 4
+      _fx_pk_xxh32_add(s[4], _fx_text(piece), n)
+    end
+  end
+  set new to _fx_text(wait[0])
+  set n to length(new)
+  if how is 0 and n < s[9]
+    return ""
+  end
+  set p to s[0]
+  set old to s[6]
+  set before to _fx_text(old[0])
+  set at to length(before)
+  set all_ to concat(before, new)
+  set t to _fx_text(_fx_pk_padded(all_, at + n))
+  if p[28] is not 0 or format > 2
+    if n > 0
+      _fx_pk_forget(p)
+      _fx_pk_learn(p, t, 0, at)
+    end
+  end
+  set first to s[3] is 0
+  set s[3] to 1
+  set out to ""
+  if format < 3
+    set out to _fx_text(_fx_pk_deflate_piece(s, p, t, at, n, how, first))
+  end
+  if format is 3
+    set out to _fx_text(_fx_pk_zstd_piece(s, p, t, at, n, how, first))
+  end
+  if format is 4
+    if first
+      _fx_pk_lz4_begin(p, 0 - 1, 0)
+    end
+    _fx_pk_lz4_blocks(p, t, at, at + n)
+    if how is 2
+      _fx_pk_bytes_room(p, 8)
+      _fx_pk_byte(p, 0, 4)
+      _fx_pk_byte(p, _fx_pk_xxh32_end(s[4]), 4)
+    end
+    set out to _fx_text(_fx_pk_bytes_taken(p))
+  end
+  if format is 5
+    if first
+      _fx_pk_snappy_begin(p)
+    end
+    _fx_pk_snappy_blocks(p, t, at, at + n)
+    set out to _fx_text(_fx_pk_bytes_taken(p))
+  end
+  set wait[0] to ""
+  set keep to _fx_pk_least(at + n, s[8])
+  set old[0] to substr(all_, at + n - keep, keep)
+  if how is 2
+    set s[7] to 1
+  end
+  return _fx_text(out)
+end
+
+to _fx_pk_deflate_piece with s p t at n how first
+  _fx_pk_deflate(p, t, at, at + n, how / 2)
+  _fx_pk_words(p, 4)
+  if how is 1
+    _fx_pk_bits(p, 0, 3)
+    _fx_pk_align(p)
+    _fx_pk_bits(p, 0, 16)
+    _fx_pk_bits(p, 65535, 16)
+  end
+  if how is 2
+    _fx_pk_align(p)
+  end
+  set out to _fx_text(_fx_pk_taken(p))
+  if first and s[2] > 0
+    if s[2] is 1
+      set out to concat(_fx_text(_fx_pk_zlib_head(p[28])), out)
+    else
+      set out to concat(_fx_text(_fx_pk_gzip_head(p[28])), out)
+    end
+  end
+  if how is 2 and s[2] > 0
+    if s[2] is 1
+      set out to concat(out, _fx_text(_fx_pk_high_first(s[4])))
+    else
+      set out to concat(out, concat(_fx_text(_fx_pk_low_first(s[4], 4)), _fx_text(_fx_pk_low_first(s[5], 4))))
+    end
+  end
+  return _fx_text(out)
+end
+
+to _fx_pk_zstd_piece with s p t at n how first
+  if first
+    _fx_pk_zstd_begin(p, 0 - 1, 17, s[10])
+  end
+  if n > 0 or how is 2
+    _fx_pk_zstd_blocks(p, t, at, at + n, how / 2, 131072)
+  end
+  if how is 2
+    set h to _fx_pk_xxh64_end(s[4])
+    _fx_pk_words(p, 8)
+    _fx_pk_bits(p, _and(h[0], 65535), 16)
+    _fx_pk_bits(p, _and(_shr(h[0], 16), 65535), 16)
+  end
+  return _fx_text(_fx_pk_taken(p))
+end

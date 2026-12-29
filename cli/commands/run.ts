@@ -10,7 +10,7 @@ import { Interpreter } from '@/lang/runtime/interpreter';
 import { SdevError } from '@/lang/core/errors';
 import { stripSignature } from '@/lang/dialect/signature';
 import { definedNames } from '@/lang/agent/sense';
-import { die, flag, runOptions, SDEVC_MAGIC, value, values } from '../args';
+import { die, Exit, finish, flag, runOptions, SDEVC_MAGIC, value, values } from '../args';
 import { runEditor } from '../editor';
 import { explainAgent, localModules, prepare, prepareAsync, readSource, runErrorMessage, runPrepared, type PrepareOptions } from '../pipeline';
 import { activeDialect, activeSlug, runtimePreference, setActiveSlug, setRuntimePreference } from '../store';
@@ -20,6 +20,8 @@ import { libraryReferences, resolveLibraries, type LibraryBundle } from '@/lang/
 import { checkPermissions, PERMISSION_LABELS, refusalMessage } from '@/lang/permissions';
 import { findExamples, programOutput, readExampleResults, withExampleRunner } from '@/lang/tools/examples';
 import { BOOK_EXTENSION, runBook } from '@/lang/tools/book';
+import { classicExtended } from '@/lang/tools/classic-extended';
+import { hasTestBlocks, runTests, type TestResult } from '@/lang/tools/tests';
 
 export async function cmdRun(file?: string): Promise<void> {
   let targetFile = file;
@@ -73,7 +75,7 @@ async function runBookFile(file: string): Promise<void> {
     const prepared = await prepareAsync(code, { ...opts, file });
     const outcome = await runPrepared(prepared, file, opts, (line) => output.push(line));
     return { success: outcome.success, output, error: outcome.success ? null : (outcome.error ?? 'cell failed') };
-  });
+  }, { compiled: (code) => classicExtended(code) !== null });
   const failed = results.filter((r) => !r.run.success);
   if (json) {
     console.log(JSON.stringify({
@@ -237,13 +239,16 @@ export async function cmdWatch(file: string): Promise<void> {
   const path = resolve(process.cwd(), file);
   const once = async () => {
     console.log(`\n--- ${new Date().toLocaleTimeString()} ---`);
-    try { await cmdRun(file); } catch (e) { console.error(String(e)); }
+    try { await cmdRun(file); } catch (e) {
+      if (e instanceof Exit) throw e;
+      console.error(String(e));
+    }
   };
   await once();
   let timer: NodeJS.Timeout | null = null;
   watch(path, () => {
     if (timer) clearTimeout(timer);
-    timer = setTimeout(() => { void once(); }, 80);
+    timer = setTimeout(() => { once().catch((e) => finish(e instanceof Exit ? e.code : 1)); }, 80);
   });
   console.log(`watching ${basename(path)} — Ctrl+C to stop`);
 }
@@ -427,8 +432,9 @@ export async function cmdSelfInterp(rawArgs: string[]): Promise<void> {
 export async function cmdTest(file: string): Promise<void> {
   const raw = readSource(file);
   const examples = findExamples(raw);
+  if (hasTestBlocks(raw)) return runTestBlocks(file, raw, examples);
   if (examples.length === 0) {
-    console.log(`${file}: no example lines — add one above a function, e.g.\n  # example: add(2, 3) is 5`);
+    console.log(`${file}: no example lines — add one above a function, e.g.\n  # example: add(2, 3) is 5\nor write a test block (v2), e.g.\n  test "adding"\n    assert add(2, 3) is 5\n  end`);
     return;
   }
   const opts = runOptions();
@@ -456,6 +462,77 @@ export async function cmdTest(file: string): Promise<void> {
     console.log(`\n${results.length - failed} passed, ${failed} failed`);
   }
   if (results.some((r) => !r.ok)) process.exitCode = 1;
+}
+
+const numberFlag = (name: string): number | undefined => {
+  const v = value(name);
+  if (v === undefined) return undefined;
+  if (!/^\d+$/.test(v)) die(`${name} needs a whole number, not "${v}"`);
+  return Number(v);
+};
+
+/** `sdev test` for a v2 file with `test "…"` blocks (and any example lines it has). */
+async function runTestBlocks(file: string, raw: string, examples: ReturnType<typeof findExamples>): Promise<void> {
+  const opts = runOptions();
+  const prepared = await prepareAsync(raw, { ...opts, file });
+  if (prepared.runtime !== 'v2') die('this file has no test blocks that can be read — start one with `test "…"` (v2, after a first line `#!sdev v2`) or `test "…" ::` (v1)');
+  const run = async (code: string): Promise<{ output: string[]; error?: string }> => {
+    const output: string[] = [];
+    const r = await runPrepared({ ...prepared, code }, file, opts, (l) => output.push(l));
+    return { output, error: r.success ? undefined : r.error ?? 'the program stopped' };
+  };
+  // What the last run of this file left behind: the tests that failed, and a key
+  // for each version of a test that passed.
+  const store = 'sdev:tests:' + resolve(file);
+  let last: { failed: string[]; passed: string[] } = { failed: [], passed: [] };
+  try { last = { ...last, ...(JSON.parse(localStorage.getItem(store) ?? '{}') as Partial<typeof last>) }; } catch { /* none kept */ }
+  const passedKeys = new Set(last.passed);
+  const cache = { get: (key: string) => passedKeys.has(key), set: (key: string) => { passedKeys.delete(key); passedKeys.add(key); } };
+  let results: TestResult[];
+  try {
+    results = await runTests(prepared.code, {
+      modules: localModules(file, prepared.code), run, cache: flag('--fresh') || value('--replay') ? undefined : cache,
+      match: value('-k'), tag: value('--tag'), skipTag: value('--skip-tag'), only: flag('--failed') ? last.failed : undefined,
+      seed: numberFlag('--seed'), trials: numberFlag('--trials'), replay: value('--replay'), listOnly: flag('--list'),
+    });
+  } catch (e) {
+    return die(runErrorMessage(prepared, { success: false, error: (e instanceof Error ? e.message : String(e)).replace(/^\[sdev v2\] /, '') }, value('--messages')));
+  }
+  if (flag('--list')) {
+    if (flag('--json')) console.log(JSON.stringify({ file, tests: results.map(({ title, line, tags }) => ({ title, line, tags })) }, null, 2));
+    else for (const t of results) console.log(`  line ${t.line}: ${t.title}${t.tags.length ? `  [${t.tags.join(', ')}]` : ''}`);
+    return;
+  }
+  const lines = !examples.length || value('-k') || value('--tag') || flag('--failed') ? [] : await (async () => {
+    const r = await run(withExampleRunner(prepared.code, examples));
+    return readExampleResults(r.output, examples, r.error);
+  })();
+  const failed = results.filter((r) => r.state === 'failed');
+  const ran = new Set(results.map((r) => r.title));
+  localStorage.setItem(store, JSON.stringify({
+    failed: [...last.failed.filter((t) => !ran.has(t)), ...failed.map((r) => r.title)],
+    passed: [...passedKeys].slice(-500),
+  }));
+  const passed = results.filter((r) => r.state === 'passed').length + lines.filter((r) => r.ok).length;
+  const bad = failed.length + lines.filter((r) => !r.ok).length;
+  const skipped = results.filter((r) => r.state === 'skipped').length;
+  if (flag('--json')) {
+    console.log(JSON.stringify({ file, passed, failed: bad, skipped, tests: results, results: lines }, null, 2));
+  } else {
+    for (const r of results) {
+      const note = r.state === 'skipped' ? ` — ${r.reason}` : r.cached ? ' (unchanged)' : r.note ? ` (${r.note})` : '';
+      console.log(`  ${{ passed: 'ok   ', failed: 'FAIL ', skipped: 'skip ' }[r.state]} ${r.title}${note}`);
+      if (r.message) for (const l of r.message.split('\n')) console.log(`          ${l}`);
+      if (r.replay) console.log(`          run it again: sdev test ${file} -k ${JSON.stringify(r.title)} --replay ${r.replay}`);
+      if (flag('--show-output') || r.state === 'failed') for (const l of r.output) console.log(`          | ${l}`);
+    }
+    for (const r of lines) {
+      if (r.ok) console.log(`  ok    line ${r.line}: ${r.expr} is ${r.expected}`);
+      else console.log(`  FAIL  line ${r.line}: ${r.expr} ${r.error ? `— ${r.error}` : `gave ${r.actual}, expected ${r.wanted}`}`);
+    }
+    console.log(`\n${passed} passed, ${bad} failed${skipped ? `, ${skipped} skipped` : ''}`);
+  }
+  if (bad) process.exitCode = 1;
 }
 
 /** `sdev lock [file]` — write sdev.lock next to the program. */

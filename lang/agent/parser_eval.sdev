@@ -81,6 +81,11 @@ conjure pe_tokenize(source) ::
             i be i + 1
           ;;
         ;;
+        forge power be regex_capture(portion(line, i, i + 40), "^([eE][+-]?[0-9]+)")
+        ponder power differs void ::
+          num_s be num_s + power[1]
+          i be i + measure(power[1])
+        ;;
         tokens be tokens + [{ type: "NUMBER", value: num(num_s), line: line_num }]
       ;; otherwise ponder is_letter(ch) either ch equals "_" ::
         forge id_s be ""

@@ -1,0 +1,64 @@
+#!sdev v2
+# Many tasks at once: contended channels and shared values, failures under load.
+record Broken deriving show
+  at is number
+end
+to shout with n: number returns text
+  return upper("n" + str(n)) + str(n * 2)
+end
+to maybe_bad with n: number returns number fails Broken
+  if n % 7 is 3
+    fail Broken(n)
+  end
+  return n
+end
+to storm returns number fails Broken
+  together
+    set ts to [start maybe_bad(n)? for n in 1..40]
+    return sum([t.join() for t in ts])
+  end
+end
+set work to channel of text limit 5
+set done_ to channel of number
+set total to shared(0)
+together
+  for each p in 1..4
+    start
+      for each i in 1..500
+        work.send(shout(p * 1000 + i))
+      end
+      done_.send(p)
+    end
+  end
+  for each c in 1..4
+    start
+      for each w in work
+        total.change(n => n + length(w))
+      end
+    end
+  end
+  for each i in 1..4
+    done_.receive()
+  end
+  work.close()
+end
+say total.get()              #= 18000
+set hits to shared(0)
+together limit 50
+  for each i in 1..2000
+    start hits.change(n => n + 1)
+  end
+end
+say hits.get()               #= 2000
+set bad to 0
+for each i in 1..50
+  attempt
+    storm()
+  rescue Broken at
+    if at % 7 is 3
+      set bad to bad + 1
+    end
+  end
+end
+say bad                      #= 50
+say sum(map_together(range(10000), n => n % 10))   #= 45000

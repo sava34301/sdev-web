@@ -7,12 +7,46 @@ import { createBuiltins } from '../builtins';
 import { attachLowLevelLookup } from '../builtins/lowlevel';
 import { isTruthy, stringify, SdevFunction, OutputCallback } from '../builtins/utils';
 import { Environment } from '../core/environment';
+import { SdevRaise } from '../core/runtime-values';
+import { createErrorBuiltins, makeErrorValue } from '../builtins/errors';
 import { createKernelBuiltins, Kernel } from '../stdlib/kernel';
+
+/** An open attempt / rescue / ensure body: what to restore when it ends or fails. */
+interface OpenBlock {
+  env: Environment;
+  stackDepth: number;
+  handler: number | null;
+  /** What was thrown, while the handler code runs. */
+  error?: unknown;
+}
+
+/** Names of an instance's essence and the ones it extends (not a visible field). */
+const ESSENCE_NAMES = Symbol('essence names');
+
+/** The value `rescue e` binds. */
+function errorValue(thrown: unknown): unknown {
+  if (thrown instanceof SdevRaise) return thrown.value;
+  return makeErrorValue(
+    thrown instanceof SdevError ? 'RuntimeError' : 'Error',
+    [thrown instanceof Error ? thrown.message : String(thrown)],
+  );
+}
+
+/** Does `rescue Name` take this error? The rules of the interpreter's handlerMatches. */
+function errorMatches(value: unknown, wanted: string[]): boolean {
+  if (wanted.some((w) => w === 'Error' || w === 'Exception' || w === 'BaseException')) return true;
+  if (!value || typeof value !== 'object') return false;
+  const essences = (value as { [ESSENCE_NAMES]?: string[] })[ESSENCE_NAMES] ?? [];
+  const name = (value as { name?: unknown }).name;
+  return wanted.some((w) => w === name || essences.includes(w));
+}
 
 interface CallFrame {
   def: FunctionDef;
   ip: number;
   env: Environment;
+  // Handlers belong to the frame, so returning from it drops them.
+  blocks: OpenBlock[];
 }
 
 export class VM {
@@ -32,6 +66,8 @@ export class VM {
     const builtins = createBuiltins(output);
     builtins.forEach((fn, name) => this.globals.define(name, fn));
     attachLowLevelLookup(builtins, (name) => (this.globals.has(name) ? this.globals.get(name, 0) : undefined));
+
+    createErrorBuiltins().forEach((fn, name) => this.globals.define(name, fn));
 
     // OS kernel builtins
     const { builtins: kernelBuiltins, kernel } = createKernelBuiltins(output);
@@ -60,7 +96,7 @@ export class VM {
   }
 
   private pushFrame(def: FunctionDef, env: Environment): void {
-    this.frames.push({ def, ip: 0, env });
+    this.frames.push({ def, ip: 0, env, blocks: [] });
   }
 
   private executeLoop(): unknown {
@@ -77,9 +113,32 @@ export class VM {
         throw new SdevError('VM: maximum execution steps exceeded (infinite loop?)', ins.line);
       }
 
-      this.execute(ins, frame);
+      try {
+        this.execute(ins, frame);
+      } catch (e) {
+        if (e instanceof ReturnException || !this.enterHandler(frame, e)) throw e;
+      }
     }
     return this.stack.length > 0 ? this.peek() : null;
+  }
+
+  /** Unwind the frame to its innermost open attempt; false when it has none. */
+  private enterHandler(frame: CallFrame, e: unknown): boolean {
+    while (frame.blocks.length > 0) {
+      const block = frame.blocks.pop()!;
+      frame.env = block.env;
+      if (block.handler === null) continue;
+      this.stack.length = block.stackDepth;
+      frame.ip = block.handler;
+      frame.blocks.push({ env: block.env, stackDepth: block.stackDepth, handler: null, error: e });
+      frame.env = new Environment(block.env);
+      return true;
+    }
+    return false;
+  }
+
+  private heldError(frame: CallFrame): unknown {
+    return frame.blocks[frame.blocks.length - 1]?.error;
   }
 
   private execute(ins: Instruction, frame: CallFrame): void {
@@ -144,7 +203,7 @@ export class VM {
       }
       case OpCode.DIV: {
         const r = this.pop(); const l = this.pop();
-        if ((r as number) === 0) throw new SdevError('Division by zero', ins.line);
+        if ((r as number) === 0) throw new SdevRaise(makeErrorValue('ZeroDivisionError', ['division by zero']));
         this.push((l as number) / (r as number)); break;
       }
       case OpCode.MOD: { const r = this.pop(); const l = this.pop(); this.push((l as number) % (r as number)); break; }
@@ -214,6 +273,39 @@ export class VM {
         if (isTruthy(cond)) frame.ip = ins.operand as number;
         break;
       }
+
+      case OpCode.TRY_BEGIN:
+      case OpCode.BLOCK_BEGIN:
+        frame.blocks.push({
+          env: frame.env,
+          stackDepth: this.stack.length,
+          handler: ins.op === OpCode.TRY_BEGIN ? (ins.operand as number) : null,
+        });
+        frame.env = new Environment(frame.env);
+        break;
+      case OpCode.BLOCK_END: {
+        const block = frame.blocks.pop();
+        if (!block) throw new SdevError('VM: no open block to end', ins.line);
+        frame.env = block.env;
+        break;
+      }
+
+      // Errors
+      case OpCode.RAISE: {
+        const cause = ins.operand ? this.pop() : undefined;
+        throw new SdevRaise(this.pop(), cause);
+      }
+      case OpCode.LOAD_ERROR:
+        this.push(errorValue(this.heldError(frame)));
+        break;
+      case OpCode.MATCH_ERROR:
+        this.push(errorMatches(errorValue(this.heldError(frame)), (ins.operand as string).split('|')));
+        break;
+      case OpCode.RERAISE:
+        throw this.heldError(frame);
+      case OpCode.TAG_CLASS:
+        Object.defineProperty(this.pop() as object, ESSENCE_NAMES, { value: (ins.operand as string).split('|') });
+        break;
 
       // Collections
       case OpCode.MAKE_LIST: {

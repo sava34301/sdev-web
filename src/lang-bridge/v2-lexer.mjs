@@ -6,8 +6,14 @@ export const KEYWORDS = new Set([
   'and', 'or', 'more', 'less', 'match',
 ]);
 
+// Extended programs are compiled as the canonical v2 they lower to. This maps a
+// line of that text back to the line the author wrote (0: a helper, no line).
+let lineMap = null;
+export function setLineMap(map) { const before = lineMap; lineMap = map; return before; }
+
 export class SdevError extends Error {
   constructor(msg, line) {
+    if (lineMap && line) line = lineMap[line - 1] || undefined;
     super(`[sdev v2] line ${line ?? '?'}: ${msg}`);
     this.line = line;
   }
@@ -47,9 +53,12 @@ export function tokenize(src) {
     if (/[0-9]/.test(c)) {
       let s = '';
       while (i < src.length && /[0-9.]/.test(src[i])) { s += src[i++]; col++; }
-      const isFloat = s.includes('.');
+      // 1.5e3, 2E-7: an exponent makes it a decimal
+      const e = /^[eE][+-]?[0-9]+/.exec(src.slice(i, i + 40));
+      if (e) { s += e[0]; i += e[0].length; col += e[0].length; }
+      const isFloat = s.includes('.') || e !== null;
       // Integers also keep their exact value: the seed VM holds 64-bit words.
-      const big = !isFloat && /^[0-9]+$/.test(s) ? BigInt(s) : undefined;
+      const big = !isFloat ? BigInt(s) : undefined;
       tokens.push({ type: 'NUM', value: parseFloat(s), big, line, col, isFloat });
       continue;
     }

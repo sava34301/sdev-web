@@ -6,6 +6,13 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { compile as selfCompile } from '../src/lang-bridge/compile-self.mjs';
 import { compile as bootstrapCompile } from '../src/lang-bridge/oracle/compile.mjs';
+import { ATTEMPT_EXIT_CASES } from './attempt-exit-cases.mjs';
+import { DEEP_CALL_CASES } from './deep-call-cases.mjs';
+import { GLOBAL_KIND_CASES } from './global-kind-cases.mjs';
+import { DECIMAL_CASES } from './decimal-cases.mjs';
+import { WHOLE_NUMBER_CASES } from './whole-number-cases.mjs';
+import { JOIN_CASES } from './join-cases.mjs';
+import { ORDER_CASES } from './order-cases.mjs';
 import { applyFmath, writeBlobToMemory, readSliceFromMemory } from '../src/lang-bridge/seed-vm.mjs';
 
 const wasmBytes = await readFile('./public/wasm/sdev-seed.wasm');
@@ -67,9 +74,9 @@ async function runProgram(src, which = 'self') {
 
 // Module fixtures for the Milestone 5z `use` tests.
 const tmpDir = os.tmpdir();
-const MOD_A = path.join(tmpDir, 'sdev-mod-a.sdev').replace(/\\/g, '/');
-const MOD_B = path.join(tmpDir, 'sdev-mod-b.sdev').replace(/\\/g, '/');
-const TMP_M7 = path.join(tmpDir, 'sdev-m7.txt').replace(/\\/g, '/');
+const MOD_A = path.join(tmpDir, `sdev-mod-a-${process.pid}.sdev`).replace(/\\/g, '/');
+const MOD_B = path.join(tmpDir, `sdev-mod-b-${process.pid}.sdev`).replace(/\\/g, '/');
+const TMP_M7 = path.join(tmpDir, `sdev-m7-${process.pid}.txt`).replace(/\\/g, '/');
 writeFileSync(MOD_A, 'to triple with n\n  return n * 3\nend\n');
 writeFileSync(MOD_B, `use "${MOD_A}"\nto bump with n\n  return triple(n) - 1\nend\n`);
 
@@ -714,11 +721,27 @@ cases.push(
   { name: 'oversized program (>32 KiB of functions) runs', src: bigSrc, expect: oversizedExpect(BIG_N), compiler: 'bootstrap' },
 );
 
+// return / break / continue out of attempt, and functions reading program-wide
+// names, on both compilers.
+for (const c of [...ATTEMPT_EXIT_CASES, ...DEEP_CALL_CASES, ...GLOBAL_KIND_CASES, ...DECIMAL_CASES, ...WHOLE_NUMBER_CASES, ...JOIN_CASES, ...ORDER_CASES]) {
+  cases.push(
+    { name: c.name, src: c.src, expect: c.out },
+    { name: c.name, src: c.src, expect: c.out, compiler: 'bootstrap' },
+  );
+}
+
 let failed = 0;
 const layoutCheck = (name, ok, detail = '') => {
   console.log(`${ok ? '✓' : '✗'} ${name}`);
   if (!ok) { failed++; if (detail) console.log('   ' + detail); }
 };
+for (const c of [...ATTEMPT_EXIT_CASES, ...DEEP_CALL_CASES, ...GLOBAL_KIND_CASES, ...DECIMAL_CASES, ...WHOLE_NUMBER_CASES, ...JOIN_CASES, ...ORDER_CASES]) {
+  const boot = bootstrapCompile(c.src);
+  const self = await selfCompile(c.src);
+  layoutCheck(`${c.name}: self-hosted and reference bytecode identical`,
+    Buffer.compare(Buffer.from(boot.bytecode), Buffer.from(self.bytecode)) === 0
+      && Buffer.compare(Buffer.from(boot.stringPool), Buffer.from(self.stringPool)) === 0);
+}
 {
   const boot = bootstrapCompile(bigSrc);
   const self = await selfCompile(bigSrc);
@@ -742,6 +765,37 @@ const layoutCheck = (name, ok, detail = '') => {
     Buffer.compare(Buffer.from(hugeBoot.bytecode), Buffer.from(hugeSelf.bytecode)) === 0
       && Buffer.compare(Buffer.from(hugeBoot.stringPool), Buffer.from(hugeSelf.stringPool)) === 0);
   cases.push({ name: 'program past 64 KiB of functions runs', src: hugeSrc, expect: oversizedExpect(330) });
+  // A function value whose body lies out there needs CLOSURE_FAR.
+  const farClosure = hugeSrc + '\nset k to 5\nset g to make with x capture k\n  set y to x * 2\n  return y + k\nend\nsay call g(4)\n'
+    + 'set h to make with x capture g k\n  return call g(x) + k\nend\nsay call h(1)';
+  const farBoot = bootstrapCompile(farClosure);
+  const farSelf = await selfCompile(farClosure);
+  layoutCheck('function values past 64 KiB: self-hosted and reference bytecode identical',
+    farBoot.bytecode.includes(0xc7) && Buffer.compare(Buffer.from(farBoot.bytecode), Buffer.from(farSelf.bytecode)) === 0);
+  cases.push(
+    { name: 'function values past 64 KiB run', src: farClosure, expect: [...oversizedExpect(330), '13', '12'] },
+    { name: 'function values past 64 KiB run', src: farClosure, expect: [...oversizedExpect(330), '13', '12'], compiler: 'bootstrap' },
+  );
+  // literals past 32 bits, from both compilers
+  for (const compiler of ['self', 'bootstrap']) cases.push({ name: 'literals from 2147483648 on', src: '#!sdev v2\nsay 3000000000\nsay 0xFFFFFFFF\nsay 0x80000001\nsay 2147483648\nsay -4294967295\n', expect: ['3000000000', '4294967295', '2147483649', '2147483648', '-4294967295'], ...(compiler === 'bootstrap' ? { compiler } : {}) });
+  // BITS (0xC8): words, for lang/stdlib/v2/crypt.sdev
+  const wordsSrc = '#!sdev v2\nset x to 0 - 1\nset l to [1684234849, 26213]\nsay _and(x, 61680)\nsay _or(61680, 3855)\nsay _xor(x, 5)\nsay _shl(3, 31)\nsay _shl(3, 32)\nsay _shr(x, 28)\nsay _shr(x, 32)\nsay _rot(305419896, 8)\nsay _rot(305419896, 0)\n'
+    + 'say _high(x, x)\nsay _high(65536, 65537)\nsay _word("abcdefgh", 3)\nsay _bytes(l, 6)\nsay length(_bytes(l, 0))\nsay _low(x)\n';
+  const wordsBoot = bootstrapCompile(wordsSrc);
+  const wordsSelf = await selfCompile(wordsSrc);
+  layoutCheck('words: self-hosted and reference bytecode identical',
+    wordsBoot.bytecode.includes(0xc8) && Buffer.compare(Buffer.from(wordsBoot.bytecode), Buffer.from(wordsSelf.bytecode)) === 0);
+  const wordsWant = ['61680', '65535', '-6', '6442450944', '12884901888', '68719476735', '4294967295', '878082066', '305419896', '4294967294', '1', '1734763876', 'abcd\0\0', '0', '4294967295'];
+  for (const compiler of ['self', 'bootstrap']) cases.push({ name: 'words: bits, turns, products and bytes', src: wordsSrc, expect: wordsWant, ...(compiler === 'bootstrap' ? { compiler } : {}) });
+  // files that are no text, where only text is kept (src/lang-bridge/file-bytes.mjs)
+  const { textOf, bytesOf } = await import('../src/lang-bridge/file-bytes.mjs');
+  const same = (b) => Buffer.from(bytesOf(textOf(b))).equals(Buffer.from(b));
+  layoutCheck('files kept as text come back byte for byte', [Buffer.from(Array.from({ length: 70000 }, (_, i) => (i * 7) & 255)), Buffer.from([31, 139, 8, 0]), Buffer.alloc(0), Buffer.from([239, 187, 191, 65]), Buffer.from('sdev:bytes;base64,AAAA'), Buffer.from('é世')].every(same) && textOf(Buffer.from('é世')) === 'é世' && Buffer.from(bytesOf('sdev:bytes;base64,?')).toString() === 'sdev:bytes;base64,?');
+  // sub-operations 9 and 10: many bytes at once, for lang/stdlib/v2/pack.sdev. What would leave the list or the text does nothing.
+  const moveSrc = '#!sdev v2\nset l to mklist(8)\n_move(l, [0, 0, 3, "abcdefghijkl", 1, 8])\n_move(l, [3, 0, 9, l, 4, 1])\nsay _bytes(l, 12)\nsay _same("abcabcabcabcabcabcabc", [0, 3, 9])\nsay _same("one two three one two there", [0, 14, 12])\n'
+    + 'for each j in [[0, 0, 40], [0 - 1, 0, 1], [30, 0, 5], [0, 0 - 4, 2], [0, 0, 0 - 1], [0, 2147483647, 2], [2147483647, 0, 2]]\n  _move(l, [j[0], j[1], j[2], "xyz", 1, 1])\nend\nsay _bytes(l, 12)\nsay _same("abc", [0, 1, 0 - 5])\n';
+  layoutCheck('moving bytes: self-hosted and reference bytecode identical', Buffer.compare(Buffer.from(bootstrapCompile(moveSrc).bytecode), Buffer.from((await selfCompile(moveSrc)).bytecode)) === 0);
+  for (const compiler of ['self', 'bootstrap']) cases.push({ name: 'words: moving and comparing bytes', src: moveSrc, expect: ['abcabcabcabc', '9', '10', 'abcabcabcabc', '-1'], ...(compiler === 'bootstrap' ? { compiler } : {}) });
   let tooBig = '';
   try { bootstrapCompile(oversizedSource(4500)); } catch (e) { tooBig = String(e.message); }
   layoutCheck('program past the 912 KiB code area fails loudly', /too large for the seed VM/.test(tooBig), `got: ${tooBig || 'no error'}`);
@@ -752,6 +806,90 @@ const layoutCheck = (name, ok, detail = '') => {
   try { unlinkSync(bigPath); } catch { /* ignore */ }
   layoutCheck('oversized program runs via bin/sdevhost.mjs',
     JSON.stringify(hostOut.trim().split('\n')) === JSON.stringify(oversizedExpect(BIG_N)), `got: ${hostOut}`);
+
+  cases.push({
+    name: 'Phase-0 VM safety: bounds-checked LGET/LSET/SGET + safe DIV/MOD/IABS/F2I',
+    src: [
+      'set xs to [10, 20]',
+      'say xs[0]',
+      'say xs[5]',
+      'say xs[0 - 1]',
+      'set xs[99] to 777',
+      'set xs[0 - 5] to 888',
+      'say xs[0] + xs[1]',
+      'say ord("ab", 1)',
+      'say ord("ab", 9)',
+      'say ord("ab", 0 - 1)',
+      'set z to 0',
+      'say 42 / z',
+      'say 42 % z',
+      'say abs(0 - 2147483647 - 1)',
+      'say f2i(999999999999.0)',
+      'say f2i(0.0 - 999999999999.0)',
+      'say f2i(1.0e300)',
+      'say f2i(-1.0e300)',
+    ].join('\n'),
+    expect: ['10', '0', '0', '30', '98', '0', '0', '0', '0', '2147483648', '999999999999', '-999999999999', '9223372036854775807', '-9223372036854775808'],
+  });
+  cases.push({
+    name: 'Phase-0 Unicode UTF-8 case folding: Cyrillic, Greek (incl. tonos), Latin-1',
+    src: [
+      'say upper("Здравей, Свят!")',
+      'say lower("БЪЛГАРИЯ")',
+      'say upper("Ελλάδα")',
+      'say lower("ΕΛΛΆΔΑ")',
+      'say upper("über niño")',
+      'say lower("ÜBER NIÑO")',
+    ].join('\n'),
+    expect: ['ЗДРАВЕЙ, СВЯТ!', 'българия', 'ΕΛΛΆΔΑ', 'ελλάδα', 'ÜBER NIÑO', 'über niño'],
+  });
+  cases.push({
+    name: 'Phase-1 O(1) compact hash Tome: 3,000 dynamic keys, overwrites & insertion order',
+    src: [
+      'set t to {}',
+      'set i to 0',
+      'while i < 3000',
+      '  set t["k_" + str(i)] to i * 2',
+      '  set i to i + 1',
+      'end',
+      'set t["k_42"] to 99999',
+      'set ks to keys(t)',
+      'say length(t)',
+      'say ks[0]',
+      'say ks[2999]',
+      'say t["k_42"]',
+      'say t["k_2999"]',
+      'say has(t, "k_1500")',
+      'say has(t, "missing")',
+    ].join('\n'),
+    expect: ['3000', 'k_0', 'k_2999', '99999', '5998', '1', '0'],
+  });
+  cases.push({
+    name: 'a field read or write on something that is no tome ends (it used to search forever)',
+    src: ['set xs to [1, 2]', 'set n to 0', 'set n.age to 3', 'set xs.age to 3', 'say has(xs, "age")', 'say length(xs)'].join('\n'),
+    expect: ['0', '2'],
+  });
+  cases.push({
+    name: 'WebGPU Prism v2 stdlib (lang/stdlib/webgpu.sdev): upload/download, matmul, add & relu',
+    src: [
+      'use "lang/stdlib/webgpu.sdev"',
+      'say wgpu_init()',
+      'set a to wgpu_tensor([1.0, 2.0, 3.0, 4.0], [2, 2])',
+      'set b to wgpu_tensor([5.0, 6.0, 7.0, 8.0], [2, 2])',
+      'set gb to wgpu_upload(b)',
+      'set b2 to wgpu_download(gb)',
+      'set _ to wgpu_free(gb)',
+      'set c to wgpu_matmul(a, b2)',
+      'say f2i(wgpu_at(c, 0))',
+      'say f2i(wgpu_at(c, 1))',
+      'say f2i(wgpu_at(c, 2))',
+      'say f2i(wgpu_at(c, 3))',
+      'set r to wgpu_relu(wgpu_tensor([0.0 - 3.5, 4.0], [2]))',
+      'say f2i(wgpu_at(r, 0))',
+      'say f2i(wgpu_at(r, 1))',
+    ].join('\n'),
+    expect: ['0', '19', '22', '43', '50', '0', '4'],
+  });
 }
 
 for (const c of cases) {
@@ -764,6 +902,16 @@ for (const c of cases) {
     failed++;
     console.log(`✗ ${c.name} — threw: ${e.message}`);
   }
+}
+// Asking for more than 4 GiB stops the program; it must not start again at address 0.
+{
+  const module = await WebAssembly.compile(readFileSync(new URL('../public/wasm/sdev-seed.wasm', import.meta.url)));
+  const none = () => 0;
+  const vm = await WebAssembly.instantiate(module, { env: { host_say_i64: none, host_say_str: none, host_say_f64: none, host_fmath: none, host_read_file: none, host_write_file: none, host_http_get: none } });
+  let stopped = false;
+  try { vm.exports.alloc_str(-64); } catch { stopped = true; }
+  console.log(`${stopped ? '✓' : '✗'} memory past 4 GiB stops the program`);
+  if (!stopped) failed++;
 }
 for (const f of [MOD_A, MOD_B, TMP_M7]) {
   if (existsSync(f)) {

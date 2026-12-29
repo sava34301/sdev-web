@@ -8,6 +8,12 @@ import { SdevError } from '../core/errors';
 interface LoopContext {
   breakJumps: number[];        // jump indices to patch on loop exit
   continueJumps: number[];     // jump indices to patch to the loop's continue target
+  openBlocks: number;          // blocks open where the loop began
+}
+
+/** A block open at run time, and the `ensure` that leaving it early must run. */
+interface OpenBlock {
+  ensure?: { body: AST.BlockStatement; loops: number };
 }
 
 class FunctionCompiler {
@@ -16,6 +22,7 @@ class FunctionCompiler {
   name: string;
   params: string[];
   loopStack: LoopContext[] = [];
+  openBlocks: OpenBlock[] = [];
   multiClauseFuncs: Set<string> = new Set();
 
   constructor(name: string, params: string[]) {
@@ -279,7 +286,16 @@ export class Compiler {
       case 'ReturnStatement':
         if (node.value) this.compileNode(node.value, fn);
         else fn.emit(OpCode.PUSH_NULL, undefined, node.line);
+        // RETURN drops the open blocks itself; only an `ensure` has to run first.
+        this.leaveBlocks(fn, fn.openBlocks.findIndex((b) => b.ensure), node.line, true);
         fn.emit(OpCode.RETURN, undefined, node.line);
+        break;
+
+      case 'RaiseStatement':
+        if (node.error) this.compileNode(node.error, fn);
+        else fn.emit(OpCode.PUSH_STR, 're-raise outside of a rescue block', node.line);
+        if (node.cause) this.compileNode(node.cause, fn);
+        fn.emit(OpCode.RAISE, Boolean(node.cause), node.line);
         break;
 
       case 'BlockStatement':
@@ -303,15 +319,13 @@ export class Compiler {
         break;
 
       case 'TryStatement':
-        // Try-catch: compile try block, if error jump to catch
-        // We implement this by wrapping in a special pattern
-        // For now, compile both blocks sequentially with error handling via CALL
         this.compileTryCatch(node, fn);
         break;
 
       case 'BreakStatement': {
         const ctx = fn.loopStack[fn.loopStack.length - 1];
         if (!ctx) throw new SdevError("'break' used outside of a loop", node.line);
+        this.leaveBlocks(fn, ctx.openBlocks, node.line);
         ctx.breakJumps.push(fn.emitJump(OpCode.JUMP, node.line));
         break;
       }
@@ -319,6 +333,7 @@ export class Compiler {
       case 'ContinueStatement': {
         const ctx = fn.loopStack[fn.loopStack.length - 1];
         if (!ctx) throw new SdevError("'continue' used outside of a loop", node.line);
+        this.leaveBlocks(fn, ctx.openBlocks, node.line);
         ctx.continueJumps.push(fn.emitJump(OpCode.JUMP, node.line));
         break;
       }
@@ -382,15 +397,14 @@ export class Compiler {
       case 'AssertStatement': {
         this.compileNode(node.condition, fn);
         const passJump = fn.emitJump(OpCode.JUMP_IF_TRUE, node.line);
+        fn.emit(OpCode.LOAD, 'AssertionError', node.line);
         if (node.message) {
           this.compileNode(node.message, fn);
         } else {
-          fn.emit(OpCode.PUSH_STR, 'AssertionError: condition failed', node.line);
+          fn.emit(OpCode.PUSH_STR, 'assertion failed', node.line);
         }
-        fn.emit(OpCode.LOAD, 'panic', node.line);
-        fn.emit(OpCode.SWAP, undefined, node.line);
         fn.emit(OpCode.CALL, 1, node.line);
-        fn.emit(OpCode.POP, undefined, node.line);
+        fn.emit(OpCode.RAISE, false, node.line);
         fn.patchJump(passJump);
         break;
       }
@@ -527,7 +541,7 @@ export class Compiler {
   }
 
   private compileWhile(node: AST.WhileStatement, fn: FunctionCompiler): void {
-    const ctx: LoopContext = { breakJumps: [], continueJumps: [] };
+    const ctx: LoopContext = { breakJumps: [], continueJumps: [], openBlocks: fn.openBlocks.length };
     fn.loopStack.push(ctx);
 
     const loopStart = fn.currentPos();
@@ -561,7 +575,7 @@ export class Compiler {
   ): void {
     const iterVar = `__iter_${line}_${fn.currentPos()}`;
     const idxVar = `__idx_${line}_${fn.currentPos()}`;
-    const ctx: LoopContext = { breakJumps: [], continueJumps: [] };
+    const ctx: LoopContext = { breakJumps: [], continueJumps: [], openBlocks: fn.openBlocks.length };
     fn.loopStack.push(ctx);
 
     this.compileNode(iterable, fn);
@@ -827,30 +841,133 @@ export class Compiler {
     }
   }
 
+  /**
+   * A jump out of open blocks closes them, newest first, down to `downTo` open
+   * ones (-1: closes none), running each `ensure` it passes. With `carriesValue`
+   * the value being yielded waits in a scope around the ensure body, so an exit
+   * out of that body discards it.
+   */
+  private leaveBlocks(fn: FunctionCompiler, downTo: number, line: number, carriesValue = false): void {
+    if (downTo < 0) return;
+    const open = fn.openBlocks;
+    const loops = fn.loopStack;
+    for (let k = open.length - 1; k >= downTo; k--) {
+      fn.emit(OpCode.BLOCK_END, undefined, line);
+      const ensure = open[k].ensure;
+      if (!ensure) continue;
+      // The ensure body sees only what is open around its attempt.
+      fn.openBlocks = open.slice(0, k);
+      fn.loopStack = loops.slice(0, ensure.loops);
+      if (!carriesValue) {
+        this.compileScoped(ensure.body, fn, line);
+        continue;
+      }
+      fn.emit(OpCode.BLOCK_BEGIN, undefined, line);
+      fn.emit(OpCode.DEFINE, '__yielded', line);
+      this.compileOpenBlock(fn, line, () => {
+        this.compileScoped(ensure.body, fn, line);
+        fn.emit(OpCode.LOAD, '__yielded', line);
+      });
+    }
+    fn.openBlocks = open;
+    fn.loopStack = loops;
+  }
+
+  /** Statements inside a block that is already open at run time, then its BLOCK_END. */
+  private compileOpenBlock(fn: FunctionCompiler, line: number, compile: () => void, ensure?: OpenBlock['ensure']): void {
+    // Function clauses declared inside stay inside, like every other name.
+    const outerClauses = fn.multiClauseFuncs;
+    fn.multiClauseFuncs = new Set();
+    fn.openBlocks.push({ ensure });
+    compile();
+    fn.openBlocks.pop();
+    fn.multiClauseFuncs = outerClauses;
+    fn.emit(OpCode.BLOCK_END, undefined, line);
+  }
+
+  private compileScoped(block: AST.BlockStatement, fn: FunctionCompiler, line: number): void {
+    fn.emit(OpCode.BLOCK_BEGIN, undefined, line);
+    this.compileOpenBlock(fn, line, () => this.compileStatements(block.statements, fn));
+  }
+
+  // Every body runs in the frame of the function around it, so `yield`,
+  // `yeet` and `skip` inside act on that function and its loops.
   private compileTryCatch(node: AST.TryStatement, fn: FunctionCompiler): void {
-    // Compile try block as a function, call it, catch errors
-    const tryFn = new FunctionCompiler('<try>', []);
-    this.compileStatements(node.tryBlock.statements, tryFn);
-    tryFn.emit(OpCode.PUSH_NULL, undefined, node.line);
-    tryFn.emit(OpCode.RETURN, undefined, node.line);
-    const tryDef: FunctionDef = { name: '<try>', params: [], code: tryFn.code, functions: tryFn.functions };
-    const tryIdx = fn.functions.length;
-    fn.functions.push(tryDef);
+    const line = node.line;
+    const ensure = node.finallyBlock;
+    if (!ensure) {
+      this.compileAttempt(node, fn);
+      return;
+    }
+    // The ensure body is emitted on each way out: the normal end and an error
+    // here, early exits in leaveBlocks.
+    const errorJump = fn.emitJump(OpCode.TRY_BEGIN, line);
+    this.compileOpenBlock(fn, line, () => this.compileAttempt(node, fn), { body: ensure, loops: fn.loopStack.length });
+    this.compileScoped(ensure, fn, line);
+    const endJump = fn.emitJump(OpCode.JUMP, line);
 
-    const catchFn = new FunctionCompiler('<catch>', [node.errorVar]);
-    this.compileStatements(node.catchBlock.statements, catchFn);
-    catchFn.emit(OpCode.PUSH_NULL, undefined, node.line);
-    catchFn.emit(OpCode.RETURN, undefined, node.line);
-    const catchDef: FunctionDef = { name: '<catch>', params: [node.errorVar], code: catchFn.code, functions: catchFn.functions };
-    const catchIdx = fn.functions.length;
-    fn.functions.push(catchDef);
+    fn.patchJump(errorJump);
+    this.compileOpenBlock(fn, line, () => {
+      this.compileScoped(ensure, fn, line);
+      fn.emit(OpCode.RERAISE, undefined, line);
+    });
+    fn.patchJump(endJump);
+  }
 
-    // Load __tryCatch builtin, push tryFn, catchFn, call
-    fn.emit(OpCode.LOAD, '__tryCatch', node.line);
-    fn.emit(OpCode.MAKE_FUNC, tryIdx, node.line);
-    fn.emit(OpCode.MAKE_FUNC, catchIdx, node.line);
-    fn.emit(OpCode.CALL, 2, node.line);
-    fn.emit(OpCode.POP, undefined, node.line);
+  /** `attempt` with its `rescue` chain and `otherwise`, without `ensure`. */
+  private compileAttempt(node: AST.TryStatement, fn: FunctionCompiler): void {
+    const line = node.line;
+    const handlers: AST.ExceptHandler[] = node.handlers ?? [{ types: [], alias: node.errorVar, body: node.catchBlock }];
+    if (handlers.length === 0) {
+      this.compileScoped(node.tryBlock, fn, line);
+      if (node.elseBlock) this.compileScoped(node.elseBlock, fn, line);
+      return;
+    }
+    const handlerJump = fn.emitJump(OpCode.TRY_BEGIN, line);
+    this.compileOpenBlock(fn, line, () => {
+      this.compileStatements(node.tryBlock.statements, fn);
+      // Runs when nothing failed; the interpreter guards it with the rescues too.
+      if (node.elseBlock) this.compileScoped(node.elseBlock, fn, line);
+    });
+    const endJumps = [fn.emitJump(OpCode.JUMP, line)];
+
+    // Handler entry: the attempt's block is open again, holding the error.
+    fn.patchJump(handlerJump);
+    let takesAll = false;
+    for (const handler of handlers) {
+      const names = handler.types.map((t) => {
+        if (t.type !== 'Identifier') throw new SdevError("The VM can only 'rescue' errors by name", line);
+        return t.name;
+      });
+      const nextJump = names.length > 0
+        ? (fn.emit(OpCode.MATCH_ERROR, names.join('|'), line), fn.emitJump(OpCode.JUMP_IF_FALSE, line))
+        : null;
+      if (handler.alias) {
+        fn.emit(OpCode.LOAD_ERROR, undefined, line);
+        fn.emit(OpCode.DEFINE, handler.alias, line);
+      }
+      this.compileOpenBlock(fn, line, () => this.compileStatements(handler.body.statements, fn));
+      endJumps.push(fn.emitJump(OpCode.JUMP, line));
+      if (nextJump === null) {
+        takesAll = true;   // later rescues cannot run
+        break;
+      }
+      fn.patchJump(nextJump);
+    }
+    if (!takesAll) fn.emit(OpCode.RERAISE, undefined, line);
+    for (const j of endJumps) fn.patchJump(j);
+  }
+
+  /** An essence's name and every one it extends, which `rescue Name` matches against. */
+  private essenceNames(node: AST.ClassDeclaration, seen = new Set<string>()): string[] {
+    seen.add(node.name);
+    for (const base of node.superClasses?.length ? node.superClasses : (node.superClass ? [node.superClass] : [])) {
+      const baseNode = this.classNodes.get(base);
+      if (seen.has(base)) continue;
+      if (baseNode) this.essenceNames(baseNode, seen);
+      else seen.add(base);
+    }
+    return [...seen];
   }
 
   private collectSuperMethods(node: AST.ClassDeclaration, seen = new Set<string>()): AST.FuncDeclaration[] {
@@ -894,6 +1011,8 @@ export class Compiler {
 
     // Create 'self' object
     ctorFn.emit(OpCode.MAKE_DICT, 0, node.line);
+    ctorFn.emit(OpCode.DUP, undefined, node.line);
+    ctorFn.emit(OpCode.TAG_CLASS, this.essenceNames(node).join('|'), node.line);
     ctorFn.emit(OpCode.DEFINE, 'self', node.line);
 
     // Bind inherited methods to `super` and (for non-init) to `self`

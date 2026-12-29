@@ -37,10 +37,6 @@ set fn_arities to mklist(256)
 set fn_arities[0] to 0
 set fn_ret_types to mklist(256)
 set fn_ret_types[0] to 0
-set fn_param_types to mklist(4096)
-set fn_param_types[0] to 0
-set glob_kinds to mklist(800)
-set glob_kinds[0] to 0
 set fn_extras to mklist(256)
 set fn_extras[0] to 0
 set fn_body_start to mklist(256)
@@ -62,8 +58,6 @@ set pend_pos[0] to 0
 set in_func to mklist(2)
 set in_func[0] to 0
 set expr_type to mklist(2)
-# Definite-int analysis marks (see ik_* in codegen.sdev).
-set ikt to mklist(32776)
 set expr_type[0] to 0
 set scratch to mklist(4)
 set scratch[0] to 0
@@ -89,6 +83,9 @@ set loop_depth to mklist(2)
 set loop_depth[0] to 0
 set fe_depth to mklist(2)
 set fe_depth[0] to 0
+set try_depth to mklist(2)
+set try_depth[0] to 0
+set try_depth[1] to 0
 set cls_names to mklist(64)
 set cls_names[0] to 0
 set mth_cls to mklist(256)
@@ -369,6 +366,11 @@ to exec_bc
         set sp to sp - 1
         set vm_stk[sp] to vm_new_str(str(vm_stk[sp]))
         set sp to sp + 1
+      else if op is 175
+        # F2S 2 or 3: the whole number on top, or below it, becomes its text
+        set a to sp - 1 - bc[ip + 1] % 2
+        set vm_stk[a] to vm_new_str(str(vm_stk[a]))
+        set ip to ip + 1
       else if op is 136
         set sp to sp - 1
         set vm_stk[sp] to vm_new_str(chr(vm_stk[sp]))
@@ -409,14 +411,14 @@ to exec_bc
   return vm_out["v"]
 end
 
-set case_names to split("single say|arithmetic|parens override|multiple says|nested + mixed|left associativity|set + read|set expr + reuse|accumulator|read in expr|comparison is|comparison is not|comparison lt/gt|comparison le/ge|if then|if else true|if else false|while count up|while sum|nested if in while|fizzbuzz-lite|zero-arg fn|one-arg fn|two-arg fn|fn using locals|fn calls fn|recursive factorial|recursive fib|fn with while|global + fn together|builtin mklist + len|string literal|string concat|string var + concat|str builtin|chr / ord|list literal + index|list literal length|index in expr|set xs[i] to v|index in while|empty string|string in loop|forward call|forward mutual recursion|forward call in expr|string-returning fn|string fn concat|string fn with param|fn returns int by str path|string is / is not (Milestone A)|text + loop-carried int|text + int param|int + text|int fn result + text|text param + int param", "|")
-set case_srcs  to split("say 42\n~\nsay 1 + 2 * 3\n~\nsay (1 + 2) * 3\n~\nsay 1\nsay 2\nsay 3\n~\nsay ((10 + 20) * (30 - 4)) / 5\n~\nsay 100 - 1 - 2 - 3\n~\nset x to 7\nsay x\n~\nset a to 3 + 4\nset b to a * 2\nsay a\nsay b\n~\nset s to 0\nset s to s + 10\nset s to s + 20\nset s to s + 30\nsay s\n~\nset x to 5\nset y to 6\nsay x * y + x\n~\nsay 5 is 5\nsay 5 is 4\n~\nsay 5 is not 5\nsay 5 is not 4\n~\nsay 3 < 5\nsay 3 > 5\n~\nsay 3 <= 3\nsay 3 >= 4\n~\nset x to 10\nif x is 10\nsay 111\nend\nsay 999\n~\nset x to 1\nif x is 1\nsay 100\nelse\nsay 200\nend\n~\nset x to 2\nif x is 1\nsay 100\nelse\nsay 200\nend\n~\nset i to 0\nwhile i < 5\nsay i\nset i to i + 1\nend\nsay 999\n~\nset i to 1\nset s to 0\nwhile i <= 10\nset s to s + i\nset i to i + 1\nend\nsay s\n~\nset i to 0\nwhile i < 6\nif i is 3\nsay 300\nelse\nsay i\nend\nset i to i + 1\nend\n~\nset i to 1\nwhile i <= 5\nif i is 3\nsay 30\nelse\nsay i\nend\nset i to i + 1\nend\n~\nto answer\nreturn 42\nend\nsay answer()\n~\nto sq with x\nreturn x * x\nend\nsay sq(5)\nsay sq(9)\n~\nto add with a b\nreturn a + b\nend\nsay add(3, 4)\nsay add(10, 20)\n~\nto hyp with a b\nset s to a * a + b * b\nreturn s\nend\nsay hyp(3, 4)\n~\nto sq with x\nreturn x * x\nend\nto sum_sq with a b\nreturn sq(a) + sq(b)\nend\nsay sum_sq(3, 4)\n~\nto fact with n\nif n < 2\nreturn 1\nend\nreturn n * fact(n - 1)\nend\nsay fact(6)\n~\nto fib with n\nif n < 2\nreturn n\nend\nreturn fib(n - 1) + fib(n - 2)\nend\nsay fib(10)\n~\nto sum_to with n\nset i to 1\nset s to 0\nwhile i <= n\nset s to s + i\nset i to i + 1\nend\nreturn s\nend\nsay sum_to(10)\nsay sum_to(100)\n~\nset base to 100\nto shift with x\nreturn x + base\nend\nsay shift(5)\nsay shift(7)\n~\nset xs to mklist(5)\nsay length(xs)\n~\nsay \"hello\"\n~\nsay \"foo\" + \"bar\"\n~\nset a to \"hi\"\nset b to \" there\"\nsay a + b\n~\nsay str(42) + str(58)\n~\nsay chr(65) + chr(90)\nsay ord(\"Z\", 0)\n~\nset xs to [10, 20, 30, 40]\nsay xs[0]\nsay xs[1]\nsay xs[3]\n~\nset xs to [7, 7, 7, 7, 7]\nsay length(xs)\n~\nset xs to [1, 2, 3, 4, 5]\nsay xs[2] * xs[4] + xs[0]\n~\nset xs to mklist(4)\nset xs[0] to 100\nset xs[1] to 200\nset xs[2] to xs[0] + xs[1]\nsay xs[2]\n~\nset xs to [3, 1, 4, 1, 5, 9]\nset i to 0\nset s to 0\nwhile i < length(xs)\nset s to s + xs[i]\nset i to i + 1\nend\nsay s\n~\nset s to \"\"\nsay length(s)\n~\nset i to 0\nwhile i < 3\nsay \"tick\"\nset i to i + 1\nend\n~\nsay greet()\nto greet\nreturn 7\nend\n~\nto is_even with n\nif n is 0\nreturn 1\nend\nreturn is_odd(n - 1)\nend\nto is_odd with n\nif n is 0\nreturn 0\nend\nreturn is_even(n - 1)\nend\nsay is_even(10)\nsay is_odd(10)\nsay is_even(7)\n~\nsay double(3) + double(4)\nto double with x\nreturn x * 2\nend\n~\nto hi\nreturn \"hello\"\nend\nsay hi()\n~\nto hi\nreturn \"hi \"\nend\nto you\nreturn \"you\"\nend\nsay hi() + you()\n~\nto greet with n\nreturn \"hello \" + n\nend\nsay greet(\"world\")\nsay greet(\"sdev\")\n~\nto pick with n\nif n is 1\nreturn \"one\"\nend\nreturn \"many\"\nend\nsay pick(1)\nsay pick(9)\n~\nset a to \"ab\" + \"c\"\nset b to \"a\" + \"bc\"\nsay a is b\nsay a is not b\nsay a is \"xyz\"\nsay a is not \"xyz\"\n~\nset id to 0\nwhile id < 30\nset k to \"p\" + id\nset id to id + 1\nend\nsay k\n~\nto f with id\nreturn \"p\" + id\nend\nset i to 0\nwhile i < 3\nsay f(i)\nset i to i + 1\nend\n~\nset n to 3\nsay n + \" items\"\nsay 1 + 2 + \"x\"\nsay \"n\" + len([4, 5])\n~\nto fact with n\nif n < 2\nreturn 1\nend\nreturn n * fact(n - 1)\nend\nto show with n\nreturn \"fact=\" + fact(n) + \" n=\" + n\nend\nsay show(5)\n~\nto tag with s n\nreturn s + \":\" + n\nend\nsay tag(\"a\", 1)\nsay tag(\"b\", 2)", "
+set case_names to split("single say|arithmetic|parens override|multiple says|nested + mixed|left associativity|set + read|set expr + reuse|accumulator|read in expr|comparison is|comparison is not|comparison lt/gt|comparison le/ge|if then|if else true|if else false|while count up|while sum|nested if in while|fizzbuzz-lite|zero-arg fn|one-arg fn|two-arg fn|fn using locals|fn calls fn|recursive factorial|recursive fib|fn with while|global + fn together|builtin mklist + len|string literal|string concat|string var + concat|str builtin|chr / ord|list literal + index|list literal length|index in expr|set xs[i] to v|index in while|empty string|string in loop|forward call|forward mutual recursion|forward call in expr|string-returning fn|string fn concat|string fn with param|fn returns int by str path|string is / is not (Milestone A)|global text in functions|global text that grows|global of mixed kinds|global list of texts in functions|text + loop-carried int|text + int param|int + text|int fn result + text|text param + int param", "|")
+set case_srcs  to split("say 42\n~\nsay 1 + 2 * 3\n~\nsay (1 + 2) * 3\n~\nsay 1\nsay 2\nsay 3\n~\nsay ((10 + 20) * (30 - 4)) / 5\n~\nsay 100 - 1 - 2 - 3\n~\nset x to 7\nsay x\n~\nset a to 3 + 4\nset b to a * 2\nsay a\nsay b\n~\nset s to 0\nset s to s + 10\nset s to s + 20\nset s to s + 30\nsay s\n~\nset x to 5\nset y to 6\nsay x * y + x\n~\nsay 5 is 5\nsay 5 is 4\n~\nsay 5 is not 5\nsay 5 is not 4\n~\nsay 3 < 5\nsay 3 > 5\n~\nsay 3 <= 3\nsay 3 >= 4\n~\nset x to 10\nif x is 10\nsay 111\nend\nsay 999\n~\nset x to 1\nif x is 1\nsay 100\nelse\nsay 200\nend\n~\nset x to 2\nif x is 1\nsay 100\nelse\nsay 200\nend\n~\nset i to 0\nwhile i < 5\nsay i\nset i to i + 1\nend\nsay 999\n~\nset i to 1\nset s to 0\nwhile i <= 10\nset s to s + i\nset i to i + 1\nend\nsay s\n~\nset i to 0\nwhile i < 6\nif i is 3\nsay 300\nelse\nsay i\nend\nset i to i + 1\nend\n~\nset i to 1\nwhile i <= 5\nif i is 3\nsay 30\nelse\nsay i\nend\nset i to i + 1\nend\n~\nto answer\nreturn 42\nend\nsay answer()\n~\nto sq with x\nreturn x * x\nend\nsay sq(5)\nsay sq(9)\n~\nto add with a b\nreturn a + b\nend\nsay add(3, 4)\nsay add(10, 20)\n~\nto hyp with a b\nset s to a * a + b * b\nreturn s\nend\nsay hyp(3, 4)\n~\nto sq with x\nreturn x * x\nend\nto sum_sq with a b\nreturn sq(a) + sq(b)\nend\nsay sum_sq(3, 4)\n~\nto fact with n\nif n < 2\nreturn 1\nend\nreturn n * fact(n - 1)\nend\nsay fact(6)\n~\nto fib with n\nif n < 2\nreturn n\nend\nreturn fib(n - 1) + fib(n - 2)\nend\nsay fib(10)\n~\nto sum_to with n\nset i to 1\nset s to 0\nwhile i <= n\nset s to s + i\nset i to i + 1\nend\nreturn s\nend\nsay sum_to(10)\nsay sum_to(100)\n~\nset base to 100\nto shift with x\nreturn x + base\nend\nsay shift(5)\nsay shift(7)\n~\nset xs to mklist(5)\nsay length(xs)\n~\nsay \"hello\"\n~\nsay \"foo\" + \"bar\"\n~\nset a to \"hi\"\nset b to \" there\"\nsay a + b\n~\nsay str(42) + str(58)\n~\nsay chr(65) + chr(90)\nsay ord(\"Z\", 0)\n~\nset xs to [10, 20, 30, 40]\nsay xs[0]\nsay xs[1]\nsay xs[3]\n~\nset xs to [7, 7, 7, 7, 7]\nsay length(xs)\n~\nset xs to [1, 2, 3, 4, 5]\nsay xs[2] * xs[4] + xs[0]\n~\nset xs to mklist(4)\nset xs[0] to 100\nset xs[1] to 200\nset xs[2] to xs[0] + xs[1]\nsay xs[2]\n~\nset xs to [3, 1, 4, 1, 5, 9]\nset i to 0\nset s to 0\nwhile i < length(xs)\nset s to s + xs[i]\nset i to i + 1\nend\nsay s\n~\nset s to \"\"\nsay length(s)\n~\nset i to 0\nwhile i < 3\nsay \"tick\"\nset i to i + 1\nend\n~\nsay greet()\nto greet\nreturn 7\nend\n~\nto is_even with n\nif n is 0\nreturn 1\nend\nreturn is_odd(n - 1)\nend\nto is_odd with n\nif n is 0\nreturn 0\nend\nreturn is_even(n - 1)\nend\nsay is_even(10)\nsay is_odd(10)\nsay is_even(7)\n~\nsay double(3) + double(4)\nto double with x\nreturn x * 2\nend\n~\nto hi\nreturn \"hello\"\nend\nsay hi()\n~\nto hi\nreturn \"hi \"\nend\nto you\nreturn \"you\"\nend\nsay hi() + you()\n~\nto greet with n\nreturn \"hello \" + n\nend\nsay greet(\"world\")\nsay greet(\"sdev\")\n~\nto pick with n\nif n is 1\nreturn \"one\"\nend\nreturn \"many\"\nend\nsay pick(1)\nsay pick(9)\n~\nset a to \"ab\" + \"c\"\nset b to \"a\" + \"bc\"\nsay a is b\nsay a is not b\nsay a is \"xyz\"\nsay a is not \"xyz\"\n~\nset c to \"abc\"\nset f to \"de\"\nto go\nsay c + f\nsay length(c + f)\nreturn 0\nend\ngo()\n~\nset s to \"a\"\nto grow\nreturn s + s\nend\nset s to grow()\nto show\nsay s + \"!\"\nreturn 0\nend\nshow()\n~\nset c to 5\nto go\nreturn c + 1\nend\nsay go()\nset c to \"x\"\nsay length(c)\n~\nset w to [\"a\", \"b\"]\nto go\nsay w[0] + w[1]\nfor each x in w\nsay x\nend\nreturn 0\nend\ngo()\n~\nset id to 0\nwhile id < 30\nset k to \"p\" + id\nset id to id + 1\nend\nsay k\n~\nto f with id\nreturn \"p\" + id\nend\nset i to 0\nwhile i < 3\nsay f(i)\nset i to i + 1\nend\n~\nset n to 3\nsay n + \" items\"\nsay 1 + 2 + \"x\"\nsay \"n\" + len([4, 5])\n~\nto fact with n\nif n < 2\nreturn 1\nend\nreturn n * fact(n - 1)\nend\nto show with n\nreturn \"fact=\" + fact(n) + \" n=\" + n\nend\nsay show(5)\n~\nto tag with s n\nreturn s + \":\" + n\nend\nsay tag(\"a\", 1)\nsay tag(\"b\", 2)", "
 ~
 ")
-set case_exps  to split("42\n\n~\n7\n\n~\n9\n\n~\n1\n2\n3\n\n~\n156\n\n~\n94\n\n~\n7\n\n~\n7\n14\n\n~\n60\n\n~\n35\n\n~\n1\n0\n\n~\n0\n1\n\n~\n1\n0\n\n~\n1\n0\n\n~\n111\n999\n\n~\n100\n\n~\n200\n\n~\n0\n1\n2\n3\n4\n999\n\n~\n55\n\n~\n0\n1\n2\n300\n4\n5\n\n~\n1\n2\n30\n4\n5\n\n~\n42\n\n~\n25\n81\n\n~\n7\n30\n\n~\n25\n\n~\n25\n\n~\n720\n\n~\n55\n\n~\n55\n5050\n\n~\n105\n107\n\n~\n5\n\n~\nhello\n\n~\nfoobar\n\n~\nhi there\n\n~\n4258\n\n~\nAZ\n90\n\n~\n10\n20\n40\n\n~\n5\n\n~\n16\n\n~\n300\n\n~\n23\n\n~\n0\n\n~\ntick\ntick\ntick\n\n~\n7\n\n~\n1\n0\n0\n\n~\n14\n\n~\nhello\n\n~\nhi you\n\n~\nhello world\nhello sdev\n\n~\none\nmany\n\n~\n1\n0\n0\n1\n\n~\np29\n\n~\np0\np1\np2\n\n~\n3 items\n3x\nn2\n\n~\nfact=120 n=5\n\n~\na:1\nb:2\n", "
+set case_exps  to split("42\n\n~\n7\n\n~\n9\n\n~\n1\n2\n3\n\n~\n156\n\n~\n94\n\n~\n7\n\n~\n7\n14\n\n~\n60\n\n~\n35\n\n~\n1\n0\n\n~\n0\n1\n\n~\n1\n0\n\n~\n1\n0\n\n~\n111\n999\n\n~\n100\n\n~\n200\n\n~\n0\n1\n2\n3\n4\n999\n\n~\n55\n\n~\n0\n1\n2\n300\n4\n5\n\n~\n1\n2\n30\n4\n5\n\n~\n42\n\n~\n25\n81\n\n~\n7\n30\n\n~\n25\n\n~\n25\n\n~\n720\n\n~\n55\n\n~\n55\n5050\n\n~\n105\n107\n\n~\n5\n\n~\nhello\n\n~\nfoobar\n\n~\nhi there\n\n~\n4258\n\n~\nAZ\n90\n\n~\n10\n20\n40\n\n~\n5\n\n~\n16\n\n~\n300\n\n~\n23\n\n~\n0\n\n~\ntick\ntick\ntick\n\n~\n7\n\n~\n1\n0\n0\n\n~\n14\n\n~\nhello\n\n~\nhi you\n\n~\nhello world\nhello sdev\n\n~\none\nmany\n\n~\n1\n0\n0\n1\n\n~\nabcde\n5\n\n~\naa!\n\n~\n6\n1\n\n~\nab\na\nb\n\n~\np29\n\n~\np0\np1\np2\n\n~\n3 items\n3x\nn2\n\n~\nfact=120 n=5\n\n~\na:1\nb:2\n", "
 ~
 ")
-set case_sigs  to split("10:263985:0:0,22:818617:0:0,22:543427:0:0,22:723254:0:0,34:662544:0:0,28:231572:0:0,14:833787:0:0,33:511701:0:0,44:474778:0:0,27:678215:0:0,28:124569:0:0,28:428094:0:0,28:501857:0:0,28:375364:0:0,34:26598:0:0,37:198998:0:0,37:258421:0:0,44:710921:0:0,52:895917:0:0,58:94440:0:0,58:754392:0:0,21:155982:0:0,36:936693:0:0,46:608579:0:0,43:701291:0:0,51:198425:0:0,53:622966:0:0,60:77290:0:0,77:780652:0:0,43:609007:0:0,16:977375:0:0,8:430016:9:685763,12:156265:14:315859,20:922441:16:549987,18:741580:0:0,28:34516:5:368693,56:548126:0:0,38:92309:0:0,61:66338:0:0,72:535763:0:0,88:101094:0:0,13:906090:4:996153,39:251529:8:879595,21:430842:0:0,106:298278:0:0,39:521529:0:0,19:918300:9:685763,34:733384:14:78282,33:882659:27:49474,49:106027:15:805177,50:708349:29:276505,47:982325:5:368715,56:784424:5:368715,64:74304:20:926839,79:78853:16:449090,47:573460:15:945286", ",")
+set case_sigs  to split("10:263985:0:0,22:818617:0:0,22:543427:0:0,22:723254:0:0,34:662544:0:0,28:231572:0:0,14:833787:0:0,33:511701:0:0,44:474778:0:0,27:678215:0:0,28:124569:0:0,28:428094:0:0,28:501857:0:0,28:375364:0:0,34:26598:0:0,37:198998:0:0,37:258421:0:0,44:710921:0:0,52:895917:0:0,58:94440:0:0,58:754392:0:0,21:155982:0:0,36:936693:0:0,46:608579:0:0,43:701291:0:0,51:198425:0:0,53:622966:0:0,60:77290:0:0,77:780652:0:0,43:609007:0:0,16:977375:0:0,8:422353:13:161968,12:28030:18:65358,20:16573:20:276754,18:741580:0:0,28:469936:9:478821,56:548126:0:0,38:92309:0:0,61:66338:0:0,72:535763:0:0,88:101094:0:0,13:611703:8:411229,39:362974:12:8277,21:430842:0:0,106:298278:0:0,39:521529:0:0,19:63750:13:161968,34:992734:18:827784,33:190493:31:379941,49:753055:19:663543,50:947:33:217724,44:667687:17:32654,51:105578:14:956201,40:969596:9:478851,95:969874:14:886626,47:267125:9:478843,56:7673:9:478843,58:543873:24:463104,79:6572:20:175857,47:422957:19:803652", ",")
 
 set ci to 0
 while ci < length(case_names)
@@ -547,7 +549,6 @@ while ci < length(case_names)
   set fn_offsets[0] to 0
   set fn_arities[0] to 0
   set fn_ret_types[0] to 0
-  reset_float_kinds()
   set fn_extras[0] to 0
   set fn_body_start[0] to 0
   set lam_names[0] to 0
@@ -571,6 +572,8 @@ while ci < length(case_names)
   set cnt_dep[0] to 0
   set loop_depth[0] to 0
   set fe_depth[0] to 0
+  set try_depth[0] to 0
+  set try_depth[1] to 0
   set cls_names[0] to 0
   set mth_cls[0] to 0
   set mth_key[0] to 0
@@ -582,18 +585,10 @@ while ci < length(case_names)
 
   set emit_enabled[0] to 0
   set skip_fn_defs[0] to 0
-  # The first pass repeats until parameter, return and variable kinds settle
-  # (at least twice, at most 40 times) and the definite-integer marks stop
-  # growing. A round that changed a kind forgets the marks, so they are learned
-  # only from settled kinds, as the reference compiler learns them.
-  ik_reset()
   set _iter to 0
-  set _ik_iter to 0
-  set _settled to 0
-  set _more to 1
-  while _settled is 0 or _more is 1
-    set _kinds_seen to fn_param_types[0]
-    ik_pass_start(_ik_iter)
+  set _igo to 1
+  while _igo
+    set inf_changed[0] to 0
     set pos to 0
     set sym_names[0] to 0
     set sym_types[0] to 0
@@ -609,26 +604,19 @@ while ci < length(case_names)
         set going to 0
       end
     end
-    settle_param_kinds()
-    set _more to ik_pass_end(_ik_iter)
-    set _ik_iter to _ik_iter + 1
+    settle_types()
     set _iter to _iter + 1
-    if fn_param_types[0] is not _kinds_seen
-      if _iter < 40
-        ik_reset()
-        set _ik_iter to 0
-        set _more to 1
-      end
-    else
-      if _iter >= 2
-        set _settled to 1
+    set _igo to 0
+    if _iter < 2 or inf_changed[0] is 1
+      if _iter < 4 * (fn_names[0] + gk_names[0] + kk_count[0]) + 8
+        set _igo to 1
       end
     end
-    if _iter >= 40
-      set _settled to 1
+    if nm[2] is 1
+      set nm[2] to 0
+      set _igo to 1
     end
   end
-  ik_freeze()
 
   set sym_names[0] to 0
   set sym_types[0] to 0
@@ -648,9 +636,6 @@ while ci < length(case_names)
     set loc_types[0] to 0
     set pos to fn_body_start[_i]
     set pos to parse_params(pos)
-    apply_param_kinds(_i, fn_arities[_i])
-    set _np to scratch[0]
-    ik_enter(fn_names[_i], _np)
     set _extras to fn_extras[_i]
     if _extras > 0
       emit_byte(98)
@@ -665,13 +650,11 @@ while ci < length(case_names)
     set emit_enabled[0] to 1
     set sym_names[0] to _psyms
     set sym_types[0] to _psyms
+    reset_walk_types()
     set pos to _ppos
-    ik_enter(fn_names[_i], _np)
     set in_func[0] to 1
     set pos to parse_block(pos)
-    emit_byte(1)
-    emit_i32(0)
-    emit_byte(97)
+    emit_fall_off(cur_fn[0])
     set in_func[0] to 0
     set cur_fn[0] to 0
     set _i to _i + 1

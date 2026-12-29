@@ -1,0 +1,3730 @@
+# The work behind lang/stdlib/v2/crypto.sdev: hashes, encryption, signatures and what
+# they are made of. Added to a program only when it uses it (not for `use`); after a
+# change run `node scripts/embed-extended.mjs`.
+#
+# The same code runs on the virtual machines and natively. Numbers have 64 bits; a `word`
+# here is a number whose low 32 bits count:
+#   _and _or _xor           bit by bit        _shl(x, n) _shr(x, n)  shift; zeros come in
+#   _rot(x, n)              turn left         _high(a, b)   the upper half of a product
+#   _word(t, i)             four bytes of a text, the lowest first; all four must be there
+#   _bytes(list, n)         a text of n bytes from words; use _fx_cr_text, because the
+#                           items have 64 bits and the list itself becomes the text
+#   _low(x)                 keeps the low 32 bits. A sum may have more, so whatever
+#                           goes into _shr, a comparison or a list comes through _low first.
+# Words are never compared with < or >: they may be written with a sign or without.
+#
+# Rules for changes:
+#  - Nothing may depend on a secret except arithmetic: no `if`, no `while`, no place in a
+#    list. Compare and choose with masks (0 or all ones). Argon2id and scrypt are the
+#    exceptions, and say so.
+#  - Memory is never given back, so nothing makes a text for every byte.
+#  - Functions called `_fx_cr_…` get quicker code from the native compiler, which does not
+#    check places in lists.
+
+set _fx_cr_known to mklist(16)
+
+# ── words and texts ─────────────────────────────────────────────────────
+
+# Is this the native machine, with 64 bits?
+to _fx_cr_wide
+  return _low(0 - 1) > 0
+end
+
+# The first n bytes of a list of words, as a text.
+to _fx_cr_text with ws n
+  if _low(0 - 1) < 0
+    return _bytes(ws, n)
+  end
+  set t to mklist(n / 8 + 3)
+  set many to (n + 3) / 4
+  set i to 0
+  while i + 1 < many
+    set t[i / 2] to _or(_low(ws[i]), _shl(ws[i + 1], 32))
+    set i to i + 2
+  end
+  if i < many
+    set t[i / 2] to _low(ws[i])
+  end
+  return _bytes(t, n)
+end
+
+to _fx_cr_zeros with n
+  return _fx_text(_fx_cr_text(mklist(n / 4 + 1), n))
+end
+
+# Bytes at.. of a text, n of them, with zeros after its end.
+to _fx_cr_part with t at n
+  set have to length(_fx_text(t)) - at
+  if have >= n
+    return substr(t, at, n)
+  end
+  if have <= 0
+    return _fx_text(_fx_cr_zeros(n))
+  end
+  return concat(substr(t, at, have), _fx_text(_fx_cr_zeros(n - have)))
+end
+
+# The other order of the four bytes.
+to _fx_cr_swap with x
+  return _or(_and(_rot(x, 8), 16711935), _and(_rot(x, 24), _low(0 - 16711936)))
+end
+
+# n words of a text from `at` on into a list, highest byte first.
+to _fx_cr_load_big with w t at n
+  set mask to _low(0 - 16711936)
+  set i to 0
+  while i < n
+    set x to _word(t, at + i * 4)
+    set w[i] to _or(_and(_rot(x, 8), 16711935), _and(_rot(x, 24), mask))
+    set i to i + 1
+  end
+  return 0
+end
+
+to _fx_cr_load with w t at n
+  set i to 0
+  while i < n
+    set w[i] to _word(t, at + i * 4)
+    set i to i + 1
+  end
+  return 0
+end
+
+# The words of a text, zeros after its end.
+to _fx_cr_words with t
+  set n to length(_fx_text(t))
+  set many to (n + 3) / 4
+  set w to mklist(many + 1)
+  _fx_cr_load(w, t, 0, n / 4)
+  if n % 4 > 0
+    set w[n / 4] to _word(_fx_text(_fx_cr_part(t, n - n % 4, 4)), 0)
+  end
+  return w
+end
+
+# The text of n bytes from words that are written highest byte first.
+to _fx_cr_text_big with ws n
+  set many to (n + 3) / 4
+  set out to mklist(many + 1)
+  set i to 0
+  while i < many
+    set out[i] to _fx_cr_swap(ws[i])
+    set i to i + 1
+  end
+  return _fx_text(_fx_cr_text(out, n))
+end
+
+# Words written in the program as hexadecimal digits.
+to _fx_cr_hexes with t
+  set n to length(_fx_text(t)) / 8
+  set out to mklist(n)
+  set i to 0
+  while i < n
+    set v to 0
+    set j to 0
+    while j < 8
+      set c to ord(t, i * 8 + j)
+      set v to _or(_shl(v, 4), _and(c, 15) + _shr(c, 6) * 9)
+      set j to j + 1
+    end
+    set out[i] to _low(v)
+    set i to i + 1
+  end
+  return out
+end
+
+to _fx_cr_copy with n from_
+  set out to mklist(n)
+  set i to 0
+  while i < n
+    set out[i] to from_[i]
+    set i to i + 1
+  end
+  return out
+end
+
+# 1 when two texts are the same. Takes as long whatever is in them; only the lengths show.
+to _fx_cr_same with a b
+  set n to length(_fx_text(a))
+  if length(_fx_text(b)) is not n
+    return 0
+  end
+  set d to 0
+  set i to 0
+  while i < n
+    set d to _or(d, _xor(ord(a, i), ord(b, i)))
+    set i to i + 1
+  end
+  return _and(_shr(_low(d - 1), 31), 1)
+end
+
+# ── constants ───────────────────────────────────────────────────────────
+
+# The roots of the first primes: what SHA-2 adds in every round …
+to _fx_cr_round_words
+  if _fx_cr_known[0] is 0
+    set _fx_cr_known[0] to _fx_cr_hexes("428a2f98d728ae227137449123ef65cdb5c0fbcfec4d3b2fe9b5dba58189dbbc3956c25bf348b53859f111f1b605d019923f82a4af194f9bab1c5ed5da6d8118d807aa98a303024212835b0145706fbe243185be4ee4b28c550c7dc3d5ffb4e272be5d74f27b896f80deb1fe3b1696b19bdc06a725c71235c19bf174cf692694e49b69c19ef14ad2efbe4786384f25e30fc19dc68b8cd5b5240ca1cc77ac9c652de92c6f592b02754a7484aa6ea6e4835cb0a9dcbd41fbd476f988da831153b5983e5152ee66dfaba831c66d2db43210b00327c898fb213fbf597fc7beef0ee4c6e00bf33da88fc2d5a79147930aa72506ca6351e003826f142929670a0e6e7027b70a8546d22ffc2e1b21385c26c9264d2c6dfc5ac42aed53380d139d95b3df650a73548baf63de766a0abb3c77b2a881c2c92e47edaee692722c851482353ba2bfe8a14cf10364a81a664bbc423001c24b8b70d0f89791c76c51a30654be30d192e819d6ef5218d69906245565a910f40e35855771202a106aa07032bbd1b819a4c116b8d2d0c81e376c085141ab532748774cdf8eeb9934b0bcb5e19b48a8391c0cb3c5c95a634ed8aa4ae3418acb5b9cca4f7763e373682e6ff3d6b2b8a3748f82ee5defb2fc78a5636f43172f6084c87814a1f0ab728cc702081a6439ec90befffa23631e28a4506cebde82bde9bef9a3f7b2c67915c67178f2e372532bca273eceea26619cd186b8c721c0c207eada7dd6cde0eb1ef57d4f7fee6ed17806f067aa72176fba0a637dc5a2c898a6113f9804bef90dae1b710b35131c471b28db77f523047d8432caab7b40c724933c9ebe0a15c9bebc431d67c49c100d4c4cc5d4becb3e42b6597f299cfc657e2a5fcb6fab3ad6faec6c44198c4a475817")
+  end
+  return _fx_cr_known[0]
+end
+
+# … and what it starts from (BLAKE uses the same).
+to _fx_cr_first_words
+  if _fx_cr_known[1] is 0
+    set _fx_cr_known[1] to _fx_cr_hexes("6a09e667f3bcc908bb67ae8584caa73b3c6ef372fe94f82ba54ff53a5f1d36f1510e527fade682d19b05688c2b3e6c1f1f83d9abfb41bd6b5be0cd19137e2179cbbb9d5dc1059ed8629a292a367cd5079159015a3070dd17152fecd8f70e593967332667ffc00b318eb44a8768581511db0c2e0d64f98fa747b5481dbefa4fa4")
+  end
+  return _fx_cr_known[1]
+end
+
+# ── hashing step by step ────────────────────────────────────────────────
+#
+# A hash on its way is a list: 0 its state, 1 room for a block of words, 2 a list with the
+# bytes that do not fill a block yet, 3 bytes so far below 2^29, 4 how often 2^29 on top,
+# 5 bytes in a block, 6 bytes in the result, 7 the function that takes a block
+# (hash, text, at), 8 the one that finishes, 9 1 when the last block is a special one,
+# 10.. its own.
+
+to _fx_cr_new with state block size take finish
+  set h to mklist(20)
+  set h[0] to state
+  set h[1] to mklist(80)
+  set h[2] to [""]
+  set h[5] to block
+  set h[6] to size
+  set h[7] to take
+  set h[8] to finish
+  return h
+end
+
+to _fx_cr_count with h n
+  set c to h[3] + n
+  set h[4] to h[4] + c / 536870912
+  set h[3] to c % 536870912
+  return 0
+end
+
+to _fx_cr_add with h t
+  set take to h[7]
+  set block to h[5]
+  set n to length(_fx_text(t))
+  set at to 0
+  set texts to h[2]
+  set rest to _fx_text(texts[0])
+  set have to length(rest)
+  if have > 0
+    if have + n < block + h[9]
+      set texts[0] to concat(rest, t)
+      return 0
+    end
+    set at to block - have
+    _fx_cr_count(h, block)
+    call take(h, concat(rest, substr(t, 0, at)), 0)
+  end
+  while at + block + h[9] <= n
+    _fx_cr_count(h, block)
+    call take(h, t, at)
+    set at to at + block
+  end
+  set texts[0] to ""
+  if at < n
+    set texts[0] to substr(t, at, n - at)
+  end
+  return 0
+end
+
+# The hash of what was added. `h` cannot be used after this.
+to _fx_cr_end with h
+  set finish to h[8]
+  return _fx_text(call finish(h))
+end
+
+# Another hash that goes on from here on its own. (Room for one step may be shared.)
+to _fx_cr_split with h
+  set g to _fx_cr_copy(20, h)
+  set g[0] to _fx_cr_copy(length(h[0]), h[0])
+  set texts to h[2]
+  set g[2] to [_fx_text(texts[0])]
+  if h[15] is not 0
+    set g[15] to _fx_cr_copy(length(h[15]), h[15])
+  end
+  return g
+end
+
+# The end of MD5, SHA-1 and SHA-2: a one, zeros, and how many bits there were.
+to _fx_cr_pad with h big long
+  set texts to h[2]
+  set rest to _fx_text(texts[0])
+  set n to length(rest)
+  set block to h[5]
+  _fx_cr_count(h, n)
+  set size to block
+  if n + 1 + long > block
+    set size to block * 2
+  end
+  set bits to mklist(3)
+  if big
+    set bits[0] to _fx_cr_swap(h[4])
+    set bits[1] to _fx_cr_swap(_low(h[3] * 8))
+  else
+    set bits[0] to _low(h[3] * 8)
+    set bits[1] to h[4]
+  end
+  set all_ to concat(concat(rest, chr(128)), concat(_fx_text(_fx_cr_zeros(size - n - 9)), _fx_text(_fx_cr_text(bits, 8))))
+  set take to h[7]
+  call take(h, all_, 0)
+  if size > block
+    call take(h, all_, block)
+  end
+  return 0
+end
+
+# ── MD5 and SHA-1: only for old formats, they are broken ────────────────
+
+to _fx_cr_md5_words
+  if _fx_cr_known[2] is 0
+    set _fx_cr_known[2] to _fx_cr_hexes("d76aa478e8c7b756242070dbc1bdceeef57c0faf4787c62aa8304613fd469501698098d88b44f7afffff5bb1895cd7be6b901122fd987193a679438e49b40821f61e2562c040b340265e5a51e9b6c7aad62f105d02441453d8a1e681e7d3fbc821e1cde6c33707d6f4d50d87455a14eda9e3e905fcefa3f8676f02d98d2a4c8afffa39428771f6816d9d6122fde5380ca4beea444bdecfa9f6bb4b60bebfbc70289b7ec6eaa127fad4ef308504881d05d9d4d039e6db99e51fa27cf8c4ac5665f4292244432aff97ab9423a7fc93a039655b59c38f0ccc92ffeff47d85845dd16fa87e4ffe2ce6e0a30143144e0811a1f7537e82bd3af2352ad7d2bbeb86d391")
+  end
+  return _fx_cr_known[2]
+end
+
+to _fx_cr_md5_take with h t at
+  set s to h[0]
+  set w to h[1]
+  set k to _fx_cr_md5_words()
+  _fx_cr_load(w, t, at, 16)
+  set a to s[0]
+  set b to s[1]
+  set c to s[2]
+  set d to s[3]
+  set i to 0
+  while i < 64
+    if i < 16
+      set f to _xor(d, _and(b, _xor(c, d)))
+      set x to _low(a + f + k[i] + w[i])
+      set f to _rot(x, 7)
+      set r to i % 4
+      if r is 1
+        set f to _rot(x, 12)
+      end
+      if r is 2
+        set f to _rot(x, 17)
+      end
+      if r is 3
+        set f to _rot(x, 22)
+      end
+    end
+    if i >= 16 and i < 32
+      set f to _xor(c, _and(d, _xor(b, c)))
+      set x to _low(a + f + k[i] + w[(5 * i + 1) % 16])
+      set f to _rot(x, 5)
+      set r to i % 4
+      if r is 1
+        set f to _rot(x, 9)
+      end
+      if r is 2
+        set f to _rot(x, 14)
+      end
+      if r is 3
+        set f to _rot(x, 20)
+      end
+    end
+    if i >= 32 and i < 48
+      set x to _low(a + _xor(_xor(b, c), d) + k[i] + w[(3 * i + 5) % 16])
+      set f to _rot(x, 4)
+      set r to i % 4
+      if r is 1
+        set f to _rot(x, 11)
+      end
+      if r is 2
+        set f to _rot(x, 16)
+      end
+      if r is 3
+        set f to _rot(x, 23)
+      end
+    end
+    if i >= 48
+      set x to _low(a + _xor(c, _or(b, _low(0 - 1 - d))) + k[i] + w[(7 * i) % 16])
+      set f to _rot(x, 6)
+      set r to i % 4
+      if r is 1
+        set f to _rot(x, 10)
+      end
+      if r is 2
+        set f to _rot(x, 15)
+      end
+      if r is 3
+        set f to _rot(x, 21)
+      end
+    end
+    set a to d
+    set d to c
+    set c to b
+    set b to _low(b + f)
+    set i to i + 1
+  end
+  set s[0] to _low(s[0] + a)
+  set s[1] to _low(s[1] + b)
+  set s[2] to _low(s[2] + c)
+  set s[3] to _low(s[3] + d)
+  return 0
+end
+
+to _fx_cr_md5_end with h
+  _fx_cr_pad(h, 0, 8)
+  return _fx_text(_fx_cr_text(h[0], 16))
+end
+
+to _fx_cr_md5
+  return _fx_cr_new(_fx_cr_hexes("67452301efcdab8998badcfe10325476"), 64, 16, ref _fx_cr_md5_take, ref _fx_cr_md5_end)
+end
+
+to _fx_cr_sha1_take with h t at
+  _fx_cr_load_big(h[1], t, at, 16)
+  return _fx_cr_sha1_block(h[0], h[1], 0)
+end
+
+to _fx_cr_sha1_block with s w k
+  set a to s[0]
+  set b to s[1]
+  set c to s[2]
+  set d to s[3]
+  set e to s[4]
+  set i to 0
+  while i < 80
+    set j to _and(i, 15)
+    if i >= 16
+      set w[j] to _rot(_xor(_xor(w[_and(i + 13, 15)], w[_and(i + 8, 15)]), _xor(w[_and(i + 2, 15)], w[j])), 1)
+    end
+    if i < 20
+      set f to _xor(d, _and(b, _xor(c, d))) + 1518500249
+    else
+      if i < 40
+        set f to _xor(_xor(b, c), d) + 1859775393
+      else
+        if i < 60
+          set f to _or(_and(b, c), _and(d, _or(b, c))) - 1894007588
+        else
+          set f to _xor(_xor(b, c), d) - 899497514
+        end
+      end
+    end
+    set x to _low(_rot(a, 5) + f + e + w[j])
+    set e to d
+    set d to c
+    set c to _rot(b, 30)
+    set b to a
+    set a to x
+    set i to i + 1
+  end
+  set s[0] to _low(s[0] + a)
+  set s[1] to _low(s[1] + b)
+  set s[2] to _low(s[2] + c)
+  set s[3] to _low(s[3] + d)
+  set s[4] to _low(s[4] + e)
+  return 0
+end
+
+to _fx_cr_sha1_end with h
+  _fx_cr_pad(h, 1, 8)
+  return _fx_text(_fx_cr_text_big(h[0], 20))
+end
+
+to _fx_cr_sha1
+  return _fx_cr_new(_fx_cr_hexes("67452301efcdab8998badcfe10325476c3d2e1f0"), 64, 20, ref _fx_cr_sha1_take, ref _fx_cr_sha1_end)
+end
+
+# ── SHA-256 ─────────────────────────────────────────────────────────────
+
+# One block, already in w[0..15] (which it uses up), into the state s.
+to _fx_cr_sha256_block with s w k
+  set a to s[0]
+  set b to s[1]
+  set c to s[2]
+  set d to s[3]
+  set e to s[4]
+  set f to s[5]
+  set g to s[6]
+  set h to s[7]
+  set i to 0
+  while i < 64
+    set j to _and(i, 15)
+    set x to w[j]
+    if i >= 16
+      set y to w[_and(i + 1, 15)]
+      set z to w[_and(i + 14, 15)]
+      set x to _low(x + w[_and(i + 9, 15)] + _xor(_xor(_rot(y, 25), _rot(y, 14)), _shr(y, 3)) + _xor(_xor(_rot(z, 15), _rot(z, 13)), _shr(z, 10)))
+      set w[j] to x
+    end
+    # k holds 64-bit words; the upper halves are SHA-256's
+    set x to h + x + k[i * 2] + _xor(_xor(_rot(e, 26), _rot(e, 21)), _rot(e, 7)) + _xor(g, _and(e, _xor(f, g)))
+    set h to g
+    set g to f
+    set f to e
+    set e to _low(d + x)
+    set d to c
+    set x to _low(x + _xor(_xor(_rot(a, 30), _rot(a, 19)), _rot(a, 10)) + _or(_and(a, b), _and(c, _or(a, b))))
+    set c to b
+    set b to a
+    set a to x
+    set i to i + 1
+  end
+  set s[0] to _low(s[0] + a)
+  set s[1] to _low(s[1] + b)
+  set s[2] to _low(s[2] + c)
+  set s[3] to _low(s[3] + d)
+  set s[4] to _low(s[4] + e)
+  set s[5] to _low(s[5] + f)
+  set s[6] to _low(s[6] + g)
+  set s[7] to _low(s[7] + h)
+  return 0
+end
+
+to _fx_cr_sha256_take with h t at
+  _fx_cr_load_big(h[1], t, at, 16)
+  return _fx_cr_sha256_block(h[0], h[1], _fx_cr_round_words())
+end
+
+to _fx_cr_sha256_end with h
+  _fx_cr_pad(h, 1, 8)
+  return _fx_text(_fx_cr_text_big(h[0], h[6]))
+end
+
+to _fx_cr_sha256
+  set s to mklist(8)
+  set first to _fx_cr_first_words()
+  set i to 0
+  while i < 8
+    set s[i] to first[i * 2]
+    set i to i + 1
+  end
+  return _fx_cr_new(s, 64, 32, ref _fx_cr_sha256_take, ref _fx_cr_sha256_end)
+end
+
+# ── SHA-512 and SHA-384 ─────────────────────────────────────────────────
+#
+# A 64-bit number is two words, the upper one first. Sums are made of 16-bit pieces, so
+# that what goes over the top is seen on every machine.
+
+to _fx_cr_sha512_block with s w k
+  set v to mklist(16)
+  set i to 0
+  while i < 16
+    set v[i] to s[i]
+    set i to i + 1
+  end
+  set i to 0
+  while i < 80
+    set j to _and(i, 15) * 2
+    set xh to w[j]
+    set xl to w[j + 1]
+    if i >= 16
+      set p to _and(i + 1, 15) * 2
+      set yh to w[p]
+      set yl to w[p + 1]
+      set p to _and(i + 14, 15) * 2
+      set zh to w[p]
+      set zl to w[p + 1]
+      set p to _and(i + 9, 15) * 2
+      set qh to _low(_xor(_xor(_or(_shr(yh, 1), _shl(yl, 31)), _or(_shr(yh, 8), _shl(yl, 24))), _shr(yh, 7)))
+      set ql to _low(_xor(_xor(_or(_shr(yl, 1), _shl(yh, 31)), _or(_shr(yl, 8), _shl(yh, 24))), _or(_shr(yl, 7), _shl(yh, 25))))
+      set rh to _low(_xor(_xor(_or(_shr(zh, 19), _shl(zl, 13)), _or(_shr(zl, 29), _shl(zh, 3))), _shr(zh, 6)))
+      set rl to _low(_xor(_xor(_or(_shr(zl, 19), _shl(zh, 13)), _or(_shr(zh, 29), _shl(zl, 3))), _or(_shr(zl, 6), _shl(zh, 26))))
+      set n to w[p + 1]
+      set lo to _and(xl, 65535) + _and(n, 65535) + _and(ql, 65535) + _and(rl, 65535)
+      set hi to _shr(xl, 16) + _shr(n, 16) + _shr(ql, 16) + _shr(rl, 16) + _shr(lo, 16)
+      set xl to _low(_or(_shl(hi, 16), _and(lo, 65535)))
+      set xh to _low(xh + w[p] + qh + rh + _shr(hi, 16))
+      set w[j] to xh
+      set w[j + 1] to xl
+    end
+    # v turns instead of being moved: a is at place 0 - i, and so on
+    set t to 16 - _and(i, 7) * 2
+    set eh to v[_and(t + 8, 15)]
+    set el to v[_and(t + 9, 15)]
+    set fh to v[_and(t + 10, 15)]
+    set fl to v[_and(t + 11, 15)]
+    set gh to v[_and(t + 12, 15)]
+    set gl to v[_and(t + 13, 15)]
+    set n to v[_and(t + 15, 15)]
+    set m to k[i * 2 + 1]
+    set ql to _low(_xor(_xor(_or(_shr(el, 14), _shl(eh, 18)), _or(_shr(el, 18), _shl(eh, 14))), _or(_shr(eh, 9), _shl(el, 23))))
+    set rl to _xor(gl, _and(el, _xor(fl, gl)))
+    set lo to _and(xl, 65535) + _and(n, 65535) + _and(m, 65535) + _and(ql, 65535) + _and(rl, 65535)
+    set hi to _shr(xl, 16) + _shr(n, 16) + _shr(m, 16) + _shr(ql, 16) + _shr(rl, 16) + _shr(lo, 16)
+    set xl to _low(_or(_shl(hi, 16), _and(lo, 65535)))
+    set xh to _low(xh + v[_and(t + 14, 15)] + k[i * 2] + _xor(_xor(_or(_shr(eh, 14), _shl(el, 18)), _or(_shr(eh, 18), _shl(el, 14))), _or(_shr(el, 9), _shl(eh, 23))) + _xor(gh, _and(eh, _xor(fh, gh))) + _shr(hi, 16))
+    # e = d + x
+    set n to v[_and(t + 7, 15)]
+    set lo to _and(xl, 65535) + _and(n, 65535)
+    set hi to _shr(xl, 16) + _shr(n, 16) + _shr(lo, 16)
+    set v[_and(t + 7, 15)] to _low(_or(_shl(hi, 16), _and(lo, 65535)))
+    set v[_and(t + 6, 15)] to _low(v[_and(t + 6, 15)] + xh + _shr(hi, 16))
+    # a = x + the rest
+    set eh to v[_and(t, 15)]
+    set el to v[_and(t + 1, 15)]
+    set fh to v[_and(t + 2, 15)]
+    set fl to v[_and(t + 3, 15)]
+    set gh to v[_and(t + 4, 15)]
+    set gl to v[_and(t + 5, 15)]
+    set ql to _low(_xor(_xor(_or(_shr(el, 28), _shl(eh, 4)), _or(_shr(eh, 2), _shl(el, 30))), _or(_shr(eh, 7), _shl(el, 25))))
+    set rl to _or(_and(el, fl), _and(gl, _or(el, fl)))
+    set lo to _and(xl, 65535) + _and(ql, 65535) + _and(rl, 65535)
+    set hi to _shr(xl, 16) + _shr(ql, 16) + _shr(rl, 16) + _shr(lo, 16)
+    set v[_and(t + 15, 15)] to _low(_or(_shl(hi, 16), _and(lo, 65535)))
+    set v[_and(t + 14, 15)] to _low(xh + _xor(_xor(_or(_shr(eh, 28), _shl(el, 4)), _or(_shr(el, 2), _shl(eh, 30))), _or(_shr(el, 7), _shl(eh, 25))) + _or(_and(eh, fh), _and(gh, _or(eh, fh))) + _shr(hi, 16))
+    set i to i + 1
+  end
+  set i to 0
+  while i < 16
+    set lo to _and(s[i + 1], 65535) + _and(v[i + 1], 65535)
+    set hi to _shr(s[i + 1], 16) + _shr(v[i + 1], 16) + _shr(lo, 16)
+    set s[i + 1] to _low(_or(_shl(hi, 16), _and(lo, 65535)))
+    set s[i] to _low(s[i] + v[i] + _shr(hi, 16))
+    set i to i + 2
+  end
+  return 0
+end
+
+to _fx_cr_sha512_take with h t at
+  _fx_cr_load_big(h[1], t, at, 32)
+  return _fx_cr_sha512_block(h[0], h[1], _fx_cr_round_words())
+end
+
+to _fx_cr_sha512_end with h
+  _fx_cr_pad(h, 1, 16)
+  return _fx_text(_fx_cr_text_big(h[0], h[6]))
+end
+
+to _fx_cr_sha512_from with place size
+  set s to mklist(16)
+  set first to _fx_cr_first_words()
+  set i to 0
+  while i < 16
+    set s[i] to first[place + i]
+    set i to i + 1
+  end
+  return _fx_cr_new(s, 128, size, ref _fx_cr_sha512_take, ref _fx_cr_sha512_end)
+end
+
+to _fx_cr_sha512
+  return _fx_cr_sha512_from(0, 64)
+end
+
+to _fx_cr_sha384
+  return _fx_cr_sha512_from(16, 48)
+end
+
+# ── SHA-3 and SHAKE ─────────────────────────────────────────────────────
+
+to _fx_cr_sha3_words
+  if _fx_cr_known[3] is 0
+    set _fx_cr_known[3] to _fx_cr_hexes("00000000000000010000000000008082800000000000808a8000000080008000000000000000808b000000008000000180000000800080818000000000008009000000000000008a00000000000000880000000080008009000000008000000a000000008000808b800000000000008b8000000000008089800000000000800380000000000080028000000000000080000000000000800a800000008000000a8000000080008081800000000000808000000000800000018000000080008008")
+  end
+  return _fx_cr_known[3]
+end
+
+# The state is 25 numbers of 64 bits, two words each, here the lower word first.
+to _fx_cr_keccak with s c b k
+  set round_ to 0
+  while round_ < 24
+    set i to 0
+    while i < 10
+      set c[i] to _xor(_xor(_xor(s[i], s[i + 10]), _xor(s[i + 20], s[i + 30])), s[i + 40])
+      set i to i + 1
+    end
+    set x to 0
+    while x < 5
+      set p to (x + 4) % 5 * 2
+      set q to (x + 1) % 5 * 2
+      set lo to c[q]
+      set hi to c[q + 1]
+      set dl to _xor(c[p], _low(_or(_shl(lo, 1), _shr(hi, 31))))
+      set dh to _xor(c[p + 1], _low(_or(_shl(hi, 1), _shr(lo, 31))))
+      set i to x * 2
+      while i < 50
+        set s[i] to _xor(s[i], dl)
+        set s[i + 1] to _xor(s[i + 1], dh)
+        set i to i + 10
+      end
+      set x to x + 1
+    end
+    # turned and moved to their new places
+    set b[0] to s[0]
+    set b[1] to s[1]
+    set b[20] to _low(_or(_shl(s[2], 1), _shr(s[3], 31)))
+    set b[21] to _low(_or(_shl(s[3], 1), _shr(s[2], 31)))
+    set b[14] to _low(_or(_shl(s[20], 3), _shr(s[21], 29)))
+    set b[15] to _low(_or(_shl(s[21], 3), _shr(s[20], 29)))
+    set b[22] to _low(_or(_shl(s[14], 6), _shr(s[15], 26)))
+    set b[23] to _low(_or(_shl(s[15], 6), _shr(s[14], 26)))
+    set b[34] to _low(_or(_shl(s[22], 10), _shr(s[23], 22)))
+    set b[35] to _low(_or(_shl(s[23], 10), _shr(s[22], 22)))
+    set b[36] to _low(_or(_shl(s[34], 15), _shr(s[35], 17)))
+    set b[37] to _low(_or(_shl(s[35], 15), _shr(s[34], 17)))
+    set b[6] to _low(_or(_shl(s[36], 21), _shr(s[37], 11)))
+    set b[7] to _low(_or(_shl(s[37], 21), _shr(s[36], 11)))
+    set b[10] to _low(_or(_shl(s[6], 28), _shr(s[7], 4)))
+    set b[11] to _low(_or(_shl(s[7], 28), _shr(s[6], 4)))
+    set b[32] to _low(_or(_shl(s[11], 4), _shr(s[10], 28)))
+    set b[33] to _low(_or(_shl(s[10], 4), _shr(s[11], 28)))
+    set b[16] to _low(_or(_shl(s[33], 13), _shr(s[32], 19)))
+    set b[17] to _low(_or(_shl(s[32], 13), _shr(s[33], 19)))
+    set b[42] to _low(_or(_shl(s[17], 23), _shr(s[16], 9)))
+    set b[43] to _low(_or(_shl(s[16], 23), _shr(s[17], 9)))
+    set b[48] to _low(_or(_shl(s[42], 2), _shr(s[43], 30)))
+    set b[49] to _low(_or(_shl(s[43], 2), _shr(s[42], 30)))
+    set b[8] to _low(_or(_shl(s[48], 14), _shr(s[49], 18)))
+    set b[9] to _low(_or(_shl(s[49], 14), _shr(s[48], 18)))
+    set b[30] to _low(_or(_shl(s[8], 27), _shr(s[9], 5)))
+    set b[31] to _low(_or(_shl(s[9], 27), _shr(s[8], 5)))
+    set b[46] to _low(_or(_shl(s[31], 9), _shr(s[30], 23)))
+    set b[47] to _low(_or(_shl(s[30], 9), _shr(s[31], 23)))
+    set b[38] to _low(_or(_shl(s[47], 24), _shr(s[46], 8)))
+    set b[39] to _low(_or(_shl(s[46], 24), _shr(s[47], 8)))
+    set b[26] to _low(_or(_shl(s[38], 8), _shr(s[39], 24)))
+    set b[27] to _low(_or(_shl(s[39], 8), _shr(s[38], 24)))
+    set b[24] to _low(_or(_shl(s[26], 25), _shr(s[27], 7)))
+    set b[25] to _low(_or(_shl(s[27], 25), _shr(s[26], 7)))
+    set b[4] to _low(_or(_shl(s[25], 11), _shr(s[24], 21)))
+    set b[5] to _low(_or(_shl(s[24], 11), _shr(s[25], 21)))
+    set b[40] to _low(_or(_shl(s[5], 30), _shr(s[4], 2)))
+    set b[41] to _low(_or(_shl(s[4], 30), _shr(s[5], 2)))
+    set b[28] to _low(_or(_shl(s[40], 18), _shr(s[41], 14)))
+    set b[29] to _low(_or(_shl(s[41], 18), _shr(s[40], 14)))
+    set b[44] to _low(_or(_shl(s[29], 7), _shr(s[28], 25)))
+    set b[45] to _low(_or(_shl(s[28], 7), _shr(s[29], 25)))
+    set b[18] to _low(_or(_shl(s[45], 29), _shr(s[44], 3)))
+    set b[19] to _low(_or(_shl(s[44], 29), _shr(s[45], 3)))
+    set b[12] to _low(_or(_shl(s[18], 20), _shr(s[19], 12)))
+    set b[13] to _low(_or(_shl(s[19], 20), _shr(s[18], 12)))
+    set b[2] to _low(_or(_shl(s[13], 12), _shr(s[12], 20)))
+    set b[3] to _low(_or(_shl(s[12], 12), _shr(s[13], 20)))
+    set i to 0
+    while i < 50
+      set x to 0
+      while x < 10
+        set p to i + (x + 2) % 10
+        set q to i + (x + 4) % 10
+        set s[i + x] to _xor(b[i + x], _and(_xor(b[p], _low(0 - 1)), b[q]))
+        set x to x + 1
+      end
+      set i to i + 10
+    end
+    set s[0] to _xor(s[0], k[round_ * 2 + 1])
+    set s[1] to _xor(s[1], k[round_ * 2])
+    set round_ to round_ + 1
+  end
+  return 0
+end
+
+to _fx_cr_sha3_take with h t at
+  set s to h[0]
+  set n to h[5] / 4
+  set i to 0
+  while i < n
+    set s[i] to _xor(s[i], _word(t, at + i * 4))
+    set i to i + 1
+  end
+  return _fx_cr_keccak(s, h[1], h[12], _fx_cr_sha3_words())
+end
+
+to _fx_cr_sha3_end with h
+  set block to h[5]
+  set s to h[0]
+  set texts to h[2]
+  set rest to _fx_text(texts[0])
+  set n to length(rest)
+  set last to _fx_text(_fx_cr_part(concat(rest, chr(h[13])), 0, block))
+  # the last bit of the block
+  set s[block / 4 - 1] to _xor(s[block / 4 - 1], _low(0 - 2147483647 - 1))
+  _fx_cr_sha3_take(h, last, 0)
+  # SHAKE gives as much as is asked for
+  set size to h[6]
+  set out to mklist(size / 4 + 2)
+  set i to 0
+  while i * 4 < size
+    set j to i % (block / 4)
+    if i > 0 and j is 0
+      _fx_cr_keccak(s, h[1], h[12], _fx_cr_sha3_words())
+    end
+    set out[i] to s[j]
+    set i to i + 1
+  end
+  return _fx_text(_fx_cr_text(out, size))
+end
+
+# `mark` is 6 for SHA-3 and 31 for SHAKE.
+to _fx_cr_sha3 with block size mark
+  set h to _fx_cr_new(mklist(50), block, size, ref _fx_cr_sha3_take, ref _fx_cr_sha3_end)
+  set h[12] to mklist(50)
+  set h[13] to mark
+  return h
+end
+
+to _fx_cr_sha3_224
+  return _fx_cr_sha3(144, 28, 6)
+end
+
+to _fx_cr_sha3_256
+  return _fx_cr_sha3(136, 32, 6)
+end
+
+to _fx_cr_sha3_384
+  return _fx_cr_sha3(104, 48, 6)
+end
+
+to _fx_cr_sha3_512
+  return _fx_cr_sha3(72, 64, 6)
+end
+
+# ── BLAKE2 and BLAKE3 ───────────────────────────────────────────────────
+
+# Which word of the block each half step takes, one digit each: ten rows of 16 for
+# BLAKE2, then seven for BLAKE3.
+to _fx_cr_blake_order
+  if _fx_cr_known[4] is 0
+    set t to "0123456789abcdefea489fd61c02b753b8c052fdae3671947931dcbe265a40f8905724afe1bc683d2c6a0b834d75fe19c51fed4a0763928bdb7ec13950f4862a6fe9b308c2d714a5a2847615fb9e3cd00123456789abcdef263a704d1bc59ef834acd27e6590bf81a7c9e3df40b25816cd9bfae8725301649eb58cf1d30a2647bf501986ea2c347d"
+    set n to length(t)
+    set out to mklist(n)
+    set i to 0
+    while i < n
+      set c to ord(t, i)
+      set out[i] to _and(c, 15) + _shr(c, 6) * 9
+      set i to i + 1
+    end
+    set _fx_cr_known[4] to out
+  end
+  return _fx_cr_known[4]
+end
+
+to _fx_cr_blake_step with v a b c d x y
+  set p to _low(v[a] + v[b] + x)
+  set s to _rot(_xor(v[d], p), 16)
+  set r to _low(v[c] + s)
+  set q to _rot(_xor(v[b], r), 20)
+  set p to _low(p + q + y)
+  set s to _rot(_xor(s, p), 24)
+  set r to _low(r + s)
+  set v[a] to p
+  set v[b] to _rot(_xor(q, r), 25)
+  set v[c] to r
+  set v[d] to s
+  return 0
+end
+
+# `many` rounds over the 16 words in v, with the block w; the order starts at `from_`.
+to _fx_cr_blake_rounds with v w order from_ many
+  set i to from_
+  set last to from_ + many * 16
+  while i < last
+    _fx_cr_blake_step(v, 0, 4, 8, 12, w[order[i]], w[order[i + 1]])
+    _fx_cr_blake_step(v, 1, 5, 9, 13, w[order[i + 2]], w[order[i + 3]])
+    _fx_cr_blake_step(v, 2, 6, 10, 14, w[order[i + 4]], w[order[i + 5]])
+    _fx_cr_blake_step(v, 3, 7, 11, 15, w[order[i + 6]], w[order[i + 7]])
+    _fx_cr_blake_step(v, 0, 5, 10, 15, w[order[i + 8]], w[order[i + 9]])
+    _fx_cr_blake_step(v, 1, 6, 11, 12, w[order[i + 10]], w[order[i + 11]])
+    _fx_cr_blake_step(v, 2, 7, 8, 13, w[order[i + 12]], w[order[i + 13]])
+    _fx_cr_blake_step(v, 3, 4, 9, 14, w[order[i + 14]], w[order[i + 15]])
+    set i to i + 16
+  end
+  return 0
+end
+
+to _fx_cr_blake2s_block with h last
+  set s to h[0]
+  set v to h[10]
+  set first to _fx_cr_first_words()
+  set i to 0
+  while i < 8
+    set v[i] to s[i]
+    set v[i + 8] to first[i * 2]
+    set i to i + 1
+  end
+  set v[12] to _xor(v[12], _low(h[3] + _shl(h[4], 29)))
+  set v[13] to _xor(v[13], _shr(h[4], 3))
+  set v[14] to _xor(v[14], _low(0 - last))
+  _fx_cr_blake_rounds(v, h[1], _fx_cr_blake_order(), 0, 10)
+  set i to 0
+  while i < 8
+    set s[i] to _xor(s[i], _xor(v[i], v[i + 8]))
+    set i to i + 1
+  end
+  return 0
+end
+
+to _fx_cr_blake2s_take with h t at
+  _fx_cr_load(h[1], t, at, 16)
+  return _fx_cr_blake2s_block(h, 0)
+end
+
+to _fx_cr_blake2s_end with h
+  set texts to h[2]
+  set rest to _fx_text(texts[0])
+  _fx_cr_count(h, length(rest))
+  _fx_cr_load(h[1], _fx_text(_fx_cr_part(rest, 0, 64)), 0, 16)
+  _fx_cr_blake2s_block(h, 1)
+  return _fx_text(_fx_cr_text(h[0], h[6]))
+end
+
+# With a key of up to 32 bytes, or "".
+to _fx_cr_blake2s_with with size key
+  set s to mklist(8)
+  set first to _fx_cr_first_words()
+  set i to 0
+  while i < 8
+    set s[i] to first[i * 2]
+    set i to i + 1
+  end
+  set n to length(_fx_text(key))
+  set s[0] to _xor(s[0], 16842752 + n * 256 + size)
+  set h to _fx_cr_new(s, 64, size, ref _fx_cr_blake2s_take, ref _fx_cr_blake2s_end)
+  set h[9] to 1
+  set h[10] to mklist(16)
+  if n > 0
+    _fx_cr_add(h, _fx_text(_fx_cr_part(key, 0, 64)))
+  end
+  return h
+end
+
+to _fx_cr_blake2s
+  return _fx_cr_blake2s_with(32, "")
+end
+
+# The same step for numbers of two words, the lower one first; x and y are places in w.
+to _fx_cr_blake_step2 with v a b c d w x y
+  set bl to v[b]
+  set bh to v[b + 1]
+  set n to w[x]
+  set al to v[a]
+  set lo to _and(al, 65535) + _and(bl, 65535) + _and(n, 65535)
+  set hi to _shr(al, 16) + _shr(bl, 16) + _shr(n, 16) + _shr(lo, 16)
+  set al to _low(_or(_shl(hi, 16), _and(lo, 65535)))
+  set ah to _low(v[a + 1] + bh + w[x + 1] + _shr(hi, 16))
+  set dh to _xor(v[d], al)
+  set dl to _xor(v[d + 1], ah)
+  set cl to v[c]
+  set lo to _and(cl, 65535) + _and(dl, 65535)
+  set hi to _shr(cl, 16) + _shr(dl, 16) + _shr(lo, 16)
+  set cl to _low(_or(_shl(hi, 16), _and(lo, 65535)))
+  set ch to _low(v[c + 1] + dh + _shr(hi, 16))
+  set p to _xor(bl, cl)
+  set q to _xor(bh, ch)
+  set bl to _low(_or(_shr(p, 24), _shl(q, 8)))
+  set bh to _low(_or(_shr(q, 24), _shl(p, 8)))
+  set n to w[y]
+  set lo to _and(al, 65535) + _and(bl, 65535) + _and(n, 65535)
+  set hi to _shr(al, 16) + _shr(bl, 16) + _shr(n, 16) + _shr(lo, 16)
+  set al to _low(_or(_shl(hi, 16), _and(lo, 65535)))
+  set ah to _low(ah + bh + w[y + 1] + _shr(hi, 16))
+  set p to _xor(dl, al)
+  set q to _xor(dh, ah)
+  set dl to _low(_or(_shr(p, 16), _shl(q, 16)))
+  set dh to _low(_or(_shr(q, 16), _shl(p, 16)))
+  set lo to _and(cl, 65535) + _and(dl, 65535)
+  set hi to _shr(cl, 16) + _shr(dl, 16) + _shr(lo, 16)
+  set cl to _low(_or(_shl(hi, 16), _and(lo, 65535)))
+  set ch to _low(ch + dh + _shr(hi, 16))
+  set p to _xor(bl, cl)
+  set q to _xor(bh, ch)
+  set v[b] to _low(_or(_shl(p, 1), _shr(q, 31)))
+  set v[b + 1] to _low(_or(_shl(q, 1), _shr(p, 31)))
+  set v[a] to al
+  set v[a + 1] to ah
+  set v[c] to cl
+  set v[c + 1] to ch
+  set v[d] to dl
+  set v[d + 1] to dh
+  return 0
+end
+
+to _fx_cr_blake2b_block with h last
+  set s to h[0]
+  set w to h[1]
+  set v to h[10]
+  set order to _fx_cr_blake_order()
+  set first to _fx_cr_first_words()
+  set i to 0
+  while i < 16
+    set v[i] to s[i]
+    set v[i + 16] to first[_xor(i, 1)]
+    set i to i + 1
+  end
+  set v[24] to _xor(v[24], _low(h[3] + _shl(h[4], 29)))
+  set v[25] to _xor(v[25], _shr(h[4], 3))
+  set v[28] to _xor(v[28], _low(0 - last))
+  set v[29] to _xor(v[29], _low(0 - last))
+  set round_ to 0
+  while round_ < 12
+    set i to round_ % 10 * 16
+    _fx_cr_blake_step2(v, 0, 8, 16, 24, w, order[i] * 2, order[i + 1] * 2)
+    _fx_cr_blake_step2(v, 2, 10, 18, 26, w, order[i + 2] * 2, order[i + 3] * 2)
+    _fx_cr_blake_step2(v, 4, 12, 20, 28, w, order[i + 4] * 2, order[i + 5] * 2)
+    _fx_cr_blake_step2(v, 6, 14, 22, 30, w, order[i + 6] * 2, order[i + 7] * 2)
+    _fx_cr_blake_step2(v, 0, 10, 20, 30, w, order[i + 8] * 2, order[i + 9] * 2)
+    _fx_cr_blake_step2(v, 2, 12, 22, 24, w, order[i + 10] * 2, order[i + 11] * 2)
+    _fx_cr_blake_step2(v, 4, 14, 16, 26, w, order[i + 12] * 2, order[i + 13] * 2)
+    _fx_cr_blake_step2(v, 6, 8, 18, 28, w, order[i + 14] * 2, order[i + 15] * 2)
+    set round_ to round_ + 1
+  end
+  set i to 0
+  while i < 16
+    set s[i] to _xor(s[i], _xor(v[i], v[i + 16]))
+    set i to i + 1
+  end
+  return 0
+end
+
+to _fx_cr_blake2b_take with h t at
+  _fx_cr_load(h[1], t, at, 32)
+  return _fx_cr_blake2b_block(h, 0)
+end
+
+to _fx_cr_blake2b_end with h
+  set texts to h[2]
+  set rest to _fx_text(texts[0])
+  _fx_cr_count(h, length(rest))
+  _fx_cr_load(h[1], _fx_text(_fx_cr_part(rest, 0, 128)), 0, 32)
+  _fx_cr_blake2b_block(h, 1)
+  return _fx_text(_fx_cr_text(h[0], h[6]))
+end
+
+# With a key of up to 64 bytes, or "".
+to _fx_cr_blake2b_with with size key
+  set s to mklist(16)
+  set first to _fx_cr_first_words()
+  set i to 0
+  while i < 16
+    set s[i] to first[_xor(i, 1)]
+    set i to i + 1
+  end
+  set n to length(_fx_text(key))
+  set s[0] to _xor(s[0], 16842752 + n * 256 + size)
+  set h to _fx_cr_new(s, 128, size, ref _fx_cr_blake2b_take, ref _fx_cr_blake2b_end)
+  set h[9] to 1
+  set h[10] to mklist(32)
+  if n > 0
+    _fx_cr_add(h, _fx_text(_fx_cr_part(key, 0, 128)))
+  end
+  return h
+end
+
+to _fx_cr_blake2b
+  return _fx_cr_blake2b_with(64, "")
+end
+
+# BLAKE3. In the hash: 0 the piece of 1024 bytes on its way, 10 room for 16 words,
+# 11 what every piece starts from, 12 the marks for all steps, 13 blocks so far in this
+# piece, 14 pieces so far, 15 finished subtrees (8 words each), 16 how many.
+# One step: 16 words in v, of which the first 8 go on.
+to _fx_cr_blake3_step with v s w count size marks
+  set first to _fx_cr_first_words()
+  set i to 0
+  while i < 8
+    set v[i] to s[i]
+    set i to i + 1
+  end
+  set v[8] to first[0]
+  set v[9] to first[2]
+  set v[10] to first[4]
+  set v[11] to first[6]
+  set v[12] to count
+  set v[13] to 0
+  set v[14] to size
+  set v[15] to marks
+  _fx_cr_blake_rounds(v, w, _fx_cr_blake_order(), 160, 7)
+  set i to 0
+  while i < 8
+    set v[i] to _xor(v[i], v[i + 8])
+    set i to i + 1
+  end
+  return 0
+end
+
+# Puts the two newest subtrees side by side into w.
+to _fx_cr_blake3_pair with h s w
+  set trees to h[15]
+  set n to (h[16] - 1) * 8
+  set i to 0
+  while i < 8
+    set w[i] to trees[n + i]
+    set w[i + 8] to s[i]
+    set i to i + 1
+  end
+  set h[16] to h[16] - 1
+  return 0
+end
+
+to _fx_cr_blake3_take with h t at
+  set s to h[0]
+  set w to h[1]
+  set v to h[10]
+  _fx_cr_load(w, t, at, 16)
+  set marks to h[12]
+  if h[13] is 0
+    set marks to marks + 1
+  end
+  if h[13] is 15
+    set marks to marks + 2
+  end
+  _fx_cr_blake3_step(v, s, w, h[14], 64, marks)
+  set i to 0
+  while i < 8
+    set s[i] to v[i]
+    set i to i + 1
+  end
+  set h[13] to h[13] + 1
+  if h[13] is 16
+    set h[14] to h[14] + 1
+    set n to h[14]
+    while n % 2 is 0
+      _fx_cr_blake3_pair(h, s, w)
+      _fx_cr_blake3_step(v, h[11], w, 0, 64, h[12] + 4)
+      set i to 0
+      while i < 8
+        set s[i] to v[i]
+        set i to i + 1
+      end
+      set n to n / 2
+    end
+    set trees to h[15]
+    set start_ to h[11]
+    set n to h[16] * 8
+    set i to 0
+    while i < 8
+      set trees[n + i] to s[i]
+      set s[i] to start_[i]
+      set i to i + 1
+    end
+    set h[16] to h[16] + 1
+    set h[13] to 0
+  end
+  return 0
+end
+
+to _fx_cr_blake3_end with h
+  set s to h[0]
+  set w to h[1]
+  set v to h[10]
+  set texts to h[2]
+  set rest to _fx_text(texts[0])
+  set size to length(rest)
+  _fx_cr_load(w, _fx_text(_fx_cr_part(rest, 0, 64)), 0, 16)
+  set marks to h[12] + 2
+  if h[13] is 0
+    set marks to marks + 1
+  end
+  set count to h[14]
+  while h[16] > 0
+    _fx_cr_blake3_step(v, s, w, count, size, marks)
+    _fx_cr_blake3_pair(h, v, w)
+    set s to h[11]
+    set count to 0
+    set size to 64
+    set marks to h[12] + 4
+  end
+  # the last step gives as much as is asked for
+  set many to h[6]
+  set out to mklist(many / 4 + 17)
+  set at to 0
+  set count to 0
+  while at * 4 < many
+    _fx_cr_blake3_step(v, s, w, count, size, marks + 8)
+    set i to 0
+    while i < 8
+      set out[at + i] to v[i]
+      set out[at + i + 8] to _xor(v[i + 8], s[i])
+      set i to i + 1
+    end
+    set at to at + 16
+    set count to count + 1
+  end
+  return _fx_text(_fx_cr_text(out, many))
+end
+
+# From eight words of a key and marks: 0, 16 with a key, 32 and 64 to derive keys.
+to _fx_cr_blake3_with with size key marks
+  set h to _fx_cr_new(_fx_cr_copy(8, key), 64, size, ref _fx_cr_blake3_take, ref _fx_cr_blake3_end)
+  set h[9] to 1
+  set h[10] to mklist(16)
+  set h[11] to key
+  set h[12] to marks
+  set h[15] to mklist(440)
+  return h
+end
+
+to _fx_cr_blake3_plain with size marks
+  set s to mklist(8)
+  set first to _fx_cr_first_words()
+  set i to 0
+  while i < 8
+    set s[i] to first[i * 2]
+    set i to i + 1
+  end
+  return _fx_cr_blake3_with(size, s, marks)
+end
+
+to _fx_cr_blake3
+  return _fx_cr_blake3_plain(32, 0)
+end
+
+# A key made from another one, for one purpose.
+to _fx_cr_blake3_derive with purpose secret size
+  set h to _fx_cr_blake3_plain(32, 32)
+  _fx_cr_add(h, purpose)
+  set h to _fx_cr_blake3_with(size, _fx_cr_words(_fx_text(_fx_cr_end(h))), 64)
+  _fx_cr_add(h, secret)
+  return _fx_text(_fx_cr_end(h))
+end
+
+# ── what is built on hashes ─────────────────────────────────────────────
+#
+# `start` is a function that begins a hash, such as `ref _fx_cr_sha256`.
+
+to _fx_cr_once with start t
+  set h to call start()
+  _fx_cr_add(h, t)
+  return _fx_text(_fx_cr_end(h))
+end
+
+# The key in a whole block, every byte changed by `with_`.
+to _fx_cr_mac_block with key block with_
+  set w to _fx_cr_words(_fx_text(_fx_cr_part(key, 0, block)))
+  set i to 0
+  while i < block / 4
+    set w[i] to _xor(w[i], with_)
+    set i to i + 1
+  end
+  return _fx_text(_fx_cr_text(w, block))
+end
+
+# HMAC: a list of the inner and the outer hash. Texts are added to the inner one.
+to _fx_cr_mac with start key
+  set inner to call start()
+  set outer to call start()
+  set block to inner[5]
+  set k to _fx_text(key)
+  if length(k) > block
+    set k to _fx_text(_fx_cr_once(start, key))
+  end
+  _fx_cr_add(inner, _fx_text(_fx_cr_mac_block(k, block, 909522486)))
+  _fx_cr_add(outer, _fx_text(_fx_cr_mac_block(k, block, 1549556828)))
+  return [inner, outer]
+end
+
+to _fx_cr_mac_end with m
+  _fx_cr_add(m[1], _fx_text(_fx_cr_end(m[0])))
+  return _fx_text(_fx_cr_end(m[1]))
+end
+
+to _fx_cr_hmac with start key t
+  set m to _fx_cr_mac(start, key)
+  _fx_cr_add(m[0], t)
+  return _fx_text(_fx_cr_mac_end(m))
+end
+
+# HKDF: `size` bytes (at most 255 hashes) for `info` from a secret.
+to _fx_cr_hkdf with start secret salt info size
+  set key to _fx_text(_fx_cr_hmac(start, salt, secret))
+  set out to ""
+  set last to ""
+  set i to 1
+  while length(out) < size
+    set last to _fx_text(_fx_cr_hmac(start, key, concat(concat(last, info), chr(i))))
+    set out to concat(out, last)
+    set i to i + 1
+  end
+  return substr(out, 0, size)
+end
+
+# PBKDF2. `step` is the function for one block of words: ref _fx_cr_sha256_block …
+to _fx_cr_pbkdf2 with start step password salt rounds size
+  set h to call start()
+  set words to h[5] / 4
+  set many to h[6] / 4
+  set n to length(h[0])
+  set k to _fx_cr_round_words()
+  set m to _fx_cr_mac(start, password)
+  # the states after the key
+  set a to m[0]
+  set b to m[1]
+  set inner to a[0]
+  set outer to b[0]
+  set w to mklist(words)
+  set s to mklist(n)
+  set out to mklist(size / 4 + many + 1)
+  set done to 0
+  set part to 1
+  while done * 4 < size
+    set m to _fx_cr_mac(start, password)
+    _fx_cr_add(m[0], salt)
+    _fx_cr_add(m[0], _fx_text(_fx_cr_text([_fx_cr_swap(part)], 4)))
+    set u to _fx_cr_words(_fx_text(_fx_cr_mac_end(m)))
+    set i to 0
+    while i < many
+      set u[i] to _fx_cr_swap(u[i])
+      set out[done + i] to u[i]
+      set i to i + 1
+    end
+    set round_ to 1
+    while round_ < rounds
+      set turn to 0
+      set from_ to inner
+      while turn < 2
+        set i to 0
+        while i < many
+          set w[i] to u[i]
+          set i to i + 1
+        end
+        set w[many] to _low(0 - 2147483647 - 1)
+        set i to many + 1
+        while i < words
+          set w[i] to 0
+          set i to i + 1
+        end
+        set w[words - 1] to (words + many) * 32
+        set i to 0
+        while i < n
+          set s[i] to from_[i]
+          set i to i + 1
+        end
+        call step(s, w, k)
+        set i to 0
+        while i < many
+          set u[i] to s[i]
+          set i to i + 1
+        end
+        set from_ to outer
+        set turn to turn + 1
+      end
+      set i to 0
+      while i < many
+        set out[done + i] to _xor(out[done + i], u[i])
+        set i to i + 1
+      end
+      set round_ to round_ + 1
+    end
+    set done to done + many
+    set part to part + 1
+  end
+  return _fx_text(_fx_cr_text_big(out, size))
+end
+
+# ── SipHash-2-4 ─────────────────────────────────────────────────────────
+
+# a = a + b, b = b turned left by n, exchanged with a: places of the lower words.
+to _fx_cr_sip_step with v a b n turn_a
+  set al to v[a]
+  set bl to v[b]
+  set bh to v[b + 1]
+  set lo to _and(al, 65535) + _and(bl, 65535)
+  set hi to _shr(al, 16) + _shr(bl, 16) + _shr(lo, 16)
+  set al to _low(_or(_shl(hi, 16), _and(lo, 65535)))
+  set ah to _low(v[a + 1] + bh + _shr(hi, 16))
+  if n is 13
+    set lo to _low(_or(_shl(bl, 13), _shr(bh, 19)))
+    set hi to _low(_or(_shl(bh, 13), _shr(bl, 19)))
+  end
+  if n is 16
+    set lo to _low(_or(_shl(bl, 16), _shr(bh, 16)))
+    set hi to _low(_or(_shl(bh, 16), _shr(bl, 16)))
+  end
+  if n is 21
+    set lo to _low(_or(_shl(bl, 21), _shr(bh, 11)))
+    set hi to _low(_or(_shl(bh, 21), _shr(bl, 11)))
+  end
+  if n is 17
+    set lo to _low(_or(_shl(bl, 17), _shr(bh, 15)))
+    set hi to _low(_or(_shl(bh, 17), _shr(bl, 15)))
+  end
+  set v[b] to _xor(lo, al)
+  set v[b + 1] to _xor(hi, ah)
+  if turn_a
+    set v[a] to ah
+    set v[a + 1] to al
+  else
+    set v[a] to al
+    set v[a + 1] to ah
+  end
+  return 0
+end
+
+to _fx_cr_sip_rounds with v many
+  while many > 0
+    _fx_cr_sip_step(v, 0, 2, 13, 1)
+    _fx_cr_sip_step(v, 4, 6, 16, 0)
+    _fx_cr_sip_step(v, 0, 6, 21, 0)
+    _fx_cr_sip_step(v, 4, 2, 17, 1)
+    set many to many - 1
+  end
+  return 0
+end
+
+# Eight bytes, from a key of 16.
+to _fx_cr_siphash with key t
+  set k to _fx_cr_words(key)
+  set v to _fx_cr_hexes("70736575736f6d656e646f6d646f72616e6572616c7967657974657374656462")
+  set i to 0
+  while i < 8
+    set v[i] to _xor(v[i], k[i % 4])
+    set i to i + 1
+  end
+  set n to length(_fx_text(t))
+  set last to concat(_fx_text(_fx_cr_part(t, n - n % 8, 7)), chr(n % 256))
+  set i to 0
+  while i <= n / 8
+    if i < n / 8
+      set lo to _word(t, i * 8)
+      set hi to _word(t, i * 8 + 4)
+    else
+      set lo to _word(last, 0)
+      set hi to _word(last, 4)
+    end
+    set v[6] to _xor(v[6], lo)
+    set v[7] to _xor(v[7], hi)
+    _fx_cr_sip_rounds(v, 2)
+    set v[0] to _xor(v[0], lo)
+    set v[1] to _xor(v[1], hi)
+    set i to i + 1
+  end
+  set v[4] to _xor(v[4], 255)
+  _fx_cr_sip_rounds(v, 4)
+  return _fx_text(_fx_cr_text([_xor(_xor(v[0], v[2]), _xor(v[4], v[6])), _xor(_xor(v[1], v[3]), _xor(v[5], v[7]))], 8))
+end
+
+# ── ChaCha20 ────────────────────────────────────────────────────────────
+
+to _fx_cr_quarter with v a b c d
+  set p to _low(v[a] + v[b])
+  set s to _rot(_xor(v[d], p), 16)
+  set r to _low(v[c] + s)
+  set q to _rot(_xor(v[b], r), 12)
+  set p to _low(p + q)
+  set s to _rot(_xor(s, p), 8)
+  set r to _low(r + s)
+  set v[a] to p
+  set v[b] to _rot(_xor(q, r), 7)
+  set v[c] to r
+  set v[d] to s
+  return 0
+end
+
+to _fx_cr_chacha_rounds with v
+  set i to 0
+  while i < 10
+    _fx_cr_quarter(v, 0, 4, 8, 12)
+    _fx_cr_quarter(v, 1, 5, 9, 13)
+    _fx_cr_quarter(v, 2, 6, 10, 14)
+    _fx_cr_quarter(v, 3, 7, 11, 15)
+    _fx_cr_quarter(v, 0, 5, 10, 15)
+    _fx_cr_quarter(v, 1, 6, 11, 12)
+    _fx_cr_quarter(v, 2, 7, 8, 13)
+    _fx_cr_quarter(v, 3, 4, 9, 14)
+    set i to i + 1
+  end
+  return 0
+end
+
+# What a stream starts from: a key of 32 bytes and four words, the counter among them.
+to _fx_cr_chacha_state with key a b c d
+  set s to _fx_cr_hexes("617078653320646e79622d326b206574000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000")
+  set i to 0
+  while i < 8
+    set s[4 + i] to _word(key, i * 4)
+    set i to i + 1
+  end
+  set s[12] to a
+  set s[13] to b
+  set s[14] to c
+  set s[15] to d
+  return s
+end
+
+# The words of a text changed by the stream; the counter in s goes on.
+to _fx_cr_chacha with s t
+  set w to _fx_cr_words(t)
+  set v to mklist(16)
+  set n to (length(_fx_text(t)) + 3) / 4
+  set at to 0
+  while at < n
+    set i to 0
+    while i < 16
+      set v[i] to s[i]
+      set i to i + 1
+    end
+    _fx_cr_chacha_rounds(v)
+    set many to min(16, n - at)
+    set i to 0
+    while i < many
+      set w[at + i] to _xor(w[at + i], _low(v[i] + s[i]))
+      set i to i + 1
+    end
+    set s[12] to _low(s[12] + 1)
+    set at to at + 16
+  end
+  return w
+end
+
+# XChaCha20: a key for this nonce of 24 bytes only; its last 8 go on as an ordinary one.
+to _fx_cr_xchacha_key with key nonce
+  set v to _fx_cr_chacha_state(key, _word(nonce, 0), _word(nonce, 4), _word(nonce, 8), _word(nonce, 12))
+  _fx_cr_chacha_rounds(v)
+  return _fx_text(_fx_cr_text([v[0], v[1], v[2], v[3], v[12], v[13], v[14], v[15]], 32))
+end
+
+# ── Poly1305 ────────────────────────────────────────────────────────────
+#
+# Numbers of 130 bits are ten pieces of 13, so that products fit in 32 bits.
+
+# Piece number i of a number in words: the 13 bits from place 13 * i.
+to _fx_cr_thirteen with w i
+  set at to i * 13
+  set j to at / 32
+  set k to at % 32
+  return _and(_or(_shr(w[j], k), _shl(_shl(w[j + 1], 31 - k), 1)), 8191)
+end
+
+# The words of n pieces that are all below 2^13.
+to _fx_cr_from_thirteen with p n words
+  set w to mklist(words + 1)
+  set i to 0
+  while i < n
+    set at to i * 13
+    set j to at / 32
+    set k to at % 32
+    if j < words
+      set w[j] to _low(_or(w[j], _shl(p[i], k)))
+      if k > 19
+        set w[j + 1] to _shr(p[i], 32 - k)
+      end
+    end
+    set i to i + 1
+  end
+  return w
+end
+
+# The tag of extra data and a text, as ChaCha20-Poly1305 puts them together.
+to _fx_cr_poly with key extra t
+  set k to _fx_cr_words(key)
+  set k[0] to _and(k[0], 268435455)
+  set k[1] to _and(k[1], 268435452)
+  set k[2] to _and(k[2], 268435452)
+  set k[3] to _and(k[3], 268435452)
+  set last to k[4]
+  set k[4] to 0
+  # r, and before it five times r: what goes over the top comes back in there
+  set r to mklist(20)
+  set i to 0
+  while i < 10
+    set x to _fx_cr_thirteen(k, i)
+    set r[i] to x * 5
+    set r[i + 10] to x
+    set i to i + 1
+  end
+  set k[4] to last
+  set h to mklist(10)
+  set d to mklist(10)
+  set w to mklist(6)
+  set sizes to _fx_text(_fx_cr_text([length(_fx_text(extra)), 0, length(_fx_text(t)), 0], 16))
+  set turn to 0
+  while turn < 3
+    set from_ to _fx_text(extra)
+    if turn is 1
+      set from_ to _fx_text(t)
+    end
+    if turn is 2
+      set from_ to _fx_text(sizes)
+    end
+    set n to length(from_)
+    set at to 0
+    while at < n
+      if at + 16 <= n
+        set w[0] to _word(from_, at)
+        set w[1] to _word(from_, at + 4)
+        set w[2] to _word(from_, at + 8)
+        set w[3] to _word(from_, at + 12)
+      else
+        _fx_cr_load(w, _fx_text(_fx_cr_part(from_, at, 16)), 0, 4)
+      end
+      set w[4] to 1
+      set i to 0
+      while i < 10
+        set h[i] to h[i] + _fx_cr_thirteen(w, i)
+        set i to i + 1
+      end
+      set c to 0
+      set i to 0
+      while i < 10
+        set x to c + h[0] * r[10 + i] + h[1] * r[9 + i] + h[2] * r[8 + i] + h[3] * r[7 + i] + h[4] * r[6 + i]
+        set c to _shr(_low(x), 13)
+        set x to _and(x, 8191) + h[5] * r[5 + i] + h[6] * r[4 + i] + h[7] * r[3 + i] + h[8] * r[2 + i] + h[9] * r[1 + i]
+        set c to c + _shr(_low(x), 13)
+        set d[i] to _and(x, 8191)
+        set i to i + 1
+      end
+      set c to c * 5 + d[0]
+      set d[0] to _and(c, 8191)
+      set d[1] to d[1] + _shr(c, 13)
+      set x to h
+      set h to d
+      set d to x
+      set at to at + 16
+    end
+    set turn to turn + 1
+  end
+  # all below 2^13, twice because the top comes back in at the bottom
+  set turn to 0
+  while turn < 3
+    set c to 0
+    set i to 0
+    while i < 10
+      set c to c + h[i]
+      set h[i] to _and(c, 8191)
+      set c to _shr(c, 13)
+      set i to i + 1
+    end
+    set h[0] to h[0] + c * 5
+    set turn to turn + 1
+  end
+  # minus the prime, if that is not below zero
+  set c to 5
+  set i to 0
+  while i < 10
+    set c to c + h[i]
+    set d[i] to _and(c, 8191)
+    set c to _shr(c, 13)
+    set i to i + 1
+  end
+  set mask to 0 - c
+  set i to 0
+  while i < 10
+    set h[i] to _xor(h[i], _and(mask, _xor(h[i], d[i])))
+    set i to i + 1
+  end
+  set w to _fx_cr_from_thirteen(h, 10, 4)
+  set c to 0
+  set i to 0
+  while i < 4
+    set lo to _and(w[i], 65535) + _and(k[i + 4], 65535) + c
+    set hi to _shr(w[i], 16) + _shr(k[i + 4], 16) + _shr(lo, 16)
+    set w[i] to _low(_or(_shl(hi, 16), _and(lo, 65535)))
+    set c to _shr(hi, 16)
+    set i to i + 1
+  end
+  return _fx_text(_fx_cr_text(w, 16))
+end
+
+# The text and its tag of 16 bytes. The key has 32 bytes, the nonce 12 or 24.
+to _fx_cr_chacha_seal with key nonce t extra
+  if length(_fx_text(nonce)) is 24
+    set k to _fx_cr_xchacha_key(key, nonce)
+    set s to _fx_cr_chacha_state(k, 0, 0, _word(nonce, 16), _word(nonce, 20))
+  else
+    set s to _fx_cr_chacha_state(key, 0, _word(nonce, 0), _word(nonce, 4), _word(nonce, 8))
+  end
+  set once to _fx_text(_fx_cr_text(_fx_cr_chacha(s, _fx_text(_fx_cr_zeros(64))), 32))
+  set out to _fx_text(_fx_cr_text(_fx_cr_chacha(s, t), length(_fx_text(t))))
+  return concat(out, _fx_text(_fx_cr_poly(once, extra, out)))
+end
+
+# A list with the text, or an empty one when the tag is wrong. `t` has 16 bytes or more.
+to _fx_cr_chacha_open with key nonce t extra
+  if length(_fx_text(nonce)) is 24
+    set k to _fx_cr_xchacha_key(key, nonce)
+    set s to _fx_cr_chacha_state(k, 0, 0, _word(nonce, 16), _word(nonce, 20))
+  else
+    set s to _fx_cr_chacha_state(key, 0, _word(nonce, 0), _word(nonce, 4), _word(nonce, 8))
+  end
+  set n to length(_fx_text(t)) - 16
+  set once to _fx_text(_fx_cr_text(_fx_cr_chacha(s, _fx_text(_fx_cr_zeros(64))), 32))
+  set inside to substr(t, 0, n)
+  if _fx_cr_same(_fx_text(_fx_cr_poly(once, extra, inside)), substr(t, n, 16)) is 0
+    return []
+  end
+  return [_fx_text(_fx_cr_text(_fx_cr_chacha(s, inside), n))]
+end
+
+# ── AES-GCM ─────────────────────────────────────────────────────────────
+#
+# Without tables, whose places in memory would tell about the key: two blocks lie bit by
+# bit across eight words, and the S-box is a circuit of _and and _xor.
+
+to _fx_cr_aes_turn with q
+  set i to 0
+  while i < 8
+    set a to q[i]
+    set b to q[i + 1]
+    set q[i] to _or(_and(a, 1431655765), _low(_shl(_and(b, 1431655765), 1)))
+    set q[i + 1] to _or(_and(_shr(a, 1), 1431655765), _and(b, _low(0 - 1431655766)))
+    set i to i + 2
+  end
+  set i to 0
+  while i < 6
+    set a to q[i]
+    set b to q[i + 2]
+    set q[i] to _or(_and(a, 858993459), _low(_shl(_and(b, 858993459), 2)))
+    set q[i + 2] to _or(_and(_shr(a, 2), 858993459), _and(b, _low(0 - 858993460)))
+    set i to i + 1 + i % 2 * 2
+  end
+  set i to 0
+  while i < 4
+    set a to q[i]
+    set b to q[i + 4]
+    set q[i] to _or(_and(a, 252645135), _low(_shl(_and(b, 252645135), 4)))
+    set q[i + 4] to _or(_and(_shr(a, 4), 252645135), _and(b, _low(0 - 252645136)))
+    set i to i + 1
+  end
+  return 0
+end
+
+# The S-box (the circuit of Boyar and Peralta).
+to _fx_cr_aes_box with q
+  set x0 to q[7]
+  set x1 to q[6]
+  set x2 to q[5]
+  set x3 to q[4]
+  set x4 to q[3]
+  set x5 to q[2]
+  set x6 to q[1]
+  set x7 to q[0]
+  set y14 to _xor(x3, x5)
+  set y13 to _xor(x0, x6)
+  set y9 to _xor(x0, x3)
+  set y8 to _xor(x0, x5)
+  set t0 to _xor(x1, x2)
+  set y1 to _xor(t0, x7)
+  set y4 to _xor(y1, x3)
+  set y12 to _xor(y13, y14)
+  set y2 to _xor(y1, x0)
+  set y5 to _xor(y1, x6)
+  set y3 to _xor(y5, y8)
+  set t1 to _xor(x4, y12)
+  set y15 to _xor(t1, x5)
+  set y20 to _xor(t1, x1)
+  set y6 to _xor(y15, x7)
+  set y10 to _xor(y15, t0)
+  set y11 to _xor(y20, y9)
+  set y7 to _xor(x7, y11)
+  set y17 to _xor(y10, y11)
+  set y19 to _xor(y10, y8)
+  set y16 to _xor(t0, y11)
+  set y21 to _xor(y13, y16)
+  set y18 to _xor(x0, y16)
+  set t2 to _and(y12, y15)
+  set t3 to _and(y3, y6)
+  set t4 to _xor(t3, t2)
+  set t5 to _and(y4, x7)
+  set t6 to _xor(t5, t2)
+  set t7 to _and(y13, y16)
+  set t8 to _and(y5, y1)
+  set t9 to _xor(t8, t7)
+  set t10 to _and(y2, y7)
+  set t11 to _xor(t10, t7)
+  set t12 to _and(y9, y11)
+  set t13 to _and(y14, y17)
+  set t14 to _xor(t13, t12)
+  set t15 to _and(y8, y10)
+  set t16 to _xor(t15, t12)
+  set t17 to _xor(t4, t14)
+  set t18 to _xor(t6, t16)
+  set t19 to _xor(t9, t14)
+  set t20 to _xor(t11, t16)
+  set t21 to _xor(t17, y20)
+  set t22 to _xor(t18, y19)
+  set t23 to _xor(t19, y21)
+  set t24 to _xor(t20, y18)
+  set t25 to _xor(t21, t22)
+  set t26 to _and(t21, t23)
+  set t27 to _xor(t24, t26)
+  set t28 to _and(t25, t27)
+  set t29 to _xor(t28, t22)
+  set t30 to _xor(t23, t24)
+  set t31 to _xor(t22, t26)
+  set t32 to _and(t31, t30)
+  set t33 to _xor(t32, t24)
+  set t34 to _xor(t23, t33)
+  set t35 to _xor(t27, t33)
+  set t36 to _and(t24, t35)
+  set t37 to _xor(t36, t34)
+  set t38 to _xor(t27, t36)
+  set t39 to _and(t29, t38)
+  set t40 to _xor(t25, t39)
+  set t41 to _xor(t40, t37)
+  set t42 to _xor(t29, t33)
+  set t43 to _xor(t29, t40)
+  set t44 to _xor(t33, t37)
+  set t45 to _xor(t42, t41)
+  set z0 to _and(t44, y15)
+  set z1 to _and(t37, y6)
+  set z2 to _and(t33, x7)
+  set z3 to _and(t43, y16)
+  set z4 to _and(t40, y1)
+  set z5 to _and(t29, y7)
+  set z6 to _and(t42, y11)
+  set z7 to _and(t45, y17)
+  set z8 to _and(t41, y10)
+  set z9 to _and(t44, y12)
+  set z10 to _and(t37, y3)
+  set z11 to _and(t33, y4)
+  set z12 to _and(t43, y13)
+  set z13 to _and(t40, y5)
+  set z14 to _and(t29, y2)
+  set z15 to _and(t42, y9)
+  set z16 to _and(t45, y14)
+  set z17 to _and(t41, y8)
+  set t46 to _xor(z15, z16)
+  set t47 to _xor(z10, z11)
+  set t48 to _xor(z5, z13)
+  set t49 to _xor(z9, z10)
+  set t50 to _xor(z2, z12)
+  set t51 to _xor(z2, z5)
+  set t52 to _xor(z7, z8)
+  set t53 to _xor(z0, z3)
+  set t54 to _xor(z6, z7)
+  set t55 to _xor(z16, z17)
+  set t56 to _xor(z12, t48)
+  set t57 to _xor(t50, t53)
+  set t58 to _xor(z4, t46)
+  set t59 to _xor(z3, t54)
+  set t60 to _xor(t46, t57)
+  set t61 to _xor(z14, t57)
+  set t62 to _xor(t52, t58)
+  set t63 to _xor(t49, t58)
+  set t64 to _xor(z4, t59)
+  set t65 to _xor(t61, t62)
+  set t66 to _xor(z1, t63)
+  set s0 to _xor(t59, t63)
+  set s6 to _xor(t56, _xor(t62, _low(0 - 1)))
+  set s7 to _xor(t48, _xor(t60, _low(0 - 1)))
+  set t67 to _xor(t64, t65)
+  set s3 to _xor(t53, t66)
+  set s4 to _xor(t51, t66)
+  set s5 to _xor(t47, t65)
+  set s1 to _xor(t64, _xor(s3, _low(0 - 1)))
+  set s2 to _xor(t55, _xor(t67, _low(0 - 1)))
+  set q[7] to s0
+  set q[6] to s1
+  set q[5] to s2
+  set q[4] to s3
+  set q[3] to s4
+  set q[2] to s5
+  set q[1] to s6
+  set q[0] to s7
+  return 0
+end
+
+# Rows moved, columns mixed (unless this is the last round) and a round key added.
+to _fx_cr_aes_step with q keys at mix
+  set i to 0
+  while i < 8
+    set x to q[i]
+    set q[i] to _or(_or(_or(_and(x, 255), _shr(_and(x, 64512), 2)), _or(_shl(_and(x, 768), 6), _shr(_and(x, 15728640), 4))), _or(_or(_shl(_and(x, 983040), 4), _shr(_and(x, _low(0 - 1073741824)), 6)), _shl(_and(x, 1056964608), 2)))
+    set i to i + 1
+  end
+  if mix
+    set q7 to q[7]
+    set r7 to _rot(q7, 24)
+    set top to _xor(q7, r7)
+    set before to top
+    set i to 0
+    while i < 8
+      set a to q[i]
+      set r to _rot(a, 24)
+      set x to _xor(_xor(before, r), _rot(_xor(a, r), 16))
+      if i is 1 or i is 3 or i is 4
+        set x to _xor(x, top)
+      end
+      set q[i] to _xor(x, keys[at + i])
+      set before to _xor(a, r)
+      set i to i + 1
+    end
+  else
+    set i to 0
+    while i < 8
+      set q[i] to _xor(q[i], keys[at + i])
+      set i to i + 1
+    end
+  end
+  return 0
+end
+
+# The round keys, eight words each; keys[0] says how many rounds.
+to _fx_cr_aes_keys with key
+  set n to length(_fx_text(key)) / 4
+  set rounds to n + 6
+  set w to mklist(rounds * 4 + 4)
+  _fx_cr_load(w, key, 0, n)
+  set q to mklist(8)
+  set plus to 1
+  set i to n
+  while i < rounds * 4 + 4
+    set x to w[i - 1]
+    if i % n is 0 or (n is 8 and i % 8 is 4)
+      if i % n is 0
+        set x to _rot(x, 24)
+      end
+      set j to 0
+      while j < 8
+        set q[j] to x
+        set j to j + 1
+      end
+      _fx_cr_aes_turn(q)
+      _fx_cr_aes_box(q)
+      _fx_cr_aes_turn(q)
+      set x to q[0]
+      if i % n is 0
+        set x to _xor(x, plus)
+        set plus to plus * 2
+        if plus is 256
+          set plus to 27
+        end
+      end
+    end
+    set w[i] to _xor(w[i - n], x)
+    set i to i + 1
+  end
+  set keys to mklist(rounds * 8 + 9)
+  set keys[0] to rounds
+  set i to 0
+  while i <= rounds
+    set j to 0
+    while j < 4
+      set q[j * 2] to w[i * 4 + j]
+      set q[j * 2 + 1] to w[i * 4 + j]
+      set j to j + 1
+    end
+    _fx_cr_aes_turn(q)
+    set j to 0
+    while j < 8
+      set keys[1 + i * 8 + j] to q[j]
+      set j to j + 1
+    end
+    set i to i + 1
+  end
+  return keys
+end
+
+# Two blocks at once: the words 0..3 of the first are q[0], q[2], q[4], q[6].
+to _fx_cr_aes with keys q
+  set rounds to keys[0]
+  _fx_cr_aes_turn(q)
+  set i to 0
+  while i < 8
+    set q[i] to _xor(q[i], keys[1 + i])
+    set i to i + 1
+  end
+  set i to 1
+  while i <= rounds
+    _fx_cr_aes_box(q)
+    _fx_cr_aes_step(q, keys, 1 + i * 8, i < rounds)
+    set i to i + 1
+  end
+  return _fx_cr_aes_turn(q)
+end
+
+# The words of a text changed by the counter blocks that follow n0 n1 n2 `count`.
+to _fx_cr_aes_stream with keys n0 n1 n2 count t
+  set w to _fx_cr_words(t)
+  set n to (length(_fx_text(t)) + 3) / 4
+  set q to mklist(8)
+  set at to 0
+  while at < n
+    set q[0] to n0
+    set q[1] to n0
+    set q[2] to n1
+    set q[3] to n1
+    set q[4] to n2
+    set q[5] to n2
+    set q[6] to _fx_cr_swap(count)
+    set q[7] to _fx_cr_swap(_low(count + 1))
+    _fx_cr_aes(keys, q)
+    set i to 0
+    while i < 8 and at + i < n
+      set w[at + i] to _xor(w[at + i], q[_and(i, 3) * 2 + _shr(i, 2)])
+      set i to i + 1
+    end
+    set count to _low(count + 2)
+    set at to at + 8
+  end
+  return w
+end
+
+# GHASH: multiplying without carries, made of ordinary products with holes between the bits.
+to _fx_cr_clmul with x y
+  set x0 to _and(x, 286331153)
+  set x1 to _and(x, 572662306)
+  set x2 to _and(x, 1145324612)
+  set x3 to _and(x, _low(0 - 2004318072))
+  set y0 to _and(y, 286331153)
+  set y1 to _and(y, 572662306)
+  set y2 to _and(y, 1145324612)
+  set y3 to _and(y, _low(0 - 2004318072))
+  set a to _and(_xor(_xor(x0 * y0, x1 * y3), _xor(x2 * y2, x3 * y1)), 286331153)
+  set b to _and(_xor(_xor(x0 * y1, x1 * y0), _xor(x2 * y3, x3 * y2)), 572662306)
+  set c to _and(_xor(_xor(x0 * y2, x1 * y1), _xor(x2 * y0, x3 * y3)), 1145324612)
+  set d to _and(_xor(_xor(x0 * y3, x1 * y2), _xor(x2 * y1, x3 * y0)), _low(0 - 2004318072))
+  return _or(_or(a, b), _or(c, d))
+end
+
+# The bits in the other order.
+to _fx_cr_mirror with x
+  set x to _or(_shl(_and(x, 1431655765), 1), _and(_shr(x, 1), 1431655765))
+  set x to _or(_shl(_and(x, 858993459), 2), _and(_shr(x, 2), 858993459))
+  set x to _or(_shl(_and(x, 252645135), 4), _and(_shr(x, 4), 252645135))
+  return _fx_cr_swap(_low(x))
+end
+
+# The nine factors for four words from the lowest on, and nine for their mirrors.
+to _fx_cr_factors with f
+  set k to 0
+  while k < 18
+    set f[k + 4] to _xor(f[k], f[k + 1])
+    set f[k + 5] to _xor(f[k + 2], f[k + 3])
+    set f[k + 6] to _xor(f[k], f[k + 2])
+    set f[k + 7] to _xor(f[k + 1], f[k + 3])
+    set f[k + 8] to _xor(f[k + 6], f[k + 7])
+    set k to k + 9
+  end
+  return 0
+end
+
+to _fx_cr_ghash with hash extra t
+  set y to mklist(4)
+  set a to mklist(18)
+  set b to mklist(18)
+  set c to mklist(18)
+  set z to mklist(8)
+  set w to mklist(4)
+  set i to 0
+  while i < 4
+    set x to _fx_cr_swap(hash[3 - i])
+    set b[i] to x
+    set b[i + 9] to _fx_cr_mirror(x)
+    set i to i + 1
+  end
+  _fx_cr_factors(b)
+  set n to length(_fx_text(extra))
+  set m to length(_fx_text(t))
+  set sizes to _fx_text(_fx_cr_text_big([_shr(n, 29), _low(n * 8), _shr(m, 29), _low(m * 8)], 16))
+  set turn to 0
+  while turn < 3
+    set from_ to _fx_text(extra)
+    if turn is 1
+      set from_ to _fx_text(t)
+    end
+    if turn is 2
+      set from_ to _fx_text(sizes)
+    end
+    set n to length(from_)
+    set at to 0
+    while at < n
+      if at + 16 <= n
+        _fx_cr_load_big(w, from_, at, 4)
+      else
+        _fx_cr_load_big(w, _fx_text(_fx_cr_part(from_, at, 16)), 0, 4)
+      end
+      set i to 0
+      while i < 4
+        set x to _xor(y[i], w[3 - i])
+        set a[i] to x
+        set a[i + 9] to _fx_cr_mirror(x)
+        set i to i + 1
+      end
+      _fx_cr_factors(a)
+      set i to 0
+      while i < 18
+        set c[i] to _fx_cr_clmul(a[i], b[i])
+        set i to i + 1
+      end
+      set c[4] to _xor(c[4], _xor(c[0], c[1]))
+      set c[5] to _xor(c[5], _xor(c[2], c[3]))
+      set c[8] to _xor(c[8], _xor(c[6], c[7]))
+      set c[13] to _xor(c[13], _xor(c[9], c[10]))
+      set c[14] to _xor(c[14], _xor(c[11], c[12]))
+      set c[17] to _xor(c[17], _xor(c[15], c[16]))
+      set z[0] to c[0]
+      set z[1] to _xor(c[4], _shr(_fx_cr_mirror(c[9]), 1))
+      set z[2] to _xor(_xor(c[1], c[0]), _xor(_xor(c[2], c[6]), _shr(_fx_cr_mirror(c[13]), 1)))
+      set z[3] to _xor(_xor(c[4], c[5]), _xor(c[8], _shr(_fx_cr_mirror(_xor(_xor(c[10], c[9]), _xor(c[11], c[15]))), 1)))
+      set z[4] to _xor(_xor(c[2], c[1]), _xor(_xor(c[3], c[7]), _shr(_fx_cr_mirror(_xor(c[13], _xor(c[14], c[17]))), 1)))
+      set z[5] to _xor(c[5], _shr(_fx_cr_mirror(_xor(_xor(c[11], c[10]), _xor(c[12], c[16]))), 1))
+      set z[6] to _xor(c[3], _shr(_fx_cr_mirror(c[14]), 1))
+      set z[7] to _shr(_fx_cr_mirror(c[12]), 1)
+      set i to 7
+      while i > 0
+        set z[i] to _low(_or(_shl(z[i], 1), _shr(z[i - 1], 31)))
+        set i to i - 1
+      end
+      set z[0] to _low(_shl(z[0], 1))
+      set i to 0
+      while i < 4
+        set x to z[i]
+        set z[i + 4] to _xor(z[i + 4], _xor(_xor(x, _shr(x, 1)), _xor(_shr(x, 2), _shr(x, 7))))
+        set z[i + 3] to _low(_xor(z[i + 3], _xor(_shl(x, 31), _xor(_shl(x, 30), _shl(x, 25)))))
+        set i to i + 1
+      end
+      set i to 0
+      while i < 4
+        set y[i] to z[i + 4]
+        set i to i + 1
+      end
+      set at to at + 16
+    end
+    set turn to turn + 1
+  end
+  return [y[3], y[2], y[1], y[0]]
+end
+
+# The tag for what was encrypted.
+to _fx_cr_gcm_tag with keys nonce t extra
+  set q to mklist(8)
+  set q[1] to _word(nonce, 0)
+  set q[3] to _word(nonce, 4)
+  set q[5] to _word(nonce, 8)
+  set q[7] to 16777216
+  _fx_cr_aes(keys, q)
+  set y to _fx_cr_ghash([q[0], q[2], q[4], q[6]], extra, t)
+  set i to 0
+  while i < 4
+    set y[i] to _xor(y[i], _fx_cr_swap(q[i * 2 + 1]))
+    set i to i + 1
+  end
+  return _fx_text(_fx_cr_text_big(y, 16))
+end
+
+# A key of 16, 24 or 32 bytes, a nonce of 12.
+to _fx_cr_gcm_seal with key nonce t extra
+  set keys to _fx_cr_aes_keys(key)
+  set out to _fx_text(_fx_cr_text(_fx_cr_aes_stream(keys, _word(nonce, 0), _word(nonce, 4), _word(nonce, 8), 2, t), length(_fx_text(t))))
+  return concat(out, _fx_text(_fx_cr_gcm_tag(keys, nonce, out, extra)))
+end
+
+# A list with the text, or an empty one when the tag is wrong. `t` has 16 bytes or more.
+to _fx_cr_gcm_open with key nonce t extra
+  set keys to _fx_cr_aes_keys(key)
+  set n to length(_fx_text(t)) - 16
+  set inside to substr(t, 0, n)
+  if _fx_cr_same(_fx_text(_fx_cr_gcm_tag(keys, nonce, inside, extra)), substr(t, n, 16)) is 0
+    return []
+  end
+  return [_fx_text(_fx_cr_text(_fx_cr_aes_stream(keys, _word(nonce, 0), _word(nonce, 4), _word(nonce, 8), 2, inside), n))]
+end
+
+# ── numbers modulo 2^255 - 19 ───────────────────────────────────────────
+#
+# Twenty pieces of 13 bits. 2^260 is 608 here, so what goes over the top comes back in
+# 608 times. Between the steps a piece may be a little above 2^13, never more than 8240,
+# and 20 products of two such pieces still fit in 31 bits. `z` is scratch space: z[0] for
+# products, the others for whole numbers.
+
+to _fx_cr_field_room
+  set z to mklist(16)
+  set z[0] to mklist(40)
+  set i to 1
+  while i < 16
+    set z[i] to mklist(20)
+    set i to i + 1
+  end
+  return z
+end
+
+to _fx_cr_field_from with t
+  set w to _fx_cr_words(_fx_text(_fx_cr_part(t, 0, 32)))
+  set w[7] to _and(w[7], 2147483647)
+  set d to mklist(20)
+  set i to 0
+  while i < 20
+    set d[i] to _fx_cr_thirteen(w, i)
+    set i to i + 1
+  end
+  return d
+end
+
+to _fx_cr_field_carry with d times
+  while times > 0
+    set c to 0
+    set i to 0
+    while i < 20
+      set c to c + d[i]
+      set d[i] to _and(c, 8191)
+      set c to _shr(c, 13)
+      set i to i + 1
+    end
+    set c to d[0] + c * 608
+    set d[0] to _and(c, 8191)
+    set d[1] to d[1] + _shr(c, 13)
+    set times to times - 1
+  end
+  return 0
+end
+
+to _fx_cr_field_copy with d a
+  set i to 0
+  while i < 20
+    set d[i] to a[i]
+    set i to i + 1
+  end
+  return 0
+end
+
+to _fx_cr_field_add with d a b
+  set i to 0
+  while i < 20
+    set d[i] to a[i] + b[i]
+    set i to i + 1
+  end
+  return _fx_cr_field_carry(d, 1)
+end
+
+# 16382 in every piece but the first is a multiple of the prime that keeps this above 0.
+to _fx_cr_field_sub with d a b
+  set d[0] to a[0] + 15168 - b[0]
+  set i to 1
+  while i < 20
+    set d[i] to a[i] + 16382 - b[i]
+    set i to i + 1
+  end
+  return _fx_cr_field_carry(d, 1)
+end
+
+to _fx_cr_field_mul with d a b z
+  set t to z[0]
+  set i to 0
+  while i < 40
+    set t[i] to 0
+    set i to i + 1
+  end
+  set b0 to b[0]
+  set b1 to b[1]
+  set b2 to b[2]
+  set b3 to b[3]
+  set b4 to b[4]
+  set b5 to b[5]
+  set b6 to b[6]
+  set b7 to b[7]
+  set b8 to b[8]
+  set b9 to b[9]
+  set b10 to b[10]
+  set b11 to b[11]
+  set b12 to b[12]
+  set b13 to b[13]
+  set b14 to b[14]
+  set b15 to b[15]
+  set b16 to b[16]
+  set b17 to b[17]
+  set b18 to b[18]
+  set b19 to b[19]
+  set i to 0
+  while i < 20
+    set x to a[i]
+    set t[i + 0] to t[i + 0] + x * b0
+    set t[i + 1] to t[i + 1] + x * b1
+    set t[i + 2] to t[i + 2] + x * b2
+    set t[i + 3] to t[i + 3] + x * b3
+    set t[i + 4] to t[i + 4] + x * b4
+    set t[i + 5] to t[i + 5] + x * b5
+    set t[i + 6] to t[i + 6] + x * b6
+    set t[i + 7] to t[i + 7] + x * b7
+    set t[i + 8] to t[i + 8] + x * b8
+    set t[i + 9] to t[i + 9] + x * b9
+    set t[i + 10] to t[i + 10] + x * b10
+    set t[i + 11] to t[i + 11] + x * b11
+    set t[i + 12] to t[i + 12] + x * b12
+    set t[i + 13] to t[i + 13] + x * b13
+    set t[i + 14] to t[i + 14] + x * b14
+    set t[i + 15] to t[i + 15] + x * b15
+    set t[i + 16] to t[i + 16] + x * b16
+    set t[i + 17] to t[i + 17] + x * b17
+    set t[i + 18] to t[i + 18] + x * b18
+    set t[i + 19] to t[i + 19] + x * b19
+    set i to i + 1
+  end
+  set c to 0
+  set i to 0
+  while i < 39
+    set c to c + t[i]
+    set t[i] to _and(c, 8191)
+    set c to _shr(c, 13)
+    set i to i + 1
+  end
+  # the last one keeps what is too much for it: numbers may reach 2^260
+  set t[39] to c
+  set c to 0
+  set i to 0
+  while i < 20
+    set c to c + t[i] + t[i + 20] * 608
+    set d[i] to _and(c, 8191)
+    set c to _shr(c, 13)
+    set i to i + 1
+  end
+  set c to d[0] + c * 608
+  set d[0] to _and(c, 8191)
+  set d[1] to d[1] + _shr(c, 13)
+  return 0
+end
+
+# d = a multiplied by itself, `times` times
+to _fx_cr_field_squares with d a times z
+  _fx_cr_field_mul(d, a, a, z)
+  while times > 1
+    _fx_cr_field_mul(d, d, d, z)
+    set times to times - 1
+  end
+  return 0
+end
+
+# d = a to the power 2^250 - 1, and into e the 11th power; uses z[1..3]
+to _fx_cr_field_long with d e a z
+  set t to z[1]
+  set u to z[2]
+  set v to z[3]
+  _fx_cr_field_squares(e, a, 1, z)
+  _fx_cr_field_squares(t, e, 2, z)
+  _fx_cr_field_mul(t, a, t, z)
+  _fx_cr_field_mul(e, e, t, z)
+  _fx_cr_field_squares(u, e, 1, z)
+  _fx_cr_field_mul(t, t, u, z)
+  _fx_cr_field_squares(u, t, 5, z)
+  _fx_cr_field_mul(t, u, t, z)
+  _fx_cr_field_squares(u, t, 10, z)
+  _fx_cr_field_mul(u, u, t, z)
+  _fx_cr_field_squares(v, u, 20, z)
+  _fx_cr_field_mul(u, v, u, z)
+  _fx_cr_field_squares(u, u, 10, z)
+  _fx_cr_field_mul(t, u, t, z)
+  _fx_cr_field_squares(u, t, 50, z)
+  _fx_cr_field_mul(u, u, t, z)
+  _fx_cr_field_squares(v, u, 100, z)
+  _fx_cr_field_mul(u, v, u, z)
+  _fx_cr_field_squares(u, u, 50, z)
+  return _fx_cr_field_mul(d, u, t, z)
+end
+
+# d = 1 / a (0 for 0); uses z[1..4]
+to _fx_cr_field_invert with d a z
+  set e to z[4]
+  _fx_cr_field_long(d, e, a, z)
+  _fx_cr_field_squares(d, d, 5, z)
+  return _fx_cr_field_mul(d, d, e, z)
+end
+
+# The one way to write a number in 32 bytes.
+to _fx_cr_field_text with a
+  set d to _fx_cr_copy(20, a)
+  _fx_cr_field_carry(d, 2)
+  # from 260 bits to 255, and once more for what that carries
+  set turn to 0
+  while turn < 2
+    set c to _shr(d[19], 8) * 19
+    set d[19] to _and(d[19], 255)
+    set i to 0
+    while i < 20
+      set c to c + d[i]
+      set d[i] to _and(c, 8191)
+      set c to _shr(c, 13)
+      set i to i + 1
+    end
+    set turn to turn + 1
+  end
+  # minus the prime, if it is not below it
+  set e to mklist(20)
+  set c to 19
+  set i to 0
+  while i < 20
+    set c to c + d[i]
+    set e[i] to _and(c, 8191)
+    set c to _shr(c, 13)
+    set i to i + 1
+  end
+  set mask to 0 - _shr(e[19], 8)
+  set e[19] to _and(e[19], 255)
+  set i to 0
+  while i < 20
+    set d[i] to _xor(d[i], _and(mask, _xor(d[i], e[i])))
+    set i to i + 1
+  end
+  return _fx_text(_fx_cr_text(_fx_cr_from_thirteen(d, 20, 8), 32))
+end
+
+# Exchanges a and b when mask is all ones, changes nothing when it is 0.
+to _fx_cr_field_swap with a b mask
+  set i to 0
+  while i < 20
+    set x to _and(mask, _xor(a[i], b[i]))
+    set a[i] to _xor(a[i], x)
+    set b[i] to _xor(b[i], x)
+    set i to i + 1
+  end
+  return 0
+end
+
+# ── X25519 ──────────────────────────────────────────────────────────────
+
+to _fx_cr_x25519 with secret point
+  set k to _fx_cr_words(secret)
+  set k[0] to _and(k[0], _low(0 - 8))
+  set k[7] to _or(_and(k[7], 2147483647), 1073741824)
+  set z to _fx_cr_field_room()
+  set u to _fx_cr_field_from(point)
+  set x2 to mklist(20)
+  set x2[0] to 1
+  set z2 to mklist(20)
+  set x3 to _fx_cr_copy(20, u)
+  set z3 to mklist(20)
+  set z3[0] to 1
+  set a to z[5]
+  set b to z[6]
+  set aa to z[7]
+  set bb to z[8]
+  set c to z[9]
+  set d to z[10]
+  set e to z[11]
+  set before to 0
+  set t to 254
+  while t >= 0
+    set bit to _and(_shr(k[t / 32], t % 32), 1)
+    set mask to 0 - _xor(bit, before)
+    set before to bit
+    _fx_cr_field_swap(x2, x3, mask)
+    _fx_cr_field_swap(z2, z3, mask)
+    _fx_cr_field_add(a, x2, z2)
+    _fx_cr_field_sub(b, x2, z2)
+    _fx_cr_field_add(c, x3, z3)
+    _fx_cr_field_sub(d, x3, z3)
+    _fx_cr_field_mul(d, d, a, z)
+    _fx_cr_field_mul(c, c, b, z)
+    _fx_cr_field_add(x3, d, c)
+    _fx_cr_field_sub(z3, d, c)
+    _fx_cr_field_mul(x3, x3, x3, z)
+    _fx_cr_field_mul(z3, z3, z3, z)
+    _fx_cr_field_mul(z3, z3, u, z)
+    _fx_cr_field_mul(aa, a, a, z)
+    _fx_cr_field_mul(bb, b, b, z)
+    _fx_cr_field_mul(x2, aa, bb, z)
+    _fx_cr_field_sub(e, aa, bb)
+    set i to 0
+    while i < 20
+      set c[i] to e[i] * 121665
+      set i to i + 1
+    end
+    _fx_cr_field_carry(c, 2)
+    _fx_cr_field_add(c, c, aa)
+    _fx_cr_field_mul(z2, e, c, z)
+    set t to t - 1
+  end
+  _fx_cr_field_swap(x2, x3, 0 - before)
+  _fx_cr_field_swap(z2, z3, 0 - before)
+  _fx_cr_field_invert(a, z2, z)
+  _fx_cr_field_mul(x2, x2, a, z)
+  return _fx_text(_fx_cr_field_text(x2))
+end
+
+# 1 when there is nothing but zeros in a text: what points of a small order lead to.
+to _fx_cr_all_zero with t
+  return _fx_cr_same(t, _fx_text(_fx_cr_zeros(length(_fx_text(t)))))
+end
+
+to _fx_cr_x25519_public with secret
+  return _fx_text(_fx_cr_x25519(secret, _fx_text(_fx_cr_part(chr(9), 0, 32))))
+end
+
+# ── Ed25519 ─────────────────────────────────────────────────────────────
+#
+# A point is a list of four numbers: x and y times the third, the third, and x * y times it.
+
+to _fx_cr_field_known with digits
+  return _fx_cr_field_from(_fx_text(_fx_cr_text(_fx_cr_hexes(digits), 32)))
+end
+
+# 2d, the root of -1, d, and the starting point's x and y: the lowest word comes first
+to _fx_cr_ed_known
+  if _fx_cr_known[5] is 0
+    set _fx_cr_known[5] to [_fx_cr_field_known("26b2f159ebd69b948283b15600e0149aeef3d130198e80f256dffce72406d9dc"), _fx_cr_field_known("4a0ea0b0c4ee1b27ad2fe4782f4318063dfbd7a72b4d00994fc1df0b2b832480"), _fx_cr_field_known("135978a375eb4dca4141d8ab00700a4d7779e8988cc740792b6ffe7352036cee"), _fx_cr_field_known("8f25d51ac9562d609525a7b2692cc760fdd6dc5cc0a4e231cd6e53fe216936d3"), _fx_cr_field_known("6666665866666666666666666666666666666666666666666666666666666666")]
+  end
+  return _fx_cr_known[5]
+end
+
+to _fx_cr_ed_point with x y z
+  set one to mklist(20)
+  set one[0] to 1
+  set t to mklist(20)
+  _fx_cr_field_mul(t, x, y, z)
+  return [_fx_cr_copy(20, x), _fx_cr_copy(20, y), one, t]
+end
+
+# The point that changes nothing.
+to _fx_cr_ed_none
+  set p to [mklist(20), mklist(20), mklist(20), mklist(20)]
+  set y to p[1]
+  set y[0] to 1
+  set y to p[2]
+  set y[0] to 1
+  return p
+end
+
+# r = p + q for any two points, also the same one; uses z[5..12]
+to _fx_cr_ed_add with r p q z
+  set known to _fx_cr_ed_known()
+  set a to z[5]
+  set b to z[6]
+  set c to z[7]
+  set d to z[8]
+  set e to z[9]
+  set f to z[10]
+  _fx_cr_field_sub(a, p[1], p[0])
+  _fx_cr_field_sub(b, q[1], q[0])
+  _fx_cr_field_mul(a, a, b, z)
+  _fx_cr_field_add(b, p[1], p[0])
+  _fx_cr_field_add(c, q[1], q[0])
+  _fx_cr_field_mul(b, b, c, z)
+  _fx_cr_field_mul(c, p[3], q[3], z)
+  _fx_cr_field_mul(c, c, known[0], z)
+  _fx_cr_field_mul(d, p[2], q[2], z)
+  _fx_cr_field_add(d, d, d)
+  _fx_cr_field_sub(e, b, a)
+  _fx_cr_field_add(b, b, a)
+  _fx_cr_field_sub(f, d, c)
+  _fx_cr_field_add(d, d, c)
+  _fx_cr_field_mul(r[0], e, f, z)
+  _fx_cr_field_mul(r[1], d, b, z)
+  _fx_cr_field_mul(r[2], f, d, z)
+  return _fx_cr_field_mul(r[3], e, b, z)
+end
+
+# p = p + p
+to _fx_cr_ed_double with p z
+  set a to z[5]
+  set b to z[6]
+  set c to z[7]
+  set e to z[8]
+  set f to z[9]
+  set g to z[10]
+  _fx_cr_field_add(e, p[0], p[1])
+  _fx_cr_field_mul(e, e, e, z)
+  _fx_cr_field_mul(a, p[0], p[0], z)
+  _fx_cr_field_mul(b, p[1], p[1], z)
+  _fx_cr_field_mul(c, p[2], p[2], z)
+  _fx_cr_field_add(c, c, c)
+  _fx_cr_field_sub(g, a, b)
+  _fx_cr_field_add(a, a, b)
+  _fx_cr_field_sub(e, a, e)
+  _fx_cr_field_add(f, c, g)
+  _fx_cr_field_mul(p[0], e, f, z)
+  _fx_cr_field_mul(p[1], g, a, z)
+  _fx_cr_field_mul(p[2], f, g, z)
+  return _fx_cr_field_mul(p[3], e, a, z)
+end
+
+# 0, 1, 2 … 15 times a point
+to _fx_cr_ed_table with p z
+  set all_ to mklist(16)
+  set all_[0] to _fx_cr_ed_none()
+  set i to 1
+  while i < 16
+    set q to _fx_cr_ed_none()
+    _fx_cr_ed_add(q, all_[i - 1], p, z)
+    set all_[i] to q
+    set i to i + 1
+  end
+  return all_
+end
+
+# r = entry number n of a table. Every entry is read, so that nobody sees which.
+to _fx_cr_ed_pick with r all_ n
+  set j to 0
+  while j < 4
+    set out to r[j]
+    set i to 0
+    while i < 20
+      set out[i] to 0
+      set i to i + 1
+    end
+    set k to 0
+    while k < 16
+      set p to all_[k]
+      set from_ to p[j]
+      set mask to _and(_shr(_low(_xor(k, n) - 1), 31), 1) * 8191
+      set mask to _or(mask, _shl(mask, 1))
+      set i to 0
+      while i < 20
+        set out[i] to _or(out[i], _and(from_[i], mask))
+        set i to i + 1
+      end
+      set k to k + 1
+    end
+    set j to j + 1
+  end
+  return 0
+end
+
+# Four bits of a number, from place 4 * i.
+to _fx_cr_ed_nibble with k i
+  return _and(_shr(k[i / 8], i % 8 * 4), 15)
+end
+
+# The number k (words) times the point p.
+to _fx_cr_ed_times with k p z
+  set all_ to _fx_cr_ed_table(p, z)
+  set r to _fx_cr_ed_none()
+  set one to _fx_cr_ed_none()
+  set i to 63
+  while i >= 0
+    if i < 63
+      set j to 0
+      while j < 4
+        _fx_cr_ed_double(r, z)
+        set j to j + 1
+      end
+    end
+    _fx_cr_ed_pick(one, all_, _fx_cr_ed_nibble(k, i))
+    _fx_cr_ed_add(r, r, one, z)
+    set i to i - 1
+  end
+  return r
+end
+
+# k times the starting point, with tables for it and its 2^32nd, 2^64th … multiples,
+# made once.
+to _fx_cr_ed_base with k z
+  if _fx_cr_known[6] is 0
+    set known to _fx_cr_ed_known()
+    set p to _fx_cr_ed_point(known[3], known[4], z)
+    set tables to mklist(8)
+    set i to 0
+    while i < 8
+      set tables[i] to _fx_cr_ed_table(p, z)
+      set j to 0
+      while j < 32 and i < 7
+        _fx_cr_ed_double(p, z)
+        set j to j + 1
+      end
+      set i to i + 1
+    end
+    set _fx_cr_known[6] to tables
+  end
+  set tables to _fx_cr_known[6]
+  set r to _fx_cr_ed_none()
+  set one to _fx_cr_ed_none()
+  set i to 7
+  while i >= 0
+    if i < 7
+      set j to 0
+      while j < 4
+        _fx_cr_ed_double(r, z)
+        set j to j + 1
+      end
+    end
+    set j to 0
+    while j < 8
+      _fx_cr_ed_pick(one, tables[j], _fx_cr_ed_nibble(k, j * 8 + i))
+      _fx_cr_ed_add(r, r, one, z)
+      set j to j + 1
+    end
+    set i to i - 1
+  end
+  return r
+end
+
+# A point in 32 bytes: y, and in the highest bit whether x is odd.
+to _fx_cr_ed_text with p z
+  set a to z[5]
+  set x to z[6]
+  set y to z[7]
+  _fx_cr_field_invert(a, p[2], z)
+  _fx_cr_field_mul(x, p[0], a, z)
+  _fx_cr_field_mul(y, p[1], a, z)
+  set w to _fx_cr_words(_fx_text(_fx_cr_field_text(y)))
+  set w[7] to _or(w[7], _low(_shl(_and(ord(_fx_text(_fx_cr_field_text(x)), 0), 1), 31)))
+  return _fx_text(_fx_cr_text(w, 32))
+end
+
+# The point behind 32 bytes, with x negated, or 0 when there is none. Not for secrets.
+to _fx_cr_ed_negative with t z
+  set known to _fx_cr_ed_known()
+  set odd to ord(t, 31) / 128
+  set y to _fx_cr_field_from(t)
+  set w to _fx_cr_words(t)
+  set w[7] to _and(w[7], 2147483647)
+  if _fx_cr_same(_fx_text(_fx_cr_field_text(y)), _fx_text(_fx_cr_text(w, 32))) is 0
+    return 0
+  end
+  # x^2 = u / v = (y^2 - 1) / (d y^2 + 1)
+  set one to mklist(20)
+  set one[0] to 1
+  set yy to z[5]
+  set u to z[6]
+  set v to z[7]
+  set v3 to z[8]
+  set x to z[9]
+  set c to z[10]
+  _fx_cr_field_mul(yy, y, y, z)
+  _fx_cr_field_sub(u, yy, one)
+  _fx_cr_field_mul(v, yy, known[2], z)
+  _fx_cr_field_add(v, v, one)
+  _fx_cr_field_mul(v3, v, v, z)
+  _fx_cr_field_mul(v3, v3, v, z)
+  # x = u v^3 (u v^7)^((p - 5) / 8)
+  _fx_cr_field_mul(x, v3, v3, z)
+  _fx_cr_field_mul(x, x, v, z)
+  _fx_cr_field_mul(x, x, u, z)
+  _fx_cr_field_long(c, z[4], x, z)
+  _fx_cr_field_squares(c, c, 2, z)
+  _fx_cr_field_mul(x, c, x, z)
+  _fx_cr_field_mul(x, x, v3, z)
+  _fx_cr_field_mul(x, x, u, z)
+  _fx_cr_field_mul(c, x, x, z)
+  _fx_cr_field_mul(c, c, v, z)
+  set want to _fx_text(_fx_cr_field_text(u))
+  if _fx_cr_same(_fx_text(_fx_cr_field_text(c)), want) is 0
+    _fx_cr_field_mul(x, x, known[1], z)
+    _fx_cr_field_mul(c, x, x, z)
+    _fx_cr_field_mul(c, c, v, z)
+    if _fx_cr_same(_fx_text(_fx_cr_field_text(c)), want) is 0
+      return 0
+    end
+  end
+  set seen to _fx_text(_fx_cr_field_text(x))
+  if odd is 1 and _fx_cr_same(seen, _fx_text(_fx_cr_zeros(32))) is 1
+    return 0
+  end
+  if ord(seen, 0) % 2 is odd
+    _fx_cr_field_sub(x, mklist(20), x)
+  end
+  return _fx_cr_ed_point(x, y, z)
+end
+
+# How many points there are: 2^252 and this much, lowest byte first.
+to _fx_cr_ed_order
+  set w to _fx_cr_hexes("5cf5d3ed5812631aa2f79cd614def9de00000000000000000000000010000000")
+  set out to mklist(32)
+  set i to 0
+  while i < 32
+    set out[i] to _and(_shr(w[i / 4], i % 4 * 8), 255)
+    set i to i + 1
+  end
+  return out
+end
+
+# 64 bytes (used up) modulo that order, as words. The numbers in between can be below
+# zero; 2^30 is added for a shift and its share taken off again.
+to _fx_cr_ed_reduce with x
+  set l to _fx_cr_ed_order()
+  set i to 63
+  while i >= 32
+    set c to 0
+    set j to i - 32
+    while j < i - 12
+      set v to x[j] + c - 16 * x[i] * l[j - i + 32]
+      set c to _shr(v + 128 + 1073741824, 8) - 4194304
+      set x[j] to v - c * 256
+      set j to j + 1
+    end
+    set x[j] to x[j] + c
+    set x[i] to 0
+    set i to i - 1
+  end
+  set top to _shr(x[31] + 1073741824, 4) - 67108864
+  set c to 0
+  set j to 0
+  while j < 32
+    set v to x[j] + c - top * l[j]
+    set c to _shr(v + 1073741824, 8) - 4194304
+    set x[j] to _and(v, 255)
+    set j to j + 1
+  end
+  set j to 0
+  while j < 32
+    set x[j] to x[j] - c * l[j]
+    set j to j + 1
+  end
+  set w to mklist(9)
+  set c to 0
+  set j to 0
+  while j < 32
+    set v to x[j] + c
+    set c to _shr(v + 1073741824, 8) - 4194304
+    set w[j / 4] to _low(_or(w[j / 4], _shl(_and(v, 255), j % 4 * 8)))
+    set j to j + 1
+  end
+  return w
+end
+
+# The bytes of a text as numbers, `n` places.
+to _fx_cr_bytes with t n
+  set out to mklist(n)
+  set i to 0
+  while i < length(_fx_text(t)) and i < n
+    set out[i] to ord(t, i)
+    set i to i + 1
+  end
+  return out
+end
+
+to _fx_cr_ed_secret with seed
+  set h to _fx_text(_fx_cr_once(ref _fx_cr_sha512, seed))
+  set a to _fx_cr_words(substr(h, 0, 32))
+  set a[0] to _and(a[0], _low(0 - 8))
+  set a[7] to _or(_and(a[7], 1073741823), 1073741824)
+  return a
+end
+
+to _fx_cr_ed_public with seed
+  set z to _fx_cr_field_room()
+  return _fx_text(_fx_cr_ed_text(_fx_cr_ed_base(_fx_cr_ed_secret(seed), z), z))
+end
+
+to _fx_cr_ed_sign with seed t
+  set z to _fx_cr_field_room()
+  set a to _fx_cr_ed_secret(seed)
+  set public to _fx_text(_fx_cr_ed_text(_fx_cr_ed_base(a, z), z))
+  set h to _fx_cr_sha512()
+  _fx_cr_add(h, substr(_fx_text(_fx_cr_once(ref _fx_cr_sha512, seed)), 32, 32))
+  _fx_cr_add(h, t)
+  set r to _fx_cr_ed_reduce(_fx_cr_bytes(_fx_text(_fx_cr_end(h)), 64))
+  set point to _fx_text(_fx_cr_ed_text(_fx_cr_ed_base(r, z), z))
+  set h to _fx_cr_sha512()
+  _fx_cr_add(h, point)
+  _fx_cr_add(h, public)
+  _fx_cr_add(h, t)
+  set k to _fx_cr_bytes(_fx_text(_fx_cr_text(_fx_cr_ed_reduce(_fx_cr_bytes(_fx_text(_fx_cr_end(h)), 64)), 32)), 32)
+  # r + k * a
+  set a to _fx_cr_bytes(_fx_text(_fx_cr_text(a, 32)), 32)
+  set x to _fx_cr_bytes(_fx_text(_fx_cr_text(r, 32)), 65)
+  set i to 0
+  while i < 32
+    set j to 0
+    while j < 32
+      set x[i + j] to x[i + j] + k[i] * a[j]
+      set j to j + 1
+    end
+    set i to i + 1
+  end
+  set c to 0
+  set i to 0
+  while i < 64
+    set c to c + x[i]
+    set x[i] to _and(c, 255)
+    set c to _shr(c, 8)
+    set i to i + 1
+  end
+  return concat(point, _fx_text(_fx_cr_text(_fx_cr_ed_reduce(x), 32)))
+end
+
+# 1 when the signature of 64 bytes is good. Nothing here is a secret.
+to _fx_cr_ed_verify with public t signature
+  set z to _fx_cr_field_room()
+  set point to substr(signature, 0, 32)
+  set rest to substr(signature, 32, 32)
+  set s to _fx_cr_words(rest)
+  if _fx_cr_same(_fx_text(_fx_cr_text(_fx_cr_ed_reduce(_fx_cr_bytes(rest, 64)), 32)), rest) is 0
+    return 0
+  end
+  set p to _fx_cr_ed_negative(public, z)
+  if p is 0
+    return 0
+  end
+  set h to _fx_cr_sha512()
+  _fx_cr_add(h, point)
+  _fx_cr_add(h, public)
+  _fx_cr_add(h, t)
+  set k to _fx_cr_ed_reduce(_fx_cr_bytes(_fx_text(_fx_cr_end(h)), 64))
+  set r to _fx_cr_ed_times(k, p, z)
+  _fx_cr_ed_add(r, r, _fx_cr_ed_base(s, z), z)
+  return _fx_cr_same(_fx_text(_fx_cr_ed_text(r, z)), point)
+end
+
+# ── scrypt ──────────────────────────────────────────────────────────────
+
+# Salsa20/8 on the 16 words x, changed first by those of `b` from `at` on.
+to _fx_cr_salsa with x b at
+  set i to 0
+  while i < 16
+    set x[i] to _xor(x[i], b[at + i])
+    set i to i + 1
+  end
+  set x0 to x[0]
+  set x1 to x[1]
+  set x2 to x[2]
+  set x3 to x[3]
+  set x4 to x[4]
+  set x5 to x[5]
+  set x6 to x[6]
+  set x7 to x[7]
+  set x8 to x[8]
+  set x9 to x[9]
+  set x10 to x[10]
+  set x11 to x[11]
+  set x12 to x[12]
+  set x13 to x[13]
+  set x14 to x[14]
+  set x15 to x[15]
+  set i to 0
+  while i < 4
+    set x4 to _xor(x4, _rot(x0 + x12, 7))
+    set x8 to _xor(x8, _rot(x4 + x0, 9))
+    set x12 to _xor(x12, _rot(x8 + x4, 13))
+    set x0 to _xor(x0, _rot(x12 + x8, 18))
+    set x9 to _xor(x9, _rot(x5 + x1, 7))
+    set x13 to _xor(x13, _rot(x9 + x5, 9))
+    set x1 to _xor(x1, _rot(x13 + x9, 13))
+    set x5 to _xor(x5, _rot(x1 + x13, 18))
+    set x14 to _xor(x14, _rot(x10 + x6, 7))
+    set x2 to _xor(x2, _rot(x14 + x10, 9))
+    set x6 to _xor(x6, _rot(x2 + x14, 13))
+    set x10 to _xor(x10, _rot(x6 + x2, 18))
+    set x3 to _xor(x3, _rot(x15 + x11, 7))
+    set x7 to _xor(x7, _rot(x3 + x15, 9))
+    set x11 to _xor(x11, _rot(x7 + x3, 13))
+    set x15 to _xor(x15, _rot(x11 + x7, 18))
+    set x1 to _xor(x1, _rot(x0 + x3, 7))
+    set x2 to _xor(x2, _rot(x1 + x0, 9))
+    set x3 to _xor(x3, _rot(x2 + x1, 13))
+    set x0 to _xor(x0, _rot(x3 + x2, 18))
+    set x6 to _xor(x6, _rot(x5 + x4, 7))
+    set x7 to _xor(x7, _rot(x6 + x5, 9))
+    set x4 to _xor(x4, _rot(x7 + x6, 13))
+    set x5 to _xor(x5, _rot(x4 + x7, 18))
+    set x11 to _xor(x11, _rot(x10 + x9, 7))
+    set x8 to _xor(x8, _rot(x11 + x10, 9))
+    set x9 to _xor(x9, _rot(x8 + x11, 13))
+    set x10 to _xor(x10, _rot(x9 + x8, 18))
+    set x12 to _xor(x12, _rot(x15 + x14, 7))
+    set x13 to _xor(x13, _rot(x12 + x15, 9))
+    set x14 to _xor(x14, _rot(x13 + x12, 13))
+    set x15 to _xor(x15, _rot(x14 + x13, 18))
+    set i to i + 1
+  end
+  set x[0] to _low(x[0] + x0)
+  set x[1] to _low(x[1] + x1)
+  set x[2] to _low(x[2] + x2)
+  set x[3] to _low(x[3] + x3)
+  set x[4] to _low(x[4] + x4)
+  set x[5] to _low(x[5] + x5)
+  set x[6] to _low(x[6] + x6)
+  set x[7] to _low(x[7] + x7)
+  set x[8] to _low(x[8] + x8)
+  set x[9] to _low(x[9] + x9)
+  set x[10] to _low(x[10] + x10)
+  set x[11] to _low(x[11] + x11)
+  set x[12] to _low(x[12] + x12)
+  set x[13] to _low(x[13] + x13)
+  set x[14] to _low(x[14] + x14)
+  set x[15] to _low(x[15] + x15)
+  return 0
+end
+
+# `many` blocks of 16 words from b into y: those with even numbers first.
+to _fx_cr_scrypt_mix with b y many x
+  set i to 0
+  while i < 16
+    set x[i] to b[many * 16 - 16 + i]
+    set i to i + 1
+  end
+  set k to 0
+  while k < many
+    _fx_cr_salsa(x, b, k * 16)
+    set to_ to (k / 2 + k % 2 * (many / 2)) * 16
+    set i to 0
+    while i < 16
+      set y[to_ + i] to x[i]
+      set i to i + 1
+    end
+    set k to k + 1
+  end
+  return 0
+end
+
+# The places it reads depend on the password; that is how scrypt works.
+to _fx_cr_scrypt with password salt cost width lanes size
+  set words to width * 32
+  set all_ to _fx_cr_words(_fx_text(_fx_cr_pbkdf2(ref _fx_cr_sha256, ref _fx_cr_sha256_block, password, salt, 1, lanes * width * 128)))
+  set b to mklist(words)
+  set y to mklist(words)
+  set x to mklist(16)
+  set room to mklist(cost * words)
+  set lane to 0
+  while lane < lanes
+    set i to 0
+    while i < words
+      set b[i] to all_[lane * words + i]
+      set i to i + 1
+    end
+    set n to 0
+    while n < cost
+      set at to n * words
+      set i to 0
+      while i < words
+        set room[at + i] to b[i]
+        set i to i + 1
+      end
+      _fx_cr_scrypt_mix(b, y, width * 2, x)
+      set h to b
+      set b to y
+      set y to h
+      set n to n + 1
+    end
+    set n to 0
+    while n < cost
+      set at to _and(b[words - 16], cost - 1) * words
+      set i to 0
+      while i < words
+        set b[i] to _xor(b[i], room[at + i])
+        set i to i + 1
+      end
+      _fx_cr_scrypt_mix(b, y, width * 2, x)
+      set h to b
+      set b to y
+      set y to h
+      set n to n + 1
+    end
+    set i to 0
+    while i < words
+      set all_[lane * words + i] to b[i]
+      set i to i + 1
+    end
+    set lane to lane + 1
+  end
+  return _fx_text(_fx_cr_pbkdf2(ref _fx_cr_sha256, ref _fx_cr_sha256_block, password, _fx_text(_fx_cr_text(all_, lanes * width * 128)), 1, size))
+end
+
+# ── Argon2id ────────────────────────────────────────────────────────────
+#
+# A block has 1024 bytes: 256 words on a virtual machine, 128 of 64 bits natively, where
+# all of this has a form of its own, because it is made to take long.
+
+# Like BLAKE2b's step, with a product: a = a + b + 2 * (lower a) * (lower b)
+to _fx_cr_argon_step with v a b c d
+  set bl to v[b]
+  set bh to v[b + 1]
+  set al to v[a]
+  set ah to v[a + 1]
+  set dl to v[d]
+  set dh to v[d + 1]
+  set cl to v[c]
+  set ch to v[c + 1]
+  set lo to _low(al * bl)
+  set hi to _high(al, bl)
+  set h2 to _or(_shl(hi, 1), _shr(lo, 31))
+  set l2 to _low(_shl(lo, 1))
+  set lo to _and(al, 65535) + _and(bl, 65535) + _and(l2, 65535)
+  set hi to _shr(al, 16) + _shr(bl, 16) + _shr(l2, 16) + _shr(lo, 16)
+  set al to _low(_or(_shl(hi, 16), _and(lo, 65535)))
+  set ah to _low(ah + bh + h2 + _shr(hi, 16))
+  set p to _xor(dh, ah)
+  set dh to _xor(dl, al)
+  set dl to p
+  set lo to _low(cl * dl)
+  set hi to _high(cl, dl)
+  set h2 to _or(_shl(hi, 1), _shr(lo, 31))
+  set l2 to _low(_shl(lo, 1))
+  set lo to _and(cl, 65535) + _and(dl, 65535) + _and(l2, 65535)
+  set hi to _shr(cl, 16) + _shr(dl, 16) + _shr(l2, 16) + _shr(lo, 16)
+  set cl to _low(_or(_shl(hi, 16), _and(lo, 65535)))
+  set ch to _low(ch + dh + h2 + _shr(hi, 16))
+  set p to _xor(bl, cl)
+  set q to _xor(bh, ch)
+  set bl to _low(_or(_shr(p, 24), _shl(q, 8)))
+  set bh to _low(_or(_shr(q, 24), _shl(p, 8)))
+  set lo to _low(al * bl)
+  set hi to _high(al, bl)
+  set h2 to _or(_shl(hi, 1), _shr(lo, 31))
+  set l2 to _low(_shl(lo, 1))
+  set lo to _and(al, 65535) + _and(bl, 65535) + _and(l2, 65535)
+  set hi to _shr(al, 16) + _shr(bl, 16) + _shr(l2, 16) + _shr(lo, 16)
+  set al to _low(_or(_shl(hi, 16), _and(lo, 65535)))
+  set ah to _low(ah + bh + h2 + _shr(hi, 16))
+  set p to _xor(dl, al)
+  set q to _xor(dh, ah)
+  set dl to _low(_or(_shr(p, 16), _shl(q, 16)))
+  set dh to _low(_or(_shr(q, 16), _shl(p, 16)))
+  set lo to _low(cl * dl)
+  set hi to _high(cl, dl)
+  set h2 to _or(_shl(hi, 1), _shr(lo, 31))
+  set l2 to _low(_shl(lo, 1))
+  set lo to _and(cl, 65535) + _and(dl, 65535) + _and(l2, 65535)
+  set hi to _shr(cl, 16) + _shr(dl, 16) + _shr(l2, 16) + _shr(lo, 16)
+  set cl to _low(_or(_shl(hi, 16), _and(lo, 65535)))
+  set ch to _low(ch + dh + h2 + _shr(hi, 16))
+  set p to _xor(bl, cl)
+  set q to _xor(bh, ch)
+  set v[b] to _low(_or(_shl(p, 1), _shr(q, 31)))
+  set v[b + 1] to _low(_or(_shl(q, 1), _shr(p, 31)))
+  set v[a] to al
+  set v[a + 1] to ah
+  set v[c] to cl
+  set v[c + 1] to ch
+  set v[d] to dl
+  set v[d + 1] to dh
+  return 0
+end
+
+to _fx_cr_argon_step_wide with v a b c d
+  set y to v[b]
+  set x to v[a]
+  set x to x + y + _shl(_low(x) * _low(y), 1)
+  set p to _xor(v[d], x)
+  set p to _or(_shr(p, 32), _shl(p, 32))
+  set q to v[c]
+  set q to q + p + _shl(_low(q) * _low(p), 1)
+  set y to _xor(y, q)
+  set y to _or(_shr(y, 24), _shl(y, 40))
+  set x to x + y + _shl(_low(x) * _low(y), 1)
+  set p to _xor(p, x)
+  set p to _or(_shr(p, 16), _shl(p, 48))
+  set q to q + p + _shl(_low(q) * _low(p), 1)
+  set y to _xor(y, q)
+  set v[a] to x
+  set v[b] to _or(_shl(y, 1), _shr(y, 63))
+  set v[c] to q
+  set v[d] to p
+  return 0
+end
+
+# Sixteen numbers: eight pairs, from `at` on in steps of `far`. n is 2 for numbers of two
+# words and 1 for whole ones.
+to _fx_cr_argon_round with v at far n
+  set b to at + far * 2
+  set c to at + far * 4
+  set d to at + far * 6
+  set e to at + far
+  set f to b + far
+  set g to c + far
+  set h to d + far
+  if n is 2
+    _fx_cr_argon_step(v, at, b, c, d)
+    _fx_cr_argon_step(v, at + 2, b + 2, c + 2, d + 2)
+    _fx_cr_argon_step(v, e, f, g, h)
+    _fx_cr_argon_step(v, e + 2, f + 2, g + 2, h + 2)
+    _fx_cr_argon_step(v, at, b + 2, g, h + 2)
+    _fx_cr_argon_step(v, at + 2, f, g + 2, d)
+    _fx_cr_argon_step(v, e, f + 2, c, d + 2)
+    _fx_cr_argon_step(v, e + 2, b, c + 2, h)
+  else
+    _fx_cr_argon_step_wide(v, at, b, c, d)
+    _fx_cr_argon_step_wide(v, at + 1, b + 1, c + 1, d + 1)
+    _fx_cr_argon_step_wide(v, e, f, g, h)
+    _fx_cr_argon_step_wide(v, e + 1, f + 1, g + 1, h + 1)
+    _fx_cr_argon_step_wide(v, at, b + 1, g, h + 1)
+    _fx_cr_argon_step_wide(v, at + 1, f, g + 1, d)
+    _fx_cr_argon_step_wide(v, e, f + 1, c, d + 1)
+    _fx_cr_argon_step_wide(v, e + 1, b, c + 1, h)
+  end
+  return 0
+end
+
+# The block at `to_` from those at `a` and `b`; `more_` keeps what was there in it.
+to _fx_cr_argon_block with m to_ a b more_ r v n
+  set many to n * 128
+  set i to 0
+  while i < many
+    set x to _xor(m[a + i], m[b + i])
+    set v[i] to x
+    if more_
+      set x to _xor(x, m[to_ + i])
+    end
+    set r[i] to x
+    set i to i + 1
+  end
+  set i to 0
+  while i < 8
+    _fx_cr_argon_round(v, i * 16 * n, 2 * n, n)
+    set i to i + 1
+  end
+  set i to 0
+  while i < 8
+    _fx_cr_argon_round(v, i * 2 * n, 16 * n, n)
+    set i to i + 1
+  end
+  set i to 0
+  while i < many
+    set m[to_ + i] to _xor(r[i], v[i])
+    set i to i + 1
+  end
+  return 0
+end
+
+to _fx_cr_number with n
+  return _fx_text(_fx_cr_text([n], 4))
+end
+
+# BLAKE2b for any length.
+to _fx_cr_argon_hash with t size
+  set h to _fx_cr_blake2b_with(min(size, 64), "")
+  _fx_cr_add(h, _fx_text(_fx_cr_number(size)))
+  _fx_cr_add(h, t)
+  set last to _fx_text(_fx_cr_end(h))
+  if size <= 64
+    return last
+  end
+  set out to substr(last, 0, 32)
+  set left to size - 32
+  while left > 64
+    set h to _fx_cr_blake2b_with(64, "")
+    _fx_cr_add(h, last)
+    set last to _fx_text(_fx_cr_end(h))
+    set out to concat(out, substr(last, 0, 32))
+    set left to left - 32
+  end
+  set h to _fx_cr_blake2b_with(left, "")
+  _fx_cr_add(h, last)
+  return concat(out, _fx_text(_fx_cr_end(h)))
+end
+
+# `memory` is in blocks of 1024 bytes. From the third quarter on, the places it reads
+# depend on the password; that is how Argon2id works.
+to _fx_cr_argon2id with password salt memory passes lanes size
+  set h to _fx_cr_blake2b_with(64, "")
+  _fx_cr_add(h, _fx_text(_fx_cr_text([lanes, size, memory, passes, 19, 2, length(_fx_text(password))], 28)))
+  _fx_cr_add(h, password)
+  _fx_cr_add(h, _fx_text(_fx_cr_number(length(_fx_text(salt)))))
+  _fx_cr_add(h, salt)
+  _fx_cr_add(h, _fx_text(_fx_cr_zeros(8)))
+  set first to _fx_text(_fx_cr_end(h))
+  set n to 2
+  if _fx_cr_wide()
+    set n to 1
+  end
+  set block to n * 128
+  set quarter to memory / (lanes * 4)
+  set long to quarter * 4
+  # the blocks, then three more for the places of the first half
+  set m to mklist((long * lanes + 3) * block)
+  set r to mklist(block)
+  set v to mklist(block)
+  set lane to 0
+  while lane < lanes
+    set j to 0
+    while j < 2
+      set w to _fx_cr_words(_fx_text(_fx_cr_argon_hash(concat(first, concat(_fx_text(_fx_cr_number(j)), _fx_text(_fx_cr_number(lane)))), 1024)))
+      set at to (lane * long + j) * block
+      set i to 0
+      while i < 256
+        if n is 2
+          set m[at + i] to w[i]
+        else
+          set m[at + i / 2] to _or(m[at + i / 2], _shl(w[i], i % 2 * 32))
+        end
+        set i to i + 1
+      end
+      set j to j + 1
+    end
+    set lane to lane + 1
+  end
+  set input to long * lanes * block
+  set places to input + block
+  set empty_ to places + block
+  set pass to 0
+  while pass < passes
+    set part to 0
+    while part < 4
+      set lane to 0
+      while lane < lanes
+        set given to pass is 0 and part < 2
+        if given
+          set i to 0
+          while i < block
+            set m[input + i] to 0
+            set i to i + 1
+          end
+          set m[input] to pass
+          set m[input + n] to lane
+          set m[input + n * 2] to part
+          set m[input + n * 3] to long * lanes
+          set m[input + n * 4] to passes
+          set m[input + n * 5] to 2
+        end
+        set i to 0
+        if pass is 0 and part is 0
+          set i to 2
+        end
+        while i < quarter
+          set here to part * quarter + i
+          set before to lane * long + (here + long - 1) % long
+          if given
+            if i % 128 is 0 or (i is 2 and part is 0)
+              set m[input + n * 6] to m[input + n * 6] + 1
+              _fx_cr_argon_block(m, places, empty_, input, 0, r, v, n)
+              _fx_cr_argon_block(m, places, empty_, places, 0, r, v, n)
+            end
+            set at to places + i % 128 * n
+          else
+            set at to before * block
+          end
+          set x to m[at]
+          if n is 2
+            set y to m[at + 1]
+          else
+            set y to _shr(x, 32)
+            set x to _low(x)
+          end
+          set from_ to ((_shr(y, 16) % lanes) * (65536 % lanes) + _and(y, 65535)) % lanes
+          if pass is 0 and part is 0
+            set from_ to lane
+          end
+          set area to part * quarter
+          set start_ to 0
+          if pass > 0
+            set area to long - quarter
+            set start_ to (part + 1) % 4 * quarter
+          end
+          if from_ is lane
+            set area to area + i - 1
+          else
+            if i is 0
+              set area to area - 1
+            end
+          end
+          set x to _high(area, _high(x, x))
+          set x to (start_ + area - 1 - x) % long
+          _fx_cr_argon_block(m, (lane * long + here) * block, before * block, (from_ * long + x) * block, pass > 0, r, v, n)
+          set i to i + 1
+        end
+        set lane to lane + 1
+      end
+      set part to part + 1
+    end
+    set pass to pass + 1
+  end
+  set w to mklist(256)
+  set lane to 0
+  while lane < lanes
+    set at to (lane * long + long - 1) * block
+    set i to 0
+    while i < 256
+      if n is 2
+        set w[i] to _xor(w[i], m[at + i])
+      else
+        set w[i] to _xor(w[i], _low(_shr(m[at + i / 2], i % 2 * 32)))
+      end
+      set i to i + 1
+    end
+    set lane to lane + 1
+  end
+  return _fx_text(_fx_cr_argon_hash(_fx_text(_fx_cr_text(w, 1024)), size))
+end
+
+# ── random bytes ────────────────────────────────────────────────────────
+#
+# From the operating system or not at all: native programs ask Linux, a virtual machine
+# asks the program that runs it ("sdev:random:32"; src/lang-bridge/crypto-host.mjs).
+to _fx_cr_random with n
+  set out to ""
+  set kind_ to _task(9, 0)
+  while length(out) < n
+    set many to min(n - length(out), 65536)
+    if kind_ > 0
+      if _fx_io[3] is 0
+        set _fx_io[3] to kind_ + 2
+      end
+      set m to mklist(many / 8 + 1)
+      set got to _fx_system(318, 278, _fx_address(m), many, 0, 0, 0)
+      # -4: a signal came in between
+      if got <= 0 and got is not 0 - 4
+        throw "this computer gives no random numbers"
+      end
+      set piece to _fx_text(_bytes(m, max(got, 0)))
+    else
+      set piece to read_file("sdev:random:" + str(many))
+      if length(piece) is not many
+        throw "nothing here gives random numbers that are good enough for secrets"
+      end
+    end
+    set out to concat(out, piece)
+  end
+  return out
+end
+
+# Any number from 0 to n - 1, all of them equally likely; n is above 0.
+to _fx_cr_random_below with n
+  set most to 2147483647 - 2147483647 % n
+  while 1
+    set x to _and(_word(_fx_text(_fx_cr_random(4)), 0), 2147483647)
+    if x < most
+      return x % n
+    end
+  end
+  return 0
+end
+
+# Seconds since 1970 began.
+to _fx_cr_time
+  set kind_ to _task(9, 0)
+  if kind_ > 0
+    if _fx_io[3] is 0
+      set _fx_io[3] to kind_ + 2
+    end
+    set r to _fx_room()
+    _fx_system(228, 113, 0, r[10] + 56, 0, 0, 0)
+    return r[7]
+  end
+  set t to read_file("sdev:time")
+  if length(t) is 0
+    throw "nothing here knows what time it is"
+  end
+  return int(t)
+end
+
+# ── password hashing, with help ─────────────────────────────────────────
+#
+# Slow on purpose, and on a virtual machine slower still. Node knows these too, so
+# `sdev run` lets it do them ("sdev:slow:…"); an empty answer means: do it yourself.
+to _fx_cr_helped with what a b c d size password salt
+  if _fx_cr_wide()
+    return ""
+  end
+  set p to _fx_text(password)
+  return read_file(concat(concat("sdev:slow:" + what + " " + str(a) + " " + str(b) + " " + str(c) + " " + str(d) + " " + str(size) + " " + str(length(p)) + " ", p), salt))
+end
+
+to _fx_cr_argon2id_best with password salt memory passes lanes size
+  set got to _fx_text(_fx_cr_helped("argon2id", memory, passes, lanes, 0, size, password, salt))
+  if length(got) is size
+    return got
+  end
+  return _fx_text(_fx_cr_argon2id(password, salt, memory, passes, lanes, size))
+end
+
+to _fx_cr_scrypt_best with password salt cost width lanes size
+  set got to _fx_text(_fx_cr_helped("scrypt", cost, width, lanes, 0, size, password, salt))
+  if length(got) is size
+    return got
+  end
+  return _fx_text(_fx_cr_scrypt(password, salt, cost, width, lanes, size))
+end
+
+# `kind_` as in _fx_cr_start_of: 2 SHA-1, 3 SHA-256, 4 SHA-384, 5 SHA-512
+to _fx_cr_pbkdf2_best with kind_ password salt rounds size
+  set got to _fx_text(_fx_cr_helped("pbkdf2", kind_, rounds, 0, 0, size, password, salt))
+  if length(got) is size
+    return got
+  end
+  if kind_ is 2
+    return _fx_text(_fx_cr_pbkdf2(ref _fx_cr_sha1, ref _fx_cr_sha1_block, password, salt, rounds, size))
+  end
+  if kind_ is 3
+    return _fx_text(_fx_cr_pbkdf2(ref _fx_cr_sha256, ref _fx_cr_sha256_block, password, salt, rounds, size))
+  end
+  if kind_ is 4
+    return _fx_text(_fx_cr_pbkdf2(ref _fx_cr_sha384, ref _fx_cr_sha512_block, password, salt, rounds, size))
+  end
+  return _fx_text(_fx_cr_pbkdf2(ref _fx_cr_sha512, ref _fx_cr_sha512_block, password, salt, rounds, size))
+end
+
+# ── hashes by name ──────────────────────────────────────────────────────
+
+# The numbers behind `choice Hash` in crypto.sdev.
+to _fx_cr_start_of with kind_
+  if kind_ is 1
+    return ref _fx_cr_md5
+  end
+  if kind_ is 2
+    return ref _fx_cr_sha1
+  end
+  if kind_ is 3
+    return ref _fx_cr_sha256
+  end
+  if kind_ is 4
+    return ref _fx_cr_sha384
+  end
+  if kind_ is 5
+    return ref _fx_cr_sha512
+  end
+  if kind_ is 6
+    return ref _fx_cr_sha3_256
+  end
+  if kind_ is 7
+    return ref _fx_cr_sha3_384
+  end
+  if kind_ is 8
+    return ref _fx_cr_sha3_512
+  end
+  if kind_ is 9
+    return ref _fx_cr_blake2b
+  end
+  if kind_ is 10
+    return ref _fx_cr_blake2s
+  end
+  return ref _fx_cr_blake3
+end
+
+to _fx_cr_of with kind_ t
+  return _fx_text(_fx_cr_once(_fx_cr_start_of(kind_), t))
+end
+
+to _fx_cr_hmac_of with kind_ key t
+  return _fx_text(_fx_cr_hmac(_fx_cr_start_of(kind_), key, t))
+end
+
+to _fx_cr_hkdf_of with kind_ secret salt info size
+  return _fx_text(_fx_cr_hkdf(_fx_cr_start_of(kind_), secret, salt, info, size))
+end
+
+# One function for each, so that a program carries only what it uses.
+to _fx_cr_of_md5 with t
+  return _fx_text(_fx_cr_once(ref _fx_cr_md5, t))
+end
+to _fx_cr_of_sha1 with t
+  return _fx_text(_fx_cr_once(ref _fx_cr_sha1, t))
+end
+to _fx_cr_of_sha256 with t
+  return _fx_text(_fx_cr_once(ref _fx_cr_sha256, t))
+end
+to _fx_cr_of_sha384 with t
+  return _fx_text(_fx_cr_once(ref _fx_cr_sha384, t))
+end
+to _fx_cr_of_sha512 with t
+  return _fx_text(_fx_cr_once(ref _fx_cr_sha512, t))
+end
+to _fx_cr_of_sha3_256 with t
+  return _fx_text(_fx_cr_once(ref _fx_cr_sha3_256, t))
+end
+to _fx_cr_of_sha3_384 with t
+  return _fx_text(_fx_cr_once(ref _fx_cr_sha3_384, t))
+end
+to _fx_cr_of_sha3_512 with t
+  return _fx_text(_fx_cr_once(ref _fx_cr_sha3_512, t))
+end
+# `block` 168 for SHAKE128, 136 for SHAKE256
+to _fx_cr_of_shake with block t size
+  set h to _fx_cr_sha3(block, size, 31)
+  _fx_cr_add(h, t)
+  return _fx_text(_fx_cr_end(h))
+end
+to _fx_cr_of_blake2b with t key size
+  set h to _fx_cr_blake2b_with(size, key)
+  _fx_cr_add(h, t)
+  return _fx_text(_fx_cr_end(h))
+end
+to _fx_cr_of_blake2s with t key size
+  set h to _fx_cr_blake2s_with(size, key)
+  _fx_cr_add(h, t)
+  return _fx_text(_fx_cr_end(h))
+end
+to _fx_cr_of_blake3 with t size
+  set h to _fx_cr_blake3_plain(size, 0)
+  _fx_cr_add(h, t)
+  return _fx_text(_fx_cr_end(h))
+end
+to _fx_cr_of_blake3_keyed with key t size
+  set h to _fx_cr_blake3_with(size, _fx_cr_words(key), 16)
+  _fx_cr_add(h, t)
+  return _fx_text(_fx_cr_end(h))
+end
+to _fx_cr_hmac_sha256 with key t
+  return _fx_text(_fx_cr_hmac(ref _fx_cr_sha256, key, t))
+end
+to _fx_cr_hmac_sha384 with key t
+  return _fx_text(_fx_cr_hmac(ref _fx_cr_sha384, key, t))
+end
+to _fx_cr_hmac_sha512 with key t
+  return _fx_text(_fx_cr_hmac(ref _fx_cr_sha512, key, t))
+end
+
+# Hashes that are built up piece by piece. A program knows one by its number; the place
+# of a finished one is used again. _fx_cr_known: 8 the hashes, 9 how many places are in
+# use, 10 the free ones, 11 how many of those.
+to _fx_cr_keep with h
+  if _fx_cr_known[8] is 0
+    set _fx_cr_known[8] to mklist(16)
+    set _fx_cr_known[10] to mklist(16)
+  end
+  set at to _fx_cr_known[9]
+  if _fx_cr_known[11] > 0
+    set _fx_cr_known[11] to _fx_cr_known[11] - 1
+    set free_ to _fx_cr_known[10]
+    set at to free_[_fx_cr_known[11]]
+  else
+    set old_ to _fx_cr_known[8]
+    set n to length(old_)
+    if at is n
+      set new_ to mklist(n * 2)
+      set i to 0
+      while i < n
+        set new_[i] to old_[i]
+        set i to i + 1
+      end
+      set _fx_cr_known[8] to new_
+      set _fx_cr_known[10] to mklist(n * 2)
+    end
+    set _fx_cr_known[9] to at + 1
+  end
+  set all_ to _fx_cr_known[8]
+  set all_[at] to h
+  return at + 1
+end
+
+to _fx_cr_kept with n
+  set all_ to _fx_cr_known[8]
+  if all_[n - 1] is 0
+    throw "this hash is already finished"
+  end
+  return all_[n - 1]
+end
+
+to _fx_cr_begin with kind_
+  set start_ to _fx_cr_start_of(kind_)
+  return _fx_cr_keep(call start_())
+end
+
+to _fx_cr_more with n t
+  _fx_cr_add(_fx_cr_kept(n), t)
+  return n
+end
+
+to _fx_cr_fork with n
+  return _fx_cr_keep(_fx_cr_split(_fx_cr_kept(n)))
+end
+
+to _fx_cr_done with n
+  set h to _fx_cr_kept(n)
+  set all_ to _fx_cr_known[8]
+  set all_[n - 1] to 0
+  set free_ to _fx_cr_known[10]
+  set free_[_fx_cr_known[11]] to n - 1
+  set _fx_cr_known[11] to _fx_cr_known[11] + 1
+  return _fx_text(_fx_cr_end(h))
+end
+
+# ── bytes as letters ────────────────────────────────────────────────────
+#
+# By arithmetic and not with tables, since keys are written this way too.
+
+# All ones when a > b, else 0; both from 0 to 2^30.
+to _fx_cr_above with a b
+  return 0 - _and(_shr(_low(b - a), 31), 1)
+end
+
+to _fx_cr_put with w i c
+  set w[i / 4] to _low(_or(w[i / 4], _shl(c, i % 4 * 8)))
+  return 0
+end
+
+to _fx_cr_hex with t
+  set n to length(_fx_text(t))
+  set w to mklist(n / 2 + 2)
+  set i to 0
+  while i < n
+    set c to ord(t, i)
+    set a to _shr(c, 4)
+    set b to _and(c, 15)
+    _fx_cr_put(w, i * 2, a + 48 + _and(_fx_cr_above(a, 9), 39))
+    _fx_cr_put(w, i * 2 + 1, b + 48 + _and(_fx_cr_above(b, 9), 39))
+    set i to i + 1
+  end
+  return _fx_text(_fx_cr_text(w, n * 2))
+end
+
+# What c is between `from_` and `last`, counted from `value` on, plus one; else 0.
+to _fx_cr_letter with c from_ last value
+  return _and(_fx_cr_above(c + 1, from_), _and(_fx_cr_above(last + 1, c), c - from_ + value + 1))
+end
+
+# A list with the bytes, or an empty one when something else than hex digits is in it.
+to _fx_cr_unhex with t
+  set n to length(_fx_text(t))
+  if n % 2 is 1
+    return []
+  end
+  set w to mklist(n / 8 + 2)
+  set good to 1
+  set i to 0
+  while i < n
+    set c to ord(t, i)
+    set x to _fx_cr_letter(c, 48, 57, 0) + _fx_cr_letter(c, 97, 102, 10) + _fx_cr_letter(c, 65, 70, 10)
+    set good to _and(good, _fx_cr_above(x, 0))
+    _fx_cr_put(w, i / 2, _and(x - 1, 15) * (16 - i % 2 * 15))
+    set i to i + 1
+  end
+  if good is 0
+    return []
+  end
+  return [_fx_text(_fx_cr_text(w, n / 2))]
+end
+
+# `web` for base64url: - and _ in place of + and /, and no = at the end.
+to _fx_cr_base64 with t web
+  set n to length(_fx_text(t))
+  set size to (n * 4 + 2) / 3
+  set w to mklist(size / 4 + 3)
+  set s to _fx_text(_fx_cr_part(t, n - n % 3, 3))
+  set x to 0
+  set i to 0
+  while i < size
+    if i % 4 is 0
+      set at to i / 4 * 3
+      if at + 3 <= n
+        set x to ord(t, at) * 65536 + ord(t, at + 1) * 256 + ord(t, at + 2)
+      else
+        set x to ord(s, 0) * 65536 + ord(s, 1) * 256 + ord(s, 2)
+      end
+    end
+    set c to _and(_shr(x, 18 - i % 4 * 6), 63)
+    set l to c + 65 + _and(_fx_cr_above(c, 25), 6) + _and(_fx_cr_above(c, 51), 0 - 75)
+    if web
+      set l to l + _and(_fx_cr_above(c, 61), 0 - 13) + _and(_fx_cr_above(c, 62), 49)
+    else
+      set l to l + _and(_fx_cr_above(c, 61), 0 - 15) + _and(_fx_cr_above(c, 62), 3)
+    end
+    _fx_cr_put(w, i, l)
+    set i to i + 1
+  end
+  if not web
+    while i % 4 > 0
+      _fx_cr_put(w, i, 61)
+      set i to i + 1
+    end
+  end
+  return _fx_text(_fx_cr_text(w, i))
+end
+
+# A list with the bytes, or an empty one when it is not written exactly as above.
+to _fx_cr_unbase64 with t web
+  set n to length(_fx_text(t))
+  if not web
+    if n % 4 > 0
+      return []
+    end
+    if n > 0
+      if ord(t, n - 1) is 61
+        set n to n - 1
+        if ord(t, n - 1) is 61
+          set n to n - 1
+        end
+      end
+    end
+  end
+  if n % 4 is 1
+    return []
+  end
+  set size to n * 3 / 4
+  set w to mklist(size / 4 + 2)
+  set good to 1
+  set x to 0
+  set i to 0
+  while i < n
+    set c to ord(t, i)
+    set v to _fx_cr_letter(c, 65, 90, 0) + _fx_cr_letter(c, 97, 122, 26) + _fx_cr_letter(c, 48, 57, 52)
+    if web
+      set v to v + _fx_cr_letter(c, 45, 45, 62) + _fx_cr_letter(c, 95, 95, 63)
+    else
+      set v to v + _fx_cr_letter(c, 43, 43, 62) + _fx_cr_letter(c, 47, 47, 63)
+    end
+    set good to _and(good, _fx_cr_above(v, 0))
+    set x to _and(x, 65535) * 64 + _and(v - 1, 63)
+    set at to i / 4 * 3 + i % 4 - 1
+    if i % 4 > 0
+      _fx_cr_put(w, at, _and(_shr(x, 6 - i % 4 * 2), 255))
+    end
+    set i to i + 1
+  end
+  # bits that would be lost must be zero, or two texts would mean the same bytes
+  if n % 4 is 2 and _and(x, 15) is not 0
+    return []
+  end
+  if n % 4 is 3 and _and(x, 3) is not 0
+    return []
+  end
+  if good is 0
+    return []
+  end
+  return [_fx_text(_fx_cr_text(w, size))]
+end

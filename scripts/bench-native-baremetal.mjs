@@ -38,13 +38,13 @@ const ARCHES = {
     generate: generateAsmAarch64,
     link: linkAarch64,
     qemu: 'qemu-system-aarch64',
-    args: (elf) => ['-M', 'virt', '-cpu', 'cortex-a53', '-nographic', '-semihosting', '-monitor', 'none', '-icount', 'shift=0,sleep=off', '-kernel', elf],
+    args: (elf) => ['-M', 'virt', '-cpu', 'cortex-a53', '-nic', 'none', '-nographic', '-semihosting', '-monitor', 'none', '-icount', 'shift=0,sleep=off', '-kernel', elf],
   },
   riscv64: {
     generate: generateAsmRiscv64,
     link: linkRiscv64,
     qemu: 'qemu-system-riscv64',
-    args: (elf) => ['-M', 'virt', '-bios', 'none', '-nographic', '-monitor', 'none', '-icount', 'shift=0,sleep=off', '-kernel', elf],
+    args: (elf) => ['-M', 'virt', '-bios', 'none', '-nic', 'none', '-nographic', '-monitor', 'none', '-icount', 'shift=0,sleep=off', '-kernel', elf],
     // RAM starts at 0x8000_0000 instead of 0x4000_0000.
     fix: (src) => src.replace(/0x4([14])([0-9a-f]{2})_/g, '0x8$1$2_'),
   },
