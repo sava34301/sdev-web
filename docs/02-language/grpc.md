@@ -147,7 +147,7 @@ Every message is a record that starts out empty, so name only the fields you wan
 | `bool` | `truth` |
 | `double`, `float` | `decimal` |
 | `int32`, `sint32`, `uint32`, `fixed32`, `sfixed32` | `number`; an unsigned one from 2147483648 on is below zero, as in Java. `pb_unsigned(n)` gives its digits |
-| `int64`, `sint64`, `uint64`, `fixed64`, `sfixed64` | `text` with the digits, such as `"5000000000"`: whole numbers in sdev have 32 bits under `sdev run` |
+| `int64`, `sint64`, `uint64`, `fixed64`, `sfixed64` | `text` with the digits, such as `"5000000000"`, as in the JSON form of protobuf; `int(…)` makes a number of it |
 | `optional`, another message | `maybe` |
 | `repeated` | `list of` |
 | `map<string, int32> ages` | a list of `…AgesEntry(key, value)`; reading keeps the last value of a key |

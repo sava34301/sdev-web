@@ -15,6 +15,7 @@ export const ERRORS = [
   ["a failure nobody looks at", P + "record Bad :: ;;\nconjure f() returns text fails Bad ::\n  fail Bad()\n;;\nspeak(f())", "line 6: this can fail with Bad — add ? after the call to stop here, or ?? to give a value instead"],
   ["a match that leaves something out", P + "choice C ::\n  A\n  B\n;;\nconjure g(c: C) ::\n  yield match c ::\n    A -> 1\n  ;;\n;;", "line 7: this match does not cover B — add what is missing or an otherwise arm"],
   ["v1's feature", P + "feature F :: ;;", "line 2: `feature` is not there in programs with records, tasks or tests"],
+  ["a shape", P + "shape Reg ::\n  a u32\n;;", "line 2: `shape` is not there in programs with records, tasks or tests"],
   ["a block that is never closed", P + "ponder yep ::\n  speak(1)", "line 5: expected ;;, got the end of the file"],
   ["a test that is never closed", P + "test \"a\" ::\n  insist yep\n", "line 6: expected ;;, got the end of the file"],
   ["a value that must be handed on", P + "once record T :: id: number ;;\nconjure f() ::\n  forge t be T(1)\n  speak(\"x\")\n;;\nf()", "line 5: t still holds a T here — hand it on with `move t` before leaving"],

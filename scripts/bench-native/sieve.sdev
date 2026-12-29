@@ -1,0 +1,19 @@
+# List indexing: a sieve of Eratosthenes in a function.
+to count_primes with limit
+  set flags to mklist(limit + 1)
+  set count to 0
+  set p to 2
+  while p <= limit
+    if flags[p] is 0
+      set count to count + 1
+      set m to p * p
+      while m <= limit
+        set flags[m] to 1
+        set m to m + p
+      end
+    end
+    set p to p + 1
+  end
+  return count
+end
+say count_primes(30000)

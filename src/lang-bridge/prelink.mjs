@@ -1,7 +1,9 @@
 // Source-to-source `use "path"` module prelinker.
 // Include-once per path; mirrored byte-for-byte by `prelink_source` in `lang/compiler/codegen.sdev`.
 
-import { lowerIfExtended } from './extended/index.mjs';
+import { isExtended, lowerIfExtended } from './extended/index.mjs';
+import { desugarShapes, hasShapes, withInterruptHandler } from './shapes.mjs';
+import { SdevError } from './v2-lexer.mjs';
 import { usesClassic } from './extended/classic.mjs';
 
 let moduleReader = null;
@@ -33,10 +35,42 @@ export function defaultReadModule(path) {
   return '';
 }
 
-/** `source` with every `use` expanded, and extended syntax lowered to canonical v2. */
-export function prelink(source, readModule = defaultReadModule) {
-  const { text, lines, library } = expandWithLines(source, readModule);
+/**
+ * `source` with every `use` expanded, and extended syntax lowered to canonical v2.
+ * `seen`: the modules that are in the program already (shapes.mjs links in two steps).
+ */
+export function prelink(source, readModule = defaultReadModule, seen = new Set()) {
+  const { text, lines, library } = linkTyped(source, readModule, seen);
   return lowerIfExtended(text, lines, library);
+}
+
+/**
+ * `expandWithLines`, and for a program with extended syntax also what `prelinkV2` does after
+ * linking (shapes, the interrupt handler): the types have to see the functions these need.
+ */
+export function linkTyped(source, readModule = defaultReadModule, seen = new Set()) {
+  const flat = expandWithLines(source, readModule, seen);
+  if (!isExtended(flat.text, flat.lines)) return flat;
+  let { text, lines, library } = flat;
+  if (hasShapes(text)) {
+    let plain;
+    try { plain = desugarShapes(text); } catch (e) {
+      // the line of the author, not that of the linked program
+      const m = /^\[sdev v2\] line (\d+): ([\s\S]*)$/.exec(e?.message ?? '');
+      throw m ? Object.assign(new SdevError(m[2], lines[m[1] - 1]), { extended: true }) : e;
+    }
+    const more = expandWithLines(plain, readModule, seen);
+    text = more.text;
+    library = new Set([...library, ...more.library]);
+    const kept = Object.assign(more.lines.map((n) => lines[n - 1] ?? 0), { classic: null });
+    kept.library = more.lines.map((n, i) => more.lines.library[i] || (lines.library[n - 1] ?? ''));
+    if (lines.classic) kept.classic = more.lines.map((n, i) => !more.lines.library[i] && (lines.classic[n - 1] ?? false));
+    lines = kept;
+  }
+  const count = text.split('\n').length;
+  text = withInterruptHandler(text);
+  for (let i = text.split('\n').length - count; i > 0; i--) { lines.push(0); lines.library.push(''); lines.classic?.push(false); }
+  return { text, lines, library };
 }
 
 export const expandModules = (source, readModule) => expandWithLines(source, readModule).text;
@@ -49,8 +83,7 @@ export const expandModules = (source, readModule) => expandWithLines(source, rea
  * `lines.classic` says which lines are v1, when `source` is a classic program that uses the
  * extended syntax (null otherwise): the libraries in front of it are v2.
  */
-export function expandWithLines(source, readModule = defaultReadModule) {
-  const seen = new Set();
+export function expandWithLines(source, readModule = defaultReadModule, seen = new Set()) {
   const lines = [];
   const library = new Set();
   lines.library = [];

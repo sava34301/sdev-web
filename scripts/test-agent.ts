@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 /**
  * The understanding agent: rules, memory, directives and dialect promotion.
  * Run with: npm run test:agent
@@ -165,5 +166,26 @@ memory.words.speak = { intent: 'say', hits: 4 };
 memory.names.f = 24;
 check('a learned `speak` does not make working code need a reading',
   understand('forge n be 3\nspeak(f"q{n}")').source, 'forge n be 3\nspeak(f"q{n}")');
+// ---- shapes: layouts are set aside while the rest of the file is read ----
+{
+  const classic = 'shape Reg ::\n  ctrl u32\n  data u32\n;;\nforge base be ram_take(64)\nforge r be Reg at base\nr.ctrl be 7\nspeak(r.ctrl)\nspeak(size_of(Reg))\n';
+  check('shapes: a working classic shape file is left as written',
+    understand(classic, { learn: false, fresh: true }).source, classic);
+  const r = understand(classic.replace('speak(r.ctrl)', 'print r.ctrl'), { learn: false, fresh: true });
+  check('shapes: a loose line is read; the block and its view keep their shape',
+    r.source, 'shape Reg ::\n  ctrl u32\n  data u32\n;;\nforge base be ram_take(64)\nforge r be Reg at base\nr.ctrl be 7\nsay r.ctrl\nspeak(size_of(Reg))\n');
+  const ran = execute(r.source, { agent: 'off' } as never) as { success: boolean; output?: string[]; error?: string };
+  check('shapes: that reading runs (views keep their classic spelling)', ran.success ? (ran.output ?? []).join('|') : `ERROR ${ran.error}`, '7|8');
+  const v2 = 'shape Reg\n  ctrl u32 at 4\nend\nset r to Reg at ram_take(8)\nset r.ctrl to 7\nprint r.ctrl\nsay size_of(Reg)\n';
+  check('shapes: v2 shape blocks and views survive a reading',
+    understand(v2, { learn: false, fresh: true }).source, v2.replace('print r.ctrl', 'say r.ctrl'));
+  for (const f of ['scripts/test-lowlevel.sdev', 'scripts/test-lowlevel-classic.sdev']) {
+    const text = readFileSync(f, 'utf8');
+    check(`shapes: ${f} (working low-level code) is left as written`, String(understand(text, { learn: false, fresh: true }).source === text), 'true');
+  }
+  const broken = 'shape Reg ::\n  ctrl u99\n;;\nforge r be Reg at 0\nprint r.ctrl\n';
+  check('shapes: a file whose shapes are wrong is left as written',
+    understand(broken, { learn: false, fresh: true }).source, broken);
+}
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

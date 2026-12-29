@@ -1,6 +1,7 @@
 import { Token, TokenType, KEYWORDS } from './tokens';
 import { SdevError } from './errors';
 import { translateSource, type TranslatorDialect } from '../tools/translator';
+import { desugarClassicShapes } from './shapes';
 
 export interface LexerOptions {
   /**
@@ -28,6 +29,8 @@ export class Lexer {
 
   constructor(source: string, options: LexerOptions = {}) {
     const { sourceLanguage = 'auto', translate = true, dialect = null } = options;
+    // Classic shapes become peek/poke before anything else reads the source.
+    source = desugarClassicShapes(source);
     if (translate && sourceLanguage !== 'English' && sourceLanguage !== null) {
       const result = translateSource(source, sourceLanguage, { target: 'v1', dialect });
       this.source = result.translated;

@@ -1,6 +1,7 @@
 /**
  * sdev — the official command line for the sdev language.
  */
+import { desugarShapes } from '@/lang-bridge/shapes.mjs';
 import './env';
 import { SDEV_HOME } from './env';
 import { existsSync, writeFileSync } from 'node:fs';
@@ -74,7 +75,11 @@ async function main(): Promise<void> {
       const checked = checkExtended(source, localModules(file, source));
       for (const line of gapLines(file, checked.gaps, value('--messages'))) console.log(line);
       if (checked.mistake) die(runErrorMessage({ dialect: null, code: source }, { success: false, error: checked.mistake.message, errorLine: checked.mistake.line, mistake: true }, value('--messages')));
-      if (!checked.extended) parseFile(file, runOptions());
+      if (!checked.extended) {
+        const { prepared } = parseFile(file, runOptions());
+        // v2 shape blocks (`shape Name` … `end`) are checked by v2's own shape pass
+        if (/^[ \t]*shape[ \t]+[A-Za-z_]\w*[ \t]*$/m.test(prepared.code)) desugarShapes(prepared.code);
+      }
       const left = checked.gaps?.length ?? 0;
       console.log(left ? `OK — no mistakes, ${left} gap${left === 1 ? '' : 's'} (todo) still to fill` : 'OK — no syntax errors');
       return;

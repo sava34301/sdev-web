@@ -18,7 +18,7 @@
 // build produces compiles itself to the very same bytes (stage 2 == stage 3).
 
 import { DRIVER_BYTECODE_HEX, DRIVER_POOL_HEX } from './driver-artifact.mjs';
-import { expandWithLines } from './prelink.mjs';
+import { linkTyped } from './prelink.mjs';
 import { isExtended, lowerIfExtended } from './extended/index.mjs';
 import { applyFmath, writeBlobToMemory, readSliceFromMemory, thrownText } from './seed-vm.mjs';
 
@@ -100,7 +100,7 @@ export async function compileWith(driver, userSrc, modules = null) {
   let allocStr;
   const inst = await WebAssembly.instantiate(wasmModule, {
     env: {
-      host_say_i32: (n) => dumped.push(n),
+      host_say_i64: (n) => dumped.push(Number(n)),
       host_say_str: (ptr, len) => {
         const msg = decoder.decode(readSliceFromMemory(mem, ptr, len));
         compilerErr = compilerErr ? `${compilerErr}\n${msg}` : msg;
@@ -168,7 +168,7 @@ export async function compile(userSrc, modules = null) {
     if (modules && Object.prototype.hasOwnProperty.call(modules, path)) return modules[path];
     try { return nodeFs ? nodeFs.readFileSync(path, 'utf8') : ''; } catch { return ''; }
   };
-  const flat = expandWithLines(userSrc, readModule);
+  const flat = linkTyped(userSrc, readModule);
   const source = isExtended(flat.text, flat.lines) ? lowerIfExtended(flat.text, flat.lines, flat.library) : userSrc;
   return compileWith(bakedDriver(), source, modules);
 }

@@ -128,9 +128,15 @@ export function registerBuffer(builtins: Map<string, SdevFunction>): void {
     },
   });
 
+  // arena_alloc / arena_reset also serve the low-level arenas from
+  // lowlevel.ts (an address, not a record): a number goes there.
+  const addressAlloc = builtins.get('arena_alloc');
+  const addressReset = builtins.get('arena_reset');
+
   builtins.set('arena_alloc', {
     type: 'builtin',
     call: (args: unknown[], line: number) => {
+      if (typeof args[0] === 'number' && addressAlloc) return addressAlloc.call(args, line);
       const a = args[0] as ArenaRecord;
       const n = toNumber(args[1], line);
       if (!a || typeof a !== 'object') throw new SdevError('First argument must be an arena', line);
@@ -143,6 +149,7 @@ export function registerBuffer(builtins: Map<string, SdevFunction>): void {
   builtins.set('arena_reset', {
     type: 'builtin',
     call: (args: unknown[], line: number) => {
+      if (typeof args[0] === 'number' && addressReset) return addressReset.call(args, line);
       const a = args[0] as ArenaRecord;
       if (!a || typeof a !== 'object') throw new SdevError('First argument must be an arena', line);
       getBufRunner().call('mem_arena_reset', a._sdevArena);

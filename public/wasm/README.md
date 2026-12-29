@@ -1,6 +1,6 @@
 # `public/wasm/`
 
-Compiled 32-bit WebAssembly Seed VM binary (`sdev-seed.wasm`, built from `src/lang-bridge/seed/seed.wat`).
+Compiled WebAssembly Seed VM binary (64-bit integers) (`sdev-seed.wasm`, built from `src/lang-bridge/seed/seed.wat`).
 
 <!-- FOLDER_INVENTORY_START -->
 ## Folder Contents

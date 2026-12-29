@@ -215,7 +215,7 @@ export const ERRORS = [
   ["return without a value in a function value", "to go with f: function from number to text\n  say f(1)\nend\ngo(make with n\n  return\nend)", "line 6: this function value returns text, so `return` needs a value after it"],
   ["number that does not fit not handled", "say exact(1 + 2)", "line 2: this can fail with BadNumber — add ? after the call to stop here, or ?? to give a value instead"],
   ["number that does not fit not declared", "to f with a: number returns number\n  return exact(a + 1)?\nend", "line 3: f can fail with BadNumber but does not say so — add `fails BadNumber` to it, handle it with attempt, or give a value with ??"],
-  ["literal that does not fit", "say clamped(3000000000 - 1)", "line 2: 3000000000 does not fit into a number, which ends at 2147483647"],
+  ["literal that does not fit", "say clamped(9223372036854775808 - 1)", "line 2: 9223372036854775808 does not fit into a number, which ends at 9223372036854775807"],
   ["exact with something unknown", "to f with a\n  return clamped(a + 1)\nend", "line 3: cannot tell whether this is a whole number — give it a type"],
   ["exact with a decimal", "say clamped(1.5 * 2.0)", "line 2: clamped calculates with whole numbers, but this is decimal"],
   ["exact around a result", "set x to 5\nsay exact(x)?", "line 3: nothing is calculated between the parentheses of exact — write the calculation itself there"],

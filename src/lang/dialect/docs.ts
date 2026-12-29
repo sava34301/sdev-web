@@ -12,7 +12,7 @@ import { SAMPLE } from './sample';
 import type { DialectSpec } from './spec';
 
 /** Bump when the template below changes; generated docs compare against it. */
-export const TEMPLATE_VERSION = '1.0.0';
+export const TEMPLATE_VERSION = '1.1.0';   // 1.1.0: the Hardware & memory group
 
 const GROUP_ORDER: CatalogGroup[] = ['core', 'control', 'functions', 'errors', 'objects', 'modules', 'literals', 'operators', 'builtins'];
 

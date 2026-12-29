@@ -2231,7 +2231,7 @@ to _fx_dy_to_number with v what
   end
   if _fx_dy_kind(v) is 3
     set f to _fx_dy_dec(v)
-    if ffloor(f) is f and f <= 2147483647.0 and f >= fneg(2147483648.0)
+    if ffloor(f) is f and f < 9223372036854775808.0 and f >= fneg(9223372036854775808.0)
       return f2i(f)
     end
     throw _fx_text(what) + " should be number, but this is " + _fx_dy_show(v)

@@ -15,7 +15,8 @@ export type CatalogGroup =
   | 'modules'
   | 'literals'
   | 'operators'
-  | 'builtins';
+  | 'builtins'
+  | 'hardware';
 
 export interface CatalogEntry {
   /** canonical sdev v2 spelling — never changes */
@@ -122,6 +123,45 @@ export const CATALOG: CatalogEntry[] = [
     ['sleep_ms', 'pause execution'],
     ['say_err', 'print to standard error'],
   ] as const).map(([word, about]): CatalogEntry => ({ word, about, group: 'builtins', kind: 'builtin' })),
+
+  // ---- hardware & memory (the same in every version: v2, classic, !#ai) ----
+  { word: 'shape', group: 'hardware', kind: 'keyword', about: 'a memory layout: fields of u8 … u64, i8 … i64, arrays, nested shapes' },
+  { word: 'at', group: 'hardware', kind: 'keyword', about: 'a view of a shape at an address / a field at an offset' },
+  ...([
+    ['size_of', 'bytes a shape takes'],
+    ['peek8', 'read a byte'], ['peek16', 'read 16 bits'], ['peek32', 'read 32 bits'], ['peek64', 'read 64 bits'],
+    ['poke8', 'write a byte'], ['poke16', 'write 16 bits'], ['poke32', 'write 32 bits'], ['poke64', 'write 64 bits'],
+    ['barrier', 'order memory accesses'], ['asm', 'inline machine instructions'],
+    ['ram_take', 'zeroed memory from the heap'],
+    ['bit_and', 'bitwise and'], ['bit_or', 'bitwise or'], ['bit_xor', 'bitwise exclusive or'], ['bit_not', 'flip every bit'],
+    ['bit_shl', 'shift bits left'], ['bit_shr', 'shift bits right'],
+    ['sysreg_read', 'read a system register'], ['sysreg_write', 'write a system register'],
+    ['link_addr', 'address of a linker or runtime symbol'],
+    ['on_interrupt', 'the function that handles interrupts'],
+    ['interrupts_on', 'let interrupts in'], ['interrupts_off', 'keep interrupts out'],
+    ['wait_for_interrupt', 'sleep until an interrupt'],
+    ['irq_enable', 'unmask an interrupt'], ['irq_disable', 'mask an interrupt'], ['irq_trigger', 'raise a software interrupt'],
+    ['timer_irq', 'the timer interrupt id'], ['timer_freq', 'timer ticks per second'], ['timer_now', 'the time in ticks'],
+    ['timer_start', 'interrupt after some ticks'], ['timer_stop', 'stop the timer'],
+    ['task_spawn', 'start a task'], ['task_yield', 'let other tasks run'], ['task_join', 'wait for a task and take its result'],
+    ['task_done', 'has a task finished'], ['task_id', 'the running task'], ['tasks_preempt', 'switch tasks on a timer'],
+    ['atomic_load', 'read a word atomically'], ['atomic_store', 'write a word atomically'], ['atomic_add', 'add to a word atomically'],
+    ['atomic_swap', 'swap a word atomically'], ['atomic_cas', 'compare and swap a word'],
+    ['lock_try', 'take a lock if it is free'], ['lock_acquire', 'take a lock'], ['lock_release', 'give a lock back'],
+    ['arena_new', 'a bump arena'], ['arena_at', 'an arena over memory you have'], ['arena_alloc', 'bytes from an arena'],
+    ['arena_alloc_aligned', 'aligned bytes from an arena'], ['arena_mark', 'remember how full an arena is'],
+    ['arena_rewind', 'give back everything since a mark'], ['arena_reset', 'empty an arena'],
+    ['arena_used', 'bytes an arena has handed out'], ['arena_left', 'bytes an arena has left'],
+    ['pool_new', 'a pool of same-sized blocks'], ['pool_at', 'a pool over memory you have'], ['pool_alloc', 'a block from a pool'],
+    ['pool_free', 'give a block back'], ['pool_owns', 'is a block from this pool'], ['pool_used', 'blocks in use'],
+    ['pool_left', 'blocks free'], ['pool_block_size', 'bytes per block'],
+    ['bytes_copy', 'copy bytes'], ['bytes_fill', 'fill bytes'], ['bytes_equal', 'compare bytes'],
+    ['c_fn', 'a C function by name'], ['c_call', 'call a C function'], ['c_export', 'let C call a function'],
+    ['c_mock', 'a stand-in for a C function on hosted runtimes'], ['c_string', 'text as a C string'], ['c_text', 'a C string as text'],
+    ['i2f', 'whole number to float'], ['f2i', 'float to whole number'], ['fneg', 'negate a float'], ['fabs', 'float absolute value'],
+    ['fsqrt', 'float square root'], ['fsin', 'sine'], ['fcos', 'cosine'], ['ftan', 'tangent'], ['fexp', 'e to a power'], ['flog', 'natural logarithm'],
+    ['fpow', 'float power'], ['fceil', 'float round up'], ['ffloor', 'float round down'], ['fround', 'float round to nearest'],
+  ] as const).map(([word, about]): CatalogEntry => ({ word, about, group: 'hardware', kind: 'builtin' })),
 ];
 
 export const CATALOG_WORDS: string[] = CATALOG.map((e) => e.word);
@@ -140,4 +180,5 @@ export const GROUP_LABELS: Record<CatalogGroup, string> = {
   literals: 'Literals',
   operators: 'Word operators',
   builtins: 'Builtins',
+  hardware: 'Hardware & memory',
 };

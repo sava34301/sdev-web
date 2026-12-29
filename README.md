@@ -8,7 +8,7 @@
 ### Choose Your Path
 
 - **Path A — sdev for Everyone (Zero Install):** Open the [Web IDE](https://web.sdev.codes/ide), write in **Prism v2** or any of **26 spoken languages** (including Bulgarian: `изкова`, `кажи`, `цикъл`, `обмисли`), build 2D canvas apps, collaborate in Live Classroom, or simulate 30 Arduino boards — start with [sdev v2 "Prism" Guide](./docs/02-language/v2-prism-guide.md), [The sdev Book](./docs/01-overview/the-sdev-book-en.md) ([Български](./docs/01-overview/the-sdev-book-bg.md)), and [OCE Live Examples](./docs/04-ai-and-causal-engine/oce-library-reference.md).
-- **Under the Hood — For Systems Engineers:** Inspect the **100% pure-sdev self-hosted compiler** (`lang/compiler/*.sdev`, byte-identical fixed point), 32-bit WebAssembly Seed VM (`src/lang-bridge/seed/seed.wat`), zero-host `bin/sdev-vm`, `libc`-free x86-64 Linux ELF & Windows PE32+ `.exe` emitters, WASI 0.2 components, and 209-feature parity audits — start with [Compiler & VM Internals](./docs/06-compiler-and-internals/compiler-and-vm-internals.md) and [Zero-Host Native & PE](./docs/06-compiler-and-internals/zero-host-native-and-pe.md).
+- **Under the Hood — For Systems Engineers:** Inspect the **100% pure-sdev self-hosted compiler** (`lang/compiler/*.sdev`, byte-identical fixed point), WebAssembly Seed VM with 64-bit integers (`src/lang-bridge/seed/seed.wat`), zero-host `bin/sdev-vm`, `libc`-free x86-64 Linux ELF & Windows PE32+ `.exe` emitters, WASI 0.2 components, and 209-feature parity audits — start with [Compiler & VM Internals](./docs/06-compiler-and-internals/compiler-and-vm-internals.md) and [Zero-Host Native & PE](./docs/06-compiler-and-internals/zero-host-native-and-pe.md).
 
 ---
 
@@ -147,7 +147,7 @@ sdev, including the VS Code extension in `extension/`, is licensed under the [GN
 | Subfolder | Purpose |
 | :--- | :--- |
 | [`AI/`](./AI/) | Evidence and traceability artifacts for the Bulgarian National Olympiad in Information Technologies (NOIT) AI declaration (Appendix 5 / Приложение 5). |
-| [`bin/`](./bin/) | Compiled command-line executables, the SDEV WebAssembly host runner (`sdevhost.mjs`), the bundled unified CLI (`sdev.mjs`), the 32-bit WebAssembly Seed VM (`sdev-seed.wasm`), and the x86-64 System V assembly runtime (`runtime.s`). |
+| [`bin/`](./bin/) | Compiled command-line executables, the SDEV WebAssembly host runner (`sdevhost.mjs`), the bundled unified CLI (`sdev.mjs`), the WebAssembly Seed VM (`sdev-seed.wasm`, 64-bit integers), and the x86-64 System V assembly runtime (`runtime.s`). |
 | [`cli/`](./cli/) | TypeScript source for the unified `sdev` command-line interface (`bin/sdev.mjs`), sharing the exact language core, dialect engine, understander, and cloud sync pipeline as the web IDE. |
 | [`docs/`](./docs/) | Structured documentation hub for the SDEV programming language, organized into numbered topic folders (`01-overview` through `09-project`) plus the `noit/` Olympiad declaration folder. |
 | [`drizzle/`](./drizzle/) | Database schema definitions and SQL migrations for user handles, Personal SDEV dialects, libraries, extensions, cloud workspace files, and gists. |

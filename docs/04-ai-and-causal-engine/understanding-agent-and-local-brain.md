@@ -28,7 +28,8 @@ Per project architecture rules, the understander executes its **SDEV-written eng
 
 1. **Working Code Stays Byte-Identical (`asWritten()`):** Real SDEV keywords and runtime functions are never rewritten. A v1 file that parses cleanly with all names defined is left untouched; v2 files compile directly as written before the understander ever runs.
 2. **Board Isolation (`board "<id>"`):** `maskBoardBlocks()` (`src/lang/agent/boards.ts`) sets `board` blocks aside before sdev rules run, routing them to the hardware reader (`src/lang/hardware/understand.ts`).
-3. **Never Break Working Code:** If an understander reading fails to compile or execute, SDEV falls back to the author's original file. The regression gate `npm run test:understander-docs` verifies this across all documented code blocks.
+3. **Shape Isolation (memory layouts):** `maskShapes()` (`src/lang/agent/shapes.ts`) sets shape blocks aside like board blocks: classic `shape Name ::` … `;;` and v2 `shape Name` … `end`. Each view `Shape at addr` becomes a stand-in call while the rest of the file is read, so a loose line is read without touching a layout. The blocks and views come back in the form they were written in. A reading that loses one falls back to the author's file, and a file whose shapes are wrong is left as written so the author sees the shape error. See [Low-level SDEV](../02-language/low-level-sdev.md#when-the-understander-reads-your-file).
+4. **Never Break Working Code:** If an understander reading fails to compile or execute, SDEV falls back to the author's original file. The regression gate `npm run test:understander-docs` verifies this across all documented code blocks.
 
 ---
 

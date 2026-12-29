@@ -16,14 +16,19 @@ const docs = process.argv.length > 2 ? process.argv.slice(2) : [
   'docs/01-overview/language-overview.md',
   'docs/02-language/v2-prism-guide.md',
   'docs/07-domains/hardware-and-boards.md',
+  'docs/02-language/low-level-sdev.md',
+  'docs/06-compiler-and-internals/bare-metal-guide.md',
 ];
 for (const d of docs) {
   const text = readFileSync(d, 'utf8');
-  const blocks = d.endsWith('.sdev') ? [text] : [...text.matchAll(/```sdev[^\n]*\n([\s\S]*?)```/g)].map(m => m[1]);
-  for (const src of blocks) {
+  // A block's info string may say its version (```sdev v2, ```sdev classic); dialect files and programs are not sdev to read.
+  const blocks = d.endsWith('.sdev') ? [{ info: '', src: text }] : [...text.matchAll(/```sdev([^\n]*)\n([\s\S]*?)```/g)].map(m => ({ info: m[1].trim(), src: m[2] }));
+  for (const { info, src } of blocks) {
+    // `!#ai` files only run through executeAsync (test:lowlevel-docs runs them there).
+    if (/^(dialect|mine|ai)\b/.test(info) || /^!#ai/.test(src.trimStart())) continue;
     total++;
     memory = emptyMemory();
-    const isV2 = /^#!sdev v2/m.test(src) || d.includes('V2') || d.includes('v2-prism') || d.includes('v2-stdlib') || d.includes('oce-');
+    const isV2 = /^v2\b/.test(info) || /^#!sdev v2/m.test(src) || d.includes('V2') || d.includes('v2-prism') || d.includes('v2-stdlib') || d.includes('oce-');
     let u; try { u = understand(src); } catch (e) { broke++; console.log('THREW', d, String(e).slice(0, 200)); continue; }
     const rewritten = u.source.trim() !== src.trim();
     if (isV2) { v2total++; if (rewritten) { v2changed++; if (verbose) { console.log(`\n=== V2 REWRITE ${d}`); const A = src.split('\n'), B = u.source.split('\n'); for (let i = 0; i < Math.max(A.length, B.length); i++) if ((A[i] ?? '').trim() !== (B[i] ?? '').trim()) console.log(`  L${i + 1}: ${JSON.stringify(A[i])} -> ${JSON.stringify(B[i])}`); } } continue; }

@@ -40,16 +40,19 @@ npm run desktop:package   # Linux x64 standalone package in electron-release/
 ## 3. VS Code Extension (`extension/`)
 
 - **Capabilities:**
-  - Syntax highlighting (`extension/syntaxes/sdev.tmLanguage.json`) for `.sdev` and `.sdv` across v1, v2 Prism, `js { ... }` blocks, `board "<id>" { ... }` hardware sketches, ML/LLM stdlib, and FFI/CUDA/WebGPU.
-  - 34 snippets (`extension/snippets/sdev.json`) across both dialects.
+  - Syntax highlighting (`extension/syntaxes/sdev.tmLanguage.json`) for `.sdev` and `.sdv` across v1, v2 Prism, `js { ... }` blocks, `board "<id>" { ... }` hardware sketches, ML/LLM stdlib, FFI/CUDA/WebGPU, and the low-level words (shapes and their field types, `peek`/`poke`, interrupts, tasks, atomics, arenas, C).
+  - 47 snippets (`extension/snippets/sdev.json`) across both dialects, low-level ones included (`shape`, interrupt handler, task, lock, arena, C call).
   - Bundled execution runtimes inside `extension/interpreter/`: `sdev-cli.mjs` (full dialect/understander/v1/v2 CLI), `sdev-interpreter.js`, `sdev-interpreter.py`, `sdev-native.cjs`, `sdev-v2.cjs`, `sdev-seed.wasm`, and `runtime.s`.
 - **Commands:**
   - `sdev: Run File` (`Ctrl+Enter` / `Cmd+Enter`)
   - `sdev: Run File with v2` (`Ctrl+Alt+Enter` / `Cmd+Alt+Enter`)
   - `sdev: Run Selection` (`Ctrl+Shift+Enter` / `Cmd+Shift+Enter`)
-  - `sdev: Build Native Executable (x86-64)`
+  - `sdev: Build Native Executable` (for the target in `sdev.native.target`)
+  - `sdev: Build Native Executable for…` (asks: x86-64, bare-metal ARM64 `aarch64-none` or bare-metal RISC-V `riscv64-none`)
+  - `sdev: Check Syntax / Cortex Types & Effects`, `sdev: Format File`, `sdev: Check for Updates`
   - `sdev: Open Online Playground`
   - `sdev: Open Documentation`
+- **Native settings:** `sdev.native.target` (`x86-64`, `aarch64-none` or `riscv64-none`) and `sdev.native.link` (C files linked into bare-metal builds with `--link`). The bundled CLI carries the bare-metal runtimes, so only a cross toolchain (and QEMU to run without a board) is needed; see the [bare-metal guide](../06-compiler-and-internals/bare-metal-guide.md).
 
 ---
 

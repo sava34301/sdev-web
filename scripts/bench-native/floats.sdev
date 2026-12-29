@@ -1,0 +1,37 @@
+# Float arithmetic, compares and the math library: a Leibniz series,
+# Newton square roots and a few sines.
+set pi to 0.0
+set sign to 1.0
+set k to 0
+while k < 2000
+  set pi to pi + sign * 4.0 / i2f(2 * k + 1)
+  set sign to 0.0 - sign
+  set k to k + 1
+end
+say pi
+
+to newton_sqrt with x
+  set g to x
+  set n to 0
+  while n < 20
+    set g to (g + x / g) * 0.5
+    set n to n + 1
+  end
+  return g
+end
+
+set total to 0.0
+set i to 1
+while i < 200
+  set total to total + newton_sqrt(i2f(i))
+  set i to i + 1
+end
+say ffloor(total * 1000.0)
+
+set s to 0.0
+set x to 0.0
+while x < 10.0
+  set s to s + fsin(x)
+  set x to x + 0.25
+end
+say s

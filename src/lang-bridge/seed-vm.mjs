@@ -25,7 +25,7 @@ export function readSliceFromMemory(mem, ptr, len) {
 }
 
 const TEXT_BASE = 0x100000;   // where the program's own texts are while it runs
-const HEAP_BASE = 0xD90000;
+const HEAP_BASE = 0x1990000;
 const TOME_MAGIC = 0x7FED10E5;
 const CLOS_MAGIC = 0x7FC105E5;
 
@@ -42,8 +42,9 @@ const CLOS_MAGIC = 0x7FC105E5;
 export function thrownText(exports, poolLength) {
   const kind = exports.thrown_kind ? exports.thrown_kind() : -1;
   if (kind < 0) return null;
-  const value = exports.thrown() | 0;
-  const at = value >>> 0;
+  const value = exports.thrown();       // a cell of 64 bits, as a BigInt
+  // a place is 32 bits wide, extended with its sign; 1 is none
+  const at = BigInt.asIntN(32, value) === value ? Number(BigInt.asUintN(32, value)) : 1;
   const { buffer } = exports.memory;
   const view = new DataView(buffer);
   const LIST = 'the program threw a list';

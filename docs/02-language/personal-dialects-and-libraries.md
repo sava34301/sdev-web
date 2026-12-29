@@ -93,6 +93,10 @@ messages and the CLI end to end.
 - `canonicalize(src, dialect)` masks string literals and comments, maps identifier-position words, desugars infix dialect operators (`a <sym> b` → `fn(a, b)` up to 8 chained passes), normalizes block/assignment styles, and prepends the dialect prelude.
 - `dialectize(canonicalSrc, dialect)` runs the pipeline in reverse, and `translateDialect(src, from, to)` translates cleanly between any two dialects.
 
+### Low-Level Words (the "Hardware & memory" group)
+
+The Dialect Studio's **Hardware & memory** group (`group: 'hardware'` in `src/lang/dialect/catalog.ts`) holds the low-level words: the keywords `shape` and `at`, and the functions `size_of`, `ram_take`, `peek8`…`peek64`, `poke8`…`poke64`, the interrupt, timer, task, atomic, lock, arena, pool, C and float functions. A dialect can rename any of them (`shape` → `layout`, `peek32` → `read32`); a word it leaves unnamed keeps its canonical spelling. Because a dialect translates straight into SDEV v2, a low-level program in a dialect runs everywhere a v2 file does, bare metal included (`sdev native --dialect metal.sdev prog.sdev --target aarch64-none`). [Low-level SDEV](low-level-sdev.md#in-your-own-dialect) has a tested example.
+
 ### Living Dialect Documentation
 
 The v2 compiler accepts `text(value)` (also `str(value)`) and `len(value)` (also `length(value)`). Renamed dialect spellings use these same functions: for example, Pirate sdev's `свитък(42)` produces `"42"`, and `свитък("ahoy")` keeps the text unchanged. Error messages caught by `rescue` can be passed to `text` without turning them into a numeric address.

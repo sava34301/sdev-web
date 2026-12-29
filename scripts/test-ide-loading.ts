@@ -59,7 +59,18 @@ for (const source of [
   'board "uno" {\n  pin 13 be output\n}\nforge unfinished',
   'board "uno" {\n  pin 13 be output',
   'board uno:\n  turn on the led\nforge value be 1',
+  'shape Reg ::\n  ctrl u99\n;;\nforge r be Reg at 64\nspeak(r.ctrl)',
+  'shape Reg\n  ctrl u32\nend\nset r to Reg at 64\nsay r.nope',
 ]) {
   assert.deepEqual(await lintEditorFile(source), lintSdev(source));
 }
-console.log('PASS: deferred diagnostics match existing diagnostics, including unfinished hardware');
+for (const [source, line, message] of [
+  ['shape Reg ::\n  ctrl u99\n;;\nforge r be Reg at 64\nspeak(r.ctrl)', 2, 'shape Reg: ctrl needs a type (u8 u16 u32 u64 i8 i16 i32 i64 or an earlier shape), got u99'],
+  ['shape Reg\n  ctrl u32\nend\nset r to Reg at 64\nsay r.nope', 5, 'shape Reg has no field nope'],
+] as const) {
+  assert.deepEqual((await lintEditorFile(source)).filter((p) => p.severity === 'error'), [{ severity: 'error', line, message }]);
+}
+for (const file of ['scripts/test-lowlevel.sdev', 'scripts/test-lowlevel-classic.sdev', 'scripts/test-lowlevel-ai.sdev']) {
+  assert.deepEqual((await lintEditorFile(fs.readFileSync(file, 'utf8'))).filter((p) => p.severity === 'error'), [], file);
+}
+console.log('PASS: deferred diagnostics match existing diagnostics, including unfinished hardware and shapes');

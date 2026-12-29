@@ -17,6 +17,7 @@
 
 set src to read_file("<stdin>")
 use "lang/compiler/codegen.sdev"
+use "lang/compiler/shapes.sdev"
 
 # Where the exponent of a number ends (`1.5e3`, `2E-7`) when one starts at j; j when none does.
 to exponent_end with src j
@@ -68,6 +69,13 @@ to radix_digit with c
   return 0 - 1
 end
 set src to prelink_source(src)
+# Shapes (lang/compiler/shapes.sdev), then a second prelink for the hardware
+# library they may need — the same steps as the JavaScript prelinkV2.
+if shapes_present(src)
+  set src to prelink_source(shapes_desugar(src))
+end
+# a handler that does nothing when the interrupt library has none (shapes.sdev)
+set src to irq_default_handler(src)
 
 # ---- lexer: fills tk_kind / tk_num / tk_num2 / tk_txt / tk_count ----------
 #

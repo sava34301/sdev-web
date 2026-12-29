@@ -1,6 +1,6 @@
 # `bin/`
 
-Compiled command-line executables, the SDEV WebAssembly host runner (`sdevhost.mjs`), the bundled unified CLI (`sdev.mjs`), the 32-bit WebAssembly Seed VM (`sdev-seed.wasm`), and the x86-64 System V assembly runtime (`runtime.s`).
+Compiled command-line executables, the SDEV WebAssembly host runner (`sdevhost.mjs`), the bundled unified CLI (`sdev.mjs`), the WebAssembly Seed VM (`sdev-seed.wasm`, 64-bit integers), and the x86-64 System V assembly runtime (`runtime.s`).
 
 <!-- FOLDER_INVENTORY_START -->
 ## Folder Contents

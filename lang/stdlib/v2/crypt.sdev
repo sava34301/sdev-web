@@ -2,16 +2,16 @@
 # they are made of. Added to a program only when it uses it (not for `use`); after a
 # change run `node scripts/embed-extended.mjs`.
 #
-# The same code runs on the virtual machines, whose numbers have 32 bits, and natively,
-# where they have 64. A `word` here is a number whose low 32 bits count:
+# The same code runs on the virtual machines and natively. Numbers have 64 bits; a `word`
+# here is a number whose low 32 bits count:
 #   _and _or _xor           bit by bit        _shl(x, n) _shr(x, n)  shift; zeros come in
 #   _rot(x, n)              turn left         _high(a, b)   the upper half of a product
 #   _word(t, i)             four bytes of a text, the lowest first; all four must be there
-#   _bytes(list, n)         a text of n bytes from words; use _fx_cr_text, because natively
-#                           the words have 64 bits and the list itself becomes the text
-#   _low(x)                 keeps the low 32 bits. Natively a sum may have more, so whatever
+#   _bytes(list, n)         a text of n bytes from words; use _fx_cr_text, because the
+#                           items have 64 bits and the list itself becomes the text
+#   _low(x)                 keeps the low 32 bits. A sum may have more, so whatever
 #                           goes into _shr, a comparison or a list comes through _low first.
-# Words are never compared with < or >: on a virtual machine half of them are below zero.
+# Words are never compared with < or >: they may be written with a sign or without.
 #
 # Rules for changes:
 #  - Nothing may depend on a secret except arithmetic: no `if`, no `while`, no place in a

@@ -1,5 +1,5 @@
 {
-  "version": "5.1.0",
+  "version": "5.3.1",
   "site": "https://web.sdev.codes",
-  "notes": "One version for the IDE, CLI, VS Code extension and desktop app. Everything now runs the same language code, including the code understander and sdev:ai."
+  "notes": "x86-64 native binaries print floats exactly like the IDE and bare metal (shortest round-trip, Infinity and NaN included), and fsin/fcos/ftan/fexp/flog/fpow/num give bit-identical results everywhere."
 }

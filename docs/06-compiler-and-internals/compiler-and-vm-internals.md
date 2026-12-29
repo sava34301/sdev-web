@@ -347,6 +347,32 @@ in milestone order.)
 
 
 
+**64-bit integers (seed VM, zero-host C VM, both compilers) — shipped:**
+- **Cells are 8 bytes.** Every value the seed VM holds — operand stack,
+  globals, locals, list items, tome values and closure captures — is a
+  64-bit cell. An integer is a signed 64-bit number that wraps around like
+  x86-64 and bare metal; a string, list, tome, float box or closure is an
+  address in the low 32 bits (memory is little-endian, so `i32.load` of a
+  cell reads it). Lists are `[u32 length | 8-byte items…]`, tome entries
+  are 16-byte (key, value) pairs, closures `[magic | target | ncaps |
+  8-byte caps…]`. Frames keep their 32-bit `ret_ip` and `saved_fp` words.
+- **Layout:** globals `0x10000..0x107FF` (256 × 8), float-to-text scratch
+  `0x10800..0x10FFF`, handler stack `0x13000`, code `0x1C000..0xFFFFF`,
+  operand stack `0x100000`, call stack `0x140000`, heap `0x200000`.
+- **New opcode** `PUSH_I64 0x06` with an eight-byte little-endian operand.
+  Both compilers emit `PUSH_I32` when a literal fits in 32 bits (so such
+  programs compile to the same bytes as before) and `PUSH_I64` otherwise,
+  reading the literal exactly and wrapping it to 64 bits; their output
+  stays byte-identical. The host import is `host_say_i64` (JS hosts get a
+  BigInt) and `sdev_version()` is 500.
+- `src/lang-bridge/native/sdev-vm.c` (`bin/sdev-vm`) mirrors all of it,
+  doing arithmetic unsigned so it wraps like WebAssembly; its bytecode
+  containers are `SDEVC5` and it still runs `SDEVC4` files.
+  `lang/runtime/vm.sdev`, the VM written in SDEV, runs `PUSH_I64` too.
+- `npm run test:int64` runs one wraparound program on the seed VM, the C
+  VM, an x86-64 binary and both bare-metal targets and checks the
+  compilers' bytes. Classic and Python runtimes stay exact up to 2^53.
+
 **Milestone 6 (floats + math opcodes) — shipped:**
 - **Representation:** boxed f64. A float lives on the heap as an 8-byte
   cell; the stack cell holds the pointer. Existing i32 opcodes are
@@ -753,8 +779,8 @@ in milestone order.)
   which does the same.
 - **Words** (`BITS (0xC8) <u8 what>`): `_and _or _xor _shl _shr _rot _high _word
   _bytes` are builtins for 32-bit work, made for `lang/stdlib/v2/crypt.sdev`. `_low(x)`
-  keeps the low 32 bits: nothing to do on the VM, where whole numbers have 32 bits,
-  but needed in native programs, where they have 64.
+  keeps the low 32 bits, because sums and shifts have 64. The items of a list have 64
+  bits too, so `_bytes` turns a list of words into a text where it lies, on every engine.
 - **Many bytes at once**, also under `BITS`, made for `lang/stdlib/v2/pack.sdev`: 9
   `_move(list, job)` copies bytes into a list, the lowest first, so that copying from a
   little before the place repeats what is there; 10 `_same(text, job)` counts how many bytes
@@ -958,22 +984,27 @@ in milestone order.)
   `cvtsi2sdq`, so `1 + 0.5` and `3.0 * 2` work without explicit casts.
   Unary minus flips the sign bit rather than calling `negq`.
 - **NaN.** `ucomisd` reports "below, above and equal" at once when a side is
-  NaN, so `is` / `is not` also test the parity flag, and `<` / `>=` compare
-  the other way round. The answers are the VM's: `is`, `<` and `>` say no,
-  `is not`, `<=` and `>=` say yes. ARM64 needs no parity test after `fcmp`.
+  NaN, so `is` / `is not` also test the parity flag, and `<` / `<=` compare
+  the other way round. The answers are the VM's: only `is not` says yes.
+  ARM64 needs no parity test after `fcmp`.
 - **Printing.** `sdev_str_float` gives what `sdev run` prints: the shortest
   digits that read back as the same double (`0.30000000000000004`, `3`,
   `1e+21`, `5e-324`, `NaN`, `-Infinity`), worked out exactly with whole
   numbers of up to 18 words. The C version in `runtime-arm64.c` explains the
-  steps; `runtime.s` is the same by hand. The last digit of `sin`, `exp`,
-  `log` … can differ between the VM, x86-64 and ARM64, as each works them out
-  in its own way.
+  steps; `runtime.s` is the same by hand.
   `say` dispatches to `sdev_say_float`, and `"pi=" + 3.25` coerces through
   the same formatter.
-- **Math in assembly.** `sqrt` is `sqrtsd`; `floor` / `ceil` / `round` are
-  built from `cvttsd2si` plus a correction step (no SSE4.1 dependency);
-  `sin` / `cos` use x87 `fsin` / `fcos`; `log` is `fldln2` + `fyl2x`; `exp`
-  and `pow` share the classic `frndint` / `f2xm1` / `fscale` sequence.
+- **Math.** `sqrt` is `sqrtsd`; `floor` / `ceil` / `round` are
+  built from `cvttsd2si` plus a correction step (no SSE4.1 dependency).
+  A program that uses `sin` / `cos` / `tan` / `exp` / `log` / `pow` is compiled
+  with the bare-metal targets' `runtime-float.sdev` (only the functions it
+  reaches), whose machine words `codegen-x64.mjs` lowers as `__x_*` intrinsics
+  (`peek`/`poke`, the `bit_*` operations, `link_addr` of the
+  `sdev_fscratch`/`sdev_fmath` buffers in `runtime.s`). It is a port of fdlibm,
+  so results are bit-identical to the hosted VM (`node scripts/test-native.mjs`
+  checks its `hosted` cases against `bin/sdevhost.mjs`). The versions in
+  `runtime.s` that use the x87 unit remain only for the SDEV-written x86-64
+  compiler, `lang/native/codegen_x64.sdev`.
   `random()` is the same xorshift32 generator the seed VM uses, divided by
   2^32 to land in `[0, 1)`. `num("3.5")` is a hand-written decimal parser and
   `int(x)` truncates toward zero; `int` of a text is `sdev_int`, which stops at a point or an `e`.
