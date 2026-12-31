@@ -898,3 +898,10 @@ Antigravity audited the working tree before making any edits and preserved all o
 - Saving across reloads remains BLOCKED: `lov_database--migration` fails before SQL because Drizzle parses the auto-generated `drizzle/migrations/meta/README.md` as JSON. The protected-file layer refused moving this README. No database changes applied and no journal/snapshots altered. Preferences, recents and chat history are explicitly session-only; no new browser persistence workaround.
 - Fixed an existing typed-array BlobPart compile error in `CompilerPanel.tsx` by copying the bytecode into an ArrayBuffer-backed Uint8Array. No compiler/runtime source or generated artifacts changed; release version unchanged.
 - Checks passed: `test:site-tools`, `test:language-showcase` (all four outputs), `test:ide-loading`, Deno sdev-chat check/request test, current application build. Python Playwright: eight full desktop/mobile checks; four Stop/Regenerate/history/terminal-error checks; real deployed assistant reply. AI recovery checks used stubbed responses; the live reply did not.
+
+## IDE layout repair — 2026-12-31 (Lovable)
+
+- `src/components/ide/IdeTitleBar.tsx`: separate menu/command and action rows below wide-desktop size; wrap action groups without shrinking controls; keep language, runtime and dock controls available on phones. Wide desktops retain a compact single row.
+- `src/components/site/SiteTools.tsx`: omit the redundant floating search/assistant pill inside `/ide`; existing header triggers and keyboard shortcut remain available, leaving the console and status bar unobstructed.
+- `src/pages/IDE.tsx`: contain the mobile workspace drawer within the workspace below the header and add an explicit close button; no execution or language logic changes.
+- Checks: Python Playwright at 1334×901, 1130×768, 1280×1800, 1536×960 and 390×844 verifies toolbar bounds, hit targets, no overlaps, mobile drawer dismissal, export menu and assistant opening. Screenshots reviewed at 1130 and 390 widths. `test:ide-loading`, `test:site-tools` and current application build pass. No language artifacts rebuilt.

@@ -30,7 +30,7 @@ export function SiteTools() {
     return () => { window.removeEventListener(SPOTLIGHT_EVENT, search); window.removeEventListener(ASSISTANT_EVENT, assistant); window.removeEventListener(IDE_CONTEXT_EVENT, workspace); window.removeEventListener('keydown', keys); };
   }, []);
   return <>
-    {!assistantOpen && !searchOpen && <div className={`fixed right-4 z-40 flex items-center gap-1 rounded-full border border-border bg-background/95 p-1.5 shadow-lg backdrop-blur-xl ${pathname === '/ide' ? 'bottom-3' : 'bottom-5'}`}>
+    {pathname !== '/ide' && !assistantOpen && !searchOpen && <div className="fixed bottom-5 right-4 z-40 flex items-center gap-1 rounded-full border border-border bg-background/95 p-1.5 shadow-lg backdrop-blur-xl">
       <button onClick={openSpotlight} aria-label="Open Spotlight search" className="flex h-10 w-10 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground"><Search className="h-4 w-4" /></button>
       <button onClick={() => openAssistant()} aria-label="Open sdev assistant" className="inline-flex h-10 items-center gap-2 rounded-full bg-foreground px-4 text-sm font-medium text-background"><Sparkles className="h-4 w-4" /><span className="hidden sm:inline">Ask sdev</span></button>
     </div>}

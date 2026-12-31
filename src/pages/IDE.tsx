@@ -2177,11 +2177,17 @@ export default function IDEPage() {
             <>
               <div
                 data-testid="ide-mobile-backdrop"
-                className="fixed inset-0 z-40 bg-black/55 md:hidden"
+                className="absolute inset-0 z-40 bg-background/70 md:hidden"
                 onClick={() => setSidePanel(null)}
               />
-              <div className="fixed inset-y-0 left-0 z-50 w-[88vw] max-w-sm bg-card border-r border-border shadow-2xl flex flex-col md:hidden">
-                {sidePanelContent}
+              <div className="absolute inset-y-0 left-0 z-50 w-[88vw] max-w-sm bg-card border-r border-border shadow-2xl flex flex-col md:hidden">
+                <div className="flex shrink-0 items-center justify-between border-b border-border px-3 py-2">
+                  <span className="text-xs font-mono text-muted-foreground">Workspace panel</span>
+                  <button type="button" aria-label="Close workspace panel" onClick={() => setSidePanel(null)} className="flex h-8 w-8 items-center justify-center rounded-md hover:bg-muted">
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+                <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{sidePanelContent}</div>
               </div>
             </>
           )}
