@@ -1,4 +1,5 @@
 import { useState, useCallback, useRef, useEffect, useMemo, lazy, Suspense } from 'react';
+import { IDE_CONTEXT_EVENT, IDE_COMMAND_EVENT } from '@/lib/site-tools';
 import { SEO } from '@/components/SEO';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ResizablePanelGroup, ResizablePanel, ResizableHandle } from '@/components/ui/resizable';
@@ -1768,6 +1769,28 @@ export default function IDEPage() {
     zenMode,
   });
   shortcutsRef.current = { runCode, downloadCurrentFile, newFile, zenMode };
+
+  useEffect(() => {
+    const publish = () => window.dispatchEvent(new CustomEvent(IDE_CONTEXT_EVENT, { detail: { fileName: activeFile?.name, code: activeFile?.content, error } }));
+    publish(); window.addEventListener('sdev:ide-context-request', publish);
+    return () => { window.removeEventListener('sdev:ide-context-request', publish); window.dispatchEvent(new CustomEvent(IDE_CONTEXT_EVENT, { detail: {} })); };
+  }, [activeFile?.name, activeFile?.content, error]);
+  useEffect(() => {
+    const command = (e: Event) => {
+      const action = (e as CustomEvent<string>).detail;
+      if (action === 'focus') { const target = document.querySelector<HTMLElement>('.cm-content'); target?.focus(); }
+      else if (action === 'run') void shortcutsRef.current.runCode();
+      else if (action === 'commands') setShowCommandPalette(true);
+      else if (action === 'examples') setSidePanel('examples');
+      else if (action === 'problems') { setShowBottom(true); openBottomDockTab('problems'); }
+      else if (action === 'format') formatCurrent();
+    };
+    const importCode = (e: Event) => { const {code,name} = (e as CustomEvent<{code:string;name:string}>).detail; newFile(null,code,name); };
+    window.addEventListener('sdev:ide-import', importCode);
+    window.addEventListener(IDE_COMMAND_EVENT, command);
+    return () => { window.removeEventListener('sdev:ide-import', importCode); window.removeEventListener(IDE_COMMAND_EVENT, command); };
+  }, [formatCurrent, openBottomDockTab, newFile]);
+
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {

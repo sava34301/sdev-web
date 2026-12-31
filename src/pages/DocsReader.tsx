@@ -5,6 +5,9 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { ArrowLeft, ArrowRight, ArrowUpRight, Copy, Download, ExternalLink, ListChecks, Loader2, Play, Search } from 'lucide-react';
 import { toast } from 'sonner';
+import { Bookmark, Sparkles } from 'lucide-react';
+import { useLearningBookmarks } from '@/components/site/SiteTools';
+import { openAssistant } from '@/lib/site-tools';
 import { SEO } from '@/components/SEO';
 import { SiteNav } from '@/components/site/SiteNav';
 import { SiteFooter } from '@/components/site/SiteFooter';
@@ -180,18 +183,22 @@ function useProgress(ref: React.RefObject<HTMLElement>, deps: unknown[]) {
 
 export default function DocsReader() {
   const { section } = useParams<{ section?: string }>();
-  const [params] = useSearchParams();
+  const [params,setParams] = useSearchParams();
+  const { bookmarks,toggleBookmark } = useLearningBookmarks();
   const navigate = useNavigate();
   const sourceId = resolveSourceId(section || params.get('doc'));
   const source = SOURCES.find((s) => s.id === sourceId) ?? SOURCES[1];
   const [content, setContent] = useState('');
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState('');
-  const [docFilter, setDocFilter] = useState('');
-  const [trackFilter, setTrackFilter] = useState<'all' | 'learn' | 'systems'>(() => {
-    const t = params.get('track');
-    return t === 'learn' || t === 'systems' ? t : 'all';
-  });
+  const docFilter = params.get('q') ?? '';
+  const track = params.get('track');
+  const trackFilter = track === 'learn' || track === 'systems' ? track : 'all';
+  const savedOnly = params.get('saved') === '1';
+  const changeParam = (key:string,value:string) => setParams(previous=>{const next=new URLSearchParams(previous);value?next.set(key,value):next.delete(key);return next;},{replace:true});
+  const setDocFilter = (value:string) => changeParam('q',value);
+  const setTrackFilter = (value:string) => changeParam('track',value);
+
   const [active, setActive] = useState('');
   const articleRef = useRef<HTMLElement>(null);
 
@@ -368,6 +375,8 @@ export default function DocsReader() {
                 className="w-full bg-transparent text-xs outline-none placeholder:text-muted-foreground"
               />
             </label>
+            <button onClick={()=>changeParam('saved',savedOnly?'':'1')} aria-pressed={savedOnly} className="mb-4 flex w-full items-center gap-2 rounded-lg border border-border px-3 py-2 text-xs"><Bookmark className="h-3.5 w-3.5"/>{savedOnly?'Show all guides':`Session bookmarks (${bookmarks.length})`}</button>
+            {savedOnly && !bookmarks.length && <p className="mb-4 text-xs text-muted-foreground">Bookmark a guide using the button below its title. Bookmarks last for this session.</p>}
             {trackFilter !== 'learn' && (
               <Link
                 to="/docs/self-hosting-design-guide"
@@ -380,7 +389,7 @@ export default function DocsReader() {
             {CATEGORIES.map((c) => {
               const items = SOURCES.filter(
                 (s) =>
-                  s.category === c.id &&
+                  s.category === c.id && (!savedOnly || bookmarks.includes(s.id)) &&
                   (trackFilter === 'all' || s.track === 'both' || s.track === trackFilter) &&
                   (!dq || s.title.toLowerCase().includes(dq) || s.id.includes(dq)),
               );
@@ -415,6 +424,8 @@ export default function DocsReader() {
             <p className="label">{CATEGORIES.find((c) => c.id === source.category)?.label} · {Math.max(1, Math.round(words / 230))} min read</p>
             <h1 data-testid="docs-title" className="mt-4 font-display text-4xl font-bold leading-[1.02] sm:text-5xl lg:text-6xl">{source.title}</h1>
             <div className="mt-6 flex flex-wrap items-center gap-x-5 gap-y-2 font-mono text-xs text-muted-foreground">
+              <button onClick={()=>toggleBookmark(source.id)} aria-pressed={bookmarks.includes(source.id)} className="inline-flex items-center gap-1.5 text-primary"><Bookmark className={`h-3.5 w-3.5 ${bookmarks.includes(source.id)?'fill-current':''}`}/>{bookmarks.includes(source.id)?'Bookmarked for this session':'Bookmark for this session'}</button>
+              <button onClick={()=>openAssistant(`Help me learn ${source.title}. Give me a short explanation and one SDEV example.`)} className="inline-flex items-center gap-1.5 text-primary"><Sparkles className="h-3.5 w-3.5"/>Ask about this guide</button>
               <span>{chapters.length} chapters</span><span>{words.toLocaleString()} words</span>
               {PDFS[source.id] && <a href={PDFS[source.id]} className="inline-flex items-center gap-1 text-foreground hover:text-primary"><Download className="h-3.5 w-3.5" /> PDF</a>}
               <a href={source.url} download className="inline-flex items-center gap-1 hover:text-foreground"><Download className="h-3.5 w-3.5" /> Markdown</a>

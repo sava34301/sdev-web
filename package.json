@@ -38,6 +38,8 @@
     "test:cortex-self": "node scripts/run-ts.mjs scripts/test-cortex-self.ts",
     "test:cortex-integration": "node scripts/run-ts.mjs scripts/test-cortex-integration.ts",
     "cortex:seed": "node bin/sdevhost.mjs scripts/cortex/build-seed.sdev",
+    "test:site-tools": "node scripts/run-ts.mjs scripts/test-site-tools.ts",
+    "test:language-showcase": "node scripts/run-ts.mjs scripts/test-language-showcase.ts",
     "test:ide-loading": "node scripts/run-ts.mjs scripts/test-ide-loading.ts",
     "test:ad-conversions": "node scripts/run-ts.mjs scripts/test-ad-conversions.ts",
     "test:v2-diagnostics": "node scripts/test-v2-diagnostics.mjs",

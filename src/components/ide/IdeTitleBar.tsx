@@ -23,6 +23,7 @@ import type { IdeFile, RunMode, SidePanel, BottomPanel, IdeSettings } from '@/id
 import { RUNTIMES } from '@/ide/runtimes';
 import type { TranslationResult } from '@/hooks/useCodeTranslation';
 import { SdevMark } from '@/components/site/SdevMark';
+import { openSpotlight, openAssistant } from '@/lib/site-tools';
 import { openCookieSettings } from '@/lib/cookie-settings';
 
 interface IdeTitleBarProps {
@@ -437,6 +438,8 @@ export function IdeTitleBar({
 
       {/* Right: Runtime, Language, Run, Export, Theme, Account */}
       <div className="flex min-w-0 items-center gap-1.5 max-md:overflow-x-auto max-md:[scrollbar-width:none] max-md:[&::-webkit-scrollbar]:hidden">
+        <button aria-label="Search website from editor" onClick={openSpotlight} className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md hover:bg-muted"><Search className="h-3.5 w-3.5"/></button>
+        <button aria-label="Ask sdev from editor" onClick={()=>openAssistant()} className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md hover:bg-muted"><Sparkles className="h-3.5 w-3.5"/></button>
         {/* Spoken Language Selector */}
         <Tooltip>
           <TooltipTrigger asChild>

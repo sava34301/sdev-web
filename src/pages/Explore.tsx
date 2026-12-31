@@ -1,5 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useCallback, useMemo, useState } from 'react';
+import { useInfiniteQuery } from '@tanstack/react-query';
+import { Link, useSearchParams } from 'react-router-dom';
+import { sortPrograms, type CommunitySort } from '@/lib/community-sort';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { SEO } from '@/components/SEO';
 import { SiteNav } from '@/components/site/SiteNav';
 import { SiteFooter } from '@/components/site/SiteFooter';
@@ -67,45 +70,53 @@ function authorLabel(map: Record<string, string>, userId: string): string {
 
 export default function Explore() {
   const { installLocal } = useDialects();
-  const [query, setQuery] = useState('');
-  const [kindFilter, setKindFilter] = useState<'all' | 'web' | 'graphics' | 'console'>('all');
-  const [loading, setLoading] = useState(true);
-  const [dialects, setDialects] = useState<PublicDialect[]>([]);
-  const [extensions, setExtensions] = useState<PublicExtension[]>([]);
-  const [programs, setPrograms] = useState<PublicProgram[]>([]);
-  const [authors, setAuthors] = useState<Record<string, string>>({});
+  const [params, setParams] = useSearchParams();
+  const query = params.get('q') ?? '';
+  const kindParam = params.get('kind');
+  const kindFilter = kindParam === 'web' || kindParam === 'graphics' || kindParam === 'console' ? kindParam : 'all';
+  const sortParam = params.get('sort');
+  const sort: CommunitySort = sortParam === 'popular' || sortParam === 'az' ? sortParam : 'featured';
+  const changeParam = (key: string, value: string) => setParams(previous => { const next = new URLSearchParams(previous); value ? next.set(key,value) : next.delete(key); return next; }, { replace:true });
+  const setQuery = (value: string) => changeParam('q',value);
+  const setKindFilter = (value: string) => changeParam('kind',value);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [d, e, g] = await Promise.all([
-        supabase.from('dialects').select('*').eq('visibility', 'public').order('install_count', { ascending: false }).limit(60),
-        supabase.from('sdev_extensions').select('*').eq('visibility', 'public').order('created_at', { ascending: false }).limit(60),
-        supabase.from('gists').select('id, user_id, slug, title, description, language, view_count, content').order('created_at', { ascending: false }).limit(60),
-      ]);
-      const ds: PublicDialect[] = Array.isArray(d.data) ? (d.data as unknown as PublicDialect[]) : [];
-      const es: PublicExtension[] = Array.isArray(e.data) ? (e.data as unknown as PublicExtension[]) : [];
-      const gs: PublicProgram[] = Array.isArray(g.data) ? (g.data as unknown as PublicProgram[]) : [];
-      setDialects(ds);
-      setExtensions(es);
-      setPrograms(gs);
-
-      const ids = [...new Set([...ds, ...es, ...gs].map((r) => r.user_id).filter(Boolean))];
-      if (ids.length) {
-        const { data: names } = await supabase.from('usernames').select('user_id, username').in('user_id', ids);
-        const map: Record<string, string> = {};
-        for (const row of names ?? []) map[row.user_id] = row.username;
-        setAuthors(map);
+  const [installCounts,setInstallCounts] = useState<Record<string,number>>({});
+  const searchText = query.trim().replace(/[%_,().]/g,' ').slice(0,100).trim();
+  const community = useInfiniteQuery({
+    queryKey:['explore-community',searchText,sort],
+    initialPageParam:{d:0,e:0,g:0},
+    queryFn:async ({pageParam})=>{
+      const pattern=`%${searchText}%`;
+      let dialectQuery=supabase.from('dialects').select('*').eq('visibility','public');
+      let extensionQuery=supabase.from('sdev_extensions').select('*').eq('visibility','public');
+      let programQuery=supabase.from('gists').select('id,user_id,slug,title,description,language,view_count,content');
+      if(searchText){
+        dialectQuery=dialectQuery.or(`name.ilike.${pattern},slug.ilike.${pattern},description.ilike.${pattern}`);
+        extensionQuery=extensionQuery.or(`name.ilike.${pattern},about.ilike.${pattern}`);
+        programQuery=programQuery.or(`title.ilike.${pattern},description.ilike.${pattern},slug.ilike.${pattern}`);
       }
-    } catch {
-      /* offline: the shelf is simply empty */
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+      const [d,e,g]=await Promise.all([
+        dialectQuery.order('install_count',{ascending:false}).order('id').range(pageParam.d,pageParam.d+59),
+        extensionQuery.order('created_at',{ascending:false}).order('id').range(pageParam.e,pageParam.e+59),
+        programQuery.order(sort==='popular'?'view_count':sort==='az'?'title':'created_at',{ascending:sort==='az'}).order('id').range(pageParam.g,pageParam.g+59),
+      ]);
+      if(d.error||e.error||g.error)throw new Error('Could not load community work. Official examples are still available.');
+      const ds=(d.data??[]) as unknown as PublicDialect[];const es=(e.data??[]) as unknown as PublicExtension[];const gs=(g.data??[]) as PublicProgram[];
+      const ids=[...new Set([...ds,...es,...gs].map(row=>row.user_id).filter(Boolean))];
+      const authors:Record<string,string>={};
+      if(ids.length){const {data,error}=await supabase.from('usernames').select('user_id,username').in('user_id',ids);if(error)throw error;for(const row of data??[])authors[row.user_id]=row.username;}
+      return {ds,es,gs,authors};
+    },
+    getNextPageParam:(last,pages)=>last.ds.length||last.es.length||last.gs.length?{d:pages.reduce((n,p)=>n+p.ds.length,0),e:pages.reduce((n,p)=>n+p.es.length,0),g:pages.reduce((n,p)=>n+p.gs.length,0)}:undefined,
+  });
+  const pages=community.data?.pages;
+  const dialects=useMemo(()=>(pages??[]).flatMap(p=>p.ds).map(d=>({...d,install_count:installCounts[d.id]??d.install_count})),[pages,installCounts]);
+  const extensions=useMemo(()=>(pages??[]).flatMap(p=>p.es),[pages]);
+  const programs=useMemo(()=>(pages??[]).flatMap(p=>p.gs),[pages]);
+  const authors=useMemo(()=>Object.assign({},...(pages??[]).map(p=>p.authors)) as Record<string,string>,[pages]);
+  const loading=community.isPending;
 
-  useEffect(() => { load(); }, [load]);
-  useReveal([loading, query, kindFilter]);
+  useReveal([loading, query, kindFilter, sort]);
 
   const q = query.trim().toLowerCase();
   const match = useCallback(
@@ -124,8 +135,8 @@ export default function Explore() {
   ].sort((a, b) => Number(!!b.featured) - Number(!!a.featured)), [shownPrograms, authors, match]);
 
   const showcase = useMemo(
-    () => (kindFilter === 'all' ? allShowcase : allShowcase.filter((p) => kindOf(p.code) === kindFilter)),
-    [allShowcase, kindFilter],
+    () => sortPrograms(kindFilter === 'all' ? allShowcase : allShowcase.filter((p) => kindOf(p.code) === kindFilter), sort),
+    [allShowcase, kindFilter, sort],
   );
 
   const installDialect = (row: PublicDialect) => {
@@ -133,7 +144,7 @@ export default function Explore() {
     installLocal(row.spec);
     void recordDialectInstall(row.id).then((count) => {
       if (count === null) return;
-      setDialects((current) => current.map((item) => item.id === row.id ? { ...item, install_count: count } : item));
+      setInstallCounts(current=>({...current,[row.id]:count}));
     });
     toast.success(`${row.name} installed — pick it in the IDE to start writing in it.`);
   };
@@ -171,7 +182,7 @@ export default function Explore() {
 
       <section className="wrap py-12" data-testid="community-showcase">
         <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
-          <p className="label">§01 — Showcase</p>
+          <div className="flex items-center gap-3"><p className="label">§01 — Showcase</p><Select value={sort} onValueChange={value=>changeParam('sort',value)}><SelectTrigger aria-label="Sort programs" className="h-9 w-36 rounded-full text-xs"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="featured">Featured first</SelectItem><SelectItem value="popular">Most viewed</SelectItem><SelectItem value="az">A–Z</SelectItem></SelectContent></Select></div>
           <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Filter showcase by output type">
             {([
               ['all', 'All'],
@@ -183,6 +194,7 @@ export default function Explore() {
                 key={k}
                 data-testid={`showcase-filter-${k}`}
                 onClick={() => setKindFilter(k)}
+                role="tab" aria-selected={kindFilter === k}
                 className={`rounded-full border px-3.5 py-1 text-xs font-medium transition-colors ${kindFilter === k ? 'border-foreground bg-foreground text-background' : 'border-border bg-card text-muted-foreground hover:text-foreground'}`}
               >
                 {label}
@@ -191,6 +203,7 @@ export default function Explore() {
           </div>
         </div>
 
+        {community.isError && <div role="alert" className="mb-6 rounded-xl border border-border p-4 text-sm text-muted-foreground">Community work could not be loaded. Official examples still work. <button onClick={()=>void community.refetch()} className="ml-2 text-primary underline">Try again</button></div>}
         {loading && <div className="flex items-center gap-2 text-sm text-muted-foreground mb-6"><Loader2 className="h-4 w-4 animate-spin" /> Loading shared programs…</div>}
         {showcase.length === 0 && !loading && <p className="text-sm text-muted-foreground">Nothing matches your filter.</p>}
         <div className="columns-1 gap-5 md:columns-2 xl:columns-3">
@@ -201,7 +214,7 @@ export default function Explore() {
       <main className="wrap pb-24">
         <p className="label mb-5 border-t border-foreground/15 pt-6">§02 — Shared dialects & extensions</p>
 
-        <Tabs defaultValue="dialects">
+        <Tabs value={params.get("tab") === "extensions" ? "extensions" : "dialects"} onValueChange={value=>changeParam("tab",value)}>
           <TabsList>
             <TabsTrigger value="dialects">Dialects ({shownDialects.length})</TabsTrigger>
             <TabsTrigger value="extensions">Extensions ({shownExtensions.length})</TabsTrigger>
@@ -277,6 +290,7 @@ export default function Explore() {
             )}
           </TabsContent>
         </Tabs>
+        {community.hasNextPage && <button className="btn-line mt-8" disabled={community.isFetchingNextPage} onClick={()=>void community.fetchNextPage()}>{community.isFetchingNextPage?'Loading…':'Load more community work'}</button>}
       </main>
       <SiteFooter />
     </div>
