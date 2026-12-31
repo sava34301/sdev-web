@@ -905,3 +905,9 @@ Antigravity audited the working tree before making any edits and preserved all o
 - `src/components/site/SiteTools.tsx`: omit the redundant floating search/assistant pill inside `/ide`; existing header triggers and keyboard shortcut remain available, leaving the console and status bar unobstructed.
 - `src/pages/IDE.tsx`: contain the mobile workspace drawer within the workspace below the header and add an explicit close button; no execution or language logic changes.
 - Checks: Python Playwright at 1334×901, 1130×768, 1280×1800, 1536×960 and 390×844 verifies toolbar bounds, hit targets, no overlaps, mobile drawer dismissal, export menu and assistant opening. Screenshots reviewed at 1130 and 390 widths. `test:ide-loading`, `test:site-tools` and current application build pass. No language artifacts rebuilt.
+
+## Worker build repair — 2026-12-31 (Lovable)
+
+- `vite.config.ts` now emits ES module workers. Vite's default IIFE worker output cannot bundle the assistant code-testing worker's dynamically imported execution engines and failed before generating the app.
+- Checked both actual worker creation paths: assistant code testing (`test-code.ts` / `assistant-test.worker.ts`) and local AI (`browser-brain.ts` / `browser-brain.worker.ts`); both request module workers and share this build configuration. Desktop builds also use this configuration. The Worker text in `featured.ts` is example code, not an application worker.
+- `bun run build:dev` passes after the fix (previously reproduced the IIFE/code-splitting error). No provider settings, permissions or language execution behavior changed.
