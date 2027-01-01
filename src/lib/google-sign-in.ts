@@ -11,9 +11,20 @@ export function usesSelfHostedGoogle(hostname: string, backendUrl: string): bool
 }
 
 export function googleConfigurationError(hostname: string, backendUrl: string): string | null {
-  return isSelfHostedSite(hostname) && !usesSelfHostedGoogle(hostname, backendUrl)
-    ? 'Google sign-in is unavailable in this copy of sdev.codes. The site owner must redeploy it with https://api.sdev.codes as its API address and restore the API connection.'
-    : null;
+  if (!isSelfHostedSite(hostname)) return null;
+  if (usesSelfHostedGoogle(hostname, backendUrl) || googleCloudBrokerUrl(hostname, backendUrl)) return null;
+  return 'Google sign-in could not start because this site has an invalid account-server configuration.';
+}
+
+/** An external frontend can still use our Cloud accounts through the hosted broker. */
+export function googleCloudBrokerUrl(hostname: string, backendUrl: string): string | null {
+  if (!isSelfHostedSite(hostname)) return null;
+  try {
+    if (new URL(backendUrl).origin === 'https://ygzqjekxzvsrkhuqhqbp.supabase.co') {
+      return 'https://web.sdev.codes/~oauth/initiate';
+    }
+  } catch { /* The configuration check reports invalid URLs. */ }
+  return null;
 }
 
 export function googleReturnUrl(origin: string, next: string): string {

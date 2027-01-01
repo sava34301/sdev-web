@@ -12,7 +12,8 @@ import { Label } from '@/components/ui/label';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { supabase } from '@/integrations/supabase/client';
 import { lovable } from '@/integrations/lovable';
-import { googleConfigurationError, googleReturnUrl, usesSelfHostedGoogle } from '@/lib/google-sign-in';
+import { createLovableAuth } from '@lovable.dev/cloud-auth-js';
+import { googleCloudBrokerUrl, googleConfigurationError, googleReturnUrl, usesSelfHostedGoogle } from '@/lib/google-sign-in';
 import { useAuth } from '@/hooks/useAuth';
 import { hasInviteAccess, redeemInviteCode, verifyInviteAccess } from '@/lib/inviteCode';
 import { isLaunched } from '@/lib/launchGate';
@@ -228,9 +229,18 @@ export default function Auth() {
         if (error) throw error;
         return;
       }
-      const result = await lovable.auth.signInWithOAuth('google', { redirect_uri: redirect });
+      const brokerUrl = googleCloudBrokerUrl(window.location.hostname, import.meta.env.VITE_SUPABASE_URL);
+      // The external copy shares Cloud accounts, but has no local /~oauth handler.
+      // Keep the SDK's state/popup validation and use our hosted handler instead.
+      const result = brokerUrl
+        ? await createLovableAuth({ oauthBrokerUrl: brokerUrl }).signInWithOAuth('google', { redirect_uri: redirect })
+        : await lovable.auth.signInWithOAuth('google', { redirect_uri: redirect });
       if (result.error) throw result.error;
       if (result.redirected) return;
+      if (brokerUrl && result.tokens) {
+        const { error } = await supabase.auth.setSession(result.tokens);
+        if (error) throw error;
+      }
       // AuthContext observes the helper's hydrated session and navigates above.
     } catch (error) {
       toast.error(`Google sign-in failed: ${error instanceof Error ? error.message : String(error)}`);

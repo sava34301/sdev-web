@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { usesSelfHostedGoogle, googleReturnUrl, googleConfigurationError } from '../src/lib/google-sign-in';
+import { usesSelfHostedGoogle, googleReturnUrl, googleConfigurationError, googleCloudBrokerUrl } from '../src/lib/google-sign-in';
 import { wordsNeedReading, senseFile } from '../src/lang/agent/sense';
 import { understandAsync, emptyMemory, setMemoryStore } from '../src/lang/agent';
 import { MESSAGE_LANGS, renderMessage } from '../src/lang/diagnostics/messages';
@@ -17,6 +17,19 @@ assert.ok(googleConfigurationError('sdev.codes', 'https://cloud.example.com'));
 assert.equal(googleConfigurationError('sdev.codes', 'https://api.sdev.codes'), null);
 assert.equal(googleConfigurationError('web.sdev.codes', 'https://cloud.example.com'), null);
 assert.ok(googleConfigurationError('www.sdev.codes', ''));
+const cloudUrl = 'https://ygzqjekxzvsrkhuqhqbp.supabase.co';
+for (const hostname of ['sdev.codes', 'www.sdev.codes', 'SDEV.CODES']) {
+  assert.equal(googleConfigurationError(hostname, cloudUrl), null);
+  assert.equal(googleCloudBrokerUrl(hostname, cloudUrl), 'https://web.sdev.codes/~oauth/initiate');
+  assert.equal(usesSelfHostedGoogle(hostname, cloudUrl), false);
+}
+for (const hostname of ['web.sdev.codes', 'administator.lovable.app', 'id-preview--example.lovable.app', 'sdev.codes.evil.example']) {
+  assert.equal(googleCloudBrokerUrl(hostname, cloudUrl), null);
+}
+for (const backend of ['https://api.sdev.codes', '', 'not a URL', cloudUrl + '.evil.example', cloudUrl.replace('https:', 'http:')]) {
+  assert.equal(googleCloudBrokerUrl('sdev.codes', backend), null);
+}
+console.log('PASS external site retains Cloud accounts; hosted site retains its default broker');
 assert.equal(googleReturnUrl('https://sdev.codes', '/ide'), 'https://sdev.codes/auth?next=%2Fide');
 assert.equal(googleReturnUrl('https://sdev.codes', '//evil.example'), 'https://sdev.codes/auth?next=%2Faccount');
 assert.equal(googleReturnUrl('https://sdev.codes', '/\\evil.example'), 'https://sdev.codes/auth?next=%2Faccount');
