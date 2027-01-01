@@ -930,8 +930,10 @@ export default function IDEPage() {
 
       // v2 files on the self-hosted interpreter run as written, like every v2 file
       if (selfEngine === 'self-interp' && overrideSrc === undefined && wantsV2(writtenSrc)) {
-        await runOnSelfEngine('self-interp', applyExtensions(writtenSrc));
-        return;
+        if (activeDialect || noUnderstand || classicSrc !== null || (!reunderstand && !(await import('@/lang/agent')).wordsNeedReading(writtenSrc))) {
+          await runOnSelfEngine('self-interp', applyExtensions(writtenSrc));
+          return;
+        }
       }
 
       // v2: working code is compiled as written before the understander reads it
@@ -939,7 +941,7 @@ export default function IDEPage() {
       if (
         overrideSrc === undefined &&
         wantsV2(writtenSrc) &&
-        (activeDialect || noUnderstand || classicSrc !== null || !(await import('@/lang/agent')).wordsNeedReading(writtenSrc))
+        (activeDialect || noUnderstand || classicSrc !== null || (!reunderstand && !(await import('@/lang/agent')).wordsNeedReading(writtenSrc)))
       ) {
         setIsRunning(true);
         setStatusMsg(noUnderstand ? 'Running (v2 · raw)…' : 'Running (v2 · self-hosted)…');
@@ -991,7 +993,7 @@ export default function IDEPage() {
       let saved: string | null = savedBySum;
       let skipUnderstandForValid = false;
 
-      if (overrideSrc === undefined && !noUnderstand && saved === null) {
+      if (overrideSrc === undefined && !noUnderstand && !activeDialect && saved === null) {
         const { senseFile, definedNames, understandKey, AGENT_VERSION } = await import('@/lang/agent');
         const { withoutBoardBlocks } = await import('@/lang/agent/boards');
         const quickSense = !reunderstand ? senseFile(withoutBoardBlocks(writtenSrc)) : null;
@@ -1014,7 +1016,7 @@ export default function IDEPage() {
       const understood =
         overrideSrc !== undefined
           ? { source: overrideSrc, notes: [{ line: 0 }], brainUsed: 'none' as const, cached: false }
-          : noUnderstand || skipUnderstandForValid
+          : activeDialect || noUnderstand || skipUnderstandForValid
             ? { source: writtenSrc, notes: [] as unknown[], brainUsed: 'none' as const, cached: false }
             : saved !== null
               ? { source: saved, notes: [] as unknown[], brainUsed: targetFile.understood?.brainUsed ?? ('none' as const), cached: true }
@@ -1027,14 +1029,31 @@ export default function IDEPage() {
                   }
                   const projectNames = [...projectNamesSet];
                   setStatusMsg('Understanding…');
-                  return await understandAsync(dialectSrc, { dialect: activeDialect, projectNames, fresh: reunderstand });
+                  return await understandAsync(dialectSrc, { dialect: activeDialect, projectNames, fresh: reunderstand, target: wantsV2(writtenSrc) ? 'v2' : 'v1' });
                 })();
 
-      const brainMissing =
+      const unresolvedReading = 'unresolved' in understood && Array.isArray(understood.unresolved) && understood.unresolved.length > 0;
+      const brainModule = await import('@/lang/agent/brain');
+      const requestedOnline = brainModule.brainSettings().allowOnline || /!#agent\s*:\s*online/i.test(dialectSrc);
+      const missingOnlineSession = !activeDialect && !noUnderstand && requestedOnline && unresolvedReading
+        && !(await supabase.auth.getSession()).data.session;
+      const brainMissing = missingOnlineSession ||
         overrideSrc === undefined && !noUnderstand && !skipUnderstandForValid && saved === null
           ? (await import('@/lang/agent/brain')).lastBrainMissing
           : false;
       if (brainMissing) {
+        const { lastBrainNeedsSignIn } = await import('@/lang/agent/brain');
+        if (lastBrainNeedsSignIn || missingOnlineSession) {
+          const m = await import('@/lang/diagnostics/messages');
+          const message = m.renderMessage('understander-sign-in', {}, { lang: m.chooseMessageLanguage({ preferred: siteLang }) });
+          toast.info(message, { id: 'sdev-brain' });
+          setError(message);
+          setOutput([]);
+          setStatusMsg(message);
+          setBottomPanel('terminal');
+          setIsRunning(false);
+          return;
+        }
         const { browserBrainStatus } = await import('@/lang/agent/browser-brain');
         const b = browserBrainStatus();
         if (b.state === 'loading') {
@@ -1090,6 +1109,10 @@ export default function IDEPage() {
       const rawSrc = applyExtensions(canonicalSrc);
 
       if (wantsV2(canonicalSrc)) {
+        if (selfEngine === 'self-interp') {
+          await runOnSelfEngine('self-interp', applyExtensions(canonicalSrc));
+          return;
+        }
         setIsRunning(true);
         setStatusMsg('Running (v2 · self-hosted)…');
         setUiState(null);
@@ -2131,6 +2154,7 @@ export default function IDEPage() {
               openBottomDockTab('canvas');
             }}
             onRunCode={() => void runCode()}
+            onRunNoSyntax={() => void runCode({ reunderstand: true })}
             onRunWithoutUnderstanding={() => void runCode({ noUnderstand: true })}
             onOpenCommandPalette={() => setShowCommandPalette(true)}
             onNavigateHome={() => navigate('/')}

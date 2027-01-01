@@ -226,6 +226,12 @@ export function senseFile(source: string, extra?: Map<string, Intent>, known?: R
     if (!line || line.startsWith('#') || line.startsWith('//')) continue;
     const head = line.split(/[\s(]+/)[0].toLowerCase();
     const canonicalHead = line === ';;' || line === '}' || isSdevWord(head, line);
+    if (/^[\p{L}_][\p{L}\p{N}_]*$/u.test(head) && /[^\x00-\x7F]/.test(head)
+      && !defined.has(head) && !builtinNames().has(head) && !known?.has(head)
+      && !FIELD_LINE.test(line) && !canonicalHead) {
+      reasons.push(`line ${i + 1}: "${head}" is not canonical sdev`);
+      continue;
+    }
     if (!canonicalHead && ((head !== 'say' && sdevMathRequest(line) !== null) || sdevTaskRequest(line) !== null)) {
       reasons.push(`line ${i + 1}: a calculation asked for in words`);
       continue;
@@ -251,8 +257,8 @@ export function senseFile(source: string, extra?: Map<string, Intent>, known?: R
 
     // Plain English written as code: three or more bare words with no call,
     // no quotes and no operators. It may parse, but it means nothing.
-    const known = baseWordMap().has(head) || extra?.has(head) || CONSTANT_LINE.test(line);
-    if (!known && /^[\p{L}_][\p{L}\p{N}_]*(?:\s+[\p{L}\p{N}_]+){2,}$/u.test(line)) {
+    const knownHead = baseWordMap().has(head) || extra?.has(head) || CONSTANT_LINE.test(line);
+    if (!knownHead && /^[\p{L}_][\p{L}\p{N}_]*(?:\s+[\p{L}\p{N}_]+){2,}$/u.test(line)) {
       reasons.push(`line ${i + 1}: reads like a sentence, not a statement`);
     }
     // "say to terminal x" — the destination is spelled out in words.
@@ -269,7 +275,7 @@ export function senseFile(source: string, extra?: Map<string, Intent>, known?: R
   const unknown = new Set(unknownNames(source, known));
   if (unknown.size) {
     for (let i = 0; i < lines.length; i++) {
-      const head = lines[i].trim().match(/^[A-Za-z_]\w*/)?.[0];
+      const head = lines[i].trim().match(/^[\p{L}_][\p{L}\p{N}_]*/u)?.[0];
       if (head && unknown.has(head)) reasons.push(`line ${i + 1}: "${head}" is not defined anywhere`);
     }
     if (!reasons.length) reasons.push(`uses names nothing defines: ${[...unknown].slice(0, 5).join(', ')}`);
@@ -299,6 +305,18 @@ export function wordsNeedReading(source: string): boolean {
     const at = /^line (\d+): ".*" is not canonical sdev$/.exec(r);
     return at !== null && FIELD_LINE.test(lines[Number(at[1]) - 1] ?? '');
   };
+  // Unknown non-English sentence heads need reading too. Declared identifiers,
+  // comments and text literals are not intent, and must stay as written.
+  const declared = definedNames(code);
+  const builtins = builtinNames();
+  const foreignHead = lines.some((raw) => {
+    const line = raw.trim();
+    const head = line.match(/^[\p{L}_][\p{L}\p{N}_]*/u)?.[0];
+    return head !== undefined && /[^\x00-\x7F]/.test(head)
+      && !declared.has(head) && !builtins.has(head)
+      && !FIELD_LINE.test(line) && !isSdevWord(head, line);
+  });
+  if (foreignHead) return true;
   return senseFile(code).reasons.some((r) =>
-    /is not canonical sdev|asks for input in words|names the output destination|contains sdev Cortex/.test(r) && !/"[^"]*[^\x00-\x7F][^"]*"/.test(r) && !isField(r));
+    /is not canonical sdev|asks for input in words|names the output destination|contains sdev Cortex/.test(r) && !isField(r));
 }

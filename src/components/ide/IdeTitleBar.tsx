@@ -71,6 +71,7 @@ interface IdeTitleBarProps {
   onSetBottomPanel: (panel: BottomPanel) => void;
   onOpenCanvas: () => void;
   onRunCode: () => void;
+  onRunNoSyntax: () => void;
   onRunWithoutUnderstanding: () => void;
   onOpenCommandPalette: () => void;
   onNavigateHome: () => void;
@@ -121,6 +122,7 @@ export function IdeTitleBar({
   onSetBottomPanel,
   onOpenCanvas,
   onRunCode,
+  onRunNoSyntax,
   onRunWithoutUnderstanding,
   onOpenCommandPalette,
   onNavigateHome,
@@ -517,6 +519,18 @@ export function IdeTitleBar({
             </Tooltip>
           ))}
         </div>
+
+        <Button
+          size="sm"
+          variant="outline"
+          data-testid="ide-no-syntax-button"
+          onClick={onRunNoSyntax}
+          disabled={isRunning || isTranslating}
+          title="Read your intent, then run it — no need to select v1"
+          className="h-7 px-2 text-xs font-mono gap-1"
+        >
+          <Wand2 className="w-3 h-3" /> No-Syntax
+        </Button>
 
         {/* Electric Lime Split Run Button */}
         <div className="flex items-center">
