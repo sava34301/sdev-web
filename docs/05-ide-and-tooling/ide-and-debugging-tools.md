@@ -62,18 +62,18 @@ When the understanding agent or human-language translator rewrites a file:
 
 ## 4. Time-Travel Debugger, Scratchpad, Benchmarking & Notebooks
 
-### Time-Travel Debugger (`src/components/ide/TimeTravelDebugger.tsx`, `src/studio/runner.ts`)
+### Time-Travel Debugger (`src/components/ide/TimeTravelDebugger.tsx`, `src/studio/runner.ts`, `src/studio/v2-chrono.ts`)
 
-- Executes code with `runStudioCode` up to 600 Chrono steps.
-- Scrubbing backwards or forwards jumps the editor cursor to the executed line, updates variable snapshots, displays Prism AST & token counts, and restores canvas graphics snapshots at that exact step.
+- Traces **both** classic (`v1`) programs via `runStudioCode` **and** `#!sdev v2`, Extended v2 (`record`, `choice`, `match`), and Classic Extended (`forge` + `record`) programs on the real WebAssembly Seed VM via `traceV2ChronoAsync` (up to 600 Chrono steps).
+- Scrubbing backwards or forwards jumps the editor cursor to the executed line, updates variable snapshots (including formatted N-D tensors when `tensor.sdev` is used), displays Live Lens hit counts & Prism AST trees, and restores canvas graphics snapshots at that exact step.
 
-#### "Why?" and "What if?" (`src/studio/why.ts`)
+#### "Why?", "What if?", and "OCE Laws" (`src/studio/why.ts`, `src/studio/v2-chrono.ts`)
 
 While the trace runs, the debugger also records which line wrote each value and
 which earlier values that line read (scopes are kept apart, so a function's own
 `x` is never mistaken for a global `x`). A condition counts as a cause of the
 lines it let run, a loop's collection as the cause of its loop variable, and a
-function's `yield` as the cause of the call.
+function's `return` / `yield` as the cause of the call.
 
 - **Why?** — every row in *Memory* has a **Why?** button, and every printed
   line in *Output Snapshot* can be clicked. The answer names the line that set
@@ -94,16 +94,22 @@ function's `yield` as the cause of the call.
 
   "Why is total 17?" marks lines 1, 2, 4, 5 and 6 — not line 3, because
   `label` has nothing to do with it.
-- **What if?** — pick a variable, type a value (`5`, `"text"`, `[1, 2]`, `yes`)
-  and press **Run both & compare**. The program runs as written and again with
-  the variable's first value replaced (`do(xs = [10, 20])`), and the debugger
-  lists the printed lines that change, the final values that change, how many
-  canvas drawing commands differ, and the lines the effect travels through. A
-  re-run that would never finish is stopped after two million steps and says so.
-  `input()` answers `""` while tracing, so both runs see the same answers.
+- **What if?** — pick a variable, choose **started as** (initial write) or
+  **became (@ step k)** (mid-execution write active at the currently scrubbed
+  timeline step), type a value (`5`, `"text"`, `[1, 2]`, `yes`) and press
+  **Run both & compare**. Both v1 (`runWhatIf`) and Seed VM v2
+  (`runV2WhatIfAsync`) execute the baseline and counterfactual runs and report
+  changed output lines, changed final variable values, canvas command deltas,
+  and affected downstream line numbers.
+- **OCE Laws** — press **OCE Laws** (`discoverTraceLaws`) to feed numeric
+  variable trajectories up to the scrubbed step into the 64 KB Ontological
+  Causal Engine (`oce.ts`), synthesizing invariant state-transition laws
+  (such as `pos += vel`), causal attributions (`oce_why`), and sequence
+  generator forecasts (`oce_sequence_rule` / `oce_sequence_next`).
 
-`npm run test:why` checks the chains and comparisons, including the quiz
-sample and the OCE gravity example.
+`npm run test:why` and `scripts/test-v2-chrono.ts` verify the causal chains,
+mid-loop interventions, and OCE law synthesis across v1, `#!sdev v2`, Extended
+v2, and Classic Extended programs.
 
 ### Live Interactive Scratchpad (`src/lang/eval-live.ts`)
 

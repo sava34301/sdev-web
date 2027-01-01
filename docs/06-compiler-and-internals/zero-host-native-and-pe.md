@@ -91,19 +91,25 @@ The zero-host `sdev-vm native` path below still emits x86-64 only.
 
 ---
 
-## Path C — Zero-Cost Windows x86-64 PE/COFF (`.exe`) Emitter
+## Path C — Zero-Dependency Windows x86-64 PE32+ (`.exe`) Runtime Native Compiler
 
-On Windows, SDEV generates standalone 64-bit console executables (`PE32+`) directly from raw machine code without Visual Studio, MSVC, MinGW/GCC, or paid EV/OV signing certificates:
+On Windows, SDEV compiles programs directly into standalone, runtime-executing 64-bit console executables (`PE32+`) from raw x86-64 machine code without Visual Studio, MSVC, MinGW/GCC, or external linkers:
 
-- **Host Emitter:** [src/lang-bridge/native/pe.mjs](../../src/lang-bridge/native/pe.mjs) — generates DOS stub, `PE\0\0` signature, COFF AMD64 (`0x8664`) header, PE32+ Optional Header (`0x020B`, CUI subsystem `3`), `.text` section (Win64 ABI 16-byte stack alignment + 32-byte shadow space), and `.rdata` import table (`KERNEL32.dll`: `GetStdHandle`, `WriteFile`, `ExitProcess`).
+- **Multi-DLL PE32+ Linker ([src/lang-bridge/native/pe.mjs](../../src/lang-bridge/native/pe.mjs)):**
+  - **Mode A (Runtime Engine):** Emits DOS stub, `PE\0\0` signature, COFF AMD64 (`0x8664`), PE32+ Optional Header (`0x020B`, CUI subsystem `3`, 8 MiB stack reserve), dynamically sized `.text` and `.rdata` sections, multi-DLL Import Directory Table + ILT + IAT (`KERNEL32.dll`, `bcrypt.dll`, `ucrtbase.dll`, and `WININET.dll`), and embedded `[poolLen | bcLen | stringPool | bytecode]` `.rdata` payload with two-pass RVA resolution.
+  - **Mode B (Static Console Fallback):** Preserves classic 3-import `linkPe(messages, outPath, exitCode)` compatibility.
+- **Win64 x86-64 Runtime Engine ([src/lang-bridge/native/codegen-win64.mjs](../../src/lang-bridge/native/codegen-win64.mjs)):**
+  - Allocates a 64 MiB zeroed arena via `VirtualAlloc` matching the Seed VM memory map (`TEXT_BASE = 0x100000`, `HSTACK_BASE = 0x110000`, `VSTACK_BASE = 0x190000`, `CSTACK_BASE = 0x590000`, `CODE_BASE = 0x990000`, `HEAP_BASE = 0xD90000`) and `2 mod 4` tagged float boxes.
+  - Implements **100% of Seed VM bytecode opcodes (`0x01`–`0xFF`)**: functions, recursion, closures (`CLOSURE` / `CLOSURE_FAR` / `CALLV`), `TRY`/`ENDTRY`/`THROW`/`THROW_AS`, lists, dynamic 24-byte Tomes, strings (`split`, `join`, `replace`, 2-byte UTF-8 case folding for Cyrillic/Greek/Latin-1), SSE2/SSE4.1 `f64` math, exact IEEE-754 shortest round-trip decimal formatting (`fn_f2s` via `ucrtbase!_ecvt_s` + `strtod` verification), `ucrtbase.dll` transcendentals (`FMATH` `sin`/`cos`/`tan`/`exp`/`log`/`pow`) & exact `strtod`-backed `S2F` (`num(text)`), **`0xB2 HTTPGET` (`http_get(url)` streaming arbitrary-size HTTP/HTTPS responses onto the bump heap via `WININET.dll`)**, **`BITS 11` 8-lane vectorized list & tensor operations (`fn_lanes`, matching `seed.wat` `$lanes` pairwise reduction trees bit-for-bit)**, polymorphic `BITS` (`0..11`, `13..25`), and cooperative `TASK` (`0xC6`) coroutine rings & channels.
+  - Provides live Win32 host channels at runtime: `sdev:args` (`GetCommandLineA`), `sdev:cwd` (`GetCurrentDirectoryA`), `sdev:time` (`GetSystemTimeAsFileTime`), `sdev:net:k` / `sdev:net:n` / `sdev:net:w` (`GetTickCount64` monotonic clock & `Sleep` task timers), `sdev:stdin` / `sdev:in` (`ReadFile` on `STD_INPUT_HANDLE`), `sdev:random:<n>` & `random()` (`BCryptGenRandom`), `sdev:append:<path>` (`SetFilePointer` `FILE_END`), `sdev:rm:<path>` (`DeleteFileA`), `sdev:err`, `sdev:exit:<code>`, and full disk `read_file` / `write_file` (`CreateFileA` / `GetFileSize` / `ReadFile` / `WriteFile` / `CloseHandle`).
 - **Pure-SDEV PE Emitter:** [lang/native/pe_x64.sdev](../../lang/native/pe_x64.sdev) (`pe_build_minimal_exe`, `pe_verify_header`).
 
 ```bash
-node scripts/tools/sdev-native.mjs program.sdev -o program.exe --target windows --format pe
-.\program.exe
+node scripts/sdev-native.mjs program.sdev --target windows -o program.exe
+.\program.exe arg1 arg2
 ```
 
-Verified by `node scripts/run-ts.mjs tests/ts/test-native-pe.ts` and `npm run test:native` (via WSL).
+Verified by `node scripts/run-ts.mjs scripts/test-native-pe.ts` (`35/35` checks), `node scripts/run-ts.mjs scripts/test-tensor-parity.ts` (`11/11` checks), `node scripts/run-ts.mjs scripts/test-autograd-parity.ts` (`9/9` checks), and `npm run test:oce-parity` (`native Windows PE32+ build = v2`).
 
 ---
 

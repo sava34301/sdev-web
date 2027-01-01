@@ -1,0 +1,13 @@
+[
+{"id":"morning","voice":"Susan","gap":1,"text":"It's Christmas morning."},
+{"id":"got","voice":"Susan","gap":0.4,"text":"You got a new laptop."},
+{"id":"open","voice":"Susan","gap":0.7,"text":"You open it. You watch three videos. You change the wallpaper."},
+{"id":"now","voice":"Susan","gap":0.8,"text":"And now?"},
+{"id":"type","voice":"Susan","gap":0.8,"text":"Type this."},
+{"id":"run","voice":"Susan","gap":2.6,"text":"Press Run."},
+{"id":"prog","voice":"Susan","gap":1.5,"text":"That's a program. And you just wrote it."},
+{"id":"show","voice":"Susan","gap":0.7,"text":"Show it to Grandpa."},
+{"id":"says","voice":"Susan","gap":0.6,"text":"He'll say he doesn't understand computers."},
+{"id":"this","voice":"Susan","gap":0.6,"text":"He'll understand this one."},
+{"id":"merry","voice":"Susan","gap":1.6,"text":"Merry Christmas, from Ess dev."}
+]

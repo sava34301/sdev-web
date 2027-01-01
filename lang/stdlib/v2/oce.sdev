@@ -77,6 +77,33 @@ to oce_repairs with m
   return mem_get_u16(m, 20)
 end
 
+to oce_tolerance with m
+  return mem_get_u16(m, 22)
+end
+
+to oce_set_tolerance with m tol
+  set v to tol
+  if v < 0
+    set v to 0
+  end
+  if v > 32767
+    set v to 32767
+  end
+  set _ to mem_put_u16(m, 22, v)
+  return v
+end
+
+to oce_within_tol with m a b
+  set d to a - b
+  if d < 0
+    set d to 0 - d
+  end
+  if d <= mem_get_u16(m, 22)
+    return 1
+  end
+  return 0
+end
+
 to oce_osg_base
   return 49152
 end
@@ -436,6 +463,15 @@ to oce_candidates with m row p d
     end
     set q to q + 1
   end
+  if mem_get_u16(m, 22) > 0 and length(out) is 0
+    set q to 0
+    while q < 16
+      if q is not p and d is not 0 and oce_within_tol(m, mem_get_i16(m, row + q * 2), d)
+        set out to list_append(out, [p, q, 0])
+      end
+      set q to q + 1
+    end
+  end
   set out to list_append(out, [p, 65535, d])
   return out
 end
@@ -469,11 +505,11 @@ to oce_repair_fired with m obs e p h residual
     while f < ents
       set fired_f to mem_get_u16(m, 4096 + f * 32 + p * 2)
       if f is not e and fired_f is h + 1
-        set right to obs[f][p] is oce_predicted(m, f, p)
+        set right to oce_within_tol(m, obs[f][p], oce_predicted(m, f, p))
         if right
           set neg to list_append(neg, src + f * 32)
         end
-        if not right and obs[f][p] - oce_get(m, f, p) is change
+        if not right and oce_within_tol(m, obs[f][p] - oce_get(m, f, p), change)
           set pos to list_append(pos, src + f * 32)
           set pos_e to list_append(pos_e, f)
         end
@@ -521,7 +557,7 @@ to oce_split with m obs p c want_pos
   set f to 1
   while f < ents
     set need to obs[f][p] - oce_predicted(m, f, p)
-    set hit to oce_cand_value(m, src + f * 32, c) is need
+    set hit to oce_within_tol(m, oce_cand_value(m, src + f * 32, c), need)
     if hit is want_pos
       set out to list_append(out, src + f * 32)
     end
@@ -641,7 +677,7 @@ to oce_observe with m obs
       while e < ents and again is 0
         set p to 0
         while p < vis and again is 0
-          if obs[e][p] is not oce_predicted(m, e, p)
+          if not oce_within_tol(m, obs[e][p], oce_predicted(m, e, p))
             set errors to errors + 1
             set _ to oce_repair(m, obs, e, p)
             set again to 1
@@ -652,13 +688,13 @@ to oce_observe with m obs
       end
       set rounds to rounds + 1
     end
-    # Case A: consolidate every law that predicted correctly.
+    # Case A: consolidate every law that predicted correctly (within tolerance).
     set e to 1
     while e < ents
       set p to 0
       while p < vis
         set fired to mem_get_u16(m, 4096 + e * 32 + p * 2)
-        if fired is not 0 and obs[e][p] is oce_predicted(m, e, p)
+        if fired is not 0 and oce_within_tol(m, obs[e][p], oce_predicted(m, e, p))
           set _ to oce_set_conf(m, fired - 1, oce_n_conf(m, fired - 1) + 1)
           if mem_get_u16(m, 10) % 4 is 0
             set _ to oce_log(m, 1, p, fired - 1, e, 0, 49152)
@@ -712,6 +748,24 @@ end
 
 to oce_imagined with m e p
   return mem_get_i16(m, oce_prop_addr(57344 + 1024, e, p))
+end
+
+# Pearl Individual Treatment Effect: Y_{t+ticks}(do(e.p = v)) - Y_{t+ticks}(factual)
+to oce_counterfactual_delta with m e p v target_e target_p ticks
+  set ents to mem_get_u16(m, 4)
+  set f_slot to oce_slot_base(3)
+  set tmp to oce_slot_base(2)
+  set _ to mem_copy(m, f_slot, m, 49152, ents * 32)
+  set t to 0
+  while t < ticks
+    set _ to oce_step(m, f_slot, tmp, 0)
+    set _ to mem_copy(m, f_slot, m, tmp, ents * 32)
+    set t to t + 1
+  end
+  set factual to mem_get_i16(m, oce_prop_addr(f_slot, target_e, target_p))
+  set _ to oce_imagine(m, e, p, v, ticks)
+  set intervened to oce_imagined(m, target_e, target_p)
+  return intervened - factual
 end
 
 # ---- External knowledge (EXT_QUERY_PTR) ------------------------------------
@@ -806,6 +860,43 @@ to oce_describe with m names
       end
     end
     set h to h + 1
+  end
+  return out
+end
+
+# Human-readable causal attribution for entity e, property p in current OSG.
+to oce_why with m e p names
+  set out to ""
+  set n to mem_get_u16(m, 2)
+  set h to 0
+  while h < n
+    if oce_n_op(m, h) is 10 and oce_n_b(m, h) is 0
+      if oce_guard_holds(m, 49152, e, oce_n_a(m, h))
+        set use to oce_resolve(m, 49152, e, h)
+        if oce_n_delta(m, use) is p
+          if length(out) > 0
+            set out to out + "; "
+          end
+          if use is h
+            set out to out + "law " + str(h) + ": if " + oce_guard_text(m, names, oce_n_a(m, h)) + " then " + oce_mut_text(m, names, h)
+          else
+            set exc_g to 65535
+            set i to 0
+            while i < n
+              if oce_n_op(m, i) is 11 and oce_n_a(m, i) is h and oce_n_out(m, i) is use
+                set exc_g to oce_n_b(m, i)
+              end
+              set i to i + 1
+            end
+            set out to out + "law " + str(h) + " overridden by unless " + oce_guard_text(m, names, exc_g) + " then " + oce_mut_text(m, names, use)
+          end
+        end
+      end
+    end
+    set h to h + 1
+  end
+  if length(out) is 0
+    return "inertia: " + oce_pname(names, p) + " stays " + str(oce_get(m, e, p))
   end
   return out
 end

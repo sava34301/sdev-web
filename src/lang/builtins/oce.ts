@@ -134,6 +134,13 @@ export const oce_entity_count = (m: Arena) => mem_get_u16(m, 4);
 export const oce_tick = (m: Arena) => mem_get_u16(m, 10);
 export const oce_contradictions = (m: Arena) => mem_get_u16(m, 18);
 export const oce_repairs = (m: Arena) => mem_get_u16(m, 20);
+export const oce_tolerance = (m: Arena) => mem_get_u16(m, 22);
+export function oce_set_tolerance(m: Arena, tol: number): number {
+  const v = Math.max(0, Math.min(32767, tol));
+  mem_put_u16(m, 22, v);
+  return v;
+}
+const withinTol = (m: Arena, a: number, b: number): boolean => Math.abs(a - b) <= mem_get_u16(m, 22);
 export const oce_osg_base = () => OSG;
 export const oce_slot_base = (slot: number) => SANDBOX + slot * 1024;
 export const oce_prop_addr = (base: number, e: number, p: number) => base + e * 32 + p * 2;
@@ -257,6 +264,9 @@ function spawnLatent(m: Arena, posE: number[]): number[] {
 function candidates(m: Arena, row: number, p: number, d: number): number[][] {
   const out: number[][] = [];
   for (let q = 0; q < 16; q++) if (q !== p && d !== 0 && mem_get_i16(m, row + q * 2) === d) out.push([p, q, 0]);
+  if (mem_get_u16(m, 22) > 0 && out.length === 0) {
+    for (let q = 0; q < 16; q++) if (q !== p && d !== 0 && withinTol(m, mem_get_i16(m, row + q * 2), d)) out.push([p, q, 0]);
+  }
   out.push([p, NONE, d]);
   return out;
 }
@@ -278,9 +288,9 @@ function repairFired(m: Arena, obs: Row[], e: number, p: number, h: number, resi
   const pos = [src + e * 32]; const posE = [e]; let neg: number[] = [];
   for (let f = 1; f < ents; f++) {
     if (f !== e && mem_get_u16(m, FIRED + f * 32 + p * 2) === h + 1) {
-      const right = obs[f][p] === oce_predicted(m, f, p);
+      const right = withinTol(m, obs[f][p], oce_predicted(m, f, p));
       if (right) neg.push(src + f * 32);
-      if (!right && obs[f][p] - oce_get(m, f, p) === change) { pos.push(src + f * 32); posE.push(f); }
+      if (!right && withinTol(m, obs[f][p] - oce_get(m, f, p), change)) { pos.push(src + f * 32); posE.push(f); }
     }
   }
   neg = logSuccesses(m, h, neg);
@@ -297,7 +307,7 @@ function split(m: Arena, obs: Row[], p: number, c: number[], wantPos: boolean): 
   const ents = mem_get_u16(m, 4); const out: number[] = [];
   for (let f = 1; f < ents; f++) {
     const need = obs[f][p] - oce_predicted(m, f, p);
-    if ((candValue(m, OSG + f * 32, c) === need) === wantPos) out.push(OSG + f * 32);
+    if (withinTol(m, candValue(m, OSG + f * 32, c), need) === wantPos) out.push(OSG + f * 32);
   }
   return out;
 }
@@ -353,7 +363,7 @@ export function oce_observe(m: Arena, obs: Row[]): number {
       again = false; oce_predict(m);
       for (let e = 1; e < ents && !again; e++) {
         for (let p = 0; p < vis && !again; p++) {
-          if (obs[e][p] !== oce_predicted(m, e, p)) { errors++; oce_repair(m, obs, e, p); again = true; }
+          if (!withinTol(m, obs[e][p], oce_predicted(m, e, p))) { errors++; oce_repair(m, obs, e, p); again = true; }
         }
       }
       rounds++;
@@ -361,7 +371,7 @@ export function oce_observe(m: Arena, obs: Row[]): number {
     for (let e = 1; e < ents; e++) {
       for (let p = 0; p < vis; p++) {
         const fired = mem_get_u16(m, FIRED + e * 32 + p * 2);
-        if (fired !== 0 && obs[e][p] === oce_predicted(m, e, p)) {
+        if (fired !== 0 && withinTol(m, obs[e][p], oce_predicted(m, e, p))) {
           oce_set_conf(m, fired - 1, nConf(m, fired - 1) + 1);
           if (mem_get_u16(m, 10) % 4 === 0) log(m, 1, p, fired - 1, e, 0, OSG);
         }
@@ -384,6 +394,14 @@ export function oce_imagine(m: Arena, e: number, p: number, v: number, ticks: nu
   return a;
 }
 export const oce_imagined = (m: Arena, e: number, p: number) => mem_get_i16(m, oce_prop_addr(SANDBOX + 1024, e, p));
+export function oce_counterfactual_delta(m: Arena, e: number, p: number, v: number, targetE: number, targetP: number, ticks: number): number {
+  const ents = mem_get_u16(m, 4); const fSlot = oce_slot_base(3); const tmp = oce_slot_base(2);
+  mem_copy_list(m, fSlot, m, OSG, ents * 32);
+  for (let t = 0; t < ticks; t++) { oce_step(m, fSlot, tmp, 0); mem_copy_list(m, fSlot, m, tmp, ents * 32); }
+  const factual = mem_get_i16(m, oce_prop_addr(fSlot, targetE, targetP));
+  oce_imagine(m, e, p, v, ticks);
+  return oce_imagined(m, targetE, targetP) - factual;
+}
 export const oce_ext_create = (): Record<string, unknown> => ({});
 export function oce_ext_store(ext: Record<string, unknown>, sector: number, offset: number, v: unknown): unknown { ext[`${sector}:${offset}`] = v; return v; }
 export function oce_ext_query(ext: Record<string, unknown>, sector: number, offset: number, fallback: unknown): unknown {
@@ -424,6 +442,25 @@ export function oce_describe(m: Arena, names: string[]): string {
     }
   }
   return out;
+}
+export function oce_why(m: Arena, e: number, p: number, names: string[]): string {
+  let out = ''; const n = mem_get_u16(m, 2);
+  for (let h = 0; h < n; h++) {
+    if (nOp(m, h) === 10 && nB(m, h) === 0 && oce_guard_holds(m, OSG, e, nA(m, h))) {
+      const use = resolve(m, OSG, e, h);
+      if (nDelta(m, use) === p) {
+        if (out.length > 0) out += '; ';
+        if (use === h) {
+          out += `law ${h}: if ${guardText(m, names, nA(m, h))} then ${mutText(m, names, h)}`;
+        } else {
+          let excG = NONE;
+          for (let i = 0; i < n; i++) if (nOp(m, i) === 11 && nA(m, i) === h && nOut(m, i) === use) excG = nB(m, i);
+          out += `law ${h} overridden by unless ${guardText(m, names, excG)} then ${mutText(m, names, use)}`;
+        }
+      }
+    }
+  }
+  return out.length === 0 ? `inertia: ${pname(names, p)} stays ${oce_get(m, e, p)}` : out;
 }
 export function oce_motifs(text: string, threshold: number): [number[], number[]] {
   const bytes = new TextEncoder().encode(text);
@@ -504,7 +541,8 @@ const TABLE: [string, Impl, number][] = [
   ['mem_clone', mem_clone, 1], ['mem_hex', mem_hex, 3],
   ['ring_create', ring_create, 1], ['ring_push', ring_push, 2], ['ring_len', ring_len, 1], ['ring_get', ring_get, 2], ['ring_pop_oldest', ring_pop_oldest, 1],
   ['oce_op_name', oce_op_name, 1], ['oce_create', oce_create, 0], ['oce_node_count', oce_node_count, 1], ['oce_entity_count', oce_entity_count, 1],
-  ['oce_tick', oce_tick, 1], ['oce_contradictions', oce_contradictions, 1], ['oce_repairs', oce_repairs, 1], ['oce_osg_base', oce_osg_base, 0],
+  ['oce_tick', oce_tick, 1], ['oce_contradictions', oce_contradictions, 1], ['oce_repairs', oce_repairs, 1],
+  ['oce_tolerance', oce_tolerance, 1], ['oce_set_tolerance', oce_set_tolerance, 2], ['oce_osg_base', oce_osg_base, 0],
   ['oce_slot_base', oce_slot_base, 1], ['oce_prop_addr', oce_prop_addr, 3], ['oce_get', oce_get, 3], ['oce_set', oce_set, 4],
   ['oce_entity', oce_entity, 1], ['oce_medium', oce_medium, 3], ['oce_node_addr', oce_node_addr, 1],
   ['oce_n_op', nOp, 2], ['oce_n_conf', nConf, 2], ['oce_n_a', nA, 2], ['oce_n_b', nB, 2], ['oce_n_out', nOut, 2], ['oce_n_delta', nDelta, 2],
@@ -513,8 +551,9 @@ const TABLE: [string, Impl, number][] = [
   ['oce_guard_holds', oce_guard_holds, 4], ['oce_step', oce_step, 4], ['oce_predict', oce_predict, 1], ['oce_predicted', oce_predicted, 3],
   ['oce_log_count', oce_log_count, 1], ['oce_repair', oce_repair, 4], ['oce_prune', oce_prune, 1], ['oce_observe', oce_observe, 2],
   ['oce_intervene', oce_intervene, 4], ['oce_imagine', oce_imagine, 5], ['oce_imagined', oce_imagined, 3],
+  ['oce_counterfactual_delta', oce_counterfactual_delta, 7],
   ['oce_ext_create', oce_ext_create, 0], ['oce_ext_store', oce_ext_store, 4], ['oce_ext_query', oce_ext_query, 4], ['oce_ext_load', oce_ext_load, 6],
-  ['oce_describe', oce_describe, 2], ['oce_motifs', oce_motifs, 2], ['oce_motif_expand', oce_motif_expand, 2],
+  ['oce_describe', oce_describe, 2], ['oce_why', oce_why, 4], ['oce_motifs', oce_motifs, 2], ['oce_motif_expand', oce_motif_expand, 2],
   ['oce_sequence_rule', oce_sequence_rule, 1], ['oce_sequence_next', oce_sequence_next, 2], ['oce_ca_rule', oce_ca_rule, 1], ['oce_ca_step', oce_ca_step, 2],
 ];
 

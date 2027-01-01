@@ -1676,12 +1676,12 @@ In alignment with the self-hosting propositions:
 - `WithStatement`: Context manager entry/exit protocol binding aliases and executing body blocks.
 - **Class Inheritance & `super` MRO:** `src/lang/interpreter.ts` passes owning classes into `makeFunction` and binds `super` via MRO after the owning class; `src/lang/compiler.ts` (`compileClass`) propagates inherited methods, binds `super` onto `self`, strips `self` from closure params, and falls back to inherited `init` constructors.
 
-### 8.3 Zero-Cost Native Windows PE/COFF (.exe) Generator (`src/lang-bridge/native/pe.mjs` & `lang/native/pe_x64.sdev`)
-Produces native 64-bit Windows console executables (PE32+) directly from raw machine code without requiring external C toolchains (MSVC, GCC, Clang) or paid annual EV/OV code-signing certificates:
-- **Binary Layout**: DOS stub, PE header, COFF header (Machine AMD64 `0x8664`), Optional Header (PE32+ `0x020B`, Subsystem Windows CUI `3`).
-- **Imports**: Direct construction of `.rdata` section with Import Directory Table, Import Lookup Table (ILT), and Import Address Table (IAT) resolving `KERNEL32.dll` (`GetStdHandle`, `WriteFile`, `ExitProcess`).
-- **Machine Code (.text)**: Emits Win64 ABI-compliant x86-64 instructions with 16-byte stack alignment, shadow space reservation (32 bytes), and console I/O handle management.
-- **CLI Integration**: `scripts/sdev-native.mjs` targets Windows PE by default on Windows (`node scripts/sdev-native.mjs <file.sdev> -o <file.exe>`) and static ELF on Linux.
+### 8.3 Zero-Dependency Native Windows PE32+ (.exe) Runtime Engine (`src/lang-bridge/native/pe.mjs`, `src/lang-bridge/native/codegen-win64.mjs` & `lang/native/pe_x64.sdev`)
+Produces standalone, runtime-executing 64-bit Windows console executables (PE32+) directly from raw x86-64 machine code without requiring external C toolchains (MSVC, GCC, Clang) or linkers:
+- **Binary Layout**: DOS stub, PE header, COFF header (Machine AMD64 `0x8664`), Optional Header (PE32+ `0x020B`, Subsystem Windows CUI `3`), dynamically scaled `.text` and `.rdata` sections.
+- **Multi-DLL Imports**: Direct `.rdata` construction of Import Directory Table, ILT, and IAT resolving `KERNEL32.dll` (`GetStdHandle`, `WriteFile`, `ReadFile`, `ExitProcess`, `VirtualAlloc`, `CreateFileA`, `CloseHandle`, `GetFileSize`, `GetCommandLineA`, `GetCurrentDirectoryA`, `GetSystemTimeAsFileTime`, `DeleteFileA`, `SetFilePointer`), `bcrypt.dll` (`BCryptGenRandom`), and `ucrtbase.dll` (`sin`, `cos`, `tan`, `exp`, `log`, `pow`, `strtod`).
+- **Runtime x86-64 Engine (`codegen-win64.mjs`)**: Allocates a 64 MiB `VirtualAlloc` arena matching Seed VM stack/heap offsets and `2 mod 4` float-box tagging, executing all non-network Seed VM opcodes at runtime — including recursion, closures, `TRY`/`THROW`, lists, Tomes, 2-byte UTF-8 case folding, SSE2/SSE4.1 floats, `FMATH`, `S2F` (`num(text)`), polymorphic `BITS` (`0..10`, `13..25`), cooperative `TASK` coroutines & channels (supporting Extended v2 `record`/`choice`/`together`/`channel`), live CLI arguments, stdin, disk file I/O, and OS CSPRNG.
+- **CLI Integration**: `scripts/sdev-native.mjs` targets Windows PE32+ by default on Windows (`node scripts/sdev-native.mjs <file.sdev> -o <file.exe>`), gated by `scripts/test-native-pe.ts` (`30/30`) and `npm run test:oce-parity`.
 
 ---
 

@@ -135,6 +135,23 @@ oce_imagine(m, table, 0, 0, 3)
 check("imagined table falls", oce_imagined(m, table, 2) == -30)
 check("imagination leaves reality alone", oce_get(m, table, 2) == 0)
 
+// -- causal attribution (oce_why) & treatment effect (oce_counterfactual_delta)
+check("oce_why explains falling stone", contains(oce_why(m, stone, 2, names), "if supported == 0 then vel_z += -10"))
+check("oce_why explains buoyancy override", contains(oce_why(m, balloon, 2, names), "overridden by unless density < medium.density then vel_z += 4"))
+check("oce_why explains resting inertia", oce_why(m, table, 2, names) == "inertia: vel_z stays 0")
+check("counterfactual delta on resting table pos_z", oce_counterfactual_delta(m, table, 0, 0, table, 1, 3) == -30)
+check("counterfactual delta arresting falling stone", oce_counterfactual_delta(m, stone, 0, 1, stone, 2, 2) == 20)
+
+// -- noisy causal observation tolerance (OCE 2.0)
+forge mn be oce_create()
+oce_set_tolerance(mn, 1)
+forge e_noisy be oce_entity(mn)
+oce_observe(mn, [[0, 0, 0, 0, 0, 0, 0, 0], [0, 100, 0, 50, 0, 0, 10, 0]])
+oce_observe(mn, [[0, 0, 0, 0, 0, 0, 0, 0], [0, 100, -10, 50, 0, 0, 10, 0]])
+oce_observe(mn, [[0, 0, 0, 0, 0, 0, 0, 0], [0, 90, -20, 50, 0, 0, 10, 0]])
+forge err_jitter be oce_observe(mn, [[0, 0, 0, 0, 0, 0, 0, 0], [0, 71, -29, 50, 0, 0, 10, 0]])
+check("noisy sensor jitter within tolerance avoids spurious repair", oce_tolerance(mn) == 1 also err_jitter == 0)
+
 // -- external knowledge
 forge ext be oce_ext_create()
 oce_ext_store(ext, 3, 74, 5555)

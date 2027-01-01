@@ -1,0 +1,56 @@
+#!sdev v2
+# Strided N-D Tensor parity suite — authored in SDEV v2.
+#   node bin/sdevhost.mjs scripts/test-tensor.sdev
+use "lang/stdlib/v2/tensor.sdev"
+
+set a to tensor_create([1, 2, 3, 4, 5, 6], [2, 3])
+say str(tensor_ndim(a)) + ":" + str(tensor_size(a)) + ":" + str(tensor_is_contiguous(a))
+say tensor_format(a)
+
+set nested to tensor_from_nested([[1.5, -2.0], [0.0, 4.25]], [2, 2])
+say tensor_format(tensor_relu(nested))
+
+set ar to tensor_arange(0.5, 3.0, 0.5)
+say tensor_format(ar)
+say tensor_format(tensor_eye(3))
+
+# Zero-copy transpose & shared buffer mutation
+set tr to tensor_transpose(a)
+say str(tensor_is_contiguous(tr)) + ":" + tensor_format(tr)
+set _ to tensor_set(a, [0, 2], 99)
+say str(tensor_get(tr, [2, 0]))
+set _ to tensor_set(a, [0, 2], 3)
+
+# Zero-copy slice_axis & reshape with -1 inference
+set sl to tensor_slice_axis(a, 1, 1, 3)
+say str(tensor_is_contiguous(sl)) + ":" + tensor_format(sl)
+set rs_tr to tensor_reshape(tr, [3, -1])
+say str(tensor_is_contiguous(rs_tr)) + ":" + tensor_format(rs_tr)
+
+# NumPy right-aligned broadcasting: [2, 3] + [3], [3, 1] * [1, 3]
+set bias to tensor_create([10, 20, 30], [3])
+say tensor_format(tensor_add(a, bias))
+set col to tensor_create([1, 2, 3], [3, 1])
+set row to tensor_create([10, 100, 1000], [1, 3])
+say tensor_format(tensor_mul(col, row))
+say tensor_format(tensor_scale(tensor_add_scalar(tensor_ones([2, 2]), 2.0), 1.5))
+
+# Exact 8-lane pairwise IEEE-754 sum (1000 x 0.1 == 99.99999999999977)
+set tenths to tensor_full([1000], 0.1)
+say str(tensor_sum(tenths))
+say str(tensor_mean(a)) + ":" + str(tensor_min(a)) + ":" + str(tensor_max(a))
+
+# 1D dot, 2D matmul, 1D@2D, 2D@1D, and 3D broadcast batched matmul
+set v1 to tensor_create([2.5, 4.0, 1.25], [3])
+set v2 to tensor_create([2.0, 1.0, 4.0], [3])
+say str(tensor_dot(v1, v2))
+
+set m1 to tensor_create([1, 2, 3, 4, 5, 6], [2, 3])
+set m2 to tensor_create([7, 8, 9, 10, 11, 12], [3, 2])
+say tensor_format(tensor_matmul(m1, m2))
+say tensor_format(tensor_matmul(tensor_create([1, 0, 1], [3]), m2))
+say tensor_format(tensor_matmul(m1, tensor_create([1, 1, 1], [3])))
+
+set b_lhs to tensor_create([1, 2, 3, 4, 5, 6, 2, 0, 0, 2, 1, 1], [2, 2, 3])
+set b_rhs to tensor_create([1, 0, 0, 1, 1, 1], [1, 3, 2])
+say tensor_format(tensor_matmul(b_lhs, b_rhs))

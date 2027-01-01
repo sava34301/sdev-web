@@ -76,7 +76,7 @@ check('classic (Python runtime) = v2', py === v2, diff(v2, py));
   const ai = lines((r.success ? '' : `ERROR ${r.error}\n`) + (r.output ?? []).join('\n'));
   check('!#ai (browser runtime) = v2', ai === v2, diff(v2, ai));
   const back = sdevToAi(readFileSync('scripts/test-lowlevel-classic.sdev', 'utf8'));
-  const body = (t: string) => t.split('\n').filter((l) => l.trim() && !l.trim().startsWith('//')).join('\n');
+  const body = (t: string) => t.replace(/\r\n/g, '\n').split('\n').filter((l) => l.trim() && !l.trim().startsWith('//')).join('\n');
   check('classic → !#ai gives the !#ai suite', body(back) === body(aiSrc));
 }
 

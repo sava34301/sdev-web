@@ -1,0 +1,21 @@
+[
+{"id":"sofia","voice":"Susan","rate":0.88,"gap":2.6,"text":"It is night in Sofia."},
+{"id":"awake","voice":"Susan","rate":0.88,"gap":0.6,"text":"Maya is still awake."},
+{"id":"cloud","voice":"Susan","rate":0.88,"gap":0.9,"text":"There are clouds tonight. There are no stars."},
+{"id":"some","voice":"Susan","rate":0.88,"gap":1.1,"text":"So she writes some."},
+{"id":"three","voice":"Susan","rate":0.88,"gap":4.6,"text":"Three stars."},
+{"id":"send","voice":"Susan","rate":0.88,"gap":1.6,"text":"She sends them to a friend."},
+{"id":"tokyo","voice":"Susan","rate":0.88,"gap":2.6,"text":"In Tokyo, Kenji opens the file."},
+{"id":"noread","voice":"Susan","rate":0.88,"gap":0.7,"text":"Kenji cannot read Bulgarian."},
+{"id":"needn","voice":"Susan","rate":0.88,"gap":0.7,"text":"He does not have to."},
+{"id":"word","voice":"Susan","rate":0.88,"gap":2.4,"text":"Only one word stays the same. Her word, for stars."},
+{"id":"keeps","voice":"Susan","rate":0.88,"gap":0.7,"text":"He keeps it."},
+{"id":"two","voice":"Susan","rate":0.88,"gap":0.9,"text":"And he adds two more."},
+{"id":"cairo","voice":"Susan","rate":0.88,"gap":3.2,"text":"In Cairo, Omar adds another two."},
+{"id":"seven","voice":"Susan","rate":0.88,"gap":2.6,"text":"Seven stars."},
+{"id":"kids","voice":"Susan","rate":0.88,"gap":2.2,"text":"Three children. Three languages."},
+{"id":"one","voice":"Susan","rate":0.88,"gap":0.6,"text":"One program."},
+{"id":"nobody","voice":"Susan","rate":0.88,"gap":1.6,"text":"And nobody asked them to learn English first."},
+{"id":"name","voice":"Susan","rate":0.88,"gap":2.6,"text":"Ess dev."},
+{"id":"tag","voice":"Susan","rate":0.88,"gap":0.5,"text":"Write code the way you speak."}
+]

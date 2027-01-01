@@ -1,0 +1,5 @@
+import {studio,m} from './kit-audio.mjs';const A=studio(20),pr=[[33,57,60,64],[29,57,60,65],[36,55,60,64],[31,55,59,62]];
+[0,.5,1].forEach((t,i)=>{A.kick(t,.7);A.pluck(t+.1,m(69+i*5),.12,.5)});A.rise(1.1,.9,.15);
+for(let k=4;k<32;k++){const t=k/2,c=pr[Math.floor((t-2)/2)%4];if(t<15.5||t>=16){A.kick(t);if(k%2)A.clap(t)}A.hat(t+.25);A.hat(t+.125,.03,-.3);A.hat(t+.375,.03,-.3);if(k%4==0)A.pad(t,2,c.slice(1).map(m),.035,.2);[.12,.25,.375].forEach((o,j)=>A.bass(t+o,m(c[0]+(j==1?12:0)),.11,.22));[0,.25].forEach((o,j)=>A.pluck(t+o,m(c[1+(k+j)%3]+12),.05,.3,j?.5:-.5))}
+[2,3,4,5,5.5,6,6.5,7,7.5,8,8.25,8.5,8.75,9,9.25,9.5,9.75].forEach((t,i)=>A.pluck(t,m(69+[0,3,5,7,10,12][i%6]),.16,.4));for(let i=0;i<26;i++)A.tick(10+i*.035,.12);A.pluck(11.5,m(84),.16,.8);[14,14.25,14.5,14.75].forEach((t,i)=>A.clap(t,.2+i*.05));A.rise(15,1,.15);
+A.kick(16,1.1);A.bass(16,m(33),1.4,.25);A.pad(16,4,[57,60,64,69].map(m),.05,.15);[69,72,76,81,84].forEach((n,i)=>A.bell(16.1+i*.1,m(n),.1,1.8));A.bell(18.2,m(93),.09,1.7);A.save(process.argv[2]);

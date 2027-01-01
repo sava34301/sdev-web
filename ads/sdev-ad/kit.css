@@ -1,0 +1,12 @@
+:root{--ink:#13161b;--paper:#f7f6f2;--lime:#c8ff29;--green:#0a7049;--rust:#d9431a}
+*{box-sizing:border-box;margin:0}body{background:#000;overflow:hidden}
+#stage{position:relative;width:1920px;height:1080px;overflow:hidden;font-family:"Bricolage Grotesque","Segoe UI",sans-serif;color:var(--ink);background:var(--ink)}
+.sc{position:absolute;inset:0;display:none;overflow:hidden}.ink{background:var(--ink);color:var(--paper)}.paper{background:var(--paper)}.lime{background:var(--lime)}.rust{background:var(--rust);color:var(--paper)}.green{background:var(--green);color:var(--paper)}
+.abs{position:absolute;white-space:pre}.big{font-weight:800;letter-spacing:-.045em;line-height:1}.mid{text-align:center;left:0;width:1920px}
+.serif{font-family:"Instrument Serif",serif;font-style:italic;font-weight:400;letter-spacing:-.02em}
+.mono{font-family:"Geist Mono","JetBrains Mono","Yu Gothic","Segoe UI",monospace;font-weight:500;line-height:1.5}
+.hand{font-family:Caveat,"Segoe Print",cursive;font-weight:700;line-height:1.05}
+.w{display:inline-block}
+.k{color:var(--green)}.n,.s{color:var(--rust)}.c{opacity:.4}
+.ink .k,.dark .k{color:var(--lime)}.ink .n,.ink .s,.dark .n,.dark .s{color:#ff9a6b}
+.cur{display:inline-block;width:.42em;height:1em;background:var(--lime);vertical-align:-.16em;margin-left:.08em;border-radius:.06em;box-shadow:0 0 0 .03em var(--ink)}

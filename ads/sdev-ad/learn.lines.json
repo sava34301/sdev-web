@@ -1,0 +1,23 @@
+[
+{"id":"intro","voice":"Mark","rate":0.95,"gap":1,"text":"Let us learn to code."},
+{"id":"quick","voice":"Mark","rate":0.95,"gap":0.35,"text":"It takes five words."},
+{"id":"w1","voice":"Mark","rate":0.95,"gap":1.2,"text":"Word one. Say."},
+{"id":"w1b","voice":"Mark","rate":0.95,"gap":0.4,"text":"It makes the computer talk."},
+{"id":"w2","voice":"Mark","rate":0.95,"gap":2.4,"text":"Word two. Set."},
+{"id":"w2b","voice":"Mark","rate":0.95,"gap":0.4,"text":"It helps the computer remember. Now it knows a name."},
+{"id":"w3","voice":"Mark","rate":0.95,"gap":2,"text":"Word three. If."},
+{"id":"w3b","voice":"Mark","rate":0.95,"gap":0.4,"text":"It makes a choice. Eight is more than five."},
+{"id":"win","voice":"Mark","rate":0.95,"gap":1.2,"text":"So, you win."},
+{"id":"w3c","voice":"Mark","rate":0.95,"gap":1,"text":"Change the eight to a three."},
+{"id":"lose","voice":"Mark","rate":0.95,"gap":0.9,"text":"Now, you try again."},
+{"id":"w4","voice":"Mark","rate":0.95,"gap":1.4,"text":"Word four. For each."},
+{"id":"w4b","voice":"Mark","rate":0.95,"gap":0.4,"text":"It does the same thing for everyone."},
+{"id":"w5","voice":"Mark","rate":0.95,"gap":2.4,"text":"Word five. To."},
+{"id":"w5b","voice":"Mark","rate":0.95,"gap":0.4,"text":"It teaches the computer a new word. This one is called double."},
+{"id":"r42","voice":"Mark","rate":0.95,"gap":1.6,"text":"Double twenty one is forty two."},
+{"id":"all","voice":"Mark","rate":0.95,"gap":1.5,"text":"Now, put them together."},
+{"id":"all2","voice":"Mark","rate":0.95,"gap":0.5,"text":"One new word. One choice. Three players."},
+{"id":"done","voice":"Mark","rate":0.95,"gap":3.4,"text":"That is a real program. And you can read it."},
+{"id":"five","voice":"Mark","rate":0.95,"gap":0.9,"text":"Say. Set. If. For each. To."},
+{"id":"try","voice":"Mark","rate":0.95,"gap":0.8,"text":"Now write your own."}
+]

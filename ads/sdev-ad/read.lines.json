@@ -1,0 +1,11 @@
+[
+{"id":"can","voice":"Zira","rate":1,"gap":0.5,"text":"You can already read code."},
+{"id":"no","voice":"Zira","rate":1,"gap":0.35,"text":"You do not believe me?"},
+{"id":"look","voice":"Zira","rate":1,"gap":0.5,"text":"Look at this."},
+{"id":"l1","voice":"Zira","rate":1,"gap":0.5,"text":"Set dog to Rex."},
+{"id":"l2","voice":"Zira","rate":1,"gap":0.5,"text":"Say, good boy, plus dog."},
+{"id":"guess","voice":"Zira","rate":1,"gap":0.7,"text":"What will it say?"},
+{"id":"ans","voice":"Zira","rate":1,"gap":1.3,"text":"Good boy, Rex."},
+{"id":"saw","voice":"Zira","rate":1,"gap":0.8,"text":"See? You just read a program."},
+{"id":"now","voice":"Zira","rate":1,"gap":0.5,"text":"Now write one."}
+]

@@ -1,0 +1,66 @@
+<!doctype html><meta charset="utf-8"><title>sdev ad: Hello, human (voice)</title><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=Geist+Mono:wght@400;500;600&family=JetBrains+Mono:wght@500;600&family=Instrument+Serif:ital@0;1&family=Caveat:wght@700&display=block"><link rel="stylesheet" href="kit.css">
+<style>
+#face{position:absolute;left:0;top:0;width:0;height:0;z-index:5}.eye{position:absolute;width:96px;height:96px;border-radius:20px;top:-120px}#mouth{position:absolute}
+#cap{z-index:6;font-weight:700;letter-spacing:-.03em;line-height:1.1}
+.cell{position:absolute;width:300px;height:170px}.cell b{display:block;font-size:80px;font-weight:800;letter-spacing:-.03em;line-height:1.25}.cell span{font-size:26px;opacity:.6}
+</style>
+<div id="stage">
+<div class="sc ink" id="A"><div class="abs big" id="yr" style="left:760px;top:330px;font-size:420px"></div><div id="junk"></div><div class="abs mono" id="dot" style="left:140px;top:300px;font-size:98px"></div><i id="miss" style="position:absolute;width:44px;height:44px;background:var(--rust);border-radius:10px"></i></div>
+<div class="sc rust" id="ER"><div class="abs big" style="left:140px;top:250px;font-size:330px;line-height:.9">Syntax<br>error.</div></div>
+<div class="sc ink" id="SO"></div>
+<div class="sc lime" id="LI"></div>
+<div class="sc paper" id="C1"><div class="abs mono" id="c1" style="left:140px;top:110px;font-size:92px"></div><div class="abs big" id="o1" style="left:140px;top:440px;font-size:270px;line-height:1.2;transform-origin:0 60%"></div></div>
+<div class="sc paper" id="C2"><div class="abs mono" id="c2" style="left:140px;top:110px;font-size:86px"></div><div class="abs big" id="o2" style="left:140px;top:420px;font-size:250px;line-height:1.3;transform-origin:0 60%"></div></div>
+<div class="sc ink" id="N"></div>
+<div class="sc ink" id="L"><div class="abs mono" id="c3" style="left:140px;top:120px;font-size:54px"></div><svg id="pcb" viewBox="0 0 700 520" style="position:absolute;left:1090px;top:170px;width:700px;height:520px;overflow:visible"><rect width="700" height="520" rx="34" fill="#0a7049"/><rect x="-34" y="60" width="130" height="120" rx="8" fill="#cfd3d6"/><rect x="-20" y="360" width="110" height="90" rx="8" fill="#0c0e11"/><rect x="190" y="26" width="470" height="46" rx="6" fill="#0c0e11"/><rect x="250" y="448" width="410" height="46" rx="6" fill="#0c0e11"/><rect x="300" y="290" width="300" height="82" rx="8" fill="#0c0e11"/><g id="pins" fill="#0a7049"></g><rect x="238" y="150" width="96" height="56" rx="10" id="led"/><text x="238" y="250" font-family="Geist Mono" font-size="30" fill="#f7f6f2">LED</text></svg><div id="glow" style="position:absolute;left:1376px;top:348px;width:0;height:0"></div></div>
+<div class="sc ink" id="D"><div class="abs mono" id="c4" style="left:140px;top:110px;font-size:46px"></div><svg id="star" style="position:absolute;left:1010px;top:110px;width:800px;height:800px"></svg></div>
+<div class="sc paper" id="U"></div><div class="sc lime" id="V"></div><div class="sc ink" id="G"></div>
+<div id="face"><i class="eye" id="e1" style="left:-170px"></i><i class="eye" id="e2" style="left:74px"></i><i id="mouth"></i></div>
+<div class="abs" id="cap"></div>
+</div>
+<script src="hello-vo.js"></script><script src="sdev-output.js"></script><script src="kit.js"></script>
+<script>
+const Q=VO.cues;window.DUR=VO.dur;endCard($('G'));sketch($('star'),OUT.star,2);
+for(let i=0;i<14;i++){$('pins').innerHTML+=`<rect x="${206+i*32}" y="42" width="14" height="14"/>`+(i<12?`<rect x="${268+i*32}" y="464" width="14" height="14"/>`:'')}
+const J=[];'{ } [ ] ( ) { } ( ) [ ] { }'.split(' ').forEach((s,i)=>J.push([s,Q.brackets.s+i*.075,0]));for(let i=0;i<22;i++)J.push([';',Q.semis.s+i*.05,1]);'public static void while extends return class import boolean implements for private switch const throw'.split(' ').forEach((s,i)=>J.push([s,Q.english.s+i*.09,2]));
+J.forEach((j,i)=>{const d=document.createElement('div');d.className='abs mono';d.textContent=j[0];d.style.cssText=`left:${j[2]==2?110+(i-36)%4*450+rnd(i)*70:rnd(i)*1700+60}px;top:${j[2]==2?70+((i-36)/4|0)*190+rnd(i+50)*50:rnd(i+50)*600}px;font-size:${j[2]==2?70+rnd(i+9)*50:150+rnd(i+9)*190}px;line-height:1;color:${['#f7f6f2','#ff9a6b','#8d939c'][i%3]}`;$('junk').append(d);j.push(d)});
+// each of these was run; the second item is what the program printed
+const S1='set name to "Maya"\nsay "Hello, " + name',S2='нека име е "Мая"\nкажи "Здравей, " + име + "!"';
+const L3=[['言う "こんにちは、マヤ"','こんにちは、マヤ'],['قل "مرحبا مايا"','مرحبا مايا'],['forjar niña ser "Maya"\nhablar "Hola, " + niña','Hola, Maya']];['forjar','ser','niña'].forEach(w=>w!='niña'&&KW.add(w));
+const W='Bulgarian ако,Spanish si,Japanese もし,German wenn,Arabic إذا,Chinese 如果,Korean 만약,Greek αν,Hindi अगर,Turkish eğer,Ukrainian якщо,Polish jeśli,Hebrew אם,Portuguese se,Finnish jos,Czech pokud,Romanian dacă,Hungarian ha,Swedish om,Danish hvis,Dutch als,Russian если,French si,Norwegian hvis,Italian se,English if'.split(',').map(x=>x.split(' '));
+W.forEach((w,i)=>{const d=document.createElement('div');d.className='cell';d.style.cssText=`left:${140+i%6*285}px;top:${60+(i/6|0)*160}px`;d.innerHTML=`<b style="color:${i%4==0?'#c8ff29':'#f7f6f2'}">${w[1]}</b><span>${w[0]}</span>`;$('N').append(d)});
+const S3='board uno:\n  setup:\n    make the led an output\n  loop:\n    turn on the led\n    wait one second\n    turn off the led\n    wait one second';
+const S4='#!sdev v2\nuse "lang/stdlib/v2/turtle.sdev"\nturtle_pen_color("#c8ff29")\nfor each step in range(36)\n  turtle_forward(180)\n  turtle_right(170)\nend\nsay turtle_to_svg()';
+const B={er:Q.error.s-.04,so:Q.sorry.s-.75,li:Q.listen.s-.2,c1:Q.write.s-.3,c2:Q.orbg.s-.25,la:Q.langs.s-.15,n:Q.n26.s-.12,l:Q.led.s-.3,d:Q.draw.s-.3,u:Q.anymore.s-.4,v:Q.likeyou.s-.12,g:Q.name.s-1.1};
+const SC=[['A',0,B.er],['ER',B.er,B.so],['SO',B.so,B.li],['LI',B.li,B.c1],['C1',B.c1,B.c2],['C2',B.c2,B.n],['N',B.n,B.l],['L',B.l,B.d],['D',B.d,B.u],['U',B.u,B.v],['V',B.v,B.g],['G',B.g,99]];
+// face: [time, x, y, scale]
+const F=[[0,960,470,1.5],[Q.years.s-.3,420,470,1.1],[Q.hard.s-.15,960,470,1.5],[Q.brackets.s-.3,220,950,.5],[B.so,960,470,1.5],[B.c1,220,960,.5],[B.u,960,430,1.5]];
+const CAP=[['hi','Hello.'],['iam','I am a computer.'],['years','For about 70 years, people have tried to talk to me.'],['hard','And I made it hard.'],['brackets','I wanted brackets.'],['semis','I wanted semicolons.'],['english','And I wanted all of it in English.'],['dot','If you missed one dot, I only said:'],['error',''],['sorry','I am sorry about that.'],['listen','So I learned to listen.'],['write','Now you can write this.'],['maya',''],['orbg','Or write it in Bulgarian.'],['mayabg',''],['langs','Or in Japanese. Or Arabic. Or Spanish.'],['n26','26 languages.'],['led','Tell me to turn on a light.'],['ledon','I will turn it on.'],['draw','Tell me to draw.'],['drawn','I will draw.'],['anymore','You don’t have to speak|like a computer anymore.'],['likeyou','I learned to speak *like* *you.*'],['name','']];
+const mix=(a,b,p)=>`rgb(${[0,1,2].map(i=>Math.round(lerp(a[i],b[i],p)))})`;
+window.render=t=>{show(SC,t);
+ // the computer's face
+ let k=0;F.forEach((f,i)=>{if(t>=f[0])k=i});const a=F[Math.max(0,k-1)],b=F[k],jump=t>=B.so&&k==4||k==0,p=jump?1:io(P(t,b[0],.5)),x=lerp(a[1],b[1],p),y=lerp(a[2],b[2],p),s=lerp(a[3],b[3],p),e=VO.env[Math.round(t*60)]||0,e0=VO.env[Math.round(t*60)-2]||0,amp=(e+e0)/2;
+ const wake=out(P(t,Q.hi.s-.75,.35)),sad=t>=B.so&&t<B.li,happy=t>=B.li,small=s<.7,dark=!(t>=B.li&&t<B.n||t>=B.u&&t<B.g),ec=dark?'#f7f6f2':'#13161b',mc=(t>=B.li&&t<B.c1||t>=B.v&&t<B.g)?'#13161b':dark?'#c8ff29':'#0a7049';
+ $('face').style.display=t<B.g&&!(t>=B.er&&t<B.so)?'block':'none';$('face').style.transform=`translate(${x}px,${y+(sad?18:0)+Math.sin(t*1.7)*5*s}px) scale(${s})`;
+ const bl=[1.95,3.75,6.3,8.8,13.6,19.1,21.2,24.1,27.2,30,33.4,36.8,42.4,46.6,51.9,55.6,59.2].some(q=>Math.abs(t-q)<.07)?.08:1;
+ ['e1','e2'].forEach((i,j)=>{$(i).style.background=ec;$(i).style.transform=`rotate(${sad?(j?16:-16):0}deg) scaleY(${wake*bl*(sad?.5:1)})`});
+ const w=lerp(44,happy?250:210,wake)-amp*50,h=(wake<1?lerp(60,24,wake):24)+amp*110+(happy&&wake==1?36:0),m=$('mouth').style;m.background=mc;m.width=w+'px';m.height=h+'px';m.left=-w/2+'px';m.top=lerp(-30,50,wake)-(happy?18:0)+'px';m.borderRadius=happy?`14px 14px ${h*.9}px ${h*.9}px`:sad?`${h*.9}px ${h*.9}px 12px 12px`:'12px';m.opacity=t<Q.hi.s-.75?(Math.floor(t*2.5)%2?0:1):1;
+ // spoken words on screen
+ let c=-1;CAP.forEach((q,i)=>{if(t>=Q[q[0]].s-.05)c=i});const cap=$('cap'),id=c<0?'':CAP[c][0],st=cap.style;st.display=c<0||t>=B.g||(id=='sorry'&&t>=B.li)?'none':'block';
+ if(c>=0){const q=Q[id].s-.05;st.color=dark?'#f7f6f2':'#13161b';if(id=='years'){st.left='140px';st.width='1640px';st.textAlign='left';st.top='850px';st.fontSize='68px'}else if(small&&k!=2){st.left='370px';st.width='1500px';st.textAlign='left';st.top='915px';st.fontSize='68px'}else{st.left='0';st.width='1920px';st.textAlign='center';st.top=id=='anymore'?'730px':'790px';st.fontSize='112px'}
+  rise(cap,CAP[c][1],t,q,Math.min(.16,(Q[id].e-Q[id].s)/(CAP[c][1].split(/[ |]/).length+1)),.25)}
+ if(t<B.er){const q=P(t,Q.years.s,Q.years.e-Q.years.s-.6);$('yr').style.opacity=out(P(t,Q.years.s-.1,.3))*(1-P(t,Q.hard.s-.25,.2));$('yr').textContent=Math.round(lerp(1956,2026,io(q)));
+  J.forEach((j,i)=>{const p=P(t,j[1],.22);j[3].style.opacity=p>0?(j[2]==2?1:t<Q.semis.s?1:t<Q.english.s?.6:.16)*(1-P(t,Q.dot.s-.45,.25)):0;j[3].style.transform=`translateY(${-(1-out(p))*240}px) rotate(${(rnd(i+3)-.5)*24}deg)`});
+  const L='System out.println("Hi");',n=t<Q.dot.s-.2?0:N(L,t,Q.dot.s-.15,28);html($('dot'),L.slice(0,n).replace('m o','m<span id=gp> </span>o'));const g=$('gp'),z=$('miss').style;z.display=g&&t>Q.dot.s+1.1?'block':'none';if(g){z.left=140+g.offsetLeft+g.offsetWidth/2-22+'px';z.top='378px';z.transform=`scale(${1+.3*Math.abs(Math.sin(t*9))})`}}
+ else if(t<B.so)$('ER').style.transform=`translateX(${Math.sin(t*90)*30*(1-P(t,B.er,.35))}px)`;
+ else if(t>=B.li&&t<B.c1)$('LI').style.clipPath=`circle(${out(P(t,B.li,.6))*1200+(t>B.li+.6?200:0)}px at 960px 500px)`,$('SO').style.display='block';
+ else if(t>=B.c1&&t<B.c2){code($('c1'),S1,N(S1,t,Q.write.s+.7,20));html($('o1'),'Hello, Maya');pop($('o1'),t,Q.maya.s-.05)}
+ else if(t>=B.c2&&t<B.la){code($('c2'),S2,N(S2,t,Q.orbg.s+.9,20));$('c2').style.direction='ltr';html($('o2'),'Здравей, Мая!');$('o2').style.fontSize='200px';pop($('o2'),t,Q.mayabg.s-.05)}
+ else if(t>=B.la&&t<B.n){const d=(Q.langs.e-Q.langs.s)/3,i=Math.min(2,Math.max(0,Math.floor((t-Q.langs.s+.1)/d))),q=Q.langs.s-.1+i*d;code($('c2'),L3[i][0],N(L3[i][0],t,q,48));$('c2').style.direction=i==1?'rtl':'ltr';html($('o2'),`<bdi>${L3[i][1]}</bdi>`);$('o2').style.fontSize='210px';pop($('o2'),t,q+.78,.25)}
+ else if(t>=B.n&&t<B.l)[...$('N').children].forEach((e,i)=>pop(e,t,B.n+i*.03,.25,.7));
+ else if(t>=B.l&&t<B.d){code($('c3'),S3,N(S3,t,Q.led.s+.2,46));const o=t>=Q.ledon.s+.25&&Math.floor(t-Q.ledon.s-.25)%2==0;$('led').setAttribute('fill',o?'#c8ff29':'#2c4a3d');$('glow').style.boxShadow=o?'0 0 260px 150px #c8ff29aa,0 0 90px 50px #efffb8':'none';$('L').style.background=o?'#1d2a17':'#13161b';$('pcb').style.transform=`translateY(${(1-out(P(t,B.l,.5)))*900}px)`}
+ else if(t>=B.d&&t<B.u){code($('c4'),S4,N(S4,t,Q.draw.s+.1,85));draw($('star'),io(P(t,Q.drawn.s-.35,2.1))*.999+.001*(t>Q.drawn.s+1.75));$('star').style.visibility=t>=Q.drawn.s-.35?'visible':'hidden'}
+ else if(t>=B.v&&t<B.g){$('U').style.display='block';$('V').style.clipPath=`circle(${out(P(t,B.v,.6))*1200+(t>B.v+.6?200:0)}px at 960px 480px)`}
+ else if(t>=B.g)end($('G'),t,B.g,'Write code the way you *speak.*',Q.tag.s,Q.tag.e+.1);
+};start();
+</script>

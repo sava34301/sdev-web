@@ -1,0 +1,35 @@
+<!doctype html><meta charset="utf-8"><title>sdev ad: Small words. Big things. (music only)</title><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=Geist+Mono:wght@400;500;600&family=JetBrains+Mono:wght@500;600&family=Instrument+Serif:ital@0;1&family=Caveat:wght@700&display=block"><link rel="stylesheet" href="kit.css">
+<div id="stage">
+<div class="sc paper" id="A"><div class="abs big mid" id="a1" style="top:508px;font-size:54px">Small words.</div></div>
+<div class="sc lime" id="A2"><div class="abs big" id="a2" style="left:90px;top:40px;font-size:530px;line-height:.92;letter-spacing:-.06em">Big<br>things.</div></div>
+<div class="sc paper" id="B"><div class="abs mono" id="b1" style="left:140px;top:460px;font-size:120px;transform-origin:0 0"></div><div class="abs big" id="b2" style="left:0;top:170px;width:1920px;font-size:330px;line-height:300px"></div></div>
+<div class="sc ink" id="C"><svg id="sp" style="position:absolute;left:1000px;top:130px;width:820px;height:820px"></svg><div class="abs mono" id="c1" style="left:140px;top:110px;font-size:47px"></div><div class="abs big" id="c2" style="left:110px;top:890px;font-size:120px;padding:10px 30px 24px;border-radius:24px;background:var(--ink)"></div></div>
+<div class="sc green dark" id="D"><div class="abs mono" id="d1" style="left:140px;top:110px;font-size:54px"></div><div id="panel" style="position:absolute;left:1020px;top:110px;width:780px;height:700px;border-radius:32px;background:var(--ink);color:var(--paper)"><div class="abs mono" id="d2" style="left:48px;top:50px;font-size:31px;line-height:1.62"></div></div><div id="lamp" style="position:absolute;left:1230px;top:260px;width:360px;height:360px;border-radius:60px"></div><div class="abs big" id="d3" style="left:140px;top:890px;font-size:110px"></div></div>
+<div class="sc paper" id="E"><div class="abs mono" id="e1" style="left:140px;top:90px;font-size:50px"></div><div class="abs mono" id="e0" style="left:140px;top:330px;font-size:44px;line-height:1.62"></div><div id="card" style="position:absolute;left:760px;top:310px;width:1020px;height:628px;border-radius:28px;background:#fff;overflow:hidden;box-shadow:0 40px 90px #13161b2e"></div><div class="abs big" id="e2" style="left:140px;top:950px;font-size:92px"></div></div>
+<div class="sc" id="F"><div class="abs big mid" id="f1" style="top:330px;font-size:400px;letter-spacing:-.06em"></div></div>
+<div class="sc ink" id="G"></div>
+</div>
+<script src="sdev-output.js"></script><script src="kit.js"></script>
+<script>
+window.DUR=50;endCard($('G'));sketch($('sp'),OUT.spiral,2);$('card').innerHTML=OUT.chart.replace('width="520" height="320"','width="1020" height="628"');
+const dots=[...$('card').querySelectorAll('circle')],line=$('card').querySelector('path');dots.forEach(d=>{d.setAttribute('r',7);d.style.transformBox='fill-box';d.style.transformOrigin='center'});line.setAttribute('stroke-width',4);const LL=line.getTotalLength();line.style.strokeDasharray=LL;
+// every program here was run; the drawing, the Arduino code and the chart are sdev's real output
+const S1='say hello 3 times',S2='#!sdev v2\nuse "lang/stdlib/v2/turtle.sdev"\nturtle_pen_color("#c8ff29")\nset side to 5\nwhile side < 360\n  turtle_forward(side)\n  turtle_right(91)\n  set side to side + 5\nend\nsay turtle_to_svg()';
+const S3='board uno:\n  setup:\n    make the led an output\n  loop:\n    turn on the led\n    wait one second\n    turn off the led\n    wait one second';
+const INO='// auto-generated from sdev\n// for Arduino Uno (R3)\n\nvoid setup() {\n  pinMode(LED_BUILTIN, OUTPUT);\n}\nvoid loop() {\n  digitalWrite(LED_BUILTIN, HIGH);\n  delay((1) * 1000);\n  digitalWrite(LED_BUILTIN, LOW);\n  delay((1) * 1000);\n}';
+const S4='set chart to ggplot(students, aes("age", "height"))\nset chart to chart |> geom_point() |> geom_smooth()';
+$('e0').innerHTML='<span class=c>name    age height</span><br>'+['Ana     14   158','Boris   14   166','Vera    15   163','Ivan    15   174','Petar   16   181','Elena   17   167','Nikola  17   183'].join('<br>');
+const SC=[['A',0,2],['A2',2,4],['B',4,10],['C',10,20],['D',20,30],['E',30,38],['F',38,42],['G',42,99]];
+const FW=[[38,'Say it.','#c8ff29','#13161b'],[39,'Draw it.','#13161b','#c8ff29'],[40,'Light it up.','#0a7049','#f7f6f2'],[41,'Yours.','#d9431a','#f7f6f2']];
+window.render=t=>{show(SC,t);
+ if(t<2)pop($('a1'),t,.5,.3,.8);
+ else if(t<4)$('a2').style.transform=`scale(${1+.5*(1-out(P(t,2,.3)))+(t-2)*.015})`,$('a2').style.transformOrigin='20% 50%';
+ else if(t<10){const p=io(P(t,5.7,.3));code($('b1'),S1,N(S1,t,4.3,15),t<5.9);$('b1').style.transform=`translate(0,${-420*p}px) scale(${1-.45*p})`;html($('b2'),['#0a7049','#d9431a','#13161b'].map(c=>`<div style="position:relative;left:130px;color:${c}">hello</div>`).join(''));[...$('b2').children].forEach((e,i)=>{const q=P(t,6+i*.5,.3);e.style.opacity=q>0?1:0;e.style.transform=`translateX(${(1-back(q))*(i%2?900:-900)+(i*430)}px)`})}
+ else if(t<20){code($('c1'),S2,N(S2,t,10.2,68),t<13.2);draw($('sp'),P(t,13,4)**1.3);$('sp').style.visibility=t>=13?'visible':'hidden';const z=io(P(t,17,.9));$('sp').style.transform=`translate(${-450*z}px,0) scale(${1+1.15*z}) rotate(${(t-13)*4*(t>13)}deg)`;$('c1').style.opacity=1-P(t,16.9,.4);rise($('c2'),t<17?'10 lines of code.':'One *drawing.*',t,t<17?14:17.6)}
+ else if(t<30){code($('d1'),S3,N(S3,t,20.2,46),t<24);const on=t>=24&&Math.floor(t-24)%2==0&&t<26||t>=28&&t<29,pn=out(P(t,26,.45))*(1-io(P(t,27.7,.3)));$('lamp').style.background=on?'#c8ff29':'#0c5a3b';$('lamp').style.boxShadow=on?'0 0 220px 90px #c8ff2999,0 0 0 1500px #c8ff291c':'inset 0 0 0 8px #ffffff22';pop($('lamp'),t,22.8);if(pn>.3)$('lamp').style.opacity=0;
+  $('panel').style.transform=`translateY(${(1-pn)*1000}px)`;html($('d2'),esc(INO).replace(/\n/g,'<br>').replace(/^(.*?<br>.*?<br>)/,'<span class=c>$1</span>'));rise($('d3'),t<26?'Plain words.':t<28?'sdev writes the Arduino code.':'*It* *blinks.*',t,t<26?21:t<28?26.1:28)}
+ else if(t<38){code($('e1'),S4,N(S4,t,30.9,48),t<33.4);const r=[...$('e0').childNodes];$('e0').style.opacity=out(P(t,30.1,.4));pop($('card'),t,33.4,.35,.85);dots.forEach((d,i)=>{const q=P(t,34+i*.125,.25);d.style.opacity=q>0?1:0;d.style.transform=`scale(${back(q)})`});line.style.strokeDashoffset=LL*(1-io(P(t,35,.9)));rise($('e2'),'A table in. *A* *chart* *out.*',t,36)}
+ else if(t<42){let k=0;FW.forEach((f,i)=>{if(t>=f[0])k=i});const f=FW[k];$('F').style.background=f[2];$('f1').style.color=f[3];html($('f1'),f[1]);$('f1').style.fontSize=k==2?'330px':'400px';$('f1').style.transform=`scale(${1+.35*(1-out(P(t,f[0],.25)))+(t-f[0])*.03})`}
+ else end($('G'),t,42,t<45.5?'Small words. Big *things.*':'Write code the way you *speak.*',t<45.5?43.5:45.5,46.6);
+};start();
+</script>

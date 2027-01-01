@@ -1,0 +1,61 @@
+// 5-Runtime Reverse-Mode Autograd & Adam Optimizer Parity Suite — Classic SDEV
+ag_reset()
+forge x be ag_param(tensor_create([2.5], [1]))
+forge two be ag_const(tensor_create([2.0], [1]))
+forge lin be ag_add(ag_scale(x, 3.0), two)
+forge y be ag_mul(lin, lin)
+ag_backward(y)
+speak(tensor_format(ag_value(y)) + ":" + tensor_format(ag_grad(x)))
+
+ag_reset()
+forge bx be ag_const(tensor_create([1, 2, 3, 4, 5, 6], [3, 2]))
+forge bw be ag_param(tensor_create([1, 0, 0, 1], [2, 2]))
+forge bb be ag_param(tensor_create([0.5, -0.5], [1, 2]))
+forge out_b be ag_sum(ag_relu(ag_add(ag_matmul(bx, bw), bb)))
+ag_backward(out_b)
+speak(tensor_format(ag_grad(bb)))
+speak(tensor_format(ag_grad(bw)))
+
+ag_reset()
+forge logits be ag_param(tensor_create([2.0, 1.0, 0.0, 0.0, 3.0, 1.0], [2, 3]))
+forge ce be ag_softmax_ce(logits, [0, 1])
+ag_backward(ce)
+speak(str(round(tensor_sum(ag_grad(logits)) * 1000000.0)))
+
+forge xor_x be ag_const(tensor_create([0, 0, 0, 1, 1, 0, 1, 1], [4, 2]))
+forge xor_y be ag_const(tensor_create([0, 1, 1, 0], [4, 1]))
+
+forge w1 be ag_param(tensor_create([0.8, -0.7, 0.5, -0.9, -0.8, 0.7, 0.6, -0.9], [2, 4]))
+forge b1 be ag_param(tensor_create([0.0, 0.0, -0.2, 0.4], [1, 4]))
+forge w2 be ag_param(tensor_create([1.1, 1.1, 0.9, -1.2], [4, 1]))
+forge b2 be ag_param(tensor_create([0.0], [1, 1]))
+forge params be [w1, b1, w2, b2]
+forge opt be ag_adam_init(params)
+
+forge first_loss be 0.0
+forge final_loss be 0.0
+forge step be 0
+cycle step < 180 ::
+  ag_reset()
+  forge h be ag_tanh(ag_add(ag_matmul(xor_x, w1), b1))
+  forge pred be ag_sigmoid(ag_add(ag_matmul(h, w2), b2))
+  forge loss be ag_mse(pred, xor_y)
+  forge lv be ag_backward(loss)
+  ponder step equals 0 ::
+    first_loss be lv
+  ;;
+  final_loss be lv
+  ag_adam_step(opt, params, 0.08)
+  step be step + 1
+;;
+
+ag_reset()
+forge h_eval be ag_tanh(ag_add(ag_matmul(xor_x, w1), b1))
+forge p_eval be ag_value(ag_sigmoid(ag_add(ag_matmul(h_eval, w2), b2)))
+forge p0 be round(tensor_get(p_eval, [0, 0]))
+forge p1 be round(tensor_get(p_eval, [1, 0]))
+forge p2 be round(tensor_get(p_eval, [2, 0]))
+forge p3 be round(tensor_get(p_eval, [3, 0]))
+speak(str(p0) + "," + str(p1) + "," + str(p2) + "," + str(p3))
+speak(final_loss < 0.01 also final_loss < first_loss ~ "1" : "0")
+speak(str(round(final_loss * 1000000.0)))

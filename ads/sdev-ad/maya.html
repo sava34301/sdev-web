@@ -1,0 +1,51 @@
+<!doctype html><meta charset="utf-8"><title>sdev ad: Мая (Bulgarian voice)</title><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=Geist+Mono:wght@400;500;600&family=JetBrains+Mono:wght@500;600&family=Instrument+Serif:ital@0;1&family=Caveat:wght@700&display=block"><link rel="stylesheet" href="kit.css">
+<style>
+.nb{background-color:#fcfbf5;background-image:linear-gradient(#cfdfe8 2px,transparent 2px),linear-gradient(90deg,#cfdfe8 2px,transparent 2px);background-size:60px 60px}
+.nb:before{content:"";position:absolute;left:178px;top:0;width:4px;height:100%;background:#e58a78}
+.hand{color:#1d3f8f}.px{position:absolute;width:60px;height:60px}.en{display:inline-block;border-radius:12px;padding:0 .12em;margin:0 -.12em}
+.pal{position:absolute;top:560px;width:500px;height:300px;border-radius:34px;padding:44px;font-weight:800;font-size:74px;letter-spacing:-.03em;line-height:1.15;white-space:pre}
+mark{background:linear-gradient(transparent 12%,#c8ff29 12%,#c8ff29 88%,transparent 88%);color:inherit;padding:0 .1em;margin:0 -.1em}
+</style>
+<div id="stage">
+<div class="sc nb" id="A"><div class="abs hand" id="a1" style="left:240px;top:150px;font-size:210px">Мая е на 9.</div><div class="abs hand" id="a2" style="left:240px;top:420px;font-size:150px">Иска да<br>направи игра.</div><div id="inv"></div></div>
+<div class="sc ink" id="B"><div class="abs mono" id="b1" style="left:140px;top:60px;font-size:58px;line-height:1.36"></div><div class="abs big" id="b2" style="left:140px;bottom:60px;font-size:104px;line-height:1.1"></div></div>
+<div class="sc nb" id="C"><div class="abs hand mid" id="c0" style="top:420px;font-size:164px"></div></div>
+<div class="sc nb" id="D"><div class="abs mono" id="d1" style="left:240px;top:116px;font-size:104px;line-height:180px"></div><div class="abs big" id="d2" style="left:234px;top:690px;font-size:265px;line-height:1.1;transform-origin:0 60%;color:var(--green)">Браво!</div><div id="conf"></div><div class="abs hand" id="d3" style="left:1290px;top:620px;font-size:112px"></div></div>
+<div class="sc ink" id="E"><div id="snow"></div><div class="abs mono" id="e1" style="left:140px;top:110px;font-size:84px"></div><div class="abs big" id="e2" style="left:140px;top:690px;font-size:120px;line-height:1.1"></div></div>
+<div class="sc green dark" id="F"><div class="abs mono" id="f1" style="left:140px;top:130px;font-size:61px"></div><div class="pal" style="left:140px;background:var(--lime);color:var(--ink)">Здравей,<br>Мая</div><div class="pal" style="left:710px;background:var(--paper);color:var(--ink)">Здравей,<br>Кенджи</div><div class="pal" style="left:1280px;background:var(--rust);color:var(--paper)">Здравей,<br>Омар</div></div>
+<div class="sc nb" id="H"><div class="abs hand" id="h1" style="left:240px;top:210px;font-size:130px"></div><div class="abs hand" id="h2" style="left:240px;top:490px;font-size:200px"></div><div id="inv2"></div></div>
+<div class="sc ink" id="G"></div>
+</div>
+<script src="maya-vo.js"></script><script src="kit.js"></script>
+<script>
+const Q=VO.cues;window.DUR=VO.dur;endCard($('G'));
+// a game character drawn on the squares of a school notebook
+const IV=['..#...#..','...#.#...','..#####..','.##.#.##.','#########','#.#####.#','#.#...#.#','...#.#...'];
+const mk=(el,ox,oy)=>{const c=[];IV.forEach((r,y)=>[...r].forEach((ch,x)=>{if(ch=='#'){const d=document.createElement('i');d.className='px';d.style.cssText=`left:${ox+x*60}px;top:${oy+y*60}px;background:${y==3?'#0a7049':'#c8ff29'};box-shadow:inset 0 0 0 2px #13161b33`;el.append(d);c.push(d)}}));return c};
+const i1=mk($('inv'),1262,422),i2=mk($('inv2'),1262,482);
+const KEY='for while if else return print range input not in def'.split(' '),LES='import random\n\ndef play(lives):\n    while lives > 0:\n        guess = input("Guess: ")\n        if guess == "7":\n            return True\n        else:\n            print("Try again")\n    return False';
+// each of these programs was run in sdev
+const S1='нека точки е 10\nако точки > 5\n  кажи "Браво!"',S2='нека сняг е 3\nдокато сняг > 0\n  кажи "Вали сняг!"\n  сняг е сняг - 1',S3='за всеки приятел в ["Мая", "Кенджи", "Омар"]\n  кажи "Здравей, " + приятел';
+for(let i=0;i<150;i++){const d=document.createElement('i');d.style.cssText=`position:absolute;width:${8+rnd(i)*22}px;height:${8+rnd(i)*22}px;border-radius:${3+rnd(i)*4}px;background:#f7f6f2`;$('snow').append(d)}
+for(let i=0;i<60;i++){const d=document.createElement('i');d.style.cssText=`position:absolute;width:34px;height:34px;border-radius:6px;background:${['#c8ff29','#d9431a','#0a7049','#13161b'][i%4]}`;$('conf').append(d)}
+const B={b:Q.sees.s-.15,c:Q.whatif.s-.35,d:Q.l1.s-.45,e:Q.snow.s-.4,f:Q.friends.s-.35,h:Q.wait.s-.35,g:Q.name.s-1.1};
+const SC=[['A',0,B.b],['B',B.b,B.c],['C',B.c,B.d],['D',B.d,B.e],['E',B.e,B.f],['F',B.f,B.h],['H',B.h,B.g],['G',B.g,99]];
+const wipe=(el,t,s,d)=>{el.style.opacity=t>s?1:0;el.style.clipPath=`inset(-20% ${100-105*P(t,s,d)}% -20% -5%)`},grow=(c,t,s)=>c.forEach((e,i)=>pop(e,t,s+i*.022,.2,.3));
+const wob=(c,t)=>c.forEach(e=>e.style.transform=`translate(${Math.round(Math.sin(t*3.1)*1.5)*30}px,${Math.floor(t*2)%2?-30:0}px)`);
+window.render=t=>{show(SC,t);
+ if(t<B.b){wipe($('a1'),t,Q.nine.s,1.2);wipe($('a2'),t,Q.game.s+.1,1.2);grow(i1,t,Q.game.s+.3);if(t>Q.game.e+.3&&t<Q.lesson.e)wob(i1,t);
+  if(t>=Q.lesson.s){const p=io(P(t,Q.lesson.e-.35,.5));$('A').style.transform=`translateX(${-p*1920}px)`;$('B').style.display='block';$('B').style.transform=`translateX(${(1-p)*1920}px)`;html($('b1'),esc(LES).replace(/\n/g,'<br>'));html($('b2'),'')}else $('A').style.transform='none'}
+ else if(t<B.c){$('B').style.transform='none';const q=t>=Q.learning.s,re=/\b(import|random|def|play|lives|while|guess|input|Guess|if|return|True|else|print|Try|again|False)\b/g;let i=0;
+  html($('b1'),esc(LES).replace(re,m=>{const on=t>=Q.english.s-.1+i*.045,un=t>=Q.learning.s+i*.035;i++;return `<span class=en style="${on?'background:#d9431a;color:#f7f6f2':''}">${un?'?'.repeat(m.length):m}</span>`}).replace(/\n/g,'<br>'));
+  rise($('b2'),t<Q.english.s?'':q?'А Мая още го учи.':'Всички думи са на английски.',t,q?Q.learning.s:Q.english.s,.13,.25)}
+ else if(t<B.d){html($('c0'),'А ако може да пише *така?*'.replace(/\*(.+)\*/,'<mark>$1</mark>'));wipe($('c0'),t,Q.whatif.s-.1,1.5)}
+ else if(t<B.e){const a=S1.indexOf('\n')+1,b=S1.indexOf('\n',a)+1;let n=N(S1.slice(0,a),t,Q.l1.s-.05,11);if(t>=Q.l2.s)n=a+N(S1.slice(a,b),t,Q.l2.s,9);if(t>=Q.l3.s-.1)n=b+N(S1.slice(b),t,Q.l3.s-.1,15);code($('d1'),S1,n);const r=Q.l3.e+.45;pop($('d2'),t,r);
+  [...$('conf').children].forEach((e,i)=>{const q=t-r,an=rnd(i)*6.28,v=500+rnd(i+70)*900;e.style.display=q>0&&q<2.6?'block':'none';e.style.left=800+Math.cos(an)*v*(1-Math.exp(-q*2.2))+'px';e.style.top=780+Math.sin(an)*v*.7*(1-Math.exp(-q*2.2))+q*q*260+'px';e.style.transform=`rotate(${q*300*(rnd(i+5)-.5)}deg)`});
+  html($('d3'),'Истинска<br>програма.<br><mark>Работи!</mark>');wipe($('d3'),t,Q.real.s,Q.works.e-Q.real.s)}
+ else if(t<B.f){code($('e1'),S2,N(S2,t,Q.snow.s-.2,24));const f=P(t,Q.snow.e-.6,2);[...$('snow').children].forEach((e,i)=>{const sp=120+rnd(i+30)*260,y=((t-B.e)*sp+rnd(i+60)*1200)%1200-60;e.style.left=rnd(i+90)*1920+Math.sin(t*1.3+i)*30+'px';e.style.top=y+'px';e.style.opacity=(rnd(i+7)<f?1:0)*(.35+rnd(i+2)*.6)});
+  const n=[0,.45,.9].filter(d=>t>=Q.snow.e+.1+d).length;html($('e2'),'<div>Вали сняг!</div>'.repeat(n));$('e2').style.fontSize='104px'}
+ else if(t<B.h){code($('f1'),S3,N(S3,t,Q.friends.s-.2,30));[...document.querySelectorAll('.pal')].forEach((e,i)=>pop(e,t,Q.friends.e+.15+i*.4))}
+ else if(t<B.g){html($('h1'),'Мая не чака да научи английски.');wipe($('h1'),t,Q.wait.s-.05,Q.wait.e-Q.wait.s);html($('h2'),'Тя вече<br><mark>програмира.</mark>');wipe($('h2'),t,Q.already.s-.05,1.1);grow(i2,t,Q.already.s+.2);if(t>Q.already.s+1.5)wob(i2,t)}
+ else end($('G'),t,B.g,'Програмирай *на* *български.*',Q.tag.s,Q.tag.e+.1);
+};start();
+</script>

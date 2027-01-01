@@ -1,0 +1,65 @@
+!#ai
+ag_reset()
+v x = ag_param(tensor_create([2.5], [1]))
+v two = ag_const(tensor_create([2.0], [1]))
+v lin = ag_add(ag_scale(x, 3.0), two)
+v y = ag_mul(lin, lin)
+ag_backward(y)
+p(tensor_format(ag_value(y)) + ":" + tensor_format(ag_grad(x)))
+
+ag_reset()
+v bx = ag_const(tensor_create([1, 2, 3, 4, 5, 6], [3, 2]))
+v bw = ag_param(tensor_create([1, 0, 0, 1], [2, 2]))
+v bb = ag_param(tensor_create([0.5, -0.5], [1, 2]))
+v out_b = ag_sum(ag_relu(ag_add(ag_matmul(bx, bw), bb)))
+ag_backward(out_b)
+p(tensor_format(ag_grad(bb)))
+p(tensor_format(ag_grad(bw)))
+
+ag_reset()
+v logits = ag_param(tensor_create([2.0, 1.0, 0.0, 0.0, 3.0, 1.0], [2, 3]))
+v ce = ag_softmax_ce(logits, [0, 1])
+ag_backward(ce)
+p(str(round(tensor_sum(ag_grad(logits)) * 1000000.0)))
+
+v xor_x = ag_const(tensor_create([0, 0, 0, 1, 1, 0, 1, 1], [4, 2]))
+v xor_y = ag_const(tensor_create([0, 1, 1, 0], [4, 1]))
+
+v w1 = ag_param(tensor_create([0.8, -0.7, 0.5, -0.9, -0.8, 0.7, 0.6, -0.9], [2, 4]))
+v b1 = ag_param(tensor_create([0.0, 0.0, -0.2, 0.4], [1, 4]))
+v w2 = ag_param(tensor_create([1.1, 1.1, 0.9, -1.2], [4, 1]))
+v b2 = ag_param(tensor_create([0.0], [1, 1]))
+v params = [w1, b1, w2, b2]
+v opt = ag_adam_init(params)
+
+v first_loss = 0.0
+v final_loss = 0.0
+v step = 0
+w step < 180 {
+  ag_reset()
+  v h = ag_tanh(ag_add(ag_matmul(xor_x, w1), b1))
+  v pred = ag_sigmoid(ag_add(ag_matmul(h, w2), b2))
+  v loss = ag_mse(pred, xor_y)
+  v lv = ag_backward(loss)
+  ? step == 0 {
+    first_loss = lv
+  }
+  final_loss = lv
+  ag_adam_step(opt, params, 0.08)
+  step = step + 1
+}
+
+ag_reset()
+v h_eval = ag_tanh(ag_add(ag_matmul(xor_x, w1), b1))
+v p_eval = ag_value(ag_sigmoid(ag_add(ag_matmul(h_eval, w2), b2)))
+v p0 = round(tensor_get(p_eval, [0, 0]))
+v p1 = round(tensor_get(p_eval, [1, 0]))
+v p2 = round(tensor_get(p_eval, [2, 0]))
+v p3 = round(tensor_get(p_eval, [3, 0]))
+p(str(p0) + "," + str(p1) + "," + str(p2) + "," + str(p3))
+? final_loss < 0.01 && final_loss < first_loss {
+  p("1")
+} : {
+  p("0")
+}
+p(str(round(final_loss * 1000000.0)))

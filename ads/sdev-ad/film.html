@@ -1,0 +1,63 @@
+<!doctype html><meta charset="utf-8"><title>sdev short film: Three stars</title><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=Geist+Mono:wght@400;500;600&family=JetBrains+Mono:wght@500;600&family=Instrument+Serif:ital@0;1&family=Caveat:wght@700&display=block"><link rel="stylesheet" href="kit.css">
+<style>
+.city{position:absolute;inset:0;overflow:hidden}.city svg{position:absolute;inset:0;width:1920px;height:1080px;overflow:visible}
+#sub{position:absolute;left:0;width:1920px;text-align:center;top:972px;font-size:48px;font-weight:700;letter-spacing:-.02em;color:#f7f6f2;text-shadow:0 2px 14px #000,0 0 4px #000}
+.code{color:#f7f6f2;font-size:58px;line-height:1.45}.code .k{color:var(--lime)}.code .n,.code .s{color:#ff9a6b}.code div{white-space:pre}
+.hot{background:var(--lime);color:var(--ink);border-radius:10px;padding:0 .1em;margin:0 -.1em}
+.lab{font-size:34px;color:#f7f6f2;opacity:.75}
+</style>
+<div id="stage">
+<div class="sc ink" id="T"><div class="abs serif mid" id="t1" style="top:400px;font-size:210px;line-height:1">Three stars</div><div class="abs mid" id="t2" style="top:640px;font-size:42px;opacity:.7">a short film</div></div>
+<div class="sc" id="S"></div><div class="sc" id="K"></div><div class="sc" id="O"></div>
+<div class="sc ink" id="M"><svg viewBox="0 0 1920 1080" style="position:absolute;inset:0"><g id="mg"></g><path id="arc" fill="none" stroke="#c8ff29" stroke-width="6" stroke-linecap="round"/><g id="mv" fill="#c8ff29"></g></svg></div>
+<div class="sc ink" id="Y"></div>
+<div class="sc" id="Z" style="background:linear-gradient(#070b16,#1b2c4f)"><svg id="many" viewBox="0 0 1920 1080" style="position:absolute;inset:0"></svg><div class="abs serif mid" id="z1" style="top:430px;font-size:150px;line-height:1.05;color:#f7f6f2"></div></div>
+<div class="sc ink" id="G"></div><div class="abs" id="sub"></div><div class="abs" id="black" style="inset:0;background:#000;z-index:9"></div>
+</div><script src="film-vo.js"></script><script src="kit.js"></script>
+<script>
+const Q=VO.cues;window.DUR=VO.dur;endCard($('G'));
+const win=(x,y,kid)=>`<rect x="${x}" y="${y}" width="60" height="74" rx="4" fill="#c8ff29"/><g fill="#13161b"><circle cx="${x+30}" cy="${y+40}" r="13"/><path d="M${x+10} ${y+74} q20 -34 40 0z"/>${{m:`<circle cx="${x+14}" cy="${y+44}" r="6"/><circle cx="${x+46}" cy="${y+44}" r="6"/>`,k:`<path d="M${x+16} ${y+38} l4 -16 6 7 5 -10 5 10 6 -7 3 16z"/>`,o:`<circle cx="${x+22}" cy="${y+30}" r="7"/><circle cx="${x+31}" cy="${y+27}" r="7"/><circle cx="${x+39}" cy="${y+31}" r="7"/>`}[kid]}</g>`;
+const blocks=(seed,col,lit,hmin,hvar,n)=>{let s='',x=-60;for(let i=0;i<n;i++){const w=90+rnd(seed+i)*110,h=hmin+rnd(seed+i+40)*hvar;s+=`<rect x="${x}" y="${1080-h}" width="${w+1}" height="${h}" fill="${col}"/>`;for(let a=0;a<w-40;a+=34)for(let b=0;b<h-60;b+=46)if(rnd(seed+i*31+a*7+b)<.1)s+=`<rect x="${x+18+a}" y="${1080-h+26+b}" width="14" height="20" fill="${lit}" opacity=".55"/>`;x+=w}return s};
+const CITY={
+ S:{sky:'linear-gradient(#0b1122,#1d2f55 70%,#39517f)',w:[640,742,'m'],far:`<path d="M-100 1080 L-100 720 L220 560 L480 640 L760 470 L1010 610 L1240 540 L1600 690 L2020 600 L2020 1080Z" fill="#1a2a4c"/>`,
+  mid:`<g fill="#121c36"><rect x="1180" y="730" width="400" height="350"/><path d="M1290 735 a95 95 0 0 1 190 0z"/><rect x="1376" y="600" width="18" height="50"/><path d="M1190 735 a48 48 0 0 1 96 0z"/><path d="M1484 735 a48 48 0 0 1 96 0z"/><rect x="1600" y="640" width="84" height="440"/><path d="M1596 645 a46 46 0 0 1 92 0z"/><rect x="1637" y="560" width="10" height="44"/></g>`,near:blocks(3,'#0a0f1d','#ffd9a0',170,170,16)+`<rect x="560" y="690" width="230" height="400" fill="#0a0f1d"/>`},
+ K:{sky:'linear-gradient(#120a26,#3c1f52 65%,#8a3d68)',w:[500,700,'k'],far:blocks(71,'#2a1740','#ffc0d8',300,190,17),
+  mid:`<g fill="none" stroke="#d9431a" stroke-width="12"><path d="M1390 1080 L1480 420 L1570 1080"/><path d="M1408 960 H1552 M1428 820 H1532 M1448 670 H1512" stroke-width="16"/><path d="M1408 960 L1532 820 M1552 960 L1428 820 M1428 820 L1512 670 M1532 820 L1448 670" stroke-width="6"/><path d="M1480 420 V330" stroke-width="8"/></g>`,near:blocks(120,'#0e081c','#ffc0d8',150,210,16)+`<rect x="420" y="640" width="230" height="450" fill="#0e081c"/>`},
+ O:{sky:'linear-gradient(#1a1022,#5a2a35 60%,#d3703a)',w:[620,790,'o'],far:`<g fill="#4a2430"><path d="M980 1080 L1330 560 L1680 1080Z"/><path d="M1440 1080 L1690 720 L1950 1080Z"/></g><path d="M1330 560 L1680 1080 H1450Z" fill="#3a1b28"/><path d="M1690 720 L1950 1080 H1780Z" fill="#3a1b28"/>`,
+  mid:`<g fill="#29131f"><rect x="180" y="560" width="54" height="520"/><path d="M170 566 h74 l-14 -34 h-46z"/><path d="M185 532 q22 -60 44 0z"/><rect x="204" y="455" width="6" height="40"/><rect x="300" y="760" width="230" height="320"/><path d="M320 765 a95 95 0 0 1 190 0z"/><rect x="412" y="640" width="6" height="40"/></g>`,near:blocks(205,'#160a12','#ffcf8a',120,120,16)+`<rect x="540" y="740" width="230" height="350" fill="#160a12"/>`}};
+const cityHTML=k=>{const c=CITY[k];return `<div class="city" style="background:${c.sky}"><svg viewBox="0 0 1920 1080"><g class=far>${c.far}</g><g class=mid>${c.mid}</g><g class=cl></g><g class=near>${c.near}${win(...c.w)}</g></svg><svg viewBox="0 0 1920 1080" class=st></svg></div><div class="abs mono code" style="left:130px;top:80px"></div>`};
+const POS=[[1230,190,1.5],[1500,120,1],[1700,290,1.25],[1080,380,.9],[1420,330,1.1],[1810,130,.8],[1590,430,.75]];
+for(const k of 'SKO'){$(k).innerHTML=cityHTML(k);$(k).querySelector('.st').innerHTML=POS.map(()=>`<path d="${STAR}" fill="#c8ff29"/>`).join('')}
+$('S').querySelector('.cl').innerHTML=[[1060,340,.9],[900,180,1.5],[1500,300,1.3],[1250,420,1],[1800,190,1.1]].map(([x,y,s])=>`<g data-x="${x}" data-y="${y}" data-s="${s}" fill="#4b608c"><rect x="-190" y="-10" width="380" height="80" rx="40"/><circle cx="-60" cy="-10" r="70"/><circle cx="50" cy="-30" r="92"/></g>`).join('');
+// the same program as sdev itself translated it; each version was run and printed 3, 5 and 7 stars
+const BG=n=>`нека звезди е ${n}\nдокато звезди > 0\n  кажи "★"\n  звезди е звезди - 1`,JA=n=>`鍛造 звезди である ${n}\nループ звезди > 0\n  言う "★"\n  звезди である звезди - 1`,AR=n=>`صنع звезди يكون ${n}\nحلقة звезди > 0\n  قل "★"\n  звезди يكون звезди - 1`;
+'鍛造 である ループ 言う صنع يكون حلقة قل'.split(' ').forEach(w=>KW.add(w));
+const morph=(el,A,B,t,t0,hot,rtl)=>{const a=A.split('\n'),b=B.split('\n');html(el,b.map((l,i)=>{const p=t0==null?1:P(t,t0+i*.22,.5),x=p<.5?a[i]:l,q=p<.5?1-p*2:p*2-1;return `<div dir=${rtl&&p>=.5?'rtl':'ltr'} style="opacity:${q.toFixed(2)};transform:translateY(${((p<.5?-1:1)*(1-q)*24).toFixed(1)}px)">${hl(x).replace(/(^|[^>])звезди/g,hot?'$1<span class=hot>звезди</span>':'$1звезди')}</div>`}).join(''))};
+const stars=(k,t,t0,n,g=.35)=>[...$(k).querySelector('.st').children].forEach((e,i)=>{const p=i<n?P(t,t0+i*g,.45):0,[x,y,s]=POS[i];e.style.display=p>0?'':'none';e.setAttribute('transform',`translate(${x} ${y}) rotate(${(1-out(p))*120}) scale(${Math.max(.01,s*back(p)*(1+.09*Math.sin(t*3+i*2)))})`)});
+const cam=(k,t,a,z0,z1,d)=>{const c=CITY[k],x=c.w[0]+30,y=c.w[1]+36,s=lerp(z0,z1,io(P(t,a,d)))*(1+(t-a)*.0025),q=(s-1)/(z0-1||1),fx=x,fy=y;const f=(cls,m)=>{const v=1+(s-1)*m;$(k).querySelector(cls).setAttribute('transform',`translate(${lerp(0,960-fx,cl(q))} ${lerp(0,470-fy,cl(q))}) translate(${fx} ${fy}) scale(${v}) translate(${-fx} ${-fy})`)};f('.near',1);f('.mid',.75);f('.far',.5)};
+const MP={S:[560,470,'Sofia'],K:[1560,430,'Tokyo'],O:[640,730,'Cairo']};let dots='';for(let x=60;x<1920;x+=45)for(let y=60;y<1080;y+=45)dots+=`<circle cx="${x}" cy="${y}" r="3" fill="#f7f6f2" opacity=".13"/>`;
+$('mg').innerHTML=dots+Object.values(MP).map(([x,y,n])=>`<circle cx="${x}" cy="${y}" r="15" fill="#f7f6f2"/><text x="${x}" y="${y+72}" text-anchor="middle" font-family="Bricolage Grotesque" font-weight="700" font-size="50" fill="#f7f6f2">${n}</text>`).join('');$('mv').innerHTML=[0,1,2,3,4].map(()=>`<path d="${STAR}"/>`).join('');
+const fly=(a,b,p,n)=>{const [x0,y0]=MP[a],[x1,y1]=MP[b],e=$('arc');e.setAttribute('d',`M${x0} ${y0} Q${(x0+x1)/2} ${Math.min(y0,y1)-330} ${x1} ${y1}`);const L=e.getTotalLength();e.style.strokeDasharray=L;e.style.strokeDashoffset=L*(1-p);[...$('mv').children].forEach((s,i)=>{const pt=e.getPointAtLength(L*cl(p-i*.035));s.style.display=i<n?'':'none';s.setAttribute('transform',`translate(${pt.x} ${pt.y-26}) scale(${.95-i*.08}) rotate(${p*200})`)})};
+const LX=[-350,-210,-330];$('Y').innerHTML='SKO'.split('').map((k,i)=>`<div style="position:absolute;left:${i*640}px;top:0;width:636px;height:1080px;overflow:hidden"><div style="position:absolute;left:${LX[i]}px;top:0;width:1920px;height:1080px;transform-origin:0 0">${cityHTML(k).replace('left:130px;top:80px','display:none')}</div><div class="abs mono code" style="left:40px;top:70px;font-size:35px"></div></div>`).join('');
+$('Y').querySelectorAll('.st').forEach(e=>e.innerHTML=POS.map(()=>`<path d="${STAR}" fill="#c8ff29"/>`).join(''));
+$('many').innerHTML=Array.from({length:220},(_,i)=>`<path d="${STAR}" fill="${i%3?'#f7f6f2':'#c8ff29'}"/>`).join('');
+const B={s:2.35,m1:Q.send.s+.5,k:Q.tokyo.s-.35,m2:Q.two.e+2.1,o:Q.cairo.s-.35,y:Q.kids.s-.4,z:Q.one.s-.15,g:Q.name.s-1.3};
+const SC=[['T',0,B.s],['S',B.s,B.m1],['M',B.m1,B.k],['K',B.k,B.m2],['M',B.m2,B.o],['O',B.o,B.y],['Y',B.y,B.z],['Z',B.z,B.g],['G',B.g,999]];
+const SUB=[['sofia','It is night in Sofia.'],['awake','Maya is still awake.'],['cloud','There are clouds tonight. There are no stars.'],['some','So she writes some.'],['three','Three stars.'],['send','She sends them to a friend.'],['tokyo','In Tokyo, Kenji opens the file.'],['noread','Kenji can’t read Bulgarian.'],['needn','He doesn’t have to.'],['word','Only one word stays the same. Her word, for stars.'],['keeps','He keeps it.'],['two','And he adds two more.'],['cairo','In Cairo, Omar adds another two.'],['seven','Seven stars.'],['kids','Three children. Three languages.']];
+window.render=t=>{show(SC,t);
+ let s='';SUB.forEach(([k,x])=>{if(t>=Q[k].s-.05&&t<Q[k].e+.55)s=x});$('sub').textContent=s;
+ // short dips to black between places
+ let b=0;[0,B.s,B.m1,B.k,B.m2,B.o,B.y,B.g].forEach((c,i)=>{b=Math.max(b,1-Math.abs(t-c)/(i==1||i==7?.45:.28))});if(t<.02)b=1;$('black').style.opacity=cl(b);
+ if(t<B.s){fade($('t1'),t,.3,B.s,.5);$('t1').style.transform=`scale(${1+t*.015})`;$('t2').style.opacity=.7*out(P(t,.8,.5))}
+ else if(t<B.m1){cam('S',t,B.s,5.5,1,4.6);const w=P(t,Q.some.e+.1,2.2);[...$('S').querySelector('.cl').children].forEach((e,i)=>{const d=e.dataset,go=io(P(t,Q.three.s-1.5,2.2));e.setAttribute('transform',`translate(${+d.x+Math.sin(t*.25+i)*30+(i%2?1:-1)*go*1500} ${+d.y}) scale(${d.s})`);e.style.opacity=.9*out(P(t,B.s+2.6,1.2))});
+  const c=$('S').lastElementChild;code(c,BG(3),t<Q.some.s?0:N(BG(3),t,Q.some.s+.3,22),t>=Q.some.s-.2);stars('S',t,Q.three.s-.2,3)}
+ else if(t<B.k)fly('S','K',io(P(t,B.m1+.35,2.7)),3);
+ else if(t<B.m2){cam('K',t,B.k,3.2,1,2.8);const c=$('K').lastElementChild,n=t>=Q.two.e-.35?5:3;c.style.opacity=out(P(t,Q.tokyo.s+1.5,.5));morph(c,BG(n),t<Q.needn.s-.1?BG(n):JA(n),t,t<Q.needn.s-.1?null:Q.needn.s-.1,t>=Q.word.s-.1&&t<Q.two.s);stars('K',t,Q.two.e+.15,5,.2)}
+ else if(t<B.o)fly('K','O',io(P(t,B.m2+.2,1.5)),5);
+ else if(t<B.y){cam('O',t,B.o,2.6,1,2.4);const c=$('O').lastElementChild,n=t>=Q.cairo.e-.3?7:5;c.style.opacity=out(P(t,B.o+.3,.4));morph(c,JA(n),AR(n),t,Q.cairo.s+.7,false,true);stars('O',t,Q.cairo.e+.5,7,.2)}
+ else if(t<B.z){[...$('Y').children].forEach((e,i)=>{const p=out(P(t,B.y+i*.5,.6));e.style.transform=`translateY(${(1-p)*(i%2?-1080:1080)}px)`;morph(e.lastElementChild,[BG(3),JA(5),AR(7)][i],[BG(3),JA(5),AR(7)][i],t,null,false,i==2);e.querySelectorAll('.st path').forEach((q,j)=>{q.style.display=j<[3,5,7][i]?'':'none';q.setAttribute('transform',`translate(${90+(POS[j][0]-1080)*.62-LX[i]} ${POS[j][1]*.6+330}) scale(${POS[j][2]*.75})`)})})}
+ else if(t<B.g){[...$('many').children].forEach((e,i)=>{const p=P(t,i<7?B.z:B.z+.8+rnd(i)*5,.6),s=i<7?POS[i][2]:.12+rnd(i+300)*.4,x=i<7?POS[i][0]-440+(POS[i][0]-1450)*.8:rnd(i+100)*1920,y=i<7?[190,120,330,840,180,250,860][i]:rnd(i+200)*1080,far=i>=7&&y>400&&y<720;e.style.opacity=out(p)*(far?.25:1);e.setAttribute('transform',`translate(${x} ${y}) scale(${Math.max(.01,s*(1+.12*Math.sin(t*2.4+i)))})`)});
+  rise($('z1'),t<Q.nobody.s-.2?'One program.':'And nobody asked them|to learn English first.',t,t<Q.nobody.s-.2?Q.one.s:Q.nobody.s,.14)}
+ else end($('G'),t,B.g+.2,'Write code the way you *speak.*',Q.tag.s,Q.tag.e+.1);
+};start();
+</script>

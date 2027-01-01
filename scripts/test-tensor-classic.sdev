@@ -1,0 +1,46 @@
+// Strided N-D Tensor parity suite — classic sdev (Browser TS & Python).
+forge a be tensor_create([1, 2, 3, 4, 5, 6], [2, 3])
+speak(str(tensor_ndim(a)) + ":" + str(tensor_size(a)) + ":" + str(tensor_is_contiguous(a)))
+speak(tensor_format(a))
+
+forge nested be tensor_from_nested([[1.5, -2.0], [0.0, 4.25]], [2, 2])
+speak(tensor_format(tensor_relu(nested)))
+
+forge ar be tensor_arange(0.5, 3.0, 0.5)
+speak(tensor_format(ar))
+speak(tensor_format(tensor_eye(3)))
+
+forge tr be tensor_transpose(a)
+speak(str(tensor_is_contiguous(tr)) + ":" + tensor_format(tr))
+tensor_set(a, [0, 2], 99)
+speak(str(tensor_get(tr, [2, 0])))
+tensor_set(a, [0, 2], 3)
+
+forge sl be tensor_slice_axis(a, 1, 1, 3)
+speak(str(tensor_is_contiguous(sl)) + ":" + tensor_format(sl))
+forge rs_tr be tensor_reshape(tr, [3, -1])
+speak(str(tensor_is_contiguous(rs_tr)) + ":" + tensor_format(rs_tr))
+
+forge bias be tensor_create([10, 20, 30], [3])
+speak(tensor_format(tensor_add(a, bias)))
+forge col be tensor_create([1, 2, 3], [3, 1])
+forge row be tensor_create([10, 100, 1000], [1, 3])
+speak(tensor_format(tensor_mul(col, row)))
+speak(tensor_format(tensor_scale(tensor_add_scalar(tensor_ones([2, 2]), 2.0), 1.5)))
+
+forge tenths be tensor_full([1000], 0.1)
+speak(str(tensor_sum(tenths)))
+speak(str(tensor_mean(a)) + ":" + str(tensor_min(a)) + ":" + str(tensor_max(a)))
+
+forge v1 be tensor_create([2.5, 4.0, 1.25], [3])
+forge v2 be tensor_create([2.0, 1.0, 4.0], [3])
+speak(str(tensor_dot(v1, v2)))
+
+forge m1 be tensor_create([1, 2, 3, 4, 5, 6], [2, 3])
+forge m2 be tensor_create([7, 8, 9, 10, 11, 12], [3, 2])
+speak(tensor_format(tensor_matmul(m1, m2)))
+speak(tensor_format(tensor_matmul(tensor_create([1, 0, 1], [3]), m2)))
+speak(tensor_format(tensor_matmul(m1, tensor_create([1, 1, 1], [3]))))
+forge b_lhs be tensor_create([1, 2, 3, 4, 5, 6, 2, 0, 0, 2, 1, 1], [2, 2, 3])
+forge b_rhs be tensor_create([1, 0, 0, 1, 1, 1], [1, 3, 2])
+speak(tensor_format(tensor_matmul(b_lhs, b_rhs)))

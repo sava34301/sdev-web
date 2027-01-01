@@ -3270,6 +3270,10 @@ def oce_tick(m): return mem_get_u16(m, 10)
 def oce_contradictions(m): return mem_get_u16(m, 18)
 def oce_repairs(m): return mem_get_u16(m, 20)
 def oce_osg_base(): return _OCE_OSG
+def oce_tolerance(m): return mem_get_u16(m, 22)
+def oce_set_tolerance(m, tol):
+    v = max(0, min(32767, _o_int(tol))); mem_put_u16(m, 22, v); return v
+def _o_within_tol(m, a, b): return abs(a - b) <= mem_get_u16(m, 22)
 def oce_slot_base(slot): return _OCE_SANDBOX + slot * 1024
 def oce_prop_addr(base, e, p): return base + e * 32 + p * 2
 def oce_get(m, e, p): return mem_get_i16(m, oce_prop_addr(_OCE_OSG, e, p))
@@ -3401,6 +3405,8 @@ def _o_spawn_latent(m, pos_e):
     return [1, slot, _OCE_NONE, 1]
 def _o_candidates(m, row, p, d):
     out = [[p, q, 0] for q in range(16) if q != p and d != 0 and mem_get_i16(m, row + q * 2) == d]
+    if mem_get_u16(m, 22) > 0 and len(out) == 0:
+        out = [[p, q, 0] for q in range(16) if q != p and d != 0 and _o_within_tol(m, mem_get_i16(m, row + q * 2), d)]
     out.append([p, _OCE_NONE, d])
     return out
 def _o_cand_value(m, row, c):
@@ -3424,10 +3430,10 @@ def _o_repair_fired(m, obs, e, p, h, residual):
     pos = [src + e * 32]; pos_e = [e]; neg = []
     for f in range(1, ents):
         if f != e and mem_get_u16(m, _OCE_FIRED + f * 32 + p * 2) == h + 1:
-            right = obs[f][p] == oce_predicted(m, f, p)
+            right = _o_within_tol(m, obs[f][p], oce_predicted(m, f, p))
             if right:
                 neg.append(src + f * 32)
-            if not right and obs[f][p] - oce_get(m, f, p) == change:
+            if not right and _o_within_tol(m, obs[f][p] - oce_get(m, f, p), change):
                 pos.append(src + f * 32); pos_e.append(f)
     neg = _o_log_successes(m, h, neg)
     guard = _o_find_guard(m, pos, neg, src)
@@ -3444,7 +3450,7 @@ def _o_split(m, obs, p, c, want_pos):
     out = []
     for f in range(1, mem_get_u16(m, 4)):
         need = obs[f][p] - oce_predicted(m, f, p)
-        if (_o_cand_value(m, _OCE_OSG + f * 32, c) == need) == want_pos:
+        if _o_within_tol(m, _o_cand_value(m, _OCE_OSG + f * 32, c), need) == want_pos:
             out.append(_OCE_OSG + f * 32)
     return out
 def _o_repair_new(m, obs, e, p, residual):
@@ -3500,7 +3506,7 @@ def oce_observe(m, obs):
             again = False; oce_predict(m)
             for e in range(1, ents):
                 for p in range(vis):
-                    if obs[e][p] != oce_predicted(m, e, p):
+                    if not _o_within_tol(m, obs[e][p], oce_predicted(m, e, p)):
                         errors += 1; oce_repair(m, obs, e, p); again = True; break
                 if again:
                     break
@@ -3508,7 +3514,7 @@ def oce_observe(m, obs):
         for e in range(1, ents):
             for p in range(vis):
                 fired = mem_get_u16(m, _OCE_FIRED + e * 32 + p * 2)
-                if fired != 0 and obs[e][p] == oce_predicted(m, e, p):
+                if fired != 0 and _o_within_tol(m, obs[e][p], oce_predicted(m, e, p)):
                     oce_set_conf(m, fired - 1, oce_n_conf(m, fired - 1) + 1)
                     if mem_get_u16(m, 10) % 4 == 0:
                         _o_log(m, 1, p, fired - 1, e, 0, _OCE_OSG)
@@ -3530,6 +3536,14 @@ def oce_imagine(m, e, p, v, ticks):
         oce_step(m, a, b, 0); mem_copy_list(m, a, m, b, ents * 32)
     return a
 def oce_imagined(m, e, p): return mem_get_i16(m, oce_prop_addr(_OCE_SANDBOX + 1024, e, p))
+def oce_counterfactual_delta(m, e, p, v, target_e, target_p, ticks):
+    ents = mem_get_u16(m, 4); f_slot = oce_slot_base(3); tmp = oce_slot_base(2)
+    mem_copy_list(m, f_slot, m, _OCE_OSG, ents * 32)
+    for _ in range(ticks):
+        oce_step(m, f_slot, tmp, 0); mem_copy_list(m, f_slot, m, tmp, ents * 32)
+    factual = mem_get_i16(m, oce_prop_addr(f_slot, target_e, target_p))
+    oce_imagine(m, e, p, v, ticks)
+    return oce_imagined(m, target_e, target_p) - factual
 def oce_ext_create(): return {}
 def oce_ext_store(ext, sector, offset, v):
     ext[f'{sector}:{offset}'] = v; return v
@@ -3571,6 +3585,24 @@ def oce_describe(m, names):
                 if oce_n_op(m, i) == 11 and oce_n_a(m, i) == h:
                     out += f'  unless {_o_guard_text(m, names, oce_n_b(m, i))} then {_o_mut_text(m, names, oce_n_out(m, i))}\n'
     return out
+def oce_why(m, e, p, names):
+    names = list(names)
+    parts = []; n = mem_get_u16(m, 2)
+    for h in range(n):
+        if oce_n_op(m, h) == 10 and oce_n_b(m, h) == 0 and oce_guard_holds(m, _OCE_OSG, e, oce_n_a(m, h)):
+            use = _o_resolve(m, _OCE_OSG, e, h)
+            if oce_n_delta(m, use) == p:
+                if use == h:
+                    parts.append(f'law {h}: if {_o_guard_text(m, names, oce_n_a(m, h))} then {_o_mut_text(m, names, h)}')
+                else:
+                    exc_g = _OCE_NONE
+                    for i in range(n):
+                        if oce_n_op(m, i) == 11 and oce_n_a(m, i) == h and oce_n_out(m, i) == use:
+                            exc_g = oce_n_b(m, i)
+                    parts.append(f'law {h} overridden by unless {_o_guard_text(m, names, exc_g)} then {_o_mut_text(m, names, use)}')
+    if not parts:
+        return f'inertia: {_o_pname(names, p)} stays {oce_get(m, e, p)}'
+    return '; '.join(parts)
 def oce_motifs(text, threshold):
     seq = list(str(text).encode('utf-8')); rules = []; nxt = 256
     while True:
@@ -3644,7 +3676,8 @@ _OCE_TABLE = [
     ('mem_clone', mem_clone, 1), ('mem_hex', mem_hex, 3),
     ('ring_create', ring_create, 1), ('ring_push', ring_push, 2), ('ring_len', ring_len, 1), ('ring_get', ring_get, 2), ('ring_pop_oldest', ring_pop_oldest, 1),
     ('oce_op_name', oce_op_name, 1), ('oce_create', oce_create, 0), ('oce_node_count', oce_node_count, 1), ('oce_entity_count', oce_entity_count, 1),
-    ('oce_tick', oce_tick, 1), ('oce_contradictions', oce_contradictions, 1), ('oce_repairs', oce_repairs, 1), ('oce_osg_base', oce_osg_base, 0),
+    ('oce_tick', oce_tick, 1), ('oce_contradictions', oce_contradictions, 1), ('oce_repairs', oce_repairs, 1),
+    ('oce_tolerance', oce_tolerance, 1), ('oce_set_tolerance', oce_set_tolerance, 2), ('oce_osg_base', oce_osg_base, 0),
     ('oce_slot_base', oce_slot_base, 1), ('oce_prop_addr', oce_prop_addr, 3), ('oce_get', oce_get, 3), ('oce_set', oce_set, 4),
     ('oce_entity', oce_entity, 1), ('oce_medium', oce_medium, 3), ('oce_node_addr', oce_node_addr, 1),
     ('oce_n_op', oce_n_op, 2), ('oce_n_conf', oce_n_conf, 2), ('oce_n_a', oce_n_a, 2), ('oce_n_b', oce_n_b, 2), ('oce_n_out', oce_n_out, 2), ('oce_n_delta', oce_n_delta, 2),
@@ -3653,8 +3686,9 @@ _OCE_TABLE = [
     ('oce_guard_holds', oce_guard_holds, 4), ('oce_step', oce_step, 4), ('oce_predict', oce_predict, 1), ('oce_predicted', oce_predicted, 3),
     ('oce_log_count', oce_log_count, 1), ('oce_repair', oce_repair, 4), ('oce_prune', oce_prune, 1), ('oce_observe', oce_observe, 2),
     ('oce_intervene', oce_intervene, 4), ('oce_imagine', oce_imagine, 5), ('oce_imagined', oce_imagined, 3),
+    ('oce_counterfactual_delta', oce_counterfactual_delta, 7),
     ('oce_ext_create', oce_ext_create, 0), ('oce_ext_store', oce_ext_store, 4), ('oce_ext_query', oce_ext_query, 4), ('oce_ext_load', oce_ext_load, 6),
-    ('oce_describe', oce_describe, 2), ('oce_motifs', oce_motifs, 2), ('oce_motif_expand', oce_motif_expand, 2),
+    ('oce_describe', oce_describe, 2), ('oce_why', oce_why, 4), ('oce_motifs', oce_motifs, 2), ('oce_motif_expand', oce_motif_expand, 2),
     ('oce_sequence_rule', oce_sequence_rule, 1), ('oce_sequence_next', oce_sequence_next, 2), ('oce_ca_rule', oce_ca_rule, 1), ('oce_ca_step', oce_ca_step, 2),
 ]
 OCE_BUILTIN_NAMES = [n for n, _, _ in _OCE_TABLE] + ['mem_fill', 'mem_copy']
@@ -3683,6 +3717,815 @@ def _register_oce(builtins):
     builtins['mem_fill'] = SdevBuiltin('mem_fill', wrap('mem_fill', mem_fill_list), 4, 4)
     builtins['mem_copy'] = SdevBuiltin('mem_copy', wrap('mem_copy', mem_copy_list), 5, 5)
 
+# ============= Strided N-D Tensor Engine =============
+# Line-for-line port of lang/stdlib/v2/tensor.sdev and src/lang/builtins/tensor.ts.
+# Uses exact 8-lane pairwise IEEE-754 reductions matching Seed VM (`BITS 11`).
+
+class _SdevTensor:
+    __slots__ = ('shape', 'strides', 'offset', 'buf', 'is_contig')
+    def __init__(self, shape, strides, offset, buf, is_contig):
+        self.shape = shape
+        self.strides = strides
+        self.offset = offset
+        self.buf = buf
+        self.is_contig = is_contig
+    def __repr__(self):
+        return tensor_format(self)
+
+def _tn_int(v, label='integer'):
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise ValueError(f'expected {label}, got {v}')
+    if isinstance(v, float):
+        if not math.isfinite(v) or int(v) != v:
+            raise ValueError(f'expected {label}, got {v}')
+        return int(v)
+    return v
+
+def _tn_f64(v):
+    if isinstance(v, bool):
+        return 1.0 if v else 0.0
+    if not isinstance(v, (int, float)):
+        raise ValueError(f'expected number, got {v}')
+    return float(v)
+
+def _tn_parse_shape(raw):
+    if not isinstance(raw, list) or len(raw) < 1:
+        raise ValueError('tensor shape cannot be empty')
+    sh = []
+    for x in raw:
+        d = _tn_int(x, 'dimension')
+        if d < 1:
+            raise ValueError('tensor dimensions must be positive')
+        sh.append(d)
+    return sh
+
+def _tn_shape_size(sh):
+    tot = 1
+    for d in sh:
+        tot *= d
+    return tot
+
+def _tn_row_strides(sh):
+    nd = len(sh)
+    st = [1] * nd
+    acc = 1
+    for i in range(nd - 1, -1, -1):
+        st[i] = acc
+        acc *= sh[i]
+    return st
+
+def _tn_check_contig(sh, st):
+    exp = 1
+    for i in range(len(sh) - 1, -1, -1):
+        d = sh[i]
+        if d > 1:
+            if st[i] != exp:
+                return False
+            exp *= d
+    return True
+
+def _tn_ensure(v, fn_name='tensor'):
+    if isinstance(v, _SdevTensor):
+        return v
+    if isinstance(v, list) and len(v) == 5 and isinstance(v[0], list) and isinstance(v[1], list) and isinstance(v[3], list):
+        sh = _tn_parse_shape(v[0])
+        st = [_tn_int(x, 'stride') for x in v[1]]
+        off = _tn_int(v[2], 'offset')
+        buf = [_tn_f64(x) for x in v[3]]
+        return _SdevTensor(sh, st, off, buf, _tn_check_contig(sh, st))
+    raise ValueError(f'{fn_name}: expected a tensor')
+
+def _tn_phys_at(sh, st, off, lin):
+    rem = lin
+    phys = off
+    for i in range(len(sh) - 1, -1, -1):
+        d = sh[i]
+        c = rem % d
+        rem = rem // d
+        phys += c * st[i]
+    return phys
+
+def _tn_flat_idx(t, coords):
+    if not isinstance(coords, list) or len(coords) != len(t.shape):
+        raise ValueError('tensor index rank mismatch')
+    phys = t.offset
+    for i, d in enumerate(t.shape):
+        c = _tn_int(coords[i], 'index')
+        if c < 0:
+            c += d
+        if c < 0 or c >= d:
+            raise ValueError('tensor index out of bounds')
+        phys += c * t.strides[i]
+    return phys
+
+def _tn_sum8(buf, off, n):
+    s0 = s1 = s2 = s3 = s4 = s5 = s6 = s7 = 0.0
+    eights = n & -8
+    i = 0
+    while i < eights:
+        p = off + i
+        s0 += buf[p]; s1 += buf[p + 1]; s2 += buf[p + 2]; s3 += buf[p + 3]
+        s4 += buf[p + 4]; s5 += buf[p + 5]; s6 += buf[p + 6]; s7 += buf[p + 7]
+        i += 8
+    fr = ((s0 + s4) + (s2 + s6)) + ((s1 + s5) + (s3 + s7))
+    while i < n:
+        fr += buf[off + i]
+        i += 1
+    return fr
+
+def _tn_dot8(a, off_a, b, off_b, n):
+    s0 = s1 = s2 = s3 = s4 = s5 = s6 = s7 = 0.0
+    eights = n & -8
+    i = 0
+    while i < eights:
+        pa = off_a + i; pb = off_b + i
+        s0 += a[pa] * b[pb]; s1 += a[pa + 1] * b[pb + 1]
+        s2 += a[pa + 2] * b[pb + 2]; s3 += a[pa + 3] * b[pb + 3]
+        s4 += a[pa + 4] * b[pb + 4]; s5 += a[pa + 5] * b[pb + 5]
+        s6 += a[pa + 6] * b[pb + 6]; s7 += a[pa + 7] * b[pb + 7]
+        i += 8
+    fr = ((s0 + s4) + (s2 + s6)) + ((s1 + s5) + (s3 + s7))
+    while i < n:
+        fr += a[off_a + i] * b[off_b + i]
+        i += 1
+    return fr
+
+def tensor_create(data, shape):
+    sh = _tn_parse_shape(shape)
+    tot = _tn_shape_size(sh)
+    if not isinstance(data, list) or len(data) != tot:
+        raise ValueError('tensor_create: data size does not match shape')
+    return _SdevTensor(sh, _tn_row_strides(sh), 0, [_tn_f64(x) for x in data], True)
+
+def _tn_flatten_nested(node, sh, depth, dst):
+    d = sh[depth]
+    if not isinstance(node, list) or len(node) != d:
+        raise ValueError('tensor_from_nested: nested list shape mismatch')
+    if depth == len(sh) - 1:
+        for x in node:
+            dst.append(_tn_f64(x))
+        return
+    for x in node:
+        _tn_flatten_nested(x, sh, depth + 1, dst)
+
+def tensor_from_nested(nested, shape):
+    sh = _tn_parse_shape(shape)
+    dst = []
+    _tn_flatten_nested(nested, sh, 0, dst)
+    return _SdevTensor(sh, _tn_row_strides(sh), 0, dst, True)
+
+def tensor_full(shape, val):
+    sh = _tn_parse_shape(shape)
+    return _SdevTensor(sh, _tn_row_strides(sh), 0, [_tn_f64(val)] * _tn_shape_size(sh), True)
+
+def tensor_zeros(shape):
+    return tensor_full(shape, 0.0)
+
+def tensor_ones(shape):
+    return tensor_full(shape, 1.0)
+
+def tensor_arange(start, stop, step):
+    fstart, fstop, fstep = _tn_f64(start), _tn_f64(stop), _tn_f64(step)
+    if fstep == 0.0:
+        raise ValueError('tensor_arange: step cannot be zero')
+    n = 0; cur = fstart
+    if fstep > 0.0:
+        while cur < fstop:
+            n += 1; cur = fstart + n * fstep
+    else:
+        while cur > fstop:
+            n += 1; cur = fstart + n * fstep
+    if n < 1:
+        raise ValueError('tensor_arange: empty range')
+    return _SdevTensor([n], [1], 0, [fstart + i * fstep for i in range(n)], True)
+
+def tensor_eye(n_raw):
+    n = _tn_int(n_raw, 'n')
+    if n < 1:
+        raise ValueError('tensor_eye: n must be positive')
+    buf = [0.0] * (n * n)
+    for i in range(n):
+        buf[i * n + i] = 1.0
+    return _SdevTensor([n, n], [n, 1], 0, buf, True)
+
+def tensor_shape(t): return list(_tn_ensure(t, 'tensor_shape').shape)
+def tensor_strides(t): return list(_tn_ensure(t, 'tensor_strides').strides)
+def tensor_ndim(t): return len(_tn_ensure(t, 'tensor_ndim').shape)
+def tensor_size(t): return _tn_shape_size(_tn_ensure(t, 'tensor_size').shape)
+def tensor_is_contiguous(t): return 1 if _tn_ensure(t, 'tensor_is_contiguous').is_contig else 0
+
+def tensor_get(t_raw, coords):
+    t = _tn_ensure(t_raw, 'tensor_get')
+    return t.buf[_tn_flat_idx(t, coords)]
+
+def tensor_set(t_raw, coords, val):
+    t = _tn_ensure(t_raw, 'tensor_set')
+    t.buf[_tn_flat_idx(t, coords)] = _tn_f64(val)
+    return t
+
+def tensor_transpose(t_raw):
+    t = _tn_ensure(t_raw, 'tensor_transpose')
+    nsh = list(reversed(t.shape))
+    nst = list(reversed(t.strides))
+    return _SdevTensor(nsh, nst, t.offset, t.buf, _tn_check_contig(nsh, nst))
+
+def tensor_slice_axis(t_raw, axis_raw, start_raw, stop_raw):
+    t = _tn_ensure(t_raw, 'tensor_slice_axis')
+    nd = len(t.shape)
+    ax = _tn_int(axis_raw, 'axis')
+    if ax < 0:
+        ax += nd
+    if ax < 0 or ax >= nd:
+        raise ValueError('tensor_slice_axis: axis out of range')
+    dim = t.shape[ax]
+    s0, s1 = _tn_int(start_raw, 'start'), _tn_int(stop_raw, 'stop')
+    if s0 < 0:
+        s0 += dim
+    if s1 < 0:
+        s1 += dim
+    if s0 < 0 or s1 > dim or s0 >= s1:
+        raise ValueError('tensor_slice_axis: invalid slice bounds')
+    nsh = list(t.shape)
+    nst = list(t.strides)
+    nsh[ax] = s1 - s0
+    noff = t.offset + s0 * t.strides[ax]
+    return _SdevTensor(nsh, nst, noff, t.buf, _tn_check_contig(nsh, nst))
+
+def tensor_contiguous(t_raw):
+    t = _tn_ensure(t_raw, 'tensor_contiguous')
+    tot = _tn_shape_size(t.shape)
+    if t.is_contig and t.offset == 0 and len(t.buf) == tot:
+        return t
+    if t.is_contig:
+        return _SdevTensor(list(t.shape), _tn_row_strides(t.shape), 0, list(t.buf[t.offset:t.offset + tot]), True)
+    out = [t.buf[_tn_phys_at(t.shape, t.strides, t.offset, lin)] for lin in range(tot)]
+    return _SdevTensor(list(t.shape), _tn_row_strides(t.shape), 0, out, True)
+
+def tensor_reshape(t_raw, new_shape):
+    t = _tn_ensure(t_raw, 'tensor_reshape')
+    tot = _tn_shape_size(t.shape)
+    if not isinstance(new_shape, list) or len(new_shape) < 1:
+        raise ValueError('tensor_reshape: shape cannot be empty')
+    sh = []
+    neg_at = -1
+    known = 1
+    for i, x in enumerate(new_shape):
+        d = _tn_int(x, 'dimension')
+        if d == -1:
+            if neg_at >= 0:
+                raise ValueError('tensor_reshape: at most one dimension can be -1')
+            neg_at = i
+            sh.append(1)
+        else:
+            if d < 1:
+                raise ValueError('tensor_reshape: invalid dimension')
+            sh.append(d)
+            known *= d
+    if neg_at >= 0:
+        if tot % known != 0:
+            raise ValueError('tensor_reshape: cannot infer dimension for size')
+        sh[neg_at] = tot // known
+        known = tot
+    if known != tot:
+        raise ValueError('tensor_reshape: total size mismatch')
+    if t.is_contig:
+        return _SdevTensor(sh, _tn_row_strides(sh), t.offset, t.buf, True)
+    c = tensor_contiguous(t)
+    return _SdevTensor(sh, _tn_row_strides(sh), 0, c.buf, True)
+
+def _tn_build_list(sh, st, src, depth, base_off):
+    d = sh[depth]; s = st[depth]
+    if depth == len(sh) - 1:
+        return [src[base_off + i * s] for i in range(d)]
+    return [_tn_build_list(sh, st, src, depth + 1, base_off + i * s) for i in range(d)]
+
+def tensor_to_list(t_raw):
+    t = _tn_ensure(t_raw, 'tensor_to_list')
+    return _tn_build_list(t.shape, t.strides, t.buf, 0, t.offset)
+
+def _tn_fmt_scalar(v):
+    if math.isnan(v):
+        return 'NaN'
+    if math.isinf(v):
+        return 'Infinity' if v > 0 else '-Infinity'
+    if v == 0.0:
+        return '0'
+    if v == int(v) and abs(v) < 1e21:
+        return str(int(v))
+    return repr(float(v))
+
+def _tn_fmt_rec(sh, st, src, depth, base_off):
+    d = sh[depth]; s = st[depth]
+    if depth == len(sh) - 1:
+        return '[' + ', '.join(_tn_fmt_scalar(src[base_off + i * s]) for i in range(d)) + ']'
+    return '[' + ', '.join(_tn_fmt_rec(sh, st, src, depth + 1, base_off + i * s) for i in range(d)) + ']'
+
+def tensor_format(t_raw):
+    t = _tn_ensure(t_raw, 'tensor_format')
+    return _tn_fmt_rec(t.shape, t.strides, t.buf, 0, t.offset)
+
+def _tn_binop(op, a_raw, b_raw):
+    a = _tn_ensure(a_raw); b = _tn_ensure(b_raw)
+    if a.shape == b.shape and a.is_contig and b.is_contig:
+        tot = _tn_shape_size(a.shape)
+        ba, bb, oa, ob = a.buf, b.buf, a.offset, b.offset
+        if op == 1: out = [ba[oa + i] + bb[ob + i] for i in range(tot)]
+        elif op == 2: out = [ba[oa + i] - bb[ob + i] for i in range(tot)]
+        elif op == 3: out = [ba[oa + i] * bb[ob + i] for i in range(tot)]
+        else: out = [ba[oa + i] / bb[ob + i] for i in range(tot)]
+        return _SdevTensor(list(a.shape), _tn_row_strides(a.shape), 0, out, True)
+    na, nb = len(a.shape), len(b.shape)
+    nd = max(na, nb)
+    osh = []; bsta = []; bstb = []
+    for i in range(nd):
+        da = a.shape[i - (nd - na)] if i >= nd - na else 1
+        sta = a.strides[i - (nd - na)] if i >= nd - na else 0
+        db = b.shape[i - (nd - nb)] if i >= nd - nb else 1
+        stb = b.strides[i - (nd - nb)] if i >= nd - nb else 0
+        if da != db and da != 1 and db != 1:
+            raise ValueError('tensor shapes cannot broadcast')
+        osh.append(max(da, db))
+        bsta.append(0 if da == 1 else sta)
+        bstb.append(0 if db == 1 else stb)
+    tot = _tn_shape_size(osh)
+    out = [0.0] * tot
+    for lin in range(tot):
+        va = a.buf[_tn_phys_at(osh, bsta, a.offset, lin)]
+        vb = b.buf[_tn_phys_at(osh, bstb, b.offset, lin)]
+        out[lin] = va + vb if op == 1 else va - vb if op == 2 else va * vb if op == 3 else va / vb
+    return _SdevTensor(osh, _tn_row_strides(osh), 0, out, True)
+
+def tensor_add(a, b): return _tn_binop(1, a, b)
+def tensor_sub(a, b): return _tn_binop(2, a, b)
+def tensor_mul(a, b): return _tn_binop(3, a, b)
+def tensor_div(a, b): return _tn_binop(4, a, b)
+
+def tensor_add_scalar(t_raw, k_raw):
+    c = tensor_contiguous(t_raw); k = _tn_f64(k_raw)
+    tot = _tn_shape_size(c.shape)
+    return _SdevTensor(list(c.shape), _tn_row_strides(c.shape), 0, [c.buf[c.offset + i] + k for i in range(tot)], True)
+
+def tensor_scale(t_raw, k_raw):
+    c = tensor_contiguous(t_raw); k = _tn_f64(k_raw)
+    tot = _tn_shape_size(c.shape)
+    return _SdevTensor(list(c.shape), _tn_row_strides(c.shape), 0, [c.buf[c.offset + i] * k for i in range(tot)], True)
+
+def tensor_relu(t_raw):
+    c = tensor_contiguous(t_raw)
+    tot = _tn_shape_size(c.shape)
+    return _SdevTensor(list(c.shape), _tn_row_strides(c.shape), 0, [c.buf[c.offset + i] if c.buf[c.offset + i] > 0.0 else 0.0 for i in range(tot)], True)
+
+def tensor_sum(t_raw):
+    c = tensor_contiguous(t_raw)
+    return _tn_sum8(c.buf, c.offset, _tn_shape_size(c.shape))
+
+def tensor_mean(t_raw):
+    c = tensor_contiguous(t_raw)
+    tot = _tn_shape_size(c.shape)
+    return _tn_sum8(c.buf, c.offset, tot) / float(tot)
+
+def tensor_min(t_raw):
+    c = tensor_contiguous(t_raw)
+    tot = _tn_shape_size(c.shape)
+    return min(c.buf[c.offset:c.offset + tot])
+
+def tensor_max(t_raw):
+    c = tensor_contiguous(t_raw)
+    tot = _tn_shape_size(c.shape)
+    return max(c.buf[c.offset:c.offset + tot])
+
+def tensor_dot(a_raw, b_raw):
+    a = _tn_ensure(a_raw, 'tensor_dot'); b = _tn_ensure(b_raw, 'tensor_dot')
+    if len(a.shape) != 1 or len(b.shape) != 1:
+        raise ValueError('tensor_dot requires 1D tensors')
+    if a.shape[0] != b.shape[0]:
+        raise ValueError('tensor_dot: length mismatch')
+    ca, cb = tensor_contiguous(a), tensor_contiguous(b)
+    return _tn_dot8(ca.buf, ca.offset, cb.buf, cb.offset, a.shape[0])
+
+def _tn_matmul_2d(ca, off_a, cbt, off_bt, m, k, n, dst, dst_off):
+    for r in range(m):
+        row_a = off_a + r * k
+        for c in range(n):
+            dst[dst_off + r * n + c] = _tn_dot8(ca, row_a, cbt, off_bt + c * k, k)
+
+def tensor_matmul(a_raw, b_raw):
+    a = _tn_ensure(a_raw, 'tensor_matmul'); b = _tn_ensure(b_raw, 'tensor_matmul')
+    na, nb = len(a.shape), len(b.shape)
+    if na == 1 and nb == 1:
+        raise ValueError('tensor_matmul requires at least one 2D+ tensor; use tensor_dot for 1D')
+    if na == 1 and nb == 2:
+        k = a.shape[0]
+        if k != b.shape[0]:
+            raise ValueError('tensor_matmul: inner dimension mismatch')
+        return tensor_reshape(tensor_matmul(tensor_reshape(a, [1, k]), b), [b.shape[1]])
+    if na == 2 and nb == 1:
+        m, k = a.shape[0], a.shape[1]
+        if k != b.shape[0]:
+            raise ValueError('tensor_matmul: inner dimension mismatch')
+        return tensor_reshape(tensor_matmul(a, tensor_reshape(b, [k, 1])), [m])
+    if na == 2 and nb == 2:
+        m, k = a.shape[0], a.shape[1]
+        if k != b.shape[0]:
+            raise ValueError('tensor_matmul: inner dimension mismatch')
+        n = b.shape[1]
+        ca = tensor_contiguous(a)
+        cbt = tensor_contiguous(tensor_transpose(b))
+        out = [0.0] * (m * n)
+        _tn_matmul_2d(ca.buf, ca.offset, cbt.buf, cbt.offset, m, k, n, out, 0)
+        return _SdevTensor([m, n], [n, 1], 0, out, True)
+    sq_a = sq_b = False
+    wa, wb = a, b
+    if na == 1:
+        sq_a = True; wa = tensor_reshape(a, [1, a.shape[0]]); na = 2
+    if nb == 1:
+        sq_b = True; wb = tensor_reshape(b, [b.shape[0], 1]); nb = 2
+    m, k = wa.shape[na - 2], wa.shape[na - 1]
+    if k != wb.shape[nb - 2]:
+        raise ValueError('tensor_matmul: inner dimension mismatch')
+    n = wb.shape[nb - 1]
+    ba, bb = na - 2, nb - 2
+    bnd = max(ba, bb)
+    ca_all, cb_all = tensor_contiguous(wa), tensor_contiguous(wb)
+    bshape = []; bsta = []; bstb = []; batches = 1
+    for i in range(bnd):
+        da = wa.shape[i - (bnd - ba)] if i >= bnd - ba else 1
+        sta = ca_all.strides[i - (bnd - ba)] if i >= bnd - ba else 0
+        db = wb.shape[i - (bnd - bb)] if i >= bnd - bb else 1
+        stb = cb_all.strides[i - (bnd - bb)] if i >= bnd - bb else 0
+        if da != db and da != 1 and db != 1:
+            raise ValueError('tensor_matmul: batch dimensions cannot broadcast')
+        dmax = max(da, db)
+        bshape.append(dmax); batches *= dmax
+        bsta.append(0 if da == 1 else sta)
+        bstb.append(0 if db == 1 else stb)
+    out = [0.0] * (batches * m * n)
+    bt_buf = [0.0] * (n * k)
+    for b_idx in range(batches):
+        off_a = _tn_phys_at(bshape, bsta, ca_all.offset, b_idx)
+        off_b = _tn_phys_at(bshape, bstb, cb_all.offset, b_idx)
+        for r0 in range(k):
+            for c0 in range(n):
+                bt_buf[c0 * k + r0] = cb_all.buf[off_b + r0 * n + c0]
+        _tn_matmul_2d(ca_all.buf, off_a, bt_buf, 0, m, k, n, out, b_idx * m * n)
+    osh = (bshape + [n]) if sq_a else (bshape + [m]) if sq_b else (bshape + [m, n])
+    return _SdevTensor(osh, _tn_row_strides(osh), 0, out, True)
+
+_TENSOR_TABLE = [
+    ('tensor_add', tensor_add, 2), ('tensor_add_scalar', tensor_add_scalar, 2),
+    ('tensor_arange', tensor_arange, 3), ('tensor_contiguous', tensor_contiguous, 1),
+    ('tensor_create', tensor_create, 2), ('tensor_div', tensor_div, 2),
+    ('tensor_dot', tensor_dot, 2), ('tensor_eye', tensor_eye, 1),
+    ('tensor_format', tensor_format, 1), ('tensor_from_nested', tensor_from_nested, 2),
+    ('tensor_full', tensor_full, 2), ('tensor_get', tensor_get, 2),
+    ('tensor_is_contiguous', tensor_is_contiguous, 1), ('tensor_matmul', tensor_matmul, 2),
+    ('tensor_max', tensor_max, 1), ('tensor_mean', tensor_mean, 1),
+    ('tensor_min', tensor_min, 1), ('tensor_mul', tensor_mul, 2),
+    ('tensor_ndim', tensor_ndim, 1), ('tensor_ones', tensor_ones, 1),
+    ('tensor_relu', tensor_relu, 1), ('tensor_reshape', tensor_reshape, 2),
+    ('tensor_scale', tensor_scale, 2), ('tensor_set', tensor_set, 3),
+    ('tensor_shape', tensor_shape, 1), ('tensor_size', tensor_size, 1),
+    ('tensor_slice_axis', tensor_slice_axis, 4), ('tensor_strides', tensor_strides, 1),
+    ('tensor_sub', tensor_sub, 2), ('tensor_sum', tensor_sum, 1),
+    ('tensor_to_list', tensor_to_list, 1), ('tensor_transpose', tensor_transpose, 1),
+    ('tensor_zeros', tensor_zeros, 1),
+]
+
+def _register_tensor(builtins):
+    def wrap(name, impl):
+        def call(args, line):
+            try:
+                return impl(*args)
+            except SdevError:
+                raise
+            except Exception as e:
+                raise SdevError(f'{name}(): {e}', line)
+        return call
+    for name, impl, arity in _TENSOR_TABLE:
+        builtins[name] = SdevBuiltin(name, wrap(name, impl), arity, arity)
+
+# ============= Reverse-Mode Autograd & Optimizers =============
+# Line-for-line port of lang/stdlib/v2/autograd.sdev and src/lang/builtins/autograd.ts.
+
+class _SdevAgNode:
+    __slots__ = ('val', 'grad', 'requires_grad', 'id')
+    def __init__(self, val, grad, requires_grad, node_id):
+        self.val = val
+        self.grad = grad
+        self.requires_grad = requires_grad
+        self.id = node_id
+    def __repr__(self):
+        return f'Var({tensor_format(self.val)})'
+
+class _SdevAdamOpt:
+    __slots__ = ('step', 'm', 'v')
+    def __init__(self, m, v):
+        self.step = 0
+        self.m = m
+        self.v = v
+
+_AG_TAPE = []
+_AG_NEXT_ID = [0]
+
+def _ag_ensure(v, fn_name='ag'):
+    if isinstance(v, _SdevAgNode):
+        return v
+    raise ValueError(f'{fn_name}: expected an autograd node (ag_param or ag_const)')
+
+def _ag_make(val_raw, req, clone_val=False):
+    c = tensor_contiguous(val_raw)
+    if clone_val:
+        val = _SdevTensor(list(c.shape), list(c.strides), 0, list(c.buf[c.offset:c.offset + tensor_size(c)]), True)
+    else:
+        val = c
+    nid = _AG_NEXT_ID[0]
+    _AG_NEXT_ID[0] = nid + 1
+    return _SdevAgNode(val, tensor_zeros(val.shape), bool(req), nid)
+
+def _ag_acc_grad(node, delta_raw):
+    if not node.requires_grad:
+        return
+    g = node.grad
+    dc = tensor_contiguous(delta_raw)
+    if g.shape == dc.shape:
+        for i in range(len(g.buf)):
+            g.buf[g.offset + i] += dc.buf[dc.offset + i]
+        return
+    nd_d = len(dc.shape)
+    nd_t = len(g.shape)
+    pad = nd_d - nd_t
+    tot_d = tensor_size(dc)
+    for lin in range(tot_d):
+        rem = lin
+        t_idx = g.offset
+        for ax in range(nd_d - 1, -1, -1):
+            dd = dc.shape[ax]
+            coord = rem % dd
+            rem = rem // dd
+            tax = ax - pad
+            if tax >= 0 and g.shape[tax] > 1:
+                t_idx += coord * g.strides[tax]
+        g.buf[t_idx] += dc.buf[dc.offset + lin]
+
+def ag_reset():
+    _AG_TAPE.clear()
+    return 0
+
+def ag_param(t): return _ag_make(tensor_contiguous(t), True, True)
+def ag_const(t): return _ag_make(tensor_contiguous(t), False, False)
+def ag_value(n): return _ag_ensure(n, 'ag_value').val
+def ag_grad(n): return _ag_ensure(n, 'ag_grad').grad
+
+def ag_zero_grad(params):
+    if not isinstance(params, list):
+        raise ValueError('ag_zero_grad: expected list of parameters')
+    for p_raw in params:
+        p = _ag_ensure(p_raw, 'ag_zero_grad')
+        for i in range(len(p.grad.buf)):
+            p.grad.buf[i] = 0.0
+    return len(params)
+
+def ag_add(a_raw, b_raw):
+    a, b = _ag_ensure(a_raw, 'ag_add'), _ag_ensure(b_raw, 'ag_add')
+    req = a.requires_grad or b.requires_grad
+    out = _ag_make(tensor_add(a.val, b.val), req)
+    if req: _AG_TAPE.append((1, out, a, b, 0.0, None))
+    return out
+
+def ag_sub(a_raw, b_raw):
+    a, b = _ag_ensure(a_raw, 'ag_sub'), _ag_ensure(b_raw, 'ag_sub')
+    req = a.requires_grad or b.requires_grad
+    out = _ag_make(tensor_sub(a.val, b.val), req)
+    if req: _AG_TAPE.append((2, out, a, b, 0.0, None))
+    return out
+
+def ag_mul(a_raw, b_raw):
+    a, b = _ag_ensure(a_raw, 'ag_mul'), _ag_ensure(b_raw, 'ag_mul')
+    req = a.requires_grad or b.requires_grad
+    out = _ag_make(tensor_mul(a.val, b.val), req)
+    if req: _AG_TAPE.append((3, out, a, b, 0.0, None))
+    return out
+
+def ag_scale(a_raw, k_raw):
+    a = _ag_ensure(a_raw, 'ag_scale'); k = _tn_f64(k_raw)
+    out = _ag_make(tensor_scale(a.val, k), a.requires_grad)
+    if a.requires_grad: _AG_TAPE.append((4, out, a, None, k, None))
+    return out
+
+def ag_matmul(a_raw, b_raw):
+    a, b = _ag_ensure(a_raw, 'ag_matmul'), _ag_ensure(b_raw, 'ag_matmul')
+    if tensor_ndim(a.val) != 2 or tensor_ndim(b.val) != 2:
+        raise ValueError('ag_matmul requires 2D tensors')
+    req = a.requires_grad or b.requires_grad
+    out = _ag_make(tensor_matmul(a.val, b.val), req)
+    if req: _AG_TAPE.append((5, out, a, b, 0.0, None))
+    return out
+
+def ag_relu(a_raw):
+    a = _ag_ensure(a_raw, 'ag_relu')
+    out = _ag_make(tensor_relu(a.val), a.requires_grad)
+    if a.requires_grad: _AG_TAPE.append((6, out, a, None, 0.0, None))
+    return out
+
+def ag_sigmoid(a_raw):
+    a = _ag_ensure(a_raw, 'ag_sigmoid')
+    c = tensor_contiguous(a.val)
+    n = tensor_size(c)
+    buf = [1.0 / (1.0 + math.exp(-c.buf[c.offset + i])) for i in range(n)]
+    out = _ag_make(_SdevTensor(list(c.shape), list(c.strides), 0, buf, True), a.requires_grad)
+    if a.requires_grad: _AG_TAPE.append((7, out, a, None, 0.0, None))
+    return out
+
+def ag_tanh(a_raw):
+    a = _ag_ensure(a_raw, 'ag_tanh')
+    c = tensor_contiguous(a.val)
+    n = tensor_size(c)
+    buf = [0.0] * n
+    for i in range(n):
+        x = c.buf[c.offset + i]
+        if x >= 0.0:
+            e = math.exp(-2.0 * x)
+            buf[i] = (1.0 - e) / (1.0 + e)
+        else:
+            e = math.exp(2.0 * x)
+            buf[i] = (e - 1.0) / (e + 1.0)
+    out = _ag_make(_SdevTensor(list(c.shape), list(c.strides), 0, buf, True), a.requires_grad)
+    if a.requires_grad: _AG_TAPE.append((8, out, a, None, 0.0, None))
+    return out
+
+def ag_sum(a_raw):
+    a = _ag_ensure(a_raw, 'ag_sum')
+    out = _ag_make(_SdevTensor([1], [1], 0, [tensor_sum(a.val)], True), a.requires_grad)
+    if a.requires_grad: _AG_TAPE.append((9, out, a, None, 0.0, None))
+    return out
+
+def ag_mean(a_raw):
+    a = _ag_ensure(a_raw, 'ag_mean')
+    out = _ag_make(_SdevTensor([1], [1], 0, [tensor_mean(a.val)], True), a.requires_grad)
+    if a.requires_grad: _AG_TAPE.append((10, out, a, None, 0.0, None))
+    return out
+
+def ag_mse(pred_raw, target_raw):
+    pred, target = _ag_ensure(pred_raw, 'ag_mse'), _ag_ensure(target_raw, 'ag_mse')
+    diff = tensor_sub(pred.val, target.val)
+    loss_val = tensor_mean(tensor_mul(diff, diff))
+    req = pred.requires_grad or target.requires_grad
+    out = _ag_make(_SdevTensor([1], [1], 0, [loss_val], True), req)
+    if req: _AG_TAPE.append((11, out, pred, target, 0.0, diff))
+    return out
+
+def ag_softmax_ce(logits_raw, targets_raw):
+    logits = _ag_ensure(logits_raw, 'ag_softmax_ce')
+    lt = tensor_contiguous(logits.val)
+    if len(lt.shape) != 2:
+        raise ValueError('ag_softmax_ce requires 2D [rows, vocab] logits')
+    rows, vocab = lt.shape[0], lt.shape[1]
+    if not isinstance(targets_raw, list) or len(targets_raw) != rows:
+        raise ValueError('ag_softmax_ce: target_ids length mismatch')
+    tgts = [_tn_int(x, 'class id') for x in targets_raw]
+    probs = [0.0] * (rows * vocab)
+    total_nll = 0.0
+    for r in range(rows):
+        base = r * vocab
+        mx = lt.buf[lt.offset + base]
+        for c in range(1, vocab):
+            v = lt.buf[lt.offset + base + c]
+            if v > mx: mx = v
+        s = 0.0
+        for c in range(vocab):
+            e = math.exp(lt.buf[lt.offset + base + c] - mx)
+            probs[base + c] = e
+            s += e
+        for c in range(vocab):
+            probs[base + c] /= s
+        tgt = tgts[r]
+        if tgt < 0 or tgt >= vocab:
+            raise ValueError('ag_softmax_ce: target class out of range')
+        total_nll -= math.log(probs[base + tgt] + 1e-12)
+    out = _ag_make(_SdevTensor([1], [1], 0, [total_nll / float(rows)], True), logits.requires_grad)
+    if logits.requires_grad: _AG_TAPE.append((12, out, logits, None, 0.0, (probs, tgts, rows, vocab)))
+    return out
+
+def ag_backward(loss_raw):
+    loss = _ag_ensure(loss_raw, 'ag_backward')
+    for i in range(len(loss.grad.buf)):
+        loss.grad.buf[i] = 1.0
+    for k in range(len(_AG_TAPE) - 1, -1, -1):
+        op, out_n, a_n, b_n, fk, aux = _AG_TAPE[k]
+        d_out = out_n.grad
+        if op == 1:
+            _ag_acc_grad(a_n, d_out); _ag_acc_grad(b_n, d_out)
+        elif op == 2:
+            _ag_acc_grad(a_n, d_out)
+            if b_n.requires_grad: _ag_acc_grad(b_n, tensor_scale(d_out, -1.0))
+        elif op == 3:
+            if a_n.requires_grad: _ag_acc_grad(a_n, tensor_mul(d_out, b_n.val))
+            if b_n.requires_grad: _ag_acc_grad(b_n, tensor_mul(d_out, a_n.val))
+        elif op == 4:
+            _ag_acc_grad(a_n, tensor_scale(d_out, fk))
+        elif op == 5:
+            if a_n.requires_grad: _ag_acc_grad(a_n, tensor_matmul(d_out, tensor_transpose(b_n.val)))
+            if b_n.requires_grad: _ag_acc_grad(b_n, tensor_matmul(tensor_transpose(a_n.val), d_out))
+        elif op == 6:
+            av = a_n.val; n = tensor_size(av)
+            buf = [d_out.buf[d_out.offset + i] if av.buf[av.offset + i] > 0.0 else 0.0 for i in range(n)]
+            _ag_acc_grad(a_n, _SdevTensor(list(av.shape), list(av.strides), 0, buf, True))
+        elif op == 7:
+            sv = out_n.val; n = tensor_size(sv)
+            buf = [d_out.buf[i] * sv.buf[i] * (1.0 - sv.buf[i]) for i in range(n)]
+            _ag_acc_grad(a_n, _SdevTensor(list(sv.shape), list(sv.strides), 0, buf, True))
+        elif op == 8:
+            tv = out_n.val; n = tensor_size(tv)
+            buf = [d_out.buf[i] * (1.0 - tv.buf[i] * tv.buf[i]) for i in range(n)]
+            _ag_acc_grad(a_n, _SdevTensor(list(tv.shape), list(tv.strides), 0, buf, True))
+        elif op == 9:
+            _ag_acc_grad(a_n, tensor_full(tensor_shape(a_n.val), d_out.buf[0]))
+        elif op == 10:
+            _ag_acc_grad(a_n, tensor_full(tensor_shape(a_n.val), d_out.buf[0] / float(tensor_size(a_n.val))))
+        elif op == 11:
+            diff = aux
+            sc = (2.0 / float(tensor_size(diff))) * d_out.buf[0]
+            if a_n.requires_grad: _ag_acc_grad(a_n, tensor_scale(diff, sc))
+            if b_n.requires_grad: _ag_acc_grad(b_n, tensor_scale(diff, -sc))
+        elif op == 12:
+            probs, tgts, rows, vocab = aux
+            sc = d_out.buf[0] / float(rows)
+            buf = [0.0] * (rows * vocab)
+            for r in range(rows):
+                base = r * vocab; tgt = tgts[r]
+                for c in range(vocab):
+                    p = probs[base + c] - (1.0 if c == tgt else 0.0)
+                    buf[base + c] = sc * p
+            _ag_acc_grad(a_n, _SdevTensor([rows, vocab], [vocab, 1], 0, buf, True))
+    return tensor_sum(loss.val)
+
+def ag_sgd_step(params, lr_raw):
+    if not isinstance(params, list):
+        raise ValueError('ag_sgd_step: expected list of parameters')
+    lr = _tn_f64(lr_raw)
+    for p_raw in params:
+        p = _ag_ensure(p_raw, 'ag_sgd_step')
+        for i in range(len(p.val.buf)):
+            p.val.buf[i] -= lr * p.grad.buf[i]
+            p.grad.buf[i] = 0.0
+    return len(params)
+
+def ag_adam_init(params):
+    if not isinstance(params, list):
+        raise ValueError('ag_adam_init: expected list of parameters')
+    ms = [tensor_zeros(_ag_ensure(p, 'ag_adam_init').val.shape) for p in params]
+    vs = [tensor_zeros(_ag_ensure(p, 'ag_adam_init').val.shape) for p in params]
+    return _SdevAdamOpt(ms, vs)
+
+def ag_adam_step(opt, params, lr_raw):
+    if not isinstance(opt, _SdevAdamOpt):
+        raise ValueError('ag_adam_step: expected optimizer state from ag_adam_init')
+    if not isinstance(params, list):
+        raise ValueError('ag_adam_step: expected list of parameters')
+    lr = _tn_f64(lr_raw)
+    opt.step += 1
+    t = opt.step
+    bc1 = 1.0 - math.pow(0.9, t)
+    bc2 = 1.0 - math.pow(0.999, t)
+    for i, p_raw in enumerate(params):
+        p = _ag_ensure(p_raw, 'ag_adam_step')
+        vbuf, gbuf, mbuf, v2buf = p.val.buf, p.grad.buf, opt.m[i].buf, opt.v[i].buf
+        for j in range(len(vbuf)):
+            g = gbuf[j]
+            m_new = 0.9 * mbuf[j] + 0.1 * g
+            v_new = 0.999 * v2buf[j] + 0.001 * g * g
+            mbuf[j] = m_new; v2buf[j] = v_new
+            m_hat = m_new / bc1; v_hat = v_new / bc2
+            vbuf[j] -= lr * m_hat / (math.sqrt(v_hat) + 1e-8)
+            gbuf[j] = 0.0
+    return t
+
+_AUTOGRAD_TABLE = [
+    ('ag_adam_init', ag_adam_init, 1), ('ag_adam_step', ag_adam_step, 3),
+    ('ag_add', ag_add, 2), ('ag_backward', ag_backward, 1),
+    ('ag_const', ag_const, 1), ('ag_grad', ag_grad, 1),
+    ('ag_matmul', ag_matmul, 2), ('ag_mean', ag_mean, 1),
+    ('ag_mse', ag_mse, 2), ('ag_mul', ag_mul, 2),
+    ('ag_param', ag_param, 1), ('ag_relu', ag_relu, 1),
+    ('ag_reset', ag_reset, 0), ('ag_scale', ag_scale, 2),
+    ('ag_sgd_step', ag_sgd_step, 2), ('ag_sigmoid', ag_sigmoid, 1),
+    ('ag_softmax_ce', ag_softmax_ce, 2), ('ag_sub', ag_sub, 2),
+    ('ag_sum', ag_sum, 1), ('ag_tanh', ag_tanh, 1),
+    ('ag_value', ag_value, 1), ('ag_zero_grad', ag_zero_grad, 1),
+]
+
+def _register_autograd(builtins):
+    def wrap(name, impl):
+        def call(args, line):
+            try:
+                return impl(*args)
+            except SdevError:
+                raise
+            except Exception as e:
+                raise SdevError(f'{name}(): {e}', line)
+        return call
+    for name, impl, arity in _AUTOGRAD_TABLE:
+        builtins[name] = SdevBuiltin(name, wrap(name, impl), arity, arity)
 # ============================================================
 # Low-level SDEV over simulated memory: peek/poke, bit_*, interrupts and the
 # timer, tasks, atomics and locks, arenas/pools/bytes, C stand-ins and the
@@ -8323,6 +9166,8 @@ class Interpreter:
             return None
         builtins['alert'] = SdevBuiltin('alert', _alert, 1, 1)
         _register_oce(builtins)
+        _register_tensor(builtins)
+        _register_autograd(builtins)
         _register_lowlevel(builtins, self)
         if 'str' not in builtins:
             # `str(x)` — text form of any value, as in the browser runtime.
@@ -11356,6 +12201,10 @@ class Interpreter:
             return f'Vec2({value.x}, {value.y})'
         if isinstance(value, SdevSprite):
             return f'Sprite(x={value.x}, y={value.y})'
+        if isinstance(value, _SdevAgNode):
+            return f'Var({tensor_format(value.val)})'
+        if isinstance(value, _SdevTensor):
+            return tensor_format(value)
         if isinstance(value, (SdevSet, SdevMap, SdevQueue, SdevStack, SdevLinkedList)):
             return repr(value)
         if isinstance(value, list):
