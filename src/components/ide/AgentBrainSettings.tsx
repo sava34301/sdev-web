@@ -10,6 +10,8 @@ function Toggle({ on, label, onClick }: { on: boolean; label: string; onClick: (
       <span className="text-xs font-mono text-muted-foreground">{label}</span>
       <button
         aria-label={label}
+        role="switch"
+        aria-checked={on}
         onClick={onClick}
         className={`w-8 h-4 rounded-full transition-colors relative ${on ? 'bg-primary' : 'bg-muted/50'}`}
       >
@@ -117,7 +119,7 @@ export function AgentBrainSettings() {
             <Zap className="w-3 h-3 text-emerald-400" />
             Cached ({(microStats.weightBytes / 1024).toFixed(1)} KB • 0 MB download)
           </span>
-          <span>{microStats.webgpuAccelerated ? 'WebGPU' : 'SIMD'} ready</span>
+          <span>{microStats.webgpuAccelerated ? 'WebGPU' : 'SIMD'} rules</span>
         </div>
       )}
       <Toggle
@@ -127,6 +129,7 @@ export function AgentBrainSettings() {
           const v = !browser;
           setBrowser(v);
           save(BRAIN_KEYS.browser, v ? '1' : '0');
+          if (v) void loadBrowserBrain();
         }}
       />
       {browser && (
@@ -137,11 +140,12 @@ export function AgentBrainSettings() {
               <div className="h-full bg-primary transition-all" style={{ width: `${Math.round(b.progress * 100)}%` }} />
             </div>
           )}
-          {supported && (b.state === 'idle' || b.state === 'failed') && (
+          {(b.state === 'idle' || b.state === 'failed' || b.state === 'unsupported') && (
             <button onClick={() => void loadBrowserBrain()} className="w-full mb-2 px-2 py-1 text-xs font-mono border border-border/50 rounded hover:bg-muted/40">
-              Prepare now
+              {b.state === 'unsupported' || b.state === 'failed' ? 'Retry browser AI' : 'Prepare now'}
             </button>
           )}
+          {b.state === 'unsupported' && <p className="text-[11px] text-muted-foreground mb-2">Enabling this preference does not enable your graphics chip. Check hardware acceleration in your browser and reopen it. Offline rules still work; website AI below is a separate, optional choice.</p>}
         </>
       )}
       <Toggle

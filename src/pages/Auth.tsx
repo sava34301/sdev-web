@@ -12,7 +12,7 @@ import { Label } from '@/components/ui/label';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { supabase } from '@/integrations/supabase/client';
 import { lovable } from '@/integrations/lovable';
-import { googleReturnUrl, usesSelfHostedGoogle } from '@/lib/google-sign-in';
+import { googleConfigurationError, googleReturnUrl, usesSelfHostedGoogle } from '@/lib/google-sign-in';
 import { useAuth } from '@/hooks/useAuth';
 import { hasInviteAccess, redeemInviteCode, verifyInviteAccess } from '@/lib/inviteCode';
 import { isLaunched } from '@/lib/launchGate';
@@ -217,6 +217,8 @@ export default function Auth() {
   const handleGoogleOAuth = async () => {
     setBusy(true);
     try {
+      const configurationError = googleConfigurationError(window.location.hostname, import.meta.env.VITE_SUPABASE_URL);
+      if (configurationError) throw new Error(configurationError);
       const redirect = googleReturnUrl(window.location.origin, next);
       if (usesSelfHostedGoogle(window.location.hostname, import.meta.env.VITE_SUPABASE_URL)) {
         // This deployment has its own configured GoTrue, not the Cloud broker.

@@ -1,5 +1,6 @@
 import { useState, useCallback, useRef, useEffect, useMemo, lazy, Suspense } from 'react';
 import { IDE_CONTEXT_EVENT, IDE_COMMAND_EVENT } from '@/lib/site-tools';
+import { unfinishedReading } from '@/lib/understander-status';
 import { SEO } from '@/components/SEO';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ResizablePanelGroup, ResizablePanel, ResizableHandle } from '@/components/ui/resizable';
@@ -307,6 +308,8 @@ export default function IDEPage() {
         ? "This file's #!sdev cortex header selects the sdev Cortex compiler"
         : activeDialectCtx
           ? 'Dialect programs always run on the v2 self-hosted compiler'
+          : activeCompiled
+            ? 'This classic file uses features compiled on the v2 self-hosted compiler'
           : `This file's #!sdev ${fileRuntimeHeader} header selects the runtime`;
   const activePlainBody = activeFile ? stripSignature(activeFile.content) : '';
   const activeBodySum = useMemo(() => (activePlainBody ? checksum(activePlainBody) : ''), [activePlainBody]);
@@ -1028,19 +1031,25 @@ export default function IDEPage() {
                     for (const n of definedNames(stripSignature(f.content))) projectNamesSet.add(n);
                   }
                   const projectNames = [...projectNamesSet];
+                  setIsRunning(true);
                   setStatusMsg('Understanding…');
-                  return await understandAsync(dialectSrc, { dialect: activeDialect, projectNames, fresh: reunderstand, target: wantsV2(writtenSrc) ? 'v2' : 'v1' });
+                  try {
+                    return await understandAsync(dialectSrc, { dialect: activeDialect, projectNames, fresh: reunderstand, target: wantsV2(writtenSrc) ? 'v2' : 'v1' });
+                  } catch {
+                    return { source: writtenSrc, notes: [], brainUsed: 'none' as const, unresolved: [1] };
+                  }
                 })();
 
-      const unresolvedReading = 'unresolved' in understood && Array.isArray(understood.unresolved) && understood.unresolved.length > 0;
+      const unresolvedReading = unfinishedReading(understood);
       const brainModule = await import('@/lang/agent/brain');
       const requestedOnline = brainModule.brainSettings().allowOnline || /!#agent\s*:\s*online/i.test(dialectSrc);
       const missingOnlineSession = !activeDialect && !noUnderstand && requestedOnline && unresolvedReading
         && !(await supabase.auth.getSession()).data.session;
-      const brainMissing = missingOnlineSession ||
+      const brainMissing = missingOnlineSession || (
         overrideSrc === undefined && !noUnderstand && !skipUnderstandForValid && saved === null
-          ? (await import('@/lang/agent/brain')).lastBrainMissing
-          : false;
+          ? brainModule.lastBrainMissing
+          : false
+      );
       if (brainMissing) {
         const { lastBrainNeedsSignIn } = await import('@/lang/agent/brain');
         if (lastBrainNeedsSignIn || missingOnlineSession) {
@@ -1066,6 +1075,19 @@ export default function IDEPage() {
             { id: 'sdev-brain' }
           );
         }
+      }
+
+      // Never cache or compile a reading that still contains unresolved intent.
+      // An unavailable AI is not a compiler failure and must not report success.
+      if (overrideSrc === undefined && !activeDialect && !noUnderstand && unresolvedReading) {
+        const m = await import('@/lang/diagnostics/messages');
+        const message = m.renderMessage('understander-incomplete', {}, { lang: m.chooseMessageLanguage({ preferred: siteLang }) });
+        setError(message);
+        setOutput([]);
+        setStatusMsg(message);
+        setBottomPanel('terminal');
+        setIsRunning(false);
+        return;
       }
 
       const recipeOpsCount = translationHasDiff(strippedSrc, understood.source)
@@ -2080,6 +2102,8 @@ export default function IDEPage() {
           settings={settings}
           onChange={setSettings}
           runMode={runMode}
+          effectiveRunMode={effectiveRunMode}
+          runModeNote={runModeNote}
           onSetRunMode={setRunMode}
         />
       )}
@@ -2112,7 +2136,7 @@ export default function IDEPage() {
             activeFile={activeFile}
             effectiveSource={effectiveActiveSource}
             currentCloudId={activeFile ? (cloudIds[activeFile.id] ?? activeFile.cloudId ?? null) : null}
-            runMode={effectiveRunMode}
+            runMode={runMode}
             runModeNote={runModeNote}
             onSetRunMode={setRunMode}
             isRunning={isRunning}

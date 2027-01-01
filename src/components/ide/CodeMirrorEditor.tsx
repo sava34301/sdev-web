@@ -435,6 +435,7 @@ export const CodeMirrorEditor = forwardRef<IdeEditorHandle, Props>(function Code
           indentWithTab,
         ]),
         compartments.theme.of(makeTheme(fontSize, fontFamily)),
+        EditorView.contentAttributes.of({ 'aria-label': 'Program source' }),
         compartments.wrap.of(wordWrap ? EditorView.lineWrapping : []),
         compartments.gutter.of(showLineNumbers ? [] : EditorView.theme({ '.cm-lineNumbers': { display: 'none' } })),
         compartments.tab.of([EditorState.tabSize.of(tabSize), indentUnit.of(' '.repeat(tabSize))]),

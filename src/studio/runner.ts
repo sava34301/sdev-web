@@ -151,6 +151,8 @@ export interface StudioRunResult {
   runtime: 'v1' | 'v2';
   /** Time-travel execution steps */
   chrono: ChronoStep[];
+  /** True when execution exceeded the time-travel recording limit. */
+  chronoTruncated?: boolean;
   /** Per-line inline Live Lens annotations (keyed by 1-based line number) */
   liveLens: Record<number, LiveLensEntry>;
   /** Ordered array of Live Lens entries */

@@ -491,7 +491,7 @@ export function IdeTitleBar({
           </Tooltip>
         )}
 
-        {/* 3-Way Runtime Engine Switcher */}
+        {/* Chosen default; the active-file runtime is explained separately. */}
         <div
           role="group"
           aria-label="Execution runtime"
@@ -505,6 +505,7 @@ export function IdeTitleBar({
                 <button
                   type="button"
                   data-testid={`ide-runtime-${rt.id}`}
+                  aria-pressed={runMode === rt.id}
                   onClick={() => onSetRunMode(rt.id)}
                   className={`px-2 h-full rounded text-[11px] font-mono transition-colors ${
                     runMode === rt.id
@@ -519,6 +520,7 @@ export function IdeTitleBar({
             </Tooltip>
           ))}
         </div>
+        {runModeNote && <span className="max-w-52 text-[10px] text-muted-foreground" title={runModeNote}>{runModeNote}</span>}
 
         <Button
           size="sm"

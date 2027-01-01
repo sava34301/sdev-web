@@ -90,7 +90,10 @@ async function createEngine(model: string): Promise<Engine> {
 
 /** Start (or reuse) the in-browser model. Resolves null when it cannot run here. */
 export function loadBrowserBrain(): Promise<Engine | null> {
-  if (enginePromise) return enginePromise;
+  if (enginePromise && status.state !== 'unsupported') return enginePromise;
+  // A browser can gain access to an adapter after its settings change.
+  // Do not permanently reuse a promise that resolved without an engine.
+  if (status.state === 'unsupported') enginePromise = null;
   if (!browserBrainSupported()) {
     set({ state: 'unsupported', text: 'This browser has no WebGPU, so the built-in AI cannot run here. Use Chrome or Edge (or a recent Safari), or configure a local model server.' });
     return Promise.resolve(null);

@@ -1,6 +1,6 @@
 import { Settings } from 'lucide-react';
 import type { IdeSettings, RunMode } from '@/ide/types';
-import { RUNTIMES } from '@/ide/runtimes';
+import { RUNTIMES, runtimeInfo } from '@/ide/runtimes';
 import { DEFAULT_SETTINGS } from '@/ide/themes';
 import { AgentBrainSettings } from './AgentBrainSettings';
 
@@ -8,6 +8,8 @@ interface Props {
   settings: IdeSettings;
   onChange: (s: IdeSettings) => void;
   runMode?: RunMode;
+  effectiveRunMode?: RunMode;
+  runModeNote?: string;
   onSetRunMode?: (mode: RunMode) => void;
 }
 
@@ -20,7 +22,7 @@ const THEMES = [
   { id: 'sunset',   label: 'Terracotta Espresso',  color: 'linear-gradient(135deg,#17110e,#e8742a)' },
 ];
 
-export function IdeSettingsPanel({ settings, onChange, runMode = 'interpreter', onSetRunMode }: Props) {
+export function IdeSettingsPanel({ settings, onChange, runMode = 'interpreter', effectiveRunMode = runMode, runModeNote, onSetRunMode }: Props) {
   const set = <K extends keyof IdeSettings>(key: K, val: IdeSettings[K]) =>
     onChange({ ...settings, [key]: val });
 
@@ -73,6 +75,8 @@ export function IdeSettingsPanel({ settings, onChange, runMode = 'interpreter', 
                 <button
                   key={rt.id}
                   type="button"
+                  aria-pressed={active}
+                  data-testid={`ide-default-runtime-${rt.id}`}
                   title={rt.desc}
                   onClick={() => {
                     onSetRunMode?.(rt.id);
@@ -90,6 +94,10 @@ export function IdeSettingsPanel({ settings, onChange, runMode = 'interpreter', 
           </div>
           <p className="text-[10px] text-muted-foreground/75 mt-1.5 leading-snug">
             Files starting with <code className="font-mono">#!sdev v2</code> or an active dialect automatically run on the self-hosted WebAssembly seed VM.
+          </p>
+          <p className="text-[11px] text-foreground mt-2" data-testid="ide-effective-runtime">
+            Active file: {runtimeInfo(effectiveRunMode).label}
+            {runModeNote && <span className="block text-muted-foreground mt-1">{runModeNote}</span>}
           </p>
         </div>
 

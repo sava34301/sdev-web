@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import { usesSelfHostedGoogle, googleReturnUrl } from '../src/lib/google-sign-in';
+import { usesSelfHostedGoogle, googleReturnUrl, googleConfigurationError } from '../src/lib/google-sign-in';
 import { wordsNeedReading, senseFile } from '../src/lang/agent/sense';
 import { understandAsync, emptyMemory, setMemoryStore } from '../src/lang/agent';
 import { MESSAGE_LANGS, renderMessage } from '../src/lang/diagnostics/messages';
 import { execute } from '../src/lang';
+import { unfinishedReading } from '../src/lib/understander-status';
+import { loadBrowserBrain, browserBrainStatus } from '../src/lang/agent/browser-brain';
 
 assert.equal(usesSelfHostedGoogle('sdev.codes', 'https://api.sdev.codes'), true);
 assert.equal(usesSelfHostedGoogle('www.sdev.codes', 'https://api.sdev.codes'), true);
@@ -11,6 +13,10 @@ assert.equal(usesSelfHostedGoogle('web.sdev.codes', 'https://api.sdev.codes'), f
 assert.equal(usesSelfHostedGoogle('sdev.codes', 'https://cloud.example.com'), false);
 assert.equal(usesSelfHostedGoogle('id-preview--example.lovable.app', 'https://api.sdev.codes'), false);
 assert.equal(usesSelfHostedGoogle('sdev.codes', 'https://api.sdev.codes.evil.example'), false);
+assert.ok(googleConfigurationError('sdev.codes', 'https://cloud.example.com'));
+assert.equal(googleConfigurationError('sdev.codes', 'https://api.sdev.codes'), null);
+assert.equal(googleConfigurationError('web.sdev.codes', 'https://cloud.example.com'), null);
+assert.ok(googleConfigurationError('www.sdev.codes', ''));
 assert.equal(googleReturnUrl('https://sdev.codes', '/ide'), 'https://sdev.codes/auth?next=%2Fide');
 assert.equal(googleReturnUrl('https://sdev.codes', '//evil.example'), 'https://sdev.codes/auth?next=%2Faccount');
 assert.equal(googleReturnUrl('https://sdev.codes', '/\\evil.example'), 'https://sdev.codes/auth?next=%2Faccount');
@@ -36,6 +42,7 @@ for (const target of ['v1', 'v2'] as const) {
   assert.equal((await understandAsync(clean, { target, brain: 'none', fresh: true })).source, clean);
 }
 for (const lang of MESSAGE_LANGS) assert.ok(renderMessage('understander-sign-in', {}, { lang }).length > 40);
+for (const lang of MESSAGE_LANGS) assert.ok(renderMessage('understander-incomplete', {}, { lang }).length > 40);
 console.log('PASS No-Syntax translation on both targets and localized sign-in notice');
 
 // Unknown foreign prose may parse as an expression. That must neither freeze
@@ -43,6 +50,10 @@ console.log('PASS No-Syntax translation on both targets and localized sign-in no
 const prose = 'Направи поздрав за потребителя';
 const unresolved = await understandAsync(prose, { brain: 'none', fresh: true });
 assert.ok(unresolved.unresolved.length > 0);
+assert.equal(unfinishedReading(unresolved), true);
+assert.equal(unfinishedReading({ unresolved: [] }), false);
+assert.equal(unfinishedReading({}), false);
+console.log('PASS unfinished readings stop before compilation and successful caching');
 const fetchBefore = globalThis.fetch;
 let calls = 0;
 globalThis.fetch = async () => {
@@ -56,3 +67,20 @@ try {
   assert.deepEqual(execute(read.source, { agent: false }).output, ['Hello user']);
 } finally { globalThis.fetch = fetchBefore; }
 console.log('PASS unresolved foreign expressions do not beat meaningful AI output or get cached');
+
+// Retrying after a missing GPU must probe again, not reuse a null engine promise.
+const navBefore = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+const winBefore = Object.getOwnPropertyDescriptor(globalThis, 'window');
+let adapterProbes = 0;
+Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { gpu: { requestAdapter: async () => { adapterProbes++; return null; } } } });
+Object.defineProperty(globalThis, 'window', { configurable: true, value: {} });
+try {
+  assert.equal(await loadBrowserBrain(), null);
+  assert.equal(browserBrainStatus().state, 'unsupported');
+  assert.equal(await loadBrowserBrain(), null);
+  assert.equal(adapterProbes, 2);
+} finally {
+  if (navBefore) Object.defineProperty(globalThis, 'navigator', navBefore); else Reflect.deleteProperty(globalThis, 'navigator');
+  if (winBefore) Object.defineProperty(globalThis, 'window', winBefore); else Reflect.deleteProperty(globalThis, 'window');
+}
+console.log('PASS browser AI retry rechecks unavailable graphics hardware');

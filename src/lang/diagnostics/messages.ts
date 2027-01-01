@@ -26,6 +26,7 @@ export interface MessageDialect {
 
 export type MessageId =
   | 'understander-sign-in'
+  | 'understander-incomplete'
   | 'unknown-function'
   | 'wrong-arg-count'
   | 'missing-end'
@@ -65,6 +66,13 @@ type Templates = Record<MessageLang, string>;
  * spelled in the dialect (keywords and built-in functions alike).
  */
 const CATALOG: Record<MessageId, Templates> = {
+  'understander-incomplete': {
+    en: 'No-Syntax could not finish understanding this file. Your code was not run or saved as a successful translation. Check the AI connection in Settings, or simplify the unresolved instructions and try again.',
+    bg: 'No-Syntax не успя да разбере целия файл. Кодът не е изпълнен или запазен като успешен превод. Проверете AI връзката в Настройки или опростете неразбраните инструкции и опитайте отново.',
+    es: 'No-Syntax no pudo interpretar todo el archivo. El código no se ejecutó ni se guardó como traducción correcta. Revisa la conexión de IA en Ajustes o simplifica las instrucciones pendientes e inténtalo de nuevo.',
+    fr: 'No-Syntax n’a pas pu interpréter tout le fichier. Le code n’a été ni exécuté ni enregistré comme traduction réussie. Vérifiez la connexion IA dans les réglages ou simplifiez les instructions restantes et réessayez.',
+    de: 'No-Syntax konnte die Datei nicht vollständig verstehen. Der Code wurde weder ausgeführt noch als erfolgreiche Übersetzung gespeichert. Prüfen Sie die KI-Verbindung in den Einstellungen oder vereinfachen Sie die ungeklärten Anweisungen und versuchen Sie es erneut.',
+  },
   'understander-sign-in': {
     en: 'Sign in to use website AI for No-Syntax, or turn off website AI in Settings to use local understanding only.',
     bg: 'Влезте в профила си за уеб AI в No-Syntax или изключете уеб AI в Настройки, за да използвате само локалното разбиране.',

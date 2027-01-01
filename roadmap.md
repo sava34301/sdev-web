@@ -1,5 +1,9 @@
 # Roadmap
 
+- [ ] Restore Google sign-in on sdev.codes — live copy uses Cloud settings; owner's API tunnel returns Cloudflare 1033. Waits on tunnel restoration and self-hosted redeployment.
+- [x] Repair IDE engine feedback and unresolved No-Syntax execution — desktop/mobile checks and a real signed-in screenshot translation passed; interactive guessing-game execution remains untested.
+- [x] Make browser AI preparation explicit and retryable — switches, missing-GPU feedback and retry probes checked; full GPU model download/inference requires compatible hardware.
+
 - [x] Site-wide Spotlight with scenario scopes and editor commands
 - [x] Contextual AI assistant with safe code testing and session conversation history
 - [x] Interactive new-language showcase

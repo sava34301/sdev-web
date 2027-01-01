@@ -102,6 +102,8 @@ The separate `sdev.codes` / `www.sdev.codes` deployment uses direct Google OAuth
 
 The return is the public `/auth?next=…` page on the same origin, and navigation to the destination waits for an authenticated session. Ensure your already-configured GoTrue redirect allowlist accepts that public return page. Lovable-hosted domains, `web.sdev.codes` and previews retain managed Google OAuth unchanged. A self-hosted page still built against Lovable Cloud does not switch to the private server merely because of its hostname.
 
+The sign-in page now refuses the managed Google broker on `sdev.codes` when this API configuration is missing, instead of navigating to a nonexistent `/~oauth` page. Verify the deployed bundle uses the self-hosted public API settings, not just your local `.env`. A Cloudflare `1033` response from `api.sdev.codes` means its tunnel has no available connection; restore that tunnel before testing Google authorization. Publishing the Lovable-hosted site does not rebuild the separate self-hosted copy.
+
 Used by `supabase/functions/compile-firmware` to compile Arduino C++ sketches to AVR/RP2040 binaries.
 
 | Variable | Required | Description | Example |
