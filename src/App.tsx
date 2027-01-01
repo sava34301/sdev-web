@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Routes, Route } from "react-router-dom";
 import { appRouterForProtocol } from "@/lib/app-router";
 import { AuthProvider } from "@/contexts/AuthContext";
+import { SiteTools, SiteToolsProvider } from "@/components/site/SiteTools";
 import { DialectsProvider } from "@/contexts/DialectsContext";
 import { SitePreferencesProvider } from "@/contexts/SitePreferencesContext";
 const Index = lazy(() => import("./pages/Index"));
@@ -50,6 +51,7 @@ const App = () => (
         <TooltipProvider>
           <Sonner />
           <AppRouter>
+          <SiteToolsProvider>
         <Suspense fallback={<PageFallback />}>
           <Routes>
             {/* sdev has launched — the site is fully public */}
@@ -90,6 +92,8 @@ const App = () => (
           <Suspense fallback={null}>
             <CookieConsent />
           </Suspense>
+          <SiteTools />
+          </SiteToolsProvider>
         </AppRouter>
       </TooltipProvider>
     </DialectsProvider>

@@ -236,8 +236,16 @@ export async function callLocalFix(
 async function callOnline(req: BrainRequest): Promise<BrainReply | null> {
   try {
     const { supabase } = await import('@/integrations/supabase/client');
+    const { data: { session } } = await supabase.auth.getSession();
+    if (!session) {
+      lastBrainNeedsSignIn = true;
+      return null;
+    }
     const { data, error } = await supabase.functions.invoke('sdev-agent', { body: req });
-    if (error) return null;
+    if (error) {
+      if (error.context instanceof Response && error.context.status === 401) lastBrainNeedsSignIn = true;
+      return null;
+    }
     const reply = data as BrainReply;
     return typeof reply?.canonical === 'string' ? reply : null;
   } catch {
@@ -246,9 +254,15 @@ async function callOnline(req: BrainRequest): Promise<BrainReply | null> {
 }
 
 export let lastBrainMissing = false;
+export let lastBrainNeedsSignIn = false;
+
+export function resetBrainStatus(): void {
+  lastBrainMissing = false;
+  lastBrainNeedsSignIn = false;
+}
 
 export async function think(req: BrainRequest, mode: BrainMode, localUrl?: string): Promise<BrainOutcome> {
-  lastBrainMissing = false;
+  resetBrainStatus();
   if (mode === 'none') return { reply: null, used: 'none' };
   const cfg = brainSettings();
   const url = localUrl ?? cfg.localUrl;

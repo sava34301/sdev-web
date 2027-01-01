@@ -23,6 +23,7 @@ import type { IdeFile, RunMode, SidePanel, BottomPanel, IdeSettings } from '@/id
 import { RUNTIMES } from '@/ide/runtimes';
 import type { TranslationResult } from '@/hooks/useCodeTranslation';
 import { SdevMark } from '@/components/site/SdevMark';
+import { openSpotlight, openAssistant } from '@/lib/site-tools';
 import { openCookieSettings } from '@/lib/cookie-settings';
 
 interface IdeTitleBarProps {
@@ -70,6 +71,7 @@ interface IdeTitleBarProps {
   onSetBottomPanel: (panel: BottomPanel) => void;
   onOpenCanvas: () => void;
   onRunCode: () => void;
+  onRunNoSyntax: () => void;
   onRunWithoutUnderstanding: () => void;
   onOpenCommandPalette: () => void;
   onNavigateHome: () => void;
@@ -120,6 +122,7 @@ export function IdeTitleBar({
   onSetBottomPanel,
   onOpenCanvas,
   onRunCode,
+  onRunNoSyntax,
   onRunWithoutUnderstanding,
   onOpenCommandPalette,
   onNavigateHome,
@@ -151,14 +154,14 @@ export function IdeTitleBar({
   return (
     <header
       data-testid="ide-titlebar"
-      className="ide-titlebar relative z-20 flex items-center justify-between gap-2 px-2.5 h-10 flex-shrink-0 select-none"
+      className="ide-titlebar relative z-20 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1.5 px-2.5 py-1.5 flex-shrink-0 select-none 2xl:flex 2xl:justify-between 2xl:h-10 2xl:py-0"
     >
       {/* Left: Brand + Full Menu Bar */}
-      <div className="flex items-center gap-1.5 min-w-0">
+      <div className="flex items-center gap-1.5 min-w-0 2xl:shrink-0">
         <button
           type="button"
           onClick={onNavigateHome}
-          className="flex items-center gap-2 pl-1 pr-1.5 py-1 rounded hover:bg-muted/50 transition-colors"
+          className="flex shrink-0 items-center gap-2 pl-1 pr-1.5 py-1 rounded hover:bg-muted/50 transition-colors"
           title="Back to sdev home"
         >
           <SdevMark size={20} />
@@ -173,7 +176,7 @@ export function IdeTitleBar({
         <div className="hidden md:block w-px h-4 bg-border mx-0.5" />
 
         {/* Desktop Menus */}
-        <nav aria-label="IDE menu bar" className="hidden md:flex items-center gap-0.5">
+        <nav aria-label="IDE menu bar" className="flex min-w-0 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] [&>button]:shrink-0">
           {/* File */}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -426,7 +429,7 @@ export function IdeTitleBar({
         type="button"
         onClick={onOpenCommandPalette}
         data-testid="ide-command-trigger"
-        className="hidden xl:flex items-center justify-between gap-3 w-72 h-7 px-2.5 rounded-md border border-border bg-background/60 hover:bg-muted/40 hover:border-foreground/30 text-xs font-mono text-muted-foreground transition-colors"
+        className="hidden lg:flex min-w-0 items-center justify-between gap-3 w-64 2xl:w-auto 2xl:flex-1 2xl:max-w-72 h-7 px-2.5 rounded-md border border-border bg-background/60 hover:bg-muted/40 hover:border-foreground/30 text-xs font-mono text-muted-foreground transition-colors"
       >
         <span className="flex items-center gap-1.5 truncate">
           <Search className="w-3 h-3 shrink-0" />
@@ -436,11 +439,13 @@ export function IdeTitleBar({
       </button>
 
       {/* Right: Runtime, Language, Run, Export, Theme, Account */}
-      <div className="flex min-w-0 items-center gap-1.5 max-md:overflow-x-auto max-md:[scrollbar-width:none] max-md:[&::-webkit-scrollbar]:hidden">
+      <div role="toolbar" aria-label="Editor actions" className="col-span-2 flex min-w-0 flex-wrap items-center gap-1.5 2xl:shrink-0 2xl:flex-nowrap [&>*]:shrink-0">
+        <button aria-label="Search website from editor" onClick={openSpotlight} className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md hover:bg-muted"><Search className="h-3.5 w-3.5"/></button>
+        <button aria-label="Ask sdev from editor" onClick={()=>openAssistant()} className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md hover:bg-muted"><Sparkles className="h-3.5 w-3.5"/></button>
         {/* Spoken Language Selector */}
         <Tooltip>
           <TooltipTrigger asChild>
-            <div className="hidden sm:flex items-center gap-1 border border-border rounded-md px-1.5 h-7 bg-background/40">
+            <div className="flex items-center gap-1 border border-border rounded-md px-1.5 h-7 bg-background/40">
               <Languages className="w-3 h-3 text-muted-foreground flex-shrink-0" />
               <Select value={selectedLanguage} onValueChange={onSelectLanguage}>
                 <SelectTrigger className="h-5 w-[86px] border-0 bg-transparent text-[11px] p-0 focus:ring-0 font-mono text-muted-foreground">
@@ -491,7 +496,7 @@ export function IdeTitleBar({
           role="group"
           aria-label="Execution runtime"
           title={runModeNote}
-          className="hidden sm:flex items-center border border-border rounded-md overflow-hidden bg-background/50 h-7 p-0.5 gap-0.5"
+          className="flex items-center border border-border rounded-md overflow-hidden bg-background/50 h-7 p-0.5 gap-0.5"
         >
           {RUNTIMES.map((rt) => ({ id: rt.id, label: rt.short, tip: rt.tip }))
           .map((rt) => (
@@ -514,6 +519,18 @@ export function IdeTitleBar({
             </Tooltip>
           ))}
         </div>
+
+        <Button
+          size="sm"
+          variant="outline"
+          data-testid="ide-no-syntax-button"
+          onClick={onRunNoSyntax}
+          disabled={isRunning || isTranslating}
+          title="Read your intent, then run it — no need to select v1"
+          className="h-7 px-2 text-xs font-mono gap-1"
+        >
+          <Wand2 className="w-3 h-3" /> No-Syntax
+        </Button>
 
         {/* Electric Lime Split Run Button */}
         <div className="flex items-center">
@@ -664,7 +681,7 @@ export function IdeTitleBar({
                 size="sm"
                 onClick={onToggleBottom}
                 aria-label={bottomOpen ? 'Hide bottom dock' : 'Show bottom dock'}
-                className={`hidden md:inline-flex h-7 w-7 p-0 ${bottomOpen ? 'text-primary bg-primary/10' : 'text-muted-foreground hover:text-foreground'}`}
+                className={`inline-flex h-7 w-7 p-0 ${bottomOpen ? 'text-primary bg-primary/10' : 'text-muted-foreground hover:text-foreground'}`}
               >
                 <PanelBottom className="w-3.5 h-3.5" />
               </Button>

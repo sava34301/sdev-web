@@ -1,3 +1,5 @@
+import { toast } from 'sonner';
+import { Copy, Link2 } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Play, ExternalLink, Loader2, Palette, TerminalSquare, Globe, Star } from 'lucide-react';
@@ -93,12 +95,13 @@ export function ProgramCard({ p, index }: { p: ShowcaseProgram; index: number })
           <p className="border-t border-border px-3 py-1.5 font-mono text-[10px] text-muted-foreground">{res.ms.toFixed(1)} ms · {editionLabel(res.edition)}</p>
         </div>
       )}
-      <div className="mt-auto flex items-center gap-2 p-4">
+      <div className="mt-auto flex flex-wrap items-center gap-2 p-4">
         <button data-testid={`showcase-run-${p.id}`} onClick={run} className="btn-ink !h-9 !px-4">
           {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />} {res ? 'Run again' : 'Run'}
         </button>
         <button data-testid={`showcase-ide-${p.id}`} onClick={() => openInIde(p.code, p.title.replace(/\.sdev$/, ''), navigate)} className="btn-line !h-9 !px-4"><ExternalLink className="h-3.5 w-3.5" /> Open in IDE</button>
-        {p.href && <a href={p.href} className="ml-auto text-xs text-muted-foreground hover:text-foreground">Share page</a>}
+        <button aria-label={`Copy code for ${p.title}`} onClick={async()=>{try{await navigator.clipboard.writeText(p.code);toast.success('Code copied');}catch{toast.error('Could not copy code');}}} className="inline-flex h-9 items-center gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"><Copy className="h-3.5 w-3.5"/>Copy</button>
+        {p.href && <><Link to={p.href} className="text-xs text-muted-foreground hover:text-foreground">Share page</Link><button aria-label={`Copy link for ${p.title}`} onClick={async()=>{try{await navigator.clipboard.writeText(new URL(p.href!,window.location.origin).href);toast.success('Link copied');}catch{toast.error('Could not copy link');}}} className="p-2 text-muted-foreground"><Link2 className="h-3.5 w-3.5"/></button></>}
       </div>
     </article>
   );

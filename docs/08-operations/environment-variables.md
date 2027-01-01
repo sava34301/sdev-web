@@ -96,6 +96,12 @@ Own-provider understanding uses streamed Chat Completions by default, so a provi
 
 ## 4. Hardware Firmware Cloud Compiler
 
+### Self-hosted Google sign-in
+
+The separate `sdev.codes` / `www.sdev.codes` deployment uses direct Google OAuth only when built with `VITE_SUPABASE_URL=https://api.sdev.codes` and your existing public anon key. Rebuild and redeploy that frontend after pulling changes: Vite reads these public settings at build time. Google client credentials stay exclusively in the GoTrue server environment.
+
+The return is the public `/auth?next=…` page on the same origin, and navigation to the destination waits for an authenticated session. Ensure your already-configured GoTrue redirect allowlist accepts that public return page. Lovable-hosted domains, `web.sdev.codes` and previews retain managed Google OAuth unchanged. A self-hosted page still built against Lovable Cloud does not switch to the private server merely because of its hostname.
+
 Used by `supabase/functions/compile-firmware` to compile Arduino C++ sketches to AVR/RP2040 binaries.
 
 | Variable | Required | Description | Example |

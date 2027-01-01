@@ -3,9 +3,9 @@ import { Link, useNavigate } from 'react-router-dom';
 import { ArrowRight, ArrowUpRight, Copy, Download, BookOpen, Puzzle, Library, ExternalLink, Play, Loader2, Sparkles, Cpu } from 'lucide-react';
 import { toast } from 'sonner';
 import { SEO } from '@/components/SEO';
-import { SdevChatbot } from '@/components/SdevChatbot';
 import { SiteNav } from '@/components/site/SiteNav';
 import { SiteFooter } from '@/components/site/SiteFooter';
+import { NewLanguageFeatures } from '@/components/home/NewLanguageFeatures';
 import { HeroFrame } from '@/components/home/HeroFrame';
 import { LivePlayground } from '@/components/home/LivePlayground';
 import { PrismV2Showcase } from '@/components/home/PrismV2Showcase';
@@ -257,6 +257,8 @@ const Index = () => {
           </div>
         </Section>
 
+        <NewLanguageFeatures />
+
         <Section n="02" kicker={t('home.s02.kicker')} title={<>{t('home.s02.titleLead')} <span className="serif-i font-normal text-primary">{t('home.s02.titleAccent')}</span></>}>
           <div className="rv grid gap-px overflow-hidden rounded-2xl border border-border bg-border lg:grid-cols-12" data-testid="home-editions">
             <div className="bg-card p-4 sm:p-6 lg:col-span-5 flex flex-col gap-2">
@@ -430,7 +432,6 @@ const Index = () => {
       </main>
 
       <SiteFooter />
-      <SdevChatbot onInsertCode={(c) => openInIde(c, 'assistant', navigate)} />
     </div>
   );
 };

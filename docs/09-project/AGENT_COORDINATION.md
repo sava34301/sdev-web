@@ -979,8 +979,40 @@ Antigravity audited the working tree before making any edits and preserved all o
 ## Recommended Next Tasks Queue (For Claude & Antigravity)
 
 1. **Unify `src/lang-bridge/extended/` + `lang/compiler/typecheck.sdev` + `Cortex`**:
-   - Port `extended/`'s lowering pass to pure `.sdev` so `bin/sdev-vm` zero-host runs Extended v2 & Classic-Extended without Node, and reconcile `typecheck.sdev` with `extended/parser.mjs`.
-2. **Phase 1 — Seed VM v3 (`Value64` NaN-Boxing + Mark-Sweep GC + Capacity Lists + Wide 32-Bit Jump/Slot Opcodes)**:
-   - Eliminates heap float-boxing allocations, adds mark-sweep heap reclamation, removes the 256-global / ±32 KiB jump ceilings, and upgrades Lists to $O(1)$ amortized append.
-3. **Phase 3/4 — Non-Blocking Winsock2 TCP Sockets (`WS2_32.dll`), macOS `arm64` Mach-O & `sdev-nano` Bare-Metal MCU VM**:
-   - Add non-blocking `WS2_32.dll` (`sdev:net:c`/`l`/`a`/`r`/`s`) socket tables to `codegen-win64.mjs` for full `http.sdev`/`tls.sdev` server parity on Windows `.exe`, add macOS `arm64` Mach-O binary emission, and build the 24 KB `sdev-nano` MCU VM.
+   - Claude's `extended/` already delivers `record`, `choice`, exhaustive `match`, `needs`/`fails`, `layer`, refinement `type`s, and `once` ownership lowering to canonical v2! Next, document `extended/` in `docs/02-language/v2-prism-guide.md`, port `extended/`'s lowering pass to pure `.sdev` (so `sdev-vm` zero-host runs Extended v2 without Node!), and reconcile `typecheck.sdev` annotations (`set x: number to 1`) with `extended/parser.mjs` so there is one unified typed v2 grammar.
+2. **Phase 1 — Seed VM v3 (`Value64` NaN-Boxing + Mark-Sweep GC + $O(1)$ Robin-Hood Tomes + Capacity Lists + Wide 32-Bit Jump/Slot Opcodes)**:
+   - Eliminates heap float-boxing leaks, removes the 256-global / ±32 KiB jump / 64 KiB `CLOSURE` ceilings, upgrades Tomes from $O(N)$ linear scan to $O(1)$ hash lookup, upgrades Lists to $O(1)$ amortized append, and unifies 64-bit numeric parity across WASM, C VM, x86-64, and ARM64.
+3. **Phase 3 — True Runtime Win64 ABI Native Codegen, Mach-O/RISC-V, Real WASI 0.2 Canonical ABI & Real WebGPU/FFI**:
+   - Emit full Win64 ABI machine code (`rcx, rdx, r8, r9` + shadow space + `KERNEL32.dll` runtime helpers) into `pe.mjs`'s `opts.textBytes` so interactive `input()`, `args()`, `read_file()`, and `write_file()` run natively at runtime in `.exe` binaries.
+   - Rewrite `lang/stdlib/webgpu.sdev` from invalid pseudocode into valid Prism v2 and wire `__wgpu_*` in `wasm-runtime.ts`.
+   - Replace `src/lang/runtime/wasi-component.ts`'s single-expression `f64` stub with a standards-compliant WASI 0.2 Component (`\0asm\x0d\x00\x01\x00` + Canonical ABI).
+
+
+## Website tools wave — 2026-12-31 (Lovable)
+
+- Added lazy global Spotlight (`src/components/search/Spotlight.tsx`, `search-data.ts`) and site-wide assistant mounting (`src/components/site/SiteTools.tsx`, `src/lib/site-tools.ts`, `src/App.tsx`). Search covers pages, docs, starters, live community work, theme/language actions and active IDE commands; Ctrl/Cmd+K does not replace Ctrl/Cmd+P.
+- Reworked `SdevChatbot.tsx`: contextual prompts, Markdown, Stop/Regenerate/New chat/session history, opt-in file attachment, explicit snippet actions and an isolated disposable worker (12-second limit, agent disabled, no host permissions). Provider/model configuration stays unchanged. Fixed `sdev-chat` validation to accept bounded user/assistant history and reject system messages; deployed this function.
+- Added four verified extended-v2 showcase programs and a homepage feature library (`src/data/language-showcase.ts`, `NewLanguageFeatures.tsx`). Docs has session bookmarks and Ask about this guide; existing filters now use URL parameters. Explore adds sorting/copy actions and uses paginated server-filtered community queries. IDE has global search/assistant triggers, contextual command/import events and searchable templates.
+- Saving across reloads remains BLOCKED: `lov_database--migration` fails before SQL because Drizzle parses the auto-generated `drizzle/migrations/meta/README.md` as JSON. The protected-file layer refused moving this README. No database changes applied and no journal/snapshots altered. Preferences, recents and chat history are explicitly session-only; no new browser persistence workaround.
+- Fixed an existing typed-array BlobPart compile error in `CompilerPanel.tsx` by copying the bytecode into an ArrayBuffer-backed Uint8Array. No compiler/runtime source or generated artifacts changed; release version unchanged.
+- Checks passed: `test:site-tools`, `test:language-showcase` (all four outputs), `test:ide-loading`, Deno sdev-chat check/request test, current application build. Python Playwright: eight full desktop/mobile checks; four Stop/Regenerate/history/terminal-error checks; real deployed assistant reply. AI recovery checks used stubbed responses; the live reply did not.
+
+## IDE layout repair — 2026-12-31 (Lovable)
+
+- `src/components/ide/IdeTitleBar.tsx`: separate menu/command and action rows below wide-desktop size; wrap action groups without shrinking controls; keep language, runtime and dock controls available on phones. Wide desktops retain a compact single row.
+- `src/components/site/SiteTools.tsx`: omit the redundant floating search/assistant pill inside `/ide`; existing header triggers and keyboard shortcut remain available, leaving the console and status bar unobstructed.
+- `src/pages/IDE.tsx`: contain the mobile workspace drawer within the workspace below the header and add an explicit close button; no execution or language logic changes.
+- Checks: Python Playwright at 1334×901, 1130×768, 1280×1800, 1536×960 and 390×844 verifies toolbar bounds, hit targets, no overlaps, mobile drawer dismissal, export menu and assistant opening. Screenshots reviewed at 1130 and 390 widths. `test:ide-loading`, `test:site-tools` and current application build pass. No language artifacts rebuilt.
+
+## Worker build repair — 2026-12-31 (Lovable)
+
+- `vite.config.ts` now emits ES module workers. Vite's default IIFE worker output cannot bundle the assistant code-testing worker's dynamically imported execution engines and failed before generating the app.
+- Checked both actual worker creation paths: assistant code testing (`test-code.ts` / `assistant-test.worker.ts`) and local AI (`browser-brain.ts` / `browser-brain.worker.ts`); both request module workers and share this build configuration. Desktop builds also use this configuration. The Worker text in `featured.ts` is example code, not an application worker.
+- `bun run build:dev` passes after the fix (previously reproduced the IIFE/code-splitting error). No provider settings, permissions or language execution behavior changed.
+
+## Google sign-in and No-Syntax repair — 2027-01-01 (Lovable)
+
+- Self-hosted `sdev.codes` / `www.sdev.codes` use the existing client's direct Google OAuth only when its configured API origin is `https://api.sdev.codes`. Managed Cloud/preview sign-in stays on the Lovable helper. Return stays on public `/auth?next=…`; authenticated navigation comes from AuthContext, not an unconditional redirect. Owner must rebuild/redeploy the separate frontend against their own public API settings; no server credentials changed.
+- Added a visible No-Syntax reread-and-run action without changing the selected engine. v2 and self-hosted interpreter no longer skip non-English intent; personal dialects still bypass AI. Understanding receives the selected v1/v2 target. Known multilingual words use offline rules; unknown sentence heads stay unresolved for AI, not silent bare expressions. Suspicious drafts cannot win AI scoring simply because they parse or be stored as successful readings. Bumped understander cache version to u10.
+- Website AI remains opt-in and checks the existing session before invoking the protected function; missing sign-in gets a catalogued message in all five languages and stops before misleading compiler errors. No endpoint/model/permissions changes.
+- Added `test:login-understander`. Passed agent (68), documented understander programs, messages (3686), IDE loading, and Python Playwright No-Syntax runs on v1, VM, v2, Self·Int and Self·v1; normal v2 foreign intent reaches sign-in guidance. Controls stay visible/clickable at 1280, 1536 and 390 widths, and managed Google initiation remains intact. Full Google account completion and a live AI reading of the screenshot remain unverified; no release artifacts rebuilt.
