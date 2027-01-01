@@ -1,0 +1,13 @@
+<!doctype html><meta charset="utf-8"><title>sdev Christmas card</title><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=Geist+Mono:wght@400;500;600&family=JetBrains+Mono:wght@500;600&family=Instrument+Serif:ital@0;1&family=Caveat:wght@700&display=block"><link rel="stylesheet" href="kit.css">
+<style>#stage{width:1080px;height:1080px;background:radial-gradient(circle at 50% 42%,#0f8658,#064a30)}.mid{width:1080px}</style>
+<div id="stage"><div id="sn"></div><svg id="f" style="position:absolute;left:190px;top:110px;width:700px;height:700px;overflow:visible"></svg>
+<div class="abs mid" id="n" style="top:920px;font-size:44px;font-weight:700;color:#f7f6f2"></div><div class="abs big mid" id="g" style="top:850px;font-size:118px;line-height:1.25;color:#f7f6f2"></div>
+<div id="e" style="position:absolute;left:0;top:0;width:1080px;height:1080px"><svg viewBox="8 8 18 17" style="position:absolute;left:330px;top:872px;width:110px;height:110px"><path d="M21 10.5h-6.5a2.9 2.9 0 0 0 0 5.8h3a2.9 2.9 0 0 1 0 5.8H11" fill="none" stroke="#f7f6f2" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><rect x="20.6" y="19.4" width="3.4" height="3.4" rx=".7" fill="#c8ff29"/></svg><div class="abs big" style="left:470px;top:855px;font-size:125px;color:#f7f6f2">sdev</div></div></div>
+<script src="sdev-output.js"></script><script src="kit.js"></script><script>
+window.DUR=30;sketch($('f'),OUT.flake,5);$('n').innerHTML='This snowflake is 20 lines of sdev.';
+const G=['Весела Коледа','Merry Christmas','Feliz Navidad','メリークリスマス','Joyeux Noël','Frohe Weihnachten','Καλά Χριστούγεννα','메리 크리스마스','Buon Natale','Весела Коледа'];const T0=9.6,ST=1.6;
+for(let i=0;i<110;i++){const d=document.createElement('i');const s=5+rnd(i)*13;d.style.cssText=`position:absolute;width:${s}px;height:${s}px;border-radius:${s*.28}px;background:#f7f6f2`;$('sn').append(d)}
+window.render=t=>{[...$('sn').children].forEach((e,i)=>{e.style.left=rnd(i+9)*1080+Math.sin(t*.9+i)*26+'px';e.style.top=(t*(50+rnd(i+30)*95)+rnd(i+60)*1140)%1140-30+'px';e.style.opacity=(.25+rnd(i+2)*.6)*P(t,rnd(i+70)*5,1)*(1-P(t,29.3,.7))});
+ draw($('f'),P(t,.6,6.6));$('f').style.transform=`rotate(${t<7.2?0:io(P(t,7.2,20))*180}deg) scale(${1+.02*Math.sin(t*1.6)})`;fade($('n'),t,3.2,T0-.2,.5);
+ const k=Math.floor((t-T0)/ST),g=$('g');if(t>=T0&&k<G.length){html(g,G[k]);g.style.fontSize=G[k].length>14?'98px':'118px';const a=T0+k*ST;rise(g,G[k],t,a,.12,.35);g.style.opacity=1-P(t,a+ST-.18,.18)}else g.style.opacity=0;$('e').style.opacity=out(P(t,T0+ST*G.length+.2,.6))};start();
+</script>

@@ -41,7 +41,7 @@ export const BUILTIN_TYPES = {
   split: { t: 'list', of: TEXT }, keys: { t: 'list', of: TEXT }, values: { t: 'list', of: ANY },
   range: { t: 'list', of: NUM }, mklist: { t: 'list', of: ANY },
   // connections, for lang/stdlib/v2/http.sdev; a program knows one by its number
-  _fx_lanes: NUM, // for lang/stdlib/v2/vector.sdev
+  _fx_lanes: NUM, _lanes: NUM, _num: NUM, // for lang/stdlib/v2/vector.sdev and tensor.sdev
   // what lang/stdlib/v2/picture.sdev and window.sdev are made of (paint.sdev)
   ...Object.fromEntries(['new', 'clip', 'box', 'round_box', 'frame', 'disc', 'stroke', 'path', 'corners', 'put', 'colour_at', 'scaled', 'unpng', 'known_', 'size', 'holes', 'shade',
     'font', 'wide', 'fits', 'write', 'metric'].map((n) => [`_fx_pt_${n}`, NUM])),

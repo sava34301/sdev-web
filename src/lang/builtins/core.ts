@@ -13,6 +13,8 @@ import { registerHost } from './host';
 import { registerText } from './text';
 import { registerSql } from './sql';
 import { registerOce } from './oce';
+import { registerTensor } from './tensor';
+import { registerAutograd } from './autograd';
 import { registerStats } from './stats';
 import { registerFop, FopRegistry } from './fop';
 
@@ -33,6 +35,8 @@ export function createCoreBuiltins(output: OutputCallback, fopRegistry?: FopRegi
   registerText(builtins, output);
   registerSql(builtins);
   registerOce(builtins);
+  registerTensor(builtins);
+  registerAutograd(builtins);
   registerStats(builtins);
   registerFop(builtins, output, fopRegistry);
   return builtins;

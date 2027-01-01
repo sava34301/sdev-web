@@ -1,0 +1,830 @@
+#!sdev v2
+# =========================================================================
+# SDEV Standard Library: Strided N-D Tensor Engine (`lang/stdlib/v2/tensor.sdev`)
+# =========================================================================
+# Pure SDEV v2 strided N-dimensional tensor engine with zero-copy views
+# (`tensor_transpose`, `tensor_slice_axis`, contiguous `tensor_reshape`),
+# NumPy right-aligned broadcasting (`tensor_add`, `tensor_sub`, `tensor_mul`,
+# `tensor_div`), batched matrix multiplication (`tensor_matmul`), and 8-lane
+# SIMD hardware acceleration via `_lanes` (`BITS 11`).
+#
+# Runs identically on Seed VM (WASM), C VM, Linux x86-64/AArch64 native, and
+# zero-dependency Win64 PE32+ `.exe`. Classic (`forge`/`be`) and `!#ai` files
+# receive the exact same 33 `tensor_*` functions as `Float64Array`-backed
+# built-ins in `src/lang/builtins/tensor.ts` and `public/sdev-interpreter.py`.
+#
+# Representation:
+#   t = [shape, strides, offset, data, is_contig]
+#     t[0]: shape     — list of positive dimension lengths `[d0, d1, ...]`
+#     t[1]: strides   — list of element strides `[s0, s1, ...]`
+#     t[2]: offset    — starting index inside `data`
+#     t[3]: data      — backing `f64` list (shared across zero-copy views)
+#     t[4]: is_contig — `1` if row-major contiguous from `offset`, else `0`
+# =========================================================================
+
+to _t_f64 with v
+  set neg to fneg(v)
+  return fneg(neg)
+end
+
+to _t_copy_ints with xs
+  set n to length(xs)
+  set out to mklist(n)
+  set i to 0
+  while i < n
+    set out[i] to _num(xs[i])
+    set i to i + 1
+  end
+  return out
+end
+
+to _t_shape_size with shape
+  set nd to length(shape)
+  if nd < 1
+    throw "tensor shape cannot be empty"
+  end
+  set total to 1
+  set i to 0
+  while i < nd
+    set d to _num(shape[i])
+    if d < 1
+      throw "tensor dimensions must be positive"
+    end
+    set total to total * d
+    set i to i + 1
+  end
+  return total
+end
+
+to _t_row_strides with shape
+  set nd to length(shape)
+  set st to mklist(nd)
+  set acc to 1
+  set i to nd - 1
+  while i >= 0
+    set st[i] to acc
+    set acc to acc * _num(shape[i])
+    set i to i - 1
+  end
+  return st
+end
+
+to _t_check_contig with shape strides
+  set nd to length(shape)
+  set exp to 1
+  set i to nd - 1
+  while i >= 0
+    set d to _num(shape[i])
+    if d > 1
+      if _num(strides[i]) is not exp
+        return 0
+      end
+      set exp to exp * d
+    end
+    set i to i - 1
+  end
+  return 1
+end
+
+to _t_same_shape with sa sb
+  set na to length(sa)
+  if na is not length(sb)
+    return 0
+  end
+  set i to 0
+  while i < na
+    if _num(sa[i]) is not _num(sb[i])
+      return 0
+    end
+    set i to i + 1
+  end
+  return 1
+end
+
+to _t_lanes with what n dst dst_at a a_at b b_at k_box
+  set job to mklist(8)
+  set job[0] to _num(n)
+  set job[1] to dst
+  set job[2] to _num(dst_at)
+  set job[3] to a
+  set job[4] to _num(a_at)
+  set job[5] to b
+  set job[6] to _num(b_at)
+  set job[7] to k_box
+  if _lanes(_num(what), job) < 0
+    throw "tensor vector lane operation out of bounds"
+  end
+  return 0
+end
+
+to _t_phys_at with shape strides offset lin
+  set nd to length(shape)
+  set rem to _num(lin)
+  set phys to _num(offset)
+  set i to nd - 1
+  while i >= 0
+    set d to _num(shape[i])
+    set c to rem % d
+    set rem to rem / d
+    set phys to phys + c * _num(strides[i])
+    set i to i - 1
+  end
+  return phys
+end
+
+to _t_flat_idx with t coords
+  set shape to t[0]
+  set strides to t[1]
+  set nd to length(shape)
+  if length(coords) is not nd
+    throw "tensor index rank mismatch"
+  end
+  set phys to _num(t[2])
+  set i to 0
+  while i < nd
+    set d to _num(shape[i])
+    set c to _num(coords[i])
+    if c < 0
+      set c to c + d
+    end
+    if c < 0 or c >= d
+      throw "tensor index out of bounds"
+    end
+    set phys to phys + c * _num(strides[i])
+    set i to i + 1
+  end
+  return phys
+end
+
+# ---- Constructors ----------------------------------------------------------
+
+to tensor_create with data shape
+  set sh to _t_copy_ints(shape)
+  set total to _t_shape_size(sh)
+  if length(data) is not total
+    throw "tensor_create: data size does not match shape"
+  end
+  set buf to mklist(total)
+  set i to 0
+  while i < total
+    set buf[i] to _t_f64(data[i])
+    set i to i + 1
+  end
+  return [sh, _t_row_strides(sh), 0, buf, 1]
+end
+
+to _t_flatten_nested with node shape depth dst cursor
+  set nd to length(shape)
+  set d to _num(shape[_num(depth)])
+  if length(node) is not d
+    throw "tensor_from_nested: nested list shape mismatch"
+  end
+  set i to 0
+  if _num(depth) is nd - 1
+    while i < d
+      set idx to _num(cursor[0])
+      set dst[idx] to _t_f64(node[i])
+      set cursor[0] to idx + 1
+      set i to i + 1
+    end
+    return 0
+  end
+  while i < d
+    set _ to _t_flatten_nested(node[i], shape, _num(depth) + 1, dst, cursor)
+    set i to i + 1
+  end
+  return 0
+end
+
+to tensor_from_nested with nested shape
+  set sh to _t_copy_ints(shape)
+  set total to _t_shape_size(sh)
+  set buf to mklist(total)
+  set cursor to [0]
+  set _ to _t_flatten_nested(nested, sh, 0, buf, cursor)
+  return [sh, _t_row_strides(sh), 0, buf, 1]
+end
+
+to tensor_full with shape val
+  set sh to _t_copy_ints(shape)
+  set total to _t_shape_size(sh)
+  set buf to mklist(total)
+  set kbox to [_t_f64(val)]
+  set _ to _t_lanes(10, total, buf, 0, 0, 0, 0, 0, kbox)
+  return [sh, _t_row_strides(sh), 0, buf, 1]
+end
+
+to tensor_zeros with shape
+  return tensor_full(shape, 0.0)
+end
+
+to tensor_ones with shape
+  return tensor_full(shape, 1.0)
+end
+
+to tensor_arange with start stop step
+  set fstart to _t_f64(start)
+  set fstop to _t_f64(stop)
+  set fstep to _t_f64(step)
+  if fstep is 0.0
+    throw "tensor_arange: step cannot be zero"
+  end
+  set n to 0
+  set cur to fstart
+  if fstep > 0.0
+    while cur < fstop
+      set n to n + 1
+      set cur to fstart + i2f(n) * fstep
+    end
+  else
+    while cur > fstop
+      set n to n + 1
+      set cur to fstart + i2f(n) * fstep
+    end
+  end
+  if n < 1
+    throw "tensor_arange: empty range"
+  end
+  set buf to mklist(n)
+  set i to 0
+  while i < n
+    set buf[i] to fstart + i2f(i) * fstep
+    set i to i + 1
+  end
+  return [[n], [1], 0, buf, 1]
+end
+
+to tensor_eye with n
+  set m to _num(n)
+  if m < 1
+    throw "tensor_eye: n must be positive"
+  end
+  set t to tensor_zeros([m, m])
+  set buf to t[3]
+  set i to 0
+  while i < m
+    set buf[i * m + i] to 1.0
+    set i to i + 1
+  end
+  return t
+end
+
+# ---- Metadata & Element Access ---------------------------------------------
+
+to tensor_shape with t
+  return _t_copy_ints(t[0])
+end
+
+to tensor_strides with t
+  return _t_copy_ints(t[1])
+end
+
+to tensor_ndim with t
+  return length(t[0])
+end
+
+to tensor_size with t
+  return _t_shape_size(t[0])
+end
+
+to tensor_is_contiguous with t
+  return _num(t[4])
+end
+
+to tensor_get with t coords
+  set idx to _t_flat_idx(t, coords)
+  set buf to t[3]
+  return fneg(fneg(buf[idx]))
+end
+
+to tensor_set with t coords val
+  set idx to _t_flat_idx(t, coords)
+  set buf to t[3]
+  set buf[idx] to _t_f64(val)
+  return t
+end
+
+# ---- Zero-Copy Strided Views & Materialization -----------------------------
+
+to tensor_transpose with t
+  set sh to t[0]
+  set st to t[1]
+  set nd to length(sh)
+  set nsh to mklist(nd)
+  set nst to mklist(nd)
+  set i to 0
+  while i < nd
+    set nsh[i] to _num(sh[nd - 1 - i])
+    set nst[i] to _num(st[nd - 1 - i])
+    set i to i + 1
+  end
+  set contig to _t_check_contig(nsh, nst)
+  return [nsh, nst, _num(t[2]), t[3], contig]
+end
+
+to tensor_slice_axis with t axis start stop
+  set sh to t[0]
+  set st to t[1]
+  set nd to length(sh)
+  set ax to _num(axis)
+  if ax < 0
+    set ax to ax + nd
+  end
+  if ax < 0 or ax >= nd
+    throw "tensor_slice_axis: axis out of range"
+  end
+  set dim to _num(sh[ax])
+  set s0 to _num(start)
+  set s1 to _num(stop)
+  if s0 < 0
+    set s0 to s0 + dim
+  end
+  if s1 < 0
+    set s1 to s1 + dim
+  end
+  if s0 < 0 or s1 > dim or s0 >= s1
+    throw "tensor_slice_axis: invalid slice bounds"
+  end
+  set nsh to _t_copy_ints(sh)
+  set nst to _t_copy_ints(st)
+  set nsh[ax] to s1 - s0
+  set noff to _num(t[2]) + s0 * _num(st[ax])
+  set contig to _t_check_contig(nsh, nst)
+  return [nsh, nst, noff, t[3], contig]
+end
+
+to tensor_contiguous with t
+  set sh to _t_copy_ints(t[0])
+  set total to _t_shape_size(sh)
+  if _num(t[4]) is 1 and _num(t[2]) is 0 and length(t[3]) is total
+    return t
+  end
+  set out to mklist(total)
+  if _num(t[4]) is 1
+    set zero_box to [0.0]
+    set _ to _t_lanes(7, total, out, 0, t[3], _num(t[2]), 0, 0, zero_box)
+    return [sh, _t_row_strides(sh), 0, out, 1]
+  end
+  set st to t[1]
+  set off to _num(t[2])
+  set src to t[3]
+  set lin to 0
+  while lin < total
+    set p to _t_phys_at(sh, st, off, lin)
+    set out[lin] to fneg(fneg(src[p]))
+    set lin to lin + 1
+  end
+  return [sh, _t_row_strides(sh), 0, out, 1]
+end
+
+to tensor_reshape with t new_shape
+  set total to tensor_size(t)
+  set nd to length(new_shape)
+  if nd < 1
+    throw "tensor_reshape: shape cannot be empty"
+  end
+  set sh to mklist(nd)
+  set neg_at to 0 - 1
+  set known to 1
+  set i to 0
+  while i < nd
+    set d to _num(new_shape[i])
+    if d is 0 - 1
+      if neg_at >= 0
+        throw "tensor_reshape: at most one dimension can be -1"
+      end
+      set neg_at to i
+      set sh[i] to 1
+    else
+      if d < 1
+        throw "tensor_reshape: invalid dimension"
+      end
+      set sh[i] to d
+      set known to known * d
+    end
+    set i to i + 1
+  end
+  if neg_at >= 0
+    if total % known is not 0
+      throw "tensor_reshape: cannot infer dimension for size"
+    end
+    set sh[neg_at] to total / known
+    set known to total
+  end
+  if known is not total
+    throw "tensor_reshape: total size mismatch"
+  end
+  if _num(t[4]) is 1
+    return [sh, _t_row_strides(sh), _num(t[2]), t[3], 1]
+  end
+  set c to tensor_contiguous(t)
+  return [sh, _t_row_strides(sh), 0, c[3], 1]
+end
+
+# ---- Conversion & Formatting -----------------------------------------------
+
+to _t_build_list with shape strides src depth base_off
+  set nd to length(shape)
+  set d to _num(shape[_num(depth)])
+  set st to _num(strides[_num(depth)])
+  set out to mklist(d)
+  set i to 0
+  if _num(depth) is nd - 1
+    while i < d
+      set out[i] to fneg(fneg(src[_num(base_off) + i * st]))
+      set i to i + 1
+    end
+    return out
+  end
+  while i < d
+    set out[i] to _t_build_list(shape, strides, src, _num(depth) + 1, _num(base_off) + i * st)
+    set i to i + 1
+  end
+  return out
+end
+
+to tensor_to_list with t
+  return _t_build_list(t[0], t[1], t[3], 0, _num(t[2]))
+end
+
+to _t_fmt_rec with shape strides src depth base_off
+  set nd to length(shape)
+  set d to _num(shape[_num(depth)])
+  set st to _num(strides[_num(depth)])
+  set parts to mklist(d)
+  set i to 0
+  if _num(depth) is nd - 1
+    while i < d
+      set v to fneg(fneg(src[_num(base_off) + i * st]))
+      set parts[i] to str(v)
+      set i to i + 1
+    end
+    return "[" + join(parts, ", ") + "]"
+  end
+  while i < d
+    set parts[i] to _t_fmt_rec(shape, strides, src, _num(depth) + 1, _num(base_off) + i * st)
+    set i to i + 1
+  end
+  return "[" + join(parts, ", ") + "]"
+end
+
+to tensor_format with t
+  return _t_fmt_rec(t[0], t[1], t[3], 0, _num(t[2]))
+end
+
+# ---- Elementwise & Broadcast Arithmetic ------------------------------------
+
+to _t_binary_op with op a b
+  set sa to a[0]
+  set sb to b[0]
+  if _t_same_shape(sa, sb) is 1 and _num(a[4]) is 1 and _num(b[4]) is 1
+    set sh to _t_copy_ints(sa)
+    set total to _t_shape_size(sh)
+    set out to mklist(total)
+    set _ to _t_lanes(_num(op), total, out, 0, a[3], _num(a[2]), b[3], _num(b[2]), 0)
+    return [sh, _t_row_strides(sh), 0, out, 1]
+  end
+  set na to length(sa)
+  set nb to length(sb)
+  set nd to max(na, nb)
+  set sta to a[1]
+  set stb to b[1]
+  set osh to mklist(nd)
+  set bsta to mklist(nd)
+  set bstb to mklist(nd)
+  set i to 0
+  while i < nd
+    set da to 1
+    set sa_st to 0
+    if i >= nd - na
+      set da to _num(sa[i - (nd - na)])
+      set sa_st to _num(sta[i - (nd - na)])
+    end
+    set db to 1
+    set sb_st to 0
+    if i >= nd - nb
+      set db to _num(sb[i - (nd - nb)])
+      set sb_st to _num(stb[i - (nd - nb)])
+    end
+    if da is not db and da is not 1 and db is not 1
+      throw "tensor shapes cannot broadcast"
+    end
+    set osh[i] to max(da, db)
+    if da is 1
+      set bsta[i] to 0
+    else
+      set bsta[i] to sa_st
+    end
+    if db is 1
+      set bstb[i] to 0
+    else
+      set bstb[i] to sb_st
+    end
+    set i to i + 1
+  end
+  set total to _t_shape_size(osh)
+  set out to mklist(total)
+  set bufa to a[3]
+  set bufb to b[3]
+  set offa to _num(a[2])
+  set offb to _num(b[2])
+  set code to _num(op)
+  set lin to 0
+  while lin < total
+    set pa to _t_phys_at(osh, bsta, offa, lin)
+    set pb to _t_phys_at(osh, bstb, offb, lin)
+    set va to fneg(fneg(bufa[pa]))
+    set vb to fneg(fneg(bufb[pb]))
+    if code is 1
+      set out[lin] to va + vb
+    end
+    if code is 2
+      set out[lin] to va - vb
+    end
+    if code is 3
+      set out[lin] to va * vb
+    end
+    if code is 4
+      set out[lin] to va / vb
+    end
+    set lin to lin + 1
+  end
+  return [osh, _t_row_strides(osh), 0, out, 1]
+end
+
+to tensor_add with a b
+  return _t_binary_op(1, a, b)
+end
+
+to tensor_sub with a b
+  return _t_binary_op(2, a, b)
+end
+
+to tensor_mul with a b
+  return _t_binary_op(3, a, b)
+end
+
+to tensor_div with a b
+  return _t_binary_op(4, a, b)
+end
+
+to tensor_add_scalar with t k
+  set c to tensor_contiguous(t)
+  set sh to _t_copy_ints(c[0])
+  set total to _t_shape_size(sh)
+  set out to mklist(total)
+  set kbox to [_t_f64(k)]
+  set _ to _t_lanes(7, total, out, 0, c[3], _num(c[2]), 0, 0, kbox)
+  return [sh, _t_row_strides(sh), 0, out, 1]
+end
+
+to tensor_scale with t k
+  set c to tensor_contiguous(t)
+  set sh to _t_copy_ints(c[0])
+  set total to _t_shape_size(sh)
+  set out to mklist(total)
+  set kbox to [_t_f64(k)]
+  set _ to _t_lanes(8, total, out, 0, c[3], _num(c[2]), 0, 0, kbox)
+  return [sh, _t_row_strides(sh), 0, out, 1]
+end
+
+to tensor_relu with t
+  set c to tensor_contiguous(t)
+  set sh to _t_copy_ints(c[0])
+  set total to _t_shape_size(sh)
+  set out to mklist(total)
+  set src to c[3]
+  set off to _num(c[2])
+  set i to 0
+  while i < total
+    set v to fneg(fneg(src[off + i]))
+    if v > 0.0
+      set out[i] to v
+    else
+      set out[i] to 0.0
+    end
+    set i to i + 1
+  end
+  return [sh, _t_row_strides(sh), 0, out, 1]
+end
+
+# ---- Reductions & Linear Algebra (8-Lane Pairwise Exact) -------------------
+
+to tensor_sum with t
+  set c to tensor_contiguous(t)
+  set total to tensor_size(c)
+  set res to mklist(1)
+  set _ to _t_lanes(16, total, res, 0, c[3], _num(c[2]), 0, 0, 0)
+  return fneg(fneg(res[0]))
+end
+
+to tensor_mean with t
+  return tensor_sum(t) / i2f(tensor_size(t))
+end
+
+to tensor_min with t
+  set c to tensor_contiguous(t)
+  set total to tensor_size(c)
+  set res to mklist(1)
+  set _ to _t_lanes(18, total, res, 0, c[3], _num(c[2]), 0, 0, 0)
+  return fneg(fneg(res[0]))
+end
+
+to tensor_max with t
+  set c to tensor_contiguous(t)
+  set total to tensor_size(c)
+  set res to mklist(1)
+  set _ to _t_lanes(19, total, res, 0, c[3], _num(c[2]), 0, 0, 0)
+  return fneg(fneg(res[0]))
+end
+
+to tensor_dot with a b
+  if tensor_ndim(a) is not 1 or tensor_ndim(b) is not 1
+    throw "tensor_dot requires 1D tensors"
+  end
+  set n to tensor_size(a)
+  if n is not tensor_size(b)
+    throw "tensor_dot: length mismatch"
+  end
+  set ca to tensor_contiguous(a)
+  set cb to tensor_contiguous(b)
+  set res to mklist(1)
+  set _ to _t_lanes(17, n, res, 0, ca[3], _num(ca[2]), cb[3], _num(cb[2]), 0)
+  return fneg(fneg(res[0]))
+end
+
+to _t_matmul_2d with ca offa cbt offbt m k n dst dst_off
+  set r to 0
+  set cell to mklist(1)
+  while r < _num(m)
+    set row_a to _num(offa) + r * _num(k)
+    set c to 0
+    while c < _num(n)
+      set row_bt to _num(offbt) + c * _num(k)
+      set _ to _t_lanes(17, _num(k), cell, 0, ca, row_a, cbt, row_bt, 0)
+      set dst[_num(dst_off) + r * _num(n) + c] to fneg(fneg(cell[0]))
+      set c to c + 1
+    end
+    set r to r + 1
+  end
+  return 0
+end
+
+to tensor_matmul with a b
+  set na to tensor_ndim(a)
+  set nb to tensor_ndim(b)
+  if na is 1 and nb is 1
+    throw "tensor_matmul requires at least one 2D+ tensor; use tensor_dot for 1D"
+  end
+  if na is 1 and nb is 2
+    set k to _num(a[0][0])
+    if k is not _num(b[0][0])
+      throw "tensor_matmul: inner dimension mismatch"
+    end
+    set n to _num(b[0][1])
+    set a2 to tensor_reshape(a, [1, k])
+    set r2 to tensor_matmul(a2, b)
+    return tensor_reshape(r2, [n])
+  end
+  if na is 2 and nb is 1
+    set m to _num(a[0][0])
+    set k to _num(a[0][1])
+    if k is not _num(b[0][0])
+      throw "tensor_matmul: inner dimension mismatch"
+    end
+    set b2 to tensor_reshape(b, [k, 1])
+    set r2 to tensor_matmul(a, b2)
+    return tensor_reshape(r2, [m])
+  end
+  if na is 2 and nb is 2
+    set m to _num(a[0][0])
+    set k to _num(a[0][1])
+    if k is not _num(b[0][0])
+      throw "tensor_matmul: inner dimension mismatch"
+    end
+    set n to _num(b[0][1])
+    set ca to tensor_contiguous(a)
+    set cbt to tensor_contiguous(tensor_transpose(b))
+    set out to mklist(m * n)
+    set _ to _t_matmul_2d(ca[3], _num(ca[2]), cbt[3], _num(cbt[2]), m, k, n, out, 0)
+    return [[m, n], [n, 1], 0, out, 1]
+  end
+
+  # Batched N-D matmul: [..., M, K] @ [..., K, N] with NumPy batch broadcasting
+  set sq_a to 0
+  set sq_b to 0
+  set wa to a
+  set wb to b
+  if na is 1
+    set sq_a to 1
+    set wa to tensor_reshape(a, [1, _num(a[0][0])])
+    set na to 2
+  end
+  if nb is 1
+    set sq_b to 1
+    set wb to tensor_reshape(b, [_num(b[0][0]), 1])
+    set nb to 2
+  end
+  set sa to wa[0]
+  set sb to wb[0]
+  set m to _num(sa[na - 2])
+  set k to _num(sa[na - 1])
+  if k is not _num(sb[nb - 2])
+    throw "tensor_matmul: inner dimension mismatch"
+  end
+  set n to _num(sb[nb - 1])
+  set ba to na - 2
+  set bb to nb - 2
+  set bnd to max(ba, bb)
+  set bshape to mklist(bnd)
+  set bsta to mklist(bnd)
+  set bstb to mklist(bnd)
+  set ca_all to tensor_contiguous(wa)
+  set cb_all to tensor_contiguous(wb)
+  set sta_all to ca_all[1]
+  set stb_all to cb_all[1]
+  set batches to 1
+  set i to 0
+  while i < bnd
+    set da to 1
+    set sa_st to 0
+    if i >= bnd - ba
+      set da to _num(sa[i - (bnd - ba)])
+      set sa_st to _num(sta_all[i - (bnd - ba)])
+    end
+    set db to 1
+    set sb_st to 0
+    if i >= bnd - bb
+      set db to _num(sb[i - (bnd - bb)])
+      set sb_st to _num(stb_all[i - (bnd - bb)])
+    end
+    if da is not db and da is not 1 and db is not 1
+      throw "tensor_matmul: batch dimensions cannot broadcast"
+    end
+    set dmax to max(da, db)
+    set bshape[i] to dmax
+    set batches to batches * dmax
+    if da is 1
+      set bsta[i] to 0
+    else
+      set bsta[i] to sa_st
+    end
+    if db is 1
+      set bstb[i] to 0
+    else
+      set bstb[i] to sb_st
+    end
+    set i to i + 1
+  end
+
+  set out to mklist(batches * m * n)
+  set bt_buf to mklist(n * k)
+  set b_idx to 0
+  while b_idx < batches
+    set off_a to _t_phys_at(bshape, bsta, _num(ca_all[2]), b_idx)
+    set off_b to _t_phys_at(bshape, bstb, _num(cb_all[2]), b_idx)
+    # Transpose this batch's [K, N] slice into bt_buf [N, K]
+    set src_b to cb_all[3]
+    set r0 to 0
+    while r0 < k
+      set c0 to 0
+      while c0 < n
+        set bt_buf[c0 * k + r0] to fneg(fneg(src_b[off_b + r0 * n + c0]))
+        set c0 to c0 + 1
+      end
+      set r0 to r0 + 1
+    end
+    set _ to _t_matmul_2d(ca_all[3], off_a, bt_buf, 0, m, k, n, out, b_idx * m * n)
+    set b_idx to b_idx + 1
+  end
+
+  if sq_a is 1
+    set osh to mklist(bnd + 1)
+    set i to 0
+    while i < bnd
+      set osh[i] to _num(bshape[i])
+      set i to i + 1
+    end
+    set osh[bnd] to n
+    return [osh, _t_row_strides(osh), 0, out, 1]
+  end
+  if sq_b is 1
+    set osh to mklist(bnd + 1)
+    set i to 0
+    while i < bnd
+      set osh[i] to _num(bshape[i])
+      set i to i + 1
+    end
+    set osh[bnd] to m
+    return [osh, _t_row_strides(osh), 0, out, 1]
+  end
+  set osh to mklist(bnd + 2)
+  set i to 0
+  while i < bnd
+    set osh[i] to _num(bshape[i])
+    set i to i + 1
+  end
+  set osh[bnd] to m
+  set osh[bnd + 1] to n
+  return [osh, _t_row_strides(osh), 0, out, 1]
+end

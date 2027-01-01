@@ -60,7 +60,43 @@ speak(oce_describe(m, names))
 speak("Model size: " + str(floor_div(oce_mdl_bits(m), 8)) + " bytes")
 ```
 
-The discovered model takes only **60 bytes** and runs identically across the browser IDE, WebAssembly Seed VM, native Linux x86-64, and Python. See `examples/oce/canvas-ball-oce.sdev` and `examples/oce/gravity.sdev`.
+The discovered model takes only **60 bytes** and runs identically across the browser IDE, WebAssembly Seed VM, standalone Windows PE32+ (`.exe`), native Linux x86-64, and Python. See `examples/oce/canvas-ball-oce.sdev` and `examples/oce/gravity.sdev`.
+
+---
+
+### Scenario 3: OCE 2.0 — Causal Attribution (`oce_why`), Pearl Treatment Effect (`oce_counterfactual_delta`) & Noisy Sensor Tolerance (`oce_set_tolerance`)
+
+Real-world hardware sensors exhibit bounded measurement jitter (`±1`), and engineers need more than black-box predictions: they need to ask **why** a property is predicted to change (`oce_why`) and compute the **Individual Treatment Effect** ($Y_{t+k}(\text{do}(e.p = v)) - Y_{t+k}(\text{factual})$) of a proposed action (`oce_counterfactual_delta`):
+
+```sdev
+#!sdev v2
+use "lang/stdlib/v2/oce.sdev"
+
+set m to oce_create()
+set _ to oce_set_tolerance(m, 1)
+set names to ["supported", "pos_z", "vel_z", "density", "x", "vx", "mass", "near"]
+set _ to oce_medium(m, 3, 12)
+set table to oce_entity(m)
+set stone to oce_entity(m)
+set balloon to oce_entity(m)
+
+# Learn gravity + buoyancy from observations
+set w to [[0, 0, 0, 12, 0, 0, 0, 0], [1, 0, 0, 50, 0, 0, 10, 0], [0, 100, 0, 50, 0, 0, 10, 0], [0, 100, 0, 2, 0, 0, 10, 0]]
+set _ to oce_observe(m, w)
+set w[2] to [0, 100, 0 - 10, 50, 0, 0, 10, 0]
+set w[3] to [0, 100, 4, 2, 0, 0, 10, 0]
+set _ to oce_observe(m, w)
+# Sensor jitter of +1 on vel_z (-19 instead of -20) causes 0 spurious contradictions!
+set w[2] to [0, 90, 0 - 19, 50, 0, 0, 10, 0]
+set w[3] to [0, 104, 8, 2, 0, 0, 10, 0]
+set surprises to oce_observe(m, w)
+
+say "Jitter surprises (tol=1): " + str(surprises)
+say "Stone why: " + oce_why(m, stone, 2, names)
+say "Balloon why: " + oce_why(m, balloon, 2, names)
+say "Table why: " + oce_why(m, table, 2, names)
+say "ITE do(table.supported = 0) on pos_z (3 ticks): " + str(oce_counterfactual_delta(m, table, 0, 0, table, 1, 3))
+```
 
 ---
 
@@ -152,8 +188,11 @@ extension: `MUTATE_ADD` may add a second property (`source_b`), so one node can 
 | `oce_observe(m, rows)` | one tick: compare, repair, consolidate, predict next; returns surprises |
 | `oce_intervene(m, e, p, v)` | outside action do(e.p = v), never learned |
 | `oce_imagine(m, e, p, v, ticks)` / `oce_imagined(m, e, p)` | "what if" in a sandbox, reality untouched |
+| `oce_counterfactual_delta(m, e, p, v, target_e, target_p, ticks)` | Pearl Individual Treatment Effect $Y_{t+k}(\text{do}(e.p=v)) - Y_{t+k}(\text{factual})$ in Sandbox Slots 1–3 |
+| `oce_set_tolerance(m, tol)` / `oce_tolerance(m)` | set or read bounded `int16` sensor-jitter tolerance (stored at header byte `22`, default `0`) |
 | `oce_get(m, e, p)` / `oce_predicted(m, e, p)` | current and predicted values |
 | `oce_describe(m, names)` | the learned laws in words |
+| `oce_why(m, e, p, names)` | human-readable causal explanation for `(e, p)` (including `unless` overrides and inertia) |
 | `oce_mdl_bits(m)` | model size in bits (live nodes × 96) |
 | `oce_prune(m)` | free laws with confidence 0 |
 | `oce_ext_create/store/query/load` | facts kept outside the arena (EXT_QUERY_PTR) |
@@ -172,9 +211,11 @@ extension: `MUTATE_ADD` may add a second property (`source_b`), so one node can 
 - One condition per law and one level of exceptions.
 - It is a working learner for small rule-based worlds, not the paper's claimed nanosecond speeds; those were not measured.
 - Numbers follow SDEV v2 in every runtime: division of whole numbers drops the remainder toward zero.
-- The Python version does not read `!#ai` files yet; use classic syntax there.
+- In the IDE Time-Travel Debugger, clicking **OCE Laws** runs `discoverTraceLaws` over recorded numeric variable trajectories up to the active step, and **What if** supports both initial-value (`started as`) and mid-execution (`became @ step k`) interventions.
 
-Tests: `node bin/sdevhost.mjs scripts/test-oce.sdev` (35 checks: memory layout, learning gravity,
-buoyancy, a hidden magnetic property, counterfactuals, motifs, sequences, Rule 110).
-`bun scripts/test-oce-parity.ts` runs the same checks on the SDEV virtual machine, a native Linux
-build, the website's classic runtime and the Python version, and requires identical output.
+Tests: `node bin/sdevhost.mjs scripts/test-oce.sdev` (41 checks: memory layout, learning gravity,
+buoyancy, a hidden magnetic property, counterfactuals, `oce_why` causal attribution,
+`oce_counterfactual_delta` treatment effects, noisy sensor tolerance, motifs, sequences, Rule 110).
+`npm run test:oce-parity` runs the same checks on the SDEV virtual machine, a standalone Windows
+PE32+ (`.exe`) native build (or Linux ELF build), the website's classic and `!#ai` runtimes, and
+the Python interpreter, requiring byte-for-byte identical output.

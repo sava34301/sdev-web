@@ -1,0 +1,600 @@
+#!sdev v2
+# =========================================================================
+# SDEV Standard Library: Reverse-Mode Autograd & Optimizers
+# (`lang/stdlib/v2/autograd.sdev`)
+# =========================================================================
+# Reverse-mode automatic differentiation tape + SGD & Adam optimizers built
+# on `lang/stdlib/v2/tensor.sdev` (`BITS 11` 8-lane SIMD tensors).
+#
+# Supports NumPy broadcast gradient un-reduction (`ag_add`, `ag_sub`, `ag_mul`),
+# 2-D SIMD matrix-multiply backprop (`ag_matmul`), activations (`ag_relu`,
+# `ag_sigmoid`, `ag_tanh`), losses (`ag_sum`, `ag_mean`, `ag_mse`,
+# `ag_softmax_ce`), and stateful `ag_sgd_step` / `ag_adam_step` optimizers.
+#
+# Runs identically on Seed VM (WASM), C VM, Linux x86-64/AArch64 native, and
+# zero-dependency Win64 PE32+ `.exe`. Classic (`forge`/`be`) and `!#ai` files
+# receive the exact same 22 `ag_*` functions as `Float64Array`-backed built-ins
+# in `src/lang/builtins/autograd.ts` and `public/sdev-interpreter.py`.
+#
+# Node representation:
+#   node = [val_tensor, grad_tensor, requires_grad, node_id]
+# Tape entry representation:
+#   entry = [op_code, out_node, a_node, b_node, scalar_k, aux_cache]
+#   op_codes:
+#     1: add   2: sub   3: mul   4: scale   5: matmul
+#     6: relu  7: sigmoid  8: tanh  9: sum  10: mean  11: mse  12: softmax_ce
+# =========================================================================
+
+use "lang/stdlib/v2/tensor.sdev"
+
+set _AG_STATE to [mklist(64), 0, 64, 0]
+
+to ag_reset
+  set _AG_STATE[1] to 0
+  return 0
+end
+
+to _ag_next_id
+  set id to _num(_AG_STATE[3])
+  set _AG_STATE[3] to id + 1
+  return id
+end
+
+to _ag_push_tape with op out_n a_n b_n k_val aux
+  set len to _num(_AG_STATE[1])
+  set cap to _num(_AG_STATE[2])
+  set buf to _AG_STATE[0]
+  if len >= cap
+    set ncap to cap * 2
+    set nbuf to mklist(ncap)
+    set i to 0
+    while i < len
+      set nbuf[i] to buf[i]
+      set i to i + 1
+    end
+    set _AG_STATE[0] to nbuf
+    set _AG_STATE[2] to ncap
+    set buf to nbuf
+  end
+  set buf[len] to [_num(op), out_n, a_n, b_n, _t_f64(k_val), aux]
+  set _AG_STATE[1] to len + 1
+  return 0
+end
+
+to _ag_make_node with val_t req_grad
+  set c to tensor_contiguous(val_t)
+  set g to tensor_zeros(tensor_shape(c))
+  return [c, g, _num(req_grad), _ag_next_id()]
+end
+
+to ag_param with t
+  set c to tensor_contiguous(t)
+  # Clone buffer so mutating parameters during optimizer steps never mutates caller literal lists
+  set sh to tensor_shape(c)
+  set n to tensor_size(c)
+  set cp to mklist(n)
+  set zbox to [0.0]
+  set _ to _t_lanes(7, n, cp, 0, c[3], _num(c[2]), 0, 0, zbox)
+  set val_t to [sh, _t_row_strides(sh), 0, cp, 1]
+  return [val_t, tensor_zeros(sh), 1, _ag_next_id()]
+end
+
+to ag_const with t
+  return _ag_make_node(t, 0)
+end
+
+to ag_value with node
+  return node[0]
+end
+
+to ag_grad with node
+  return node[1]
+end
+
+to _ag_zero_one with node
+  set g to node[1]
+  set n to tensor_size(g)
+  set zbox to [0.0]
+  set _ to _t_lanes(10, n, g[3], _num(g[2]), 0, 0, 0, 0, zbox)
+  return 0
+end
+
+to ag_zero_grad with params
+  set n to length(params)
+  set i to 0
+  while i < n
+    set _ to _ag_zero_one(params[i])
+    set i to i + 1
+  end
+  return n
+end
+
+# Accumulate `delta_t` into `node[1]`, un-reducing any broadcasted axes to `node`'s shape
+to _ag_acc_grad with node delta_t
+  if _num(node[2]) is 0
+    return 0
+  end
+  set g to node[1]
+  set tsh to g[0]
+  set dc to tensor_contiguous(delta_t)
+  set dsh to dc[0]
+  if _t_same_shape(tsh, dsh) is 1
+    set n to tensor_size(g)
+    set _ to _t_lanes(1, n, g[3], _num(g[2]), g[3], _num(g[2]), dc[3], _num(dc[2]), 0)
+    return 0
+  end
+  # Broadcast un-reduction: map each linear index of `dc` to right-aligned coordinates in `tsh`
+  set nd_d to length(dsh)
+  set nd_t to length(tsh)
+  set t_st to g[1]
+  set gbuf to g[3]
+  set goff to _num(g[2])
+  set dbuf to dc[3]
+  set doff to _num(dc[2])
+  set total_d to tensor_size(dc)
+  set pad to nd_d - nd_t
+  set lin to 0
+  while lin < total_d
+    set rem to lin
+    set t_idx to goff
+    set ax to nd_d - 1
+    while ax >= 0
+      set dd to _num(dsh[ax])
+      set coord to rem % dd
+      set rem to rem / dd
+      set tax to ax - pad
+      if tax >= 0
+        if _num(tsh[tax]) > 1
+          set t_idx to t_idx + coord * _num(t_st[tax])
+        end
+      end
+      set ax to ax - 1
+    end
+    set gbuf[t_idx] to fneg(fneg(gbuf[t_idx])) + fneg(fneg(dbuf[doff + lin]))
+    set lin to lin + 1
+  end
+  return 0
+end
+
+# ---- Differentiable Forward Operations -------------------------------------
+
+to ag_add with a b
+  set req to 0
+  if _num(a[2]) is 1 or _num(b[2]) is 1
+    set req to 1
+  end
+  set out_n to _ag_make_node(tensor_add(a[0], b[0]), req)
+  if req is 1
+    set _ to _ag_push_tape(1, out_n, a, b, 0.0, 0)
+  end
+  return out_n
+end
+
+to ag_sub with a b
+  set req to 0
+  if _num(a[2]) is 1 or _num(b[2]) is 1
+    set req to 1
+  end
+  set out_n to _ag_make_node(tensor_sub(a[0], b[0]), req)
+  if req is 1
+    set _ to _ag_push_tape(2, out_n, a, b, 0.0, 0)
+  end
+  return out_n
+end
+
+to ag_mul with a b
+  set req to 0
+  if _num(a[2]) is 1 or _num(b[2]) is 1
+    set req to 1
+  end
+  set out_n to _ag_make_node(tensor_mul(a[0], b[0]), req)
+  if req is 1
+    set _ to _ag_push_tape(3, out_n, a, b, 0.0, 0)
+  end
+  return out_n
+end
+
+to ag_scale with a k
+  set fk to _t_f64(k)
+  set req to _num(a[2])
+  set out_n to _ag_make_node(tensor_scale(a[0], fk), req)
+  if req is 1
+    set _ to _ag_push_tape(4, out_n, a, 0, fk, 0)
+  end
+  return out_n
+end
+
+to ag_matmul with a b
+  if tensor_ndim(a[0]) is not 2 or tensor_ndim(b[0]) is not 2
+    throw "ag_matmul requires 2D tensors"
+  end
+  set req to 0
+  if _num(a[2]) is 1 or _num(b[2]) is 1
+    set req to 1
+  end
+  set out_n to _ag_make_node(tensor_matmul(a[0], b[0]), req)
+  if req is 1
+    set _ to _ag_push_tape(5, out_n, a, b, 0.0, 0)
+  end
+  return out_n
+end
+
+to ag_relu with a
+  set req to _num(a[2])
+  set out_n to _ag_make_node(tensor_relu(a[0]), req)
+  if req is 1
+    set _ to _ag_push_tape(6, out_n, a, 0, 0.0, 0)
+  end
+  return out_n
+end
+
+to ag_sigmoid with a
+  set c to tensor_contiguous(a[0])
+  set sh to tensor_shape(c)
+  set n to tensor_size(c)
+  set src to c[3]
+  set off to _num(c[2])
+  set out to mklist(n)
+  set i to 0
+  while i < n
+    set x to fneg(fneg(src[off + i]))
+    set out[i] to 1.0 / (1.0 + fexp(0.0 - x))
+    set i to i + 1
+  end
+  set req to _num(a[2])
+  set out_n to _ag_make_node([sh, _t_row_strides(sh), 0, out, 1], req)
+  if req is 1
+    set _ to _ag_push_tape(7, out_n, a, 0, 0.0, 0)
+  end
+  return out_n
+end
+
+to ag_tanh with a
+  set c to tensor_contiguous(a[0])
+  set sh to tensor_shape(c)
+  set n to tensor_size(c)
+  set src to c[3]
+  set off to _num(c[2])
+  set out to mklist(n)
+  set i to 0
+  while i < n
+    set x to fneg(fneg(src[off + i]))
+    if x >= 0.0
+      set e to fexp(0.0 - 2.0 * x)
+      set out[i] to (1.0 - e) / (1.0 + e)
+    else
+      set e to fexp(2.0 * x)
+      set out[i] to (e - 1.0) / (e + 1.0)
+    end
+    set i to i + 1
+  end
+  set req to _num(a[2])
+  set out_n to _ag_make_node([sh, _t_row_strides(sh), 0, out, 1], req)
+  if req is 1
+    set _ to _ag_push_tape(8, out_n, a, 0, 0.0, 0)
+  end
+  return out_n
+end
+
+to ag_sum with a
+  set req to _num(a[2])
+  set s to tensor_sum(a[0])
+  set out_n to _ag_make_node([[1], [1], 0, [s], 1], req)
+  if req is 1
+    set _ to _ag_push_tape(9, out_n, a, 0, 0.0, 0)
+  end
+  return out_n
+end
+
+to ag_mean with a
+  set req to _num(a[2])
+  set m to tensor_mean(a[0])
+  set out_n to _ag_make_node([[1], [1], 0, [m], 1], req)
+  if req is 1
+    set _ to _ag_push_tape(10, out_n, a, 0, 0.0, 0)
+  end
+  return out_n
+end
+
+to ag_mse with pred target
+  set diff to tensor_sub(pred[0], target[0])
+  set sq to tensor_mul(diff, diff)
+  set loss_val to tensor_mean(sq)
+  set req to 0
+  if _num(pred[2]) is 1 or _num(target[2]) is 1
+    set req to 1
+  end
+  set out_n to _ag_make_node([[1], [1], 0, [loss_val], 1], req)
+  if req is 1
+    set _ to _ag_push_tape(11, out_n, pred, target, 0.0, diff)
+  end
+  return out_n
+end
+
+to ag_softmax_ce with logits target_ids
+  set lt to tensor_contiguous(logits[0])
+  if tensor_ndim(lt) is not 2
+    throw "ag_softmax_ce requires 2D [rows, vocab] logits"
+  end
+  set sh to lt[0]
+  set rows to _num(sh[0])
+  set vocab to _num(sh[1])
+  if length(target_ids) is not rows
+    throw "ag_softmax_ce: target_ids length mismatch"
+  end
+  set lbuf to lt[3]
+  set loff to _num(lt[2])
+  set probs to mklist(rows * vocab)
+  set total_nll to 0.0
+  set r to 0
+  while r < rows
+    set base to r * vocab
+    set mx to fneg(fneg(lbuf[loff + base]))
+    set c to 1
+    while c < vocab
+      set v to fneg(fneg(lbuf[loff + base + c]))
+      if v > mx
+        set mx to v
+      end
+      set c to c + 1
+    end
+    set s to 0.0
+    set c to 0
+    while c < vocab
+      set e to fexp(fneg(fneg(lbuf[loff + base + c])) - mx)
+      set probs[base + c] to e
+      set s to s + e
+      set c to c + 1
+    end
+    set c to 0
+    while c < vocab
+      set probs[base + c] to fneg(fneg(probs[base + c])) / s
+      set c to c + 1
+    end
+    set tgt to _num(target_ids[r])
+    if tgt < 0 or tgt >= vocab
+      throw "ag_softmax_ce: target class out of range"
+    end
+    set total_nll to total_nll - flog(fneg(fneg(probs[base + tgt])) + 0.000000000001)
+    set r to r + 1
+  end
+  set req to _num(logits[2])
+  set out_n to _ag_make_node([[1], [1], 0, [total_nll / i2f(rows)], 1], req)
+  if req is 1
+    set _ to _ag_push_tape(12, out_n, logits, 0, 0.0, [probs, target_ids, rows, vocab])
+  end
+  return out_n
+end
+
+# ---- Reverse-Mode Backward Pass --------------------------------------------
+
+to ag_backward with loss_node
+  set lg to loss_node[1]
+  set ln to tensor_size(lg)
+  set obox to [1.0]
+  set _ to _t_lanes(10, ln, lg[3], _num(lg[2]), 0, 0, 0, 0, obox)
+
+  set buf to _AG_STATE[0]
+  set k to _num(_AG_STATE[1]) - 1
+  while k >= 0
+    set e to buf[k]
+    set op to _num(e[0])
+    set out_n to e[1]
+    set a_n to e[2]
+    set b_n to e[3]
+    set d_out to out_n[1]
+
+    if op is 1
+      # add
+      set _ to _ag_acc_grad(a_n, d_out)
+      set _ to _ag_acc_grad(b_n, d_out)
+    end
+    if op is 2
+      # sub
+      set _ to _ag_acc_grad(a_n, d_out)
+      if _num(b_n[2]) is 1
+        set _ to _ag_acc_grad(b_n, tensor_scale(d_out, 0.0 - 1.0))
+      end
+    end
+    if op is 3
+      # mul
+      if _num(a_n[2]) is 1
+        set _ to _ag_acc_grad(a_n, tensor_mul(d_out, b_n[0]))
+      end
+      if _num(b_n[2]) is 1
+        set _ to _ag_acc_grad(b_n, tensor_mul(d_out, a_n[0]))
+      end
+    end
+    if op is 4
+      # scale
+      set fk to fneg(fneg(e[4]))
+      set _ to _ag_acc_grad(a_n, tensor_scale(d_out, fk))
+    end
+    if op is 5
+      # matmul: dA = dOut @ B^T, dB = A^T @ dOut
+      if _num(a_n[2]) is 1
+        set _ to _ag_acc_grad(a_n, tensor_matmul(d_out, tensor_transpose(b_n[0])))
+      end
+      if _num(b_n[2]) is 1
+        set _ to _ag_acc_grad(b_n, tensor_matmul(tensor_transpose(a_n[0]), d_out))
+      end
+    end
+    if op is 6
+      # relu
+      set av to a_n[0]
+      set n to tensor_size(av)
+      set abuf to av[3]
+      set aoff to _num(av[2])
+      set dbuf to d_out[3]
+      set doff to _num(d_out[2])
+      set g_tmp to mklist(n)
+      set i to 0
+      while i < n
+        if fneg(fneg(abuf[aoff + i])) > 0.0
+          set g_tmp[i] to fneg(fneg(dbuf[doff + i]))
+        else
+          set g_tmp[i] to 0.0
+        end
+        set i to i + 1
+      end
+      set sh to tensor_shape(av)
+      set _ to _ag_acc_grad(a_n, [sh, _t_row_strides(sh), 0, g_tmp, 1])
+    end
+    if op is 7
+      # sigmoid: dOut * s * (1 - s)
+      set sv to out_n[0]
+      set n to tensor_size(sv)
+      set sbuf to sv[3]
+      set dbuf to d_out[3]
+      set g_tmp to mklist(n)
+      set i to 0
+      while i < n
+        set s to fneg(fneg(sbuf[i]))
+        set g_tmp[i] to fneg(fneg(dbuf[i])) * s * (1.0 - s)
+        set i to i + 1
+      end
+      set sh to tensor_shape(sv)
+      set _ to _ag_acc_grad(a_n, [sh, _t_row_strides(sh), 0, g_tmp, 1])
+    end
+    if op is 8
+      # tanh: dOut * (1 - t * t)
+      set tv to out_n[0]
+      set n to tensor_size(tv)
+      set tbuf to tv[3]
+      set dbuf to d_out[3]
+      set g_tmp to mklist(n)
+      set i to 0
+      while i < n
+        set t to fneg(fneg(tbuf[i]))
+        set g_tmp[i] to fneg(fneg(dbuf[i])) * (1.0 - t * t)
+        set i to i + 1
+      end
+      set sh to tensor_shape(tv)
+      set _ to _ag_acc_grad(a_n, [sh, _t_row_strides(sh), 0, g_tmp, 1])
+    end
+    if op is 9
+      # sum
+      set g0 to fneg(fneg(d_out[3][0]))
+      set _ to _ag_acc_grad(a_n, tensor_full(tensor_shape(a_n[0]), g0))
+    end
+    if op is 10
+      # mean
+      set g0 to fneg(fneg(d_out[3][0])) / i2f(tensor_size(a_n[0]))
+      set _ to _ag_acc_grad(a_n, tensor_full(tensor_shape(a_n[0]), g0))
+    end
+    if op is 11
+      # mse
+      set diff to e[5]
+      set sc to (2.0 / i2f(tensor_size(diff))) * fneg(fneg(d_out[3][0]))
+      if _num(a_n[2]) is 1
+        set _ to _ag_acc_grad(a_n, tensor_scale(diff, sc))
+      end
+      if _num(b_n[2]) is 1
+        set _ to _ag_acc_grad(b_n, tensor_scale(diff, 0.0 - sc))
+      end
+    end
+    if op is 12
+      # softmax_ce
+      set aux to e[5]
+      set probs to aux[0]
+      set tgts to aux[1]
+      set rows to _num(aux[2])
+      set vocab to _num(aux[3])
+      set sc to fneg(fneg(d_out[3][0])) / i2f(rows)
+      set g_tmp to mklist(rows * vocab)
+      set r to 0
+      while r < rows
+        set base to r * vocab
+        set tgt to _num(tgts[r])
+        set c to 0
+        while c < vocab
+          set p to fneg(fneg(probs[base + c]))
+          if c is tgt
+            set p to p - 1.0
+          end
+          set g_tmp[base + c] to sc * p
+          set c to c + 1
+        end
+        set r to r + 1
+      end
+      set _ to _ag_acc_grad(a_n, [[rows, vocab], [vocab, 1], 0, g_tmp, 1])
+    end
+
+    set k to k - 1
+  end
+  return tensor_sum(loss_node[0])
+end
+
+# ---- Optimizers (SGD & Adam) -----------------------------------------------
+
+to ag_sgd_step with params lr
+  set flr to _t_f64(lr)
+  set neg_lr to [0.0 - flr]
+  set zbox to [0.0]
+  set np to length(params)
+  set i to 0
+  while i < np
+    set p to params[i]
+    set vt to p[0]
+    set gt to p[1]
+    set n to tensor_size(vt)
+    # p.val += (-lr) * p.grad  (`BITS 11` op 9: d = a + b * k!)
+    set _ to _t_lanes(9, n, vt[3], _num(vt[2]), vt[3], _num(vt[2]), gt[3], _num(gt[2]), neg_lr)
+    set _ to _t_lanes(10, n, gt[3], _num(gt[2]), 0, 0, 0, 0, zbox)
+    set i to i + 1
+  end
+  return np
+end
+
+to ag_adam_init with params
+  set np to length(params)
+  set ms to mklist(np)
+  set vs to mklist(np)
+  set i to 0
+  while i < np
+    set sh to tensor_shape(params[i][0])
+    set ms[i] to tensor_zeros(sh)
+    set vs[i] to tensor_zeros(sh)
+    set i to i + 1
+  end
+  return [0, ms, vs]
+end
+
+to ag_adam_step with opt params lr
+  set flr to _t_f64(lr)
+  set t to _num(opt[0]) + 1
+  set opt[0] to t
+  set ms to opt[1]
+  set vs to opt[2]
+  set bc1 to 1.0 - fpow(0.9, i2f(t))
+  set bc2 to 1.0 - fpow(0.999, i2f(t))
+  set np to length(params)
+  set i to 0
+  while i < np
+    set p to params[i]
+    set vt to p[0]
+    set gt to p[1]
+    set mt to ms[i]
+    set v2t to vs[i]
+    set vbuf to vt[3]
+    set gbuf to gt[3]
+    set mbuf to mt[3]
+    set v2buf to v2t[3]
+    set n to tensor_size(vt)
+    set j to 0
+    while j < n
+      set g to fneg(fneg(gbuf[j]))
+      set m_new to 0.9 * fneg(fneg(mbuf[j])) + 0.1 * g
+      set v_new to 0.999 * fneg(fneg(v2buf[j])) + 0.001 * g * g
+      set mbuf[j] to m_new
+      set v2buf[j] to v_new
+      set m_hat to m_new / bc1
+      set v_hat to v_new / bc2
+      set vbuf[j] to fneg(fneg(vbuf[j])) - flr * m_hat / (fsqrt(v_hat) + 0.00000001)
+      set gbuf[j] to 0.0
+      set j to j + 1
+    end
+    set i to i + 1
+  end
+  return t
+end

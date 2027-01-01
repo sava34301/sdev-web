@@ -860,13 +860,105 @@ Antigravity audited the working tree before making any edits and preserved all o
 
 ---
 
+### 59. Antigravity — Wave 5: True Win64 x86-64 Runtime PE32+ Native Engine & OCE 2.0 Causal Tolerance / Attribution (2026-12-29)
+
+- **True Runtime Win64 x86-64 PE32+ (`.exe`) Native Compiler (`src/lang-bridge/native/pe.mjs`, `src/lang-bridge/native/codegen-win64.mjs`, `scripts/sdev-native.mjs`)**:
+  - Extended `buildPeExecutable()` in `src/lang-bridge/native/pe.mjs` with **Mode A** multi-DLL Import Directory Table + ILT + IAT resolution (`KERNEL32.dll` + `bcrypt.dll`), arbitrary `.rdata` program payload embedding, and two-pass RVA code emission while preserving 100% backwards compatibility for classic static `linkPe()` callers.
+  - Built `src/lang-bridge/native/codegen-win64.mjs` (zero external assembler/linker required): allocates a 64 MiB `VirtualAlloc` arena matching Seed VM offsets (`TEXT_BASE = 0x100000`, `HSTACK_BASE = 0x110000`, `VSTACK_BASE = 0x190000`, `CSTACK_BASE = 0x590000`, `CODE_BASE = 0x990000`, `HEAP_BASE = 0xD90000`) and Section 54's `2 mod 4` float-box tagging invariant, executing functions, recursion, closures, `TRY`/`ENDTRY`/`THROW`, lists, dynamic 24-byte Tomes, strings (`split`, `join`, `replace`, 2-byte UTF-8 case folding), SSE2/SSE4.1 `f64` math, polymorphic `BITS` (`0..10`, `13..25`), runtime CLI arguments (`sdev:args` via `GetCommandLineA`), working directory (`sdev:cwd`), Unix time (`sdev:time`), real disk file I/O (`CreateFileA`/`GetFileSize`/`ReadFile`/`WriteFile`/`CloseHandle`), custom exit codes (`sdev:exit:`), stderr (`sdev:err`), and live OS CSPRNG (`sdev:random:<n>` and `random()` via `BCryptGenRandom`).
+  - Wired `canCompileWin64` + `linkWin64VmPe` into `scripts/sdev-native.mjs` (`--target windows`), keeping graceful fallback to `evaluateWindowsPeMessages` for opcodes outside `canCompileWin64` (such as `FMATH` trig or `TASK`) and still refusing `sdev:net:` with `NoNetwork`.
+- **OCE 2.0 Noisy Causal Tolerance, `oce_why` & `oce_counterfactual_delta` (`lang/stdlib/v2/oce.sdev`, `src/lang/builtins/oce.ts`, `public/sdev-interpreter.py`, `scripts/classic/v1-names.txt`)**:
+  - Added bounded sensor-noise tolerance (`oce_set_tolerance(m, tol)`, `oce_tolerance(m)`, stored in core arena header `u16` at byte `22`, default `0` so exact mode is unchanged) across contradiction detection, Case-A law consolidation, candidate synthesis, and entity splitting.
+  - Added `oce_why(m, e, p, names)` returning human-readable causal attribution for `(e, p)` (including `unless` exception overrides and resting inertia) and `oce_counterfactual_delta(m, e, p, v, target_e, target_p, ticks)` computing Pearl's Individual Treatment Effect ($Y_{t+k}(\text{do}(e.p=v)) - Y_{t+k}(\text{factual})$) inside Sandbox Slots 1–3 without mutating OSG.
+  - Re-embedded `public/sdev-interpreter.py` (`embed-ai-dialect.mjs`), `src/lang-bridge/extended/classic-library.mjs` (`embed-extended.mjs`), and rebuilt `bin/sdev.mjs` + `extension/interpreter/*` (`build-cli.mjs`).
+- **Tests & Gates Verified**:
+  - `scripts/test-native-pe.ts`: **`24/24` passed** (including recursive `fib(20) === 6765`, SSE2 `fsqrt`, Tome fields, Cyrillic UTF-8 case folding, live post-compile `GetCommandLineA` args, post-compile `CreateFileA` disk read/write, and fresh `BCryptGenRandom` CSPRNG across runs).
+  - `npm run test:oce-parity`: **`10/10` passed** (`41/41` checks identical across v2 Seed VM, Browser TS v1, `!#ai`, Python, **and native Windows PE32+ `.exe`**).
+  - `npm run test:python-parity` (**`21/21`**), `npm run typecheck` (**`0` errors**), `npm run test:cortex-integration` (**`161/161`**), `npm run test:classic` (**`164/164` + `5785/5785`**), `npm run test:inside` (**`17/17`**, `323` programs), `npm run test:expansion` (**`54/54`**), `npm run test:docs-cells` (**`0` newly broken**).
+
+---
+
+### 60. Antigravity — Wave 6: Complete Win64 PE32+ Opcode Parity (`FMATH`, `S2F`, `TASK`), Time-Travel OCE Law Synthesis & Reference Docs (2026-12-29)
+
+- **Complete Non-Network Seed VM Opcode Coverage in Win64 PE32+ (`src/lang-bridge/native/codegen-win64.mjs`, `scripts/test-native-pe.ts`)**:
+  - Imported Windows OS `ucrtbase.dll` (`sin`, `cos`, `tan`, `exp`, `log`, `pow`, `strtod`) and `KERNEL32.dll` (`DeleteFileA`, `SetFilePointer`) in `WIN64_DLL_IMPORTS`.
+  - Implemented **`0xAE FMATH`** (`fsin`, `fcos`, `ftan`, `fexp`, `flog`, and `fpow` with JavaScript `Math.pow` `NaN`/`±Inf` parity), **`0xC3 S2F`** (`num(text)` sanitizing strictly valid `[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?` prefixes before `ucrtbase!strtod` so `"0x10"` and `"inf"` yield `0.0` while `"2.5e3"` and `"-0.75"` round identically to Section 57's `vm_s2f`), and **`0xC6 TASK`** (40-byte circular doubly-linked coroutine ring saving/restoring `VSTACK`, `CSTACK`, `HSTACK`, `ip`, `sp`, `fp`, `csp`, `hsp`, and task-local storage, enabling Extended v2 `record`/`choice`/`together`/`start`/`channel` programs to compile directly into standalone `.exe` binaries).
+  - Added live `sdev:stdin` / `sdev:in` (`ReadFile` line reader on `STD_INPUT_HANDLE`), `sdev:append:<path>` (`OPEN_ALWAYS` + `SetFilePointer(..., FILE_END)`), and `sdev:rm:<path>` (`DeleteFileA`).
+- **Time-Travel Debugger OCE Causal Law Synthesis & Mid-Step Interventions (`src/studio/why.ts`, `src/studio/runner.ts`, `src/components/ide/TimeTravelDebugger.tsx`, `scripts/test-why.ts`)**:
+  - Added `discoverTraceLaws(steps, tolerance)` in `src/studio/why.ts`, feeding deduplicated numeric variable trajectories from Chrono traces through the 64 KB Ontological Causal Engine (`oce.ts`) to synthesize multi-variable transition laws (`oce_describe`), causal explanations (`oce_why`), and sequence generator forecasts (`oce_sequence_rule` / `oce_sequence_next`), surfaced via the new **OCE Laws** button in `TimeTravelDebugger.tsx`.
+  - Extended `Intervention` (`afterEventCount?: number`) and `runWhatIf(..., { atEventCount })` so users can intervene either on a variable's initial value (`started as`) or mid-execution at the currently scrubbed Time-Travel step (`became @ step k`).
+- **Language Reference & Internals Documentation (`docs/04-ai-and-causal-engine/oce-library-reference.md`, `docs/06-compiler-and-internals/zero-host-native-and-pe.md`, `docs/06-compiler-and-internals/compiler-and-vm-internals.md`)**:
+  - Added a self-contained runnable Scenario 3 `sdev` cell and function reference for `oce_set_tolerance`, `oce_tolerance`, `oce_why`, and `oce_counterfactual_delta` in `oce-library-reference.md`, and documented the multi-DLL Win64 PE32+ runtime VM architecture in `zero-host-native-and-pe.md` and `compiler-and-vm-internals.md`.
+- **Tests & Gates Verified**:
+  - `scripts/test-native-pe.ts`: **`30/30` passed**
+  - `scripts/test-why.ts`: **`34/34` passed**
+  - `npm run test:ide-loading`: **`PASS`** (editor initial bundle excludes engines and optional tools)
+  - `npm run test:oce-parity`: **`10/10` passed** (`41/41` checks identical across v2 Seed VM, Browser TS v1, `!#ai`, Python, and standalone Win64 PE32+ `.exe`)
+  - `npm run typecheck`: **`0` errors**
+  - `npm run test:docs-cells`: **`0` newly broken** (`884/1050` runnable, including the new OCE 2.0 Scenario 3 cell)
+
+---
+
+### 61. Antigravity — Wave 7: Win64 PE32+ SIMD Vector Lanes (`BITS 11`), 5-Runtime Strided N-D Tensor Engine & Seed VM Time-Travel Debugger (2027-01-01)
+
+- **Win64 PE32+ `BITS 11` 8-Lane Vector Engine & Shortest Round-Trip Float Formatting (`src/lang-bridge/native/codegen-win64.mjs`, `scripts/test-native-pe.ts`)**:
+  - Implemented `BITS 11` (`fn_lanes`, `fn_lane_at`, `fn_lane_f`, `fn_lane_two_f`, `fn_lane_int`, `fn_lane_x`) in `codegen-win64.mjs` supporting all elementwise vector ops (`+`, `-`, `*`, `/`, `min`, `max`, `+k`, `*k`, `a + b*k`, `fill`) and 8-lane pairwise `f64` reduction trees (`sum`, `dot`, `min`, `max`) matching `seed.wat` `$lanes` bit-for-bit (`1000 × 0.1 === 99.99999999999977`).
+  - Upgraded `fn_f2s` in `codegen-win64.mjs` to exact IEEE-754 shortest round-trip ECMAScript decimal formatting via `ucrtbase!_ecvt_s` (`prec = 1..17`) verified with `ucrtbase!strtod`, matching `sdev-vm.c` `float_text` across normal, scientific (`point > 21 || point < -5`), and subnormal doubles.
+- **33-Function Strided N-D Tensor Engine Across All 5 Runtimes (`lang/stdlib/v2/tensor.sdev`, `lang/stdlib/v2/ml.sdev`, `src/lang/builtins/tensor.ts`, `src/lang/builtins/core.ts`, `public/sdev-interpreter.py`, `scripts/classic/v1-names.txt`)**:
+  - Authored `lang/stdlib/v2/tensor.sdev` in pure `#!sdev v2` (`[shape, strides, offset, data, is_contig]`) with `_lanes` (`BITS 11`) hardware acceleration on contiguous fast paths, zero-copy strided views (`tensor_transpose`, `tensor_slice_axis`, contiguous `tensor_reshape` with `-1` inference), NumPy right-aligned broadcasting (`tensor_add`, `tensor_sub`, `tensor_mul`, `tensor_div`), 8-lane pairwise reductions (`tensor_sum`, `tensor_mean`, `tensor_min`, `tensor_max`, `tensor_dot`), and 2-D / 1-D / batched N-D `tensor_matmul` with batch broadcasting.
+  - Added `lang/stdlib/v2/ml.sdev` (`tensor`, `zeros`, `ones`, `matmul`, `relu`, `sigmoid`, `softmax`, `mse`, `cross_entropy`) for `#!sdev v2` Seed VM & Win64 `.exe`, while preserving `lang/stdlib/ml/*.sdev` 100% compatible with the v1 ML stdlib harness (`scripts/test-ml-stdlib.ts`: `20/20` green).
+  - Ported all 33 `tensor_*` functions as contiguous `Float64Array`-backed host built-ins in `src/lang/builtins/tensor.ts` (with `SDEV_TEXT_HOOK` formatting) and `public/sdev-interpreter.py`, registered in `scripts/classic/v1-names.txt`, and re-embedded `sdev-interpreter.py`, `classic-library.mjs`, and `bin/sdev.mjs`.
+- **Seed VM Time-Travel Debugger, `"Why?"`, `"What If?"` & `"OCE Laws"` for `#!sdev v2` Programs (`src/studio/v2-chrono.ts`, `src/components/ide/TimeTravelDebugger.tsx`, `scripts/test-v2-chrono.ts`)**:
+  - Created `src/studio/v2-chrono.ts` (`traceV2ChronoAsync`, `runV2WhatIfAsync`), instrumenting `#!sdev v2`, Extended `#!sdev v2` (`record`, `choice`, `match`), and Classic Extended (`forge` + `record`) programs for real execution on the WebAssembly Seed VM (`runWasm`), with automatic `opaqueIds` probe downgrade for non-`show` records and live `tensor_format` Memory Inspector previews.
+  - Wired `TimeTravelDebugger.tsx` via lazy `import('@/studio/v2-chrono')` (removing the disabled `#!sdev v2` warning banner while keeping `test:ide-loading` green), unlocking step scrubbing, Call Stack, Live Lens, Prism AST, `"Why?"` lineage, initial & mid-loop `"What If?"` overrides, and `"OCE Laws"` synthesis for v2 files.
+- **Reference Documentation (`docs/04-ai-and-causal-engine/tensor-library-reference.md`, `docs/05-ide-and-tooling/ide-and-debugging-tools.md`, `docs/06-compiler-and-internals/zero-host-native-and-pe.md`)**:
+  - Added `tensor-library-reference.md` with runnable `#!sdev v2` and classic `sdev` notebook cells, and updated `ide-and-debugging-tools.md` and `zero-host-native-and-pe.md`.
+- **Tests & Gates Verified**:
+  - `scripts/test-native-pe.ts`: **`32/32` passed**
+  - `scripts/test-tensor-parity.ts`: **`11/11` passed** (byte-for-byte identical across v2 Seed VM, Browser TS `Float64Array`, `!#ai` TS, `!#ai` Python, Standalone Python, and Win64 PE32+ `.exe`, plus `ml/tensor.sdev` on Seed VM & Win64 `.exe`)
+  - `scripts/test-v2-chrono.ts`: **`15/15` passed**
+  - `scripts/test-why.ts`: **`34/34` passed**
+  - `npm run test:ide-loading`: **`PASS`**
+  - `npm run test:oce-parity`: **`10/10` passed**
+  - `npm run test:python-parity`: **`21/21` passed**
+  - `npm run test:inside`: **`17/17` passed** (`323` programs)
+  - `npm run test:classic`: **`164/164` + `5785/5785` passed**
+  - `scripts/test-extended-tests.ts` & `embed-extended.mjs --check`: **`45/45` passed**
+  - `npm run test:expansion`: **`54/54` passed**
+  - `npm run typecheck`: **`0` errors**
+  - `npm run test:docs-cells`: **`0` newly broken** (`886/1052` runnable, including the 2 new runnable cells in `tensor-library-reference.md`)
+
+---
+
+### 62. Antigravity — Wave 8: 100% Seed VM Opcode Coverage in Win64 PE32+ (`0xB2 HTTPGET` via `WININET.dll`) & 5-Runtime Reverse-Mode Autograd / Adam Engine (2027-01-01)
+
+- **100% Seed VM Bytecode Opcode Coverage in Win64 PE32+ (`src/lang-bridge/native/codegen-win64.mjs`, `scripts/sdev-native.mjs`, `scripts/test-native-pe.ts`)**:
+  - Imported `WININET.dll` (`InternetOpenA`, `InternetOpenUrlA`, `InternetReadFile`, `InternetCloseHandle`) and `KERNEL32.dll` (`Sleep`, `GetTickCount64`) into `codegen-win64.mjs`.
+  - Implemented **`0xB2 HTTPGET`** (`op_http_get` / `fn_http_get`), streaming arbitrary-size `http://` and `https://` responses directly onto the 4-byte-aligned 64 MiB bump heap without fixed buffer caps — completing **100% of all Seed VM bytecode opcodes (`0x01`–`0xFF`)** in the zero-dependency Win64 x86-64 native runtime compiler.
+  - Added `sdev:net:k` (`"h"`), `sdev:net:n` (`GetTickCount64` monotonic elapsed ms), and `sdev:net:w<ms>` (`Sleep(ms)`) so task timers work natively in `.exe`, while keeping `NoNetwork` only for raw non-blocking POSIX TCP/TLS socket virtual paths (`sdev:net:c`, `sdev:net:l`, `sdev:net:f`).
+- **22-Function Reverse-Mode Autograd & Adam Optimizer Across All 5 Runtimes (`lang/stdlib/v2/autograd.sdev`, `src/lang/builtins/autograd.ts`, `src/lang/builtins/core.ts`, `public/sdev-interpreter.py`, `scripts/classic/v1-names.txt`)**:
+  - Authored `lang/stdlib/v2/autograd.sdev` in pure `#!sdev v2` over `lang/stdlib/v2/tensor.sdev` (`BITS 11` SIMD tensors) with an amortized capacity-doubling operation tape (`ag_reset`, `ag_param`, `ag_const`, `ag_value`, `ag_grad`, `ag_zero_grad`, `ag_backward`), NumPy broadcast gradient un-reduction (`ag_add`, `ag_sub`, `ag_mul`, `ag_scale`), 2-D SIMD matrix-multiply backprop (`ag_matmul`: `dA = dOut @ B^T`, `dB = A^T @ dOut`), overflow-safe activations (`ag_relu`, `ag_sigmoid`, `ag_tanh`), losses (`ag_sum`, `ag_mean`, `ag_mse`, `ag_softmax_ce`), and stateful `ag_sgd_step` / `ag_adam_init` / `ag_adam_step` optimizers.
+  - Mirrored all 22 `ag_*` functions as `Float64Array`-backed host built-ins in `src/lang/builtins/autograd.ts` and `public/sdev-interpreter.py`, registered in `scripts/classic/v1-names.txt`, and re-embedded `sdev-interpreter.py`, `classic-library.mjs`, and `bin/sdev.mjs`.
+- **Reference Documentation (`docs/04-ai-and-causal-engine/tensor-library-reference.md`, `docs/06-compiler-and-internals/zero-host-native-and-pe.md`)**:
+  - Documented the 22-function Autograd & Adam API with a runnable `#!sdev v2` notebook cell in `tensor-library-reference.md` and updated `zero-host-native-and-pe.md`.
+- **Tests & Gates Verified**:
+  - `scripts/test-native-pe.ts`: **`35/35` passed** (including live runtime `http_get` against a local Node HTTP server via `WININET.dll` + `Sleep`/`GetTickCount64` verification)
+  - `scripts/test-autograd-parity.ts`: **`9/9` passed** (byte-for-byte identical gradients, broadcast un-reduction, softmax cross-entropy, and 180-step 2-layer XOR MLP Adam training across v2 Seed VM, Browser TS `Float64Array`, `!#ai` TS, `!#ai` Python, Standalone Python, and standalone Win64 PE32+ `.exe`)
+  - `scripts/test-tensor-parity.ts`: **`11/11` passed**
+  - `scripts/test-ml-stdlib.ts`: **`20/20` passed**
+  - `scripts/test-v2-chrono.ts`: **`15/15` passed**
+  - `npm run test:ide-loading`: **`PASS`**
+  - `npm run test:python-parity`: **`21/21` passed**
+  - `npm run test:classic`: **`164/164` + `5785/5785` passed**
+  - `npm run typecheck`: **`0` errors**
+  - `npm run test:docs-cells`: **`0` newly broken** (`887/1053` runnable, including the new Autograd cell)
+
+---
+
 ## Recommended Next Tasks Queue (For Claude & Antigravity)
 
 1. **Unify `src/lang-bridge/extended/` + `lang/compiler/typecheck.sdev` + `Cortex`**:
-   - Claude's `extended/` already delivers `record`, `choice`, exhaustive `match`, `needs`/`fails`, `layer`, refinement `type`s, and `once` ownership lowering to canonical v2! Next, document `extended/` in `docs/02-language/v2-prism-guide.md`, port `extended/`'s lowering pass to pure `.sdev` (so `sdev-vm` zero-host runs Extended v2 without Node!), and reconcile `typecheck.sdev` annotations (`set x: number to 1`) with `extended/parser.mjs` so there is one unified typed v2 grammar.
-2. **Phase 1 — Seed VM v3 (`Value64` NaN-Boxing + Mark-Sweep GC + $O(1)$ Robin-Hood Tomes + Capacity Lists + Wide 32-Bit Jump/Slot Opcodes)**:
-   - Eliminates heap float-boxing leaks, removes the 256-global / ±32 KiB jump / 64 KiB `CLOSURE` ceilings, upgrades Tomes from $O(N)$ linear scan to $O(1)$ hash lookup, upgrades Lists to $O(1)$ amortized append, and unifies 64-bit numeric parity across WASM, C VM, x86-64, and ARM64.
-3. **Phase 3 — True Runtime Win64 ABI Native Codegen, Mach-O/RISC-V, Real WASI 0.2 Canonical ABI & Real WebGPU/FFI**:
-   - Emit full Win64 ABI machine code (`rcx, rdx, r8, r9` + shadow space + `KERNEL32.dll` runtime helpers) into `pe.mjs`'s `opts.textBytes` so interactive `input()`, `args()`, `read_file()`, and `write_file()` run natively at runtime in `.exe` binaries.
-   - Rewrite `lang/stdlib/webgpu.sdev` from invalid pseudocode into valid Prism v2 and wire `__wgpu_*` in `wasm-runtime.ts`.
-   - Replace `src/lang/runtime/wasi-component.ts`'s single-expression `f64` stub with a standards-compliant WASI 0.2 Component (`\0asm\x0d\x00\x01\x00` + Canonical ABI).
+   - Port `extended/`'s lowering pass to pure `.sdev` so `bin/sdev-vm` zero-host runs Extended v2 & Classic-Extended without Node, and reconcile `typecheck.sdev` with `extended/parser.mjs`.
+2. **Phase 1 — Seed VM v3 (`Value64` NaN-Boxing + Mark-Sweep GC + Capacity Lists + Wide 32-Bit Jump/Slot Opcodes)**:
+   - Eliminates heap float-boxing allocations, adds mark-sweep heap reclamation, removes the 256-global / ±32 KiB jump ceilings, and upgrades Lists to $O(1)$ amortized append.
+3. **Phase 3/4 — Non-Blocking Winsock2 TCP Sockets (`WS2_32.dll`), macOS `arm64` Mach-O & `sdev-nano` Bare-Metal MCU VM**:
+   - Add non-blocking `WS2_32.dll` (`sdev:net:c`/`l`/`a`/`r`/`s`) socket tables to `codegen-win64.mjs` for full `http.sdev`/`tls.sdev` server parity on Windows `.exe`, add macOS `arm64` Mach-O binary emission, and build the 24 KB `sdev-nano` MCU VM.

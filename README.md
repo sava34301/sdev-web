@@ -146,7 +146,6 @@ sdev, including the VS Code extension in `extension/`, is licensed under the [GN
 
 | Subfolder | Purpose |
 | :--- | :--- |
-| [`AI/`](./AI/) | Evidence and traceability artifacts for the Bulgarian National Olympiad in Information Technologies (NOIT) AI declaration (Appendix 5 / Приложение 5). |
 | [`bin/`](./bin/) | Compiled command-line executables, the SDEV WebAssembly host runner (`sdevhost.mjs`), the bundled unified CLI (`sdev.mjs`), the 32-bit WebAssembly Seed VM (`sdev-seed.wasm`), and the x86-64 System V assembly runtime (`runtime.s`). |
 | [`cli/`](./cli/) | TypeScript source for the unified `sdev` command-line interface (`bin/sdev.mjs`), sharing the exact language core, dialect engine, understander, and cloud sync pipeline as the web IDE. |
 | [`docs/`](./docs/) | Structured documentation hub for the SDEV programming language, organized into numbered topic folders (`01-overview` through `09-project`) plus the `noit/` Olympiad declaration folder. |
@@ -179,10 +178,8 @@ sdev, including the VS Code extension in `extension/`, is licensed under the [GN
 | `package-lock.json` | Locked npm dependency tree. |
 | `package.json` | Node.js package manifest, dependencies, and npm scripts. |
 | `postcss.config.js` | PostCSS configuration enabling Tailwind CSS and Autoprefixer. |
-| `Prilozhenie_5_Deklaracia_II_sdev.pdf` | Official NOIT Appendix 5 declaration (PDF). |
 | `README.md` | Folder documentation and complete inventory of files and subfolders in this directory. |
 | `release.json` | Single source of truth for the project version (`IDE`, `CLI`, `VS Code extension`, and `desktop app`). |
-| `sdev.docx` | Project documentation document (Word `.docx`). |
 | `skills-lock.json` | Locked agent skill metadata. |
 | `tailwind.config.ts` | Tailwind CSS theme, custom color tokens, fonts, and animation configuration. |
 | `tsconfig.app.json` | TypeScript compiler configuration (`tsconfig.app.json`). |

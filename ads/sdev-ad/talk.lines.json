@@ -1,0 +1,16 @@
+[
+{"id":"a1","voice":"Zira","gap":0.8,"rate":1,"text":"Computer, say hello."},
+{"id":"b1","voice":"David","gap":0.4,"rate":0.85,"text":"Error."},
+{"id":"a2","voice":"Zira","gap":0.5,"rate":1,"text":"Please, say hello?"},
+{"id":"b2","voice":"David","gap":0.4,"rate":0.9,"text":"Unexpected word: please."},
+{"id":"a3","voice":"Zira","gap":0.5,"rate":1.05,"text":"What do you want from me?"},
+{"id":"b3","voice":"David","gap":0.6,"rate":0.85,"text":"A bracket."},
+{"id":"a4","voice":"Zira","gap":0.4,"rate":1,"text":"Where?"},
+{"id":"b4","voice":"David","gap":0.8,"rate":0.85,"text":"I will not say."},
+{"id":"a5","voice":"Zira","gap":0.9,"rate":1,"text":"Okay. I'm opening Ess dev."},
+{"id":"b5","voice":"David","gap":0.5,"rate":0.9,"text":"Wait."},
+{"id":"a6","voice":"Zira","gap":0.7,"rate":0.95,"text":"Say hello, three times."},
+{"id":"b6","voice":"David","gap":0.6,"rate":0.9,"text":"Hello. Hello. Hello."},
+{"id":"a7","voice":"Zira","gap":0.6,"rate":1,"text":"See? That wasn't so hard."},
+{"id":"b7","voice":"David","gap":1,"rate":0.8,"text":"I feel understood."}
+]

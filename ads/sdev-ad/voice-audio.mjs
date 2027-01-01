@@ -1,0 +1,16 @@
+// Music and sound effects for the voiced stories. The music turns itself down under the voice.
+// xday uses "We Wish You a Merry Christmas" (English traditional) in a new music-box arrangement.
+import {studio,m,vo} from './kit-audio.mjs';const V=process.argv[3]||'wild',{dur:D,cues:c}=vo(V),A=studio(D),X=V.startsWith('xday'),ge=X?c.merry.s-.9:D-4.3;
+const chime=(t,ns)=>{A.kick(t,.6);A.pad(t,D-t,ns.map(n=>m(n)),.045,.2);ns.forEach((n,i)=>A.bell(t+.15+i*.11,m(n+12),.1,1.8))};
+const bright=(a,z,b,ch,g=1)=>{for(let i=0,t=a;t<z-.05;i++,t=a+i*b/2){const k=ch[Math.floor(i/8)%ch.length];if(i%4==0){A.kick(t,.4*g);A.bass(t,m(k[0]),b*.7,.13*g)}if(i%4==2)A.clap(t,.08*g);A.hat(t,.035*g,i%2?.4:-.4);if(i%2)A.pluck(t,m(k[1+(i>>1)%3]+12),.06*g,.35,i%4==1?.3:-.3)}};
+const C=[36,60,64,67],F=[41,60,65,69],G=[43,59,62,67],Am=[45,60,64,69];
+if(V=='wild'){const el=c.else.s-.4;for(let t=0;t<el;t+=6)A.pad(t,7,[38,45,53,57].map(m),.03,2);for(let t=.3;t<el;t+=.9){for(let j=0;j<4;j++)A.tick(t+j*.045,.035)}
+ const M=[50,57,62,60,57,53,55,50];for(let i=0,t=.6;t<el-.4;i++,t+=.6)if(i%4!=3)A.pluck(t,m(M[(i*3)%8]),.07,.7,i%2?.4:-.4);for(let t=c.shy.s;t<c.there.s;t+=.35)A.pluck(t,m(74+Math.round(t*10)%3*2),.05,.12);A.bell(c.there.s+1.9,m(74),.12,1.2);A.kick(c.never.s-.4,.9);A.buzz(c.never.e+.3,.35,.05);
+ bright(el,ge,.5,[C,F,Am,G]);A.typing(c.else.s+.6,18,18,.08);[0,.4,.8].forEach((d,i)=>A.bell(c.else.s+3.6+d,m(72+i*4),.12,.8));for(let t=c.early.s;t<ge;t+=.45)A.tick(t,.1);A.bell(c.remark.s-.6,m(88),.07,1.2);chime(ge,[60,64,67,72,76])}
+else if(V=='talk'){const s=c.a5.s-.2,h=c.b6.s-.1;const M=[45,0,52,0,51,0,48,0];for(let i=0,t=.2;t<s;i++,t=.2+i*.25){if(M[i%8])A.pluck(t,m(M[i%8]),.09,.2,-.2);if(i%4==2)A.hat(t,.05);if(i%8==4)A.pluck(t,m(69),.03,.12,.4)}
+ A.buzz(c.b1.s-.18,.18,.12);A.buzz(c.b2.s-.18,.18,.12);A.buzz(c.b4.e+.15,.3,.06);A.rise(s-.7,.7,.12);[60,67,72].forEach((n,i)=>A.bell(s+i*.08,m(n),.1,1));for(let i=0,t=s;t<h-.1;i++,t+=.5){A.kick(t,.35);A.pluck(t+.25,m([57,60,64,60][i%4]),.06,.3)}A.typing(c.a6.s,18,18,.07);
+ bright(h,ge,.5,[C,F,G,C],1.1);[0,1.15,2.3].forEach((d,i)=>A.bell(c.b6.s+d,m(72+i*4),.1,.8));chime(ge,[60,64,67,72,76])}
+else{const T=[[55,1],[60,1],[60,.5],[62,.5],[60,.5],[59,.5],[57,1],[57,1],[57,1],[62,1],[62,.5],[64,.5],[62,.5],[60,.5],[59,1],[55,1],[55,1],[64,1],[64,.5],[65,.5],[64,.5],[62,.5],[60,1],[57,1],[55,.5],[55,.5],[57,1],[62,1],[59,1],[60,2]],H=[C,F,[38,62,66,69],G,[40,59,64,68],Am,F,C],b=.42;
+ const len=T.reduce((s,x)=>s+x[1],0)*b;for(let o=.2;o<ge-1;o+=len){let t=o;for(const [n,d] of T){if(t<ge-.1){A.bell(t,m(n+24),.09,1.1);A.pluck(t,m(n+12),.05,.4)}t+=d*b}for(let j=0;j<8;j++){const q=o+(1+j*3)*b;if(q<ge-.3){A.bass(q,m(H[j][0]),b*.9,.12);[1,2].forEach(k=>{if(q+k*b<ge-.1){A.pluck(q+k*b,m(H[j][k]),.05,.3,.3);A.hat(q+k*b,.03)}})}}}
+ A.kick(c.got.s-.2,.7);A.rise(c.got.s+.4,.4,.1);[79,84,88,91].forEach((n,i)=>A.bell(c.got.s+.85+i*.06,m(n),.09,1));const L=c.open.e-c.open.s;[.2,.35,.48,.62,.7,.8].forEach(k=>A.tick(c.open.s+L*k,.25));A.typing(c.type.s+.5,28,12,.09);A.kick(c.run.s+.5,.6);A.bell(c.run.s+.6,m(84),.12,1);A.clap(c.prog.s-.15,.25);A.kick(c.prog.s-.15,.8);[76,79,84].forEach((n,i)=>A.bell(c.prog.s-.1+i*.07,m(n),.1,1.2));[72,76,79,84].forEach((n,i)=>A.bell(c.this.s-.15+i*.07,m(n),.1,1.4));chime(ge,[60,64,67,72,76])}
+A.save(process.argv[2],V,1,.6);

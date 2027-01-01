@@ -1,0 +1,17 @@
+<!doctype html><meta charset="utf-8"><title>sdev short: How do you say if?</title><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=Geist+Mono:wght@400;500;600&family=JetBrains+Mono:wght@500;600&family=Instrument+Serif:ital@0;1&family=Caveat:wght@700&display=block"><link rel="stylesheet" href="kit.css"><style>#stage{width:1080px;height:1920px}.mid{width:1080px}#ge{position:absolute;left:-228px;top:520px;width:1920px;height:1080px;transform:scale(.8);transform-origin:0 0}#ge .mid{width:1920px}</style>
+<div id="stage"><div class="sc ink" id="A"><div class="abs big" id="a1" style="left:80px;top:470px;font-size:215px;line-height:1;letter-spacing:-.02em"></div></div>
+<div class="sc" id="B"><div class="abs big" id="w" style="line-height:1.25"></div><div class="abs serif" id="l" style="left:80px;top:1560px;font-size:120px"></div><div class="abs mono" id="cd" style="left:80px;top:190px;font-size:62px"></div></div>
+<div class="sc ink" id="C"><div id="gr"></div><div class="abs big" id="c1" style="left:80px;top:1500px;font-size:112px;line-height:1.05"></div></div>
+<div class="sc lime" id="D"><div class="abs big" id="d1" style="left:80px;top:520px;font-size:230px;line-height:.98"></div></div><div class="sc ink" id="G"><div id="ge"></div></div></div>
+<script src="kit.js"></script><script>
+window.DUR=20;endCard($('ge'));
+const W='Bulgarian ако,Spanish si,Japanese もし,German wenn,Arabic إذا,Chinese 如果,Korean 만약,Greek αν,Hindi अगर,Turkish eğer,Ukrainian якщо,Polish jeśli,Hebrew אם,Portuguese se,Finnish jos,Czech pokud,Romanian dacă,Hungarian ha,Swedish om,Danish hvis,Dutch als,Russian если,French si,Norwegian hvis,Italian se,English if'.split(',').map(x=>x.split(' '));
+const AT=[2,3,4,5,5.5,6,6.5,7,7.5,8,8.25,8.5,8.75,9,9.25,9.5,9.75],TH=[['#c8ff29','#13161b'],['#f7f6f2','#13161b'],['#0a7049','#c8ff29'],['#d9431a','#f7f6f2'],['#13161b','#f7f6f2']];
+$('gr').innerHTML=W.map((w,i)=>`<div style="position:absolute;left:${80+i%3*325}px;top:${110+(i/3|0)*148}px;white-space:pre"><b style="display:block;font-size:76px;line-height:1.15;letter-spacing:-.03em;color:${i%4?'#f7f6f2':'#c8ff29'}">${w[1]}</b><span style="font-size:25px;opacity:.6">${w[0]}</span></div>`).join('');
+const SC=[['A',0,2],['B',2,10],['C',10,14],['D',14,16],['G',16,99]];
+window.render=t=>{show(SC,t);
+ if(t<2)rise($('a1'),'How do|you say|"if"?',t,.1,.2,.3);
+ else if(t<10){let k=0;AT.forEach((a,i)=>{if(t>=a)k=i});const th=TH[k%5],e=$('w'),q=out(P(t,AT[k],.25));$('B').style.background=th[0];$('B').style.color=th[1];e.textContent=W[k][1];$('l').textContent=W[k][0];e.style.fontSize='600px';const f=Math.min(700,600*900/e.offsetWidth);e.style.fontSize=f+'px';e.style.left=(1080-e.offsetWidth)/2+'px';e.style.top=880-e.offsetHeight/2+'px';e.style.transform=k<10?`translateY(${(1-q)*(k%2?-260:260)}px) scale(${1+(t-AT[k])*.04})`:'none'}
+ else if(t<14){[...$('gr').children].forEach((e,i)=>pop(e,t,10+i*.035,.25,.7));rise($('c1'),'They *all* work.|26 languages.',t,11.5,.13)}
+ else if(t<16)rise($('d1'),'Which|one is|yours?',t,14,.25,.25);else end($('ge'),t,16,'Write code the way you *speak.*',17.5,18.2)};start();
+</script>

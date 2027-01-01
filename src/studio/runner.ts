@@ -134,8 +134,10 @@ export interface StudioRunOptions {
   maxChronoSteps?: number;
   /** Source spoken language override */
   sourceLanguage?: string;
-  /** Replace a variable's first value while running ("What if?") */
+  /** Replace a variable's value while running ("What if?") */
   interventions?: Intervention[];
+  /** Optional Chrono step `eventCount` cursor so `runWhatIf` intervenes on the write active at that step instead of only the first write */
+  atEventCount?: number;
   /** Stop the run after this many evaluated nodes (guards "What if?" re-runs) */
   maxNodes?: number;
 }
@@ -771,6 +773,23 @@ export function runWhatIf(
   const value = parseOverride(valueText);
   const base = { ...options, maxChronoSteps: options.maxChronoSteps ?? 600, maxNodes: options.maxNodes ?? 2_000_000 };
   const before = executeWithTracing(source, base);
-  const after = executeWithTracing(source, { ...base, interventions: [{ name, value }] });
-  return { report: compareRuns(name, value, before, after), before, after };
+  let targetEventId: number | undefined;
+  let afterEventCount: number | undefined;
+  if (options.atEventCount !== undefined && before.why) {
+    const events = before.why.events;
+    const limit = Math.min(options.atEventCount, events.length);
+    for (let i = limit - 1; i >= 0; i--) {
+      const ev = events[i];
+      if ((ev.kind === 'write' || ev.kind === 'bind') && ev.name === name) {
+        targetEventId = ev.id;
+        afterEventCount = ev.id;
+        break;
+      }
+    }
+  }
+  const after = executeWithTracing(source, {
+    ...base,
+    interventions: [{ name, value, afterEventCount }],
+  });
+  return { report: compareRuns(name, value, before, after, targetEventId), before, after };
 }

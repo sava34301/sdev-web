@@ -1,0 +1,47 @@
+!#ai
+v a = tensor_create([1, 2, 3, 4, 5, 6], [2, 3])
+p(str(tensor_ndim(a)) + ":" + str(tensor_size(a)) + ":" + str(tensor_is_contiguous(a)))
+p(tensor_format(a))
+
+v nested = tensor_from_nested([[1.5, -2.0], [0.0, 4.25]], [2, 2])
+p(tensor_format(tensor_relu(nested)))
+
+v ar = tensor_arange(0.5, 3.0, 0.5)
+p(tensor_format(ar))
+p(tensor_format(tensor_eye(3)))
+
+v tr = tensor_transpose(a)
+p(str(tensor_is_contiguous(tr)) + ":" + tensor_format(tr))
+tensor_set(a, [0, 2], 99)
+p(str(tensor_get(tr, [2, 0])))
+tensor_set(a, [0, 2], 3)
+
+v sl = tensor_slice_axis(a, 1, 1, 3)
+p(str(tensor_is_contiguous(sl)) + ":" + tensor_format(sl))
+v rs_tr = tensor_reshape(tr, [3, -1])
+p(str(tensor_is_contiguous(rs_tr)) + ":" + tensor_format(rs_tr))
+
+v bias = tensor_create([10, 20, 30], [3])
+p(tensor_format(tensor_add(a, bias)))
+v col = tensor_create([1, 2, 3], [3, 1])
+v row = tensor_create([10, 100, 1000], [1, 3])
+p(tensor_format(tensor_mul(col, row)))
+p(tensor_format(tensor_scale(tensor_add_scalar(tensor_ones([2, 2]), 2.0), 1.5)))
+
+v tenths = tensor_full([1000], 0.1)
+p(str(tensor_sum(tenths)))
+p(str(tensor_mean(a)) + ":" + str(tensor_min(a)) + ":" + str(tensor_max(a)))
+
+v v1 = tensor_create([2.5, 4.0, 1.25], [3])
+v v2 = tensor_create([2.0, 1.0, 4.0], [3])
+p(str(tensor_dot(v1, v2)))
+
+v m1 = tensor_create([1, 2, 3, 4, 5, 6], [2, 3])
+v m2 = tensor_create([7, 8, 9, 10, 11, 12], [3, 2])
+p(tensor_format(tensor_matmul(m1, m2)))
+p(tensor_format(tensor_matmul(tensor_create([1, 0, 1], [3]), m2)))
+p(tensor_format(tensor_matmul(m1, tensor_create([1, 1, 1], [3]))))
+
+v b_lhs = tensor_create([1, 2, 3, 4, 5, 6, 2, 0, 0, 2, 1, 1], [2, 2, 3])
+v b_rhs = tensor_create([1, 0, 0, 1, 1, 1], [1, 3, 2])
+p(tensor_format(tensor_matmul(b_lhs, b_rhs)))

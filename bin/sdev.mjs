@@ -11832,7 +11832,9 @@ var init_lower = __esm({
       mklist: { t: "list", of: ANY },
       // connections, for lang/stdlib/v2/http.sdev; a program knows one by its number
       _fx_lanes: NUM,
-      // for lang/stdlib/v2/vector.sdev
+      _lanes: NUM,
+      _num: NUM,
+      // for lang/stdlib/v2/vector.sdev and tensor.sdev
       // what lang/stdlib/v2/picture.sdev and window.sdev are made of (paint.sdev)
       ...Object.fromEntries([
         "new",
@@ -13018,7 +13020,7 @@ conjure format_as(v, spec: text) returns text ::
   yield _fx_dy_repeat("" + fill, gap \\ 2) + out + _fx_dy_repeat("" + fill, gap - gap \\ 2)
 ;;
 `;
-    V1_NAMES = "ArithmeticError AssertionError AttributeError BaseException Counter E Ellipsis Err Exception FileNotFoundError GeneratorExit INFINITY ImportError IndexError KeyError KeyboardInterrupt LinkedList LookupError Map MemoryError NAN NameError None NotImplementedError OSError Ok OrderedDict OverflowError PI PermissionError Queue RecursionError RuntimeError Set Some Stack StopAsyncIteration StopIteration SystemExit TAU TimeoutError TypeError UnicodeError ValueError Vec2 ZeroDivisionError a a_html a_link abbr abs accordion accumulate acos active_features address aes all all_pass alpha always any any_pass ap app_select app_slider appendFile apply_feature arc area arena_alloc arena_create arena_reset array_dim array_get array_new array_set article as_values ascii aside asin assert asserteq atan atan2 attempt_result audio autoplot average b background backward base64decode base64encode bdi bdo beginPath bento_grid bezierTo bin bitAnd bitNot bitOr bitShiftLeft bitShiftRight bitXor bits_and bits_from_hex bits_not_n bits_or bits_popcount bits_shl bits_shr bits_test bits_to_hex bits_xor blockquote body_attr body_class bool both br br_el btn btn_html buffer button bytes cache callable canvas canvas_2d capitalize caption ceil center chain chaos charAt char_at chars chisq_test chr chunk circle cite clamp class_of classmethod clear client_fn clipboard_copy clone close closePath close_modal coalesce code code_at code_card code_card_html code_el coef col col_names colgroup collect collections combinations comment_html compiler_scene_3d complement complexish compose compose_features concat cond constant constrain contains contents converge copy_record cor cos cosh count count_up createSprite css_var css_vars cumsum curry cycle data data_frame data_table dataclass datalist dd decipher def_method defaultdict degrees del delattr delay deleteFile deque describe details df_arrange df_bind_rows df_filter df_group_by df_head df_mutate df_rows df_select df_summarise df_text df_ungroup dfn dialog dict difference dir disable_feature dist div divmod dl dom_add_class dom_append dom_attr dom_css_var dom_hide dom_html dom_remove dom_remove_class dom_scroll_to dom_set_attr dom_set_html dom_set_text dom_set_val dom_show dom_style dom_text dom_toggle dom_toggle_class dom_val dom_value dot drawSprite drop dt durbin_watson each either_fn el elevate ellipse em embed enable_feature end_a end_abbr end_address end_article end_aside end_audio end_b end_bdi end_bdo end_blockquote end_button end_canvas end_caption end_cite end_code end_colgroup end_data end_datalist end_dd end_del end_details end_dfn end_dialog end_div end_dl end_dt end_em end_fieldset end_figcaption end_figure end_footer end_form end_h1 end_h2 end_h3 end_h4 end_h5 end_h6 end_header end_hgroup end_i end_iframe end_ins end_kbd end_label end_legend end_li end_main end_map end_mark end_math end_menu end_meter end_nav end_noscript end_object end_ol end_optgroup end_option end_output end_p end_picture end_pre end_progress end_q end_route end_rp end_rt end_ruby end_s end_samp end_search end_section end_select end_slot end_small end_span end_strong end_sub end_summary end_sup end_svg end_table end_tbody end_td end_template end_textarea end_tfoot end_th end_thead end_time end_tr end_u end_ul end_var end_video enda endabbr endaddress endarticle endaside endaudio endb endbdi endbdo endblockquote endbutton endcanvas endcaption endcite endcode endcolgroup enddata enddatalist enddd enddel enddetails enddfn enddialog enddiv enddl enddt endem endfieldset endfigcaption endfigure endfooter endform endh1 endh2 endh3 endh4 endh5 endh6 endheader endhgroup endi endiframe endins endkbd endlabel endlegend endli endmain endmap endmark endmath endmenu endmeter endnav endnoscript endobject endol endoptgroup endoption endoutput endp endpage endpicture endpre endprogress endq endrp endrt endruby ends endsamp endsearch endsection endselect endslot endsmall endspan endstrong endsub endsummary endsup endsvg endswith endtable endtbody endtd endtemplate endtextarea endtfoot endth endthead endtime endtr endu endul endvar endvideo entries enumerate erase essence etch evaluate every exit exp external_script facet_wrap factor favicon feature_card feature_card_html feature_context feature_define feature_disable feature_enable feature_enabled feature_exclude feature_model feature_require feature_toggle ffi_buf ffi_call ffi_close ffi_free ffi_open ffi_read_f64 ffi_read_i32 ffi_read_i64 ffi_read_ptr ffi_sym ffi_write_f64 ffi_write_i32 ffi_write_i64 ffi_write_ptr fieldset figcaption figure fileExists fill fillPath filter find find_from find_last first fitted_values flat_map_ok flat_map_some flatten flip float floor floor_div floor_mod fmt_num fold font font_face footer footer_el footer_section form form_field format formatTime formula_terms forward freeze fromEntries frozenset functools gather gc_content geom_bar geom_col geom_histogram geom_line geom_point geom_smooth get get_body_html get_css get_html get_js getattr gettype gg_render ggplot google_font goto gpu_add gpu_init gpu_matmul gpu_relu greatest ground groupBy groupby h1 h2 h3 h4 h5 h6 has hasattr hash haversine_km head_raw header header_el heading heart hero_demo_html hero_demo_widget hero_section hex hgroup home hr hr_el hsla html_a html_abbr html_address html_area html_article html_aside html_audio html_b html_bdi html_bdo html_blockquote html_br html_button html_canvas html_caption html_cite html_code html_col html_colgroup html_data html_datalist html_dd html_del html_details html_dfn html_dialog html_div html_dl html_dt html_em html_embed html_fieldset html_figcaption html_figure html_footer html_form html_h1 html_h2 html_h3 html_h4 html_h5 html_h6 html_header html_hgroup html_hr html_i html_iframe html_img html_input html_ins html_kbd html_label html_lang html_legend html_li html_main html_map html_mark html_math html_menu html_meter html_nav html_noscript html_object html_ol html_optgroup html_option html_output html_p html_param html_picture html_pre html_progress html_q html_rp html_rt html_ruby html_s html_samp html_search html_section html_select html_slot html_small html_source html_span html_strong html_sub html_summary html_sup html_svg html_table html_tbody html_td html_template html_textarea html_tfoot html_th html_thead html_time html_tr html_track html_u html_ul html_var html_video html_wbr http_get hue i icon id id_fn identity identity_fn iframe image img img_el import_map indexOf inf inherits inline_icon input input_el ins inscribe inscriptions insert installed_packages int interactive_app intersect intersection invoke isAlpha isAlphaNum isDigit isFinite isFrozen isFunc isInteger isList isLower isNaN isNum isSpace isText isTome isTruth isUpper isVoid is_digit is_err is_feature_enabled is_generator is_inf is_letter is_na is_name is_nan is_none is_ok is_some is_space isinstance islice issubclass issubset items iter itertools json juxt kbd keyframes keys km_fit knit label label_el labs lag last lastIndexOf leading_space least left legend len length lens lens_path lens_prop lerp levels li li_el li_html library line lineCap lineJoin lineTo lineWidth linearGradient lines link list listDir lm ln locate log log10 log2 lower lru_cache magnitude main map mapRange map_ok map_some mark markdown mat_inv mat_mul mat_new mat_solve mat_t matadd match matchAll match_option match_result math math_module matmean matmul matrix matscale matsub matsum max md_html mean mean_of measure media media_style median mem_arena mem_clone mem_copy mem_equal mem_fill mem_get_i16 mem_get_u16 mem_get_u8 mem_hex mem_peek_i16 mem_peek_i32 mem_peek_u8 mem_poke_i16 mem_poke_i32 mem_poke_u8 mem_put_i16 mem_put_u16 mem_put_u8 memoize menu merge meta meter min modal_dialog model_matrix module morph moveSprite moveTo na na_omit namedtuple nan nav nav_el navbar navigate_route ncol nearby negate_fn new_object next noFill noShadow noStroke noscript now nrow num object oce_add_axiom oce_add_exception oce_alloc oce_ca_rule oce_ca_step oce_contradictions oce_create oce_describe oce_entity oce_entity_count oce_ext_create oce_ext_load oce_ext_query oce_ext_store oce_free oce_get oce_guard_holds oce_imagine oce_imagined oce_intervene oce_live_nodes oce_log_count oce_mdl_bits oce_medium oce_motif_expand oce_motifs oce_n_a oce_n_b oce_n_conf oce_n_delta oce_n_op oce_n_out oce_node_addr oce_node_count oce_observe oce_op_name oce_osg_base oce_predict oce_predicted oce_prop_addr oce_prune oce_repair oce_repairs oce_sequence_next oce_sequence_rule oce_set oce_set_conf oce_slot_base oce_step oce_tick oct ol ol_list on on_intersect on_keydown on_ready on_scroll once onclick open open_a open_abbr open_address open_article open_aside open_audio open_b open_bdi open_bdo open_blockquote open_button open_canvas open_caption open_cite open_code open_colgroup open_data open_datalist open_dd open_del open_details open_dfn open_dialog open_div open_dl open_dt open_em open_fieldset open_figcaption open_figure open_footer open_form open_h1 open_h2 open_h3 open_h4 open_h5 open_h6 open_header open_hgroup open_i open_iframe open_ins open_kbd open_label open_legend open_li open_main open_map open_mark open_math open_menu open_meter open_modal open_nav open_noscript open_object open_ol open_optgroup open_option open_output open_p open_picture open_pre open_progress open_q open_route open_rp open_rt open_ruby open_s open_samp open_search open_section open_select open_slot open_small open_span open_strong open_sub open_summary open_sup open_svg open_table open_tbody open_td open_template open_textarea open_tfoot open_th open_thead open_time open_tr open_u open_ul open_var open_video opena openabbr openaddress openarticle openaside openaudio openb openbdi openbdo openblockquote openbutton opencanvas opencaption opencite opencode opencolgroup opendata opendatalist opendd opendel opendetails opendfn opendialog opendiv opendl opendt openem openfieldset openfigcaption openfigure openfooter openform openh1 openh2 openh3 openh4 openh5 openh6 openheader openhgroup openi openiframe openins openkbd openlabel openlegend openli openmain openmap openmark openmath openmenu openmeter opennav opennoscript openobject openol openoptgroup openoption openoutput openp openpicture openpre openprogress openq openrp openrt openruby opens opensamp opensearch opensection openselect openslot opensmall openspan openstrong opensub opensummary opensup opensvg opentable opentbody opentd opentemplate opentextarea opentfoot openth openthead opentime opentr openu openul openvar openvideo optgroup option option_el ord order_of original output over p padLeft padRight padleft padright page page_title panic param parseNum partial partial_right pause pencolor pendown penup penwidth permutations pick picture pipe pluck point pointer pointer_spotlight polygon pop portion pos position pow pre pre_el predict print println proceed product progress property py_abs py_all py_any py_bin py_count py_difference py_enumerate py_format py_freeze py_get py_hash py_hex py_int py_keys py_len py_max py_min py_oct py_partial py_pow py_print py_product py_random py_range py_repeat py_round py_set py_str py_sum py_time py_union py_values py_zip q quadraticTo quantile quote_text r6_class r6_new radialGradient radians rand randint random randomColor range raw raw_css raw_html raw_js re read_csv_text read_file rec_times rec_values rect reduce refine_target regex_capture regex_find_all regex_replace regex_test remove render_html rep repeat replace replaceRegex repr resetTransform reshape residuals resolve_features rest restore result_unwrap_or reverse reverse_complement reversed rgb rgba right ring_create ring_get ring_len ring_pop_oldest ring_push root rotate round route route_view router_link row_at rp rt ruby s safe_get samp save save_html say scale script script_module script_raw script_sdev scroll scroll_driver scroll_reveal sd sdev_isTruthy sdev_playground sdev_to_js search section seek select send seo seq_by sequence set set_add set_class set_class_def set_interval set_over set_remove set_timeout setattr setdefault setheading shadow shape shatter shout shuffle sift sign sin sinh sleep slice_assign slot small snatch some sort sortDesc sorted source span spawn speak spriteCollides sql_avg sql_count sql_distinct sql_group_by sql_join sql_limit sql_max sql_min sql_order_by sql_select sql_sum sql_where sqrt stamp star starts startswith stat_band stat_card_html state_get state_set staticmethod storage_set str stroke strokePath strong style style_nested styles stylesheet sub sum sum_of summary sup svg svg_circle svg_g svg_line svg_path svg_polygon svg_rect svg_text symmetric_difference sys t_test table tabs_component tabulate tag take tan tanh tap tbody td template test text textAlign text_node textarea textarea_el tfoot th thead theme three_scene throw thru time times timestamp title toFixed toPrecision toast toast_notify toggle_feature tome_keys tr track trampoline transduce translate transpose triangle trim trimLeft trimRight truthy try_catch_fn tuple turtle turtleCircle type typeof u ul ul_list unetch union unique unlines unwrap_or unzip update updateSprite upper use_method use_utilities v_add v_and v_cmp v_div v_eval v_map v_math v_mod v_mul v_or v_pow v_round v_sub validate_features validate_object values var variance vars video view wbr weave web_el web_el_raw web_emit web_icon_svg web_meta web_state web_state_init web_tag_emmet web_void_el wgpu_add wgpu_device_info wgpu_download wgpu_free wgpu_heartbeat wgpu_init wgpu_is_available wgpu_matmul wgpu_relu wgpu_upload which whisper with_df with_features words wrap_i16 wrap_u16 wrap_u8 wraps write_file xf_filter xf_map xf_take zip zip_longest";
+    V1_NAMES = "ArithmeticError AssertionError AttributeError BaseException Counter E Ellipsis Err Exception FileNotFoundError GeneratorExit INFINITY ImportError IndexError KeyError KeyboardInterrupt LinkedList LookupError Map MemoryError NAN NameError None NotImplementedError OSError Ok OrderedDict OverflowError PI PermissionError Queue RecursionError RuntimeError Set Some Stack StopAsyncIteration StopIteration SystemExit TAU TimeoutError TypeError UnicodeError ValueError Vec2 ZeroDivisionError a a_html a_link abbr abs accordion accumulate acos active_features address aes ag_adam_init ag_adam_step ag_add ag_backward ag_const ag_grad ag_matmul ag_mean ag_mse ag_mul ag_param ag_relu ag_reset ag_scale ag_sgd_step ag_sigmoid ag_softmax_ce ag_sub ag_sum ag_tanh ag_value ag_zero_grad all all_pass alpha always any any_pass ap app_select app_slider appendFile apply_feature arc area arena_alloc arena_create arena_reset array_dim array_get array_new array_set article as_values ascii aside asin assert asserteq atan atan2 attempt_result audio autoplot average b background backward base64decode base64encode bdi bdo beginPath bento_grid bezierTo bin bitAnd bitNot bitOr bitShiftLeft bitShiftRight bitXor bits_and bits_from_hex bits_not_n bits_or bits_popcount bits_shl bits_shr bits_test bits_to_hex bits_xor blockquote body_attr body_class bool both br br_el btn btn_html buffer button bytes cache callable canvas canvas_2d capitalize caption ceil center chain chaos charAt char_at chars chisq_test chr chunk circle cite clamp class_of classmethod clear client_fn clipboard_copy clone close closePath close_modal coalesce code code_at code_card code_card_html code_el coef col col_names colgroup collect collections combinations comment_html compiler_scene_3d complement complexish compose compose_features concat cond constant constrain contains contents converge copy_record cor cos cosh count count_up createSprite css_var css_vars cumsum curry cycle data data_frame data_table dataclass datalist dd decipher def_method defaultdict degrees del delattr delay deleteFile deque describe details df_arrange df_bind_rows df_filter df_group_by df_head df_mutate df_rows df_select df_summarise df_text df_ungroup dfn dialog dict difference dir disable_feature dist div divmod dl dom_add_class dom_append dom_attr dom_css_var dom_hide dom_html dom_remove dom_remove_class dom_scroll_to dom_set_attr dom_set_html dom_set_text dom_set_val dom_show dom_style dom_text dom_toggle dom_toggle_class dom_val dom_value dot drawSprite drop dt durbin_watson each either_fn el elevate ellipse em embed enable_feature end_a end_abbr end_address end_article end_aside end_audio end_b end_bdi end_bdo end_blockquote end_button end_canvas end_caption end_cite end_code end_colgroup end_data end_datalist end_dd end_del end_details end_dfn end_dialog end_div end_dl end_dt end_em end_fieldset end_figcaption end_figure end_footer end_form end_h1 end_h2 end_h3 end_h4 end_h5 end_h6 end_header end_hgroup end_i end_iframe end_ins end_kbd end_label end_legend end_li end_main end_map end_mark end_math end_menu end_meter end_nav end_noscript end_object end_ol end_optgroup end_option end_output end_p end_picture end_pre end_progress end_q end_route end_rp end_rt end_ruby end_s end_samp end_search end_section end_select end_slot end_small end_span end_strong end_sub end_summary end_sup end_svg end_table end_tbody end_td end_template end_textarea end_tfoot end_th end_thead end_time end_tr end_u end_ul end_var end_video enda endabbr endaddress endarticle endaside endaudio endb endbdi endbdo endblockquote endbutton endcanvas endcaption endcite endcode endcolgroup enddata enddatalist enddd enddel enddetails enddfn enddialog enddiv enddl enddt endem endfieldset endfigcaption endfigure endfooter endform endh1 endh2 endh3 endh4 endh5 endh6 endheader endhgroup endi endiframe endins endkbd endlabel endlegend endli endmain endmap endmark endmath endmenu endmeter endnav endnoscript endobject endol endoptgroup endoption endoutput endp endpage endpicture endpre endprogress endq endrp endrt endruby ends endsamp endsearch endsection endselect endslot endsmall endspan endstrong endsub endsummary endsup endsvg endswith endtable endtbody endtd endtemplate endtextarea endtfoot endth endthead endtime endtr endu endul endvar endvideo entries enumerate erase essence etch evaluate every exit exp external_script facet_wrap factor favicon feature_card feature_card_html feature_context feature_define feature_disable feature_enable feature_enabled feature_exclude feature_model feature_require feature_toggle ffi_buf ffi_call ffi_close ffi_free ffi_open ffi_read_f64 ffi_read_i32 ffi_read_i64 ffi_read_ptr ffi_sym ffi_write_f64 ffi_write_i32 ffi_write_i64 ffi_write_ptr fieldset figcaption figure fileExists fill fillPath filter find find_from find_last first fitted_values flat_map_ok flat_map_some flatten flip float floor floor_div floor_mod fmt_num fold font font_face footer footer_el footer_section form form_field format formatTime formula_terms forward freeze fromEntries frozenset functools gather gc_content geom_bar geom_col geom_histogram geom_line geom_point geom_smooth get get_body_html get_css get_html get_js getattr gettype gg_render ggplot google_font goto gpu_add gpu_init gpu_matmul gpu_relu greatest ground groupBy groupby h1 h2 h3 h4 h5 h6 has hasattr hash haversine_km head_raw header header_el heading heart hero_demo_html hero_demo_widget hero_section hex hgroup home hr hr_el hsla html_a html_abbr html_address html_area html_article html_aside html_audio html_b html_bdi html_bdo html_blockquote html_br html_button html_canvas html_caption html_cite html_code html_col html_colgroup html_data html_datalist html_dd html_del html_details html_dfn html_dialog html_div html_dl html_dt html_em html_embed html_fieldset html_figcaption html_figure html_footer html_form html_h1 html_h2 html_h3 html_h4 html_h5 html_h6 html_header html_hgroup html_hr html_i html_iframe html_img html_input html_ins html_kbd html_label html_lang html_legend html_li html_main html_map html_mark html_math html_menu html_meter html_nav html_noscript html_object html_ol html_optgroup html_option html_output html_p html_param html_picture html_pre html_progress html_q html_rp html_rt html_ruby html_s html_samp html_search html_section html_select html_slot html_small html_source html_span html_strong html_sub html_summary html_sup html_svg html_table html_tbody html_td html_template html_textarea html_tfoot html_th html_thead html_time html_tr html_track html_u html_ul html_var html_video html_wbr http_get hue i icon id id_fn identity identity_fn iframe image img img_el import_map indexOf inf inherits inline_icon input input_el ins inscribe inscriptions insert installed_packages int interactive_app intersect intersection invoke isAlpha isAlphaNum isDigit isFinite isFrozen isFunc isInteger isList isLower isNaN isNum isSpace isText isTome isTruth isUpper isVoid is_digit is_err is_feature_enabled is_generator is_inf is_letter is_na is_name is_nan is_none is_ok is_some is_space isinstance islice issubclass issubset items iter itertools json juxt kbd keyframes keys km_fit knit label label_el labs lag last lastIndexOf leading_space least left legend len length lens lens_path lens_prop lerp levels li li_el li_html library line lineCap lineJoin lineTo lineWidth linearGradient lines link list listDir lm ln locate log log10 log2 lower lru_cache magnitude main map mapRange map_ok map_some mark markdown mat_inv mat_mul mat_new mat_solve mat_t matadd match matchAll match_option match_result math math_module matmean matmul matrix matscale matsub matsum max md_html mean mean_of measure media media_style median mem_arena mem_clone mem_copy mem_equal mem_fill mem_get_i16 mem_get_u16 mem_get_u8 mem_hex mem_peek_i16 mem_peek_i32 mem_peek_u8 mem_poke_i16 mem_poke_i32 mem_poke_u8 mem_put_i16 mem_put_u16 mem_put_u8 memoize menu merge meta meter min modal_dialog model_matrix module morph moveSprite moveTo na na_omit namedtuple nan nav nav_el navbar navigate_route ncol nearby negate_fn new_object next noFill noShadow noStroke noscript now nrow num object oce_add_axiom oce_add_exception oce_alloc oce_ca_rule oce_ca_step oce_contradictions oce_counterfactual_delta oce_create oce_describe oce_entity oce_entity_count oce_ext_create oce_ext_load oce_ext_query oce_ext_store oce_free oce_get oce_guard_holds oce_imagine oce_imagined oce_intervene oce_live_nodes oce_log_count oce_mdl_bits oce_medium oce_motif_expand oce_motifs oce_n_a oce_n_b oce_n_conf oce_n_delta oce_n_op oce_n_out oce_node_addr oce_node_count oce_observe oce_op_name oce_osg_base oce_predict oce_predicted oce_prop_addr oce_prune oce_repair oce_repairs oce_sequence_next oce_sequence_rule oce_set oce_set_conf oce_set_tolerance oce_slot_base oce_step oce_tick oce_tolerance oce_why oct ol ol_list on on_intersect on_keydown on_ready on_scroll once onclick open open_a open_abbr open_address open_article open_aside open_audio open_b open_bdi open_bdo open_blockquote open_button open_canvas open_caption open_cite open_code open_colgroup open_data open_datalist open_dd open_del open_details open_dfn open_dialog open_div open_dl open_dt open_em open_fieldset open_figcaption open_figure open_footer open_form open_h1 open_h2 open_h3 open_h4 open_h5 open_h6 open_header open_hgroup open_i open_iframe open_ins open_kbd open_label open_legend open_li open_main open_map open_mark open_math open_menu open_meter open_modal open_nav open_noscript open_object open_ol open_optgroup open_option open_output open_p open_picture open_pre open_progress open_q open_route open_rp open_rt open_ruby open_s open_samp open_search open_section open_select open_slot open_small open_span open_strong open_sub open_summary open_sup open_svg open_table open_tbody open_td open_template open_textarea open_tfoot open_th open_thead open_time open_tr open_u open_ul open_var open_video opena openabbr openaddress openarticle openaside openaudio openb openbdi openbdo openblockquote openbutton opencanvas opencaption opencite opencode opencolgroup opendata opendatalist opendd opendel opendetails opendfn opendialog opendiv opendl opendt openem openfieldset openfigcaption openfigure openfooter openform openh1 openh2 openh3 openh4 openh5 openh6 openheader openhgroup openi openiframe openins openkbd openlabel openlegend openli openmain openmap openmark openmath openmenu openmeter opennav opennoscript openobject openol openoptgroup openoption openoutput openp openpicture openpre openprogress openq openrp openrt openruby opens opensamp opensearch opensection openselect openslot opensmall openspan openstrong opensub opensummary opensup opensvg opentable opentbody opentd opentemplate opentextarea opentfoot openth openthead opentime opentr openu openul openvar openvideo optgroup option option_el ord order_of original output over p padLeft padRight padleft padright page page_title panic param parseNum partial partial_right pause pencolor pendown penup penwidth permutations pick picture pipe pluck point pointer pointer_spotlight polygon pop portion pos position pow pre pre_el predict print println proceed product progress property py_abs py_all py_any py_bin py_count py_difference py_enumerate py_format py_freeze py_get py_hash py_hex py_int py_keys py_len py_max py_min py_oct py_partial py_pow py_print py_product py_random py_range py_repeat py_round py_set py_str py_sum py_time py_union py_values py_zip q quadraticTo quantile quote_text r6_class r6_new radialGradient radians rand randint random randomColor range raw raw_css raw_html raw_js re read_csv_text read_file rec_times rec_values rect reduce refine_target regex_capture regex_find_all regex_replace regex_test remove render_html rep repeat replace replaceRegex repr resetTransform reshape residuals resolve_features rest restore result_unwrap_or reverse reverse_complement reversed rgb rgba right ring_create ring_get ring_len ring_pop_oldest ring_push root rotate round route route_view router_link row_at rp rt ruby s safe_get samp save save_html say scale script script_module script_raw script_sdev scroll scroll_driver scroll_reveal sd sdev_isTruthy sdev_playground sdev_to_js search section seek select send seo seq_by sequence set set_add set_class set_class_def set_interval set_over set_remove set_timeout setattr setdefault setheading shadow shape shatter shout shuffle sift sign sin sinh sleep slice_assign slot small snatch some sort sortDesc sorted source span spawn speak spriteCollides sql_avg sql_count sql_distinct sql_group_by sql_join sql_limit sql_max sql_min sql_order_by sql_select sql_sum sql_where sqrt stamp star starts startswith stat_band stat_card_html state_get state_set staticmethod storage_set str stroke strokePath strong style style_nested styles stylesheet sub sum sum_of summary sup svg svg_circle svg_g svg_line svg_path svg_polygon svg_rect svg_text symmetric_difference sys t_test table tabs_component tabulate tag take tan tanh tap tbody td template tensor_add tensor_add_scalar tensor_arange tensor_contiguous tensor_create tensor_div tensor_dot tensor_eye tensor_format tensor_from_nested tensor_full tensor_get tensor_is_contiguous tensor_matmul tensor_max tensor_mean tensor_min tensor_mul tensor_ndim tensor_ones tensor_relu tensor_reshape tensor_scale tensor_set tensor_shape tensor_size tensor_slice_axis tensor_strides tensor_sub tensor_sum tensor_to_list tensor_transpose tensor_zeros test text textAlign text_node textarea textarea_el tfoot th thead theme three_scene throw thru time times timestamp title toFixed toPrecision toast toast_notify toggle_feature tome_keys tr track trampoline transduce translate transpose triangle trim trimLeft trimRight truthy try_catch_fn tuple turtle turtleCircle type typeof u ul ul_list unetch union unique unlines unwrap_or unzip update updateSprite upper use_method use_utilities v_add v_and v_cmp v_div v_eval v_map v_math v_mod v_mul v_or v_pow v_round v_sub validate_features validate_object values var variance vars video view wbr weave web_el web_el_raw web_emit web_icon_svg web_meta web_state web_state_init web_tag_emmet web_void_el wgpu_add wgpu_device_info wgpu_download wgpu_free wgpu_heartbeat wgpu_init wgpu_is_available wgpu_matmul wgpu_relu wgpu_upload which whisper with_df with_features words wrap_i16 wrap_u16 wrap_u8 wraps write_file xf_filter xf_map xf_take zip zip_longest";
   }
 });
 
@@ -67557,6 +67559,11 @@ function oce_create() {
   mem_put_u8(m2, 14, 8);
   return m2;
 }
+function oce_set_tolerance(m2, tol) {
+  const v = Math.max(0, Math.min(32767, tol));
+  mem_put_u16(m2, 22, v);
+  return v;
+}
 function oce_entity(m2) {
   const n = mem_get_u16(m2, 4);
   if (n >= 32) return -1;
@@ -67704,6 +67711,9 @@ function spawnLatent(m2, posE) {
 function candidates(m2, row, p, d) {
   const out = [];
   for (let q = 0; q < 16; q++) if (q !== p && d !== 0 && mem_get_i16(m2, row + q * 2) === d) out.push([p, q, 0]);
+  if (mem_get_u16(m2, 22) > 0 && out.length === 0) {
+    for (let q = 0; q < 16; q++) if (q !== p && d !== 0 && withinTol(m2, mem_get_i16(m2, row + q * 2), d)) out.push([p, q, 0]);
+  }
   out.push([p, NONE2, d]);
   return out;
 }
@@ -67734,9 +67744,9 @@ function repairFired(m2, obs, e, p, h, residual) {
   let neg = [];
   for (let f3 = 1; f3 < ents; f3++) {
     if (f3 !== e && mem_get_u16(m2, FIRED + f3 * 32 + p * 2) === h + 1) {
-      const right = obs[f3][p] === oce_predicted(m2, f3, p);
+      const right = withinTol(m2, obs[f3][p], oce_predicted(m2, f3, p));
       if (right) neg.push(src + f3 * 32);
-      if (!right && obs[f3][p] - oce_get(m2, f3, p) === change2) {
+      if (!right && withinTol(m2, obs[f3][p] - oce_get(m2, f3, p), change2)) {
         pos.push(src + f3 * 32);
         posE.push(f3);
       }
@@ -67760,7 +67770,7 @@ function split2(m2, obs, p, c, wantPos) {
   const out = [];
   for (let f3 = 1; f3 < ents; f3++) {
     const need = obs[f3][p] - oce_predicted(m2, f3, p);
-    if (candValue(m2, OSG + f3 * 32, c) === need === wantPos) out.push(OSG + f3 * 32);
+    if (withinTol(m2, candValue(m2, OSG + f3 * 32, c), need) === wantPos) out.push(OSG + f3 * 32);
   }
   return out;
 }
@@ -67846,7 +67856,7 @@ function oce_observe(m2, obs) {
       oce_predict(m2);
       for (let e = 1; e < ents && !again; e++) {
         for (let p = 0; p < vis && !again; p++) {
-          if (obs[e][p] !== oce_predicted(m2, e, p)) {
+          if (!withinTol(m2, obs[e][p], oce_predicted(m2, e, p))) {
             errors++;
             oce_repair(m2, obs, e, p);
             again = true;
@@ -67858,7 +67868,7 @@ function oce_observe(m2, obs) {
     for (let e = 1; e < ents; e++) {
       for (let p = 0; p < vis; p++) {
         const fired = mem_get_u16(m2, FIRED + e * 32 + p * 2);
-        if (fired !== 0 && obs[e][p] === oce_predicted(m2, e, p)) {
+        if (fired !== 0 && withinTol(m2, obs[e][p], oce_predicted(m2, e, p))) {
           oce_set_conf(m2, fired - 1, nConf(m2, fired - 1) + 1);
           if (mem_get_u16(m2, 10) % 4 === 0) log(m2, 1, p, fired - 1, e, 0, OSG);
         }
@@ -67888,6 +67898,19 @@ function oce_imagine(m2, e, p, v, ticks) {
     mem_copy_list(m2, a, m2, b, ents * 32);
   }
   return a;
+}
+function oce_counterfactual_delta(m2, e, p, v, targetE, targetP, ticks) {
+  const ents = mem_get_u16(m2, 4);
+  const fSlot = oce_slot_base(3);
+  const tmp = oce_slot_base(2);
+  mem_copy_list(m2, fSlot, m2, OSG, ents * 32);
+  for (let t = 0; t < ticks; t++) {
+    oce_step(m2, fSlot, tmp, 0);
+    mem_copy_list(m2, fSlot, m2, tmp, ents * 32);
+  }
+  const factual = mem_get_i16(m2, oce_prop_addr(fSlot, targetE, targetP));
+  oce_imagine(m2, e, p, v, ticks);
+  return oce_imagined(m2, targetE, targetP) - factual;
 }
 function oce_ext_store(ext2, sector, offset, v) {
   ext2[`${sector}:${offset}`] = v;
@@ -67936,6 +67959,26 @@ function oce_describe(m2, names) {
     }
   }
   return out;
+}
+function oce_why(m2, e, p, names) {
+  let out = "";
+  const n = mem_get_u16(m2, 2);
+  for (let h = 0; h < n; h++) {
+    if (nOp(m2, h) === 10 && nB(m2, h) === 0 && oce_guard_holds(m2, OSG, e, nA(m2, h))) {
+      const use = resolve2(m2, OSG, e, h);
+      if (nDelta(m2, use) === p) {
+        if (out.length > 0) out += "; ";
+        if (use === h) {
+          out += `law ${h}: if ${guardText(m2, names, nA(m2, h))} then ${mutText(m2, names, h)}`;
+        } else {
+          let excG = NONE2;
+          for (let i = 0; i < n; i++) if (nOp(m2, i) === 11 && nA(m2, i) === h && nOut(m2, i) === use) excG = nB(m2, i);
+          out += `law ${h} overridden by unless ${guardText(m2, names, excG)} then ${mutText(m2, names, use)}`;
+        }
+      }
+    }
+  }
+  return out.length === 0 ? `inertia: ${pname(names, p)} stays ${oce_get(m2, e, p)}` : out;
 }
 function oce_motifs(text2, threshold) {
   const bytes = new TextEncoder().encode(text2);
@@ -68066,7 +68109,7 @@ function registerOce(builtins) {
     }
   });
 }
-var NONE2, OSG, FIRED, LOG, SANDBOX, tdiv, tmod, int, bits_and, bits_or, bits_xor, floor_mod, wrap_u8, wrap_u16, mem_arena, mem_get_u8, mem_get_u16, mem_put_i16, mem_clone, ring_len, ring_get, OP_NAMES, oce_op_name, oce_node_count, oce_entity_count, oce_tick, oce_contradictions, oce_repairs, oce_osg_base, oce_slot_base, oce_prop_addr, oce_get, oce_set, oce_medium, oce_node_addr, nOp, nConf, nA, nB, nOut, nDelta, oce_mdl_bits, rhsOf, oce_predict, oce_predicted, oce_log_count, oce_imagined, oce_ext_create, pname, TABLE, OCE_BUILTIN_NAMES, norm;
+var NONE2, OSG, FIRED, LOG, SANDBOX, tdiv, tmod, int, bits_and, bits_or, bits_xor, floor_mod, wrap_u8, wrap_u16, mem_arena, mem_get_u8, mem_get_u16, mem_put_i16, mem_clone, ring_len, ring_get, OP_NAMES, oce_op_name, oce_node_count, oce_entity_count, oce_tick, oce_contradictions, oce_repairs, oce_tolerance, withinTol, oce_osg_base, oce_slot_base, oce_prop_addr, oce_get, oce_set, oce_medium, oce_node_addr, nOp, nConf, nA, nB, nOut, nDelta, oce_mdl_bits, rhsOf, oce_predict, oce_predicted, oce_log_count, oce_imagined, oce_ext_create, pname, TABLE, OCE_BUILTIN_NAMES, norm;
 var init_oce = __esm({
   "src/lang/builtins/oce.ts"() {
     init_errors();
@@ -68108,6 +68151,8 @@ var init_oce = __esm({
     oce_tick = (m2) => mem_get_u16(m2, 10);
     oce_contradictions = (m2) => mem_get_u16(m2, 18);
     oce_repairs = (m2) => mem_get_u16(m2, 20);
+    oce_tolerance = (m2) => mem_get_u16(m2, 22);
+    withinTol = (m2, a, b) => Math.abs(a - b) <= mem_get_u16(m2, 22);
     oce_osg_base = () => OSG;
     oce_slot_base = (slot) => SANDBOX + slot * 1024;
     oce_prop_addr = (base, e, p) => base + e * 32 + p * 2;
@@ -68167,6 +68212,8 @@ var init_oce = __esm({
       ["oce_tick", oce_tick, 1],
       ["oce_contradictions", oce_contradictions, 1],
       ["oce_repairs", oce_repairs, 1],
+      ["oce_tolerance", oce_tolerance, 1],
+      ["oce_set_tolerance", oce_set_tolerance, 2],
       ["oce_osg_base", oce_osg_base, 0],
       ["oce_slot_base", oce_slot_base, 1],
       ["oce_prop_addr", oce_prop_addr, 3],
@@ -68199,11 +68246,13 @@ var init_oce = __esm({
       ["oce_intervene", oce_intervene, 4],
       ["oce_imagine", oce_imagine, 5],
       ["oce_imagined", oce_imagined, 3],
+      ["oce_counterfactual_delta", oce_counterfactual_delta, 7],
       ["oce_ext_create", oce_ext_create, 0],
       ["oce_ext_store", oce_ext_store, 4],
       ["oce_ext_query", oce_ext_query, 4],
       ["oce_ext_load", oce_ext_load, 6],
       ["oce_describe", oce_describe, 2],
+      ["oce_why", oce_why, 4],
       ["oce_motifs", oce_motifs, 2],
       ["oce_motif_expand", oce_motif_expand, 2],
       ["oce_sequence_rule", oce_sequence_rule, 1],
@@ -68213,6 +68262,1072 @@ var init_oce = __esm({
     ];
     OCE_BUILTIN_NAMES = [...TABLE.map(([n]) => n), "mem_fill", "mem_copy"];
     norm = (v) => typeof v === "number" || typeof v === "boolean" ? int(v) : v;
+  }
+});
+
+// src/lang/builtins/tensor.ts
+function isSdevTensor(v) {
+  return Boolean(
+    v && typeof v === "object" && v.__sdev_tensor__ === true && v.buf instanceof Float64Array
+  );
+}
+function asInt(v, label = "integer") {
+  if (typeof v !== "number" || !Number.isFinite(v) || Math.trunc(v) !== v) {
+    throw new Error(`expected ${label}, got ${String(v)}`);
+  }
+  return v;
+}
+function asF64(v) {
+  if (typeof v === "boolean") return v ? 1 : 0;
+  if (typeof v !== "number" || Number.isNaN(v) && typeof v !== "number") {
+    throw new Error(`expected number, got ${String(v)}`);
+  }
+  return v;
+}
+function parseShape(raw) {
+  if (!Array.isArray(raw) || raw.length < 1) {
+    throw new Error("tensor shape cannot be empty");
+  }
+  const sh = new Array(raw.length);
+  for (let i = 0; i < raw.length; i++) {
+    const d = asInt(raw[i], "dimension");
+    if (d < 1) throw new Error("tensor dimensions must be positive");
+    sh[i] = d;
+  }
+  return sh;
+}
+function shapeSize(shape) {
+  let total = 1;
+  for (let i = 0; i < shape.length; i++) total *= shape[i];
+  return total;
+}
+function rowStrides(shape) {
+  const nd = shape.length;
+  const st = new Array(nd);
+  let acc = 1;
+  for (let i = nd - 1; i >= 0; i--) {
+    st[i] = acc;
+    acc *= shape[i];
+  }
+  return st;
+}
+function checkContig(shape, strides) {
+  let exp = 1;
+  for (let i = shape.length - 1; i >= 0; i--) {
+    const d = shape[i];
+    if (d > 1) {
+      if (strides[i] !== exp) return false;
+      exp *= d;
+    }
+  }
+  return true;
+}
+function sameShape(a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+function makeTensor(shape, strides, offset, buf, isContig) {
+  const t = {
+    __sdev_tensor__: true,
+    shape,
+    strides,
+    offset,
+    buf,
+    isContig
+  };
+  Object.defineProperty(t, SDEV_TEXT_HOOK, {
+    value: () => tensor_format(t),
+    enumerable: false
+  });
+  return t;
+}
+function ensureTensor(v, fnName) {
+  if (isSdevTensor(v)) return v;
+  if (Array.isArray(v) && v.length === 5 && Array.isArray(v[0]) && Array.isArray(v[1]) && typeof v[2] === "number" && Array.isArray(v[3])) {
+    const shape = parseShape(v[0]);
+    const strides = v[1].map((x) => asInt(x, "stride"));
+    const offset = asInt(v[2], "offset");
+    const buf = Float64Array.from(v[3].map(asF64));
+    return makeTensor(shape, strides, offset, buf, checkContig(shape, strides));
+  }
+  throw new Error(`${fnName}: expected a tensor`);
+}
+function physAt(shape, strides, offset, lin) {
+  let rem = lin;
+  let phys = offset;
+  for (let i = shape.length - 1; i >= 0; i--) {
+    const d = shape[i];
+    const c = rem % d;
+    rem = Math.trunc(rem / d);
+    phys += c * strides[i];
+  }
+  return phys;
+}
+function flatIdx(t, coordsRaw) {
+  if (!Array.isArray(coordsRaw) || coordsRaw.length !== t.shape.length) {
+    throw new Error("tensor index rank mismatch");
+  }
+  let phys = t.offset;
+  for (let i = 0; i < t.shape.length; i++) {
+    const d = t.shape[i];
+    let c = asInt(coordsRaw[i], "index");
+    if (c < 0) c += d;
+    if (c < 0 || c >= d) throw new Error("tensor index out of bounds");
+    phys += c * t.strides[i];
+  }
+  return phys;
+}
+function sum8Contig(buf, off, n) {
+  let s0 = 0, s1 = 0, s2 = 0, s3 = 0, s4 = 0, s5 = 0, s6 = 0, s7 = 0;
+  const eights = n & -8;
+  let i = 0;
+  for (; i < eights; i += 8) {
+    const p = off + i;
+    s0 += buf[p];
+    s1 += buf[p + 1];
+    s2 += buf[p + 2];
+    s3 += buf[p + 3];
+    s4 += buf[p + 4];
+    s5 += buf[p + 5];
+    s6 += buf[p + 6];
+    s7 += buf[p + 7];
+  }
+  let fr = s0 + s4 + (s2 + s6) + (s1 + s5 + (s3 + s7));
+  for (; i < n; i++) fr += buf[off + i];
+  return fr;
+}
+function dot8Contig(a, offA, b, offB, n) {
+  let s0 = 0, s1 = 0, s2 = 0, s3 = 0, s4 = 0, s5 = 0, s6 = 0, s7 = 0;
+  const eights = n & -8;
+  let i = 0;
+  for (; i < eights; i += 8) {
+    const pa = offA + i;
+    const pb = offB + i;
+    s0 += a[pa] * b[pb];
+    s1 += a[pa + 1] * b[pb + 1];
+    s2 += a[pa + 2] * b[pb + 2];
+    s3 += a[pa + 3] * b[pb + 3];
+    s4 += a[pa + 4] * b[pb + 4];
+    s5 += a[pa + 5] * b[pb + 5];
+    s6 += a[pa + 6] * b[pb + 6];
+    s7 += a[pa + 7] * b[pb + 7];
+  }
+  let fr = s0 + s4 + (s2 + s6) + (s1 + s5 + (s3 + s7));
+  for (; i < n; i++) fr += a[offA + i] * b[offB + i];
+  return fr;
+}
+function tensor_create(dataRaw, shapeRaw) {
+  const sh = parseShape(shapeRaw);
+  const total = shapeSize(sh);
+  if (!Array.isArray(dataRaw) || dataRaw.length !== total) {
+    throw new Error("tensor_create: data size does not match shape");
+  }
+  const buf = new Float64Array(total);
+  for (let i = 0; i < total; i++) buf[i] = asF64(dataRaw[i]);
+  return makeTensor(sh, rowStrides(sh), 0, buf, true);
+}
+function flattenNested(node, shape, depth, dst, cursor) {
+  const d = shape[depth];
+  if (!Array.isArray(node) || node.length !== d) {
+    throw new Error("tensor_from_nested: nested list shape mismatch");
+  }
+  if (depth === shape.length - 1) {
+    for (let i = 0; i < d; i++) dst[cursor.i++] = asF64(node[i]);
+    return;
+  }
+  for (let i = 0; i < d; i++) flattenNested(node[i], shape, depth + 1, dst, cursor);
+}
+function tensor_from_nested(nested, shapeRaw) {
+  const sh = parseShape(shapeRaw);
+  const total = shapeSize(sh);
+  const buf = new Float64Array(total);
+  flattenNested(nested, sh, 0, buf, { i: 0 });
+  return makeTensor(sh, rowStrides(sh), 0, buf, true);
+}
+function tensor_full(shapeRaw, valRaw) {
+  const sh = parseShape(shapeRaw);
+  const total = shapeSize(sh);
+  const buf = new Float64Array(total);
+  buf.fill(asF64(valRaw));
+  return makeTensor(sh, rowStrides(sh), 0, buf, true);
+}
+function tensor_zeros(shapeRaw) {
+  const sh = parseShape(shapeRaw);
+  return makeTensor(sh, rowStrides(sh), 0, new Float64Array(shapeSize(sh)), true);
+}
+function tensor_ones(shapeRaw) {
+  return tensor_full(shapeRaw, 1);
+}
+function tensor_arange(startRaw, stopRaw, stepRaw) {
+  const start = asF64(startRaw);
+  const stop = asF64(stopRaw);
+  const step = asF64(stepRaw);
+  if (step === 0) throw new Error("tensor_arange: step cannot be zero");
+  let n = 0;
+  let cur = start;
+  if (step > 0) {
+    while (cur < stop) {
+      n++;
+      cur = start + n * step;
+    }
+  } else {
+    while (cur > stop) {
+      n++;
+      cur = start + n * step;
+    }
+  }
+  if (n < 1) throw new Error("tensor_arange: empty range");
+  const buf = new Float64Array(n);
+  for (let i = 0; i < n; i++) buf[i] = start + i * step;
+  return makeTensor([n], [1], 0, buf, true);
+}
+function tensor_eye(nRaw) {
+  const n = asInt(nRaw, "n");
+  if (n < 1) throw new Error("tensor_eye: n must be positive");
+  const buf = new Float64Array(n * n);
+  for (let i = 0; i < n; i++) buf[i * n + i] = 1;
+  return makeTensor([n, n], [n, 1], 0, buf, true);
+}
+function tensor_shape(tRaw) {
+  return [...ensureTensor(tRaw, "tensor_shape").shape];
+}
+function tensor_strides(tRaw) {
+  return [...ensureTensor(tRaw, "tensor_strides").strides];
+}
+function tensor_ndim(tRaw) {
+  return ensureTensor(tRaw, "tensor_ndim").shape.length;
+}
+function tensor_size(tRaw) {
+  return shapeSize(ensureTensor(tRaw, "tensor_size").shape);
+}
+function tensor_is_contiguous(tRaw) {
+  return ensureTensor(tRaw, "tensor_is_contiguous").isContig ? 1 : 0;
+}
+function tensor_get(tRaw, coordsRaw) {
+  const t = ensureTensor(tRaw, "tensor_get");
+  return t.buf[flatIdx(t, coordsRaw)];
+}
+function tensor_set(tRaw, coordsRaw, valRaw) {
+  const t = ensureTensor(tRaw, "tensor_set");
+  t.buf[flatIdx(t, coordsRaw)] = asF64(valRaw);
+  return t;
+}
+function tensor_transpose(tRaw) {
+  const t = ensureTensor(tRaw, "tensor_transpose");
+  const nsh = [...t.shape].reverse();
+  const nst = [...t.strides].reverse();
+  return makeTensor(nsh, nst, t.offset, t.buf, checkContig(nsh, nst));
+}
+function tensor_slice_axis(tRaw, axisRaw, startRaw, stopRaw) {
+  const t = ensureTensor(tRaw, "tensor_slice_axis");
+  const nd = t.shape.length;
+  let ax = asInt(axisRaw, "axis");
+  if (ax < 0) ax += nd;
+  if (ax < 0 || ax >= nd) throw new Error("tensor_slice_axis: axis out of range");
+  const dim = t.shape[ax];
+  let s0 = asInt(startRaw, "start");
+  let s1 = asInt(stopRaw, "stop");
+  if (s0 < 0) s0 += dim;
+  if (s1 < 0) s1 += dim;
+  if (s0 < 0 || s1 > dim || s0 >= s1) throw new Error("tensor_slice_axis: invalid slice bounds");
+  const nsh = [...t.shape];
+  const nst = [...t.strides];
+  nsh[ax] = s1 - s0;
+  const noff = t.offset + s0 * t.strides[ax];
+  return makeTensor(nsh, nst, noff, t.buf, checkContig(nsh, nst));
+}
+function tensor_contiguous(tRaw) {
+  const t = ensureTensor(tRaw, "tensor_contiguous");
+  const total = shapeSize(t.shape);
+  if (t.isContig && t.offset === 0 && t.buf.length === total) return t;
+  const out = new Float64Array(total);
+  if (t.isContig) {
+    out.set(t.buf.subarray(t.offset, t.offset + total));
+    return makeTensor([...t.shape], rowStrides(t.shape), 0, out, true);
+  }
+  for (let lin = 0; lin < total; lin++) {
+    out[lin] = t.buf[physAt(t.shape, t.strides, t.offset, lin)];
+  }
+  return makeTensor([...t.shape], rowStrides(t.shape), 0, out, true);
+}
+function tensor_reshape(tRaw, newShapeRaw) {
+  const t = ensureTensor(tRaw, "tensor_reshape");
+  const total = shapeSize(t.shape);
+  if (!Array.isArray(newShapeRaw) || newShapeRaw.length < 1) {
+    throw new Error("tensor_reshape: shape cannot be empty");
+  }
+  const sh = new Array(newShapeRaw.length);
+  let negAt = -1;
+  let known = 1;
+  for (let i = 0; i < newShapeRaw.length; i++) {
+    const d = asInt(newShapeRaw[i], "dimension");
+    if (d === -1) {
+      if (negAt >= 0) throw new Error("tensor_reshape: at most one dimension can be -1");
+      negAt = i;
+      sh[i] = 1;
+    } else {
+      if (d < 1) throw new Error("tensor_reshape: invalid dimension");
+      sh[i] = d;
+      known *= d;
+    }
+  }
+  if (negAt >= 0) {
+    if (total % known !== 0) throw new Error("tensor_reshape: cannot infer dimension for size");
+    sh[negAt] = Math.trunc(total / known);
+    known = total;
+  }
+  if (known !== total) throw new Error("tensor_reshape: total size mismatch");
+  if (t.isContig) return makeTensor(sh, rowStrides(sh), t.offset, t.buf, true);
+  const c = tensor_contiguous(t);
+  return makeTensor(sh, rowStrides(sh), 0, c.buf, true);
+}
+function buildListRec(shape, strides, src, depth, baseOff) {
+  const d = shape[depth];
+  const st = strides[depth];
+  const out = new Array(d);
+  if (depth === shape.length - 1) {
+    for (let i = 0; i < d; i++) out[i] = src[baseOff + i * st];
+    return out;
+  }
+  for (let i = 0; i < d; i++) {
+    out[i] = buildListRec(shape, strides, src, depth + 1, baseOff + i * st);
+  }
+  return out;
+}
+function tensor_to_list(tRaw) {
+  const t = ensureTensor(tRaw, "tensor_to_list");
+  return buildListRec(t.shape, t.strides, t.buf, 0, t.offset);
+}
+function fmtScalar(v) {
+  if (Object.is(v, -0)) return "0";
+  return String(v);
+}
+function fmtRec(shape, strides, src, depth, baseOff) {
+  const d = shape[depth];
+  const st = strides[depth];
+  const parts = new Array(d);
+  if (depth === shape.length - 1) {
+    for (let i = 0; i < d; i++) parts[i] = fmtScalar(src[baseOff + i * st]);
+    return `[${parts.join(", ")}]`;
+  }
+  for (let i = 0; i < d; i++) {
+    parts[i] = fmtRec(shape, strides, src, depth + 1, baseOff + i * st);
+  }
+  return `[${parts.join(", ")}]`;
+}
+function tensor_format(tRaw) {
+  const t = ensureTensor(tRaw, "tensor_format");
+  return fmtRec(t.shape, t.strides, t.buf, 0, t.offset);
+}
+function binaryOp(op, aRaw, bRaw) {
+  const a = ensureTensor(aRaw, "tensor_op");
+  const b = ensureTensor(bRaw, "tensor_op");
+  if (sameShape(a.shape, b.shape) && a.isContig && b.isContig) {
+    const sh = [...a.shape];
+    const total2 = shapeSize(sh);
+    const out2 = new Float64Array(total2);
+    const ba = a.buf, bb = b.buf, oa = a.offset, ob = b.offset;
+    if (op === 1) for (let i = 0; i < total2; i++) out2[i] = ba[oa + i] + bb[ob + i];
+    else if (op === 2) for (let i = 0; i < total2; i++) out2[i] = ba[oa + i] - bb[ob + i];
+    else if (op === 3) for (let i = 0; i < total2; i++) out2[i] = ba[oa + i] * bb[ob + i];
+    else for (let i = 0; i < total2; i++) out2[i] = ba[oa + i] / bb[ob + i];
+    return makeTensor(sh, rowStrides(sh), 0, out2, true);
+  }
+  const na = a.shape.length;
+  const nb = b.shape.length;
+  const nd = Math.max(na, nb);
+  const osh = new Array(nd);
+  const bsta = new Array(nd);
+  const bstb = new Array(nd);
+  for (let i = 0; i < nd; i++) {
+    const da = i >= nd - na ? a.shape[i - (nd - na)] : 1;
+    const sta = i >= nd - na ? a.strides[i - (nd - na)] : 0;
+    const db4 = i >= nd - nb ? b.shape[i - (nd - nb)] : 1;
+    const stb = i >= nd - nb ? b.strides[i - (nd - nb)] : 0;
+    if (da !== db4 && da !== 1 && db4 !== 1) throw new Error("tensor shapes cannot broadcast");
+    osh[i] = Math.max(da, db4);
+    bsta[i] = da === 1 ? 0 : sta;
+    bstb[i] = db4 === 1 ? 0 : stb;
+  }
+  const total = shapeSize(osh);
+  const out = new Float64Array(total);
+  for (let lin = 0; lin < total; lin++) {
+    const va = a.buf[physAt(osh, bsta, a.offset, lin)];
+    const vb = b.buf[physAt(osh, bstb, b.offset, lin)];
+    out[lin] = op === 1 ? va + vb : op === 2 ? va - vb : op === 3 ? va * vb : va / vb;
+  }
+  return makeTensor(osh, rowStrides(osh), 0, out, true);
+}
+function tensor_add(a, b) {
+  return binaryOp(1, a, b);
+}
+function tensor_sub(a, b) {
+  return binaryOp(2, a, b);
+}
+function tensor_mul(a, b) {
+  return binaryOp(3, a, b);
+}
+function tensor_div(a, b) {
+  return binaryOp(4, a, b);
+}
+function tensor_add_scalar(tRaw, kRaw) {
+  const c = tensor_contiguous(tRaw);
+  const k = asF64(kRaw);
+  const total = shapeSize(c.shape);
+  const out = new Float64Array(total);
+  for (let i = 0; i < total; i++) out[i] = c.buf[c.offset + i] + k;
+  return makeTensor([...c.shape], rowStrides(c.shape), 0, out, true);
+}
+function tensor_scale(tRaw, kRaw) {
+  const c = tensor_contiguous(tRaw);
+  const k = asF64(kRaw);
+  const total = shapeSize(c.shape);
+  const out = new Float64Array(total);
+  for (let i = 0; i < total; i++) out[i] = c.buf[c.offset + i] * k;
+  return makeTensor([...c.shape], rowStrides(c.shape), 0, out, true);
+}
+function tensor_relu(tRaw) {
+  const c = tensor_contiguous(tRaw);
+  const total = shapeSize(c.shape);
+  const out = new Float64Array(total);
+  for (let i = 0; i < total; i++) {
+    const v = c.buf[c.offset + i];
+    out[i] = v > 0 ? v : 0;
+  }
+  return makeTensor([...c.shape], rowStrides(c.shape), 0, out, true);
+}
+function tensor_sum(tRaw) {
+  const c = tensor_contiguous(tRaw);
+  return sum8Contig(c.buf, c.offset, shapeSize(c.shape));
+}
+function tensor_mean(tRaw) {
+  const c = tensor_contiguous(tRaw);
+  const total = shapeSize(c.shape);
+  return sum8Contig(c.buf, c.offset, total) / total;
+}
+function tensor_min(tRaw) {
+  const c = tensor_contiguous(tRaw);
+  const total = shapeSize(c.shape);
+  let best = c.buf[c.offset];
+  for (let i = 1; i < total; i++) {
+    const v = c.buf[c.offset + i];
+    if (v < best) best = v;
+  }
+  return best;
+}
+function tensor_max(tRaw) {
+  const c = tensor_contiguous(tRaw);
+  const total = shapeSize(c.shape);
+  let best = c.buf[c.offset];
+  for (let i = 1; i < total; i++) {
+    const v = c.buf[c.offset + i];
+    if (v > best) best = v;
+  }
+  return best;
+}
+function tensor_dot(aRaw, bRaw) {
+  const a = ensureTensor(aRaw, "tensor_dot");
+  const b = ensureTensor(bRaw, "tensor_dot");
+  if (a.shape.length !== 1 || b.shape.length !== 1) {
+    throw new Error("tensor_dot requires 1D tensors");
+  }
+  if (a.shape[0] !== b.shape[0]) throw new Error("tensor_dot: length mismatch");
+  const ca = tensor_contiguous(a);
+  const cb = tensor_contiguous(b);
+  return dot8Contig(ca.buf, ca.offset, cb.buf, cb.offset, a.shape[0]);
+}
+function matmul2d(ca, offA, cbt, offBt, m2, k, n, dst, dstOff) {
+  for (let r = 0; r < m2; r++) {
+    const rowA = offA + r * k;
+    for (let c = 0; c < n; c++) {
+      dst[dstOff + r * n + c] = dot8Contig(ca, rowA, cbt, offBt + c * k, k);
+    }
+  }
+}
+function tensor_matmul(aRaw, bRaw) {
+  const a = ensureTensor(aRaw, "tensor_matmul");
+  const b = ensureTensor(bRaw, "tensor_matmul");
+  let na = a.shape.length;
+  let nb = b.shape.length;
+  if (na === 1 && nb === 1) {
+    throw new Error("tensor_matmul requires at least one 2D+ tensor; use tensor_dot for 1D");
+  }
+  if (na === 1 && nb === 2) {
+    const k2 = a.shape[0];
+    if (k2 !== b.shape[0]) throw new Error("tensor_matmul: inner dimension mismatch");
+    const r2 = tensor_matmul(tensor_reshape(a, [1, k2]), b);
+    return tensor_reshape(r2, [b.shape[1]]);
+  }
+  if (na === 2 && nb === 1) {
+    const m3 = a.shape[0], k2 = a.shape[1];
+    if (k2 !== b.shape[0]) throw new Error("tensor_matmul: inner dimension mismatch");
+    const r2 = tensor_matmul(a, tensor_reshape(b, [k2, 1]));
+    return tensor_reshape(r2, [m3]);
+  }
+  if (na === 2 && nb === 2) {
+    const m3 = a.shape[0], k2 = a.shape[1];
+    if (k2 !== b.shape[0]) throw new Error("tensor_matmul: inner dimension mismatch");
+    const n2 = b.shape[1];
+    const ca = tensor_contiguous(a);
+    const cbt = tensor_contiguous(tensor_transpose(b));
+    const out2 = new Float64Array(m3 * n2);
+    matmul2d(ca.buf, ca.offset, cbt.buf, cbt.offset, m3, k2, n2, out2, 0);
+    return makeTensor([m3, n2], [n2, 1], 0, out2, true);
+  }
+  let sqA = false, sqB = false;
+  let wa = a, wb = b;
+  if (na === 1) {
+    sqA = true;
+    wa = tensor_reshape(a, [1, a.shape[0]]);
+    na = 2;
+  }
+  if (nb === 1) {
+    sqB = true;
+    wb = tensor_reshape(b, [b.shape[0], 1]);
+    nb = 2;
+  }
+  const m2 = wa.shape[na - 2], k = wa.shape[na - 1];
+  if (k !== wb.shape[nb - 2]) throw new Error("tensor_matmul: inner dimension mismatch");
+  const n = wb.shape[nb - 1];
+  const ba = na - 2, bb = nb - 2;
+  const bnd = Math.max(ba, bb);
+  const caAll = tensor_contiguous(wa);
+  const cbAll = tensor_contiguous(wb);
+  const bshape = new Array(bnd);
+  const bsta = new Array(bnd);
+  const bstb = new Array(bnd);
+  let batches = 1;
+  for (let i = 0; i < bnd; i++) {
+    const da = i >= bnd - ba ? wa.shape[i - (bnd - ba)] : 1;
+    const sta = i >= bnd - ba ? caAll.strides[i - (bnd - ba)] : 0;
+    const db4 = i >= bnd - bb ? wb.shape[i - (bnd - bb)] : 1;
+    const stb = i >= bnd - bb ? cbAll.strides[i - (bnd - bb)] : 0;
+    if (da !== db4 && da !== 1 && db4 !== 1) {
+      throw new Error("tensor_matmul: batch dimensions cannot broadcast");
+    }
+    const dmax = Math.max(da, db4);
+    bshape[i] = dmax;
+    batches *= dmax;
+    bsta[i] = da === 1 ? 0 : sta;
+    bstb[i] = db4 === 1 ? 0 : stb;
+  }
+  const out = new Float64Array(batches * m2 * n);
+  const btBuf = new Float64Array(n * k);
+  for (let bIdx = 0; bIdx < batches; bIdx++) {
+    const offA = physAt(bshape, bsta, caAll.offset, bIdx);
+    const offB = physAt(bshape, bstb, cbAll.offset, bIdx);
+    for (let r0 = 0; r0 < k; r0++) {
+      for (let c0 = 0; c0 < n; c0++) {
+        btBuf[c0 * k + r0] = cbAll.buf[offB + r0 * n + c0];
+      }
+    }
+    matmul2d(caAll.buf, offA, btBuf, 0, m2, k, n, out, bIdx * m2 * n);
+  }
+  const osh = sqA ? [...bshape, n] : sqB ? [...bshape, m2] : [...bshape, m2, n];
+  return makeTensor(osh, rowStrides(osh), 0, out, true);
+}
+function registerTensor(builtins) {
+  for (const [name, impl, arity2] of TENSOR_TABLE) {
+    builtins.set(name, {
+      type: "builtin",
+      call: (args, line2) => {
+        if (args.length !== arity2) {
+          throw new SdevError2(
+            `${name}() takes ${arity2} argument${arity2 === 1 ? "" : "s"}, got ${args.length}`,
+            line2
+          );
+        }
+        try {
+          return impl(...args);
+        } catch (e) {
+          throw new SdevError2(`${name}(): ${e.message}`, line2);
+        }
+      }
+    });
+  }
+}
+var TENSOR_TABLE, TENSOR_BUILTIN_NAMES;
+var init_tensor = __esm({
+  "src/lang/builtins/tensor.ts"() {
+    init_utils();
+    init_errors();
+    TENSOR_TABLE = [
+      ["tensor_add", tensor_add, 2],
+      ["tensor_add_scalar", tensor_add_scalar, 2],
+      ["tensor_arange", tensor_arange, 3],
+      ["tensor_contiguous", tensor_contiguous, 1],
+      ["tensor_create", tensor_create, 2],
+      ["tensor_div", tensor_div, 2],
+      ["tensor_dot", tensor_dot, 2],
+      ["tensor_eye", tensor_eye, 1],
+      ["tensor_format", tensor_format, 1],
+      ["tensor_from_nested", tensor_from_nested, 2],
+      ["tensor_full", tensor_full, 2],
+      ["tensor_get", tensor_get, 2],
+      ["tensor_is_contiguous", tensor_is_contiguous, 1],
+      ["tensor_matmul", tensor_matmul, 2],
+      ["tensor_max", tensor_max, 1],
+      ["tensor_mean", tensor_mean, 1],
+      ["tensor_min", tensor_min, 1],
+      ["tensor_mul", tensor_mul, 2],
+      ["tensor_ndim", tensor_ndim, 1],
+      ["tensor_ones", tensor_ones, 1],
+      ["tensor_relu", tensor_relu, 1],
+      ["tensor_reshape", tensor_reshape, 2],
+      ["tensor_scale", tensor_scale, 2],
+      ["tensor_set", tensor_set, 3],
+      ["tensor_shape", tensor_shape, 1],
+      ["tensor_size", tensor_size, 1],
+      ["tensor_slice_axis", tensor_slice_axis, 4],
+      ["tensor_strides", tensor_strides, 1],
+      ["tensor_sub", tensor_sub, 2],
+      ["tensor_sum", tensor_sum, 1],
+      ["tensor_to_list", tensor_to_list, 1],
+      ["tensor_transpose", tensor_transpose, 1],
+      ["tensor_zeros", tensor_zeros, 1]
+    ];
+    TENSOR_BUILTIN_NAMES = TENSOR_TABLE.map(([name]) => name);
+  }
+});
+
+// src/lang/builtins/autograd.ts
+function isAgNode(v) {
+  return Boolean(v && typeof v === "object" && v.__sdev_ag_node__ === true);
+}
+function ensureNode(v, fnName) {
+  if (isAgNode(v)) return v;
+  throw new Error(`${fnName}: expected an autograd node (ag_param or ag_const)`);
+}
+function asF642(v) {
+  if (typeof v === "boolean") return v ? 1 : 0;
+  if (typeof v !== "number") throw new Error(`expected number, got ${String(v)}`);
+  return v;
+}
+function asInt2(v, label = "integer") {
+  if (typeof v !== "number" || !Number.isFinite(v) || Math.trunc(v) !== v) {
+    throw new Error(`expected ${label}, got ${String(v)}`);
+  }
+  return v;
+}
+function sameShape2(a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+function makeNode(valRaw, requiresGrad, cloneVal = false) {
+  const c = tensor_contiguous(valRaw);
+  const val = cloneVal ? {
+    ...c,
+    shape: [...c.shape],
+    strides: [...c.strides],
+    offset: 0,
+    buf: new Float64Array(c.buf.subarray(c.offset, c.offset + tensor_size(c))),
+    isContig: true
+  } : c;
+  const node = {
+    __sdev_ag_node__: true,
+    val,
+    grad: tensor_zeros(val.shape),
+    requiresGrad,
+    id: NEXT_NODE_ID++
+  };
+  Object.defineProperty(node, SDEV_TEXT_HOOK, {
+    value: () => `Var(${tensor_format(node.val)})`,
+    enumerable: false
+  });
+  return node;
+}
+function accGrad(node, deltaRaw) {
+  if (!node.requiresGrad) return;
+  const g = node.grad;
+  const dc = tensor_contiguous(deltaRaw);
+  if (sameShape2(g.shape, dc.shape)) {
+    const n = g.buf.length;
+    for (let i = 0; i < n; i++) g.buf[g.offset + i] += dc.buf[dc.offset + i];
+    return;
+  }
+  const ndD = dc.shape.length;
+  const ndT = g.shape.length;
+  const pad = ndD - ndT;
+  const totalD = tensor_size(dc);
+  for (let lin = 0; lin < totalD; lin++) {
+    let rem = lin;
+    let tIdx = g.offset;
+    for (let ax = ndD - 1; ax >= 0; ax--) {
+      const dd = dc.shape[ax];
+      const coord = rem % dd;
+      rem = Math.trunc(rem / dd);
+      const tax = ax - pad;
+      if (tax >= 0 && g.shape[tax] > 1) {
+        tIdx += coord * g.strides[tax];
+      }
+    }
+    g.buf[tIdx] += dc.buf[dc.offset + lin];
+  }
+}
+function ag_reset() {
+  TAPE2 = [];
+  return 0;
+}
+function ag_param(tRaw) {
+  return makeNode(tensor_contiguous(tRaw), true, true);
+}
+function ag_const(tRaw) {
+  return makeNode(tensor_contiguous(tRaw), false, false);
+}
+function ag_value(nodeRaw) {
+  return ensureNode(nodeRaw, "ag_value").val;
+}
+function ag_grad(nodeRaw) {
+  return ensureNode(nodeRaw, "ag_grad").grad;
+}
+function ag_zero_grad(paramsRaw) {
+  if (!Array.isArray(paramsRaw)) throw new Error("ag_zero_grad: expected list of parameters");
+  for (const pRaw of paramsRaw) {
+    const p = ensureNode(pRaw, "ag_zero_grad");
+    p.grad.buf.fill(0);
+  }
+  return paramsRaw.length;
+}
+function ag_add(aRaw, bRaw) {
+  const a = ensureNode(aRaw, "ag_add");
+  const b = ensureNode(bRaw, "ag_add");
+  const req = a.requiresGrad || b.requiresGrad;
+  const out = makeNode(tensor_add(a.val, b.val), req);
+  if (req) TAPE2.push({ op: 1, out, a, b, k: 0 });
+  return out;
+}
+function ag_sub(aRaw, bRaw) {
+  const a = ensureNode(aRaw, "ag_sub");
+  const b = ensureNode(bRaw, "ag_sub");
+  const req = a.requiresGrad || b.requiresGrad;
+  const out = makeNode(tensor_sub(a.val, b.val), req);
+  if (req) TAPE2.push({ op: 2, out, a, b, k: 0 });
+  return out;
+}
+function ag_mul(aRaw, bRaw) {
+  const a = ensureNode(aRaw, "ag_mul");
+  const b = ensureNode(bRaw, "ag_mul");
+  const req = a.requiresGrad || b.requiresGrad;
+  const out = makeNode(tensor_mul(a.val, b.val), req);
+  if (req) TAPE2.push({ op: 3, out, a, b, k: 0 });
+  return out;
+}
+function ag_scale(aRaw, kRaw) {
+  const a = ensureNode(aRaw, "ag_scale");
+  const k = asF642(kRaw);
+  const out = makeNode(tensor_scale(a.val, k), a.requiresGrad);
+  if (a.requiresGrad) TAPE2.push({ op: 4, out, a, k });
+  return out;
+}
+function ag_matmul(aRaw, bRaw) {
+  const a = ensureNode(aRaw, "ag_matmul");
+  const b = ensureNode(bRaw, "ag_matmul");
+  if (tensor_ndim(a.val) !== 2 || tensor_ndim(b.val) !== 2) {
+    throw new Error("ag_matmul requires 2D tensors");
+  }
+  const req = a.requiresGrad || b.requiresGrad;
+  const out = makeNode(tensor_matmul(a.val, b.val), req);
+  if (req) TAPE2.push({ op: 5, out, a, b, k: 0 });
+  return out;
+}
+function ag_relu(aRaw) {
+  const a = ensureNode(aRaw, "ag_relu");
+  const out = makeNode(tensor_relu(a.val), a.requiresGrad);
+  if (a.requiresGrad) TAPE2.push({ op: 6, out, a, k: 0 });
+  return out;
+}
+function ag_sigmoid(aRaw) {
+  const a = ensureNode(aRaw, "ag_sigmoid");
+  const c = tensor_contiguous(a.val);
+  const n = tensor_size(c);
+  const buf = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    buf[i] = 1 / (1 + Math.exp(-c.buf[c.offset + i]));
+  }
+  const val = { __sdev_tensor__: true, shape: [...c.shape], strides: [...c.strides], offset: 0, buf, isContig: true };
+  const out = makeNode(val, a.requiresGrad);
+  if (a.requiresGrad) TAPE2.push({ op: 7, out, a, k: 0 });
+  return out;
+}
+function ag_tanh(aRaw) {
+  const a = ensureNode(aRaw, "ag_tanh");
+  const c = tensor_contiguous(a.val);
+  const n = tensor_size(c);
+  const buf = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const x = c.buf[c.offset + i];
+    if (x >= 0) {
+      const e = Math.exp(-2 * x);
+      buf[i] = (1 - e) / (1 + e);
+    } else {
+      const e = Math.exp(2 * x);
+      buf[i] = (e - 1) / (e + 1);
+    }
+  }
+  const val = { __sdev_tensor__: true, shape: [...c.shape], strides: [...c.strides], offset: 0, buf, isContig: true };
+  const out = makeNode(val, a.requiresGrad);
+  if (a.requiresGrad) TAPE2.push({ op: 8, out, a, k: 0 });
+  return out;
+}
+function ag_sum(aRaw) {
+  const a = ensureNode(aRaw, "ag_sum");
+  const s = tensor_sum(a.val);
+  const val = { __sdev_tensor__: true, shape: [1], strides: [1], offset: 0, buf: Float64Array.of(s), isContig: true };
+  const out = makeNode(val, a.requiresGrad);
+  if (a.requiresGrad) TAPE2.push({ op: 9, out, a, k: 0 });
+  return out;
+}
+function ag_mean(aRaw) {
+  const a = ensureNode(aRaw, "ag_mean");
+  const m2 = tensor_mean(a.val);
+  const val = { __sdev_tensor__: true, shape: [1], strides: [1], offset: 0, buf: Float64Array.of(m2), isContig: true };
+  const out = makeNode(val, a.requiresGrad);
+  if (a.requiresGrad) TAPE2.push({ op: 10, out, a, k: 0 });
+  return out;
+}
+function ag_mse(predRaw, targetRaw) {
+  const pred = ensureNode(predRaw, "ag_mse");
+  const target = ensureNode(targetRaw, "ag_mse");
+  const diff = tensor_sub(pred.val, target.val);
+  const sq = tensor_mul(diff, diff);
+  const lossVal = tensor_mean(sq);
+  const req = pred.requiresGrad || target.requiresGrad;
+  const val = { __sdev_tensor__: true, shape: [1], strides: [1], offset: 0, buf: Float64Array.of(lossVal), isContig: true };
+  const out = makeNode(val, req);
+  if (req) TAPE2.push({ op: 11, out, a: pred, b: target, k: 0, aux: diff });
+  return out;
+}
+function ag_softmax_ce(logitsRaw, targetsRaw) {
+  const logits = ensureNode(logitsRaw, "ag_softmax_ce");
+  const lt = tensor_contiguous(logits.val);
+  if (lt.shape.length !== 2) throw new Error("ag_softmax_ce requires 2D [rows, vocab] logits");
+  const [rows, vocab] = lt.shape;
+  if (!Array.isArray(targetsRaw) || targetsRaw.length !== rows) {
+    throw new Error("ag_softmax_ce: target_ids length mismatch");
+  }
+  const tgts = targetsRaw.map((x) => asInt2(x, "class id"));
+  const probs = new Float64Array(rows * vocab);
+  let totalNll = 0;
+  for (let r = 0; r < rows; r++) {
+    const base = r * vocab;
+    let mx = lt.buf[lt.offset + base];
+    for (let c = 1; c < vocab; c++) {
+      const v = lt.buf[lt.offset + base + c];
+      if (v > mx) mx = v;
+    }
+    let s = 0;
+    for (let c = 0; c < vocab; c++) {
+      const e = Math.exp(lt.buf[lt.offset + base + c] - mx);
+      probs[base + c] = e;
+      s += e;
+    }
+    for (let c = 0; c < vocab; c++) probs[base + c] /= s;
+    const tgt = tgts[r];
+    if (tgt < 0 || tgt >= vocab) throw new Error("ag_softmax_ce: target class out of range");
+    totalNll -= Math.log(probs[base + tgt] + 1e-12);
+  }
+  const val = { __sdev_tensor__: true, shape: [1], strides: [1], offset: 0, buf: Float64Array.of(totalNll / rows), isContig: true };
+  const out = makeNode(val, logits.requiresGrad);
+  if (logits.requiresGrad) TAPE2.push({ op: 12, out, a: logits, k: 0, aux: { probs, tgts, rows, vocab } });
+  return out;
+}
+function ag_backward(lossRaw) {
+  const loss = ensureNode(lossRaw, "ag_backward");
+  loss.grad.buf.fill(1);
+  for (let k = TAPE2.length - 1; k >= 0; k--) {
+    const e = TAPE2[k];
+    const dOut = e.out.grad;
+    switch (e.op) {
+      case 1:
+        accGrad(e.a, dOut);
+        accGrad(e.b, dOut);
+        break;
+      case 2:
+        accGrad(e.a, dOut);
+        if (e.b.requiresGrad) accGrad(e.b, tensor_scale(dOut, -1));
+        break;
+      case 3:
+        if (e.a.requiresGrad) accGrad(e.a, tensor_mul(dOut, e.b.val));
+        if (e.b.requiresGrad) accGrad(e.b, tensor_mul(dOut, e.a.val));
+        break;
+      case 4:
+        accGrad(e.a, tensor_scale(dOut, e.k));
+        break;
+      case 5:
+        if (e.a.requiresGrad) accGrad(e.a, tensor_matmul(dOut, tensor_transpose(e.b.val)));
+        if (e.b.requiresGrad) accGrad(e.b, tensor_matmul(tensor_transpose(e.a.val), dOut));
+        break;
+      case 6: {
+        const av = e.a.val;
+        const n = tensor_size(av);
+        const buf = new Float64Array(n);
+        for (let i = 0; i < n; i++) {
+          buf[i] = av.buf[av.offset + i] > 0 ? dOut.buf[dOut.offset + i] : 0;
+        }
+        accGrad(e.a, { __sdev_tensor__: true, shape: [...av.shape], strides: [...av.strides], offset: 0, buf, isContig: true });
+        break;
+      }
+      case 7: {
+        const sv = e.out.val;
+        const n = tensor_size(sv);
+        const buf = new Float64Array(n);
+        for (let i = 0; i < n; i++) {
+          const s = sv.buf[i];
+          buf[i] = dOut.buf[i] * s * (1 - s);
+        }
+        accGrad(e.a, { __sdev_tensor__: true, shape: [...sv.shape], strides: [...sv.strides], offset: 0, buf, isContig: true });
+        break;
+      }
+      case 8: {
+        const tv = e.out.val;
+        const n = tensor_size(tv);
+        const buf = new Float64Array(n);
+        for (let i = 0; i < n; i++) {
+          const t = tv.buf[i];
+          buf[i] = dOut.buf[i] * (1 - t * t);
+        }
+        accGrad(e.a, { __sdev_tensor__: true, shape: [...tv.shape], strides: [...tv.strides], offset: 0, buf, isContig: true });
+        break;
+      }
+      case 9:
+        accGrad(e.a, tensor_full(tensor_shape(e.a.val), dOut.buf[0]));
+        break;
+      case 10:
+        accGrad(e.a, tensor_full(tensor_shape(e.a.val), dOut.buf[0] / tensor_size(e.a.val)));
+        break;
+      case 11: {
+        const diff = e.aux;
+        const sc = 2 / tensor_size(diff) * dOut.buf[0];
+        if (e.a.requiresGrad) accGrad(e.a, tensor_scale(diff, sc));
+        if (e.b.requiresGrad) accGrad(e.b, tensor_scale(diff, -sc));
+        break;
+      }
+      case 12: {
+        const { probs, tgts, rows, vocab } = e.aux;
+        const sc = dOut.buf[0] / rows;
+        const buf = new Float64Array(rows * vocab);
+        for (let r = 0; r < rows; r++) {
+          const base = r * vocab;
+          const tgt = tgts[r];
+          for (let c = 0; c < vocab; c++) {
+            const p = probs[base + c] - (c === tgt ? 1 : 0);
+            buf[base + c] = sc * p;
+          }
+        }
+        accGrad(e.a, { __sdev_tensor__: true, shape: [rows, vocab], strides: [vocab, 1], offset: 0, buf, isContig: true });
+        break;
+      }
+    }
+  }
+  return tensor_sum(loss.val);
+}
+function ag_sgd_step(paramsRaw, lrRaw) {
+  if (!Array.isArray(paramsRaw)) throw new Error("ag_sgd_step: expected list of parameters");
+  const lr = asF642(lrRaw);
+  for (const pRaw of paramsRaw) {
+    const p = ensureNode(pRaw, "ag_sgd_step");
+    const n = p.val.buf.length;
+    for (let i = 0; i < n; i++) {
+      p.val.buf[i] -= lr * p.grad.buf[i];
+      p.grad.buf[i] = 0;
+    }
+  }
+  return paramsRaw.length;
+}
+function ag_adam_init(paramsRaw) {
+  if (!Array.isArray(paramsRaw)) throw new Error("ag_adam_init: expected list of parameters");
+  const m2 = paramsRaw.map((pRaw) => tensor_zeros(ensureNode(pRaw, "ag_adam_init").val.shape));
+  const v = paramsRaw.map((pRaw) => tensor_zeros(ensureNode(pRaw, "ag_adam_init").val.shape));
+  return { __sdev_adam__: true, step: 0, m: m2, v };
+}
+function ag_adam_step(optRaw, paramsRaw, lrRaw) {
+  if (!optRaw || typeof optRaw !== "object" || !optRaw.__sdev_adam__) {
+    throw new Error("ag_adam_step: expected optimizer state from ag_adam_init");
+  }
+  if (!Array.isArray(paramsRaw)) throw new Error("ag_adam_step: expected list of parameters");
+  const opt = optRaw;
+  const lr = asF642(lrRaw);
+  opt.step += 1;
+  const t = opt.step;
+  const bc1 = 1 - Math.pow(0.9, t);
+  const bc2 = 1 - Math.pow(0.999, t);
+  for (let i = 0; i < paramsRaw.length; i++) {
+    const p = ensureNode(paramsRaw[i], "ag_adam_step");
+    const vbuf = p.val.buf;
+    const gbuf = p.grad.buf;
+    const mbuf = opt.m[i].buf;
+    const v2buf = opt.v[i].buf;
+    const n = vbuf.length;
+    for (let j = 0; j < n; j++) {
+      const g = gbuf[j];
+      const mNew = 0.9 * mbuf[j] + 0.1 * g;
+      const vNew = 0.999 * v2buf[j] + 1e-3 * g * g;
+      mbuf[j] = mNew;
+      v2buf[j] = vNew;
+      const mHat = mNew / bc1;
+      const vHat = vNew / bc2;
+      vbuf[j] -= lr * mHat / (Math.sqrt(vHat) + 1e-8);
+      gbuf[j] = 0;
+    }
+  }
+  return t;
+}
+function registerAutograd(builtins) {
+  for (const [name, impl, arity2] of AUTOGRAD_TABLE) {
+    builtins.set(name, {
+      type: "builtin",
+      call: (args, line2) => {
+        if (args.length !== arity2) {
+          throw new SdevError2(
+            `${name}() takes ${arity2} argument${arity2 === 1 ? "" : "s"}, got ${args.length}`,
+            line2
+          );
+        }
+        try {
+          return impl(...args);
+        } catch (e) {
+          throw new SdevError2(`${name}(): ${e.message}`, line2);
+        }
+      }
+    });
+  }
+}
+var TAPE2, NEXT_NODE_ID, AUTOGRAD_TABLE;
+var init_autograd = __esm({
+  "src/lang/builtins/autograd.ts"() {
+    init_utils();
+    init_errors();
+    init_tensor();
+    TAPE2 = [];
+    NEXT_NODE_ID = 0;
+    AUTOGRAD_TABLE = [
+      ["ag_adam_init", ag_adam_init, 1],
+      ["ag_adam_step", ag_adam_step, 3],
+      ["ag_add", ag_add, 2],
+      ["ag_backward", ag_backward, 1],
+      ["ag_const", ag_const, 1],
+      ["ag_grad", ag_grad, 1],
+      ["ag_matmul", ag_matmul, 2],
+      ["ag_mean", ag_mean, 1],
+      ["ag_mse", ag_mse, 2],
+      ["ag_mul", ag_mul, 2],
+      ["ag_param", ag_param, 1],
+      ["ag_relu", ag_relu, 1],
+      ["ag_reset", ag_reset, 0],
+      ["ag_scale", ag_scale, 2],
+      ["ag_sgd_step", ag_sgd_step, 2],
+      ["ag_sigmoid", ag_sigmoid, 1],
+      ["ag_softmax_ce", ag_softmax_ce, 2],
+      ["ag_sub", ag_sub, 2],
+      ["ag_sum", ag_sum, 1],
+      ["ag_tanh", ag_tanh, 1],
+      ["ag_value", ag_value, 1],
+      ["ag_zero_grad", ag_zero_grad, 1]
+    ];
   }
 });
 
@@ -70412,6 +71527,8 @@ function createCoreBuiltins(output, fopRegistry) {
   registerText(builtins, output);
   registerSql(builtins);
   registerOce(builtins);
+  registerTensor(builtins);
+  registerAutograd(builtins);
   registerStats(builtins);
   registerFop(builtins, output, fopRegistry);
   return builtins;
@@ -70432,6 +71549,8 @@ var init_core = __esm({
     init_text();
     init_sql();
     init_oce();
+    init_tensor();
+    init_autograd();
     init_stats();
     init_fop();
   }

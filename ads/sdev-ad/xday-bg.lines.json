@@ -1,0 +1,13 @@
+[
+{"id":"morning","voice":"Ivan","gap":1,"text":"Коледна сутрин е."},
+{"id":"got","voice":"Ivan","gap":0.4,"text":"Имаш нов лаптоп."},
+{"id":"open","voice":"Ivan","gap":0.7,"text":"Отваряш го. Гледаш три клипа. Сменяш тапета."},
+{"id":"now","voice":"Ivan","gap":0.8,"text":"А сега?"},
+{"id":"type","voice":"Ivan","gap":0.8,"text":"Напиши това."},
+{"id":"run","voice":"Ivan","gap":2.6,"text":"И го пусни."},
+{"id":"prog","voice":"Ivan","gap":1.5,"text":"Това е програма. И ти току-що я написа."},
+{"id":"show","voice":"Ivan","gap":0.7,"text":"Покажи я на дядо."},
+{"id":"says","voice":"Ivan","gap":0.6,"text":"Ще каже, че не разбира от компютри."},
+{"id":"this","voice":"Ivan","gap":0.6,"text":"Тази ще я разбере."},
+{"id":"merry","voice":"Ivan","gap":1.6,"text":"Весела Коледа, от Ес дев."}
+]

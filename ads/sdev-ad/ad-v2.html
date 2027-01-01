@@ -1,0 +1,97 @@
+<!doctype html><meta charset="utf-8"><title>sdev ad v2</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=Geist+Mono:wght@400;500;600&family=JetBrains+Mono:wght@500;600&family=Instrument+Serif:ital@0;1&display=block">
+<style>
+:root{--ink:#13161b;--paper:#f7f6f2;--lime:#c8ff29;--green:#0a7049;--rust:#d9431a}
+*{box-sizing:border-box;margin:0}body{background:#000;overflow:hidden}
+#stage{position:relative;width:1920px;height:1080px;overflow:hidden;font-family:"Bricolage Grotesque","Segoe UI",sans-serif;color:var(--ink)}
+.sc{position:absolute;inset:0;display:none;overflow:hidden}.ink{background:var(--ink);color:var(--paper)}.paper{background:var(--paper)}
+.abs{position:absolute;white-space:pre}.big{font-weight:800;letter-spacing:-.045em;line-height:.95}
+.serif{font-family:"Instrument Serif",serif;font-style:italic;font-weight:400;letter-spacing:-.02em}
+.mono{font-family:"Geist Mono","JetBrains Mono","Yu Gothic","Malgun Gothic","Nirmala UI","Segoe UI",monospace;font-weight:500}
+.w{display:inline-block}.sq{position:absolute;background:var(--lime)}
+#wall{position:absolute;left:0;top:0;width:0;height:0;transform-origin:0 0}
+.r{position:absolute;white-space:pre;height:42px;line-height:42px;font-size:27px}
+.r .pre{position:absolute;right:0;top:0}.r .kw{position:absolute;left:0;top:0;font-weight:600}.r .kw b{font-weight:600;display:inline-block}.r .kw i{position:absolute;left:0;top:6px;height:30px;background:var(--lime);transform-origin:0 50%}.r .post{position:absolute;top:0}
+.k{color:var(--green)}.n{color:var(--rust)}
+.row{position:absolute;left:0;height:130px;line-height:130px;width:1400px;overflow:hidden;white-space:pre}.row>div{position:absolute;left:0;top:0;white-space:pre}
+.card{position:absolute;border-radius:36px;padding:56px}
+</style>
+<div id="stage">
+<div class="sc ink" id="W"><div class="abs" id="bar" style="left:0;width:1920px;background:#1d2127"></div><div id="wall" class="mono"></div>
+ <div class="abs" id="band" style="left:0;width:1920px;top:440px;height:200px;background:var(--lime);color:var(--ink);overflow:hidden"><div class="abs big" id="stat" style="left:140px;top:44px;font-size:112px"></div></div><i class="sq" id="vline"></i></div>
+<div class="sc" id="B"><div class="abs big" id="bw" style="line-height:1.25"></div><div class="abs serif" id="bl" style="left:140px;top:900px;font-size:84px"></div><i class="sq" id="bs" style="width:90px;height:90px;border-radius:14px"></i></div>
+<div class="sc ink" id="M"><div class="abs big" id="m1" style="left:140px;top:350px;font-size:200px"></div></div>
+<div class="sc" id="E" style="background:#e9e7df"><div id="win" style="position:absolute;left:180px;top:110px;width:1560px;height:860px;background:var(--paper);border-radius:28px;box-shadow:0 40px 90px #13161b2e;overflow:hidden">
+  <div style="height:78px;border-bottom:2px solid #dcd9d0"></div><div class="abs mono" style="left:60px;top:18px;font-size:30px;line-height:42px">shop.sdev</div><div class="abs serif" id="elang" style="right:60px;top:10px;font-size:50px;line-height:56px;color:var(--green)"></div>
+  <div class="abs mono" id="code" style="left:60px;top:120px;width:1440px;height:400px;font-size:76px;letter-spacing:-.02em"></div>
+  <div style="position:absolute;left:0;right:0;bottom:0;height:300px;background:var(--ink)"></div><div class="abs mono" id="cmd" style="left:60px;top:600px;font-size:44px;color:var(--paper)"></div><i class="sq" id="ccur" style="width:24px;height:50px;border-radius:3px"></i>
+  <div class="abs big" id="e42" style="left:56px;top:680px;font-size:150px;color:var(--lime)">42</div></div></div>
+<div class="sc ink" id="X">
+  <div class="card" id="x1" style="left:140px;top:120px;width:790px;height:620px;background:var(--lime);color:var(--ink)"><div class="abs big" style="left:56px;top:-10px;font-size:400px;line-height:1.2">е</div><div class="abs mono" style="left:56px;top:505px;font-size:46px">нека възраст <b style="background:var(--ink);color:var(--lime);padding:0 10px">е</b> 18</div></div>
+  <div class="card" id="x2" style="left:990px;top:120px;width:790px;height:620px;background:var(--rust);color:var(--paper)"><div class="abs big" style="left:56px;top:-10px;font-size:400px;line-height:1.2">е</div><div class="abs mono" style="left:56px;top:505px;font-size:46px">ако възраст <b style="background:var(--paper);color:var(--rust);padding:0 10px">е</b> 18</div></div>
+  <div class="abs big" id="x3" style="right:1040px;top:270px;font-size:110px;color:var(--ink)">becomes</div><div class="abs big" id="x4" style="right:190px;top:270px;font-size:110px">equals</div>
+  <div class="abs big" id="x5" style="left:140px;top:830px;font-size:110px"></div></div>
+<div class="sc ink" id="G"><svg id="logo" viewBox="0 0 32 32" style="position:absolute;top:230px;width:420px;height:420px;overflow:visible"><path id="sp" d="M21 10.5h-6.5a2.9 2.9 0 0 0 0 5.8h3a2.9 2.9 0 0 1 0 5.8H11" fill="none" stroke="#f7f6f2" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><rect id="lsq" width="3.4" height="3.4" rx=".7" fill="#c8ff29"/></svg>
+  <div class="abs big" id="g0" style="left:870px;top:305px;font-size:260px">sdev</div>
+  <div class="abs big" id="g1" style="left:0;width:1920px;text-align:center;top:670px;font-size:92px;line-height:1.2;font-weight:700"></div>
+  <div class="abs mono" id="g2" style="left:0;width:1920px;text-align:center;top:850px;font-size:50px;color:var(--lime)">web.sdev.codes</div></div>
+</div>
+<script>
+const $=i=>document.getElementById(i),cl=(x,a=0,b=1)=>Math.min(b,Math.max(a,x)),lerp=(a,b,p)=>a+(b-a)*p,P=(t,s,d)=>cl((t-s)/d),out=p=>1-(1-p)**4,io=p=>p<.5?8*p**4:1-(-2*p+2)**4/2,back=p=>1+2.9*(p-1)**3+1.9*(p-1)**2;
+const rnd=s=>{const x=Math.sin(s*127.1+11.7)*43758.5;return x-Math.floor(x)};
+function words(el,txt){el.innerHTML=txt.split('|').map(l=>l.split(' ').map(w=>`<span class="w${/^\*/.test(w)?' serif':''}">${w.replace(/\*/g,'')}</span>`).join(' ')).join('<br>');return[...el.querySelectorAll('.w')]}
+function rise(ws,t,s,g=.12){ws.forEach((w,i)=>{const p=P(t,s+i*g,.32);w.style.opacity=p>0?1:0;w.style.transform=`translateY(${(1-out(p))*70}px)`})}
+const typed=(s,t,t0,cps)=>s.slice(0,Math.floor(cl((t-t0)*cps,0,s.length)));
+// "if" in 26 languages. Each was run in a real sdev program.
+const IF=[['Bulgarian','ако'],['Spanish','si'],['Japanese','もし'],['German','wenn'],['Arabic','إذا'],['Chinese','如果'],['Korean','만약'],['Greek','αν'],['Hindi','अगर'],['Turkish','eğer'],['Ukrainian','якщо'],['Polish','jeśli'],['Hebrew','אם'],['Portuguese','se'],['Finnish','jos'],['Czech','pokud'],['Romanian','dacă'],['Hungarian','ha'],['Swedish','om'],['Danish','hvis'],['Dutch','als'],['Russian','если'],['French','si'],['Norwegian','hvis'],['Italian','se'],['English','if']];
+// The same check in many programming languages: the "if" never changes.
+const C=[['',' age > 17:'],['',' (age > 17) {'],['',' age > 17 {'],['} else ',' (age > 17) {'],['',' ($age > 17) {'],['',' [ $age -gt 17 ]; then'],['{% ',' age > 17 %}'],['',' age > 17 then'],['@',' (age > 17) {'],['puts 1 ',' age > 17'],['(',' (> age 17)'],['#',' AGE > 17'],['} else ',' age > 17 {'],['<#',' age gt 17>']];
+const RH=42,rowsN=33,cols=[0,-650,560],R=[];
+cols.forEach((x,c)=>{for(let i=-14;i<rowsN-14;i++){const s=C[(((i+c*5)%C.length)+C.length)%C.length],d=document.createElement('div');d.className='r';d.style.cssText=`left:${x}px;top:${(i-.5)*RH}px`;d.innerHTML=`<span class="pre"></span><span class="kw"><b>if</b><i></i></span><span class="post"></span>`;d.children[0].textContent=s[0];d.children[2].textContent=s[1];$('wall').append(d);R.push({d,c,i,p0:s[1],b:d.querySelector('b'),bl:d.querySelector('i'),pre:d.children[0],post:d.children[2],n:R.length,w:IF[(i+14+c*9)%26][1]})}});
+const KW=32.4;
+const SC=[['W',0,8],['B',8,13],['M',13,14.5],['E',14.5,20],['X',20,23.5],['W',23.5,25.6],['G',25.6,31]];window.DUR=31;
+const big=[[8,0],[9,1],[9.5,2],[10,3],[10.5,4],[11,5],[11.5,6],[12,7],[12.25,8],[12.375,9],[12.5,10],[12.625,11],[12.75,12],[12.875,13]];
+const TH=[['#c8ff29','#13161b','#13161b'],['#f7f6f2','#13161b','#c8ff29'],['#13161b','#f7f6f2','#c8ff29'],['#d9431a','#f7f6f2','#c8ff29'],['#0a7049','#c8ff29','#f7f6f2']];
+const m1=words($('m1'),'One word.|*26* *languages.*'),x5=words($('x5'),'Same word. sdev reads *the* *meaning.*');
+// Exact output of `sdev translate shop.sdev --to <Language>`
+const V=[['English',0,['set price to 6','set count to 7','say price * count']],['Japanese',16,['鍛造 price である 6','鍛造 count である 7','言う price * count']],['Spanish',17,['forjar price ser 6','forjar count ser 7','hablar price * count']],['Korean',18,['단조 price 이다 6','단조 count 이다 7','말하다 price * count']]];
+const hl=s=>s.split(' ').map((w,i)=>/^\d+$/.test(w)?`<span class=n>${w}</span>`:(i==0||(i==2&&w!='*'))?`<span class=k>${w}</span>`:w).join(' ');
+$('code').innerHTML=[0,1,2].map(r=>`<div class="row" style="top:${r*130}px">${V.map(l=>`<div>${hl(l[2][r])}</div>`).join('')}</div>`).join('');const rows=[...$('code').children].map(r=>[...r.children]);
+const base='sdev translate shop.sdev --to ';
+const TAG=[[27,'Write code in 日本語'],[27.5,'Write code in Español'],[28,'Write code in العربية'],[28.5,'Write code in български'],[29,'Write code the way you *speak.*']];
+window.ready=(async()=>{for(const f of['800 50px "Bricolage Grotesque"','700 50px "Bricolage Grotesque"','italic 50px "Instrument Serif"','500 50px "Geist Mono"','600 50px "Geist Mono"'])await document.fonts.load(f);for(const w of[500,600]){await document.fonts.load(w+' 50px "Geist Mono"','жђ');await document.fonts.load(w+' 50px "JetBrains Mono"','αμώ')}await document.fonts.ready;
+ $('W').style.display='block';R.forEach(r=>{r.post.style.left=KW+'px';r.bl.style.width=KW+'px'});render(0);return true})();
+let tag='';
+window.render=t=>{const seen={};SC.forEach(([k,a,b])=>{seen[k]=seen[k]||(t>=a&&t<b)});for(const k in seen)$(k).style.display=seen[k]?'block':'none';
+ if(t<8||(t>=23.5&&t<25.6)){const end=t>=23.5;
+  // camera: close on one line, step down the list, pull out to the wall, then push back in
+  let s,sc=0;if(end)s=lerp(1.12,1,out(P(t,23.5,.6)));else if(t<6){for(let i=1;i<=4;i++)sc+=io(P(t,i*.5-.12,.24));s=Math.exp(lerp(Math.log(6),Math.log(1.04),io(P(t,.9,2))))-.04*P(t,3,3)}else{sc=4;s=Math.exp(lerp(0,Math.log(6.2),io(P(t,6,.9))))}
+  const cx=lerp(860,!end&&t>=6?150:560,cl((s-1)/5)),cy=540;$('wall').style.transform=`translate(${cx}px,${cy}px) scale(${s}) translateY(${-sc*RH}px)`;
+  const near=cl((s-1.6)/1.5);$('bar').style.height=RH*s+'px';$('bar').style.top=cy-RH*s/2+'px';$('bar').style.opacity=near;
+  const focus=Math.round(sc),band=!end&&t>=3.75&&t<6;
+  R.forEach(r=>{const f=r.c===0&&r.i===focus;let kb=1,bl=0,txt='if',col='#f7f6f2';
+   if(!end){const q=P(t,3+rnd(r.n)*.7,.12);bl=q;if(f)bl=P(t,3.5,.12);kb=1-Math.floor(bl);
+     if(t>=7&&f){txt='ако';kb=1;bl=1-out(P(t,7.25,.25));col='#c8ff29'}}
+   else{const st=24+Math.abs(r.i-4)*.03+(r.c?.1:0),q=P(t,st,.12),u=P(t,st+.12,.12);bl=t<st?1:1-u;kb=u>0||t<st&&0?1:0;txt=r.w;col='#c8ff29'}
+   if(r.b.textContent!==txt)r.b.textContent=txt;const pt=!end&&f&&t>=7?' възраст > 17':r.p0;if(r.post.textContent!==pt)r.post.textContent=pt;const w=f&&t>=7&&!end||end?Math.max(KW,r.b.offsetWidth):KW;r.post.style.left=w+'px';r.bl.style.width=w+'px';
+   r.b.style.opacity=kb;r.b.style.color=near>.5&&f&&!end?'#c8ff29':col;r.bl.style.transform=`scaleX(${bl})`;r.bl.style.opacity=band?.35:1;
+   const o=f?lerp(.45,1,near):lerp(.4,.3,near);let x=band?.14:o;if(!end&&t>=7.25&&!f)x*=1-P(t,7.25,.3);if(end)x*=1-P(t,25,.2);r.pre.style.opacity=r.post.style.opacity=x;r.b.style.opacity=kb*(f?1:lerp(1,.45,near))*(band?.3:1)*(!end&&t>=7.25&&!f?1-P(t,7.25,.3):1)*(end?1-P(t,25,.2):1);if(!f&&!end&&t>=7.25)r.bl.style.opacity=1-P(t,7.25,.3);if(end)r.bl.style.opacity=1-P(t,25,.2)});
+  const bp=out(P(t,3.75,.25))*(1-io(P(t,5.8,.25)));$('band').style.display=bp>0&&!end?'block':'none';$('band').style.clipPath=`inset(${50-50*bp}% 0)`;$('stat').textContent=typed('4 in 5 people don’t speak English.',t,3.95,30);
+  const v=$('vline').style;v.display=end&&t>=24.95?'block':'none';if(end){const a=io(P(t,24.95,.25)),q=io(P(t,25.25,.35)),h=lerp(1080*a,45,q),ww=lerp(lerp(60,16,a),45,q),X=lerp(960,718,q),Y=lerp(540,418,q);v.width=ww+'px';v.height=h+'px';v.left=X-ww/2+'px';v.top=Y-h/2+'px';v.borderRadius=9*q+'px'}
+ }else if(t<13){let k=0;big.forEach((b,i)=>{if(t>=b[0])k=i});const [s,w]=big[k],th=TH[k%5],p=P(t,s,.3),e=$('bw');$('B').style.background=th[0];e.style.color=th[1];$('bl').style.color=th[1];$('bl').textContent=IF[w][0];e.textContent=IF[w][1];
+  e.style.fontSize='500px';const f=Math.min(760,500*1500/e.offsetWidth);e.style.fontSize=f+'px';const L=[140,1780-e.offsetWidth,(1920-e.offsetWidth)/2][k%3];e.style.left=L+'px';e.style.top=450-e.offsetHeight/2+'px';
+  const d=k%2?1:-1;e.style.transform=t>=12.25?'none':`translate${k%4<2?'X':'Y'}(${d*(1-out(p))*260}px) scale(${1+(t-s)*.03})`;const sq=$('bs').style;sq.background=th[2];sq.left='1690px';sq.top=(t>=12.25?890:890-(1-back(p))*300)+'px'}
+ else if(t<14.5)rise(m1,t,13,.2);
+ else if(t<20){const p=out(P(t,14.5,.5));$('win').style.transform=`translateY(${(1-p)*900}px) scale(${1+(t-14.5)*.006})`;let k=0;V.forEach((v,i)=>{if(t>=v[1])k=i});
+  rows.forEach((r,ri)=>r.forEach((e,i)=>{const q=out(P(t,V[k][1]+ri*.05,.3));let y=0,o=0;if(i===k){o=1;y=k?130*(1-q):0}else if(i===k-1){y=-130*q;o=q<1?1:0}e.style.transform=`translateY(${y}px)`;e.style.opacity=o}));
+  $('elang').textContent=V[k][0];let c;if(t<16.4)c=typed(base+'Japanese',t,15,42);else if(t<17.4)c=base+typed('Spanish',t,16.45,24);else if(t<18.5)c=base+typed('Korean',t,17.45,24);else c=typed('sdev run shop.sdev',t,18.5,42);
+  $('cmd').textContent='› '+c;$('ccur').style.left=60+$('cmd').offsetWidth+8+'px';$('ccur').style.top='604px';const q=P(t,19,.28);$('e42').style.opacity=q>0?1:0;$('e42').style.transform=`scale(${.6+.4*back(q)})`;$('e42').style.transformOrigin='0 60%'}
+ else if(t<23.5){[['x1',20,-1],['x2',20.5,1]].forEach(([i,s,d])=>{const p=P(t,s,.45);$(i).style.transform=`translateY(${(1-back(p))*900}px) rotate(${(1-out(p))*d*8}deg)`});[['x3',21],['x4',21.5]].forEach(([i,s])=>{const p=out(P(t,s,.3));$(i).style.opacity=p;$(i).style.transform=`translateX(${(1-p)*-60}px)`});rise(x5,t,22,.12)}
+ else{const mv=io(P(t,26.4,.45));$('logo').style.left=lerp(750,470,mv)+'px';const len=$('sp').getTotalLength(),p=io(P(t,25.65,.6));$('sp').style.strokeDasharray=len;$('sp').style.strokeDashoffset=len*(1-p);$('sp').style.opacity=t>25.65?1:0;
+  const pt=$('sp').getPointAtLength(len*p),st=out(P(t,26.2,.3)),q0=out(P(t,25.6,.1));$('lsq').setAttribute('x',lerp(pt.x-1.7,20.6,st));$('lsq').setAttribute('y',lerp(pt.y-1.7,19.4,st)-Math.sin(Math.PI*st)*3);
+  const g=out(P(t,26.5,.4));$('g0').style.clipPath=`inset(-20% ${100-110*g}% -20% 0)`;$('g0').style.transform=`translateX(${(1-g)*-80}px)`;
+  let k=-1;TAG.forEach((x,i)=>{if(t>=x[0])k=i});const s=k<0?'':TAG[k][1];if(s!==tag){tag=s;$('g1').innerHTML=s.replace(/\*(.+)\*/,'<span class="serif" style="font-size:1.12em">$1</span>').replace(/(Write code in )(.+)/,'$1<bdi style="color:var(--lime)">$2</bdi>')}
+  const q=out(P(t,29.4,.35));$('g2').style.opacity=q;$('g2').style.transform=`translateY(${30*(1-q)}px)`}
+};
+if(!location.hash.includes('render'))ready.then(()=>{const s=performance.now();(function f(){render(((performance.now()-s)/1000)%DUR);requestAnimationFrame(f)})()});
+</script>

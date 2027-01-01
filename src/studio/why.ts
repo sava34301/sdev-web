@@ -20,6 +20,17 @@
 
 import type { Environment } from '@/lang/core/environment';
 import { stringify } from '@/lang/builtins/utils';
+import {
+  oce_create,
+  oce_entity,
+  oce_set_tolerance,
+  oce_observe,
+  oce_describe,
+  oce_why,
+  oce_mdl_bits,
+  oce_sequence_rule,
+  oce_sequence_next,
+} from '@/lang/builtins/oce';
 
 type LooseNode = { type: string; line: number; [key: string]: any };
 
@@ -45,10 +56,12 @@ export interface DepGraph {
   truncated: boolean;
 }
 
-/** an override applied to the first value a variable gets: `do(name = value)` */
+/** an override applied to a variable's write: `do(name = value)` (first write by default, or at/after `afterEventCount`) */
 export interface Intervention {
   name: string;
   value: unknown;
+  /** optional DepGraph event id threshold: trigger on the first write of `name` with `event.id >= afterEventCount` */
+  afterEventCount?: number;
 }
 
 const MAX_EVENTS = 50_000;
@@ -142,7 +155,7 @@ export function createDependencyRecorder(
   let nextEnv = 0;
   const lastWriter = new Map<string, number>();
   const frames: Frame[] = [];
-  const pending = new Map(interventions.map((iv) => [iv.name, iv.value]));
+  const pending = new Map(interventions.map((iv) => [iv.name, iv]));
 
   const envId = (env: Environment): number => {
     let id = envIds.get(env);
@@ -223,10 +236,11 @@ export function createDependencyRecorder(
   const write = (env: Environment, name: string, frame: Frame, line: number, extra: number[] = []) => {
     const key = keyOf(env, name);
     if (!key) return;
-    if (pending.has(name)) {
+    const iv = pending.get(name);
+    if (iv !== undefined && graph.events.length >= (iv.afterEventCount ?? 0)) {
       const o = owner(env, name);
       if (o) {
-        o.define(name, pending.get(name));
+        o.define(name, iv.value);
         pending.delete(name);
       }
     }
@@ -581,8 +595,18 @@ function lastValuesByLine(graph: DepGraph | undefined): Map<number, string> {
 }
 
 /** compare a real run with an intervened run (both produced by the studio runner) */
-export function compareRuns(name: string, value: unknown, before: TraceLike, after: TraceLike): WhatIfReport {
-  const original = before.why?.events.find((e) => (e.kind === 'write' || e.kind === 'bind') && e.name === name)?.value;
+export function compareRuns(
+  name: string,
+  value: unknown,
+  before: TraceLike,
+  after: TraceLike,
+  targetEventId?: number,
+): WhatIfReport {
+  const targetEvent =
+    targetEventId !== undefined
+      ? before.why?.events[targetEventId]
+      : before.why?.events.find((e) => (e.kind === 'write' || e.kind === 'bind') && e.name === name);
+  const original = targetEvent?.value;
   const applied = original !== undefined;
   const outputChanges = diffOutputs(before.output, after.output);
   const valueChanges: ValueChange[] = [];
@@ -648,4 +672,128 @@ export function compareRuns(name: string, value: unknown, before: TraceLike, aft
     error: after.error,
     text,
   };
+}
+
+// ============================================================
+// OCE 2.0 Causal Law Discovery over Time-Travel Traces
+// ============================================================
+
+export interface TraceVariableForecast {
+  name: string;
+  values: number[];
+  rule: string;
+  nextValue: number | null;
+  whyNext: string;
+}
+
+export interface TraceCausalReport {
+  variables: string[];
+  transitions: number;
+  mdlBytes: number;
+  laws: string[];
+  forecasts: TraceVariableForecast[];
+  summary: string;
+}
+
+/**
+ * Feeds numeric variable trajectories from a Chrono execution trace through the
+ * 64 KB Ontological Causal Engine (`oce.ts`) to synthesize invariant state-transition
+ * laws (`if ... then x += ...`), causal attributions (`oce_why`), and sequence
+ * generator predictions (`oce_sequence_rule` / `oce_sequence_next`).
+ */
+export function discoverTraceLaws(
+  steps: ReadonlyArray<{ variables: Record<string, string> }>,
+  tolerance = 0,
+): TraceCausalReport {
+  const seenOrder: string[] = [];
+  for (const st of steps) {
+    for (const [k, raw] of Object.entries(st.variables)) {
+      if (seenOrder.includes(k)) continue;
+      if (/^-?\d+$/.test(raw.trim())) {
+        const n = Number(raw.trim());
+        if (n >= -32768 && n <= 32767) seenOrder.push(k);
+      }
+    }
+  }
+  const variables = seenOrder.slice(0, 8);
+  if (variables.length === 0 || steps.length === 0) {
+    return {
+      variables: [],
+      transitions: 0,
+      mdlBytes: 0,
+      laws: [],
+      forecasts: [],
+      summary: 'No integer state trajectories recorded up to this step.',
+    };
+  }
+
+  // Extract distinct consecutive state vectors across the timeline
+  const states: number[][] = [];
+  const perVarSeries: Map<string, number[]> = new Map(variables.map((v) => [v, []]));
+
+  for (const st of steps) {
+    let anyPresent = false;
+    const row = new Array(8).fill(0);
+    for (let i = 0; i < variables.length; i++) {
+      const raw = st.variables[variables[i]];
+      if (raw !== undefined && /^-?\d+$/.test(raw.trim())) {
+        const val = Math.max(-32768, Math.min(32767, Number(raw.trim())));
+        row[i] = val;
+        anyPresent = true;
+        const hist = perVarSeries.get(variables[i])!;
+        if (hist.length === 0 || hist[hist.length - 1] !== val) hist.push(val);
+      } else if (states.length > 0) {
+        row[i] = states[states.length - 1][i];
+      }
+    }
+    if (!anyPresent) continue;
+    const prev = states[states.length - 1];
+    if (!prev || prev.some((v, idx) => v !== row[idx])) {
+      states.push(row);
+    }
+  }
+
+  const m = oce_create();
+  if (tolerance > 0) oce_set_tolerance(m, tolerance);
+  const ent = oce_entity(m);
+  const zeroMedium = [0, 0, 0, 0, 0, 0, 0, 0];
+  for (const row of states) {
+    oce_observe(m, [zeroMedium, row]);
+  }
+
+  const desc = oce_describe(m, variables).trim();
+  const laws = desc ? desc.split('\n').map((l) => l.trim()).filter(Boolean) : [];
+  const mdlBytes = Math.floor(oce_mdl_bits(m) / 8);
+
+  const forecasts: TraceVariableForecast[] = variables.map((name, pIdx) => {
+    const values = perVarSeries.get(name) ?? [];
+    const seqRule = oce_sequence_rule(values);
+    const tag = String(seqRule[0] ?? 'none');
+    let rule = 'none';
+    let nextValue: number | null = null;
+    if (tag === 'const') {
+      rule = `constant (${seqRule[1]})`;
+      nextValue = oce_sequence_next(values, seqRule);
+    } else if (tag === 'add') {
+      const d = Number(seqRule[1]);
+      rule = `arithmetic (${d >= 0 ? '+' : ''}${d}/step)`;
+      nextValue = oce_sequence_next(values, seqRule);
+    } else if (tag === 'mul') {
+      rule = `geometric (×${seqRule[1]}/step)`;
+      nextValue = oce_sequence_next(values, seqRule);
+    } else if (tag === 'fib') {
+      rule = 'Fibonacci recurrence';
+      nextValue = oce_sequence_next(values, seqRule);
+    }
+    const whyNext = states.length > 0 ? oce_why(m, ent, pIdx, variables) : `inertia: ${name} stays 0`;
+    return { name, values, rule, nextValue, whyNext };
+  });
+
+  const transitions = Math.max(0, states.length - 1);
+  const summary =
+    laws.length > 0
+      ? `OCE synthesized ${laws.length} causal law${laws.length === 1 ? '' : 's'} (${mdlBytes} B) across ${transitions} state transition${transitions === 1 ? '' : 's'}.`
+      : `Observed ${transitions} state transition${transitions === 1 ? '' : 's'} across ${variables.length} numeric variable${variables.length === 1 ? '' : 's'}.`;
+
+  return { variables, transitions, mdlBytes, laws, forecasts, summary };
 }

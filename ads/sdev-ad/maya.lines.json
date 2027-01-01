@@ -1,0 +1,20 @@
+[
+{"id":"nine","voice":"Ivan","gap":1.4,"text":"Мая е на девет години."},
+{"id":"game","voice":"Ivan","gap":0.4,"text":"Тя иска да направи игра."},
+{"id":"lesson","voice":"Ivan","gap":0.7,"text":"Отваря първия урок по програмиране."},
+{"id":"sees","voice":"Ivan","gap":0.3,"text":"И вижда това."},
+{"id":"english","voice":"Ivan","gap":1.6,"text":"Всички думи са на английски."},
+{"id":"learning","voice":"Ivan","gap":0.4,"text":"А Мая още го учи."},
+{"id":"whatif","voice":"Ivan","gap":1.0,"text":"А ако може да пише така?"},
+{"id":"l1","voice":"Ivan","gap":0.9,"text":"Нека точки е десет."},
+{"id":"l2","voice":"Ivan","gap":0.35,"text":"Ако точки е повече от пет,"},
+{"id":"l3","voice":"Ivan","gap":0.25,"text":"кажи: Браво!"},
+{"id":"real","voice":"Ivan","gap":1.3,"text":"Това е истинска програма."},
+{"id":"works","voice":"Ivan","gap":0.35,"text":"И тя работи."},
+{"id":"snow","voice":"Ivan","gap":1.1,"text":"Докато има сняг, кажи: вали сняг."},
+{"id":"friends","voice":"Ivan","gap":2.6,"text":"За всеки приятел, кажи: здравей."},
+{"id":"wait","voice":"Ivan","gap":2.6,"text":"Мая не чака да научи английски."},
+{"id":"already","voice":"Ivan","gap":0.5,"text":"Тя вече програмира."},
+{"id":"name","voice":"Ivan","gap":1.5,"text":"Ес дев."},
+{"id":"tag","voice":"Ivan","gap":0.4,"text":"Програмирай на български."}
+]

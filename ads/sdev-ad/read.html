@@ -1,0 +1,21 @@
+<!doctype html><meta charset="utf-8"><title>sdev short: You can already read code</title><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=Geist+Mono:wght@400;500;600&family=JetBrains+Mono:wght@500;600&family=Instrument+Serif:ital@0;1&family=Caveat:wght@700&display=block"><link rel="stylesheet" href="kit.css"><style>#stage{width:1080px;height:1920px}.mid{width:1080px}#ge{position:absolute;left:-228px;top:520px;width:1920px;height:1080px;transform:scale(.8);transform-origin:0 0}#ge .mid{width:1920px}</style>
+<div id="stage">
+<div class="sc lime" id="A"><div class="abs big" id="a1" style="left:80px;top:420px;font-size:205px;line-height:.98"></div></div>
+<div class="sc ink" id="B"><div class="abs big" id="b1" style="left:80px;top:520px;font-size:205px;line-height:.98"></div></div>
+<div class="sc paper" id="C"><div class="abs mono" id="c1" style="left:80px;top:300px;font-size:68px;line-height:1.6"></div><div class="abs big mid" id="c2" style="top:640px;font-size:104px"></div><div id="bub" style="position:absolute;left:80px;top:610px;width:920px;height:270px;border-radius:60px;background:var(--lime)"><div class="abs big" id="b2" style="left:0;width:920px;text-align:center;top:70px;font-size:118px"></div><i style="position:absolute;left:560px;top:240px;width:70px;height:70px;background:var(--lime);transform:rotate(45deg);border-radius:12px"></i></div><div id="dog"></div><div style="position:absolute;left:0;top:1600px;width:1080px;height:320px;background:var(--green)"></div></div>
+<div class="sc rust" id="D"><div class="abs big" id="d1" style="left:80px;top:520px;font-size:196px;line-height:.98"></div></div>
+<div class="sc ink" id="G"><div id="ge"></div></div></div>
+<script src="read-vo.js"></script><script src="kit.js"></script>
+<script>
+const Q=VO.cues;window.DUR=VO.dur;endCard($('ge'));KW.add('dog');KW.delete('dog');
+const DOG=['.............bbb..','............bbbbb.','b..........bbwkbbb','b..........bbbbbkk','bb.........bbbbbb.','.bbbbbbbbbbbbbb...','.bbbbbbbbbbbrr....','.bbbbbbbbbbbb.....','.bbbbbbbbbbbb.....','.bb.bb....bb.bb...','.bb.bb....bb.bb...','.ww.ww....ww.ww...'];
+const px=pix($('dog'),DOG,46,130,1050,{b:'#8a4b26',w:'#f7f6f2',k:'#13161b',r:'#d9431a'});
+const S1='set dog to "Rex"\nsay "Good boy, " + dog'; // run: prints "Good boy, Rex"
+const B={b:Q.no.s-.15,c:Q.look.s-.15,d:Q.saw.s-.15,g:Q.now.e+.2};const SC=[['A',0,B.b],['B',B.b,B.c],['C',B.c,B.d],['D',B.d,B.g],['G',B.g,99]];
+window.render=t=>{show(SC,t);
+ if(t<B.b)rise($('a1'),'You can|already|read|code.',t,.12,.22,.3);else if(t<B.c)rise($('b1'),'You|don’t|believe|me?',t,Q.no.s-.1,.16,.25);
+ else if(t<B.d){const a=S1.indexOf('\n')+1,n=t<Q.l2.s-.1?N(S1.slice(0,a),t,Q.l1.s-.1,14):a+N(S1.slice(a),t,Q.l2.s-.1,13);code($('c1'),S1,n);const an=t>=Q.ans.s-.1;rise($('c2'),t<Q.l1.s-.2?'Look at this.':t>=Q.guess.s-.1?'What will it say?':'',t,t<Q.l1.s-.2?Q.look.s-.1:Q.guess.s-.1,.12);$('c2').style.display=an?'none':'block';html($('b2'),'Good boy, Rex');pop($('bub'),t,Q.ans.s-.1);$('bub').style.transformOrigin='62% 110%';
+  const p=out(P(t,B.c+.1,.6)),j=an?Math.abs(Math.sin((t-Q.ans.s)*9))*46*(t<Q.ans.e+.3?1:0):0,wag=Math.sin(t*(an?34:9))*(an?1.1:.5);$('dog').style.transform=`translate(${(1-p)*-1100}px,${-j-3}px)`;px.forEach(e=>{const tail=e._x<2&&e._y<5;e.style.transform=tail?`translateX(${wag*(5-e._y)*9}px)`:'none'})}
+ else if(t<B.g)rise($('d1'),t<Q.now.s-.1?'You just|read a|program.':'Now|write|one.',t,t<Q.now.s-.1?Q.saw.s+.45:Q.now.s-.1,.16,.25);
+ else end($('ge'),t,B.g,'Write code the way you *speak.*',B.g+1.2,B.g+1.8)};start();
+</script>

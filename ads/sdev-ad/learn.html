@@ -1,0 +1,34 @@
+<!doctype html><meta charset="utf-8"><title>sdev lesson: five words</title><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=Geist+Mono:wght@400;500;600&family=JetBrains+Mono:wght@500;600&family=Instrument+Serif:ital@0;1&family=Caveat:wght@700&display=block"><link rel="stylesheet" href="kit.css">
+<style>
+#chips{position:absolute;right:140px;top:64px;display:flex;gap:14px;z-index:4}#chips span{font-weight:700;font-size:34px;padding:8px 22px 12px;border-radius:14px}
+#sub{left:0;width:1920px;text-align:center;top:982px;font-size:42px;font-weight:700;letter-spacing:-.02em;z-index:4}
+#pan{position:absolute;left:140px;width:1640px;top:690px;height:250px;border-radius:30px;background:var(--ink);color:var(--lime);display:flex;align-items:center;gap:90px;padding:0 60px;font-weight:800;font-size:110px;letter-spacing:-.04em;white-space:pre}
+</style>
+<div id="stage">
+<div class="sc lime" id="I"><div class="abs big" id="i1" style="left:140px;top:240px;font-size:290px;line-height:.95"></div><div class="abs serif" id="i2" style="left:150px;top:830px;font-size:120px;line-height:1"></div></div>
+<div class="sc paper" id="L"><div class="abs big" id="w" style="left:132px;top:40px;font-size:230px;line-height:1.05;letter-spacing:-.02em"></div><div class="abs mono" id="c" style="left:140px;top:320px;font-size:58px"></div><div id="pan"></div></div>
+<div class="sc paper" id="A"><div class="abs mono" id="ac" style="left:140px;top:130px;font-size:48px;line-height:1.5"></div><div style="position:absolute;left:1080px;top:180px;width:700px;height:720px;border-radius:30px;background:var(--ink)"></div><div class="abs big" id="ao" style="left:1140px;top:270px;font-size:100px;line-height:1.75;color:var(--lime);letter-spacing:-.04em"></div></div>
+<div class="sc lime" id="D"><div class="abs big" id="d1" style="left:140px;top:300px;font-size:200px;line-height:1"></div></div>
+<div class="sc ink" id="F"><div class="abs big" id="f1" style="left:140px;top:110px;font-size:155px;line-height:1.08;letter-spacing:-.02em"></div></div>
+<div class="sc ink" id="G"></div><div id="chips"></div><div class="abs" id="sub"></div></div>
+<script src="learn-vo.js"></script><script src="kit.js"></script>
+<script>
+const Q=VO.cues;window.DUR=VO.dur;endCard($('G'));KW.add('else').add('return').add('with');
+// every program was run; the outputs are what sdev printed
+const LS=[['say','w1','say "Hello!"',Q.w1b.s,Q.w1b.e+.1,['Hello!']],['set','w2','set name to "Maya"\nsay "Hello, " + name',Q.w2b.s-.4,Q.w2b.e+.1,['Hello, Maya']],['if','w3','set score to 8\nif score > 5\n  say "You win!"\nelse\n  say "Try again"\nend',Q.w3.e-.1,Q.win.s-.1,['You win!']],['for each','w4','for each friend in ["Ana", "Kenji", "Omar"]\n  say "Hi, " + friend\nend',Q.w4.e-.3,Q.w4b.e+.1,['Hi, Ana','Hi, Kenji','Hi, Omar']],['to','w5','to double with n\n  return n * 2\nend\nsay double(21)',Q.w5b.s-.3,Q.r42.s-.1,['42']]];
+const ALL='to cheer with name score\n  if score > 5\n    say name + " wins!"\n  else\n    say name + ", try again"\n  end\nend\ncheer("Ana", 8)\ncheer("Omar", 9)\ncheer("Kenji", 4)';
+const B={l:Q.w1.s-.3,a:Q.all.s-.3,d:Q.done.s-.2,f:Q.five.s-.2,g:Q.try.e+.25};window.DUR=Math.max(DUR,B.g+4.5);
+const SC=[['I',0,B.l],['L',B.l,B.a],['A',B.a,B.d],['D',B.d,B.f],['F',B.f,B.g],['G',B.g,999]];
+const SUB={w1:'Word one: say.',w1b:'It makes the computer talk.',w2:'Word two: set.',w2b:'It helps the computer remember. Now it knows a name.',w3:'Word three: if.',w3b:'It makes a choice. 8 is more than 5.',win:'So you win.',w3c:'Change the 8 to a 3.',lose:'Now you try again.',w4:'Word four: for each.',w4b:'It does the same thing for everyone.',w5:'Word five: to.',w5b:'It teaches the computer a new word. This one is called double.',r42:'Double 21 is 42.',all:'Now put them together.',all2:'One new word. One choice. Three players.'};
+window.render=t=>{show(SC,t);let s='';for(const k in SUB)if(t>=Q[k].s-.05&&t<Q[k].e+.6)s=SUB[k];$('sub').textContent=s;
+ let k=-1;LS.forEach((l,i)=>{if(t>=Q[l[1]].s-.3)k=i});$('chips').style.display=t>=B.l&&t<B.d?'flex':'none';html($('chips'),LS.map((l,i)=>`<span style="background:${i==k&&t<B.a?'#c8ff29':i<=k?'#13161b':'#e6e4dc'};color:${i==k&&t<B.a?'#13161b':i<=k?'#f7f6f2':'#9a9a94'}">${l[0]}</span>`).join(''));
+ if(t<B.l){rise($('i1'),'Learn to|code.',t,Q.intro.s-.4,.2);rise($('i2'),'in five words',t,Q.quick.s,.2)}
+ else if(t<B.a){const [w,id,src,ct,ot,o]=LS[k],q=Q[id].s-.3;html($('w'),w);$('w').style.transform=`translateY(${(1-out(P(t,q,.35)))*120}px)`;$('w').style.opacity=out(P(t,q,.2));$('w').style.color=['#0a7049','#d9431a','#13161b','#0a7049','#d9431a'][k];
+  const ch=k==2&&t>=Q.w3c.s+.5;code($('c'),ch?src.replace('8','3'):src,N(src,t,ct,k==0?14:k==2?34:30));$('c').style.fontSize=k==2?'42px':k==0?'100px':k==4?'54px':'58px';$('c').style.top=k==2?'272px':k==4?'310px':'330px';
+  const re=k==2&&t>=Q.w3c.s+.4,ok=re?t>=Q.lose.s-.1:t>=ot,at=re?Q.lose.s-.1:ot;$('pan').style.opacity=out(P(t,q+.3,.3));const key=k+'|'+re+ok;if($('pan')._k!==key){$('pan')._k=key;$('pan').innerHTML=ok?(re?['Try again']:o).map(x=>`<span>${x}</span>`).join(''):''}$('pan').style.color=re?'#ff9a6b':'#c8ff29';[...$('pan').children].forEach((e,i)=>pop(e,t,at+i*.28))}
+ else if(t<B.d){code($('ac'),ALL,N(ALL,t,B.a+.2,46));const r=Math.max(Q.all2.e+.1,B.a+.2+ALL.length/46+.2);if(!$('ao')._k){$('ao')._k=1;$('ao').innerHTML='<div>Ana wins!</div><div>Omar wins!</div><div style="color:#ff9a6b;font-size:.68em;line-height:2.4">Kenji, try again</div>'}[...$('ao').children].forEach((e,i)=>{pop(e,t,r+i*.45);e.style.transformOrigin='0 50%'})}
+ else if(t<B.f)rise($('d1'),'A real program.|*And* *you* *can* *read* *it.*',t,Q.done.s,.16);
+ else if(t<B.g){const d=(Q.five.e-Q.five.s)/5;if(!$('f1')._k){$('f1')._k=1;$('f1').innerHTML=LS.map((l,i)=>`<div style="color:${['#c8ff29','#f7f6f2'][i%2]}">${l[0]}</div>`).join('')}[...$('f1').children].forEach((e,i)=>{pop(e,t,Q.five.s+i*d,.25);e.style.transformOrigin='0 50%'})}
+ else end($('G'),t,B.g,'Now write your *own.*',B.g+1.3,B.g+1.9);
+};start();
+</script>

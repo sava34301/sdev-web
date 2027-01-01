@@ -12,6 +12,7 @@ import { resolve, basename, dirname, isAbsolute } from 'node:path';
 import { generateAsm } from '../src/lang-bridge/native/codegen-x64.mjs';
 import { link } from '../src/lang-bridge/native/link.mjs';
 import { linkPe } from '../src/lang-bridge/native/pe.mjs';
+import { canCompileWin64, linkWin64VmPe } from '../src/lang-bridge/native/codegen-win64.mjs';
 import { generateAsmAarch64 } from '../src/lang-bridge/native/codegen-aarch64.mjs';
 import { linkAarch64 } from '../src/lang-bridge/native/link-aarch64.mjs';
 import { compile as selfCompile } from '../src/lang-bridge/compile-self.mjs';
@@ -161,6 +162,26 @@ async function main() {
   }
 
   if (target === 'windows') {
+    let compiled = null;
+    try {
+      compiled = await selfCompile(source, { readModule });
+    } catch (e) {
+      if (e?.extended) throw e;
+    }
+    if (compiled) {
+      const poolBuf = Buffer.from(compiled.stringPool);
+      // Win64 runtime engine supports `0xB2 HTTPGET` (via WININET.dll) and task timers
+      // (`sdev:net:k`, `sdev:net:n`, `sdev:net:w`), while raw non-blocking POSIX TCP/TLS
+      // sockets (`sdev:net:c`, `sdev:net:l`, `sdev:net:f`) still require `sdev run` or Linux.
+      if (poolBuf.includes('sdev:net:c') || poolBuf.includes('sdev:net:l') || poolBuf.includes('sdev:net:f')) {
+        throw new NoNetwork();
+      }
+      if (canCompileWin64(compiled.bytecode)) {
+        linkWin64VmPe(compiled.bytecode, compiled.stringPool, outBin);
+        console.log(`wrote ${outBin} (Windows PE32+ x86-64 runtime executable, zero external dependencies)`);
+        return;
+      }
+    }
     const messages = await evaluateWindowsPeMessages(source, readModule);
     linkPe(messages, outBin, messages.exitCode ?? 0);
     console.log(`wrote ${outBin} (Windows PE32+ native executable, zero external dependencies)`);

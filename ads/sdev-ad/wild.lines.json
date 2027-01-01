@@ -1,0 +1,12 @@
+[
+{"id":"night","voice":"George","gap":1.2,"rate":0.86,"text":"Deep in the night, we find a programmer."},
+{"id":"six","voice":"George","gap":0.7,"rate":0.86,"text":"It has not moved in six hours."},
+{"id":"hunt","voice":"George","gap":0.8,"rate":0.86,"text":"It is hunting a semicolon."},
+{"id":"shy","voice":"George","gap":0.6,"rate":0.86,"text":"The semicolon is small, and very shy."},
+{"id":"there","voice":"George","gap":1.1,"rate":0.84,"text":"Ah. There. On line forty-seven."},
+{"id":"never","voice":"George","gap":1.3,"rate":0.86,"text":"But the semicolon was never the problem."},
+{"id":"else","voice":"George","gap":1.5,"rate":0.88,"text":"Elsewhere, a calmer species simply writes what it means."},
+{"id":"early","voice":"George","gap":2.4,"rate":0.88,"text":"It finishes early."},
+{"id":"outside","voice":"George","gap":0.6,"rate":0.86,"text":"It goes outside."},
+{"id":"remark","voice":"George","gap":1.4,"rate":0.8,"text":"Remarkable."}
+]

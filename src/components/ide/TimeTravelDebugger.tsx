@@ -27,7 +27,14 @@ import {
 } from '@/studio/runner';
 import type { GraphicsCommand } from '@/lang/stdlib/graphics';
 import { classicExtended } from '@/lang/tools/classic-extended';
-import { explainWhy, explainWhyOutput, type WhyAnswer, type WhatIfReport } from '@/studio/why';
+import {
+  explainWhy,
+  explainWhyOutput,
+  discoverTraceLaws,
+  type WhyAnswer,
+  type WhatIfReport,
+  type TraceCausalReport,
+} from '@/studio/why';
 
 function AstTreeNode({
   node,
@@ -111,25 +118,60 @@ export function TimeTravelDebugger({
   const [why, setWhy] = useState<WhyAnswer | null>(null);
   const [whatIfName, setWhatIfName] = useState('');
   const [whatIfValue, setWhatIfValue] = useState('');
+  const [whatIfScope, setWhatIfScope] = useState<'initial' | 'step'>('initial');
   const [whatIf, setWhatIf] = useState<WhatIfReport | null>(null);
   const [whatIfBusy, setWhatIfBusy] = useState(false);
+  const [v2Tracing, setV2Tracing] = useState(false);
+  const [oceReport, setOceReport] = useState<TraceCausalReport | null>(null);
 
   const recomputeTrace = useCallback(() => {
     setIsPlaying(false);
-    const res = runStudioCode(isV2File(source) ? '' : source, { runtime, maxChronoSteps: 600 });
+    if (isV2File(source)) {
+      setV2Tracing(true);
+      import('@/studio/v2-chrono')
+        .then(({ traceV2ChronoAsync }) => traceV2ChronoAsync(source, { runtime: 'v2', maxChronoSteps: 600 }))
+        .then((res) => {
+          setTraceResult(res);
+          setStepIdx(res.chrono.length > 0 ? res.chrono.length - 1 : 0);
+        })
+        .finally(() => setV2Tracing(false));
+      return;
+    }
+    const res = runStudioCode(source, { runtime, maxChronoSteps: 600 });
     setTraceResult(res);
     setStepIdx(res.chrono.length > 0 ? res.chrono.length - 1 : 0);
   }, [source, runtime]);
 
   // Re-run trace when source changes
   useEffect(() => {
+    let cancelled = false;
     setWhy(null);
     setWhatIf(null);
+    setOceReport(null);
     onHighlightLines?.([]);
-    const res = runStudioCode(isV2File(source) ? '' : source, { runtime, maxChronoSteps: 600 });
+    setIsPlaying(false);
+    if (isV2File(source)) {
+      setV2Tracing(true);
+      import('@/studio/v2-chrono')
+        .then(({ traceV2ChronoAsync }) => traceV2ChronoAsync(source, { runtime: 'v2', maxChronoSteps: 600 }))
+        .then((res) => {
+          if (cancelled) return;
+          setTraceResult(res);
+          setStepIdx(res.chrono.length > 0 ? res.chrono.length - 1 : 0);
+        })
+        .finally(() => {
+          if (!cancelled) setV2Tracing(false);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+    const res = runStudioCode(source, { runtime, maxChronoSteps: 600 });
     setTraceResult(res);
     setStepIdx(res.chrono.length > 0 ? res.chrono.length - 1 : 0);
-    setIsPlaying(false);
+    return () => {
+      cancelled = true;
+    };
   }, [source, runtime]);
 
   const steps = traceResult.chrono;
@@ -151,6 +193,7 @@ export function TimeTravelDebugger({
     (answer: WhyAnswer) => {
       setWhy(answer);
       setWhatIf(null);
+      setOceReport(null);
       onHighlightLines?.(answer.highlight);
     },
     [onHighlightLines]
@@ -174,24 +217,50 @@ export function TimeTravelDebugger({
 
   const askWhatIf = useCallback(() => {
     const name = whatIfName || writtenNames[0];
-    if (!name || whatIfValue.trim() === '' || isV2File(source)) return;
+    if (!name || whatIfValue.trim() === '') return;
     setWhatIfBusy(true);
+    const atEventCount = whatIfScope === 'step' ? activeStep?.eventCount : undefined;
+    if (isV2File(source)) {
+      import('@/studio/v2-chrono')
+        .then(({ runV2WhatIfAsync }) =>
+          runV2WhatIfAsync(source, name, whatIfValue, { runtime: 'v2', atEventCount })
+        )
+        .then(({ report }) => {
+          setWhatIf(report);
+          setWhy(null);
+          setOceReport(null);
+          onHighlightLines?.(report.affectedLines);
+        })
+        .finally(() => setWhatIfBusy(false));
+      return;
+    }
     // let the button show its busy state before the two runs
     window.setTimeout(() => {
       try {
-        const { report } = runWhatIf(source, name, whatIfValue, { runtime });
+        const { report } = runWhatIf(source, name, whatIfValue, { runtime, atEventCount });
         setWhatIf(report);
         setWhy(null);
+        setOceReport(null);
         onHighlightLines?.(report.affectedLines);
       } finally {
         setWhatIfBusy(false);
       }
     }, 0);
-  }, [whatIfName, whatIfValue, writtenNames, source, runtime, onHighlightLines]);
+  }, [whatIfName, whatIfValue, whatIfScope, activeStep, writtenNames, source, runtime, onHighlightLines]);
+
+  const askOceLaws = useCallback(() => {
+    if (steps.length === 0) return;
+    const slice = steps.slice(0, Math.min(steps.length, stepIdx + 1));
+    setOceReport(discoverTraceLaws(slice));
+    setWhy(null);
+    setWhatIf(null);
+    onHighlightLines?.([]);
+  }, [steps, stepIdx, onHighlightLines]);
 
   const closeExplanation = () => {
     setWhy(null);
     setWhatIf(null);
+    setOceReport(null);
     onHighlightLines?.([]);
   };
 
@@ -383,11 +452,11 @@ export function TimeTravelDebugger({
         </div>
       </div>
 
-      {isV2File(source) && (
-        <div className="flex items-center gap-2 px-3 py-1 bg-muted/40 border-b border-border/40 text-muted-foreground font-mono text-[11px] shrink-0">
-          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+      {isV2File(source) && v2Tracing && (
+        <div className="flex items-center gap-2 px-3 py-1 bg-primary/10 border-b border-primary/20 text-primary font-mono text-[11px] shrink-0">
+          <RefreshCw className="w-3.5 h-3.5 shrink-0 animate-spin" />
           <span className="truncate">
-            Time-travel steps through classic (v1) programs without records, tasks or tests. This file runs on the WebAssembly seed VM — use Run ▸ and the Console.
+            Tracing SDEV v2 execution on the WebAssembly Seed VM…
           </span>
         </div>
       )}
@@ -403,8 +472,8 @@ export function TimeTravelDebugger({
         </div>
       )}
 
-      {/* What if? */}
-      {!isV2File(source) && writtenNames.length > 0 && (
+      {/* What if? & OCE Laws */}
+      {writtenNames.length > 0 && (
         <form
           className="flex flex-wrap items-center gap-1.5 px-3 py-1 border-b border-border/40 bg-muted/10 font-mono text-[11px] shrink-0"
           onSubmit={(e) => {
@@ -427,7 +496,16 @@ export function TimeTravelDebugger({
               </option>
             ))}
           </select>
-          <span className="text-muted-foreground">started as</span>
+          <select
+            value={whatIfScope}
+            onChange={(e) => setWhatIfScope(e.target.value as 'initial' | 'step')}
+            className="h-6 rounded border border-border/50 bg-background px-1 outline-none text-muted-foreground"
+            aria-label="Intervention timing"
+            data-testid="whatif-scope"
+          >
+            <option value="initial">started as</option>
+            <option value="step">became (@ step {stepIdx + 1})</option>
+          </select>
           <input
             value={whatIfValue}
             onChange={(e) => setWhatIfValue(e.target.value)}
@@ -446,21 +524,61 @@ export function TimeTravelDebugger({
           >
             {whatIfBusy ? 'Running both…' : 'Run both & compare'}
           </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="h-6 px-2 text-[11px] gap-1 ml-auto text-primary hover:text-primary"
+            onClick={askOceLaws}
+            disabled={steps.length === 0}
+            title="Synthesize causal transition laws and sequence predictions with OCE"
+            data-testid="oce-laws-btn"
+          >
+            <Sparkles className="w-3 h-3" />
+            OCE Laws
+          </Button>
         </form>
       )}
 
-      {(why || whatIf) && (
+      {(why || whatIf || oceReport) && (
         <div
-          className="flex items-start gap-2 px-3 py-1.5 border-b border-primary/30 bg-primary/5 text-[11px] shrink-0 max-h-40 overflow-y-auto"
+          className="flex items-start gap-2 px-3 py-1.5 border-b border-primary/30 bg-primary/5 text-[11px] shrink-0 max-h-44 overflow-y-auto"
           data-testid="why-answer"
         >
           {why ? (
             <HelpCircle className="w-3.5 h-3.5 mt-0.5 text-primary shrink-0" />
+          ) : oceReport ? (
+            <Sparkles className="w-3.5 h-3.5 mt-0.5 text-primary shrink-0" />
           ) : (
             <FlaskConical className="w-3.5 h-3.5 mt-0.5 text-primary shrink-0" />
           )}
           <div className="flex-1 min-w-0 space-y-1">
-            <div className="text-foreground">{why ? why.text : whatIf?.text}</div>
+            <div className="text-foreground">
+              {why ? why.text : oceReport ? oceReport.summary : whatIf?.text}
+            </div>
+            {oceReport && oceReport.laws.length > 0 && (
+              <div className="font-mono text-[10px] space-y-0.5 rounded border border-primary/20 bg-background/60 p-1.5">
+                {oceReport.laws.map((law, i) => (
+                  <div key={i} className="text-emerald-400 truncate">
+                    {law}
+                  </div>
+                ))}
+              </div>
+            )}
+            {oceReport && oceReport.forecasts.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 font-mono text-[10px]">
+                {oceReport.forecasts.map((f) => (
+                  <span
+                    key={f.name}
+                    title={f.whyNext}
+                    className="px-1.5 py-0.5 rounded border border-border/50 bg-background text-foreground"
+                  >
+                    <span className="font-semibold text-primary">{f.name}</span>: {f.rule}
+                    {f.nextValue !== null ? ` → next ${f.nextValue}` : ''}
+                  </span>
+                ))}
+              </div>
+            )}
             {why && why.lines.length > 0 && (
               <div className="flex flex-wrap gap-1 font-mono text-[10px]">
                 {why.lines.map((l) => (

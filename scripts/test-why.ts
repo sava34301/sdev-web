@@ -4,7 +4,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { runStudioCode, runWhatIf } from '../src/studio/runner';
-import { explainWhy, explainWhyOutput, dependentLines, parseOverride } from '../src/studio/why';
+import { explainWhy, explainWhyOutput, dependentLines, parseOverride, discoverTraceLaws } from '../src/studio/why';
 
 let passed = 0, failed = 0;
 const check = (name: string, ok: boolean, detail = '') => {
@@ -115,6 +115,36 @@ check('gravity: px is not why py is', !wg.highlight.includes(gLine('forge px be'
 const wig = runWhatIf(gravity, 'step', '3');
 check('gravity: what if step started at 3', wig.report.canvasChanges > 0 && wig.report.outputChanges.length > 0, wig.report.text);
 check('gravity: the explanation names the canvas', /drawing commands? on the canvas change/.test(wig.report.text), wig.report.text);
+
+// 8. Step-scoped counterfactual intervention (`atEventCount`) & OCE causal trace law discovery (`discoverTraceLaws`)
+const kinematics = [
+  'forge pos be 100',           // 1
+  'forge vel be 0',             // 2
+  'forge tick be 0',            // 3
+  'cycle tick < 5 ::',          // 4
+  '  vel be vel - 10',          // 5
+  '  pos be pos + vel',         // 6
+  '  tick be tick + 1',         // 7
+  ';;',                         // 8
+  'speak("pos=" + str(pos))',   // 9
+].join('\n');
+const rk = runStudioCode(kinematics);
+check('kinematics: factual run reaches pos=-50', rk.success && rk.output[0] === 'pos=-50', rk.output.join('|'));
+
+// Intervene mid-flight on the 3rd write of `vel` (when vel becomes -20 on iteration 2) -> override to +30!
+const midStep = rk.chrono.find((s) => s.line === 5 && s.variables.vel === '-20')!;
+const wik = runWhatIf(kinematics, 'vel', '30', { atEventCount: midStep.eventCount });
+check('kinematics: step-scoped intervention applies mid-loop instead of tick 0',
+  wik.report.applied && wik.report.original === '-20' && wik.report.outputChanges[0]?.after === 'pos=150',
+  JSON.stringify(wik.report));
+
+// OCE causal law discovery over the recorded Chrono trajectory
+const oceTrace = discoverTraceLaws(rk.chrono);
+check('OCE trace discovery synthesizes vel += -10 and arithmetic generator',
+  oceTrace.laws.some((l) => l.includes('vel += -10')) &&
+  oceTrace.forecasts.some((f) => f.name === 'vel' && f.nextValue === -60) &&
+  oceTrace.forecasts.some((f) => f.name === 'tick' && f.nextValue === 6),
+  JSON.stringify(oceTrace));
 
 console.log(`test:why — ${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

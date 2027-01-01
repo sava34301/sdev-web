@@ -36,7 +36,7 @@ const pythonBin = (() => {
 })();
 
 const v2 = lines(run('node', ['bin/sdevhost.mjs', 'scripts/test-oce.sdev']));
-check('v2 suite passes', v2.endsWith('oce: 35 passed, 0 failed'), v2.slice(-300));
+check('v2 suite passes', v2.endsWith('oce: 41 passed, 0 failed'), v2.slice(-300));
 check('classic (browser runtime) = v2', lines(classic('scripts/test-oce-classic.sdev')) === v2);
 check('classic (Python runtime) = v2', lines(run(pythonBin, ['public/sdev-interpreter.py', 'scripts/test-oce-classic.sdev'])) === v2);
 
@@ -58,6 +58,15 @@ if (hasBinutils) {
     const exe = join(dir, 'oce');
     run('node', ['scripts/sdev-native.mjs', 'scripts/test-oce.sdev', '-o', exe]);
     check('native Linux build = v2', existsSync(exe) && lines(run(exe, [])) === v2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+} else if (process.platform === 'win32') {
+  const dir = mkdtempSync(join(tmpdir(), 'oce-native-win64-'));
+  try {
+    const exe = join(dir, 'oce.exe');
+    run('node', ['scripts/sdev-native.mjs', 'scripts/test-oce.sdev', '--target', 'windows', '-o', exe]);
+    check('native Windows PE32+ build = v2', existsSync(exe) && lines(run(exe, [])) === v2);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

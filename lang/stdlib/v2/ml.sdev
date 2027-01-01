@@ -1,0 +1,116 @@
+#!sdev v2
+# ============================================================
+# SDEV v2 ML Activations, Losses & Autograd Helpers
+# (`lang/stdlib/v2/ml.sdev`)
+# ============================================================
+# Built cleanly on `lang/stdlib/v2/tensor.sdev` (strided N-D tensors with
+# `_lanes` 8-lane SIMD acceleration) for SDEV v2 Seed VM and Native PE32+/ELF.
+
+use "lang/stdlib/v2/tensor.sdev"
+
+to tensor with data shape
+  return tensor_create(data, shape)
+end
+
+to zeros with shape
+  return tensor_zeros(shape)
+end
+
+to ones with shape
+  return tensor_ones(shape)
+end
+
+to shape_size with shape
+  return _t_shape_size(shape)
+end
+
+to t_add with a b
+  return tensor_add(a, b)
+end
+
+to t_sub with a b
+  return tensor_sub(a, b)
+end
+
+to t_mul with a b
+  return tensor_mul(a, b)
+end
+
+to t_scale with a k
+  return tensor_scale(a, k)
+end
+
+to matmul with a b
+  return tensor_matmul(a, b)
+end
+
+to relu with a
+  return tensor_relu(a)
+end
+
+to sigmoid with a
+  set c to tensor_contiguous(a)
+  set sh to tensor_shape(c)
+  set n to tensor_size(c)
+  set src to c[3]
+  set off to _num(c[2])
+  set d to mklist(n)
+  set i to 0
+  while i < n
+    set x to fneg(fneg(src[off + i]))
+    set d[i] to 1.0 / (1.0 + fexp(0.0 - x))
+    set i to i + 1
+  end
+  return [sh, _t_row_strides(sh), 0, d, 1]
+end
+
+to softmax with a
+  set c to tensor_contiguous(a)
+  set sh to tensor_shape(c)
+  set n to tensor_size(c)
+  set mx to tensor_max(c)
+  set src to c[3]
+  set off to _num(c[2])
+  set d to mklist(n)
+  set s to 0.0
+  set i to 0
+  while i < n
+    set e to fexp(fneg(fneg(src[off + i])) - mx)
+    set d[i] to e
+    set s to s + e
+    set i to i + 1
+  end
+  set inv to [1.0 / s]
+  set _ to _t_lanes(8, n, d, 0, d, 0, 0, 0, inv)
+  return [sh, _t_row_strides(sh), 0, d, 1]
+end
+
+to mse with pred target
+  set diff to tensor_sub(pred, target)
+  set sq to tensor_mul(diff, diff)
+  return tensor_mean(sq)
+end
+
+to cross_entropy with pred target
+  set cp to tensor_contiguous(pred)
+  set ct to tensor_contiguous(target)
+  set n to tensor_size(cp)
+  if n is not tensor_size(ct)
+    throw "cross_entropy: size mismatch"
+  end
+  set sp to cp[3]
+  set st to ct[3]
+  set op to _num(cp[2])
+  set ot to _num(ct[2])
+  set s to 0.0
+  set i to 0
+  while i < n
+    set tv to fneg(fneg(st[ot + i]))
+    if tv > 0.0
+      set pv to fneg(fneg(sp[op + i]))
+      set s to s - tv * flog(pv + 0.000000001)
+    end
+    set i to i + 1
+  end
+  return s
+end
