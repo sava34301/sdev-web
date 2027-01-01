@@ -9,7 +9,7 @@
 import { isExtended, lowerExtended } from '@/lang-bridge/extended/index.mjs';
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore — plain JS module
-import { expandWithLines } from '@/lang-bridge/prelink.mjs';
+import { linkTyped } from '@/lang-bridge/prelink.mjs';
 import '@/lang/diagnostics/extended-messages';
 import { classicExtended } from './classic-extended';
 
@@ -25,8 +25,12 @@ export function checkExtended(source: string, modules: Record<string, string> = 
   // a module that is not at hand is reported when the program runs
   const missing = [...source.matchAll(/^[ \t]*use[ \t]+"([^"]+)"/gm)].some((m) => modules[m[1]] === undefined);
   if (missing) return { extended: classic !== null || isExtended(source) };
-  const { text, lines } = expandWithLines(source, (p: string) => modules[p] ?? '');
+  let absent = false;
+  let flat: { text: string; lines: number[] };
+  try { flat = linkTyped(source, (p: string) => { absent ||= modules[p] === undefined; return modules[p] ?? ''; }); } catch (e) { return mistakeOf(e); } // in a shape
+  const { text, lines } = flat;
   if (!isExtended(text, lines)) return { extended: false };
+  if (absent) return { extended: true };
   // what a module keeps to itself is not suggested for a gap, only names the author's file has
   const own = new Set(source.match(/[\p{L}_][\p{L}\p{N}_]*/gu));
   const found = new Map<string, Gap>();
@@ -37,7 +41,10 @@ export function checkExtended(source: string, modules: Record<string, string> = 
     return { extended: true, gaps: gaps() };
   } catch (e) {
     note((e as { gaps?: Gap[] } | null)?.gaps);
-    const m = /^\[sdev v2\] line (\d+): ([\s\S]*)$/.exec(e instanceof Error ? e.message : '');
-    return { extended: true, mistake: m ? { line: Number(m[1]), message: m[2] } : undefined, gaps: gaps() };
+    return { ...mistakeOf(e), gaps: gaps() };
   }
+}
+function mistakeOf(e: unknown): ExtendedCheck {
+  const m = /^\[sdev v2\] line (\d+): ([\s\S]*)$/.exec(e instanceof Error ? e.message : '');
+  return { extended: true, mistake: m ? { line: Number(m[1]), message: m[2] } : undefined };
 }

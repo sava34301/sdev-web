@@ -44,7 +44,8 @@ export function tokenize(src) {
       if (s.length) {
         col += j - i;
         i = j;
-        tokens.push({ type: 'NUM', value: parseInt(s, base), line, col, isFloat: false });
+        const big = BigInt({ 16: '0x', 8: '0o', 2: '0b' }[base] + s);
+        tokens.push({ type: 'NUM', value: parseInt(s, base), big, line, col, isFloat: false });
         continue;
       }
     }
@@ -55,7 +56,10 @@ export function tokenize(src) {
       // 1.5e3, 2E-7: an exponent makes it a decimal
       const e = /^[eE][+-]?[0-9]+/.exec(src.slice(i, i + 40));
       if (e) { s += e[0]; i += e[0].length; col += e[0].length; }
-      tokens.push({ type: 'NUM', value: parseFloat(s), line, col, isFloat: s.includes('.') || e !== null });
+      const isFloat = s.includes('.') || e !== null;
+      // Integers also keep their exact value: the seed VM holds 64-bit words.
+      const big = !isFloat ? BigInt(s) : undefined;
+      tokens.push({ type: 'NUM', value: parseFloat(s), big, line, col, isFloat });
       continue;
     }
 

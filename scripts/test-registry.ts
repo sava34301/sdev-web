@@ -125,8 +125,8 @@ async function runTests(): Promise<void> {
   assert(
     manifest.totalApis === API_REGISTRY.length &&
       Object.keys(manifest.byModule).length >= 15 &&
-      API_MODULES.length === 16 &&
-      API_TARGETS.length === 6,
+      API_MODULES.length === 17 &&
+      API_TARGETS.length === 7,
     `exportApiManifest() exports ${manifest.totalApis} APIs across ${Object.keys(manifest.byModule).length} modules`
   );
 

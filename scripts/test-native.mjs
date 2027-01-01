@@ -7,12 +7,13 @@
 import { writeFileSync, mkdtempSync, chmodSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { generateAsm } from '../src/lang-bridge/native/codegen-x64.mjs';
 import { link, defaultTools, hostTarget, nativeTarget } from '../src/lang-bridge/native/link.mjs';
 import { CASES } from './native-cases.mjs';
 
-
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 const targetArg = process.argv.indexOf('--target');
 const TARGET = targetArg > 0 ? nativeTarget(process.argv[targetArg + 1]) : 'x64';
@@ -56,6 +57,19 @@ async function main() {
 
   let pass = 0, fail = 0;
   for (const c of CASES) {
+    if (c.hosted) {
+      const dir = mkdtempSync(join(tmpdir(), 'sdev-hosted-'));
+      const file = join(dir, `${c.name}.sdev`);
+      writeFileSync(file, '#!sdev v2\n' + c.src + '\n');
+      const h = spawnSync(process.execPath, [join(ROOT, 'bin/sdevhost.mjs'), file], { encoding: 'utf8', cwd: ROOT });
+      rmSync(dir, { recursive: true, force: true });
+      if (h.status !== 0 || !h.stdout) {
+        console.log(`  FAIL ${c.name}: the seed VM could not run it: ${h.stderr}`);
+        fail++;
+        continue;
+      }
+      c.out = h.stdout;
+    }
     const dir = mkdtempSync(join(tmpdir(), 'sdev-native-'));
     const bin = join(dir, c.name);
     try {

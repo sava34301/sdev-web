@@ -5548,10 +5548,26 @@ to intern_str with s
   return off
 end
 
+# A whole number written in the program: PUSH_I32 when it fits, otherwise PUSH_I64 with
+# all eight bytes (the lexer's value has wrapped to 64 bits already).
+to emit_whole with v
+  if v >= 0 - 2147483647 - 1 and v <= 2147483647
+    emit_byte(1)
+    return emit_low_bytes(v, 4)
+  end
+  emit_byte(6)
+  return emit_low_bytes(v, 8)
+end
+
 to emit_i32 with v
-  # a literal from 2147483648 on is below zero here, and % and / round towards zero
+  return emit_low_bytes(v, 4)
+end
+
+# The low `n` bytes of `v`, the lowest first.
+to emit_low_bytes with v n
+  # % and / round towards zero
   set k to 0
-  while k < 4
+  while k < n
     set b to v % 256
     if b < 0
       set b to b + 256
@@ -6141,6 +6157,12 @@ to emit_call with name nargs
     # bits, used only by lang/stdlib/v2/crypt.sdev and pack.sdev (their heads explain them)
     if str_eq(name, "_low") or str_eq(name, "_num")
       check_arity(name, nargs, 1)
+      if str_eq(name, "_low")
+        # numbers have 64 bits, as in native programs
+        emit_whole(4294967295)
+        emit_byte(200)
+        emit_byte(0)
+      end
       set expr_type[0] to 0
       return 0
     end
@@ -7026,8 +7048,7 @@ end
 
 to parse_atom with pos
   if tk_kind[pos] is 1
-    emit_byte(1)
-    emit_i32(tk_num[pos])
+    emit_whole(tk_num[pos])
     set expr_type[0] to 0
     return pos + 1
   end
@@ -8034,24 +8055,28 @@ to parse_cmp with pos
 end
 
 # Compares the two values just pushed; `op` is the instruction for whole numbers: 32 is,
-# 33 is not, 34 <, 35 >, 36 <=, 37 >=. Decimals have none for `is not`, <= and >=:
-# a <= b is not (a > b), and so on. Returns pos.
+# 33 is not, 34 <, 35 >, 36 <=, 37 >=. Decimals have none for `is not`. Returns pos.
 to compare with op lk ls le rk rs re pos
   set at to 20
-  if op is 34 or op is 37
-    set at to 18
+  if op is 34 or op is 35
+    set at to op - 16
   end
-  if op is 35 or op is 36
-    set at to 19
+  if op > 35
+    set at to op - 10
   end
   set how to decimal_sides(at, lk, ls, le, rk, rs, re)
   if how is 0
     emit_byte(op)
   else
     if how is 1
-      emit_byte(147 + at)
+      # 165 <, 166 >, 167 is, 185 <=, 186 >=
+      if at > 25
+        emit_byte(159 + at)
+      else
+        emit_byte(147 + at)
+      end
     end
-    if op is 33 or op > 35
+    if op is 33
       emit_byte(48)
     end
   end

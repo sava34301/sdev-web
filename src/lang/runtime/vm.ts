@@ -4,6 +4,7 @@
 import { OpCode, Instruction, FunctionDef, Chunk } from './bytecode';
 import { SdevError, ReturnException } from '../core/errors';
 import { createBuiltins } from '../builtins';
+import { attachLowLevelLookup } from '../builtins/lowlevel';
 import { isTruthy, stringify, SdevFunction, OutputCallback } from '../builtins/utils';
 import { Environment } from '../core/environment';
 import { SdevRaise } from '../core/runtime-values';
@@ -64,6 +65,7 @@ export class VM {
     // Standard builtins
     const builtins = createBuiltins(output);
     builtins.forEach((fn, name) => this.globals.define(name, fn));
+    attachLowLevelLookup(builtins, (name) => (this.globals.has(name) ? this.globals.get(name, 0) : undefined));
 
     createErrorBuiltins().forEach((fn, name) => this.globals.define(name, fn));
 

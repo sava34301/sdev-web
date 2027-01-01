@@ -540,8 +540,8 @@ shop.sdev:7  still to do: the type decimal belongs here (given on line 12)
 
 ## Numbers that do not fit
 
-A `number` goes from -2147483648 to 2147483647. What goes past the end is usually wrong
-without a word: `2147483647 + 1` gives -2147483648. Put `exact(…)` around a calculation that
+A `number` goes from -9223372036854775808 to 9223372036854775807. What goes past the end is
+usually wrong without a word: `9223372036854775807 + 1` gives -9223372036854775808. Put `exact(…)` around a calculation that
 must be right:
 
 ```sdev
@@ -551,15 +551,15 @@ end
 
 say price(3, 1200)?
 attempt
-  say price(3000000, 1200)?
+  say price(3000000000000000000, 1200)?
 rescue BadNumber why
   say why
 end
-say exact(2147483647 + 1) ?? 0
+say exact(9223372036854775807 + 1) ?? 0
 ```
 
-This prints `4100`, `3000000 * 1200 does not fit into a number` and `0`. `exact` fails like
-any function with `fails BadNumber`, so `?`, `??` and `rescue` work with it. Its two relatives
+This prints `4100`, `3000000000000000000 * 1200 does not fit into a number` and `0`. `exact`
+fails like any function with `fails BadNumber`, so `?`, `??` and `rescue` work with it. Its two relatives
 always give a number:
 
 | Write | When something does not fit |
@@ -569,11 +569,11 @@ always give a number:
 | `wrapped(a * b)` | it starts again at the other end, on purpose: hashes, checksums |
 
 ```sdev
-say clamped(2147483647 + 1)
-say wrapped(2147483647 + 1)
-say exact(int("99999999999")) ?? -1
+say clamped(9223372036854775807 + 1)
+say wrapped(9223372036854775807 + 1)
+say exact(int("99999999999999999999")) ?? -1
 say exact(int("12 apples")) ?? -1
-say exact(sum([2147483647, 1])) ?? -1
+say exact(sum([9223372036854775807, 1])) ?? -1
 ```
 
 - Every step written between the parentheses counts: `+ - * / %`, a minus sign, and the
@@ -586,8 +586,7 @@ say exact(sum([2147483647, 1])) ?? -1
 - Dividing by 0 gives 0 in `clamped` and `wrapped`.
 - They are for whole numbers. sdev has to know that a value is one, so parameters need their
   type: `n: number`.
-- Native programs calculate with 64 bits, so without these words a program can give other
-  answers there than under `sdev run`. With them the answers are the same everywhere.
+- `wrapped` changes nothing: plain calculations go round too. It says that you mean it.
 - A checked step takes about twice as long as a plain one in a small loop under `sdev run`.
 
 A function or variable of your own called `exact`, `clamped` or `wrapped` wins over these.

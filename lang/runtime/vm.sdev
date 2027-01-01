@@ -85,6 +85,18 @@ to vm_sign32 with u
   return u
 end
 
+# An eight-byte little-endian integer (PUSH_I64's operand). Words are 64 bits,
+# so the top byte's weight wraps it to the right signed value.
+to vm_read_i64 with bc at
+  set v to 0
+  set k to 7
+  while k >= 0
+    set v to v * 256 + bc[at + k]
+    set k to k - 1
+  end
+  return v
+end
+
 to vm_push with vm val
   set sp to vm["sp"]
   set stk to vm["stack"]
@@ -111,9 +123,13 @@ to vm_disassemble with bc
     set op to bc[i]
     if op is 1
       set v to bc[i + 1] + bc[i + 2] * 256 + bc[i + 3] * 65536 + bc[i + 4] * 16777216
-      set lines[count] to str(i) + ": PUSH_I32 " + str(v)
+      set lines[count] to str(i) + ": PUSH_I32 " + str(vm_sign32(v))
       set i to i + 5
     else
+      if op is 6
+        set lines[count] to str(i) + ": PUSH_I64 " + str(vm_read_i64(bc, i + 1))
+        set i to i + 9
+      else
       if op is 2
         set off to bc[i + 1] + bc[i + 2] * 256
         set lines[count] to str(i) + ": PUSH_STR @" + str(off)
@@ -152,6 +168,7 @@ to vm_disassemble with bc
           end
         end
       end
+      end
     end
     set count to count + 1
   end
@@ -184,6 +201,13 @@ to vm_step with vm
     set v to bc[pc + 1] + bc[pc + 2] * 256 + bc[pc + 3] * 65536 + bc[pc + 4] * 16777216
     set _ to vm_push(vm, vm_sign32(v))
     set vm["pc"] to pc + 5
+    return 1
+  end
+
+  # PUSH_I64
+  if op is 6
+    set _ to vm_push(vm, vm_read_i64(bc, pc + 1))
+    set vm["pc"] to pc + 9
     return 1
   end
 

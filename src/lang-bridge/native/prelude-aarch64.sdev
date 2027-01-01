@@ -1,0 +1,369 @@
+# Text and list runtime for the bare-metal targets (AArch64 and RISC-V) —
+# written in SDEV, so it serves every architecture unchanged.
+#
+# codegen-baremetal.mjs compiles this file together with every program and
+# calls these functions for the v2 builtins (concat, str, substr, split, …).
+# It only uses what the bare-metal backend compiles directly: integers,
+# peek/poke and __alloc(bytes), the runtime's zeroed bump allocator.
+#
+# Heap values, as on every native backend:
+#   text = [u64 byte length][bytes]
+#   list = [u64 element count][u64 elements]
+# A value is the address of its header. Each function matches the hosted
+# seed VM's builtin of the same name (scripts/test-native-baremetal.mjs checks).
+
+to __rt_text with n
+  set s to __alloc(8 + n)
+  set _ to poke64(s, n)
+  return s
+end
+
+to __rt_list with n
+  set xs to __alloc(8 + 8 * n)
+  set _ to poke64(xs, n)
+  return xs
+end
+
+to __rt_copy with dst src n
+  set i to 0
+  while i < n
+    set _ to poke8(dst + i, peek8(src + i))
+    set i to i + 1
+  end
+  return 0
+end
+
+to __rt_concat with a b
+  set la to peek64(a)
+  set lb to peek64(b)
+  set r to __rt_text(la + lb)
+  set _ to __rt_copy(r + 8, a + 8, la)
+  set _ to __rt_copy(r + 8 + la, b + 8, lb)
+  return r
+end
+
+to __rt_str_int with v
+  set neg to 0
+  set u to v
+  if v < 0
+    set neg to 1
+    set u to 0 - v
+  end
+  set digits to 1
+  set t to u / 10
+  while t > 0
+    set digits to digits + 1
+    set t to t / 10
+  end
+  set r to __rt_text(digits + neg)
+  if neg is 1
+    set _ to poke8(r + 8, 45)
+  end
+  set i to digits + neg - 1
+  set t to u
+  while i >= neg
+    set _ to poke8(r + 8 + i, 48 + t % 10)
+    set t to t / 10
+    set i to i - 1
+  end
+  return r
+end
+
+to __rt_chr with c
+  set r to __rt_text(1)
+  set _ to poke8(r + 8, c)
+  return r
+end
+
+to __rt_ord with s i
+  if i < 0 or i >= peek64(s)
+    set _ to __rt_index_fault(i)
+  end
+  return peek8(s + 8 + i)
+end
+
+to __rt_str_eq with a b
+  set n to peek64(a)
+  if n is not peek64(b)
+    return 0
+  end
+  set i to 0
+  while i < n
+    if peek8(a + 8 + i) is not peek8(b + 8 + i)
+      return 0
+    end
+    set i to i + 1
+  end
+  return 1
+end
+
+to __rt_substr with s start len
+  set n to peek64(s)
+  if start < 0
+    set start to 0
+  end
+  if start > n
+    set start to n
+  end
+  if len < 0
+    set len to 0
+  end
+  if len > n - start
+    set len to n - start
+  end
+  set r to __rt_text(len)
+  set _ to __rt_copy(r + 8, s + 8 + start, len)
+  return r
+end
+
+# Does `needle` occur in `hay` at byte offset `at`?
+to __rt_match_at with hay at needle
+  set m to peek64(needle)
+  set j to 0
+  while j < m
+    if peek8(hay + 8 + at + j) is not peek8(needle + 8 + j)
+      return 0
+    end
+    set j to j + 1
+  end
+  return 1
+end
+
+to __rt_find with hay needle
+  set last to peek64(hay) - peek64(needle)
+  set i to 0
+  while i <= last
+    if __rt_match_at(hay, i, needle)
+      return i
+    end
+    set i to i + 1
+  end
+  return 0 - 1
+end
+
+to __rt_contains with hay needle
+  return __rt_find(hay, needle) >= 0
+end
+
+to __rt_case with s lo hi shift
+  set n to peek64(s)
+  set r to __rt_text(n)
+  set i to 0
+  while i < n
+    set c to peek8(s + 8 + i)
+    if c >= lo and c <= hi
+      set c to c + shift
+    end
+    set _ to poke8(r + 8 + i, c)
+    set i to i + 1
+  end
+  return r
+end
+
+to __rt_upper with s
+  return __rt_case(s, 97, 122, 0 - 32)
+end
+
+to __rt_lower with s
+  return __rt_case(s, 65, 90, 32)
+end
+
+to __rt_space with c
+  return c is 32 or c is 9 or c is 10 or c is 13
+end
+
+to __rt_trim with s
+  set a to 0
+  set b to peek64(s)
+  while a < b and __rt_space(peek8(s + 8 + a))
+    set a to a + 1
+  end
+  while b > a and __rt_space(peek8(s + 8 + b - 1))
+    set b to b - 1
+  end
+  return __rt_substr(s, a, b - a)
+end
+
+to __rt_replace with s from to_
+  set n to peek64(s)
+  set m to peek64(from)
+  if m is 0
+    return s
+  end
+  # First pass: how long is the result?
+  set count to 0
+  set i to 0
+  while i <= n - m
+    if __rt_match_at(s, i, from)
+      set count to count + 1
+      set i to i + m
+    else
+      set i to i + 1
+    end
+  end
+  set lt to peek64(to_)
+  set r to __rt_text(n + count * (lt - m))
+  set i to 0
+  set o to 0
+  while i < n
+    set hit to 0
+    if i <= n - m
+      set hit to __rt_match_at(s, i, from)
+    end
+    if hit
+      set _ to __rt_copy(r + 8 + o, to_ + 8, lt)
+      set o to o + lt
+      set i to i + m
+    else
+      set _ to poke8(r + 8 + o, peek8(s + 8 + i))
+      set o to o + 1
+      set i to i + 1
+    end
+  end
+  return r
+end
+
+to __rt_split with s sep
+  set n to peek64(s)
+  set m to peek64(sep)
+  if m is 0
+    set xs to __rt_list(n)
+    set i to 0
+    while i < n
+      set _ to poke64(xs + 8 + 8 * i, __rt_substr(s, i, 1))
+      set i to i + 1
+    end
+    return xs
+  end
+  set count to 1
+  set i to 0
+  while i <= n - m
+    if __rt_match_at(s, i, sep)
+      set count to count + 1
+      set i to i + m
+    else
+      set i to i + 1
+    end
+  end
+  set xs to __rt_list(count)
+  set k to 0
+  set start to 0
+  set i to 0
+  while i <= n - m
+    if __rt_match_at(s, i, sep)
+      set _ to poke64(xs + 8 + 8 * k, __rt_substr(s, start, i - start))
+      set k to k + 1
+      set i to i + m
+      set start to i
+    else
+      set i to i + 1
+    end
+  end
+  set _ to poke64(xs + 8 + 8 * k, __rt_substr(s, start, n - start))
+  return xs
+end
+
+to __rt_join with xs sep
+  set count to peek64(xs)
+  set m to peek64(sep)
+  set total to 0
+  set i to 0
+  while i < count
+    set total to total + peek64(peek64(xs + 8 + 8 * i))
+    set i to i + 1
+  end
+  if count > 0
+    set total to total + m * (count - 1)
+  end
+  set r to __rt_text(total)
+  set o to 0
+  set i to 0
+  while i < count
+    if i > 0
+      set _ to __rt_copy(r + 8 + o, sep + 8, m)
+      set o to o + m
+    end
+    set part to peek64(xs + 8 + 8 * i)
+    set _ to __rt_copy(r + 8 + o, part + 8, peek64(part))
+    set o to o + peek64(part)
+    set i to i + 1
+  end
+  return r
+end
+
+to __rt_int with s
+  set n to peek64(s)
+  set i to 0
+  while i < n and __rt_space(peek8(s + 8 + i))
+    set i to i + 1
+  end
+  set neg to 0
+  if i < n and peek8(s + 8 + i) is 45
+    set neg to 1
+    set i to i + 1
+  end
+  set v to 0
+  while i < n and peek8(s + 8 + i) >= 48 and peek8(s + 8 + i) <= 57
+    set v to v * 10 + peek8(s + 8 + i) - 48
+    set i to i + 1
+  end
+  if neg
+    return 0 - v
+  end
+  return v
+end
+
+to __rt_range with n
+  if n < 0
+    set n to 0
+  end
+  set xs to __rt_list(n)
+  set i to 0
+  while i < n
+    set _ to poke64(xs + 8 + 8 * i, i)
+    set i to i + 1
+  end
+  return xs
+end
+
+to __rt_sum with xs
+  set total to 0
+  set i to 0
+  while i < peek64(xs)
+    set total to total + peek64(xs + 8 + 8 * i)
+    set i to i + 1
+  end
+  return total
+end
+
+to __rt_mklist with n
+  if n < 0
+    set n to 0
+  end
+  return __rt_list(n)
+end
+
+to __rt_index_fault with i
+  say "sdev: index " + str(i) + " is out of range"
+  set _ to __halt(74)
+  return 0
+end
+
+# C strings for the FFI (c_string / c_text, as in lang/stdlib/v2/ffi.sdev):
+# a NUL-terminated copy of a text on the heap, and a text read back from C.
+to __rt_c_string with s
+  set n to peek64(s)
+  set p to __alloc(n + 1)
+  set _ to __rt_copy(p, s + 8, n)
+  return p
+end
+
+to __rt_c_text with p
+  set n to 0
+  while peek8(p + n) is not 0
+    set n to n + 1
+  end
+  set r to __rt_text(n)
+  set _ to __rt_copy(r + 8, p, n)
+  return r
+end

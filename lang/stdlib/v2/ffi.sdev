@@ -1,0 +1,122 @@
+# SDEV Standard Library: C functions (v2) — authored in SDEV.
+#
+#   use "lang/stdlib/v2/ffi.sdev"
+#
+# Call C, and let C call SDEV, on the bare-metal targets
+# (sdev native --target aarch64-none or riscv64-none, with the C code
+# passed as --link file.c or file.o):
+#
+#   c_fn("name")             the C function `name` (its address)
+#   c_call(f, [a, b])        call it with up to 8 integer/pointer arguments
+#                            → its integer/pointer result
+#   c_export(ref f)          `to f with …` as a C function pointer; C code can
+#                            also call it by name: long f(long, …)
+#   c_string(s)              a NUL-terminated copy of the text s for C
+#   c_text(p)                the C string at p, read back as text
+#   c_mock("name", ref f)    a stand-in for C here (see below)
+#
+# On bare metal these are the machine's own C calling convention
+# (AAPCS64 / RISC-V LP64), and c_mock does nothing: the real C is linked in.
+# The C side includes "sdev.h" for the runtime's services (sdev_putc, …).
+#
+# Hosted runtimes cannot run C, so here a program registers an SDEV stand-in
+# for each C function it uses, and the same program runs — and can be tested
+# — everywhere:
+#
+#   to fake_strlen with p
+#     set n to 0
+#     while peek8(p + n) is not 0
+#       set n to n + 1
+#     end
+#     return n
+#   end
+#   set _ to c_mock("strlen", ref fake_strlen)
+#   say c_call(c_fn("strlen"), [c_string("hello")])     # 5 here and on the board
+#
+# C strings here live in lang/stdlib/v2/hw.sdev's simulated memory, so
+# stand-ins read and write them with peek8/poke8 like C would.
+
+use "lang/stdlib/v2/hw.sdev"
+
+set ffi_table to {}
+
+to c_mock with name f
+  set ffi_table["fn:" + name] to f
+  return 0
+end
+
+to c_fn with name
+  if has(ffi_table, "fn:" + name)
+    return ffi_table["fn:" + name]
+  end
+  throw "c_fn: there is no C function " + name + " on this runtime; register an SDEV stand-in first with c_mock"
+end
+
+to c_call with f args
+  set n to length(args)
+  if n is 0
+    return call f()
+  end
+  if n is 1
+    return call f(args[0])
+  end
+  if n is 2
+    return call f(args[0], args[1])
+  end
+  if n is 3
+    return call f(args[0], args[1], args[2])
+  end
+  if n is 4
+    return call f(args[0], args[1], args[2], args[3])
+  end
+  if n is 5
+    return call f(args[0], args[1], args[2], args[3], args[4])
+  end
+  if n is 6
+    return call f(args[0], args[1], args[2], args[3], args[4], args[5])
+  end
+  if n is 7
+    return call f(args[0], args[1], args[2], args[3], args[4], args[5], args[6])
+  end
+  if n is 8
+    return call f(args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7])
+  end
+  throw "c_call: C takes at most 8 arguments"
+end
+
+to c_export with f
+  return f
+end
+
+# A bump allocator for C strings in simulated memory (nothing is freed, as
+# on the board's heap).
+to ffi_alloc with n
+  if not has(ffi_table, "next")
+    set ffi_table["next"] to 0x6000_0000
+  end
+  set p to ffi_table["next"]
+  set ffi_table["next"] to p + (n + 8) - (n + 8) % 8
+  return p
+end
+
+to c_string with s
+  set n to length(s)
+  set p to ffi_alloc(n + 1)
+  set i to 0
+  while i < n
+    set _ to poke8(p + i, ord(s, i))
+    set i to i + 1
+  end
+  set _ to poke8(p + n, 0)
+  return p
+end
+
+to c_text with p
+  set s to ""
+  set i to 0
+  while peek8(p + i) is not 0
+    set s to s + chr(peek8(p + i))
+    set i to i + 1
+  end
+  return s
+end

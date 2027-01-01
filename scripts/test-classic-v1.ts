@@ -83,7 +83,7 @@ async function compiled(source: string): Promise<{ out: string[]; error: string 
   const text = new TextDecoder();
   type Exports = { memory: WebAssembly.Memory; alloc_str: (n: number) => number; code_base: () => number; set_prog_len: (n: number) => void; run: () => void };
   const inst = await WebAssembly.instantiate(seed, { env: {
-    host_say_i32: (n: number) => out.push(String(n)),
+    host_say_i64: (n: bigint) => out.push(String(n)),
     host_say_str: (p: number, n: number) => out.push(text.decode(readSliceFromMemory(vm.memory, p, n))),
     host_say_f64: (x: number) => out.push(String(x)),
     host_fmath: applyFmath,
@@ -112,7 +112,7 @@ const MARK = '\nrecord Zz_mark :: x: number ;;\n';
   for (const f of files) {
     const text = read(f);
     if (/sdevbook: v2/.test(text)) continue;
-    for (const c of f.endsWith('.sdev') ? [text] : [...text.matchAll(/^```sdev[^\n]*\n([\s\S]*?)^```/gm)].map((m) => m[1])) {
+    for (const c of f.endsWith('.sdev') ? [text] : [...text.matchAll(/^```sdev(?! v2)[^\n]*\n([\s\S]*?)^```/gm)].map((m) => m[1])) {
       if (!/#!sdev (?:v2|cortex)|#!dialect|!#ai/.test(c) && !usesClassic(c)) cells.set(c, f);
     }
   }

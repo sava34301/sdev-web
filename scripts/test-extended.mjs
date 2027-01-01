@@ -100,7 +100,7 @@ async function execute({ bytecode, stringPool }) {
   let alloc;
   const net = createNet();
   const vm = await WebAssembly.instantiate(seed, { env: {
-    host_say_i32: (n) => out.push(String(n)),
+    host_say_i64: (n) => out.push(String(n)),
     host_say_str: (p, n) => out.push(text.decode(readSliceFromMemory(mem, p, n))),
     host_say_f64: (x) => out.push(String(x)),
     host_fmath: applyFmath,
@@ -179,11 +179,12 @@ for (const [name, source, types] of MISSING_TYPES) {
   check('an ordinary program reports its own lines afterwards', plain.includes('line 3'), plain);
 }
 
-// 4. Every other v2 program in the repository is left exactly as it is.
+// 4. Every other v2 program in the repository is left exactly as it is. These use the syntax:
+const USES = /^(?:examples\/windows|scripts\/(?:extended|classic|compress|crypto|grpc|http2|tls))\/|^lang\/stdlib\/v2\/(?:extended|brotli|compress|crypto|grpc|http|http_compress|jwt|merkle|picture|protobuf|services|tar|vector|websocket|window|zip)\.sdev$/;
 const tracked = execFileSync('git', ['ls-files', '*.sdev'], { encoding: 'utf8' }).split('\n').filter(Boolean);
 let left = 0;
 for (const f of tracked) {
-  if (f.startsWith('scripts/extended/') || f === 'lang/stdlib/v2/extended.sdev' || /\/v1_[^/]*$/.test(f)) continue;
+  if (USES.test(f) || /\/v1_[^/]*$/.test(f)) continue;
   const source = readFileSync(f, 'utf8');
   if (!/^#!sdev v2/m.test(source.slice(0, 400)) && !f.includes('/v2/') && !f.startsWith('lang/compiler/')) continue;
   left++;

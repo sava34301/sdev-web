@@ -16,7 +16,7 @@
 import { lowerExtended } from '@/lang-bridge/extended/index.mjs';
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore
-import { expandWithLines } from '@/lang-bridge/prelink.mjs';
+import { defaultReadModule, linkTyped } from '@/lang-bridge/prelink.mjs';
 import '@/lang/diagnostics/extended-messages';
 
 interface TestInfo {
@@ -120,8 +120,8 @@ function cacheKey(code: string, test: TestInfo, seed: number, trials: number): s
 }
 
 export async function runTests(source: string, options: TestOptions): Promise<TestResult[]> {
-  const { text, lines } = expandWithLines(source, (p: string) => {
-    const m = options.modules?.[p];
+  const { text, lines } = linkTyped(source, (p: string) => {
+    const m = options.modules?.[p] ?? (defaultReadModule(p) || undefined); // shapes ask for a library themselves
     if (m === undefined) throw new Error(`cannot find the module "${p}"`);
     return m;
   }) as { text: string; lines: number[] };

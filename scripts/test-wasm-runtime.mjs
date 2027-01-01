@@ -54,7 +54,7 @@ async function runProgram(src, which = 'self') {
 
   const inst = await WebAssembly.instantiate(module, {
     env: {
-      host_say_i32: (n) => output.push(String(n)),
+      host_say_i64: (n) => output.push(String(n)),
       host_say_str: (ptr, len) => output.push(decoder.decode(readSliceFromMemory(mem, ptr, len))),
       host_say_f64: (x) => output.push(String(x)),
       host_fmath: (op, a, b) => applyFmath(op, a, b),
@@ -653,6 +653,39 @@ say 名前
 say αριθμός * 2`,
     expect: ['sdev', '8'],
   },
+  {
+    name: 'floats: compares, negation, text, lists, parameters, globals, long literals',
+    src: "set a to 1.5\nsay a <= 1.5\nsay a >= 2.0\nsay a is not 1.5\nset nan to 0.0 / 0.0\nsay nan >= nan\nsay -a\nsay str(a) + \"!\"\nsay a + \" m\"\nsay \"pi ~ \" + 3.14159\nset xs to [0.5, 1.25]\nsay xs[1]\nset t to 0.0\nfor each x in xs\n  set t to t + x\nend\nsay t\nset rate to 2.5\nto scale with v\n  return v * rate\nend\nsay scale(4.0)\nsay 3.14159265358979323846\nsay 123456789012.5\nsay f2i(3000000000.0)\nsay 0.1 + 0.2",
+    expect: ["1", "0", "0", "0", "-1.5", "1.5!", "1.5 m", "pi ~ 3.14159", "1.25", "1.75", "10", "3.141592653589793", "123456789012.5", "3000000000", "0.30000000000000004"],
+  },
+  {
+    name: 'floats: compares, negation, text, lists, parameters, globals, long literals',
+    compiler: 'bootstrap',
+    src: "set a to 1.5\nsay a <= 1.5\nsay a >= 2.0\nsay a is not 1.5\nset nan to 0.0 / 0.0\nsay nan >= nan\nsay -a\nsay str(a) + \"!\"\nsay a + \" m\"\nsay \"pi ~ \" + 3.14159\nset xs to [0.5, 1.25]\nsay xs[1]\nset t to 0.0\nfor each x in xs\n  set t to t + x\nend\nsay t\nset rate to 2.5\nto scale with v\n  return v * rate\nend\nsay scale(4.0)\nsay 3.14159265358979323846\nsay 123456789012.5\nsay f2i(3000000000.0)\nsay 0.1 + 0.2",
+    expect: ["1", "0", "0", "0", "-1.5", "1.5!", "1.5 m", "pi ~ 3.14159", "1.25", "1.75", "10", "3.141592653589793", "123456789012.5", "3000000000", "0.30000000000000004"],
+  },
+  {
+    name: 'text parameters: every call passes text (recursion included)',
+    src: "to show with s\n  say s\n  say s + \"!\"\nend\nto shout with s n\n  if n <= 0\n    return s\n  end\n  return shout(upper(s) + \"!\", n - 1)\nend\nto echo with s\n  if length(s) > 3\n    return s\n  end\n  return echo(s + s)\nend\nset _ to show(\"x\")\nsay shout(\"hi\", 2)\nsay echo(\"ab\")\nset greeting to \"hey\"\nset _ to show(greeting)\nsay length(echo(\"q\"))\nto any with x\n  return 1\nend\nset _ to any(5)\nset _ to any(\"text\")\n",
+    expect: ["x", "x!", "HI!!", "abab", "hey", "hey!", "4"],
+  },
+  {
+    name: 'text parameters: every call passes text (recursion included)',
+    compiler: 'bootstrap',
+    src: "to show with s\n  say s\n  say s + \"!\"\nend\nto shout with s n\n  if n <= 0\n    return s\n  end\n  return shout(upper(s) + \"!\", n - 1)\nend\nto echo with s\n  if length(s) > 3\n    return s\n  end\n  return echo(s + s)\nend\nset _ to show(\"x\")\nsay shout(\"hi\", 2)\nsay echo(\"ab\")\nset greeting to \"hey\"\nset _ to show(greeting)\nsay length(echo(\"q\"))\nto any with x\n  return 1\nend\nset _ to any(5)\nset _ to any(\"text\")\n",
+    expect: ["x", "x!", "HI!!", "abab", "hey", "hey!", "4"],
+  },
+  {
+    name: 'main-program text, lists and tomes read inside functions',
+    src: "set name to \"Ada\"\nset parts to split(\"a,b,c\", \",\")\nset rate to 2.5\nto greet\n  say name\n  say \"hi \" + name\n  say parts[1]\n  say rate * 2.0\n  if name is \"Ada\"\n    say \"same\"\n  end\n  return name\nend\nsay greet()\nsay length(greet())\nset mixed to 0\nset mixed to \"text\"\nto peek\n  return mixed + 1\nend\nset _ to peek()\nset conf to {\"mode\": \"fast\"}\nto mode\n  return conf[\"mode\"]\nend\nsay mode()\n",
+    expect: ["Ada", "hi Ada", "b", "5", "same", "Ada", "Ada", "hi Ada", "b", "5", "same", "3", "fast"],
+  },
+  {
+    name: 'main-program text, lists and tomes read inside functions',
+    compiler: 'bootstrap',
+    src: "set name to \"Ada\"\nset parts to split(\"a,b,c\", \",\")\nset rate to 2.5\nto greet\n  say name\n  say \"hi \" + name\n  say parts[1]\n  say rate * 2.0\n  if name is \"Ada\"\n    say \"same\"\n  end\n  return name\nend\nsay greet()\nsay length(greet())\nset mixed to 0\nset mixed to \"text\"\nto peek\n  return mixed + 1\nend\nset _ to peek()\nset conf to {\"mode\": \"fast\"}\nto mode\n  return conf[\"mode\"]\nend\nsay mode()\n",
+    expect: ["Ada", "hi Ada", "b", "5", "same", "Ada", "Ada", "hi Ada", "b", "5", "same", "3", "fast"],
+  },
 ];
 
 // ---- Oversized programs: functions past the seed VM's 32 KiB jump reach ----
@@ -743,8 +776,8 @@ for (const c of [...ATTEMPT_EXIT_CASES, ...DEEP_CALL_CASES, ...GLOBAL_KIND_CASES
     { name: 'function values past 64 KiB run', src: farClosure, expect: [...oversizedExpect(330), '13', '12'] },
     { name: 'function values past 64 KiB run', src: farClosure, expect: [...oversizedExpect(330), '13', '12'], compiler: 'bootstrap' },
   );
-  // literals past the largest number: their bytes, from both compilers
-  for (const compiler of ['self', 'bootstrap']) cases.push({ name: 'literals from 2147483648 on', src: '#!sdev v2\nsay 3000000000\nsay 0xFFFFFFFF\nsay 0x80000001\nsay 2147483648\nsay -4294967295\n', expect: ['-1294967296', '-1', '-2147483647', '-2147483648', '1'], ...(compiler === 'bootstrap' ? { compiler } : {}) });
+  // literals past 32 bits, from both compilers
+  for (const compiler of ['self', 'bootstrap']) cases.push({ name: 'literals from 2147483648 on', src: '#!sdev v2\nsay 3000000000\nsay 0xFFFFFFFF\nsay 0x80000001\nsay 2147483648\nsay -4294967295\n', expect: ['3000000000', '4294967295', '2147483649', '2147483648', '-4294967295'], ...(compiler === 'bootstrap' ? { compiler } : {}) });
   // BITS (0xC8): words, for lang/stdlib/v2/crypt.sdev
   const wordsSrc = '#!sdev v2\nset x to 0 - 1\nset l to [1684234849, 26213]\nsay _and(x, 61680)\nsay _or(61680, 3855)\nsay _xor(x, 5)\nsay _shl(3, 31)\nsay _shl(3, 32)\nsay _shr(x, 28)\nsay _shr(x, 32)\nsay _rot(305419896, 8)\nsay _rot(305419896, 0)\n'
     + 'say _high(x, x)\nsay _high(65536, 65537)\nsay _word("abcdefgh", 3)\nsay _bytes(l, 6)\nsay length(_bytes(l, 0))\nsay _low(x)\n';
@@ -752,7 +785,7 @@ for (const c of [...ATTEMPT_EXIT_CASES, ...DEEP_CALL_CASES, ...GLOBAL_KIND_CASES
   const wordsSelf = await selfCompile(wordsSrc);
   layoutCheck('words: self-hosted and reference bytecode identical',
     wordsBoot.bytecode.includes(0xc8) && Buffer.compare(Buffer.from(wordsBoot.bytecode), Buffer.from(wordsSelf.bytecode)) === 0);
-  const wordsWant = ['61680', '65535', '-6', '-2147483648', '3', '15', '-1', '878082066', '305419896', '-2', '1', '1734763876', 'abcdef', '0', '-1'];
+  const wordsWant = ['61680', '65535', '-6', '6442450944', '12884901888', '68719476735', '4294967295', '878082066', '305419896', '4294967294', '1', '1734763876', 'abcd\0\0', '0', '4294967295'];
   for (const compiler of ['self', 'bootstrap']) cases.push({ name: 'words: bits, turns, products and bytes', src: wordsSrc, expect: wordsWant, ...(compiler === 'bootstrap' ? { compiler } : {}) });
   // files that are no text, where only text is kept (src/lang-bridge/file-bytes.mjs)
   const { textOf, bytesOf } = await import('../src/lang-bridge/file-bytes.mjs');
@@ -793,8 +826,10 @@ for (const c of [...ATTEMPT_EXIT_CASES, ...DEEP_CALL_CASES, ...GLOBAL_KIND_CASES
       'say abs(0 - 2147483647 - 1)',
       'say f2i(999999999999.0)',
       'say f2i(0.0 - 999999999999.0)',
+      'say f2i(1.0e300)',
+      'say f2i(-1.0e300)',
     ].join('\n'),
-    expect: ['10', '0', '0', '30', '98', '0', '0', '0', '0', '2147483647', '2147483647', '-2147483648'],
+    expect: ['10', '0', '0', '30', '98', '0', '0', '0', '0', '2147483648', '999999999999', '-999999999999', '9223372036854775807', '-9223372036854775808'],
   });
   cases.push({
     name: 'Phase-0 Unicode UTF-8 case folding: Cyrillic, Greek (incl. tonos), Latin-1',
@@ -872,7 +907,7 @@ for (const c of cases) {
 {
   const module = await WebAssembly.compile(readFileSync(new URL('../public/wasm/sdev-seed.wasm', import.meta.url)));
   const none = () => 0;
-  const vm = await WebAssembly.instantiate(module, { env: { host_say_i32: none, host_say_str: none, host_say_f64: none, host_fmath: none, host_read_file: none, host_write_file: none, host_http_get: none } });
+  const vm = await WebAssembly.instantiate(module, { env: { host_say_i64: none, host_say_str: none, host_say_f64: none, host_fmath: none, host_read_file: none, host_write_file: none, host_http_get: none } });
   let stopped = false;
   try { vm.exports.alloc_str(-64); } catch { stopped = true; }
   console.log(`${stopped ? '✓' : '✗'} memory past 4 GiB stops the program`);

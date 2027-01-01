@@ -342,7 +342,7 @@ i64 sdev_sum_dec(i64 *l) {
 }
 
 /* + - * / < > is, for what 14 to 20, where each side may be a decimal, a whole number or,
-   for `+` and `is`, a text; then 21 %, 22 min, 23 max, 24 abs of a and 25 the sum of the list a. */
+   for `+` and `is`, a text; then 21 %, 22 min, 23 max, 24 abs of a, 25 the sum of the list a, 26 <= and 27 >=. */
 i64 sdev_either(i64 a, i64 b, i64 what) {
   if (what == 25) return total((i64 *)a);
   if (!is_decimal((u64)a) && !is_decimal((u64)b)) {
@@ -357,6 +357,8 @@ i64 sdev_either(i64 a, i64 b, i64 what) {
       case 22: return a < b ? a : b;
       case 23: return a > b ? a : b;
       case 24: return a < 0 ? -a : a;
+      case 26: return a <= b;
+      case 27: return a >= b;
     }
     return a == b || sdev_text_is((i64 *)a, (i64 *)b);
   }
@@ -371,6 +373,8 @@ i64 sdev_either(i64 a, i64 b, i64 what) {
     case 18: return x < y;
     case 19: return x > y;
     case 21: case 22: case 23: case 24: return as_bits(decimals(x, y, what));
+    case 26: return x <= y;
+    case 27: return x >= y;
   }
   return x == y;
 }
@@ -712,7 +716,13 @@ u64 sdev_fceil(u64 b) {
   return B((double)t);
 }
 
-u64 sdev_fround(u64 b) { return sdev_ffloor(B(F(b) + 0.5)); }
+/* Halves go to the even neighbour (f64.nearest), like the seed VM, the
+   x86-64 runtime and the bare-metal targets. */
+u64 sdev_fround(u64 b) {
+  double r;
+  __asm__("frintn %d0, %d1" : "=w"(r) : "w"(F(b)));
+  return B(r);
+}
 
 /* --- elementary functions (x87 does these in hardware on x86-64) --- */
 
@@ -1540,4 +1550,15 @@ __asm__(
     "    ldr x9, [x13]\n"
     "    blr x9\n"
     "    mov x0, #2\n"
-    "    b sdev_task\n");
+    "    b sdev_task\n"
+    /* scratch for runtime-float.sdev, which codegen-x64.mjs compiles with
+       programs that use sin, exp, pow and the like (the same sizes as runtime.s) */
+    "    .bss\n"
+    "    .balign 8\n"
+    "    .globl sdev_fscratch\n"
+    "sdev_fscratch:\n"
+    "    .space 2048\n"
+    "    .globl sdev_fmath\n"
+    "sdev_fmath:\n"
+    "    .space 1088\n"
+    "    .text\n");

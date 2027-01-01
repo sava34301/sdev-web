@@ -478,7 +478,7 @@ sdev_plus:
 # ---- sdev_either(a, b, what) ----
 # + - * / < > is, for what 14 to 20, where each side may be a decimal, a whole number or,
 # for `+` and `is`, a text; then 21 %, 22 min, 23 max, 24 abs of a and 25 the sum of the
-# list a. As BITS on the virtual machines ($either in seed.wat).
+# list a; 26 <= and 27 >=. As BITS on the virtual machines ($either in seed.wat).
     .globl sdev_either
 sdev_either:
     cmpq $25, %rdx
@@ -606,6 +606,8 @@ sdev_either:
 
 # 21 to 24 of whole numbers
 .Leither_whole:
+    cmpq $26, %rdx                  # <=, >=
+    jae 5f
     movq %rdi, %rax
     cmpq $22, %rdx
     jb 1f
@@ -630,6 +632,15 @@ sdev_either:
     ret
 4:  xorl %eax, %eax
     ret
+5:  xorl %eax, %eax
+    cmpq $26, %rdx
+    jne 7f
+    cmpq %rsi, %rdi
+    setle %al
+    ret
+7:  cmpq %rsi, %rdi
+    setge %al
+    ret
 
 # ---- sdev_decimals(a, b, what) -> 21 a % b, 22 the smaller, 23 the larger of two decimals ----
     .globl sdev_decimals
@@ -637,6 +648,8 @@ sdev_decimals:
     movq %rdi, %xmm0
     movq %rsi, %xmm1
 .Leither_decimals:                  # of %xmm0 and %xmm1; 24 how far %xmm0 is from 0
+    cmpq $26, %rdx
+    jae 7f
     cmpq $22, %rdx
     jb 4f
     cmpq $24, %rdx
@@ -675,6 +688,15 @@ sdev_decimals:
     ret
 5:  movq %xmm0, %rax
     btrq $63, %rax
+    ret
+7:  jne 8f                          # <= and >=: neither when one is no number
+    xorl %eax, %eax
+    ucomisd %xmm0, %xmm1
+    setae %al
+    ret
+8:  xorl %eax, %eax
+    ucomisd %xmm1, %xmm0
+    setae %al
     ret
 
 # ---- sdev_total(list) -> the sum of decimals and whole numbers ----
@@ -2443,12 +2465,28 @@ sdev_fceil:
     movq %xmm0, %rax
     ret
 
+    # Halves go to the even neighbour (f64.nearest), like the seed VM and the
+    # bare-metal targets: adding and taking away 2^52 rounds |x| in the
+    # default rounding mode. |x| >= 2^52, infinities and NaN are returned as is.
     .globl sdev_fround
 sdev_fround:
-    movq %rdi, %xmm0
-    addsd .LFhalf(%rip), %xmm0
-    movq %xmm0, %rdi
-    jmp sdev_ffloor
+    movq %rdi, %rax
+    btrq $63, %rax
+    movabsq $0x4330000000000000, %rcx
+    cmpq %rcx, %rax
+    jae 1f
+    movq %rax, %xmm0
+    movq %rcx, %xmm1
+    addsd %xmm1, %xmm0
+    subsd %xmm1, %xmm0
+    movq %xmm0, %rax
+    movq %rdi, %rdx
+    shrq $63, %rdx
+    shlq $63, %rdx
+    orq %rdx, %rax
+    ret
+1:  movq %rdi, %rax
+    ret
 
 # ---- sdev_fsin / sdev_fcos / sdev_flog / sdev_fexp / sdev_fpow ----
     .globl sdev_fsin
@@ -4110,6 +4148,15 @@ sdev_big_lock:                      # 0 free, 1 taken, 2 taken and waited for
     .long 0
 sdev_news:                          # counts up whenever waiting tasks should look again
     .long 0
+    # Scratch for runtime-float.sdev, which codegen-x64.mjs compiles with
+    # programs that use sin, exp, pow and the like (the same sizes as the
+    # bare-metal runtimes): five bignums and digits, then the math functions' results, fdlibm's work arrays and its constant tables.
+    .globl sdev_fscratch
+sdev_fscratch:
+    .space 2048
+    .globl sdev_fmath
+sdev_fmath:
+    .space 1088
 
     .section .rodata
 nl: .byte 10

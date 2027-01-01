@@ -21,6 +21,7 @@
 
 import { tokenize, SdevError } from '../v2-lexer.mjs';
 import { setModuleReader, defaultReadModule, prelink } from '../prelink.mjs';
+import { prelinkV2 } from '../shapes.mjs';
 import { desugarKinds, parse, parseWithKinds, parseProgram } from '../v2-parser.mjs';
 import { MIXED_ITEMS_SRC, MIXED_NOTES_SRC, MIXED_NOTES_START, mixedInsideSource, mixedKindSource } from '../mixed-items.mjs';
 import { collectSets as collectSetNames, namesChangedElsewhere, resolveMethodReturnType } from '../v2-types.mjs';
@@ -28,7 +29,7 @@ import { collectSets as collectSetNames, namesChangedElsewhere, resolveMethodRet
 export { setModuleReader, prelink, desugarKinds, parse, parseWithKinds };
 
 const OP = {
-  PUSH_I32: 0x01, PUSH_STR: 0x02, LOAD: 0x03, STORE: 0x04, POP: 0x05,
+  PUSH_I32: 0x01, PUSH_STR: 0x02, LOAD: 0x03, STORE: 0x04, POP: 0x05, PUSH_I64: 0x06,
   ADD: 0x10, SUB: 0x11, MUL: 0x12, DIV: 0x13, MOD: 0x14,
   EQ: 0x20, NE: 0x21, LT: 0x22, GT: 0x23, LE: 0x24, GE: 0x25,
   NOT: 0x30, JMP: 0x40, JZ: 0x41, SAY_I32: 0x50, SAY_STR: 0x51,
@@ -42,6 +43,7 @@ const OP = {
   PUSH_F64: 0xA0, FADD: 0xA1, FSUB: 0xA2, FMUL: 0xA3, FDIV: 0xA4,
   FLT: 0xA5, FGT: 0xA6, FEQ: 0xA7, I2F: 0xA8, F2I: 0xA9,
   FNEG: 0xAA, FABS: 0xAB, FSQRT: 0xAC, SAY_F64: 0xAD, FMATH: 0xAE, F2S: 0xAF,
+  FLE: 0xB9, FGE: 0xBA,
   // Milestone 7 — host-mediated file I/O + networking
   READFILE: 0xB0, WRITEFILE: 0xB1, HTTPGET: 0xB2,
   // Milestone 5q — float bit inspection (used by the self-hosted codegen)
@@ -136,7 +138,8 @@ const BUILTINS = {
   // --- bits, used only by lang/stdlib/v2/crypt.sdev and pack.sdev (their heads explain them) ---
   ...Object.fromEntries(['_and', '_or', '_xor', '_shl', '_shr', '_rot', '_high', '_word', '_bytes', '_move', '_same', '_lanes', '_paint'].map((name, what) => [name,
     { arity: 2, ret: name === '_bytes' ? 'str' : 'int', emit: (em) => { em.emit(OP.BITS); em.emit(what); } }])),
-  _low:     { arity: 1, ret: 'int',     emit: () => {} },
+  // the low 32 bits: numbers have 64, as in native programs
+  _low:     { arity: 1, ret: 'int',     emit: (em) => { emitWhole(0xFFFFFFFFn, em); em.emit(OP.BITS); em.emit(0); } },
   // Says that a value is a whole number, where that cannot be seen; written by ../extended/lower.mjs.
   _num:     { arity: 1, ret: 'int',     emit: () => {} },
 
@@ -555,7 +558,7 @@ function decimalOrElse(kind, nameKey, box, facts) {
 // (mayBe). A whole number beside a decimal becomes one.
 const ARITHMETIC = new Set(['+', '-', '*', '/', '%']);
 // What BITS does for these where a decimal can be.
-const DECIMAL_OPS = { __proto__: null, '+': 14, '-': 15, '*': 16, '/': 17, '<': 18, '>': 19, is: 20, isnot: 20, '<=': 19, '>=': 18, '%': 21 };
+const DECIMAL_OPS = { __proto__: null, '+': 14, '-': 15, '*': 16, '/': 17, '<': 18, '>': 19, is: 20, isnot: 20, '<=': 26, '>=': 27, '%': 21 };
 const DECIMAL_CALLS = { __proto__: null, min: 22, max: 23, abs: 24, sum: 25 };
 function calcKind(e, l, r, lm, rm, facts) {
   const some = lm | rm, text = e.op === '+' ? some & BIT.TEXT : 0;
@@ -1515,6 +1518,15 @@ function emitStoreName(name, em, locals, kind) {
 // Push `e` and return its kind. An item of kind 'mix' (tomeItemKind) is pushed
 // as its plain value, with the kind it would have had without the pairs,
 // unless the caller asks for the pair (emitMixed).
+// A whole number written in the program. Past the i32 range all 64 bits are kept
+// (wrapping like the VM's arithmetic): PUSH_I64 with eight little-endian bytes.
+function emitWhole(v, em) {
+  const w = BigInt.asIntN(64, v);
+  if (w >= -0x80000000n && w <= 0x7FFFFFFFn) { em.emit(OP.PUSH_I32); em.emitI32(Number(w)); return; }
+  em.emit(OP.PUSH_I64);
+  for (let i = 0n; i < 64n; i += 8n) em.emit(Number((w >> i) & 0xFFn));
+}
+
 function emitExpr(e, em, locals) {
   const kind = emitMixed(e, em, locals);
   if (kind !== 'mix') return kind;
@@ -1626,7 +1638,7 @@ function isWhole(e, em, locals) {
 }
 function emitAny(e, em, locals) {
   switch (e.k) {
-    case 'num':   em.emit(OP.PUSH_I32); em.emitI32(e.v); return 'int';
+    case 'num':   emitWhole(e.big ?? BigInt(e.v), em); return 'int';
     case 'fnum':  em.emit(OP.PUSH_F64); em.emitF64(e.v); return 'float';
     case 'str':   em.emit(OP.PUSH_STR); { const off = em.intern(e.v); em.emit(off & 0xff); em.emit((off >> 8) & 0xff); } return 'str';
     case 'ident': {
@@ -1704,9 +1716,8 @@ function emitAny(e, em, locals) {
         if (what) throw new SdevError(`float arithmetic on ${what}: the compiler only knows a value is a float when it comes from a float literal or a float builtin such as i2f`, e.line ?? em.curLine ?? 0);
       }) : 0;
       if (how) {
-        // No instructions of their own: a <= b is not (a > b), and so on.
-        if (how === 1) { if (at === 21) { em.emit(OP.BITS); em.emit(at); } else em.emit({ 14: OP.FADD, 15: OP.FSUB, 16: OP.FMUL, 17: OP.FDIV, 18: OP.FLT, 19: OP.FGT, 20: OP.FEQ }[at]); }
-        if (e.op === '<=' || e.op === '>=' || e.op === 'isnot') em.emit(OP.NOT);
+        if (how === 1) { if (at === 21) { em.emit(OP.BITS); em.emit(at); } else em.emit({ 14: OP.FADD, 15: OP.FSUB, 16: OP.FMUL, 17: OP.FDIV, 18: OP.FLT, 19: OP.FGT, 20: OP.FEQ, 26: OP.FLE, 27: OP.FGE }[at]); }
+        if (e.op === 'isnot') em.emit(OP.NOT);
         return calc;
       }
       // Both may be a text: the machine joins or adds.
@@ -2774,7 +2785,7 @@ function emitStmt(s, em, locals) {
 }
 
 export function compile(source, opts = {}) {
-  const src = prelink(source, opts.readModule ?? defaultReadModule);
+  const src = prelinkV2(source, opts.readModule ?? defaultReadModule);
   const tokens = tokenize(src);
   const classes = desugarKinds(tokens);
   const ast = parseProgram(tokens);

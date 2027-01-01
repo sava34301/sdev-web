@@ -951,6 +951,28 @@ Antigravity audited the working tree before making any edits and preserved all o
   - `npm run test:classic`: **`164/164` + `5785/5785` passed**
   - `npm run typecheck`: **`0` errors**
   - `npm run test:docs-cells`: **`0` newly broken** (`887/1053` runnable, including the new Autograd cell)
+### 63. Claude — `main` (5.3.1) Merge Reconciliation Note (recorded 2026-12-29)
+
+- **What met**: `main` had made every value of the virtual machines 64 bits wide (cells of 8 bytes, tome entries of 16, `PUSH_I64`, `host_say_i64`), and had brought shapes, new bare-metal backends (ARM64 and RISC-V), low-level built-ins and `sin`, `exp`, `pow` … to the last digit natively. This branch had built everything of sections 29 to 58 on 32-bit cells.
+- **Rule of the merge**: `main`'s layout, this branch's features in it. `seed.wat`, `sdev-vm.c`, `oracle/compile.mjs`, `codegen.sdev`, `codegen-x64.mjs`, the native runtimes and both ARM translators hold both sides now. Where both had written the same thing (which values are texts or decimals, the text of a decimal, `num`), this branch's version stayed, because it covers more.
+- **Memory of the seed VM**: texts at `0x100000`, handlers `0x110000`, values `0x190000`, calls `0x990000`, heap `0x1990000`. A place is 32 bits, extended with its sign; `$place` / `vm_place` says whether a cell can be one.
+- **`<=` and `>=` of decimals** are false when a side is no number, as in JavaScript (`main`'s rule): `FLE`, `FGE`, and `BITS` 26 and 27 where the type is not known, on every engine.
+- **`exact`, `clamped` and `wrapped`** stop at 64 bits, where a number now ends. `wrapped` is a plain calculation. v1 calculates past 2^53 with decimals, as it always did.
+- **Lists of words** (`_bytes`, `_move`, `_lanes`, `_paint`) have 64 bits in each item on the virtual machines too, so the libraries take the same way everywhere (`_low(0 - 1) > 0` is true on every engine).
+- **Bare metal** works out arguments from left to right, as the other engines do (`inOrder` in `codegen-baremetal.mjs`; the case `left-to-right`).
+- **`codegen_x64.sdev`** knows `PUSH_I64`.
+- **Shapes with types**: a program with records, tasks … can use shapes and the libraries `alloc.sdev` and `irq.sdev`. `linkTyped` in `prelink.mjs` turns shapes into `peek` and `poke` before the types are looked at; use it instead of `expandWithLines` in front of `lowerExtended`. v1 programs with records have no shapes and no low-level functions yet, and say so.
+- **Tests from `main` changed**: `float-lib` calls `fsin` … (`sin` is a name of native programs only, so it failed there too); the QEMU calls have `-nic none`; `test-classic-v1.ts` leaves out the cells marked `sdev v2`. `test:cortex` needs a folder `lang/cortex/examples/scratch`.
+- **`F2S`** is `0xAF` with an operand. `0xBB`, which 5.2 and 5.3 wrote, still runs.
+- **Rebuilt**: the seed VM, the driver, `extended/runtime.mjs`, `bin/` with `sdev-vm`, `sdev-zero/bin/sdev`, the extension's copies, the ultimate reference. `public/downloads/` is still 5.3.1: it changes with the next `node scripts/release.mjs`.
+- **By hand**: `runtime-arm64.s` was changed next to its C source without a compiler (as in section 56), so `node scripts/build-runtime-arm64.mjs --check` calls it stale where an ARM64 GCC is installed.
+
+### 64. Copilot — Merge Conflict Resolution (2027-01-01)
+
+- **Resolved**: preserved both tensor/autograd and low-level builtin registration in `src/lang/builtins/core.ts` and the Python runtime; regenerated `classic-library.mjs`, `bin/sdev.mjs`, and the extension copies from their source files. Kept both branches' coordination entries.
+- **Test portability**: normalized CRLF before comparing the classic-to-`!#ai` translation in `test-lowlevel-parity.ts`; the fixtures are CRLF on Windows.
+- **Gates**: low-level parity **57/57**, Python parity **21/21**, tensor parity **11/11**, autograd parity **9/9**; generated artifact checks and Node/Python syntax checks pass.
+- **Still failing outside these conflicts**: `npm run typecheck` reports `chronoTruncated` missing from `StudioRunResult` at `src/studio/v2-chrono.ts:898` and `:1231`.
 
 ---
 

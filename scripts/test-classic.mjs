@@ -40,8 +40,8 @@ const programs = [
   }),
   // the examples of the manual
   ...[...read('docs/02-language/records-in-v1-and-ai.md').matchAll(/^```sdev\n(\/\/ v1: (.*)\n[\s\S]*?)^```/gm)].map(([, source, title]) => ({ name: `manual: ${title}`, source, want: said(source) })),
-  // http and websocket programs talk to a server the extended test starts for them
-  ...readdirSync(shared).filter((f) => f.endsWith('.sdev') && !/^(?:http|http2|websocket)\./.test(f)).map((f) => {
+  // http and websocket programs talk to a server the extended test starts for them, and v1 programs with records have no shapes
+  ...readdirSync(shared).filter((f) => f.endsWith('.sdev') && !/^(?:http|http2|websocket|shapes)\./.test(f)).map((f) => {
     const text = read(join(shared, f));
     const want = text.split('\n').flatMap((l) => { const at = l.indexOf('#= '); return at < 0 ? [] : l.slice(at + 3).trim().split(' | '); });
     for (const [i, line] of Object.entries(CHANGES[f]?.want ?? {})) want[i - 1] = line;
@@ -132,7 +132,7 @@ async function execute({ bytecode, stringPool }) {
   let mem;
   let alloc;
   const vm = await WebAssembly.instantiate(seed, { env: {
-    host_say_i32: (n) => out.push(String(n)),
+    host_say_i64: (n) => out.push(String(n)),
     host_say_str: (p, n) => out.push(text.decode(readSliceFromMemory(mem, p, n))),
     host_say_f64: (x) => out.push(String(x)),
     host_fmath: applyFmath,

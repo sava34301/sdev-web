@@ -1,0 +1,95 @@
+# The AArch64 machine for runtime-common.sdev, written in SDEV: the PL011
+# serial port, the GICv2 interrupt controller, the Arm timer's time slices and
+# the exception frame a new task starts from. runtime-aarch64.s keeps boot, the
+# vectors, the register-file save/restore and the scheduler's switch.
+
+# ---- serial port: PL011 at __uart_base -----------------------------------------
+
+to __rt_putc with c
+  set uart to link_addr("__uart_base")
+  while bit_and(peek32(uart + 0x18), 32) is not 0   # UARTFR.TXFF: FIFO full
+    set _ to 0
+  end
+  return poke8(uart, c)                               # UARTDR
+end
+
+# ---- interrupt mask ---------------------------------------------------------------
+
+# DAIF as it was, then IRQs masked.
+to __rt_irq_save
+  set daif to sysreg_read("daif")
+  set _ to interrupts_off()
+  return daif
+end
+
+to __rt_irq_restore with daif
+  return sysreg_write("daif", daif)
+end
+
+# ---- GICv2 --------------------------------------------------------------------------
+
+# The distributor and this core's CPU interface, turned on once.
+to __rt_gic_init
+  set ready to link_addr("sdev_gic_ready")
+  if peek64(ready) is 0
+    set _ to poke64(ready, 1)
+    set _ to poke32(link_addr("__gicd_base"), 1)          # GICD_CTLR: forward interrupts
+    set gicc to link_addr("__gicc_base")
+    set _ to poke32(gicc + 0x04, 0xff)                   # GICC_PMR: every priority
+    set _ to poke32(gicc, 1)                             # GICC_CTLR: signal the core
+  end
+  return 0
+end
+
+# Enable interrupt id: priority 0xa0, routed to core 0.
+to __rt_irq_enable with id
+  set _ to __rt_gic_init()
+  set gicd to link_addr("__gicd_base")
+  set _ to poke8(gicd + 0x400 + id, 0xa0)               # GICD_IPRIORITYR
+  if id >= 32                                          # SGIs/PPIs: always their own core
+    set _ to poke8(gicd + 0x800 + id, 1)                # GICD_ITARGETSR: core 0
+  end
+  return poke32(gicd + 0x100 + bit_shr(id, 5) * 4, bit_shl(1, bit_and(id, 31)))   # GICD_ISENABLER
+end
+
+to __rt_irq_disable with id
+  set gicd to link_addr("__gicd_base")
+  return poke32(gicd + 0x180 + bit_shr(id, 5) * 4, bit_shl(1, bit_and(id, 31)))   # GICD_ICENABLER
+end
+
+# Software interrupt id 0..15, sent to this core.
+to __rt_irq_trigger with id
+  set _ to __rt_gic_init()
+  set _ to poke32(link_addr("__gicd_base") + 0xf00, bit_or(bit_and(id, 15), 0x10000))   # GICD_SGIR → core 0
+  return barrier()
+end
+
+# ---- tasks ----------------------------------------------------------------------------
+
+# Switch tasks every `ticks` timer counts (0: only when they yield).
+to __rt_tasks_preempt with ticks
+  # Stop the timer before giving the timer interrupt back: a tick arriving with
+  # the slice already 0 would find nobody to re-arm it.
+  set _ to sysreg_write("cntp_ctl_el0", 0)
+  set _ to poke64(link_addr("sdev_slice"), ticks)
+  if ticks is 0
+    return 0
+  end
+  set _ to __rt_irq_enable(30)
+  set _ to sysreg_write("cntp_tval_el0", ticks)
+  set _ to sysreg_write("cntp_ctl_el0", 1)
+  return interrupts_on()
+end
+
+# The 800-byte exception frame (runtime-aarch64.s SAVE_FRAME) that "returns"
+# into sdev_task_entry with x0 = arg and x1 = fn, at EL1h with interrupt mask
+# `daif` (the spawner's, from __rt_irq_save).
+to __rt_task_frame with frame fn arg daif
+  set _ to poke64(frame, arg)                          # x0
+  set _ to poke64(frame + 8, fn)                       # x1
+  set _ to poke64(frame + 224, 0)                      # x28
+  set _ to poke64(frame + 232, 0)                      # x29
+  set _ to poke64(frame + 240, 0)                      # x30
+  set _ to poke64(frame + 248, link_addr("sdev_task_entry"))   # ELR
+  return poke64(frame + 256, bit_or(daif, 5))          # SPSR: EL1h
+end

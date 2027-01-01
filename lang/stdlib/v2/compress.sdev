@@ -304,7 +304,7 @@ end
 
 # ── checksums ───────────────────────────────────────────────────────────
 # They find accidents, not forgery: for that take a hash from crypto.sdev. The numbers
-# have 32 bits; as elsewhere in sdev the upper half of them is shown below zero.
+# have 32 bits, and the upper half of them is shown below zero, as in Java.
 
 to crc32 with t: text returns number
   return signed_(_fx_pk_crc(_fx_pk_crc32_table(), 0, t, 0, length(t)))

@@ -359,5 +359,66 @@
       "}"
     ],
     "description": "sdev Cortex — exhaustive Result match"
+  },
+  "Shape (classic)": {
+    "prefix": "shape",
+    "body": [
+      "shape ${1:Uart} ::",
+      "  ${2:data} ${3:u32}$0",
+      ";;"
+    ],
+    "description": "A memory layout: u8–u64 / i8–i64 fields, [N] arrays, at OFF"
+  },
+  "Shape (v2)": {
+    "prefix": "shape-v2",
+    "body": [
+      "shape ${1:Uart}",
+      "  ${2:data} ${3:u32}$0",
+      "end"
+    ],
+    "description": "A memory layout (v2)"
+  },
+  "Shape view": {
+    "prefix": "view",
+    "body": [
+      "forge ${1:uart} be ${2:Uart} at ${3:0x0900_0000}"
+    ],
+    "description": "Read and write memory through a shape"
+  },
+  "Interrupt handler": {
+    "prefix": "on_interrupt",
+    "body": [
+      "conjure on_interrupt(id) ::",
+      "  $0",
+      ";;",
+      "irq_enable(timer_irq())",
+      "timer_start(${1:timer_freq() / 10})",
+      "interrupts_on()"
+    ],
+    "description": "Handle the timer interrupt"
+  },
+  "Task": {
+    "prefix": "task",
+    "body": [
+      "forge ${1:t} be task_spawn(${2:work}, ${3:arg})",
+      "speak(task_join(${1:t}))"
+    ],
+    "description": "Start a task and wait for its result"
+  },
+  "Arena": {
+    "prefix": "arena",
+    "body": [
+      "forge ${1:a} be arena_new(${2:4096})",
+      "forge ${3:p} be arena_alloc(${1:a}, ${4:64})"
+    ],
+    "description": "A bump allocator"
+  },
+  "C function": {
+    "prefix": "c_call",
+    "body": [
+      "forge ${1:f} be c_fn(\"${2:symbol}\")",
+      "speak(c_call(${1:f}, [${3:args}]))"
+    ],
+    "description": "Call C (build with --link file.c)"
   }
 }

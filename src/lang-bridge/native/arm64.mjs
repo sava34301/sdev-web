@@ -26,11 +26,11 @@ const FREG = { xmm0: 'd0', xmm1: 'd1' };
 
 const INT_COND = { e: 'eq', ne: 'ne', l: 'lt', g: 'gt', le: 'le', ge: 'ge', z: 'eq', nz: 'ne', b: 'lo' };
 // After `ucomisd` x86-64 reads the carry/zero flags. These are the AArch64
-// conditions after `fcmp` that give what the generator wants: `a` and `be`
+// conditions after `fcmp` that give what the generator wants: `a`, `ae` and `be`
 // agree when one side is NaN; `eq` and `ne` are right by themselves then, so
 // the parity check that x86-64 needs after `sete` and `setne` is left out.
-// `b` and `ae` would differ, and the generator does not use them.
-const FLOAT_COND = { e: 'eq', ne: 'ne', a: 'gt', be: 'le' };
+// `b` would differ, and the generator does not use it.
+const FLOAT_COND = { e: 'eq', ne: 'ne', a: 'gt', be: 'le', ae: 'ge' };
 
 /** Is this a call into the runtime (result in x0) rather than generated code? */
 function isRuntimeCall(name) {
@@ -221,6 +221,8 @@ export function translateToArm64(x64) {
       }
       case 'movzbq': {
         if (a === '%al') break; // setcc already wrote the whole register
+        const md = RE_MEM.exec(a);
+        if (md) { emit(`    ldrb w${reg(b).slice(1)}, [${reg(md[2])}, #${Number(md[1] || 0)}]`); break; }
         const mm = RE_IDX.exec(a);
         if (!mm) bad();
         const base = mm[2] ? reg(mm[2]) : 'xzr';
@@ -228,6 +230,26 @@ export function translateToArm64(x64) {
         const off = Number(mm[1] || 0);
         if (off >= 0 && off < 4096) emit(`    ldrb w${reg(b).slice(1)}, [x16, #${off}]`);
         else emit(...addImm('x16', 'x16', off), `    ldrb w${reg(b).slice(1)}, [x16]`);
+        break;
+      }
+      // The float runtime's peek/poke (codegen-x64.mjs `__x_*`): one address
+      // register, no offset; 32-bit loads zero-extend on both machines.
+      case 'movzwq': case 'movl': case 'movb': case 'movw': {
+        // 32-bit halves: %eax and %ecx only
+        if (op === 'movl' && a[0] === '%' && b[0] === '%') { emit(`    mov ${half(b)}, ${half(a)}`); break; }
+        const W = { eax: 'w9', ecx: 'w3', cl: 'w3', cx: 'w3' };
+        const md = RE_MEM.exec(a), ms = RE_MEM.exec(b);
+        if (md && !md[1] && (op === 'movzwq' || op === 'movl') && RE_REG.test(b)) {
+          const dst = op === 'movl' ? W[b.slice(1)] : `w${reg(b).slice(1)}`;
+          if (!dst) bad();
+          emit(`    ${op === 'movl' ? 'ldr' : 'ldrh'} ${dst}, [${reg(md[2])}]`);
+          break;
+        }
+        if (ms && !ms[1] && op !== 'movzwq' && W[a.slice(1)]) {
+          emit(`    ${{ movb: 'strb', movw: 'strh', movl: 'str' }[op]} ${W[a.slice(1)]}, [${reg(ms[2])}]`);
+          break;
+        }
+        bad();
         break;
       }
       case 'leaq': {
@@ -255,11 +277,14 @@ export function translateToArm64(x64) {
         break;
       case 'andq': emit(`    and ${reg(b)}, ${reg(b)}, ${reg(a)}`); break;
       case 'orq': emit(`    orr ${reg(b)}, ${reg(b)}, ${reg(a)}`); break;
-      case 'shrq': emit(`    lsr ${reg(b)}, ${reg(b)}, ${a === '%cl' ? 'x3' : `#${RE_IMM.exec(a)[1]}`}`); break;
+      case 'shrq': emit(`    lsr ${reg(b)}, ${reg(b)}, ${a === '%cl' ? 'x3' : `#${RE_IMM.exec(a)[1]}`}`); break; // counts are taken mod 64 on both machines
       case 'shlq': emit(`    lsl ${reg(b)}, ${reg(b)}, ${a === '%cl' ? 'x3' : `#${RE_IMM.exec(a)[1]}`}`); break;
-      // 32-bit halves: %eax and %ecx only
-      case 'movl': emit(`    mov ${half(b)}, ${half(a)}`); break;
       case 'roll': emit(`    ror ${half(b)}, ${half(b)}, #${32 - Number(RE_IMM.exec(a)[1])}`); break;
+      case 'notq': emit(`    mvn ${reg(a)}, ${reg(a)}`); break;
+      case 'xorl':
+        if (a !== '%eax' || b !== '%eax') bad();
+        emit('    mov x9, #0');
+        break;
       case 'negq': emit(`    neg ${reg(a)}, ${reg(a)}`); break;
       case 'sarq': emit(`    asr ${reg(b)}, ${reg(b)}, #${RE_IMM.exec(a)[1]}`); break;
       case 'cqto': pendingDiv = true; break;

@@ -8,10 +8,9 @@
 // Shared by test-wasm-runtime.mjs (both compilers on the seed VM) and
 // test-native.mjs (through native-cases.mjs). `out` is one entry per line.
 
-// The VM works out `<=` as "not >" and `>=` as "not <", so with NaN both say yes.
 const SIX = [
-  ['<', (a, b) => a < b], ['>', (a, b) => a > b], ['<=', (a, b) => !(a > b)],
-  ['>=', (a, b) => !(a < b)], ['is', (a, b) => a === b], ['is not', (a, b) => a !== b],
+  ['<', (a, b) => a < b], ['>', (a, b) => a > b], ['<=', (a, b) => a <= b],
+  ['>=', (a, b) => a >= b], ['is', (a, b) => a === b], ['is not', (a, b) => a !== b],
 ];
 const VALUES = { nan: NaN, inf: Infinity, low: -Infinity, one: 1.5, two: 2.5, none: 0 };
 const START = `set none to 0.0

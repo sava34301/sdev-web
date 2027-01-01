@@ -52,7 +52,7 @@ const DocsBookContext = createContext<DocsBook | null>(null);
 
 const runForBook = async (code: string) => {
   const r = await runSdevAsync(code);
-  return { success: !r.error, output: r.lines, error: r.error ?? null, result: r };
+  return { success: !r.error, output: r.lines, error: r.error ?? null, result: r, source: r.understoodSource };
 };
 
 /** A book run shown as a RunResult: only this cell's own output and drawing. */

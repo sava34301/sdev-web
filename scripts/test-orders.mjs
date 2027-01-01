@@ -11,7 +11,7 @@ import { applyFmath, readSliceFromMemory, writeBlobToMemory } from '../src/lang-
 const seconds = Number(process.argv[2] ?? 45); let seed = Number(process.argv[3] ?? 1); const rnd = (n) => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return (seed >>> 8) % n; }, one = (xs) => xs[rnd(xs.length)];
 const module = await WebAssembly.compile(readFileSync(new URL('../public/wasm/sdev-seed.wasm', import.meta.url))), dec = new TextDecoder();
 async function run({ bytecode, stringPool }) {
-  let mem; const out = [], none = () => 0; const i = await WebAssembly.instantiate(module, { env: { host_say_i32: (x) => out.push(String(x)), host_say_str: (p, n) => out.push(dec.decode(readSliceFromMemory(mem, p, n))), host_say_f64: (x) => out.push(String(x)), host_fmath: applyFmath, host_read_file: () => writeBlobToMemory(mem, i.exports.alloc_str, new Uint8Array(0)), host_write_file: none, host_http_get: none } });
+  let mem; const out = [], none = () => 0; const i = await WebAssembly.instantiate(module, { env: { host_say_i64: (x) => out.push(String(x)), host_say_str: (p, n) => out.push(dec.decode(readSliceFromMemory(mem, p, n))), host_say_f64: (x) => out.push(String(x)), host_fmath: applyFmath, host_read_file: () => writeBlobToMemory(mem, i.exports.alloc_str, new Uint8Array(0)), host_write_file: none, host_http_get: none } });
   mem = i.exports.memory; const u = new Uint8Array(mem.buffer); u.set(stringPool, 0); u.set(bytecode, i.exports.code_base()); i.exports.set_prog_len(bytecode.length); try { i.exports.run(); } catch (e) { out.push(`stopped: ${e.message}`); } return out;
 }
 // a few tasks, each with a few steps on two channels and two shared values

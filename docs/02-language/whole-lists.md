@@ -86,5 +86,5 @@ With decimals the order of adding changes the last digits: `0.1 + 0.2 + 0.3` is 
 sums side by side, which are then put together. So a program gives the same digits in the
 browser, natively and on ARM64 — but not always the same as a loop from left to right.
 
-Whole numbers wrap at 32 bits under `sdev run` and at 64 natively, as everywhere in sdev; see
+Whole numbers wrap at 64 bits, as everywhere in sdev; see
 [Numbers that do not fit](records-tests-and-safety.md#numbers-that-do-not-fit).

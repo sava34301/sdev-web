@@ -220,6 +220,7 @@ source ─► understander ─► v1 lexer/parser/interpreter/bytecode VM
           ┌──────────────── Track B: Zero-Host & Native ────────────┐
 source ─► bin/sdev-vm (native C Seed VM + embedded driver, no Node/Wasm)
        └─► codegen_x64 (.sdev/.mjs) / pe.mjs ─► Linux ELF or Windows .exe
+       └─► codegen-baremetal (+ aarch64 / riscv64 machines) ─► bare-metal ELF for QEMU virt or a board
 ```
 
 **Track A (Browser IDE & WASM):** Runs the v1 TypeScript interpreter/bytecode VM and the self-hosted v2 compiler on the hand-written WebAssembly Seed VM (`src/lang-bridge/seed/seed.wat` → `public/wasm/sdev-seed.wasm`).
@@ -228,6 +229,7 @@ source ─► bin/sdev-vm (native C Seed VM + embedded driver, no Node/Wasm)
 - `bin/sdev-vm` (`src/lang-bridge/native/sdev-vm.c` + `driver-embedded.h`) runs `.sdev` and `.sdevc` programs with zero Node.js or WebAssembly runtime.
 - `bin/sdev-driver` + `lang/native/codegen_x64.sdev` / `build.sdev` / `src/lang-bridge/native/codegen-x64.mjs` / `runtime.s` emit static x86-64 Linux ELF binaries with zero libc.
 - `src/lang-bridge/native/pe.mjs` + `lang/native/pe_x64.sdev` emit zero-cost 64-bit Windows PE/COFF (`.exe`) executables directly without MSVC/GCC/Clang.
+- `sdev native --target aarch64-none` / `riscv64-none` (`src/lang-bridge/native/codegen-baremetal.mjs`) build bare-metal ARM64 and RISC-V programs: no operating system, `peek`/`poke`, shapes, interrupts, tasks, atomics and C as real instructions. See [Low-level SDEV](../02-language/low-level-sdev.md) and the [bare-metal guide](../06-compiler-and-internals/bare-metal-guide.md).
 
 ```bash
 node scripts/sdev-native.mjs program.sdev -o program
@@ -462,8 +464,9 @@ the hook must explicitly return `yep`.
 | Personal SDEV | `/dialects`, `/extensions`, `/libraries`, `/explore`, `/my` — `#⟨sdev⟩` signatures & `@user/lib` registry |
 | Self-Hosted Stdlib & Web | `lang/stdlib/v2/*` (21 modules), `lang/web/*` (HTML5/CSS3/client-JS rendering `sdev-website.sdev`), `lang/stdlib/v2/oce.sdev` (OCE Causal Engine) |
 | Understanding Agent | `lang/agent/*` — SDEV-first understanding rules, `sdev:ai` (`!#ai`), Micro-Brain, WebLLM, Ollama/LM Studio, `sdev-agent` |
-| API Registry & Linter | `src/lang/registry/api-registry.ts` (881 APIs), `src/lang/linter.ts` (`SDEV001`–`SDEV015`), `lang/formatter/formatter.sdev` |
+| API Registry & Linter | `src/lang/registry/api-registry.ts` (1149 APIs), `src/lang/linter.ts` (`SDEV001`–`SDEV015`), `lang/formatter/formatter.sdev` |
 | Zero-Host & Native | `bin/sdev-vm` (native C Seed VM), `bin/sdev-driver` (self-compiled ELF), `pe.mjs` / `pe_x64.sdev` (Windows `.exe`), WASI 0.2 `.wit`/`.wasm` |
+| Low-level & Bare Metal | shapes, `peek`/`poke`, interrupts, tasks, atomics, arenas, C and floats in every version (`lang/stdlib/v2/hw\|irq\|tasks\|atomic\|alloc\|ffi.sdev`, `src/lang/builtins/lowlevel.ts`, Python); `sdev native --target aarch64-none\|riscv64-none` |
 | Desktop, VS Code, CLI & MCP | `electron/`, `extension/` (`sdev-language.vsix`), `cli/` (`bin/sdev.mjs`), `supabase/functions/mcp/` |
 | Single-file JS/Python | `public/sdev-interpreter.js`, `public/sdev-interpreter.py` |
 | 26-language keyword translator | `lang/translator/translator.sdev`, `src/lang/translator.ts` |
@@ -476,11 +479,14 @@ the hook must explicitly return `yep`.
 npm test                                 # 22 pure-SDEV suites (scripts/test-all.sdev)
 npm run test:oce-parity                  # OCE parity across v2 VM, native, classic, Python (8/8)
 npm run test:v2-diagnostics              # v2 pre-flight diagnostics & list + checks
-npm run test:registry                    # 881 APIs, SDEV001..SDEV015, Studio & Chrono (93 checks)
+npm run test:registry                    # 1149 APIs, SDEV001..SDEV015, Studio & Chrono (93 checks)
 npm run test:tdd-features                # Live Scratchpad, Benchmarking, Literate Notebooks
 npm run test:understander-docs           # Regression gate over all documented examples
 npm run test:ml                          # ML stack & M15 checkpoints executed end to end
 npm run test:native                      # x86-64 Linux ELF backend (81/81 via WSL)
+npm run test:lowlevel-parity             # low-level features identical in v2, classic and Python
+npm run test:lowlevel-docs               # every low-level and bare-metal doc example, on every runtime
+npm run test:native-aarch64              # bare-metal ARM64 on QEMU virt (and test:native-riscv64)
 ```
 
 ---

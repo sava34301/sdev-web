@@ -329,6 +329,7 @@ export function classicGrammar(g) {
     const t = peek();
     const line = t.line;
     if (op('@')) fail(`@${peek(1).raw} ${NOT_HERE}`);
+    if (peek().raw === 'shape' && peek(1).type === 'IDENT' && op('::', 2)) fail(`\`shape\` ${NOT_HERE}`);
     switch (t.w) {
       case 'FORGE': return forge();
       case 'FIXED': if (peek(1).type === 'IDENT' && (op('be', 2) || op(':', 2) || op(',', 2))) return forge(true); break;

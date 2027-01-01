@@ -88,6 +88,9 @@ const HANDLE_METHODS = {
 // called that do it: exact fails when something does not fit, clamped stops at the largest or
 // smallest number, wrapped starts again at the other end.
 const SUMS = { exact: 'ex', clamped: 'cl', wrapped: 'wr' };
+const LARGEST = 9223372036854775807n;
+/** is this number, as it is written, larger than `end`? */
+const past = (e, end) => !e.isFloat && e.v > 2 ** 52 && BigInt(e.raw.replace(/_/g, '')) > end;
 // What the built-in functions take, for a gap among their arguments (the last one repeats).
 const GAP_ARGS = {
   __proto__: null, upper: [TEXT], lower: [TEXT], trim: [TEXT], int: [TEXT], num: [TEXT], concat: [TEXT], find: [TEXT], contains: [TEXT], split: [TEXT], replace: [TEXT],
@@ -1745,10 +1748,7 @@ export function lowerProgram(ast, opts = {}) {
     switch (e.k) {
       case 'hole': { const t = want && !unsaid(base(want)) ? want : e.hint && !unsaid(e.hint) ? e.hint : null; return t ? typed(gap(e, t, ctx), t) : gap(e, null, ctx); }
       case 'num':
-        if (ctx.sums && !e.isFloat && e.v > 2147483647) {
-          if (ctx.sums.how !== 'wrapped') err(`${e.raw} does not fit into a number, which ends at 2147483647`, line);
-          return `_fx_num_low(${e.raw})`;
-        }
+        if (ctx.sums && ctx.sums.how !== 'wrapped' && past(e, LARGEST)) err(`${e.raw} does not fit into a number, which ends at ${LARGEST}`, line);
         return e.raw;
       case 'str': return e.raw;
       case 'lit': return e.raw;
@@ -1773,12 +1773,12 @@ export function lowerProgram(ast, opts = {}) {
         if (!ctx.top && !ctx.vars.has(e.name) && globals.has(e.name) && ['text', 'float'].includes(base(globals.get(e.name)).t)) return typed(e.name, globals.get(e.name));
         return e.name;
       case 'un':
-        if (ctx.sums && e.op === '-' && !(e.x.k === 'num' && e.x.v <= 2147483648)) {
+        if (ctx.sums && e.op === '-' && !(e.x.k === 'num' && !past(e.x, LARGEST + 1n))) {
           const t = base(T(e.x, ctx));
           if (t.t === 'any') return unsureSum(line);
-          if (t.t === 'number') { ctx.sums.used = true; return ctx.sums.how === 'wrapped' ? `_fx_num_low(0 - ${modular(e.x, ctx)})` : `_fx_num_${SUMS[ctx.sums.how]}_sub(0, ${X(e.x, ctx)})`; }
+          if (t.t === 'number') { ctx.sums.used = true; return ctx.sums.how === 'wrapped' ? `(0 - ${X(e.x, ctx)})` : `_fx_num_${SUMS[ctx.sums.how]}_sub(0, ${X(e.x, ctx)})`; }
         }
-        if (ctx.sums && e.op === '-' && e.x.k === 'num' && !e.x.isFloat) return e.x.v === 2147483648 ? '(-2147483647 - 1)' : `(-${e.x.raw})`; // native code cuts a literal to 32 bits before the minus
+        if (ctx.sums && e.op === '-' && e.x.k === 'num' && !e.x.isFloat) return `(-${e.x.raw})`;
         return e.op === 'not' ? `(not ${X(e.x, ctx)})` : base(T(e.x, ctx)).t === 'float' ? `fneg(${X(e.x, ctx)})` : `(-${X(e.x, ctx)})`;
       case 'bin': return binary(e, ctx);
       case 'ispat': {
@@ -2216,18 +2216,8 @@ export function lowerProgram(ast, opts = {}) {
     if (a.t === 'any' || b.t === 'any') return unsureSum(line);
     if (a.t !== 'number' || b.t !== 'number') return null;
     ctx.sums.used = true;
-    if (ctx.sums.how !== 'wrapped') return `_fx_num_${SUMS[ctx.sums.how]}_${SUM_OPS[e.op]}(${X(e.l, ctx)}, ${X(e.r, ctx)})`;
-    if (e.op === '/') return `_fx_num_low(_fx_num_div(${low(X(e.l, ctx))}, ${low(X(e.r, ctx))}))`;
-    if (e.op === '%') return `_fx_num_mod(${low(X(e.l, ctx))}, ${low(X(e.r, ctx))})`;
-    return `_fx_num_low(${modular(e, ctx)})`;
-  }
-  const low = (code) => (/^_fx_num_(?:low|mod|wr_\w+|read)\(/.test(code) || /^\d{1,9}$/.test(code) ? code : `_fx_num_low(${code})`);
-  /** + - * inside each other: only the last answer has to be cut to 32 bits */
-  function modular(e, ctx) {
-    if (e.k !== 'bin' || !['+', '-', '*'].includes(e.op) || base(T(e.l, ctx)).t !== 'number' || base(T(e.r, ctx)).t !== 'number') return X(e, ctx);
-    const l = modular(e.l, ctx);
-    // two products of 64 bits would natively be cut too, which changes nothing in the low 32
-    return `(${l} ${e.op} ${modular(e.r, ctx)})`;
+    if (ctx.sums.how === 'exact' || (ctx.sums.how === 'clamped' && e.op !== '%')) return `_fx_num_${SUMS[ctx.sums.how]}_${SUM_OPS[e.op]}(${X(e.l, ctx)}, ${X(e.r, ctx)})`;
+    return null; // a plain calculation goes round by itself, and anything by 0 is 0
   }
   /** the built-in functions that can give a number that does not fit */
   function numberCall(n, args, ctx, line) {
@@ -2235,6 +2225,7 @@ export function lowerProgram(ast, opts = {}) {
     const how = SUMS[ctx.sums.how];
     const t = base(T(args[0], ctx));
     const x = () => { ctx.sums.used = true; return X(args[0], ctx); };
+    if (how === 'wr' && (n === 'abs' ? t.t === 'number' : n === 'sum' && t.t === 'list' && base(t.of).t === 'number')) { ctx.sums.used = true; return null; }
     if (n === 'int' && t.t === 'text') return `_fx_num_read(${{ ex: 1, wr: 2, cl: 3 }[how]}, ${x()})`;
     if ((n === 'f2i' || n === 'int') && t.t === 'float') return `_fx_num_${how === 'ex' ? 'ex' : 'cl'}_f2i(${x()})`;
     if (n === 'abs' && t.t === 'number') return `_fx_num_${how}_abs(${x()})`;

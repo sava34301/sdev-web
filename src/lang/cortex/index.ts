@@ -32,7 +32,7 @@ export interface CompileResult {
 }
 
 export function isCortex(source: string): boolean {
-  const first = source.replace(/^﻿/, '').split(/\r?\n/, 1)[0].trim();
+  const first = source.replace(/^\uFEFF/, '').split(/\r?\n/, 1)[0].trim();
   return first === '#!sdev cortex';
 }
 

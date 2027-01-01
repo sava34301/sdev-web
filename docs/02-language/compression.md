@@ -217,7 +217,7 @@ See [HTTP and WebSockets](http-and-websockets.md#packed-pages) and, for gRPC,
 ## Checksums
 
 `crc32`, `crc32c`, `adler32` and `xxh32` give a number of 32 bits, whose upper half is shown
-below zero as elsewhere in sdev; `crc64` gives 16 letters. `crc32_on(before, t)` goes on
+below zero, as in Java; `crc64` gives 16 letters. `crc32_on(before, t)` goes on
 from an earlier one.
 
 ## Limits

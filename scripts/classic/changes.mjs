@@ -3,6 +3,11 @@
 export const CHANGES = {
   // a condition is shown the way it was written
   'failures.sdev': { want: { 32: 'half requires left_over(n, 2) equals 0', 33: 'wrong_half ensures result * 2 equals n', 34: 'line 141: half(4) equals 3 — got 2 and 3' } },
+  // whole numbers past 2^53 are decimals, so the largest one below 2^63 ends in 4784
+  'exact.sdev': {
+    source: [['be 9223372036854775807', 'be 9223372036854774784'], ['exact(top + 1)', 'exact(top + 1024)'], ['clamped(top + 1)', 'clamped(top + 1024)'], ['wrapped(top + 1)', 'wrapped(top + 1024)'], ['exact(sum([top, 1, (-1)]', 'exact(sum([top, 1024, (-1024)]'], ['clamped(sum([top, 1, (-1)]', 'clamped(sum([top, 1024, (-1024)]']],
+    want: { 6: '-9223372036854774789', 7: '-9223372036854774789', 14: '9223372036854774783', 15: '-5809476064875094016', 17: '9223372036854775000' },
+  },
   // an error put into f"…" starts with its kind
   'gaps.sdev': { want: { 6: '2.5: RuntimeError: line 57: this is still to do: the tax' } },
   // v1 fills in f"{x}", but leaves "[{x}]" as it is

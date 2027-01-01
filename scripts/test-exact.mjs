@@ -35,17 +35,17 @@ async function run(code) {
   return r.stdout.replace(/\r/g, '').split('\n').slice(0, -1);
 }
 
-const MAX = 2147483647n, MIN = -2147483648n, fits = (x) => x >= MIN && x <= MAX, wrap = (x) => BigInt.asIntN(32, x);
+const MAX = 9223372036854775807n, MIN = -9223372036854775808n, fits = (x) => x >= MIN && x <= MAX, wrap = (x) => BigInt.asIntN(64, x);
 const clamp = (x) => (x > MAX ? MAX : x < MIN ? MIN : x);
 const OPS = { '+': (a, b) => a + b, '-': (a, b) => a - b, '*': (a, b) => a * b, '/': (a, b) => (b ? a / b : null), '%': (a, b) => (b ? a % b : null) };
 const cut = { exact: (x) => { if (x === null || !fits(x)) throw 0; return x; }, clamped: (x) => clamp(x ?? 0n), wrapped: (x) => wrap(x ?? 0n) };
 let seed = 12345; const rnd = (n) => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return (seed >>> 8) % n; };
 const say = (x) => (x < 0n ? `(${x})` : String(x));
-const lit = (x) => (x === MIN ? '(-2147483647 - 1)' : say(x));
+const lit = (x) => (x === MIN ? '(-9223372036854775807 - 1)' : say(x));
 
 // 1. every operation on numbers around the ends and around what multiplies to them
-const edge = [0n, 1n, -1n, 2n, -2n, 3n, 7n, -7n, 10n, 46340n, 46341n, -46340n, -46341n, 65535n, 65536n, -65536n, 1073741823n, 1073741824n, -1073741824n, -1073741825n, MAX - 1n, MAX, MIN + 1n, MIN];
-for (let i = 0; i < 16; i++) edge.push(wrap(BigInt(rnd(65536)) * 65536n + BigInt(rnd(65536))) >> BigInt(rnd(31)));
+const edge = [0n, 1n, -1n, 2n, -2n, 3n, 7n, -7n, 10n, 3037000499n, 3037000500n, -3037000499n, -3037000500n, 4294967295n, 4294967296n, -4294967296n, 2147483647n, -2147483648n, 4611686018427387903n, 4611686018427387904n, -4611686018427387904n, -4611686018427387905n, MAX - 1n, MAX, MIN + 1n, MIN];
+for (let i = 0; i < 16; i++) edge.push(wrap(BigInt(rnd(65536)) * 2n ** 48n + BigInt(rnd(65536)) * 2n ** 32n + BigInt(rnd(65536)) * 65536n + BigInt(rnd(65536))) >> BigInt(rnd(63)));
 const names = Object.entries({ add: '+', sub: '-', mul: '*', div: '/', mod: '%' });
 const program = `#!sdev v2
 ${Object.keys(cut).flatMap((how) => names.map(([n, op]) => `to ${how}_${n} with a: number, b: number returns number${how === 'exact' ? ' fails BadNumber' : ''}\n  return ${how}(a ${op} b)${how === 'exact' ? '?' : ''}\nend`)).join('\n')}
@@ -76,7 +76,7 @@ const formulas = async (rounds) => {
   const lines = ['#!sdev v2'], want = [], vars = {}, calls = [];
   for (let i = 0; i < 12; i++) { vars[`v${i}`] = edge[rnd(edge.length)]; calls.push(lit(vars[`v${i}`])); }
   const make = (d) => {
-    if (d === 0 || rnd(6) === 0) { if (rnd(2)) { const n = `v${rnd(12)}`; return { t: n, f: () => vars[n] }; } const v = BigInt(rnd(3) ? rnd(100) : rnd(2147483647)); return { t: String(v), f: () => v }; }
+    if (d === 0 || rnd(6) === 0) { if (rnd(2)) { const n = `v${rnd(12)}`; return { t: n, f: () => vars[n] }; } const v = rnd(3) ? BigInt(rnd(100)) : BigInt(rnd(2147483647)) * BigInt(rnd(2) ? 1 : 4294967296); return { t: String(v), f: () => v }; }
     if (rnd(8) === 0) { const x = make(d - 1); return { t: `(-${x.t})`, f: (c) => c(-x.f(c)) }; }
     if (rnd(10) === 0) { const x = make(d - 1); return { t: `abs(${x.t})`, f: (c) => { const v = x.f(c); return v < 0n ? c(-v) : v; } }; }
     const l = make(d - 1), r = make(d - 1), op = '+-*/%'[rnd(5)]; return { t: `(${l.t} ${op} ${r.t})`, f: (c) => { const a = l.f(c), b = r.f(c); return c(OPS[op](a, b)); } };
@@ -93,8 +93,8 @@ const formulas = async (rounds) => {
 
 // 3. numbers from texts and decimals, sums, and where else a calculation can stand
 const others = async () => {
-  const texts = ['0', '7', '-7', '+7', ' 12 ', '2147483647', '2147483648', '-2147483648', '-2147483649', '99999999999', '-99999999999', '214748364', '21474836470', '0000000000005', '', ' ', '-', 'abc', '12abc', '1.5', '1 2', '--1'];
-  const q = (t) => JSON.stringify(t), decimals = ['0.0', '1.9', '-1.9', '2147483647.9', '2147483648.0', '-2147483648.9', '-2147483649.0', '1000000000000.0'];
+  const texts = ['0', '7', '-7', '+7', ' 12 ', '9223372036854775807', '9223372036854775808', '-9223372036854775808', '-9223372036854775809', '99999999999999999999999', '-99999999999999999999999', '922337203685477580', '9223372036854775800', '92233720368547758070', '0000000000005', '', ' ', '-', 'abc', '12abc', '1.5', '1 2', '--1'];
+  const q = (t) => JSON.stringify(t), decimals = ['0.0', '1.9', '-1.9', '4294967296.9', '9223372036854774784.0', '9223372036854775808.0', '-9223372036854775808.0', '-9223372036854777856.0', '1000000000000.0', '1.0e300', '-1.0e300'];
   const got = await run(`#!sdev v2
 to whole with t: text returns text
   attempt
@@ -105,7 +105,7 @@ to whole with t: text returns text
 end
 ${texts.map((t) => `say whole(${q(t)})\nsay clamped(int(${q(t)}))\nsay wrapped(int(${q(t)}))`).join('\n')}
 ${decimals.map((d) => `say exact(f2i(${d})) ?? 77\nsay clamped(f2i(${d}))`).join('\n')}
-set xs to [2000000000, 2000000000, -2000000000]
+set xs to [8000000000000000000, 8000000000000000000, -8000000000000000000]
 say exact(sum(xs)) ?? 77
 say clamped(sum(xs))
 say wrapped(sum(xs))
@@ -114,26 +114,26 @@ to big with n: number returns truth fails BadNumber
   return exact(n * n > 1000)?
 end
 say str(big(40)?) + str(big(3)?)
-say big(100000) ?? false
-say exact((exact(2000000000 + 2000000000) ?? 5) + 1)?
-say wrapped((exact(2000000000 + 2000000000) ?? 2147483647) + 1)
-say length([exact(x * 1000000) ?? 0 for x in [1, 3000]])
+say big(10000000000) ?? false
+say exact((exact(8000000000000000000 + 8000000000000000000) ?? 5) + 1)?
+say wrapped((exact(8000000000000000000 + 8000000000000000000) ?? 9223372036854775807) + 1)
+say length([exact(x * 1000000000000000000) ?? 0 for x in [1, 3000]])
 say 1.5 + 0.75
 to twice of T with x: T returns T where T can calculate
   return clamped(x + x)
 end
-say twice(2000000000)
+say twice(8000000000000000000)
 say twice(1.75)
 set total to 0
-for each n in [2147483000, 600, 48]
+for each n in [9223372036854775000, 800, 8]
   set total to exact(total + n) ?? -1
 end
 say total
 say wrapped(3000000000 * 7 + 1)
-say wrapped(0xFFFFFFFF + 0)
+say wrapped(0xFFFFFFFFFFFFFFFF + 0)
 say wrapped(3000000000 / 2)
-say wrapped(2166136261 * 16777619)
-say exact(-2147483648 + 1)?
+say wrapped(14695981039346656037 * 1099511628211)
+say exact(-9223372036854775808 + 1)?
 attempt
   say exact(1 / 0)?
 rescue why
@@ -145,9 +145,9 @@ say oops
   const want = [];
   for (const t of texts) { const m = /^\s*([-+]?)(\d*)/.exec(t), v = BigInt(m[2] || 0) * (m[1] === '-' ? -1n : 1n); want.push(/^\s*[-+]?\d+\s*$/.test(t) ? (fits(v) ? String(v) : `! "${t}" does not fit into a number`) : `! "${t}" is not a whole number`, String(clamp(v)), String(wrap(v))); }
   for (const d of decimals) { const v = BigInt(Math.trunc(Number(d))); want.push(String(fits(v) ? v : 77n), String(clamp(v))); }
-  want.push('77', '147483647', '2000000000', '6', '10', '0', '6', '-2147483648', '2', '2.25', '2147483647', '3.5', '-1', '-474836479', '-1', '-647483648', String(wrap(2166136261n * 16777619n)), '-2147483647', 'BadNumber: 1 / 0 has no answer', 'BadNumber(why: mine)');
+  want.push('77', '1223372036854775807', '8000000000000000000', '6', '10', '0', '6', '-9223372036854775808', '2', '2.25', '9223372036854775807', '3.5', '-1', '21000000001', '-1', '1500000000', String(wrap(14695981039346656037n * 1099511628211n)), '-9223372036854775807', 'BadNumber: 1 / 0 has no answer', 'BadNumber(why: mine)');
   want.forEach((w, i) => check(`others ${i}`, got[i], w)); check('nothing more', got.length, want.length);
-  if (process.argv.includes('--show')) console.log(got.slice(texts.length * 3 + decimals.length * 2).join('\n'));
+  if (process.argv.includes("--show")) console.log(got.join("\n"));
 };
 // 4. texts to decimals: what `say` prints reads back as the same decimal, so the same text is the same number
 const decimalsOf = async (count, seed) => {

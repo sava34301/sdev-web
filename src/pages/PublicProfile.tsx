@@ -10,7 +10,8 @@ import { ProgramCard, type ShowcaseProgram } from '@/components/community/Progra
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/hooks/useAuth';
-import { readLocalDialects, writeLocalDialects } from '@/hooks/useDialects';
+import { useDialects } from '@/hooks/useDialects';
+import { recordDialectInstall } from '@/lib/dialect-install';
 import type { DialectSpec } from '@/lang/dialect/spec';
 import { hydrateExtension, installExtension } from '@/lang/dialect/extensions';
 import { initialsFrom } from '@/lib/avatar';
@@ -68,6 +69,7 @@ export default function PublicProfile() {
   const { handle: rawParam } = useParams<{ handle: string }>();
   const navigate = useNavigate();
   const { user } = useAuth();
+  const { installLocal } = useDialects();
 
   const cleanHandle = (rawParam ?? '').replace(/^@/, '').trim().toLowerCase();
   const [loading, setLoading] = useState(true);
@@ -133,9 +135,11 @@ export default function PublicProfile() {
 
   const installCreatorDialect = (d: CreatorDialect) => {
     if (!d.spec?.meta?.slug) return toast.error('This dialect has no installable spec yet.');
-    const existing = readLocalDialects().filter((item) => item.meta.slug !== d.spec.meta.slug);
-    writeLocalDialects([...existing, d.spec]);
-    supabase.from('dialects').update({ install_count: (d.install_count ?? 0) + 1 }).eq('id', d.id).then(() => undefined, () => undefined);
+    installLocal(d.spec);
+    void recordDialectInstall(d.id).then((count) => {
+      if (count === null) return;
+      setDialects((current) => current.map((item) => item.id === d.id ? { ...item, install_count: count } : item));
+    });
     toast.success(`Installed ${d.name} — activate it in the IDE or My sdev.`);
   };
 

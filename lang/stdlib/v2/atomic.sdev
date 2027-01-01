@@ -1,0 +1,81 @@
+# SDEV Standard Library: Atomics & Locks (v2) — authored in SDEV.
+#
+#   use "lang/stdlib/v2/atomic.sdev"
+#
+# Shared 32-bit words that several tasks (or a task and an interrupt
+# handler) can update without losing changes:
+#
+#   atomic_load(addr)               read, seeing every write published before
+#   atomic_store(addr, v)           write, publishing every earlier write
+#   atomic_add(addr, n)             add in one step → the new value
+#   atomic_swap(addr, v)            replace in one step → the old value
+#   atomic_cas(addr, expected, new) if it holds `expected`, store `new` → 1,
+#                                   else change nothing → 0
+#
+#   lock_acquire(addr)              take the lock, waiting while it is held
+#   lock_try(addr)                  take it if free → 1, else → 0
+#   lock_release(addr)              give it back
+#
+# A lock is a word that starts at 0. Typical use:
+#
+#   set _ to lock_acquire(lock)
+#   set _ to poke32(total, peek32(total) + 1)   # nobody else is in here
+#   set _ to lock_release(lock)
+#
+# On bare metal (sdev native --target aarch64-none) these are the CPU's
+# exclusive load/store and acquire/release instructions; a task waiting for
+# a lock yields so the holder can finish. Don't call lock_acquire inside
+# on_interrupt (use lock_try): an interrupt cannot wait for a task. On
+# riscv64-none they are AMOs and lr.w/sc.w, with the same yielding locks.
+#
+# Here, on hosted runtimes, they act on lang/stdlib/v2/hw.sdev's simulated
+# memory. Only one task runs at a time here, so every operation is atomic;
+# lock_acquire on a held lock is an error, because nothing could release it.
+
+use "lang/stdlib/v2/hw.sdev"
+
+to atomic_load with addr
+  return peek32(addr)
+end
+
+to atomic_store with addr v
+  return poke32(addr, v)
+end
+
+to atomic_add with addr n
+  set _ to poke32(addr, peek32(addr) + n)
+  return peek32(addr)
+end
+
+to atomic_swap with addr v
+  set old to peek32(addr)
+  set _ to poke32(addr, v)
+  return old
+end
+
+to atomic_cas with addr expected new
+  if peek32(addr) is expected
+    set _ to poke32(addr, new)
+    return 1
+  end
+  return 0
+end
+
+to lock_try with addr
+  if peek32(addr) is 0
+    set _ to poke32(addr, 1)
+    return 1
+  end
+  return 0
+end
+
+to lock_acquire with addr
+  if lock_try(addr) is 0
+    throw "lock_acquire(" + str(addr) + "): the lock is already held and nothing else can run to release it"
+  end
+  return 0
+end
+
+to lock_release with addr
+  return poke32(addr, 0)
+end

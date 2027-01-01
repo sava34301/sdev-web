@@ -46,13 +46,13 @@ _Пълно ръководство за програмния език sdev — �
 
 | Подсистема | Какво е добавено | Специализирано ръководство |
 |------------|-------------------|-----------------------------|
-| **sdev v2 „Prism“** | Синтаксис с отстъпи (`set`, `fn`, `say`, `make`/`kind`/`has`, `+` с `list_concat_two`), самохостващ се компилатор на 32-битовата WASM Seed VM, zero-host VM (`bin/sdev-vm`), ELF / Windows PE `.exe` и WASI 0.2 компоненти | [sdev v2 „Prism“](../02-language/v2-prism-guide.md), [WASI 0.2 Component Model](../06-compiler-and-internals/wasi-component-model.md) |
+| **sdev v2 „Prism“** | Синтаксис с отстъпи (`set`, `fn`, `say`, `make`/`kind`/`has`, `+` с `list_concat_two`), самохостващ се компилатор на WASM Seed VM (64-битови цели числа), zero-host VM (`bin/sdev-vm`), ELF / Windows PE `.exe` и WASI 0.2 компоненти | [sdev v2 „Prism“](../02-language/v2-prism-guide.md), [WASI 0.2 Component Model](../06-compiler-and-internals/wasi-component-model.md) |
 | **`sdev:ai` и Агент за разбиране** | Диалект `!#ai`, първо-правилов SDEV анализатор (`lang/agent/understander.sdev`) и 3-нивов AI fallback (WebGPU WebLLM в браузъра -> локален сървър -> облак) | [sdev:ai справочник](../02-language/ai-syntax-reference.md), [Агент за разбиране](../04-ai-and-causal-engine/understanding-agent-and-local-brain.md) |
 | **Личен SDEV (Personal SDEV)** | Потребителски диалекти (`!#dialect`), разширения (`!#ext`), потребителски сигнатури (`!#sig`) и споделяеми библиотеки `@user/lib` | [Personal SDEV](../02-language/personal-dialects-and-libraries.md) |
 | **Онтологичен причинно-следствен двигател (OCE)** | Чист SDEV v2 модули `bits`, `mem`, `ring` и `oce` с побайтово идентично поведение във v1/AI/Python | [OCE справочник](../04-ai-and-causal-engine/oce-library-reference.md), [OCE ръководство](../04-ai-and-causal-engine/oce-developer-guide.md) |
 | **v2 Стандартна библиотека и Уеб инструментариум** | Чисти SDEV модули (`math`, `list`, `text`, `json`, `web` и др.) и `lang/web/` HTML/CSS/JS DSL | [v2 Stdlib & Website Toolkit](../03-standard-library/v2-stdlib-and-web-toolkit.md) |
 | **IDE, CLI, Desktop и MCP** | Time-Travel Debugger, Runtime Explorer, Live Classroom, вграден хардуерен симулатор (30 платки, 10 232 Arduino библиотеки), терминален редактор (`sdev edit`), Electron, VS Code и MCP сървър | [IDE & Debugging](../05-ide-and-tooling/ide-and-debugging-tools.md), [CLI](../05-ide-and-tooling/cli-and-terminal-editor.md), [Desktop, VS Code & MCP](../05-ide-and-tooling/desktop-vscode-and-mcp.md) |
-| **Регистър на API и линтер** | Каноничен `API_REGISTRY` (881 записа, 16 модула), диагностики `SDEV001`–`SDEV015` и форматер | [API Registry & Linter](../05-ide-and-tooling/api-registry-and-linter.md) |
+| **Регистър на API и линтер** | Каноничен `API_REGISTRY` (1149 записа, 17 модула), диагностики `SDEV001`–`SDEV015` и форматер | [API Registry & Linter](../05-ide-and-tooling/api-registry-and-linter.md) |
 
 ### Конвенции
 

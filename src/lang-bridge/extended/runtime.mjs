@@ -3074,45 +3074,25 @@ to _fx_num_low with x\n\
   return _xor(_low(x), h) - h\n\
 end\n\
 to _fx_num_over with op a b\n\
-  set r to 0\n\
-  set over to 0\n\
   if op is 1\n\
-    set r to a + b\n\
     if b >= 0\n\
-      set over to r < a\n\
-    else\n\
-      set over to r > a\n\
+      return a + b < a\n\
     end\n\
-  else\n\
-    if op is 2\n\
-      set r to a - b\n\
-      if b >= 0\n\
-        set over to r > a\n\
-      else\n\
-        set over to r < a\n\
-      end\n\
-    else\n\
-      set r to a * b\n\
-      if a is not 0\n\
-        if a is 0 - 1\n\
-          set over to b is 0 - 2147483647 - 1\n\
-        else\n\
-          set over to r / a is not b\n\
-        end\n\
-      end\n\
+    return a + b > a\n\
+  end\n\
+  if op is 2\n\
+    if b >= 0\n\
+      return a - b > a\n\
     end\n\
+    return a - b < a\n\
   end\n\
-  if over\n\
-    return 1\n\
+  if a is 0\n\
+    return 0\n\
   end\n\
-  set h to _shl(1, 31)\n\
-  if _xor(_low(a), h) - h is not a\n\
-    return 1\n\
+  if a is 0 - 1\n\
+    return b is 0 - 9223372036854775807 - 1\n\
   end\n\
-  if _xor(_low(b), h) - h is not b\n\
-    return 1\n\
-  end\n\
-  return _xor(_low(r), h) - h is not r\n\
+  return a * b / a is not b\n\
 end\n\
 to _fx_num_bad with what\n\
   set m to _fx_text(what)\n\
@@ -3167,53 +3147,36 @@ to _fx_num_ex_sum with xs\n\
 end\n\
 to _fx_num_ex_f2i with v\n\
   set x to fneg(fneg(v))\n\
-  if x < 2147483648.0 and x > fneg(2147483649.0)\n\
+  if x < 9223372036854775808.0 and x >= fneg(9223372036854775808.0)\n\
     return f2i(x)\n\
   end\n\
   return _fx_num_bad(_fx_show_float(x) + \" does not fit into a number\")\n\
 end\n\
-to _fx_num_clamp with x\n\
-  if x > 2147483647\n\
-    return 2147483647\n\
-  end\n\
-  if x < 0 - 2147483647 - 1\n\
-    return 0 - 2147483647 - 1\n\
-  end\n\
-  return x\n\
-end\n\
 to _fx_num_end with down\n\
   if down\n\
-    return 0 - 2147483647 - 1\n\
+    return 0 - 9223372036854775807 - 1\n\
   end\n\
-  return 2147483647\n\
+  return 9223372036854775807\n\
 end\n\
-to _fx_num_cl_add with x y\n\
-  set a to _fx_num_clamp(x)\n\
-  set b to _fx_num_clamp(y)\n\
+to _fx_num_cl_add with a b\n\
   if _fx_num_over(1, a, b)\n\
     return _fx_num_end(b < 0)\n\
   end\n\
   return a + b\n\
 end\n\
-to _fx_num_cl_sub with x y\n\
-  set a to _fx_num_clamp(x)\n\
-  set b to _fx_num_clamp(y)\n\
+to _fx_num_cl_sub with a b\n\
   if _fx_num_over(2, a, b)\n\
     return _fx_num_end(b > 0)\n\
   end\n\
   return a - b\n\
 end\n\
-to _fx_num_cl_mul with x y\n\
-  set a to _fx_num_clamp(x)\n\
-  set b to _fx_num_clamp(y)\n\
+to _fx_num_cl_mul with a b\n\
   if _fx_num_over(3, a, b)\n\
     return _fx_num_end((a < 0) is not (b < 0))\n\
   end\n\
   return a * b\n\
 end\n\
-to _fx_num_cl_div with x y\n\
-  set a to _fx_num_clamp(x)\n\
-  set b to _fx_num_clamp(y)\n\
+to _fx_num_cl_div with a b\n\
   if b is 0\n\
     return 0\n\
   end\n\
@@ -3222,14 +3185,11 @@ to _fx_num_cl_div with x y\n\
   end\n\
   return a / b\n\
 end\n\
-to _fx_num_cl_mod with x y\n\
-  return _fx_num_mod(_fx_num_clamp(x), _fx_num_clamp(y))\n\
-end\n\
 to _fx_num_cl_abs with a\n\
   if a < 0\n\
     return _fx_num_cl_sub(0, a)\n\
   end\n\
-  return _fx_num_clamp(a)\n\
+  return a\n\
 end\n\
 to _fx_num_cl_sum with xs\n\
   set r to 0\n\
@@ -3240,42 +3200,16 @@ to _fx_num_cl_sum with xs\n\
 end\n\
 to _fx_num_cl_f2i with v\n\
   set x to fneg(fneg(v))\n\
-  if x < 2147483648.0 and x > fneg(2147483649.0)\n\
+  if x < 9223372036854775808.0 and x >= fneg(9223372036854775808.0)\n\
     return f2i(x)\n\
   end\n\
   if x > 0.0\n\
-    return 2147483647\n\
+    return 9223372036854775807\n\
   end\n\
   if x < 0.0\n\
-    return 0 - 2147483647 - 1\n\
+    return 0 - 9223372036854775807 - 1\n\
   end\n\
   return 0\n\
-end\n\
-to _fx_num_div with a b\n\
-  if b is 0\n\
-    return 0\n\
-  end\n\
-  return a / b\n\
-end\n\
-to _fx_num_mod with a b\n\
-  if b is 0\n\
-    return 0\n\
-  end\n\
-  return a % b\n\
-end\n\
-to _fx_num_wr_abs with x\n\
-  set a to _fx_num_low(x)\n\
-  if a < 0\n\
-    return _fx_num_low(0 - a)\n\
-  end\n\
-  return a\n\
-end\n\
-to _fx_num_wr_sum with xs\n\
-  set r to 0\n\
-  for each x in xs\n\
-    set r to _fx_num_low(r + x)\n\
-  end\n\
-  return r\n\
 end\n\
 to _fx_num_read with how text\n\
   set t to _fx_text(text)\n\
@@ -3307,14 +3241,14 @@ to _fx_num_read with how text\n\
     if d < 0 or d > 9\n\
       set going to 0\n\
     else\n\
-      if v < 0 - 214748364 or (v is 0 - 214748364 and d > 8)\n\
+      if v < 0 - 922337203685477580 or (v is 0 - 922337203685477580 and d > 8)\n\
         set over to 1\n\
       end\n\
-      set v to _fx_num_low(v * 10 - d)\n\
+      set v to v * 10 - d\n\
       set i to i + 1\n\
     end\n\
   end\n\
-  if minus is 0 and v is 0 - 2147483647 - 1\n\
+  if minus is 0 and v is 0 - 9223372036854775807 - 1\n\
     set over to 1\n\
   end\n\
   if how is 1\n\
@@ -3335,7 +3269,7 @@ to _fx_num_read with how text\n\
   if minus\n\
     return v\n\
   end\n\
-  return _fx_num_low(0 - v)\n\
+  return 0 - v\n\
 end\n\
 to _fx_num_space with t i\n\
   if i >= length(_fx_text(t))\n\
@@ -25155,7 +25089,7 @@ to _fx_dy_to_number with v what\n\
   end\n\
   if _fx_dy_kind(v) is 3\n\
     set f to _fx_dy_dec(v)\n\
-    if ffloor(f) is f and f <= 2147483647.0 and f >= fneg(2147483648.0)\n\
+    if ffloor(f) is f and f < 9223372036854775808.0 and f >= fneg(9223372036854775808.0)\n\
       return f2i(f)\n\
     end\n\
     throw _fx_text(what) + \" should be number, but this is \" + _fx_dy_show(v)\n\

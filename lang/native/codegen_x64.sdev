@@ -154,8 +154,8 @@ to x64_sign16 with u
 end
 
 to x64_sign32 with b0 b1 b2 b3
-  # Built from bytes so no literal outside the i32 range is needed; correct
-  # on both the 32-bit seed VM and 64-bit native code.
+  # Built from bytes, so it gives the same answer at any word size (the seed
+  # VM and native code both use 64-bit integers).
   if b3 >= 128
     return (b3 - 256) * 16777216 + b2 * 65536 + b1 * 256 + b0
   end
@@ -166,7 +166,7 @@ end
 
 # Instruction length of an opcode in SDEV bytecode.
 to x64_extra_len with op
-  if op is 160
+  if op is 160 or op is 6
     return 9
   end
   if op is 96 or op is 197
@@ -235,6 +235,13 @@ to x64_extra_op with bc pc
   end
   if op is 167
     return pop2 + "    ucomisd %xmm1, %xmm0\n    sete %al\n    setnp %cl\n    andb %cl, %al\n    movzbq %al, %rax\n" + pushax
+  end
+  # FLE / FGE: compare so that an unordered (NaN) result reads as false.
+  if op is 185
+    return pop2 + "    ucomisd %xmm0, %xmm1\n    setae %al\n    movzbq %al, %rax\n" + pushax
+  end
+  if op is 186
+    return pop2 + "    ucomisd %xmm1, %xmm0\n    setae %al\n    movzbq %al, %rax\n" + pushax
   end
   if op is 170
     return "    subq $8, %r15\n    movq (%r15), %rdi\n    call sdev_fneg\n" + pushax
@@ -454,17 +461,21 @@ to x64_compile_bytecode with bc pool
       continue
     end
 
+    if op is 6
+      # PUSH_I64: a whole number past 32 bits
+      set v to x64_sign32(bc[pc + 5], bc[pc + 6], bc[pc + 7], bc[pc + 8]) * 4294967296
+      set v to v + bc[pc + 4] * 16777216 + bc[pc + 3] * 65536 + bc[pc + 2] * 256 + bc[pc + 1]
+      set chunks[ccnt] to "    movabsq $" + str(v) + ", %rax\n    movq %rax, (%r15)\n    addq $8, %r15\n"
+      set ccnt to ccnt + 1
+      set pc to pc + 9
+      continue
+    end
+
     if op is 1
       set v to x64_sign32(bc[pc + 1], bc[pc + 2], bc[pc + 3], bc[pc + 4])
-      set size to 5
-      # 0 - 2147483648 is how `-2147483648` is compiled; with 64 bits it would be above zero
-      if v is 0 and bc[pc + 5] is 1 and bc[pc + 6] is 0 and bc[pc + 7] is 0 and bc[pc + 8] is 0 and bc[pc + 9] is 128 and bc[pc + 10] is 17
-        set v to x64_sign32(0, 0, 0, 128)
-        set size to 11
-      end
       set chunks[ccnt] to "    movq $" + str(v) + ", (%r15)\n    addq $8, %r15\n"
       set ccnt to ccnt + 1
-      set pc to pc + size
+      set pc to pc + 5
     else
       if op is 2
         set off to bc[pc + 1] + bc[pc + 2] * 256

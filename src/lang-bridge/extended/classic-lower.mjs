@@ -643,7 +643,7 @@ export function classicLowering(L) {
   function sums(e, ctx, line) {
     if (e.args.length !== 1) err(`${e.name}: expected 1 args, got ${e.args.length}`, line);
     const plain = (x) => {
-      if (x.k === 'num' && Number.isInteger(x.v)) return { ...x, isFloat: false, raw: String(x.v) };
+      if (x.k === 'num' && Number.isInteger(x.v)) return { ...x, isFloat: false, raw: String(BigInt(x.v)) };
       if (x.k === 'un' && x.op === '-') return { ...x, x: plain(x.x) };
       if (x.k === 'bin' && (['+', '-', '*', '%'].includes(x.op) || compares(x))) return { ...x, l: plain(x.l), r: plain(x.r) };
       if (x.k === 'bin' && (x.op === '/' || x.op === '\\')) return e.name === 'exact' && x.op === '/' ? { k: 'clas', t: NUM, line: x.line, sum: true, parts: [plain(x.l), plain(x.r)] } : { ...x, op: '/', l: plain(x.l), r: plain(x.r) };

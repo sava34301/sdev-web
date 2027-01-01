@@ -13,11 +13,16 @@ Official VS Code support for the **sdev** programming language — both tracks:
 - 🔌 **Hardware sketches** — `board "uno" { … }` blocks highlighted, with a ready-made snippet
 - 🧠 **ML / LLM stdlib** highlighting — tensors, autograd, transformers, training, self-evolution,
   plus the FFI / CUDA / WebGPU accelerators
-- 🧩 **34 snippets** across both dialects
+- 🔩 **Low-level sdev** highlighting in every version — shapes (`shape Uart ::`, `shape Uart`, `!#ai` `s Uart {`),
+  `Shape at addr` views, `u8`…`i64` fields, and the memory, interrupt, task, atomic, arena/pool, C-interop
+  and float built-ins
+- 🧩 **47 snippets** across both dialects (shapes, views, interrupt handlers, tasks, arenas, C calls)
 - ⚡ **Run File** — `Ctrl+Enter` / `Cmd+Enter` (targets the dialect set in `sdev.dialect`)
 - 🚀 **Run with v2** — `Ctrl+Alt+Enter` compiles with the self-hosted compiler and runs the bytecode
   on the bundled seed VM (with `read_file`, `write_file` and `http_get` wired to the host)
-- 🛠 **Build Native Executable** — emits x86-64 GNU assembly and links a static binary
+- 🛠 **Build Native Executable** — a static x86-64 Linux binary, or a bare-metal ARM64 / RISC-V ELF
+  (`sdev.native.target`, or pick with **Build Native Executable for…**); classic, v2 and `!#ai` files
+  alike, with C files linked from `sdev.native.link`. The bare-metal runtimes travel inside the bundled CLI.
 - ✂️ **Run selection** — `Ctrl+Shift+Enter` / `Cmd+Shift+Enter`
 - 📦 **Everything bundled** — v1 JS interpreter, v1 Python interpreter, the v2 seed VM (`.wasm`),
   the self-hosted compiler driver, and the unified CLI (`bin/sdev.mjs` synced by `node scripts/release.mjs` from `release.json`). Only Node.js is required.
@@ -32,7 +37,8 @@ See also: [Desktop App, VS Code & MCP](../docs/05-ide-and-tooling/desktop-vscode
 | `sdev: Run File`                            | `Ctrl+Enter` / `Cmd+Enter`             |
 | `sdev: Run File with v2`                    | `Ctrl+Alt+Enter` / `Cmd+Alt+Enter`     |
 | `sdev: Run Selection`                       | `Ctrl+Shift+Enter` / `Cmd+Shift+Enter` |
-| `sdev: Build Native Executable (x86-64)`    | (Command Palette)                      |
+| `sdev: Build Native Executable`             | (Command Palette)                      |
+| `sdev: Build Native Executable for…`        | (Command Palette — pick the machine)   |
 | `sdev: Open Online Playground`              | (Command Palette)                      |
 | `sdev: Open Documentation`                  | (Command Palette)                      |
 
@@ -44,8 +50,10 @@ See also: [Desktop App, VS Code & MCP](../docs/05-ide-and-tooling/desktop-vscode
 | `sdev.runner`            | `bundled` | v1 runtime: `bundled`, `node`, or `python`                          |
 | `sdev.nodePath`          | `node`    | Path to the `node` executable                                       |
 | `sdev.pythonPath`        | `python3` | Path to the Python executable (`python` runner)                     |
-| `sdev.native.assembler`  | `as`      | Assembler for native builds                                         |
-| `sdev.native.linker`     | `ld`      | Linker for native builds                                            |
+| `sdev.native.target`     | `x86-64`  | `x86-64`, `aarch64-none` or `riscv64-none`                          |
+| `sdev.native.link`       | `[]`      | C files linked into bare-metal builds (`c_fn` / `c_call`)           |
+| `sdev.native.assembler`  | `as`      | Assembler for x86-64 builds                                         |
+| `sdev.native.linker`     | `ld`      | Linker for x86-64 builds                                            |
 | `sdev.native.outputDir`  | *(empty)* | Output folder for native builds (empty = next to the source)        |
 
 ## Quickstart

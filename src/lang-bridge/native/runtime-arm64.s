@@ -179,6 +179,15 @@ sdev_task:
     blr x9
     mov x0, #2
     b sdev_task
+    .bss
+    .balign 8
+    .globl sdev_fscratch
+sdev_fscratch:
+    .space 2048
+    .globl sdev_fmath
+sdev_fmath:
+    .space 1088
+    .text
 
 #NO_APP
 	.align	2
@@ -2281,6 +2290,8 @@ sdev_either:
 	cbnz	x8, .Leither_second
 	scvtf	d1, x1
 .Leither_second:
+	cmp	x6, 26
+	bcs	.Leither_freach
 	cmp	x6, 20
 	bhi	.Leither_decimals
 	cmp	x6, 15
@@ -2296,6 +2307,13 @@ sdev_either:
 	cmp	x6, 19
 	csel	x0, x1, x0, cc
 	csel	x0, x2, x0, eq
+	ret
+.Leither_freach:
+	fcmp	d0, d1
+	cset	x0, ge
+	cset	x1, ls
+	cmp	x6, 26
+	csel	x0, x1, x0, eq
 	ret
 .Leither_fadd:
 	fadd	d0, d0, d1
@@ -2314,6 +2332,8 @@ sdev_either:
 	fmov	x0, d0
 	ret
 .Leither_whole:
+	cmp	x6, 26
+	bcs	.Leither_reach
 	cmp	x6, 22
 	bcc	.Leither_left
 	beq	.Leither_min
@@ -2329,6 +2349,13 @@ sdev_either:
 .Leither_abs:
 	cmp	x0, 0
 	cneg	x0, x0, lt
+	ret
+.Leither_reach:
+	cmp	x0, x1
+	cset	x0, ge
+	cset	x1, le
+	cmp	x6, 26
+	csel	x0, x1, x0, eq
 	ret
 .Leither_left:
 	sdiv	x2, x0, x1
@@ -3936,19 +3963,7 @@ sdev_fround:
 .LFB42:
 	.cfi_startproc
 	fmov	d0, x0
-	fmov	d1, 5.0e-1
-	fadd	d1, d1, d0
-	fcvtzs	d2, d1
-	scvtf	d0, d2
-	fcmpe	d1, d0
-	bmi	.L385
-	fmov	x0, d0
-	ret
-	.p2align 2,,3
-.L385:
-	fmov	x0, d2
-	sub	x0, x0, #1
-	scvtf	d0, x0
+	frintn	d0, d0
 	fmov	x0, d0
 	ret
 	.cfi_endproc

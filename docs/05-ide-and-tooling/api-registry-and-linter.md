@@ -6,8 +6,9 @@ SDEV provides a single machine-checked catalogue of every built-in function, tar
 
 ## 1. Canonical API Registry (`src/lang/registry/api-registry.ts`, `lang/registry/registry.sdev`)
 
-- **Coverage:** **881 canonical API entries** across **16 modules** (`core`, `text`, `list`, `tome`, `math`, `matrix`, `graphics`, `turtle`, `ui`, `web`, `leaflet`, `kernel`, `hardware`, `ml`, `ffi`, `webgpu`).
-- **Execution Targets (`ApiTarget`):** `v1`, `v2-wasm`, `native-x64`, `browser`, `cli`, `hardware`.
+- **Coverage:** **1149 canonical API entries** across **17 modules** (`core`, `text`, `list`, `tome`, `math`, `matrix`, `graphics`, `turtle`, `ui`, `web`, `leaflet`, `kernel`, `hardware`, `ml`, `ffi`, `webgpu`, `lowlevel`).
+- **Execution Targets (`ApiTarget`):** `v1`, `v2-wasm`, `native-x64`, `browser`, `cli`, `hardware`, `bare-metal` (`sdev native --target aarch64-none` / `riscv64-none`; every `lowlevel` entry carries it).
+- **Low-level module:** `lowlevel` holds the 87 low-level built-ins (memory, shapes, interrupts, tasks, atomics, arenas, C, floats). They are generated from `src/lang/registry/builtin-docs.ts` (category `lowlevel`), the same source as the IDE's completion and hover and the [low-level function reference](../02-language/low-level-reference.md); `sdev api --module lowlevel` lists them.
 - **Metadata per Entry:** `name`, `aliases`, `module`, `signature`, `params`, `returns`, `description`, `example`, `sinceVersion`, optional `deprecated`, `targets`, and `status` (`implemented` | `partial` | `planned`).
 - **Typo & Alias Suggestions:** `suggestNearestApis()` uses Damerau-Levenshtein distance (powered by `lang/registry/registry.sdev` and `lang/linter/linter.sdev`) plus `COMMON_API_ALIASES` so foreign idioms like `println`, `console.log`, `len`, `filter`, `reduce`, or `fillrect` immediately suggest `speak`, `measure`, `sift`, `fold`, or `rect`.
 
@@ -58,7 +59,7 @@ Runs live in the IDE **Problems** panel and via `sdev lint <file> --target <targ
 ### Verification
 
 ```bash
-npm run test:registry      # Verifies 881 APIs, Damerau-Levenshtein suggestions, SDEV001..SDEV015, quick-fixes, Studio (93 checks)
+npm run test:registry      # Verifies 1149 APIs, Damerau-Levenshtein suggestions, SDEV001..SDEV015, quick-fixes, Studio (93 checks)
 npm run test:formatter     # Pure-SDEV formal formatter test suite (8 cases)
 npm run test:formatter-ts  # TypeScript formatter test suite
 ```
