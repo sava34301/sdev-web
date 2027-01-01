@@ -525,11 +525,12 @@ export function repair(source: string, ctx: RepairContext = {}): RepairResult {
     for (let s = 0; s < strings.length; s++) strings[s] = fillPlaceholders(strings[s], known);
     const cond = (r: string) => condition(r, known, renames, { textAsks, strings });
 
-    // Lines written in another natural language belong to the built-in
-    // translator, not to the agent — unless the agent recognises their
-    // leading word, guessing at them would only mangle them.
+    // Unknown foreign sentence heads need AI, but known multilingual words
+    // use the same deterministic rules. Non-English text/identifiers alone
+    // must not prevent reading an otherwise recognizable statement.
     const firstWord = line.trim().split(/[\s(]+/)[0]?.toLowerCase() ?? '';
-    if (/[^\x00-\x7F]/.test(line) && !ownWords.has(firstWord.replace(/[(:]$/, ''))) {
+    const firstKey = firstWord.replace(/[(:]$/, '');
+    if (/[^\x00-\x7F]/.test(firstKey) && !words.has(firstKey) && !known.has(firstKey)) {
       unresolved.push(lineNo);
       return raw;
     }

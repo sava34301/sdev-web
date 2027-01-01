@@ -1,3 +1,5 @@
+import { useSearchParams } from 'react-router-dom';
+import { Search } from 'lucide-react';
 import { useState } from 'react';
 import { BookOpen, Sparkles, Play, FilePlus2, ExternalLink, Wand2 } from 'lucide-react';
 import { EXAMPLES, EXAMPLE_CATEGORIES, type ExampleEntry } from '@/components/ExampleCode';
@@ -23,10 +25,13 @@ export function IdeExamplesPanel({
   onOpenSample,
 }: IdeExamplesPanelProps) {
   const [tab, setTab] = useState<'examples' | 'reference'>('examples');
-  const [category, setCategory] = useState<string>('all');
+  const [params,setParams] = useSearchParams();
+  const category = params.get('templateCategory') ?? 'all';
+  const query = params.get('templateSearch') ?? '';
+  const changeParam = (key:string,value:string)=>setParams(previous=>{const next=new URLSearchParams(previous);value?next.set(key,value):next.delete(key);return next;},{replace:true});
+  const setCategory=(value:string)=>changeParam('templateCategory',value);
+  const filtered: ExampleEntry[] = EXAMPLES.filter(e=>(category==='all'||e.category===category)&&`${e.name} ${e.description} ${e.fileName}`.toLowerCase().includes(query.toLowerCase()));
 
-  const filtered: ExampleEntry[] =
-    category === 'all' ? EXAMPLES : EXAMPLES.filter((e) => e.category === category);
 
   return (
     <div className="flex flex-col h-full bg-background/40 text-foreground text-xs select-none overflow-hidden">
@@ -76,6 +81,7 @@ export function IdeExamplesPanel({
 
       {tab === 'examples' ? (
         <div className="flex-1 overflow-y-auto p-2.5 space-y-3">
+          <label className="flex items-center gap-2 rounded-md border border-border bg-card px-2 py-2"><Search className="h-3 w-3 text-muted-foreground"/><input aria-label="Search templates" value={query} onChange={e=>changeParam('templateSearch',e.target.value)} placeholder="Find a starter program…" className="min-w-0 w-full bg-transparent text-xs outline-none"/></label>
           {/* Category Pills */}
           <div className="flex flex-wrap gap-1">
             <button
@@ -107,6 +113,7 @@ export function IdeExamplesPanel({
 
           {/* Example Cards */}
           <div className="space-y-1.5">
+            {!filtered.length && <p className="py-3 text-xs text-muted-foreground">No templates match. Try another term or category.</p>}
             {filtered.map((ex) => {
               const Icon = ex.icon;
               return (
@@ -150,7 +157,7 @@ export function IdeExamplesPanel({
             <div className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
               <Wand2 className="w-3 h-3 text-primary" /> Bundled Sample Programs
             </div>
-            {SAMPLE_FILES.map((s) => (
+            {SAMPLE_FILES.filter(s=>`${s.label} ${s.desc}`.toLowerCase().includes(query.toLowerCase())).map((s) => (
               <button
                 key={s.file}
                 type="button"

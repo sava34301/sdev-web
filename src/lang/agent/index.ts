@@ -19,7 +19,7 @@ import {
   hasCortexSyntax,
   translateCortexOrMixedToNormalSdev,
 } from '../cortex/mixed';
-import { think, online, brainSettings } from './brain';
+import { think, online, brainSettings, resetBrainStatus } from './brain';
 import {
   sdevUnderstand,
   isAiDialect,
@@ -151,7 +151,7 @@ function dialectWordMap(opts: UnderstandOptions): Map<string, Intent> {
 }
 
 /** Bumped whenever the understander changes how it reads files, so saved readings from older versions are never reused. */
-export const AGENT_VERSION = 'u9';
+export const AGENT_VERSION = 'u10';
 
 /** Which engine produced the last rule rewrite. */
 export let lastEngine: 'sdev' | 'ts' = 'ts';
@@ -321,6 +321,7 @@ export function understand(source: string, opts: UnderstandOptions = {}): Unders
  * the file is explicitly in `on` mode.
  */
 export async function understandAsync(source: string, opts: UnderstandOptions = {}): Promise<UnderstandResult> {
+  resetBrainStatus();
   if (isPureCortexSource(source) && !opts.translateCortex) return skip(source, 'off');
   const prep = begin(source, opts);
   if (prep.mode === 'off') return skip(prep.original, 'off');
@@ -349,7 +350,7 @@ export async function understandAsync(source: string, opts: UnderstandOptions = 
   const needsBrain =
     prep.brain !== 'none' &&
     !rules.done &&
-    (prep.mode === 'on' || rules.forceBrain || rules.unresolved.length > 0 || !parses(current) || unknownNames(current).length > 0);
+    (prep.mode === 'on' || rules.forceBrain || rules.unresolved.length > 0 || senseFile(current).suspicious || !parses(current) || unknownNames(current).length > 0);
 
   if (needsBrain) {
     const improved = await askBrain(prep, opts, current, rules.unresolved, [], notes, prep.mode === 'on' || rules.forceBrain || rules.unresolved.length > 0);
@@ -374,7 +375,7 @@ export async function understandAsync(source: string, opts: UnderstandOptions = 
   const out = shaped ?? prep.original;
 
   // Only keep answers that hold together, so a bad reading is never frozen in.
-  if (shaped !== null && parses(current) && boardUnresolved.length === 0 && (rules.done || brainUsed !== 'none' || unknownNames(current).length === 0)) rememberResult(prep.memory, key, out);
+  if (shaped !== null && parses(current) && !senseFile(current).suspicious && boardUnresolved.length === 0 && (rules.done || brainUsed !== 'none' || unknownNames(current).length === 0)) rememberResult(prep.memory, key, out);
   finish(prep, current, rules.learned);
   lastUnderstood.set(source, current);
   if (lastUnderstood.size > 20) lastUnderstood.delete(lastUnderstood.keys().next().value as string);
@@ -472,12 +473,11 @@ async function askBrain(
   const score = (src: string) => {
     const pOk = parses(src);
     const unk = unknownNames(src).length;
-    return sdevBrainCandidateScore(pOk, unk, 0) ?? ((pOk ? 0 : 100) + unk);
+    const suspicious = senseFile(src).suspicious ? 1 : 0;
+    return (sdevBrainCandidateScore(pOk, unk, 0) ?? ((pOk ? 0 : 100) + unk)) + suspicious * 50;
   };
   let best: { source: string; used: 'local' | 'online' } | null = null;
-  let bestScore =
-    sdevBrainCandidateScore(parses(draft), unknownNames(draft).length, extraProblems.length) ??
-    (score(draft) + (extraProblems.length ? 50 : 0));
+  let bestScore = score(draft) + (extraProblems.length ? 50 : 0);
   let problems = [...extraProblems, ...problemsOf(draft)];
   // Writing a whole program from a request: let the model use sdev:ai.
   const writing = isRequest(prep.stripped);

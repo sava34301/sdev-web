@@ -275,7 +275,7 @@ export function CompilerPanel({ code, fileName = 'output.sdev', runMode, workspa
 
   const handleDownloadBytecode = useCallback(() => {
     if (v2Dump) {
-      downloadBlob(new Blob([v2Dump.bytecode], { type: 'application/octet-stream' }), `${baseName}.sdevc`);
+      downloadBlob(new Blob([new Uint8Array(v2Dump.bytecode)], { type: 'application/octet-stream' }), `${baseName}.sdevc`);
       toast.success(`Exported ${baseName}.sdevc (${v2Dump.bytecode.byteLength} bytes)`);
       return;
     }

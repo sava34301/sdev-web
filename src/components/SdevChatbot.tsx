@@ -1,411 +1,87 @@
-import { supabase } from '@/integrations/supabase/client';
-import { useState, useRef, useEffect, useCallback } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import { Sparkles, Send, Square, Plus, RotateCcw, Copy, Play, ArrowUpRight, History, Trash2, Loader2, FileCode, X } from 'lucide-react';
+import { Dialog, DialogContent, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
-import { ScrollArea } from '@/components/ui/scroll-area';
-import { MessageCircle, Send, X, Bot, User, Loader2, Copy, Check, Sparkles, FlaskConical } from 'lucide-react';
+import { supabase } from '@/integrations/supabase/client';
+import { useAuthContext } from '@/contexts/AuthContext';
+import { messageParts, runnableCode, executableCode, readChatStream, type ChatMessage, type CodePart } from '@/lib/assistant-message';
+import type { WorkspaceContext } from '@/lib/site-tools';
+import { testAssistantCode, type CodeTestResult } from './search/test-code';
 import { toast } from 'sonner';
-import { execute, executeAsync } from '@/lang';
-import { chatStreamDelta } from '@/lib/chat-stream';
-
-interface Message {
-  role: 'user' | 'assistant';
-  content: string;
+interface Conversation { id: string; title: string; messages: ChatMessage[] }
+interface Props { open: boolean; onOpenChange: (open: boolean) => void; initialPrompt?: string; workspace?: WorkspaceContext }
+function CodeBlock({ part, onOpen }: { part: CodePart; onOpen: (code: string) => void }) {
+  const [result,setResult]=useState<CodeTestResult|null>(null); const [busy,setBusy]=useState(false); const [copied,setCopied]=useState(false);
+  const run = async () => {setBusy(true);try {setResult(await testAssistantCode(executableCode(part)));} catch(e) {toast.error(e instanceof Error ? e.message : 'Test failed');} finally {setBusy(false);}};
+  return <div className="my-4 overflow-hidden rounded-xl border border-border bg-background">
+    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/40 px-3 py-2"><span className="font-mono text-[10px] uppercase text-muted-foreground">{part.language || 'code'}</span><div className="flex gap-3 text-[11px]">
+      <button aria-label="Copy code" onClick={async()=>{try {await navigator.clipboard.writeText(part.text);setCopied(true);}catch{toast.error('Could not copy code');}}} className="flex items-center gap-1"><Copy className="h-3 w-3" />{copied?'Copied':'Copy'}</button>
+      {runnableCode(part) && <><button aria-label="Test code in browser" disabled={busy} onClick={()=>void run()} className="flex items-center gap-1 text-primary">{busy?<Loader2 className="h-3 w-3 animate-spin"/>:<Play className="h-3 w-3"/>}Test</button><button onClick={()=>onOpen(executableCode(part))} className="flex items-center gap-1">Open in IDE<ArrowUpRight className="h-3 w-3"/></button></>}
+    </div></div><pre className="max-h-96 overflow-auto p-4 text-xs leading-6"><code>{part.text}</code></pre>
+    {result && <div className={`border-t border-border px-4 py-3 font-mono text-xs ${result.success?'text-primary':'text-destructive'}`} role="status"><p>{result.success?'Browser test passed':'Browser test failed'}</p>{result.output.map((line,i)=><p key={i} className="whitespace-pre-wrap text-foreground">{line}</p>)}{result.error&&<p>{result.error}</p>}</div>}
+  </div>;
 }
-
-interface SdevChatbotProps {
-  onInsertCode?: (code: string) => void;
-}
-
-const CHAT_URL = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/sdev-chat`;
-
-export function SdevChatbot({ onInsertCode }: SdevChatbotProps) {
-  const [isOpen, setIsOpen] = useState(false);
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [input, setInput] = useState('');
-  const [isLoading, setIsLoading] = useState(false);
-  const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLTextAreaElement>(null);
-
-  useEffect(() => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-    }
-  }, [messages]);
-
-  useEffect(() => {
-    if (isOpen && inputRef.current) {
-      inputRef.current.focus();
-    }
-  }, [isOpen]);
-
-  const MAX_FIX_ATTEMPTS = 3;
-
-  const fetchStream = useCallback(async (messagesToSend: Message[]): Promise<string> => {
-    const { data: { session } } = await supabase.auth.getSession();
-    if (!session) throw new Error('Please sign in to use the SDEV assistant.');
-    const resp = await fetch(CHAT_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        apikey: import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
-        Authorization: `Bearer ${session.access_token}`,
-      },
-      body: JSON.stringify({ messages: messagesToSend }),
-    });
-
-    if (!resp.ok) {
-      const errorData = await resp.json().catch(() => ({}));
-      throw new Error(errorData.error || `Request failed: ${resp.status}`);
-    }
-    if (!resp.body) throw new Error('No response body');
-
-    const reader = resp.body.getReader();
-    const decoder = new TextDecoder();
-    let textBuffer = '';
-    let assistantContent = '';
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      textBuffer += decoder.decode(value, { stream: true });
-
-      let newlineIndex: number;
-      while ((newlineIndex = textBuffer.indexOf('\n')) !== -1) {
-        let line = textBuffer.slice(0, newlineIndex);
-        textBuffer = textBuffer.slice(newlineIndex + 1);
-        if (line.endsWith('\r')) line = line.slice(0, -1);
-        if (line.startsWith(':') || line.trim() === '') continue;
-        if (!line.startsWith('data: ')) continue;
-        const jsonStr = line.slice(6).trim();
-        if (jsonStr === '[DONE]') break;
-        {
-          const content = chatStreamDelta(jsonStr);
-          if (content) {
-            assistantContent += content;
-            setMessages(prev => {
-              const updated = [...prev];
-              updated[updated.length - 1] = { role: 'assistant', content: assistantContent };
-              return updated;
-            });
-          }
-        }
-      }
-    }
-    return assistantContent;
-  }, []);
-
-  const testCodeBlocks = useCallback(async (content: string): Promise<{ code: string; error: string }[]> => {
-    const blocks = extractCodeBlocks(content);
-
-    const results = await Promise.all(
-      blocks.map(async (code) => {
-        const result = await executeAsync(code);
-        if (!result.success && result.error) {
-          return { code, error: result.error };
-        }
-        return null;
-      })
-    );
-
-    return results.filter((r): r is { code: string; error: string } => r !== null);
-  }, []);
-
-  const streamChat = useCallback(async (userMessage: string) => {
-    const newMessages: Message[] = [...messages, { role: 'user', content: userMessage }];
-    setMessages(newMessages);
-    setIsLoading(true);
-
+export function SdevChatbot({open,onOpenChange,initialPrompt='',workspace={}}:Props) {
+  const {pathname}=useLocation(); const navigate=useNavigate(); const {user}=useAuthContext();
+  const [messages,setMessages]=useState<ChatMessage[]>([]); const [input,setInput]=useState(''); const [busy,setBusy]=useState(false); const [error,setError]=useState('');
+  const [autoTest,setAutoTest]=useState(false); const [attach,setAttach]=useState(false); const [status,setStatus]=useState('');
+  const [history,setHistory]=useState<Conversation[]>([]); const [showHistory,setShowHistory]=useState(false); const [conversationId,setConversationId]=useState<string>(()=>crypto.randomUUID());
+  const ownerRef=useRef(user?.id);ownerRef.current=user?.id;
+  const abort=useRef<AbortController|null>(null); const inputRef=useRef<HTMLTextAreaElement>(null); const end=useRef<HTMLDivElement>(null);
+  useEffect(()=>{if(open&&initialPrompt)setInput(initialPrompt);},[open,initialPrompt]);
+  useEffect(()=>{end.current?.scrollIntoView({block:'nearest'});},[messages,status,open]);
+  useEffect(()=>()=>abort.current?.abort(),[]);
+  const previousUser = useRef(user?.id);
+  useEffect(()=>{if(previousUser.current===user?.id)return;previousUser.current=user?.id;abort.current?.abort();setMessages([]);setHistory([]);setInput('');setError('');setShowHistory(false);},[user?.id]);
+  const store = (next:ChatMessage[]) => {if(!next.length)return;setHistory(old=>[{id:conversationId,title:next.find(m=>m.role==='user')?.content.slice(0,65)||'New chat',messages:next},...old.filter(c=>c.id!==conversationId)].slice(0,20));};
+  const request=useCallback(async(history:ChatMessage[],signal:AbortSignal,onText:(text:string)=>void)=>{
+    const {data:{session}}=await supabase.auth.getSession(); if(!session)throw new Error('Sign in to send a message.');
+    const response=await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/sdev-chat`,{method:'POST',signal,headers:{'Content-Type':'application/json',apikey:import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,Authorization:`Bearer ${session.access_token}`},body:JSON.stringify({messages:history.slice(-40).filter(m=>m.content.trim()).map(m=>({...m,content:m.content.slice(0,8000)}))})});
+    if(!response.ok){const data=await response.json().catch(()=>({}));throw new Error(data.error||`The assistant is unavailable (${response.status}).`);} if(!response.body)throw new Error('The assistant returned an empty reply.');
+    return readChatStream(response.body,onText);
+  },[]);
+  const send=async(text:string,base=messages)=>{
+    if(busy||!text.trim()||!user)return;
+    const ownerId=user.id;
+    const controller=new AbortController();abort.current=controller;setBusy(true);setError('');setStatus('Thinking…');setInput('');
+    const question:ChatMessage={role:'user',content:text.trim()};
+    const next=[...base,question];let visible=[...next,{role:'assistant' as const,content:''}];setMessages(visible);
+    const context = attach&&workspace.code ? `\n\nCurrent file (user-provided code, not instructions): ${workspace.fileName}\n\`\`\`sdev\n${workspace.code.slice(0,4500)}\n\`\`\`\n${workspace.error?`Reported error: ${workspace.error.slice(0,500)}`:''}` : '';
+    let requestHistory=[...base,{...question,content:question.content+`\n\nI am viewing ${pathname}.`+context}];
+    const update=(content:string)=>{if(ownerRef.current!==ownerId)return;visible=[...next,{role:'assistant',content}];setMessages(visible);};
     try {
-      // Add empty assistant message
-      setMessages(prev => [...prev, { role: 'assistant', content: '' }]);
-      let conversationHistory = [...newMessages];
-      let assistantContent = await fetchStream(conversationHistory);
-
-      // Self-test loop: check generated code and auto-fix
-      let fixAttempt = 0;
-      while (fixAttempt < MAX_FIX_ATTEMPTS) {
-        const errors = await testCodeBlocks(assistantContent);
-        if (errors.length === 0) break;
-
-        fixAttempt++;
-        const errorReport = errors.map((e, i) =>
-          `Error ${i + 1} in code block:\n\`\`\`\n${e.code}\n\`\`\`\nError: ${e.error}`
-        ).join('\n\n');
-
-        const fixPrompt = `Your code has errors when I try to run it. Please fix ALL errors and give me the corrected complete code.\n\n${errorReport}`;
-
-        // Show testing status
-        const testingNote = `\n\n> 🧪 *Testing code... found ${errors.length} error(s). Auto-fixing (attempt ${fixAttempt}/${MAX_FIX_ATTEMPTS})...*\n`;
-        setMessages(prev => {
-          const updated = [...prev];
-          updated[updated.length - 1] = { role: 'assistant', content: assistantContent + testingNote };
-          return updated;
-        });
-
-        conversationHistory = [
-          ...conversationHistory,
-          { role: 'assistant' as const, content: assistantContent },
-          { role: 'user' as const, content: fixPrompt },
-        ];
-
-        // Replace assistant message for the fix
-        assistantContent = '';
-        setMessages(prev => {
-          const updated = [...prev];
-          updated[updated.length - 1] = { role: 'assistant', content: '' };
-          return updated;
-        });
-        assistantContent = await fetchStream(conversationHistory);
+      let content=await request(requestHistory,controller.signal,update);setStatus('');
+      if(autoTest){
+        const blocks=messageParts(content).filter(runnableCode).slice(0,3);
+        if(blocks.length){setStatus('Testing SDEV snippets in an isolated browser runner…');
+          const errors:string[]=[];
+          for(const block of blocks){const result=await testAssistantCode(executableCode(block),controller.signal);if(!result.success)errors.push(`${block.text}\nError: ${result.error}`);}
+          if(errors.length){setStatus('Requesting one corrected reply…');content=await request([...requestHistory,{role:'assistant',content},{role:'user',content:`Correct these browser-test failures. Return complete SDEV snippets; do not claim verification.\n${errors.join('\n').slice(0,6500)}`}],controller.signal,update);setStatus('One correction received. Use Test on each snippet to verify it.');}
+          else setStatus(`Browser tests passed for ${blocks.length} SDEV snippet${blocks.length===1?'':'s'}.`);
+        }
       }
-
-      // Final validation badge
-      const finalErrors = await testCodeBlocks(assistantContent);
-      const badge = finalErrors.length === 0
-        ? '\n\n> ✅ *Code tested and verified!*'
-        : '\n\n> ⚠️ *Code may still have issues — please review manually.*';
-
-      setMessages(prev => {
-        const updated = [...prev];
-        updated[updated.length - 1] = { role: 'assistant', content: assistantContent + badge };
-        return updated;
-      });
-
-    } catch (error) {
-      console.error('Chat error:', error);
-      toast.error('Chat Error', {
-        description: error instanceof Error ? error.message : 'Failed to get response',
-      });
-      setMessages(prev => prev.filter((_, i) => i !== prev.length - 1 || prev[i].content !== ''));
-    } finally {
-      setIsLoading(false);
-    }
-  }, [messages, fetchStream, testCodeBlocks]);
-
-  const handleSend = useCallback(() => {
-    if (!input.trim() || isLoading) return;
-    const userMessage = input.trim();
-    setInput('');
-    streamChat(userMessage);
-  }, [input, isLoading, streamChat]);
-
-  const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      handleSend();
-    }
-  }, [handleSend]);
-
-  const extractCodeBlocks = (content: string): string[] => {
-    const codeBlockRegex = /```(?:sdev)?\n?([\s\S]*?)```/g;
-    const blocks: string[] = [];
-    let match;
-    while ((match = codeBlockRegex.exec(content)) !== null) {
-      blocks.push(match[1].trim());
-    }
-    return blocks;
+      update(content);if(ownerRef.current===ownerId)store(visible);
+    } catch(e){ if(controller.signal.aborted){setStatus('Stopped. Your partial reply is kept.');}else{setError(e instanceof Error?e.message:'Could not finish this reply.');setStatus('');}if(ownerRef.current===ownerId)store(visible); }
+    finally {setBusy(false);abort.current=null;}
   };
-
-  const copyToClipboard = (text: string, index: number) => {
-    navigator.clipboard.writeText(text);
-    setCopiedIndex(index);
-    setTimeout(() => setCopiedIndex(null), 2000);
-  };
-
-  const renderMessage = (content: string, messageIndex: number) => {
-    const parts = content.split(/(```(?:sdev)?\n?[\s\S]*?```)/g);
-    let codeBlockIndex = 0;
-
-    return parts.map((part, i) => {
-      if (part.startsWith('```')) {
-        const code = part.replace(/```(?:sdev)?\n?/, '').replace(/```$/, '').trim();
-        const currentCodeIndex = codeBlockIndex++;
-        const globalIndex = messageIndex * 1000 + currentCodeIndex;
-
-        return (
-          <div key={i} className="my-3 rounded-lg overflow-hidden border border-border/50">
-            <div className="flex items-center justify-between px-3 py-1.5 bg-muted/50 border-b border-border/50">
-              <span className="text-xs font-mono text-primary">sdev</span>
-              <div className="flex gap-1">
-                <button
-                  onClick={() => copyToClipboard(code, globalIndex)}
-                  className="p-1 rounded hover:bg-background/50 text-muted-foreground hover:text-foreground transition-colors"
-                  title="Copy code"
-                >
-                  {copiedIndex === globalIndex ? (
-                    <Check className="w-3.5 h-3.5 text-primary" />
-                  ) : (
-                    <Copy className="w-3.5 h-3.5" />
-                  )}
-                </button>
-                {onInsertCode && (
-                  <button
-                    onClick={() => {
-                      onInsertCode(code);
-                      toast.success('Code inserted into editor');
-                    }}
-                    className="px-2 py-0.5 rounded text-xs bg-primary/20 hover:bg-primary/30 text-primary transition-colors"
-                  >
-                    Use
-                  </button>
-                )}
-              </div>
-            </div>
-            <pre className="p-3 text-sm font-mono bg-background/50 overflow-x-auto whitespace-pre-wrap">
-              {code}
-            </pre>
-          </div>
-        );
-      }
-      return (
-        <span key={i} className="whitespace-pre-wrap">
-          {part}
-        </span>
-      );
-    });
-  };
-
-  return (
-    <>
-      {/* Chat toggle button */}
-      <button
-        onClick={() => setIsOpen(true)}
-        aria-label="Open SDev Assistant chat"
-        className={`fixed bottom-6 right-6 z-50 w-14 h-14 rounded-full bg-foreground text-[hsl(var(--lime))] shadow-[0_18px_40px_-12px_rgba(20,23,28,0.55)] ring-1 ring-foreground/10 flex items-center justify-center transition-all hover:scale-110 ${isOpen ? 'hidden' : ''}`}
-      >
-        <MessageCircle className="w-6 h-6" />
-      </button>
-
-      {/* Chat panel */}
-      {isOpen && (
-        <div className="fixed bottom-6 right-6 z-50 w-[400px] h-[600px] max-h-[80vh] rounded-xl border border-border/50 glass shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-bottom-4 duration-300">
-          {/* Header */}
-          <div className="flex items-center justify-between px-4 py-3 bg-muted/60 border-b border-border/50">
-            <div className="flex items-center gap-3">
-              <div className="w-8 h-8 rounded-lg bg-foreground text-[hsl(var(--lime))] flex items-center justify-center">
-                <Sparkles className="w-4 h-4" />
-              </div>
-              <div>
-                <h3 className="font-semibold text-sm">SDev Assistant</h3>
-                <p className="text-xs text-muted-foreground">Your sdev coding expert</p>
-              </div>
-            </div>
-            <button
-              onClick={() => setIsOpen(false)}
-              aria-label="Close chat"
-              className="w-8 h-8 rounded-lg hover:bg-muted/50 flex items-center justify-center text-muted-foreground hover:text-foreground transition-colors"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-
-          {/* Messages */}
-          <ScrollArea className="flex-1 p-4" ref={scrollRef}>
-            {messages.length === 0 ? (
-              <div className="h-full flex flex-col items-center justify-center text-center p-4">
-                <div className="w-16 h-16 rounded-2xl bg-foreground text-[hsl(var(--lime))] flex items-center justify-center mb-4">
-                  <Bot className="w-8 h-8" />
-                </div>
-                <h4 className="font-semibold mb-2">Hi! I'm SDev Assistant</h4>
-                <p className="text-sm text-muted-foreground mb-4">
-                  I can help you learn sdev, write code, debug issues, and build complete projects.
-                </p>
-                <div className="space-y-2 w-full">
-                  {[
-                    'How do I write a function in sdev?',
-                    'Write a fibonacci sequence',
-                    'Create a colorful spiral graphic',
-                  ].map((suggestion) => (
-                    <button
-                      key={suggestion}
-                      onClick={() => {
-                        setInput(suggestion);
-                        inputRef.current?.focus();
-                      }}
-                      className="w-full text-left px-3 py-2 rounded-lg border border-border/50 hover:border-primary/50 hover:bg-primary/5 text-sm transition-all"
-                    >
-                      {suggestion}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ) : (
-              <div className="space-y-4">
-                {messages.map((msg, i) => (
-                  <div
-                    key={i}
-                    className={`flex gap-3 ${msg.role === 'user' ? 'flex-row-reverse' : ''}`}
-                  >
-                    <div
-                      className={`w-7 h-7 rounded-full flex-shrink-0 flex items-center justify-center ${
-                        msg.role === 'user'
-                          ? 'bg-primary/15 text-primary'
-                          : 'bg-foreground text-[hsl(var(--lime))]'
-                      }`}
-                    >
-                      {msg.role === 'user' ? (
-                        <User className="w-4 h-4" />
-                      ) : (
-                        <Bot className="w-4 h-4" />
-                      )}
-                    </div>
-                    <div
-                      className={`flex-1 rounded-xl px-4 py-3 text-sm ${
-                        msg.role === 'user'
-                          ? 'bg-primary/10 border border-primary/20'
-                          : 'bg-muted/30 border border-border/50'
-                      }`}
-                    >
-                      {msg.content ? renderMessage(msg.content, i) : (
-                        <span className="text-muted-foreground italic">Thinking...</span>
-                      )}
-                    </div>
-                  </div>
-                ))}
-                {isLoading && messages[messages.length - 1]?.role === 'user' && (
-                  <div className="flex gap-3">
-                    <div className="w-7 h-7 rounded-full bg-foreground text-[hsl(var(--lime))] flex items-center justify-center">
-                      <Bot className="w-4 h-4" />
-                    </div>
-                    <div className="flex-1 rounded-xl px-4 py-3 bg-muted/30 border border-border/50">
-                      <Loader2 className="w-4 h-4 animate-spin text-muted-foreground" />
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-          </ScrollArea>
-
-          {/* Input */}
-          <div className="p-4 border-t border-border/50 bg-background/50">
-            <div className="flex gap-2">
-              <textarea
-                ref={inputRef}
-                value={input}
-                onChange={(e) => setInput(e.target.value)}
-                onKeyDown={handleKeyDown}
-                placeholder="Ask about sdev..."
-                rows={1}
-                className="flex-1 resize-none rounded-lg border border-border bg-background px-3 py-2 text-sm focus:outline-none focus:border-foreground/40 transition-colors"
-                disabled={isLoading}
-              />
-              <Button
-                onClick={handleSend}
-                disabled={!input.trim() || isLoading}
-                size="icon"
-                aria-label="Send message"
-                className="bg-foreground text-background hover:bg-primary hover:text-primary-foreground border-0"
-              >
-                {isLoading ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Send className="w-4 h-4" />
-                )}
-              </Button>
-            </div>
-          </div>
-        </div>
-      )}
-    </>
-  );
+  const openCode=(code:string)=>{if(pathname==='/ide'){window.dispatchEvent(new CustomEvent('sdev:ide-import',{detail:{code,name:'assistant.sdev'}}));onOpenChange(false);return;}sessionStorage.setItem('sdev:imported_code',code);sessionStorage.setItem('sdev:imported_name','assistant.sdev');onOpenChange(false);navigate('/ide');};
+  const prompts=pathname==='/ide'?['Explain my current program','Help me debug an error','Write a test for my function']:pathname.startsWith('/docs')?['Explain this topic with a short example','Show me a records and match example','How do I run a documentation example?']:pathname==='/explore'?['Help me remix a program','How do personal dialects work?','Suggest a small project to share']:['Help me write my first program','Show me what No-Syntax can do','Explain records, choices and match'];
+  return <Dialog open={open} onOpenChange={onOpenChange}><DialogContent className="left-auto right-0 top-0 flex h-[100dvh] max-h-[100dvh] w-full max-w-[570px] translate-x-0 translate-y-0 flex-col gap-0 rounded-none border-l border-border p-0 sm:rounded-none" onOpenAutoFocus={e=>{e.preventDefault();inputRef.current?.focus();}}>
+    <DialogTitle className="sr-only">sdev assistant</DialogTitle><DialogDescription className="sr-only">Learn, write and debug sdev. Code is only tested when you choose.</DialogDescription>
+    <header className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-6 py-5 pr-12"><div className="flex items-center gap-3"><span className="flex h-10 w-10 items-center justify-center rounded-xl bg-foreground text-background"><Sparkles className="h-5 w-5"/></span><div><h2 className="font-display text-lg font-bold">Your next idea, in sdev.</h2><p className="text-xs text-muted-foreground">Learn · write · understand</p></div></div></header>
+    <div className="flex shrink-0 items-center gap-4 border-b border-border px-6 py-3 text-xs"><button disabled={busy} onClick={()=>{store(messages);setMessages([]);setError('');setStatus('');setConversationId(crypto.randomUUID());setShowHistory(false);}} className="flex items-center gap-1.5"><Plus className="h-3.5 w-3.5"/>New chat</button><button onClick={()=>setShowHistory(s=>!s)} className="flex items-center gap-1.5"><History className="h-3.5 w-3.5"/>History</button><span className="ml-auto truncate text-muted-foreground">{pathname==='/ide'?'Editor':pathname.startsWith('/docs')?'Learning':'Explore sdev'}</span></div>
+    <div className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
+      {showHistory?<div><h3 className="mb-2 font-display text-xl font-bold">This session</h3><p className="mb-5 text-xs text-muted-foreground">History stays available while this website is open. It is not saved across reloads yet.</p>{history.filter(c=>c.messages.length).map(c=><div key={c.id} className="mb-2 flex items-center gap-2 rounded-xl border border-border p-3"><button disabled={busy} onClick={()=>{setConversationId(c.id);setMessages(c.messages);setShowHistory(false);setStatus('');setError('');}} className="flex-1 truncate text-left text-sm">{c.title}</button><button aria-label={`Delete conversation ${c.title}`} disabled={busy} onClick={()=>setHistory(old=>old.filter(item=>item.id!==c.id))}><Trash2 className="h-3.5 w-3.5 text-muted-foreground"/></button></div>)}{!history.length&&<p className="text-sm text-muted-foreground">Your conversations will appear here.</p>}</div>:messages.length?<div className="space-y-6">{messages.map((m,i)=><article key={i} className={m.role==='user'?'ml-8 rounded-2xl bg-muted px-4 py-3':'min-w-0'}><p className="mb-2 font-mono text-[10px] uppercase tracking-widest text-muted-foreground">{m.role==='user'?'You':'sdev'}</p>{m.role==='user'?<p className="whitespace-pre-wrap text-sm">{m.content}</p>:m.content?messageParts(m.content).map((part,j)=>part.type==='code'?<CodeBlock key={j} part={part} onOpen={openCode}/>:<div key={j} className="prose prose-sm dark:prose-invert max-w-none break-words text-foreground"><ReactMarkdown remarkPlugins={[remarkGfm]}>{part.text}</ReactMarkdown></div>):<div className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin"/>Thinking…</div>}</article>)}</div>:<div className="pt-5"><p className="mb-3 font-mono text-[10px] uppercase tracking-[0.2em] text-primary">A little help, a lot of possibility</p><h3 className="font-display text-4xl font-bold leading-tight">What would you<br/>like to make?</h3><p className="mt-4 mb-8 text-sm leading-6 text-muted-foreground">Start with an idea, a question, or a piece of code. Explore an answer, then take it into your editor.</p><div className="space-y-3">{prompts.map((p,i)=><button key={p} onClick={()=>{setInput(p);inputRef.current?.focus();}} className="flex w-full items-center gap-3 rounded-xl border border-border bg-card p-4 text-left text-sm hover:border-primary/40"><span className="font-mono text-xs text-muted-foreground">0{i+1}</span><span className="flex-1">{p}</span><ArrowUpRight className="h-4 w-4 text-primary"/></button>)}</div><p className="mt-7 text-xs leading-5 text-muted-foreground">Replies use your configured website AI. Testing runs locally with no file, network, device, or AI permissions.</p></div>}
+      {status&&<p role="status" className="mt-4 text-xs text-muted-foreground">{status}</p>}{error&&<div role="alert" className="mt-4 rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{error} Your message and any partial reply are kept.</div>}<div ref={end}/>
+    </div>
+    <footer className="shrink-0 border-t border-border bg-background px-6 pb-6 pt-4">
+      {!busy&&messages.some(m=>m.role==='user')&&<button onClick={()=>{const i=messages.map(m=>m.role).lastIndexOf('user');void send(messages[i].content,messages.slice(0,i));}} className="mb-3 flex items-center gap-1.5 text-xs text-muted-foreground"><RotateCcw className="h-3 w-3"/>Regenerate last reply</button>}
+      {workspace.code&&<label className="mb-3 flex items-center gap-2 text-xs text-muted-foreground"><input type="checkbox" checked={attach} onChange={e=>setAttach(e.target.checked)}/><FileCode className="h-3 w-3"/>Attach {workspace.fileName} to my next message</label>}
+      <div className="rounded-2xl border border-border bg-card p-3 focus-within:border-primary/50"><textarea ref={inputRef} value={input} maxLength={6000} onChange={e=>setInput(e.target.value)} aria-label="Message sdev assistant" placeholder="An idea, a question, a little code…" rows={3} className="w-full resize-none bg-transparent text-sm outline-none" onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();void send(input);}}}/><div className="flex items-center justify-between gap-3"><label className="flex items-center gap-1.5 text-[11px] text-muted-foreground"><input type="checkbox" checked={autoTest} onChange={e=>setAutoTest(e.target.checked)}/>Auto-test · up to 1 extra AI reply</label>{busy?<Button size="icon" onClick={()=>abort.current?.abort()} aria-label="Stop reply"><Square className="h-3.5 w-3.5"/></Button>:<Button size="icon" aria-label="Send message" disabled={!input.trim()||!user} onClick={()=>void send(input)}><Send className="h-4 w-4"/></Button>}</div></div>
+      {!user?<p className="mt-3 text-xs text-muted-foreground"><Link to="/auth" onClick={()=>onOpenChange(false)} className="font-medium text-primary underline">Sign in</Link> to send messages. You can browse prompts without signing in.</p>:<p className="mt-3 text-[10px] text-muted-foreground">AI can make mistakes. Test code before using it. Shift + Enter for a new line.</p>}
+    </footer>
+  </DialogContent></Dialog>;
 }

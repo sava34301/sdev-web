@@ -99,6 +99,10 @@ export default defineConfig(({ mode }) => {
     allowedHosts: true,
   },
   plugins: [react(), sdevDocsPlugin(), mcpPlugin()],
+  // Code-testing workers lazy-load execution engines, requiring module chunks.
+  worker: {
+    format: "es",
+  },
   define: {
     "import.meta.env.VITE_SUPABASE_URL": JSON.stringify(cloudUrl),
     "import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY": JSON.stringify(cloudPublishableKey),

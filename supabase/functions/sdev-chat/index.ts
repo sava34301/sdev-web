@@ -1,3 +1,4 @@
+import { chatRequest } from './request.ts';
 import { requireUser } from '../_shared/auth.ts';
 import { aiKey, AI_NOT_CONFIGURED } from '../_shared/ai.ts';
 import { chatResponse, aiFailure } from '../_shared/ai-stream.ts';
@@ -266,22 +267,9 @@ Deno.serve(async (req) => {
   if (denied) return denied;
 
   try {
-    const { messages } = await req.json();
-
-    if (!Array.isArray(messages) || messages.length === 0 || messages.length > 50) {
-      return errorResponse("messages must be a non-empty array (max 50)", 400);
-    }
-    for (const m of messages) {
-      if (
-        !m || typeof m !== "object" ||
-        m.role !== "user" ||
-        typeof m.content !== "string" ||
-        m.content.length === 0 ||
-        m.content.length > 8000
-      ) {
-        return errorResponse("Invalid message: each must have role 'user' and content string ≤ 8000 chars", 400);
-      }
-    }
+    const parsed = chatRequest.safeParse(await req.json());
+    if (!parsed.success) return errorResponse('Send 1–50 user/assistant messages, each with 1–8000 characters.', 400);
+    const { messages } = parsed.data;
 
     if (!aiKey()) return errorResponse(AI_NOT_CONFIGURED, 500);
 

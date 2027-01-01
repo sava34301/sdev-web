@@ -1,4 +1,5 @@
 import { useState, useCallback, useRef, useEffect, useMemo, lazy, Suspense } from 'react';
+import { IDE_CONTEXT_EVENT, IDE_COMMAND_EVENT } from '@/lib/site-tools';
 import { SEO } from '@/components/SEO';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ResizablePanelGroup, ResizablePanel, ResizableHandle } from '@/components/ui/resizable';
@@ -929,8 +930,10 @@ export default function IDEPage() {
 
       // v2 files on the self-hosted interpreter run as written, like every v2 file
       if (selfEngine === 'self-interp' && overrideSrc === undefined && wantsV2(writtenSrc)) {
-        await runOnSelfEngine('self-interp', applyExtensions(writtenSrc));
-        return;
+        if (activeDialect || noUnderstand || classicSrc !== null || (!reunderstand && !(await import('@/lang/agent')).wordsNeedReading(writtenSrc))) {
+          await runOnSelfEngine('self-interp', applyExtensions(writtenSrc));
+          return;
+        }
       }
 
       // v2: working code is compiled as written before the understander reads it
@@ -938,7 +941,7 @@ export default function IDEPage() {
       if (
         overrideSrc === undefined &&
         wantsV2(writtenSrc) &&
-        (activeDialect || noUnderstand || classicSrc !== null || !(await import('@/lang/agent')).wordsNeedReading(writtenSrc))
+        (activeDialect || noUnderstand || classicSrc !== null || (!reunderstand && !(await import('@/lang/agent')).wordsNeedReading(writtenSrc)))
       ) {
         setIsRunning(true);
         setStatusMsg(noUnderstand ? 'Running (v2 · raw)…' : 'Running (v2 · self-hosted)…');
@@ -990,7 +993,7 @@ export default function IDEPage() {
       let saved: string | null = savedBySum;
       let skipUnderstandForValid = false;
 
-      if (overrideSrc === undefined && !noUnderstand && saved === null) {
+      if (overrideSrc === undefined && !noUnderstand && !activeDialect && saved === null) {
         const { senseFile, definedNames, understandKey, AGENT_VERSION } = await import('@/lang/agent');
         const { withoutBoardBlocks } = await import('@/lang/agent/boards');
         const quickSense = !reunderstand ? senseFile(withoutBoardBlocks(writtenSrc)) : null;
@@ -1013,7 +1016,7 @@ export default function IDEPage() {
       const understood =
         overrideSrc !== undefined
           ? { source: overrideSrc, notes: [{ line: 0 }], brainUsed: 'none' as const, cached: false }
-          : noUnderstand || skipUnderstandForValid
+          : activeDialect || noUnderstand || skipUnderstandForValid
             ? { source: writtenSrc, notes: [] as unknown[], brainUsed: 'none' as const, cached: false }
             : saved !== null
               ? { source: saved, notes: [] as unknown[], brainUsed: targetFile.understood?.brainUsed ?? ('none' as const), cached: true }
@@ -1026,14 +1029,31 @@ export default function IDEPage() {
                   }
                   const projectNames = [...projectNamesSet];
                   setStatusMsg('Understanding…');
-                  return await understandAsync(dialectSrc, { dialect: activeDialect, projectNames, fresh: reunderstand });
+                  return await understandAsync(dialectSrc, { dialect: activeDialect, projectNames, fresh: reunderstand, target: wantsV2(writtenSrc) ? 'v2' : 'v1' });
                 })();
 
-      const brainMissing =
+      const unresolvedReading = 'unresolved' in understood && Array.isArray(understood.unresolved) && understood.unresolved.length > 0;
+      const brainModule = await import('@/lang/agent/brain');
+      const requestedOnline = brainModule.brainSettings().allowOnline || /!#agent\s*:\s*online/i.test(dialectSrc);
+      const missingOnlineSession = !activeDialect && !noUnderstand && requestedOnline && unresolvedReading
+        && !(await supabase.auth.getSession()).data.session;
+      const brainMissing = missingOnlineSession ||
         overrideSrc === undefined && !noUnderstand && !skipUnderstandForValid && saved === null
           ? (await import('@/lang/agent/brain')).lastBrainMissing
           : false;
       if (brainMissing) {
+        const { lastBrainNeedsSignIn } = await import('@/lang/agent/brain');
+        if (lastBrainNeedsSignIn || missingOnlineSession) {
+          const m = await import('@/lang/diagnostics/messages');
+          const message = m.renderMessage('understander-sign-in', {}, { lang: m.chooseMessageLanguage({ preferred: siteLang }) });
+          toast.info(message, { id: 'sdev-brain' });
+          setError(message);
+          setOutput([]);
+          setStatusMsg(message);
+          setBottomPanel('terminal');
+          setIsRunning(false);
+          return;
+        }
         const { browserBrainStatus } = await import('@/lang/agent/browser-brain');
         const b = browserBrainStatus();
         if (b.state === 'loading') {
@@ -1089,6 +1109,10 @@ export default function IDEPage() {
       const rawSrc = applyExtensions(canonicalSrc);
 
       if (wantsV2(canonicalSrc)) {
+        if (selfEngine === 'self-interp') {
+          await runOnSelfEngine('self-interp', applyExtensions(canonicalSrc));
+          return;
+        }
         setIsRunning(true);
         setStatusMsg('Running (v2 · self-hosted)…');
         setUiState(null);
@@ -1770,6 +1794,28 @@ export default function IDEPage() {
   shortcutsRef.current = { runCode, downloadCurrentFile, newFile, zenMode };
 
   useEffect(() => {
+    const publish = () => window.dispatchEvent(new CustomEvent(IDE_CONTEXT_EVENT, { detail: { fileName: activeFile?.name, code: activeFile?.content, error } }));
+    publish(); window.addEventListener('sdev:ide-context-request', publish);
+    return () => { window.removeEventListener('sdev:ide-context-request', publish); window.dispatchEvent(new CustomEvent(IDE_CONTEXT_EVENT, { detail: {} })); };
+  }, [activeFile?.name, activeFile?.content, error]);
+  useEffect(() => {
+    const command = (e: Event) => {
+      const action = (e as CustomEvent<string>).detail;
+      if (action === 'focus') { const target = document.querySelector<HTMLElement>('.cm-content'); target?.focus(); }
+      else if (action === 'run') void shortcutsRef.current.runCode();
+      else if (action === 'commands') setShowCommandPalette(true);
+      else if (action === 'examples') setSidePanel('examples');
+      else if (action === 'problems') { setShowBottom(true); openBottomDockTab('problems'); }
+      else if (action === 'format') formatCurrent();
+    };
+    const importCode = (e: Event) => { const {code,name} = (e as CustomEvent<{code:string;name:string}>).detail; newFile(null,code,name); };
+    window.addEventListener('sdev:ide-import', importCode);
+    window.addEventListener(IDE_COMMAND_EVENT, command);
+    return () => { window.removeEventListener('sdev:ide-import', importCode); window.removeEventListener(IDE_COMMAND_EVENT, command); };
+  }, [formatCurrent, openBottomDockTab, newFile]);
+
+
+  useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
       const ctrl = e.ctrlKey || e.metaKey;
@@ -2108,6 +2154,7 @@ export default function IDEPage() {
               openBottomDockTab('canvas');
             }}
             onRunCode={() => void runCode()}
+            onRunNoSyntax={() => void runCode({ reunderstand: true })}
             onRunWithoutUnderstanding={() => void runCode({ noUnderstand: true })}
             onOpenCommandPalette={() => setShowCommandPalette(true)}
             onNavigateHome={() => navigate('/')}
@@ -2154,11 +2201,17 @@ export default function IDEPage() {
             <>
               <div
                 data-testid="ide-mobile-backdrop"
-                className="fixed inset-0 z-40 bg-black/55 md:hidden"
+                className="absolute inset-0 z-40 bg-background/70 md:hidden"
                 onClick={() => setSidePanel(null)}
               />
-              <div className="fixed inset-y-0 left-0 z-50 w-[88vw] max-w-sm bg-card border-r border-border shadow-2xl flex flex-col md:hidden">
-                {sidePanelContent}
+              <div className="absolute inset-y-0 left-0 z-50 w-[88vw] max-w-sm bg-card border-r border-border shadow-2xl flex flex-col md:hidden">
+                <div className="flex shrink-0 items-center justify-between border-b border-border px-3 py-2">
+                  <span className="text-xs font-mono text-muted-foreground">Workspace panel</span>
+                  <button type="button" aria-label="Close workspace panel" onClick={() => setSidePanel(null)} className="flex h-8 w-8 items-center justify-center rounded-md hover:bg-muted">
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+                <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{sidePanelContent}</div>
               </div>
             </>
           )}

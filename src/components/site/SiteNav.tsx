@@ -14,6 +14,8 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { SdevMark } from './SdevMark';
+import { openSpotlight } from '@/lib/site-tools';
+import { Search } from 'lucide-react';
 
 export const SITE_LINKS: readonly { to: string; labelKey: SiteTranslationKey; testId: string }[] = [
   { to: '/v2', labelKey: 'nav.v2', testId: 'prism v2' },
@@ -48,6 +50,7 @@ export function SiteNav() {
           <span className="font-display text-[19px] font-bold tracking-tight">sdev</span>
         </Link>
 
+        <button onClick={openSpotlight} aria-label="Search website" className="ml-auto inline-flex h-9 shrink-0 items-center gap-2 rounded-full border border-border bg-card/70 px-3 text-xs text-muted-foreground hover:text-foreground min-[1400px]:ml-2"><Search className="h-3.5 w-3.5"/><span className="hidden sm:inline">Search anything</span><kbd className="hidden font-mono text-[10px] sm:inline">⌘ / Ctrl K</kbd></button>
         <nav className="hidden min-[1400px]:flex min-w-0 items-center gap-0.5 2xl:gap-1" aria-label="Main">
           {SITE_LINKS.map((l) => {
             const label = t(l.labelKey);

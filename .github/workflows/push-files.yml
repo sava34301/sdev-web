@@ -1,4 +1,4 @@
-name: Push specific files to another repo
+name: Push files to another repo
 
 on:
   workflow_dispatch: # Creates the "Run workflow" button in the Actions tab
@@ -10,18 +10,64 @@ jobs:
       - name: Checkout source repo
         uses: actions/checkout@v4
 
-      - name: Stage files and folders listed in include.json
+      - name: Stage files excluding ignore.json
         run: |
-          mkdir -p _staging
-          jq -r '.[] | sub("/$"; "")' include.json | while IFS= read -r item; do
-            if [ -e "$item" ]; then
-              mkdir -p "_staging/$(dirname "$item")"
-              cp -r "$item" "_staging/$item"
-              echo "Staged: $item"
-            else
-              echo "Warning: '$item' not found, skipping."
-            fi
-          done
+          python3 - <<'EOF'
+          import fnmatch
+          import json
+          import os
+          import shutil
+
+          ignore_path = "ignore.json"
+          patterns = []
+          if os.path.exists(ignore_path):
+              with open(ignore_path, "r", encoding="utf-8") as f:
+                  patterns = [p.strip().strip("/") for p in json.load(f) if isinstance(p, str) and p.strip()]
+
+          # Always skip git metadata and working directories
+          always_ignore = {".git", "_staging", "_target"}
+          staging_root = "_staging"
+          shutil.rmtree(staging_root, ignore_errors=True)
+          os.makedirs(staging_root, exist_ok=True)
+
+          def is_ignored(rel_path: str, is_dir: bool) -> bool:
+              parts = rel_path.split("/")
+              if any(part in always_ignore for part in parts):
+                  return True
+              for pat in patterns:
+                  if fnmatch.fnmatch(rel_path, pat) or fnmatch.fnmatch(os.path.basename(rel_path), pat):
+                      return True
+                  if is_dir and fnmatch.fnmatch(rel_path + "/", pat + "/"):
+                      return True
+                  if any(fnmatch.fnmatch(part, pat) for part in parts):
+                      return True
+              return False
+
+          for root, dirs, files in os.walk(".", topdown=True):
+              rel_root = os.path.relpath(root, ".")
+              if rel_root == ".":
+                  rel_root = ""
+
+              # Prune ignored directories before descending
+              kept_dirs = []
+              for d in dirs:
+                  rel_d = f"{rel_root}/{d}" if rel_root else d
+                  if not is_ignored(rel_d, is_dir=True):
+                      kept_dirs.append(d)
+              dirs[:] = kept_dirs
+
+              if rel_root:
+                  os.makedirs(os.path.join(staging_root, rel_root), exist_ok=True)
+
+              for fname in files:
+                  rel_f = f"{rel_root}/{fname}" if rel_root else fname
+                  if is_ignored(rel_f, is_dir=False):
+                      continue
+                  src = os.path.join(root, fname)
+                  dst = os.path.join(staging_root, rel_f)
+                  os.makedirs(os.path.dirname(dst), exist_ok=True)
+                  shutil.copy2(src, dst)
+          EOF
 
       - name: Push staged files to target repo
         env:
@@ -31,7 +77,7 @@ jobs:
           gh auth setup-git
 
           gh repo clone sdev-org/sdev _target
-          cp -r _staging/. _target/
+          rsync -a --delete --exclude='.git' _staging/ _target/
 
           cd _target
           git config user.name "sava34301"
@@ -41,6 +87,6 @@ jobs:
           if git diff --staged --quiet; then
             echo "No changes to push."
           else
-            git commit -m "Sync new files from SDEV repository."
+            git commit -m "Sync files from SDEV repository."
             git push -u origin HEAD:main
           fi

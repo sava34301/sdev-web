@@ -25,6 +25,7 @@ export interface MessageDialect {
 }
 
 export type MessageId =
+  | 'understander-sign-in'
   | 'unknown-function'
   | 'wrong-arg-count'
   | 'missing-end'
@@ -64,6 +65,13 @@ type Templates = Record<MessageLang, string>;
  * spelled in the dialect (keywords and built-in functions alike).
  */
 const CATALOG: Record<MessageId, Templates> = {
+  'understander-sign-in': {
+    en: 'Sign in to use website AI for No-Syntax, or turn off website AI in Settings to use local understanding only.',
+    bg: 'Влезте в профила си за уеб AI в No-Syntax или изключете уеб AI в Настройки, за да използвате само локалното разбиране.',
+    es: 'Inicia sesión para usar la IA del sitio en No-Syntax, o desactívala en Ajustes para usar solo la interpretación local.',
+    fr: 'Connectez-vous pour utiliser l’IA du site dans No-Syntax, ou désactivez-la dans les réglages pour utiliser uniquement l’interprétation locale.',
+    de: 'Melden Sie sich für die Website-KI in No-Syntax an, oder deaktivieren Sie sie in den Einstellungen, um nur die lokale Interpretation zu nutzen.',
+  },
   'unknown-function': {
     en: 'unknown function {word:fn} — define it with “{kw:to} {word:fn} …” or check the spelling',
     bg: 'непозната функция {word:fn} — дефинирайте я с „{kw:to} {word:fn} …“ или проверете как е изписана',
