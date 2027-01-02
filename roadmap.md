@@ -1,5 +1,8 @@
 # Roadmap
 
+- [ ] Linux storage first — prepare private Storage API deployment; activation waits on Docker check, local storage-role/schema inspection and owner running the setup.
+- [ ] Linux AI functions second — prepare existing authenticated functions deployment; activation waits on storage verification, owner provider choice/private key and server setup.
+
 - [x] Linux Google login selection through api.sdev.codes — server.sdev.codes now selects direct OAuth; regression tests, running-browser selection and real server Google initiation pass.
 - [x] Complete Google login on the deployed Linux site — owner confirmed Google sign-in works end to end on server.sdev.codes through api.sdev.codes.
 - [ ] Restore Google sign-in on sdev.codes with existing Cloud accounts — corrected external hosted-broker selection; waits on owner adding https://sdev.codes/** to Cloud Redirect URLs and redeploying the separate frontend. Full Google completion remains unverified.

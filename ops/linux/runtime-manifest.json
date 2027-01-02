@@ -1,0 +1,29 @@
+{
+  "commit": "eebd1f8a849a7c3f8a40cc25d9096982f5e527ed",
+  "files": [
+    {
+      "path": "main/events/index.ts",
+      "sha256": "cb14184ed1649d0c09f22fae9f803395ddb89182d220f5a97bf856e6527db99f"
+    },
+    {
+      "path": "main/index.ts",
+      "sha256": "008e39b90dd0e110f579ccb7a5b731631e3884bbd17c7ea3e4f13f23f059ccda"
+    },
+    {
+      "path": "main/logging.ts",
+      "sha256": "eb3a2117aef2aaf36330689bbd860830b15764d51b9ce711f9f0bd0cac4f5a99"
+    },
+    {
+      "path": "main/memory-pressure.ts",
+      "sha256": "335ae51fb69c8e87faf16bf3a776aa75eaf4146b2dbf1572a2a27f3e233236fd"
+    },
+    {
+      "path": "main/metrics.ts",
+      "sha256": "60b6beffece223c717a8425c4672ce626b73a7394b43ee18613768cb34ccb63d"
+    },
+    {
+      "path": "deno.jsonc",
+      "sha256": "a9a29da36c2576f755dd868b9f553a02afdf7d7bccf52e97e65c7f68cf36bfef"
+    }
+  ]
+}
