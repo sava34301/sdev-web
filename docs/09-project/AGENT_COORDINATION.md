@@ -1039,3 +1039,8 @@ Antigravity audited the working tree before making any edits and preserved all o
 - Owner requested api.sdev.codes for the Linux site. Added server.sdev.codes to direct own-server OAuth selection when configured with that exact HTTPS API origin; excluded this Linux hostname from the shared Cloud broker. Existing sdev.codes/web.sdev.codes Cloud behavior stays unchanged. No account data, credentials or hosted provider configuration changed.
 - Updated deployment comments and login regression tests for Linux origin isolation and public same-origin return. The separate Linux build must keep its own API URL/public key and be redeployed by its owner.
 - Checks: test:login-understander and current build pass. Python Playwright checks the running Auth page and browser-loaded helper; the real api.sdev.codes authorize endpoint returns 302 to Google with api.sdev.codes/auth/v1/callback and server.sdev.codes/auth as the requested return. Full Google account completion and external redeployment remain unverified.
+
+## Linux Google login confirmed working — 2027-01-02 (Lovable)
+
+- Owner confirmed Google sign-in now completes on the deployed Linux site (server.sdev.codes) using api.sdev.codes as the login server. No repository, credential or provider configuration changed in this step.
+- Remaining Linux hosting work: local file/object storage off Lovable Cloud, and moving the assistant/understander AI functions onto the own server with the owner's AI key. The `authenticator` role clean-up and the `GOTRUE_JWT_DEFAULT_GROUP_NAME` setting are already in place.

@@ -1,7 +1,7 @@
 # Roadmap
 
 - [x] Linux Google login selection through api.sdev.codes — server.sdev.codes now selects direct OAuth; regression tests, running-browser selection and real server Google initiation pass.
-- [ ] Complete Google login on the deployed Linux site — waits on owner redeploying the updated frontend and testing Google account completion; callback/return allow-lists may need configuration.
+- [x] Complete Google login on the deployed Linux site — owner confirmed Google sign-in works end to end on server.sdev.codes through api.sdev.codes.
 - [ ] Restore Google sign-in on sdev.codes with existing Cloud accounts — corrected external hosted-broker selection; waits on owner adding https://sdev.codes/** to Cloud Redirect URLs and redeploying the separate frontend. Full Google completion remains unverified.
 - [x] Repair IDE engine feedback and unresolved No-Syntax execution — desktop/mobile checks and a real signed-in screenshot translation passed; interactive guessing-game execution remains untested.
 - [x] Make browser AI preparation explicit and retryable — switches, missing-GPU feedback and retry probes checked; full GPU model download/inference requires compatible hardware.
