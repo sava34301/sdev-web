@@ -1,5 +1,5 @@
 export function isSelfHostedSite(hostname: string): boolean {
-  return ['sdev.codes', 'www.sdev.codes'].includes(hostname.toLowerCase());
+  return ['sdev.codes', 'www.sdev.codes', 'server.sdev.codes'].includes(hostname.toLowerCase());
 }
 
 /** Direct GoTrue OAuth is only for the separately self-hosted deployment. */
@@ -18,7 +18,8 @@ export function googleConfigurationError(hostname: string, backendUrl: string): 
 
 /** An external frontend can still use our Cloud accounts through the hosted broker. */
 export function googleCloudBrokerUrl(hostname: string, backendUrl: string): string | null {
-  if (!isSelfHostedSite(hostname)) return null;
+  // The Linux test site uses its own accounts, not the shared Cloud broker.
+  if (!['sdev.codes', 'www.sdev.codes'].includes(hostname.toLowerCase())) return null;
   try {
     if (new URL(backendUrl).origin === 'https://ygzqjekxzvsrkhuqhqbp.supabase.co') {
       return 'https://web.sdev.codes/~oauth/initiate';

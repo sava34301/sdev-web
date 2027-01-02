@@ -9,6 +9,10 @@ import { loadBrowserBrain, browserBrainStatus } from '../src/lang/agent/browser-
 
 assert.equal(usesSelfHostedGoogle('sdev.codes', 'https://api.sdev.codes'), true);
 assert.equal(usesSelfHostedGoogle('www.sdev.codes', 'https://api.sdev.codes'), true);
+assert.equal(usesSelfHostedGoogle('server.sdev.codes', 'https://api.sdev.codes'), true);
+assert.equal(usesSelfHostedGoogle('SERVER.SDEV.CODES', 'https://api.sdev.codes/'), true);
+assert.equal(googleConfigurationError('server.sdev.codes', 'https://api.sdev.codes'), null);
+assert.equal(usesSelfHostedGoogle('server.sdev.codes', 'https://api.sdev.codes.evil.example'), false);
 assert.equal(usesSelfHostedGoogle('web.sdev.codes', 'https://api.sdev.codes'), false);
 assert.equal(usesSelfHostedGoogle('sdev.codes', 'https://cloud.example.com'), false);
 assert.equal(usesSelfHostedGoogle('id-preview--example.lovable.app', 'https://api.sdev.codes'), false);
@@ -18,6 +22,9 @@ assert.equal(googleConfigurationError('sdev.codes', 'https://api.sdev.codes'), n
 assert.equal(googleConfigurationError('web.sdev.codes', 'https://cloud.example.com'), null);
 assert.ok(googleConfigurationError('www.sdev.codes', ''));
 const cloudUrl = 'https://ygzqjekxzvsrkhuqhqbp.supabase.co';
+assert.ok(googleConfigurationError('server.sdev.codes', cloudUrl));
+assert.equal(googleCloudBrokerUrl('server.sdev.codes', cloudUrl), null);
+assert.equal(googleReturnUrl('https://server.sdev.codes', '/account'), 'https://server.sdev.codes/auth?next=%2Faccount');
 for (const hostname of ['sdev.codes', 'www.sdev.codes', 'SDEV.CODES']) {
   assert.equal(googleConfigurationError(hostname, cloudUrl), null);
   assert.equal(googleCloudBrokerUrl(hostname, cloudUrl), 'https://web.sdev.codes/~oauth/initiate');
